@@ -19,3 +19,15 @@ export const SERVER_READY = Schema.Union([
   Schema.Struct({ type: Schema.Literal("failed"), message: Schema.String }),
 ]);
 export type SERVER_READY = typeof SERVER_READY.Type;
+
+/**
+ * First message the desktop main sends a utilityProcess server over `parentPort`.
+ * The token never travels through env or argv; `port`, when set, is bound instead
+ * of a random one (a respawned server keeps its predecessor's port).
+ */
+export const SERVER_CONFIG = Schema.Struct({
+  type: Schema.Literal("config"),
+  token: Schema.String,
+  port: Schema.optionalKey(Schema.Int),
+});
+export type SERVER_CONFIG = typeof SERVER_CONFIG.Type;

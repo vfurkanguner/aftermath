@@ -4,16 +4,25 @@ import { join } from "node:path";
 export const DEFAULT_DATA_DIR = join(homedir(), "Library", "Application Support", "Aftermath");
 export const LOOPBACK_HOST = "127.0.0.1";
 export const FAIL_BOOT_FLAG = "1";
+/** Read by the standalone entry only; a utilityProcess server gets its token over parentPort. */
+export const TOKEN_ENV = "AFTERMATH_TOKEN";
+/** Bind a random free port. */
+export const RANDOM_PORT = 0;
 
+/** Non-secret settings. The token never comes from here (see `Launch`). */
 export interface ServerConfig {
-  readonly token: string | undefined;
   readonly dataDir: string;
   readonly version: string;
   readonly failBoot: boolean;
 }
 
+/** Per-launch values handed over by the entry point, never left in `process.env`. */
+export interface Launch {
+  readonly token: string | undefined;
+  readonly port?: number;
+}
+
 export const readConfig = (env: NodeJS.ProcessEnv): ServerConfig => ({
-  token: env.AFTERMATH_TOKEN || undefined,
   dataDir: env.AFTERMATH_DATA_DIR || DEFAULT_DATA_DIR,
   version: env.AFTERMATH_VERSION || "0.0.0",
   failBoot: env.AFTERMATH_TEST_FAIL_BOOT === FAIL_BOOT_FLAG,

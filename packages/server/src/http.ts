@@ -5,7 +5,7 @@ import { NodeHttpServer } from "@effect/platform-node";
 import { Context, Data, Effect, Exit, Layer, Scope } from "effect";
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { RpcSerialization, RpcServer } from "effect/rpc";
-import { LOOPBACK_HOST } from "./config.js";
+import { LOOPBACK_HOST, RANDOM_PORT } from "./config.js";
 import { makeAppHandlers } from "./handlers/app.js";
 
 const HTTP_UNAUTHORIZED = 401;
@@ -19,6 +19,8 @@ export interface StartServerOptions {
   readonly token: string;
   readonly dataDir: string;
   readonly version: string;
+  /** Fixed port to bind; a random free one when absent. */
+  readonly port?: number;
 }
 
 export interface RunningServer {
@@ -66,7 +68,10 @@ export const startServer = (
     const app = rpc.pipe(Layer.provide(tokenGuard(opts.token)));
     const serverLayer = HttpRouter.serve(app, { disableListenLog: true }).pipe(
       Layer.provideMerge(
-        NodeHttpServer.layer(() => createServer(), { port: 0, host: LOOPBACK_HOST }),
+        NodeHttpServer.layer(() => createServer(), {
+          port: opts.port ?? RANDOM_PORT,
+          host: LOOPBACK_HOST,
+        }),
       ),
     );
     // The server lives until `close` runs (process shutdown).
