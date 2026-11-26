@@ -1,0 +1,55 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { _electron, type ElectronApplication, type Page } from "@playwright/test";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(here, "../..");
+export const MAIN_JS = join(repoRoot, "apps/desktop/dist/main.js");
+
+/** Absolute path of the Electron binary installed for apps/desktop. */
+export const electronBinary = (): string =>
+  createRequire(join(repoRoot, "apps/desktop/package.json"))("electron") as string;
+
+export type Launched = {
+  app: ElectronApplication;
+  page: Page;
+  /** Not-yet-existing subdir of a temp dir; the app must create it. */
+  dataDir: string;
+  /** Closes the app and removes the temp dir. */
+  cleanup: () => Promise<void>;
+};
+
+const trackedRoots = new Set<string>();
+
+export const makeTempRoot = (): { root: string; dataDir: string } => {
+  const root = mkdtempSync(join(tmpdir(), "aftermath-e2e-"));
+  trackedRoots.add(root);
+  return { root, dataDir: join(root, "data") };
+};
+
+export const removeTempRoot = (root: string): void => {
+  rmSync(root, { recursive: true, force: true });
+  trackedRoots.delete(root);
+};
+
+export async function launchApp(
+  env: Record<string, string> = {},
+  opts: { dataDir?: string } = {},
+): Promise<Launched> {
+  const temp = opts.dataDir ? undefined : makeTempRoot();
+  const dataDir = opts.dataDir ?? temp!.dataDir;
+  const app = await _electron.launch({
+    executablePath: electronBinary(),
+    args: [MAIN_JS],
+    env: { ...(process.env as Record<string, string>), AFTERMATH_DATA_DIR: dataDir, ...env },
+  });
+  const page = await app.firstWindow();
+  const cleanup = async () => {
+    await app.close().catch(() => undefined);
+    if (temp) removeTempRoot(temp.root);
+  };
+  return { app, page, dataDir, cleanup };
+}
