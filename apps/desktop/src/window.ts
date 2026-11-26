@@ -56,14 +56,6 @@ export const openWindow = async (
       nodeIntegration: false,
     },
   });
-  // The preload asks for the endpoint synchronously; only this window's main frame
-  // gets it (webContents.ipc never sees other windows' messages).
-  const config: RendererConfig = endpoint
-    ? { serverUrl: `ws://127.0.0.1:${endpoint.port}${RPC_PATH}`, token: endpoint.token }
-    : NO_CONFIG;
-  win.webContents.ipc.on(CONFIG_CHANNEL, (event) => {
-    event.returnValue = event.senderFrame?.parent === null ? config : NO_CONFIG;
-  });
   // Nothing the renderer does may open a window or leave the app's own page, and
   // denied URLs are never handed to the external browser.
   const devUrl = rendererUrl();
@@ -76,6 +68,17 @@ export const openWindow = async (
       return false; // fail closed on anything unparseable
     }
   };
+  // The preload asks for the endpoint synchronously; only this window's main frame,
+  // showing the app's own page, gets it (never the error page or any other URL;
+  // webContents.ipc never sees other windows' messages).
+  const config: RendererConfig = endpoint
+    ? { serverUrl: `ws://127.0.0.1:${endpoint.port}${RPC_PATH}`, token: endpoint.token }
+    : NO_CONFIG;
+  win.webContents.ipc.on(CONFIG_CHANNEL, (event) => {
+    const frame = event.senderFrame;
+    const ownPage = frame !== null && frame.parent === null && isAllowed(frame.url);
+    event.returnValue = ownPage ? config : NO_CONFIG;
+  });
   const guard = (event: { preventDefault(): void }, url: string) => {
     if (!isAllowed(url)) event.preventDefault();
   };
