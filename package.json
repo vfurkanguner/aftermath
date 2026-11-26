@@ -1,0 +1,16 @@
+{
+  "name": "aftermath",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.6.0",
+  "scripts": {
+    "dev": "vp run --filter @aftermath/desktop dev",
+    "build": "vp run -r build",
+    "typecheck": "vp run -r typecheck",
+    "lint": "vp lint",
+    "e2e": "vp run build && playwright test -c e2e/playwright.config.ts"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}
