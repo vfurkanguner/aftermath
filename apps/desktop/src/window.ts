@@ -55,8 +55,12 @@ export const openWindow = async (
   const rendererUrl = process.env.AFTERMATH_RENDERER_URL;
   const builtUrl = pathToFileURL(WEB_INDEX).href;
   const isAllowed = (url: string): boolean => {
-    if (rendererUrl) return new URL(url).origin === new URL(rendererUrl).origin;
-    return url === builtUrl;
+    if (!rendererUrl) return url === builtUrl;
+    try {
+      return new URL(url).origin === new URL(rendererUrl).origin;
+    } catch {
+      return false; // fail closed on anything unparseable
+    }
   };
   const guard = (event: { preventDefault(): void }, url: string) => {
     if (!isAllowed(url)) event.preventDefault();
