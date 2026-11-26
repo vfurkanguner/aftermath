@@ -1,10 +1,13 @@
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { test, expect, type Page } from "@playwright/test";
 import WebSocket from "ws";
 import { electronBinary, launchApp, MAIN_JS, type Launched } from "./helpers/launch";
 import { hasScreenshot, record, screenshot, writeReport } from "./helpers/report";
 
+const DESKTOP_VERSION: string = JSON.parse(
+  readFileSync(new URL("../apps/desktop/package.json", import.meta.url), "utf8"),
+).version;
 const BG_RGB = "rgb(13, 13, 13)";
 const SIDEBAR_WIDTH_PX = 260;
 const STATUS_TIMEOUT_MS = 10_000;
@@ -67,7 +70,7 @@ test("shell-renders", async () => {
 
 test("rpc-connected", async () => {
   const { page } = await start();
-  await expect(page.getByTestId("server-status")).toHaveText(/^Connected · v\d+\.\d+\.\d+/, {
+  await expect(page.getByTestId("server-status")).toHaveText(`Connected · v${DESKTOP_VERSION}`, {
     timeout: STATUS_TIMEOUT_MS,
   });
   await screenshot(page, "rpc-connected");

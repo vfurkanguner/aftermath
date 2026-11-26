@@ -2,15 +2,15 @@
   {
     "test": "shell-renders",
     "status": "passed",
-    "durationMs": 1329,
+    "durationMs": 1137,
     "screenshots": [
       "artifacts/phase-1/shell-renders.png"
     ]
   },
   {
     "test": "rpc-connected",
-    "status": "failed",
-    "durationMs": 10367,
+    "status": "passed",
+    "durationMs": 586,
     "screenshots": [
       "artifacts/phase-1/rpc-connected.png"
     ]
@@ -18,7 +18,7 @@
   {
     "test": "renderer-is-sandboxed",
     "status": "passed",
-    "durationMs": 543,
+    "durationMs": 671,
     "screenshots": [
       "artifacts/phase-1/renderer-is-sandboxed.png"
     ]
@@ -26,7 +26,7 @@
   {
     "test": "rejects-bad-token",
     "status": "passed",
-    "durationMs": 514,
+    "durationMs": 750,
     "screenshots": [
       "artifacts/phase-1/rejects-bad-token.png"
     ]
@@ -34,23 +34,23 @@
   {
     "test": "server-loopback-only",
     "status": "passed",
-    "durationMs": 501,
+    "durationMs": 548,
     "screenshots": [
       "artifacts/phase-1/server-loopback-only.png"
     ]
   },
   {
     "test": "creates-data-dir",
-    "status": "failed",
-    "durationMs": 10341,
+    "status": "passed",
+    "durationMs": 687,
     "screenshots": [
       "artifacts/phase-1/creates-data-dir.png"
     ]
   },
   {
     "test": "server-crash-banner",
-    "status": "failed",
-    "durationMs": 10612,
+    "status": "passed",
+    "durationMs": 2492,
     "screenshots": [
       "artifacts/phase-1/server-crash-banner.png"
     ]
@@ -58,7 +58,7 @@
   {
     "test": "server-boot-failure",
     "status": "passed",
-    "durationMs": 501,
+    "durationMs": 371,
     "screenshots": [
       "artifacts/phase-1/server-boot-failure.png"
     ]
@@ -66,7 +66,7 @@
   {
     "test": "single-instance",
     "status": "passed",
-    "durationMs": 647,
+    "durationMs": 624,
     "screenshots": [
       "artifacts/phase-1/single-instance.png"
     ]
@@ -74,7 +74,7 @@
   {
     "test": "navigation-locked",
     "status": "passed",
-    "durationMs": 2528,
+    "durationMs": 2525,
     "screenshots": [
       "artifacts/phase-1/navigation-locked.png"
     ]
