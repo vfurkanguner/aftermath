@@ -6,8 +6,7 @@ import { defineConfig } from "vite-plus";
 // `base: "./"` keeps asset URLs relative: Electron loads dist/index.html via file://.
 export default defineConfig({
   base: "./",
-  // Plugins are typed against stock `vite`; vite-plus bundles its own copy of the types.
-  plugins: [react(), tailwindcss()] as never,
+  plugins: [react(), tailwindcss()],
   resolve: {
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
   },

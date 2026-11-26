@@ -1,8 +1,8 @@
-import { ArrowUpIcon } from "lucide-react";
 import {
   PromptInput,
   PromptInputBody,
   PromptInputFooter,
+  PromptInputSubmit,
   PromptInputTextarea,
   PromptInputTools,
 } from "@/components/ai-elements/prompt-input";
@@ -31,14 +31,11 @@ export function EmptyThread() {
               <Tooltip>
                 <TooltipTrigger asChild>
                   <span className="inline-flex">
-                    <button
-                      type="button"
+                    <PromptInputSubmit
+                      data-testid="composer-send"
                       disabled
-                      aria-label="Send"
-                      className="inline-flex size-8 items-center justify-center rounded-full bg-accent text-accent-foreground opacity-50"
-                    >
-                      <ArrowUpIcon className="size-4" />
-                    </button>
+                      className="rounded-full bg-accent text-accent-foreground"
+                    />
                   </span>
                 </TooltipTrigger>
                 <TooltipContent>{SEND_DISABLED_HINT}</TooltipContent>

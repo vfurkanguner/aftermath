@@ -41,8 +41,8 @@ export function useAppInfo(): AppInfoState {
 
     const loop = Effect.gen(function* () {
       for (;;) {
-        setState((s) => (s.status === "connected" ? s : { status: "connecting" }));
         yield* Effect.ignore(session);
+        // A fresh object drops the stale `info`; status stays disconnected until a call succeeds.
         setState({ status: "disconnected" });
         yield* Effect.sleep(RECONNECT_EVERY);
       }
