@@ -23,7 +23,7 @@ while (Date.now() < deadline) {
 const electron = run(electronPath, ["dist/main.js"], {
   env: { ...process.env, AFTERMATH_RENDERER_URL: WEB_URL },
 });
-const stop = () => { web.kill(); electron.kill(); };
+const stop = () => { web.kill(); electron.kill(); process.exit(0); };
 electron.on("exit", (code) => { web.kill(); process.exit(code ?? 0); });
 process.on("SIGINT", stop);
 process.on("SIGTERM", stop);

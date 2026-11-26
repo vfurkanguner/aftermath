@@ -6,7 +6,6 @@ import { utilityProcess, type UtilityProcess } from "electron";
 
 const READY_TIMEOUT_MS = 10_000;
 const TOKEN_BYTES = 32;
-const ENV_PREFIX = "AFTERMATH_";
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 export interface RunningServer {
@@ -24,13 +23,13 @@ const serverMainPath = (): string => {
   return candidate;
 };
 
-/** Every AFTERMATH_* variable of the main process is forwarded to the server child. */
+/** The child inherits the full environment (PATH/HOME for spawned CLIs); AFTERMATH_* always wins. */
 const childEnv = (token: string, version: string): Record<string, string> => {
-  const forwarded: Record<string, string> = {};
+  const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
-    if (key.startsWith(ENV_PREFIX) && value !== undefined) forwarded[key] = value;
+    if (value !== undefined) env[key] = value;
   }
-  return { ...forwarded, AFTERMATH_TOKEN: token, AFTERMATH_VERSION: version };
+  return { ...env, AFTERMATH_TOKEN: token, AFTERMATH_VERSION: version };
 };
 
 type ReadyMessage = { type: "ready"; port: number } | { type: "failed"; message: string };

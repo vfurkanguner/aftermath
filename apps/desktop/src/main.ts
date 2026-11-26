@@ -24,6 +24,7 @@ if (!app.requestSingleInstanceLock()) {
     server?.child.kill();
   });
 
+  // The server lives with the window: quitting here avoids an orphaned server.
   app.on("window-all-closed", () => app.quit());
 
   void app.whenReady().then(async () => {

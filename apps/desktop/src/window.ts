@@ -1,5 +1,5 @@
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { BrowserWindow } from "electron";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -28,6 +28,7 @@ h1{font-size:18px}pre{color:#ef4444;white-space:pre-wrap}</style></head>
 export const openWindow = async (
   server: ServerEndpoint | { error: string },
 ): Promise<BrowserWindow> => {
+  const failure = "error" in server ? server.error : undefined;
   const endpoint = "error" in server ? undefined : server;
   const win = new BrowserWindow({
     width: WIDTH,
@@ -49,12 +50,25 @@ export const openWindow = async (
         : [],
     },
   });
-  if (!endpoint) {
+  // Nothing the renderer does may open a window or leave the app's own page, and
+  // denied URLs are never handed to the external browser.
+  const rendererUrl = process.env.AFTERMATH_RENDERER_URL;
+  const builtUrl = pathToFileURL(WEB_INDEX).href;
+  const isAllowed = (url: string): boolean => {
+    if (rendererUrl) return new URL(url).origin === new URL(rendererUrl).origin;
+    return url === builtUrl;
+  };
+  const guard = (event: { preventDefault(): void }, url: string) => {
+    if (!isAllowed(url)) event.preventDefault();
+  };
+  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.on("will-navigate", (event) => guard(event, event.url));
+  win.webContents.on("will-redirect", (event) => guard(event, event.url));
+  if (failure !== undefined) {
     console.error("[desktop] showing error page");
-    await win.loadURL(errorPage((server as { error: string }).error));
+    await win.loadURL(errorPage(failure));
     return win;
   }
-  const rendererUrl = process.env.AFTERMATH_RENDERER_URL;
   if (rendererUrl) await win.loadURL(rendererUrl);
   else await win.loadFile(WEB_INDEX);
   return win;
