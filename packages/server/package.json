@@ -3,6 +3,13 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "build": "vp build",
     "typecheck": "tsc -p tsconfig.json"
-  }
+  },
+  "dependencies": {
+    "@aftermath/contracts": "workspace:*",
+    "@effect/platform-node": "^4.1.6",
+    "effect": "4.1.6"
+  },
+  "devDependencies": {}
 }

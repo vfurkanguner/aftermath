@@ -1,0 +1,23 @@
+import { defineConfig } from "vite-plus";
+
+export default defineConfig({
+  build: {
+    ssr: true,
+    target: "node22",
+    outDir: "dist",
+    emptyOutDir: true,
+    lib: {
+      entry: { main: "src/main.ts", standalone: "src/standalone.ts" },
+      formats: ["es"],
+    },
+    rollupOptions: { output: { entryFileNames: "[name].js" } },
+  },
+  ssr: {
+    noExternal: [
+      "effect",
+      "@aftermath/contracts",
+      "@effect/platform-node",
+      "@effect/platform-node-shared",
+    ],
+  },
+});

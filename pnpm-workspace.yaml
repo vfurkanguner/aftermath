@@ -3,3 +3,5 @@ packages:
   - packages/*
 minimumReleaseAgeExclude:
   - effect@4.1.6
+  - '@effect/platform-node-shared@4.1.6'
+  - '@effect/platform-node@4.1.6'

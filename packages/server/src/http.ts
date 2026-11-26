@@ -1,0 +1,81 @@
+import { timingSafeEqual } from "node:crypto";
+import { createServer } from "node:http";
+import { AppRpcs, RPC_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
+import { NodeHttpServer } from "@effect/platform-node";
+import { Context, Data, Effect, Layer, Scope } from "effect";
+import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
+import { RpcSerialization, RpcServer } from "effect/rpc";
+import { LOOPBACK_HOST } from "./config.js";
+import { makeAppHandlers } from "./handlers/app.js";
+
+const HTTP_UNAUTHORIZED = 401;
+
+export class ServerStartError extends Data.TaggedError("ServerStartError")<{
+  readonly message: string;
+  readonly cause?: unknown;
+}> {}
+
+export interface StartServerOptions {
+  readonly token: string;
+  readonly dataDir: string;
+  readonly version: string;
+}
+
+const tokensMatch = (given: string | null, expected: string): boolean => {
+  if (given === null) return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+};
+
+// Runs for every request including the WebSocket upgrade; a refusal is written
+// straight to the socket, so the upgrade never completes.
+const tokenGuard = (token: string) =>
+  HttpRouter.middleware(
+    (effect) =>
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const given = new URL(request.url, "http://localhost").searchParams.get(TOKEN_QUERY_PARAM);
+        if (!tokensMatch(given, token)) {
+          return HttpServerResponse.empty({ status: HTTP_UNAUTHORIZED });
+        }
+        return yield* effect;
+      }),
+    { global: true },
+  );
+
+export const startServer = (
+  opts: StartServerOptions,
+): Effect.Effect<{ readonly port: number }, ServerStartError> =>
+  Effect.gen(function* () {
+    const handlers = makeAppHandlers({
+      version: opts.version,
+      dataDir: opts.dataDir,
+      startedAt: new Date().toISOString(),
+    });
+    const rpc = RpcServer.layerHttp({ group: AppRpcs, path: RPC_PATH, protocol: "websocket" }).pipe(
+      Layer.provide(handlers),
+      Layer.provide(RpcSerialization.layerJson),
+    );
+    const app = rpc.pipe(Layer.provide(tokenGuard(opts.token)));
+    const serverLayer = HttpRouter.serve(app, { disableListenLog: true }).pipe(
+      Layer.provideMerge(
+        NodeHttpServer.layer(() => createServer(), { port: 0, host: LOOPBACK_HOST }),
+      ),
+    );
+    // The server lives for the process lifetime.
+    const context = yield* Layer.buildWithScope(serverLayer, Scope.makeUnsafe());
+    const server = Context.get(context, HttpServer.HttpServer);
+    if (server.address._tag === "UnixPathAddress") {
+      return yield* Effect.fail(
+        new ServerStartError({ message: "server is not listening on a TCP port" }),
+      );
+    }
+    return { port: server.address.port };
+  }).pipe(
+    Effect.mapError((cause) =>
+      cause instanceof ServerStartError
+        ? cause
+        : new ServerStartError({ message: String(cause), cause }),
+    ),
+  );
