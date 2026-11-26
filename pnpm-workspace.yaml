@@ -3,9 +3,10 @@ packages:
   - packages/*
 minimumReleaseAgeExclude:
   - effect@4.1.6
-  - '@effect/platform-node-shared@4.1.6'
-  - '@effect/platform-node@4.1.6'
+  - "@effect/platform-node-shared@4.1.6"
+  - "@effect/platform-node@4.1.6"
 overrides:
+  # Bump together with vite-plus.
   vite: npm:@voidzero-dev/vite-plus-core@8.3.8001
 allowBuilds:
   electron: true

@@ -1,0 +1,9 @@
+{
+  "processesScanned": 689,
+  "appProcesses": 5,
+  "rendererProcesses": 1,
+  "serverPidSeen": true,
+  "argvLinesContainingToken": 0,
+  "serverEnvVisible": true,
+  "argvOrEnvLinesContainingToken": 0
+}

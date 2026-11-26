@@ -1,0 +1,5 @@
+{
+  "path": "/rpc",
+  "wrongTokenStatus": 401,
+  "noTokenStatus": 401
+}

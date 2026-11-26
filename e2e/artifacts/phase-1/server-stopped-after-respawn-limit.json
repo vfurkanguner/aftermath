@@ -1,0 +1,11 @@
+{
+  "port": 55981,
+  "serversKilled": 4,
+  "distinctServerPids": 4,
+  "respawnLogLines": [
+    "[desktop] server exited (code 0), respawning (1/3)",
+    "[desktop] server exited (code 0), respawning (2/3)",
+    "[desktop] server exited (code 0), respawning (3/3)"
+  ],
+  "listeningAfterStop": []
+}

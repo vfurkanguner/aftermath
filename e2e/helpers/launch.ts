@@ -18,6 +18,8 @@ export type Launched = {
   page: Page;
   /** Not-yet-existing subdir of a temp dir; the app must create it. */
   dataDir: string;
+  /** Everything the main process (and the server it inherits stdio to) wrote so far. */
+  output: () => string;
   /** Closes the app and removes the temp dir. */
   cleanup: () => Promise<void>;
 };
@@ -41,15 +43,37 @@ export async function launchApp(
 ): Promise<Launched> {
   const temp = opts.dataDir ? undefined : makeTempRoot();
   const dataDir = opts.dataDir ?? temp!.dataDir;
-  const app = await _electron.launch({
-    executablePath: electronBinary(),
-    args: [MAIN_JS],
-    env: { ...(process.env as Record<string, string>), AFTERMATH_DATA_DIR: dataDir, ...env },
-  });
-  const page = await app.firstWindow();
-  const cleanup = async () => {
-    await app.close().catch(() => undefined);
+  const removeTemp = () => {
     if (temp) removeTempRoot(temp.root);
   };
-  return { app, page, dataDir, cleanup };
+  let app: ElectronApplication;
+  try {
+    app = await _electron.launch({
+      executablePath: electronBinary(),
+      args: [MAIN_JS],
+      env: { ...(process.env as Record<string, string>), AFTERMATH_DATA_DIR: dataDir, ...env },
+    });
+  } catch (error) {
+    removeTemp();
+    throw error;
+  }
+  let output = "";
+  const collect = (chunk: Buffer) => {
+    output += chunk.toString("utf8");
+  };
+  app.process().stdout?.on("data", collect);
+  app.process().stderr?.on("data", collect);
+  const cleanup = async () => {
+    await app.close().catch(() => undefined);
+    removeTemp();
+  };
+  let page: Page;
+  try {
+    page = await app.firstWindow();
+  } catch (error) {
+    // Nothing else holds this app: close it and drop the temp dir before rethrowing.
+    await cleanup();
+    throw error;
+  }
+  return { app, page, dataDir, output: () => output, cleanup };
 }

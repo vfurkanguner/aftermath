@@ -1,0 +1,6 @@
+{
+  "port": 55927,
+  "lsofListenLines": [
+    "Electron  97032  vfg   26u  IPv4 0x17ba7adaeb19b2b7      0t0  TCP 127.0.0.1:55927 (LISTEN)"
+  ]
+}
