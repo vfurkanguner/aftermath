@@ -21,14 +21,21 @@ const OPEN_TIMEOUT = Duration.seconds(3);
 /**
  * Effect RPC client over a browser WebSocket. Scoped: the socket lives for
  * the enclosing scope. Transient-error retries are off so a dead server fails
- * the call and the caller owns the reconnect policy.
+ * the call and the caller owns the reconnect policy. `onDisconnect` runs each time
+ * the socket closes or fails to open, so a drop is seen at once, not on the next call.
  */
-export const rpcClient = (config: AftermathConfig) =>
+export const rpcClient = (
+  config: AftermathConfig,
+  onDisconnect: Effect.Effect<void> = Effect.void,
+) =>
   Effect.gen(function* () {
     const protocol = RpcClient.layerProtocolSocket({ retryTransientErrors: false }).pipe(
       Layer.provide(Socket.layerWebSocket(rpcUrl(config), { openTimeout: OPEN_TIMEOUT })),
       Layer.provide(Socket.layerWebSocketConstructorGlobal),
       Layer.provide(RpcSerialization.layerJson),
+      Layer.provide(
+        Layer.succeed(RpcClient.ConnectionHooks, { onConnect: Effect.void, onDisconnect }),
+      ),
     );
     // Build the protocol into the CALLER's scope. `Effect.provide(layer)` would
     // build it in a private scope that closes as soon as `make` returns, which

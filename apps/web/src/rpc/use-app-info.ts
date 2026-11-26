@@ -1,5 +1,5 @@
 import type { AppInfo } from "@aftermath/contracts";
-import { Cause, Duration, Effect } from "effect";
+import { Cause, Deferred, Duration, Effect } from "effect";
 import { useEffect, useState } from "react";
 import { rpcClient } from "./client";
 
@@ -17,7 +17,7 @@ const CALL_TIMEOUT = Duration.seconds(3);
 
 /**
  * Connects, reads app info, then re-asks every 2 s as a liveness probe. Any
- * failure (socket drop, timeout) flips to `disconnected` and retries every 2 s.
+ * failure (socket drop, timeout) flips to `disconnected` at once and retries every 2 s.
  * Without `window.aftermath` (plain browser) it stays `disconnected`.
  */
 export function useAppInfo(): AppInfoState {
@@ -32,13 +32,26 @@ export function useAppInfo(): AppInfoState {
 
     const session = Effect.scoped(
       Effect.gen(function* () {
-        const client = yield* rpcClient(config);
+        // The protocol would quietly redial a dropped socket between probes; a drop must
+        // show as `disconnected` (a restarted server is a different server), so it ends
+        // the session instead.
+        const dropped = yield* Deferred.make<void>();
+        const client = yield* rpcClient(
+          config,
+          Deferred.succeed(dropped, undefined).pipe(Effect.asVoid),
+        );
         const ask = client.GetAppInfo({}).pipe(Effect.timeout(CALL_TIMEOUT));
-        for (;;) {
-          const info = yield* ask;
-          setState({ status: "connected", info });
-          yield* Effect.sleep(RECONNECT_EVERY);
-        }
+        const probe = Effect.gen(function* () {
+          for (;;) {
+            const info = yield* ask;
+            setState({ status: "connected", info });
+            yield* Effect.sleep(RECONNECT_EVERY);
+          }
+        });
+        const onDrop = Deferred.await(dropped).pipe(
+          Effect.andThen(Effect.sync(() => console.warn("[aftermath] server connection closed"))),
+        );
+        yield* Effect.raceFirst(probe, onDrop);
       }),
     );
 
