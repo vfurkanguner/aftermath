@@ -24,12 +24,15 @@ const OPEN_TIMEOUT = Duration.seconds(3);
  * the call and the caller owns the reconnect policy.
  */
 export const rpcClient = (config: AftermathConfig) =>
-  RpcClient.make(AppRpcs).pipe(
-    Effect.provide(
-      RpcClient.layerProtocolSocket({ retryTransientErrors: false }).pipe(
-        Layer.provide(Socket.layerWebSocket(rpcUrl(config), { openTimeout: OPEN_TIMEOUT })),
-        Layer.provide(Socket.layerWebSocketConstructorGlobal),
-        Layer.provide(RpcSerialization.layerJson),
-      ),
-    ),
-  );
+  Effect.gen(function* () {
+    const protocol = RpcClient.layerProtocolSocket({ retryTransientErrors: false }).pipe(
+      Layer.provide(Socket.layerWebSocket(rpcUrl(config), { openTimeout: OPEN_TIMEOUT })),
+      Layer.provide(Socket.layerWebSocketConstructorGlobal),
+      Layer.provide(RpcSerialization.layerJson),
+    );
+    // Build the protocol into the CALLER's scope. `Effect.provide(layer)` would
+    // build it in a private scope that closes as soon as `make` returns, which
+    // interrupts the protocol's forked socket loop before it ever dials.
+    const context = yield* Layer.build(protocol);
+    return yield* RpcClient.make(AppRpcs).pipe(Effect.provideContext(context));
+  });

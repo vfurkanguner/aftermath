@@ -1,5 +1,5 @@
 import type { AppInfo } from "@aftermath/contracts";
-import { Duration, Effect } from "effect";
+import { Cause, Duration, Effect } from "effect";
 import { useEffect, useState } from "react";
 import { rpcClient } from "./client";
 
@@ -8,6 +8,9 @@ export interface AppInfoState {
   readonly status: ServerStatus;
   readonly info?: AppInfo;
 }
+
+/** Never let the per-launch token reach a log line. */
+const redact = (text: string): string => text.replace(/token=[^&\s"')]+/g, "token=<redacted>");
 
 const RECONNECT_EVERY = Duration.seconds(2);
 const CALL_TIMEOUT = Duration.seconds(3);
@@ -41,7 +44,13 @@ export function useAppInfo(): AppInfoState {
 
     const loop = Effect.gen(function* () {
       for (;;) {
-        yield* Effect.ignore(session);
+        yield* session.pipe(
+          Effect.catchCause((cause) =>
+            Effect.sync(() =>
+              console.warn("[aftermath] server connection failed:", redact(Cause.pretty(cause))),
+            ),
+          ),
+        );
         // A fresh object drops the stale `info`; status stays disconnected until a call succeeds.
         setState({ status: "disconnected" });
         yield* Effect.sleep(RECONNECT_EVERY);
