@@ -1,16 +1,20 @@
 {
   "name": "@aftermath/desktop",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
+  "main": "dist/main.js",
   "scripts": {
     "build": "vp build && AFTERMATH_DESKTOP_ENTRY=preload vp build",
     "dev": "node dev.mjs",
     "typecheck": "tsc -p tsconfig.json"
   },
+  "dependencies": {
+    "@aftermath/contracts": "workspace:*",
+    "effect": "4.1.6"
+  },
   "devDependencies": {
     "@types/node": "^26.6.10",
     "electron": "45.5.0"
-  },
-  "version": "0.1.0",
-  "main": "dist/main.js"
+  }
 }

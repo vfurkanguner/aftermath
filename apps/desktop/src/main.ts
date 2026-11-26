@@ -1,7 +1,7 @@
 import path from "node:path";
 import { app, type BrowserWindow } from "electron";
-import { startServerProcess, type RunningServer } from "./server-process.js";
-import { openWindow } from "./window.js";
+import { superviseServer, type SupervisedServer } from "./server-process.js";
+import { openWindow, showError, STOPPED_TITLE } from "./window.js";
 
 // Tests (and anyone overriding the data dir) get an Electron profile inside it too,
 // so the single-instance lock never collides with a real install. Must precede the lock.
@@ -13,20 +13,29 @@ const APP_VERSION = __AFTERMATH_VERSION__;
 // Undocumented but present; keeps app.getVersion() in agreement with the baked-in version.
 (app as unknown as { setVersion?: (v: string) => void }).setVersion?.(APP_VERSION);
 
-let server: RunningServer | undefined;
+let server: SupervisedServer | undefined;
 let window: BrowserWindow | undefined;
+/** Set when the server stopped for good before the window existed. */
+let stoppedWith: string | undefined;
+
+/** The server is gone for good: replace the shell with the "Server stopped" page. */
+const onServerStopped = (lastError: string): void => {
+  if (window && !window.isDestroyed()) void showError(window, STOPPED_TITLE, lastError);
+  else stoppedWith = lastError;
+};
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on("second-instance", () => {
+    console.error("[desktop] second-instance: focusing window");
     if (!window) return;
     if (window.isMinimized()) window.restore();
     window.focus();
   });
 
   app.on("before-quit", () => {
-    server?.child.kill();
+    server?.stop();
   });
 
   // The server lives with the window: quitting here avoids an orphaned server.
@@ -34,9 +43,12 @@ if (!app.requestSingleInstanceLock()) {
 
   void app.whenReady().then(async () => {
     try {
-      server = await startServerProcess(APP_VERSION);
-      console.error(`[desktop] server ready on port ${server.port} (version ${APP_VERSION})`);
-      window = await openWindow(server);
+      server = await superviseServer(APP_VERSION, onServerStopped);
+      console.error(
+        `[desktop] server ready on port ${server.endpoint.port} (version ${APP_VERSION})`,
+      );
+      window = await openWindow(server.endpoint);
+      if (stoppedWith !== undefined) await showError(window, STOPPED_TITLE, stoppedWith);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.error(`[desktop] server failed to start: ${message}`);

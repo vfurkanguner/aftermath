@@ -1,29 +1,72 @@
 // Dev runner: web dev server + Electron against it. No extra dependencies.
+// Each child runs in its own process group (`detached`), and the whole group is
+// signalled on the way out, so `vp run`'s grandchildren (the Vite server) and
+// Electron's helpers never outlive this script.
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 
 const WEB_URL = "http://localhost:5173";
 const WAIT_MS = 30_000;
+const POLL_MS = 300;
 const require = createRequire(import.meta.url);
 const electronPath = require("electron");
-const run = (cmd, args, opts) => spawn(cmd, args, { stdio: "inherit", ...opts });
-
 const vp = process.env.VP_BIN ?? "vp";
-const sh = (cmd) => new Promise((res, rej) => run("sh", ["-c", cmd]).on("exit", (c) => (c === 0 ? res() : rej(new Error(cmd)))));
 
-await sh(`${vp} run --filter @aftermath/server build && ${vp} run --filter @aftermath/desktop build`);
+/** @type {import("node:child_process").ChildProcess[]} */
+const groups = [];
+const run = (cmd, args, opts) => {
+  const child = spawn(cmd, args, { stdio: "inherit", detached: true, ...opts });
+  groups.push(child);
+  return child;
+};
+// Signal the group even if its leader already exited: grandchildren may remain.
+const killGroup = (child) => {
+  if (child.pid === undefined) return;
+  try {
+    process.kill(-child.pid, "SIGTERM");
+  } catch {
+    // group already gone
+  }
+};
+let exiting = false;
+const shutdown = (code) => {
+  if (exiting) return;
+  exiting = true;
+  for (const child of groups) killGroup(child);
+  process.exit(code);
+};
+process.on("SIGINT", () => shutdown(0));
+process.on("SIGTERM", () => shutdown(0));
+
+// A finished build step leaves nothing behind; drop its group so a recycled pid is never signalled.
+const sh = (cmd) =>
+  new Promise((res, rej) => {
+    const child = run("sh", ["-c", cmd]);
+    child.on("exit", (c) => {
+      groups.splice(groups.indexOf(child), 1);
+      if (c === 0) res();
+      else rej(new Error(cmd));
+    });
+  });
+
+await sh(
+  `${vp} run --filter @aftermath/server build && ${vp} run --filter @aftermath/desktop build`,
+);
 const web = run(vp, ["run", "--filter", "@aftermath/web", "dev"]);
+web.on("exit", (code) => {
+  console.error(`[dev] web dev server exited (${code ?? "signal"})`);
+  shutdown(code ?? 1);
+});
 
 const deadline = Date.now() + WAIT_MS;
 while (Date.now() < deadline) {
-  try { if ((await fetch(WEB_URL)).ok) break; } catch {}
-  await new Promise((r) => setTimeout(r, 300));
+  try {
+    if ((await fetch(WEB_URL)).ok) break;
+  } catch {}
+  await new Promise((r) => setTimeout(r, POLL_MS));
 }
 
 const electron = run(electronPath, ["dist/main.js"], {
   env: { ...process.env, AFTERMATH_RENDERER_URL: WEB_URL },
 });
-const stop = () => { web.kill(); electron.kill(); process.exit(0); };
-electron.on("exit", (code) => { web.kill(); process.exit(code ?? 0); });
-process.on("SIGINT", stop);
-process.on("SIGTERM", stop);
+electron.on("exit", (code) => shutdown(code ?? 0));

@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { defineConfig } from "vite-plus";
 
-const { version } = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")) as {
+const { version } = JSON.parse(
+  readFileSync(new URL("./package.json", import.meta.url), "utf8"),
+) as {
   version: string;
 };
 
@@ -28,4 +30,7 @@ export default defineConfig({
       output: { entryFileNames: entry === "preload" ? "[name].cjs" : "[name].js" },
     },
   },
+  // `electron dist/main.js` runs from the build output: contracts is TypeScript source and
+  // effect must resolve without node_modules, so both are bundled into main.
+  ssr: { noExternal: ["effect", "@aftermath/contracts"] },
 });

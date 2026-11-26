@@ -1,6 +1,9 @@
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { BrowserWindow } from "electron";
+import { RPC_PATH } from "@aftermath/contracts";
+import { app, BrowserWindow } from "electron";
+import { CONFIG_CHANNEL, type RendererConfig } from "./ipc.js";
+import type { ServerEndpoint } from "./server-process.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const BACKGROUND = "#0d0d0d";
@@ -9,22 +12,31 @@ const HEIGHT = 900;
 const MIN_WIDTH = 960;
 const MIN_HEIGHT = 600;
 const WEB_INDEX = path.resolve(here, "../../web/dist/index.html");
+export const BOOT_FAILED_TITLE = "Server failed to start";
+export const STOPPED_TITLE = "Server stopped";
+const NO_CONFIG: RendererConfig = { serverUrl: "", token: "" };
 
-export interface ServerEndpoint {
-  readonly port: number;
-  readonly token: string;
-}
-
-const errorPage = (message: string): string => {
-  const escaped = message.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  const html = `<!doctype html><html><head><meta charset="utf-8"><title>Server failed to start</title>
+const errorPage = (title: string, message: string): string => {
+  const escape = (s: string) =>
+    s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${escape(title)}</title>
 <style>body{background:${BACKGROUND};color:#ececec;font:14px -apple-system,system-ui,sans-serif;padding:64px}
 h1{font-size:18px}pre{color:#ef4444;white-space:pre-wrap}</style></head>
-<body><h1>Server failed to start</h1><pre>${escaped}</pre></body></html>`;
+<body><h1>${escape(title)}</h1><pre>${escape(message)}</pre></body></html>`;
   return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
 };
 
-/** Opens the window. `server` is null when the server failed: the error page is shown instead. */
+/** Replaces whatever the window shows with an error page. */
+export const showError = async (win: BrowserWindow, title: string, message: string) => {
+  console.error(`[desktop] showing error page: ${title}`);
+  await win.loadURL(errorPage(title, message));
+};
+
+/** Dev-only override; a packaged app always loads its own build. */
+const rendererUrl = (): string | undefined =>
+  app.isPackaged ? undefined : process.env.AFTERMATH_RENDERER_URL || undefined;
+
+/** Opens the window. On `{ error }` the server failed to boot: the error page is shown instead. */
 export const openWindow = async (
   server: ServerEndpoint | { error: string },
 ): Promise<BrowserWindow> => {
@@ -42,22 +54,24 @@ export const openWindow = async (
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
-      additionalArguments: endpoint
-        ? [
-            `--aftermath-server-url=ws://127.0.0.1:${endpoint.port}/rpc`,
-            `--aftermath-token=${endpoint.token}`,
-          ]
-        : [],
     },
+  });
+  // The preload asks for the endpoint synchronously; only this window's main frame
+  // gets it (webContents.ipc never sees other windows' messages).
+  const config: RendererConfig = endpoint
+    ? { serverUrl: `ws://127.0.0.1:${endpoint.port}${RPC_PATH}`, token: endpoint.token }
+    : NO_CONFIG;
+  win.webContents.ipc.on(CONFIG_CHANNEL, (event) => {
+    event.returnValue = event.senderFrame?.parent === null ? config : NO_CONFIG;
   });
   // Nothing the renderer does may open a window or leave the app's own page, and
   // denied URLs are never handed to the external browser.
-  const rendererUrl = process.env.AFTERMATH_RENDERER_URL;
+  const devUrl = rendererUrl();
   const builtUrl = pathToFileURL(WEB_INDEX).href;
   const isAllowed = (url: string): boolean => {
-    if (!rendererUrl) return url === builtUrl;
+    if (!devUrl) return url === builtUrl;
     try {
-      return new URL(url).origin === new URL(rendererUrl).origin;
+      return new URL(url).origin === new URL(devUrl).origin;
     } catch {
       return false; // fail closed on anything unparseable
     }
@@ -69,11 +83,10 @@ export const openWindow = async (
   win.webContents.on("will-navigate", (event) => guard(event, event.url));
   win.webContents.on("will-redirect", (event) => guard(event, event.url));
   if (failure !== undefined) {
-    console.error("[desktop] showing error page");
-    await win.loadURL(errorPage(failure));
+    await showError(win, BOOT_FAILED_TITLE, failure);
     return win;
   }
-  if (rendererUrl) await win.loadURL(rendererUrl);
+  if (devUrl) await win.loadURL(devUrl);
   else await win.loadFile(WEB_INDEX);
   return win;
 };
