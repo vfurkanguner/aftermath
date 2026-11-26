@@ -8,6 +8,11 @@ import { openWindow } from "./window.js";
 const dataDir = process.env.AFTERMATH_DATA_DIR;
 if (dataDir) app.setPath("userData", path.join(dataDir, "electron"));
 
+declare const __AFTERMATH_VERSION__: string;
+const APP_VERSION = __AFTERMATH_VERSION__;
+// Undocumented but present; keeps app.getVersion() in agreement with the baked-in version.
+(app as unknown as { setVersion?: (v: string) => void }).setVersion?.(APP_VERSION);
+
 let server: RunningServer | undefined;
 let window: BrowserWindow | undefined;
 
@@ -29,8 +34,8 @@ if (!app.requestSingleInstanceLock()) {
 
   void app.whenReady().then(async () => {
     try {
-      server = await startServerProcess(app.getVersion());
-      console.error(`[desktop] server ready on port ${server.port}`);
+      server = await startServerProcess(APP_VERSION);
+      console.error(`[desktop] server ready on port ${server.port} (version ${APP_VERSION})`);
       window = await openWindow(server);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

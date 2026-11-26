@@ -1,10 +1,18 @@
+import { readFileSync } from "node:fs";
 import { defineConfig } from "vite-plus";
+
+const { version } = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")) as {
+  version: string;
+};
 
 // Main is ESM (dist/main.js); the sandboxed preload must be CommonJS (dist/preload.cjs).
 // Two lib builds can't share one config, so `build` runs this config once per entry.
 const entry = process.env.AFTERMATH_DESKTOP_ENTRY === "preload" ? "preload" : "main";
 
 export default defineConfig({
+  // `electron dist/main.js` has no package.json at the app path, so app.getVersion() would
+  // report Electron's version. The desktop version is baked in at build time instead.
+  define: { __AFTERMATH_VERSION__: JSON.stringify(version) },
   build: {
     ssr: true,
     target: "node22",
