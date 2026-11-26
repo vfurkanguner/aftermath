@@ -55,18 +55,21 @@ export const boot = (env: NodeJS.ProcessEnv): Effect.Effect<Booted> =>
  * SIGINT, which close the listener and exit 0. Any failure reports `failed` and
  * exits 1.
  */
-export const runEntry = (report: (message: SERVER_READY) => void): void => {
-  const fail = (message: string): never => {
-    try {
-      report({ type: "failed", message });
-    } finally {
-      process.exit(EXIT_FAILED);
-    }
+/** Resolves once the message has been handed off and may safely precede an exit. */
+export type Report = (message: SERVER_READY) => Promise<void> | void;
+
+export const runEntry = (report: Report): void => {
+  const exitAfterReport = (message: SERVER_READY): void => {
+    Promise.resolve()
+      .then(() => report(message))
+      .catch(() => undefined)
+      .finally(() => process.exit(EXIT_FAILED));
   };
+  const fail = (message: string): void => exitAfterReport({ type: "failed", message });
   Effect.runPromise(boot(process.env))
     .then(({ result, close }) => {
-      report(encodeReady(result));
-      if (result.type === "failed") process.exit(EXIT_FAILED);
+      if (result.type === "failed") return exitAfterReport(encodeReady(result));
+      void report(encodeReady(result));
       for (const signal of SHUTDOWN_SIGNALS) {
         process.once(signal, () => {
           Effect.runPromise(close).finally(() => process.exit(EXIT_OK));

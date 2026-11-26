@@ -11,4 +11,10 @@ if (parentPort === undefined) {
   process.exit(1);
 }
 
-runEntry((message) => parentPort.postMessage(message));
+// postMessage has no flush callback; give the IPC channel a moment before an exit.
+const POST_FLUSH_MS = 100;
+
+runEntry(async (message) => {
+  parentPort.postMessage(message);
+  await new Promise((resolve) => setTimeout(resolve, POST_FLUSH_MS));
+});
