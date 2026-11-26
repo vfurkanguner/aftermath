@@ -1,6 +1,14 @@
 import { runEntry } from "./boot.js";
 
-// Electron utilityProcess entry: the parent port carries SERVER_READY.
-runEntry((message) =>
-  (process as { parentPort?: { postMessage(m: unknown): void } }).parentPort?.postMessage(message),
-);
+// Electron's utilityProcess adds `parentPort` to `process`; plain Node has none.
+interface ParentPort {
+  postMessage(message: unknown): void;
+}
+const { parentPort } = process as NodeJS.Process & { parentPort?: ParentPort };
+
+if (parentPort === undefined) {
+  console.error("main.js must run inside an Electron utilityProcess (no parentPort)");
+  process.exit(1);
+}
+
+runEntry((message) => parentPort.postMessage(message));

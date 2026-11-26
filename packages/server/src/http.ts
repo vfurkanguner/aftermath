@@ -2,7 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
 import { AppRpcs, RPC_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { NodeHttpServer } from "@effect/platform-node";
-import { Context, Data, Effect, Layer, Scope } from "effect";
+import { Context, Data, Effect, Exit, Layer, Scope } from "effect";
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { RpcSerialization, RpcServer } from "effect/rpc";
 import { LOOPBACK_HOST } from "./config.js";
@@ -19,6 +19,12 @@ export interface StartServerOptions {
   readonly token: string;
   readonly dataDir: string;
   readonly version: string;
+}
+
+export interface RunningServer {
+  readonly port: number;
+  /** Stops the listener and releases every server resource. */
+  readonly close: Effect.Effect<void>;
 }
 
 const tokensMatch = (given: string | null, expected: string): boolean => {
@@ -46,7 +52,7 @@ const tokenGuard = (token: string) =>
 
 export const startServer = (
   opts: StartServerOptions,
-): Effect.Effect<{ readonly port: number }, ServerStartError> =>
+): Effect.Effect<RunningServer, ServerStartError> =>
   Effect.gen(function* () {
     const handlers = makeAppHandlers({
       version: opts.version,
@@ -63,15 +69,20 @@ export const startServer = (
         NodeHttpServer.layer(() => createServer(), { port: 0, host: LOOPBACK_HOST }),
       ),
     );
-    // The server lives for the process lifetime.
-    const context = yield* Layer.buildWithScope(serverLayer, Scope.makeUnsafe());
+    // The server lives until `close` runs (process shutdown).
+    const scope = Scope.makeUnsafe();
+    const close = Scope.close(scope, Exit.void);
+    const context = yield* Layer.buildWithScope(serverLayer, scope).pipe(
+      Effect.tapError(() => close),
+    );
     const server = Context.get(context, HttpServer.HttpServer);
     if (server.address._tag === "UnixPathAddress") {
+      yield* close;
       return yield* Effect.fail(
         new ServerStartError({ message: "server is not listening on a TCP port" }),
       );
     }
-    return { port: server.address.port };
+    return { port: server.address.port, close };
   }).pipe(
     Effect.mapError((cause) =>
       cause instanceof ServerStartError
