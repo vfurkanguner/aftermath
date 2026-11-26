@@ -3,6 +3,14 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "build": "vp build && AFTERMATH_DESKTOP_ENTRY=preload vp build",
+    "dev": "node dev.mjs",
     "typecheck": "tsc -p tsconfig.json"
-  }
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.10",
+    "electron": "45.5.0"
+  },
+  "version": "0.1.0",
+  "main": "dist/main.js"
 }
