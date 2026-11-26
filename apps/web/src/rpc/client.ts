@@ -8,7 +8,7 @@ export interface AftermathConfig {
   readonly token: string;
 }
 
-/** `ws://host:port/rpc?token=...` from the preload-injected http origin. */
+/** `ws://127.0.0.1:port/rpc?token=...` from the preload's `serverUrl` (already `ws://…/rpc`). */
 export const rpcUrl = ({ serverUrl, token }: AftermathConfig): string => {
   const url = new URL(RPC_PATH, serverUrl);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";

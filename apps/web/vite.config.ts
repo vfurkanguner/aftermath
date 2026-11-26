@@ -1,15 +1,52 @@
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vite-plus";
+import { defineConfig, type Plugin } from "vite-plus";
+
+const DEV_PORT = 5173;
+
+/** Directives both modes share. The renderer only ever talks to the loopback server. */
+const COMMON_CSP = [
+  "default-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "media-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "frame-src 'none'",
+];
+/** The built app, loaded from file://. */
+const BUILD_CSP = [...COMMON_CSP, "script-src 'self'", "connect-src ws://127.0.0.1:*"];
+/**
+ * Dev only: the React Refresh preamble is an inline module script, and Vite's HMR
+ * client opens a WebSocket back to the dev server.
+ */
+const DEV_CSP = [
+  ...COMMON_CSP,
+  "script-src 'self' 'unsafe-inline'",
+  `connect-src 'self' ws://127.0.0.1:* ws://localhost:${DEV_PORT}`,
+];
+
+/** Injects the CSP meta for one mode only, so a build never carries dev allowances. */
+const csp = (apply: "serve" | "build", directives: readonly string[]): Plugin => ({
+  name: `aftermath-csp-${apply}`,
+  apply,
+  transformIndexHtml: () => [
+    {
+      tag: "meta",
+      attrs: { "http-equiv": "Content-Security-Policy", content: directives.join("; ") },
+      injectTo: "head-prepend",
+    },
+  ],
+});
 
 // `base: "./"` keeps asset URLs relative: Electron loads dist/index.html via file://.
 export default defineConfig({
   base: "./",
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), csp("serve", DEV_CSP), csp("build", BUILD_CSP)],
   resolve: {
     alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) },
   },
-  server: { port: 5173, strictPort: true },
+  server: { port: DEV_PORT, strictPort: true },
   build: { outDir: "dist", emptyOutDir: true },
 });
