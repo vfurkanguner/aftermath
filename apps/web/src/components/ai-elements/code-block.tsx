@@ -73,6 +73,10 @@ const getHighlighter = (): Promise<Highlighter> => {
 const isBundled = (language: string): language is BundledLanguage =>
   Object.hasOwn(bundledLanguages, language);
 
+const ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;" };
+const plainHtml = (code: string): string =>
+  `<pre><code>${code.replace(/[&<>]/g, (c) => ESCAPES[c] ?? c)}</code></pre>`;
+
 export async function highlightCode(
   code: string,
   language: BundledLanguage,
@@ -110,7 +114,10 @@ export const CodeBlock = ({
       .then((result) => {
         if (live) setHtml(result);
       })
-      .catch(() => {});
+      .catch(() => {
+        // Plain monospace text beats an empty block.
+        if (live) setHtml(plainHtml(code));
+      });
     return () => {
       live = false;
     };

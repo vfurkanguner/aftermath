@@ -1,7 +1,8 @@
 import { Loader } from "@/components/ai-elements/loader";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
-import type { PartView, TurnView } from "@/data/thread-view";
+import type { PartView, TurnState, TurnView } from "@/data/thread-view";
+import { useState } from "react";
 import { code } from "@streamdown/code";
 import { ApprovalCard } from "./approval-card";
 import { ToolRow } from "./tool-row";
@@ -11,31 +12,42 @@ const streamdownPlugins = { code };
 const INTERRUPTED_BY_USER = "Interrupted";
 const INTERRUPTED_BY_RESTART = "Interrupted — the app was closed";
 
+function ReasoningPart({ text, streaming }: { text: string; streaming: boolean }) {
+  // Frozen at mount: AI Elements auto-closes only while defaultOpen is true,
+  // so a block that streamed live collapses once, and a historical one starts closed.
+  const [openAtMount] = useState(streaming);
+  return (
+    <div data-testid="reasoning">
+      <Reasoning isStreaming={streaming} defaultOpen={openAtMount}>
+        <ReasoningTrigger />
+        <ReasoningContent>{text}</ReasoningContent>
+      </Reasoning>
+    </div>
+  );
+}
+
 function Part({
   threadId,
   part,
   streaming,
+  agentLabel,
+  turnState,
 }: {
   threadId: string;
   part: PartView;
   streaming: boolean;
+  agentLabel: string;
+  turnState: TurnState;
 }) {
   switch (part.kind) {
     case "text":
       return <MessageResponse plugins={streamdownPlugins}>{part.text}</MessageResponse>;
     case "reasoning":
-      return (
-        <div data-testid="reasoning">
-          <Reasoning isStreaming={streaming} defaultOpen={streaming}>
-            <ReasoningTrigger />
-            <ReasoningContent>{part.text}</ReasoningContent>
-          </Reasoning>
-        </div>
-      );
+      return <ReasoningPart text={part.text} streaming={streaming} />;
     case "tool":
       return <ToolRow part={part} />;
     case "approval":
-      return <ApprovalCard threadId={threadId} part={part} />;
+      return <ApprovalCard threadId={threadId} part={part} agentLabel={agentLabel} turnState={turnState} />;
   }
 }
 
@@ -51,7 +63,15 @@ const partKey = (part: PartView): string => {
   }
 };
 
-export function Turn({ threadId, turn }: { threadId: string; turn: TurnView }) {
+export function Turn({
+  threadId,
+  turn,
+  agentLabel,
+}: {
+  threadId: string;
+  turn: TurnView;
+  agentLabel: string;
+}) {
   const running = turn.state === "running";
   const lastIndex = turn.parts.length - 1;
   return (
@@ -69,6 +89,8 @@ export function Turn({ threadId, turn }: { threadId: string; turn: TurnView }) {
               threadId={threadId}
               part={part}
               streaming={running && i === lastIndex}
+              agentLabel={agentLabel}
+              turnState={turn.state}
             />
           ))}
           {running ? (

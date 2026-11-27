@@ -106,7 +106,20 @@ export interface StartThreadInput {
   text: string;
 }
 
-export const startThread = async (input: StartThreadInput): Promise<string | null> => {
+/** Text of a first message whose send failed after its thread was created. */
+const unsent = new Map<string, string>();
+/** Takes (and forgets) the unsent first message of a thread, to refill its composer. */
+export const takeUnsent = (threadId: string): string | null => {
+  const text = unsent.get(threadId) ?? null;
+  unsent.delete(threadId);
+  return text;
+};
+
+export type StartThreadResult =
+  | { status: "failed" }
+  | { status: "created"; threadId: string; sent: boolean };
+
+export const startThread = async (input: StartThreadInput): Promise<StartThreadResult> => {
   set({ error: null });
   const before = state.selection;
   const created = await call((c) =>
@@ -120,14 +133,17 @@ export const startThread = async (input: StartThreadInput): Promise<string | nul
   );
   if (!created.ok) {
     fail("Could not start chat", created.error);
-    return null;
+    return { status: "failed" };
   }
   const threadId = created.value.id;
   const sent = await call((c) => c.SendMessage({ threadId, text: input.text }));
-  if (!sent.ok) fail("Could not send message", sent.error);
+  if (!sent.ok) {
+    fail("Could not send message", sent.error);
+    unsent.set(threadId, input.text);
+  }
   // The thread stays even if the first send failed; only steal focus if the user has not moved.
   if (state.selection === before) set({ selection: { kind: "thread", threadId } });
-  return threadId;
+  return { status: "created", threadId, sent: sent.ok };
 };
 
 export const send = async (threadId: string, text: string): Promise<boolean> => {

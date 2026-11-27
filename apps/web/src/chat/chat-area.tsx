@@ -13,12 +13,12 @@ import { Turn } from "./turn";
 
 type ChatSelection = Extract<Selection, { kind: "draft" | "thread" }>;
 
-function ThreadTurns({ threadId }: { threadId: string }) {
+function ThreadTurns({ threadId, agentLabel }: { threadId: string; agentLabel: string }) {
   const view = useThread(threadId);
   return (
     <>
       {view.turns.map((turn) => (
-        <Turn key={turn.turnId} threadId={threadId} turn={turn} />
+        <Turn key={turn.turnId} threadId={threadId} turn={turn} agentLabel={agentLabel} />
       ))}
     </>
   );
@@ -78,7 +78,10 @@ export function ChatArea({ selection }: { selection: ChatSelection }) {
       ) : (
         <Conversation className="w-full min-h-0 flex-1">
           <ConversationContent className="mx-auto w-full max-w-[768px] gap-8 px-6">
-            <ThreadTurns threadId={threadId} />
+            <ThreadTurns
+              threadId={threadId}
+              agentLabel={agents.find((a) => a.id === agentId)?.label ?? "The agent"}
+            />
           </ConversationContent>
           <ConversationScrollButton />
         </Conversation>

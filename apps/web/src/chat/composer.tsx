@@ -16,7 +16,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { interrupt, send, setMode, startThread, useSidebarError } from "@/data/store";
+import { interrupt, send, setMode, startThread, takeUnsent } from "@/data/store";
 import { MODE_LABEL } from "./chat-header";
 
 export interface DraftValues {
@@ -40,13 +40,15 @@ const PLACEHOLDER = "Ask Aftermath to build something…";
 const nextMode = (m: PermissionMode): PermissionMode => (m === "auto" ? "ask" : "auto");
 
 export function Composer({ agents, target }: { agents: AgentInfo[]; target: ComposerTarget }) {
-  const [text, setText] = useState("");
-  const error = useSidebarError();
+  // A first message that failed to send after its thread was created comes back here.
+  const [text, setText] = useState(() => (target.kind === "thread" ? takeUnsent(target.threadId) : null) ?? "");
   const isDraft = target.kind === "draft";
   const running = target.kind === "thread" && target.running;
   const values = isDraft ? target.draft : target;
   const agent = agents.find((a) => a.id === values.agent);
   const noProject = isDraft && target.projectId === null;
+
+  const restore = (body: string) => setText((t) => (t === "" ? body : t));
 
   const submit = async () => {
     const body = text.trim();
@@ -56,15 +58,17 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
       if (target.projectId === null) return;
       // A non-null id does not mean the message was sent: a failed first send
       // still creates the thread, and the store reports it through `error`.
-      await startThread({
+      const result = await startThread({
         projectId: target.projectId,
         agent: target.draft.agent,
         model: target.draft.model,
         permissionMode: target.draft.mode,
         text: body,
       });
-    } else {
-      await send(target.threadId, body);
+      // If the thread exists, the text is restored by the thread's composer instead.
+      if (result.status === "failed") restore(body);
+    } else if (!(await send(target.threadId, body))) {
+      restore(body);
     }
   };
 
@@ -75,11 +79,6 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
 
   return (
     <div className="w-full max-w-[768px] px-6 pb-6">
-      {error === null ? null : (
-        <div data-testid="composer-error" className="pb-2 text-xs text-danger">
-          {error}
-        </div>
-      )}
       <div data-testid="composer">
         <PromptInput
           onSubmit={() => void submit()}
@@ -136,6 +135,9 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
                       {m.label}
                     </SelectItem>
                   ))}
+                  {agent?.models.some((m) => m.id === values.model) ? null : (
+                    <SelectItem value={values.model}>{values.model}</SelectItem>
+                  )}
                 </SelectContent>
               </Select>
               <Button

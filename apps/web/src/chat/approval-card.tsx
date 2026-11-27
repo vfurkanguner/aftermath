@@ -1,6 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { respond } from "@/data/store";
-import type { Decision, PartView } from "@/data/thread-view";
+import type { Decision, PartView, TurnState } from "@/data/thread-view";
 import { toolSummary } from "./tool-summary";
 
 type ApprovalPart = Extract<PartView, { kind: "approval" }>;
@@ -15,7 +15,21 @@ const DECISION_LABEL: Record<Decision, string> = {
 const reasonLine = (part: ApprovalPart): string | null =>
   part.reason === "outside-cwd" ? `Writes outside the project: ${part.path ?? "unknown path"}` : null;
 
-export function ApprovalCard({ threadId, part }: { threadId: string; part: ApprovalPart }) {
+export function ApprovalCard({
+  threadId,
+  part,
+  agentLabel,
+  turnState,
+}: {
+  threadId: string;
+  part: ApprovalPart;
+  agentLabel: string;
+  turnState: TurnState;
+}) {
+  // A request still pending in a turn that ended can never be answered.
+  const decision: Decision | null =
+    part.decision ?? (turnState === "running" ? null : "cancelled");
+  const outsideCwd = part.reason === "outside-cwd";
   const reason = reasonLine(part);
   const decide = (decision: "approve" | "approve-always" | "deny") =>
     void respond(threadId, part.requestId, decision);
@@ -24,15 +38,15 @@ export function ApprovalCard({ threadId, part }: { threadId: string; part: Appro
       data-testid="approval-card"
       className="mb-4 flex flex-col gap-2 rounded-xl border border-border bg-surface p-4 text-sm"
     >
-      <div className="font-medium text-text">Claude wants to run `{part.toolName}`</div>
+      <div className="font-medium text-text">{agentLabel} wants to run `{part.toolName}`</div>
       <div className="break-all text-text-muted">{toolSummary(part.toolName, part.input)}</div>
       {reason === null ? null : <div className="text-text-muted">{reason}</div>}
-      {part.decision === null ? (
+      {decision === null ? (
         <div className="flex flex-wrap gap-2 pt-1">
           <Button data-testid="approval-approve" size="sm" onClick={() => decide("approve")}>
             Approve
           </Button>
-          {part.allowAlways ? (
+          {part.allowAlways && !outsideCwd ? (
             <Button
               data-testid="approval-approve-always"
               size="sm"
@@ -48,7 +62,7 @@ export function ApprovalCard({ threadId, part }: { threadId: string; part: Appro
         </div>
       ) : (
         <div data-testid="approval-decision" className="pt-1 text-text-muted">
-          {DECISION_LABEL[part.decision]}
+          {DECISION_LABEL[decision]}
         </div>
       )}
     </div>
