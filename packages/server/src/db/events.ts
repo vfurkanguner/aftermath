@@ -72,6 +72,8 @@ export const openTurns = () =>
       ORDER BY s.thread_id, s.seq`;
     const result: OpenTurn[] = [];
     for (const turn of open) {
+      // INDEXED BY hard-fails without migration 0004's index; without it the planner walks the
+      // thread's whole primary-key range (thread_id=? alone) once per open turn.
       const pending = yield* sql<{ requestId: string }>`
         SELECT json_extract(r.body, '$.requestId') AS requestId
         FROM messages r INDEXED BY messages_type_thread_turn

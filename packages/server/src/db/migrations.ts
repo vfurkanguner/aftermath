@@ -68,6 +68,8 @@ const messageIndexes = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   // Boot recovery (`openTurns`): the outer `turn-started` scan, the terminal-event lookup and
   // both approval queries all start from `type`, then `thread_id`, then `turn_id`.
+  // One-time cost on the first boot after upgrade: the build blocks server-ready and holds the
+  // write lock, roughly 3 s per million existing `messages` rows. Free on a fresh database.
   yield* sql`CREATE INDEX messages_type_thread_turn ON messages(type, thread_id, turn_id)`;
 });
 

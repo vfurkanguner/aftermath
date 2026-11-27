@@ -19,7 +19,7 @@ import {
 import { LONG_THREAD_SEED, onlyProjectId, seedLongThread, seedOpenTurn } from "./helpers/seed";
 
 /*
- * Task 6 (phase 4b): SQLite durability level and the boot index. Three tests, all on a real
+ * Task 6 (phase 4b): SQLite durability level and the boot index. Four tests, all on a real
  * built app and a real seeded database (500 turns, as the owner's big one).
  *  - query-plans-use-indexes: EXPLAIN QUERY PLAN of the verbatim queries of `events.ts`.
  *  - pragmas-applied: what the running server reports for `journal_mode` and `synchronous`.
@@ -118,40 +118,166 @@ function planOf(db: DatabaseSync, sql: string, params: (string | number)[]): str
   return rows.map((r) => r.detail);
 }
 
+type Plans = { after: string[]; openTurns: string[]; pendingApprovals: string[] };
+
+/** The three plans' `detail` rows from the running app's own SQLite (Electron's Node), read-only. */
+async function plansInElectron(
+  launched: Launched,
+  dbFile: string,
+  threadId: string,
+  turnId: string,
+): Promise<{ sqliteVersion: string; plans: Plans }> {
+  return launched.app.evaluate(
+    (_electron, arg) => {
+      const { DatabaseSync: Db } = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
+      const db = new Db(arg.dbFile, { readOnly: true });
+      try {
+        const plan = (sql: string, params: (string | number)[]) =>
+          (db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params) as { detail: string }[]).map((r) => r.detail);
+        const version = (db.prepare("SELECT sqlite_version() AS v").get() as { v: string }).v;
+        return {
+          sqliteVersion: version,
+          plans: {
+            after: plan(arg.afterSql, [arg.threadId, 0]),
+            openTurns: plan(arg.openTurnsSql, []),
+            pendingApprovals: plan(arg.pendingSql, [arg.threadId, arg.turnId]),
+          },
+        };
+      } finally {
+        db.close();
+      }
+    },
+    { dbFile, threadId, turnId, afterSql: AFTER_SQL, openTurnsSql: OPEN_TURNS_SQL, pendingSql: PENDING_SQL },
+  );
+}
+
+/** What matters of a plan, not SQLite's exact wording: seeks on the right index, and no SCAN. */
+function expectIndexedPlans(plans: Plans): void {
+  const idx = (d: string) => new RegExp(`USING (COVERING )?INDEX ${BOOT_INDEX}\\b`).test(d);
+  expect(plans.after.some((d) => /SEARCH .* USING (COVERING )?INDEX sqlite_autoindex_messages_1 \(thread_id=\? AND seq>\?\)/.test(d))).toBe(true);
+  expect(plans.after.some((d) => d.startsWith("SCAN"))).toBe(false);
+  // Boot recovery: the outer turn-started scan and the terminal lookup both ride the new index.
+  expect(plans.openTurns.some((d) => /^SEARCH s /.test(d) && idx(d) && d.includes("type=?"))).toBe(true);
+  expect(plans.openTurns.some((d) => /^SEARCH t /.test(d) && idx(d))).toBe(true);
+  expect(plans.openTurns.some((d) => d.startsWith("SCAN"))).toBe(false);
+  // Both approval queries (the pending request and its resolution) use it too.
+  expect(plans.pendingApprovals.some((d) => /^SEARCH r /.test(d) && idx(d))).toBe(true);
+  expect(plans.pendingApprovals.some((d) => /^SEARCH v /.test(d) && idx(d))).toBe(true);
+  expect(plans.pendingApprovals.some((d) => d.startsWith("SCAN"))).toBe(false);
+}
+
 test("query-plans-use-indexes", async () => {
   test.setTimeout(TEST_TIMEOUT_MS);
   const { dataDir, threadId, rows } = await seededDataDir();
-  const db = new DatabaseSync(join(dataDir, DB_FILE), { readOnly: true });
+  const dbFile = join(dataDir, DB_FILE);
+  const db = new DatabaseSync(dbFile, { readOnly: true });
+  let turnId: string;
+  let runner: Plans;
+  let runnerVersion: string;
   try {
     const open = db.prepare(OPEN_TURNS_SQL).all() as { threadId: string; turnId: string }[];
     expect(open).toHaveLength(1);
-    const turnId = open[0]!.turnId;
-
-    const after = planOf(db, AFTER_SQL, [threadId, 0]);
-    const openTurns = planOf(db, OPEN_TURNS_SQL, []);
-    const pending = planOf(db, PENDING_SQL, [threadId, turnId]);
-    perfReporter.evidence("query-plans-use-indexes", {
-      test: "query-plans-use-indexes",
-      seededRows: rows,
-      index: BOOT_INDEX,
-      plans: { after, openTurns, pendingApprovals: pending },
-    });
-
-    // Replay: the primary key (thread_id, seq): a seek, no scan, no sorter.
-    expect(after).toEqual(["SEARCH messages USING INDEX sqlite_autoindex_messages_1 (thread_id=? AND seq>?)"]);
-
-    // Boot recovery: the outer turn-started scan and the terminal lookup both ride the new index.
-    expect(openTurns).toContain(`SEARCH s USING INDEX ${BOOT_INDEX} (type=?)`);
-    expect(openTurns).toContain(`SEARCH t USING COVERING INDEX ${BOOT_INDEX} (type=? AND thread_id=? AND turn_id=?)`);
-    expect(openTurns.some((d) => d.startsWith("SCAN"))).toBe(false);
-
-    // Both approval queries (the pending request and its resolution) use it too.
-    expect(pending).toContain(`SEARCH r USING INDEX ${BOOT_INDEX} (type=? AND thread_id=? AND turn_id=?)`);
-    expect(pending).toContain(`SEARCH v USING INDEX ${BOOT_INDEX} (type=? AND thread_id=?)`);
-    expect(pending.some((d) => d.startsWith("SCAN"))).toBe(false);
+    turnId = open[0]!.turnId;
+    runner = {
+      after: planOf(db, AFTER_SQL, [threadId, 0]),
+      openTurns: planOf(db, OPEN_TURNS_SQL, []),
+      pendingApprovals: planOf(db, PENDING_SQL, [threadId, turnId]),
+    };
+    runnerVersion = (db.prepare("SELECT sqlite_version() AS v").get() as { v: string }).v;
   } finally {
     db.close();
   }
+  // The shipped server runs in Electron's Node: its SQLite is the one whose plans count.
+  const launched = await perf(dataDir);
+  await connected(launched.page);
+  const electron = await plansInElectron(launched, dbFile, threadId, turnId);
+  await screenshot(launched.page, "query-plans-use-indexes", "connected");
+  perfReporter.evidence("query-plans-use-indexes", {
+    test: "query-plans-use-indexes",
+    seededRows: rows,
+    index: BOOT_INDEX,
+    sqliteVersions: { electron: electron.sqliteVersion, testRunnerNode: runnerVersion },
+    plansElectron: electron.plans,
+    plansTestRunner: runner,
+  });
+  expectIndexedPlans(electron.plans);
+  expectIndexedPlans(runner);
+});
+
+/** The database as it was at schema 0003: no boot index, no 0004 ledger row. The app is closed. */
+function downgradeTo0003(dataDir: string): void {
+  const db = new DatabaseSync(join(dataDir, DB_FILE));
+  try {
+    db.exec(`DROP INDEX ${BOOT_INDEX}`);
+    db.exec("DELETE FROM effect_sql_migrations WHERE migration_id = 4");
+  } finally {
+    db.close();
+  }
+}
+
+const hasBootIndex = (dataDir: string): boolean => {
+  const db = new DatabaseSync(join(dataDir, DB_FILE), { readOnly: true });
+  try {
+    const idx = db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='index' AND name = ?").get(BOOT_INDEX) as {
+      n: number;
+    };
+    const ledger = db
+      .prepare("SELECT COUNT(*) AS n FROM effect_sql_migrations WHERE migration_id = 4")
+      .get() as { n: number };
+    return Number(idx.n) === 1 && Number(ledger.n) === 1;
+  } finally {
+    db.close();
+  }
+};
+
+test("upgrade-path-builds-index", async () => {
+  test.setTimeout(TEST_TIMEOUT_MS * 2);
+  const { dataDir, threadId, rows, conditions } = await seededDataDir();
+  expect(hasBootIndex(dataDir)).toBe(true);
+
+  const bootOnce = async (): Promise<{ serverReadyMs: number; connectedMs: number }> => {
+    const launched = await perf(dataDir);
+    const { page, launchedAt } = launched;
+    const connectedAt = (await (
+      await page.waitForFunction(
+        () => {
+          const text = document.querySelector('[data-testid="server-status"]')?.textContent ?? "";
+          return text.startsWith("Connected") ? performance.timeOrigin + performance.now() : false;
+        },
+        undefined,
+        { polling: POLL_INTERVAL_MS, timeout: CONNECT_TIMEOUT_MS },
+      )
+    ).jsonValue()) as number;
+    const offset = await clockOffset(page);
+    const readyAt = await serverStartedAt(page);
+    const result = { serverReadyMs: readyAt - launchedAt, connectedMs: connectedAt - offset - launchedAt };
+    await launched.app.close();
+    return result;
+  };
+
+  // Steady state: index already there, one open turn to recover.
+  const steady = await bootOnce();
+  // Upgrade: the same rows at schema 0003, so 0004 builds its index over real data at boot.
+  seedOpenTurn(dataDir, threadId);
+  downgradeTo0003(dataDir);
+  expect(hasBootIndex(dataDir)).toBe(false);
+  const upgrade = await bootOnce();
+  expect(hasBootIndex(dataDir)).toBe(true);
+
+  const migrationCostMs = upgrade.serverReadyMs - steady.serverReadyMs;
+  perfEvidence(
+    "upgrade-path-builds-index",
+    [{ steady, upgrade }],
+    {
+      seededRows: rows,
+      steadyServerReadyMs: steady.serverReadyMs,
+      upgradeServerReadyMs: upgrade.serverReadyMs,
+      // A one-time cost (the first boot after upgrade), not a per-boot one.
+      oneTimeMigrationCostMs: migrationCostMs,
+    },
+    conditions,
+  );
+  expect(Number.isFinite(migrationCostMs)).toBe(true);
 });
 
 test("pragmas-applied", async () => {
