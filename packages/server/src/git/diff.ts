@@ -89,6 +89,8 @@ const GLOBAL_FLAGS = [
   "-c",
   "index.sparse=false",
   "-c",
+  "submodule.recurse=false",
+  "-c",
   `core.bigFileThreshold=${DIFF_UNTRACKED_MAX_BYTES}`,
 ] as const;
 /**
@@ -105,12 +107,15 @@ const DIFF_FLAGS = [
   "--src-prefix=a/",
   "--dst-prefix=b/",
   "--submodule=short",
+  // Never enter a submodule: its dirty check would spawn git there, under ITS config
+  // (filters this run did not empty). A moved submodule commit is still reported.
+  "--ignore-submodules=dirty",
 ] as const;
 
 export type DiffBaseSpec = { readonly kind: "head" };
 export type DiffMode = "summary" | "full";
 
-type GitFailure = "exit" | "timeout" | "overflow" | "missing";
+type GitFailure = "exit" | "timeout" | "overflow" | "missing" | "unsupported";
 
 /** Internal: why one git call did not succeed. Mapped to `DiffFailed` at the top. */
 class GitRunError {
@@ -146,6 +151,8 @@ const baseEnv = (): NodeJS.ProcessEnv => {
   }
   env.GIT_OPTIONAL_LOCKS = "0";
   env.GIT_LITERAL_PATHSPECS = "1";
+  // A partial clone never fetches a missing object (git >= 2.44; older git: see run()).
+  env.GIT_NO_LAZY_FETCH = "1";
   env.LC_ALL = "C";
   return env;
 };
@@ -252,7 +259,9 @@ const toDiffFailed = (e: GitRunError): DiffFailed =>
           ? "output-too-large"
           : e.failure === "missing"
             ? "git-missing"
-            : "git-error",
+            : e.failure === "unsupported"
+              ? "unsupported-repo"
+              : "git-error",
   });
 
 /** A filesystem step of the run itself (temp dir) failing reads as a git-error, never a defect. */
@@ -408,6 +417,46 @@ const resolveBaseSha = (workdir: string, env: NodeJS.ProcessEnv, _base: DiffBase
     // An unborn branch exits non-zero: no base commit.
     Effect.catchIf(isExit, () => Effect.succeed(null)),
   );
+
+/** GIT_NO_LAZY_FETCH is honoured from this version on. */
+const NO_LAZY_FETCH_MIN: readonly [number, number] = [2, 44];
+const TRUE_VALUES = new Set(["true", "yes", "on", "1"]);
+
+/** Whether the repo is a partial clone (missing objects would be fetched on demand). */
+const isPartialClone = (workdir: string, env: NodeJS.ProcessEnv) =>
+  runGit(
+    workdir,
+    ["config", "-z", "--get-regexp", "^(extensions\\.partialclone|remote\\..*\\.promisor)$"],
+    { env, maxBuffer: SMALL_MAX_BYTES },
+  ).pipe(
+    Effect.catchIf(isExit, () => Effect.succeed(Buffer.alloc(0))), // exit 1: neither set
+    Effect.flatMap(splitNul),
+    Effect.map(({ tokens }) =>
+      tokens.some((entry) => {
+        const nl = entry.indexOf("\n");
+        const key = nl === -1 ? entry : entry.slice(0, nl);
+        const value = nl === -1 ? "true" : entry.slice(nl + 1).toLowerCase();
+        return key === "extensions.partialclone" ? value !== "" : TRUE_VALUES.has(value);
+      }),
+    ),
+  );
+
+let gitVersion: readonly [number, number] | null = null;
+/** `git version` as [major, minor], cached for the process. Unparseable reads as [0, 0]. */
+const gitVersionOf = (workdir: string, env: NodeJS.ProcessEnv) =>
+  gitVersion !== null
+    ? Effect.succeed(gitVersion)
+    : runGit(workdir, ["version"], { env, maxBuffer: SMALL_MAX_BYTES }).pipe(
+        Effect.map((out) => {
+          const m = /(\d+)\.(\d+)/.exec(out.toString("utf8"));
+          const v: readonly [number, number] = m ? [Number(m[1]), Number(m[2])] : [0, 0];
+          gitVersion = v;
+          return v;
+        }),
+      );
+
+const versionAtLeast = (v: readonly [number, number], min: readonly [number, number]) =>
+  v[0] > min[0] || (v[0] === min[0] && v[1] >= min[1]);
 
 /** Names of every filter driver configured at any scope (read-only `git config`). */
 const filterDriversOf = (workdir: string, env: NodeJS.ProcessEnv) =>
@@ -857,6 +906,14 @@ const run = (
       Effect.catchIf(isExit, () => Effect.succeed(false)),
     );
     if (!top) return { state: "no-git" as const };
+    // A partial clone on a git that ignores GIT_NO_LAZY_FETCH could fetch (network, and the
+    // repo's ssh/credential/uploadpack config): refused, fail closed.
+    if (yield* isPartialClone(workdir, ownerEnv)) {
+      const version = yield* gitVersionOf(workdir, ownerEnv);
+      if (!versionAtLeast(version, NO_LAZY_FETCH_MIN)) {
+        return yield* Effect.fail(new GitRunError("unsupported"));
+      }
+    }
 
     const sha = yield* resolveBaseSha(workdir, ownerEnv, base);
     // The empty tree of this repo's hash algorithm; `hash-object` without -w writes nothing.

@@ -72,7 +72,14 @@ export const DiffResult = Schema.Union([
 export type DiffResult = typeof DiffResult.Type;
 
 export class DiffFailed extends Schema.TaggedError<DiffFailed>()("DiffFailed", {
-  reason: Schema.Literals(["timeout", "git-error", "output-too-large", "git-missing"]),
+  reason: Schema.Literals([
+    "timeout",
+    "git-error",
+    "output-too-large",
+    "git-missing",
+    /** A partial clone on a git too old for GIT_NO_LAZY_FETCH: refused rather than fetch. */
+    "unsupported-repo",
+  ]),
 }) {}
 
 export const ReviewRpcs = RpcGroup.make(
