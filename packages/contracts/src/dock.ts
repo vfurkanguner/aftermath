@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { NonNegativeInt } from "./domain.js";
 import { DbError, NotFound } from "./errors.js";
@@ -31,6 +31,11 @@ export const DockPanelParams = Schema.Union([
 ]);
 export type DockPanelParams = typeof DockPanelParams.Type;
 
+const decodePanelParams = Schema.decodeUnknownOption(DockPanelParams);
+/** Decodes a dockview panel's `params`; `null` when they are not a known panel. Never throws. */
+export const decodeDockPanelParams = (u: unknown): DockPanelParams | null =>
+  Option.getOrNull(decodePanelParams(u));
+
 /** A versioned envelope; `dockview` is dockview's `SerializedDockview`, opaque to the server. */
 export const DockLayout = Schema.Struct({
   version: Schema.Literal(LAYOUT_VERSION),
@@ -40,26 +45,35 @@ export type DockLayout = typeof DockLayout.Type;
 
 export const ProjectHead = Schema.Union([
   Schema.Struct({ state: Schema.Literal("branch"), name: Schema.String }),
-  /** `sha` is 7 hex characters. */
-  Schema.Struct({ state: Schema.Literal("detached"), sha: Schema.String }),
+  /** `sha` is an abbreviated commit id: 7 to 40 lowercase hex characters. */
+  Schema.Struct({
+    state: Schema.Literal("detached"),
+    sha: Schema.String.check(Schema.isPattern(/^[0-9a-f]{7,40}$/)),
+  }),
   Schema.Struct({ state: Schema.Literal("no-git") }),
   Schema.Struct({ state: Schema.Literal("missing") }),
 ]);
 export type ProjectHead = typeof ProjectHead.Type;
 
+/** `bytes` is the UTF-8 byte length of `JSON.stringify(layout)`, the whole envelope. */
 export class LayoutTooLarge extends Schema.TaggedError<LayoutTooLarge>()("LayoutTooLarge", {
   bytes: NonNegativeInt,
   max: NonNegativeInt,
 }) {}
 
 export const DockRpcs = RpcGroup.make(
-  /** `null` when nothing has been saved yet. */
+  /**
+   * `null` when nothing has been saved yet. A stored row that does not parse, or whose
+   * version is not `LAYOUT_VERSION`, is also returned as `null`; the next `SaveLayout`
+   * overwrites it.
+   */
   Rpc.make("GetLayout", { payload: {}, success: Schema.NullOr(DockLayout), error: DbError }),
   /** Replaces the `LAYOUT_ID` row. */
   Rpc.make("SaveLayout", {
     payload: { layout: DockLayout },
     error: Schema.Union([LayoutTooLarge, DbError]),
   }),
+  /** A git failure (not installed, timeout, permissions) maps to `no-git`, never a defect. */
   Rpc.make("GetProjectHead", {
     payload: { projectId: Schema.String },
     success: ProjectHead,
