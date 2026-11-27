@@ -99,11 +99,17 @@ const ThreadUsage = memo(function ThreadUsage({ usage }: { usage: UsageTotals })
   const tokens = usage.inputTokens + usage.outputTokens;
   const partial = usage.unknownCostTurns > 0;
   const turns = `${usage.turns} ${usage.turns === 1 ? "turn" : "turns"}`;
+  const cost =
+    usage.costUsd === null
+      ? "cost unknown"
+      : `${formatCostExact(usage.costUsd)}${partial ? " or more" : ""}`;
+  const exact = `${formatTokensExact(tokens)} tokens (${formatTokensExact(usage.inputTokens)} in, ${formatTokensExact(usage.outputTokens)} out) · ${cost} · ${turns}`;
   return (
     <span
       data-testid="chat-usage"
-      title={`${formatTokensExact(tokens)} tokens (${formatTokensExact(usage.inputTokens)} in, ${formatTokensExact(usage.outputTokens)} out) · ${formatCostExact(usage.costUsd)}${partial ? " or more" : ""} · ${turns}`}
-      className="shrink-0 tabular-nums"
+      title={exact}
+      aria-label={exact}
+      className="shrink-0 tabular-nums @max-[420px]/panel:hidden"
     >
       {`${formatTokens(tokens)} tokens · ${formatCost(usage.costUsd, partial)}`}
     </span>
@@ -140,6 +146,7 @@ export const ChatHeader = memo(function ChatHeader({
   // The thread's status is the refresh key: the branch re-reads when each turn ends.
   const head = useProjectHead(projectId, `${threadId ?? ""}:${running}`);
   const branch = branchLabel(head);
+  const showUsage = usage !== undefined && usage.turns > 0;
   const modelLabel = agent?.models.find((m) => m.id === modelId)?.label ?? modelId;
   return (
     <header
@@ -169,7 +176,7 @@ export const ChatHeader = memo(function ChatHeader({
       <span data-testid="chat-agent" className="truncate @max-[420px]/panel:hidden">
         {`${agent?.label ?? "Agent"} · ${modelLabel}`}
       </span>
-      {usage !== undefined && usage.turns > 0 ? (
+      {showUsage ? (
         <span className="ml-auto flex shrink-0 items-center">
           <ThreadUsage usage={usage} />
         </span>
@@ -177,7 +184,7 @@ export const ChatHeader = memo(function ChatHeader({
       <Badge
         data-testid="chat-mode-badge"
         variant="secondary"
-        className={cn("shrink-0 rounded-full", !(usage !== undefined && usage.turns > 0) && "ml-auto")}
+        className={cn("shrink-0 rounded-full", !showUsage && "ml-auto")}
       >
         {MODE_LABEL[mode]}
       </Badge>

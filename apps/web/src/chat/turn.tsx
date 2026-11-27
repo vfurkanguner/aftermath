@@ -174,7 +174,12 @@ function TurnImpl({ threadId, turn, agentLabel }: TurnProps) {
           ) : null}
         </MessageContent>
       </Message>
-      {turn.usage === null ? null : <TurnUsage usage={turn.usage} />}
+      {/* Pulled up from the gap-6 stack so it reads as part of the message (gap-2 = 8px). */}
+      {turn.usage === null ? null : (
+        <div className="-mt-4">
+          <TurnUsage usage={turn.usage} />
+        </div>
+      )}
     </div>
   );
 }

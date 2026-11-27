@@ -1,5 +1,5 @@
 import type { TurnUsageView } from "@/data/thread-view";
-import { memo, useState } from "react";
+import { memo, useId, useState } from "react";
 import {
   formatCost,
   formatCostExact,
@@ -33,6 +33,7 @@ const exactOrNone = (n: number | null): string => (n === null ? UNKNOWN : format
  */
 export const TurnUsage = memo(function TurnUsage({ usage }: { usage: TurnUsageView }) {
   const [open, setOpen] = useState(false);
+  const detailId = useId();
   const cost = formatCostExact(usage.costUsd);
   const rows: ReadonlyArray<readonly [string, string]> = [
     ["Input", formatTokensExact(usage.inputTokens)],
@@ -49,6 +50,7 @@ export const TurnUsage = memo(function TurnUsage({ usage }: { usage: TurnUsageVi
         type="button"
         data-testid="turn-usage"
         aria-expanded={open}
+        aria-controls={detailId}
         onClick={() => setOpen((o) => !o)}
         className="text-xs text-text-muted hover:text-text"
       >
@@ -56,6 +58,7 @@ export const TurnUsage = memo(function TurnUsage({ usage }: { usage: TurnUsageVi
       </button>
       {open ? (
         <dl
+          id={detailId}
           data-testid="turn-usage-detail"
           className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-0.5 text-xs text-text-muted"
         >
