@@ -14,7 +14,7 @@
   "perf-four-streams.typingLatencyMaxMs": { "max": 50, "unit": "ms", "hard": false },
   "perf-four-streams.keyToFrameP95Ms": { "max": 33, "unit": "ms", "hard": false },
   "perf-four-streams.wsFramesPerSecPerStream": { "max": 35, "unit": "frames/s", "hard": false },
-  "perf-four-streams.rowsPerTurn": { "relativeTo": "baseline", "factor": 0.25, "unit": "rows", "hard": false },
+  "perf-four-streams.rowsPerTurn": { "relativeTo": "baseline", "factor": 0.5, "relaxedFrom": 0.25, "reason": "Owner ruling (Task 5): DELTA_COALESCE_MS stays 32 for smooth streaming; rows are bounded below by stream length / window (measured 415-430 at 32 ms vs 1006 baseline), so 0.25x needs a ~64 ms window.", "unit": "rows", "hard": false },
   "perf-four-streams.appendP95Ms": { "max": 5, "unit": "ms", "hard": false },
 
   "perf-long-thread.openMs": { "max": 800, "unit": "ms", "hard": false },

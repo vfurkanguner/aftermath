@@ -29,6 +29,8 @@ import { LONG_THREAD_SEED, onlyProjectId, replyHeading, seedLongThread, turnText
 const { screenshot, evidence, record, writeReport } = createReporter("phase-4b");
 const here = dirname(fileURLToPath(import.meta.url));
 const BASELINE_FILE = resolve(here, "perf/baseline.json");
+const BUDGETS_FILE = resolve(here, "perf/budgets.json");
+const ROWS_BUDGET_KEY = "perf-four-streams.rowsPerTurn";
 const DB_FILE = "aftermath.db";
 
 const UI_TIMEOUT_MS = 10_000;
@@ -37,8 +39,6 @@ const STREAM_DONE_TIMEOUT_MS = 60_000;
 const OPEN_TIMEOUT_MS = 30_000;
 const LONG_TEST_TIMEOUT_MS = 120_000;
 const SEEDED_TEST_TIMEOUT_MS = 180_000;
-/** `rowsPerTurn` budget: at most this share of the baseline's. */
-const ROWS_BUDGET_SHARE = 0.25;
 /** Stop is clicked this far into a `LONG_FIXTURE` reply, inside a coalescing window. */
 const STOP_AFTER_MS = 2_000;
 /** A hang step's text shows within this long of `turn-running`, flushed by the window timer. */
@@ -187,11 +187,19 @@ function fixtureReply(fixture: string, prompt: string): string {
     .join("");
 }
 
+/** `rowsPerTurn` budget: at most this share of the baseline's (`budgets.json`'s factor). */
+function rowsBudgetShare(): number {
+  const budgets = JSON.parse(readFileSync(BUDGETS_FILE, "utf8")) as Record<string, { factor?: number }>;
+  const factor = budgets[ROWS_BUDGET_KEY]?.factor;
+  if (factor === undefined) throw new Error(`budgets.json has no factor for ${ROWS_BUDGET_KEY}`);
+  return factor;
+}
+
 function baselineRowsPerTurn(): number {
   const baseline = JSON.parse(readFileSync(BASELINE_FILE, "utf8")) as {
     metrics: Record<string, { median: number }>;
   };
-  const median = baseline.metrics["perf-four-streams.rowsPerTurn"]?.median;
+  const median = baseline.metrics[ROWS_BUDGET_KEY]?.median;
   if (median === undefined) throw new Error("baseline.json has no perf-four-streams.rowsPerTurn");
   return median;
 }
@@ -234,8 +242,9 @@ test("coalesced-text-is-exact", async () => {
   expect(persisted.startsWith(`Long ${prompt}:\n\n`)).toBe(true);
   expect(persisted).toBe(expected);
   const baselineRows = baselineRowsPerTurn();
+  const rowsShare = rowsBudgetShare();
   expect(deltaRows).toBeGreaterThan(0);
-  expect(deltaRows).toBeLessThanOrEqual(ROWS_BUDGET_SHARE * baselineRows);
+  expect(deltaRows).toBeLessThanOrEqual(rowsShare * baselineRows);
   const seqs = threadSeqs(dataDir, threadId);
   expect(seqs).toEqual(seqs.map((_, i) => i + 1));
 
@@ -269,7 +278,7 @@ test("coalesced-text-is-exact", async () => {
     exact: persisted === expected,
     deltaRows,
     baselineRowsPerTurn: baselineRows,
-    rowsBudget: ROWS_BUDGET_SHARE * baselineRows,
+    rowsBudget: rowsShare * baselineRows,
     turnRows: rows.length,
     threadSeqsGapless: true,
     liveCounts,
