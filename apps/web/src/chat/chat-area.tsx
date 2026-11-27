@@ -1,17 +1,15 @@
-import { DEFAULT_PERMISSION_MODE } from "@aftermath/contracts";
+import { DEFAULT_PERMISSION_MODE, type DockPanelParams } from "@aftermath/contracts";
 import { useState } from "react";
 import {
   Conversation,
   ConversationContent,
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
-import { type Selection, useAgents, useWorkspace } from "@/data/store";
+import { useAgents, useWorkspace } from "@/data/store";
 import { useThread } from "@/data/use-thread";
 import { ChatHeader } from "./chat-header";
 import { Composer, type DraftValues } from "./composer";
 import { Turn } from "./turn";
-
-type ChatSelection = Extract<Selection, { kind: "draft" | "thread" }>;
 
 function ThreadTurns({ threadId, agentLabel }: { threadId: string; agentLabel: string }) {
   const view = useThread(threadId);
@@ -24,17 +22,26 @@ function ThreadTurns({ threadId, agentLabel }: { threadId: string; agentLabel: s
   );
 }
 
-export function ChatArea({ selection }: { selection: ChatSelection }) {
+export function ChatArea({
+  params,
+  panelId,
+  onThreadCreated,
+}: {
+  params: DockPanelParams;
+  /** The dock panel this area lives in: a draft's unsent state is kept under it. */
+  panelId: string;
+  onThreadCreated: (threadId: string) => void;
+}) {
   const workspace = useWorkspace();
   const agents = useAgents();
   const entries = workspace?.projects ?? [];
   const [draft, setDraft] = useState<DraftValues | null>(null);
-  const threadId = selection.kind === "thread" ? selection.threadId : null;
+  const threadId = params.kind === "thread" ? params.threadId : null;
   const thread =
     threadId === null
       ? undefined
       : entries.flatMap((e) => e.threads).find((t) => t.id === threadId);
-  const projectId = selection.kind === "draft" ? selection.projectId : thread?.projectId;
+  const projectId = params.projectId;
   const project = entries.find((e) => e.project.id === projectId)?.project;
 
   const firstAgent = agents[0];
@@ -63,6 +70,9 @@ export function ChatArea({ selection }: { selection: ChatSelection }) {
     <div className="flex min-h-0 flex-1 flex-col items-center">
       <div className="w-full">
         <ChatHeader
+          projectId={projectId}
+          threadId={threadId}
+          running={running}
           projectName={project?.name ?? ""}
           agent={agents.find((a) => a.id === agentId)}
           modelId={modelId}
@@ -88,13 +98,15 @@ export function ChatArea({ selection }: { selection: ChatSelection }) {
       )}
       <Composer
         agents={agents}
+        keepKey={threadId ?? panelId}
         target={
           threadId === null
             ? {
                 kind: "draft",
-                projectId: projectId ?? null,
+                projectId,
                 draft: fallbackDraft,
                 onDraft: setDraft,
+                onThreadCreated,
               }
             : {
                 kind: "thread",

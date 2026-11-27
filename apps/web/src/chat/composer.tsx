@@ -29,7 +29,7 @@ import {
   takeUnsentAttachments,
 } from "@/data/store";
 import { AttachmentTray } from "./attachment-tray";
-import { useAttachmentTray, type RestoredAttachments } from "./attachments";
+import { discardKeptTray, useAttachmentTray, type RestoredAttachments } from "./attachments";
 import { MODE_LABEL } from "./chat-header";
 
 export interface DraftValues {
@@ -39,7 +39,14 @@ export interface DraftValues {
 }
 
 export type ComposerTarget =
-  | { kind: "draft"; projectId: string | null; draft: DraftValues; onDraft: (d: DraftValues) => void }
+  | {
+      kind: "draft";
+      projectId: string | null;
+      draft: DraftValues;
+      onDraft: (d: DraftValues) => void;
+      /** The first send created a thread: the panel turns into that thread in place. */
+      onThreadCreated: (threadId: string) => void;
+    }
   | {
       kind: "thread";
       threadId: string;
@@ -53,8 +60,31 @@ const SCRIPTED_LABEL = "Scripted";
 const PLACEHOLDER = "Ask Aftermath to build something…";
 const ATTACH_ACCEPT = "image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm";
 const nextMode = (m: PermissionMode): PermissionMode => (m === "auto" ? "ask" : "auto");
+/** The `DataTransfer` type of a drag that carries files (a dock tab's drag does not). */
+const FILES_DRAG_TYPE = "Files";
 
-export function Composer({ agents, target }: { agents: AgentInfo[]; target: ComposerTarget }) {
+/**
+ * Unsent composer text per open panel, keyed by thread id or draft (panel) id, so a remounted
+ * composer gets it back. In memory only; `discardComposerState` drops it when the panel closes.
+ */
+const keptText = new Map<string, string>();
+
+/** Forgets a closed panel's unsent text and discards its attachment tray. */
+export const discardComposerState = (keepKey: string): void => {
+  keptText.delete(keepKey);
+  discardKeptTray(keepKey);
+};
+
+export function Composer({
+  agents,
+  target,
+  keepKey,
+}: {
+  agents: AgentInfo[];
+  target: ComposerTarget;
+  /** The thread id, or the draft panel's id: what this composer's unsent state is kept under. */
+  keepKey: string;
+}) {
   // A first message that failed to send after its thread was created comes back here.
   const [initial] = useState(() => {
     const threadId = target.kind === "thread" ? target.threadId : null;
@@ -62,10 +92,15 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
       threadId === null
         ? undefined
         : { ids: takeUnsentAttachments(threadId), rejection: takeSendRejection(threadId) };
-    return { text: (threadId === null ? null : takeUnsent(threadId)) ?? "", restored };
+    const unsentText = threadId === null ? null : takeUnsent(threadId);
+    return { text: unsentText ?? keptText.get(keepKey) ?? "", restored };
   });
   const [text, setText] = useState(initial.text);
-  const tray = useAttachmentTray(initial.restored);
+  const tray = useAttachmentTray(initial.restored, keepKey);
+  useEffect(() => {
+    if (text === "") keptText.delete(keepKey);
+    else keptText.set(keepKey, text);
+  }, [keepKey, text]);
   const fileInput = useRef<HTMLInputElement>(null);
   const isDraft = target.kind === "draft";
   const running = target.kind === "thread" && target.running;
@@ -81,6 +116,8 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
     const el = composerRef.current;
     if (el === null) return;
     const onNativeDrop = (e: globalThis.DragEvent) => {
+      // Only a file drop is the composer's; any other drop (a dock tab) passes through.
+      if (!(e.dataTransfer?.types ?? []).includes(FILES_DRAG_TYPE)) return;
       e.preventDefault();
       e.stopPropagation();
       tray.add([...(e.dataTransfer?.files ?? [])]);
@@ -122,7 +159,10 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
       if (result.status === "failed") {
         restore(body);
         failed(null);
-      } else tray.release(held);
+      } else {
+        tray.release(held);
+        target.onThreadCreated(result.threadId);
+      }
     } else if (await send(target.threadId, body, attachmentIds)) {
       tray.release(held);
     } else {

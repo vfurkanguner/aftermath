@@ -1,15 +1,8 @@
 import { FolderIcon, LayoutDashboardIcon, PlusIcon, SquarePenIcon } from "lucide-react";
 import type { Thread } from "@aftermath/contracts";
 import { useRef, useState } from "react";
-import {
-  addProject,
-  newChat,
-  rename,
-  select,
-  useSelection,
-  useSidebarError,
-  useWorkspace,
-} from "@/data/store";
+import { addProject, rename, useSidebarError, useWorkspace } from "@/data/store";
+import { activeProjectId, openDraft, openThread, useDockState } from "@/dock/dock-store";
 import type { AppInfoState } from "@/rpc/use-app-info";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -27,12 +20,22 @@ function statusText({ status, info }: AppInfoState): string {
   return "Disconnected";
 }
 
+/** Adds a project and opens a draft on it. */
+const addProjectAndOpen = async (focusComposer = false): Promise<void> => {
+  const id = await addProject();
+  if (id !== null) openDraft(id, { focusComposer });
+};
+
 function ThreadRow({
   thread,
-  selected,
+  active,
+  open,
 }: {
   thread: Thread;
-  selected: boolean;
+  /** The thread of the single active panel. */
+  active: boolean;
+  /** Open in some panel. */
+  open: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [invalid, setInvalid] = useState(false);
@@ -47,7 +50,7 @@ function ThreadRow({
         data-testid="thread-rename-input"
         autoFocus
         defaultValue={thread.title}
-        onFocus={(e) => e.currentTarget.select()}
+        onFocus={(e) => e.currentTarget.setSelectionRange(0, e.currentTarget.value.length)}
         onBlur={stop}
         onKeyDown={async (e) => {
           if (e.key === "Escape") return stop();
@@ -73,12 +76,13 @@ function ThreadRow({
       data-testid="thread-row"
       data-thread-id={thread.id}
       data-status={thread.status}
-      aria-current={selected ? "true" : undefined}
-      onClick={() => select({ kind: "thread", threadId: thread.id })}
+      aria-current={active ? "true" : undefined}
+      data-open={open ? "true" : "false"}
+      onClick={(e) => openThread(thread.id, thread.projectId, e.metaKey ? { split: true } : undefined)}
       onDoubleClick={() => setEditing(true)}
       className={cn(
         "ml-3 flex h-8 w-[calc(100%-0.75rem)] items-center gap-2 truncate rounded-md px-2 text-left text-sm text-text hover:bg-surface",
-        selected && "bg-surface",
+        active ? "bg-surface" : open && "bg-surface/50",
       )}
     >
       {thread.status !== "idle" ? (
@@ -97,7 +101,7 @@ function ThreadRow({
 export function Sidebar({ app }: { app: AppInfoState }) {
   const { info } = app;
   const workspace = useWorkspace();
-  const selection = useSelection();
+  const dock = useDockState();
   const error = useSidebarError();
   const projects = workspace?.projects ?? [];
   return (
@@ -109,7 +113,11 @@ export function Sidebar({ app }: { app: AppInfoState }) {
       <div className="no-drag flex flex-col gap-1 px-2 pt-1">
         <Button
           data-testid="new-chat"
-          onClick={() => void newChat()}
+          onClick={() => {
+            const projectId = activeProjectId() ?? projects[0]?.project.id;
+            if (projectId === undefined) void addProjectAndOpen(true);
+            else openDraft(projectId, { focusComposer: true });
+          }}
           variant="ghost"
           className="h-9 justify-start gap-2 px-3 text-text"
         >
@@ -134,7 +142,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
             variant="ghost"
             size="icon"
             aria-label="Add project"
-            onClick={() => void addProject()}
+            onClick={() => void addProjectAndOpen()}
             className="no-drag size-6 text-text-muted"
           >
             <PlusIcon className="size-4" />
@@ -162,7 +170,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                   data-testid="project-row"
                   data-project-id={project.id}
                   title={project.path}
-                  onClick={() => select({ kind: "draft", projectId: project.id })}
+                  onClick={() => openDraft(project.id)}
                   className="flex h-8 items-center gap-2 rounded-md px-2 text-left text-sm font-medium text-text hover:bg-surface"
                 >
                   <FolderIcon className="size-4 shrink-0 text-text-muted" />
@@ -172,7 +180,8 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                   <ThreadRow
                     key={t.id}
                     thread={t}
-                    selected={selection.kind === "thread" && selection.threadId === t.id}
+                    active={dock.activeThreadId === t.id}
+                    open={dock.openThreadIds.has(t.id)}
                   />
                 ))}
               </div>

@@ -28,22 +28,15 @@ const isDisconnected = (error: unknown): boolean => tagOf(error) === "Disconnect
 const sendLanded = async (threadId: string, text: string, turnsBefore: number, error: unknown) =>
   isDisconnected(error) && (await awaitUserMessage(threadId, text, turnsBefore, LOST_REPLY_CHECK_MS));
 
-export type Selection =
-  | { kind: "none" }
-  | { kind: "draft"; projectId: string }
-  | { kind: "thread"; threadId: string };
-
 export interface StoreState {
   workspace: Workspace | null;
   agents: AgentInfo[];
-  selection: Selection;
   error: string | null;
 }
 
 let state: StoreState = {
   workspace: null,
   agents: [],
-  selection: { kind: "none" },
   error: null,
 };
 const listeners = new Set<() => void>();
@@ -61,7 +54,6 @@ const use = <T>(pick: (s: StoreState) => T): T =>
 
 export const useWorkspace = (): Workspace | null => use((s) => s.workspace);
 export const useAgents = (): AgentInfo[] => use((s) => s.agents);
-export const useSelection = (): Selection => use((s) => s.selection);
 export const useSidebarError = (): string | null => use((s) => s.error);
 
 let started = false;
@@ -106,34 +98,16 @@ export const takeSendRejection = (threadId: string): SendRejection | null => {
   return r;
 };
 
-export const select = (selection: Selection): void => set({ selection, error: null });
-
-export const addProject = async (): Promise<void> => {
+/** Adds a project picked in the folder dialog; its id, or null on cancel or error. */
+export const addProject = async (): Promise<string | null> => {
   const path = await window.aftermathShell?.pickFolder();
-  if (!path) return;
+  if (!path) return null;
   set({ error: null });
   const r = await call((c) => c.AddProject({ path }));
-  if (r.ok) {
-    set({ selection: { kind: "draft", projectId: r.value.id } });
-  } else if (tagOf(r.error) === "NotGitRepo") {
-    set({ error: `Not a git repository: ${path}` });
-  } else {
-    fail("Could not add project", r.error);
-  }
-};
-
-export const newChat = async (): Promise<void> => {
-  const { workspace, selection } = state;
-  const projects = workspace?.projects ?? [];
-  let projectId: string | undefined;
-  if (selection.kind === "draft") projectId = selection.projectId;
-  else if (selection.kind === "thread") {
-    projectId = projects.find((p) => p.threads.some((t) => t.id === selection.threadId))?.project
-      .id;
-  }
-  projectId ??= projects[0]?.project.id;
-  if (projectId === undefined) return addProject();
-  set({ selection: { kind: "draft", projectId }, error: null });
+  if (r.ok) return r.value.id;
+  if (tagOf(r.error) === "NotGitRepo") set({ error: `Not a git repository: ${path}` });
+  else fail("Could not add project", r.error);
+  return null;
 };
 
 export interface StartThreadInput {
@@ -173,7 +147,6 @@ export type StartThreadResult =
 
 export const startThread = async (input: StartThreadInput): Promise<StartThreadResult> => {
   set({ error: null });
-  const before = state.selection;
   const created = await call((c) =>
     c.CreateThread({
       projectId: input.projectId,
@@ -195,8 +168,7 @@ export const startThread = async (input: StartThreadInput): Promise<StartThreadR
     unsent.set(threadId, input.text);
     unsentAttachments.set(threadId, [...(input.attachmentIds ?? [])]);
   }
-  // The thread stays even if the first send failed; only steal focus if the user has not moved.
-  if (state.selection === before) set({ selection: { kind: "thread", threadId } });
+  // The thread stays even if the first send failed; its panel turns from draft to thread.
   return { status: "created", threadId, sent: ok };
 };
 

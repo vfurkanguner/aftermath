@@ -2,6 +2,7 @@ import { type DockPanelParams, decodeDockPanelParams } from "@aftermath/contract
 import type { IDockviewPanelProps } from "dockview-react";
 import { useEffect, useMemo, useRef } from "react";
 import { ChatArea } from "@/chat/chat-area";
+import { discardComposerState } from "@/chat/composer";
 import { convertDraft, focusComposerIn, hasFocusRequest, takeFocusRequest } from "./dock-store";
 
 /** How many frames a focus request waits for the composer to mount. */
@@ -12,6 +13,21 @@ export function ChatPanel(props: IDockviewPanelProps<DockPanelParams>) {
   const panelId = props.api.id;
   const params = useMemo(() => decodeDockPanelParams(props.params), [props.params]);
   const rootRef = useRef<HTMLDivElement>(null);
+  const paramsRef = useRef(params);
+  paramsRef.current = params;
+  const containerApi = props.containerApi;
+
+  // A closed panel's unsent text and attachments go with it. A move between groups is not a
+  // removal (dockview does not fire it while moving), so a dragged tab keeps them.
+  useEffect(() => {
+    const sub = containerApi.onDidRemovePanel((panel) => {
+      if (panel.id !== panelId) return;
+      discardComposerState(panelId);
+      const p = paramsRef.current;
+      if (p?.kind === "thread") discardComposerState(p.threadId);
+    });
+    return () => sub.dispose();
+  }, [containerApi, panelId]);
 
   // Focus is asked for before the panel exists; take it once the composer is in the DOM,
   // retrying for a few frames in case the composer renders late.
@@ -34,9 +50,11 @@ export function ChatPanel(props: IDockviewPanelProps<DockPanelParams>) {
 
   if (params === null) return null;
   const threadId = params.kind === "thread" ? params.threadId : undefined;
-  // Task 5 switches this call site to `params={params} onThreadCreated={onThreadCreated}`.
-  const onThreadCreated = (id: string): void => convertDraft(panelId, id);
-  void onThreadCreated;
+  // The draft becomes the thread in place; what the draft composer still held goes with it.
+  const onThreadCreated = (id: string): void => {
+    convertDraft(panelId, id);
+    discardComposerState(panelId);
+  };
   return (
     <div
       ref={rootRef}
@@ -47,7 +65,12 @@ export function ChatPanel(props: IDockviewPanelProps<DockPanelParams>) {
       data-thread-id={threadId}
       className="flex h-full min-h-0 flex-col bg-bg"
     >
-      <ChatArea key={threadId ?? panelId} selection={params} />
+      <ChatArea
+        key={threadId ?? panelId}
+        params={params}
+        panelId={panelId}
+        onThreadCreated={onThreadCreated}
+      />
     </div>
   );
 }
