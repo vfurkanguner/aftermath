@@ -134,7 +134,7 @@ export const startServer = (
       }),
       chatHandlersLayer.pipe(Layer.provide(Layer.succeedContext(engine))),
       mediaHandlersLayer.pipe(Layer.provide(Layer.succeedContext(media))),
-      dockHandlersLayer,
+      dockHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
     );
     const rpc = RpcServer.layerHttp({
       group: AftermathRpcs,

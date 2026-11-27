@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
-import { realpath } from "node:fs";
+import { realpath, stat } from "node:fs";
 import { promisify } from "node:util";
-import { NotGitRepo } from "@aftermath/contracts";
+import { NotGitRepo, type ProjectHead } from "@aftermath/contracts";
 import { Effect } from "effect";
 
 const GIT_TIMEOUT_MS = 10_000;
@@ -42,4 +42,35 @@ export const gitRoot = (path: string): Effect.Effect<string, NotGitRepo> =>
       try: () => realpathNative(top),
       catch: () => new NotGitRepo({ path }),
     });
+  });
+
+const statNative = promisify(stat);
+
+/** Trimmed stdout of one git command, or null on failure or empty output. */
+const gitLine = (dir: string, args: readonly string[]): Promise<string | null> =>
+  new Promise((resolve) => {
+    execFile(
+      "git",
+      ["-C", dir, ...args],
+      { timeout: GIT_TIMEOUT_MS, windowsHide: true },
+      (error, stdout) => {
+        const line = String(stdout).trim();
+        resolve(error === null && line !== "" ? line : null);
+      },
+    );
+  });
+
+/** What a panel header shows for `path`: a branch, a detached short sha, no git, or a missing folder. Never fails. */
+export const projectHead = (path: string): Effect.Effect<ProjectHead> =>
+  Effect.promise(async (): Promise<ProjectHead> => {
+    const isDir = await statNative(path).then(
+      (s) => s.isDirectory(),
+      () => false,
+    );
+    if (!isDir) return { state: "missing" };
+    const name = await gitLine(path, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+    if (name !== null) return { state: "branch", name };
+    const sha = await gitLine(path, ["rev-parse", "--short=7", "HEAD"]);
+    if (sha !== null) return { state: "detached", sha };
+    return { state: "no-git" };
   });

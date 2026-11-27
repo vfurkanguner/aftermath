@@ -53,4 +53,19 @@ const attachments = Effect.gen(function* () {
   yield* sql`CREATE INDEX attachments_thread ON attachments(thread_id)`;
 });
 
-export const migrations = { "0001_init": init, "0002_attachments": attachments };
+const layouts = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  // No foreign keys: the body names threads and projects, and a restore prunes stale ones.
+  yield* sql`CREATE TABLE layouts (
+    id TEXT PRIMARY KEY,
+    version INTEGER NOT NULL,
+    body TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`;
+});
+
+export const migrations = {
+  "0001_init": init,
+  "0002_attachments": attachments,
+  "0003_layouts": layouts,
+};
