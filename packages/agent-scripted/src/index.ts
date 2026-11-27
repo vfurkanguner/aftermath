@@ -90,7 +90,7 @@ export const makeScriptedAdapter = (fixturesDir: string): AgentAdapter => {
     step: Step,
     index: number,
     vars: Readonly<Record<string, string>>,
-  ): Stream.Stream<AgentEvent> => {
+  ): Stream.Stream<AgentEvent, AgentError> => {
     const fill = (text: string): string =>
       text.replace(/\{\{(prompt|sessionId|resumedFrom|cwd|attachments)\}\}/g, (_m, key: string) => vars[key] ?? "");
     switch (step.type) {
@@ -130,6 +130,8 @@ export const makeScriptedAdapter = (fixturesDir: string): AgentAdapter => {
       }
       case "fail":
         return Stream.make({ type: "turn-failed", message: step.message } as AgentEvent);
+      case "crash":
+        return Stream.fail(new AgentError({ message: step.message }));
       case "hang":
         return Stream.never;
     }

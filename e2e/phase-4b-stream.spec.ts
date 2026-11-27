@@ -48,6 +48,10 @@ const EVENTS_PER_SEEDED_TURN = 6;
 const INTERRUPTED_BY_USER = "Interrupted";
 const HANG_TEXT = "Working on it…";
 const INTERLEAVE_FIXTURE = "interleave";
+/** Fast text, then the adapter STREAM fails (not `turn-failed`) while the last window is open. */
+const CRASH_FIXTURE = "crash-mid-window";
+const CRASH_MESSAGE = "Scripted adapter stream crashed mid-reply.";
+const CRASH_TAIL = "Closing words: tango zulu.";
 const DELTA_TYPES = new Set(["text-delta", "reasoning-delta"]);
 
 let apps: Launched[] = [];
@@ -397,9 +401,12 @@ test("interrupt-inside-window", async () => {
   // The terminal is the turn's last row.
   expect(rows.at(-1)!.type).toBe("turn-interrupted");
   // The persisted tail is on screen: the live view showed every stored delta.
+  // `LONG_FIXTURE` opens with plain prose (`Long <prompt>:`, `Section 1 opens with…`), so any
+  // non-empty prefix holds a qualifying word; none at all is a failure, never a skip.
   const tailWords = persisted.trim().split(/\s+/).filter((w) => /^[A-Za-z]{4,}$/.test(w));
   const tailWord = tailWords.at(-1);
-  if (tailWord !== undefined) expect(liveText).toContain(tailWord);
+  expect(tailWord).toBeDefined();
+  expect(liveText).toContain(tailWord!);
 
   // A fresh replay renders the same text and still one Interrupted.
   await reopen(page, threadId);
@@ -419,6 +426,47 @@ test("interrupt-inside-window", async () => {
     deltaRowsAfterInterrupted: deltasAfter,
     interruptedRows: terminals.length,
     liveInnerTextChars: liveText.length,
+  });
+});
+
+test("stream-failure-keeps-text", async () => {
+  const { page, dataDir } = await withProject();
+  const prompt = `${CRASH_FIXTURE} f`;
+  await send(page, prompt);
+  const threadId = await firstThreadId(page);
+  await idle(page);
+  const live = assistantOf(page, threadId);
+  await expect(live.getByTestId("turn-error")).toHaveText(CRASH_MESSAGE, { timeout: UI_TIMEOUT_MS });
+  await expect(live).toContainText(CRASH_TAIL);
+  const liveText = await live.innerText();
+  await screenshot(page, "stream-failure-keeps-text", "failed");
+
+  // Every chunk emitted before the failure is stored, including the window open when it failed.
+  const rows = lastTurnRows(dataDir, threadId);
+  const persisted = textOf(rows);
+  const expected = fixtureReply(CRASH_FIXTURE, prompt);
+  expect(persisted).toBe(expected);
+  expect(persisted.endsWith(CRASH_TAIL)).toBe(true);
+  const failedRows = rows.filter((r) => r.type === "turn-failed");
+  expect(failedRows).toHaveLength(1);
+  expect(failedRows[0]!.body.message).toBe(CRASH_MESSAGE);
+  expect(rows.at(-1)!.type).toBe("turn-failed");
+  expect(rows.filter((r) => r.type === "turn-completed" || r.type === "turn-interrupted")).toHaveLength(0);
+
+  await reopen(page, threadId);
+  const replayed = assistantOf(page, threadId);
+  await expect(replayed.getByTestId("turn-error")).toHaveText(CRASH_MESSAGE, { timeout: UI_TIMEOUT_MS });
+  await expect(replayed).toHaveText(liveText, { useInnerText: true });
+  await screenshot(page, "stream-failure-keeps-text", "replayed");
+
+  evidence("stream-failure-keeps-text", {
+    test: "stream-failure-keeps-text",
+    fixture: CRASH_FIXTURE,
+    persistedChars: persisted.length,
+    expectedChars: expected.length,
+    exact: persisted === expected,
+    deltaRows: rows.filter((r) => r.type === "text-delta").length,
+    failedRows: failedRows.length,
   });
 });
 

@@ -1,9 +1,9 @@
 import type { AgentEvent, ThreadEvent } from "@aftermath/contracts";
-import { Effect, Schedule, Sink, Stream } from "effect";
+import { type Cause, Deferred, Effect, Schedule, Sink, Stream } from "effect";
 
 /** How long adapter deltas are gathered before they are persisted and published. */
 export const DELTA_COALESCE_MS = 32;
-/** A merged delta never grows past this many characters (UTF-16 units). */
+/** A merged delta never grows past this many characters (UTF-16 units), live or replayed. */
 export const DELTA_COALESCE_MAX_CHARS = 4096;
 /** At most this many adapter events wait in one window. */
 const GROUP_MAX = 256;
@@ -37,50 +37,154 @@ const mergeAdjacent = (group: ReadonlyArray<AgentEvent>, maxChars: number): Agen
   return out;
 };
 
-interface Group {
-  readonly events: AgentEvent[];
-  /** A non-delta event closed the group: it is written now, never held back. */
+/**
+ * What enters a window: an adapter event, the stream's failure turned into an element (so
+ * the open window is written before the failure is raised again), or the stop marker.
+ */
+type Item<E> =
+  | { readonly _tag: "event"; readonly event: AgentEvent }
+  | { readonly _tag: "fail"; readonly cause: Cause.Cause<E> }
+  | { readonly _tag: "stop" };
+
+interface Window<E> {
+  readonly items: Array<Item<E>>;
+  /** A non-delta event, a failure or the stop marker closed the window: it goes out now. */
   closed: boolean;
 }
 
-/**
- * One window: deltas gather for up to `windowMs` from the window's first event (the timer
- * fires with no further input, so a stream that stalls still shows its text). Any non-delta
- * event closes the window at once, so it is persisted before anything the adapter does next
- * (an approval request, for one) and keeps its order relative to every other write.
- */
-const window = Sink.fold(
-  (): Group => ({ events: [], closed: false }),
-  (group: Group) => !group.closed && group.events.length < GROUP_MAX,
-  (group: Group, event: AgentEvent) => {
-    group.events.push(event);
-    if (!isDelta(event)) group.closed = true;
-    return Effect.succeed(group);
-  },
-);
+/** One window, closed early by anything that is not a delta. */
+const deltaWindow = <E>() =>
+  Sink.fold(
+    (): Window<E> => ({ items: [], closed: false }),
+    (window: Window<E>) => !window.closed && window.items.length < GROUP_MAX,
+    (window: Window<E>, item: Item<E>) => {
+      window.items.push(item);
+      if (item._tag !== "event" || !isDelta(item.event)) window.closed = true;
+      return Effect.succeed(window);
+    },
+  );
+
+/** One written unit: the merged events of a window. */
+export interface CoalescedGroup {
+  readonly events: ReadonlyArray<AgentEvent>;
+  /** How many adapter events the window took in (before merging): what `WriteBarrier.wrote` counts. */
+  readonly size: number;
+  /** The stop marker closed this window: every later event was produced after Stop. */
+  readonly stopped: boolean;
+}
+
+const toGroup = <E>(window: Window<E>, maxChars: number) => {
+  const events: AgentEvent[] = [];
+  let stopped = false;
+  let cause: Cause.Cause<E> | undefined;
+  for (const item of window.items) {
+    if (item._tag === "event") events.push(item.event);
+    else if (item._tag === "stop") stopped = true;
+    else cause = item.cause;
+  }
+  const group: CoalescedGroup = { events: mergeAdjacent(events, maxChars), size: events.length, stopped };
+  return { group, cause };
+};
 
 /**
- * Coalesces adapter deltas in windows of `windowMs`: one stored row and one published event
- * per window and part instead of one per adapter chunk. A stream end flushes the open window.
+ * Coalesces adapter deltas into windows of `windowMs`, counted from a window's first event; the
+ * timer fires with no further input, so a stream that stalls still shows its text. Anything that
+ * is not a delta closes the window at once and keeps its place.
+ *
+ * - A stream end writes the open window. A stream FAILURE does too: the failure becomes the
+ *   window's last element, the group is emitted, and only then is the failure raised again.
+ * - `stop`, once it completes, puts a marker into the stream that closes the open window, so
+ *   everything produced before Stop goes out in a group with `stopped: true`.
  */
+export const coalesceAgentGroups =
+  <E2 = never, R2 = never>(
+    windowMs: number = DELTA_COALESCE_MS,
+    maxChars: number = DELTA_COALESCE_MAX_CHARS,
+    stop?: Effect.Effect<void, E2, R2>,
+  ) =>
+  <E, R>(self: Stream.Stream<AgentEvent, E, R>): Stream.Stream<CoalescedGroup, E | E2, R | R2> => {
+    const items: Stream.Stream<Item<E>, never, R> = self.pipe(
+      Stream.map((event): Item<E> => ({ _tag: "event", event })),
+      Stream.catchCause((cause) => Stream.make({ _tag: "fail", cause } as Item<E>)),
+    );
+    const withStop: Stream.Stream<Item<E>, E2, R | R2> =
+      stop === undefined
+        ? items
+        : Stream.merge(items, Stream.fromEffect(Effect.as(stop, { _tag: "stop" } as Item<E>)), {
+            haltStrategy: "left",
+          });
+    return withStop.pipe(
+      Stream.aggregateWithin(deltaWindow<E>(), Schedule.spaced(windowMs)),
+      Stream.flatMap((window) => {
+        const { group, cause } = toGroup(window, maxChars);
+        const out = Stream.make(group);
+        return cause === undefined ? out : Stream.concat(out, Stream.failCause(cause));
+      }),
+    );
+  };
+
+/** `coalesceAgentGroups` flattened back to events: one stored row per window and part. */
 export const coalesceAgentEvents =
   (windowMs: number = DELTA_COALESCE_MS, maxChars: number = DELTA_COALESCE_MAX_CHARS) =>
   <E, R>(self: Stream.Stream<AgentEvent, E, R>): Stream.Stream<AgentEvent, E, R> =>
     self.pipe(
-      Stream.aggregateWithin(window, Schedule.spaced(windowMs)),
-      Stream.map((group) => mergeAdjacent(group.events, maxChars)),
+      coalesceAgentGroups(windowMs, maxChars),
+      Stream.map((group) => group.events),
       Stream.flattenIterable,
     );
 
 /**
- * Replay compaction: merges each run of adjacent persisted deltas with one turn, one part and
- * one kind into a single event. The merged event carries the run's LAST `seq` and `at`, so a
- * client's `lastSeq` stays exact and resuming after it neither skips nor repeats text.
- * Stored rows are never changed; only the replayed copy is merged.
+ * Orders a second writer (the approval gate) after the coalescer: `drained` waits until every
+ * adapter event that entered the coalescer so far has been written. The order comes from these
+ * counts, not from fiber scheduling.
  */
-export const compactHistory = (events: ReadonlyArray<ThreadEvent>): ThreadEvent[] => {
+export interface WriteBarrier {
+  /** Counts one adapter event entering the coalescer; synchronous, called as it is emitted. */
+  readonly enter: () => void;
+  /** Counts `n` entered events as written (or deliberately dropped). */
+  readonly wrote: (n: number) => Effect.Effect<void>;
+  /** Completes once everything entered before this call has been written. */
+  readonly drained: Effect.Effect<void>;
+}
+
+export const makeWriteBarrier = (): WriteBarrier => {
+  let entered = 0;
+  let written = 0;
+  let waiters: Array<{ readonly at: number; readonly done: Deferred.Deferred<void> }> = [];
+  return {
+    enter: () => {
+      entered += 1;
+    },
+    wrote: (n) =>
+      Effect.suspend(() => {
+        written += n;
+        const ready = waiters.filter((w) => w.at <= written);
+        if (ready.length === 0) return Effect.void;
+        waiters = waiters.filter((w) => w.at > written);
+        return Effect.forEach(ready, (w) => Deferred.succeed(w.done, undefined), { discard: true });
+      }),
+    drained: Effect.suspend(() => {
+      if (written >= entered) return Effect.void;
+      const done = Deferred.makeUnsafe<void>();
+      waiters.push({ at: entered, done });
+      return Deferred.await(done);
+    }),
+  };
+};
+
+/**
+ * Replay compaction: merges each run of adjacent persisted deltas with one turn, one part and
+ * one kind into events of at most `maxChars` (a single longer row stays whole). Each merged
+ * event carries the LAST `seq` and `at` of the rows it holds, so a client's `lastSeq` stays
+ * exact and resuming after it neither skips nor repeats text. Stored rows are never changed.
+ */
+export const compactHistory = (
+  events: ReadonlyArray<ThreadEvent>,
+  maxChars: number = DELTA_COALESCE_MAX_CHARS,
+): ThreadEvent[] => {
   const out: ThreadEvent[] = [];
   let run: ThreadEvent[] = [];
+  let runChars = 0;
   const flush = () => {
     const first = run[0];
     const last = run.at(-1);
@@ -95,6 +199,7 @@ export const compactHistory = (events: ReadonlyArray<ThreadEvent>): ThreadEvent[
       out.push({ ...last, body: { type: body.type, partId: body.partId, text } });
     }
     run = [];
+    runChars = 0;
   };
   for (const event of events) {
     const body = event.body;
@@ -108,11 +213,13 @@ export const compactHistory = (events: ReadonlyArray<ThreadEvent>): ThreadEvent[
       head !== undefined &&
       (head.turnId !== event.turnId ||
         head.body.type !== body.type ||
-        (head.body as Delta).partId !== body.partId)
+        (head.body as Delta).partId !== body.partId ||
+        runChars + body.text.length > maxChars)
     ) {
       flush();
     }
     run.push(event);
+    runChars += body.text.length;
   }
   flush();
   return out;

@@ -1,0 +1,10 @@
+{
+  "steps": [
+    {
+      "type": "text",
+      "chunkMs": 5,
+      "text": "Crash {{prompt}} streams fast chunks through several coalescing windows, so that its closing words are still waiting in an open window when the adapter stream dies. Closing words: tango zulu."
+    },
+    { "type": "crash", "message": "Scripted adapter stream crashed mid-reply." }
+  ]
+}

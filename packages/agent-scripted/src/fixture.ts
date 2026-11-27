@@ -27,11 +27,16 @@ const FailStep = Schema.Struct({
   type: Schema.Literal("fail"),
   message: Schema.String,
 });
+/** The adapter stream itself FAILS here (an `AgentError`, as a crashed CLI would), not a `turn-failed` event. */
+const CrashStep = Schema.Struct({
+  type: Schema.Literal("crash"),
+  message: Schema.String,
+});
 const HangStep = Schema.Struct({
   type: Schema.Literal("hang"),
 });
 
-export const Step = Schema.Union([TextStep, ReasoningStep, ToolStep, FailStep, HangStep]);
+export const Step = Schema.Union([TextStep, ReasoningStep, ToolStep, FailStep, CrashStep, HangStep]);
 export type Step = typeof Step.Type;
 
 export const Fixture = Schema.Struct({

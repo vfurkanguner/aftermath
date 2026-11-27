@@ -31,7 +31,12 @@ import * as Threads from "../db/threads.js";
 import type { ThreadRow } from "../db/threads.js";
 import { AttachmentStore } from "../media/attachment-store.js";
 import { ApprovalGate, isOutsideCwd } from "./approval-gate.js";
-import { coalesceAgentEvents } from "./coalesce.js";
+import {
+  DELTA_COALESCE_MAX_CHARS,
+  DELTA_COALESCE_MS,
+  coalesceAgentGroups,
+  makeWriteBarrier,
+} from "./coalesce.js";
 import { gitRoot } from "./git.js";
 import { ThreadHub } from "./hub.js";
 
@@ -240,6 +245,10 @@ export const chatServiceLayer = Layer.effect(
         const attempt = (resumeSessionId: string | null) =>
           Effect.gen(function* () {
             let captured: TerminalBody | undefined;
+            /** Set when the group the Stop marker closed has been written: later output is dropped. */
+            let stopped = false;
+            // The approval gate is a second writer: it waits for every event already emitted.
+            const barrier = makeWriteBarrier();
             const ctx: TurnContext = {
               threadId,
               turnId,
@@ -248,35 +257,52 @@ export const chatServiceLayer = Layer.effect(
               resumeSessionId,
               input,
               approve: (ask) =>
-                Effect.suspend(() =>
-                  turn.interrupted ? Effect.succeed("deny" as const) : gate.approve(threadId, turnId, ask),
+                barrier.drained.pipe(
+                  Effect.andThen(
+                    Effect.suspend(() =>
+                      turn.interrupted ? Effect.succeed("deny" as const) : gate.approve(threadId, turnId, ask),
+                    ),
+                  ),
                 ),
               isOutsideCwd: (toolName, input) => isOutsideCwd(project.path, toolName, input),
             };
 
+            const write = (event: AgentEvent) =>
+              Effect.suspend(() => {
+                // After Stop's group or a terminal event, nothing more from the adapter counts.
+                if (stopped || captured !== undefined) return Effect.void;
+                if (isAgentTerminal(event)) {
+                  captured = event;
+                  return Effect.void;
+                }
+                const persisted = hub.append(threadId, turnId, event);
+                return event.type === "session"
+                  ? persisted.pipe(
+                      Effect.andThen(Threads.setSessionId(threadId, event.sessionId).pipe(withDb)),
+                    )
+                  : persisted;
+              });
+
             const exit = yield* adapter.startTurn(ctx).pipe(
               Stream.takeUntil(isAgentTerminal),
+              Stream.tap(() => Effect.sync(barrier.enter)),
               // One row and one published event per window and part, not per adapter chunk.
-              coalesceAgentEvents(),
+              // Stop closes the open window: text produced before Stop is written (before the
+              // `turn-interrupted` terminal), anything produced after it is dropped.
+              coalesceAgentGroups(DELTA_COALESCE_MS, DELTA_COALESCE_MAX_CHARS, Deferred.await(turn.interruptRequested)),
               // The adapter's interrupt should end the stream; if it does not, cut it.
               Stream.interruptWhen(
                 Deferred.await(turn.interruptRequested).pipe(Effect.delay(INTERRUPT_GRACE_MS)),
               ),
-              Stream.runForEach((event) =>
-                Effect.suspend(() => {
-                  // After an interrupt or a terminal event, nothing more from the adapter counts.
-                  if (turn.interrupted || captured !== undefined) return Effect.void;
-                  if (isAgentTerminal(event)) {
-                    captured = event;
-                    return Effect.void;
-                  }
-                  const persisted = hub.append(threadId, turnId, event);
-                  return event.type === "session"
-                    ? persisted.pipe(
-                        Effect.andThen(Threads.setSessionId(threadId, event.sessionId).pipe(withDb)),
-                      )
-                    : persisted;
-                }),
+              Stream.runForEach((group) =>
+                Effect.forEach(group.events, write, { discard: true }).pipe(
+                  Effect.andThen(
+                    Effect.sync(() => {
+                      if (group.stopped) stopped = true;
+                    }),
+                  ),
+                  Effect.andThen(barrier.wrote(group.size)),
+                ),
               ),
               Effect.exit,
             );
