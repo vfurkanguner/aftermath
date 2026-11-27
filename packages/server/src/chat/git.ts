@@ -45,6 +45,9 @@ export const gitRoot = (path: string): Effect.Effect<string, NotGitRepo> =>
   });
 
 const statNative = promisify(stat);
+/** A panel header must not wait on a hung git: a timeout reads as "no git". */
+const HEAD_TIMEOUT_MS = 3_000;
+const HEAD_MAX_BYTES = 4096;
 
 /** Trimmed stdout of one git command, or null on failure or empty output. */
 const gitLine = (dir: string, args: readonly string[]): Promise<string | null> =>
@@ -52,7 +55,7 @@ const gitLine = (dir: string, args: readonly string[]): Promise<string | null> =
     execFile(
       "git",
       ["-C", dir, ...args],
-      { timeout: GIT_TIMEOUT_MS, windowsHide: true },
+      { cwd: dir, timeout: HEAD_TIMEOUT_MS, maxBuffer: HEAD_MAX_BYTES, windowsHide: true },
       (error, stdout) => {
         const line = String(stdout).trim();
         resolve(error === null && line !== "" ? line : null);
@@ -68,7 +71,7 @@ export const projectHead = (path: string): Effect.Effect<ProjectHead> =>
       () => false,
     );
     if (!isDir) return { state: "missing" };
-    const name = await gitLine(path, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+    const name = await gitLine(path, ["branch", "--show-current"]); // bare name even when a tag shares it; empty when detached
     if (name !== null) return { state: "branch", name };
     const sha = await gitLine(path, ["rev-parse", "--short=7", "HEAD"]);
     if (sha !== null) return { state: "detached", sha };

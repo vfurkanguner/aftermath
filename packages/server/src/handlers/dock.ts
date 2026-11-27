@@ -19,6 +19,7 @@ const decodeLayout = Schema.decodeUnknownOption(DockLayout);
 /** A stored row that no longer parses or decodes is treated as absent; its body is never logged. */
 const readLayout = Effect.gen(function* () {
   const row = yield* getLayout(LAYOUT_ID);
+  // The version check is the DockLayout schema literal: another version decodes to None.
   if (Option.isNone(row)) return null;
   const decoded = Option.flatMap(
     Option.liftThrowable((body: string): unknown => JSON.parse(body))(row.value.body),
