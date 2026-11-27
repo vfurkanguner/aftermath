@@ -42,7 +42,10 @@ const flattenTests = (tests) => {
 const flattenBaseline = (json) => {
   if (json === null) return {};
   if (json.metrics !== undefined && typeof json.metrics === "object" && !Array.isArray(json.metrics)) {
-    const flat = Object.entries(json.metrics).filter(([k, v]) => k.includes(".") && typeof v === "number");
+    // A value is a number, or `{ median, runs, spread, unit }` (the committed baseline.json shape).
+    const flat = Object.entries(json.metrics)
+      .map(([k, v]) => [k, v !== null && typeof v === "object" ? v.median : v])
+      .filter(([k, v]) => k.includes(".") && typeof v === "number");
     if (flat.length > 0) return Object.fromEntries(flat);
   }
   return flattenTests(Array.isArray(json) ? json : Object.values(json));

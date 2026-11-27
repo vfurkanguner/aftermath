@@ -746,6 +746,8 @@ test("perf-soak", async () => {
 
   /** Even: ⌘T, type `x`, ⌘W. Odd: ⌘-click a closed thread's row (a new group), then ⌘W. */
   const cycles = async (n: number) => {
+    // Every created thread is still open as a tab; the odd cycles need closed rows to ⌘-click.
+    await closeAllPanels(page);
     await ensurePanel();
     for (let i = 0; i < n; i++) {
       const tabs = await page.getByTestId("dock-tab").count();
