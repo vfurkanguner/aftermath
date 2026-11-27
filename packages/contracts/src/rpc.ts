@@ -7,6 +7,8 @@ import { DiagnosticsRpcs } from "./diagnostics.js";
 import { DbError, NotFound } from "./errors.js";
 import { NonNegativeInt, ThreadEvent } from "./events.js";
 import { AttachmentRejected, MediaRpcs } from "./media.js";
+import { ReviewRpcs } from "./review.js";
+import { TerminalRpcs } from "./terminal.js";
 
 export { DbError, NotFound, StorageError } from "./errors.js";
 
@@ -96,4 +98,4 @@ export const ChatRpcs = RpcGroup.make(
 );
 
 /** The group the server serves and the web client uses. */
-export const AftermathRpcs = AppRpcs.merge(ChatRpcs, MediaRpcs, DockRpcs, DiagnosticsRpcs);
+export const AftermathRpcs = AppRpcs.merge(ChatRpcs, MediaRpcs, DockRpcs, DiagnosticsRpcs, TerminalRpcs, ReviewRpcs);

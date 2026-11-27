@@ -14,4 +14,6 @@ export const makeAppHandlers = (info: {
         dataDir: info.dataDir,
         pid: process.pid,
       }),
+    // Stub: Task 2 implements it (event-loop histogram, memory, live terminals).
+    GetServerStats: () => Effect.die("wired in Task 2"),
   });

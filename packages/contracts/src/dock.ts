@@ -18,8 +18,8 @@ export const LAYOUT_MAX_BYTES = 262_144;
 export const LAYOUT_SAVE_DEBOUNCE_MS = 500;
 
 /**
- * The only thing persisted per panel. Phases 5 and 6 add members (`terminal`, `diff`,
- * `board`); a phase-5 chat panel gains `reviewOpen: optionalKey(Boolean)`.
+ * The only thing persisted per panel. Phase 6 adds members (`board`). `LAYOUT_VERSION` stays 1:
+ * a phase-4 layout decodes unchanged, and a phase-4 build prunes `terminal` as an unknown component.
  */
 export const DockPanelParams = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("draft"), projectId: Schema.String }),
@@ -27,6 +27,13 @@ export const DockPanelParams = Schema.Union([
     kind: Schema.Literal("thread"),
     projectId: Schema.String,
     threadId: Schema.String,
+    reviewOpen: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("terminal"),
+    projectId: Schema.String,
+    threadId: Schema.optionalKey(Schema.String),
+    terminalId: Schema.optionalKey(Schema.String),
   }),
 ]);
 export type DockPanelParams = typeof DockPanelParams.Type;

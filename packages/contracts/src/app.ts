@@ -12,7 +12,24 @@ export const AppInfo = Schema.Struct({
 });
 export type AppInfo = typeof AppInfo.Type;
 
-export const AppRpcs = RpcGroup.make(Rpc.make("GetAppInfo", { payload: {}, success: AppInfo }));
+/** Numbers only: no path, id or env. */
+export const ServerStats = Schema.Struct({
+  loopDelayMaxMs: Schema.Number,
+  loopDelayP99Ms: Schema.Number,
+  heapUsedBytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  rssBytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  terminals: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+export type ServerStats = typeof ServerStats.Type;
+
+export const AppRpcs = RpcGroup.make(
+  Rpc.make("GetAppInfo", { payload: {}, success: AppInfo }),
+  /** Always on and token-guarded; `reset: true` resets the loop-delay histogram after reading it. */
+  Rpc.make("GetServerStats", {
+    payload: { reset: Schema.optionalKey(Schema.Boolean) },
+    success: ServerStats,
+  }),
+);
 
 export const SERVER_READY = Schema.Union([
   Schema.Struct({ type: Schema.Literal("ready"), port: Schema.Int }),

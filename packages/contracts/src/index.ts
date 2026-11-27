@@ -4,5 +4,7 @@ export * from "./dock.js";
 export * from "./domain.js";
 export * from "./events.js";
 export * from "./media.js";
+export * from "./review.js";
 export * from "./rpc.js";
+export * from "./terminal.js";
 export * from "./agent.js";

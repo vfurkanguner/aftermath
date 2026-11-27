@@ -101,7 +101,13 @@ const prune = (api: DockviewApi, workspace: Workspace): number => {
   const doomed: IDockviewPanel[] = [];
   for (const panel of api.panels) {
     const p = panelParams(panel);
-    if (unknownComponent(panel) || p === null || !projectIds.has(p.projectId)) {
+    // Terminal panels are doomed until the terminal task teaches restore about them.
+    if (
+      unknownComponent(panel) ||
+      p === null ||
+      p.kind === "terminal" ||
+      !projectIds.has(p.projectId)
+    ) {
       doomed.push(panel);
       continue;
     }

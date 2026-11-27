@@ -29,6 +29,8 @@ export function ChatTab({ api, params }: IDockviewPanelHeaderProps<DockPanelPara
     api.close();
   };
 
+  if (p?.kind === "terminal") return null;
+
   return (
     <div
       data-testid="dock-tab"

@@ -1,0 +1,83 @@
+import { Schema } from "effect";
+import { Rpc, RpcGroup } from "effect/rpc";
+import { DbError, NotFound } from "./errors.js";
+
+/*
+ * The review pane's diff. Browser-safe: Schema and RPC definitions only. Diff logs carry a
+ * reason tag and counts, never a path or patch text.
+ */
+
+export const DIFF_MAX_FILES = 1000;
+export const DIFF_FILE_MAX_BYTES = 262_144;
+export const DIFF_TOTAL_MAX_BYTES = 2_097_152;
+export const DIFF_UNTRACKED_MAX_BYTES = 8_388_608;
+export const DIFF_GIT_TIMEOUT_MS = 10_000;
+export const DIFF_REFRESH_COALESCE_MS = 300;
+export const DIFF_FOCUS_REFRESH_MS = 2_000;
+
+const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+
+/** Phase 6 adds `{ kind: "branch-point", branch, sha }`. */
+export const DiffBase = Schema.Union([
+  /** `sha` is null when the repository has no commit yet. */
+  Schema.Struct({ kind: Schema.Literal("head"), sha: Schema.NullOr(Schema.String) }),
+]);
+export type DiffBase = typeof DiffBase.Type;
+
+export const DiffTotals = Schema.Struct({
+  files: NonNegativeInt,
+  additions: NonNegativeInt,
+  deletions: NonNegativeInt,
+  /** True when some file's line counts are unknown. */
+  approximate: Schema.Boolean,
+});
+export type DiffTotals = typeof DiffTotals.Type;
+
+export const DiffFile = Schema.Struct({
+  path: Schema.String,
+  oldPath: Schema.optionalKey(Schema.String),
+  status: Schema.Literals(["added", "modified", "deleted", "renamed", "type-changed"]),
+  kind: Schema.Literals(["text", "binary", "symlink", "submodule", "nested-repo", "too-large"]),
+  additions: Schema.NullOr(NonNegativeInt),
+  deletions: Schema.NullOr(NonNegativeInt),
+  patch: Schema.NullOr(Schema.String),
+  omitted: Schema.optionalKey(Schema.Literals(["file-too-large", "total-cap"])),
+});
+export type DiffFile = typeof DiffFile.Type;
+
+export const DiffSummary = Schema.Union([
+  Schema.Struct({ state: Schema.Literal("ok"), base: DiffBase, totals: DiffTotals }),
+  Schema.Struct({ state: Schema.Literal("no-git") }),
+  Schema.Struct({ state: Schema.Literal("missing") }),
+]);
+export type DiffSummary = typeof DiffSummary.Type;
+
+export const DiffResult = Schema.Union([
+  Schema.Struct({
+    state: Schema.Literal("ok"),
+    base: DiffBase,
+    totals: DiffTotals,
+    files: Schema.Array(DiffFile),
+    omittedFiles: NonNegativeInt,
+  }),
+  Schema.Struct({ state: Schema.Literal("no-git") }),
+  Schema.Struct({ state: Schema.Literal("missing") }),
+]);
+export type DiffResult = typeof DiffResult.Type;
+
+export class DiffFailed extends Schema.TaggedError<DiffFailed>()("DiffFailed", {
+  reason: Schema.Literals(["timeout", "git-error"]),
+}) {}
+
+export const ReviewRpcs = RpcGroup.make(
+  Rpc.make("GetDiffSummary", {
+    payload: { threadId: Schema.String },
+    success: DiffSummary,
+    error: Schema.Union([NotFound, DiffFailed, DbError]),
+  }),
+  Rpc.make("GetDiff", {
+    payload: { threadId: Schema.String },
+    success: DiffResult,
+    error: Schema.Union([NotFound, DiffFailed, DbError]),
+  }),
+);

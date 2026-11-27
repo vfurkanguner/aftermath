@@ -17,6 +17,8 @@ import { chatHandlersLayer } from "./handlers/chat.js";
 import { makeDiagnosticsHandlers } from "./handlers/diagnostics.js";
 import { dockHandlersLayer } from "./handlers/dock.js";
 import { mediaHandlersLayer } from "./handlers/media.js";
+import { reviewHandlersLayer } from "./handlers/review.js";
+import { terminalHandlersLayer } from "./handlers/terminal.js";
 import { AttachmentStore, attachmentStoreLayer } from "./media/attachment-store.js";
 import { filesRoute } from "./media/files-route.js";
 import { mediaGrantsLayer } from "./media/grants.js";
@@ -138,6 +140,8 @@ export const startServer = (
       chatHandlersLayer.pipe(Layer.provide(Layer.succeedContext(engine))),
       mediaHandlersLayer.pipe(Layer.provide(Layer.succeedContext(media))),
       dockHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
+      terminalHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
+      reviewHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       makeDiagnosticsHandlers(opts.diagnostics).pipe(
         Layer.provide(Layer.succeedContext(engine)),
         Layer.provide(Layer.succeedContext(media)),
