@@ -1,3 +1,5 @@
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { DiagnosticsRpcs, NotFound, type ServerDiagnostics } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
@@ -12,9 +14,31 @@ const GC_PASSES = 2;
 const UNKNOWN_JOURNAL_MODE = "unknown";
 const UNKNOWN_SYNCHRONOUS = -1;
 
-/** Present only when the process runs with `--expose-gc`. */
-const exposedGc = (): (() => void) | undefined =>
-  (globalThis as { gc?: () => void }).gc;
+const EXPOSE_GC_FLAG = "--expose-gc";
+const GC_GLOBAL = "gc";
+
+/**
+ * The process's `gc`, when one can be had. A utilityProcess fork does not turn `execArgv`'s
+ * `--expose-gc` into a global, so on the diagnostics path (unpackaged and env-flagged only)
+ * the flag is set at runtime and `gc` is taken from a fresh context, which gets it at creation.
+ */
+let cachedGc: (() => void) | undefined;
+const exposedGc = (): (() => void) | undefined => {
+  if (cachedGc !== undefined) return cachedGc;
+  const global = (globalThis as { gc?: () => void }).gc;
+  if (typeof global === "function") {
+    cachedGc = global;
+    return cachedGc;
+  }
+  try {
+    setFlagsFromString(EXPOSE_GC_FLAG);
+    const fromContext: unknown = runInNewContext(GC_GLOBAL);
+    if (typeof fromContext === "function") cachedGc = fromContext as () => void;
+  } catch {
+    cachedGc = undefined;
+  }
+  return cachedGc;
+};
 
 /**
  * The test-only probe. Off (`NotFound`) unless the server was started with the diagnostics
@@ -49,8 +73,8 @@ export const makeDiagnosticsHandlers = (enabled: boolean) =>
             if (!enabled) {
               return yield* Effect.fail(new NotFound({ what: "diagnostics", id: "" }));
             }
-            const collect = exposedGc();
-            const gcRan = gc && collect !== undefined;
+            const collect = gc ? exposedGc() : undefined;
+            const gcRan = collect !== undefined;
             if (gcRan) {
               yield* Effect.sync(() => {
                 for (let pass = 0; pass < GC_PASSES; pass += 1) collect();
