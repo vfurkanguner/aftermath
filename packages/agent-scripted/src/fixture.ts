@@ -1,3 +1,4 @@
+import { BoundedName, CostUsd } from "@aftermath/contracts";
 import { Schema } from "effect";
 
 /** Scripted-agent fixture schema. A bad fixture fails the turn with its decode error. */
@@ -78,8 +79,50 @@ const HangStep = Schema.Struct({
 export const Step = Schema.Union([TextStep, ReasoningStep, ToolStep, FailStep, CrashStep, HangStep]);
 export type Step = typeof Step.Type;
 
+const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+
+/** This turn's own usage, emitted exactly; `uncachedInputTokens` + both cache counts make `inputTokens`. */
+const FixtureUsage = Schema.Struct({
+  uncachedInputTokens: Count,
+  cacheReadTokens: Count,
+  cacheCreationTokens: Count,
+  outputTokens: Count,
+  costUsd: Schema.NullOr(CostUsd),
+  model: BoundedName,
+  durationMs: Count,
+});
+export type FixtureUsage = typeof FixtureUsage.Type;
+
+/**
+ * The session's running totals, reported the way Claude reports them. The adapter differences
+ * them against `TurnContext.usageBaseline` with the same rule the Claude adapter uses.
+ */
+const FixtureCumulativeUsage = Schema.Struct({
+  costUsd: CostUsd,
+  uncachedInputTokens: Count,
+  cacheReadTokens: Count,
+  cacheCreationTokens: Count,
+  outputTokens: Count,
+  model: BoundedName,
+});
+export type FixtureCumulativeUsage = typeof FixtureCumulativeUsage.Type;
+
+const FixtureRateLimit = Schema.Struct({
+  window: BoundedName,
+  status: Schema.Literals(["allowed", "warning", "rejected", "unknown"]),
+  /** Percent; clamped to 0–100 the way the Claude adapter clamps. */
+  usedPct: Schema.NullOr(Schema.Number),
+  resetsAt: Schema.NullOr(Schema.String),
+});
+
 export const Fixture = Schema.Struct({
   steps: Schema.Array(Step),
+  /** This turn's usage. Absent (and no `cumulativeUsage`): the fixed default usage. */
+  usage: Schema.optionalKey(FixtureUsage),
+  /** Cumulative session totals; wins over `usage` when both are set. */
+  cumulativeUsage: Schema.optionalKey(FixtureCumulativeUsage),
+  /** Rate-limit signals, emitted right after `session`. */
+  rateLimits: Schema.optionalKey(Schema.Array(FixtureRateLimit)),
   /** End the stream with no `turn-completed` (usage only): the engine must still close the turn. */
   omitTerminal: Schema.optionalKey(Schema.Boolean),
   /**

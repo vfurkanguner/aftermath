@@ -1,0 +1,7 @@
+{
+  "steps": [{ "type": "text", "text": "Done." }],
+  "rateLimits": [
+    { "window": "five_hour", "status": "allowed", "usedPct": 42, "resetsAt": "2099-01-01T15:40:00Z" },
+    { "window": "seven_day", "status": "warning", "usedPct": 81, "resetsAt": "2099-01-03T00:00:00Z" }
+  ]
+}

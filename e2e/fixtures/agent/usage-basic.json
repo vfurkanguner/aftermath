@@ -1,0 +1,4 @@
+{
+  "steps": [{ "type": "text", "text": "Done." }],
+  "usage": { "uncachedInputTokens": 200, "cacheReadTokens": 900, "cacheCreationTokens": 100, "outputTokens": 345, "costUsd": 0.0123, "model": "claude-sonnet-4-6", "durationMs": 4200 }
+}

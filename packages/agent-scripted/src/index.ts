@@ -3,15 +3,30 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { Deferred, Effect, Fiber, Schema, Stream } from "effect";
-import { AgentError, CLAUDE_MODELS } from "@aftermath/contracts";
-import type { AgentAdapter, AgentEvent, AgentInfo, TurnContext } from "@aftermath/contracts";
+import {
+  AgentError,
+  CLAUDE_MODELS,
+  clampPct,
+  differenceUsage,
+  primaryModel,
+} from "@aftermath/contracts";
+import type {
+  AgentAdapter,
+  AgentEvent,
+  AgentInfo,
+  TurnContext,
+  UsageModelRow,
+  UsageSnapshot,
+} from "@aftermath/contracts";
 import { DEFAULT_CHUNK_MS, DEFAULT_CHUNK_SIZE, Fixture } from "./fixture.js";
-import type { FileOp, Step } from "./fixture.js";
+import type { FileOp, FixtureCumulativeUsage, FixtureUsage, Step } from "./fixture.js";
 
 const FALLBACK_FIXTURE = "echo";
 const DENIED_OUTPUT = "Denied by the user.";
 const USAGE_INPUT_TOKENS = 10;
 const USAGE_OUTPUT_TOKENS = 20;
+/** The model a fixture without usage numbers reports. */
+const DEFAULT_USAGE_MODEL = "scripted";
 const NO_RESUME = "none";
 const SCRIPTED_SESSION_PREFIX = "scripted-";
 /** The Claude CLI's own wording for a `--resume` id it has no transcript for. */
@@ -160,6 +175,86 @@ const deltas = (
     ),
   );
 
+/** A fixture's token counts as a model row; `inputTokens` is the whole prompt. */
+const usageRow = (u: FixtureUsage | FixtureCumulativeUsage, costUsd: number | null): UsageModelRow => ({
+  model: u.model,
+  inputTokens: u.uncachedInputTokens + u.cacheReadTokens + u.cacheCreationTokens,
+  outputTokens: u.outputTokens,
+  cacheReadTokens: u.cacheReadTokens,
+  cacheCreationTokens: u.cacheCreationTokens,
+  costUsd,
+});
+
+/** A usage event with detail whose totals are the sums of `models`. */
+const usageWithDetail = (
+  models: ReadonlyArray<UsageModelRow>,
+  costUsd: number | null,
+  extra: { readonly durationMs?: number; readonly cumulative?: UsageSnapshot },
+): AgentEvent => {
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cacheReadTokens = 0;
+  let cacheCreationTokens = 0;
+  for (const r of models) {
+    inputTokens += r.inputTokens;
+    outputTokens += r.outputTokens;
+    cacheReadTokens += r.cacheReadTokens;
+    cacheCreationTokens += r.cacheCreationTokens;
+  }
+  const model = primaryModel(models);
+  return {
+    type: "usage",
+    inputTokens,
+    outputTokens,
+    costUsd,
+    cacheReadTokens,
+    cacheCreationTokens,
+    // A turn that used nothing has no primary model: the server falls back to the turn's own.
+    ...(model === "" ? {} : { model }),
+    models: [...models],
+    ...extra,
+  };
+};
+
+/**
+ * The turn's usage event. `cumulativeUsage` goes through the same `differenceUsage` rule as the
+ * Claude adapter, so the server's baseline plumbing is exercised; `usage` is emitted exactly;
+ * neither gives the fixed default.
+ */
+const usageFor = (ctx: TurnContext, fixture: Fixture, sessionId: string): AgentEvent => {
+  const cum = fixture.cumulativeUsage;
+  if (cum !== undefined) {
+    const current: UsageSnapshot = {
+      sessionId,
+      costUsd: cum.costUsd,
+      models: [usageRow(cum, cum.costUsd)],
+    };
+    const fallbackRow = usageRow(cum, null);
+    const turn = differenceUsage(current, ctx.usageBaseline, ctx.resumeSessionId !== null, {
+      inputTokens: fallbackRow.inputTokens,
+      outputTokens: fallbackRow.outputTokens,
+      cacheReadTokens: fallbackRow.cacheReadTokens,
+      cacheCreationTokens: fallbackRow.cacheCreationTokens,
+    });
+    return usageWithDetail(turn.models, turn.costKnown ? turn.costUsd : null, {
+      cumulative: current,
+    });
+  }
+  const u = fixture.usage;
+  if (u !== undefined) {
+    return usageWithDetail([usageRow(u, u.costUsd)], u.costUsd, { durationMs: u.durationMs });
+  }
+  return {
+    type: "usage",
+    inputTokens: USAGE_INPUT_TOKENS,
+    outputTokens: USAGE_OUTPUT_TOKENS,
+    costUsd: null,
+    cacheReadTokens: 0,
+    cacheCreationTokens: 0,
+    model: DEFAULT_USAGE_MODEL,
+  };
+};
+
 export const makeScriptedAdapter = (fixturesDir: string): AgentAdapter => {
   const running = new Map<string, Deferred.Deferred<void>>();
 
@@ -266,15 +361,20 @@ export const makeScriptedAdapter = (fixturesDir: string): AgentAdapter => {
           Stream.flatMap(([step, index]) => stepStream(ctx, step, index, vars)),
         );
         const tail = Stream.make<ReadonlyArray<AgentEvent>>(
-          {
-            type: "usage",
-            inputTokens: USAGE_INPUT_TOKENS,
-            outputTokens: USAGE_OUTPUT_TOKENS,
-            costUsd: null,
-          },
+          usageFor(ctx, fixture, sessionId),
           ...(fixture.omitTerminal === true ? [] : [{ type: "turn-completed" } as const]),
         );
-        return Stream.make<ReadonlyArray<AgentEvent>>({ type: "session", sessionId }).pipe(
+        const rateLimits: ReadonlyArray<AgentEvent> = (fixture.rateLimits ?? []).map((r) => ({
+          type: "rate-limit",
+          window: r.window,
+          status: r.status,
+          usedPct: clampPct(r.usedPct),
+          resetsAt: r.resetsAt,
+        }));
+        return Stream.make<ReadonlyArray<AgentEvent>>(
+          { type: "session", sessionId },
+          ...rateLimits,
+        ).pipe(
           Stream.concat(steps),
           Stream.concat(tail),
           Stream.takeUntil((event) => event.type === "turn-failed"),

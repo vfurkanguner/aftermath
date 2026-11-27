@@ -19,7 +19,12 @@ import { readFile } from "node:fs/promises";
 import { Effect, Exit, Stream, type Schema } from "effect";
 import { makeMapState, mapSdkMessage } from "./map-messages.js";
 
-export { mapSdkMessage, makeMapState, type MapState } from "./map-messages.js";
+export {
+  mapSdkMessage,
+  makeMapState,
+  type MapState,
+  type MapStateOptions,
+} from "./map-messages.js";
 
 /** How long `interrupt` waits for the stream to end before it aborts the subprocess. */
 const INTERRUPT_ABORT_AFTER_MS = 5_000;
@@ -253,7 +258,8 @@ export const makeClaudeAdapter = (): AgentAdapter => {
       const turn: RunningTurn = { query: q, abort, ended };
       running.set(ctx.threadId, turn);
 
-      const state = makeMapState();
+      // The SDK's usage totals are cumulative per session: the turn is differenced against this baseline.
+      const state = makeMapState({ usageBaseline: ctx.usageBaseline, resumed: resuming });
       return Stream.fromAsyncIterable(q, (error) => classify(errorMessage(error))).pipe(
         Stream.flatMap((msg) => Stream.fromIterable(mapSdkMessage(msg, state))),
         // An error result that says the resumed session is gone becomes the flagged error.

@@ -1,5 +1,20 @@
-import type { AgentEvent } from "@aftermath/contracts";
-import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import {
+  NAME_MAX,
+  clampPct,
+  differenceUsage,
+  normalizeRateStatus,
+  primaryModel,
+  type AgentEvent,
+  type RateLimitSignal,
+  type UsageModelRow,
+  type UsageSnapshot,
+} from "@aftermath/contracts";
+import type {
+  ModelUsage,
+  SDKMessage,
+  SDKRateLimitInfo,
+  SDKResultMessage,
+} from "@anthropic-ai/claude-agent-sdk";
 import type { Schema } from "effect";
 
 /** Tool results longer than this many UTF-8 bytes are cut. */
@@ -33,15 +48,165 @@ export interface MapState {
    * failed turn can drop the copy of its own error text (shown on `turn-failed`).
    */
   pendingText: AgentEvent[];
+  /** The previous turn's cumulative snapshot for the resumed session (`TurnContext.usageBaseline`). */
+  readonly usageBaseline: UsageSnapshot | null;
+  /** True when this `query()` resumes a session: its totals then start from the transcript's. */
+  readonly resumed: boolean;
 }
 
-export const makeMapState = (): MapState => ({
+export interface MapStateOptions {
+  readonly usageBaseline: UsageSnapshot | null;
+  readonly resumed: boolean;
+}
+
+export const makeMapState = (opts: MapStateOptions): MapState => ({
   seenSessions: new Set(),
   seenToolCalls: new Set(),
   streams: new Map(),
   streamedMessageIds: new Set(),
   pendingText: [],
+  usageBaseline: opts.usageBaseline,
+  resumed: opts.resumed,
 });
+
+/** Model rows when the SDK names no model at all (a crash/startup result); the server's own fallback name. */
+const UNKNOWN_MODEL = "unknown";
+
+/** `resetsAt` below this is in epoch seconds, at or above it in epoch milliseconds. */
+const EPOCH_MS_THRESHOLD = 1e11;
+const MS_PER_SECOND = 1000;
+const PERCENT = 100;
+
+/** The SDK's warning status; every other status string is normalised as named. */
+const SDK_WARNING_STATUS = "allowed_warning";
+
+const count = (n: number | undefined): number =>
+  typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+
+/** A cost the contracts accept: finite and non-negative, else unknown. */
+const cost = (n: number | null | undefined): number | null =>
+  typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : null;
+
+/** Model ids and window names are capped at `NAME_MAX` characters. */
+const bounded = (name: string): string => name.slice(0, NAME_MAX);
+
+/**
+ * The SDK's per-model running totals as rows, keyed by the canonical (pricing) model id; rows
+ * sharing one are summed. A row's `inputTokens` is the whole prompt: the SDK's `inputTokens`
+ * is the uncached share (the API's meaning), so both cache counts are added to it.
+ */
+const snapshotModels = (modelUsage: Record<string, ModelUsage>): UsageModelRow[] => {
+  const rows = new Map<string, UsageModelRow>();
+  for (const [key, m] of Object.entries(modelUsage)) {
+    const model = bounded(m.canonicalModel ?? key);
+    const cacheRead = count(m.cacheReadInputTokens);
+    const cacheWrite = count(m.cacheCreationInputTokens);
+    const rowCost = cost(m.costUSD);
+    const prev = rows.get(model);
+    const row: UsageModelRow = {
+      model,
+      inputTokens: (prev?.inputTokens ?? 0) + count(m.inputTokens) + cacheRead + cacheWrite,
+      outputTokens: (prev?.outputTokens ?? 0) + count(m.outputTokens),
+      cacheReadTokens: (prev?.cacheReadTokens ?? 0) + cacheRead,
+      cacheCreationTokens: (prev?.cacheCreationTokens ?? 0) + cacheWrite,
+      costUsd:
+        prev === undefined
+          ? rowCost
+          : prev.costUsd === null || rowCost === null
+            ? null
+            : prev.costUsd + rowCost,
+    };
+    rows.set(model, row);
+  }
+  return [...rows.values()];
+};
+
+/**
+ * The turn's own usage. `total_cost_usd` and `modelUsage` are running totals of the session, so
+ * the turn is their difference against the previous turn's snapshot (`differenceUsage`). `null`
+ * when the turn used nothing: the zeroed result of a startup failure (e.g. a stale resume,
+ * which the engine then retries) is not recorded.
+ */
+const usageEvent = (msg: SDKResultMessage, state: MapState): AgentEvent | null => {
+  const current: UsageSnapshot = {
+    sessionId: msg.session_id,
+    costUsd: cost(msg.total_cost_usd),
+    models: snapshotModels(msg.modelUsage ?? {}),
+  };
+  const u = msg.usage;
+  const cacheRead = count(u.cache_read_input_tokens ?? 0);
+  const cacheWrite = count(u.cache_creation_input_tokens ?? 0);
+  const turn = differenceUsage(current, state.usageBaseline, state.resumed, {
+    // Whole prompt, like every row's `inputTokens`.
+    inputTokens: count(u.input_tokens) + cacheRead + cacheWrite,
+    outputTokens: count(u.output_tokens),
+    cacheReadTokens: cacheRead,
+    cacheCreationTokens: cacheWrite,
+  });
+  // A differenced cost is non-negative (a regression restarts from the totals); guarded anyway.
+  const models = turn.models.map((r) => ({
+    ...r,
+    model: r.model === "" ? UNKNOWN_MODEL : r.model,
+    costUsd: cost(r.costUsd),
+  }));
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let cacheReadTokens = 0;
+  let cacheCreationTokens = 0;
+  for (const r of models) {
+    inputTokens += r.inputTokens;
+    outputTokens += r.outputTokens;
+    cacheReadTokens += r.cacheReadTokens;
+    cacheCreationTokens += r.cacheCreationTokens;
+  }
+  const costUsd = turn.costKnown ? cost(turn.costUsd) : null;
+  if (
+    inputTokens === 0 &&
+    outputTokens === 0 &&
+    cacheReadTokens === 0 &&
+    cacheCreationTokens === 0 &&
+    (costUsd === null || costUsd === 0)
+  ) {
+    return null;
+  }
+  return {
+    type: "usage",
+    inputTokens,
+    outputTokens,
+    costUsd,
+    cacheReadTokens,
+    cacheCreationTokens,
+    model: primaryModel(models) || UNKNOWN_MODEL,
+    models,
+    durationMs: count(msg.duration_ms),
+    cumulative: current,
+  };
+};
+
+/** A subscription rate-limit observation; `null` when the event names no window. */
+const rateLimitSignal = (info: SDKRateLimitInfo): RateLimitSignal | null => {
+  if (info.rateLimitType === undefined) return null;
+  // Any status string this SDK's types do not name becomes `unknown`.
+  const status = normalizeRateStatus(
+    info.status === SDK_WARNING_STATUS ? "warning" : String(info.status),
+  );
+  const u = info.utilization;
+  // Ruling 3: a 0–1 utilization is a fraction; anything else is not a percentage we trust.
+  const usedPct = clampPct(typeof u === "number" && u >= 0 && u <= 1 ? u * PERCENT : null);
+  const r = info.resetsAt;
+  let resetsAt: string | null = null;
+  if (typeof r === "number" && Number.isFinite(r) && r > 0) {
+    const date = new Date(r < EPOCH_MS_THRESHOLD ? r * MS_PER_SECOND : r);
+    if (!Number.isNaN(date.getTime())) resetsAt = date.toISOString();
+  }
+  return {
+    type: "rate-limit",
+    window: bounded(String(info.rateLimitType)),
+    status,
+    usedPct,
+    resetsAt,
+  };
+};
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -216,18 +381,15 @@ export const mapSdkMessage = (msg: SDKMessage, state: MapState): AgentEvent[] =>
         events.push(pending);
       }
       state.pendingText = [];
-      const usage = msg.usage;
-      events.push({
-        type: "usage",
-        // Cached prompt tokens are input tokens too.
-        inputTokens:
-          usage.input_tokens +
-          (usage.cache_read_input_tokens ?? 0) +
-          (usage.cache_creation_input_tokens ?? 0),
-        outputTokens: usage.output_tokens,
-        costUsd: msg.total_cost_usd,
-      });
+      const usage = usageEvent(msg, state);
+      if (usage !== null) events.push(usage);
       events.push(failed ? { type: "turn-failed", message: failure } : { type: "turn-completed" });
+      break;
+    }
+
+    case "rate_limit_event": {
+      const signal = rateLimitSignal(msg.rate_limit_info);
+      if (signal !== null) events.push(signal);
       break;
     }
 
