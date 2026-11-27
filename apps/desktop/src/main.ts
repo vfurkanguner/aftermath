@@ -1,6 +1,7 @@
 import path from "node:path";
 import { app, type BrowserWindow } from "electron";
 import { superviseServer, type SupervisedServer } from "./server-process.js";
+import { installAppMenu } from "./menu.js";
 import { openWindow, showError, STOPPED_TITLE } from "./window.js";
 
 // Tests (and anyone overriding the data dir) get an Electron profile inside it too,
@@ -42,6 +43,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on("window-all-closed", () => app.quit());
 
   void app.whenReady().then(async () => {
+    installAppMenu();
     try {
       server = await superviseServer(APP_VERSION, onServerStopped);
       console.error(
