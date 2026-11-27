@@ -2,7 +2,7 @@ import path from "node:path";
 import { app, type BrowserWindow } from "electron";
 import { superviseServer, type SupervisedServer } from "./server-process.js";
 import { installAppMenu } from "./menu.js";
-import { openWindow, showError, STOPPED_TITLE } from "./window.js";
+import { e2eHidden, openWindow, showError, STOPPED_TITLE } from "./window.js";
 
 // Tests (and anyone overriding the data dir) get an Electron profile inside it too,
 // so the single-instance lock never collides with a real install. Must precede the lock.
@@ -30,7 +30,8 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   app.on("second-instance", () => {
     console.error("[desktop] second-instance: focusing window");
-    if (!window) return;
+    // A hidden E2E window is never restored or focused.
+    if (!window || e2eHidden()) return;
     if (window.isMinimized()) window.restore();
     window.focus();
   });
@@ -43,6 +44,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on("window-all-closed", () => app.quit());
 
   void app.whenReady().then(async () => {
+    if (e2eHidden()) app.dock?.hide();
     installAppMenu();
     try {
       server = await superviseServer(APP_VERSION, onServerStopped);

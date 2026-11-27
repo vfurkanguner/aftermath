@@ -13,6 +13,9 @@ export const MAIN_JS = join(repoRoot, "apps/desktop/dist/main.js");
 export const electronBinary = (): string =>
   createRequire(join(repoRoot, "apps/desktop/package.json"))("electron") as string;
 
+/** Every launched app keeps its window hidden and unfocused: runs never take over the screen. */
+export const E2E_HIDDEN_ENV = { AFTERMATH_E2E_HIDDEN: "1" } as const;
+
 export type Launched = {
   app: ElectronApplication;
   page: Page;
@@ -51,7 +54,12 @@ export async function launchApp(
     app = await _electron.launch({
       executablePath: electronBinary(),
       args: [MAIN_JS],
-      env: { ...(process.env as Record<string, string>), AFTERMATH_DATA_DIR: dataDir, ...env },
+      env: {
+        ...(process.env as Record<string, string>),
+        ...E2E_HIDDEN_ENV,
+        AFTERMATH_DATA_DIR: dataDir,
+        ...env,
+      },
     });
   } catch (error) {
     removeTemp();

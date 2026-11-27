@@ -41,6 +41,13 @@ export const showError = async (win: BrowserWindow, title: string, message: stri
   await win.loadURL(errorPage(title, message));
 };
 
+/**
+ * E2E runs: the window is never shown or focused, so test runs never take over the owner's
+ * screen. A packaged app ignores the variable.
+ */
+export const e2eHidden = (): boolean =>
+  !app.isPackaged && process.env.AFTERMATH_E2E_HIDDEN === "1";
+
 /** Dev-only override; a packaged app always loads its own build. */
 const rendererUrl = (): string | undefined =>
   app.isPackaged ? undefined : process.env.AFTERMATH_RENDERER_URL || undefined;
@@ -51,7 +58,10 @@ export const openWindow = async (
 ): Promise<BrowserWindow> => {
   const failure = "error" in server ? server.error : undefined;
   const endpoint = "error" in server ? undefined : server;
+  const hidden = e2eHidden();
   const win = new BrowserWindow({
+    // Hidden test windows still paint, so screenshots show real content.
+    ...(hidden ? { show: false, paintWhenInitiallyHidden: true } : {}),
     width: WIDTH,
     height: HEIGHT,
     minWidth: MIN_WIDTH,
@@ -63,6 +73,7 @@ export const openWindow = async (
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
+      ...(hidden ? { backgroundThrottling: false } : {}),
     },
   });
   // Nothing the renderer does may open a window or leave the app's own page, and

@@ -2,7 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { test, expect, type Page } from "@playwright/test";
 import WebSocket from "ws";
-import { electronBinary, launchApp, MAIN_JS, type Launched } from "./helpers/launch";
+import { E2E_HIDDEN_ENV, electronBinary, launchApp, MAIN_JS, type Launched } from "./helpers/launch";
 import { createReporter } from "./helpers/report";
 const { screenshot, evidence, record, hasScreenshot, writeReport } = createReporter("phase-1");
 
@@ -207,7 +207,7 @@ test("single-instance", async () => {
   const { app, page, dataDir, output } = await start();
   await expect(page.getByTestId("sidebar")).toBeVisible();
   const child = spawn(electronBinary(), [MAIN_JS], {
-    env: { ...process.env, AFTERMATH_DATA_DIR: dataDir },
+    env: { ...process.env, ...E2E_HIDDEN_ENV, AFTERMATH_DATA_DIR: dataDir },
     stdio: "ignore",
   });
   const exitCode = await new Promise<number | null | "timeout">((resolve) => {
