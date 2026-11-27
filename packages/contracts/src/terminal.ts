@@ -54,6 +54,11 @@ export const TerminalEvent = Schema.Union([
     type: Schema.Literal("replay"),
     data: Schema.String,
     truncated: Schema.Boolean,
+    /**
+     * The highest `WriteTerminal.seq` applied to this terminal so far (0 = none), across every
+     * attachment and connection. A re-attaching client resends, in order, only its writes above it.
+     */
+    lastAppliedSeq: NonNegativeInt,
   }),
   Schema.Struct({ type: Schema.Literal("data"), data: Schema.String }),
   Schema.Struct({
@@ -107,10 +112,13 @@ export const TerminalRpcs = RpcGroup.make(
     stream: true,
   }),
   /**
-   * `seq` makes a retried write idempotent: per attachment, start at 1 and increase by one per
-   * write. The server ignores (succeeds without applying) a write whose `seq` is at or below the
-   * last one it applied for the terminal; the count restarts at each `AttachTerminal`. A write
-   * that failed (busy, too large) was not applied, so it is retried with the same `seq`.
+   * `seq` makes a retried write idempotent. The client keeps one counter per terminal (from 1,
+   * one more per write) for the terminal's whole life, across re-attaches and reconnects. The
+   * server keeps one monotonic `lastAppliedSeq` per terminal and ignores (succeeds without
+   * applying) a write whose `seq` is at or below it. After a socket drop the client re-attaches,
+   * reads `lastAppliedSeq` from the `replay` event and resends, in order, only the writes above
+   * it. A write that failed (busy, too large) was not applied, so it is retried with the same
+   * `seq`.
    */
   Rpc.make("WriteTerminal", {
     payload: {

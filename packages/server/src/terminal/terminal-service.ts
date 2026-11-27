@@ -118,7 +118,7 @@ interface Entry {
   /** The part of `inputBytes` handed to node-pty and not yet drained by it. */
   handedBytes: number;
   drainTimer: ReturnType<typeof setTimeout> | null;
-  /** The last applied `WriteTerminal.seq` since the last attach; 0 = none yet. */
+  /** The highest applied `WriteTerminal.seq`, across all attachments; 0 = none yet. */
   lastSeq: number;
 }
 
@@ -144,7 +144,7 @@ export interface TerminalServiceShape {
   readonly attach: (terminalId: string) => Stream.Stream<TerminalEvent, TerminalNotFound>;
   /**
    * Fails `TerminalBusy` while the shell holds `TERMINAL_INPUT_QUEUE_MAX_BYTES` unread. A `seq` at
-   * or below the last applied one (since the last attach) is a duplicate: ignored, success.
+   * or below the terminal's last applied one is a duplicate: ignored, success.
    */
   readonly write: (
     terminalId: string,
@@ -522,14 +522,13 @@ export const terminalServiceLayer = (
                 // Last attach wins: a moved or reloaded view may mount before the old one unmounts.
                 const previous = entry.attachment;
                 const attachment: Attachment = { queue, queuedBytes: 0 };
-                // Write numbering is per attachment: a new view starts again at 1.
-                entry.lastSeq = 0;
                 entry.attachment = attachment;
                 resumeIfPaused(entry);
                 const replay: TerminalEvent = {
                   type: "replay",
                   data: entry.ring.map((chunk) => chunk.data).join(""),
                   truncated: entry.truncated,
+                  lastAppliedSeq: entry.lastSeq,
                 };
                 if (entry.exit !== null) {
                   Queue.offerUnsafe(queue, { _tag: "exit", exit: entry.exit });
