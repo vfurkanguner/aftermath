@@ -12,6 +12,8 @@ export const TRUNCATION_MARKER = "\n… (truncated)";
 interface StreamSlot {
   /** The message id of the assistant message currently streaming, from `message_start`. */
   messageId: string | null;
+  /** True while the current streaming message's `message_start` carried no id. */
+  anonymous: boolean;
   /** Open parts of the current streaming message, keyed by content block index. */
   readonly openParts: Map<number, string>;
 }
@@ -26,6 +28,11 @@ export interface MapState {
   readonly streams: Map<string | null, StreamSlot>;
   /** Message ids whose content arrived through `stream_event`s (their text is already shown). */
   readonly streamedMessageIds: Set<string>;
+  /**
+   * Never-streamed assistant text, held back until the next content message so a
+   * failed turn can drop the copy of its own error text (shown on `turn-failed`).
+   */
+  pendingText: AgentEvent[];
 }
 
 export const makeMapState = (): MapState => ({
@@ -33,6 +40,7 @@ export const makeMapState = (): MapState => ({
   seenToolCalls: new Set(),
   streams: new Map(),
   streamedMessageIds: new Set(),
+  pendingText: [],
 });
 
 const encoder = new TextEncoder();
@@ -68,7 +76,7 @@ const flattenToolResultContent = (content: unknown): string => {
 const slotFor = (state: MapState, parent: string | null): StreamSlot => {
   let slot = state.streams.get(parent);
   if (slot === undefined) {
-    slot = { messageId: null, openParts: new Map() };
+    slot = { messageId: null, anonymous: false, openParts: new Map() };
     state.streams.set(parent, slot);
   }
   return slot;
@@ -93,15 +101,29 @@ export const mapSdkMessage = (msg: SDKMessage, state: MapState): AgentEvent[] =>
     }
   }
 
+  // Held-back text is released before the next content message, keeping order.
+  if (msg.type === "stream_event" || msg.type === "assistant" || msg.type === "user") {
+    events.push(...state.pendingText);
+    state.pendingText = [];
+  }
+
   switch (msg.type) {
     case "stream_event": {
       const event = msg.event;
       const slot = slotFor(state, msg.parent_tool_use_id);
       switch (event.type) {
         case "message_start": {
-          slot.messageId = event.message.id || msg.uuid;
           slot.openParts.clear();
-          state.streamedMessageIds.add(slot.messageId);
+          if (event.message.id) {
+            slot.messageId = event.message.id;
+            slot.anonymous = false;
+            state.streamedMessageIds.add(event.message.id);
+          } else {
+            // No id to match the later `assistant` frame by: generate the part id
+            // and mark the slot, so that frame's text counts as already streamed.
+            slot.messageId = `stream-${msg.uuid}`;
+            slot.anonymous = true;
+          }
           break;
         }
         case "content_block_start": {
@@ -138,11 +160,17 @@ export const mapSdkMessage = (msg: SDKMessage, state: MapState): AgentEvent[] =>
 
     case "assistant": {
       // Text that never streamed (e.g. the CLI's synthetic API-error message) is shown here.
-      const streamed = state.streamedMessageIds.has(msg.message.id);
+      const streamed =
+        state.streamedMessageIds.has(msg.message.id) ||
+        state.streams.get(msg.parent_tool_use_id)?.anonymous === true;
       msg.message.content.forEach((block, index) => {
         if (block.type === "text") {
           if (!streamed && block.text !== "") {
-            events.push({ type: "text-delta", partId: `${msg.uuid}:${index}`, text: block.text });
+            state.pendingText.push({
+              type: "text-delta",
+              partId: `${msg.uuid}:${index}`,
+              text: block.text,
+            });
           }
           return;
         }
@@ -175,6 +203,19 @@ export const mapSdkMessage = (msg: SDKMessage, state: MapState): AgentEvent[] =>
     }
 
     case "result": {
+      const failed = !(msg.subtype === "success" && !msg.is_error);
+      // A success result with is_error carries the API error text in `result`.
+      const joined = msg.subtype === "success" ? "" : msg.errors.join("; ");
+      const resultText = msg.subtype === "success" ? msg.result : "";
+      const failure = joined || resultText || msg.subtype;
+      // Drop held-back text that only repeats the failure message.
+      for (const pending of state.pendingText) {
+        if (failed && pending.type === "text-delta" && failure.includes(pending.text.trim())) {
+          continue;
+        }
+        events.push(pending);
+      }
+      state.pendingText = [];
       const usage = msg.usage;
       events.push({
         type: "usage",
@@ -186,14 +227,7 @@ export const mapSdkMessage = (msg: SDKMessage, state: MapState): AgentEvent[] =>
         outputTokens: usage.output_tokens,
         costUsd: msg.total_cost_usd,
       });
-      if (msg.subtype === "success" && !msg.is_error) {
-        events.push({ type: "turn-completed" });
-      } else {
-        // A success result with is_error carries the API error text in `result`.
-        const joined = msg.subtype === "success" ? "" : msg.errors.join("; ");
-        const resultText = msg.subtype === "success" ? msg.result : "";
-        events.push({ type: "turn-failed", message: joined || resultText || msg.subtype });
-      }
+      events.push(failed ? { type: "turn-failed", message: failure } : { type: "turn-completed" });
       break;
     }
 
