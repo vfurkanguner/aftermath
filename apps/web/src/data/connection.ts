@@ -13,7 +13,10 @@ export type ChatClient = Effect.Success<ReturnType<typeof makeClient>>;
 
 export type CallResult<A, E> =
   | { readonly ok: true; readonly value: A }
-  | { readonly ok: false; readonly error: E | { readonly _tag: "Disconnected" } };
+  | {
+      readonly ok: false;
+      readonly error: E | { readonly _tag: "Disconnected" } | { readonly _tag: "Defect" };
+    };
 
 type Listener = (client: ChatClient) => Effect.Effect<unknown, unknown>;
 interface Registration {
@@ -78,18 +81,27 @@ export const onConnected = (run: Listener): (() => void) => {
 };
 
 const DISCONNECTED = { _tag: "Disconnected" } as const;
-/** The RpcClient's own transport failure (the socket died mid-call): typed, but not the server's answer. */
-const TRANSPORT_ERROR_TAG = "RpcClientError";
+const DEFECT = { _tag: "Defect" } as const;
+/** The RpcClient's own failure: typed, but not the server's answer. */
+const CLIENT_ERROR_TAG = "RpcClientError";
+/** An `RpcClientError` reason that is not transport: a malformed or incompatible message. */
+const PROTOCOL_DEFECT_TAG = "RpcClientDefect";
 
+const tagOf = (value: unknown): string | null =>
+  typeof value === "object" && value !== null && "_tag" in value
+    ? String((value as { _tag: unknown })._tag)
+    : null;
+
+/** The socket failed (open, read, write, close): the server never answered. */
 const isTransportError = (error: unknown): boolean =>
-  typeof error === "object" &&
-  error !== null &&
-  "_tag" in error &&
-  (error as { _tag: unknown })._tag === TRANSPORT_ERROR_TAG;
+  tagOf(error) === CLIENT_ERROR_TAG &&
+  tagOf((error as { reason?: unknown }).reason) !== PROTOCOL_DEFECT_TAG;
 
 /**
- * Run one call on the live client. A missing connection, a dropped socket and the client's
- * own transport error (`RpcClientError`, typed though it is) are all `Disconnected`.
+ * Run one call on the live client. A missing connection, a socket that failed mid-call
+ * (`RpcClientError` with a transport reason) and an interruption by the drop are
+ * `Disconnected`. A protocol defect (`RpcClientDefect`) and a server defect stay errors:
+ * the first is returned as is, the second as `Defect`; both log their tag only.
  */
 export const call = <A, E>(
   f: (client: ChatClient) => Effect.Effect<A, E>,
@@ -100,10 +112,21 @@ export const call = <A, E>(
     f(client).pipe(
       Effect.match({
         onSuccess: (value): CallResult<A, E> => ({ ok: true, value }),
-        onFailure: (error): CallResult<A, E> =>
-          isTransportError(error) ? { ok: false, error: DISCONNECTED } : { ok: false, error },
+        onFailure: (error): CallResult<A, E> => {
+          if (isTransportError(error)) return { ok: false, error: DISCONNECTED };
+          if (tagOf(error) === CLIENT_ERROR_TAG) {
+            console.warn("[aftermath] call failed:", PROTOCOL_DEFECT_TAG);
+          }
+          return { ok: false, error };
+        },
       }),
-      Effect.catchCause(() => Effect.succeed<CallResult<A, E>>({ ok: false, error: DISCONNECTED })),
+      Effect.catchCause((cause) => {
+        if (Cause.hasInterruptsOnly(cause)) {
+          return Effect.succeed<CallResult<A, E>>({ ok: false, error: DISCONNECTED });
+        }
+        console.warn("[aftermath] call defect:", causeTag(cause));
+        return Effect.succeed<CallResult<A, E>>({ ok: false, error: DEFECT });
+      }),
     ),
   );
 };

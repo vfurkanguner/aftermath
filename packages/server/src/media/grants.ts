@@ -257,8 +257,7 @@ export const mediaGrantsLayer = Layer.effect(
         return (
           Option.isSome(row) &&
           row.value.fileName === fileName &&
-          row.value.threadId === owner.threadId &&
-          join(store.dir, fileName) === realPath
+          row.value.threadId === owner.threadId
         );
       });
 

@@ -28,6 +28,8 @@ const cache = new Map<string, Entry>();
 const inFlight = new Set<string>();
 /** How many mounted components show each key; a mounted key is never evicted. */
 const mounts = new Map<string, number>();
+/** Cached keys that are also mounted (kept in step with both maps): never evictable. */
+let mountedCached = 0;
 let retryCounter = 0;
 const listeners = new Set<() => void>();
 /** Bumped on every cache change; the snapshot components re-render on. */
@@ -49,21 +51,31 @@ const subscribe = (cb: () => void): (() => void) => {
  * and so on forever; with more than `CACHE_LIMIT` keys mounted the cache grows instead.
  */
 const put = (key: string, entry: Entry): void => {
-  cache.delete(key);
+  const wasCached = cache.delete(key);
   cache.set(key, entry);
+  if (!wasCached && mounts.has(key)) mountedCached += 1;
   if (cache.size <= CACHE_LIMIT) return;
-  for (const candidate of [...cache.keys()]) {
+  // Nothing evictable when every cached key is mounted: no scan, so no O(n) per answer.
+  if (mountedCached >= cache.size) return;
+  // Deleting the current key while iterating a Map is safe: no copy needed.
+  for (const candidate of cache.keys()) {
     if (cache.size <= CACHE_LIMIT) break;
     if ((mounts.get(candidate) ?? 0) === 0) cache.delete(candidate);
   }
 };
 
 const mount = (key: string): (() => void) => {
-  mounts.set(key, (mounts.get(key) ?? 0) + 1);
+  const count = mounts.get(key) ?? 0;
+  if (count === 0 && cache.has(key)) mountedCached += 1;
+  mounts.set(key, count + 1);
   return () => {
     const left = (mounts.get(key) ?? 1) - 1;
-    if (left <= 0) mounts.delete(key);
-    else mounts.set(key, left);
+    if (left > 0) {
+      mounts.set(key, left);
+      return;
+    }
+    mounts.delete(key);
+    if (cache.has(key)) mountedCached -= 1;
   };
 };
 
@@ -83,7 +95,10 @@ onConnected(() =>
     epoch += 1;
     for (const [key, entry] of [...cache]) {
       if (entry.state.state === "ready") cache.set(key, { ...entry, stale: true, retried: false });
-      else cache.delete(key);
+      else {
+        cache.delete(key);
+        if (mounts.has(key)) mountedCached -= 1;
+      }
     }
     changed();
   }),

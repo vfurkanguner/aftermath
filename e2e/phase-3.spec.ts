@@ -8,6 +8,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
@@ -892,6 +893,25 @@ test("attachments-survive-restart", async () => {
   await screenshot(page, "attachments-survive-restart", "after-relaunch");
 });
 
+/** How long the respawned server is kept frozen: at least two hanging dials (3 s open timeout + 2 s). */
+const OUTAGE_HOLD_MS = 8_000;
+const RESPAWN_POLL_MS = 5;
+const RESPAWNED_LOG = "(respawned)";
+/** Utility-process children of the Electron main process: the server, old or respawned. */
+const serverChildren = (mainPid: number): number[] => {
+  let out = "";
+  try {
+    out = execFileSync("ps", ["-A", "-o", "pid=,ppid=,command="], { encoding: "utf8" });
+  } catch {
+    return [];
+  }
+  return out
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/))
+    .filter((cols) => Number(cols[1]) === mainPid && cols.slice(2).join(" ").includes("--type=utility"))
+    .map((cols) => Number(cols[0]));
+};
+
 type MediaSamples = { samples: number; minMedia: number; maxUnavailable: number };
 
 /** Counts agent media and text fallbacks on every DOM change, from now on. */
@@ -934,13 +954,36 @@ test("media-after-server-respawn", async () => {
   const pid = await serverPid(page);
   await startMediaSampler(page);
   await screenshot(page, "media-after-server-respawn", "before-kill");
+  const mainPid = launched.app.process().pid!;
+  const known = serverChildren(mainPid);
+  expect(known).toContain(pid);
   const killedAt = Date.now();
   const timings: Record<string, number> = {};
+  let held: number | null = null;
   try {
     process.kill(pid);
     const banner = page.getByTestId("connection-banner");
+    // Hold the outage open: freeze the respawned server once it listens. The kernel still
+    // accepts TCP, so every dial hangs until its 3 s open timeout. Each such dial used to
+    // count as a connect, re-grant every source on the dialing client, and cache the
+    // failed answer as text; the sampler below catches that flip.
+    await expect
+      .poll(() => launched.output().includes(RESPAWNED_LOG), {
+        timeout: RECONNECT_TIMEOUT_MS,
+        intervals: [RESPAWN_POLL_MS],
+      })
+      .toBe(true);
+    held = serverChildren(mainPid).find((p) => !known.includes(p))!;
+    expect(held).toBeDefined();
+    process.kill(held, "SIGSTOP");
+    timings.heldAtMs = Date.now() - killedAt;
     await expect(banner).toBeVisible({ timeout: RECONNECT_TIMEOUT_MS });
     timings.bannerShownMs = Date.now() - killedAt;
+    await page.waitForTimeout(OUTAGE_HOLD_MS);
+    await expect(banner).toBeVisible();
+    process.kill(held, "SIGCONT");
+    held = null;
+    timings.releasedAtMs = Date.now() - killedAt;
     await expect(banner).toHaveCount(0, { timeout: RECONNECT_TIMEOUT_MS });
     timings.bannerGoneMs = Date.now() - killedAt;
     // Images and videos alike: a fresh src that loaded (decoded, or metadata read).
@@ -970,6 +1013,7 @@ test("media-after-server-respawn", async () => {
       oldCapStatus: oldStatus,
     });
   } catch (error) {
+    if (held !== null) process.kill(held, "SIGCONT");
     // The next flake must be diagnosable: when the old server exited, and what it said.
     evidence("media-after-server-respawn", {
       failed: true,
@@ -1032,6 +1076,10 @@ const PNG_PAD_CHUNK_TYPE = "zpAd";
 const PARTIAL_PREFIX = ".partial/";
 const DROP_LOG = (n: number) => `dropped ${n} upload(s): connection closed`;
 const DISCARD_LOG = /upload [0-9a-f-]{36} discarded/;
+const APPEND_FRAME = '"tag":"AppendAttachmentChunk"';
+const COMMIT_FRAME = '"tag":"CommitAttachment"';
+/** After a cancel, how long the test watches for further chunks. */
+const CANCEL_SETTLE_MS = 1_500;
 
 /** A real PNG of exactly `total` bytes: `source` with a padding chunk before IEND. */
 function paddedPng(source: Buffer, total: number): Buffer {
@@ -1121,6 +1169,19 @@ test("attachment-multi-chunk", async () => {
   expect(reasonOf(foreign)).toBe("outside-roots");
 
   // 3. Removing a chip mid-upload stops the loop and deletes the partial file.
+  // Count the renderer's Append/Commit frames: only sockets opened after this listener are
+  // seen, so the page reloads (fresh sockets) and the thread is opened again.
+  const frames = { appends: 0, commits: 0 };
+  page.on("websocket", (ws) =>
+    ws.on("framesent", ({ payload }) => {
+      const text = typeof payload === "string" ? payload : payload.toString("utf8");
+      if (text.includes(APPEND_FRAME)) frames.appends += 1;
+      if (text.includes(COMMIT_FRAME)) frames.commits += 1;
+    }),
+  );
+  await page.reload();
+  await page.locator(`[data-testid="thread-row"][data-thread-id="${id}"]`).click({ timeout: UI_TIMEOUT_MS });
+  await expect(page.getByTestId("composer-input")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   // A real MP4 head (the first chunk is sniffed), padded out to many chunks.
   const clip = readFileSync(media("clip.mp4"));
   const long = join(dir, "long.mp4");
@@ -1134,12 +1195,21 @@ test("attachment-multi-chunk", async () => {
   const partialAtCancel = partialSize(launched.dataDir);
   // The locator only matches while the chip still says "uploading".
   await uploading.getByTestId("attachment-remove").click();
+  const appendsAtRemove = frames.appends;
   await expect(chips(page)).toHaveCount(0);
   await expect.poll(() => partials(launched.dataDir), { timeout: UI_TIMEOUT_MS }).toEqual([]);
   await expect.poll(() => launched.output(), { timeout: UI_TIMEOUT_MS }).toMatch(DISCARD_LOG);
   expect(attachmentRows(launched.dataDir)).toHaveLength(1);
   expect(attachmentFiles(launched.dataDir)).toEqual([`${row!.id}.png`]);
   expect(launched.output()).not.toContain("committed: video");
+  // The loop stopped: at most the one chunk already in flight at the click, never a commit.
+  await page.waitForTimeout(CANCEL_SETTLE_MS);
+  const appendsAfterSettle = frames.appends;
+  expect(appendsAtRemove).toBeGreaterThan(0);
+  expect(appendsAfterSettle - appendsAtRemove).toBeLessThanOrEqual(1);
+  expect(appendsAfterSettle).toBeLessThan(CANCEL_UPLOAD_BYTES / UPLOAD_CHUNK_BYTES);
+  expect(frames.commits).toBe(0);
+  expect(partials(launched.dataDir)).toEqual([]);
   await screenshot(page, "attachment-multi-chunk", "cancelled");
 
   evidence("attachment-multi-chunk", {
@@ -1149,6 +1219,11 @@ test("attachment-multi-chunk", async () => {
     cancel: {
       declaredBytes: CANCEL_UPLOAD_BYTES,
       partialBytesBeforeRemove: partialAtCancel,
+      chunksTotal: CANCEL_UPLOAD_BYTES / UPLOAD_CHUNK_BYTES,
+      appendsAtRemove,
+      appendsAfterSettle,
+      settleMs: CANCEL_SETTLE_MS,
+      commitsSent: frames.commits,
       midUpload: partialAtCancel > 0 && partialAtCancel < CANCEL_UPLOAD_BYTES,
       partialsAfter: partials(launched.dataDir).length,
       rowsAfter: attachmentRows(launched.dataDir).length,
