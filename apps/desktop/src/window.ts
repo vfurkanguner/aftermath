@@ -1,8 +1,8 @@
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { RPC_PATH } from "@aftermath/contracts";
-import { app, BrowserWindow } from "electron";
-import { CONFIG_CHANNEL, type RendererConfig } from "./ipc.js";
+import { app, BrowserWindow, dialog } from "electron";
+import { CONFIG_CHANNEL, PICK_FOLDER_CHANNEL, type RendererConfig } from "./ipc.js";
 import type { ServerEndpoint } from "./server-process.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -78,6 +78,15 @@ export const openWindow = async (
     const frame = event.senderFrame;
     const ownPage = frame !== null && frame.parent === null && isAllowed(frame.url);
     event.returnValue = ownPage ? config : NO_CONFIG;
+  });
+  // `dialog.showOpenDialog` is looked up at call time: E2E replaces it in the main process.
+  win.webContents.ipc.handle(PICK_FOLDER_CHANNEL, async (event): Promise<string | null> => {
+    const frame = event.senderFrame;
+    if (frame === null || frame.parent !== null || !isAllowed(frame.url)) return null;
+    const result = await dialog.showOpenDialog(win, {
+      properties: ["openDirectory", "createDirectory"],
+    });
+    return result.canceled ? null : (result.filePaths[0] ?? null);
   });
   const guard = (event: { preventDefault(): void }, url: string) => {
     if (!isAllowed(url)) event.preventDefault();

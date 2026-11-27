@@ -17,6 +17,7 @@ const decodeReady = Schema.decodeUnknownOption(SERVER_READY);
 /** Env names the server child must never inherit from the desktop's own environment. */
 const TOKEN_ENV = "AFTERMATH_TOKEN";
 const FAIL_BOOT_ENV = "AFTERMATH_TEST_FAIL_BOOT";
+const SCRIPTED_AGENT_ENV = "AFTERMATH_TEST_SCRIPTED_AGENT";
 
 export interface ServerEndpoint {
   readonly port: number;
@@ -48,7 +49,10 @@ const childEnv = (version: string): Record<string, string> => {
     if (value !== undefined) env[key] = value;
   }
   delete env[TOKEN_ENV];
-  if (app.isPackaged) delete env[FAIL_BOOT_ENV];
+  if (app.isPackaged) {
+    delete env[FAIL_BOOT_ENV];
+    delete env[SCRIPTED_AGENT_ENV];
+  }
   return { ...env, AFTERMATH_VERSION: version };
 };
 
