@@ -25,6 +25,7 @@ import { filesRoute } from "./media/files-route.js";
 import { mediaGrantsLayer } from "./media/grants.js";
 import { perfMonitorLayer } from "./perf.js";
 import { terminalServiceLayer } from "./terminal/terminal-service.js";
+import { usageServiceLayer } from "./usage/usage-service.js";
 
 const HTTP_UNAUTHORIZED = 401;
 
@@ -105,6 +106,7 @@ export const startServer = (
       Effect.tapError(() => close),
     );
     const chat = chatServiceLayer.pipe(
+      Layer.provideMerge(usageServiceLayer),
       Layer.provideMerge(approvalGateLayer),
       Layer.provideMerge(threadHubLayer),
       Layer.provideMerge(agentRegistryLayer(opts.scriptedAgentDir)),
@@ -154,7 +156,7 @@ export const startServer = (
       dockHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       terminalHandlersLayer.pipe(Layer.provide(Layer.succeedContext(terminals))),
       reviewHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
-      usageHandlersLayer,
+      usageHandlersLayer.pipe(Layer.provide(Layer.succeedContext(engine))),
       makeDiagnosticsHandlers(opts.diagnostics).pipe(
         Layer.provide(Layer.succeedContext(engine)),
         Layer.provide(Layer.succeedContext(media)),

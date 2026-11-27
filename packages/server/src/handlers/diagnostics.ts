@@ -8,6 +8,7 @@ import { ChatService } from "../chat/chat-service.js";
 import { ThreadHub } from "../chat/hub.js";
 import { AttachmentStore } from "../media/attachment-store.js";
 import { MediaGrants } from "../media/grants.js";
+import { UsageService } from "../usage/usage-service.js";
 
 /** Two passes: the first can leave finalizer-held objects for the second. */
 const GC_PASSES = 2;
@@ -52,6 +53,7 @@ export const makeDiagnosticsHandlers = (enabled: boolean) =>
       const gate = yield* ApprovalGate;
       const grants = yield* MediaGrants;
       const store = yield* AttachmentStore;
+      const usage = yield* UsageService;
       const sql = yield* SqlClient.SqlClient;
 
       const pragmas = Effect.gen(function* () {
@@ -106,6 +108,7 @@ export const makeDiagnosticsHandlers = (enabled: boolean) =>
               sqlite: { ...sqlite, walCheckpoints: hubStats.walCheckpoints },
               memory: { rss, heapUsed, heapTotal, external, arrayBuffers },
               gcRan,
+              usage: { watchers: usage.stats().watchers },
             };
             return result;
           }),

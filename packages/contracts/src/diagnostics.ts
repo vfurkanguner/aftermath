@@ -59,6 +59,8 @@ export const ServerDiagnostics = Schema.Struct({
     arrayBuffers: Schema.Number,
   }),
   gcRan: Schema.Boolean,
+  /** Open `WatchUsage` streams. */
+  usage: Schema.Struct({ watchers: NonNegativeInt }),
 });
 export type ServerDiagnostics = typeof ServerDiagnostics.Type;
 

@@ -1,8 +1,16 @@
 import { UsageRpcs } from "@aftermath/contracts";
-import { Effect, Stream } from "effect";
+import { Effect } from "effect";
+import { UsageService } from "../usage/usage-service.js";
+import { dbBoundary, dbBoundaryStream } from "./chat.js";
 
-/** Shim: Task 2 replaces every handler. */
-export const usageHandlersLayer = UsageRpcs.toLayer({
-  GetUsageSummary: () => Effect.die("wired in Task 2"),
-  WatchUsage: () => Stream.die("wired in Task 2"),
-});
+export const usageHandlersLayer = UsageRpcs.toLayer(
+  Effect.gen(function* () {
+    const usage = yield* UsageService;
+    return {
+      GetUsageSummary: ({ timeZone, endDay, range }) =>
+        usage.summary(timeZone, endDay, range).pipe(dbBoundary("GetUsageSummary")),
+      WatchUsage: ({ timeZone, endDay, range }) =>
+        usage.watch(timeZone, endDay, range).pipe(dbBoundaryStream("WatchUsage")),
+    };
+  }),
+);

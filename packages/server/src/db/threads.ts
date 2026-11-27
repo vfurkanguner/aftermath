@@ -1,6 +1,7 @@
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 import { AgentId, PermissionMode, Thread } from "@aftermath/contracts";
+import { toTotals } from "./usage.js";
 
 /** A thread as stored: no derived `status`, plus the session and always-allow list. */
 const { status: _status, ...threadFields } = Thread.fields;
@@ -14,28 +15,76 @@ export type ThreadRow = Omit<Thread, "status"> & {
   readonly alwaysAllowedTools: ReadonlyArray<string>;
 };
 
-const COLUMNS = `id, project_id AS projectId, title, agent, model,
+/** With the thread's usage totals (`thread_usage`, kept by migration 0005's triggers); NULL without usage. */
+const COLUMNS = `threads.id AS id, project_id AS projectId, title, agent, model,
   permission_mode AS permissionMode, agent_session_id AS agentSessionId,
-  always_allowed_tools AS alwaysAllowedTools, created_at AS createdAt, updated_at AS updatedAt`;
+  always_allowed_tools AS alwaysAllowedTools, created_at AS createdAt, updated_at AS updatedAt,
+  tu.turns AS usageTurns, tu.input_tokens AS usageInputTokens, tu.output_tokens AS usageOutputTokens,
+  tu.cache_read_tokens AS usageCacheReadTokens, tu.cache_known_input_tokens AS usageCacheKnownInputTokens,
+  tu.cost_usd AS usageCostUsd, tu.unknown_cost_turns AS usageUnknownCostTurns`;
+const FROM = "threads LEFT JOIN thread_usage tu ON tu.thread_id = threads.id";
+
+const { usage: _usage, ...rowFields } = ThreadRow.fields;
+const UsageCount = Schema.NullOr(Schema.Number);
+const StoredRow = Schema.Struct({
+  ...rowFields,
+  usageTurns: UsageCount,
+  usageInputTokens: UsageCount,
+  usageOutputTokens: UsageCount,
+  usageCacheReadTokens: UsageCount,
+  usageCacheKnownInputTokens: UsageCount,
+  usageCostUsd: UsageCount,
+  usageUnknownCostTurns: UsageCount,
+});
+
+const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
+  const {
+    usageTurns,
+    usageInputTokens,
+    usageOutputTokens,
+    usageCacheReadTokens,
+    usageCacheKnownInputTokens,
+    usageCostUsd,
+    usageUnknownCostTurns,
+    ...row
+  } = stored;
+  if (usageTurns === null) return row;
+  return {
+    ...row,
+    usage: toTotals({
+      turns: usageTurns,
+      inputTokens: usageInputTokens ?? 0,
+      outputTokens: usageOutputTokens ?? 0,
+      cacheReadTokens: usageCacheReadTokens ?? 0,
+      cacheKnownInputTokens: usageCacheKnownInputTokens ?? 0,
+      costUsd: usageCostUsd,
+      unknownCostTurns: usageUnknownCostTurns ?? 0,
+    }),
+  };
+};
 
 const query = (text: string, params: ReadonlyArray<string>) =>
   Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe(text, params));
 
 const byId = SqlSchema.findOneOption({
   Request: Schema.String,
-  Result: ThreadRow,
-  execute: (id) => query(`SELECT ${COLUMNS} FROM threads WHERE id = ?`, [id]),
+  Result: StoredRow,
+  execute: (id) => query(`SELECT ${COLUMNS} FROM ${FROM} WHERE threads.id = ?`, [id]),
 });
 const byProject = SqlSchema.findAll({
   Request: Schema.String,
-  Result: ThreadRow,
+  Result: StoredRow,
   execute: (projectId) =>
-    query(`SELECT ${COLUMNS} FROM threads WHERE project_id = ? ORDER BY updated_at DESC, rowid DESC`, [projectId]),
+    query(
+      `SELECT ${COLUMNS} FROM ${FROM} WHERE project_id = ? ORDER BY updated_at DESC, threads.rowid DESC`,
+      [projectId],
+    ),
 });
 
-export const get = (id: string) => byId(id).pipe(Effect.orDie);
+export const get = (id: string) => byId(id).pipe(Effect.map(Option.map(toRow)), Effect.orDie);
 
-export const listByProject = (projectId: string) => byProject(projectId).pipe(Effect.orDie);
+export const listByProject = (projectId: string) =>
+  byProject(projectId).pipe(Effect.map((rows) => rows.map(toRow)), Effect.orDie);
 
 export const insert = (t: {
   readonly id: string;
@@ -50,7 +99,7 @@ export const insert = (t: {
     const now = new Date().toISOString();
     yield* sql`INSERT INTO threads (id, project_id, title, agent, model, permission_mode, created_at, updated_at)
       VALUES (${t.id}, ${t.projectId}, ${t.title}, ${t.agent}, ${t.model}, ${t.permissionMode}, ${now}, ${now})`;
-    return yield* Effect.fromOption(yield* byId(t.id));
+    return toRow(yield* Effect.fromOption(yield* byId(t.id)));
   }).pipe(Effect.orDie);
 
 const update = (run: (sql: SqlClient.SqlClient, now: string) => Effect.Effect<unknown, unknown>) =>

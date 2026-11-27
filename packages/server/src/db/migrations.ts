@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
+import { USAGE_DDL } from "./usage-schema.js";
 
 /*
  * Append-only: later phases add new migrations (attachments, cards, card_runs, layouts)
@@ -73,9 +74,17 @@ const messageIndexes = Effect.gen(function* () {
   yield* sql`CREATE INDEX messages_type_thread_turn ON messages(type, thread_id, turn_id)`;
 });
 
+const usage = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  // The usage projection: tables, covering indexes, the two triggers, and the back-fill of every
+  // usage row already stored (one INSERT … SELECT per table; a few ms per thousand usage rows).
+  for (const statement of USAGE_DDL) yield* sql.unsafe(statement);
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
   "0003_layouts": layouts,
   "0004_message_indexes": messageIndexes,
+  "0005_usage": usage,
 };

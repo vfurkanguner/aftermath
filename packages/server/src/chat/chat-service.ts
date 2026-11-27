@@ -17,6 +17,7 @@ import {
   type EventBody,
   type PermissionMode,
   type Project,
+  type RateLimitSignal,
   type Thread,
   type ThreadEvent,
   type TurnContext,
@@ -30,6 +31,7 @@ import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
 import type { ThreadRow } from "../db/threads.js";
 import { AttachmentStore } from "../media/attachment-store.js";
+import { UsageService } from "../usage/usage-service.js";
 import { ApprovalGate, isOutsideCwd } from "./approval-gate.js";
 import {
   DELTA_COALESCE_MAX_CHARS,
@@ -89,6 +91,7 @@ const toThread = (row: ThreadRow, status: Thread["status"]): Thread => ({
   status,
   createdAt: row.createdAt,
   updatedAt: row.updatedAt,
+  ...(row.usage === undefined ? {} : { usage: row.usage }),
 });
 
 const validTitle = (raw: string): Effect.Effect<string, InvalidTitle> => {
@@ -161,6 +164,7 @@ export const chatServiceLayer = Layer.effect(
     const gate = yield* ApprovalGate;
     const registry = yield* AgentRegistry;
     const attachments = yield* AttachmentStore;
+    const usage = yield* UsageService;
     const withDb = Effect.provideContext(db);
 
     const turns = new Map<string, RunningTurn>();
@@ -253,13 +257,17 @@ export const chatServiceLayer = Layer.effect(
             // every event already pulled (the barrier).
             const barrier = makeWriteBarrier();
             const calls = makeToolCallLedger();
+            // The adapter reports this turn's own usage as the difference against the snapshot
+            // the resumed session's previous turn stored; a fresh session has none.
+            const usageBaseline =
+              resumeSessionId === null ? null : yield* usage.baselineFor(threadId, resumeSessionId);
             const ctx: TurnContext = {
               threadId,
               turnId,
               cwd: project.path,
               model: thread.model,
               resumeSessionId,
-              usageBaseline: null, // Task 2 supplies the stored baseline
+              usageBaseline,
               input,
               approve: (ask) =>
                 calls.stored(ask.toolCallId).pipe(
@@ -278,7 +286,7 @@ export const chatServiceLayer = Layer.effect(
               Effect.suspend(() => {
                 // After Stop's group or a terminal event, nothing more from the adapter counts.
                 if (stopped || captured !== undefined) return Effect.void;
-                // Never persisted to `messages`; Task 2 stores it in `rate_limits`.
+                // Filtered out before coalescing (stored in `rate_limits`); never in `messages`.
                 if (event.type === "rate-limit") return Effect.void;
                 if (isAgentTerminal(event)) {
                   captured = event;
@@ -286,6 +294,8 @@ export const chatServiceLayer = Layer.effect(
                 }
                 const persisted = hub.append(threadId, turnId, event);
                 if (event.type === "tool-call") return persisted.pipe(Effect.andThen(calls.wrote(event.toolCallId)));
+                // The trigger has projected the row by now: open usage watchers recompute.
+                if (event.type === "usage") return persisted.pipe(Effect.andThen(usage.changed));
                 return event.type === "session"
                   ? persisted.pipe(
                       Effect.andThen(Threads.setSessionId(threadId, event.sessionId).pipe(withDb)),
@@ -295,6 +305,16 @@ export const chatServiceLayer = Layer.effect(
 
             const exit = yield* adapter.startTurn(ctx).pipe(
               Stream.takeUntil(isAgentTerminal),
+              // A rate-limit observation goes to `rate_limits`, never to the thread. It is taken
+              // out before coalescing, so it can never split a run of deltas into two rows.
+              Stream.tap((event) =>
+                event.type === "rate-limit"
+                  ? usage
+                      .recordRateLimit(thread.agent, event)
+                      .pipe(Effect.catchCause(() => log(`turn ${turnId} rate limit not stored (database)`)))
+                  : Effect.void,
+              ),
+              Stream.filter((event): event is Exclude<AgentEvent, RateLimitSignal> => event.type !== "rate-limit"),
               Stream.tap(() => Effect.sync(barrier.enter)),
               // One row and one published event per window and part, not per adapter chunk.
               // Stop closes the open window: text produced before Stop is written (before the
