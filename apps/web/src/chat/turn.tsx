@@ -1,12 +1,12 @@
 import { Loader } from "@/components/ai-elements/loader";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
-import type { StoredAttachmentRef } from "@aftermath/contracts";
+import type { MediaSource, StoredAttachmentRef } from "@aftermath/contracts";
 import type { PartView, TurnState, TurnView } from "@/data/thread-view";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { code } from "@streamdown/code";
 import { AgentImage, AgentMediaProvider, AgentMediaStrip } from "@/media/agent-media";
-import { useMediaGrant } from "@/media/grants";
+import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
 import { MediaView } from "@/media/media-view";
 import { ApprovalCard } from "./approval-card";
 import { ToolRow } from "./tool-row";
@@ -19,7 +19,8 @@ const INTERRUPTED_BY_USER = "Interrupted";
 const INTERRUPTED_BY_RESTART = "Interrupted — the app restarted";
 
 function UserAttachment({ attachment }: { attachment: StoredAttachmentRef }) {
-  const grant = useMediaGrant({ kind: "attachment", attachmentId: attachment.id });
+  const source = useMemo((): MediaSource => ({ kind: "attachment", attachmentId: attachment.id }), [attachment.id]);
+  const grant = useMediaGrant(source);
   if (grant.state === "ready") {
     return (
       <MediaView
@@ -27,6 +28,7 @@ function UserAttachment({ attachment }: { attachment: StoredAttachmentRef }) {
         src={grant.src}
         alt={attachment.name}
         testId="message-attachment"
+        onFailed={() => mediaLoadFailed(source, grant.src)}
       />
     );
   }

@@ -1,6 +1,6 @@
 import type { AgentInfo, PermissionMode } from "@aftermath/contracts";
 import { PaperclipIcon } from "lucide-react";
-import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
+import { useEffect, useRef, useState, type ClipboardEvent } from "react";
 import {
   PromptInput,
   PromptInputBody,
@@ -61,7 +61,7 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
     const restored: RestoredAttachments | undefined =
       threadId === null
         ? undefined
-        : { ids: takeUnsentAttachments(threadId), rejection: takeSendRejection() };
+        : { ids: takeUnsentAttachments(threadId), rejection: takeSendRejection(threadId) };
     return { text: (threadId === null ? null : takeUnsent(threadId)) ?? "", restored };
   });
   const [text, setText] = useState(initial.text);
@@ -75,21 +75,20 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
 
   const restore = (body: string) => setText((t) => (t === "" ? body : t));
 
-  // A stray drop anywhere must never navigate the window to the dropped file.
+  // Captured before PromptInput's own form-level drop listener, which must never see a file.
+  const composerRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const stop = (e: Event) => e.preventDefault();
-    window.addEventListener("dragover", stop);
-    window.addEventListener("drop", stop);
-    return () => {
-      window.removeEventListener("dragover", stop);
-      window.removeEventListener("drop", stop);
+    const el = composerRef.current;
+    if (el === null) return;
+    const onNativeDrop = (e: globalThis.DragEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      tray.add([...(e.dataTransfer?.files ?? [])]);
     };
-  }, []);
+    el.addEventListener("drop", onNativeDrop, true);
+    return () => el.removeEventListener("drop", onNativeDrop, true);
+  }, [tray.add]);
 
-  const onDrop = (e: DragEvent) => {
-    e.preventDefault();
-    tray.add([...e.dataTransfer.files]);
-  };
   const onPaste = (e: ClipboardEvent) => {
     const files = [...e.clipboardData.items].flatMap((i) => (i.kind === "file" ? [i.getAsFile()] : []));
     const picked = files.filter((f): f is File => f !== null);
@@ -105,7 +104,8 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
     const held = tray.hold();
     setText("");
     // On a failed send the held items return to the tray, the refused one marked.
-    const failed = () => tray.restore(held, takeSendRejection());
+    const failed = (threadId: string | null) =>
+      tray.restore(held, threadId === null ? null : takeSendRejection(threadId));
     if (target.kind === "draft") {
       if (target.projectId === null) return;
       // A non-null id does not mean the message was sent: a failed first send
@@ -121,13 +121,13 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
       // If the thread exists, the text and attachments are restored by the thread's composer instead.
       if (result.status === "failed") {
         restore(body);
-        failed();
+        failed(null);
       } else tray.release(held);
     } else if (await send(target.threadId, body, attachmentIds)) {
       tray.release(held);
     } else {
       restore(body);
-      failed();
+      failed(target.threadId);
     }
   };
 
@@ -139,11 +139,12 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
   return (
     <div className="w-full max-w-[768px] px-6 pb-6">
       <div
+        ref={composerRef}
         data-testid="composer"
         onDragOver={(e) => e.preventDefault()}
-        onDrop={onDrop}
       >
         <PromptInput
+          maxFiles={0}
           onSubmit={() => void submit()}
           className="rounded-2xl border border-border bg-surface shadow-none [&_[data-slot=input-group]]:rounded-2xl [&_[data-slot=input-group]]:border-0 [&_[data-slot=input-group]]:bg-transparent"
         >

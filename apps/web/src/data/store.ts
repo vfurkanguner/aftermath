@@ -84,10 +84,10 @@ const tagOf = (error: unknown): string =>
   typeof error === "object" && error !== null && "_tag" in error
     ? String((error as { _tag: unknown })._tag)
     : "Error";
-const fail = (what: string, error: unknown): void => {
-  if (tagOf(error) === "AttachmentRejected") {
+const fail = (what: string, error: unknown, threadId?: string): void => {
+  if (threadId !== undefined && tagOf(error) === "AttachmentRejected") {
     const e = error as { reason: AttachmentRejectedReason; attachmentId?: string; kind: MediaKind | null };
-    lastRejection = { reason: e.reason, attachmentId: e.attachmentId, kind: e.kind };
+    rejections.set(threadId, { reason: e.reason, attachmentId: e.attachmentId, kind: e.kind });
   }
   set({ error: `${what}: ${tagOf(error)}` });
 };
@@ -97,12 +97,12 @@ export interface SendRejection {
   attachmentId: string | undefined;
   kind: MediaKind | null;
 }
-/** The attachment the server refused on the last failed send, so the composer can mark it. */
-let lastRejection: SendRejection | null = null;
-/** Takes (and forgets) the last `AttachmentRejected` a send failed with. */
-export const takeSendRejection = (): SendRejection | null => {
-  const r = lastRejection;
-  lastRejection = null;
+/** The attachment the server refused on a thread's last failed send, so its composer can mark it. */
+const rejections = new Map<string, SendRejection>();
+/** Takes (and forgets) the `AttachmentRejected` a thread's last send failed with. */
+export const takeSendRejection = (threadId: string): SendRejection | null => {
+  const r = rejections.get(threadId) ?? null;
+  rejections.delete(threadId);
   return r;
 };
 
@@ -173,7 +173,6 @@ export type StartThreadResult =
 
 export const startThread = async (input: StartThreadInput): Promise<StartThreadResult> => {
   set({ error: null });
-  lastRejection = null;
   const before = state.selection;
   const created = await call((c) =>
     c.CreateThread({
@@ -192,7 +191,7 @@ export const startThread = async (input: StartThreadInput): Promise<StartThreadR
   const sent = await call((c) => c.SendMessage({ threadId, text: input.text, ...withAttachments(input.attachmentIds) }));
   const ok = sent.ok || (await sendLanded(threadId, input.text, 0, sent.error));
   if (!ok) {
-    fail("Could not send message", sent.error);
+    fail("Could not send message", sent.error, threadId);
     unsent.set(threadId, input.text);
     unsentAttachments.set(threadId, [...(input.attachmentIds ?? [])]);
   }
@@ -207,12 +206,12 @@ export const send = async (
   attachmentIds: string[] = [],
 ): Promise<boolean> => {
   set({ error: null });
-  lastRejection = null;
+  rejections.delete(threadId);
   const turnsBefore = turnCount(threadId);
   const r = await call((c) => c.SendMessage({ threadId, text, ...withAttachments(attachmentIds) }));
   if (r.ok) return true;
   if (await sendLanded(threadId, text, turnsBefore, r.error)) return true;
-  fail("Could not send message", r.error);
+  fail("Could not send message", r.error, threadId);
   return false;
 };
 

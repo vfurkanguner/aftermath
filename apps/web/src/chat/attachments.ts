@@ -113,6 +113,7 @@ export function useAttachmentTray(restored?: RestoredAttachments): AttachmentTra
   const itemsRef = useRef(items);
   /** Local ids removed (or cleared) while their upload still ran: the upload cleans itself up. */
   const dropped = useRef(new Set<string>());
+  const mounted = useRef(false);
 
   const setItems = useCallback((next: TrayItem[]) => {
     itemsRef.current = next;
@@ -132,30 +133,40 @@ export function useAttachmentTray(restored?: RestoredAttachments): AttachmentTra
 
   const upload = useCallback(
     async (localId: string, file: File): Promise<void> => {
-      const fail = (error: unknown, attachmentId: string | null): void => {
+      let attachmentId: string | null = null;
+      const fail = (error: unknown): void => {
         if (dropped.current.has(localId)) return discard(attachmentId);
         patch(localId, { state: "error", error: errorCopy(error, file.type) });
       };
-      const begun = await call((c) => c.BeginAttachment({ name: file.name, mime: file.type, size: file.size }));
-      if (!begun.ok) return fail(begun.error, null);
-      const { attachmentId } = begun.value;
-      patch(localId, { attachmentId });
-      for (let offset = 0; offset < file.size; offset += UPLOAD_CHUNK_BYTES) {
-        if (dropped.current.has(localId)) return discard(attachmentId);
-        const bytes = new Uint8Array(await file.slice(offset, offset + UPLOAD_CHUNK_BYTES).arrayBuffer());
-        const appended = await call((c) => c.AppendAttachmentChunk({ attachmentId, offset, bytes }));
-        if (!appended.ok) return fail(appended.error, attachmentId);
+      try {
+        const begun = await call((c) => c.BeginAttachment({ name: file.name, mime: file.type, size: file.size }));
+        if (!begun.ok) return fail(begun.error);
+        const id = begun.value.attachmentId;
+        attachmentId = id;
+        patch(localId, { attachmentId: id });
+        for (let offset = 0; offset < file.size; offset += UPLOAD_CHUNK_BYTES) {
+          if (dropped.current.has(localId)) return discard(id);
+          const bytes = new Uint8Array(await file.slice(offset, offset + UPLOAD_CHUNK_BYTES).arrayBuffer());
+          const appended = await call((c) => c.AppendAttachmentChunk({ attachmentId: id, offset, bytes }));
+          if (!appended.ok) return fail(appended.error);
+        }
+        if (dropped.current.has(localId)) return discard(id);
+        const committed = await call((c) => c.CommitAttachment({ attachmentId: id }));
+        if (!committed.ok) return fail(committed.error);
+        if (dropped.current.has(localId)) return discard(id);
+        patch(localId, {
+          state: "ready",
+          ref: committed.value,
+          kind: committed.value.kind,
+          attachmentId: committed.value.id,
+        });
+      } catch (error) {
+        // An unreadable file (moved, deleted, a folder) or a thrown call: "Upload failed", row discarded.
+        fail(error);
+        discard(attachmentId);
+      } finally {
+        dropped.current.delete(localId);
       }
-      if (dropped.current.has(localId)) return discard(attachmentId);
-      const committed = await call((c) => c.CommitAttachment({ attachmentId }));
-      if (!committed.ok) return fail(committed.error, attachmentId);
-      if (dropped.current.has(localId)) return discard(attachmentId);
-      patch(localId, {
-        state: "ready",
-        ref: committed.value,
-        kind: committed.value.kind,
-        attachmentId: committed.value.id,
-      });
     },
     [patch],
   );
@@ -217,21 +228,30 @@ export function useAttachmentTray(restored?: RestoredAttachments): AttachmentTra
 
   const restore = useCallback(
     (held: TrayItem[], rejection: RestoredAttachments["rejection"]) => {
+      // Unmounted mid-send: nothing can show them, so they are discarded rather than orphaned.
+      if (!mounted.current) {
+        for (const item of held) dispose(item);
+        return;
+      }
       const marked = held.map((i): TrayItem =>
         rejection?.attachmentId !== undefined && i.attachmentId === rejection.attachmentId
           ? { ...i, state: "error", error: rejectionCopy(rejection.reason, rejection.kind, "") }
           : i,
       );
-      setItems([...marked, ...itemsRef.current]);
+      const all = [...marked, ...itemsRef.current];
+      const overflow = Math.max(0, all.length - MAX_ATTACHMENTS_PER_MESSAGE);
+      // Files added during the send are newer: keep the newest, drop the oldest.
+      for (const item of all.slice(0, overflow)) dispose(item);
+      setItems(all.slice(overflow));
+      if (overflow > 0) setTrayError(TRAY_FULL_ERROR);
     },
-    [setItems],
+    [dispose, setItems],
   );
 
   const release = useCallback((held: TrayItem[]) => held.forEach(revoke), []);
 
   // Leaving the chat (the area is keyed per selection) discards what was never sent.
   // Deferred a microtask so a StrictMode remount (cleanup, then setup at once) discards nothing.
-  const mounted = useRef(false);
   useEffect(() => {
     mounted.current = true;
     return () => {

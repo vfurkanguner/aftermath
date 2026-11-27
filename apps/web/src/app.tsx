@@ -11,6 +11,16 @@ export function App() {
   const app = useAppInfo();
   const selection = useSelection();
   useEffect(startStore, []);
+  // A stray file drop anywhere must never navigate the window to the file.
+  useEffect(() => {
+    const stop = (e: Event) => e.preventDefault();
+    window.addEventListener("dragover", stop);
+    window.addEventListener("drop", stop);
+    return () => {
+      window.removeEventListener("dragover", stop);
+      window.removeEventListener("drop", stop);
+    };
+  }, []);
   return (
     <TooltipProvider delayDuration={150}>
       <div className="flex h-full w-full bg-bg text-text">
