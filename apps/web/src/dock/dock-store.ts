@@ -130,13 +130,17 @@ const requestFocus = (panelId: string): void => {
   pendingFocus.add(panelId);
 };
 
-/** Called by a mounted panel: true once per request. */
+export const hasFocusRequest = (panelId: string): boolean => pendingFocus.has(panelId);
+
+/** Called by a mounted panel once the request is done with: true once per request. */
 export const takeFocusRequest = (panelId: string): boolean => pendingFocus.delete(panelId);
 
-/** Focuses the composer inside `root` (a mounted chat panel). */
-export const focusComposerIn = (root: HTMLElement): void => {
+/** Focuses the composer inside `root` (a mounted chat panel); false when it is not there yet. */
+export const focusComposerIn = (root: HTMLElement): boolean => {
   const input = root.querySelector<HTMLElement>(COMPOSER_INPUT_SELECTOR);
-  input?.focus();
+  if (input === null) return false;
+  input.focus();
+  return true;
 };
 
 export const openThread = (

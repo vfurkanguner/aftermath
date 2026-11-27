@@ -1,5 +1,6 @@
 import {
   type DockLayout,
+  LAYOUT_MAX_BYTES,
   LAYOUT_SAVE_DEBOUNCE_MS,
   LAYOUT_VERSION,
   type Workspace,
@@ -7,13 +8,28 @@ import {
 import type { DockviewApi, IDockviewPanel, SerializedDockview } from "dockview-react";
 import { Effect } from "effect";
 import { call, onConnected } from "@/data/connection";
-import { dropEmptyGroups, panelParams } from "./dock-store";
+import { PANEL_COMPONENT, TAB_COMPONENT, dropEmptyGroups, panelParams } from "./dock-store";
 
 /*
  * The saved layout. Never logs the layout itself: only outcomes, tags and counts.
  */
 
 export type RestoreOutcome = "restored" | "empty" | "skipped" | "discarded";
+
+export interface RestoreResult {
+  readonly outcome: RestoreOutcome;
+  /**
+   * The body of the dock as it now stands when that is exactly what the server holds (an
+   * unpruned restore, or an empty dock with nothing saved); otherwise `null`, so the dock
+   * counts as unsaved. Pass it to `startAutosave`.
+   */
+  readonly persistedBody: string | null;
+}
+
+const TOO_LARGE_TAG = "LayoutTooLarge";
+/** One oversized-layout warning per session. */
+let warnedTooLarge = false;
+const utf8 = new TextEncoder();
 
 const errorName = (e: unknown): string => (e instanceof Error ? e.name : "unknown");
 
@@ -45,8 +61,13 @@ const fetchLayout = (): Promise<DockLayout | null> =>
     );
   });
 
+/** A panel this build cannot draw: a component name from another phase's build. */
+const unknownComponent = (panel: IDockviewPanel): boolean =>
+  panel.api.component !== PANEL_COMPONENT ||
+  (panel.api.tabComponent !== undefined && panel.api.tabComponent !== TAB_COMPONENT);
+
 /**
- * Drops every panel that cannot be shown: params that do not decode, a thread or project not
+ * Drops every panel that cannot be shown: an unknown component, params that do not decode, a thread or project not
  * in `workspace`, and every second panel on the same thread. Only ever run right after a
  * restore: a thread created a moment ago may not be in the workspace stream yet.
  */
@@ -57,7 +78,7 @@ const prune = (api: DockviewApi, workspace: Workspace): number => {
   const doomed: IDockviewPanel[] = [];
   for (const panel of api.panels) {
     const p = panelParams(panel);
-    if (p === null || !projectIds.has(p.projectId)) {
+    if (unknownComponent(panel) || p === null || !projectIds.has(p.projectId)) {
       doomed.push(panel);
       continue;
     }
@@ -74,30 +95,47 @@ const prune = (api: DockviewApi, workspace: Workspace): number => {
   return doomed.length;
 };
 
-export const restoreLayout = async (
+const UNSAVED = (outcome: RestoreOutcome): RestoreResult => ({ outcome, persistedBody: null });
+
+/** `restoreLayout`, plus what the server holds of the resulting dock. */
+export const restoreLayoutDetailed = async (
   api: DockviewApi,
   workspace: Workspace,
-): Promise<RestoreOutcome> => {
+): Promise<RestoreResult> => {
   const layout = await fetchLayout();
-  if (layout === null) return "empty";
+  if (layout === null) {
+    // Panels opened before an empty restore are unsaved.
+    return {
+      outcome: "empty",
+      persistedBody: api.panels.length === 0 ? layoutBody(api) : null,
+    };
+  }
   // The owner opened something first: the dock is never overwritten.
-  if (api.panels.length > 0) return "skipped";
+  if (api.panels.length > 0) return UNSAVED("skipped");
   if ((layout.version as number) !== LAYOUT_VERSION) {
     api.clear();
     console.warn("[aftermath] layout discarded:", "version");
-    return "discarded";
+    return UNSAVED("discarded");
   }
   try {
     api.fromJSON(layout.dockview as unknown as SerializedDockview);
   } catch (e) {
     api.clear();
     console.warn("[aftermath] layout discarded:", errorName(e));
-    return "discarded";
+    return UNSAVED("discarded");
   }
   const pruned = prune(api, workspace);
-  if (pruned > 0) console.info("[aftermath] layout pruned panels:", pruned);
-  return "restored";
+  if (pruned > 0) {
+    console.info("[aftermath] layout pruned panels:", pruned);
+    return UNSAVED("restored");
+  }
+  return { outcome: "restored", persistedBody: layoutBody(api) };
 };
+
+export const restoreLayout = async (
+  api: DockviewApi,
+  workspace: Workspace,
+): Promise<RestoreOutcome> => (await restoreLayoutDetailed(api, workspace)).outcome;
 
 /**
  * Saves the layout, debounced, whenever it changes (`onDidLayoutChange` also fires for panel
@@ -114,6 +152,16 @@ export const startAutosave = (api: DockviewApi, restoredBody: string | null): ((
     const layout = envelope(api);
     const body = JSON.stringify(layout);
     if (body === lastSaved) {
+      dirty = false;
+      return;
+    }
+    if (utf8.encode(body).length > LAYOUT_MAX_BYTES) {
+      // The server would refuse it; never re-send a doomed payload on every change.
+      if (!warnedTooLarge) {
+        warnedTooLarge = true;
+        console.warn("[aftermath] layout save skipped:", TOO_LARGE_TAG);
+      }
+      lastSaved = body;
       dirty = false;
       return;
     }
@@ -143,8 +191,14 @@ export const startAutosave = (api: DockviewApi, restoredBody: string | null): ((
     timer = setTimeout(flush, LAYOUT_SAVE_DEBOUNCE_MS);
   };
 
+  /** Sent at once, not behind an in-flight save: the page may be gone before that answers. */
   const onPageHide = (): void => {
-    if (!disposed) flush();
+    if (disposed) return;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    void saveNow();
   };
 
   const layoutSub = api.onDidLayoutChange(schedule);
@@ -154,8 +208,8 @@ export const startAutosave = (api: DockviewApi, restoredBody: string | null): ((
     }),
   );
   window.addEventListener("pagehide", onPageHide);
-  // Panels the owner opened before the restore attempt (`skipped`) are saved without waiting
-  // for their next change.
+  // A dock the server does not hold yet (`skipped`, a pruned restore, panels opened during an
+  // `empty` restore) is saved without waiting for its next change.
   if (restoredBody === null && api.panels.length > 0) schedule();
 
   return () => {

@@ -18,4 +18,5 @@
   --dv-drag-over-background-color: rgb(236 236 236 / 0.06);
   --dv-drag-over-border-color: var(--text-muted);
   --dv-icon-hover-background-color: var(--surface-2);
+  --dv-tabs-container-scrollbar-color: var(--border);
 }

@@ -19,7 +19,7 @@ import {
   setDockApi,
 } from "./dock-store";
 import { GroupActions } from "./group-actions";
-import { type RestoreOutcome, layoutBody, restoreLayout, startAutosave } from "./layout-persistence";
+import { type RestoreResult, restoreLayoutDetailed, startAutosave } from "./layout-persistence";
 import { type ShortcutId, installShortcuts } from "./shortcuts";
 import { DOCK_THEME } from "./theme";
 
@@ -38,7 +38,9 @@ export function DockArea() {
   workspaceRef.current = workspace;
   const [api, setApi] = useState<DockviewApi | null>(null);
   /** One restore per dockview instance, even when an effect runs twice. */
-  const restoreRef = useRef<{ api: DockviewApi; outcome: Promise<RestoreOutcome> } | null>(null);
+  const restoreRef = useRef<{ api: DockviewApi; result: Promise<RestoreResult | null> } | null>(
+    null,
+  );
   const hasWorkspace = workspace !== null;
 
   const onReady = useCallback((event: DockviewReadyEvent) => {
@@ -57,15 +59,19 @@ export function DockArea() {
     const ws = workspaceRef.current;
     if (api === null || ws === null) return;
     if (restoreRef.current?.api !== api) {
-      restoreRef.current = { api, outcome: restoreLayout(api, ws) };
+      // A restore that throws still leads to autosave, with the dock counted as unsaved.
+      const result = restoreLayoutDetailed(api, ws).catch((e: unknown) => {
+        console.warn("[aftermath] layout restore failed:", e instanceof Error ? e.name : "unknown");
+        return null;
+      });
+      restoreRef.current = { api, result };
     }
     let cancelled = false;
     let stopAutosave: (() => void) | null = null;
-    void restoreRef.current.outcome.then((outcome) => {
+    void restoreRef.current.result.then((result) => {
       if (cancelled) return;
-      console.info("[aftermath] layout restore:", outcome);
-      const restoredBody = outcome === "restored" || outcome === "empty" ? layoutBody(api) : null;
-      stopAutosave = startAutosave(api, restoredBody);
+      if (result !== null) console.info("[aftermath] layout restore:", result.outcome);
+      stopAutosave = startAutosave(api, result?.persistedBody ?? null);
     });
     return () => {
       cancelled = true;
