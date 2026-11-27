@@ -1,20 +1,23 @@
 import { Schema } from "effect";
-import { AgentId, PermissionMode } from "./domain.js";
-import { AttachmentRef } from "./media.js";
+import { AgentId, NonNegativeInt, PermissionMode } from "./domain.js";
+import { StoredAttachmentRef } from "./media.js";
 
 /*
  * The stable, append-only thread event schema. Bodies are only ever added,
  * never changed, because persisted events are replayed forever.
  */
 
-/** A non-negative integer (event sequence numbers and replay cursors). */
-export const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+/** Lives in domain.ts so media.ts can use it without a cycle; re-exported here unchanged. */
+export { NonNegativeInt };
 
 export const UserMessage = Schema.Struct({
   type: Schema.Literal("user-message"),
   text: Schema.String,
-  /** Added in phase 3; optional so phase-2 rows still decode. */
-  attachments: Schema.optionalKey(Schema.Array(AttachmentRef)),
+  /**
+   * Added in phase 3; optional so phase-2 rows still decode. `mime` decodes as a plain
+   * string, so a later allow-list change never breaks replay of stored rows.
+   */
+  attachments: Schema.optionalKey(Schema.Array(StoredAttachmentRef)),
 });
 export const TurnStarted = Schema.Struct({
   type: Schema.Literal("turn-started"),

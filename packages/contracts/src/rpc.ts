@@ -6,7 +6,7 @@ import { DbError, NotFound } from "./errors.js";
 import { NonNegativeInt, ThreadEvent } from "./events.js";
 import { AttachmentRejected, MediaRpcs } from "./media.js";
 
-export { DbError, NotFound } from "./errors.js";
+export { DbError, NotFound, StorageError } from "./errors.js";
 
 export class NotGitRepo extends Schema.TaggedError<NotGitRepo>()("NotGitRepo", {
   path: Schema.String,
@@ -63,7 +63,11 @@ export const ChatRpcs = RpcGroup.make(
     success: Thread,
     error: Schema.Union([NotFound, DbError]),
   }),
-  /** Returns once `user-message` and `turn-started` are persisted. */
+  /**
+   * Returns once `user-message` and `turn-started` are persisted. Duplicate ids in
+   * `attachmentIds` are de-duplicated, keeping the first occurrence; the
+   * `MAX_ATTACHMENTS_PER_MESSAGE` limit applies after de-duplication.
+   */
   Rpc.make("SendMessage", {
     payload: {
       threadId: Schema.String,

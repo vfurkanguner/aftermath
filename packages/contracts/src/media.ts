@@ -1,13 +1,17 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
-import { DbError, NotFound } from "./errors.js";
+import { NonNegativeInt } from "./domain.js";
+import { DbError, NotFound, StorageError } from "./errors.js";
 
 /*
  * Media: attachments the owner uploads, and read grants for files the renderer
  * may show. Browser-safe: Schema and RPC definitions only.
  */
 
-/** The media allow-list: sniffed mime → stored file extension. No SVG, QuickTime or AVIF. */
+/**
+ * The media allow-list: sniffed mime → stored file extension. No SVG, QuickTime or AVIF.
+ * It judges new uploads only; stored `user-message` rows decode `mime` as a plain string.
+ */
 export const MEDIA_TYPES = {
   "image/png": "png",
   "image/jpeg": "jpg",
@@ -57,16 +61,26 @@ export const AttachmentRef = Schema.Struct({
   name: Schema.String,
   mime: MediaMime,
   kind: MediaKind,
-  size: Schema.Int,
+  size: NonNegativeInt,
 });
 export type AttachmentRef = typeof AttachmentRef.Type;
+
+/**
+ * An attachment as a persisted `user-message` row carries it. `mime` is a plain string so
+ * stored rows keep decoding if the allow-list ever changes; only new uploads are checked.
+ */
+export const StoredAttachmentRef = Schema.Struct({
+  ...AttachmentRef.fields,
+  mime: Schema.String,
+});
+export type StoredAttachmentRef = typeof StoredAttachmentRef.Type;
 
 export const MediaGrant = Schema.Struct({
   /** `"/files?cap=<cap>"`, relative to the server origin. */
   url: Schema.String,
   mime: MediaMime,
   kind: MediaKind,
-  size: Schema.Int,
+  size: NonNegativeInt,
 });
 export type MediaGrant = typeof MediaGrant.Type;
 
@@ -87,9 +101,20 @@ export const AttachmentRejectedReason = Schema.Literals([
 ]);
 export type AttachmentRejectedReason = typeof AttachmentRejectedReason.Type;
 
+/**
+ * `attachmentId` names the attachment that failed, when one is known (always on Append,
+ * Commit and per-id `SendMessage` failures). `kind` is the kind the server judged: the
+ * sniffed kind at commit, the declared mime's kind at begin, and null when no allowed
+ * kind is known. Clients choose copy (e.g. which size limit) from `kind`, never from
+ * the browser's `File.type`.
+ */
 export class AttachmentRejected extends Schema.TaggedError<AttachmentRejected>()(
   "AttachmentRejected",
-  { reason: AttachmentRejectedReason },
+  {
+    reason: AttachmentRejectedReason,
+    attachmentId: Schema.optionalKey(Schema.String),
+    kind: Schema.NullOr(MediaKind),
+  },
 ) {}
 
 export const MediaUnavailableReason = Schema.Literals(["not-found", "outside-roots", "not-media"]);
@@ -105,9 +130,9 @@ export const MediaRpcs = RpcGroup.make(
    * `size > maxBytesFor(kind)`, `unsupported-type` when `mime` is not a `MEDIA_TYPES` key.
    */
   Rpc.make("BeginAttachment", {
-    payload: { name: Schema.String, mime: Schema.String, size: Schema.Int },
+    payload: { name: Schema.String, mime: Schema.String, size: NonNegativeInt },
     success: Schema.Struct({ attachmentId: Schema.String }),
-    error: Schema.Union([AttachmentRejected, DbError]),
+    error: Schema.Union([AttachmentRejected, DbError, StorageError]),
   }),
   /**
    * `unknown` for an unknown or committed upload, or `offset !== received`.
@@ -116,10 +141,10 @@ export const MediaRpcs = RpcGroup.make(
   Rpc.make("AppendAttachmentChunk", {
     payload: {
       attachmentId: Schema.String,
-      offset: Schema.Int,
+      offset: NonNegativeInt,
       bytes: Schema.Uint8ArrayFromBase64,
     },
-    error: AttachmentRejected,
+    error: Schema.Union([AttachmentRejected, StorageError]),
   }),
   /**
    * `incomplete` when `received !== size`; `unsupported-type` when the sniffed type is
@@ -129,14 +154,26 @@ export const MediaRpcs = RpcGroup.make(
   Rpc.make("CommitAttachment", {
     payload: { attachmentId: Schema.String },
     success: AttachmentRef,
-    error: Schema.Union([AttachmentRejected, DbError]),
+    error: Schema.Union([AttachmentRejected, DbError, StorageError]),
   }),
-  /** Removes an in-progress upload or a committed pending attachment; a no-op otherwise. */
-  Rpc.make("DiscardAttachment", { payload: { attachmentId: Schema.String } }),
-  /** A capability URL for one media file; it dies with the server. */
+  /**
+   * Removes an in-progress upload or a committed pending attachment; a no-op otherwise
+   * (an unknown or already-sent id is not an error). Fails only when the removal itself fails.
+   */
+  Rpc.make("DiscardAttachment", {
+    payload: { attachmentId: Schema.String },
+    error: Schema.Union([DbError, StorageError]),
+  }),
+  /**
+   * A capability URL for one media file; it dies with the server.
+   * `NotFound` is the one error for an unknown attachment id (`what: "attachment"`) or an
+   * unknown thread (`what: "thread"`). `MediaUnavailable` judges a known source:
+   * `not-found` for a path (or a stored attachment file) that does not exist,
+   * `outside-roots` and `not-media` as named.
+   */
   Rpc.make("GrantMedia", {
     payload: { source: MediaSource },
     success: MediaGrant,
-    error: Schema.Union([MediaUnavailable, NotFound]),
+    error: Schema.Union([MediaUnavailable, NotFound, DbError]),
   }),
 );

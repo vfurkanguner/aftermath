@@ -13,3 +13,10 @@ export class NotFound extends Schema.TaggedError<NotFound>()("NotFound", {
 export class DbError extends Schema.TaggedError<DbError>()("DbError", {
   message: Schema.String,
 }) {}
+/**
+ * A filesystem failure while storing, reading or removing media (e.g. ENOSPC, EACCES).
+ * `message` is fixed text: never a path, a file name or bytes.
+ */
+export class StorageError extends Schema.TaggedError<StorageError>()("StorageError", {
+  message: Schema.String,
+}) {}
