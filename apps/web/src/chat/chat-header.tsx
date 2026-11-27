@@ -1,7 +1,9 @@
 import type { AgentInfo, PermissionMode, ProjectHead } from "@aftermath/contracts";
 import { memo } from "react";
 import { Badge } from "@/components/ui/badge";
+import { useDiffSummary } from "@/data/diff";
 import { useProjectHead } from "@/data/project-head";
+import { cn } from "@/lib/utils";
 
 export const MODE_LABEL: Record<PermissionMode, string> = { auto: "Auto", ask: "Ask" };
 
@@ -13,6 +15,74 @@ const branchLabel = (head: ProjectHead | null): string | null => {
   if (head.state === "detached") return `detached @${head.sha}`;
   return null;
 };
+
+/** `+a −d` (U+2212), `~` first when some counts are unknown; muted when nothing changed. */
+export function DiffCounts({
+  additions,
+  deletions,
+  approximate = false,
+  muted = false,
+}: {
+  additions: number;
+  deletions: number;
+  approximate?: boolean;
+  muted?: boolean;
+}) {
+  return (
+    <span className="inline-flex shrink-0 items-center gap-1 font-mono tabular-nums">
+      {approximate ? <span title="Some line counts are unknown">~</span> : null}
+      <span className={muted ? undefined : "text-ok"}>{`+${additions}`}</span>{" "}
+      <span className={muted ? undefined : "text-danger"}>{`\u2212${deletions}`}</span>
+    </span>
+  );
+}
+
+export interface ReviewToggle {
+  readonly open: boolean;
+  readonly onToggle: () => void;
+}
+
+/**
+ * The working tree's diff stat; toggles the review pane. Shown only when the summary is `ok`:
+ * never on a folder that is missing or not a git repository, and never before the first read
+ * (an unknown tree is not `+0 −0`). A failed refresh keeps the last numbers, dimmed as stale.
+ */
+const DiffStat = memo(function DiffStat({
+  threadId,
+  projectId,
+  review,
+}: {
+  threadId: string;
+  projectId: string;
+  review: ReviewToggle;
+}) {
+  const { summary, stale } = useDiffSummary(threadId, projectId);
+  if (summary === null || summary.state !== "ok") return null;
+  const { totals } = summary;
+  return (
+    <button
+      type="button"
+      data-testid="chat-diff-stat"
+      data-stale={stale ? "true" : "false"}
+      aria-pressed={review.open}
+      aria-label="Review changes"
+      title={stale ? "Out of date: the last refresh failed" : `${totals.files} changed files`}
+      onClick={review.onToggle}
+      className={cn(
+        "shrink-0 rounded px-1.5 py-0.5 text-[12px] hover:bg-surface-2",
+        review.open && "bg-surface-2",
+        stale && "opacity-50",
+      )}
+    >
+      <DiffCounts
+        additions={totals.additions}
+        deletions={totals.deletions}
+        approximate={totals.approximate}
+        muted={totals.files === 0}
+      />
+    </button>
+  );
+});
 
 /**
  * The thin per-chat top bar: project, branch, agent · model, mode. Memoised: its props are the
@@ -26,6 +96,7 @@ export const ChatHeader = memo(function ChatHeader({
   agent,
   modelId,
   mode,
+  review,
 }: {
   projectId: string;
   threadId: string | null;
@@ -34,6 +105,8 @@ export const ChatHeader = memo(function ChatHeader({
   agent: AgentInfo | undefined;
   modelId: string;
   mode: PermissionMode;
+  /** The review pane's state and toggle; null on a draft, which has no diff. */
+  review: ReviewToggle | null;
 }) {
   // The thread's status is the refresh key: the branch re-reads when each turn ends.
   const head = useProjectHead(projectId, `${threadId ?? ""}:${running}`);
@@ -51,6 +124,9 @@ export const ChatHeader = memo(function ChatHeader({
         <span data-testid="chat-branch" className="min-w-0 truncate">
           {branch}
         </span>
+      ) : null}
+      {threadId !== null && review !== null ? (
+        <DiffStat threadId={threadId} projectId={projectId} review={review} />
       ) : null}
       {head?.state === "missing" ? (
         <span data-testid="chat-folder-missing" className="shrink-0 text-danger">

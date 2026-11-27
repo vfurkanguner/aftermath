@@ -6,7 +6,7 @@ import {
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
 import { useAgents, useProject, useThreadMeta } from "@/data/store";
-import { ChatHeader } from "./chat-header";
+import { ChatHeader, type ReviewToggle } from "./chat-header";
 import { Composer, type DraftValues } from "./composer";
 import { TURN_SCROLL_CLASS, TurnList } from "./turn-list";
 
@@ -15,12 +15,15 @@ export function ChatArea({
   onThreadStarted,
   onThreadCreated,
   visible,
+  review,
 }: {
   params: DockPanelParams;
   onThreadStarted: (threadId: string) => void;
   onThreadCreated: (threadId: string) => void;
   /** The panel is shown: a hidden one skips re-rendering turns and later releases its stream. */
   visible: boolean;
+  /** The review pane's state and toggle, for the header's diff stat; null on a draft. */
+  review: ReviewToggle | null;
 }) {
   const agents = useAgents();
   const [draft, setDraft] = useState<DraftValues | null>(null);
@@ -63,6 +66,7 @@ export function ChatArea({
           agent={agents.find((a) => a.id === agentId)}
           modelId={modelId}
           mode={mode}
+          review={review}
         />
       </div>
       {threadId === null ? (

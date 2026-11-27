@@ -13,6 +13,7 @@ import {
 import { Effect, Stream } from "effect";
 import { useRef, useSyncExternalStore } from "react";
 import { call, onConnected, startConnection } from "./connection";
+import { invalidateProject } from "./diff";
 import { awaitUserMessage, turnCount } from "./use-thread";
 
 /**
@@ -113,6 +114,22 @@ export const useHasProjects = (): boolean => use((s) => (s.workspace?.projects.l
 export const useAgents = (): AgentInfo[] => use((s) => s.agents);
 export const useSidebarError = (): string | null => use((s) => s.error);
 
+/**
+ * A turn that ended (completed, failed or interrupted: any status back to `idle`) may have
+ * changed its checkout, so the diff of its project is read again, in any panel, open or not.
+ */
+const invalidateEndedTurns = (before: Workspace | null, after: Workspace): void => {
+  if (before === null) return;
+  const was = new Map<string, Thread["status"]>();
+  for (const entry of before.projects) for (const t of entry.threads) was.set(t.id, t.status);
+  for (const entry of after.projects) {
+    for (const t of entry.threads) {
+      const prev = was.get(t.id);
+      if (prev !== undefined && prev !== "idle" && t.status === "idle") invalidateProject(t.projectId);
+    }
+  }
+};
+
 let started = false;
 /** Opens the connection and the workspace/agents streams (idempotent). */
 export const startStore = (): void => {
@@ -123,7 +140,11 @@ export const startStore = (): void => {
   );
   onConnected((client) =>
     Stream.runForEach(client.WatchWorkspace({}), (workspace) =>
-      Effect.sync(() => set({ workspace })),
+      Effect.sync(() => {
+        const before = state.workspace;
+        set({ workspace });
+        invalidateEndedTurns(before, workspace);
+      }),
     ),
   );
   startConnection();
