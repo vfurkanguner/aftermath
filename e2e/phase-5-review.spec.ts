@@ -639,6 +639,8 @@ const SAVE_WITHIN_MS = 2_000;
 const CROSS_THREAD_WITHIN_MS = 2_000;
 const UNCHANGED_FOR_MS = 1_500;
 const UNCHANGED_SAMPLE_MS = 250;
+/** Past DIFF_REFRESH_COALESCE_MS (300) and a trailing single-flight run. */
+const TURN_REFRESH_QUIET_MS = 1_000;
 /** `DIFF_FOCUS_REFRESH_MS` (contracts): focus refreshes at most this often. */
 const DIFF_FOCUS_REFRESH_MS = 2_000;
 /** `DIFF_TOTAL_MAX_BYTES` (contracts). */
@@ -965,6 +967,12 @@ test("diff-refresh-cross-thread-and-manual", async () => {
   await waitStat(a, "+1 −0", CROSS_THREAD_WITHIN_MS);
   steps.afterTurnInB = await statText(a);
   await screenshot(page, "diff-refresh-cross-thread-and-manual", "cross-thread");
+
+  // The turn's own refreshes (both panels, coalesced and trailing) finish before the hand write:
+  // one still in flight would read the new file and look like a refresh by itself.
+  for (const p of [a, b]) await expect(stat(p)).toHaveAttribute("data-loading", "false", { timeout: UI_TIMEOUT_MS });
+  await sleep(TURN_REFRESH_QUIET_MS);
+  expect(await statText(a)).toBe("+1 −0");
 
   // Written by hand (no turn): nothing refreshes by itself.
   writeFileSync(join(r, "by-hand.txt"), "one\ntwo\n");
