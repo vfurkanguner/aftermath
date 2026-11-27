@@ -3,6 +3,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ComponentProps,
@@ -30,7 +31,11 @@ export function AgentMediaProvider({
   resolve: boolean;
   children: ReactNode;
 }) {
-  return <Context.Provider value={{ threadId, resolve }}>{children}</Context.Provider>;
+  // The value must keep its identity across re-renders. A new object every render is a context
+  // change: React then walks the whole (memoised) Streamdown subtree below looking for consumers,
+  // on every streamed delta and for every earlier turn, so streaming cost grew with thread length.
+  const value = useMemo(() => ({ threadId, resolve }), [threadId, resolve]);
+  return <Context.Provider value={value}>{children}</Context.Provider>;
 }
 
 const useAgentPath = (path: string | null) => {

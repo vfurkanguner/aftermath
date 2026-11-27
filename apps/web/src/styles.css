@@ -107,3 +107,19 @@
   content-visibility: visible !important;
   contain-intrinsic-size: none !important;
 }
+
+/*
+ * A finished turn the viewport does not reach is skipped by style, layout and paint. Without
+ * this every frame of a stream re-laid out and re-painted every earlier turn of every open
+ * thread, so streaming got slower with each turn in the thread (perf-four-streams: dropped
+ * frames 0.5 -> 20 % over four rounds). The whole turn is the unit, never a part of it: a turn
+ * that touches the viewport, is selected or holds focus renders in full, and find-in-page and
+ * accessibility still see it. `auto` keeps the size the turn last rendered at, so a turn that
+ * was ever on screen keeps its exact height; the length is only a first estimate for a turn
+ * of a reopened thread that has never been rendered. The running turn is always rendered:
+ * stick-to-bottom measures it as it grows.
+ */
+[data-turn-state]:not([data-turn-state="running"]) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 600px;
+}

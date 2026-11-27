@@ -720,7 +720,13 @@ test("perf-long-thread", async () => {
     metrics,
     conditions,
   );
-  expect(diag.replays.lastEvents).toBeGreaterThan(0);
+  // The opens did replay, and through the server's timed path. The LAST replay is the resume of
+  // a kept view after its last folded seq, which is empty when nothing was written since, so
+  // "last replay had events" is not an invariant. The seeded history arriving in full is shown
+  // by turn 1 being on screen above. What holds for every replay is that compaction never adds:
+  // events out <= rows in.
+  expect(diag.replays.timing.count).toBeGreaterThan(0);
+  expect(diag.replays.lastEvents).toBeLessThanOrEqual(diag.replays.lastRows);
   expectSane(metrics);
 });
 
