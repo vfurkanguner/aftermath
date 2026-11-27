@@ -123,6 +123,15 @@ export interface StartThreadInput {
   attachmentIds?: string[];
 }
 
+/** Attachment ids of that unsent first message, kept so a refill can reattach them. */
+const unsentAttachments = new Map<string, string[]>();
+/** Takes (and forgets) the attachment ids of a thread's unsent first message. */
+export const takeUnsentAttachments = (threadId: string): string[] => {
+  const ids = unsentAttachments.get(threadId) ?? [];
+  unsentAttachments.delete(threadId);
+  return ids;
+};
+
 /** Text of a first message whose send failed after its thread was created. */
 const unsent = new Map<string, string>();
 /** Takes (and forgets) the unsent first message of a thread, to refill its composer. */
@@ -162,6 +171,7 @@ export const startThread = async (input: StartThreadInput): Promise<StartThreadR
   if (!ok) {
     fail("Could not send message", sent.error);
     unsent.set(threadId, input.text);
+    unsentAttachments.set(threadId, [...(input.attachmentIds ?? [])]);
   }
   // The thread stays even if the first send failed; only steal focus if the user has not moved.
   if (state.selection === before) set({ selection: { kind: "thread", threadId } });

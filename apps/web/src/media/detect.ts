@@ -27,35 +27,32 @@ export const localMediaPath = (raw: string): string | null => {
   return MEDIA_PATH.test(decoded) ? decoded : null;
 };
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+/** The part of an mdast node this file reads. */
+export interface MdNode {
+  type: string;
+  value?: string;
+  children?: MdNode[];
+}
 
-/** The markdown without its fenced code blocks (an unclosed fence runs to the end). */
-const withoutFences = (markdown: string): string => {
-  const kept: string[] = [];
-  let open: { char: string; length: number } | null = null;
-  for (const line of markdown.split("\n")) {
-    const m = FENCE.exec(line);
-    if (open === null) {
-      if (m) open = { char: m[1]![0]!, length: m[1]!.length };
-      else kept.push(line);
-    } else if (m && m[1]![0] === open.char && m[1]!.length >= open.length) {
-      open = null;
-    }
-  }
-  return kept.join("\n");
-};
-
-const CODE_SPAN = /(`+)(?!`)([^\n]*?[^`\n])\1(?!`)/g;
+/** Node types whose text is never a candidate: fenced/indented code and raw HTML. */
+const SKIPPED = new Set(["code", "html"]);
 
 /**
- * Inline code spans (outside fenced blocks) whose entire content is a local media path,
- * deduped in order. A path in prose without backticks stays text.
+ * The `inlineCode` nodes of a parsed markdown tree whose entire value is a local media
+ * path, deduped in order. Block code (fenced or indented, at any nesting depth) is a
+ * `code` node, so it is never taken. Paths in prose stay text.
  */
-export const inlineCodeMediaPaths = (markdown: string): string[] => {
+export const inlineCodeMediaPathsOfTree = (root: MdNode): string[] => {
   const found: string[] = [];
-  for (const m of withoutFences(markdown).matchAll(CODE_SPAN)) {
-    const path = localMediaPath(m[2]!);
-    if (path !== null && !found.includes(path)) found.push(path);
-  }
+  const walk = (node: MdNode): void => {
+    if (SKIPPED.has(node.type)) return;
+    if (node.type === "inlineCode" && node.value !== undefined) {
+      const path = localMediaPath(node.value);
+      if (path !== null && !found.includes(path)) found.push(path);
+      return;
+    }
+    for (const child of node.children ?? []) walk(child);
+  };
+  walk(root);
   return found;
 };

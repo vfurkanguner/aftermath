@@ -11,7 +11,11 @@ import { BrainIcon, ChevronDownIcon } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 import { createContext, memo, useContext, useEffect, useState } from "react";
 import { Streamdown } from "streamdown";
+import { TextOnlyImage } from "@/media/agent-media";
 import { Shimmer } from "./shimmer";
+
+/** Reasoning never loads an image: it renders as text (alt plus the url). */
+const reasoningComponents = { img: TextOnlyImage };
 
 type ReasoningContextValue = {
   isStreaming: boolean;
@@ -170,7 +174,7 @@ export const ReasoningContent = memo(
       )}
       {...props}
     >
-      <Streamdown>{children}</Streamdown>
+      <Streamdown components={reasoningComponents}>{children}</Streamdown>
     </CollapsibleContent>
   )
 );

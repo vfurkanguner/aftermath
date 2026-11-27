@@ -11,6 +11,7 @@ export function MediaView({
   alt,
   testId,
   pathAttr,
+  onFailed,
 }: {
   grant: MediaGrant;
   src: string;
@@ -18,6 +19,8 @@ export function MediaView({
   testId: string;
   /** Agent-mentioned path, exposed as `data-path`. */
   pathAttr?: string;
+  /** The bytes did not load; the owner re-grants or falls back to text. */
+  onFailed?: () => void;
 }) {
   const [zoomed, setZoomed] = useState(false);
   if (grant.kind === "video") {
@@ -28,6 +31,7 @@ export function MediaView({
         data-path={pathAttr}
         src={src}
         controls
+        onError={onFailed}
         preload="metadata"
         aria-label={alt}
         className="max-h-80 max-w-full rounded-md"
@@ -48,6 +52,7 @@ export function MediaView({
           data-path={pathAttr}
           src={src}
           alt={alt}
+          onError={onFailed}
           className="max-h-80 max-w-full rounded-md object-contain"
         />
       </button>

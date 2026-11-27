@@ -4,10 +4,13 @@ import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-e
 import type { PartView, TurnState, TurnView } from "@/data/thread-view";
 import { useState } from "react";
 import { code } from "@streamdown/code";
+import { TextOnlyImage } from "@/media/agent-media";
 import { ApprovalCard } from "./approval-card";
 import { ToolRow } from "./tool-row";
 
 const streamdownPlugins = { code };
+/** Until agent media is wired: an image in agent text renders as text, never loads. */
+const textImageOnly = { img: TextOnlyImage };
 
 const INTERRUPTED_BY_USER = "Interrupted";
 const INTERRUPTED_BY_RESTART = "Interrupted — the app restarted";
@@ -41,7 +44,7 @@ function Part({
 }) {
   switch (part.kind) {
     case "text":
-      return <MessageResponse plugins={streamdownPlugins}>{part.text}</MessageResponse>;
+      return <MessageResponse plugins={streamdownPlugins} components={textImageOnly}>{part.text}</MessageResponse>;
     case "reasoning":
       return <ReasoningPart text={part.text} streaming={streaming} />;
     case "tool":
