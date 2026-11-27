@@ -2,8 +2,37 @@
   "groupsBefore": 2,
   "groupsAfterMerge": 1,
   "groupsAfterSplit": 2,
-  "textAfterMerge": "keep me",
-  "chipsAfterMerge": 1,
+  "beforeDrag": {
+    "text": "keep me — through the drag ✓",
+    "chips": [
+      {
+        "name": "red.png",
+        "state": "ready",
+        "preview": "blob:file:///704ef8fe-669a-4a78-9400-c0595cfec9f7"
+      }
+    ]
+  },
+  "afterMerge": {
+    "text": "keep me — through the drag ✓",
+    "chips": [
+      {
+        "name": "red.png",
+        "state": "ready",
+        "preview": "blob:file:///704ef8fe-669a-4a78-9400-c0595cfec9f7"
+      }
+    ]
+  },
+  "afterSplit": {
+    "text": "keep me — through the drag ✓",
+    "chips": [
+      {
+        "name": "red.png",
+        "state": "ready",
+        "preview": "blob:file:///704ef8fe-669a-4a78-9400-c0595cfec9f7"
+      }
+    ]
+  },
+  "composerNodeKept": true,
   "bStatusAfterSplit": "running",
   "bFinalText": "Streaming stream-slow drag: Lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua Ut enim ad minim veniam quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo co."
 }

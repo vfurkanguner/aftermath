@@ -1,13 +1,30 @@
 {
-  "aText": "draft for A",
-  "aChips": 1,
-  "bText": "",
-  "bChips": 0,
-  "afterTabSwitch": {
-    "text": "draft for A",
-    "chips": 1,
-    "cStillOpen": true
+  "typedA": {
+    "text": "draft for A — keep ✓ exactly, 42 chars?",
+    "chips": [
+      {
+        "name": "red.png",
+        "state": "ready",
+        "preview": "blob:file:///84a747bd-1975-4805-b491-459af403cbcf"
+      }
+    ]
   },
+  "bAfterSend": {
+    "text": "",
+    "chips": []
+  },
+  "afterTabSwitch": {
+    "text": "draft for A — keep ✓ exactly, 42 chars?",
+    "chips": [
+      {
+        "name": "red.png",
+        "state": "ready",
+        "preview": "blob:file:///84a747bd-1975-4805-b491-459af403cbcf"
+      }
+    ]
+  },
+  "uploadsWhileHidden": 1,
+  "composerNodeKept": true,
   "pendingAfterClose": 0,
   "reopenedText": ""
 }

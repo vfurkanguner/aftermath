@@ -16,7 +16,7 @@
   },
   "cancel": {
     "declaredBytes": 94371840,
-    "partialBytesBeforeRemove": 10485760,
+    "partialBytesBeforeRemove": 11010048,
     "chunksTotal": 180,
     "appendsAtRemove": 31,
     "appendsAfterSettle": 31,
