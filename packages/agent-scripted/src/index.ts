@@ -132,7 +132,7 @@ export const makeScriptedAdapter = (fixturesDir: string): AgentAdapter => {
             outputTokens: USAGE_OUTPUT_TOKENS,
             costUsd: null,
           },
-          { type: "turn-completed" },
+          ...(fixture.omitTerminal === true ? [] : [{ type: "turn-completed" } as const]),
         );
         return Stream.make<ReadonlyArray<AgentEvent>>({ type: "session", sessionId }).pipe(
           Stream.concat(steps),

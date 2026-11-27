@@ -1,0 +1,15 @@
+{
+  "errorText": "The agent stopped without a result.",
+  "terminalsPerTurnAfterNoResult": [
+    1
+  ],
+  "persistedTerminalTypes": {
+    "turn-completed": 0,
+    "turn-failed": 1,
+    "turn-interrupted": 0
+  },
+  "terminalsPerTurnAfterNextTurn": [
+    1,
+    1
+  ]
+}

@@ -30,6 +30,8 @@ const INTERRUPTED_BY_USER = "Interrupted";
 const INTERRUPTED_BY_RESTART = "Interrupted — the app was closed";
 const WORKING = "Working on it…";
 const OUTSIDE_PREFIX = "Writes outside the project: ";
+/** The engine's failure text for an adapter stream that ends with no terminal event. */
+const NO_RESULT_MESSAGE = "The agent stopped without a result.";
 const ABSOLUTE_OUTSIDE = "/tmp/aftermath-e2e-abs-outside.txt";
 /** Shown verbatim: the gate fails closed on a target it cannot resolve. */
 const N1_TARGET = "L/../missing/../dang";
@@ -556,6 +558,39 @@ test("turn-failed", async () => {
   await expect(page.getByTestId("turn-error")).toHaveCount(1);
   expect(threadFacts(launched.dataDir, id).terminalsPerTurn).toEqual([1, 1]);
   await screenshot(page, "turn-failed", "follow-up");
+});
+
+test("turn-without-result", async () => {
+  const { launched, page } = await chatWithProject();
+  // The adapter's stream ends with no terminal event at all; the engine must close the turn once.
+  await send(page, "no-result");
+  await expect(page.getByTestId("turn-error")).toHaveText(NO_RESULT_MESSAGE, { timeout: UI_TIMEOUT_MS });
+  await expect(assistant(page)).toContainText("Partial answer.");
+  await expect(lastTurn(page)).toHaveAttribute("data-turn-state", "failed");
+  await expect(page.getByTestId("turn-error")).toHaveCount(1);
+  await expect(page.getByTestId("turn-interrupted")).toHaveCount(0);
+  await expect(page.getByTestId("turn-running")).toHaveCount(0);
+  await expect(page.getByTestId("thread-row")).toHaveAttribute("data-status", "idle");
+  const id = await threadId(page);
+  const facts = threadFacts(launched.dataDir, id);
+  expect(facts.terminalsPerTurn).toEqual([1]);
+  expect(facts.eventTypes["turn-failed"]).toBe(1);
+  expect(facts.eventTypes["turn-completed"] ?? 0).toBe(0);
+  await screenshot(page, "turn-without-result", "failed");
+  await nextTurnWorks(page, "echo ok", 2);
+  const after = threadFacts(launched.dataDir, id);
+  expect(after.terminalsPerTurn).toEqual([1, 1]);
+  evidence("turn-without-result", {
+    errorText: (await page.getByTestId("turn-error").textContent())?.trim(),
+    terminalsPerTurnAfterNoResult: facts.terminalsPerTurn,
+    persistedTerminalTypes: {
+      "turn-completed": facts.eventTypes["turn-completed"] ?? 0,
+      "turn-failed": facts.eventTypes["turn-failed"] ?? 0,
+      "turn-interrupted": facts.eventTypes["turn-interrupted"] ?? 0,
+    },
+    terminalsPerTurnAfterNextTurn: after.terminalsPerTurn,
+  });
+  await screenshot(page, "turn-without-result", "next-turn");
 });
 
 test("send-blocked-while-running", async () => {

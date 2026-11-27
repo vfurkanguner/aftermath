@@ -36,5 +36,7 @@ export type Step = typeof Step.Type;
 
 export const Fixture = Schema.Struct({
   steps: Schema.Array(Step),
+  /** End the stream with no `turn-completed` (usage only): the engine must still close the turn. */
+  omitTerminal: Schema.optionalKey(Schema.Boolean),
 });
 export type Fixture = typeof Fixture.Type;
