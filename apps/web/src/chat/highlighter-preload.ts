@@ -20,7 +20,8 @@ const TS_SAMPLE = [
   "class C extends B { private v = 1; }",
   "",
 ].join("\n");
-const PRELOAD_SAMPLES: readonly (readonly [string, string])[] = [
+type PreloadLanguage = Parameters<typeof code.highlight>[0]["language"];
+const PRELOAD_SAMPLES: readonly (readonly [PreloadLanguage, string])[] = [
   ["ts", TS_SAMPLE],
   ["tsx", `${TS_SAMPLE}const e = <div className="a">{x}</div>;\n`],
   ["js", TS_SAMPLE.replace(/: \w+(<\w+>)?(\[\])?/g, "")],
