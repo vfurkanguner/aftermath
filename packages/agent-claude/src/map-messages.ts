@@ -52,6 +52,8 @@ export interface MapState {
   readonly usageBaseline: UsageSnapshot | null;
   /** True when this `query()` resumes a session: its totals then start from the transcript's. */
   readonly resumed: boolean;
+  /** Set by a `conversation_reset` frame (`/clear` and the like): the running totals restarted. */
+  conversationReset: boolean;
 }
 
 export interface MapStateOptions {
@@ -67,6 +69,7 @@ export const makeMapState = (opts: MapStateOptions): MapState => ({
   pendingText: [],
   usageBaseline: opts.usageBaseline,
   resumed: opts.resumed,
+  conversationReset: false,
 });
 
 /** Model rows when the SDK names no model at all (a crash/startup result); the server's own fallback name. */
@@ -76,6 +79,12 @@ const UNKNOWN_MODEL = "unknown";
 const EPOCH_MS_THRESHOLD = 1e11;
 const MS_PER_SECOND = 1000;
 const PERCENT = 100;
+const MS_PER_DAY = 86_400_000;
+/** A `resetsAt` outside [now − 1 day, now + 30 days] is implausible and dropped (null). */
+const RESETS_AT_PAST_MS = MS_PER_DAY;
+const RESETS_AT_FUTURE_MS = 30 * MS_PER_DAY;
+/** The window a `rejected` event without a `rateLimitType` is stored under. */
+const UNKNOWN_WINDOW = "unknown";
 
 /** The SDK's warning status; every other status string is normalised as named. */
 const SDK_WARNING_STATUS = "allowed_warning";
@@ -90,35 +99,69 @@ const cost = (n: number | null | undefined): number | null =>
 /** Model ids and window names are capped at `NAME_MAX` characters. */
 const bounded = (name: string): string => name.slice(0, NAME_MAX);
 
+/** Adds `row` into `rows` under its model; a null cost on either side makes the sum unknown. */
+const addRow = (rows: Map<string, UsageModelRow>, row: UsageModelRow): void => {
+  const prev = rows.get(row.model);
+  rows.set(
+    row.model,
+    prev === undefined
+      ? row
+      : {
+          model: row.model,
+          inputTokens: prev.inputTokens + row.inputTokens,
+          outputTokens: prev.outputTokens + row.outputTokens,
+          cacheReadTokens: prev.cacheReadTokens + row.cacheReadTokens,
+          cacheCreationTokens: prev.cacheCreationTokens + row.cacheCreationTokens,
+          costUsd:
+            prev.costUsd === null || row.costUsd === null ? null : prev.costUsd + row.costUsd,
+        },
+  );
+};
+
 /**
- * The SDK's per-model running totals as rows, keyed by the canonical (pricing) model id; rows
- * sharing one are summed. A row's `inputTokens` is the whole prompt: the SDK's `inputTokens`
- * is the uncached share (the API's meaning), so both cache counts are added to it.
+ * The SDK's per-model running totals as rows, keyed by the SDK's own map key: the transcript's
+ * stable key. `canonicalModel` is NOT the key: it reflects only the latest request, so a model
+ * restored on resume but not called this turn can come back without it, and keying on it would
+ * read as a regression. A row's `inputTokens` is the whole prompt: the SDK's `inputTokens` is the
+ * uncached share (the API's meaning), so both cache counts are added to it.
  */
 const snapshotModels = (modelUsage: Record<string, ModelUsage>): UsageModelRow[] => {
   const rows = new Map<string, UsageModelRow>();
   for (const [key, m] of Object.entries(modelUsage)) {
-    const model = bounded(m.canonicalModel ?? key);
     const cacheRead = count(m.cacheReadInputTokens);
     const cacheWrite = count(m.cacheCreationInputTokens);
-    const rowCost = cost(m.costUSD);
-    const prev = rows.get(model);
-    const row: UsageModelRow = {
-      model,
-      inputTokens: (prev?.inputTokens ?? 0) + count(m.inputTokens) + cacheRead + cacheWrite,
-      outputTokens: (prev?.outputTokens ?? 0) + count(m.outputTokens),
-      cacheReadTokens: (prev?.cacheReadTokens ?? 0) + cacheRead,
-      cacheCreationTokens: (prev?.cacheCreationTokens ?? 0) + cacheWrite,
-      costUsd:
-        prev === undefined
-          ? rowCost
-          : prev.costUsd === null || rowCost === null
-            ? null
-            : prev.costUsd + rowCost,
-    };
-    rows.set(model, row);
+    addRow(rows, {
+      model: bounded(key),
+      inputTokens: count(m.inputTokens) + cacheRead + cacheWrite,
+      outputTokens: count(m.outputTokens),
+      cacheReadTokens: cacheRead,
+      cacheCreationTokens: cacheWrite,
+      costUsd: cost(m.costUSD),
+    });
   }
   return [...rows.values()];
+};
+
+/**
+ * The turn's rows renamed to the canonical (pricing) model id where this result names one, with
+ * rows that share it summed. Applied only to emitted rows, never to the differencing key.
+ */
+const canonicalRows = (
+  rows: ReadonlyArray<UsageModelRow>,
+  modelUsage: Record<string, ModelUsage>,
+): UsageModelRow[] => {
+  const canonical = new Map<string, string>();
+  for (const [key, m] of Object.entries(modelUsage)) {
+    if (typeof m.canonicalModel === "string" && m.canonicalModel !== "") {
+      canonical.set(bounded(key), bounded(m.canonicalModel));
+    }
+  }
+  const out = new Map<string, UsageModelRow>();
+  for (const r of rows) {
+    const model = r.model === "" ? UNKNOWN_MODEL : (canonical.get(r.model) ?? r.model);
+    addRow(out, { ...r, model, costUsd: cost(r.costUsd) });
+  }
+  return [...out.values()];
 };
 
 /**
@@ -128,27 +171,32 @@ const snapshotModels = (modelUsage: Record<string, ModelUsage>): UsageModelRow[]
  * which the engine then retries) is not recorded.
  */
 const usageEvent = (msg: SDKResultMessage, state: MapState): AgentEvent | null => {
+  const modelUsage: Record<string, ModelUsage> = msg.modelUsage ?? {};
   const current: UsageSnapshot = {
     sessionId: msg.session_id,
     costUsd: cost(msg.total_cost_usd),
-    models: snapshotModels(msg.modelUsage ?? {}),
+    models: snapshotModels(modelUsage),
   };
   const u = msg.usage;
   const cacheRead = count(u.cache_read_input_tokens ?? 0);
   const cacheWrite = count(u.cache_creation_input_tokens ?? 0);
-  const turn = differenceUsage(current, state.usageBaseline, state.resumed, {
-    // Whole prompt, like every row's `inputTokens`.
-    inputTokens: count(u.input_tokens) + cacheRead + cacheWrite,
-    outputTokens: count(u.output_tokens),
-    cacheReadTokens: cacheRead,
-    cacheCreationTokens: cacheWrite,
-  });
-  // A differenced cost is non-negative (a regression restarts from the totals); guarded anyway.
-  const models = turn.models.map((r) => ({
-    ...r,
-    model: r.model === "" ? UNKNOWN_MODEL : r.model,
-    costUsd: cost(r.costUsd),
-  }));
+  // Only a clear restart resets the difference: a fresh session (not resumed, or a new id) or a
+  // `conversation_reset` frame this turn. Any other drop gives clamped tokens and an unknown cost.
+  const turn = differenceUsage(
+    current,
+    state.usageBaseline,
+    state.resumed,
+    {
+      // Whole prompt, like every row's `inputTokens`.
+      inputTokens: count(u.input_tokens) + cacheRead + cacheWrite,
+      outputTokens: count(u.output_tokens),
+      cacheReadTokens: cacheRead,
+      cacheCreationTokens: cacheWrite,
+    },
+    state.conversationReset,
+  );
+  // A differenced cost is non-negative (a drop yields an unknown cost); guarded anyway.
+  const models = canonicalRows(turn.models, modelUsage);
   let inputTokens = 0;
   let outputTokens = 0;
   let cacheReadTokens = 0;
@@ -183,25 +231,33 @@ const usageEvent = (msg: SDKResultMessage, state: MapState): AgentEvent | null =
   };
 };
 
-/** A subscription rate-limit observation; `null` when the event names no window. */
-const rateLimitSignal = (info: SDKRateLimitInfo): RateLimitSignal | null => {
-  if (info.rateLimitType === undefined) return null;
+/**
+ * A subscription rate-limit observation. Without a window type it is skipped, except a
+ * `rejected` one, which is kept under window `unknown`: the owner must see a block.
+ * `usedPct` and `resetsAt` are null when this event does not report them (or reports an
+ * implausible value); the store keeps an earlier known value rather than erasing it.
+ */
+const rateLimitSignal = (info: SDKRateLimitInfo, nowMs: number): RateLimitSignal | null => {
   // Any status string this SDK's types do not name becomes `unknown`.
   const status = normalizeRateStatus(
     info.status === SDK_WARNING_STATUS ? "warning" : String(info.status),
   );
+  if (info.rateLimitType === undefined && status !== "rejected") return null;
   const u = info.utilization;
   // Ruling 3: a 0–1 utilization is a fraction; anything else is not a percentage we trust.
   const usedPct = clampPct(typeof u === "number" && u >= 0 && u <= 1 ? u * PERCENT : null);
   const r = info.resetsAt;
   let resetsAt: string | null = null;
   if (typeof r === "number" && Number.isFinite(r) && r > 0) {
-    const date = new Date(r < EPOCH_MS_THRESHOLD ? r * MS_PER_SECOND : r);
-    if (!Number.isNaN(date.getTime())) resetsAt = date.toISOString();
+    const ms = r < EPOCH_MS_THRESHOLD ? r * MS_PER_SECOND : r;
+    // Only a plausible reset time is shown as fact.
+    if (ms >= nowMs - RESETS_AT_PAST_MS && ms <= nowMs + RESETS_AT_FUTURE_MS) {
+      resetsAt = new Date(ms).toISOString();
+    }
   }
   return {
     type: "rate-limit",
-    window: bounded(String(info.rateLimitType)),
+    window: bounded(info.rateLimitType === undefined ? UNKNOWN_WINDOW : String(info.rateLimitType)),
     status,
     usedPct,
     resetsAt,
@@ -387,8 +443,14 @@ export const mapSdkMessage = (msg: SDKMessage, state: MapState): AgentEvent[] =>
       break;
     }
 
+    case "conversation_reset": {
+      // The SDK restarts its running totals here: this turn's totals are the turn.
+      state.conversationReset = true;
+      break;
+    }
+
     case "rate_limit_event": {
-      const signal = rateLimitSignal(msg.rate_limit_info);
+      const signal = rateLimitSignal(msg.rate_limit_info, Date.now());
       if (signal !== null) events.push(signal);
       break;
     }

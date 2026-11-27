@@ -54,10 +54,12 @@ const asTurn = (current: UsageSnapshot): UsageDifference => ({
 });
 
 /**
- * True when `current` is smaller than `base` in any field: the transcript lost its totals.
- * Limit: a `/clear` that regrows past the old totals before the next snapshot cannot be seen,
- * so that turn is undercounted (never double counted). An interrupted turn may emit no usage;
- * the next turn's delta then absorbs it, which is correct.
+ * True when `current` is smaller than `base` in any field.
+ * Limits (each undercounts, never double counts):
+ * - a `/clear` that regrows past the old totals before the next snapshot cannot be seen;
+ * - a resume whose transcript saved no totals restarts from zero; if this turn's totals then
+ *   exceed the baseline in every field, the turn is undercounted by the baseline.
+ * An interrupted turn may emit no usage; the next turn's delta then absorbs it, which is correct.
  */
 const regressed = (current: UsageSnapshot, base: UsageSnapshot): boolean => {
   if (current.costUsd !== null && base.costUsd !== null && current.costUsd < base.costUsd) return true;
@@ -81,13 +83,46 @@ const regressed = (current: UsageSnapshot, base: UsageSnapshot): boolean => {
 const sub = (a: number | null, b: number | null): number | null =>
   a === null || b === null ? null : a - b;
 
+/**
+ * The turn's tokens when the totals dropped without a clear restart: each row's deltas clamped
+ * to >= 0, every cost unknown. The history is never billed twice (ruling I2).
+ */
+const clampedTurn = (current: UsageSnapshot, base: UsageSnapshot): UsageDifference => {
+  const before = new Map(base.models.map((m) => [m.model, m]));
+  const pos = (a: number, b: number | undefined): number => Math.max(0, a - (b ?? 0));
+  const models: UsageModelRow[] = [];
+  for (const c of current.models) {
+    const b = before.get(c.model);
+    const row: UsageModelRow = {
+      model: c.model,
+      inputTokens: pos(c.inputTokens, b?.inputTokens),
+      outputTokens: pos(c.outputTokens, b?.outputTokens),
+      cacheReadTokens: pos(c.cacheReadTokens, b?.cacheReadTokens),
+      cacheCreationTokens: pos(c.cacheCreationTokens, b?.cacheCreationTokens),
+      costUsd: null,
+    };
+    if (!isZero(row)) models.push(row);
+  }
+  return { models, costUsd: null, costKnown: false };
+};
+
+/**
+ * The turn's own usage from the session's running totals.
+ * - Not resumed, a different session id, or `reset` (the conversation was cleared during this
+ *   turn, e.g. `/clear`): a clear restart, so the totals ARE the turn.
+ * - Resumed without a baseline: the main-loop `fallback`, cost unknown.
+ * - Any other drop below the baseline (ruling I2): not trusted as a restart. Token deltas are
+ *   clamped to >= 0 and the cost is unknown, so history is never billed twice.
+ * - Otherwise: the per-model and total differences.
+ */
 export const differenceUsage = (
   current: UsageSnapshot,
   baseline: UsageSnapshot | null,
   resumed: boolean,
   fallback: UsageFallback,
+  reset = false,
 ): UsageDifference => {
-  if (!resumed) return asTurn(current);
+  if (!resumed || reset) return asTurn(current);
   if (baseline === null) {
     return {
       models: [{ model: primaryModel(current.models), ...fallback, costUsd: null }],
@@ -96,7 +131,7 @@ export const differenceUsage = (
     };
   }
   if (baseline.sessionId !== current.sessionId) return asTurn(current);
-  if (regressed(current, baseline)) return asTurn(current);
+  if (regressed(current, baseline)) return clampedTurn(current, baseline);
 
   const before = new Map(baseline.models.map((m) => [m.model, m]));
   const models: UsageModelRow[] = [];

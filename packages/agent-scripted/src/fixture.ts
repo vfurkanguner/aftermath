@@ -107,12 +107,18 @@ const FixtureCumulativeUsage = Schema.Struct({
 });
 export type FixtureCumulativeUsage = typeof FixtureCumulativeUsage.Type;
 
+/** An ISO 8601 UTC instant; a typo fails the fixture instead of reaching the panel. */
+const IsoUtc = Schema.String.check(
+  Schema.isPattern(/^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d{1,3})?Z$/),
+);
+
 const FixtureRateLimit = Schema.Struct({
   window: BoundedName,
   status: Schema.Literals(["allowed", "warning", "rejected", "unknown"]),
   /** Percent; clamped to 0–100 the way the Claude adapter clamps. */
   usedPct: Schema.NullOr(Schema.Number),
-  resetsAt: Schema.NullOr(Schema.String),
+  /** ISO 8601 UTC, e.g. `2099-01-01T15:40:00Z`. */
+  resetsAt: Schema.NullOr(IsoUtc),
 });
 
 export const Fixture = Schema.Struct({

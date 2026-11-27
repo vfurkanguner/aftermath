@@ -27,6 +27,8 @@ const USAGE_INPUT_TOKENS = 10;
 const USAGE_OUTPUT_TOKENS = 20;
 /** The model a fixture without usage numbers reports. */
 const DEFAULT_USAGE_MODEL = "scripted";
+/** The Claude adapter's name for a turn without a model. */
+const UNKNOWN_MODEL = "unknown";
 const NO_RESUME = "none";
 const SCRIPTED_SESSION_PREFIX = "scripted-";
 /** The Claude CLI's own wording for a `--resume` id it has no transcript for. */
@@ -209,8 +211,8 @@ const usageWithDetail = (
     costUsd,
     cacheReadTokens,
     cacheCreationTokens,
-    // A turn that used nothing has no primary model: the server falls back to the turn's own.
-    ...(model === "" ? {} : { model }),
+    // Written as the Claude adapter writes it: a turn with no primary model is "unknown".
+    model: model === "" ? UNKNOWN_MODEL : model,
     models: [...models],
     ...extra,
   };
