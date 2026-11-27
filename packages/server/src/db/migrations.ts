@@ -64,8 +64,16 @@ const layouts = Effect.gen(function* () {
   )`;
 });
 
+const messageIndexes = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  // Boot recovery (`openTurns`): the outer `turn-started` scan, the terminal-event lookup and
+  // both approval queries all start from `type`, then `thread_id`, then `turn_id`.
+  yield* sql`CREATE INDEX messages_type_thread_turn ON messages(type, thread_id, turn_id)`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
   "0003_layouts": layouts,
+  "0004_message_indexes": messageIndexes,
 };

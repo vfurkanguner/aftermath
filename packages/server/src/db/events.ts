@@ -74,7 +74,7 @@ export const openTurns = () =>
     for (const turn of open) {
       const pending = yield* sql<{ requestId: string }>`
         SELECT json_extract(r.body, '$.requestId') AS requestId
-        FROM messages r
+        FROM messages r INDEXED BY messages_type_thread_turn
         WHERE r.thread_id = ${turn.threadId} AND r.turn_id = ${turn.turnId}
           AND r.type = 'approval-request'
           AND NOT EXISTS (
