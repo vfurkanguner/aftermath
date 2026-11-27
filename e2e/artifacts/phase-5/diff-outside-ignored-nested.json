@@ -1,0 +1,19 @@
+{
+  "kinds": [
+    {
+      "path": "link-out",
+      "status": "added",
+      "kind": "symlink"
+    },
+    {
+      "path": "vendor/lib",
+      "status": "added",
+      "kind": "nested-repo"
+    }
+  ],
+  "outsideShown": false,
+  "outsideFileExists": true,
+  "ignoredShown": false,
+  "symlinkShowsTargetOnly": true,
+  "indexUntouched": true
+}

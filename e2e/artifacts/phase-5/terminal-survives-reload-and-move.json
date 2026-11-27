@@ -1,0 +1,19 @@
+{
+  "opened": {
+    "terminalId": "t-36476f0f-66e0-473d-aca7-b75ad1d398a0",
+    "pid": 29292
+  },
+  "moved": {
+    "terminalId": "t-36476f0f-66e0-473d-aca7-b75ad1d398a0",
+    "pid": 29292,
+    "beforeMoveLines": 1
+  },
+  "reloaded": {
+    "terminalId": "t-36476f0f-66e0-473d-aca7-b75ad1d398a0",
+    "pid": 29292,
+    "lineCounts": {
+      "beforeMove": 1,
+      "afterMove": 1
+    }
+  }
+}

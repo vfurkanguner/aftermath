@@ -1,0 +1,9 @@
+{
+  "pid": 27658,
+  "below": true,
+  "cwdMatches": true,
+  "envLine": "unset|unset|unset|xterm-256color",
+  "privateEnvVars": 0,
+  "cspViolations": 0,
+  "workersConstructed": 0
+}

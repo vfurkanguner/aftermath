@@ -2,7 +2,7 @@
   {
     "test": "csp-media-sources",
     "status": "passed",
-    "durationMs": 598,
+    "durationMs": 506,
     "screenshots": [
       "artifacts/phase-3/csp-media-sources.png"
     ],
@@ -13,7 +13,7 @@
   {
     "test": "attach-button-image",
     "status": "passed",
-    "durationMs": 1032,
+    "durationMs": 950,
     "screenshots": [
       "artifacts/phase-3/attach-button-image--chip-ready.png",
       "artifacts/phase-3/attach-button-image--sent.png",
@@ -26,7 +26,7 @@
   {
     "test": "drop-image-and-video",
     "status": "passed",
-    "durationMs": 2624,
+    "durationMs": 2374,
     "screenshots": [
       "artifacts/phase-3/drop-image-and-video--chips-ready.png",
       "artifacts/phase-3/drop-image-and-video--sent.png"
@@ -36,7 +36,7 @@
   {
     "test": "paste-image",
     "status": "passed",
-    "durationMs": 821,
+    "durationMs": 783,
     "screenshots": [
       "artifacts/phase-3/paste-image--chip-ready.png",
       "artifacts/phase-3/paste-image--sent.png"
@@ -46,7 +46,7 @@
   {
     "test": "attachment-rejected-too-large",
     "status": "passed",
-    "durationMs": 1103,
+    "durationMs": 1141,
     "screenshots": [
       "artifacts/phase-3/attachment-rejected-too-large--error-chip.png",
       "artifacts/phase-3/attachment-rejected-too-large--sent-without.png"
@@ -56,7 +56,7 @@
   {
     "test": "attachment-rejected-spoofed-type",
     "status": "passed",
-    "durationMs": 602,
+    "durationMs": 651,
     "screenshots": [
       "artifacts/phase-3/attachment-rejected-spoofed-type--error-chip.png"
     ],
@@ -65,7 +65,7 @@
   {
     "test": "media-sniff-real-bytes",
     "status": "passed",
-    "durationMs": 701,
+    "durationMs": 681,
     "screenshots": [
       "artifacts/phase-3/media-sniff-real-bytes.png"
     ],
@@ -76,7 +76,7 @@
   {
     "test": "attachment-rpc-limits",
     "status": "passed",
-    "durationMs": 914,
+    "durationMs": 875,
     "screenshots": [
       "artifacts/phase-3/attachment-rpc-limits.png"
     ],
@@ -87,7 +87,7 @@
   {
     "test": "attachment-discard",
     "status": "passed",
-    "durationMs": 702,
+    "durationMs": 691,
     "screenshots": [
       "artifacts/phase-3/attachment-discard--attached.png",
       "artifacts/phase-3/attachment-discard--removed.png"
@@ -97,7 +97,7 @@
   {
     "test": "agent-media-paths",
     "status": "passed",
-    "durationMs": 1695,
+    "durationMs": 1523,
     "screenshots": [
       "artifacts/phase-3/agent-media-paths--rendered.png",
       "artifacts/phase-3/agent-media-paths--videos-ranged.png"
@@ -109,7 +109,7 @@
   {
     "test": "agent-media-denied",
     "status": "passed",
-    "durationMs": 4640,
+    "durationMs": 4508,
     "screenshots": [
       "artifacts/phase-3/agent-media-denied--text-only.png",
       "artifacts/phase-3/agent-media-denied--requests-checked.png"
@@ -121,7 +121,7 @@
   {
     "test": "agent-media-fenced-nested",
     "status": "passed",
-    "durationMs": 2978,
+    "durationMs": 2863,
     "screenshots": [
       "artifacts/phase-3/agent-media-fenced-nested.png"
     ],
@@ -132,7 +132,7 @@
   {
     "test": "reasoning-media-text",
     "status": "passed",
-    "durationMs": 3123,
+    "durationMs": 2843,
     "screenshots": [
       "artifacts/phase-3/reasoning-media-text.png"
     ],
@@ -143,7 +143,7 @@
   {
     "test": "agent-media-placeholder-smuggle",
     "status": "passed",
-    "durationMs": 4549,
+    "durationMs": 4356,
     "screenshots": [
       "artifacts/phase-3/agent-media-placeholder-smuggle.png"
     ],
@@ -154,7 +154,7 @@
   {
     "test": "media-zoom",
     "status": "passed",
-    "durationMs": 1723,
+    "durationMs": 1499,
     "screenshots": [
       "artifacts/phase-3/media-zoom--open.png",
       "artifacts/phase-3/media-zoom--closed.png"
@@ -164,7 +164,7 @@
   {
     "test": "files-route-security",
     "status": "passed",
-    "durationMs": 1511,
+    "durationMs": 1421,
     "screenshots": [
       "artifacts/phase-3/files-route-security.png"
     ],
@@ -175,7 +175,7 @@
   {
     "test": "files-route-inode-binding",
     "status": "passed",
-    "durationMs": 723,
+    "durationMs": 646,
     "screenshots": [
       "artifacts/phase-3/files-route-inode-binding.png"
     ],
@@ -186,7 +186,7 @@
   {
     "test": "attachments-survive-restart",
     "status": "passed",
-    "durationMs": 1621,
+    "durationMs": 1413,
     "screenshots": [
       "artifacts/phase-3/attachments-survive-restart--before-close.png",
       "artifacts/phase-3/attachments-survive-restart--after-relaunch.png"
@@ -196,7 +196,7 @@
   {
     "test": "media-after-server-respawn",
     "status": "passed",
-    "durationMs": 10166,
+    "durationMs": 9989,
     "screenshots": [
       "artifacts/phase-3/media-after-server-respawn--before-kill.png",
       "artifacts/phase-3/media-after-server-respawn--regranted.png"
@@ -208,7 +208,7 @@
   {
     "test": "pending-attachments-gc",
     "status": "passed",
-    "durationMs": 1294,
+    "durationMs": 1350,
     "screenshots": [
       "artifacts/phase-3/pending-attachments-gc--pending.png",
       "artifacts/phase-3/pending-attachments-gc--collected.png"
@@ -218,7 +218,7 @@
   {
     "test": "attachment-multi-chunk",
     "status": "passed",
-    "durationMs": 3432,
+    "durationMs": 3389,
     "screenshots": [
       "artifacts/phase-3/attachment-multi-chunk--chip-ready.png",
       "artifacts/phase-3/attachment-multi-chunk--sent.png",
@@ -232,7 +232,7 @@
   {
     "test": "attachment-upload-limits",
     "status": "passed",
-    "durationMs": 876,
+    "durationMs": 974,
     "screenshots": [
       "artifacts/phase-3/attachment-upload-limits.png"
     ],
@@ -243,7 +243,7 @@
   {
     "test": "agent-media-reference-image",
     "status": "passed",
-    "durationMs": 811,
+    "durationMs": 865,
     "screenshots": [
       "artifacts/phase-3/agent-media-reference-image.png"
     ],

@@ -1,10 +1,10 @@
 {
-  "serverPid": 38834,
-  "port": 52797,
+  "serverPid": 22875,
+  "port": 63490,
   "listeningBefore": [
-    "Electron  38834  vfg   29u  IPv4 0xce73b1ad17145d27      0t0  TCP 127.0.0.1:52797 (LISTEN)"
+    "Electron  22875  vfg   29u  IPv4 0x8e79b31c54f23ce7      0t0  TCP 127.0.0.1:63490 (LISTEN)"
   ],
   "serverAliveAfterQuit": false,
-  "goneWithinMs": 52,
+  "goneWithinMs": 51,
   "listeningAfter": []
 }

@@ -1,5 +1,5 @@
 {
   "test": "hang-text-shows",
-  "textAfterRunningMs": 87.89999997615814,
+  "textAfterRunningMs": 101,
   "budgetMs": 500
 }

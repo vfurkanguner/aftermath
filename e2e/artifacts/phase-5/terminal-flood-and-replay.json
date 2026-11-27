@@ -1,0 +1,16 @@
+{
+  "serverLoopDelayMaxMs": 12.484607,
+  "rendererLongTaskMaxMs": 0,
+  "rafIntervalP95Ms": 9.699999999999989,
+  "serverHeapGrowthBytes": 1667344,
+  "replayBytes": 261959,
+  "floodMs": 460,
+  "tabOpenMs": 9,
+  "frames": 54,
+  "longTasks": 0,
+  "serverHeapBeforeBytes": 12622984,
+  "serverHeapAfterBytes": 14290328,
+  "visibleSeqLines": 26,
+  "repeats": 0,
+  "gaps": 0
+}

@@ -10,13 +10,13 @@
   "budgetPx": 4,
   "fromBottomAfterSampling": 4213,
   "secondFixture": "stream-perf",
-  "fromBottomBeforeClick": 7481,
+  "fromBottomBeforeClick": 6981,
   "runningAtClick": true,
   "stuckWhileRunning": true,
   "follow": {
-    "samples": 156,
+    "samples": 153,
     "edgeOutOfView": 0,
-    "maxTrailPx": 226,
+    "maxTrailPx": 278.5,
     "misses": []
   }
 }
