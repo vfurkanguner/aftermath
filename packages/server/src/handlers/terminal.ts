@@ -16,7 +16,7 @@ export const terminalHandlersLayer = TerminalRpcs.toLayer(
         terminals.open({ projectId, threadId, cols, rows }).pipe(dbBoundary("OpenTerminal")),
       AttachTerminal: ({ terminalId }) =>
         terminals.attach(terminalId).pipe(dbBoundaryStream("AttachTerminal")),
-      WriteTerminal: ({ terminalId, data }) => terminals.write(terminalId, data),
+      WriteTerminal: ({ terminalId, data, seq }) => terminals.write(terminalId, data, seq),
       ResizeTerminal: ({ terminalId, cols, rows }) => terminals.resize(terminalId, cols, rows),
       CloseTerminal: ({ terminalId }) => terminals.close(terminalId),
       ListTerminals: () => terminals.list,

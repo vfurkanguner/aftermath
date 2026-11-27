@@ -118,6 +118,8 @@ interface Entry {
   /** The part of `inputBytes` handed to node-pty and not yet drained by it. */
   handedBytes: number;
   drainTimer: ReturnType<typeof setTimeout> | null;
+  /** The last applied `WriteTerminal.seq` since the last attach; 0 = none yet. */
+  lastSeq: number;
 }
 
 /**
@@ -140,10 +142,14 @@ export interface TerminalServiceShape {
   }) => Effect.Effect<TerminalInfo, NotFound | TerminalUnavailable>;
   /** One `replay`, then live `data`, then `exit`. The last attach wins. */
   readonly attach: (terminalId: string) => Stream.Stream<TerminalEvent, TerminalNotFound>;
-  /** Fails `TerminalBusy` while the shell holds `TERMINAL_INPUT_QUEUE_MAX_BYTES` unread. */
+  /**
+   * Fails `TerminalBusy` while the shell holds `TERMINAL_INPUT_QUEUE_MAX_BYTES` unread. A `seq` at
+   * or below the last applied one (since the last attach) is a duplicate: ignored, success.
+   */
   readonly write: (
     terminalId: string,
     data: string,
+    seq?: number,
   ) => Effect.Effect<void, TerminalNotFound | TerminalInputTooLarge | TerminalBusy>;
   readonly resize: (
     terminalId: string,
@@ -456,6 +462,7 @@ export const terminalServiceLayer = (
             inputBytes: 0,
             handedBytes: 0,
             drainTimer: null,
+            lastSeq: 0,
           };
           entry.subscriptions = [
             pty.onData((data) => onData(entry, data)),
@@ -515,6 +522,8 @@ export const terminalServiceLayer = (
                 // Last attach wins: a moved or reloaded view may mount before the old one unmounts.
                 const previous = entry.attachment;
                 const attachment: Attachment = { queue, queuedBytes: 0 };
+                // Write numbering is per attachment: a new view starts again at 1.
+                entry.lastSeq = 0;
                 entry.attachment = attachment;
                 resumeIfPaused(entry);
                 const replay: TerminalEvent = {
@@ -547,7 +556,7 @@ export const terminalServiceLayer = (
           }),
         );
 
-      const write: TerminalServiceShape["write"] = (terminalId, data) =>
+      const write: TerminalServiceShape["write"] = (terminalId, data, seq) =>
         Effect.suspend(
           (): Effect.Effect<void, TerminalNotFound | TerminalInputTooLarge | TerminalBusy> => {
             const entry = entries.get(terminalId);
@@ -560,6 +569,8 @@ export const terminalServiceLayer = (
                 new TerminalInputTooLarge({ bytes, max: TERMINAL_INPUT_MAX_BYTES }),
               );
             }
+            // A retry of a write already applied (its reply was lost with the socket).
+            if (seq !== undefined && seq <= entry.lastSeq) return Effect.void;
             // An ended shell still shown in its view: the keystroke has nowhere to go.
             if (entry.pty === null || bytes === 0) return Effect.void;
             if (entry.inputBytes + bytes > TERMINAL_INPUT_QUEUE_MAX_BYTES) {
@@ -572,6 +583,7 @@ export const terminalServiceLayer = (
             }
             entry.input.push(data);
             entry.inputBytes += bytes;
+            if (seq !== undefined) entry.lastSeq = seq;
             if (entry.drainTimer === null) drainInput(entry);
             return Effect.void;
           },

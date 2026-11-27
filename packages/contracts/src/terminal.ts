@@ -106,8 +106,18 @@ export const TerminalRpcs = RpcGroup.make(
     error: Schema.Union([TerminalNotFound, DbError]),
     stream: true,
   }),
+  /**
+   * `seq` makes a retried write idempotent: per attachment, start at 1 and increase by one per
+   * write. The server ignores (succeeds without applying) a write whose `seq` is at or below the
+   * last one it applied for the terminal; the count restarts at each `AttachTerminal`. A write
+   * that failed (busy, too large) was not applied, so it is retried with the same `seq`.
+   */
   Rpc.make("WriteTerminal", {
-    payload: { terminalId: Schema.String, data: Schema.String },
+    payload: {
+      terminalId: Schema.String,
+      data: Schema.String,
+      seq: Schema.optionalKey(PositiveInt),
+    },
     error: Schema.Union([TerminalNotFound, TerminalInputTooLarge, TerminalBusy]),
   }),
   Rpc.make("ResizeTerminal", {
