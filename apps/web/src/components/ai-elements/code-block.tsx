@@ -9,10 +9,16 @@ import {
   type HTMLAttributes,
   useContext,
   useEffect,
-  useRef,
   useState,
 } from "react";
-import { type BundledLanguage, codeToHtml, type ShikiTransformer } from "shiki";
+import {
+  type BundledLanguage,
+  bundledLanguages,
+  createHighlighter,
+  type Highlighter,
+  type ShikiTransformer,
+} from "shiki/bundle/web";
+import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
 
 type CodeBlockProps = HTMLAttributes<HTMLDivElement> & {
   code: string;
@@ -49,6 +55,24 @@ const lineNumberTransformer: ShikiTransformer = {
   },
 };
 
+const THEME = "github-dark";
+const FALLBACK_LANGUAGE = "text";
+
+// The JavaScript regex engine, not the default Oniguruma WASM one: the CSP
+// forbids `wasm-unsafe-eval`. Languages load on demand.
+let highlighter: Promise<Highlighter> | null = null;
+const getHighlighter = (): Promise<Highlighter> => {
+  highlighter ??= createHighlighter({
+    themes: [THEME],
+    langs: [],
+    engine: createJavaScriptRegexEngine(),
+  });
+  return highlighter;
+};
+
+const isBundled = (language: string): language is BundledLanguage =>
+  Object.hasOwn(bundledLanguages, language);
+
 export async function highlightCode(
   code: string,
   language: BundledLanguage,
@@ -57,19 +81,17 @@ export async function highlightCode(
   const transformers: ShikiTransformer[] = showLineNumbers
     ? [lineNumberTransformer]
     : [];
-
-  return await Promise.all([
-    codeToHtml(code, {
-      lang: language,
-      theme: "one-light",
-      transformers,
-    }),
-    codeToHtml(code, {
-      lang: language,
-      theme: "one-dark-pro",
-      transformers,
-    }),
-  ]);
+  const instance = await getHighlighter();
+  let lang: string = FALLBACK_LANGUAGE;
+  if (isBundled(language)) {
+    try {
+      await instance.loadLanguage(language);
+      lang = language;
+    } catch {
+      lang = FALLBACK_LANGUAGE;
+    }
+  }
+  return instance.codeToHtml(code, { lang, theme: THEME, transformers });
 }
 
 export const CodeBlock = ({
@@ -81,20 +103,16 @@ export const CodeBlock = ({
   ...props
 }: CodeBlockProps) => {
   const [html, setHtml] = useState<string>("");
-  const [darkHtml, setDarkHtml] = useState<string>("");
-  const mounted = useRef(false);
 
   useEffect(() => {
-    highlightCode(code, language, showLineNumbers).then(([light, dark]) => {
-      if (!mounted.current) {
-        setHtml(light);
-        setDarkHtml(dark);
-        mounted.current = true;
-      }
-    });
-
+    let live = true;
+    highlightCode(code, language, showLineNumbers)
+      .then((result) => {
+        if (live) setHtml(result);
+      })
+      .catch(() => {});
     return () => {
-      mounted.current = false;
+      live = false;
     };
   }, [code, language, showLineNumbers]);
 
@@ -109,14 +127,9 @@ export const CodeBlock = ({
       >
         <div className="relative">
           <div
-            className="overflow-auto dark:hidden [&>pre]:m-0 [&>pre]:bg-background! [&>pre]:p-4 [&>pre]:text-foreground! [&>pre]:text-sm [&_code]:font-mono [&_code]:text-sm"
+            className="overflow-auto [&>pre]:m-0 [&>pre]:bg-background! [&>pre]:p-4 [&>pre]:text-sm [&_code]:font-mono [&_code]:text-sm"
             // biome-ignore lint/security/noDangerouslySetInnerHtml: "this is needed."
             dangerouslySetInnerHTML={{ __html: html }}
-          />
-          <div
-            className="hidden overflow-auto dark:block [&>pre]:m-0 [&>pre]:bg-background! [&>pre]:p-4 [&>pre]:text-foreground! [&>pre]:text-sm [&_code]:font-mono [&_code]:text-sm"
-            // biome-ignore lint/security/noDangerouslySetInnerHtml: "this is needed."
-            dangerouslySetInnerHTML={{ __html: darkHtml }}
           />
           {children && (
             <div className="absolute top-2 right-2 flex items-center gap-2">
