@@ -5,6 +5,8 @@ const MEGA_FROM = 999_950;
 const MEGA = 1e6;
 const MS_PER_SECOND = 1000;
 const MS_PER_MINUTE = 60_000;
+/** Below this `toFixed(1)` still shows under 60.0s. */
+const SECONDS_CUTOFF_MS = 59_950;
 const COST_FLOOR = 0.005;
 const NONE = "—";
 
@@ -48,9 +50,10 @@ export const formatPct = (ratio: number | null): string =>
 export const formatDuration = (ms: number | null): string => {
   if (ms === null) return "";
   if (ms < MS_PER_SECOND) return `${ms} ms`;
-  if (ms < MS_PER_MINUTE) return `${(ms / MS_PER_SECOND).toFixed(1)}s`;
-  const m = Math.floor(ms / MS_PER_MINUTE);
-  const s = Math.floor((ms % MS_PER_MINUTE) / MS_PER_SECOND);
+  if (ms < SECONDS_CUTOFF_MS) return `${(ms / MS_PER_SECOND).toFixed(1)}s`;
+  const total = Math.max(60, Math.floor(ms / MS_PER_SECOND));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
   return `${m}m ${String(s).padStart(2, "0")}s`;
 };
 

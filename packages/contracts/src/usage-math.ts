@@ -13,6 +13,12 @@ export interface UsageFallback {
   readonly cacheCreationTokens: number;
 }
 
+/**
+ * Invariants callers must handle: `models` may be empty while `costUsd > 0` (every row was
+ * zero); `primaryModel([])` is `""`; a turn's `costUsd` can be known while a row's is `null`,
+ * and the rows' costs need not sum to the turn cost. `costKnown` is always
+ * `costUsd !== null`; it is kept as a named convenience for callers.
+ */
 export interface UsageDifference {
   readonly models: UsageModelRow[];
   readonly costUsd: number | null;
@@ -47,7 +53,12 @@ const asTurn = (current: UsageSnapshot): UsageDifference => ({
   costKnown: current.costUsd !== null,
 });
 
-/** True when `current` is smaller than `base` in any field: the transcript lost its totals. */
+/**
+ * True when `current` is smaller than `base` in any field: the transcript lost its totals.
+ * Limit: a `/clear` that regrows past the old totals before the next snapshot cannot be seen,
+ * so that turn is undercounted (never double counted). An interrupted turn may emit no usage;
+ * the next turn's delta then absorbs it, which is correct.
+ */
 const regressed = (current: UsageSnapshot, base: UsageSnapshot): boolean => {
   if (current.costUsd !== null && base.costUsd !== null && current.costUsd < base.costUsd) return true;
   const now = new Map(current.models.map((m) => [m.model, m]));
@@ -107,3 +118,12 @@ export const differenceUsage = (
   const costUsd = sub(current.costUsd, baseline.costUsd);
   return { models, costUsd, costKnown: costUsd !== null };
 };
+
+/** Clamps a reported percentage into 0 to 100; non-finite becomes `null`. */
+export const clampPct = (n: number | null): number | null =>
+  n === null || !Number.isFinite(n) ? null : Math.min(100, Math.max(0, n));
+
+const RATE_STATUSES = ["allowed", "warning", "rejected"] as const;
+/** Maps any status string the SDK sends to the closed set; unrecognised becomes `unknown`. */
+export const normalizeRateStatus = (s: string): "allowed" | "warning" | "rejected" | "unknown" =>
+  (RATE_STATUSES as readonly string[]).includes(s) ? (s as (typeof RATE_STATUSES)[number]) : "unknown";

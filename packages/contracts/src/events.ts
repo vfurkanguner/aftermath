@@ -1,7 +1,7 @@
 import { Schema } from "effect";
 import { AgentId, NonNegativeInt, PermissionMode } from "./domain.js";
 import { StoredAttachmentRef } from "./media.js";
-import { UsageModelRow, UsageSnapshot } from "./usage-totals.js";
+import { BoundedName, CostUsd, UsageModelRow, UsageSnapshot } from "./usage-totals.js";
 
 /*
  * The stable, append-only thread event schema. Bodies are only ever added,
@@ -76,12 +76,12 @@ export const Usage = Schema.Struct({
   inputTokens: Schema.Int,
   outputTokens: Schema.Int,
   /** With detail (`cacheReadTokens` present): this turn's own cost; null = unknown. Without detail: always unknown. */
-  costUsd: Schema.NullOr(Schema.Number),
+  costUsd: Schema.NullOr(CostUsd),
   /** Present on events written since usage detail landed; its presence means "has detail". */
   cacheReadTokens: Schema.optionalKey(NonNegativeInt),
   cacheCreationTokens: Schema.optionalKey(NonNegativeInt),
   /** The primary model of the turn. */
-  model: Schema.optionalKey(Schema.String),
+  model: Schema.optionalKey(BoundedName),
   models: Schema.optionalKey(Schema.Array(UsageModelRow)),
   durationMs: Schema.optionalKey(NonNegativeInt),
   /** As the agent reported it; the next turn's baseline. */
@@ -141,11 +141,12 @@ export type ThreadEvent = typeof ThreadEvent.Type;
  */
 export interface RateLimitSignal {
   readonly type: "rate-limit";
+  /** At most `NAME_MAX` characters. */
   readonly window: string;
-  readonly status: "allowed" | "warning" | "rejected";
-  /** 0 to 100. */
+  readonly status: "allowed" | "warning" | "rejected" | "unknown";
+  /** ASSUMPTION (live spec verifies): percent 0 to 100; normalise with `clampPct`. */
   readonly usedPct: number | null;
-  /** ISO timestamp. */
+  /** ASSUMPTION (live spec verifies): ISO 8601 UTC. */
   readonly resetsAt: string | null;
 }
 

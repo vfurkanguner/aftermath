@@ -2,7 +2,7 @@ import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { AgentId } from "./domain.js";
 import { DbError } from "./errors.js";
-import { USAGE_RANGES, UsageTotals } from "./usage-totals.js";
+import { BoundedName, USAGE_RANGES, UsageTotals } from "./usage-totals.js";
 
 export * from "./usage-totals.js";
 
@@ -22,16 +22,20 @@ export type UsageRange = typeof UsageRange.Type;
  * Known values: `five_hour`, `seven_day`, `seven_day_opus`, `seven_day_sonnet`,
  * `seven_day_overage_included`, `overage`. An unknown one is rendered raw.
  */
-export const RateLimitWindow = Schema.String;
+export const RateLimitWindow = BoundedName;
 export type RateLimitWindow = typeof RateLimitWindow.Type;
 
 export const RateLimitStatus = Schema.Struct({
   agent: AgentId,
   window: RateLimitWindow,
-  status: Schema.Literals(["allowed", "warning", "rejected"]),
-  /** 0 to 100. */
+  /** `unknown` is what the adapter maps any status string it does not recognise to. */
+  status: Schema.Literals(["allowed", "warning", "rejected", "unknown"]),
+  /**
+   * ASSUMPTION, verified by the opt-in live spec: percent 0 to 100 (the SDK states no unit).
+   * The adapter normalises and clamps with `clampPct`.
+   */
   usedPct: Schema.NullOr(Schema.Number),
-  /** ISO timestamp. */
+  /** ASSUMPTION, verified by the opt-in live spec: ISO 8601 UTC (the SDK states no epoch unit). */
   resetsAt: Schema.NullOr(Schema.String),
   observedAt: Schema.String,
 });
@@ -52,7 +56,7 @@ export const UsageSummary = Schema.Struct({
     Schema.Struct({ projectId: Schema.String, name: Schema.String, totals: UsageTotals }),
   ),
   byModel: Schema.Array(
-    Schema.Struct({ agent: AgentId, model: Schema.String, totals: UsageTotals }),
+    Schema.Struct({ agent: AgentId, model: BoundedName, totals: UsageTotals }),
   ),
   /** At most `USAGE_TOP_THREADS`. */
   topThreads: Schema.Array(

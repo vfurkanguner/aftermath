@@ -14,23 +14,30 @@ export const USAGE_TOP_THREADS = 10;
 export const USAGE_NOTIFY_COALESCE_MS = 250;
 export const USAGE_RANGES = ["today", "7d", "30d"] as const;
 
+/** Duplicates `NonNegativeInt` on purpose: importing `domain.ts` here would create an import cycle. */
+/** A finite, non-negative cost in USD. */
+export const CostUsd = Schema.Number.check(Schema.isFinite(), Schema.isGreaterThanOrEqualTo(0));
+/** Longest model id or rate-limit window name accepted; guards against a wrong field being forwarded. */
+export const NAME_MAX = 128;
+export const BoundedName = Schema.String.check(Schema.isMaxLength(NAME_MAX));
+
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
 /** One model's tokens and cost. `inputTokens` is the whole prompt: uncached + cache read + cache write. */
 export const UsageModelRow = Schema.Struct({
-  model: Schema.String,
+  model: BoundedName,
   inputTokens: Count,
   outputTokens: Count,
   cacheReadTokens: Count,
   cacheCreationTokens: Count,
-  costUsd: Schema.NullOr(Schema.Number),
+  costUsd: Schema.NullOr(CostUsd),
 });
 export type UsageModelRow = typeof UsageModelRow.Type;
 
 /** The running totals an agent reported for a session; the next turn's baseline. */
 export const UsageSnapshot = Schema.Struct({
   sessionId: Schema.String,
-  costUsd: Schema.NullOr(Schema.Number),
+  costUsd: Schema.NullOr(CostUsd),
   models: Schema.Array(UsageModelRow),
 });
 export type UsageSnapshot = typeof UsageSnapshot.Type;
@@ -47,7 +54,7 @@ export const UsageTotals = Schema.Struct({
   outputTokens: Count,
   cacheReadTokens: Count,
   cacheKnownInputTokens: Count,
-  costUsd: Schema.NullOr(Schema.Number),
+  costUsd: Schema.NullOr(CostUsd),
   unknownCostTurns: Count,
   cacheHitRatio: Schema.NullOr(Schema.Number),
 });
