@@ -20,9 +20,10 @@ function ThreadTurns({
   agentLabel: string;
   visible: boolean;
 }) {
-  const view = useThread(threadId);
-  // While hidden the stream keeps feeding `view`, but the turns shown stay frozen, so no
-  // markdown is rendered into a detached tree; showing the panel catches up at once.
+  const view = useThread(threadId, visible);
+  // While hidden the turns shown stay frozen, so no markdown is rendered into a detached tree.
+  // The stream is released after `STREAM_RELEASE_DELAY_MS` hidden; showing the panel resumes
+  // it from the last folded seq and catches up.
   const shown = useRef(view.turns);
   if (visible) shown.current = view.turns;
   const turns = shown.current;
@@ -47,7 +48,7 @@ export function ChatArea({
   params: DockPanelParams;
   onThreadStarted: (threadId: string) => void;
   onThreadCreated: (threadId: string) => void;
-  /** The panel is shown: a hidden one keeps its stream but skips re-rendering turns. */
+  /** The panel is shown: a hidden one skips re-rendering turns and later releases its stream. */
   visible: boolean;
 }) {
   const workspace = useWorkspace();

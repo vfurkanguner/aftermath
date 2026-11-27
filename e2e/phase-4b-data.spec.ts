@@ -1,0 +1,342 @@
+import { rmSync } from "node:fs";
+import { dirname } from "node:path";
+import { test, expect, type Locator, type Page } from "@playwright/test";
+import { panelOf, press, sendIn, tabOf } from "./helpers/dock";
+import { makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
+import { addProject, makeGitRepo } from "./helpers/project";
+import {
+  LONG_FIXTURE,
+  LONG_H2,
+  LONG_PRE,
+  LONG_TABLES,
+  launchPerf,
+  perfReporter,
+  rendererDiagnostics,
+  serverDiagnostics,
+  type RendererDiagnostics,
+} from "./helpers/perf";
+
+/*
+ * Task 7 (phase 4b): the web data layer, on the real built app (hidden windows).
+ *  - notify-without-frames: with `requestAnimationFrame` never calling back, the batched
+ *    notify still flushes on its `NOTIFY_MAX_DELAY_MS` timer, so the reply keeps growing.
+ *  - hidden-panel-releases-and-resumes: a hidden tab releases its server stream after
+ *    `STREAM_RELEASE_DELAY_MS` and, shown again, resumes from its last seq with nothing
+ *    missing and nothing doubled.
+ *  - idle-views-evicted: closed threads' views are kept up to `IDLE_VIEWS_MAX`, the rest are
+ *    dropped, and a dropped one replays in full when reopened.
+ * Phase 2's lost-reply scenario (`awaitUserMessage`) is owned by its phase-2 test and Task 8's run.
+ */
+
+const { screenshot, record, writeReport, evidence } = perfReporter;
+
+// Mirrors of `apps/web/src/data/use-thread.ts` (the spec does not import app modules).
+const NOTIFY_MAX_DELAY_MS = 100;
+const IDLE_VIEWS_MAX = 8;
+const STREAM_RELEASE_DELAY_MS = 10_000;
+
+const UI_TIMEOUT_MS = 10_000;
+const CONNECT_TIMEOUT_MS = 20_000;
+const STREAM_DONE_TIMEOUT_MS = 60_000;
+const TEST_TIMEOUT_MS = 180_000;
+/** Past the release delay, so the hidden panel's release has certainly run. */
+const RELEASE_SETTLE_MS = 1_000;
+/** How long the reply's growth is sampled while frames are starved. */
+const GROWTH_WINDOW_MS = 3_000;
+/** The sampler's own tick (a timer, not a frame). */
+const GROWTH_SAMPLE_MS = 10;
+/** Growth must keep coming within this many ms while frames are starved. */
+const GROWTH_GAP_MAX_MS = 2 * NOTIFY_MAX_DELAY_MS;
+/** Unblocked growth gaps the window must hold for the bound to mean anything (3 s / 200 ms ≈ 15). */
+const MIN_CLEAN_GAPS = 10;
+const OPENED_THREADS = 12;
+
+let apps: Launched[] = [];
+let tempDirs: string[] = [];
+let tempRoots: string[] = [];
+
+// Playwright rejects a hook whose first parameter is not an object pattern.
+// oxlint-disable-next-line no-empty-pattern
+test.afterEach(async ({}, info) => {
+  const last = apps.at(-1);
+  if (last && info.status !== "passed") {
+    await screenshot(last.page, info.title, "failure").catch(() => undefined);
+  }
+  record(info.title, info.status ?? "unknown", info.duration);
+  try {
+    for (const launched of apps) await launched.cleanup().catch(() => undefined);
+    for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+    for (const root of tempRoots) removeTempRoot(root);
+  } finally {
+    apps = [];
+    tempDirs = [];
+    tempRoots = [];
+  }
+});
+test.afterAll(() => writeReport());
+
+/** Task 7 added `retained` and `idle` to the renderer's thread counts. */
+type ThreadCounts = RendererDiagnostics["threads"] & { retained: number; idle: number };
+const threadCounts = async (page: Page): Promise<ThreadCounts> =>
+  (await rendererDiagnostics(page)).threads as ThreadCounts;
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+const connected = (page: Page) =>
+  expect(page.getByTestId("server-status")).toHaveText(/^Connected/, { timeout: CONNECT_TIMEOUT_MS });
+
+async function appWithProject(): Promise<Launched> {
+  const { root, dataDir } = makeTempRoot();
+  tempRoots.push(root);
+  const launched = await launchPerf({ dataDir });
+  apps.push(launched);
+  await connected(launched.page);
+  const repo = makeGitRepo();
+  tempDirs.push(dirname(repo));
+  await addProject(launched, repo);
+  return launched;
+}
+
+const draftPanels = (page: Page): Locator => page.locator('[data-testid="chat-panel"][data-panel-kind="draft"]');
+const rowOf = (page: Page, threadId: string): Locator =>
+  page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`);
+const assistantIn = (panel: Locator): Locator => panel.getByTestId("message-assistant").last();
+
+async function completedIn(panel: Locator, timeout = UI_TIMEOUT_MS): Promise<void> {
+  await expect(panel.locator("[data-turn-state]").last()).toHaveAttribute("data-turn-state", "completed", {
+    timeout,
+  });
+  await expect(panel.getByTestId("turn-running")).toHaveCount(0, { timeout });
+}
+
+/** Sends in the one visible draft; the thread it became. */
+async function startInDraft(page: Page, text: string): Promise<string> {
+  await expect(draftPanels(page)).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  const panelId = (await draftPanels(page).getAttribute("data-panel-id"))!;
+  const panel = page.locator(`[data-testid="chat-panel"][data-panel-id="${panelId}"]`);
+  await sendIn(panel, text);
+  await expect(panel).toHaveAttribute("data-thread-id", /.+/, { timeout: UI_TIMEOUT_MS });
+  return (await panel.getAttribute("data-thread-id"))!;
+}
+
+/** Sends `echo <x>` in the one visible draft and waits for the reply. */
+async function echoThread(page: Page, text: string): Promise<string> {
+  const threadId = await startInDraft(page, text);
+  await expect(assistantIn(panelOf(page, threadId))).toHaveText(`You said: ${text}`, { timeout: UI_TIMEOUT_MS });
+  await completedIn(panelOf(page, threadId));
+  return threadId;
+}
+
+/** The finished `LONG_FIXTURE` reply: its opening line and its absolute block counts. */
+async function expectLongReply(panel: Locator, prompt: string): Promise<void> {
+  const reply = assistantIn(panel);
+  await expect(reply).toContainText(`Long ${prompt}:`, { timeout: UI_TIMEOUT_MS });
+  await expect(reply.locator("h2")).toHaveCount(LONG_H2, { timeout: UI_TIMEOUT_MS });
+  await expect(reply.locator("pre")).toHaveCount(LONG_PRE, { timeout: UI_TIMEOUT_MS });
+  await expect(reply.locator("table")).toHaveCount(LONG_TABLES, { timeout: UI_TIMEOUT_MS });
+}
+
+test("notify-without-frames", async () => {
+  test.setTimeout(TEST_TIMEOUT_MS);
+  const { page } = await appWithProject();
+  // Frames stop for good: rAF is replaced by one that never calls back (and counts its calls).
+  await page.evaluate(() => {
+    const w = window as unknown as {
+      __realRaf?: typeof requestAnimationFrame;
+      __starvedRafCalls?: number;
+    };
+    w.__realRaf = window.requestAnimationFrame;
+    w.__starvedRafCalls = 0;
+    window.requestAnimationFrame = () => {
+      w.__starvedRafCalls = (w.__starvedRafCalls ?? 0) + 1;
+      return w.__starvedRafCalls;
+    };
+  });
+  const prompt = `${LONG_FIXTURE} n`;
+  const threadId = await startInDraft(page, prompt);
+  const panel = panelOf(page, threadId);
+  await expect(assistantIn(panel)).toContainText(`Long ${prompt}:`, { timeout: UI_TIMEOUT_MS });
+
+  // Timer-driven sampling of the reply's length, inside the page: the gaps between growths.
+  // A gap that overlaps a long task (rendering blocked the main thread, so no timer could
+  // fire) is recorded but not held to the notify bound; every other gap is.
+  const growth = await panel.evaluate(
+    (root, { windowMs, sampleMs }) =>
+      new Promise<{
+        samples: number;
+        growths: number;
+        gapsMs: number[];
+        blockedGapsMs: number[];
+        longTasksMs: number[];
+        firstLength: number;
+        lastLength: number;
+      }>((resolve) => {
+        const longTasks: { start: number; end: number }[] = [];
+        const observer = new PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) {
+            longTasks.push({ start: entry.startTime, end: entry.startTime + entry.duration });
+          }
+        });
+        observer.observe({ type: "longtask" });
+        const spans: { from: number; to: number }[] = [];
+        const lengthNow = () => {
+          const replies = root.querySelectorAll('[data-testid="message-assistant"]');
+          return replies[replies.length - 1]?.textContent?.length ?? 0;
+        };
+        const start = performance.now();
+        const firstLength = lengthNow();
+        let last = firstLength;
+        let lastGrowthAt = start;
+        let samples = 0;
+        const tick = setInterval(() => {
+          samples += 1;
+          const now = performance.now();
+          const length = lengthNow();
+          if (length > last) {
+            spans.push({ from: lastGrowthAt, to: now });
+            lastGrowthAt = now;
+            last = length;
+          }
+          if (now - start < windowMs) return;
+          clearInterval(tick);
+          // Long-task entries are delivered asynchronously: read them after the window.
+          setTimeout(() => {
+            for (const entry of observer.takeRecords()) {
+              longTasks.push({ start: entry.startTime, end: entry.startTime + entry.duration });
+            }
+            observer.disconnect();
+            const blocked = (g: { from: number; to: number }) =>
+              longTasks.some((t) => t.start < g.to && t.end > g.from);
+            resolve({
+              samples,
+              growths: spans.length,
+              gapsMs: spans.filter((g) => !blocked(g)).map((g) => Math.round(g.to - g.from)),
+              blockedGapsMs: spans.filter(blocked).map((g) => Math.round(g.to - g.from)),
+              longTasksMs: longTasks.map((t) => Math.round(t.end - t.start)),
+              firstLength,
+              lastLength: last,
+            });
+          }, sampleMs);
+        }, sampleMs);
+      }),
+    { windowMs: GROWTH_WINDOW_MS, sampleMs: GROWTH_SAMPLE_MS },
+  );
+  await screenshot(page, "notify-without-frames", "streaming-without-frames");
+  // The turn was still streaming over the whole window: growth gaps measure the notify.
+  await expect(rowOf(page, threadId)).toHaveAttribute("data-status", "running");
+  const starved = await page.evaluate(() => (window as unknown as { __starvedRafCalls?: number }).__starvedRafCalls ?? 0);
+
+  await expect(rowOf(page, threadId)).toHaveAttribute("data-status", "idle", { timeout: STREAM_DONE_TIMEOUT_MS });
+  await completedIn(panel, STREAM_DONE_TIMEOUT_MS);
+  await expectLongReply(panel, prompt);
+  await screenshot(page, "notify-without-frames", "completed-without-frames");
+  await page.evaluate(() => {
+    const w = window as unknown as { __realRaf?: typeof requestAnimationFrame };
+    if (w.__realRaf) window.requestAnimationFrame = w.__realRaf;
+  });
+  evidence("notify-without-frames", {
+    test: "notify-without-frames",
+    notifyMaxDelayMs: NOTIFY_MAX_DELAY_MS,
+    growthGapMaxMs: GROWTH_GAP_MAX_MS,
+    starvedRafCalls: starved,
+    growth,
+    counts: { h2: LONG_H2, pre: LONG_PRE, tables: LONG_TABLES },
+  });
+  // The stub was really in the way (the app asked for frames and got none).
+  expect(starved).toBeGreaterThan(0);
+  expect(growth.growths).toBeGreaterThan(1);
+  expect(growth.lastLength).toBeGreaterThan(growth.firstLength);
+  // Most of the window is unblocked, and there the reply grows at least every 2 × NOTIFY_MAX_DELAY_MS.
+  expect(growth.gapsMs.length).toBeGreaterThanOrEqual(MIN_CLEAN_GAPS);
+  expect(Math.max(...growth.gapsMs)).toBeLessThanOrEqual(GROWTH_GAP_MAX_MS);
+});
+
+test("hidden-panel-releases-and-resumes", async () => {
+  test.setTimeout(TEST_TIMEOUT_MS);
+  const { page } = await appWithProject();
+  const b = await echoThread(page, "echo b");
+  // A opens as a second tab in B's group and starts the long reply there.
+  await page.getByTestId("new-chat").click();
+  const prompt = `${LONG_FIXTURE} h`;
+  const a = await startInDraft(page, prompt);
+  await expect(page.getByTestId("dock-group")).toHaveCount(1);
+  await expect(page.getByTestId("dock-tab")).toHaveCount(2);
+  await expect(assistantIn(panelOf(page, a))).toContainText(`Long ${prompt}:`, { timeout: UI_TIMEOUT_MS });
+  await screenshot(page, "hidden-panel-releases-and-resumes", "a-streaming");
+
+  await tabOf(page, b).click();
+  const hiddenAt = Date.now();
+  await expect(tabOf(page, b)).toHaveAttribute("data-active", "true", { timeout: UI_TIMEOUT_MS });
+  await expect(panelOf(page, a)).toHaveCount(0);
+  const before = { server: await serverDiagnostics(page, false), renderer: await rendererDiagnostics(page) };
+  await sleep(Math.max(0, hiddenAt + STREAM_RELEASE_DELAY_MS + RELEASE_SETTLE_MS - Date.now()));
+  // A's turn is still running: it was released mid-turn, so the re-show must resume it.
+  const runningAtRelease = await rowOf(page, a).getAttribute("data-status");
+  const released = { server: await serverDiagnostics(page, false), renderer: await rendererDiagnostics(page) };
+  await screenshot(page, "hidden-panel-releases-and-resumes", "a-released");
+
+  await expect(rowOf(page, a)).toHaveAttribute("data-status", "idle", { timeout: STREAM_DONE_TIMEOUT_MS });
+  await tabOf(page, a).click();
+  const panel = panelOf(page, a);
+  await expect(panel).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await completedIn(panel, UI_TIMEOUT_MS);
+  await expectLongReply(panel, prompt);
+  await expect(panel.getByTestId("message-assistant")).toHaveCount(1);
+  await expect(panel.locator("[data-turn-state]")).toHaveCount(1);
+  const shown = { server: await serverDiagnostics(page, false), renderer: await rendererDiagnostics(page) };
+  await screenshot(page, "hidden-panel-releases-and-resumes", "a-shown-complete");
+
+  evidence("hidden-panel-releases-and-resumes", {
+    test: "hidden-panel-releases-and-resumes",
+    streamReleaseDelayMs: STREAM_RELEASE_DELAY_MS,
+    aStatusAtRelease: runningAtRelease,
+    hidden: { hubSubscribers: before.server.hub.subscribers, threads: before.renderer.threads },
+    released: { hubSubscribers: released.server.hub.subscribers, threads: released.renderer.threads },
+    shown: { hubSubscribers: shown.server.hub.subscribers, threads: shown.renderer.threads },
+    assistantMessages: await panel.getByTestId("message-assistant").count(),
+  });
+  expect(runningAtRelease).toBe("running");
+  // Right after the switch both streams still run; past the delay only B's is left.
+  expect(before.server.hub.subscribers).toBe(2);
+  expect(released.server.hub.subscribers).toBe(1);
+  expect(released.renderer.threads.live).toBe(1);
+  // Shown again, A streams again.
+  expect(shown.renderer.threads.live).toBe(2);
+});
+
+test("idle-views-evicted", async () => {
+  test.setTimeout(TEST_TIMEOUT_MS);
+  const { page } = await appWithProject();
+  const threads: string[] = [];
+  for (let i = 0; i < OPENED_THREADS; i++) {
+    if (i > 0) await page.getByTestId("new-chat").click();
+    threads.push(await echoThread(page, `echo v${i}`));
+    await press(page, "Meta+KeyW");
+    await expect(page.getByTestId("empty-thread")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  }
+  const closed = await threadCounts(page);
+  await screenshot(page, "idle-views-evicted", "all-closed");
+
+  // The first thread is the least recently used: its view was dropped, so this is a full replay.
+  const first = threads[0]!;
+  await rowOf(page, first).click();
+  const panel = panelOf(page, first);
+  await expect(assistantIn(panel)).toHaveText("You said: echo v0", { timeout: UI_TIMEOUT_MS });
+  await completedIn(panel);
+  const reopened = await threadCounts(page);
+  await screenshot(page, "idle-views-evicted", "first-reopened");
+
+  evidence("idle-views-evicted", {
+    test: "idle-views-evicted",
+    opened: OPENED_THREADS,
+    idleViewsMax: IDLE_VIEWS_MAX,
+    closed,
+    reopened,
+  });
+  expect(closed.entries).toBeLessThanOrEqual(IDLE_VIEWS_MAX);
+  expect(closed.live).toBe(0);
+  expect(closed.retained).toBe(0);
+  expect(closed.idle).toBe(closed.entries);
+  expect(reopened.retained).toBe(1);
+  expect(reopened.live).toBe(1);
+});

@@ -1,6 +1,6 @@
 import { FILES_PATH, type MediaGrant, type MediaSource } from "@aftermath/contracts";
 import { Effect } from "effect";
-import { useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { call, onConnected } from "@/data/connection";
 
 export type GrantState =
@@ -31,20 +31,49 @@ const mounts = new Map<string, number>();
 /** Cached keys that are also mounted (kept in step with both maps): never evictable. */
 let mountedCached = 0;
 let retryCounter = 0;
-const listeners = new Set<() => void>();
-/** Bumped on every cache change; the snapshot components re-render on. */
-let version = 0;
+/** Listeners per key: a cache change notifies only the components showing that key. */
+const listeners = new Map<string, Set<() => void>>();
+/** Per listened key, bumped on every change of that key (dropped with its last listener). */
+const versions = new Map<string, number>();
+/** Bumped by every reconnect: it changes the snapshot of every key at once. */
+let reconnects = 0;
 /** Bumped by a reconnect, so a request answered by the previous server is dropped. */
 let epoch = 0;
 
-const changed = (): void => {
-  version += 1;
-  for (const l of listeners) l();
+const notify = (set: Set<() => void>): void => {
+  for (const l of [...set]) l();
 };
-const subscribe = (cb: () => void): (() => void) => {
-  listeners.add(cb);
-  return () => listeners.delete(cb);
+/** The key's cache entry changed: only its listeners are told. */
+const changed = (key: string): void => {
+  const set = listeners.get(key);
+  if (set === undefined) return;
+  versions.set(key, (versions.get(key) ?? 0) + 1);
+  notify(set);
 };
+/** A reconnect: every listener is told. */
+const changedAll = (): void => {
+  reconnects += 1;
+  for (const set of [...listeners.values()]) notify(set);
+};
+const subscribe = (key: string, cb: () => void): (() => void) => {
+  let set = listeners.get(key);
+  if (set === undefined) {
+    set = new Set();
+    listeners.set(key, set);
+  }
+  set.add(cb);
+  return () => {
+    const current = listeners.get(key);
+    if (current === undefined) return;
+    current.delete(cb);
+    if (current.size === 0) {
+      listeners.delete(key);
+      versions.delete(key);
+    }
+  };
+};
+/** What a component re-renders on: its key's changes and every reconnect. */
+const snapshotOf = (key: string): number => reconnects + (versions.get(key) ?? 0);
 
 /**
  * Evicting a mounted key would make its component ask again, evict another mounted key,
@@ -85,7 +114,11 @@ export const grantsDiagnostics = (): {
   mounted: number;
   inFlight: number;
   listeners: number;
-} => ({ cached: cache.size, mounted: mounts.size, inFlight: inFlight.size, listeners: listeners.size });
+} => {
+  let count = 0;
+  for (const set of listeners.values()) count += set.size;
+  return { cached: cache.size, mounted: mounts.size, inFlight: inFlight.size, listeners: count };
+};
 
 /** The same src with a fresh `r=`: React only reloads an element whose src changed. */
 const withRetry = (src: string): string => {
@@ -108,7 +141,7 @@ onConnected(() =>
         if (mounts.has(key)) mountedCached -= 1;
       }
     }
-    changed();
+    changedAll();
   }),
 );
 
@@ -164,14 +197,14 @@ const request = (key: string, source: MediaSource): void => {
           ? { state: { state: "unavailable", reason: "bad-grant" }, stale: false, retried }
           : { state: { state: "ready", src, grant: r.value }, stale: false, retried },
       );
-      changed();
+      changed(key);
     } else if (reasonOf(r.error) !== DISCONNECTED_TAG) {
       put(key, {
         state: { state: "unavailable", reason: reasonOf(r.error) },
         stale: false,
         retried,
       });
-      changed();
+      changed(key);
     }
     // Disconnected is not cached: the next connect marks it stale and notifies, and the hook asks again.
   });
@@ -191,13 +224,17 @@ export const mediaLoadFailed = (source: MediaSource, src: string): void => {
   } else {
     put(key, { ...entry, stale: true, retried: true });
   }
-  changed();
+  changed(key);
 };
 
 /** `null` means do not resolve yet. Re-requests after a (re)connect made the cache stale. */
 export const useMediaGrant = (source: MediaSource | null): GrantState => {
   const key = source === null ? null : JSON.stringify(source);
-  const seen = useSyncExternalStore(subscribe, () => version);
+  const subscribeKey = useCallback(
+    (cb: () => void) => (key === null ? () => undefined : subscribe(key, cb)),
+    [key],
+  );
+  const seen = useSyncExternalStore(subscribeKey, () => (key === null ? 0 : snapshotOf(key)));
   useEffect(() => (key === null ? undefined : mount(key)), [key]);
   useEffect(() => {
     if (key === null || source === null) return;

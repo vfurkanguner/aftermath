@@ -13,7 +13,7 @@ import { grantsDiagnostics } from "./media/grants";
  * a path, a title or text. Read by the E2E perf and leak tests through `__aftermathDiag()`.
  */
 export interface RendererDiagnostics {
-  threads: { entries: number; live: number };
+  threads: { entries: number; live: number; retained: number; idle: number };
   connection: { registrations: number; running: number };
   projectHeads: number;
   grants: { cached: number; mounted: number; inFlight: number; listeners: number };

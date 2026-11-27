@@ -57,114 +57,190 @@ const newTurn = (turnId: string): TurnView => ({
   usage: null,
 });
 
-const appendText = (parts: PartView[], kind: "text" | "reasoning", partId: string, text: string) => {
-  const i = parts.findIndex((p) => p.kind === kind && p.partId === partId);
-  if (i === -1) return [...parts, { kind, partId, text }];
-  return parts.map((p, j) => (j === i && (p.kind === "text" || p.kind === "reasoning") ? { ...p, text: p.text + text } : p));
-};
+/**
+ * Folds a batch of events into `view`. Pure and idempotent: an event with `seq <= lastSeq`
+ * (counting the events of this batch already applied) is a replay and is skipped, and `view`
+ * itself is returned when nothing applied.
+ *
+ * Within one call `turns` is copied at most once, and each touched turn, its `parts` and each
+ * touched part at most once; the copies are then changed in place. Untouched turns and parts
+ * keep their identity, so memoised rows skip them. Turns and parts are found from the end,
+ * where a stream writes, so a batch costs O(batch) in the common case.
+ */
+export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>): ThreadView => {
+  let lastSeq = view.lastSeq;
+  let sessionId = view.sessionId;
+  let turns = view.turns;
+  let turnsCopied = false;
+  // Objects created by this call: safe to change in place, never shared with `view`.
+  const ownTurns = new Set<TurnView>();
+  const ownParts = new Set<PartView[]>();
+  const ownPart = new Set<PartView>();
 
-const mapPart = (
-  parts: PartView[],
-  match: (p: PartView) => boolean,
-  change: (p: PartView) => PartView,
-): PartView[] => parts.map((p) => (match(p) ? change(p) : p));
+  const ownTurnList = (): TurnView[] => {
+    if (!turnsCopied) {
+      turns = turns.slice();
+      turnsCopied = true;
+    }
+    return turns;
+  };
+  /** The event's turn, as this call's own copy (created when the turn is new). */
+  const turnOf = (turnId: string): TurnView => {
+    const list = ownTurnList();
+    const i = list.findLastIndex((t) => t.turnId === turnId);
+    if (i === -1) {
+      const created = newTurn(turnId);
+      list.push(created);
+      ownTurns.add(created);
+      return created;
+    }
+    let turn = list[i]!;
+    if (!ownTurns.has(turn)) {
+      turn = { ...turn };
+      list[i] = turn;
+      ownTurns.add(turn);
+    }
+    return turn;
+  };
+  /** The turn's parts, as this call's own copy. */
+  const partsOf = (turn: TurnView): PartView[] => {
+    if (!ownParts.has(turn.parts)) {
+      turn.parts = turn.parts.slice();
+      ownParts.add(turn.parts);
+    }
+    return turn.parts;
+  };
+  const pushPart = (turn: TurnView, part: PartView): void => {
+    partsOf(turn).push(part);
+    ownPart.add(part);
+  };
+  const appendText = (turn: TurnView, kind: "text" | "reasoning", partId: string, text: string) => {
+    const parts = partsOf(turn);
+    const i = parts.findLastIndex((p) => p.kind === kind && p.partId === partId);
+    if (i === -1) {
+      pushPart(turn, { kind, partId, text });
+      return;
+    }
+    const found = parts[i]!;
+    if (found.kind !== "text" && found.kind !== "reasoning") return;
+    const part = ownPart.has(found) ? found : { ...found };
+    if (part !== found) {
+      parts[i] = part;
+      ownPart.add(part);
+    }
+    part.text += text;
+  };
+  /** Changes every part `match` selects (as this call's own copy of it). */
+  const changeParts = <P extends PartView>(
+    turn: TurnView,
+    match: (p: PartView) => p is P,
+    change: (p: P) => void,
+  ): void => {
+    const parts = partsOf(turn);
+    for (let i = 0; i < parts.length; i += 1) {
+      const found = parts[i]!;
+      if (!match(found)) continue;
+      let part: P = found;
+      if (!ownPart.has(found)) {
+        part = { ...found };
+        parts[i] = part;
+        ownPart.add(part);
+      }
+      change(part);
+    }
+  };
 
-/** Pure and idempotent: an event with `seq <= lastSeq` is a replay and is ignored. */
-export const foldThread = (view: ThreadView, e: ThreadEvent): ThreadView => {
-  if (e.seq <= view.lastSeq) return view;
-  const body = e.body;
-  if (body.type === "session") {
-    return { ...view, lastSeq: e.seq, sessionId: body.sessionId };
-  }
-  const known = view.turns.some((t) => t.turnId === e.turnId);
-  const turns = known ? view.turns : [...view.turns, newTurn(e.turnId)];
-  const update = (change: (t: TurnView) => TurnView): ThreadView => ({
-    ...view,
-    lastSeq: e.seq,
-    turns: turns.map((t) => (t.turnId === e.turnId ? change(t) : t)),
-  });
-  switch (body.type) {
-    case "user-message":
-      return update((t) => ({
-        ...t,
-        userText: body.text,
-        userAttachments: [...(body.attachments ?? [])],
-      }));
-    case "turn-started":
-      return update((t) => t);
-    case "text-delta":
-      return update((t) => ({ ...t, parts: appendText(t.parts, "text", body.partId, body.text) }));
-    case "reasoning-delta":
-      return update((t) => ({
-        ...t,
-        parts: appendText(t.parts, "reasoning", body.partId, body.text),
-      }));
-    case "tool-call":
-      return update((t) => ({
-        ...t,
-        parts: [
-          ...t.parts,
-          {
-            kind: "tool",
-            toolCallId: body.toolCallId,
-            name: body.name,
-            input: body.input,
-            output: null,
-            isError: false,
+  for (const e of events) {
+    if (e.seq <= lastSeq) continue;
+    lastSeq = e.seq;
+    const body = e.body;
+    if (body.type === "session") {
+      sessionId = body.sessionId;
+      continue;
+    }
+    const turn = turnOf(e.turnId);
+    switch (body.type) {
+      case "user-message":
+        turn.userText = body.text;
+        turn.userAttachments = [...(body.attachments ?? [])];
+        break;
+      case "turn-started":
+        break;
+      case "text-delta":
+        appendText(turn, "text", body.partId, body.text);
+        break;
+      case "reasoning-delta":
+        appendText(turn, "reasoning", body.partId, body.text);
+        break;
+      case "tool-call":
+        pushPart(turn, {
+          kind: "tool",
+          toolCallId: body.toolCallId,
+          name: body.name,
+          input: body.input,
+          output: null,
+          isError: false,
+        });
+        break;
+      case "tool-result":
+        changeParts(
+          turn,
+          (p): p is Extract<PartView, { kind: "tool" }> =>
+            p.kind === "tool" && p.toolCallId === body.toolCallId,
+          (p) => {
+            p.output = body.output;
+            p.isError = body.isError;
           },
-        ],
-      }));
-    case "tool-result":
-      return update((t) => ({
-        ...t,
-        parts: mapPart(
-          t.parts,
-          (p) => p.kind === "tool" && p.toolCallId === body.toolCallId,
-          (p) => (p.kind === "tool" ? { ...p, output: body.output, isError: body.isError } : p),
-        ),
-      }));
-    case "approval-request":
-      return update((t) => ({
-        ...t,
-        parts: [
-          ...t.parts,
-          {
-            kind: "approval",
-            requestId: body.requestId,
-            toolName: body.toolName,
-            input: body.input,
-            reason: body.reason,
-            path: body.path,
-            allowAlways: body.allowAlways,
-            decision: null,
+        );
+        break;
+      case "approval-request":
+        pushPart(turn, {
+          kind: "approval",
+          requestId: body.requestId,
+          toolName: body.toolName,
+          input: body.input,
+          reason: body.reason,
+          path: body.path,
+          allowAlways: body.allowAlways,
+          decision: null,
+        });
+        break;
+      case "approval-resolved":
+        changeParts(
+          turn,
+          (p): p is Extract<PartView, { kind: "approval" }> =>
+            p.kind === "approval" && p.requestId === body.requestId,
+          (p) => {
+            p.decision = body.decision;
           },
-        ],
-      }));
-    case "approval-resolved":
-      return update((t) => ({
-        ...t,
-        parts: mapPart(
-          t.parts,
-          (p) => p.kind === "approval" && p.requestId === body.requestId,
-          (p) => (p.kind === "approval" ? { ...p, decision: body.decision } : p),
-        ),
-      }));
-    case "usage":
-      return update((t) => ({
-        ...t,
-        usage: {
+        );
+        break;
+      case "usage":
+        turn.usage = {
           inputTokens: body.inputTokens,
           outputTokens: body.outputTokens,
           costUsd: body.costUsd,
-        },
-      }));
-    case "turn-completed":
-      return update((t) => ({ ...t, state: "completed" }));
-    case "turn-failed":
-      return update((t) => ({ ...t, state: "failed", error: body.message }));
-    case "turn-interrupted":
-      return update((t) => ({ ...t, state: "interrupted", interruptedBy: body.reason }));
-    case "notice":
-      return update((t) => ({ ...t, parts: [...t.parts, { kind: "notice", seq: e.seq, text: body.text }] }));
+        };
+        break;
+      case "turn-completed":
+        turn.state = "completed";
+        break;
+      case "turn-failed":
+        turn.state = "failed";
+        turn.error = body.message;
+        break;
+      case "turn-interrupted":
+        turn.state = "interrupted";
+        turn.interruptedBy = body.reason;
+        break;
+      case "notice":
+        pushPart(turn, { kind: "notice", seq: e.seq, text: body.text });
+        break;
+    }
   }
+  if (lastSeq === view.lastSeq) return view;
+  return { lastSeq, turns, sessionId };
 };
+
+/** One event: `foldEvents(view, [e])`. */
+export const foldThread = (view: ThreadView, e: ThreadEvent): ThreadView => foldEvents(view, [e]);

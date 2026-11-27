@@ -4,12 +4,14 @@ import {
   type MediaKind,
   type ApprovalDecision,
   type PermissionMode,
+  type Project,
+  type Thread,
   type Workspace,
   DEFAULT_PERMISSION_MODE,
   titleFromPrompt,
 } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
-import { useSyncExternalStore } from "react";
+import { useRef, useSyncExternalStore } from "react";
 import { call, onConnected, startConnection } from "./connection";
 import { awaitUserMessage, turnCount } from "./use-thread";
 
@@ -53,6 +55,59 @@ const use = <T>(pick: (s: StoreState) => T): T =>
   useSyncExternalStore(subscribe, () => pick(state));
 
 export const useWorkspace = (): Workspace | null => use((s) => s.workspace);
+
+/** Same keys, and every value `===`: the record did not change for a reader. */
+const fieldsEqual = <T extends object>(a: T, b: T): boolean => {
+  const keys = Object.keys(a) as (keyof T)[];
+  if (keys.length !== Object.keys(b).length) return false;
+  return keys.every((k) => Object.is(a[k], b[k]));
+};
+
+interface Picked<T> {
+  workspace: Workspace | null | undefined;
+  key: string | null;
+  value: T | undefined;
+}
+
+/**
+ * Subscribes to one record picked out of the workspace. The snapshot is the previous record
+ * object while the new one is field-wise equal to it, so a workspace emit that does not change
+ * this record re-renders nothing; the scan runs once per workspace object, not per read.
+ */
+const useWorkspaceRecord = <T extends object>(
+  key: string | null,
+  pick: (workspace: Workspace, key: string) => T | undefined,
+): T | undefined => {
+  const last = useRef<Picked<T> | null>(null);
+  return useSyncExternalStore(subscribe, () => {
+    const workspace = state.workspace;
+    const prev = last.current;
+    if (prev !== null && prev.workspace === workspace && prev.key === key) return prev.value;
+    const next = key === null || workspace === null ? undefined : pick(workspace, key);
+    const value =
+      prev !== null && prev.value !== undefined && next !== undefined && fieldsEqual(prev.value, next)
+        ? prev.value
+        : next;
+    last.current = { workspace, key, value };
+    return value;
+  });
+};
+
+const findThread = (workspace: Workspace, threadId: string): Thread | undefined => {
+  for (const entry of workspace.projects) {
+    const thread = entry.threads.find((t) => t.id === threadId);
+    if (thread !== undefined) return thread;
+  }
+  return undefined;
+};
+
+/** The workspace's record of a thread (undefined when unknown); stable while it is unchanged. */
+export const useThreadMeta = (threadId: string | null): Thread | undefined =>
+  useWorkspaceRecord(threadId, findThread);
+
+/** The workspace's record of a project (undefined when unknown); stable while it is unchanged. */
+export const useProject = (projectId: string): Project | undefined =>
+  useWorkspaceRecord(projectId, (workspace, id) => workspace.projects.find((e) => e.project.id === id)?.project);
 export const useAgents = (): AgentInfo[] => use((s) => s.agents);
 export const useSidebarError = (): string | null => use((s) => s.error);
 
