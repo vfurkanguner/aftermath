@@ -1186,17 +1186,28 @@ test("attachment-multi-chunk", async () => {
   const clip = readFileSync(media("clip.mp4"));
   const long = join(dir, "long.mp4");
   writeFileSync(long, Buffer.concat([clip, Buffer.alloc(CANCEL_UPLOAD_BYTES - clip.length)]));
+  const pid = await serverPid(page);
   // By path: Playwright refuses an in-memory buffer this large.
   await page.getByTestId("attach-input").setInputFiles(long);
   const uploading = page.locator('[data-testid="attachment-chip"][data-state="uploading"]');
   await expect(uploading).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
   await expect.poll(() => partialSize(launched.dataDir), { timeout: UI_TIMEOUT_MS, intervals: [20] }).toBeGreaterThan(0);
-  await screenshot(page, "attachment-multi-chunk", "uploading");
-  const partialAtCancel = partialSize(launched.dataDir);
-  // The locator only matches while the chip still says "uploading".
-  await uploading.getByTestId("attachment-remove").click();
-  const appendsAtRemove = frames.appends;
-  await expect(chips(page)).toHaveCount(0);
+  // Freeze the server mid-upload, so the remove always lands before the last chunk: a fast
+  // machine otherwise commits all 90 MB during the screenshot. The uploader sends one chunk
+  // per acknowledgement, so at most the one chunk in flight is outstanding while frozen.
+  process.kill(pid, "SIGSTOP");
+  let partialAtCancel: number;
+  let appendsAtRemove: number;
+  try {
+    await screenshot(page, "attachment-multi-chunk", "uploading");
+    partialAtCancel = partialSize(launched.dataDir);
+    // The locator only matches while the chip still says "uploading".
+    await uploading.getByTestId("attachment-remove").click();
+    appendsAtRemove = frames.appends;
+    await expect(chips(page)).toHaveCount(0);
+  } finally {
+    process.kill(pid, "SIGCONT");
+  }
   await expect.poll(() => partials(launched.dataDir), { timeout: UI_TIMEOUT_MS }).toEqual([]);
   await expect.poll(() => launched.output(), { timeout: UI_TIMEOUT_MS }).toMatch(DISCARD_LOG);
   expect(attachmentRows(launched.dataDir)).toHaveLength(1);
