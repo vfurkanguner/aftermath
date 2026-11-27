@@ -1,6 +1,6 @@
 import { resetPhase } from "./report";
 
-const PHASES = ["phase-1", "phase-2"];
+const PHASES = ["phase-1", "phase-2", "phase-3"];
 const LIVE_PHASE = "live";
 
 export default function globalSetup(): void {

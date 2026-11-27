@@ -1,0 +1,8 @@
+{
+  "steps": [
+    {
+      "type": "text",
+      "text": "- In a list:\n\n  ```text\n  `shots/screen.png`\n  ![listed](shots/clip.webm)\n  ```\n\n> In a quote:\n>\n> ```text\n> `shots/clip.mp4`\n> ```\n\n~~~\n`{{cwd}}/shots/screen.png`\n~~~\n\n    `shots/clip.webm`\n\nControl: `shots/photo.jpg`"
+    }
+  ]
+}

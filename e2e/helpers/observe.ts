@@ -56,12 +56,22 @@ export function threadFacts(dataDir: string, threadId: string): ThreadFacts {
 }
 
 export type RpcExit = { ok: true; value: unknown } | { ok: false; tag: string };
+/** An exit with the failure's own fields (e.g. `reason`), for tests that judge them. */
+export type RpcDetailedExit =
+  | { ok: true; value: unknown }
+  | { ok: false; tag: string; error: Record<string, unknown> | undefined };
+
+export type RpcSession = {
+  call: (tag: string, payload: unknown) => Promise<RpcDetailedExit>;
+  close: () => void;
+};
 
 /**
- * One raw Effect RPC call over the app's own socket, bypassing the renderer, so a
- * server-side rule is proven by the server. The token stays in this process only.
+ * One raw Effect RPC socket to the app's server, bypassing the renderer, for several calls
+ * that must share a connection (an upload lives as long as its socket). The token stays in
+ * this process only.
  */
-export async function rawRpc(page: Page, tag: string, payload: unknown): Promise<RpcExit> {
+export async function rpcSession(page: Page): Promise<RpcSession> {
   const { serverUrl, token } = await page.evaluate(() => {
     const a = (window as unknown as { aftermath: { serverUrl: string; token: string } }).aftermath;
     return { serverUrl: a.serverUrl, token: a.token };
@@ -69,35 +79,65 @@ export async function rawRpc(page: Page, tag: string, payload: unknown): Promise
   const url = new URL("/rpc", serverUrl);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   url.searchParams.set("token", token);
-  return new Promise<RpcExit>((resolve, reject) => {
-    const ws = new WebSocket(url.toString());
-    const timer = setTimeout(() => {
-      ws.terminate();
-      reject(new Error(`rpc ${tag}: no Exit within ${RPC_TIMEOUT_MS} ms`));
-    }, RPC_TIMEOUT_MS);
-    ws.on("open", () => {
-      ws.send(JSON.stringify({ _tag: "Request", id: "1", tag, payload, headers: [] }));
-    });
-    ws.on("message", (data) => {
-      const parsed = JSON.parse(data.toString()) as unknown;
-      for (const msg of Array.isArray(parsed) ? parsed : [parsed]) {
-        const m = msg as { _tag?: string; exit?: { _tag: string; value?: unknown; cause?: unknown } };
-        if (m._tag === "Ping") ws.send(JSON.stringify({ _tag: "Pong" }));
-        if (m._tag !== "Exit" || m.exit === undefined) continue;
-        clearTimeout(timer);
-        ws.close();
-        if (m.exit._tag === "Success") return resolve({ ok: true, value: m.exit.value });
-        const causes = (Array.isArray(m.exit.cause) ? m.exit.cause : [m.exit.cause]) as {
-          _tag?: string;
-          error?: { _tag?: string };
-        }[];
-        const fail = causes.find((c) => c?._tag === "Fail");
-        return resolve({ ok: false, tag: fail?.error?._tag ?? `unrecognised: ${JSON.stringify(m.exit.cause).slice(0, 200)}` });
-      }
-    });
-    ws.on("error", (e) => {
-      clearTimeout(timer);
-      reject(e);
-    });
+  const ws = new WebSocket(url.toString());
+  await new Promise<void>((resolve, reject) => {
+    ws.once("open", () => resolve());
+    ws.once("error", reject);
   });
+  const pending = new Map<string, (exit: RpcDetailedExit) => void>();
+  ws.on("message", (data) => {
+    const parsed = JSON.parse(data.toString()) as unknown;
+    for (const msg of Array.isArray(parsed) ? parsed : [parsed]) {
+      const m = msg as {
+        _tag?: string;
+        requestId?: string;
+        exit?: { _tag: string; value?: unknown; cause?: unknown };
+      };
+      if (m._tag === "Ping") ws.send(JSON.stringify({ _tag: "Pong" }));
+      if (m._tag !== "Exit" || m.exit === undefined) continue;
+      const done = pending.get(String(m.requestId));
+      if (done === undefined) continue;
+      pending.delete(String(m.requestId));
+      if (m.exit._tag === "Success") {
+        done({ ok: true, value: m.exit.value });
+        continue;
+      }
+      const causes = (Array.isArray(m.exit.cause) ? m.exit.cause : [m.exit.cause]) as {
+        _tag?: string;
+        error?: { _tag?: string } & Record<string, unknown>;
+      }[];
+      const fail = causes.find((c) => c?._tag === "Fail");
+      done({
+        ok: false,
+        tag: fail?.error?._tag ?? `unrecognised: ${JSON.stringify(m.exit.cause).slice(0, 200)}`,
+        error: fail?.error,
+      });
+    }
+  });
+  let nextId = 0;
+  const call = (tag: string, payload: unknown) =>
+    new Promise<RpcDetailedExit>((resolve, reject) => {
+      const id = String(++nextId);
+      const timer = setTimeout(() => {
+        pending.delete(id);
+        reject(new Error(`rpc ${tag}: no Exit within ${RPC_TIMEOUT_MS} ms`));
+      }, RPC_TIMEOUT_MS);
+      pending.set(id, (exit) => {
+        clearTimeout(timer);
+        resolve(exit);
+      });
+      ws.send(JSON.stringify({ _tag: "Request", id, tag, payload, headers: [] }));
+    });
+  return { call, close: () => ws.close() };
+}
+
+/** One raw RPC call on its own socket. */
+export async function rawRpc(page: Page, tag: string, payload: unknown): Promise<RpcExit> {
+  const session = await rpcSession(page);
+  try {
+    const exit = await session.call(tag, payload);
+    return exit.ok ? exit : { ok: false, tag: exit.tag };
+  } finally {
+    session.close();
+  }
 }

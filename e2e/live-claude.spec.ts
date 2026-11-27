@@ -4,6 +4,7 @@ import { test, expect } from "@playwright/test";
 import { launchApp, type Launched } from "./helpers/launch";
 import { threadFacts } from "./helpers/observe";
 import { addProject, makeGitRepo, send } from "./helpers/project";
+import { media } from "./helpers/media";
 import { createReporter } from "./helpers/report";
 
 // Real Claude, the owner's own CLI login: costs money, so it never runs without the opt-in.
@@ -105,4 +106,28 @@ test("live-outside-cwd-guard", async () => {
     outsideFileExists: existsSync(outside),
   });
   await screenshot(page, "live-outside-cwd-guard", "denied");
+});
+
+test("live-image", async () => {
+  test.setTimeout(LIVE_TEST_TIMEOUT_MS);
+  const { launched } = await liveChat();
+  const { page } = launched;
+  await page.getByTestId("attach-input").setInputFiles(media("red.png"));
+  await expect(
+    page.locator('[data-testid="attachment-chip"][data-state="ready"]'),
+  ).toHaveCount(1, { timeout: REPLY_TIMEOUT_MS });
+  await send(page, "What is the dominant colour of the attached image? Reply with one word.");
+  const reply = page.getByTestId("message-assistant").last();
+  await expect(reply).toContainText(/red/i, { timeout: REPLY_TIMEOUT_MS });
+  await expect(page.locator("[data-turn-state]").last()).toHaveAttribute(
+    "data-turn-state",
+    "completed",
+    { timeout: REPLY_TIMEOUT_MS },
+  );
+  evidence("live-image", {
+    replyContainsRed: /red/i.test((await reply.textContent()) ?? ""),
+    turnState: await lastTurnState(launched),
+    attachmentsShown: await page.getByTestId("message-attachment").count(),
+  });
+  await screenshot(page, "live-image", "replied");
 });
