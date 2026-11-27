@@ -8,6 +8,7 @@ import {
 import { Context, Effect, Layer, PubSub, Semaphore, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import * as Events from "../db/events.js";
+import { compactHistory } from "./coalesce.js";
 
 /** Appends under the caller's already-held per-thread lock. */
 export type LockedAppend = (turnId: string, body: EventBody) => Effect.Effect<ThreadEvent>;
@@ -228,12 +229,18 @@ export const threadHubLayer = Layer.effect(
           // Subscribe first, then read history: anything appended in between is in
           // both, and the seq filter drops the live copy.
           const subscription = yield* PubSub.subscribe(entry.pubsub);
-          // Timed from the query to the end of decoding; rows and events are 1:1 today.
-          const history = yield* timed(replayTimes, Events.after(threadId, afterSeq)).pipe(
-            Effect.provideContext(db),
-          );
-          lastReplayRows = history.length;
+          // Timed from the query to the end of compaction. Only the history is compacted:
+          // the live tail below goes out event by event, as it is written.
+          const replay = yield* timed(
+            replayTimes,
+            Events.after(threadId, afterSeq).pipe(
+              Effect.map((events) => ({ rows: events.length, history: compactHistory(events) })),
+            ),
+          ).pipe(Effect.provideContext(db));
+          const { history } = replay;
+          lastReplayRows = replay.rows;
           lastReplayEvents = history.length;
+          // A merged event carries its run's last seq, so this is the last row's seq.
           const lastSeq = history.at(-1)?.seq ?? afterSeq;
           return Stream.fromArray(history).pipe(
             Stream.concat(

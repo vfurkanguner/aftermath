@@ -1,0 +1,13 @@
+{
+  "steps": [
+    {
+      "type": "text",
+      "chunkMs": 5,
+      "text": "Alpha part opens the reply and streams fast enough that several of its chunks share one window. "
+    },
+    { "type": "tool", "name": "Bash", "input": { "command": "pnpm test" }, "output": "3 passed" },
+    { "type": "text", "text": "Bravo part follows the tool row. " },
+    { "type": "reasoning", "text": "Romeo reasoning sits between two text parts." },
+    { "type": "text", "text": "Charlie part closes the reply." }
+  ]
+}

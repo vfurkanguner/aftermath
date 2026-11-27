@@ -31,6 +31,7 @@ import * as Threads from "../db/threads.js";
 import type { ThreadRow } from "../db/threads.js";
 import { AttachmentStore } from "../media/attachment-store.js";
 import { ApprovalGate, isOutsideCwd } from "./approval-gate.js";
+import { coalesceAgentEvents } from "./coalesce.js";
 import { gitRoot } from "./git.js";
 import { ThreadHub } from "./hub.js";
 
@@ -255,6 +256,8 @@ export const chatServiceLayer = Layer.effect(
 
             const exit = yield* adapter.startTurn(ctx).pipe(
               Stream.takeUntil(isAgentTerminal),
+              // One row and one published event per window and part, not per adapter chunk.
+              coalesceAgentEvents(),
               // The adapter's interrupt should end the stream; if it does not, cut it.
               Stream.interruptWhen(
                 Deferred.await(turn.interruptRequested).pipe(Effect.delay(INTERRUPT_GRACE_MS)),
