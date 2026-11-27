@@ -2,7 +2,7 @@ import { type DockPanelParams, decodeDockPanelParams } from "@aftermath/contract
 import type { DockviewApi, IDockviewPanel } from "dockview-react";
 import { useSyncExternalStore } from "react";
 import { addProject, discardUnsent } from "@/data/store";
-import { closeTerminal, releasePanel } from "@/terminal/terminal-client";
+import { closeTerminal, releasePanel, setDockTerminalIds } from "@/terminal/terminal-client";
 
 /*
  * The only holder of the `DockviewApi`. Every open/close/convert goes through here, so the
@@ -127,6 +127,17 @@ export const closeSilently = (panel: IDockviewPanel): void => {
   // Cleared by the removal; a close that removed nothing must not leave the id behind.
   silentRemovals.delete(panel.id);
 };
+
+/** The terminal ids the dock's panels hold (the stray sweep of a retried open spares them). */
+const dockTerminalIds = (): ReadonlySet<string> => {
+  const ids = new Set<string>();
+  for (const panel of dockApi?.panels ?? []) {
+    const p = panelParams(panel);
+    if (p?.kind === "terminal" && p.terminalId !== undefined) ids.add(p.terminalId);
+  }
+  return ids;
+};
+setDockTerminalIds(dockTerminalIds);
 
 export const setDockApi = (api: DockviewApi | null): void => {
   if (api === dockApi) return;

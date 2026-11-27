@@ -43,6 +43,8 @@ let warnedTooLarge = false;
 const utf8 = new TextEncoder();
 
 const errorName = (e: unknown): string => (e instanceof Error ? e.name : "unknown");
+const tagName = (e: unknown): string =>
+  typeof e === "object" && e !== null && "_tag" in e ? String((e as { _tag: unknown })._tag) : errorName(e);
 
 /**
  * The envelope for the dock as it is now. dockview's `toJSON()` carries `undefined` fields,
@@ -98,7 +100,16 @@ const fetchLayout = (): Promise<Fetched> =>
         Effect.flatMap((layout): Effect.Effect<Answer, unknown> =>
           layout === null
             ? Effect.succeed({ layout, liveTerminals: NO_TERMINALS })
-            : listTerminalIds(client).pipe(Effect.map((liveTerminals) => ({ layout, liveTerminals }))),
+            : listTerminalIds(client).pipe(
+                // An answer that is not the socket failing drops the terminals only, never the
+                // layout: no live PTY can be vouched for, so every terminal panel is pruned.
+                Effect.catch((e) => {
+                  if (isTransportError(e)) return Effect.fail(e);
+                  console.warn("[aftermath] terminal list failed:", tagName(e));
+                  return Effect.succeed(NO_TERMINALS);
+                }),
+                Effect.map((liveTerminals) => ({ layout, liveTerminals })),
+              ),
         ),
         Effect.matchCauseEffect({
           onSuccess: ({ layout, liveTerminals }) => finish({ ok: true, layout, liveTerminals }),

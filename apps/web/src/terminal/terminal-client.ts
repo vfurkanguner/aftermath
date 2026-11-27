@@ -1,6 +1,7 @@
 import {
   type DockPanelParams,
   TERMINAL_INPUT_MAX_BYTES,
+  TERMINAL_INPUT_QUEUE_MAX_BYTES,
   TERMINAL_MAX_COLS,
   TERMINAL_MAX_ROWS,
   TERMINAL_MIN_COLS,
@@ -39,15 +40,14 @@ const UNAVAILABLE_TAG = "TerminalUnavailable";
 const TERMINAL_NOT_FOUND_TAG = "TerminalNotFound";
 const BUSY_TAG = "TerminalBusy";
 const DISCONNECTED_TAG = "Disconnected";
-/** The first wait before a `TerminalBusy` or disconnected write is sent again; doubles each time. */
+/** The first wait before a `TerminalBusy` write is sent again; doubles each time. */
 const INPUT_RETRY_MIN_MS = 25;
 const INPUT_RETRY_MAX_MS = 1_000;
+/** The fewest rows sent: a squeezed container can measure fewer than xterm can draw. */
+const MIN_ROWS_SENT = Math.max(TERMINAL_MIN_ROWS, 2);
 
 const clamp = (n: number, min: number, max: number): number =>
   Math.min(max, Math.max(min, Math.floor(Number.isFinite(n) ? n : min)));
-
-/** The fewest rows sent: a squeezed container can measure fewer than xterm can draw. */
-const MIN_ROWS_SENT = Math.max(TERMINAL_MIN_ROWS, 2);
 
 export const clampCols = (cols: number): number => clamp(cols, TERMINAL_MIN_COLS, TERMINAL_MAX_COLS);
 export const clampRows = (rows: number): number => clamp(rows, MIN_ROWS_SENT, TERMINAL_MAX_ROWS);
@@ -71,6 +71,10 @@ const toOpenError = (error: unknown): TerminalOpenError => {
   return openError("error");
 };
 
+// ---------------------------------------------------------------------------------------------
+// Opening
+// ---------------------------------------------------------------------------------------------
+
 interface OpenEntry {
   readonly promise: Promise<TerminalInfo | TerminalOpenError>;
   /** Set once the open has answered. */
@@ -81,6 +85,59 @@ interface OpenEntry {
 
 /** Opens by panel id, until the panel's params carry the terminal id or the panel is gone. */
 const opening = new Map<string, OpenEntry>();
+
+/** The terminal ids the dock's panels hold; set by the dock store. */
+let dockTerminalIds: () => ReadonlySet<string> = () => new Set();
+export const setDockTerminalIds = (provider: () => ReadonlySet<string>): void => {
+  dockTerminalIds = provider;
+};
+
+/** Every terminal this renderer owns: in a panel's params, or answered to an open. */
+const knownTerminalIds = (): Set<string> => {
+  const known = new Set(dockTerminalIds());
+  for (const entry of opening.values()) {
+    if (entry.value !== null && !isOpenError(entry.value)) known.add(entry.value.terminalId);
+  }
+  return known;
+};
+
+/**
+ * Opens run one at a time, so the stray sweep of a retried open never sees a PTY that another
+ * open has spawned but not yet been answered about.
+ */
+let openLock: Promise<void> = Promise.resolve();
+const withOpenLock = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, E> =>
+  Effect.acquireUseRelease(
+    Effect.promise(() => {
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((r) => {
+        release = r;
+      });
+      const before = openLock;
+      openLock = before.then(() => held);
+      return before.then(() => release);
+    }),
+    () => effect,
+    (release) => Effect.sync(release),
+  );
+
+/**
+ * Before an open whose answer was lost to a socket drop is retried: the lost call may have
+ * spawned a PTY nobody will ever attach. Every live PTY of the project that no panel and no open
+ * knows about is that stray (opens are serialized), and is closed.
+ */
+const sweepStrays = (client: ChatClient, projectId: string): Effect.Effect<void> =>
+  client.ListTerminals({}).pipe(
+    Effect.flatMap((list) => {
+      const known = knownTerminalIds();
+      const strays = list.filter((t) => t.projectId === projectId && !known.has(t.terminalId));
+      if (strays.length > 0) console.info("[aftermath] terminal strays closed:", strays.length);
+      return Effect.forEach(strays, (t) => client.CloseTerminal({ terminalId: t.terminalId }), {
+        discard: true,
+      });
+    }),
+    Effect.catchCause(() => Effect.void),
+  );
 
 export const isOpenError = (v: TerminalInfo | TerminalOpenError): v is TerminalOpenError =>
   "_tag" in v && v._tag === "TerminalOpenError";
@@ -94,8 +151,7 @@ export const closeTerminal = (terminalId: string): void => {
 /**
  * Opens one PTY for a terminal panel, on the first live connection. Single-flight per
  * `panelId`, so a StrictMode double mount never spawns two shells. A socket that drops
- * mid-open retries on the next connection; a PTY the lost call may have spawned has no attached
- * view and is reaped by the server's TTL.
+ * mid-open retries on the next connection, after closing the PTY the lost call may have spawned.
  */
 export const openPtyFor = (
   panelId: string,
@@ -114,6 +170,8 @@ export const openPtyFor = (
     abandoned: false,
   };
   opening.set(panelId, entry);
+  /** An earlier attempt's answer was lost: it may have spawned a PTY. */
+  let lost = false;
   const finish = (value: TerminalInfo | TerminalOpenError) =>
     Effect.sync(() => {
       if (entry.value !== null) return;
@@ -127,25 +185,32 @@ export const openPtyFor = (
       resolveOpen(value);
     });
   const dispose = onConnected((client) =>
-    client
-      .OpenTerminal({
-        projectId: params.projectId,
-        ...(params.threadId === undefined ? {} : { threadId: params.threadId }),
-        cols: clampCols(cols),
-        rows: clampRows(rows),
-      })
-      .pipe(
-        Effect.matchCauseEffect({
-          onSuccess: (info) => finish(info),
-          onFailure: (cause) => {
-            if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
-            const error = Cause.squash(cause);
-            if (isTransportError(error)) return Effect.failCause(cause);
-            console.warn("[aftermath] terminal open failed:", causeTag(cause));
-            return finish(toOpenError(error));
-          },
-        }),
-      ),
+    withOpenLock(
+      Effect.gen(function* () {
+        if (lost) yield* sweepStrays(client, params.projectId);
+        lost = true;
+        const info = yield* client.OpenTerminal({
+          projectId: params.projectId,
+          ...(params.threadId === undefined ? {} : { threadId: params.threadId }),
+          cols: clampCols(cols),
+          rows: clampRows(rows),
+        });
+        lost = false;
+        return info;
+      }),
+    ).pipe(
+      Effect.matchCauseEffect({
+        onSuccess: (info) => finish(info),
+        onFailure: (cause) => {
+          if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
+          const error = Cause.squash(cause);
+          if (isTransportError(error)) return Effect.failCause(cause);
+          lost = false;
+          console.warn("[aftermath] terminal open failed:", causeTag(cause));
+          return finish(toOpenError(error));
+        },
+      }),
+    ),
   );
   return entry.promise;
 };
@@ -173,26 +238,47 @@ export const forgetOpen = (panelId: string): void => {
   opening.delete(panelId);
 };
 
+// ---------------------------------------------------------------------------------------------
+// Attaching
+// ---------------------------------------------------------------------------------------------
+
 /**
  * Streams a terminal's events on every (re)connect: one `replay`, then live `data`, then
- * `exit`. An unknown terminal (closed, reaped, or lost with a server respawn) emits `gone`.
- * Returns the disposer.
+ * `exit`. The stream is acked only once every promise `onEvent` returned for a chunk has
+ * settled, so a view that has not drawn its output yet holds the server back (and the server
+ * pauses the PTY). An unknown terminal (closed, reaped, lost with a server respawn) emits `gone`
+ * once and is never attached again. Returns the disposer.
  */
-export const attach = (terminalId: string, onEvent: (e: AttachEvent) => void): (() => void) =>
-  onConnected((client) =>
-    Stream.runForEachArray(client.AttachTerminal({ terminalId }), (events) =>
-      Effect.sync(() => {
-        for (const e of events) onEvent(e);
-      }),
-    ).pipe(
+export const attach = (
+  terminalId: string,
+  onEvent: (e: AttachEvent) => void | Promise<void>,
+): (() => void) => {
+  const dispose = onConnected((client) =>
+    Stream.runForEachArray(client.AttachTerminal({ terminalId }), (events) => {
+      const waits: Promise<void>[] = [];
+      for (const e of events) {
+        if (e.type === "replay") noteReplay(terminalId, e.lastAppliedSeq);
+        const w = onEvent(e);
+        if (w !== undefined) waits.push(w);
+      }
+      return waits.length === 0 ? Effect.void : Effect.promise(() => Promise.all(waits));
+    }).pipe(
       Effect.catchTag(TERMINAL_NOT_FOUND_TAG, () =>
         Effect.sync(() => {
           dropInput(terminalId);
           onEvent({ type: "gone" });
+          // After this run returns: the registration must not interrupt its own fiber.
+          queueMicrotask(() => dispose());
         }),
       ),
     ),
   );
+  return dispose;
+};
+
+// ---------------------------------------------------------------------------------------------
+// Input
+// ---------------------------------------------------------------------------------------------
 
 const utf8Length = (codePoint: number): number =>
   codePoint < 0x80 ? 1 : codePoint < 0x800 ? 2 : codePoint < 0x10000 ? 3 : 4;
@@ -224,79 +310,168 @@ const splitInput = (data: string): Piece[] => {
   return pieces;
 };
 
-interface InputQueue {
-  readonly pieces: Piece[];
+/** A write frozen with its `seq`: resent byte for byte until the server has answered it. */
+interface Frozen {
+  readonly seq: number;
+  readonly data: string;
+  readonly bytes: number;
+}
+
+/**
+ * One terminal's input, for the terminal's whole life in this page (until it is closed or gone):
+ * the `seq` counter must carry across re-attaches and reconnects.
+ */
+interface InputState {
+  /** Typed but not yet frozen, in order. */
+  readonly queued: Piece[];
+  queuedBytes: number;
+  inflight: Frozen | null;
+  /** The next write's `seq`; `null` until this page's first replay says where the server is. */
+  nextSeq: number | null;
+  lastAppliedSeq: number;
+  /** Bumped by every replay (a fresh attachment). */
+  epoch: number;
+  readonly wakers: (() => void)[];
   pumping: boolean;
   dropped: boolean;
 }
 
-/** Unsent input per terminal, in order. A queue exists only while it holds input. */
-const inputs = new Map<string, InputQueue>();
+const inputs = new Map<string, InputState>();
+
+const stateOf = (terminalId: string): InputState => {
+  let s = inputs.get(terminalId);
+  if (s === undefined) {
+    s = {
+      queued: [],
+      queuedBytes: 0,
+      inflight: null,
+      nextSeq: null,
+      lastAppliedSeq: 0,
+      epoch: 0,
+      wakers: [],
+      pumping: false,
+      dropped: false,
+    };
+    inputs.set(terminalId, s);
+  }
+  return s;
+};
+
+const wake = (s: InputState): void => {
+  for (const w of s.wakers.splice(0)) w();
+};
+
+const nextWake = (s: InputState): Promise<void> =>
+  new Promise((resolve) => {
+    s.wakers.push(resolve);
+  });
 
 const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-/** The head pieces that fit in one write (at least one), joined, and how many they are. */
-const takeBatch = (q: InputQueue): { readonly data: string; readonly count: number } => {
+/** A (re)attachment's replay: where the server's input stands for this terminal. */
+const noteReplay = (terminalId: string, lastAppliedSeq: number): void => {
+  const s = stateOf(terminalId);
+  s.lastAppliedSeq = Math.max(s.lastAppliedSeq, lastAppliedSeq);
+  // A reloaded page starts its counter where the server is.
+  s.nextSeq = Math.max(s.nextSeq ?? 0, s.lastAppliedSeq + 1);
+  s.epoch += 1;
+  wake(s);
+  if (!s.pumping && (s.inflight !== null || s.queued.length > 0)) void pump(terminalId, s);
+};
+
+/** Freezes the queued pieces that fit in one write (at least one) under the next `seq`. */
+const freeze = (s: InputState, seq: number): Frozen => {
   let bytes = 0;
   let count = 0;
-  for (const piece of q.pieces) {
+  for (const piece of s.queued) {
     if (count > 0 && bytes + piece.bytes > TERMINAL_INPUT_MAX_BYTES) break;
     bytes += piece.bytes;
     count += 1;
   }
-  return { data: q.pieces.slice(0, count).map((p) => p.data).join(""), count };
+  const taken = s.queued.splice(0, count);
+  s.queuedBytes -= bytes;
+  return { seq, data: taken.map((p) => p.data).join(""), bytes };
 };
 
-const pump = async (terminalId: string, q: InputQueue): Promise<void> => {
-  q.pumping = true;
+const pump = async (terminalId: string, s: InputState): Promise<void> => {
+  s.pumping = true;
   let backoff = INPUT_RETRY_MIN_MS;
-  while (q.pieces.length > 0 && !q.dropped) {
-    const batch = takeBatch(q);
-    const result = await call((client) => client.WriteTerminal({ terminalId, data: batch.data }));
-    if (q.dropped) break;
+  while (!s.dropped) {
+    if (s.nextSeq === null) {
+      await nextWake(s);
+      continue;
+    }
+    if (s.inflight === null) {
+      if (s.queued.length === 0) break;
+      s.inflight = freeze(s, s.nextSeq);
+      s.nextSeq += 1;
+    }
+    const frozen = s.inflight;
+    // A replay said the server applied it before the answer was lost.
+    if (frozen.seq <= s.lastAppliedSeq) {
+      s.inflight = null;
+      continue;
+    }
+    const epoch = s.epoch;
+    const result = await call((client) =>
+      client.WriteTerminal({ terminalId, data: frozen.data, seq: frozen.seq }),
+    );
+    if (s.dropped) break;
     const tag = result.ok ? null : result.error._tag;
-    if (tag === BUSY_TAG || tag === DISCONNECTED_TAG) {
-      // The same batch again, after a wait: nothing behind it may overtake it.
+    if (tag === BUSY_TAG) {
+      // Not applied: the same seq and bytes again, after a wait; nothing overtakes it.
       await wait(backoff);
       backoff = Math.min(backoff * 2, INPUT_RETRY_MAX_MS);
       continue;
     }
+    if (tag === DISCONNECTED_TAG) {
+      // Applied or not, only the next replay's `lastAppliedSeq` can tell.
+      if (s.epoch === epoch) await nextWake(s);
+      continue;
+    }
     backoff = INPUT_RETRY_MIN_MS;
     if (tag === TERMINAL_NOT_FOUND_TAG) {
-      q.dropped = true;
+      dropInput(terminalId);
       break;
     }
+    // A write the server can never apply (too large, a defect) is not retried.
     if (tag !== null) console.warn("[aftermath] terminal write failed:", tag);
-    // Only what this batch took: input typed meanwhile was appended behind it.
-    q.pieces.splice(0, batch.count);
+    s.inflight = null;
   }
-  q.pumping = false;
-  if (inputs.get(terminalId) === q && (q.dropped || q.pieces.length === 0)) inputs.delete(terminalId);
+  s.pumping = false;
 };
+
+/** Unsent input of a terminal, in bytes: queued plus the write in flight. */
+const unsentBytes = (s: InputState): number => s.queuedBytes + (s.inflight?.bytes ?? 0);
 
 /**
- * Sends input in order, in pieces of at most `TERMINAL_INPUT_MAX_BYTES`. A `TerminalBusy` (the
- * shell is not reading) or a dropped socket retries the same piece with backoff; nothing is
- * dropped or reordered until the terminal is gone.
+ * Sends input in order, in writes of at most `TERMINAL_INPUT_MAX_BYTES`, each with its own
+ * `seq`. A `TerminalBusy` resends the same write with backoff; a dropped socket waits for the
+ * re-attach's `lastAppliedSeq` and resends only what was not applied. `false` when the input was
+ * refused whole: the shell is not reading and `TERMINAL_INPUT_QUEUE_MAX_BYTES` is unsent already.
  */
-export const write = (terminalId: string, data: string): void => {
-  if (data.length === 0) return;
-  let q = inputs.get(terminalId);
-  if (q === undefined) {
-    q = { pieces: [], pumping: false, dropped: false };
-    inputs.set(terminalId, q);
-  }
-  for (const piece of splitInput(data)) q.pieces.push(piece);
-  if (!q.pumping) void pump(terminalId, q);
+export const write = (terminalId: string, data: string): boolean => {
+  if (data.length === 0) return true;
+  const s = stateOf(terminalId);
+  const pieces = splitInput(data);
+  const bytes = pieces.reduce((n, p) => n + p.bytes, 0);
+  if (unsentBytes(s) + bytes > TERMINAL_INPUT_QUEUE_MAX_BYTES) return false;
+  for (const piece of pieces) s.queued.push(piece);
+  s.queuedBytes += bytes;
+  if (!s.pumping) void pump(terminalId, s);
+  return true;
 };
 
-/** Forgets unsent input of a terminal that is gone or being closed. */
+/** Forgets the input state of a terminal that is gone or being closed. */
 const dropInput = (terminalId: string): void => {
-  const q = inputs.get(terminalId);
-  if (q === undefined) return;
-  q.dropped = true;
-  q.pieces.length = 0;
+  const s = inputs.get(terminalId);
+  if (s === undefined) return;
+  s.dropped = true;
+  s.queued.length = 0;
+  s.queuedBytes = 0;
+  s.inflight = null;
   inputs.delete(terminalId);
+  wake(s);
 };
 
 export const resize = (terminalId: string, cols: number, rows: number): void => {
@@ -308,6 +483,10 @@ export const resize = (terminalId: string, cols: number, rows: number): void => 
 /** Live PTY ids, from the given client (the restore asks on its `GetLayout` connection). */
 export const listTerminalIds = (client: ChatClient): Effect.Effect<ReadonlySet<string>, unknown> =>
   client.ListTerminals({}).pipe(Effect.map((list) => new Set(list.map((t) => t.terminalId))));
+
+// ---------------------------------------------------------------------------------------------
+// Exited panels
+// ---------------------------------------------------------------------------------------------
 
 /** Terminal panels whose shell has exited (or is gone): their tab shows a muted dot. */
 const exitedPanels = new Set<string>();
@@ -331,12 +510,12 @@ export const useTerminalExited = (panelId: string): boolean =>
 /** Diagnostics, counts only. */
 export const terminalClientDiagnostics = (): {
   opening: number;
-  inputQueues: number;
+  inputStates: number;
   exited: number;
   exitedListeners: number;
 } => ({
   opening: opening.size,
-  inputQueues: inputs.size,
+  inputStates: inputs.size,
   exited: exitedPanels.size,
   exitedListeners: exitedListeners.size,
 });

@@ -16,6 +16,8 @@ const CELL_WIDTH_ESTIMATE_PX = 7.2;
 const CELL_HEIGHT_ESTIMATE_PX = 15;
 const DEFAULT_COLS = 80;
 const DEFAULT_ROWS = 24;
+/** How long the "Terminal busy" hint stays after input was refused. */
+const BUSY_HINT_MS = 2_000;
 
 const FAILURE_COPY: Record<TerminalFailReason, string> = {
   "cwd-missing": "Project folder is missing",
@@ -40,6 +42,22 @@ export function TerminalPanel(props: IDockviewPanelProps<DockPanelParams>) {
   const rootRef = useRef<HTMLDivElement>(null);
   const [failure, setFailure] = useState<TerminalFailReason | null>(null);
   const [exit, setExit] = useState<TerminalExit | "gone" | null>(null);
+  const [busy, setBusy] = useState(false);
+  const busyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (busyTimer.current !== null) clearTimeout(busyTimer.current);
+    },
+    [],
+  );
+  const onInputRefused = useCallback(() => {
+    setBusy(true);
+    if (busyTimer.current !== null) clearTimeout(busyTimer.current);
+    busyTimer.current = setTimeout(() => {
+      busyTimer.current = null;
+      setBusy(false);
+    }, BUSY_HINT_MS);
+  }, []);
 
   // No PTY yet: open one (single-flight, so a StrictMode double mount spawns one shell).
   useEffect(() => {
@@ -69,16 +87,26 @@ export function TerminalPanel(props: IDockviewPanelProps<DockPanelParams>) {
   }, [terminalId]);
 
   // Focus goes into xterm when the panel is activated, and when its view first mounts active.
+  // A tab click activates the panel on pointerdown, then focuses the tab itself: the focus waits
+  // a frame so the keyboard ends up in xterm.
   useEffect(() => {
+    let frame: number | null = null;
     const focus = (): void => {
-      const root = rootRef.current;
-      if (root !== null) focusTerminalIn(root);
+      if (frame !== null) cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        const root = rootRef.current;
+        if (root !== null && props.api.isActive) focusTerminalIn(root);
+      });
     };
     if (terminalId !== undefined && props.api.isActive) focus();
     const sub = props.api.onDidActiveChange((e) => {
       if (e.isActive) focus();
     });
-    return () => sub.dispose();
+    return () => {
+      sub.dispose();
+      if (frame !== null) cancelAnimationFrame(frame);
+    };
   }, [props.api, terminalId]);
 
   const onExit = useCallback(
@@ -110,7 +138,20 @@ export function TerminalPanel(props: IDockviewPanelProps<DockPanelParams>) {
     >
       {terminalId !== undefined ? (
         <div className="min-h-0 flex-1">
-          <XtermView terminalId={terminalId} onExit={onExit} onGone={onGone} />
+          <XtermView
+            terminalId={terminalId}
+            onExit={onExit}
+            onGone={onGone}
+            onInputRefused={onInputRefused}
+          />
+        </div>
+      ) : null}
+      {busy && state === "live" ? (
+        <div
+          data-testid="terminal-busy"
+          className="absolute top-2 right-3 rounded border border-border bg-surface px-2.5 py-1 text-[12px] text-text-muted"
+        >
+          Terminal busy: input not sent
         </div>
       ) : null}
       {state === "exited" ? (

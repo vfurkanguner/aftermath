@@ -21,6 +21,11 @@ const THEME = {
 };
 
 const utf8 = new TextEncoder();
+/**
+ * Output waiting for its frame, in UTF-16 code units. A chunk is acked only once xterm has
+ * written it, so this rarely holds more than one server batch; past this it is written at once.
+ */
+const PENDING_MAX_UNITS = 4 * 1024 * 1024;
 
 /**
  * Hands an `http:`/`https:` link to the desktop's window-open handler, which opens it in the
@@ -45,12 +50,14 @@ export interface XtermViewProps {
   readonly terminalId: string;
   readonly onExit: (exit: TerminalExit) => void;
   readonly onGone: () => void;
+  /** Input was refused whole: the shell is not reading and too much is unsent already. */
+  readonly onInputRefused?: () => void;
 }
 
-export function XtermView({ terminalId, onExit, onGone }: XtermViewProps) {
+export function XtermView({ terminalId, onExit, onGone, onInputRefused }: XtermViewProps) {
   const rootRef = useRef<HTMLDivElement>(null);
-  const callbacks = useRef({ onExit, onGone });
-  callbacks.current = { onExit, onGone };
+  const callbacks = useRef({ onExit, onGone, onInputRefused });
+  callbacks.current = { onExit, onGone, onInputRefused };
   const [size, setSize] = useState<{ cols: number; rows: number } | null>(null);
   const [replayBytes, setReplayBytes] = useState(0);
 
@@ -74,13 +81,32 @@ export function XtermView({ terminalId, onExit, onGone }: XtermViewProps) {
 
     let disposed = false;
     let pending: string[] = [];
+    let pendingUnits = 0;
+    /** Acks of the pending chunks: each settles once xterm has written its chunk. */
+    let acks: (() => void)[] = [];
     let frame: number | null = null;
+    const cancelFrame = (): void => {
+      if (frame !== null) cancelAnimationFrame(frame);
+      frame = null;
+    };
+    /** Settles the acks of output that will never be written (superseded or torn down). */
+    const dropPending = (): void => {
+      pending = [];
+      pendingUnits = 0;
+      for (const ack of acks.splice(0)) ack();
+    };
     const flush = (): void => {
       frame = null;
       if (disposed || pending.length === 0) return;
       const data = pending.join("");
+      const done = acks;
       pending = [];
-      term.write(data);
+      pendingUnits = 0;
+      acks = [];
+      // One write per frame; the stream is acked only once xterm has parsed it.
+      term.write(data, () => {
+        for (const ack of done) ack();
+      });
     };
 
     /** Fits to the element; skipped while it has no width (a hidden tab). */
@@ -94,7 +120,9 @@ export function XtermView({ terminalId, onExit, onGone }: XtermViewProps) {
       setSize({ cols, rows });
       resize(terminalId, cols, rows);
     });
-    const onData = term.onData((data) => write(terminalId, data));
+    const onData = term.onData((data) => {
+      if (!write(terminalId, data)) callbacks.current.onInputRefused?.();
+    });
 
     const observer = new ResizeObserver(() => {
       if (disposed || root.clientWidth === 0 || root.clientHeight === 0) return;
@@ -114,30 +142,41 @@ export function XtermView({ terminalId, onExit, onGone }: XtermViewProps) {
     const detach = attach(terminalId, (e) => {
       if (disposed) return;
       if (e.type === "data") {
-        pending.push(e.data);
-        if (frame === null) frame = requestAnimationFrame(flush);
-      } else if (e.type === "replay") {
-        // A (re)attach: the ring is everything there is, so what was pending is in it too.
-        pending = [];
-        if (frame !== null) {
-          cancelAnimationFrame(frame);
-          frame = null;
-        }
-        term.reset();
-        term.write(e.data);
-        setReplayBytes(utf8.encode(e.data).length);
-      } else if (e.type === "exit") {
-        callbacks.current.onExit({ exitCode: e.exitCode, signal: e.signal });
-      } else {
-        callbacks.current.onGone();
+        // Acked once drawn: while frames stall (a minimized window) the server stops sending
+        // and pauses the PTY, so nothing piles up here.
+        return new Promise<void>((ack) => {
+          pending.push(e.data);
+          pendingUnits += e.data.length;
+          acks.push(ack);
+          if (pendingUnits >= PENDING_MAX_UNITS) {
+            cancelFrame();
+            flush();
+          } else if (frame === null) {
+            frame = requestAnimationFrame(flush);
+          }
+        });
       }
+      if (e.type === "replay") {
+        // A (re)attach: the ring is everything there is, so what was pending is in it too.
+        cancelFrame();
+        dropPending();
+        term.reset();
+        setReplayBytes(utf8.encode(e.data).length);
+        // A resize sent while the socket was down was lost: send the size again.
+        if (synced && root.clientWidth > 0 && root.clientHeight > 0) {
+          resize(terminalId, term.cols, term.rows);
+        }
+        return new Promise<void>((ack) => term.write(e.data, ack));
+      }
+      if (e.type === "exit") callbacks.current.onExit({ exitCode: e.exitCode, signal: e.signal });
+      else callbacks.current.onGone();
+      return undefined;
     });
 
     return () => {
       disposed = true;
-      if (frame !== null) cancelAnimationFrame(frame);
-      frame = null;
-      pending = [];
+      cancelFrame();
+      dropPending();
       detach();
       onData.dispose();
       onResize.dispose();
