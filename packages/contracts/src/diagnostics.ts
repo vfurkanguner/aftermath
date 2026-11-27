@@ -35,11 +35,21 @@ export const ServerDiagnostics = Schema.Struct({
   uploads: NonNegativeInt,
   appends: Timing,
   replays: Schema.Struct({
+    /** One sample per replay: the server's busy time over all of its pages. */
     timing: Timing,
+    /** One sample per replay page: the longest the server is held by a replay at once. */
+    pages: Timing,
     lastRows: NonNegativeInt,
     lastEvents: NonNegativeInt,
   }),
-  sqlite: Schema.Struct({ journalMode: Schema.String, synchronous: Schema.Int }),
+  sqlite: Schema.Struct({
+    journalMode: Schema.String,
+    synchronous: Schema.Int,
+    /** `PRAGMA journal_size_limit`, bytes: the WAL is cut back to this after a checkpoint. */
+    journalSizeLimit: Schema.Int,
+    /** Idle `wal_checkpoint(TRUNCATE)`s run since start. */
+    walCheckpoints: NonNegativeInt,
+  }),
   /** Bytes, from `process.memoryUsage()`. */
   memory: Schema.Struct({
     rss: Schema.Number,

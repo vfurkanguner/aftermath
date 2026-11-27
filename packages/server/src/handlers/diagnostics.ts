@@ -57,13 +57,19 @@ export const makeDiagnosticsHandlers = (enabled: boolean) =>
       const pragmas = Effect.gen(function* () {
         const journal = yield* sql<{ journal_mode: string }>`PRAGMA journal_mode`;
         const sync = yield* sql<{ synchronous: number }>`PRAGMA synchronous`;
+        const limit = yield* sql<{ journal_size_limit: number }>`PRAGMA journal_size_limit`;
         return {
           journalMode: String(journal[0]?.journal_mode ?? UNKNOWN_JOURNAL_MODE),
           synchronous: Number(sync[0]?.synchronous ?? UNKNOWN_SYNCHRONOUS),
+          journalSizeLimit: Number(limit[0]?.journal_size_limit ?? UNKNOWN_SYNCHRONOUS),
         };
       }).pipe(
         Effect.catchCause(() =>
-          Effect.succeed({ journalMode: UNKNOWN_JOURNAL_MODE, synchronous: UNKNOWN_SYNCHRONOUS }),
+          Effect.succeed({
+            journalMode: UNKNOWN_JOURNAL_MODE,
+            synchronous: UNKNOWN_SYNCHRONOUS,
+            journalSizeLimit: UNKNOWN_SYNCHRONOUS,
+          }),
         ),
       );
 
@@ -97,7 +103,7 @@ export const makeDiagnosticsHandlers = (enabled: boolean) =>
               uploads: store.uploadCount(),
               appends: hubStats.appends,
               replays: hubStats.replays,
-              sqlite,
+              sqlite: { ...sqlite, walCheckpoints: hubStats.walCheckpoints },
               memory: { rss, heapUsed, heapTotal, external, arrayBuffers },
               gcRan,
             };

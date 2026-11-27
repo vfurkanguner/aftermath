@@ -14,6 +14,18 @@ import { compactHistory } from "./coalesce.js";
 export type LockedAppend = (turnId: string, body: EventBody) => Effect.Effect<ThreadEvent>;
 
 const IDLE: ThreadStatus = "idle";
+/**
+ * Replay reads history this many rows per query and yields between pages. The SQLite client is
+ * synchronous: a 500-turn thread (69k rows) read in one query held the server's one thread for
+ * about 85 ms, pausing every other chat's persistence and pushes (final review M5).
+ */
+export const REPLAY_PAGE_ROWS = 5_000;
+/**
+ * Every this many ms, when no thread is running and something was written since the last time,
+ * the WAL is checkpointed and truncated to 0 bytes (`wal_checkpoint(TRUNCATE)`), so an idle app
+ * does not sit on a large `-wal` file. A clean shutdown does the same.
+ */
+export const WAL_CHECKPOINT_EVERY_MS = 30_000;
 const P50 = 0.5;
 const P95 = 0.95;
 
@@ -49,6 +61,9 @@ export const makeTimingRing = (): TimingRing => {
   };
 };
 
+const isDeltaEvent = (event: ThreadEvent): boolean =>
+  event.body.type === "text-delta" || event.body.type === "reasoning-delta";
+
 /** Runs `effect` and records its wall time in `ring` however it ends (success, failure, defect). */
 const timed = <A, E, R>(ring: TimingRing, effect: Effect.Effect<A, E, R>) =>
   Effect.suspend(() => {
@@ -67,10 +82,15 @@ export interface ThreadHubStats {
   readonly statuses: number;
   readonly appends: Timing;
   readonly replays: {
+    /** One sample per replay: the server's busy time over all of its pages (yields excluded). */
     readonly timing: Timing;
+    /** One sample per page: the longest the server is held by a replay at once. */
+    readonly pages: Timing;
     readonly lastRows: number;
     readonly lastEvents: number;
   };
+  /** Idle WAL checkpoints run since start. */
+  readonly walCheckpoints: number;
 }
 
 /**
@@ -134,7 +154,32 @@ export const threadHubLayer = Layer.effect(
     const workspace = yield* PubSub.sliding<void>(1);
     const appendTimes = makeTimingRing();
     const replayTimes = makeTimingRing();
+    const replayPageTimes = makeTimingRing();
     let lastReplayRows = 0;
+    /** Appends since the last idle WAL checkpoint, and how many checkpoints ran. */
+    let writesSinceCheckpoint = 0;
+    let walCheckpoints = 0;
+    const checkpoint = sql`PRAGMA wal_checkpoint(TRUNCATE)`.pipe(Effect.asVoid);
+    const checkpointWhenIdle = Effect.suspend(() => {
+      if (writesSinceCheckpoint === 0 || statuses.size > 0) return Effect.void;
+      const written = writesSinceCheckpoint;
+      return checkpoint.pipe(
+        Effect.tap(() =>
+          Effect.sync(() => {
+            writesSinceCheckpoint -= written;
+            walCheckpoints += 1;
+          }),
+        ),
+        // Best effort: a busy database is checkpointed next time.
+        Effect.catchCause(() => Effect.void),
+      );
+    });
+    yield* checkpointWhenIdle.pipe(
+      Effect.delay(WAL_CHECKPOINT_EVERY_MS),
+      Effect.forever,
+      Effect.forkScoped,
+    );
+    yield* Effect.addFinalizer(() => checkpoint.pipe(Effect.catchCause(() => Effect.void)));
     let lastReplayEvents = 0;
 
     const prune = (threadId: string) => {
@@ -182,7 +227,12 @@ export const threadHubLayer = Layer.effect(
       (turnId, body) =>
         timed(appendTimes, Events.append(threadId, turnId, body)).pipe(
           Effect.provideContext(db),
-          Effect.tap((event) => publishAll(entry, [event])),
+          Effect.tap((event) =>
+            Effect.suspend(() => {
+              writesSinceCheckpoint += 1;
+              return publishAll(entry, [event]);
+            }),
+          ),
         );
 
     const withEntryLock = <A, E>(
@@ -216,7 +266,12 @@ export const threadHubLayer = Layer.effect(
           .pipe(
             Effect.orDie,
             // Published only after the commit: a rolled-back batch is never seen live.
-            Effect.tap((events) => publishAll(entry, events)),
+            Effect.tap((events) =>
+              Effect.suspend(() => {
+                writesSinceCheckpoint += events.length;
+                return publishAll(entry, events);
+              }),
+            ),
           ),
       );
 
@@ -229,16 +284,35 @@ export const threadHubLayer = Layer.effect(
           // Subscribe first, then read history: anything appended in between is in
           // both, and the seq filter drops the live copy.
           const subscription = yield* PubSub.subscribe(entry.pubsub);
-          // Timed from the query to the end of compaction. Only the history is compacted:
-          // the live tail below goes out event by event, as it is written.
-          const replay = yield* timed(
-            replayTimes,
-            Events.after(threadId, afterSeq).pipe(
-              Effect.map((events) => ({ rows: events.length, history: compactHistory(events) })),
-            ),
-          ).pipe(Effect.provideContext(db));
-          const { history } = replay;
-          lastReplayRows = replay.rows;
+          // History in pages of REPLAY_PAGE_ROWS rows, compacted page by page; the fiber yields
+          // between pages, so other chats' writes and pushes run in between. A delta run that may
+          // go on in the next page is held back and merged there, so the events are exactly those
+          // of one compaction of the whole history. The history still goes out as one chunk (the
+          // client folds and renders it once). Only the history is compacted: the live tail below
+          // goes out event by event, as it is written.
+          const history: ThreadEvent[] = [];
+          let rows = 0;
+          let busyMs = 0;
+          let from = afterSeq;
+          let carry: ThreadEvent | null = null;
+          for (;;) {
+            const start = performance.now();
+            const raw = yield* Events.after(threadId, from, REPLAY_PAGE_ROWS).pipe(Effect.provideContext(db));
+            const more = raw.length === REPLAY_PAGE_ROWS;
+            const out = compactHistory(carry === null ? raw : [carry, ...raw]);
+            const tail = out.at(-1);
+            carry = more && tail !== undefined && isDeltaEvent(tail) ? (out.pop() ?? null) : null;
+            for (const event of out) history.push(event);
+            const ms = performance.now() - start;
+            replayPageTimes.record(ms);
+            busyMs += ms;
+            rows += raw.length;
+            if (!more) break;
+            from = raw.at(-1)?.seq ?? from;
+            yield* Effect.yieldNow;
+          }
+          replayTimes.record(busyMs);
+          lastReplayRows = rows;
           lastReplayEvents = history.length;
           // A merged event carries its run's last seq, so this is the last row's seq.
           const lastSeq = history.at(-1)?.seq ?? afterSeq;
@@ -292,9 +366,11 @@ export const threadHubLayer = Layer.effect(
         appends: appendTimes.timing(),
         replays: {
           timing: replayTimes.timing(),
+          pages: replayPageTimes.timing(),
           lastRows: lastReplayRows,
           lastEvents: lastReplayEvents,
         },
+        walCheckpoints,
       };
     };
 

@@ -2,7 +2,7 @@ import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { EventBody, NonNegativeInt, type ThreadEvent } from "@aftermath/contracts";
 
-const AfterRequest = Schema.Struct({ threadId: Schema.String, afterSeq: NonNegativeInt });
+const AfterRequest = Schema.Struct({ threadId: Schema.String, afterSeq: NonNegativeInt, limit: NonNegativeInt });
 const decodeAfterRequest = Schema.decodeUnknownEffect(AfterRequest);
 const decodeBody = Schema.decodeUnknownSync(Schema.fromJsonString(EventBody));
 
@@ -18,7 +18,7 @@ const AFTER_SQL = `
     CASE WHEN type IN ('text-delta', 'reasoning-delta') THEN NULL ELSE body END,
     CASE WHEN type IN ('text-delta', 'reasoning-delta') THEN json_extract(body, '$.partId') END,
     CASE WHEN type IN ('text-delta', 'reasoning-delta') THEN json_extract(body, '$.text') END
-  FROM messages WHERE thread_id = ? AND seq > ? ORDER BY seq ASC`;
+  FROM messages WHERE thread_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?`;
 
 type AfterRow = readonly [seq: unknown, turnId: unknown, at: unknown, type: unknown, body: unknown, partId: unknown, text: unknown];
 
@@ -63,12 +63,16 @@ export const append = (threadId: string, turnId: string, body: EventBody) =>
     return event;
   }).pipe(Effect.orDie);
 
-/** Persisted events with `seq > afterSeq`, in seq order. A row that does not decode is a defect. */
-export const after = (threadId: string, afterSeq: number) =>
+/**
+ * Persisted events with `seq > afterSeq`, in seq order, at most `limit` of them (a page: the
+ * caller asks again after the last seq while a page comes back full). A row that does not
+ * decode is a defect.
+ */
+export const after = (threadId: string, afterSeq: number, limit: number) =>
   Effect.gen(function* () {
-    const request = yield* decodeAfterRequest({ threadId, afterSeq });
+    const request = yield* decodeAfterRequest({ threadId, afterSeq, limit });
     const sql = yield* SqlClient.SqlClient;
-    const rows = yield* sql.unsafe(AFTER_SQL, [request.threadId, request.afterSeq]).values;
+    const rows = yield* sql.unsafe(AFTER_SQL, [request.threadId, request.afterSeq, request.limit]).values;
     return yield* Effect.try(() => rows.map((row) => toEvent(request.threadId, row as unknown as AfterRow)));
   }).pipe(Effect.orDie);
 
