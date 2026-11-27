@@ -620,7 +620,12 @@ test("perf-long-thread", async () => {
   await expect(rowOf(page, threadId)).toBeVisible({ timeout: UI_TIMEOUT_MS });
 
   const lastHeading = replyHeading(LONG_THREAD_SEED.turns);
-  /** Click → the last reply's heading is in the viewport, from the click's own `pointerdown` time. */
+  /**
+   * Click → the last reply is visible inside the log, from the click's own `pointerdown` time.
+   * The reply is the last `message-assistant`, headed `Reply 500`, and it must overlap the log's
+   * scroll element (its clip rect, not the window). A seeded reply is taller than the log, so
+   * at the log's bottom its heading is above the view: the whole message is what is checked.
+   */
   const openOnce = async (): Promise<number> => {
     await armPointerClock(page);
     await rowOf(page, threadId).click();
@@ -629,12 +634,16 @@ test("perf-long-thread", async () => {
         (heading) => {
           const downAt = (window as unknown as { __perfDownAt?: number }).__perfDownAt;
           if (downAt === undefined) return false;
-          const hs = document.querySelectorAll('[data-testid="chat-panel"] [data-testid="message-assistant"] h2');
-          const last = hs[hs.length - 1];
-          if (last === undefined || last.textContent?.trim() !== heading) return false;
+          const panel = document.querySelector('[data-testid="chat-panel"]');
+          const scroller = panel?.querySelector('[role="log"]')?.firstElementChild;
+          if (panel === null || panel === undefined || !scroller) return false;
+          const replies = panel.querySelectorAll('[data-testid="message-assistant"]');
+          const last = replies[replies.length - 1];
+          if (last?.querySelector("h2")?.textContent?.trim() !== heading) return false;
           const r = last.getBoundingClientRect();
-          const inView = r.height > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
-          return inView ? performance.now() - downAt : false;
+          const log = scroller.getBoundingClientRect();
+          const overlap = Math.min(r.bottom, log.bottom) - Math.max(r.top, log.top);
+          return r.width > 0 && overlap > 0 ? performance.now() - downAt : false;
         },
         lastHeading,
         { polling: POLL_INTERVAL_MS, timeout: OPEN_TIMEOUT_MS },

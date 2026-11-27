@@ -4,10 +4,16 @@ import { test, expect, type Locator, type Page } from "@playwright/test";
 import { panelOf, press, sendIn, tabOf } from "./helpers/dock";
 import { makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
 import { seedMediaRepo } from "./helpers/media";
-import { launchPerf } from "./helpers/perf";
+import { LONG_FIXTURE, LONG_H2, launchPerf } from "./helpers/perf";
 import { addProject, makeGitRepo } from "./helpers/project";
 import { createReporter } from "./helpers/report";
-import { LONG_THREAD_SEED, onlyProjectId, replyHeading, seedLongThread, turnText } from "./helpers/seed";
+import {
+  LONG_THREAD_SEED,
+  onlyProjectId,
+  replyHeading,
+  seedLongThread,
+  turnText,
+} from "./helpers/seed";
 
 /*
  * Task 10 (phase 4b): the virtualized turn list, on the real built app (hidden windows).
@@ -37,8 +43,6 @@ const STREAM_DONE_TIMEOUT_MS = 60_000;
 const SEEDED_TEST_TIMEOUT_MS = 240_000;
 const SHORT_THREAD_TURNS = 10;
 const STREAM_FIXTURE = "stream-long";
-/** The `stream-long.json` fixture's last paragraph. */
-const LAST_PARAGRAPH = "Paragraph 30 of the long reply keeps going so that the conversation overflows its panel.";
 /** Scrolled up this far (wheel) right after the send. */
 const SCROLL_UP_PX = 3_000;
 const SCROLL_UP_STEP_PX = 500;
@@ -91,7 +95,9 @@ test.afterAll(() => writeReport());
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const connected = (page: Page) =>
-  expect(page.getByTestId("server-status")).toHaveText(/^Connected/, { timeout: CONNECT_TIMEOUT_MS });
+  expect(page.getByTestId("server-status")).toHaveText(/^Connected/, {
+    timeout: CONNECT_TIMEOUT_MS,
+  });
 
 const rowOf = (page: Page, threadId: string): Locator =>
   page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`);
@@ -106,7 +112,9 @@ const lastReplyOf = (panel: Locator, n: number): Locator =>
     .filter({ has: panel.page().getByRole("heading", { name: replyHeading(n), exact: true }) });
 
 /** Seeds a `turns`-turn thread into a fresh data dir, relaunches, and opens it in an empty dock. */
-async function openSeeded(turns: number): Promise<{ page: Page; panel: Locator; threadId: string }> {
+async function openSeeded(
+  turns: number,
+): Promise<{ page: Page; panel: Locator; threadId: string }> {
   const { root, dataDir } = makeTempRoot();
   tempRoots.push(root);
   const repo = makeGitRepo();
@@ -117,7 +125,11 @@ async function openSeeded(turns: number): Promise<{ page: Page; panel: Locator; 
   await connected(first.page);
   await addProject(first, repo);
   await first.app.close();
-  const { threadId } = seedLongThread(dataDir, { projectId: onlyProjectId(dataDir), ...LONG_THREAD_SEED, turns });
+  const { threadId } = seedLongThread(dataDir, {
+    projectId: onlyProjectId(dataDir),
+    ...LONG_THREAD_SEED,
+    turns,
+  });
 
   const launched = await launchPerf({ dataDir });
   apps.push(launched);
@@ -166,10 +178,14 @@ async function settledTop(panel: Locator): Promise<number> {
 }
 
 /** Mounted replies, items and the bound the brief sets from the viewport's turn capacity. */
-async function mounted(panel: Locator): Promise<{ replies: number; items: number; viewportTurns: number; bound: number }> {
+async function mounted(
+  panel: Locator,
+): Promise<{ replies: number; items: number; viewportTurns: number; bound: number }> {
   const m = await panel.evaluate((root) => {
     const log = root.querySelector('[role="log"]')?.firstElementChild as HTMLElement | null;
-    const heights = [...root.querySelectorAll<HTMLElement>("[data-index]")].map((el) => el.offsetHeight);
+    const heights = [...root.querySelectorAll<HTMLElement>("[data-index]")].map(
+      (el) => el.offsetHeight,
+    );
     return {
       replies: root.querySelectorAll('[data-testid="message-assistant"]').length,
       items: heights.length,
@@ -182,7 +198,8 @@ async function mounted(panel: Locator): Promise<{ replies: number; items: number
   return { replies: m.replies, items: m.items, viewportTurns, bound };
 }
 
-const domNodes = (page: Page): Promise<number> => page.evaluate(() => document.getElementsByTagName("*").length);
+const domNodes = (page: Page): Promise<number> =>
+  page.evaluate(() => document.getElementsByTagName("*").length);
 
 /** `ConversationScrollButton`: the log's only direct button, shown while not at the bottom. */
 const scrollButton = (panel: Locator): Locator => panel.locator('[role="log"] > button');
@@ -226,7 +243,9 @@ test("long-thread-virtualizes", async () => {
   // Back to the end with the scroll button.
   await scrollButton(panel).click();
   await expect(lastReply).toBeInViewport({ timeout: OPEN_TIMEOUT_MS });
-  await expect.poll(async () => (await scrollState(panel)).fromBottom, { timeout: OPEN_TIMEOUT_MS }).toBeLessThanOrEqual(BOTTOM_SLACK_PX);
+  await expect
+    .poll(async () => (await scrollState(panel)).fromBottom, { timeout: OPEN_TIMEOUT_MS })
+    .toBeLessThanOrEqual(BOTTOM_SLACK_PX);
   const backAtBottom = await mounted(panel);
   expect(backAtBottom.replies).toBeLessThanOrEqual(backAtBottom.bound);
   await screenshot(page, "long-thread-virtualizes", "back-at-bottom");
@@ -249,7 +268,8 @@ test("scrolled-up-stays-put-while-streaming", async () => {
   await sendIn(panel, `${STREAM_FIXTURE} u`);
   // The send click moved the pointer onto the composer: the wheel goes over the log.
   await wheelOverLog(page, panel);
-  for (let moved = 0; moved < SCROLL_UP_PX; moved += SCROLL_UP_STEP_PX) await page.mouse.wheel(0, -SCROLL_UP_STEP_PX);
+  for (let moved = 0; moved < SCROLL_UP_PX; moved += SCROLL_UP_STEP_PX)
+    await page.mouse.wheel(0, -SCROLL_UP_STEP_PX);
   const settled = await settledTop(panel);
   const runningAtSampleStart = (await panel.getByTestId("turn-running").count()) > 0;
   await screenshot(page, "scrolled-up-stays-put-while-streaming", "scrolled-up");
@@ -279,39 +299,86 @@ test("scrolled-up-stays-put-while-streaming", async () => {
   expect(afterSampling.fromBottom).toBeGreaterThan(SCROLL_UP_PX / 2);
   await screenshot(page, "scrolled-up-stays-put-while-streaming", "stayed-put");
 
-  // The scroll button sticks the view to the bottom, and it follows the reply to its end.
+  // Re-stick while a reply streams. `stream-long` is over by now, so a second, longer reply
+  // (`LONG_FIXTURE`, about 15 s) is sent, the reader escapes again, and the scroll button is
+  // clicked while it still runs: the view must stick to the bottom and follow it to its end.
+  await expect(panel.getByTestId("turn-running")).toHaveCount(0, {
+    timeout: STREAM_DONE_TIMEOUT_MS,
+  });
+  await sendIn(panel, `${LONG_FIXTURE} v`);
+  await expect(panel.getByTestId("turn-running")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  await wheelOverLog(page, panel);
+  for (let moved = 0; moved < SCROLL_UP_PX; moved += SCROLL_UP_STEP_PX)
+    await page.mouse.wheel(0, -SCROLL_UP_STEP_PX);
+  await expect(scrollButton(panel)).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  const escapedBeforeClick = await scrollState(panel);
+  expect(escapedBeforeClick.fromBottom).toBeGreaterThan(SCROLL_UP_PX / 2);
   const runningAtClick = (await panel.getByTestId("turn-running").count()) > 0;
+  expect(runningAtClick).toBe(true);
   await scrollButton(panel).click();
-  await expect.poll(async () => (await scrollState(panel)).fromBottom, { timeout: UI_TIMEOUT_MS }).toBeLessThanOrEqual(BOTTOM_SLACK_PX);
+  // Stuck again: the button (shown only while the bottom lock is off) is gone at once.
+  await expect(scrollButton(panel)).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
+  // The spring has caught up from the escaped position: the bottom is within one view.
+  await expect
+    .poll(
+      async () => {
+        const state = await scrollState(panel);
+        return state.fromBottom < state.client;
+      },
+      { timeout: UI_TIMEOUT_MS },
+    )
+    .toBe(true);
+  const stuckWhileRunning = (await panel.getByTestId("turn-running").count()) > 0;
+  expect(stuckWhileRunning).toBe(true);
+  await screenshot(page, "scrolled-up-stays-put-while-streaming", "re-stuck-while-running");
+  // Until the turn ends, every sample: the bottom lock holds (no scroll button), the reply is in
+  // the log's view, and its growing bottom edge is less than one view below the view's bottom.
+  // The follow is a smooth spring, so a block that lands at once (a table, a fence) is trailed
+  // for a few frames; the largest trail is recorded.
   const follow = await panel.evaluate(
     (root, every) =>
-      new Promise<{ samples: number; replyOutOfView: number; endedRunning: boolean }>((resolve) => {
+      new Promise<{
+        samples: number;
+        edgeOutOfView: number;
+        maxTrailPx: number;
+        misses: number[][];
+      }>((resolve) => {
         const el = root.querySelector('[role="log"]')!.firstElementChild as HTMLElement;
         let samples = 0;
-        let replyOutOfView = 0;
-        const check = (): boolean => {
+        let edgeOutOfView = 0;
+        let maxTrailPx = 0;
+        const misses: number[][] = [];
+        const id = setInterval(() => {
           samples++;
           const replies = root.querySelectorAll('[data-testid="message-assistant"]');
-          const reply = replies[replies.length - 1];
+          const r = replies[replies.length - 1]?.getBoundingClientRect();
           const view = el.getBoundingClientRect();
-          const r = reply?.getBoundingClientRect();
-          if (r === undefined || r.bottom <= view.top || r.top >= view.bottom) replyOutOfView++;
-          return root.querySelector('[data-testid="turn-running"]') === null;
-        };
-        if (check()) return resolve({ samples, replyOutOfView, endedRunning: false });
-        const id = setInterval(() => {
-          if (check()) {
+          if (r === undefined) edgeOutOfView++;
+          else {
+            const trail = r.bottom - view.bottom;
+            maxTrailPx = Math.max(maxTrailPx, trail);
+            const unlocked = root.querySelector('[role="log"] > button') !== null;
+            if (unlocked || r.bottom <= view.top || trail >= view.height) {
+              edgeOutOfView++;
+              misses.push([samples, unlocked ? 1 : 0, Math.round(trail)]);
+            }
+          }
+          if (root.querySelector('[data-testid="turn-running"]') === null) {
             clearInterval(id);
-            resolve({ samples, replyOutOfView, endedRunning: true });
+            resolve({ samples, edgeOutOfView, maxTrailPx, misses });
           }
         }, every);
       }),
     FOLLOW_SAMPLE_MS,
   );
-  expect(follow.replyOutOfView).toBe(0);
-  await expect(panel.getByTestId("turn-running")).toHaveCount(0, { timeout: STREAM_DONE_TIMEOUT_MS });
-  await expect(panel.getByText(LAST_PARAGRAPH, { exact: true })).toBeInViewport({ timeout: UI_TIMEOUT_MS });
-  await expect.poll(async () => (await scrollState(panel)).fromBottom, { timeout: UI_TIMEOUT_MS }).toBeLessThanOrEqual(BOTTOM_SLACK_PX);
+  expect(follow.samples).toBeGreaterThan(1);
+  expect(follow.edgeOutOfView).toBe(0);
+  const reply = panel.getByTestId("message-assistant").last();
+  await expect(reply.locator("h2")).toHaveCount(LONG_H2);
+  await expect
+    .poll(async () => (await scrollState(panel)).fromBottom, { timeout: UI_TIMEOUT_MS })
+    .toBeLessThanOrEqual(BOTTOM_SLACK_PX);
+  await expect(reply).toBeInViewport();
   await screenshot(page, "scrolled-up-stays-put-while-streaming", "stuck-to-bottom");
 
   evidence("scrolled-up-stays-put-while-streaming", {
@@ -325,7 +392,10 @@ test("scrolled-up-stays-put-while-streaming", async () => {
     totalMovePx,
     budgetPx: STAY_PUT_MAX_PX,
     fromBottomAfterSampling: afterSampling.fromBottom,
+    secondFixture: LONG_FIXTURE,
+    fromBottomBeforeClick: escapedBeforeClick.fromBottom,
     runningAtClick,
+    stuckWhileRunning,
     follow,
   });
 });

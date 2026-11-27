@@ -64,7 +64,11 @@ export const ChatHeader = memo(function ChatHeader({
       <span data-testid="chat-agent" className="truncate @max-[420px]/panel:hidden">
         {`${agent?.label ?? "Agent"} · ${modelLabel}`}
       </span>
-      <Badge data-testid="chat-mode-badge" variant="secondary" className="ml-auto shrink-0 rounded-full">
+      <Badge
+        data-testid="chat-mode-badge"
+        variant="secondary"
+        className="ml-auto shrink-0 rounded-full"
+      >
         {MODE_LABEL[mode]}
       </Badge>
     </header>

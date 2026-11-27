@@ -6,6 +6,13 @@ import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { Turn } from "./turn";
 
+/**
+ * Marks `StickToBottom.Content`'s scroll element (its `scrollClassName`, set by `ChatArea`), so
+ * the list finds its scroll element by name, never by DOM depth.
+ */
+export const TURN_SCROLL_CLASS = "turn-scroll";
+/** A virtualizer that never shifts the view for a measured height. */
+const NEVER_ADJUST = (): boolean => false;
 /** A thread with at least this many turns renders only the turns near the viewport. */
 export const VIRTUALIZE_MIN_TURNS = 40;
 /** A turn's height before it has been measured. */
@@ -64,7 +71,12 @@ function useKeptScroll(ctx: StickContext, visible: boolean): RefObject<KeptScrol
  * had scrolled up is put back where they were and stays escaped from the bottom lock; the
  * return value says whether that happened.
  */
-function useReshow(ctx: StickContext, visible: boolean, kept: RefObject<KeptScroll | null>, onShow: (restored: boolean) => void) {
+function useReshow(
+  ctx: StickContext,
+  visible: boolean,
+  kept: RefObject<KeptScroll | null>,
+  onShow: (restored: boolean) => void,
+) {
   const wasVisible = useRef(visible);
   const latest = useRef(onShow);
   latest.current = onShow;
@@ -113,11 +125,13 @@ function PlainTurns({ threadId, agentLabel, turns, visible, ctx, kept }: ListPro
 function VirtualTurns({ threadId, agentLabel, turns, visible, ctx, kept }: ListProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const count = turns.length;
-  // `StickToBottom.Content` is the scroll element, its child the content: the list sits inside
-  // that. On the first commit the list's layout effects run before the scroll element's ref is
-  // attached (children commit first), so the list finds it from its own node until then.
+  // On the first commit the list's layout effects run before the scroll element's ref is
+  // attached (children commit first), so until then the list finds it by its marker class.
   const scrollElement = useCallback(
-    (): HTMLElement | null => ctx.scrollRef.current ?? listRef.current?.parentElement?.parentElement ?? null,
+    (): HTMLElement | null =>
+      ctx.scrollRef.current ??
+      listRef.current?.closest<HTMLElement>(`.${TURN_SCROLL_CLASS}`) ??
+      null,
     [ctx.scrollRef],
   );
 
@@ -152,18 +166,19 @@ function VirtualTurns({ threadId, agentLabel, turns, visible, ctx, kept }: ListP
     },
   });
 
-  // A measured height above the viewport shifts the view to keep the reader's turn still, as
-  // the virtualizer does by default: on a first measure for a turn starting above, later only
-  // for one wholly above and not while scrolling up. Never while following the bottom, though:
-  // `use-stick-to-bottom` pins the bottom then, and an adjustment written from the virtualizer's
-  // last-seen offset lands behind its animation, reads as a scroll up and breaks the follow.
-  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => {
-    if (ctx.state.isAtBottom) return false;
-    const offset = instance.scrollOffset ?? 0;
-    return instance.itemSizeCache.has(item.key)
-      ? item.end <= offset && instance.scrollDirection !== "backward"
-      : item.start < offset;
-  };
+  // A measured height above the viewport shifts the view to keep the reader's turn still: the
+  // virtualizer's own default, which runs while this predicate reads `undefined`. Never while
+  // following the bottom, though: `use-stick-to-bottom` pins the bottom then, and an adjustment
+  // written from the virtualizer's last-seen offset lands behind its animation, reads as a scroll
+  // up and breaks the follow. A getter, so the choice is made at each measurement.
+  const adjustHooked = useRef(false);
+  if (!adjustHooked.current) {
+    adjustHooked.current = true;
+    Object.defineProperty(virtualizer, "shouldAdjustScrollPositionOnItemSizeChange", {
+      configurable: true,
+      get: () => (ctx.state.isAtBottom ? NEVER_ADJUST : undefined),
+    });
+  }
 
   // A scroll up that is not a wheel (the scrollbar, keys) escapes `use-stick-to-bottom` only in a
   // timer that skips any scroll made while the content resized, and here the turns scrolled into
@@ -177,7 +192,13 @@ function VirtualTurns({ threadId, agentLabel, turns, visible, ctx, kept }: ListP
     let lastHeight = el.scrollHeight;
     const onScroll = (): void => {
       const { scrollTop, scrollHeight } = el;
-      if (ctx.state.isAtBottom && el.isConnected && scrollTop < lastTop && scrollHeight >= lastHeight) ctx.stopScroll();
+      if (
+        ctx.state.isAtBottom &&
+        el.isConnected &&
+        scrollTop < lastTop &&
+        scrollHeight >= lastHeight
+      )
+        ctx.stopScroll();
       lastTop = scrollTop;
       lastHeight = scrollHeight;
     };
@@ -189,13 +210,21 @@ function VirtualTurns({ threadId, agentLabel, turns, visible, ctx, kept }: ListP
     // Detaching the panel made the virtualizer drop its size observers for the mounted turns;
     // the same nodes are still mounted, so they are observed (and measured) again.
     const list = listRef.current;
-    if (list !== null) for (const node of list.querySelectorAll<HTMLElement>(":scope > [data-index]")) virtualizer.measureElement(node);
+    if (list !== null)
+      for (const node of list.querySelectorAll<HTMLElement>(":scope > [data-index]"))
+        virtualizer.measureElement(node);
     if (!restored) toBottom(scrollElement());
   });
 
   const items = virtualizer.getVirtualItems();
   return (
-    <div ref={listRef} data-virtual-turns="" className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+    <div
+      ref={listRef}
+      data-virtual-turns=""
+      aria-live="off"
+      className="relative w-full"
+      style={{ height: virtualizer.getTotalSize() }}
+    >
       {items.map((item) => {
         const turn = turns[item.index]!;
         return (
@@ -203,6 +232,12 @@ function VirtualTurns({ threadId, agentLabel, turns, visible, ctx, kept }: ListP
             key={item.key}
             data-index={item.index}
             ref={virtualizer.measureElement}
+            role="article"
+            aria-setsize={count}
+            aria-posinset={item.index + 1}
+            // The log itself is not live here, or turns mounted by scrolling up would be read out
+            // as new. Only the last turn, where new and streaming text lands, is announced.
+            aria-live={item.index === count - 1 ? "polite" : undefined}
             // The list's 32 px gap between turns, inside each measured item.
             className={cn("absolute top-0 left-0 w-full", item.index < count - 1 && "pb-8")}
             style={{ transform: `translateY(${item.start}px)` }}

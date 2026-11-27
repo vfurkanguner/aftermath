@@ -8,7 +8,7 @@ import {
 import { useAgents, useProject, useThreadMeta } from "@/data/store";
 import { ChatHeader } from "./chat-header";
 import { Composer, type DraftValues } from "./composer";
-import { TurnList } from "./turn-list";
+import { TURN_SCROLL_CLASS, TurnList } from "./turn-list";
 
 export function ChatArea({
   params,
@@ -76,7 +76,10 @@ export function ChatArea({
         </div>
       ) : (
         <Conversation className="w-full min-h-0 flex-1">
-          <ConversationContent className="mx-auto w-full max-w-[768px] gap-8 px-6 @max-[480px]/panel:px-3">
+          <ConversationContent
+            scrollClassName={TURN_SCROLL_CLASS}
+            className="mx-auto w-full max-w-[768px] gap-8 px-6 @max-[480px]/panel:px-3"
+          >
             <TurnList
               threadId={threadId}
               agentLabel={agents.find((a) => a.id === agentId)?.label ?? "The agent"}

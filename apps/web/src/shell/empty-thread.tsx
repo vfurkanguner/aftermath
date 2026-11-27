@@ -16,7 +16,10 @@ const NO_CHAT_HINT = "Start a chat in a project";
 export function EmptyThread() {
   const hasProjects = useHasProjects();
   return (
-    <div data-testid="empty-thread" className="flex h-full min-h-0 w-full flex-1 flex-col items-center">
+    <div
+      data-testid="empty-thread"
+      className="flex h-full min-h-0 w-full flex-1 flex-col items-center"
+    >
       <div className="flex flex-1 items-center justify-center">
         <h1 className="text-[28px] font-medium tracking-tight text-text">What should we build?</h1>
       </div>
