@@ -46,5 +46,11 @@ export const UPLOAD_IDLE_MS = 60_000;
 export const MAX_GRANTS = 4096;
 /** In-progress uploads one server holds at once; Begin past this is rejected `too-many`. */
 export const MAX_PENDING_UPLOADS = 16;
-/** Total declared bytes of in-progress uploads (1 GiB); Begin past this is rejected `too-large`. */
+/** Total declared bytes of in-progress uploads (1 GiB); Begin past this is rejected `too-many`. */
 export const MAX_PENDING_UPLOAD_BYTES = 1_073_741_824;
+/**
+ * How long shutdown waits for open HTTP connections (a `/files` range a video is still
+ * reading) before cutting them. Every client recovers from a drop and `/files` GETs are
+ * idempotent, so a long drain would only keep the port unserved across a respawn.
+ */
+export const GRACEFUL_SHUTDOWN_MS = 1_000;

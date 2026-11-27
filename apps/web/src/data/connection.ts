@@ -4,8 +4,11 @@ import { type AftermathConfig, rpcClient } from "@/rpc/client";
 
 const RECONNECT_EVERY = Duration.seconds(2);
 
-const makeClient = (config: AftermathConfig, onDrop: Effect.Effect<void>) =>
-  rpcClient(config, onDrop, AftermathRpcs);
+const makeClient = (
+  config: AftermathConfig,
+  onDrop: Effect.Effect<void>,
+  onOpen: Effect.Effect<void> = Effect.void,
+) => rpcClient(config, onDrop, AftermathRpcs, onOpen);
 export type ChatClient = Effect.Success<ReturnType<typeof makeClient>>;
 
 export type CallResult<A, E> =
@@ -30,6 +33,8 @@ const causeTag = (cause: Cause.Cause<unknown>): string => {
 
 const registrations = new Set<Registration>();
 let current: ChatClient | null = null;
+/** `current`'s socket has opened: listeners registered from now on start at once. */
+let open = false;
 let started = false;
 
 const launch = (reg: Registration, client: ChatClient): void => {
@@ -65,28 +70,40 @@ const stopAll = (): void => {
 export const onConnected = (run: Listener): (() => void) => {
   const reg: Registration = { run, fiber: null };
   registrations.add(reg);
-  if (current) launch(reg, current);
+  if (current && open) launch(reg, current);
   return () => {
     reg.fiber?.interruptUnsafe();
     registrations.delete(reg);
   };
 };
 
-/** Run one call on the live client; a missing or dropped connection is `Disconnected`. */
+const DISCONNECTED = { _tag: "Disconnected" } as const;
+/** The RpcClient's own transport failure (the socket died mid-call): typed, but not the server's answer. */
+const TRANSPORT_ERROR_TAG = "RpcClientError";
+
+const isTransportError = (error: unknown): boolean =>
+  typeof error === "object" &&
+  error !== null &&
+  "_tag" in error &&
+  (error as { _tag: unknown })._tag === TRANSPORT_ERROR_TAG;
+
+/**
+ * Run one call on the live client. A missing connection, a dropped socket and the client's
+ * own transport error (`RpcClientError`, typed though it is) are all `Disconnected`.
+ */
 export const call = <A, E>(
   f: (client: ChatClient) => Effect.Effect<A, E>,
 ): Promise<CallResult<A, E>> => {
   const client = current;
-  if (!client) return Promise.resolve({ ok: false, error: { _tag: "Disconnected" } });
+  if (!client) return Promise.resolve({ ok: false, error: DISCONNECTED });
   return Effect.runPromise(
     f(client).pipe(
       Effect.match({
         onSuccess: (value): CallResult<A, E> => ({ ok: true, value }),
-        onFailure: (error): CallResult<A, E> => ({ ok: false, error }),
+        onFailure: (error): CallResult<A, E> =>
+          isTransportError(error) ? { ok: false, error: DISCONNECTED } : { ok: false, error },
       }),
-      Effect.catchCause(() =>
-        Effect.succeed<CallResult<A, E>>({ ok: false, error: { _tag: "Disconnected" } }),
-      ),
+      Effect.catchCause(() => Effect.succeed<CallResult<A, E>>({ ok: false, error: DISCONNECTED })),
     ),
   );
 };
@@ -95,15 +112,28 @@ const session = (config: AftermathConfig) =>
   Effect.scoped(
     Effect.gen(function* () {
       const dropped = yield* Deferred.make<void>();
+      const opened = yield* Deferred.make<void>();
       const client = yield* makeClient(
         config,
         Deferred.succeed(dropped, undefined).pipe(Effect.asVoid),
+        Deferred.succeed(opened, undefined).pipe(Effect.asVoid),
       );
+      // Calls may queue on the dialing client (a click at startup must not fail), and one that
+      // never gets a socket ends as `Disconnected`. But only a socket that really opened is a
+      // connect: a retry against a dead server must not run the `onConnected` listeners.
       current = client;
-      for (const reg of registrations) launch(reg, client);
-      yield* Deferred.await(dropped);
+      const isOpen = yield* Effect.raceFirst(
+        Deferred.await(opened).pipe(Effect.as(true)),
+        Deferred.await(dropped).pipe(Effect.as(false)),
+      );
+      if (isOpen) {
+        open = true;
+        for (const reg of registrations) launch(reg, client);
+        yield* Deferred.await(dropped);
+      }
       // Before the scope closes, so streams do not log the socket error.
       current = null;
+      open = false;
       stopAll();
     }),
   );
@@ -124,6 +154,7 @@ export const startConnection = (): void => {
           ),
         );
         current = null;
+        open = false;
         stopAll();
         yield* Effect.sleep(RECONNECT_EVERY);
       }

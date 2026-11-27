@@ -1,8 +1,8 @@
 import { timingSafeEqual } from "node:crypto";
-import { createServer } from "node:http";
+import { type Server, createServer } from "node:http";
 import { AftermathRpcs, FILES_PATH, RPC_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { NodeHttpServer } from "@effect/platform-node";
-import { Context, Data, Effect, Exit, Layer, Scope } from "effect";
+import { Context, Data, Duration, Effect, Exit, Layer, Scope } from "effect";
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { RpcSerialization, RpcServer } from "effect/rpc";
 import { agentRegistryLayer } from "./agents/registry.js";
@@ -10,7 +10,7 @@ import { approvalGateLayer } from "./chat/approval-gate.js";
 import { chatServiceLayer } from "./chat/chat-service.js";
 import { threadHubLayer } from "./chat/hub.js";
 import { recoverInterruptedTurns } from "./chat/recover.js";
-import { LOOPBACK_HOST, RANDOM_PORT } from "./config.js";
+import { GRACEFUL_SHUTDOWN_MS, LOOPBACK_HOST, RANDOM_PORT } from "./config.js";
 import { dbLayer } from "./db/client.js";
 import { makeAppHandlers } from "./handlers/app.js";
 import { chatHandlersLayer } from "./handlers/chat.js";
@@ -80,7 +80,14 @@ export const startServer = (
     // The server lives until `close` runs (process shutdown). Resources close in
     // reverse: listener, chat engine (running turns), then the database.
     const scope = Scope.makeUnsafe();
-    const close = Scope.close(scope, Exit.void);
+    let nodeServer: Server | null = null;
+    // WebSockets get a 1001 at once; plain requests get `GRACEFUL_SHUTDOWN_MS` to finish. A
+    // connection still open after that (a stalled media range) is cut, so the process exits.
+    const close = Effect.suspend(() => {
+      const cut = setTimeout(() => nodeServer?.closeAllConnections(), GRACEFUL_SHUTDOWN_MS);
+      cut.unref();
+      return Scope.close(scope, Exit.void).pipe(Effect.ensuring(Effect.sync(() => clearTimeout(cut))));
+    });
 
     const db = yield* Layer.buildWithScope(dbLayer(opts.dataDir), scope).pipe(
       Effect.mapError(
@@ -140,10 +147,17 @@ export const startServer = (
     // process flood stderr. The server's own state lines are logged where they happen.
     const serverLayer = HttpRouter.serve(app, { disableListenLog: true, disableLogger: true }).pipe(
       Layer.provideMerge(
-        NodeHttpServer.layer(() => createServer(), {
-          port: opts.port ?? RANDOM_PORT,
-          host: LOOPBACK_HOST,
-        }),
+        NodeHttpServer.layer(
+          () => {
+            nodeServer = createServer();
+            return nodeServer;
+          },
+          {
+            port: opts.port ?? RANDOM_PORT,
+            host: LOOPBACK_HOST,
+            gracefulShutdownTimeout: Duration.millis(GRACEFUL_SHUTDOWN_MS),
+          },
+        ),
       ),
     );
     const context = yield* Layer.buildWithScope(serverLayer, scope).pipe(

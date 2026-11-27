@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { constants, realpathSync, statSync } from "node:fs";
 import { lstat, open } from "node:fs/promises";
-import { isAbsolute, join, sep } from "node:path";
+import { basename, isAbsolute, join, sep } from "node:path";
 import {
   FILE_CAP_PARAM,
   FILES_PATH,
@@ -125,6 +125,12 @@ export class MediaGrants extends Context.Service<MediaGrants, MediaGrantsShape>(
  */
 const keyOf = (cap: string): string => createHash("sha256").update(cap).digest("hex");
 
+/** Who a path grant is for: the thread asking, and its project's real root. */
+interface PathOwner {
+  readonly threadId: string;
+  readonly projectRoot: string | null;
+}
+
 const unavailable = (reason: MediaUnavailableReason) =>
   Effect.fail(new MediaUnavailable({ reason }));
 
@@ -235,7 +241,28 @@ export const mediaGrantsLayer = Layer.effect(
     };
 
     /** Resolves, confines, opens, proves and sniffs one candidate path; grants it on success. */
-    const judge = (candidate: string, roots: ReadonlyArray<string>) =>
+    /**
+     * A path into the attachments dir (and not inside the project root) is granted only when it
+     * names an attachment sent in `threadId`: one thread's output never shows another's uploads.
+     */
+    const ownsAttachment = (realPath: string, owner: PathOwner) =>
+      Effect.gen(function* () {
+        if (!isInsideDir(store.dir, realPath)) return true;
+        if (owner.projectRoot !== null && isInsideDir(owner.projectRoot, realPath)) return true;
+        const fileName = basename(realPath);
+        const dot = fileName.lastIndexOf(".");
+        if (dot <= 0) return false;
+        const id = fileName.slice(0, dot);
+        const row = yield* Attachments.get(id).pipe(withDb);
+        return (
+          Option.isSome(row) &&
+          row.value.fileName === fileName &&
+          row.value.threadId === owner.threadId &&
+          join(store.dir, fileName) === realPath
+        );
+      });
+
+    const judge = (candidate: string, roots: ReadonlyArray<string>, owner?: PathOwner) =>
       Effect.gen(function* () {
         const confinement: Confinement = { roots, excluded };
         let realPath: string;
@@ -249,6 +276,9 @@ export const mediaGrantsLayer = Layer.effect(
           !roots.some((root) => isInsideDir(root, realPath)) ||
           excluded.some((dir) => isInsideDir(dir, realPath))
         ) {
+          return yield* unavailable("outside-roots");
+        }
+        if (owner !== undefined && !(yield* ownsAttachment(realPath, owner))) {
           return yield* unavailable("outside-roots");
         }
         // A cheap early answer; the proof after the open is what decides.
@@ -308,8 +338,9 @@ export const mediaGrantsLayer = Layer.effect(
         const cwd = project.value.path;
         // Joined by hand, not `resolve`d: `..` is applied physically, after symlinks.
         const candidate = isAbsolute(source.path) ? source.path : `${cwd}${sep}${source.path}`;
-        const roots = [realRoot(cwd), store.dir].filter((root): root is string => root !== null);
-        return yield* judge(candidate, roots);
+        const projectRoot = realRoot(cwd);
+        const roots = [projectRoot, store.dir].filter((root): root is string => root !== null);
+        return yield* judge(candidate, roots, { threadId: source.threadId, projectRoot });
       }).pipe(
         Effect.catchDefect(() =>
           log("media grant failed (database)").pipe(

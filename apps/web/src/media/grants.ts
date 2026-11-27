@@ -10,8 +10,10 @@ export type GrantState =
 
 const LOADING: GrantState = { state: "loading" };
 const DISCONNECTED_TAG = "Disconnected";
-/** Settled grants kept at most; the least recently requested is dropped first. */
+/** Settled grants kept at most; the least recently requested unmounted one is dropped first. */
 const CACHE_LIMIT = 256;
+/** A cache-buster on a re-granted src: the server reuses the cap for the same inode. */
+const RETRY_PARAM = "r";
 
 interface Entry {
   state: GrantState;
@@ -24,6 +26,9 @@ interface Entry {
 /** Settled grants by `JSON.stringify(source)`, in LRU order (oldest first). */
 const cache = new Map<string, Entry>();
 const inFlight = new Set<string>();
+/** How many mounted components show each key; a mounted key is never evicted. */
+const mounts = new Map<string, number>();
+let retryCounter = 0;
 const listeners = new Set<() => void>();
 /** Bumped on every cache change; the snapshot components re-render on. */
 let version = 0;
@@ -39,14 +44,35 @@ const subscribe = (cb: () => void): (() => void) => {
   return () => listeners.delete(cb);
 };
 
+/**
+ * Evicting a mounted key would make its component ask again, evict another mounted key,
+ * and so on forever; with more than `CACHE_LIMIT` keys mounted the cache grows instead.
+ */
 const put = (key: string, entry: Entry): void => {
   cache.delete(key);
   cache.set(key, entry);
-  while (cache.size > CACHE_LIMIT) {
-    const oldest = cache.keys().next();
-    if (oldest.done) break;
-    cache.delete(oldest.value);
+  if (cache.size <= CACHE_LIMIT) return;
+  for (const candidate of [...cache.keys()]) {
+    if (cache.size <= CACHE_LIMIT) break;
+    if ((mounts.get(candidate) ?? 0) === 0) cache.delete(candidate);
   }
+};
+
+const mount = (key: string): (() => void) => {
+  mounts.set(key, (mounts.get(key) ?? 0) + 1);
+  return () => {
+    const left = (mounts.get(key) ?? 1) - 1;
+    if (left <= 0) mounts.delete(key);
+    else mounts.set(key, left);
+  };
+};
+
+/** The same src with a fresh `r=`: React only reloads an element whose src changed. */
+const withRetry = (src: string): string => {
+  const url = new URL(src);
+  retryCounter += 1;
+  url.searchParams.set(RETRY_PARAM, String(retryCounter));
+  return url.toString();
 };
 
 // A respawned server has no caps. Keep the last ready src on screen (no layout jump) but
@@ -107,7 +133,8 @@ const request = (key: string, source: MediaSource): void => {
     inFlight.delete(key);
     const retried = previous?.retried ?? false;
     if (r.ok) {
-      const src = grantSrc(r.value);
+      const granted = grantSrc(r.value);
+      const src = granted !== null && retried ? withRetry(granted) : granted;
       put(
         key,
         src === null
@@ -148,6 +175,7 @@ export const mediaLoadFailed = (source: MediaSource, src: string): void => {
 export const useMediaGrant = (source: MediaSource | null): GrantState => {
   const key = source === null ? null : JSON.stringify(source);
   const seen = useSyncExternalStore(subscribe, () => version);
+  useEffect(() => (key === null ? undefined : mount(key)), [key]);
   useEffect(() => {
     if (key === null || source === null) return;
     const entry = cache.get(key);

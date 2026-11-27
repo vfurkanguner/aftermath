@@ -253,7 +253,8 @@ export const attachmentStoreLayer = (dataDir: string) =>
           for (const pending of uploads.values()) declared += pending.size;
           if (declared > MAX_PENDING_UPLOAD_BYTES) {
             yield* logLimit("in-progress bytes over the limit");
-            return yield* Effect.fail(rejected("too-large", kind));
+            // An in-progress limit, not this file's size: "too-large" would blame the file.
+            return yield* Effect.fail(rejected("too-many", kind));
           }
           const id = randomUUID();
           const partialPath = join(partialDir, id);

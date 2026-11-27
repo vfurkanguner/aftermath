@@ -28,6 +28,8 @@ const COPY_IMAGE_TOO_LARGE = "Too large — images up to 3.75 MB";
 const COPY_VIDEO_TOO_LARGE = "Too large — videos up to 100 MB";
 const COPY_UNSUPPORTED = "Not a supported image or video (PNG, JPEG, GIF, WebP, MP4, WebM)";
 const COPY_MISMATCH = "The file's content does not match its type";
+const COPY_TOO_MANY = "Too many uploads in progress";
+const COPY_ALREADY_SENT = "Already sent; remove it";
 const COPY_FAILED = "Upload failed";
 const RESTORED_NAME = "Attachment";
 
@@ -44,6 +46,10 @@ export const rejectionCopy = (
       return COPY_UNSUPPORTED;
     case "type-mismatch":
       return COPY_MISMATCH;
+    case "too-many":
+      return COPY_TOO_MANY;
+    case "already-sent":
+      return COPY_ALREADY_SENT;
     default:
       return COPY_FAILED;
   }

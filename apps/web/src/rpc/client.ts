@@ -23,11 +23,13 @@ const OPEN_TIMEOUT = Duration.seconds(3);
  * the enclosing scope. Transient-error retries are off so a dead server fails
  * the call and the caller owns the reconnect policy. `onDisconnect` runs each time
  * the socket closes or fails to open, so a drop is seen at once, not on the next call.
+ * `onConnect` runs once the socket is open (not when the client object is built).
  */
 const buildClient = <Rpcs extends Rpc.Any>(
   config: AftermathConfig,
   onDisconnect: Effect.Effect<void>,
   group: RpcGroup.RpcGroup<Rpcs>,
+  onConnect: Effect.Effect<void>,
 ) =>
   Effect.gen(function* () {
     const protocol = RpcClient.layerProtocolSocket({ retryTransientErrors: false }).pipe(
@@ -35,7 +37,7 @@ const buildClient = <Rpcs extends Rpc.Any>(
       Layer.provide(Socket.layerWebSocketConstructorGlobal),
       Layer.provide(RpcSerialization.layerJson),
       Layer.provide(
-        Layer.succeed(RpcClient.ConnectionHooks, { onConnect: Effect.void, onDisconnect }),
+        Layer.succeed(RpcClient.ConnectionHooks, { onConnect, onDisconnect }),
       ),
     );
     // Build the protocol into the CALLER's scope. `Effect.provide(layer)` would
@@ -56,13 +58,15 @@ export function rpcClient<Rpcs extends Rpc.Any>(
   config: AftermathConfig,
   onDisconnect: Effect.Effect<void>,
   group: RpcGroup.RpcGroup<Rpcs>,
+  onConnect?: Effect.Effect<void>,
 ): ClientEffect<Rpcs>;
 export function rpcClient(
   config: AftermathConfig,
   onDisconnect: Effect.Effect<void> = Effect.void,
   group: unknown = AppRpcs,
+  onConnect: Effect.Effect<void> = Effect.void,
 ) {
-  return buildClient(config, onDisconnect, group as RpcGroup.RpcGroup<never>) as never;
+  return buildClient(config, onDisconnect, group as RpcGroup.RpcGroup<never>, onConnect) as never;
 }
 
 /** Never let the per-launch token reach a log line. */

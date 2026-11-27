@@ -42,11 +42,11 @@ const useAgentPath = (path: string | null) => {
   return { grant: useMediaGrant(source), source };
 };
 
-/** An image the renderer will not load: its alt and original src as plain text. */
+/** An image the renderer will not load: its alt and original src (never a placeholder) as plain text. */
 export function TextOnlyImage({ src, alt }: ComponentProps<"img">) {
   return (
     <span data-testid="media-unavailable" className="text-text-muted">
-      {alt ?? ""} {typeof src === "string" ? src : ""}
+      {alt ?? ""} {typeof src === "string" ? originalSrc(src) : ""}
     </span>
   );
 }
@@ -58,7 +58,35 @@ const HAS_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 
 interface ImageNode extends MdNode {
   url?: string;
+  identifier?: string;
+  title?: string | null;
 }
+
+/** `[id]: url` definitions by their normalised identifier. */
+const collectDefinitions = (node: ImageNode, into: Map<string, ImageNode>): Map<string, ImageNode> => {
+  if (node.type === "definition" && typeof node.identifier === "string" && !into.has(node.identifier)) {
+    into.set(node.identifier, node);
+  }
+  for (const child of node.children ?? []) collectDefinitions(child as ImageNode, into);
+  return into;
+};
+
+/**
+ * `![alt][ref]` becomes a plain `image` with the definition's url, so the rewrite below sees it.
+ * The definition itself is left alone: a link (`[text][ref]`) may share it.
+ */
+const inlineImageReferences = (node: ImageNode, definitions: Map<string, ImageNode>): void => {
+  if (node.type === "imageReference" && typeof node.identifier === "string") {
+    const definition = definitions.get(node.identifier);
+    if (definition !== undefined && typeof definition.url === "string") {
+      node.type = "image";
+      node.url = definition.url;
+      node.title = definition.title ?? null;
+    }
+    return;
+  }
+  for (const child of node.children ?? []) inlineImageReferences(child as ImageNode, definitions);
+};
 
 const rewriteLocalImages = (node: ImageNode): void => {
   if (node.type === "image" && typeof node.url === "string") {
@@ -88,7 +116,10 @@ const originalSrc = (src: string): string => {
  */
 export const agentTextRemarkPlugins = [
   ...Object.values(defaultRemarkPlugins),
-  () => (tree: MdNode) => rewriteLocalImages(tree),
+  () => (tree: MdNode) => {
+    inlineImageReferences(tree, collectDefinitions(tree, new Map()));
+    rewriteLocalImages(tree);
+  },
 ];
 
 /** Streamdown's `components.img`: never an `<img>` with the agent's own `src`. */
@@ -99,7 +130,7 @@ export function AgentImage(props: ComponentProps<"img">) {
   const { grant, source } = useAgentPath(path);
   // Without a provider nothing can be granted: fail visibly as text.
   if (ctx === null || path === null || grant.state === "unavailable") {
-    return <TextOnlyImage {...props} />;
+    return <TextOnlyImage alt={props.alt} src={raw} />;
   }
   if (grant.state === "loading") return null;
   return (
