@@ -207,6 +207,18 @@ async function completedIn(panel: Locator, timeout = UI_TIMEOUT_MS): Promise<voi
   await expect(panel.getByTestId("turn-running")).toHaveCount(0, { timeout });
 }
 
+/**
+ * How many turns a panel's thread holds. A virtualized list mounts only a window of turns, so
+ * there it is read from the list's own `aria-setsize`; a plain list mounts every turn.
+ */
+function turnCount(panel: Locator): Promise<number> {
+  return panel.evaluate((root) => {
+    const item = root.querySelector("[data-virtual-turns] > [aria-setsize]");
+    if (item !== null) return Number(item.getAttribute("aria-setsize"));
+    return root.querySelectorAll("[data-turn-state]").length;
+  });
+}
+
 /** Sends in a panel (draft or thread) and returns the thread it shows. */
 async function startIn(page: Page, panelId: string, text: string): Promise<string> {
   const panel = panelById(page, panelId);
@@ -820,11 +832,11 @@ test("perf-soak", async () => {
       turnNo++;
       const t = threads[i % SOAK_VISIBLE_PANELS]!;
       const panel = panelOf(page, t);
-      const before = await panel.locator("[data-turn-state]").count();
+      const before = await turnCount(panel);
       const code = turnNo % CODE_TURN_EVERY === 0;
       const text = code ? `${CODE_FIXTURE} n${turnNo}` : `echo n${turnNo}`;
       await sendIn(panel, text);
-      await expect(panel.locator("[data-turn-state]")).toHaveCount(before + 1, { timeout: UI_TIMEOUT_MS });
+      await expect.poll(() => turnCount(panel), { timeout: UI_TIMEOUT_MS }).toBe(before + 1);
       await completedIn(panel);
       if (!code) await expect(assistantIn(panel)).toHaveText(`You said: ${text}`);
       await expect(rowOf(page, t)).toHaveAttribute("data-status", "idle", { timeout: UI_TIMEOUT_MS });
