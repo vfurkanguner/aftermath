@@ -259,6 +259,7 @@ export const chatServiceLayer = Layer.effect(
               cwd: project.path,
               model: thread.model,
               resumeSessionId,
+              usageBaseline: null, // Task 2 supplies the stored baseline
               input,
               approve: (ask) =>
                 calls.stored(ask.toolCallId).pipe(
@@ -277,6 +278,8 @@ export const chatServiceLayer = Layer.effect(
               Effect.suspend(() => {
                 // After Stop's group or a terminal event, nothing more from the adapter counts.
                 if (stopped || captured !== undefined) return Effect.void;
+                // Never persisted to `messages`; Task 2 stores it in `rate_limits`.
+                if (event.type === "rate-limit") return Effect.void;
                 if (isAgentTerminal(event)) {
                   captured = event;
                   return Effect.void;

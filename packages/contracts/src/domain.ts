@@ -1,4 +1,5 @@
 import { Schema } from "effect";
+import { UsageTotals } from "./usage-totals.js";
 
 /** A non-negative integer (sequence numbers, cursors, byte sizes and offsets). */
 export const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -56,6 +57,8 @@ export const Thread = Schema.Struct({
   status: ThreadStatus,
   createdAt: Schema.String,
   updatedAt: Schema.String,
+  /** Absent when the thread has no usage rows. */
+  usage: Schema.optionalKey(UsageTotals),
 });
 export type Thread = typeof Thread.Type;
 

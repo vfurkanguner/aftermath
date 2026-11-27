@@ -3,6 +3,7 @@ import type { Effect, Stream } from "effect";
 import type { AgentInfo } from "./domain.js";
 import type { AgentEvent } from "./events.js";
 import type { MediaKind, MediaMime } from "./media.js";
+import type { UsageSnapshot } from "./usage-totals.js";
 
 /** Domain adapter interface (spec §7.4). Browser-safe: only type imports plus Schema. */
 
@@ -39,6 +40,8 @@ export interface TurnContext {
   readonly cwd: string;
   readonly model: string; // "default" → omit the SDK option
   readonly resumeSessionId: string | null;
+  /** The last snapshot stored for this thread whose `sessionId` equals `resumeSessionId`, or null. */
+  readonly usageBaseline: UsageSnapshot | null;
   readonly input: TurnInput;
   /** The server's ApprovalGate: decides by policy, prompts the owner when needed. */
   readonly approve: (ask: ToolAsk) => Effect.Effect<"allow" | "deny">;

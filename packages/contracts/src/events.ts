@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { AgentId, NonNegativeInt, PermissionMode } from "./domain.js";
 import { StoredAttachmentRef } from "./media.js";
+import { UsageModelRow, UsageSnapshot } from "./usage-totals.js";
 
 /*
  * The stable, append-only thread event schema. Bodies are only ever added,
@@ -74,7 +75,17 @@ export const Usage = Schema.Struct({
   type: Schema.Literal("usage"),
   inputTokens: Schema.Int,
   outputTokens: Schema.Int,
+  /** With detail (`cacheReadTokens` present): this turn's own cost; null = unknown. Without detail: always unknown. */
   costUsd: Schema.NullOr(Schema.Number),
+  /** Present on events written since usage detail landed; its presence means "has detail". */
+  cacheReadTokens: Schema.optionalKey(NonNegativeInt),
+  cacheCreationTokens: Schema.optionalKey(NonNegativeInt),
+  /** The primary model of the turn. */
+  model: Schema.optionalKey(Schema.String),
+  models: Schema.optionalKey(Schema.Array(UsageModelRow)),
+  durationMs: Schema.optionalKey(NonNegativeInt),
+  /** As the agent reported it; the next turn's baseline. */
+  cumulative: Schema.optionalKey(UsageSnapshot),
 });
 export const TurnCompleted = Schema.Struct({
   type: Schema.Literal("turn-completed"),
@@ -125,10 +136,24 @@ export const ThreadEvent = Schema.Struct({
 export type ThreadEvent = typeof ThreadEvent.Type;
 
 /**
+ * A rate-limit observation from the agent. NOT an `EventBody`: the engine stores it in
+ * `rate_limits` and drops it from the thread; it is never persisted to `messages`.
+ */
+export interface RateLimitSignal {
+  readonly type: "rate-limit";
+  readonly window: string;
+  readonly status: "allowed" | "warning" | "rejected";
+  /** 0 to 100. */
+  readonly usedPct: number | null;
+  /** ISO timestamp. */
+  readonly resetsAt: string | null;
+}
+
+/**
  * The bodies an adapter may emit. Only the server emits `user-message`,
  * `turn-started`, `approval-*`, `notice` and `turn-interrupted`.
  */
-export type AgentEvent = Extract<
+export type AgentEvent = RateLimitSignal | Extract<
   EventBody,
   {
     readonly type:
