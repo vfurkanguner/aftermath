@@ -1,0 +1,7 @@
+{
+  "test": "pragmas-applied",
+  "sqlite": {
+    "journalMode": "wal",
+    "synchronous": 1
+  }
+}

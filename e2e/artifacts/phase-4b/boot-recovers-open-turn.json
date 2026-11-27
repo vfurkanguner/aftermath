@@ -1,0 +1,47 @@
+{
+  "test": "boot-recovers-open-turn",
+  "env": {
+    "cpuModel": "Apple M4",
+    "cores": 10,
+    "arch": "arm64",
+    "memoryGb": 24,
+    "macos": "26.5",
+    "windowMode": "hidden",
+    "visibilityState": "visible",
+    "documentHidden": false,
+    "hasFocus": true,
+    "rafAlive": true
+  },
+  "rounds": [
+    {
+      "round": 0,
+      "serverReadyMs": 239,
+      "connectedMs": 444.199951171875
+    },
+    {
+      "round": 1,
+      "serverReadyMs": 230,
+      "connectedMs": 454.400146484375
+    },
+    {
+      "round": 2,
+      "serverReadyMs": 215,
+      "connectedMs": 517.2998046875
+    },
+    {
+      "round": 3,
+      "serverReadyMs": 237,
+      "connectedMs": 452.699951171875
+    },
+    {
+      "round": 4,
+      "serverReadyMs": 216,
+      "connectedMs": 448.300048828125
+    }
+  ],
+  "metrics": {
+    "launchToServerReadyMs": 230,
+    "launchToConnectedSeededMs": 452.699951171875,
+    "seededRows": 69491
+  }
+}

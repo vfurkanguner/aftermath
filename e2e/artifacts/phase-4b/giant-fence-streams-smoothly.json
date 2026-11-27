@@ -1,0 +1,30 @@
+{
+  "test": "giant-fence-streams-smoothly",
+  "fixture": "giant-fence",
+  "expectedLines": 2000,
+  "renderedLines": 2000,
+  "longTasks50Budget": 0,
+  "frame": {
+    "durationMs": 8478.399999976158,
+    "frames": 776,
+    "frameP50Ms": 8.399999999999636,
+    "frameP95Ms": 25.52000000000133,
+    "droppedFramePct": 12.974146065331823,
+    "longTasks50": 0,
+    "longTasks100": 0,
+    "longTaskMaxMs": 0,
+    "longTaskTotalMs": 0,
+    "loafMaxBlockingMs": 0,
+    "typingLatencyP95Ms": null,
+    "typingLatencyMaxMs": null,
+    "keyToFrameP95Ms": null,
+    "keystrokes": 0,
+    "rafAlive": true,
+    "mainBusyMs": 5661.901999999999,
+    "mainBusyPct": 66.77558674371977,
+    "observed": [
+      "longtask",
+      "long-animation-frame"
+    ]
+  }
+}

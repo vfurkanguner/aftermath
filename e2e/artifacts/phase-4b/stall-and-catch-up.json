@@ -1,0 +1,22 @@
+{
+  "test": "stall-and-catch-up",
+  "fixture": "stream-perf",
+  "panels": 4,
+  "stallAfterMs": 4142,
+  "stallMs": 5005,
+  "serverHeapBeforeMb": 10.482765197753906,
+  "serverHeapAfterMb": 10.731117248535156,
+  "serverHeapGrowthMb": 0.24835205078125,
+  "serverHeapMaxMb": 32,
+  "serverRssBeforeMb": 101.25,
+  "serverRssPausedMb": 107.015625,
+  "serverRssAfterMb": 107.703125,
+  "catchUpWindowMs": 5238.700097680092,
+  "catchUpFrames": 621,
+  "catchUpLongTaskMaxMs": 0,
+  "catchUpLongTasks50": 0,
+  "catchUpLongTasks100": 0,
+  "catchUpMainBusyPct": 64.93051266198772,
+  "catchUpLongTaskBudgetMs": 200,
+  "completedReplies": 4
+}

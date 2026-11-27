@@ -1,16 +1,16 @@
 {
-  "threadId": "dc6d1f97-7fd4-401d-b921-041fc76d1b8f",
-  "staleSessionId": "scripted-648e723a-610f-4a72-8d36-450ea664c071",
+  "threadId": "5c43d762-8b17-4bf4-afa5-70abbf51d9b9",
+  "staleSessionId": "scripted-95841e46-d346-4af0-b39f-352c2c9de527",
   "noticeText": "Previous Claude session not found; started a fresh session.",
-  "freshSessionId": "scripted-766a320a-034f-4b8b-88db-8ddb8005bfa5",
-  "storedAfterRetry": "scripted-766a320a-034f-4b8b-88db-8ddb8005bfa5",
+  "freshSessionId": "scripted-0da0181e-2a70-4131-9432-6d497fa07372",
+  "storedAfterRetry": "scripted-0da0181e-2a70-4131-9432-6d497fa07372",
   "retriesLogged": 1,
   "terminalsPerTurnAfterRetry": [
     1,
     1
   ],
   "persistedNotices": 1,
-  "nextTurnLine": "Session scripted-766a320a-034f-4b8b-88db-8ddb8005bfa5 resumed from scripted-766a320a-034f-4b8b-88db-8ddb8005bfa5.",
+  "nextTurnLine": "Session scripted-0da0181e-2a70-4131-9432-6d497fa07372 resumed from scripted-0da0181e-2a70-4131-9432-6d497fa07372.",
   "terminalsPerTurnAfterNextTurn": [
     1,
     1,

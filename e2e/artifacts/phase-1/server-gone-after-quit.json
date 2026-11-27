@@ -1,10 +1,10 @@
 {
-  "serverPid": 76632,
-  "port": 50308,
+  "serverPid": 11791,
+  "port": 51185,
   "listeningBefore": [
-    "Electron  76632  vfg   29u  IPv4 0x188a9ead6ce86a88      0t0  TCP 127.0.0.1:50308 (LISTEN)"
+    "Electron  11791  vfg   29u  IPv4 0xb041b926ab197390      0t0  TCP 127.0.0.1:51185 (LISTEN)"
   ],
   "serverAliveAfterQuit": false,
-  "goneWithinMs": 77,
+  "goneWithinMs": 46,
   "listeningAfter": []
 }

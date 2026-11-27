@@ -1,0 +1,92 @@
+{
+  "test": "perf-startup",
+  "env": {
+    "cpuModel": "Apple M4",
+    "cores": 10,
+    "arch": "arm64",
+    "memoryGb": 24,
+    "macos": "26.5",
+    "windowMode": "hidden",
+    "visibilityState": "visible",
+    "documentHidden": false,
+    "hasFocus": true,
+    "rafAlive": true
+  },
+  "rounds": [
+    {
+      "fresh": [
+        {
+          "serverReadyMs": 435,
+          "serverReadyLineMs": 442,
+          "fcpMs": 762.300048828125,
+          "connectedMs": 725
+        },
+        {
+          "serverReadyMs": 370,
+          "serverReadyLineMs": 378,
+          "fcpMs": 706.10009765625,
+          "connectedMs": 668.400146484375
+        },
+        {
+          "serverReadyMs": 305,
+          "serverReadyLineMs": 311,
+          "fcpMs": 604,
+          "connectedMs": 579.5
+        },
+        {
+          "serverReadyMs": 421,
+          "serverReadyLineMs": 428,
+          "fcpMs": 823.800048828125,
+          "connectedMs": 792.699951171875
+        },
+        {
+          "serverReadyMs": 447,
+          "serverReadyLineMs": 454,
+          "fcpMs": 810.800048828125,
+          "connectedMs": 780.400146484375
+        },
+        {
+          "serverReadyMs": 312,
+          "serverReadyLineMs": 319,
+          "fcpMs": 579.199951171875,
+          "connectedMs": 547.199951171875
+        },
+        {
+          "serverReadyMs": 513,
+          "serverReadyLineMs": 520,
+          "fcpMs": 811.199951171875,
+          "connectedMs": 781
+        }
+      ],
+      "discarded": 1,
+      "seeded": [
+        {
+          "serverReadyMs": 226,
+          "serverReadyLineMs": 232,
+          "fcpMs": 466.39990234375,
+          "connectedMs": 443.89990234375
+        },
+        {
+          "serverReadyMs": 223,
+          "serverReadyLineMs": 229,
+          "fcpMs": 451.60009765625,
+          "connectedMs": 429.400146484375
+        },
+        {
+          "serverReadyMs": 271,
+          "serverReadyLineMs": 281,
+          "fcpMs": 517.5,
+          "connectedMs": 498.300048828125
+        }
+      ]
+    }
+  ],
+  "metrics": {
+    "launchToServerReadyMs": 395.5,
+    "launchToFcpMs": 758.4500732421875,
+    "launchToConnectedMs": 724.400146484375,
+    "launchToConnectedSeededMs": 443.89990234375,
+    "mainChunkBytes": 1922932,
+    "seededRows": 69491
+  }
+}

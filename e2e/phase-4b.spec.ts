@@ -1,19 +1,22 @@
-import { readdirSync, rmSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { panelOf, press, sendIn, tabOf } from "./helpers/dock";
 import { makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
 import { seedMediaRepo } from "./helpers/media";
-import { addProject, makeGitRepo } from "./helpers/project";
+import { FIXTURES_DIR, addProject, makeGitRepo } from "./helpers/project";
 import {
   CODE_FIXTURE,
   LONG_FIXTURE,
   LONG_H2,
+  LONG_LI,
   LONG_PRE,
   LONG_TABLES,
   POLL_INTERVAL_MS,
   appServerPid,
+  assertBudgets,
   clockOffset,
   countLongTasks,
   countRaf,
@@ -44,10 +47,10 @@ import {
 import { LONG_THREAD_SEED, onlyProjectId, replyHeading, seedLongThread, seedOpenTurn, turnText } from "./helpers/seed";
 
 /*
- * Measurement mode (Task 2): every test records `<test>.json` with `{ test, env, rounds, metrics }`
- * and asserts only sanity: numbers are finite, every instrument actually measured, and each
- * scenario did what it claims. Budgets are enforced from Task 13 on (`e2e/perf/budgets.json`;
- * `node e2e/perf/compare.mjs` informs). Every metric is the median of ≥ 3 clean rounds:
+ * Every perf test records `<test>.json` with `{ test, env, rounds, metrics }`, asserts sanity
+ * (numbers are finite, every instrument actually measured, each scenario did what it claims), and
+ * ends with `assertBudgets`: every `e2e/perf/budgets.json` entry of the test is enforced and
+ * recorded in `comparison.json` (`node e2e/perf/compare.mjs` prints the same table). Every metric is the median of ≥ 3 clean rounds:
  * screenshots and CPU profiles run in an extra round that is never counted.
  * Windows are hidden (owner's rule): `env.visibilityState` and `env.rafAlive` say what the page saw.
  * Frame-pacing metrics are `null` when no frame ran; `mainBusyPct` (CDP TaskDuration) still holds.
@@ -71,6 +74,11 @@ const RESPAWN_TEST_TIMEOUT_MS = 300_000;
 
 /** Clean, counted rounds per measurement: the median needs at least 3. */
 const ROUNDS = 3;
+/**
+ * perf-four-streams runs more: its hard typingLatencyP95Ms spread 1.38 (2.6-3.6 ms) over three
+ * runs of 3 rounds, and the budget rule gives an unsettled hard metric more rounds (Task 13).
+ */
+const FOUR_STREAMS_ROUNDS = 5;
 const FOUR_PANELS = 4;
 const IDLE_CALIBRATION_MS = 3_000;
 const IDLE_WINDOW_MS = 10_000;
@@ -122,6 +130,22 @@ const CLOSE_ALL_MAX_PRESSES = 100;
 const RESPAWN_KILL_AFTER_MS = 5_000;
 const CATCH_UP_WINDOW_MS = 5_000;
 const INTERRUPTED_BY_RESTART = "Interrupted — the app restarted";
+
+/** Review Focus 1: the server is killed this long after a visible text change, inside a 32 ms coalescing window. */
+const KILL_AFTER_CHANGE_MS = 20;
+/** The kill waits for this many rendered sections, so a good share of the reply is on screen first. */
+const KILL_AFTER_SECTIONS = 3;
+const VISIBLE_CHANGE_TIMEOUT_MS = 5_000;
+const DB_FILE = "aftermath.db";
+const HEADING = /^## (.+)$/gm;
+
+/** Review Focus 4: a 5 s debugger pause of the renderer, about 4 s into four streams. */
+const STALL_AFTER_MS = 4_000;
+const STALL_MS = 5_000;
+const PAUSED_EVENT_TIMEOUT_MS = 5_000;
+const STALL_SERVER_HEAP_MAX_MB = 32;
+const STALL_CATCH_UP_LONG_TASK_MAX_MS = 200;
+const STALL_TEST_TIMEOUT_MS = 300_000;
 
 /** Metrics a hidden window may leave `null`: no frame ran, or the window never painted. */
 const NULLABLE_METRICS = new Set([
@@ -399,6 +423,7 @@ test("perf-idle", async () => {
   expect(metrics.serverCpuPct).not.toBeNull();
   expect(metrics.idleMainBusyPct).not.toBeNull();
   expectSane(metrics);
+  assertBudgets("perf-idle", metrics);
 });
 
 test("perf-startup", async () => {
@@ -487,6 +512,7 @@ test("perf-startup", async () => {
   expect(metrics.launchToConnectedMs).not.toBeNull();
   expect(metrics.launchToConnectedSeededMs).not.toBeNull();
   expectSane(metrics);
+  assertBudgets("perf-startup", metrics);
 });
 
 test("perf-four-streams", async () => {
@@ -521,8 +547,8 @@ test("perf-four-streams", async () => {
   };
   const rounds: Round[] = [];
   let threads: string[] = [];
-  // Round 0 carries the mid-stream screenshot and the CPU profile; rounds 1..ROUNDS are clean.
-  for (let round = INSTRUMENTED_ROUND; round <= ROUNDS; round++) {
+  // Round 0 carries the mid-stream screenshot and the CPU profile; rounds 1..FOUR_STREAMS_ROUNDS are clean.
+  for (let round = INSTRUMENTED_ROUND; round <= FOUR_STREAMS_ROUNDS; round++) {
     const instrumented = round === INSTRUMENTED_ROUND;
     let partial: Omit<Round, "rowsPerTurn" | "appendP95Ms" | "appendRingSamples" | "rendererHeapAfterMb"> | undefined;
     const run = async () => {
@@ -535,9 +561,27 @@ test("perf-four-streams", async () => {
         const input = panelById(page, ids[n]!).getByTestId("composer-input");
         await input.fill(`${LONG_FIXTURE} r${round}p${n + 1}`);
       }
+      for (let n = 0; n < FOUR_PANELS; n++) {
+        await expect(panelById(page, ids[n]!).getByTestId("composer-send")).toBeEnabled({ timeout: UI_TIMEOUT_MS });
+      }
+      // The four sends are clicked from inside the page in one task: four Playwright clicks each
+      // wait for actionability (scroll, two stable frames, hit test) while the earlier panels
+      // already stream, and on a loaded host that once spread them over 8.8 s (Task 13).
       const t0 = Date.now();
-      for (let n = 0; n < FOUR_PANELS; n++) await panelById(page, ids[n]!).getByTestId("composer-send").click();
+      const clicked = await page.evaluate((panelIds) => {
+        let n = 0;
+        for (const id of panelIds) {
+          const send = document.querySelector<HTMLButtonElement>(
+            `[data-testid="chat-panel"][data-panel-id="${id}"] [data-testid="composer-send"]`,
+          );
+          if (send === null || send.disabled) continue;
+          send.click();
+          n++;
+        }
+        return n;
+      }, ids);
       const sendSpreadMs = Date.now() - t0;
+      expect(clicked).toBe(FOUR_PANELS);
       const shot = instrumented
         ? sleep(MID_STREAM_SHOT_MS).then(() => screenshot(page, "perf-four-streams", "mid-stream"))
         : null;
@@ -597,7 +641,7 @@ test("perf-four-streams", async () => {
   ws.off();
 
   const clean = rounds.filter((r) => r.measured);
-  expect(clean).toHaveLength(ROUNDS);
+  expect(clean).toHaveLength(FOUR_STREAMS_ROUNDS);
   const metrics = {
     ...frameMedians(clean.map((r) => r.frame)),
     wsFramesPerSecPerStream: medianOf(clean, (r) => r.wsFramesPerSecPerStream),
@@ -617,6 +661,7 @@ test("perf-four-streams", async () => {
   perfEvidence("perf-four-streams", [{ idle, notes }, ...rounds], metrics, conditions);
   expect(clean.every((r) => r.rowsPerTurn > 0)).toBe(true);
   expectSane(metrics);
+  assertBudgets("perf-four-streams", metrics);
 });
 
 test("perf-long-thread", async () => {
@@ -763,6 +808,7 @@ test("perf-long-thread", async () => {
   expect(diag.replays.timing.count).toBeGreaterThan(0);
   expect(diag.replays.lastEvents).toBeLessThanOrEqual(diag.replays.lastRows);
   expectSane(metrics);
+  assertBudgets("perf-long-thread", metrics);
 });
 
 test("perf-soak", async () => {
@@ -925,6 +971,7 @@ test("perf-soak", async () => {
   perfEvidence("perf-soak", [{ reference, thirds, final }], metrics, conditions);
   expect(turnNo).toBe(WARMUP.turns + SOAK_THIRDS * PER_THIRD.turns);
   expectSane(metrics);
+  assertBudgets("perf-soak", metrics);
 });
 
 test("perf-respawn-under-load", async () => {
@@ -1031,4 +1078,253 @@ test("perf-respawn-under-load", async () => {
   perfEvidence("perf-respawn-under-load", rounds, metrics, conditions!);
   for (const r of rounds) expect(r.reconnectMs).toBeGreaterThan(0);
   expectSane(metrics);
+  assertBudgets("perf-respawn-under-load", metrics);
+});
+
+// ---- Review Focus tests (Task 13) ----
+
+/** The persisted `text-delta` text of the thread's last turn, its row types in seq order, and every seq of the thread. */
+function persistedOf(dataDir: string, threadId: string): { text: string; types: string[]; seqs: number[] } {
+  const db = new DatabaseSync(join(dataDir, DB_FILE), { readOnly: true });
+  try {
+    const turn = db
+      .prepare("SELECT turn_id AS t FROM messages WHERE thread_id = ? AND type = 'turn-started' ORDER BY seq DESC LIMIT 1")
+      .get(threadId) as { t: string } | undefined;
+    if (turn === undefined) return { text: "", types: [], seqs: [] };
+    const rows = db
+      .prepare("SELECT type, body FROM messages WHERE thread_id = ? AND turn_id = ? ORDER BY seq")
+      .all(threadId, turn.t) as { type: string; body: string }[];
+    const seqs = db.prepare("SELECT seq FROM messages WHERE thread_id = ? ORDER BY seq").all(threadId) as {
+      seq: number;
+    }[];
+    return {
+      text: rows
+        .filter((r) => r.type === "text-delta")
+        .map((r) => String((JSON.parse(r.body) as { text: unknown }).text))
+        .join(""),
+      types: rows.map((r) => r.type),
+      seqs: seqs.map((r) => Number(r.seq)),
+    };
+  } finally {
+    db.close();
+  }
+}
+
+/** The scripted agent's reply for `prompt`: the fixture's text steps with `{{prompt}}` filled. */
+function fixtureReply(fixture: string, prompt: string): string {
+  const parsed = JSON.parse(readFileSync(join(FIXTURES_DIR, `${fixture}.json`), "utf8")) as {
+    steps: { type: string; text?: string }[];
+  };
+  return parsed.steps
+    .filter((s) => s.type === "text")
+    .map((s) => s.text!.replaceAll("{{prompt}}", prompt))
+    .join("");
+}
+
+const headingsOf = (markdown: string): string[] => [...markdown.matchAll(HEADING)].map((m) => m[1]!.trim());
+const renderedHeadings = (reply: Locator): Promise<string[]> =>
+  reply.locator("h2").evaluateAll((hs) => hs.map((h) => h.textContent?.trim() ?? ""));
+
+test("respawn-inside-window", async () => {
+  test.setTimeout(RESPAWN_TEST_TIMEOUT_MS);
+  const dataDir = sharedDataDir();
+  const launched = await perf({ dataDir });
+  const { page } = launched;
+  await connected(page);
+  await addProject(launched, repo());
+  const pid = await appServerPid(page);
+  const prompt = `${LONG_FIXTURE} w`;
+  const expected = fixtureReply(LONG_FIXTURE, prompt);
+  // The headings are the fixture's own: what the persisted text and the screen are checked against.
+  expect(headingsOf(expected)).toHaveLength(LONG_H2);
+
+  await expect(draftPanels(page)).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  const threadId = await startIn(page, (await draftPanels(page).getAttribute("data-panel-id"))!, prompt);
+  const panel = panelOf(page, threadId);
+  await expect(page.getByTestId("turn-running")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect
+    .poll(() => assistantIn(panel).locator("h2").count(), { timeout: STREAM_DONE_TIMEOUT_MS })
+    .toBeGreaterThanOrEqual(KILL_AFTER_SECTIONS);
+
+  // A MutationObserver on the streaming reply resolves KILL_AFTER_CHANGE_MS after the next visible
+  // change; the kill follows at once, so it lands inside the coalescing window that change opened.
+  const sinceChangeMs = await page.evaluate(
+    ({ id, delay, timeout }) =>
+      new Promise<number>((resolveChange, rejectChange) => {
+        const panelEl = document.querySelector(`[data-testid="chat-panel"][data-thread-id="${id}"]`);
+        const replies = panelEl?.querySelectorAll('[data-testid="message-assistant"]');
+        const reply = replies?.[replies.length - 1];
+        if (reply === undefined) return rejectChange(new Error("no streaming reply"));
+        const giveUp = setTimeout(() => {
+          observer.disconnect();
+          rejectChange(new Error("the reply did not change"));
+        }, timeout);
+        const observer = new MutationObserver(() => {
+          observer.disconnect();
+          clearTimeout(giveUp);
+          const changedAt = performance.now();
+          setTimeout(() => resolveChange(performance.now() - changedAt), delay);
+        });
+        observer.observe(reply, { childList: true, subtree: true, characterData: true });
+      }),
+    { id: threadId, delay: KILL_AFTER_CHANGE_MS, timeout: VISIBLE_CHANGE_TIMEOUT_MS },
+  );
+  process.kill(pid, "SIGKILL");
+  const killedAt = Date.now();
+
+  // The restart's own marker is the gate: it exists only once the new server recovered the turn
+  // and the client resumed (a banner check alone could pass before the disconnect is noticed).
+  await expect(panel.getByTestId("turn-interrupted")).toHaveCount(1, { timeout: RECONNECT_TIMEOUT_MS });
+  await expect(panel.getByTestId("turn-interrupted")).toHaveText(INTERRUPTED_BY_RESTART);
+  await expect(page.getByTestId("connection-banner")).toBeHidden({ timeout: RECONNECT_TIMEOUT_MS });
+  await expect(page.getByTestId("server-status")).toHaveText(/^Connected/, { timeout: RECONNECT_TIMEOUT_MS });
+  await expect(rowOf(page, threadId)).toHaveAttribute("data-status", "idle", { timeout: RECONNECT_TIMEOUT_MS });
+  const reply = assistantIn(panel);
+  expect(await appServerPid(page)).not.toBe(pid);
+  const reconnectedMs = Date.now() - killedAt;
+
+  // Absolute: the persisted text is exactly the start of the fixture's reply.
+  const persisted = persistedOf(dataDir, threadId);
+  expect(persisted.text.length).toBeGreaterThan(0);
+  expect(persisted.text.length).toBeLessThan(expected.length);
+  expect(expected.startsWith(persisted.text)).toBe(true);
+  expect(persisted.seqs).toEqual(persisted.seqs.map((_, i) => i + 1));
+  expect(persisted.types.filter((t) => t === "turn-interrupted")).toHaveLength(1);
+  expect(persisted.types.at(-1)).toBe("turn-interrupted");
+
+  // The screen after reconnect holds exactly the persisted sections, each once, in order.
+  const persistedHeadings = headingsOf(persisted.text);
+  expect(persistedHeadings.length).toBeGreaterThanOrEqual(KILL_AFTER_SECTIONS);
+  expect(new Set(persistedHeadings).size).toBe(persistedHeadings.length);
+  const shown = await renderedHeadings(reply);
+  expect(shown).toEqual(persistedHeadings);
+  // The persisted tail is on screen: its last plain word, partial or whole.
+  const tailWord = persisted.text.trim().split(/\s+/).filter((w) => /^[A-Za-z]+$/.test(w)).at(-1);
+  expect(tailWord).toBeDefined();
+  const reconnectedText = await reply.innerText();
+  expect(reconnectedText).toContain(tailWord!);
+  await screenshot(page, "respawn-inside-window", "reconnected");
+
+  // A restarted app renders from the persisted rows alone: the reconnected view must equal it.
+  await launched.app.close();
+  const fresh = await perf({ dataDir });
+  await connected(fresh.page);
+  if ((await panelOf(fresh.page, threadId).count()) === 0) await rowOf(fresh.page, threadId).click();
+  const freshReply = assistantIn(panelOf(fresh.page, threadId));
+  await expect(panelOf(fresh.page, threadId).getByTestId("turn-interrupted")).toHaveText(INTERRUPTED_BY_RESTART, {
+    timeout: UI_TIMEOUT_MS,
+  });
+  await expect(freshReply).toHaveText(reconnectedText, { useInnerText: true, timeout: UI_TIMEOUT_MS });
+  expect(await renderedHeadings(freshReply)).toEqual(persistedHeadings);
+  await screenshot(fresh.page, "respawn-inside-window", "relaunched");
+
+  perfReporter.evidence("respawn-inside-window", {
+    test: "respawn-inside-window",
+    fixture: LONG_FIXTURE,
+    killSignal: "SIGKILL",
+    killAfterChangeMs: KILL_AFTER_CHANGE_MS,
+    measuredChangeToTimerMs: sinceChangeMs,
+    reconnectedMs,
+    persistedChars: persisted.text.length,
+    fixtureChars: expected.length,
+    persistedIsPrefix: true,
+    threadSeqsGapless: true,
+    persistedSections: persistedHeadings.length,
+    renderedSections: shown.length,
+    repeatedSections: 0,
+    reconnectedInnerTextChars: reconnectedText.length,
+    relaunchedEqualsReconnected: true,
+  });
+});
+
+test("stall-and-catch-up", async () => {
+  test.setTimeout(STALL_TEST_TIMEOUT_MS);
+  const launched = await perfWithProject();
+  const { page } = launched;
+  const cdp = await openCdp(page);
+  const ids = await fourDrafts(page);
+  for (let n = 0; n < FOUR_PANELS; n++) {
+    await panelById(page, ids[n]!).getByTestId("composer-input").fill(`${LONG_FIXTURE} s${n + 1}`);
+  }
+  const t0 = Date.now();
+  for (let n = 0; n < FOUR_PANELS; n++) await panelById(page, ids[n]!).getByTestId("composer-send").click();
+  const threads: string[] = [];
+  for (const id of ids) {
+    await expect(panelById(page, id)).toHaveAttribute("data-thread-id", /.+/, { timeout: UI_TIMEOUT_MS });
+    threads.push((await panelById(page, id).getAttribute("data-thread-id"))!);
+  }
+  await sleep(Math.max(0, t0 + STALL_AFTER_MS - Date.now()));
+  await expect(page.getByTestId("turn-running")).toHaveCount(FOUR_PANELS);
+
+  const before = await serverDiagnostics(page, true);
+  const offset = await clockOffset(page);
+  const timeOrigin = await page.evaluate(() => performance.timeOrigin);
+  const serverPidNow = await appServerPid(page);
+  await startFrameProbe(page, cdp);
+
+  // Freeze the renderer's JS for STALL_MS while the four streams keep coming.
+  const paused = new Promise<void>((resolvePaused, rejectPaused) => {
+    const timer = setTimeout(() => rejectPaused(new Error("Debugger.paused never fired")), PAUSED_EVENT_TIMEOUT_MS);
+    cdp.once("Debugger.paused", () => {
+      clearTimeout(timer);
+      resolvePaused();
+    });
+  });
+  await cdp.send("Debugger.enable");
+  await cdp.send("Debugger.pause");
+  await paused;
+  const pausedAt = Date.now();
+  await sleep(STALL_MS);
+  const serverRssPausedMb = serverRssMb(serverPidNow);
+  await cdp.send("Debugger.resume");
+  const resumedAt = Date.now();
+  await cdp.send("Debugger.disable");
+  const after = await serverDiagnostics(page, true);
+  await screenshot(page, "stall-and-catch-up", "resumed");
+  await sleep(CATCH_UP_WINDOW_MS);
+  // Only tasks that started after the resume: the paused task itself holds the 5 s pause.
+  const catchUp = await stopFrameProbe(page, { since: resumedAt + offset - timeOrigin });
+  expectInstrumented(catchUp);
+  // The window really opens at the resume: a `since` on the wrong clock would shrink it to nothing.
+  expect(catchUp.durationMs).toBeGreaterThanOrEqual(CATCH_UP_WINDOW_MS);
+  expect(catchUp.frames).toBeGreaterThan(0);
+
+  await expect(page.getByTestId("turn-running")).toHaveCount(0, { timeout: STREAM_DONE_TIMEOUT_MS });
+  for (let n = 0; n < FOUR_PANELS; n++) {
+    const panel = panelOf(page, threads[n]!);
+    await completedIn(panel);
+    const reply = assistantIn(panel);
+    await expect(reply).toContainText(`Long ${LONG_FIXTURE} s${n + 1}:`);
+    await expect(reply.locator("h2")).toHaveCount(LONG_H2);
+    await expect(reply.locator("pre")).toHaveCount(LONG_PRE);
+    await expect(reply.locator("table")).toHaveCount(LONG_TABLES);
+    await expect(reply.locator("li")).toHaveCount(LONG_LI);
+  }
+  await screenshot(page, "stall-and-catch-up", "done");
+
+  const serverHeapGrowthMb = toMb(after.memory.heapUsed - before.memory.heapUsed);
+  perfReporter.evidence("stall-and-catch-up", {
+    test: "stall-and-catch-up",
+    fixture: LONG_FIXTURE,
+    panels: FOUR_PANELS,
+    stallAfterMs: pausedAt - t0,
+    stallMs: resumedAt - pausedAt,
+    serverHeapBeforeMb: toMb(before.memory.heapUsed),
+    serverHeapAfterMb: toMb(after.memory.heapUsed),
+    serverHeapGrowthMb,
+    serverHeapMaxMb: STALL_SERVER_HEAP_MAX_MB,
+    serverRssBeforeMb: toMb(before.memory.rss),
+    serverRssPausedMb,
+    serverRssAfterMb: toMb(after.memory.rss),
+    catchUpWindowMs: catchUp.durationMs,
+    catchUpFrames: catchUp.frames,
+    catchUpLongTaskMaxMs: catchUp.longTaskMaxMs,
+    catchUpLongTasks50: catchUp.longTasks50,
+    catchUpLongTasks100: catchUp.longTasks100,
+    catchUpMainBusyPct: catchUp.mainBusyPct,
+    catchUpLongTaskBudgetMs: STALL_CATCH_UP_LONG_TASK_MAX_MS,
+    completedReplies: FOUR_PANELS,
+  });
+  expect(serverHeapGrowthMb).toBeLessThanOrEqual(STALL_SERVER_HEAP_MAX_MB);
+  expect(catchUp.longTaskMaxMs).toBeLessThanOrEqual(STALL_CATCH_UP_LONG_TASK_MAX_MS);
 });

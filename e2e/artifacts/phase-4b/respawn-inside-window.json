@@ -1,0 +1,17 @@
+{
+  "test": "respawn-inside-window",
+  "fixture": "stream-perf",
+  "killSignal": "SIGKILL",
+  "killAfterChangeMs": 20,
+  "measuredChangeToTimerMs": 21.300000071525574,
+  "reconnectedMs": 2353,
+  "persistedChars": 2100,
+  "fixtureChars": 12063,
+  "persistedIsPrefix": true,
+  "threadSeqsGapless": true,
+  "persistedSections": 3,
+  "renderedSections": 3,
+  "repeatedSections": 0,
+  "reconnectedInnerTextChars": 2037,
+  "relaunchedEqualsReconnected": true
+}

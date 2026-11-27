@@ -73,7 +73,7 @@ const NULL_SHOWN = "null";
 /** A hard budget whose metric came back `null`: a dead instrument, reported as a failure. */
 const NULL_ON_HARD = "NULL";
 const fmt = (n) => (typeof n === "number" ? String(Number(n.toFixed(DECIMALS))) : n === null ? NULL_SHOWN : NONE);
-const keys = [...new Set([...Object.keys(now), ...Object.keys(budgets).filter((k) => !k.startsWith("$"))])].sort();
+const keys = [...new Set([...Object.keys(now), ...Object.keys(budgets).filter((k) => !k.startsWith("$") && !k.startsWith("_"))])].sort();
 const rows = [["metric", "baseline", "now", "Δ%", "budget", "ok"]];
 for (const key of keys) {
   const b = budgets[key];

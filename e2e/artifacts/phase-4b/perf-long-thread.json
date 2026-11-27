@@ -1,0 +1,164 @@
+{
+  "test": "perf-long-thread",
+  "env": {
+    "cpuModel": "Apple M4",
+    "cores": 10,
+    "arch": "arm64",
+    "memoryGb": 24,
+    "macos": "26.5",
+    "windowMode": "hidden",
+    "visibilityState": "visible",
+    "documentHidden": false,
+    "hasFocus": true,
+    "rafAlive": true
+  },
+  "rounds": [
+    {
+      "warmupOpenMs": 176.10000002384186,
+      "reference": {
+        "usedBytes": 27389436,
+        "totalBytes": 28672000,
+        "nodes": 134,
+        "documents": 1,
+        "jsEventListeners": 488
+      },
+      "opens": [
+        {
+          "openMs": 36.60000002384186,
+          "openHeapDeltaMb": 1.2873954772949219,
+          "openDomNodes": 1191,
+          "closeHeapDeltaMb": 0.566925048828125
+        },
+        {
+          "openMs": 36.59999990463257,
+          "openHeapDeltaMb": 1.4922370910644531,
+          "openDomNodes": 1191,
+          "closeHeapDeltaMb": 0.7679176330566406
+        },
+        {
+          "openMs": 31.299999952316284,
+          "openHeapDeltaMb": 1.624267578125,
+          "openDomNodes": 1191,
+          "closeHeapDeltaMb": 0.8952255249023438
+        },
+        {
+          "openMs": 36.90000009536743,
+          "openHeapDeltaMb": 1.8084144592285156,
+          "openDomNodes": 1191,
+          "closeHeapDeltaMb": 1.0696945190429688
+        },
+        {
+          "openMs": 34.300000071525574,
+          "openHeapDeltaMb": 1.85980224609375,
+          "openDomNodes": 1191,
+          "closeHeapDeltaMb": 1.2118492126464844
+        }
+      ]
+    },
+    {
+      "frame": {
+        "durationMs": 9332.099999904633,
+        "frames": 1115,
+        "frameP50Ms": 8.300000000001091,
+        "frameP95Ms": 9.200000000000728,
+        "droppedFramePct": 0,
+        "longTasks50": 0,
+        "longTasks100": 0,
+        "longTaskMaxMs": 0,
+        "longTaskTotalMs": 0,
+        "loafMaxBlockingMs": 0,
+        "typingLatencyP95Ms": null,
+        "typingLatencyMaxMs": null,
+        "keyToFrameP95Ms": null,
+        "keystrokes": 0,
+        "rafAlive": true,
+        "mainBusyMs": 1902.278,
+        "mainBusyPct": 20.38424363240257,
+        "observed": [
+          "longtask",
+          "long-animation-frame"
+        ]
+      },
+      "wheels": 160
+    },
+    {
+      "frame": {
+        "durationMs": 9337.099999904633,
+        "frames": 1120,
+        "frameP50Ms": 8.299999999999272,
+        "frameP95Ms": 9.19999999999709,
+        "droppedFramePct": 0,
+        "longTasks50": 0,
+        "longTasks100": 0,
+        "longTaskMaxMs": 0,
+        "longTaskTotalMs": 0,
+        "loafMaxBlockingMs": 0,
+        "typingLatencyP95Ms": null,
+        "typingLatencyMaxMs": null,
+        "keyToFrameP95Ms": null,
+        "keystrokes": 0,
+        "rafAlive": true,
+        "mainBusyMs": 1594.8210000000006,
+        "mainBusyPct": 17.080474665755855,
+        "observed": [
+          "longtask",
+          "long-animation-frame"
+        ]
+      },
+      "wheels": 160
+    },
+    {
+      "frame": {
+        "durationMs": 9337.299999952316,
+        "frames": 1120,
+        "frameP50Ms": 8.299999999999272,
+        "frameP95Ms": 9.19999999999709,
+        "droppedFramePct": 0,
+        "longTasks50": 0,
+        "longTasks100": 0,
+        "longTaskMaxMs": 0,
+        "longTaskTotalMs": 0,
+        "loafMaxBlockingMs": 0,
+        "typingLatencyP95Ms": null,
+        "typingLatencyMaxMs": null,
+        "keyToFrameP95Ms": null,
+        "keystrokes": 0,
+        "rafAlive": true,
+        "mainBusyMs": 1590.7619999999997,
+        "mainBusyPct": 17.036638000365453,
+        "observed": [
+          "longtask",
+          "long-animation-frame"
+        ]
+      },
+      "wheels": 160
+    },
+    {
+      "replays": {
+        "timing": {
+          "count": 9,
+          "p50Ms": 0.10737499999959255,
+          "p95Ms": 85.48670799999996,
+          "maxMs": 85.48670799999996
+        },
+        "lastRows": 0,
+        "lastEvents": 0
+      }
+    }
+  ],
+  "metrics": {
+    "openMs": 36.59999990463257,
+    "openHeapDeltaMb": 1.624267578125,
+    "openDomNodes": 1191,
+    "closeHeapDeltaMb": 0.8952255249023438,
+    "closeHeapDriftMb": 0.6449241638183594,
+    "scrollLongTasks50": 0,
+    "scrollFrameP95Ms": 9.19999999999709,
+    "scrollMainBusyPct": 17.080474665755855,
+    "replayMsP95": 85.48670799999996,
+    "replayEvents": 0,
+    "grantMountsAfterClose": 0,
+    "seededRows": 69491,
+    "wheels": 160
+  }
+}

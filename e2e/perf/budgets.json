@@ -1,57 +1,294 @@
 {
   "$comment": "Phase 4b budgets, keyed <test>.<metric>. Limit = max, or factor x the value of relativeTo (a metric key or \"baseline\"); with floor, the limit is never below floor (max of the two). alt: the entry also passes when that other metric is <= its max. hard = the owner's own line, never relaxed. Enforced from Task 13; compare.mjs only informs.",
-  "perf-idle.rafCallsPerSec": { "max": 1, "unit": "calls/s", "hard": false },
-  "perf-idle.rendererCpuPct": { "max": 1, "unit": "%", "hard": false },
-  "perf-idle.mainCpuPct": { "max": 1, "unit": "%", "hard": false },
-  "perf-idle.serverCpuPct": { "max": 1, "unit": "%", "hard": false },
-  "perf-idle.longTasks": { "max": 0, "unit": "count", "hard": false },
-
-  "perf-four-streams.longTasks50": { "max": 0, "unit": "count", "hard": true },
-  "perf-four-streams.loafMaxBlockingMs": { "max": 50, "unit": "ms", "hard": false },
-  "perf-four-streams.frameP95Ms": { "relativeTo": "perf-idle.idleFrameP50Ms", "factor": 1.25, "unit": "ms", "hard": false },
-  "perf-four-streams.droppedFramePct": { "max": 5, "unit": "%", "hard": false },
-  "perf-four-streams.typingLatencyP95Ms": { "max": 16, "unit": "ms", "hard": true },
-  "perf-four-streams.typingLatencyMaxMs": { "max": 50, "unit": "ms", "hard": false },
-  "perf-four-streams.keyToFrameP95Ms": { "max": 33, "unit": "ms", "hard": false },
-  "perf-four-streams.wsFramesPerSecPerStream": { "max": 35, "unit": "frames/s", "hard": false },
-  "perf-four-streams.rowsPerTurn": { "relativeTo": "baseline", "factor": 0.5, "relaxedFrom": 0.25, "reason": "Owner ruling (Task 5): DELTA_COALESCE_MS stays 32 for smooth streaming; rows are bounded below by stream length / window (measured 415-430 at 32 ms vs 1006 baseline), so 0.25x needs a ~64 ms window.", "unit": "rows", "hard": false },
-  "perf-four-streams.appendP95Ms": { "max": 5, "unit": "ms", "hard": false },
-
-  "perf-long-thread.openMs": { "max": 800, "unit": "ms", "hard": false },
-  "perf-long-thread.openDomNodes": { "max": 8000, "unit": "nodes", "hard": false },
-  "perf-long-thread.openHeapDeltaMb": { "max": 60, "unit": "MB", "hard": false },
-  "perf-long-thread.scrollLongTasks50": { "max": 0, "unit": "count", "hard": false },
-  "perf-long-thread.scrollFrameP95Ms": { "relativeTo": "perf-idle.idleFrameP50Ms", "factor": 1.25, "unit": "ms", "hard": false },
-  "perf-long-thread.closeHeapDeltaMb": { "max": 4, "unit": "MB", "hard": true },
-  "perf-long-thread.replayMsP95": { "max": 150, "unit": "ms", "hard": false },
-
-  "perf-soak.heapGrowthPct": { "max": 10, "unit": "%", "hard": true, "alt": { "metric": "perf-soak.heapGrowthMb", "max": 4 } },
-  "perf-soak.domNodesGrowthPct": { "max": 5, "unit": "%", "hard": true },
-  "perf-soak.listenersGrowth": { "relativeTo": "perf-soak.listenersBaseline", "factor": 0.02, "floor": 10, "unit": "count", "hard": true },
-  "perf-soak.serverHeapGrowthMb": { "relativeTo": "perf-soak.serverHeapBaselineMb", "factor": 0.1, "floor": 4, "unit": "MB", "hard": true },
-  "perf-soak.serverRssGrowthMb": { "max": 30, "unit": "MB", "hard": false },
-  "perf-soak.serverHubEntries": { "max": 0, "unit": "count", "hard": true },
-  "perf-soak.serverHubSubscribers": { "max": 0, "unit": "count", "hard": true },
-  "perf-soak.serverStatuses": { "max": 0, "unit": "count", "hard": true },
-  "perf-soak.serverTurns": { "max": 0, "unit": "count", "hard": true },
-  "perf-soak.serverApprovalsPending": { "max": 0, "unit": "count", "hard": true },
-  "perf-soak.serverApprovalsOpenTurns": { "max": 0, "unit": "count", "hard": true },
-  "perf-soak.serverUploads": { "max": 0, "unit": "count", "hard": true },
-  "perf-soak.rendererThreadEntries": { "max": 8, "unit": "count", "hard": true },
-  "perf-soak.rendererLiveThreads": { "max": 0, "unit": "count", "hard": true },
-  "perf-soak.rendererProjectHeads": { "max": 0, "unit": "count", "hard": true },
-  "perf-soak.rendererGrantMounts": { "max": 0, "unit": "count", "hard": true },
-  "perf-soak.rendererKeptText": { "max": 0, "unit": "count", "hard": true },
-  "perf-soak.rendererTraySlots": { "max": 0, "unit": "count", "hard": true },
-  "perf-soak.rendererObjectUrls": { "max": 0, "unit": "count", "hard": true },
-  "perf-soak.rendererClaimedThreads": { "max": 0, "unit": "count", "hard": true },
-  "perf-soak.rendererConnectionRegistrationsGrowth": { "max": 0, "unit": "count", "hard": true },
-
-  "perf-startup.launchToFcpMs": { "max": 900, "unit": "ms", "hard": false },
-  "perf-startup.launchToConnectedMs": { "max": 1500, "unit": "ms", "hard": false },
-  "perf-startup.launchToConnectedSeededMs": { "max": 1700, "unit": "ms", "hard": false },
-
-  "perf-respawn-under-load.reconnectMs": { "max": 4000, "unit": "ms", "hard": false },
-  "perf-respawn-under-load.catchUpLongTaskMaxMs": { "max": 100, "unit": "ms", "hard": false },
-  "perf-respawn-under-load.duplicatedBlocks": { "max": 0, "unit": "count", "hard": true }
+  "_meta": {
+    "finalisedBy": "Task 13",
+    "machine": {
+      "cpu": "Apple M4",
+      "cores": 10,
+      "memGb": 24,
+      "os": "macOS 26.5 arm64",
+      "electron": "45.5.0"
+    },
+    "windowMode": "hidden (AFTERMATH_E2E_HIDDEN=1; rAF alive at the display rate, idleFrameP50Ms 8.3)",
+    "runCommit": "b38741e + Task 13 working tree",
+    "calibration": "3 runs of --grep perf- (all 6 passed each time), then 3 runs of perf-four-streams + perf-long-thread after the four-streams round increase; host load average 14-22 throughout (a VM and an emulator outside this repo)",
+    "rule": "Global Constraints budget rule. Rule 5 (tighten to ceil(median x 1.5) when median < target/2) is applied only to non-H metrics whose run-to-run spread is <= 1.3: an H line is the owner's own number and a tightened H could never be loosened again under rule 4; an unsettled metric is kept at its target (still enforced, stricter than informational)."
+  },
+  "perf-idle.rafCallsPerSec": {
+    "max": 1,
+    "unit": "calls/s",
+    "hard": false,
+    "note": "Rule 5 not applied: at a median of 0, ceil(0 x 1.5) = 0 is zero tolerance, not a margin. Task 13's first full run failed exactly that on perf-four-streams.loafMaxBlockingMs (1.4 ms against 0), so every zero-median tightening went back to its target. Still enforced."
+  },
+  "perf-idle.rendererCpuPct": {
+    "max": 1,
+    "unit": "%",
+    "hard": false
+  },
+  "perf-idle.mainCpuPct": {
+    "max": 1,
+    "unit": "%",
+    "hard": false
+  },
+  "perf-idle.serverCpuPct": {
+    "max": 1,
+    "unit": "%",
+    "hard": false
+  },
+  "perf-idle.longTasks": {
+    "max": 0,
+    "unit": "count",
+    "hard": false
+  },
+  "perf-four-streams.longTasks50": {
+    "max": 0,
+    "unit": "count",
+    "hard": true
+  },
+  "perf-four-streams.loafMaxBlockingMs": {
+    "max": 50,
+    "unit": "ms",
+    "hard": false,
+    "note": "Rule 5 not applied: at a median of 0, ceil(0 x 1.5) = 0 is zero tolerance, not a margin. Task 13's first full run failed exactly that on perf-four-streams.loafMaxBlockingMs (1.4 ms against 0), so every zero-median tightening went back to its target. Still enforced."
+  },
+  "perf-four-streams.frameP95Ms": {
+    "relativeTo": "perf-idle.idleFrameP50Ms",
+    "factor": 1.25,
+    "unit": "ms",
+    "hard": false
+  },
+  "perf-four-streams.droppedFramePct": {
+    "max": 5,
+    "unit": "%",
+    "hard": false,
+    "note": "Not tightened (median 0.69 %): near zero, spread 3.3 (0.39-2.19). Kept at 5 %, enforced."
+  },
+  "perf-four-streams.typingLatencyP95Ms": {
+    "max": 16,
+    "unit": "ms",
+    "hard": true,
+    "note": "H, owner's line. Spread 1.38 over 3 runs (2.6-3.6 ms), 2.9 / 4.9 after 5 rounds: host noise at a third of the line. More rounds given (FOUR_STREAMS_ROUNDS = 5); never informational."
+  },
+  "perf-four-streams.typingLatencyMaxMs": {
+    "max": 50,
+    "unit": "ms",
+    "hard": false,
+    "note": "Not tightened (median 10.6 ms): a max over 120 keys, spread 1.57. Kept at 50 ms, enforced."
+  },
+  "perf-four-streams.keyToFrameP95Ms": {
+    "max": 12,
+    "unit": "ms",
+    "hard": false,
+    "tightenedFrom": 33,
+    "reason": "Rule 5: median 7.7 ms, spread 1.03; ceil(median x 1.5)."
+  },
+  "perf-four-streams.wsFramesPerSecPerStream": {
+    "max": 35,
+    "unit": "frames/s",
+    "hard": false
+  },
+  "perf-four-streams.rowsPerTurn": {
+    "relativeTo": "baseline",
+    "factor": 0.5,
+    "relaxedFrom": 0.25,
+    "reason": "Owner ruling (Task 5): DELTA_COALESCE_MS stays 32 for smooth streaming; rows are bounded below by stream length / window (measured 415-430 at 32 ms vs 1006 baseline), so 0.25x needs a ~64 ms window.",
+    "unit": "rows",
+    "hard": false
+  },
+  "perf-four-streams.appendP95Ms": {
+    "max": 1,
+    "unit": "ms",
+    "hard": false,
+    "tightenedFrom": 5,
+    "reason": "Rule 5: median 0.33 ms, spread 1.19; ceil(median x 1.5)."
+  },
+  "perf-long-thread.openMs": {
+    "max": 800,
+    "unit": "ms",
+    "hard": false,
+    "note": "Not tightened (median 36.5 ms): unsettled, run medians 220.6 / 36.5 / 35.5 / 35 / 31 / 41 (spread 6.2); one run had opens of 2570 and 894 ms. Kept at the 800 ms target, enforced."
+  },
+  "perf-long-thread.openDomNodes": {
+    "max": 1787,
+    "unit": "nodes",
+    "hard": false,
+    "tightenedFrom": 8000,
+    "reason": "Rule 5: median 1191 nodes, spread 1.00; ceil(median x 1.5)."
+  },
+  "perf-long-thread.openHeapDeltaMb": {
+    "max": 3,
+    "unit": "MB",
+    "hard": false,
+    "tightenedFrom": 60,
+    "reason": "Rule 5: median 1.61 MB, spread 1.04; ceil(median x 1.5)."
+  },
+  "perf-long-thread.scrollLongTasks50": {
+    "max": 0,
+    "unit": "count",
+    "hard": false
+  },
+  "perf-long-thread.scrollFrameP95Ms": {
+    "relativeTo": "perf-idle.idleFrameP50Ms",
+    "factor": 1.25,
+    "unit": "ms",
+    "hard": false
+  },
+  "perf-long-thread.closeHeapDeltaMb": {
+    "max": 4,
+    "unit": "MB",
+    "hard": true
+  },
+  "perf-long-thread.replayMsP95": {
+    "max": 150,
+    "unit": "ms",
+    "hard": false,
+    "note": "Not tightened (median 95.3 ms > target/2); spread 1.44 (92-133 ms)."
+  },
+  "perf-soak.heapGrowthPct": {
+    "max": 10,
+    "unit": "%",
+    "hard": true,
+    "alt": {
+      "metric": "perf-soak.heapGrowthMb",
+      "max": 4
+    }
+  },
+  "perf-soak.domNodesGrowthPct": {
+    "max": 5,
+    "unit": "%",
+    "hard": true
+  },
+  "perf-soak.listenersGrowth": {
+    "relativeTo": "perf-soak.listenersBaseline",
+    "factor": 0.02,
+    "floor": 10,
+    "unit": "count",
+    "hard": true
+  },
+  "perf-soak.serverHeapGrowthMb": {
+    "relativeTo": "perf-soak.serverHeapBaselineMb",
+    "factor": 0.1,
+    "floor": 4,
+    "unit": "MB",
+    "hard": true
+  },
+  "perf-soak.serverRssGrowthMb": {
+    "max": 30,
+    "unit": "MB",
+    "hard": false,
+    "note": "Not tightened (median 2.41 MB): RSS moves both ways (-8.28 / 2.41 / 3.2). Kept at 30 MB, enforced."
+  },
+  "perf-soak.serverHubEntries": {
+    "max": 0,
+    "unit": "count",
+    "hard": true
+  },
+  "perf-soak.serverHubSubscribers": {
+    "max": 0,
+    "unit": "count",
+    "hard": true
+  },
+  "perf-soak.serverStatuses": {
+    "max": 0,
+    "unit": "count",
+    "hard": true
+  },
+  "perf-soak.serverTurns": {
+    "max": 0,
+    "unit": "count",
+    "hard": true
+  },
+  "perf-soak.serverApprovalsPending": {
+    "max": 0,
+    "unit": "count",
+    "hard": true
+  },
+  "perf-soak.serverApprovalsOpenTurns": {
+    "max": 0,
+    "unit": "count",
+    "hard": true
+  },
+  "perf-soak.serverUploads": {
+    "max": 0,
+    "unit": "count",
+    "hard": true
+  },
+  "perf-soak.rendererThreadEntries": {
+    "max": 8,
+    "unit": "count",
+    "hard": true
+  },
+  "perf-soak.rendererLiveThreads": {
+    "max": 0,
+    "unit": "count",
+    "hard": true
+  },
+  "perf-soak.rendererProjectHeads": {
+    "max": 0,
+    "unit": "count",
+    "hard": true
+  },
+  "perf-soak.rendererGrantMounts": {
+    "max": 0,
+    "unit": "count",
+    "hard": true
+  },
+  "perf-soak.rendererKeptText": {
+    "max": 0,
+    "unit": "count",
+    "hard": true
+  },
+  "perf-soak.rendererTraySlots": {
+    "max": 0,
+    "unit": "count",
+    "hard": true
+  },
+  "perf-soak.rendererObjectUrls": {
+    "max": 0,
+    "unit": "count",
+    "hard": true
+  },
+  "perf-soak.rendererClaimedThreads": {
+    "max": 0,
+    "unit": "count",
+    "hard": true
+  },
+  "perf-soak.rendererConnectionRegistrationsGrowth": {
+    "max": 0,
+    "unit": "count",
+    "hard": true
+  },
+  "perf-startup.launchToFcpMs": {
+    "max": 900,
+    "unit": "ms",
+    "hard": false
+  },
+  "perf-startup.launchToConnectedMs": {
+    "max": 1500,
+    "unit": "ms",
+    "hard": false,
+    "note": "Rule 5 not applied: launch time follows host load, not the app. The targeted calibration (median 465.75 ms) tightened it to 699, and the full run under load average ~20 measured 813.7 ms. Kept at the target, enforced. Concern recorded: the full-run value is above the quiet-host baseline."
+  },
+  "perf-startup.launchToConnectedSeededMs": {
+    "max": 1700,
+    "unit": "ms",
+    "hard": false,
+    "note": "Rule 5 not applied: launch time follows host load, not the app. The targeted calibration (median 472.3 ms) tightened it to 709, and the full run under load average ~20 measured 676.9 ms. Kept at the target, enforced. Concern recorded: the full-run value is above the quiet-host baseline."
+  },
+  "perf-respawn-under-load.reconnectMs": {
+    "max": 4000,
+    "unit": "ms",
+    "hard": false
+  },
+  "perf-respawn-under-load.catchUpLongTaskMaxMs": {
+    "max": 100,
+    "unit": "ms",
+    "hard": false,
+    "note": "Rule 5 not applied: at a median of 0, ceil(0 x 1.5) = 0 is zero tolerance, not a margin. Task 13's first full run failed exactly that on perf-four-streams.loafMaxBlockingMs (1.4 ms against 0), so every zero-median tightening went back to its target. Still enforced."
+  },
+  "perf-respawn-under-load.duplicatedBlocks": {
+    "max": 0,
+    "unit": "count",
+    "hard": true
+  }
 }

@@ -1,18 +1,18 @@
 {
   "boxesBefore": {
-    "9c854d48-db21-47f9-a6ff-31ec69544000": {
+    "42ade4c5-de24-4e37-88bc-f0b889cc6097": {
       "x": 260,
       "y": 64,
       "width": 440,
       "height": 836
     },
-    "2959e231-ee42-4039-9643-3e4f42ca38e1": {
+    "82aed92e-f0a8-4b86-93d7-be07f9709761": {
       "x": 700,
       "y": 64,
       "width": 740,
       "height": 400
     },
-    "f0d9622c-a133-41a0-b8ab-c2d469e502d4": {
+    "e5e4f8d0-e118-43f8-aa1e-7072b9adef12": {
       "x": 700,
       "y": 500,
       "width": 740,
@@ -20,19 +20,19 @@
     }
   },
   "boxesAfter": {
-    "9c854d48-db21-47f9-a6ff-31ec69544000": {
+    "42ade4c5-de24-4e37-88bc-f0b889cc6097": {
       "x": 260,
       "y": 64,
       "width": 440,
       "height": 836
     },
-    "2959e231-ee42-4039-9643-3e4f42ca38e1": {
+    "82aed92e-f0a8-4b86-93d7-be07f9709761": {
       "x": 700,
       "y": 64,
       "width": 740,
       "height": 400
     },
-    "f0d9622c-a133-41a0-b8ab-c2d469e502d4": {
+    "e5e4f8d0-e118-43f8-aa1e-7072b9adef12": {
       "x": 700,
       "y": 500,
       "width": 740,
@@ -42,20 +42,20 @@
   "maxDelta": 0,
   "tabsBefore": [
     [
-      "9c854d48-db21-47f9-a6ff-31ec69544000",
+      "42ade4c5-de24-4e37-88bc-f0b889cc6097",
       "draft"
     ],
     [
-      "2959e231-ee42-4039-9643-3e4f42ca38e1"
+      "82aed92e-f0a8-4b86-93d7-be07f9709761"
     ],
     [
-      "f0d9622c-a133-41a0-b8ab-c2d469e502d4"
+      "e5e4f8d0-e118-43f8-aa1e-7072b9adef12"
     ]
   ],
-  "activeBefore": "2959e231-ee42-4039-9643-3e4f42ca38e1",
+  "activeBefore": "82aed92e-f0a8-4b86-93d7-be07f9709761",
   "sashDraggedPx": 150,
-  "updatedAtBefore": "2026-11-27T07:32:42.128Z",
-  "updatedAtAfterRestore": "2026-11-27T07:32:42.128Z",
+  "updatedAtBefore": "2026-11-27T16:19:10.746Z",
+  "updatedAtAfterRestore": "2026-11-27T16:19:10.746Z",
   "bodyChangedAfterRestore": false,
   "updatedAtUnchanged": true
 }

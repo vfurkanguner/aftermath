@@ -1,0 +1,33 @@
+{
+  "test": "upgrade-path-builds-index",
+  "env": {
+    "cpuModel": "Apple M4",
+    "cores": 10,
+    "arch": "arm64",
+    "memoryGb": 24,
+    "macos": "26.5",
+    "windowMode": "hidden",
+    "visibilityState": "visible",
+    "documentHidden": false,
+    "hasFocus": true,
+    "rafAlive": true
+  },
+  "rounds": [
+    {
+      "steady": {
+        "serverReadyMs": 241,
+        "connectedMs": 500.300048828125
+      },
+      "upgrade": {
+        "serverReadyMs": 261,
+        "connectedMs": 494.60009765625
+      }
+    }
+  ],
+  "metrics": {
+    "seededRows": 69491,
+    "steadyServerReadyMs": 241,
+    "upgradeServerReadyMs": 261,
+    "oneTimeMigrationCostMs": 20
+  }
+}

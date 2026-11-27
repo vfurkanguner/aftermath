@@ -1,0 +1,9 @@
+{
+  "test": "stream-failure-keeps-text",
+  "fixture": "crash-mid-window",
+  "persistedChars": 199,
+  "expectedChars": 199,
+  "exact": true,
+  "deltaRows": 3,
+  "failedRows": 1
+}

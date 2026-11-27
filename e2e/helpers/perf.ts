@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { expect } from "@playwright/test";
 import { DatabaseSync } from "node:sqlite";
 import { arch, cpus, release, totalmem } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -716,6 +717,123 @@ export function perfEnv(): Record<string, string | number> {
     memoryGb: Math.round(totalmem() / (BYTES_PER_MB * KB_PER_MB)),
     macos: macosVersion(),
   };
+}
+
+// ---------------------------------------------------------------- budgets
+
+const BUDGETS_FILE = resolve(here, "../perf/budgets.json");
+const BASELINE_FILE = resolve(here, "../perf/baseline.json");
+const COMPARISON_FILE = "comparison.json";
+const BASELINE_REF = "baseline";
+
+/** One entry of `e2e/perf/budgets.json` (see its `$comment`). */
+type Budget = {
+  max?: number;
+  relativeTo?: string;
+  factor?: number;
+  floor?: number;
+  alt?: { metric: string; max: number };
+  hard?: boolean;
+  informational?: boolean;
+  relaxedFrom?: number;
+  tightenedFrom?: number;
+  reason?: string;
+  unit?: string;
+};
+
+/** One row of `comparison.json`: a budget, what this run measured, and whether it held. */
+export type ComparisonRow = {
+  metric: string;
+  baseline: number | null;
+  value: number | null;
+  budget: number | null;
+  ok: boolean;
+  hard: boolean;
+  informational?: true;
+  relaxedFrom?: number;
+  tightenedFrom?: number;
+  reason?: string;
+};
+
+const readJsonFile = (path: string): unknown => JSON.parse(readFileSync(path, "utf8"));
+
+/** `baseline.json`'s medians, keyed `<test>.<metric>`. */
+function baselineMedians(): Record<string, number> {
+  const json = readJsonFile(BASELINE_FILE) as { metrics?: Record<string, { median?: unknown }> };
+  const out: Record<string, number> = {};
+  for (const [key, v] of Object.entries(json.metrics ?? {})) if (typeof v.median === "number") out[key] = v.median;
+  return out;
+}
+
+/** A metric of another test, from this run's `<test>.json` artifact; `null` when that test did not run. */
+function thisRunMetric(key: string): number | null {
+  const dot = key.indexOf(".");
+  const file = join(perfReporter.artifactDir, `${key.slice(0, dot)}.json`);
+  if (!existsSync(file)) return null;
+  const v = (readJsonFile(file) as { metrics?: Record<string, unknown> }).metrics?.[key.slice(dot + 1)];
+  return typeof v === "number" ? v : null;
+}
+
+const numberOrNull = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
+/**
+ * Enforces every `budgets.json` entry of `test` against `metrics` (the test's medians), and
+ * appends one row per budget to `comparison.json`. A `relativeTo` reference resolves to this
+ * test's own metric, else this run's artifact of the referenced test, else `baseline.json`.
+ * A `null` or missing value fails (a dead instrument never passes), unless the entry is
+ * informational. Each check is soft, so one failure still records every row.
+ */
+export function assertBudgets(test: string, metrics: Record<string, unknown>): ComparisonRow[] {
+  const budgets = readJsonFile(BUDGETS_FILE) as Record<string, Budget>;
+  const baseline = baselineMedians();
+  const prefix = `${test}.`;
+  const ownMetric = (key: string): number | null =>
+    key.startsWith(prefix) ? numberOrNull(metrics[key.slice(prefix.length)]) : null;
+  const rows: ComparisonRow[] = [];
+  const keys = Object.keys(budgets).filter((k) => k.startsWith(prefix));
+  expect(keys.length, `budgets.json has no entry for ${test}`).toBeGreaterThan(0);
+  for (const key of keys) {
+    const b = budgets[key]!;
+    let budget: number | null = typeof b.max === "number" ? b.max : null;
+    if (b.relativeTo !== undefined) {
+      const ref =
+        b.relativeTo === BASELINE_REF
+          ? (baseline[key] ?? null)
+          : (ownMetric(b.relativeTo) ?? thisRunMetric(b.relativeTo) ?? baseline[b.relativeTo] ?? null);
+      budget = ref === null ? null : ref * (b.factor ?? 1);
+      if (budget !== null && typeof b.floor === "number") budget = Math.max(budget, b.floor);
+    }
+    const value = ownMetric(key);
+    let ok = value !== null && budget !== null && value <= budget;
+    if (!ok && value !== null && b.alt !== undefined) {
+      const alt = ownMetric(b.alt.metric);
+      ok = alt !== null && alt <= b.alt.max;
+    }
+    const row: ComparisonRow = {
+      metric: key,
+      baseline: baseline[key] ?? null,
+      value,
+      budget,
+      ok,
+      hard: b.hard === true,
+    };
+    if (b.informational === true) row.informational = true;
+    if (b.relaxedFrom !== undefined) row.relaxedFrom = b.relaxedFrom;
+    if (b.tightenedFrom !== undefined) row.tightenedFrom = b.tightenedFrom;
+    if (b.reason !== undefined) row.reason = b.reason;
+    rows.push(row);
+    if (b.informational === true) continue;
+    const unit = b.unit === undefined ? "" : ` ${b.unit}`;
+    const alt = b.alt === undefined ? "" : ` (or ${b.alt.metric} ≤ ${b.alt.max})`;
+    expect
+      .soft(ok, `${key} = ${value}${unit} over budget ≤ ${budget}${unit}${alt}${row.hard ? " [H]" : ""}`)
+      .toBe(true);
+  }
+  mkdirSync(perfReporter.artifactDir, { recursive: true });
+  const file = join(perfReporter.artifactDir, COMPARISON_FILE);
+  const before = existsSync(file) ? (readJsonFile(file) as ComparisonRow[]) : [];
+  writeFileSync(file, JSON.stringify([...before, ...rows], null, 2) + "\n");
+  return rows;
 }
 
 /** Writes `<test>.json` (`{ test, env, rounds, metrics }`) through the phase-4b reporter. */

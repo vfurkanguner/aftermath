@@ -1,0 +1,22 @@
+{
+  "test": "scrolled-up-stays-put-while-streaming",
+  "scrollUpPx": 3000,
+  "settledTop": 238649.5,
+  "runningAtSampleStart": true,
+  "sampleEveryMs": 250,
+  "sampleWindowMs": 5000,
+  "samples": 21,
+  "totalMovePx": 0,
+  "budgetPx": 4,
+  "fromBottomAfterSampling": 4259.5,
+  "secondFixture": "stream-perf",
+  "fromBottomBeforeClick": 7027.5,
+  "runningAtClick": true,
+  "stuckWhileRunning": true,
+  "follow": {
+    "samples": 161,
+    "edgeOutOfView": 0,
+    "maxTrailPx": 250.5,
+    "misses": []
+  }
+}

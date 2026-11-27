@@ -1,0 +1,28 @@
+{
+  "test": "interleaved-parts-keep-order",
+  "domOrder": [
+    "A",
+    "tool",
+    "B",
+    "reasoning",
+    "C"
+  ],
+  "persistedKinds": [
+    "text-delta",
+    "tool-call",
+    "tool-result",
+    "text-delta",
+    "reasoning-delta",
+    "text-delta"
+  ],
+  "deltaRowsByKind": {
+    "text": 5,
+    "reasoning": 2
+  },
+  "partTextChars": [
+    96,
+    33,
+    44,
+    30
+  ]
+}

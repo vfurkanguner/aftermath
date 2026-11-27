@@ -1,0 +1,50 @@
+{
+  "test": "notify-without-frames",
+  "notifyMaxDelayMs": 100,
+  "growthGapMaxMs": 200,
+  "starvedRafCalls": 87,
+  "growth": {
+    "samples": 289,
+    "growths": 23,
+    "gapsMs": [
+      21,
+      120,
+      139,
+      141,
+      120,
+      130,
+      130,
+      152,
+      116,
+      120,
+      130,
+      110,
+      161,
+      110,
+      100,
+      150,
+      129,
+      151,
+      132,
+      138,
+      130,
+      139
+    ],
+    "blockedGaps": [
+      {
+        "gapMs": 212,
+        "longTaskMs": 78
+      }
+    ],
+    "longTasksMs": [
+      78
+    ],
+    "firstLength": 44,
+    "lastLength": 2187
+  },
+  "counts": {
+    "h2": 12,
+    "pre": 12,
+    "tables": 6
+  }
+}

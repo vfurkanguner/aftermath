@@ -1,0 +1,18 @@
+{
+  "test": "released-approval-resumes-settled",
+  "streamReleaseDelayMs": 10000,
+  "released": {
+    "entries": 2,
+    "live": 1,
+    "retained": 2,
+    "idle": 0
+  },
+  "shown": {
+    "entries": 2,
+    "live": 2,
+    "retained": 2,
+    "idle": 0
+  },
+  "staleApproveClicked": false,
+  "fileUnchanged": true
+}
