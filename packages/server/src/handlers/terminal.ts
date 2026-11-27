@@ -1,14 +1,24 @@
 import { TerminalRpcs } from "@aftermath/contracts";
-import { Effect, Stream } from "effect";
+import { Effect } from "effect";
+import { TerminalService } from "../terminal/terminal-service.js";
+import { dbBoundary } from "./chat.js";
 
-const WIRED_LATER = "wired in Task 2";
-
-/** Compile shim: Task 2 replaces every handler. */
-export const terminalHandlersLayer = TerminalRpcs.toLayer({
-  OpenTerminal: () => Effect.die(WIRED_LATER),
-  AttachTerminal: () => Stream.die(WIRED_LATER),
-  WriteTerminal: () => Effect.die(WIRED_LATER),
-  ResizeTerminal: () => Effect.die(WIRED_LATER),
-  CloseTerminal: () => Effect.die(WIRED_LATER),
-  ListTerminals: () => Effect.die(WIRED_LATER),
-});
+/**
+ * Terminal RPCs. Payloads (input) never reach a log line or an error. Only `OpenTerminal` reads
+ * the database (`workdirFor`), so only it gets the `DbError` boundary; the other RPCs' contracts
+ * have no `DbError` and their code never touches the database.
+ */
+export const terminalHandlersLayer = TerminalRpcs.toLayer(
+  Effect.gen(function* () {
+    const terminals = yield* TerminalService;
+    return {
+      OpenTerminal: ({ projectId, threadId, cols, rows }) =>
+        terminals.open({ projectId, threadId, cols, rows }).pipe(dbBoundary("OpenTerminal")),
+      AttachTerminal: ({ terminalId }) => terminals.attach(terminalId),
+      WriteTerminal: ({ terminalId, data }) => terminals.write(terminalId, data),
+      ResizeTerminal: ({ terminalId, cols, rows }) => terminals.resize(terminalId, cols, rows),
+      CloseTerminal: ({ terminalId }) => terminals.close(terminalId),
+      ListTerminals: () => terminals.list,
+    };
+  }),
+);

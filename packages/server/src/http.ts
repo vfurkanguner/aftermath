@@ -22,6 +22,8 @@ import { terminalHandlersLayer } from "./handlers/terminal.js";
 import { AttachmentStore, attachmentStoreLayer } from "./media/attachment-store.js";
 import { filesRoute } from "./media/files-route.js";
 import { mediaGrantsLayer } from "./media/grants.js";
+import { perfMonitorLayer } from "./perf.js";
+import { terminalServiceLayer } from "./terminal/terminal-service.js";
 
 const HTTP_UNAUTHORIZED = 401;
 
@@ -130,17 +132,26 @@ export const startServer = (
       Effect.onError(() => close),
     );
     yield* Context.get(media, AttachmentStore).collectGarbage.pipe(Effect.onError(() => close));
+    // After the database and before the listener: on close every PTY is killed (its finalizer
+    // waits for the grace kills) before the database closes.
+    const terminals = yield* Layer.buildWithScope(
+      terminalServiceLayer.pipe(
+        Layer.provideMerge(perfMonitorLayer),
+        Layer.provide(Layer.succeedContext(db)),
+      ),
+      scope,
+    ).pipe(Effect.onError(() => close));
 
     const handlers = Layer.mergeAll(
       makeAppHandlers({
         version: opts.version,
         dataDir: opts.dataDir,
         startedAt: new Date().toISOString(),
-      }),
+      }).pipe(Layer.provide(Layer.succeedContext(terminals))),
       chatHandlersLayer.pipe(Layer.provide(Layer.succeedContext(engine))),
       mediaHandlersLayer.pipe(Layer.provide(Layer.succeedContext(media))),
       dockHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
-      terminalHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
+      terminalHandlersLayer.pipe(Layer.provide(Layer.succeedContext(terminals))),
       reviewHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       makeDiagnosticsHandlers(opts.diagnostics).pipe(
         Layer.provide(Layer.succeedContext(engine)),
