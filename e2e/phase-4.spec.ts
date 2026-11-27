@@ -65,7 +65,21 @@ const SASH_DRAG_TOLERANCE_PX = 20;
 const MID_STREAM_CHARS = 40;
 /** The debounce is 500 ms: a change closed within this time can only be saved by `pagehide`. */
 const PAGEHIDE_RACE_MAX_MS = 400;
-const SCROLL_BOTTOM_SLACK_PX = 2;
+/**
+ * Sub-pixel layout (fractional line heights, device-pixel rounding of `scrollTop`) leaves a
+ * pinned-to-bottom conversation up to a couple of pixels short; 4 px is still far less than a line.
+ */
+const SCROLL_BOTTOM_SLACK_PX = 4;
+/** Four chats side by side: the dock's narrowest panel is the `minimumWidth` (280 px). */
+const FOUR_PANELS = 4;
+const NARROW_PANEL_MIN_PX = 280;
+/** Sub-pixel tolerance for "inside" and "does not overlap". */
+const RECT_EPSILON_PX = 0.5;
+const HEADING_MAX_LINES = 3;
+const HEADING_MIN_SIDE_GAP_PX = 12;
+/** Text with spaces, punctuation and non-ASCII: a reset or a re-fill would not reproduce it. */
+const KEPT_TEXT_A = "draft for A — keep ✓ exactly, 42 chars?";
+const KEPT_TEXT_DRAG = "keep me — through the drag ✓";
 const LAYOUT_TOO_LARGE_CHARS = 300_000;
 
 /** The `stream-slow.json` fixture's fixed text after `Streaming <prompt>: `. */
@@ -271,6 +285,32 @@ const normaliseAccelerator = (acc: string): string =>
     .sort()
     .join("+");
 
+/** What a composer holds: its exact text and each tray item (name, state, preview URL). */
+type ComposerState = { text: string; chips: { name: string; state: string | null; preview: string | null }[] };
+async function composerStateIn(panel: Locator): Promise<ComposerState> {
+  return {
+    text: await inputIn(panel).inputValue(),
+    chips: await panel.getByTestId("attachment-chip").evaluateAll((els) =>
+      els.map((el) => ({
+        // The chip's name label (its first truncating span), not the remove button's label.
+        name: el.querySelector("span.truncate")?.textContent ?? "",
+        state: el.getAttribute("data-state"),
+        // A `blob:` URL is minted per local upload: a tray rebuilt from anywhere else differs.
+        preview: el.querySelector("img")?.getAttribute("src") ?? null,
+      })),
+    ),
+  };
+}
+
+/** Tags the composer's textarea node, so a later check can tell whether it was remounted. */
+async function markComposer(panel: Locator, mark: string): Promise<void> {
+  await inputIn(panel).evaluate((el, m) => {
+    (el as HTMLElement & { __e2eMark?: string }).__e2eMark = m;
+  }, mark);
+}
+const composerMark = (panel: Locator): Promise<string | null> =>
+  inputIn(panel).evaluate((el) => (el as HTMLElement & { __e2eMark?: string }).__e2eMark ?? null);
+
 /** The scroll position of the panel's conversation. */
 async function scrollStateIn(panel: Locator): Promise<{ overflow: number; fromBottom: number } | null> {
   return panel.evaluate((root) => {
@@ -429,6 +469,135 @@ test("three-chats-stream-side-by-side", async () => {
   });
 });
 
+test("four-chats-narrow", async () => {
+  test.setTimeout(LONG_TEST_TIMEOUT_MS);
+  const { page } = await chatWithProject();
+  await onlyDraftId(page);
+  for (let i = 1; i < FOUR_PANELS; i++) await press(page, "Meta+Backslash");
+  await expect(page.getByTestId("dock-group")).toHaveCount(FOUR_PANELS);
+  await expect(draftPanels(page)).toHaveCount(FOUR_PANELS);
+  // One thread among the drafts, so a thread composer and header are measured too.
+  const ids = await draftPanels(page).evaluateAll((els) =>
+    els
+      .map((el) => ({ id: el.getAttribute("data-panel-id")!, x: el.getBoundingClientRect().x }))
+      .sort((a, b) => a.x - b.x)
+      .map((d) => d.id),
+  );
+  const threadId = await startIn(page, ids[FOUR_PANELS - 1]!, "echo narrow");
+  await expect(assistantIn(panelOf(page, threadId))).toHaveText("You said: echo narrow", {
+    timeout: UI_TIMEOUT_MS,
+  });
+  await completedIn(panelOf(page, threadId));
+
+  const measured = await page.getByTestId("chat-panel").evaluateAll((panels, eps) => {
+    type R = { left: number; right: number; top: number; bottom: number; width: number; height: number };
+    const rect = (el: Element): R => {
+      const r = el.getBoundingClientRect();
+      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+    };
+    const shown = (el: Element): boolean => {
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== "hidden";
+    };
+    const inside = (a: R, b: R): boolean =>
+      a.left >= b.left - eps && a.right <= b.right + eps && a.top >= b.top - eps && a.bottom <= b.bottom + eps;
+    const overlap = (a: R, b: R): boolean =>
+      a.left < b.right - eps && b.left < a.right - eps && a.top < b.bottom - eps && b.top < a.bottom - eps;
+    /** Every clipping ancestor up to (and including) `stop`: a control must fit inside each. */
+    const clippedBy = (el: Element, stop: Element): string[] => {
+      const out: string[] = [];
+      const own = rect(el);
+      for (let p = el.parentElement; p !== null; p = p.parentElement) {
+        const ox = getComputedStyle(p).overflowX;
+        if ((ox === "hidden" || ox === "clip" || p === stop) && !inside(own, rect(p))) {
+          out.push(p.getAttribute("data-testid") ?? p.getAttribute("data-slot") ?? p.tagName.toLowerCase());
+        }
+        if (p === stop) break;
+      }
+      return out;
+    };
+    const CONTROLS = [
+      "attach-button",
+      "agent-picker",
+      "agent-scripted-badge",
+      "model-picker",
+      "permission-toggle",
+      "composer-send",
+      "composer-stop",
+    ];
+    return panels.map((panel) => {
+      const composer = panel.querySelector('[data-testid="composer"]')!;
+      const controls = CONTROLS.flatMap((id) => {
+        const el = panel.querySelector(`[data-testid="${id}"]`);
+        if (el === null || !shown(el)) return [];
+        return [
+          {
+            id,
+            rect: rect(el),
+            clippedBy: [
+              ...(inside(rect(el), rect(composer)) ? [] : ["composer"]),
+              ...clippedBy(el, panel),
+            ],
+            // Its own content overflows it (a label cut off, not an ellipsis by design).
+            contentCut: id === "agent-picker" || id === "model-picker" ? false : el.scrollWidth > el.clientWidth + 1,
+          },
+        ];
+      });
+      const overlaps: string[] = [];
+      for (let i = 0; i < controls.length; i++) {
+        for (let j = i + 1; j < controls.length; j++) {
+          if (overlap(controls[i]!.rect, controls[j]!.rect)) overlaps.push(`${controls[i]!.id}×${controls[j]!.id}`);
+        }
+      }
+      const panelRect = rect(panel);
+      const header = panel.querySelector('[data-testid="chat-header"]')!;
+      const badge = panel.querySelector('[data-testid="chat-mode-badge"]')!;
+      const h1 = panel.querySelector('[data-testid="draft-thread"] h1');
+      let heading: { lines: number; gapLeft: number; gapRight: number; fontPx: number } | null = null;
+      if (h1 !== null) {
+        const hr = rect(h1);
+        const lineHeight = Number.parseFloat(getComputedStyle(h1).lineHeight);
+        heading = {
+          lines: Math.round(hr.height / lineHeight),
+          gapLeft: hr.left - panelRect.left,
+          gapRight: panelRect.right - hr.right,
+          fontPx: Number.parseFloat(getComputedStyle(h1).fontSize),
+        };
+      }
+      return {
+        kind: panel.getAttribute("data-panel-kind"),
+        width: Math.round(panelRect.width),
+        shownControls: controls.map((c) => c.id),
+        overlaps,
+        clipped: controls.flatMap((c) => c.clippedBy.map((by) => `${c.id} in ${by}`)),
+        contentCut: controls.filter((c) => c.contentCut).map((c) => c.id),
+        badgeInHeader: inside(rect(badge), rect(header)),
+        heading,
+      };
+    });
+  }, RECT_EPSILON_PX);
+
+  expect(measured).toHaveLength(FOUR_PANELS);
+  for (const m of measured) {
+    expect(m.width).toBeGreaterThanOrEqual(NARROW_PANEL_MIN_PX - 1);
+    for (const id of ["attach-button", "agent-picker", "permission-toggle"]) expect(m.shownControls).toContain(id);
+    expect(m.shownControls.some((id) => id === "composer-send" || id === "composer-stop")).toBe(true);
+    expect(m.overlaps, `overlapping controls in a ${m.width}px panel`).toEqual([]);
+    expect(m.clipped, `clipped controls in a ${m.width}px panel`).toEqual([]);
+    expect(m.contentCut, `cut-off labels in a ${m.width}px panel`).toEqual([]);
+    expect(m.badgeInHeader).toBe(true);
+    if (m.kind === "draft") {
+      expect(m.heading).not.toBeNull();
+      expect(m.heading!.lines).toBeLessThanOrEqual(HEADING_MAX_LINES);
+      expect(m.heading!.gapLeft).toBeGreaterThanOrEqual(HEADING_MIN_SIDE_GAP_PX);
+      expect(m.heading!.gapRight).toBeGreaterThanOrEqual(HEADING_MIN_SIDE_GAP_PX);
+    }
+  }
+  expect(measured.filter((m) => m.kind === "thread")).toHaveLength(1);
+  await screenshot(page, "four-chats-narrow", "four-side-by-side");
+  evidence("four-chats-narrow", { panels: measured });
+});
+
 test("sidebar-opens-and-focuses", async () => {
   const { page } = await chatWithProject();
   const steps: Record<string, { tabs: number; groups: number }> = {};
@@ -555,41 +724,48 @@ test("composer-state-per-panel", async () => {
   const b = (await echoThread(page, "echo b")).threadId;
   const panelA = panelOf(page, a);
   const panelB = panelOf(page, b);
-  await inputIn(panelA).fill("draft for A");
+  await inputIn(panelA).fill(KEPT_TEXT_A);
   await inputIn(panelB).fill("draft for B");
   await attachRed(panelA);
   await expect(panelB.getByTestId("attachment-chip")).toHaveCount(0);
+  const typedA = await composerStateIn(panelA);
+  expect(typedA.text).toBe(KEPT_TEXT_A);
+  expect(typedA.chips).toHaveLength(1);
+  expect(typedA.chips[0]!.name).toBe("red.png");
+  expect(typedA.chips[0]!.state).toBe("ready");
+  expect(typedA.chips[0]!.preview).toMatch(/^blob:/);
+  const uploadsBefore = attachmentFiles(launched.dataDir);
+  expect(uploadsBefore).toHaveLength(1);
+  await markComposer(panelA, "a-before-hide");
   await screenshot(page, "composer-state-per-panel", "typed");
 
   await sendIn(panelB, "echo b2");
   await expect(assistantIn(panelB)).toHaveText("You said: echo b2", { timeout: UI_TIMEOUT_MS });
   await completedIn(panelB);
-  await expect(inputIn(panelA)).toHaveValue("draft for A");
-  await expect(readyChipsIn(panelA)).toHaveCount(1);
+  expect(await composerStateIn(panelA)).toEqual(typedA);
   await expect(inputIn(panelB)).toHaveValue("");
   await expect(panelB.getByTestId("attachment-chip")).toHaveCount(0);
-  const aText = await inputIn(panelA).inputValue();
-  const aChips = await readyChipsIn(panelA).count();
-  const bText = await inputIn(panelB).inputValue();
-  const bChips = await panelB.getByTestId("attachment-chip").count();
+  const bAfterSend = await composerStateIn(panelB);
   await screenshot(page, "composer-state-per-panel", "b-sent");
 
+  // A's tab is hidden behind a new chat in the same group, then shown again.
   await tabOf(page, a).click();
   await page.getByTestId("new-chat").click();
   const c = (await echoThread(page, "echo c")).threadId;
   await expect(panelA).toHaveCount(0);
   await screenshot(page, "composer-state-per-panel", "c-over-a");
   await tabOf(page, a).click();
-  await expect(inputIn(panelA)).toHaveValue("draft for A");
-  await expect(readyChipsIn(panelA)).toHaveCount(1);
-  const afterTabSwitch = {
-    text: await inputIn(panelA).inputValue(),
-    chips: await readyChipsIn(panelA).count(),
-    cStillOpen: (await tabOf(page, c).count()) === 1,
-  };
+  await expect(inputIn(panelA)).toHaveValue(KEPT_TEXT_A);
+  const afterTabSwitch = await composerStateIn(panelA);
+  // The same text and the same tray item (same local preview), not a rebuilt one.
+  expect(afterTabSwitch).toEqual(typedA);
+  // Nothing was uploaded again or discarded on the way.
+  expect(attachmentFiles(launched.dataDir)).toEqual(uploadsBefore);
+  const markAfterTabSwitch = await composerMark(panelA);
+  const cStillOpen = (await tabOf(page, c).count()) === 1;
+  expect(cStillOpen).toBe(true);
   await screenshot(page, "composer-state-per-panel", "back-to-a");
 
-  expect(attachmentFiles(launched.dataDir).length).toBe(1);
   await closeTab(page, a);
   await expect.poll(() => attachmentFiles(launched.dataDir), { timeout: DISCARD_TIMEOUT_MS }).toEqual([]);
   // Reopened, A's composer is empty: the text went with the closed tab.
@@ -598,11 +774,12 @@ test("composer-state-per-panel", async () => {
   await expect(panelOf(page, a).getByTestId("attachment-chip")).toHaveCount(0);
   await screenshot(page, "composer-state-per-panel", "a-closed-and-reopened");
   evidence("composer-state-per-panel", {
-    aText,
-    aChips,
-    bText,
-    bChips,
+    typedA,
+    bAfterSend,
     afterTabSwitch,
+    uploadsWhileHidden: uploadsBefore.length,
+    // Evidence only: the composer node survived the hide (panels stay mounted until closed).
+    composerNodeKept: markAfterTabSwitch === "a-before-hide",
     pendingAfterClose: attachmentFiles(launched.dataDir).length,
     reopenedText: await inputIn(panelOf(page, a)).inputValue(),
   });
@@ -610,14 +787,26 @@ test("composer-state-per-panel", async () => {
 
 test("drag-tab-between-groups", async () => {
   test.setTimeout(LONG_TEST_TIMEOUT_MS);
-  const { page } = await chatWithProject();
+  const { launched, page } = await chatWithProject();
   const a = (await echoThread(page, "echo a")).threadId;
   await press(page, "Meta+Backslash");
   const b = (await echoThread(page, "echo b")).threadId;
   const groupsBefore = await groupCount(page);
   expect(groupsBefore).toBe(2);
-  await inputIn(panelOf(page, a)).fill("keep me");
+  await inputIn(panelOf(page, a)).fill(KEPT_TEXT_DRAG);
   await attachRed(panelOf(page, a));
+  // Switch tabs first: B active, then A again, so the drag starts from a shown-again tab.
+  await tabOf(page, b).click();
+  await tabOf(page, a).click();
+  const beforeDrag = await composerStateIn(panelOf(page, a));
+  expect(beforeDrag.text).toBe(KEPT_TEXT_DRAG);
+  expect(beforeDrag.chips).toHaveLength(1);
+  expect(beforeDrag.chips[0]!.name).toBe("red.png");
+  expect(beforeDrag.chips[0]!.state).toBe("ready");
+  expect(beforeDrag.chips[0]!.preview).toMatch(/^blob:/);
+  const uploadsBefore = attachmentFiles(launched.dataDir);
+  expect(uploadsBefore).toHaveLength(1);
+  await markComposer(panelOf(page, a), "a-before-drag");
   await screenshot(page, "drag-tab-between-groups", "before");
 
   const composerB = (await panelOf(page, b).getByTestId("composer").boundingBox())!;
@@ -629,9 +818,11 @@ test("drag-tab-between-groups", async () => {
   expect(merged).toHaveLength(1);
   expect([...merged[0]!].sort()).toEqual([a, b].sort());
   if ((await panelOf(page, a).count()) === 0) await tabOf(page, a).click();
-  await expect(inputIn(panelOf(page, a))).toHaveValue("keep me");
-  await expect(readyChipsIn(panelOf(page, a))).toHaveCount(1);
-  const textAfterMerge = await inputIn(panelOf(page, a)).inputValue();
+  await expect(inputIn(panelOf(page, a))).toHaveValue(KEPT_TEXT_DRAG);
+  const afterMerge = await composerStateIn(panelOf(page, a));
+  expect(afterMerge).toEqual(beforeDrag);
+  expect(attachmentFiles(launched.dataDir)).toEqual(uploadsBefore);
+  const markAfterMerge = await composerMark(panelOf(page, a));
   const groupsAfterMerge = await groupCount(page);
   await screenshot(page, "drag-tab-between-groups", "merged");
 
@@ -653,14 +844,21 @@ test("drag-tab-between-groups", async () => {
   });
   await completedIn(panelOf(page, b), STREAM_TIMEOUT_MS);
   await expect(page.getByTestId("message-assistant").filter({ hasText: "Streaming" })).toHaveCount(1);
-  await expect(inputIn(panelOf(page, a))).toHaveValue("keep me");
+  // B was dragged out of A's group: A's composer still holds the same text and item.
+  if ((await panelOf(page, a).count()) === 0) await tabOf(page, a).click();
+  const afterSplit = await composerStateIn(panelOf(page, a));
+  expect(afterSplit).toEqual(beforeDrag);
+  expect(attachmentFiles(launched.dataDir)).toEqual(uploadsBefore);
   await screenshot(page, "drag-tab-between-groups", "stream-done");
   evidence("drag-tab-between-groups", {
     groupsBefore,
     groupsAfterMerge,
     groupsAfterSplit,
-    textAfterMerge,
-    chipsAfterMerge: 1,
+    beforeDrag,
+    afterMerge,
+    afterSplit,
+    // Evidence only: the composer node survived the drag (dockview moves the same panel).
+    composerNodeKept: markAfterMerge === "a-before-drag",
     bStatusAfterSplit: runningAfterSplit,
     bFinalText: await assistantIn(panelOf(page, b)).textContent(),
   });
@@ -1205,7 +1403,7 @@ test("layout-rpc-limits", async () => {
   });
   expect(tooLarge).toEqual({ ok: false, tag: "LayoutTooLarge" });
   const badVersion = await rawRpc(page, "SaveLayout", { layout: { version: 2, dockview: {} } });
-  expect(badVersion.ok).toBe(false);
+  expect(badVersion).toEqual({ ok: false, tag: "LayoutVersionUnsupported" });
   const after = await rawRpc(page, "GetLayout", {});
   expect(after).toEqual(good);
   const head = await rawRpc(page, "GetProjectHead", { projectId: "no-such-project" });

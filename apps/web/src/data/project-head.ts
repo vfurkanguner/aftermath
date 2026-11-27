@@ -53,7 +53,9 @@ const beginRead = (entry: Entry): ((value: ProjectHead) => void) => {
 };
 
 const refresh = async (projectId: string): Promise<void> => {
-  const entry = entryFor(projectId);
+  // Never re-creates an entry its last subscriber already dropped (an effect after unsubscribe).
+  const entry = entries.get(projectId);
+  if (entry === undefined) return;
   const publish = beginRead(entry);
   const r = await call((c) => c.GetProjectHead({ projectId }));
   entry.inflight -= 1;

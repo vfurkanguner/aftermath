@@ -1,6 +1,7 @@
 import { type DockPanelParams, decodeDockPanelParams } from "@aftermath/contracts";
 import type { DockviewApi, IDockviewPanel } from "dockview-react";
 import { useSyncExternalStore } from "react";
+import { addProject, discardUnsent } from "@/data/store";
 
 /*
  * The only holder of the `DockviewApi`. Every open/close/convert goes through here, so the
@@ -11,6 +12,8 @@ import { useSyncExternalStore } from "react";
 export const PANEL_COMPONENT = "chat";
 export const TAB_COMPONENT = "chat";
 const PANEL_ID_PREFIX = "p-";
+/** The narrowest a chat panel gets: its composer toolbar still fits (see `four-chats-narrow`). */
+const PANEL_MIN_WIDTH_PX = 280;
 const COMPOSER_INPUT_SELECTOR = '[data-testid="composer-input"]';
 
 export type DockSplit = "right" | "below";
@@ -104,6 +107,7 @@ export const setDockApi = (api: DockviewApi | null): void => {
       api.onDidAddPanel(refresh),
       api.onDidRemovePanel((panel) => {
         forgetClaimsOf(panel.id);
+        pendingFocus.delete(panel.id);
         refresh();
         queueMicrotask(() => {
           if (dockApi === api) dropEmptyGroups(api);
@@ -133,7 +137,13 @@ export const claimThread = (threadId: string, panelId: string): void => {
 
 const addChatPanel = (api: DockviewApi, params: DockPanelParams, split?: DockSplit): string => {
   const id = `${PANEL_ID_PREFIX}${crypto.randomUUID()}`;
-  const base = { id, component: PANEL_COMPONENT, tabComponent: TAB_COMPONENT, params };
+  const base = {
+    id,
+    component: PANEL_COMPONENT,
+    tabComponent: TAB_COMPONENT,
+    params,
+    minimumWidth: PANEL_MIN_WIDTH_PX,
+  };
   const group = api.activeGroup;
   if (group === undefined) {
     api.addPanel<DockPanelParams>(base);
@@ -203,6 +213,12 @@ export const openDraft = (
   if (opts?.focusComposer) requestFocus(id);
 };
 
+/** Adds a project through the folder picker and opens a draft on it (nothing on cancel). */
+export const addProjectAndOpen = async (focusComposer = false): Promise<void> => {
+  const id = await addProject();
+  if (id !== null) openDraft(id, { focusComposer });
+};
+
 /** A no-op when the panel is gone (closed while its first send ran). */
 export const convertDraft = (panelId: string, threadId: string): void => {
   const api = dockApi;
@@ -210,10 +226,16 @@ export const convertDraft = (panelId: string, threadId: string): void => {
   claimedThreads.delete(threadId);
   const panel = api.getPanel(panelId);
   const p = panelParams(panel);
-  if (panel === undefined || p === null) return;
-  // Backstop for ruling 2: if another panel already shows the thread, it wins.
+  // No composer will take a failed first send's text and uploads: they are discarded.
+  if (panel === undefined || p === null) {
+    discardUnsent(threadId);
+    return;
+  }
+  // Backstop for ruling 2: if another panel already shows the thread, it wins. Its composer
+  // mounted before the send ended, so it never takes the unsent message either.
   const other = findThreadPanel(api, threadId);
   if (other !== undefined && other.id !== panelId) {
+    discardUnsent(threadId);
     other.api.setActive();
     panel.api.close();
     return;

@@ -5,7 +5,9 @@ import {
   LAYOUT_MAX_BYTES,
   LAYOUT_VERSION,
   LayoutTooLarge,
+  LayoutVersionUnsupported,
   NotFound,
+  type SaveLayoutEnvelope,
 } from "@aftermath/contracts";
 import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
@@ -38,8 +40,13 @@ export const dockHandlersLayer = DockRpcs.toLayer(
     const withSql = Effect.provideService(SqlClient.SqlClient, sql);
     return {
       GetLayout: () => readLayout.pipe(withSql, dbBoundary("GetLayout")),
-      SaveLayout: ({ layout }: { layout: DockLayout }) =>
+      SaveLayout: ({ layout }: { layout: SaveLayoutEnvelope }) =>
         Effect.gen(function* () {
+          if (layout.version !== LAYOUT_VERSION) {
+            return yield* Effect.fail(
+              new LayoutVersionUnsupported({ version: layout.version, supported: LAYOUT_VERSION }),
+            );
+          }
           const body = JSON.stringify(layout);
           const bytes = Buffer.byteLength(body);
           if (bytes > LAYOUT_MAX_BYTES) {

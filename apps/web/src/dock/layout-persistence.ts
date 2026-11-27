@@ -6,15 +6,16 @@ import {
   type Workspace,
 } from "@aftermath/contracts";
 import type { DockviewApi, IDockviewPanel, SerializedDockview } from "dockview-react";
-import { Effect } from "effect";
-import { call, onConnected } from "@/data/connection";
+import { Cause, Effect } from "effect";
+import { call, causeTag, isTransportError, onConnected } from "@/data/connection";
 import { PANEL_COMPONENT, TAB_COMPONENT, dropEmptyGroups, panelParams } from "./dock-store";
 
 /*
  * The saved layout. Never logs the layout itself: only outcomes, tags and counts.
  */
 
-export type RestoreOutcome = "restored" | "empty" | "skipped" | "discarded";
+/** `failed`: the saved layout could not be read (after one retry); the dock starts unsaved. */
+export type RestoreOutcome = "restored" | "empty" | "skipped" | "discarded" | "failed";
 
 export interface RestoreResult {
   readonly outcome: RestoreOutcome;
@@ -45,21 +46,39 @@ const envelope = (api: DockviewApi): DockLayout => ({
 /** The JSON string `startAutosave` compares against; pass it as `restoredBody`. */
 export const layoutBody = (api: DockviewApi): string => JSON.stringify(envelope(api));
 
-/** The saved layout, from the first live connection. A failed read is retried there. */
-const fetchLayout = (): Promise<DockLayout | null> =>
+/** How many times a `GetLayout` the server answered with an error is asked again. */
+const GET_LAYOUT_RETRIES = 1;
+
+type Fetched =
+  | { readonly ok: true; readonly layout: DockLayout | null }
+  | { readonly ok: false; readonly tag: string };
+
+/**
+ * The saved layout, from the first live connection. A dropped socket is retried on the next
+ * connection; a server error or defect is retried once, then reported as a failure, so the
+ * restore always ends and autosave always starts.
+ */
+const fetchLayout = (): Promise<Fetched> =>
   new Promise((resolve) => {
     let done = false;
+    const finish = (fetched: Fetched) =>
+      Effect.sync(() => {
+        if (done) return;
+        done = true;
+        resolve(fetched);
+        // After this run returns: the registration must not interrupt its own fiber.
+        queueMicrotask(() => dispose());
+      });
     const dispose = onConnected((client) =>
       client.GetLayout({}).pipe(
-        Effect.tap((layout) =>
-          Effect.sync(() => {
-            if (done) return;
-            done = true;
-            resolve(layout);
-            // After this run returns: the registration must not interrupt its own fiber.
-            queueMicrotask(() => dispose());
-          }),
-        ),
+        Effect.retry({ times: GET_LAYOUT_RETRIES, while: (e) => !isTransportError(e) }),
+        Effect.matchCauseEffect({
+          onSuccess: (layout) => finish({ ok: true, layout }),
+          onFailure: (cause) =>
+            Cause.hasInterruptsOnly(cause) || isTransportError(Cause.squash(cause))
+              ? Effect.failCause(cause)
+              : finish({ ok: false, tag: causeTag(cause) }),
+        }),
       ),
     );
   });
@@ -105,7 +124,12 @@ export const restoreLayoutDetailed = async (
   api: DockviewApi,
   workspace: Workspace,
 ): Promise<RestoreResult> => {
-  const layout = await fetchLayout();
+  const fetched = await fetchLayout();
+  if (!fetched.ok) {
+    console.warn("[aftermath] layout read failed:", fetched.tag);
+    return UNSAVED("failed");
+  }
+  const layout = fetched.layout;
   if (layout === null) {
     // Panels opened before an empty restore are unsaved.
     return {
@@ -115,11 +139,8 @@ export const restoreLayoutDetailed = async (
   }
   // The owner opened something first: the dock is never overwritten.
   if (api.panels.length > 0) return UNSAVED("skipped");
-  if ((layout.version as number) !== LAYOUT_VERSION) {
-    api.clear();
-    console.warn("[aftermath] layout discarded:", "version");
-    return UNSAVED("discarded");
-  }
+  // No version check here: `GetLayout` decodes the `LAYOUT_VERSION` literal, and the server
+  // answers a stored row of another version with `null`.
   try {
     api.fromJSON(layout.dockview as unknown as SerializedDockview);
   } catch (e) {

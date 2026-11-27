@@ -142,6 +142,18 @@ export const takeUnsent = (threadId: string): string | null => {
   return text;
 };
 
+/**
+ * Drops a thread's unsent first message when no composer will ever take it (its draft panel
+ * closed during the send): the text is forgotten and its uploads are discarded on the server.
+ */
+export const discardUnsent = (threadId: string): void => {
+  unsent.delete(threadId);
+  rejections.delete(threadId);
+  for (const attachmentId of takeUnsentAttachments(threadId)) {
+    void call((c) => c.DiscardAttachment({ attachmentId }));
+  }
+};
+
 /** The `attachmentIds` key only when there are ids, so a text-only send is unchanged on the wire. */
 const withAttachments = (ids: readonly string[] | undefined) =>
   ids !== undefined && ids.length > 0 ? { attachmentIds: [...ids] } : {};

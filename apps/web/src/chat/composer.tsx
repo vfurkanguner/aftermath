@@ -29,7 +29,7 @@ import {
   takeUnsentAttachments,
 } from "@/data/store";
 import { AttachmentTray } from "./attachment-tray";
-import { discardKeptTray, useAttachmentTray, type RestoredAttachments } from "./attachments";
+import { useAttachmentTray, type RestoredAttachments } from "./attachments";
 import { MODE_LABEL } from "./chat-header";
 
 export interface DraftValues {
@@ -65,28 +65,13 @@ const nextMode = (m: PermissionMode): PermissionMode => (m === "auto" ? "ask" : 
 /** The `DataTransfer` type of a drag that carries files (a dock tab's drag does not). */
 const FILES_DRAG_TYPE = "Files";
 
-/**
- * Unsent composer text per open panel, keyed by thread id or draft (panel) id, so a remounted
- * composer gets it back. In memory only; `discardComposerState` drops it when the panel closes.
+/*
+ * Unsent text and the attachment tray are plain component state: a dock panel's composer stays
+ * mounted while its tab is hidden or dragged to another group, and closing the panel unmounts
+ * it, which discards both. The one remount, a draft turning into its thread, hands a failed
+ * first send over through the store (`takeUnsent`, `takeUnsentAttachments`).
  */
-const keptText = new Map<string, string>();
-
-/** Forgets a closed panel's unsent text and discards its attachment tray. */
-export const discardComposerState = (keepKey: string): void => {
-  keptText.delete(keepKey);
-  discardKeptTray(keepKey);
-};
-
-export function Composer({
-  agents,
-  target,
-  keepKey,
-}: {
-  agents: AgentInfo[];
-  target: ComposerTarget;
-  /** The thread id, or the draft panel's id: what this composer's unsent state is kept under. */
-  keepKey: string;
-}) {
+export function Composer({ agents, target }: { agents: AgentInfo[]; target: ComposerTarget }) {
   // A first message that failed to send after its thread was created comes back here.
   const [initial] = useState(() => {
     const threadId = target.kind === "thread" ? target.threadId : null;
@@ -95,14 +80,21 @@ export function Composer({
         ? undefined
         : { ids: takeUnsentAttachments(threadId), rejection: takeSendRejection(threadId) };
     const unsentText = threadId === null ? null : takeUnsent(threadId);
-    return { text: unsentText ?? keptText.get(keepKey) ?? "", restored };
+    return { text: unsentText ?? "", restored };
   });
   const [text, setText] = useState(initial.text);
-  const tray = useAttachmentTray(initial.restored, keepKey);
-  useEffect(() => {
-    if (text === "") keptText.delete(keepKey);
-    else keptText.set(keepKey, text);
-  }, [keepKey, text]);
+  const tray = useAttachmentTray(initial.restored);
+  /**
+   * A draft's first send is running: the composer is about to turn into the thread's, so a file
+   * added now would be dropped with the draft. Attaching waits until the send ends.
+   */
+  const [starting, setStarting] = useState(false);
+  const startingRef = useRef(false);
+  const addFiles = (files: File[]): void => {
+    if (!startingRef.current) tray.add(files);
+  };
+  const addFilesRef = useRef(addFiles);
+  addFilesRef.current = addFiles;
   const fileInput = useRef<HTMLInputElement>(null);
   const isDraft = target.kind === "draft";
   const running = target.kind === "thread" && target.running;
@@ -122,18 +114,18 @@ export function Composer({
       if (!(e.dataTransfer?.types ?? []).includes(FILES_DRAG_TYPE)) return;
       e.preventDefault();
       e.stopPropagation();
-      tray.add([...(e.dataTransfer?.files ?? [])]);
+      addFilesRef.current([...(e.dataTransfer?.files ?? [])]);
     };
     el.addEventListener("drop", onNativeDrop, true);
     return () => el.removeEventListener("drop", onNativeDrop, true);
-  }, [tray.add]);
+  }, []);
 
   const onPaste = (e: ClipboardEvent) => {
     const files = [...e.clipboardData.items].flatMap((i) => (i.kind === "file" ? [i.getAsFile()] : []));
     const picked = files.filter((f): f is File => f !== null);
     if (picked.length === 0) return;
     e.preventDefault();
-    tray.add(picked);
+    addFiles(picked);
   };
 
   const submit = async () => {
@@ -149,6 +141,8 @@ export function Composer({
       if (target.projectId === null) return;
       // A non-null id does not mean the message was sent: a failed first send
       // still creates the thread, and the store reports it through `error`.
+      startingRef.current = true;
+      setStarting(true);
       const result = await startThread({
         projectId: target.projectId,
         agent: target.draft.agent,
@@ -157,6 +151,9 @@ export function Composer({
         text: body,
         attachmentIds,
         onCreated: target.onThreadStarted,
+      }).finally(() => {
+        startingRef.current = false;
+        setStarting(false);
       });
       // If the thread exists, the text and attachments are restored by the thread's composer instead.
       if (result.status === "failed") {
@@ -180,7 +177,7 @@ export function Composer({
   };
 
   return (
-    <div className="w-full max-w-[768px] px-6 pb-6">
+    <div className="w-full max-w-[768px] px-6 pb-6 @max-[480px]/panel:px-3 @max-[480px]/panel:pb-3">
       <div
         ref={composerRef}
         data-testid="composer"
@@ -210,7 +207,7 @@ export function Composer({
             />
           </PromptInputBody>
           <PromptInputFooter>
-            <PromptInputTools>
+            <PromptInputTools className="flex-1 overflow-hidden">
               <input
                 ref={fileInput}
                 type="file"
@@ -219,7 +216,7 @@ export function Composer({
                 data-testid="attach-input"
                 accept={ATTACH_ACCEPT}
                 onChange={(e) => {
-                  tray.add([...(e.currentTarget.files ?? [])]);
+                  addFiles([...(e.currentTarget.files ?? [])]);
                   // The same file picked again must fire change again.
                   e.currentTarget.value = "";
                 }}
@@ -230,6 +227,8 @@ export function Composer({
                 size="icon-sm"
                 data-testid="attach-button"
                 aria-label="Attach images or videos"
+                disabled={starting}
+                className="shrink-0"
                 onClick={() => fileInput.current?.click()}
               >
                 <PaperclipIcon className="size-4" />
@@ -246,7 +245,12 @@ export function Composer({
                   })
                 }
               >
-                <SelectTrigger data-testid="agent-picker" size="sm" disabled={!isDraft}>
+                <SelectTrigger
+                  data-testid="agent-picker"
+                  size="sm"
+                  disabled={!isDraft}
+                  className="min-w-0 shrink *:data-[slot=select-value]:block *:data-[slot=select-value]:truncate"
+                >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -259,7 +263,11 @@ export function Composer({
               </Select>
               {agent?.scripted === true ? (
                 // A fixture-replay build (E2E switch): never mistakable for real Claude.
-                <Badge data-testid="agent-scripted-badge" variant="outline" className="rounded-full">
+                <Badge
+                  data-testid="agent-scripted-badge"
+                  variant="outline"
+                  className="shrink-0 rounded-full @max-[440px]/panel:hidden"
+                >
                   {SCRIPTED_LABEL}
                 </Badge>
               ) : null}
@@ -268,7 +276,13 @@ export function Composer({
                 disabled={!isDraft}
                 onValueChange={(v) => target.kind === "draft" && target.onDraft({ ...target.draft, model: v })}
               >
-                <SelectTrigger data-testid="model-picker" size="sm" disabled={!isDraft}>
+                <SelectTrigger
+                  data-testid="model-picker"
+                  size="sm"
+                  disabled={!isDraft}
+                  // The header names the model too; a very narrow panel drops it here.
+                  className="min-w-0 shrink *:data-[slot=select-value]:block *:data-[slot=select-value]:truncate @max-[360px]/panel:hidden"
+                >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -287,6 +301,7 @@ export function Composer({
                 variant="ghost"
                 size="sm"
                 data-testid="permission-toggle"
+                className="shrink-0"
                 onClick={toggleMode}
               >
                 {MODE_LABEL[values.mode]}
@@ -298,7 +313,7 @@ export function Composer({
                 size="icon"
                 data-testid="composer-stop"
                 aria-label="Stop"
-                className="rounded-full bg-accent text-accent-foreground"
+                className="shrink-0 rounded-full bg-accent text-accent-foreground"
                 onClick={() => target.kind === "thread" && void interrupt(target.threadId)}
               >
                 <span className="size-3 rounded-[2px] bg-current" />
@@ -307,7 +322,7 @@ export function Composer({
               <PromptInputSubmit
                 data-testid="composer-send"
                 disabled={(text.trim() === "" && tray.readyIds.length === 0) || tray.blocking || noProject}
-                className="rounded-full bg-accent text-accent-foreground"
+                className="shrink-0 rounded-full bg-accent text-accent-foreground"
               />
             )}
           </PromptInputFooter>

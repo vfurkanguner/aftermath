@@ -44,7 +44,7 @@ export function ChatHeader({
         {projectName}
       </span>
       {branch !== null ? (
-        <span data-testid="chat-branch" className="truncate">
+        <span data-testid="chat-branch" className="min-w-0 truncate">
           {branch}
         </span>
       ) : null}
@@ -53,11 +53,14 @@ export function ChatHeader({
           {FOLDER_MISSING}
         </span>
       ) : null}
-      <span aria-hidden>·</span>
-      <span data-testid="chat-agent" className="truncate">
+      {/* The composer names the agent and model too; a narrow panel shows them only there. */}
+      <span aria-hidden className="@max-[420px]/panel:hidden">
+        ·
+      </span>
+      <span data-testid="chat-agent" className="truncate @max-[420px]/panel:hidden">
         {`${agent?.label ?? "Agent"} · ${modelLabel}`}
       </span>
-      <Badge data-testid="chat-mode-badge" variant="secondary" className="ml-auto rounded-full">
+      <Badge data-testid="chat-mode-badge" variant="secondary" className="ml-auto shrink-0 rounded-full">
         {MODE_LABEL[mode]}
       </Badge>
     </header>

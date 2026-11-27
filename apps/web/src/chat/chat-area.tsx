@@ -40,14 +40,11 @@ function ThreadTurns({
 
 export function ChatArea({
   params,
-  panelId,
   onThreadStarted,
   onThreadCreated,
   visible,
 }: {
   params: DockPanelParams;
-  /** The dock panel this area lives in: a draft's unsent state is kept under it. */
-  panelId: string;
   onThreadStarted: (threadId: string) => void;
   onThreadCreated: (threadId: string) => void;
   /** The panel is shown: a hidden one keeps its stream but skips re-rendering turns. */
@@ -101,14 +98,17 @@ export function ChatArea({
         />
       </div>
       {threadId === null ? (
-        <div data-testid="draft-thread" className="flex flex-1 items-center justify-center">
-          <h1 className="text-[28px] font-medium tracking-tight text-text">
+        <div
+          data-testid="draft-thread"
+          className="flex w-full flex-1 items-center justify-center px-6 @max-[480px]/panel:px-4"
+        >
+          <h1 className="text-center text-[clamp(18px,6cqi,28px)] font-medium tracking-tight text-balance text-text">
             What should we build in {project?.name ?? "this project"}?
           </h1>
         </div>
       ) : (
         <Conversation className="w-full min-h-0 flex-1">
-          <ConversationContent className="mx-auto w-full max-w-[768px] gap-8 px-6">
+          <ConversationContent className="mx-auto w-full max-w-[768px] gap-8 px-6 @max-[480px]/panel:px-3">
             <ThreadTurns
               threadId={threadId}
               agentLabel={agents.find((a) => a.id === agentId)?.label ?? "The agent"}
@@ -120,7 +120,6 @@ export function ChatArea({
       )}
       <Composer
         agents={agents}
-        keepKey={threadId ?? panelId}
         target={
           threadId === null
             ? {

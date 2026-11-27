@@ -1,8 +1,8 @@
 import { FolderIcon, LayoutDashboardIcon, PlusIcon, SquarePenIcon } from "lucide-react";
 import type { Thread } from "@aftermath/contracts";
 import { useRef, useState } from "react";
-import { addProject, rename, useSidebarError, useWorkspace } from "@/data/store";
-import { activeProjectId, openDraft, openThread, useDockState } from "@/dock/dock-store";
+import { rename, useSidebarError, useWorkspace } from "@/data/store";
+import { activeProjectId, addProjectAndOpen, openDraft, openThread, useDockState } from "@/dock/dock-store";
 import type { AppInfoState } from "@/rpc/use-app-info";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -19,12 +19,6 @@ function statusText({ status, info }: AppInfoState): string {
   if (status === "connecting") return "Connecting…";
   return "Disconnected";
 }
-
-/** Adds a project and opens a draft on it. */
-const addProjectAndOpen = async (focusComposer = false): Promise<void> => {
-  const id = await addProject();
-  if (id !== null) openDraft(id, { focusComposer });
-};
 
 function ThreadRow({
   thread,

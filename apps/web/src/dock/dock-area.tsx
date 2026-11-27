@@ -14,6 +14,7 @@ import {
   PANEL_COMPONENT,
   TAB_COMPONENT,
   activeProjectId,
+  addProjectAndOpen,
   closeActivePanel,
   openDraft,
   setDockApi,
@@ -87,7 +88,11 @@ export function DockArea() {
           return;
         }
         const projectId = activeProjectId() ?? workspaceRef.current?.projects[0]?.project.id;
-        if (projectId === undefined) return;
+        // With no project yet, every new-chat key does what the sidebar's New chat does.
+        if (projectId === undefined) {
+          void addProjectAndOpen(true);
+          return;
+        }
         if (id === "split-right") openDraft(projectId, { split: "right", focusComposer: true });
         else if (id === "split-down") openDraft(projectId, { split: "below", focusComposer: true });
         else openDraft(projectId, { focusComposer: true });

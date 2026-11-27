@@ -43,6 +43,16 @@ export const DockLayout = Schema.Struct({
 });
 export type DockLayout = typeof DockLayout.Type;
 
+/**
+ * What `SaveLayout` accepts: any numeric version, so a version this server does not write is
+ * answered with `LayoutVersionUnsupported` rather than refused as an undecodable payload.
+ */
+export const SaveLayoutEnvelope = Schema.Struct({
+  version: Schema.Number,
+  dockview: Schema.Json,
+});
+export type SaveLayoutEnvelope = typeof SaveLayoutEnvelope.Type;
+
 export const ProjectHead = Schema.Union([
   Schema.Struct({ state: Schema.Literal("branch"), name: Schema.String }),
   /** `sha` is an abbreviated commit id: 7 to 40 lowercase hex characters. */
@@ -61,6 +71,12 @@ export class LayoutTooLarge extends Schema.TaggedError<LayoutTooLarge>()("Layout
   max: NonNegativeInt,
 }) {}
 
+/** A `SaveLayout` whose envelope version is not `LAYOUT_VERSION`; nothing is stored. */
+export class LayoutVersionUnsupported extends Schema.TaggedError<LayoutVersionUnsupported>()(
+  "LayoutVersionUnsupported",
+  { version: Schema.Number, supported: Schema.Number },
+) {}
+
 export const DockRpcs = RpcGroup.make(
   /**
    * `null` when nothing has been saved yet. A stored row that does not parse, or whose
@@ -68,10 +84,10 @@ export const DockRpcs = RpcGroup.make(
    * overwrites it.
    */
   Rpc.make("GetLayout", { payload: {}, success: Schema.NullOr(DockLayout), error: DbError }),
-  /** Replaces the `LAYOUT_ID` row. */
+  /** Replaces the `LAYOUT_ID` row. Another envelope version fails with `LayoutVersionUnsupported`. */
   Rpc.make("SaveLayout", {
-    payload: { layout: DockLayout },
-    error: Schema.Union([LayoutTooLarge, DbError]),
+    payload: { layout: SaveLayoutEnvelope },
+    error: Schema.Union([LayoutTooLarge, LayoutVersionUnsupported, DbError]),
   }),
   /** A git failure (not installed, timeout, permissions) maps to `no-git`, never a defect. */
   Rpc.make("GetProjectHead", {

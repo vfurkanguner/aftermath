@@ -25,7 +25,7 @@ interface Registration {
 }
 
 /** The failure's tag or name only: a cause's text can carry payloads. */
-const causeTag = (cause: Cause.Cause<unknown>): string => {
+export const causeTag = (cause: Cause.Cause<unknown>): string => {
   const e: unknown = Cause.squash(cause);
   if (typeof e === "object" && e !== null) {
     if ("_tag" in e) return String((e as { _tag: unknown })._tag);
@@ -93,7 +93,7 @@ const tagOf = (value: unknown): string | null =>
     : null;
 
 /** The socket failed (open, read, write, close): the server never answered. */
-const isTransportError = (error: unknown): boolean =>
+export const isTransportError = (error: unknown): boolean =>
   tagOf(error) === CLIENT_ERROR_TAG &&
   tagOf((error as { reason?: unknown }).reason) !== PROTOCOL_DEFECT_TAG;
 

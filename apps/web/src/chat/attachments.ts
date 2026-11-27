@@ -112,9 +112,9 @@ const revoke = (item: TrayItem): void => {
 };
 
 /**
- * A tray's state, outside React so it outlives its composer: an open panel's tray is kept
- * (keyed by thread or draft id) until the panel closes. In-flight uploads patch the slot,
- * mounted or not.
+ * A tray's state, kept outside React state so in-flight uploads patch the current items. A
+ * dock panel's composer stays mounted while its tab is hidden or dragged to another group,
+ * so the tray lives exactly as long as its composer.
  */
 interface TraySlot {
   items: TrayItem[];
@@ -123,7 +123,7 @@ interface TraySlot {
   readonly dropped: Set<string>;
   /** The mounted tray's re-render, if one is mounted. */
   listener: (() => void) | null;
-  /** The panel closed: nothing can show this tray again. */
+  /** The composer is gone: nothing can show this tray again. */
   closed: boolean;
 }
 
@@ -135,8 +135,6 @@ const newSlot = (items: TrayItem[]): TraySlot => ({
   closed: false,
 });
 
-const keptSlots = new Map<string, TraySlot>();
-
 const disposeItem = (slot: TraySlot, item: TrayItem): void => {
   revoke(item);
   if (item.state === "uploading") slot.dropped.add(item.localId);
@@ -147,35 +145,11 @@ const disposeItem = (slot: TraySlot, item: TrayItem): void => {
   // An uploading item may already hold an id; the upload loop discards it when it next looks.
 };
 
-/** Discards a kept tray (its panel closed): every upload discarded, every preview revoked. */
-export const discardKeptTray = (key: string): void => {
-  const slot = keptSlots.get(key);
-  if (slot === undefined) return;
-  keptSlots.delete(key);
-  slot.closed = true;
-  for (const item of slot.items) disposeItem(slot, item);
-  slot.items = [];
-};
-
-/**
- * `keepKey` keeps the tray across remounts until `discardKeptTray(keepKey)`; without it the
- * tray is discarded when the composer unmounts.
- */
-export function useAttachmentTray(restored?: RestoredAttachments, keepKey?: string): AttachmentTray {
-  const [slot] = useState<TraySlot>(() => {
-    const fresh = restored === undefined ? [] : restored.ids.map((id) => restoredItem(id, restored));
-    if (keepKey === undefined) return newSlot(fresh);
-    const kept = keptSlots.get(keepKey);
-    if (kept !== undefined) {
-      // Idempotent, so a double-invoked initializer never adds the same restored id twice.
-      const have = new Set(kept.items.map((i) => i.attachmentId));
-      kept.items = [...kept.items, ...fresh.filter((i) => !have.has(i.attachmentId))];
-      return kept;
-    }
-    const created = newSlot(fresh);
-    keptSlots.set(keepKey, created);
-    return created;
-  });
+/** The composer's tray; whatever it still holds is discarded when the composer unmounts. */
+export function useAttachmentTray(restored?: RestoredAttachments): AttachmentTray {
+  const [slot] = useState<TraySlot>(() =>
+    newSlot(restored === undefined ? [] : restored.ids.map((id) => restoredItem(id, restored))),
+  );
   const [, rerender] = useState(0);
   const items = slot.items;
   const trayError = slot.trayError;
@@ -315,9 +289,9 @@ export function useAttachmentTray(restored?: RestoredAttachments, keepKey?: stri
 
   const restore = useCallback(
     (held: TrayItem[], rejection: RestoredAttachments["rejection"]) => {
-      // Unmounted mid-send (or its panel closed): nothing can show them, so they are
-      // discarded rather than orphaned. A kept tray that is merely unmounted takes them back.
-      if (slot.closed || (keepKey === undefined && !mounted.current)) {
+      // Unmounted mid-send (its panel closed): nothing can show them, so they are discarded
+      // rather than orphaned.
+      if (slot.closed || !mounted.current) {
         for (const item of held) dispose(item);
         return;
       }
@@ -333,13 +307,13 @@ export function useAttachmentTray(restored?: RestoredAttachments, keepKey?: stri
       setItems(all.slice(overflow));
       if (overflow > 0) setTrayError(TRAY_FULL_ERROR);
     },
-    [dispose, keepKey, setItems, slot],
+    [dispose, setItems, slot],
   );
 
   const release = useCallback((held: TrayItem[]) => held.forEach(revoke), []);
 
-  // Leaving the chat discards what was never sent, unless the tray is kept for its panel.
-  // Deferred a microtask so a StrictMode remount (cleanup, then setup at once) discards nothing.
+  // Leaving the chat (its panel closed, or a draft turned into its thread) discards what was
+  // never sent. Deferred a microtask so a StrictMode remount (cleanup, then setup) discards nothing.
   useEffect(() => {
     mounted.current = true;
     const listener = (): void => rerender((n) => n + 1);
@@ -351,13 +325,14 @@ export function useAttachmentTray(restored?: RestoredAttachments, keepKey?: stri
     return () => {
       mounted.current = false;
       if (slot.listener === listener) slot.listener = null;
-      if (keepKey !== undefined) return;
       queueMicrotask(() => {
         if (mounted.current) return;
         for (const item of itemsRef.current) dispose(item);
+        slot.items = [];
+        slot.closed = true;
       });
     };
-  }, [dispose, itemsRef, keepKey, slot]);
+  }, [dispose, itemsRef, slot]);
 
   const readyIds = useMemo(
     () => items.flatMap((i) => (i.state === "ready" && i.attachmentId !== null ? [i.attachmentId] : [])),
