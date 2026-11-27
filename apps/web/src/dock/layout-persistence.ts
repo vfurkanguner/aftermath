@@ -1,0 +1,169 @@
+import {
+  type DockLayout,
+  LAYOUT_SAVE_DEBOUNCE_MS,
+  LAYOUT_VERSION,
+  type Workspace,
+} from "@aftermath/contracts";
+import type { DockviewApi, IDockviewPanel, SerializedDockview } from "dockview-react";
+import { Effect } from "effect";
+import { call, onConnected } from "@/data/connection";
+import { dropEmptyGroups, panelParams } from "./dock-store";
+
+/*
+ * The saved layout. Never logs the layout itself: only outcomes, tags and counts.
+ */
+
+export type RestoreOutcome = "restored" | "empty" | "skipped" | "discarded";
+
+const errorName = (e: unknown): string => (e instanceof Error ? e.name : "unknown");
+
+/** The envelope for the dock as it is now. */
+const envelope = (api: DockviewApi): DockLayout => ({
+  version: LAYOUT_VERSION,
+  dockview: api.toJSON() as unknown as DockLayout["dockview"],
+});
+
+/** The JSON string `startAutosave` compares against; pass it as `restoredBody`. */
+export const layoutBody = (api: DockviewApi): string => JSON.stringify(envelope(api));
+
+/** The saved layout, from the first live connection. A failed read is retried there. */
+const fetchLayout = (): Promise<DockLayout | null> =>
+  new Promise((resolve) => {
+    let done = false;
+    const dispose = onConnected((client) =>
+      client.GetLayout({}).pipe(
+        Effect.tap((layout) =>
+          Effect.sync(() => {
+            if (done) return;
+            done = true;
+            resolve(layout);
+            // After this run returns: the registration must not interrupt its own fiber.
+            queueMicrotask(() => dispose());
+          }),
+        ),
+      ),
+    );
+  });
+
+/**
+ * Drops every panel that cannot be shown: params that do not decode, a thread or project not
+ * in `workspace`, and every second panel on the same thread. Only ever run right after a
+ * restore: a thread created a moment ago may not be in the workspace stream yet.
+ */
+const prune = (api: DockviewApi, workspace: Workspace): number => {
+  const projectIds = new Set(workspace.projects.map((e) => e.project.id));
+  const threadIds = new Set(workspace.projects.flatMap((e) => e.threads.map((t) => t.id)));
+  const seenThreads = new Set<string>();
+  const doomed: IDockviewPanel[] = [];
+  for (const panel of api.panels) {
+    const p = panelParams(panel);
+    if (p === null || !projectIds.has(p.projectId)) {
+      doomed.push(panel);
+      continue;
+    }
+    if (p.kind === "thread") {
+      if (!threadIds.has(p.threadId) || seenThreads.has(p.threadId)) {
+        doomed.push(panel);
+        continue;
+      }
+      seenThreads.add(p.threadId);
+    }
+  }
+  for (const panel of doomed) panel.api.close();
+  dropEmptyGroups(api);
+  return doomed.length;
+};
+
+export const restoreLayout = async (
+  api: DockviewApi,
+  workspace: Workspace,
+): Promise<RestoreOutcome> => {
+  const layout = await fetchLayout();
+  if (layout === null) return "empty";
+  // The owner opened something first: the dock is never overwritten.
+  if (api.panels.length > 0) return "skipped";
+  if ((layout.version as number) !== LAYOUT_VERSION) {
+    api.clear();
+    console.warn("[aftermath] layout discarded:", "version");
+    return "discarded";
+  }
+  try {
+    api.fromJSON(layout.dockview as unknown as SerializedDockview);
+  } catch (e) {
+    api.clear();
+    console.warn("[aftermath] layout discarded:", errorName(e));
+    return "discarded";
+  }
+  const pruned = prune(api, workspace);
+  if (pruned > 0) console.info("[aftermath] layout pruned panels:", pruned);
+  return "restored";
+};
+
+/**
+ * Saves the layout, debounced, whenever it changes (`onDidLayoutChange` also fires for panel
+ * parameter changes). Start it only after the restore attempt. Returns its disposer.
+ */
+export const startAutosave = (api: DockviewApi, restoredBody: string | null): (() => void) => {
+  let lastSaved = restoredBody;
+  let dirty = false;
+  let disposed = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let chain: Promise<void> = Promise.resolve();
+
+  const saveNow = async (): Promise<void> => {
+    const layout = envelope(api);
+    const body = JSON.stringify(layout);
+    if (body === lastSaved) {
+      dirty = false;
+      return;
+    }
+    const result = await call((client) => client.SaveLayout({ layout }));
+    if (result.ok) {
+      lastSaved = body;
+      dirty = false;
+    } else if (result.error._tag === "Disconnected") {
+      dirty = true;
+    } else {
+      console.warn("[aftermath] layout save failed:", result.error._tag);
+    }
+  };
+
+  /** Saves run one at a time, each on the layout as it is when it starts. */
+  const flush = (): void => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    chain = chain.then(saveNow, saveNow);
+  };
+
+  const schedule = (): void => {
+    if (disposed) return;
+    if (timer !== null) clearTimeout(timer);
+    timer = setTimeout(flush, LAYOUT_SAVE_DEBOUNCE_MS);
+  };
+
+  const onPageHide = (): void => {
+    if (!disposed) flush();
+  };
+
+  const layoutSub = api.onDidLayoutChange(schedule);
+  const disposeReconnect = onConnected(() =>
+    Effect.sync(() => {
+      if (dirty && !disposed) flush();
+    }),
+  );
+  window.addEventListener("pagehide", onPageHide);
+  // Panels the owner opened before the restore attempt (`skipped`) are saved without waiting
+  // for their next change.
+  if (restoredBody === null && api.panels.length > 0) schedule();
+
+  return () => {
+    disposed = true;
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    layoutSub.dispose();
+    disposeReconnect();
+    window.removeEventListener("pagehide", onPageHide);
+  };
+};

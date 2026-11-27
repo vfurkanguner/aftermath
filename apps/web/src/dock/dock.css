@@ -1,0 +1,21 @@
+/* The dock's theme: dockview's own variables mapped onto the §7.8 tokens (styles.css). Dark only. */
+.dockview-theme-aftermath {
+  --dv-group-view-background-color: var(--bg);
+  --dv-tabs-and-actions-container-background-color: var(--sidebar);
+  --dv-tabs-and-actions-container-height: 36px;
+  --dv-tabs-and-actions-container-font-size: 13px;
+  --dv-activegroup-visiblepanel-tab-background-color: var(--bg);
+  --dv-activegroup-visiblepanel-tab-color: var(--text);
+  --dv-activegroup-hiddenpanel-tab-background-color: var(--sidebar);
+  --dv-activegroup-hiddenpanel-tab-color: var(--text-muted);
+  --dv-inactivegroup-visiblepanel-tab-background-color: var(--bg);
+  --dv-inactivegroup-visiblepanel-tab-color: var(--text-muted);
+  --dv-inactivegroup-hiddenpanel-tab-background-color: var(--sidebar);
+  --dv-inactivegroup-hiddenpanel-tab-color: var(--text-muted);
+  --dv-tab-divider-color: var(--border);
+  --dv-separator-border: var(--border);
+  --dv-active-sash-color: var(--text-muted);
+  --dv-drag-over-background-color: rgb(236 236 236 / 0.06);
+  --dv-drag-over-border-color: var(--text-muted);
+  --dv-icon-hover-background-color: var(--surface-2);
+}
