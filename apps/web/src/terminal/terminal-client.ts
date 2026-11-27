@@ -221,6 +221,10 @@ export const openPtyFor = (
  */
 export const releasePanel = (panelId: string, terminalId: string | undefined): void => {
   setExited(panelId, false);
+  if (terminalId !== undefined) {
+    goneTerminals.delete(terminalId);
+    setInputLost(terminalId, false);
+  }
   const entry = opening.get(panelId);
   if (entry === undefined) return;
   if (entry.value === null) {
@@ -265,7 +269,7 @@ export const attach = (
     }).pipe(
       Effect.catchTag(TERMINAL_NOT_FOUND_TAG, () =>
         Effect.sync(() => {
-          dropInput(terminalId);
+          markGone(terminalId);
           onEvent({ type: "gone" });
           // After this run returns: the registration must not interrupt its own fiber.
           queueMicrotask(() => dispose());
@@ -431,11 +435,15 @@ const pump = async (terminalId: string, s: InputState): Promise<void> => {
     }
     backoff = INPUT_RETRY_MIN_MS;
     if (tag === TERMINAL_NOT_FOUND_TAG) {
-      dropInput(terminalId);
+      markGone(terminalId);
       break;
     }
-    // A write the server can never apply (too large, a defect) is not retried.
-    if (tag !== null) console.warn("[aftermath] terminal write failed:", tag);
+    if (tag !== null) {
+      // A write the server could not apply (a defect, too large) is not retried, since a
+      // resend could run a command twice. It is shown on the tab instead of vanishing.
+      console.warn("[aftermath] terminal write failed:", tag);
+      setInputLost(terminalId, true);
+    }
     s.inflight = null;
   }
   s.pumping = false;
@@ -451,7 +459,8 @@ const unsentBytes = (s: InputState): number => s.queuedBytes + (s.inflight?.byte
  * refused whole: the shell is not reading and `TERMINAL_INPUT_QUEUE_MAX_BYTES` is unsent already.
  */
 export const write = (terminalId: string, data: string): boolean => {
-  if (data.length === 0) return true;
+  // A gone terminal shows as exited; what is typed into it goes nowhere and holds nothing.
+  if (data.length === 0 || goneTerminals.has(terminalId)) return true;
   const s = stateOf(terminalId);
   const pieces = splitInput(data);
   const bytes = pieces.reduce((n, p) => n + p.bytes, 0);
@@ -460,6 +469,14 @@ export const write = (terminalId: string, data: string): boolean => {
   s.queuedBytes += bytes;
   if (!s.pumping) void pump(terminalId, s);
   return true;
+};
+
+/** Terminals the server no longer knows: no input state is kept for them again. */
+const goneTerminals = new Set<string>();
+
+const markGone = (terminalId: string): void => {
+  goneTerminals.add(terminalId);
+  dropInput(terminalId);
 };
 
 /** Forgets the input state of a terminal that is gone or being closed. */
@@ -507,15 +524,34 @@ const subscribeExited = (cb: () => void): (() => void) => {
 export const useTerminalExited = (panelId: string): boolean =>
   useSyncExternalStore(subscribeExited, () => exitedPanels.has(panelId));
 
+/** Terminals that lost a write to a server error: their tab shows it. */
+const inputLost = new Set<string>();
+
+const setInputLost = (terminalId: string, lost: boolean): void => {
+  if (inputLost.has(terminalId) === lost) return;
+  if (lost) inputLost.add(terminalId);
+  else inputLost.delete(terminalId);
+  for (const l of exitedListeners) l();
+};
+
+export const useTerminalInputLost = (terminalId: string | undefined): boolean =>
+  useSyncExternalStore(subscribeExited, () =>
+    terminalId === undefined ? false : inputLost.has(terminalId),
+  );
+
 /** Diagnostics, counts only. */
 export const terminalClientDiagnostics = (): {
   opening: number;
   inputStates: number;
+  gone: number;
+  inputLost: number;
   exited: number;
   exitedListeners: number;
 } => ({
   opening: opening.size,
   inputStates: inputs.size,
+  gone: goneTerminals.size,
+  inputLost: inputLost.size,
   exited: exitedPanels.size,
   exitedListeners: exitedListeners.size,
 });

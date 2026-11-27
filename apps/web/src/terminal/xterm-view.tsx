@@ -7,7 +7,8 @@ import { attach, resize, write } from "./terminal-client";
 
 /*
  * One xterm on one PTY. The DOM renderer only (no WebGL or canvas addon): the CSP stays as it
- * is. Output is written at most once per animation frame. Nothing here logs terminal bytes.
+ * is. Output is written at most once per animation frame (once per timer turn while the page
+ * is hidden, where frames stop). Nothing here logs terminal bytes.
  */
 
 const WEB_LINK_PROTOCOLS = new Set(["http:", "https:"]);
@@ -84,11 +85,30 @@ export function XtermView({ terminalId, onExit, onGone, onInputRefused }: XtermV
     let pendingUnits = 0;
     /** Acks of the pending chunks: each settles once xterm has written its chunk. */
     let acks: (() => void)[] = [];
+    /** The scheduled flush: a frame while visible, a timer while hidden. */
     let frame: number | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     const cancelFrame = (): void => {
       if (frame !== null) cancelAnimationFrame(frame);
+      if (timer !== null) clearTimeout(timer);
       frame = null;
+      timer = null;
     };
+    /**
+     * A hidden page (minimized, occluded) gets no frames: flushing on a timer keeps acks, and so
+     * the shell's running command, going.
+     */
+    const scheduleFlush = (): void => {
+      if (frame !== null || timer !== null) return;
+      if (document.visibilityState === "hidden") timer = setTimeout(flush, 0);
+      else frame = requestAnimationFrame(flush);
+    };
+    const onVisibility = (): void => {
+      if (document.visibilityState !== "hidden" || frame === null) return;
+      cancelFrame();
+      flush();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
     /** Settles the acks of output that will never be written (superseded or torn down). */
     const dropPending = (): void => {
       pending = [];
@@ -97,6 +117,7 @@ export function XtermView({ terminalId, onExit, onGone, onInputRefused }: XtermV
     };
     const flush = (): void => {
       frame = null;
+      timer = null;
       if (disposed || pending.length === 0) return;
       const data = pending.join("");
       const done = acks;
@@ -142,8 +163,7 @@ export function XtermView({ terminalId, onExit, onGone, onInputRefused }: XtermV
     const detach = attach(terminalId, (e) => {
       if (disposed) return;
       if (e.type === "data") {
-        // Acked once drawn: while frames stall (a minimized window) the server stops sending
-        // and pauses the PTY, so nothing piles up here.
+        // Acked once xterm has written it, so a view that falls behind holds the server back.
         return new Promise<void>((ack) => {
           pending.push(e.data);
           pendingUnits += e.data.length;
@@ -151,8 +171,8 @@ export function XtermView({ terminalId, onExit, onGone, onInputRefused }: XtermV
           if (pendingUnits >= PENDING_MAX_UNITS) {
             cancelFrame();
             flush();
-          } else if (frame === null) {
-            frame = requestAnimationFrame(flush);
+          } else {
+            scheduleFlush();
           }
         });
       }
@@ -177,6 +197,7 @@ export function XtermView({ terminalId, onExit, onGone, onInputRefused }: XtermV
       disposed = true;
       cancelFrame();
       dropPending();
+      document.removeEventListener("visibilitychange", onVisibility);
       detach();
       onData.dispose();
       onResize.dispose();
