@@ -56,7 +56,11 @@ type StepTool = Extract<Step, { type: "tool" }>;
 const opCovered = (ctx: TurnContext, step: StepTool, op: FileOp): boolean => {
   const inside = (path: string): boolean =>
     !ctx.isOutsideCwd(WRITE_TOOL_NAME, { file_path: resolve(ctx.cwd, path) });
-  if (op.op === "rename") return inside(op.from) && inside(op.to);
+  const root = resolve(ctx.cwd);
+  // The project folder itself is never a delete or rename target.
+  const notRoot = (path: string): boolean => resolve(root, path) !== root;
+  if (op.op === "rename") return inside(op.from) && inside(op.to) && notRoot(op.from) && notRoot(op.to);
+  if (op.op === "delete") return inside(op.path) && notRoot(op.path);
   if (inside(op.path)) return true;
   if (op.op !== "write") return false;
   const input = step.input;
@@ -67,9 +71,10 @@ const opCovered = (ctx: TurnContext, step: StepTool, op: FileOp): boolean => {
   return typeof gated === "string" && gated === op.path && ctx.isOutsideCwd(step.name, step.input);
 };
 
+const hasOneSource = (op: Extract<FileOp, { op: "write" }>): boolean =>
+  [op.text, op.base64, op.repeat].filter((v) => v !== undefined).length === 1;
+
 const writeBytes = (op: Extract<FileOp, { op: "write" }>): string | Buffer => {
-  const sources = [op.text, op.base64, op.repeat].filter((v) => v !== undefined).length;
-  if (sources !== 1) throw Object.assign(new Error("write source"), { code: INVALID_OP_CODE });
   if (op.text !== undefined) return op.text;
   if (op.base64 !== undefined) return Buffer.from(op.base64, "base64");
   return `${op.repeat?.line ?? ""}\n`.repeat(op.repeat?.count ?? 0);
@@ -97,7 +102,13 @@ const applyOps = (
 ): Effect.Effect<string | null> =>
   Effect.promise(async () => {
     if (!ops.every((op) => opCovered(ctx, step, op))) return NOT_COVERED_MESSAGE;
+    // Shapes are validated up front so a malformed op never leaves earlier ops half-applied.
+    if (ops.some((op) => op.op === "write" && !hasOneSource(op))) {
+      return `${OP_FAILED_PREFIX}${INVALID_OP_CODE}`;
+    }
     for (const op of ops) {
+      // An earlier op (a rename) can change what a later path resolves to: look again, now.
+      if (!opCovered(ctx, step, op)) return NOT_COVERED_MESSAGE;
       try {
         await runOp(ctx.cwd, op);
       } catch (cause) {

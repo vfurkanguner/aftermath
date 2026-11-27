@@ -16,6 +16,9 @@ const ReasoningStep = Schema.Struct({
   text: Schema.String,
   chunkMs: Schema.optionalKey(Schema.Number),
 });
+/** Bounds the expanded size of a `repeat` write. */
+export const REPEAT_MAX_COUNT = 1_000_000;
+
 const WriteOp = Schema.Struct({
   op: Schema.Literal("write"),
   path: Schema.String,
@@ -25,7 +28,10 @@ const WriteOp = Schema.Struct({
   repeat: Schema.optionalKey(
     Schema.Struct({
       line: Schema.String,
-      count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+      count: Schema.Int.check(
+        Schema.isGreaterThanOrEqualTo(1),
+        Schema.isLessThanOrEqualTo(REPEAT_MAX_COUNT),
+      ),
     }),
   ),
 });
@@ -49,7 +55,11 @@ const ToolStep = Schema.Struct({
    * call, before the engine has pulled the call from the adapter's stream.
    */
   raceApproval: Schema.optionalKey(Schema.Boolean),
-  /** File ops run in order after the gate ALLOWS this step, before its tool-result. */
+  /**
+   * File ops run in order after the gate ALLOWS this step, before its tool-result. The gate
+   * judges the step by its own tool name, so name write steps `Write`/`Edit`: a step named
+   * with a read-only tool (e.g. `Read`) is auto-allowed and may still write inside the cwd.
+   */
   apply: Schema.optionalKey(Schema.Array(FileOp)),
 });
 const FailStep = Schema.Struct({
