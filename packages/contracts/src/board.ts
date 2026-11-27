@@ -51,6 +51,27 @@ export const WORKTREES_DIR = ".aftermath/worktrees";
 export const EXCLUDE_LINE = "/.aftermath/";
 export const SLUG_MAX = 40;
 export const SLUG_SUFFIX_MAX = 99;
+/**
+ * A card slug: lowercase ASCII letters and digits in `-`-separated runs, never starting or
+ * ending with `-` (so it can never be read as a git option). A collision suffix (`-2`..
+ * `-SLUG_SUFFIX_MAX`) keeps the shape.
+ */
+export const CARD_SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+/** A card branch: `BRANCH_PREFIX` followed by a card slug. */
+export const BRANCH_NAME_PATTERN = /^aftermath\/[a-z0-9]+(?:-[a-z0-9]+)*$/;
+/** The longest slug: `SLUG_MAX` plus the longest collision suffix. */
+const SLUG_WITH_SUFFIX_MAX = SLUG_MAX + `-${SLUG_SUFFIX_MAX}`.length;
+/** True for a slug the app could have made. The server re-checks one read from the DB. */
+export const isSafeSlug = (slug: string): boolean =>
+  slug.length <= SLUG_WITH_SUFFIX_MAX && CARD_SLUG_PATTERN.test(slug);
+/**
+ * True for a branch name the app could have made. The server checks every branch name read
+ * from the DB with this before any git call that names it.
+ */
+export const isSafeBranchName = (branch: string): boolean =>
+  branch.startsWith(BRANCH_PREFIX) &&
+  BRANCH_NAME_PATTERN.test(branch) &&
+  isSafeSlug(branch.slice(BRANCH_PREFIX.length));
 
 export const CardBadge = Schema.Literals([
   "starting",
@@ -62,7 +83,11 @@ export const CardBadge = Schema.Literals([
 ]);
 export type CardBadge = typeof CardBadge.Type;
 
-export const WorktreeState = Schema.Literals(["none", "active", "missing", "removed"]);
+/**
+ * `missing`: the worktree folder is gone but its branch exists (Recreate is offered).
+ * `branch-missing`: the card's branch is gone, so the worktree cannot be recreated.
+ */
+export const WorktreeState = Schema.Literals(["none", "active", "missing", "removed", "branch-missing"]);
 export type WorktreeState = typeof WorktreeState.Type;
 
 export const BoardCard = Schema.Struct({
@@ -174,7 +199,7 @@ export class CardNotFound extends Schema.TaggedError<CardNotFound>()("CardNotFou
 }) {}
 
 export class CardBusy extends Schema.TaggedError<CardBusy>()("CardBusy", {
-  reason: Schema.Literals(["running", "starting", "not-interrupted", "not-in-progress"]),
+  reason: Schema.Literals(["running", "starting", "queued", "not-interrupted", "not-in-progress"]),
 }) {}
 
 export class UndoExpired extends Schema.TaggedError<UndoExpired>()("UndoExpired", {
@@ -185,6 +210,11 @@ export class CardLocked extends Schema.TaggedError<CardLocked>()("CardLocked", {
   field: Schema.Literals(["agent", "model"]),
 }) {}
 
+/**
+ * `column`: a `MoveCard` into a column the board's state machine does not allow from the card's
+ * current state. An unknown column never reaches the engine (the schema rejects it), and
+ * `CreateCard` only takes backlog/todo; git preconditions fail as `WorktreeError`, not this.
+ */
 export class CardInvalid extends Schema.TaggedError<CardInvalid>()("CardInvalid", {
   reason: Schema.Literals([
     "title",
