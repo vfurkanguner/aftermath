@@ -81,7 +81,8 @@ interface RunningTurn {
   readonly interruptRequested: Deferred.Deferred<void>;
 }
 
-const toThread = (row: ThreadRow, status: Thread["status"]): Thread => ({
+/** `withUsage` false while the usage back-fill runs: a partial total is never shown as final. */
+const toThread = (row: ThreadRow, status: Thread["status"], withUsage: boolean): Thread => ({
   id: row.id,
   projectId: row.projectId,
   title: row.title,
@@ -91,7 +92,7 @@ const toThread = (row: ThreadRow, status: Thread["status"]): Thread => ({
   status,
   createdAt: row.createdAt,
   updatedAt: row.updatedAt,
-  ...(row.usage === undefined ? {} : { usage: row.usage }),
+  ...(row.usage === undefined || !withUsage ? {} : { usage: row.usage }),
 });
 
 const validTitle = (raw: string): Effect.Effect<string, InvalidTitle> => {
@@ -173,6 +174,8 @@ export const chatServiceLayer = Layer.effect(
     // set before the set interrupts the turns: a turn cut by shutdown writes nothing,
     // and boot recovery ends it as `app-restart` next time.
     const fibers = yield* FiberSet.make();
+    // Thread totals appear in the sidebar and top bar once the usage back-fill is done.
+    yield* FiberSet.run(fibers, usage.ready.pipe(Effect.andThen(Effect.suspend(() => hub.workspaceChanged))));
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
         shuttingDown = true;
@@ -191,14 +194,14 @@ export const chatServiceLayer = Layer.effect(
       );
 
     const threadView = (threadId: string) =>
-      Effect.map(getThread(threadId), (row) => toThread(row, hub.status(threadId)));
+      Effect.map(getThread(threadId), (row) => toThread(row, hub.status(threadId), !usage.computing()));
 
     const buildWorkspace: Effect.Effect<Workspace> = Effect.gen(function* () {
       const projects = yield* Projects.list().pipe(withDb);
       const entries = yield* Effect.forEach(projects, (project) =>
         Effect.map(Threads.listByProject(project.id).pipe(withDb), (rows) => ({
           project,
-          threads: rows.map((row) => toThread(row, hub.status(row.id))),
+          threads: rows.map((row) => toThread(row, hub.status(row.id), !usage.computing())),
         })),
       );
       return { projects: entries };
@@ -284,10 +287,10 @@ export const chatServiceLayer = Layer.effect(
 
             const write = (event: AgentEvent) =>
               Effect.suspend(() => {
+                // Type narrowing only: rate-limit signals never reach a group (filtered above).
+                if (event.type === "rate-limit") return Effect.void;
                 // After Stop's group or a terminal event, nothing more from the adapter counts.
                 if (stopped || captured !== undefined) return Effect.void;
-                // Filtered out before coalescing (stored in `rate_limits`); never in `messages`.
-                if (event.type === "rate-limit") return Effect.void;
                 if (isAgentTerminal(event)) {
                   captured = event;
                   return Effect.void;
@@ -311,7 +314,7 @@ export const chatServiceLayer = Layer.effect(
                 event.type === "rate-limit"
                   ? usage
                       .recordRateLimit(thread.agent, event)
-                      .pipe(Effect.catchCause(() => log(`turn ${turnId} rate limit not stored (database)`)))
+                      .pipe(Effect.catchCause(() => log("rate limit not stored (database)")))
                   : Effect.void,
               ),
               Stream.filter((event): event is Exclude<AgentEvent, RateLimitSignal> => event.type !== "rate-limit"),
@@ -536,7 +539,7 @@ export const chatServiceLayer = Layer.effect(
           permissionMode: p.permissionMode,
         }).pipe(withDb);
         yield* hub.workspaceChanged;
-        return toThread(row, hub.status(row.id));
+        return toThread(row, hub.status(row.id), !usage.computing());
       });
 
     const renameThread = (threadId: string, rawTitle: string) =>

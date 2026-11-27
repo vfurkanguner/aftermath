@@ -70,6 +70,11 @@ export const UsageSummary = Schema.Struct({
   ),
   rateLimits: Schema.Array(RateLimitStatus),
   queryMs: Schema.Number,
+  /**
+   * Present and true while usage stored before this version is still being projected (a
+   * one-time back-fill after an upgrade, in the background): every total may still grow.
+   */
+  computing: Schema.optionalKey(Schema.Boolean),
 });
 export type UsageSummary = typeof UsageSummary.Type;
 
@@ -92,8 +97,8 @@ export const UsageRpcs = RpcGroup.make(
     error: SummaryError,
   }),
   /**
-   * Emits on subscribe, then after each usage or rate-limit change, coalesced by
-   * `USAGE_NOTIFY_COALESCE_MS` on the trailing edge. Never polls.
+   * Emits on subscribe, then after usage or rate-limit changes: at most one summary per
+   * `USAGE_NOTIFY_COALESCE_MS`, and the last change of a burst is always included. Never polls.
    */
   Rpc.make("WatchUsage", {
     payload: SummaryPayload,

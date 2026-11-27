@@ -9,7 +9,7 @@ import {
   type UsageSnapshot,
   type UsageSummary,
 } from "@aftermath/contracts";
-import { Context, Duration, Effect, Layer, PubSub, Stream } from "effect";
+import { Context, Deferred, Duration, Effect, Layer, PubSub, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import * as Usage from "../db/usage.js";
 import { assertTimeZone, windows } from "./zoned-days.js";
@@ -18,6 +18,8 @@ import { assertTimeZone, windows } from "./zoned-days.js";
 const SLOW_SUMMARY_MS = 50;
 /** One pending change is all a watcher needs: the recompute reads the current state. */
 const CHANGE_CAPACITY = 1;
+/** Between back-fill chunks: lets appends and socket I/O run (the driver is synchronous). */
+const BACKFILL_PAUSE_MS = 5;
 
 const log = (line: string) => Effect.sync(() => console.error(`[server] ${line}`));
 
@@ -29,13 +31,22 @@ export interface UsageServiceShape {
   ) => Effect.Effect<UsageSummary, InvalidTimeZone>;
   /** Signals every watcher that usage or a rate limit changed. */
   readonly changed: Effect.Effect<void>;
-  /** Emits a summary at once, then one per burst of changes (trailing edge). Never polls. */
+  /**
+   * Emits a summary at once, then samples changes: a change waits `USAGE_NOTIFY_COALESCE_MS`
+   * for more, then one summary covers them all. At most one summary per window while changes
+   * keep coming (never starves); the last change of a burst is always included. Never polls.
+   */
   readonly watch: (
     tz: string,
     endDay: DayString,
     range: UsageRange,
   ) => Stream.Stream<UsageSummary, InvalidTimeZone>;
+  /** Stores the observation; watchers recompute only when it changed what is stored. */
   readonly recordRateLimit: (agent: AgentId, signal: RateLimitSignal) => Effect.Effect<void>;
+  /** True while usage stored before migration 0005 is still being back-filled. */
+  readonly computing: () => boolean;
+  /** Completes when the back-fill is done (at once when there was none). */
+  readonly ready: Effect.Effect<void>;
   /** The snapshot the next turn of `sessionId` differences against; null when none. */
   readonly baselineFor: (threadId: string, sessionId: string) => Effect.Effect<UsageSnapshot | null>;
   /** Diagnostics: open `watch` streams, a count only. */
@@ -57,6 +68,35 @@ export const usageServiceLayer = Layer.effect(
     yield* Effect.addFinalizer(() => PubSub.shutdown(changes));
     let watchers = 0;
 
+    const changed = PubSub.publish(changes, undefined).pipe(Effect.asVoid);
+
+    // Usage stored before migration 0005 is projected in the background, in short chunks, so
+    // boot never waits for it; summaries say `computing` until it is done. An interrupted
+    // back-fill (shutdown) resumes from its persisted queue on the next boot.
+    const ready = yield* Deferred.make<void>();
+    let computing = yield* Usage.backfillPending().pipe(withDb);
+    if (computing) {
+      const backfill = Effect.gen(function* () {
+        const started = performance.now();
+        let more = true;
+        while (more) {
+          more = yield* Usage.backfillStep().pipe(withDb);
+          if (more) yield* Effect.sleep(Duration.millis(BACKFILL_PAUSE_MS));
+        }
+        yield* Usage.backfillCleanup().pipe(withDb);
+        computing = false;
+        yield* log(`usage back-fill done in ${Math.round(performance.now() - started)} ms`);
+        yield* changed;
+        yield* Deferred.succeed(ready, undefined);
+      }).pipe(
+        // Totals stay marked `computing` (honest: they are incomplete); the next boot resumes.
+        Effect.catchCause(() => log("usage back-fill failed (database)")),
+      );
+      yield* Effect.forkScoped(backfill);
+    } else {
+      yield* Deferred.succeed(ready, undefined);
+    }
+
     const summary: UsageServiceShape["summary"] = (tz, endDay, range) =>
       Effect.gen(function* () {
         const zone = yield* assertTimeZone(tz);
@@ -73,11 +113,16 @@ export const usageServiceLayer = Layer.effect(
             rows.rateLimits.length;
           yield* log(`usage summary ${Math.round(queryMs)} ms (${count} rows)`);
         }
-        const result: UsageSummary = { timeZone: zone, endDay, range, ...rows, queryMs };
+        const result: UsageSummary = {
+          timeZone: zone,
+          endDay,
+          range,
+          ...rows,
+          queryMs,
+          ...(computing ? { computing: true } : {}),
+        };
         return result;
       });
-
-    const changed = PubSub.publish(changes, undefined).pipe(Effect.asVoid);
 
     const watch: UsageServiceShape["watch"] = (tz, endDay, range) =>
       Stream.unwrap(
@@ -94,19 +139,22 @@ export const usageServiceLayer = Layer.effect(
           );
           // Subscribed before the first read: a change during it is never lost.
           const subscription = yield* PubSub.subscribe(changes);
-          const later = Stream.fromSubscription(subscription).pipe(
-            Stream.debounce(Duration.millis(USAGE_NOTIFY_COALESCE_MS)),
+          // Wait for a change, let the window collect more, drop what it collected (the read
+          // that follows covers it), then read. A change during the read stays queued and
+          // starts the next window.
+          const sample = PubSub.take(subscription).pipe(
+            Effect.andThen(Effect.sleep(Duration.millis(USAGE_NOTIFY_COALESCE_MS))),
+            Effect.andThen(PubSub.takeUpTo(subscription, CHANGE_CAPACITY)),
+            Effect.andThen(summary(tz, endDay, range)),
           );
-          return Stream.concat(Stream.make(undefined), later).pipe(
-            Stream.mapEffect(() => summary(tz, endDay, range)),
-          );
+          return Stream.concat(Stream.fromEffect(summary(tz, endDay, range)), Stream.fromEffectRepeat(sample));
         }),
       );
 
     const recordRateLimit: UsageServiceShape["recordRateLimit"] = (agent, signal) =>
       Usage.upsertRateLimit(agent, signal, new Date().toISOString()).pipe(
         withDb,
-        Effect.andThen(changed),
+        Effect.flatMap((didChange) => (didChange ? changed : Effect.void)),
       );
 
     return UsageService.of({
@@ -115,6 +163,8 @@ export const usageServiceLayer = Layer.effect(
       watch,
       recordRateLimit,
       baselineFor: (threadId, sessionId) => Usage.baselineFor(threadId, sessionId).pipe(withDb),
+      computing: () => computing,
+      ready: Deferred.await(ready),
       stats: () => ({ watchers }),
     });
   }),

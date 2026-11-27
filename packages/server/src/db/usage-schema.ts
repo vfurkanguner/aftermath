@@ -1,20 +1,26 @@
 /*
- * The usage projection's DDL, run once by migration `0005_usage`. Pure strings: the projection
- * is maintained by SQLite triggers on the rows the server writes (`messages`, one row per usage
- * event, `type = 'usage'`), so it never drifts from the thread history and costs no extra
- * statement on the append path. The back-fill runs the very same row expressions over every
- * existing usage row, so legacy rows land exactly as live ones would.
+ * The usage projection's SQL. Pure strings: the projection is maintained by SQLite triggers on
+ * the rows the server writes (`messages`, one row per usage event, `type = 'usage'`), so it never
+ * drifts from the thread history and costs no extra statement on the append path.
+ *
+ * Migration `0005_usage` (`USAGE_DDL`) creates the tables and triggers and only QUEUES the usage
+ * rows already stored (an index-only scan). `UsageService` then back-fills the queue in short
+ * chunks after boot (`USAGE_BACKFILL_CHUNK`), through the very same row expressions as the
+ * trigger, so legacy rows land exactly as live ones would and boot never waits for it.
  */
 
 /** A usage body has detail (cache split and its own cost) when `cacheReadTokens` is present. */
 const hasDetail = (row: string) => `json_type(${row}.body, '$.cacheReadTokens') IS NOT NULL`;
 
+/** A model id that names nothing: absent, empty, or the adapter's `"unknown"` placeholder. */
+const knownModel = (expr: string) => `NULLIF(NULLIF(${expr}, ''), 'unknown')`;
+
 /** `$.model`, else the turn's `turn-started` model (index `messages_type_thread_turn`), else `'unknown'`. */
 const turnModel = (row: string) => `COALESCE(
-    NULLIF(json_extract(${row}.body, '$.model'), ''),
-    NULLIF((SELECT json_extract(s.body, '$.model') FROM messages s
+    ${knownModel(`json_extract(${row}.body, '$.model')`)},
+    ${knownModel(`(SELECT json_extract(s.body, '$.model') FROM messages s
       WHERE s.type = 'turn-started' AND s.thread_id = ${row}.thread_id AND s.turn_id = ${row}.turn_id
-      LIMIT 1), ''),
+      LIMIT 1)`)},
     'unknown')`;
 
 /** ISO `at` to Unix milliseconds. */
@@ -24,7 +30,7 @@ const atMs = (row: string) =>
 const TURN_COLUMNS = `thread_id, seq, turn_id, project_id, agent, model, session_id, at_ms,
   input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, cost_usd, duration_ms, cumulative`;
 
-/** One `usage_turns` row from a `messages` row named `row`; `threads t` must be in scope. */
+/** One `usage_turns` row from a `messages`-shaped row named `row`; `threads t` must be in scope. */
 const turnValues = (row: string) => `${row}.thread_id, ${row}.seq, ${row}.turn_id, t.project_id, t.agent,
   ${turnModel(row)},
   json_extract(${row}.body, '$.cumulative.sessionId'),
@@ -39,40 +45,55 @@ const turnValues = (row: string) => `${row}.thread_id, ${row}.seq, ${row}.turn_i
 
 const MODEL_COLUMNS = `thread_id, seq, model, agent, at_ms, input_tokens, output_tokens, cache_read_tokens, cost_usd`;
 
-const elementModel = `COALESCE(NULLIF(json_extract(j.value, '$.model'), ''), 'unknown')`;
+/** An element's model; a placeholder falls back to the turn's resolved model. */
+const elementModel = `COALESCE(${knownModel("json_extract(j.value, '$.model')")}, u.model)`;
+
+/** Per-model costs "add up" to the turn cost within this many dollars (float noise only). */
+const COST_SUM_EPSILON_USD = 0.000001;
 
 /**
- * `usage_models` rows for the `usage_turns` rows matching `filter` (aliases `u` and `m`): one per
- * model of `$.models` (a repeated model id is summed, never a key conflict that would fail the
- * append), or, when `$.models` is absent or empty, one from the turn's own totals and model.
- * Cache and cost stay NULL on rows without detail, like their turn.
+ * True when every element of `$.models` has a known cost and they sum to the turn's own cost.
+ * Otherwise (the SDK's per-model figures disagree with its turn total) every model row of the
+ * turn gets a NULL cost, shown as unknown, so By-model never contradicts the tiles.
  */
-const modelInserts = (filter: string) => [
+const modelCostsAddUp = `u.cost_usd IS NOT NULL AND (
+    SELECT COUNT(*) = COUNT(json_extract(e.value, '$.costUsd'))
+      AND ABS(COALESCE(SUM(json_extract(e.value, '$.costUsd')), 0) - u.cost_usd) <= ${COST_SUM_EPSILON_USD}
+    FROM json_each(m.body, '$.models') e)`;
+
+/**
+ * `usage_models` rows for the `usage_turns` rows joined to `source m` (a `messages`-shaped table)
+ * and matching `filter`: one per model of `$.models` (a repeated model id is summed, never a key
+ * conflict that would fail the append), or, when `$.models` is absent or empty, one from the
+ * turn's own totals and model. Cache and cost stay NULL on rows without detail, like their turn.
+ * A single model carries the turn's own cost.
+ */
+const modelInserts = (source: string, filter: string) => [
   `INSERT INTO usage_models (${MODEL_COLUMNS})
     SELECT u.thread_id, u.seq, ${elementModel}, u.agent, u.at_ms,
       SUM(COALESCE(json_extract(j.value, '$.inputTokens'), 0)),
       SUM(COALESCE(json_extract(j.value, '$.outputTokens'), 0)),
       CASE WHEN u.cache_read_tokens IS NOT NULL
         THEN SUM(COALESCE(json_extract(j.value, '$.cacheReadTokens'), 0)) END,
-      CASE WHEN u.cache_read_tokens IS NOT NULL
-        AND COUNT(json_extract(j.value, '$.costUsd')) = COUNT(*)
-        THEN SUM(json_extract(j.value, '$.costUsd')) END
-    FROM usage_turns u
-    JOIN messages m ON m.thread_id = u.thread_id AND m.seq = u.seq,
+      CASE
+        WHEN u.cache_read_tokens IS NULL THEN NULL
+        WHEN json_array_length(m.body, '$.models') = 1 THEN u.cost_usd
+        WHEN ${modelCostsAddUp} THEN SUM(json_extract(j.value, '$.costUsd'))
+      END
+    FROM ${source} m
+    JOIN usage_turns u ON u.thread_id = m.thread_id AND u.seq = m.seq,
       json_each(m.body, '$.models') j
     WHERE ${filter}
     GROUP BY u.thread_id, u.seq, ${elementModel}`,
   `INSERT INTO usage_models (${MODEL_COLUMNS})
     SELECT u.thread_id, u.seq, u.model, u.agent, u.at_ms,
       u.input_tokens, u.output_tokens, u.cache_read_tokens, u.cost_usd
-    FROM usage_turns u
-    JOIN messages m ON m.thread_id = u.thread_id AND m.seq = u.seq
+    FROM ${source} m
+    JOIN usage_turns u ON u.thread_id = m.thread_id AND u.seq = m.seq
     WHERE ${filter} AND COALESCE(json_array_length(m.body, '$.models'), 0) = 0`,
 ];
 
-const NEW_ROW = "u.thread_id = NEW.thread_id AND u.seq = NEW.seq";
-
-/** In order. Every range query of `db/usage.ts` is served by a covering index below. */
+/** Migration `0005_usage`, in order. Every range read of `db/usage.ts` is served by a covering index. */
 export const USAGE_DDL: ReadonlyArray<string> = [
   `CREATE TABLE usage_turns (
     thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
@@ -128,6 +149,8 @@ export const USAGE_DDL: ReadonlyArray<string> = [
     observed_at TEXT NOT NULL,
     PRIMARY KEY (agent, "window")
   )`,
+  // The `messages` rowids of usage rows stored before this migration, not yet projected.
+  `CREATE TABLE usage_backfill_queue (msg_rowid INTEGER PRIMARY KEY)`,
   // `cost_usd` stays NULL while every turn's cost is unknown; known costs are summed.
   `CREATE TRIGGER usage_turns_ai AFTER INSERT ON usage_turns BEGIN
     INSERT INTO thread_usage (thread_id, turns, input_tokens, output_tokens, cache_read_tokens,
@@ -145,17 +168,55 @@ export const USAGE_DDL: ReadonlyArray<string> = [
         ELSE COALESCE(cost_usd, 0) + excluded.cost_usd END,
       unknown_cost_turns = unknown_cost_turns + excluded.unknown_cost_turns;
   END`,
-  // Back-fill: every usage row already stored, in seq order, through the same expressions.
-  `INSERT INTO usage_turns (${TURN_COLUMNS})
-    SELECT ${turnValues("m")}
-    FROM messages m JOIN threads t ON t.id = m.thread_id
-    WHERE m.type = 'usage'
-    ORDER BY m.thread_id, m.seq`,
-  ...modelInserts("1"),
   `CREATE TRIGGER messages_usage_ai AFTER INSERT ON messages WHEN NEW.type = 'usage' BEGIN
     INSERT INTO usage_turns (${TURN_COLUMNS})
       SELECT ${turnValues("NEW")}
       FROM threads t WHERE t.id = NEW.thread_id;
-    ${modelInserts(NEW_ROW).join(";\n    ")};
+    ${modelInserts("messages", "m.thread_id = NEW.thread_id AND m.seq = NEW.seq").join(";\n    ")};
   END`,
+  // In the same transaction as the trigger: every usage row is either queued here or projected
+  // by the trigger, never both, never neither. Index-only (`messages_type_thread_turn` carries
+  // the rowid): measured 68–95 ms at 2 M `messages` rows, 100 k of them usage rows.
+  `INSERT INTO usage_backfill_queue (msg_rowid) SELECT rowid FROM messages WHERE type = 'usage'`,
 ];
+
+/** Usage rows projected per back-fill transaction (each one holds the connection briefly). */
+export const USAGE_BACKFILL_CHUNK = 128;
+
+/**
+ * One back-fill chunk, run inside one transaction. Each statement takes the chunk size as its
+ * only parameter where it has a `?`. The chunk's rows are read from `messages` ONCE into a temp
+ * table (random page reads dominate the cost), skipping any row already projected (defensive:
+ * a reused rowid); the projection then reads the temp table. Finally the chunk leaves the queue.
+ */
+export const USAGE_BACKFILL_STEP: ReadonlyArray<{ readonly sql: string; readonly chunkParam: boolean }> = [
+  {
+    sql: `CREATE TEMP TABLE IF NOT EXISTS usage_src (thread_id TEXT, seq INTEGER, turn_id TEXT, at TEXT, body TEXT)`,
+    chunkParam: false,
+  },
+  { sql: `DELETE FROM temp.usage_src`, chunkParam: false },
+  {
+    sql: `INSERT INTO temp.usage_src (thread_id, seq, turn_id, at, body)
+      SELECT m.thread_id, m.seq, m.turn_id, m.at, m.body FROM messages m
+      WHERE m.rowid IN (SELECT msg_rowid FROM usage_backfill_queue ORDER BY msg_rowid LIMIT ?)
+        AND m.type = 'usage'
+        AND NOT EXISTS (SELECT 1 FROM usage_turns x WHERE x.thread_id = m.thread_id AND x.seq = m.seq)`,
+    chunkParam: true,
+  },
+  {
+    sql: `INSERT INTO usage_turns (${TURN_COLUMNS})
+      SELECT ${turnValues("m")}
+      FROM temp.usage_src m JOIN threads t ON t.id = m.thread_id
+      ORDER BY m.thread_id, m.seq`,
+    chunkParam: false,
+  },
+  ...modelInserts("temp.usage_src", "1").map((sql) => ({ sql, chunkParam: false })),
+  {
+    sql: `DELETE FROM usage_backfill_queue
+      WHERE msg_rowid IN (SELECT msg_rowid FROM usage_backfill_queue ORDER BY msg_rowid LIMIT ?)`,
+    chunkParam: true,
+  },
+];
+
+export const USAGE_BACKFILL_PENDING = `SELECT EXISTS (SELECT 1 FROM usage_backfill_queue) AS pending`;
+export const USAGE_BACKFILL_CLEANUP = `DROP TABLE IF EXISTS temp.usage_src`;

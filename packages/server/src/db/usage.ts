@@ -2,7 +2,7 @@ import {
   AgentId,
   type AgentId as AgentIdType,
   type RateLimitSignal,
-  type RateLimitStatus,
+  RateLimitStatus,
   USAGE_DAYS,
   type UsageRange,
   UsageSnapshot,
@@ -12,6 +12,12 @@ import {
 import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import type { UsageWindows } from "../usage/zoned-days.js";
+import {
+  USAGE_BACKFILL_CHUNK,
+  USAGE_BACKFILL_CLEANUP,
+  USAGE_BACKFILL_PENDING,
+  USAGE_BACKFILL_STEP,
+} from "./usage-schema.js";
 
 /*
  * Reads of the usage projection (`usage_turns`, `usage_models`, `thread_usage`, `rate_limits`),
@@ -40,14 +46,18 @@ export interface RawTotals {
   readonly unknownCostTurns: number;
 }
 
-/** `cacheHitRatio` is null without a known cache split; `costUsd` null when no turn's cost is known. */
+/**
+ * `cacheHitRatio` is null without a known cache split. `costUsd` is 0 for an empty set (nothing
+ * was spent: `$0.00`) and null only when the set has turns and none of them has a known cost.
+ * An empty state is decided by `turns === 0`, never by `costUsd`.
+ */
 export const toTotals = (raw: RawTotals): UsageTotals => ({
   turns: raw.turns,
   inputTokens: raw.inputTokens,
   outputTokens: raw.outputTokens,
   cacheReadTokens: raw.cacheReadTokens,
   cacheKnownInputTokens: raw.cacheKnownInputTokens,
-  costUsd: raw.turns - raw.unknownCostTurns === 0 ? null : (raw.costUsd ?? 0),
+  costUsd: raw.turns === 0 ? 0 : raw.turns === raw.unknownCostTurns ? null : (raw.costUsd ?? 0),
   unknownCostTurns: raw.unknownCostTurns,
   cacheHitRatio: raw.cacheKnownInputTokens === 0 ? null : raw.cacheReadTokens / raw.cacheKnownInputTokens,
 });
@@ -80,7 +90,7 @@ const readTotals = (row: Row, p = ""): UsageTotals => {
   });
 };
 
-const decodeAgent = Schema.decodeUnknownSync(AgentId);
+const decodeAgent = Schema.decodeUnknownOption(AgentId);
 
 /** Known cost descending, then tokens descending, then `key` ascending. */
 const byCostThenTokens =
@@ -166,12 +176,13 @@ export const byModel = (start: number, end: number) =>
       GROUP BY u.agent, u.model`,
       [start, end],
     );
-    const out = yield* Effect.try(() =>
-      rows.map((row) => ({
-        agent: decodeAgent(row.agent) as AgentIdType,
-        model: String(row.model),
-        totals: readTotals(row),
-      })),
+    // A row of an agent id this build does not know (stored by another version) is left out:
+    // one odd row must never fail the whole summary.
+    const out = rows.flatMap((row) =>
+      Option.match(decodeAgent(row.agent), {
+        onNone: () => [],
+        onSome: (agent: AgentIdType) => [{ agent, model: String(row.model), totals: readTotals(row) }],
+      }),
     );
     return out.sort(byCostThenTokens((r) => r.model));
   }).pipe(Effect.orDie);
@@ -217,55 +228,117 @@ export const baselineFor = (threadId: string, sessionId: string) =>
     return Option.getOrNull(decodeSnapshot(raw));
   }).pipe(Effect.orDie);
 
+/** A window's row is dropped this long after it resets (after it was observed, without a reset time). */
+const RATE_LIMIT_KEEP_DAYS = 30;
+const RATE_LIMIT_EXPIRED = `julianday(COALESCE(resets_at, observed_at)) < julianday('now', '-${RATE_LIMIT_KEEP_DAYS} days')`;
+
+/**
+ * Stores an observation. A known `used_pct` / `resets_at` is never overwritten with NULL (an
+ * observation may omit them). True when the stored status, percent or reset time changed (a
+ * repeated identical observation only refreshes `observed_at`). Also drops expired windows.
+ */
 export const upsertRateLimit = (agent: AgentIdType, signal: RateLimitSignal, observedAt: string) =>
-  query(
-    `INSERT INTO rate_limits (agent, "window", status, used_pct, resets_at, observed_at)
-    VALUES (?, ?, ?, ?, ?, ?)
-    ON CONFLICT(agent, "window") DO UPDATE SET status = excluded.status,
-      used_pct = excluded.used_pct, resets_at = excluded.resets_at, observed_at = excluded.observed_at`,
-    // `null` binds as SQL NULL.
-    [agent, signal.window, signal.status, signal.usedPct, signal.resetsAt, observedAt],
-  ).pipe(Effect.asVoid, Effect.orDie);
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const before = yield* query(
+          `SELECT status, used_pct AS usedPct, resets_at AS resetsAt FROM rate_limits
+          WHERE agent = ? AND "window" = ?`,
+          [agent, signal.window],
+        );
+        yield* query(
+          `INSERT INTO rate_limits (agent, "window", status, used_pct, resets_at, observed_at)
+          VALUES (?, ?, ?, ?, ?, ?)
+          ON CONFLICT(agent, "window") DO UPDATE SET status = excluded.status,
+            used_pct = COALESCE(excluded.used_pct, used_pct),
+            resets_at = COALESCE(excluded.resets_at, resets_at),
+            observed_at = excluded.observed_at`,
+          // `null` binds as SQL NULL.
+          [agent, signal.window, signal.status, signal.usedPct, signal.resetsAt, observedAt],
+        );
+        yield* query(`DELETE FROM rate_limits WHERE ${RATE_LIMIT_EXPIRED}`, []);
+        const old = before[0];
+        if (old === undefined) return true;
+        return (
+          old.status !== signal.status ||
+          (signal.usedPct !== null && numOrNull(old.usedPct) !== signal.usedPct) ||
+          (signal.resetsAt !== null && old.resetsAt !== signal.resetsAt)
+        );
+      }),
+    );
+  }).pipe(Effect.orDie);
 
-const RateLimitRow = Schema.Struct({
-  agent: AgentId,
-  window: Schema.String,
-  status: Schema.Literals(["allowed", "warning", "rejected"]),
-  usedPct: Schema.NullOr(Schema.Number),
-  resetsAt: Schema.NullOr(Schema.String),
-  observedAt: Schema.String,
-});
-const decodeRateLimits = Schema.decodeUnknownEffect(Schema.Array(RateLimitRow));
+const decodeRateLimit = Schema.decodeUnknownOption(RateLimitStatus);
 
+/**
+ * Unexpired windows. A row whose stored status this build does not know reads as `unknown`; a
+ * row that still does not decode (an unknown agent id) is left out. Never fails on a row.
+ */
 export const rateLimits = () =>
   Effect.gen(function* () {
     const rows = yield* query(
       `SELECT agent, "window" AS window, status, used_pct AS usedPct, resets_at AS resetsAt,
         observed_at AS observedAt
-      FROM rate_limits ORDER BY agent, "window"`,
+      FROM rate_limits WHERE NOT (${RATE_LIMIT_EXPIRED}) ORDER BY agent, "window"`,
       [],
     );
-    const decoded: ReadonlyArray<RateLimitStatus> = yield* decodeRateLimits(rows);
-    return decoded;
+    return rows.flatMap((row): RateLimitStatus[] => {
+      const direct = decodeRateLimit(row);
+      if (Option.isSome(direct)) return [direct.value];
+      const asUnknown = decodeRateLimit({ ...row, status: "unknown" });
+      return Option.isSome(asUnknown) ? [asUnknown.value] : [];
+    });
   }).pipe(Effect.orDie);
 
-/** Every read of one summary, in one read transaction (one consistent snapshot). */
+/**
+ * Every read of one summary, each its own short statement and NOT one transaction: the driver
+ * is synchronous behind one connection, so a transaction would hold off every append for the
+ * whole summary. An append landing between two reads publishes a change, which recomputes the
+ * summary, so a watcher always converges on a consistent one.
+ */
 export const summaryRows = (w: UsageWindows, range: UsageRange, topLimit: number) =>
   Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
     const [start, end] = rangeBounds(w, range);
-    return yield* sql.withTransaction(
-      Effect.all({
-        tiles: tiles(w),
-        daily: daily(w),
-        byProject: byProject(start, end),
-        byModel: byModel(start, end),
-        topThreads: topThreads(start, end, topLimit),
-        rateLimits: rateLimits(),
-      }),
-    );
-  }).pipe(Effect.orDie) satisfies Effect.Effect<
-    Omit<UsageSummary, "timeZone" | "endDay" | "range" | "queryMs">,
+    return yield* Effect.all({
+      tiles: tiles(w),
+      daily: daily(w),
+      byProject: byProject(start, end),
+      byModel: byModel(start, end),
+      topThreads: topThreads(start, end, topLimit),
+      rateLimits: rateLimits(),
+    });
+  }) satisfies Effect.Effect<
+    Omit<UsageSummary, "timeZone" | "endDay" | "range" | "queryMs" | "computing">,
     never,
     SqlClient.SqlClient
   >;
+
+/** True while migration 0005's queue still holds usage rows stored before it. */
+export const backfillPending = () =>
+  Effect.gen(function* () {
+    // A database migrated by a pre-release 0005 has no queue: nothing to back-fill.
+    const table = yield* query(
+      `SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = 'usage_backfill_queue'`,
+      [],
+    );
+    if (table.length === 0) return false;
+    const rows = yield* query(USAGE_BACKFILL_PENDING, []);
+    return num(rows[0]?.pending) !== 0;
+  }).pipe(Effect.orDie);
+
+/** Projects one chunk of the queue in one short transaction; true while rows remain. */
+export const backfillStep = () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql.withTransaction(
+      Effect.forEach(
+        USAGE_BACKFILL_STEP,
+        (step) => query(step.sql, step.chunkParam ? [USAGE_BACKFILL_CHUNK] : []),
+        { discard: true },
+      ),
+    );
+    return yield* backfillPending();
+  }).pipe(Effect.orDie);
+
+export const backfillCleanup = () => query(USAGE_BACKFILL_CLEANUP, []).pipe(Effect.asVoid, Effect.orDie);

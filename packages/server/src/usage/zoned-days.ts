@@ -8,17 +8,24 @@ import { Effect } from "effect";
  */
 
 const HOUR_MS = 3_600_000;
+/** Offsets change in whole quarter hours: the step that finds a day's first instant. */
+const QUARTER_HOUR_MS = 900_000;
+/** Zones cached; the payload's zone is client input (any letter case), so the cache is capped. */
+const FORMATTER_CACHE_MAX = 32;
 /** More than any real offset jump: a day whose start is not found within this is a defect. */
 const MAX_FORWARD_STEPS = 48;
+const MAX_BACK_STEPS = MAX_FORWARD_STEPS * (HOUR_MS / QUARTER_HOUR_MS);
 const LAST_7_DAYS = 7;
 const LAST_30_DAYS = 30;
 
 const formatters = new Map<string, Intl.DateTimeFormat>();
 
-/** One cached formatter per zone (construction is the slow part). */
+/** One cached formatter per zone (construction is the slow part), keyed case-insensitively. */
 const formatterFor = (tz: string): Intl.DateTimeFormat => {
-  const cached = formatters.get(tz);
+  const key = tz.toLowerCase();
+  const cached = formatters.get(key);
   if (cached !== undefined) return cached;
+  if (formatters.size >= FORMATTER_CACHE_MAX) formatters.clear();
   const made = new Intl.DateTimeFormat("en-US", {
     timeZone: tz,
     hourCycle: "h23",
@@ -29,7 +36,7 @@ const formatterFor = (tz: string): Intl.DateTimeFormat => {
     minute: "2-digit",
     second: "2-digit",
   });
-  formatters.set(tz, made);
+  formatters.set(key, made);
   return made;
 };
 
@@ -103,6 +110,11 @@ export const dayStartMs = (tz: string, day: DayString): number => {
   let t = guess - off1;
   const off2 = offsetMs(tz, t);
   if (off2 !== off1) t = guess - off2;
+  // A multi-hour fall-back at midnight repeats the day's first hours: `t` may be a later
+  // occurrence of midnight. Step back while the earlier instant is still on `day`.
+  for (let step = 0; localDay(tz, t - QUARTER_HOUR_MS) === day && step < MAX_BACK_STEPS; step += 1) {
+    t -= QUARTER_HOUR_MS;
+  }
   // Midnight skipped by DST: the day starts at the first hour that exists.
   for (let step = 0; localDay(tz, t) < day && step < MAX_FORWARD_STEPS; step += 1) t += HOUR_MS;
   return t;

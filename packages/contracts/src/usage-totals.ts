@@ -10,7 +10,10 @@ import { Schema } from "effect";
 export const USAGE_DAYS = 30;
 /** Rows in the top-threads list. */
 export const USAGE_TOP_THREADS = 10;
-/** Trailing-edge coalescing window of `WatchUsage`. */
+/**
+ * `WatchUsage` sampling window: a change waits this long for more, then one summary covers them
+ * all. At most one summary per window while changes keep coming, so updates never starve.
+ */
 export const USAGE_NOTIFY_COALESCE_MS = 250;
 export const USAGE_RANGES = ["today", "7d", "30d"] as const;
 
