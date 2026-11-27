@@ -37,4 +37,20 @@ const init = Effect.gen(function* () {
   )`;
 });
 
-export const migrations = { "0001_init": init };
+const attachments = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`CREATE TABLE attachments (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT REFERENCES threads(id) ON DELETE CASCADE,
+    turn_id TEXT,
+    name TEXT NOT NULL,
+    mime TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    file_name TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`;
+  yield* sql`CREATE INDEX attachments_thread ON attachments(thread_id)`;
+});
+
+export const migrations = { "0001_init": init, "0002_attachments": attachments };
