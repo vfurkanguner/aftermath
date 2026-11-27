@@ -2,6 +2,7 @@ import {
   appendFileSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -11,65 +12,78 @@ import { fileURLToPath } from "node:url";
 import type { Page } from "@playwright/test";
 
 const here = dirname(fileURLToPath(import.meta.url));
-export const ARTIFACT_DIR = resolve(here, "../artifacts/phase-1");
 
 export type TestRecord = {
   test: string;
   status: string;
   durationMs: number;
   screenshots: string[];
-  /** JSON evidence files for process-level tests (status codes, lsof lines, scan counts). */
+  /** JSON evidence files for process-level tests (status codes, lsof lines, log lines). */
   evidence: string[];
 };
 
+export const artifactDirOf = (phase: string): string => resolve(here, "../artifacts", phase);
 // Workers restart after a failed test, so records live on disk, not in memory.
-const RECORDS_FILE = resolve(here, "../test-results/phase-1-records.jsonl");
-const shots = new Map<string, string[]>();
-const evidenceFiles = new Map<string, string[]>();
+const recordsFileOf = (phase: string): string =>
+  resolve(here, "../test-results", `${phase}-records.jsonl`);
 
-export async function screenshot(page: Page, testName: string): Promise<void> {
-  mkdirSync(ARTIFACT_DIR, { recursive: true });
-  const file = `${testName}.png`;
-  await page.screenshot({ path: join(ARTIFACT_DIR, file) });
-  shots.set(testName, [...(shots.get(testName) ?? []), `artifacts/phase-1/${file}`]);
+/** Drops a phase's records and clears its artifact dir: stale files would pass for fresh evidence. */
+export function resetPhase(phase: string): void {
+  rmSync(recordsFileOf(phase), { force: true });
+  const dir = artifactDirOf(phase);
+  mkdirSync(dir, { recursive: true });
+  for (const f of readdirSync(dir)) rmSync(join(dir, f), { recursive: true, force: true });
 }
 
-/** Writes `<test>.json` next to the screenshots. Never put the token in `data`. */
-export function evidence(testName: string, data: unknown): void {
-  mkdirSync(ARTIFACT_DIR, { recursive: true });
-  const file = `${testName}.json`;
-  writeFileSync(join(ARTIFACT_DIR, file), JSON.stringify(data, null, 2) + "\n");
-  evidenceFiles.set(testName, [`artifacts/phase-1/${file}`]);
-}
+export function createReporter(phase: string) {
+  const artifactDir = artifactDirOf(phase);
+  const recordsFile = recordsFileOf(phase);
+  const shots = new Map<string, string[]>();
+  const evidenceFiles = new Map<string, string[]>();
 
-export function resetRecords(): void {
-  rmSync(RECORDS_FILE, { force: true });
-}
+  /** `<test>.png`, or `<test>--<step>.png` for one step of a multi-step test. */
+  async function screenshot(page: Page, test: string, step?: string): Promise<void> {
+    mkdirSync(artifactDir, { recursive: true });
+    const file = step === undefined ? `${test}.png` : `${test}--${step}.png`;
+    await page.screenshot({ path: join(artifactDir, file) });
+    shots.set(test, [...(shots.get(test) ?? []), `artifacts/${phase}/${file}`]);
+  }
 
-export function hasScreenshot(test: string): boolean {
-  return existsSync(join(ARTIFACT_DIR, `${test}.png`));
-}
+  /** Writes `<test>.json` next to the screenshots. Never put the token in `data`. */
+  function evidence(test: string, data: unknown): void {
+    mkdirSync(artifactDir, { recursive: true });
+    const file = `${test}.json`;
+    writeFileSync(join(artifactDir, file), JSON.stringify(data, null, 2) + "\n");
+    evidenceFiles.set(test, [`artifacts/${phase}/${file}`]);
+  }
 
-export function record(test: string, status: string, durationMs: number): void {
-  mkdirSync(dirname(RECORDS_FILE), { recursive: true });
-  const rec: TestRecord = {
-    test,
-    status,
-    durationMs,
-    screenshots: shots.get(test) ?? [],
-    evidence: evidenceFiles.get(test) ?? [],
-  };
-  appendFileSync(RECORDS_FILE, JSON.stringify(rec) + "\n");
-}
+  function hasScreenshot(test: string): boolean {
+    return (shots.get(test)?.length ?? 0) > 0 || existsSync(join(artifactDir, `${test}.png`));
+  }
 
-export function writeReport(): void {
-  mkdirSync(ARTIFACT_DIR, { recursive: true });
-  const records = existsSync(RECORDS_FILE)
-    ? readFileSync(RECORDS_FILE, "utf8")
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-        .map((l) => JSON.parse(l))
-    : [];
-  writeFileSync(join(ARTIFACT_DIR, "report.json"), JSON.stringify(records, null, 2) + "\n");
+  function record(test: string, status: string, durationMs: number): void {
+    mkdirSync(dirname(recordsFile), { recursive: true });
+    const rec: TestRecord = {
+      test,
+      status,
+      durationMs,
+      screenshots: shots.get(test) ?? [],
+      evidence: evidenceFiles.get(test) ?? [],
+    };
+    appendFileSync(recordsFile, JSON.stringify(rec) + "\n");
+  }
+
+  function writeReport(): void {
+    mkdirSync(artifactDir, { recursive: true });
+    const records = existsSync(recordsFile)
+      ? readFileSync(recordsFile, "utf8")
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+          .map((l) => JSON.parse(l))
+      : [];
+    writeFileSync(join(artifactDir, "report.json"), JSON.stringify(records, null, 2) + "\n");
+  }
+
+  return { screenshot, evidence, record, hasScreenshot, writeReport, artifactDir };
 }

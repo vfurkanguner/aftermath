@@ -1,10 +1,10 @@
 {
-  "serverPid": 863,
-  "port": 56520,
+  "serverPid": 66945,
+  "port": 50296,
   "listeningBefore": [
-    "Electron  863  vfg   26u  IPv4 0x9e1ae0187653c10f      0t0  TCP 127.0.0.1:56520 (LISTEN)"
+    "Electron  66945  vfg   29u  IPv4 0x51874a7e7b9b5b6f      0t0  TCP 127.0.0.1:50296 (LISTEN)"
   ],
   "serverAliveAfterQuit": false,
-  "goneWithinMs": 151,
+  "goneWithinMs": 152,
   "listeningAfter": []
 }

@@ -1,6 +1,6 @@
 {
-  "port": 56474,
+  "port": 50244,
   "lsofListenLines": [
-    "Electron  755  vfg   26u  IPv4 0x8ef96f7089c181bb      0t0  TCP 127.0.0.1:56474 (LISTEN)"
+    "Electron  66831  vfg   29u  IPv4 0x8e03137abebc5304      0t0  TCP 127.0.0.1:50244 (LISTEN)"
   ]
 }

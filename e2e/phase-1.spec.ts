@@ -3,7 +3,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { test, expect, type Page } from "@playwright/test";
 import WebSocket from "ws";
 import { electronBinary, launchApp, MAIN_JS, type Launched } from "./helpers/launch";
-import { evidence, hasScreenshot, record, screenshot, writeReport } from "./helpers/report";
+import { createReporter } from "./helpers/report";
+const { screenshot, evidence, record, hasScreenshot, writeReport } = createReporter("phase-1");
 
 const DESKTOP_VERSION: string = JSON.parse(
   readFileSync(new URL("../apps/desktop/package.json", import.meta.url), "utf8"),

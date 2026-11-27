@@ -1,0 +1,4 @@
+{
+  "withScriptedEnv": "[server] agent claude: scripted",
+  "withoutScriptedEnv": "[server] agent claude: sdk"
+}

@@ -1,0 +1,9 @@
+{
+  "threadId": "f57b6528-f172-4dbf-a398-37b78bb40761",
+  "recoveredLogLine": "[server] recovered 1 interrupted turn(s)",
+  "interruptedText": "Interrupted — the app was closed",
+  "turnRunningAfterWaitMs": {
+    "waitMs": 3000,
+    "count": 0
+  }
+}
