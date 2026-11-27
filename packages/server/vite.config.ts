@@ -18,6 +18,9 @@ export default defineConfig({
       "@aftermath/contracts",
       "@effect/platform-node",
       "@effect/platform-node-shared",
+      "@aftermath/agent-claude",
+      "@aftermath/agent-scripted",
+      "@effect/sql-sqlite-node",
     ],
   },
 });

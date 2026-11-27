@@ -1,0 +1,15 @@
+{
+  "name": "@aftermath/agent-scripted",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@aftermath/contracts": "workspace:*",
+    "effect": "4.1.6"
+  }
+}
