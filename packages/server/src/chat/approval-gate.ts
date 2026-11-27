@@ -293,8 +293,32 @@ export const approvalGateLayer = Layer.effect(
           }),
         );
         if (!opened) return "deny" as const;
-        return yield* Deferred.await(deferred);
+        // The agent may stop waiting (the SDK aborts its canUseTool call, or the stream is
+        // cut): the card must not stay answerable for a tool that will never run.
+        return yield* Deferred.await(deferred).pipe(
+          Effect.onInterrupt(() => abandon(threadId, requestId)),
+        );
       });
+
+    /** Cancels one request whose waiter is gone; a no-op once it was answered or cancelled. */
+    const abandon = (threadId: string, requestId: string) =>
+      hub
+        .serialize(threadId, (append) =>
+          Effect.gen(function* () {
+            const request = pending.get(requestId);
+            if (request === undefined) return;
+            pending.delete(requestId);
+            yield* append(request.turnId, {
+              type: "approval-resolved",
+              requestId,
+              decision: "cancelled",
+            });
+            yield* settleStatus(threadId);
+          }),
+        )
+        // Best effort (e.g. the database is closing at shutdown): boot recovery cancels
+        // whatever is still pending.
+        .pipe(Effect.catchCause(() => Effect.void));
 
     /** After a resolution (under the thread lock): back to `running` once nothing else waits. */
     const settleStatus = (threadId: string) =>
