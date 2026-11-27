@@ -2,10 +2,10 @@
   {
     "test": "scripted-agent-switch",
     "status": "passed",
-    "durationMs": 1075,
+    "durationMs": 1378,
     "screenshots": [
-      "artifacts/phase-2/scripted-agent-switch--scripted.png",
-      "artifacts/phase-2/scripted-agent-switch--sdk.png"
+      "artifacts/phase-2/scripted-agent-switch--scripted-reply.png",
+      "artifacts/phase-2/scripted-agent-switch--sdk-draft.png"
     ],
     "evidence": [
       "artifacts/phase-2/scripted-agent-switch.json"
@@ -14,7 +14,7 @@
   {
     "test": "add-project",
     "status": "passed",
-    "durationMs": 558,
+    "durationMs": 618,
     "screenshots": [
       "artifacts/phase-2/add-project--added.png"
     ],
@@ -23,7 +23,7 @@
   {
     "test": "add-project-cancel",
     "status": "passed",
-    "durationMs": 559,
+    "durationMs": 573,
     "screenshots": [
       "artifacts/phase-2/add-project-cancel--cancelled.png"
     ],
@@ -32,7 +32,7 @@
   {
     "test": "add-project-rejects-non-git",
     "status": "passed",
-    "durationMs": 564,
+    "durationMs": 556,
     "screenshots": [
       "artifacts/phase-2/add-project-rejects-non-git--rejected.png"
     ],
@@ -41,7 +41,7 @@
   {
     "test": "add-project-duplicate",
     "status": "passed",
-    "durationMs": 665,
+    "durationMs": 651,
     "screenshots": [
       "artifacts/phase-2/add-project-duplicate--first.png",
       "artifacts/phase-2/add-project-duplicate--second.png"
@@ -50,19 +50,18 @@
   },
   {
     "test": "markdown-streams",
-    "status": "failed",
-    "durationMs": 1614,
+    "status": "passed",
+    "durationMs": 1627,
     "screenshots": [
       "artifacts/phase-2/markdown-streams--streaming.png",
-      "artifacts/phase-2/markdown-streams--completed.png",
-      "artifacts/phase-2/markdown-streams--failure.png"
+      "artifacts/phase-2/markdown-streams--completed.png"
     ],
     "evidence": []
   },
   {
     "test": "tool-and-reasoning",
     "status": "passed",
-    "durationMs": 810,
+    "durationMs": 838,
     "screenshots": [
       "artifacts/phase-2/tool-and-reasoning--reasoning.png",
       "artifacts/phase-2/tool-and-reasoning--tool-expanded.png"
@@ -81,7 +80,7 @@
   {
     "test": "ask-mode-approve",
     "status": "passed",
-    "durationMs": 807,
+    "durationMs": 768,
     "screenshots": [
       "artifacts/phase-2/ask-mode-approve--card.png",
       "artifacts/phase-2/ask-mode-approve--approved.png"
@@ -91,7 +90,7 @@
   {
     "test": "ask-mode-approve-always",
     "status": "passed",
-    "durationMs": 795,
+    "durationMs": 786,
     "screenshots": [
       "artifacts/phase-2/ask-mode-approve-always--card.png",
       "artifacts/phase-2/ask-mode-approve-always--both-edited.png"
@@ -101,7 +100,7 @@
   {
     "test": "ask-mode-deny",
     "status": "passed",
-    "durationMs": 799,
+    "durationMs": 776,
     "screenshots": [
       "artifacts/phase-2/ask-mode-deny--card.png",
       "artifacts/phase-2/ask-mode-deny--denied.png"
@@ -111,7 +110,7 @@
   {
     "test": "outside-cwd-guard",
     "status": "passed",
-    "durationMs": 739,
+    "durationMs": 750,
     "screenshots": [
       "artifacts/phase-2/outside-cwd-guard--card.png",
       "artifacts/phase-2/outside-cwd-guard--denied.png"
@@ -121,9 +120,76 @@
     ]
   },
   {
+    "test": "outside-cwd-absolute",
+    "status": "passed",
+    "durationMs": 772,
+    "screenshots": [
+      "artifacts/phase-2/outside-cwd-absolute--card.png",
+      "artifacts/phase-2/outside-cwd-absolute--denied.png"
+    ],
+    "evidence": [
+      "artifacts/phase-2/outside-cwd-absolute.json"
+    ]
+  },
+  {
+    "test": "outside-cwd-symlink",
+    "status": "passed",
+    "durationMs": 757,
+    "screenshots": [
+      "artifacts/phase-2/outside-cwd-symlink--card.png",
+      "artifacts/phase-2/outside-cwd-symlink--denied.png"
+    ],
+    "evidence": [
+      "artifacts/phase-2/outside-cwd-symlink.json"
+    ]
+  },
+  {
+    "test": "outside-cwd-dangling-link",
+    "status": "passed",
+    "durationMs": 760,
+    "screenshots": [
+      "artifacts/phase-2/outside-cwd-dangling-link--card.png",
+      "artifacts/phase-2/outside-cwd-dangling-link--denied.png"
+    ],
+    "evidence": [
+      "artifacts/phase-2/outside-cwd-dangling-link.json"
+    ]
+  },
+  {
+    "test": "outside-cwd-dotdot-after-missing",
+    "status": "passed",
+    "durationMs": 739,
+    "screenshots": [
+      "artifacts/phase-2/outside-cwd-dotdot-after-missing--card.png",
+      "artifacts/phase-2/outside-cwd-dotdot-after-missing--denied.png"
+    ],
+    "evidence": [
+      "artifacts/phase-2/outside-cwd-dotdot-after-missing.json"
+    ]
+  },
+  {
+    "test": "inside-symlink-no-prompt",
+    "status": "passed",
+    "durationMs": 694,
+    "screenshots": [
+      "artifacts/phase-2/inside-symlink-no-prompt--no-card.png"
+    ],
+    "evidence": []
+  },
+  {
+    "test": "approve-always-does-not-cover-outside",
+    "status": "passed",
+    "durationMs": 1672,
+    "screenshots": [
+      "artifacts/phase-2/approve-always-does-not-cover-outside--approved-always.png",
+      "artifacts/phase-2/approve-always-does-not-cover-outside--outside-still-asks.png"
+    ],
+    "evidence": []
+  },
+  {
     "test": "mode-switch-mid-thread",
     "status": "passed",
-    "durationMs": 906,
+    "durationMs": 917,
     "screenshots": [
       "artifacts/phase-2/mode-switch-mid-thread--turn-1-auto.png",
       "artifacts/phase-2/mode-switch-mid-thread--switched-to-ask.png",
@@ -134,7 +200,7 @@
   {
     "test": "interrupt",
     "status": "passed",
-    "durationMs": 939,
+    "durationMs": 942,
     "screenshots": [
       "artifacts/phase-2/interrupt--running.png",
       "artifacts/phase-2/interrupt--interrupted.png",
@@ -145,7 +211,7 @@
   {
     "test": "interrupt-during-approval",
     "status": "passed",
-    "durationMs": 836,
+    "durationMs": 777,
     "screenshots": [
       "artifacts/phase-2/interrupt-during-approval--card.png",
       "artifacts/phase-2/interrupt-during-approval--cancelled.png"
@@ -155,7 +221,7 @@
   {
     "test": "turn-failed",
     "status": "passed",
-    "durationMs": 851,
+    "durationMs": 915,
     "screenshots": [
       "artifacts/phase-2/turn-failed--failed.png",
       "artifacts/phase-2/turn-failed--follow-up.png"
@@ -165,7 +231,7 @@
   {
     "test": "send-blocked-while-running",
     "status": "passed",
-    "durationMs": 1913,
+    "durationMs": 1891,
     "screenshots": [
       "artifacts/phase-2/send-blocked-while-running--running.png",
       "artifacts/phase-2/send-blocked-while-running--enter-ignored.png",
@@ -174,9 +240,21 @@
     "evidence": []
   },
   {
+    "test": "send-busy-rpc",
+    "status": "passed",
+    "durationMs": 1803,
+    "screenshots": [
+      "artifacts/phase-2/send-busy-rpc--rejected.png",
+      "artifacts/phase-2/send-busy-rpc--stopped.png"
+    ],
+    "evidence": [
+      "artifacts/phase-2/send-busy-rpc.json"
+    ]
+  },
+  {
     "test": "rename-thread",
     "status": "passed",
-    "durationMs": 953,
+    "durationMs": 939,
     "screenshots": [
       "artifacts/phase-2/rename-thread--renamed.png",
       "artifacts/phase-2/rename-thread--empty-rejected.png",
@@ -187,7 +265,7 @@
   {
     "test": "resume-after-restart",
     "status": "passed",
-    "durationMs": 1739,
+    "durationMs": 1785,
     "screenshots": [
       "artifacts/phase-2/resume-after-restart--before-close.png",
       "artifacts/phase-2/resume-after-restart--history.png",
@@ -200,10 +278,11 @@
   {
     "test": "restart-mid-turn",
     "status": "passed",
-    "durationMs": 4532,
+    "durationMs": 4719,
     "screenshots": [
       "artifacts/phase-2/restart-mid-turn--running.png",
-      "artifacts/phase-2/restart-mid-turn--interrupted.png"
+      "artifacts/phase-2/restart-mid-turn--interrupted.png",
+      "artifacts/phase-2/restart-mid-turn--next-turn.png"
     ],
     "evidence": [
       "artifacts/phase-2/restart-mid-turn.json"
@@ -212,7 +291,7 @@
   {
     "test": "stream-survives-server-respawn",
     "status": "passed",
-    "durationMs": 3606,
+    "durationMs": 3864,
     "screenshots": [
       "artifacts/phase-2/stream-survives-server-respawn--running.png",
       "artifacts/phase-2/stream-survives-server-respawn--disconnected.png",
@@ -224,9 +303,35 @@
     ]
   },
   {
+    "test": "restart-mid-approval",
+    "status": "passed",
+    "durationMs": 1687,
+    "screenshots": [
+      "artifacts/phase-2/restart-mid-approval--card.png",
+      "artifacts/phase-2/restart-mid-approval--cancelled.png",
+      "artifacts/phase-2/restart-mid-approval--next-turn.png"
+    ],
+    "evidence": [
+      "artifacts/phase-2/restart-mid-approval.json"
+    ]
+  },
+  {
+    "test": "respawn-mid-approval",
+    "status": "passed",
+    "durationMs": 3464,
+    "screenshots": [
+      "artifacts/phase-2/respawn-mid-approval--card.png",
+      "artifacts/phase-2/respawn-mid-approval--cancelled.png",
+      "artifacts/phase-2/respawn-mid-approval--next-turn.png"
+    ],
+    "evidence": [
+      "artifacts/phase-2/respawn-mid-approval.json"
+    ]
+  },
+  {
     "test": "project-folder-missing",
     "status": "passed",
-    "durationMs": 641,
+    "durationMs": 646,
     "screenshots": [
       "artifacts/phase-2/project-folder-missing--failed.png"
     ],

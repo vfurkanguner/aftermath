@@ -1,0 +1,11 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "L/../missing/../dang", "content": "x" },
+      "output": "Wrote L/../missing/../dang"
+    },
+    { "type": "text", "text": "Finished." }
+  ]
+}

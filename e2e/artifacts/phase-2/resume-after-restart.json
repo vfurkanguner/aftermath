@@ -1,5 +1,7 @@
 {
-  "threadId": "1652bb00-4b97-4cfe-a8ed-f1410849a7e7",
-  "sessionId": "scripted-1652bb00-4b97-4cfe-a8ed-f1410849a7e7",
-  "resumedFrom": "scripted-1652bb00-4b97-4cfe-a8ed-f1410849a7e7"
+  "threadId": "5d1e5a26-9251-4492-92ee-de0d1b3e5eeb",
+  "storedSessionIdBeforeRelaunch": "scripted-5d1e5a26-9251-4492-92ee-de0d1b3e5eeb",
+  "renderedLine": "Session scripted-5d1e5a26-9251-4492-92ee-de0d1b3e5eeb resumed from scripted-5d1e5a26-9251-4492-92ee-de0d1b3e5eeb.",
+  "sessionId": "scripted-5d1e5a26-9251-4492-92ee-de0d1b3e5eeb",
+  "resumedFrom": "scripted-5d1e5a26-9251-4492-92ee-de0d1b3e5eeb"
 }

@@ -1,7 +1,8 @@
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test, expect, type Page } from "@playwright/test";
 import { launchApp, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
+import { rawRpc, threadFacts } from "./helpers/observe";
 import {
   addProject,
   launchChat,
@@ -25,10 +26,14 @@ const NO_RESTART_WAIT_MS = 3_000;
 const SCRIPTED_LOG = "[server] agent claude: scripted";
 const SDK_LOG = "[server] agent claude: sdk";
 const RECOVERED_LOG = "[server] recovered 1 interrupted turn(s)";
-const SESSION_PREFIX = "scripted-";
 const INTERRUPTED_BY_USER = "Interrupted";
 const INTERRUPTED_BY_RESTART = "Interrupted — the app was closed";
 const WORKING = "Working on it…";
+const OUTSIDE_PREFIX = "Writes outside the project: ";
+const ABSOLUTE_OUTSIDE = "/tmp/aftermath-e2e-abs-outside.txt";
+/** Shown verbatim: the gate fails closed on a target it cannot resolve. */
+const N1_TARGET = "L/../missing/../dang";
+const RESUME_LINE = /^Session (\S+) resumed from (\S+)\.$/;
 
 /** Every app this test launched; the afterEach closes them all. */
 let apps: Launched[] = [];
@@ -90,7 +95,8 @@ const hexToRgb = (hex: string): string => {
   return `rgb(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255})`;
 };
 
-const lastTurn = (page: Page) => page.locator("[data-turn-state]").last();
+const turns = (page: Page) => page.locator("[data-turn-state]");
+const lastTurn = (page: Page) => turns(page).last();
 const assistant = (page: Page) => page.getByTestId("message-assistant").last();
 
 async function completed(page: Page): Promise<void> {
@@ -115,20 +121,95 @@ const threadId = async (page: Page): Promise<string> => {
 const expand = (container: ReturnType<Page["getByTestId"]>) =>
   container.locator("button").first().click();
 
+/** The single interrupted `hang` turn, exactly as streamed: nothing replayed, nothing lost. */
+async function exactlyOneInterruptedHang(page: Page, text: string): Promise<void> {
+  await expect(page.getByTestId("turn-interrupted")).toHaveText(text, { timeout: UI_TIMEOUT_MS });
+  await expect(turns(page)).toHaveCount(1);
+  await expect(page.getByTestId("message-user")).toHaveCount(1);
+  await expect(page.getByTestId("message-user")).toHaveText("hang");
+  await expect(page.getByTestId("turn-interrupted")).toHaveCount(1);
+  await expect(page.getByTestId("turn-error")).toHaveCount(0);
+  // The whole assistant message: a replayed or dropped delta changes this text.
+  await expect(assistant(page)).toHaveText(`${WORKING}${text}`);
+}
+
+/** A pending Ask-mode approval that a restart/respawn turned into Cancelled + Interrupted. */
+async function cancelledApproval(page: Page): Promise<void> {
+  await expect(page.getByTestId("approval-decision")).toHaveText("Cancelled", { timeout: UI_TIMEOUT_MS });
+  await expect(page.getByTestId("turn-interrupted")).toHaveText(INTERRUPTED_BY_RESTART);
+  await expect(page.getByTestId("approval-approve")).toHaveCount(0);
+  await expect(page.getByTestId("approval-deny")).toHaveCount(0);
+  await expect(page.getByTestId("approval-card")).toHaveCount(1);
+  await expect(page.getByTestId("turn-interrupted")).toHaveCount(1);
+  await expect(page.getByTestId("thread-row")).toHaveAttribute("data-status", "idle");
+}
+
+/** After a restart or respawn the thread takes a fresh turn, which ends cleanly. */
+async function nextTurnWorks(page: Page, text: string, userMessages: number): Promise<void> {
+  await send(page, text);
+  await expect(assistant(page)).toHaveText(`You said: ${text}`, { timeout: UI_TIMEOUT_MS });
+  await completed(page);
+  await expect(page.getByTestId("message-user")).toHaveCount(userMessages);
+  await expect(turns(page)).toHaveCount(userMessages);
+}
+
+/**
+ * Sends an outside-cwd write fixture in Auto mode and checks the card: Approve · Deny
+ * only, with exactly `expectedPath`. Denies it and returns what the UI showed.
+ */
+async function outsideGuard(
+  page: Page,
+  name: string,
+  fixture: string,
+  expectedPath: string,
+): Promise<Record<string, unknown>> {
+  await expect(page.getByTestId("permission-toggle")).toHaveText("Auto");
+  await send(page, fixture);
+  const card = page.getByTestId("approval-card");
+  await expect(card).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  const reasonLine = card.getByText(OUTSIDE_PREFIX.trim());
+  await expect(reasonLine).toHaveText(`${OUTSIDE_PREFIX}${expectedPath}`);
+  await expect(page.getByTestId("approval-approve")).toHaveCount(1);
+  await expect(page.getByTestId("approval-approve-always")).toHaveCount(0);
+  const observed = {
+    mode: (await page.getByTestId("chat-mode-badge").textContent())?.trim(),
+    reason: (await reasonLine.textContent())?.trim(),
+    approveOffered: (await page.getByTestId("approval-approve").count()) === 1,
+    approveAlwaysOffered: (await page.getByTestId("approval-approve-always").count()) > 0,
+  };
+  await screenshot(page, name, "card");
+  await page.getByTestId("approval-deny").click();
+  await expect(page.getByTestId("approval-decision")).toHaveText("Denied");
+  await expect(page.getByTestId("tool-row")).toHaveAttribute("data-state", "error", {
+    timeout: UI_TIMEOUT_MS,
+  });
+  await completed(page);
+  await screenshot(page, name, "denied");
+  return observed;
+}
+
 test("scripted-agent-switch", async () => {
   const scripted = await chat();
   await expect.poll(() => scripted.output(), { timeout: UI_TIMEOUT_MS }).toContain(SCRIPTED_LOG);
-  await screenshot(scripted.page, "scripted-agent-switch", "scripted");
+  const path = repo();
+  await addProject(scripted, path);
+  // The scripted agent answers from its fixture, which only it can do.
+  await send(scripted.page, "echo scripted");
+  await expect(assistant(scripted.page)).toHaveText("You said: echo scripted", { timeout: UI_TIMEOUT_MS });
+  await screenshot(scripted.page, "scripted-agent-switch", "scripted-reply");
   const plain = await launchApp();
   apps.push(plain);
   await expect.poll(() => plain.output(), { timeout: UI_TIMEOUT_MS }).toContain(SDK_LOG);
   expect(plain.output()).not.toContain(SCRIPTED_LOG);
-  await screenshot(plain.page, "scripted-agent-switch", "sdk");
+  // Same repo, real-SDK build: the draft is offered but no message is sent (no money spent).
+  await addProject(plain, path);
+  await screenshot(plain.page, "scripted-agent-switch", "sdk-draft");
   const line = (out: string, needle: string) =>
     out.split("\n").find((l) => l.includes(needle))?.trim() ?? null;
   evidence("scripted-agent-switch", {
     withScriptedEnv: line(scripted.output(), SCRIPTED_LOG),
     withoutScriptedEnv: line(plain.output(), SDK_LOG),
+    scriptedReply: (await assistant(scripted.page).textContent())?.trim(),
   });
 });
 
@@ -228,8 +309,7 @@ test("markdown-streams", async () => {
   const keyword = colours.find((c) => c.text === "const");
   expect(keyword).toBeDefined();
   // Dark-only app: the dark Shiki palette must apply whatever the OS/emulated colour scheme is.
-  // Soft, so the rest of the test still runs (and reports) when this one fails.
-  expect.soft(keyword!.computed, "code tokens use the dark Shiki palette").toBe(hexToRgb(keyword!.dark));
+  expect(keyword!.computed, "code tokens use the dark Shiki palette").toBe(hexToRgb(keyword!.dark));
   await expect(page.getByTestId("thread-row")).toHaveText("markdown");
   await expect(page.getByTestId("model-picker")).toBeDisabled();
   const violations = await page.evaluate(() => (window as unknown as { __csp: string[] }).__csp);
@@ -317,30 +397,92 @@ test("ask-mode-deny", async () => {
 
 test("outside-cwd-guard", async () => {
   const { page, repo: path } = await chatWithProject();
-  const outside = join(realPath(dirname(path)), "outside.txt");
+  const expected = join(realPath(dirname(path)), "outside.txt");
+  const observed = await outsideGuard(page, "outside-cwd-guard", "write-outside", expected);
+  evidence("outside-cwd-guard", { fixturePath: "../outside.txt", ...observed });
+});
+
+test("outside-cwd-absolute", async () => {
+  const { page } = await chatWithProject();
+  const expected = join(realPath(dirname(ABSOLUTE_OUTSIDE)), "aftermath-e2e-abs-outside.txt");
+  const observed = await outsideGuard(page, "outside-cwd-absolute", "write-absolute", expected);
+  evidence("outside-cwd-absolute", { fixturePath: ABSOLUTE_OUTSIDE, ...observed });
+});
+
+test("outside-cwd-symlink", async () => {
+  const { page, repo: path } = await chatWithProject();
+  // `linked/escape.txt` is lexically inside the repo, but `linked` points at its parent.
+  symlinkSync(dirname(path), join(path, "linked"));
+  const expected = join(realPath(dirname(path)), "escape.txt");
+  const observed = await outsideGuard(page, "outside-cwd-symlink", "write-via-link", expected);
+  evidence("outside-cwd-symlink", { fixturePath: "linked/escape.txt", link: "linked -> <repo>/..", ...observed });
+});
+
+test("outside-cwd-dangling-link", async () => {
+  const { page, repo: path } = await chatWithProject();
+  // A link inside the repo whose (missing) target is outside it: a write would create that target.
+  const target = join(dirname(path), "dangling-target.txt");
+  symlinkSync(target, join(path, "dang.txt"));
+  const expected = join(realPath(dirname(path)), "dangling-target.txt");
+  const observed = await outsideGuard(page, "outside-cwd-dangling-link", "write-dangling", expected);
+  evidence("outside-cwd-dangling-link", {
+    fixturePath: "dang.txt",
+    link: "dang.txt -> <repo>/../dangling-target.txt (missing)",
+    ...observed,
+  });
+});
+
+test("outside-cwd-dotdot-after-missing", async () => {
+  const { page, repo: path } = await chatWithProject();
+  // `L/../missing/../dang`: lexically `<repo>/dang` (inside), but the kernel follows L into
+  // sub/deep first, so `..` lands in sub, where `dang` links outside. The gate cannot resolve
+  // `..` after a missing component, so it fails closed and shows the raw target.
+  mkdirSync(join(path, "sub/deep"), { recursive: true });
+  symlinkSync("sub/deep", join(path, "L"));
+  symlinkSync(join(dirname(path), "n1-outside.txt"), join(path, "sub/dang"));
+  const observed = await outsideGuard(page, "outside-cwd-dotdot-after-missing", "write-n1", N1_TARGET);
+  evidence("outside-cwd-dotdot-after-missing", {
+    fixturePath: N1_TARGET,
+    links: ["L -> sub/deep", "sub/dang -> <repo>/../n1-outside.txt"],
+    ...observed,
+  });
+});
+
+test("inside-symlink-no-prompt", async () => {
+  const { page, repo: path } = await chatWithProject();
+  // Control: a link that stays inside the repo must not prompt in Auto.
+  symlinkSync(join(path, "src"), join(path, "inlink"));
   await expect(page.getByTestId("permission-toggle")).toHaveText("Auto");
-  await send(page, "write-outside");
-  const card = page.getByTestId("approval-card");
-  await expect(card).toBeVisible({ timeout: UI_TIMEOUT_MS });
-  await expect(card).toContainText("Writes outside the project:");
-  await expect(card).toContainText(outside);
-  await expect(page.getByTestId("approval-approve-always")).toHaveCount(0);
-  const reason = (await card.getByText("Writes outside the project:").textContent())?.trim() ?? "";
-  await screenshot(page, "outside-cwd-guard", "card");
-  await page.getByTestId("approval-deny").click();
-  await expect(page.getByTestId("approval-decision")).toHaveText("Denied");
-  await expect(page.getByTestId("tool-row")).toHaveAttribute("data-state", "error", {
-    timeout: UI_TIMEOUT_MS,
-  });
+  await send(page, "write-inside-link");
+  await expect(assistant(page)).toContainText("Linked write done.", { timeout: UI_TIMEOUT_MS });
   await completed(page);
-  expect(existsSync(outside)).toBe(false);
-  evidence("outside-cwd-guard", {
-    mode: "auto",
-    reason,
-    path: outside,
-    approveAlwaysOffered: false,
-  });
-  await screenshot(page, "outside-cwd-guard", "denied");
+  await expect(page.getByTestId("approval-card")).toHaveCount(0);
+  const row = page.getByTestId("tool-row");
+  await expect(row).toContainText("inlink/new.ts");
+  await expect(row).toHaveAttribute("data-state", "done");
+  await screenshot(page, "inside-symlink-no-prompt", "no-card");
+});
+
+test("approve-always-does-not-cover-outside", async () => {
+  const { page, repo: path } = await chatWithProject();
+  await askMode(page);
+  await send(page, "edit-twice");
+  await expect(page.getByTestId("approval-approve-always")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await page.getByTestId("approval-approve-always").click();
+  await expect(page.getByText("Both edited.")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await completed(page);
+  await screenshot(page, "approve-always-does-not-cover-outside", "approved-always");
+  await send(page, "write-outside");
+  const card = lastTurn(page).getByTestId("approval-card");
+  await expect(card).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect(card.getByText(OUTSIDE_PREFIX.trim())).toHaveText(
+    `${OUTSIDE_PREFIX}${join(realPath(dirname(path)), "outside.txt")}`,
+  );
+  await expect(page.getByTestId("approval-approve-always")).toHaveCount(0);
+  await expect(card.getByTestId("approval-approve")).toHaveCount(1);
+  await screenshot(page, "approve-always-does-not-cover-outside", "outside-still-asks");
+  await card.getByTestId("approval-deny").click();
+  await completed(page);
 });
 
 test("mode-switch-mid-thread", async () => {
@@ -394,17 +536,25 @@ test("interrupt-during-approval", async () => {
 });
 
 test("turn-failed", async () => {
-  const { page } = await chatWithProject();
+  const { launched, page } = await chatWithProject();
   await send(page, "fail");
   await expect(page.getByTestId("turn-error")).toHaveText("Simulated agent failure", {
     timeout: UI_TIMEOUT_MS,
   });
   await expect(assistant(page)).toContainText("Starting.");
   await expect(page.getByTestId("turn-running")).toHaveCount(0);
+  await expect(page.getByTestId("turn-interrupted")).toHaveCount(0);
+  await expect(lastTurn(page)).toHaveAttribute("data-turn-state", "failed");
+  const id = await threadId(page);
+  const facts = threadFacts(launched.dataDir, id);
+  expect(facts.terminalsPerTurn).toEqual([1]);
+  expect(facts.eventTypes["turn-failed"]).toBe(1);
   await screenshot(page, "turn-failed", "failed");
   await send(page, "echo ok");
   await expect(page.getByText("You said: echo ok")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await completed(page);
+  await expect(page.getByTestId("turn-error")).toHaveCount(1);
+  expect(threadFacts(launched.dataDir, id).terminalsPerTurn).toEqual([1, 1]);
   await screenshot(page, "turn-failed", "follow-up");
 });
 
@@ -424,6 +574,33 @@ test("send-blocked-while-running", async () => {
   await page.getByTestId("composer-stop").click();
   await expect(page.getByTestId("turn-interrupted")).toBeVisible({ timeout: INTERRUPT_TIMEOUT_MS });
   await screenshot(page, "send-blocked-while-running", "stopped");
+});
+
+test("send-busy-rpc", async () => {
+  const { launched, page } = await chatWithProject();
+  await send(page, "hang");
+  await expect(page.getByText(WORKING)).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  const id = await threadId(page);
+  // Straight to the server, past the renderer's own guard.
+  const result = await rawRpc(page, "SendMessage", { threadId: id, text: "echo sneaky" });
+  expect(result).toEqual({ ok: false, tag: "ThreadBusy" });
+  await page.waitForTimeout(NO_SECOND_TURN_WAIT_MS);
+  await expect(page.getByTestId("message-user")).toHaveCount(1);
+  await expect(turns(page)).toHaveCount(1);
+  const facts = threadFacts(launched.dataDir, id);
+  expect(facts.eventTypes["user-message"]).toBe(1);
+  expect(facts.turns).toBe(1);
+  await screenshot(page, "send-busy-rpc", "rejected");
+  await page.getByTestId("composer-stop").click();
+  await expect(page.getByTestId("turn-interrupted")).toBeVisible({ timeout: INTERRUPT_TIMEOUT_MS });
+  evidence("send-busy-rpc", {
+    rpc: "SendMessage",
+    result,
+    persistedUserMessages: facts.eventTypes["user-message"],
+    persistedTurns: facts.turns,
+    renderedUserMessages: await page.getByTestId("message-user").count(),
+  });
+  await screenshot(page, "send-busy-rpc", "stopped");
 });
 
 test("rename-thread", async () => {
@@ -460,6 +637,8 @@ test("resume-after-restart", async () => {
   const id = await threadId(first.page);
   await screenshot(first.page, "resume-after-restart", "before-close");
   await first.app.close();
+  const stored = threadFacts(dataDir, id).agentSessionId;
+  expect(stored).toBeTruthy();
 
   const second = await chat({ dataDir });
   const { page } = second;
@@ -469,12 +648,19 @@ test("resume-after-restart", async () => {
   await expect(page.getByText("You said: echo first")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await screenshot(page, "resume-after-restart", "history");
   await send(page, "resume");
-  const sessionId = `${SESSION_PREFIX}${id}`;
-  await expect(page.getByText(`Session ${sessionId} resumed from ${sessionId}.`)).toBeVisible({
+  await expect(assistant(page)).toHaveText(`Session ${stored} resumed from ${stored}.`, {
     timeout: UI_TIMEOUT_MS,
   });
   await completed(page);
-  evidence("resume-after-restart", { threadId: id, sessionId, resumedFrom: sessionId });
+  const rendered = (await assistant(page).textContent())?.trim() ?? "";
+  const [, sessionId, resumedFrom] = RESUME_LINE.exec(rendered) ?? [];
+  evidence("resume-after-restart", {
+    threadId: id,
+    storedSessionIdBeforeRelaunch: stored,
+    renderedLine: rendered,
+    sessionId,
+    resumedFrom,
+  });
   await screenshot(page, "resume-after-restart", "resumed");
 });
 
@@ -493,30 +679,39 @@ test("restart-mid-turn", async () => {
   const second = await chat({ dataDir });
   const { page } = second;
   await page.getByTestId("thread-row").click();
-  await expect(page.getByTestId("turn-interrupted")).toHaveText(INTERRUPTED_BY_RESTART, {
-    timeout: UI_TIMEOUT_MS,
-  });
+  await exactlyOneInterruptedHang(page, INTERRUPTED_BY_RESTART);
   await expect(page.getByTestId("composer-input")).toBeEditable();
   await page.getByTestId("composer-input").fill("x");
   await expect(page.getByTestId("composer-send")).toBeEnabled();
   await page.getByTestId("composer-input").fill("");
   await page.waitForTimeout(NO_RESTART_WAIT_MS);
-  await expect(page.getByTestId("turn-running")).toHaveCount(0);
+  const runningAfterWait = await page.getByTestId("turn-running").count();
+  expect(runningAfterWait).toBe(0);
   expect(second.output()).toContain(RECOVERED_LOG);
+  const recovered = threadFacts(dataDir, id);
+  expect(recovered.terminalsPerTurn).toEqual([1]);
+  await screenshot(page, "restart-mid-turn", "interrupted");
+  await nextTurnWorks(page, "echo after", 2);
+  const after = threadFacts(dataDir, id);
+  expect(after.terminalsPerTurn).toEqual([1, 1]);
   evidence("restart-mid-turn", {
     threadId: id,
     recoveredLogLine: second.output().split("\n").find((l) => l.includes(RECOVERED_LOG))?.trim(),
-    interruptedText: INTERRUPTED_BY_RESTART,
-    turnRunningAfterWaitMs: { waitMs: NO_RESTART_WAIT_MS, count: 0 },
+    interruptedText: (await page.getByTestId("turn-interrupted").textContent())?.trim(),
+    turnRunningAfterWait: { waitMs: NO_RESTART_WAIT_MS, count: runningAfterWait },
+    terminalsPerTurnAfterRecovery: recovered.terminalsPerTurn,
+    terminalsPerTurnAfterNextTurn: after.terminalsPerTurn,
+    renderedUserMessages: await page.getByTestId("message-user").count(),
   });
-  await screenshot(page, "restart-mid-turn", "interrupted");
+  await screenshot(page, "restart-mid-turn", "next-turn");
 });
 
 test("stream-survives-server-respawn", async () => {
   test.setTimeout(RESTART_TEST_TIMEOUT_MS);
-  const { page } = await chatWithProject();
+  const { launched, page } = await chatWithProject();
   await send(page, "hang");
   await expect(page.getByText(WORKING)).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  const id = await threadId(page);
   const pid = await serverPid(page);
   await screenshot(page, "stream-survives-server-respawn", "running");
   process.kill(pid);
@@ -524,27 +719,93 @@ test("stream-survives-server-respawn", async () => {
   await expect(banner).toBeVisible({ timeout: RECONNECT_TIMEOUT_MS });
   await screenshot(page, "stream-survives-server-respawn", "disconnected");
   await expect(banner).toHaveCount(0, { timeout: RECONNECT_TIMEOUT_MS });
-  await expect(page.getByTestId("turn-interrupted")).toHaveText(INTERRUPTED_BY_RESTART, {
-    timeout: UI_TIMEOUT_MS,
-  });
-  await expect(page.getByText(WORKING)).toHaveCount(1);
-  const workingOccurrences = await page.evaluate(
-    (w) => document.body.innerText.split(w).length - 1,
-    WORKING,
-  );
-  expect(workingOccurrences).toBe(1);
+  await exactlyOneInterruptedHang(page, INTERRUPTED_BY_RESTART);
   const newPid = await serverPid(page);
+  expect(newPid).not.toBe(pid);
+  const recovered = threadFacts(launched.dataDir, id);
+  expect(recovered.terminalsPerTurn).toEqual([1]);
   await screenshot(page, "stream-survives-server-respawn", "interrupted");
-  await send(page, "echo after");
-  await expect(page.getByText("You said: echo after")).toBeVisible({ timeout: UI_TIMEOUT_MS });
-  await completed(page);
+  await nextTurnWorks(page, "echo after", 2);
+  const after = threadFacts(launched.dataDir, id);
+  expect(after.terminalsPerTurn).toEqual([1, 1]);
   evidence("stream-survives-server-respawn", {
     killedServerPid: pid,
     respawnedServerPid: newPid,
-    interruptedText: INTERRUPTED_BY_RESTART,
-    workingOccurrences,
+    interruptedText: (await page.getByTestId("turn-interrupted").textContent())?.trim(),
+    firstAssistantText: (await page.getByTestId("message-assistant").first().textContent())?.trim(),
+    terminalsPerTurnAfterRecovery: recovered.terminalsPerTurn,
+    terminalsPerTurnAfterNextTurn: after.terminalsPerTurn,
+    persistedTextDeltasOfHangTurn: recovered.eventTypes["text-delta"],
   });
   await screenshot(page, "stream-survives-server-respawn", "next-turn");
+});
+
+test("restart-mid-approval", async () => {
+  test.setTimeout(RESTART_TEST_TIMEOUT_MS);
+  const dataDir = sharedDataDir();
+  const path = repo();
+  const first = await chat({ dataDir });
+  await addProject(first, path);
+  await askMode(first.page);
+  await send(first.page, "edit-inside");
+  await expect(first.page.getByTestId("approval-approve")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  const id = await threadId(first.page);
+  await screenshot(first.page, "restart-mid-approval", "card");
+  await first.app.close();
+
+  const second = await chat({ dataDir });
+  const { page } = second;
+  await page.getByTestId("thread-row").click();
+  await cancelledApproval(page);
+  expect(second.output()).toContain(RECOVERED_LOG);
+  const recovered = threadFacts(dataDir, id);
+  expect(recovered.terminalsPerTurn).toEqual([1]);
+  await screenshot(page, "restart-mid-approval", "cancelled");
+  await nextTurnWorks(page, "echo ok", 2);
+  const after = threadFacts(dataDir, id);
+  expect(after.terminalsPerTurn).toEqual([1, 1]);
+  evidence("restart-mid-approval", {
+    threadId: id,
+    decisionText: (await page.getByTestId("approval-decision").textContent())?.trim(),
+    interruptedText: (await page.getByTestId("turn-interrupted").textContent())?.trim(),
+    threadStatus: await page.getByTestId("thread-row").getAttribute("data-status"),
+    persistedApprovalResolutions: recovered.approvalResolutions,
+    terminalsPerTurnAfterRecovery: recovered.terminalsPerTurn,
+    terminalsPerTurnAfterNextTurn: after.terminalsPerTurn,
+  });
+  await screenshot(page, "restart-mid-approval", "next-turn");
+});
+
+test("respawn-mid-approval", async () => {
+  test.setTimeout(RESTART_TEST_TIMEOUT_MS);
+  const { launched, page } = await chatWithProject();
+  await askMode(page);
+  await send(page, "edit-inside");
+  await expect(page.getByTestId("approval-approve")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  const id = await threadId(page);
+  const pid = await serverPid(page);
+  await screenshot(page, "respawn-mid-approval", "card");
+  process.kill(pid);
+  const banner = page.getByTestId("connection-banner");
+  await expect(banner).toBeVisible({ timeout: RECONNECT_TIMEOUT_MS });
+  await expect(banner).toHaveCount(0, { timeout: RECONNECT_TIMEOUT_MS });
+  await cancelledApproval(page);
+  const recovered = threadFacts(launched.dataDir, id);
+  expect(recovered.terminalsPerTurn).toEqual([1]);
+  await screenshot(page, "respawn-mid-approval", "cancelled");
+  await nextTurnWorks(page, "echo ok", 2);
+  const after = threadFacts(launched.dataDir, id);
+  expect(after.terminalsPerTurn).toEqual([1, 1]);
+  evidence("respawn-mid-approval", {
+    killedServerPid: pid,
+    decisionText: (await page.getByTestId("approval-decision").textContent())?.trim(),
+    interruptedText: (await page.getByTestId("turn-interrupted").textContent())?.trim(),
+    threadStatus: await page.getByTestId("thread-row").getAttribute("data-status"),
+    persistedApprovalResolutions: recovered.approvalResolutions,
+    terminalsPerTurnAfterRecovery: recovered.terminalsPerTurn,
+    terminalsPerTurnAfterNextTurn: after.terminalsPerTurn,
+  });
+  await screenshot(page, "respawn-mid-approval", "next-turn");
 });
 
 test("project-folder-missing", async () => {

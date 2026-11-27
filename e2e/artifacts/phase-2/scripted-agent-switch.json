@@ -1,4 +1,5 @@
 {
   "withScriptedEnv": "[server] agent claude: scripted",
-  "withoutScriptedEnv": "[server] agent claude: sdk"
+  "withoutScriptedEnv": "[server] agent claude: sdk",
+  "scriptedReply": "You said: echo scripted"
 }

@@ -1,0 +1,11 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "dang.txt", "content": "x" },
+      "output": "Wrote dang.txt"
+    },
+    { "type": "text", "text": "Finished." }
+  ]
+}

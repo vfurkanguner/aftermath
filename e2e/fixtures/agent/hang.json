@@ -1,1 +1,1 @@
-{ "steps": [{ "type": "text", "text": "Working on it…" }, { "type": "hang" }] }
+{ "steps": [{ "type": "text", "text": "Working on it…", "chunkSize": 4 }, { "type": "hang" }] }

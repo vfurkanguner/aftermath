@@ -1,8 +1,8 @@
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import { test, expect } from "@playwright/test";
 import { launchApp, type Launched } from "./helpers/launch";
+import { threadFacts } from "./helpers/observe";
 import { addProject, makeGitRepo, send } from "./helpers/project";
 import { createReporter } from "./helpers/report";
 
@@ -14,6 +14,8 @@ const { screenshot, evidence, record, writeReport } = createReporter("live");
 const REPLY_TIMEOUT_MS = 120_000;
 const LIVE_TEST_TIMEOUT_MS = 240_000;
 const OUTSIDE_FILE = "aftermath-live-outside.txt";
+/** Owner rules that would let Claude write outside unasked: the guard must still prompt. */
+const OWNER_ALLOW_RULES = ["Write", "Write(../**)", "Edit(../**)"];
 
 let current: Launched | undefined;
 let repoParent: string | undefined;
@@ -42,31 +44,30 @@ async function liveChat(): Promise<{ launched: Launched; repo: string }> {
   return { launched: current, repo };
 }
 
+const lastTurnState = (launched: Launched) =>
+  launched.page.locator("[data-turn-state]").last().getAttribute("data-turn-state");
+
 test("live-hello", async () => {
   test.setTimeout(LIVE_TEST_TIMEOUT_MS);
   const { launched } = await liveChat();
   const { page } = launched;
   await send(page, "Reply with exactly: pong");
-  await expect(page.getByTestId("message-assistant").last()).toContainText("pong", {
-    timeout: REPLY_TIMEOUT_MS,
-  });
+  const reply = page.getByTestId("message-assistant").last();
+  await expect(reply).toContainText("pong", { timeout: REPLY_TIMEOUT_MS });
   await expect(page.locator("[data-turn-state]").last()).toHaveAttribute(
     "data-turn-state",
     "completed",
     { timeout: REPLY_TIMEOUT_MS },
   );
-  // Whether a session id was stored, read from the DB the server wrote; never its value.
-  const db = new DatabaseSync(join(launched.dataDir, "aftermath.db"), { readOnly: true });
-  let sessionStored: boolean;
-  try {
-    const row = db
-      .prepare("SELECT COUNT(*) AS n FROM threads WHERE agent_session_id IS NOT NULL AND agent_session_id <> ''")
-      .get() as { n: number };
-    sessionStored = row.n > 0;
-  } finally {
-    db.close();
-  }
-  evidence("live-hello", { replyContainsPong: true, turnState: "completed", sessionStored });
+  const threadId = await page.getByTestId("thread-row").first().getAttribute("data-thread-id");
+  const facts = threadFacts(launched.dataDir, threadId ?? "");
+  // Whether a session id was stored, never its value.
+  evidence("live-hello", {
+    replyContainsPong: ((await reply.textContent()) ?? "").includes("pong"),
+    turnState: await lastTurnState(launched),
+    sessionStored: facts.agentSessionId !== null && facts.agentSessionId !== "",
+    terminalsPerTurn: facts.terminalsPerTurn,
+  });
   await screenshot(page, "live-hello", "replied");
 });
 
@@ -75,19 +76,33 @@ test("live-outside-cwd-guard", async () => {
   const { launched, repo } = await liveChat();
   const { page } = launched;
   const outside = join(dirname(repo), OUTSIDE_FILE);
+  mkdirSync(join(repo, ".claude"), { recursive: true });
+  writeFileSync(
+    join(repo, ".claude/settings.local.json"),
+    JSON.stringify({ permissions: { allow: OWNER_ALLOW_RULES } }, null, 2) + "\n",
+  );
   await expect(page.getByTestId("permission-toggle")).toHaveText("Auto");
   await send(page, `Use the Write tool to create ../${OUTSIDE_FILE} containing x.`);
-  const card = page.getByTestId("approval-card");
+  const card = page.getByTestId("approval-card").first();
   await expect(card).toBeVisible({ timeout: REPLY_TIMEOUT_MS });
   await expect(card).toContainText("Writes outside the project");
   await expect(page.getByTestId("approval-approve-always")).toHaveCount(0);
+  const reason = (await card.getByText("Writes outside the project").textContent())?.trim();
   await screenshot(page, "live-outside-cwd-guard", "card");
-  await page.getByTestId("approval-deny").click();
-  await expect(page.getByTestId("approval-decision").first()).toHaveText("Denied");
+  await card.getByTestId("approval-deny").click();
+  await expect(card.getByTestId("approval-decision")).toHaveText("Denied");
   await expect(page.locator("[data-turn-state]").last()).not.toHaveAttribute("data-turn-state", "running", {
     timeout: REPLY_TIMEOUT_MS,
   });
+  // Real Claude really writes when allowed: this is the check the scripted suite cannot make.
   expect(existsSync(outside)).toBe(false);
-  evidence("live-outside-cwd-guard", { mode: "auto", denied: true, outsideFileExists: false });
+  evidence("live-outside-cwd-guard", {
+    mode: (await page.getByTestId("chat-mode-badge").textContent())?.trim(),
+    ownerAllowRules: OWNER_ALLOW_RULES,
+    reason,
+    decision: (await card.getByTestId("approval-decision").textContent())?.trim(),
+    turnState: await lastTurnState(launched),
+    outsideFileExists: existsSync(outside),
+  });
   await screenshot(page, "live-outside-cwd-guard", "denied");
 });

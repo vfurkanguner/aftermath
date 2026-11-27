@@ -1,0 +1,16 @@
+{
+  "threadId": "d397c8c4-ed93-46bd-a8dc-f3c635e6ea0a",
+  "decisionText": "Cancelled",
+  "interruptedText": "Interrupted — the app was closed",
+  "threadStatus": "idle",
+  "persistedApprovalResolutions": [
+    "cancelled"
+  ],
+  "terminalsPerTurnAfterRecovery": [
+    1
+  ],
+  "terminalsPerTurnAfterNextTurn": [
+    1,
+    1
+  ]
+}

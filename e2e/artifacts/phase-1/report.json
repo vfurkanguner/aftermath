@@ -2,7 +2,7 @@
   {
     "test": "shell-renders",
     "status": "passed",
-    "durationMs": 689,
+    "durationMs": 1122,
     "screenshots": [
       "artifacts/phase-1/shell-renders.png"
     ],
@@ -11,7 +11,7 @@
   {
     "test": "rpc-connected",
     "status": "passed",
-    "durationMs": 595,
+    "durationMs": 576,
     "screenshots": [
       "artifacts/phase-1/rpc-connected.png"
     ],
@@ -20,7 +20,7 @@
   {
     "test": "renderer-is-sandboxed",
     "status": "passed",
-    "durationMs": 558,
+    "durationMs": 554,
     "screenshots": [
       "artifacts/phase-1/renderer-is-sandboxed.png"
     ],
@@ -29,7 +29,7 @@
   {
     "test": "rejects-bad-token",
     "status": "passed",
-    "durationMs": 587,
+    "durationMs": 559,
     "screenshots": [
       "artifacts/phase-1/rejects-bad-token.png"
     ],
@@ -40,7 +40,7 @@
   {
     "test": "server-loopback-only",
     "status": "passed",
-    "durationMs": 584,
+    "durationMs": 600,
     "screenshots": [
       "artifacts/phase-1/server-loopback-only.png"
     ],
@@ -51,7 +51,7 @@
   {
     "test": "creates-data-dir",
     "status": "passed",
-    "durationMs": 781,
+    "durationMs": 792,
     "screenshots": [
       "artifacts/phase-1/creates-data-dir.png"
     ],
@@ -60,7 +60,7 @@
   {
     "test": "server-crash-recovers",
     "status": "passed",
-    "durationMs": 3116,
+    "durationMs": 3142,
     "screenshots": [
       "artifacts/phase-1/server-crash-recovers.png"
     ],
@@ -69,7 +69,7 @@
   {
     "test": "server-boot-failure",
     "status": "passed",
-    "durationMs": 498,
+    "durationMs": 440,
     "screenshots": [
       "artifacts/phase-1/server-boot-failure.png"
     ],
@@ -78,7 +78,7 @@
   {
     "test": "single-instance",
     "status": "passed",
-    "durationMs": 739,
+    "durationMs": 711,
     "screenshots": [
       "artifacts/phase-1/single-instance.png"
     ],
@@ -87,7 +87,7 @@
   {
     "test": "navigation-locked",
     "status": "passed",
-    "durationMs": 4611,
+    "durationMs": 4624,
     "screenshots": [
       "artifacts/phase-1/navigation-locked.png"
     ],
@@ -96,7 +96,7 @@
   {
     "test": "token-not-in-argv",
     "status": "passed",
-    "durationMs": 828,
+    "durationMs": 833,
     "screenshots": [
       "artifacts/phase-1/token-not-in-argv.png"
     ],
@@ -107,7 +107,7 @@
   {
     "test": "server-gone-after-quit",
     "status": "passed",
-    "durationMs": 994,
+    "durationMs": 992,
     "screenshots": [
       "artifacts/phase-1/server-gone-after-quit.png"
     ],
@@ -118,7 +118,7 @@
   {
     "test": "server-stopped-after-respawn-limit",
     "status": "passed",
-    "durationMs": 1309,
+    "durationMs": 1294,
     "screenshots": [
       "artifacts/phase-1/server-stopped-after-respawn-limit.png"
     ],

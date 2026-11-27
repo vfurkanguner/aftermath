@@ -1,0 +1,11 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "/tmp/aftermath-e2e-abs-outside.txt", "content": "x" },
+      "output": "Wrote /tmp/aftermath-e2e-abs-outside.txt"
+    },
+    { "type": "text", "text": "Finished." }
+  ]
+}

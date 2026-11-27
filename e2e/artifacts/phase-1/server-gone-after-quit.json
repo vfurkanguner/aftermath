@@ -1,8 +1,8 @@
 {
-  "serverPid": 66945,
-  "port": 50296,
+  "serverPid": 77413,
+  "port": 51413,
   "listeningBefore": [
-    "Electron  66945  vfg   29u  IPv4 0x51874a7e7b9b5b6f      0t0  TCP 127.0.0.1:50296 (LISTEN)"
+    "Electron  77413  vfg   29u  IPv4 0xe2b37f16784181f7      0t0  TCP 127.0.0.1:51413 (LISTEN)"
   ],
   "serverAliveAfterQuit": false,
   "goneWithinMs": 152,

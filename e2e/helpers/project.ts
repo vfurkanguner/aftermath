@@ -10,6 +10,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 /** Absolute fixtures dir of the scripted fake agent. */
 export const FIXTURES_DIR = resolve(here, "../fixtures/agent");
 const UI_TIMEOUT_MS = 10_000;
+/** An empty spot of the chat column, far from the sidebar status line. */
+const POINTER_PARK = { x: 900, y: 500 };
 const GIT_IDENTITY = ["-c", "user.name=Aftermath E2E", "-c", "user.email=e2e@aftermath.invalid"];
 
 /**
@@ -68,5 +70,9 @@ export async function serverPid(page: Page): Promise<number> {
   await expect(details).toContainText(/pid: \d+/);
   const pid = Number(/pid: (\d+)/.exec((await details.textContent()) ?? "")?.[1]);
   expect(Number.isInteger(pid) && pid > 0).toBe(true);
+  // Move off the status line so the tooltip (data dir path) never covers later screenshots.
+  await page.mouse.move(POINTER_PARK.x, POINTER_PARK.y, { steps: 5 });
+  await page.keyboard.press("Escape");
+  await expect(details).toBeHidden();
   return pid;
 }

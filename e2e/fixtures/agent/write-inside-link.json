@@ -1,0 +1,11 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "inlink/new.ts", "content": "x" },
+      "output": "Wrote inlink/new.ts"
+    },
+    { "type": "text", "text": "Linked write done." }
+  ]
+}

@@ -1,6 +1,14 @@
 {
-  "killedServerPid": 68468,
-  "respawnedServerPid": 68524,
+  "killedServerPid": 79287,
+  "respawnedServerPid": 79344,
   "interruptedText": "Interrupted — the app was closed",
-  "workingOccurrences": 1
+  "firstAssistantText": "Working on it…Interrupted — the app was closed",
+  "terminalsPerTurnAfterRecovery": [
+    1
+  ],
+  "terminalsPerTurnAfterNextTurn": [
+    1,
+    1
+  ],
+  "persistedTextDeltasOfHangTurn": 4
 }
