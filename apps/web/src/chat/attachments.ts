@@ -107,23 +107,28 @@ export interface AttachmentTray {
   trayError: string | null;
 }
 
-/** Diagnostics: preview URLs created minus revoked, and trays mounted and not yet closed. */
-let liveObjectUrls = 0;
+/**
+ * Diagnostics: preview URLs created and not yet revoked (by URL string, so a second revoke of
+ * the same URL, e.g. from a patched copy of an item, counts once), and trays mounted and not
+ * yet closed. Holding a `blob:` URL string does not keep its blob alive.
+ */
+const liveObjectUrls = new Set<string>();
 let liveTraySlots = 0;
 export const attachmentsDiagnostics = (): { traySlots: number; objectUrls: number } => ({
   traySlots: liveTraySlots,
-  objectUrls: liveObjectUrls,
+  objectUrls: liveObjectUrls.size,
 });
 
 const createPreviewUrl = (file: File): string => {
-  liveObjectUrls += 1;
-  return URL.createObjectURL(file);
+  const url = URL.createObjectURL(file);
+  liveObjectUrls.add(url);
+  return url;
 };
 
 const revoke = (item: TrayItem): void => {
   if (item.previewUrl === "") return;
   URL.revokeObjectURL(item.previewUrl);
-  liveObjectUrls -= 1;
+  liveObjectUrls.delete(item.previewUrl);
 };
 
 /**

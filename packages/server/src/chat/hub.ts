@@ -48,14 +48,14 @@ export const makeTimingRing = (): TimingRing => {
   };
 };
 
-/** Runs `effect` and records its wall time in `ring` when it succeeds. */
+/** Runs `effect` and records its wall time in `ring` however it ends (success, failure, defect). */
 const timed = <A, E, R>(ring: TimingRing, effect: Effect.Effect<A, E, R>) =>
   Effect.suspend(() => {
     const start = performance.now();
-    return Effect.map(effect, (a) => {
-      ring.record(performance.now() - start);
-      return a;
-    });
+    return Effect.ensuring(
+      effect,
+      Effect.sync(() => ring.record(performance.now() - start)),
+    );
   });
 
 /** Counts and timings only: never a thread id or an event. */

@@ -1,3 +1,4 @@
+import { DIAGNOSTICS_ENABLED } from "./diagnostics-gate";
 import { attachmentsDiagnostics } from "./chat/attachments";
 import { composerDiagnostics } from "./chat/composer";
 import { connectionDiagnostics } from "./data/connection";
@@ -24,8 +25,6 @@ export interface RendererDiagnostics {
 
 /** The global the probe is installed under. */
 const PROBE_GLOBAL = "__aftermathDiag";
-/** Set by the preload only in an unpackaged run that asked for diagnostics. */
-const ENABLED_GLOBAL = "aftermathDiagnostics";
 
 const read = (): RendererDiagnostics => {
   const store = storeDiagnostics();
@@ -47,11 +46,11 @@ const read = (): RendererDiagnostics => {
 
 /**
  * Defines a non-enumerable `window.__aftermathDiag()`, only when the desktop said this is a
- * diagnostics run (never in a packaged app). Otherwise a no-op: the global does not exist.
+ * diagnostics run (never in a packaged app). Otherwise a no-op: the global does not exist. The
+ * flag was captured by `diagnostics-gate` before any other app module ran.
  */
 export const installDiagnostics = (): void => {
-  const flags = window as unknown as Record<string, unknown>;
-  if (flags[ENABLED_GLOBAL] !== true) return;
+  if (!DIAGNOSTICS_ENABLED) return;
   Object.defineProperty(window, PROBE_GLOBAL, {
     value: read,
     enumerable: false,
