@@ -23,10 +23,20 @@ const GC_GLOBAL = "gc";
  * `--expose-gc` into a global, so on the diagnostics path (unpackaged and env-flagged only)
  * the flag is set at runtime and `gc` is taken from a fresh context, which gets it at creation.
  */
-let cachedGc: (() => void) | undefined;
-const exposedGc = (): (() => void) | undefined => {
+type GcOptions = { type: "major"; execution: "sync"; flavor: "last-resort" };
+type Gc = (options?: GcOptions) => unknown;
+/**
+ * V8's last-resort collection (what a memory-pressure notification runs), not the regular one:
+ * a regular full GC empties the young generation but keeps its committed semi-spaces, which grow
+ * under allocation load up to their cap (about 55 MB here) and then stay. The soak read that
+ * committed-but-empty capacity as server RSS growth; the last-resort pass releases it, so RSS
+ * then measures memory the server actually holds.
+ */
+const LAST_RESORT_GC: GcOptions = { type: "major", execution: "sync", flavor: "last-resort" };
+let cachedGc: Gc | undefined;
+const exposedGc = (): Gc | undefined => {
   if (cachedGc !== undefined) return cachedGc;
-  const global = (globalThis as { gc?: () => void }).gc;
+  const global = (globalThis as { gc?: Gc }).gc;
   if (typeof global === "function") {
     cachedGc = global;
     return cachedGc;
@@ -34,7 +44,7 @@ const exposedGc = (): (() => void) | undefined => {
   try {
     setFlagsFromString(EXPOSE_GC_FLAG);
     const fromContext: unknown = runInNewContext(GC_GLOBAL);
-    if (typeof fromContext === "function") cachedGc = fromContext as () => void;
+    if (typeof fromContext === "function") cachedGc = fromContext as Gc;
   } catch {
     cachedGc = undefined;
   }
@@ -85,7 +95,7 @@ export const makeDiagnosticsHandlers = (enabled: boolean) =>
             const gcRan = collect !== undefined;
             if (gcRan) {
               yield* Effect.sync(() => {
-                for (let pass = 0; pass < GC_PASSES; pass += 1) collect();
+                for (let pass = 0; pass < GC_PASSES; pass += 1) collect(LAST_RESORT_GC);
               });
             }
             const sqlite = yield* pragmas;
