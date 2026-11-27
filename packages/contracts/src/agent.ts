@@ -14,6 +14,11 @@ export interface ToolAsk {
   readonly toolName: string;
   /** The same JSON type the `tool-call` / `approval-request` bodies carry. */
   readonly input: Schema.Json;
+  /**
+   * Set when the agent itself flagged a path outside its allowed directories
+   * (e.g. a Bash redirect to `../x`). The gate treats such an ask as outside-cwd.
+   */
+  readonly blockedPath?: string;
 }
 
 export interface TurnContext {

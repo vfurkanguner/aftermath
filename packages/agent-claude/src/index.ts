@@ -49,11 +49,16 @@ async function* promptFor(text: string): AsyncGenerator<SDKUserMessage> {
 
 const makeCanUseTool =
   (ctx: TurnContext): CanUseTool =>
-  async (name, input, { toolUseID, signal }) => {
+  async (name, input, { toolUseID, signal, blockedPath }) => {
     let decision: "allow" | "deny";
     try {
       decision = await Effect.runPromise(
-        ctx.approve({ toolCallId: toolUseID, toolName: name, input: input as Schema.Json }),
+        ctx.approve({
+          toolCallId: toolUseID,
+          toolName: name,
+          input: input as Schema.Json,
+          ...(blockedPath === undefined ? {} : { blockedPath }),
+        }),
         { signal },
       );
     } catch {
@@ -69,7 +74,13 @@ const makeOutsideCwdHook =
   (ctx: TurnContext): HookCallback =>
   async (input) => {
     if (input.hook_event_name !== "PreToolUse") return {};
-    if (!ctx.isOutsideCwd(input.tool_name, input.tool_input)) return {};
+    let outside: boolean;
+    try {
+      outside = ctx.isOutsideCwd(input.tool_name, input.tool_input);
+    } catch {
+      outside = true; // fail closed: a throwing check still forces the prompt
+    }
+    if (!outside) return {};
     return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask" } };
   };
 
