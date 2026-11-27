@@ -1,10 +1,11 @@
-import type { AgentInfo, PermissionMode, ProjectHead } from "@aftermath/contracts";
+import type { AgentInfo, PermissionMode, ProjectHead, UsageTotals } from "@aftermath/contracts";
 import { memo, useEffect } from "react";
 import { Badge } from "@/components/ui/badge";
 import { useDiffSummary } from "@/data/diff";
 import { useProjectHead } from "@/data/project-head";
 import { cn } from "@/lib/utils";
 import { prefetchReviewPane } from "@/review/load";
+import { formatCost, formatCostExact, formatTokens, formatTokensExact } from "@/usage/format";
 
 export const MODE_LABEL: Record<PermissionMode, string> = { auto: "Auto", ask: "Ask" };
 
@@ -93,6 +94,22 @@ const DiffStat = memo(function DiffStat({
   );
 });
 
+/** The thread's token and cost total; the title holds the exact numbers. Nothing for a thread without usage. */
+const ThreadUsage = memo(function ThreadUsage({ usage }: { usage: UsageTotals }) {
+  const tokens = usage.inputTokens + usage.outputTokens;
+  const partial = usage.unknownCostTurns > 0;
+  const turns = `${usage.turns} ${usage.turns === 1 ? "turn" : "turns"}`;
+  return (
+    <span
+      data-testid="chat-usage"
+      title={`${formatTokensExact(tokens)} tokens (${formatTokensExact(usage.inputTokens)} in, ${formatTokensExact(usage.outputTokens)} out) · ${formatCostExact(usage.costUsd)}${partial ? " or more" : ""} · ${turns}`}
+      className="shrink-0 tabular-nums"
+    >
+      {`${formatTokens(tokens)} tokens · ${formatCost(usage.costUsd, partial)}`}
+    </span>
+  );
+});
+
 /**
  * The thin per-chat top bar: project, branch, agent · model, mode. Memoised: its props are the
  * thread's and project's stable records, so a workspace emit that changes neither skips it.
@@ -106,6 +123,7 @@ export const ChatHeader = memo(function ChatHeader({
   modelId,
   mode,
   review,
+  usage,
 }: {
   projectId: string;
   threadId: string | null;
@@ -116,6 +134,8 @@ export const ChatHeader = memo(function ChatHeader({
   mode: PermissionMode;
   /** The review pane's state and toggle; null on a draft, which has no diff. */
   review: ReviewToggle | null;
+  /** The thread's usage totals; absent on a draft or a thread without usage. */
+  usage: UsageTotals | undefined;
 }) {
   // The thread's status is the refresh key: the branch re-reads when each turn ends.
   const head = useProjectHead(projectId, `${threadId ?? ""}:${running}`);
@@ -149,10 +169,15 @@ export const ChatHeader = memo(function ChatHeader({
       <span data-testid="chat-agent" className="truncate @max-[420px]/panel:hidden">
         {`${agent?.label ?? "Agent"} · ${modelLabel}`}
       </span>
+      {usage !== undefined && usage.turns > 0 ? (
+        <span className="ml-auto flex shrink-0 items-center">
+          <ThreadUsage usage={usage} />
+        </span>
+      ) : null}
       <Badge
         data-testid="chat-mode-badge"
         variant="secondary"
-        className="ml-auto shrink-0 rounded-full"
+        className={cn("shrink-0 rounded-full", !(usage !== undefined && usage.turns > 0) && "ml-auto")}
       >
         {MODE_LABEL[mode]}
       </Badge>

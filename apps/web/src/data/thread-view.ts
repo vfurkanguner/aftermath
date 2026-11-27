@@ -35,7 +35,21 @@ export interface TurnView {
   error: string | null;
   interruptedBy: "user" | "app-restart" | null;
   parts: PartView[];
-  usage: { inputTokens: number; outputTokens: number; costUsd: number | null } | null;
+  usage: TurnUsageView | null;
+}
+
+/** A turn's usage, retries added together. Cache fields are null unless every event had detail. */
+export interface TurnUsageView {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number | null;
+  cacheCreationTokens: number | null;
+  /** Sum of the known costs; null when none is known. */
+  costUsd: number | null;
+  /** Some event's cost is unknown, so `costUsd` is a lower bound. */
+  costPartial: boolean;
+  durationMs: number | null;
+  models: string[];
 }
 
 export interface ThreadView {
@@ -56,6 +70,46 @@ const newTurn = (turnId: string): TurnView => ({
   parts: [],
   usage: null,
 });
+
+const addNullable = (a: number | null, b: number | null): number | null =>
+  a === null ? b : b === null ? a : a + b;
+
+type UsageBody = Extract<ThreadEvent["body"], { type: "usage" }>;
+
+/** One usage event as a view; an event without detail has no cache split and an unknown cost. */
+const usageOf = (body: UsageBody): TurnUsageView => {
+  const detailed = body.cacheReadTokens !== undefined;
+  const names = body.models?.map((m) => m.model) ?? (body.model === undefined ? [] : [body.model]);
+  return {
+    inputTokens: body.inputTokens,
+    outputTokens: body.outputTokens,
+    cacheReadTokens: detailed ? body.cacheReadTokens! : null,
+    cacheCreationTokens: detailed ? (body.cacheCreationTokens ?? 0) : null,
+    costUsd: detailed ? body.costUsd : null,
+    costPartial: !detailed || body.costUsd === null,
+    durationMs: body.durationMs ?? null,
+    models: [...new Set(names)],
+  };
+};
+
+/** The turn's usage with one more event added (a retry adds to the first, never replaces it). */
+const addUsage = (prev: TurnUsageView | null, body: UsageBody): TurnUsageView => {
+  const next = usageOf(body);
+  if (prev === null) return next;
+  const bothDetailed = prev.cacheReadTokens !== null && next.cacheReadTokens !== null;
+  return {
+    inputTokens: prev.inputTokens + next.inputTokens,
+    outputTokens: prev.outputTokens + next.outputTokens,
+    cacheReadTokens: bothDetailed ? prev.cacheReadTokens! + next.cacheReadTokens! : null,
+    cacheCreationTokens: bothDetailed
+      ? (prev.cacheCreationTokens ?? 0) + (next.cacheCreationTokens ?? 0)
+      : null,
+    costUsd: addNullable(prev.costUsd, next.costUsd),
+    costPartial: prev.costPartial || next.costPartial,
+    durationMs: addNullable(prev.durationMs, next.durationMs),
+    models: [...new Set([...prev.models, ...next.models])],
+  };
+};
 
 /**
  * Folds a batch of events into `view`. Pure and idempotent: an event with `seq <= lastSeq`
@@ -216,11 +270,7 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
         );
         break;
       case "usage":
-        turn.usage = {
-          inputTokens: body.inputTokens,
-          outputTokens: body.outputTokens,
-          costUsd: body.costUsd,
-        };
+        turn.usage = addUsage(turn.usage, body);
         break;
       case "turn-completed":
         turn.state = "completed";

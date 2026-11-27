@@ -17,7 +17,8 @@ export function ChatArea({
   visible,
   review,
 }: {
-  params: DockPanelParams;
+  /** A chat panel's params: a draft or a thread. */
+  params: Extract<DockPanelParams, { kind: "draft" | "thread" }>;
   onThreadStarted: (threadId: string) => void;
   onThreadCreated: (threadId: string) => void;
   /** The panel is shown: a hidden one skips re-rendering turns and later releases its stream. */
@@ -67,6 +68,7 @@ export function ChatArea({
           modelId={modelId}
           mode={mode}
           review={review}
+          usage={thread?.usage}
         />
       </div>
       {threadId === null ? (

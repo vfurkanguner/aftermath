@@ -12,6 +12,7 @@ import { ApprovalCard } from "./approval-card";
 import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
 import { schedulePreloadHighlighter } from "./highlighter-preload";
 import { ToolRow } from "./tool-row";
+import { TurnUsage } from "./turn-usage";
 
 schedulePreloadHighlighter();
 
@@ -173,6 +174,7 @@ function TurnImpl({ threadId, turn, agentLabel }: TurnProps) {
           ) : null}
         </MessageContent>
       </Message>
+      {turn.usage === null ? null : <TurnUsage usage={turn.usage} />}
     </div>
   );
 }
