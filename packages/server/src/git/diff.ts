@@ -1,7 +1,7 @@
-import { execFile } from "node:child_process";
-import { lstat, mkdir, mkdtemp, rm, stat } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { copyFile, lstat, mkdir, mkdtemp, readdir, rm, stat, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import {
   DIFF_FILE_MAX_BYTES,
   DIFF_GIT_TIMEOUT_MS,
@@ -17,42 +17,57 @@ import {
 import { Deferred, Effect } from "effect";
 
 /*
- * The working tree diffed against a base, measured through a TEMPORARY index so the owner's
- * `.git/index` is never locked or changed, and a TEMPORARY object dir (the owner's objects as
- * its alternate) so nothing lands in `.git/objects`: intent-to-add entries store no content
- * blob, and the one empty blob git records for them goes to the temp dir. Every git call is an async `execFile`
- * (no shell) with a timeout and a byte cap; parsers yield to the event loop every
- * PARSE_YIELD_EVERY entries. Logs carry a reason tag only, never a path or patch text.
+ * The working tree diffed against a base. The owner's repository is read, never written:
+ * - a TEMPORARY index, seeded from a copy of the owner's index (stat data and skip-worktree
+ *   bits survive `read-tree -m`), so `.git/index` is never locked or changed. A split owner
+ *   index is never read (reading it touches the shared index): plain `read-tree` instead;
+ * - a TEMPORARY object dir with the owner's objects as its alternate, so nothing lands in
+ *   `.git/objects` (intent-to-add records the empty blob);
+ * - hooks off (`core.hooksPath=/dev/null`) and every configured filter driver emptied, so no
+ *   program from the repo's config runs. A path routed through a filter is listed as
+ *   `binary` ("content not diffed"): its content is never produced through a filter.
+ * Every git call is async (no shell) with a timeout and a byte cap; parsers yield every
+ * PARSE_YIELD_EVERY records. Logs carry a reason tag only, never a path or patch text.
  */
 
 /** Stats and listings: at most this many bytes per git call. */
 const LIST_MAX_BYTES = DIFF_MAX_FILES * 4096;
 /** A patch one byte past the cap is enough to know it is too large. */
 const PATCH_MAX_BYTES = DIFF_FILE_MAX_BYTES + 1;
+const SMALL_MAX_BYTES = 64 * 1024;
 const PARSE_YIELD_EVERY = 200;
 const LSTAT_CONCURRENCY = 16;
 const PATCH_CONCURRENCY = 4;
 /** Paths per `git add --intent-to-add` call: well under any argv limit. */
 const ADD_BATCH = 100;
+/** Untracked paths past this are not even counted: the omitted count is then a lower bound. */
+const UNTRACKED_COUNT_CEILING = 1_000_000;
+/** One untracked record longer than this is not a path. */
+const RECORD_MAX_BYTES = 64 * 1024;
 const TEMP_PREFIX = "aftermath-diff-";
+const SHARED_INDEX_PREFIX = "sharedindex.";
+/** A temp dir this old belongs to a run that was killed: swept at boot. */
+const STALE_TEMP_MS = DIFF_GIT_TIMEOUT_MS * 30;
 const MODE_SYMLINK = "120000";
 const MODE_SUBMODULE = "160000";
 const NUL = 0;
+const FILTER_KEYS = ["clean", "smudge", "process"] as const;
+/** check-attr values that mean "no filter driver". */
+const NO_FILTER = new Set(["unspecified", "unset", "set"]);
 
-/** Inherited variables that would point git somewhere other than the workdir's own repo. */
-const STRIPPED_GIT_ENV = [
-  "GIT_DIR",
-  "GIT_WORK_TREE",
-  "GIT_INDEX_FILE",
-  "GIT_OBJECT_DIRECTORY",
-  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-  "GIT_EXTERNAL_DIFF",
-] as const;
 const APP_ENV_PREFIX = "AFTERMATH_";
+const GIT_ENV_PREFIX = "GIT_";
+/**
+ * Every inherited GIT_* variable is dropped (they redirect the repo, index, objects, config
+ * or trace output to stderr/files) except GIT_EXEC_PATH: a git installed outside its build
+ * prefix may need it to find its own helpers, and it cannot point git at other repo data.
+ */
+const GIT_ENV_ALLOW = new Set(["GIT_EXEC_PATH"]);
 
 /**
- * Global flags on every call. The brief's four, plus three that keep a read-only diff from
- * starting a filesystem-monitor daemon, running auto-gc or writing a shared index into `.git`.
+ * Global flags on every call: the brief's four, plus flags that keep a read-only diff from
+ * running hooks, starting an fsmonitor daemon, running auto-gc or writing a shared/sparse
+ * index, and that treat files over the untracked cap as binary.
  */
 const GLOBAL_FLAGS = [
   "-c",
@@ -64,14 +79,33 @@ const GLOBAL_FLAGS = [
   "-c",
   "diff.mnemonicPrefix=false",
   "-c",
+  "core.hooksPath=/dev/null",
+  "-c",
   "core.fsmonitor=false",
   "-c",
   "gc.auto=0",
   "-c",
   "core.splitIndex=false",
+  "-c",
+  "index.sparse=false",
+  "-c",
+  `core.bigFileThreshold=${DIFF_UNTRACKED_MAX_BYTES}`,
 ] as const;
-/** `--relative`: paths are reported relative to the workdir and never outside it. */
-const DIFF_FLAGS = ["--no-ext-diff", "--no-textconv", "--no-color", "--relative", "-M"] as const;
+/**
+ * `--relative`: paths relative to the workdir, never outside it. Explicit `a/` `b/` prefixes
+ * override `diff.srcPrefix`/`dstPrefix`/`noprefix`/`mnemonicPrefix` (same effect as
+ * `--default-prefix`, which needs git ≥ 2.41).
+ */
+const DIFF_FLAGS = [
+  "--no-ext-diff",
+  "--no-textconv",
+  "--no-color",
+  "--relative",
+  "-M",
+  "--src-prefix=a/",
+  "--dst-prefix=b/",
+  "--submodule=short",
+] as const;
 
 export type DiffBaseSpec = { readonly kind: "head" };
 export type DiffMode = "summary" | "full";
@@ -87,11 +121,13 @@ class GitRunError {
   }
 }
 
+const isExit = (e: GitRunError) => e.failure === "exit";
+
 /** The temporary index and object dir one run works in. */
 type TempRepo = {
+  readonly dir: string;
   readonly indexFile: string;
   readonly objectDir: string;
-  readonly ownerObjectDir: string;
 };
 
 /** The alternates list is `:`-separated; a path holding `:` or starting with `"` is C-quoted. */
@@ -100,19 +136,13 @@ const quoteAlternate = (path: string): string =>
     ? `"${path.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`
     : path;
 
-const gitEnv = (temp: TempRepo | null): NodeJS.ProcessEnv => {
+/** The inherited environment, cleaned. Built once per run. */
+const baseEnv = (): NodeJS.ProcessEnv => {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (key.startsWith(APP_ENV_PREFIX)) continue;
-    if ((STRIPPED_GIT_ENV as readonly string[]).includes(key)) continue;
+    if (key.startsWith(GIT_ENV_PREFIX) && !GIT_ENV_ALLOW.has(key)) continue;
     env[key] = value;
-  }
-  if (temp !== null) {
-    env.GIT_INDEX_FILE = temp.indexFile;
-    // Anything git writes (the empty blob an intent-to-add entry records) lands in the temp
-    // object dir; the owner's objects are read through the alternate and never written.
-    env.GIT_OBJECT_DIRECTORY = temp.objectDir;
-    env.GIT_ALTERNATE_OBJECT_DIRECTORIES = quoteAlternate(temp.ownerObjectDir);
   }
   env.GIT_OPTIONAL_LOCKS = "0";
   env.GIT_LITERAL_PATHSPECS = "1";
@@ -120,13 +150,67 @@ const gitEnv = (temp: TempRepo | null): NodeJS.ProcessEnv => {
   return env;
 };
 
+/** The env for temp-index calls: temp index and objects, and every filter driver emptied. */
+const tempEnv = (
+  base: NodeJS.ProcessEnv,
+  temp: TempRepo,
+  ownerObjectDir: string,
+  filterDrivers: ReadonlySet<string>,
+): NodeJS.ProcessEnv => {
+  const env: NodeJS.ProcessEnv = {
+    ...base,
+    GIT_INDEX_FILE: temp.indexFile,
+    GIT_OBJECT_DIRECTORY: temp.objectDir,
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: quoteAlternate(ownerObjectDir),
+  };
+  // GIT_CONFIG_COUNT/KEY/VALUE rather than `-c`: a driver name may hold `=`.
+  let n = 0;
+  for (const driver of filterDrivers) {
+    for (const key of FILTER_KEYS) {
+      env[`GIT_CONFIG_KEY_${n}`] = `filter.${driver}.${key}`;
+      env[`GIT_CONFIG_VALUE_${n}`] = "";
+      n++;
+    }
+    env[`GIT_CONFIG_KEY_${n}`] = `filter.${driver}.required`;
+    env[`GIT_CONFIG_VALUE_${n}`] = "false";
+    n++;
+  }
+  env.GIT_CONFIG_COUNT = String(n);
+  return env;
+};
+
 type ErrnoLike = { code?: unknown; killed?: boolean; signal?: unknown };
+
+type RunOpts = {
+  readonly env: NodeJS.ProcessEnv;
+  readonly maxBuffer: number;
+  readonly input?: string | Buffer;
+};
+
+/**
+ * Starting a child process is synchronous work on the event loop (fork/exec setup), several
+ * milliseconds each on a loaded machine. Spawns are therefore serialized one per macrotask
+ * across every run: a burst of patch calls never stacks several spawns into one loop turn.
+ */
+let spawnTurn: Promise<void> = Promise.resolve();
+const nextSpawnTurn = Effect.promise(() => {
+  const turn = spawnTurn.then(() => new Promise<void>((resolve) => setImmediate(resolve)));
+  spawnTurn = turn;
+  return turn;
+});
 
 /** One git call: stdout as bytes. Interrupting the fiber kills the child. */
 const runGit = (
   workdir: string,
   args: readonly string[],
-  opts: { readonly temp: TempRepo | null; readonly maxBuffer: number; readonly input?: string },
+  opts: RunOpts,
+): Effect.Effect<Buffer, GitRunError> =>
+  nextSpawnTurn.pipe(Effect.andThen(spawnGit(workdir, args, opts)));
+
+const spawnGit = (
+  workdir: string,
+  args: readonly string[],
+  opts: RunOpts,
 ): Effect.Effect<Buffer, GitRunError> =>
   Effect.callback<Buffer, GitRunError>((resume, signal) => {
     const child = execFile(
@@ -134,7 +218,7 @@ const runGit = (
       ["-C", workdir, ...GLOBAL_FLAGS, ...args],
       {
         cwd: workdir,
-        env: gitEnv(opts.temp),
+        env: opts.env,
         timeout: DIFF_GIT_TIMEOUT_MS,
         maxBuffer: opts.maxBuffer,
         windowsHide: true,
@@ -171,19 +255,39 @@ const toDiffFailed = (e: GitRunError): DiffFailed =>
             : "git-error",
   });
 
+/** A filesystem step of the run itself (temp dir) failing reads as a git-error, never a defect. */
+const io = <A>(f: () => Promise<A>) =>
+  Effect.tryPromise({ try: f, catch: () => new GitRunError("exit") });
+
+const utf8 = new TextDecoder("utf-8", { fatal: true });
+
+/** A path's bytes as text. A name that is not valid UTF-8 gets a lossy placeholder name. */
+const decodePath = (buf: Buffer): { text: string; lossy: boolean } => {
+  try {
+    return { text: utf8.decode(buf), lossy: false };
+  } catch {
+    return { text: buf.toString("utf8"), lossy: true };
+  }
+};
+
+type Tokens = { tokens: string[]; lossy: Set<string> };
+
 /** NUL-separated records as strings, yielding every PARSE_YIELD_EVERY records. */
-const splitNul = (buf: Buffer): Effect.Effect<string[]> =>
+const splitNul = (buf: Buffer): Effect.Effect<Tokens> =>
   Effect.gen(function* () {
-    const out: string[] = [];
+    const tokens: string[] = [];
+    const lossy = new Set<string>();
     let start = 0;
     while (start < buf.length) {
       let end = buf.indexOf(NUL, start);
       if (end === -1) end = buf.length;
-      out.push(buf.toString("utf8", start, end));
+      const d = decodePath(buf.subarray(start, end));
+      tokens.push(d.text);
+      if (d.lossy) lossy.add(d.text);
       start = end + 1;
-      if (out.length % PARSE_YIELD_EVERY === 0) yield* Effect.yieldNow;
+      if (tokens.length % PARSE_YIELD_EVERY === 0) yield* Effect.yieldNow;
     }
-    return out;
+    return { tokens, lossy };
   });
 
 /** Never a path outside the workdir: git reports none, this refuses one anyway. */
@@ -219,8 +323,10 @@ const parseNumstat = (tokens: readonly string[]): Effect.Effect<Map<string, Stat
       } else {
         // A type change can be reported as two records on one path.
         stats.set(path, {
-          additions: prev.additions === null || additions === null ? null : prev.additions + additions,
-          deletions: prev.deletions === null || deletions === null ? null : prev.deletions + deletions,
+          additions:
+            prev.additions === null || additions === null ? null : prev.additions + additions,
+          deletions:
+            prev.deletions === null || deletions === null ? null : prev.deletions + deletions,
           binary: prev.binary || binary,
         });
       }
@@ -282,56 +388,155 @@ const kindFor = (mode: string, stat: Stat | undefined): DiffFile["kind"] =>
         ? "binary"
         : "text";
 
+/** Listed, but no line counts and no patch: content not diffed. */
+const opaque = (path: string, status: DiffFile["status"], kind: DiffFile["kind"]): DiffFile => ({
+  path,
+  status,
+  kind,
+  additions: null,
+  deletions: null,
+  patch: null,
+});
+
 /** Today only HEAD. Phase 6: `{ kind: "branch-point", branch }` → `git merge-base HEAD <branch>`. */
-const resolveBaseSha = (workdir: string, _base: DiffBaseSpec) =>
+const resolveBaseSha = (workdir: string, env: NodeJS.ProcessEnv, _base: DiffBaseSpec) =>
   runGit(workdir, ["rev-parse", "--verify", "-q", "HEAD^{commit}"], {
-    temp: null,
-    maxBuffer: 4096,
+    env,
+    maxBuffer: SMALL_MAX_BYTES,
   }).pipe(
     Effect.map((out): string | null => out.toString("utf8").trim() || null),
     // An unborn branch exits non-zero: no base commit.
-    Effect.catchIf(
-      (e: GitRunError) => e.failure === "exit",
-      () => Effect.succeed(null),
-    ),
+    Effect.catchIf(isExit, () => Effect.succeed(null)),
   );
+
+/** Names of every filter driver configured at any scope (read-only `git config`). */
+const filterDriversOf = (workdir: string, env: NodeJS.ProcessEnv) =>
+  runGit(
+    workdir,
+    ["config", "--name-only", "-z", "--get-regexp", "^filter\\..*\\.(clean|smudge|process)$"],
+    { env, maxBuffer: LIST_MAX_BYTES },
+  ).pipe(
+    Effect.catchIf(isExit, () => Effect.succeed(Buffer.alloc(0))), // exit 1: none configured
+    Effect.flatMap(splitNul),
+    Effect.map(({ tokens }) => {
+      const drivers = new Set<string>();
+      for (const name of tokens) {
+        const trimmed = name.replace(/\n$/, "");
+        const last = trimmed.lastIndexOf(".");
+        if (trimmed.startsWith("filter.") && last > "filter.".length) {
+          drivers.add(trimmed.slice("filter.".length, last));
+        }
+      }
+      return drivers;
+    }),
+  );
+
+type Untracked = { records: Buffer[]; rest: number };
+
+/**
+ * `ls-files --others` streamed: the first DIFF_MAX_FILES records are kept (git lists them
+ * sorted), the rest only counted, up to UNTRACKED_COUNT_CEILING, where git is stopped. A huge
+ * untracked tree therefore never fails the diff.
+ */
+const listUntracked = (
+  workdir: string,
+  env: NodeJS.ProcessEnv,
+): Effect.Effect<Untracked, GitRunError> =>
+  nextSpawnTurn.pipe(Effect.andThen(streamUntracked(workdir, env)));
+
+const streamUntracked = (
+  workdir: string,
+  env: NodeJS.ProcessEnv,
+): Effect.Effect<Untracked, GitRunError> =>
+  Effect.callback<Untracked, GitRunError>((resume, signal) => {
+    const records: Buffer[] = [];
+    let partial: Buffer[] = [];
+    let partialLen = 0;
+    let rest = 0;
+    let settled = false;
+    let stopped = false;
+    let failure: GitFailure | null = null;
+    const child = spawn(
+      "git",
+      ["-C", workdir, ...GLOBAL_FLAGS, "ls-files", "--others", "--exclude-standard", "-z"],
+      { cwd: workdir, env, windowsHide: true, signal, stdio: ["ignore", "pipe", "ignore"] },
+    );
+    const timer = setTimeout(() => {
+      failure = "timeout";
+      child.kill("SIGTERM");
+    }, DIFF_GIT_TIMEOUT_MS);
+    const finish = (result: Effect.Effect<Untracked, GitRunError>) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resume(result);
+    };
+    const stop = (why: GitFailure | null) => {
+      if (why !== null) failure = why;
+      else stopped = true;
+      child.kill("SIGTERM");
+    };
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (failure !== null || stopped) return;
+      let start = 0;
+      while (start < chunk.length) {
+        const end = chunk.indexOf(NUL, start);
+        if (records.length >= DIFF_MAX_FILES) {
+          // Past the listed ones: count separators only, keep nothing.
+          if (end === -1) break;
+          rest++;
+          start = end + 1;
+          if (rest >= UNTRACKED_COUNT_CEILING) return stop(null);
+          continue;
+        }
+        const piece = chunk.subarray(start, end === -1 ? chunk.length : end);
+        partialLen += piece.length;
+        if (partialLen > RECORD_MAX_BYTES) return stop("overflow");
+        partial.push(piece);
+        if (end === -1) break;
+        records.push(Buffer.concat(partial, partialLen));
+        partial = [];
+        partialLen = 0;
+        start = end + 1;
+      }
+    });
+    child.on("error", (err: ErrnoLike) => {
+      // A spawn failure may not be followed by "close": settle here.
+      finish(Effect.fail(new GitRunError(err.code === "ENOENT" ? "missing" : (failure ?? "exit"))));
+    });
+    child.on("close", (code) => {
+      if (failure !== null) return finish(Effect.fail(new GitRunError(failure)));
+      if (stopped || code === 0) return finish(Effect.succeed({ records, rest }));
+      finish(Effect.fail(new GitRunError("exit")));
+    });
+  });
 
 type UntrackedPlan = {
   /** Added to the temp index with intent-to-add, so they diff (and rename) like tracked files. */
   toAdd: string[];
-  /** Listed without a diff: nested repositories and files over the untracked cap. */
+  /** Listed without a diff: nested repositories, files over the cap, non-UTF-8 names. */
   extra: DiffFile[];
   /** Untracked paths past DIFF_MAX_FILES: counted, never listed. */
   omitted: number;
 };
 
-const planUntracked = (workdir: string, paths: readonly string[]) =>
+const planUntracked = (workdir: string, untracked: Untracked) =>
   Effect.gen(function* () {
     const extra: DiffFile[] = [];
     const files: string[] = [];
-    for (const raw of paths) {
-      if (raw.endsWith("/")) {
-        // A nested repository: listed, never recursed into or added.
-        const path = raw.slice(0, -1);
-        if (isSafeRelative(path)) {
-          extra.push({
-            path,
-            status: "added",
-            kind: "nested-repo",
-            additions: null,
-            deletions: null,
-            patch: null,
-          });
-        }
-      } else if (isSafeRelative(raw)) {
-        files.push(raw);
-      }
+    let n = 0;
+    for (const record of untracked.records) {
+      const { text, lossy } = decodePath(record);
+      const nested = text.endsWith("/");
+      const path = nested ? text.slice(0, -1) : text;
+      if (!isSafeRelative(path)) continue;
+      if (nested) extra.push(opaque(path, "added", "nested-repo"));
+      else if (lossy) extra.push(opaque(path, "added", "binary")); // cannot be addressed by name
+      else files.push(path);
+      if (++n % PARSE_YIELD_EVERY === 0) yield* Effect.yieldNow;
     }
-    files.sort();
-    const kept = files.slice(0, DIFF_MAX_FILES);
-    const omitted = files.length - kept.length;
     const classified = yield* Effect.forEach(
-      kept,
+      files,
       (path) =>
         Effect.promise(() =>
           lstat(join(workdir, path)).then(
@@ -349,55 +554,40 @@ const planUntracked = (workdir: string, paths: readonly string[]) =>
       { concurrency: LSTAT_CONCURRENCY },
     );
     const toAdd: string[] = [];
-    kept.forEach((path, idx) => {
+    files.forEach((path, idx) => {
       const c = classified[idx];
       if (c === "add") toAdd.push(path);
-      else if (c === "too-large") {
-        extra.push({
-          path,
-          status: "added",
-          kind: "too-large",
-          additions: null,
-          deletions: null,
-          patch: null,
-        });
-      }
+      else if (c === "too-large") extra.push(opaque(path, "added", "too-large"));
     });
-    return { toAdd, extra, omitted } satisfies UntrackedPlan;
+    return { toAdd, extra, omitted: untracked.rest } satisfies UntrackedPlan;
   });
 
 /** Intent-to-add in batches; a batch that fails (a file vanished) is retried path by path. */
-const addIntentToAdd = (workdir: string, temp: TempRepo, paths: readonly string[]) =>
+const addIntentToAdd = (workdir: string, env: NodeJS.ProcessEnv, paths: readonly string[]) =>
   Effect.gen(function* () {
-    const opts = { temp, maxBuffer: LIST_MAX_BYTES };
+    const opts = { env, maxBuffer: LIST_MAX_BYTES };
     for (let i = 0; i < paths.length; i += ADD_BATCH) {
       const batch = paths.slice(i, i + ADD_BATCH);
       const ok = yield* runGit(workdir, ["add", "--intent-to-add", "--", ...batch], opts).pipe(
         Effect.as(true),
-        Effect.catchIf(
-          (e: GitRunError) => e.failure === "exit",
-          () => Effect.succeed(false),
-        ),
+        Effect.catchIf(isExit, () => Effect.succeed(false)),
       );
       if (ok) continue;
       for (const path of batch) {
         yield* runGit(workdir, ["add", "--intent-to-add", "--", path], opts).pipe(
-          Effect.catchIf(
-            (e: GitRunError) => e.failure === "exit",
-            () => Effect.succeed(Buffer.alloc(0)),
-          ),
+          Effect.catchIf(isExit, () => Effect.succeed(Buffer.alloc(0))),
         );
       }
     }
   });
 
-/** Paths the owner's index holds as conflicted. Read-only: no GIT_INDEX_FILE override, optional locks off. */
-const unmergedPaths = (workdir: string) =>
-  runGit(workdir, ["ls-files", "-u", "-z"], { temp: null, maxBuffer: LIST_MAX_BYTES }).pipe(
+/** Paths the owner's index holds as conflicted. Read-only: owner env, optional locks off. */
+const unmergedPaths = (workdir: string, env: NodeJS.ProcessEnv) =>
+  runGit(workdir, ["ls-files", "-u", "-z"], { env, maxBuffer: LIST_MAX_BYTES }).pipe(
     Effect.flatMap(splitNul),
-    Effect.map((records) => {
+    Effect.map(({ tokens }) => {
       const set = new Set<string>();
-      for (const r of records) {
+      for (const r of tokens) {
         const tab = r.indexOf("\t");
         if (tab !== -1) set.add(r.slice(tab + 1));
       }
@@ -405,20 +595,94 @@ const unmergedPaths = (workdir: string) =>
     }),
   );
 
+/** Of `paths`, those whose `filter` attribute names a configured (now emptied) driver. */
+const filteredPaths = (
+  workdir: string,
+  env: NodeJS.ProcessEnv,
+  drivers: ReadonlySet<string>,
+  paths: readonly string[],
+) =>
+  Effect.gen(function* () {
+    const filtered = new Set<string>();
+    if (drivers.size === 0 || paths.length === 0) return filtered;
+    const out = yield* runGit(workdir, ["check-attr", "-z", "--stdin", "filter"], {
+      env,
+      maxBuffer: LIST_MAX_BYTES * 2,
+      input: paths.join("\0") + "\0",
+    });
+    const { tokens } = yield* splitNul(out);
+    for (let i = 0; i + 2 < tokens.length; i += 3) {
+      const path = tokens[i];
+      const value = tokens[i + 2];
+      if (path !== undefined && value !== undefined && !NO_FILTER.has(value) && drivers.has(value)) {
+        filtered.add(path);
+      }
+    }
+    return filtered;
+  });
+
+/**
+ * The temp index, seeded from a copy of the owner's index so `read-tree -m` keeps the stat
+ * data (no full re-hash) and the skip-worktree bits (a sparse checkout is not "deleted").
+ * A missing or conflicted owner index falls back to a plain `read-tree`.
+ */
+const seedIndex = (
+  workdir: string,
+  env: NodeJS.ProcessEnv,
+  temp: TempRepo,
+  ownerIndex: string,
+  baseTree: string,
+) =>
+  Effect.gen(function* () {
+    const opts = { env, maxBuffer: SMALL_MAX_BYTES };
+    // The copy keeps the owner's index mtime: git's racy-clean check compares entry mtimes
+    // with the index file's own, so a fresh mtime would let a same-second, same-size edit
+    // look clean.
+    const copied = yield* Effect.promise(async () => {
+      try {
+        const owner = await stat(ownerIndex);
+        await copyFile(ownerIndex, temp.indexFile);
+        await utimes(temp.indexFile, owner.atime, owner.mtime);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    if (copied) {
+      const merged = yield* runGit(workdir, ["read-tree", "-m", baseTree], opts).pipe(
+        Effect.as(true),
+        Effect.catchIf(isExit, () => Effect.succeed(false)),
+      );
+      if (merged) return;
+      yield* io(() => rm(temp.indexFile, { force: true }));
+    }
+    yield* runGit(workdir, ["read-tree", baseTree], opts);
+  });
+
 type Collected = { entries: DiffFile[]; omittedUntracked: number };
 
+type RunCtx = {
+  readonly workdir: string;
+  /**
+   * The owner's index may be split (a `sharedindex.*` file sits next to it). Git refreshes a
+   * shared index's mtime whenever it READS it, so then the owner's index is never read at
+   * all: no seeding (plain `read-tree`) and no unmerged lookup.
+   */
+  readonly ownerIndexSplit: boolean;
+  readonly ownerEnv: NodeJS.ProcessEnv;
+  readonly env: NodeJS.ProcessEnv;
+  readonly baseTree: string;
+};
+
 /** Every changed file, sorted by path, with counts and no patch. Runs inside the temp index. */
-const collect = (workdir: string, temp: TempRepo, baseTree: string) =>
+const collect = (ctx: RunCtx, temp: TempRepo, ownerIndex: string, drivers: ReadonlySet<string>) =>
   Effect.gen(function* () {
-    const listOpts = { temp, maxBuffer: LIST_MAX_BYTES };
-    yield* runGit(workdir, ["read-tree", baseTree], listOpts);
-    const untrackedOut = yield* runGit(
-      workdir,
-      ["ls-files", "--others", "--exclude-standard", "-z"],
-      listOpts,
-    );
-    const plan = yield* planUntracked(workdir, yield* splitNul(untrackedOut));
-    yield* addIntentToAdd(workdir, temp, plan.toAdd);
+    const { workdir, env, baseTree } = ctx;
+    const listOpts = { env, maxBuffer: LIST_MAX_BYTES };
+    if (ctx.ownerIndexSplit) yield* runGit(workdir, ["read-tree", baseTree], listOpts);
+    else yield* seedIndex(workdir, env, temp, ownerIndex, baseTree);
+    const plan = yield* planUntracked(workdir, yield* listUntracked(workdir, env));
+    yield* addIntentToAdd(workdir, env, plan.toAdd);
 
     const numstatOut = yield* runGit(
       workdir,
@@ -426,25 +690,41 @@ const collect = (workdir: string, temp: TempRepo, baseTree: string) =>
       listOpts,
     );
     const rawOut = yield* runGit(workdir, ["diff", ...DIFF_FLAGS, "--raw", "-z", baseTree], listOpts);
-    const stats = yield* parseNumstat(yield* splitNul(numstatOut));
-    const raw = yield* parseRaw(yield* splitNul(rawOut));
-    const unmerged = yield* unmergedPaths(workdir);
+    const stats = yield* parseNumstat((yield* splitNul(numstatOut)).tokens);
+    const rawTokens = yield* splitNul(rawOut);
+    const raw = yield* parseRaw(rawTokens.tokens);
+    const unmerged = ctx.ownerIndexSplit
+      ? new Set<string>()
+      : yield* unmergedPaths(workdir, ctx.ownerEnv);
+    const filtered = yield* filteredPaths(
+      workdir,
+      env,
+      drivers,
+      raw.filter((r) => !rawTokens.lossy.has(r.path)).map((r) => r.path),
+    );
 
     const entries: DiffFile[] = [];
+    let n = 0;
     for (const r of raw) {
       if (!isSafeRelative(r.path)) continue;
       const s = stats.get(r.path);
-      const base = {
-        path: r.path,
-        status: unmerged.has(r.path) ? ("unmerged" as const) : r.status,
-        kind: kindFor(r.mode, s),
-        additions: s?.additions ?? null,
-        deletions: s?.deletions ?? null,
-        patch: null,
-      };
+      const status = unmerged.has(r.path) ? ("unmerged" as const) : r.status;
+      const lossy = rawTokens.lossy.has(r.path) || (r.oldPath !== undefined && rawTokens.lossy.has(r.oldPath));
+      const base: DiffFile =
+        lossy || filtered.has(r.path)
+          ? opaque(r.path, status, "binary") // non-UTF-8 name, or content behind a filter
+          : {
+              path: r.path,
+              status,
+              kind: kindFor(r.mode, s),
+              additions: s?.additions ?? null,
+              deletions: s?.deletions ?? null,
+              patch: null,
+            };
       entries.push(
         r.oldPath !== undefined && isSafeRelative(r.oldPath) ? { ...base, oldPath: r.oldPath } : base,
       );
+      if (++n % PARSE_YIELD_EVERY === 0) yield* Effect.yieldNow;
     }
     entries.push(...plan.extra);
     entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
@@ -467,18 +747,18 @@ const PATCHABLE = new Set<DiffFile["kind"]>(["text", "symlink", "submodule"]);
 
 type PatchOutcome = { patch: Buffer } | { tooLarge: true };
 
-const patchOf = (workdir: string, temp: TempRepo, baseTree: string, f: DiffFile) =>
+const patchOf = (ctx: RunCtx, f: DiffFile) =>
   runGit(
-    workdir,
+    ctx.workdir,
     [
       "diff",
       ...DIFF_FLAGS,
-      baseTree,
+      ctx.baseTree,
       "--",
       ...(f.oldPath !== undefined ? [f.oldPath] : []),
       f.path,
     ],
-    { temp, maxBuffer: PATCH_MAX_BYTES },
+    { env: ctx.env, maxBuffer: PATCH_MAX_BYTES },
   ).pipe(
     Effect.map((patch): PatchOutcome =>
       patch.length > DIFF_FILE_MAX_BYTES ? { tooLarge: true } : { patch },
@@ -490,46 +770,67 @@ const patchOf = (workdir: string, temp: TempRepo, baseTree: string, f: DiffFile)
   );
 
 /**
- * Patches in path order, PATCH_CONCURRENCY at a time. Each file is its own call, so a
- * filename can never fake a header that splits one patch into two. Once the running total
- * would pass DIFF_TOTAL_MAX_BYTES, that file and every later one is `total-cap`.
+ * Patches for the listed files: a sliding window of PATCH_CONCURRENCY calls, started in path
+ * order. Each file is its own call, so a filename can never fake a header that splits one
+ * patch into two. The caps are applied afterwards in path order, so the result does not
+ * depend on completion order: once the running total would pass DIFF_TOTAL_MAX_BYTES, that
+ * file and every later one is `total-cap`. As soon as the completed in-order prefix passes
+ * the cap, no further call is started.
  */
-const withPatches = (workdir: string, temp: TempRepo, baseTree: string, listed: DiffFile[]) =>
+const withPatches = (ctx: RunCtx, listed: DiffFile[]) =>
   Effect.gen(function* () {
+    /** undefined: not done yet; null: no patch was asked for. */
+    const outcomes: (PatchOutcome | null | undefined)[] = new Array(listed.length);
+    let prefix = 0;
+    let prefixTotal = 0;
+    let stop = false;
+    const settle = (i: number, o: PatchOutcome | null) => {
+      outcomes[i] = o;
+      while (prefix < listed.length && outcomes[prefix] !== undefined) {
+        const done = outcomes[prefix];
+        if (done != null && "patch" in done) {
+          prefixTotal += done.patch.length;
+          if (prefixTotal > DIFF_TOTAL_MAX_BYTES) stop = true;
+        }
+        prefix++;
+      }
+    };
+    yield* Effect.forEach(
+      listed,
+      (f, i) =>
+        Effect.suspend(() =>
+          stop || !PATCHABLE.has(f.kind)
+            ? Effect.sync(() => settle(i, null))
+            : patchOf(ctx, f).pipe(Effect.tap((o) => Effect.sync(() => settle(i, o)))),
+        ),
+      { concurrency: PATCH_CONCURRENCY, discard: true },
+    );
+
     const out: DiffFile[] = [];
     let total = 0;
     let capped = false;
-    for (let i = 0; i < listed.length; i += PATCH_CONCURRENCY) {
-      const chunk = listed.slice(i, i + PATCH_CONCURRENCY);
-      const outcomes = capped
-        ? chunk.map(() => null)
-        : yield* Effect.forEach(
-            chunk,
-            (f) =>
-              PATCHABLE.has(f.kind)
-                ? patchOf(workdir, temp, baseTree, f)
-                : Effect.succeed(null),
-            { concurrency: PATCH_CONCURRENCY },
-          );
-      chunk.forEach((f, idx) => {
-        if (!PATCHABLE.has(f.kind)) {
-          out.push(f);
-          return;
-        }
-        const o = outcomes[idx] ?? null;
-        if (capped || o === null) {
-          capped = true;
-          out.push({ ...f, patch: null, omitted: "total-cap" });
-        } else if ("tooLarge" in o) {
-          out.push({ ...f, patch: null, omitted: "file-too-large" });
-        } else if (total + o.patch.length > DIFF_TOTAL_MAX_BYTES) {
-          capped = true;
-          out.push({ ...f, patch: null, omitted: "total-cap" });
-        } else {
-          total += o.patch.length;
-          out.push({ ...f, patch: o.patch.toString("utf8") });
-        }
-      });
+    for (let i = 0; i < listed.length; i++) {
+      const f = listed[i]!;
+      if (!PATCHABLE.has(f.kind)) {
+        out.push(f);
+        continue;
+      }
+      // A patchable file with no outcome was skipped after the cap tripped earlier in order.
+      const o = outcomes[i] ?? null;
+      if (capped || o === null) {
+        capped = true;
+        out.push({ ...f, patch: null, omitted: "total-cap" });
+      } else if ("tooLarge" in o) {
+        out.push({ ...f, patch: null, omitted: "file-too-large" });
+      } else if (total + o.patch.length > DIFF_TOTAL_MAX_BYTES) {
+        capped = true;
+        out.push({ ...f, patch: null, omitted: "total-cap" });
+      } else {
+        total += o.patch.length;
+        // An empty patch carries nothing to show: null, never "".
+        out.push({ ...f, patch: o.patch.length === 0 ? null : o.patch.toString("utf8") });
+      }
+      if (i % PARSE_YIELD_EVERY === PARSE_YIELD_EVERY - 1) yield* Effect.yieldNow;
     }
     return out;
   });
@@ -549,45 +850,53 @@ const run = (
 ): Effect.Effect<DiffSummary | DiffResult, DiffFailed> =>
   Effect.gen(function* () {
     if (!(yield* isDirectory(workdir))) return { state: "missing" as const };
-    const top = yield* runGit(workdir, ["rev-parse", "--show-toplevel"], {
-      temp: null,
-      maxBuffer: 4096,
-    }).pipe(
+    const ownerEnv = baseEnv();
+    const small = { env: ownerEnv, maxBuffer: SMALL_MAX_BYTES };
+    const top = yield* runGit(workdir, ["rev-parse", "--show-toplevel"], small).pipe(
       Effect.as(true),
-      Effect.catchIf(
-        (e: GitRunError) => e.failure === "exit",
-        () => Effect.succeed(false),
-      ),
+      Effect.catchIf(isExit, () => Effect.succeed(false)),
     );
     if (!top) return { state: "no-git" as const };
 
-    const sha = yield* resolveBaseSha(workdir, base);
+    const sha = yield* resolveBaseSha(workdir, ownerEnv, base);
     // The empty tree of this repo's hash algorithm; `hash-object` without -w writes nothing.
     const baseTree =
       sha ??
-      (yield* runGit(workdir, ["hash-object", "-t", "tree", "--stdin"], {
-        temp: null,
-        maxBuffer: 4096,
-        input: "",
-      })).toString("utf8").trim();
+      (yield* runGit(workdir, ["hash-object", "-t", "tree", "--stdin"], { ...small, input: "" }))
+        .toString("utf8")
+        .trim();
     const diffBase = { kind: "head" as const, sha };
-    const ownerObjectDir = (yield* runGit(
+    const [ownerObjectDir = "", ownerIndex = ""] = (yield* runGit(
       workdir,
-      ["rev-parse", "--path-format=absolute", "--git-path", "objects"],
-      { temp: null, maxBuffer: 4096 },
+      ["rev-parse", "--path-format=absolute", "--git-path", "objects", "--git-path", "index"],
+      small,
     ))
       .toString("utf8")
-      .trim();
+      .split("\n");
+    const drivers = yield* filterDriversOf(workdir, ownerEnv);
+    const ownerIndexSplit = yield* Effect.promise(() =>
+      readdir(dirname(ownerIndex)).then(
+        (names) => names.some((n) => n.startsWith(SHARED_INDEX_PREFIX)),
+        () => true, // unreadable: assume split, never read the owner's index
+      ),
+    );
 
-    const tempDir = yield* Effect.promise(() => mkdtemp(join(tmpdir(), TEMP_PREFIX)));
+    const tempDir = yield* io(() => mkdtemp(join(tmpdir(), TEMP_PREFIX)));
     const temp: TempRepo = {
+      dir: tempDir,
       indexFile: join(tempDir, "index"),
       objectDir: join(tempDir, "objects"),
-      ownerObjectDir,
+    };
+    const ctx: RunCtx = {
+      workdir,
+      ownerIndexSplit,
+      ownerEnv,
+      env: tempEnv(ownerEnv, temp, ownerObjectDir, drivers),
+      baseTree,
     };
     return yield* Effect.gen(function* () {
-      yield* Effect.promise(() => mkdir(temp.objectDir));
-      const collected = yield* collect(workdir, temp, baseTree);
+      yield* io(() => mkdir(temp.objectDir));
+      const collected = yield* collect(ctx, temp, ownerIndex, drivers);
       const totals = totalsOf(collected);
       if (mode === "summary") {
         return {
@@ -598,7 +907,7 @@ const run = (
         };
       }
       const listed = collected.entries.slice(0, DIFF_MAX_FILES);
-      const files = yield* withPatches(workdir, temp, baseTree, listed);
+      const files = yield* withPatches(ctx, listed);
       return {
         state: "ok" as const,
         base: diffBase,
@@ -613,31 +922,70 @@ const run = (
     );
   }).pipe(
     Effect.mapError(toDiffFailed),
-    Effect.tapError((e) =>
-      Effect.sync(() => console.error(`[server] diff failed: ${e.reason}`)),
-    ),
+    Effect.tapError((e) => Effect.sync(() => console.error(`[server] diff failed: ${e.reason}`))),
   );
 
-/** One run per (workdir, base, mode) at a time: concurrent callers share it. */
-const inflight = new Map<string, Deferred.Deferred<DiffSummary | DiffResult, DiffFailed>>();
+type Outcome = DiffSummary | DiffResult;
+type Slot = {
+  running: Deferred.Deferred<Outcome, DiffFailed>;
+  /** False until the running run's fiber has begun reading the tree. */
+  started: boolean;
+  /** Shared by every caller that arrived while `running` was in flight. */
+  trailing: Deferred.Deferred<Outcome, DiffFailed> | null;
+};
 
-const singleFlight = (
-  key: string,
-  effect: Effect.Effect<DiffSummary | DiffResult, DiffFailed>,
-): Effect.Effect<DiffSummary | DiffResult, DiffFailed> =>
-  Effect.suspend(() => {
-    const existing = inflight.get(key);
-    if (existing !== undefined) return Deferred.await(existing);
-    const deferred = Deferred.makeUnsafe<DiffSummary | DiffResult, DiffFailed>();
-    inflight.set(key, deferred);
-    // Detached: a caller that goes away does not cancel the run the others are waiting on.
-    return Effect.forkDetach(
-      effect.pipe(
+/**
+ * Single flight per (workdir, base, mode). A caller joins a run only if the run has not
+ * started reading yet (same-tick callers: three panels at the end of a turn); one that arrives
+ * while a run is in flight may have seen a newer tree, so it waits for ONE trailing run shared
+ * by every such latecomer, never the older result.
+ */
+const slots = new Map<string, Slot>();
+
+const singleFlight = (key: string, effect: Effect.Effect<Outcome, DiffFailed>) =>
+  Effect.suspend((): Effect.Effect<Outcome, DiffFailed> => {
+    const existing = slots.get(key);
+    if (existing !== undefined) {
+      if (!existing.started) return Deferred.await(existing.running);
+      if (existing.trailing === null) existing.trailing = Deferred.makeUnsafe();
+      return Deferred.await(existing.trailing);
+    }
+    const slot: Slot = { running: Deferred.makeUnsafe(), started: false, trailing: null };
+    slots.set(key, slot);
+    const loop = (deferred: Deferred.Deferred<Outcome, DiffFailed>): Effect.Effect<void> =>
+      Effect.sync(() => {
+        slot.started = true;
+      }).pipe(
+        Effect.andThen(effect),
         Effect.exit,
         Effect.flatMap((exit) => Deferred.done(deferred, exit)),
-        Effect.ensuring(Effect.sync(() => inflight.delete(key))),
+        Effect.andThen(
+          Effect.suspend(() => {
+            const next = slot.trailing;
+            if (next === null) {
+              slots.delete(key);
+              return Effect.void;
+            }
+            slot.running = next;
+            slot.started = false;
+            slot.trailing = null;
+            return loop(next);
+          }),
+        ),
+      );
+    // Detached: a caller that goes away does not cancel the run the others are waiting on.
+    return Effect.forkDetach(
+      loop(slot.running).pipe(
+        Effect.onInterrupt(() =>
+          Effect.sync(() => {
+            if (slots.get(key) === slot) slots.delete(key);
+          }).pipe(
+            Effect.andThen(Deferred.interrupt(slot.running)),
+            Effect.andThen(slot.trailing === null ? Effect.void : Deferred.interrupt(slot.trailing)),
+          ),
+        ),
       ),
-    ).pipe(Effect.andThen(Deferred.await(deferred)));
+    ).pipe(Effect.andThen(Deferred.await(slot.running)));
   });
 
 export function workingTreeDiff(
@@ -654,6 +1002,24 @@ export function workingTreeDiff(
   workdir: string,
   base: DiffBaseSpec,
   mode: DiffMode,
-): Effect.Effect<DiffSummary | DiffResult, DiffFailed> {
-  return singleFlight(`${workdir}\0${base.kind}\0${mode}`, run(workdir, base, mode));
+): Effect.Effect<Outcome, DiffFailed> {
+  return singleFlight(`${workdir}\0${JSON.stringify(base)}\0${mode}`, run(workdir, base, mode));
 }
+
+/**
+ * Removes `aftermath-diff-*` temp dirs left by a run that was killed (a crash, SIGKILL, or a
+ * shutdown that did not wait for a detached run). Only dirs older than STALE_TEMP_MS, so a
+ * live run of another server instance is left alone. Never fails.
+ */
+export const sweepStaleDiffTemps: Effect.Effect<void> = Effect.promise(async () => {
+  const root = tmpdir();
+  const names = await readdir(root).catch((): string[] => []);
+  const cutoff = Date.now() - STALE_TEMP_MS;
+  for (const name of names) {
+    if (!name.startsWith(TEMP_PREFIX)) continue;
+    const path = join(root, name);
+    const s = await lstat(path).catch(() => null);
+    if (s === null || !s.isDirectory() || s.mtimeMs > cutoff) continue;
+    await rm(path, { recursive: true, force: true }).catch(() => {});
+  }
+});
