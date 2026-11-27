@@ -316,7 +316,11 @@ export const MessageResponse = memo(
       {...props}
     />
   ),
-  (prevProps, nextProps) => prevProps.children === nextProps.children
+  (prevProps, nextProps) =>
+    prevProps.children === nextProps.children &&
+    prevProps.plugins === nextProps.plugins &&
+    prevProps.components === nextProps.components &&
+    prevProps.remarkPlugins === nextProps.remarkPlugins
 );
 
 MessageResponse.displayName = "MessageResponse";

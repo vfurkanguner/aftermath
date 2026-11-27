@@ -187,15 +187,17 @@ export function AgentMediaStrip({ text }: { text: string }) {
   const [plugins] = useState(() => [collectPaths(sink)]);
   const active = ctx !== null && ctx.resolve;
   // The host Streamdown (a child) renders first and fills `sink`; effects then read it.
+  // Deps `[active, text]`: settled text never changes, so the hidden parse below runs once per
+  // mount, and no effect runs on a render that changed neither.
   useEffect(() => {
     const next = active ? sink.current : [];
     setPaths((prev) => (sameList(prev, next) ? prev : next));
-  });
+  }, [active, text]);
   if (!active) return null;
   return (
     <>
       <div hidden>
-        <Streamdown mode="static" remarkPlugins={plugins}>
+        <Streamdown key={text} mode="static" remarkPlugins={plugins}>
           {text}
         </Streamdown>
       </div>

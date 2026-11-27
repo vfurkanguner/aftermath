@@ -3,7 +3,7 @@ import { Message, MessageContent, MessageResponse } from "@/components/ai-elemen
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
 import type { MediaSource, StoredAttachmentRef } from "@aftermath/contracts";
 import type { PartView, TurnState, TurnView } from "@/data/thread-view";
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { code } from "@streamdown/code";
 import { AgentImage, agentTextRemarkPlugins, AgentMediaProvider, AgentMediaStrip } from "@/media/agent-media";
 import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
@@ -56,7 +56,7 @@ function ReasoningPart({ text, streaming }: { text: string; streaming: boolean }
   );
 }
 
-function Part({
+const Part = memo(function Part({
   threadId,
   part,
   streaming,
@@ -93,7 +93,7 @@ function Part({
         </div>
       );
   }
-}
+});
 
 const partKey = (part: PartView): string => {
   switch (part.kind) {
@@ -109,15 +109,13 @@ const partKey = (part: PartView): string => {
   }
 };
 
-export function Turn({
-  threadId,
-  turn,
-  agentLabel,
-}: {
+interface TurnProps {
   threadId: string;
   turn: TurnView;
   agentLabel: string;
-}) {
+}
+
+function TurnImpl({ threadId, turn, agentLabel }: TurnProps) {
   const running = turn.state === "running";
   const lastIndex = turn.parts.length - 1;
   return (
@@ -169,3 +167,9 @@ export function Turn({
     </div>
   );
 }
+
+/** A turn re-renders only when its own view, thread or agent label changed: a delta in the last turn leaves every earlier one alone. */
+export const Turn = memo(
+  TurnImpl,
+  (a, b) => a.turn === b.turn && a.threadId === b.threadId && a.agentLabel === b.agentLabel,
+);
