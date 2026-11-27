@@ -1,0 +1,17 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Edit",
+      "input": { "file_path": "src/a.ts", "old_string": "a", "new_string": "b" },
+      "output": "Edited src/a.ts"
+    },
+    {
+      "type": "tool",
+      "name": "Edit",
+      "input": { "file_path": "src/b.ts", "old_string": "a", "new_string": "b" },
+      "output": "Edited src/b.ts"
+    },
+    { "type": "text", "text": "Both edited." }
+  ]
+}

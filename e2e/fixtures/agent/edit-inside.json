@@ -1,0 +1,11 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Edit",
+      "input": { "file_path": "src/app.ts", "old_string": "a", "new_string": "b" },
+      "output": "Edited src/app.ts"
+    },
+    { "type": "text", "text": "Done." }
+  ]
+}

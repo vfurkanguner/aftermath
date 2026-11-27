@@ -1,0 +1,40 @@
+import { Schema } from "effect";
+
+/** Scripted-agent fixture schema. A bad fixture fails the turn with its decode error. */
+
+export const DEFAULT_CHUNK_SIZE = 12;
+export const DEFAULT_CHUNK_MS = 15;
+
+const TextStep = Schema.Struct({
+  type: Schema.Literal("text"),
+  text: Schema.String,
+  chunkSize: Schema.optionalKey(Schema.Int),
+  chunkMs: Schema.optionalKey(Schema.Number),
+});
+const ReasoningStep = Schema.Struct({
+  type: Schema.Literal("reasoning"),
+  text: Schema.String,
+  chunkMs: Schema.optionalKey(Schema.Number),
+});
+const ToolStep = Schema.Struct({
+  type: Schema.Literal("tool"),
+  name: Schema.String,
+  input: Schema.Json,
+  output: Schema.String,
+  isError: Schema.optionalKey(Schema.Boolean),
+});
+const FailStep = Schema.Struct({
+  type: Schema.Literal("fail"),
+  message: Schema.String,
+});
+const HangStep = Schema.Struct({
+  type: Schema.Literal("hang"),
+});
+
+export const Step = Schema.Union([TextStep, ReasoningStep, ToolStep, FailStep, HangStep]);
+export type Step = typeof Step.Type;
+
+export const Fixture = Schema.Struct({
+  steps: Schema.Array(Step),
+});
+export type Fixture = typeof Fixture.Type;

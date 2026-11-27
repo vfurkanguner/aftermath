@@ -1,0 +1,7 @@
+{
+  "steps": [
+    { "type": "reasoning", "text": "Checking the test setup." },
+    { "type": "tool", "name": "Bash", "input": { "command": "pnpm test" }, "output": "3 passed" },
+    { "type": "text", "text": "All tests pass." }
+  ]
+}
