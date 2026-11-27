@@ -1,7 +1,7 @@
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { RPC_PATH } from "@aftermath/contracts";
-import { app, BrowserWindow, dialog } from "electron";
+import { app, BrowserWindow, dialog, shell } from "electron";
 import { CONFIG_CHANNEL, PICK_FOLDER_CHANNEL, type RendererConfig } from "./ipc.js";
 import type { ServerEndpoint } from "./server-process.js";
 
@@ -14,6 +14,15 @@ const MIN_HEIGHT = 600;
 const WEB_INDEX = path.resolve(here, "../../web/dist/index.html");
 export const BOOT_FAILED_TITLE = "Server failed to start";
 export const STOPPED_TITLE = "Server stopped";
+const WEB_LINK_PROTOCOLS = ["http:", "https:"];
+
+const isWebLink = (url: string): boolean => {
+  try {
+    return WEB_LINK_PROTOCOLS.includes(new URL(url).protocol);
+  } catch {
+    return false;
+  }
+};
 const NO_CONFIG: RendererConfig = { serverUrl: "", token: "" };
 
 const errorPage = (title: string, message: string): string => {
@@ -91,7 +100,13 @@ export const openWindow = async (
   const guard = (event: { preventDefault(): void }, url: string) => {
     if (!isAllowed(url)) event.preventDefault();
   };
-  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  // No app window ever opens. A web link (Streamdown's link dialog calls window.open) goes
+  // to the OS browser, so the app itself makes no network call; every other scheme is dropped.
+  // `shell.openExternal` is looked up at call time: E2E replaces it in the main process.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (isWebLink(url)) void shell.openExternal(url).catch(() => undefined);
+    return { action: "deny" };
+  });
   win.webContents.on("will-navigate", (event) => guard(event, event.url));
   win.webContents.on("will-redirect", (event) => guard(event, event.url));
   if (failure !== undefined) {

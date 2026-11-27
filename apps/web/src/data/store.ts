@@ -9,6 +9,22 @@ import {
 import { Effect, Stream } from "effect";
 import { useSyncExternalStore } from "react";
 import { call, onConnected, startConnection } from "./connection";
+import { awaitUserMessage, turnCount } from "./use-thread";
+
+/**
+ * After a send's reply is lost to a socket drop, how long to wait for the reconnect's
+ * replay to show whether the server got it (the connection retries every 2 s).
+ */
+const LOST_REPLY_CHECK_MS = 6_000;
+
+const isDisconnected = (error: unknown): boolean => tagOf(error) === "Disconnected";
+
+/**
+ * A send whose reply never came may still have started a turn. Only a send the server
+ * did not record counts as failed, so the text is never restored for a second, duplicate send.
+ */
+const sendLanded = async (threadId: string, text: string, turnsBefore: number, error: unknown) =>
+  isDisconnected(error) && (await awaitUserMessage(threadId, text, turnsBefore, LOST_REPLY_CHECK_MS));
 
 export type Selection =
   | { kind: "none" }
@@ -137,20 +153,24 @@ export const startThread = async (input: StartThreadInput): Promise<StartThreadR
   }
   const threadId = created.value.id;
   const sent = await call((c) => c.SendMessage({ threadId, text: input.text }));
-  if (!sent.ok) {
+  const ok = sent.ok || (await sendLanded(threadId, input.text, 0, sent.error));
+  if (!ok && !sent.ok) {
     fail("Could not send message", sent.error);
     unsent.set(threadId, input.text);
   }
   // The thread stays even if the first send failed; only steal focus if the user has not moved.
   if (state.selection === before) set({ selection: { kind: "thread", threadId } });
-  return { status: "created", threadId, sent: sent.ok };
+  return { status: "created", threadId, sent: ok };
 };
 
 export const send = async (threadId: string, text: string): Promise<boolean> => {
   set({ error: null });
+  const turnsBefore = turnCount(threadId);
   const r = await call((c) => c.SendMessage({ threadId, text }));
-  if (!r.ok) fail("Could not send message", r.error);
-  return r.ok;
+  if (r.ok) return true;
+  if (await sendLanded(threadId, text, turnsBefore, r.error)) return true;
+  fail("Could not send message", r.error);
+  return false;
 };
 
 export const interrupt = async (threadId: string): Promise<void> => {

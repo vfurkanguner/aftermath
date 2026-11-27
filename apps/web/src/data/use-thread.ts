@@ -65,3 +65,38 @@ export function useThread(threadId: string): ThreadView {
   const entry = entryFor(threadId);
   return useSyncExternalStore(entry.subscribe, () => entry.view);
 }
+
+/** How many turns the thread's folded view holds right now (0 when it was never opened). */
+export const turnCount = (threadId: string): number => entryFor(threadId).view.turns.length;
+
+/**
+ * Whether the server received a send whose reply was lost (the socket dropped): resolves
+ * true once a turn after the first `turnsBefore` carries exactly `text` as its user
+ * message, false after `timeoutMs`. The thread is subscribed meanwhile, so the replay
+ * after the reconnect is what answers.
+ */
+export const awaitUserMessage = (
+  threadId: string,
+  text: string,
+  turnsBefore: number,
+  timeoutMs: number,
+): Promise<boolean> =>
+  new Promise((resolve) => {
+    const entry = entryFor(threadId);
+    const release = acquire(threadId);
+    let done = false;
+    const finish = (landed: boolean) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      unsubscribe();
+      release();
+      resolve(landed);
+    };
+    const check = () => {
+      if (entry.view.turns.slice(turnsBefore).some((t) => t.userText === text)) finish(true);
+    };
+    const unsubscribe = entry.subscribe(check);
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    check();
+  });

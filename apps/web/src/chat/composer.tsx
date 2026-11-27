@@ -8,6 +8,7 @@ import {
   PromptInputTextarea,
   PromptInputTools,
 } from "@/components/ai-elements/prompt-input";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -36,6 +37,7 @@ export type ComposerTarget =
       running: boolean;
     };
 
+const SCRIPTED_LABEL = "Scripted";
 const PLACEHOLDER = "Ask Aftermath to build something…";
 const nextMode = (m: PermissionMode): PermissionMode => (m === "auto" ? "ask" : "auto");
 
@@ -121,6 +123,12 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
                   ))}
                 </SelectContent>
               </Select>
+              {agent?.scripted === true ? (
+                // A fixture-replay build (E2E switch): never mistakable for real Claude.
+                <Badge data-testid="agent-scripted-badge" variant="outline" className="rounded-full">
+                  {SCRIPTED_LABEL}
+                </Badge>
+              ) : null}
               <Select
                 value={values.model}
                 disabled={!isDraft}
