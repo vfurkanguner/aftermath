@@ -95,3 +95,15 @@
 .no-drag {
   -webkit-app-region: no-drag;
 }
+
+/*
+ * Streamdown gives every code block an inline `content-visibility: auto` with a 200 px
+ * placeholder size. An off-screen block is then skipped: its text drops out of `innerText`
+ * (what a copy or a test reads depends on the scroll position), and its height jumps from
+ * the placeholder to the real one when it nears the viewport, moving the view. Code blocks
+ * are always rendered; long threads are bounded by the turn list instead.
+ */
+[data-streamdown="code-block"] {
+  content-visibility: visible !important;
+  contain-intrinsic-size: none !important;
+}
