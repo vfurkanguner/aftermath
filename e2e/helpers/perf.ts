@@ -559,6 +559,8 @@ export type RendererDiagnostics = {
   composer: { keptText: number; traySlots: number; objectUrls: number };
   dock: { claimedThreads: number; pendingFocus: number; listeners: number };
   store: { listeners: number };
+  /** The idle highlighter preload (`highlighter-preload.ts`): languages it builds, and how many are built. */
+  highlighter: { languages: number; ready: number };
 };
 
 export async function serverDiagnostics(page: Page, gc: boolean): Promise<ServerDiagnostics> {

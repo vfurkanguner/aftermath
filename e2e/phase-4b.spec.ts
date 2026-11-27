@@ -107,6 +107,8 @@ const WHEEL_GAP_MS = 50;
 /** Bursts of 40 wheels until the top: 500 seeded turns are far taller than 40 × 2 500 px. */
 const MAX_WHEEL_BURSTS = 20;
 const OPEN_TIMEOUT_MS = 30_000;
+/** The idle highlighter preload: 14 languages, one per 250 ms tick, from 2 s after start-up. */
+const PRELOAD_TIMEOUT_MS = 30_000;
 
 const SOAK_THREADS = 10;
 const SOAK_VISIBLE_PANELS = 4;
@@ -662,7 +664,15 @@ test("perf-long-thread", async () => {
     warmupOpenMs.value = await openOnce();
   });
   await closeIt();
+  // The idle highlighter preload builds one highlighter per language from 2 s after start-up.
+  // It is a one-time cost of the app, not of a thread, so it must be done before the reference:
+  // otherwise its later languages land between the reference and the closes.
+  const preload = await rendererDiagnostics(page);
+  await expect
+    .poll(async () => (await rendererDiagnostics(page)).highlighter.ready, { timeout: PRELOAD_TIMEOUT_MS })
+    .toBe(preload.highlighter.languages);
   const reference: HeapSample = await settleHeap(cdp);
+
 
   type Open = { openMs: number; openHeapDeltaMb: number; openDomNodes: number; closeHeapDeltaMb: number };
   const opens: Open[] = [];
