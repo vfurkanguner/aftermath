@@ -24,6 +24,7 @@ import {
   deltaRowsOfLastTurn,
   launchPerf,
   launchTimed,
+  median,
   medianOf,
   openCdp,
   perfConditions,
@@ -68,8 +69,8 @@ const RECONNECT_TIMEOUT_MS = 30_000;
 const IDLE_TEST_TIMEOUT_MS = 180_000;
 const STARTUP_TEST_TIMEOUT_MS = 300_000;
 const FOUR_STREAMS_TEST_TIMEOUT_MS = 300_000;
-const LONG_THREAD_TEST_TIMEOUT_MS = 300_000;
-const SOAK_TEST_TIMEOUT_MS = 600_000;
+const LONG_THREAD_TEST_TIMEOUT_MS = 480_000;
+const SOAK_TEST_TIMEOUT_MS = 1_200_000;
 const RESPAWN_TEST_TIMEOUT_MS = 300_000;
 
 /** Clean, counted rounds per measurement: the median needs at least 3. */
@@ -108,14 +109,22 @@ const TYPED_TEXT =
   );
 const MID_STREAM_SHOT_MS = 5_000;
 
-const LONG_THREAD_OPENS = 5;
+/** Warm opens; the drift is read over the last DRIFT_OPENS of them (final review M2). */
+const LONG_THREAD_OPENS = 20;
+const DRIFT_OPENS = 10;
+/** Launches, each with one cold open of the long thread (final review M1). */
+const COLD_OPEN_LAUNCHES = 3;
+/** `LAYOUT_SAVE_DEBOUNCE_MS` (500) and a margin: the dock layout is saved before the app closes. */
+const LAYOUT_SAVED_MS = 1_500;
+/** CDP CPU throttling of the renderer for perf-long-thread's throttled opens (final review I1). */
+const THROTTLE_RATE = 4;
 const WHEEL_DELTA_Y = -2_500;
 const WHEEL_BURST = 40;
 const WHEEL_GAP_MS = 50;
 /** Bursts of 40 wheels until the top: 500 seeded turns are far taller than 40 × 2 500 px. */
 const MAX_WHEEL_BURSTS = 20;
 const OPEN_TIMEOUT_MS = 30_000;
-/** The idle highlighter preload: 14 languages, one per 250 ms tick, from 2 s after start-up. */
+/** The idle highlighter preload: 14 languages, one per idle callback (1 s timeout) 250 ms apart, from 2 s after start-up. */
 const PRELOAD_TIMEOUT_MS = 30_000;
 
 const SOAK_THREADS = 10;
@@ -126,6 +135,24 @@ const SOAK_THIRDS = 3;
 const CODE_TURN_EVERY = 10;
 const SOAK_SETTLE_MS = 2_000;
 const CLOSE_ALL_MAX_PRESSES = 100;
+/**
+ * The soak's "long day" segment (final review I2), run once in the warm-up and once per third:
+ * three threads seeded past VIRTUALIZE_MIN_TURNS stream at once in three visible panels while a
+ * fourth streams as a hidden tab; the hidden tab's stream is released mid-turn and the tab is
+ * shown again once its turn ended; every visible thread is scrolled up and back down.
+ */
+const LONG_DAY_THREADS = 3;
+const LONG_DAY_SEED = { turns: 41, replyChars: 1_600, deltaChars: 12, mediaEvery: 10 } as const;
+/** Mirror of `apps/web/src/data/use-thread.ts`. */
+const STREAM_RELEASE_DELAY_MS = 10_000;
+/** The second, shorter concurrent round of each segment (about 3.4 s). */
+const SHORT_STREAM_FIXTURE = "stream-long";
+/** How often the release watcher reads the renderer's live count. */
+const RELEASE_WATCH_EVERY_MS = 200;
+const SCROLL_WHEELS = 20;
+const SCROLL_DOWN_MAX_BURSTS = 20;
+/** Bottom of the log within this many px: `use-stick-to-bottom` treats it as at the bottom. */
+const AT_BOTTOM_SLACK_PX = 70;
 
 const RESPAWN_KILL_AFTER_MS = 5_000;
 const CATCH_UP_WINDOW_MS = 5_000;
@@ -296,6 +323,15 @@ function logScrollTop(panel: Locator): Promise<number | null> {
       return el.scrollTop;
     }
     return null;
+  });
+}
+
+/** How far the panel's log is from its bottom, in px (`Infinity` when it has no scrolling log). */
+function logGap(panel: Locator): Promise<number> {
+  return panel.evaluate((root) => {
+    const el = root.querySelector<HTMLElement>(".turn-scroll");
+    if (el === null || el.clientHeight === 0) return Number.POSITIVE_INFINITY;
+    return el.scrollHeight - el.clientHeight - el.scrollTop;
   });
 }
 
@@ -674,58 +710,100 @@ test("perf-long-thread", async () => {
   await addProject(first, mediaRepo);
   await first.app.close();
   const { threadId, rows } = seedLongThread(dataDir, { projectId: onlyProjectId(dataDir), ...LONG_THREAD_SEED });
-
-  const { page } = await perf({ dataDir });
-  await connected(page);
-  const conditions = await perfConditions(page);
-  const cdp = await openCdp(page);
-  if ((await page.getByTestId("dock-tab").count()) > 0) await closeAllPanels(page);
-  await expect(rowOf(page, threadId)).toBeVisible({ timeout: UI_TIMEOUT_MS });
-
   const lastHeading = replyHeading(LONG_THREAD_SEED.turns);
+
   /**
-   * Click → the last reply is visible inside the log, from the click's own `pointerdown` time.
-   * The reply is the last `message-assistant`, headed `Reply 500`, and it must overlap the log's
-   * scroll element (its clip rect, not the window). A seeded reply is taller than the log, so
-   * at the log's bottom its heading is above the view: the whole message is what is checked.
+   * Click → the first frame that shows the last reply inside the log, from the click's own
+   * `pointerdown` time. The reply is the last `message-assistant`, headed `Reply 500`, and it
+   * must overlap the log's scroll element (its clip rect, not the window). A seeded reply is
+   * taller than the log, so at the log's bottom its heading is above the view: the whole message
+   * is what is checked. The check runs once per frame, after the frame (a message posted from
+   * its rAF), so it never forces a layout while the app is still measuring; the open is stamped
+   * with the time the frame it was first seen in ran (final review M3).
    */
-  const openOnce = async (): Promise<number> => {
+  const openOnce = async (page: Page): Promise<number> => {
     await armPointerClock(page);
+    const opened = page.evaluate(
+      ({ heading, timeoutMs }) =>
+        new Promise<number>((resolveOpen, rejectOpen) => {
+          const w = window as unknown as { __perfDownAt?: number };
+          const startedAt = performance.now();
+          const holds = (): boolean => {
+            const panel = document.querySelector('[data-testid="chat-panel"]');
+            const scroller = panel?.querySelector('[role="log"]')?.firstElementChild;
+            if (panel === null || panel === undefined || !scroller) return false;
+            const replies = panel.querySelectorAll('[data-testid="message-assistant"]');
+            const last = replies[replies.length - 1];
+            if (last?.querySelector("h2")?.textContent?.trim() !== heading) return false;
+            const r = last.getBoundingClientRect();
+            const log = scroller.getBoundingClientRect();
+            return r.width > 0 && Math.min(r.bottom, log.bottom) - Math.max(r.top, log.top) > 0;
+          };
+          const channel = new MessageChannel();
+          let frameAt = 0;
+          // `performance.now()` in the callback, not its argument: the argument is the frame's
+          // vsync time, which precedes a long task that delayed the frame.
+          const onFrame = (): void => {
+            frameAt = performance.now();
+            channel.port2.postMessage(null);
+          };
+          channel.port1.onmessage = () => {
+            const downAt = w.__perfDownAt;
+            if (downAt !== undefined && frameAt >= downAt && holds()) {
+              channel.port1.close();
+              resolveOpen(frameAt - downAt);
+              return;
+            }
+            if (performance.now() - startedAt > timeoutMs) {
+              channel.port1.close();
+              rejectOpen(new Error("the last reply never showed"));
+              return;
+            }
+            requestAnimationFrame(onFrame);
+          };
+          requestAnimationFrame(onFrame);
+        }),
+      { heading: lastHeading, timeoutMs: OPEN_TIMEOUT_MS },
+    );
     await rowOf(page, threadId).click();
-    return (await (
-      await page.waitForFunction(
-        (heading) => {
-          const downAt = (window as unknown as { __perfDownAt?: number }).__perfDownAt;
-          if (downAt === undefined) return false;
-          const panel = document.querySelector('[data-testid="chat-panel"]');
-          const scroller = panel?.querySelector('[role="log"]')?.firstElementChild;
-          if (panel === null || panel === undefined || !scroller) return false;
-          const replies = panel.querySelectorAll('[data-testid="message-assistant"]');
-          const last = replies[replies.length - 1];
-          if (last?.querySelector("h2")?.textContent?.trim() !== heading) return false;
-          const r = last.getBoundingClientRect();
-          const log = scroller.getBoundingClientRect();
-          const overlap = Math.min(r.bottom, log.bottom) - Math.max(r.top, log.top);
-          return r.width > 0 && overlap > 0 ? performance.now() - downAt : false;
-        },
-        lastHeading,
-        { polling: POLL_INTERVAL_MS, timeout: OPEN_TIMEOUT_MS },
-      )
-    ).jsonValue()) as number;
+    return opened;
   };
-  const closeIt = async () => {
+  const closeIt = async (page: Page) => {
     await press(page, "Meta+KeyW");
     await expect(page.getByTestId("empty-thread")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   };
 
-  // Warm-up, not counted: the first open pays one-time costs (lazy chunks, grammars, image cache)
-  // and runs under the CPU profiler. The reference is taken after it, with the dock empty again.
-  const warmupOpenMs = { value: 0 };
+  // Cold opens: the first open of the thread after a launch (69k-row replay, fold, first render,
+  // lazy chunks). One per launch, COLD_OPEN_LAUNCHES launches; the last launch goes on below.
+  type Cold = { coldOpenMs: number; viewsHeldBefore: number };
+  const colds: Cold[] = [];
+  let launched: Launched | undefined;
+  for (let i = 0; i < COLD_OPEN_LAUNCHES; i++) {
+    launched = await perf({ dataDir });
+    await connected(launched.page);
+    if ((await launched.page.getByTestId("dock-tab").count()) > 0) await closeAllPanels(launched.page);
+    await expect(rowOf(launched.page, threadId)).toBeVisible({ timeout: UI_TIMEOUT_MS });
+    // Cold means no view of the thread is held yet (a restored panel would have replayed it).
+    const viewsHeldBefore = (await rendererDiagnostics(launched.page)).threads.entries;
+    const coldOpenMs = await openOnce(launched.page);
+    colds.push({ coldOpenMs, viewsHeldBefore });
+    await closeIt(launched.page);
+    if (i < COLD_OPEN_LAUNCHES - 1) {
+      // The empty dock is saved before the app goes, so the next launch restores no panel.
+      await sleep(LAYOUT_SAVED_MS);
+      await launched.app.close();
+    }
+  }
+  const { page } = launched!;
+  const conditions = await perfConditions(page);
+  const cdp = await openCdp(page);
+
+  // One profiled open, not counted: the CPU profile of an open with its one-time costs paid.
   await cpuProfile(cdp, "long-thread-open", async () => {
-    warmupOpenMs.value = await openOnce();
+    await openOnce(page);
   });
-  await closeIt();
-  // The idle highlighter preload builds one highlighter per language from 2 s after start-up.
+  await closeIt(page);
+  // The idle highlighter preload builds one highlighter per language after start-up.
   // It is a one-time cost of the app, not of a thread, so it must be done before the reference:
   // otherwise its later languages land between the reference and the closes.
   const preload = await rendererDiagnostics(page);
@@ -734,13 +812,12 @@ test("perf-long-thread", async () => {
     .toBe(preload.highlighter.languages);
   const reference: HeapSample = await settleHeap(cdp);
 
-
   type Open = { openMs: number; openHeapDeltaMb: number; openDomNodes: number; closeHeapDeltaMb: number };
   const opens: Open[] = [];
   for (let i = 0; i < LONG_THREAD_OPENS; i++) {
-    const openMs = await openOnce();
+    const openMs = await openOnce(page);
     const opened = await settleHeap(cdp);
-    await closeIt();
+    await closeIt(page);
     const closed = await settleHeap(cdp);
     opens.push({
       openMs,
@@ -750,11 +827,26 @@ test("perf-long-thread", async () => {
     });
   }
 
+  // The same open with the renderer's CPU slowed THROTTLE_RATE times (CDP), ROUNDS times: a
+  // loaded host. The bottom is pinned at once while the list settles, so an open stays one
+  // render however slow the frames are (final review I1).
+  const throttled: number[] = [];
+  for (let round = 0; round < ROUNDS; round++) {
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: THROTTLE_RATE });
+    try {
+      throttled.push(await openOnce(page));
+    } finally {
+      await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+    }
+    if (round === 0) await screenshot(page, "perf-long-thread", "throttled-open");
+    await closeIt(page);
+  }
+
   // Scroll to the very top under the frame probe, ROUNDS times.
   type Scroll = { frame: FrameReport; wheels: number };
   const scrolls: Scroll[] = [];
   for (let round = 0; round < ROUNDS; round++) {
-    await openOnce();
+    await openOnce(page);
     const panel = panelOf(page, threadId);
     const box = (await panel.boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -773,22 +865,28 @@ test("perf-long-thread", async () => {
     await expect(panel.getByText(turnText(1), { exact: true })).toBeVisible();
     if (round === 0) await screenshot(page, "perf-long-thread", "top");
     scrolls.push({ frame, wheels });
-    await closeIt();
+    await closeIt(page);
   }
   const diag = await serverDiagnostics(page, false);
   const renderer = await rendererDiagnostics(page);
 
+  const closes = opens.map((o) => o.closeHeapDeltaMb);
+  const driftFrom = closes.length - 1 - DRIFT_OPENS;
   const metrics = {
+    coldOpenMs: medianOf(colds, (c) => c.coldOpenMs),
     openMs: medianOf(opens, (o) => o.openMs),
+    throttledOpenMs: median(throttled),
     openHeapDeltaMb: medianOf(opens, (o) => o.openHeapDeltaMb),
     openDomNodes: medianOf(opens, (o) => o.openDomNodes),
     closeHeapDeltaMb: medianOf(opens, (o) => o.closeHeapDeltaMb),
-    // Last close minus first close: retention that grows per open, apart from one-time costs.
-    closeHeapDriftMb: opens.at(-1)!.closeHeapDeltaMb - opens[0]!.closeHeapDeltaMb,
+    // Retention that grows per open, apart from one-time costs: the last close minus the close
+    // DRIFT_OPENS opens earlier (the first opens still warm the JIT up; T12 / final review M2).
+    closeHeapDriftMb: closes.at(-1)! - closes[driftFrom]!,
     scrollLongTasks50: medianOf(scrolls, (s) => s.frame.longTasks50),
     scrollFrameP95Ms: medianOf(scrolls, (s) => s.frame.frameP95Ms),
     scrollMainBusyPct: medianOf(scrolls, (s) => s.frame.mainBusyPct),
     replayMsP95: diag.replays.timing.p95Ms,
+    replayPageMsMax: diag.replays.pages.maxMs,
     replayEvents: diag.replays.lastEvents,
     grantMountsAfterClose: renderer.grants.mounted,
     seededRows: rows,
@@ -796,16 +894,26 @@ test("perf-long-thread", async () => {
   };
   perfEvidence(
     "perf-long-thread",
-    [{ warmupOpenMs: warmupOpenMs.value, reference, opens }, ...scrolls, { replays: diag.replays }],
+    [
+      { colds },
+      { reference, opens, closeHeapDeltaSeriesMb: closes },
+      { throttleRate: THROTTLE_RATE, throttledOpenMs: throttled },
+      ...scrolls,
+      { replays: diag.replays },
+    ],
     metrics,
     conditions,
   );
+  // Every cold open was cold: no view of the thread was held before its click.
+  expect(colds.every((c) => c.viewsHeldBefore === 0)).toBe(true);
+  expect(throttled).toHaveLength(ROUNDS);
   // The opens did replay, and through the server's timed path. The LAST replay is the resume of
   // a kept view after its last folded seq, which is empty when nothing was written since, so
   // "last replay had events" is not an invariant. The seeded history arriving in full is shown
   // by turn 1 being on screen above. What holds for every replay is that compaction never adds:
   // events out <= rows in.
   expect(diag.replays.timing.count).toBeGreaterThan(0);
+  expect(diag.replays.pages.count).toBeGreaterThan(0);
   expect(diag.replays.lastEvents).toBeLessThanOrEqual(diag.replays.lastRows);
   expectSane(metrics);
   assertBudgets("perf-long-thread", metrics);
@@ -813,16 +921,31 @@ test("perf-long-thread", async () => {
 
 test("perf-soak", async () => {
   test.setTimeout(SOAK_TEST_TIMEOUT_MS);
-  const launched = await perfWithProject();
+  // The long-day threads are seeded (the app closed), then the app is launched for the soak.
+  const dataDir = sharedDataDir();
+  const setup = await perf({ dataDir });
+  await connected(setup.page);
+  await addProject(setup, repo());
+  await setup.app.close();
+  const projectId = onlyProjectId(dataDir);
+  const long = Array.from(
+    { length: LONG_DAY_THREADS },
+    () => seedLongThread(dataDir, { projectId, ...LONG_DAY_SEED }).threadId,
+  );
+  const launched = await perf({ dataDir });
   const { page } = launched;
+  await connected(page);
   const cdp = await openCdp(page);
   const conditions = await perfConditions(page);
+  if ((await page.getByTestId("dock-tab").count()) > 0) await closeAllPanels(page);
 
   const threads: string[] = [];
   for (let i = 0; i < SOAK_THREADS; i++) {
-    if (i > 0) await page.getByTestId("new-chat").click();
+    await page.getByTestId("new-chat").click();
     threads.push(await echoThread(page, `echo s${i}`));
   }
+  /** The thread that streams as a hidden tab during the long day. */
+  const hiddenThread = threads[SOAK_VISIBLE_PANELS]!;
 
   const ensurePanel = async () => {
     if ((await page.getByTestId("dock-tab").count()) === 0) {
@@ -889,10 +1012,121 @@ test("perf-soak", async () => {
     }
   };
 
+  /** Wheels the panel's log up, then back down until it follows the bottom again. */
+  const scrollUpAndBack = async (panel: Locator) => {
+    const box = (await panel.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    for (let i = 0; i < SCROLL_WHEELS; i++) {
+      await page.mouse.wheel(0, WHEEL_DELTA_Y);
+      await sleep(WHEEL_GAP_MS);
+    }
+    const up = await logGap(panel);
+    for (let burst = 0; burst < SCROLL_DOWN_MAX_BURSTS && (await logGap(panel)) > AT_BOTTOM_SLACK_PX; burst++) {
+      for (let i = 0; i < WHEEL_BURST / 4; i++) {
+        await page.mouse.wheel(0, -WHEEL_DELTA_Y);
+        await sleep(WHEEL_GAP_MS);
+      }
+    }
+    await expect.poll(() => logGap(panel), { timeout: UI_TIMEOUT_MS }).toBeLessThanOrEqual(AT_BOTTOM_SLACK_PX);
+    return up;
+  };
+
+  /** Sends `text(n)` in every one of `panels` from inside the page, in one task; all three then stream. */
+  const sendAll = async (panels: readonly string[], text: (n: number) => string) => {
+    const before = await Promise.all(panels.map((t) => turnCount(panelOf(page, t))));
+    for (let n = 0; n < panels.length; n++) await panelOf(page, panels[n]!).getByTestId("composer-input").fill(text(n));
+    for (const t of panels) await expect(panelOf(page, t).getByTestId("composer-send")).toBeEnabled({ timeout: UI_TIMEOUT_MS });
+    const clicked = await page.evaluate((ids) => {
+      let n = 0;
+      for (const id of ids) {
+        const send = document.querySelector<HTMLButtonElement>(
+          `[data-testid="chat-panel"][data-thread-id="${id}"] [data-testid="composer-send"]`,
+        );
+        if (send === null || send.disabled) continue;
+        send.click();
+        n++;
+      }
+      return n;
+    }, panels);
+    expect(clicked).toBe(panels.length);
+    for (let n = 0; n < panels.length; n++) {
+      await expect.poll(() => turnCount(panelOf(page, panels[n]!)), { timeout: UI_TIMEOUT_MS }).toBe(before[n]! + 1);
+    }
+  };
+
+  /** One long-day segment (see `LONG_DAY_THREADS`). */
+  let segment = 0;
+  type LongDay = { segment: number; releasedWhileRunning: boolean; liveAtRelease: number; scrolledUpPx: number[] };
+  const longDays: LongDay[] = [];
+  const longDay = async () => {
+    segment++;
+    await closeAllPanels(page);
+    // The hidden stream: a tab in the first long thread's group, sent while shown, then hidden.
+    await rowOf(page, long[0]!).click();
+    await expect(panelOf(page, long[0]!)).toBeVisible({ timeout: UI_TIMEOUT_MS });
+    await rowOf(page, hiddenThread).click();
+    await expect(tabOf(page, hiddenThread)).toHaveAttribute("data-active", "true", { timeout: UI_TIMEOUT_MS });
+    const hiddenPanel = panelOf(page, hiddenThread);
+    const hiddenBefore = await turnCount(hiddenPanel);
+    const hiddenPrompt = `${LONG_FIXTURE} h${segment}`;
+    await sendIn(hiddenPanel, hiddenPrompt);
+    await expect.poll(() => turnCount(hiddenPanel), { timeout: UI_TIMEOUT_MS }).toBe(hiddenBefore + 1);
+    await tabOf(page, long[0]!).click();
+    await expect(panelOf(page, hiddenThread)).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
+    const hiddenAt = Date.now();
+    for (let i = 1; i < LONG_DAY_THREADS; i++) await rowOf(page, long[i]!).click({ modifiers: ["Meta"] });
+    await expect(page.getByTestId("dock-group")).toHaveCount(LONG_DAY_THREADS, { timeout: UI_TIMEOUT_MS });
+
+    // Watches, beside everything below, for the hidden tab's stream release: the renderer's live
+    // count drops to the visible panels. Released while its turn still ran is the case asserted.
+    const released = (async () => {
+      while (Date.now() < hiddenAt + STREAM_DONE_TIMEOUT_MS) {
+        const seen = await page.evaluate((h) => {
+          const diag = (window as unknown as { __aftermathDiag: () => { threads: { live: number } } }).__aftermathDiag();
+          const status = document
+            .querySelector(`[data-testid="thread-row"][data-thread-id="${h}"]`)
+            ?.getAttribute("data-status");
+          return { live: diag.threads.live, running: status !== "idle" };
+        }, hiddenThread);
+        if (seen.live <= LONG_DAY_THREADS) return { releasedWhileRunning: seen.running, liveAtRelease: seen.live };
+        await sleep(RELEASE_WATCH_EVERY_MS);
+      }
+      return { releasedWhileRunning: false, liveAtRelease: -1 };
+    })();
+
+    // Three visible streams at once (code fences, tables), the first log scrolled up and back
+    // down while they run; then a shorter round; then every log scrolled up and back down.
+    await sendAll(long, (n) => `${LONG_FIXTURE} d${segment}p${n + 1}`);
+    const scrolledUpPx = [await scrollUpAndBack(panelOf(page, long[0]!))];
+    for (const t of long) await expect(rowOf(page, t)).toHaveAttribute("data-status", "idle", { timeout: STREAM_DONE_TIMEOUT_MS });
+    for (let n = 0; n < LONG_DAY_THREADS; n++) {
+      const reply = assistantIn(panelOf(page, long[n]!));
+      await expect(reply).toContainText(`Long ${LONG_FIXTURE} d${segment}p${n + 1}:`);
+      await expect(reply.locator("pre")).toHaveCount(LONG_PRE);
+    }
+    await sendAll(long, (n) => `${SHORT_STREAM_FIXTURE} d${segment}p${n + 1}`);
+    for (const t of long) await expect(rowOf(page, t)).toHaveAttribute("data-status", "idle", { timeout: STREAM_DONE_TIMEOUT_MS });
+    for (const t of long) scrolledUpPx.push(await scrollUpAndBack(panelOf(page, t)));
+
+    // The hidden tab: released mid-turn, then shown once its turn ended, complete.
+    const release = await released;
+    expect(Date.now()).toBeGreaterThanOrEqual(hiddenAt + STREAM_RELEASE_DELAY_MS);
+    await expect(rowOf(page, hiddenThread)).toHaveAttribute("data-status", "idle", { timeout: STREAM_DONE_TIMEOUT_MS });
+    await tabOf(page, hiddenThread).click();
+    const reshown = assistantIn(panelOf(page, hiddenThread));
+    await expect(reshown).toContainText(`Long ${hiddenPrompt}:`, { timeout: UI_TIMEOUT_MS });
+    await expect(reshown.locator("h2")).toHaveCount(LONG_H2, { timeout: UI_TIMEOUT_MS });
+    await expect(reshown.locator("pre")).toHaveCount(LONG_PRE);
+    await expect(reshown.locator("table")).toHaveCount(LONG_TABLES);
+    if (segment === 1) await screenshot(page, "perf-soak", "long-day-reshown");
+    await tabOf(page, long[0]!).click();
+    longDays.push({ segment, ...release, scrolledUpPx });
+  };
+
   /** The state both leak snapshots are taken in: every panel closed, every turn idle, settled. */
   const quiesce = async () => {
     await closeAllPanels(page);
-    for (const t of threads) await expect(rowOf(page, t)).toHaveAttribute("data-status", "idle");
+    for (const t of [...threads, ...long]) await expect(rowOf(page, t)).toHaveAttribute("data-status", "idle");
     await sleep(SOAK_SETTLE_MS);
   };
 
@@ -914,6 +1148,7 @@ test("perf-soak", async () => {
 
   await cycles(WARMUP.cycles);
   await switches(WARMUP.switches);
+  await longDay();
   await turns(WARMUP.turns);
   await quiesce();
   const reference = await snapshot();
@@ -922,6 +1157,7 @@ test("perf-soak", async () => {
   for (let third = 0; third < SOAK_THIRDS; third++) {
     await cycles(PER_THIRD.cycles);
     await switches(PER_THIRD.switches);
+    await longDay();
     await turns(PER_THIRD.turns);
     thirds.push(await snapshot());
   }
@@ -959,6 +1195,10 @@ test("perf-soak", async () => {
     rendererClaimedThreads: final.renderer.dock.claimedThreads,
     rendererConnectionRegistrationsGrowth:
       final.renderer.connection.registrations - ref.renderer.connection.registrations,
+    rendererIdleViewBytes: final.renderer.threads.idleBytes,
+    rendererHiddenViewBytes: final.renderer.threads.hiddenBytes,
+    rendererMediaPathBytes: final.renderer.mediaPaths.bytes,
+    longDaySegments: longDays.length,
     thirds: thirds.map((s) => ({
       panels: s.panels,
       heapUsedMb: toMb(s.heap.usedBytes),
@@ -968,8 +1208,13 @@ test("perf-soak", async () => {
       serverRssMb: toMb(s.server.memory.rss),
     })),
   };
-  perfEvidence("perf-soak", [{ reference, thirds, final }], metrics, conditions);
+  perfEvidence("perf-soak", [{ reference, thirds, final, longDays }], metrics, conditions);
   expect(turnNo).toBe(WARMUP.turns + SOAK_THIRDS * PER_THIRD.turns);
+  // Every long day ran, and in each the hidden tab's stream was released while its turn still ran.
+  expect(longDays).toHaveLength(1 + SOAK_THIRDS);
+  expect(longDays.every((d) => d.releasedWhileRunning && d.liveAtRelease === LONG_DAY_THREADS)).toBe(true);
+  // The long threads crossed VIRTUALIZE_MIN_TURNS from the start, so every scroll above was virtualized.
+  expect(longDays.every((d) => d.scrolledUpPx.every((px) => px > AT_BOTTOM_SLACK_PX))).toBe(true);
   expectSane(metrics);
   assertBudgets("perf-soak", metrics);
 });

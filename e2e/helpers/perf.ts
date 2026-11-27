@@ -42,8 +42,12 @@ const GC_GAP_MS = 300;
 const BYTES_PER_MB = 1024 * 1024;
 const KB_PER_MB = 1024;
 const RAF_ALIVE_WAIT_MS = 500;
-/** `waitForFunction` interval: `"raf"` polling can stall in a hidden window, a timer cannot. */
-export const POLL_INTERVAL_MS = 4;
+/**
+ * `waitForFunction` interval: `"raf"` polling can stall in a hidden window, a timer cannot. One
+ * frame at 60 Hz: a 4 ms poll forced a layout every 4 ms while the app was measuring (final
+ * review M3); an open is now stamped by the frame it is first seen in, not by this poll.
+ */
+export const POLL_INTERVAL_MS = 16;
 /** A long task over this counts in `longTasks100`. */
 const LONG_TASK_100_MS = 100;
 const SERVER_READY_LINE = "[desktop] server ready";
@@ -546,14 +550,25 @@ export type ServerDiagnostics = {
   grants: number;
   uploads: number;
   appends: Timing;
-  replays: { timing: Timing; lastRows: number; lastEvents: number };
-  sqlite: { journalMode: string; synchronous: number };
+  replays: { timing: Timing; pages: Timing; lastRows: number; lastEvents: number };
+  sqlite: { journalMode: string; synchronous: number; journalSizeLimit: number; walCheckpoints: number };
   memory: { rss: number; heapUsed: number; heapTotal: number; external: number; arrayBuffers: number };
   gcRan: boolean;
 };
 /** Task 1's `RendererDiagnostics` (`apps/web/src/diagnostics.ts`). */
 export type RendererDiagnostics = {
-  threads: { entries: number; live: number };
+  threads: {
+    entries: number;
+    live: number;
+    retained: number;
+    idle: number;
+    /** Approximate bytes (UTF-16 text) of the idle views, and of the hidden tabs' views. */
+    idleBytes: number;
+    hidden: number;
+    hiddenBytes: number;
+    /** Hidden tabs that let go of their view under the hidden-tab byte budget. */
+    hiddenDropped: number;
+  };
   connection: { registrations: number; running: number };
   projectHeads: number;
   grants: { cached: number; mounted: number; inFlight: number; listeners: number };
@@ -562,6 +577,8 @@ export type RendererDiagnostics = {
   store: { listeners: number };
   /** The idle highlighter preload (`highlighter-preload.ts`): languages it builds, and how many are built. */
   highlighter: { languages: number; ready: number };
+  /** The settled-text media-path cache (`agent-media.tsx`). */
+  mediaPaths: { entries: number; bytes: number };
 };
 
 export async function serverDiagnostics(page: Page, gc: boolean): Promise<ServerDiagnostics> {

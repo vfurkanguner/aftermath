@@ -6,6 +6,7 @@ import { panelOf, press, sendIn, tabOf } from "./helpers/dock";
 import { makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
 import { rawRpc } from "./helpers/observe";
 import { addProject, makeGitRepo } from "./helpers/project";
+import { onlyProjectId, replyHeading, seedLongThread } from "./helpers/seed";
 import {
   LONG_FIXTURE,
   LONG_H2,
@@ -27,6 +28,10 @@ import {
  *    missing and nothing doubled.
  *  - idle-views-evicted: closed threads' views are kept up to `IDLE_VIEWS_MAX`, the rest are
  *    dropped, and a dropped one replays in full when reopened.
+ *  - approval-follows-its-tool-call: an agent that asks for approval in the same tick as it
+ *    emits the tool call (the Claude SDK's order) still gets its tool call stored first.
+ *  - view-caches-capped-by-bytes: idle views, hidden tabs' views and the media-path cache are
+ *    bounded by bytes, not only by count; a hidden tab that let go of its view replays on re-show.
  * Phase 2's lost-reply scenario (`awaitUserMessage`) is owned by its phase-2 test and Task 8's run.
  */
 
@@ -36,6 +41,20 @@ const { screenshot, record, writeReport, evidence } = perfReporter;
 const NOTIFY_MAX_DELAY_MS = 100;
 const IDLE_VIEWS_MAX = 8;
 const STREAM_RELEASE_DELAY_MS = 10_000;
+const IDLE_VIEWS_MAX_BYTES = 4 * 1024 * 1024;
+const HIDDEN_VIEWS_MAX_BYTES = 8 * 1024 * 1024;
+// Mirrors of `apps/web/src/media/agent-media.tsx`.
+const MEDIA_PATHS_MAX_TEXTS = 256;
+const MEDIA_PATHS_MAX_BYTES = 1024 * 1024;
+/**
+ * view-caches-capped-by-bytes: threads of about 2.4 MB each (300 turns of 4000 characters, as
+ * UTF-16): one fits the idle budget and two do not; four hidden tabs overrun the hidden budget.
+ */
+const BIG_THREADS = 5;
+const BIG_SEED = { turns: 300, replyChars: 4_000, deltaChars: 400, mediaEvery: 10 } as const;
+/** Opening and scrolling a big thread on a loaded host. */
+const BIG_OPEN_TIMEOUT_MS = 30_000;
+const CAPS_TEST_TIMEOUT_MS = 300_000;
 
 const UI_TIMEOUT_MS = 10_000;
 const CONNECT_TIMEOUT_MS = 20_000;
@@ -439,4 +458,178 @@ test("released-approval-resumes-settled", async () => {
   });
   expect(fileAfter).toBe(EDITED_FILE_BEFORE);
   expect(shown.live).toBe(2);
+});
+
+/** Every stored row of `threadId`, in seq order: its type and, for tool rows, the tool call id. */
+function storedRows(dataDir: string, threadId: string): { seq: number; type: string; toolCallId: string | null }[] {
+  const db = new DatabaseSync(join(dataDir, DB_FILE), { readOnly: true });
+  try {
+    return db
+      .prepare(
+        "SELECT seq, type, json_extract(body, '$.toolCallId') AS toolCallId FROM messages WHERE thread_id = ? ORDER BY seq",
+      )
+      .all(threadId) as { seq: number; type: string; toolCallId: string | null }[];
+  } finally {
+    db.close();
+  }
+}
+
+test("approval-follows-its-tool-call", async () => {
+  test.setTimeout(TEST_TIMEOUT_MS);
+  const { page, dataDir } = await appWithProject();
+  // Ask mode, and the `tool-race` fixture: the scripted agent asks for approval in the same tick
+  // as it emits the tool call, before the engine pulled the call (the Claude SDK's order).
+  await expect(draftPanels(page)).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  await draftPanels(page).getByTestId("permission-toggle").click();
+  await expect(draftPanels(page).getByTestId("permission-toggle")).toHaveText("Ask");
+  const threadId = await startInDraft(page, "tool-race");
+  const panel = panelOf(page, threadId);
+  await expect(panel.getByTestId("approval-card")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect(rowOf(page, threadId)).toHaveAttribute("data-status", "awaiting-approval", { timeout: UI_TIMEOUT_MS });
+  const pending = storedRows(dataDir, threadId);
+  await screenshot(page, "approval-follows-its-tool-call", "card-pending");
+
+  await panel.getByTestId("approval-approve").click();
+  await completedIn(panel);
+  await expect(assistantIn(panel)).toContainText("The build is done.");
+  await expect(panel.getByTestId("tool-row")).toHaveAttribute("data-state", "done", { timeout: UI_TIMEOUT_MS });
+  await screenshot(page, "approval-follows-its-tool-call", "approved");
+  const done = storedRows(dataDir, threadId);
+
+  const call = pending.find((r) => r.type === "tool-call");
+  const ask = pending.find((r) => r.type === "approval-request");
+  evidence("approval-follows-its-tool-call", {
+    test: "approval-follows-its-tool-call",
+    pendingOrder: pending.map((r) => r.type),
+    finalOrder: done.map((r) => r.type),
+  });
+  expect(call, "the tool call is stored before the card shows").toBeDefined();
+  expect(ask).toBeDefined();
+  expect(ask!.toolCallId).toBe(call!.toolCallId);
+  // The order is permanent history: the call precedes its approval. Nothing but the session
+  // comes before the call, so no earlier write can hold the gate back by luck (an open delta
+  // window used to).
+  expect(call!.seq).toBeLessThan(ask!.seq);
+  // On screen too: the tool row comes before its approval card.
+  const order = await panel.evaluate((root) =>
+    [...root.querySelectorAll('[data-testid="tool-row"], [data-testid="approval-card"]')].map((el) =>
+      el.getAttribute("data-testid"),
+    ),
+  );
+  expect(order).toEqual(["tool-row", "approval-card"]);
+});
+
+/** The last reply of `threadId`'s panel is on screen: the open (or the replay after a re-show) landed. */
+async function lastReplyShown(page: Page, threadId: string, turns: number): Promise<void> {
+  const panel = panelOf(page, threadId);
+  await expect(panel.locator("h2", { hasText: replyHeading(turns) })).toBeVisible({ timeout: BIG_OPEN_TIMEOUT_MS });
+  await expect(panel.locator("[data-virtual-turns] > [aria-setsize]").first()).toHaveAttribute(
+    "aria-setsize",
+    String(turns),
+  );
+}
+
+test("view-caches-capped-by-bytes", async () => {
+  test.setTimeout(CAPS_TEST_TIMEOUT_MS);
+  const { root, dataDir } = makeTempRoot();
+  tempRoots.push(root);
+  const setup = await launchPerf({ dataDir });
+  apps.push(setup);
+  await connected(setup.page);
+  const repo = makeGitRepo();
+  tempDirs.push(dirname(repo));
+  await addProject(setup, repo);
+  await setup.app.close();
+  const projectId = onlyProjectId(dataDir);
+  const threads = Array.from({ length: BIG_THREADS }, () => seedLongThread(dataDir, { projectId, ...BIG_SEED }).threadId);
+
+  const launched = await launchPerf({ dataDir });
+  apps.push(launched);
+  const { page } = launched;
+  await connected(page);
+  while ((await page.getByTestId("dock-tab").count()) > 0) await press(page, "Meta+KeyW");
+  for (const t of threads) await expect(rowOf(page, t)).toBeVisible({ timeout: UI_TIMEOUT_MS });
+
+  // 1. Idle views: each thread opened and closed in turn. Five views are fewer than
+  //    IDLE_VIEWS_MAX, so only the byte budget can drop any.
+  const idleAfterEach: { idle: number; idleBytes: number; entries: number }[] = [];
+  for (const t of threads) {
+    await rowOf(page, t).click();
+    await lastReplyShown(page, t, BIG_SEED.turns);
+    await press(page, "Meta+KeyW");
+    await expect(page.getByTestId("empty-thread")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+    const c = await threadCounts(page);
+    idleAfterEach.push({ idle: c.idle, idleBytes: c.idleBytes, entries: c.entries });
+  }
+  await screenshot(page, "view-caches-capped-by-bytes", "all-closed");
+
+  // 2. Hidden tabs: all five opened as tabs of one group, so four are hidden.
+  const hiddenAfterEach: { hidden: number; hiddenBytes: number; hiddenDropped: number }[] = [];
+  for (const t of threads) {
+    await rowOf(page, t).click();
+    await expect(tabOf(page, t)).toHaveAttribute("data-active", "true", { timeout: UI_TIMEOUT_MS });
+    await lastReplyShown(page, t, BIG_SEED.turns);
+    const c = await threadCounts(page);
+    hiddenAfterEach.push({ hidden: c.hidden, hiddenBytes: c.hiddenBytes, hiddenDropped: c.hiddenDropped });
+  }
+  const allHidden = hiddenAfterEach.at(-1)!;
+  // The least recently hidden tab let go of its view; shown again, it replays and lands at its end.
+  await tabOf(page, threads[0]!).click();
+  await lastReplyShown(page, threads[0]!, BIG_SEED.turns);
+  const reshown = await threadCounts(page);
+  await screenshot(page, "view-caches-capped-by-bytes", "dropped-tab-reshown");
+
+  // 3. The media-path cache: scrolling the shown thread to its top mounts every turn once.
+  const panel = panelOf(page, threads[0]!);
+  await panel.evaluate(
+    (rootEl) =>
+      new Promise<void>((done) => {
+        const scroller = rootEl.querySelector<HTMLElement>(".turn-scroll");
+        if (scroller === null) throw new Error("no turn scroller");
+        const step = (): void => {
+          scroller.scrollTop = Math.max(0, scroller.scrollTop - scroller.clientHeight * 2);
+          if (scroller.scrollTop === 0) done();
+          else requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      }),
+  );
+  await expect(panel.getByText("turn 001", { exact: true })).toBeVisible({ timeout: BIG_OPEN_TIMEOUT_MS });
+  const media = (await rendererDiagnostics(page)).mediaPaths;
+  await screenshot(page, "view-caches-capped-by-bytes", "scrolled-to-top");
+
+  evidence("view-caches-capped-by-bytes", {
+    test: "view-caches-capped-by-bytes",
+    seed: BIG_SEED,
+    threads: BIG_THREADS,
+    budgets: {
+      idleViewsMax: IDLE_VIEWS_MAX,
+      idleViewsMaxBytes: IDLE_VIEWS_MAX_BYTES,
+      hiddenViewsMaxBytes: HIDDEN_VIEWS_MAX_BYTES,
+      mediaPathsMaxTexts: MEDIA_PATHS_MAX_TEXTS,
+      mediaPathsMaxBytes: MEDIA_PATHS_MAX_BYTES,
+    },
+    idleAfterEach,
+    hiddenAfterEach,
+    reshown: { hidden: reshown.hidden, hiddenBytes: reshown.hiddenBytes, hiddenDropped: reshown.hiddenDropped },
+    mediaPaths: media,
+  });
+  // Idle: never over the byte budget, and it is the bytes (not the count) that dropped views.
+  for (const c of idleAfterEach) expect(c.idleBytes).toBeLessThanOrEqual(IDLE_VIEWS_MAX_BYTES);
+  expect(idleAfterEach.at(-1)!.idle).toBeGreaterThan(0);
+  expect(idleAfterEach.at(-1)!.idle).toBeLessThan(BIG_THREADS);
+  // Hidden: never over the byte budget, and at least one hidden tab let go of its view.
+  for (const c of hiddenAfterEach) expect(c.hiddenBytes).toBeLessThanOrEqual(HIDDEN_VIEWS_MAX_BYTES);
+  expect(allHidden.hiddenDropped).toBeGreaterThan(0);
+  expect(allHidden.hidden + allHidden.hiddenDropped).toBe(BIG_THREADS - 1);
+  expect(allHidden.hiddenBytes).toBeGreaterThan(0);
+  // Showing the dropped tab held it anew (its last reply is on screen above) and hid the tab
+  // that was shown: the budget then let go of the next least recently hidden one instead.
+  expect(reshown.hidden + reshown.hiddenDropped).toBe(BIG_THREADS - 1);
+  expect(reshown.hiddenDropped).toBe(allHidden.hiddenDropped);
+  expect(reshown.hiddenBytes).toBeLessThanOrEqual(HIDDEN_VIEWS_MAX_BYTES);
+  // Media paths: bounded by bytes before the count bound was reached.
+  expect(media.bytes).toBeLessThanOrEqual(MEDIA_PATHS_MAX_BYTES);
+  expect(media.entries).toBeGreaterThan(0);
+  expect(media.entries).toBeLessThan(MEDIA_PATHS_MAX_TEXTS);
 });

@@ -1,7 +1,8 @@
-import { rmSync } from "node:fs";
+import { rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, expect, type Page } from "@playwright/test";
+import { sendIn } from "./helpers/dock";
 import { makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
 import { seedMediaRepo } from "./helpers/media";
 import { addProject, makeGitRepo } from "./helpers/project";
@@ -22,7 +23,8 @@ import { LONG_THREAD_SEED, onlyProjectId, seedLongThread, seedOpenTurn } from ".
  * Task 6 (phase 4b): SQLite durability level and the boot index. Four tests, all on a real
  * built app and a real seeded database (500 turns, as the owner's big one).
  *  - query-plans-use-indexes: EXPLAIN QUERY PLAN of the verbatim queries of `events.ts`.
- *  - pragmas-applied: what the running server reports for `journal_mode` and `synchronous`.
+ *  - pragmas-applied: what the running server reports for `journal_mode`, `synchronous` and
+ *    `journal_size_limit`, and that an idle app checkpoints its WAL back to 0 bytes.
  *  - boot-recovers-open-turn: the open turn is interrupted exactly once, and the boot time
  *    with that DB is measured (`launchToConnectedSeededMs`, the same definition as perf-startup).
  */
@@ -37,6 +39,9 @@ const INTERRUPTED_BY_RESTART = "Interrupted — the app restarted";
 const WAL_JOURNAL_MODE = "wal";
 /** SQLite's `PRAGMA synchronous` numbering: 0 OFF, 1 NORMAL, 2 FULL. */
 const SYNCHRONOUS_NORMAL = 1;
+/** Mirrors of the server's `JOURNAL_SIZE_LIMIT_BYTES` (db/client.ts) and `WAL_CHECKPOINT_EVERY_MS` (chat/hub.ts). */
+const JOURNAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
+const WAL_CHECKPOINT_EVERY_MS = 30_000;
 const BOOT_INDEX = "messages_type_thread_turn";
 
 // The three queries below are copied verbatim from `packages/server/src/db/events.ts`.
@@ -285,11 +290,46 @@ test("pragmas-applied", async () => {
   const { root, dataDir } = makeTempRoot();
   tempRoots.push(root);
   const launched = await perf(dataDir);
-  await connected(launched.page);
-  const diag = await serverDiagnostics(launched.page, false);
-  await screenshot(launched.page, "pragmas-applied", "connected");
-  perfReporter.evidence("pragmas-applied", { test: "pragmas-applied", sqlite: diag.sqlite });
-  expect(diag.sqlite).toEqual({ journalMode: WAL_JOURNAL_MODE, synchronous: SYNCHRONOUS_NORMAL });
+  const { page } = launched;
+  await connected(page);
+  const diag = await serverDiagnostics(page, false);
+  await screenshot(page, "pragmas-applied", "connected");
+
+  // An idle app checkpoints and truncates its WAL (final review M6): one turn writes into it,
+  // then, with nothing running, the `-wal` file goes back to 0 bytes within a checkpoint period.
+  const repoPath = makeGitRepo();
+  tempDirs.push(dirname(repoPath));
+  await addProject(launched, repoPath);
+  const draft = page.locator('[data-testid="chat-panel"][data-panel-kind="draft"]');
+  await expect(draft).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  await sendIn(draft, "echo wal");
+  await expect(page.getByTestId("message-assistant").last()).toHaveText("You said: echo wal", { timeout: UI_TIMEOUT_MS });
+  await expect(page.getByTestId("turn-running")).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
+  const walFile = join(dataDir, `${DB_FILE}-wal`);
+  const walAfterTurnBytes = statSync(walFile).size;
+  const truncatedAfter = Date.now();
+  await expect
+    .poll(() => statSync(walFile).size, { timeout: WAL_CHECKPOINT_EVERY_MS * 2 + UI_TIMEOUT_MS })
+    .toBe(0);
+  const walTruncatedMs = Date.now() - truncatedAfter;
+  const idle = await serverDiagnostics(page, false);
+  await screenshot(page, "pragmas-applied", "wal-truncated");
+
+  perfReporter.evidence("pragmas-applied", {
+    test: "pragmas-applied",
+    sqlite: diag.sqlite,
+    walAfterTurnBytes,
+    walTruncatedMs,
+    walCheckpoints: idle.sqlite.walCheckpoints,
+  });
+  expect(diag.sqlite).toEqual({
+    journalMode: WAL_JOURNAL_MODE,
+    synchronous: SYNCHRONOUS_NORMAL,
+    journalSizeLimit: JOURNAL_SIZE_LIMIT_BYTES,
+    walCheckpoints: 0,
+  });
+  expect(walAfterTurnBytes).toBeGreaterThan(0);
+  expect(idle.sqlite.walCheckpoints).toBeGreaterThanOrEqual(1);
 });
 
 test("boot-recovers-open-turn", async () => {

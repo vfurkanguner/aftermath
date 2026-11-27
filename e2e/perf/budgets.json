@@ -76,11 +76,10 @@
     "note": "Not tightened (median 10.6 ms): a max over 120 keys, spread 1.57. Kept at 50 ms, enforced."
   },
   "perf-four-streams.keyToFrameP95Ms": {
-    "max": 12,
+    "max": 33,
     "unit": "ms",
     "hard": false,
-    "tightenedFrom": 33,
-    "reason": "Rule 5: median 7.7 ms, spread 1.03; ceil(median x 1.5)."
+    "note": "Back at its target (final review M4 overturned Task 13's rule-5 tightening to 12 ms): a single p95 of frame-after-key, too close to host noise on a loaded Mac."
   },
   "perf-four-streams.wsFramesPerSecPerStream": {
     "max": 35,
@@ -96,17 +95,28 @@
     "hard": false
   },
   "perf-four-streams.appendP95Ms": {
-    "max": 1,
+    "max": 5,
     "unit": "ms",
     "hard": false,
-    "tightenedFrom": 5,
-    "reason": "Rule 5: median 0.33 ms, spread 1.19; ceil(median x 1.5)."
+    "note": "Back at its target (final review M4 overturned Task 13's rule-5 tightening to 1 ms): one p95 from the server ring, broken by a single autocheckpoint fsync under host disk load."
   },
   "perf-long-thread.openMs": {
     "max": 800,
     "unit": "ms",
     "hard": false,
-    "note": "Not tightened (median 36.5 ms): unsettled, run medians 220.6 / 36.5 / 35.5 / 35 / 31 / 41 (spread 6.2); one run had opens of 2570 and 894 ms. Kept at the 800 ms target, enforced."
+    "note": "Kept at the 800 ms target (rule 5 needs a run-to-run spread <= 1.3). After the I1 settle-pin fix (open painted in its first frame, not 2 frames later at scrollTop 0) and frame-stamped detection (M3), three runs measured medians 45.8 / 32.8 / 27.0 ms: spread 1.7 under load average 9-16, so not tightened; the throttled open (throttledOpenMs) now budgets the loaded-host case. The 2570 / 894 ms outliers were not reproduced by CDP CPU throttling at 4/6/10/20x (opens scale linearly, no spring); E2E-hidden runs now hold prevent-app-suspension against App Nap."
+  },
+  "perf-long-thread.coldOpenMs": {
+    "max": 800,
+    "unit": "ms",
+    "hard": false,
+    "note": "Final review M1: the first open of the 500-turn thread after a launch (69k-row paged replay, fold, first render); median of 3 launches. Soft, at the warm open's target."
+  },
+  "perf-long-thread.throttledOpenMs": {
+    "max": 300,
+    "unit": "ms",
+    "hard": false,
+    "note": "Final review I1: the warm open with the renderer's CPU throttled 4x (CDP), median of 3. First measurement 236/192/190 ms (median 192); ceil(192 x 1.5) = 288, rounded to 300. Before the settle-pin fix the same open painted 2 extra frames at scrollTop 0 (scratch trace: 147 ms at 4x before, 116 ms after)."
   },
   "perf-long-thread.openDomNodes": {
     "max": 1787,
@@ -138,11 +148,23 @@
     "unit": "MB",
     "hard": true
   },
+  "perf-long-thread.closeHeapDriftMb": {
+    "max": 0.5,
+    "unit": "MB",
+    "hard": false,
+    "note": "Final review M2: last close minus the close 10 opens earlier, over 20 opens. 15-open series 0.22 -> 1.46 MB rose for 7-10 opens and then stayed flat (1.42-1.46 over the last 5): JIT/feedback warm-up, not a leak. A leak at the old per-open slope (~0.16 MB) would show 1.6 MB over 10 opens."
+  },
   "perf-long-thread.replayMsP95": {
     "max": 150,
     "unit": "ms",
     "hard": false,
     "note": "Not tightened (median 95.3 ms > target/2); spread 1.44 (92-133 ms)."
+  },
+  "perf-long-thread.replayPageMsMax": {
+    "max": 30,
+    "unit": "ms",
+    "hard": false,
+    "note": "Final review M5: the longest single replay page (5000 rows) the server spends without yielding; the whole 69k-row replay used to hold it ~85 ms at once. First measurement 15.8 ms under load average ~16."
   },
   "perf-soak.heapGrowthPct": {
     "max": 10,
@@ -257,6 +279,24 @@
     "max": 0,
     "unit": "count",
     "hard": true
+  },
+  "perf-soak.rendererIdleViewBytes": {
+    "max": 4194304,
+    "unit": "bytes",
+    "hard": false,
+    "note": "Final review I2: the idle views' approximate bytes never exceed IDLE_VIEWS_MAX_BYTES (4 MiB)."
+  },
+  "perf-soak.rendererHiddenViewBytes": {
+    "max": 0,
+    "unit": "bytes",
+    "hard": false,
+    "note": "Final review I2: every panel is closed at the snapshot, so no hidden tab holds a view."
+  },
+  "perf-soak.rendererMediaPathBytes": {
+    "max": 1048576,
+    "unit": "bytes",
+    "hard": false,
+    "note": "Final review I2: the settled-text media-path cache never exceeds MAX_CACHED_TEXT_BYTES (1 MiB)."
   },
   "perf-startup.launchToFcpMs": {
     "max": 900,
