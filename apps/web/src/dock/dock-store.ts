@@ -2,6 +2,7 @@ import { type DockPanelParams, decodeDockPanelParams } from "@aftermath/contract
 import type { DockviewApi, IDockviewPanel } from "dockview-react";
 import { useSyncExternalStore } from "react";
 import { addProject, discardUnsent } from "@/data/store";
+import { closeTerminal, releasePanel } from "@/terminal/terminal-client";
 
 /*
  * The only holder of the `DockviewApi`. Every open/close/convert goes through here, so the
@@ -11,10 +12,16 @@ import { addProject, discardUnsent } from "@/data/store";
 /** The panel and tab component names registered on `DockviewReact`. */
 export const PANEL_COMPONENT = "chat";
 export const TAB_COMPONENT = "chat";
+/** The terminal panel's component and tab component name. */
+export const TERMINAL_COMPONENT = "terminal";
 const PANEL_ID_PREFIX = "p-";
 /** The narrowest a chat panel gets: its composer toolbar still fits (see `four-chats-narrow`). */
 const PANEL_MIN_WIDTH_PX = 280;
 const COMPOSER_INPUT_SELECTOR = '[data-testid="composer-input"]';
+/** The textarea xterm takes its keyboard input from. */
+const XTERM_INPUT_SELECTOR = "textarea.xterm-helper-textarea";
+/** How many frames a terminal focus waits for its xterm to mount. */
+const TERMINAL_FOCUS_MAX_FRAMES = 10;
 
 export type DockSplit = "right" | "below";
 
@@ -34,6 +41,11 @@ let dockApi: DockviewApi | null = null;
 let apiSubscriptions: { dispose(): void }[] = [];
 let snapshot: DockState = EMPTY_STATE;
 const listeners = new Set<() => void>();
+/**
+ * Panels closed by a restore's prune: their PTYs are dead already, so their removal sends no
+ * `CloseTerminal`.
+ */
+const silentRemovals = new Set<string>();
 /** Panels whose composer should take focus once they have mounted. */
 const pendingFocus = new Set<string>();
 /**
@@ -96,6 +108,26 @@ export const dropEmptyGroups = (api: DockviewApi): void => {
   }
 };
 
+/**
+ * A removed terminal panel closes its PTY. A removal is a close: dockview fires nothing here
+ * for a panel moved between groups, so a move keeps its shell.
+ */
+const closeTerminalOnRemove = (panel: IDockviewPanel): void => {
+  const silent = silentRemovals.delete(panel.id);
+  const p = panelParams(panel);
+  if (p?.kind !== "terminal") return;
+  releasePanel(panel.id, p.terminalId);
+  if (!silent && p.terminalId !== undefined) closeTerminal(p.terminalId);
+};
+
+/** The restore's prune closes `panel`: its PTY is dead already, so no `CloseTerminal`. */
+export const closeSilently = (panel: IDockviewPanel): void => {
+  silentRemovals.add(panel.id);
+  panel.api.close();
+  // Cleared by the removal; a close that removed nothing must not leave the id behind.
+  silentRemovals.delete(panel.id);
+};
+
 export const setDockApi = (api: DockviewApi | null): void => {
   if (api === dockApi) return;
   for (const d of apiSubscriptions) d.dispose();
@@ -106,6 +138,7 @@ export const setDockApi = (api: DockviewApi | null): void => {
       api.onDidActivePanelChange(refresh),
       api.onDidAddPanel(refresh),
       api.onDidRemovePanel((panel) => {
+        closeTerminalOnRemove(panel);
         forgetClaimsOf(panel.id);
         pendingFocus.delete(panel.id);
         refresh();
@@ -135,12 +168,21 @@ export const claimThread = (threadId: string, panelId: string): void => {
   claimedThreads.set(threadId, panelId);
 };
 
-const addChatPanel = (api: DockviewApi, params: DockPanelParams, split?: DockSplit): string => {
+const addChatPanel = (api: DockviewApi, params: DockPanelParams, split?: DockSplit): string =>
+  addDockPanel(api, PANEL_COMPONENT, TAB_COMPONENT, params, split);
+
+const addDockPanel = (
+  api: DockviewApi,
+  component: string,
+  tabComponent: string,
+  params: DockPanelParams,
+  split?: DockSplit | "within",
+): string => {
   const id = `${PANEL_ID_PREFIX}${crypto.randomUUID()}`;
   const base = {
     id,
-    component: PANEL_COMPONENT,
-    tabComponent: TAB_COMPONENT,
+    component,
+    tabComponent,
     params,
     minimumWidth: PANEL_MIN_WIDTH_PX,
   };
@@ -245,6 +287,82 @@ export const convertDraft = (panelId: string, threadId: string): void => {
   refresh();
 };
 
+/** Focuses the xterm inside `root` (a mounted terminal panel); false when it is not there yet. */
+export const focusTerminalIn = (root: HTMLElement): boolean => {
+  const input = root.querySelector<HTMLElement>(XTERM_INPUT_SELECTOR);
+  if (input === null) return false;
+  input.focus();
+  return true;
+};
+
+/** Focuses a terminal panel's xterm, waiting a few frames for it to mount. */
+const focusTerminalPanel = (panelId: string): void => {
+  let tries = 0;
+  const attempt = (): void => {
+    const root = document.querySelector<HTMLElement>(
+      `[data-testid="terminal-panel"][data-panel-id="${CSS.escape(panelId)}"]`,
+    );
+    if (root !== null && focusTerminalIn(root)) return;
+    tries += 1;
+    if (tries < TERMINAL_FOCUS_MAX_FRAMES) requestAnimationFrame(attempt);
+  };
+  attempt();
+};
+
+export const openTerminal = (opts: {
+  projectId: string;
+  threadId?: string;
+  split?: DockSplit | "within";
+}): void => {
+  const api = dockApi;
+  if (api === null) return;
+  const params: DockPanelParams = {
+    kind: "terminal",
+    projectId: opts.projectId,
+    ...(opts.threadId === undefined ? {} : { threadId: opts.threadId }),
+  };
+  addDockPanel(api, TERMINAL_COMPONENT, TERMINAL_COMPONENT, params, opts.split);
+};
+
+/**
+ * ⌘J. On a chat: that project's terminal, activated and focused, or a new one below. On a
+ * terminal: a new terminal tab beside it. On an empty dock: a terminal on `fallbackProjectId`.
+ */
+export const terminalShortcut = (fallbackProjectId?: string): void => {
+  const api = dockApi;
+  if (api === null) return;
+  const active = api.activePanel;
+  const p = panelParams(active);
+  if (active === undefined || p === null) {
+    if (api.panels.length === 0 && fallbackProjectId !== undefined) {
+      openTerminal({ projectId: fallbackProjectId });
+    }
+    return;
+  }
+  if (p.kind === "terminal") {
+    openTerminal({
+      projectId: p.projectId,
+      ...(p.threadId === undefined ? {} : { threadId: p.threadId }),
+      split: "within",
+    });
+    return;
+  }
+  const existing = api.panels.find((panel) => {
+    const q = panelParams(panel);
+    return q?.kind === "terminal" && q.projectId === p.projectId;
+  });
+  if (existing !== undefined) {
+    existing.api.setActive();
+    focusTerminalPanel(existing.id);
+    return;
+  }
+  openTerminal({
+    projectId: p.projectId,
+    ...(p.kind === "thread" ? { threadId: p.threadId } : {}),
+    split: "below",
+  });
+};
+
 /** A no-op on an empty dock. */
 export const closeActivePanel = (): void => {
   dockApi?.activePanel?.api.close();
@@ -263,6 +381,12 @@ export const dockDiagnostics = (): {
   claimedThreads: number;
   pendingFocus: number;
   listeners: number;
-} => ({ claimedThreads: claimedThreads.size, pendingFocus: pendingFocus.size, listeners: listeners.size });
+  silentRemovals: number;
+} => ({
+  claimedThreads: claimedThreads.size,
+  pendingFocus: pendingFocus.size,
+  listeners: listeners.size,
+  silentRemovals: silentRemovals.size,
+});
 
 export const useDockState = (): DockState => useSyncExternalStore(subscribe, () => snapshot);

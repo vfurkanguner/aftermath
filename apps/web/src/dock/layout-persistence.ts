@@ -1,5 +1,6 @@
 import {
   type DockLayout,
+  type DockPanelParams,
   LAYOUT_MAX_BYTES,
   LAYOUT_SAVE_DEBOUNCE_MS,
   LAYOUT_VERSION,
@@ -8,7 +9,15 @@ import {
 import type { DockviewApi, IDockviewPanel, SerializedDockview } from "dockview-react";
 import { Cause, Effect } from "effect";
 import { call, causeTag, isTransportError, onConnected } from "@/data/connection";
-import { PANEL_COMPONENT, TAB_COMPONENT, dropEmptyGroups, panelParams } from "./dock-store";
+import { listTerminalIds } from "@/terminal/terminal-client";
+import {
+  PANEL_COMPONENT,
+  TAB_COMPONENT,
+  TERMINAL_COMPONENT,
+  closeSilently,
+  dropEmptyGroups,
+  panelParams,
+} from "./dock-store";
 
 /*
  * The saved layout. Never logs the layout itself: only outcomes, tags and counts.
@@ -51,11 +60,24 @@ export const layoutBody = (api: DockviewApi): string => JSON.stringify(envelope(
 const GET_LAYOUT_RETRIES = 1;
 
 type Fetched =
-  | { readonly ok: true; readonly layout: DockLayout | null }
+  | {
+      readonly ok: true;
+      readonly layout: DockLayout | null;
+      /** The live PTYs, asked on the connection that answered `GetLayout`. */
+      readonly liveTerminals: ReadonlySet<string>;
+    }
   | { readonly ok: false; readonly tag: string };
 
+const NO_TERMINALS: ReadonlySet<string> = new Set();
+
+interface Answer {
+  readonly layout: DockLayout | null;
+  readonly liveTerminals: ReadonlySet<string>;
+}
+
 /**
- * The saved layout, from the first live connection. A dropped socket is retried on the next
+ * The saved layout and the live PTYs, from the first live connection (one connection for
+ * both, so a server respawned in between cannot vouch for the last one's terminals). A dropped socket is retried on the next
  * connection; a server error or defect is retried once, then reported as a failure, so the
  * restore always ends and autosave always starts.
  */
@@ -73,8 +95,13 @@ const fetchLayout = (): Promise<Fetched> =>
     const dispose = onConnected((client) =>
       client.GetLayout({}).pipe(
         Effect.retry({ times: GET_LAYOUT_RETRIES, while: (e) => !isTransportError(e) }),
+        Effect.flatMap((layout): Effect.Effect<Answer, unknown> =>
+          layout === null
+            ? Effect.succeed({ layout, liveTerminals: NO_TERMINALS })
+            : listTerminalIds(client).pipe(Effect.map((liveTerminals) => ({ layout, liveTerminals }))),
+        ),
         Effect.matchCauseEffect({
-          onSuccess: (layout) => finish({ ok: true, layout }),
+          onSuccess: ({ layout, liveTerminals }) => finish({ ok: true, layout, liveTerminals }),
           onFailure: (cause) =>
             Cause.hasInterruptsOnly(cause) || isTransportError(Cause.squash(cause))
               ? Effect.failCause(cause)
@@ -84,30 +111,48 @@ const fetchLayout = (): Promise<Fetched> =>
     );
   });
 
-/** A panel this build cannot draw: a component name from another phase's build. */
-const unknownComponent = (panel: IDockviewPanel): boolean =>
-  panel.api.component !== PANEL_COMPONENT ||
-  (panel.api.tabComponent !== undefined && panel.api.tabComponent !== TAB_COMPONENT);
+/**
+ * A panel this build cannot draw: a component name from another phase's build, or one that
+ * does not match its params (`terminal` for terminal params, `chat` for drafts and threads).
+ */
+const unknownComponent = (panel: IDockviewPanel, kind: DockPanelParams["kind"]): boolean => {
+  const component = kind === "terminal" ? TERMINAL_COMPONENT : PANEL_COMPONENT;
+  const tab = kind === "terminal" ? TERMINAL_COMPONENT : TAB_COMPONENT;
+  return (
+    panel.api.component !== component ||
+    (panel.api.tabComponent !== undefined && panel.api.tabComponent !== tab)
+  );
+};
 
 /**
- * Drops every panel that cannot be shown: an unknown component, params that do not decode, a thread or project not
- * in `workspace`, and every second panel on the same thread. Only ever run right after a
- * restore: a thread created a moment ago may not be in the workspace stream yet.
+ * Drops every panel that cannot be shown: an unknown component, params that do not decode, a
+ * thread or project not in `workspace`, every second panel on the same thread, and every
+ * terminal whose PTY is not in `liveTerminals` (a renderer reload keeps its terminals; an app
+ * relaunch or a server respawn drops them all). Only ever run right after a restore: a thread
+ * created a moment ago may not be in the workspace stream yet.
  */
-const prune = (api: DockviewApi, workspace: Workspace): number => {
+const prune = (
+  api: DockviewApi,
+  workspace: Workspace,
+  liveTerminals: ReadonlySet<string>,
+): number => {
   const projectIds = new Set(workspace.projects.map((e) => e.project.id));
   const threadIds = new Set(workspace.projects.flatMap((e) => e.threads.map((t) => t.id)));
   const seenThreads = new Set<string>();
   const doomed: IDockviewPanel[] = [];
+  /** Terminals whose PTY is dead already: closed without a `CloseTerminal`. */
+  const deadTerminals: IDockviewPanel[] = [];
   for (const panel of api.panels) {
     const p = panelParams(panel);
-    // Terminal panels are doomed until the terminal task teaches restore about them.
-    if (
-      unknownComponent(panel) ||
-      p === null ||
-      p.kind === "terminal" ||
-      !projectIds.has(p.projectId)
-    ) {
+    if (p === null || unknownComponent(panel, p.kind)) {
+      doomed.push(panel);
+      continue;
+    }
+    if (p.kind === "terminal" && (p.terminalId === undefined || !liveTerminals.has(p.terminalId))) {
+      deadTerminals.push(panel);
+      continue;
+    }
+    if (!projectIds.has(p.projectId)) {
       doomed.push(panel);
       continue;
     }
@@ -120,8 +165,9 @@ const prune = (api: DockviewApi, workspace: Workspace): number => {
     }
   }
   for (const panel of doomed) panel.api.close();
+  for (const panel of deadTerminals) closeSilently(panel);
   dropEmptyGroups(api);
-  return doomed.length;
+  return doomed.length + deadTerminals.length;
 };
 
 const UNSAVED = (outcome: RestoreOutcome): RestoreResult => ({ outcome, persistedBody: null });
@@ -158,7 +204,7 @@ export const restoreLayoutDetailed = async (
     console.warn("[aftermath] layout discarded:", errorName(e));
     return UNSAVED("discarded");
   }
-  const pruned = prune(api, workspace);
+  const pruned = prune(api, workspace, fetched.liveTerminals);
   if (pruned > 0) {
     console.info("[aftermath] layout pruned panels:", pruned);
     return UNSAVED("restored");

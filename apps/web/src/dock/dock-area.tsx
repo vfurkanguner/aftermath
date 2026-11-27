@@ -13,19 +13,23 @@ import { ChatTab } from "./chat-tab";
 import {
   PANEL_COMPONENT,
   TAB_COMPONENT,
+  TERMINAL_COMPONENT,
   activeProjectId,
   addProjectAndOpen,
   closeActivePanel,
   openDraft,
   setDockApi,
+  terminalShortcut,
 } from "./dock-store";
 import { GroupActions } from "./group-actions";
 import { type RestoreResult, restoreLayoutDetailed, startAutosave } from "./layout-persistence";
 import { type ShortcutId, installShortcuts } from "./shortcuts";
+import { TerminalPanel } from "./terminal-panel";
+import { TerminalTab } from "./terminal-tab";
 import { DOCK_THEME } from "./theme";
 
-const COMPONENTS = { [PANEL_COMPONENT]: ChatPanel };
-const TAB_COMPONENTS = { [TAB_COMPONENT]: ChatTab };
+const COMPONENTS = { [PANEL_COMPONENT]: ChatPanel, [TERMINAL_COMPONENT]: TerminalPanel };
+const TAB_COMPONENTS = { [TAB_COMPONENT]: ChatTab, [TERMINAL_COMPONENT]: TerminalTab };
 const TAB_MENU = (_params: GetTabContextMenuItemsParams): BuiltInContextMenuItem[] => [
   "close",
   "closeOthers",
@@ -85,6 +89,11 @@ export function DockArea() {
       installShortcuts((id: ShortcutId) => {
         if (id === "close-tab") {
           closeActivePanel();
+          return;
+        }
+        if (id === "terminal") {
+          // On an empty dock: the first project's terminal, or nothing without a project.
+          terminalShortcut(workspaceRef.current?.projects[0]?.project.id);
           return;
         }
         const projectId = activeProjectId() ?? workspaceRef.current?.projects[0]?.project.id;

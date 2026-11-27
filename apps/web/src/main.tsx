@@ -6,6 +6,7 @@ import { App } from "./app";
 import { installDiagnostics } from "./diagnostics";
 import "dockview-react/dist/styles/dockview.css";
 import "./dock/dock.css";
+import "@xterm/xterm/css/xterm.css";
 import "./styles.css";
 
 const root = document.getElementById("root");
