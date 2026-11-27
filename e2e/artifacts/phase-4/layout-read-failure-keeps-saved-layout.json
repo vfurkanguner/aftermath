@@ -1,0 +1,13 @@
+{
+  "storedBeforeFailure": {
+    "panels": 1,
+    "namesThreadA": true
+  },
+  "readFailedLogged": "[aftermath] layout read failed",
+  "rowUnchangedAfterIdle": true,
+  "rowUnchangedAfterQuit": true,
+  "savedAfterOwnerChange": {
+    "version": 1,
+    "panels": 1
+  }
+}

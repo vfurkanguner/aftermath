@@ -22,7 +22,8 @@ export interface RestoreResult {
   /**
    * The body of the dock as it now stands when that is exactly what the server holds (an
    * unpruned restore, or an empty dock with nothing saved); otherwise `null`, so the dock
-   * counts as unsaved. Pass it to `startAutosave`.
+   * counts as unsaved. After a `failed` read it is the dock as it stands, so nothing is saved
+   * until the layout changes. Pass it to `startAutosave`.
    */
   readonly persistedBody: string | null;
 }
@@ -127,7 +128,10 @@ export const restoreLayoutDetailed = async (
   const fetched = await fetchLayout();
   if (!fetched.ok) {
     console.warn("[aftermath] layout read failed:", fetched.tag);
-    return UNSAVED("failed");
+    // The server may still hold a good layout. The dock as it stands counts as saved, so
+    // neither autosave nor `pagehide` writes anything until the owner changes the layout:
+    // a transient read failure never replaces the stored layout with this (empty) dock.
+    return { outcome: "failed", persistedBody: layoutBody(api) };
   }
   const layout = fetched.layout;
   if (layout === null) {

@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, rmSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import {
   activeTab,
@@ -93,6 +94,14 @@ const LONG_PARAGRAPHS = Array.from(
 );
 const INTERRUPTED_BY_RESTART = "Interrupted — the app restarted";
 const DISCARDED_LOG = "[aftermath] layout discarded";
+const READ_FAILED_LOG = "[aftermath] layout read failed";
+/** The app's database file and its one layout row (the helpers keep these private). */
+const DB_FILE = "aftermath.db";
+const LAYOUT_ROW_ID = "main";
+/** A non-numeric `version` passes SQLite but fails the server's row decode: `GetLayout` errors. */
+const UNDECODABLE_VERSION = "not-a-number";
+/** Well past the 500 ms save debounce and a save round trip. */
+const NO_SAVE_AFTER_FAILED_READ_MS = 3_000;
 const UNREADABLE_LOG = "[server] stored layout unreadable";
 const CLOSE_WINDOW_ACCELERATOR = "Shift+CmdOrCtrl+W";
 const FORBIDDEN_ACCELERATORS = ["Cmd+\\", "Cmd+Shift+\\", "Cmd+T", "Cmd+W", "Cmd+B", "Cmd+J"];
@@ -1388,6 +1397,63 @@ test("layout-corrupt-falls-back", async () => {
   evidence("layout-corrupt-falls-back", {
     badShape: second.output().includes(DISCARDED_LOG) ? DISCARDED_LOG : null,
     badVersion: third.output().includes(UNREADABLE_LOG) ? UNREADABLE_LOG : null,
+  });
+});
+
+test("layout-read-failure-keeps-saved-layout", async () => {
+  test.setTimeout(LONG_TEST_TIMEOUT_MS);
+  const dataDir = sharedDataDir();
+  const first = await chat({ dataDir });
+  await addProject(first, repo());
+  const a = (await echoThread(first.page, "echo a")).threadId;
+  await settledLayout(dataDir, (row) => bodyNames(row, a) && panelCountOf(row) === 1);
+  await first.app.close();
+  const saved = layoutRow(dataDir)!;
+  expect(bodyNames(saved, a)).toBe(true);
+
+  // Every GetLayout now fails on the server (a row decode defect, answered as DbError).
+  const db = new DatabaseSync(join(dataDir, DB_FILE));
+  try {
+    db.prepare("UPDATE layouts SET version = ? WHERE id = ?").run(UNDECODABLE_VERSION, LAYOUT_ROW_ID);
+  } finally {
+    db.close();
+  }
+  const broken = layoutRow(dataDir)!;
+  expect(broken.version).toBe(UNDECODABLE_VERSION);
+
+  const second = await chatWithRendererLog(dataDir);
+  await expect(second.page.getByTestId("project-row")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  await expect.poll(() => second.output().includes(READ_FAILED_LOG), { timeout: UI_TIMEOUT_MS }).toBe(true);
+  await expect(second.page.getByTestId("dock-group")).toHaveCount(0);
+  await screenshot(second.page, "layout-read-failure-keeps-saved-layout", "read-failed");
+  // Neither autosave nor reconnect writes the empty dock over the stored layout.
+  await second.page.waitForTimeout(NO_SAVE_AFTER_FAILED_READ_MS);
+  expect(layoutRow(dataDir)).toEqual(broken);
+  // Nor does `pagehide` when the window closes.
+  await second.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
+  await second.app.close();
+  const afterQuit = layoutRow(dataDir);
+  expect(afterQuit).toEqual(broken);
+
+  // Positive control: once the owner changes the layout, saving works again.
+  const third = await chatWithRendererLog(dataDir);
+  await expect(third.page.getByTestId("project-row")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  await expect.poll(() => third.output().includes(READ_FAILED_LOG), { timeout: UI_TIMEOUT_MS }).toBe(true);
+  expect(layoutRow(dataDir)).toEqual(broken);
+  await third.page.getByTestId("new-chat").click();
+  await expect(draftPanels(third.page)).toHaveCount(1);
+  const resaved = await waitForSavedLayout(
+    dataDir,
+    (row) => row.version === 1 && panelCountOf(row) === 1 && !bodyNames(row, a),
+    LAYOUT_SAVE_TIMEOUT_MS,
+  );
+  await screenshot(third.page, "layout-read-failure-keeps-saved-layout", "owner-change-saves");
+  evidence("layout-read-failure-keeps-saved-layout", {
+    storedBeforeFailure: { panels: panelCountOf(saved), namesThreadA: bodyNames(saved, a) },
+    readFailedLogged: READ_FAILED_LOG,
+    rowUnchangedAfterIdle: true,
+    rowUnchangedAfterQuit: JSON.stringify(afterQuit) === JSON.stringify(broken),
+    savedAfterOwnerChange: { version: resaved.version, panels: panelCountOf(resaved) },
   });
 });
 
