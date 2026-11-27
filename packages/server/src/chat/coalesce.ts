@@ -46,7 +46,7 @@ type Item<E> =
   | { readonly _tag: "fail"; readonly cause: Cause.Cause<E> }
   | { readonly _tag: "stop" };
 
-interface Window<E> {
+interface OpenGroup<E> {
   readonly items: Array<Item<E>>;
   /** A non-delta event, a failure or the stop marker closed the window: it goes out now. */
   closed: boolean;
@@ -55,12 +55,12 @@ interface Window<E> {
 /** One window, closed early by anything that is not a delta. */
 const deltaWindow = <E>() =>
   Sink.fold(
-    (): Window<E> => ({ items: [], closed: false }),
-    (window: Window<E>) => !window.closed && window.items.length < GROUP_MAX,
-    (window: Window<E>, item: Item<E>) => {
-      window.items.push(item);
-      if (item._tag !== "event" || !isDelta(item.event)) window.closed = true;
-      return Effect.succeed(window);
+    (): OpenGroup<E> => ({ items: [], closed: false }),
+    (open: OpenGroup<E>) => !open.closed && open.items.length < GROUP_MAX,
+    (open: OpenGroup<E>, item: Item<E>) => {
+      open.items.push(item);
+      if (item._tag !== "event" || !isDelta(item.event)) open.closed = true;
+      return Effect.succeed(open);
     },
   );
 
@@ -73,11 +73,11 @@ export interface CoalescedGroup {
   readonly stopped: boolean;
 }
 
-const toGroup = <E>(window: Window<E>, maxChars: number) => {
+const toGroup = <E>(open: OpenGroup<E>, maxChars: number) => {
   const events: AgentEvent[] = [];
   let stopped = false;
   let cause: Cause.Cause<E> | undefined;
-  for (const item of window.items) {
+  for (const item of open.items) {
     if (item._tag === "event") events.push(item.event);
     else if (item._tag === "stop") stopped = true;
     else cause = item.cause;
@@ -115,8 +115,8 @@ export const coalesceAgentGroups =
           });
     return withStop.pipe(
       Stream.aggregateWithin(deltaWindow<E>(), Schedule.spaced(windowMs)),
-      Stream.flatMap((window) => {
-        const { group, cause } = toGroup(window, maxChars);
+      Stream.flatMap((open) => {
+        const { group, cause } = toGroup(open, maxChars);
         const out = Stream.make(group);
         return cause === undefined ? out : Stream.concat(out, Stream.failCause(cause));
       }),
