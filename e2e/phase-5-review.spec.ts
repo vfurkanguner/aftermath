@@ -21,6 +21,8 @@ import { createReporter } from "./helpers/report";
  *    more than the 2 MB budget, and a file evicted far up loads again when scrolled back to.
  *  - review-column-keeps-turn-list: opening the side column while a turn streams keeps the
  *    conversation pinned to the bottom; a reader scrolled up stays where they were.
+ *  - turn-end-keeps-scroll: in a plain (unvirtualized) list with the column closed, a turn's end
+ *    never jumps a reader who follows the bottom, and never moves one who scrolled up.
  */
 
 const PHASE = "phase-5";
@@ -53,6 +55,15 @@ const BOTTOM_SLACK_PX = 4;
 const FOLLOW_SAMPLE_MS = 100;
 const MIN_FOLLOW_SAMPLES = 3;
 const SCROLL_UP_PX = 600;
+/** After a turn ends, the follow reaches the bottom within this. */
+const TURN_END_SETTLE_MS = 1_000;
+/**
+ * No frame after a turn's end may sit further from the bottom than this: the follow's own lag
+ * while streaming (40–130 px), never a jump (532 px before the fix).
+ */
+const TURN_END_MAX_FROM_BOTTOM_PX = 160;
+/** A reader scrolled up may be moved by at most this when the turn ends. */
+const READER_MOVE_MAX_PX = 2;
 /** Something unique in a file's content: it must never reach the console. */
 const SECRET = "PATCH_TEXT_MARKER_6f1d";
 /** U+202E RIGHT-TO-LEFT OVERRIDE inside a file name. */
@@ -209,6 +220,47 @@ function logScroll(panel: Locator): Promise<{ top: number; fromBottom: number; c
     if (!(el instanceof HTMLElement)) throw new Error("no log scroll element");
     return { top: el.scrollTop, fromBottom: el.scrollHeight - el.clientHeight - el.scrollTop, client: el.clientHeight };
   });
+}
+
+type ScrollFrame = { t: number; top: number; fromBottom: number; state: string };
+
+/** Records the log's scroll state and the last turn's state at every frame, from now on. */
+function recordScrollFrames(panel: Locator): Promise<void> {
+  return panel.evaluate((root) => {
+    const el = root.querySelector('[role="log"]')?.firstElementChild;
+    if (!(el instanceof HTMLElement)) throw new Error("no log scroll element");
+    const w = window as unknown as { __scrollFrames?: unknown[]; __scrollFramesStop?: boolean };
+    const frames: unknown[] = [];
+    w.__scrollFrames = frames;
+    w.__scrollFramesStop = false;
+    const t0 = performance.now();
+    const tick = () => {
+      const last = [...root.querySelectorAll<HTMLElement>("[data-turn-state]")].at(-1);
+      frames.push({
+        t: Math.round(performance.now() - t0),
+        top: el.scrollTop,
+        fromBottom: el.scrollHeight - el.clientHeight - el.scrollTop,
+        state: last?.dataset.turnState ?? "",
+      });
+      if (!w.__scrollFramesStop) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
+function stopScrollFrames(page: Page): Promise<ScrollFrame[]> {
+  return page.evaluate(() => {
+    const w = window as unknown as { __scrollFrames?: ScrollFrame[]; __scrollFramesStop?: boolean };
+    w.__scrollFramesStop = true;
+    return w.__scrollFrames ?? [];
+  });
+}
+
+/** The frames from the first one whose last turn is no longer running. */
+function framesAfterTurnEnd(frames: ScrollFrame[]): ScrollFrame[] {
+  const end = frames.findIndex((f) => f.state !== "running");
+  expect(end).toBeGreaterThan(0);
+  return frames.slice(end);
 }
 
 /** A repo with `MANY_FILES` committed files, each with every line changed in the working tree. */
@@ -405,9 +457,13 @@ test("review-column-keeps-turn-list", async () => {
     await sleep(FOLLOW_SAMPLE_MS);
   }
   await screenshot(page, "review-column-keeps-turn-list", "stream-done");
-  const pinned = await logScroll(panel);
   expect(follow.length).toBeGreaterThan(MIN_FOLLOW_SAMPLES);
   for (const fromBottom of follow) expect(fromBottom).toBeLessThan(client);
+  // The turn's end leaves the view at the bottom (it used to land 1132 px up with the column open).
+  await expect
+    .poll(async () => (await logScroll(panel)).fromBottom, { timeout: TURN_END_SETTLE_MS })
+    .toBeLessThanOrEqual(BOTTOM_SLACK_PX);
+  const pinned = await logScroll(panel);
 
   // 2. A reader scrolled up is not moved to the bottom by opening the column.
   await stat(panel).click();
@@ -446,7 +502,6 @@ test("review-column-keeps-turn-list", async () => {
   evidence("review-column-keeps-turn-list", {
     followFromBottom: follow,
     followClientHeight: client,
-    // Recorded, not asserted: the turn list's own turn-end settle (phase 4b) leaves the view here.
     turnEndFromBottom: pinned.fromBottom,
     scrolledUpFromBottom: up.fromBottom,
     afterOpenFromBottom: after.fromBottom,
@@ -454,6 +509,61 @@ test("review-column-keeps-turn-list", async () => {
   });
   expect(after.fromBottom).toBeGreaterThan(BOTTOM_SLACK_PX);
   expect(anchorStillVisible).toBe(true);
+});
+
+test("turn-end-keeps-scroll", async () => {
+  const r = repo();
+  const { page, panel } = await openThread(r);
+  const input = panel.getByTestId("composer-input");
+
+  // 1. Following the bottom (plain list, review column closed): the turn's end never jumps.
+  await input.fill("stream-long one");
+  await panel.getByTestId("composer-send").click();
+  await expect(panel.getByTestId("composer-stop")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  await expect(panel.locator("[data-virtual-turns]")).toHaveCount(0);
+  await expect(panel.getByTestId("review-pane")).toHaveCount(0);
+  await recordScrollFrames(panel);
+  await expect(panel.getByTestId("composer-stop")).toHaveCount(0, { timeout: STREAM_DONE_TIMEOUT_MS });
+  await expect
+    .poll(async () => (await logScroll(panel)).fromBottom, { timeout: TURN_END_SETTLE_MS })
+    .toBeLessThanOrEqual(BOTTOM_SLACK_PX);
+  const pinnedFrames = framesAfterTurnEnd(await stopScrollFrames(page));
+  const pinnedWorst = Math.max(...pinnedFrames.map((f) => f.fromBottom));
+  await screenshot(page, "turn-end-keeps-scroll", "pinned-after-end");
+
+  // 2. A reader scrolled up mid-stream is not moved when the turn ends.
+  await input.fill("stream-long two");
+  await panel.getByTestId("composer-send").click();
+  await expect(panel.getByTestId("composer-stop")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  await expect(panel.getByTestId("message-assistant")).toHaveCount(3, { timeout: UI_TIMEOUT_MS });
+  const log = panel.locator('[role="log"]');
+  const lb = (await log.boundingBox())!;
+  await page.mouse.move(lb.x + lb.width / 2, lb.y + lb.height / 2);
+  await page.mouse.wheel(0, -SCROLL_UP_PX);
+  await sleep(SETTLE_MS);
+  // Still streaming, or the case is not the one under test.
+  await expect(panel.getByTestId("composer-stop")).toHaveCount(1);
+  await recordScrollFrames(panel);
+  await expect(panel.getByTestId("composer-stop")).toHaveCount(0, { timeout: STREAM_DONE_TIMEOUT_MS });
+  await sleep(TURN_END_SETTLE_MS);
+  const readerFrames = await stopScrollFrames(page);
+  const readerTop = readerFrames[0]!.top;
+  const readerAfterEnd = framesAfterTurnEnd(readerFrames);
+  const readerWorstMove = Math.max(...readerAfterEnd.map((f) => Math.abs(f.top - readerTop)));
+  const readerEnd = await logScroll(panel);
+  await screenshot(page, "turn-end-keeps-scroll", "reader-after-end");
+
+  evidence("turn-end-keeps-scroll", {
+    pinnedFramesAfterEnd: pinnedFrames.length,
+    pinnedWorstFromBottom: Math.round(pinnedWorst),
+    readerTopBeforeEnd: Math.round(readerTop),
+    readerFramesAfterEnd: readerAfterEnd.length,
+    readerWorstMove: Math.round(readerWorstMove),
+    readerEndFromBottom: Math.round(readerEnd.fromBottom),
+  });
+  expect(pinnedWorst).toBeLessThan(TURN_END_MAX_FROM_BOTTOM_PX);
+  expect(readerEnd.fromBottom).toBeGreaterThan(SCROLL_UP_PX / 2);
+  expect(readerWorstMove).toBeLessThanOrEqual(READER_MOVE_MAX_PX);
 });
 
 test("review-patch-cache-capped", async () => {

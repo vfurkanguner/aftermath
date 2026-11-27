@@ -118,10 +118,18 @@
  * was ever on screen keeps its exact height; the length is only a first estimate for a turn
  * of a reopened thread that has never been rendered. The running turn is always rendered:
  * stick-to-bottom measures it as it grows.
+ *
+ * Every turn, the running one included, carries `contain-intrinsic-size: auto`, so the browser
+ * remembers its rendered size all along. That size counts only once the turn finishes and
+ * gains `content-visibility: auto`. Without it, the frame where a turn ends laid it out at the
+ * 600 px estimate before deciding it was on screen. The bottom fell by the difference, and
+ * stick-to-bottom took the clamped scroll as the reader's own (the turn-end jump: 532 px).
  */
+[data-turn-state] {
+  contain-intrinsic-size: auto 600px;
+}
 [data-turn-state]:not([data-turn-state="running"]) {
   content-visibility: auto;
-  contain-intrinsic-size: auto 600px;
 }
 
 /*
