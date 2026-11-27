@@ -120,6 +120,7 @@ export interface StartThreadInput {
   model: string;
   permissionMode?: PermissionMode;
   text: string;
+  attachmentIds?: string[];
 }
 
 /** Text of a first message whose send failed after its thread was created. */
@@ -130,6 +131,10 @@ export const takeUnsent = (threadId: string): string | null => {
   unsent.delete(threadId);
   return text;
 };
+
+/** The `attachmentIds` key only when there are ids, so a text-only send is unchanged on the wire. */
+const withAttachments = (ids: readonly string[] | undefined) =>
+  ids !== undefined && ids.length > 0 ? { attachmentIds: [...ids] } : {};
 
 export type StartThreadResult =
   | { status: "failed" }
@@ -152,7 +157,7 @@ export const startThread = async (input: StartThreadInput): Promise<StartThreadR
     return { status: "failed" };
   }
   const threadId = created.value.id;
-  const sent = await call((c) => c.SendMessage({ threadId, text: input.text }));
+  const sent = await call((c) => c.SendMessage({ threadId, text: input.text, ...withAttachments(input.attachmentIds) }));
   const ok = sent.ok || (await sendLanded(threadId, input.text, 0, sent.error));
   if (!ok) {
     fail("Could not send message", sent.error);
@@ -163,10 +168,14 @@ export const startThread = async (input: StartThreadInput): Promise<StartThreadR
   return { status: "created", threadId, sent: ok };
 };
 
-export const send = async (threadId: string, text: string): Promise<boolean> => {
+export const send = async (
+  threadId: string,
+  text: string,
+  attachmentIds: string[] = [],
+): Promise<boolean> => {
   set({ error: null });
   const turnsBefore = turnCount(threadId);
-  const r = await call((c) => c.SendMessage({ threadId, text }));
+  const r = await call((c) => c.SendMessage({ threadId, text, ...withAttachments(attachmentIds) }));
   if (r.ok) return true;
   if (await sendLanded(threadId, text, turnsBefore, r.error)) return true;
   fail("Could not send message", r.error);

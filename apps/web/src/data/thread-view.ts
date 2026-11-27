@@ -1,4 +1,4 @@
-import type { ThreadEvent } from "@aftermath/contracts";
+import type { StoredAttachmentRef, ThreadEvent } from "@aftermath/contracts";
 
 export type TurnState = "running" | "completed" | "failed" | "interrupted";
 export type Decision = "approve" | "approve-always" | "deny" | "cancelled";
@@ -29,6 +29,8 @@ export type PartView =
 export interface TurnView {
   turnId: string;
   userText: string;
+  /** Attachments of the user message; `mime` is the stored (sniffed) type as a plain string. */
+  userAttachments: StoredAttachmentRef[];
   state: TurnState;
   error: string | null;
   interruptedBy: "user" | "app-restart" | null;
@@ -47,6 +49,7 @@ export const emptyThreadView: ThreadView = { lastSeq: 0, turns: [], sessionId: n
 const newTurn = (turnId: string): TurnView => ({
   turnId,
   userText: "",
+  userAttachments: [],
   state: "running",
   error: null,
   interruptedBy: null,
@@ -82,7 +85,11 @@ export const foldThread = (view: ThreadView, e: ThreadEvent): ThreadView => {
   });
   switch (body.type) {
     case "user-message":
-      return update((t) => ({ ...t, userText: body.text }));
+      return update((t) => ({
+        ...t,
+        userText: body.text,
+        userAttachments: [...(body.attachments ?? [])],
+      }));
     case "turn-started":
       return update((t) => t);
     case "text-delta":

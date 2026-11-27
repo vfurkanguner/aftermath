@@ -9,8 +9,8 @@ const DEV_PORT = 5173;
 const COMMON_CSP = [
   "default-src 'self'",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob:",
-  "media-src 'self' blob:",
+  "img-src 'self' data: blob: http://127.0.0.1:*",
+  "media-src 'self' blob: http://127.0.0.1:*",
   "object-src 'none'",
   "base-uri 'none'",
   "frame-src 'none'",
