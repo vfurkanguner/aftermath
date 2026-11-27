@@ -73,6 +73,10 @@ const walk = (absolute: string, budget: { hops: number }): string => {
   for (const part of absolute.slice(root.length).split(sep)) {
     if (part === "" || part === ".") continue;
     if (part === PARENT) {
+      // `..` out of a missing directory would climb back into existing ones, where a
+      // later component may be a (dangling) symlink we would no longer follow, and a
+      // tool's `mkdir -p` makes the missing part real. Fail closed: the owner decides.
+      if (!exists) throw new Error("`..` after a missing component");
       current = dirname(current);
       continue;
     }
