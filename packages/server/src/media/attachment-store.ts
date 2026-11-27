@@ -1,0 +1,400 @@
+import { randomUUID } from "node:crypto";
+import { chmodSync, mkdirSync, realpathSync } from "node:fs";
+import { appendFile, lstat, open, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  AttachmentRejected,
+  type AttachmentRef,
+  type AttachmentRejectedReason,
+  DbError,
+  MAX_ATTACHMENTS_PER_MESSAGE,
+  MEDIA_TYPES,
+  type MediaKind,
+  type MediaMime,
+  StorageError,
+  type TurnAttachment,
+  UPLOAD_CHUNK_BYTES,
+  maxBytesFor,
+  mediaKindOf,
+} from "@aftermath/contracts";
+import { Context, Effect, Layer, Option, Semaphore } from "effect";
+import { SqlClient } from "effect/sql";
+import { ATTACHMENTS_DIR, PARTIAL_DIR, PENDING_TTL_MS, UPLOAD_IDLE_MS } from "../config.js";
+import * as Attachments from "../db/attachments.js";
+import { SNIFF_BYTES, sniffHead } from "./sniff.js";
+
+/** Owner-only: nobody else on the machine may list or read the attachments. */
+const DIR_MODE = 0o700;
+const FILE_MODE = 0o600;
+/** Fixed text (never a path or a name): what a client and the log see of a filesystem failure. */
+const STORAGE_MESSAGE = "A storage error occurred.";
+const DB_MESSAGE = "A database error occurred.";
+
+const log = (line: string) => Effect.sync(() => console.error(`[server] ${line}`));
+
+const errorCode = (error: unknown): string =>
+  typeof error === "object" && error !== null && "code" in error
+    ? String((error as { code: unknown }).code)
+    : "unknown";
+
+/** A filesystem promise as a typed StorageError; only the error code is logged. */
+const storage = <A>(what: string, run: () => Promise<A>): Effect.Effect<A, StorageError> =>
+  Effect.tryPromise({ try: run, catch: errorCode }).pipe(
+    Effect.catch((code) =>
+      log(`attachment ${what} failed: ${code}`).pipe(
+        Effect.andThen(Effect.fail(new StorageError({ message: STORAGE_MESSAGE }))),
+      ),
+    ),
+  );
+
+/** Best effort: a missing file is fine, any other failure is left for the next boot's GC. */
+const removeQuietly = (path: string): Promise<boolean> =>
+  unlink(path).then(
+    () => true,
+    () => false,
+  );
+
+const isMediaMime = (mime: string): mime is MediaMime => Object.hasOwn(MEDIA_TYPES, mime);
+
+const rejected = (
+  reason: AttachmentRejectedReason,
+  kind: MediaKind | null,
+  attachmentId?: string,
+): AttachmentRejected =>
+  new AttachmentRejected(
+    attachmentId === undefined ? { reason, kind } : { reason, kind, attachmentId },
+  );
+
+interface Upload {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: MediaKind;
+  readonly size: number;
+  readonly partialPath: string;
+  received: number;
+  /** One operation at a time per upload: chunks never interleave with a commit. */
+  readonly lock: Semaphore.Semaphore;
+  timer: ReturnType<typeof setTimeout> | undefined;
+}
+
+export interface AttachmentStoreShape {
+  /** Realpath of `<dataDir>/attachments`. */
+  readonly dir: string;
+  readonly begin: (p: {
+    readonly name: string;
+    readonly mime: string;
+    readonly size: number;
+  }) => Effect.Effect<{ readonly attachmentId: string }, AttachmentRejected | StorageError>;
+  readonly append: (p: {
+    readonly attachmentId: string;
+    readonly offset: number;
+    readonly bytes: Uint8Array;
+  }) => Effect.Effect<void, AttachmentRejected | StorageError>;
+  readonly commit: (
+    attachmentId: string,
+  ) => Effect.Effect<AttachmentRef, AttachmentRejected | StorageError | DbError>;
+  readonly discard: (attachmentId: string) => Effect.Effect<void, StorageError>;
+  /**
+   * Validates and binds pending attachments to a turn, atomically. Ids are de-duplicated
+   * (first wins) before the limit applies. Nothing is bound when any id is rejected.
+   */
+  readonly bindForTurn: (
+    ids: ReadonlyArray<string>,
+    threadId: string,
+    turnId: string,
+  ) => Effect.Effect<ReadonlyArray<TurnAttachment>, AttachmentRejected>;
+  /** Returns a turn's attachments to pending: the turn they were bound to never started. */
+  readonly unbindTurn: (turnId: string) => Effect.Effect<void>;
+  /** Boot only, before the listener: partial uploads, expired pending rows, orphan files. */
+  readonly collectGarbage: Effect.Effect<number>;
+}
+
+/** Attachment uploads and their files. DB failures in `discard`/`bind` surface as defects. */
+export class AttachmentStore extends Context.Service<AttachmentStore, AttachmentStoreShape>()(
+  "aftermath/AttachmentStore",
+) {}
+
+const ensureDir = (path: string): string => {
+  mkdirSync(path, { recursive: true, mode: DIR_MODE });
+  chmodSync(path, DIR_MODE);
+  return realpathSync.native(path);
+};
+
+export const attachmentStoreLayer = (dataDir: string) =>
+  Layer.effect(
+    AttachmentStore,
+    Effect.gen(function* () {
+      const db = yield* Effect.context<SqlClient.SqlClient>();
+      const sql = Context.get(db, SqlClient.SqlClient);
+      const withDb = Effect.provideContext(db);
+
+      const dir = yield* Effect.try({
+        try: () => ensureDir(join(dataDir, ATTACHMENTS_DIR)),
+        catch: (cause) => new Error(`attachments dir: ${errorCode(cause)}`),
+      });
+      const partialDir = yield* Effect.try({
+        try: () => ensureDir(join(dir, PARTIAL_DIR)),
+        catch: (cause) => new Error(`partial uploads dir: ${errorCode(cause)}`),
+      });
+
+      const uploads = new Map<string, Upload>();
+
+      const drop = (upload: Upload): Promise<boolean> => {
+        if (upload.timer !== undefined) clearTimeout(upload.timer);
+        if (uploads.get(upload.id) === upload) uploads.delete(upload.id);
+        return removeQuietly(upload.partialPath);
+      };
+
+      const armIdleTimer = (upload: Upload) => {
+        if (upload.timer !== undefined) clearTimeout(upload.timer);
+        upload.timer = setTimeout(() => {
+          void drop(upload).then(() => console.error(`[server] upload ${upload.id} dropped: idle`));
+        }, UPLOAD_IDLE_MS);
+        upload.timer.unref();
+      };
+
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          for (const upload of uploads.values()) {
+            if (upload.timer !== undefined) clearTimeout(upload.timer);
+          }
+          uploads.clear();
+        }),
+      );
+
+      /** A rejection on a known upload ends it: the client starts over with a new Begin. */
+      const reject = (upload: Upload, reason: AttachmentRejectedReason, kind: MediaKind | null) =>
+        Effect.promise(() => drop(upload)).pipe(
+          Effect.andThen(log(`upload ${upload.id} rejected: ${reason}`)),
+          Effect.andThen(Effect.fail(rejected(reason, kind, upload.id))),
+        );
+
+      const withUpload = <A, E>(
+        attachmentId: string,
+        f: (upload: Upload) => Effect.Effect<A, E>,
+      ): Effect.Effect<A, E | AttachmentRejected> =>
+        Effect.suspend((): Effect.Effect<A, E | AttachmentRejected> => {
+          const upload = uploads.get(attachmentId);
+          if (upload === undefined) {
+            return Effect.fail(rejected("unknown", null, attachmentId));
+          }
+          return Semaphore.withPermit(
+            upload.lock,
+            Effect.suspend((): Effect.Effect<A, E | AttachmentRejected> =>
+              // Dropped (idle, discarded, rejected) while this call waited for the lock.
+              uploads.get(attachmentId) === upload
+                ? f(upload)
+                : Effect.fail(rejected("unknown", null, attachmentId)),
+            ),
+          );
+        });
+
+      const begin: AttachmentStoreShape["begin"] = ({ name, mime, size }) =>
+        Effect.gen(function* () {
+          if (!isMediaMime(mime)) return yield* Effect.fail(rejected("unsupported-type", null));
+          const kind = mediaKindOf(mime);
+          if (kind === null) return yield* Effect.fail(rejected("unsupported-type", null));
+          if (size > maxBytesFor(kind)) return yield* Effect.fail(rejected("too-large", kind));
+          const id = randomUUID();
+          const partialPath = join(partialDir, id);
+          yield* storage("begin", () => writeFile(partialPath, new Uint8Array(0), { flag: "wx", mode: FILE_MODE }));
+          const upload: Upload = {
+            id,
+            name,
+            kind,
+            size,
+            partialPath,
+            received: 0,
+            lock: Semaphore.makeUnsafe(1),
+            timer: undefined,
+          };
+          uploads.set(id, upload);
+          armIdleTimer(upload);
+          yield* log(`upload ${id} begun: ${kind}, ${size} bytes`);
+          return { attachmentId: id };
+        });
+
+      const append: AttachmentStoreShape["append"] = ({ attachmentId, offset, bytes }) =>
+        withUpload(attachmentId, (upload) =>
+          Effect.gen(function* () {
+            if (offset !== upload.received) return yield* reject(upload, "unknown", upload.kind);
+            if (bytes.byteLength > UPLOAD_CHUNK_BYTES || upload.received + bytes.byteLength > upload.size) {
+              return yield* reject(upload, "too-large", upload.kind);
+            }
+            yield* storage("append", () => appendFile(upload.partialPath, bytes)).pipe(
+              Effect.tapError(() => Effect.promise(() => drop(upload))),
+            );
+            upload.received += bytes.byteLength;
+            armIdleTimer(upload);
+          }),
+        );
+
+      /** The head of the partial file, read from its open fd, plus the size on disk. */
+      const readHead = (path: string) =>
+        storage("read", async () => {
+          const handle = await open(path, "r");
+          try {
+            const stats = await handle.stat();
+            const head = new Uint8Array(Math.min(SNIFF_BYTES, stats.size));
+            const { bytesRead } = await handle.read(head, 0, head.byteLength, 0);
+            return { head: head.subarray(0, bytesRead), size: stats.size };
+          } finally {
+            await handle.close();
+          }
+        });
+
+      const commit: AttachmentStoreShape["commit"] = (attachmentId) =>
+        withUpload(attachmentId, (upload) =>
+          Effect.gen(function* () {
+            if (upload.received !== upload.size) return yield* reject(upload, "incomplete", upload.kind);
+            const { head, size } = yield* readHead(upload.partialPath).pipe(
+              Effect.tapError(() => Effect.promise(() => drop(upload))),
+            );
+            if (size !== upload.size) return yield* reject(upload, "incomplete", upload.kind);
+            const sniffed = yield* Effect.promise(() => sniffHead(head));
+            if (sniffed === null) return yield* reject(upload, "unsupported-type", null);
+            if (sniffed.kind !== upload.kind) return yield* reject(upload, "type-mismatch", sniffed.kind);
+
+            const fileName = `${upload.id}.${MEDIA_TYPES[sniffed.mime]}`;
+            const finalPath = join(dir, fileName);
+            yield* storage("commit", () => rename(upload.partialPath, finalPath)).pipe(
+              Effect.tapError(() => Effect.promise(() => drop(upload))),
+            );
+            if (upload.timer !== undefined) clearTimeout(upload.timer);
+            uploads.delete(upload.id);
+            const ref: AttachmentRef = {
+              id: upload.id,
+              name: upload.name,
+              mime: sniffed.mime,
+              kind: sniffed.kind,
+              size: upload.size,
+            };
+            yield* Attachments.insertPending({ ...ref, fileName }).pipe(
+              withDb,
+              Effect.catchDefect(() =>
+                Effect.promise(() => removeQuietly(finalPath)).pipe(
+                  Effect.andThen(log(`upload ${upload.id} commit failed (database)`)),
+                  Effect.andThen(Effect.fail(new DbError({ message: DB_MESSAGE }))),
+                ),
+              ),
+            );
+            yield* log(`upload ${upload.id} committed: ${sniffed.kind}, ${upload.size} bytes`);
+            return ref;
+          }),
+        );
+
+      const discard: AttachmentStoreShape["discard"] = (attachmentId) =>
+        Effect.gen(function* () {
+          const upload = uploads.get(attachmentId);
+          if (upload !== undefined) {
+            yield* Effect.promise(() => drop(upload));
+            yield* log(`upload ${attachmentId} discarded`);
+            return;
+          }
+          const row = yield* Attachments.get(attachmentId).pipe(withDb);
+          // Unknown or already sent: nothing to do.
+          if (Option.isNone(row) || row.value.threadId !== null) return;
+          // Row first: a file left behind is an orphan the next boot collects.
+          yield* Attachments.remove(attachmentId).pipe(withDb);
+          yield* storage("discard", () => unlink(join(dir, row.value.fileName))).pipe(
+            Effect.catch(() => Effect.void),
+          );
+          yield* log(`attachment ${attachmentId} discarded`);
+        });
+
+      const bindForTurn: AttachmentStoreShape["bindForTurn"] = (ids, threadId, turnId) =>
+        Effect.gen(function* () {
+          const unique = [...new Set(ids)];
+          if (unique.length === 0) return [];
+          if (unique.length > MAX_ATTACHMENTS_PER_MESSAGE) {
+            return yield* Effect.fail(rejected("too-many", null));
+          }
+          // The transaction holds the database's one write lock, so no other send can bind
+          // the same rows between the check and the update.
+          const rows = yield* sql.withTransaction(
+            Effect.gen(function* () {
+              const found: Array<Attachments.AttachmentRow> = [];
+              for (const id of unique) {
+                const row = yield* Attachments.get(id);
+                if (Option.isNone(row)) return yield* Effect.fail(rejected("unknown", null, id));
+                if (row.value.threadId !== null) {
+                  return yield* Effect.fail(rejected("already-sent", row.value.kind, id));
+                }
+                found.push(row.value);
+              }
+              yield* Attachments.bind(unique, threadId, turnId);
+              return found;
+            }),
+          ).pipe(
+            Effect.catchTag("SqlError", (error) => Effect.die(error)),
+            withDb,
+          );
+          return rows.map(
+            (row): TurnAttachment => ({
+              id: row.id,
+              name: row.name,
+              mime: row.mime,
+              kind: row.kind,
+              size: row.size,
+              path: join(dir, row.fileName),
+            }),
+          );
+        });
+
+      const unbindTurn: AttachmentStoreShape["unbindTurn"] = (turnId) =>
+        sql`UPDATE attachments SET thread_id = NULL, turn_id = NULL WHERE turn_id = ${turnId}`.pipe(
+          Effect.asVoid,
+          Effect.orDie,
+        );
+
+      const collectGarbage: Effect.Effect<number> = Effect.gen(function* () {
+        let collected = 0;
+        const count = (removed: boolean) => {
+          if (removed) collected += 1;
+        };
+
+        const partials = yield* Effect.promise(() => readdir(partialDir).catch(() => [] as string[]));
+        for (const entry of partials) {
+          const removed = yield* Effect.promise(() =>
+            rm(join(partialDir, entry), { recursive: true, force: true }).then(
+              () => true,
+              () => false,
+            ),
+          );
+          count(removed);
+        }
+
+        const cutoff = new Date(Date.now() - PENDING_TTL_MS).toISOString();
+        const expired = yield* Attachments.pendingOlderThan(cutoff).pipe(withDb);
+        for (const row of expired) {
+          yield* Attachments.remove(row.id).pipe(withDb);
+          count(yield* Effect.promise(() => removeQuietly(join(dir, row.fileName))));
+        }
+
+        const known = new Set(yield* Attachments.listFileNames().pipe(withDb));
+        const entries = yield* Effect.promise(() => readdir(dir).catch(() => [] as string[]));
+        for (const entry of entries) {
+          if (entry === PARTIAL_DIR || known.has(entry)) continue;
+          const path = join(dir, entry);
+          const isDir = yield* Effect.promise(() => lstat(path).then((s) => s.isDirectory(), () => false));
+          // Only files are ever written here; anything else is left alone.
+          if (isDir) continue;
+          count(yield* Effect.promise(() => removeQuietly(path)));
+        }
+
+        yield* log(`collected ${collected} attachment file(s)`);
+        return collected;
+      });
+
+      return AttachmentStore.of({
+        dir,
+        begin,
+        append,
+        commit,
+        discard,
+        bindForTurn,
+        unbindTurn,
+        collectGarbage,
+      });
+    }),
+  );

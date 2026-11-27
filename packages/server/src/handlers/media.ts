@@ -1,13 +1,23 @@
 import { MediaRpcs } from "@aftermath/contracts";
 import { Effect } from "effect";
+import { AttachmentStore } from "../media/attachment-store.js";
+import { MediaGrants } from "../media/grants.js";
+import { dbBoundary } from "./chat.js";
 
-/** Placeholder so the server serves the full `AftermathRpcs` group; Task 5 replaces it. */
-const NOT_WIRED = "media RPCs are wired in Task 5";
-
-export const mediaHandlersLayer = MediaRpcs.toLayer({
-  BeginAttachment: () => Effect.die(NOT_WIRED),
-  AppendAttachmentChunk: () => Effect.die(NOT_WIRED),
-  CommitAttachment: () => Effect.die(NOT_WIRED),
-  DiscardAttachment: () => Effect.die(NOT_WIRED),
-  GrantMedia: () => Effect.die(NOT_WIRED),
-});
+/** Uploads and grants. Payloads, names and bytes are never logged here. */
+export const mediaHandlersLayer = MediaRpcs.toLayer(
+  Effect.gen(function* () {
+    const store = yield* AttachmentStore;
+    const grants = yield* MediaGrants;
+    return {
+      BeginAttachment: (payload) => store.begin(payload).pipe(dbBoundary("BeginAttachment")),
+      // No database work: a defect here stays a defect (the RPC has no DbError).
+      AppendAttachmentChunk: (payload) => store.append(payload),
+      CommitAttachment: ({ attachmentId }) =>
+        store.commit(attachmentId).pipe(dbBoundary("CommitAttachment")),
+      DiscardAttachment: ({ attachmentId }) =>
+        store.discard(attachmentId).pipe(dbBoundary("DiscardAttachment")),
+      GrantMedia: ({ source }) => grants.grant(source).pipe(dbBoundary("GrantMedia")),
+    };
+  }),
+);

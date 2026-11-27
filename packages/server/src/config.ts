@@ -30,3 +30,14 @@ export const readConfig = (env: NodeJS.ProcessEnv): ServerConfig => ({
   failBoot: env.AFTERMATH_TEST_FAIL_BOOT === FAIL_BOOT_FLAG,
   scriptedAgentDir: env.AFTERMATH_TEST_SCRIPTED_AGENT || undefined,
 });
+
+/** Under the data dir: committed attachment files, `<id>.<ext>`. Created `0700`. */
+export const ATTACHMENTS_DIR = "attachments";
+/** Under `ATTACHMENTS_DIR`: in-progress uploads, `<id>`. Emptied at boot. */
+export const PARTIAL_DIR = ".partial";
+/** A committed attachment never sent within this long is collected at the next boot (24 h). */
+export const PENDING_TTL_MS = 86_400_000;
+/** An upload with no chunk for this long is dropped (10 min). */
+export const UPLOAD_IDLE_MS = 600_000;
+/** Live media capabilities kept in memory; the least recently used is evicted past this. */
+export const MAX_GRANTS = 4096;

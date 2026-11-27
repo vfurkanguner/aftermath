@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
-import { AftermathRpcs, RPC_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
+import { AftermathRpcs, FILES_PATH, RPC_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { NodeHttpServer } from "@effect/platform-node";
 import { Context, Data, Effect, Exit, Layer, Scope } from "effect";
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -15,6 +15,9 @@ import { dbLayer } from "./db/client.js";
 import { makeAppHandlers } from "./handlers/app.js";
 import { chatHandlersLayer } from "./handlers/chat.js";
 import { mediaHandlersLayer } from "./handlers/media.js";
+import { AttachmentStore, attachmentStoreLayer } from "./media/attachment-store.js";
+import { filesRoute } from "./media/files-route.js";
+import { mediaGrantsLayer } from "./media/grants.js";
 
 const HTTP_UNAUTHORIZED = 401;
 
@@ -46,13 +49,21 @@ const tokensMatch = (given: string | null, expected: string): boolean => {
   return a.length === b.length && timingSafeEqual(a, b);
 };
 
+/** The raw request target's path, before any normalisation: `/files/`, `/FILES` or `/x/../files` never equal `FILES_PATH`. */
+const rawPathname = (url: string): string => {
+  const query = url.indexOf("?");
+  return query === -1 ? url : url.slice(0, query);
+};
+
 // Runs for every request including the WebSocket upgrade; a refusal is written
-// straight to the socket, so the upgrade never completes.
+// straight to the socket, so the upgrade never completes. Exactly `FILES_PATH` passes
+// without the token: that route checks its own capability.
 const tokenGuard = (token: string) =>
   HttpRouter.middleware(
     (effect) =>
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
+        if (rawPathname(request.url) === FILES_PATH) return yield* effect;
         const given = new URL(request.url, "http://localhost").searchParams.get(TOKEN_QUERY_PARAM);
         if (!tokensMatch(given, token)) {
           return HttpServerResponse.empty({ status: HTTP_UNAUTHORIZED });
@@ -83,15 +94,29 @@ export const startServer = (
       Layer.provideMerge(agentRegistryLayer(opts.scriptedAgentDir)),
       Layer.provide(Layer.succeedContext(db)),
     );
-    const engine = yield* Layer.buildWithScope(chat, scope).pipe(
-      Effect.onError(() => close),
+    const media = yield* Layer.buildWithScope(
+      mediaGrantsLayer.pipe(
+        Layer.provideMerge(attachmentStoreLayer(opts.dataDir)),
+        Layer.provide(Layer.succeedContext(db)),
+      ),
+      scope,
+    ).pipe(
+      Effect.mapError(
+        (cause) => new ServerStartError({ message: `attachments: ${cause.message}`, cause }),
+      ),
+      Effect.tapError(() => close),
     );
-    // Before the listener opens: no client can see a half-recovered thread.
+    const engine = yield* Layer.buildWithScope(
+      chat.pipe(Layer.provide(Layer.succeedContext(media))),
+      scope,
+    ).pipe(Effect.onError(() => close));
+    // Before the listener opens: no client can see a half-recovered thread or a stale upload.
     yield* recoverInterruptedTurns.pipe(
       Effect.provideContext(engine),
       Effect.provideContext(db),
       Effect.onError(() => close),
     );
+    yield* Context.get(media, AttachmentStore).collectGarbage.pipe(Effect.onError(() => close));
 
     const handlers = Layer.mergeAll(
       makeAppHandlers({
@@ -100,14 +125,15 @@ export const startServer = (
         startedAt: new Date().toISOString(),
       }),
       chatHandlersLayer.pipe(Layer.provide(Layer.succeedContext(engine))),
-      mediaHandlersLayer,
+      mediaHandlersLayer.pipe(Layer.provide(Layer.succeedContext(media))),
     );
     const rpc = RpcServer.layerHttp({
       group: AftermathRpcs,
       path: RPC_PATH,
       protocol: "websocket",
     }).pipe(Layer.provide(handlers), Layer.provide(RpcSerialization.layerJson));
-    const app = rpc.pipe(Layer.provide(tokenGuard(opts.token)));
+    const files = filesRoute.pipe(Layer.provide(Layer.succeedContext(media)));
+    const app = Layer.mergeAll(rpc, files).pipe(Layer.provide(tokenGuard(opts.token)));
     const serverLayer = HttpRouter.serve(app, { disableListenLog: true }).pipe(
       Layer.provideMerge(
         NodeHttpServer.layer(() => createServer(), {

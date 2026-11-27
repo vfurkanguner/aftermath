@@ -18,7 +18,7 @@ const toDbError = (rpc: string, defect: unknown) =>
     Effect.andThen(Effect.fail(new DbError({ message: DB_ERROR_MESSAGE }))),
   );
 
-const dbBoundary =
+export const dbBoundary =
   (rpc: string) =>
   <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, E | DbError> =>
     effect.pipe(Effect.catchDefect((defect) => toDbError(rpc, defect)));
@@ -41,8 +41,8 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
         chat.renameThread(threadId, title).pipe(dbBoundary("RenameThread")),
       SetPermissionMode: ({ threadId, mode }) =>
         chat.setPermissionMode(threadId, mode).pipe(dbBoundary("SetPermissionMode")),
-      SendMessage: ({ threadId, text }) =>
-        chat.sendMessage(threadId, text).pipe(dbBoundary("SendMessage")),
+      SendMessage: ({ threadId, text, attachmentIds }) =>
+        chat.sendMessage(threadId, text, attachmentIds ?? []).pipe(dbBoundary("SendMessage")),
       InterruptTurn: ({ threadId }) =>
         chat.interruptTurn(threadId).pipe(dbBoundary("InterruptTurn")),
       RespondToApproval: ({ threadId, requestId, decision }) =>

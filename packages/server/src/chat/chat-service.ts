@@ -3,6 +3,7 @@ import { stat } from "node:fs/promises";
 import { basename } from "node:path";
 import {
   type AgentError,
+  type AttachmentRejected,
   InvalidTitle,
   NotFound,
   NotGitRepo,
@@ -19,6 +20,7 @@ import {
   type Thread,
   type ThreadEvent,
   type TurnContext,
+  type TurnInput,
   type Workspace,
 } from "@aftermath/contracts";
 import { Cause, Context, Deferred, Effect, Exit, FiberSet, Layer, Option, Stream } from "effect";
@@ -27,6 +29,7 @@ import { AgentRegistry } from "../agents/registry.js";
 import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
 import type { ThreadRow } from "../db/threads.js";
+import { AttachmentStore } from "../media/attachment-store.js";
 import { ApprovalGate, isOutsideCwd } from "./approval-gate.js";
 import { gitRoot } from "./git.js";
 import { ThreadHub } from "./hub.js";
@@ -122,7 +125,8 @@ export interface ChatServiceShape {
   readonly sendMessage: (
     threadId: string,
     text: string,
-  ) => Effect.Effect<{ readonly turnId: string }, NotFound | ThreadBusy>;
+    attachmentIds: ReadonlyArray<string>,
+  ) => Effect.Effect<{ readonly turnId: string }, NotFound | ThreadBusy | AttachmentRejected>;
   readonly interruptTurn: (threadId: string) => Effect.Effect<void>;
   readonly respondToApproval: (
     threadId: string,
@@ -147,6 +151,7 @@ export const chatServiceLayer = Layer.effect(
     const hub = yield* ThreadHub;
     const gate = yield* ApprovalGate;
     const registry = yield* AgentRegistry;
+    const attachments = yield* AttachmentStore;
     const withDb = Effect.provideContext(db);
 
     const turns = new Map<string, RunningTurn>();
@@ -186,7 +191,7 @@ export const chatServiceLayer = Layer.effect(
       return { projects: entries };
     });
 
-    const runTurn = (thread: ThreadRow, project: Project, text: string, turn: RunningTurn) => {
+    const runTurn = (thread: ThreadRow, project: Project, input: TurnInput, turn: RunningTurn) => {
       const threadId = thread.id;
       const { turnId } = turn;
       let terminalWritten = false;
@@ -238,7 +243,7 @@ export const chatServiceLayer = Layer.effect(
               cwd: project.path,
               model: thread.model,
               resumeSessionId,
-              input: { text, attachments: [] },
+              input,
               approve: (ask) =>
                 Effect.suspend(() =>
                   turn.interrupted ? Effect.succeed("deny" as const) : gate.approve(threadId, turnId, ask),
@@ -327,7 +332,7 @@ export const chatServiceLayer = Layer.effect(
       );
     };
 
-    const sendMessage = (threadId: string, text: string) =>
+    const sendMessage = (threadId: string, text: string, attachmentIds: ReadonlyArray<string>) =>
       Effect.gen(function* () {
         const thread = yield* getThread(threadId);
         const project = yield* Projects.get(thread.projectId).pipe(withDb);
@@ -348,12 +353,26 @@ export const chatServiceLayer = Layer.effect(
           return Effect.void;
         });
 
+        // Set once the binding exists and no message carries it yet: only then is an unbind right.
+        let bound = false;
         const start = Effect.gen(function* () {
+          // Before anything is written: a rejected binding appends nothing.
+          const turnAttachments = yield* attachments.bindForTurn(attachmentIds, threadId, turn.turnId);
+          bound = turnAttachments.length > 0;
+          const refs = turnAttachments.map(({ id, name, mime, kind, size }) => ({
+            id,
+            name,
+            mime,
+            kind,
+            size,
+          }));
           yield* gate.beginTurn(threadId, turn.turnId);
           yield* hub.setStatus(threadId, "running");
           // One transaction: a user message never exists without its turn.
           yield* hub.appendAll(threadId, turn.turnId, [
-            { type: "user-message", text },
+            refs.length === 0
+              ? { type: "user-message", text }
+              : { type: "user-message", text, attachments: refs },
             {
               type: "turn-started",
               agent: thread.agent,
@@ -361,7 +380,13 @@ export const chatServiceLayer = Layer.effect(
               permissionMode: thread.permissionMode,
             },
           ]);
-          yield* FiberSet.run(fibers, Effect.interruptible(runTurn(thread, project.value, text, turn)));
+          bound = false;
+          yield* FiberSet.run(
+            fibers,
+            Effect.interruptible(
+              runTurn(thread, project.value, { text, attachments: turnAttachments }, turn),
+            ),
+          );
           yield* log(`thread ${threadId} turn ${turn.turnId} started`);
           return { turnId: turn.turnId };
         });
@@ -372,7 +397,10 @@ export const chatServiceLayer = Layer.effect(
             Effect.suspend(() => {
               if (turns.get(threadId) !== turn) return Effect.void;
               turns.delete(threadId);
-              return gate.cancelAll(threadId).pipe(
+              // The turn never started: its attachments go back to pending.
+              const unbind = bound ? attachments.unbindTurn(turn.turnId) : Effect.void;
+              return unbind.pipe(
+                Effect.andThen(gate.cancelAll(threadId)),
                 Effect.andThen(hub.setStatus(threadId, "idle")),
                 Effect.catchCause(() => Effect.void),
               );
