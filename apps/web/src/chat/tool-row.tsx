@@ -23,7 +23,7 @@ export function ToolRow({ part }: { part: ToolPart }) {
       <Tool defaultOpen={false}>
         <ToolHeader
           type={`tool-${part.name}`}
-          title={toolSummary(part.name, part.input)}
+          title={toolSummary(part.name, part.input, state !== "running")}
           state={HEADER_STATE[state]}
         />
         <ToolContent>

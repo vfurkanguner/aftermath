@@ -4,27 +4,24 @@ const field = (input: unknown, key: string): string | null => {
   return typeof value === "string" && value.length > 0 ? value : null;
 };
 
-/** One line for a tool row's header; unknown tools fall back to their name. */
-export const toolSummary = (name: string, input: unknown): string => {
-  switch (name) {
-    case "Bash": {
-      const command = field(input, "command");
-      return command === null ? name : `Ran \`${command}\``;
-    }
-    case "Edit":
-    case "MultiEdit": {
-      const path = field(input, "file_path");
-      return path === null ? name : `Edited ${path}`;
-    }
-    case "Write": {
-      const path = field(input, "file_path");
-      return path === null ? name : `Wrote ${path}`;
-    }
-    case "Read": {
-      const path = field(input, "file_path");
-      return path === null ? name : `Read ${path}`;
-    }
-    default:
-      return name;
-  }
+const VERBS: Record<string, { pending: string; done: string; key: string }> = {
+  Bash: { pending: "Run", done: "Ran", key: "command" },
+  Edit: { pending: "Edit", done: "Edited", key: "file_path" },
+  MultiEdit: { pending: "Edit", done: "Edited", key: "file_path" },
+  Write: { pending: "Write", done: "Wrote", key: "file_path" },
+  Read: { pending: "Read", done: "Read", key: "file_path" },
+};
+
+/**
+ * One line for a tool row's header; unknown tools fall back to their name.
+ * Past tense only once the tool has completed (`completed`); intent wording
+ * while it is running or waiting for approval.
+ */
+export const toolSummary = (name: string, input: unknown, completed = true): string => {
+  const verbs = VERBS[name];
+  if (verbs === undefined) return name;
+  const value = field(input, verbs.key);
+  if (value === null) return name;
+  const verb = completed ? verbs.done : verbs.pending;
+  return name === "Bash" ? `${verb} \`${value}\`` : `${verb} ${value}`;
 };

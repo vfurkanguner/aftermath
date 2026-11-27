@@ -1,4 +1,7 @@
 @import "tailwindcss";
+
+/* Dark-only app: `dark:` always applies, instead of following prefers-color-scheme. */
+@custom-variant dark (&);
 @source "../node_modules/streamdown/dist/*.js";
 
 /* Aftermath tokens (spec 7.8). Dark only. */

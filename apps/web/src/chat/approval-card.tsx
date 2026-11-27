@@ -39,7 +39,7 @@ export function ApprovalCard({
       className="mb-4 flex flex-col gap-2 rounded-xl border border-border bg-surface p-4 text-sm"
     >
       <div className="font-medium text-text">{agentLabel} wants to run `{part.toolName}`</div>
-      <div className="break-all text-text-muted">{toolSummary(part.toolName, part.input)}</div>
+      <div className="break-all text-text-muted">{toolSummary(part.toolName, part.input, false)}</div>
       {reason === null ? null : <div className="text-text-muted">{reason}</div>}
       {decision === null ? (
         <div className="flex flex-wrap gap-2 pt-1">
