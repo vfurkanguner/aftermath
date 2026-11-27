@@ -182,14 +182,39 @@ const collectPaths = (sink: { current: string[] }) => () => (tree: MdNode) => {
 /**
  * Media paths by settled text, so a text is parsed for them once per session: a remount (a
  * reopened thread, a virtualised row scrolling back in) reads this instead of parsing again.
+ * The key is the whole text, so the cache is bounded by size as well as by count: at most
+ * `MAX_CACHED_TEXTS` texts holding at most `MAX_CACHED_TEXT_BYTES` (approximate: UTF-16), the
+ * least recent going first; a text larger than that is not cached (final review I2).
  */
 const MAX_CACHED_TEXTS = 256;
+const MAX_CACHED_TEXT_BYTES = 1024 * 1024;
+const UTF16_BYTES = 2;
 const pathsByText = new Map<string, string[]>();
+let cachedTextBytes = 0;
+const textBytes = (text: string, paths: readonly string[]): number =>
+  (text.length + paths.reduce((sum, p) => sum + p.length, 0)) * UTF16_BYTES;
 const rememberPaths = (text: string, paths: string[]): void => {
-  pathsByText.delete(text);
+  const was = pathsByText.get(text);
+  if (was !== undefined) {
+    pathsByText.delete(text);
+    cachedTextBytes -= textBytes(text, was);
+  }
+  const bytes = textBytes(text, paths);
+  if (bytes > MAX_CACHED_TEXT_BYTES) return;
   pathsByText.set(text, paths);
-  if (pathsByText.size > MAX_CACHED_TEXTS) pathsByText.delete(pathsByText.keys().next().value!);
+  cachedTextBytes += bytes;
+  for (const [oldest, oldPaths] of pathsByText) {
+    if (pathsByText.size <= MAX_CACHED_TEXTS && cachedTextBytes <= MAX_CACHED_TEXT_BYTES) break;
+    pathsByText.delete(oldest);
+    cachedTextBytes -= textBytes(oldest, oldPaths);
+  }
 };
+
+/** Test-only: the media-path cache's entries and approximate bytes (counts and sizes only). */
+export const mediaPathsDiagnostics = (): { entries: number; bytes: number } => ({
+  entries: pathsByText.size,
+  bytes: cachedTextBytes,
+});
 
 /** After a text part: one `agent-media` per inline-code media path that grants. */
 export function AgentMediaStrip({ text }: { text: string }) {

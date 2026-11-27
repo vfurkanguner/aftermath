@@ -1,7 +1,7 @@
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { RPC_PATH } from "@aftermath/contracts";
-import { app, BrowserWindow, dialog, shell } from "electron";
+import { app, BrowserWindow, dialog, powerSaveBlocker, shell } from "electron";
 import { CONFIG_CHANNEL, PICK_FOLDER_CHANNEL, type RendererConfig } from "./ipc.js";
 import { diagnosticsEnabled, type ServerEndpoint } from "./server-process.js";
 
@@ -48,6 +48,8 @@ export const showError = async (win: BrowserWindow, title: string, message: stri
 export const e2eHidden = (): boolean =>
   !app.isPackaged && process.env.AFTERMATH_E2E_HIDDEN === "1";
 
+let appSuspensionBlocked = false;
+
 /** Dev-only override; a packaged app always loads its own build. */
 const rendererUrl = (): string | undefined =>
   app.isPackaged ? undefined : process.env.AFTERMATH_RENDERER_URL || undefined;
@@ -59,6 +61,13 @@ export const openWindow = async (
   const failure = "error" in server ? server.error : undefined;
   const endpoint = "error" in server ? undefined : server;
   const hidden = e2eHidden();
+  // A hidden, unfocused test app is what macOS App Nap throttles (timers coalesced, the process
+  // deprioritised), and `caffeinate` does not stop it: perf runs would measure the nap. E2E
+  // only; the blocker ends with the process.
+  if (hidden && !appSuspensionBlocked) {
+    powerSaveBlocker.start("prevent-app-suspension");
+    appSuspensionBlocked = true;
+  }
   const win = new BrowserWindow({
     // Hidden test windows still paint, so screenshots show real content.
     ...(hidden ? { show: false, paintWhenInitiallyHidden: true } : {}),

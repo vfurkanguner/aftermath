@@ -1,7 +1,7 @@
 import { Effect, Stream } from "effect";
-import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { onConnected } from "./connection";
-import { emptyThreadView, foldEvents, type ThreadView } from "./thread-view";
+import { emptyThreadView, foldEvents, type ThreadView, type TurnView } from "./thread-view";
 
 /**
  * Listeners are told about new events once per animation frame; a window that paints no
@@ -13,6 +13,18 @@ import { emptyThreadView, foldEvents, type ThreadView } from "./thread-view";
 export const NOTIFY_MAX_DELAY_MS = 100;
 /** Folded views nobody uses that are kept for a quick reopen; the least recent go first. */
 export const IDLE_VIEWS_MAX = 8;
+/**
+ * The idle views together never hold more than this many bytes (approximate: UTF-16 text): a
+ * count alone lets eight 500-turn threads sit idle at tens of MB (final review I2).
+ */
+export const IDLE_VIEWS_MAX_BYTES = 4 * 1024 * 1024;
+/**
+ * Hidden dock tabs keep their view (and their mounted turns) for a quick re-show while together
+ * under this many bytes; past it the least recently hidden tab lets go of its view, and showing
+ * it again replays it (final review I2).
+ */
+export const HIDDEN_VIEWS_MAX_BYTES = 8 * 1024 * 1024;
+const UTF16_BYTES = 2;
 /** A hidden panel keeps its stream this long, so a quick re-show needs no replay. */
 export const STREAM_RELEASE_DELAY_MS = 10_000;
 
@@ -63,17 +75,64 @@ const entryFor = (threadId: string): Entry => {
   return entry;
 };
 
-/** An entry nobody retains or streams turns idle; idle ones past `IDLE_VIEWS_MAX` are dropped. */
+/** A turn's approximate size, cached on the turn object (an unchanged turn keeps its identity). */
+const turnBytes = new WeakMap<TurnView, number>();
+const jsonChars = (value: unknown): number => {
+  if (value === undefined || value === null) return 0;
+  try {
+    return JSON.stringify(value)?.length ?? 0;
+  } catch {
+    return 0;
+  }
+};
+const bytesOfTurn = (turn: TurnView): number => {
+  const known = turnBytes.get(turn);
+  if (known !== undefined) return known;
+  let chars = turn.userText.length + (turn.error?.length ?? 0);
+  for (const part of turn.parts) {
+    if (part.kind === "text" || part.kind === "reasoning" || part.kind === "notice") chars += part.text.length;
+    else if (part.kind === "tool") chars += part.name.length + jsonChars(part.input) + (part.output?.length ?? 0);
+    else chars += part.toolName.length + jsonChars(part.input) + (part.path?.length ?? 0);
+  }
+  const bytes = chars * UTF16_BYTES;
+  turnBytes.set(turn, bytes);
+  return bytes;
+};
+/** A view's approximate size in bytes: its text, as UTF-16. */
+export const viewBytes = (view: ThreadView): number => {
+  let bytes = 0;
+  for (const turn of view.turns) bytes += bytesOfTurn(turn);
+  return bytes;
+};
+
+/** Bytes the idle views hold together. */
+const idleBytes = (): number => {
+  let bytes = 0;
+  for (const threadId of idle) {
+    const entry = entries.get(threadId);
+    if (entry !== undefined) bytes += viewBytes(entry.view);
+  }
+  return bytes;
+};
+
+/**
+ * An entry nobody retains or streams turns idle; the least recent idle ones are dropped while
+ * there are more than `IDLE_VIEWS_MAX` or they hold more than `IDLE_VIEWS_MAX_BYTES`.
+ */
 const settle = (entry: Entry): void => {
   if (entry.retainers > 0 || entry.live > 0) return;
   idle.delete(entry.threadId);
   idle.add(entry.threadId);
+  let bytes = idleBytes();
   for (const threadId of idle) {
-    if (idle.size <= IDLE_VIEWS_MAX) break;
+    if (idle.size <= IDLE_VIEWS_MAX && bytes <= IDLE_VIEWS_MAX_BYTES) break;
     idle.delete(threadId);
     const evicted = entries.get(threadId);
     entries.delete(threadId);
-    if (evicted !== undefined) dirty.delete(evicted);
+    if (evicted !== undefined) {
+      bytes -= viewBytes(evicted.view);
+      dirty.delete(evicted);
+    }
   }
 };
 
@@ -131,6 +190,38 @@ interface Lease {
   close: () => void;
 }
 
+/** A hidden lease's hold, as the hidden-tab budget sees it. */
+interface HiddenHold {
+  readonly entry: () => Entry | null;
+  /** Lets go of the view: stream and retainer released, the holder told. */
+  readonly drop: () => void;
+}
+/** Leases of hidden panels that still hold their view, least recently hidden first. */
+const hidden = new Map<Lease, HiddenHold>();
+/** Hidden leases that let go of their view under `HIDDEN_VIEWS_MAX_BYTES`, until shown again. */
+let droppedHidden = 0;
+
+const hiddenBytes = (): number => {
+  let bytes = 0;
+  for (const hold of hidden.values()) {
+    const entry = hold.entry();
+    if (entry !== null) bytes += viewBytes(entry.view);
+  }
+  return bytes;
+};
+
+/** Past `HIDDEN_VIEWS_MAX_BYTES`, the least recently hidden tabs let go of their views. */
+const trimHidden = (): void => {
+  let bytes = hiddenBytes();
+  for (const [lease, hold] of hidden) {
+    if (bytes <= HIDDEN_VIEWS_MAX_BYTES) break;
+    const entry = hold.entry();
+    bytes -= entry === null ? 0 : viewBytes(entry.view);
+    hidden.delete(lease);
+    hold.drop();
+  }
+};
+
 /**
  * A component's hold on a thread: retained until `close`, streaming while live. Going
  * not-live releases the stream only after `STREAM_RELEASE_DELAY_MS`; going live again
@@ -142,46 +233,87 @@ interface Lease {
  * the server answers `ApprovalNotPending`, which `respond` ignores, and the replayed
  * `approval-resolved` then settles the card.
  */
-const lease = (threadId: string): Lease => {
-  const { entry, release } = retain(threadId);
+const lease = (threadId: string, onDropped: (dropped: boolean) => void): Lease => {
+  /** The retained entry, or `null` while dropped (a hidden tab past the hidden budget). */
+  let held: { entry: Entry; release: () => void } | null = retain(threadId);
   let stream: (() => void) | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let closed = false;
   const stop = (): void => {
     if (timer !== null) clearTimeout(timer);
     timer = null;
     stream?.();
     stream = null;
   };
-  return {
+  const self: Lease = {
     setLive: (on) => {
+      if (closed) return;
       if (on) {
+        hidden.delete(self);
         if (timer !== null) clearTimeout(timer);
         timer = null;
-        stream ??= acquire(entry);
-      } else if (stream !== null && timer === null) {
-        timer = setTimeout(stop, STREAM_RELEASE_DELAY_MS);
+        if (held === null) {
+          // Shown again after it let go: held anew (the idle cache may still have it), then replayed.
+          held = retain(threadId);
+          droppedHidden -= 1;
+          onDropped(false);
+        }
+        stream ??= acquire(held.entry);
+        return;
       }
+      if (held === null) return;
+      if (stream !== null && timer === null) {
+        timer = setTimeout(() => {
+          stop();
+          // The view stops growing once its stream is released: the budget is checked again.
+          if (hidden.has(self)) trimHidden();
+        }, STREAM_RELEASE_DELAY_MS);
+      }
+      hidden.delete(self);
+      hidden.set(self, {
+        entry: () => held?.entry ?? null,
+        drop: () => {
+          if (held === null) return;
+          stop();
+          const { release } = held;
+          held = null;
+          droppedHidden += 1;
+          release();
+          onDropped(true);
+        },
+      });
+      trimHidden();
     },
     close: () => {
+      if (closed) return;
+      closed = true;
+      hidden.delete(self);
       stop();
-      release();
+      if (held === null) droppedHidden -= 1;
+      held?.release();
+      held = null;
     },
   };
+  return self;
 };
 
 /**
  * The folded view of a thread, retained while the component is mounted. Its server stream
  * runs while `live`; once `live` turns false it is released after `STREAM_RELEASE_DELAY_MS`.
+ * A hidden (not live) holder may be told to let go of the view (`dropped`, under
+ * `HIDDEN_VIEWS_MAX_BYTES`): it then reads as empty until it is live again, and replays.
  */
-export function useThread(threadId: string, live = true): ThreadView {
+export function useThread(threadId: string, live = true): { view: ThreadView; dropped: boolean } {
   const held = useRef<Lease | null>(null);
+  const [dropped, setDropped] = useState(false);
   // Declared before the store subscription, so the entry is retained before it is subscribed.
   useEffect(() => {
-    const l = lease(threadId);
+    const l = lease(threadId, setDropped);
     held.current = l;
     return () => {
       held.current = null;
       l.close();
+      setDropped(false);
     };
   }, [threadId]);
   useEffect(() => {
@@ -198,21 +330,43 @@ export function useThread(threadId: string, live = true): ThreadView {
     [threadId],
   );
   // Never creates an entry while rendering: an unknown thread reads as empty.
-  return useSyncExternalStore(subscribe, () => entries.get(threadId)?.view ?? emptyThreadView);
+  const view = useSyncExternalStore(subscribe, () =>
+    dropped ? emptyThreadView : (entries.get(threadId)?.view ?? emptyThreadView),
+  );
+  return { view, dropped };
 }
 
 /**
- * Diagnostics, counts only: folded views held (`entries`), those streaming (`live`), those
- * in use (`retained`) and those kept idle for a reopen (`idle`).
+ * Diagnostics, counts and sizes only: folded views held (`entries`), those streaming (`live`),
+ * those in use (`retained`) and those kept idle for a reopen (`idle`, `idleBytes`); hidden tabs
+ * still holding their view (`hidden`, `hiddenBytes`) and those that let go of it (`hiddenDropped`).
  */
-export const threadDiagnostics = (): { entries: number; live: number; retained: number; idle: number } => {
+export const threadDiagnostics = (): {
+  entries: number;
+  live: number;
+  retained: number;
+  idle: number;
+  idleBytes: number;
+  hidden: number;
+  hiddenBytes: number;
+  hiddenDropped: number;
+} => {
   let live = 0;
   let retained = 0;
   for (const entry of entries.values()) {
     if (entry.live > 0) live += 1;
     if (entry.retainers > 0) retained += 1;
   }
-  return { entries: entries.size, live, retained, idle: idle.size };
+  return {
+    entries: entries.size,
+    live,
+    retained,
+    idle: idle.size,
+    idleBytes: idleBytes(),
+    hidden: hidden.size,
+    hiddenBytes: hiddenBytes(),
+    hiddenDropped: droppedHidden,
+  };
 };
 
 /** How many turns the thread's folded view holds right now (0 when none is held). */

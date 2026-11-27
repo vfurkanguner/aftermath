@@ -24,6 +24,16 @@ export const TURN_OVERSCAN = 4;
  * whether the scroll escaped its lock in a 1 ms timer, and its verdict is what gets kept.
  */
 const ESCAPE_VERDICT_DELAY_MS = 2;
+/**
+ * After a mount or a re-show the virtualizer measures the turns it estimated in bulk, and each
+ * measurement moves the bottom. For at most this long (or until the list stops changing size)
+ * a reader following the bottom is pinned there at once, on every commit and every frame: the
+ * bottom is never handed to `use-stick-to-bottom`'s smooth spring, whose fixed frame count
+ * turns into seconds when frames are slow (Phase 4b final review, I1).
+ */
+const SETTLE_MAX_MS = 1_000;
+/** The list has settled once this many frames in a row saw no change of its height. */
+const SETTLE_QUIET_FRAMES = 2;
 
 type StickContext = ReturnType<typeof useStickToBottomContext>;
 
@@ -206,6 +216,59 @@ function VirtualTurns({ threadId, agentLabel, turns, visible, ctx, kept }: ListP
     return () => el.removeEventListener("scroll", onScroll);
   }, [ctx.scrollRef, ctx.state, ctx.stopScroll]);
 
+  // Settling (see `SETTLE_MAX_MS`): from the mount, and again from every re-show.
+  const settleUntil = useRef(0);
+  const settleFrame = useRef<number | null>(null);
+  const followingBottom = useCallback(
+    (): boolean => visible && ctx.state.isAtBottom && !ctx.state.escapedFromLock,
+    [visible, ctx],
+  );
+  const pin = useCallback((): void => {
+    const el = scrollElement();
+    if (el === null || !el.isConnected || el.clientHeight === 0) return;
+    const bottom = el.scrollHeight - el.clientHeight;
+    // Through the library's setter, so its scroll handler does not read this as the reader's own scroll.
+    if (el.scrollTop < bottom) ctx.state.scrollTop = bottom;
+  }, [ctx, scrollElement]);
+  const settle = useCallback((): void => {
+    if (settleFrame.current !== null) cancelAnimationFrame(settleFrame.current);
+    settleUntil.current = performance.now() + SETTLE_MAX_MS;
+    let lastHeight = -1;
+    let quiet = 0;
+    const tick = (): void => {
+      settleFrame.current = null;
+      if (!followingBottom()) {
+        settleUntil.current = 0;
+        return;
+      }
+      pin();
+      const el = scrollElement();
+      // A detached panel has no layout yet: it is not quiet, it is not there.
+      const height = el !== null && el.isConnected && el.clientHeight > 0 ? el.scrollHeight : -1;
+      quiet = height !== -1 && height === lastHeight ? quiet + 1 : 0;
+      lastHeight = height;
+      if (quiet >= SETTLE_QUIET_FRAMES || performance.now() >= settleUntil.current) {
+        settleUntil.current = 0;
+        return;
+      }
+      settleFrame.current = requestAnimationFrame(tick);
+    };
+    settleFrame.current = requestAnimationFrame(tick);
+  }, [followingBottom, pin, scrollElement]);
+  useEffect(() => {
+    settle();
+    return () => {
+      if (settleFrame.current !== null) cancelAnimationFrame(settleFrame.current);
+      settleFrame.current = null;
+    };
+    // Once per mount; re-shows start their own settle below.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // Every commit while settling (a measurement re-render moves the bottom): pinned before paint.
+  useLayoutEffect(() => {
+    if (settleUntil.current > 0 && followingBottom()) pin();
+  });
+
   useReshow(ctx, visible, kept, (restored) => {
     // Detaching the panel made the virtualizer drop its size observers for the mounted turns;
     // the same nodes are still mounted, so they are observed (and measured) again.
@@ -213,7 +276,10 @@ function VirtualTurns({ threadId, agentLabel, turns, visible, ctx, kept }: ListP
     if (list !== null)
       for (const node of list.querySelectorAll<HTMLElement>(":scope > [data-index]"))
         virtualizer.measureElement(node);
-    if (!restored) toBottom(scrollElement());
+    if (!restored) {
+      toBottom(scrollElement());
+      settle();
+    }
   });
 
   const items = virtualizer.getVirtualItems();
@@ -263,17 +329,26 @@ export function TurnList({
   agentLabel: string;
   visible: boolean;
 }) {
-  const view = useThread(threadId, visible);
+  const { view, dropped } = useThread(threadId, visible);
   // While hidden the turns shown stay frozen, so no markdown is rendered into a detached tree.
   // The stream is released after `STREAM_RELEASE_DELAY_MS` hidden; showing the panel resumes
-  // it from the last folded seq and catches up.
+  // it from the last folded seq and catches up. A hidden tab told to let go of its view (the
+  // hidden-tab byte budget) unmounts its turns too, and replays them when shown again.
   const shown = useRef(view.turns);
-  if (visible) shown.current = view.turns;
+  if (visible || dropped) shown.current = view.turns;
   const turns = shown.current;
   const virtualized = useRef(false);
   if (turns.length >= VIRTUALIZE_MIN_TURNS) virtualized.current = true;
   const ctx = useStickToBottomContext();
   const kept = useKeptScroll(ctx, visible);
+  // The place kept for a re-show belongs to turns that are gone: a dropped tab comes back at the bottom.
+  useLayoutEffect(() => {
+    if (!dropped) return;
+    kept.current = null;
+    if (!ctx.state.escapedFromLock) return;
+    ctx.state.escapedFromLock = false;
+    void ctx.scrollToBottom("instant");
+  }, [dropped, kept, ctx]);
   const props: ListProps = { threadId, agentLabel, turns, visible, ctx, kept };
   return virtualized.current ? <VirtualTurns {...props} /> : <PlainTurns {...props} />;
 }

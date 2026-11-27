@@ -8,6 +8,7 @@ import { projectHeadDiagnostics } from "./data/project-head";
 import { storeDiagnostics } from "./data/store";
 import { threadDiagnostics } from "./data/use-thread";
 import { dockDiagnostics } from "./dock/dock-store";
+import { mediaPathsDiagnostics } from "./media/agent-media";
 import { grantsDiagnostics } from "./media/grants";
 
 /**
@@ -15,7 +16,16 @@ import { grantsDiagnostics } from "./media/grants";
  * a path, a title or text. Read by the E2E perf and leak tests through `__aftermathDiag()`.
  */
 export interface RendererDiagnostics {
-  threads: { entries: number; live: number; retained: number; idle: number };
+  threads: {
+    entries: number;
+    live: number;
+    retained: number;
+    idle: number;
+    idleBytes: number;
+    hidden: number;
+    hiddenBytes: number;
+    hiddenDropped: number;
+  };
   connection: { registrations: number; running: number };
   projectHeads: number;
   grants: { cached: number; mounted: number; inFlight: number; listeners: number };
@@ -26,6 +36,8 @@ export interface RendererDiagnostics {
   /** Render count of each turn, in first-render order. */
   turnRenders: number[];
   highlighter: { languages: number; ready: number };
+  /** The settled-text cache of inline media paths (`agent-media.tsx`): entries and approximate bytes. */
+  mediaPaths: { entries: number; bytes: number };
 }
 
 /** The global the probe is installed under. */
@@ -48,6 +60,7 @@ const read = (): RendererDiagnostics => {
     store: { listeners: store.listeners },
     turnRenders: turnRenderDiagnostics(),
     highlighter: highlighterDiagnostics(),
+    mediaPaths: mediaPathsDiagnostics(),
   };
 };
 
