@@ -119,8 +119,15 @@ export function ChatPanel(props: IDockviewPanelProps<DockPanelParams>) {
   const narrow = useNarrowerThan(rootRef, REVIEW_SIDE_MIN_PX, reviewOpen);
   const covered = reviewOpen && narrow;
 
-  // A terminal panel has its own component (phase 5); nothing to draw here.
-  if (params === null || params.kind === "terminal" || params.kind === "board") return null;
+  // Terminal and Usage panels have their own components; nothing to draw here.
+  if (
+    params === null ||
+    params.kind === "terminal" ||
+    params.kind === "usage" ||
+    params.kind === "board"
+  ) {
+    return null;
+  }
   const threadId = params.kind === "thread" ? params.threadId : undefined;
   // The draft becomes the thread in place (a remount, by `key`): a failed first send reaches
   // the thread's composer through the store. The panel stays mounted from open to close, also

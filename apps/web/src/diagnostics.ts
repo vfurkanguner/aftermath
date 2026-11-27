@@ -10,6 +10,7 @@ import { threadDiagnostics } from "./data/use-thread";
 import { dockDiagnostics } from "./dock/dock-store";
 import { mediaPathsDiagnostics } from "./media/agent-media";
 import { grantsDiagnostics } from "./media/grants";
+import { usageDiagnostics } from "./data/usage";
 
 /**
  * Test-only counts of what the renderer holds. Counts, sizes and states only: never an id,
@@ -38,6 +39,8 @@ export interface RendererDiagnostics {
   highlighter: { languages: number; ready: number };
   /** The settled-text cache of inline media paths (`agent-media.tsx`): entries and approximate bytes. */
   mediaPaths: { entries: number; bytes: number };
+  /** The Usage panel's live `WatchUsage` subscriptions and midnight timers (0 or 1 each). */
+  usage: { subscriptions: number; timers: number };
   /**
    * The board (phase 6): live `WatchBoard` subscriptions, undo-toast timers and mounted card
    * drawers. Zeros until Task 6 wires them.
@@ -66,6 +69,7 @@ const read = (): RendererDiagnostics => {
     turnRenders: turnRenderDiagnostics(),
     highlighter: highlighterDiagnostics(),
     mediaPaths: mediaPathsDiagnostics(),
+    usage: usageDiagnostics(),
     board: { subscriptions: 0, toastTimers: 0, drawerMounted: 0 },
   };
 };

@@ -14,6 +14,8 @@ import {
   PANEL_COMPONENT,
   TAB_COMPONENT,
   TERMINAL_COMPONENT,
+  USAGE_COMPONENT,
+  USAGE_PANEL_ID,
   closeSilently,
   dropEmptyGroups,
   panelParams,
@@ -122,13 +124,23 @@ const fetchLayout = (): Promise<Fetched> =>
     );
   });
 
+/** The component and tab component each panel kind is drawn with. */
+const COMPONENT_OF: Readonly<Record<DockPanelParams["kind"], { component: string; tab: string }>> = {
+  draft: { component: PANEL_COMPONENT, tab: TAB_COMPONENT },
+  thread: { component: PANEL_COMPONENT, tab: TAB_COMPONENT },
+  terminal: { component: TERMINAL_COMPONENT, tab: TERMINAL_COMPONENT },
+  usage: { component: USAGE_COMPONENT, tab: USAGE_COMPONENT },
+  // Task 6 registers the board component; until then a board panel is pruned below.
+  board: { component: "board", tab: "board" },
+};
+
 /**
  * A panel this build cannot draw: a component name from another phase's build, or one that
- * does not match its params (`terminal` for terminal params, `chat` for drafts and threads).
+ * does not match its params (`terminal` for terminal params, `usage` for the Usage panel,
+ * `chat` for drafts and threads).
  */
 const unknownComponent = (panel: IDockviewPanel, kind: DockPanelParams["kind"]): boolean => {
-  const component = kind === "terminal" ? TERMINAL_COMPONENT : PANEL_COMPONENT;
-  const tab = kind === "terminal" ? TERMINAL_COMPONENT : TAB_COMPONENT;
+  const { component, tab } = COMPONENT_OF[kind];
   return (
     panel.api.component !== component ||
     (panel.api.tabComponent !== undefined && panel.api.tabComponent !== tab)
@@ -139,7 +151,8 @@ const unknownComponent = (panel: IDockviewPanel, kind: DockPanelParams["kind"]):
  * Drops every panel that cannot be shown: an unknown component, params that do not decode, a
  * thread or project not in `workspace`, every second panel on the same thread, and every
  * terminal whose PTY is not in `liveTerminals` (a renderer reload keeps its terminals; an app
- * relaunch or a server respawn drops them all). Only ever run right after a restore: a thread
+ * relaunch or a server respawn drops them all). The stateless Usage panel survives, once, under
+ * its singleton id; any other usage panel is dropped. Only ever run right after a restore: a thread
  * created a moment ago may not be in the workspace stream yet.
  */
 const prune = (
@@ -150,6 +163,7 @@ const prune = (
   const projectIds = new Set(workspace.projects.map((e) => e.project.id));
   const threadIds = new Set(workspace.projects.flatMap((e) => e.threads.map((t) => t.id)));
   const seenThreads = new Set<string>();
+  let seenUsage = false;
   const doomed: IDockviewPanel[] = [];
   /** Terminals whose PTY is dead already: closed without a `CloseTerminal`. */
   const deadTerminals: IDockviewPanel[] = [];
@@ -162,6 +176,11 @@ const prune = (
     // No board component is registered until Task 6: a restored board panel cannot be drawn.
     if (p.kind === "board") {
       doomed.push(panel);
+      continue;
+    }
+    if (p.kind === "usage") {
+      if (panel.id !== USAGE_PANEL_ID || seenUsage) doomed.push(panel);
+      else seenUsage = true;
       continue;
     }
     if (p.kind === "terminal" && (p.terminalId === undefined || !liveTerminals.has(p.terminalId))) {

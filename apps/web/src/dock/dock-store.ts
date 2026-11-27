@@ -14,6 +14,10 @@ export const PANEL_COMPONENT = "chat";
 export const TAB_COMPONENT = "chat";
 /** The terminal panel's component and tab component name. */
 export const TERMINAL_COMPONENT = "terminal";
+/** The Usage panel's component and tab component name. */
+export const USAGE_COMPONENT = "usage";
+/** The Usage panel is a singleton: always this id. */
+export const USAGE_PANEL_ID = "usage";
 const PANEL_ID_PREFIX = "p-";
 /** The narrowest a chat panel gets: its composer toolbar still fits (see `four-chats-narrow`). */
 const PANEL_MIN_WIDTH_PX = 280;
@@ -63,6 +67,10 @@ const forgetClaimsOf = (panelId: string): void => {
 export const panelParams = (panel: IDockviewPanel | undefined): DockPanelParams | null =>
   panel === undefined ? null : decodeDockPanelParams(panel.params);
 
+/** The project a panel belongs to; `null` for none and for the project-less Usage panel. */
+export const projectIdOf = (p: DockPanelParams | null): string | null =>
+  p === null || p.kind === "usage" ? null : p.projectId;
+
 const sameIds = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean =>
   a.size === b.size && [...a].every((id) => b.has(id));
 
@@ -76,7 +84,7 @@ const computeState = (api: DockviewApi | null): DockState => {
   const active = panelParams(api.activePanel);
   return {
     activeThreadId: active?.kind === "thread" ? active.threadId : null,
-    activeProjectId: active?.projectId ?? null,
+    activeProjectId: projectIdOf(active),
     openThreadIds,
   };
 };
@@ -188,8 +196,8 @@ const addDockPanel = (
   tabComponent: string,
   params: DockPanelParams,
   split?: DockSplit | "within",
+  id = `${PANEL_ID_PREFIX}${crypto.randomUUID()}`,
 ): string => {
-  const id = `${PANEL_ID_PREFIX}${crypto.randomUUID()}`;
   const base = {
     id,
     component,
@@ -280,7 +288,7 @@ export const convertDraft = (panelId: string, threadId: string): void => {
   const panel = api.getPanel(panelId);
   const p = panelParams(panel);
   // No composer will take a failed first send's text and uploads: they are discarded.
-  if (panel === undefined || p === null) {
+  if (panel === undefined || p === null || p.kind === "usage") {
     discardUnsent(threadId);
     return;
   }
@@ -350,6 +358,11 @@ export const terminalShortcut = (fallbackProjectId?: string): void => {
     }
     return;
   }
+  if (p.kind === "usage") {
+    // The Usage panel has no project: the empty-dock rule's project, as a new tab beside it.
+    if (fallbackProjectId !== undefined) openTerminal({ projectId: fallbackProjectId, split: "within" });
+    return;
+  }
   if (p.kind === "terminal") {
     openTerminal({
       projectId: p.projectId,
@@ -380,8 +393,19 @@ export const closeActivePanel = (): void => {
   dockApi?.activePanel?.api.close();
 };
 
-export const activeProjectId = (): string | null =>
-  panelParams(dockApi?.activePanel)?.projectId ?? null;
+export const activeProjectId = (): string | null => projectIdOf(panelParams(dockApi?.activePanel));
+
+/** ⌘U and the sidebar's Usage: activates the singleton Usage panel, or adds it. */
+export const openUsage = (): void => {
+  const api = dockApi;
+  if (api === null) return;
+  const existing = api.getPanel(USAGE_PANEL_ID);
+  if (existing !== undefined) {
+    existing.api.setActive();
+    return;
+  }
+  addDockPanel(api, USAGE_COMPONENT, USAGE_COMPONENT, { kind: "usage" }, undefined, USAGE_PANEL_ID);
+};
 
 const subscribe = (cb: () => void): (() => void) => {
   listeners.add(cb);

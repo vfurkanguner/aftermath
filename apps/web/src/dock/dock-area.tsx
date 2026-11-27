@@ -14,10 +14,12 @@ import {
   PANEL_COMPONENT,
   TAB_COMPONENT,
   TERMINAL_COMPONENT,
+  USAGE_COMPONENT,
   activeProjectId,
   addProjectAndOpen,
   closeActivePanel,
   openDraft,
+  openUsage,
   setDockApi,
   terminalShortcut,
 } from "./dock-store";
@@ -27,9 +29,19 @@ import { type ShortcutId, installShortcuts } from "./shortcuts";
 import { TerminalPanel } from "./terminal-panel";
 import { TerminalTab } from "./terminal-tab";
 import { DOCK_THEME } from "./theme";
+import { UsageTab } from "./usage-tab";
+import { UsagePanel } from "@/usage/usage-panel";
 
-const COMPONENTS = { [PANEL_COMPONENT]: ChatPanel, [TERMINAL_COMPONENT]: TerminalPanel };
-const TAB_COMPONENTS = { [TAB_COMPONENT]: ChatTab, [TERMINAL_COMPONENT]: TerminalTab };
+const COMPONENTS = {
+  [PANEL_COMPONENT]: ChatPanel,
+  [TERMINAL_COMPONENT]: TerminalPanel,
+  [USAGE_COMPONENT]: UsagePanel,
+};
+const TAB_COMPONENTS = {
+  [TAB_COMPONENT]: ChatTab,
+  [TERMINAL_COMPONENT]: TerminalTab,
+  [USAGE_COMPONENT]: UsageTab,
+};
 const TAB_MENU = (_params: GetTabContextMenuItemsParams): BuiltInContextMenuItem[] => [
   "close",
   "closeOthers",
@@ -89,6 +101,10 @@ export function DockArea() {
       installShortcuts((id: ShortcutId) => {
         if (id === "close-tab") {
           closeActivePanel();
+          return;
+        }
+        if (id === "usage") {
+          openUsage();
           return;
         }
         if (id === "terminal") {

@@ -1,8 +1,15 @@
-import { FolderIcon, LayoutDashboardIcon, PlusIcon, SquarePenIcon } from "lucide-react";
+import { ChartColumnIcon, FolderIcon, LayoutDashboardIcon, PlusIcon, SquarePenIcon } from "lucide-react";
 import type { Thread } from "@aftermath/contracts";
 import { useRef, useState } from "react";
 import { rename, useSidebarError, useWorkspace } from "@/data/store";
-import { activeProjectId, addProjectAndOpen, openDraft, openThread, useDockState } from "@/dock/dock-store";
+import {
+  activeProjectId,
+  addProjectAndOpen,
+  openDraft,
+  openThread,
+  openUsage,
+  useDockState,
+} from "@/dock/dock-store";
 import type { AppInfoState } from "@/rpc/use-app-info";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -126,6 +133,20 @@ export function Sidebar({ app }: { app: AppInfoState }) {
           <LayoutDashboardIcon className="size-4" />
           Board
         </Button>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              data-testid="open-usage"
+              onClick={openUsage}
+              variant="ghost"
+              className="h-9 justify-start gap-2 px-3 text-text"
+            >
+              <ChartColumnIcon className="size-4" />
+              Usage
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="right">Usage ⌘U</TooltipContent>
+        </Tooltip>
       </div>
 
       <div className="mt-5 flex min-h-0 flex-1 flex-col px-4">

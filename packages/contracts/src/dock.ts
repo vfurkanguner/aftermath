@@ -35,6 +35,11 @@ export const DockPanelParams = Schema.Union([
     threadId: Schema.optionalKey(Schema.String),
     terminalId: Schema.optionalKey(Schema.String),
   }),
+  /**
+   * The singleton Usage panel (id `"usage"`, phase 5b): stateless, so it carries nothing else.
+   * An older build prunes it as an unknown component.
+   */
+  Schema.Struct({ kind: Schema.Literal("usage") }),
   /** A project's kanban board (phase 6): panel id `board:${projectId}`. */
   Schema.Struct({ kind: Schema.Literal("board"), projectId: Schema.String }),
 ]);

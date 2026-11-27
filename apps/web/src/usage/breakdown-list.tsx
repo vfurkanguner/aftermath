@@ -1,0 +1,77 @@
+import type { UsageTotals } from "@aftermath/contracts";
+import { cn } from "@/lib/utils";
+import { formatCost, formatTokens } from "./format";
+
+export interface BreakdownRow {
+  readonly key: string;
+  readonly label: string;
+  /** Muted text after the label (a thread's project). */
+  readonly sub?: string;
+  readonly totals: UsageTotals;
+  /** A row with this is a button. */
+  readonly onOpen?: () => void;
+  readonly attrs?: Readonly<Record<`data-${string}`, string | undefined>>;
+}
+
+export const totalTokens = (t: UsageTotals): number => t.inputTokens + t.outputTokens;
+/** `≥` only when some turns have a cost and some do not. */
+export const costText = (t: UsageTotals): string =>
+  formatCost(t.costUsd, t.costUsd !== null && t.unknownCostTurns > 0);
+
+/**
+ * One breakdown card. The share bar is relative to the list's largest row: by known cost when
+ * the list has any, otherwise by tokens.
+ */
+export function BreakdownList({
+  testId,
+  title,
+  rows,
+}: {
+  readonly testId: string;
+  readonly title: string;
+  readonly rows: ReadonlyArray<BreakdownRow>;
+}) {
+  const byCost = rows.some((r) => (r.totals.costUsd ?? 0) > 0);
+  const measure = (t: UsageTotals): number => (byCost ? (t.costUsd ?? 0) : totalTokens(t));
+  const max = rows.reduce((m, r) => Math.max(m, measure(r.totals)), 0);
+  return (
+    <div
+      data-testid={testId}
+      className="flex min-w-0 flex-col gap-1 rounded-xl border border-border bg-surface px-2 py-3"
+    >
+      <div className="px-2 pb-1 text-xs text-text-muted">{title}</div>
+      {rows.length === 0 ? (
+        <div className="px-2 py-1 text-[13px] text-text-muted">Nothing in this range</div>
+      ) : (
+        rows.map((r) => {
+          const share = max > 0 ? measure(r.totals) / max : 0;
+          const body = (
+            <>
+              <div className="flex items-baseline gap-3 text-[13px]">
+                <span className="min-w-0 flex-1 truncate text-text">
+                  {r.label}
+                  {r.sub !== undefined ? <span className="ml-2 text-text-muted">{r.sub}</span> : null}
+                </span>
+                <span className="shrink-0 text-text-muted tabular-nums">{formatTokens(totalTokens(r.totals))}</span>
+                <span className="w-20 shrink-0 text-right text-text tabular-nums">{costText(r.totals)}</span>
+              </div>
+              <div className="h-0.5 w-full rounded-full bg-surface-2">
+                <div className="h-full rounded-full bg-chart-bar" style={{ width: `${Math.round(share * 100)}%` }} />
+              </div>
+            </>
+          );
+          const cls = "flex w-full flex-col gap-1.5 rounded-md px-2 py-1.5 text-left";
+          return r.onOpen !== undefined ? (
+            <button key={r.key} type="button" {...r.attrs} onClick={r.onOpen} className={cn(cls, "hover:bg-surface-2")}>
+              {body}
+            </button>
+          ) : (
+            <div key={r.key} {...r.attrs} className={cls}>
+              {body}
+            </div>
+          );
+        })
+      )}
+    </div>
+  );
+}

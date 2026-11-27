@@ -10,7 +10,7 @@ const INPUT_LOST_HINT = "Some input could not be delivered";
 /** A terminal's dock tab: `Terminal · <project>`, with a muted dot once its shell exited. */
 export function TerminalTab({ api, params }: IDockviewPanelHeaderProps<DockPanelParams>) {
   const p = decodeDockPanelParams(params);
-  const project = useProject(p?.projectId ?? "");
+  const project = useProject(p?.kind === "terminal" ? p.projectId : "");
   const exited = useTerminalExited(api.id);
   const terminalId = p?.kind === "terminal" ? p.terminalId : undefined;
   const inputLost = useTerminalInputLost(terminalId);
