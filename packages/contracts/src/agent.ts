@@ -36,6 +36,11 @@ export interface TurnContext {
 
 export class AgentError extends Schema.TaggedError<AgentError>()("AgentError", {
   message: Schema.String,
+  /**
+   * Set when the turn failed because `resumeSessionId` names a session the agent no
+   * longer has. The engine then clears the stored id and retries once, fresh.
+   */
+  resumeNotFound: Schema.optionalKey(Schema.Boolean),
 }) {}
 
 export interface AgentAdapter {

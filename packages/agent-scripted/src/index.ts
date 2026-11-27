@@ -13,6 +13,9 @@ const USAGE_INPUT_TOKENS = 10;
 const USAGE_OUTPUT_TOKENS = 20;
 const NO_RESUME = "none";
 const SCRIPTED_SESSION_PREFIX = "scripted-";
+/** The Claude CLI's own wording for a `--resume` id it has no transcript for. */
+const missingResumeMessage = (sessionId: string) =>
+  `No conversation found with session ID: ${sessionId}`;
 
 const info: AgentInfo = { id: "claude", label: "Claude", models: CLAUDE_MODELS, scripted: true };
 
@@ -115,7 +118,17 @@ export const makeScriptedAdapter = (fixturesDir: string): AgentAdapter => {
         const stop = yield* Deferred.make<void>();
         running.set(ctx.threadId, stop);
         const fixture = yield* loadFixture(pickFixturePath(fixturesDir, ctx.input.text));
-        const sessionId = ctx.resumeSessionId ?? `${SCRIPTED_SESSION_PREFIX}${ctx.threadId}`;
+        if (fixture.missingResume === true && ctx.resumeSessionId !== null) {
+          if (running.get(ctx.threadId) === stop) running.delete(ctx.threadId);
+          return yield* Effect.fail(
+            new AgentError({
+              message: missingResumeMessage(ctx.resumeSessionId),
+              resumeNotFound: true,
+            }),
+          );
+        }
+        // A fresh session is named after the turn that opened it, so a replacement differs.
+        const sessionId = ctx.resumeSessionId ?? `${SCRIPTED_SESSION_PREFIX}${ctx.turnId}`;
         const vars = {
           prompt: ctx.input.text,
           sessionId,

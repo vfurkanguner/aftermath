@@ -10,7 +10,7 @@ import { ToolRow } from "./tool-row";
 const streamdownPlugins = { code };
 
 const INTERRUPTED_BY_USER = "Interrupted";
-const INTERRUPTED_BY_RESTART = "Interrupted — the app was closed";
+const INTERRUPTED_BY_RESTART = "Interrupted — the app restarted";
 
 function ReasoningPart({ text, streaming }: { text: string; streaming: boolean }) {
   // Frozen at mount: AI Elements auto-closes only while defaultOpen is true,
@@ -48,6 +48,12 @@ function Part({
       return <ToolRow part={part} />;
     case "approval":
       return <ApprovalCard threadId={threadId} part={part} agentLabel={agentLabel} turnState={turnState} />;
+    case "notice":
+      return (
+        <div data-testid="turn-notice" className="text-sm text-text-muted">
+          {part.text}
+        </div>
+      );
   }
 }
 
@@ -60,6 +66,8 @@ const partKey = (part: PartView): string => {
       return `tool:${part.toolCallId}`;
     case "approval":
       return `approval:${part.requestId}`;
+    case "notice":
+      return `notice:${part.seq}`;
   }
 };
 

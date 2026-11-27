@@ -38,5 +38,11 @@ export const Fixture = Schema.Struct({
   steps: Schema.Array(Step),
   /** End the stream with no `turn-completed` (usage only): the engine must still close the turn. */
   omitTerminal: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Simulates a pruned transcript: a turn that resumes a session fails, before any
+   * event, the way the Claude CLI does for a missing `--resume` id. A fresh turn
+   * (no resume) plays the steps normally.
+   */
+  missingResume: Schema.optionalKey(Schema.Boolean),
 });
 export type Fixture = typeof Fixture.Type;

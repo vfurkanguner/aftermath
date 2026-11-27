@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { basename } from "node:path";
 import {
+  type AgentError,
   InvalidTitle,
   NotFound,
   NotGitRepo,
@@ -34,6 +35,8 @@ import { ThreadHub } from "./hub.js";
 const INTERRUPT_GRACE_MS = 8_000;
 const NO_RESULT_MESSAGE = "The agent stopped without a result.";
 const INTERNAL_FAILURE_MESSAGE = "The turn stopped because of an internal error.";
+/** Shown in the turn when the stored agent session no longer exists and a fresh one was used. */
+export const FRESH_SESSION_NOTICE = "Previous Claude session not found; started a fresh session.";
 const projectMissingMessage = (path: string) => `Project folder not found: ${path}`;
 
 type TerminalBody = Extract<
@@ -47,6 +50,13 @@ const isAgentTerminal = (
   event: AgentEvent,
 ): event is Extract<AgentEvent, { readonly type: "turn-completed" | "turn-failed" }> =>
   event.type === "turn-completed" || event.type === "turn-failed";
+
+/** True when the adapter failed because the session it was told to resume is gone. */
+const resumeNotFound = (exit: Exit.Exit<void, AgentError>): boolean => {
+  if (Exit.isSuccess(exit)) return false;
+  const error = Cause.findErrorOption(exit.cause);
+  return Option.isSome(error) && error.value.resumeNotFound === true;
+};
 
 const log = (line: string) => Effect.sync(() => console.error(`[server] ${line}`));
 
@@ -217,45 +227,61 @@ export const chatServiceLayer = Layer.effect(
         if (!(yield* folderExists(project.path))) return failed(projectMissingMessage(project.path));
 
         const adapter = registry.get(thread.agent);
-        let captured: TerminalBody | undefined;
-        const ctx: TurnContext = {
-          threadId,
-          turnId,
-          cwd: project.path,
-          model: thread.model,
-          resumeSessionId: thread.agentSessionId,
-          input: { text },
-          approve: (ask) =>
-            Effect.suspend(() =>
-              turn.interrupted ? Effect.succeed("deny" as const) : gate.approve(threadId, turnId, ask),
-            ),
-          isOutsideCwd: (toolName, input) => isOutsideCwd(project.path, toolName, input),
-        };
 
-        const exit = yield* adapter.startTurn(ctx).pipe(
-          Stream.takeUntil(isAgentTerminal),
-          // The adapter's interrupt should end the stream; if it does not, cut it.
-          Stream.interruptWhen(
-            Deferred.await(turn.interruptRequested).pipe(Effect.delay(INTERRUPT_GRACE_MS)),
-          ),
-          Stream.runForEach((event) =>
-            Effect.suspend(() => {
-              // After an interrupt or a terminal event, nothing more from the adapter counts.
-              if (turn.interrupted || captured !== undefined) return Effect.void;
-              if (isAgentTerminal(event)) {
-                captured = event;
-                return Effect.void;
-              }
-              const persisted = hub.append(threadId, turnId, event);
-              return event.type === "session"
-                ? persisted.pipe(
-                    Effect.andThen(Threads.setSessionId(threadId, event.sessionId).pipe(withDb)),
-                  )
-                : persisted;
-            }),
-          ),
-          Effect.exit,
-        );
+        /** One run of the adapter; `captured` is the terminal it reported, if any. */
+        const attempt = (resumeSessionId: string | null) =>
+          Effect.gen(function* () {
+            let captured: TerminalBody | undefined;
+            const ctx: TurnContext = {
+              threadId,
+              turnId,
+              cwd: project.path,
+              model: thread.model,
+              resumeSessionId,
+              input: { text },
+              approve: (ask) =>
+                Effect.suspend(() =>
+                  turn.interrupted ? Effect.succeed("deny" as const) : gate.approve(threadId, turnId, ask),
+                ),
+              isOutsideCwd: (toolName, input) => isOutsideCwd(project.path, toolName, input),
+            };
+
+            const exit = yield* adapter.startTurn(ctx).pipe(
+              Stream.takeUntil(isAgentTerminal),
+              // The adapter's interrupt should end the stream; if it does not, cut it.
+              Stream.interruptWhen(
+                Deferred.await(turn.interruptRequested).pipe(Effect.delay(INTERRUPT_GRACE_MS)),
+              ),
+              Stream.runForEach((event) =>
+                Effect.suspend(() => {
+                  // After an interrupt or a terminal event, nothing more from the adapter counts.
+                  if (turn.interrupted || captured !== undefined) return Effect.void;
+                  if (isAgentTerminal(event)) {
+                    captured = event;
+                    return Effect.void;
+                  }
+                  const persisted = hub.append(threadId, turnId, event);
+                  return event.type === "session"
+                    ? persisted.pipe(
+                        Effect.andThen(Threads.setSessionId(threadId, event.sessionId).pipe(withDb)),
+                      )
+                    : persisted;
+                }),
+              ),
+              Effect.exit,
+            );
+            return { exit, captured: captured as TerminalBody | undefined };
+          });
+
+        let { exit, captured } = yield* attempt(thread.agentSessionId);
+        // The stored session is gone (pruned or deleted transcript): forget it, say so, and
+        // run the turn once more without resume. A fresh run cannot hit this again, so no loop.
+        if (!turn.interrupted && thread.agentSessionId !== null && resumeNotFound(exit)) {
+          yield* Threads.clearSessionId(threadId).pipe(withDb);
+          yield* hub.append(threadId, turnId, { type: "notice", text: FRESH_SESSION_NOTICE });
+          yield* log(`turn ${turnId} resume session not found; retrying with a fresh session`);
+          ({ exit, captured } = yield* attempt(null));
+        }
 
         // Deliberate (brief precedence): an interrupt that lands after the adapter's own
         // terminal was captured, but before it was written, still records the turn as
@@ -404,6 +430,9 @@ export const chatServiceLayer = Layer.effect(
         if (Option.isNone(project)) {
           return yield* Effect.fail(new NotFound({ what: "project", id: p.projectId }));
         }
+        // The model is fixed for the thread's life: only an id the agent offers is stored.
+        const offered = registry.get(p.agent).info.models.some((m) => m.id === p.model);
+        if (!offered) return yield* Effect.fail(new NotFound({ what: "model", id: p.model }));
         const row = yield* Threads.insert({
           id: randomUUID(),
           projectId: p.projectId,

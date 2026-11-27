@@ -6,13 +6,12 @@ import {
   type AgentEvent,
   type TurnContext,
 } from "@aftermath/contracts";
-import {
-  query,
-  type CanUseTool,
-  type HookCallback,
-  type Options,
-  type Query,
-  type SDKUserMessage,
+import type {
+  CanUseTool,
+  HookCallback,
+  Options,
+  Query,
+  SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import { Effect, Exit, Stream, type Schema } from "effect";
 import { makeMapState, mapSdkMessage } from "./map-messages.js";
@@ -27,6 +26,43 @@ const WRITE_TOOLS_MATCHER = "Write|Edit|MultiEdit|NotebookEdit";
 
 const DENY_MESSAGE = "The user denied this action.";
 
+/** The turn's failure when the SDK package (or its native binary's loader) cannot be imported. */
+export const SDK_UNAVAILABLE_MESSAGE = "Claude Agent SDK not available";
+
+/**
+ * What the Claude CLI prints (stderr, carried into the SDK's exit error, or an error
+ * result) when `--resume` names a transcript it no longer has.
+ */
+const RESUME_NOT_FOUND = /No conversation found/;
+
+/** Env variables the Claude child never inherits: the app's own settings and test switches. */
+const PRIVATE_ENV_PREFIX = "AFTERMATH_";
+
+const childEnv = (): Record<string, string | undefined> =>
+  Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.startsWith(PRIVATE_ENV_PREFIX)),
+  );
+
+type QueryFn = typeof import("@anthropic-ai/claude-agent-sdk").query;
+let sdkQuery: Promise<QueryFn> | undefined;
+
+/**
+ * The SDK is loaded on the first turn, not at module load: a packaging that drops it
+ * fails Claude turns only, and the server (projects, history) keeps running.
+ * A failed load is not cached, so a later turn tries again.
+ */
+const loadQuery = (): Effect.Effect<QueryFn, AgentError> =>
+  Effect.tryPromise({
+    try: () => {
+      sdkQuery ??= import("@anthropic-ai/claude-agent-sdk").then((sdk) => sdk.query);
+      return sdkQuery;
+    },
+    catch: () => {
+      sdkQuery = undefined;
+      return new AgentError({ message: SDK_UNAVAILABLE_MESSAGE });
+    },
+  });
+
 interface RunningTurn {
   readonly query: Query;
   readonly abort: AbortController;
@@ -37,7 +73,6 @@ interface RunningTurn {
 const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
-const toAgentError = (error: unknown): AgentError => new AgentError({ message: errorMessage(error) });
 
 async function* promptFor(text: string): AsyncGenerator<SDKUserMessage> {
   yield {
@@ -96,7 +131,17 @@ export const makeClaudeAdapter = (): AgentAdapter => {
   const running = new Map<string, RunningTurn>();
 
   const startTurn = (ctx: TurnContext): Stream.Stream<AgentEvent, AgentError> =>
+    Stream.unwrap(Effect.map(loadQuery(), (query) => runTurn(query, ctx)));
+
+  const runTurn = (query: QueryFn, ctx: TurnContext): Stream.Stream<AgentEvent, AgentError> =>
     Stream.suspend(() => {
+      const resuming = ctx.resumeSessionId !== null;
+      /** A failure that says the resumed session is gone, while resuming: flagged for the engine. */
+      const classify = (message: string): AgentError =>
+        new AgentError({
+          message,
+          ...(resuming && RESUME_NOT_FOUND.test(message) ? { resumeNotFound: true } : {}),
+        });
       const abort = new AbortController();
       const options: Options = {
         cwd: ctx.cwd,
@@ -112,7 +157,8 @@ export const makeClaudeAdapter = (): AgentAdapter => {
         },
         includePartialMessages: true,
         abortController: abort,
-        // `env` is omitted on purpose: the subprocess inherits the server env.
+        // The server env minus every AFTERMATH_* variable (the token is never in it).
+        env: childEnv(),
       };
 
       let markEnded: () => void = () => {};
@@ -124,14 +170,20 @@ export const makeClaudeAdapter = (): AgentAdapter => {
       try {
         q = query({ prompt: promptFor(ctx.input.text), options });
       } catch (error) {
-        return Stream.fail(toAgentError(error));
+        return Stream.fail(classify(errorMessage(error)));
       }
       const turn: RunningTurn = { query: q, abort, ended };
       running.set(ctx.threadId, turn);
 
       const state = makeMapState();
-      return Stream.fromAsyncIterable(q, toAgentError).pipe(
+      return Stream.fromAsyncIterable(q, (error) => classify(errorMessage(error))).pipe(
         Stream.flatMap((msg) => Stream.fromIterable(mapSdkMessage(msg, state))),
+        // An error result that says the resumed session is gone becomes the flagged error.
+        Stream.mapEffect((event) =>
+          event.type === "turn-failed" && classify(event.message).resumeNotFound === true
+            ? Effect.fail(classify(event.message))
+            : Effect.succeed(event),
+        ),
         Stream.onExit((exit) =>
           Effect.sync(() => {
             // Stopped from outside (fiber interrupted) or failed: make sure the subprocess goes.

@@ -5,6 +5,7 @@ export type Decision = "approve" | "approve-always" | "deny" | "cancelled";
 
 export type PartView =
   | { kind: "text"; partId: string; text: string }
+  | { kind: "notice"; seq: number; text: string }
   | { kind: "reasoning"; partId: string; text: string }
   | {
       kind: "tool";
@@ -156,5 +157,7 @@ export const foldThread = (view: ThreadView, e: ThreadEvent): ThreadView => {
       return update((t) => ({ ...t, state: "failed", error: body.message }));
     case "turn-interrupted":
       return update((t) => ({ ...t, state: "interrupted", interruptedBy: body.reason }));
+    case "notice":
+      return update((t) => ({ ...t, parts: [...t.parts, { kind: "notice", seq: e.seq, text: body.text }] }));
   }
 };

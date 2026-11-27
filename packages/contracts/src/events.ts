@@ -77,6 +77,11 @@ export const TurnFailed = Schema.Struct({
   type: Schema.Literal("turn-failed"),
   message: Schema.String,
 });
+/** A server note shown inside the turn, e.g. that a stale agent session was replaced. */
+export const Notice = Schema.Struct({
+  type: Schema.Literal("notice"),
+  text: Schema.String,
+});
 export const InterruptReason = Schema.Literals(["user", "app-restart"]);
 export type InterruptReason = typeof InterruptReason.Type;
 export const TurnInterrupted = Schema.Struct({
@@ -98,6 +103,7 @@ export const EventBody = Schema.Union([
   TurnCompleted,
   TurnFailed,
   TurnInterrupted,
+  Notice,
 ]);
 export type EventBody = typeof EventBody.Type;
 export type EventType = EventBody["type"];
@@ -114,7 +120,7 @@ export type ThreadEvent = typeof ThreadEvent.Type;
 
 /**
  * The bodies an adapter may emit. Only the server emits `user-message`,
- * `turn-started`, `approval-*` and `turn-interrupted`.
+ * `turn-started`, `approval-*`, `notice` and `turn-interrupted`.
  */
 export type AgentEvent = Extract<
   EventBody,
