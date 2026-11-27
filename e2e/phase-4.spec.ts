@@ -1,0 +1,1319 @@
+import { execFileSync } from "node:child_process";
+import { readFileSync, rmSync } from "node:fs";
+import { dirname } from "node:path";
+import { test, expect, type Locator, type Page } from "@playwright/test";
+import {
+  activeTab,
+  deleteThreadRow,
+  groupCount,
+  layoutRow,
+  menuAccelerators,
+  panelBoxes,
+  panelOf,
+  press,
+  sendIn,
+  tabCount,
+  tabOf,
+  waitForSavedLayout,
+  writeLayoutBody,
+  type Box,
+  type LayoutRow,
+} from "./helpers/dock";
+import { launchApp, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
+import { attachmentFiles, media } from "./helpers/media";
+import { rawRpc, threadFacts } from "./helpers/observe";
+import {
+  FIXTURES_DIR,
+  addProject,
+  launchChat,
+  makeGitRepo,
+  realPath,
+  repoName,
+  serverPid,
+} from "./helpers/project";
+import { createReporter } from "./helpers/report";
+
+const { screenshot, evidence, record, writeReport } = createReporter("phase-4");
+
+const UI_TIMEOUT_MS = 10_000;
+const STREAM_TIMEOUT_MS = 20_000;
+const LONG_TEST_TIMEOUT_MS = 90_000;
+const RECONNECT_TIMEOUT_MS = 20_000;
+/** An empty dock saves nothing: how long to watch for a stray save. */
+const EMPTY_SAVE_WAIT_MS = 2_000;
+/** A restore must not save: how long after relaunch `updated_at` must stay put. */
+const NO_SAVE_AFTER_RESTORE_MS = 2_000;
+/** ⌘B / ⌘J must not change the saved layout within this time. */
+const UNBOUND_SETTLE_MS = 1_500;
+/** Debounce (500 ms) plus a save round trip, twice over. */
+const LAYOUT_SAVE_TIMEOUT_MS = 5_000;
+/** A layout counts as settled once `updated_at` held this long. */
+const LAYOUT_QUIET_MS = 1_500;
+/** The pruned layout must be re-saved within this time of the restore. */
+const PRUNE_SAVE_TIMEOUT_MS = 2_000;
+const DISCARD_TIMEOUT_MS = 2_000;
+const SEND_SPREAD_MAX_MS = 1_000;
+const SAMPLE_EVERY_MS = 250;
+const SAMPLE_FOR_MS = 10_000;
+const OVERLAP_MIN_SAMPLES = 3;
+const MIN_PANEL_WIDTH = 300;
+const BOX_TOLERANCE_PX = 4;
+const SAME_LINE_PX = 1;
+const SASH_DRAG_PX = 150;
+const SASH_DRAG_TOLERANCE_PX = 20;
+/** Text a panel shows before the respawn kill: proves the stream is under way. */
+const MID_STREAM_CHARS = 40;
+/** The debounce is 500 ms: a change closed within this time can only be saved by `pagehide`. */
+const PAGEHIDE_RACE_MAX_MS = 400;
+const SCROLL_BOTTOM_SLACK_PX = 2;
+const LAYOUT_TOO_LARGE_CHARS = 300_000;
+
+/** The `stream-slow.json` fixture's fixed text after `Streaming <prompt>: `. */
+const LOREM =
+  "Lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua Ut enim ad minim veniam quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo co.";
+const slowReply = (prompt: string): string => `Streaming ${prompt}: ${LOREM}`;
+/** The `stream-long.json` fixture: 30 paragraphs, about 4 s. */
+const LONG_PARAGRAPHS = Array.from(
+  { length: 30 },
+  (_, i) => `Paragraph ${i + 1} of the long reply keeps going so that the conversation overflows its panel.`,
+);
+const INTERRUPTED_BY_RESTART = "Interrupted — the app restarted";
+const DISCARDED_LOG = "[aftermath] layout discarded";
+const UNREADABLE_LOG = "[server] stored layout unreadable";
+const CLOSE_WINDOW_ACCELERATOR = "Shift+CmdOrCtrl+W";
+const FORBIDDEN_ACCELERATORS = ["Cmd+\\", "Cmd+Shift+\\", "Cmd+T", "Cmd+W", "Cmd+B", "Cmd+J"];
+const EDIT_ROLES = ["undo", "redo", "cut", "copy", "paste", "selectAll"];
+const PALETTE = { bg: "rgb(13, 13, 13)", sidebar: "rgb(18, 18, 18)" };
+const EXPECTED_CSP = {
+  "img-src": "'self' data: blob: http://127.0.0.1:*",
+  "media-src": "'self' blob: http://127.0.0.1:*",
+  "connect-src": "ws://127.0.0.1:*",
+  "script-src": "'self'",
+};
+
+let apps: Launched[] = [];
+let tempDirs: string[] = [];
+let tempRoots: string[] = [];
+
+// Playwright rejects a hook whose first parameter is not an object pattern.
+// oxlint-disable-next-line no-empty-pattern
+test.afterEach(async ({}, info) => {
+  const last = apps.at(-1);
+  if (last && info.status !== "passed") {
+    await screenshot(last.page, info.title, "failure").catch(() => undefined);
+  }
+  record(info.title, info.status ?? "unknown", info.duration);
+  try {
+    for (const launched of apps) await launched.cleanup().catch(() => undefined);
+    for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+    for (const root of tempRoots) removeTempRoot(root);
+  } finally {
+    apps = [];
+    tempDirs = [];
+    tempRoots = [];
+  }
+});
+test.afterAll(() => writeReport());
+
+async function chat(opts: { dataDir?: string } = {}): Promise<Launched> {
+  const launched = await launchChat(opts);
+  apps.push(launched);
+  return launched;
+}
+
+/** `launchChat` with Electron's own logging on, so renderer `console.*` lines reach the output. */
+async function chatWithRendererLog(dataDir: string): Promise<Launched> {
+  const launched = await launchApp(
+    { AFTERMATH_TEST_SCRIPTED_AGENT: FIXTURES_DIR, ELECTRON_ENABLE_LOGGING: "1" },
+    { dataDir },
+  );
+  apps.push(launched);
+  return launched;
+}
+
+function repo(): string {
+  const path = makeGitRepo();
+  tempDirs.push(dirname(path));
+  return path;
+}
+
+function sharedDataDir(): string {
+  const { root, dataDir } = makeTempRoot();
+  tempRoots.push(root);
+  return dataDir;
+}
+
+async function chatWithProject(
+  opts: { dataDir?: string } = {},
+): Promise<{ launched: Launched; page: Page; repo: string }> {
+  const launched = await chat(opts);
+  const path = repo();
+  await addProject(launched, path);
+  return { launched, page: launched.page, repo: path };
+}
+
+// ---- dock helpers local to this spec ----
+
+const panelById = (page: Page, panelId: string): Locator =>
+  page.locator(`[data-testid="chat-panel"][data-panel-id="${panelId}"]`);
+const draftPanels = (page: Page): Locator =>
+  page.locator('[data-testid="chat-panel"][data-panel-kind="draft"]');
+const rowOf = (page: Page, threadId: string): Locator =>
+  page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`);
+const assistantIn = (panel: Locator): Locator => panel.getByTestId("message-assistant").last();
+const inputIn = (panel: Locator): Locator => panel.getByTestId("composer-input");
+const readyChipsIn = (panel: Locator): Locator =>
+  panel.locator('[data-testid="attachment-chip"][data-state="ready"]');
+
+/** The id of the one visible draft panel. */
+async function onlyDraftId(page: Page): Promise<string> {
+  await expect(draftPanels(page)).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  const id = await draftPanels(page).getAttribute("data-panel-id");
+  expect(id).toBeTruthy();
+  return id!;
+}
+
+async function completedIn(panel: Locator, timeout = UI_TIMEOUT_MS): Promise<void> {
+  await expect(panel.locator("[data-turn-state]").last()).toHaveAttribute("data-turn-state", "completed", {
+    timeout,
+  });
+  await expect(panel.getByTestId("turn-running")).toHaveCount(0);
+}
+
+/** Sends in a draft panel; returns the thread it became (the panel converts in place). */
+async function startIn(page: Page, panelId: string, text: string): Promise<string> {
+  const panel = panelById(page, panelId);
+  await sendIn(panel, text);
+  await expect(panel).toHaveAttribute("data-thread-id", /.+/, { timeout: UI_TIMEOUT_MS });
+  return (await panel.getAttribute("data-thread-id"))!;
+}
+
+/** Sends `echo <x>` in the one visible draft and waits for the reply. */
+async function echoThread(page: Page, text: string): Promise<{ threadId: string; panelId: string }> {
+  const panelId = await onlyDraftId(page);
+  const threadId = await startIn(page, panelId, text);
+  const panel = panelOf(page, threadId);
+  await expect(assistantIn(panel)).toHaveText(`You said: ${text}`, { timeout: UI_TIMEOUT_MS });
+  await completedIn(panel);
+  return { threadId, panelId };
+}
+
+async function closeTab(page: Page, threadId: string): Promise<void> {
+  await tabOf(page, threadId).getByTestId("dock-tab-close").click();
+}
+
+const activeThreadId = (page: Page): Promise<string | null> => activeTab(page).getAttribute("data-thread-id");
+
+async function counts(page: Page): Promise<{ tabs: number; groups: number }> {
+  return { tabs: await tabCount(page), groups: await groupCount(page) };
+}
+
+/** Tabs per group (thread id or `draft`), groups ordered left-to-right then top-to-bottom. */
+async function groupTabs(page: Page): Promise<string[][]> {
+  const groups = await page.getByTestId("dock-group").evaluateAll((markers) =>
+    markers.map((m) => {
+      const group = m.closest(".dv-groupview");
+      if (group === null) return { x: -1, y: -1, tabs: ["<no group>"] };
+      const r = group.getBoundingClientRect();
+      const tabs = [...group.querySelectorAll('[data-testid="dock-tab"]')].map(
+        (t) => t.getAttribute("data-thread-id") ?? "draft",
+      );
+      return { x: Math.round(r.x), y: Math.round(r.y), tabs };
+    }),
+  );
+  return groups.sort((a, b) => a.x - b.x || a.y - b.y).map((g) => g.tabs);
+}
+
+const bodyNames = (row: LayoutRow | null, id: string): boolean =>
+  row !== null && JSON.stringify(row.body).includes(id);
+const panelCountOf = (row: LayoutRow | null): number => {
+  const body = row?.body as { dockview?: { panels?: Record<string, unknown> } } | undefined;
+  return Object.keys(body?.dockview?.panels ?? {}).length;
+};
+
+/** Waits until the row matches and its `updated_at` has stopped moving. */
+async function settledLayout(dataDir: string, predicate: (row: LayoutRow) => boolean): Promise<LayoutRow> {
+  let row = await waitForSavedLayout(dataDir, predicate, LAYOUT_SAVE_TIMEOUT_MS);
+  for (;;) {
+    await new Promise((r) => setTimeout(r, LAYOUT_QUIET_MS));
+    const next = layoutRow(dataDir);
+    if (next !== null && next.updatedAt === row.updatedAt && predicate(next)) return next;
+    row = await waitForSavedLayout(dataDir, predicate, LAYOUT_SAVE_TIMEOUT_MS);
+  }
+}
+
+async function attachRed(panel: Locator): Promise<void> {
+  const red = media("red.png");
+  await panel.getByTestId("attach-input").setInputFiles({
+    name: "red.png",
+    mimeType: "image/png",
+    buffer: readFileSync(red),
+  });
+  await expect(readyChipsIn(panel)).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+}
+
+/** Drags with real pointer moves (dockview tabs are HTML5-draggable). */
+async function dragVia(page: Page, from: Locator, points: { x: number; y: number }[]): Promise<void> {
+  const box = (await from.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  for (const p of points) await page.mouse.move(p.x, p.y, { steps: 8 });
+  await page.mouse.up();
+}
+
+const centerOf = (b: Box): { x: number; y: number } => ({ x: b.x + b.width / 2, y: b.y + b.height / 2 });
+
+const normaliseAccelerator = (acc: string): string =>
+  acc
+    .split("+")
+    .map((k) => (/^(cmdorctrl|commandorcontrol|command|cmd)$/i.test(k) ? "Cmd" : k))
+    .map((k) => (k.length === 1 ? k.toUpperCase() : k[0]!.toUpperCase() + k.slice(1).toLowerCase()))
+    .sort()
+    .join("+");
+
+/** The scroll position of the panel's conversation. */
+async function scrollStateIn(panel: Locator): Promise<{ overflow: number; fromBottom: number } | null> {
+  return panel.evaluate((root) => {
+    for (const el of [root, ...root.querySelectorAll<HTMLElement>("*")]) {
+      const style = getComputedStyle(el);
+      if (!/(auto|scroll)/.test(style.overflowY)) continue;
+      if (el.scrollHeight <= el.clientHeight) continue;
+      if (el.querySelector('[data-testid="message-assistant"]') === null) continue;
+      return {
+        overflow: el.scrollHeight - el.clientHeight,
+        fromBottom: el.scrollHeight - el.clientHeight - el.scrollTop,
+      };
+    }
+    return null;
+  });
+}
+
+// ---- tests ----
+
+test("dock-empty-shell", async () => {
+  const launched = await chat();
+  const { page, dataDir } = launched;
+  await expect(page.getByTestId("dock")).toBeVisible();
+  await expect(page.getByTestId("empty-thread")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect(page.getByTestId("empty-thread").getByTestId("composer")).toBeVisible();
+  expect(await groupCount(page)).toBe(0);
+  // The watermark fills the empty dock: no letterboxing inside dockview's container.
+  const dockBox = (await page.getByTestId("dock").boundingBox())!;
+  const emptyBox = (await page.getByTestId("empty-thread").boundingBox())!;
+  expect(Math.abs(emptyBox.width - dockBox.width)).toBeLessThanOrEqual(SAME_LINE_PX);
+  expect(Math.abs(emptyBox.height - dockBox.height)).toBeLessThanOrEqual(SAME_LINE_PX);
+  await screenshot(page, "dock-empty-shell", "watermark");
+
+  await page.waitForTimeout(EMPTY_SAVE_WAIT_MS);
+  expect(layoutRow(dataDir)).toBeNull();
+
+  const content = await page.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute("content");
+  expect(content).toBeTruthy();
+  const directives = new Map(
+    content!
+      .split(";")
+      .map((d) => d.trim())
+      .filter(Boolean)
+      .map((d) => {
+        const [name, ...values] = d.split(/\s+/);
+        return [name!, values.join(" ")] as const;
+      }),
+  );
+  for (const [name, value] of Object.entries(EXPECTED_CSP)) expect(directives.get(name), name).toBe(value);
+  const inlineScripts = await page.evaluate(() => document.querySelectorAll("script:not([src])").length);
+  expect(inlineScripts).toBe(0);
+
+  await addProject(launched, repo());
+  await expect(draftPanels(page)).toHaveCount(1);
+  expect(await groupCount(page)).toBe(1);
+  const colours = await page.evaluate(() => {
+    const bg = (sel: string) => {
+      const el = document.querySelector(sel);
+      return el === null ? null : getComputedStyle(el).backgroundColor;
+    };
+    return { groupView: bg(".dv-groupview"), tabStrip: bg(".dv-tabs-and-actions-container") };
+  });
+  expect(colours.groupView).toBe(PALETTE.bg);
+  expect(colours.tabStrip).toBe(PALETTE.sidebar);
+  await screenshot(page, "dock-empty-shell", "draft-open");
+  evidence("dock-empty-shell", {
+    groupsWhenEmpty: 0,
+    layoutRowWhenEmpty: null,
+    csp: Object.fromEntries(Object.keys(EXPECTED_CSP).map((k) => [k, directives.get(k)])),
+    inlineScripts,
+    colours,
+  });
+});
+
+test("three-chats-stream-side-by-side", async () => {
+  test.setTimeout(LONG_TEST_TIMEOUT_MS);
+  const { page } = await chatWithProject();
+  await onlyDraftId(page);
+  await press(page, "Meta+Backslash");
+  await press(page, "Meta+Backslash");
+  await expect(page.getByTestId("dock-group")).toHaveCount(3);
+  await expect(draftPanels(page)).toHaveCount(3);
+  const drafts = await draftPanels(page).evaluateAll((els) =>
+    els
+      .map((el) => ({ id: el.getAttribute("data-panel-id")!, x: el.getBoundingClientRect().x }))
+      .sort((a, b) => a.x - b.x),
+  );
+  const ids = drafts.map((d) => d.id);
+  const boxes = await Promise.all(ids.map(async (id) => (await panelById(page, id).boundingBox())!));
+  for (let i = 0; i < boxes.length; i++) {
+    expect(Math.abs(boxes[i]!.y - boxes[0]!.y)).toBeLessThanOrEqual(SAME_LINE_PX);
+    expect(boxes[i]!.width).toBeGreaterThanOrEqual(MIN_PANEL_WIDTH);
+    if (i > 0) expect(boxes[i]!.x).toBeGreaterThan(boxes[i - 1]!.x);
+  }
+  await screenshot(page, "three-chats-stream-side-by-side", "three-groups");
+
+  const names = ["one", "two", "three"];
+  const prompts = names.map((n) => `stream-slow ${n}`);
+  const t0 = Date.now();
+  for (let i = 0; i < 3; i++) await sendIn(panelById(page, ids[i]!), prompts[i]!);
+  const spread = Date.now() - t0;
+  expect(spread).toBeLessThanOrEqual(SEND_SPREAD_MAX_MS);
+
+  type Sample = { t: number; lens: number[]; statuses: (string | null)[] };
+  const samples: Sample[] = [];
+  let overlapStart: number | null = null;
+  let overlapEnd: number | null = null;
+  let midShot = false;
+  const deadline = Date.now() + SAMPLE_FOR_MS;
+  while (Date.now() < deadline) {
+    const now = await page.evaluate((panelIds) => {
+      return panelIds.map((pid) => {
+        const p = document.querySelector(`[data-testid="chat-panel"][data-panel-id="${pid}"]`);
+        const tid = p?.getAttribute("data-thread-id") ?? null;
+        const msgs = p?.querySelectorAll('[data-testid="message-assistant"]');
+        const last = msgs === undefined || msgs.length === 0 ? null : msgs[msgs.length - 1]!;
+        const row =
+          tid === null ? null : document.querySelector(`[data-testid="thread-row"][data-thread-id="${tid}"]`);
+        return { len: last?.textContent?.length ?? 0, status: row?.getAttribute("data-status") ?? null };
+      });
+    }, ids);
+    samples.push({ t: Date.now() - t0, lens: now.map((n) => n.len), statuses: now.map((n) => n.status) });
+    const n = samples.length;
+    if (n >= OVERLAP_MIN_SAMPLES) {
+      const last = samples.slice(n - OVERLAP_MIN_SAMPLES);
+      const allRunning = last.every((s) => s.statuses.every((st) => st === "running"));
+      const allGrew = last.slice(1).every((s, k) => s.lens.every((len, p) => len > last[k]!.lens[p]!));
+      if (allRunning && allGrew) {
+        overlapStart ??= last[0]!.t;
+        overlapEnd = last.at(-1)!.t;
+        if (!midShot) {
+          midShot = true;
+          await screenshot(page, "three-chats-stream-side-by-side", "mid-stream");
+        }
+      }
+    }
+    if (samples.at(-1)!.statuses.every((s) => s === "idle")) break;
+    await page.waitForTimeout(SAMPLE_EVERY_MS);
+  }
+  expect(overlapStart, "no window where all three streamed at once").not.toBeNull();
+
+  const threadIds: string[] = [];
+  for (let i = 0; i < 3; i++) {
+    const panel = panelById(page, ids[i]!);
+    await expect(assistantIn(panel)).toHaveText(slowReply(prompts[i]!), { timeout: STREAM_TIMEOUT_MS });
+    await completedIn(panel, STREAM_TIMEOUT_MS);
+    threadIds.push((await panel.getAttribute("data-thread-id"))!);
+  }
+  expect(new Set(threadIds).size).toBe(3);
+  await screenshot(page, "three-chats-stream-side-by-side", "all-done");
+  evidence("three-chats-stream-side-by-side", {
+    sendSpreadMs: spread,
+    samples,
+    overlapWindow: { startMs: overlapStart, endMs: overlapEnd },
+    panelWidths: boxes.map((b) => Math.round(b.width)),
+  });
+});
+
+test("sidebar-opens-and-focuses", async () => {
+  const { page } = await chatWithProject();
+  const steps: Record<string, { tabs: number; groups: number }> = {};
+  const a = (await echoThread(page, "echo a")).threadId;
+  steps.afterA = await counts(page);
+  await page.getByTestId("new-chat").click();
+  await expect(draftPanels(page)).toHaveCount(1);
+  expect(await counts(page)).toEqual({ tabs: 2, groups: 1 });
+  steps.afterNewChat = await counts(page);
+  await screenshot(page, "sidebar-opens-and-focuses", "draft-tab");
+  const b = (await echoThread(page, "echo b")).threadId;
+  expect(await counts(page)).toEqual({ tabs: 2, groups: 1 });
+  steps.afterB = await counts(page);
+  await screenshot(page, "sidebar-opens-and-focuses", "b-converted");
+
+  await rowOf(page, a).click();
+  await expect(tabOf(page, a)).toHaveAttribute("data-active", "true");
+  await expect(activeTab(page)).toHaveCount(1);
+  expect(await tabCount(page)).toBe(2);
+  await expect(rowOf(page, a)).toHaveAttribute("aria-current", "true");
+  await expect(rowOf(page, b)).not.toHaveAttribute("aria-current", "true");
+  await expect(rowOf(page, a)).toHaveAttribute("data-open", "true");
+  await expect(rowOf(page, b)).toHaveAttribute("data-open", "true");
+  steps.afterClickA = await counts(page);
+  await screenshot(page, "sidebar-opens-and-focuses", "a-focused");
+
+  const projectRow = page.getByTestId("project-row");
+  await projectRow.click();
+  await expect(page.getByTestId("dock-tab")).toHaveCount(3);
+  await expect(activeTab(page)).not.toHaveAttribute("data-thread-id", /.+/);
+  steps.afterProjectRow = await counts(page);
+  await projectRow.click();
+  await page.waitForTimeout(SAMPLE_EVERY_MS);
+  expect(await tabCount(page)).toBe(3);
+  steps.afterProjectRowAgain = await counts(page);
+  await screenshot(page, "sidebar-opens-and-focuses", "project-row-draft");
+  evidence("sidebar-opens-and-focuses", steps);
+});
+
+test("cmd-click-opens-split", async () => {
+  const { page } = await chatWithProject();
+  const a = (await echoThread(page, "echo a")).threadId;
+  await page.getByTestId("new-chat").click();
+  const b = (await echoThread(page, "echo b")).threadId;
+  await closeTab(page, b);
+  await expect(tabOf(page, b)).toHaveCount(0);
+  await expect(rowOf(page, b)).toHaveAttribute("data-open", "false");
+  await screenshot(page, "cmd-click-opens-split", "b-closed");
+
+  await rowOf(page, b).click({ modifiers: ["Meta"] });
+  await expect(page.getByTestId("dock-group")).toHaveCount(2);
+  await expect(panelOf(page, b)).toBeVisible();
+  const boxes = await panelBoxes(page);
+  expect(boxes[b]!.x).toBeGreaterThan(boxes[a]!.x);
+  await screenshot(page, "cmd-click-opens-split", "split");
+
+  await rowOf(page, a).click({ modifiers: ["Meta"] });
+  await expect(tabOf(page, a)).toHaveAttribute("data-active", "true");
+  expect(await groupCount(page)).toBe(2);
+  expect(await tabCount(page)).toBe(2);
+  await screenshot(page, "cmd-click-opens-split", "a-focused");
+});
+
+test("same-thread-never-twice", async () => {
+  test.setTimeout(LONG_TEST_TIMEOUT_MS);
+  const { page } = await chatWithProject();
+  const b = (await echoThread(page, "echo b")).threadId;
+  await press(page, "Meta+Backslash");
+  const aPanel = await onlyDraftId(page);
+  const rowsBefore = await page.getByTestId("thread-row").count();
+  await sendIn(panelById(page, aPanel), "stream-slow a");
+  // A's row shows up as soon as the thread exists: click it at once, inside the claim window.
+  await expect(page.getByTestId("thread-row")).toHaveCount(rowsBefore + 1, { timeout: UI_TIMEOUT_MS });
+  const a = await page
+    .getByTestId("thread-row")
+    .evaluateAll((rows, known) => rows.map((r) => r.getAttribute("data-thread-id")!).find((id) => id !== known), b);
+  expect(a).toBeTruthy();
+  const aRow = rowOf(page, a!);
+
+  /** Tabs showing A: by thread id, or the draft tab A was born in while it is still claimed. */
+  const tabsForA = () =>
+    page.getByTestId("dock-tab").evaluateAll(
+      (tabs, ids) =>
+        tabs.filter((t) => t.getAttribute("data-thread-id") === ids.a || t.getAttribute("data-panel-id") === ids.panel)
+          .length,
+      { a: a!, panel: aPanel },
+    );
+  const aActive = async (): Promise<void> => {
+    await expect(activeTab(page)).toHaveCount(1);
+    await expect(activeTab(page)).toHaveAttribute("data-panel-id", aPanel);
+  };
+  const steps: { step: string; tabsForA: number; groups: number; aStatus: string | null }[] = [];
+  const check = async (step: string): Promise<void> => {
+    await aActive();
+    const n = await tabsForA();
+    expect(n, step).toBe(1);
+    steps.push({ step, tabsForA: n, groups: await groupCount(page), aStatus: await aRow.getAttribute("data-status") });
+    await screenshot(page, "same-thread-never-twice", step);
+  };
+
+  await aRow.click();
+  await check("click-a-while-claimed");
+  await rowOf(page, b).click();
+  await expect(activeTab(page)).toHaveAttribute("data-thread-id", b);
+  await aRow.click();
+  await check("click-a");
+  await aRow.click({ modifiers: ["Meta"] });
+  await check("cmd-click-a");
+  await press(page, "Meta+Backslash");
+  await expect(page.getByTestId("dock-group")).toHaveCount(3);
+  await aRow.click();
+  await check("click-a-from-new-group");
+  // Every click above landed while A's first send was still streaming.
+  expect(steps.every((s) => s.aStatus === "running")).toBe(true);
+  await expect(assistantIn(panelOf(page, a!))).toHaveText(slowReply("stream-slow a"), { timeout: STREAM_TIMEOUT_MS });
+  expect(await tabsForA()).toBe(1);
+  evidence("same-thread-never-twice", steps);
+});
+
+test("composer-state-per-panel", async () => {
+  const { launched, page } = await chatWithProject();
+  const a = (await echoThread(page, "echo a")).threadId;
+  await press(page, "Meta+Backslash");
+  const b = (await echoThread(page, "echo b")).threadId;
+  const panelA = panelOf(page, a);
+  const panelB = panelOf(page, b);
+  await inputIn(panelA).fill("draft for A");
+  await inputIn(panelB).fill("draft for B");
+  await attachRed(panelA);
+  await expect(panelB.getByTestId("attachment-chip")).toHaveCount(0);
+  await screenshot(page, "composer-state-per-panel", "typed");
+
+  await sendIn(panelB, "echo b2");
+  await expect(assistantIn(panelB)).toHaveText("You said: echo b2", { timeout: UI_TIMEOUT_MS });
+  await completedIn(panelB);
+  await expect(inputIn(panelA)).toHaveValue("draft for A");
+  await expect(readyChipsIn(panelA)).toHaveCount(1);
+  await expect(inputIn(panelB)).toHaveValue("");
+  await expect(panelB.getByTestId("attachment-chip")).toHaveCount(0);
+  const aText = await inputIn(panelA).inputValue();
+  const aChips = await readyChipsIn(panelA).count();
+  const bText = await inputIn(panelB).inputValue();
+  const bChips = await panelB.getByTestId("attachment-chip").count();
+  await screenshot(page, "composer-state-per-panel", "b-sent");
+
+  await tabOf(page, a).click();
+  await page.getByTestId("new-chat").click();
+  const c = (await echoThread(page, "echo c")).threadId;
+  await expect(panelA).toHaveCount(0);
+  await screenshot(page, "composer-state-per-panel", "c-over-a");
+  await tabOf(page, a).click();
+  await expect(inputIn(panelA)).toHaveValue("draft for A");
+  await expect(readyChipsIn(panelA)).toHaveCount(1);
+  const afterTabSwitch = {
+    text: await inputIn(panelA).inputValue(),
+    chips: await readyChipsIn(panelA).count(),
+    cStillOpen: (await tabOf(page, c).count()) === 1,
+  };
+  await screenshot(page, "composer-state-per-panel", "back-to-a");
+
+  expect(attachmentFiles(launched.dataDir).length).toBe(1);
+  await closeTab(page, a);
+  await expect.poll(() => attachmentFiles(launched.dataDir), { timeout: DISCARD_TIMEOUT_MS }).toEqual([]);
+  // Reopened, A's composer is empty: the text went with the closed tab.
+  await rowOf(page, a).click();
+  await expect(inputIn(panelOf(page, a))).toHaveValue("");
+  await expect(panelOf(page, a).getByTestId("attachment-chip")).toHaveCount(0);
+  await screenshot(page, "composer-state-per-panel", "a-closed-and-reopened");
+  evidence("composer-state-per-panel", {
+    aText,
+    aChips,
+    bText,
+    bChips,
+    afterTabSwitch,
+    pendingAfterClose: attachmentFiles(launched.dataDir).length,
+    reopenedText: await inputIn(panelOf(page, a)).inputValue(),
+  });
+});
+
+test("drag-tab-between-groups", async () => {
+  test.setTimeout(LONG_TEST_TIMEOUT_MS);
+  const { page } = await chatWithProject();
+  const a = (await echoThread(page, "echo a")).threadId;
+  await press(page, "Meta+Backslash");
+  const b = (await echoThread(page, "echo b")).threadId;
+  const groupsBefore = await groupCount(page);
+  expect(groupsBefore).toBe(2);
+  await inputIn(panelOf(page, a)).fill("keep me");
+  await attachRed(panelOf(page, a));
+  await screenshot(page, "drag-tab-between-groups", "before");
+
+  const composerB = (await panelOf(page, b).getByTestId("composer").boundingBox())!;
+  const panelB = (await panelOf(page, b).boundingBox())!;
+  await dragVia(page, tabOf(page, a), [centerOf(composerB), centerOf(panelB)]);
+  await expect(page.getByTestId("dock-group")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  expect(await tabCount(page)).toBe(2);
+  const merged = await groupTabs(page);
+  expect(merged).toHaveLength(1);
+  expect([...merged[0]!].sort()).toEqual([a, b].sort());
+  if ((await panelOf(page, a).count()) === 0) await tabOf(page, a).click();
+  await expect(inputIn(panelOf(page, a))).toHaveValue("keep me");
+  await expect(readyChipsIn(panelOf(page, a))).toHaveCount(1);
+  const textAfterMerge = await inputIn(panelOf(page, a)).inputValue();
+  const groupsAfterMerge = await groupCount(page);
+  await screenshot(page, "drag-tab-between-groups", "merged");
+
+  await tabOf(page, b).click();
+  await sendIn(panelOf(page, b), "stream-slow drag");
+  await expect(rowOf(page, b)).toHaveAttribute("data-status", "running", { timeout: UI_TIMEOUT_MS });
+  const groupBox = (await panelOf(page, b).boundingBox())!;
+  const rightEdge = { x: groupBox.x + groupBox.width - 8, y: groupBox.y + groupBox.height / 2 };
+  await dragVia(page, tabOf(page, b), [centerOf(groupBox), rightEdge]);
+  await expect(page.getByTestId("dock-group")).toHaveCount(2, { timeout: UI_TIMEOUT_MS });
+  const groupsAfterSplit = await groupCount(page);
+  const runningAfterSplit = await rowOf(page, b).getAttribute("data-status");
+  expect(runningAfterSplit).toBe("running");
+  const boxes = await panelBoxes(page);
+  expect(boxes[b]!.x).toBeGreaterThan(boxes[a]?.x ?? -1);
+  await screenshot(page, "drag-tab-between-groups", "split-mid-stream");
+  await expect(assistantIn(panelOf(page, b))).toHaveText(slowReply("stream-slow drag"), {
+    timeout: STREAM_TIMEOUT_MS,
+  });
+  await completedIn(panelOf(page, b), STREAM_TIMEOUT_MS);
+  await expect(page.getByTestId("message-assistant").filter({ hasText: "Streaming" })).toHaveCount(1);
+  await expect(inputIn(panelOf(page, a))).toHaveValue("keep me");
+  await screenshot(page, "drag-tab-between-groups", "stream-done");
+  evidence("drag-tab-between-groups", {
+    groupsBefore,
+    groupsAfterMerge,
+    groupsAfterSplit,
+    textAfterMerge,
+    chipsAfterMerge: 1,
+    bStatusAfterSplit: runningAfterSplit,
+    bFinalText: await assistantIn(panelOf(page, b)).textContent(),
+  });
+});
+
+test("shortcut-split-right-and-down", async () => {
+  const { page, repo: path } = await chatWithProject();
+  const a = (await echoThread(page, "echo a")).threadId;
+  const projectA = await panelOf(page, a).getByTestId("chat-project").textContent();
+  expect(projectA).toBe(repoName(path));
+
+  await press(page, "Meta+Backslash");
+  await expect(draftPanels(page)).toHaveCount(1);
+  const right = draftPanels(page);
+  await expect
+    .poll(() => page.evaluate(() => document.activeElement?.getAttribute("data-testid") ?? null))
+    .toBe("composer-input");
+  expect(await right.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+  await expect(right.getByTestId("chat-project")).toHaveText(projectA!);
+  const boxA = (await panelOf(page, a).boundingBox())!;
+  const boxRight = (await right.boundingBox())!;
+  expect(Math.abs(boxRight.y - boxA.y)).toBeLessThanOrEqual(SAME_LINE_PX);
+  expect(boxRight.x).toBeGreaterThan(boxA.x);
+  const rightId = (await right.getAttribute("data-panel-id"))!;
+  await screenshot(page, "shortcut-split-right-and-down", "right");
+
+  await press(page, "Meta+Shift+Backslash");
+  await expect(draftPanels(page)).toHaveCount(2);
+  const below = page.locator(`[data-testid="chat-panel"][data-panel-kind="draft"]:not([data-panel-id="${rightId}"])`);
+  const boxRightAfter = (await panelById(page, rightId).boundingBox())!;
+  const boxBelow = (await below.boundingBox())!;
+  expect(Math.abs(boxBelow.x - boxRightAfter.x)).toBeLessThanOrEqual(SAME_LINE_PX);
+  expect(boxBelow.y).toBeGreaterThan(boxRightAfter.y);
+  expect(await below.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+  await expect(below.getByTestId("chat-project")).toHaveText(projectA!);
+  expect(await groupCount(page)).toBe(3);
+  await expect(page.getByTestId("chat-panel")).toHaveCount(3);
+  await screenshot(page, "shortcut-split-right-and-down", "down");
+
+  await tabOf(page, a).click();
+  await press(page, "Meta+Backslash");
+  await expect(page.getByTestId("chat-panel")).toHaveCount(4);
+  for (const p of await page.getByTestId("chat-panel").all()) await expect(p).toBeVisible();
+  expect(await groupCount(page)).toBe(4);
+  // Every top bar stays one thin line, even at a quarter width.
+  const headerHeights = await page
+    .getByTestId("chat-header")
+    .evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().height)));
+  for (const h of headerHeights) expect(h).toBeLessThanOrEqual(36);
+  await screenshot(page, "shortcut-split-right-and-down");
+  evidence("shortcut-split-right-and-down", {
+    a: boxA,
+    right: boxRight,
+    rightAfterDown: boxRightAfter,
+    below: boxBelow,
+    fourPanels: await panelBoxes(page),
+    headerHeights,
+  });
+});
+
+test("shortcut-new-tab-and-close", async () => {
+  const launched = (await chatWithProject()).launched;
+  const { page, app } = launched;
+  const a = (await echoThread(page, "echo a")).threadId;
+  const steps: Record<string, { tabs: number; groups: number; windows: number }> = {};
+  const note = async (step: string) => {
+    steps[step] = { ...(await counts(page)), windows: app.windows().length };
+    await screenshot(page, "shortcut-new-tab-and-close", step);
+  };
+  const start = await counts(page);
+  await note("start");
+
+  await press(page, "Meta+KeyT");
+  await expect(page.getByTestId("dock-tab")).toHaveCount(start.tabs + 1);
+  expect(await groupCount(page)).toBe(start.groups);
+  await expect(activeTab(page)).toHaveCount(1);
+  expect(await activeThreadId(page)).toBeNull();
+  await expect(draftPanels(page)).toHaveCount(1);
+  await note("new-tab");
+
+  await press(page, "Meta+KeyW");
+  await expect(page.getByTestId("dock-tab")).toHaveCount(start.tabs);
+  await expect(tabOf(page, a)).toHaveAttribute("data-active", "true");
+  await note("closed-new-tab");
+
+  await press(page, "Meta+Backslash");
+  await expect(page.getByTestId("dock-group")).toHaveCount(2);
+  await note("split");
+  await press(page, "Meta+KeyW");
+  await expect(page.getByTestId("dock-group")).toHaveCount(1);
+  await expect(page.getByTestId("dock-tab")).toHaveCount(1);
+  await note("group-emptied");
+
+  await press(page, "Meta+KeyW");
+  await expect(page.getByTestId("empty-thread")).toBeVisible();
+  await expect(page.getByTestId("dock-group")).toHaveCount(0);
+  expect(app.windows().length).toBe(1);
+  await note("last-closed");
+
+  await press(page, "Meta+KeyW");
+  await page.waitForTimeout(SAMPLE_EVERY_MS);
+  await expect(page.getByTestId("empty-thread")).toBeVisible();
+  expect(await counts(page)).toEqual({ tabs: 0, groups: 0 });
+  expect(app.windows().length).toBe(1);
+  await note("close-on-empty");
+  evidence("shortcut-new-tab-and-close", steps);
+});
+
+test("shortcuts-while-typing", async () => {
+  const { page } = await chatWithProject();
+  const a = (await echoThread(page, "echo a")).threadId;
+  const input = inputIn(panelOf(page, a));
+  const steps: Record<string, { value: string | null; tabs: number; groups: number }> = {};
+  const note = async (step: string, shot = true) => {
+    const value = (await input.count()) === 1 ? await input.inputValue() : null;
+    steps[step] = { value, ...(await counts(page)) };
+    if (shot) await screenshot(page, "shortcuts-while-typing", step);
+  };
+  await input.click();
+  await page.keyboard.type("hello world");
+  const start = await counts(page);
+  await note("typed");
+
+  await press(page, "Meta+KeyA");
+  await page.keyboard.type("x");
+  await expect(input).toHaveValue("x");
+  expect(await counts(page)).toEqual(start);
+  await note("select-all-replaced");
+
+  await press(page, "Meta+KeyZ");
+  await expect(input).toHaveValue("hello world");
+  expect(await counts(page)).toEqual(start);
+  await expect(tabOf(page, a)).toHaveAttribute("data-active", "true");
+  await note("undo");
+
+  // AZERTY: the physical KeyW types `z`, so ⌘ + that key is undo, never close-tab.
+  await input.evaluate((el) =>
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "z", code: "KeyW", metaKey: true, bubbles: true, cancelable: true })),
+  );
+  await page.waitForTimeout(SAMPLE_EVERY_MS);
+  expect(await counts(page)).toEqual(start);
+  await expect(input).toHaveValue("hello world");
+  await note("azerty-cmd-z");
+
+  await press(page, "Meta+KeyT");
+  await expect(page.getByTestId("dock-tab")).toHaveCount(start.tabs + 1);
+  await note("new-tab-while-typing");
+  await tabOf(page, a).click();
+  await expect(input).toHaveValue("hello world");
+  await note("back-to-a");
+
+  const afterBack = await counts(page);
+  await input.evaluate((el) =>
+    el.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "t", code: "KeyT", metaKey: true, isComposing: true, bubbles: true, cancelable: true }),
+    ),
+  );
+  await page.waitForTimeout(SAMPLE_EVERY_MS);
+  expect(await counts(page)).toEqual(afterBack);
+  await note("ime-cmd-t");
+
+  for (let i = 0; i < 2; i++) {
+    await input.evaluate((el) =>
+      el.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "w", code: "KeyW", metaKey: true, repeat: true, bubbles: true, cancelable: true }),
+      ),
+    );
+  }
+  await page.waitForTimeout(SAMPLE_EVERY_MS);
+  expect(await counts(page)).toEqual(afterBack);
+  await expect(input).toHaveValue("hello world");
+  await note("repeat-cmd-w");
+
+  // Control: the same synthetic path does reach the shortcut listener when nothing blocks it.
+  await input.evaluate((el) =>
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "t", code: "KeyT", metaKey: true, bubbles: true, cancelable: true })),
+  );
+  await expect(page.getByTestId("dock-tab")).toHaveCount(afterBack.tabs + 1);
+  await note("synthetic-control-cmd-t");
+  evidence("shortcuts-while-typing", steps);
+});
+
+test("board-and-terminal-keys-unbound", async () => {
+  const { launched, page } = await chatWithProject();
+  const a = (await echoThread(page, "echo a")).threadId;
+  await press(page, "Meta+Backslash");
+  await expect(page.getByTestId("dock-group")).toHaveCount(2);
+  const saved = await settledLayout(launched.dataDir, (row) => bodyNames(row, a) && panelCountOf(row) === 2);
+  const before = await counts(page);
+  await screenshot(page, "board-and-terminal-keys-unbound", "before");
+
+  await press(page, "Meta+KeyB");
+  await press(page, "Meta+KeyJ");
+  await page.waitForTimeout(UNBOUND_SETTLE_MS);
+  const afterKeys = await counts(page);
+  expect(afterKeys).toEqual(before);
+  const rowAfterKeys = layoutRow(launched.dataDir);
+  expect(rowAfterKeys?.body).toEqual(saved.body);
+  await screenshot(page, "board-and-terminal-keys-unbound", "after-keys");
+
+  await page.getByTestId("open-board").click();
+  await page.waitForTimeout(UNBOUND_SETTLE_MS);
+  const afterBoard = await counts(page);
+  expect(afterBoard).toEqual(before);
+  const rowAfterBoard = layoutRow(launched.dataDir);
+  expect(rowAfterBoard?.body).toEqual(saved.body);
+  await screenshot(page, "board-and-terminal-keys-unbound", "after-board");
+  evidence("board-and-terminal-keys-unbound", {
+    before,
+    afterKeys,
+    afterBoard,
+    bodyChanged: JSON.stringify(rowAfterKeys?.body) !== JSON.stringify(saved.body) ||
+      JSON.stringify(rowAfterBoard?.body) !== JSON.stringify(saved.body),
+  });
+});
+
+test("menu-frees-dock-keys", async () => {
+  const { app, page } = await chat();
+  const items = await menuAccelerators(app);
+  expect(items.length).toBeGreaterThan(0);
+  const forbidden = new Set(FORBIDDEN_ACCELERATORS.map(normaliseAccelerator));
+  const taken = items.flatMap((i) =>
+    [i.accelerator, i.userAccelerator]
+      .filter((acc): acc is string => acc !== null && acc !== "")
+      .filter((acc) => forbidden.has(normaliseAccelerator(acc)))
+      .map((acc) => `${i.label} (${i.role ?? "-"}): ${acc}`),
+  );
+  expect(taken).toEqual([]);
+  const close = items.filter((i) => i.role?.toLowerCase() === "close");
+  expect(close).toHaveLength(1);
+  expect(close[0]!.accelerator).toBe(CLOSE_WINDOW_ACCELERATOR);
+  const roles = new Set(items.map((i) => i.role?.toLowerCase()));
+  for (const role of EDIT_ROLES) expect(roles.has(role.toLowerCase()), role).toBe(true);
+  await screenshot(page, "menu-frees-dock-keys");
+  evidence("menu-frees-dock-keys", { forbidden: FORBIDDEN_ACCELERATORS, taken, items });
+});
+
+test("close-running-tab-keeps-turn", async () => {
+  test.setTimeout(LONG_TEST_TIMEOUT_MS);
+  const { page } = await chatWithProject();
+  const draft = await onlyDraftId(page);
+  const a = await startIn(page, draft, "stream-slow bg");
+  await expect(rowOf(page, a)).toHaveAttribute("data-status", "running", { timeout: UI_TIMEOUT_MS });
+  await expect(assistantIn(panelOf(page, a))).toContainText("Streaming", { timeout: UI_TIMEOUT_MS });
+  await screenshot(page, "close-running-tab-keeps-turn", "streaming");
+  await closeTab(page, a);
+  await expect(page.getByTestId("empty-thread")).toBeVisible();
+  await expect(rowOf(page, a)).toHaveAttribute("data-status", "running");
+  await expect(rowOf(page, a)).toHaveAttribute("data-open", "false");
+  await screenshot(page, "close-running-tab-keeps-turn", "closed-running");
+  await expect(rowOf(page, a)).toHaveAttribute("data-status", "idle", { timeout: STREAM_TIMEOUT_MS });
+  await rowOf(page, a).click();
+  await expect(assistantIn(panelOf(page, a))).toHaveText(slowReply("stream-slow bg"), { timeout: UI_TIMEOUT_MS });
+  await completedIn(panelOf(page, a));
+  await screenshot(page, "close-running-tab-keeps-turn", "reopened");
+});
+
+test("hidden-tab-catches-up", async () => {
+  test.setTimeout(LONG_TEST_TIMEOUT_MS);
+  const { page } = await chatWithProject();
+  const a = (await echoThread(page, "echo a")).threadId;
+  await page.getByTestId("new-chat").click();
+  await expect(draftPanels(page)).toHaveCount(1);
+  await expect(panelOf(page, a)).toHaveCount(0);
+  // The whole turn runs while A's tab is hidden: it is started over RPC, not from A's composer.
+  const sent = await rawRpc(page, "SendMessage", { threadId: a, text: "stream-long" });
+  expect(sent.ok).toBe(true);
+  await expect(rowOf(page, a)).toHaveAttribute("data-status", "running", { timeout: UI_TIMEOUT_MS });
+  await screenshot(page, "hidden-tab-catches-up", "hidden-running");
+  await expect(rowOf(page, a)).toHaveAttribute("data-status", "idle", { timeout: STREAM_TIMEOUT_MS });
+  await expect(panelOf(page, a)).toHaveCount(0);
+
+  await tabOf(page, a).click();
+  const panel = panelOf(page, a);
+  await expect(panel.locator("[data-turn-state]")).toHaveCount(2);
+  await completedIn(panel);
+  const reply = assistantIn(panel);
+  await expect(reply.locator("p")).toHaveCount(LONG_PARAGRAPHS.length);
+  const squash = (s: string) => s.replace(/\s+/g, "");
+  expect(squash((await reply.textContent()) ?? "")).toBe(squash(LONG_PARAGRAPHS.join("")));
+  await expect(reply.getByText(LONG_PARAGRAPHS.at(-1)!)).toBeInViewport();
+  let scroll: { overflow: number; fromBottom: number } | null = null;
+  await expect
+    .poll(
+      async () => {
+        scroll = await scrollStateIn(panel);
+        return scroll?.fromBottom ?? Number.POSITIVE_INFINITY;
+      },
+      { timeout: UI_TIMEOUT_MS },
+    )
+    .toBeLessThanOrEqual(SCROLL_BOTTOM_SLACK_PX);
+  expect(scroll!.overflow).toBeGreaterThan(0);
+  await screenshot(page, "hidden-tab-catches-up", "shown");
+  evidence("hidden-tab-catches-up", {
+    paragraphs: await reply.locator("p").count(),
+    scroll,
+  });
+});
+
+test("layout-survives-restart", async () => {
+  test.setTimeout(LONG_TEST_TIMEOUT_MS);
+  const dataDir = sharedDataDir();
+  const repo1 = repo();
+  const repo2 = repo();
+  const first = await chat({ dataDir });
+  const page = first.page;
+  await addProject(first, repo1);
+  const a = (await echoThread(page, "echo a")).threadId;
+  await addProject(first, repo2);
+  const b = (await echoThread(page, "echo b")).threadId;
+  await closeTab(page, b);
+  await tabOf(page, a).click();
+  await press(page, "Meta+Backslash");
+  const topRight = await onlyDraftId(page);
+  await press(page, "Meta+Shift+Backslash");
+  await expect(draftPanels(page)).toHaveCount(2);
+  const bottomRight = (await page
+    .locator(`[data-testid="chat-panel"][data-panel-kind="draft"]:not([data-panel-id="${topRight}"])`)
+    .getAttribute("data-panel-id"))!;
+  const c = await startIn(page, bottomRight, "echo c");
+  await expect(assistantIn(panelOf(page, c))).toHaveText("You said: echo c", { timeout: UI_TIMEOUT_MS });
+  await completedIn(panelOf(page, c));
+  await panelById(page, topRight).getByTestId("composer-input").click();
+  await rowOf(page, b).click();
+  await expect(tabOf(page, b)).toHaveAttribute("data-active", "true");
+  await page.locator(`[data-testid="dock-tab"][data-panel-id="${topRight}"]`).getByTestId("dock-tab-close").click();
+  await tabOf(page, a).click();
+  await page.getByTestId("new-chat").click();
+  await expect(page.getByTestId("dock-tab")).toHaveCount(4);
+  await tabOf(page, a).click();
+  expect(await groupTabs(page)).toEqual([[a, "draft"], [b], [c]]);
+
+  // The vertical sash between A's column and the right column, dragged left.
+  const aBefore = (await panelOf(page, a).boundingBox())!;
+  const sash = await page.evaluate((edge) => {
+    const sashes = [...document.querySelectorAll(".dv-sash")].map((s) => s.getBoundingClientRect());
+    const tall = sashes.filter((r) => r.height > r.width * 4 && r.width > 0);
+    tall.sort((p, q) => Math.abs(p.x - edge) - Math.abs(q.x - edge));
+    const r = tall[0];
+    // A quarter of the way down: the middle is where the right column's horizontal sash crosses it.
+    return r === undefined ? null : { x: r.x + r.width / 2, y: r.y + r.height / 4 };
+  }, aBefore.x + aBefore.width);
+  expect(sash).not.toBeNull();
+  await page.mouse.move(sash!.x, sash!.y);
+  await page.mouse.down();
+  await page.mouse.move(sash!.x - SASH_DRAG_PX, sash!.y, { steps: 10 });
+  await page.mouse.up();
+  const aAfterDrag = (await panelOf(page, a).boundingBox())!;
+  expect(Math.abs(aBefore.width - aAfterDrag.width - SASH_DRAG_PX)).toBeLessThanOrEqual(SASH_DRAG_TOLERANCE_PX);
+  await tabOf(page, b).click();
+  await expect(tabOf(page, b)).toHaveAttribute("data-active", "true");
+
+  const saved = await settledLayout(
+    dataDir,
+    (row) => [a, b, c].every((id) => bodyNames(row, id)) && panelCountOf(row) === 4,
+  );
+  const boxesBefore = await panelBoxes(page);
+  const tabsBefore = await groupTabs(page);
+  const activeBefore = await activeThreadId(page);
+  expect(activeBefore).toBe(b);
+  await screenshot(page, "layout-survives-restart", "before-close");
+  await first.app.close();
+
+  const second = await chat({ dataDir });
+  const p2 = second.page;
+  for (const id of [a, b, c]) await expect(panelOf(p2, id)).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  const restoredAt = Date.now();
+  expect(await groupTabs(p2)).toEqual(tabsBefore);
+  await expect(activeTab(p2)).toHaveAttribute("data-thread-id", b);
+  await expect(assistantIn(panelOf(p2, a))).toHaveText("You said: echo a", { timeout: UI_TIMEOUT_MS });
+  await expect(assistantIn(panelOf(p2, b))).toHaveText("You said: echo b", { timeout: UI_TIMEOUT_MS });
+  await expect(assistantIn(panelOf(p2, c))).toHaveText("You said: echo c", { timeout: UI_TIMEOUT_MS });
+  await expect(panelOf(p2, b).getByTestId("chat-project")).toHaveText(repoName(repo2));
+  await expect(panelOf(p2, a).getByTestId("chat-project")).toHaveText(repoName(repo1));
+  const boxesAfter = await panelBoxes(p2);
+  expect(Object.keys(boxesAfter).sort()).toEqual(Object.keys(boxesBefore).sort());
+  let maxDelta = 0;
+  for (const [key, before] of Object.entries(boxesBefore)) {
+    const after = boxesAfter[key]!;
+    for (const k of ["x", "y", "width", "height"] as const) {
+      maxDelta = Math.max(maxDelta, Math.abs(after[k] - before[k]));
+    }
+  }
+  expect(maxDelta).toBeLessThanOrEqual(BOX_TOLERANCE_PX);
+  await screenshot(p2, "layout-survives-restart", "restored");
+
+  const waitLeft = NO_SAVE_AFTER_RESTORE_MS - (Date.now() - restoredAt);
+  if (waitLeft > 0) await p2.waitForTimeout(waitLeft);
+  const afterRestore = layoutRow(dataDir);
+  const updatedAtUnchanged = afterRestore?.updatedAt === saved.updatedAt;
+  evidence("layout-survives-restart", {
+    boxesBefore,
+    boxesAfter,
+    maxDelta,
+    tabsBefore,
+    activeBefore,
+    sashDraggedPx: Math.round(aBefore.width - aAfterDrag.width),
+    updatedAtBefore: saved.updatedAt,
+    updatedAtAfterRestore: afterRestore?.updatedAt ?? null,
+    bodyChangedAfterRestore: JSON.stringify(afterRestore?.body) !== JSON.stringify(saved.body),
+    updatedAtUnchanged,
+  });
+  expect(updatedAtUnchanged, "the layout row was rewritten right after the restore").toBe(true);
+});
+
+test("pagehide-save-reaches-server", async () => {
+  test.setTimeout(LONG_TEST_TIMEOUT_MS);
+  const dataDir = sharedDataDir();
+  const first = await chat({ dataDir });
+  const page = first.page;
+  await addProject(first, repo());
+  const a = (await echoThread(page, "echo a")).threadId;
+  const saved = await settledLayout(dataDir, (row) => bodyNames(row, a) && panelCountOf(row) === 1);
+  await screenshot(page, "pagehide-save-reaches-server", "saved-one-tab");
+
+  // A new tab, then the window closes before the 500 ms debounce can save it.
+  const t0 = Date.now();
+  await press(page, "Meta+KeyT");
+  await expect(page.getByTestId("dock-tab")).toHaveCount(2);
+  await first.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
+  const closedAfterMs = Date.now() - t0;
+  expect(closedAfterMs).toBeLessThan(PAGEHIDE_RACE_MAX_MS);
+  await first.app.close();
+  const row = layoutRow(dataDir);
+  expect(panelCountOf(row)).toBe(2);
+  expect(row?.updatedAt).not.toBe(saved.updatedAt);
+
+  const second = await chat({ dataDir });
+  await expect(second.page.getByTestId("dock-tab")).toHaveCount(2, { timeout: UI_TIMEOUT_MS });
+  await expect(tabOf(second.page, a)).toHaveCount(1);
+  await screenshot(second.page, "pagehide-save-reaches-server", "relaunched-two-tabs");
+  evidence("pagehide-save-reaches-server", {
+    panelsSavedBeforeChange: panelCountOf(saved),
+    closedWindowAfterMs: closedAfterMs,
+    panelsSavedAfterClose: panelCountOf(row),
+    tabsAfterRelaunch: await tabCount(second.page),
+  });
+});
+
+test("layout-restore-prunes-and-flags", async () => {
+  test.setTimeout(LONG_TEST_TIMEOUT_MS);
+  const dataDir = sharedDataDir();
+  const repo1 = repo();
+  const repo2 = repo();
+  const storedRepo2 = realPath(repo2);
+  const first = await chat({ dataDir });
+  const page = first.page;
+  await addProject(first, repo1);
+  const a = (await echoThread(page, "echo a")).threadId;
+  await press(page, "Meta+Backslash");
+  const b = (await echoThread(page, "echo b")).threadId;
+  await addProject(first, repo2);
+  const repo2Draft = await onlyDraftId(page);
+  await press(page, "Meta+Backslash");
+  const c = await startIn(
+    page,
+    (await page
+      .locator(`[data-testid="chat-panel"][data-panel-kind="draft"]:not([data-panel-id="${repo2Draft}"])`)
+      .getAttribute("data-panel-id"))!,
+    "echo c",
+  );
+  await completedIn(panelOf(page, c));
+  await page.locator(`[data-testid="dock-tab"][data-panel-id="${repo2Draft}"]`).getByTestId("dock-tab-close").click();
+  await expect(page.getByTestId("dock-group")).toHaveCount(3);
+  const groupsBefore = await groupCount(page);
+  await settledLayout(dataDir, (row) => [a, b, c].every((id) => bodyNames(row, id)) && panelCountOf(row) === 3);
+  await screenshot(page, "layout-restore-prunes-and-flags", "before-close");
+  await first.app.close();
+
+  deleteThreadRow(dataDir, b);
+  rmSync(repo2, { recursive: true, force: true });
+
+  const second = await chat({ dataDir });
+  const p2 = second.page;
+  await expect(panelOf(p2, a)).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect(panelOf(p2, c)).toBeVisible();
+  await expect(p2.getByTestId("dock-group")).toHaveCount(2);
+  await expect(panelOf(p2, b)).toHaveCount(0);
+  await expect(tabOf(p2, b)).toHaveCount(0);
+  const groupsAfter = await groupCount(p2);
+  await expect(assistantIn(panelOf(p2, a))).toHaveText("You said: echo a");
+  await expect(assistantIn(panelOf(p2, c))).toHaveText("You said: echo c");
+  await expect(panelOf(p2, c).getByTestId("chat-folder-missing")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await waitForSavedLayout(dataDir, (row) => !bodyNames(row, b) && bodyNames(row, a), PRUNE_SAVE_TIMEOUT_MS);
+  await screenshot(p2, "layout-restore-prunes-and-flags", "restored");
+
+  await sendIn(panelOf(p2, c), "echo x");
+  await expect(panelOf(p2, c).getByTestId("turn-error")).toHaveText(`Project folder not found: ${storedRepo2}`, {
+    timeout: UI_TIMEOUT_MS,
+  });
+  await screenshot(p2, "layout-restore-prunes-and-flags", "send-fails");
+  evidence("layout-restore-prunes-and-flags", {
+    groupsBefore,
+    groupsAfter,
+    prunedThread: (await tabOf(p2, b).count()) === 0,
+    folderMissingShown: await panelOf(p2, c).getByTestId("chat-folder-missing").isVisible(),
+    savedBodyNamesPruned: bodyNames(layoutRow(dataDir), b),
+  });
+});
+
+test("layout-corrupt-falls-back", async () => {
+  test.setTimeout(LONG_TEST_TIMEOUT_MS);
+  const dataDir = sharedDataDir();
+  const path = repo();
+  const first = await chat({ dataDir });
+  await expect(first.page.getByTestId("server-status")).toContainText("Connected", { timeout: UI_TIMEOUT_MS });
+  await first.app.close();
+
+  writeLayoutBody(dataDir, '{"version":1,"dockview":{"grid":42}}');
+  const second = await chatWithRendererLog(dataDir);
+  await expect(second.page.getByTestId("empty-thread")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect.poll(() => second.output().includes(DISCARDED_LOG), { timeout: UI_TIMEOUT_MS }).toBe(true);
+  await expect(second.page.getByTestId("dock-group")).toHaveCount(0);
+  await screenshot(second.page, "layout-corrupt-falls-back", "discarded");
+  await addProject(second, path);
+  await echoThread(second.page, "echo ok");
+  await screenshot(second.page, "layout-corrupt-falls-back", "works");
+  await second.app.close();
+
+  writeLayoutBody(dataDir, '{"version":99,"dockview":{}}');
+  const third = await chatWithRendererLog(dataDir);
+  await expect(third.page.getByTestId("project-row")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  await expect.poll(() => third.output().includes(UNREADABLE_LOG), { timeout: UI_TIMEOUT_MS }).toBe(true);
+  await expect(third.page.getByTestId("empty-thread")).toBeVisible();
+  await expect(third.page.getByTestId("dock-group")).toHaveCount(0);
+  await screenshot(third.page, "layout-corrupt-falls-back", "unreadable");
+  evidence("layout-corrupt-falls-back", {
+    badShape: second.output().includes(DISCARDED_LOG) ? DISCARDED_LOG : null,
+    badVersion: third.output().includes(UNREADABLE_LOG) ? UNREADABLE_LOG : null,
+  });
+});
+
+test("layout-rpc-limits", async () => {
+  const { launched, page } = await chatWithProject();
+  await waitForSavedLayout(launched.dataDir, (row) => panelCountOf(row) === 1, LAYOUT_SAVE_TIMEOUT_MS);
+  const good = await rawRpc(page, "GetLayout", {});
+  expect(good.ok).toBe(true);
+  expect(good.ok && good.value).toBeTruthy();
+
+  const tooLarge = await rawRpc(page, "SaveLayout", {
+    layout: { version: 1, dockview: "x".repeat(LAYOUT_TOO_LARGE_CHARS) },
+  });
+  expect(tooLarge).toEqual({ ok: false, tag: "LayoutTooLarge" });
+  const badVersion = await rawRpc(page, "SaveLayout", { layout: { version: 2, dockview: {} } });
+  expect(badVersion.ok).toBe(false);
+  const after = await rawRpc(page, "GetLayout", {});
+  expect(after).toEqual(good);
+  const head = await rawRpc(page, "GetProjectHead", { projectId: "no-such-project" });
+  expect(head).toEqual({ ok: false, tag: "NotFound" });
+  await screenshot(page, "layout-rpc-limits");
+  evidence("layout-rpc-limits", {
+    tooLarge: tooLarge.ok ? "ok" : tooLarge.tag,
+    badVersion: badVersion.ok ? "ok" : badVersion.tag,
+    getLayoutUnchanged: JSON.stringify(after) === JSON.stringify(good),
+    unknownProjectHead: head.ok ? "ok" : head.tag,
+  });
+});
+
+test("top-bar-shows-branch", async () => {
+  const { page, repo: path } = await chatWithProject();
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: path }).toString().trim();
+  const a = (await echoThread(page, "echo a")).threadId;
+  const panel = panelOf(page, a);
+  const initial = git("branch", "--show-current");
+  await expect(panel.getByTestId("chat-branch")).toHaveText(initial);
+  await screenshot(page, "top-bar-shows-branch", "initial");
+
+  git("checkout", "-q", "-b", "feature/dock");
+  await sendIn(panel, "echo hi");
+  await expect(assistantIn(panel)).toHaveText("You said: echo hi", { timeout: UI_TIMEOUT_MS });
+  await completedIn(panel);
+  await expect(panel.getByTestId("chat-branch")).toHaveText("feature/dock");
+  await screenshot(page, "top-bar-shows-branch", "feature");
+
+  git("checkout", "-q", "--detach");
+  await sendIn(panel, "echo again");
+  await expect(assistantIn(panel)).toHaveText("You said: echo again", { timeout: UI_TIMEOUT_MS });
+  await completedIn(panel);
+  await expect(panel.getByTestId("chat-branch")).toHaveText(/^detached @[0-9a-f]{7}$/);
+  const detached = await panel.getByTestId("chat-branch").textContent();
+  expect(detached).toBe(`detached @${git("rev-parse", "--short=7", "HEAD")}`);
+  await expect(page.getByTestId("chat-diff-stat")).toHaveCount(0);
+  await screenshot(page, "top-bar-shows-branch", "detached");
+  evidence("top-bar-shows-branch", { initial, feature: "feature/dock", detached });
+});
+
+test("server-respawn-with-panels", async () => {
+  test.setTimeout(LONG_TEST_TIMEOUT_MS);
+  const { launched, page } = await chatWithProject();
+  await onlyDraftId(page);
+  await press(page, "Meta+Backslash");
+  await press(page, "Meta+Backslash");
+  await expect(draftPanels(page)).toHaveCount(3);
+  const ids = await draftPanels(page).evaluateAll((els) =>
+    els
+      .map((el) => ({ id: el.getAttribute("data-panel-id")!, x: el.getBoundingClientRect().x }))
+      .sort((p, q) => p.x - q.x)
+      .map((p) => p.id),
+  );
+  const prompts = ["stream-slow r1", "stream-slow r2", "stream-slow r3"];
+  for (let i = 0; i < 3; i++) await sendIn(panelById(page, ids[i]!), prompts[i]!);
+  const threads: string[] = [];
+  for (const id of ids) {
+    const panel = panelById(page, id);
+    await expect(panel).toHaveAttribute("data-thread-id", /.+/, { timeout: UI_TIMEOUT_MS });
+    threads.push((await panel.getAttribute("data-thread-id"))!);
+    await expect
+      .poll(async () => ((await assistantIn(panel).textContent()) ?? "").length, { timeout: UI_TIMEOUT_MS })
+      .toBeGreaterThan(MID_STREAM_CHARS);
+  }
+  const pid = await serverPid(page);
+  await screenshot(page, "server-respawn-with-panels", "streaming");
+  process.kill(pid);
+  const banner = page.getByTestId("connection-banner");
+  await expect(banner).toBeVisible({ timeout: RECONNECT_TIMEOUT_MS });
+  await screenshot(page, "server-respawn-with-panels", "disconnected");
+  await expect(banner).toHaveCount(0, { timeout: RECONNECT_TIMEOUT_MS });
+
+  const perPanel: Record<string, { turns: number; assistantMessages: number; interrupted: number; duplicates: number }> = {};
+  for (let i = 0; i < 3; i++) {
+    const panel = panelOf(page, threads[i]!);
+    await expect(rowOf(page, threads[i]!)).toHaveAttribute("data-status", "idle", { timeout: RECONNECT_TIMEOUT_MS });
+    await expect(panel.locator("[data-turn-state]")).toHaveCount(1);
+    await expect(panel.getByTestId("message-assistant")).toHaveCount(1);
+    const interrupted = await panel.getByTestId("turn-interrupted").count();
+    expect(interrupted).toBeLessThanOrEqual(1);
+    const full = slowReply(prompts[i]!);
+    const text = ((await assistantIn(panel).textContent()) ?? "").trim();
+    let streamed = text;
+    if (interrupted === 1) {
+      await expect(panel.getByTestId("turn-interrupted")).toHaveText(INTERRUPTED_BY_RESTART);
+      expect(text.endsWith(INTERRUPTED_BY_RESTART)).toBe(true);
+      streamed = text.slice(0, -INTERRUPTED_BY_RESTART.length);
+      expect(full.startsWith(streamed), `panel ${i + 1}: streamed text is not a prefix of the reply`).toBe(true);
+      expect(streamed.length).toBeGreaterThan(MID_STREAM_CHARS);
+    } else {
+      expect(text).toBe(full);
+    }
+    perPanel[`panel${i + 1}`] = { turns: 1, assistantMessages: 1, interrupted, duplicates: 0 };
+  }
+  await screenshot(page, "server-respawn-with-panels", "recovered");
+
+  for (const t of threads) await sendIn(panelOf(page, t), "echo after");
+  for (let i = 0; i < 3; i++) {
+    const panel = panelOf(page, threads[i]!);
+    await expect(assistantIn(panel)).toHaveText("You said: echo after", { timeout: UI_TIMEOUT_MS });
+    await completedIn(panel);
+    await expect(panel.getByTestId("message-assistant")).toHaveCount(2);
+    await expect(panel.locator("[data-turn-state]")).toHaveCount(2);
+    const facts = threadFacts(launched.dataDir, threads[i]!);
+    expect(facts.terminalsPerTurn).toEqual([1, 1]);
+    perPanel[`panel${i + 1}`] = { ...perPanel[`panel${i + 1}`]!, turns: 2, assistantMessages: 2 };
+  }
+  await screenshot(page, "server-respawn-with-panels", "after");
+  evidence("server-respawn-with-panels", { killedServerPid: pid, perPanel });
+});

@@ -1,0 +1,6 @@
+{
+  "tooLarge": "LayoutTooLarge",
+  "badVersion": "unrecognised: [{\"_tag\":\"Die\",\"defect\":\"Expected 1\\n  at [\\\"layout\\\"][\\\"version\\\"]\"}]",
+  "getLayoutUnchanged": true,
+  "unknownProjectHead": "NotFound"
+}

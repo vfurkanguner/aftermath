@@ -1,0 +1,295 @@
+{
+  "forbidden": [
+    "Cmd+\\",
+    "Cmd+Shift+\\",
+    "Cmd+T",
+    "Cmd+W",
+    "Cmd+B",
+    "Cmd+J"
+  ],
+  "taken": [],
+  "items": [
+    {
+      "label": "Electron",
+      "role": "appmenu",
+      "accelerator": null,
+      "userAccelerator": null
+    },
+    {
+      "label": "About Electron",
+      "role": "about",
+      "accelerator": null,
+      "userAccelerator": null
+    },
+    {
+      "label": "",
+      "role": null,
+      "accelerator": null,
+      "userAccelerator": null
+    },
+    {
+      "label": "Services",
+      "role": "services",
+      "accelerator": null,
+      "userAccelerator": null
+    },
+    {
+      "label": "",
+      "role": null,
+      "accelerator": null,
+      "userAccelerator": null
+    },
+    {
+      "label": "Hide Electron",
+      "role": "hide",
+      "accelerator": "Command+H",
+      "userAccelerator": null
+    },
+    {
+      "label": "Hide Others",
+      "role": "hideothers",
+      "accelerator": "Command+Alt+H",
+      "userAccelerator": null
+    },
+    {
+      "label": "Show All",
+      "role": "unhide",
+      "accelerator": null,
+      "userAccelerator": null
+    },
+    {
+      "label": "",
+      "role": null,
+      "accelerator": null,
+      "userAccelerator": null
+    },
+    {
+      "label": "Quit Electron",
+      "role": "quit",
+      "accelerator": "CommandOrControl+Q",
+      "userAccelerator": null
+    },
+    {
+      "label": "File",
+      "role": null,
+      "accelerator": null,
+      "userAccelerator": null
+    },
+    {
+      "label": "Close Window",
+      "role": "close",
+      "accelerator": "Shift+CmdOrCtrl+W",
+      "userAccelerator": null
+    },
+    {
+      "label": "Edit",
+      "role": "editmenu",
+      "accelerator": null,
+      "userAccelerator": null
+    },
+    {
+      "label": "Undo",
+      "role": "undo",
+      "accelerator": "CommandOrControl+Z",
+      "userAccelerator": null
+    },
+    {
+      "label": "Redo",
+      "role": "redo",
+      "accelerator": "Shift+CommandOrControl+Z",
+      "userAccelerator": null
+    },
+    {
+      "label": "",
+      "role": null,
+      "accelerator": null,
+      "userAccelerator": null
+    },
+    {
+      "label": "Cut",
+      "role": "cut",
+      "accelerator": "CommandOrControl+X",
+      "userAccelerator": null
+    },
+    {
+      "label": "Copy",
+      "role": "copy",
+      "accelerator": "CommandOrControl+C",
+      "userAccelerator": null
+    },
+    {
+      "label": "Paste",
+      "role": "paste",
+      "accelerator": "CommandOrControl+V",
+      "userAccelerator": null
+    },
+    {
+      "label": "Paste and Match Style",
+      "role": "pasteandmatchstyle",
+      "accelerator": "Cmd+Option+Shift+V",
+      "userAccelerator": null
+    },
+    {
+      "label": "Delete",
+      "role": "delete",
+      "accelerator": null,
+      "userAccelerator": null
+    },
+    {
+      "label": "Select All",
+      "role": "selectall",
+      "accelerator": "CommandOrControl+A",
+      "userAccelerator": null
+    },
+    {
+      "label": "",
+      "role": null,
+      "accelerator": null,
+      "userAccelerator": null
+    },
+    {
+      "label": "Substitutions",
+      "role": null,
+      "accelerator": null,
+      "userAccelerator": null
+    },
+    {
+      "label": "Show Substitutions",
+      "role": "showsubstitutions",
+      "accelerator": null,
+      "userAccelerator": null
+    },
+    {
+      "label": "",
+      "role": null,
+      "accelerator": null,
+      "userAccelerator": null
+    },
+    {
+      "label": "Smart Quotes",
+      "role": "togglesmartquotes",
+      "accelerator": null,
+      "userAccelerator": null
+    },
+    {
+      "label": "Smart Dashes",
+      "role": "togglesmartdashes",
+      "accelerator": null,
+      "userAccelerator": null
+    },
+    {
+      "label": "Text Replacement",
+      "role": "toggletextreplacement",
+      "accelerator": null,
+      "userAccelerator": null
+    },
+    {
+      "label": "Speech",
+      "role": null,
+      "accelerator": null,
+      "userAccelerator": null
+    },
+    {
+      "label": "Start Speaking",
+      "role": "startspeaking",
+      "accelerator": null,
+      "userAccelerator": null
+    },
+    {
+      "label": "Stop Speaking",
+      "role": "stopspeaking",
+      "accelerator": null,
+      "userAccelerator": null
+    },
+    {
+      "label": "View",
+      "role": "viewmenu",
+      "accelerator": null,
+      "userAccelerator": null
+    },
+    {
+      "label": "Reload",
+      "role": "reload",
+      "accelerator": "CmdOrCtrl+R",
+      "userAccelerator": null
+    },
+    {
+      "label": "Force Reload",
+      "role": "forcereload",
+      "accelerator": "Shift+CmdOrCtrl+R",
+      "userAccelerator": null
+    },
+    {
+      "label": "Toggle Developer Tools",
+      "role": "toggledevtools",
+      "accelerator": "Alt+Command+I",
+      "userAccelerator": null
+    },
+    {
+      "label": "",
+      "role": null,
+      "accelerator": null,
+      "userAccelerator": null
+    },
+    {
+      "label": "Actual Size",
+      "role": "resetzoom",
+      "accelerator": "CommandOrControl+0",
+      "userAccelerator": null
+    },
+    {
+      "label": "Zoom In",
+      "role": "zoomin",
+      "accelerator": "CommandOrControl+Plus",
+      "userAccelerator": null
+    },
+    {
+      "label": "Zoom Out",
+      "role": "zoomout",
+      "accelerator": "CommandOrControl+-",
+      "userAccelerator": null
+    },
+    {
+      "label": "",
+      "role": null,
+      "accelerator": null,
+      "userAccelerator": null
+    },
+    {
+      "label": "Toggle Full Screen",
+      "role": "togglefullscreen",
+      "accelerator": "Control+Command+F",
+      "userAccelerator": null
+    },
+    {
+      "label": "Window",
+      "role": "window",
+      "accelerator": null,
+      "userAccelerator": null
+    },
+    {
+      "label": "Minimize",
+      "role": "minimize",
+      "accelerator": "CommandOrControl+M",
+      "userAccelerator": null
+    },
+    {
+      "label": "Zoom",
+      "role": "zoom",
+      "accelerator": null,
+      "userAccelerator": null
+    },
+    {
+      "label": "",
+      "role": null,
+      "accelerator": null,
+      "userAccelerator": null
+    },
+    {
+      "label": "Bring All to Front",
+      "role": "front",
+      "accelerator": null,
+      "userAccelerator": null
+    }
+  ]
+}

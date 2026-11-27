@@ -1,0 +1,26 @@
+{
+  "afterA": {
+    "tabs": 1,
+    "groups": 1
+  },
+  "afterNewChat": {
+    "tabs": 2,
+    "groups": 1
+  },
+  "afterB": {
+    "tabs": 2,
+    "groups": 1
+  },
+  "afterClickA": {
+    "tabs": 2,
+    "groups": 1
+  },
+  "afterProjectRow": {
+    "tabs": 3,
+    "groups": 1
+  },
+  "afterProjectRowAgain": {
+    "tabs": 3,
+    "groups": 1
+  }
+}

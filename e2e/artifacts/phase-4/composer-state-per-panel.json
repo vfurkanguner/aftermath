@@ -1,0 +1,13 @@
+{
+  "aText": "draft for A",
+  "aChips": 1,
+  "bText": "",
+  "bChips": 0,
+  "afterTabSwitch": {
+    "text": "draft for A",
+    "chips": 1,
+    "cStillOpen": true
+  },
+  "pendingAfterClose": 0,
+  "reopenedText": ""
+}

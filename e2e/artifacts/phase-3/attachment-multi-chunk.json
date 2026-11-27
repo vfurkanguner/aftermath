@@ -16,7 +16,12 @@
   },
   "cancel": {
     "declaredBytes": 94371840,
-    "partialBytesBeforeRemove": 11534336,
+    "partialBytesBeforeRemove": 10485760,
+    "chunksTotal": 180,
+    "appendsAtRemove": 31,
+    "appendsAfterSettle": 31,
+    "settleMs": 1500,
+    "commitsSent": 0,
     "midUpload": true,
     "partialsAfter": 0,
     "rowsAfter": 1

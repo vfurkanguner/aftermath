@@ -1,0 +1,26 @@
+[
+  {
+    "step": "click-a-while-claimed",
+    "tabsForA": 1,
+    "groups": 2,
+    "aStatus": "running"
+  },
+  {
+    "step": "click-a",
+    "tabsForA": 1,
+    "groups": 2,
+    "aStatus": "running"
+  },
+  {
+    "step": "cmd-click-a",
+    "tabsForA": 1,
+    "groups": 2,
+    "aStatus": "running"
+  },
+  {
+    "step": "click-a-from-new-group",
+    "tabsForA": 1,
+    "groups": 3,
+    "aStatus": "running"
+  }
+]

@@ -1,0 +1,365 @@
+{
+  "sendSpreadMs": 109,
+  "samples": [
+    {
+      "t": 119,
+      "lens": [
+        15,
+        15,
+        0
+      ],
+      "statuses": [
+        "running",
+        "running",
+        "running"
+      ]
+    },
+    {
+      "t": 372,
+      "lens": [
+        27,
+        23,
+        23
+      ],
+      "statuses": [
+        "running",
+        "running",
+        "running"
+      ]
+    },
+    {
+      "t": 633,
+      "lens": [
+        35,
+        35,
+        35
+      ],
+      "statuses": [
+        "running",
+        "running",
+        "running"
+      ]
+    },
+    {
+      "t": 959,
+      "lens": [
+        51,
+        47,
+        47
+      ],
+      "statuses": [
+        "running",
+        "running",
+        "running"
+      ]
+    },
+    {
+      "t": 1211,
+      "lens": [
+        59,
+        59,
+        55
+      ],
+      "statuses": [
+        "running",
+        "running",
+        "running"
+      ]
+    },
+    {
+      "t": 1465,
+      "lens": [
+        71,
+        67,
+        67
+      ],
+      "statuses": [
+        "running",
+        "running",
+        "running"
+      ]
+    },
+    {
+      "t": 1718,
+      "lens": [
+        79,
+        79,
+        75
+      ],
+      "statuses": [
+        "running",
+        "running",
+        "running"
+      ]
+    },
+    {
+      "t": 1971,
+      "lens": [
+        87,
+        87,
+        87
+      ],
+      "statuses": [
+        "running",
+        "running",
+        "running"
+      ]
+    },
+    {
+      "t": 2224,
+      "lens": [
+        99,
+        99,
+        95
+      ],
+      "statuses": [
+        "running",
+        "running",
+        "running"
+      ]
+    },
+    {
+      "t": 2477,
+      "lens": [
+        107,
+        107,
+        107
+      ],
+      "statuses": [
+        "running",
+        "running",
+        "running"
+      ]
+    },
+    {
+      "t": 2730,
+      "lens": [
+        118,
+        118,
+        115
+      ],
+      "statuses": [
+        "running",
+        "running",
+        "running"
+      ]
+    },
+    {
+      "t": 2983,
+      "lens": [
+        127,
+        127,
+        127
+      ],
+      "statuses": [
+        "running",
+        "running",
+        "running"
+      ]
+    },
+    {
+      "t": 3238,
+      "lens": [
+        139,
+        139,
+        134
+      ],
+      "statuses": [
+        "running",
+        "running",
+        "running"
+      ]
+    },
+    {
+      "t": 3491,
+      "lens": [
+        147,
+        147,
+        147
+      ],
+      "statuses": [
+        "running",
+        "running",
+        "running"
+      ]
+    },
+    {
+      "t": 3743,
+      "lens": [
+        159,
+        159,
+        155
+      ],
+      "statuses": [
+        "running",
+        "running",
+        "running"
+      ]
+    },
+    {
+      "t": 3997,
+      "lens": [
+        167,
+        167,
+        167
+      ],
+      "statuses": [
+        "running",
+        "running",
+        "running"
+      ]
+    },
+    {
+      "t": 4251,
+      "lens": [
+        179,
+        175,
+        175
+      ],
+      "statuses": [
+        "running",
+        "running",
+        "running"
+      ]
+    },
+    {
+      "t": 4506,
+      "lens": [
+        186,
+        186,
+        187
+      ],
+      "statuses": [
+        "running",
+        "running",
+        "running"
+      ]
+    },
+    {
+      "t": 4758,
+      "lens": [
+        199,
+        195,
+        195
+      ],
+      "statuses": [
+        "running",
+        "running",
+        "running"
+      ]
+    },
+    {
+      "t": 5011,
+      "lens": [
+        207,
+        207,
+        207
+      ],
+      "statuses": [
+        "running",
+        "running",
+        "running"
+      ]
+    },
+    {
+      "t": 5263,
+      "lens": [
+        219,
+        215,
+        214
+      ],
+      "statuses": [
+        "running",
+        "running",
+        "running"
+      ]
+    },
+    {
+      "t": 5515,
+      "lens": [
+        227,
+        227,
+        227
+      ],
+      "statuses": [
+        "running",
+        "running",
+        "running"
+      ]
+    },
+    {
+      "t": 5767,
+      "lens": [
+        239,
+        235,
+        235
+      ],
+      "statuses": [
+        "running",
+        "running",
+        "running"
+      ]
+    },
+    {
+      "t": 6019,
+      "lens": [
+        247,
+        247,
+        246
+      ],
+      "statuses": [
+        "running",
+        "running",
+        "running"
+      ]
+    },
+    {
+      "t": 6272,
+      "lens": [
+        258,
+        255,
+        255
+      ],
+      "statuses": [
+        "running",
+        "running",
+        "running"
+      ]
+    },
+    {
+      "t": 6525,
+      "lens": [
+        247,
+        247,
+        263
+      ],
+      "statuses": [
+        "idle",
+        "idle",
+        "running"
+      ]
+    },
+    {
+      "t": 6779,
+      "lens": [
+        247,
+        247,
+        249
+      ],
+      "statuses": [
+        "idle",
+        "idle",
+        "idle"
+      ]
+    }
+  ],
+  "overlapWindow": {
+    "startMs": 119,
+    "endMs": 6272
+  },
+  "panelWidths": [
+    393,
+    393,
+    394
+  ]
+}
