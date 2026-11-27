@@ -1,0 +1,87 @@
+import { Schema } from "effect";
+import { Rpc, RpcGroup } from "effect/rpc";
+import { AppRpcs } from "./app.js";
+import { AgentId, AgentInfo, PermissionMode, Project, Thread, Workspace } from "./domain.js";
+import { ThreadEvent } from "./events.js";
+
+export class NotFound extends Schema.TaggedError<NotFound>()("NotFound", {
+  what: Schema.String,
+  id: Schema.String,
+}) {}
+export class NotGitRepo extends Schema.TaggedError<NotGitRepo>()("NotGitRepo", {
+  path: Schema.String,
+}) {}
+export class InvalidTitle extends Schema.TaggedError<InvalidTitle>()("InvalidTitle", {
+  reason: Schema.String,
+}) {}
+export class ThreadBusy extends Schema.TaggedError<ThreadBusy>()("ThreadBusy", {
+  threadId: Schema.String,
+}) {}
+export class ApprovalNotPending extends Schema.TaggedError<ApprovalNotPending>()(
+  "ApprovalNotPending",
+  { requestId: Schema.String },
+) {}
+export class DbError extends Schema.TaggedError<DbError>()("DbError", {
+  message: Schema.String,
+}) {}
+
+/** The decisions the owner can send; `cancelled` is server-only. */
+export const ApprovalDecision = Schema.Literals(["approve", "approve-always", "deny"]);
+export type ApprovalDecision = typeof ApprovalDecision.Type;
+
+export const ChatRpcs = RpcGroup.make(
+  Rpc.make("GetAgents", { payload: {}, success: Schema.Array(AgentInfo) }),
+  /** Emits immediately, then after every project/thread change. */
+  Rpc.make("WatchWorkspace", { payload: {}, success: Workspace, stream: true }),
+  /** Idempotent on the realpath. */
+  Rpc.make("AddProject", {
+    payload: { path: Schema.String },
+    success: Project,
+    error: Schema.Union([NotGitRepo, DbError]),
+  }),
+  Rpc.make("CreateThread", {
+    payload: {
+      projectId: Schema.String,
+      agent: AgentId,
+      model: Schema.String,
+      permissionMode: PermissionMode,
+      title: Schema.String,
+    },
+    success: Thread,
+    error: Schema.Union([NotFound, InvalidTitle, DbError]),
+  }),
+  /** The title is trimmed and must be 1..TITLE_MAX long. */
+  Rpc.make("RenameThread", {
+    payload: { threadId: Schema.String, title: Schema.String },
+    success: Thread,
+    error: Schema.Union([NotFound, InvalidTitle]),
+  }),
+  /** Takes effect on the next tool decision, including in a running turn. */
+  Rpc.make("SetPermissionMode", {
+    payload: { threadId: Schema.String, mode: PermissionMode },
+    success: Thread,
+    error: NotFound,
+  }),
+  /** Returns once `user-message` and `turn-started` are persisted. */
+  Rpc.make("SendMessage", {
+    payload: { threadId: Schema.String, text: Schema.String },
+    success: Schema.Struct({ turnId: Schema.String }),
+    error: Schema.Union([NotFound, ThreadBusy]),
+  }),
+  /** A no-op when nothing runs. */
+  Rpc.make("InterruptTurn", { payload: { threadId: Schema.String } }),
+  Rpc.make("RespondToApproval", {
+    payload: { threadId: Schema.String, requestId: Schema.String, decision: ApprovalDecision },
+    error: ApprovalNotPending,
+  }),
+  /** Replays persisted events with `seq > afterSeq`, then live events, gapless and without duplicates. */
+  Rpc.make("SubscribeThread", {
+    payload: { threadId: Schema.String, afterSeq: Schema.Int },
+    success: ThreadEvent,
+    error: NotFound,
+    stream: true,
+  }),
+);
+
+/** The group the server serves and the web client uses. */
+export const AftermathRpcs = AppRpcs.merge(ChatRpcs);

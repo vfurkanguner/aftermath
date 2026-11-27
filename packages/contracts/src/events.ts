@@ -1,0 +1,132 @@
+import { Schema } from "effect";
+import { AgentId, PermissionMode } from "./domain.js";
+
+/*
+ * The stable, append-only thread event schema. Bodies are only ever added,
+ * never changed, because persisted events are replayed forever.
+ */
+
+export const UserMessage = Schema.Struct({
+  type: Schema.Literal("user-message"),
+  text: Schema.String,
+});
+export const TurnStarted = Schema.Struct({
+  type: Schema.Literal("turn-started"),
+  agent: AgentId,
+  model: Schema.String,
+  permissionMode: PermissionMode,
+});
+export const SessionEvent = Schema.Struct({
+  type: Schema.Literal("session"),
+  sessionId: Schema.String,
+});
+export const TextDelta = Schema.Struct({
+  type: Schema.Literal("text-delta"),
+  partId: Schema.String,
+  text: Schema.String,
+});
+export const ReasoningDelta = Schema.Struct({
+  type: Schema.Literal("reasoning-delta"),
+  partId: Schema.String,
+  text: Schema.String,
+});
+export const ToolCall = Schema.Struct({
+  type: Schema.Literal("tool-call"),
+  toolCallId: Schema.String,
+  name: Schema.String,
+  input: Schema.Json,
+});
+export const ToolResult = Schema.Struct({
+  type: Schema.Literal("tool-result"),
+  toolCallId: Schema.String,
+  output: Schema.String,
+  isError: Schema.Boolean,
+});
+export const ApprovalReason = Schema.Literals(["ask-mode", "outside-cwd"]);
+export type ApprovalReason = typeof ApprovalReason.Type;
+export const ApprovalRequest = Schema.Struct({
+  type: Schema.Literal("approval-request"),
+  requestId: Schema.String,
+  toolCallId: Schema.String,
+  toolName: Schema.String,
+  input: Schema.Json,
+  reason: ApprovalReason,
+  path: Schema.NullOr(Schema.String),
+  allowAlways: Schema.Boolean,
+});
+export const ApprovalResolution = Schema.Literals(["approve", "approve-always", "deny", "cancelled"]);
+export type ApprovalResolution = typeof ApprovalResolution.Type;
+export const ApprovalResolved = Schema.Struct({
+  type: Schema.Literal("approval-resolved"),
+  requestId: Schema.String,
+  decision: ApprovalResolution,
+});
+export const Usage = Schema.Struct({
+  type: Schema.Literal("usage"),
+  inputTokens: Schema.Int,
+  outputTokens: Schema.Int,
+  costUsd: Schema.NullOr(Schema.Number),
+});
+export const TurnCompleted = Schema.Struct({
+  type: Schema.Literal("turn-completed"),
+});
+export const TurnFailed = Schema.Struct({
+  type: Schema.Literal("turn-failed"),
+  message: Schema.String,
+});
+export const InterruptReason = Schema.Literals(["user", "app-restart"]);
+export type InterruptReason = typeof InterruptReason.Type;
+export const TurnInterrupted = Schema.Struct({
+  type: Schema.Literal("turn-interrupted"),
+  reason: InterruptReason,
+});
+
+export const EventBody = Schema.Union([
+  UserMessage,
+  TurnStarted,
+  SessionEvent,
+  TextDelta,
+  ReasoningDelta,
+  ToolCall,
+  ToolResult,
+  ApprovalRequest,
+  ApprovalResolved,
+  Usage,
+  TurnCompleted,
+  TurnFailed,
+  TurnInterrupted,
+]);
+export type EventBody = typeof EventBody.Type;
+export type EventType = EventBody["type"];
+
+export const ThreadEvent = Schema.Struct({
+  threadId: Schema.String,
+  /** 1-based, per thread, gapless. */
+  seq: Schema.Int,
+  turnId: Schema.String,
+  at: Schema.String,
+  body: EventBody,
+});
+export type ThreadEvent = typeof ThreadEvent.Type;
+
+/**
+ * The bodies an adapter may emit. Only the server emits `user-message`,
+ * `turn-started`, `approval-*` and `turn-interrupted`.
+ */
+export type AgentEvent = Extract<
+  EventBody,
+  {
+    readonly type:
+      | "session"
+      | "text-delta"
+      | "reasoning-delta"
+      | "tool-call"
+      | "tool-result"
+      | "usage"
+      | "turn-completed"
+      | "turn-failed";
+  }
+>;
+
+export const TERMINAL_EVENTS = ["turn-completed", "turn-failed", "turn-interrupted"] as const;
+export type TerminalEventType = (typeof TERMINAL_EVENTS)[number];

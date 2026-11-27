@@ -1,0 +1,80 @@
+import { Schema } from "effect";
+
+/** Agents the app can run. Phase 7 adds `"codex"` here and nowhere else. */
+export const AgentId = Schema.Literals(["claude"]);
+export type AgentId = typeof AgentId.Type;
+
+export const PermissionMode = Schema.Literals(["auto", "ask"]);
+export type PermissionMode = typeof PermissionMode.Type;
+export const DEFAULT_PERMISSION_MODE: PermissionMode = "auto";
+
+export const AgentModel = Schema.Struct({ id: Schema.String, label: Schema.String });
+export type AgentModel = typeof AgentModel.Type;
+
+export const AgentInfo = Schema.Struct({
+  id: AgentId,
+  label: Schema.String,
+  models: Schema.Array(AgentModel),
+  scripted: Schema.Boolean,
+});
+export type AgentInfo = typeof AgentInfo.Type;
+
+/** The model id that means "omit the SDK `model` option". */
+export const DEFAULT_MODEL_ID = "default";
+
+/** Claude CLI aliases, never dated ids. */
+export const CLAUDE_MODELS: ReadonlyArray<AgentModel> = [
+  { id: DEFAULT_MODEL_ID, label: "Default" },
+  { id: "opus", label: "Opus" },
+  { id: "sonnet", label: "Sonnet" },
+  { id: "haiku", label: "Haiku" },
+];
+
+/** Ids are `crypto.randomUUID()` strings; timestamps are ISO strings. */
+export const Project = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  path: Schema.String,
+  createdAt: Schema.String,
+});
+export type Project = typeof Project.Type;
+
+export const ThreadStatus = Schema.Literals(["idle", "running", "awaiting-approval"]);
+export type ThreadStatus = typeof ThreadStatus.Type;
+
+export const Thread = Schema.Struct({
+  id: Schema.String,
+  projectId: Schema.String,
+  title: Schema.String,
+  agent: AgentId,
+  model: Schema.String,
+  permissionMode: PermissionMode,
+  status: ThreadStatus,
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+});
+export type Thread = typeof Thread.Type;
+
+/** Projects ordered by `createdAt` ascending, threads by `updatedAt` descending. */
+export const Workspace = Schema.Struct({
+  projects: Schema.Array(
+    Schema.Struct({
+      project: Project,
+      threads: Schema.Array(Thread),
+    }),
+  ),
+});
+export type Workspace = typeof Workspace.Type;
+
+export const TITLE_MAX = 120;
+const PROMPT_TITLE_MAX = 60;
+const FALLBACK_TITLE = "New chat";
+
+/** First non-empty line, trimmed, cut to 60 chars, or "New chat". */
+export const titleFromPrompt = (text: string): string => {
+  const line = text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find((l) => l.length > 0);
+  return line === undefined ? FALLBACK_TITLE : line.slice(0, PROMPT_TITLE_MAX);
+};

@@ -1,0 +1,41 @@
+import { Schema } from "effect";
+import type { Effect, Stream } from "effect";
+import type { AgentInfo } from "./domain.js";
+import type { AgentEvent } from "./events.js";
+
+/** Domain adapter interface (spec §7.4). Browser-safe: only type imports plus Schema. */
+
+export interface TurnInput {
+  readonly text: string; // phase 3 adds attachments here
+}
+
+export interface ToolAsk {
+  readonly toolCallId: string;
+  readonly toolName: string;
+  readonly input: unknown;
+}
+
+export interface TurnContext {
+  readonly threadId: string;
+  readonly turnId: string;
+  readonly cwd: string;
+  readonly model: string; // "default" → omit the SDK option
+  readonly resumeSessionId: string | null;
+  readonly input: TurnInput;
+  /** The server's ApprovalGate: decides by policy, prompts the owner when needed. */
+  readonly approve: (ask: ToolAsk) => Effect.Effect<"allow" | "deny">;
+  /** True when a write tool's target resolves outside cwd (symlinks resolved). */
+  readonly isOutsideCwd: (toolName: string, input: unknown) => boolean;
+}
+
+export class AgentError extends Schema.TaggedError<AgentError>()("AgentError", {
+  message: Schema.String,
+}) {}
+
+export interface AgentAdapter {
+  readonly info: AgentInfo;
+  /** Runs one turn. Must end after emitting turn-completed or turn-failed, or fail with AgentError. */
+  readonly startTurn: (ctx: TurnContext) => Stream.Stream<AgentEvent, AgentError>;
+  /** Stops the running turn of `threadId`, if any; the stream then ends promptly. */
+  readonly interrupt: (threadId: string) => Effect.Effect<void>;
+}
