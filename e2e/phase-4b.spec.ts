@@ -1033,6 +1033,13 @@ test("perf-soak", async () => {
 
   /** Sends `text(n)` in every one of `panels` from inside the page, in one task; all three then stream. */
   const sendAll = async (panels: readonly string[], text: (n: number) => string) => {
+    // A panel just opened may not have replayed its log yet (turnCount 0): every long thread holds
+    // at least its seeded turns, so the count is read only once they are on screen.
+    for (const t of panels) {
+      await expect
+        .poll(() => turnCount(panelOf(page, t)), { timeout: UI_TIMEOUT_MS })
+        .toBeGreaterThanOrEqual(LONG_DAY_SEED.turns);
+    }
     const before = await Promise.all(panels.map((t) => turnCount(panelOf(page, t))));
     for (let n = 0; n < panels.length; n++) await panelOf(page, panels[n]!).getByTestId("composer-input").fill(text(n));
     for (const t of panels) await expect(panelOf(page, t).getByTestId("composer-send")).toBeEnabled({ timeout: UI_TIMEOUT_MS });
