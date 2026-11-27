@@ -131,10 +131,14 @@ export const startServer = (
       group: AftermathRpcs,
       path: RPC_PATH,
       protocol: "websocket",
+      // A renderer that reloads or crashes mid-upload frees its upload slots at once.
+      onDisconnect: (clientId) => Context.get(media, AttachmentStore).dropClient(clientId),
     }).pipe(Layer.provide(handlers), Layer.provide(RpcSerialization.layerJson));
     const files = filesRoute.pipe(Layer.provide(Layer.succeedContext(media)));
     const app = Layer.mergeAll(rpc, files).pipe(Layer.provide(tokenGuard(opts.token)));
-    const serverLayer = HttpRouter.serve(app, { disableListenLog: true }).pipe(
+    // No per-request access log: the token-free `/files` route would let any local page or
+    // process flood stderr. The server's own state lines are logged where they happen.
+    const serverLayer = HttpRouter.serve(app, { disableListenLog: true, disableLogger: true }).pipe(
       Layer.provideMerge(
         NodeHttpServer.layer(() => createServer(), {
           port: opts.port ?? RANDOM_PORT,

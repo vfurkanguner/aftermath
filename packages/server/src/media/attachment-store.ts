@@ -97,6 +97,8 @@ interface Upload {
   readonly kind: MediaKind;
   readonly size: number;
   readonly partialPath: string;
+  /** The RPC connection that began it; its close drops the upload and frees the slot. */
+  readonly clientId: number;
   received: number;
   /** One operation at a time per upload: chunks never interleave with a commit. */
   readonly lock: Semaphore.Semaphore;
@@ -110,7 +112,10 @@ export interface AttachmentStoreShape {
     readonly name: string;
     readonly mime: string;
     readonly size: number;
+    readonly clientId: number;
   }) => Effect.Effect<{ readonly attachmentId: string }, AttachmentRejected | StorageError>;
+  /** Drops every in-progress upload the closed RPC connection began. */
+  readonly dropClient: (clientId: number) => Effect.Effect<void>;
   readonly append: (p: {
     readonly attachmentId: string;
     readonly offset: number;
@@ -233,7 +238,7 @@ export const attachmentStoreLayer = (dataDir: string) =>
           );
         });
 
-      const begin: AttachmentStoreShape["begin"] = ({ name, mime, size }) =>
+      const begin: AttachmentStoreShape["begin"] = ({ name, mime, size, clientId }) =>
         Effect.gen(function* () {
           if (!isMediaMime(mime)) return yield* Effect.fail(rejected("unsupported-type", null));
           const kind = mediaKindOf(mime);
@@ -259,6 +264,7 @@ export const attachmentStoreLayer = (dataDir: string) =>
             kind,
             size,
             partialPath,
+            clientId,
             received: 0,
             lock: Semaphore.makeUnsafe(1),
             timer: undefined,
@@ -397,6 +403,15 @@ export const attachmentStoreLayer = (dataDir: string) =>
           );
         });
 
+      const dropClient: AttachmentStoreShape["dropClient"] = (clientId) =>
+        Effect.suspend(() => {
+          const owned = [...uploads.values()].filter((upload) => upload.clientId === clientId);
+          if (owned.length === 0) return Effect.void;
+          return Effect.promise(() => Promise.all(owned.map(drop))).pipe(
+            Effect.andThen(log(`dropped ${owned.length} upload(s): connection closed`)),
+          );
+        });
+
       const unbindTurn: AttachmentStoreShape["unbindTurn"] = (turnId) =>
         sql`UPDATE attachments SET thread_id = NULL, turn_id = NULL WHERE turn_id = ${turnId}`.pipe(
           Effect.asVoid,
@@ -465,6 +480,7 @@ export const attachmentStoreLayer = (dataDir: string) =>
         bindForTurn,
         unbindTurn,
         collectGarbage,
+        dropClient,
       });
     }),
   );

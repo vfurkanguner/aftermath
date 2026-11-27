@@ -10,7 +10,8 @@ export const mediaHandlersLayer = MediaRpcs.toLayer(
     const store = yield* AttachmentStore;
     const grants = yield* MediaGrants;
     return {
-      BeginAttachment: (payload) => store.begin(payload).pipe(dbBoundary("BeginAttachment")),
+      BeginAttachment: (payload, { client }) =>
+        store.begin({ ...payload, clientId: client.id }).pipe(dbBoundary("BeginAttachment")),
       // No database work: a defect here stays a defect (the RPC has no DbError).
       AppendAttachmentChunk: (payload) => store.append(payload),
       CommitAttachment: ({ attachmentId }) =>

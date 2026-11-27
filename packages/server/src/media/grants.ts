@@ -63,6 +63,14 @@ type Proof = "ok" | "outside-roots" | "not-found";
  * three: the path exists fully and is symlink-free (its native realpath is itself); it is
  * inside a root and outside every excluded dir; the inode found there is the fd's.
  * Used at grant time and again on every `/files` request.
+ *
+ * Policy: confinement is against *references* (a path string, `..`, a symlink, a renamed
+ * or replaced inode), not against a writer of the cwd. Hardlinked or copied content inside a
+ * root is served on purpose: whoever can write there (the agent included) can already place
+ * any file it can read. For the same reason the open → realpath → stat double-flip window
+ * (a directory flipped symlink → real → symlink between the three walks, which Node cannot
+ * close without `openat`/`F_GETPATH`) is known and accepted: it gives that writer nothing it
+ * does not already have deterministically. Do not "fix" either without changing this policy.
  */
 export const provenAt = (
   realPath: string,

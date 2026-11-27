@@ -37,8 +37,11 @@ export const ATTACHMENTS_DIR = "attachments";
 export const PARTIAL_DIR = ".partial";
 /** A committed attachment never sent within this long is collected at the next boot (24 h). */
 export const PENDING_TTL_MS = 86_400_000;
-/** An upload with no chunk for this long is dropped (10 min). */
-export const UPLOAD_IDLE_MS = 600_000;
+/**
+ * An upload with no chunk for this long is dropped (60 s): a 512 KiB chunk never takes that
+ * long on loopback, and an abandoned upload must not hold a slot for long.
+ */
+export const UPLOAD_IDLE_MS = 60_000;
 /** Live media capabilities kept in memory; the least recently used is evicted past this. */
 export const MAX_GRANTS = 4096;
 /** In-progress uploads one server holds at once; Begin past this is rejected `too-many`. */
