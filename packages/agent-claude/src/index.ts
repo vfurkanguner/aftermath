@@ -57,8 +57,14 @@ const loadQuery = (): Effect.Effect<QueryFn, AgentError> =>
       sdkQuery ??= import("@anthropic-ai/claude-agent-sdk").then((sdk) => sdk.query);
       return sdkQuery;
     },
-    catch: () => {
+    catch: (cause) => {
       sdkQuery = undefined;
+      // Name and code only: an import error's message carries filesystem paths.
+      const name = cause instanceof Error ? cause.name : typeof cause;
+      const code = (cause as { code?: unknown } | null)?.code;
+      console.error(
+        `[server] agent claude: SDK import failed (${name}${typeof code === "string" ? ` ${code}` : ""})`,
+      );
       return new AgentError({ message: SDK_UNAVAILABLE_MESSAGE });
     },
   });

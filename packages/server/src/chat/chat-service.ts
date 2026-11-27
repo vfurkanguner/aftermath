@@ -280,7 +280,8 @@ export const chatServiceLayer = Layer.effect(
           yield* Threads.clearSessionId(threadId).pipe(withDb);
           yield* hub.append(threadId, turnId, { type: "notice", text: FRESH_SESSION_NOTICE });
           yield* log(`turn ${turnId} resume session not found; retrying with a fresh session`);
-          ({ exit, captured } = yield* attempt(null));
+          // A Stop during the bookkeeping above: no fresh run; the interrupt check below ends it.
+          if (!turn.interrupted) ({ exit, captured } = yield* attempt(null));
         }
 
         // Deliberate (brief precedence): an interrupt that lands after the adapter's own

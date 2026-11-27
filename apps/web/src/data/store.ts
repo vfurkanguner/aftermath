@@ -154,7 +154,7 @@ export const startThread = async (input: StartThreadInput): Promise<StartThreadR
   const threadId = created.value.id;
   const sent = await call((c) => c.SendMessage({ threadId, text: input.text }));
   const ok = sent.ok || (await sendLanded(threadId, input.text, 0, sent.error));
-  if (!ok && !sent.ok) {
+  if (!ok) {
     fail("Could not send message", sent.error);
     unsent.set(threadId, input.text);
   }
