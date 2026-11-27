@@ -1,0 +1,179 @@
+import { Effect, Schema } from "effect";
+import { SqlClient, SqlSchema } from "effect/sql";
+import { BOARD_COLUMNS, BoardColumn, CardRunKind, CardRunState } from "@aftermath/contracts";
+
+/** A run as stored. The snapshots are what the run sent; `fromColumn`/`fromRank` is where Undo returns the card. */
+export const CardRunRow = Schema.Struct({
+  id: Schema.String,
+  cardId: Schema.String,
+  seq: Schema.Int,
+  kind: CardRunKind,
+  state: CardRunState,
+  fromColumn: Schema.NullOr(BoardColumn),
+  fromRank: Schema.NullOr(Schema.String),
+  titleSnapshot: Schema.String,
+  descriptionSnapshot: Schema.String,
+  contentRev: Schema.Int,
+  turnId: Schema.NullOr(Schema.String),
+  error: Schema.NullOr(Schema.String),
+  requestedAt: Schema.String,
+  startsAt: Schema.NullOr(Schema.String),
+  startedAt: Schema.NullOr(Schema.String),
+  endedAt: Schema.NullOr(Schema.String),
+});
+export type CardRunRow = typeof CardRunRow.Type;
+
+/** A live run with the card position that orders the queue. */
+export const LiveRunRow = Schema.Struct({
+  ...CardRunRow.fields,
+  projectId: Schema.String,
+  column: BoardColumn,
+  rank: Schema.String,
+});
+export type LiveRunRow = typeof LiveRunRow.Type;
+
+const COLUMNS = `r.id AS id, r.card_id AS cardId, r.seq AS seq, r.kind AS kind, r.state AS state,
+  r.from_column AS fromColumn, r.from_rank AS fromRank, r.title_snapshot AS titleSnapshot,
+  r.description_snapshot AS descriptionSnapshot, r.content_rev AS contentRev, r.turn_id AS turnId,
+  r.error AS error, r.requested_at AS requestedAt, r.starts_at AS startsAt,
+  r.started_at AS startedAt, r.ended_at AS endedAt`;
+
+/** The states `card_runs_live` covers. The literal list must match that index's predicate. */
+const LIVE_STATES = "('pending','queued','running')";
+
+const query = (text: string, params: ReadonlyArray<string | number | null> = []) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe(text, params));
+
+const byId = SqlSchema.findOneOption({
+  Request: Schema.String,
+  Result: CardRunRow,
+  execute: (id) => query(`SELECT ${COLUMNS} FROM card_runs r WHERE r.id = ?`, [id]),
+});
+const latestOf = SqlSchema.findOneOption({
+  Request: Schema.String,
+  Result: CardRunRow,
+  execute: (cardId) =>
+    query(`SELECT ${COLUMNS} FROM card_runs r WHERE r.card_id = ? ORDER BY r.seq DESC LIMIT 1`, [cardId]),
+});
+const latestStartedOf = SqlSchema.findOneOption({
+  Request: Schema.String,
+  Result: CardRunRow,
+  execute: (cardId) =>
+    query(
+      `SELECT ${COLUMNS} FROM card_runs r WHERE r.card_id = ? AND r.started_at IS NOT NULL ORDER BY r.seq DESC LIMIT 1`,
+      [cardId],
+    ),
+});
+const listOf = SqlSchema.findAll({
+  Request: Schema.Struct({ cardId: Schema.String, limit: Schema.Int }),
+  Result: CardRunRow,
+  execute: ({ cardId, limit }) =>
+    query(`SELECT ${COLUMNS} FROM card_runs r WHERE r.card_id = ? ORDER BY r.seq DESC LIMIT ?`, [cardId, limit]),
+});
+const columnRank =
+  "CASE c.column_id " + BOARD_COLUMNS.map((col, i) => `WHEN '${col}' THEN ${i}`).join(" ") + " END";
+const liveRows = SqlSchema.findAll({
+  Request: Schema.Void,
+  Result: LiveRunRow,
+  execute: () =>
+    query(
+      `SELECT ${COLUMNS}, c.project_id AS projectId, c.column_id AS "column", c.rank AS rank
+       FROM card_runs r JOIN cards c ON c.id = r.card_id
+       WHERE r.state IN ${LIVE_STATES}
+       ORDER BY ${columnRank}, c.rank COLLATE BINARY, r.seq`,
+    ),
+});
+
+/** Adds the card's next run (`seq` = the highest + 1), without a turn yet. */
+export const insert = (r: {
+  readonly id: string;
+  readonly cardId: string;
+  readonly kind: CardRunKind;
+  readonly state: CardRunState;
+  readonly fromColumn: BoardColumn | null;
+  readonly fromRank: string | null;
+  readonly titleSnapshot: string;
+  readonly descriptionSnapshot: string;
+  readonly contentRev: number;
+  readonly requestedAt?: string;
+  readonly startsAt?: string | null;
+}) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const requestedAt = r.requestedAt ?? new Date().toISOString();
+    yield* sql`INSERT INTO card_runs (id, card_id, seq, kind, state, from_column, from_rank, title_snapshot,
+        description_snapshot, content_rev, requested_at, starts_at)
+      SELECT ${r.id}, ${r.cardId}, COALESCE(MAX(seq), 0) + 1, ${r.kind}, ${r.state}, ${r.fromColumn}, ${r.fromRank},
+        ${r.titleSnapshot}, ${r.descriptionSnapshot}, ${r.contentRev}, ${requestedAt}, ${r.startsAt ?? null}
+      FROM card_runs WHERE card_id = ${r.cardId}`;
+    return yield* Effect.fromOption(yield* byId(r.id));
+  }).pipe(Effect.orDie);
+
+export const get = (id: string) => byId(id).pipe(Effect.orDie);
+
+/** Fields `setState` may write. `undefined` leaves a field alone; `null` clears it. */
+export interface RunFields {
+  readonly turnId?: string | null;
+  readonly error?: string | null;
+  readonly startsAt?: string | null;
+  readonly startedAt?: string | null;
+  readonly endedAt?: string | null;
+}
+const FIELD_COLUMNS: ReadonlyArray<readonly [keyof RunFields, string]> = [
+  ["turnId", "turn_id"],
+  ["error", "error"],
+  ["startsAt", "starts_at"],
+  ["startedAt", "started_at"],
+  ["endedAt", "ended_at"],
+];
+
+/** Moves a run to `state` and writes the given fields in one statement. A missing id is a no-op. */
+export const setState = (id: string, state: CardRunState, fields: RunFields = {}) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const sets = ["state = ?"];
+    const params: Array<string | null> = [state];
+    for (const [key, column] of FIELD_COLUMNS) {
+      const value = fields[key];
+      if (value === undefined) continue;
+      sets.push(`${column} = ?`);
+      params.push(value);
+    }
+    yield* sql.unsafe(`UPDATE card_runs SET ${sets.join(", ")} WHERE id = ?`, [...params, id]);
+  }).pipe(Effect.asVoid, Effect.orDie);
+
+/** The card's newest run. */
+export const latest = (cardId: string) => latestOf(cardId).pipe(Effect.orDie);
+
+/** The card's newest run that actually started (has `started_at`). */
+export const latestStarted = (cardId: string) => latestStartedOf(cardId).pipe(Effect.orDie);
+
+/** Newest first. */
+export const listForCard = (cardId: string, limit: number) => listOf({ cardId, limit }).pipe(Effect.orDie);
+
+/** Every pending, queued or running run in queue order: column order, then rank. */
+export const live = () => liveRows(undefined).pipe(Effect.orDie);
+
+/**
+ * Boot only: no run survives a restart. Turns every live run into `interrupted`
+ * (`error = "app-restart"`) and flags its card, in one transaction. Returns the run count.
+ */
+export const interruptAllLive = (at: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql.unsafe(
+          `UPDATE cards SET attention = 'interrupted', updated_at = ?
+           WHERE id IN (SELECT card_id FROM card_runs WHERE state IN ${LIVE_STATES})`,
+          [at],
+        );
+        const rows = yield* sql.unsafe(
+          `UPDATE card_runs SET state = 'interrupted', error = 'app-restart', ended_at = ?
+           WHERE state IN ${LIVE_STATES} RETURNING id`,
+          [at],
+        );
+        return rows.length;
+      }),
+    );
+  }).pipe(Effect.orDie);

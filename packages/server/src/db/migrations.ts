@@ -83,10 +83,76 @@ const usage = Effect.gen(function* () {
   for (const statement of USAGE_DDL) yield* sql.unsafe(statement);
 });
 
+const kanban = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  // The unique (project_id, column_id, rank) index also serves the board's ordered read.
+  yield* sql`CREATE TABLE cards (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    column_id TEXT NOT NULL CHECK (column_id IN ('backlog','todo','in_progress','review','done')),
+    rank TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    content_rev INTEGER NOT NULL DEFAULT 0,
+    agent TEXT NOT NULL,
+    model TEXT NOT NULL,
+    permission_mode TEXT NOT NULL,
+    thread_id TEXT UNIQUE REFERENCES threads(id) ON DELETE SET NULL,
+    slug TEXT,
+    attention TEXT CHECK (attention IN ('interrupted','failed')),
+    last_error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (project_id, column_id, rank),
+    UNIQUE (project_id, slug)
+  )`;
+  yield* sql`CREATE TABLE card_runs (
+    id TEXT PRIMARY KEY,
+    card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    state TEXT NOT NULL,
+    from_column TEXT, from_rank TEXT,
+    title_snapshot TEXT NOT NULL,
+    description_snapshot TEXT NOT NULL,
+    content_rev INTEGER NOT NULL,
+    turn_id TEXT,
+    error TEXT,
+    requested_at TEXT NOT NULL, starts_at TEXT, started_at TEXT, ended_at TEXT,
+    UNIQUE (card_id, seq)
+  )`;
+  yield* sql`CREATE INDEX card_runs_live ON card_runs(state) WHERE state IN ('pending','queued','running')`;
+  yield* sql`CREATE TABLE card_attachments (
+    card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    attachment_id TEXT NOT NULL REFERENCES attachments(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    sent_run_id TEXT,
+    PRIMARY KEY (card_id, attachment_id)
+  )`;
+  // The pending-attachment sweep asks "is this attachment a card image?" by attachment id.
+  yield* sql`CREATE INDEX card_attachments_attachment ON card_attachments(attachment_id)`;
+  yield* sql`CREATE TABLE worktrees (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    card_id TEXT UNIQUE REFERENCES cards(id) ON DELETE SET NULL,
+    thread_id TEXT UNIQUE REFERENCES threads(id) ON DELETE SET NULL,
+    path TEXT NOT NULL UNIQUE,
+    branch TEXT NOT NULL,
+    base_ref TEXT,
+    base_sha TEXT NOT NULL,
+    base_dirty INTEGER NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('active','removed')),
+    created_at TEXT NOT NULL,
+    removed_at TEXT
+  )`;
+  yield* sql`CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
   "0003_layouts": layouts,
   "0004_message_indexes": messageIndexes,
   "0005_usage": usage,
+  "0006_kanban": kanban,
 };

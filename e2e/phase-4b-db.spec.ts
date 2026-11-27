@@ -211,8 +211,10 @@ test("query-plans-use-indexes", async () => {
 
 /**
  * The database as it was at schema 0003: no boot index and nothing a later migration added
- * (0005's usage projection), no ledger row from 0004 on. The app is closed. The migrator runs
- * only ids above the highest recorded one, so a ledger that kept 0005 would skip 0004.
+ * (0005's usage projection, 0006's kanban tables), no ledger row from 0004 on. The app is closed.
+ * The migrator runs only ids above the highest recorded one, so a ledger that kept 0005 or 0006
+ * would skip 0004. A table a later migration adds must be dropped here too, or its migration
+ * fails with "table already exists" on the upgrade boot.
  */
 function downgradeTo0003(dataDir: string): void {
   const db = new DatabaseSync(join(dataDir, DB_FILE));
@@ -220,6 +222,10 @@ function downgradeTo0003(dataDir: string): void {
     db.exec(`DROP INDEX ${BOOT_INDEX}`);
     db.exec("DROP TRIGGER IF EXISTS messages_usage_ai");
     for (const table of ["usage_models", "usage_turns", "thread_usage", "rate_limits", "usage_backfill_queue"]) {
+      db.exec(`DROP TABLE IF EXISTS ${table}`);
+    }
+    // 0006's kanban tables, children first (its indexes go with their tables).
+    for (const table of ["card_attachments", "card_runs", "worktrees", "cards", "settings"]) {
       db.exec(`DROP TABLE IF EXISTS ${table}`);
     }
     db.exec("DELETE FROM effect_sql_migrations WHERE migration_id >= 4");

@@ -31,7 +31,7 @@ const pendingBefore = SqlSchema.findAll({
   Result: AttachmentRow,
   execute: (iso) =>
     query(
-      `SELECT ${COLUMNS} FROM attachments WHERE thread_id IS NULL AND created_at < ? ORDER BY created_at, rowid`,
+      `SELECT ${COLUMNS} FROM attachments WHERE thread_id IS NULL AND created_at < ? AND NOT EXISTS (SELECT 1 FROM card_attachments ca WHERE ca.attachment_id = attachments.id) ORDER BY created_at, rowid`,
       [iso],
     ),
 });
@@ -86,7 +86,10 @@ export const remove = (id: string) =>
     yield* sql`DELETE FROM attachments WHERE id = ${id}`;
   }).pipe(Effect.orDie);
 
-/** Pending attachments created before `iso` (an ISO-8601 UTC string), oldest first. */
+/**
+ * Pending attachments created before `iso` (an ISO-8601 UTC string), oldest first. A card's
+ * images are pending until a run sends them and never expire: they are skipped here.
+ */
 export const pendingOlderThan = (iso: string) => pendingBefore(iso).pipe(Effect.orDie);
 
 /** Every stored file name, bound or pending: what the attachments dir may legitimately hold. */
