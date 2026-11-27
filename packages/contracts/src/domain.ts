@@ -2,6 +2,7 @@ import { Schema } from "effect";
 
 /** A non-negative integer (sequence numbers, cursors, byte sizes and offsets). */
 export const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+export const PositiveInt = Schema.Int.check(Schema.isGreaterThan(0));
 
 /** Agents the app can run. Phase 7 adds `"codex"` here and nowhere else. */
 export const AgentId = Schema.Literals(["claude"]);

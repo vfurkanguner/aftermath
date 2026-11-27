@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
+import { NonNegativeInt } from "./domain.js";
 import { DbError, NotFound } from "./errors.js";
 
 /*
@@ -15,8 +16,6 @@ export const DIFF_GIT_TIMEOUT_MS = 10_000;
 export const DIFF_REFRESH_COALESCE_MS = 300;
 export const DIFF_FOCUS_REFRESH_MS = 2_000;
 
-const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
-
 /** Phase 6 adds `{ kind: "branch-point", branch, sha }`. */
 export const DiffBase = Schema.Union([
   /** `sha` is null when the repository has no commit yet. */
@@ -24,6 +23,7 @@ export const DiffBase = Schema.Union([
 ]);
 export type DiffBase = typeof DiffBase.Type;
 
+/** `files` counts every changed file, including those whose patch is omitted. */
 export const DiffTotals = Schema.Struct({
   files: NonNegativeInt,
   additions: NonNegativeInt,
@@ -36,7 +36,7 @@ export type DiffTotals = typeof DiffTotals.Type;
 export const DiffFile = Schema.Struct({
   path: Schema.String,
   oldPath: Schema.optionalKey(Schema.String),
-  status: Schema.Literals(["added", "modified", "deleted", "renamed", "type-changed"]),
+  status: Schema.Literals(["added", "modified", "deleted", "renamed", "type-changed", "unmerged"]),
   kind: Schema.Literals(["text", "binary", "symlink", "submodule", "nested-repo", "too-large"]),
   additions: Schema.NullOr(NonNegativeInt),
   deletions: Schema.NullOr(NonNegativeInt),
@@ -46,7 +46,13 @@ export const DiffFile = Schema.Struct({
 export type DiffFile = typeof DiffFile.Type;
 
 export const DiffSummary = Schema.Union([
-  Schema.Struct({ state: Schema.Literal("ok"), base: DiffBase, totals: DiffTotals }),
+  Schema.Struct({
+    state: Schema.Literal("ok"),
+    base: DiffBase,
+    totals: DiffTotals,
+    /** ISO timestamp of when the server computed this summary. */
+    computedAt: Schema.String,
+  }),
   Schema.Struct({ state: Schema.Literal("no-git") }),
   Schema.Struct({ state: Schema.Literal("missing") }),
 ]);
@@ -66,7 +72,7 @@ export const DiffResult = Schema.Union([
 export type DiffResult = typeof DiffResult.Type;
 
 export class DiffFailed extends Schema.TaggedError<DiffFailed>()("DiffFailed", {
-  reason: Schema.Literals(["timeout", "git-error"]),
+  reason: Schema.Literals(["timeout", "git-error", "output-too-large", "git-missing"]),
 }) {}
 
 export const ReviewRpcs = RpcGroup.make(

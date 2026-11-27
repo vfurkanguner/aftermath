@@ -12,10 +12,10 @@ export const AppInfo = Schema.Struct({
 });
 export type AppInfo = typeof AppInfo.Type;
 
-/** Numbers only: no path, id or env. */
+/** Numbers only: no path, id or env. Loop delays are in milliseconds. */
 export const ServerStats = Schema.Struct({
-  loopDelayMaxMs: Schema.Number,
-  loopDelayP99Ms: Schema.Number,
+  loopDelayMaxMs: Schema.Finite,
+  loopDelayP99Ms: Schema.Finite,
   heapUsedBytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   rssBytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   terminals: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),

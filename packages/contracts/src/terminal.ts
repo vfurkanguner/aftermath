@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
+import { NonNegativeInt, PositiveInt } from "./domain.js";
 import { DbError, NotFound } from "./errors.js";
 
 /*
@@ -26,8 +27,6 @@ export const TERMINAL_MAX_ROWS = 500;
 /** The renderer's xterm scrollback. */
 export const XTERM_SCROLLBACK_LINES = 5000;
 
-const PositiveInt = Schema.Int.check(Schema.isGreaterThan(0));
-const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const Cols = Schema.Int.check(
   Schema.isGreaterThanOrEqualTo(TERMINAL_MIN_COLS),
   Schema.isLessThanOrEqualTo(TERMINAL_MAX_COLS),
@@ -89,7 +88,10 @@ export const TerminalRpcs = RpcGroup.make(
     success: TerminalInfo,
     error: Schema.Union([NotFound, TerminalUnavailable, DbError]),
   }),
-  /** Emits exactly one `replay` first, then live `data`, then `exit`. */
+  /**
+   * Emits exactly one `replay` first, then live `data`, then `exit`. An exited terminal stays
+   * attachable until its TTL runs out: attaching replays the scrollback, then emits `exit`.
+   */
   Rpc.make("AttachTerminal", {
     payload: { terminalId: Schema.String },
     success: TerminalEvent,
