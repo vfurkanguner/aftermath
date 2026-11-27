@@ -2,7 +2,7 @@
   {
     "test": "notify-without-frames",
     "status": "passed",
-    "durationMs": 17719,
+    "durationMs": 17525,
     "screenshots": [
       "artifacts/phase-4b/notify-without-frames--streaming-without-frames.png",
       "artifacts/phase-4b/notify-without-frames--completed-without-frames.png"
@@ -14,7 +14,7 @@
   {
     "test": "hidden-panel-releases-and-resumes",
     "status": "passed",
-    "durationMs": 18220,
+    "durationMs": 18326,
     "screenshots": [
       "artifacts/phase-4b/hidden-panel-releases-and-resumes--a-streaming.png",
       "artifacts/phase-4b/hidden-panel-releases-and-resumes--a-released.png",
@@ -27,7 +27,7 @@
   {
     "test": "idle-views-evicted",
     "status": "passed",
-    "durationMs": 2089,
+    "durationMs": 2321,
     "screenshots": [
       "artifacts/phase-4b/idle-views-evicted--all-closed.png",
       "artifacts/phase-4b/idle-views-evicted--first-reopened.png"
@@ -39,7 +39,7 @@
   {
     "test": "released-approval-resumes-settled",
     "status": "passed",
-    "durationMs": 13118,
+    "durationMs": 13194,
     "screenshots": [
       "artifacts/phase-4b/released-approval-resumes-settled--card-pending.png",
       "artifacts/phase-4b/released-approval-resumes-settled--shown-denied.png"
@@ -49,9 +49,34 @@
     ]
   },
   {
+    "test": "approval-follows-its-tool-call",
+    "status": "passed",
+    "durationMs": 1105,
+    "screenshots": [
+      "artifacts/phase-4b/approval-follows-its-tool-call--card-pending.png",
+      "artifacts/phase-4b/approval-follows-its-tool-call--approved.png"
+    ],
+    "evidence": [
+      "artifacts/phase-4b/approval-follows-its-tool-call.json"
+    ]
+  },
+  {
+    "test": "view-caches-capped-by-bytes",
+    "status": "passed",
+    "durationMs": 7235,
+    "screenshots": [
+      "artifacts/phase-4b/view-caches-capped-by-bytes--all-closed.png",
+      "artifacts/phase-4b/view-caches-capped-by-bytes--dropped-tab-reshown.png",
+      "artifacts/phase-4b/view-caches-capped-by-bytes--scrolled-to-top.png"
+    ],
+    "evidence": [
+      "artifacts/phase-4b/view-caches-capped-by-bytes.json"
+    ]
+  },
+  {
     "test": "query-plans-use-indexes",
     "status": "passed",
-    "durationMs": 1460,
+    "durationMs": 1508,
     "screenshots": [
       "artifacts/phase-4b/query-plans-use-indexes--connected.png"
     ],
@@ -62,7 +87,7 @@
   {
     "test": "upgrade-path-builds-index",
     "status": "passed",
-    "durationMs": 1986,
+    "durationMs": 2115,
     "screenshots": [],
     "evidence": [
       "artifacts/phase-4b/upgrade-path-builds-index.json"
@@ -71,9 +96,10 @@
   {
     "test": "pragmas-applied",
     "status": "passed",
-    "durationMs": 538,
+    "durationMs": 30817,
     "screenshots": [
-      "artifacts/phase-4b/pragmas-applied--connected.png"
+      "artifacts/phase-4b/pragmas-applied--connected.png",
+      "artifacts/phase-4b/pragmas-applied--wal-truncated.png"
     ],
     "evidence": [
       "artifacts/phase-4b/pragmas-applied.json"
@@ -82,7 +108,7 @@
   {
     "test": "boot-recovers-open-turn",
     "status": "passed",
-    "durationMs": 3787,
+    "durationMs": 3741,
     "screenshots": [
       "artifacts/phase-4b/boot-recovers-open-turn--interrupted-once.png"
     ],
@@ -93,7 +119,7 @@
   {
     "test": "long-thread-virtualizes",
     "status": "passed",
-    "durationMs": 9767,
+    "durationMs": 9838,
     "screenshots": [
       "artifacts/phase-4b/long-thread-virtualizes--bottom.png",
       "artifacts/phase-4b/long-thread-virtualizes--top.png",
@@ -106,7 +132,7 @@
   {
     "test": "scrolled-up-stays-put-while-streaming",
     "status": "passed",
-    "durationMs": 26089,
+    "durationMs": 25452,
     "screenshots": [
       "artifacts/phase-4b/scrolled-up-stays-put-while-streaming--scrolled-up.png",
       "artifacts/phase-4b/scrolled-up-stays-put-while-streaming--stayed-put.png",
@@ -120,7 +146,7 @@
   {
     "test": "short-thread-not-virtualized",
     "status": "passed",
-    "durationMs": 1366,
+    "durationMs": 1367,
     "screenshots": [
       "artifacts/phase-4b/short-thread-not-virtualized--opened.png"
     ],
@@ -131,7 +157,7 @@
   {
     "test": "scroll-kept-across-tab-switch",
     "status": "passed",
-    "durationMs": 3323,
+    "durationMs": 2944,
     "screenshots": [
       "artifacts/phase-4b/scroll-kept-across-tab-switch--middle.png",
       "artifacts/phase-4b/scroll-kept-across-tab-switch--other-tab.png",
@@ -144,7 +170,7 @@
   {
     "test": "long-markdown-renders-exactly",
     "status": "passed",
-    "durationMs": 17562,
+    "durationMs": 18031,
     "screenshots": [
       "artifacts/phase-4b/long-markdown-renders-exactly--streamed.png",
       "artifacts/phase-4b/long-markdown-renders-exactly--reopened.png"
@@ -156,7 +182,7 @@
   {
     "test": "giant-fence-streams-smoothly",
     "status": "passed",
-    "durationMs": 15212,
+    "durationMs": 14467,
     "screenshots": [
       "artifacts/phase-4b/giant-fence-streams-smoothly--done.png"
     ],
@@ -167,7 +193,7 @@
   {
     "test": "settled-turns-do-not-rerender",
     "status": "passed",
-    "durationMs": 21142,
+    "durationMs": 19753,
     "screenshots": [
       "artifacts/phase-4b/settled-turns-do-not-rerender--streaming.png",
       "artifacts/phase-4b/settled-turns-do-not-rerender--done.png"
@@ -179,7 +205,7 @@
   {
     "test": "coalesced-text-is-exact",
     "status": "passed",
-    "durationMs": 24115,
+    "durationMs": 18992,
     "screenshots": [
       "artifacts/phase-4b/coalesced-text-is-exact--live.png",
       "artifacts/phase-4b/coalesced-text-is-exact--replayed.png",
@@ -192,7 +218,7 @@
   {
     "test": "interleaved-parts-keep-order",
     "status": "passed",
-    "durationMs": 1211,
+    "durationMs": 1418,
     "screenshots": [
       "artifacts/phase-4b/interleaved-parts-keep-order--rendered.png"
     ],
@@ -203,7 +229,7 @@
   {
     "test": "interrupt-inside-window",
     "status": "passed",
-    "durationMs": 3187,
+    "durationMs": 3345,
     "screenshots": [
       "artifacts/phase-4b/interrupt-inside-window--interrupted.png",
       "artifacts/phase-4b/interrupt-inside-window--replayed.png"
@@ -215,7 +241,7 @@
   {
     "test": "stream-failure-keeps-text",
     "status": "passed",
-    "durationMs": 1698,
+    "durationMs": 1292,
     "screenshots": [
       "artifacts/phase-4b/stream-failure-keeps-text--failed.png",
       "artifacts/phase-4b/stream-failure-keeps-text--replayed.png"
@@ -227,7 +253,7 @@
   {
     "test": "hang-text-shows",
     "status": "passed",
-    "durationMs": 1285,
+    "durationMs": 1306,
     "screenshots": [
       "artifacts/phase-4b/hang-text-shows--text-visible.png"
     ],
@@ -238,7 +264,7 @@
   {
     "test": "replay-is-compacted",
     "status": "passed",
-    "durationMs": 3064,
+    "durationMs": 2237,
     "screenshots": [
       "artifacts/phase-4b/replay-is-compacted--opened.png"
     ],
@@ -249,7 +275,7 @@
   {
     "test": "perf-idle",
     "status": "passed",
-    "durationMs": 41305,
+    "durationMs": 41929,
     "screenshots": [
       "artifacts/phase-4b/perf-idle--four-panels.png"
     ],
@@ -260,7 +286,7 @@
   {
     "test": "perf-startup",
     "status": "passed",
-    "durationMs": 9314,
+    "durationMs": 11155,
     "screenshots": [],
     "evidence": [
       "artifacts/phase-4b/perf-startup.json"
@@ -269,7 +295,7 @@
   {
     "test": "perf-four-streams",
     "status": "passed",
-    "durationMs": 114178,
+    "durationMs": 126451,
     "screenshots": [
       "artifacts/phase-4b/perf-four-streams--mid-stream.png",
       "artifacts/phase-4b/perf-four-streams--done.png"
@@ -281,8 +307,9 @@
   {
     "test": "perf-long-thread",
     "status": "passed",
-    "durationMs": 39919,
+    "durationMs": 60465,
     "screenshots": [
+      "artifacts/phase-4b/perf-long-thread--throttled-open.png",
       "artifacts/phase-4b/perf-long-thread--top.png"
     ],
     "evidence": [
@@ -292,8 +319,9 @@
   {
     "test": "perf-soak",
     "status": "passed",
-    "durationMs": 75866,
+    "durationMs": 240482,
     "screenshots": [
+      "artifacts/phase-4b/perf-soak--long-day-reshown.png",
       "artifacts/phase-4b/perf-soak--end.png"
     ],
     "evidence": [
@@ -303,7 +331,7 @@
   {
     "test": "perf-respawn-under-load",
     "status": "passed",
-    "durationMs": 39810,
+    "durationMs": 43633,
     "screenshots": [
       "artifacts/phase-4b/perf-respawn-under-load--streaming.png",
       "artifacts/phase-4b/perf-respawn-under-load--recovered.png",
@@ -316,7 +344,7 @@
   {
     "test": "respawn-inside-window",
     "status": "passed",
-    "durationMs": 6704,
+    "durationMs": 8816,
     "screenshots": [
       "artifacts/phase-4b/respawn-inside-window--reconnected.png",
       "artifacts/phase-4b/respawn-inside-window--relaunched.png"
@@ -328,7 +356,7 @@
   {
     "test": "stall-and-catch-up",
     "status": "passed",
-    "durationMs": 18049,
+    "durationMs": 19671,
     "screenshots": [
       "artifacts/phase-4b/stall-and-catch-up--resumed.png",
       "artifacts/phase-4b/stall-and-catch-up--done.png"

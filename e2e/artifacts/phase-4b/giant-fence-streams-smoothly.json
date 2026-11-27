@@ -5,11 +5,11 @@
   "renderedLines": 2000,
   "longTasks50Budget": 0,
   "frame": {
-    "durationMs": 8478.399999976158,
-    "frames": 776,
-    "frameP50Ms": 8.399999999999636,
-    "frameP95Ms": 25.52000000000133,
-    "droppedFramePct": 12.974146065331823,
+    "durationMs": 7730.700000047684,
+    "frames": 868,
+    "frameP50Ms": 8.300000000001091,
+    "frameP95Ms": 15.36999999999952,
+    "droppedFramePct": 0.6467719611379513,
     "longTasks50": 0,
     "longTasks100": 0,
     "longTaskMaxMs": 0,
@@ -20,8 +20,8 @@
     "keyToFrameP95Ms": null,
     "keystrokes": 0,
     "rafAlive": true,
-    "mainBusyMs": 5661.901999999999,
-    "mainBusyPct": 66.77558674371977,
+    "mainBusyMs": 4098.436,
+    "mainBusyPct": 53.010269808177625,
     "observed": [
       "longtask",
       "long-animation-frame"

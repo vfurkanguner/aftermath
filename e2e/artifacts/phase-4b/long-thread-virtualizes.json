@@ -4,11 +4,11 @@
   "turnOverscan": 4,
   "maxMountedReplies": 30,
   "atBottom": {
-    "replies": 6,
-    "items": 6,
+    "replies": 5,
+    "items": 5,
     "viewportTurns": 1,
     "bound": 12,
-    "domNodes": 396
+    "domNodes": 633
   },
   "atTop": {
     "replies": 6,

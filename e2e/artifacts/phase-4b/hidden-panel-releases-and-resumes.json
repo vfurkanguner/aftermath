@@ -8,7 +8,11 @@
       "entries": 2,
       "live": 2,
       "retained": 2,
-      "idle": 0
+      "idle": 0,
+      "idleBytes": 0,
+      "hidden": 1,
+      "hiddenBytes": 362,
+      "hiddenDropped": 0
     }
   },
   "released": {
@@ -17,7 +21,11 @@
       "entries": 2,
       "live": 1,
       "retained": 2,
-      "idle": 0
+      "idle": 0,
+      "idleBytes": 0,
+      "hidden": 1,
+      "hiddenBytes": 14738,
+      "hiddenDropped": 0
     }
   },
   "shown": {
@@ -26,7 +34,11 @@
       "entries": 2,
       "live": 2,
       "retained": 2,
-      "idle": 0
+      "idle": 0,
+      "idleBytes": 0,
+      "hidden": 1,
+      "hiddenBytes": 44,
+      "hiddenDropped": 0
     }
   },
   "assistantMessages": 1
