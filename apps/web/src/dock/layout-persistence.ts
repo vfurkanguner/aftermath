@@ -33,10 +33,13 @@ const utf8 = new TextEncoder();
 
 const errorName = (e: unknown): string => (e instanceof Error ? e.name : "unknown");
 
-/** The envelope for the dock as it is now. */
+/**
+ * The envelope for the dock as it is now. dockview's `toJSON()` carries `undefined` fields,
+ * which `Schema.Json` refuses; a JSON round trip drops them, as storing it would anyway.
+ */
 const envelope = (api: DockviewApi): DockLayout => ({
   version: LAYOUT_VERSION,
-  dockview: api.toJSON() as unknown as DockLayout["dockview"],
+  dockview: JSON.parse(JSON.stringify(api.toJSON())) as DockLayout["dockview"],
 });
 
 /** The JSON string `startAutosave` compares against; pass it as `restoredBody`. */
