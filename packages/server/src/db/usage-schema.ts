@@ -181,7 +181,7 @@ export const USAGE_DDL: ReadonlyArray<string> = [
 ];
 
 /** Usage rows projected per back-fill transaction (each one holds the connection briefly). */
-export const USAGE_BACKFILL_CHUNK = 128;
+export const USAGE_BACKFILL_CHUNK = 32;
 
 /**
  * One back-fill chunk, run inside one transaction. Each statement takes the chunk size as its
@@ -216,6 +216,22 @@ export const USAGE_BACKFILL_STEP: ReadonlyArray<{ readonly sql: string; readonly
       WHERE msg_rowid IN (SELECT msg_rowid FROM usage_backfill_queue ORDER BY msg_rowid LIMIT ?)`,
     chunkParam: true,
   },
+];
+
+/**
+ * A chunk that keeps failing (poison): its turns are stored as placeholders with zero tokens and
+ * an unknown cost (so every total reads as partial, never as complete), then it leaves the queue.
+ * `?` is the chunk size in both statements.
+ */
+export const USAGE_BACKFILL_SKIP: ReadonlyArray<string> = [
+  `INSERT OR IGNORE INTO usage_turns (thread_id, seq, turn_id, project_id, agent, model, at_ms,
+      input_tokens, output_tokens)
+    SELECT m.thread_id, m.seq, m.turn_id, t.project_id, t.agent, 'unknown', COALESCE(${atMs("m")}, 0), 0, 0
+    FROM messages m JOIN threads t ON t.id = m.thread_id
+    WHERE m.rowid IN (SELECT msg_rowid FROM usage_backfill_queue ORDER BY msg_rowid LIMIT ?)
+      AND m.type = 'usage'`,
+  `DELETE FROM usage_backfill_queue
+    WHERE msg_rowid IN (SELECT msg_rowid FROM usage_backfill_queue ORDER BY msg_rowid LIMIT ?)`,
 ];
 
 export const USAGE_BACKFILL_PENDING = `SELECT EXISTS (SELECT 1 FROM usage_backfill_queue) AS pending`;

@@ -9,7 +9,7 @@ import {
   type UsageSnapshot,
   type UsageSummary,
 } from "@aftermath/contracts";
-import { Context, Deferred, Duration, Effect, Layer, PubSub, Stream } from "effect";
+import { Cause, Context, Deferred, Duration, Effect, Exit, Layer, PubSub, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import * as Usage from "../db/usage.js";
 import { assertTimeZone, windows } from "./zoned-days.js";
@@ -20,6 +20,10 @@ const SLOW_SUMMARY_MS = 50;
 const CHANGE_CAPACITY = 1;
 /** Between back-fill chunks: lets appends and socket I/O run (the driver is synchronous). */
 const BACKFILL_PAUSE_MS = 5;
+/** Tries per back-fill chunk before it is skipped as poison (its turns then read cost-unknown). */
+const BACKFILL_ATTEMPTS = 3;
+/** Backoff before retry n is n times this. */
+const BACKFILL_RETRY_MS = 50;
 
 const log = (line: string) => Effect.sync(() => console.error(`[server] ${line}`));
 
@@ -76,21 +80,49 @@ export const usageServiceLayer = Layer.effect(
     const ready = yield* Deferred.make<void>();
     let computing = yield* Usage.backfillPending().pipe(withDb);
     if (computing) {
+      let skipped = 0;
+      const finish = (line: string) =>
+        Effect.suspend(() => {
+          computing = false;
+          return log(line).pipe(
+            Effect.andThen(changed),
+            Effect.andThen(Deferred.succeed(ready, undefined)),
+          );
+        });
+      /** One chunk, retried; a chunk that keeps failing is skipped. True while rows remain. */
+      const step = Effect.gen(function* () {
+        for (let attempt = 1; attempt <= BACKFILL_ATTEMPTS; attempt += 1) {
+          const exit = yield* Effect.exit(Usage.backfillStep().pipe(withDb));
+          if (Exit.isSuccess(exit)) return exit.value;
+          if (Cause.hasInterruptsOnly(exit.cause)) return yield* Effect.failCause(exit.cause);
+          if (attempt < BACKFILL_ATTEMPTS) yield* Effect.sleep(Duration.millis(BACKFILL_RETRY_MS * attempt));
+        }
+        skipped += yield* Usage.backfillSkipChunk().pipe(withDb);
+        return yield* Usage.backfillPending().pipe(withDb);
+      });
       const backfill = Effect.gen(function* () {
         const started = performance.now();
         let more = true;
         while (more) {
-          more = yield* Usage.backfillStep().pipe(withDb);
+          more = yield* step;
+          // Always yield to the event loop between chunks (appends, socket I/O).
           if (more) yield* Effect.sleep(Duration.millis(BACKFILL_PAUSE_MS));
         }
-        yield* Usage.backfillCleanup().pipe(withDb);
-        computing = false;
-        yield* log(`usage back-fill done in ${Math.round(performance.now() - started)} ms`);
-        yield* changed;
-        yield* Deferred.succeed(ready, undefined);
+        yield* Usage.backfillCleanup().pipe(withDb, Effect.catchCause(() => Effect.void));
+        const elapsed = Math.round(performance.now() - started);
+        yield* finish(
+          skipped === 0
+            ? `usage back-fill done in ${elapsed} ms`
+            : `usage back-fill done in ${elapsed} ms; ${skipped} rows skipped (database)`,
+        );
       }).pipe(
-        // Totals stay marked `computing` (honest: they are incomplete); the next boot resumes.
-        Effect.catchCause(() => log("usage back-fill failed (database)")),
+        Effect.catchCause((cause) =>
+          // Shutdown: end quietly; the next boot resumes from the saved queue.
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.failCause(cause)
+            : // `computing` always ends; whatever is still queued is retried on the next boot.
+              finish("usage back-fill stopped (database); it resumes on the next start"),
+        ),
       );
       yield* Effect.forkScoped(backfill);
     } else {

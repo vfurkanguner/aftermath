@@ -16,6 +16,7 @@ import {
   USAGE_BACKFILL_CHUNK,
   USAGE_BACKFILL_CLEANUP,
   USAGE_BACKFILL_PENDING,
+  USAGE_BACKFILL_SKIP,
   USAGE_BACKFILL_STEP,
 } from "./usage-schema.js";
 
@@ -339,6 +340,26 @@ export const backfillStep = () =>
       ),
     );
     return yield* backfillPending();
+  }).pipe(Effect.orDie);
+
+/** Skips the head chunk (see `USAGE_BACKFILL_SKIP`); returns how many queue rows it removed. */
+export const backfillSkipChunk = () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const head = yield* query(
+          `SELECT COUNT(*) AS n FROM (SELECT 1 FROM usage_backfill_queue ORDER BY msg_rowid LIMIT ?)`,
+          [USAGE_BACKFILL_CHUNK],
+        );
+        // The placeholder insert is best effort: the chunk leaves the queue either way.
+        yield* query(USAGE_BACKFILL_SKIP[0] as string, [USAGE_BACKFILL_CHUNK]).pipe(
+          Effect.catchCause(() => Effect.void),
+        );
+        yield* query(USAGE_BACKFILL_SKIP[1] as string, [USAGE_BACKFILL_CHUNK]);
+        return num(head[0]?.n);
+      }),
+    );
   }).pipe(Effect.orDie);
 
 export const backfillCleanup = () => query(USAGE_BACKFILL_CLEANUP, []).pipe(Effect.asVoid, Effect.orDie);
