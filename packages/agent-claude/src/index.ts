@@ -83,9 +83,13 @@ const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
 
+/** A client-supplied name made safe for a one-line, quoted prompt entry. */
+// eslint-disable-next-line no-control-regex
+const safeName = (name: string): string => name.replace(/["\u0000-\u001f\u007f]/g, "");
+
 /** An image attachment with its bytes read (base64), ready to become an image block. */
 interface LoadedImage {
-  readonly mime: TurnAttachment["mime"];
+  readonly mime: Extract<TurnAttachment["mime"], `image/${string}`>;
   readonly data: string;
 }
 
@@ -129,12 +133,12 @@ async function* promptFor(
     ...(input.text === "" ? [] : [input.text]),
     ...input.attachments
       .filter((a) => a.kind === "video")
-      .map((a) => `[Attached video "${a.name}": ${a.path}]`),
+      .map((a) => `[Attached video "${safeName(a.name)}": ${a.path}]`),
   ];
   if (lines.length > 0) content.push({ type: "text", text: lines.join("\n") });
   yield {
     type: "user",
-    message: { role: "user", content } as SDKUserMessage["message"],
+    message: { role: "user", content },
     parent_tool_use_id: null,
   };
 }
@@ -191,6 +195,9 @@ export const makeClaudeAdapter = (): AgentAdapter => {
     Stream.unwrap(
       Effect.gen(function* () {
         const query = yield* loadQuery();
+        if (ctx.input.text === "" && ctx.input.attachments.length === 0) {
+          return yield* Effect.fail(new AgentError({ message: "Nothing to send" }));
+        }
         const images = yield* loadImages(ctx.input);
         return runTurn(query, ctx, images);
       }),

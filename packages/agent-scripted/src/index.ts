@@ -52,7 +52,10 @@ const describeAttachments = (
   attachments.length === 0
     ? Effect.succeed(NO_ATTACHMENTS)
     : Effect.forEach(attachments, (a) =>
-        Effect.tryPromise({ try: () => readFile(a.path), catch: toError }).pipe(
+        Effect.tryPromise({
+          try: () => readFile(a.path),
+          catch: () => new AgentError({ message: `Could not read attachment ${a.name}` }),
+        }).pipe(
           Effect.map((bytes) => {
             const sha = createHash("sha256").update(bytes).digest("hex").slice(0, SHA_PREFIX_HEX);
             return `${a.name} ${a.mime} ${a.size}B sha256:${sha}`;
