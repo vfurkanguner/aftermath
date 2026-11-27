@@ -97,15 +97,19 @@ interface LoadedImage {
  * Reads every image attachment's stored bytes at turn start. A failure names the
  * attachment, never its path.
  */
+const IMAGE_MIMES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
+const isImageMime = (mime: string): mime is LoadedImage["mime"] =>
+  (IMAGE_MIMES as ReadonlyArray<string>).includes(mime);
+
 const loadImages = (input: TurnInput): Effect.Effect<ReadonlyArray<LoadedImage>, AgentError> =>
   Effect.forEach(
     input.attachments.filter((a) => a.kind === "image"),
     (a) =>
       Effect.tryPromise({
-        try: async (): Promise<LoadedImage> => ({
-          mime: a.mime,
-          data: (await readFile(a.path)).toString("base64"),
-        }),
+        try: async (): Promise<LoadedImage> => {
+          if (!isImageMime(a.mime)) throw new Error("not an image type");
+          return { mime: a.mime, data: (await readFile(a.path)).toString("base64") };
+        },
         catch: () => new AgentError({ message: `Could not read attachment ${a.name}` }),
       }),
   );
