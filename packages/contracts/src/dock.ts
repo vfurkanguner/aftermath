@@ -35,6 +35,8 @@ export const DockPanelParams = Schema.Union([
     threadId: Schema.optionalKey(Schema.String),
     terminalId: Schema.optionalKey(Schema.String),
   }),
+  /** A project's kanban board (phase 6): panel id `board:${projectId}`. */
+  Schema.Struct({ kind: Schema.Literal("board"), projectId: Schema.String }),
 ]);
 export type DockPanelParams = typeof DockPanelParams.Type;
 
@@ -96,9 +98,12 @@ export const DockRpcs = RpcGroup.make(
     payload: { layout: SaveLayoutEnvelope },
     error: Schema.Union([LayoutTooLarge, LayoutVersionUnsupported, DbError]),
   }),
-  /** A git failure (not installed, timeout, permissions) maps to `no-git`, never a defect. */
+  /**
+   * A git failure (not installed, timeout, permissions) maps to `no-git`, never a defect. With
+   * `threadId`, the head is that thread's workdir's (a card thread's worktree).
+   */
   Rpc.make("GetProjectHead", {
-    payload: { projectId: Schema.String },
+    payload: { projectId: Schema.String, threadId: Schema.optionalKey(Schema.String) },
     success: ProjectHead,
     error: Schema.Union([NotFound, DbError]),
   }),

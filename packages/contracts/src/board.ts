@@ -1,0 +1,324 @@
+import { Schema } from "effect";
+import { Rpc, RpcGroup } from "effect/rpc";
+import { AgentId, NonNegativeInt, PermissionMode, PositiveInt, TITLE_MAX } from "./domain.js";
+import { DbError, NotFound } from "./errors.js";
+import { AttachmentRef, AttachmentRejected, MAX_ATTACHMENTS_PER_MESSAGE } from "./media.js";
+
+/*
+ * The kanban board (phase 6): cards, their runs and their worktrees. Browser-safe: Schema and
+ * RPC definitions only. Board logs carry a reason tag and counts, never a title, a description,
+ * a prompt, a path or git output.
+ */
+
+/** The columns, in board order. */
+export const BOARD_COLUMNS = ["backlog", "todo", "in_progress", "review", "done"] as const;
+export const BoardColumn = Schema.Literals(BOARD_COLUMNS);
+export type BoardColumn = typeof BoardColumn.Type;
+/** The UI label of each column. */
+export const BOARD_COLUMN_LABELS: Readonly<Record<BoardColumn, string>> = {
+  backlog: "Backlog",
+  todo: "To Do",
+  in_progress: "In Progress",
+  review: "Review",
+  done: "Done",
+};
+
+/** The server-side window after a move into In Progress in which `UndoStart` starts nothing. */
+export const START_UNDO_MS = 5_000;
+/** Runs allowed at once across every project; the settings key is `BOARD_MAX_RUNNING_KEY`. */
+export const MAX_RUNNING_DEFAULT = 3;
+export const MAX_RUNNING_MIN = 1;
+export const MAX_RUNNING_MAX = 8;
+export const BOARD_MAX_RUNNING_KEY = "board.maxRunning";
+
+export const CARD_TITLE_MAX = TITLE_MAX;
+export const CARD_DESCRIPTION_MAX_BYTES = 65_536;
+export const CARD_IMAGES_MAX = MAX_ATTACHMENTS_PER_MESSAGE;
+/** Cards per project. */
+export const BOARD_CARDS_MAX = 1_000;
+/** Board snapshots are emitted at most once per this many ms per project. */
+export const BOARD_EMIT_COALESCE_MS = 100;
+/** Runs listed in `CardDetail.runs`. */
+export const CARD_RUNS_SHOWN = 20;
+/** The prompt of a `continue` run. */
+export const CONTINUE_PROMPT = "Continue the task.";
+
+/** Every branch the app creates starts with this. */
+export const BRANCH_PREFIX = "aftermath/";
+/** Worktrees live under this, relative to the project root. */
+export const WORKTREES_DIR = ".aftermath/worktrees";
+/** The line appended to `<git-common-dir>/info/exclude`. */
+export const EXCLUDE_LINE = "/.aftermath/";
+export const SLUG_MAX = 40;
+export const SLUG_SUFFIX_MAX = 99;
+
+export const CardBadge = Schema.Literals([
+  "starting",
+  "queued",
+  "running",
+  "needs-approval",
+  "interrupted",
+  "failed",
+]);
+export type CardBadge = typeof CardBadge.Type;
+
+export const WorktreeState = Schema.Literals(["none", "active", "missing", "removed"]);
+export type WorktreeState = typeof WorktreeState.Type;
+
+export const BoardCard = Schema.Struct({
+  id: Schema.String,
+  projectId: Schema.String,
+  column: BoardColumn,
+  /** A fractional-index key; cards sort by it within a column. */
+  rank: Schema.String,
+  title: Schema.String,
+  agent: AgentId,
+  model: Schema.String,
+  permissionMode: PermissionMode,
+  threadId: Schema.NullOr(Schema.String),
+  branch: Schema.NullOr(Schema.String),
+  worktree: WorktreeState,
+  badge: Schema.NullOr(CardBadge),
+  /** 1-based; only with the `queued` badge. */
+  queuePosition: Schema.NullOr(PositiveInt),
+  /** Only while `starting`, or `queued` within its undo window. */
+  undoRunId: Schema.NullOr(Schema.String),
+  undoRemainingMs: Schema.NullOr(NonNegativeInt),
+  imageCount: NonNegativeInt,
+  updatedAt: Schema.String,
+});
+export type BoardCard = typeof BoardCard.Type;
+
+export const Board = Schema.Struct({
+  projectId: Schema.String,
+  maxRunning: Schema.Int,
+  /** Slots used across every project. */
+  runningAll: NonNegativeInt,
+  /** Sorted by column order, then rank. */
+  cards: Schema.Array(BoardCard),
+});
+export type Board = typeof Board.Type;
+
+export const CardRunState = Schema.Literals([
+  "pending",
+  "queued",
+  "running",
+  "completed",
+  "failed",
+  "interrupted",
+  "stopped",
+  "cancelled",
+]);
+export type CardRunState = typeof CardRunState.Type;
+
+export const CardRunKind = Schema.Literals(["first", "continue", "resume", "reply"]);
+export type CardRunKind = typeof CardRunKind.Type;
+
+export const CardRunSummary = Schema.Struct({
+  id: Schema.String,
+  seq: PositiveInt,
+  kind: CardRunKind,
+  state: CardRunState,
+  turnId: Schema.NullOr(Schema.String),
+  error: Schema.NullOr(Schema.String),
+  requestedAt: Schema.String,
+  startedAt: Schema.NullOr(Schema.String),
+  endedAt: Schema.NullOr(Schema.String),
+});
+export type CardRunSummary = typeof CardRunSummary.Type;
+
+export const CardWorktree = Schema.Struct({
+  branch: Schema.String,
+  path: Schema.String,
+  /** `null`: the root was detached when the worktree was made. */
+  baseRef: Schema.NullOr(Schema.String),
+  baseSha: Schema.String,
+  baseDirty: Schema.Boolean,
+  state: WorktreeState,
+});
+export type CardWorktree = typeof CardWorktree.Type;
+
+export const CardDetail = Schema.Struct({
+  card: BoardCard,
+  description: Schema.String,
+  images: Schema.Array(AttachmentRef),
+  worktree: Schema.NullOr(CardWorktree),
+  /** Newest first, at most `CARD_RUNS_SHOWN`. */
+  runs: Schema.Array(CardRunSummary),
+  lastError: Schema.NullOr(Schema.String),
+  editedSinceLastRun: Schema.Boolean,
+});
+export type CardDetail = typeof CardDetail.Type;
+
+export const MoveResult = Schema.Struct({
+  card: BoardCard,
+  start: Schema.NullOr(
+    Schema.Struct({ runId: Schema.String, queued: Schema.Boolean, undoMs: NonNegativeInt }),
+  ),
+});
+export type MoveResult = typeof MoveResult.Type;
+
+export const RemoveWorktreeResult = Schema.Struct({
+  removed: Schema.Boolean,
+  refused: Schema.NullOr(Schema.Literals(["dirty", "locked"])),
+  branchDeleted: Schema.Boolean,
+  branchKept: Schema.NullOr(Schema.Literals(["not-requested", "unmerged", "checked-out"])),
+});
+export type RemoveWorktreeResult = typeof RemoveWorktreeResult.Type;
+
+export const BoardSettings = Schema.Struct({ maxRunning: Schema.Int });
+export type BoardSettings = typeof BoardSettings.Type;
+
+export class CardNotFound extends Schema.TaggedError<CardNotFound>()("CardNotFound", {
+  cardId: Schema.String,
+}) {}
+
+export class CardBusy extends Schema.TaggedError<CardBusy>()("CardBusy", {
+  reason: Schema.Literals(["running", "starting", "not-interrupted", "not-in-progress"]),
+}) {}
+
+export class UndoExpired extends Schema.TaggedError<UndoExpired>()("UndoExpired", {
+  runId: Schema.String,
+}) {}
+
+export class CardLocked extends Schema.TaggedError<CardLocked>()("CardLocked", {
+  field: Schema.Literals(["agent", "model"]),
+}) {}
+
+export class CardInvalid extends Schema.TaggedError<CardInvalid>()("CardInvalid", {
+  reason: Schema.Literals([
+    "title",
+    "description-too-large",
+    "too-many-images",
+    "too-many-cards",
+    "max-running",
+    "column",
+  ]),
+}) {}
+
+export class WorktreeError extends Schema.TaggedError<WorktreeError>()("WorktreeError", {
+  reason: Schema.Literals([
+    "not-git",
+    "no-commits",
+    "git-timeout",
+    "git-error",
+    "slug-exhausted",
+    "worktree-missing",
+    "branch-missing",
+    "branch-checked-out",
+    "not-in-done",
+    "running",
+  ]),
+}) {}
+
+export const BoardRpcs = RpcGroup.make(
+  /** Emits at once, then after each change, coalesced by `BOARD_EMIT_COALESCE_MS`. */
+  Rpc.make("WatchBoard", {
+    payload: { projectId: Schema.String },
+    success: Board,
+    error: Schema.Union([NotFound, DbError]),
+    stream: true,
+  }),
+  /**
+   * Placed at the top of its column. Defaults: the first agent, `DEFAULT_MODEL_ID`, `auto`.
+   * The title is trimmed and must be 1..CARD_TITLE_MAX long.
+   */
+  Rpc.make("CreateCard", {
+    payload: {
+      projectId: Schema.String,
+      column: Schema.Literals(["backlog", "todo"]),
+      title: Schema.String,
+      description: Schema.optionalKey(Schema.String),
+      agent: Schema.optionalKey(AgentId),
+      model: Schema.optionalKey(Schema.String),
+      permissionMode: Schema.optionalKey(PermissionMode),
+    },
+    success: BoardCard,
+    error: Schema.Union([NotFound, CardInvalid, DbError]),
+  }),
+  Rpc.make("GetCard", {
+    payload: { cardId: Schema.String },
+    success: CardDetail,
+    error: Schema.Union([CardNotFound, DbError]),
+  }),
+  /**
+   * `CardLocked` for agent/model once the card has a thread. A mode change on a card with a
+   * thread also sets the thread's mode.
+   */
+  Rpc.make("UpdateCard", {
+    payload: {
+      cardId: Schema.String,
+      title: Schema.optionalKey(Schema.String),
+      description: Schema.optionalKey(Schema.String),
+      permissionMode: Schema.optionalKey(PermissionMode),
+      agent: Schema.optionalKey(AgentId),
+      model: Schema.optionalKey(Schema.String),
+    },
+    success: CardDetail,
+    error: Schema.Union([CardNotFound, CardLocked, CardInvalid, DbError]),
+  }),
+  /**
+   * `toIndex` is the position in the target column's list with the moved card left out,
+   * clamped to its length. Moving a running or needs-approval card out of `in_progress`
+   * without `confirmInterrupt: true` fails `CardBusy("running")`.
+   */
+  Rpc.make("MoveCard", {
+    payload: {
+      cardId: Schema.String,
+      toColumn: BoardColumn,
+      toIndex: NonNegativeInt,
+      confirmInterrupt: Schema.optionalKey(Schema.Boolean),
+    },
+    success: MoveResult,
+    error: Schema.Union([CardNotFound, CardBusy, CardInvalid, WorktreeError, DbError]),
+  }),
+  Rpc.make("UndoStart", {
+    payload: { cardId: Schema.String, runId: Schema.String },
+    success: BoardCard,
+    error: Schema.Union([CardNotFound, UndoExpired, DbError]),
+  }),
+  Rpc.make("ResumeCard", {
+    payload: { cardId: Schema.String },
+    success: MoveResult,
+    error: Schema.Union([CardNotFound, CardBusy, WorktreeError, DbError]),
+  }),
+  /** Interrupts a running card without moving it; it ends as `interrupted`. */
+  Rpc.make("StopCard", {
+    payload: { cardId: Schema.String },
+    success: BoardCard,
+    error: Schema.Union([CardNotFound, DbError]),
+  }),
+  Rpc.make("AddCardImage", {
+    payload: { cardId: Schema.String, attachmentId: Schema.String },
+    success: CardDetail,
+    error: Schema.Union([CardNotFound, CardInvalid, AttachmentRejected, DbError]),
+  }),
+  Rpc.make("RemoveCardImage", {
+    payload: { cardId: Schema.String, attachmentId: Schema.String },
+    success: CardDetail,
+    error: Schema.Union([CardNotFound, CardInvalid, AttachmentRejected, DbError]),
+  }),
+  /** Only on the owner's confirmed "Remove worktree"; never deletes the branch unasked. */
+  Rpc.make("RemoveWorktree", {
+    payload: { cardId: Schema.String, force: Schema.Boolean, deleteBranch: Schema.Boolean },
+    success: RemoveWorktreeResult,
+    error: Schema.Union([CardNotFound, WorktreeError, DbError]),
+  }),
+  Rpc.make("RecreateWorktree", {
+    payload: { cardId: Schema.String },
+    success: CardDetail,
+    error: Schema.Union([CardNotFound, WorktreeError, DbError]),
+  }),
+  /** Refuses with `CardBusy` while starting, queued or running. Never touches the thread or worktree. */
+  Rpc.make("DeleteCard", {
+    payload: { cardId: Schema.String },
+    error: Schema.Union([CardNotFound, CardBusy, DbError]),
+  }),
+  Rpc.make("GetBoardSettings", { payload: {}, success: BoardSettings, error: DbError }),
+  /** Out of `MAX_RUNNING_MIN..MAX_RUNNING_MAX` fails `CardInvalid("max-running")`. */
+  Rpc.make("SetBoardSettings", {
+    payload: { maxRunning: Schema.Int },
+    success: BoardSettings,
+    error: Schema.Union([CardInvalid, DbError]),
+  }),
+);

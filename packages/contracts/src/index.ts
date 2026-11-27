@@ -1,4 +1,5 @@
 export * from "./app.js";
+export * from "./board.js";
 export * from "./diagnostics.js";
 export * from "./dock.js";
 export * from "./domain.js";

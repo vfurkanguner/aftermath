@@ -38,6 +38,11 @@ export interface RendererDiagnostics {
   highlighter: { languages: number; ready: number };
   /** The settled-text cache of inline media paths (`agent-media.tsx`): entries and approximate bytes. */
   mediaPaths: { entries: number; bytes: number };
+  /**
+   * The board (phase 6): live `WatchBoard` subscriptions, undo-toast timers and mounted card
+   * drawers. Zeros until Task 6 wires them.
+   */
+  board: { subscriptions: number; toastTimers: number; drawerMounted: number };
 }
 
 /** The global the probe is installed under. */
@@ -61,6 +66,7 @@ const read = (): RendererDiagnostics => {
     turnRenders: turnRenderDiagnostics(),
     highlighter: highlighterDiagnostics(),
     mediaPaths: mediaPathsDiagnostics(),
+    board: { subscriptions: 0, toastTimers: 0, drawerMounted: 0 },
   };
 };
 

@@ -61,6 +61,18 @@ export const ServerDiagnostics = Schema.Struct({
   gcRan: Schema.Boolean,
   /** Open `WatchUsage` streams. */
   usage: Schema.Struct({ watchers: NonNegativeInt }),
+  /**
+   * The board engine (phase 6): open `WatchBoard` streams, live undo/coalesce timers, runs in
+   * their undo window, queued and running runs, and the snapshot build-and-encode time.
+   */
+  board: Schema.Struct({
+    watchers: NonNegativeInt,
+    timers: NonNegativeInt,
+    pending: NonNegativeInt,
+    queued: NonNegativeInt,
+    running: NonNegativeInt,
+    snapshot: Timing,
+  }),
 });
 export type ServerDiagnostics = typeof ServerDiagnostics.Type;
 

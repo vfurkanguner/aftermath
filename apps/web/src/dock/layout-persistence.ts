@@ -159,6 +159,11 @@ const prune = (
       doomed.push(panel);
       continue;
     }
+    // No board component is registered until Task 6: a restored board panel cannot be drawn.
+    if (p.kind === "board") {
+      doomed.push(panel);
+      continue;
+    }
     if (p.kind === "terminal" && (p.terminalId === undefined || !liveTerminals.has(p.terminalId))) {
       deadTerminals.push(panel);
       continue;

@@ -13,6 +13,7 @@ import { recoverInterruptedTurns } from "./chat/recover.js";
 import { GRACEFUL_SHUTDOWN_MS, LOOPBACK_HOST, RANDOM_PORT } from "./config.js";
 import { dbLayer } from "./db/client.js";
 import { makeAppHandlers } from "./handlers/app.js";
+import { boardHandlersLayer } from "./handlers/board.js";
 import { chatHandlersLayer } from "./handlers/chat.js";
 import { makeDiagnosticsHandlers } from "./handlers/diagnostics.js";
 import { dockHandlersLayer } from "./handlers/dock.js";
@@ -157,6 +158,7 @@ export const startServer = (
       terminalHandlersLayer.pipe(Layer.provide(Layer.succeedContext(terminals))),
       reviewHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       usageHandlersLayer.pipe(Layer.provide(Layer.succeedContext(engine))),
+      boardHandlersLayer,
       makeDiagnosticsHandlers(opts.diagnostics).pipe(
         Layer.provide(Layer.succeedContext(engine)),
         Layer.provide(Layer.succeedContext(media)),

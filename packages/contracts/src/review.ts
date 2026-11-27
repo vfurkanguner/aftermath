@@ -16,10 +16,19 @@ export const DIFF_GIT_TIMEOUT_MS = 10_000;
 export const DIFF_REFRESH_COALESCE_MS = 300;
 export const DIFF_FOCUS_REFRESH_MS = 2_000;
 
-/** Phase 6 adds `{ kind: "branch-point", branch, sha }`. */
 export const DiffBase = Schema.Union([
   /** `sha` is null when the repository has no commit yet. */
   Schema.Struct({ kind: Schema.Literal("head"), sha: Schema.NullOr(Schema.String) }),
+  /**
+   * A worktree thread's diff (phase 6): against the commit its branch was cut from. `baseRef`
+   * is null when the root was detached at that point.
+   */
+  Schema.Struct({
+    kind: Schema.Literal("branch-point"),
+    branch: Schema.String,
+    baseRef: Schema.NullOr(Schema.String),
+    sha: Schema.String,
+  }),
 ]);
 export type DiffBase = typeof DiffBase.Type;
 

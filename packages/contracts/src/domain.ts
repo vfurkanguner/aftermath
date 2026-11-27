@@ -59,6 +59,13 @@ export const Thread = Schema.Struct({
   updatedAt: Schema.String,
   /** Absent when the thread has no usage rows. */
   usage: Schema.optionalKey(UsageTotals),
+  /**
+   * A card thread's worktree (phase 6); absent for a root thread. Never carries a path: the
+   * renderer learns a worktree's path from `GetCard` only.
+   */
+  worktree: Schema.optionalKey(
+    Schema.Struct({ branch: Schema.String, cardId: Schema.NullOr(Schema.String) }),
+  ),
 });
 export type Thread = typeof Thread.Type;
 

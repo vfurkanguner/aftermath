@@ -119,6 +119,15 @@ export const makeDiagnosticsHandlers = (enabled: boolean) =>
               memory: { rss, heapUsed, heapTotal, external, arrayBuffers },
               gcRan,
               usage: { watchers: usage.stats().watchers },
+              // Zeros until Task 4 wires the board engine's stats.
+              board: {
+                watchers: 0,
+                timers: 0,
+                pending: 0,
+                queued: 0,
+                running: 0,
+                snapshot: { count: 0, p50Ms: 0, p95Ms: 0, maxMs: 0 },
+              },
             };
             return result;
           }),

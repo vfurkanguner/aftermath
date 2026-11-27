@@ -120,7 +120,7 @@ export function ChatPanel(props: IDockviewPanelProps<DockPanelParams>) {
   const covered = reviewOpen && narrow;
 
   // A terminal panel has its own component (phase 5); nothing to draw here.
-  if (params === null || params.kind === "terminal") return null;
+  if (params === null || params.kind === "terminal" || params.kind === "board") return null;
   const threadId = params.kind === "thread" ? params.threadId : undefined;
   // The draft becomes the thread in place (a remount, by `key`): a failed first send reaches
   // the thread's composer through the store. The panel stays mounted from open to close, also
