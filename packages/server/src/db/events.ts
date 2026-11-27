@@ -55,7 +55,8 @@ interface OpenTurn {
 
 /**
  * Turns with a `turn-started` and no terminal event, plus their unresolved
- * `approval-request`s. Used on boot to interrupt what a previous process left behind.
+ * `approval-request`s. requestIds are unique per thread (so matching resolutions by
+ * requestId within a thread is safe). Used on boot to interrupt what a previous process left behind.
  */
 export const openTurns = () =>
   Effect.gen(function* () {
