@@ -1,8 +1,10 @@
-import { rmSync } from "node:fs";
-import { dirname } from "node:path";
+import { readFileSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { panelOf, press, sendIn, tabOf } from "./helpers/dock";
 import { makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
+import { rawRpc } from "./helpers/observe";
 import { addProject, makeGitRepo } from "./helpers/project";
 import {
   LONG_FIXTURE,
@@ -50,6 +52,12 @@ const GROWTH_GAP_MAX_MS = 2 * NOTIFY_MAX_DELAY_MS;
 /** Unblocked growth gaps the window must hold for the bound to mean anything (3 s / 200 ms ≈ 15). */
 const MIN_CLEAN_GAPS = 10;
 const OPENED_THREADS = 12;
+const DB_FILE = "aftermath.db";
+/** `makeGitRepo`'s file, which the `edit-inside` fixture would edit if it were approved. */
+const EDITED_FILE = "src/app.ts";
+const EDITED_FILE_BEFORE = "export const a = 1;\n";
+/** How long the test tries a stale approve click right after the re-show. */
+const STALE_CLICK_MS = 1_000;
 
 let apps: Launched[] = [];
 let tempDirs: string[] = [];
@@ -85,7 +93,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const connected = (page: Page) =>
   expect(page.getByTestId("server-status")).toHaveText(/^Connected/, { timeout: CONNECT_TIMEOUT_MS });
 
-async function appWithProject(): Promise<Launched> {
+async function appWithProject(): Promise<Launched & { repo: string }> {
   const { root, dataDir } = makeTempRoot();
   tempRoots.push(root);
   const launched = await launchPerf({ dataDir });
@@ -94,7 +102,7 @@ async function appWithProject(): Promise<Launched> {
   const repo = makeGitRepo();
   tempDirs.push(dirname(repo));
   await addProject(launched, repo);
-  return launched;
+  return { ...launched, repo };
 }
 
 const draftPanels = (page: Page): Locator => page.locator('[data-testid="chat-panel"][data-panel-kind="draft"]');
@@ -158,15 +166,15 @@ test("notify-without-frames", async () => {
   await expect(assistantIn(panel)).toContainText(`Long ${prompt}:`, { timeout: UI_TIMEOUT_MS });
 
   // Timer-driven sampling of the reply's length, inside the page: the gaps between growths.
-  // A gap that overlaps a long task (rendering blocked the main thread, so no timer could
-  // fire) is recorded but not held to the notify bound; every other gap is.
+  // A gap that overlaps long tasks (rendering blocked the main thread, so no timer could fire)
+  // may exceed the notify bound only by those tasks' total duration; every other gap is held to it.
   const growth = await panel.evaluate(
     (root, { windowMs, sampleMs }) =>
       new Promise<{
         samples: number;
         growths: number;
         gapsMs: number[];
-        blockedGapsMs: number[];
+        blockedGaps: { gapMs: number; longTaskMs: number }[];
         longTasksMs: number[];
         firstLength: number;
         lastLength: number;
@@ -205,13 +213,17 @@ test("notify-without-frames", async () => {
               longTasks.push({ start: entry.startTime, end: entry.startTime + entry.duration });
             }
             observer.disconnect();
-            const blocked = (g: { from: number; to: number }) =>
-              longTasks.some((t) => t.start < g.to && t.end > g.from);
+            /** Total duration of the long tasks overlapping the gap (0: unblocked). */
+            const blockedFor = (g: { from: number; to: number }) =>
+              longTasks.filter((t) => t.start < g.to && t.end > g.from).reduce((sum, t) => sum + (t.end - t.start), 0);
+            const blocked = (g: { from: number; to: number }) => blockedFor(g) > 0;
             resolve({
               samples,
               growths: spans.length,
               gapsMs: spans.filter((g) => !blocked(g)).map((g) => Math.round(g.to - g.from)),
-              blockedGapsMs: spans.filter(blocked).map((g) => Math.round(g.to - g.from)),
+              blockedGaps: spans
+                .filter(blocked)
+                .map((g) => ({ gapMs: Math.round(g.to - g.from), longTaskMs: Math.round(blockedFor(g)) })),
               longTasksMs: longTasks.map((t) => Math.round(t.end - t.start)),
               firstLength,
               lastLength: last,
@@ -249,6 +261,7 @@ test("notify-without-frames", async () => {
   // Most of the window is unblocked, and there the reply grows at least every 2 × NOTIFY_MAX_DELAY_MS.
   expect(growth.gapsMs.length).toBeGreaterThanOrEqual(MIN_CLEAN_GAPS);
   expect(Math.max(...growth.gapsMs)).toBeLessThanOrEqual(GROWTH_GAP_MAX_MS);
+  for (const g of growth.blockedGaps) expect(g.gapMs).toBeLessThanOrEqual(g.longTaskMs + GROWTH_GAP_MAX_MS);
 });
 
 test("hidden-panel-releases-and-resumes", async () => {
@@ -333,10 +346,97 @@ test("idle-views-evicted", async () => {
     closed,
     reopened,
   });
-  expect(closed.entries).toBeLessThanOrEqual(IDLE_VIEWS_MAX);
+  // Exactly the LRU's capacity: views are kept (not 0) and evicted past the limit (not 12).
+  expect(closed.entries).toBe(Math.min(OPENED_THREADS, IDLE_VIEWS_MAX));
   expect(closed.live).toBe(0);
   expect(closed.retained).toBe(0);
   expect(closed.idle).toBe(closed.entries);
   expect(reopened.retained).toBe(1);
   expect(reopened.live).toBe(1);
+});
+
+/** The pending `approval-request`'s id, read from the database (the DOM does not carry it). */
+function pendingRequestId(dataDir: string, threadId: string): string {
+  const db = new DatabaseSync(join(dataDir, DB_FILE), { readOnly: true });
+  try {
+    const row = db
+      .prepare(
+        "SELECT json_extract(body, '$.requestId') AS requestId FROM messages WHERE thread_id = ? AND type = 'approval-request' ORDER BY seq DESC LIMIT 1",
+      )
+      .get(threadId) as { requestId: string } | undefined;
+    expect(row?.requestId).toBeTruthy();
+    return row!.requestId;
+  } finally {
+    db.close();
+  }
+}
+
+test("released-approval-resumes-settled", async () => {
+  test.setTimeout(TEST_TIMEOUT_MS);
+  const { page, dataDir, repo } = await appWithProject();
+  const b = await echoThread(page, "echo b");
+  // A: a second tab in B's group, in ask mode, stops at an approval card.
+  await page.getByTestId("new-chat").click();
+  await expect(draftPanels(page)).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  await draftPanels(page).getByTestId("permission-toggle").click();
+  await expect(draftPanels(page).getByTestId("permission-toggle")).toHaveText("Ask");
+  const a = await startInDraft(page, "edit-inside");
+  await expect(panelOf(page, a).getByTestId("approval-card")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect(panelOf(page, a).getByTestId("approval-approve")).toBeVisible();
+  await expect(rowOf(page, a)).toHaveAttribute("data-status", "awaiting-approval", { timeout: UI_TIMEOUT_MS });
+  await screenshot(page, "released-approval-resumes-settled", "card-pending");
+
+  // Hidden past the release delay: A's stream is released while its approval is pending.
+  await tabOf(page, b).click();
+  const hiddenAt = Date.now();
+  await expect(panelOf(page, a)).toHaveCount(0);
+  await sleep(Math.max(0, hiddenAt + STREAM_RELEASE_DELAY_MS + RELEASE_SETTLE_MS - Date.now()));
+  const released = await threadCounts(page);
+  expect(released.live).toBe(1);
+  // The pending approval survived the release; it is denied elsewhere while A is released.
+  await expect(rowOf(page, a)).toHaveAttribute("data-status", "awaiting-approval");
+  const denied = await rawRpc(page, "RespondToApproval", {
+    threadId: a,
+    requestId: pendingRequestId(dataDir, a),
+    decision: "deny",
+  });
+  expect(denied.ok).toBe(true);
+  await expect(rowOf(page, a)).toHaveAttribute("data-status", "idle", { timeout: UI_TIMEOUT_MS });
+
+  // Shown again. The first frame may still hold the release-time card: an approve clicked
+  // there must change nothing (the server answers ApprovalNotPending, which is ignored).
+  await tabOf(page, a).click();
+  const panel = panelOf(page, a);
+  const stale = panel.getByTestId("approval-approve");
+  let staleClicked = false;
+  try {
+    await stale.click({ timeout: STALE_CLICK_MS });
+    staleClicked = true;
+  } catch {
+    // The replay landed first: no button was left to click.
+  }
+  // Once the replay lands: the card is settled as denied, with no buttons, and the turn ended.
+  await expect(panel.getByTestId("approval-decision")).toHaveText("Denied", { timeout: UI_TIMEOUT_MS });
+  await expect(panel.getByTestId("approval-approve")).toHaveCount(0);
+  await expect(panel.getByTestId("approval-deny")).toHaveCount(0);
+  await expect(panel.getByTestId("approval-card")).toHaveCount(1);
+  await expect(panel.getByTestId("tool-row")).toHaveAttribute("data-state", "error", { timeout: UI_TIMEOUT_MS });
+  await completedIn(panel);
+  const shown = await threadCounts(page);
+  await screenshot(page, "released-approval-resumes-settled", "shown-denied");
+  // Nothing the stale click could have done: no error, the file untouched, no new turn.
+  await expect(page.getByTestId("sidebar-error")).toHaveCount(0);
+  const fileAfter = readFileSync(join(repo, EDITED_FILE), "utf8");
+  await expect(panel.locator("[data-turn-state]")).toHaveCount(1);
+
+  evidence("released-approval-resumes-settled", {
+    test: "released-approval-resumes-settled",
+    streamReleaseDelayMs: STREAM_RELEASE_DELAY_MS,
+    released,
+    shown,
+    staleApproveClicked: staleClicked,
+    fileUnchanged: fileAfter === EDITED_FILE_BEFORE,
+  });
+  expect(fileAfter).toBe(EDITED_FILE_BEFORE);
+  expect(shown.live).toBe(2);
 });

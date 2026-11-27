@@ -33,8 +33,16 @@ let mountedCached = 0;
 let retryCounter = 0;
 /** Listeners per key: a cache change notifies only the components showing that key. */
 const listeners = new Map<string, Set<() => void>>();
-/** Per listened key, bumped on every change of that key (dropped with its last listener). */
-const versions = new Map<string, number>();
+/**
+ * A serial stamped on each cache entry object when it is first stored. The snapshot is built
+ * from it, not from a listener-scoped counter: a change that lands while a key has no listener
+ * (between a render and its subscribe) still shows as a new snapshot once it subscribes.
+ */
+const serials = new WeakMap<Entry, number>();
+let serialCounter = 0;
+const stamp = (entry: Entry): void => {
+  if (!serials.has(entry)) serials.set(entry, ++serialCounter);
+};
 /** Bumped by every reconnect: it changes the snapshot of every key at once. */
 let reconnects = 0;
 /** Bumped by a reconnect, so a request answered by the previous server is dropped. */
@@ -47,7 +55,6 @@ const notify = (set: Set<() => void>): void => {
 const changed = (key: string): void => {
   const set = listeners.get(key);
   if (set === undefined) return;
-  versions.set(key, (versions.get(key) ?? 0) + 1);
   notify(set);
 };
 /** A reconnect: every listener is told. */
@@ -66,14 +73,14 @@ const subscribe = (key: string, cb: () => void): (() => void) => {
     const current = listeners.get(key);
     if (current === undefined) return;
     current.delete(cb);
-    if (current.size === 0) {
-      listeners.delete(key);
-      versions.delete(key);
-    }
+    if (current.size === 0) listeners.delete(key);
   };
 };
-/** What a component re-renders on: its key's changes and every reconnect. */
-const snapshotOf = (key: string): number => reconnects + (versions.get(key) ?? 0);
+/** What a component re-renders on: a new cache entry for its key, and every reconnect. */
+const snapshotOf = (key: string): string => {
+  const entry = cache.get(key);
+  return `${reconnects}:${entry === undefined ? 0 : (serials.get(entry) ?? 0)}`;
+};
 
 /**
  * Evicting a mounted key would make its component ask again, evict another mounted key,
@@ -81,6 +88,7 @@ const snapshotOf = (key: string): number => reconnects + (versions.get(key) ?? 0
  */
 const put = (key: string, entry: Entry): void => {
   const wasCached = cache.delete(key);
+  stamp(entry);
   cache.set(key, entry);
   if (!wasCached && mounts.has(key)) mountedCached += 1;
   if (cache.size <= CACHE_LIMIT) return;
@@ -135,7 +143,11 @@ onConnected(() =>
     inFlight.clear();
     epoch += 1;
     for (const [key, entry] of [...cache]) {
-      if (entry.state.state === "ready") cache.set(key, { ...entry, stale: true, retried: false });
+      if (entry.state.state === "ready") {
+        const marked = { ...entry, stale: true, retried: false };
+        stamp(marked);
+        cache.set(key, marked);
+      }
       else {
         cache.delete(key);
         if (mounts.has(key)) mountedCached -= 1;
@@ -234,7 +246,7 @@ export const useMediaGrant = (source: MediaSource | null): GrantState => {
     (cb: () => void) => (key === null ? () => undefined : subscribe(key, cb)),
     [key],
   );
-  const seen = useSyncExternalStore(subscribeKey, () => (key === null ? 0 : snapshotOf(key)));
+  const seen = useSyncExternalStore(subscribeKey, () => (key === null ? "" : snapshotOf(key)));
   useEffect(() => (key === null ? undefined : mount(key)), [key]);
   useEffect(() => {
     if (key === null || source === null) return;

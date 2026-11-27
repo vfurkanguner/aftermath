@@ -5,7 +5,10 @@ import { emptyThreadView, foldEvents, type ThreadView } from "./thread-view";
 
 /**
  * Listeners are told about new events once per animation frame; a window that paints no
- * frames (minimized, occluded) is still told after this long.
+ * frames is still told after this long, by a timer. The bound holds only where timers are not
+ * throttled: E2E windows set `backgroundThrottling: false`, but Chromium aligns the timers of a
+ * minimized real window to about 1 s, so there the fallback fires after about 1 s. Nobody sees
+ * that window, and `awaitUserMessage`'s budget (seconds) absorbs it.
  */
 export const NOTIFY_MAX_DELAY_MS = 100;
 /** Folded views nobody uses that are kept for a quick reopen; the least recent go first. */
@@ -132,6 +135,12 @@ interface Lease {
  * A component's hold on a thread: retained until `close`, streaming while live. Going
  * not-live releases the stream only after `STREAM_RELEASE_DELAY_MS`; going live again
  * cancels that, or re-acquires at once and resumes from `view.lastSeq`.
+ *
+ * The re-acquire runs in an effect, after the first render of the shown panel: that render
+ * shows the view as it was at release time, so for the tens of ms until the replay lands an
+ * approval resolved meanwhile still shows its buttons. A click in that window is harmless:
+ * the server answers `ApprovalNotPending`, which `respond` ignores, and the replayed
+ * `approval-resolved` then settles the card.
  */
 const lease = (threadId: string): Lease => {
   const { entry, release } = retain(threadId);
