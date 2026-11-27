@@ -733,18 +733,20 @@ const collect = (ctx: RunCtx, temp: TempRepo, ownerIndex: string, drivers: Reado
     const plan = yield* planUntracked(workdir, yield* listUntracked(workdir, env));
     yield* addIntentToAdd(workdir, env, plan.toAdd);
 
-    const numstatOut = yield* runGit(
-      workdir,
-      ["diff", ...DIFF_FLAGS, "--numstat", "-z", baseTree],
-      listOpts,
+    // Independent read-only git calls run side by side (the review's first paint waits on them).
+    const [numstatOut, rawOut, unmerged] = yield* Effect.all(
+      [
+        runGit(workdir, ["diff", ...DIFF_FLAGS, "--numstat", "-z", baseTree], listOpts),
+        runGit(workdir, ["diff", ...DIFF_FLAGS, "--raw", "-z", baseTree], listOpts),
+        ctx.ownerIndexSplit
+          ? Effect.succeed(new Set<string>())
+          : unmergedPaths(workdir, ctx.ownerEnv),
+      ],
+      { concurrency: "unbounded" },
     );
-    const rawOut = yield* runGit(workdir, ["diff", ...DIFF_FLAGS, "--raw", "-z", baseTree], listOpts);
     const stats = yield* parseNumstat((yield* splitNul(numstatOut)).tokens);
     const rawTokens = yield* splitNul(rawOut);
     const raw = yield* parseRaw(rawTokens.tokens);
-    const unmerged = ctx.ownerIndexSplit
-      ? new Set<string>()
-      : yield* unmergedPaths(workdir, ctx.ownerEnv);
     const filtered = yield* filteredPaths(
       workdir,
       env,
@@ -1085,7 +1087,19 @@ const run = (
       }
     }
 
-    const sha = yield* resolveBaseSha(workdir, ownerEnv, base);
+    // Independent read-only lookups, side by side.
+    const [sha, gitPaths, drivers] = yield* Effect.all(
+      [
+        resolveBaseSha(workdir, ownerEnv, base),
+        runGit(
+          workdir,
+          ["rev-parse", "--path-format=absolute", "--git-path", "objects", "--git-path", "index"],
+          small,
+        ),
+        filterDriversOf(workdir, ownerEnv),
+      ],
+      { concurrency: "unbounded" },
+    );
     // The empty tree of this repo's hash algorithm; `hash-object` without -w writes nothing.
     const baseTree =
       sha ??
@@ -1093,14 +1107,7 @@ const run = (
         .toString("utf8")
         .trim();
     const diffBase = { kind: "head" as const, sha };
-    const [ownerObjectDir = "", ownerIndex = ""] = (yield* runGit(
-      workdir,
-      ["rev-parse", "--path-format=absolute", "--git-path", "objects", "--git-path", "index"],
-      small,
-    ))
-      .toString("utf8")
-      .split("\n");
-    const drivers = yield* filterDriversOf(workdir, ownerEnv);
+    const [ownerObjectDir = "", ownerIndex = ""] = gitPaths.toString("utf8").split("\n");
     const ownerIndexSplit = yield* Effect.promise(() =>
       readdir(dirname(ownerIndex)).then(
         (names) => names.some((n) => n.startsWith(SHARED_INDEX_PREFIX)),
