@@ -179,6 +179,18 @@ const collectPaths = (sink: { current: string[] }) => () => (tree: MdNode) => {
   tree.children = [];
 };
 
+/**
+ * Media paths by settled text, so a text is parsed for them once per session: a remount (a
+ * reopened thread, a virtualised row scrolling back in) reads this instead of parsing again.
+ */
+const MAX_CACHED_TEXTS = 256;
+const pathsByText = new Map<string, string[]>();
+const rememberPaths = (text: string, paths: string[]): void => {
+  pathsByText.delete(text);
+  pathsByText.set(text, paths);
+  if (pathsByText.size > MAX_CACHED_TEXTS) pathsByText.delete(pathsByText.keys().next().value!);
+};
+
 /** After a text part: one `agent-media` per inline-code media path that grants. */
 export function AgentMediaStrip({ text }: { text: string }) {
   const ctx = useContext(Context);
@@ -189,18 +201,23 @@ export function AgentMediaStrip({ text }: { text: string }) {
   // The host Streamdown (a child) renders first and fills `sink`; effects then read it.
   // Deps `[active, text]`: settled text never changes, so the hidden parse below runs once per
   // mount, and no effect runs on a render that changed neither.
+  const cached = active ? pathsByText.get(text) : undefined;
   useEffect(() => {
-    const next = active ? sink.current : [];
+    const next = !active ? [] : (cached ?? sink.current);
+    if (active && cached === undefined) rememberPaths(text, next);
     setPaths((prev) => (sameList(prev, next) ? prev : next));
+    // `cached` follows `text`, so it needs no dep of its own.
   }, [active, text]);
   if (!active) return null;
   return (
     <>
-      <div hidden>
-        <Streamdown key={text} mode="static" remarkPlugins={plugins}>
-          {text}
-        </Streamdown>
-      </div>
+      {cached === undefined && (
+        <div hidden>
+          <Streamdown key={text.length} mode="static" remarkPlugins={plugins}>
+            {text}
+          </Streamdown>
+        </div>
+      )}
       {paths.length > 0 && (
         <div className="mt-2 flex flex-wrap gap-2">
           {paths.map((p) => (

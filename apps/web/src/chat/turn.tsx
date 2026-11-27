@@ -9,7 +9,15 @@ import { AgentImage, agentTextRemarkPlugins, AgentMediaProvider, AgentMediaStrip
 import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
 import { MediaView } from "@/media/media-view";
 import { ApprovalCard } from "./approval-card";
+import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
+import { schedulePreloadHighlighter } from "./highlighter-preload";
 import { ToolRow } from "./tool-row";
+
+schedulePreloadHighlighter();
+
+/** Test-only: how many times each turn rendered, in first-render order (counts only, no ids). */
+const turnRenders = new Map<string, number>();
+export const turnRenderDiagnostics = (): number[] => [...turnRenders.values()];
 
 const streamdownPlugins = { code };
 /** An image in agent text renders through the grant path, never as a raw `<img src>`. */
@@ -116,6 +124,7 @@ interface TurnProps {
 }
 
 function TurnImpl({ threadId, turn, agentLabel }: TurnProps) {
+  if (DIAGNOSTICS_ENABLED) turnRenders.set(turn.turnId, (turnRenders.get(turn.turnId) ?? 0) + 1);
   const running = turn.state === "running";
   const lastIndex = turn.parts.length - 1;
   return (

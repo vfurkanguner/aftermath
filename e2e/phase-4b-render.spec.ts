@@ -38,7 +38,9 @@ const CONNECT_TIMEOUT_MS = 20_000;
 const STREAM_DONE_TIMEOUT_MS = 90_000;
 const TEST_TIMEOUT_MS = 180_000;
 const GIANT_FIXTURE = "giant-fence";
-const WARM_FIXTURE = "code-langs";
+const PRELOAD_TIMEOUT_MS = 30_000;
+/** The in-window completion check runs this often (a timer: a hidden window may not run rAF). */
+const DONE_POLL_MS = 100;
 const GIANT_FENCE_LINES = 2_000;
 /** Each table of `LONG_FIXTURE` has this many body rows. */
 const TABLE_BODY_ROWS = 3;
@@ -74,6 +76,10 @@ test.afterEach(async ({}, info) => {
   }
 });
 test.afterAll(() => writeReport());
+
+type RenderDiag = { turnRenders: number[]; highlighter: { languages: number; ready: number } };
+const diag = (page: Page): Promise<RenderDiag> =>
+  page.evaluate(() => (window as unknown as { __aftermathDiag: () => RenderDiag }).__aftermathDiag());
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -233,21 +239,29 @@ test("giant-fence-streams-smoothly", async () => {
   const expectedLines = fencesOf(fixtureReply(GIANT_FIXTURE, prompt))[0]!.code.split("\n");
   expect(expectedLines).toHaveLength(GIANT_FENCE_LINES);
 
-  // The code highlighter loads its grammar once (one ~55 ms task on the first fence of a
-  // session). That is start-up cost, not streaming cost: a small ts fence warms it first.
-  const warm = await startInDraft(page, `${WARM_FIXTURE} w`);
-  await completedIn(panelOf(page, warm), STREAM_DONE_TIMEOUT_MS);
-  await expect(panelOf(page, warm).locator("pre")).not.toHaveCount(0);
-  await page.getByTestId("new-chat").click();
+  // The code highlighters are built in idle time after start-up (`highlighter-preload`); the
+  // stream is measured only once they are ready, as in any session that has been open a while.
+  await expect
+    .poll(async () => (await diag(page)).highlighter, { timeout: PRELOAD_TIMEOUT_MS })
+    .toMatchObject({ ready: (await diag(page)).highlighter.languages });
 
   await startFrameProbe(page, cdp);
   const since = await page.evaluate(() => performance.now());
   const threadId = await startInDraft(page, prompt);
   const panel = panelOf(page, threadId);
-  await expect(assistantIn(panel)).toContainText(`Giant ${prompt}:`, { timeout: UI_TIMEOUT_MS });
-  await screenshot(page, "giant-fence-streams-smoothly", "streaming");
-  await completedIn(panel, STREAM_DONE_TIMEOUT_MS);
+  // No Playwright locator, expectation or screenshot while the fence streams: their injected
+  // scripts walk the page (accessibility and visibility checks over a 24 000-span block) and
+  // would show up as the long tasks being measured. One cheap in-page check on a timer instead.
+  await page.waitForFunction(
+    () => {
+      const turns = document.querySelectorAll("[data-turn-state]");
+      return turns[turns.length - 1]?.getAttribute("data-turn-state") === "completed";
+    },
+    undefined,
+    { polling: DONE_POLL_MS, timeout: STREAM_DONE_TIMEOUT_MS },
+  );
   const frame: FrameReport = await stopFrameProbe(page, { since });
+  await completedIn(panel);
   await screenshot(page, "giant-fence-streams-smoothly", "done");
 
   const pre = assistantIn(panel).locator("pre");
@@ -309,6 +323,9 @@ test("settled-turns-do-not-rerender", async () => {
   });
   expect(watched).toBe(SEEDED_TURNS);
 
+  const rendersBefore = (await diag(page)).turnRenders;
+  expect(rendersBefore).toHaveLength(SEEDED_TURNS);
+
   const prompt = `${LONG_FIXTURE} s`;
   await sendIn(panel, prompt);
   await expect(panel.getByTestId("message-assistant")).toHaveCount(SEEDED_TURNS + 1, { timeout: UI_TIMEOUT_MS });
@@ -318,6 +335,7 @@ test("settled-turns-do-not-rerender", async () => {
   await expect(assistantIn(panel).locator("h2")).toHaveCount(LONG_H2, { timeout: UI_TIMEOUT_MS });
   await screenshot(page, "settled-turns-do-not-rerender", "done");
 
+  const rendersAfter = (await diag(page)).turnRenders;
   const mutations = await page.evaluate(() => {
     const w = window as unknown as { __settledMutations?: { count: number; observer: MutationObserver } };
     const state = w.__settledMutations!;
@@ -330,7 +348,14 @@ test("settled-turns-do-not-rerender", async () => {
     seededTurns: SEEDED_TURNS,
     watchedReplies: watched,
     mutationsInEarlierTurns: mutations,
+    rendersBefore,
+    rendersAfter,
     streamedFixture: LONG_FIXTURE,
   });
+  // Render counts, not DOM changes: a re-render that commits the same DOM mutates nothing, so
+  // only the counter can tell a memoised turn from one that re-renders on every delta.
+  expect(rendersAfter).toHaveLength(SEEDED_TURNS + 1);
+  expect(rendersAfter.slice(0, SEEDED_TURNS)).toEqual(rendersBefore);
+  expect(rendersAfter[SEEDED_TURNS]).toBeGreaterThan(1);
   expect(mutations).toBe(0);
 });

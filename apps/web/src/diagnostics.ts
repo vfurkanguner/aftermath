@@ -1,5 +1,7 @@
 import { DIAGNOSTICS_ENABLED } from "./diagnostics-gate";
 import { attachmentsDiagnostics } from "./chat/attachments";
+import { highlighterDiagnostics } from "./chat/highlighter-preload";
+import { turnRenderDiagnostics } from "./chat/turn";
 import { composerDiagnostics } from "./chat/composer";
 import { connectionDiagnostics } from "./data/connection";
 import { projectHeadDiagnostics } from "./data/project-head";
@@ -21,6 +23,9 @@ export interface RendererDiagnostics {
   composer: { keptText: number; traySlots: number; objectUrls: number };
   dock: { claimedThreads: number; pendingFocus: number; listeners: number };
   store: { listeners: number };
+  /** Render count of each turn, in first-render order. */
+  turnRenders: number[];
+  highlighter: { languages: number; ready: number };
 }
 
 /** The global the probe is installed under. */
@@ -41,6 +46,8 @@ const read = (): RendererDiagnostics => {
     },
     dock: dockDiagnostics(),
     store: { listeners: store.listeners },
+    turnRenders: turnRenderDiagnostics(),
+    highlighter: highlighterDiagnostics(),
   };
 };
 
