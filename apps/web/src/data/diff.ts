@@ -1,12 +1,14 @@
 import {
   DIFF_FOCUS_REFRESH_MS,
+  DIFF_MAX_FILES,
   DIFF_REFRESH_COALESCE_MS,
   type DiffFailed,
+  type DiffFile,
   type DiffResult,
   type DiffSummary,
 } from "@aftermath/contracts";
 import { Effect } from "effect";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { call, onConnected } from "./connection";
 
 /*
@@ -26,9 +28,11 @@ export interface DiffSummaryView {
   /** The last read failed: `summary` is an older value, not the tree as it is now. */
   readonly stale: boolean;
   readonly error: DiffError | null;
+  /** A refresh was asked for (a turn ended, focus, manual) and its read has not answered yet. */
+  readonly refreshing: boolean;
 }
 
-const EMPTY_VIEW: DiffSummaryView = { summary: null, stale: false, error: null };
+const EMPTY_VIEW: DiffSummaryView = { summary: null, stale: false, error: null, refreshing: false };
 
 const tagOf = (value: unknown): string | null =>
   typeof value === "object" && value !== null && "_tag" in value
@@ -73,9 +77,16 @@ const readSummary = async (entry: SummaryEntry): Promise<void> => {
   const r = await call((c) => c.GetDiffSummary({ threadId: entry.threadId }));
   if (seq <= entry.published) return;
   entry.published = seq;
+  // Still refreshing when a newer read runs, or one is coalescing.
+  const refreshing = entry.started > seq || pending.has(entry.projectId);
   entry.view = r.ok
-    ? { summary: r.value, stale: false, error: null }
-    : { summary: entry.view.summary, stale: entry.view.summary !== null, error: diffErrorOf(r.error) };
+    ? { summary: r.value, stale: false, error: null, refreshing }
+    : {
+        summary: entry.view.summary,
+        stale: entry.view.summary !== null,
+        error: diffErrorOf(r.error),
+        refreshing,
+      };
   for (const l of entry.listeners) l();
 };
 
@@ -97,6 +108,12 @@ const flushProject = (projectId: string): void => {
  * `DIFF_REFRESH_COALESCE_MS` into one read.
  */
 export const invalidateProject = (projectId: string): void => {
+  // The numbers shown are about to be re-read: mark them until the read answers.
+  for (const entry of summaries.values()) {
+    if (entry.projectId !== projectId || entry.view.refreshing || entry.view.summary === null) continue;
+    entry.view = { ...entry.view, refreshing: true };
+    for (const l of entry.listeners) l();
+  }
   const timer = pending.get(projectId);
   if (timer !== undefined) clearTimeout(timer);
   pending.set(
@@ -189,54 +206,189 @@ export const useDiffSummary = (threadId: string, projectId: string): DiffSummary
 };
 
 export interface DiffState {
+  /** The listing, with every patch loaded so far merged in. */
   readonly result: DiffResult | null;
   readonly loading: boolean;
   readonly error: DiffError | null;
   /** Refetches this project's summaries and reviews (coalesced). */
   readonly refresh: () => void;
+  /**
+   * Marks a file as wanted (its diff is near the viewport) or not. A wanted file whose patch was
+   * not requested yet is fetched in the next batch; every listing read re-requests the wanted.
+   */
+  readonly want: (path: string, wanted: boolean) => void;
 }
 
+type OkDiff = Extract<DiffResult, { state: "ok" }>;
+
 /**
- * The thread's full diff while `enabled`: read when enabled, on every reconnect and on every
- * invalidation of its project. A failure keeps the last result (`error` set marks it stale).
+ * The thread's diff while `enabled`, visible files first: each listing read lists every file
+ * but asks patches only for the files currently wanted; patches for files that come near later
+ * are fetched in batches. Read when enabled (so a re-shown pane refreshes), on every reconnect
+ * and on every invalidation of its project. A failure keeps the last result (`error` set marks
+ * it stale). Nothing runs while disabled.
  */
 export const useDiff = (threadId: string, projectId: string, enabled: boolean): DiffState => {
-  const [result, setResult] = useState<DiffResult | null>(null);
+  const [listing, setListing] = useState<DiffResult | null>(null);
+  const [patches, setPatches] = useState<ReadonlyMap<string, DiffFile>>(() => new Map());
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<DiffError | null>(null);
-  const seq = useRef({ started: 0, published: 0 });
+  const ref = useRef({
+    started: 0,
+    published: 0,
+    listing: null as DiffResult | null,
+    patches: new Map<string, DiffFile>() as ReadonlyMap<string, DiffFile>,
+    /**
+     * Per loaded patch, the latest listing read started when its request began. A patch whose
+     * request began before the published listing's read is older than that listing: dropped.
+     */
+    since: new Map<string, number>(),
+    wanted: new Set<string>(),
+    inflight: new Set<string>(),
+    flushQueued: false,
+    alive: false,
+    flush: (): void => undefined,
+  });
 
   useEffect(() => {
     if (!enabled) return;
-    let alive = true;
-    const counter = seq.current;
+    const st = ref.current;
+    st.alive = true;
+    const publishPatches = (next: ReadonlyMap<string, DiffFile>): void => {
+      st.patches = next;
+      setPatches(next);
+    };
+
+    const flush = (): void => {
+      st.flushQueued = false;
+      const list = st.listing;
+      if (!st.alive || list === null || list.state !== "ok") return;
+      const listed = new Map(list.files.map((f) => [f.path, f]));
+      const batch = [...st.wanted]
+        .filter(
+          (p) =>
+            !st.inflight.has(p) &&
+            !st.patches.has(p) &&
+            listed.get(p)?.omitted === "not-requested",
+        )
+        .slice(0, DIFF_MAX_FILES);
+      if (batch.length === 0) return;
+      for (const p of batch) st.inflight.add(p);
+      const since = st.started;
+      void call((c) => c.GetDiff({ threadId, paths: batch })).then((r) => {
+        for (const p of batch) st.inflight.delete(p);
+        if (!st.alive) return;
+        if (since < st.published) {
+          // A listing read that began after this request is shown now: ask again against it.
+          queueFlush();
+          return;
+        }
+        if (!r.ok) {
+          setError(diffErrorOf(r.error));
+          return;
+        }
+        if (r.value.state !== "ok") return;
+        const asked = new Set(batch);
+        const next = new Map(st.patches);
+        for (const f of r.value.files) {
+          if (!asked.has(f.path)) continue;
+          next.set(f.path, f);
+          st.since.set(f.path, since);
+        }
+        publishPatches(next);
+      });
+    };
+    const queueFlush = (): void => {
+      if (st.flushQueued) return;
+      st.flushQueued = true;
+      // One batch for every file that came near in the same frame.
+      queueMicrotask(flush);
+    };
+    st.flush = queueFlush;
+
     const read = async (): Promise<void> => {
-      counter.started += 1;
-      const mine = counter.started;
+      st.started += 1;
+      const mine = st.started;
+      const asked = [...st.wanted].slice(0, DIFF_MAX_FILES);
       setLoading(true);
-      const r = await call((c) => c.GetDiff({ threadId }));
-      if (!alive || mine <= counter.published) return;
-      counter.published = mine;
-      if (mine === counter.started) setLoading(false);
-      if (r.ok) {
-        setResult(r.value);
-        setError(null);
-      } else {
+      const r = await call((c) => c.GetDiff({ threadId, paths: asked }));
+      if (!st.alive || mine <= st.published) return;
+      st.published = mine;
+      if (mine === st.started) setLoading(false);
+      if (!r.ok) {
         setError(diffErrorOf(r.error));
+        return;
       }
+      st.listing = r.value;
+      setListing(r.value);
+      setError(null);
+      const askedSet = new Set(asked);
+      const next = new Map<string, DiffFile>();
+      const since = new Map<string, number>();
+      if (r.value.state === "ok") {
+        for (const f of r.value.files) {
+          if (askedSet.has(f.path)) {
+            next.set(f.path, f);
+            since.set(f.path, mine);
+            continue;
+          }
+          // A patch fetched after this read began is at least as new as this listing.
+          const loaded = st.patches.get(f.path);
+          const at = st.since.get(f.path);
+          if (loaded !== undefined && at !== undefined && at >= mine && f.omitted === "not-requested") {
+            next.set(f.path, loaded);
+            since.set(f.path, at);
+          }
+        }
+      }
+      st.since = since;
+      publishPatches(next);
+      // Files that came near while this read ran.
+      queueFlush();
     };
     const watcher: DiffWatcher = { projectId, refetch: () => void read() };
     watchers.add(watcher);
     syncFocusListener();
     const stop = onConnected(() => Effect.promise(read));
     return () => {
-      alive = false;
+      st.alive = false;
+      st.flush = () => undefined;
+      st.inflight.clear();
       stop();
       watchers.delete(watcher);
       syncFocusListener();
     };
   }, [threadId, projectId, enabled]);
 
+  const want = useCallback((path: string, wanted: boolean) => {
+    const st = ref.current;
+    if (wanted) {
+      st.wanted.add(path);
+      st.flush();
+    } else {
+      st.wanted.delete(path);
+    }
+  }, []);
+
+  const result = useMemo((): DiffResult | null => {
+    if (listing === null || listing.state !== "ok") return listing;
+    let changed = false;
+    const files = listing.files.map((f) => {
+      if (f.omitted !== "not-requested") return f;
+      const loaded = patches.get(f.path);
+      if (loaded === undefined) return f;
+      changed = true;
+      return loaded;
+    });
+    return changed ? ({ ...listing, files } satisfies OkDiff) : listing;
+  }, [listing, patches]);
+
   const refresh = useCallback(() => invalidateProject(projectId), [projectId]);
-  return { result, loading: loading || (enabled && result === null && error === null), error, refresh };
+  return {
+    result,
+    loading: loading || (enabled && listing === null && error === null),
+    error,
+    refresh,
+    want,
+  };
 };

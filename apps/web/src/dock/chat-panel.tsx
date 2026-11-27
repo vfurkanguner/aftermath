@@ -1,22 +1,60 @@
 import { type DockPanelParams, decodeDockPanelParams } from "@aftermath/contracts";
 import type { IDockviewPanelProps } from "dockview-react";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatArea } from "@/chat/chat-area";
 import type { ReviewToggle } from "@/chat/chat-header";
+import { loadedReviewPane, loadReviewPane } from "@/review/load";
 import { claimThread, convertDraft, focusComposerIn, hasFocusRequest, takeFocusRequest } from "./dock-store";
 
-/** The review pane and `@pierre/diffs` load on its first open, not at start-up. */
-const ReviewPane = lazy(() => import("@/review/review-pane").then((m) => ({ default: m.ReviewPane })));
+/**
+ * The review pane's component: at once when its chunk is loaded (prefetched once a stat shows),
+ * otherwise after loading it. Not `React.lazy`: a Suspense boundary holds revealed content back
+ * for a throttle window (about 300 ms in React 19), which would sit inside the first-paint budget.
+ */
+function useReviewPane(open: boolean): ReviewModule["ReviewPane"] | null {
+  const [mod, setMod] = useState(loadedReviewPane);
+  useEffect(() => {
+    if (!open || mod !== null) return;
+    let alive = true;
+    void loadReviewPane().then((m) => {
+      if (alive) setMod(m);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [open, mod]);
+  return mod?.ReviewPane ?? null;
+}
+type ReviewModule = NonNullable<ReturnType<typeof loadedReviewPane>>;
 
 /**
- * The review column: beside the conversation while the panel is at least 720 px wide,
- * otherwise over it at full width (with a close button).
+ * The review column: beside the conversation while the panel (the `dock` container) is at
+ * least 720 px wide, otherwise over it at full width (with a close button). The conversation
+ * column is its own `panel` container, so its layout follows its own width, not the panel's.
  */
 const REVIEW_COLUMN_CLASS =
   "absolute inset-0 z-10 flex bg-bg " +
-  "@min-[720px]/panel:static @min-[720px]/panel:inset-auto @min-[720px]/panel:z-auto " +
-  "@min-[720px]/panel:w-[min(50%,720px)] @min-[720px]/panel:min-w-[320px] " +
-  "@min-[720px]/panel:shrink-0 @min-[720px]/panel:border-l @min-[720px]/panel:border-border";
+  "@min-[720px]/dock:static @min-[720px]/dock:inset-auto @min-[720px]/dock:z-auto " +
+  "@min-[720px]/dock:w-[min(50%,720px)] @min-[720px]/dock:min-w-[320px] " +
+  "@min-[720px]/dock:shrink-0 @min-[720px]/dock:border-l @min-[720px]/dock:border-border";
+/** Must match the `@min-[720px]/dock` breakpoint above. */
+const REVIEW_SIDE_MIN_PX = 720;
+
+/** Whether `ref`'s element is narrower than `px`, observed only while `enabled`. */
+function useNarrowerThan(ref: RefObject<HTMLElement | null>, px: number, enabled: boolean): boolean {
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!enabled || el === null) return;
+    const ro = new ResizeObserver(() => {
+      // A hidden (detached) panel measures 0: keep the last answer.
+      if (el.isConnected && el.clientWidth > 0) setNarrow(el.clientWidth < px);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref, px, enabled]);
+  return narrow;
+}
 
 /** How many frames a focus request waits for the composer to mount. */
 const FOCUS_MAX_FRAMES = 10;
@@ -63,6 +101,11 @@ export function ChatPanel(props: IDockviewPanelProps<DockPanelParams>) {
     [params?.kind, reviewOpen, onToggle],
   );
 
+  const ReviewPane = useReviewPane(reviewOpen);
+  // Below 720 px the review covers the conversation: nothing under it takes focus.
+  const narrow = useNarrowerThan(rootRef, REVIEW_SIDE_MIN_PX, reviewOpen);
+  const covered = reviewOpen && narrow;
+
   // A terminal panel has its own component (phase 5); nothing to draw here.
   if (params === null || params.kind === "terminal") return null;
   const threadId = params.kind === "thread" ? params.threadId : undefined;
@@ -79,9 +122,13 @@ export function ChatPanel(props: IDockviewPanelProps<DockPanelParams>) {
       data-panel-kind={params.kind}
       data-project-id={params.projectId}
       data-thread-id={threadId}
-      className="@container/panel relative flex h-full min-h-0 flex-row bg-bg"
+      className="@container/dock relative flex h-full min-h-0 flex-row bg-bg"
     >
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div
+        data-testid="chat-column"
+        inert={covered}
+        className="@container/panel flex min-h-0 min-w-0 flex-1 flex-col"
+      >
         <ChatArea
           key={threadId ?? panelId}
           params={params}
@@ -93,9 +140,15 @@ export function ChatPanel(props: IDockviewPanelProps<DockPanelParams>) {
       </div>
       {reviewOpen && threadId !== undefined ? (
         <div data-testid="review-column" className={REVIEW_COLUMN_CLASS}>
-          <Suspense fallback={null}>
-            <ReviewPane key={threadId} threadId={threadId} projectId={params.projectId} onClose={onToggle} />
-          </Suspense>
+          {ReviewPane !== null ? (
+            <ReviewPane
+              key={threadId}
+              threadId={threadId}
+              projectId={params.projectId}
+              visible={visible}
+              onClose={onToggle}
+            />
+          ) : null}
         </div>
       ) : null}
     </div>

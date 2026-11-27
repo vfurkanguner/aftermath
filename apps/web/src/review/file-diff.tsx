@@ -1,8 +1,15 @@
 import type { DiffFile } from "@aftermath/contracts";
-import { PatchDiff } from "@pierre/diffs/react";
+import { type FileDiffMetadata, getSingularPatch } from "@pierre/diffs";
+import { FileDiff } from "@pierre/diffs/react";
 import { memo, useMemo } from "react";
+import { ErrorBoundary } from "@/components/error-boundary";
+import { installConsoleGuard } from "./console-guard";
+
+installConsoleGuard();
 
 export type DiffStyle = "split" | "unified";
+
+export const PIERRE_THEME = "pierre-dark";
 
 /** The terminal's monospace stack (phase 5 terminal panels), so code reads the same in both. */
 const MONO_STACK = 'ui-monospace, "SF Mono", Menlo, monospace';
@@ -18,20 +25,79 @@ const UNSAFE_CSS = `:host {
 
 const NOTICE = "px-4 py-3 text-[12px] text-text-muted";
 
-/** A single file's diff body. It never reads a file: only the patch the server sent. */
-export const FileDiffBody = memo(function FileDiffBody({
-  file,
-  diffStyle,
-}: {
-  file: DiffFile;
-  diffStyle: DiffStyle;
-}) {
+const FILE_HEADER = /^diff --git /gm;
+const HUNK_HEADER = /^@@ /m;
+const OLD_MODE = /^old mode (\d+)$/m;
+const NEW_MODE = /^new mode (\d+)$/m;
+const DELETED_MODE = /^deleted file mode (\d+)$/m;
+const NEW_FILE_MODE = /^new file mode (\d+)$/m;
+
+const MODE_NAME: Record<string, string> = {
+  "100644": "file",
+  "100755": "executable file",
+  "120000": "symlink",
+  "160000": "submodule",
+};
+const modeName = (mode: string | undefined): string | null =>
+  mode === undefined ? null : (MODE_NAME[mode] ?? null);
+
+/** A patch with no hunk: what changed is in its header only. */
+export const isHeaderOnly = (patch: string): boolean => !HUNK_HEADER.test(patch);
+
+/** The copy for a header-only patch: rename, mode change, empty file. */
+const headerOnlyCopy = (file: DiffFile, patch: string): string => {
+  const oldMode = OLD_MODE.exec(patch)?.[1];
+  const newMode = NEW_MODE.exec(patch)?.[1];
+  if (oldMode !== undefined && newMode !== undefined) {
+    const mode = `${oldMode} → ${newMode}`;
+    return file.status === "renamed" ? `Renamed; file mode changed ${mode}` : `File mode changed ${mode}`;
+  }
+  if (file.status === "renamed") return "Renamed without content changes";
+  if (file.status === "added") return "Empty file added";
+  if (file.status === "deleted") return "Empty file deleted";
+  return "No content changes";
+};
+
+/** "Changed from file to symlink", read from the two halves git writes for a type change. */
+export const typeChangeCopy = (patch: string | null): string => {
+  if (patch !== null) {
+    const from = modeName(DELETED_MODE.exec(patch)?.[1] ?? OLD_MODE.exec(patch)?.[1]);
+    const to = modeName(NEW_FILE_MODE.exec(patch)?.[1] ?? NEW_MODE.exec(patch)?.[1]);
+    if (from !== null && to !== null) return `Changed from ${from} to ${to}`;
+  }
+  return "File type changed";
+};
+
+/**
+ * Parses a single-file patch, or returns null when it is not exactly one file diff (pierre
+ * would throw during render). Its console output is withheld by the console guard.
+ */
+const parseSingle = (patch: string): FileDiffMetadata | null => {
+  if ((patch.match(FILE_HEADER)?.length ?? 0) > 1) return null;
+  try {
+    return getSingularPatch(patch);
+  } catch {
+    return null;
+  }
+};
+
+function Unrenderable() {
+  return (
+    <div data-testid="review-unrenderable" className={NOTICE}>
+      This diff could not be displayed
+    </div>
+  );
+}
+
+/** The rendered diff of a parsed patch. */
+function ParsedDiff({ patch, diffStyle }: { patch: string; diffStyle: DiffStyle }) {
+  const parsed = useMemo(() => parseSingle(patch), [patch]);
   // The options object is compared by reference on every render: keep it stable per style.
   const options = useMemo(
     () => ({
       diffStyle,
       themeType: "dark" as const,
-      theme: "pierre-dark",
+      theme: PIERRE_THEME,
       preferredHighlighter: "shiki-js" as const,
       unsafeCSS: UNSAFE_CSS,
       // The review row already names the file.
@@ -39,12 +105,67 @@ export const FileDiffBody = memo(function FileDiffBody({
     }),
     [diffStyle],
   );
-  if (file.omitted !== undefined) {
-    const a = file.additions ?? 0;
-    const d = file.deletions ?? 0;
+  if (parsed === null) return <Unrenderable />;
+  return <FileDiff fileDiff={parsed} options={options} disableWorkerPool />;
+}
+
+/** Whether the file's body is a rendered diff (not a notice). */
+export const rendersDiff = (f: DiffFile): boolean =>
+  f.status !== "type-changed" &&
+  f.omitted === undefined &&
+  f.patch !== null &&
+  (f.kind === "text" || f.kind === "symlink" || f.kind === "submodule") &&
+  !isHeaderOnly(f.patch);
+
+/** Same file content: a refresh that changed nothing keeps the rendered diff. */
+export function sameFile(a: DiffFile, b: DiffFile): boolean {
+  return (
+    a === b ||
+    (a.path === b.path &&
+      a.oldPath === b.oldPath &&
+      a.status === b.status &&
+      a.kind === b.kind &&
+      a.additions === b.additions &&
+      a.deletions === b.deletions &&
+      a.patch === b.patch &&
+      a.omitted === b.omitted)
+  );
+}
+
+type BodyProps = { file: DiffFile; diffStyle: DiffStyle };
+const sameBodyProps = (a: BodyProps, b: BodyProps): boolean =>
+  a.diffStyle === b.diffStyle && sameFile(a.file, b.file);
+
+/** A single file's diff body. It never reads a file: only the patch the server sent. */
+export const FileDiffBody = memo(function FileDiffBody({ file, diffStyle }: BodyProps) {
+  if (file.status === "type-changed") {
+    return (
+      <div data-testid="review-type-changed" className={NOTICE}>
+        {typeChangeCopy(file.patch)}
+      </div>
+    );
+  }
+  if (file.omitted === "not-requested") {
+    return (
+      <div data-testid="review-file-loading" className={NOTICE}>
+        Loading diff…
+      </div>
+    );
+  }
+  if (file.omitted === "total-cap") {
     return (
       <div data-testid="review-truncated" className={NOTICE}>
-        {`Diff too large to display (+${a} −${d})`}
+        Not shown: the diff reached its total size limit
+      </div>
+    );
+  }
+  if (file.omitted === "file-too-large") {
+    const counted = file.additions !== null && file.deletions !== null;
+    return (
+      <div data-testid="review-truncated" className={NOTICE}>
+        {counted
+          ? `Diff too large to display (+${file.additions} −${file.deletions})`
+          : "Diff too large to display"}
       </div>
     );
   }
@@ -71,12 +192,16 @@ export const FileDiffBody = memo(function FileDiffBody({
       </div>
     );
   }
-  if (file.patch === null || file.patch.length === 0) {
+  if (file.patch === null || isHeaderOnly(file.patch)) {
     return (
-      <div data-testid="review-no-patch" className={NOTICE}>
-        No content changes
+      <div data-testid="review-header-only" className={NOTICE}>
+        {file.patch === null ? "No content changes" : headerOnlyCopy(file, file.patch)}
       </div>
     );
   }
-  return <PatchDiff patch={file.patch} options={options} disableWorkerPool />;
-});
+  return (
+    <ErrorBoundary scope="file diff" fallback={() => <Unrenderable />}>
+      <ParsedDiff patch={file.patch} diffStyle={diffStyle} />
+    </ErrorBoundary>
+  );
+}, sameBodyProps);

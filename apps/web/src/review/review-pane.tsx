@@ -1,5 +1,5 @@
 import type { DiffBase, DiffFile, DiffResult } from "@aftermath/contracts";
-import { disposeHighlighter, Virtualizer } from "@pierre/diffs";
+import { disposeHighlighter, preloadHighlighter, Virtualizer } from "@pierre/diffs";
 import { VirtualizerContext } from "@pierre/diffs/react";
 import { ChevronRightIcon, RefreshCwIcon, XIcon } from "lucide-react";
 import {
@@ -8,35 +8,42 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
 import { DiffCounts } from "@/chat/chat-header";
+import { ErrorBoundary, errorTag } from "@/components/error-boundary";
 import { type DiffError, useDiff } from "@/data/diff";
 import { cn } from "@/lib/utils";
-import { type DiffStyle, FileDiffBody } from "./file-diff";
+import { type DiffStyle, FileDiffBody, PIERRE_THEME, sameFile } from "./file-diff";
 
 /*
  * The review pane: the thread's working tree against its base, one collapsible row per file.
- * Only the files within one viewport height of the visible area mount a diff (an
- * IntersectionObserver with a 100% root margin); the rest are fixed-height placeholders, and a
- * diff that scrolls out is unmounted again. Inside a mounted diff, `@pierre/diffs`' own
- * Virtualizer windows the lines, so one long file never mounts all of its rows. Unmounting the
- * pane disposes the observer, the virtualizer and (once no pane is left) the highlighter.
+ *
+ * Visible first: the listing asks patches only for the files near the viewport; a file that
+ * comes near later has its patch fetched then (batched). Only the files within one viewport
+ * height of the visible area mount a diff (an IntersectionObserver with a 100% root margin);
+ * the rest are placeholders at their measured (or estimated) height, and a diff that scrolls
+ * out is unmounted again. Inside a mounted diff, `@pierre/diffs`' own Virtualizer windows the
+ * lines. While the pane's tab is hidden nothing is fetched and no diff is mounted (so the
+ * shared highlighter may be disposed); shown again, it refreshes and returns to its scroll.
  */
 
 const DIFF_STYLE_KEY = "aftermath.review.diffStyle";
 const DEFAULT_DIFF_STYLE: DiffStyle = "split";
-/** Files start expanded until their summed patch bytes reach this; later ones start collapsed. */
+/** Files start expanded until their summed (estimated) patch bytes reach this. */
 const EXPANDED_PATCH_BYTES = 200 * 1024;
+/** Estimated patch bytes per changed line, for files whose patch is not loaded yet. */
+const EST_PATCH_BYTES_PER_LINE = 48;
 /** `@pierre/diffs`' row height, for a placeholder's estimated height. */
 const LINE_HEIGHT_PX = 20;
 /** Rows a hunk adds beyond its changed lines (its separator and some context), for the estimate. */
 const HUNK_EXTRA_ROWS = 3;
 /** Mount the diffs within one viewport height above and below the visible area. */
 const NEAR_VIEWPORT_MARGIN = "100% 0px";
-/** The shared highlighter is kept this long after the last pane closes, for a quick reopen. */
+/** The shared highlighter is kept this long after the last shown pane goes, for a quick reopen. */
 const HIGHLIGHTER_DISPOSE_AFTER_MS = 30_000;
 const SHA_SHOWN = 7;
 
@@ -57,20 +64,25 @@ const writeDiffStyle = (style: DiffStyle): void => {
 };
 
 // The highlighter `@pierre/diffs` shares between all its diffs: disposed a while after the
-// last pane closes, so a closed review holds no grammars.
-let openPanes = 0;
+// last shown pane closes or is hidden, so no grammars are held for a review nobody sees.
+let shownPanes = 0;
 let disposeTimer: ReturnType<typeof setTimeout> | null = null;
-const paneOpened = (): void => {
-  openPanes += 1;
+const paneShown = (): void => {
+  shownPanes += 1;
   if (disposeTimer !== null) clearTimeout(disposeTimer);
   disposeTimer = null;
+  // The shared highlighter (engine and theme) builds while the listing is fetched, not after
+  // the first patch arrives. The same single instance every diff then uses.
+  preloadHighlighter({ themes: [PIERRE_THEME], langs: ["text"], preferredHighlighter: "shiki-js" }).catch(
+    (error: unknown) => console.warn("[aftermath] highlighter preload failed:", errorTag(error)),
+  );
 };
-const paneClosed = (): void => {
-  openPanes -= 1;
-  if (openPanes > 0) return;
+const paneGone = (): void => {
+  shownPanes -= 1;
+  if (shownPanes > 0) return;
   disposeTimer = setTimeout(() => {
     disposeTimer = null;
-    if (openPanes === 0) void disposeHighlighter();
+    if (shownPanes === 0) void disposeHighlighter();
   }, HIGHLIGHTER_DISPOSE_AFTER_MS);
 };
 
@@ -105,20 +117,27 @@ const STATUS_TITLE: Record<DiffFile["status"], string> = {
   unmerged: "Unmerged (conflict)",
 };
 
-/** UTF-8 byte length without allocating. */
-const utf8Bytes = (s: string): number => {
-  let n = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c < 0x80) n += 1;
-    else if (c < 0x800) n += 2;
-    else if (c >= 0xd800 && c <= 0xdbff) {
-      n += 4;
-      i += 1;
-    } else n += 3;
-  }
-  return n;
-};
+/**
+ * A path as shown: C0/C1 controls and bidi formatting characters become visible `\u{…}`
+ * escapes, so a name cannot reorder or hide what is displayed around it.
+ */
+// oxlint-disable-next-line no-control-regex
+const UNSAFE_CHARS = /[\u0000-\u001f\u007f-\u009f؜‎‏‪-‮⁦-⁩]/g;
+export const visiblePath = (path: string): string =>
+  path.replace(UNSAFE_CHARS, (c) => `\\u{${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}}`);
+
+/**
+ * A file whose body needs its patch (loaded or still to load): a diff, a header-only notice,
+ * or a type change (its copy is read from the patch's mode lines).
+ */
+const mayHaveDiff = (f: DiffFile): boolean =>
+  (f.kind === "text" || f.kind === "symlink" || f.kind === "submodule") &&
+  (f.omitted === undefined || f.omitted === "not-requested") &&
+  !(f.omitted === undefined && f.patch === null);
+
+/** Patch bytes, estimated from the line counts so the choice is the same before and after a patch loads. */
+const estimatedBytes = (f: DiffFile): number =>
+  ((f.additions ?? 0) + (f.deletions ?? 0)) * EST_PATCH_BYTES_PER_LINE;
 
 /** Paths of the files that start expanded: in order, until the bytes before one reach the cap. */
 const initiallyExpanded = (files: readonly DiffFile[]): Set<string> => {
@@ -127,7 +146,7 @@ const initiallyExpanded = (files: readonly DiffFile[]): Set<string> => {
   for (const f of files) {
     if (bytes >= EXPANDED_PATCH_BYTES) break;
     open.add(f.path);
-    if (f.patch !== null) bytes += utf8Bytes(f.patch);
+    bytes += estimatedBytes(f);
   }
   return open;
 };
@@ -138,124 +157,174 @@ const countOf = (s: string, needle: string): number => {
   return n;
 };
 
-/** `(additions + deletions + 3 × hunks) × 20px`, capped by the patch's line count. */
-const estimateHeight = (file: DiffFile): number => {
-  const patch = file.patch ?? "";
+/**
+ * `(changed rows + 3 × hunks) × 20px`, capped by the patch's line count. Changed rows are
+ * additions + deletions in unified style, and the larger of the two in split style (a change
+ * block's two sides share rows). Before the patch loads, one hunk and no cap.
+ */
+const estimateHeight = (file: DiffFile, style: DiffStyle): number => {
+  const adds = file.additions ?? 0;
+  const dels = file.deletions ?? 0;
+  const changed = style === "split" ? Math.max(adds, dels) : adds + dels;
+  const patch = file.patch;
+  if (patch === null) return (Math.max(changed, 1) + HUNK_EXTRA_ROWS) * LINE_HEIGHT_PX;
   const lines = countOf(patch, "\n") + 1;
   const hunks = countOf(patch, "\n@@") + (patch.startsWith("@@") ? 1 : 0);
-  const changed = (file.additions ?? lines) + (file.deletions ?? 0) + HUNK_EXTRA_ROWS * hunks;
-  return Math.min(changed, lines) * LINE_HEIGHT_PX;
+  return Math.min(changed + HUNK_EXTRA_ROWS * hunks, lines) * LINE_HEIGHT_PX;
 };
 
-/** The pane's observer: registers an element and its near/far callback. */
-type Observe = (el: Element, onChange: (near: boolean) => void) => () => void;
-const ObserveContext = createContext<Observe | null>(null);
+/** What the pane gives every file row. */
+interface PaneContext {
+  /** Registers an element for near/far changes and for its size; returns the disposer. */
+  readonly observe: (el: Element, onNear: (near: boolean) => void, onSize: (h: number) => void) => () => void;
+  readonly visible: boolean;
+  readonly want: (path: string, wanted: boolean) => void;
+  /** Measured body heights, by style and path: a placeholder keeps the size its diff had. */
+  readonly heights: Map<string, number>;
+  /**
+   * Called after a body's own commit with its height before it: when the body lies above the
+   * view, the scroll moves by its change, so what the reader sees stays put. Returns the height.
+   */
+  readonly keepAbove: (el: HTMLElement, before: number | null) => number;
+}
+const PaneCtx = createContext<PaneContext | null>(null);
 
-/** Whether a patch-carrying file's diff mounts now: text-like kinds with a patch, not omitted. */
-const hasDiff = (f: DiffFile): boolean =>
-  f.patch !== null &&
-  f.omitted === undefined &&
-  (f.kind === "text" || f.kind === "symlink" || f.kind === "submodule");
-
-/** A file's diff, mounted only while near the viewport; a sized placeholder otherwise. */
+/** A file's diff, mounted only while near the viewport (and shown); a sized placeholder otherwise. */
 function LazyDiff({ file, diffStyle }: { file: DiffFile; diffStyle: DiffStyle }) {
-  const observe = useContext(ObserveContext);
+  const ctx = useContext(PaneCtx);
   const ref = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
-  const measured = useRef<number | null>(null);
-  const estimate = useMemo(() => estimateHeight(file), [file]);
+  const key = `${diffStyle}|${file.path}`;
+  const keyRef = useRef(key);
+  keyRef.current = key;
+  const { observe, visible, want, heights, keepAbove } = ctx ?? {};
+  /** The body's last known height: from its commits, and from the size observer in between. */
+  const lastHeight = useRef<number | null>(null);
   useEffect(() => {
     const el = ref.current;
-    if (el === null || observe === null) return;
-    return observe(el, (isNear) => {
-      // Keep the height the diff had, so swapping it out does not move what is on screen.
-      if (!isNear) measured.current = el.getBoundingClientRect().height;
-      setNear(isNear);
+    if (el === null || observe === undefined || heights === undefined) return;
+    return observe(el, setNear, (h) => {
+      heights.set(keyRef.current, h);
+      // A change pierre makes inside a mounted diff is pierre's to anchor: only tracked here.
+      lastHeight.current = h;
     });
-  }, [observe]);
+  }, [observe, heights]);
+  // A swap this component makes (placeholder, loading, diff) keeps the view still.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el === null || keepAbove === undefined) return;
+    lastHeight.current = keepAbove(el, lastHeight.current);
+  });
+  const active = near && visible === true;
+  const path = file.path;
+  useEffect(() => {
+    if (want === undefined || !active) return;
+    want(path, true);
+    return () => want(path, false);
+  }, [want, path, active]);
+  const loaded = file.omitted !== "not-requested";
+  const height = heights?.get(key) ?? estimateHeight(file, diffStyle);
   return (
     <div
       ref={ref}
       data-testid="review-file-body"
-      data-mounted={near ? "true" : "false"}
-      style={near ? undefined : { height: measured.current ?? estimate }}
+      data-mounted={active && loaded ? "true" : "false"}
+      style={active && loaded ? undefined : { height }}
+      className={active && !loaded ? "overflow-hidden" : undefined}
     >
-      {near ? <FileDiffBody file={file} diffStyle={diffStyle} /> : null}
+      {active ? <FileDiffBody file={file} diffStyle={diffStyle} /> : null}
     </div>
   );
 }
 
-const FileRow = memo(function FileRow({
-  file,
-  expanded,
-  onToggle,
-  diffStyle,
-}: {
+type RowProps = {
   file: DiffFile;
   expanded: boolean;
   onToggle: (path: string) => void;
   diffStyle: DiffStyle;
-}) {
-  const name = file.oldPath !== undefined ? `${file.oldPath} → ${file.path}` : file.path;
-  const counted = file.additions !== null && file.deletions !== null;
-  return (
-    <section
-      data-testid="review-file"
-      data-path={file.path}
-      data-status={file.status}
-      data-kind={file.kind}
-      data-expanded={expanded ? "true" : "false"}
-      className="border-b border-border"
-    >
-      <button
-        type="button"
-        aria-expanded={expanded}
-        onClick={() => onToggle(file.path)}
-        className="flex h-8 w-full items-center gap-2 bg-surface px-3 text-left text-[12px] hover:bg-surface-2"
+};
+
+const FileRow = memo(
+  function FileRow({ file, expanded, onToggle, diffStyle }: RowProps) {
+    const name = visiblePath(
+      file.oldPath !== undefined ? `${file.oldPath} → ${file.path}` : file.path,
+    );
+    const counted = file.additions !== null && file.deletions !== null;
+    return (
+      <section
+        data-testid="review-file"
+        data-path={file.path}
+        data-status={file.status}
+        data-kind={file.kind}
+        data-expanded={expanded ? "true" : "false"}
+        className="border-b border-border"
       >
-        <ChevronRightIcon
-          aria-hidden
-          className={cn("size-3.5 shrink-0 text-text-muted transition-transform", expanded && "rotate-90")}
-        />
-        <span
-          title={STATUS_TITLE[file.status]}
-          className={cn(
-            "w-3 shrink-0 text-center font-mono text-[11px]",
-            file.status === "unmerged" ? "text-danger" : "text-text-muted",
-          )}
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => onToggle(file.path)}
+          className="flex h-8 w-full items-center gap-2 bg-surface px-3 text-left text-[12px] hover:bg-surface-2"
         >
-          {STATUS_LETTER[file.status]}
-        </span>
-        <span className="min-w-0 flex-1 truncate font-mono text-text" title={name}>
-          {name}
-        </span>
-        {counted ? (
-          <DiffCounts additions={file.additions ?? 0} deletions={file.deletions ?? 0} />
+          <ChevronRightIcon
+            aria-hidden
+            className={cn("size-3.5 shrink-0 text-text-muted transition-transform", expanded && "rotate-90")}
+          />
+          <span
+            title={STATUS_TITLE[file.status]}
+            className={cn(
+              "w-3 shrink-0 text-center font-mono text-[11px]",
+              file.status === "unmerged" ? "text-danger" : "text-text-muted",
+            )}
+          >
+            {STATUS_LETTER[file.status]}
+          </span>
+          <bdi data-testid="review-file-name" className="min-w-0 flex-1 truncate font-mono text-text" title={name}>
+            {name}
+          </bdi>
+          {file.status === "unmerged" ? (
+            <span data-testid="review-conflict" className="shrink-0 rounded bg-surface-2 px-1.5 text-[11px] text-danger">
+              Conflict
+            </span>
+          ) : null}
+          {counted ? (
+            <DiffCounts
+              additions={file.additions ?? 0}
+              deletions={file.deletions ?? 0}
+              muted={(file.additions ?? 0) + (file.deletions ?? 0) === 0}
+            />
+          ) : null}
+        </button>
+        {expanded ? (
+          mayHaveDiff(file) ? (
+            <LazyDiff file={file} diffStyle={diffStyle} />
+          ) : (
+            <FileDiffBody file={file} diffStyle={diffStyle} />
+          )
         ) : null}
-      </button>
-      {expanded ? (
-        hasDiff(file) ? (
-          <LazyDiff file={file} diffStyle={diffStyle} />
-        ) : (
-          <FileDiffBody file={file} diffStyle={diffStyle} />
-        )
-      ) : null}
-    </section>
-  );
-});
+      </section>
+    );
+  },
+  (a: RowProps, b: RowProps) =>
+    a.expanded === b.expanded &&
+    a.onToggle === b.onToggle &&
+    a.diffStyle === b.diffStyle &&
+    sameFile(a.file, b.file),
+);
 
 function FileList({ result, diffStyle }: { result: Extract<DiffResult, { state: "ok" }>; diffStyle: DiffStyle }) {
   const defaults = useMemo(() => initiallyExpanded(result.files), [result.files]);
   // The viewer's own toggles, by path: they survive a refresh of the same file.
   const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const defaultsRef = useRef(defaults);
+  defaultsRef.current = defaults;
   const onToggle = useCallback(
     (path: string) =>
       setToggled((prev) => {
         const next = new Map(prev);
-        next.set(path, !(prev.get(path) ?? defaults.has(path)));
+        next.set(path, !(prev.get(path) ?? defaultsRef.current.has(path)));
         return next;
       }),
-    [defaults],
+    [],
   );
   if (result.files.length === 0 && result.omittedFiles === 0) {
     return (
@@ -284,45 +353,118 @@ function FileList({ result, diffStyle }: { result: Extract<DiffResult, { state: 
   );
 }
 
-/** The scroll area: owns the near-viewport observer and `@pierre/diffs`' line virtualizer. */
-function ReviewBody({ result, diffStyle }: { result: Extract<DiffResult, { state: "ok" }>; diffStyle: DiffStyle }) {
+/**
+ * The scroll area: owns the near-viewport observer, the size observer and `@pierre/diffs`'
+ * line virtualizer. The browser's scroll anchoring is off (it is skipped in some layouts, and
+ * would double pierre's own fix): a body swapped above the view moves the scroll by its change
+ * itself (`keepAbove`), and pierre's virtualizer anchors what it changes inside a diff. The E2E
+ * `review-visible-first-300` checks that every wheel step moves the view by its distance.
+ */
+function ReviewBody({
+  result,
+  diffStyle,
+  visible,
+  want,
+}: {
+  result: Extract<DiffResult, { state: "ok" }>;
+  diffStyle: DiffStyle;
+  visible: boolean;
+  want: (path: string, wanted: boolean) => void;
+}) {
   const [virtualizer] = useState(() => new Virtualizer());
-  const [observe, setObserve] = useState<Observe | null>(null);
+  const [heights] = useState(() => new Map<string, number>());
+  const [observe, setObserve] = useState<PaneContext["observe"] | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const shown = useRef(visible);
+  /** Where the reader was, read only while the pane is shown and attached. */
+  const kept = useRef(0);
+
   useEffect(() => {
     const root = rootRef.current;
     const content = contentRef.current;
     if (root === null || content === null) return;
     virtualizer.setup(root, content);
-    const callbacks = new Map<Element, (near: boolean) => void>();
+    const nearCbs = new Map<Element, (near: boolean) => void>();
+    const sizeCbs = new Map<Element, (h: number) => void>();
     const io = new IntersectionObserver(
       (entries) => {
-        for (const e of entries) callbacks.get(e.target)?.(e.isIntersecting);
+        // A detached (hidden) pane reports everything far: it is not the reader scrolling.
+        if (!root.isConnected || root.clientHeight === 0) return;
+        for (const e of entries) nearCbs.get(e.target)?.(e.isIntersecting);
       },
       { root, rootMargin: NEAR_VIEWPORT_MARGIN },
     );
-    setObserve(() => (el: Element, onChange: (near: boolean) => void) => {
-      callbacks.set(el, onChange);
+    const ro = new ResizeObserver((entries) => {
+      for (const e of entries) {
+        const h = e.borderBoxSize[0]?.blockSize ?? e.contentRect.height;
+        // Only a real, attached size: a hidden pane measures 0.
+        if (h > 0 && e.target.isConnected) sizeCbs.get(e.target)?.(h);
+      }
+    });
+    setObserve(() => (el: Element, onNear: (near: boolean) => void, onSize: (h: number) => void) => {
+      nearCbs.set(el, onNear);
+      sizeCbs.set(el, onSize);
       io.observe(el);
+      ro.observe(el);
       return () => {
         io.unobserve(el);
-        callbacks.delete(el);
+        ro.unobserve(el);
+        nearCbs.delete(el);
+        sizeCbs.delete(el);
       };
     });
+    const onScroll = (): void => {
+      if (shown.current && root.isConnected && root.clientHeight > 0) kept.current = root.scrollTop;
+    };
+    root.addEventListener("scroll", onScroll, { passive: true });
     return () => {
+      root.removeEventListener("scroll", onScroll);
       io.disconnect();
-      callbacks.clear();
+      ro.disconnect();
+      nearCbs.clear();
+      sizeCbs.clear();
       virtualizer.cleanUp();
     };
   }, [virtualizer]);
+
+  // Shown again: the detached element lost its scroll position; put the reader back.
+  useLayoutEffect(() => {
+    const was = shown.current;
+    shown.current = visible;
+    const root = rootRef.current;
+    if (!visible || was || root === null) return;
+    root.scrollTop = kept.current;
+    const frame = requestAnimationFrame(() => {
+      if (root.isConnected && Math.abs(root.scrollTop - kept.current) > 1) root.scrollTop = kept.current;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [visible]);
+
+  const keepAbove = useCallback((el: HTMLElement, before: number | null): number => {
+    const h = el.offsetHeight;
+    const root = rootRef.current;
+    if (before === null || h === before || root === null || !root.isConnected || root.clientHeight === 0) return h;
+    // Its top did not move (only what follows it did): above the view before the change?
+    const top = el.getBoundingClientRect().top - root.getBoundingClientRect().top;
+    if (top + before <= 0) root.scrollTop += h - before;
+    return h;
+  }, []);
+  const ctx = useMemo<PaneContext | null>(
+    () => (observe === null ? null : { observe, visible, want, heights, keepAbove }),
+    [observe, visible, want, heights, keepAbove],
+  );
   return (
-    <div ref={rootRef} data-testid="review-scroll" className="min-h-0 flex-1 overflow-y-auto">
+    <div
+      ref={rootRef}
+      data-testid="review-scroll"
+      className="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]"
+    >
       <div ref={contentRef}>
         <VirtualizerContext.Provider value={virtualizer}>
-          <ObserveContext.Provider value={observe}>
-            {observe !== null ? <FileList result={result} diffStyle={diffStyle} /> : null}
-          </ObserveContext.Provider>
+          <PaneCtx.Provider value={ctx}>
+            {ctx !== null ? <FileList result={result} diffStyle={diffStyle} /> : null}
+          </PaneCtx.Provider>
         </VirtualizerContext.Provider>
       </div>
     </div>
@@ -341,22 +483,57 @@ function Notice({ testId, title, detail }: { testId: string; title: string; deta
 const HEADER_BUTTON =
   "inline-flex h-6 items-center justify-center rounded px-1.5 text-text-muted hover:bg-surface-2 hover:text-text";
 
-export function ReviewPane({
+/** The review pane, inside its own error boundary: a failure stays in the pane. */
+export function ReviewPane(props: {
+  threadId: string;
+  projectId: string;
+  /** The panel is shown: a hidden pane fetches nothing and mounts no diff. */
+  visible: boolean;
+  /** Closes the pane; its button shows only while the pane overlays a narrow panel. */
+  onClose: () => void;
+}) {
+  return (
+    <ErrorBoundary
+      scope="review"
+      fallback={(reset) => (
+        <aside data-testid="review-pane" data-state="error" className="flex h-full w-full flex-col bg-bg">
+          <div data-testid="review-error" role="alert" className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
+            <p className="text-[13px] text-text">The review could not be displayed</p>
+            <div className="flex gap-2">
+              <button type="button" onClick={reset} className="h-7 rounded-md bg-surface-2 px-3 text-[12px] hover:bg-surface">
+                Try again
+              </button>
+              <button type="button" onClick={props.onClose} className="h-7 rounded-md border border-border px-3 text-[12px] hover:bg-surface">
+                Close review
+              </button>
+            </div>
+          </div>
+        </aside>
+      )}
+    >
+      <ReviewPaneInner {...props} />
+    </ErrorBoundary>
+  );
+}
+
+function ReviewPaneInner({
   threadId,
   projectId,
+  visible,
   onClose,
 }: {
   threadId: string;
   projectId: string;
-  /** Closes the pane; its button shows only while the pane overlays a narrow panel. */
-  onClose?: () => void;
+  visible: boolean;
+  onClose: () => void;
 }) {
-  const { result, loading, error, refresh } = useDiff(threadId, projectId, true);
+  const { result, loading, error, refresh, want } = useDiff(threadId, projectId, visible);
   const [diffStyle, setDiffStyle] = useState<DiffStyle>(readDiffStyle);
   useEffect(() => {
-    paneOpened();
-    return paneClosed;
-  }, []);
+    if (!visible) return;
+    paneShown();
+    return paneGone;
+  }, [visible]);
   const pick = (style: DiffStyle): void => {
     setDiffStyle(style);
     writeDiffStyle(style);
@@ -426,17 +603,15 @@ export function ReviewPane({
           >
             <RefreshCwIcon aria-hidden className={cn("size-3.5", loading && "animate-spin")} />
           </button>
-          {onClose !== undefined ? (
-            <button
-              type="button"
-              data-testid="review-close"
-              aria-label="Close review"
-              onClick={onClose}
-              className={cn(HEADER_BUTTON, "@min-[720px]/panel:hidden")}
-            >
-              <XIcon aria-hidden className="size-3.5" />
-            </button>
-          ) : null}
+          <button
+            type="button"
+            data-testid="review-close"
+            aria-label="Close review"
+            onClick={onClose}
+            className={cn(HEADER_BUTTON, "@min-[720px]/dock:hidden")}
+          >
+            <XIcon aria-hidden className="size-3.5" />
+          </button>
         </div>
       </header>
       {stale && error !== null ? (
@@ -453,7 +628,7 @@ export function ReviewPane({
       ) : state === "missing" ? (
         <Notice testId="review-missing" title="Folder missing" detail="The project folder could not be found." />
       ) : ok !== null ? (
-        <ReviewBody result={ok} diffStyle={diffStyle} />
+        <ReviewBody result={ok} diffStyle={diffStyle} visible={visible} want={want} />
       ) : null}
     </aside>
   );

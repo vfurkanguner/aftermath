@@ -1,0 +1,445 @@
+import { execFileSync } from "node:child_process";
+import { chmodSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { expect, type Locator, type Page, test } from "@playwright/test";
+import { panelOf, press, tabOf } from "./helpers/dock";
+import type { Launched } from "./helpers/launch";
+import { addProject, launchChat, makeGitRepo, send } from "./helpers/project";
+import { createReporter } from "./helpers/report";
+
+/*
+ * Task 6 fix round 1: the review pane on the real built app (hidden windows).
+ *  - review-type-rename-mode-bidi: a file replaced by a symlink, a rename without content, a
+ *    mode change and a name with a bidi override each get their own copy; nothing crashes and
+ *    no patch text reaches the console.
+ *  - review-visible-first-300: a 300-file diff paints its first diff within the budget, holds
+ *    few DOM nodes, mounts only the files near the viewport, and scrolling up through files
+ *    never seen moves the view by exactly the wheel distance.
+ *  - review-hidden-tab-keeps-scroll: hiding the thread's tab and showing it again puts the
+ *    review back where the reader left it, with only the near files mounted.
+ *  - review-column-keeps-turn-list: opening the side column while a turn streams keeps the
+ *    conversation pinned to the bottom; a reader scrolled up stays where they were.
+ */
+
+const PHASE = "phase-5";
+const { screenshot, evidence, record, writeReport } = createReporter(PHASE);
+
+const UI_TIMEOUT_MS = 10_000;
+const STREAM_DONE_TIMEOUT_MS = 30_000;
+const GIT_IDENTITY = ["-c", "user.name=Aftermath E2E", "-c", "user.email=e2e@aftermath.invalid"];
+/** The plan's budgets (`e2e/helpers/perf.ts` names, mirrored until Task 7 adds them there). */
+const REVIEW_FIRST_PAINT_MAX_MS = 1_000;
+const REVIEW_DOM_NODES_MAX = 20_000;
+/** Files in the large diff, and lines changed in each. */
+const MANY_FILES = 300;
+const LINES_PER_FILE = 40;
+/** Diffs mounted at once may not exceed this (near the viewport only). */
+const MAX_MOUNTED = 16;
+const WHEEL_STEP_PX = 300;
+const WHEEL_STEPS = 6;
+/** A wheel step may move the view by the step plus or minus this. */
+const WHEEL_SLACK_PX = 2;
+const SETTLE_MS = 400;
+const KEPT_SCROLL_MAX_PX = 4;
+const BOTTOM_SLACK_PX = 4;
+const FOLLOW_SAMPLE_MS = 100;
+const MIN_FOLLOW_SAMPLES = 3;
+const SCROLL_UP_PX = 600;
+/** Something unique in a file's content: it must never reach the console. */
+const SECRET = "PATCH_TEXT_MARKER_6f1d";
+/** U+202E RIGHT-TO-LEFT OVERRIDE inside a file name. */
+const BIDI_NAME = "invoice‮txt.exe";
+
+let apps: Launched[] = [];
+let tempDirs: string[] = [];
+
+// Playwright rejects a hook whose first parameter is not an object pattern.
+// oxlint-disable-next-line no-empty-pattern
+test.afterEach(async ({}, info) => {
+  const last = apps.at(-1);
+  if (last && info.status !== "passed") {
+    await screenshot(last.page, info.title, "failure").catch(() => undefined);
+  }
+  record(info.title, info.status ?? "unknown", info.duration);
+  try {
+    for (const launched of apps) await launched.cleanup().catch(() => undefined);
+    for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+  } finally {
+    apps = [];
+    tempDirs = [];
+  }
+});
+test.afterAll(() => writeReport());
+
+// ---- helpers ----
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const git = (repo: string, ...args: string[]) =>
+  execFileSync("git", [...GIT_IDENTITY, ...args], { cwd: repo });
+
+function repo(): string {
+  const r = makeGitRepo();
+  tempDirs.push(dirname(r));
+  return r;
+}
+
+/** Launches, adds `repoPath`, runs one echo turn; returns the thread's panel. */
+async function openThread(repoPath: string): Promise<{ launched: Launched; page: Page; panel: Locator; threadId: string }> {
+  const launched = await launchChat();
+  apps.push(launched);
+  await addProject(launched, repoPath);
+  const page = launched.page;
+  await send(page, "echo hi");
+  const panel = page.getByTestId("chat-panel").first();
+  await expect(panel).toHaveAttribute("data-thread-id", /.+/, { timeout: UI_TIMEOUT_MS });
+  const threadId = (await panel.getAttribute("data-thread-id"))!;
+  await expect(panel.getByTestId("message-assistant")).toContainText("You said", { timeout: UI_TIMEOUT_MS });
+  return { launched, page, panel: panelOf(page, threadId), threadId };
+}
+
+const stat = (panel: Locator) => panel.getByTestId("chat-diff-stat");
+const firstPaintedLine = (panel: Locator) =>
+  panel.locator('[data-testid="review-file-body"] [data-line]').first();
+
+async function openReview(panel: Locator): Promise<number> {
+  await expect(stat(panel)).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  const t0 = Date.now();
+  await stat(panel).click();
+  await expect(panel.getByTestId("review-pane")).toHaveAttribute("data-state", "ok", { timeout: UI_TIMEOUT_MS });
+  return t0;
+}
+
+async function domNodes(page: Page): Promise<number> {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send("HeapProfiler.collectGarbage");
+    const counters = (await cdp.send("Memory.getDOMCounters")) as { nodes: number };
+    return counters.nodes;
+  } finally {
+    await cdp.detach();
+  }
+}
+
+/**
+ * Starts a probe in the page: the stat's next pointerdown starts a clock, and a frame loop stops
+ * it at the first frame whose review holds a rendered diff line (inside pierre's shadow root).
+ */
+function armFirstPaintProbe(page: Page): Promise<void> {
+  return page.evaluate(() => {
+    const w = window as unknown as { __firstPaint?: number | null };
+    w.__firstPaint = null;
+    const onDown = (e: Event) => {
+      const t = e.target as Element | null;
+      if (t?.closest('[data-testid="chat-diff-stat"]') === null) return;
+      document.removeEventListener("pointerdown", onDown, true);
+      const start = performance.now();
+      const tick = () => {
+        const hosts = document.querySelectorAll('[data-testid="review-file-body"] diffs-container');
+        for (const h of hosts) {
+          if (h.shadowRoot?.querySelector("[data-line]")) {
+            w.__firstPaint = performance.now() - start;
+            return;
+          }
+        }
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    };
+    document.addEventListener("pointerdown", onDown, true);
+  });
+}
+
+async function readFirstPaintProbe(page: Page): Promise<number> {
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __firstPaint?: number | null }).__firstPaint ?? null), {
+      timeout: UI_TIMEOUT_MS,
+    })
+    .not.toBeNull();
+  return Math.round(
+    await page.evaluate(() => (window as unknown as { __firstPaint: number }).__firstPaint),
+  );
+}
+
+const mountedCount = (panel: Locator) =>
+  panel.locator('[data-testid="review-file-body"][data-mounted="true"]').count();
+
+/** `review-scroll`'s position, and the first row whose top is inside the view. */
+function reviewScroll(panel: Locator): Promise<{ top: number; height: number; client: number; row: string | null; rowTop: number }> {
+  return panel.getByTestId("review-scroll").evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    // The row at the top of the view: the last one whose top is above the view's bottom
+    // and whose bottom is below its top (a tall file's row can start above the view).
+    let row: string | null = null;
+    let rowTop = 0;
+    for (const r of el.querySelectorAll<HTMLElement>('[data-testid="review-file"]')) {
+      const b = r.getBoundingClientRect();
+      const t = b.top - box.top;
+      if (b.bottom - box.top > 0 && t < el.clientHeight) {
+        row = r.dataset.path ?? null;
+        rowTop = t;
+        break;
+      }
+    }
+    return { top: el.scrollTop, height: el.scrollHeight, client: el.clientHeight, row, rowTop };
+  });
+}
+
+/** Where a given row's top is, relative to the scroll box (null when not rendered). */
+function rowTopOf(panel: Locator, path: string): Promise<number | null> {
+  return panel.getByTestId("review-scroll").evaluate((el, p) => {
+    const row = [...el.querySelectorAll<HTMLElement>('[data-testid="review-file"]')].find((r) => r.dataset.path === p);
+    return row === undefined ? null : row.getBoundingClientRect().top - el.getBoundingClientRect().top;
+  }, path);
+}
+
+/** The conversation log's scroll element state (`StickToBottom`'s scroller). */
+function logScroll(panel: Locator): Promise<{ top: number; fromBottom: number; client: number }> {
+  return panel.evaluate((root) => {
+    const el = root.querySelector('[role="log"]')?.firstElementChild;
+    if (!(el instanceof HTMLElement)) throw new Error("no log scroll element");
+    return { top: el.scrollTop, fromBottom: el.scrollHeight - el.clientHeight - el.scrollTop, client: el.clientHeight };
+  });
+}
+
+/** A repo with `MANY_FILES` committed files, each with every line changed in the working tree. */
+function manyFilesRepo(): string {
+  const r = repo();
+  const body = (v: string) =>
+    Array.from({ length: LINES_PER_FILE }, (_, i) => `export const v${i} = "${v}${i}";`).join("\n") + "\n";
+  const name = (i: number) => `f${String(i).padStart(3, "0")}.ts`;
+  for (let i = 0; i < MANY_FILES; i++) writeFileSync(join(r, name(i)), body("a"));
+  git(r, "add", ".");
+  git(r, "commit", "-q", "-m", "many");
+  for (let i = 0; i < MANY_FILES; i++) writeFileSync(join(r, name(i)), body("b"));
+  return r;
+}
+
+// ---- tests ----
+
+test("review-type-rename-mode-bidi", async () => {
+  const r = repo();
+  writeFileSync(join(r, "becomes-link.txt"), `${SECRET} file content\n`);
+  writeFileSync(join(r, "moved-from.md"), "# kept\n\nthe same text\n");
+  writeFileSync(join(r, "run.sh"), "#!/bin/sh\necho run\n");
+  git(r, "add", ".");
+  git(r, "commit", "-q", "-m", "fixtures");
+  const { page, panel } = await openThread(r);
+  const consoleText: string[] = [];
+  page.on("console", (m) => consoleText.push(m.text()));
+
+  rmSync(join(r, "becomes-link.txt"));
+  symlinkSync("src/app.ts", join(r, "becomes-link.txt"));
+  git(r, "mv", "moved-from.md", "moved-to.md");
+  chmodSync(join(r, "run.sh"), 0o755);
+  writeFileSync(join(r, BIDI_NAME), `${SECRET} bidi\n`);
+  await panel.getByTestId("composer-input").fill("echo changed");
+  await panel.getByTestId("composer-send").click();
+  await expect(stat(panel)).not.toHaveText("+0 −0", { timeout: UI_TIMEOUT_MS });
+  await openReview(panel);
+  const row = (path: string) => panel.locator(`[data-testid="review-file"][data-path="${path}"]`);
+
+  await expect(row("becomes-link.txt")).toHaveAttribute("data-status", "type-changed");
+  await expect(row("becomes-link.txt").getByTestId("review-type-changed")).toHaveText("Changed from file to symlink", {
+    timeout: UI_TIMEOUT_MS,
+  });
+  await expect(row("moved-to.md")).toHaveAttribute("data-status", "renamed");
+  await expect(row("moved-to.md").getByTestId("review-header-only")).toHaveText("Renamed without content changes", {
+    timeout: UI_TIMEOUT_MS,
+  });
+  await expect(row("run.sh").getByTestId("review-header-only")).toHaveText("File mode changed 100644 → 100755", {
+    timeout: UI_TIMEOUT_MS,
+  });
+  // The bidi override is shown as an escape, never applied.
+  const bidiName = row(BIDI_NAME).getByTestId("review-file-name");
+  await expect(bidiName).toHaveText("invoice\\u{202E}txt.exe");
+  await expect(panel.getByTestId("review-unrenderable")).toHaveCount(0);
+  await expect(page.getByTestId("app-error")).toHaveCount(0);
+  await expect(page.getByTestId("review-error")).toHaveCount(0);
+  await screenshot(page, "review-type-rename-mode-bidi", "split");
+
+  await panel.getByTestId("review-style").getByRole("button", { name: "unified" }).click();
+  await expect(panel.getByTestId("review-style")).toHaveAttribute("data-style", "unified");
+  await expect(firstPaintedLine(panel)).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await screenshot(page, "review-type-rename-mode-bidi", "unified");
+
+  const leaked = consoleText.filter((t) => t.includes(SECRET)).length;
+  expect(leaked).toBe(0);
+  evidence("review-type-rename-mode-bidi", {
+    rows: await panel.getByTestId("review-file").evaluateAll((els) =>
+      els.map((e) => ({ status: e.getAttribute("data-status"), kind: e.getAttribute("data-kind") })),
+    ),
+    consoleLines: consoleText.length,
+    consoleLinesWithPatchText: leaked,
+  });
+});
+
+test("review-visible-first-300", async () => {
+  const r = manyFilesRepo();
+  const { page, panel } = await openThread(r);
+  const before = await domNodes(page);
+  // Measured in the page: from the stat's pointerdown to the first frame that holds a diff line.
+  await armFirstPaintProbe(page);
+  await openReview(panel);
+  await expect(firstPaintedLine(panel)).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  const firstPaintMs = await readFirstPaintProbe(page);
+  await sleep(SETTLE_MS * 2);
+  const paneNodes = (await domNodes(page)) - before;
+  const files = await panel.getByTestId("review-file").count();
+  const mounted = await mountedCount(panel);
+  await screenshot(page, "review-visible-first-300", "opened");
+  expect(files).toBe(MANY_FILES);
+  expect(firstPaintMs).toBeLessThanOrEqual(REVIEW_FIRST_PAINT_MAX_MS);
+  expect(paneNodes).toBeLessThanOrEqual(REVIEW_DOM_NODES_MAX);
+  expect(mounted).toBeGreaterThan(0);
+  expect(mounted).toBeLessThanOrEqual(MAX_MOUNTED);
+
+  // Jump near the end (the files in between were never mounted), then wheel up through them.
+  const scroller = panel.getByTestId("review-scroll");
+  await scroller.evaluate((el) => (el.scrollTop = el.scrollHeight * 0.75));
+  await sleep(SETTLE_MS * 2);
+  const box = (await scroller.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  const steps: { row: string; moved: number }[] = [];
+  for (let i = 0; i < WHEEL_STEPS; i++) {
+    const s = await reviewScroll(panel);
+    if (s.row === null) throw new Error("no row in view");
+    await page.mouse.wheel(0, -WHEEL_STEP_PX);
+    await sleep(SETTLE_MS);
+    const after = await rowTopOf(panel, s.row);
+    steps.push({ row: String(i), moved: after === null ? Number.NaN : after - s.rowTop });
+  }
+  await screenshot(page, "review-visible-first-300", "scrolled-up");
+  const mountedAfter = await mountedCount(panel);
+  evidence("review-visible-first-300", {
+    firstPaintMs,
+    budgetFirstPaintMs: REVIEW_FIRST_PAINT_MAX_MS,
+    paneNodes,
+    budgetNodes: REVIEW_DOM_NODES_MAX,
+    files,
+    mounted,
+    mountedAfterScroll: mountedAfter,
+    wheelStepPx: WHEEL_STEP_PX,
+    movedPerStep: steps.map((s) => s.moved),
+  });
+  for (const s of steps) expect(Math.abs(s.moved - WHEEL_STEP_PX)).toBeLessThanOrEqual(WHEEL_SLACK_PX);
+  expect(mountedAfter).toBeLessThanOrEqual(MAX_MOUNTED);
+});
+
+test("review-hidden-tab-keeps-scroll", async () => {
+  const r = manyFilesRepo();
+  const { page, panel, threadId } = await openThread(r);
+  await openReview(panel);
+  await expect(firstPaintedLine(panel)).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  const scroller = panel.getByTestId("review-scroll");
+  await scroller.evaluate((el) => (el.scrollTop = el.scrollHeight * 0.4));
+  await sleep(SETTLE_MS * 2);
+  await expect(firstPaintedLine(panel)).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  const kept = await reviewScroll(panel);
+  await screenshot(page, "review-hidden-tab-keeps-scroll", "middle");
+
+  await press(page, "Meta+KeyT");
+  await expect(page.getByTestId("draft-thread")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect(panel).toBeHidden();
+  await sleep(SETTLE_MS);
+  await screenshot(page, "review-hidden-tab-keeps-scroll", "other-tab");
+
+  await tabOf(page, threadId).click();
+  await expect(panel.getByTestId("review-pane")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect(firstPaintedLine(panel)).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await sleep(SETTLE_MS * 2);
+  const back = await reviewScroll(panel);
+  const mounted = await mountedCount(panel);
+  await screenshot(page, "review-hidden-tab-keeps-scroll", "back");
+  evidence("review-hidden-tab-keeps-scroll", {
+    keptTop: kept.top,
+    backTop: back.top,
+    keptRow: kept.row,
+    backRow: back.row,
+    mounted,
+  });
+  expect(Math.abs(back.top - kept.top)).toBeLessThanOrEqual(KEPT_SCROLL_MAX_PX);
+  expect(back.row).toBe(kept.row);
+  expect(mounted).toBeGreaterThan(0);
+  expect(mounted).toBeLessThanOrEqual(MAX_MOUNTED);
+});
+
+test("review-column-keeps-turn-list", async () => {
+  const r = repo();
+  const { page, panel } = await openThread(r);
+  const input = panel.getByTestId("composer-input");
+  for (const text of ["stream-long one", "stream-long two"]) {
+    await input.fill(text);
+    await panel.getByTestId("composer-send").click();
+    await expect(panel.getByTestId("composer-stop")).toHaveCount(0, { timeout: STREAM_DONE_TIMEOUT_MS });
+    await expect(panel.getByTestId("message-assistant")).toHaveCount(text.endsWith("one") ? 2 : 3, {
+      timeout: STREAM_DONE_TIMEOUT_MS,
+    });
+  }
+
+  // 1. Opening the column mid-stream keeps the conversation pinned to the bottom.
+  await input.fill("stream-long three");
+  await panel.getByTestId("composer-send").click();
+  await expect(panel.getByTestId("message-assistant")).toHaveCount(4, { timeout: UI_TIMEOUT_MS });
+  await stat(panel).click();
+  await expect(panel.getByTestId("review-pane")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await screenshot(page, "review-column-keeps-turn-list", "opened-mid-stream");
+  // Followed while it streams: the growing edge stays in view at every sample.
+  const follow: number[] = [];
+  let client = 0;
+  while ((await panel.getByTestId("composer-stop").count()) > 0) {
+    const s = await logScroll(panel);
+    client = s.client;
+    follow.push(Math.round(s.fromBottom));
+    await sleep(FOLLOW_SAMPLE_MS);
+  }
+  await screenshot(page, "review-column-keeps-turn-list", "stream-done");
+  const pinned = await logScroll(panel);
+  expect(follow.length).toBeGreaterThan(MIN_FOLLOW_SAMPLES);
+  for (const fromBottom of follow) expect(fromBottom).toBeLessThan(client);
+
+  // 2. A reader scrolled up is not moved to the bottom by opening the column.
+  await stat(panel).click();
+  await expect(panel.getByTestId("review-pane")).toHaveCount(0);
+  await sleep(SETTLE_MS);
+  const log = panel.locator('[role="log"]');
+  const lb = (await log.boundingBox())!;
+  await page.mouse.move(lb.x + lb.width / 2, lb.y + lb.height / 2);
+  await page.mouse.wheel(0, -SCROLL_UP_PX);
+  await sleep(SETTLE_MS * 2);
+  const up = await logScroll(panel);
+  expect(up.fromBottom).toBeGreaterThan(SCROLL_UP_PX / 2);
+  // The message the reader is looking at.
+  const anchorIndex = await panel.evaluate((root) => {
+    const el = root.querySelector('[role="log"]')!.firstElementChild!.getBoundingClientRect();
+    const msgs = [...root.querySelectorAll('[data-testid="message-assistant"], [data-testid="message-user"]')];
+    return msgs.findIndex((m) => {
+      const b = m.getBoundingClientRect();
+      return b.bottom > el.top + 20 && b.top < el.bottom - 20;
+    });
+  });
+  expect(anchorIndex).toBeGreaterThanOrEqual(0);
+  await screenshot(page, "review-column-keeps-turn-list", "scrolled-up");
+  await stat(panel).click();
+  await expect(panel.getByTestId("review-pane")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await sleep(SETTLE_MS * 2);
+  const after = await logScroll(panel);
+  const anchorStillVisible = await panel.evaluate((root, i) => {
+    const el = root.querySelector('[role="log"]')!.firstElementChild!.getBoundingClientRect();
+    const m = [...root.querySelectorAll('[data-testid="message-assistant"], [data-testid="message-user"]')][i];
+    if (m === undefined) return false;
+    const b = m.getBoundingClientRect();
+    return b.bottom > el.top && b.top < el.bottom;
+  }, anchorIndex);
+  await screenshot(page, "review-column-keeps-turn-list", "column-opened-scrolled-up");
+  evidence("review-column-keeps-turn-list", {
+    followFromBottom: follow,
+    followClientHeight: client,
+    // Recorded, not asserted: the turn list's own turn-end settle (phase 4b) leaves the view here.
+    turnEndFromBottom: pinned.fromBottom,
+    scrolledUpFromBottom: up.fromBottom,
+    afterOpenFromBottom: after.fromBottom,
+    anchorStillVisible,
+  });
+  expect(after.fromBottom).toBeGreaterThan(BOTTOM_SLACK_PX);
+  expect(anchorStillVisible).toBe(true);
+});

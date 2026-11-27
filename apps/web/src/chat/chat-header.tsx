@@ -1,9 +1,10 @@
 import type { AgentInfo, PermissionMode, ProjectHead } from "@aftermath/contracts";
-import { memo } from "react";
+import { memo, useEffect } from "react";
 import { Badge } from "@/components/ui/badge";
 import { useDiffSummary } from "@/data/diff";
 import { useProjectHead } from "@/data/project-head";
 import { cn } from "@/lib/utils";
+import { prefetchReviewPane } from "@/review/load";
 
 export const MODE_LABEL: Record<PermissionMode, string> = { auto: "Auto", ask: "Ask" };
 
@@ -56,22 +57,30 @@ const DiffStat = memo(function DiffStat({
   projectId: string;
   review: ReviewToggle;
 }) {
-  const { summary, stale } = useDiffSummary(threadId, projectId);
+  const { summary, stale, refreshing } = useDiffSummary(threadId, projectId);
+  const shown = summary !== null && summary.state === "ok";
+  // A stat on screen may be clicked: have the review's code ready by then.
+  useEffect(() => {
+    if (shown) prefetchReviewPane();
+  }, [shown]);
   if (summary === null || summary.state !== "ok") return null;
   const { totals } = summary;
+  const counts = `${totals.approximate ? "about " : ""}${totals.additions} added, ${totals.deletions} removed`;
   return (
     <button
       type="button"
       data-testid="chat-diff-stat"
       data-stale={stale ? "true" : "false"}
+      data-loading={refreshing ? "true" : "false"}
       aria-pressed={review.open}
-      aria-label="Review changes"
+      aria-label={`Review changes: ${counts}${stale ? " (out of date)" : ""}`}
       title={stale ? "Out of date: the last refresh failed" : `${totals.files} changed files`}
       onClick={review.onToggle}
+      onPointerEnter={() => prefetchReviewPane(true)}
       className={cn(
-        "shrink-0 rounded px-1.5 py-0.5 text-[12px] hover:bg-surface-2",
+        "shrink-0 rounded px-1.5 py-0.5 text-[12px] transition-opacity hover:bg-surface-2",
         review.open && "bg-surface-2",
-        stale && "opacity-50",
+        stale ? "opacity-50" : refreshing && "opacity-70",
       )}
     >
       <DiffCounts

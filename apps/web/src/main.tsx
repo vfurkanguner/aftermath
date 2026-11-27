@@ -3,6 +3,7 @@ import "./diagnostics-gate";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app";
+import { AppErrorPanel, ErrorBoundary, errorTag } from "./components/error-boundary";
 import { installDiagnostics } from "./diagnostics";
 import "dockview-react/dist/styles/dockview.css";
 import "./dock/dock.css";
@@ -12,8 +13,17 @@ import "./styles.css";
 const root = document.getElementById("root");
 if (!root) throw new Error("#root missing");
 installDiagnostics();
-createRoot(root).render(
+// React's own reports print the error and its message, which can carry project data (a patch
+// line, a path): log the tag only.
+const logTag = (kind: string) => (error: unknown) => console.warn(`[aftermath] ${kind}:`, errorTag(error));
+createRoot(root, {
+  onCaughtError: logTag("render error caught"),
+  onUncaughtError: logTag("render error"),
+  onRecoverableError: logTag("recoverable render error"),
+}).render(
   <StrictMode>
-    <App />
+    <ErrorBoundary scope="app" fallback={(reset) => <AppErrorPanel reset={reset} />}>
+      <App />
+    </ErrorBoundary>
   </StrictMode>,
 );
