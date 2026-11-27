@@ -1,5 +1,7 @@
 import {
   type AgentInfo,
+  type AttachmentRejectedReason,
+  type MediaKind,
   type ApprovalDecision,
   type PermissionMode,
   type Workspace,
@@ -82,7 +84,27 @@ const tagOf = (error: unknown): string =>
   typeof error === "object" && error !== null && "_tag" in error
     ? String((error as { _tag: unknown })._tag)
     : "Error";
-const fail = (what: string, error: unknown): void => set({ error: `${what}: ${tagOf(error)}` });
+const fail = (what: string, error: unknown): void => {
+  if (tagOf(error) === "AttachmentRejected") {
+    const e = error as { reason: AttachmentRejectedReason; attachmentId?: string; kind: MediaKind | null };
+    lastRejection = { reason: e.reason, attachmentId: e.attachmentId, kind: e.kind };
+  }
+  set({ error: `${what}: ${tagOf(error)}` });
+};
+
+export interface SendRejection {
+  reason: AttachmentRejectedReason;
+  attachmentId: string | undefined;
+  kind: MediaKind | null;
+}
+/** The attachment the server refused on the last failed send, so the composer can mark it. */
+let lastRejection: SendRejection | null = null;
+/** Takes (and forgets) the last `AttachmentRejected` a send failed with. */
+export const takeSendRejection = (): SendRejection | null => {
+  const r = lastRejection;
+  lastRejection = null;
+  return r;
+};
 
 export const select = (selection: Selection): void => set({ selection, error: null });
 
@@ -151,6 +173,7 @@ export type StartThreadResult =
 
 export const startThread = async (input: StartThreadInput): Promise<StartThreadResult> => {
   set({ error: null });
+  lastRejection = null;
   const before = state.selection;
   const created = await call((c) =>
     c.CreateThread({
@@ -184,6 +207,7 @@ export const send = async (
   attachmentIds: string[] = [],
 ): Promise<boolean> => {
   set({ error: null });
+  lastRejection = null;
   const turnsBefore = turnCount(threadId);
   const r = await call((c) => c.SendMessage({ threadId, text, ...withAttachments(attachmentIds) }));
   if (r.ok) return true;

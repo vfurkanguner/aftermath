@@ -1,19 +1,44 @@
 import { Loader } from "@/components/ai-elements/loader";
 import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
+import type { StoredAttachmentRef } from "@aftermath/contracts";
 import type { PartView, TurnState, TurnView } from "@/data/thread-view";
 import { useState } from "react";
 import { code } from "@streamdown/code";
-import { TextOnlyImage } from "@/media/agent-media";
+import { AgentImage, AgentMediaProvider, AgentMediaStrip } from "@/media/agent-media";
+import { useMediaGrant } from "@/media/grants";
+import { MediaView } from "@/media/media-view";
 import { ApprovalCard } from "./approval-card";
 import { ToolRow } from "./tool-row";
 
 const streamdownPlugins = { code };
-/** Until agent media is wired: an image in agent text renders as text, never loads. */
-const textImageOnly = { img: TextOnlyImage };
+/** An image in agent text renders through the grant path, never as a raw `<img src>`. */
+const agentImages = { img: AgentImage };
 
 const INTERRUPTED_BY_USER = "Interrupted";
 const INTERRUPTED_BY_RESTART = "Interrupted — the app restarted";
+
+function UserAttachment({ attachment }: { attachment: StoredAttachmentRef }) {
+  const grant = useMediaGrant({ kind: "attachment", attachmentId: attachment.id });
+  if (grant.state === "ready") {
+    return (
+      <MediaView
+        grant={grant.grant}
+        src={grant.src}
+        alt={attachment.name}
+        testId="message-attachment"
+      />
+    );
+  }
+  return (
+    <div
+      data-testid="message-attachment-placeholder"
+      className="flex h-16 min-w-16 items-center justify-center rounded-md bg-surface px-2 text-xs text-text-muted"
+    >
+      {grant.state === "unavailable" ? attachment.name : null}
+    </div>
+  );
+}
 
 function ReasoningPart({ text, streaming }: { text: string; streaming: boolean }) {
   // Frozen at mount: AI Elements auto-closes only while defaultOpen is true,
@@ -44,7 +69,15 @@ function Part({
 }) {
   switch (part.kind) {
     case "text":
-      return <MessageResponse plugins={streamdownPlugins} components={textImageOnly}>{part.text}</MessageResponse>;
+      return (
+        // Not resolved while its own text still streams, so a half-typed path is never requested.
+        <AgentMediaProvider threadId={threadId} resolve={!streaming}>
+          <MessageResponse plugins={streamdownPlugins} components={agentImages}>
+            {part.text}
+          </MessageResponse>
+          <AgentMediaStrip text={part.text} />
+        </AgentMediaProvider>
+      );
     case "reasoning":
       return <ReasoningPart text={part.text} streaming={streaming} />;
     case "tool":
@@ -89,7 +122,16 @@ export function Turn({
     <div className="flex flex-col gap-6" data-turn-state={turn.state}>
       <Message from="user" data-testid="message-user">
         <MessageContent className="group-[.is-user]:bg-surface-2">
-          <span className="whitespace-pre-wrap break-words">{turn.userText}</span>
+          {turn.userAttachments.length > 0 ? (
+            <div className="mb-2 grid grid-cols-2 gap-2">
+              {turn.userAttachments.map((a) => (
+                <UserAttachment key={a.id} attachment={a} />
+              ))}
+            </div>
+          ) : null}
+          {turn.userText === "" ? null : (
+            <span className="whitespace-pre-wrap break-words">{turn.userText}</span>
+          )}
         </MessageContent>
       </Message>
       <Message from="assistant" data-testid="message-assistant" className="max-w-full">

@@ -1,8 +1,10 @@
 import type { AgentInfo, PermissionMode } from "@aftermath/contracts";
-import { useState } from "react";
+import { PaperclipIcon } from "lucide-react";
+import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
 import {
   PromptInput,
   PromptInputBody,
+  PromptInputHeader,
   PromptInputFooter,
   PromptInputSubmit,
   PromptInputTextarea,
@@ -17,7 +19,17 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { interrupt, send, setMode, startThread, takeUnsent } from "@/data/store";
+import {
+  interrupt,
+  send,
+  setMode,
+  startThread,
+  takeSendRejection,
+  takeUnsent,
+  takeUnsentAttachments,
+} from "@/data/store";
+import { AttachmentTray } from "./attachment-tray";
+import { useAttachmentTray, type RestoredAttachments } from "./attachments";
 import { MODE_LABEL } from "./chat-header";
 
 export interface DraftValues {
@@ -39,11 +51,22 @@ export type ComposerTarget =
 
 const SCRIPTED_LABEL = "Scripted";
 const PLACEHOLDER = "Ask Aftermath to build something…";
+const ATTACH_ACCEPT = "image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm";
 const nextMode = (m: PermissionMode): PermissionMode => (m === "auto" ? "ask" : "auto");
 
 export function Composer({ agents, target }: { agents: AgentInfo[]; target: ComposerTarget }) {
   // A first message that failed to send after its thread was created comes back here.
-  const [text, setText] = useState(() => (target.kind === "thread" ? takeUnsent(target.threadId) : null) ?? "");
+  const [initial] = useState(() => {
+    const threadId = target.kind === "thread" ? target.threadId : null;
+    const restored: RestoredAttachments | undefined =
+      threadId === null
+        ? undefined
+        : { ids: takeUnsentAttachments(threadId), rejection: takeSendRejection() };
+    return { text: (threadId === null ? null : takeUnsent(threadId)) ?? "", restored };
+  });
+  const [text, setText] = useState(initial.text);
+  const tray = useAttachmentTray(initial.restored);
+  const fileInput = useRef<HTMLInputElement>(null);
   const isDraft = target.kind === "draft";
   const running = target.kind === "thread" && target.running;
   const values = isDraft ? target.draft : target;
@@ -52,10 +75,37 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
 
   const restore = (body: string) => setText((t) => (t === "" ? body : t));
 
+  // A stray drop anywhere must never navigate the window to the dropped file.
+  useEffect(() => {
+    const stop = (e: Event) => e.preventDefault();
+    window.addEventListener("dragover", stop);
+    window.addEventListener("drop", stop);
+    return () => {
+      window.removeEventListener("dragover", stop);
+      window.removeEventListener("drop", stop);
+    };
+  }, []);
+
+  const onDrop = (e: DragEvent) => {
+    e.preventDefault();
+    tray.add([...e.dataTransfer.files]);
+  };
+  const onPaste = (e: ClipboardEvent) => {
+    const files = [...e.clipboardData.items].flatMap((i) => (i.kind === "file" ? [i.getAsFile()] : []));
+    const picked = files.filter((f): f is File => f !== null);
+    if (picked.length === 0) return;
+    e.preventDefault();
+    tray.add(picked);
+  };
+
   const submit = async () => {
     const body = text.trim();
-    if (body === "" || running || noProject) return;
+    if ((body === "" && tray.readyIds.length === 0) || tray.blocking || running || noProject) return;
+    const attachmentIds = tray.readyIds;
+    const held = tray.hold();
     setText("");
+    // On a failed send the held items return to the tray, the refused one marked.
+    const failed = () => tray.restore(held, takeSendRejection());
     if (target.kind === "draft") {
       if (target.projectId === null) return;
       // A non-null id does not mean the message was sent: a failed first send
@@ -66,11 +116,18 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
         model: target.draft.model,
         permissionMode: target.draft.mode,
         text: body,
+        attachmentIds,
       });
-      // If the thread exists, the text is restored by the thread's composer instead.
-      if (result.status === "failed") restore(body);
-    } else if (!(await send(target.threadId, body))) {
+      // If the thread exists, the text and attachments are restored by the thread's composer instead.
+      if (result.status === "failed") {
+        restore(body);
+        failed();
+      } else tray.release(held);
+    } else if (await send(target.threadId, body, attachmentIds)) {
+      tray.release(held);
+    } else {
       restore(body);
+      failed();
     }
   };
 
@@ -81,17 +138,27 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
 
   return (
     <div className="w-full max-w-[768px] px-6 pb-6">
-      <div data-testid="composer">
+      <div
+        data-testid="composer"
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={onDrop}
+      >
         <PromptInput
           onSubmit={() => void submit()}
           className="rounded-2xl border border-border bg-surface shadow-none [&_[data-slot=input-group]]:rounded-2xl [&_[data-slot=input-group]]:border-0 [&_[data-slot=input-group]]:bg-transparent"
         >
+          {tray.items.length > 0 || tray.trayError !== null ? (
+            <PromptInputHeader className="p-0">
+              <AttachmentTray tray={tray} />
+            </PromptInputHeader>
+          ) : null}
           <PromptInputBody>
             <PromptInputTextarea
               data-testid="composer-input"
               placeholder={PLACEHOLDER}
               value={text}
               onChange={(e) => setText(e.currentTarget.value)}
+              onPaste={onPaste}
               onKeyDown={(e) => {
                 // Enter must never start a second turn while one runs.
                 if (running && e.key === "Enter" && !e.shiftKey) e.preventDefault();
@@ -100,6 +167,29 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
           </PromptInputBody>
           <PromptInputFooter>
             <PromptInputTools>
+              <input
+                ref={fileInput}
+                type="file"
+                multiple
+                hidden
+                data-testid="attach-input"
+                accept={ATTACH_ACCEPT}
+                onChange={(e) => {
+                  tray.add([...(e.currentTarget.files ?? [])]);
+                  // The same file picked again must fire change again.
+                  e.currentTarget.value = "";
+                }}
+              />
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                data-testid="attach-button"
+                aria-label="Attach images or videos"
+                onClick={() => fileInput.current?.click()}
+              >
+                <PaperclipIcon className="size-4" />
+              </Button>
               <Select
                 value={values.agent}
                 disabled={!isDraft}
@@ -172,7 +262,7 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
             ) : (
               <PromptInputSubmit
                 data-testid="composer-send"
-                disabled={text.trim() === "" || noProject}
+                disabled={(text.trim() === "" && tray.readyIds.length === 0) || tray.blocking || noProject}
                 className="rounded-full bg-accent text-accent-foreground"
               />
             )}
