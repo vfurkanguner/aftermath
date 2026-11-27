@@ -33,6 +33,17 @@ let snapshot: DockState = EMPTY_STATE;
 const listeners = new Set<() => void>();
 /** Panels whose composer should take focus once they have mounted. */
 const pendingFocus = new Set<string>();
+/**
+ * Threads created by a draft panel whose first send has not ended yet: the panel is still a
+ * draft, but the thread is already in the sidebar. thread id → panel id.
+ */
+const claimedThreads = new Map<string, string>();
+
+const forgetClaimsOf = (panelId: string): void => {
+  for (const [threadId, owner] of claimedThreads) {
+    if (owner === panelId) claimedThreads.delete(threadId);
+  }
+};
 
 export const panelParams = (panel: IDockviewPanel | undefined): DockPanelParams | null =>
   panel === undefined ? null : decodeDockPanelParams(panel.params);
@@ -91,7 +102,8 @@ export const setDockApi = (api: DockviewApi | null): void => {
     apiSubscriptions = [
       api.onDidActivePanelChange(refresh),
       api.onDidAddPanel(refresh),
-      api.onDidRemovePanel(() => {
+      api.onDidRemovePanel((panel) => {
+        forgetClaimsOf(panel.id);
         refresh();
         queueMicrotask(() => {
           if (dockApi === api) dropEmptyGroups(api);
@@ -104,11 +116,20 @@ export const setDockApi = (api: DockviewApi | null): void => {
   refresh();
 };
 
-const findThreadPanel = (api: DockviewApi, threadId: string): IDockviewPanel | undefined =>
-  api.panels.find((panel) => {
+const findThreadPanel = (api: DockviewApi, threadId: string): IDockviewPanel | undefined => {
+  const claimant = claimedThreads.get(threadId);
+  const claimed = claimant === undefined ? undefined : api.getPanel(claimant);
+  if (claimed !== undefined) return claimed;
+  return api.panels.find((panel) => {
     const p = panelParams(panel);
     return p?.kind === "thread" && p.threadId === threadId;
   });
+};
+
+/** A draft panel's first send created `threadId`: opening that thread now focuses this panel. */
+export const claimThread = (threadId: string, panelId: string): void => {
+  claimedThreads.set(threadId, panelId);
+};
 
 const addChatPanel = (api: DockviewApi, params: DockPanelParams, split?: DockSplit): string => {
   const id = `${PANEL_ID_PREFIX}${crypto.randomUUID()}`;
@@ -186,9 +207,17 @@ export const openDraft = (
 export const convertDraft = (panelId: string, threadId: string): void => {
   const api = dockApi;
   if (api === null) return;
+  claimedThreads.delete(threadId);
   const panel = api.getPanel(panelId);
   const p = panelParams(panel);
   if (panel === undefined || p === null) return;
+  // Backstop for ruling 2: if another panel already shows the thread, it wins.
+  const other = findThreadPanel(api, threadId);
+  if (other !== undefined && other.id !== panelId) {
+    other.api.setActive();
+    panel.api.close();
+    return;
+  }
   const next: DockPanelParams = { kind: "thread", projectId: p.projectId, threadId };
   panel.api.updateParameters(next);
   refresh();

@@ -117,6 +117,11 @@ export interface StartThreadInput {
   permissionMode?: PermissionMode;
   text: string;
   attachmentIds?: string[];
+  /**
+   * Runs as soon as the thread exists, before its first send ends: the server already lists
+   * it, so its panel must be known before the sidebar can open it a second time.
+   */
+  onCreated?: (threadId: string) => void;
 }
 
 /** Attachment ids of that unsent first message, kept so a refill can reattach them. */
@@ -161,6 +166,7 @@ export const startThread = async (input: StartThreadInput): Promise<StartThreadR
     return { status: "failed" };
   }
   const threadId = created.value.id;
+  input.onCreated?.(threadId);
   const sent = await call((c) => c.SendMessage({ threadId, text: input.text, ...withAttachments(input.attachmentIds) }));
   const ok = sent.ok || (await sendLanded(threadId, input.text, 0, sent.error));
   if (!ok) {

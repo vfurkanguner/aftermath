@@ -44,6 +44,8 @@ export type ComposerTarget =
       projectId: string | null;
       draft: DraftValues;
       onDraft: (d: DraftValues) => void;
+      /** The thread exists (its first send may still run): claims it for this panel. */
+      onThreadStarted: (threadId: string) => void;
       /** The first send created a thread: the panel turns into that thread in place. */
       onThreadCreated: (threadId: string) => void;
     }
@@ -154,6 +156,7 @@ export function Composer({
         permissionMode: target.draft.mode,
         text: body,
         attachmentIds,
+        onCreated: target.onThreadStarted,
       });
       // If the thread exists, the text and attachments are restored by the thread's composer instead.
       if (result.status === "failed") {

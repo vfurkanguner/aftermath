@@ -1,9 +1,9 @@
 import { type DockPanelParams, decodeDockPanelParams } from "@aftermath/contracts";
 import type { IDockviewPanelProps } from "dockview-react";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ChatArea } from "@/chat/chat-area";
 import { discardComposerState } from "@/chat/composer";
-import { convertDraft, focusComposerIn, hasFocusRequest, takeFocusRequest } from "./dock-store";
+import { claimThread, convertDraft, focusComposerIn, hasFocusRequest, takeFocusRequest } from "./dock-store";
 
 /** How many frames a focus request waits for the composer to mount. */
 const FOCUS_MAX_FRAMES = 10;
@@ -16,6 +16,12 @@ export function ChatPanel(props: IDockviewPanelProps<DockPanelParams>) {
   const paramsRef = useRef(params);
   paramsRef.current = params;
   const containerApi = props.containerApi;
+  const [visible, setVisible] = useState(props.api.isVisible);
+  useEffect(() => {
+    setVisible(props.api.isVisible);
+    const sub = props.api.onDidVisibilityChange((e) => setVisible(e.isVisible));
+    return () => sub.dispose();
+  }, [props.api]);
 
   // A closed panel's unsent text and attachments go with it. A move between groups is not a
   // removal (dockview does not fire it while moving), so a dragged tab keeps them.
@@ -51,6 +57,7 @@ export function ChatPanel(props: IDockviewPanelProps<DockPanelParams>) {
   if (params === null) return null;
   const threadId = params.kind === "thread" ? params.threadId : undefined;
   // The draft becomes the thread in place; what the draft composer still held goes with it.
+  const onThreadStarted = (id: string): void => claimThread(id, panelId);
   const onThreadCreated = (id: string): void => {
     convertDraft(panelId, id);
     discardComposerState(panelId);
@@ -69,7 +76,9 @@ export function ChatPanel(props: IDockviewPanelProps<DockPanelParams>) {
         key={threadId ?? panelId}
         params={params}
         panelId={panelId}
+        onThreadStarted={onThreadStarted}
         onThreadCreated={onThreadCreated}
+        visible={visible}
       />
     </div>
   );

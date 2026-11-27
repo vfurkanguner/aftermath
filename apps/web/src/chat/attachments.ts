@@ -189,6 +189,9 @@ export function useAttachmentTray(restored?: RestoredAttachments, keepKey?: stri
   );
   const dropped = useMemo(() => ({ current: slot.dropped }), [slot]);
   const mounted = useRef(false);
+  /** What this render showed, so the mount effect re-renders only if the slot moved on. */
+  const rendered = useRef({ items, trayError });
+  rendered.current = { items, trayError };
 
   const notify = useCallback(() => slot.listener?.(), [slot]);
   const setItems = useCallback(
@@ -201,6 +204,8 @@ export function useAttachmentTray(restored?: RestoredAttachments, keepKey?: stri
   );
   const setTrayError = useCallback(
     (next: string | null) => {
+      // A late upload error for a closed panel's tray has nowhere to go.
+      if (slot.closed) return;
       slot.trayError = next;
       notify();
     },
@@ -340,7 +345,9 @@ export function useAttachmentTray(restored?: RestoredAttachments, keepKey?: stri
     const listener = (): void => rerender((n) => n + 1);
     slot.listener = listener;
     // Uploads may have patched the slot between render and this effect.
-    listener();
+    if (slot.items !== rendered.current.items || slot.trayError !== rendered.current.trayError) {
+      listener();
+    }
     return () => {
       mounted.current = false;
       if (slot.listener === listener) slot.listener = null;

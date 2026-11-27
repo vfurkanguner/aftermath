@@ -1,5 +1,5 @@
 import { DEFAULT_PERMISSION_MODE, type DockPanelParams } from "@aftermath/contracts";
-import { useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   Conversation,
   ConversationContent,
@@ -11,26 +11,47 @@ import { ChatHeader } from "./chat-header";
 import { Composer, type DraftValues } from "./composer";
 import { Turn } from "./turn";
 
-function ThreadTurns({ threadId, agentLabel }: { threadId: string; agentLabel: string }) {
+function ThreadTurns({
+  threadId,
+  agentLabel,
+  visible,
+}: {
+  threadId: string;
+  agentLabel: string;
+  visible: boolean;
+}) {
   const view = useThread(threadId);
-  return (
-    <>
-      {view.turns.map((turn) => (
-        <Turn key={turn.turnId} threadId={threadId} turn={turn} agentLabel={agentLabel} />
-      ))}
-    </>
+  // While hidden the stream keeps feeding `view`, but the turns shown stay frozen, so no
+  // markdown is rendered into a detached tree; showing the panel catches up at once.
+  const shown = useRef(view.turns);
+  if (visible) shown.current = view.turns;
+  const turns = shown.current;
+  return useMemo(
+    () => (
+      <>
+        {turns.map((turn) => (
+          <Turn key={turn.turnId} threadId={threadId} turn={turn} agentLabel={agentLabel} />
+        ))}
+      </>
+    ),
+    [turns, threadId, agentLabel],
   );
 }
 
 export function ChatArea({
   params,
   panelId,
+  onThreadStarted,
   onThreadCreated,
+  visible,
 }: {
   params: DockPanelParams;
   /** The dock panel this area lives in: a draft's unsent state is kept under it. */
   panelId: string;
+  onThreadStarted: (threadId: string) => void;
   onThreadCreated: (threadId: string) => void;
+  /** The panel is shown: a hidden one keeps its stream but skips re-rendering turns. */
+  visible: boolean;
 }) {
   const workspace = useWorkspace();
   const agents = useAgents();
@@ -91,6 +112,7 @@ export function ChatArea({
             <ThreadTurns
               threadId={threadId}
               agentLabel={agents.find((a) => a.id === agentId)?.label ?? "The agent"}
+              visible={visible}
             />
           </ConversationContent>
           <ConversationScrollButton />
@@ -106,6 +128,7 @@ export function ChatArea({
                 projectId,
                 draft: fallbackDraft,
                 onDraft: setDraft,
+                onThreadStarted,
                 onThreadCreated,
               }
             : {
