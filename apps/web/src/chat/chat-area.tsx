@@ -75,7 +75,9 @@ export function ChatArea({
           </h1>
         </div>
       ) : (
-        <Conversation className="w-full min-h-0 flex-1">
+        // A thread opened with its history already in hand (a kept view) starts at the bottom at
+        // once: a smooth start would animate through every turn above it.
+        <Conversation className="w-full min-h-0 flex-1" initial="instant">
           <ConversationContent
             scrollClassName={TURN_SCROLL_CLASS}
             className="mx-auto w-full max-w-[768px] gap-8 px-6 @max-[480px]/panel:px-3"
