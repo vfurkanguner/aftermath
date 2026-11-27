@@ -418,9 +418,27 @@ test("three-chats-stream-side-by-side", async () => {
 
   const names = ["one", "two", "three"];
   const prompts = names.map((n) => `stream-slow ${n}`);
+  // Filled one by one, then sent from inside the page in one task: three sequential Playwright
+  // fill+click round trips measured the host's load (2001 ms once at load average ~13), not the
+  // app. The spread is the in-page time between the first and the last send click; what the test
+  // proves, all three streaming at once, is the overlap window below.
+  for (let i = 0; i < 3; i++) await inputIn(panelById(page, ids[i]!)).fill(prompts[i]!);
+  for (const id of ids) await expect(panelById(page, id).getByTestId("composer-send")).toBeEnabled();
   const t0 = Date.now();
-  for (let i = 0; i < 3; i++) await sendIn(panelById(page, ids[i]!), prompts[i]!);
-  const spread = Date.now() - t0;
+  const sent = await page.evaluate((panelIds) => {
+    const clickedAt: number[] = [];
+    for (const pid of panelIds) {
+      const send = document.querySelector<HTMLButtonElement>(
+        `[data-testid="chat-panel"][data-panel-id="${pid}"] [data-testid="composer-send"]`,
+      );
+      if (send === null || send.disabled) continue;
+      send.click();
+      clickedAt.push(performance.now());
+    }
+    return { clicked: clickedAt.length, spreadMs: clickedAt.length === 0 ? 0 : clickedAt.at(-1)! - clickedAt[0]! };
+  }, ids);
+  expect(sent.clicked).toBe(3);
+  const spread = sent.spreadMs;
   expect(spread).toBeLessThanOrEqual(SEND_SPREAD_MAX_MS);
 
   type Sample = { t: number; lens: number[]; statuses: (string | null)[] };
