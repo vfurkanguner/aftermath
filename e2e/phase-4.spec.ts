@@ -1050,23 +1050,23 @@ test("shortcuts-while-typing", async () => {
   evidence("shortcuts-while-typing", steps);
 });
 
-test("board-and-terminal-keys-unbound", async () => {
+test("board-key-unbound", async () => {
   const { launched, page } = await chatWithProject();
   const a = (await echoThread(page, "echo a")).threadId;
   await press(page, "Meta+Backslash");
   await expect(page.getByTestId("dock-group")).toHaveCount(2);
   const saved = await settledLayout(launched.dataDir, (row) => bodyNames(row, a) && panelCountOf(row) === 2);
   const before = await counts(page);
-  await screenshot(page, "board-and-terminal-keys-unbound", "before");
+  await screenshot(page, "board-key-unbound", "before");
 
+  // Phase 5 binds ⌘J (the terminal, its ruling 9); ⌘B stays unbound until the board phase.
   await press(page, "Meta+KeyB");
-  await press(page, "Meta+KeyJ");
   await page.waitForTimeout(UNBOUND_SETTLE_MS);
   const afterKeys = await counts(page);
   expect(afterKeys).toEqual(before);
   const rowAfterKeys = layoutRow(launched.dataDir);
   expect(rowAfterKeys?.body).toEqual(saved.body);
-  await screenshot(page, "board-and-terminal-keys-unbound", "after-keys");
+  await screenshot(page, "board-key-unbound", "after-keys");
 
   await page.getByTestId("open-board").click();
   await page.waitForTimeout(UNBOUND_SETTLE_MS);
@@ -1074,8 +1074,8 @@ test("board-and-terminal-keys-unbound", async () => {
   expect(afterBoard).toEqual(before);
   const rowAfterBoard = layoutRow(launched.dataDir);
   expect(rowAfterBoard?.body).toEqual(saved.body);
-  await screenshot(page, "board-and-terminal-keys-unbound", "after-board");
-  evidence("board-and-terminal-keys-unbound", {
+  await screenshot(page, "board-key-unbound", "after-board");
+  evidence("board-key-unbound", {
     before,
     afterKeys,
     afterBoard,
@@ -1506,7 +1506,6 @@ test("top-bar-shows-branch", async () => {
   await expect(panel.getByTestId("chat-branch")).toHaveText(/^detached @[0-9a-f]{7}$/);
   const detached = await panel.getByTestId("chat-branch").textContent();
   expect(detached).toBe(`detached @${git("rev-parse", "--short=7", "HEAD")}`);
-  await expect(page.getByTestId("chat-diff-stat")).toHaveCount(0);
   await screenshot(page, "top-bar-shows-branch", "detached");
   evidence("top-bar-shows-branch", { initial, feature: "feature/dock", detached });
 });

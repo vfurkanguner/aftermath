@@ -1,0 +1,25 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Edit",
+      "input": {
+        "file_path": "src/app.ts",
+        "old_string": "1",
+        "new_string": "2"
+      },
+      "output": "Edited src/app.ts",
+      "apply": [
+        {
+          "op": "write",
+          "path": "src/app.ts",
+          "text": "export const a = 2;\n"
+        }
+      ]
+    },
+    {
+      "type": "text",
+      "text": "Done."
+    }
+  ]
+}

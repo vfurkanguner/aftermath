@@ -1,0 +1,69 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": {
+        "file_path": "notes/a b.md",
+        "content": "# Notes\nfirst line\nsecond line\n"
+      },
+      "output": "Wrote notes/a b.md",
+      "apply": [
+        {
+          "op": "write",
+          "path": "notes/a b.md",
+          "text": "# Notes\nfirst line\nsecond line\n"
+        }
+      ]
+    },
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": {
+        "file_path": "assets/pixel.png",
+        "content": "(binary)"
+      },
+      "output": "Wrote assets/pixel.png",
+      "apply": [
+        {
+          "op": "write",
+          "path": "assets/pixel.png",
+          "base64": "iVBORw0KGgoAAAANSUhEUgAAAEAAAAAwCAIAAAAuKetIAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAUElEQVR4nO3PwQkAIBDAMAX3n/geDuEjCM0E7Z71t6MDXjWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaA1oDWgNaBdMyMButNgqpYAAAAASUVORK5CYII="
+        }
+      ]
+    },
+    {
+      "type": "tool",
+      "name": "Bash",
+      "input": {
+        "command": "mv src/app.ts src/main.ts"
+      },
+      "output": "Renamed src/app.ts to src/main.ts",
+      "apply": [
+        {
+          "op": "rename",
+          "from": "src/app.ts",
+          "to": "src/main.ts"
+        }
+      ]
+    },
+    {
+      "type": "tool",
+      "name": "Bash",
+      "input": {
+        "command": "rm src/gone.ts"
+      },
+      "output": "Removed src/gone.ts",
+      "apply": [
+        {
+          "op": "delete",
+          "path": "src/gone.ts"
+        }
+      ]
+    },
+    {
+      "type": "text",
+      "text": "Done."
+    }
+  ]
+}

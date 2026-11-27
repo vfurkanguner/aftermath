@@ -862,3 +862,152 @@ export function perfEvidence(
 ): void {
   perfReporter.evidence(test, { test, env: { ...perfEnv(), ...conditions }, rounds, metrics });
 }
+
+// ---------------------------------------------------------------- phase 5 (terminal and review)
+
+/*
+ * Phase 5's budgets (the plan's Global Constraints, the owner's own numbers). `budgets.json`
+ * carries the same numbers under its `"phase-5"` section; `recordPerf` checks that the two
+ * agree, so neither can drift alone.
+ */
+export const SERVER_LOOP_MAX_MS = 50;
+export const RENDERER_LONG_TASK_MAX_MS = 200;
+export const RENDERER_FRAME_P95_MS = 50;
+export const CYCLES = 50;
+export const LEAK_LISTENERS_SLACK = 10;
+export const LEAK_NODES_SLACK = 500;
+export const LEAK_HEAP_SLACK_BYTES = 8_388_608;
+export const SERVER_HEAP_SLACK_BYTES = 33_554_432;
+export const REVIEW_FIRST_PAINT_MAX_MS = 1000;
+export const REVIEW_DOM_NODES_MAX = 20_000;
+
+const PHASE_5 = "phase-5";
+const PHASE_5_PERF_FILE = resolve(here, "../artifacts", PHASE_5, "perf.json");
+
+export type PerfWindow = {
+  longTaskMaxMs: number;
+  longTasks: number;
+  frames: number;
+  frameP95Ms: number;
+  frameMaxMs: number;
+};
+
+/**
+ * A `longtask` observer and a rAF interval sampler, readable and resettable through
+ * `window.__perf`. Installed for every later document (`addInitScript`) and in the current one.
+ */
+export async function installPerfProbes(page: Page): Promise<void> {
+  const install = (): void => {
+    const w = window as unknown as { __perf?: unknown };
+    if (w.__perf !== undefined) return;
+    const state = { longTasks: [] as number[], intervals: [] as number[], last: 0 };
+    try {
+      new PerformanceObserver((list) => {
+        for (const e of list.getEntries()) state.longTasks.push(e.duration);
+      }).observe({ type: "longtask", buffered: false });
+    } catch {
+      // No longtask support: the window reads zero long tasks, never a fake value.
+    }
+    const tick = (t: number): void => {
+      if (state.last > 0) state.intervals.push(t - state.last);
+      state.last = t;
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+    w.__perf = {
+      reset: () => {
+        state.longTasks = [];
+        state.intervals = [];
+        state.last = 0;
+      },
+      read: () => {
+        const sorted = [...state.intervals].sort((a, b) => a - b);
+        const p95 = sorted.length === 0 ? 0 : sorted[Math.min(sorted.length - 1, Math.ceil(sorted.length * 0.95) - 1)]!;
+        return {
+          longTaskMaxMs: state.longTasks.length === 0 ? 0 : Math.max(...state.longTasks),
+          longTasks: state.longTasks.length,
+          frames: sorted.length,
+          frameP95Ms: p95,
+          frameMaxMs: sorted.length === 0 ? 0 : sorted[sorted.length - 1]!,
+        };
+      },
+    };
+  };
+  await page.addInitScript(install);
+  await page.evaluate(install);
+}
+
+export const resetPerf = (page: Page): Promise<void> =>
+  page.evaluate(() => (window as unknown as { __perf: { reset: () => void } }).__perf.reset());
+
+export const readPerf = (page: Page): Promise<PerfWindow> =>
+  page.evaluate(() => (window as unknown as { __perf: { read: () => PerfWindow } }).__perf.read());
+
+export type RendererCounters = { jsEventListeners: number; nodes: number; heapUsed: number };
+
+/** Two forced GCs, then the DOM counters and `JSHeapUsedSize`. */
+export async function rendererCounters(page: Page): Promise<RendererCounters> {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send("Performance.enable");
+    await cdp.send("HeapProfiler.collectGarbage");
+    await new Promise((r) => setTimeout(r, GC_GAP_MS));
+    await cdp.send("HeapProfiler.collectGarbage");
+    const dom = await cdp.send("Memory.getDOMCounters");
+    const { metrics } = await cdp.send("Performance.getMetrics");
+    const heapUsed = metrics.find((m) => m.name === "JSHeapUsedSize")?.value ?? Number.NaN;
+    return { jsEventListeners: dom.jsEventListeners, nodes: dom.nodes, heapUsed };
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+}
+
+export type ServerStats = {
+  loopDelayMaxMs: number;
+  loopDelayP99Ms: number;
+  heapUsedBytes: number;
+  rssBytes: number;
+  terminals: number;
+};
+
+/** `GetServerStats`; `reset` restarts the loop-delay histogram after this read. */
+export async function serverStats(page: Page, reset = false): Promise<ServerStats> {
+  const exit = await rawRpc(page, "GetServerStats", reset ? { reset: true } : {});
+  if (!exit.ok) throw new Error(`GetServerStats failed: ${exit.tag}`);
+  return exit.value as ServerStats;
+}
+
+type Phase5Budget = { max: number; unit?: string; hard?: boolean };
+
+/**
+ * Merges `{ values, budgets }` for `test` into `artifacts/phase-5/perf.json` and expects each
+ * value ≤ its budget. Each budget must equal `budgets.json`'s `"phase-5"` entry for
+ * `<test>.<metric>`: the constants above and the file cannot disagree.
+ */
+export function recordPerf(test: string, values: Record<string, number>, budgets: Record<string, number>): void {
+  const file = readJsonFile(BUDGETS_FILE) as Record<string, unknown>;
+  const section = (file[PHASE_5] ?? {}) as Record<string, Phase5Budget>;
+  const rows: Record<string, { value: number; budget: number; ok: boolean; unit?: string; hard: boolean }> = {};
+  for (const [metric, budget] of Object.entries(budgets)) {
+    const entry = section[`${test}.${metric}`];
+    expect(entry, `budgets.json "phase-5" has no ${test}.${metric}`).toBeDefined();
+    expect(entry!.max, `${test}.${metric}: budgets.json and perf.ts disagree`).toBe(budget);
+    const value = values[metric];
+    expect(typeof value === "number" && Number.isFinite(value), `${test}.${metric} was not measured`).toBe(true);
+    rows[metric] = {
+      value: value!,
+      budget,
+      ok: value! <= budget,
+      hard: entry!.hard === true,
+      ...(entry!.unit === undefined ? {} : { unit: entry!.unit }),
+    };
+  }
+  mkdirSync(dirname(PHASE_5_PERF_FILE), { recursive: true });
+  const before = existsSync(PHASE_5_PERF_FILE) ? (readJsonFile(PHASE_5_PERF_FILE) as Record<string, unknown>) : {};
+  const extra = Object.fromEntries(Object.entries(values).filter(([k]) => !(k in budgets)));
+  before[test] = { recordedAt: new Date().toISOString(), metrics: rows, measured: extra };
+  writeFileSync(PHASE_5_PERF_FILE, JSON.stringify(before, null, 2) + "\n");
+  for (const [metric, row] of Object.entries(rows)) {
+    expect.soft(row.value, `${test}.${metric} = ${row.value} over budget ≤ ${row.budget}`).toBeLessThanOrEqual(row.budget);
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": {
+        "file_path": "../outside-5e2a.txt",
+        "content": "outside\n"
+      },
+      "output": "Wrote ../outside-5e2a.txt",
+      "apply": [
+        {
+          "op": "write",
+          "path": "../outside-5e2a.txt",
+          "text": "outside\n"
+        }
+      ]
+    },
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": {
+        "file_path": "debug.log",
+        "content": "ignored\n"
+      },
+      "output": "Wrote debug.log",
+      "apply": [
+        {
+          "op": "write",
+          "path": "debug.log",
+          "text": "ignored\n"
+        }
+      ]
+    },
+    {
+      "type": "text",
+      "text": "Done."
+    }
+  ]
+}

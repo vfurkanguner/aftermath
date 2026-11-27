@@ -330,5 +330,119 @@
     "max": 0,
     "unit": "count",
     "hard": true
+  },
+  "phase-5": {
+    "$comment": "Phase 5 budgets (plan 2026-11-27-phase-5-terminal-diff, Global Constraints: the owner's own numbers, so every entry is hard). Keyed <test>.<metric>; e2e/helpers/perf.ts holds the same numbers as constants and recordPerf fails when the two disagree. Measured values land in e2e/artifacts/phase-5/perf.json.",
+    "terminal-flood-and-replay.serverLoopDelayMaxMs": {
+      "max": 50,
+      "unit": "ms",
+      "hard": true,
+      "note": "SERVER_LOOP_MAX_MS"
+    },
+    "terminal-flood-and-replay.rendererLongTaskMaxMs": {
+      "max": 200,
+      "unit": "ms",
+      "hard": true,
+      "note": "RENDERER_LONG_TASK_MAX_MS"
+    },
+    "terminal-flood-and-replay.rafIntervalP95Ms": {
+      "max": 50,
+      "unit": "ms",
+      "hard": true,
+      "note": "RENDERER_FRAME_P95_MS"
+    },
+    "terminal-flood-and-replay.serverHeapGrowthBytes": {
+      "max": 33554432,
+      "unit": "bytes",
+      "hard": true,
+      "note": "SERVER_HEAP_SLACK_BYTES: the bounded replay ring"
+    },
+    "terminal-flood-and-replay.replayBytes": {
+      "max": 262144,
+      "unit": "bytes",
+      "hard": true,
+      "note": "TERMINAL_SCROLLBACK_BYTES"
+    },
+    "terminal-open-close-50.terminalsAfter": {
+      "max": 0,
+      "unit": "count",
+      "hard": true
+    },
+    "terminal-open-close-50.pidsAlive": {
+      "max": 0,
+      "unit": "count",
+      "hard": true
+    },
+    "terminal-open-close-50.xtermsAfter": {
+      "max": 0,
+      "unit": "count",
+      "hard": true
+    },
+    "terminal-open-close-50.jsEventListenersGrowth": {
+      "max": 10,
+      "unit": "count",
+      "hard": true,
+      "note": "LEAK_LISTENERS_SLACK"
+    },
+    "terminal-open-close-50.nodesGrowth": {
+      "max": 500,
+      "unit": "count",
+      "hard": true,
+      "note": "LEAK_NODES_SLACK"
+    },
+    "terminal-open-close-50.heapUsedGrowthBytes": {
+      "max": 8388608,
+      "unit": "bytes",
+      "hard": true,
+      "note": "LEAK_HEAP_SLACK_BYTES"
+    },
+    "terminal-open-close-50.serverHeapGrowthBytes": {
+      "max": 33554432,
+      "unit": "bytes",
+      "hard": true,
+      "note": "SERVER_HEAP_SLACK_BYTES"
+    },
+    "diff-perf-budget.firstPaintMs": {
+      "max": 1000,
+      "unit": "ms",
+      "hard": true,
+      "note": "REVIEW_FIRST_PAINT_MAX_MS, measured with the machine otherwise idle (workers: 1)"
+    },
+    "diff-perf-budget.paneDomNodes": {
+      "max": 20000,
+      "unit": "count",
+      "hard": true,
+      "note": "REVIEW_DOM_NODES_MAX, shadow roots included, before any scroll"
+    },
+    "diff-perf-budget.mountedDiffHosts": {
+      "max": 299,
+      "unit": "count",
+      "hard": true,
+      "note": "fewer than the 300 files: virtualized"
+    },
+    "diff-perf-budget.patchBytesPeak": {
+      "max": 2097152,
+      "unit": "bytes",
+      "hard": true,
+      "note": "the client patch cache (DIFF_TOTAL_MAX_BYTES)"
+    },
+    "diff-perf-budget.serverLoopDelayMaxMs": {
+      "max": 50,
+      "unit": "ms",
+      "hard": true,
+      "note": "SERVER_LOOP_MAX_MS"
+    },
+    "diff-perf-budget.rendererLongTaskMaxMs": {
+      "max": 200,
+      "unit": "ms",
+      "hard": true,
+      "note": "RENDERER_LONG_TASK_MAX_MS"
+    },
+    "diff-perf-budget.nodesGrowthAfterClose": {
+      "max": 500,
+      "unit": "count",
+      "hard": true,
+      "note": "LEAK_NODES_SLACK"
+    }
   }
 }

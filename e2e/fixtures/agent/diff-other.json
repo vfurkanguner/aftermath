@@ -1,0 +1,24 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": {
+        "file_path": "src/other.ts",
+        "content": "export const other = 1;\n"
+      },
+      "output": "Wrote src/other.ts",
+      "apply": [
+        {
+          "op": "write",
+          "path": "src/other.ts",
+          "text": "export const other = 1;\n"
+        }
+      ]
+    },
+    {
+      "type": "text",
+      "text": "Done."
+    }
+  ]
+}
