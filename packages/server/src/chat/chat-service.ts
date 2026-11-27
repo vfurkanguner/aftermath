@@ -137,6 +137,8 @@ export interface ChatServiceShape {
     threadId: string,
     afterSeq: number,
   ) => Effect.Effect<Stream.Stream<ThreadEvent>, NotFound>;
+  /** Diagnostics: running turns, a count only. */
+  readonly stats: () => { readonly turns: number };
 }
 
 /** Every ChatRpcs procedure. DB failures surface as defects; the RPC layer maps them. */
@@ -495,6 +497,7 @@ export const chatServiceLayer = Layer.effect(
       Effect.map(getThread(threadId), () => hub.subscribe(threadId, afterSeq));
 
     return ChatService.of({
+      stats: () => ({ turns: turns.size }),
       getAgents: () => registry.list(),
       watchWorkspace: () =>
         hub

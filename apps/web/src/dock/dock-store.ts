@@ -258,4 +258,11 @@ const subscribe = (cb: () => void): (() => void) => {
   return () => listeners.delete(cb);
 };
 
+/** Diagnostics, counts only. */
+export const dockDiagnostics = (): {
+  claimedThreads: number;
+  pendingFocus: number;
+  listeners: number;
+} => ({ claimedThreads: claimedThreads.size, pendingFocus: pendingFocus.size, listeners: listeners.size });
+
 export const useDockState = (): DockState => useSyncExternalStore(subscribe, () => snapshot);

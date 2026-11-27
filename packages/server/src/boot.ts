@@ -40,6 +40,7 @@ export const boot = (env: NodeJS.ProcessEnv, launch: Launch): Effect.Effect<Boot
       dataDir: config.dataDir,
       version: config.version,
       scriptedAgentDir: config.scriptedAgentDir,
+      diagnostics: config.diagnostics,
       ...(launch.port === undefined ? {} : { port: launch.port }),
     });
     return { result: { type: "ready" as const, port }, close };

@@ -66,6 +66,13 @@ const stopAll = (): void => {
   }
 };
 
+/** Diagnostics, counts only: registered listeners, and those with a running fiber. */
+export const connectionDiagnostics = (): { registrations: number; running: number } => {
+  let running = 0;
+  for (const reg of registrations) if (reg.fiber !== null) running += 1;
+  return { registrations: registrations.size, running };
+};
+
 /**
  * Run `run` on every (re)connect; it is interrupted when the socket drops and
  * started again on the next connection. Returns a disposer.

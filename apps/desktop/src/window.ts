@@ -3,7 +3,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { RPC_PATH } from "@aftermath/contracts";
 import { app, BrowserWindow, dialog, shell } from "electron";
 import { CONFIG_CHANNEL, PICK_FOLDER_CHANNEL, type RendererConfig } from "./ipc.js";
-import type { ServerEndpoint } from "./server-process.js";
+import { diagnosticsEnabled, type ServerEndpoint } from "./server-process.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const BACKGROUND = "#0d0d0d";
@@ -23,7 +23,7 @@ const isWebLink = (url: string): boolean => {
     return false;
   }
 };
-const NO_CONFIG: RendererConfig = { serverUrl: "", token: "" };
+const NO_CONFIG: RendererConfig = { serverUrl: "", token: "", diagnostics: false };
 
 const errorPage = (title: string, message: string): string => {
   const escape = (s: string) =>
@@ -92,7 +92,11 @@ export const openWindow = async (
   // showing the app's own page, gets it (never the error page or any other URL;
   // webContents.ipc never sees other windows' messages).
   const config: RendererConfig = endpoint
-    ? { serverUrl: `ws://127.0.0.1:${endpoint.port}${RPC_PATH}`, token: endpoint.token }
+    ? {
+        serverUrl: `ws://127.0.0.1:${endpoint.port}${RPC_PATH}`,
+        token: endpoint.token,
+        diagnostics: diagnosticsEnabled(),
+      }
     : NO_CONFIG;
   win.webContents.ipc.on(CONFIG_CHANNEL, (event) => {
     const frame = event.senderFrame;

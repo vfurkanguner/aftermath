@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { DIAGNOSTICS_ENV } from "@aftermath/contracts";
 
 export const DEFAULT_DATA_DIR = join(homedir(), "Library", "Application Support", "Aftermath");
 export const LOOPBACK_HOST = "127.0.0.1";
@@ -16,6 +17,8 @@ export interface ServerConfig {
   readonly failBoot: boolean;
   /** Absolute fixtures dir of the scripted fake agent (E2E only); unset means the real SDK. */
   readonly scriptedAgentDir: string | undefined;
+  /** Serve `GetDiagnostics` (E2E only); the desktop strips the env in a packaged app. */
+  readonly diagnostics: boolean;
 }
 
 /** Per-launch values handed over by the entry point, never left in `process.env`. */
@@ -29,6 +32,7 @@ export const readConfig = (env: NodeJS.ProcessEnv): ServerConfig => ({
   version: env.AFTERMATH_VERSION || "0.0.0",
   failBoot: env.AFTERMATH_TEST_FAIL_BOOT === FAIL_BOOT_FLAG,
   scriptedAgentDir: env.AFTERMATH_TEST_SCRIPTED_AGENT || undefined,
+  diagnostics: env[DIAGNOSTICS_ENV] === "1",
 });
 
 /** Under the data dir: committed attachment files, `<id>.<ext>`. Created `0700`. */

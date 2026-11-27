@@ -108,6 +108,8 @@ export interface MediaGrantsShape {
     source: MediaSource,
   ) => Effect.Effect<MediaGrant, MediaUnavailable | NotFound | DbError>;
   readonly lookup: (cap: string) => Option.Option<GrantEntry>;
+  /** Diagnostics: live capabilities held. */
+  readonly size: () => number;
 }
 
 /**
@@ -351,6 +353,6 @@ export const mediaGrantsLayer = Layer.effect(
         ),
       );
 
-    return MediaGrants.of({ grant, lookup });
+    return MediaGrants.of({ grant, lookup, size: () => byKey.size });
   }),
 );

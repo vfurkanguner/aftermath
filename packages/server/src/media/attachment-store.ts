@@ -138,6 +138,8 @@ export interface AttachmentStoreShape {
   readonly unbindTurn: (turnId: string) => Effect.Effect<void>;
   /** Boot only, before the listener: partial uploads, expired pending rows, orphan files. */
   readonly collectGarbage: Effect.Effect<number>;
+  /** Diagnostics: in-progress uploads held. */
+  readonly uploadCount: () => number;
 }
 
 /** Attachment uploads and their files. DB failures in `discard`/`bind` surface as defects. */
@@ -482,6 +484,7 @@ export const attachmentStoreLayer = (dataDir: string) =>
         unbindTurn,
         collectGarbage,
         dropClient,
+        uploadCount: () => uploads.size,
       });
     }),
   );

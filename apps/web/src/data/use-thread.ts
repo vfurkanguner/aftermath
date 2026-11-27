@@ -66,6 +66,13 @@ export function useThread(threadId: string): ThreadView {
   return useSyncExternalStore(entry.subscribe, () => entry.view);
 }
 
+/** Diagnostics, counts only: folded views held, and those a component is using. */
+export const threadDiagnostics = (): { entries: number; live: number } => {
+  let live = 0;
+  for (const entry of entries.values()) if (entry.refs > 0) live += 1;
+  return { entries: entries.size, live };
+};
+
 /** How many turns the thread's folded view holds right now (0 when it was never opened). */
 export const turnCount = (threadId: string): number => entryFor(threadId).view.turns.length;
 

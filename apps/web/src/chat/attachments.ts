@@ -107,8 +107,23 @@ export interface AttachmentTray {
   trayError: string | null;
 }
 
+/** Diagnostics: preview URLs created minus revoked, and trays mounted and not yet closed. */
+let liveObjectUrls = 0;
+let liveTraySlots = 0;
+export const attachmentsDiagnostics = (): { traySlots: number; objectUrls: number } => ({
+  traySlots: liveTraySlots,
+  objectUrls: liveObjectUrls,
+});
+
+const createPreviewUrl = (file: File): string => {
+  liveObjectUrls += 1;
+  return URL.createObjectURL(file);
+};
+
 const revoke = (item: TrayItem): void => {
-  if (item.previewUrl !== "") URL.revokeObjectURL(item.previewUrl);
+  if (item.previewUrl === "") return;
+  URL.revokeObjectURL(item.previewUrl);
+  liveObjectUrls -= 1;
 };
 
 /**
@@ -125,6 +140,8 @@ interface TraySlot {
   listener: (() => void) | null;
   /** The composer is gone: nothing can show this tray again. */
   closed: boolean;
+  /** Counted in the diagnostics' live trays: from its first mount until it closes. */
+  counted: boolean;
 }
 
 const newSlot = (items: TrayItem[]): TraySlot => ({
@@ -133,6 +150,7 @@ const newSlot = (items: TrayItem[]): TraySlot => ({
   dropped: new Set(),
   listener: null,
   closed: false,
+  counted: false,
 });
 
 const disposeItem = (slot: TraySlot, item: TrayItem): void => {
@@ -247,7 +265,7 @@ export function useAttachmentTray(restored?: RestoredAttachments): AttachmentTra
         localId: nextLocalId(),
         name: file.name,
         size: file.size,
-        previewUrl: URL.createObjectURL(file),
+        previewUrl: createPreviewUrl(file),
         kind: kindOfFile(file),
         state: "uploading",
         error: null,
@@ -316,6 +334,10 @@ export function useAttachmentTray(restored?: RestoredAttachments): AttachmentTra
   // never sent. Deferred a microtask so a StrictMode remount (cleanup, then setup) discards nothing.
   useEffect(() => {
     mounted.current = true;
+    if (!slot.counted && !slot.closed) {
+      slot.counted = true;
+      liveTraySlots += 1;
+    }
     const listener = (): void => rerender((n) => n + 1);
     slot.listener = listener;
     // Uploads may have patched the slot between render and this effect.
@@ -330,6 +352,10 @@ export function useAttachmentTray(restored?: RestoredAttachments): AttachmentTra
         for (const item of itemsRef.current) dispose(item);
         slot.items = [];
         slot.closed = true;
+        if (slot.counted) {
+          slot.counted = false;
+          liveTraySlots -= 1;
+        }
       });
     };
   }, [dispose, itemsRef, slot]);

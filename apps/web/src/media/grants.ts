@@ -79,6 +79,14 @@ const mount = (key: string): (() => void) => {
   };
 };
 
+/** Diagnostics, counts only. */
+export const grantsDiagnostics = (): {
+  cached: number;
+  mounted: number;
+  inFlight: number;
+  listeners: number;
+} => ({ cached: cache.size, mounted: mounts.size, inFlight: inFlight.size, listeners: listeners.size });
+
 /** The same src with a fresh `r=`: React only reloads an element whose src changed. */
 const withRetry = (src: string): string => {
   const url = new URL(src);

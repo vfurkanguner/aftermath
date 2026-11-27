@@ -143,6 +143,8 @@ export class ApprovalGate extends Context.Service<
     ) => Effect.Effect<void, ApprovalNotPending>;
     /** Cancels every pending request of the thread (→ deny) and closes it for new ones. */
     readonly cancelAll: (threadId: string) => Effect.Effect<void>;
+    /** Diagnostics: counts only. */
+    readonly stats: () => { readonly pending: number; readonly openTurns: number };
   }
 >()("aftermath/ApprovalGate") {}
 
@@ -292,6 +294,12 @@ export const approvalGateLayer = Layer.effect(
         openTurns.set(threadId, turnId);
       });
 
-    return ApprovalGate.of({ beginTurn, approve, respond, cancelAll });
+    return ApprovalGate.of({
+      beginTurn,
+      approve,
+      respond,
+      cancelAll,
+      stats: () => ({ pending: pending.size, openTurns: openTurns.size }),
+    });
   }),
 );

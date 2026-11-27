@@ -3,7 +3,7 @@ import { CONFIG_CHANNEL, PICK_FOLDER_CHANNEL, type RendererConfig } from "./ipc.
 
 // Asked over IPC, not argv: a renderer's argv is visible to every local account via `ps`.
 const raw: unknown = ipcRenderer.sendSync(CONFIG_CHANNEL);
-const field = (key: keyof RendererConfig): string => {
+const field = (key: "serverUrl" | "token"): string => {
   if (typeof raw !== "object" || raw === null) return "";
   const value = (raw as Record<string, unknown>)[key];
   return typeof value === "string" ? value : "";
@@ -13,6 +13,13 @@ contextBridge.exposeInMainWorld("aftermath", {
   serverUrl: field("serverUrl"),
   token: field("token"),
 });
+
+// Test-only: present only when the main process says so (never in a packaged app). The
+// renderer installs its count-only diagnostics probe when it sees this; a separate global
+// so `window.aftermath` keeps exactly `serverUrl` and `token`.
+if (typeof raw === "object" && raw !== null && (raw as RendererConfig).diagnostics === true) {
+  contextBridge.exposeInMainWorld("aftermathDiagnostics", true);
+}
 
 // A separate global so `window.aftermath` keeps exactly `serverUrl` and `token`.
 contextBridge.exposeInMainWorld("aftermathShell", {

@@ -65,6 +65,10 @@ const nextMode = (m: PermissionMode): PermissionMode => (m === "auto" ? "ask" : 
 /** The `DataTransfer` type of a drag that carries files (a dock tab's drag does not). */
 const FILES_DRAG_TYPE = "Files";
 
+/** Diagnostics: mounted composers holding unsent text (a count, never the text). */
+let composersWithText = 0;
+export const composerDiagnostics = (): { keptText: number } => ({ keptText: composersWithText });
+
 /*
  * Unsent text and the attachment tray are plain component state: a dock panel's composer stays
  * mounted while its tab is hidden or dragged to another group, and closing the panel unmounts
@@ -83,6 +87,14 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
     return { text: unsentText ?? "", restored };
   });
   const [text, setText] = useState(initial.text);
+  const hasText = text !== "";
+  useEffect(() => {
+    if (!hasText) return;
+    composersWithText += 1;
+    return () => {
+      composersWithText -= 1;
+    };
+  }, [hasText]);
   const tray = useAttachmentTray(initial.restored);
   /**
    * A draft's first send is running: the composer is about to turn into the thread's, so a file

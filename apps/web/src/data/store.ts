@@ -154,6 +154,13 @@ export const discardUnsent = (threadId: string): void => {
   }
 };
 
+/** Diagnostics, counts only: store listeners and first-message hand-overs not yet taken. */
+export const storeDiagnostics = (): {
+  listeners: number;
+  unsentText: number;
+  unsentAttachments: number;
+} => ({ listeners: listeners.size, unsentText: unsent.size, unsentAttachments: unsentAttachments.size });
+
 /** The `attachmentIds` key only when there are ids, so a text-only send is unchanged on the wire. */
 const withAttachments = (ids: readonly string[] | undefined) =>
   ids !== undefined && ids.length > 0 ? { attachmentIds: [...ids] } : {};

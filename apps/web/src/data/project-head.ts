@@ -84,6 +84,9 @@ const subscribe = (projectId: string, cb: () => void): (() => void) => {
   };
 };
 
+/** Diagnostics: project heads held (an entry lives while a header shows it). */
+export const projectHeadDiagnostics = (): number => entries.size;
+
 /** The project's git head: on mount, whenever `refreshKey` changes, and on every reconnect. */
 export const useProjectHead = (projectId: string, refreshKey: unknown): ProjectHead | null => {
   // Stable per project, so a re-render never drops and re-registers the reconnect listener.

@@ -14,6 +14,7 @@ import { GRACEFUL_SHUTDOWN_MS, LOOPBACK_HOST, RANDOM_PORT } from "./config.js";
 import { dbLayer } from "./db/client.js";
 import { makeAppHandlers } from "./handlers/app.js";
 import { chatHandlersLayer } from "./handlers/chat.js";
+import { makeDiagnosticsHandlers } from "./handlers/diagnostics.js";
 import { dockHandlersLayer } from "./handlers/dock.js";
 import { mediaHandlersLayer } from "./handlers/media.js";
 import { AttachmentStore, attachmentStoreLayer } from "./media/attachment-store.js";
@@ -33,6 +34,8 @@ export interface StartServerOptions {
   readonly version: string;
   /** Fixtures dir of the scripted fake agent; the Agent SDK when undefined. */
   readonly scriptedAgentDir: string | undefined;
+  /** Serve `GetDiagnostics`; when false it fails `NotFound`. */
+  readonly diagnostics: boolean;
   /** Fixed port to bind; a random free one when absent. */
   readonly port?: number;
 }
@@ -135,6 +138,11 @@ export const startServer = (
       chatHandlersLayer.pipe(Layer.provide(Layer.succeedContext(engine))),
       mediaHandlersLayer.pipe(Layer.provide(Layer.succeedContext(media))),
       dockHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
+      makeDiagnosticsHandlers(opts.diagnostics).pipe(
+        Layer.provide(Layer.succeedContext(engine)),
+        Layer.provide(Layer.succeedContext(media)),
+        Layer.provide(Layer.succeedContext(db)),
+      ),
     );
     const rpc = RpcServer.layerHttp({
       group: AftermathRpcs,

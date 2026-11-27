@@ -1,4 +1,10 @@
-import type { EventBody, ThreadEvent, ThreadStatus } from "@aftermath/contracts";
+import {
+  DIAGNOSTICS_RING,
+  type EventBody,
+  type ThreadEvent,
+  type ThreadStatus,
+  type Timing,
+} from "@aftermath/contracts";
 import { Context, Effect, Layer, PubSub, Semaphore, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import * as Events from "../db/events.js";
@@ -7,6 +13,64 @@ import * as Events from "../db/events.js";
 export type LockedAppend = (turnId: string, body: EventBody) => Effect.Effect<ThreadEvent>;
 
 const IDLE: ThreadStatus = "idle";
+const P50 = 0.5;
+const P95 = 0.95;
+
+/** A fixed-size ring of durations, overwritten in a circle: recording never allocates. */
+export interface TimingRing {
+  readonly record: (ms: number) => void;
+  /** Over the samples held (at most `DIAGNOSTICS_RING`); all zero when there are none. */
+  readonly timing: () => Timing;
+}
+
+export const makeTimingRing = (): TimingRing => {
+  const samples = new Float64Array(DIAGNOSTICS_RING);
+  let next = 0;
+  let held = 0;
+  const at = (sorted: Float64Array, q: number): number =>
+    sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] ?? 0;
+  return {
+    record: (ms) => {
+      samples[next] = ms;
+      next = (next + 1) % DIAGNOSTICS_RING;
+      if (held < DIAGNOSTICS_RING) held += 1;
+    },
+    timing: () => {
+      if (held === 0) return { count: 0, p50Ms: 0, p95Ms: 0, maxMs: 0 };
+      const sorted = samples.slice(0, held).sort();
+      return {
+        count: held,
+        p50Ms: at(sorted, P50),
+        p95Ms: at(sorted, P95),
+        maxMs: sorted[held - 1] ?? 0,
+      };
+    },
+  };
+};
+
+/** Runs `effect` and records its wall time in `ring` when it succeeds. */
+const timed = <A, E, R>(ring: TimingRing, effect: Effect.Effect<A, E, R>) =>
+  Effect.suspend(() => {
+    const start = performance.now();
+    return Effect.map(effect, (a) => {
+      ring.record(performance.now() - start);
+      return a;
+    });
+  });
+
+/** Counts and timings only: never a thread id or an event. */
+export interface ThreadHubStats {
+  readonly entries: number;
+  readonly subscribers: number;
+  readonly writers: number;
+  readonly statuses: number;
+  readonly appends: Timing;
+  readonly replays: {
+    readonly timing: Timing;
+    readonly lastRows: number;
+    readonly lastEvents: number;
+  };
+}
 
 /**
  * Per-thread write lock and live-event PubSub. Reference-counted: an entry is pruned
@@ -53,6 +117,8 @@ export class ThreadHub extends Context.Service<
     readonly workspaceChanged: Effect.Effect<void>;
     /** Emits `build` at once, then again after every workspace change. */
     readonly watchWorkspace: <A>(build: Effect.Effect<A>) => Stream.Stream<A>;
+    /** Diagnostics: O(entries), read-only. */
+    readonly stats: () => ThreadHubStats;
   }
 >()("aftermath/ThreadHub") {}
 
@@ -65,6 +131,10 @@ export const threadHubLayer = Layer.effect(
     const statuses = new Map<string, ThreadStatus>();
     // Each subscriber keeps at most one pending change: changes coalesce.
     const workspace = yield* PubSub.sliding<void>(1);
+    const appendTimes = makeTimingRing();
+    const replayTimes = makeTimingRing();
+    let lastReplayRows = 0;
+    let lastReplayEvents = 0;
 
     const prune = (threadId: string) => {
       const entry = entries.get(threadId);
@@ -109,7 +179,7 @@ export const threadHubLayer = Layer.effect(
     const lockedAppend =
       (threadId: string, entry: ThreadEntry): LockedAppend =>
       (turnId, body) =>
-        Events.append(threadId, turnId, body).pipe(
+        timed(appendTimes, Events.append(threadId, turnId, body)).pipe(
           Effect.provideContext(db),
           Effect.tap((event) => publishAll(entry, [event])),
         );
@@ -137,7 +207,9 @@ export const threadHubLayer = Layer.effect(
         sql
           .withTransaction(
             Effect.forEach(bodies, (body) =>
-              Events.append(threadId, turnId, body).pipe(Effect.provideContext(db)),
+              timed(appendTimes, Events.append(threadId, turnId, body)).pipe(
+                Effect.provideContext(db),
+              ),
             ),
           )
           .pipe(
@@ -156,7 +228,12 @@ export const threadHubLayer = Layer.effect(
           // Subscribe first, then read history: anything appended in between is in
           // both, and the seq filter drops the live copy.
           const subscription = yield* PubSub.subscribe(entry.pubsub);
-          const history = yield* Events.after(threadId, afterSeq).pipe(Effect.provideContext(db));
+          // Timed from the query to the end of decoding; rows and events are 1:1 today.
+          const history = yield* timed(replayTimes, Events.after(threadId, afterSeq)).pipe(
+            Effect.provideContext(db),
+          );
+          lastReplayRows = history.length;
+          lastReplayEvents = history.length;
           const lastSeq = history.at(-1)?.seq ?? afterSeq;
           return Stream.fromArray(history).pipe(
             Stream.concat(
@@ -193,6 +270,27 @@ export const threadHubLayer = Layer.effect(
         }),
       );
 
+    const stats = (): ThreadHubStats => {
+      let subscribers = 0;
+      let writers = 0;
+      for (const entry of entries.values()) {
+        subscribers += entry.subscribers;
+        writers += entry.writers;
+      }
+      return {
+        entries: entries.size,
+        subscribers,
+        writers,
+        statuses: statuses.size,
+        appends: appendTimes.timing(),
+        replays: {
+          timing: replayTimes.timing(),
+          lastRows: lastReplayRows,
+          lastEvents: lastReplayEvents,
+        },
+      };
+    };
+
     return ThreadHub.of({
       append,
       appendAll,
@@ -202,6 +300,7 @@ export const threadHubLayer = Layer.effect(
       setStatus,
       workspaceChanged,
       watchWorkspace,
+      stats,
     });
   }),
 );

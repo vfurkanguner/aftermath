@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { SERVER_READY, type SERVER_CONFIG } from "@aftermath/contracts";
+import { DIAGNOSTICS_ENV, SERVER_READY, type SERVER_CONFIG } from "@aftermath/contracts";
 import { Option, Schema } from "effect";
 import { app, utilityProcess, type UtilityProcess } from "electron";
 
@@ -18,6 +18,13 @@ const decodeReady = Schema.decodeUnknownOption(SERVER_READY);
 const TOKEN_ENV = "AFTERMATH_TOKEN";
 const FAIL_BOOT_ENV = "AFTERMATH_TEST_FAIL_BOOT";
 const SCRIPTED_AGENT_ENV = "AFTERMATH_TEST_SCRIPTED_AGENT";
+/** Lets a diagnostics run force a server GC. */
+const EXPOSE_GC_FLAG = "--expose-gc";
+const DIAGNOSTICS_ON = "1";
+
+/** Test-only diagnostics: never in a packaged app, whatever the environment says. */
+export const diagnosticsEnabled = (): boolean =>
+  !app.isPackaged && process.env[DIAGNOSTICS_ENV] === DIAGNOSTICS_ON;
 
 export interface ServerEndpoint {
   readonly port: number;
@@ -41,7 +48,7 @@ const serverMainPath = (): string => {
 
 /**
  * The child inherits the full environment (PATH/HOME for spawned CLIs) minus any token,
- * and minus the test-only boot-failure switch in a packaged app; AFTERMATH_VERSION wins.
+ * and minus the test-only switches in a packaged app; AFTERMATH_VERSION wins.
  */
 const childEnv = (version: string): Record<string, string> => {
   const env: Record<string, string> = {};
@@ -52,6 +59,7 @@ const childEnv = (version: string): Record<string, string> => {
   if (app.isPackaged) {
     delete env[FAIL_BOOT_ENV];
     delete env[SCRIPTED_AGENT_ENV];
+    delete env[DIAGNOSTICS_ENV];
   }
   return { ...env, AFTERMATH_VERSION: version };
 };
@@ -69,6 +77,7 @@ export const startServerProcess = (
     const child = utilityProcess.fork(serverMainPath(), [], {
       env: childEnv(version),
       stdio: "inherit",
+      ...(diagnosticsEnabled() ? { execArgv: [EXPOSE_GC_FLAG] } : {}),
     });
     const config: SERVER_CONFIG =
       port === undefined ? { type: "config", token } : { type: "config", token, port };
