@@ -1,10 +1,27 @@
 import { ReviewRpcs } from "@aftermath/contracts";
 import { Effect } from "effect";
+import { SqlClient } from "effect/sql";
+import { workingTreeDiff } from "../git/diff.js";
+import { diffBaseFor } from "../workdir.js";
+import { dbBoundary } from "./chat.js";
 
-const WIRED_LATER = "wired in Task 3";
-
-/** Compile shim: Task 3 replaces every handler. */
-export const reviewHandlersLayer = ReviewRpcs.toLayer({
-  GetDiffSummary: () => Effect.die(WIRED_LATER),
-  GetDiff: () => Effect.die(WIRED_LATER),
-});
+export const reviewHandlersLayer = ReviewRpcs.toLayer(
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const withSql = Effect.provideService(SqlClient.SqlClient, sql);
+    return {
+      GetDiffSummary: ({ threadId }: { threadId: string }) =>
+        diffBaseFor(threadId).pipe(
+          Effect.flatMap(({ workdir, base }) => workingTreeDiff(workdir, base, "summary")),
+          withSql,
+          dbBoundary("GetDiffSummary"),
+        ),
+      GetDiff: ({ threadId }: { threadId: string }) =>
+        diffBaseFor(threadId).pipe(
+          Effect.flatMap(({ workdir, base }) => workingTreeDiff(workdir, base, "full")),
+          withSql,
+          dbBoundary("GetDiff"),
+        ),
+    };
+  }),
+);
