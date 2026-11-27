@@ -1,16 +1,13 @@
 import type { AppInfo } from "@aftermath/contracts";
 import { Cause, Deferred, Duration, Effect } from "effect";
 import { useEffect, useState } from "react";
-import { rpcClient } from "./client";
+import { redact, rpcClient } from "./client";
 
 export type ServerStatus = "connecting" | "connected" | "disconnected";
 export interface AppInfoState {
   readonly status: ServerStatus;
   readonly info?: AppInfo;
 }
-
-/** Never let the per-launch token reach a log line. */
-const redact = (text: string): string => text.replace(/token=[^&\s"')]+/g, "token=<redacted>");
 
 const RECONNECT_EVERY = Duration.seconds(2);
 const CALL_TIMEOUT = Duration.seconds(3);

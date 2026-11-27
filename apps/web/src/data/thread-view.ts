@@ -112,7 +112,7 @@ export const foldThread = (view: ThreadView, e: ThreadEvent): ThreadView => {
         parts: mapPart(
           t.parts,
           (p) => p.kind === "tool" && p.toolCallId === body.toolCallId,
-          (p) => ({ ...p, output: body.output, isError: body.isError }) as PartView,
+          (p) => (p.kind === "tool" ? { ...p, output: body.output, isError: body.isError } : p),
         ),
       }));
     case "approval-request":
@@ -138,7 +138,7 @@ export const foldThread = (view: ThreadView, e: ThreadEvent): ThreadView => {
         parts: mapPart(
           t.parts,
           (p) => p.kind === "approval" && p.requestId === body.requestId,
-          (p) => ({ ...p, decision: body.decision }) as PartView,
+          (p) => (p.kind === "approval" ? { ...p, decision: body.decision } : p),
         ),
       }));
     case "usage":

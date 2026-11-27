@@ -24,10 +24,10 @@ const OPEN_TIMEOUT = Duration.seconds(3);
  * the call and the caller owns the reconnect policy. `onDisconnect` runs each time
  * the socket closes or fails to open, so a drop is seen at once, not on the next call.
  */
-export const rpcClient = <Rpcs extends Rpc.Any = RpcGroup.Rpcs<typeof AppRpcs>>(
+const buildClient = <Rpcs extends Rpc.Any>(
   config: AftermathConfig,
-  onDisconnect: Effect.Effect<void> = Effect.void,
-  group: RpcGroup.RpcGroup<Rpcs> = AppRpcs as unknown as RpcGroup.RpcGroup<Rpcs>,
+  onDisconnect: Effect.Effect<void>,
+  group: RpcGroup.RpcGroup<Rpcs>,
 ) =>
   Effect.gen(function* () {
     const protocol = RpcClient.layerProtocolSocket({ retryTransientErrors: false }).pipe(
@@ -44,3 +44,27 @@ export const rpcClient = <Rpcs extends Rpc.Any = RpcGroup.Rpcs<typeof AppRpcs>>(
     const context = yield* Layer.build(protocol);
     return yield* RpcClient.make(group).pipe(Effect.provideContext(context));
   });
+
+type ClientEffect<Rpcs extends Rpc.Any> = ReturnType<typeof buildClient<Rpcs>>;
+
+/** The `AppRpcs` client unless a group is passed. */
+export function rpcClient(
+  config: AftermathConfig,
+  onDisconnect?: Effect.Effect<void>,
+): ClientEffect<RpcGroup.Rpcs<typeof AppRpcs>>;
+export function rpcClient<Rpcs extends Rpc.Any>(
+  config: AftermathConfig,
+  onDisconnect: Effect.Effect<void>,
+  group: RpcGroup.RpcGroup<Rpcs>,
+): ClientEffect<Rpcs>;
+export function rpcClient(
+  config: AftermathConfig,
+  onDisconnect: Effect.Effect<void> = Effect.void,
+  group: unknown = AppRpcs,
+) {
+  return buildClient(config, onDisconnect, group as RpcGroup.RpcGroup<never>) as never;
+}
+
+/** Never let the per-launch token reach a log line. */
+export const redact = (text: string): string =>
+  text.replace(/token=[^&\s"')]+/g, "token=<redacted>");

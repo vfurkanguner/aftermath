@@ -52,13 +52,12 @@ export const startStore = (): void => {
   if (started) return;
   started = true;
   onConnected((client) =>
-    Effect.gen(function* () {
-      const agents = yield* client.GetAgents({});
-      set({ agents: [...agents] });
-      yield* Stream.runForEach(client.WatchWorkspace({}), (workspace) =>
-        Effect.sync(() => set({ workspace })),
-      );
-    }),
+    client.GetAgents({}).pipe(Effect.tap((agents) => Effect.sync(() => set({ agents: [...agents] })))),
+  );
+  onConnected((client) =>
+    Stream.runForEach(client.WatchWorkspace({}), (workspace) =>
+      Effect.sync(() => set({ workspace })),
+    ),
   );
   startConnection();
 };
@@ -72,9 +71,9 @@ const fail = (what: string, error: unknown): void => set({ error: `${what}: ${ta
 export const select = (selection: Selection): void => set({ selection, error: null });
 
 export const addProject = async (): Promise<void> => {
-  set({ error: null });
   const path = await window.aftermathShell?.pickFolder();
   if (!path) return;
+  set({ error: null });
   const r = await call((c) => c.AddProject({ path }));
   if (r.ok) {
     set({ selection: { kind: "draft", projectId: r.value.id } });
@@ -109,6 +108,7 @@ export interface StartThreadInput {
 
 export const startThread = async (input: StartThreadInput): Promise<string | null> => {
   set({ error: null });
+  const before = state.selection;
   const created = await call((c) =>
     c.CreateThread({
       projectId: input.projectId,
@@ -125,7 +125,8 @@ export const startThread = async (input: StartThreadInput): Promise<string | nul
   const threadId = created.value.id;
   const sent = await call((c) => c.SendMessage({ threadId, text: input.text }));
   if (!sent.ok) fail("Could not send message", sent.error);
-  set({ selection: { kind: "thread", threadId } });
+  // The thread stays even if the first send failed; only steal focus if the user has not moved.
+  if (state.selection === before) set({ selection: { kind: "thread", threadId } });
   return threadId;
 };
 
@@ -137,7 +138,8 @@ export const send = async (threadId: string, text: string): Promise<boolean> => 
 };
 
 export const interrupt = async (threadId: string): Promise<void> => {
-  await call((c) => c.InterruptTurn({ threadId }));
+  const r = await call((c) => c.InterruptTurn({ threadId }));
+  if (!r.ok) fail("Could not stop", r.error);
 };
 
 export const respond = async (

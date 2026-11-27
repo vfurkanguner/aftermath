@@ -1,5 +1,6 @@
 import { FolderIcon, LayoutDashboardIcon, PlusIcon, SquarePenIcon } from "lucide-react";
-import { useState } from "react";
+import type { Thread } from "@aftermath/contracts";
+import { useRef, useState } from "react";
 import {
   addProject,
   newChat,
@@ -30,11 +31,12 @@ function ThreadRow({
   thread,
   selected,
 }: {
-  thread: { id: string; title: string; status: string };
+  thread: Thread;
   selected: boolean;
 }) {
   const [editing, setEditing] = useState(false);
   const [invalid, setInvalid] = useState(false);
+  const pending = useRef(false);
   const stop = () => {
     setEditing(false);
     setInvalid(false);
@@ -49,9 +51,12 @@ function ThreadRow({
         onBlur={stop}
         onKeyDown={async (e) => {
           if (e.key === "Escape") return stop();
-          if (e.key !== "Enter") return;
+          if (e.key !== "Enter" || pending.current) return;
           const value = e.currentTarget.value;
-          const result = await rename(thread.id, value);
+          pending.current = true;
+          const result = await rename(thread.id, value).finally(() => {
+            pending.current = false;
+          });
           if (result === "invalid") setInvalid(true);
           else stop();
         }}

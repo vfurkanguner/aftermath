@@ -8,6 +8,7 @@ interface Entry {
   refs: number;
   dispose: (() => void) | null;
   listeners: Set<() => void>;
+  subscribe: (cb: () => void) => () => void;
 }
 
 const entries = new Map<string, Entry>();
@@ -15,7 +16,17 @@ const entries = new Map<string, Entry>();
 const entryFor = (threadId: string): Entry => {
   let e = entries.get(threadId);
   if (!e) {
-    e = { view: emptyThreadView, refs: 0, dispose: null, listeners: new Set() };
+    const listeners = new Set<() => void>();
+    e = {
+      view: emptyThreadView,
+      refs: 0,
+      dispose: null,
+      listeners,
+      subscribe: (cb) => {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      },
+    };
     entries.set(threadId, e);
   }
   return e;
@@ -52,11 +63,5 @@ const acquire = (threadId: string): (() => void) => {
 export function useThread(threadId: string): ThreadView {
   useEffect(() => acquire(threadId), [threadId]);
   const entry = entryFor(threadId);
-  return useSyncExternalStore(
-    (cb) => {
-      entry.listeners.add(cb);
-      return () => entry.listeners.delete(cb);
-    },
-    () => entry.view,
-  );
+  return useSyncExternalStore(entry.subscribe, () => entry.view);
 }
