@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { AppRpcs } from "./app.js";
 import { AgentId, AgentInfo, PermissionMode, Project, Thread, Workspace } from "./domain.js";
+import { DockRpcs } from "./dock.js";
 import { DbError, NotFound } from "./errors.js";
 import { NonNegativeInt, ThreadEvent } from "./events.js";
 import { AttachmentRejected, MediaRpcs } from "./media.js";
@@ -94,4 +95,4 @@ export const ChatRpcs = RpcGroup.make(
 );
 
 /** The group the server serves and the web client uses. */
-export const AftermathRpcs = AppRpcs.merge(ChatRpcs, MediaRpcs);
+export const AftermathRpcs = AppRpcs.merge(ChatRpcs, MediaRpcs, DockRpcs);

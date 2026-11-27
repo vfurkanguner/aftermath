@@ -14,6 +14,7 @@ import { GRACEFUL_SHUTDOWN_MS, LOOPBACK_HOST, RANDOM_PORT } from "./config.js";
 import { dbLayer } from "./db/client.js";
 import { makeAppHandlers } from "./handlers/app.js";
 import { chatHandlersLayer } from "./handlers/chat.js";
+import { dockHandlersLayer } from "./handlers/dock.js";
 import { mediaHandlersLayer } from "./handlers/media.js";
 import { AttachmentStore, attachmentStoreLayer } from "./media/attachment-store.js";
 import { filesRoute } from "./media/files-route.js";
@@ -133,6 +134,7 @@ export const startServer = (
       }),
       chatHandlersLayer.pipe(Layer.provide(Layer.succeedContext(engine))),
       mediaHandlersLayer.pipe(Layer.provide(Layer.succeedContext(media))),
+      dockHandlersLayer,
     );
     const rpc = RpcServer.layerHttp({
       group: AftermathRpcs,

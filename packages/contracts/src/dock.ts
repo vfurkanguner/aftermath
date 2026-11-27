@@ -1,0 +1,68 @@
+import { Schema } from "effect";
+import { Rpc, RpcGroup } from "effect/rpc";
+import { NonNegativeInt } from "./domain.js";
+import { DbError, NotFound } from "./errors.js";
+
+/*
+ * The dock: the saved panel layout and the project head shown in a panel header.
+ * Browser-safe: Schema and RPC definitions only.
+ */
+
+/** The one `layouts` row the app keeps. */
+export const LAYOUT_ID = "main";
+/** Bumped when the envelope or the panel params change shape. */
+export const LAYOUT_VERSION = 1;
+/** The largest serialized layout the server stores. */
+export const LAYOUT_MAX_BYTES = 262_144;
+/** Quiet time after the last layout change before the renderer saves. */
+export const LAYOUT_SAVE_DEBOUNCE_MS = 500;
+
+/**
+ * The only thing persisted per panel. Phases 5 and 6 add members (`terminal`, `diff`,
+ * `board`); a phase-5 chat panel gains `reviewOpen: optionalKey(Boolean)`.
+ */
+export const DockPanelParams = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("draft"), projectId: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("thread"),
+    projectId: Schema.String,
+    threadId: Schema.String,
+  }),
+]);
+export type DockPanelParams = typeof DockPanelParams.Type;
+
+/** A versioned envelope; `dockview` is dockview's `SerializedDockview`, opaque to the server. */
+export const DockLayout = Schema.Struct({
+  version: Schema.Literal(LAYOUT_VERSION),
+  dockview: Schema.Json,
+});
+export type DockLayout = typeof DockLayout.Type;
+
+export const ProjectHead = Schema.Union([
+  Schema.Struct({ state: Schema.Literal("branch"), name: Schema.String }),
+  /** `sha` is 7 hex characters. */
+  Schema.Struct({ state: Schema.Literal("detached"), sha: Schema.String }),
+  Schema.Struct({ state: Schema.Literal("no-git") }),
+  Schema.Struct({ state: Schema.Literal("missing") }),
+]);
+export type ProjectHead = typeof ProjectHead.Type;
+
+export class LayoutTooLarge extends Schema.TaggedError<LayoutTooLarge>()("LayoutTooLarge", {
+  bytes: NonNegativeInt,
+  max: NonNegativeInt,
+}) {}
+
+export const DockRpcs = RpcGroup.make(
+  /** `null` when nothing has been saved yet. */
+  Rpc.make("GetLayout", { payload: {}, success: Schema.NullOr(DockLayout), error: DbError }),
+  /** Replaces the `LAYOUT_ID` row. */
+  Rpc.make("SaveLayout", {
+    payload: { layout: DockLayout },
+    error: Schema.Union([LayoutTooLarge, DbError]),
+  }),
+  Rpc.make("GetProjectHead", {
+    payload: { projectId: Schema.String },
+    success: ProjectHead,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+);
