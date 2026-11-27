@@ -6,7 +6,7 @@ import {
   PromptInputTextarea,
   PromptInputTools,
 } from "@/components/ai-elements/prompt-input";
-import { useWorkspace } from "@/data/store";
+import { useHasProjects } from "@/data/store";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 const COLUMN_WIDTH = "max-w-[768px]";
@@ -14,7 +14,7 @@ const NO_PROJECT_HINT = "Add a project to start";
 const NO_CHAT_HINT = "Start a chat in a project";
 
 export function EmptyThread() {
-  const hasProjects = (useWorkspace()?.projects.length ?? 0) > 0;
+  const hasProjects = useHasProjects();
   return (
     <div data-testid="empty-thread" className="flex h-full min-h-0 w-full flex-1 flex-col items-center">
       <div className="flex flex-1 items-center justify-center">

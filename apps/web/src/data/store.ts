@@ -108,6 +108,8 @@ export const useThreadMeta = (threadId: string | null): Thread | undefined =>
 /** The workspace's record of a project (undefined when unknown); stable while it is unchanged. */
 export const useProject = (projectId: string): Project | undefined =>
   useWorkspaceRecord(projectId, (workspace, id) => workspace.projects.find((e) => e.project.id === id)?.project);
+/** Whether any project exists: a boolean snapshot, so other workspace emits re-render nothing. */
+export const useHasProjects = (): boolean => use((s) => (s.workspace?.projects.length ?? 0) > 0);
 export const useAgents = (): AgentInfo[] => use((s) => s.agents);
 export const useSidebarError = (): string | null => use((s) => s.error);
 

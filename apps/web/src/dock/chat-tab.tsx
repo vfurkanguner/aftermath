@@ -2,7 +2,7 @@ import { type DockPanelParams, decodeDockPanelParams } from "@aftermath/contract
 import type { IDockviewPanelHeaderProps } from "dockview-react";
 import { XIcon } from "lucide-react";
 import { type MouseEvent, useEffect, useState } from "react";
-import { useWorkspace } from "@/data/store";
+import { useThreadMeta } from "@/data/store";
 import { cn } from "@/lib/utils";
 
 const DRAFT_TITLE = "New chat";
@@ -10,7 +10,6 @@ const MIDDLE_BUTTON = 1;
 
 /** A dock tab: the thread's title (or `New chat`), its status dot and a close button. */
 export function ChatTab({ api, params }: IDockviewPanelHeaderProps<DockPanelParams>) {
-  const workspace = useWorkspace();
   const [active, setActive] = useState(api.isActive);
   useEffect(() => {
     setActive(api.isActive);
@@ -20,10 +19,7 @@ export function ChatTab({ api, params }: IDockviewPanelHeaderProps<DockPanelPara
 
   const p = decodeDockPanelParams(params);
   const threadId = p?.kind === "thread" ? p.threadId : undefined;
-  const thread =
-    threadId === undefined
-      ? undefined
-      : workspace?.projects.flatMap((e) => e.threads).find((t) => t.id === threadId);
+  const thread = useThreadMeta(threadId ?? null);
   // A thread converted a moment ago may not be in the workspace stream yet.
   const title = thread?.title ?? DRAFT_TITLE;
 

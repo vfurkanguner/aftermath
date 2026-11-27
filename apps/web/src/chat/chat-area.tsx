@@ -1,43 +1,14 @@
 import { DEFAULT_PERMISSION_MODE, type DockPanelParams } from "@aftermath/contracts";
-import { useMemo, useRef, useState } from "react";
+import { useState } from "react";
 import {
   Conversation,
   ConversationContent,
   ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
-import { useAgents, useWorkspace } from "@/data/store";
-import { useThread } from "@/data/use-thread";
+import { useAgents, useProject, useThreadMeta } from "@/data/store";
 import { ChatHeader } from "./chat-header";
 import { Composer, type DraftValues } from "./composer";
-import { Turn } from "./turn";
-
-function ThreadTurns({
-  threadId,
-  agentLabel,
-  visible,
-}: {
-  threadId: string;
-  agentLabel: string;
-  visible: boolean;
-}) {
-  const view = useThread(threadId, visible);
-  // While hidden the turns shown stay frozen, so no markdown is rendered into a detached tree.
-  // The stream is released after `STREAM_RELEASE_DELAY_MS` hidden; showing the panel resumes
-  // it from the last folded seq and catches up.
-  const shown = useRef(view.turns);
-  if (visible) shown.current = view.turns;
-  const turns = shown.current;
-  return useMemo(
-    () => (
-      <>
-        {turns.map((turn) => (
-          <Turn key={turn.turnId} threadId={threadId} turn={turn} agentLabel={agentLabel} />
-        ))}
-      </>
-    ),
-    [turns, threadId, agentLabel],
-  );
-}
+import { TurnList } from "./turn-list";
 
 export function ChatArea({
   params,
@@ -51,17 +22,13 @@ export function ChatArea({
   /** The panel is shown: a hidden one skips re-rendering turns and later releases its stream. */
   visible: boolean;
 }) {
-  const workspace = useWorkspace();
   const agents = useAgents();
-  const entries = workspace?.projects ?? [];
   const [draft, setDraft] = useState<DraftValues | null>(null);
   const threadId = params.kind === "thread" ? params.threadId : null;
-  const thread =
-    threadId === null
-      ? undefined
-      : entries.flatMap((e) => e.threads).find((t) => t.id === threadId);
+  // Per-record selectors: a workspace emit that changes neither re-renders nothing here.
+  const thread = useThreadMeta(threadId);
   const projectId = params.projectId;
-  const project = entries.find((e) => e.project.id === projectId)?.project;
+  const project = useProject(projectId);
 
   const firstAgent = agents[0];
   const effectiveDraft: DraftValues | null =
@@ -110,7 +77,7 @@ export function ChatArea({
       ) : (
         <Conversation className="w-full min-h-0 flex-1">
           <ConversationContent className="mx-auto w-full max-w-[768px] gap-8 px-6 @max-[480px]/panel:px-3">
-            <ThreadTurns
+            <TurnList
               threadId={threadId}
               agentLabel={agents.find((a) => a.id === agentId)?.label ?? "The agent"}
               visible={visible}

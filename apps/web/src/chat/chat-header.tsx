@@ -1,4 +1,5 @@
 import type { AgentInfo, PermissionMode, ProjectHead } from "@aftermath/contracts";
+import { memo } from "react";
 import { Badge } from "@/components/ui/badge";
 import { useProjectHead } from "@/data/project-head";
 
@@ -13,8 +14,11 @@ const branchLabel = (head: ProjectHead | null): string | null => {
   return null;
 };
 
-/** The thin per-chat top bar: project, branch, agent · model, mode. */
-export function ChatHeader({
+/**
+ * The thin per-chat top bar: project, branch, agent · model, mode. Memoised: its props are the
+ * thread's and project's stable records, so a workspace emit that changes neither skips it.
+ */
+export const ChatHeader = memo(function ChatHeader({
   projectId,
   threadId,
   running,
@@ -65,4 +69,4 @@ export function ChatHeader({
       </Badge>
     </header>
   );
-}
+});

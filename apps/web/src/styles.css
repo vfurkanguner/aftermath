@@ -123,3 +123,14 @@
   content-visibility: auto;
   contain-intrinsic-size: auto 600px;
 }
+
+/*
+ * Inside the virtualized turn list every mounted turn renders in full. The list mounts only the
+ * turns near the viewport, each absolutely placed, so a stream no longer lays out the others,
+ * and the virtualizer must measure a turn's real height, not the placeholder: a turn that
+ * swapped 600 px for its real height on entering the viewport would move the view.
+ */
+[data-virtual-turns] [data-turn-state] {
+  content-visibility: visible;
+  contain-intrinsic-size: none;
+}

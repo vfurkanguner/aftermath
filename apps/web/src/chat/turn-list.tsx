@@ -1,0 +1,244 @@
+import type { TurnView } from "@/data/thread-view";
+import { useThread } from "@/data/use-thread";
+import { cn } from "@/lib/utils";
+import { defaultRangeExtractor, type Range, useVirtualizer } from "@tanstack/react-virtual";
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useStickToBottomContext } from "use-stick-to-bottom";
+import { Turn } from "./turn";
+
+/** A thread with at least this many turns renders only the turns near the viewport. */
+export const VIRTUALIZE_MIN_TURNS = 40;
+/** A turn's height before it has been measured. */
+export const ESTIMATED_TURN_PX = 480;
+/** Turns kept mounted beyond each edge of the viewport. */
+export const TURN_OVERSCAN = 4;
+/**
+ * The scroll position is read this long after a scroll event: `use-stick-to-bottom` decides
+ * whether the scroll escaped its lock in a 1 ms timer, and its verdict is what gets kept.
+ */
+const ESCAPE_VERDICT_DELAY_MS = 2;
+
+type StickContext = ReturnType<typeof useStickToBottomContext>;
+
+/** Where the reader was when the panel was last shown: escaped up to `top`, or following the bottom. */
+type KeptScroll = { top: number; escaped: boolean };
+
+const toBottom = (el: HTMLElement | null): void => {
+  if (el !== null) el.scrollTop = el.scrollHeight;
+};
+
+/**
+ * A hidden dock panel is detached from the document (`onlyWhenVisible`), which resets its
+ * scroll position and makes `use-stick-to-bottom` believe it is at the bottom again. While the
+ * panel is shown, this keeps where the reader was, so the re-show can put them back.
+ */
+function useKeptScroll(ctx: StickContext, visible: boolean): RefObject<KeptScroll | null> {
+  const kept = useRef<KeptScroll | null>(null);
+  const shown = useRef(visible);
+  useLayoutEffect(() => {
+    shown.current = visible;
+  }, [visible]);
+  useEffect(() => {
+    const el = ctx.scrollRef.current;
+    if (el === null) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onScroll = (): void => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        // A detached (hidden) panel reads as scrolled to 0: never keep that.
+        if (!shown.current || !el.isConnected || el.clientHeight === 0) return;
+        kept.current = { top: el.scrollTop, escaped: !ctx.state.isAtBottom };
+      }, ESCAPE_VERDICT_DELAY_MS);
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      clearTimeout(timer);
+    };
+  }, [ctx.scrollRef, ctx.state]);
+  return kept;
+}
+
+/**
+ * Runs `onShow` when a hidden panel is shown again (not on mount), before paint. A reader who
+ * had scrolled up is put back where they were and stays escaped from the bottom lock; the
+ * return value says whether that happened.
+ */
+function useReshow(ctx: StickContext, visible: boolean, kept: RefObject<KeptScroll | null>, onShow: (restored: boolean) => void) {
+  const wasVisible = useRef(visible);
+  const latest = useRef(onShow);
+  latest.current = onShow;
+  useLayoutEffect(() => {
+    const reshown = visible && !wasVisible.current;
+    wasVisible.current = visible;
+    if (!reshown) return;
+    const saved = kept.current;
+    let restored = false;
+    if (saved !== null && saved.escaped && ctx.scrollRef.current !== null) {
+      // Through the library's setter, so its scroll handler does not read this as the reader's own scroll.
+      ctx.state.scrollTop = saved.top;
+      ctx.stopScroll();
+      restored = true;
+    }
+    latest.current(restored);
+  }, [visible, ctx, kept]);
+}
+
+type ListProps = {
+  threadId: string;
+  agentLabel: string;
+  turns: TurnView[];
+  visible: boolean;
+  ctx: StickContext;
+  kept: RefObject<KeptScroll | null>;
+};
+
+/** Every turn, in flow (threads under `VIRTUALIZE_MIN_TURNS` turns). */
+function PlainTurns({ threadId, agentLabel, turns, visible, ctx, kept }: ListProps) {
+  // Following the bottom on a re-show is left to `use-stick-to-bottom`, as before.
+  useReshow(ctx, visible, kept, () => {});
+  return useMemo(
+    () => (
+      <>
+        {turns.map((turn) => (
+          <Turn key={turn.turnId} threadId={threadId} turn={turn} agentLabel={agentLabel} />
+        ))}
+      </>
+    ),
+    [turns, threadId, agentLabel],
+  );
+}
+
+/** Only the turns near the viewport, plus the last (possibly running) one. */
+function VirtualTurns({ threadId, agentLabel, turns, visible, ctx, kept }: ListProps) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const count = turns.length;
+  // `StickToBottom.Content` is the scroll element, its child the content: the list sits inside
+  // that. On the first commit the list's layout effects run before the scroll element's ref is
+  // attached (children commit first), so the list finds it from its own node until then.
+  const scrollElement = useCallback(
+    (): HTMLElement | null => ctx.scrollRef.current ?? listRef.current?.parentElement?.parentElement ?? null,
+    [ctx.scrollRef],
+  );
+
+  // Declared before the virtualizer, so its layout effects see the jumped position. History that
+  // arrives in bulk (the open, a replay chunk) is not animated through: a reader following the
+  // bottom is put there at once. A single new turn is left to the smooth follow.
+  const counted = useRef(0);
+  useLayoutEffect(() => {
+    const grew = count - counted.current;
+    counted.current = count;
+    if (grew > 1 && visible && !ctx.state.escapedFromLock) toBottom(scrollElement());
+  }, [count, visible, ctx, scrollElement]);
+
+  const getItemKey = useCallback((i: number) => turns[i]!.turnId, [turns]);
+  const rangeExtractor = useCallback((range: Range) => {
+    const indexes = defaultRangeExtractor(range);
+    const last = range.count - 1;
+    if (last >= 0 && indexes.at(-1) !== last) indexes.push(last);
+    return indexes;
+  }, []);
+  const virtualizer = useVirtualizer({
+    count,
+    getScrollElement: scrollElement,
+    estimateSize: () => ESTIMATED_TURN_PX,
+    overscan: TURN_OVERSCAN,
+    getItemKey,
+    rangeExtractor,
+    // Opening at the end: the first render already holds the last turns, not the first ones.
+    initialOffset: () => {
+      const el = ctx.scrollRef.current;
+      return el !== null && ctx.state.escapedFromLock ? el.scrollTop : count * ESTIMATED_TURN_PX;
+    },
+  });
+
+  // A measured height above the viewport shifts the view to keep the reader's turn still, as
+  // the virtualizer does by default: on a first measure for a turn starting above, later only
+  // for one wholly above and not while scrolling up. Never while following the bottom, though:
+  // `use-stick-to-bottom` pins the bottom then, and an adjustment written from the virtualizer's
+  // last-seen offset lands behind its animation, reads as a scroll up and breaks the follow.
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = (item, _delta, instance) => {
+    if (ctx.state.isAtBottom) return false;
+    const offset = instance.scrollOffset ?? 0;
+    return instance.itemSizeCache.has(item.key)
+      ? item.end <= offset && instance.scrollDirection !== "backward"
+      : item.start < offset;
+  };
+
+  // A scroll up that is not a wheel (the scrollbar, keys) escapes `use-stick-to-bottom` only in a
+  // timer that skips any scroll made while the content resized, and here the turns scrolled into
+  // view are measured (resized) at once, so the follow would pull the reader back down. Nothing
+  // else moves this list up while it follows the bottom (adjustments are off then, and a shrink
+  // lowers `scrollHeight`), so such a scroll is the reader's own and escapes at once.
+  useEffect(() => {
+    const el = ctx.scrollRef.current;
+    if (el === null) return;
+    let lastTop = el.scrollTop;
+    let lastHeight = el.scrollHeight;
+    const onScroll = (): void => {
+      const { scrollTop, scrollHeight } = el;
+      if (ctx.state.isAtBottom && el.isConnected && scrollTop < lastTop && scrollHeight >= lastHeight) ctx.stopScroll();
+      lastTop = scrollTop;
+      lastHeight = scrollHeight;
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => el.removeEventListener("scroll", onScroll);
+  }, [ctx.scrollRef, ctx.state, ctx.stopScroll]);
+
+  useReshow(ctx, visible, kept, (restored) => {
+    // Detaching the panel made the virtualizer drop its size observers for the mounted turns;
+    // the same nodes are still mounted, so they are observed (and measured) again.
+    const list = listRef.current;
+    if (list !== null) for (const node of list.querySelectorAll<HTMLElement>(":scope > [data-index]")) virtualizer.measureElement(node);
+    if (!restored) toBottom(scrollElement());
+  });
+
+  const items = virtualizer.getVirtualItems();
+  return (
+    <div ref={listRef} data-virtual-turns="" className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+      {items.map((item) => {
+        const turn = turns[item.index]!;
+        return (
+          <div
+            key={item.key}
+            data-index={item.index}
+            ref={virtualizer.measureElement}
+            // The list's 32 px gap between turns, inside each measured item.
+            className={cn("absolute top-0 left-0 w-full", item.index < count - 1 && "pb-8")}
+            style={{ transform: `translateY(${item.start}px)` }}
+          >
+            <Turn threadId={threadId} turn={turn} agentLabel={agentLabel} />
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * A thread's turns. Under `VIRTUALIZE_MIN_TURNS` turns every turn is in flow; from there on only
+ * the turns near the viewport are mounted (and a thread that crossed it stays virtualized).
+ */
+export function TurnList({
+  threadId,
+  agentLabel,
+  visible,
+}: {
+  threadId: string;
+  agentLabel: string;
+  visible: boolean;
+}) {
+  const view = useThread(threadId, visible);
+  // While hidden the turns shown stay frozen, so no markdown is rendered into a detached tree.
+  // The stream is released after `STREAM_RELEASE_DELAY_MS` hidden; showing the panel resumes
+  // it from the last folded seq and catches up.
+  const shown = useRef(view.turns);
+  if (visible) shown.current = view.turns;
+  const turns = shown.current;
+  const virtualized = useRef(false);
+  if (turns.length >= VIRTUALIZE_MIN_TURNS) virtualized.current = true;
+  const ctx = useStickToBottomContext();
+  const kept = useKeptScroll(ctx, visible);
+  const props: ListProps = { threadId, agentLabel, turns, visible, ctx, kept };
+  return virtualized.current ? <VirtualTurns {...props} /> : <PlainTurns {...props} />;
+}
