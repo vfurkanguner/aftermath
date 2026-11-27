@@ -66,7 +66,7 @@ export function MediaView({
           <img
             src={src}
             alt={alt}
-            style={{ maxWidth: ZOOM_MAX, maxHeight: ZOOM_MAX_H }}
+            style={{ width: ZOOM_MAX, height: ZOOM_MAX_H }}
             className="rounded-md object-contain"
           />
         </DialogContent>

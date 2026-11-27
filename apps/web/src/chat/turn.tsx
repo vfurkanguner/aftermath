@@ -5,7 +5,7 @@ import type { MediaSource, StoredAttachmentRef } from "@aftermath/contracts";
 import type { PartView, TurnState, TurnView } from "@/data/thread-view";
 import { useMemo, useState } from "react";
 import { code } from "@streamdown/code";
-import { AgentImage, AgentMediaProvider, AgentMediaStrip } from "@/media/agent-media";
+import { AgentImage, agentTextRemarkPlugins, AgentMediaProvider, AgentMediaStrip } from "@/media/agent-media";
 import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
 import { MediaView } from "@/media/media-view";
 import { ApprovalCard } from "./approval-card";
@@ -74,7 +74,7 @@ function Part({
       return (
         // Not resolved while its own text still streams, so a half-typed path is never requested.
         <AgentMediaProvider threadId={threadId} resolve={!streaming}>
-          <MessageResponse plugins={streamdownPlugins} components={agentImages}>
+          <MessageResponse plugins={streamdownPlugins} components={agentImages} remarkPlugins={agentTextRemarkPlugins}>
             {part.text}
           </MessageResponse>
           <AgentMediaStrip text={part.text} />

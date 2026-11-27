@@ -8,7 +8,7 @@ import {
   type ComponentProps,
   type ReactNode,
 } from "react";
-import { Streamdown } from "streamdown";
+import { Streamdown, defaultRemarkPlugins } from "streamdown";
 import { inlineCodeMediaPathsOfTree, localMediaPath, type MdNode } from "./detect";
 import { mediaLoadFailed, useMediaGrant } from "./grants";
 import { MediaView } from "./media-view";
@@ -51,10 +51,50 @@ export function TextOnlyImage({ src, alt }: ComponentProps<"img">) {
   );
 }
 
+/** A src harden accepts, carrying the original local path in `?p=`; never loaded as an image. */
+const HARDEN_PLACEHOLDER = "https://aftermath.invalid/local-image";
+const PLACEHOLDER_PARAM = "p";
+const HAS_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
+
+interface ImageNode extends MdNode {
+  url?: string;
+}
+
+const rewriteLocalImages = (node: ImageNode): void => {
+  if (node.type === "image" && typeof node.url === "string") {
+    // Only a schemeless path: remote, file: and every other scheme stay as harden judges them.
+    if (!HAS_SCHEME.test(node.url) && localMediaPath(node.url) !== null) {
+      node.url = `${HARDEN_PLACEHOLDER}?${PLACEHOLDER_PARAM}=${encodeURIComponent(node.url)}`;
+    }
+    return;
+  }
+  for (const child of node.children ?? []) rewriteLocalImages(child as ImageNode);
+};
+
+/** The original path a placeholder src carries, or the src itself when it is not one. */
+const originalSrc = (src: string): string => {
+  if (!src.startsWith(`${HARDEN_PLACEHOLDER}?`)) return src;
+  try {
+    return new URL(src).searchParams.get(PLACEHOLDER_PARAM) ?? "";
+  } catch {
+    return "";
+  }
+};
+
+/**
+ * rehype-harden rejects a bare relative URL and rewrites `./x` to `/x`. This remark step runs
+ * first: a schemeless local media path moves into a placeholder URL harden allows, so
+ * `AgentImage` gets the path exactly as the agent wrote it.
+ */
+export const agentTextRemarkPlugins = [
+  ...Object.values(defaultRemarkPlugins),
+  () => (tree: MdNode) => rewriteLocalImages(tree),
+];
+
 /** Streamdown's `components.img`: never an `<img>` with the agent's own `src`. */
 export function AgentImage(props: ComponentProps<"img">) {
   const ctx = useContext(Context);
-  const raw = typeof props.src === "string" ? props.src : "";
+  const raw = typeof props.src === "string" ? originalSrc(props.src) : "";
   const path = raw === "" ? null : localMediaPath(raw);
   const { grant, source } = useAgentPath(path);
   // Without a provider nothing can be granted: fail visibly as text.
