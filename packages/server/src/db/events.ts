@@ -1,28 +1,47 @@
 import { Effect, Schema } from "effect";
-import { SqlClient, SqlSchema } from "effect/sql";
+import { SqlClient } from "effect/sql";
 import { EventBody, NonNegativeInt, type ThreadEvent } from "@aftermath/contracts";
 
-const EventRow = Schema.Struct({
-  threadId: Schema.String,
-  seq: NonNegativeInt,
-  turnId: Schema.String,
-  at: Schema.String,
-  body: Schema.fromJsonString(EventBody),
-});
-
 const AfterRequest = Schema.Struct({ threadId: Schema.String, afterSeq: NonNegativeInt });
+const decodeAfterRequest = Schema.decodeUnknownEffect(AfterRequest);
+const decodeBody = Schema.decodeUnknownSync(Schema.fromJsonString(EventBody));
 
-const afterQuery = SqlSchema.findAll({
-  Request: AfterRequest,
-  Result: EventRow,
-  execute: ({ threadId, afterSeq }) =>
-    Effect.flatMap(SqlClient.SqlClient, (sql) =>
-      sql.unsafe(
-        `SELECT thread_id AS threadId, seq, turn_id AS turnId, at, body
-         FROM messages WHERE thread_id = ? AND seq > ? ORDER BY seq ASC`,
-        [threadId, afterSeq],
-      )),
-});
+/**
+ * Replay reads one row per event, and a long thread is mostly deltas (a 500-turn thread is about
+ * 69k rows, 66k of them deltas). A delta's body is `{type, partId, text}`, written by this server
+ * from a decoded `EventBody`, so SQLite extracts its two strings and the row skips `JSON.parse`
+ * and the schema decode; every other row is decoded in full. Rows come back as arrays (no
+ * per-row object), in this column order.
+ */
+const AFTER_SQL = `
+  SELECT seq, turn_id, at, type,
+    CASE WHEN type IN ('text-delta', 'reasoning-delta') THEN NULL ELSE body END,
+    CASE WHEN type IN ('text-delta', 'reasoning-delta') THEN json_extract(body, '$.partId') END,
+    CASE WHEN type IN ('text-delta', 'reasoning-delta') THEN json_extract(body, '$.text') END
+  FROM messages WHERE thread_id = ? AND seq > ? ORDER BY seq ASC`;
+
+type AfterRow = readonly [seq: unknown, turnId: unknown, at: unknown, type: unknown, body: unknown, partId: unknown, text: unknown];
+
+const toEvent = (threadId: string, row: AfterRow): ThreadEvent => {
+  const [seq, turnId, at, type, body, partId, text] = row;
+  if (
+    typeof seq !== "number" ||
+    !Number.isSafeInteger(seq) ||
+    seq < 0 ||
+    typeof turnId !== "string" ||
+    typeof at !== "string"
+  ) {
+    throw new Error(`messages row ${String(seq)} of thread ${threadId}: malformed seq/turn_id/at`);
+  }
+  if (type === "text-delta" || type === "reasoning-delta") {
+    // The cheap check for the trusted path: the two fields the schema would check are strings.
+    if (typeof partId !== "string" || typeof text !== "string") {
+      throw new Error(`messages row ${seq} of thread ${threadId}: malformed ${type} body`);
+    }
+    return { threadId, seq, turnId, at, body: { type, partId, text } };
+  }
+  return { threadId, seq, turnId, at, body: decodeBody(body) };
+};
 
 /** Assigns `seq = max + 1` and inserts in one transaction, so seqs are gapless per thread. */
 export const append = (threadId: string, turnId: string, body: EventBody) =>
@@ -44,8 +63,14 @@ export const append = (threadId: string, turnId: string, body: EventBody) =>
     return event;
   }).pipe(Effect.orDie);
 
+/** Persisted events with `seq > afterSeq`, in seq order. A row that does not decode is a defect. */
 export const after = (threadId: string, afterSeq: number) =>
-  afterQuery({ threadId, afterSeq }).pipe(Effect.orDie);
+  Effect.gen(function* () {
+    const request = yield* decodeAfterRequest({ threadId, afterSeq });
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql.unsafe(AFTER_SQL, [request.threadId, request.afterSeq]).values;
+    return yield* Effect.try(() => rows.map((row) => toEvent(request.threadId, row as unknown as AfterRow)));
+  }).pipe(Effect.orDie);
 
 interface OpenTurn {
   readonly threadId: string;
