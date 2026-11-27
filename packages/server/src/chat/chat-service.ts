@@ -35,6 +35,7 @@ import {
   DELTA_COALESCE_MAX_CHARS,
   DELTA_COALESCE_MS,
   coalesceAgentGroups,
+  makeToolCallLedger,
   makeWriteBarrier,
 } from "./coalesce.js";
 import { gitRoot } from "./git.js";
@@ -247,8 +248,11 @@ export const chatServiceLayer = Layer.effect(
             let captured: TerminalBody | undefined;
             /** Set when the group the Stop marker closed has been written: later output is dropped. */
             let stopped = false;
-            // The approval gate is a second writer: it waits for every event already emitted.
+            // The approval gate is a second writer. Its request waits for its own tool call to be
+            // stored (the ledger: an adapter may ask before the engine pulled the call), then for
+            // every event already pulled (the barrier).
             const barrier = makeWriteBarrier();
+            const calls = makeToolCallLedger();
             const ctx: TurnContext = {
               threadId,
               turnId,
@@ -257,7 +261,9 @@ export const chatServiceLayer = Layer.effect(
               resumeSessionId,
               input,
               approve: (ask) =>
-                barrier.drained.pipe(
+                calls.stored(ask.toolCallId).pipe(
+                  Effect.raceFirst(Deferred.await(turn.interruptRequested)),
+                  Effect.andThen(barrier.drained),
                   Effect.andThen(
                     Effect.suspend(() =>
                       turn.interrupted ? Effect.succeed("deny" as const) : gate.approve(threadId, turnId, ask),
@@ -276,6 +282,7 @@ export const chatServiceLayer = Layer.effect(
                   return Effect.void;
                 }
                 const persisted = hub.append(threadId, turnId, event);
+                if (event.type === "tool-call") return persisted.pipe(Effect.andThen(calls.wrote(event.toolCallId)));
                 return event.type === "session"
                   ? persisted.pipe(
                       Effect.andThen(Threads.setSessionId(threadId, event.sessionId).pipe(withDb)),
@@ -297,14 +304,18 @@ export const chatServiceLayer = Layer.effect(
               Stream.runForEach((group) =>
                 Effect.forEach(group.events, write, { discard: true }).pipe(
                   Effect.andThen(
-                    Effect.sync(() => {
+                    Effect.suspend(() => {
                       if (group.stopped) stopped = true;
+                      // After Stop's group or a terminal nothing more is stored: no ask may wait.
+                      return stopped || captured !== undefined ? calls.close : Effect.void;
                     }),
                   ),
                   Effect.andThen(barrier.wrote(group.size)),
                 ),
               ),
               Effect.exit,
+              // However the stream ended, no ask may wait for a call that will never be stored.
+              Effect.ensuring(calls.close),
             );
             return { exit, captured: captured as TerminalBody | undefined };
           });

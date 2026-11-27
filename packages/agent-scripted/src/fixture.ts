@@ -22,6 +22,11 @@ const ToolStep = Schema.Struct({
   input: Schema.Json,
   output: Schema.String,
   isError: Schema.optionalKey(Schema.Boolean),
+  /**
+   * The Claude SDK's order: the adapter asks for approval in the same tick as it emits the
+   * call, before the engine has pulled the call from the adapter's stream.
+   */
+  raceApproval: Schema.optionalKey(Schema.Boolean),
 });
 const FailStep = Schema.Struct({
   type: Schema.Literal("fail"),

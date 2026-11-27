@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { Deferred, Effect, Schema, Stream } from "effect";
+import { Deferred, Effect, Fiber, Schema, Stream } from "effect";
 import { AgentError, CLAUDE_MODELS } from "@aftermath/contracts";
 import type { AgentAdapter, AgentEvent, AgentInfo, TurnContext } from "@aftermath/contracts";
 import { DEFAULT_CHUNK_MS, DEFAULT_CHUNK_SIZE, Fixture } from "./fixture.js";
@@ -126,7 +126,13 @@ export const makeScriptedAdapter = (fixturesDir: string): AgentAdapter => {
                   : { type: "tool-result", toolCallId, output: DENIED_OUTPUT, isError: true },
             ),
           );
-        return Stream.concat(Stream.make(call), Stream.fromEffect(result));
+        if (step.raceApproval !== true) return Stream.concat(Stream.make(call), Stream.fromEffect(result));
+        // The ask starts (and runs until it suspends) before the call is handed to the engine.
+        return Stream.unwrap(
+          Effect.map(Effect.forkChild(result, { startImmediately: true }), (asked) =>
+            Stream.concat(Stream.make(call), Stream.fromEffect(Fiber.join(asked))),
+          ),
+        );
       }
       case "fail":
         return Stream.make({ type: "turn-failed", message: step.message } as AgentEvent);

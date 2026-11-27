@@ -173,6 +173,57 @@ export const makeWriteBarrier = (): WriteBarrier => {
 };
 
 /**
+ * Orders an approval after its own `tool-call`. The engine's write loop is the one writer of
+ * adapter events; it reports each `tool-call` it stored (`wrote`). An ask waits (`stored`) until
+ * the call it names is stored, so its `approval-request` can never precede the call, however the
+ * adapter buffers: the Claude SDK queues the call message and calls `canUseTool` in the same
+ * tick, before the engine has pulled the call. `close` (the stream ended, Stop, or a terminal)
+ * releases every waiter: nothing later will be written, and the ask then goes on as before.
+ */
+export interface ToolCallLedger {
+  /** The write loop stored this `tool-call`. */
+  readonly wrote: (toolCallId: string) => Effect.Effect<void>;
+  /** Completes once `toolCallId` is stored, or the ledger is closed. */
+  readonly stored: (toolCallId: string) => Effect.Effect<void>;
+  /** Nothing more will be stored: every waiter goes on. Idempotent. */
+  readonly close: Effect.Effect<void>;
+}
+
+export const makeToolCallLedger = (): ToolCallLedger => {
+  const written = new Set<string>();
+  const waiters = new Map<string, Array<Deferred.Deferred<void>>>();
+  let closed = false;
+  const release = (list: ReadonlyArray<Deferred.Deferred<void>> | undefined) =>
+    list === undefined ? Effect.void : Effect.forEach(list, (d) => Deferred.succeed(d, undefined), { discard: true });
+  return {
+    wrote: (toolCallId) =>
+      Effect.suspend(() => {
+        written.add(toolCallId);
+        const list = waiters.get(toolCallId);
+        waiters.delete(toolCallId);
+        return release(list);
+      }),
+    stored: (toolCallId) =>
+      Effect.suspend(() => {
+        if (closed || written.has(toolCallId)) return Effect.void;
+        const done = Deferred.makeUnsafe<void>();
+        const list = waiters.get(toolCallId);
+        if (list === undefined) waiters.set(toolCallId, [done]);
+        else list.push(done);
+        return Deferred.await(done);
+      }),
+    close: Effect.suspend(() => {
+      if (closed) return Effect.void;
+      closed = true;
+      const all = [...waiters.values()].flat();
+      waiters.clear();
+      written.clear();
+      return release(all);
+    }),
+  };
+};
+
+/**
  * Replay compaction: merges each run of adjacent persisted deltas with one turn, one part and
  * one kind into events of at most `maxChars` (a single longer row stays whole). Each merged
  * event carries the LAST `seq` and `at` of the rows it holds, so a client's `lastSeq` stays

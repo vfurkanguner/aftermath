@@ -1,0 +1,12 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Bash",
+      "input": { "command": "pnpm build" },
+      "output": "built 4 packages",
+      "raceApproval": true
+    },
+    { "type": "text", "text": "The build is done." }
+  ]
+}
