@@ -25,6 +25,15 @@ const BAR_RADIUS = 2;
 const MIN_BAR_PX = 1;
 const GRID_LINES = 3;
 const NICE_STEPS = [1, 2, 2.5, 5, 10] as const;
+const HALF_STEP = 2.5;
+/**
+ * Below these steps a 2.5 multiple has more decimals than its label shows (a cent, a token), so
+ * the tick would round away from its gridline: 2.5 is skipped there.
+ */
+const HALF_STEP_MIN: Readonly<Record<ChartMetric, number>> = { cost: 0.1, tokens: 10 };
+/** Today's non-colour cue: a short mark under its bar. */
+const TODAY_MARK_PX = 2;
+const TODAY_MARK_GAP_PX = 2;
 /** The smallest tick step per metric: a cent, a token. */
 const MIN_STEP: Readonly<Record<ChartMetric, number>> = { cost: 0.01, tokens: 1 };
 /** Before the first measurement. */
@@ -42,7 +51,8 @@ const niceStep = (max: number, metric: ChartMetric): number => {
   const raw = max / GRID_LINES;
   if (!(raw > 0)) return MIN_STEP[metric];
   const pow = 10 ** Math.floor(Math.log10(raw));
-  const step = (NICE_STEPS.find((s) => s * pow >= raw) ?? 10) * pow;
+  const step =
+    (NICE_STEPS.find((s) => s * pow >= raw && (s !== HALF_STEP || s * pow >= HALF_STEP_MIN[metric])) ?? 10) * pow;
   return Math.max(step, MIN_STEP[metric]);
 };
 
@@ -115,7 +125,7 @@ export function DailyChart({
   const tipLeft =
     active === null
       ? 0
-      : Math.min(Math.max(0, PAD_LEFT + band * (active + 0.5) - TOOLTIP_WIDTH / 2), width - TOOLTIP_WIDTH);
+      : Math.max(0, Math.min(PAD_LEFT + band * (active + 0.5) - TOOLTIP_WIDTH / 2, width - TOOLTIP_WIDTH));
 
   return (
     <div
@@ -180,6 +190,15 @@ export function DailyChart({
             />
           );
         })}
+        <rect
+          data-testid="usage-chart-today"
+          aria-hidden
+          x={PAD_LEFT + last * band + (band - barW) / 2}
+          y={baseY + TODAY_MARK_GAP_PX}
+          width={barW}
+          height={TODAY_MARK_PX}
+          className="fill-chart-bar-active"
+        />
         {daily.map((d, i) =>
           showXLabel(i, last) ? (
             <text
@@ -187,7 +206,7 @@ export function DailyChart({
               x={PAD_LEFT + band * (i + 0.5)}
               y={HEIGHT - 6}
               textAnchor={i === 0 ? "start" : i === last ? "end" : "middle"}
-              className="fill-text-muted text-[11px]"
+              className={cn("text-[11px]", i === last ? "fill-text font-medium" : "fill-text-muted")}
             >
               {formatDay(d.day)}
             </text>
@@ -198,7 +217,7 @@ export function DailyChart({
         <div
           data-testid="usage-chart-tooltip"
           className="pointer-events-none absolute top-0 flex flex-col gap-0.5 rounded-md border border-border bg-surface-2 px-2.5 py-1.5 text-xs text-text-muted shadow-lg"
-          style={{ left: tipLeft, width: TOOLTIP_WIDTH }}
+          style={{ left: tipLeft, width: Math.min(TOOLTIP_WIDTH, width) }}
         >
           <span className="text-text">{formatDay(shown.day)}</span>
           <span className="tabular-nums">{costText(shown.totals)}</span>

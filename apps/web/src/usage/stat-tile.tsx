@@ -38,15 +38,18 @@ export function Meter({
   /** The fill colour class. */
   readonly className: string;
 }) {
-  const pct = ratio === null ? 0 : Math.round(Math.min(1, Math.max(0, ratio)) * 100);
+  const track = "h-1 w-full overflow-hidden rounded-full bg-surface-2";
+  // A meter needs a value: with none, an empty track that is not announced as one.
+  if (ratio === null) return <div aria-hidden className={track} />;
+  const pct = Math.round(Math.min(1, Math.max(0, ratio)) * 100);
   return (
     <div
       role="meter"
       aria-label={label}
       aria-valuemin={0}
       aria-valuemax={100}
-      aria-valuenow={ratio === null ? undefined : pct}
-      className="h-1 w-full overflow-hidden rounded-full bg-surface-2"
+      aria-valuenow={pct}
+      className={track}
     >
       <div className={`h-full rounded-full ${className}`} style={{ width: `${pct}%` }} />
     </div>

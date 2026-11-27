@@ -45,6 +45,8 @@ export function BreakdownList({
       ) : (
         rows.map((r) => {
           const share = max > 0 ? measure(r.totals) / max : 0;
+          // Measured by cost, a row whose cost is unknown has no bar: its cost reads `—`, not zero.
+          const unmeasured = byCost && r.totals.costUsd === null;
           const body = (
             <>
               <div className="flex items-baseline gap-3 text-[13px]">
@@ -55,9 +57,13 @@ export function BreakdownList({
                 <span className="shrink-0 text-text-muted tabular-nums">{formatTokens(totalTokens(r.totals))}</span>
                 <span className="w-20 shrink-0 text-right text-text tabular-nums">{costText(r.totals)}</span>
               </div>
-              <div className="h-0.5 w-full rounded-full bg-surface-2">
-                <div className="h-full rounded-full bg-chart-bar" style={{ width: `${Math.round(share * 100)}%` }} />
-              </div>
+              {unmeasured ? (
+                <div data-share="unknown" className="h-0.5 w-full" />
+              ) : (
+                <div className="h-0.5 w-full rounded-full bg-surface-2">
+                  <div className="h-full rounded-full bg-chart-bar" style={{ width: `${Math.round(share * 100)}%` }} />
+                </div>
+              )}
             </>
           );
           const cls = "flex w-full flex-col gap-1.5 rounded-md px-2 py-1.5 text-left";

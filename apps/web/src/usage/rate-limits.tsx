@@ -1,5 +1,5 @@
 import type { RateLimitStatus } from "@aftermath/contracts";
-import { formatResetTime } from "@/data/usage";
+import { formatResetTime, useMinuteNow } from "@/data/usage";
 import { Meter } from "./stat-tile";
 
 const WINDOW_LABEL: Readonly<Record<string, string>> = {
@@ -77,10 +77,14 @@ function RateLimitRow({ limit, now }: { limit: RateLimitStatus; now: number }) {
   );
 }
 
-/** One row per plan window, as fresh as the last Claude turn. Nothing when there are none. */
-export function RateLimits({ limits }: { limits: ReadonlyArray<RateLimitStatus> }) {
+/**
+ * One row per plan window, as fresh as the last Claude turn. Nothing when there are none.
+ * Relative times re-render once a minute while the panel is visible (`useMinuteNow`), so a
+ * passed reset turns into `Reset since last update` without a new summary.
+ */
+export function RateLimits({ limits, visible }: { limits: ReadonlyArray<RateLimitStatus>; visible: boolean }) {
+  const now = useMinuteNow(visible && limits.length > 0);
   if (limits.length === 0) return null;
-  const now = Date.now();
   return (
     <div
       data-testid="usage-rate-limits"

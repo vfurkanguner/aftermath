@@ -1,5 +1,6 @@
-import type { UsageRange, UsageSummary, UsageTotals } from "@aftermath/contracts";
-import { useMemo, useState } from "react";
+import type { DockPanelParams, UsageRange, UsageSummary, UsageTotals } from "@aftermath/contracts";
+import type { IDockviewPanelProps } from "dockview-react";
+import { useEffect, useMemo, useState } from "react";
 import { useAgents } from "@/data/store";
 import { currentTimeZone, useUsageSummary } from "@/data/usage";
 import { openThread } from "@/dock/dock-store";
@@ -22,6 +23,7 @@ const METRICS: ReadonlyArray<{ readonly value: ChartMetric; readonly label: stri
 ];
 const NO_LIMITS_NOTE = "Plan limits appear after a Claude turn (claude.ai sign-in only).";
 const EMPTY_COPY = "No usage yet. Totals appear after an agent turn finishes.";
+const FAILED_COPY = "Could not load usage.";
 
 const tileTotals = (s: UsageSummary, range: UsageRange): UsageTotals =>
   range === "today" ? s.tiles.today : range === "7d" ? s.tiles.last7 : s.tiles.last30;
@@ -77,7 +79,7 @@ function UsageTile({ range, label, totals }: { range: UsageRange; label: string;
   );
 }
 
-function Body({ summary, range }: { summary: UsageSummary; range: UsageRange }) {
+function Body({ summary, range, visible }: { summary: UsageSummary; range: UsageRange; visible: boolean }) {
   const agents = useAgents();
   const [chosenMetric, setMetric] = useState<ChartMetric | null>(null);
   const hasKnownCost = summary.daily.some((d) => d.totals.turns > d.totals.unknownCostTurns);
@@ -129,7 +131,7 @@ function Body({ summary, range }: { summary: UsageSummary; range: UsageRange }) 
           </div>
         </StatTile>
       </div>
-      <RateLimits limits={summary.rateLimits} />
+      <RateLimits limits={summary.rateLimits} visible={visible} />
       {summary.tiles.last30.turns === 0 ? (
         <div
           data-testid="usage-empty"
@@ -170,10 +172,28 @@ function Body({ summary, range }: { summary: UsageSummary; range: UsageRange }) 
   );
 }
 
+/** Whether the dock shows the panel and the window is not hidden: the minute ticker runs only then. */
+function usePanelVisible(api: IDockviewPanelProps<DockPanelParams>["api"]): boolean {
+  const [panel, setPanel] = useState(api.isVisible);
+  const [page, setPage] = useState(() => document.visibilityState === "visible");
+  useEffect(() => {
+    setPanel(api.isVisible);
+    const sub = api.onDidVisibilityChange((e) => setPanel(e.isVisible));
+    const onPage = (): void => setPage(document.visibilityState === "visible");
+    document.addEventListener("visibilitychange", onPage);
+    return () => {
+      sub.dispose();
+      document.removeEventListener("visibilitychange", onPage);
+    };
+  }, [api]);
+  return panel && page;
+}
+
 /** The Usage dock panel: spend and tokens from Aftermath's own agent turns, live. */
-export function UsagePanel() {
+export function UsagePanel({ api }: IDockviewPanelProps<DockPanelParams>) {
   const [range, setRange] = useState<UsageRange>(DEFAULT_RANGE);
-  const { summary, state } = useUsageSummary(range);
+  const { summary, state, failed, retry } = useUsageSummary(range);
+  const visible = usePanelVisible(api);
   const timeZone = summary?.timeZone ?? currentTimeZone();
   return (
     <section
@@ -201,10 +221,26 @@ export function UsagePanel() {
             />
           </div>
         </header>
-        {summary === null ? (
-          <div className="py-10 text-center text-[13px] text-text-muted">Loading…</div>
+        {summary !== null ? (
+          <Body summary={summary} range={summary.range} visible={visible} />
+        ) : failed ? (
+          <div
+            data-testid="usage-error"
+            role="alert"
+            className="flex flex-col items-center gap-2 py-10 text-center text-[13px] text-text-muted"
+          >
+            <span>{FAILED_COPY}</span>
+            <button
+              type="button"
+              data-testid="usage-retry"
+              onClick={retry}
+              className="h-7 rounded-md bg-surface-2 px-3 text-[12px] text-text hover:bg-surface"
+            >
+              Retry
+            </button>
+          </div>
         ) : (
-          <Body summary={summary} range={summary.range} />
+          <div className="py-10 text-center text-[13px] text-text-muted">Loading…</div>
         )}
       </div>
     </section>
