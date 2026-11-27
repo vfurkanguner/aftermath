@@ -1,0 +1,165 @@
+import {
+  type AgentInfo,
+  type ApprovalDecision,
+  type PermissionMode,
+  type Workspace,
+  DEFAULT_PERMISSION_MODE,
+  titleFromPrompt,
+} from "@aftermath/contracts";
+import { Effect, Stream } from "effect";
+import { useSyncExternalStore } from "react";
+import { call, onConnected, startConnection } from "./connection";
+
+export type Selection =
+  | { kind: "none" }
+  | { kind: "draft"; projectId: string }
+  | { kind: "thread"; threadId: string };
+
+export interface StoreState {
+  workspace: Workspace | null;
+  agents: AgentInfo[];
+  selection: Selection;
+  error: string | null;
+}
+
+let state: StoreState = {
+  workspace: null,
+  agents: [],
+  selection: { kind: "none" },
+  error: null,
+};
+const listeners = new Set<() => void>();
+
+const set = (patch: Partial<StoreState>): void => {
+  state = { ...state, ...patch };
+  for (const l of listeners) l();
+};
+const subscribe = (cb: () => void): (() => void) => {
+  listeners.add(cb);
+  return () => listeners.delete(cb);
+};
+const use = <T>(pick: (s: StoreState) => T): T =>
+  useSyncExternalStore(subscribe, () => pick(state));
+
+export const useWorkspace = (): Workspace | null => use((s) => s.workspace);
+export const useAgents = (): AgentInfo[] => use((s) => s.agents);
+export const useSelection = (): Selection => use((s) => s.selection);
+export const useSidebarError = (): string | null => use((s) => s.error);
+
+let started = false;
+/** Opens the connection and the workspace/agents streams (idempotent). */
+export const startStore = (): void => {
+  if (started) return;
+  started = true;
+  onConnected((client) =>
+    Effect.gen(function* () {
+      const agents = yield* client.GetAgents({});
+      set({ agents: [...agents] });
+      yield* Stream.runForEach(client.WatchWorkspace({}), (workspace) =>
+        Effect.sync(() => set({ workspace })),
+      );
+    }),
+  );
+  startConnection();
+};
+
+const tagOf = (error: unknown): string =>
+  typeof error === "object" && error !== null && "_tag" in error
+    ? String((error as { _tag: unknown })._tag)
+    : "Error";
+const fail = (what: string, error: unknown): void => set({ error: `${what}: ${tagOf(error)}` });
+
+export const select = (selection: Selection): void => set({ selection, error: null });
+
+export const addProject = async (): Promise<void> => {
+  set({ error: null });
+  const path = await window.aftermathShell?.pickFolder();
+  if (!path) return;
+  const r = await call((c) => c.AddProject({ path }));
+  if (r.ok) {
+    set({ selection: { kind: "draft", projectId: r.value.id } });
+  } else if (tagOf(r.error) === "NotGitRepo") {
+    set({ error: `Not a git repository: ${path}` });
+  } else {
+    fail("Could not add project", r.error);
+  }
+};
+
+export const newChat = async (): Promise<void> => {
+  const { workspace, selection } = state;
+  const projects = workspace?.projects ?? [];
+  let projectId: string | undefined;
+  if (selection.kind === "draft") projectId = selection.projectId;
+  else if (selection.kind === "thread") {
+    projectId = projects.find((p) => p.threads.some((t) => t.id === selection.threadId))?.project
+      .id;
+  }
+  projectId ??= projects[0]?.project.id;
+  if (projectId === undefined) return addProject();
+  set({ selection: { kind: "draft", projectId }, error: null });
+};
+
+export interface StartThreadInput {
+  projectId: string;
+  agent: AgentInfo["id"];
+  model: string;
+  permissionMode?: PermissionMode;
+  text: string;
+}
+
+export const startThread = async (input: StartThreadInput): Promise<string | null> => {
+  set({ error: null });
+  const created = await call((c) =>
+    c.CreateThread({
+      projectId: input.projectId,
+      agent: input.agent,
+      model: input.model,
+      permissionMode: input.permissionMode ?? DEFAULT_PERMISSION_MODE,
+      title: titleFromPrompt(input.text),
+    }),
+  );
+  if (!created.ok) {
+    fail("Could not start chat", created.error);
+    return null;
+  }
+  const threadId = created.value.id;
+  const sent = await call((c) => c.SendMessage({ threadId, text: input.text }));
+  if (!sent.ok) fail("Could not send message", sent.error);
+  set({ selection: { kind: "thread", threadId } });
+  return threadId;
+};
+
+export const send = async (threadId: string, text: string): Promise<boolean> => {
+  set({ error: null });
+  const r = await call((c) => c.SendMessage({ threadId, text }));
+  if (!r.ok) fail("Could not send message", r.error);
+  return r.ok;
+};
+
+export const interrupt = async (threadId: string): Promise<void> => {
+  await call((c) => c.InterruptTurn({ threadId }));
+};
+
+export const respond = async (
+  threadId: string,
+  requestId: string,
+  decision: ApprovalDecision,
+): Promise<void> => {
+  const r = await call((c) => c.RespondToApproval({ threadId, requestId, decision }));
+  if (!r.ok && tagOf(r.error) !== "ApprovalNotPending") fail("Could not respond", r.error);
+};
+
+export type RenameResult = "ok" | "invalid" | "error";
+export const rename = async (threadId: string, title: string): Promise<RenameResult> => {
+  set({ error: null });
+  const r = await call((c) => c.RenameThread({ threadId, title }));
+  if (r.ok) return "ok";
+  if (tagOf(r.error) === "InvalidTitle") return "invalid";
+  fail("Could not rename", r.error);
+  return "error";
+};
+
+export const setMode = async (threadId: string, mode: PermissionMode): Promise<void> => {
+  const r = await call((c) => c.SetPermissionMode({ threadId, mode }));
+  if (!r.ok) fail("Could not change mode", r.error);
+};

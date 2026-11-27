@@ -1,4 +1,14 @@
-import { FolderIcon, LayoutDashboardIcon, SquarePenIcon } from "lucide-react";
+import { FolderIcon, LayoutDashboardIcon, PlusIcon, SquarePenIcon } from "lucide-react";
+import { useState } from "react";
+import {
+  addProject,
+  newChat,
+  rename,
+  select,
+  useSelection,
+  useSidebarError,
+  useWorkspace,
+} from "@/data/store";
 import type { AppInfoState } from "@/rpc/use-app-info";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -16,8 +26,75 @@ function statusText({ status, info }: AppInfoState): string {
   return "Disconnected";
 }
 
+function ThreadRow({
+  thread,
+  selected,
+}: {
+  thread: { id: string; title: string; status: string };
+  selected: boolean;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [invalid, setInvalid] = useState(false);
+  const stop = () => {
+    setEditing(false);
+    setInvalid(false);
+  };
+  if (editing) {
+    return (
+      <input
+        data-testid="thread-rename-input"
+        autoFocus
+        defaultValue={thread.title}
+        onFocus={(e) => e.currentTarget.select()}
+        onBlur={stop}
+        onKeyDown={async (e) => {
+          if (e.key === "Escape") return stop();
+          if (e.key !== "Enter") return;
+          const value = e.currentTarget.value;
+          const result = await rename(thread.id, value);
+          if (result === "invalid") setInvalid(true);
+          else stop();
+        }}
+        className={cn(
+          "ml-3 h-8 w-[calc(100%-0.75rem)] rounded-md border bg-surface px-2 text-sm text-text outline-none",
+          invalid ? "border-danger" : "border-border",
+        )}
+      />
+    );
+  }
+  return (
+    <button
+      type="button"
+      data-testid="thread-row"
+      data-thread-id={thread.id}
+      data-status={thread.status}
+      aria-current={selected ? "true" : undefined}
+      onClick={() => select({ kind: "thread", threadId: thread.id })}
+      onDoubleClick={() => setEditing(true)}
+      className={cn(
+        "ml-3 flex h-8 w-[calc(100%-0.75rem)] items-center gap-2 truncate rounded-md px-2 text-left text-sm text-text hover:bg-surface",
+        selected && "bg-surface",
+      )}
+    >
+      {thread.status !== "idle" ? (
+        <span
+          className={cn(
+            "size-1.5 shrink-0 rounded-full",
+            thread.status === "running" ? "bg-ok" : "bg-accent",
+          )}
+        />
+      ) : null}
+      <span className="truncate">{thread.title}</span>
+    </button>
+  );
+}
+
 export function Sidebar({ app }: { app: AppInfoState }) {
   const { info } = app;
+  const workspace = useWorkspace();
+  const selection = useSelection();
+  const error = useSidebarError();
+  const projects = workspace?.projects ?? [];
   return (
     <aside
       data-testid="sidebar"
@@ -27,6 +104,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
       <div className="no-drag flex flex-col gap-1 px-2 pt-1">
         <Button
           data-testid="new-chat"
+          onClick={() => void newChat()}
           variant="ghost"
           className="h-9 justify-start gap-2 px-3 text-text"
         >
@@ -44,14 +122,58 @@ export function Sidebar({ app }: { app: AppInfoState }) {
       </div>
 
       <div className="mt-5 flex min-h-0 flex-1 flex-col px-4">
-        <div className="text-xs font-medium tracking-wide text-text-muted">Projects</div>
-        <div
-          data-testid="projects-empty"
-          className="mt-3 flex items-center gap-2 text-sm text-text-muted"
-        >
-          <FolderIcon className="size-4" />
-          No projects yet
+        <div className="flex items-center justify-between">
+          <div className="text-xs font-medium tracking-wide text-text-muted">Projects</div>
+          <Button
+            data-testid="add-project"
+            variant="ghost"
+            size="icon"
+            aria-label="Add project"
+            onClick={() => void addProject()}
+            className="no-drag size-6 text-text-muted"
+          >
+            <PlusIcon className="size-4" />
+          </Button>
         </div>
+        {error ? (
+          <div data-testid="sidebar-error" className="mt-2 text-xs text-danger">
+            {error}
+          </div>
+        ) : null}
+        {projects.length === 0 ? (
+          <div
+            data-testid="projects-empty"
+            className="mt-3 flex items-center gap-2 text-sm text-text-muted"
+          >
+            <FolderIcon className="size-4" />
+            No projects yet
+          </div>
+        ) : (
+          <div className="no-drag mt-2 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto">
+            {projects.map(({ project, threads }) => (
+              <div key={project.id} className="flex flex-col gap-0.5">
+                <button
+                  type="button"
+                  data-testid="project-row"
+                  data-project-id={project.id}
+                  title={project.path}
+                  onClick={() => select({ kind: "draft", projectId: project.id })}
+                  className="flex h-8 items-center gap-2 rounded-md px-2 text-left text-sm font-medium text-text hover:bg-surface"
+                >
+                  <FolderIcon className="size-4 shrink-0 text-text-muted" />
+                  <span className="truncate">{project.name}</span>
+                </button>
+                {threads.map((t) => (
+                  <ThreadRow
+                    key={t.id}
+                    thread={t}
+                    selected={selection.kind === "thread" && selection.threadId === t.id}
+                  />
+                ))}
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="no-drag border-t border-border p-3">

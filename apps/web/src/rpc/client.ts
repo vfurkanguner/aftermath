@@ -1,6 +1,6 @@
 import { AppRpcs, RPC_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { Duration, Effect, Layer } from "effect";
-import { RpcClient, RpcSerialization } from "effect/rpc";
+import { type Rpc, RpcClient, type RpcGroup, RpcSerialization } from "effect/rpc";
 import { Socket } from "effect/socket";
 
 export interface AftermathConfig {
@@ -24,9 +24,10 @@ const OPEN_TIMEOUT = Duration.seconds(3);
  * the call and the caller owns the reconnect policy. `onDisconnect` runs each time
  * the socket closes or fails to open, so a drop is seen at once, not on the next call.
  */
-export const rpcClient = (
+export const rpcClient = <Rpcs extends Rpc.Any = RpcGroup.Rpcs<typeof AppRpcs>>(
   config: AftermathConfig,
   onDisconnect: Effect.Effect<void> = Effect.void,
+  group: RpcGroup.RpcGroup<Rpcs> = AppRpcs as unknown as RpcGroup.RpcGroup<Rpcs>,
 ) =>
   Effect.gen(function* () {
     const protocol = RpcClient.layerProtocolSocket({ retryTransientErrors: false }).pipe(
@@ -41,5 +42,5 @@ export const rpcClient = (
     // build it in a private scope that closes as soon as `make` returns, which
     // interrupts the protocol's forked socket loop before it ever dials.
     const context = yield* Layer.build(protocol);
-    return yield* RpcClient.make(AppRpcs).pipe(Effect.provideContext(context));
+    return yield* RpcClient.make(group).pipe(Effect.provideContext(context));
   });

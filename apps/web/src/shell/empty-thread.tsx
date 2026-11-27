@@ -6,12 +6,15 @@ import {
   PromptInputTextarea,
   PromptInputTools,
 } from "@/components/ai-elements/prompt-input";
+import { useWorkspace } from "@/data/store";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 const COLUMN_WIDTH = "max-w-[768px]";
-const SEND_DISABLED_HINT = "Agents arrive in phase 2";
+const NO_PROJECT_HINT = "Add a project to start";
+const NO_CHAT_HINT = "Start a chat in a project";
 
 export function EmptyThread() {
+  const hasProjects = (useWorkspace()?.projects.length ?? 0) > 0;
   return (
     <div data-testid="empty-thread" className="flex min-h-0 flex-1 flex-col items-center">
       <div className="flex flex-1 items-center justify-center">
@@ -38,7 +41,7 @@ export function EmptyThread() {
                     />
                   </span>
                 </TooltipTrigger>
-                <TooltipContent>{SEND_DISABLED_HINT}</TooltipContent>
+                <TooltipContent>{hasProjects ? NO_CHAT_HINT : NO_PROJECT_HINT}</TooltipContent>
               </Tooltip>
             </PromptInputFooter>
           </PromptInput>
