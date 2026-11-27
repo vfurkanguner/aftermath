@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { access, stat } from "node:fs/promises";
@@ -8,6 +9,7 @@ import {
   type NotFound,
   TERMINAL_DETACHED_TTL_MS,
   TERMINAL_INPUT_MAX_BYTES,
+  TERMINAL_INPUT_QUEUE_MAX_BYTES,
   TERMINAL_KILL_GRACE_MS,
   TERMINAL_MAX_COLS,
   TERMINAL_MAX_OPEN,
@@ -17,13 +19,14 @@ import {
   TERMINAL_PAUSE_BYTES,
   TERMINAL_RESUME_BYTES,
   TERMINAL_SCROLLBACK_BYTES,
+  TerminalBusy,
   type TerminalEvent,
   type TerminalInfo,
   TerminalInputTooLarge,
   TerminalNotFound,
   TerminalUnavailable,
 } from "@aftermath/contracts";
-import { type Cause, Context, Effect, Layer, Option, Queue, Schedule, Stream } from "effect";
+import { type Cause, Context, Effect, Layer, Queue, Schedule, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { type IDisposable, type IPty, spawn } from "node-pty";
 import { workdirFor } from "../workdir.js";
@@ -34,10 +37,20 @@ import { resolveShell } from "./shell.js";
  * Integrated-terminal PTYs. A PTY is full shell access as the owner, so:
  * - terminal input and output go nowhere but the PTY and the attach stream: never a log line,
  *   an error, or any other store (logs carry only the id, pid, exit code and counts);
- * - the shell's env never holds an `AFTERMATH_*` variable (`shellEnv`);
+ * - the shell's env never holds an `AFTERMATH_*` or `ELECTRON_*` variable (`shellEnv`);
  * - every PTY dies on close, on the reaper's TTL and on the layer's finalizer (server shutdown).
  *   A server that dies without its finalizer closes every PTY master with it, and the kernel's
- *   hangup reaches each shell.
+ *   hangup reaches each shell. Known gap (node-pty): a server SIGKILLed within milliseconds of an
+ *   open can leave that PTY's `spawn-helper` blocked in `open(slave)` before it has a controlling
+ *   tty, so no hangup reaches it; the next server's boot sweep (`sweepOrphanedHelpers`) kills it;
+ * - memory is bounded both ways: output pauses the PTY past `TERMINAL_PAUSE_BYTES` unacked, input
+ *   fails `TerminalBusy` past `TERMINAL_INPUT_QUEUE_MAX_BYTES` not yet taken by the PTY, and
+ *   ended terminals kept for replay are capped in count and bytes.
+ *
+ * Scope of "no orphans" (ruled expected, as in Terminal.app): close and the reaper signal the
+ * shell (SIGHUP, then SIGKILL after the grace). Plain `&` jobs die through the shell's HUP
+ * forwarding. `nohup`, `disown`, `setsid` daemons and children of a shell that ignores HUP are the
+ * owner's explicit choice to outlive the terminal and survive it.
  */
 
 const REAPER_EVERY = "10 seconds";
@@ -46,6 +59,13 @@ const SIGHUP = "SIGHUP";
 const SIGKILL = "SIGKILL";
 const SIGKILL_NUMBER = osConstants.signals.SIGKILL;
 const ESC = "\x1b";
+/** How often pending input is handed to node-pty once its own write queue has drained. */
+const INPUT_DRAIN_POLL_MS = 5;
+/** Ended terminals kept attachable for replay: the oldest are forgotten past either cap. */
+const RETAINED_EXITED_MAX = 16;
+const RETAINED_EXITED_BYTES = 2_097_152;
+/** After a SIGKILL, how long `close` waits for node-pty to reap the shell. */
+const KILL_REAP_WAIT_MS = 1_000;
 
 interface ExitInfo {
   readonly exitCode: number | null;
@@ -85,10 +105,29 @@ interface Entry {
   exit: ExitInfo | null;
   /** The shell's own exit report, even while `close` is waiting for it. */
   reported: ExitInfo | null;
-  closing: boolean;
+  /** Set by the first `close`: later closes (and the finalizer) wait on the same promise. */
+  closeDone: Promise<void> | null;
   readonly exited: Promise<void>;
   readonly markExited: () => void;
+  /** Input not yet handed to node-pty. */
+  input: string[];
+  /** Input accepted and not yet taken by the PTY: `input` plus what node-pty still holds. */
+  inputBytes: number;
+  /** The part of `inputBytes` handed to node-pty and not yet drained by it. */
+  handedBytes: number;
+  drainTimer: ReturnType<typeof setTimeout> | null;
 }
+
+/**
+ * node-pty 1.1.0 queues every `write` without bound (`CustomWriteStream._writeQueue`, retried on
+ * EAGAIN) and exposes no drain event. This narrow accessor is the only reach into its internals:
+ * the service hands it the next input only once that queue is empty, and empties it before a kill.
+ */
+interface PtyWriteInternals {
+  readonly _writeStream?: { readonly _writeQueue?: unknown[] };
+}
+const ptyWriteQueue = (pty: IPty): unknown[] | undefined =>
+  (pty as unknown as PtyWriteInternals)._writeStream?._writeQueue;
 
 export interface TerminalServiceShape {
   readonly open: (input: {
@@ -99,10 +138,11 @@ export interface TerminalServiceShape {
   }) => Effect.Effect<TerminalInfo, NotFound | TerminalUnavailable>;
   /** One `replay`, then live `data`, then `exit`. The last attach wins. */
   readonly attach: (terminalId: string) => Stream.Stream<TerminalEvent, TerminalNotFound>;
+  /** Fails `TerminalBusy` while the shell holds `TERMINAL_INPUT_QUEUE_MAX_BYTES` unread. */
   readonly write: (
     terminalId: string,
     data: string,
-  ) => Effect.Effect<void, TerminalNotFound | TerminalInputTooLarge>;
+  ) => Effect.Effect<void, TerminalNotFound | TerminalInputTooLarge | TerminalBusy>;
   readonly resize: (
     terminalId: string,
     cols: number,
@@ -112,7 +152,7 @@ export interface TerminalServiceShape {
   readonly close: (terminalId: string) => Effect.Effect<void>;
   /** Live PTYs only. */
   readonly list: Effect.Effect<ReadonlyArray<TerminalInfo>>;
-  /** Live PTYs, for `GetServerStats`. */
+  /** Live PTYs, including those still inside their close grace, for `GetServerStats`. */
   readonly count: () => number;
 }
 
@@ -207,18 +247,107 @@ const isAlive = (pid: number): boolean => {
 
 const log = (line: string): void => console.error(`[server] ${line}`);
 
+const LAUNCHD_PID = 1;
+const PS_TIMEOUT_MS = 5_000;
+const PS_MAX_BUFFER = 8_388_608;
+
+/**
+ * At boot: kill this install's `spawn-helper`s orphaned to launchd. One is left only when a
+ * previous server was SIGKILLed while that helper was still in `open(slave)` (before `exec` and
+ * before it had a controlling tty), where no hangup can reach it and it blocks forever. A live
+ * helper's parent is always its server, never launchd. Returns how many were killed.
+ */
+const sweepOrphanedHelpers = (): Promise<number> => {
+  const helper = helperPath();
+  if (helper === null) return Promise.resolve(0);
+  return new Promise((resolve) => {
+    execFile(
+      "ps",
+      ["-A", "-o", "pid=,ppid=,comm="],
+      { timeout: PS_TIMEOUT_MS, maxBuffer: PS_MAX_BUFFER },
+      (error, stdout) => {
+        if (error !== null) return resolve(0);
+        let killed = 0;
+        for (const line of stdout.split("\n")) {
+          const match = /^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(line);
+          if (match === null || Number(match[2]) !== LAUNCHD_PID || match[3] !== helper) continue;
+          try {
+            process.kill(Number(match[1]), SIGKILL);
+            killed += 1;
+          } catch {
+            // Gone already.
+          }
+        }
+        resolve(killed);
+      },
+    );
+  });
+};
+
 export const terminalServiceLayer: Layer.Layer<TerminalService, never, SqlClient.SqlClient> =
   Layer.effect(
     TerminalService,
     Effect.gen(function* () {
       const db = yield* Effect.context<SqlClient.SqlClient>();
-      /** Live terminals and ended ones still inside their TTL; `closing` ones are already gone. */
+      /** Live terminals, closing ones (until their shell is gone) and ended ones within TTL. */
       const entries = new Map<string, Entry>();
 
+      /** Every PTY that may still have a process: closing ones count toward the limit. */
       const liveCount = (): number => {
         let n = 0;
         for (const entry of entries.values()) if (entry.exit === null) n += 1;
         return n;
+      };
+
+      const scheduleDrain = (entry: Entry): void => {
+        entry.drainTimer ??= setTimeout(() => drainInput(entry), INPUT_DRAIN_POLL_MS);
+      };
+
+      /** Hands all pending input to node-pty once node-pty has written everything it holds. */
+      const drainInput = (entry: Entry): void => {
+        entry.drainTimer = null;
+        const pty = entry.pty;
+        if (pty === null) return;
+        const held = ptyWriteQueue(pty);
+        if (held !== undefined && held.length > 0) return scheduleDrain(entry);
+        entry.inputBytes -= entry.handedBytes;
+        entry.handedBytes = 0;
+        if (entry.input.length === 0) return;
+        const data = entry.input.join("");
+        entry.input = [];
+        entry.handedBytes = entry.inputBytes;
+        try {
+          pty.write(data);
+        } catch {
+          // The PTY closed under us; its exit arrives through `onExit`.
+        }
+        scheduleDrain(entry);
+      };
+
+      /** Before a kill and at the end: nothing more is written, so node-pty never hits EBADF. */
+      const stopInput = (entry: Entry): void => {
+        if (entry.drainTimer !== null) clearTimeout(entry.drainTimer);
+        entry.drainTimer = null;
+        entry.input = [];
+        entry.inputBytes = 0;
+        entry.handedBytes = 0;
+        const held = entry.pty === null ? undefined : ptyWriteQueue(entry.pty);
+        if (held !== undefined) held.length = 0;
+      };
+
+      /** Forgets the oldest ended terminals past `RETAINED_EXITED_MAX` or `RETAINED_EXITED_BYTES`. */
+      const enforceRetention = (): void => {
+        const ended = [...entries.values()]
+          .filter((entry) => entry.exit !== null && entry.closeDone === null)
+          .sort((a, b) => a.endedAt - b.endedAt);
+        let bytes = 0;
+        for (const entry of ended) bytes += entry.ringBytes;
+        while (ended.length > RETAINED_EXITED_MAX || bytes > RETAINED_EXITED_BYTES) {
+          const oldest = ended.shift();
+          if (oldest === undefined) break;
+          bytes -= oldest.ringBytes;
+          drop(oldest);
+        }
       };
 
       const resumeIfPaused = (entry: Entry): void => {
@@ -242,6 +371,7 @@ export const terminalServiceLayer: Layer.Layer<TerminalService, never, SqlClient
 
       /** The shell is over: release node-pty, tell the attachment, keep the ring for replay. */
       const end = (entry: Entry, exit: ExitInfo): void => {
+        stopInput(entry);
         for (const subscription of entry.subscriptions) subscription.dispose();
         entry.subscriptions = [];
         entry.pty = null;
@@ -272,7 +402,10 @@ export const terminalServiceLayer: Layer.Layer<TerminalService, never, SqlClient
         };
         entry.markExited();
         // A closing terminal is finished by `close`, which is waiting for this.
-        if (!entry.closing && entry.exit === null) end(entry, entry.reported);
+        if (entry.closeDone === null && entry.exit === null) {
+          end(entry, entry.reported);
+          enforceRetention();
+        }
       };
 
       const open: TerminalServiceShape["open"] = ({ projectId, threadId, cols, rows }) =>
@@ -305,7 +438,7 @@ export const terminalServiceLayer: Layer.Layer<TerminalService, never, SqlClient
           }
 
           const env = shellEnv(process.env);
-          const shell = resolveShell(env);
+          const shell = yield* Effect.promise(() => resolveShell(env));
           let pty: IPty;
           try {
             pty = spawn(shell.file, shell.args, {
@@ -345,15 +478,22 @@ export const terminalServiceLayer: Layer.Layer<TerminalService, never, SqlClient
             paused: false,
             exit: null,
             reported: null,
-            closing: false,
+            closeDone: null,
             exited,
             markExited,
+            input: [],
+            inputBytes: 0,
+            handedBytes: 0,
+            drainTimer: null,
           };
           entry.subscriptions = [
             pty.onData((data) => onData(entry, data)),
             pty.onExit(({ exitCode, signal }) => onExit(entry, exitCode, signal)),
           ];
           entries.set(terminalId, entry);
+          if (ptyWriteQueue(pty) === undefined) {
+            log(`terminal ${terminalId} input backpressure unavailable (node-pty internals)`);
+          }
           log(`terminal ${terminalId} opened (pid ${pty.pid})`);
           return entry.info;
         });
@@ -391,15 +531,16 @@ export const terminalServiceLayer: Layer.Layer<TerminalService, never, SqlClient
         Stream.unwrap(
           Effect.gen(function* () {
             const queue = yield* Queue.unbounded<Item, Cause.Done>();
-            const { entry, attachment, replay } = yield* Effect.acquireRelease(
+            const { entry, attachment, replay, previous } = yield* Effect.acquireRelease(
               // One synchronous block: the snapshot and the live registration see the same
               // output boundary, so replay + live is gapless and has no duplicate.
               Effect.suspend(() => {
                 const entry = entries.get(terminalId);
-                if (entry === undefined) return Effect.fail(new TerminalNotFound({ terminalId }));
-                const previous = entry.attachment;
+                if (entry === undefined || entry.closeDone !== null) {
+                  return Effect.fail(new TerminalNotFound({ terminalId }));
+                }
                 // Last attach wins: a moved or reloaded view may mount before the old one unmounts.
-                if (previous !== null) Queue.endUnsafe(previous.queue);
+                const previous = entry.attachment;
                 const attachment: Attachment = { queue, queuedBytes: 0 };
                 entry.attachment = attachment;
                 resumeIfPaused(entry);
@@ -412,7 +553,7 @@ export const terminalServiceLayer: Layer.Layer<TerminalService, never, SqlClient
                   Queue.offerUnsafe(queue, { _tag: "exit", exit: entry.exit });
                   Queue.endUnsafe(queue);
                 }
-                return Effect.succeed({ entry, attachment, replay });
+                return Effect.succeed({ entry, attachment, replay, previous });
               }),
               ({ entry, attachment }) =>
                 Effect.sync(() => {
@@ -424,32 +565,51 @@ export const terminalServiceLayer: Layer.Layer<TerminalService, never, SqlClient
                   Queue.shutdownUnsafe(attachment.queue);
                 }),
             );
+            if (previous !== null) {
+              // The replaced view gets nothing more: its unsent output is dropped, then it ends.
+              yield* Queue.clear(previous.queue).pipe(Effect.ignore);
+              Queue.endUnsafe(previous.queue);
+            }
             return Stream.make(replay).pipe(Stream.concat(live(entry, attachment)));
           }),
         );
 
       const write: TerminalServiceShape["write"] = (terminalId, data) =>
-        Effect.suspend((): Effect.Effect<void, TerminalNotFound | TerminalInputTooLarge> => {
-          const entry = entries.get(terminalId);
-          if (entry === undefined) return Effect.fail(new TerminalNotFound({ terminalId }));
-          const bytes = Buffer.byteLength(data);
-          if (bytes > TERMINAL_INPUT_MAX_BYTES) {
-            return Effect.fail(new TerminalInputTooLarge({ bytes, max: TERMINAL_INPUT_MAX_BYTES }));
-          }
-          // An ended shell still shown in its view: the keystroke has nowhere to go.
-          if (entry.pty === null) return Effect.void;
-          try {
-            entry.pty.write(data);
-          } catch {
-            // The PTY closed under us; its exit arrives through `onExit`.
-          }
-          return Effect.void;
-        });
+        Effect.suspend(
+          (): Effect.Effect<void, TerminalNotFound | TerminalInputTooLarge | TerminalBusy> => {
+            const entry = entries.get(terminalId);
+            if (entry === undefined || entry.closeDone !== null) {
+              return Effect.fail(new TerminalNotFound({ terminalId }));
+            }
+            const bytes = Buffer.byteLength(data);
+            if (bytes > TERMINAL_INPUT_MAX_BYTES) {
+              return Effect.fail(
+                new TerminalInputTooLarge({ bytes, max: TERMINAL_INPUT_MAX_BYTES }),
+              );
+            }
+            // An ended shell still shown in its view: the keystroke has nowhere to go.
+            if (entry.pty === null || bytes === 0) return Effect.void;
+            if (entry.inputBytes + bytes > TERMINAL_INPUT_QUEUE_MAX_BYTES) {
+              return Effect.fail(
+                new TerminalBusy({
+                  queuedBytes: entry.inputBytes,
+                  max: TERMINAL_INPUT_QUEUE_MAX_BYTES,
+                }),
+              );
+            }
+            entry.input.push(data);
+            entry.inputBytes += bytes;
+            if (entry.drainTimer === null) drainInput(entry);
+            return Effect.void;
+          },
+        );
 
       const resize: TerminalServiceShape["resize"] = (terminalId, cols, rows) =>
         Effect.suspend((): Effect.Effect<void, TerminalNotFound> => {
           const entry = entries.get(terminalId);
-          if (entry === undefined) return Effect.fail(new TerminalNotFound({ terminalId }));
+          if (entry === undefined || entry.closeDone !== null) {
+            return Effect.fail(new TerminalNotFound({ terminalId }));
+          }
           if (entry.pty === null) return Effect.void;
           try {
             entry.pty.resize(
@@ -462,43 +622,69 @@ export const terminalServiceLayer: Layer.Layer<TerminalService, never, SqlClient
           return Effect.void;
         });
 
+      /** Whether the shell's exit was reported within `ms`. */
+      const exitedWithin = async (entry: Entry, ms: number): Promise<boolean> => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const exited = await Promise.race([
+          entry.exited.then(() => true),
+          new Promise<boolean>((resolve) => {
+            timer = setTimeout(() => resolve(false), ms);
+          }),
+        ]);
+        clearTimeout(timer);
+        return exited;
+      };
+
+      /** SIGHUP, then SIGKILL after the grace. Plain promises: no fiber can cut the escalation. */
+      const shutDown = async (entry: Entry, pty: IPty): Promise<void> => {
+        const pid = entry.info.pid;
+        stopInput(entry);
+        try {
+          pty.kill(SIGHUP);
+        } catch {
+          // Already gone.
+        }
+        let exit = entry.reported;
+        if (!(await exitedWithin(entry, TERMINAL_KILL_GRACE_MS)) && isAlive(pid)) {
+          try {
+            process.kill(pid, SIGKILL);
+          } catch {
+            // It exited between the check and the kill.
+          }
+          // Until node-pty reaps it the killed shell is a zombie that `kill(pid, 0)` still sees;
+          // wait for the reap (bounded) so "close resolved" means "the pid is gone".
+          const reaped = await exitedWithin(entry, KILL_REAP_WAIT_MS);
+          exit =
+            reaped && entry.reported !== null
+              ? entry.reported
+              : { exitCode: null, signal: SIGKILL_NUMBER };
+        }
+        end(entry, exit ?? { exitCode: null, signal: null });
+        drop(entry);
+      };
+
+      // The entry stays in `entries` (counted toward the limit, hidden from `list`) until its
+      // shell is gone; a second close, the reaper and the finalizer all await the same promise.
       const close: TerminalServiceShape["close"] = (terminalId) =>
         Effect.suspend(() => {
           const entry = entries.get(terminalId);
           if (entry === undefined) return Effect.void;
-          entries.delete(terminalId);
-          const pty = entry.pty;
-          if (pty === null) {
-            drop(entry);
-            return Effect.void;
-          }
-          entry.closing = true;
-          const pid = entry.info.pid;
-          try {
-            pty.kill(SIGHUP);
-          } catch {
-            // Already gone.
-          }
-          return Effect.promise(() => entry.exited).pipe(
-            Effect.timeoutOption(TERMINAL_KILL_GRACE_MS),
-            Effect.map((outcome) => {
-              let exit = entry.reported;
-              if (Option.isNone(outcome) && isAlive(pid)) {
-                try {
-                  process.kill(pid, SIGKILL);
-                } catch {
-                  // It exited between the check and the kill.
-                }
-                exit = { exitCode: null, signal: SIGKILL_NUMBER };
-              }
-              end(entry, exit ?? { exitCode: null, signal: null });
+          if (entry.closeDone === null) {
+            const pty = entry.pty;
+            if (pty === null) {
               drop(entry);
-            }),
-          );
+              return Effect.void;
+            }
+            entry.closeDone = shutDown(entry, pty);
+          }
+          const done = entry.closeDone;
+          return Effect.promise(() => done);
         });
 
       const list: TerminalServiceShape["list"] = Effect.sync(() =>
-        [...entries.values()].filter((entry) => entry.exit === null).map((entry) => entry.info),
+        [...entries.values()]
+          .filter((entry) => entry.exit === null && entry.closeDone === null)
+          .map((entry) => entry.info),
       );
 
       // Closes a live PTY nobody attached to within the TTL (a reload with a stale layout, a
@@ -509,6 +695,7 @@ export const terminalServiceLayer: Layer.Layer<TerminalService, never, SqlClient
         for (const [terminalId, entry] of entries) {
           if (
             entry.attachment === null &&
+            entry.closeDone === null &&
             now - Math.max(entry.detachedAt, entry.endedAt) >= TERMINAL_DETACHED_TTL_MS
           ) {
             stale.push(terminalId);
@@ -517,10 +704,39 @@ export const terminalServiceLayer: Layer.Layer<TerminalService, never, SqlClient
         return Effect.forEach(stale, close, { concurrency: "unbounded", discard: true });
       });
       yield* reap.pipe(Effect.repeat(Schedule.spaced(REAPER_EVERY)), Effect.forkScoped);
+      yield* Effect.promise(sweepOrphanedHelpers).pipe(
+        Effect.tap((killed) =>
+          killed > 0
+            ? Effect.sync(() => log(`terminal sweep killed ${killed} orphaned spawn-helper(s)`))
+            : Effect.void,
+        ),
+        Effect.forkScoped,
+      );
 
-      // Server shutdown: every PTY at once, then wait for the grace kills.
+      // A process exit that skips the finalizer (an uncaught exception, a bare `process.exit`):
+      // `exit` listeners run synchronously, so each PTY that may still have a process gets a
+      // SIGKILL. A SIGKILL of the server itself runs nothing; the kernel's hangup on the PTY
+      // master ends the shells then.
+      const killAllNow = (): void => {
+        for (const entry of entries.values()) {
+          if (entry.exit === null) {
+            try {
+              process.kill(entry.info.pid, SIGKILL);
+            } catch {
+              // Already gone.
+            }
+          }
+        }
+      };
+      process.on("exit", killAllNow);
+
+      // Server shutdown: every PTY at once, including closes already in flight, then wait for
+      // the grace kills.
       yield* Effect.addFinalizer(() =>
-        Effect.forEach([...entries.keys()], close, { concurrency: "unbounded", discard: true }),
+        Effect.forEach([...entries.keys()], close, {
+          concurrency: "unbounded",
+          discard: true,
+        }).pipe(Effect.ensuring(Effect.sync(() => process.off("exit", killAllNow)))),
       );
 
       return {

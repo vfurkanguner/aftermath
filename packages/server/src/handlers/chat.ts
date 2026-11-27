@@ -24,7 +24,7 @@ export const dbBoundary =
     effect.pipe(Effect.catchDefect((defect) => toDbError(rpc, defect)));
 
 /** The stream form: a defect ends the stream with a typed DbError instead of a raw defect. */
-const dbBoundaryStream =
+export const dbBoundaryStream =
   (rpc: string) =>
   <A, E>(stream: Stream.Stream<A, E>): Stream.Stream<A, E | DbError> =>
     stream.pipe(Stream.catchDefect((defect) => Stream.fromEffect(toDbError(rpc, defect))));

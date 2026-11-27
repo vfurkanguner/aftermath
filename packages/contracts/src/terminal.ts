@@ -15,6 +15,8 @@ export const TERMINAL_PAUSE_BYTES = 131_072;
 /** Unacked output below which a paused PTY resumes. */
 export const TERMINAL_RESUME_BYTES = 32_768;
 export const TERMINAL_INPUT_MAX_BYTES = 65_536;
+/** Input accepted but not yet taken by the PTY; past it `WriteTerminal` fails `TerminalBusy`. */
+export const TERMINAL_INPUT_QUEUE_MAX_BYTES = 1_048_576;
 export const TERMINAL_MAX_OPEN = 16;
 /** How long a PTY with no attached view survives before it is reaped. */
 export const TERMINAL_DETACHED_TTL_MS = 60_000;
@@ -76,6 +78,12 @@ export class TerminalInputTooLarge extends Schema.TaggedError<TerminalInputTooLa
   { bytes: NonNegativeInt, max: NonNegativeInt },
 ) {}
 
+/** The shell is not reading its input fast enough: retry the same chunk once it drains. */
+export class TerminalBusy extends Schema.TaggedError<TerminalBusy>()("TerminalBusy", {
+  queuedBytes: NonNegativeInt,
+  max: NonNegativeInt,
+}) {}
+
 export const TerminalRpcs = RpcGroup.make(
   /** The shell starts in the project's workdir (`workdirFor`). `cols`/`rows` are bounded. */
   Rpc.make("OpenTerminal", {
@@ -95,12 +103,12 @@ export const TerminalRpcs = RpcGroup.make(
   Rpc.make("AttachTerminal", {
     payload: { terminalId: Schema.String },
     success: TerminalEvent,
-    error: TerminalNotFound,
+    error: Schema.Union([TerminalNotFound, DbError]),
     stream: true,
   }),
   Rpc.make("WriteTerminal", {
     payload: { terminalId: Schema.String, data: Schema.String },
-    error: Schema.Union([TerminalNotFound, TerminalInputTooLarge]),
+    error: Schema.Union([TerminalNotFound, TerminalInputTooLarge, TerminalBusy]),
   }),
   Rpc.make("ResizeTerminal", {
     payload: { terminalId: Schema.String, cols: Cols, rows: Rows },

@@ -5,6 +5,11 @@ import { TOKEN_ENV } from "./config.js";
 // the environment at once, so nothing this process spawns later can inherit it.
 // SERVER_READY goes to stdout as one JSON line; the promise resolves when the write
 // has been flushed, so an exit may follow.
+//
+// Standalone is a dev/test path only. Removing the variable does not erase the original exec
+// environment: on macOS any same-user process (a terminal's shell included, via `ps -E $PPID`)
+// can still read it. That is not an escalation, since such a process already runs as the owner;
+// the desktop app never uses this path (its token arrives over `parentPort`, never env or argv).
 const token = process.env[TOKEN_ENV];
 delete process.env[TOKEN_ENV];
 
