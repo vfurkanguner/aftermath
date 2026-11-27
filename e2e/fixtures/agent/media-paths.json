@@ -1,0 +1,8 @@
+{
+  "steps": [
+    {
+      "type": "text",
+      "text": "Screenshot: `{{cwd}}/shots/screen.png`\n\n![relative shot](shots/photo.jpg)\n\n![demo clip](shots/clip.webm)\n\nAlso as mp4: `shots/clip.mp4`"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "steps": [
+    {
+      "type": "text",
+      "text": "Outside: `{{cwd}}/../outside.png`\nEscape: `shots/escape.png`\nMissing: `shots/missing.png`\nFake: `shots/fake.png`\n\n![remote](https://example.com/remote.png)\n\n![loopback](http://127.0.0.1:9/probe.png)\n\n![file url](file:///etc/hosts.png)\n\n```text\n{{cwd}}/shots/screen.png\n```"
+    }
+  ]
+}

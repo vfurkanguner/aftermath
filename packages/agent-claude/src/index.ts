@@ -4,7 +4,9 @@ import {
   DEFAULT_MODEL_ID,
   type AgentAdapter,
   type AgentEvent,
+  type TurnAttachment,
   type TurnContext,
+  type TurnInput,
 } from "@aftermath/contracts";
 import type {
   CanUseTool,
@@ -13,6 +15,7 @@ import type {
   Query,
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
+import { readFile } from "node:fs/promises";
 import { Effect, Exit, Stream, type Schema } from "effect";
 import { makeMapState, mapSdkMessage } from "./map-messages.js";
 
@@ -80,10 +83,58 @@ const errorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
 
-async function* promptFor(text: string): AsyncGenerator<SDKUserMessage> {
+/** An image attachment with its bytes read (base64), ready to become an image block. */
+interface LoadedImage {
+  readonly mime: TurnAttachment["mime"];
+  readonly data: string;
+}
+
+/**
+ * Reads every image attachment's stored bytes at turn start. A failure names the
+ * attachment, never its path.
+ */
+const loadImages = (input: TurnInput): Effect.Effect<ReadonlyArray<LoadedImage>, AgentError> =>
+  Effect.forEach(
+    input.attachments.filter((a) => a.kind === "image"),
+    (a) =>
+      Effect.tryPromise({
+        try: async (): Promise<LoadedImage> => ({
+          mime: a.mime,
+          data: (await readFile(a.path)).toString("base64"),
+        }),
+        catch: () => new AgentError({ message: `Could not read attachment ${a.name}` }),
+      }),
+  );
+
+/**
+ * Images first (the Messages API recommendation), then one text block with the
+ * message text and a path line per video (Claude has no video block). Never an empty
+ * text block: the API rejects it.
+ */
+async function* promptFor(
+  input: TurnInput,
+  images: ReadonlyArray<LoadedImage>,
+): AsyncGenerator<SDKUserMessage> {
+  const content: Array<
+    | { type: "text"; text: string }
+    | {
+        type: "image";
+        source: { type: "base64"; media_type: LoadedImage["mime"]; data: string };
+      }
+  > = images.map((i) => ({
+    type: "image",
+    source: { type: "base64", media_type: i.mime, data: i.data },
+  }));
+  const lines = [
+    ...(input.text === "" ? [] : [input.text]),
+    ...input.attachments
+      .filter((a) => a.kind === "video")
+      .map((a) => `[Attached video "${a.name}": ${a.path}]`),
+  ];
+  if (lines.length > 0) content.push({ type: "text", text: lines.join("\n") });
   yield {
     type: "user",
-    message: { role: "user", content: [{ type: "text", text }] },
+    message: { role: "user", content } as SDKUserMessage["message"],
     parent_tool_use_id: null,
   };
 }
@@ -137,9 +188,19 @@ export const makeClaudeAdapter = (): AgentAdapter => {
   const running = new Map<string, RunningTurn>();
 
   const startTurn = (ctx: TurnContext): Stream.Stream<AgentEvent, AgentError> =>
-    Stream.unwrap(Effect.map(loadQuery(), (query) => runTurn(query, ctx)));
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const query = yield* loadQuery();
+        const images = yield* loadImages(ctx.input);
+        return runTurn(query, ctx, images);
+      }),
+    );
 
-  const runTurn = (query: QueryFn, ctx: TurnContext): Stream.Stream<AgentEvent, AgentError> =>
+  const runTurn = (
+    query: QueryFn,
+    ctx: TurnContext,
+    images: ReadonlyArray<LoadedImage>,
+  ): Stream.Stream<AgentEvent, AgentError> =>
     Stream.suspend(() => {
       const resuming = ctx.resumeSessionId !== null;
       /** A failure that says the resumed session is gone, while resuming: flagged for the engine. */
@@ -174,7 +235,7 @@ export const makeClaudeAdapter = (): AgentAdapter => {
 
       let q: Query;
       try {
-        q = query({ prompt: promptFor(ctx.input.text), options });
+        q = query({ prompt: promptFor(ctx.input, images), options });
       } catch (error) {
         return Stream.fail(classify(errorMessage(error)));
       }

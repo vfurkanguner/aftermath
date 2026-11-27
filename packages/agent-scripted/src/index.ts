@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { Deferred, Effect, Schema, Stream } from "effect";
 import { AgentError, CLAUDE_MODELS } from "@aftermath/contracts";
@@ -40,6 +41,25 @@ const loadFixture = (path: string): Effect.Effect<Fixture, AgentError> =>
     ),
   );
 
+const NO_ATTACHMENTS = "none";
+const ATTACHMENT_SEPARATOR = "; ";
+const SHA_PREFIX_HEX = 12;
+
+/** `<name> <mime> <size>B sha256:<12 hex>`: the hash is of the stored bytes, read now. */
+const describeAttachments = (
+  attachments: TurnContext["input"]["attachments"],
+): Effect.Effect<string, AgentError> =>
+  attachments.length === 0
+    ? Effect.succeed(NO_ATTACHMENTS)
+    : Effect.forEach(attachments, (a) =>
+        Effect.tryPromise({ try: () => readFile(a.path), catch: toError }).pipe(
+          Effect.map((bytes) => {
+            const sha = createHash("sha256").update(bytes).digest("hex").slice(0, SHA_PREFIX_HEX);
+            return `${a.name} ${a.mime} ${a.size}B sha256:${sha}`;
+          }),
+        ),
+      ).pipe(Effect.map((parts) => parts.join(ATTACHMENT_SEPARATOR)));
+
 const chunk = (text: string, size: number): ReadonlyArray<string> => {
   const points = Array.from(text);
   const parts: string[] = [];
@@ -69,7 +89,7 @@ export const makeScriptedAdapter = (fixturesDir: string): AgentAdapter => {
     vars: Readonly<Record<string, string>>,
   ): Stream.Stream<AgentEvent> => {
     const fill = (text: string): string =>
-      text.replace(/\{\{(prompt|sessionId|resumedFrom)\}\}/g, (_m, key: string) => vars[key] ?? "");
+      text.replace(/\{\{(prompt|sessionId|resumedFrom|cwd|attachments)\}\}/g, (_m, key: string) => vars[key] ?? "");
     switch (step.type) {
       case "text":
         return deltas(
@@ -129,7 +149,10 @@ export const makeScriptedAdapter = (fixturesDir: string): AgentAdapter => {
         }
         // A fresh session is named after the turn that opened it, so a replacement differs.
         const sessionId = ctx.resumeSessionId ?? `${SCRIPTED_SESSION_PREFIX}${ctx.turnId}`;
+        const attachments = yield* describeAttachments(ctx.input.attachments);
         const vars = {
+          cwd: ctx.cwd,
+          attachments,
           prompt: ctx.input.text,
           sessionId,
           resumedFrom: ctx.resumeSessionId ?? NO_RESUME,
