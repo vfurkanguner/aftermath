@@ -41,3 +41,7 @@ export const PENDING_TTL_MS = 86_400_000;
 export const UPLOAD_IDLE_MS = 600_000;
 /** Live media capabilities kept in memory; the least recently used is evicted past this. */
 export const MAX_GRANTS = 4096;
+/** In-progress uploads one server holds at once; Begin past this is rejected `too-many`. */
+export const MAX_PENDING_UPLOADS = 16;
+/** Total declared bytes of in-progress uploads (1 GiB); Begin past this is rejected `too-large`. */
+export const MAX_PENDING_UPLOAD_BYTES = 1_073_741_824;

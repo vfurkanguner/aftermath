@@ -3,7 +3,7 @@ import { FILE_CAP_PARAM, FILES_PATH } from "@aftermath/contracts";
 import { NodeStream } from "@effect/platform-node";
 import { Effect, Option } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
-import { MediaGrants, OPEN_FLAGS } from "./grants.js";
+import { MediaGrants, OPEN_FLAGS, provenAt } from "./grants.js";
 import { SNIFF_BYTES, sniffHead } from "./sniff.js";
 
 const HTTP_OK = 200;
@@ -84,6 +84,8 @@ const handler = (grants: MediaGrants["Service"]) => (request: HttpServerRequest.
     if (stats === null || !stats.isFile() || stats.dev !== entry.dev || stats.ino !== entry.ino) {
       return notFound();
     }
+    // The same proof as at grant time: the inode still sits at its symlink-free path, in a root.
+    if (provenAt(entry.realPath, stats, entry.confinement) !== "ok") return notFound();
 
     // Re-sniffed on every request: the bytes, not the grant, decide the type.
     const head = new Uint8Array(Math.min(SNIFF_BYTES, stats.size));

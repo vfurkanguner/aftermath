@@ -47,6 +47,12 @@ export const UPLOAD_CHUNK_BYTES = 524_288;
 export const maxBytesFor = (kind: MediaKind): number =>
   kind === "image" ? IMAGE_MAX_BYTES : VIDEO_MAX_BYTES;
 
+/**
+ * The longest attachment name the server stores, in UTF-16 code units. The server also
+ * strips NUL and other control characters; a longer name is cut, never rejected.
+ */
+export const ATTACHMENT_NAME_MAX = 255;
+
 /** File extensions an agent-mentioned path may carry to be treated as media. */
 export const MEDIA_PATH_EXTENSIONS = ["png", "jpg", "jpeg", "gif", "webp", "mp4", "webm"] as const;
 
@@ -128,6 +134,9 @@ export const MediaRpcs = RpcGroup.make(
   /**
    * Starts an upload; the returned id is also the upload id. `too-large` when
    * `size > maxBytesFor(kind)`, `unsupported-type` when `mime` is not a `MEDIA_TYPES` key.
+   * The server bounds in-progress uploads: `too-many` past its count limit, `too-large` past
+   * its total-bytes limit. `name` is stored without control characters, cut to
+   * `ATTACHMENT_NAME_MAX`.
    */
   Rpc.make("BeginAttachment", {
     payload: { name: Schema.String, mime: Schema.String, size: NonNegativeInt },

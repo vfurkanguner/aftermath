@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, realpathSync } from "node:fs";
+import { chmodSync, constants, mkdirSync, realpathSync } from "node:fs";
 import { appendFile, lstat, open, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  ATTACHMENT_NAME_MAX,
   AttachmentRejected,
   type AttachmentRef,
   type AttachmentRejectedReason,
@@ -19,7 +20,14 @@ import {
 } from "@aftermath/contracts";
 import { Context, Effect, Layer, Option, Semaphore } from "effect";
 import { SqlClient } from "effect/sql";
-import { ATTACHMENTS_DIR, PARTIAL_DIR, PENDING_TTL_MS, UPLOAD_IDLE_MS } from "../config.js";
+import {
+  ATTACHMENTS_DIR,
+  MAX_PENDING_UPLOAD_BYTES,
+  MAX_PENDING_UPLOADS,
+  PARTIAL_DIR,
+  PENDING_TTL_MS,
+  UPLOAD_IDLE_MS,
+} from "../config.js";
 import * as Attachments from "../db/attachments.js";
 import { SNIFF_BYTES, sniffHead } from "./sniff.js";
 
@@ -29,6 +37,24 @@ const FILE_MODE = 0o600;
 /** Fixed text (never a path or a name): what a client and the log see of a filesystem failure. */
 const STORAGE_MESSAGE = "A storage error occurred.";
 const DB_MESSAGE = "A database error occurred.";
+/** Read-only, no final symlink, non-blocking (a FIFO opens at once and fails `isFile()`). */
+const READ_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+/** At most one upload-limit refusal log line per this interval; the rest are counted. */
+const LIMIT_LOG_INTERVAL_MS = 1_000;
+/** Used when nothing printable is left of a name. */
+const FALLBACK_NAME = "attachment";
+// C0 controls (NUL included), DEL and C1 controls.
+const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/g;
+
+/** No control characters, at most `ATTACHMENT_NAME_MAX` UTF-16 units, never a split pair. */
+const cleanName = (raw: string): string => {
+  let name = "";
+  for (const point of raw.replace(CONTROL_CHARS, "")) {
+    if (name.length + point.length > ATTACHMENT_NAME_MAX) break;
+    name += point;
+  }
+  return name.trim() === "" ? FALLBACK_NAME : name;
+};
 
 const log = (line: string) => Effect.sync(() => console.error(`[server] ${line}`));
 
@@ -139,6 +165,24 @@ export const attachmentStoreLayer = (dataDir: string) =>
 
       const uploads = new Map<string, Upload>();
 
+      // A Begin loop past the limits must not flood stderr: one line per interval at most.
+      let lastLimitLogAt = 0;
+      let suppressedLimits = 0;
+      const logLimit = (what: string) =>
+        Effect.suspend(() => {
+          const now = Date.now();
+          if (now - lastLimitLogAt < LIMIT_LOG_INTERVAL_MS) {
+            suppressedLimits += 1;
+            return Effect.void;
+          }
+          const suppressed = suppressedLimits;
+          lastLimitLogAt = now;
+          suppressedLimits = 0;
+          return log(
+            `upload refused: ${what}${suppressed > 0 ? ` (${suppressed} more suppressed)` : ""}`,
+          );
+        });
+
       const drop = (upload: Upload): Promise<boolean> => {
         if (upload.timer !== undefined) clearTimeout(upload.timer);
         if (uploads.get(upload.id) === upload) uploads.delete(upload.id);
@@ -195,12 +239,23 @@ export const attachmentStoreLayer = (dataDir: string) =>
           const kind = mediaKindOf(mime);
           if (kind === null) return yield* Effect.fail(rejected("unsupported-type", null));
           if (size > maxBytesFor(kind)) return yield* Effect.fail(rejected("too-large", kind));
+          // Bounds what a token holder can park on disk before the idle drop or the next boot.
+          if (uploads.size >= MAX_PENDING_UPLOADS) {
+            yield* logLimit("too many uploads in progress");
+            return yield* Effect.fail(rejected("too-many", kind));
+          }
+          let declared = size;
+          for (const pending of uploads.values()) declared += pending.size;
+          if (declared > MAX_PENDING_UPLOAD_BYTES) {
+            yield* logLimit("in-progress bytes over the limit");
+            return yield* Effect.fail(rejected("too-large", kind));
+          }
           const id = randomUUID();
           const partialPath = join(partialDir, id);
           yield* storage("begin", () => writeFile(partialPath, new Uint8Array(0), { flag: "wx", mode: FILE_MODE }));
           const upload: Upload = {
             id,
-            name,
+            name: cleanName(name),
             kind,
             size,
             partialPath,
@@ -232,9 +287,10 @@ export const attachmentStoreLayer = (dataDir: string) =>
       /** The head of the partial file, read from its open fd, plus the size on disk. */
       const readHead = (path: string) =>
         storage("read", async () => {
-          const handle = await open(path, "r");
+          const handle = await open(path, READ_FLAGS);
           try {
             const stats = await handle.stat();
+            if (!stats.isFile()) throw Object.assign(new Error("not a regular file"), { code: "ENOTREG" });
             const head = new Uint8Array(Math.min(SNIFF_BYTES, stats.size));
             const { bytesRead } = await handle.read(head, 0, head.byteLength, 0);
             return { head: head.subarray(0, bytesRead), size: stats.size };
@@ -362,6 +418,20 @@ export const attachmentStoreLayer = (dataDir: string) =>
             ),
           );
           count(removed);
+        }
+
+        // A bind whose turn never got its user-message (the process died, or the unbind
+        // failed, between the bind and the append): those rows go back to pending, so they
+        // can be sent again or expire below.
+        const orphanedBinds = yield* sql`UPDATE attachments SET thread_id = NULL, turn_id = NULL
+          WHERE thread_id IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM messages
+            WHERE messages.thread_id = attachments.thread_id
+              AND messages.turn_id = attachments.turn_id
+              AND messages.type = 'user-message'
+          ) RETURNING id`.pipe(Effect.orDie);
+        if (orphanedBinds.length > 0) {
+          yield* log(`returned ${orphanedBinds.length} attachment(s) to pending`);
         }
 
         const cutoff = new Date(Date.now() - PENDING_TTL_MS).toISOString();

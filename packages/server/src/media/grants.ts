@@ -1,5 +1,5 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { constants } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { constants, realpathSync, statSync } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import { isAbsolute, join, sep } from "node:path";
 import {
@@ -16,7 +16,7 @@ import {
 } from "@aftermath/contracts";
 import { Context, Effect, Layer, Option } from "effect";
 import { SqlClient } from "effect/sql";
-import { MAX_GRANTS } from "../config.js";
+import { MAX_GRANTS, PARTIAL_DIR } from "../config.js";
 import * as Attachments from "../db/attachments.js";
 import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
@@ -28,8 +28,21 @@ import { SNIFF_BYTES, sniffHead } from "./sniff.js";
 const CAP_BYTES = 32;
 /** Fixed text: the raw error never reaches the client or the log. */
 const DB_MESSAGE = "A database error occurred.";
-/** Opened read-only, and never through a symlink in the last component. */
-export const OPEN_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW;
+/** At most one refused-grant log line per this interval; the rest are counted. */
+const REFUSAL_LOG_INTERVAL_MS = 1_000;
+
+/**
+ * Read-only; never through a symlink in the last component; and non-blocking, so a FIFO
+ * (or any other special file) opens at once and is then refused by `isFile()` instead of
+ * parking a thread-pool thread until a writer appears. Regular files ignore O_NONBLOCK.
+ */
+export const OPEN_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+
+/** Where a granted file may sit: inside one of `roots`, and inside none of `excluded`. */
+export interface Confinement {
+  readonly roots: ReadonlyArray<string>;
+  readonly excluded: ReadonlyArray<string>;
+}
 
 /** What a capability lets `/files` serve: one inode at one path, of one sniffed type. */
 export interface GrantEntry {
@@ -38,12 +51,46 @@ export interface GrantEntry {
   readonly ino: number;
   readonly mime: MediaMime;
   readonly kind: MediaKind;
+  readonly confinement: Confinement;
 }
 
+type Proof = "ok" | "outside-roots" | "not-found";
+
+/**
+ * Proves that the inode an fd holds sits at `realPath` itself, after the open. `O_NOFOLLOW`
+ * guards only the last component, so a directory swapped for a symlink between the
+ * resolver's check and the open would otherwise let an outside file through. Required, all
+ * three: the path exists fully and is symlink-free (its native realpath is itself); it is
+ * inside a root and outside every excluded dir; the inode found there is the fd's.
+ * Used at grant time and again on every `/files` request.
+ */
+export const provenAt = (
+  realPath: string,
+  opened: { readonly dev: number; readonly ino: number },
+  confinement: Confinement,
+): Proof => {
+  let canon: string;
+  try {
+    canon = realpathSync.native(realPath);
+  } catch {
+    return "not-found";
+  }
+  if (canon !== realPath) return "outside-roots";
+  if (!confinement.roots.some((root) => isInsideDir(root, canon))) return "outside-roots";
+  if (confinement.excluded.some((dir) => isInsideDir(dir, canon))) return "outside-roots";
+  let there;
+  try {
+    there = statSync(canon);
+  } catch {
+    return "not-found";
+  }
+  return there.dev === opened.dev && there.ino === opened.ino ? "ok" : "outside-roots";
+};
+
 interface Stored {
-  readonly digest: Buffer;
   /** Kept so the same file reuses its capability; never logged. */
   readonly cap: string;
+  readonly key: string;
   readonly identity: string;
   entry: GrantEntry;
 }
@@ -57,35 +104,57 @@ export interface MediaGrantsShape {
 
 /**
  * Capabilities for media files, in memory only: they die with the process. Roots are
- * only the thread's cwd and the attachments dir. A DB failure is a typed DbError.
+ * only the thread's cwd and the attachments dir (never its `.partial/`). A DB failure is a
+ * typed DbError.
  */
 export class MediaGrants extends Context.Service<MediaGrants, MediaGrantsShape>()(
   "aftermath/MediaGrants",
 ) {}
 
-const digestOf = (cap: string): Buffer => createHash("sha256").update(cap).digest();
+/**
+ * The map key. Looking up the sha256 of the cap, never the cap itself, is the timing
+ * defence: how long a lookup takes says nothing about how close a guess was.
+ */
+const keyOf = (cap: string): string => createHash("sha256").update(cap).digest("hex");
 
 const unavailable = (reason: MediaUnavailableReason) =>
   Effect.fail(new MediaUnavailable({ reason }));
 
-/** The sniffed type and identity of a regular file, read through a no-follow fd. */
-const inspect = (realPath: string) =>
-  Effect.promise(async () => {
+type Inspected =
+  | { readonly type: "refused"; readonly reason: MediaUnavailableReason }
+  | {
+      readonly type: "file";
+      readonly dev: number;
+      readonly ino: number;
+      readonly size: number;
+      readonly sniffed: { readonly mime: MediaMime; readonly kind: MediaKind } | null;
+    };
+
+const NOT_FOUND: Inspected = { type: "refused", reason: "not-found" };
+
+/**
+ * Opens a candidate no-follow and non-blocking, requires a regular file, proves where the
+ * opened inode sits, then sniffs its head from the same fd.
+ */
+const inspect = (realPath: string, confinement: Confinement) =>
+  Effect.promise(async (): Promise<Inspected> => {
     let handle;
     try {
       handle = await open(realPath, OPEN_FLAGS);
     } catch {
-      return null;
+      return NOT_FOUND;
     }
     try {
       const stats = await handle.stat();
-      if (!stats.isFile()) return null;
+      if (!stats.isFile()) return NOT_FOUND;
+      const proof = provenAt(realPath, stats, confinement);
+      if (proof !== "ok") return { type: "refused", reason: proof };
       const head = new Uint8Array(Math.min(SNIFF_BYTES, stats.size));
       const { bytesRead } = await handle.read(head, 0, head.byteLength, 0);
       const sniffed = await sniffHead(head.subarray(0, bytesRead));
-      return { dev: stats.dev, ino: stats.ino, size: stats.size, sniffed };
+      return { type: "file", dev: stats.dev, ino: stats.ino, size: stats.size, sniffed };
     } catch {
-      return null;
+      return NOT_FOUND;
     } finally {
       await handle.close().catch(() => undefined);
     }
@@ -99,14 +168,33 @@ export const mediaGrantsLayer = Layer.effect(
     const db = yield* Effect.context<SqlClient.SqlClient>();
     const withDb = Effect.provideContext(db);
     const store = yield* AttachmentStore;
+    const excluded = [join(store.dir, PARTIAL_DIR)];
 
     /** Insertion order is recency: the first key is the least recently used. */
-    const byDigest = new Map<string, Stored>();
+    const byKey = new Map<string, Stored>();
     const byIdentity = new Map<string, Stored>();
 
-    const touch = (key: string, stored: Stored) => {
-      byDigest.delete(key);
-      byDigest.set(key, stored);
+    // A renderer retry loop or a hostile agent must not flood stderr.
+    let lastRefusalLogAt = 0;
+    let suppressedRefusals = 0;
+    const logRefusal = (what: string) =>
+      Effect.suspend(() => {
+        const now = Date.now();
+        if (now - lastRefusalLogAt < REFUSAL_LOG_INTERVAL_MS) {
+          suppressedRefusals += 1;
+          return Effect.void;
+        }
+        const suppressed = suppressedRefusals;
+        lastRefusalLogAt = now;
+        suppressedRefusals = 0;
+        return log(
+          `media grant refused: ${what}${suppressed > 0 ? ` (${suppressed} more suppressed)` : ""}`,
+        );
+      });
+
+    const touch = (stored: Stored) => {
+      byKey.delete(stored.key);
+      byKey.set(stored.key, stored);
     };
 
     const remember = (entry: GrantEntry): string => {
@@ -114,36 +202,34 @@ export const mediaGrantsLayer = Layer.effect(
       const existing = byIdentity.get(identity);
       if (existing !== undefined) {
         existing.entry = entry;
-        touch(existing.digest.toString("hex"), existing);
+        touch(existing);
         return existing.cap;
       }
       const cap = randomBytes(CAP_BYTES).toString("base64url");
-      const digest = digestOf(cap);
-      const stored: Stored = { digest, cap, identity, entry };
-      byDigest.set(digest.toString("hex"), stored);
+      const stored: Stored = { cap, key: keyOf(cap), identity, entry };
+      byKey.set(stored.key, stored);
       byIdentity.set(identity, stored);
-      while (byDigest.size > MAX_GRANTS) {
-        const oldest = byDigest.keys().next();
+      while (byKey.size > MAX_GRANTS) {
+        const oldest = byKey.keys().next();
         if (oldest.done === true) break;
-        const evicted = byDigest.get(oldest.value);
-        byDigest.delete(oldest.value);
+        const evicted = byKey.get(oldest.value);
+        byKey.delete(oldest.value);
         if (evicted !== undefined) byIdentity.delete(evicted.identity);
       }
       return cap;
     };
 
     const lookup = (cap: string): Option.Option<GrantEntry> => {
-      const digest = digestOf(cap);
-      const key = digest.toString("hex");
-      const stored = byDigest.get(key);
-      if (stored === undefined || !timingSafeEqual(stored.digest, digest)) return Option.none();
-      touch(key, stored);
+      const stored = byKey.get(keyOf(cap));
+      if (stored === undefined) return Option.none();
+      touch(stored);
       return Option.some(stored.entry);
     };
 
-    /** Resolves, confines, checks and sniffs one candidate path; grants it on success. */
+    /** Resolves, confines, opens, proves and sniffs one candidate path; grants it on success. */
     const judge = (candidate: string, roots: ReadonlyArray<string>) =>
       Effect.gen(function* () {
+        const confinement: Confinement = { roots, excluded };
         let realPath: string;
         try {
           realPath = physicalPath(candidate);
@@ -151,9 +237,13 @@ export const mediaGrantsLayer = Layer.effect(
           // The resolver fails closed (a loop, `..` after a missing part): treat as outside.
           return yield* unavailable("outside-roots");
         }
-        if (!roots.some((root) => isInsideDir(root, realPath))) {
+        if (
+          !roots.some((root) => isInsideDir(root, realPath)) ||
+          excluded.some((dir) => isInsideDir(dir, realPath))
+        ) {
           return yield* unavailable("outside-roots");
         }
+        // A cheap early answer; the proof after the open is what decides.
         const isFile = yield* Effect.promise(() =>
           lstat(realPath).then(
             (s) => s.isFile(),
@@ -161,11 +251,18 @@ export const mediaGrantsLayer = Layer.effect(
           ),
         );
         if (!isFile) return yield* unavailable("not-found");
-        const found = yield* inspect(realPath);
-        if (found === null) return yield* unavailable("not-found");
+        const found = yield* inspect(realPath, confinement);
+        if (found.type === "refused") return yield* unavailable(found.reason);
         if (found.sniffed === null) return yield* unavailable("not-media");
         const { mime, kind } = found.sniffed;
-        const cap = remember({ realPath, dev: found.dev, ino: found.ino, mime, kind });
+        const cap = remember({
+          realPath,
+          dev: found.dev,
+          ino: found.ino,
+          mime,
+          kind,
+          confinement,
+        });
         const grant: MediaGrant = {
           url: `${FILES_PATH}?${FILE_CAP_PARAM}=${cap}`,
           mime,
@@ -177,7 +274,7 @@ export const mediaGrantsLayer = Layer.effect(
 
     const realRoot = (path: string): string | null => {
       try {
-        return physicalPath(path);
+        return realpathSync.native(path);
       } catch {
         return null;
       }
@@ -212,9 +309,7 @@ export const mediaGrantsLayer = Layer.effect(
           ),
         ),
         Effect.tapError((error) =>
-          log(
-            `media grant refused: ${error._tag === "MediaUnavailable" ? error.reason : error._tag}`,
-          ),
+          logRefusal(error._tag === "MediaUnavailable" ? error.reason : error._tag),
         ),
       );
 
