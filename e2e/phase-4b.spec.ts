@@ -517,10 +517,14 @@ test("perf-four-streams", async () => {
       ws.reset();
       await startFrameProbe(page, cdp);
       const sampler = sampleProcesses(app, pid, SAMPLE_EVERY_MS);
-      const t0 = Date.now();
+      // Every composer is filled before the clock starts: the spread is the four sends, not
+      // Playwright filling text into panels whose neighbours already stream.
       for (let n = 0; n < FOUR_PANELS; n++) {
-        await sendIn(panelById(page, ids[n]!), `${LONG_FIXTURE} r${round}p${n + 1}`);
+        const input = panelById(page, ids[n]!).getByTestId("composer-input");
+        await input.fill(`${LONG_FIXTURE} r${round}p${n + 1}`);
       }
+      const t0 = Date.now();
+      for (let n = 0; n < FOUR_PANELS; n++) await panelById(page, ids[n]!).getByTestId("composer-send").click();
       const sendSpreadMs = Date.now() - t0;
       const shot = instrumented
         ? sleep(MID_STREAM_SHOT_MS).then(() => screenshot(page, "perf-four-streams", "mid-stream"))
