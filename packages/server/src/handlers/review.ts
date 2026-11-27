@@ -18,9 +18,9 @@ export const reviewHandlersLayer = ReviewRpcs.toLayer(
           withSql,
           dbBoundary("GetDiffSummary"),
         ),
-      GetDiff: ({ threadId }: { threadId: string }) =>
+      GetDiff: ({ threadId, paths }: { threadId: string; paths?: readonly string[] }) =>
         diffBaseFor(threadId).pipe(
-          Effect.flatMap(({ workdir, base }) => workingTreeDiff(workdir, base, "full")),
+          Effect.flatMap(({ workdir, base }) => workingTreeDiff(workdir, base, "full", paths)),
           withSql,
           dbBoundary("GetDiff"),
         ),

@@ -41,7 +41,8 @@ export const DiffFile = Schema.Struct({
   additions: Schema.NullOr(NonNegativeInt),
   deletions: Schema.NullOr(NonNegativeInt),
   patch: Schema.NullOr(Schema.String),
-  omitted: Schema.optionalKey(Schema.Literals(["file-too-large", "total-cap"])),
+  /** `not-requested`: GetDiff was asked for a subset of paths and this file was not in it. */
+  omitted: Schema.optionalKey(Schema.Literals(["file-too-large", "total-cap", "not-requested"])),
 });
 export type DiffFile = typeof DiffFile.Type;
 
@@ -89,7 +90,14 @@ export const ReviewRpcs = RpcGroup.make(
     error: Schema.Union([NotFound, DiffFailed, DbError]),
   }),
   Rpc.make("GetDiff", {
-    payload: { threadId: Schema.String },
+    payload: {
+      threadId: Schema.String,
+      /**
+       * Only these files get a patch (the visible ones first); every changed file is still
+       * listed. Absent: every listed file. At most DIFF_MAX_FILES paths.
+       */
+      paths: Schema.optionalKey(Schema.Array(Schema.String).check(Schema.isMaxLength(DIFF_MAX_FILES))),
+    },
     success: DiffResult,
     error: Schema.Union([NotFound, DiffFailed, DbError]),
   }),

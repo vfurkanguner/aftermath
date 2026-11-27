@@ -794,24 +794,84 @@ const totalsOf = ({ entries, omittedUntracked }: Collected): DiffTotals => {
 
 const PATCHABLE = new Set<DiffFile["kind"]>(["text", "symlink", "submodule"]);
 
+/** Files per batched `git diff` call: one process, its output split per file. */
+const BATCH_FILES = 50;
+/** A batch's output cap: past the total cap anyway, so an overflow means "split it up". */
+const BATCH_MAX_BYTES = DIFF_TOTAL_MAX_BYTES + DIFF_FILE_MAX_BYTES;
+/**
+ * A file with this many changed lines likely passes DIFF_FILE_MAX_BYTES on its own: it gets
+ * its own call (killed at the cap) so it cannot overflow a whole batch.
+ */
+const SOLO_CHANGED_LINES = 4000;
+const HEADER = Buffer.from("diff --git ");
+const NEWLINE_HEADER = Buffer.from("\ndiff --git ");
+
 type PatchOutcome = { patch: Buffer } | { tooLarge: true };
 
+/** git's C-style quoting of one header name (quote_c_style; quotepath=off keeps bytes >= 0x80). */
+const C_ESCAPES: Record<number, string> = {
+  7: "\\a",
+  8: "\\b",
+  9: "\\t",
+  10: "\\n",
+  11: "\\v",
+  12: "\\f",
+  13: "\\r",
+  34: '\\"',
+  92: "\\\\",
+};
+const quoteName = (name: string): string => {
+  const bytes = Buffer.from(name, "utf8");
+  let needs = false;
+  for (const b of bytes) {
+    if (b < 0x20 || b === 0x22 || b === 0x5c || b === 0x7f) {
+      needs = true;
+      break;
+    }
+  }
+  if (!needs) return name;
+  const parts: string[] = ['"'];
+  let run: number[] = [];
+  const flush = () => {
+    if (run.length > 0) parts.push(Buffer.from(run).toString("utf8"));
+    run = [];
+  };
+  for (const b of bytes) {
+    const esc = C_ESCAPES[b];
+    if (esc !== undefined) {
+      flush();
+      parts.push(esc);
+    } else if (b < 0x20 || b === 0x7f) {
+      flush();
+      parts.push(`\\${b.toString(8).padStart(3, "0")}`);
+    } else {
+      run.push(b);
+    }
+  }
+  flush();
+  parts.push('"');
+  return parts.join("");
+};
+
+/** The exact first line git writes for this file's patch (a type change writes it twice). */
+const headerOf = (f: DiffFile): string =>
+  `diff --git ${quoteName(`a/${f.oldPath ?? f.path}`)} ${quoteName(`b/${f.path}`)}`;
+
+const outcomeOf = (patch: Buffer): PatchOutcome =>
+  patch.length > DIFF_FILE_MAX_BYTES ? { tooLarge: true } : { patch };
+
+const diffArgs = (ctx: RunCtx, files: readonly DiffFile[]) => [
+  "diff",
+  ...DIFF_FLAGS,
+  ctx.baseTree,
+  "--",
+  ...files.flatMap((f) => (f.oldPath !== undefined ? [f.oldPath, f.path] : [f.path])),
+];
+
+/** One file, one call: the fallback, and the path for a file too big to share a batch. */
 const patchOf = (ctx: RunCtx, f: DiffFile) =>
-  runGit(
-    ctx.workdir,
-    [
-      "diff",
-      ...DIFF_FLAGS,
-      ctx.baseTree,
-      "--",
-      ...(f.oldPath !== undefined ? [f.oldPath] : []),
-      f.path,
-    ],
-    { env: ctx.env, maxBuffer: PATCH_MAX_BYTES },
-  ).pipe(
-    Effect.map((patch): PatchOutcome =>
-      patch.length > DIFF_FILE_MAX_BYTES ? { tooLarge: true } : { patch },
-    ),
+  runGit(ctx.workdir, diffArgs(ctx, [f]), { env: ctx.env, maxBuffer: PATCH_MAX_BYTES }).pipe(
+    Effect.map(outcomeOf),
     Effect.catchIf(
       (e: GitRunError) => e.failure === "overflow",
       () => Effect.succeed<PatchOutcome>({ tooLarge: true }),
@@ -819,24 +879,113 @@ const patchOf = (ctx: RunCtx, f: DiffFile) =>
   );
 
 /**
- * Patches for the listed files: a sliding window of PATCH_CONCURRENCY calls, started in path
- * order. Each file is its own call, so a filename can never fake a header that splits one
- * patch into two. The caps are applied afterwards in path order, so the result does not
- * depend on completion order: once the running total would pass DIFF_TOTAL_MAX_BYTES, that
- * file and every later one is `total-cap`. As soon as the completed in-order prefix passes
- * the cap, no further call is started.
+ * Splits a multi-file patch at every line that starts with `diff --git `. Only git writes such
+ * a line: every content line starts with ` `, `+`, `-`, `\` or `@@`, and a name holding a
+ * newline is C-quoted, so a file can never fake one. Each section is assigned by its WHOLE
+ * header line, compared with the header computed for the expected files (never parsed out
+ * of it). Null when any section matches no expected file: the caller falls back per file.
  */
-const withPatches = (ctx: RunCtx, listed: DiffFile[]) =>
+const splitBatch = (out: Buffer, files: readonly DiffFile[]): Map<DiffFile, Buffer> | null => {
+  const byHeader = new Map<string, DiffFile>();
+  for (const f of files) byHeader.set(headerOf(f), f);
+  const starts: number[] = [];
+  if (out.length > 0) {
+    if (out.subarray(0, HEADER.length).equals(HEADER)) starts.push(0);
+    else return null;
+  }
+  let at = out.indexOf(NEWLINE_HEADER);
+  while (at !== -1) {
+    starts.push(at + 1);
+    at = out.indexOf(NEWLINE_HEADER, at + 1);
+  }
+  const pieces = new Map<DiffFile, Buffer[]>();
+  for (let i = 0; i < starts.length; i++) {
+    const start = starts[i]!;
+    const end = starts[i + 1] ?? out.length;
+    const eol = out.indexOf(0x0a, start);
+    const header = out.toString("utf8", start, eol === -1 || eol > end ? end : eol);
+    const f = byHeader.get(header);
+    if (f === undefined) return null;
+    const list = pieces.get(f) ?? [];
+    list.push(out.subarray(start, end));
+    pieces.set(f, list);
+  }
+  const result = new Map<DiffFile, Buffer>();
+  for (const [f, list] of pieces) result.set(f, list.length === 1 ? list[0]! : Buffer.concat(list));
+  return result;
+};
+
+/** Patches for a batch of files from ONE git call; per-file calls if it cannot be split. */
+const patchBatch = (ctx: RunCtx, files: readonly DiffFile[]) =>
   Effect.gen(function* () {
-    /** undefined: not done yet; null: no patch was asked for. */
-    const outcomes: (PatchOutcome | null | undefined)[] = new Array(listed.length);
+    const perFile = () =>
+      Effect.forEach(files, (f) => patchOf(ctx, f).pipe(Effect.map((o) => [f, o] as const)));
+    if (files.length === 1) return yield* perFile();
+    const out = yield* runGit(ctx.workdir, diffArgs(ctx, files), {
+      env: ctx.env,
+      maxBuffer: BATCH_MAX_BYTES,
+    }).pipe(
+      Effect.map((b): Buffer | null => b),
+      Effect.catchIf(
+        (e: GitRunError) => e.failure === "overflow",
+        () => Effect.succeed(null),
+      ),
+    );
+    const split = out === null ? null : splitBatch(out, files);
+    if (split === null) return yield* perFile();
+    const results: (readonly [DiffFile, PatchOutcome])[] = [];
+    const missing: DiffFile[] = [];
+    for (const f of files) {
+      const patch = split.get(f);
+      if (patch === undefined) missing.push(f);
+      else results.push([f, outcomeOf(patch)] as const);
+    }
+    // A file the batch had no section for (rename pairing differed inside the batch): alone.
+    for (const f of missing) results.push([f, yield* patchOf(ctx, f)] as const);
+    return results;
+  });
+
+/**
+ * Patches for the requested listed files (all of them when `requested` is null). Work units
+ * are batches of up to BATCH_FILES files in path order (a very large file is a unit of its
+ * own), PATCH_CONCURRENCY units at a time. The caps are applied afterwards in path order, so
+ * the result does not depend on completion order: once the running total would pass
+ * DIFF_TOTAL_MAX_BYTES, that file and every later requested one is `total-cap`. As soon as
+ * the completed in-order prefix passes the cap, no further unit is started. A patchable file
+ * that was not requested is `not-requested`.
+ */
+const withPatches = (ctx: RunCtx, listed: DiffFile[], requested: ReadonlySet<string> | null) =>
+  Effect.gen(function* () {
+    const wanted = (f: DiffFile) =>
+      PATCHABLE.has(f.kind) && (requested === null || requested.has(f.path));
+    const units: number[][] = [];
+    let batch: number[] = [];
+    listed.forEach((f, i) => {
+      if (!wanted(f)) return;
+      const lines = (f.additions ?? 0) + (f.deletions ?? 0);
+      if (lines >= SOLO_CHANGED_LINES) {
+        if (batch.length > 0) units.push(batch);
+        units.push([i]);
+        batch = [];
+        return;
+      }
+      batch.push(i);
+      if (batch.length === BATCH_FILES) {
+        units.push(batch);
+        batch = [];
+      }
+    });
+    if (batch.length > 0) units.push(batch);
+
+    /** undefined: not done yet; null: no patch (skipped after the cap tripped). */
+    const outcomes = new Map<number, PatchOutcome | null>();
+    const order = units.flat();
     let prefix = 0;
     let prefixTotal = 0;
     let stop = false;
-    const settle = (i: number, o: PatchOutcome | null) => {
-      outcomes[i] = o;
-      while (prefix < listed.length && outcomes[prefix] !== undefined) {
-        const done = outcomes[prefix];
+    const advance = () => {
+      while (prefix < order.length && outcomes.has(order[prefix]!)) {
+        const done = outcomes.get(order[prefix]!);
         if (done != null && "patch" in done) {
           prefixTotal += done.patch.length;
           if (prefixTotal > DIFF_TOTAL_MAX_BYTES) stop = true;
@@ -844,14 +993,30 @@ const withPatches = (ctx: RunCtx, listed: DiffFile[]) =>
         prefix++;
       }
     };
+    const indexOf = new Map<DiffFile, number>();
+    listed.forEach((f, i) => indexOf.set(f, i));
     yield* Effect.forEach(
-      listed,
-      (f, i) =>
-        Effect.suspend(() =>
-          stop || !PATCHABLE.has(f.kind)
-            ? Effect.sync(() => settle(i, null))
-            : patchOf(ctx, f).pipe(Effect.tap((o) => Effect.sync(() => settle(i, o)))),
-        ),
+      units,
+      (unit) =>
+        Effect.suspend(() => {
+          if (stop) {
+            return Effect.sync(() => {
+              for (const i of unit) outcomes.set(i, null);
+              advance();
+            });
+          }
+          return patchBatch(
+            ctx,
+            unit.map((i) => listed[i]!),
+          ).pipe(
+            Effect.tap((pairs) =>
+              Effect.sync(() => {
+                for (const [f, o] of pairs) outcomes.set(indexOf.get(f)!, o);
+                advance();
+              }),
+            ),
+          );
+        }),
       { concurrency: PATCH_CONCURRENCY, discard: true },
     );
 
@@ -864,8 +1029,12 @@ const withPatches = (ctx: RunCtx, listed: DiffFile[]) =>
         out.push(f);
         continue;
       }
-      // A patchable file with no outcome was skipped after the cap tripped earlier in order.
-      const o = outcomes[i] ?? null;
+      if (!wanted(f)) {
+        out.push({ ...f, patch: null, omitted: "not-requested" });
+        continue;
+      }
+      // A requested file with no outcome was skipped after the cap tripped earlier in order.
+      const o = outcomes.get(i) ?? null;
       if (capped || o === null) {
         capped = true;
         out.push({ ...f, patch: null, omitted: "total-cap" });
@@ -896,6 +1065,7 @@ const run = (
   workdir: string,
   base: DiffBaseSpec,
   mode: DiffMode,
+  requested: ReadonlySet<string> | null,
 ): Effect.Effect<DiffSummary | DiffResult, DiffFailed> =>
   Effect.gen(function* () {
     if (!(yield* isDirectory(workdir))) return { state: "missing" as const };
@@ -964,7 +1134,7 @@ const run = (
         };
       }
       const listed = collected.entries.slice(0, DIFF_MAX_FILES);
-      const files = yield* withPatches(ctx, listed);
+      const files = yield* withPatches(ctx, listed, requested);
       return {
         state: "ok" as const,
         base: diffBase,
@@ -1050,17 +1220,27 @@ export function workingTreeDiff(
   base: DiffBaseSpec,
   mode: "summary",
 ): Effect.Effect<DiffSummary, DiffFailed>;
+/**
+ * Full mode lists every file; with `paths`, only those files get a patch (the client asks for
+ * the visible ones first) and the other patchable files are `omitted: "not-requested"`.
+ */
 export function workingTreeDiff(
   workdir: string,
   base: DiffBaseSpec,
   mode: "full",
+  paths?: readonly string[],
 ): Effect.Effect<DiffResult, DiffFailed>;
 export function workingTreeDiff(
   workdir: string,
   base: DiffBaseSpec,
   mode: DiffMode,
+  paths?: readonly string[],
 ): Effect.Effect<Outcome, DiffFailed> {
-  return singleFlight(`${workdir}\0${JSON.stringify(base)}\0${mode}`, run(workdir, base, mode));
+  const requested = mode === "full" && paths !== undefined ? [...new Set(paths)].sort() : null;
+  return singleFlight(
+    `${workdir}\0${JSON.stringify(base)}\0${mode}\0${JSON.stringify(requested)}`,
+    run(workdir, base, mode, requested === null ? null : new Set(requested)),
+  );
 }
 
 /**
