@@ -11,19 +11,32 @@ import { claimThread, convertDraft, focusComposerIn, hasFocusRequest, takeFocusR
  * otherwise after loading it. Not `React.lazy`: a Suspense boundary holds revealed content back
  * for a throttle window (about 300 ms in React 19), which would sit inside the first-paint budget.
  */
-function useReviewPane(open: boolean): ReviewModule["ReviewPane"] | null {
+function useReviewPane(open: boolean): {
+  Pane: ReviewModule["ReviewPane"] | null;
+  failed: boolean;
+  retry: () => void;
+} {
   const [mod, setMod] = useState(loadedReviewPane);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!open || mod !== null) return;
     let alive = true;
-    void loadReviewPane().then((m) => {
-      if (alive) setMod(m);
-    });
+    setFailed(false);
+    loadReviewPane().then(
+      (m) => {
+        if (alive) setMod(m);
+      },
+      () => {
+        if (alive) setFailed(true);
+      },
+    );
     return () => {
       alive = false;
     };
-  }, [open, mod]);
-  return mod?.ReviewPane ?? null;
+  }, [open, mod, attempt]);
+  const retry = useCallback(() => setAttempt((n) => n + 1), []);
+  return { Pane: mod?.ReviewPane ?? null, failed, retry };
 }
 type ReviewModule = NonNullable<ReturnType<typeof loadedReviewPane>>;
 
@@ -101,7 +114,7 @@ export function ChatPanel(props: IDockviewPanelProps<DockPanelParams>) {
     [params?.kind, reviewOpen, onToggle],
   );
 
-  const ReviewPane = useReviewPane(reviewOpen);
+  const { Pane: ReviewPane, failed: reviewLoadFailed, retry: retryReviewLoad } = useReviewPane(reviewOpen);
   // Below 720 px the review covers the conversation: nothing under it takes focus.
   const narrow = useNarrowerThan(rootRef, REVIEW_SIDE_MIN_PX, reviewOpen);
   const covered = reviewOpen && narrow;
@@ -148,6 +161,31 @@ export function ChatPanel(props: IDockviewPanelProps<DockPanelParams>) {
               visible={visible}
               onClose={onToggle}
             />
+          ) : reviewLoadFailed ? (
+            <div
+              data-testid="review-load-failed"
+              role="alert"
+              className="flex h-full w-full flex-col items-center justify-center gap-2 px-6 text-center text-[13px] text-text-muted"
+            >
+              <span>Could not load the review</span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  data-testid="review-load-retry"
+                  onClick={retryReviewLoad}
+                  className="h-7 rounded-md bg-surface-2 px-3 text-[12px] text-text hover:bg-surface"
+                >
+                  Retry
+                </button>
+                <button
+                  type="button"
+                  onClick={onToggle}
+                  className="h-7 rounded-md border border-border px-3 text-[12px] text-text hover:bg-surface"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
           ) : null}
         </div>
       ) : null}

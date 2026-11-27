@@ -17,6 +17,8 @@ import { createReporter } from "./helpers/report";
  *    never seen moves the view by exactly the wheel distance.
  *  - review-hidden-tab-keeps-scroll: hiding the thread's tab and showing it again puts the
  *    review back where the reader left it, with only the near files mounted.
+ *  - review-patch-cache-capped: scrolling file by file through about 4 MB of patches never holds
+ *    more than the 2 MB budget, and a file evicted far up loads again when scrolled back to.
  *  - review-column-keeps-turn-list: opening the side column while a turn streams keeps the
  *    conversation pinned to the bottom; a reader scrolled up stays where they were.
  */
@@ -32,6 +34,12 @@ const REVIEW_FIRST_PAINT_MAX_MS = 1_000;
 const REVIEW_DOM_NODES_MAX = 20_000;
 /** Files in the large diff, and lines changed in each. */
 const MANY_FILES = 300;
+/** The client's patch budget (`CLIENT_PATCH_MAX_BYTES`, the server's total cap). */
+const CLIENT_PATCH_MAX_BYTES = 2_097_152;
+/** Files of about 200 KB of patch each: together about twice the budget. */
+const BIG_FILES = 20;
+const BIG_FILE_LINES = 1000;
+const BIG_LINE_PAD = 90;
 const LINES_PER_FILE = 40;
 /** Diffs mounted at once may not exceed this (near the viewport only). */
 const MAX_MOUNTED = 16;
@@ -48,7 +56,9 @@ const SCROLL_UP_PX = 600;
 /** Something unique in a file's content: it must never reach the console. */
 const SECRET = "PATCH_TEXT_MARKER_6f1d";
 /** U+202E RIGHT-TO-LEFT OVERRIDE inside a file name. */
-const BIDI_NAME = "invoice‮txt.exe";
+const BIDI_NAME = "invoice\u202Etxt.exe";
+/** U+200B ZERO WIDTH SPACE inside a file name. */
+const ZERO_WIDTH_NAME = "zero\u200Bwidth.ts";
 
 let apps: Launched[] = [];
 let tempDirs: string[] = [];
@@ -232,6 +242,7 @@ test("review-type-rename-mode-bidi", async () => {
   git(r, "mv", "moved-from.md", "moved-to.md");
   chmodSync(join(r, "run.sh"), 0o755);
   writeFileSync(join(r, BIDI_NAME), `${SECRET} bidi\n`);
+  writeFileSync(join(r, ZERO_WIDTH_NAME), "export const z = 1;\n");
   await panel.getByTestId("composer-input").fill("echo changed");
   await panel.getByTestId("composer-send").click();
   await expect(stat(panel)).not.toHaveText("+0 −0", { timeout: UI_TIMEOUT_MS });
@@ -252,6 +263,7 @@ test("review-type-rename-mode-bidi", async () => {
   // The bidi override is shown as an escape, never applied.
   const bidiName = row(BIDI_NAME).getByTestId("review-file-name");
   await expect(bidiName).toHaveText("invoice\\u{202E}txt.exe");
+  await expect(row(ZERO_WIDTH_NAME).getByTestId("review-file-name")).toHaveText("zero\\u{200B}width.ts");
   await expect(panel.getByTestId("review-unrenderable")).toHaveCount(0);
   await expect(page.getByTestId("app-error")).toHaveCount(0);
   await expect(page.getByTestId("review-error")).toHaveCount(0);
@@ -442,4 +454,46 @@ test("review-column-keeps-turn-list", async () => {
   });
   expect(after.fromBottom).toBeGreaterThan(BOTTOM_SLACK_PX);
   expect(anchorStillVisible).toBe(true);
+});
+
+test("review-patch-cache-capped", async () => {
+  const r = repo();
+  const pad = "x".repeat(BIG_LINE_PAD);
+  const body = (v: string) =>
+    Array.from({ length: BIG_FILE_LINES }, (_, i) => `export const v${i} = "${v}${i}${pad}";`).join("\n") + "\n";
+  const name = (i: number) => `big${String(i).padStart(2, "0")}.ts`;
+  for (let i = 0; i < BIG_FILES; i++) writeFileSync(join(r, name(i)), body("a"));
+  git(r, "add", ".");
+  git(r, "commit", "-q", "-m", "big");
+  for (let i = 0; i < BIG_FILES; i++) writeFileSync(join(r, name(i)), body("b"));
+  const { page, panel } = await openThread(r);
+  await openReview(panel);
+  await expect(firstPaintedLine(panel)).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  // Every file expanded (the default expands only the first ~200 KB).
+  await panel.locator('[data-testid="review-file"][data-expanded="false"] > button').evaluateAll((bs) =>
+    bs.forEach((b) => (b as HTMLButtonElement).click()),
+  );
+  const pane = panel.getByTestId("review-pane");
+  const row = (i: number) => panel.locator(`[data-testid="review-file"][data-path="${name(i)}"]`);
+  const held: number[] = [];
+  for (let i = 0; i < BIG_FILES; i++) {
+    await row(i).evaluate((el) => el.scrollIntoView({ block: "start" }));
+    await expect(row(i).locator('[data-testid="review-file-body"][data-mounted="true"] [data-line]').first()).toBeAttached({
+      timeout: UI_TIMEOUT_MS,
+    });
+    held.push(Number(await pane.getAttribute("data-patch-bytes")));
+  }
+  await screenshot(page, "review-patch-cache-capped", "at-end");
+  const peak = Number(await pane.getAttribute("data-patch-bytes-peak"));
+  // Back to the first file: evicted long ago, loaded again.
+  await row(0).evaluate((el) => el.scrollIntoView({ block: "start" }));
+  await expect(row(0).locator('[data-testid="review-file-body"][data-mounted="true"] [data-line]').first()).toBeAttached({
+    timeout: UI_TIMEOUT_MS,
+  });
+  await screenshot(page, "review-patch-cache-capped", "back-at-top");
+  evidence("review-patch-cache-capped", { files: BIG_FILES, heldPerStep: held, peak, budget: CLIENT_PATCH_MAX_BYTES });
+  expect(Math.max(...held)).toBeGreaterThan(CLIENT_PATCH_MAX_BYTES / 2);
+  expect(peak).toBeLessThanOrEqual(CLIENT_PATCH_MAX_BYTES);
+  await expect(panel.getByTestId("review-file-failed")).toHaveCount(0);
+  await expect(panel.getByTestId("review-stale")).toHaveCount(0);
 });

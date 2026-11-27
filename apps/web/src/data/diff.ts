@@ -1,6 +1,7 @@
 import {
   DIFF_FOCUS_REFRESH_MS,
   DIFF_MAX_FILES,
+  DIFF_TOTAL_MAX_BYTES,
   DIFF_REFRESH_COALESCE_MS,
   type DiffFailed,
   type DiffFile,
@@ -217,7 +218,38 @@ export interface DiffState {
    * not requested yet is fetched in the next batch; every listing read re-requests the wanted.
    */
   readonly want: (path: string, wanted: boolean) => void;
+  /** Files whose patch batch failed, with why; shown in place, never as a stale listing. */
+  readonly failures: ReadonlyMap<string, DiffError>;
+  /** Asks a failed file's patch again. */
+  readonly retry: (path: string) => void;
+  /** Patch bytes held now, and the most held at once (counts only). */
+  readonly patchBytes: number;
+  readonly patchBytesPeak: number;
 }
+
+/**
+ * Loaded patches the client keeps at most: the server's total cap. Past it, the least recently
+ * wanted patches of files away from the viewport are dropped (they load again when near).
+ */
+export const CLIENT_PATCH_MAX_BYTES = DIFF_TOTAL_MAX_BYTES;
+
+/** UTF-8 byte length without allocating. */
+export const utf8Bytes = (s: string): number => {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xd800 && c <= 0xdbff) {
+      n += 4;
+      i += 1;
+    } else n += 3;
+  }
+  return n;
+};
+
+/** A listed file's patch moved out of the listing: the listing keeps only what to list. */
+const unloaded = (f: DiffFile): DiffFile => ({ ...f, patch: null, omitted: "not-requested" });
 
 type OkDiff = Extract<DiffResult, { state: "ok" }>;
 
@@ -233,6 +265,8 @@ export const useDiff = (threadId: string, projectId: string, enabled: boolean): 
   const [patches, setPatches] = useState<ReadonlyMap<string, DiffFile>>(() => new Map());
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<DiffError | null>(null);
+  const [failures, setFailures] = useState<ReadonlyMap<string, DiffError>>(() => new Map());
+  const [bytes, setBytes] = useState({ now: 0, peak: 0 });
   const ref = useRef({
     started: 0,
     published: 0,
@@ -245,6 +279,11 @@ export const useDiff = (threadId: string, projectId: string, enabled: boolean): 
     since: new Map<string, number>(),
     wanted: new Set<string>(),
     inflight: new Set<string>(),
+    /** Loaded patch bytes by path, least recently wanted first. */
+    lru: new Map<string, number>(),
+    bytes: 0,
+    peak: 0,
+    failed: new Map<string, DiffError>() as ReadonlyMap<string, DiffError>,
     flushQueued: false,
     alive: false,
     flush: (): void => undefined,
@@ -254,9 +293,40 @@ export const useDiff = (threadId: string, projectId: string, enabled: boolean): 
     if (!enabled) return;
     const st = ref.current;
     st.alive = true;
-    const publishPatches = (next: ReadonlyMap<string, DiffFile>): void => {
+    /** Publishes `next`, first dropping patches past the byte budget (never a wanted one). */
+    const publishPatches = (next: Map<string, DiffFile>): void => {
+      const lru = new Map<string, number>();
+      let total = 0;
+      for (const [path, size] of st.lru) {
+        if (next.has(path)) {
+          lru.set(path, size);
+          total += size;
+        }
+      }
+      for (const [path, f] of next) {
+        if (lru.has(path)) continue;
+        const size = f.patch === null ? 0 : utf8Bytes(f.patch);
+        lru.set(path, size);
+        total += size;
+      }
+      for (const [path, size] of lru) {
+        if (total <= CLIENT_PATCH_MAX_BYTES) break;
+        if (st.wanted.has(path)) continue;
+        lru.delete(path);
+        next.delete(path);
+        st.since.delete(path);
+        total -= size;
+      }
+      st.lru = lru;
+      st.bytes = total;
+      st.peak = Math.max(st.peak, total);
       st.patches = next;
       setPatches(next);
+      setBytes({ now: total, peak: st.peak });
+    };
+    const publishFailed = (next: ReadonlyMap<string, DiffError>): void => {
+      st.failed = next;
+      setFailures(next);
     };
 
     const flush = (): void => {
@@ -269,6 +339,7 @@ export const useDiff = (threadId: string, projectId: string, enabled: boolean): 
           (p) =>
             !st.inflight.has(p) &&
             !st.patches.has(p) &&
+            !st.failed.has(p) &&
             listed.get(p)?.omitted === "not-requested",
         )
         .slice(0, DIFF_MAX_FILES);
@@ -284,7 +355,11 @@ export const useDiff = (threadId: string, projectId: string, enabled: boolean): 
           return;
         }
         if (!r.ok) {
-          setError(diffErrorOf(r.error));
+          // These files failed, not the listing: each shows its reason and a retry.
+          const reason = diffErrorOf(r.error);
+          const failed = new Map(st.failed);
+          for (const p of batch) failed.set(p, reason);
+          publishFailed(failed);
           return;
         }
         if (r.value.state !== "ok") return;
@@ -319,15 +394,19 @@ export const useDiff = (threadId: string, projectId: string, enabled: boolean): 
         setError(diffErrorOf(r.error));
         return;
       }
-      st.listing = r.value;
-      setListing(r.value);
-      setError(null);
       const askedSet = new Set(asked);
       const next = new Map<string, DiffFile>();
       const since = new Map<string, number>();
+      // Patches live in the byte-capped map only, never in the kept listing.
+      let listed = r.value;
       if (r.value.state === "ok") {
+        listed = {
+          ...r.value,
+          files: r.value.files.map((f) => (askedSet.has(f.path) && f.omitted === undefined ? unloaded(f) : f)),
+        };
         for (const f of r.value.files) {
           if (askedSet.has(f.path)) {
+            if (f.omitted !== undefined) continue;
             next.set(f.path, f);
             since.set(f.path, mine);
             continue;
@@ -341,7 +420,11 @@ export const useDiff = (threadId: string, projectId: string, enabled: boolean): 
           }
         }
       }
+      st.listing = listed;
+      setListing(listed);
+      setError(null);
       st.since = since;
+      publishFailed(new Map());
       publishPatches(next);
       // Files that came near while this read ran.
       queueFlush();
@@ -364,6 +447,12 @@ export const useDiff = (threadId: string, projectId: string, enabled: boolean): 
     const st = ref.current;
     if (wanted) {
       st.wanted.add(path);
+      // Most recently wanted last: evicted last.
+      const size = st.lru.get(path);
+      if (size !== undefined) {
+        st.lru.delete(path);
+        st.lru.set(path, size);
+      }
       st.flush();
     } else {
       st.wanted.delete(path);
@@ -383,6 +472,16 @@ export const useDiff = (threadId: string, projectId: string, enabled: boolean): 
     return changed ? ({ ...listing, files } satisfies OkDiff) : listing;
   }, [listing, patches]);
 
+  const retry = useCallback((path: string) => {
+    const st = ref.current;
+    if (!st.failed.has(path)) return;
+    const next = new Map(st.failed);
+    next.delete(path);
+    st.failed = next;
+    setFailures(next);
+    st.flush();
+  }, []);
+
   const refresh = useCallback(() => invalidateProject(projectId), [projectId]);
   return {
     result,
@@ -390,5 +489,9 @@ export const useDiff = (threadId: string, projectId: string, enabled: boolean): 
     error,
     refresh,
     want,
+    failures,
+    retry,
+    patchBytes: bytes.now,
+    patchBytesPeak: bytes.peak,
   };
 };

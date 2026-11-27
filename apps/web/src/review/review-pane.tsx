@@ -118,11 +118,21 @@ const STATUS_TITLE: Record<DiffFile["status"], string> = {
 };
 
 /**
- * A path as shown: C0/C1 controls and bidi formatting characters become visible `\u{…}`
- * escapes, so a name cannot reorder or hide what is displayed around it.
+ * A path as shown: C0/C1 controls, bidi formatting, zero-width and line/paragraph separator
+ * characters become visible `\u{…}` escapes, so a name cannot reorder, hide or split what is
+ * displayed around it. Built from code points: the source holds no invisible character.
  */
-// oxlint-disable-next-line no-control-regex
-const UNSAFE_CHARS = /[\u0000-\u001f\u007f-\u009f؜‎‏‪-‮⁦-⁩]/g;
+const UNSAFE_RANGES: readonly (readonly [number, number])[] = [
+  [0x0000, 0x001f], // C0 controls
+  [0x007f, 0x009f], // DEL, C1 controls
+  [0x061c, 0x061c], // ARABIC LETTER MARK
+  [0x200b, 0x200f], // zero-width space/non-joiner/joiner, LRM, RLM
+  [0x2028, 0x202e], // line/paragraph separators, bidi embeddings and overrides
+  [0x2060, 0x2069], // word joiner, invisible operators, bidi isolates
+  [0xfeff, 0xfeff], // zero-width no-break space (BOM)
+];
+const hex = (n: number): string => `\\u${n.toString(16).padStart(4, "0")}`;
+const UNSAFE_CHARS = new RegExp(`[${UNSAFE_RANGES.map(([a, b]) => (a === b ? hex(a) : `${hex(a)}-${hex(b)}`)).join("")}]`, "g");
 export const visiblePath = (path: string): string =>
   path.replace(UNSAFE_CHARS, (c) => `\\u{${c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}}`);
 
@@ -186,6 +196,9 @@ interface PaneContext {
    * view, the scroll moves by its change, so what the reader sees stays put. Returns the height.
    */
   readonly keepAbove: (el: HTMLElement, before: number | null) => number;
+  /** Files whose patch could not be fetched, with why. */
+  readonly failures: ReadonlyMap<string, DiffError>;
+  readonly retry: (path: string) => void;
 }
 const PaneCtx = createContext<PaneContext | null>(null);
 
@@ -197,7 +210,7 @@ function LazyDiff({ file, diffStyle }: { file: DiffFile; diffStyle: DiffStyle })
   const key = `${diffStyle}|${file.path}`;
   const keyRef = useRef(key);
   keyRef.current = key;
-  const { observe, visible, want, heights, keepAbove } = ctx ?? {};
+  const { observe, visible, want, heights, keepAbove, failures, retry } = ctx ?? {};
   /** The body's last known height: from its commits, and from the size observer in between. */
   const lastHeight = useRef<number | null>(null);
   useEffect(() => {
@@ -223,6 +236,7 @@ function LazyDiff({ file, diffStyle }: { file: DiffFile; diffStyle: DiffStyle })
     return () => want(path, false);
   }, [want, path, active]);
   const loaded = file.omitted !== "not-requested";
+  const failed = loaded ? undefined : failures?.get(path);
   const height = heights?.get(key) ?? estimateHeight(file, diffStyle);
   return (
     <div
@@ -232,7 +246,21 @@ function LazyDiff({ file, diffStyle }: { file: DiffFile; diffStyle: DiffStyle })
       style={active && loaded ? undefined : { height }}
       className={active && !loaded ? "overflow-hidden" : undefined}
     >
-      {active ? <FileDiffBody file={file} diffStyle={diffStyle} /> : null}
+      {active && failed !== undefined ? (
+        <div data-testid="review-file-failed" className="flex items-center gap-2 px-4 py-3 text-[12px] text-text-muted">
+          <span>{`Could not load this diff. ${FAILURE_COPY[failed]}`}</span>
+          <button
+            type="button"
+            data-testid="review-file-retry"
+            onClick={() => retry?.(path)}
+            className="rounded border border-border px-2 py-0.5 text-text hover:bg-surface-2"
+          >
+            Retry
+          </button>
+        </div>
+      ) : active ? (
+        <FileDiffBody file={file} diffStyle={diffStyle} />
+      ) : null}
     </div>
   );
 }
@@ -365,11 +393,15 @@ function ReviewBody({
   diffStyle,
   visible,
   want,
+  failures,
+  retry,
 }: {
   result: Extract<DiffResult, { state: "ok" }>;
   diffStyle: DiffStyle;
   visible: boolean;
   want: (path: string, wanted: boolean) => void;
+  failures: ReadonlyMap<string, DiffError>;
+  retry: (path: string) => void;
 }) {
   const [virtualizer] = useState(() => new Virtualizer());
   const [heights] = useState(() => new Map<string, number>());
@@ -379,6 +411,8 @@ function ReviewBody({
   const shown = useRef(visible);
   /** Where the reader was, read only while the pane is shown and attached. */
   const kept = useRef(0);
+  /** Re-observes every body, so near/far is recomputed from scratch (after a re-show). */
+  const reobserve = useRef<() => void>(() => undefined);
 
   useEffect(() => {
     const root = rootRef.current;
@@ -414,11 +448,18 @@ function ReviewBody({
         sizeCbs.delete(el);
       };
     });
+    reobserve.current = () => {
+      for (const el of nearCbs.keys()) {
+        io.unobserve(el);
+        io.observe(el);
+      }
+    };
     const onScroll = (): void => {
       if (shown.current && root.isConnected && root.clientHeight > 0) kept.current = root.scrollTop;
     };
     root.addEventListener("scroll", onScroll, { passive: true });
     return () => {
+      reobserve.current = () => undefined;
       root.removeEventListener("scroll", onScroll);
       io.disconnect();
       ro.disconnect();
@@ -437,6 +478,9 @@ function ReviewBody({
     root.scrollTop = kept.current;
     const frame = requestAnimationFrame(() => {
       if (root.isConnected && Math.abs(root.scrollTop - kept.current) > 1) root.scrollTop = kept.current;
+      // Entries were ignored while hidden: recompute near/far wherever the view ended up, so a
+      // diff left far away (a restore that did not land) is unmounted.
+      reobserve.current();
     });
     return () => cancelAnimationFrame(frame);
   }, [visible]);
@@ -451,8 +495,8 @@ function ReviewBody({
     return h;
   }, []);
   const ctx = useMemo<PaneContext | null>(
-    () => (observe === null ? null : { observe, visible, want, heights, keepAbove }),
-    [observe, visible, want, heights, keepAbove],
+    () => (observe === null ? null : { observe, visible, want, heights, keepAbove, failures, retry }),
+    [observe, visible, want, heights, keepAbove, failures, retry],
   );
   return (
     <div
@@ -527,7 +571,11 @@ function ReviewPaneInner({
   visible: boolean;
   onClose: () => void;
 }) {
-  const { result, loading, error, refresh, want } = useDiff(threadId, projectId, visible);
+  const { result, loading, error, refresh, want, failures, retry, patchBytes, patchBytesPeak } = useDiff(
+    threadId,
+    projectId,
+    visible,
+  );
   const [diffStyle, setDiffStyle] = useState<DiffStyle>(readDiffStyle);
   useEffect(() => {
     if (!visible) return;
@@ -548,6 +596,8 @@ function ReviewPaneInner({
       data-state={state}
       data-stale={stale ? "true" : "false"}
       data-loading={loading ? "true" : "false"}
+      data-patch-bytes={patchBytes}
+      data-patch-bytes-peak={patchBytesPeak}
       aria-label="Review changes"
       className="flex h-full min-h-0 w-full flex-col bg-bg"
     >
@@ -628,7 +678,14 @@ function ReviewPaneInner({
       ) : state === "missing" ? (
         <Notice testId="review-missing" title="Folder missing" detail="The project folder could not be found." />
       ) : ok !== null ? (
-        <ReviewBody result={ok} diffStyle={diffStyle} visible={visible} want={want} />
+        <ReviewBody
+          result={ok}
+          diffStyle={diffStyle}
+          visible={visible}
+          want={want}
+          failures={failures}
+          retry={retry}
+        />
       ) : null}
     </aside>
   );
