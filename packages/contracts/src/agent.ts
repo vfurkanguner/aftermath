@@ -12,7 +12,8 @@ export interface TurnInput {
 export interface ToolAsk {
   readonly toolCallId: string;
   readonly toolName: string;
-  readonly input: unknown;
+  /** The same JSON type the `tool-call` / `approval-request` bodies carry. */
+  readonly input: Schema.Json;
 }
 
 export interface TurnContext {

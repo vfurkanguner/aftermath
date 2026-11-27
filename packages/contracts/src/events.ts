@@ -6,6 +6,9 @@ import { AgentId, PermissionMode } from "./domain.js";
  * never changed, because persisted events are replayed forever.
  */
 
+/** A non-negative integer (event sequence numbers and replay cursors). */
+export const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+
 export const UserMessage = Schema.Struct({
   type: Schema.Literal("user-message"),
   text: Schema.String,
@@ -102,7 +105,7 @@ export type EventType = EventBody["type"];
 export const ThreadEvent = Schema.Struct({
   threadId: Schema.String,
   /** 1-based, per thread, gapless. */
-  seq: Schema.Int,
+  seq: NonNegativeInt,
   turnId: Schema.String,
   at: Schema.String,
   body: EventBody,

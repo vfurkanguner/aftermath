@@ -2,7 +2,7 @@ import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { AppRpcs } from "./app.js";
 import { AgentId, AgentInfo, PermissionMode, Project, Thread, Workspace } from "./domain.js";
-import { ThreadEvent } from "./events.js";
+import { NonNegativeInt, ThreadEvent } from "./events.js";
 
 export class NotFound extends Schema.TaggedError<NotFound>()("NotFound", {
   what: Schema.String,
@@ -25,7 +25,11 @@ export class DbError extends Schema.TaggedError<DbError>()("DbError", {
   message: Schema.String,
 }) {}
 
-/** The decisions the owner can send; `cancelled` is server-only. */
+/**
+ * The decisions the owner can send; `cancelled` is server-only.
+ * `approve-always` on a request whose `allowAlways` is false (e.g. an
+ * outside-cwd write) is treated as a single `approve`: nothing is remembered.
+ */
 export const ApprovalDecision = Schema.Literals(["approve", "approve-always", "deny"]);
 export type ApprovalDecision = typeof ApprovalDecision.Type;
 
@@ -54,29 +58,30 @@ export const ChatRpcs = RpcGroup.make(
   Rpc.make("RenameThread", {
     payload: { threadId: Schema.String, title: Schema.String },
     success: Thread,
-    error: Schema.Union([NotFound, InvalidTitle]),
+    error: Schema.Union([NotFound, InvalidTitle, DbError]),
   }),
   /** Takes effect on the next tool decision, including in a running turn. */
   Rpc.make("SetPermissionMode", {
     payload: { threadId: Schema.String, mode: PermissionMode },
     success: Thread,
-    error: NotFound,
+    error: Schema.Union([NotFound, DbError]),
   }),
   /** Returns once `user-message` and `turn-started` are persisted. */
   Rpc.make("SendMessage", {
     payload: { threadId: Schema.String, text: Schema.String },
     success: Schema.Struct({ turnId: Schema.String }),
-    error: Schema.Union([NotFound, ThreadBusy]),
+    error: Schema.Union([NotFound, ThreadBusy, DbError]),
   }),
   /** A no-op when nothing runs. */
   Rpc.make("InterruptTurn", { payload: { threadId: Schema.String } }),
+  /** `approve-always` on a request with `allowAlways: false` counts as a single `approve`. */
   Rpc.make("RespondToApproval", {
     payload: { threadId: Schema.String, requestId: Schema.String, decision: ApprovalDecision },
     error: ApprovalNotPending,
   }),
   /** Replays persisted events with `seq > afterSeq`, then live events, gapless and without duplicates. */
   Rpc.make("SubscribeThread", {
-    payload: { threadId: Schema.String, afterSeq: Schema.Int },
+    payload: { threadId: Schema.String, afterSeq: NonNegativeInt },
     success: ThreadEvent,
     error: NotFound,
     stream: true,
