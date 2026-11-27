@@ -1,12 +1,12 @@
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { Deferred, Effect, Fiber, Schema, Stream } from "effect";
 import { AgentError, CLAUDE_MODELS } from "@aftermath/contracts";
 import type { AgentAdapter, AgentEvent, AgentInfo, TurnContext } from "@aftermath/contracts";
 import { DEFAULT_CHUNK_MS, DEFAULT_CHUNK_SIZE, Fixture } from "./fixture.js";
-import type { Step } from "./fixture.js";
+import type { FileOp, Step } from "./fixture.js";
 
 const FALLBACK_FIXTURE = "echo";
 const DENIED_OUTPUT = "Denied by the user.";
@@ -40,6 +40,73 @@ const loadFixture = (path: string): Effect.Effect<Fixture, AgentError> =>
       Schema.decodeUnknownEffect(Fixture)(json).pipe(Effect.mapError(toError)),
     ),
   );
+
+const NOT_COVERED_MESSAGE = "fixture op not covered by the approval gate";
+const OP_FAILED_PREFIX = "fixture op failed: ";
+const WRITE_TOOL_NAME = "Write";
+const INVALID_OP_CODE = "EINVAL";
+
+type StepTool = Extract<Step, { type: "tool" }>;
+
+/**
+ * Where an op may touch. The cwd check is the server's own resolver (`ctx.isOutsideCwd`,
+ * symlinks resolved). The single exception: a write whose path IS the step's `file_path`
+ * on a step the gate saw as outside-cwd, because the gate prompted for exactly that target.
+ */
+const opCovered = (ctx: TurnContext, step: StepTool, op: FileOp): boolean => {
+  const inside = (path: string): boolean =>
+    !ctx.isOutsideCwd(WRITE_TOOL_NAME, { file_path: resolve(ctx.cwd, path) });
+  if (op.op === "rename") return inside(op.from) && inside(op.to);
+  if (inside(op.path)) return true;
+  if (op.op !== "write") return false;
+  const input = step.input;
+  const gated =
+    typeof input === "object" && input !== null && !Array.isArray(input)
+      ? (input as Record<string, unknown>).file_path
+      : undefined;
+  return typeof gated === "string" && gated === op.path && ctx.isOutsideCwd(step.name, step.input);
+};
+
+const writeBytes = (op: Extract<FileOp, { op: "write" }>): string | Buffer => {
+  const sources = [op.text, op.base64, op.repeat].filter((v) => v !== undefined).length;
+  if (sources !== 1) throw Object.assign(new Error("write source"), { code: INVALID_OP_CODE });
+  if (op.text !== undefined) return op.text;
+  if (op.base64 !== undefined) return Buffer.from(op.base64, "base64");
+  return `${op.repeat?.line ?? ""}\n`.repeat(op.repeat?.count ?? 0);
+};
+
+const runOp = (cwd: string, op: FileOp): Promise<void> => {
+  switch (op.op) {
+    case "write": {
+      const target = resolve(cwd, op.path);
+      const bytes = writeBytes(op);
+      return mkdir(dirname(target), { recursive: true }).then(() => writeFile(target, bytes));
+    }
+    case "delete":
+      return rm(resolve(cwd, op.path), { recursive: true, force: true });
+    case "rename":
+      return rename(resolve(cwd, op.from), resolve(cwd, op.to));
+  }
+};
+
+/** None when every op ran; otherwise the `turn-failed` message. Nothing is written if any op is uncovered. */
+const applyOps = (
+  ctx: TurnContext,
+  step: StepTool,
+  ops: ReadonlyArray<FileOp>,
+): Effect.Effect<string | null> =>
+  Effect.promise(async () => {
+    if (!ops.every((op) => opCovered(ctx, step, op))) return NOT_COVERED_MESSAGE;
+    for (const op of ops) {
+      try {
+        await runOp(ctx.cwd, op);
+      } catch (cause) {
+        const code = (cause as { code?: unknown }).code;
+        return `${OP_FAILED_PREFIX}${typeof code === "string" ? code : "unknown"}`;
+      }
+    }
+    return null;
+  });
 
 const NO_ATTACHMENTS = "none";
 const ATTACHMENT_SEPARATOR = "; ";
@@ -119,11 +186,26 @@ export const makeScriptedAdapter = (fixturesDir: string): AgentAdapter => {
         const result = ctx
           .approve({ toolCallId, toolName: step.name, input: step.input })
           .pipe(
-            Effect.map(
-              (decision): AgentEvent =>
-                decision === "allow"
-                  ? { type: "tool-result", toolCallId, output: step.output, isError: step.isError ?? false }
-                  : { type: "tool-result", toolCallId, output: DENIED_OUTPUT, isError: true },
+            Effect.flatMap((decision) =>
+              decision !== "allow"
+                ? Effect.succeed<AgentEvent>({
+                    type: "tool-result",
+                    toolCallId,
+                    output: DENIED_OUTPUT,
+                    isError: true,
+                  })
+                : Effect.map(
+                    step.apply === undefined ? Effect.succeed(null) : applyOps(ctx, step, step.apply),
+                    (failure): AgentEvent =>
+                      failure !== null
+                        ? { type: "turn-failed", message: failure }
+                        : {
+                            type: "tool-result",
+                            toolCallId,
+                            output: step.output,
+                            isError: step.isError ?? false,
+                          },
+                  ),
             ),
           );
         if (step.raceApproval !== true) return Stream.concat(Stream.make(call), Stream.fromEffect(result));

@@ -16,6 +16,28 @@ const ReasoningStep = Schema.Struct({
   text: Schema.String,
   chunkMs: Schema.optionalKey(Schema.Number),
 });
+const WriteOp = Schema.Struct({
+  op: Schema.Literal("write"),
+  path: Schema.String,
+  /** Exactly one of text / base64 / repeat, checked when the step runs. */
+  text: Schema.optionalKey(Schema.String),
+  base64: Schema.optionalKey(Schema.String),
+  repeat: Schema.optionalKey(
+    Schema.Struct({
+      line: Schema.String,
+      count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+    }),
+  ),
+});
+const DeleteOp = Schema.Struct({ op: Schema.Literal("delete"), path: Schema.String });
+const RenameOp = Schema.Struct({
+  op: Schema.Literal("rename"),
+  from: Schema.String,
+  to: Schema.String,
+});
+export const FileOp = Schema.Union([WriteOp, DeleteOp, RenameOp]);
+export type FileOp = typeof FileOp.Type;
+
 const ToolStep = Schema.Struct({
   type: Schema.Literal("tool"),
   name: Schema.String,
@@ -27,6 +49,8 @@ const ToolStep = Schema.Struct({
    * call, before the engine has pulled the call from the adapter's stream.
    */
   raceApproval: Schema.optionalKey(Schema.Boolean),
+  /** File ops run in order after the gate ALLOWS this step, before its tool-result. */
+  apply: Schema.optionalKey(Schema.Array(FileOp)),
 });
 const FailStep = Schema.Struct({
   type: Schema.Literal("fail"),
