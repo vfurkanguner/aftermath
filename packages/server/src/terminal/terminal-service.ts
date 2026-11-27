@@ -1,4 +1,3 @@
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { access, stat } from "node:fs/promises";
@@ -31,6 +30,7 @@ import { SqlClient } from "effect/sql";
 import { type IDisposable, type IPty, spawn } from "node-pty";
 import { workdirFor } from "../workdir.js";
 import { shellEnv } from "./env.js";
+import { openPidRecord } from "./pid-record.js";
 import { resolveShell } from "./shell.js";
 
 /*
@@ -42,7 +42,9 @@ import { resolveShell } from "./shell.js";
  *   A server that dies without its finalizer closes every PTY master with it, and the kernel's
  *   hangup reaches each shell. Known gap (node-pty): a server SIGKILLed within milliseconds of an
  *   open can leave that PTY's `spawn-helper` blocked in `open(slave)` before it has a controlling
- *   tty, so no hangup reaches it; the next server's boot sweep (`sweepOrphanedHelpers`) kills it;
+ *   tty, so no hangup reaches it. Every PTY pid is recorded in `<dataDir>/terminal-pids` while it
+ *   lives; the next server of the same data dir kills such leftovers (`openPidRecord`), and only
+ *   recorded ones;
  * - memory is bounded both ways: output pauses the PTY past `TERMINAL_PAUSE_BYTES` unacked, input
  *   fails `TerminalBusy` past `TERMINAL_INPUT_QUEUE_MAX_BYTES` not yet taken by the PTY, and
  *   ended terminals kept for replay are capped in count and bytes.
@@ -247,47 +249,15 @@ const isAlive = (pid: number): boolean => {
 
 const log = (line: string): void => console.error(`[server] ${line}`);
 
-const LAUNCHD_PID = 1;
-const PS_TIMEOUT_MS = 5_000;
-const PS_MAX_BUFFER = 8_388_608;
-
-/**
- * At boot: kill this install's `spawn-helper`s orphaned to launchd. One is left only when a
- * previous server was SIGKILLed while that helper was still in `open(slave)` (before `exec` and
- * before it had a controlling tty), where no hangup can reach it and it blocks forever. A live
- * helper's parent is always its server, never launchd. Returns how many were killed.
- */
-const sweepOrphanedHelpers = (): Promise<number> => {
-  const helper = helperPath();
-  if (helper === null) return Promise.resolve(0);
-  return new Promise((resolve) => {
-    execFile(
-      "ps",
-      ["-A", "-o", "pid=,ppid=,comm="],
-      { timeout: PS_TIMEOUT_MS, maxBuffer: PS_MAX_BUFFER },
-      (error, stdout) => {
-        if (error !== null) return resolve(0);
-        let killed = 0;
-        for (const line of stdout.split("\n")) {
-          const match = /^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(line);
-          if (match === null || Number(match[2]) !== LAUNCHD_PID || match[3] !== helper) continue;
-          try {
-            process.kill(Number(match[1]), SIGKILL);
-            killed += 1;
-          } catch {
-            // Gone already.
-          }
-        }
-        resolve(killed);
-      },
-    );
-  });
-};
-
-export const terminalServiceLayer: Layer.Layer<TerminalService, never, SqlClient.SqlClient> =
+export const terminalServiceLayer = (
+  dataDir: string,
+): Layer.Layer<TerminalService, never, SqlClient.SqlClient> =>
   Layer.effect(
     TerminalService,
     Effect.gen(function* () {
+      // Before any spawn: sweep this data dir's recorded leftovers, then record afresh.
+      const { store: pidRecord, swept } = yield* Effect.promise(() => openPidRecord(dataDir, log));
+      if (swept > 0) log(`terminal sweep killed ${swept} recorded leftover(s)`);
       const db = yield* Effect.context<SqlClient.SqlClient>();
       /** Live terminals, closing ones (until their shell is gone) and ended ones within TTL. */
       const entries = new Map<string, Entry>();
@@ -372,6 +342,7 @@ export const terminalServiceLayer: Layer.Layer<TerminalService, never, SqlClient
       /** The shell is over: release node-pty, tell the attachment, keep the ring for replay. */
       const end = (entry: Entry, exit: ExitInfo): void => {
         stopInput(entry);
+        pidRecord.remove(entry.info.pid);
         for (const subscription of entry.subscriptions) subscription.dispose();
         entry.subscriptions = [];
         entry.pty = null;
@@ -491,6 +462,8 @@ export const terminalServiceLayer: Layer.Layer<TerminalService, never, SqlClient
             pty.onExit(({ exitCode, signal }) => onExit(entry, exitCode, signal)),
           ];
           entries.set(terminalId, entry);
+          // Recorded before the open returns, so a server killed from here on leaves it sweepable.
+          yield* Effect.promise(() => pidRecord.add(pty.pid));
           if (ptyWriteQueue(pty) === undefined) {
             log(`terminal ${terminalId} input backpressure unavailable (node-pty internals)`);
           }
@@ -704,14 +677,6 @@ export const terminalServiceLayer: Layer.Layer<TerminalService, never, SqlClient
         return Effect.forEach(stale, close, { concurrency: "unbounded", discard: true });
       });
       yield* reap.pipe(Effect.repeat(Schedule.spaced(REAPER_EVERY)), Effect.forkScoped);
-      yield* Effect.promise(sweepOrphanedHelpers).pipe(
-        Effect.tap((killed) =>
-          killed > 0
-            ? Effect.sync(() => log(`terminal sweep killed ${killed} orphaned spawn-helper(s)`))
-            : Effect.void,
-        ),
-        Effect.forkScoped,
-      );
 
       // A process exit that skips the finalizer (an uncaught exception, a bare `process.exit`):
       // `exit` listeners run synchronously, so each PTY that may still have a process gets a
@@ -728,7 +693,10 @@ export const terminalServiceLayer: Layer.Layer<TerminalService, never, SqlClient
           }
         }
       };
-      process.on("exit", killAllNow);
+      yield* Effect.acquireRelease(
+        Effect.sync(() => process.on("exit", killAllNow)),
+        () => Effect.sync(() => process.off("exit", killAllNow)),
+      );
 
       // Server shutdown: every PTY at once, including closes already in flight, then wait for
       // the grace kills.
@@ -736,7 +704,7 @@ export const terminalServiceLayer: Layer.Layer<TerminalService, never, SqlClient
         Effect.forEach([...entries.keys()], close, {
           concurrency: "unbounded",
           discard: true,
-        }).pipe(Effect.ensuring(Effect.sync(() => process.off("exit", killAllNow)))),
+        }).pipe(Effect.andThen(Effect.promise(() => pidRecord.flush()))),
       );
 
       return {

@@ -135,7 +135,7 @@ export const startServer = (
     // After the database and before the listener: on close every PTY is killed (its finalizer
     // waits for the grace kills) before the database closes.
     const terminals = yield* Layer.buildWithScope(
-      terminalServiceLayer.pipe(
+      terminalServiceLayer(opts.dataDir).pipe(
         Layer.provideMerge(perfMonitorLayer),
         Layer.provide(Layer.succeedContext(db)),
       ),
