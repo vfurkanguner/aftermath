@@ -43,6 +43,12 @@ const DISCONNECTED_TAG = "Disconnected";
 /** The first wait before a `TerminalBusy` write is sent again; doubles each time. */
 const INPUT_RETRY_MIN_MS = 25;
 const INPUT_RETRY_MAX_MS = 1_000;
+/**
+ * Input this page holds for one terminal before it refuses more. Larger than the server's queue
+ * (`TERMINAL_INPUT_QUEUE_MAX_BYTES`): a paste over 1 MiB is fed to it as it drains, `TerminalBusy`
+ * retrying each write, so it arrives whole and in order; only past this is input refused.
+ */
+const CLIENT_UNSENT_MAX_BYTES = 8 * TERMINAL_INPUT_QUEUE_MAX_BYTES;
 /** The fewest rows sent: a squeezed container can measure fewer than xterm can draw. */
 const MIN_ROWS_SENT = Math.max(TERMINAL_MIN_ROWS, 2);
 
@@ -456,7 +462,7 @@ const unsentBytes = (s: InputState): number => s.queuedBytes + (s.inflight?.byte
  * Sends input in order, in writes of at most `TERMINAL_INPUT_MAX_BYTES`, each with its own
  * `seq`. A `TerminalBusy` resends the same write with backoff; a dropped socket waits for the
  * re-attach's `lastAppliedSeq` and resends only what was not applied. `false` when the input was
- * refused whole: the shell is not reading and `TERMINAL_INPUT_QUEUE_MAX_BYTES` is unsent already.
+ * refused whole: the shell is not reading and `CLIENT_UNSENT_MAX_BYTES` is unsent already.
  */
 export const write = (terminalId: string, data: string): boolean => {
   // A gone terminal shows as exited; what is typed into it goes nowhere and holds nothing.
@@ -464,7 +470,7 @@ export const write = (terminalId: string, data: string): boolean => {
   const s = stateOf(terminalId);
   const pieces = splitInput(data);
   const bytes = pieces.reduce((n, p) => n + p.bytes, 0);
-  if (unsentBytes(s) + bytes > TERMINAL_INPUT_QUEUE_MAX_BYTES) return false;
+  if (unsentBytes(s) + bytes > CLIENT_UNSENT_MAX_BYTES) return false;
   for (const piece of pieces) s.queued.push(piece);
   s.queuedBytes += bytes;
   if (!s.pumping) void pump(terminalId, s);
@@ -520,6 +526,9 @@ const subscribeExited = (cb: () => void): (() => void) => {
   exitedListeners.add(cb);
   return () => exitedListeners.delete(cb);
 };
+
+/** Whether a terminal panel's shell has exited (or is gone); `⌘J` never focuses such a panel. */
+export const isTerminalExited = (panelId: string): boolean => exitedPanels.has(panelId);
 
 export const useTerminalExited = (panelId: string): boolean =>
   useSyncExternalStore(subscribeExited, () => exitedPanels.has(panelId));

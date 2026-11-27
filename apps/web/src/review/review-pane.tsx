@@ -145,9 +145,13 @@ const mayHaveDiff = (f: DiffFile): boolean =>
   (f.omitted === undefined || f.omitted === "not-requested") &&
   !(f.omitted === undefined && f.patch === null);
 
-/** Patch bytes, estimated from the line counts so the choice is the same before and after a patch loads. */
+/**
+ * Patch bytes, estimated from the line counts so the choice is the same before and after a patch
+ * loads. A file that never gets a diff (too large, binary: a one-line notice) costs nothing, so
+ * one huge file at the top does not leave every file after it collapsed.
+ */
 const estimatedBytes = (f: DiffFile): number =>
-  ((f.additions ?? 0) + (f.deletions ?? 0)) * EST_PATCH_BYTES_PER_LINE;
+  mayHaveDiff(f) ? ((f.additions ?? 0) + (f.deletions ?? 0)) * EST_PATCH_BYTES_PER_LINE : 0;
 
 /** Paths of the files that start expanded: in order, until the bytes before one reach the cap. */
 const initiallyExpanded = (files: readonly DiffFile[]): Set<string> => {

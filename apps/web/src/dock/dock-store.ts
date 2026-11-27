@@ -2,7 +2,7 @@ import { type DockPanelParams, decodeDockPanelParams } from "@aftermath/contract
 import type { DockviewApi, IDockviewPanel } from "dockview-react";
 import { useSyncExternalStore } from "react";
 import { addProject, discardUnsent } from "@/data/store";
-import { closeTerminal, releasePanel, setDockTerminalIds } from "@/terminal/terminal-client";
+import { closeTerminal, isTerminalExited, releasePanel, setDockTerminalIds } from "@/terminal/terminal-client";
 
 /*
  * The only holder of the `DockviewApi`. Every open/close/convert goes through here, so the
@@ -336,7 +336,7 @@ export const openTerminal = (opts: {
 };
 
 /**
- * ⌘J. On a chat: that project's terminal, activated and focused, or a new one below. On a
+ * ⌘J. On a chat: that project's live terminal, activated and focused, or a new one below. On a
  * terminal: a new terminal tab beside it. On an empty dock: a terminal on `fallbackProjectId`.
  */
 export const terminalShortcut = (fallbackProjectId?: string): void => {
@@ -360,7 +360,8 @@ export const terminalShortcut = (fallbackProjectId?: string): void => {
   }
   const existing = api.panels.find((panel) => {
     const q = panelParams(panel);
-    return q?.kind === "terminal" && q.projectId === p.projectId;
+    // An exited shell is not that project's terminal any more: ⌘J opens a fresh one.
+    return q?.kind === "terminal" && q.projectId === p.projectId && !isTerminalExited(panel.id);
   });
   if (existing !== undefined) {
     existing.api.setActive();
