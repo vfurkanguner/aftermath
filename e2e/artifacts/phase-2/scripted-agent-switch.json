@@ -1,5 +1,7 @@
 {
   "withScriptedEnv": "[server] agent claude: scripted",
   "withoutScriptedEnv": "[server] agent claude: sdk",
-  "scriptedReply": "You said: echo scripted"
+  "scriptedReply": "You said: echo scripted",
+  "scriptedBadge": "Scripted",
+  "sdkBadgeCount": 0
 }

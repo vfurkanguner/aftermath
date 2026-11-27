@@ -1,10 +1,10 @@
 {
-  "serverPid": 82427,
-  "port": 52169,
+  "serverPid": 92506,
+  "port": 52926,
   "listeningBefore": [
-    "Electron  82427  vfg   29u  IPv4 0xed2dd82b2bd884a3      0t0  TCP 127.0.0.1:52169 (LISTEN)"
+    "Electron  92506  vfg   29u  IPv4 0xeeb8ae9cd6f91078      0t0  TCP 127.0.0.1:52926 (LISTEN)"
   ],
   "serverAliveAfterQuit": false,
-  "goneWithinMs": 155,
+  "goneWithinMs": 144,
   "listeningAfter": []
 }

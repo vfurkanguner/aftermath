@@ -1,0 +1,4 @@
+{
+  "missingResume": true,
+  "steps": [{ "type": "text", "text": "Session {{sessionId}} resumed from {{resumedFrom}}." }]
+}

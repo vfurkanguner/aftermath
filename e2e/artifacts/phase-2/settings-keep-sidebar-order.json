@@ -1,0 +1,14 @@
+{
+  "orderBefore": [
+    "c4d424a9-814e-44bf-b3b1-b63b4995c32e",
+    "71690fa9-fdc1-4529-ac16-91fd0c975cdd"
+  ],
+  "orderAfterModeToggleAndRename": [
+    "c4d424a9-814e-44bf-b3b1-b63b4995c32e",
+    "71690fa9-fdc1-4529-ac16-91fd0c975cdd"
+  ],
+  "orderAfterNewTurn": [
+    "71690fa9-fdc1-4529-ac16-91fd0c975cdd",
+    "c4d424a9-814e-44bf-b3b1-b63b4995c32e"
+  ]
+}

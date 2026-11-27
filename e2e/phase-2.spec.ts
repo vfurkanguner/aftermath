@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test, expect, type Page } from "@playwright/test";
@@ -27,7 +28,13 @@ const SCRIPTED_LOG = "[server] agent claude: scripted";
 const SDK_LOG = "[server] agent claude: sdk";
 const RECOVERED_LOG = "[server] recovered 1 interrupted turn(s)";
 const INTERRUPTED_BY_USER = "Interrupted";
-const INTERRUPTED_BY_RESTART = "Interrupted — the app was closed";
+const INTERRUPTED_BY_RESTART = "Interrupted — the app restarted";
+/** Shown in the turn when the stored Claude session is gone and a fresh one was used. */
+const FRESH_SESSION_NOTICE = "Previous Claude session not found; started a fresh session.";
+const FRESH_SESSION_LOG = "resume session not found; retrying with a fresh session";
+const SCRIPTED_BADGE = "Scripted";
+const EXTERNAL_LINK = "https://example.com/docs";
+const MAIL_LINK = "mailto:team@example.com";
 const WORKING = "Working on it…";
 const OUTSIDE_PREFIX = "Writes outside the project: ";
 /** The engine's failure text for an adapter stream that ends with no terminal event. */
@@ -198,6 +205,8 @@ test("scripted-agent-switch", async () => {
   // The scripted agent answers from its fixture, which only it can do.
   await send(scripted.page, "echo scripted");
   await expect(assistant(scripted.page)).toHaveText("You said: echo scripted", { timeout: UI_TIMEOUT_MS });
+  // A scripted build says so next to the agent picker.
+  await expect(scripted.page.getByTestId("agent-scripted-badge")).toHaveText(SCRIPTED_BADGE);
   await screenshot(scripted.page, "scripted-agent-switch", "scripted-reply");
   const plain = await launchApp();
   apps.push(plain);
@@ -205,6 +214,8 @@ test("scripted-agent-switch", async () => {
   expect(plain.output()).not.toContain(SCRIPTED_LOG);
   // Same repo, real-SDK build: the draft is offered but no message is sent (no money spent).
   await addProject(plain, path);
+  await expect(plain.page.getByTestId("agent-picker")).toBeVisible();
+  await expect(plain.page.getByTestId("agent-scripted-badge")).toHaveCount(0);
   await screenshot(plain.page, "scripted-agent-switch", "sdk-draft");
   const line = (out: string, needle: string) =>
     out.split("\n").find((l) => l.includes(needle))?.trim() ?? null;
@@ -212,6 +223,8 @@ test("scripted-agent-switch", async () => {
     withScriptedEnv: line(scripted.output(), SCRIPTED_LOG),
     withoutScriptedEnv: line(plain.output(), SDK_LOG),
     scriptedReply: (await assistant(scripted.page).textContent())?.trim(),
+    scriptedBadge: (await scripted.page.getByTestId("agent-scripted-badge").textContent())?.trim(),
+    sdkBadgeCount: await plain.page.getByTestId("agent-scripted-badge").count(),
   });
 });
 
@@ -467,22 +480,50 @@ test("inside-symlink-no-prompt", async () => {
 
 test("approve-always-does-not-cover-outside", async () => {
   const { page, repo: path } = await chatWithProject();
+  // `inlink` stays inside the repo, so `inlink/new.ts` is an inside Write.
+  symlinkSync(join(path, "src"), join(path, "inlink"));
   await askMode(page);
-  await send(page, "edit-twice");
+  // 1. Remember `Write` itself: Approve always on an inside Write.
+  await send(page, "write-inside-link");
   await expect(page.getByTestId("approval-approve-always")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect(page.getByTestId("approval-card")).toContainText("Write");
   await page.getByTestId("approval-approve-always").click();
-  await expect(page.getByText("Both edited.")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect(assistant(page)).toContainText("Linked write done.", { timeout: UI_TIMEOUT_MS });
   await completed(page);
-  await screenshot(page, "approve-always-does-not-cover-outside", "approved-always");
+  await expect(page.getByTestId("approval-decision")).toHaveText("Approved for this thread");
+  await screenshot(page, "approve-always-does-not-cover-outside", "write-approved-always");
+  // 2. Proof that `Write` is remembered: the same inside Write runs with no card.
+  await send(page, "write-inside-link");
+  await expect(assistant(page)).toContainText("Linked write done.", { timeout: UI_TIMEOUT_MS });
+  await completed(page);
+  await expect(lastTurn(page).getByTestId("approval-card")).toHaveCount(0);
+  await expect(page.getByTestId("approval-card")).toHaveCount(1);
+  await screenshot(page, "approve-always-does-not-cover-outside", "write-remembered");
+  // 3. An outside Write of the same, remembered tool still asks: Approve · Deny only.
   await send(page, "write-outside");
   const card = lastTurn(page).getByTestId("approval-card");
   await expect(card).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await expect(card.getByText(OUTSIDE_PREFIX.trim())).toHaveText(
     `${OUTSIDE_PREFIX}${join(realPath(dirname(path)), "outside.txt")}`,
   );
-  await expect(page.getByTestId("approval-approve-always")).toHaveCount(0);
   await expect(card.getByTestId("approval-approve")).toHaveCount(1);
+  await expect(card.getByTestId("approval-deny")).toHaveCount(1);
+  await expect(page.getByTestId("approval-approve-always")).toHaveCount(0);
   await screenshot(page, "approve-always-does-not-cover-outside", "outside-still-asks");
+  evidence("approve-always-does-not-cover-outside", {
+    rememberedTool: "Write",
+    cardsPerTurn: [
+      await turns(page).nth(0).getByTestId("approval-card").count(),
+      await turns(page).nth(1).getByTestId("approval-card").count(),
+      await turns(page).nth(2).getByTestId("approval-card").count(),
+    ],
+    outsideCardButtons: {
+      approve: await card.getByTestId("approval-approve").count(),
+      deny: await card.getByTestId("approval-deny").count(),
+      approveAlways: await card.getByTestId("approval-approve-always").count(),
+    },
+    outsideReason: (await card.getByText(OUTSIDE_PREFIX.trim()).textContent())?.trim(),
+  });
   await card.getByTestId("approval-deny").click();
   await completed(page);
 });
@@ -852,4 +893,255 @@ test("project-folder-missing", async () => {
     timeout: UI_TIMEOUT_MS,
   });
   await screenshot(page, "project-folder-missing", "failed");
+});
+
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+test("stale-resume-session", async () => {
+  const { launched, page } = await chatWithProject();
+  await send(page, "echo first");
+  await expect(assistant(page)).toHaveText("You said: echo first", { timeout: UI_TIMEOUT_MS });
+  await completed(page);
+  const id = await threadId(page);
+  const stale = threadFacts(launched.dataDir, id).agentSessionId;
+  expect(stale).toBeTruthy();
+  // The agent no longer has `stale` (a pruned transcript): the turn must not fail for good.
+  await send(page, "stale-resume");
+  const notice = lastTurn(page).getByTestId("turn-notice");
+  await expect(notice).toHaveText(FRESH_SESSION_NOTICE, { timeout: UI_TIMEOUT_MS });
+  await completed(page);
+  const freshLine = new RegExp(`^${escapeRegExp(FRESH_SESSION_NOTICE)}Session (\\S+) resumed from none\\.$`);
+  await expect(assistant(page)).toHaveText(freshLine);
+  const rendered = (await assistant(page).textContent())?.trim() ?? "";
+  const fresh = freshLine.exec(rendered)?.[1];
+  expect(fresh).toBeTruthy();
+  expect(fresh).not.toBe(stale);
+  await expect(page.getByTestId("turn-error")).toHaveCount(0);
+  await expect(page.getByTestId("turn-notice")).toHaveCount(1);
+  const retried = threadFacts(launched.dataDir, id);
+  expect(retried.agentSessionId).toBe(fresh);
+  expect(retried.terminalsPerTurn).toEqual([1, 1]);
+  expect(retried.eventTypes["notice"]).toBe(1);
+  expect(retried.eventTypes["turn-failed"]).toBeUndefined();
+  // Exactly one retry: no loop.
+  expect(launched.output().split(FRESH_SESSION_LOG).length - 1).toBe(1);
+  const noticeText = (await notice.textContent())?.trim();
+  await screenshot(page, "stale-resume-session", "fresh-session");
+  // The next turn resumes the fresh session, with no second notice.
+  await send(page, "resume");
+  await expect(assistant(page)).toHaveText(`Session ${fresh} resumed from ${fresh}.`, {
+    timeout: UI_TIMEOUT_MS,
+  });
+  await completed(page);
+  await expect(page.getByTestId("turn-notice")).toHaveCount(1);
+  const after = threadFacts(launched.dataDir, id);
+  expect(after.terminalsPerTurn).toEqual([1, 1, 1]);
+  expect(after.agentSessionId).toBe(fresh);
+  evidence("stale-resume-session", {
+    threadId: id,
+    staleSessionId: stale,
+    noticeText,
+    freshSessionId: fresh,
+    storedAfterRetry: retried.agentSessionId,
+    retriesLogged: launched.output().split(FRESH_SESSION_LOG).length - 1,
+    terminalsPerTurnAfterRetry: retried.terminalsPerTurn,
+    persistedNotices: retried.eventTypes["notice"],
+    nextTurnLine: (await assistant(page).textContent())?.trim(),
+    terminalsPerTurnAfterNextTurn: after.terminalsPerTurn,
+  });
+  await screenshot(page, "stale-resume-session", "next-turn-resumes-fresh");
+});
+
+test("create-thread-rejects-unknown-model", async () => {
+  const { page, repo: path } = await chatWithProject();
+  const added = await rawRpc(page, "AddProject", { path });
+  expect(added.ok).toBe(true);
+  const projectId = (added as { ok: true; value: { id: string } }).value.id;
+  const thread = (model: string) => ({
+    projectId,
+    agent: "claude",
+    model,
+    permissionMode: "auto",
+    title: `model ${model}`,
+  });
+  const bogus = await rawRpc(page, "CreateThread", thread("gpt-bogus"));
+  expect(bogus).toEqual({ ok: false, tag: "NotFound" });
+  const valid = await rawRpc(page, "CreateThread", thread("haiku"));
+  expect(valid.ok).toBe(true);
+  // Only the valid thread exists.
+  await expect(page.getByTestId("thread-row")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  await expect(page.getByTestId("thread-row")).toHaveText("model haiku");
+  await screenshot(page, "create-thread-rejects-unknown-model", "only-valid-thread");
+  evidence("create-thread-rejects-unknown-model", {
+    unknownModel: { model: "gpt-bogus", result: bogus },
+    knownModel: { model: "haiku", ok: valid.ok },
+    threadRows: await page.getByTestId("thread-row").count(),
+  });
+});
+
+test("settings-keep-sidebar-order", async () => {
+  const { page } = await chatWithProject();
+  await send(page, "echo older");
+  await completed(page);
+  const older = await threadId(page);
+  await page.getByTestId("new-chat").click();
+  await expect(page.getByTestId("draft-thread")).toBeVisible();
+  await send(page, "echo newer");
+  await expect(page.getByTestId("thread-row")).toHaveCount(2, { timeout: UI_TIMEOUT_MS });
+  await completed(page);
+  const order = () =>
+    page.getByTestId("thread-row").evaluateAll((rows) => rows.map((r) => r.getAttribute("data-thread-id")));
+  const before = await order();
+  expect(before[1]).toBe(older);
+  // A mode toggle and a rename of the older thread must not move it to the top.
+  await page.locator(`[data-testid="thread-row"][data-thread-id="${older}"]`).click();
+  await expect(assistant(page)).toHaveText("You said: echo older", { timeout: UI_TIMEOUT_MS });
+  await askMode(page);
+  await expect(page.getByTestId("chat-mode-badge")).toHaveText("Ask");
+  const olderRow = page.locator(`[data-testid="thread-row"][data-thread-id="${older}"]`);
+  await olderRow.dblclick();
+  await page.getByTestId("thread-rename-input").fill("Older renamed");
+  await page.getByTestId("thread-rename-input").press("Enter");
+  await expect(olderRow).toHaveText("Older renamed");
+  await page.reload();
+  await expect(page.getByTestId("thread-row")).toHaveCount(2, { timeout: UI_TIMEOUT_MS });
+  const afterSettings = await order();
+  expect(afterSettings).toEqual(before);
+  await screenshot(page, "settings-keep-sidebar-order", "order-kept");
+  // A new turn is activity: now the older thread does move up.
+  await olderRow.click();
+  await send(page, "echo again");
+  await completed(page);
+  await expect.poll(order, { timeout: UI_TIMEOUT_MS }).toEqual([before[1], before[0]]);
+  evidence("settings-keep-sidebar-order", {
+    orderBefore: before,
+    orderAfterModeToggleAndRename: afterSettings,
+    orderAfterNewTurn: await order(),
+  });
+  await screenshot(page, "settings-keep-sidebar-order", "activity-reorders");
+});
+
+test("add-project-subfolder-resolves-root", async () => {
+  const launched = await chat();
+  const { app, page } = launched;
+  const path = repo();
+  const sub = join(path, "src");
+  await stubFolderDialog(app, sub);
+  await page.getByTestId("add-project").click();
+  // The project is the repo root, not the picked subfolder.
+  await expect(page.getByTestId("project-row")).toHaveText(repoName(path), { timeout: UI_TIMEOUT_MS });
+  const viaSub = await rawRpc(page, "AddProject", { path: sub });
+  const viaRoot = await rawRpc(page, "AddProject", { path });
+  const stored = (r: typeof viaSub) => (r.ok ? (r.value as { id: string; path: string }) : null);
+  expect(stored(viaSub)?.path).toBe(realPath(path));
+  expect(stored(viaRoot)?.id).toBe(stored(viaSub)?.id);
+  await expect(page.getByTestId("project-row")).toHaveCount(1);
+  await screenshot(page, "add-project-subfolder-resolves-root", "root-project");
+  evidence("add-project-subfolder-resolves-root", {
+    picked: "<repo>/src",
+    storedPathIsRepoRoot: stored(viaSub)?.path === realPath(path),
+    sameProjectAsRoot: stored(viaRoot)?.id === stored(viaSub)?.id,
+    projectRows: await page.getByTestId("project-row").count(),
+  });
+});
+
+test("markdown-link-opens-externally", async () => {
+  const { launched, page } = await chatWithProject();
+  // Record instead of opening the OS browser.
+  await launched.app.evaluate(({ shell }) => {
+    const opened: string[] = [];
+    (globalThis as unknown as { __opened: string[] }).__opened = opened;
+    shell.openExternal = (async (url: string) => {
+      opened.push(url);
+    }) as never;
+  });
+  const opened = () =>
+    launched.app.evaluate(() => [...(globalThis as unknown as { __opened: string[] }).__opened]);
+  await send(page, "link");
+  await completed(page);
+  const links = assistant(page).locator('[data-streamdown="link"]');
+  // The https link and the mailto link.
+  await expect(links).toHaveCount(2);
+  const linkCount = await links.count();
+  await links.first().click();
+  await page.getByRole("button", { name: "Open link", exact: true }).click();
+  await expect.poll(opened, { timeout: UI_TIMEOUT_MS }).toEqual([EXTERNAL_LINK]);
+  await screenshot(page, "markdown-link-opens-externally", "opened");
+  // A non-web scheme is never handed to the OS.
+  await links.nth(1).click();
+  await page.getByRole("button", { name: "Open link", exact: true }).click();
+  await page.waitForTimeout(NO_SECOND_TURN_WAIT_MS);
+  expect(await opened()).toEqual([EXTERNAL_LINK]);
+  expect(launched.app.windows()).toHaveLength(1);
+  evidence("markdown-link-opens-externally", {
+    renderedLinks: linkCount,
+    openedExternally: await opened(),
+    mailLinkOpened: (await opened()).includes(MAIL_LINK),
+    appWindows: launched.app.windows().length,
+  });
+});
+
+/** Every live process below `pid` (zombies excluded), from one `ps` snapshot. */
+function descendantsOf(pid: number): number[] {
+  const rows = execFileSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" })
+    .trim()
+    .split("\n")
+    .map((l) => l.trim().split(/\s+/).map(Number));
+  const found: number[] = [];
+  const queue = [pid];
+  while (queue.length > 0) {
+    const parent = queue.shift()!;
+    for (const [child, ppid] of rows) {
+      if (ppid === parent && child !== undefined) {
+        found.push(child);
+        queue.push(child);
+      }
+    }
+  }
+  return found;
+}
+
+function alive(pid: number): boolean {
+  try {
+    const stat = execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).trim();
+    return stat !== "" && !stat.startsWith("Z");
+  } catch {
+    return false; // ps exits 1 when the pid is gone
+  }
+}
+
+test("server-sigkill-mid-turn", async () => {
+  test.setTimeout(RESTART_TEST_TIMEOUT_MS);
+  const { launched, page } = await chatWithProject();
+  await send(page, "hang");
+  await expect(page.getByText(WORKING)).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  const id = await threadId(page);
+  const pid = await serverPid(page);
+  const children = descendantsOf(pid);
+  await screenshot(page, "server-sigkill-mid-turn", "running");
+  // A hard death: no shutdown path runs, nothing is aborted.
+  process.kill(pid, "SIGKILL");
+  const banner = page.getByTestId("connection-banner");
+  await expect(banner).toBeVisible({ timeout: RECONNECT_TIMEOUT_MS });
+  await expect(banner).toHaveCount(0, { timeout: RECONNECT_TIMEOUT_MS });
+  await exactlyOneInterruptedHang(page, INTERRUPTED_BY_RESTART);
+  const newPid = await serverPid(page);
+  expect(newPid).not.toBe(pid);
+  const lingering = [pid, ...children].filter(alive);
+  expect(lingering).toEqual([]);
+  const recovered = threadFacts(launched.dataDir, id);
+  expect(recovered.terminalsPerTurn).toEqual([1]);
+  await screenshot(page, "server-sigkill-mid-turn", "recovered");
+  await nextTurnWorks(page, "echo after", 2);
+  evidence("server-sigkill-mid-turn", {
+    killedServerPid: pid,
+    signal: "SIGKILL",
+    serverChildrenBeforeKill: children,
+    lingeringAfterKill: lingering,
+    respawnedServerPid: newPid,
+    interruptedText: (await page.getByTestId("turn-interrupted").textContent())?.trim(),
+    terminalsPerTurnAfterRecovery: recovered.terminalsPerTurn,
+    terminalsPerTurnAfterNextTurn: threadFacts(launched.dataDir, id).terminalsPerTurn,
+  });
+  await screenshot(page, "server-sigkill-mid-turn", "next-turn");
 });

@@ -1,0 +1,14 @@
+{
+  "rememberedTool": "Write",
+  "cardsPerTurn": [
+    1,
+    0,
+    1
+  ],
+  "outsideCardButtons": {
+    "approve": 1,
+    "deny": 1,
+    "approveAlways": 0
+  },
+  "outsideReason": "Writes outside the project: /private/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-repo-mI6Zyh/outside.txt"
+}

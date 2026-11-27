@@ -1,0 +1,8 @@
+{
+  "steps": [
+    {
+      "type": "text",
+      "text": "Read [the docs](https://example.com/docs) or [write to us](mailto:team@example.com)."
+    }
+  ]
+}

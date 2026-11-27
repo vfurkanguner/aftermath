@@ -1,7 +1,7 @@
 {
-  "killedServerPid": 84500,
+  "killedServerPid": 94569,
   "decisionText": "Cancelled",
-  "interruptedText": "Interrupted — the app was closed",
+  "interruptedText": "Interrupted — the app restarted",
   "threadStatus": "idle",
   "persistedApprovalResolutions": [
     "cancelled"
