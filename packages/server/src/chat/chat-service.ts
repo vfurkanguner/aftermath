@@ -1,0 +1,429 @@
+import { randomUUID } from "node:crypto";
+import { stat } from "node:fs/promises";
+import { basename } from "node:path";
+import {
+  InvalidTitle,
+  NotFound,
+  NotGitRepo,
+  ThreadBusy,
+  TITLE_MAX,
+  type AgentEvent,
+  type AgentId,
+  type AgentInfo,
+  type ApprovalDecision,
+  type ApprovalNotPending,
+  type EventBody,
+  type PermissionMode,
+  type Project,
+  type Thread,
+  type ThreadEvent,
+  type TurnContext,
+  type Workspace,
+} from "@aftermath/contracts";
+import { Cause, Context, Deferred, Effect, Exit, FiberSet, Layer, Option, Stream } from "effect";
+import { SqlClient } from "effect/sql";
+import { AgentRegistry } from "../agents/registry.js";
+import * as Projects from "../db/projects.js";
+import * as Threads from "../db/threads.js";
+import type { ThreadRow } from "../db/threads.js";
+import { ApprovalGate, isOutsideCwd } from "./approval-gate.js";
+import { gitRoot } from "./git.js";
+import { ThreadHub } from "./hub.js";
+
+/** After an interrupt, how long the adapter gets to end its stream before it is cut. */
+const INTERRUPT_GRACE_MS = 8_000;
+const NO_RESULT_MESSAGE = "The agent stopped without a result.";
+const INTERNAL_FAILURE_MESSAGE = "The turn stopped because of an internal error.";
+const projectMissingMessage = (path: string) => `Project folder not found: ${path}`;
+
+type TerminalBody = Extract<
+  EventBody,
+  { readonly type: "turn-completed" | "turn-failed" | "turn-interrupted" }
+>;
+const USER_INTERRUPTED: TerminalBody = { type: "turn-interrupted", reason: "user" };
+const failed = (message: string): TerminalBody => ({ type: "turn-failed", message });
+
+const isAgentTerminal = (
+  event: AgentEvent,
+): event is Extract<AgentEvent, { readonly type: "turn-completed" | "turn-failed" }> =>
+  event.type === "turn-completed" || event.type === "turn-failed";
+
+const log = (line: string) => Effect.sync(() => console.error(`[server] ${line}`));
+
+interface RunningTurn {
+  readonly turnId: string;
+  readonly agent: AgentId;
+  interrupted: boolean;
+  readonly interruptRequested: Deferred.Deferred<void>;
+}
+
+const toThread = (row: ThreadRow, status: Thread["status"]): Thread => ({
+  id: row.id,
+  projectId: row.projectId,
+  title: row.title,
+  agent: row.agent,
+  model: row.model,
+  permissionMode: row.permissionMode,
+  status,
+  createdAt: row.createdAt,
+  updatedAt: row.updatedAt,
+});
+
+const validTitle = (raw: string): Effect.Effect<string, InvalidTitle> => {
+  const title = raw.trim();
+  if (title.length === 0) return Effect.fail(new InvalidTitle({ reason: "The title is empty." }));
+  if (title.length > TITLE_MAX) {
+    return Effect.fail(
+      new InvalidTitle({ reason: `The title is longer than ${TITLE_MAX} characters.` }),
+    );
+  }
+  return Effect.succeed(title);
+};
+
+const folderExists = (path: string): Effect.Effect<boolean> =>
+  Effect.promise(() =>
+    stat(path).then(
+      (s) => s.isDirectory(),
+      () => false,
+    ),
+  );
+
+export interface ChatServiceShape {
+  readonly getAgents: () => ReadonlyArray<AgentInfo>;
+  readonly watchWorkspace: () => Stream.Stream<Workspace>;
+  readonly addProject: (path: string) => Effect.Effect<Project, NotGitRepo>;
+  readonly createThread: (p: {
+    readonly projectId: string;
+    readonly agent: AgentId;
+    readonly model: string;
+    readonly permissionMode: PermissionMode;
+    readonly title: string;
+  }) => Effect.Effect<Thread, NotFound | InvalidTitle>;
+  readonly renameThread: (
+    threadId: string,
+    title: string,
+  ) => Effect.Effect<Thread, NotFound | InvalidTitle>;
+  readonly setPermissionMode: (
+    threadId: string,
+    mode: PermissionMode,
+  ) => Effect.Effect<Thread, NotFound>;
+  readonly sendMessage: (
+    threadId: string,
+    text: string,
+  ) => Effect.Effect<{ readonly turnId: string }, NotFound | ThreadBusy>;
+  readonly interruptTurn: (threadId: string) => Effect.Effect<void>;
+  readonly respondToApproval: (
+    threadId: string,
+    requestId: string,
+    decision: ApprovalDecision,
+  ) => Effect.Effect<void, ApprovalNotPending>;
+  readonly subscribeThread: (
+    threadId: string,
+    afterSeq: number,
+  ) => Effect.Effect<Stream.Stream<ThreadEvent>, NotFound>;
+}
+
+/** Every ChatRpcs procedure. DB failures surface as defects; the RPC layer maps them. */
+export class ChatService extends Context.Service<ChatService, ChatServiceShape>()(
+  "aftermath/ChatService",
+) {}
+
+export const chatServiceLayer = Layer.effect(
+  ChatService,
+  Effect.gen(function* () {
+    const db = yield* Effect.context<SqlClient.SqlClient>();
+    const hub = yield* ThreadHub;
+    const gate = yield* ApprovalGate;
+    const registry = yield* AgentRegistry;
+    const withDb = Effect.provideContext(db);
+
+    const turns = new Map<string, RunningTurn>();
+    let shuttingDown = false;
+    // Created before the shutdown finalizer, so (finalizers run in reverse) the flag is
+    // set before the set interrupts the turns: a turn cut by shutdown writes nothing,
+    // and boot recovery ends it as `app-restart` next time.
+    const fibers = yield* FiberSet.make();
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        shuttingDown = true;
+      }),
+    );
+
+    const getThread = (threadId: string) =>
+      Threads.get(threadId).pipe(
+        withDb,
+        Effect.flatMap(
+          Option.match({
+            onNone: () => Effect.fail(new NotFound({ what: "thread", id: threadId })),
+            onSome: Effect.succeed,
+          }),
+        ),
+      );
+
+    const threadView = (threadId: string) =>
+      Effect.map(getThread(threadId), (row) => toThread(row, hub.status(threadId)));
+
+    const buildWorkspace: Effect.Effect<Workspace> = Effect.gen(function* () {
+      const projects = yield* Projects.list().pipe(withDb);
+      const entries = yield* Effect.forEach(projects, (project) =>
+        Effect.map(Threads.listByProject(project.id).pipe(withDb), (rows) => ({
+          project,
+          threads: rows.map((row) => toThread(row, hub.status(row.id))),
+        })),
+      );
+      return { projects: entries };
+    });
+
+    const runTurn = (thread: ThreadRow, project: Project, text: string, turn: RunningTurn) => {
+      const threadId = thread.id;
+      const { turnId } = turn;
+      let terminalWritten = false;
+      let released = false;
+
+      /** Idle and free for the next turn; status goes first so a new turn's `running` wins. */
+      const release = Effect.suspend(() => {
+        if (released) return Effect.void;
+        released = true;
+        if (turns.get(threadId) !== turn) return Effect.void;
+        return hub.setStatus(threadId, "idle").pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              if (turns.get(threadId) === turn) turns.delete(threadId);
+            }),
+          ),
+        );
+      });
+
+      // Pending approvals are cancelled before the terminal event, which is written once.
+      const writeTerminal = (body: TerminalBody) =>
+        gate.cancelAll(threadId).pipe(
+          Effect.andThen(hub.append(threadId, turnId, body)),
+          Effect.andThen(
+            Effect.sync(() => {
+              terminalWritten = true;
+            }),
+          ),
+          Effect.andThen(release),
+          Effect.andThen(log(`turn ${turnId} ended: ${body.type}`)),
+        );
+
+      const produce: Effect.Effect<TerminalBody> = Effect.gen(function* () {
+        if (turn.interrupted) return USER_INTERRUPTED;
+        if (!(yield* folderExists(project.path))) return failed(projectMissingMessage(project.path));
+
+        const adapter = registry.get(thread.agent);
+        let captured: TerminalBody | undefined;
+        const ctx: TurnContext = {
+          threadId,
+          turnId,
+          cwd: project.path,
+          model: thread.model,
+          resumeSessionId: thread.agentSessionId,
+          input: { text },
+          approve: (ask) =>
+            Effect.suspend(() =>
+              turn.interrupted ? Effect.succeed("deny" as const) : gate.approve(threadId, turnId, ask),
+            ),
+          isOutsideCwd: (toolName, input) => isOutsideCwd(project.path, toolName, input),
+        };
+
+        const exit = yield* adapter.startTurn(ctx).pipe(
+          Stream.takeUntil(isAgentTerminal),
+          // The adapter's interrupt should end the stream; if it does not, cut it.
+          Stream.interruptWhen(
+            Deferred.await(turn.interruptRequested).pipe(Effect.delay(INTERRUPT_GRACE_MS)),
+          ),
+          Stream.runForEach((event) =>
+            Effect.suspend(() => {
+              // After an interrupt or a terminal event, nothing more from the adapter counts.
+              if (turn.interrupted || captured !== undefined) return Effect.void;
+              if (isAgentTerminal(event)) {
+                captured = event;
+                return Effect.void;
+              }
+              const persisted = hub.append(threadId, turnId, event);
+              return event.type === "session"
+                ? persisted.pipe(
+                    Effect.andThen(Threads.setSessionId(threadId, event.sessionId).pipe(withDb)),
+                  )
+                : persisted;
+            }),
+          ),
+          Effect.exit,
+        );
+
+        if (turn.interrupted) return USER_INTERRUPTED;
+        if (Exit.isSuccess(exit)) return captured ?? failed(NO_RESULT_MESSAGE);
+        if (shuttingDown) return yield* Effect.interrupt;
+        const error = Cause.findErrorOption(exit.cause);
+        if (Option.isSome(error)) return failed(error.value.message);
+        if (Cause.hasInterruptsOnly(exit.cause)) return failed(NO_RESULT_MESSAGE);
+        yield* log(`turn ${turnId} stream died`);
+        return failed(INTERNAL_FAILURE_MESSAGE);
+      });
+
+      return produce.pipe(
+        Effect.flatMap(writeTerminal),
+        Effect.catchCause((cause) => {
+          // Shutdown: write nothing; boot recovery ends the turn as `app-restart`.
+          if (shuttingDown) return Effect.failCause(cause);
+          if (terminalWritten) return log(`turn ${turnId} cleanup failed`);
+          // A DB defect mid-turn: still try to end the turn exactly once.
+          return log(`turn ${turnId} failed internally`).pipe(
+            Effect.andThen(
+              writeTerminal(turn.interrupted ? USER_INTERRUPTED : failed(INTERNAL_FAILURE_MESSAGE)),
+            ),
+            Effect.catchCause(() => log(`turn ${turnId} could not be ended (database)`)),
+          );
+        }),
+        Effect.ensuring(
+          Effect.suspend(() => {
+            if (shuttingDown) {
+              if (turns.get(threadId) === turn) turns.delete(threadId);
+              return Effect.void;
+            }
+            return release.pipe(
+              Effect.andThen(Threads.touch(threadId).pipe(withDb)),
+              Effect.andThen(hub.workspaceChanged),
+              Effect.catchCause(() => log(`turn ${turnId} touch failed (database)`)),
+            );
+          }),
+        ),
+      );
+    };
+
+    const sendMessage = (threadId: string, text: string) =>
+      Effect.gen(function* () {
+        const thread = yield* getThread(threadId);
+        const project = yield* Projects.get(thread.projectId).pipe(withDb);
+        if (Option.isNone(project)) {
+          return yield* Effect.fail(new NotFound({ what: "project", id: thread.projectId }));
+        }
+        const turn: RunningTurn = {
+          turnId: randomUUID(),
+          agent: thread.agent,
+          interrupted: false,
+          interruptRequested: Deferred.makeUnsafe<void>(),
+        };
+        // Check-and-claim in one synchronous step: two sends cannot both pass.
+        yield* Effect.suspend(() => {
+          if (turns.has(threadId)) return Effect.fail(new ThreadBusy({ threadId }));
+          turns.set(threadId, turn);
+          return Effect.void;
+        });
+
+        const start = Effect.gen(function* () {
+          yield* gate.beginTurn(threadId, turn.turnId);
+          yield* hub.setStatus(threadId, "running");
+          yield* hub.append(threadId, turn.turnId, { type: "user-message", text });
+          yield* hub.append(threadId, turn.turnId, {
+            type: "turn-started",
+            agent: thread.agent,
+            model: thread.model,
+            permissionMode: thread.permissionMode,
+          });
+          yield* FiberSet.run(fibers, Effect.interruptible(runTurn(thread, project.value, text, turn)));
+          yield* log(`thread ${threadId} turn ${turn.turnId} started`);
+          return { turnId: turn.turnId };
+        });
+
+        // Once claimed, either the turn fiber owns the claim or it is released here.
+        return yield* start.pipe(
+          Effect.onError(() =>
+            Effect.suspend(() => {
+              if (turns.get(threadId) !== turn) return Effect.void;
+              turns.delete(threadId);
+              return gate.cancelAll(threadId).pipe(
+                Effect.andThen(hub.setStatus(threadId, "idle")),
+                Effect.catchCause(() => Effect.void),
+              );
+            }),
+          ),
+          Effect.uninterruptible,
+        );
+      });
+
+    const interruptTurn = (threadId: string) =>
+      Effect.suspend(() => {
+        const turn = turns.get(threadId);
+        if (turn === undefined || turn.interrupted) return Effect.void;
+        turn.interrupted = true;
+        return Deferred.succeed(turn.interruptRequested, undefined).pipe(
+          Effect.andThen(log(`thread ${threadId} turn ${turn.turnId} interrupt requested`)),
+          Effect.andThen(
+            gate
+              .cancelAll(threadId)
+              .pipe(Effect.catchCause(() => log(`turn ${turn.turnId} cancel failed (database)`))),
+          ),
+          // The adapter may take a while to stop; the RPC does not wait for it.
+          Effect.andThen(
+            FiberSet.run(fibers, Effect.interruptible(registry.get(turn.agent).interrupt(threadId))),
+          ),
+          Effect.asVoid,
+        );
+      });
+
+    const addProject = (path: string) =>
+      Effect.gen(function* () {
+        const real = yield* gitRoot(path);
+        const project = yield* Projects.insertOrGet({ name: basename(real), path: real }).pipe(
+          withDb,
+        );
+        yield* hub.workspaceChanged;
+        return project;
+      });
+
+    const createThread: ChatServiceShape["createThread"] = (p) =>
+      Effect.gen(function* () {
+        const title = yield* validTitle(p.title);
+        const project = yield* Projects.get(p.projectId).pipe(withDb);
+        if (Option.isNone(project)) {
+          return yield* Effect.fail(new NotFound({ what: "project", id: p.projectId }));
+        }
+        const row = yield* Threads.insert({
+          id: randomUUID(),
+          projectId: p.projectId,
+          title,
+          agent: p.agent,
+          model: p.model,
+          permissionMode: p.permissionMode,
+        }).pipe(withDb);
+        yield* hub.workspaceChanged;
+        return toThread(row, hub.status(row.id));
+      });
+
+    const renameThread = (threadId: string, rawTitle: string) =>
+      Effect.gen(function* () {
+        const title = yield* validTitle(rawTitle);
+        yield* getThread(threadId);
+        yield* Threads.rename(threadId, title).pipe(withDb);
+        yield* hub.workspaceChanged;
+        return yield* threadView(threadId);
+      });
+
+    const setPermissionMode = (threadId: string, mode: PermissionMode) =>
+      Effect.gen(function* () {
+        yield* getThread(threadId);
+        yield* Threads.setPermissionMode(threadId, mode).pipe(withDb);
+        yield* hub.workspaceChanged;
+        return yield* threadView(threadId);
+      });
+
+    const subscribeThread = (threadId: string, afterSeq: number) =>
+      Effect.map(getThread(threadId), () => hub.subscribe(threadId, afterSeq));
+
+    return ChatService.of({
+      getAgents: () => registry.list(),
+      watchWorkspace: () => hub.watchWorkspace(buildWorkspace),
+      addProject,
+      createThread,
+      renameThread,
+      setPermissionMode,
+      sendMessage,
+      interruptTurn,
+      respondToApproval: (threadId, requestId, decision) =>
+        gate.respond(threadId, requestId, decision),
+      subscribeThread,
+    });
+  }),
+);

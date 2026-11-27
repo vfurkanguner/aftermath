@@ -14,6 +14,8 @@ export interface ServerConfig {
   readonly dataDir: string;
   readonly version: string;
   readonly failBoot: boolean;
+  /** Absolute fixtures dir of the scripted fake agent (E2E only); unset means the real SDK. */
+  readonly scriptedAgentDir: string | undefined;
 }
 
 /** Per-launch values handed over by the entry point, never left in `process.env`. */
@@ -26,4 +28,5 @@ export const readConfig = (env: NodeJS.ProcessEnv): ServerConfig => ({
   dataDir: env.AFTERMATH_DATA_DIR || DEFAULT_DATA_DIR,
   version: env.AFTERMATH_VERSION || "0.0.0",
   failBoot: env.AFTERMATH_TEST_FAIL_BOOT === FAIL_BOOT_FLAG,
+  scriptedAgentDir: env.AFTERMATH_TEST_SCRIPTED_AGENT || undefined,
 });

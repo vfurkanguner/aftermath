@@ -1,12 +1,19 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
-import { AppRpcs, RPC_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
+import { AftermathRpcs, RPC_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { NodeHttpServer } from "@effect/platform-node";
 import { Context, Data, Effect, Exit, Layer, Scope } from "effect";
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { RpcSerialization, RpcServer } from "effect/rpc";
+import { agentRegistryLayer } from "./agents/registry.js";
+import { approvalGateLayer } from "./chat/approval-gate.js";
+import { chatServiceLayer } from "./chat/chat-service.js";
+import { threadHubLayer } from "./chat/hub.js";
+import { recoverInterruptedTurns } from "./chat/recover.js";
 import { LOOPBACK_HOST, RANDOM_PORT } from "./config.js";
+import { dbLayer } from "./db/client.js";
 import { makeAppHandlers } from "./handlers/app.js";
+import { chatHandlersLayer } from "./handlers/chat.js";
 
 const HTTP_UNAUTHORIZED = 401;
 
@@ -19,6 +26,8 @@ export interface StartServerOptions {
   readonly token: string;
   readonly dataDir: string;
   readonly version: string;
+  /** Fixtures dir of the scripted fake agent; the Agent SDK when undefined. */
+  readonly scriptedAgentDir: string | undefined;
   /** Fixed port to bind; a random free one when absent. */
   readonly port?: number;
 }
@@ -56,15 +65,46 @@ export const startServer = (
   opts: StartServerOptions,
 ): Effect.Effect<RunningServer, ServerStartError> =>
   Effect.gen(function* () {
-    const handlers = makeAppHandlers({
-      version: opts.version,
-      dataDir: opts.dataDir,
-      startedAt: new Date().toISOString(),
-    });
-    const rpc = RpcServer.layerHttp({ group: AppRpcs, path: RPC_PATH, protocol: "websocket" }).pipe(
-      Layer.provide(handlers),
-      Layer.provide(RpcSerialization.layerJson),
+    // The server lives until `close` runs (process shutdown). Resources close in
+    // reverse: listener, chat engine (running turns), then the database.
+    const scope = Scope.makeUnsafe();
+    const close = Scope.close(scope, Exit.void);
+
+    const db = yield* Layer.buildWithScope(dbLayer(opts.dataDir), scope).pipe(
+      Effect.mapError(
+        (cause) => new ServerStartError({ message: `database: ${cause.message}`, cause }),
+      ),
+      Effect.tapError(() => close),
     );
+    const chat = chatServiceLayer.pipe(
+      Layer.provideMerge(approvalGateLayer),
+      Layer.provideMerge(threadHubLayer),
+      Layer.provideMerge(agentRegistryLayer(opts.scriptedAgentDir)),
+      Layer.provide(Layer.succeedContext(db)),
+    );
+    const engine = yield* Layer.buildWithScope(chat, scope).pipe(
+      Effect.onError(() => close),
+    );
+    // Before the listener opens: no client can see a half-recovered thread.
+    yield* recoverInterruptedTurns.pipe(
+      Effect.provideContext(engine),
+      Effect.provideContext(db),
+      Effect.onError(() => close),
+    );
+
+    const handlers = Layer.mergeAll(
+      makeAppHandlers({
+        version: opts.version,
+        dataDir: opts.dataDir,
+        startedAt: new Date().toISOString(),
+      }),
+      chatHandlersLayer.pipe(Layer.provide(Layer.succeedContext(engine))),
+    );
+    const rpc = RpcServer.layerHttp({
+      group: AftermathRpcs,
+      path: RPC_PATH,
+      protocol: "websocket",
+    }).pipe(Layer.provide(handlers), Layer.provide(RpcSerialization.layerJson));
     const app = rpc.pipe(Layer.provide(tokenGuard(opts.token)));
     const serverLayer = HttpRouter.serve(app, { disableListenLog: true }).pipe(
       Layer.provideMerge(
@@ -74,9 +114,6 @@ export const startServer = (
         }),
       ),
     );
-    // The server lives until `close` runs (process shutdown).
-    const scope = Scope.makeUnsafe();
-    const close = Scope.close(scope, Exit.void);
     const context = yield* Layer.buildWithScope(serverLayer, scope).pipe(
       Effect.tapError(() => close),
     );

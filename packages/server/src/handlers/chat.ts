@@ -1,0 +1,48 @@
+import { ChatRpcs, DbError } from "@aftermath/contracts";
+import { Effect, Stream } from "effect";
+import { ChatService } from "../chat/chat-service.js";
+
+/** Fixed text: the raw error (SQL, paths, payloads) never reaches the client or the log. */
+const DB_ERROR_MESSAGE = "A database error occurred.";
+
+const defectName = (defect: unknown): string =>
+  typeof defect === "object" && defect !== null && "_tag" in defect
+    ? String((defect as { _tag: unknown })._tag)
+    : defect instanceof Error
+      ? defect.name
+      : typeof defect;
+
+/** Repositories die on DB errors; at the RPC boundary that becomes a typed DbError. */
+const dbBoundary =
+  (rpc: string) =>
+  <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, E | DbError> =>
+    effect.pipe(
+      Effect.catchDefect((defect) =>
+        Effect.sync(() => console.error(`[server] rpc ${rpc} failed: ${defectName(defect)}`)).pipe(
+          Effect.andThen(Effect.fail(new DbError({ message: DB_ERROR_MESSAGE }))),
+        ),
+      ),
+    );
+
+export const chatHandlersLayer = ChatRpcs.toLayer(
+  Effect.gen(function* () {
+    const chat = yield* ChatService;
+    return {
+      GetAgents: () => Effect.sync(() => chat.getAgents()),
+      WatchWorkspace: () => chat.watchWorkspace(),
+      AddProject: ({ path }) => chat.addProject(path).pipe(dbBoundary("AddProject")),
+      CreateThread: (payload) => chat.createThread(payload).pipe(dbBoundary("CreateThread")),
+      RenameThread: ({ threadId, title }) =>
+        chat.renameThread(threadId, title).pipe(dbBoundary("RenameThread")),
+      SetPermissionMode: ({ threadId, mode }) =>
+        chat.setPermissionMode(threadId, mode).pipe(dbBoundary("SetPermissionMode")),
+      SendMessage: ({ threadId, text }) =>
+        chat.sendMessage(threadId, text).pipe(dbBoundary("SendMessage")),
+      InterruptTurn: ({ threadId }) => chat.interruptTurn(threadId),
+      RespondToApproval: ({ threadId, requestId, decision }) =>
+        chat.respondToApproval(threadId, requestId, decision),
+      SubscribeThread: ({ threadId, afterSeq }) =>
+        Stream.unwrap(chat.subscribeThread(threadId, afterSeq)),
+    };
+  }),
+);
