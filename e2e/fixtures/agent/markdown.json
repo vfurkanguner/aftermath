@@ -2,6 +2,7 @@
   "steps": [
     {
       "type": "text",
+      "chunkMs": 80,
       "text": "## Plan\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n- [x] done\n- [ ] todo\n\n```ts\nconst answer: number = 42;\n```\n"
     }
   ]

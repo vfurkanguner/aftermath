@@ -38,8 +38,9 @@ const loadFixture = (path: string): Effect.Effect<Fixture, AgentError> =>
   );
 
 const chunk = (text: string, size: number): ReadonlyArray<string> => {
+  const points = Array.from(text);
   const parts: string[] = [];
-  for (let i = 0; i < text.length; i += size) parts.push(text.slice(i, i + size));
+  for (let i = 0; i < points.length; i += size) parts.push(points.slice(i, i + size).join(""));
   return parts;
 };
 
@@ -111,9 +112,9 @@ export const makeScriptedAdapter = (fixturesDir: string): AgentAdapter => {
   const startTurn: AgentAdapter["startTurn"] = (ctx) =>
     Stream.unwrap(
       Effect.gen(function* () {
-        const fixture = yield* loadFixture(pickFixturePath(fixturesDir, ctx.input.text));
         const stop = yield* Deferred.make<void>();
         running.set(ctx.threadId, stop);
+        const fixture = yield* loadFixture(pickFixturePath(fixturesDir, ctx.input.text));
         const sessionId = ctx.resumeSessionId ?? `${SCRIPTED_SESSION_PREFIX}${ctx.threadId}`;
         const vars = {
           prompt: ctx.input.text,

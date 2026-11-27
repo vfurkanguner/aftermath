@@ -8,7 +8,7 @@ export const DEFAULT_CHUNK_MS = 15;
 const TextStep = Schema.Struct({
   type: Schema.Literal("text"),
   text: Schema.String,
-  chunkSize: Schema.optionalKey(Schema.Int),
+  chunkSize: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
   chunkMs: Schema.optionalKey(Schema.Number),
 });
 const ReasoningStep = Schema.Struct({
