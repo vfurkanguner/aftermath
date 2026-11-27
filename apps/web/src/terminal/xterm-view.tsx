@@ -61,10 +61,17 @@ export function XtermView({ terminalId, onExit, onGone, onInputRefused }: XtermV
   callbacks.current = { onExit, onGone, onInputRefused };
   const [size, setSize] = useState<{ cols: number; rows: number } | null>(null);
   const [replayBytes, setReplayBytes] = useState(0);
+  const [superseded, setSuperseded] = useState(false);
+  /** Bumped by "Reattach": the effect below re-runs and takes the terminal back. */
+  const [attachNonce, setAttachNonce] = useState(0);
+  const [linkTarget, setLinkTarget] = useState<string | null>(null);
 
   useEffect(() => {
     const root = rootRef.current;
     if (root === null) return;
+    setSuperseded(false);
+    /** The OSC 8 target currently shown to the owner; nothing opens unless it is this one. */
+    let shownLink: string | null = null;
     const term = new Terminal({
       scrollback: XTERM_SCROLLBACK_LINES,
       fontFamily: FONT_FAMILY,
@@ -72,7 +79,27 @@ export function XtermView({ terminalId, onExit, onGone, onInputRefused }: XtermV
       cursorBlink: true,
       allowProposedApi: false,
       theme: THEME,
-      linkHandler: { activate: (_e, uri) => openWebLink(uri) },
+      // OSC 8 links come from program output: the label may lie, so the real target is shown on
+      // hover and a click only opens what the owner has seen (a click with no hover shows it).
+      linkHandler: {
+        activate: (_e, uri) => {
+          if (shownLink !== uri) {
+            shownLink = uri;
+            setLinkTarget(uri);
+            return;
+          }
+          openWebLink(uri);
+        },
+        hover: (_e, uri) => {
+          shownLink = uri;
+          setLinkTarget(uri);
+        },
+        leave: () => {
+          shownLink = null;
+          setLinkTarget(null);
+        },
+        allowNonHttpProtocols: false,
+      },
     });
     const fit = new FitAddon();
     const links = new WebLinksAddon((_e, uri) => openWebLink(uri));
@@ -188,6 +215,10 @@ export function XtermView({ terminalId, onExit, onGone, onInputRefused }: XtermV
         }
         return new Promise<void>((ack) => term.write(e.data, ack));
       }
+      if (e.type === "superseded") {
+        setSuperseded(true);
+        return undefined;
+      }
       if (e.type === "exit") callbacks.current.onExit({ exitCode: e.exitCode, signal: e.signal });
       else callbacks.current.onGone();
       return undefined;
@@ -206,16 +237,42 @@ export function XtermView({ terminalId, onExit, onGone, onInputRefused }: XtermV
       observer.disconnect();
       term.dispose();
     };
-  }, [terminalId]);
+  }, [terminalId, attachNonce]);
 
   return (
-    <div
-      ref={rootRef}
-      data-testid="terminal-view"
-      data-cols={size?.cols}
-      data-rows={size?.rows}
-      data-replay-bytes={replayBytes}
-      className="h-full w-full overflow-hidden"
-    />
+    <div className="relative h-full w-full">
+      <div
+        ref={rootRef}
+        data-testid="terminal-view"
+        data-cols={size?.cols}
+        data-rows={size?.rows}
+        data-replay-bytes={replayBytes}
+        className="h-full w-full overflow-hidden"
+      />
+      {linkTarget !== null && (
+        <div
+          data-testid="terminal-link-target"
+          className="pointer-events-none absolute bottom-0 left-0 max-w-full truncate bg-black/80 px-2 py-0.5 text-xs text-neutral-200"
+        >
+          {linkTarget}
+        </div>
+      )}
+      {superseded && (
+        <div
+          data-testid="terminal-superseded"
+          className="absolute inset-x-0 top-0 flex items-center justify-between gap-2 bg-amber-900/90 px-3 py-1 text-xs text-amber-50"
+        >
+          <span>Attached in another view</span>
+          <button
+            type="button"
+            data-testid="terminal-reattach"
+            className="rounded border border-amber-200/50 px-2 py-0.5"
+            onClick={() => setAttachNonce((n) => n + 1)}
+          >
+            Reattach
+          </button>
+        </div>
+      )}
+    </div>
   );
 }

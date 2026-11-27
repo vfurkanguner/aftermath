@@ -33,7 +33,15 @@ export interface TerminalOpenError {
 }
 
 /** What an attached view receives: the server's events, plus `gone` for an unknown terminal. */
-export type AttachEvent = TerminalEvent | { readonly type: "gone" };
+/**
+ * `superseded`: the server ended this stream without an exit, because another view attached to
+ * the same terminal (last attach wins). The client never re-attaches on its own, or two views
+ * would take the terminal from each other forever.
+ */
+export type AttachEvent =
+  | TerminalEvent
+  | { readonly type: "gone" }
+  | { readonly type: "superseded" };
 
 const NOT_FOUND_TAG = "NotFound";
 const UNAVAILABLE_TAG = "TerminalUnavailable";
@@ -263,16 +271,23 @@ export const attach = (
   terminalId: string,
   onEvent: (e: AttachEvent) => void | Promise<void>,
 ): (() => void) => {
+  let sawExit = false;
   const dispose = onConnected((client) =>
     Stream.runForEachArray(client.AttachTerminal({ terminalId }), (events) => {
       const waits: Promise<void>[] = [];
       for (const e of events) {
+        if (e.type === "exit") sawExit = true;
         if (e.type === "replay") noteReplay(terminalId, e.lastAppliedSeq);
         const w = onEvent(e);
         if (w !== undefined) waits.push(w);
       }
       return waits.length === 0 ? Effect.void : Effect.promise(() => Promise.all(waits));
     }).pipe(
+      Effect.tap(() =>
+        Effect.sync(() => {
+          if (!sawExit) void onEvent({ type: "superseded" });
+        }),
+      ),
       Effect.catchTag(TERMINAL_NOT_FOUND_TAG, () =>
         Effect.sync(() => {
           markGone(terminalId);

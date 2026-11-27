@@ -99,6 +99,13 @@ export const openPidRecord = async (
   let chain: Promise<void> = Promise.resolve();
   let failedLogged = false;
 
+  /**
+   * Last writer wins across processes: two servers sharing one data dir overwrite each other's
+   * record (and the startup sweep reads whichever was written last). This fails safe: a pid
+   * missing from the record is only ever never swept, and a recorded pid is killed only after
+   * it is checked to be the shell this record spawned, so no foreign process is touched. The
+   * single-instance lock (phase 8) is what rules the two-server case out for the desktop.
+   */
   const write = (): Promise<void> => {
     const body = JSON.stringify({
       v: RECORD_VERSION,

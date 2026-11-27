@@ -40,6 +40,9 @@ const tagOf = (value: unknown): string | null =>
     ? String((value as { _tag: unknown })._tag)
     : null;
 
+/** Patch batches a thread may have in flight at once. */
+const PATCH_BATCHES_MAX = 2;
+
 /** A failed call's reason. `NotFound`, `DbError` and defects are all `unavailable`. */
 export const diffErrorOf = (error: unknown): DiffError => {
   const tag = tagOf(error);
@@ -279,6 +282,8 @@ export const useDiff = (threadId: string, projectId: string, enabled: boolean): 
     since: new Map<string, number>(),
     wanted: new Set<string>(),
     inflight: new Set<string>(),
+    /** Patch batches awaiting an answer: capped, so a fast scroll cannot run many git pipelines. */
+    batches: 0,
     /** Loaded patch bytes by path, least recently wanted first. */
     lru: new Map<string, number>(),
     bytes: 0,
@@ -333,6 +338,9 @@ export const useDiff = (threadId: string, projectId: string, enabled: boolean): 
       st.flushQueued = false;
       const list = st.listing;
       if (!st.alive || list === null || list.state !== "ok") return;
+      // Over the cap: the wanted wait for a running batch to land, which flushes again. Only
+      // paths still wanted then (near the viewport) are asked; files scrolled away are skipped.
+      if (st.batches >= PATCH_BATCHES_MAX) return;
       const listed = new Map(list.files.map((f) => [f.path, f]));
       const batch = [...st.wanted]
         .filter(
@@ -345,10 +353,14 @@ export const useDiff = (threadId: string, projectId: string, enabled: boolean): 
         .slice(0, DIFF_MAX_FILES);
       if (batch.length === 0) return;
       for (const p of batch) st.inflight.add(p);
+      st.batches += 1;
       const since = st.started;
       void call((c) => c.GetDiff({ threadId, paths: batch })).then((r) => {
         for (const p of batch) st.inflight.delete(p);
+        st.batches -= 1;
         if (!st.alive) return;
+        // Whatever waited behind the cap goes now.
+        if (st.wanted.size > 0) queueFlush();
         if (since < st.published) {
           // A listing read that began after this request is shown now: ask again against it.
           queueFlush();
@@ -362,7 +374,14 @@ export const useDiff = (threadId: string, projectId: string, enabled: boolean): 
           publishFailed(failed);
           return;
         }
-        if (r.value.state !== "ok") return;
+        if (r.value.state !== "ok") {
+          // The tree changed under the listing (missing, no-git): these files have no patch to
+          // wait for, so each shows a failure with a retry, never "loading".
+          const failed = new Map(st.failed);
+          for (const p of batch) failed.set(p, "unavailable");
+          publishFailed(failed);
+          return;
+        }
         const asked = new Set(batch);
         const next = new Map(st.patches);
         for (const f of r.value.files) {
