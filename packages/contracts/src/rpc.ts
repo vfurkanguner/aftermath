@@ -36,7 +36,7 @@ export type ApprovalDecision = typeof ApprovalDecision.Type;
 export const ChatRpcs = RpcGroup.make(
   Rpc.make("GetAgents", { payload: {}, success: Schema.Array(AgentInfo) }),
   /** Emits immediately, then after every project/thread change. */
-  Rpc.make("WatchWorkspace", { payload: {}, success: Workspace, stream: true }),
+  Rpc.make("WatchWorkspace", { payload: {}, success: Workspace, error: DbError, stream: true }),
   /** Idempotent on the realpath. */
   Rpc.make("AddProject", {
     payload: { path: Schema.String },
@@ -73,17 +73,17 @@ export const ChatRpcs = RpcGroup.make(
     error: Schema.Union([NotFound, ThreadBusy, DbError]),
   }),
   /** A no-op when nothing runs. */
-  Rpc.make("InterruptTurn", { payload: { threadId: Schema.String } }),
+  Rpc.make("InterruptTurn", { payload: { threadId: Schema.String }, error: DbError }),
   /** `approve-always` on a request with `allowAlways: false` counts as a single `approve`. */
   Rpc.make("RespondToApproval", {
     payload: { threadId: Schema.String, requestId: Schema.String, decision: ApprovalDecision },
-    error: ApprovalNotPending,
+    error: Schema.Union([ApprovalNotPending, DbError]),
   }),
   /** Replays persisted events with `seq > afterSeq`, then live events, gapless and without duplicates. */
   Rpc.make("SubscribeThread", {
     payload: { threadId: Schema.String, afterSeq: NonNegativeInt },
     success: ThreadEvent,
-    error: NotFound,
+    error: Schema.Union([NotFound, DbError]),
     stream: true,
   }),
 );

@@ -54,6 +54,8 @@ interface RunningTurn {
   readonly turnId: string;
   readonly agent: AgentId;
   interrupted: boolean;
+  /** Set once the turn is writing its terminal event; a late interrupt then does nothing. */
+  ending: boolean;
   readonly interruptRequested: Deferred.Deferred<void>;
 }
 
@@ -196,7 +198,10 @@ export const chatServiceLayer = Layer.effect(
 
       // Pending approvals are cancelled before the terminal event, which is written once.
       const writeTerminal = (body: TerminalBody) =>
-        gate.cancelAll(threadId).pipe(
+        Effect.sync(() => {
+          turn.ending = true;
+        }).pipe(
+          Effect.andThen(gate.cancelAll(threadId)),
           Effect.andThen(hub.append(threadId, turnId, body)),
           Effect.andThen(
             Effect.sync(() => {
@@ -252,6 +257,9 @@ export const chatServiceLayer = Layer.effect(
           Effect.exit,
         );
 
+        // Deliberate (brief precedence): an interrupt that lands after the adapter's own
+        // terminal was captured, but before it was written, still records the turn as
+        // `turn-interrupted{user}`, because the owner asked to stop and the UI showed Stop.
         if (turn.interrupted) return USER_INTERRUPTED;
         if (Exit.isSuccess(exit)) return captured ?? failed(NO_RESULT_MESSAGE);
         if (shuttingDown) return yield* Effect.interrupt;
@@ -303,6 +311,7 @@ export const chatServiceLayer = Layer.effect(
           turnId: randomUUID(),
           agent: thread.agent,
           interrupted: false,
+          ending: false,
           interruptRequested: Deferred.makeUnsafe<void>(),
         };
         // Check-and-claim in one synchronous step: two sends cannot both pass.
@@ -315,13 +324,16 @@ export const chatServiceLayer = Layer.effect(
         const start = Effect.gen(function* () {
           yield* gate.beginTurn(threadId, turn.turnId);
           yield* hub.setStatus(threadId, "running");
-          yield* hub.append(threadId, turn.turnId, { type: "user-message", text });
-          yield* hub.append(threadId, turn.turnId, {
-            type: "turn-started",
-            agent: thread.agent,
-            model: thread.model,
-            permissionMode: thread.permissionMode,
-          });
+          // One transaction: a user message never exists without its turn.
+          yield* hub.appendAll(threadId, turn.turnId, [
+            { type: "user-message", text },
+            {
+              type: "turn-started",
+              agent: thread.agent,
+              model: thread.model,
+              permissionMode: thread.permissionMode,
+            },
+          ]);
           yield* FiberSet.run(fibers, Effect.interruptible(runTurn(thread, project.value, text, turn)));
           yield* log(`thread ${threadId} turn ${turn.turnId} started`);
           return { turnId: turn.turnId };
@@ -346,7 +358,8 @@ export const chatServiceLayer = Layer.effect(
     const interruptTurn = (threadId: string) =>
       Effect.suspend(() => {
         const turn = turns.get(threadId);
-        if (turn === undefined || turn.interrupted) return Effect.void;
+        // A turn already writing its terminal is over: never let this reach the next turn.
+        if (turn === undefined || turn.interrupted || turn.ending) return Effect.void;
         turn.interrupted = true;
         return Deferred.succeed(turn.interruptRequested, undefined).pipe(
           Effect.andThen(log(`thread ${threadId} turn ${turn.turnId} interrupt requested`)),
@@ -356,8 +369,19 @@ export const chatServiceLayer = Layer.effect(
               .pipe(Effect.catchCause(() => log(`turn ${turn.turnId} cancel failed (database)`))),
           ),
           // The adapter may take a while to stop; the RPC does not wait for it.
+          // The adapter's interrupt is keyed by thread, so it only fires while this very
+          // turn is still the running, non-ending one.
           Effect.andThen(
-            FiberSet.run(fibers, Effect.interruptible(registry.get(turn.agent).interrupt(threadId))),
+            FiberSet.run(
+              fibers,
+              Effect.interruptible(
+                Effect.suspend(() =>
+                  turns.get(threadId) === turn && !turn.ending
+                    ? registry.get(turn.agent).interrupt(threadId)
+                    : Effect.void,
+                ),
+              ),
+            ),
           ),
           Effect.asVoid,
         );
@@ -414,7 +438,21 @@ export const chatServiceLayer = Layer.effect(
 
     return ChatService.of({
       getAgents: () => registry.list(),
-      watchWorkspace: () => hub.watchWorkspace(buildWorkspace),
+      watchWorkspace: () =>
+        hub
+          .watchWorkspace(
+            // A failed build skips that one emission; the stream lives on to the next change.
+            buildWorkspace.pipe(
+              Effect.map(Option.some),
+              Effect.catchCause(() =>
+                log("workspace build failed (database)").pipe(Effect.as(Option.none<Workspace>())),
+              ),
+            ),
+          )
+          .pipe(
+            Stream.filter(Option.isSome),
+            Stream.map((built) => built.value),
+          ),
       addProject,
       createThread,
       renameThread,

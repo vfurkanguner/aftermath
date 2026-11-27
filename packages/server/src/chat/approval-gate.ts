@@ -1,5 +1,5 @@
-import { realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { lstatSync, readlinkSync, realpathSync, type Stats } from "node:fs";
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   ApprovalNotPending,
@@ -50,17 +50,74 @@ export interface DecideInput {
   readonly blockedPath?: string | undefined;
 }
 
+/** Symlink hops allowed while resolving one path (the kernel's own limit is similar). */
+const MAX_LINK_HOPS = 40;
+const ENOENT = "ENOENT";
+
+const errorCode = (error: unknown): unknown =>
+  typeof error === "object" && error !== null && "code" in error
+    ? (error as { code: unknown }).code
+    : undefined;
+
 /**
- * Realpath of the deepest existing ancestor, with the missing tail appended. `..` is
- * resolved physically for the existing part (realpath walks symlinks first); the tail
- * does not exist, so it has no symlinks and lexical joining is exact.
+ * Where the kernel would land `absolute`, walking it component by component the way
+ * the kernel does: a symlink is followed (relative to its own directory, so a
+ * dangling one still lands at its target) before any later `..` is applied. Only a
+ * component that does not exist (ENOENT) is taken literally; below it nothing can be
+ * a symlink. Any other failure, or too many hops, throws: the caller treats that as outside.
  */
-const realpathDeep = (absolute: string): string => {
+const walk = (absolute: string, budget: { hops: number }): string => {
+  const { root } = parse(absolute);
+  let current = root;
+  let exists = true;
+  for (const part of absolute.slice(root.length).split(sep)) {
+    if (part === "" || part === ".") continue;
+    if (part === PARENT) {
+      current = dirname(current);
+      continue;
+    }
+    const next = join(current, part);
+    if (!exists) {
+      current = next;
+      continue;
+    }
+    let stats: Stats;
+    try {
+      stats = lstatSync(next);
+    } catch (error) {
+      if (errorCode(error) !== ENOENT) throw error;
+      exists = false;
+      current = next;
+      continue;
+    }
+    if (!stats.isSymbolicLink()) {
+      current = next;
+      continue;
+    }
+    budget.hops += 1;
+    if (budget.hops > MAX_LINK_HOPS) throw new Error("too many symlink hops");
+    const link = readlinkSync(next);
+    current = walk(isAbsolute(link) ? link : `${current}${sep}${link}`, budget);
+    try {
+      lstatSync(current);
+    } catch (error) {
+      if (errorCode(error) !== ENOENT) throw error;
+      exists = false;
+    }
+  }
+  return current;
+};
+
+/**
+ * Canonical spelling (the native realpath, so its casing matches the stored project
+ * path) of a symlink-free path: the deepest existing ancestor plus the missing tail.
+ */
+const canonical = (path: string): string => {
   const tail: string[] = [];
-  let current = absolute;
+  let current = path;
   for (;;) {
     try {
-      return join(realpathSync(current), ...tail.reverse());
+      return join(realpathSync.native(current), ...tail.reverse());
     } catch {
       const parent = dirname(current);
       if (parent === current) throw new Error("no existing ancestor");
@@ -70,13 +127,27 @@ const realpathDeep = (absolute: string): string => {
   }
 };
 
-/** `target` against `cwd` without lexical `..` folding (a symlinked dir's `..` is physical). */
-const resolveReal = (cwd: string, target: string): string =>
-  realpathDeep(isAbsolute(target) ? target : `${cwd}${sep}${target}`);
+const physical = (absolute: string): string => canonical(walk(absolute, { hops: 0 }));
 
 const isInside = (realCwd: string, realTarget: string): boolean => {
   const rel = relative(realCwd, realTarget);
   return rel === "" || (!isAbsolute(rel) && rel !== PARENT && !rel.startsWith(`${PARENT}${sep}`));
+};
+
+/**
+ * The resolved target when it is outside `cwd`, else None. Two resolutions, and
+ * outside if EITHER is outside: physical (`..` after following symlinks, as the kernel
+ * does) and lexical (`..` folded first, as a tool that normalizes the path would do).
+ * Throws when anything cannot be resolved.
+ */
+const resolveOutside = (cwd: string, target: string): Option.Option<string> => {
+  const realCwd = physical(cwd);
+  const raw = isAbsolute(target) ? target : `${cwd}${sep}${target}`;
+  const kernel = physical(raw);
+  if (!isInside(realCwd, kernel)) return Option.some(kernel);
+  const lexical = physical(resolve(cwd, target));
+  if (!isInside(realCwd, lexical)) return Option.some(lexical);
+  return Option.none();
 };
 
 const writeTarget = (input: unknown): unknown => {
@@ -93,8 +164,9 @@ const outsidePath = (
   blockedPath: string | undefined,
 ): Option.Option<string> => {
   if (blockedPath !== undefined) {
+    // The agent itself flagged it: outside whatever it resolves to.
     try {
-      return Option.some(resolveReal(cwd, blockedPath));
+      return Option.some(physical(isAbsolute(blockedPath) ? blockedPath : `${cwd}${sep}${blockedPath}`));
     } catch {
       return Option.some(blockedPath);
     }
@@ -103,8 +175,7 @@ const outsidePath = (
   const target = writeTarget(input);
   if (typeof target !== "string" || target === "") return Option.some(UNKNOWN_PATH);
   try {
-    const realTarget = resolveReal(cwd, target);
-    return isInside(realpathDeep(cwd), realTarget) ? Option.none() : Option.some(realTarget);
+    return resolveOutside(cwd, target);
   } catch {
     // Anything we cannot resolve is treated as outside: the owner decides.
     return Option.some(target);
@@ -241,7 +312,13 @@ export const approvalGateLayer = Layer.effect(
             const remember = decision === "approve-always" && request.allowAlways;
             const recorded: ApprovalResolution =
               decision === "approve-always" && !remember ? "approve" : decision;
-            // Persist first: if the write fails the request stays pending and can be answered again.
+            // Every write happens before the approval takes effect: if one fails, the
+            // request stays pending and can be answered again (addAlwaysAllowed is idempotent).
+            if (remember) {
+              yield* Threads.addAlwaysAllowed(threadId, request.toolName).pipe(
+                Effect.provideContext(db),
+              );
+            }
             yield* append(request.turnId, {
               type: "approval-resolved",
               requestId,
@@ -250,11 +327,6 @@ export const approvalGateLayer = Layer.effect(
             pending.delete(requestId);
             yield* Deferred.succeed(request.deferred, decision === "deny" ? "deny" : "allow");
             yield* settleStatus(threadId);
-            if (remember) {
-              yield* Threads.addAlwaysAllowed(threadId, request.toolName).pipe(
-                Effect.provideContext(db),
-              );
-            }
           }),
         );
 

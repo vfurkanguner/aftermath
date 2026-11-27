@@ -1,9 +1,12 @@
 import { execFile } from "node:child_process";
-import { realpath } from "node:fs/promises";
+import { realpath } from "node:fs";
+import { promisify } from "node:util";
 import { NotGitRepo } from "@aftermath/contracts";
 import { Effect } from "effect";
 
 const GIT_TIMEOUT_MS = 10_000;
+/** The native realpath: canonical casing, the same spelling the approval gate compares against. */
+const realpathNative = promisify(realpath.native);
 const INSIDE_WORK_TREE = "true";
 
 const insideWorkTree = (dir: string): Promise<boolean> =>
@@ -24,7 +27,7 @@ const insideWorkTree = (dir: string): Promise<boolean> =>
 export const gitRoot = (path: string): Effect.Effect<string, NotGitRepo> =>
   Effect.gen(function* () {
     const real = yield* Effect.tryPromise({
-      try: () => realpath(path),
+      try: () => realpathNative(path),
       catch: () => new NotGitRepo({ path }),
     });
     const ok = yield* Effect.promise(() => insideWorkTree(real));

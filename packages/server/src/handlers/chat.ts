@@ -13,23 +13,28 @@ const defectName = (defect: unknown): string =>
       : typeof defect;
 
 /** Repositories die on DB errors; at the RPC boundary that becomes a typed DbError. */
+const toDbError = (rpc: string, defect: unknown) =>
+  Effect.sync(() => console.error(`[server] rpc ${rpc} failed: ${defectName(defect)}`)).pipe(
+    Effect.andThen(Effect.fail(new DbError({ message: DB_ERROR_MESSAGE }))),
+  );
+
 const dbBoundary =
   (rpc: string) =>
   <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, E | DbError> =>
-    effect.pipe(
-      Effect.catchDefect((defect) =>
-        Effect.sync(() => console.error(`[server] rpc ${rpc} failed: ${defectName(defect)}`)).pipe(
-          Effect.andThen(Effect.fail(new DbError({ message: DB_ERROR_MESSAGE }))),
-        ),
-      ),
-    );
+    effect.pipe(Effect.catchDefect((defect) => toDbError(rpc, defect)));
+
+/** The stream form: a defect ends the stream with a typed DbError instead of a raw defect. */
+const dbBoundaryStream =
+  (rpc: string) =>
+  <A, E>(stream: Stream.Stream<A, E>): Stream.Stream<A, E | DbError> =>
+    stream.pipe(Stream.catchDefect((defect) => Stream.fromEffect(toDbError(rpc, defect))));
 
 export const chatHandlersLayer = ChatRpcs.toLayer(
   Effect.gen(function* () {
     const chat = yield* ChatService;
     return {
       GetAgents: () => Effect.sync(() => chat.getAgents()),
-      WatchWorkspace: () => chat.watchWorkspace(),
+      WatchWorkspace: () => chat.watchWorkspace().pipe(dbBoundaryStream("WatchWorkspace")),
       AddProject: ({ path }) => chat.addProject(path).pipe(dbBoundary("AddProject")),
       CreateThread: (payload) => chat.createThread(payload).pipe(dbBoundary("CreateThread")),
       RenameThread: ({ threadId, title }) =>
@@ -38,11 +43,14 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
         chat.setPermissionMode(threadId, mode).pipe(dbBoundary("SetPermissionMode")),
       SendMessage: ({ threadId, text }) =>
         chat.sendMessage(threadId, text).pipe(dbBoundary("SendMessage")),
-      InterruptTurn: ({ threadId }) => chat.interruptTurn(threadId),
+      InterruptTurn: ({ threadId }) =>
+        chat.interruptTurn(threadId).pipe(dbBoundary("InterruptTurn")),
       RespondToApproval: ({ threadId, requestId, decision }) =>
-        chat.respondToApproval(threadId, requestId, decision),
+        chat.respondToApproval(threadId, requestId, decision).pipe(dbBoundary("RespondToApproval")),
       SubscribeThread: ({ threadId, afterSeq }) =>
-        Stream.unwrap(chat.subscribeThread(threadId, afterSeq)),
+        Stream.unwrap(chat.subscribeThread(threadId, afterSeq)).pipe(
+          dbBoundaryStream("SubscribeThread"),
+        ),
     };
   }),
 );
