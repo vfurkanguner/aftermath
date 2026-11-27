@@ -1,16 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { arch, cpus, release, tmpdir, totalmem } from "node:os";
+import { arch, cpus, release, totalmem } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  _electron,
-  type CDPSession,
-  type ElectronApplication,
-  type Page,
-} from "@playwright/test";
-import { E2E_HIDDEN_ENV, MAIN_JS, electronBinary, launchApp, type Launched } from "./launch";
+import type { CDPSession, ElectronApplication, Page } from "@playwright/test";
+import { launchApp, type Launched } from "./launch";
 import { rawRpc } from "./observe";
 import { FIXTURES_DIR } from "./project";
 import { createReporter } from "./report";
@@ -68,59 +63,35 @@ const PERF_ENV = {
 export const launchPerf = (opts: { dataDir?: string } = {}): Promise<Launched> => launchApp(PERF_ENV, opts);
 
 export type TimedLaunch = Launched & {
-  /** `Date.now()` just before `_electron.launch`. */
-  t0: number;
-  /**
-   * `Date.now()` when `[desktop] server ready` reached stdout/stderr, or `null` when the line
-   * was written before the listener could attach (Playwright owns the streams until launch returns).
-   */
-  serverReadyAt: () => number | null;
+  /** `Date.now()` when `[desktop] server ready` reached our listener, or `null` if Playwright read it first. */
+  serverReadyLineAt: () => number | null;
 };
 
-/** Like `launchPerf`, but with `t0` taken just before `_electron.launch` and a timestamped log listener. */
+/** `launchPerf` with `launchApp`'s timing hooks: `launchedAt` and a timestamped log listener. */
 export async function launchTimed(opts: { dataDir?: string } = {}): Promise<TimedLaunch> {
-  const root = opts.dataDir === undefined ? mkdtempSync(join(tmpdir(), "aftermath-e2e-")) : undefined;
-  const dataDir = opts.dataDir ?? join(root!, "data");
-  const removeTemp = () => {
-    if (root !== undefined) rmSync(root, { recursive: true, force: true });
-  };
-  let app: ElectronApplication;
-  const t0 = Date.now();
-  try {
-    app = await _electron.launch({
-      executablePath: electronBinary(),
-      args: [MAIN_JS],
-      env: {
-        ...(process.env as Record<string, string>),
-        ...E2E_HIDDEN_ENV,
-        AFTERMATH_DATA_DIR: dataDir,
-        ...PERF_ENV,
-      },
-    });
-  } catch (error) {
-    removeTemp();
-    throw error;
-  }
-  let output = "";
-  let readyAt: number | null = null;
-  const collect = (chunk: Buffer) => {
-    output += chunk.toString("utf8");
-    if (readyAt === null && output.includes(SERVER_READY_LINE)) readyAt = Date.now();
-  };
-  app.process().stdout?.on("data", collect);
-  app.process().stderr?.on("data", collect);
-  const cleanup = async () => {
-    await app.close().catch(() => undefined);
-    removeTemp();
-  };
-  let page: Page;
-  try {
-    page = await app.firstWindow();
-  } catch (error) {
-    await cleanup();
-    throw error;
-  }
-  return { app, page, dataDir, output: () => output, cleanup, t0, serverReadyAt: () => readyAt };
+  let lineAt: number | null = null;
+  let seen = "";
+  const launched = await launchApp(PERF_ENV, opts, {
+    onChunk: (chunk, at) => {
+      if (lineAt !== null) return;
+      seen += chunk;
+      if (seen.includes(SERVER_READY_LINE)) lineAt = at;
+    },
+  });
+  return { ...launched, serverReadyLineAt: () => lineAt };
+}
+
+/**
+ * When the server opened its listener, on the OS wall clock (`Date.now()` in the server, the
+ * same clock as the test's): `GetAppInfo.serverStartedAt` is stamped after migrations and
+ * boot recovery, just before the listener opens.
+ */
+export async function serverStartedAt(page: Page): Promise<number> {
+  const exit = await rawRpc(page, "GetAppInfo", {});
+  if (!exit.ok) throw new Error(`GetAppInfo failed: ${exit.tag}`);
+  const at = Date.parse((exit.value as { serverStartedAt: string }).serverStartedAt);
+  if (!Number.isFinite(at)) throw new Error("GetAppInfo returned no serverStartedAt");
+  return at;
 }
 
 /** A CDP session on the page with `Performance` and `Network` enabled. */
@@ -134,6 +105,17 @@ export async function openCdp(page: Page): Promise<CDPSession> {
 /** The page's own wall clock (`timeOrigin + now`), comparable with in-page timestamps. */
 export const pageNow = (page: Page): Promise<number> =>
   page.evaluate(() => performance.timeOrigin + performance.now());
+
+/**
+ * `page clock − test clock` in ms, sampled at the midpoint of one round trip. Subtract it from a
+ * page timestamp to put it on the test's `Date.now()` clock (`timeOrigin + now` can drift).
+ */
+export async function clockOffset(page: Page): Promise<number> {
+  const before = Date.now();
+  const inPage = await pageNow(page);
+  const after = Date.now();
+  return inPage - (before + after) / 2;
+}
 
 // ---------------------------------------------------------------- heap and DOM
 
@@ -176,7 +158,8 @@ export type FrameReport = {
   longTasks100: number;
   longTaskMaxMs: number;
   longTaskTotalMs: number;
-  loafMaxBlockingMs: number;
+  /** `null` when no frame ran: a long animation frame needs a frame. */
+  loafMaxBlockingMs: number | null;
   typingLatencyP95Ms: number | null;
   typingLatencyMaxMs: number | null;
   /** `null` when no frame followed a keystroke (rAF throttled while hidden). */
@@ -190,14 +173,17 @@ export type FrameReport = {
    */
   mainBusyMs: number | null;
   mainBusyPct: number | null;
+  /** The observer entry types that attached (an unsupported one throws at start instead). */
+  observed: string[];
 };
 
 type RawProbe = {
   startedAt: number;
   stoppedAt: number;
   frames: number[];
-  longTasks: number[];
-  loafBlocking: number[];
+  longTasks: { start: number; duration: number }[];
+  loafBlocking: { start: number; blocking: number }[];
+  observed: string[];
   inputs: { down: number; handled: number; frame: number | null }[];
 };
 
@@ -212,18 +198,26 @@ const taskSecondsOf = async (cdp: CDPSession): Promise<number> => {
  * Injects `window.__perfProbe` through `page.evaluate` (CDP evaluate is not subject to the CSP):
  * a rAF loop, `longtask` and `long-animation-frame` observers, a capture `keydown` listener and,
  * registered last, a bubble `input` listener on `window` (it runs after React's root listener).
+ * An observer type this Chromium lacks throws: a missing instrument must never read as 0.
+ * `buffered: true` also delivers entries queued before the observer ran; `stopFrameProbe`
+ * keeps only those that started at or after its `since` (default: the probe's start).
  */
-export async function startFrameProbe(page: Page, cdp?: CDPSession): Promise<void> {
+export async function startFrameProbe(
+  page: Page,
+  cdp?: CDPSession,
+  opts: { buffered?: boolean } = {},
+): Promise<void> {
   if (cdp !== undefined) probeCdp.set(page, { cdp, taskSeconds: await taskSecondsOf(cdp) });
   else probeCdp.delete(page);
-  await page.evaluate(() => {
+  await page.evaluate((buffered) => {
     type Probe = RawProbeInPage & { stop: () => void };
     type RawProbeInPage = {
       startedAt: number;
       stoppedAt: number;
       frames: number[];
-      longTasks: number[];
-      loafBlocking: number[];
+      longTasks: { start: number; duration: number }[];
+      loafBlocking: { start: number; blocking: number }[];
+      observed: string[];
       inputs: { down: number; handled: number; frame: number | null }[];
     };
     const w = window as unknown as { __perfProbe?: Probe };
@@ -234,6 +228,7 @@ export async function startFrameProbe(page: Page, cdp?: CDPSession): Promise<voi
       frames: [],
       longTasks: [],
       loafBlocking: [],
+      observed: [],
       inputs: [],
       stop: () => undefined,
     };
@@ -247,18 +242,21 @@ export async function startFrameProbe(page: Page, cdp?: CDPSession): Promise<voi
     rafId = requestAnimationFrame(loop);
     const observers: PerformanceObserver[] = [];
     const observe = (type: string, onEntry: (e: PerformanceEntry) => void): void => {
-      try {
-        const o = new PerformanceObserver((list) => list.getEntries().forEach(onEntry));
-        o.observe({ type, buffered: false });
-        observers.push(o);
-      } catch {
-        // An entry type this Chromium does not support: its counts stay empty.
+      if (!PerformanceObserver.supportedEntryTypes.includes(type)) {
+        cancelAnimationFrame(rafId);
+        for (const o of observers) o.disconnect();
+        throw new Error(`PerformanceObserver type ${type} is not supported`);
       }
+      const o = new PerformanceObserver((list) => list.getEntries().forEach(onEntry));
+      o.observe({ type, buffered });
+      observers.push(o);
+      probe.observed.push(type);
     };
-    observe("longtask", (e) => probe.longTasks.push(e.duration));
-    observe("long-animation-frame", (e) =>
-      probe.loafBlocking.push((e as PerformanceEntry & { blockingDuration?: number }).blockingDuration ?? 0),
-    );
+    observe("longtask", (e) => probe.longTasks.push({ start: e.startTime, duration: e.duration }));
+    observe("long-animation-frame", (e) => {
+      const loaf = e as PerformanceEntry & { blockingDuration?: number };
+      probe.loafBlocking.push({ start: loaf.startTime, blocking: loaf.blockingDuration ?? 0 });
+    });
     let pendingDown: number | null = null;
     const onKeyDown = (e: KeyboardEvent): void => {
       pendingDown = e.timeStamp;
@@ -284,26 +282,35 @@ export async function startFrameProbe(page: Page, cdp?: CDPSession): Promise<voi
       window.removeEventListener("input", onInput);
     };
     w.__perfProbe = probe;
-  });
+  }, opts.buffered ?? false);
 }
 
-/** Stops the probe and turns its raw samples into a `FrameReport`. */
-export async function stopFrameProbe(page: Page, opts: { idleFrameMs?: number } = {}): Promise<FrameReport> {
-  const raw = await page.evaluate((): RawProbe => {
+/**
+ * Stops the probe and turns its raw samples into a `FrameReport`. `since` is an in-page
+ * `performance.now()` time: long tasks that started earlier are dropped, and the window's
+ * duration is measured from it.
+ */
+export async function stopFrameProbe(
+  page: Page,
+  opts: { idleFrameMs?: number; since?: number } = {},
+): Promise<FrameReport> {
+  const raw = await page.evaluate((since): RawProbe => {
     const w = window as unknown as { __perfProbe?: RawProbe & { stop: () => void } };
     const p = w.__perfProbe;
     if (p === undefined) throw new Error("frame probe not started");
     p.stop();
     delete w.__perfProbe;
+    const from = since ?? p.startedAt;
     return {
-      startedAt: p.startedAt,
+      startedAt: from,
       stoppedAt: p.stoppedAt,
-      frames: p.frames,
-      longTasks: p.longTasks,
-      loafBlocking: p.loafBlocking,
+      frames: p.frames.filter((t) => t >= from),
+      longTasks: p.longTasks.filter((t) => t.start >= from),
+      loafBlocking: p.loafBlocking.filter((l) => l.start >= from),
+      observed: p.observed,
       inputs: p.inputs,
     };
-  });
+  }, opts.since ?? null);
   const busy = probeCdp.get(page);
   probeCdp.delete(page);
   const durationMs = raw.stoppedAt - raw.startedAt;
@@ -319,6 +326,8 @@ function frameReportOf(raw: RawProbe, durationMs: number, idleFrameMs: number, m
   const expected = durationMs / idleFrameMs;
   const dropped = intervals.reduce((sum, iv) => sum + Math.max(0, Math.round(iv / idleFrameMs) - 1), 0);
   const typing = raw.inputs.map((i) => i.handled - i.down);
+  const tasks = raw.longTasks.map((t) => t.duration);
+  const loafs = raw.loafBlocking.map((l) => l.blocking);
   const keyToFrame = raw.inputs.filter((i) => i.frame !== null).map((i) => i.frame! - i.down);
   return {
     durationMs,
@@ -326,11 +335,11 @@ function frameReportOf(raw: RawProbe, durationMs: number, idleFrameMs: number, m
     frameP50Ms: rafAlive ? percentile(intervals, 50) : null,
     frameP95Ms: rafAlive ? percentile(intervals, 95) : null,
     droppedFramePct: rafAlive && expected > 0 ? (dropped / expected) * PERCENT : null,
-    longTasks50: raw.longTasks.length,
-    longTasks100: raw.longTasks.filter((d) => d > LONG_TASK_100_MS).length,
-    longTaskMaxMs: raw.longTasks.length === 0 ? 0 : Math.max(...raw.longTasks),
-    longTaskTotalMs: raw.longTasks.reduce((a, b) => a + b, 0),
-    loafMaxBlockingMs: raw.loafBlocking.length === 0 ? 0 : Math.max(...raw.loafBlocking),
+    longTasks50: tasks.length,
+    longTasks100: tasks.filter((d) => d > LONG_TASK_100_MS).length,
+    longTaskMaxMs: tasks.length === 0 ? 0 : Math.max(...tasks),
+    longTaskTotalMs: tasks.reduce((a, b) => a + b, 0),
+    loafMaxBlockingMs: !rafAlive ? null : loafs.length === 0 ? 0 : Math.max(...loafs),
     typingLatencyP95Ms: typing.length === 0 ? null : percentile(typing, 95),
     typingLatencyMaxMs: typing.length === 0 ? null : Math.max(...typing),
     keyToFrameP95Ms: keyToFrame.length === 0 ? null : percentile(keyToFrame, 95),
@@ -338,14 +347,27 @@ function frameReportOf(raw: RawProbe, durationMs: number, idleFrameMs: number, m
     rafAlive,
     mainBusyMs,
     mainBusyPct: mainBusyMs === null || durationMs <= 0 ? null : (mainBusyMs / durationMs) * PERCENT,
+    observed: raw.observed,
   };
 }
 
-/** Counts `requestAnimationFrame` calls for `ms` (the frame probe must not be running), then restores it. */
-export function countRaf(page: Page, ms: number): Promise<number> {
+/**
+ * Counts `requestAnimationFrame` calls for `ms` (the frame probe must not be running), then
+ * restores it. `framesRan` counts frames that actually ran (one rAF of its own per frame): with
+ * none, rAF is throttled and `calls` says nothing, since a self-rescheduling loop is counted once.
+ */
+export function countRaf(page: Page, ms: number): Promise<{ calls: number; framesRan: number }> {
   return page.evaluate(async (windowMs) => {
     const original = window.requestAnimationFrame;
     let calls = 0;
+    let framesRan = 0;
+    let stopped = false;
+    const tick = (): void => {
+      if (stopped) return;
+      framesRan++;
+      original.call(window, tick);
+    };
+    original.call(window, tick);
     window.requestAnimationFrame = function counted(cb: FrameRequestCallback): number {
       calls++;
       return original.call(window, cb);
@@ -354,8 +376,9 @@ export function countRaf(page: Page, ms: number): Promise<number> {
       await new Promise((r) => setTimeout(r, windowMs));
     } finally {
       window.requestAnimationFrame = original;
+      stopped = true;
     }
-    return calls;
+    return { calls, framesRan };
   }, ms);
 }
 
@@ -366,6 +389,9 @@ export function countLongTasks(page: Page, ms: number): Promise<number> {
     const o = new PerformanceObserver((list) => {
       n += list.getEntries().length;
     });
+    if (!PerformanceObserver.supportedEntryTypes.includes("longtask")) {
+      throw new Error("PerformanceObserver type longtask is not supported");
+    }
     o.observe({ type: "longtask", buffered: false });
     await new Promise((r) => setTimeout(r, windowMs));
     o.disconnect();
@@ -388,6 +414,11 @@ export type ProcessSeries = {
   gpu: ProcessStat;
   /** CPU from `ps` cumulative CPU time deltas (`%cpu` on macOS is a decaying average); memory is RSS. */
   server: ProcessStat;
+  /**
+   * The server's CPU over the whole window (total CPU-seconds ÷ wall time). `ps -o time` has
+   * centisecond resolution, so a 1 s sample is quantised to 1 %; this value is not.
+   */
+  serverCpuPctWindow: number | null;
 };
 
 type MetricType = "Browser" | "Tab" | "GPU";
@@ -441,8 +472,10 @@ export function sampleProcesses(
       })),
     );
   let running = true;
-  let lastPs = psSample(serverPid);
-  let lastPsAt = Date.now();
+  const firstPs = psSample(serverPid);
+  const firstPsAt = Date.now();
+  let lastPs = firstPs;
+  let lastPsAt = firstPsAt;
   const loop = (async () => {
     await readApp();
     while (running) {
@@ -469,7 +502,14 @@ export function sampleProcesses(
     async stop() {
       running = false;
       await loop;
+      const endPs = psSample(serverPid);
+      const endAt = Date.now();
+      const serverCpuPctWindow =
+        firstPs === null || endPs === null || endAt <= firstPsAt
+          ? null
+          : ((endPs.cpuSeconds - firstPs.cpuSeconds) * 1000 * PERCENT) / (endAt - firstPsAt);
       return {
+        serverCpuPctWindow,
         samples: cpu.Tab.length,
         browser: statOf(cpu.Browser, mem.Browser),
         renderer: statOf(cpu.Tab, mem.Tab),
@@ -533,16 +573,20 @@ export async function appServerPid(page: Page): Promise<number> {
 
 // ---------------------------------------------------------------- wire, storage and profiles
 
-/** Counts `Network.webSocketFrameReceived` on the page's CDP session. */
-export function wsFrames(cdp: CDPSession): { count(): number; reset(): void } {
+/** Counts `Network.webSocketFrameReceived` on the page's CDP session; `off()` removes the listener. */
+export function wsFrames(cdp: CDPSession): { count(): number; reset(): void; off(): void } {
   let n = 0;
-  cdp.on("Network.webSocketFrameReceived", () => {
+  const onFrame = (): void => {
     n++;
-  });
+  };
+  cdp.on("Network.webSocketFrameReceived", onFrame);
   return {
     count: () => n,
     reset: () => {
       n = 0;
+    },
+    off: () => {
+      cdp.off("Network.webSocketFrameReceived", onFrame);
     },
   };
 }

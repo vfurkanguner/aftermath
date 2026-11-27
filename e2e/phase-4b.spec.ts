@@ -14,6 +14,7 @@ import {
   LONG_TABLES,
   POLL_INTERVAL_MS,
   appServerPid,
+  clockOffset,
   countLongTasks,
   countRaf,
   cpuProfile,
@@ -22,7 +23,6 @@ import {
   launchTimed,
   medianOf,
   openCdp,
-  pageNow,
   perfConditions,
   perfEvidence,
   perfReporter,
@@ -30,6 +30,7 @@ import {
   sampleProcesses,
   serverDiagnostics,
   serverRssMb,
+  serverStartedAt,
   settleHeap,
   startFrameProbe,
   stopFrameProbe,
@@ -44,10 +45,12 @@ import { LONG_THREAD_SEED, onlyProjectId, replyHeading, seedLongThread, seedOpen
 
 /*
  * Measurement mode (Task 2): every test records `<test>.json` with `{ test, env, rounds, metrics }`
- * and asserts only sanity: numbers are finite and each scenario did what it claims. Budgets are
- * enforced from Task 13 on (`e2e/perf/budgets.json`; `node e2e/perf/compare.mjs` informs).
+ * and asserts only sanity: numbers are finite, every instrument actually measured, and each
+ * scenario did what it claims. Budgets are enforced from Task 13 on (`e2e/perf/budgets.json`;
+ * `node e2e/perf/compare.mjs` informs). Every metric is the median of ≥ 3 clean rounds:
+ * screenshots and CPU profiles run in an extra round that is never counted.
  * Windows are hidden (owner's rule): `env.visibilityState` and `env.rafAlive` say what the page saw.
- * Frame-pacing metrics are `null` when rAF did not run; `mainBusyPct` (CDP TaskDuration) still holds.
+ * Frame-pacing metrics are `null` when no frame ran; `mainBusyPct` (CDP TaskDuration) still holds.
  */
 
 const { screenshot, record, writeReport } = perfReporter;
@@ -59,19 +62,23 @@ const UI_TIMEOUT_MS = 10_000;
 const CONNECT_TIMEOUT_MS = 20_000;
 const STREAM_DONE_TIMEOUT_MS = 60_000;
 const RECONNECT_TIMEOUT_MS = 30_000;
-const IDLE_TEST_TIMEOUT_MS = 120_000;
+const IDLE_TEST_TIMEOUT_MS = 180_000;
 const STARTUP_TEST_TIMEOUT_MS = 300_000;
 const FOUR_STREAMS_TEST_TIMEOUT_MS = 300_000;
 const LONG_THREAD_TEST_TIMEOUT_MS = 300_000;
 const SOAK_TEST_TIMEOUT_MS = 600_000;
-const RESPAWN_TEST_TIMEOUT_MS = 180_000;
+const RESPAWN_TEST_TIMEOUT_MS = 300_000;
 
+/** Clean, counted rounds per measurement: the median needs at least 3. */
+const ROUNDS = 3;
 const FOUR_PANELS = 4;
 const IDLE_CALIBRATION_MS = 3_000;
 const IDLE_WINDOW_MS = 10_000;
 const SAMPLE_EVERY_MS = 1_000;
 const MS_PER_SECOND = 1_000;
 const PERCENT = 100;
+/** The entry types every frame probe must have attached. */
+const OBSERVED_TYPES = ["longtask", "long-animation-frame"];
 
 const STARTUP_FRESH_LAUNCHES = 7;
 /** The first fresh launch warms the disk cache and is discarded. */
@@ -79,16 +86,18 @@ const STARTUP_DISCARDED = 1;
 const STARTUP_SEEDED_LAUNCHES = 3;
 const FCP_WAIT_MS = 3_000;
 
-const STREAM_ROUNDS = 3;
-const PROFILED_ROUND = 2;
+/** Round 0 carries the screenshots and the CPU profile and is not counted. */
+const INSTRUMENTED_ROUND = 0;
 const SEND_SPREAD_MAX_MS = 1_000;
 const TYPE_AFTER_SEND_MS = 1_000;
 const TYPE_DELAY_MS = 50;
+const TYPED_CHARS = 120;
 /** 120 fixed characters typed into panel 1's composer while the four streams run. */
-const TYPED_TEXT = "The quick brown fox jumps over the lazy dog while four replies stream beside it; typing stays smooth: 0123456789 ok!".padEnd(
-  120,
-  ".",
-);
+const TYPED_TEXT =
+  "The quick brown fox jumps over the lazy dog while four replies stream beside it; typing stays smooth: 0123456789 ok!".padEnd(
+    TYPED_CHARS,
+    ".",
+  );
 const MID_STREAM_SHOT_MS = 5_000;
 
 const LONG_THREAD_OPENS = 5;
@@ -112,7 +121,7 @@ const RESPAWN_KILL_AFTER_MS = 5_000;
 const CATCH_UP_WINDOW_MS = 5_000;
 const INTERRUPTED_BY_RESTART = "Interrupted — the app restarted";
 
-/** Metrics a hidden window may leave `null` (no rAF, no paint timing, or a log line Playwright consumed). */
+/** Metrics a hidden window may leave `null`: no frame ran, or the window never painted. */
 const NULLABLE_METRICS = new Set([
   "idleFrameP50Ms",
   "idleFrameP95Ms",
@@ -120,13 +129,10 @@ const NULLABLE_METRICS = new Set([
   "frameP95Ms",
   "droppedFramePct",
   "keyToFrameP95Ms",
-  "typingLatencyP95Ms",
-  "typingLatencyMaxMs",
+  "loafMaxBlockingMs",
   "scrollFrameP95Ms",
+  "rafCallsPerSec",
   "launchToFcpMs",
-  "launchToServerReadyMs",
-  "mainBusyMs",
-  "mainBusyPct",
 ]);
 
 let apps: Launched[] = [];
@@ -255,7 +261,7 @@ function logScrollTop(panel: Locator): Promise<number | null> {
   });
 }
 
-/** Every metric is a finite number, or `null` where a hidden window can leave it unmeasured. */
+/** Every metric is a finite number, or `null` only where a hidden window can leave it unmeasured. */
 function expectSane(metrics: Record<string, unknown>): void {
   for (const [key, value] of Object.entries(metrics)) {
     if (value === null) {
@@ -266,12 +272,36 @@ function expectSane(metrics: Record<string, unknown>): void {
   }
 }
 
+/** The probe really observed: both observers attached, and frame pacing is null exactly when no frame ran. */
+function expectInstrumented(frame: FrameReport): void {
+  expect(frame.observed).toEqual(OBSERVED_TYPES);
+  expect(frame.durationMs).toBeGreaterThan(0);
+  if (!frame.rafAlive) expect(frame.frameP95Ms).toBeNull();
+}
+
 /** Every numeric `FrameReport` field, the median over rounds. */
 function frameMedians(reports: readonly FrameReport[]): Record<string, number | null> {
-  const keys = Object.keys(reports[0] ?? {}).filter((k) => k !== "rafAlive") as (keyof FrameReport)[];
+  const keys = Object.keys(reports[0] ?? {}).filter((k) => k !== "rafAlive" && k !== "observed") as (keyof FrameReport)[];
   const out: Record<string, number | null> = {};
   for (const k of keys) out[k] = medianOf(reports, (r) => r[k] as number | null);
   return out;
+}
+
+/** Arms an in-page capture `pointerdown` clock: `openMs` starts at the click's own event time. */
+function armPointerClock(page: Page): Promise<void> {
+  return page.evaluate(() => {
+    const w = window as unknown as { __perfDownAt?: number; __perfDownArmed?: boolean };
+    w.__perfDownAt = undefined;
+    if (w.__perfDownArmed === true) return;
+    window.addEventListener(
+      "pointerdown",
+      (e) => {
+        w.__perfDownAt = e.timeStamp;
+      },
+      { capture: true },
+    );
+    w.__perfDownArmed = true;
+  });
 }
 
 // ---- tests ----
@@ -291,9 +321,14 @@ test("perf-idle", async () => {
 
   // Calibration with nothing on screen.
   const conditions = await perfConditions(page);
-  await startFrameProbe(page, cdp);
-  await sleep(IDLE_CALIBRATION_MS);
-  const calibration = await stopFrameProbe(page);
+  const calibrations: FrameReport[] = [];
+  for (let round = 0; round < ROUNDS; round++) {
+    await startFrameProbe(page, cdp);
+    await sleep(IDLE_CALIBRATION_MS);
+    const report = await stopFrameProbe(page);
+    expectInstrumented(report);
+    calibrations.push(report);
+  }
 
   await addProject(launched, repo());
   const ids = await fourDrafts(page);
@@ -308,37 +343,63 @@ test("perf-idle", async () => {
   await screenshot(page, "perf-idle", "four-panels");
 
   const pid = await appServerPid(page);
-  const sampler = sampleProcesses(app, pid, SAMPLE_EVERY_MS);
-  const [rafCalls, longTasks] = await Promise.all([
-    countRaf(page, IDLE_WINDOW_MS),
-    countLongTasks(page, IDLE_WINDOW_MS),
-  ]);
-  const series = await sampler.stop();
+  type Window = {
+    rafCalls: number;
+    framesRan: number;
+    rafCallsPerSec: number | null;
+    longTasks: number;
+    series: Awaited<ReturnType<ReturnType<typeof sampleProcesses>["stop"]>>;
+  };
+  const windows: Window[] = [];
+  for (let round = 0; round < ROUNDS; round++) {
+    const sampler = sampleProcesses(app, pid, SAMPLE_EVERY_MS);
+    const [raf, longTasks] = await Promise.all([
+      countRaf(page, IDLE_WINDOW_MS),
+      countLongTasks(page, IDLE_WINDOW_MS),
+    ]);
+    const series = await sampler.stop();
+    expect(series.samples).toBeGreaterThan(0);
+    windows.push({
+      rafCalls: raf.calls,
+      framesRan: raf.framesRan,
+      // Calls are only meaningful when frames ran: a throttled loop is counted once.
+      rafCallsPerSec: raf.framesRan > 0 ? raf.calls / (IDLE_WINDOW_MS / MS_PER_SECOND) : null,
+      longTasks,
+      series,
+    });
+  }
 
   const metrics = {
-    idleFrameP50Ms: calibration.frameP50Ms,
-    idleFrameP95Ms: calibration.frameP95Ms,
-    rafCallsPerSec: rafCalls / (IDLE_WINDOW_MS / MS_PER_SECOND),
-    rendererCpuPct: series.renderer.cpuPctMedian,
-    mainCpuPct: series.browser.cpuPctMedian,
-    gpuCpuPct: series.gpu.cpuPctMedian,
-    serverCpuPct: series.server.cpuPctMedian,
-    longTasks,
-    idleMainBusyPct: calibration.mainBusyPct,
+    idleFrameP50Ms: medianOf(calibrations, (c) => c.frameP50Ms),
+    idleFrameP95Ms: medianOf(calibrations, (c) => c.frameP95Ms),
+    rafCallsPerSec: medianOf(windows, (w) => w.rafCallsPerSec),
+    rendererCpuPct: medianOf(windows, (w) => w.series.renderer.cpuPctMedian),
+    mainCpuPct: medianOf(windows, (w) => w.series.browser.cpuPctMedian),
+    gpuCpuPct: medianOf(windows, (w) => w.series.gpu.cpuPctMedian),
+    // The whole-window value: 1 s `ps` samples are quantised to 1 %, the idle budget itself.
+    serverCpuPct: medianOf(windows, (w) => w.series.serverCpuPctWindow),
+    longTasks: medianOf(windows, (w) => w.longTasks),
+    idleMainBusyPct: medianOf(calibrations, (c) => c.mainBusyPct),
   };
-  perfEvidence("perf-idle", [{ calibration, rafCalls, longTasks, series }], metrics, conditions);
-  expect(series.samples).toBeGreaterThan(0);
+  perfEvidence("perf-idle", [{ calibrations }, ...windows], metrics, conditions);
+  expect(metrics.serverCpuPct).not.toBeNull();
+  expect(metrics.idleMainBusyPct).not.toBeNull();
   expectSane(metrics);
 });
 
 test("perf-startup", async () => {
   test.setTimeout(STARTUP_TEST_TIMEOUT_MS);
-  type LaunchTimes = { serverReadyMs: number | null; fcpMs: number | null; connectedMs: number };
+  type LaunchTimes = {
+    serverReadyMs: number;
+    serverReadyLineMs: number | null;
+    fcpMs: number | null;
+    connectedMs: number;
+  };
   const measure = async (dataDir?: string): Promise<LaunchTimes> => {
     const launched = await launchTimed(dataDir === undefined ? {} : { dataDir });
     apps.push(launched);
-    const { page, t0 } = launched;
-    const connectedAt = await (
+    const { page, launchedAt } = launched;
+    const connectedAt = (await (
       await page.waitForFunction(
         () => {
           const text = document.querySelector('[data-testid="server-status"]')?.textContent ?? "";
@@ -347,7 +408,7 @@ test("perf-startup", async () => {
         undefined,
         { polling: POLL_INTERVAL_MS, timeout: CONNECT_TIMEOUT_MS },
       )
-    ).jsonValue();
+    ).jsonValue()) as number;
     // A hidden window may never paint: then there is no FCP entry and the metric stays null.
     const fcpAt = await page
       .waitForFunction(
@@ -360,12 +421,16 @@ test("perf-startup", async () => {
       )
       .then((h) => h.jsonValue() as Promise<number>)
       .catch(() => null);
-    const readyAt = launched.serverReadyAt();
+    // Page timestamps move onto the test's clock; the server's own stamp already is on it.
+    const offset = await clockOffset(page);
+    const readyAt = await serverStartedAt(page);
+    const lineAt = launched.serverReadyLineAt();
     await launched.app.close();
     return {
-      serverReadyMs: readyAt === null ? null : readyAt - t0,
-      fcpMs: fcpAt === null ? null : fcpAt - t0,
-      connectedMs: (connectedAt as number) - t0,
+      serverReadyMs: readyAt - launchedAt,
+      serverReadyLineMs: lineAt === null ? null : lineAt - launchedAt,
+      fcpMs: fcpAt === null ? null : fcpAt - offset - launchedAt,
+      connectedMs: connectedAt - offset - launchedAt,
     };
   };
 
@@ -392,21 +457,19 @@ test("perf-startup", async () => {
   const chunks = readdirSync(WEB_ASSETS_DIR).filter((f) => MAIN_CHUNK.test(f));
   expect(chunks.length).toBeGreaterThan(0);
   const mainChunkBytes = chunks.reduce((sum, f) => sum + statSync(join(WEB_ASSETS_DIR, f)).size, 0);
-  const pick = (xs: LaunchTimes[], f: (t: LaunchTimes) => number | null) => medianOf(xs, f);
   const metrics = {
-    launchToServerReadyMs: pick(counted, (t) => t.serverReadyMs),
-    launchToFcpMs: pick(counted, (t) => t.fcpMs),
-    launchToConnectedMs: pick(counted, (t) => t.connectedMs),
-    launchToConnectedSeededMs: pick(seeded, (t) => t.connectedMs),
+    launchToServerReadyMs: medianOf(counted, (t) => t.serverReadyMs),
+    launchToFcpMs: medianOf(counted, (t) => t.fcpMs),
+    launchToConnectedMs: medianOf(counted, (t) => t.connectedMs),
+    launchToConnectedSeededMs: medianOf(seeded, (t) => t.connectedMs),
     mainChunkBytes,
     seededRows: rows,
   };
-  perfEvidence(
-    "perf-startup",
-    [{ fresh, discarded: STARTUP_DISCARDED, seeded, serverReadySeen: counted.filter((t) => t.serverReadyMs !== null).length }],
-    metrics,
-    conditions,
-  );
+  perfEvidence("perf-startup", [{ fresh, discarded: STARTUP_DISCARDED, seeded }], metrics, conditions);
+  for (const t of [...fresh, ...seeded]) {
+    expect(t.serverReadyMs).toBeGreaterThan(0);
+    expect(t.connectedMs).toBeGreaterThanOrEqual(t.serverReadyMs);
+  }
   expect(metrics.launchToConnectedMs).not.toBeNull();
   expect(metrics.launchToConnectedSeededMs).not.toBeNull();
   expectSane(metrics);
@@ -423,34 +486,43 @@ test("perf-four-streams", async () => {
   await startFrameProbe(page, cdp);
   await sleep(IDLE_CALIBRATION_MS);
   const idle = await stopFrameProbe(page);
+  expectInstrumented(idle);
   const idleFrameMs = idle.frameP50Ms ?? undefined;
   const pid = await appServerPid(page);
 
   type Round = {
+    round: number;
+    measured: boolean;
     frame: FrameReport;
     sendSpreadMs: number;
+    wsFrames: number;
     wsFramesPerSecPerStream: number;
     rowsPerTurn: number;
     appendP95Ms: number;
+    appendRingSamples: number;
     rendererCpuPct: number;
-    serverCpuPct: number;
+    serverCpuPct: number | null;
     serverRssMaxMb: number;
     rendererHeapAfterMb: number;
   };
   const rounds: Round[] = [];
   let threads: string[] = [];
-  for (let round = 1; round <= STREAM_ROUNDS; round++) {
-    let partial: Omit<Round, "rowsPerTurn" | "appendP95Ms" | "rendererHeapAfterMb"> | undefined;
+  // Round 0 carries the mid-stream screenshot and the CPU profile; rounds 1..ROUNDS are clean.
+  for (let round = INSTRUMENTED_ROUND; round <= ROUNDS; round++) {
+    const instrumented = round === INSTRUMENTED_ROUND;
+    let partial: Omit<Round, "rowsPerTurn" | "appendP95Ms" | "appendRingSamples" | "rendererHeapAfterMb"> | undefined;
     const run = async () => {
-      await startFrameProbe(page, cdp);
       ws.reset();
+      await startFrameProbe(page, cdp);
       const sampler = sampleProcesses(app, pid, SAMPLE_EVERY_MS);
       const t0 = Date.now();
       for (let n = 0; n < FOUR_PANELS; n++) {
         await sendIn(panelById(page, ids[n]!), `${LONG_FIXTURE} r${round}p${n + 1}`);
       }
       const sendSpreadMs = Date.now() - t0;
-      const shot = round === 1 ? sleep(MID_STREAM_SHOT_MS).then(() => screenshot(page, "perf-four-streams", "mid-stream")) : null;
+      const shot = instrumented
+        ? sleep(MID_STREAM_SHOT_MS).then(() => screenshot(page, "perf-four-streams", "mid-stream"))
+        : null;
       await sleep(TYPE_AFTER_SEND_MS);
       const input = panelById(page, ids[0]!).getByTestId("composer-input");
       await input.click();
@@ -464,17 +536,24 @@ test("perf-four-streams", async () => {
       const frames = ws.count();
       await expect(input).toHaveValue("");
       partial = {
+        round,
+        measured: !instrumented,
         frame,
         sendSpreadMs,
+        wsFrames: frames,
         wsFramesPerSecPerStream: frames / (frame.durationMs / MS_PER_SECOND) / FOUR_PANELS,
         rendererCpuPct: series.renderer.cpuPctMedian,
-        serverCpuPct: series.server.cpuPctMedian,
+        serverCpuPct: series.serverCpuPctWindow,
         serverRssMaxMb: series.server.memMbMax,
       };
     };
-    if (round === PROFILED_ROUND) await cpuProfile(cdp, "four-streams", run);
+    if (instrumented) await cpuProfile(cdp, "four-streams", run);
     else await run();
     expect(partial!.sendSpreadMs).toBeLessThanOrEqual(SEND_SPREAD_MAX_MS);
+    // A dead CDP Network listener would read 0 frames and pass any budget.
+    expect(partial!.wsFrames).toBeGreaterThan(0);
+    expectInstrumented(partial!.frame);
+    expect(partial!.frame.keystrokes).toBeGreaterThan(0);
     if (threads.length === 0) {
       threads = await Promise.all(ids.map(async (id) => (await panelById(page, id).getAttribute("data-thread-id"))!));
     }
@@ -485,6 +564,7 @@ test("perf-four-streams", async () => {
       await expect(reply.locator("pre")).toHaveCount(LONG_PRE);
       await expect(reply.locator("table")).toHaveCount(LONG_TABLES);
     }
+    if (instrumented) await screenshot(page, "perf-four-streams", "done");
     const diag = await serverDiagnostics(page, false);
     const rows = threads.map((t) => deltaRowsOfLastTurn(dataDir, t));
     const heap = await settleHeap(cdp);
@@ -492,25 +572,32 @@ test("perf-four-streams", async () => {
       ...partial!,
       rowsPerTurn: rows.reduce((a, b) => a + b, 0) / rows.length,
       appendP95Ms: diag.appends.p95Ms,
+      appendRingSamples: diag.appends.count,
       rendererHeapAfterMb: toMb(heap.usedBytes),
     });
   }
-  await screenshot(page, "perf-four-streams", "done");
+  ws.off();
 
+  const clean = rounds.filter((r) => r.measured);
+  expect(clean).toHaveLength(ROUNDS);
   const metrics = {
-    ...frameMedians(rounds.map((r) => r.frame)),
-    wsFramesPerSecPerStream: medianOf(rounds, (r) => r.wsFramesPerSecPerStream),
-    rowsPerTurn: medianOf(rounds, (r) => r.rowsPerTurn),
-    appendP95Ms: medianOf(rounds, (r) => r.appendP95Ms),
-    rendererCpuPct: medianOf(rounds, (r) => r.rendererCpuPct),
-    serverCpuPct: medianOf(rounds, (r) => r.serverCpuPct),
-    serverRssMaxMb: medianOf(rounds, (r) => r.serverRssMaxMb),
-    rendererHeapAfterMb: medianOf(rounds, (r) => r.rendererHeapAfterMb),
+    ...frameMedians(clean.map((r) => r.frame)),
+    wsFramesPerSecPerStream: medianOf(clean, (r) => r.wsFramesPerSecPerStream),
+    rowsPerTurn: medianOf(clean, (r) => r.rowsPerTurn),
+    appendP95Ms: medianOf(clean, (r) => r.appendP95Ms),
+    rendererCpuPct: medianOf(clean, (r) => r.rendererCpuPct),
+    serverCpuPct: medianOf(clean, (r) => r.serverCpuPct),
+    serverRssMaxMb: medianOf(clean, (r) => r.serverRssMaxMb),
+    rendererHeapAfterMb: medianOf(clean, (r) => r.rendererHeapAfterMb),
     idleFrameP50Ms: idle.frameP50Ms,
   };
-  perfEvidence("perf-four-streams", [{ idle }, ...rounds], metrics, conditions);
-  expect(rounds.every((r) => r.frame.keystrokes > 0)).toBe(true);
-  expect(rounds.every((r) => r.rowsPerTurn > 0)).toBe(true);
+  const notes = {
+    measuredRounds: "rounds with measured: true; round 0 ran the screenshot and the CPU profile and is not counted",
+    appendP95Ms:
+      "the server's ring holds the last 1024 appends (appendRingSamples): a round with more appends is measured over its tail",
+  };
+  perfEvidence("perf-four-streams", [{ idle, notes }, ...rounds], metrics, conditions);
+  expect(clean.every((r) => r.rowsPerTurn > 0)).toBe(true);
   expectSane(metrics);
 });
 
@@ -531,43 +618,49 @@ test("perf-long-thread", async () => {
   const cdp = await openCdp(page);
   if ((await page.getByTestId("dock-tab").count()) > 0) await closeAllPanels(page);
   await expect(rowOf(page, threadId)).toBeVisible({ timeout: UI_TIMEOUT_MS });
-  const reference: HeapSample = await settleHeap(cdp);
 
   const lastHeading = replyHeading(LONG_THREAD_SEED.turns);
+  /** Click → the last reply's heading is in the viewport, from the click's own `pointerdown` time. */
   const openOnce = async (): Promise<number> => {
-    const t0 = await pageNow(page);
+    await armPointerClock(page);
     await rowOf(page, threadId).click();
-    const seenAt = await (
+    return (await (
       await page.waitForFunction(
         (heading) => {
+          const downAt = (window as unknown as { __perfDownAt?: number }).__perfDownAt;
+          if (downAt === undefined) return false;
           const hs = document.querySelectorAll('[data-testid="chat-panel"] [data-testid="message-assistant"] h2');
           const last = hs[hs.length - 1];
           if (last === undefined || last.textContent?.trim() !== heading) return false;
           const r = last.getBoundingClientRect();
           const inView = r.height > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
-          return inView ? performance.timeOrigin + performance.now() : false;
+          return inView ? performance.now() - downAt : false;
         },
         lastHeading,
         { polling: POLL_INTERVAL_MS, timeout: OPEN_TIMEOUT_MS },
       )
-    ).jsonValue();
-    return (seenAt as number) - t0;
+    ).jsonValue()) as number;
   };
+  const closeIt = async () => {
+    await press(page, "Meta+KeyW");
+    await expect(page.getByTestId("empty-thread")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  };
+
+  // Warm-up, not counted: the first open pays one-time costs (lazy chunks, grammars, image cache)
+  // and runs under the CPU profiler. The reference is taken after it, with the dock empty again.
+  const warmupOpenMs = { value: 0 };
+  await cpuProfile(cdp, "long-thread-open", async () => {
+    warmupOpenMs.value = await openOnce();
+  });
+  await closeIt();
+  const reference: HeapSample = await settleHeap(cdp);
 
   type Open = { openMs: number; openHeapDeltaMb: number; openDomNodes: number; closeHeapDeltaMb: number };
   const opens: Open[] = [];
   for (let i = 0; i < LONG_THREAD_OPENS; i++) {
-    let openMs = 0;
-    if (i === 0) {
-      await cpuProfile(cdp, "long-thread-open", async () => {
-        openMs = await openOnce();
-      });
-    } else {
-      openMs = await openOnce();
-    }
+    const openMs = await openOnce();
     const opened = await settleHeap(cdp);
-    await press(page, "Meta+KeyW");
-    await expect(page.getByTestId("empty-thread")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+    await closeIt();
     const closed = await settleHeap(cdp);
     opens.push({
       openMs,
@@ -577,27 +670,32 @@ test("perf-long-thread", async () => {
     });
   }
 
-  // Scroll to the very top under the frame probe.
-  await openOnce();
-  const panel = panelOf(page, threadId);
-  const box = (await panel.boundingBox())!;
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await startFrameProbe(page, cdp);
-  let wheels = 0;
-  for (let burst = 0; burst < MAX_WHEEL_BURSTS && (await logScrollTop(panel)) !== 0; burst++) {
-    for (let i = 0; i < WHEEL_BURST; i++) {
-      await page.mouse.wheel(0, WHEEL_DELTA_Y);
-      wheels++;
-      await sleep(WHEEL_GAP_MS);
+  // Scroll to the very top under the frame probe, ROUNDS times.
+  type Scroll = { frame: FrameReport; wheels: number };
+  const scrolls: Scroll[] = [];
+  for (let round = 0; round < ROUNDS; round++) {
+    await openOnce();
+    const panel = panelOf(page, threadId);
+    const box = (await panel.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await startFrameProbe(page, cdp);
+    let wheels = 0;
+    for (let burst = 0; burst < MAX_WHEEL_BURSTS && (await logScrollTop(panel)) !== 0; burst++) {
+      for (let i = 0; i < WHEEL_BURST; i++) {
+        await page.mouse.wheel(0, WHEEL_DELTA_Y);
+        wheels++;
+        await sleep(WHEEL_GAP_MS);
+      }
     }
+    const frame = await stopFrameProbe(page);
+    expectInstrumented(frame);
+    await expect.poll(() => logScrollTop(panel), { timeout: UI_TIMEOUT_MS }).toBe(0);
+    await expect(panel.getByText(turnText(1), { exact: true })).toBeVisible();
+    if (round === 0) await screenshot(page, "perf-long-thread", "top");
+    scrolls.push({ frame, wheels });
+    await closeIt();
   }
-  const scroll = await stopFrameProbe(page);
-  await expect.poll(() => logScrollTop(panel), { timeout: UI_TIMEOUT_MS }).toBe(0);
-  await expect(panel.getByText(turnText(1), { exact: true })).toBeVisible();
-  await screenshot(page, "perf-long-thread", "top");
   const diag = await serverDiagnostics(page, false);
-  await press(page, "Meta+KeyW");
-  await expect(page.getByTestId("empty-thread")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   const renderer = await rendererDiagnostics(page);
 
   const metrics = {
@@ -605,16 +703,23 @@ test("perf-long-thread", async () => {
     openHeapDeltaMb: medianOf(opens, (o) => o.openHeapDeltaMb),
     openDomNodes: medianOf(opens, (o) => o.openDomNodes),
     closeHeapDeltaMb: medianOf(opens, (o) => o.closeHeapDeltaMb),
-    scrollLongTasks50: scroll.longTasks50,
-    scrollFrameP95Ms: scroll.frameP95Ms,
-    scrollMainBusyPct: scroll.mainBusyPct,
+    // Last close minus first close: retention that grows per open, apart from one-time costs.
+    closeHeapDriftMb: opens.at(-1)!.closeHeapDeltaMb - opens[0]!.closeHeapDeltaMb,
+    scrollLongTasks50: medianOf(scrolls, (s) => s.frame.longTasks50),
+    scrollFrameP95Ms: medianOf(scrolls, (s) => s.frame.frameP95Ms),
+    scrollMainBusyPct: medianOf(scrolls, (s) => s.frame.mainBusyPct),
     replayMsP95: diag.replays.timing.p95Ms,
     replayEvents: diag.replays.lastEvents,
     grantMountsAfterClose: renderer.grants.mounted,
     seededRows: rows,
-    wheels,
+    wheels: medianOf(scrolls, (s) => s.wheels),
   };
-  perfEvidence("perf-long-thread", [{ reference, opens, scroll, replays: diag.replays }], metrics, conditions);
+  perfEvidence(
+    "perf-long-thread",
+    [{ warmupOpenMs: warmupOpenMs.value, reference, opens }, ...scrolls, { replays: diag.replays }],
+    metrics,
+    conditions,
+  );
   expect(diag.replays.lastEvents).toBeGreaterThan(0);
   expectSane(metrics);
 });
@@ -695,24 +800,35 @@ test("perf-soak", async () => {
     }
   };
 
+  /** The state both leak snapshots are taken in: every panel closed, every turn idle, settled. */
+  const quiesce = async () => {
+    await closeAllPanels(page);
+    for (const t of threads) await expect(rowOf(page, t)).toHaveAttribute("data-status", "idle");
+    await sleep(SOAK_SETTLE_MS);
+  };
+
   type Snapshot = {
+    panels: number;
     heap: HeapSample;
     renderer: RendererDiagnostics;
     server: ServerDiagnostics;
     serverRssPsMb: number | null;
   };
   const snapshot = async (): Promise<Snapshot> => {
+    const panels = await page.getByTestId("dock-tab").count();
     const heap = await settleHeap(cdp);
     const renderer = await rendererDiagnostics(page);
     const server = await serverDiagnostics(page, true);
     expect(server.gcRan).toBe(true);
-    return { heap, renderer, server, serverRssPsMb: serverRssMb(await appServerPid(page)) };
+    return { panels, heap, renderer, server, serverRssPsMb: serverRssMb(await appServerPid(page)) };
   };
 
   await cycles(WARMUP.cycles);
   await switches(WARMUP.switches);
   await turns(WARMUP.turns);
+  await quiesce();
   const reference = await snapshot();
+  // The thirds' snapshots keep their 4 panels open: consistent with each other, for the slope.
   const thirds: Snapshot[] = [];
   for (let third = 0; third < SOAK_THIRDS; third++) {
     await cycles(PER_THIRD.cycles);
@@ -720,11 +836,11 @@ test("perf-soak", async () => {
     await turns(PER_THIRD.turns);
     thirds.push(await snapshot());
   }
-  await closeAllPanels(page);
-  for (const t of threads) await expect(rowOf(page, t)).toHaveAttribute("data-status", "idle");
-  await sleep(SOAK_SETTLE_MS);
+  await quiesce();
   const final = await snapshot();
   await screenshot(page, "perf-soak", "end");
+  expect(reference.panels).toBe(0);
+  expect(final.panels).toBe(0);
 
   const ref = reference;
   const growthPct = (now: number, was: number) => (was === 0 ? 0 : ((now - was) / was) * PERCENT);
@@ -755,6 +871,7 @@ test("perf-soak", async () => {
     rendererConnectionRegistrationsGrowth:
       final.renderer.connection.registrations - ref.renderer.connection.registrations,
     thirds: thirds.map((s) => ({
+      panels: s.panels,
       heapUsedMb: toMb(s.heap.usedBytes),
       domNodes: s.heap.nodes,
       listeners: s.heap.jsEventListeners,
@@ -769,85 +886,106 @@ test("perf-soak", async () => {
 
 test("perf-respawn-under-load", async () => {
   test.setTimeout(RESPAWN_TEST_TIMEOUT_MS);
-  const launched = await perfWithProject();
-  const { page } = launched;
-  const cdp = await openCdp(page);
-  const conditions = await perfConditions(page);
-  const ids = await fourDrafts(page);
-  const pid = await appServerPid(page);
-  const t0 = Date.now();
-  for (let n = 0; n < FOUR_PANELS; n++) await sendIn(panelById(page, ids[n]!), `${LONG_FIXTURE} k${n + 1}`);
-  const threads: string[] = [];
-  for (const id of ids) {
-    await expect(panelById(page, id)).toHaveAttribute("data-thread-id", /.+/, { timeout: UI_TIMEOUT_MS });
-    threads.push((await panelById(page, id).getAttribute("data-thread-id"))!);
-  }
-  await sleep(Math.max(0, t0 + RESPAWN_KILL_AFTER_MS - Date.now()));
-  await screenshot(page, "perf-respawn-under-load", "streaming");
+  type Round = {
+    reconnectMs: number;
+    bannerVisibleMs: number;
+    catchUp: FrameReport;
+    perPanel: { interrupted: number; duplicatedBlocks: number }[];
+  };
+  const rounds: Round[] = [];
+  let conditions: Awaited<ReturnType<typeof perfConditions>> | undefined;
+  for (let round = 1; round <= ROUNDS; round++) {
+    const launched = await perfWithProject();
+    const { page } = launched;
+    const cdp = await openCdp(page);
+    conditions ??= await perfConditions(page);
+    const ids = await fourDrafts(page);
+    const pid = await appServerPid(page);
+    const t0 = Date.now();
+    for (let n = 0; n < FOUR_PANELS; n++) await sendIn(panelById(page, ids[n]!), `${LONG_FIXTURE} k${n + 1}`);
+    const threads: string[] = [];
+    for (const id of ids) {
+      await expect(panelById(page, id)).toHaveAttribute("data-thread-id", /.+/, { timeout: UI_TIMEOUT_MS });
+      threads.push((await panelById(page, id).getAttribute("data-thread-id"))!);
+    }
+    await sleep(Math.max(0, t0 + RESPAWN_KILL_AFTER_MS - Date.now()));
+    if (round === 1) await screenshot(page, "perf-respawn-under-load", "streaming");
 
-  // Watches the banner in the page (a timer, not rAF: it works in a hidden window).
-  const banner = page.evaluate(
-    ({ every, timeout }) =>
-      new Promise<{ shownAt: number; goneAt: number }>((resolveWatch, rejectWatch) => {
-        let shownAt: number | null = null;
-        const started = performance.now();
-        const timer = setInterval(() => {
-          const now = performance.timeOrigin + performance.now();
-          const el = document.querySelector<HTMLElement>('[data-testid="connection-banner"]');
-          const visible = el !== null && el.offsetParent !== null;
-          if (visible && shownAt === null) shownAt = now;
-          if (!visible && shownAt !== null) {
-            clearInterval(timer);
-            resolveWatch({ shownAt, goneAt: now });
-          }
-          if (performance.now() - started > timeout) {
-            clearInterval(timer);
-            rejectWatch(new Error("connection banner did not show and hide"));
-          }
-        }, every);
-      }),
-    { every: POLL_INTERVAL_MS, timeout: RECONNECT_TIMEOUT_MS },
-  );
-  const killedAt = Date.now();
-  process.kill(pid);
-  const { shownAt, goneAt } = await banner;
-  await startFrameProbe(page, cdp);
-  await sleep(CATCH_UP_WINDOW_MS);
-  const catchUp = await stopFrameProbe(page);
-
-  const perPanel: { interrupted: number; duplicatedBlocks: number }[] = [];
-  for (const t of threads) {
-    const panel = panelOf(page, t);
-    await expect(rowOf(page, t)).toHaveAttribute("data-status", "idle", { timeout: RECONNECT_TIMEOUT_MS });
-    await expect(panel.getByTestId("turn-interrupted")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
-    await expect(panel.getByTestId("turn-interrupted")).toHaveText(INTERRUPTED_BY_RESTART);
-    const duplicatedBlocks = await panel.getByTestId("message-assistant").evaluateAll((messages) =>
-      messages.reduce((sum, m) => {
-        const texts = [...m.querySelectorAll("h2")].map((h) => h.textContent?.trim() ?? "");
-        return sum + texts.length - new Set(texts).size;
-      }, 0),
+    // The probe is installed (buffered) before the kill, so the catch-up's first task is observed.
+    await startFrameProbe(page, cdp, { buffered: true });
+    // Watches the banner in the page (a timer, not rAF: it works in a hidden window).
+    const banner = page.evaluate(
+      ({ every, timeout }) =>
+        new Promise<{ shownPerf: number; gonePerf: number; goneAt: number }>((resolveWatch, rejectWatch) => {
+          let shownPerf: number | null = null;
+          const started = performance.now();
+          const timer = setInterval(() => {
+            const el = document.querySelector<HTMLElement>('[data-testid="connection-banner"]');
+            const visible = el !== null && el.offsetParent !== null;
+            if (visible && shownPerf === null) shownPerf = performance.now();
+            if (!visible && shownPerf !== null) {
+              clearInterval(timer);
+              const gonePerf = performance.now();
+              resolveWatch({ shownPerf, gonePerf, goneAt: performance.timeOrigin + gonePerf });
+            }
+            if (performance.now() - started > timeout) {
+              clearInterval(timer);
+              rejectWatch(new Error("connection banner did not show and hide"));
+            }
+          }, every);
+        }),
+      { every: POLL_INTERVAL_MS, timeout: RECONNECT_TIMEOUT_MS },
     );
-    perPanel.push({ interrupted: 1, duplicatedBlocks });
+    const offset = await clockOffset(page);
+    const killedAt = Date.now();
+    process.kill(pid);
+    const { shownPerf, gonePerf, goneAt } = await banner;
+    await sleep(CATCH_UP_WINDOW_MS);
+    // From the disconnect (banner shown) through reconnect and 5 s of catch-up.
+    const catchUp = await stopFrameProbe(page, { since: shownPerf });
+    expectInstrumented(catchUp);
+
+    const perPanel: Round["perPanel"] = [];
+    for (const t of threads) {
+      const panel = panelOf(page, t);
+      await expect(rowOf(page, t)).toHaveAttribute("data-status", "idle", { timeout: RECONNECT_TIMEOUT_MS });
+      await expect(panel.getByTestId("turn-interrupted")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+      await expect(panel.getByTestId("turn-interrupted")).toHaveText(INTERRUPTED_BY_RESTART);
+      const duplicatedBlocks = await panel.getByTestId("message-assistant").evaluateAll((messages) =>
+        messages.reduce((sum, m) => {
+          const texts = [...m.querySelectorAll("h2")].map((h) => h.textContent?.trim() ?? "");
+          return sum + texts.length - new Set(texts).size;
+        }, 0),
+      );
+      perPanel.push({ interrupted: 1, duplicatedBlocks });
+    }
+    if (round === 1) await screenshot(page, "perf-respawn-under-load", "recovered");
+    for (const t of threads) await sendIn(panelOf(page, t), "echo after");
+    for (const t of threads) {
+      const panel = panelOf(page, t);
+      await expect(assistantIn(panel)).toHaveText("You said: echo after", { timeout: UI_TIMEOUT_MS });
+      await completedIn(panel);
+    }
+    if (round === 1) await screenshot(page, "perf-respawn-under-load", "after");
+    const goneOnTestClock = goneAt - offset;
+    rounds.push({
+      reconnectMs: goneOnTestClock - killedAt,
+      bannerVisibleMs: gonePerf - shownPerf,
+      catchUp,
+      perPanel,
+    });
+    await launched.app.close();
   }
-  await screenshot(page, "perf-respawn-under-load", "recovered");
-  for (const t of threads) await sendIn(panelOf(page, t), "echo after");
-  for (const t of threads) {
-    const panel = panelOf(page, t);
-    await expect(assistantIn(panel)).toHaveText("You said: echo after", { timeout: UI_TIMEOUT_MS });
-    await completedIn(panel);
-  }
-  await screenshot(page, "perf-respawn-under-load", "after");
 
   const metrics = {
-    reconnectMs: goneAt - killedAt,
-    bannerVisibleMs: goneAt - shownAt,
-    catchUpLongTaskMaxMs: catchUp.longTaskMaxMs,
-    catchUpLongTasks100: catchUp.longTasks100,
-    catchUpMainBusyPct: catchUp.mainBusyPct,
-    duplicatedBlocks: perPanel.reduce((s, p) => s + p.duplicatedBlocks, 0),
+    reconnectMs: medianOf(rounds, (r) => r.reconnectMs),
+    catchUpLongTaskMaxMs: medianOf(rounds, (r) => r.catchUp.longTaskMaxMs),
+    catchUpLongTasks100: medianOf(rounds, (r) => r.catchUp.longTasks100),
+    catchUpMainBusyPct: medianOf(rounds, (r) => r.catchUp.mainBusyPct),
+    // Any duplicate in any round counts: the budget is 0.
+    duplicatedBlocks: rounds.reduce((s, r) => s + r.perPanel.reduce((p, q) => p + q.duplicatedBlocks, 0), 0),
   };
-  perfEvidence("perf-respawn-under-load", [{ catchUp, perPanel }], metrics, conditions);
-  expect(metrics.reconnectMs).toBeGreaterThan(0);
+  perfEvidence("perf-respawn-under-load", rounds, metrics, conditions!);
+  for (const r of rounds) expect(r.reconnectMs).toBeGreaterThan(0);
   expectSane(metrics);
 });
-

@@ -25,6 +25,13 @@ export type Launched = {
   output: () => string;
   /** Closes the app and removes the temp dir. */
   cleanup: () => Promise<void>;
+  /** `Date.now()` taken just before `_electron.launch`. */
+  launchedAt: number;
+};
+
+export type LaunchHooks = {
+  /** Called with every stdout/stderr chunk of the main process and its `Date.now()` arrival time. */
+  onChunk?: (chunk: string, at: number) => void;
 };
 
 const trackedRoots = new Set<string>();
@@ -43,6 +50,7 @@ export const removeTempRoot = (root: string): void => {
 export async function launchApp(
   env: Record<string, string> = {},
   opts: { dataDir?: string } = {},
+  hooks: LaunchHooks = {},
 ): Promise<Launched> {
   const temp = opts.dataDir ? undefined : makeTempRoot();
   const dataDir = opts.dataDir ?? temp!.dataDir;
@@ -50,6 +58,7 @@ export async function launchApp(
     if (temp) removeTempRoot(temp.root);
   };
   let app: ElectronApplication;
+  const launchedAt = Date.now();
   try {
     app = await _electron.launch({
       executablePath: electronBinary(),
@@ -67,7 +76,9 @@ export async function launchApp(
   }
   let output = "";
   const collect = (chunk: Buffer) => {
-    output += chunk.toString("utf8");
+    const text = chunk.toString("utf8");
+    output += text;
+    hooks.onChunk?.(text, Date.now());
   };
   app.process().stdout?.on("data", collect);
   app.process().stderr?.on("data", collect);
@@ -83,5 +94,5 @@ export async function launchApp(
     await cleanup();
     throw error;
   }
-  return { app, page, dataDir, output: () => output, cleanup };
+  return { app, page, dataDir, output: () => output, cleanup, launchedAt };
 }

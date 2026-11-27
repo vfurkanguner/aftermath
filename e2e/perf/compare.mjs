@@ -22,12 +22,15 @@ const readJson = (path) => {
   }
 };
 
-/** Numeric top-level metrics of `{ test, metrics }` files, keyed `<test>.<metric>`. */
+/**
+ * Numeric (and `null`) top-level metrics of `{ test, metrics }` files, keyed `<test>.<metric>`.
+ * `null` means the instrument measured nothing; it is kept so a dead instrument never reads as a pass.
+ */
 const flattenTests = (tests) => {
   const out = {};
   for (const t of tests) {
     if (t === null || typeof t !== "object" || typeof t.test !== "string") continue;
-    for (const [k, v] of Object.entries(t.metrics ?? {})) if (typeof v === "number") out[`${t.test}.${k}`] = v;
+    for (const [k, v] of Object.entries(t.metrics ?? {})) if (typeof v === "number" || v === null) out[`${t.test}.${k}`] = v;
   }
   return out;
 };
@@ -63,7 +66,10 @@ const limitOf = (key, b) => {
   return typeof b.floor === "number" ? Math.max(limit, b.floor) : limit;
 };
 
-const fmt = (n) => (typeof n === "number" ? String(Number(n.toFixed(DECIMALS))) : NONE);
+const NULL_SHOWN = "null";
+/** A hard budget whose metric came back `null`: a dead instrument, reported as a failure. */
+const NULL_ON_HARD = "NULL";
+const fmt = (n) => (typeof n === "number" ? String(Number(n.toFixed(DECIMALS))) : n === null ? NULL_SHOWN : NONE);
 const keys = [...new Set([...Object.keys(now), ...Object.keys(budgets).filter((k) => !k.startsWith("$"))])].sort();
 const rows = [["metric", "baseline", "now", "Δ%", "budget", "ok"]];
 for (const key of keys) {
@@ -77,7 +83,8 @@ for (const key of keys) {
     const limit = limitOf(key, b);
     const unit = b.unit ? ` ${b.unit}` : "";
     budget = limit === null ? `? (${b.relativeTo} × ${b.factor})` : `≤ ${fmt(limit)}${unit}${b.hard ? " H" : ""}`;
-    if (typeof cur === "number" && limit !== null) {
+    if (cur === null) ok = b.hard ? NULL_ON_HARD : NULL_SHOWN;
+    else if (typeof cur === "number" && limit !== null) {
       let pass = cur <= limit;
       if (!pass && b.alt && typeof now[b.alt.metric] === "number") pass = now[b.alt.metric] <= b.alt.max;
       ok = pass ? "ok" : b.informational ? "info" : "MISS";

@@ -8,6 +8,8 @@ const MODEL = "default";
 const PERMISSION_MODE = "auto";
 const SEEDED_TITLE = "Long seeded thread";
 const OPEN_TURN_TEXT = "turn open";
+/** The scripted agent names a fresh session `scripted-<turn that opened it>`. */
+const SESSION_PREFIX = "scripted-";
 const USAGE = { inputTokens: 10, outputTokens: 20, costUsd: null } as const;
 /** Seeded turns are spaced a minute apart, ending now. */
 const TURN_SPACING_MS = 60_000;
@@ -97,18 +99,22 @@ export function seedLongThread(dataDir: string, opts: SeedOptions): { threadId: 
     const put = (turnId: string, body: { type: string } & Record<string, unknown>, at: string) => {
       insertMessage.run(threadId, ++seq, turnId, body.type, JSON.stringify(body), at);
     };
+    const turnIds = Array.from({ length: opts.turns }, () => randomUUID());
+    // Like the scripted agent: the first turn opens the session, every later turn resumes it.
+    const sessionId = `${SESSION_PREFIX}${turnIds[0] ?? threadId}`;
     db.exec("BEGIN");
     try {
       db.prepare(
-        `INSERT INTO threads (id, project_id, title, agent, model, permission_mode, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(threadId, opts.projectId, SEEDED_TITLE, AGENT, MODEL, PERMISSION_MODE, iso(start), iso(end));
+        `INSERT INTO threads (id, project_id, title, agent, model, permission_mode, agent_session_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(threadId, opts.projectId, SEEDED_TITLE, AGENT, MODEL, PERMISSION_MODE, sessionId, iso(start), iso(end));
       for (let n = 1; n <= opts.turns; n++) {
-        const turnId = randomUUID();
+        const turnId = turnIds[n - 1]!;
         const at = iso(start + n * TURN_SPACING_MS);
         const mediaPath = n % opts.mediaEvery === 0 ? `${project.path}/shots/screen.png` : null;
         put(turnId, { type: "user-message", text: turnText(n) }, at);
         put(turnId, { type: "turn-started", agent: AGENT, model: MODEL, permissionMode: PERMISSION_MODE }, at);
+        put(turnId, { type: "session", sessionId }, at);
         const partId = `${turnId}-text-0`;
         for (const text of chunk(replyText(n, opts.replyChars, mediaPath), opts.deltaChars)) {
           put(turnId, { type: "text-delta", partId, text }, at);
