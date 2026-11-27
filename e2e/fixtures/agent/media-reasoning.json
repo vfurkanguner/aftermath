@@ -1,6 +1,9 @@
 {
   "steps": [
-    { "type": "reasoning", "text": "Looking at ![reasoning shot]({{cwd}}/shots/screen.png) and `shots/photo.jpg`." },
+    {
+      "type": "reasoning",
+      "text": "Looking at ![reasoning shot](shots/screen.png), ![reasoning abs]({{cwd}}/shots/photo.jpg) and `shots/clip.mp4`."
+    },
     { "type": "text", "text": "Done looking." }
   ]
 }

@@ -1,0 +1,106 @@
+[
+  {
+    "fixture": "red.png",
+    "sha12": "7d355985610e",
+    "name": "red.png",
+    "declared": "image/png",
+    "result": "image/png",
+    "tag": "ok"
+  },
+  {
+    "fixture": "red.png",
+    "sha12": "7d355985610e",
+    "name": "red.jpg",
+    "declared": "image/jpeg",
+    "result": "image/png",
+    "tag": "ok"
+  },
+  {
+    "fixture": "photo.jpg",
+    "sha12": "0f9df0bd7241",
+    "name": "photo.jpg",
+    "declared": "image/jpeg",
+    "result": "image/jpeg",
+    "tag": "ok"
+  },
+  {
+    "fixture": "clip.mp4",
+    "sha12": "0a923cbe6f96",
+    "name": "clip.mp4",
+    "declared": "video/mp4",
+    "result": "video/mp4",
+    "tag": "ok"
+  },
+  {
+    "fixture": "clip.webm",
+    "sha12": "23195f422fe1",
+    "name": "clip.webm",
+    "declared": "video/webm",
+    "result": "video/webm",
+    "tag": "ok"
+  },
+  {
+    "fixture": "clip.webm",
+    "sha12": "23195f422fe1",
+    "name": "clip.mp4",
+    "declared": "video/mp4",
+    "result": "video/webm",
+    "tag": "ok"
+  },
+  {
+    "fixture": "clip.mov",
+    "sha12": "c43f320c60c6",
+    "name": "clip.mp4",
+    "declared": "video/mp4",
+    "result": "commit:unsupported-type",
+    "tag": "AttachmentRejected"
+  },
+  {
+    "fixture": "clip.mov",
+    "sha12": "c43f320c60c6",
+    "name": "clip.mov",
+    "declared": "video/quicktime",
+    "result": "begin:unsupported-type",
+    "tag": "AttachmentRejected"
+  },
+  {
+    "fixture": "vector.svg",
+    "sha12": "95380da2bbdc",
+    "name": "vector.png",
+    "declared": "image/png",
+    "result": "commit:unsupported-type",
+    "tag": "AttachmentRejected"
+  },
+  {
+    "fixture": "vector.svg",
+    "sha12": "95380da2bbdc",
+    "name": "vector.svg",
+    "declared": "image/svg+xml",
+    "result": "begin:unsupported-type",
+    "tag": "AttachmentRejected"
+  },
+  {
+    "fixture": "fake.png (text)",
+    "sha12": "5464533c9647",
+    "name": "fake.png",
+    "declared": "image/png",
+    "result": "commit:unsupported-type",
+    "tag": "AttachmentRejected"
+  },
+  {
+    "fixture": "clip.mp4",
+    "sha12": "0a923cbe6f96",
+    "name": "clip.png",
+    "declared": "image/png",
+    "result": "commit:type-mismatch",
+    "tag": "AttachmentRejected"
+  },
+  {
+    "fixture": "red.png",
+    "sha12": "7d355985610e",
+    "name": "red.mp4",
+    "declared": "video/mp4",
+    "result": "commit:type-mismatch",
+    "tag": "AttachmentRejected"
+  }
+]

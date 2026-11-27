@@ -1,0 +1,8 @@
+{
+  "steps": [
+    {
+      "type": "text",
+      "text": "![smuggled outside](https://aftermath.invalid/local-image?p={{cwd}}/../outside.png)\n\n![smuggled escape](https://aftermath.invalid/local-image?p=shots%2Fescape.png)\n\n![smuggled etc](https://aftermath.invalid/local-image?p=%2Fetc%2Fhosts.png)"
+    }
+  ]
+}

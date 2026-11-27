@@ -651,22 +651,63 @@ test("reasoning-media-text", async () => {
   await send(page, "media-reasoning");
   await completed(page);
   const reasoning = page.getByTestId("reasoning");
-  if ((await reasoning.getByTestId("media-unavailable").count()) === 0) {
+  if (!(await reasoning.getByText("reasoning shot").isVisible())) {
     await reasoning.locator("button").first().click();
   }
-  const shown = reasoning.getByTestId("media-unavailable");
-  await expect(shown).toHaveCount(1);
-  await expect(shown).toContainText("reasoning shot");
+  // Both images, relative and absolute, are text: reasoning never resolves media.
+  await expect(reasoning).toContainText("reasoning shot");
+  await expect(reasoning).toContainText("reasoning abs");
+  await expect(reasoning.getByTestId("media-unavailable").filter({ hasText: "reasoning abs" })).toHaveCount(1);
+  await expect(reasoning.locator("code", { hasText: "shots/clip.mp4" })).toBeVisible();
   await page.waitForTimeout(SETTLE_MS);
   await expect(reasoning.locator("img")).toHaveCount(0);
+  await expect(reasoning.locator("video")).toHaveCount(0);
   await expect(agentMedia(page)).toHaveCount(0);
   expect(filesRequests).toEqual([]);
   evidence("reasoning-media-text", {
-    reasoningImage: { src: "{{cwd}}/shots/screen.png", rendered: false, shownAsText: true },
-    reasoningCodeSpan: { path: "shots/photo.jpg", rendered: false },
+    reasoningImages: [
+      { src: "shots/screen.png", rendered: false },
+      { src: "{{cwd}}/shots/photo.jpg", rendered: false },
+    ],
+    reasoningCodeSpan: { path: "shots/clip.mp4", rendered: false },
     filesRequests: filesRequests.length,
   });
   await screenshot(page, "reasoning-media-text");
+});
+
+test("agent-media-placeholder-smuggle", async () => {
+  const { page, repo: cwd } = await chatWithProject();
+  seedMediaRepo(cwd);
+  const requests: string[] = [];
+  page.on("request", (r) => requests.push(r.url()));
+  const origin = await httpOrigin(page);
+  await send(page, "media-placeholder");
+  await completed(page);
+  // The renderer decodes the literal placeholder like its own; the server grant still refuses.
+  await page.waitForTimeout(DENIED_SETTLE_MS);
+  const reply = assistant(page);
+  await expect(agentMedia(page)).toHaveCount(0);
+  await expect(reply.locator("img")).toHaveCount(0);
+  const shown = reply.getByTestId("media-unavailable");
+  await expect(shown).toHaveCount(3);
+  const texts = (await shown.allTextContents()).map((t) => t.trim());
+  expect(texts[0]).toContain("smuggled outside");
+  expect(texts[1]).toContain("smuggled escape");
+  expect(texts[2]).toContain("smuggled etc");
+  const placeholderRequests = requests.filter((u) => u.includes("aftermath.invalid"));
+  const httpOffFiles = requests.filter((u) => u.startsWith("http") && !u.startsWith(`${origin}/files?cap=`));
+  expect(placeholderRequests).toEqual([]);
+  expect(httpOffFiles).toEqual([]);
+  evidence("agent-media-placeholder-smuggle", {
+    literalPlaceholders: [
+      { p: "{{cwd}}/../outside.png", rendered: false },
+      { p: "shots/escape.png", rendered: false },
+      { p: "/etc/hosts.png", rendered: false },
+    ],
+    placeholderRequests: placeholderRequests.length,
+    offOriginRequests: httpOffFiles.length,
+  });
+  await screenshot(page, "agent-media-placeholder-smuggle");
 });
 
 test("media-zoom", async () => {

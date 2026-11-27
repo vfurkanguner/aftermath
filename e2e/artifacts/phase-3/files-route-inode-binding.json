@@ -1,0 +1,10 @@
+{
+  "fileReplacedByNewInode": {
+    "before": 200,
+    "after": 404
+  },
+  "dirSwappedForSymlinkOutside": {
+    "before": 200,
+    "after": 404
+  }
+}

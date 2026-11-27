@@ -1,0 +1,18 @@
+{
+  "literalPlaceholders": [
+    {
+      "p": "{{cwd}}/../outside.png",
+      "rendered": false
+    },
+    {
+      "p": "shots/escape.png",
+      "rendered": false
+    },
+    {
+      "p": "/etc/hosts.png",
+      "rendered": false
+    }
+  ],
+  "placeholderRequests": 0,
+  "offOriginRequests": 0
+}
