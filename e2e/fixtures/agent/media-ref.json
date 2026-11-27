@@ -1,0 +1,8 @@
+{
+  "steps": [
+    {
+      "type": "text",
+      "text": "By reference: ![ref shot][shot]\n\n[shot]: shots/screen.png"
+    }
+  ]
+}

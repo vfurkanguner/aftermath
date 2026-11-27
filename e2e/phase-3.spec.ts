@@ -1,6 +1,17 @@
-import { copyFileSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
+import { crc32 } from "node:zlib";
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
 import {
@@ -45,6 +56,8 @@ const COPY_IMAGE_TOO_LARGE = "Too large — images up to 3.75 MB";
 const COPY_UNSUPPORTED = "Not a supported image or video (PNG, JPEG, GIF, WebP, MP4, WebM)";
 /** Streamdown (rehype-harden) replaces a `file:` image with this text; no element, no src. */
 const STREAMDOWN_BLOCKED_FILE_URL = "[Image blocked: file url]";
+/** The renderer's internal harden placeholder: never shown, never requested. */
+const PLACEHOLDER_HOST = "aftermath.invalid";
 const DENIED_SETTLE_MS = 3_000;
 const GC_LOG = "[server] collected 2 attachment file(s)";
 const CSP_ERROR = /Content Security Policy/i;
@@ -563,12 +576,15 @@ test("agent-media-denied", async () => {
   await expect(reply.locator("img")).toHaveCount(0);
   await expect(reply.locator("video")).toHaveCount(0);
   const unavailable = reply.getByTestId("media-unavailable");
-  await expect(unavailable).toHaveCount(2);
+  await expect(unavailable).toHaveCount(3);
   const texts = (await unavailable.allTextContents()).map((t) => t.trim());
   expect(texts[0]).toContain("remote");
   expect(texts[0]).toContain("https://example.com/remote.png");
   expect(texts[1]).toContain("loopback");
   expect(texts[1]).toContain("http://127.0.0.1:9/probe.png");
+  // A markdown image the server refuses reads as its alt and the path the agent wrote.
+  expect(texts[2]).toBe("escape shots/escape.png");
+  expect(await reply.textContent()).not.toContain(PLACEHOLDER_HOST);
   // Streamdown's own hardening drops the file: src before the component sees it: text only.
   const fileUrl = reply.getByText(STREAMDOWN_BLOCKED_FILE_URL);
   await expect(fileUrl).toBeVisible();
@@ -590,7 +606,11 @@ test("agent-media-denied", async () => {
   expect(verdicts.map((v) => v.refusal)).toEqual(["outside-roots", "outside-roots", "not-found", "not-media"]);
 
   const offOrigin = requests.filter(
-    (u) => u.includes("example.com") || u.includes("127.0.0.1:9/") || u.startsWith("file:///etc"),
+    (u) =>
+      u.includes("example.com") ||
+      u.includes("127.0.0.1:9/") ||
+      u.startsWith("file:///etc") ||
+      u.includes(PLACEHOLDER_HOST),
   );
   const httpOffFiles = requests.filter((u) => u.startsWith("http") && !u.startsWith(`${origin}/files?cap=`));
   expect(offOrigin).toEqual([]);
@@ -600,7 +620,8 @@ test("agent-media-denied", async () => {
     markdownImages: [
       { alt: "remote", src: "https://example.com/remote.png", rendered: false, shownAs: texts[0] },
       { alt: "loopback", src: "http://127.0.0.1:9/probe.png", rendered: false, shownAs: texts[1] },
-      { alt: "file url", src: "file:///etc/hosts.png", rendered: false, shownAs: texts[2] },
+      { alt: "file url", src: "file:///etc/hosts.png", rendered: false, shownAs: texts[3] },
+      { alt: "escape", src: "shots/escape.png", rendered: false, shownAs: texts[2] },
     ],
     fencedPath: { path: "{{cwd}}/shots/screen.png", rendered: false },
     offOriginRequests: offOrigin.length + httpOffFiles.length,
@@ -871,28 +892,94 @@ test("attachments-survive-restart", async () => {
   await screenshot(page, "attachments-survive-restart", "after-relaunch");
 });
 
+type MediaSamples = { samples: number; minMedia: number; maxUnavailable: number };
+
+/** Counts agent media and text fallbacks on every DOM change, from now on. */
+const startMediaSampler = (page: Page): Promise<void> =>
+  page.evaluate(() => {
+    const s = { samples: 0, minMedia: Number.MAX_SAFE_INTEGER, maxUnavailable: 0 };
+    (window as unknown as { __mediaSamples: typeof s }).__mediaSamples = s;
+    const sample = () => {
+      s.samples += 1;
+      s.minMedia = Math.min(s.minMedia, document.querySelectorAll('[data-testid="agent-media"]').length);
+      s.maxUnavailable = Math.max(
+        s.maxUnavailable,
+        document.querySelectorAll('[data-testid="media-unavailable"]').length,
+      );
+    };
+    sample();
+    new MutationObserver(sample).observe(document.body, { subtree: true, childList: true, attributes: true });
+  });
+
+const mediaSamples = (page: Page): Promise<MediaSamples> =>
+  page.evaluate(() => (window as unknown as { __mediaSamples: MediaSamples }).__mediaSamples);
+
+/** Server/main output for evidence: no token, no capability, no full digest. */
+const redactOutput = (output: string, token: string): string =>
+  output
+    .split(token)
+    .join("<token>")
+    .replace(/cap=[^&\s"']+/g, "cap=<cap>")
+    .replace(/[0-9a-f]{64}/g, "<digest>");
+
 test("media-after-server-respawn", async () => {
   test.setTimeout(RESTART_TEST_TIMEOUT_MS);
-  const { page } = await mediaPathsRendered();
-  const images = agentMedia(page).and(page.locator('[data-kind="image"]'));
-  await expect(images).toHaveCount(2);
-  const before = await images.evaluateAll((els) => els.map((el) => (el as HTMLImageElement).currentSrc));
+  const { launched, page } = await mediaPathsRendered();
+  const all = agentMedia(page);
+  await expect(all).toHaveCount(4);
+  const before = await all.evaluateAll((els) =>
+    els.map((el) => (el as HTMLImageElement | HTMLVideoElement).currentSrc),
+  );
+  const token = await tokenOf(page);
   const pid = await serverPid(page);
+  await startMediaSampler(page);
   await screenshot(page, "media-after-server-respawn", "before-kill");
-  process.kill(pid);
-  const banner = page.getByTestId("connection-banner");
-  await expect(banner).toBeVisible({ timeout: RECONNECT_TIMEOUT_MS });
-  await expect(banner).toHaveCount(0, { timeout: RECONNECT_TIMEOUT_MS });
-  const regranted = async (): Promise<boolean> => {
-    const now = await images.evaluateAll((els) =>
-      els.map((el) => ({ src: (el as HTMLImageElement).currentSrc, w: (el as HTMLImageElement).naturalWidth })),
-    );
-    return now.length === before.length && now.every((n) => n.w > 0 && !before.includes(n.src));
-  };
-  await expect.poll(regranted, { timeout: REGRANT_TIMEOUT_MS }).toBe(true);
-  // The old capabilities died with the old server.
-  const oldStatus = (await fetchFiles(page, new URL(before[0]!).pathname + new URL(before[0]!).search)).status;
-  expect(oldStatus).toBe(HTTP.notFound);
+  const killedAt = Date.now();
+  const timings: Record<string, number> = {};
+  try {
+    process.kill(pid);
+    const banner = page.getByTestId("connection-banner");
+    await expect(banner).toBeVisible({ timeout: RECONNECT_TIMEOUT_MS });
+    timings.bannerShownMs = Date.now() - killedAt;
+    await expect(banner).toHaveCount(0, { timeout: RECONNECT_TIMEOUT_MS });
+    timings.bannerGoneMs = Date.now() - killedAt;
+    // Images and videos alike: a fresh src that loaded (decoded, or metadata read).
+    const regranted = async (): Promise<boolean> => {
+      const now = await all.evaluateAll((els) =>
+        els.map((el) =>
+          el instanceof HTMLVideoElement
+            ? { src: el.currentSrc, loaded: el.readyState >= 1 }
+            : { src: (el as HTMLImageElement).currentSrc, loaded: (el as HTMLImageElement).naturalWidth > 0 },
+        ),
+      );
+      return now.length === before.length && now.every((n) => n.loaded && !before.includes(n.src));
+    };
+    await expect.poll(regranted, { timeout: REGRANT_TIMEOUT_MS }).toBe(true);
+    timings.regrantedMs = Date.now() - killedAt;
+    // The outage never turned media into text, and nothing vanished meanwhile.
+    const samples = await mediaSamples(page);
+    expect(samples.maxUnavailable).toBe(0);
+    expect(samples.minMedia).toBe(before.length);
+    // The old capabilities died with the old server.
+    const oldStatus = (await fetchFiles(page, new URL(before[0]!).pathname + new URL(before[0]!).search)).status;
+    expect(oldStatus).toBe(HTTP.notFound);
+    evidence("media-after-server-respawn", {
+      media: { images: 2, videos: 2 },
+      timings,
+      samples,
+      oldCapStatus: oldStatus,
+    });
+  } catch (error) {
+    // The next flake must be diagnosable: when the old server exited, and what it said.
+    evidence("media-after-server-respawn", {
+      failed: true,
+      timings,
+      elapsedMs: Date.now() - killedAt,
+      samples: await mediaSamples(page).catch(() => null),
+      output: redactOutput(launched.output(), token),
+    });
+    throw error;
+  }
   await screenshot(page, "media-after-server-respawn", "regranted");
 });
 
@@ -925,4 +1012,225 @@ test("pending-attachments-gc", async () => {
   expect(attachmentFiles(dataDir)).toEqual([]);
   expect(attachmentRows(dataDir)).toEqual([]);
   await screenshot(second.page, "pending-attachments-gc", "collected");
+});
+
+const UPLOAD_CHUNK_BYTES = 524_288;
+const VIDEO_MAX_BYTES = 104_857_600;
+const MAX_PENDING_UPLOADS = 16;
+const MAX_PENDING_UPLOAD_BYTES = 1_073_741_824;
+/** Three chunks, the last one partial. */
+const MULTI_CHUNK_BYTES = 1_300_000;
+/** Enough chunks (180) that the upload is still running when the chip is removed. */
+const CANCEL_UPLOAD_BYTES = 180 * UPLOAD_CHUNK_BYTES;
+const DROP_DECLARED_BYTES = 1_000;
+const DROP_SENT_BYTES = 500;
+const SMALL_DECLARED_BYTES = 10;
+const PNG_IEND_BYTES = 12;
+const PNG_CHUNK_OVERHEAD = 12;
+/** Ancillary, private, safe-to-copy: every decoder skips it. */
+const PNG_PAD_CHUNK_TYPE = "zpAd";
+const PARTIAL_PREFIX = ".partial/";
+const DROP_LOG = (n: number) => `dropped ${n} upload(s): connection closed`;
+const DISCARD_LOG = /upload [0-9a-f-]{36} discarded/;
+
+/** A real PNG of exactly `total` bytes: `source` with a padding chunk before IEND. */
+function paddedPng(source: Buffer, total: number): Buffer {
+  const head = source.subarray(0, source.length - PNG_IEND_BYTES);
+  const iend = source.subarray(source.length - PNG_IEND_BYTES);
+  const dataLength = total - source.length - PNG_CHUNK_OVERHEAD;
+  const type = Buffer.from(PNG_PAD_CHUNK_TYPE, "ascii");
+  const data = Buffer.alloc(dataLength);
+  for (let i = 0; i < dataLength; i++) data[i] = (i * 31 + 7) & 0xff;
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(dataLength);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(Buffer.concat([type, data])));
+  return Buffer.concat([head, length, type, data, crc, iend]);
+}
+
+const partials = (dataDir: string): string[] =>
+  attachmentFiles(dataDir).filter((f) => f.startsWith(PARTIAL_PREFIX));
+
+const partialSize = (dataDir: string): number => {
+  const [first] = partials(dataDir);
+  if (first === undefined) return 0;
+  try {
+    return statSync(join(dataDir, "attachments", first)).size;
+  } catch {
+    return 0;
+  }
+};
+
+test("attachment-multi-chunk", async () => {
+  const { launched, page } = await chatWithProject();
+  const dir = mkdtempSync(join(tmpdir(), "aftermath-chunks-"));
+  tempDirs.push(dir);
+  const big = join(dir, "big.png");
+  writeFileSync(big, paddedPng(readFileSync(media("red.png")), MULTI_CHUNK_BYTES));
+  const chunks = Math.ceil(MULTI_CHUNK_BYTES / UPLOAD_CHUNK_BYTES);
+  expect(chunks).toBe(3);
+
+  // 1. Three chunks through the real uploader, then sent and served back byte for byte.
+  await attach(page, [{ path: big, mime: "image/png" }]);
+  await expect(readyChips(page)).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  await screenshot(page, "attachment-multi-chunk", "chip-ready");
+  await send(page, "see-attachments");
+  await expect(assistant(page)).toHaveText(`Received ${receivedLine("big.png", "image/png", big)}.`, {
+    timeout: UI_TIMEOUT_MS,
+  });
+  await completed(page);
+  const img = page.getByTestId("message-attachment");
+  await imageLoaded(img);
+  const served = await fetchFiles(page, await capUrlOf(img));
+  expect(served.status).toBe(HTTP.ok);
+  expect(served.body.length).toBe(MULTI_CHUNK_BYTES);
+  expect(sha12(served.body)).toBe(sha12(big));
+  await screenshot(page, "attachment-multi-chunk", "sent");
+
+  // 2. A path into the attachments dir is shown only in the thread the attachment was sent in.
+  const id = await threadId(page);
+  const [row] = attachmentRows(launched.dataDir);
+  expect(row?.threadId).toBe(id);
+  const attachmentPath = join(launched.dataDir, "attachments", `${row!.id}.png`);
+  const db = new DatabaseSync(join(launched.dataDir, "aftermath.db"), { readOnly: true });
+  const thread = (() => {
+    try {
+      return db.prepare("SELECT project_id AS projectId, agent, model FROM threads WHERE id = ?").get(id) as {
+        projectId: string;
+        agent: string;
+        model: string;
+      };
+    } finally {
+      db.close();
+    }
+  })();
+  const other = await rawRpc(page, "CreateThread", { ...thread, permissionMode: "auto", title: "other" });
+  expect(other.ok).toBe(true);
+  const otherId = (other as { value: { id: string } }).value.id;
+  const grantIn = async (tid: string) => {
+    const rpc = await rpcSession(page);
+    try {
+      return await rpc.call("GrantMedia", { source: { kind: "path", threadId: tid, path: attachmentPath } });
+    } finally {
+      rpc.close();
+    }
+  };
+  const own = await grantIn(id);
+  const foreign = await grantIn(otherId);
+  expect(own.ok).toBe(true);
+  expect(reasonOf(foreign)).toBe("outside-roots");
+
+  // 3. Removing a chip mid-upload stops the loop and deletes the partial file.
+  // A real MP4 head (the first chunk is sniffed), padded out to many chunks.
+  const clip = readFileSync(media("clip.mp4"));
+  const long = join(dir, "long.mp4");
+  writeFileSync(long, Buffer.concat([clip, Buffer.alloc(CANCEL_UPLOAD_BYTES - clip.length)]));
+  // By path: Playwright refuses an in-memory buffer this large.
+  await page.getByTestId("attach-input").setInputFiles(long);
+  const uploading = page.locator('[data-testid="attachment-chip"][data-state="uploading"]');
+  await expect(uploading).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  await expect.poll(() => partialSize(launched.dataDir), { timeout: UI_TIMEOUT_MS, intervals: [20] }).toBeGreaterThan(0);
+  await screenshot(page, "attachment-multi-chunk", "uploading");
+  const partialAtCancel = partialSize(launched.dataDir);
+  // The locator only matches while the chip still says "uploading".
+  await uploading.getByTestId("attachment-remove").click();
+  await expect(chips(page)).toHaveCount(0);
+  await expect.poll(() => partials(launched.dataDir), { timeout: UI_TIMEOUT_MS }).toEqual([]);
+  await expect.poll(() => launched.output(), { timeout: UI_TIMEOUT_MS }).toMatch(DISCARD_LOG);
+  expect(attachmentRows(launched.dataDir)).toHaveLength(1);
+  expect(attachmentFiles(launched.dataDir)).toEqual([`${row!.id}.png`]);
+  expect(launched.output()).not.toContain("committed: video");
+  await screenshot(page, "attachment-multi-chunk", "cancelled");
+
+  evidence("attachment-multi-chunk", {
+    upload: { bytes: MULTI_CHUNK_BYTES, chunkBytes: UPLOAD_CHUNK_BYTES, chunks, sha256: sha12(big) },
+    served: { status: served.status, bytes: served.body.length, sha256: sha12(served.body) },
+    attachmentPathGrant: { ownThread: own.ok, otherThread: reasonOf(foreign) },
+    cancel: {
+      declaredBytes: CANCEL_UPLOAD_BYTES,
+      partialBytesBeforeRemove: partialAtCancel,
+      midUpload: partialAtCancel > 0 && partialAtCancel < CANCEL_UPLOAD_BYTES,
+      partialsAfter: partials(launched.dataDir).length,
+      rowsAfter: attachmentRows(launched.dataDir).length,
+    },
+  });
+  expect(partialAtCancel).toBeGreaterThan(0);
+  expect(partialAtCancel).toBeLessThan(CANCEL_UPLOAD_BYTES);
+});
+
+test("attachment-upload-limits", async () => {
+  const { launched, page } = await chatWithProject();
+  const calls: { step: string; tag: string; reason?: string }[] = [];
+  const note = (step: string, exit: RpcDetailedExit) => {
+    calls.push({ step, tag: exit.ok ? "Success" : exit.tag, reason: reasonOf(exit) });
+    return exit;
+  };
+
+  // 1. A socket that closes mid-upload frees its slot and its partial file at once.
+  const dropping = await rpcSession(page);
+  const begun = note(
+    "Begin 1000 B, then the socket closes after 500 B",
+    await dropping.call("BeginAttachment", { name: "drop.png", mime: "image/png", size: DROP_DECLARED_BYTES }),
+  );
+  expect(begun.ok).toBe(true);
+  const dropId = (begun as { value: { attachmentId: string } }).value.attachmentId;
+  const half = Buffer.concat([PNG_SIGNATURE, Buffer.alloc(DROP_SENT_BYTES - PNG_SIGNATURE.length)]);
+  const appended = await dropping.call("AppendAttachmentChunk", {
+    attachmentId: dropId,
+    offset: 0,
+    bytes: half.toString("base64"),
+  });
+  expect(appended.ok).toBe(true);
+  expect(partials(launched.dataDir)).toEqual([`${PARTIAL_PREFIX}${dropId}`]);
+  const partialBeforeClose = partialSize(launched.dataDir);
+  dropping.close();
+  await expect.poll(() => partials(launched.dataDir), { timeout: UI_TIMEOUT_MS }).toEqual([]);
+  await expect.poll(() => launched.output(), { timeout: UI_TIMEOUT_MS }).toContain(DROP_LOG(1));
+
+  // 2. Sixteen uploads in progress at once; the seventeenth is refused.
+  const many = await rpcSession(page);
+  for (let i = 1; i <= MAX_PENDING_UPLOADS + 1; i++) {
+    const exit = await many.call("BeginAttachment", { name: `p${i}.png`, mime: "image/png", size: SMALL_DECLARED_BYTES });
+    if (i > MAX_PENDING_UPLOADS || !exit.ok) note(`Begin #${i} with ${i - 1} in progress`, exit);
+  }
+  const pendingAtCap = partials(launched.dataDir).length;
+  many.close();
+  await expect.poll(() => launched.output(), { timeout: UI_TIMEOUT_MS }).toContain(DROP_LOG(MAX_PENDING_UPLOADS));
+  await expect.poll(() => partials(launched.dataDir), { timeout: UI_TIMEOUT_MS }).toEqual([]);
+
+  // 3. The in-progress byte total is a limit on uploads, not on this file: "too-many".
+  const heavy = await rpcSession(page);
+  const videosUnderCap = Math.floor(MAX_PENDING_UPLOAD_BYTES / VIDEO_MAX_BYTES);
+  for (let i = 1; i <= videosUnderCap + 1; i++) {
+    const exit = await heavy.call("BeginAttachment", { name: `v${i}.mp4`, mime: "video/mp4", size: VIDEO_MAX_BYTES });
+    if (i > videosUnderCap || !exit.ok) note(`Begin 100 MiB video #${i} with ${i - 1} in progress`, exit);
+  }
+  heavy.close();
+  await expect.poll(() => launched.output(), { timeout: UI_TIMEOUT_MS }).toContain(DROP_LOG(videosUnderCap));
+  await expect.poll(() => partials(launched.dataDir), { timeout: UI_TIMEOUT_MS }).toEqual([]);
+
+  evidence("attachment-upload-limits", {
+    socketCloseDrop: { partialBytesBeforeClose: partialBeforeClose, partialsAfter: 0, log: DROP_LOG(1) },
+    pendingCap: { limit: MAX_PENDING_UPLOADS, partialsAtCap: pendingAtCap },
+    byteCap: { limitBytes: MAX_PENDING_UPLOAD_BYTES, videosAccepted: videosUnderCap },
+    calls,
+  });
+  expect(partialBeforeClose).toBe(DROP_SENT_BYTES);
+  expect(pendingAtCap).toBe(MAX_PENDING_UPLOADS);
+  expect(calls.map((c) => c.tag)).toEqual(["Success", "AttachmentRejected", "AttachmentRejected"]);
+  expect(calls.map((c) => c.reason)).toEqual([undefined, "too-many", "too-many"]);
+  await screenshot(page, "attachment-upload-limits");
+});
+
+test("agent-media-reference-image", async () => {
+  const { page, repo: cwd } = await chatWithProject();
+  seedMediaRepo(cwd);
+  await send(page, "media-ref");
+  await completed(page);
+  const shown = byPath(page, "shots/screen.png");
+  await expect(shown).toHaveCount(1, { timeout: MEDIA_TIMEOUT_MS });
+  await imageLoaded(shown);
+  await expect(assistant(page).getByText("[Image blocked")).toHaveCount(0);
+  await expect(shown).toHaveAttribute("alt", "ref shot");
+  await screenshot(page, "agent-media-reference-image");
 });

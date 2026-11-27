@@ -1,0 +1,17 @@
+{
+  "media": {
+    "images": 2,
+    "videos": 2
+  },
+  "timings": {
+    "bannerShownMs": 11,
+    "bannerGoneMs": 2311,
+    "regrantedMs": 2315
+  },
+  "samples": {
+    "samples": 11,
+    "minMedia": 4,
+    "maxUnavailable": 0
+  },
+  "oldCapStatus": 404
+}

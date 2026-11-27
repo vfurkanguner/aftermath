@@ -39,6 +39,12 @@
       "src": "file:///etc/hosts.png",
       "rendered": false,
       "shownAs": "[Image blocked: file url]"
+    },
+    {
+      "alt": "escape",
+      "src": "shots/escape.png",
+      "rendered": false,
+      "shownAs": "escape shots/escape.png"
     }
   ],
   "fencedPath": {

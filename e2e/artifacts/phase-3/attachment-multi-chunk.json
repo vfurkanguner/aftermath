@@ -1,0 +1,24 @@
+{
+  "upload": {
+    "bytes": 1300000,
+    "chunkBytes": 524288,
+    "chunks": 3,
+    "sha256": "5b732a50d8af"
+  },
+  "served": {
+    "status": 200,
+    "bytes": 1300000,
+    "sha256": "5b732a50d8af"
+  },
+  "attachmentPathGrant": {
+    "ownThread": true,
+    "otherThread": "outside-roots"
+  },
+  "cancel": {
+    "declaredBytes": 94371840,
+    "partialBytesBeforeRemove": 11534336,
+    "midUpload": true,
+    "partialsAfter": 0,
+    "rowsAfter": 1
+  }
+}
