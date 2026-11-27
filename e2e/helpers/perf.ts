@@ -170,6 +170,7 @@ export type FrameReport = {
   /**
    * Main-thread busy time from CDP `Performance.getMetrics` (`TaskDuration` delta): the
    * measure that holds when a hidden window throttles rAF. `null` without a CDP session.
+   * Both cover the probe's whole window, even when `since` narrows the other fields.
    */
   mainBusyMs: number | null;
   mainBusyPct: number | null;
@@ -179,6 +180,8 @@ export type FrameReport = {
 
 type RawProbe = {
   startedAt: number;
+  /** When the probe itself started (≤ `startedAt` when `since` narrowed the window). */
+  probeStartedAt: number;
   stoppedAt: number;
   frames: number[];
   longTasks: { start: number; duration: number }[];
@@ -303,6 +306,7 @@ export async function stopFrameProbe(
     const from = since ?? p.startedAt;
     return {
       startedAt: from,
+      probeStartedAt: p.startedAt,
       stoppedAt: p.stoppedAt,
       frames: p.frames.filter((t) => t >= from),
       longTasks: p.longTasks.filter((t) => t.start >= from),
@@ -316,10 +320,19 @@ export async function stopFrameProbe(
   const durationMs = raw.stoppedAt - raw.startedAt;
   let mainBusyMs: number | null = null;
   if (busy !== undefined) mainBusyMs = ((await taskSecondsOf(busy.cdp)) - busy.taskSeconds) * 1000;
-  return frameReportOf(raw, durationMs, opts.idleFrameMs ?? DEFAULT_IDLE_FRAME_MS, mainBusyMs);
+  // CDP's `TaskDuration` is cumulative and was sampled when the probe started, not at `since`:
+  // the busy percentage uses the probe's whole window for numerator and denominator alike.
+  const busyWindowMs = raw.stoppedAt - raw.probeStartedAt;
+  return frameReportOf(raw, durationMs, opts.idleFrameMs ?? DEFAULT_IDLE_FRAME_MS, mainBusyMs, busyWindowMs);
 }
 
-function frameReportOf(raw: RawProbe, durationMs: number, idleFrameMs: number, mainBusyMs: number | null): FrameReport {
+function frameReportOf(
+  raw: RawProbe,
+  durationMs: number,
+  idleFrameMs: number,
+  mainBusyMs: number | null,
+  busyWindowMs: number,
+): FrameReport {
   const intervals: number[] = [];
   for (let i = 1; i < raw.frames.length; i++) intervals.push(raw.frames[i]! - raw.frames[i - 1]!);
   const rafAlive = intervals.length > 0;
@@ -346,7 +359,7 @@ function frameReportOf(raw: RawProbe, durationMs: number, idleFrameMs: number, m
     keystrokes: raw.inputs.length,
     rafAlive,
     mainBusyMs,
-    mainBusyPct: mainBusyMs === null || durationMs <= 0 ? null : (mainBusyMs / durationMs) * PERCENT,
+    mainBusyPct: mainBusyMs === null || busyWindowMs <= 0 ? null : (mainBusyMs / busyWindowMs) * PERCENT,
     observed: raw.observed,
   };
 }
@@ -640,10 +653,16 @@ export function percentile(xs: readonly number[], p: number): number {
   return s[lo]! + (s[hi]! - s[lo]!) * (rank - lo);
 }
 
-/** The median of one numeric field over rounds, ignoring `null`s; `null` when every round had none. */
+/**
+ * The median of one numeric field over rounds. A round that measured nothing (`null` or not
+ * finite) makes the whole median `null`: a dead instrument in one round is never dropped
+ * silently, so a hard budget reads it as `NULL` (a failure) rather than as the other rounds' value.
+ */
 export function medianOf<T>(rounds: readonly T[], pick: (r: T) => number | null): number | null {
-  const xs = rounds.map(pick).filter((x): x is number => x !== null && Number.isFinite(x));
-  return xs.length === 0 ? null : median(xs);
+  const xs = rounds.map(pick);
+  if (xs.length === 0) return null;
+  if (xs.some((x) => x === null || !Number.isFinite(x))) return null;
+  return median(xs as number[]);
 }
 
 // ---------------------------------------------------------------- output
