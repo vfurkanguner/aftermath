@@ -2,11 +2,23 @@ import { Schema } from "effect";
 import type { Effect, Stream } from "effect";
 import type { AgentInfo } from "./domain.js";
 import type { AgentEvent } from "./events.js";
+import type { MediaKind, MediaMime } from "./media.js";
 
 /** Domain adapter interface (spec §7.4). Browser-safe: only type imports plus Schema. */
 
+export interface TurnAttachment {
+  readonly id: string;
+  readonly name: string;
+  readonly mime: MediaMime;
+  readonly kind: MediaKind;
+  readonly size: number;
+  /** Absolute path of the stored file in the attachments dir (server-side only). */
+  readonly path: string;
+}
+
 export interface TurnInput {
-  readonly text: string; // phase 3 adds attachments here
+  readonly text: string;
+  readonly attachments: ReadonlyArray<TurnAttachment>;
 }
 
 export interface ToolAsk {

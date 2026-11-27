@@ -238,7 +238,7 @@ export const chatServiceLayer = Layer.effect(
               cwd: project.path,
               model: thread.model,
               resumeSessionId,
-              input: { text },
+              input: { text, attachments: [] },
               approve: (ask) =>
                 Effect.suspend(() =>
                   turn.interrupted ? Effect.succeed("deny" as const) : gate.approve(threadId, turnId, ask),

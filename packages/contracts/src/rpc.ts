@@ -2,12 +2,12 @@ import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { AppRpcs } from "./app.js";
 import { AgentId, AgentInfo, PermissionMode, Project, Thread, Workspace } from "./domain.js";
+import { DbError, NotFound } from "./errors.js";
 import { NonNegativeInt, ThreadEvent } from "./events.js";
+import { AttachmentRejected, MediaRpcs } from "./media.js";
 
-export class NotFound extends Schema.TaggedError<NotFound>()("NotFound", {
-  what: Schema.String,
-  id: Schema.String,
-}) {}
+export { DbError, NotFound } from "./errors.js";
+
 export class NotGitRepo extends Schema.TaggedError<NotGitRepo>()("NotGitRepo", {
   path: Schema.String,
 }) {}
@@ -21,9 +21,6 @@ export class ApprovalNotPending extends Schema.TaggedError<ApprovalNotPending>()
   "ApprovalNotPending",
   { requestId: Schema.String },
 ) {}
-export class DbError extends Schema.TaggedError<DbError>()("DbError", {
-  message: Schema.String,
-}) {}
 
 /**
  * The decisions the owner can send; `cancelled` is server-only.
@@ -68,9 +65,13 @@ export const ChatRpcs = RpcGroup.make(
   }),
   /** Returns once `user-message` and `turn-started` are persisted. */
   Rpc.make("SendMessage", {
-    payload: { threadId: Schema.String, text: Schema.String },
+    payload: {
+      threadId: Schema.String,
+      text: Schema.String,
+      attachmentIds: Schema.optionalKey(Schema.Array(Schema.String)),
+    },
     success: Schema.Struct({ turnId: Schema.String }),
-    error: Schema.Union([NotFound, ThreadBusy, DbError]),
+    error: Schema.Union([NotFound, ThreadBusy, AttachmentRejected, DbError]),
   }),
   /** A no-op when nothing runs. */
   Rpc.make("InterruptTurn", { payload: { threadId: Schema.String }, error: DbError }),
@@ -89,4 +90,4 @@ export const ChatRpcs = RpcGroup.make(
 );
 
 /** The group the server serves and the web client uses. */
-export const AftermathRpcs = AppRpcs.merge(ChatRpcs);
+export const AftermathRpcs = AppRpcs.merge(ChatRpcs, MediaRpcs);

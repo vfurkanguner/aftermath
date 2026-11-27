@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { AgentId, PermissionMode } from "./domain.js";
+import { AttachmentRef } from "./media.js";
 
 /*
  * The stable, append-only thread event schema. Bodies are only ever added,
@@ -12,6 +13,8 @@ export const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 export const UserMessage = Schema.Struct({
   type: Schema.Literal("user-message"),
   text: Schema.String,
+  /** Added in phase 3; optional so phase-2 rows still decode. */
+  attachments: Schema.optionalKey(Schema.Array(AttachmentRef)),
 });
 export const TurnStarted = Schema.Struct({
   type: Schema.Literal("turn-started"),

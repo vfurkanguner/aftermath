@@ -14,6 +14,7 @@ import { LOOPBACK_HOST, RANDOM_PORT } from "./config.js";
 import { dbLayer } from "./db/client.js";
 import { makeAppHandlers } from "./handlers/app.js";
 import { chatHandlersLayer } from "./handlers/chat.js";
+import { mediaHandlersLayer } from "./handlers/media.js";
 
 const HTTP_UNAUTHORIZED = 401;
 
@@ -99,6 +100,7 @@ export const startServer = (
         startedAt: new Date().toISOString(),
       }),
       chatHandlersLayer.pipe(Layer.provide(Layer.succeedContext(engine))),
+      mediaHandlersLayer,
     );
     const rpc = RpcServer.layerHttp({
       group: AftermathRpcs,
