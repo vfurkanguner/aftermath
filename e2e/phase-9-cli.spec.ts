@@ -63,6 +63,8 @@ const TEST_API_DEFAULT_ACCOUNT_MESSAGE = "The test API mode never runs the defau
 const NOT_PERMITTED = /operation not permitted/i;
 const LOOPBACK_PEER = /^(127\.0\.0\.1|\[::1\]|localhost|\*)(:\d+)?$/;
 const SPAWN_POLL_MS = 20;
+/** After a login failure: longer than the CLI's next 401 backoff (observed ~0.6 s, then ~1.2 s). */
+const AFTER_FAILURE_QUIET_MS = 4_000;
 
 let apps: Launched[] = [];
 let homes: ScratchHome[] = [];
@@ -501,16 +503,25 @@ test("cli-login-required-no-fallback", async () => {
   const before = e.stand.requests();
   const end = await waitTurnEnd(e.dataDir, thread.id, await sendRpc(e.page, thread.id, "hello"), CLI_TURN_MS);
   const seen = e.stand.requests() - before;
+  // R9-2 is one attempt by Aftermath: the CLI retries a 401 on its own (backoff) before it reports
+  // the first `api_retry` frame, so the count up to the failure is the CLI's, not ours. What must
+  // hold: the turn fails on that frame, the child is killed at once, and no request follows.
+  await new Promise((r) => setTimeout(r, AFTER_FAILURE_QUIET_MS));
+  const afterEnd = e.stand.requests() - before - seen;
+  const server = await appServerPid(e.page);
+  const claudeLeft = descendantsOf(server, psAll()).filter((r) => isClaude(r.command)).length;
   e.stand.disarm();
   expect(end.type).toBe("turn-failed");
   expect(end.body.reason).toBe("account-login-required");
   expect(end.body.accountId).toBe(b.id);
-  expect(seen).toBe(1);
+  expect(seen).toBeGreaterThanOrEqual(1);
+  expect(afterEnd, "a request reached the stand-in after the turn failed").toBe(0);
+  expect(claudeLeft, "the claude child outlived the login failure").toBe(0);
   expect(transcripts(a.configDir!)).toEqual([]);
   await e.page.getByTestId("thread-row").filter({ hasText: "401 probe" }).click();
   await expect(e.page.getByTestId("login-required-card")).toBeVisible({ timeout: UI_MS });
   await shot(e.page, t, "login-required");
-  evidence(t, { keychainLookups: expectHashedKeychainOnly(e.shimLog), reason: end.body.reason, requestsForTurn: seen, transcriptsOnA: 0 });
+  evidence(t, { keychainLookups: expectHashedKeychainOnly(e.shimLog), reason: end.body.reason, requestsBeforeFailure: seen, requestsAfterFailure: afterEnd, quietMs: AFTER_FAILURE_QUIET_MS, claudeChildrenLeft: claudeLeft, transcriptsOnA: 0 });
 });
 
 test("cli-default-account-refused", async () => {
