@@ -69,6 +69,9 @@ const XDG_DIRS: Readonly<Record<string, string>> = {
   XDG_DATA_DIRS: ".xdg/data-dirs",
 };
 
+/** Shell startup-file variables of a scratch launch: zsh's dir is the home, bash's and sh's files are none. */
+const SHELL_STARTUP_ENV = (home: string): Record<string, string> => ({ ZDOTDIR: home, BASH_ENV: "", ENV: "" });
+
 /**
  * Phase 9 (pre-flight A13): the env of a launch on one scratch home. `HOME`, every `XDG_*`,
  * `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_NOSYSTEM=1`, all from that one root, so nothing the app, its
@@ -87,7 +90,10 @@ export function scratchHomeEnv(home: string): Record<string, string> {
   for (const [key, rel] of Object.entries(XDG_DIRS)) xdgEnv[key] = join(home, rel);
   xdgEnv.XDG_CONFIG_HOME = xdg;
   for (const dir of Object.values(xdgEnv)) mkdirSync(dir, { recursive: true });
-  return { HOME: home, ...xdgEnv, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: "1" };
+  // The app's login shell (its PATH lookup) and every terminal read their startup files from
+  // `ZDOTDIR` (zsh) and `BASH_ENV` / `ENV` (bash, sh): a runner env carrying the owner's would run
+  // the owner's rc files under the scratch home. zsh reads the scratch home; bash and sh read none.
+  return { HOME: home, ...xdgEnv, ...SHELL_STARTUP_ENV(home), GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: "1" };
 }
 
 /**
