@@ -7,6 +7,7 @@
 // wake. Such a run is not evidence of anything, so it says so loudly.
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { loadavg } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -18,6 +19,14 @@ const PMSET = "/usr/bin/pmset";
 const PMSET_MAX_BUFFER = 256 * 1024 * 1024;
 /** `2026-11-27 11:10:17 +0300 Sleep  ...` / `DarkWake` / `Wake` lines of `pmset -g log`. */
 const POWER_EVENT = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) ([+-]\d{2})(\d{2}) (Sleep|DarkWake|Wake)\s{2,}/;
+
+const TARGETS = ["payload", "packaged", "dev"];
+const DEFAULT_TARGET = "payload";
+const target = process.env.AFTERMATH_E2E_TARGET ?? DEFAULT_TARGET;
+if (!TARGETS.includes(target)) {
+  console.error(`AFTERMATH_E2E_TARGET must be one of ${TARGETS.join(", ")}, got "${target}"`);
+  process.exit(1);
+}
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -33,7 +42,15 @@ const [command, commandArgs] =
 
 /** Seconds-resolution log: start one second early so an event in the first second counts. */
 const startedAt = Date.now() - 1000;
-const result = spawnSync(command, commandArgs, { cwd: root, stdio: "inherit" });
+const startedIso = new Date().toISOString();
+const loadavgStart = loadavg();
+const result = spawnSync(command, commandArgs, {
+  cwd: root,
+  stdio: "inherit",
+  env: { ...process.env, AFTERMATH_E2E_TARGET: target },
+});
+const finishedIso = new Date().toISOString();
+const loadavgEnd = loadavg();
 
 /** Sleep and wake events the power log recorded since `since`; empty off macOS or on any error. */
 function powerEventsSince(since) {
@@ -63,4 +80,22 @@ if (slept.length > 0) {
     ].join("\n"),
   );
 }
-process.exit(result.status ?? 1);
+
+// Always index what the run left behind, even after a failure: the index says whether it is valid.
+const indexRun = {
+  startedAt: startedIso,
+  finishedAt: finishedIso,
+  target,
+  args,
+  slept,
+  exitCode: result.status ?? 1,
+  loadavgStart,
+  loadavgEnd,
+};
+const index = spawnSync(process.execPath, [join(root, "e2e", "report-index.mjs"), JSON.stringify(indexRun)], {
+  cwd: root,
+  stdio: "inherit",
+});
+const status = result.status ?? 1;
+if (status !== 0) process.exit(status);
+process.exit(slept.length > 0 || index.status !== 0 ? 1 : 0);

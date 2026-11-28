@@ -13,8 +13,12 @@ import type { Page } from "@playwright/test";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
+/** Playwright's status of a test that was skipped (a live test without its opt-in); the index counts it apart. */
+export const SKIPPED_STATUS = "skipped";
+
 export type TestRecord = {
   test: string;
+  /** Playwright's `TestInfo.status`: `passed`, `failed`, `timedOut`, `interrupted` or `skipped`. */
   status: string;
   durationMs: number;
   screenshots: string[];

@@ -1,0 +1,4 @@
+{
+  "phases": ["phase-1", "phase-2", "phase-3", "phase-4", "phase-4b", "phase-5", "phase-5b", "phase-6", "phase-8"],
+  "live": "live"
+}

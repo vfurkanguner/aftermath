@@ -1,10 +1,10 @@
 import { readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { panelOf, press, sendIn, tabOf } from "./helpers/dock";
 import { makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
+import { webAssetsDir } from "./helpers/target";
 import { seedMediaRepo } from "./helpers/media";
 import { FIXTURES_DIR, addProject, makeGitRepo } from "./helpers/project";
 import {
@@ -58,8 +58,7 @@ import { LONG_THREAD_SEED, onlyProjectId, replyHeading, seedLongThread, seedOpen
  */
 
 const { screenshot, record, writeReport } = perfReporter;
-const here = dirname(fileURLToPath(import.meta.url));
-const WEB_ASSETS_DIR = resolve(here, "../apps/web/dist/assets");
+const WEB_ASSETS_DIR = webAssetsDir();
 const MAIN_CHUNK = /^index-.*\.js$/;
 
 const UI_TIMEOUT_MS = 10_000;

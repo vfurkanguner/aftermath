@@ -1,0 +1,107 @@
+// node e2e/verify-index.mjs [--allow-partial]
+// The judge of e2e/artifacts/phase-8/index.json: exits 1 naming the first offence, else prints
+// `index verified: <n> files, <phases> phases, <tests> tests`.
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const ARTIFACTS = join(here, "artifacts");
+const INDEX_DIR = join(ARTIFACTS, "phase-8");
+const INDEX_JSON = join(INDEX_DIR, "index.json");
+const PASSED = "passed";
+const SKIPPED = "skipped";
+const LIVE_PHASE = "live";
+const allowPartial = process.argv.includes("--allow-partial");
+
+/**
+ * What must never be in an artifact: the variable's name, or a 64-hex value next to the word
+ * "token". Plain "token" is NOT an offence: usage evidence counts tokens, and phase 1's evidence
+ * names the token to prove it is absent from argv.
+ */
+const SECRET_PATTERNS = [/AFTERMATH_TOKEN/i, /token["'\s]*[:=]\s*["']?[0-9a-f]{64}/i, /[?&]token=[0-9a-f]{16,}/i, /Bearer\s+[0-9a-f]{64}/i];
+
+const fail = (message) => {
+  console.error(`index verification FAILED: ${message}`);
+  process.exit(1);
+};
+
+if (!existsSync(INDEX_JSON)) fail(`${INDEX_JSON} does not exist`);
+let index;
+try {
+  index = JSON.parse(readFileSync(INDEX_JSON, "utf8"));
+} catch (error) {
+  fail(`index.json is not valid JSON: ${error.message}`);
+}
+
+const linked = new Set();
+let files = 0;
+const check = (entry, what) => {
+  if (entry === null || typeof entry !== "object" || typeof entry.path !== "string" || typeof entry.sha256 !== "string") {
+    fail(`${what} is not a { path, sha256 } link`);
+  }
+  const full = resolve(INDEX_DIR, entry.path);
+  if (!existsSync(full) || !statSync(full).isFile()) fail(`${what}: linked file is missing: ${entry.path}`);
+  const actual = createHash("sha256").update(readFileSync(full)).digest("hex");
+  if (actual !== entry.sha256) fail(`${what}: sha256 differs for ${entry.path}`);
+  linked.add(full);
+  files += 1;
+};
+
+if (index.run?.valid !== true && !allowPartial) {
+  const r = index.run ?? {};
+  const why = r.partial ? "partial run (a file or grep filter was used)" : r.slept?.length > 0 ? "the host slept" : r.exitCode !== 0 ? `exit code ${r.exitCode}` : "run.valid is false";
+  fail(`run is not valid: ${why}`);
+}
+
+let tests = 0;
+for (const phase of index.phases ?? []) {
+  if (phase.missing === true) {
+    if (allowPartial) continue;
+    fail(`phase ${phase.phase} is missing (no report.json)`);
+  }
+  check({ path: phase.report, sha256: phase.reportSha256 }, `${phase.phase} report`);
+  if (phase.perf) check(phase.perf, `${phase.phase} perf`);
+  for (const t of phase.tests) {
+    tests += 1;
+    const live = phase.phase === LIVE_PHASE;
+    if (t.status !== PASSED && !(live && t.status === SKIPPED)) fail(`${phase.phase}/${t.test} is ${t.status}, not passed`);
+    for (const s of t.screenshots) check(s, `${phase.phase}/${t.test} screenshot`);
+    for (const e of t.evidence) check(e, `${phase.phase}/${t.test} evidence`);
+  }
+  for (const s of phase.otherScreenshots ?? []) check(s, `${phase.phase} screenshot`);
+  for (const f of phase.otherFiles ?? []) check(f, `${phase.phase} file`);
+}
+if (!allowPartial && (index.phases ?? []).length === 0) fail("the index lists no phases");
+
+if (index.perfComparison) {
+  check(index.perfComparison, "perf comparison");
+  const rows = JSON.parse(readFileSync(join(INDEX_DIR, index.perfComparison.path), "utf8")).rows ?? [];
+  for (const r of rows) {
+    const name = `${r.phase}/${r.test}.${r.metric}`;
+    if (r.ok === false && r.informational !== true) fail(`perf MISS: ${name} = ${r.value} over ${r.budget}`);
+    if (r.ok === "NULL") fail(`perf NULL: ${name} was not measured`);
+    if (r.ok === "UNKNOWN-SHAPE") fail(`perf UNKNOWN-SHAPE: ${name}`);
+  }
+} else if (!allowPartial) {
+  fail("the index has no perf comparison");
+}
+
+// Walk every phase dir: an unlinked PNG is evidence nobody can find, a secret is a leak.
+for (const dir of readdirSync(ARTIFACTS)) {
+  const full = join(ARTIFACTS, dir);
+  if (!statSync(full).isDirectory()) continue;
+  for (const f of readdirSync(full)) {
+    const file = join(full, f);
+    if (!statSync(file).isFile()) continue;
+    if (f.endsWith(".png") && !linked.has(file)) fail(`PNG is not linked from the index: ${dir}/${f}`);
+    if (f.endsWith(".json")) {
+      const text = readFileSync(file, "utf8");
+      const hit = SECRET_PATTERNS.find((p) => p.test(text));
+      if (hit) fail(`${dir}/${f} matches ${hit} (a token must never reach an artifact)`);
+    }
+  }
+}
+
+console.log(`index verified: ${files} files, ${(index.phases ?? []).filter((p) => !p.missing).length} phases, ${tests} tests`);
