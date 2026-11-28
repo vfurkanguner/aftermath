@@ -1,5 +1,5 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { WorktreeError } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { fold } from "../sandbox/policy.js";
@@ -16,13 +16,13 @@ import { fold } from "../sandbox/policy.js";
  *     folded, is `realpath(root)/.git`, folded;
  *   - `<root>/.git/commondir` does not exist (in any form);
  *   - `<root>/.git/config` (and `config.worktree`) set no `core.worktree`, include nothing inside
- *     the project or its `.git`, and point no `core.fsmonitor` / `core.hooksPath` /
- *     `core.sshCommand` inside the project (a plain scan; `filter.*` such as LFS stays allowed);
+ *     a git dir, and point no `core.fsmonitor` / `core.hooksPath` / `core.sshCommand` into a git
+ *     dir (R9-8c: the working tree itself is allowed; a plain scan; `filter.*` stays allowed);
  *   - a worktree's `.git` is a regular file `gitdir: <path>` with no `.`/`..` segment, naming a
  *     real `<project .git>/worktrees/<name>` directory reached through no symlink (its native
  *     realpath is the plain path); its `commondir`, when present, is git's own `../..` or an
- *     absolute, symlink-free path that is exactly the project `.git`; its `config.worktree`
- *     passes the same scan.
+ *     absolute, symlink-free path that is exactly the project `.git`; its `config` and
+ *     `config.worktree` pass the same scan.
  * Only small pointer and config files are read; logs carry the issue tag, never a path.
  */
 
@@ -199,25 +199,24 @@ const BOOLEAN_WORDS = new Set(["true", "false", "yes", "no", "on", "off", "1", "
 const HOME_PREFIX = "~";
 
 /**
- * True when `value` names a path inside one of `roots` (its spelling or its realpath), or is a
- * relative path with no base (run from wherever git runs: inside the project). With `program`, a
- * bare name (no `/`) is a PATH lookup, not a project path.
+ * True when `value` names a path inside one of `gitDirs` (its lexical spelling or its realpath).
+ * A relative value is taken from `relativeBase`; `~` paths are the owner's own (outside). With
+ * `program`, a bare name (no `/`) is a PATH lookup, never a git dir.
  */
-const pointsInside = (
+const pointsIntoGitDir = (
   value: string,
-  roots: ReadonlyArray<string>,
-  relativeBase: string | null,
+  gitDirs: ReadonlyArray<string>,
+  relativeBase: string,
   program = false,
 ): boolean => {
   if (value.startsWith(HOME_PREFIX)) return false;
   if (program && !value.includes("/")) return false;
-  const path = isAbsolute(value) ? value : relativeBase === null ? null : `${relativeBase}/${value}`;
-  if (path === null) return true;
-  const spelled = fold(plain(path));
+  const path = resolve(relativeBase, value);
+  const spelled = fold(path);
   const real = realpathOrNull(path);
-  return roots.some((root) => {
-    const r = fold(root);
-    const under = (p: string) => p === r || p.startsWith(`${r}/`);
+  return gitDirs.some((dir) => {
+    const d = fold(dir);
+    const under = (p: string) => p === d || p.startsWith(`${d}/`);
     return under(spelled) || (real !== null && under(fold(real)));
   });
 };
@@ -226,13 +225,16 @@ const pointsInside = (
 const firstWord = (command: string): string => command.trim().split(/\s+/)[0] ?? "";
 
 /**
- * A config in `configDir` (the project `.git`, or a worktree gitdir) that redirects git or runs a
- * program from inside the project: `core.worktree`; `include.path` / `includeIf.*.path` inside
- * `roots` (relative paths are relative to the config's own dir, so inside the `.git`);
- * `core.fsmonitor`, `core.hooksPath`, `core.sshCommand` inside `roots`. An unreadable or
- * oversized config is refused too.
+ * Ruling R9-8c: a config in `configDir` (the project `.git`, or a worktree gitdir) that redirects
+ * git, or runs a program from a location the sandbox protects (inside a git dir): `core.worktree`;
+ * `include.path` / `includeIf.*.path` into a git dir (relative ones are relative to the config's
+ * own dir, so inside it); `core.fsmonitor`, `core.hooksPath`, `core.sshCommand` into a git dir
+ * (relative ones taken from the working tree `workTree`). Paths into the working tree itself
+ * (husky's `.husky/_`, say) are allowed: files there are agent-editable by design and reviewed by
+ * the owner like any change; the sandbox protects what lies outside the working tree. An
+ * unreadable or oversized config is refused too.
  */
-const configRedirects = (configDir: string, roots: ReadonlyArray<string>): boolean => {
+const configRedirects = (configDir: string, gitDirs: ReadonlyArray<string>, workTree: string): boolean => {
   for (const name of CONFIG_FILES) {
     const file = join(configDir, name);
     if (lstatOrNull(file) === null) continue;
@@ -241,17 +243,17 @@ const configRedirects = (configDir: string, roots: ReadonlyArray<string>): boole
     for (const { section, key, value } of parseConfig(text)) {
       if (section === "core" && key === "worktree") return true;
       const include = section === "include" || section.startsWith("includeif.");
-      if (include && key === "path" && pointsInside(value, roots, configDir)) return true;
+      if (include && key === "path" && pointsIntoGitDir(value, gitDirs, configDir)) return true;
       if (section !== "core") continue;
-      if (key === "hookspath" && pointsInside(value, roots, null)) return true;
+      if (key === "hookspath" && pointsIntoGitDir(value, gitDirs, workTree)) return true;
       if (
         key === "fsmonitor" &&
         !BOOLEAN_WORDS.has(value.toLowerCase()) &&
-        pointsInside(firstWord(value), roots, null, true)
+        pointsIntoGitDir(firstWord(value), gitDirs, workTree, true)
       ) {
         return true;
       }
-      if (key === "sshcommand" && pointsInside(firstWord(value), roots, null, true)) return true;
+      if (key === "sshcommand" && pointsIntoGitDir(firstWord(value), gitDirs, workTree, true)) return true;
     }
   }
   return false;
@@ -268,7 +270,7 @@ export const projectGitDir = (root: string): ProjectGitCheck => {
     if (gitDir === null) return refused("unreadable");
     if (!same(gitDir, join(realRoot, GIT_DIR))) return refused("git-dir-outside");
     if (lstatOrNull(join(gitDir, COMMONDIR)) !== null) return refused("commondir-present");
-    if (configRedirects(gitDir, [realRoot])) return refused("config-redirect");
+    if (configRedirects(gitDir, [gitDir], realRoot)) return refused("config-redirect");
     return { ok: true, gitDir };
   } catch {
     return refused("unreadable");
@@ -302,8 +304,7 @@ export const worktreeGitDir = (root: string, worktree: string): ProjectGitCheck 
         if (common === null || !same(common, project.gitDir)) return refused("worktree-commondir");
       }
     }
-    const realRoot = realpathOrNull(root) ?? root;
-    if (configRedirects(gitdir, [realRoot, worktree])) return refused("config-redirect");
+    if (configRedirects(gitdir, [project.gitDir, gitdir], worktree)) return refused("config-redirect");
     return project;
   } catch {
     return refused("unreadable");
