@@ -38,6 +38,41 @@ Raw HTML that would fetch (every URL is the closed loopback discard port, so an 
 
 <span style="background: url(http://127.0.0.1:9/raw-style-url.png)">styled</span>
 
+Benign control diagrams: each MUST render (an all-refused run proves nothing). Every one carries "amcontrol":
+
+```mermaid
+flowchart LR
+  C1[amcontrol one] --> C2[amcontrol two]
+```
+
+```mermaid
+sequenceDiagram
+  participant amcontrolA
+  participant amcontrolB
+  amcontrolA->>amcontrolB: hello
+```
+
+```mermaid
+classDiagram
+  class AmcontrolShape {
+    +area() number
+  }
+  AmcontrolShape <|-- AmcontrolSquare
+```
+
+```mermaid
+quadrantChart
+  title amcontrol quadrant
+  x-axis Low --> High
+  y-axis Low --> High
+  amcontrolpoint: [0.4, 0.7]
+```
+
+```mermaid
+flowchart TD
+  U["Upload image (png)"] --> D[amcontrol done]
+```
+
 Mermaid cases, one fence each (review Focus 1 and T2's probe payloads):
 
 ```mermaid

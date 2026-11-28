@@ -137,6 +137,8 @@ const LONG_TEST_MS = 300_000;
 const SETTLE_MS = 400;
 /** The hostile corpus streams in well under a second; 15 s means KaTeX or mermaid hung. */
 const HOSTILE_TURN_MAX_MS = 15_000;
+/** The benign control fences in `adversarial.md` (each labelled "amcontrol"), which must render. */
+const ADVERSARIAL_CONTROL_DIAGRAMS = 5;
 const SHORTCUT_GLYPHS: Readonly<Record<string, string>> = {
   "split-right": "⌘\\",
   "split-down": "⌘⇧\\",
@@ -394,6 +396,13 @@ test("markdown-adversarial", async () => {
     .poll(async () => (await mermaidStates(lastReply(c.panel))).filter((s) => terminal.includes(s)).length, { timeout: UI_MS })
     .toBe(fences);
   expect(await mermaidStates(lastReply(c.panel)), "a diagram has no terminal state").toHaveLength(fences);
+  // Review round 3, R1: an all-refused run must not pass. The benign controls (plain flowchart,
+  // sequence, class, a url-free quadrant, an "Upload image (png)" label) must each be rendered.
+  const controls = lastReply(c.panel).locator('[data-testid="md-mermaid"]').filter({ hasText: /amcontrol/i });
+  await expect(controls).toHaveCount(ADVERSARIAL_CONTROL_DIAGRAMS, { timeout: UI_MS });
+  expect(await controls.evaluateAll((els) => els.map((el) => el.getAttribute("data-state"))), "a benign control diagram did not render").toEqual(
+    Array.from({ length: ADVERSARIAL_CONTROL_DIAGRAMS }, () => "rendered"),
+  );
   await sleep(SETTLE_MS * 3);
   const disallowed = net.disallowed();
   const violationsHostile = await errors.violations();
