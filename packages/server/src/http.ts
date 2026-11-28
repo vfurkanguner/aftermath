@@ -26,6 +26,7 @@ import { boardServiceLayer } from "./kanban/board-service.js";
 import { kanbanEngineLayer } from "./kanban/engine.js";
 import { recoverCardRuns, recoverWorktrees } from "./kanban/recover.js";
 import { reviewHandlersLayer } from "./handlers/review.js";
+import { searchHandlersLayer } from "./handlers/search.js";
 import { terminalHandlersLayer } from "./handlers/terminal.js";
 import { usageHandlersLayer } from "./handlers/usage.js";
 import { AttachmentStore, attachmentStoreLayer } from "./media/attachment-store.js";
@@ -305,6 +306,7 @@ export const startServer = (
       reviewHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       usageHandlersLayer.pipe(Layer.provide(Layer.succeedContext(engine))),
       boardHandlersLayer.pipe(Layer.provide(Layer.succeedContext(kanban))),
+      searchHandlersLayer,
       accountHandlersLayer.pipe(
         Layer.provide(Layer.succeedContext(terminals)),
         Layer.provide(Layer.succeedContext(engine)),

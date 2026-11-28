@@ -7,6 +7,8 @@ import { DockArea } from "@/dock/dock-area";
 import { startShellEvents } from "@/shell/shell-events";
 import { ToastMount } from "@/shell/toast-mount";
 import { Sidebar } from "@/shell/sidebar";
+import { MotionRoot } from "@/motion/motion-root";
+import { SpotlightHost } from "@/spotlight/spotlight-host";
 
 export function App() {
   const app = useAppInfo();
@@ -24,16 +26,19 @@ export function App() {
     };
   }, []);
   return (
-    <TooltipProvider delayDuration={150}>
-      <div className="flex h-full w-full bg-bg text-text">
-        <Sidebar app={app} />
-        <main className="relative flex min-w-0 flex-1 flex-col">
-          <div className="drag-region h-7 shrink-0" />
-          {app.status === "disconnected" ? <ConnectionBanner /> : null}
-          <DockArea />
-        </main>
-        <ToastMount />
-      </div>
-    </TooltipProvider>
+    <MotionRoot>
+      <TooltipProvider delayDuration={150}>
+        <div className="flex h-full w-full bg-bg text-text">
+          <Sidebar app={app} />
+          <main className="relative flex min-w-0 flex-1 flex-col">
+            <div className="drag-region h-7 shrink-0" />
+            {app.status === "disconnected" ? <ConnectionBanner /> : null}
+            <DockArea />
+          </main>
+          <ToastMount />
+          <SpotlightHost />
+        </div>
+      </TooltipProvider>
+    </MotionRoot>
   );
 }

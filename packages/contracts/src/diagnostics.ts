@@ -83,6 +83,16 @@ export const ServerDiagnostics = Schema.Struct({
   migrationMs: Schema.NullOr(Schema.Number),
   /** Adapter `startTurn` calls per account id since start (phase 9). */
   agentCallsByAccount: Schema.Record(Schema.String, NonNegativeInt),
+  /**
+   * Spotlight search (phase 10): turns queued for indexing, each indexer chunk's transaction,
+   * each `Search` query, and each per-project file-path refresh.
+   */
+  search: Schema.Struct({
+    indexPending: NonNegativeInt,
+    chunkMs: Timing,
+    queryMs: Timing,
+    fileRefreshMs: Timing,
+  }),
 });
 export type ServerDiagnostics = typeof ServerDiagnostics.Type;
 

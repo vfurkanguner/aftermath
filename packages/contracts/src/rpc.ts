@@ -10,6 +10,7 @@ import { DbError, NotFound } from "./errors.js";
 import { NonNegativeInt, ThreadEvent } from "./events.js";
 import { AttachmentRejected, MediaRpcs } from "./media.js";
 import { ReviewRpcs } from "./review.js";
+import { SearchRpcs } from "./search.js";
 import { SettingsRpcs } from "./settings.js";
 import { TerminalRpcs } from "./terminal.js";
 import { UsageRpcs } from "./usage.js";
@@ -124,4 +125,5 @@ export const AftermathRpcs = AppRpcs.merge(
   BoardRpcs,
   AccountRpcs,
   SettingsRpcs,
+  SearchRpcs,
 );

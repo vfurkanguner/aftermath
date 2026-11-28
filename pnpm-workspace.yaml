@@ -9,6 +9,8 @@ minimumReleaseAgeExclude:
 overrides:
   # Bump together with vite-plus.
   vite: npm:@voidzero-dev/vite-plus-core@8.3.8001
+  # One katex for rehype-katex, mermaid and the app (phase 10, S3).
+  katex: 0.19.1
 allowBuilds:
   electron: true
   electron-winstaller: false

@@ -7,6 +7,7 @@ export * from "./events.js";
 export * from "./media.js";
 export * from "./review.js";
 export * from "./rpc.js";
+export * from "./search.js";
 export * from "./terminal.js";
 export * from "./usage.js";
 export * from "./usage-math.js";

@@ -14,6 +14,8 @@ import { mediaPathsDiagnostics } from "./media/agent-media";
 import { grantsDiagnostics } from "./media/grants";
 import { usageDiagnostics } from "./data/usage";
 import { presenceDiagnostics } from "./shell/presence";
+import { spotlightDiagnostics } from "./spotlight/diagnostics";
+import { markdownDiagnostics } from "./markdown/diagnostics";
 
 /**
  * Test-only counts of what the renderer holds. Counts, sizes and states only: never an id,
@@ -62,6 +64,10 @@ export interface RendererDiagnostics {
   settings: { subscriptions: number };
   /** The presence reporter's pending debounce timers (0 or 1). */
   presence: { timers: number };
+  /** Phase 10: Spotlight's in-flight `Search` requests and live search subscriptions. */
+  spotlight: { inflight: number; subscriptions: number };
+  /** Phase 10: mermaid renders since start, and those run while their turn streamed (must be 0). */
+  markdown: { mermaidRenders: number; mermaidRendersWhileStreaming: number };
 }
 
 /** The global the probe is installed under. */
@@ -90,6 +96,8 @@ const read = (): RendererDiagnostics => {
     accounts: accountsDiagnostics().accounts,
     settings: accountsDiagnostics().settings,
     presence: presenceDiagnostics(),
+    spotlight: spotlightDiagnostics(),
+    markdown: markdownDiagnostics(),
   };
 };
 

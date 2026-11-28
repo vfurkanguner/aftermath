@@ -1,6 +1,6 @@
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
-import { DiagnosticsRpcs, NotFound, type ServerDiagnostics } from "@aftermath/contracts";
+import { DiagnosticsRpcs, NotFound, type ServerDiagnostics, type Timing } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { ApprovalGate } from "../chat/approval-gate.js";
@@ -17,6 +17,8 @@ import { UsageService } from "../usage/usage-service.js";
 const GC_PASSES = 2;
 const UNKNOWN_JOURNAL_MODE = "unknown";
 const UNKNOWN_SYNCHRONOUS = -1;
+/** A timing with no samples (the search counters until the search service exists, phase 10 T1). */
+const NO_SAMPLES: Timing = { count: 0, p50Ms: 0, p95Ms: 0, maxMs: 0 };
 
 const EXPOSE_GC_FLAG = "--expose-gc";
 const GC_GLOBAL = "gc";
@@ -137,6 +139,12 @@ export const makeDiagnosticsHandlers = (
               nestedRepoScanMs: chatStats.nestedRepoScanMs,
               migrationMs,
               agentCallsByAccount: { ...chatStats.agentCallsByAccount },
+              search: {
+                indexPending: 0,
+                chunkMs: NO_SAMPLES,
+                queryMs: NO_SAMPLES,
+                fileRefreshMs: NO_SAMPLES,
+              },
             };
             return result;
           }),
