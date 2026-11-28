@@ -32,11 +32,15 @@ const cwdRealpaths = new Map<string, string>();
 /** At most this many symlink hops are followed for a path that does not fully resolve. */
 const MAX_LINK_HOPS = 40;
 
-/** A symlink's target as an absolute, normalised path; `null` when `path` is no symlink. */
-const linkTarget = (path: string): string | null => {
+/**
+ * A symlink's target as an absolute, normalised path; `null` when `path` is no symlink. A
+ * relative target resolves against the REAL path of the link's parent, as the kernel does (the
+ * lexical parent differs when it is reached through another symlink).
+ */
+const linkTarget = (path: string, hops: number): string | null => {
   try {
     if (!lstatSync(path).isSymbolicLink()) return null;
-    return resolve(dirname(path), readlinkSync(path));
+    return resolve(realpathOrSelf(dirname(path), hops + 1), readlinkSync(path));
   } catch {
     return null;
   }
@@ -59,7 +63,7 @@ const realpathOrSelf = (path: string, hops = 0): string => {
     try {
       return join(realpathSync.native(head), ...tail);
     } catch {
-      const target = linkTarget(head);
+      const target = hops < MAX_LINK_HOPS ? linkTarget(head, hops) : null;
       if (target !== null && hops < MAX_LINK_HOPS) return realpathOrSelf(join(target, ...tail), hops + 1);
       tail.unshift(basename(head));
       head = dirname(head);
@@ -107,7 +111,16 @@ const accountHome = (): string | null => {
  * since APFS treats `.CLAUDE` and `.claude` as one name even where no realpath resolves. On a
  * case-sensitive volume this can only refuse more, never less.
  */
-const fold = (path: string): string => path.normalize("NFC").toLowerCase();
+const fold = (path: string): string =>
+  path
+    .normalize("NFKC")
+    .toUpperCase()
+    .toLowerCase()
+    // The Data volume's firmlink spelling names the same file: compare it as the short one.
+    .replace(FIRMLINK_PREFIX, "");
+
+/** `/System/Volumes/Data/Users/x` is `/Users/x` (case-folded form). */
+const FIRMLINK_PREFIX = /^\/system\/volumes\/data(?=\/)/;
 
 /** `path` is `root` or inside it. */
 const atOrUnder = (path: string, root: string): boolean => {
@@ -170,6 +183,22 @@ export const PROTECTED_HOME_DIRS = [
   ".config/gcloud",
   ".docker",
   ".kube",
+  // R9-7b: shell, git and tool files that run (or configure what runs) outside the sandbox.
+  ".zshrc",
+  ".zshenv",
+  ".zprofile",
+  ".zlogin",
+  ".zlogout",
+  ".bashrc",
+  ".bash_profile",
+  ".bash_login",
+  ".profile",
+  ".gitconfig",
+  ".config/git",
+  ".config/fish",
+  ".local/bin",
+  ".npmrc",
+  ".netrc",
 ] as const;
 /** R9-7: the system-wide persistence locations, likewise. */
 export const PROTECTED_SYSTEM_DIRS = ["/Library/LaunchAgents", "/Library/LaunchDaemons"] as const;
@@ -288,6 +317,11 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
       const spellings = withRealpaths([path]);
       if (spellings.some((p) => p === ROOT || depth(p) <= TOP_LEVEL_DEPTH)) return "root";
       if (spellings.some((p) => realHomes.some((h) => atOrAbove(p, h) || atOrUnder(p, h)))) {
+        return "home";
+      }
+      // R9-7 for temp roots too: the system locations and the real home's own.
+      const guarded = protectedLocations(realHomes);
+      if (spellings.some((p) => guarded.some((g) => atOrAbove(p, g) || atOrUnder(p, g)))) {
         return "home";
       }
       return spellings.some((p) => roots.some((r) => atOrUnder(p, r))) ? "claude-dir" : null;

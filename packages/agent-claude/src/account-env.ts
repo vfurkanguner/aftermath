@@ -36,11 +36,16 @@ export const ROUTING_ENV_PREFIXES = [
   "CLOUDSDK_",
   "GCE_METADATA_",
   "VERTEX_",
+  // R9-6b extension: the bundled CLI is a Bun executable. `BUN_OPTIONS` (`--preload <file>`)
+  // runs code inside it, beside the token, like `NODE_OPTIONS`; the CLI itself treats every
+  // `BUN_*` / `NODE_*` key as dangerous. Nothing the child needs uses either prefix.
+  "BUN_",
+  "NODE_",
 ] as const;
 
 /**
- * Exact keys stripped likewise: the Vertex region, and every trust-store override. With no CA
- * override able to reach the child, TLS stays pinned to the system trust store, so the owner's
+ * Exact keys stripped likewise: the Vertex region, and every trust-store override or TLS key log.
+ * With none able to reach the child, TLS stays pinned to the system trust store, so the owner's
  * `HTTP(S)_PROXY` / `NO_PROXY` (which still pass) cannot read a login's token.
  */
 export const ROUTING_ENV_KEYS = [
@@ -52,6 +57,19 @@ export const ROUTING_ENV_KEYS = [
   "NODE_OPTIONS",
   "REQUESTS_CA_BUNDLE",
   "CURL_CA_BUNDLE",
+  "SSLKEYLOGFILE",
+  "NIX_SSL_CERT_FILE",
+] as const;
+
+/**
+ * Ruling R9-6c: harmless privacy switches the owner may set, passed through from the parent env
+ * even where a stripped prefix would drop them (they can only reduce traffic).
+ */
+export const PASS_THROUGH_ENV_KEYS = [
+  "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+  "DISABLE_TELEMETRY",
+  "DISABLE_ERROR_REPORTING",
+  "DISABLE_AUTOUPDATER",
 ] as const;
 
 /**
@@ -70,13 +88,15 @@ export const ADAPTER_SET_ENV_KEYS = [
 /**
  * True for a key no account's child (or account terminal: `terminal/env.ts` `withoutCredentials`
  * filters with this) inherits: a credential key (R13), a stripped prefix or key (R9-6/R9-6b).
- * An inherited `ADAPTER_SET_ENV_KEYS` value is stripped too; only Aftermath's own value is set
- * afterwards. The AFTERMATH_* filter is separate (phase 8).
+ * An inherited `ADAPTER_SET_ENV_KEYS` value is stripped too (only Aftermath's own value is set
+ * afterwards), except a `PASS_THROUGH_ENV_KEYS` switch (R9-6c). The AFTERMATH_* filter is
+ * separate (phase 8).
  */
 export const isAccountStrippedEnvKey = (key: string): boolean =>
-  (CREDENTIAL_ENV_KEYS as ReadonlyArray<string>).includes(key) ||
-  (ROUTING_ENV_KEYS as ReadonlyArray<string>).includes(key) ||
-  ROUTING_ENV_PREFIXES.some((prefix) => key.startsWith(prefix));
+  !(PASS_THROUGH_ENV_KEYS as ReadonlyArray<string>).includes(key) &&
+  ((CREDENTIAL_ENV_KEYS as ReadonlyArray<string>).includes(key) ||
+    (ROUTING_ENV_KEYS as ReadonlyArray<string>).includes(key) ||
+    ROUTING_ENV_PREFIXES.some((prefix) => key.startsWith(prefix)));
 
 /** E2E and the server's test-API mode only: the fake key the loopback stand-in accepts. */
 export const FAKE_API_KEY = "aftermath-e2e-fake-key";
