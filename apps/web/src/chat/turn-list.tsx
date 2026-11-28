@@ -48,6 +48,8 @@ export const TURN_MEASURED_ATTR = "data-turn-measured";
  * auto 600px`). A measurement of exactly this is the browser's placeholder, not the turn.
  */
 const PLACEHOLDER_TURN_PX = 600;
+/** Within this of the bottom a reader counts as at the bottom (`use-stick-to-bottom`'s own threshold). */
+const NEAR_BOTTOM_PX = 70;
 /** The guard that keeps the follow after the flip lets go when the view moves up by more than this. */
 const GUARD_RELEASE_UP_PX = 1;
 
@@ -153,6 +155,10 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
   const turnsBefore = useRef(turns.length);
   const flipping = useRef(false);
   flipping.current = virtual && !wasVirtual.current && turnsBefore.current > 0;
+  // The range settles over the frames after the flip, and the turns it mounts then are the flip's
+  // too: they wait their turn as well.
+  const stageUntil = useRef(0);
+  if (flipping.current) stageUntil.current = performance.now() + SETTLE_MAX_MS;
   const listRef = useRef<HTMLDivElement>(null);
   const count = turns.length;
   // On the first commit the list's layout effects run before the scroll element's ref is
@@ -431,8 +437,13 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
       }
     }
     // A reader following the bottom is not shifted by turns far above the view growing to their
-    // real size, so those wait (a scroll wakes the queue); anyone else gets one per frame.
-    if (followingBottom() || nearest === null) return;
+    // real size, so those wait (a scroll wakes the queue); anyone else gets one per frame. The
+    // library's own `isAtBottom` flaps for a few frames after a send (the smooth follow lags the
+    // new content), so while the flip guard holds the follow that holds the queue too.
+    // The bottom is also judged from the scroll geometry: after a hide and show the library may
+    // hold the reader as escaped while they sit at the bottom all the same.
+    const nearBottom = el.scrollHeight - el.clientHeight - el.scrollTop <= NEAR_BOTTOM_PX;
+    if (flipGuard.current !== null || followingBottom() || nearBottom || nearest === null) return;
     queue.delete(nearest);
     promote(nearest);
     if (queue.size > 0) promoteFrame.current = requestAnimationFrame(promoteNext);
@@ -473,12 +484,13 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
   );
   /**
    * The virtual wrapper's ref: measured as ever, then promoted now or in turn. Only the turns
-   * kept across the flip wait; a turn mounted later (an open, a scroll) is measured at once.
+   * kept across the flip, and those the range mounts while it settles, wait; a turn mounted
+   * later (an open, a scroll) is measured at once.
    */
   const itemRef = useCallback(
     (node: HTMLElement | null): void => {
       virtualizer.measureElement(node as HTMLElement);
-      if (node !== null) consider(node, flipping.current);
+      if (node !== null) consider(node, flipping.current || performance.now() < stageUntil.current);
     },
     [virtualizer, consider],
   );

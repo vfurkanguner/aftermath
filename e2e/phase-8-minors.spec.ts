@@ -8,7 +8,7 @@ import { makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
 import { seedMediaRepo } from "./helpers/media";
 import { launchPerf } from "./helpers/perf";
 import { addProject, makeGitRepo } from "./helpers/project";
-import { createReporter, mergePerf } from "./helpers/report";
+import { createReporter, mergePerf, perfOk } from "./helpers/report";
 import { LONG_THREAD_SEED, onlyProjectId, replyHeading, seedLongThread } from "./helpers/seed";
 
 /*
@@ -299,6 +299,7 @@ type SwitchProbe = {
   flipFrameShiftPx: number;
   followMaxMovePx: number;
   newlyRenderedAtFlip: number;
+  newlyRenderedDetail: string;
   mountedAtFlip: number;
   runningRemounts: number;
   finishedRemounts: number;
@@ -344,6 +345,7 @@ async function installSwitchProbe(page: Page, firstWatchedIndex: number): Promis
         flipFrameShiftPx: 0,
         followMaxMovePx: 0,
         newlyRenderedAtFlip: 0,
+        newlyRenderedDetail: "[]",
         mountedAtFlip: 0,
       };
       new PerformanceObserver((list) => {
@@ -354,6 +356,7 @@ async function installSwitchProbe(page: Page, firstWatchedIndex: number): Promis
       let alive = true;
       let renderedBefore = new Set<string>();
       const newlyRendered = new Set<string>();
+      const details: Record<string, unknown>[] = [];
       let framesSinceSwitch = 0;
       // The running reply carries a transient loader row (`turn-running`) that comes and goes with
       // each update; it is chrome, not reply text, so it is dropped by node and the reply's own
@@ -388,8 +391,19 @@ async function installSwitchProbe(page: Page, firstWatchedIndex: number): Promis
           );
         if (switchedAt === null) renderedBefore = renderedKeys();
         else if (framesSinceSwitch <= renderFrames + 1) {
-          for (const key of renderedKeys()) if (!renderedBefore.has(key)) newlyRendered.add(key);
+          for (const key of renderedKeys()) {
+            if (renderedBefore.has(key) || newlyRendered.has(key)) continue;
+            newlyRendered.add(key);
+            // Where the turn is, in viewports from the view's edge (0 = in view), and whether the
+            // list promoted it: a turn the browser renders by itself sits within its own margin.
+            const w = document.querySelector(`[data-turn-key="${key}"]`)!;
+            const r = w.getBoundingClientRect();
+            const v = log.getBoundingClientRect();
+            const distance = r.bottom < v.top ? v.top - r.bottom : r.top > v.bottom ? r.top - v.bottom : 0;
+            details.push({ index: Number(w.getAttribute("data-index")), frame: framesSinceSwitch, viewports: Math.round((distance / v.height) * 100) / 100, promoted: w.hasAttribute("data-turn-measured"), running: w.querySelector('[data-turn-state="running"]') !== null });
+          }
           probe.newlyRenderedAtFlip = newlyRendered.size;
+          probe.newlyRenderedDetail = JSON.stringify(details);
           probe.mountedAtFlip = Math.max(probe.mountedAtFlip as number, document.querySelectorAll("[data-virtual-turns] > [data-turn-key]").length);
         }
         const running = document.querySelector('[data-turn-key] [data-turn-state="running"]')?.closest("[data-turn-key]") ?? null;
@@ -547,6 +561,7 @@ async function crossSwitch(t: string, reshow: boolean): Promise<void> {
     followMaxMovePx: probe.followMaxMovePx,
     mountedAtFlip: probe.mountedAtFlip,
     runningRemounts: probe.runningRemounts,
+    newlyRenderedDetail: probe.newlyRenderedDetail,
   };
   expect(probe.runningRemounts, "the running turn keeps its node from its first frame to the end").toBe(0);
   expect(probe.newlyRenderedAtFlip, "the flip does not render every mounted turn in one frame").toBeLessThan(probe.mountedAtFlip);
@@ -574,13 +589,13 @@ function writePerf(
   test: string,
   values: Record<string, number>,
   budgets: Record<string, Required<Budget>>,
-  measured: Record<string, number>,
+  measured: Record<string, number | string>,
 ): void {
   mergePerf(
     PHASE,
     test,
     Object.fromEntries(
-      Object.entries(budgets).map(([k, b]) => [k, { value: values[k] ?? null, budget: b.max, ok: (values[k] ?? Infinity) <= b.max, hard: b.hard }]),
+      Object.entries(budgets).map(([k, b]) => [k, { value: values[k] ?? null, budget: b.max, ok: perfOk(values[k], b.max), hard: b.hard }]),
     ),
     measured,
   );
@@ -712,9 +727,14 @@ test("minors-guard-reattached-twice-then-programmatic-scroll-up-stays", async ()
 test("minors-guard-keyboard-home-stays", async () => {
   const t = "minors-guard-keyboard-home-stays";
   const { page, panel } = await streamPastFlip(t);
-  // Focus the log's scroller (a click on the list), then Home: a real key, delivered to it.
-  const box = (await panel.locator('[role="log"]').boundingBox())!;
-  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  // Focus the log's scroller without a pointer (a click would release the guard by itself), so
+  // the keys are what releases it.
+  const focused = await panel.evaluate((root) => {
+    const el = root.querySelector('[role="log"]')!.firstElementChild as HTMLElement;
+    el.focus({ preventScroll: true });
+    return document.activeElement === el;
+  });
+  expect(focused, "the scroller holds the keyboard focus").toBe(true);
   await page.keyboard.press("PageUp");
   await page.keyboard.press("Home");
   await sleep(KEY_SCROLL_SETTLE_MS);
