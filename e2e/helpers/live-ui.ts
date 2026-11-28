@@ -1,3 +1,5 @@
+import { DatabaseSync } from "node:sqlite";
+import { join } from "node:path";
 import { expect, type Page } from "@playwright/test";
 
 /** Every live turn uses this model (the cheapest the picker offers). */
@@ -17,4 +19,129 @@ export async function setAskMode(page: Page): Promise<void> {
   const toggle = page.getByTestId("permission-toggle");
   if ((await toggle.textContent())?.trim() !== "Ask") await toggle.click();
   await expect(toggle).toHaveText("Ask");
+}
+
+// ---------------------------------------------------------------- the approval guard
+
+const OUTSIDE_REASON = "Writes outside the project";
+const GUARD_POLL_MS = 400;
+const SUMMARY_MAX = 300;
+
+export type CardVerdict = {
+  /** Cards approved (never more than one). */
+  approved: number;
+  /** Every card that was denied, as one line of its text. */
+  denied: string[];
+  /** Unexpected errors of the watcher itself (never "the page went away" after it was stopped). */
+  errors: string[];
+};
+
+type GuardArg = { expectedSummary: string; mayApprove: boolean; outside: string; summaryMax: number };
+type GuardResult = { action: "approved" | "denied"; text: string } | null;
+
+/**
+ * Runs inside the page, so the check and the click are one synchronous step: the card that was
+ * read is the card that is clicked. It is serialised into the page, so it uses no outer constants. Handles the first pending card not yet handled.
+ */
+function decideOneCard(arg: GuardArg): GuardResult {
+  const w = window as unknown as { __guardHandled?: WeakSet<Element> };
+  const handled = (w.__guardHandled ??= new WeakSet());
+  for (const card of document.querySelectorAll('[data-testid="approval-card"]')) {
+    const approve = card.querySelector<HTMLElement>('[data-testid="approval-approve"]');
+    const deny = card.querySelector<HTMLElement>('[data-testid="approval-deny"]');
+    if (approve === null || deny === null || handled.has(card)) continue;
+    handled.add(card);
+    const parts = Array.from(card.children);
+    const title = (parts[0]?.textContent ?? "").trim();
+    const summary = (parts[1]?.textContent ?? "").trim();
+    const whole = card.textContent ?? "";
+    const ok =
+      arg.mayApprove && title.endsWith("wants to run `Bash`") && summary === arg.expectedSummary && !whole.includes(arg.outside);
+    (ok ? approve : deny).click();
+    return { action: ok ? "approved" : "denied", text: whole.replace(/\s+/g, " ").trim().slice(0, arg.summaryMax) };
+  }
+  return null;
+}
+
+/**
+ * Watches the approval cards of an Ask-mode thread. A card is approved only when it is a `Bash`
+ * card with no outside-the-project reason whose summary is exactly "Run `<command>`", and only
+ * once; every other card is denied and recorded. Call the returned function to stop and read the
+ * verdict. The decision and the click happen in one page-side step, never a separate read and click.
+ */
+export type GuardHandle = (() => CardVerdict) & { peek(): CardVerdict };
+
+export function guardApprovals(page: Page, command: string): GuardHandle {
+  const verdict: CardVerdict = { approved: 0, denied: [], errors: [] };
+  const expectedSummary = `Run \`${command}\``;
+  let stopped = false;
+  void (async () => {
+    while (!stopped) {
+      try {
+        const result = await page.evaluate(decideOneCard, {
+          expectedSummary,
+          mayApprove: verdict.approved === 0,
+          outside: OUTSIDE_REASON,
+          summaryMax: SUMMARY_MAX,
+        });
+        if (result?.action === "approved") verdict.approved += 1;
+        else if (result?.action === "denied") verdict.denied.push(result.text);
+      } catch (error) {
+        if (stopped) return;
+        const message = error instanceof Error ? error.message : String(error);
+        console.error(`[guardApprovals] ${message}`);
+        verdict.errors.push(message);
+        return;
+      }
+      await new Promise((r) => setTimeout(r, GUARD_POLL_MS));
+    }
+  })();
+  const stop = () => {
+    stopped = true;
+    return verdict;
+  };
+  /** A copy of the verdict so far; the watcher keeps running. */
+  const peek = (): CardVerdict => ({ approved: verdict.approved, denied: [...verdict.denied], errors: [...verdict.errors] });
+  return Object.assign(stop, { peek });
+}
+
+/** The `command` of every Bash tool call stored for the thread, in order (read-only). */
+export function bashCommandsOf(dataDir: string, threadId: string): string[] {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"), { readOnly: true });
+  try {
+    const rows = db
+      .prepare("SELECT body FROM messages WHERE thread_id = ? AND type = 'tool-call' ORDER BY seq")
+      .all(threadId) as { body: string }[];
+    return rows
+      .map((r) => JSON.parse(r.body) as { name?: string; input?: { command?: unknown } })
+      .filter((b) => b.name === "Bash")
+      .map((b) => String(b.input?.command ?? ""));
+  } finally {
+    db.close();
+  }
+}
+
+export type GuardedBashFacts = {
+  /** `approved-card`: one Ask card for the expected command was approved. `no-card`: the SDK never asked (an owner allow rule) and the command still ran once. */
+  path: "approved-card" | "no-card" | "invalid";
+  approved: number;
+  denied: string[];
+  errors: string[];
+  bashCommands: string[];
+  /** Empty when the outcome is exactly what the test expects. Record the facts first, then assert this is empty. */
+  violations: string[];
+};
+
+/**
+ * The outcome of a guarded Bash turn: exactly one approval of the expected command, or no card at
+ * all together with exactly that one Bash tool call stored; never a denied card or a watcher error.
+ */
+export function judgeGuardedBash(verdict: CardVerdict, bashCommands: string[], command: string): GuardedBashFacts {
+  const violations: string[] = [];
+  if (verdict.errors.length > 0) violations.push("the approval watcher failed");
+  if (verdict.denied.length > 0) violations.push("an unexpected approval card was denied");
+  if (verdict.approved > 1) violations.push("more than one approval");
+  if (bashCommands.length !== 1 || bashCommands[0] !== command) violations.push("the Bash tool calls are not exactly the expected command");
+  const path = verdict.approved === 1 ? "approved-card" : verdict.approved === 0 ? "no-card" : "invalid";
+  return { path, approved: verdict.approved, denied: verdict.denied, errors: verdict.errors, bashCommands, violations };
 }

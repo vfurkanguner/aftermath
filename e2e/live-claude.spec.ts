@@ -6,7 +6,14 @@ import { DatabaseSync } from "node:sqlite";
 import { test, expect, type Page } from "@playwright/test";
 import { launchApp, type Launched } from "./helpers/launch";
 import { makeLiveHome, type LiveHome } from "./helpers/live-home";
-import { CHEAPEST_MODEL_ID, pickCheapestModel, setAskMode } from "./helpers/live-ui";
+import {
+  bashCommandsOf,
+  CHEAPEST_MODEL_ID,
+  guardApprovals,
+  judgeGuardedBash,
+  pickCheapestModel,
+  setAskMode,
+} from "./helpers/live-ui";
 import { descendantsOf, envKeysOf, expectConnected, killSurvivors, psAll, stillAlive, waitGone, type PsRow } from "./helpers/packaged";
 import { ASAR_REL, PACKAGED_DATA_SUBPATH, PROBE_APP } from "./helpers/target";
 import { threadFacts } from "./helpers/observe";
@@ -43,7 +50,6 @@ const AGENT_SWEEP_LOG = /agent sweep killed (\d+) recorded leftover/;
 const CANARY_ENV = "AFTERMATH_LIVE_CANARY";
 const ENV_COMMAND = "env | grep -c '^AFTERMATH_' || true";
 const SLEEP_EXACT = "sleep 120";
-const OUTSIDE_REASON = "Writes outside the project";
 /** The bundled claude inside the probe: `auth status` makes no model call. */
 const BUNDLED_CLAUDE = join(
   PROBE_APP,
@@ -124,46 +130,6 @@ function authPreflight(home: string): void {
   }
 }
 
-type CardVerdict = { approved: number; denied: string[] };
-
-/**
- * Watches the approval cards of an Ask-mode thread. A card is approved only when it is a `Bash`
- * card with no outside-the-project reason whose summary is exactly "Run `<command>`", and only
- * once; every other card is denied and recorded (the test then fails). Returns the verdict.
- */
-function guardApprovals(page: Page, command: string): () => CardVerdict {
-  const verdict: CardVerdict = { approved: 0, denied: [] };
-  const expectedSummary = `Run \`${command}\``;
-  let stopped = false;
-  void (async () => {
-    while (!stopped) {
-      try {
-        const card = page.getByTestId("approval-card").filter({ has: page.getByTestId("approval-approve") }).first();
-        if (await card.isVisible()) {
-          const title = ((await card.locator("> div").nth(0).textContent()) ?? "").trim();
-          const summary = ((await card.locator("> div").nth(1).textContent()) ?? "").trim();
-          const whole = (await card.textContent()) ?? "";
-          const ok = title.endsWith("wants to run `Bash`") && summary === expectedSummary && !whole.includes(OUTSIDE_REASON);
-          if (ok && verdict.approved === 0) {
-            await card.getByTestId("approval-approve").click({ timeout: 2_000 });
-            verdict.approved += 1;
-          } else {
-            verdict.denied.push(whole.replace(/\s+/g, " ").trim().slice(0, 300));
-            await card.getByTestId("approval-deny").click({ timeout: 2_000 });
-          }
-        }
-      } catch {
-        // the card went away between the check and the click
-      }
-      await new Promise((r) => setTimeout(r, APPROVE_POLL_MS));
-    }
-  })();
-  return () => {
-    stopped = true;
-    return verdict;
-  };
-}
-
 /** The last assistant text part of the thread's last turn, from the stored events, read-only. */
 function lastAssistantText(dataDir: string, threadId: string): string {
   const db = new DatabaseSync(join(dataDir, "aftermath.db"), { readOnly: true });
@@ -204,6 +170,13 @@ async function recordPaidModels(title: string): Promise<void> {
   const turnModels = threads.map((t) => ({ thread: t.id, models: liveUsage(dataDir, t.id).models.flat() }));
   evidence(`${title}-models`, { threadModels: threads.map((t) => t.model), turnModels: turnModels.map((t) => t.models) });
   expect(threads.every((t) => t.model === CHEAPEST_MODEL_ID), "a live thread is not on the cheapest model").toBe(true);
+  if (title !== "live-hard-kill-no-orphan") {
+    // A completed turn stores its usage models: an empty list would make the check below vacuous.
+    expect(
+      turnModels.some((t) => t.models.length > 0),
+      "no paid turn stored any usage model",
+    ).toBe(true);
+  }
   if (title !== "live-usage-resume") {
     expect(
       turnModels.every((t) => t.models.every((m) => m.toLowerCase().includes(CHEAPEST_MODEL_ID))),
@@ -624,6 +597,9 @@ test("live-env-filter", async () => {
     }
   })();
   const finishApprovals = guardApprovals(page, ENV_COMMAND);
+  const facts: Record<string, unknown> = { canaryName: CANARY_ENV };
+  let violations: string[] = [];
+  let reply = "";
   try {
     await send(page, `Use your Bash tool to run exactly: ${ENV_COMMAND}\nThen reply with the number only.`);
     await expect(page.locator("[data-turn-state]").last()).toHaveAttribute("data-turn-state", "completed", {
@@ -631,30 +607,33 @@ test("live-env-filter", async () => {
     });
     const threadId = (await page.getByTestId("thread-row").first().getAttribute("data-thread-id")) ?? "";
     // Only the final text part: the message element also holds the Bash row, which names AFTERMATH_.
-    const text = plainReply(lastAssistantText(launched.dataDir, threadId));
-    const verdict = finishApprovals();
+    reply = plainReply(lastAssistantText(launched.dataDir, threadId));
+    const guarded = judgeGuardedBash(finishApprovals(), bashCommandsOf(launched.dataDir, threadId), ENV_COMMAND);
+    violations = guarded.violations;
+    facts.guard = guarded;
+    await screenshot(page, "live-env-filter", "replied");
+  } finally {
+    // Evidence first, whatever happened above (a denied card, a timeout, a missing reply).
     sampling = false;
     await sampler;
+    const verdict = finishApprovals();
     const aftermathKeys = (keys ?? []).filter((k) => k.startsWith("AFTERMATH_"));
     evidence("live-env-filter", {
-      canaryName: CANARY_ENV,
-      reply: text,
+      ...facts,
+      reply,
       claudeChildSampled: keys !== undefined,
       claudeChildEnvKeyCount: keys?.length ?? null,
       claudeChildAftermathKeys: aftermathKeys,
       approvalsGiven: verdict.approved,
       cardsDenied: verdict.denied,
+      watcherErrors: verdict.errors,
     });
-    await screenshot(page, "live-env-filter", "replied");
-    expect(verdict.denied, "an unexpected approval card was denied").toEqual([]);
-    expect(verdict.approved).toBe(1);
-    expect(text).toMatch(/^0$/);
-    expect(keys, "the claude child's environment was never sampled").toBeDefined();
-    expect(aftermathKeys).toEqual([]);
-  } finally {
-    sampling = false;
-    finishApprovals();
   }
+  const aftermathKeys = (keys ?? []).filter((k) => k.startsWith("AFTERMATH_"));
+  expect(violations).toEqual([]);
+  expect(reply).toMatch(/^0$/);
+  expect(keys, "the claude child's environment was never sampled").toBeDefined();
+  expect(aftermathKeys).toEqual([]);
 });
 
 /*
@@ -669,47 +648,60 @@ test("live-hard-kill-no-orphan", async () => {
   const server = await serverPid(page);
   const mainPid = app.process().pid!;
   const finishApprovals = guardApprovals(page, SLEEP_EXACT);
-  let found: { claude: PsRow; tree: PsRow[] };
+  const facts: Record<string, unknown> = { budgetMs: LIVE_ORPHAN_WAIT_MS };
+  let survivors: { role: string; pid: number; ppid: number }[] = [];
+  let aliveAfterRelaunch = 0;
+  let found: { claude: PsRow; tree: PsRow[] } | undefined;
+  let threadId = "";
+  let guardViolations: string[] = [];
+  let lastLaunched: Launched = launched;
   try {
     await send(page, `Use your Bash tool to run exactly: ${SLEEP_EXACT}\nThen reply with: done`);
+    threadId = (await page.getByTestId("thread-row").first().getAttribute("data-thread-id")) ?? "";
     found = await waitForClaude(server, (tree) => tree.some((r) => SLEEP_COMMAND.test(r.command)));
+    const serverRow = psAll().find((r) => r.pid === server);
+    watchedProcs = [...found.tree, ...(serverRow ? [serverRow] : [])];
+    facts.watched = { claude: 1, descendants: found.tree.length - 1, sleep: true };
+    await screenshot(page, "live-hard-kill-no-orphan", "sleeping");
+
+    const killedAt = Date.now();
+    process.kill(mainPid, "SIGKILL");
+    const reaped = await waitGone(found.tree, LIVE_ORPHAN_WAIT_MS, LIVE_ORPHAN_POLL_MS);
+    facts.waitedMs = reaped.ms;
+    facts.msSinceKill = Date.now() - killedAt;
+    survivors = reaped.survivors.map((r) => ({
+      role: r.pid === found!.claude.pid ? "claude" : SLEEP_COMMAND.test(r.command) ? "sleep" : "claude-descendant",
+      pid: r.pid,
+      ppid: r.ppid,
+    }));
+    facts.survivors = survivors;
+
+    // The next launch on the same HOME sweeps what the dead server recorded (by pid + start time).
+    lastLaunched = await launchLive();
+    // The sweep runs at server boot: wait for Connected, then give it a moment; never throw here.
+    await expectConnected(lastLaunched.page, PROCESS_WAIT_MS);
+    const t0 = Date.now();
+    while (
+      Date.now() - t0 < LIVE_ORPHAN_WAIT_MS &&
+      !AGENT_SWEEP_LOG.test(lastLaunched.output()) &&
+      !found.tree.every((r) => !stillAlive(r))
+    ) {
+      await new Promise((r) => setTimeout(r, LIVE_ORPHAN_POLL_MS));
+    }
+    aliveAfterRelaunch = found.tree.filter(stillAlive).length;
+    facts.relaunch = {
+      agentSweepKilled: Number(AGENT_SWEEP_LOG.exec(lastLaunched.output())?.[1] ?? 0),
+      recordedAliveAfter: aliveAfterRelaunch,
+    };
+    await screenshot(lastLaunched.page, "live-hard-kill-no-orphan", "relaunched");
   } finally {
-    finishApprovals();
+    // Evidence first, whatever happened above (a denied card, no claude seen, survivors).
+    const verdict = finishApprovals();
+    const guarded = judgeGuardedBash(verdict, threadId === "" ? [] : bashCommandsOf(launched.dataDir, threadId), SLEEP_EXACT);
+    guardViolations = guarded.violations;
+    evidence("live-hard-kill-no-orphan", { ...facts, guard: guarded, claudeSeen: found !== undefined });
   }
-  const verdict = finishApprovals();
-  expect(verdict.denied, "an unexpected approval card was denied").toEqual([]);
-  expect(verdict.approved).toBe(1);
-  const serverRow = psAll().find((r) => r.pid === server);
-  watchedProcs = [...found.tree, ...(serverRow ? [serverRow] : [])];
-  await screenshot(page, "live-hard-kill-no-orphan", "sleeping");
-
-  const killedAt = Date.now();
-  process.kill(mainPid, "SIGKILL");
-  const reaped = await waitGone(found.tree, LIVE_ORPHAN_WAIT_MS, LIVE_ORPHAN_POLL_MS);
-  const survivors = reaped.survivors.map((r) => ({
-    role: r.pid === found.claude.pid ? "claude" : SLEEP_COMMAND.test(r.command) ? "sleep" : "claude-descendant",
-    pid: r.pid,
-    ppid: r.ppid,
-  }));
-
-  // The next launch on the same HOME sweeps what the dead server recorded (by pid + start time).
-  const relaunched = await launchLive();
-  // The sweep runs at server boot: wait for the app to be connected before reading its line.
-  await expectConnected(relaunched.page, PROCESS_WAIT_MS);
-  await expect
-    .poll(() => AGENT_SWEEP_LOG.test(relaunched.output()) || found.tree.every((r) => !stillAlive(r)), { timeout: LIVE_ORPHAN_WAIT_MS })
-    .toBe(true);
-  const sweepKilled = Number(AGENT_SWEEP_LOG.exec(relaunched.output())?.[1] ?? 0);
-  const aliveAfterRelaunch = found.tree.filter(stillAlive).length;
-  evidence("live-hard-kill-no-orphan", {
-    watched: { claude: 1, descendants: found.tree.length - 1, sleep: found.tree.some((r) => SLEEP_COMMAND.test(r.command)) },
-    waitedMs: reaped.ms,
-    budgetMs: LIVE_ORPHAN_WAIT_MS,
-    msSinceKill: Date.now() - killedAt,
-    survivors,
-    relaunch: { agentSweepKilled: sweepKilled, recordedAliveAfter: aliveAfterRelaunch },
-  });
-  await screenshot(relaunched.page, "live-hard-kill-no-orphan", "relaunched");
+  expect(guardViolations).toEqual([]);
   expect(survivors, "processes outlived the hard kill").toEqual([]);
   expect(aliveAfterRelaunch).toBe(0);
 });

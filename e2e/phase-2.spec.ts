@@ -15,7 +15,14 @@ import {
   serverPid,
   stubFolderDialog,
 } from "./helpers/project";
-import { CHEAPEST_MODEL_ID, pickCheapestModel, setAskMode } from "./helpers/live-ui";
+import {
+  bashCommandsOf,
+  CHEAPEST_MODEL_ID,
+  guardApprovals,
+  judgeGuardedBash,
+  pickCheapestModel,
+  setAskMode,
+} from "./helpers/live-ui";
 import { createReporter } from "./helpers/report";
 
 const { screenshot, evidence, record, writeReport } = createReporter("phase-2");
@@ -1170,5 +1177,80 @@ test("model-picker-offers-cheapest", async () => {
     expect(rows).toEqual([{ model: CHEAPEST_MODEL_ID, mode: "ask" }]);
   } finally {
     db.close();
+  }
+});
+
+/*
+ * The live spec's approval guard, proven free on the scripted agent (same code, same page-side
+ * check-and-click): in Ask mode the exact Bash command is approved once; a second matching card, a
+ * different command and an outside-the-project write are denied and recorded.
+ */
+const GUARD_COMMAND = "ls";
+test("approval-guard-approves-exact-once", async () => {
+  const launched = await launchChat();
+  apps.push(launched);
+  const { page } = launched;
+  const repo = makeGitRepo();
+  tempDirs.push(dirname(repo));
+  await addProject(launched, repo);
+  await setAskMode(page);
+  const guard = guardApprovals(page, GUARD_COMMAND);
+  const runTurn = async (fixture: string, n: number) => {
+    await send(page, fixture);
+    await expect(turns(page)).toHaveCount(n, { timeout: UI_TIMEOUT_MS });
+    await expect(lastTurn(page)).toHaveAttribute("data-turn-state", "completed", { timeout: UI_TIMEOUT_MS });
+  };
+  try {
+    await runTurn("card-ask", 1);
+    const threadId = (await page.getByTestId("thread-row").first().getAttribute("data-thread-id")) ?? "";
+    const first = judgeGuardedBash(guard.peek(), bashCommandsOf(launched.dataDir, threadId), GUARD_COMMAND);
+    expect(first).toMatchObject({ path: "approved-card", approved: 1, denied: [], errors: [], violations: [] });
+    await expect(page.getByTestId("tool-row").first()).toHaveAttribute("data-state", "done");
+    await screenshot(page, "approval-guard-approves-exact-once", "approved");
+    await runTurn("card-ask", 2); // a second card for the same command: denied
+    await runTurn("guard-other", 3); // another command: denied
+    await runTurn("write-outside", 4); // outside the project: denied
+    const verdict = guard();
+    evidence("approval-guard-approves-exact-once", { first, verdict });
+    expect(verdict.errors).toEqual([]);
+    expect(verdict.approved).toBe(1);
+    expect(verdict.denied).toHaveLength(3);
+    expect(verdict.denied[0]).toContain("`ls`");
+    expect(verdict.denied[1]).toContain("echo other");
+    expect(verdict.denied[2]).toContain(OUTSIDE_PREFIX.trim());
+    expect(judgeGuardedBash(verdict, bashCommandsOf(launched.dataDir, threadId), GUARD_COMMAND).violations).toContain(
+      "an unexpected approval card was denied",
+    );
+    await expect(page.getByTestId("approval-decision")).toHaveText(["Approved", "Denied", "Denied", "Denied"]);
+    await screenshot(page, "approval-guard-approves-exact-once", "denied");
+  } finally {
+    guard();
+  }
+});
+
+/** No card at all (an owner allow rule, or Auto mode): the judge accepts it only with that one Bash call stored. */
+test("approval-guard-no-card-path", async () => {
+  const launched = await launchChat();
+  apps.push(launched);
+  const { page } = launched;
+  const repo = makeGitRepo();
+  tempDirs.push(dirname(repo));
+  await addProject(launched, repo);
+  await expect(page.getByTestId("permission-toggle")).toHaveText("Auto");
+  const guard = guardApprovals(page, GUARD_COMMAND);
+  try {
+    await send(page, "card-ask");
+    await expect(lastTurn(page)).toHaveAttribute("data-turn-state", "completed", { timeout: UI_TIMEOUT_MS });
+    const threadId = (await page.getByTestId("thread-row").first().getAttribute("data-thread-id")) ?? "";
+    const verdict = guard();
+    const facts = judgeGuardedBash(verdict, bashCommandsOf(launched.dataDir, threadId), GUARD_COMMAND);
+    evidence("approval-guard-no-card-path", { facts });
+    expect(facts).toMatchObject({ path: "no-card", approved: 0, denied: [], violations: [], bashCommands: [GUARD_COMMAND] });
+    // Zero cards but the wrong command ran: not accepted.
+    expect(judgeGuardedBash(verdict, ["ls", "rm x"], GUARD_COMMAND).violations).not.toEqual([]);
+    expect(judgeGuardedBash(verdict, [], GUARD_COMMAND).violations).not.toEqual([]);
+    await screenshot(page, "approval-guard-no-card-path", "ran");
+  } finally {
+    guard();
   }
 });

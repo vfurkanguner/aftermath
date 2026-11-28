@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "type": "tool", "name": "Bash", "input": { "command": "echo other" }, "output": "other" },
+    { "type": "text", "text": "Done." }
+  ]
+}
