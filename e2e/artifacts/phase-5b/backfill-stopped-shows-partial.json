@@ -1,0 +1,5 @@
+{
+  "test": "backfill-stopped-shows-partial",
+  "partialShown": true,
+  "computingCleared": true
+}

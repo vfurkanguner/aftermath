@@ -49,6 +49,8 @@ export interface UsageServiceShape {
   readonly recordRateLimit: (agent: AgentId, signal: RateLimitSignal) => Effect.Effect<void>;
   /** True while usage stored before migration 0005 is still being back-filled. */
   readonly computing: () => boolean;
+  /** True once a back-fill stopped on a database error (until the next start retries it). */
+  readonly partial: () => boolean;
   /** Completes when the back-fill is done (at once when there was none). */
   readonly ready: Effect.Effect<void>;
   /** The snapshot the next turn of `sessionId` differences against; null when none. */
@@ -79,11 +81,13 @@ export const usageServiceLayer = Layer.effect(
     // back-fill (shutdown) resumes from its persisted queue on the next boot.
     const ready = yield* Deferred.make<void>();
     let computing = yield* Usage.backfillPending().pipe(withDb);
+    let partial = false;
     if (computing) {
       let skipped = 0;
-      const finish = (line: string) =>
+      const finish = (line: string, stopped = false) =>
         Effect.suspend(() => {
           computing = false;
+          partial = stopped;
           return log(line).pipe(
             Effect.andThen(changed),
             Effect.andThen(Deferred.succeed(ready, undefined)),
@@ -121,7 +125,8 @@ export const usageServiceLayer = Layer.effect(
           Cause.hasInterruptsOnly(cause)
             ? Effect.failCause(cause)
             : // `computing` always ends; whatever is still queued is retried on the next boot.
-              finish("usage back-fill stopped (database); it resumes on the next start"),
+              // The summary then says `partial`: what is still queued is missing from every total.
+              finish("usage back-fill stopped (database); it resumes on the next start", true),
         ),
       );
       yield* Effect.forkScoped(backfill);
@@ -152,6 +157,7 @@ export const usageServiceLayer = Layer.effect(
           ...rows,
           queryMs,
           ...(computing ? { computing: true } : {}),
+          ...(partial ? { partial: true } : {}),
         };
         return result;
       });
@@ -196,6 +202,7 @@ export const usageServiceLayer = Layer.effect(
       recordRateLimit,
       baselineFor: (threadId, sessionId) => Usage.baselineFor(threadId, sessionId).pipe(withDb),
       computing: () => computing,
+      partial: () => partial,
       ready: Deferred.await(ready),
       stats: () => ({ watchers }),
     });

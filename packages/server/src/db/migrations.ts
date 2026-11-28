@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
-import { USAGE_DDL } from "./usage-schema.js";
+import { USAGE_DDL, USAGE_TURNS_DDL } from "./usage-schema.js";
 
 /*
  * Append-only: later phases add new migrations (attachments, cards, card_runs, layouts)
@@ -149,6 +149,12 @@ const kanban = Effect.gen(function* () {
   yield* sql`CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)`;
 });
 
+const usageTurns = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  // `turns` counts distinct turns (see `USAGE_TURNS_DDL`); rebuilds `thread_usage` once.
+  for (const statement of USAGE_TURNS_DDL) yield* sql.unsafe(statement);
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -156,4 +162,5 @@ export const migrations = {
   "0004_message_indexes": messageIndexes,
   "0005_usage": usage,
   "0006_kanban": kanban,
+  "0007_usage_turns": usageTurns,
 };

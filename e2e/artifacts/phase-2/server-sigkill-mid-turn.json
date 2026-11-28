@@ -1,9 +1,9 @@
 {
-  "killedServerPid": 31925,
+  "killedServerPid": 77202,
   "signal": "SIGKILL",
   "serverChildrenBeforeKill": [],
   "lingeringAfterKill": [],
-  "respawnedServerPid": 32131,
+  "respawnedServerPid": 77394,
   "interruptedText": "Interrupted — the app restarted",
   "terminalsPerTurnAfterRecovery": [
     1

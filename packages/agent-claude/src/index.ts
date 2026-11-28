@@ -13,6 +13,7 @@ import type {
   HookCallback,
   Options,
   Query,
+  SDKMessage,
   SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import { readFile } from "node:fs/promises";
@@ -197,13 +198,21 @@ const sleep = (ms: number): { done: Promise<false>; cancel: () => void } => {
   return { done, cancel: () => clearTimeout(timer) };
 };
 
-export const makeClaudeAdapter = (): AgentAdapter => {
+export interface ClaudeAdapterOptions {
+  /**
+   * Test-only: the SDK's `query()` replaced. Everything else (prompt, options, the mapping, the
+   * resume classification) is the adapter's own. Only `replaySdkFrames` sets it.
+   */
+  readonly query?: QueryFn;
+}
+
+export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter => {
   const running = new Map<string, RunningTurn>();
 
   const startTurn = (ctx: TurnContext): Stream.Stream<AgentEvent, AgentError> =>
     Stream.unwrap(
       Effect.gen(function* () {
-        const query = yield* loadQuery();
+        const query = opts.query ?? (yield* loadQuery());
         if (ctx.input.text === "" && ctx.input.attachments.length === 0) {
           return yield* Effect.fail(new AgentError({ message: "Nothing to send" }));
         }
@@ -298,4 +307,36 @@ export const makeClaudeAdapter = (): AgentAdapter => {
     startTurn,
     interrupt,
   };
+};
+
+/** Yields between replayed frames, so a Stop can land mid-turn as it would on a live stream. */
+const nextTick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+/**
+ * E2E only (the scripted agent's `sdkFrames` fixtures, never a packaged app): one turn of this
+ * adapter whose SDK `query()` replays `frames`, raw SDK messages recorded in the SDK's own
+ * shapes. The frames run through the adapter's real mapping (`mapSdkMessage`): the cumulative
+ * differencing, the drop rules, `conversation_reset` and every rate-limit conversion. The
+ * frames are not validated: they are the test's own recordings.
+ */
+export const replaySdkFrames = (
+  ctx: TurnContext,
+  frames: ReadonlyArray<unknown>,
+): Stream.Stream<AgentEvent, AgentError> => {
+  const query: QueryFn = ({ options }) => {
+    const signal = options?.abortController?.signal;
+    async function* replay(): AsyncGenerator<SDKMessage, void> {
+      for (const frame of frames) {
+        if (signal?.aborted === true) return;
+        await nextTick();
+        yield frame as SDKMessage;
+      }
+    }
+    const q = replay();
+    const interrupt = async (): Promise<void> => {
+      await q.return(undefined);
+    };
+    return Object.assign(q, { interrupt }) as unknown as Query;
+  };
+  return makeClaudeAdapter({ query }).startTurn(ctx);
 };

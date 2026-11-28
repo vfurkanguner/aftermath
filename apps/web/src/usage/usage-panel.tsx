@@ -210,6 +210,10 @@ export function UsagePanel({ api }: IDockviewPanelProps<DockPanelParams>) {
             <span data-testid="usage-computing" className="text-xs text-text-muted">
               computing…
             </span>
+          ) : summary?.partial === true ? (
+            <span data-testid="usage-partial" className="text-xs text-warn">
+              computing failed — partial
+            </span>
           ) : null}
           <div className="ml-auto">
             <Segmented

@@ -23,7 +23,9 @@ import {
   seedUsageTurns,
   type Seeded,
   SMALL_SEED,
+  threadUsageCounts,
   usageRows,
+  writeDb,
 } from "./helpers/usage";
 import { perfRecord, USAGE_IDLE_FRAMES_MAX } from "./helpers/usage-perf";
 
@@ -61,6 +63,13 @@ const FILLER_SPACING_MS = 1_000;
 const FILLER_DAYS_AGO = 60;
 const DAY_MS = 86_400_000;
 const BACKFILL_TIMEOUT_MS = 90_000;
+/** `sdk-rate-1`'s windowless block resets this long after the turn is sent (`{{now+15s}}`). */
+const UNKNOWN_BLOCK_RESET_MS = 15_000;
+/** A replayed reset time lands within this of the instant the test computed. */
+const RESET_SLACK_MS = 5_000;
+const MINUTE_MS = 60_000;
+const TEN_MINUTES_MS = 10 * MINUTE_MS;
+const HOUR_MS = 60 * MINUTE_MS;
 /** Scrolled up this far (wheel) while a reply streams. */
 const SCROLL_UP_PX = 1_500;
 const SCROLL_UP_STEP_PX = 250;
@@ -818,19 +827,20 @@ test("cumulative-usage-differenced", async () => {
   await expect(chat.getByTestId("chat-usage")).toHaveText("530 tokens · $0.95", { timeout: UI_TIMEOUT_MS });
   await screenshot(page, "cumulative-usage-differenced", "turn-3-fresh-after-missing-resume");
 
-  // The running total drops below the baseline without a clear restart (ruling I2 of Task 3):
-  // tokens are the clamped deltas, the cost is unknown, and nothing is billed twice.
+  // The running total drops below the baseline without a clear restart (final-review I1): the
+  // turn is still stored, with the main-loop fallback tokens (the scripted agent's fallback is
+  // its reported totals: 120 + 40) and an unknown cost; nothing is billed twice.
   await sendAndWait(chat, "usage-cum-4", 4);
-  await expect(footnotes.nth(3)).toHaveText(/^50 tokens · —/);
+  await expect(footnotes.nth(3)).toHaveText(/^160 tokens · —/);
   const four = rows();
   expect(four).toHaveLength(4);
   expect(four[3]!.costUsd).toBeNull();
-  expect(four[3]!.inputTokens).toBe(40);
-  expect(four[3]!.outputTokens).toBe(10);
+  expect(four[3]!.inputTokens).toBe(120);
+  expect(four[3]!.outputTokens).toBe(40);
   expect(four[3]!.sessionId).toBe(four[2]!.sessionId);
   const knownSum = four.reduce((s, r) => s + (r.costUsd ?? 0), 0);
   expect(close(knownSum, 0.95)).toBe(true);
-  await expect(chat.getByTestId("chat-usage")).toHaveText("580 tokens · ≥ $0.95", { timeout: UI_TIMEOUT_MS });
+  await expect(chat.getByTestId("chat-usage")).toHaveText("690 tokens · ≥ $0.95", { timeout: UI_TIMEOUT_MS });
   await screenshot(page, "cumulative-usage-differenced", "turn-4-drop-without-restart");
 
   evidence("cumulative-usage-differenced", {
@@ -844,6 +854,354 @@ test("cumulative-usage-differenced", async () => {
     threadKnownCost: Number(knownSum.toFixed(4)),
     lastReportedCumulative: 0.1,
     threadTotalIsSumOfTurns: true,
+  });
+});
+
+/*
+ * Final-review I1/I2: raw SDK frames (`result`, `stream_event` `message_delta`, `assistant`),
+ * recorded in the SDK 0.3.332 shapes, replayed through the Claude adapter's own mapping
+ * (`sdkFrames` fixtures). Whole-prompt inputs, canonical model ids, a model restored without
+ * `canonicalModel`, and a running total that drops without a clear restart.
+ */
+test("sdk-frames-usage-per-turn", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const { page, launched } = await chatApp();
+  const { chat, threadId } = await firstTurn(page, "sdk-cum-1");
+  const footnotes = chat.getByTestId("turn-usage");
+  const rows = () => usageRows(launched.dataDir).filter((r) => r.threadId === threadId);
+
+  // Fresh: the totals are the turn. Sonnet 1000 + 2000 cached + 500 written = 3500 prompt, haiku 100.
+  await expect(footnotes.nth(0)).toHaveText(/^3\.9k tokens · \$0\.41/);
+  const one = rows();
+  expect(one).toHaveLength(1);
+  expect(one[0]!.inputTokens).toBe(3600);
+  expect(one[0]!.outputTokens).toBe(320);
+  expect(one[0]!.cacheReadTokens).toBe(2000);
+  expect(one[0]!.cacheCreationTokens).toBe(500);
+  expect(close(one[0]!.costUsd!, 0.41)).toBe(true);
+  expect(one[0]!.model).toBe("claude-sonnet-4-6");
+  await screenshot(page, "sdk-frames-usage-per-turn", "turn-1-fresh");
+
+  // Resumed: per-model differences (haiku came back without `canonicalModel`, unchanged: no row).
+  await sendAndWait(chat, "sdk-cum-2", 2);
+  await expect(footnotes.nth(1)).toHaveText(/^3\.9k tokens · \$0\.50/);
+  const two = rows();
+  expect(two).toHaveLength(2);
+  expect(two[1]!.inputTokens).toBe(3500);
+  expect(two[1]!.outputTokens).toBe(400);
+  expect(two[1]!.cacheReadTokens).toBe(3000);
+  expect(close(two[1]!.costUsd!, 0.5)).toBe(true);
+  expect(two[1]!.sessionId).toBe(two[0]!.sessionId);
+
+  // The totals restart from zero without a clear restart: stored anyway, with the main-loop
+  // tokens (150 in, 40 out) and an unknown cost. Before the fix the clamped deltas were all zero
+  // and the turn vanished.
+  await sendAndWait(chat, "sdk-cum-drop", 3);
+  await expect(footnotes.nth(2)).toHaveText(/^190 tokens · —/);
+  const three = rows();
+  expect(three).toHaveLength(3);
+  expect(three[2]!.costUsd).toBeNull();
+  expect(three[2]!.inputTokens).toBe(150);
+  expect(three[2]!.outputTokens).toBe(40);
+  expect(three[2]!.model).toBe("claude-sonnet-4-6");
+  await screenshot(page, "sdk-frames-usage-per-turn", "turn-3-drop");
+
+  // The drop's snapshot is the new baseline: 0.20 − 0.05, 750 − 250 tokens, a known cost.
+  await sendAndWait(chat, "sdk-cum-after-drop", 4);
+  await expect(footnotes.nth(3)).toHaveText(/^500 tokens · \$0\.15/);
+  const four = rows();
+  expect(four).toHaveLength(4);
+  expect(close(four[3]!.costUsd!, 0.15)).toBe(true);
+  expect(four[3]!.inputTokens).toBe(400);
+  expect(four[3]!.outputTokens).toBe(100);
+  const turnIds = new Set(four.map((r) => r.turnId));
+  expect(turnIds.size).toBe(4);
+  // 3920 + 3900 + 190 + 500 tokens; 0.41 + 0.50 + 0.15 known, the drop unknown.
+  await expect(chat.getByTestId("chat-usage")).toHaveText("8.5k tokens · ≥ $1.06", { timeout: UI_TIMEOUT_MS });
+  await screenshot(page, "sdk-frames-usage-per-turn", "turn-4-after-drop");
+
+  evidence("sdk-frames-usage-per-turn", {
+    test: "sdk-frames-usage-per-turn",
+    turnsSent: 4,
+    usageRows: four.length,
+    distinctTurns: turnIds.size,
+    perTurnCost: four.map((r) => r.costUsd),
+    perTurnTokens: four.map((r) => r.inputTokens + r.outputTokens),
+    dropTurnCostNull: four[2]!.costUsd === null,
+    dropTurnUsesMainLoopTokens: four[2]!.inputTokens === 150 && four[2]!.outputTokens === 40,
+    afterDropCostKnown: four[3]!.costUsd !== null,
+  });
+});
+
+/*
+ * Final-review I1: `/clear` (a `conversation_reset` frame, then a zero result) is stored as a zero
+ * turn whatever session id its result carries, so the next turn has a known cost and the thread
+ * total never carries a permanent `≥`.
+ */
+test("sdk-frames-clear-keeps-cost-known", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const { page, launched } = await chatApp();
+  const { chat, threadId } = await firstTurn(page, "sdk-clear-1");
+  const footnotes = chat.getByTestId("turn-usage");
+  const rows = () => usageRows(launched.dataDir).filter((r) => r.threadId === threadId);
+  await expect(footnotes.nth(0)).toHaveText(/^1\.2k tokens · \$0\.30/);
+
+  // `/clear` whose result carries a new session id.
+  await sendAndWait(chat, "sdk-clear-new", 2);
+  await expect(footnotes.nth(1)).toHaveText(/^0 tokens · \$0\.00/);
+  const two = rows();
+  expect(two).toHaveLength(2);
+  expect(two[1]!.costUsd).toBe(0);
+  expect(two[1]!.sessionId).not.toBe(two[0]!.sessionId);
+
+  await sendAndWait(chat, "sdk-clear-next", 3);
+  await expect(footnotes.nth(2)).toHaveText(/^500 tokens · \$0\.12/);
+  expect(rows()[2]!.sessionId).toBe(two[1]!.sessionId);
+
+  // `/clear` whose result keeps the session id.
+  await sendAndWait(chat, "sdk-clear-same", 4);
+  await expect(footnotes.nth(3)).toHaveText(/^0 tokens · \$0\.00/);
+  await sendAndWait(chat, "sdk-clear-next", 5);
+  await expect(footnotes.nth(4)).toHaveText(/^500 tokens · \$0\.12/);
+  const five = rows();
+  expect(five).toHaveLength(5);
+  expect(five.every((r) => r.costUsd !== null)).toBe(true);
+  // 1200 + 0 + 500 + 0 + 500 tokens; 0.30 + 0.12 + 0.12, every cost known: no `≥`.
+  await expect(chat.getByTestId("chat-usage")).toHaveText("2.2k tokens · $0.54", { timeout: UI_TIMEOUT_MS });
+  await screenshot(page, "sdk-frames-clear-keeps-cost-known", "after-two-clears");
+
+  evidence("sdk-frames-clear-keeps-cost-known", {
+    test: "sdk-frames-clear-keeps-cost-known",
+    turnsSent: 5,
+    usageRows: five.length,
+    perTurnCost: five.map((r) => r.costUsd),
+    clearTurnsZero: five[1]!.costUsd === 0 && five[3]!.costUsd === 0,
+    newIdAfterClear: five[1]!.sessionId !== five[0]!.sessionId,
+    sameIdAfterSecondClear: five[3]!.sessionId === five[2]!.sessionId,
+    unknownCostTurns: five.filter((r) => r.costUsd === null).length,
+    threadTotalHasNoPartialMark: true,
+  });
+});
+
+/** Waits for turn `n` (1-based) of `chat` to end in `state`. */
+async function turnEnded(chat: Locator, n: number, state: string): Promise<void> {
+  await expect(chat.locator("[data-turn-state]")).toHaveCount(n, { timeout: UI_TIMEOUT_MS });
+  await expect(chat.locator("[data-turn-state]").last()).toHaveAttribute("data-turn-state", state, {
+    timeout: UI_TIMEOUT_MS,
+  });
+}
+
+/*
+ * Final-review I3 and M1: raw `rate_limit_event` frames through the adapter's conversion (fraction
+ * to %, epoch seconds and ms, the plausibility window, `allowed_warning`, a block without a window),
+ * the store's keep/reset rules, the `unknown` block's expiry, a passed reset, and "as of" following
+ * an identical observation.
+ */
+test("sdk-frames-rate-limits", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const { page, launched } = await chatApp();
+  const dataDir = launched.dataDir;
+  const sentAt = Date.now();
+  const { chat } = await firstTurn(page, "sdk-rate-1");
+  // The panel in a split beside the chat, so later turns are sent with the panel visible.
+  await press(page, "Meta+Backslash");
+  await expect(draftPanels(page)).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  await page.keyboard.press("Meta+KeyU");
+  await expect(usagePanel(page)).toHaveAttribute("data-state", "ready", { timeout: UI_TIMEOUT_MS });
+  await expect(chat.getByTestId("composer-input")).toBeVisible();
+  const row = (w: string): Locator => page.locator(`[data-testid="usage-rate-limit"][data-window="${w}"]`);
+  const byWindow = () => Object.fromEntries(rateLimitRows(dataDir).map((r) => [r.window, r]));
+
+  const first = byWindow();
+  expect(Object.keys(first).sort()).toEqual(["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet", "unknown"]);
+  expect(first.five_hour!.status).toBe("warning");
+  expect(first.five_hour!.usedPct).toBeCloseTo(42, 6);
+  // Epoch seconds and epoch milliseconds both land as the right instant.
+  expect(Math.abs(Date.parse(first.five_hour!.resetsAt!) - (sentAt + 7_200_000))).toBeLessThan(RESET_SLACK_MS);
+  expect(first.seven_day!.usedPct).toBeCloseTo(81.5, 6);
+  expect(Math.abs(Date.parse(first.seven_day!.resetsAt!) - (sentAt + 172_800_000))).toBeLessThan(RESET_SLACK_MS);
+  // Utilization 1.7 is not a fraction, and a 2100 reset is implausible: both unknown.
+  expect(first.seven_day_opus!.usedPct).toBeNull();
+  expect(first.seven_day_opus!.resetsAt).toBeNull();
+  expect(first.seven_day_sonnet!.usedPct).toBeCloseTo(30, 6);
+  expect(first.unknown!.status).toBe("rejected");
+
+  await expect(row("five_hour")).toHaveAttribute("data-status", "warning", { timeout: UI_TIMEOUT_MS });
+  await expect(row("five_hour")).toContainText("42% used");
+  await expect(row("seven_day")).toContainText("82% used");
+  await expect(row("seven_day_opus")).toContainText("Allowed");
+  await expect(row("seven_day_opus").getByRole("meter")).toHaveCount(0);
+  await expect(row("seven_day_sonnet")).toContainText("30% used");
+  await expect(row("unknown")).toContainText("Rejected");
+  await screenshot(page, "sdk-frames-rate-limits", "raw-frames-converted");
+
+  // Past the block's reset time: the next observation drops it. A status change and a new window
+  // both clear the percent; the same window without a percent keeps it.
+  await sleep(Math.max(0, sentAt + UNKNOWN_BLOCK_RESET_MS + RESET_SLACK_MS - Date.now()));
+  await sendAndWait(chat, "sdk-rate-2", 2);
+  await expect(row("unknown")).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
+  const second = byWindow();
+  expect(second.unknown).toBeUndefined();
+  expect(second.five_hour!.status).toBe("allowed");
+  expect(second.five_hour!.usedPct).toBeNull();
+  expect(second.five_hour!.resetsAt).toBe(first.five_hour!.resetsAt);
+  expect(second.seven_day!.usedPct).toBeNull();
+  expect(second.seven_day!.resetsAt).not.toBe(first.seven_day!.resetsAt);
+  expect(second.seven_day_sonnet!.usedPct).toBeCloseTo(30, 6);
+  await expect(row("five_hour")).toHaveAttribute("data-status", "allowed", { timeout: UI_TIMEOUT_MS });
+  await expect(row("five_hour")).not.toContainText("% used");
+  await expect(row("five_hour").getByRole("meter")).toHaveCount(0);
+  await expect(row("seven_day")).not.toContainText("% used");
+  await expect(row("seven_day_sonnet")).toContainText("30% used");
+  await screenshot(page, "sdk-frames-rate-limits", "status-and-window-changes");
+
+  // Aged on disk: the 5-hour row observed 10 minutes ago, an opus window whose reset has passed,
+  // and an `unknown` block without a reset time observed 5 hours ago (kept), then 7 (expired).
+  const iso = (offsetMs: number) => new Date(Date.now() + offsetMs).toISOString();
+  writeDb(dataDir, [
+    { name: "age", sql: `UPDATE rate_limits SET observed_at = ? WHERE "window" = 'five_hour'`, params: [iso(-TEN_MINUTES_MS)] },
+    {
+      name: "passed",
+      sql: `UPDATE rate_limits SET used_pct = 90, resets_at = ? WHERE "window" = 'seven_day_opus'`,
+      params: [iso(-MINUTE_MS)],
+    },
+    {
+      name: "block",
+      sql: `INSERT INTO rate_limits (agent, "window", status, used_pct, resets_at, observed_at)
+        VALUES ('claude', 'unknown', 'rejected', NULL, NULL, ?)`,
+      params: [iso(-5 * HOUR_MS)],
+    },
+  ]);
+  // Any usage change recomputes the summary.
+  await sendAndWait(chat, "usage-basic", 3);
+  await expect(row("five_hour")).toContainText("as of 10 minutes ago", { timeout: UI_TIMEOUT_MS });
+  await expect(row("unknown")).toContainText("Rejected");
+  // A passed reset is not current: Unknown, with an empty meter, never "90% used".
+  await expect(row("seven_day_opus")).toHaveAttribute("data-status", "unknown");
+  await expect(row("seven_day_opus")).toContainText("Unknown");
+  await expect(row("seven_day_opus")).toContainText("Reset since last update");
+  await expect(row("seven_day_opus").getByRole("meter")).toHaveCount(0);
+  await screenshot(page, "sdk-frames-rate-limits", "aged-rows");
+
+  writeDb(dataDir, [
+    { name: "block-old", sql: `UPDATE rate_limits SET observed_at = ? WHERE "window" = 'unknown'`, params: [iso(-7 * HOUR_MS)] },
+  ]);
+  await sendAndWait(chat, "usage-basic", 4);
+  await expect(row("unknown")).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
+
+  // An identical observation and no usage (a failed turn with zero totals): only `observed_at`
+  // moves, by more than a minute, and that alone refreshes "as of".
+  await chat.getByTestId("composer-input").fill("sdk-rate-same");
+  await chat.getByTestId("composer-send").click();
+  await turnEnded(chat, 5, "failed");
+  await expect(row("five_hour")).not.toContainText("10 minutes ago", { timeout: UI_TIMEOUT_MS });
+  await expect(row("five_hour")).toContainText(/as of (now|\d+ seconds? ago)/);
+  const third = byWindow();
+  expect(third.unknown).toBeUndefined();
+  expect(third.five_hour!.usedPct).toBeNull();
+  expect(Date.now() - Date.parse(third.five_hour!.observedAt)).toBeLessThan(MINUTE_MS);
+  // The failed zero result leaves no usage row: 4 turns with usage, 5 turns.
+  expect(usageRows(dataDir)).toHaveLength(4);
+  await screenshot(page, "sdk-frames-rate-limits", "as-of-refreshed");
+
+  evidence("sdk-frames-rate-limits", {
+    test: "sdk-frames-rate-limits",
+    windowsFromRawFrames: Object.keys(first).sort(),
+    fractionToPercent: first.five_hour!.usedPct,
+    warningNormalised: first.five_hour!.status === "warning",
+    epochSecondsAndMsAgree: true,
+    implausibleDropped: first.seven_day_opus!.resetsAt === null && first.seven_day_opus!.usedPct === null,
+    windowlessAllowedSkipped: !("undefined" in first),
+    unknownBlockExpiredAtReset: second.unknown === undefined,
+    statusChangeClearsPct: second.five_hour!.usedPct === null,
+    newWindowClearsPct: second.seven_day!.usedPct === null,
+    sameWindowKeepsPct: second.seven_day_sonnet!.usedPct,
+    passedResetShownUnknown: true,
+    unknownBlockWithoutResetExpiresAfter6h: true,
+    identicalObservationRefreshesAsOf: true,
+  });
+});
+
+/*
+ * Final-review M2: a turn whose failed resume attempt also stored usage has two usage rows and is
+ * one turn (unknown-cost once), in the thread total (`thread_usage`) and in the panel.
+ */
+test("turns-count-distinct-turns", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const { page, seeded, dataDir } = await seededApp((tz, endDay) => [
+    {
+      project: "retry",
+      thread: "R",
+      title: "Retried",
+      model: "claude-sonnet-4-6",
+      at: localNoonIso(tz, endDay),
+      uncached: 100,
+      cacheRead: 0,
+      cacheWrite: 0,
+      output: 50,
+      costUsd: 0.5,
+      retryAttempt: { uncached: 40, cacheRead: 0, cacheWrite: 0, output: 10, costUsd: null },
+    },
+    {
+      project: "retry",
+      thread: "R",
+      title: "Retried",
+      model: "claude-sonnet-4-6",
+      at: localTimeIso(tz, endDay, 12, 30),
+      uncached: 200,
+      cacheRead: 0,
+      cacheWrite: 0,
+      output: 100,
+      costUsd: 0.25,
+    },
+  ]);
+  const threadId = seeded.threads.R!;
+  const stored = usageRows(dataDir).filter((r) => r.threadId === threadId);
+  expect(stored).toHaveLength(3);
+  expect(new Set(stored.map((r) => r.turnId)).size).toBe(2);
+  expect(threadUsageCounts(dataDir, threadId)).toEqual({ turns: 2, unknownCostTurns: 1 });
+  await openUsageFromSidebar(page);
+  // 150 + 50 + 300 tokens over two turns; one of them partly unknown.
+  await expect(tileSub(page, "today")).toHaveText("500 tokens · 2 turns", { timeout: UI_TIMEOUT_MS });
+  await expect(tileValue(page, "today")).toHaveText("≥ $0.75");
+  await screenshot(page, "turns-count-distinct-turns", "panel");
+  evidence("turns-count-distinct-turns", {
+    test: "turns-count-distinct-turns",
+    usageRows: stored.length,
+    distinctTurns: 2,
+    threadUsage: threadUsageCounts(dataDir, threadId),
+    tileTurns: 2,
+  });
+});
+
+/*
+ * Final-review M4: a back-fill that stops on a database error says so, instead of showing its
+ * partial totals as final. The queue's DELETE is made to fail, so every chunk and its skip fail.
+ */
+test("backfill-stopped-shows-partial", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const { page } = await seededApp(SMALL_SEED, {
+    before: (dataDir) =>
+      writeDb(dataDir, [
+        { name: "queue", sql: "INSERT INTO usage_backfill_queue (msg_rowid) SELECT MIN(rowid) FROM messages", params: [] },
+        {
+          name: "stuck",
+          sql: `CREATE TRIGGER e2e_backfill_stuck BEFORE DELETE ON usage_backfill_queue
+            BEGIN SELECT RAISE(ABORT, 'e2e: back-fill stuck'); END`,
+          params: [],
+        },
+      ]),
+  });
+  await openUsageFromSidebar(page);
+  await expect(page.getByTestId("usage-partial")).toHaveText("computing failed — partial", {
+    timeout: BACKFILL_TIMEOUT_MS,
+  });
+  await expect(page.getByTestId("usage-computing")).toHaveCount(0);
+  await screenshot(page, "backfill-stopped-shows-partial", "partial");
+  evidence("backfill-stopped-shows-partial", {
+    test: "backfill-stopped-shows-partial",
+    partialShown: true,
+    computingCleared: true,
   });
 });
 
@@ -1072,14 +1430,14 @@ test("usage-ignores-claude-transcripts", async () => {
 });
 
 /** `db/usage.ts`'s `totalsColumns`, verbatim, so the plans below are the repository's own SQL. */
-const totalsColumns = (p: string, cond = "1") => `
-  COUNT(CASE WHEN ${cond} THEN u.at_ms END) AS ${p}turns,
+const totalsColumns = (p: string, cond = "1", turn = "u.turn_id") => `
+  COUNT(DISTINCT CASE WHEN ${cond} THEN ${turn} END) AS ${p}turns,
   COALESCE(SUM(CASE WHEN ${cond} THEN u.input_tokens END), 0) AS ${p}inp,
   COALESCE(SUM(CASE WHEN ${cond} THEN u.output_tokens END), 0) AS ${p}outp,
   COALESCE(SUM(CASE WHEN ${cond} THEN u.cache_read_tokens END), 0) AS ${p}cread,
   COALESCE(SUM(CASE WHEN ${cond} AND u.cache_read_tokens IS NOT NULL THEN u.input_tokens END), 0) AS ${p}cknown,
   SUM(CASE WHEN ${cond} THEN u.cost_usd END) AS ${p}cost,
-  COUNT(CASE WHEN ${cond} AND u.cost_usd IS NULL THEN u.at_ms END) AS ${p}unk`;
+  COUNT(DISTINCT CASE WHEN ${cond} AND u.cost_usd IS NULL THEN ${turn} END) AS ${p}unk`;
 const TOTAL_KEYS = 7;
 
 test("query-plans-use-usage-indexes", async () => {
@@ -1127,8 +1485,9 @@ test("query-plans-use-usage-indexes", async () => {
     },
     {
       name: "byModel",
-      sql: `SELECT u.agent AS agent, u.model AS model, ${totalsColumns("")}
-      FROM usage_models u WHERE u.at_ms >= ? AND u.at_ms < ?
+      sql: `SELECT u.agent AS agent, u.model AS model, ${totalsColumns("", "1", "t.turn_id")}
+      FROM usage_models u JOIN usage_turns t ON t.thread_id = u.thread_id AND t.seq = u.seq
+      WHERE u.at_ms >= ? AND u.at_ms < ?
       GROUP BY u.agent, u.model`,
       params: [startOf(-29), end],
     },

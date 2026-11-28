@@ -257,7 +257,49 @@ const usageFor = (ctx: TurnContext, fixture: Fixture, sessionId: string): AgentE
   };
 };
 
-export const makeScriptedAdapter = (fixturesDir: string): AgentAdapter => {
+/** Plays raw SDK frames through the Claude adapter's own mapping (`replaySdkFrames`). */
+export type SdkReplay = (
+  ctx: TurnContext,
+  frames: ReadonlyArray<unknown>,
+) => Stream.Stream<AgentEvent, AgentError>;
+
+export interface ScriptedAdapterOptions {
+  /** Runs `sdkFrames` fixtures; without it such a fixture fails the turn. */
+  readonly sdkReplay?: SdkReplay;
+}
+
+const NOW_PLACEHOLDER = /^\{\{now([+-]\d+)(s|ms)\}\}$/;
+const NEW_SESSION_SUFFIX = "-new";
+const MS_PER_SECOND = 1000;
+
+/** `sdkFrames` with their placeholders filled (see the fixture schema). */
+const fillFrames = (
+  frames: ReadonlyArray<unknown>,
+  sessionId: string,
+  newSessionId: string,
+  nowMs: number,
+): unknown[] => {
+  const fill = (v: unknown): unknown => {
+    if (typeof v === "string") {
+      if (v === "{{sessionId}}") return sessionId;
+      if (v === "{{newSessionId}}") return newSessionId;
+      const now = NOW_PLACEHOLDER.exec(v);
+      if (now !== null) {
+        const ms = nowMs + Number(now[1]) * (now[2] === "s" ? MS_PER_SECOND : 1);
+        return now[2] === "s" ? Math.floor(ms / MS_PER_SECOND) : ms;
+      }
+      return v;
+    }
+    if (Array.isArray(v)) return v.map(fill);
+    if (typeof v === "object" && v !== null) {
+      return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x)]));
+    }
+    return v;
+  };
+  return frames.map(fill);
+};
+
+export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOptions = {}): AgentAdapter => {
   const running = new Map<string, Deferred.Deferred<void>>();
 
   const stepStream = (
@@ -350,6 +392,23 @@ export const makeScriptedAdapter = (fixturesDir: string): AgentAdapter => {
         }
         // A fresh session is named after the turn that opened it, so a replacement differs.
         const sessionId = ctx.resumeSessionId ?? `${SCRIPTED_SESSION_PREFIX}${ctx.turnId}`;
+        const done = Effect.sync(() => {
+          if (running.get(ctx.threadId) === stop) running.delete(ctx.threadId);
+        });
+        if (fixture.sdkFrames !== undefined) {
+          const replay = opts.sdkReplay;
+          if (replay === undefined) {
+            yield* done;
+            return yield* Effect.fail(new AgentError({ message: "sdkFrames need the SDK replay" }));
+          }
+          const frames = fillFrames(
+            fixture.sdkFrames,
+            sessionId,
+            `${SCRIPTED_SESSION_PREFIX}${ctx.turnId}${NEW_SESSION_SUFFIX}`,
+            Date.now(),
+          );
+          return replay(ctx, frames).pipe(Stream.interruptWhen(Deferred.await(stop)), Stream.ensuring(done));
+        }
         const attachments = yield* describeAttachments(ctx.input.attachments);
         const vars = {
           cwd: ctx.cwd,
@@ -381,11 +440,7 @@ export const makeScriptedAdapter = (fixturesDir: string): AgentAdapter => {
           Stream.concat(tail),
           Stream.takeUntil((event) => event.type === "turn-failed"),
           Stream.interruptWhen(Deferred.await(stop)),
-          Stream.ensuring(
-            Effect.sync(() => {
-              if (running.get(ctx.threadId) === stop) running.delete(ctx.threadId);
-            }),
-          ),
+          Stream.ensuring(done),
         );
       }),
     );

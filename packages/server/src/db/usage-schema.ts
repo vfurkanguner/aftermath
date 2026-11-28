@@ -180,6 +180,56 @@ export const USAGE_DDL: ReadonlyArray<string> = [
   `INSERT INTO usage_backfill_queue (msg_rowid) SELECT rowid FROM messages WHERE type = 'usage'`,
 ];
 
+/** True when another row of `NEW`'s turn is already stored (`usage_turns_turn`). */
+const otherRowOfTurn = (extra = "") => `EXISTS (SELECT 1 FROM usage_turns x
+      WHERE x.thread_id = NEW.thread_id AND x.turn_id = NEW.turn_id AND x.seq <> NEW.seq${extra})`;
+
+/**
+ * Migration `0007_usage_turns`: `turns` counts DISTINCT turns. A turn whose failed resume attempt
+ * also stored usage has two `usage_turns` rows; it is one turn, and unknown-cost once when either
+ * row's cost is unknown (the footnote merges both rows the same way). The tiles' covering index
+ * gains `turn_id` (their `COUNT(DISTINCT turn_id)` stays index-only), By-model's gains the row
+ * key it joins `usage_turns` on, `thread_usage`'s trigger
+ * counts a turn on its first row only, and `thread_usage` is rebuilt from `usage_turns`.
+ */
+export const USAGE_TURNS_DDL: ReadonlyArray<string> = [
+  `DROP INDEX usage_turns_at`,
+  `CREATE INDEX usage_turns_at ON usage_turns(at_ms, project_id, thread_id, turn_id, input_tokens, output_tokens, cache_read_tokens, cost_usd)`,
+  // By-model reads its turn id from the turn's row: the model rows' key rides in the index.
+  `DROP INDEX usage_models_at`,
+  `CREATE INDEX usage_models_at ON usage_models(at_ms, agent, model, input_tokens, output_tokens, cache_read_tokens, cost_usd, thread_id, seq)`,
+  // The trigger's "another row of this turn" lookup.
+  `CREATE INDEX usage_turns_turn ON usage_turns(thread_id, turn_id, cost_usd)`,
+  `DROP TRIGGER usage_turns_ai`,
+  `CREATE TRIGGER usage_turns_ai AFTER INSERT ON usage_turns BEGIN
+    INSERT INTO thread_usage (thread_id, turns, input_tokens, output_tokens, cache_read_tokens,
+      cache_known_input_tokens, cost_usd, unknown_cost_turns)
+    VALUES (NEW.thread_id,
+      CASE WHEN ${otherRowOfTurn()} THEN 0 ELSE 1 END,
+      NEW.input_tokens, NEW.output_tokens, COALESCE(NEW.cache_read_tokens, 0),
+      CASE WHEN NEW.cache_read_tokens IS NULL THEN 0 ELSE NEW.input_tokens END,
+      NEW.cost_usd,
+      CASE WHEN NEW.cost_usd IS NULL AND NOT ${otherRowOfTurn(" AND x.cost_usd IS NULL")} THEN 1 ELSE 0 END)
+    ON CONFLICT(thread_id) DO UPDATE SET
+      turns = turns + excluded.turns,
+      input_tokens = input_tokens + excluded.input_tokens,
+      output_tokens = output_tokens + excluded.output_tokens,
+      cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
+      cache_known_input_tokens = cache_known_input_tokens + excluded.cache_known_input_tokens,
+      cost_usd = CASE WHEN excluded.cost_usd IS NULL THEN cost_usd
+        ELSE COALESCE(cost_usd, 0) + excluded.cost_usd END,
+      unknown_cost_turns = unknown_cost_turns + excluded.unknown_cost_turns;
+  END`,
+  `DELETE FROM thread_usage`,
+  `INSERT INTO thread_usage (thread_id, turns, input_tokens, output_tokens, cache_read_tokens,
+      cache_known_input_tokens, cost_usd, unknown_cost_turns)
+    SELECT thread_id, COUNT(DISTINCT turn_id), SUM(input_tokens), SUM(output_tokens),
+      SUM(COALESCE(cache_read_tokens, 0)),
+      SUM(CASE WHEN cache_read_tokens IS NULL THEN 0 ELSE input_tokens END),
+      SUM(cost_usd), COUNT(DISTINCT CASE WHEN cost_usd IS NULL THEN turn_id END)
+    FROM usage_turns GROUP BY thread_id`,
+];
+
 /** Usage rows projected per back-fill transaction (each one holds the connection briefly). */
 export const USAGE_BACKFILL_CHUNK = 32;
 

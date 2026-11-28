@@ -67,16 +67,18 @@ const TOTAL_KEYS = ["turns", "inp", "outp", "cread", "cknown", "cost", "unk"] as
 
 /**
  * The seven aggregate columns over `u` rows matching `cond`, aliased `<p>turns`, `<p>inp`, …
- * Works under a LEFT JOIN too (no row: zero turns, NULL cost).
+ * Works under a LEFT JOIN too (no row: zero turns, NULL cost). `turns` and `unk` count DISTINCT
+ * turns (`turn` names the turn id; turn ids are UUIDs): a turn whose failed resume attempt also
+ * stored usage has two rows and is still one turn, unknown-cost when either row is.
  */
-const totalsColumns = (p: string, cond = "1") => `
-  COUNT(CASE WHEN ${cond} THEN u.at_ms END) AS ${p}turns,
+const totalsColumns = (p: string, cond = "1", turn = "u.turn_id") => `
+  COUNT(DISTINCT CASE WHEN ${cond} THEN ${turn} END) AS ${p}turns,
   COALESCE(SUM(CASE WHEN ${cond} THEN u.input_tokens END), 0) AS ${p}inp,
   COALESCE(SUM(CASE WHEN ${cond} THEN u.output_tokens END), 0) AS ${p}outp,
   COALESCE(SUM(CASE WHEN ${cond} THEN u.cache_read_tokens END), 0) AS ${p}cread,
   COALESCE(SUM(CASE WHEN ${cond} AND u.cache_read_tokens IS NOT NULL THEN u.input_tokens END), 0) AS ${p}cknown,
   SUM(CASE WHEN ${cond} THEN u.cost_usd END) AS ${p}cost,
-  COUNT(CASE WHEN ${cond} AND u.cost_usd IS NULL THEN u.at_ms END) AS ${p}unk`;
+  COUNT(DISTINCT CASE WHEN ${cond} AND u.cost_usd IS NULL THEN ${turn} END) AS ${p}unk`;
 
 const readTotals = (row: Row, p = ""): UsageTotals => {
   const [turns, inp, outp, cread, cknown, cost, unk] = TOTAL_KEYS.map((k) => row[`${p}${k}`]);
@@ -172,8 +174,10 @@ export const byProject = (start: number, end: number) =>
 export const byModel = (start: number, end: number) =>
   Effect.gen(function* () {
     const rows = yield* query(
-      `SELECT u.agent AS agent, u.model AS model, ${totalsColumns("")}
-      FROM usage_models u WHERE u.at_ms >= ? AND u.at_ms < ?
+      // The turn id comes from the turn's own row (a primary-key lookup per model row).
+      `SELECT u.agent AS agent, u.model AS model, ${totalsColumns("", "1", "t.turn_id")}
+      FROM usage_models u JOIN usage_turns t ON t.thread_id = u.thread_id AND t.seq = u.seq
+      WHERE u.at_ms >= ? AND u.at_ms < ?
       GROUP BY u.agent, u.model`,
       [start, end],
     );
@@ -231,40 +235,68 @@ export const baselineFor = (threadId: string, sessionId: string) =>
 
 /** A window's row is dropped this long after it resets (after it was observed, without a reset time). */
 const RATE_LIMIT_KEEP_DAYS = 30;
-const RATE_LIMIT_EXPIRED = `julianday(COALESCE(resets_at, observed_at)) < julianday('now', '-${RATE_LIMIT_KEEP_DAYS} days')`;
+/** The window a `rejected` observation without a window type is stored under. */
+const UNKNOWN_WINDOW = "unknown";
+/** An `unknown`-window block without a reset time is dropped this long after it was observed. */
+const UNKNOWN_BLOCK_KEEP_HOURS = 6;
+/**
+ * Expired rows. An `unknown`-window block (`rejected` without a window type) ends at its reset
+ * time, or `UNKNOWN_BLOCK_KEEP_HOURS` after it was observed without one: later observations
+ * always name their window, so nothing else would ever clear it. Every other window is kept
+ * `RATE_LIMIT_KEEP_DAYS` past its reset (or observation).
+ */
+const RATE_LIMIT_EXPIRED = `(CASE WHEN "window" = '${UNKNOWN_WINDOW}' AND status = 'rejected'
+  THEN julianday(COALESCE(resets_at, datetime(observed_at, '+${UNKNOWN_BLOCK_KEEP_HOURS} hours'))) < julianday('now')
+  ELSE julianday(COALESCE(resets_at, observed_at)) < julianday('now', '-${RATE_LIMIT_KEEP_DAYS} days') END)`;
+/**
+ * An identical observation this much newer than the stored one still notifies watchers, so the
+ * panel's "as of" follows the minute ticker instead of freezing at the first observation.
+ */
+const OBSERVED_REFRESH_MS = 60_000;
+
+const RATE_ROW = `SELECT status, used_pct AS usedPct, resets_at AS resetsAt, observed_at AS observedAt
+  FROM rate_limits WHERE agent = ? AND "window" = ?`;
 
 /**
- * Stores an observation. A known `used_pct` / `resets_at` is never overwritten with NULL (an
- * observation may omit them). True when the stored status, percent or reset time changed (a
- * repeated identical observation only refreshes `observed_at`). Also drops expired windows.
+ * Stores an observation. A known `resets_at` is never overwritten with NULL (an observation may
+ * omit it). A known `used_pct` is kept only for the same window: same status, no new reset
+ * time, and a stored reset time that has not passed; otherwise it becomes NULL, so a status
+ * change never reads "Allowed · 100% used". True when the stored status, percent or reset time
+ * changed, the row expired, or `observed_at` moved by `OBSERVED_REFRESH_MS` or more. Also drops
+ * expired windows.
  */
 export const upsertRateLimit = (agent: AgentIdType, signal: RateLimitSignal, observedAt: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     return yield* sql.withTransaction(
       Effect.gen(function* () {
-        const before = yield* query(
-          `SELECT status, used_pct AS usedPct, resets_at AS resetsAt FROM rate_limits
-          WHERE agent = ? AND "window" = ?`,
-          [agent, signal.window],
-        );
+        const before = yield* query(RATE_ROW, [agent, signal.window]);
         yield* query(
           `INSERT INTO rate_limits (agent, "window", status, used_pct, resets_at, observed_at)
           VALUES (?, ?, ?, ?, ?, ?)
           ON CONFLICT(agent, "window") DO UPDATE SET status = excluded.status,
-            used_pct = COALESCE(excluded.used_pct, used_pct),
-            resets_at = COALESCE(excluded.resets_at, resets_at),
+            used_pct = CASE
+              WHEN excluded.used_pct IS NOT NULL THEN excluded.used_pct
+              WHEN excluded.status = rate_limits.status
+                AND (excluded.resets_at IS NULL OR excluded.resets_at = rate_limits.resets_at)
+                AND (rate_limits.resets_at IS NULL OR julianday(rate_limits.resets_at) > julianday('now'))
+                THEN rate_limits.used_pct
+            END,
+            resets_at = COALESCE(excluded.resets_at, rate_limits.resets_at),
             observed_at = excluded.observed_at`,
           // `null` binds as SQL NULL.
           [agent, signal.window, signal.status, signal.usedPct, signal.resetsAt, observedAt],
         );
         yield* query(`DELETE FROM rate_limits WHERE ${RATE_LIMIT_EXPIRED}`, []);
+        const after = yield* query(RATE_ROW, [agent, signal.window]);
         const old = before[0];
-        if (old === undefined) return true;
+        const now = after[0];
+        if (old === undefined || now === undefined) return old !== now;
         return (
-          old.status !== signal.status ||
-          (signal.usedPct !== null && numOrNull(old.usedPct) !== signal.usedPct) ||
-          (signal.resetsAt !== null && old.resetsAt !== signal.resetsAt)
+          old.status !== now.status ||
+          numOrNull(old.usedPct) !== numOrNull(now.usedPct) ||
+          old.resetsAt !== now.resetsAt ||
+          Date.parse(String(now.observedAt)) - Date.parse(String(old.observedAt)) >= OBSERVED_REFRESH_MS
         );
       }),
     );

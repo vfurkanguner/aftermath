@@ -1,0 +1,27 @@
+{
+  "steps": [],
+  "sdkFrames": [
+    {
+      "type": "rate_limit_event",
+      "rate_limit_info": { "status": "allowed", "rateLimitType": "five_hour" },
+      "uuid": "0b6f2b1e-6c55-4b52-9d65-0e6b7a1c0221",
+      "session_id": "{{sessionId}}"
+    },
+    {
+      "type": "result",
+      "subtype": "error_during_execution",
+      "duration_ms": 30,
+      "duration_api_ms": 0,
+      "is_error": true,
+      "num_turns": 0,
+      "stop_reason": null,
+      "total_cost_usd": 0,
+      "usage": { "input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "service_tier": "standard" },
+      "modelUsage": {},
+      "permission_denials": [],
+      "errors": ["Rate limit observed; no model call (e2e)"],
+      "uuid": "0b6f2b1e-6c55-4b52-9d65-0e6b7a1c0222",
+      "session_id": "{{sessionId}}"
+    }
+  ]
+}

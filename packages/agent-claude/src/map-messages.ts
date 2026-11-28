@@ -48,10 +48,14 @@ export interface MapState {
    * failed turn can drop the copy of its own error text (shown on `turn-failed`).
    */
   pendingText: AgentEvent[];
-  /** The previous turn's cumulative snapshot for the resumed session (`TurnContext.usageBaseline`). */
-  readonly usageBaseline: UsageSnapshot | null;
-  /** True when this `query()` resumes a session: its totals then start from the transcript's. */
-  readonly resumed: boolean;
+  /**
+   * The snapshot the next result differences against: the previous turn's
+   * (`TurnContext.usageBaseline`), then each emitted result's own, so a second result inside
+   * one `query()` (streaming input) is differenced against the first.
+   */
+  usageBaseline: UsageSnapshot | null;
+  /** True when the totals continue from earlier ones: a resumed session, or after a result. */
+  resumed: boolean;
   /** Set by a `conversation_reset` frame (`/clear` and the like): the running totals restarted. */
   conversationReset: boolean;
 }
@@ -164,24 +168,43 @@ const canonicalRows = (
   return [...out.values()];
 };
 
+const isZeroSnapshot = (s: UsageSnapshot): boolean =>
+  (s.costUsd === null || s.costUsd === 0) &&
+  s.models.every(
+    (r) =>
+      r.inputTokens === 0 &&
+      r.outputTokens === 0 &&
+      r.cacheReadTokens === 0 &&
+      r.cacheCreationTokens === 0 &&
+      (r.costUsd === null || r.costUsd === 0),
+  );
+
 /**
  * The turn's own usage. `total_cost_usd` and `modelUsage` are running totals of the session, so
- * the turn is their difference against the previous turn's snapshot (`differenceUsage`). `null`
- * when the turn used nothing: the zeroed result of a startup failure (e.g. a stale resume,
- * which the engine then retries) is not recorded.
+ * the turn is their difference against the previous snapshot (`differenceUsage`).
+ *
+ * `null` in two cases only:
+ * - a failed result whose totals are all zero: the startup failure of a stale resume, which the
+ *   engine retries fresh (the failed attempt must leave no row and no baseline);
+ * - a differenced turn that used nothing (its snapshot equals the stored baseline).
+ *
+ * A restart (a fresh session, a new id, `/clear`) or a fallback (totals that dropped without a
+ * clear restart, or a resume without a baseline) is always emitted, even with zero usage: its
+ * `cumulative` is the next turn's baseline. Dropping it would leave a stale baseline behind.
  */
-const usageEvent = (msg: SDKResultMessage, state: MapState): AgentEvent | null => {
+const usageEvent = (msg: SDKResultMessage, state: MapState, failed: boolean): AgentEvent | null => {
   const modelUsage: Record<string, ModelUsage> = msg.modelUsage ?? {};
   const current: UsageSnapshot = {
     sessionId: msg.session_id,
     costUsd: cost(msg.total_cost_usd),
     models: snapshotModels(modelUsage),
   };
+  if (failed && isZeroSnapshot(current)) return null;
   const u = msg.usage;
   const cacheRead = count(u.cache_read_input_tokens ?? 0);
   const cacheWrite = count(u.cache_creation_input_tokens ?? 0);
   // Only a clear restart resets the difference: a fresh session (not resumed, or a new id) or a
-  // `conversation_reset` frame this turn. Any other drop gives clamped tokens and an unknown cost.
+  // `conversation_reset` frame this turn. Any other drop gives the main-loop tokens, cost unknown.
   const turn = differenceUsage(
     current,
     state.usageBaseline,
@@ -195,7 +218,6 @@ const usageEvent = (msg: SDKResultMessage, state: MapState): AgentEvent | null =
     },
     state.conversationReset,
   );
-  // A differenced cost is non-negative (a drop yields an unknown cost); guarded anyway.
   const models = canonicalRows(turn.models, modelUsage);
   let inputTokens = 0;
   let outputTokens = 0;
@@ -207,8 +229,10 @@ const usageEvent = (msg: SDKResultMessage, state: MapState): AgentEvent | null =
     cacheReadTokens += r.cacheReadTokens;
     cacheCreationTokens += r.cacheCreationTokens;
   }
+  // A differenced cost is non-negative (a drop yields an unknown cost); guarded anyway.
   const costUsd = turn.costKnown ? cost(turn.costUsd) : null;
   if (
+    turn.basis === "difference" &&
     inputTokens === 0 &&
     outputTokens === 0 &&
     cacheReadTokens === 0 &&
@@ -217,6 +241,10 @@ const usageEvent = (msg: SDKResultMessage, state: MapState): AgentEvent | null =
   ) {
     return null;
   }
+  // The next result of this `query()` continues from these totals.
+  state.usageBaseline = current;
+  state.resumed = true;
+  state.conversationReset = false;
   return {
     type: "usage",
     inputTokens,
@@ -437,7 +465,7 @@ export const mapSdkMessage = (msg: SDKMessage, state: MapState): AgentEvent[] =>
         events.push(pending);
       }
       state.pendingText = [];
-      const usage = usageEvent(msg, state);
+      const usage = usageEvent(msg, state, failed);
       if (usage !== null) events.push(usage);
       events.push(failed ? { type: "turn-failed", message: failure } : { type: "turn-completed" });
       break;

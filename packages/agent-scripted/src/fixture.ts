@@ -127,6 +127,15 @@ export const Fixture = Schema.Struct({
   usage: Schema.optionalKey(FixtureUsage),
   /** Cumulative session totals; wins over `usage` when both are set. */
   cumulativeUsage: Schema.optionalKey(FixtureCumulativeUsage),
+  /**
+   * Raw Claude Agent SDK messages (`SDKMessage` shapes: `assistant`, `stream_event`,
+   * `rate_limit_event`, `conversation_reset`, `result`), replayed through the Claude adapter's
+   * own mapping instead of `steps` and every other usage field. String placeholders, replaced
+   * before the replay: `{{sessionId}}` (the turn's session, as for `steps`), `{{newSessionId}}`
+   * (a session id this turn starts, e.g. after `/clear`), and `{{now+Ns}}` / `{{now+Nms}}`
+   * (a JSON number: now plus N seconds, as epoch seconds or epoch ms; N may be negative).
+   */
+  sdkFrames: Schema.optionalKey(Schema.Array(Schema.Json)),
   /** Rate-limit signals, emitted right after `session`. */
   rateLimits: Schema.optionalKey(Schema.Array(FixtureRateLimit)),
   /** End the stream with no `turn-completed` (usage only): the engine must still close the turn. */

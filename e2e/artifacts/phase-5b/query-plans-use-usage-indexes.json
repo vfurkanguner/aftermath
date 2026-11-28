@@ -2,6 +2,12 @@
   "test": "query-plans-use-usage-indexes",
   "plans": {
     "tiles": [
+      "USE TEMP B-TREE FOR count(DISTINCT)",
+      "USE TEMP B-TREE FOR count(DISTINCT)",
+      "USE TEMP B-TREE FOR count(DISTINCT)",
+      "USE TEMP B-TREE FOR count(DISTINCT)",
+      "USE TEMP B-TREE FOR count(DISTINCT)",
+      "USE TEMP B-TREE FOR count(DISTINCT)",
       "SEARCH u USING COVERING INDEX usage_turns_at (at_ms>? AND at_ms<?)"
     ],
     "daily": [
@@ -10,23 +16,32 @@
       "SCAN d",
       "SEARCH u USING COVERING INDEX usage_turns_at (at_ms>? AND at_ms<?) LEFT-JOIN",
       "USE TEMP B-TREE FOR GROUP BY",
+      "USE TEMP B-TREE FOR count(DISTINCT)",
+      "USE TEMP B-TREE FOR count(DISTINCT)",
       "USE TEMP B-TREE FOR ORDER BY"
     ],
     "byProject": [
       "CO-ROUTINE g",
       "SEARCH u USING COVERING INDEX usage_turns_at (at_ms>? AND at_ms<?)",
       "USE TEMP B-TREE FOR GROUP BY",
+      "USE TEMP B-TREE FOR count(DISTINCT)",
+      "USE TEMP B-TREE FOR count(DISTINCT)",
       "SCAN g",
       "SEARCH p USING INDEX sqlite_autoindex_projects_1 (id=?)"
     ],
     "byModel": [
       "SEARCH u USING COVERING INDEX usage_models_at (at_ms>? AND at_ms<?)",
-      "USE TEMP B-TREE FOR GROUP BY"
+      "SEARCH t USING INDEX sqlite_autoindex_usage_turns_1 (thread_id=? AND seq=?)",
+      "USE TEMP B-TREE FOR GROUP BY",
+      "USE TEMP B-TREE FOR count(DISTINCT)",
+      "USE TEMP B-TREE FOR count(DISTINCT)"
     ],
     "topThreads": [
       "CO-ROUTINE g",
       "SEARCH u USING COVERING INDEX usage_turns_at (at_ms>? AND at_ms<?)",
       "USE TEMP B-TREE FOR GROUP BY",
+      "USE TEMP B-TREE FOR count(DISTINCT)",
+      "USE TEMP B-TREE FOR count(DISTINCT)",
       "USE TEMP B-TREE FOR ORDER BY",
       "SCAN g",
       "SEARCH t USING INDEX sqlite_autoindex_threads_1 (id=?)",

@@ -75,6 +75,11 @@ export const UsageSummary = Schema.Struct({
    * one-time back-fill after an upgrade, in the background): every total may still grow.
    */
   computing: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Present and true when that back-fill stopped on a database error: totals miss the usage
+   * still queued (it is retried on the next start), so they are partial, not final.
+   */
+  partial: Schema.optionalKey(Schema.Boolean),
 });
 export type UsageSummary = typeof UsageSummary.Type;
 

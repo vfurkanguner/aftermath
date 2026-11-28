@@ -1,4 +1,4 @@
-import { makeClaudeAdapter } from "@aftermath/agent-claude";
+import { makeClaudeAdapter, replaySdkFrames } from "@aftermath/agent-claude";
 import { makeScriptedAdapter } from "@aftermath/agent-scripted";
 import type { AgentAdapter, AgentId, AgentInfo } from "@aftermath/contracts";
 import { Context, Effect, Layer } from "effect";
@@ -18,7 +18,10 @@ export const agentRegistryLayer = (scriptedAgentDir: string | undefined) =>
     AgentRegistry,
     Effect.sync(() => {
       const claude =
-        scriptedAgentDir === undefined ? makeClaudeAdapter() : makeScriptedAdapter(scriptedAgentDir);
+        scriptedAgentDir === undefined
+          ? makeClaudeAdapter()
+          : // E2E only: `sdkFrames` fixtures replay raw SDK messages through the Claude mapping.
+            makeScriptedAdapter(scriptedAgentDir, { sdkReplay: replaySdkFrames });
       console.error(`[server] agent claude: ${scriptedAgentDir === undefined ? "sdk" : "scripted"}`);
       const adapters: Record<AgentId, AgentAdapter> = { claude };
       return AgentRegistry.of({

@@ -1,0 +1,28 @@
+{
+  "steps": [],
+  "sdkFrames": [
+    {
+      "type": "conversation_reset",
+      "new_conversation_id": "6e2d7b0f-3a4c-4d8e-9f0a-1b2c3d4e5f60",
+      "uuid": "0b6f2b1e-6c55-4b52-9d65-0e6b7a1c0121",
+      "session_id": "{{sessionId}}",
+      "trigger": "clear"
+    },
+    {
+      "type": "result",
+      "subtype": "success",
+      "duration_ms": 40,
+      "duration_api_ms": 0,
+      "is_error": false,
+      "num_turns": 0,
+      "result": "",
+      "stop_reason": null,
+      "total_cost_usd": 0,
+      "usage": { "input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "service_tier": "standard" },
+      "modelUsage": {},
+      "permission_denials": [],
+      "uuid": "0b6f2b1e-6c55-4b52-9d65-0e6b7a1c0122",
+      "session_id": "{{sessionId}}"
+    }
+  ]
+}

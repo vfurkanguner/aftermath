@@ -8,43 +8,43 @@
     "models": 3,
     "seed": 5
   },
-  "seededTurns30d": 3190,
+  "seededTurns30d": 3193,
   "queryMs": [
-    11.691874999999982,
-    5.703624999999988,
-    3.4639170000000377,
-    2.433166999999912,
-    5.790915999999925,
-    2.3442079999999805,
-    3.240583000000015,
-    2.4650830000000497,
-    3.2051660000000766,
-    2.4012910000000147
+    11.592375000000004,
+    4.128874999999994,
+    5.065958000000023,
+    4.058249999999987,
+    5.185625000000016,
+    3.983249999999998,
+    5.297665999999992,
+    4.071790999999962,
+    5.187749999999994,
+    4.075457999999969
   ],
-  "queryMaxMs": 11.691874999999982,
+  "queryMaxMs": 11.592375000000004,
   "opens": [
     {
-      "openMs": 24.800000071525574,
+      "openMs": 24.5,
       "longTaskMaxMs": 0
     },
     {
-      "openMs": 12.199999928474426,
+      "openMs": 15.299999952316284,
       "longTaskMaxMs": 0
     },
     {
-      "openMs": 15.5,
+      "openMs": 18,
       "longTaskMaxMs": 0
     },
     {
-      "openMs": 15.600000023841858,
+      "openMs": 16,
       "longTaskMaxMs": 0
     },
     {
-      "openMs": 11.300000071525574,
+      "openMs": 15.100000023841858,
       "longTaskMaxMs": 0
     }
   ],
-  "openMedianMs": 15.5,
+  "openMedianMs": 16,
   "openLongTaskMaxMs": 0,
   "conditions": {
     "windowMode": "hidden",
@@ -55,92 +55,92 @@
   },
   "machine": {
     "before": {
-      "at": "2026-11-28T00:32:18.410Z",
+      "at": "2026-11-28T01:46:22.583Z",
       "loadAvg": [
-        18.68,
-        14.68,
-        11.42
+        4.31,
+        3.75,
+        3.48
       ],
       "top": [
         {
-          "cpuPct": 312.5,
+          "cpuPct": 227,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 220.4,
+          "cpuPct": 91.5,
           "name": "node"
         },
         {
-          "cpuPct": 55.8,
-          "name": "rustc"
+          "cpuPct": 2.7,
+          "name": "WindowServer"
         },
         {
-          "cpuPct": 53.2,
+          "cpuPct": 2.7,
           "name": "node"
         },
         {
-          "cpuPct": 51.8,
-          "name": "Electron Helper (Renderer)"
+          "cpuPct": 1.7,
+          "name": "claude"
         }
       ]
     },
     "afterQueries": {
-      "at": "2026-11-28T00:32:19.659Z",
+      "at": "2026-11-28T01:46:23.206Z",
       "loadAvg": [
-        18.47,
-        14.7,
-        11.45
+        4.31,
+        3.75,
+        3.48
       ],
       "top": [
         {
-          "cpuPct": 262.4,
+          "cpuPct": 110.7,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 118.7,
-          "name": "node"
-        },
-        {
-          "cpuPct": 50.8,
-          "name": "rustc"
-        },
-        {
-          "cpuPct": 33.8,
+          "cpuPct": 41.7,
           "name": "Electron Helper (Renderer)"
         },
         {
-          "cpuPct": 33.6,
+          "cpuPct": 37.2,
           "name": "Electron Helper"
+        },
+        {
+          "cpuPct": 23.6,
+          "name": "WindowServer"
+        },
+        {
+          "cpuPct": 21.1,
+          "name": "node"
         }
       ]
     },
     "afterOpens": {
-      "at": "2026-11-28T00:32:21.493Z",
+      "at": "2026-11-28T01:46:24.284Z",
       "loadAvg": [
-        18.47,
-        14.7,
-        11.45
+        4.31,
+        3.75,
+        3.48
       ],
       "top": [
         {
-          "cpuPct": 370.3,
+          "cpuPct": 183.1,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 157.1,
-          "name": "node"
+          "cpuPct": 29.4,
+          "name": "WindowServer"
         },
         {
-          "cpuPct": 62.4,
-          "name": "rustc"
+          "cpuPct": 21.7,
+          "name": "Electron Helper"
         },
         {
-          "cpuPct": 32.8,
+          "cpuPct": 21.5,
           "name": "Electron Helper (Renderer)"
         },
         {
-          "cpuPct": 32.7,
-          "name": "Electron"
+          "cpuPct": 7.2,
+          "name": "Electron Helper"
         }
       ]
     }

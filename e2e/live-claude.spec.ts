@@ -53,6 +53,7 @@ const lastTurnState = (launched: Launched) =>
 const RESET_HORIZON_MS = 8 * 86_400_000;
 const PCT_MAX = 100;
 const COST_EPSILON = 1e-6;
+const CLEAR_PROMPT = "/clear";
 
 type LiveUsageRow = {
   seq: number;
@@ -266,7 +267,7 @@ test("live-usage-resume", async () => {
     "Reply with exactly: one",
     "Use the Task tool with the Explore subagent to list the files in this folder, then reply with exactly: listed",
     "Reply with exactly: three",
-    "/clear",
+    CLEAR_PROMPT,
     "Reply with exactly: five",
   ];
   for (const [i, prompt] of prompts.entries()) {
@@ -287,6 +288,15 @@ test("live-usage-resume", async () => {
     .filter((t, i) => keysPerTurn[i + 1] !== keysPerTurn[i] && t.sessionId === usage.turns[i]!.sessionId)
     .every((t) => t.costUsd !== null);
   expect(usage.turns.every((t) => t.inputTokens >= 0 && t.outputTokens >= 0 && (t.costUsd ?? 0) >= 0)).toBe(true);
+  // One usage row per turn: a turn whose totals dropped, and the `/clear` turn (no model call,
+  // a zero row), are stored too, so each one's snapshot is the next turn's baseline.
+  expect(usage.turns).toHaveLength(prompts.length);
+  const clearAt = prompts.indexOf(CLEAR_PROMPT);
+  // After `/clear` the next turn differences against the cleared session's stored zero
+  // baseline: a known cost, never a permanent `≥`.
+  const afterClearCostKnown = usage.turns.slice(clearAt + 1).every((t) => t.costUsd !== null);
+  expect(afterClearCostKnown).toBe(true);
+  if (modelSetChanged) expect(afterChangeKnown).toBe(true);
   expect(billing.noDoubleBilling).toBe(true);
   expect(billing.regressedTurnsCostNull).toBe(true);
   const units = rateLimitUnits(usage.limits);
@@ -297,6 +307,8 @@ test("live-usage-resume", async () => {
     modelSetChanged,
     canonicalDiffersFromKey: usage.models.some((m, i) => m.join(",") !== keysPerTurn[i]),
     afterModelChangeCostKnown: afterChangeKnown,
+    afterClearCostKnown,
+    rowsPerTurn: usage.turns.length / prompts.length,
     ...billing,
     ...units,
   });

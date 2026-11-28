@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 /*
  * Phase 5b: usage seeding and reads, straight on the app's SQLite file through `node:sqlite`.
@@ -38,6 +39,11 @@ export type SeedTurn = {
   detail?: boolean;
   /** Writes a `session` event and makes it the thread's agent session. */
   sessionId?: string;
+  /**
+   * A failed resume attempt of the same turn that also stored usage: written first, as a second
+   * usage row with the same turn id (the engine's stale-resume retry).
+   */
+  retryAttempt?: Pick<SeedTurn, "uncached" | "cacheRead" | "cacheWrite" | "output" | "costUsd">;
 };
 
 export type Seeded = {
@@ -177,6 +183,7 @@ export function seedUsageTurns(dataDir: string, rows: readonly SeedTurn[]): Seed
         put({ type: "user-message", text: t.title });
         put({ type: "turn-started", agent: AGENT, model: THREAD_MODEL, permissionMode: PERMISSION_MODE });
         if (t.sessionId !== undefined) put({ type: "session", sessionId: t.sessionId });
+        if (t.retryAttempt !== undefined) put(usageBody({ ...t, ...t.retryAttempt }) as { type: string });
         put(usageBody(t) as { type: string });
         put({ type: "turn-completed" });
         touchThread.run(t.at, t.sessionId ?? null, threadId);
@@ -240,14 +247,55 @@ export function usageRows(dataDir: string): UsageTurnRow[] {
   }
 }
 
-export type RateLimitRow = { agent: string; window: string; status: string; usedPct: number | null; resetsAt: string | null };
+export type RateLimitRow = {
+  agent: string;
+  window: string;
+  status: string;
+  usedPct: number | null;
+  resetsAt: string | null;
+  observedAt: string;
+};
 
 export function rateLimitRows(dataDir: string): RateLimitRow[] {
   const db = new DatabaseSync(join(dataDir, DB_FILE), { readOnly: true });
   try {
     return db
-      .prepare(`SELECT agent, "window" AS window, status, used_pct AS usedPct, resets_at AS resetsAt FROM rate_limits ORDER BY "window"`)
+      .prepare(`SELECT agent, "window" AS window, status, used_pct AS usedPct, resets_at AS resetsAt, observed_at AS observedAt FROM rate_limits ORDER BY "window"`)
       .all() as RateLimitRow[];
+  } finally {
+    db.close();
+  }
+}
+
+/** Waits this long for the running app's write lock (WAL: the app keeps the file open). */
+const BUSY_TIMEOUT_MS = 5_000;
+
+/** Runs `statements` in one transaction on the app's database; the app may be running. */
+export function writeDb(dataDir: string, statements: ReadonlyArray<PlanStatement>): void {
+  const db = new DatabaseSync(join(dataDir, DB_FILE));
+  try {
+    db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const s of statements) db.prepare(s.sql).run(...s.params);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  } finally {
+    db.close();
+  }
+}
+
+/** `thread_usage`'s turn counts of one thread; null without a row. */
+export function threadUsageCounts(dataDir: string, threadId: string): { turns: number; unknownCostTurns: number } | null {
+  const db = new DatabaseSync(join(dataDir, DB_FILE), { readOnly: true });
+  try {
+    const row = db
+      .prepare("SELECT turns, unknown_cost_turns AS unknownCostTurns FROM thread_usage WHERE thread_id = ?")
+      .get(threadId) as { turns: number; unknownCostTurns: number } | undefined;
+    return row ?? null;
   } finally {
     db.close();
   }
@@ -270,23 +318,54 @@ export function explainPlans(dataDir: string, statements: readonly PlanStatement
   }
 }
 
+const MIGRATIONS_SOURCE = join(dirname(fileURLToPath(import.meta.url)), "../../packages/server/src/db/migrations.ts");
+const USAGE_SCHEMA_SOURCE = join(dirname(MIGRATIONS_SOURCE), "usage-schema.ts");
+
+/** The source of top-level `const|export const <name>` in `src`, up to the next top-level declaration. */
+const declaration = (src: string, name: string): string => {
+  const m = new RegExp(`^(?:export )?const ${name}\\b`, "m").exec(src);
+  if (m === null) throw new Error(`migration source: no declaration ${name}`);
+  const rest = src.slice(m.index + m[0].length);
+  const end = /^(?:export )?(?:const|function|type|interface) /m.exec(rest);
+  return end === null ? rest : rest.slice(0, end.index);
+};
+
+/** Objects the migrations from `fromId` on create, in creation order, read from their source. */
+export function laterMigrationObjects(fromId: number): { tables: string[]; triggers: string[]; indexes: string[] } {
+  const migrations = readFileSync(MIGRATIONS_SOURCE, "utf8");
+  const schema = readFileSync(USAGE_SCHEMA_SOURCE, "utf8");
+  const map = declaration(migrations, "migrations");
+  let text = "";
+  for (const [, id, ident] of map.matchAll(/"(\d{4})_\w+":\s*(\w+)/g)) {
+    if (Number(id) < fromId) continue;
+    const body = declaration(migrations, ident!);
+    text += body;
+    // A migration that runs a DDL array (`for (const statement of USAGE_DDL)`) creates what it holds.
+    for (const [, ddl] of body.matchAll(/\b([A-Z][A-Z_]*_DDL)\b/g)) text += declaration(schema, ddl!);
+  }
+  const names = (re: RegExp): string[] => [...new Set([...text.matchAll(re)].map((m) => m[1]!))];
+  return {
+    tables: names(/CREATE TABLE (?:IF NOT EXISTS )?"?(\w+)/g),
+    triggers: names(/CREATE TRIGGER (?:IF NOT EXISTS )?"?(\w+)/g),
+    indexes: names(/CREATE (?:UNIQUE )?INDEX (?:IF NOT EXISTS )?"?(\w+)/g),
+  };
+}
+
 /**
- * Undoes migration 0005 (its tables, triggers and ledger row) so the next launch runs it again
- * and back-fills every usage row already stored. The migrator runs only ids above the highest
- * recorded one, so every later migration is undone too: 0006's kanban tables are dropped and
- * their ledger rows removed (0006 re-runs on the same boot). The app must be closed.
+ * Undoes migration 0005 and every later one (their tables, triggers, indexes and ledger rows) so
+ * the next launch runs them again and back-fills every usage row already stored. The migrator
+ * runs only ids above the highest recorded one, hence the later ones too. What to drop is read
+ * from the migrations' own source, so a new migration needs no edit here. The app must be closed.
  */
 export function dropUsageMigration(dataDir: string): void {
+  const objects = laterMigrationObjects(USAGE_MIGRATION_ID);
   const db = new DatabaseSync(join(dataDir, DB_FILE));
   try {
-    db.exec("DROP TRIGGER IF EXISTS messages_usage_ai");
-    for (const table of ["usage_models", "usage_turns", "thread_usage", "rate_limits", "usage_backfill_queue"]) {
-      db.exec(`DROP TABLE IF EXISTS ${table}`);
-    }
-    // 0006's kanban tables, children first (their indexes go with them).
-    for (const table of ["card_attachments", "card_runs", "worktrees", "cards", "settings"]) {
-      db.exec(`DROP TABLE IF EXISTS ${table}`);
-    }
+    db.exec("PRAGMA foreign_keys = OFF");
+    for (const trigger of objects.triggers) db.exec(`DROP TRIGGER IF EXISTS "${trigger}"`);
+    for (const index of objects.indexes) db.exec(`DROP INDEX IF EXISTS "${index}"`);
+    // Created last, dropped first: children before their parents.
+    for (const table of objects.tables.toReversed()) db.exec(`DROP TABLE IF EXISTS "${table}"`);
     db.prepare("DELETE FROM effect_sql_migrations WHERE migration_id >= ?").run(USAGE_MIGRATION_ID);
   } finally {
     db.close();

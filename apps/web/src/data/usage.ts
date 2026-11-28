@@ -24,8 +24,12 @@ export interface UsageView {
 const MIDNIGHT_SLACK_MS = 50;
 /** When the computed start is not ahead of now (a defect), look again this soon, not in a day. */
 const MIDNIGHT_RETRY_MS = 60_000;
-/** The longest delay `setTimeout` keeps (2^31 − 1 ms); a day is far below it. */
-const MAX_TIMEOUT_MS = 2_147_483_647;
+/**
+ * The midnight timer never waits longer than this: `setTimeout` runs on a clock that stops
+ * while macOS sleeps, so a long wait would fire hours late after a sleep that kept the window
+ * visible (no `visibilitychange`, no `focus`). Each wake-up compares the wall-clock day.
+ */
+const DAY_CHECK_MAX_MS = 60_000;
 /** How often relative times ("as of …", a reset that has passed) are refreshed while shown. */
 const NOW_TICK_MS = 60_000;
 
@@ -49,8 +53,7 @@ export const currentTimeZone = (): string => Intl.DateTimeFormat().resolvedOptio
 /** Milliseconds from `now` until the next local midnight in `timeZone` (DST included). */
 const msUntilMidnight = (now: number, timeZone: string): number => {
   const next = dayStartMs(timeZone, addDays(localDay(timeZone, now), 1));
-  const delay = next > now ? next - now + MIDNIGHT_SLACK_MS : MIDNIGHT_RETRY_MS;
-  return Math.min(delay, MAX_TIMEOUT_MS);
+  return next > now ? next - now + MIDNIGHT_SLACK_MS : MIDNIGHT_RETRY_MS;
 };
 
 const LOADING: UsageView = { summary: null, state: "loading", failed: false };
@@ -65,8 +68,10 @@ const toFailed = (v: UsageView): UsageView =>
 
 /**
  * The live summary for `range`. Re-subscribes on every (re)connect, on a range change, at local
- * midnight, on `retry`, and when the page becomes visible on a new local day (a sleep across
- * midnight can delay the timer); the zone and `endDay` are read at each subscribe. A summary of
+ * midnight, on `retry`, and on a new local day noticed on wake: the page becoming visible, the
+ * window gaining focus, or the day timer (at most `DAY_CHECK_MAX_MS` apart, so a sleep with the
+ * window visible is caught within a minute of waking). The zone and `endDay` are read at each
+ * subscribe. A summary of
  * another range (a range just switched) reads as `loading` until the new one arrives.
  */
 export const useUsageSummary = (range: UsageRange): UsageView & { retry: () => void } => {
@@ -100,20 +105,35 @@ export const useUsageSummary = (range: UsageRange): UsageView & { retry: () => v
       );
     });
     subscriptions += 1;
-    const timer = setTimeout(() => setEpoch((n) => n + 1), msUntilMidnight(Date.now(), currentTimeZone()));
-    timers += 1;
-    const onVisible = (): void => {
-      if (document.visibilityState !== "visible" || subscribedDay === null) return;
-      if (localDay(currentTimeZone(), Date.now()) !== subscribedDay) setEpoch((n) => n + 1);
+    const newDay = (): boolean =>
+      subscribedDay !== null && localDay(currentTimeZone(), Date.now()) !== subscribedDay;
+    // One timer, re-armed: at midnight, or sooner (`DAY_CHECK_MAX_MS`) to compare the day.
+    let timer: ReturnType<typeof setTimeout>;
+    const arm = (): void => {
+      timer = setTimeout(
+        () => {
+          if (newDay()) setEpoch((n) => n + 1);
+          else arm();
+        },
+        Math.min(msUntilMidnight(Date.now(), currentTimeZone()), DAY_CHECK_MAX_MS),
+      );
     };
-    document.addEventListener("visibilitychange", onVisible);
+    arm();
+    timers += 1;
+    const onWake = (): void => {
+      if (document.visibilityState !== "visible") return;
+      if (newDay()) setEpoch((n) => n + 1);
+    };
+    document.addEventListener("visibilitychange", onWake);
+    window.addEventListener("focus", onWake);
     return () => {
       live = false;
       dispose();
       subscriptions -= 1;
       clearTimeout(timer);
       timers -= 1;
-      document.removeEventListener("visibilitychange", onVisible);
+      document.removeEventListener("visibilitychange", onWake);
+      window.removeEventListener("focus", onWake);
     };
   }, [range, epoch]);
 
