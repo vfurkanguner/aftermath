@@ -76,6 +76,8 @@ const IDLE_AFTER_STOP_MS = 2_000;
 const LAYOUT_SAVE_MS = 10_000;
 const SHA7 = 7;
 const DANGER_RGB = "rgb(239, 68, 68)";
+/** M6: one copy for every `unsupported` cause (git version, attributes, object format, size). */
+const UNSUPPORTED_COPY = "This repository or git version can't host card worktrees safely; create the worktree with your own git.";
 const CONTINUE = "Continue the task.";
 const COLUMNS = ["backlog", "todo", "in_progress", "review", "done"];
 const DESCRIPTION_LIMIT = 65_536;
@@ -119,8 +121,11 @@ function dataRoot(): string {
   return dataDir;
 }
 
-async function launch(dataDir?: string): Promise<Launched> {
-  const launched = await launchBoard(dataDir === undefined ? {} : { dataDir });
+async function launch(dataDir?: string, env?: Record<string, string>): Promise<Launched> {
+  const launched = await launchBoard({
+    ...(dataDir === undefined ? {} : { dataDir }),
+    ...(env === undefined ? {} : { env }),
+  });
   apps.push(launched);
   return launched;
 }
@@ -128,9 +133,9 @@ async function launch(dataDir?: string): Promise<Launched> {
 type Setup = { launched: Launched; page: Page; repo: string; projectId: string };
 
 /** One repo added, the board opened with ⌘B, card changes recorded. */
-async function setup(opts: { dataDir?: string } = {}): Promise<Setup> {
-  const r = repo();
-  const launched = await launch(opts.dataDir);
+async function setup(opts: { dataDir?: string; env?: Record<string, string>; repo?: string } = {}): Promise<Setup> {
+  const r = opts.repo ?? repo();
+  const launched = await launch(opts.dataDir, opts.env);
   await addProject(launched, r);
   const page = launched.page;
   const projectId = (await workspace(page)).projects[0]!.project.id;
@@ -1077,7 +1082,7 @@ test("worktree-edge-cases", async () => {
   git(enc, "commit", "-q", "-m", "encoding");
   const encId = await addProjectRpc(page, enc);
   const encCard = await startRpc(page, encId, "echo encoding", failed);
-  expect(encCard.lastError).toBe("This git version cannot run card worktrees safely.");
+  expect(encCard.lastError).toBe(UNSUPPORTED_COPY);
   expect(branches(enc)).toEqual([]);
   const filt = repo();
   writeFileSync(join(filt, "data.dat"), "data\n");
@@ -1090,7 +1095,7 @@ test("worktree-edge-cases", async () => {
   git(filt, "config", "filter.custom.smudge", "cat");
   const filtId = await addProjectRpc(page, filt);
   const filtCard = await startRpc(page, filtId, "echo filter", failed);
-  expect(filtCard.lastError).toBe("This git version cannot run card worktrees safely.");
+  expect(filtCard.lastError).toBe(UNSUPPORTED_COPY);
   expect(branches(filt)).toEqual([]);
   const lfs = repo();
   writeFileSync(join(lfs, ".gitattributes"), "*.bin filter=lfs diff=lfs merge=lfs -text\n");
@@ -1543,4 +1548,432 @@ test("board-csp", async () => {
   expect(seen.consoleCsp).toBe(0);
   expect(seen.workers).toBe(0);
   evidence("board-csp", facts);
+});
+
+// ---- final fix wave (I1–I6) ----
+
+/** WCAG AA for body-size text. */
+const WCAG_AA = 4.5;
+/** Enough files that `git worktree add` takes long enough to cancel or quit in the middle of it. */
+const BIG_REPO_FILES = 30_000;
+const BIG_REPO_DIRS = 300;
+/** A tree that `worktree remove` cannot finish inside the E2E removal timeout. */
+const BIG_TREE_FILES = 6_000;
+const REMOVE_TIMEOUT_MS = "150";
+const NARROW_BOARD_WINDOW = { width: 1440, height: 900 } as const;
+const NARROW_BOARD_MAX_PX = 1_100;
+const NARROW_COLUMN_PX = 200;
+
+/** The contrast of an element's text against the first opaque background behind it. */
+async function textContrast(el: Locator): Promise<{ fg: string; bg: string; ratio: number }> {
+  return el.evaluate((node) => {
+    const channels = (c: string): number[] => {
+      const nums = (c.match(/-?[\d.]+/g) ?? []).map(Number);
+      // `color(srgb r g b / a)` carries 0..1 channels; `rgb()` 0..255.
+      return c.startsWith("color(") ? nums.slice(0, 3).map((v) => v * 255) : nums.slice(0, 3);
+    };
+    const alpha = (c: string): number => {
+      if (c === "transparent") return 0;
+      const m = /\/\s*([\d.]+)\)|rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\)/.exec(c);
+      return m === null ? 1 : Number(m[1] ?? m[2]);
+    };
+    const lum = ([r, g, b]: number[]): number => {
+      const f = (v: number): number => {
+        const x = v / 255;
+        return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * f(r ?? 0) + 0.7152 * f(g ?? 0) + 0.0722 * f(b ?? 0);
+    };
+    let at: Element | null = node;
+    let bg = "transparent";
+    while (at !== null) {
+      bg = getComputedStyle(at).backgroundColor;
+      if (alpha(bg) === 1) break;
+      at = at.parentElement;
+    }
+    const fg = getComputedStyle(node).color;
+    const [hi, lo] = [lum(channels(fg)), lum(channels(bg))].sort((a, b) => b - a);
+    return { fg, bg, ratio: ((hi ?? 0) + 0.05) / ((lo ?? 0) + 0.05) };
+  });
+}
+
+/** A repo with `files` committed files spread over `dirs` folders. */
+function bigRepo(files: number, dirs: number): string {
+  const r = repo();
+  for (let d = 0; d < dirs; d++) {
+    const dir = join(r, "big", `d${d}`);
+    mkdirSync(dir, { recursive: true });
+    for (let f = 0; f < files / dirs; f++) writeFileSync(join(dir, `f${f}.txt`), `${d}/${f}\n`);
+  }
+  git(r, "add", "-A");
+  git(r, "commit", "-q", "-m", "big");
+  return r;
+}
+
+/** The card worktrees git lists under the repo's `.aftermath/worktrees`. */
+const cardWorktrees = (r: string) => worktrees(r).filter((w) => w.path.includes("/.aftermath/worktrees/"));
+
+test("undo-contrast-inline-and-resume", async () => {
+  test.setTimeout(TEST_MS);
+  const { page, repo: r, projectId } = await setup();
+  const facts: Record<string, unknown> = {};
+
+  // I3: the toast's Undo passes WCAG AA; I4: the card itself offers Undo with the server's run.
+  await rpcCard(page, projectId, "hang contrast");
+  await expect(card(page, "hang contrast")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  const contrastId = await idOf(page, "hang contrast");
+  await dragCard(page, "hang contrast", "in_progress", 0);
+  const toast = startToast(page, "hang contrast");
+  await expect(toast).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  const toastRunId = (await toast.getAttribute("data-run-id"))!;
+  const contrast = await textContrast(toast.getByTestId("start-toast-undo"));
+  expect(contrast.ratio).toBeGreaterThanOrEqual(WCAG_AA);
+  const inline = cardById(page, contrastId).getByTestId("board-card-undo");
+  await expect(inline).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect(inline).toHaveAttribute("data-run-id", toastRunId);
+  const inlineContrast = await textContrast(inline);
+  expect(inlineContrast.ratio).toBeGreaterThanOrEqual(WCAG_AA);
+  await screenshot(page, "undo-contrast-inline-and-resume", "toast-and-card-undo");
+  await toast.getByTestId("start-toast-undo").click();
+  await waitToastGone(page, toastRunId);
+  await expect.poll(() => cardsIn(page, "todo")).toContain("hang contrast");
+  facts.contrast = { toastUndo: Number(contrast.ratio.toFixed(2)), cardUndo: Number(inlineContrast.ratio.toFixed(2)), min: WCAG_AA };
+
+  // I4: a start this window never saw (another window, a lost reply): no toast, but the card's
+  // own Undo, driven by the snapshot, cancels it inside the server's window.
+  await rpcMove(page, contrastId, "in_progress", 0);
+  await expect(inline).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  expect(await startToast(page, "hang contrast").count()).toBe(0);
+  const serverRun = await inline.getAttribute("data-run-id");
+  await screenshot(page, "undo-contrast-inline-and-resume", "card-undo-without-toast");
+  await inline.click();
+  await expect.poll(() => cardsIn(page, "todo"), { timeout: UI_TIMEOUT_MS }).toContain("hang contrast");
+  await sleep(WITHIN_START_MS);
+  expect(branches(r)).toEqual([]);
+  expect((await cardDetail(page, contrastId)).card.threadId).toBeNull();
+  expect((await diag(page)).turns).toBe(0);
+  facts.cardUndoWithoutToast = { serverRunShown: serverRun !== null, back: "todo", branches: 0, turns: 0 };
+
+  // M2: a Resume has no undo window, so its toast has no Undo button at all.
+  await rpcMove(page, contrastId, "in_progress", 0);
+  await waitBadge(page, "hang contrast", "running", WITHIN_START_MS + RUN_DONE_MS);
+  expect((await rawRpc(page, "StopCard", { cardId: contrastId })).ok).toBe(true);
+  await waitBadge(page, "hang contrast", "interrupted");
+  await card(page, "hang contrast").getByTestId("card-resume").click();
+  const resumeToast = startToast(page, "hang contrast");
+  await expect(resumeToast).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect(resumeToast.getByTestId("start-toast-undo")).toHaveCount(0);
+  await screenshot(page, "undo-contrast-inline-and-resume", "resume-toast-no-undo");
+  facts.resumeToastUndoButtons = 0;
+  await stopAll(page, [contrastId]);
+  evidence("undo-contrast-inline-and-resume", facts);
+});
+
+test("lost-move-reply-rechecks", async () => {
+  test.setTimeout(TEST_MS);
+  const { launched, page, repo: r, projectId } = await setup();
+  // Every socket of the renderer goes through the route; one MoveCard reply is dropped by
+  // closing the socket instead of delivering it (the server applied the move).
+  let dropMoveReply = false;
+  let moveRequestId: string | null = null;
+  let dropped = 0;
+  await page.routeWebSocket(/\/rpc/, (ws) => {
+    const server = ws.connectToServer();
+    ws.onMessage((message) => {
+      if (dropMoveReply && typeof message === "string") {
+        for (const m of [JSON.parse(message)].flat() as { _tag?: string; tag?: string; id?: string }[]) {
+          if (m._tag === "Request" && m.tag === "MoveCard") moveRequestId = String(m.id);
+        }
+      }
+      server.send(message);
+    });
+    server.onMessage((message) => {
+      if (dropMoveReply && moveRequestId !== null && typeof message === "string") {
+        const msgs = [JSON.parse(message)].flat() as { _tag?: string; requestId?: string }[];
+        if (msgs.some((m) => m._tag === "Exit" && String(m.requestId) === moveRequestId)) {
+          dropMoveReply = false;
+          dropped += 1;
+          void ws.close();
+          void server.close();
+          return;
+        }
+      }
+      ws.send(message);
+    });
+  });
+  // The route applies to sockets opened from now on: reload, then reopen the board.
+  await page.reload();
+  const restored = await readyBoard(page, projectId)
+    .waitFor({ timeout: UI_TIMEOUT_MS })
+    .then(() => true)
+    .catch(() => false);
+  if (!restored) await openBoardViaKey(page, projectId);
+  await recordCards(page);
+
+  await rpcCard(page, projectId, "hang lost");
+  await expect(card(page, "hang lost")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  const id = await idOf(page, "hang lost");
+  dropMoveReply = true;
+  await dragCard(page, "hang lost", "in_progress", 0);
+  const notices = page.getByTestId("board-notice");
+  await expect(notices.filter({ hasText: "The move was saved." })).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  expect(await notices.filter({ hasText: /^The move was not saved/ }).count()).toBe(0);
+  expect(dropped).toBe(1);
+  // The recheck put the server's own undo run on a toast: Undo still works.
+  const toast = startToast(page, "hang lost");
+  await expect(toast).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  const runId = (await toast.getAttribute("data-run-id"))!;
+  expect(runId).toBe((await cardDetail(page, id)).card.undoRunId);
+  await screenshot(page, "lost-move-reply-rechecks", "saved-with-undo");
+  await toast.getByTestId("start-toast-undo").click();
+  await waitToastGone(page, runId);
+  await expect.poll(() => cardsIn(page, "todo"), { timeout: UI_TIMEOUT_MS }).toContain("hang lost");
+  await sleep(WITHIN_START_MS);
+  expect(branches(r)).toEqual([]);
+  expect((await diag(page)).turns).toBe(0);
+  await screenshot(page, "lost-move-reply-rechecks", "undone");
+  evidence("lost-move-reply-rechecks", {
+    repliesDropped: dropped,
+    told: "The move was saved.",
+    falseNotSaved: 0,
+    undoOfferedWithServerRun: true,
+    afterUndo: { column: "todo", branches: 0, turns: 0 },
+    output: launched.output().includes("move") ? "logged" : "quiet",
+  });
+});
+
+test("narrow-board-needs-approval", async () => {
+  test.setTimeout(TEST_MS);
+  const { launched, page, projectId } = await setup();
+  await launched.app.evaluate(
+    ({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]?.setSize(size.width, size.height),
+    NARROW_BOARD_WINDOW,
+  );
+  await expect.poll(() => page.evaluate(() => window.innerWidth), { timeout: UI_TIMEOUT_MS }).toBe(NARROW_BOARD_WINDOW.width);
+  for (const t of ["echo filler one", "echo filler two"]) await rpcCard(page, projectId, t);
+  await rpcCard(page, projectId, "write-outside narrow");
+  await expect(card(page, "write-outside narrow")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  const id = await idOf(page, "write-outside narrow");
+  // A first run from this window opens its chat beside the board: the board gets narrow.
+  await dragCard(page, "write-outside narrow", "in_progress", 0);
+  await waitBadge(page, "write-outside narrow", "needs-approval", WITHIN_START_MS + UI_TIMEOUT_MS);
+  const threadId = (await cardDetail(page, id)).card.threadId!;
+  await expect(panelOf(page, threadId)).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  // Move the strip away from In Progress, as an owner looking at Done would have it.
+  await page.getByTestId("board-columns").evaluate((el) => {
+    el.scrollLeft = el.scrollWidth;
+  });
+  const badge = page.getByTestId("board-needs-approval");
+  await expect(badge).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect(badge).toHaveAttribute("data-count", "1");
+  await expect(badge).toHaveText("1 needs approval");
+  const layout = await page.evaluate(() => {
+    const strip = document.querySelector('[data-testid="board-columns"]')!.getBoundingClientRect();
+    const root = document.querySelector('[data-testid="board-columns"]')!.getBoundingClientRect();
+    const b = document.querySelector('[data-testid="board-needs-approval"]')!.getBoundingClientRect();
+    const col = document.querySelector('[data-testid="board-column"]')!.getBoundingClientRect();
+    return { board: root.width, stripLeft: strip.left, stripRight: strip.right, badgeLeft: b.left, badgeRight: b.right, column: col.width, viewport: window.innerWidth };
+  });
+  expect(layout.board).toBeLessThan(NARROW_BOARD_MAX_PX);
+  expect(layout.column).toBeLessThanOrEqual(NARROW_COLUMN_PX + 1);
+  expect(layout.badgeLeft).toBeGreaterThanOrEqual(0);
+  expect(layout.badgeRight).toBeLessThanOrEqual(layout.viewport);
+  await screenshot(page, "narrow-board-needs-approval", "badge-visible");
+  await badge.click();
+  const handle = cardById(page, id).getByTestId("board-card-handle");
+  await expect(handle).toBeFocused({ timeout: UI_TIMEOUT_MS });
+  const revealed = await page.evaluate((cardId) => {
+    const strip = document.querySelector('[data-testid="board-columns"]')!.getBoundingClientRect();
+    const c = document.querySelector(`[data-testid="board-card"][data-card-id="${cardId}"]`)!.getBoundingClientRect();
+    return { inside: c.left >= strip.left - 1 && c.right <= strip.right + 1, left: c.left, right: c.right };
+  }, id);
+  expect(revealed.inside).toBe(true);
+  await screenshot(page, "narrow-board-needs-approval", "revealed");
+  await stopAll(page, [id]);
+  evidence("narrow-board-needs-approval", {
+    window: NARROW_BOARD_WINDOW,
+    boardWidth: Math.round(layout.board),
+    columnWidth: Math.round(layout.column),
+    badge: "1 needs approval",
+    badgeInViewport: true,
+    cardRevealedInStrip: revealed.inside,
+  });
+});
+
+test("orphan-worktrees", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const { page, repo: r, projectId } = await setup();
+  // Two cards with worktrees, then deleted: one dirty (its branch asked to go), one clean (kept).
+  const dirty = await startRpc(page, projectId, "echo orphan dirty", inReview);
+  const clean = await startRpc(page, projectId, "echo orphan clean", inReview);
+  const dirtyWt = dirty.worktree!.path;
+  const cleanWt = clean.worktree!.path;
+  writeFileSync(join(dirtyWt, "scratch.txt"), "untracked\n");
+  for (const c of [dirty, clean]) {
+    await rpcMove(page, c.card.id, "done", 0);
+    expect((await rawRpc(page, "DeleteCard", { cardId: c.card.id })).ok).toBe(true);
+  }
+  await expect(card(page, "echo orphan dirty")).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
+  expect(existsSync(dirtyWt)).toBe(true);
+  expect(existsSync(cleanWt)).toBe(true);
+
+  await page.getByTestId("board-orphans-open").click();
+  const list = page.getByTestId("board-orphans");
+  await expect(list.getByTestId("board-orphan")).toHaveCount(2, { timeout: UI_TIMEOUT_MS });
+  await screenshot(page, "orphan-worktrees", "listed");
+  const row = (branch: string) => list.getByTestId("board-orphan").filter({ hasText: branch });
+
+  // Dirty: the plain remove is refused, the discard is confirmed, the branch goes (it is merged).
+  await row(dirty.worktree!.branch).getByTestId("board-orphan-remove").click();
+  await expect(page.getByTestId("orphan-delete-branch")).not.toBeChecked();
+  await page.getByTestId("orphan-delete-branch").check();
+  await page.getByTestId("orphan-remove-dialog-confirm").click();
+  await expect(page.getByTestId("orphan-remove-dirty-dialog")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  expect(existsSync(join(dirtyWt, "scratch.txt"))).toBe(true);
+  await screenshot(page, "orphan-worktrees", "dirty-confirm");
+  await page.getByTestId("orphan-remove-dirty-dialog-confirm").click();
+  await expect(list.getByTestId("board-orphans-note")).toHaveText("Worktree and branch removed.", { timeout: UI_TIMEOUT_MS });
+  await expect(list.getByTestId("board-orphan")).toHaveCount(1);
+  expect(existsSync(dirtyWt)).toBe(false);
+  expect(branches(r)).not.toContain(dirty.worktree!.branch);
+
+  // Clean: removed with the branch box left unticked, so the branch stays.
+  await row(clean.worktree!.branch).getByTestId("board-orphan-remove").click();
+  await page.getByTestId("orphan-remove-dialog-confirm").click();
+  await expect(list.getByTestId("board-orphans-note")).toHaveText("Worktree removed.", { timeout: UI_TIMEOUT_MS });
+  await expect(list.getByTestId("board-orphans-empty")).toBeVisible();
+  expect(existsSync(cleanWt)).toBe(false);
+  expect(branches(r)).toContain(clean.worktree!.branch);
+  expect(cardWorktrees(r)).toEqual([]);
+  await screenshot(page, "orphan-worktrees", "all-removed");
+  evidence("orphan-worktrees", {
+    listed: 2,
+    dirty: { refusedFirst: "dirty", discardConfirmed: true, folderGone: true, branchDeleted: true },
+    clean: { folderGone: true, branchKept: true },
+    worktreesLeft: 0,
+  });
+});
+
+test("removal-timeout-marks-failed", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const { page, repo: r, projectId } = await setup({ env: { AFTERMATH_TEST_REMOVE_TIMEOUT_MS: REMOVE_TIMEOUT_MS } });
+  const c = await startRpc(page, projectId, "echo half", inReview);
+  const wt = c.worktree!.path;
+  const threadId = c.card.threadId!;
+  // An ignored tree the size of an agent's install: `worktree remove` cannot finish in time.
+  const nm = join(wt, "node_modules");
+  for (let d = 0; d < BIG_TREE_FILES / 100; d++) {
+    mkdirSync(join(nm, `p${d}`), { recursive: true });
+    for (let f = 0; f < 100; f++) writeFileSync(join(nm, `p${d}`, `f${f}.js`), "x\n");
+  }
+  await rpcMove(page, c.card.id, "done", 0);
+  let drawer = await openDrawer(page, cardById(page, c.card.id));
+  await drawer.getByTestId("drawer-remove-worktree").click();
+  await page.getByTestId("drawer-remove-dialog-confirm").click();
+  await expect(drawer.getByTestId("drawer-removal-failed")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect(drawer.getByTestId("drawer-remove-worktree")).toHaveText("Retry removal");
+  const failedDetail = await cardDetail(page, c.card.id);
+  expect(failedDetail.worktree?.state).toBe("removal-failed");
+  expect(failedDetail.card.worktree).toBe("removal-failed");
+  const trackedLeft = existsSync(join(wt, "src/app.ts"));
+  const gitFileLeft = existsSync(join(wt, ".git"));
+  // Where git's walk stopped depends on the directory order. The worst case a later kill leaves
+  // (a tracked file and the tree's own `.git` link gone) is made by hand, so Recreate must
+  // restore both whatever order git used.
+  rmSync(join(wt, "src/app.ts"), { force: true });
+  rmSync(join(wt, ".git"), { force: true });
+  await screenshot(page, "removal-timeout-marks-failed", "removal-failed");
+  await closeDrawer(page);
+
+  // Re-entry never runs on the half-deleted tree.
+  const turnsBefore = await turnsOf(page, threadId);
+  await rpcMove(page, c.card.id, "in_progress", 0);
+  const refused = await waitDetail(page, c.card.id, failed, WITHIN_START_MS + RUN_DONE_MS);
+  expect(refused.lastError).toContain("Removing the card's worktree did not finish");
+  expect(await turnsOf(page, threadId)).toBe(turnsBefore);
+  // A terminal is refused there too.
+  const term = await rpcDetailed(page, "OpenTerminal", { projectId, threadId, cols: 80, rows: 24 });
+  expect(term.ok).toBe(false);
+  await screenshot(page, "removal-timeout-marks-failed", "reentry-refused");
+
+  // Recreate restores the deleted tracked files in place; the run then resumes there.
+  drawer = await openDrawer(page, cardById(page, c.card.id));
+  await drawer.getByTestId("drawer-recreate").click();
+  await waitDetail(page, c.card.id, (d) => d.worktree?.state === "active", UI_TIMEOUT_MS);
+  expect(readFileSync(join(wt, "src/app.ts"), "utf8")).toBe("export const a = 1;\n");
+  const deletedTracked = git(wt, "status", "--porcelain").split("\n").filter((l) => l.startsWith(" D")).length;
+  expect(deletedTracked).toBe(0);
+  expect(git(wt, "rev-parse", "--abbrev-ref", "HEAD")).toBe(c.worktree!.branch);
+  expect(cardWorktrees(r).length).toBe(1);
+  await drawer.getByTestId("drawer-resume").click();
+  const resumed = await waitDetail(page, c.card.id, inReview);
+  await closeDrawer(page);
+  await screenshot(page, "removal-timeout-marks-failed", "recreated-and-resumed");
+  evidence("removal-timeout-marks-failed", {
+    removeTimeoutMs: Number(REMOVE_TIMEOUT_MS),
+    treeFiles: BIG_TREE_FILES,
+    stateAfterTimeout: "removal-failed",
+    neverActiveAgain: true,
+    leftByGitAfterTimeout: { trackedFile: trackedLeft, gitLink: gitFileLeft },
+    thenDeletedByTest: ["src/app.ts", ".git"],
+    reentry: { refused: true, newTurns: 0, terminalRefused: true },
+    recreate: { state: "active", deletedTrackedAfter: deletedTracked, onOwnBranch: true, worktrees: 1 },
+    resumed: resumed.card.column,
+  });
+});
+
+test("one-worktree-per-card-race-and-quit", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const dataDir = dataRoot();
+  const r = bigRepo(BIG_REPO_FILES, BIG_REPO_DIRS);
+  let s = await setup({ dataDir, repo: r });
+  const facts: Record<string, unknown> = {};
+
+  // I1 cause 1: the card leaves In Progress while its first `worktree add` runs, and comes back.
+  const a = await rpcCard(s.page, s.projectId, "hang race");
+  await expect(card(s.page, "hang race")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await rpcMove(s.page, a.id, "in_progress", 0);
+  await waitBadge(s.page, "hang race", "starting", WITHIN_START_MS);
+  await sleep(START_WINDOW_MS);
+  const midAdd = (await cardDetail(s.page, a.id)).worktree;
+  await rpcMove(s.page, a.id, "todo", 0, true);
+  await rpcMove(s.page, a.id, "in_progress", 0);
+  await waitDetail(s.page, a.id, (d) => d.card.badge === "running", WITHIN_START_MS + RUN_DONE_MS * 2);
+  const raced = cardWorktrees(r);
+  expect(raced.length).toBe(1);
+  expect(branches(r).length).toBe(1);
+  expect((await cardDetail(s.page, a.id)).worktree?.state).toBe("active");
+  facts.race = { cancelledMidAdd: midAdd === null || midAdd.state === "none", worktrees: raced.length, branches: branches(r).length, state: "active" };
+  await screenshot(s.page, "one-worktree-per-card-race-and-quit", "one-after-race");
+  await stopAll(s.page, [a.id]);
+
+  // I1 cause 2 / M10: the app quits while a card's checkout runs; boot reconciles, Resume adds nothing.
+  const b = await rpcCard(s.page, s.projectId, "hang quit");
+  await expect(card(s.page, "hang quit")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await rpcMove(s.page, b.id, "in_progress", 0);
+  await sleep(START_WINDOW_MS + PROMOTE_MS / 4);
+  const quitAt = Date.now();
+  s = await relaunch(s, dataDir);
+  const quitMs = Date.now() - quitAt;
+  const afterBoot = await cardDetail(s.page, b.id);
+  const bootTrees = cardWorktrees(r).length;
+  expect(bootTrees).toBeLessThanOrEqual(2);
+  await waitBadge(s.page, "hang quit", "interrupted", UI_TIMEOUT_MS);
+  await card(s.page, "hang quit").getByTestId("card-resume").click();
+  await waitDetail(s.page, b.id, (d) => d.card.badge === "running", RUN_DONE_MS * 2);
+  const finalTrees = cardWorktrees(r);
+  expect(finalTrees.length).toBe(2);
+  expect(branches(r).length).toBe(2);
+  expect(new Set(finalTrees.map((w) => w.branch)).size).toBe(2);
+  expect(branches(r).some((b2) => /-2$/.test(b2))).toBe(false);
+  facts.quit = {
+    quitAndRelaunchMs: quitMs,
+    worktreeStateAfterBoot: afterBoot.worktree?.state ?? "none",
+    worktreesAfterResume: finalTrees.length,
+    branchesAfterResume: branches(r).length,
+    secondSlug: false,
+  };
+  await screenshot(s.page, "one-worktree-per-card-race-and-quit", "one-after-quit");
+  await stopAll(s.page, [b.id]);
+  evidence("one-worktree-per-card-race-and-quit", facts);
 });

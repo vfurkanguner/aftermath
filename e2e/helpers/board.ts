@@ -119,10 +119,12 @@ export function branches(repo: string): string[] {
  * The scripted agent, the diagnostics probes, a predictable shell (phase 5's terminal launch)
  * and the scratch git config. Windows stay hidden (`launchApp`).
  */
-export function launchBoard(opts: { dataDir?: string } = {}): Promise<Launched & { zdotdir: string }> {
+export function launchBoard(
+  opts: { dataDir?: string; env?: Record<string, string> } = {},
+): Promise<Launched & { zdotdir: string }> {
   return launchTerminalApp({
     ...(opts.dataDir === undefined ? {} : { dataDir: opts.dataDir }),
-    env: { AFTERMATH_TEST_DIAGNOSTICS: "1", ...appGitEnv() },
+    env: { AFTERMATH_TEST_DIAGNOSTICS: "1", ...appGitEnv(), ...opts.env },
   });
 }
 
