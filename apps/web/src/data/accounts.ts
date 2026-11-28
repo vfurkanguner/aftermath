@@ -72,6 +72,9 @@ const subscribeTo =
       if (shared.listeners.size === 0 && shared.dispose !== null) {
         shared.dispose();
         shared.dispose = null;
+        // Nothing keeps it fresh any more: a later mount starts from `null` (loading), never
+        // from a list that may have changed while nothing was subscribed.
+        shared.value = null;
       }
     };
   };

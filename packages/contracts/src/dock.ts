@@ -54,10 +54,11 @@ export const DockPanelParams = Schema.Union([
     terminalId: Schema.optionalKey(Schema.String),
   }),
 ]);
-/** The Settings panel's singleton id and its shortcut id. */
+export type DockPanelParams = typeof DockPanelParams.Type;
+
+/** The Settings panel's singleton id and its shortcut id (phase 9). */
 export const SETTINGS_PANEL_ID = "settings";
 export const SETTINGS_SHORTCUT_ID = "settings";
-export type DockPanelParams = typeof DockPanelParams.Type;
 
 const decodePanelParams = Schema.decodeUnknownOption(DockPanelParams);
 /** Decodes a dockview panel's `params`; `null` when they are not a known panel. Never throws. */

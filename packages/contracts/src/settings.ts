@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
+import type { AccountKind } from "./accounts.js";
 import { DbError } from "./errors.js";
 import { NotifySettings, PRESENCE_THREADS_MAX, ShellEvent } from "./notify.js";
 
@@ -12,7 +13,7 @@ import { NotifySettings, PRESENCE_THREADS_MAX, ShellEvent } from "./notify.js";
 export const NOTIFY_SETTINGS_KEY = "notify";
 export const SANDBOX_SETTINGS_KEY = "sandbox";
 /** The settings key of the default account of `kind`. */
-export const defaultAccountKey = (kind: string): string => `accounts.default.${kind}`;
+export const defaultAccountKey = (kind: AccountKind): string => `accounts.default.${kind}`;
 
 export const NOTIFY_DEFAULTS: NotifySettings = {
   enabled: true,
@@ -41,11 +42,30 @@ export const AppSettings = Schema.Struct({
 export type AppSettings = typeof AppSettings.Type;
 
 /**
- * `index` names the offending `extraWritePaths` entry. Reasons: `relative`, `root`, `home`,
- * `claude-dir` (inside `~/.claude` or an account config dir), `too-long`, `duplicate`.
+ * Why a sandbox write path is refused: `empty`; `relative` (not absolute); `not-normalised`
+ * (`.`/`..` segments, doubled or trailing separators); `too-long` (over `SANDBOX_PATH_MAX`);
+ * `root` (`/`); `home` (`$HOME` itself); `claude-dir` (inside `~/.claude` or an account config
+ * dir); `duplicate`. The same checks re-run on every composed policy entry at turn time.
  */
+export const SANDBOX_PATH_ISSUES = [
+  "empty",
+  "relative",
+  "not-normalised",
+  "too-long",
+  "root",
+  "home",
+  "claude-dir",
+  "duplicate",
+] as const;
+export type SandboxPathIssue = (typeof SANDBOX_PATH_ISSUES)[number];
+
+/** `SettingsInvalid` reasons: a sandbox path issue. */
+export const SETTINGS_INVALID_REASONS = SANDBOX_PATH_ISSUES;
+export type SettingsInvalidReason = (typeof SETTINGS_INVALID_REASONS)[number];
+
+/** `index` names the offending `extraWritePaths` entry. */
 export class SettingsInvalid extends Schema.TaggedError<SettingsInvalid>()("SettingsInvalid", {
-  reason: Schema.String,
+  reason: Schema.Literals(SETTINGS_INVALID_REASONS),
   index: Schema.optionalKey(Schema.Int),
 }) {}
 

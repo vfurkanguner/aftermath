@@ -97,8 +97,17 @@ export class AccountNotFound extends Schema.TaggedError<AccountNotFound>()("Acco
   accountId: Schema.String,
 }) {}
 
+/**
+ * `name`: empty or over `ACCOUNT_NAME_MAX`. `limit`: `ACCOUNTS_MAX` reached. `config-dir`: not
+ * absolute, unusable, inside `~/.claude`, another account's dir or a sandbox allow-write root.
+ * `kind`: not the agent's kind. `removed`: the account is soft-deleted. `in-use`: the account of
+ * a card that already has a thread, or the default account on remove.
+ */
+export const ACCOUNT_INVALID_REASONS = ["name", "limit", "config-dir", "kind", "removed", "in-use"] as const;
+export type AccountInvalidReason = (typeof ACCOUNT_INVALID_REASONS)[number];
+
 export class AccountInvalid extends Schema.TaggedError<AccountInvalid>()("AccountInvalid", {
-  reason: Schema.Literals(["name", "limit", "config-dir", "kind", "removed", "in-use"]),
+  reason: Schema.Literals(ACCOUNT_INVALID_REASONS),
 }) {}
 
 const Cols = Schema.Int.check(

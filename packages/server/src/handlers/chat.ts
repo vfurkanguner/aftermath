@@ -1,6 +1,7 @@
 import { ChatRpcs, DbError } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { ChatService } from "../chat/chat-service.js";
+import { notWired } from "./not-wired.js";
 
 /** Fixed text: the raw error (SQL, paths, payloads) never reaches the client or the log. */
 const DB_ERROR_MESSAGE = "A database error occurred.";
@@ -42,7 +43,7 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
       SetPermissionMode: ({ threadId, mode }) =>
         chat.setPermissionMode(threadId, mode).pipe(dbBoundary("SetPermissionMode")),
       // Phase 9 Task 0 stub: fails until the thread sandbox column and its service land.
-      SetThreadSandbox: () => Effect.fail(new DbError({ message: "not wired" })),
+      SetThreadSandbox: notWired,
       SendMessage: ({ threadId, text, attachmentIds }) =>
         chat.sendMessage(threadId, text, attachmentIds ?? []).pipe(dbBoundary("SendMessage")),
       InterruptTurn: ({ threadId }) =>
