@@ -104,8 +104,12 @@ function useReshow(
   ctx: StickContext,
   visible: boolean,
   kept: RefObject<KeptScroll | null>,
+  /** The list's own writer (`useLibraryWritesGate`'s): the restore is the list's move, never dropped by the gate. */
+  write: (top: number) => void,
   onShow: (restored: boolean) => void,
 ) {
+  const writeRef = useRef(write);
+  writeRef.current = write;
   const wasVisible = useRef(visible);
   const latest = useRef(onShow);
   latest.current = onShow;
@@ -116,8 +120,9 @@ function useReshow(
     const saved = kept.current;
     let restored = false;
     if (saved !== null && saved.escaped && ctx.scrollRef.current !== null) {
-      // Through the library's setter, so its scroll handler does not read this as the reader's own scroll.
-      ctx.state.scrollTop = saved.top;
+      // Through the list's own writer: the library's setter (its scroll handler does not read this
+      // as the reader's own scroll), past the write gate, which drops only the library's writes.
+      writeRef.current(saved.top);
       ctx.stopScroll();
       restored = true;
     }
@@ -149,42 +154,42 @@ type ListProps = {
  * Gates `use-stick-to-bottom`'s own writes to `ctx.state.scrollTop`: while `held()` is true they are
  * dropped (the list owns the position then). Returns the list's own writer, which goes through the
  * library's setter (so its scroll handler does not read the move as the reader's) and is never
- * dropped. The original accessor is restored on unmount.
+ * dropped. The gate is installed in a layout effect (never during render, so a render React throws
+ * away installs nothing), before any later layout effect of the same component writes, and the
+ * original accessor is restored when the state object changes or the list unmounts.
  */
 function useLibraryWritesGate(ctx: StickContext, held: () => boolean): (top: number) => void {
   const heldRef = useRef(held);
   heldRef.current = held;
   const state = ctx.state as unknown as object;
   const original = useRef<{ state: object; desc: PropertyDescriptor } | null>(null);
-  if (original.current?.state !== state) {
+  useLayoutEffect(() => {
     let proto: object | null = state;
     let desc: PropertyDescriptor | undefined;
     while (proto !== null && desc === undefined) {
       desc = Object.getOwnPropertyDescriptor(proto, "scrollTop");
       proto = Object.getPrototypeOf(proto) as object | null;
     }
-    if (desc?.set !== undefined && desc.get !== undefined) {
-      const { get, set } = desc;
-      original.current = { state, desc };
-      Object.defineProperty(state, "scrollTop", {
-        configurable: true,
-        enumerable: desc.enumerable ?? true,
-        get,
-        set(top: number) {
-          if (heldRef.current()) return;
-          set.call(this, top);
-        },
-      });
-    }
-  }
-  useEffect(
-    () => () => {
-      const kept = original.current;
-      if (kept !== null) Object.defineProperty(kept.state, "scrollTop", { ...kept.desc, configurable: true });
-      original.current = null;
-    },
-    [],
-  );
+    if (desc?.set === undefined || desc.get === undefined) return;
+    const { get, set } = desc;
+    // An own property is the gate of an earlier install on this object: put back what it shadowed.
+    const ownBefore = Object.getOwnPropertyDescriptor(state, "scrollTop");
+    original.current = { state, desc };
+    Object.defineProperty(state, "scrollTop", {
+      configurable: true,
+      enumerable: desc.enumerable ?? true,
+      get,
+      set(top: number) {
+        if (heldRef.current()) return;
+        set.call(this, top);
+      },
+    });
+    return () => {
+      if (ownBefore !== undefined) Object.defineProperty(state, "scrollTop", { ...ownBefore, configurable: true });
+      else delete (state as Record<string, unknown>).scrollTop;
+      if (original.current?.state === state) original.current = null;
+    };
+  }, [state]);
   return useCallback(
     (top: number) => {
       const set = original.current?.desc.set;
@@ -583,7 +588,16 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
     [virtualizer, consider],
   );
 
-  useReshow(ctx, visible, kept, (restored) => {
+  const writeRestored = useCallback(
+    (top: number): void => {
+      // A flip guard still holding the bottom (its "hidden" release waits for a frame the detached
+      // panel never got) lets go first: the reader goes back up, and the guard must not re-pin.
+      flipGuard.current?.();
+      writeScrollTop(top);
+    },
+    [writeScrollTop],
+  );
+  useReshow(ctx, visible, kept, writeRestored, (restored) => {
     // Detaching the panel made the virtualizer drop its size observers for the mounted turns,
     // in flow mode as well (it runs in both); the same nodes are still mounted, so they are
     // observed (and measured) again, or their sizes would go stale before the switch.
