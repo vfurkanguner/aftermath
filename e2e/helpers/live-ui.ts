@@ -25,7 +25,8 @@ export async function setAskMode(page: Page): Promise<void> {
 // ---------------------------------------------------------------- the approval guard
 
 const OUTSIDE_REASON = "Writes outside the project";
-const GUARD_POLL_MS = 400;
+/** The approval watcher's interval between page checks. */
+export const GUARD_POLL_MS = 400;
 const SUMMARY_MAX = 300;
 
 export type CardVerdict = {
@@ -137,6 +138,19 @@ export async function stopGuardThenKill(guard: GuardHandle, main: ChildProcess):
   const verdict = guard();
   const killedAt = await killAndSettle(main);
   return { verdict, killedAt };
+}
+
+const STORED_BASH_WAIT_MS = 5_000;
+const STORED_BASH_POLL_MS = 100;
+
+/** `bashCommandsOf`, retried briefly until at least one Bash call is stored (returns what it has at the deadline). */
+export async function storedBashCommands(dataDir: string, threadId: string): Promise<string[]> {
+  const t0 = Date.now();
+  for (;;) {
+    const commands = bashCommandsOf(dataDir, threadId);
+    if (commands.length > 0 || Date.now() - t0 > STORED_BASH_WAIT_MS) return commands;
+    await new Promise((r) => setTimeout(r, STORED_BASH_POLL_MS));
+  }
 }
 
 /** The `command` of every Bash tool call stored for the thread, in order (read-only). */

@@ -18,6 +18,7 @@ import {
 import {
   bashCommandsOf,
   CHEAPEST_MODEL_ID,
+  GUARD_POLL_MS,
   guardApprovals,
   judgeGuardedBash,
   killAndSettle,
@@ -1190,8 +1191,10 @@ test("model-picker-offers-cheapest", async () => {
 const GUARD_COMMAND = "ls";
 /** The renderer is kept busy this long, so a watcher call issued meanwhile is still in flight at the kill. */
 const PAGE_BUSY_MS = 6_000;
-/** Longer than a few watcher polls: by then the watcher has issued a call that waits on the busy page. */
-const WATCHER_IN_FLIGHT_WAIT_MS = 1_200;
+/** Logged by the busy script before it blocks the page. */
+const BUSY_START = "busy-start";
+/** Watcher intervals waited after the page is busy: by then the watcher has issued a call that waits on it. */
+const WATCHER_IN_FLIGHT_POLLS = 2;
 test("approval-guard-approves-exact-once", async () => {
   const launched = await launchChat();
   apps.push(launched);
@@ -1277,15 +1280,22 @@ async function guardedTurnThenBusyPage() {
   await send(page, "card-ask");
   await expect(lastTurn(page)).toHaveAttribute("data-turn-state", "completed", { timeout: UI_TIMEOUT_MS });
   const threadId = (await page.getByTestId("thread-row").first().getAttribute("data-thread-id")) ?? "";
+  const busyStarted = page.waitForEvent("console", { predicate: (m) => m.text() === BUSY_START, timeout: UI_TIMEOUT_MS });
   void page
-    .evaluate((ms) => {
-      const end = Date.now() + ms;
-      while (Date.now() < end) {
-        // keep the renderer busy
-      }
-    }, PAGE_BUSY_MS)
+    .evaluate(
+      ({ ms, marker }) => {
+        console.log(marker);
+        const end = Date.now() + ms;
+        while (Date.now() < end) {
+          // keep the renderer busy
+        }
+      },
+      { ms: PAGE_BUSY_MS, marker: BUSY_START },
+    )
     .catch(() => undefined);
-  await new Promise((r) => setTimeout(r, WATCHER_IN_FLIGHT_WAIT_MS));
+  // The page is busy from here; two watcher intervals later the watcher's next call waits on it.
+  await busyStarted;
+  await new Promise((r) => setTimeout(r, WATCHER_IN_FLIGHT_POLLS * GUARD_POLL_MS));
   return { launched, main: app.process(), guard, threadId };
 }
 

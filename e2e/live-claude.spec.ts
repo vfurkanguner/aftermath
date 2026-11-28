@@ -15,6 +15,7 @@ import {
   pickCheapestModel,
   setAskMode,
   stopGuardThenKill,
+  storedBashCommands,
 } from "./helpers/live-ui";
 import { descendantsOf, envKeysOf, expectConnected, killSurvivors, psAll, stillAlive, waitGone, type PsRow } from "./helpers/packaged";
 import { ASAR_REL, PACKAGED_DATA_SUBPATH, PROBE_APP } from "./helpers/target";
@@ -657,6 +658,7 @@ test("live-hard-kill-no-orphan", async () => {
   let guardViolations: string[] = [];
   let lastLaunched: Launched = launched;
   let stoppedVerdict: CardVerdict | undefined;
+  let bashCommands: string[] | undefined;
   try {
     await send(page, `Use your Bash tool to run exactly: ${SLEEP_EXACT}\nThen reply with: done`);
     threadId = (await page.getByTestId("thread-row").first().getAttribute("data-thread-id")) ?? "";
@@ -665,14 +667,16 @@ test("live-hard-kill-no-orphan", async () => {
     watchedProcs = [...found.tree, ...(serverRow ? [serverRow] : [])];
     facts.watched = { claude: 1, descendants: found.tree.length - 1, sleep: true };
     await screenshot(page, "live-hard-kill-no-orphan", "sleeping");
+    // Read the stored Bash call while the app is alive (a late flush cannot be lost to the kill).
+    bashCommands = await storedBashCommands(launched.dataDir, threadId);
     // The shared helper stops the watcher and takes its verdict BEFORE the kill (pinned free by
     // phase-2 `approval-guard-stops-before-kill` and its control): a dead page is not a violation.
     const killed = await stopGuardThenKill(finishApprovals, app.process());
     stoppedVerdict = killed.verdict;
     const killedAt = killed.killedAt;
     const reaped = await waitGone(found.tree, Math.max(0, LIVE_ORPHAN_WAIT_MS - (Date.now() - killedAt)), LIVE_ORPHAN_POLL_MS);
-    facts.waitedMs = Date.now() - killedAt;
-    facts.msSinceKill = Date.now() - killedAt;
+    facts.waitedMs = reaped.ms; // the leftover-process wait alone
+    facts.msSinceKill = Date.now() - killedAt; // includes the helper's exit wait and settle
     survivors = reaped.survivors.map((r) => ({
       role: r.pid === found!.claude.pid ? "claude" : SLEEP_COMMAND.test(r.command) ? "sleep" : "claude-descendant",
       pid: r.pid,
@@ -701,7 +705,8 @@ test("live-hard-kill-no-orphan", async () => {
   } finally {
     // Evidence first, whatever happened above (a denied card, no claude seen, survivors).
     const verdict = stoppedVerdict ?? finishApprovals();
-    const guarded = judgeGuardedBash(verdict, threadId === "" ? [] : bashCommandsOf(launched.dataDir, threadId), SLEEP_EXACT);
+    const commands = bashCommands ?? (threadId === "" ? [] : bashCommandsOf(launched.dataDir, threadId));
+    const guarded = judgeGuardedBash(verdict, commands, SLEEP_EXACT);
     guardViolations = guarded.violations;
     evidence("live-hard-kill-no-orphan", { ...facts, guard: guarded, claudeSeen: found !== undefined });
   }
