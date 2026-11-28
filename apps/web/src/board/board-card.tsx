@@ -78,7 +78,7 @@ export function CardFace({ card }: { card: BoardCardData }) {
         queuePosition={card.queuePosition}
         permissionMode={card.permissionMode}
         imageCount={card.imageCount}
-        accountId={card.accountId}
+        failureReason={card.failureReason}
       />
     </>
   );

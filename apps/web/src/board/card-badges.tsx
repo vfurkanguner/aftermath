@@ -1,6 +1,5 @@
 import type { BoardCard } from "@aftermath/contracts";
 import { memo, useCallback, useState } from "react";
-import { useAccounts } from "@/data/accounts";
 import { resumeCard } from "@/data/board";
 import { cn } from "@/lib/utils";
 
@@ -30,33 +29,19 @@ export function CardResume({ cardId }: { cardId: string }) {
 
 const ACCOUNT_NEEDS_LOGIN = "Account needs login";
 
-/**
- * A failed card whose account needs login says so. The board snapshot carries no `last_error`,
- * so this reads the account's status (kept by the same login failure) through the shared list.
- */
-function AccountNeedsLogin({ accountId }: { accountId: string }) {
-  const needs = useAccounts()?.find((a) => a.id === accountId)?.status === "needs-login";
-  if (!needs) return null;
-  return (
-    <span data-testid="card-account-badge" className={cn(BADGE_BASE, "bg-danger/15 text-danger")}>
-      {ACCOUNT_NEEDS_LOGIN}
-    </span>
-  );
-}
-
 /** The card's run badge, its mode chip and its image count: text only, nothing interactive. */
 export const CardBadges = memo(function CardBadges({
   badge,
   queuePosition,
   permissionMode,
   imageCount,
-  accountId,
+  failureReason,
 }: {
   badge: BoardCard["badge"];
   queuePosition: number | null;
   permissionMode: BoardCard["permissionMode"];
   imageCount: number;
-  accountId: string;
+  failureReason: BoardCard["failureReason"];
 }) {
   if (badge === null && permissionMode === "auto" && imageCount === 0) return null;
   return (
@@ -91,7 +76,11 @@ export const CardBadges = memo(function CardBadges({
           Failed
         </span>
       ) : null}
-      {badge === "failed" ? <AccountNeedsLogin accountId={accountId} /> : null}
+      {badge === "failed" && failureReason === "account-login-required" ? (
+        <span data-testid="card-account-badge" className={cn(BADGE_BASE, "bg-danger/15 text-danger")}>
+          {ACCOUNT_NEEDS_LOGIN}
+        </span>
+      ) : null}
       {permissionMode !== "auto" ? (
         <span data-testid="card-mode-chip" className={cn(BADGE_BASE, "border border-border text-text-muted")}>
           {permissionMode}
