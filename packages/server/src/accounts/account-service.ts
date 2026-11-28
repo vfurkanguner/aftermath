@@ -59,8 +59,6 @@ const ACCOUNT_ID_PREFIX = "acc-";
 const SEEDED_DEFAULT: Record<AccountKind, string> = { claude: DEFAULT_CLAUDE_ACCOUNT_ID };
 const CLAUDE_HOME_DIR = ".claude";
 const ROOT = "/";
-/** Canonical spellings kept for the turn-time check before the cache starts over. */
-const CANONICAL_CACHE_MAX = 256;
 
 const log = (line: string): void => console.error(`[server] accounts: ${line}`);
 
@@ -106,8 +104,8 @@ export interface AccountServiceShape {
    * Turn time (R9-1, for Task 5): whether the account's config dir equals, lies inside or
    * contains one of this turn's allow-write roots (its cwd roots and the owner's extra paths;
    * for a picked dir also the temp roots and caches). True means the turn must not run
-   * (`sandbox-unavailable`). Pure path arithmetic over cached canonical spellings, no disk read
-   * after the first sight of a path. The default account (no config dir) never conflicts. T3's
+   * (`sandbox-unavailable`). Every path is resolved afresh on each call (`realpath`, no cache
+   * across calls), so a path swapped for a symlink is seen at the next turn. The default account (no config dir) never conflicts. T3's
    * policy denying writes to every config dir and the data dir is the backstop either way.
    */
   readonly accountDirConflicts: (
@@ -347,20 +345,18 @@ export const accountServiceLayer = (
           }
         });
 
-      /** Canonical spellings for the turn-time check: one `realpath` per path, then memory. */
-      const canonicalCache = new Map<string, string | null>();
-      const cachedCanonical = (p: string): string | null => {
-        const hit = canonicalCache.get(p);
-        if (hit !== undefined || canonicalCache.has(p)) return hit ?? null;
-        if (canonicalCache.size >= CANONICAL_CACHE_MAX) canonicalCache.clear();
-        const value = canonical(p);
-        canonicalCache.set(p, value);
-        return value;
-      };
-
+      // Resolved afresh on every call: a path swapped for a symlink since the last turn must not
+      // keep its old resolution. The memo lives for one call only (a path named twice).
       const accountDirConflicts: AccountServiceShape["accountDirConflicts"] = (id, roots) => {
         const row = rows.get(id);
         if (row === undefined || row.configDir === null) return false;
+        const memo = new Map<string, string | null>();
+        const cachedCanonical = (p: string): string | null => {
+          if (memo.has(p)) return memo.get(p) ?? null;
+          const value = canonical(p);
+          memo.set(p, value);
+          return value;
+        };
         const dir = cachedCanonical(row.configDir);
         // Unresolvable: fail closed.
         if (dir === null) return true;
