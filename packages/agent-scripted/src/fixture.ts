@@ -121,6 +121,9 @@ const FixtureRateLimit = Schema.Struct({
   resetsAt: Schema.NullOr(IsoUtc),
 });
 
+/** The longest `echoDelayMs` a fixture may ask for. */
+export const ECHO_DELAY_MAX_MS = 60_000;
+
 /** The SDK assistant errors a `failWith` can replay: three login ones and two that are not. */
 export const FAIL_WITH_ERRORS = [
   "authentication_failed",
@@ -177,6 +180,14 @@ export const Fixture = Schema.Struct({
    * sorted `CLAUDE_*`/`ANTHROPIC_*` env key names only, never a value). Wins over `steps`.
    */
   echoOptions: Schema.optionalKey(Schema.Boolean),
+  /**
+   * With `echoOptions`: hold the echo text this many ms (at most `ECHO_DELAY_MAX_MS`). The
+   * options are captured when the turn starts (the adapter's `query()` call), before the hold,
+   * so a change made while the turn runs shows only in the NEXT turn's echo.
+   */
+  echoDelayMs: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(ECHO_DELAY_MAX_MS)),
+  ),
   /** Phase 9: replays a recorded login (or non-login) failure through the Claude mapping. */
   failWith: Schema.optionalKey(FailWith),
 });

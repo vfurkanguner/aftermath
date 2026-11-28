@@ -428,7 +428,16 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
                     `${SCRIPTED_SESSION_PREFIX}${ctx.turnId}${NEW_SESSION_SUFFIX}`,
                     Date.now(),
                   );
-          return replay(ctx, frames).pipe(Stream.interruptWhen(Deferred.await(stop)), Stream.ensuring(done));
+          // `echoDelayMs`: the options were captured when the replay's `query()` ran (turn start);
+          // only the echo text is held, so the turn is visibly running meanwhile (Stop works).
+          const echoDelayMs = fixture.echoOptions === true ? (fixture.echoDelayMs ?? 0) : 0;
+          return replay(ctx, frames).pipe(
+            Stream.tap((event) =>
+              echoDelayMs > 0 && event.type === "text-delta" ? Effect.sleep(echoDelayMs) : Effect.void,
+            ),
+            Stream.interruptWhen(Deferred.await(stop)),
+            Stream.ensuring(done),
+          );
         }
         const attachments = yield* describeAttachments(ctx.input.attachments);
         const vars = {
