@@ -280,6 +280,11 @@ export class WorktreeError extends Schema.TaggedError<WorktreeError>()("Worktree
     "running",
     /** A slug, branch, path or sha the app could not have made (a DB or programming fault). */
     "unsafe-input",
+    /**
+     * Phase 9 (R9-8): the project's `.git` is not a real directory at `<root>/.git`, or carries a
+     * `commondir` redirect: the app runs no git command on it.
+     */
+    "unsafe-repo",
     /** git too old to keep repo-configured programs off, or a case-ambiguous card branch. */
     "unsupported",
     /** `RemoveWorktree` while a terminal of the card's thread is open in the worktree. */

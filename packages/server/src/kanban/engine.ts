@@ -51,6 +51,7 @@ import {
   worktreeSlot,
   worktreeStatus,
 } from "../git/worktree.js";
+import { requireProjectGitDir } from "../git/project-git-dir.js";
 import { continuePrompt, firstPrompt } from "./prompt.js";
 import { needsRebalance, rankAt, rebalance } from "./ranks.js";
 import { slugify } from "./slug.js";
@@ -91,6 +92,7 @@ export const START_FAILURE_COPY: Partial<Record<WorktreeError["reason"], string>
   "branch-missing": "The card's branch no longer exists.",
   "branch-checked-out": "The card's branch is checked out in another worktree.",
   "unsafe-input": "The card's worktree record is not valid.",
+  "unsafe-repo": "The project's .git folder is not in a shape the app can trust.",
   unsupported: "This repository or git version can't host card worktrees safely; create the worktree with your own git.",
   "stale-folder": "A folder is in the way of the card's worktree. Move it away, then press Recreate.",
   "removal-failed":
@@ -433,6 +435,8 @@ export const kanbanEngineLayer = Layer.effect(
       withGit(
         w.projectId,
         Effect.gen(function* () {
+          // R9-8: never a git command on a project whose `.git` could redirect it elsewhere.
+          yield* requireProjectGitDir(root);
           // An unregistered folder at the path is never reused or deleted (ruling 7).
           if (yield* pathExists(w.path)) {
             if (w.cardId !== null) missing.set(w.cardId, "missing");
@@ -624,6 +628,8 @@ export const kanbanEngineLayer = Layer.effect(
       run: LiveRun,
     ): Effect.Effect<WorktreeRow, WorktreeError> =>
       Effect.gen(function* () {
+        // R9-8: the project's `.git` is checked on disk before any branch or worktree command.
+        yield* requireProjectGitDir(root);
         const made = yield* createUnderLock(card, root, run);
         if (made.created !== undefined) return made.created;
         const w = made.existing;
@@ -1308,7 +1314,8 @@ export const kanbanEngineLayer = Layer.effect(
     /**
      * An account's status changed (a login fixed, say): runs waiting on it may start now, and
      * every board's "waiting for login" hints are re-read. A failed step is logged and skipped;
-     * a failed watch restarts after a bounded, doubling delay, so blocked cards never strand.
+     * a failed watch restarts after a bounded, doubling delay (reset by any step that completes),
+     * and each restart runs one step first, so a change missed in the gap still promotes.
      */
     const onAccountsChanged = promote.pipe(
       Effect.andThen(PubSub.publish(signals, ALL_PROJECTS)),
@@ -1316,20 +1323,29 @@ export const kanbanEngineLayer = Layer.effect(
         Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log("card account promote failed"),
       ),
     );
-    const watchAccounts = (restartMs: number): Effect.Effect<void> =>
-      Stream.runForEach(accounts.changes, () => onAccountsChanged).pipe(
-        Effect.catchCause((cause) =>
-          Cause.hasInterruptsOnly(cause)
-            ? Effect.failCause(cause)
-            : log(`card account watch failed; restarting in ${restartMs} ms`).pipe(
-                Effect.andThen(Effect.sleep(Duration.millis(restartMs))),
-                Effect.andThen(
-                  Effect.suspend(() => watchAccounts(Math.min(restartMs * 2, ACCOUNT_WATCH_RESTART_MAX_MS))),
-                ),
-              ),
-        ),
+    let restartMs = ACCOUNT_WATCH_RESTART_MS;
+    const accountStep = onAccountsChanged.pipe(
+      Effect.andThen(
+        Effect.sync(() => {
+          restartMs = ACCOUNT_WATCH_RESTART_MS;
+        }),
+      ),
+    );
+    const watchAccounts = (): Effect.Effect<void> =>
+      Stream.runForEach(accounts.changes, () => accountStep).pipe(
+        Effect.catchCause((cause) => {
+          if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
+          const delay = restartMs;
+          restartMs = Math.min(restartMs * 2, ACCOUNT_WATCH_RESTART_MAX_MS);
+          return log(`card account watch failed; restarting in ${delay} ms`).pipe(
+            Effect.andThen(Effect.sleep(Duration.millis(delay))),
+            // One step before re-subscribing: a status change during the gap is not lost.
+            Effect.andThen(onAccountsChanged),
+            Effect.andThen(Effect.suspend(watchAccounts)),
+          );
+        }),
       );
-    yield* Effect.forkScoped(watchAccounts(ACCOUNT_WATCH_RESTART_MS));
+    yield* Effect.forkScoped(watchAccounts());
 
     return KanbanEngine.of({
       withProject,

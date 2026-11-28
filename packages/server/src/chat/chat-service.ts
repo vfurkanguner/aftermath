@@ -1,9 +1,7 @@
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { realpath } from "node:fs";
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, isAbsolute, resolve as resolvePath } from "node:path";
+import { basename } from "node:path";
 import { performance } from "node:perf_hooks";
 import { LOGIN_REQUIRED_MESSAGE, SANDBOX_UNAVAILABLE_MESSAGE } from "@aftermath/agent-claude";
 import {
@@ -45,10 +43,9 @@ import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
 import type { ThreadRow } from "../db/threads.js";
 import * as Worktrees from "../db/worktrees.js";
-import { resolveGitBinary } from "../git/binary.js";
-import { gitBaseEnv } from "../git/env.js";
+import { projectGitDenyPaths, projectGitDir, worktreeGitDir } from "../git/project-git-dir.js";
 import { AttachmentStore } from "../media/attachment-store.js";
-import { fold, realpathCached, sandboxPolicyFor } from "../sandbox/policy.js";
+import { realpathCached, sandboxPolicyFor } from "../sandbox/policy.js";
 import { SettingsService } from "../settings/settings-service.js";
 import { UsageService } from "../usage/usage-service.js";
 import { excludedFor, workdirFor } from "../workdir.js";
@@ -89,10 +86,6 @@ export const TEST_API_DEFAULT_ACCOUNT_MESSAGE = "The test API mode never runs th
  * text says what does.
  */
 export const ACCOUNT_DIR_IN_FOLDER_MESSAGE = "This thread's folder holds an account's config folder.";
-/** `git rev-parse --git-common-dir` of a worktree: one short local call, cached per worktree row. */
-const GIT_COMMON_DIR_TIMEOUT_MS = 10_000;
-/** Projects whose repo's git common dir is remembered (oldest dropped first). */
-const GIT_COMMON_DIRS_MAX = 512;
 
 /** Who started a turn: the owner's own message, or the kanban engine for a card run. */
 export type TurnOrigin = "owner" | "board";
@@ -293,28 +286,6 @@ export class ChatService extends Context.Service<ChatService, ChatServiceShape>(
   "aftermath/ChatService",
 ) {}
 
-/**
- * The git common dir of a worktree (`git rev-parse --git-common-dir`, run in the worktree with
- * the boot's one absolute git and the cleaned git env), as a realpath; null when git cannot say.
- */
-const gitCommonDirOf = (worktree: string): Effect.Effect<string | null> =>
-  Effect.promise(async () => {
-    const git = await resolveGitBinary();
-    return new Promise<string | null>((done) => {
-      execFile(
-        git,
-        ["-C", worktree, "rev-parse", "--git-common-dir"],
-        { timeout: GIT_COMMON_DIR_TIMEOUT_MS, windowsHide: true, env: gitBaseEnv() },
-        (error, stdout) => {
-          const out = String(stdout).trim();
-          if (error !== null || out === "") return done(null);
-          const abs = isAbsolute(out) ? out : resolvePath(worktree, out);
-          realpath.native(abs, (failed, real) => done(failed === null ? real : null));
-        },
-      );
-    });
-  });
-
 export interface ChatServiceOptions {
   /** The Aftermath data dir: denied to every sandboxed turn (R9-1). */
   readonly dataDir: string;
@@ -335,39 +306,6 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
 
     const setupTiming = makeTimingRing();
     const callsByAccount = new Map<string, number>();
-    /**
-     * Project id → the project repo's git common dir (realpath), asked of the stored project
-     * root once per process. It is the only common dir a worktree turn may ever write to.
-     */
-    const projectCommonDirs = new Map<string, string>();
-    const projectCommonDirFor = (projectId: string, root: string) =>
-      Effect.gen(function* () {
-        const known = projectCommonDirs.get(projectId);
-        if (known !== undefined) return known;
-        const dir = yield* gitCommonDirOf(root);
-        if (dir === null) return null;
-        if (projectCommonDirs.size >= GIT_COMMON_DIRS_MAX) {
-          const oldest = projectCommonDirs.keys().next().value;
-          if (oldest !== undefined) projectCommonDirs.delete(oldest);
-        }
-        projectCommonDirs.set(projectId, dir);
-        return dir;
-      });
-    /**
-     * A worktree's git common dir, checked (review I1): the worktree's own `.git` pointer and its
-     * gitdir's `commondir` file sit inside the turn's writable cwd, so a sandboxed command could
-     * point them at another repository. The worktree's answer is asked afresh on every attempt
-     * and accepted only when it is, canonically (native realpath, case- and Unicode-folded), the
-     * project repo's own common dir; anything else is null (the turn ends `sandbox-unavailable`).
-     */
-    const verifiedCommonDir = (projectId: string, root: string, worktree: string) =>
-      Effect.gen(function* () {
-        const project = yield* projectCommonDirFor(projectId, root);
-        if (project === null) return null;
-        const own = yield* gitCommonDirOf(worktree);
-        return own !== null && fold(own) === fold(project) ? project : null;
-      });
-
     const turns = new Map<string, RunningTurn>();
     // Unbounded: the engine must see every start and end, in order. Ends with the server.
     const activityHub = yield* PubSub.unbounded<ThreadActivity>();
@@ -499,20 +437,26 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               setupTiming.record(performance.now() - started);
               return value;
             });
-          // A worktree thread's git common dir: the project repo's, checked against the worktree.
+          // R9-8, checked on disk on every attempt and never asked of git: the project's `.git`
+          // (no `commondir` redirect), and for a worktree thread its links into it. A worktree
+          // turn's git common dir is the project's `.git`; every sandboxed turn of the project is
+          // denied that `.git`'s `commondir`, `config`, `hooks` and each worktree's `commondir`.
           let commonDir: string | null = null;
+          let gitDeny: ReadonlyArray<string> = [];
           if (thread.sandbox !== "off") {
             const worktree = yield* Worktrees.byThread(threadId).pipe(withDb);
-            if (Option.isSome(worktree)) {
-              commonDir = yield* verifiedCommonDir(thread.projectId, project.path, worktree.value.path);
-              if (commonDir === null) {
-                yield* log(`turn ${turnId} sandbox refused (git common dir)`);
-                return yield* done({
-                  ok: false as const,
-                  terminal: failedWith("sandbox-unavailable", SANDBOX_UNAVAILABLE_MESSAGE, thread.accountId),
-                });
-              }
+            const check = Option.isSome(worktree)
+              ? worktreeGitDir(project.path, worktree.value.path)
+              : projectGitDir(project.path);
+            if (!check.ok) {
+              yield* log(`turn ${turnId} sandbox refused (git ${check.issue})`);
+              return yield* done({
+                ok: false as const,
+                terminal: failedWith("sandbox-unavailable", SANDBOX_UNAVAILABLE_MESSAGE, thread.accountId),
+              });
             }
+            if (Option.isSome(worktree)) commonDir = check.gitDir;
+            gitDeny = projectGitDenyPaths(check.gitDir);
           }
           const account = yield* accounts.contextFor(thread.accountId).pipe(Effect.option);
           if (Option.isNone(account)) {
@@ -544,7 +488,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             const policy = sandboxPolicyFor({
               cwd: realCwd,
               worktreeGitCommonDir: commonDir,
-              excluded,
+              // `excluded` entries are denied writes: the root thread's `.aftermath`, then R9-8's.
+              excluded: [...excluded, ...gitDeny],
               prefs,
               home: homedir(),
               // Removed accounts' dirs included: every config dir is denied.

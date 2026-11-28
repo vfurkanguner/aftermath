@@ -45,6 +45,7 @@ import type { CardRow } from "../db/cards.js";
 import * as Projects from "../db/projects.js";
 import * as Worktrees from "../db/worktrees.js";
 import type { WorktreeRow } from "../db/worktrees.js";
+import { requireProjectGitDir } from "../git/project-git-dir.js";
 import { deleteCardBranch, removeWorktree, restoreWorktree, worktreeStatus } from "../git/worktree.js";
 import { TerminalService } from "../terminal/terminal-service.js";
 import { ALL_PROJECTS, KanbanEngine, type LiveRun, placeCard } from "./engine.js";
@@ -387,6 +388,8 @@ export const boardServiceLayer = (
         if (state !== "active" && state !== "removed") return;
         const project = yield* Projects.get(card.value.projectId).pipe(withDb);
         if (Option.isNone(project)) return;
+        // R9-8 (display only: a refused repo leaves the shown state as it is).
+        yield* requireProjectGitDir(project.value.path);
         const status = yield* worktreeStatus(project.value.path, worktree.value.path, worktree.value.branch);
         if (state === "removed") {
           // M5: a row says removed but git still lists the folder (a removal that never ran):
@@ -605,11 +608,14 @@ export const boardServiceLayer = (
         return yield* detail(cardId);
       });
 
+    /** The project root for the board's git commands, refused `unsafe-repo` when R9-8's check fails. */
     const projectRoot = (projectId: string) =>
       Projects.get(projectId).pipe(
         withDb,
         Effect.flatMap((p) =>
-          Option.isNone(p) ? Effect.fail(new WorktreeError({ reason: "not-git" })) : Effect.succeed(p.value.path),
+          Option.isNone(p)
+            ? Effect.fail(new WorktreeError({ reason: "not-git" }))
+            : requireProjectGitDir(p.value.path).pipe(Effect.as(p.value.path)),
         ),
       );
 

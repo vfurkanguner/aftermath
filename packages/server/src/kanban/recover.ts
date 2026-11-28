@@ -4,6 +4,7 @@ import type { SqlClient } from "effect/sql";
 import * as CardRuns from "../db/card-runs.js";
 import * as Projects from "../db/projects.js";
 import * as Worktrees from "../db/worktrees.js";
+import { requireProjectGitDir } from "../git/project-git-dir.js";
 import { worktreeStatus } from "../git/worktree.js";
 
 /**
@@ -47,7 +48,11 @@ export const recoverWorktrees: Effect.Effect<number, never, SqlClient.SqlClient>
     const project = yield* Projects.get(w.projectId);
     const status = Option.isNone(project)
       ? null
-      : yield* worktreeStatus(project.value.path, w.path, w.branch).pipe(Effect.catch(() => Effect.succeed(null)));
+      : // R9-8: a refused project repo reads like a git failure (the safe state).
+        yield* requireProjectGitDir(project.value.path).pipe(
+          Effect.andThen(worktreeStatus(project.value.path, w.path, w.branch)),
+          Effect.catch(() => Effect.succeed(null)),
+        );
     const folder = yield* pathExists(w.path);
     if (w.state === "creating") {
       if (status === "active") yield* Worktrees.setState(w.id, "creating", "active");
