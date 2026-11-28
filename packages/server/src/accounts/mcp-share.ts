@@ -5,10 +5,10 @@ import type { McpShareReason, Timing } from "@aftermath/contracts";
 import { makeTimingRing } from "../chat/hub.js";
 
 /*
- * The one read of `~/.claude.json` (spec §11.9, rulings 11.6.22–11.6.24). This module is the only
- * code that opens that file, and it only ever calls `lstat`, `stat` (a symlink's target) and a
- * read-only, non-blocking `open` whose handle is `fstat`ed and read: it never writes, renames, copies, links, locks, watches or chmods it, and makes no
- * temp file beside it.
+ * The one read of `~/.claude.json` (spec §11.9, rulings 11.6.22–11.6.24). This module is the
+ * only code that opens that file, and it only ever calls `lstat`, `stat` (a symlink's target)
+ * and a read-only, non-blocking `open` whose handle is `fstat`ed and read: it never writes,
+ * renames, copies, links, locks, watches or chmods it, and makes no temp file beside it.
  *
  * - Only the top-level `mcpServers` object outlives the parse; `oauthAccount`, `projects` (and the
  *   project-scoped servers inside it) and every other key are dropped with the parse at once. One
