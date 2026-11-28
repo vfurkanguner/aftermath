@@ -171,10 +171,20 @@ export function chatBudgetMax(key: string): number {
 /** The artifact path of this phase, for the spec's own evidence. */
 export const PERF_ARTIFACT = join(resolve(here, "../artifacts", PHASE), "perf.json");
 
-/** Host load at one moment: `uptime`'s load averages and the busiest processes (names only). */
-export type MachineLoad = { at: string; loadAvg: [number, number, number]; top: { cpuPct: number; name: string }[] };
+/**
+ * Host load at one moment: `uptime`'s load averages and the busiest processes, each only as `ours`
+ * (this project's tools) or `other`. No foreign process name ever lands in a committed artifact
+ * (verify-index refuses one).
+ */
+export type MachineLoad = {
+  at: string;
+  loadAvg: [number, number, number];
+  top: { cpuPct: number; owner: "ours" | "other" }[];
+};
 
 const TOP_PROCESSES = 5;
+/** Same rule as `packaged.ts` `machineLoad`: Aftermath, Electron, node, claude, vp. */
+const OUR_PROCESS = /^(Aftermath|Electron|node|claude|vp)\b/;
 
 /** Recorded with every measurement: other phases' agents and a VM share this machine. */
 export function machineLoad(): MachineLoad {
@@ -188,7 +198,8 @@ export function machineLoad(): MachineLoad {
     .slice(0, TOP_PROCESSES)
     .map((line) => {
       const match = /^\s*([\d.]+)\s+(.*)$/.exec(line);
-      return { cpuPct: Number(match?.[1] ?? NaN), name: (match?.[2] ?? "").split("/").at(-1) ?? "" };
+      const name = (match?.[2] ?? "").split("/").at(-1) ?? "";
+      return { cpuPct: Number(match?.[1] ?? NaN), owner: OUR_PROCESS.test(name.trim()) ? ("ours" as const) : ("other" as const) };
     });
   return { at: new Date().toISOString(), loadAvg, top };
 }

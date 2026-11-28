@@ -68,6 +68,42 @@ const SECRET_PATTERNS = [
   /[?&]token=[A-Za-z0-9_\-+/=.]{16,}/i,
 ];
 
+/**
+ * Host-load samples (any object with a `cpuPct`) carry only `cpuPct` and `owner: "ours" | "other"`:
+ * a process name of the owner's other apps must never reach a committed artifact. Returns the
+ * JSON path of the first offending sample, or null. The name itself is never printed.
+ */
+const LOAD_SAMPLE_KEYS = new Set(["cpuPct", "owner"]);
+const LOAD_OWNERS = new Set(["ours", "other"]);
+const foreignProcessName = (text) => {
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const walk = (node, path) => {
+    if (Array.isArray(node)) {
+      for (let i = 0; i < node.length; i += 1) {
+        const hit = walk(node[i], `${path}[${i}]`);
+        if (hit !== null) return hit;
+      }
+      return null;
+    }
+    if (node === null || typeof node !== "object") return null;
+    if ("cpuPct" in node) {
+      const extra = Object.keys(node).some((k) => !LOAD_SAMPLE_KEYS.has(k));
+      if (extra || ("owner" in node && !LOAD_OWNERS.has(node.owner))) return path || "$";
+    }
+    for (const [k, v] of Object.entries(node)) {
+      const hit = walk(v, `${path}.${k}`);
+      if (hit !== null) return hit;
+    }
+    return null;
+  };
+  return walk(parsed, "");
+};
+
 const fail = (message) => {
   console.error(`index verification FAILED: ${message}`);
   process.exit(1);
@@ -234,6 +270,10 @@ for (const dir of readdirSync(ARTIFACTS)) {
       // The pattern is never printed: it would carry the very identity it guards.
       const identity = IDENTITY_PATTERNS.find((p) => p.re.test(text));
       if (identity) fail(`${dir}/${f} holds ${identity.what} (artifacts are redacted at write time)`);
+      if (f.endsWith(".json")) {
+        const where = foreignProcessName(text);
+        if (where !== null) fail(`${dir}/${f} names a process at ${where} (host load is recorded as ours/other only)`);
+      }
     }
   }
 }
