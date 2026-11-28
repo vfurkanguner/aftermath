@@ -184,9 +184,17 @@ function assertNoManagedSettings(): string[] {
   const checked = [MANAGED_SETTINGS_DIR, `${MANAGED_PREFERENCES_DIR}/**/${MDM_PROFILE}`];
   if (existsSync(MANAGED_SETTINGS_DIR)) throw new Error(`refusing to run: ${MANAGED_SETTINGS_DIR} exists`);
   if (existsSync(MANAGED_PREFERENCES_DIR)) {
-    const found = (readdirSync(MANAGED_PREFERENCES_DIR, { recursive: true }) as string[]).filter((f) =>
-      f.endsWith(MDM_PROFILE),
-    );
+    let entries: string[];
+    try {
+      entries = readdirSync(MANAGED_PREFERENCES_DIR, { recursive: true }) as string[];
+    } catch (error) {
+      // Fail closed: an unreadable (protected) subfolder could hold a profile.
+      const code = (error as { code?: unknown } | null)?.code;
+      throw new Error(
+        `refusing to run: cannot read ${MANAGED_PREFERENCES_DIR} (${String(code ?? "unknown")}), so a managed ${MDM_PROFILE} cannot be ruled out`,
+      );
+    }
+    const found = entries.filter((f) => f.endsWith(MDM_PROFILE));
     if (found.length > 0) throw new Error(`refusing to run: managed profile ${found.join(", ")}`);
   }
   return checked;
@@ -364,8 +372,10 @@ test("agent-spawn-real-claude-resume", async () => {
   const retry = await liveRecordedClaude(dataDir, server, new Set());
   await page.getByTestId("composer-stop").click();
   await gone(retry.pid);
+  // Observed by the poll itself: how long after the child was gone the record dropped it.
+  const leftRecordFrom = Date.now();
   await expect.poll(() => recordedPids(dataDir).includes(retry.pid), { timeout: GONE_TIMEOUT_MS }).toBe(false);
-  const retryLeftRecord = !recordedPids(dataDir).includes(retry.pid);
+  const retryLeftRecordMs = Date.now() - leftRecordFrom;
   await screenshot(page, "agent-spawn-real-claude-resume", "stopped");
 
   // A graceful quit with a live child: the server's graceful shutdown runs, the child and server go.
@@ -412,7 +422,7 @@ test("agent-spawn-real-claude-resume", async () => {
     serverPid: server,
     expectedBinary: expectedClaude(),
     retryChild: { pid: retry.pid, ppid: retry.ppid, binary: retry.command.split(" ")[0] },
-    retryChildLeftRecordAfterStop: retryLeftRecord,
+    retryChildLeftRecordMsAfterGone: retryLeftRecordMs,
     gracefulQuitChild: { pid: lingering.pid, ppid: lingering.ppid, binary: lingering.command.split(" ")[0] },
     gracefulShutdownLogged: output.split(GRACEFUL_LOG).length - 1,
     pidsSeenInRecord: [...watch.seen],
