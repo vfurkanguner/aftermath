@@ -59,7 +59,7 @@ export const BoardCard = memo(function BoardCard({
   id: string;
   column: BoardColumn;
 }) {
-  countCardRender();
+  countCardRender(column);
   const card = useBoardCard(projectId, id);
   const index = useCardIndex(projectId, column, id);
   const actions = useBoardActions();

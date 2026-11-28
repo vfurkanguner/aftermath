@@ -21,11 +21,20 @@ export interface BoardDiagnosticCounts {
   readonly subscriptions: number;
   readonly listeners: number;
   readonly cardRenders: number;
+  /** `cardRenders` split by the column the card rendered in, keyed by column id. */
+  readonly cardRendersByColumn: Readonly<Record<string, number>>;
   readonly drawerMounted: number;
   readonly toastTimers: number;
 }
 
-const NO_BOARD: BoardDiagnosticCounts = { subscriptions: 0, listeners: 0, cardRenders: 0, drawerMounted: 0, toastTimers: 0 };
+const NO_BOARD: BoardDiagnosticCounts = {
+  subscriptions: 0,
+  listeners: 0,
+  cardRenders: 0,
+  cardRendersByColumn: {},
+  drawerMounted: 0,
+  toastTimers: 0,
+};
 let reader: (() => BoardDiagnosticCounts) | null = null;
 let announceLoaded: () => void = () => undefined;
 /** Settles once the board chunk has been evaluated (the toast host loads after it). */

@@ -50,6 +50,8 @@ export interface RendererDiagnostics {
     subscriptions: number;
     listeners: number;
     cardRenders: number;
+    /** `cardRenders` by the column the card rendered in (proves a drag re-renders no other column). */
+    cardRendersByColumn: Readonly<Record<string, number>>;
     toastTimers: number;
     drawerMounted: number;
   };

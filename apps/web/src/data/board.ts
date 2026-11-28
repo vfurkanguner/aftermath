@@ -89,6 +89,8 @@ interface Entry {
 
 const entries = new Map<string, Entry>();
 let cardRenders = 0;
+/** `BoardCard` renders by the column the card rendered in (diagnostics runs only). */
+const cardRendersByColumn: Record<BoardColumn, number> = { backlog: 0, todo: 0, in_progress: 0, review: 0, done: 0 };
 
 const emptyLists = (): Record<BoardColumn, readonly string[]> => ({
   backlog: EMPTY_IDS,
@@ -164,14 +166,19 @@ const addListener = <K>(map: Map<K, Set<() => void>>, key: K, cb: () => void): (
  * Diagnostics, counts only: live `WatchBoard` subscriptions, store listeners, and the renders of
  * `BoardCard` (counted only in a diagnostics run).
  */
-export const boardDiagnostics = (): { subscriptions: number; listeners: number; cardRenders: number } => {
+export const boardDiagnostics = (): {
+  subscriptions: number;
+  listeners: number;
+  cardRenders: number;
+  cardRendersByColumn: Record<BoardColumn, number>;
+} => {
   let subscriptions = 0;
   let listeners = 0;
   for (const entry of entries.values()) {
     if (entry.stopWatch !== null) subscriptions += 1;
     listeners += listenerCount(entry);
   }
-  return { subscriptions, listeners, cardRenders };
+  return { subscriptions, listeners, cardRenders, cardRendersByColumn: { ...cardRendersByColumn } };
 };
 
 let drawersMounted = 0;
@@ -188,9 +195,11 @@ export const markDrawerMounted = (): (() => void) => {
   };
 };
 
-/** Called by `BoardCard` on each render; a no-op outside a diagnostics run. */
-export const countCardRender = (): void => {
-  if (DIAGNOSTICS_ENABLED) cardRenders += 1;
+/** Called by `BoardCard` on each render, with the column it renders in; a no-op outside a diagnostics run. */
+export const countCardRender = (column: BoardColumn): void => {
+  if (!DIAGNOSTICS_ENABLED) return;
+  cardRenders += 1;
+  cardRendersByColumn[column] += 1;
 };
 
 /** Opens a card's chat beside the board; a no-op until the dock registered (`board-host.ts`). */
