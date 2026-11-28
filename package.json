@@ -7,7 +7,7 @@
     "build": "vp run -r build",
     "typecheck": "vp run -r typecheck",
     "lint": "vp lint",
-    "e2e": "vp run build && node scripts/package.mjs && node e2e/run.mjs",
+    "e2e": "vp run build && node scripts/package.mjs --skip-build && node e2e/run.mjs",
     "postinstall": "node scripts/node-pty-helper.mjs",
     "package": "vp run build && node scripts/package.mjs --skip-build",
     "e2e:dev": "vp run build && AFTERMATH_E2E_TARGET=dev node e2e/run.mjs"

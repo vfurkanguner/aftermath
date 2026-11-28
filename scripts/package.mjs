@@ -64,17 +64,34 @@ const BUILDER_COLLECTOR = "traversal";
 /** The only top-level entries app.asar may hold, and the only node_modules it may hold. */
 const ASAR_TOP_LEVEL = ["/apps", "/package.json", "/packages"];
 const ASAR_NODE_MODULES = "/packages/server/node_modules/";
-/** Sources each dist is built from: a source newer than its dist means a stale payload. */
+/**
+ * Everything of a workspace package that shapes its build output: sources, the vite config,
+ * the manifest (versions, the desktop's baked-in version) and the tsconfig. Missing entries
+ * are skipped, so a package without a vite config (a bundled library) lists only the rest.
+ */
+const packageInputs = (dir) => [`${dir}/src`, `${dir}/vite.config.ts`, `${dir}/package.json`, `${dir}/tsconfig.json`];
+/** Resolved versions of every bundled dependency. */
+const LOCKFILE = "pnpm-lock.yaml";
+/**
+ * Inputs each dist is built from: any input newer than its dist means a stale payload (a
+ * `--skip-build` after an edit). electron-builder.config.mjs is not here: it shapes the .app,
+ * not a dist, and electron-builder reads it on every run.
+ */
 const DIST_SOURCES = {
-  "apps/desktop/dist/main.js": ["apps/desktop/src", "packages/contracts/src"],
-  "apps/desktop/dist/preload.cjs": ["apps/desktop/src"],
-  "apps/web/dist/index.html": ["apps/web/src", "apps/web/index.html", "apps/web/vite.config.ts"],
+  "apps/desktop/dist/main.js": [...packageInputs("apps/desktop"), ...packageInputs("packages/contracts"), LOCKFILE],
+  "apps/desktop/dist/preload.cjs": [...packageInputs("apps/desktop"), LOCKFILE],
+  "apps/web/dist/index.html": [
+    ...packageInputs("apps/web"),
+    "apps/web/index.html",
+    ...packageInputs("packages/contracts"),
+    LOCKFILE,
+  ],
   "packages/server/dist/main.js": [
-    "packages/server/src",
-    "packages/server/vite.config.ts",
-    "packages/contracts/src",
-    "packages/agent-claude/src",
-    "packages/agent-scripted/src",
+    ...packageInputs("packages/server"),
+    ...packageInputs("packages/contracts"),
+    ...packageInputs("packages/agent-claude"),
+    ...packageInputs("packages/agent-scripted"),
+    LOCKFILE,
   ],
 };
 export const SERVER_CHUNK = /^(main|boot-[\w-]+)\.js$/;
@@ -491,6 +508,7 @@ const main = async () => {
     join(ROOT, "scripts/check-externals.mjs"),
     join(stage, "packages/server/dist"),
     join(stage, "packages/server/package.json"),
+    join(stage, "apps/desktop/dist"),
   ]);
 
   rmSync(abs(RELEASE_DIR), { recursive: true, force: true });
