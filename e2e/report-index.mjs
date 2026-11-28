@@ -65,8 +65,36 @@ const run = (() => {
 const runArgs = Array.isArray(run.args) ? run.args : [];
 const target = typeof run.target === "string" ? run.target : "payload";
 
-/** A run is partial when any file or test filter narrowed it: only a full run proves every phase. */
-const partial = runArgs.some((a) => !a.startsWith("-") || FILTER_FLAGS.test(a));
+const SPEC_SUFFIX = ".spec.ts";
+/** `phase-4b-db.spec.ts` → "phase-4b": the longest registered phase the file's stem is or starts with `<phase>-`. */
+const phaseOfSpec = (name) => {
+  const stem = name.slice(0, -SPEC_SUFFIX.length);
+  return PHASES.filter((p) => stem === p || stem.startsWith(`${p}-`)).sort((a, b) => b.length - a.length)[0] ?? null;
+};
+const specFiles = readdirSync(here).filter((name) => name.endsWith(SPEC_SUFFIX));
+const fileFilters = runArgs.filter((a) => !a.startsWith("-"));
+/** Playwright reads every positional argument as a case-insensitive regex over the spec file's path. */
+const selected = (name) =>
+  fileFilters.length === 0 ||
+  fileFilters.some((f) => {
+    const path = join(here, name);
+    try {
+      return new RegExp(f, "i").test(path);
+    } catch {
+      return path.includes(f);
+    }
+  });
+/** Spec files the file filters left out: only specs of phases not (yet) in phases.json may be among them in a full run. */
+const excludedSpecs = specFiles.filter((name) => !selected(name));
+/**
+ * A run is partial when any test filter narrowed it, or a file filter left out any spec of a phase
+ * in phases.json: only a run of every registered phase's every spec proves every phase. Leaving out
+ * the spec of an unregistered phase (written test-first, not wired yet) does not narrow what the
+ * index claims, and `excludedSpecs` records it.
+ */
+const partial =
+  runArgs.some((a) => a.startsWith("-") && FILTER_FLAGS.test(a)) ||
+  excludedSpecs.some((name) => phaseOfSpec(name) !== null);
 
 function machine() {
   const sw = (() => {
@@ -189,6 +217,7 @@ const index = {
     dirty: (git("status", "--porcelain", "--", ".", ":!e2e/artifacts", ":!e2e/test-results", ":!.superpowers") ?? "") !== "",
     target,
     args: runArgs,
+    excludedSpecs,
     partial,
     startedAt: run.startedAt ?? null,
     finishedAt: run.finishedAt ?? null,
@@ -238,7 +267,7 @@ const html = `<!doctype html>
 <body>
 <h1>Aftermath E2E index</h1>
 <p class="muted">commit ${esc(run_.commit)}${run_.dirty ? " (dirty)" : ""} · target ${esc(run_.target)} · ${esc(run_.startedAt ?? "?")} to ${esc(run_.finishedAt ?? "?")}</p>
-<p>${run_.valid ? '<span class="ok">valid run</span>' : '<span class="bad">INVALID run</span>'}${run_.partial ? ' · <span class="bad">partial</span>' : ""}${run_.slept.length > 0 ? ' · <span class="bad">host slept</span>' : ""} · exit ${esc(run_.exitCode)} · <a href="index.json">index.json</a></p>
+<p>${run_.valid ? '<span class="ok">valid run</span>' : '<span class="bad">INVALID run</span>'}${run_.partial ? ' · <span class="bad">partial</span>' : ""}${run_.slept.length > 0 ? ' · <span class="bad">host slept</span>' : ""}${run_.excludedSpecs.length > 0 ? ` · not run (unregistered phase): ${esc(run_.excludedSpecs.join(", "))}` : ""} · exit ${esc(run_.exitCode)} · <a href="index.json">index.json</a></p>
 ${sections}
 <section><h2>Perf comparison</h2>${perfComparison ? `<p class="muted"><a href="${esc(perfComparison.path)}">perf-comparison.json</a> · ${perfComparison.misses} misses · ${perfComparison.nulls} nulls · ${perfComparison.unknownShapes} unknown shapes</p>` : '<p class="bad">no comparison</p>'}
 <table><thead><tr><th>phase</th><th>test</th><th>metric</th><th>value</th><th>budget</th><th>ok</th></tr></thead><tbody>
