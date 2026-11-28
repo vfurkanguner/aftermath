@@ -93,6 +93,11 @@ export const ServerDiagnostics = Schema.Struct({
     queryMs: Timing,
     fileRefreshMs: Timing,
   }),
+  /**
+   * Shared MCP servers (phase 10 T13): `~/.claude.json` opens (`readFile` calls, not stats; the
+   * account's own file's key-name reads included) and each non-default turn's resolve time.
+   */
+  mcpShare: Schema.Struct({ fileReads: NonNegativeInt, resolveMs: Timing }),
 });
 export type ServerDiagnostics = typeof ServerDiagnostics.Type;
 

@@ -11,6 +11,7 @@ import { BoardService } from "../kanban/board-service.js";
 import { KanbanEngine } from "../kanban/engine.js";
 import { MediaGrants } from "../media/grants.js";
 import { Notifier } from "../notify/notifier.js";
+import { mcpShareStats } from "../accounts/mcp-share.js";
 import { SearchService } from "../search/search-service.js";
 import { UsageService } from "../usage/usage-service.js";
 
@@ -140,6 +141,7 @@ export const makeDiagnosticsHandlers = (
               migrationMs,
               agentCallsByAccount: { ...chatStats.agentCallsByAccount },
               search: { indexPending: yield* search.pending(), ...search.stats() },
+              mcpShare: mcpShareStats(),
             };
             return result;
           }),
