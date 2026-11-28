@@ -2,6 +2,7 @@
 // H never relaxed). Every metric goes to `e2e/artifacts/phase-10/perf.json` through `mergePerf`.
 // Same safety rules as phase-10.spec.ts (scratch home, scripted agent, account-CLI stand-in).
 import { randomUUID } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { rpcCard } from "./helpers/board";
@@ -16,7 +17,9 @@ import {
   downgradeTo0009,
   FILE_INDEX_REFRESH_MAX_MS,
   FRESHNESS_TURNS,
+  FILE_INDEX_TTL_MS,
   homeOf,
+  relaunchP10,
   launchTracked,
   LEAK_HEAP_SLACK_BYTES,
   LEAK_LISTENERS_SLACK,
@@ -71,7 +74,7 @@ import {
 import { loadCorpus, type Corpus } from "./helpers/markdown";
 import { seedLongThread, LONG_THREAD_SEED } from "./helpers/seed";
 import { closeSpotlight, openSpotlight, SPOTLIGHT_KEY, spotlightInput, spotlightOpen } from "./helpers/spotlight";
-import { mountCount, mountSample, openPreview, railCounters, tickOf } from "./helpers/turn-rail";
+import { mountCount, openPreview, railCounters, tickOf } from "./helpers/turn-rail";
 
 const { screenshot, evidence, record, writeReport } = p10;
 const tr = newTracker();
@@ -150,22 +153,34 @@ test("perf-spotlight-10k", async () => {
   const t = "perf-spotlight-10k";
   const { e, corpus } = await corpusEnv();
   await waitIndexed(e.page, 180_000);
-  // File index refresh of the 20k-path repo (first file query of that project).
-  await search(e.page, "src", { kinds: ["file"], projectId: corpus.projectIds[0]! });
-  const refresh = (await p10Diag(e.page)).search.fileRefreshMs.maxMs;
-  recordP10Perf(t, "FILE_INDEX_REFRESH_MAX_MS", refresh, FILE_INDEX_REFRESH_MAX_MS, { measured: { paths: 20_000 } });
-  // 40 queries typed into Spotlight: key → frame showing that query's hits; keydown → next frame.
+  // File index refresh of the 20k-path repo, median of 3 rounds (review I5): each round's first file
+  // query after the TTL expired refreshes; its server `tookMs` holds the refresh.
+  const refreshes: number[] = [];
+  for (let r = 0; r < PERF_ROUNDS; r++) {
+    if (r > 0) await sleep(FILE_INDEX_TTL_MS + SETTLE_MS);
+    const before = (await p10Diag(e.page)).search.fileRefreshMs.count;
+    const took = (await search(e.page, "src", { kinds: ["file"], projectId: corpus.projectIds[0]! })).tookMs;
+    expect((await p10Diag(e.page)).search.fileRefreshMs.count, `round ${r} refreshed the file index`).toBe(before + 1);
+    refreshes.push(took);
+  }
+  recordP10Perf(t, "FILE_INDEX_REFRESH_MAX_MS", median(refreshes), FILE_INDEX_REFRESH_MAX_MS, { measured: { paths: 20_000, rounds: refreshes, diagMaxMs: (await p10Diag(e.page)).search.fileRefreshMs.maxMs } });
+  // Three rounds of the 40 queries (review I5). Per query:
+  // - typing: each character typed, keydown → next frame (the frame probe);
+  // - key → results (review I3): the list is first emptied (the empty query has no server group
+  //   and nothing is in flight), then the final character is typed; the sample ends at the first
+  //   frame whose server-group marks hold the query's LAST token, so no earlier reply can count;
+  // - the server's `tookMs` of exactly these 40 queries (review M13: not the cumulative counter).
   await openSpotlight(e.page);
-  const cdp = await openCdp(e.page);
   await e.page.evaluate(() => {
     const w = window as unknown as { __amKr?: { expect: string; down: number; results: number[] } };
     const s = { expect: "", down: 0, results: [] as number[] };
     w.__amKr = s;
-    window.addEventListener("keydown", (ev) => (s.down = ev.timeStamp), true);
+    // The `input` event of the one-step fill (capture, on window: before React's handler).
+    window.addEventListener("input", (ev) => (s.down = ev.timeStamp), true);
     const root = document.querySelector('[data-testid="spotlight"]')!;
     new MutationObserver(() => {
       if (s.expect === "") return;
-      const marks = Array.from(root.querySelectorAll('[data-testid^="spotlight-group-"]:not([data-testid="spotlight-group-command"]) mark'));
+      const marks = Array.from(root.querySelectorAll('[data-testid^="spotlight-group-"]:not([data-testid="spotlight-group-command"]):not([data-testid="spotlight-group-recent"]):not([data-testid="spotlight-group-bookmarks"]) mark'));
       if (marks.some((m) => (m.textContent ?? "").toLowerCase().startsWith(s.expect))) {
         const down = s.down;
         s.expect = "";
@@ -173,28 +188,49 @@ test("perf-spotlight-10k", async () => {
       }
     }).observe(root, { subtree: true, childList: true, characterData: true });
   });
-  await startFrameProbe(e.page, cdp);
-  const tooks: number[] = [];
-  for (const q of corpus.queries) {
-    await spotlightInput(e.page).fill("");
-    await sleep(SETTLE_MS);
-    const token = q.split(" ")[0]!.toLowerCase();
-    for (let i = 0; i < q.length; i++) {
-      if (i === q.length - 1) await e.page.evaluate((tok) => ((window as unknown as { __amKr: { expect: string } }).__amKr.expect = tok), token);
-      await e.page.keyboard.type(q[i]!);
-      await sleep(KEY_GAP_MS);
+  const serverRows = e.page.locator('[data-testid^="spotlight-group-"]:not([data-testid="spotlight-group-command"]):not([data-testid="spotlight-group-recent"]):not([data-testid="spotlight-group-bookmarks"]) [data-testid="spotlight-item"]');
+  const rounds: { typingP95: number | null; keyToResultsP95: number | null; tookP95: number; samples: number }[] = [];
+  for (let r = 0; r < PERF_ROUNDS; r++) {
+    await e.page.evaluate(() => ((window as unknown as { __amKr: { results: number[] } }).__amKr.results = []));
+    const cdp = await openCdp(e.page);
+    await startFrameProbe(e.page, cdp);
+    const tooks: number[] = [];
+    for (const q of corpus.queries) {
+      const last = q.split(" ").at(-1)!.toLowerCase();
+      const emptied = async () => {
+        await spotlightInput(e.page).fill("");
+        await expect(serverRows).toHaveCount(0, { timeout: UI_MS });
+        await expect.poll(async () => (await p10RendererDiag(e.page)).spotlight.inflight, { timeout: UI_MS }).toBe(0);
+      };
+      // Typing latency: the query typed character by character while replies arrive.
+      await emptied();
+      for (const ch of q) {
+        await e.page.keyboard.type(ch);
+        await sleep(KEY_GAP_MS);
+      }
+      // Key → results: from an empty list, the whole query lands in one input event; the sample
+      // starts at that event and ends at the first frame showing marks of the query's last token.
+      await emptied();
+      await e.page.evaluate((tok) => ((window as unknown as { __amKr: { expect: string } }).__amKr.expect = tok), last);
+      await spotlightInput(e.page).fill(q);
+      await expect.poll(() => e.page.evaluate(() => (window as unknown as { __amKr: { expect: string } }).__amKr.expect), { timeout: UI_MS }).toBe("");
+      tooks.push((await search(e.page, q)).tookMs);
     }
-    await expect.poll(() => e.page.evaluate(() => (window as unknown as { __amKr: { expect: string } }).__amKr.expect), { timeout: UI_MS }).toBe("");
-    tooks.push((await search(e.page, q)).tookMs);
+    const frames = await stopFrameProbe(e.page);
+    await cdp.detach().catch(() => undefined);
+    const keyToResults = await e.page.evaluate(() => (window as unknown as { __amKr: { results: number[] } }).__amKr.results);
+    rounds.push({ typingP95: frames.keyToFrameP95Ms, keyToResultsP95: keyToResults.length === 0 ? null : percentile(keyToResults, 95), tookP95: percentile(tooks, 95), samples: keyToResults.length });
   }
-  const frames = await stopFrameProbe(e.page);
-  const keyToResults = await e.page.evaluate(() => (window as unknown as { __amKr: { results: number[] } }).__amKr.results);
-  recordP10Perf(t, "SPOTLIGHT_TYPING_P95_MS", frames.keyToFrameP95Ms, SPOTLIGHT_TYPING_P95_MS, { hard: true, measured: { keystrokes: frames.keystrokes } });
-  recordP10Perf(t, "SPOTLIGHT_KEY_TO_RESULTS_P95_MS", keyToResults.length === 0 ? null : percentile(keyToResults, 95), SPOTLIGHT_KEY_TO_RESULTS_P95_MS, { measured: { samples: keyToResults.length } });
+  const med = (pick: (x: (typeof rounds)[number]) => number | null): number | null => {
+    const xs = rounds.map(pick).filter((x): x is number => x !== null);
+    return xs.length === rounds.length ? median(xs) : null;
+  };
+  recordP10Perf(t, "SPOTLIGHT_TYPING_P95_MS", med((x) => x.typingP95), SPOTLIGHT_TYPING_P95_MS, { hard: true, measured: { rounds } });
+  recordP10Perf(t, "SPOTLIGHT_KEY_TO_RESULTS_P95_MS", med((x) => x.keyToResultsP95), SPOTLIGHT_KEY_TO_RESULTS_P95_MS, { measured: { rounds } });
   const queryMs = (await p10Diag(e.page)).search.queryMs;
-  recordP10Perf(t, "SEARCH_SERVER_QUERY_P95_MS", queryMs.p95Ms, SEARCH_SERVER_QUERY_P95_MS, { measured: { queries: corpus.queries.length, tookP95Ms: percentile(tooks, 95), samples: queryMs.count } });
+  recordP10Perf(t, "SEARCH_SERVER_QUERY_P95_MS", med((x) => x.tookP95), SEARCH_SERVER_QUERY_P95_MS, { measured: { queries: corpus.queries.length, rounds, cumulativeCounterP95Ms: queryMs.p95Ms } });
   await screenshot(e.page, t, "results");
-  evidence(t, { turns: corpus.turns, queries: corpus.queries.length, keyToResultsSamples: keyToResults.length });
+  evidence(t, { turns: corpus.turns, queries: corpus.queries.length, rounds: rounds.length });
 });
 
 test("search-backfill-10k", async () => {
@@ -203,18 +239,34 @@ test("search-backfill-10k", async () => {
   const e0 = await setupP10(tr);
   await closeApp(tr, e0);
   const corpus = seedSearchCorpus10k(e0.dataDir);
-  downgradeTo0009(e0.dataDir);
-  const up = await relaunched(e0);
-  const upBootMs = (await serverStartedAt(up.page)) - up.launched.launchedAt;
-  await waitIndexed(up.page, 180_000);
-  const chunk = (await p10Diag(up.page)).search.chunkMs;
-  await closeApp(tr, up);
-  const again = await relaunched(e0);
-  const plainBootMs = (await serverStartedAt(again.page)) - again.launched.launchedAt;
-  const migrationMs = Math.max(0, upBootMs - plainBootMs);
-  recordP10Perf(t, "SEARCH_MIGRATION_10K_MAX_MS", migrationMs, SEARCH_MIGRATION_10K_MAX_MS, { measured: { upgradeBootMs: upBootMs, migratedBootMs: plainBootMs, method: "boot with the migration minus the next boot" } });
-  recordP10Perf(t, "SEARCH_INDEX_CHUNK_P95_MS", chunk.p95Ms, SEARCH_INDEX_CHUNK_P95_MS, { measured: { chunks: chunk.count } });
-  evidence(t, { turns: corpus.turns, migrationMs, chunkP95Ms: chunk.p95Ms });
+  // Review I5: three rounds, each on its own copy of the seeded database downgraded to 0009, in its
+  // own scratch home; each round's server is fresh, so its chunk timing holds that round only.
+  const rounds: { migrationMs: number; upgradeBootMs: number; migratedBootMs: number; chunkP95Ms: number; chunks: number }[] = [];
+  for (let r = 0; r < PERF_ROUNDS; r++) {
+    const h = homeOf(tr);
+    mkdirSync(h.dataDir, { recursive: true });
+    for (const suffix of ["", "-wal", "-shm"]) {
+      const src = join(e0.dataDir, `aftermath.db${suffix}`);
+      if (existsSync(src)) copyFileSync(src, join(h.dataDir, `aftermath.db${suffix}`));
+    }
+    downgradeTo0009(h.dataDir);
+    const up = await launchTracked(tr, h);
+    const upgradeBootMs = (await serverStartedAt(up.page)) - up.launchedAt;
+    await waitIndexed(up.page, 180_000);
+    const chunk = (await p10Diag(up.page)).search.chunkMs;
+    await up.app.close();
+    tr.apps.splice(tr.apps.indexOf(up), 1);
+    const again = await launchTracked(tr, h);
+    const migratedBootMs = (await serverStartedAt(again.page)) - again.launchedAt;
+    await again.app.close();
+    tr.apps.splice(tr.apps.indexOf(again), 1);
+    rounds.push({ migrationMs: Math.max(0, upgradeBootMs - migratedBootMs), upgradeBootMs, migratedBootMs, chunkP95Ms: chunk.p95Ms, chunks: chunk.count });
+  }
+  const migrationMs = median(rounds.map((x) => x.migrationMs));
+  const chunkP95Ms = median(rounds.map((x) => x.chunkP95Ms));
+  recordP10Perf(t, "SEARCH_MIGRATION_10K_MAX_MS", migrationMs, SEARCH_MIGRATION_10K_MAX_MS, { measured: { rounds, method: "boot with the migration minus the next boot of the same copy" } });
+  recordP10Perf(t, "SEARCH_INDEX_CHUNK_P95_MS", chunkP95Ms, SEARCH_INDEX_CHUNK_P95_MS, { measured: { rounds } });
+  evidence(t, { turns: corpus.turns, rounds: rounds.length, migrationMs, chunkP95Ms });
 });
 
 test("search-freshness", async () => {
@@ -271,17 +323,29 @@ test("spotlight-open-close-50", async () => {
       requestAnimationFrame((ft) => s.samples.push(ft - down));
     }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-state"] });
   });
+  // Review I4: the characters of "abc" missing from the input in order (a greedy subsequence
+  // match, so extra or duplicated characters never hide a loss and the count is never negative).
+  const typed = "abc";
+  const lostOf = (value: string): number => {
+    let matched = 0;
+    for (const ch of value) if (matched < typed.length && ch === typed[matched]) matched++;
+    return typed.length - matched;
+  };
   let lost = 0;
+  const values: string[] = [];
   for (let i = 0; i < SPOTLIGHT_OPEN_ROUNDS; i++) {
     await e.page.keyboard.press(SPOTLIGHT_KEY);
-    await e.page.keyboard.type("abc");
+    await e.page.keyboard.type(typed);
     await expect(spotlightOpen(e.page)).toBeVisible({ timeout: UI_MS });
-    lost = Math.max(lost, 3 - (await spotlightInput(e.page).inputValue()).length);
+    const value = await spotlightInput(e.page).inputValue();
+    values.push(value);
+    lost = Math.max(lost, lostOf(value));
+    expect.soft(value, `round ${i}: the input holds exactly what was typed`).toBe(typed);
     await closeSpotlight(e.page);
   }
   const opens = await e.page.evaluate(() => (window as unknown as { __amOpen: { samples: number[] } }).__amOpen.samples);
   recordP10Perf(t, "SPOTLIGHT_OPEN_MS", opens.length === 0 ? null : median(opens), SPOTLIGHT_OPEN_MS, { measured: { samples: opens.length } });
-  recordP10Perf(t, "SPOTLIGHT_FIRST_KEY_LOST", lost, SPOTLIGHT_FIRST_KEY_LOST, { hard: true });
+  recordP10Perf(t, "SPOTLIGHT_FIRST_KEY_LOST", lost, SPOTLIGHT_FIRST_KEY_LOST, { hard: true, measured: { roundsNotExact: values.filter((v) => v !== typed).length } });
   for (let i = 0; i < SPOTLIGHT_CYCLES; i++) {
     await openSpotlight(e.page);
     await e.page.keyboard.type("abc");
@@ -419,24 +483,32 @@ test("motion-frames", async () => {
   await rpcCard(e.page, e.projectId, cardTitle);
   await e.page.keyboard.press("Meta+KeyB");
   await expect(e.page.locator('[data-testid="board-panel"][data-state="ready"]')).toBeVisible({ timeout: UI_MS });
-  const cdp = await openCdp(e.page);
-  await startFrameProbe(e.page, cdp);
-  for (let i = 0; i < MOTION_FRAME_ROUNDS; i++) {
-    await openSpotlight(e.page);
-    await closeSpotlight(e.page);
-    await e.page.locator('[data-testid="dock-tab"][data-kind="board"]').first().click();
-    await e.page.locator('[data-testid="board-card"]').filter({ hasText: cardTitle }).getByTestId("board-card-handle").click();
-    await expect(e.page.getByTestId("card-drawer")).toBeVisible({ timeout: UI_MS });
-    await e.page.getByTestId("drawer-close").click();
-    await e.page.locator(`[data-testid="dock-tab"][data-thread-id="${a.id}"]`).click();
-    await pa.getByTestId("chat-menu").click();
-    await e.page.keyboard.press("Escape");
-    await e.page.locator(`[data-testid="dock-tab"][data-thread-id="${b.id}"]`).click();
+  // Review I5: three windows of the 20 cycles; the medians are judged.
+  const windows: { droppedPct: number | null; longTasks50: number; frames: number }[] = [];
+  for (let r = 0; r < PERF_ROUNDS; r++) {
+    const cdp = await openCdp(e.page);
+    await startFrameProbe(e.page, cdp);
+    for (let i = 0; i < MOTION_FRAME_ROUNDS; i++) {
+      await openSpotlight(e.page);
+      await closeSpotlight(e.page);
+      await e.page.locator('[data-testid="dock-tab"][data-kind="board"]').first().click();
+      await e.page.locator('[data-testid="board-card"]').filter({ hasText: cardTitle }).getByTestId("board-card-handle").click();
+      await expect(e.page.getByTestId("card-drawer")).toBeVisible({ timeout: UI_MS });
+      await e.page.getByTestId("drawer-close").click();
+      await e.page.locator(`[data-testid="dock-tab"][data-thread-id="${a.id}"]`).click();
+      await pa.getByTestId("chat-menu").click();
+      await e.page.keyboard.press("Escape");
+      await e.page.locator(`[data-testid="dock-tab"][data-thread-id="${b.id}"]`).click();
+    }
+    const frames = await stopFrameProbe(e.page);
+    await cdp.detach().catch(() => undefined);
+    windows.push({ droppedPct: frames.droppedFramePct, longTasks50: frames.longTasks50, frames: frames.frames });
   }
-  const frames = await stopFrameProbe(e.page);
-  recordP10Perf(t, "TRANSITION_DROPPED_FRAME_PCT", frames.droppedFramePct, TRANSITION_DROPPED_FRAME_PCT, { measured: { frames: frames.frames } });
-  recordP10Perf(t, "TRANSITION_LONG_TASKS50", frames.longTasks50, TRANSITION_LONG_TASKS50);
-  evidence(t, { rounds: MOTION_FRAME_ROUNDS, droppedPct: frames.droppedFramePct, longTasks50: frames.longTasks50 });
+  const dropped = windows.every((w) => w.droppedPct !== null) ? median(windows.map((w) => w.droppedPct!)) : null;
+  const longTasks = median(windows.map((w) => w.longTasks50));
+  recordP10Perf(t, "TRANSITION_DROPPED_FRAME_PCT", dropped, TRANSITION_DROPPED_FRAME_PCT, { measured: { windows } });
+  recordP10Perf(t, "TRANSITION_LONG_TASKS50", longTasks, TRANSITION_LONG_TASKS50, { measured: { windows } });
+  evidence(t, { rounds: PERF_ROUNDS, cyclesPerRound: MOTION_FRAME_ROUNDS, droppedPct: dropped, longTasks50: longTasks });
 });
 
 // ---------------------------------------------------------------- turn rail
@@ -462,31 +534,40 @@ test("perf-turn-rail-500", async () => {
     const panel = await openById(e.page, threadId);
     await expect(panel.getByTestId("turn-rail")).toBeVisible({ timeout: UI_MS });
     await expect.poll(async () => mountCount((await railCounters(e.page)).mountMs), { timeout: UI_MS }).toBeGreaterThan(before);
+    // Review M14: the open's own sample (`lastMs`); a reader without it is "not measured", never a cumulative p50.
     const m = (await railCounters(e.page)).mountMs;
-    const last = typeof m === "object" && m !== null && "lastMs" in m ? (m as unknown as { lastMs: number }).lastMs : mountSample(m);
+    const last = typeof m === "object" && m !== null && typeof (m as { lastMs?: unknown }).lastMs === "number" ? (m as unknown as { lastMs: number }).lastMs : null;
     if (last !== null) mounts.push(last);
     await e.page.keyboard.press("Meta+KeyW");
   }
-  recordP10Perf(t, "TURN_RAIL_MOUNT_MS", mounts.length === 0 ? null : median(mounts), TURN_RAIL_MOUNT_MS, { measured: { samples: mounts } });
-  // Scroll end to end: no tick re-renders; dropped frames.
+  recordP10Perf(t, "TURN_RAIL_MOUNT_MS", mounts.length === TURN_RAIL_ROUNDS ? median(mounts) : null, TURN_RAIL_MOUNT_MS, { measured: { samples: mounts } });
+  // Scroll end to end, three rounds (review I5): no tick re-renders (summed); dropped frames (median).
   const panel = await openById(e.page, threadId);
   await scrollChatToBottom(panel);
   await sleep(SETTLE_MS);
-  const rendersBefore = (await railCounters(e.page)).tickRenders;
-  const cdp = await openCdp(e.page);
-  await startFrameProbe(e.page, cdp);
-  for (let i = 40; i >= 0; i--) {
-    await scrollChatTo(panel, i / 40);
-    await sleep(30);
+  let tickRenders = 0;
+  const droppedRounds: (number | null)[] = [];
+  for (let r = 0; r < PERF_ROUNDS; r++) {
+    const rendersBefore = (await railCounters(e.page)).tickRenders;
+    const cdp = await openCdp(e.page);
+    await startFrameProbe(e.page, cdp);
+    for (let i = 40; i >= 0; i--) {
+      await scrollChatTo(panel, i / 40);
+      await sleep(30);
+    }
+    for (let i = 0; i <= 40; i++) {
+      await scrollChatTo(panel, i / 40);
+      await sleep(30);
+    }
+    const frames = await stopFrameProbe(e.page);
+    await cdp.detach().catch(() => undefined);
+    tickRenders += (await railCounters(e.page)).tickRenders - rendersBefore;
+    droppedRounds.push(frames.droppedFramePct);
   }
-  for (let i = 0; i <= 40; i++) {
-    await scrollChatTo(panel, i / 40);
-    await sleep(30);
-  }
-  const frames = await stopFrameProbe(e.page);
-  const rendersAfter = (await railCounters(e.page)).tickRenders;
-  recordP10Perf(t, "TURN_RAIL_SCROLL_TICK_RENDERS", rendersAfter - rendersBefore, TURN_RAIL_SCROLL_TICK_RENDERS, { hard: true });
-  recordP10Perf(t, "TURN_RAIL_SCROLL_DROPPED_FRAME_PCT", frames.droppedFramePct, TURN_RAIL_SCROLL_DROPPED_FRAME_PCT);
+  const rendersAfter = tickRenders;
+  const rendersBefore = 0;
+  recordP10Perf(t, "TURN_RAIL_SCROLL_TICK_RENDERS", tickRenders, TURN_RAIL_SCROLL_TICK_RENDERS, { hard: true, measured: { rounds: PERF_ROUNDS } });
+  recordP10Perf(t, "TURN_RAIL_SCROLL_DROPPED_FRAME_PCT", droppedRounds.every((x) => x !== null) ? median(droppedRounds as number[]) : null, TURN_RAIL_SCROLL_DROPPED_FRAME_PCT, { measured: { rounds: droppedRounds } });
   // Hover → preview painted, minus the open delay, median of 10.
   await e.page.evaluate(() => {
     const w = window as unknown as { __amHov?: { enter: number; samples: number[] } };
@@ -593,12 +674,18 @@ test("perf-mcp-share", async () => {
   const entry = JSON.stringify({ history: ["x".repeat(900)] });
   const count = Math.ceil(MCP_PARSE_FILE_BYTES / (entry.length + 40));
   for (let i = 0; i < count; i++) projects[`/scratch/project-${i}`] = JSON.parse(entry);
-  writeSharedMcp(h.home, { projects, mcpServers: servers });
-  const beforeParse = await mcpShareDiag(e.page);
-  const echo = await mcpEchoTurn(e, thread.id);
-  expect(echo?.names.length).toBe(MCP_PARSE_SERVERS);
-  const afterParse = await mcpShareDiag(e.page);
-  const parseMs = afterParse.resolveMs.maxMs;
-  recordP10Perf(t, "MCP_SHARE_PARSE_MS", parseMs, MCP_SHARE_PARSE_MS, { measured: { fileBytes: MCP_PARSE_FILE_BYTES, servers: MCP_PARSE_SERVERS, readsDelta: afterParse.fileReads - beforeParse.fileReads, note: "resolveMs.maxMs after the first resolve of the big file" } });
+  // Review I5: three rounds, each a fresh server (a relaunch: its resolve timing holds that round's
+  // samples only) and a rewritten file (a new size and mtime, so the stat cache misses).
+  const parses: number[] = [];
+  let cur = e;
+  for (let r = 0; r < PERF_ROUNDS; r++) {
+    writeSharedMcp(h.home, { round: r, projects, mcpServers: servers });
+    cur = await relaunchP10(tr, cur);
+    const echo = await mcpEchoTurn(cur, thread.id);
+    expect(echo?.names.length).toBe(MCP_PARSE_SERVERS);
+    parses.push((await mcpShareDiag(cur.page)).resolveMs.maxMs);
+  }
+  const parseMs = median(parses);
+  recordP10Perf(t, "MCP_SHARE_PARSE_MS", parseMs, MCP_SHARE_PARSE_MS, { measured: { fileBytes: MCP_PARSE_FILE_BYTES, servers: MCP_PARSE_SERVERS, rounds: parses, note: "resolveMs.maxMs of a fresh server after its first resolve of the big file" } });
   evidence(t, { warmTurns: MCP_WARM_TURNS, warmP95Ms: warm.resolveMs.p95Ms, parseMs, home: join("<scratch>", "home") });
 });

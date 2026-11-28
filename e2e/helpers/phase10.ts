@@ -533,7 +533,7 @@ export async function setReducedMotion(page: Page, reduce: boolean): Promise<voi
   expect(await page.evaluate(() => matchMedia("(prefers-reduced-motion: reduce)").matches)).toBe(reduce);
 }
 
-export type StartedAnimation = { kind: string; name: string; durationMs: number; target: string };
+export type StartedAnimation = { kind: string; name: string; durationMs: number; target: string; /** The target sits inside a turn (`[data-turn-key]`). */ inTurn: boolean };
 
 /**
  * Records every animation started from now on whose effective duration is > 0: CSS animations
@@ -542,7 +542,7 @@ export type StartedAnimation = { kind: string; name: string; durationMs: number;
  */
 export async function startAnimationRecorder(page: Page): Promise<void> {
   await page.evaluate(() => {
-    type Rec = { kind: string; name: string; durationMs: number; target: string };
+    type Rec = { kind: string; name: string; durationMs: number; target: string; inTurn: boolean };
     const w = window as unknown as { __amAnim?: { started: Rec[]; enterClassAdds: number; stop: () => void } };
     w.__amAnim?.stop();
     const started: Rec[] = [];
@@ -552,14 +552,15 @@ export async function startAnimationRecorder(page: Page): Promise<void> {
       const id = el.getAttribute("data-testid");
       return `${el.tagName.toLowerCase()}${id ? `[${id}]` : ""}${el.classList.length > 0 ? `.${Array.from(el.classList).slice(0, 3).join(".")}` : ""}`;
     };
+    const inTurn = (el: EventTarget | null | undefined): boolean => el instanceof Element && el.closest("[data-turn-key]") !== null;
     const secondsToMs = (v: string): number => Math.max(0, ...v.split(",").map((x) => (x.trim().endsWith("ms") ? parseFloat(x) : parseFloat(x) * 1000)).filter((n) => Number.isFinite(n)));
     const onAnimation = (e: AnimationEvent): void => {
       const ms = e.target instanceof Element ? secondsToMs(getComputedStyle(e.target).animationDuration) : 0;
-      if (ms > 0) started.push({ kind: "css-animation", name: e.animationName, durationMs: ms, target: describe(e.target) });
+      if (ms > 0) started.push({ kind: "css-animation", name: e.animationName, durationMs: ms, target: describe(e.target), inTurn: inTurn(e.target) });
     };
     const onTransition = (e: TransitionEvent): void => {
       const ms = e.target instanceof Element ? secondsToMs(getComputedStyle(e.target).transitionDuration) : 0;
-      if (ms > 0) started.push({ kind: "css-transition", name: e.propertyName, durationMs: ms, target: describe(e.target) });
+      if (ms > 0) started.push({ kind: "css-transition", name: e.propertyName, durationMs: ms, target: describe(e.target), inTurn: inTurn(e.target) });
     };
     document.addEventListener("animationstart", onAnimation, true);
     document.addEventListener("transitionrun", onTransition, true);
@@ -571,7 +572,7 @@ export async function startAnimationRecorder(page: Page): Promise<void> {
         const ms = typeof d === "number" ? d : 0;
         if (ms > 0 && !(a instanceof CSSAnimation) && !(a instanceof CSSTransition)) {
           const target = a.effect instanceof KeyframeEffect ? a.effect.target : null;
-          started.push({ kind: "web-animation", name: a.id || "anonymous", durationMs: ms, target: describe(target) });
+          started.push({ kind: "web-animation", name: a.id || "anonymous", durationMs: ms, target: describe(target), inTurn: inTurn(target) });
         }
       }
     }, 16);
@@ -785,6 +786,51 @@ export async function recordAssetRequests(page: Page): Promise<{ cdp: CDPSession
     },
     reset: () => {
       seen = new Set();
+    },
+  };
+}
+
+// ---------------------------------------------------------------- network (review I1)
+
+/** Schemes that never leave the machine as a network request of the page's own content. */
+const LOCAL_SCHEMES = /^(file|data|blob|devtools|chrome|chrome-extension|about):/i;
+
+/**
+ * Records every request the page attempts (CDP `Network.requestWillBeSent`, which also reports
+ * a request the CSP then blocks, with `loadingFailed.blockedReason`), loopback included. The app's
+ * own server origin (its RPC socket and media) is the one network origin allowed.
+ */
+export async function recordNetwork(page: Page): Promise<{ disallowed: () => string[]; all: () => string[]; stop: () => Promise<void> }> {
+  const serverUrl = await page.evaluate(() => (window as unknown as { aftermath: { serverUrl: string } }).aftermath.serverUrl);
+  const server = new URL(serverUrl);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Network.enable");
+  const urls: string[] = [];
+  cdp.on("Network.requestWillBeSent", (e: { request: { url: string } }) => urls.push(e.request.url));
+  cdp.on("Network.webSocketCreated", (e: { url: string }) => urls.push(e.url));
+  const allowed = (u: string): boolean => {
+    if (LOCAL_SCHEMES.test(u)) return true;
+    try {
+      const parsed = new URL(u);
+      return parsed.hostname === server.hostname && parsed.port === server.port;
+    } catch {
+      return false;
+    }
+  };
+  return {
+    all: () => [...urls],
+    // Only scheme + host + port leave this helper: a path could carry a canary or a scratch path.
+    disallowed: () =>
+      urls.filter((u) => !allowed(u)).map((u) => {
+        try {
+          const p = new URL(u);
+          return `${p.protocol}//${p.host}${p.pathname.replace(/[^/]+$/, (n) => n.slice(0, 40))}`;
+        } catch {
+          return "<unparsable>";
+        }
+      }),
+    stop: async () => {
+      await cdp.detach().catch(() => undefined);
     },
   };
 }

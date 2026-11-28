@@ -414,7 +414,12 @@ export function seedSearchCorpus10k(dataDir: string): Search10k {
     mkdirSync(dir, { recursive: true });
     for (let f = 0; f < perDir; f++) writeFileSync(join(dir, `${word()}-${f}.ts`), "");
   }
-  execFileSync("git", ["init", "-q"], { cwd: repo, stdio: "ignore", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
+  // Review M8: git runs on a scratch home inside the corpus root (HOME, XDG_CONFIG_HOME and the
+  // global config all point there, system config off), never on the runner's own home.
+  const gitHome = join(root, "git-home");
+  mkdirSync(join(gitHome, ".config"), { recursive: true });
+  writeFileSync(join(gitHome, ".gitconfig"), "[user]\n\tname = Aftermath E2E\n\temail = e2e@aftermath.invalid\n[init]\n\tdefaultBranch = main\n");
+  gitIn(gitHome, repo, "init", "-q");
   const db = new DatabaseSync(join(dataDir, DB_FILE));
   const projectIds: string[] = [];
   const threadIds: string[] = [];

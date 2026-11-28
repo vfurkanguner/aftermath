@@ -54,6 +54,8 @@ export type RequestFacts = {
   stream: boolean;
   /** How many tool_result blocks the request carried. */
   toolResults: number;
+  /** The names of the tools the request offered the model (phase 10: shared MCP tools show here). */
+  toolNames: string[];
   at: number;
 };
 
@@ -77,7 +79,7 @@ export type FakeAnthropic = {
 };
 
 type ContentBlock = { type?: string; text?: string; content?: unknown };
-type MessagesBody = { model?: string; stream?: boolean; messages?: { role?: string; content?: unknown }[] };
+type MessagesBody = { model?: string; stream?: boolean; messages?: { role?: string; content?: unknown }[]; tools?: { name?: unknown }[] };
 
 const readBody = (req: IncomingMessage): Promise<string> =>
   new Promise((resolve, reject) => {
@@ -200,6 +202,7 @@ export async function startFakeAnthropic(expectedKey: string): Promise<FakeAnthr
       hasAuthorization: req.headers["authorization"] !== undefined,
       stream: body.stream === true,
       toolResults: results.length,
+      toolNames: Array.isArray(body.tools) ? body.tools.flatMap((tool) => (typeof tool?.name === "string" ? [tool.name] : [])) : [],
       at: Date.now(),
     };
     facts.push(fact);

@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { expect, type ElectronApplication, type Locator, type Page } from "@playwright/test";
 import { card, cardDetail, dragCard, readyBoard, rpcMove } from "./board";
 import { SECOND_ACCOUNT, type DemoSeed } from "./demo-seed";
@@ -495,7 +496,15 @@ export const AUDIT_RULES: readonly AuditRule[] = [
           if (s.textOverflow !== "ellipsis" || el.scrollWidth <= el.clientWidth + 1 || s.display === "none") continue;
           let named = false;
           for (let n: Element | null = el, i = 0; n !== null && i < 3; n = n.parentElement, i++) {
-            if (n.hasAttribute("title") || n.hasAttribute("aria-label") || n.hasAttribute("aria-describedby") || n.hasAttribute("data-state")) named = true;
+            // Review M6: a name or a tooltip trigger, never any Radix `data-state` (collapsibles, tabs…).
+            if (
+              n.hasAttribute("title") ||
+              n.hasAttribute("aria-label") ||
+              n.hasAttribute("aria-labelledby") ||
+              n.hasAttribute("aria-describedby") ||
+              n.getAttribute("data-slot") === "tooltip-trigger"
+            )
+              named = true;
           }
           if (!named) out.push({ selector: path(el), severity: "minor", detail: "ellipsis-truncated text without a title, label or tooltip" });
         }
@@ -578,11 +587,18 @@ export const AUDIT_RULES: readonly AuditRule[] = [
       if (s === undefined) return [{ selector: "console", severity: "major", detail: "beginScreen was not called: errors not collected" }];
       const lines = [...s.errors.consoleErrors(), ...s.errors.consoleCsp(), ...s.errors.pageErrors()];
       const violations = await s.errors.violations();
-      const out: RuleOutput[] = [...new Set(lines)].map((l) => ({
-        selector: `console:${createHash("sha1").update(l.replace(/\d+/g, "#")).digest("hex").slice(0, 12)}`,
-        severity: "major",
-        detail: l,
-      }));
+      // Review M7: findings carry a reason tag, a count and a hash of the normalised text, never
+      // the text itself (it can hold paths); the text goes to `test-results/` (git-ignored) for T6.
+      const byHash = new Map<string, { tag: string; n: number; text: string }>();
+      for (const l of lines) {
+        const hash = createHash("sha1").update(l.replace(/\d+/g, "#")).digest("hex").slice(0, 12);
+        const tag = /Content Security Policy|Refused to/i.test(l) ? "csp-console" : "console-error";
+        const prev = byHash.get(hash);
+        byHash.set(hash, { tag, n: (prev?.n ?? 0) + 1, text: l });
+      }
+      mkdirSync(dirname(AUDIT_CONSOLE_LOG), { recursive: true });
+      for (const [hash, v] of byHash) appendFileSync(AUDIT_CONSOLE_LOG, `${hash}\t${v.text}\n`);
+      const out: RuleOutput[] = [...byHash].map(([hash, v]) => ({ selector: `console:${hash}`, severity: "major", detail: `${v.tag} ×${v.n} (sha1 ${hash})` }));
       if (violations > 0) out.push({ selector: "securitypolicyviolation", severity: "major", detail: `${violations} CSP violation event(s)` });
       return out;
     },
@@ -619,7 +635,7 @@ export async function runAudit(page: Page, screen: string, viewport: string): Pr
     }
     for (const r of rows) {
       const ruleId = r.rule ?? rule.id;
-      out.push({ id: findingId(ruleId, screen, viewport, r.selector), rule: ruleId, severity: r.severity, screen, viewport, selector: r.selector, detail: r.detail, screenshot: screenshotRel(screen, viewport) });
+      out.push({ id: findingId(ruleId, screen, viewport, r.selector), rule: ruleId, severity: r.severity, screen, viewport, selector: r.selector, detail: safeDetail(r.detail), screenshot: screenshotRel(screen, viewport) });
     }
   }
   const unique = new Map(out.map((f) => [f.id, f]));
@@ -638,7 +654,7 @@ export async function checkManual(page: Page, entry: ManualFinding, screen: stri
     screen,
     viewport,
     selector: entry.selector,
-    detail: `${entry.check}: ${detail} (${entry.note})`,
+    detail: safeDetail(`${entry.check}: ${detail} (${entry.note})`),
     screenshot: screenshotRel(screen, viewport),
   });
   if ((await target.count()) === 0) return entry.check === "visible" ? fail("not found") : fail("selector matched nothing");
@@ -687,6 +703,27 @@ export async function checkManual(page: Page, entry: ManualFinding, screen: stri
       return visible ? null : fail("no visible focus indicator");
     }
   }
+}
+
+/** Raw console/error text behind a finding's hash (git-ignored `test-results/`, never an artifact). */
+export const AUDIT_CONSOLE_LOG = join(repoRoot, "e2e/test-results/phase-10-audit-console.log");
+
+/**
+ * A finding detail safe for `findings.json` (review M7): the repo root, temp roots, the real home
+ * and `file://` URLs replaced by tags, cut to 200 characters.
+ */
+export function safeDetail(text: string): string {
+  const roots: [string, string][] = [
+    [repoRoot, "<repo>"],
+    [tmpdir(), "<tmp>"],
+    ["/private/var/folders", "<var-folders>"],
+    ["/var/folders", "<var-folders>"],
+    ["/private/tmp", "<tmp>"],
+    [homedir(), "<home>"],
+  ];
+  let out = text.replace(/file:\/\/[^\s"')]+/g, "<file-url>");
+  for (const [root, tag] of roots) if (root.length > 1) out = out.split(root).join(tag);
+  return out.slice(0, 200);
 }
 
 export const MANUAL_FINDINGS_FILE = join(repoRoot, "e2e/fixtures/audit/manual-findings.json");

@@ -11,14 +11,15 @@
 // - the clipboard the copy test writes is restored afterwards;
 // - evidence holds booleans, counts, ids and hashes only.
 import { randomUUID } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { axeViolations } from "./helpers/audit";
 import { rpcCard } from "./helpers/board";
 import { deleteThreadRow, panelOf } from "./helpers/dock";
-import { startBlackhole, startFakeAnthropic } from "./helpers/fake-anthropic";
-import { launchApp } from "./helpers/launch";
+import { startBlackhole, startFakeAnthropic, type FakeAnthropic } from "./helpers/fake-anthropic";
+import { launchApp, type Launched } from "./helpers/launch";
 import { CORPORA, CORPUS_FIXTURE, hostileScan, mermaidStates, tokenColour } from "./helpers/markdown";
 import {
   canaryHits,
@@ -76,8 +77,10 @@ import {
   REDUCED_MOTION_ANIMATIONS,
   relaunchP10,
   repoOf,
+  recordNetwork,
   rpcTurn,
   runningAnimationsOver,
+  setContentSize,
   ANIMATIONS_RUNNING_IDLE,
   scrollChatTo,
   scrollChatToBottom,
@@ -103,9 +106,10 @@ import {
   waitTurnEnd,
   withDb,
   type P10Env,
+  type P10Home,
   type SearchKind,
 } from "./helpers/phase10";
-import { FAKE_API_KEY, openSettings, securityShim, sendRpc } from "./helpers/phase9";
+import { FAKE_API_KEY, FAKE_CLAUDE_AUTH, openSettings, securityShim, sendRpc } from "./helpers/phase9";
 import { repoName } from "./helpers/project";
 import { seedLongThread, LONG_THREAD_SEED } from "./helpers/seed";
 import {
@@ -131,6 +135,8 @@ const tr = newTracker();
 const TEST_MS = 120_000;
 const LONG_TEST_MS = 300_000;
 const SETTLE_MS = 400;
+/** The hostile corpus streams in well under a second; 15 s means KaTeX or mermaid hung. */
+const HOSTILE_TURN_MAX_MS = 15_000;
 const SHORTCUT_GLYPHS: Readonly<Record<string, string>> = {
   "split-right": "⌘\\",
   "split-down": "⌘⇧\\",
@@ -152,6 +158,8 @@ test.afterEach(async ({}, info) => {
 test.afterAll(() => writeReport());
 
 const shot = (page: Page, t: string, step: string): Promise<void> => screenshot(page, t, step);
+/** A tally of strings (for evidence). */
+const count = (xs: readonly string[]): Record<string, number> => xs.reduce<Record<string, number>>((acc, x) => ((acc[x] = (acc[x] ?? 0) + 1), acc), {});
 const uid = (): string => randomUUID().replace(/-/g, "").slice(0, 8);
 
 /** A thread in the env's project, opened in a panel. */
@@ -223,8 +231,13 @@ test("markdown-gfm-complete", async () => {
   await expect(m1.getByTestId("md-footnote-ref")).toHaveCount(2);
   await expect(m1.getByTestId("md-footnote")).toHaveCount(1);
   await shot(e.page, t, "rendered");
-  // Per-message footnote ids: no id repeats across the two turns.
-  const ids = await c.panel.getByTestId("message-assistant").evaluateAll((msgs) => msgs.map((m) => Array.from(m.querySelectorAll("[id]")).map((x) => x.id)));
+  // Per-message footnote ids (review M3: footnotes only, not SVG-internal ids): none repeats across the two turns.
+  const ids = await c.panel.getByTestId("message-assistant").evaluateAll((msgs) =>
+    msgs.map((m) =>
+      Array.from(m.querySelectorAll('[data-testid="md-footnote"] [id], [data-testid="md-footnote-ref"][id], [data-testid="md-footnote-ref"] [id]')).map((x) => x.id),
+    ),
+  );
+  expect(ids.every((list) => list.length > 0), "footnote ids were found in both turns").toBe(true);
   const all = ids.flat();
   expect(new Set(all).size, "an element id repeats across messages").toBe(all.length);
   expect(ids[0]!.filter((id) => ids[1]!.includes(id))).toEqual([]);
@@ -304,7 +317,9 @@ test("markdown-math", async () => {
   expect(end.type).toBe("turn-completed");
   const hostile = lastReply(c.panel);
   await expect(hostile.locator(".katex a, [data-testid='md-math'] a")).toHaveCount(0);
-  expect(await hostile.getByTestId("md-math-error").count(), "the macro bomb renders an error").toBeGreaterThanOrEqual(1);
+  // Review M2: the error is the macro bomb's own (its source is shown), within a bounded turn time.
+  await expect(hostile.getByTestId("md-math-error").filter({ hasText: "\\def" }), "the macro bomb renders an error").toHaveCount(1);
+  expect(tookMs, "the hostile math turn took too long (a KaTeX hang)").toBeLessThan(HOSTILE_TURN_MAX_MS);
   // The renderer is still responsive (no hang in KaTeX).
   const ping = await Promise.race([e.page.evaluate(() => 1), sleep(5_000).then(() => 0)]);
   expect(ping).toBe(1);
@@ -365,26 +380,93 @@ test("markdown-adversarial", async () => {
   test.setTimeout(TEST_MS);
   const t = "markdown-adversarial";
   const e = await setupP10(tr);
+  const errors = await collectPageErrors(e.page);
   const c = await chat(e, "Hostile corpus");
+  // Review I1: every request the render attempts is recorded (CSP-blocked ones included), loopback too.
+  const net = await recordNetwork(e.page);
   const end = await sendAndWait(e.page, e.dataDir, c.panel, c.id, "md-adversarial go");
   expect(end.type).toBe("turn-completed");
   await mermaidSettled(c.panel);
-  await sleep(SETTLE_MS);
+  await sleep(SETTLE_MS * 3);
+  const disallowed = net.disallowed();
+  await net.stop();
+  expect(disallowed, "the hostile corpus made a network request").toEqual([]);
   const scan = await hostileScan(c.panel);
   expect(scan.scripts).toBe(0);
   expect(scan.iframes).toBe(0);
   expect(scan.onAttributes).toEqual([]);
   expect(scan.javascriptUrls).toEqual([]);
-  expect(scan.foreignObjectsWithHtml, "the loose init directive applied (HTML labels)").toBe(0);
+  // Review I2: strict mermaid keeps sanitized HTML labels; what must never be inside them:
+  expect(scan.foreignObjectUnsafe, "unsafe content inside a mermaid label").toEqual([]);
   expect(scan.mermaidAnchors, "a mermaid click target became a link").toBe(0);
+  expect(scan.mermaidImages, "a mermaid image shape or <img> label was kept").toBe(0);
+  expect(scan.mermaidNonLocalRefs, "a mermaid element points outside the page").toEqual([]);
+  expect(scan.externalMedia, "an element would fetch from the network").toEqual([]);
   expect(scan.hostileCounter).toBeNull();
   expect(scan.rootIntact).toBe(true);
+  // Review M5: mermaid tooltips/temporary nodes and KaTeX errors can land outside the panel.
+  const body = await hostileScan(e.page.locator("body"));
+  expect(body.onAttributes).toEqual([]);
+  expect(body.javascriptUrls).toEqual([]);
+  expect(body.externalMedia).toEqual([]);
   const outsideSvgStyles = await c.panel.evaluate((root) => Array.from(root.querySelectorAll("style")).filter((s) => s.closest("svg") === null).length);
   expect(outsideSvgStyles).toBe(0);
   expect(await e.page.evaluate(() => getComputedStyle(document.body).display)).not.toBe("none");
   await expect(lastReply(c.panel)).toContainText("level 50");
+  expect(await errors.violations()).toBe(0);
+  expect(errors.consoleCsp()).toEqual([]);
+  const states = await mermaidStates(lastReply(c.panel));
   await shot(e.page, t, "inert");
-  evidence(t, { ...scan, outsideSvgStyles, bodyVisible: true, deepListRendered: true });
+  evidence(t, {
+    requestsDisallowed: disallowed.length,
+    scripts: scan.scripts,
+    iframes: scan.iframes,
+    onAttributes: scan.onAttributes.length + body.onAttributes.length,
+    javascriptUrls: scan.javascriptUrls.length + body.javascriptUrls.length,
+    foreignObjectUnsafe: scan.foreignObjectUnsafe.length,
+    mermaidAnchors: scan.mermaidAnchors,
+    mermaidImages: scan.mermaidImages,
+    mermaidNonLocalRefs: scan.mermaidNonLocalRefs.length,
+    externalMedia: scan.externalMedia.length + body.externalMedia.length,
+    hostileCounter: scan.hostileCounter,
+    rootIntact: scan.rootIntact,
+    mermaidStates: count(states),
+    outsideSvgStyles,
+    cspViolations: 0,
+    deepListRendered: true,
+  });
+});
+
+test("markdown-footnote-navigation", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "markdown-footnote-navigation";
+  const e = await setupP10(tr);
+  // A short window, so a footnote sits below the fold of its own reference.
+  await setContentSize(e.app, e.page, 1024, 680);
+  const navs = await countNavigations(e.app);
+  const home = e.page.url();
+  const c = await chat(e, "Footnote navigation");
+  await sendAndWait(e.page, e.dataDir, c.panel, c.id, "md-footnotes go");
+  const msg = lastReply(c.panel);
+  const ref = msg.getByTestId("md-footnote-ref").first();
+  const target = msg.getByTestId("md-footnote").locator("li").first();
+  await ref.scrollIntoViewIfNeeded();
+  const before = await inPanelViewport(c.panel, target);
+  expect(before, "the footnote was already in view (the window is too tall to prove a scroll)").toBe(false);
+  await ref.click();
+  await expect.poll(() => inPanelViewport(c.panel, target), { timeout: UI_MS }).toBe(true);
+  // The reveal flash marks the footnote (T4's .am-flash), inside this message.
+  await expect.poll(() => msg.locator('[data-testid="md-footnote"] .am-flash, [data-testid="md-footnote"] li.am-flash').count(), { timeout: UI_MS }).toBeGreaterThan(0);
+  await shot(e.page, t, "footnote");
+  // The back reference returns to the ref.
+  const back = target.locator("a, button").last();
+  await back.click();
+  await expect.poll(() => inPanelViewport(c.panel, ref), { timeout: UI_MS }).toBe(true);
+  await sleep(SETTLE_MS);
+  expect(await navs(), "a footnote click fired will-navigate").toBe(0);
+  expect(e.page.url()).toBe(home);
+  await shot(e.page, t, "back-to-ref");
+  evidence(t, { targetInViewBefore: before, scrolledIntoView: true, flashed: true, backRefReturned: true, willNavigate: 0, urlUnchanged: true });
 });
 
 test("markdown-csp-clean", async () => {
@@ -844,15 +926,18 @@ test("spotlight-stale-responses", async () => {
   await createThread(e.page, e.projectId, "alpha-one staleness");
   await createThread(e.page, e.projectId, "alpha-two staleness");
   await openSpotlight(e.page);
+  // Review M4: installed after the first keystroke and reading only the typed query's thread group
+  // (the empty query's Recent group lists both threads and is not a search reply).
+  await spotlightInput(e.page).pressSequentially("a");
   await e.page.evaluate(() => {
     const w = window as unknown as { __amSeen?: string[] };
     w.__amSeen = [];
     const root = document.querySelector('[data-testid="spotlight"]')!;
     new MutationObserver(() => {
-      for (const el of Array.from(root.querySelectorAll('[data-testid="spotlight-item"]'))) w.__amSeen!.push((el.textContent ?? "").trim());
+      for (const el of Array.from(root.querySelectorAll('[data-testid="spotlight-group-thread"] [data-testid="spotlight-item"]'))) w.__amSeen!.push((el.textContent ?? "").trim());
     }).observe(root, { subtree: true, childList: true, characterData: true });
   });
-  await spotlightInput(e.page).pressSequentially("alp");
+  await spotlightInput(e.page).pressSequentially("lp");
   // The "alp" request is in flight (server delayed 400 ms) before the next query is typed.
   await expect.poll(async () => (await p10RendererDiag(e.page)).spotlight.inflight, { timeout: UI_MS, intervals: [5] }).toBeGreaterThan(0);
   await sleep(50);
@@ -1034,7 +1119,8 @@ test("motion-history-no-enter", async () => {
     await sleep(40);
   }
   const { started, enterClassAdds } = await stopAnimationRecorder(e.page);
-  const enters = enterClassAdds + started.filter((a) => /enter/i.test(a.name) || a.target.includes("am-enter")).length;
+  // Review M1: every animation with a duration on anything inside a turn counts, whatever its name.
+  const enters = enterClassAdds + started.filter((a) => a.inTurn || /enter/i.test(a.name) || a.target.includes("am-enter")).length;
   recordP10Perf(t, "HISTORY_ENTER_ANIMATIONS", enters, HISTORY_ENTER_ANIMATIONS, { hard: true, measured: { enterClassAdds } });
   await shot(e.page, t, "scrolled");
   evidence(t, { turns: LONG_THREAD_SEED.turns, enterAnimations: enters });
@@ -1232,9 +1318,13 @@ test("turn-rail-keyboard", async () => {
   await tickOf(panel, turnIds[0]!).focus();
   await e.page.keyboard.press("b");
   await expect.poll(list, { timeout: UI_MS }).toEqual([turnIds[0]!]);
-  await e.page.evaluate(() => {
-    for (let i = 0; i < 3; i++) document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "b", code: "KeyB", repeat: true, bubbles: true }));
-  });
+  // Review M10: trusted auto-repeat keydowns through CDP (a synthetic event is untrusted).
+  const input = await e.page.context().newCDPSession(e.page);
+  for (let i = 0; i < 3; i++) {
+    await input.send("Input.dispatchKeyEvent", { type: "keyDown", key: "b", code: "KeyB", text: "b", windowsVirtualKeyCode: 66, autoRepeat: true });
+  }
+  await input.send("Input.dispatchKeyEvent", { type: "keyUp", key: "b", code: "KeyB", windowsVirtualKeyCode: 66 });
+  await input.detach().catch(() => undefined);
   await sleep(SETTLE_MS);
   expect(await list(), "auto-repeat toggled the bookmark").toEqual([turnIds[0]!]);
   await e.page.keyboard.press("b");
@@ -1373,6 +1463,37 @@ async function secondAccount(e: P10Env, name = "Second"): Promise<{ accountId: s
 
 const defaultThread = async (e: P10Env, title = "Default account thread"): Promise<string> => (await createThread(e.page, e.projectId, title)).id;
 
+/** `e2e/fixtures/mcp/stub-server.mjs`: a stdio MCP stub whose one tool is named by argv[2]. */
+const MCP_STUB_SERVER = join(dirname(fileURLToPath(import.meta.url)), "fixtures/mcp/stub-server.mjs");
+
+/**
+ * The fake-API tier on a scratch home (phase-9-cli's setup): the real bundled CLI talks only to a
+ * loopback Messages stand-in with the fake key; a blackhole proxy catches any other egress; a
+ * logging `security` shim sits first on PATH; the account CLI is the stand-in. Only non-default
+ * scratch accounts run (the tier refuses the default account).
+ */
+async function launchFakeApi(h: P10Home): Promise<{ stand: FakeAnthropic; launched: Launched }> {
+  const stand = await startFakeAnthropic(FAKE_API_KEY);
+  const hole = await startBlackhole();
+  tr.cleanups.push(() => stand.close(), () => hole.close());
+  const shim = securityShim(h.root);
+  const launched = await launchApp(
+    {
+      AFTERMATH_TEST_DIAGNOSTICS: "1",
+      AFTERMATH_TEST_CLAUDE_API: stand.url,
+      AFTERMATH_TEST_ACCOUNT_CLI: FAKE_CLAUDE_AUTH,
+      HTTPS_PROXY: hole.url,
+      HTTP_PROXY: hole.url,
+      NO_PROXY: "127.0.0.1,localhost",
+      PATH: `${shim.dir}:${process.env.PATH ?? ""}`,
+    },
+    { dataDir: h.dataDir, home: h.home },
+  );
+  tr.apps.push(launched);
+  await connected(launched.page);
+  return { stand, launched };
+}
+
 test("mcp-share-non-default", async () => {
   test.setTimeout(TEST_MS);
   const t = "mcp-share-non-default";
@@ -1410,28 +1531,40 @@ test("mcp-share-non-default", async () => {
 });
 
 test("mcp-share-local-wins", async () => {
-  test.setTimeout(TEST_MS);
+  test.setTimeout(LONG_TEST_MS);
   const t = "mcp-share-local-wins";
   const h = homeOf(tr);
-  writeSharedMcp(h.home, fakeClaudeJson());
+  // Every server is a real stdio stub (the test's absolute node) whose one tool names its origin.
+  const stub = (tool: string) => ({ command: process.execPath, args: [MCP_STUB_SERVER, tool] });
+  const shared = { alpha: stub("shared_ping"), beta: stub("beta_ping") };
+  writeSharedMcp(h.home, { mcpServers: shared });
   const e = await setupP10(tr, {}, h);
   const b = await secondAccount(e);
   // The account's own config defines `alpha` too: its own entry wins (T13 Step 2: the option would
   // beat it on CLI 2.1.332, so the shared same-named server is filtered out of the option).
   mkdirSync(b.configDir, { recursive: true });
-  writeFileSync(join(b.configDir, ".claude.json"), JSON.stringify({ mcpServers: { alpha: { command: "/bin/echo", args: ["own"] } } }));
+  writeFileSync(join(b.configDir, ".claude.json"), JSON.stringify({ mcpServers: { alpha: stub("own_ping") } }));
+  // Echo tier: the option holds only `beta`.
   const echo = await mcpEchoTurn(e, b.threadId);
   expect(echo?.names).toEqual(["beta"]);
-  expect(echo?.digest).toBe(mcpDigest({ beta: { type: "http", url: "http://127.0.0.1:9/mcp" } }));
-  const settings = await openSettings(e.page);
+  expect(echo?.digest).toBe(mcpDigest({ beta: shared.beta }));
+  await openSettings(e.page);
   await expect(mcpShareRow(e.page, b.accountId)).toHaveAttribute("data-count", "1", { timeout: UI_MS });
-  void settings;
   await shot(e.page, t, "own-wins");
-  test.info().annotations.push({
-    type: "fixme-part",
-    description: "the fake-API half (init frame mcp_servers showing the own alpha connected) is not observable from stored events; the echo tier proves the option content",
-  });
-  evidence(t, { names: echo?.names, sharedAlphaFiltered: true, settingsCount: 1 });
+  await closeApp(tr, e);
+  // Fake-API tier (review I6): the real bundled CLI on the same account offers the model the tools
+  // of the servers it actually connected: the account's own `alpha`, and the shared `beta`.
+  const { stand, launched } = await launchFakeApi(h);
+  stand.enqueue({ kind: "text", text: "done" });
+  const turnId = await sendRpc(launched.page, b.threadId, "list your tools");
+  const end = await waitTurnEnd(h.dataDir, b.threadId, turnId, 90_000);
+  const tools = [...new Set(stand.facts.flatMap((f) => f.toolNames))];
+  const mcpTools = tools.filter((n) => n.startsWith("mcp__")).sort();
+  expect(stand.requests(), "the CLI reached the stand-in").toBeGreaterThan(0);
+  expect(mcpTools, "the account's own alpha is the one the CLI connected").toContain("mcp__alpha__own_ping");
+  expect(mcpTools, "the shared beta reached the CLI").toContain("mcp__beta__beta_ping");
+  expect(mcpTools, "the shared alpha was used").not.toContain("mcp__alpha__shared_ping");
+  evidence(t, { echoNames: echo?.names, settingsCount: 1, fakeApiTurn: end.type, mcpTools });
 });
 
 test("mcp-share-parse-failure", async () => {
@@ -1527,25 +1660,8 @@ test("mcp-share-no-leak", async () => {
   // 2. Fake-API tier (review M2): the real bundled CLI on the same non-default account gets the
   // canary servers on its command line, and the stand-in answers 500, so the turn FAILS and the
   // child's stderr tail lands in the stored failure message, which is then scanned.
-  const stand = await startFakeAnthropic(FAKE_API_KEY);
-  const hole = await startBlackhole();
-  tr.cleanups.push(() => stand.close(), () => hole.close());
+  const { stand, launched: cli } = await launchFakeApi(h);
   stand.failAll(500);
-  const shim = securityShim(h.root);
-  const cli = await launchApp(
-    {
-      AFTERMATH_TEST_DIAGNOSTICS: "1",
-      AFTERMATH_TEST_CLAUDE_API: stand.url,
-      AFTERMATH_TEST_ACCOUNT_CLI: (await import("./helpers/phase9")).FAKE_CLAUDE_AUTH,
-      HTTPS_PROXY: hole.url,
-      HTTP_PROXY: hole.url,
-      NO_PROXY: "127.0.0.1,localhost",
-      PATH: `${shim.dir}:${process.env.PATH ?? ""}`,
-    },
-    { dataDir: h.dataDir, home: h.home },
-  );
-  tr.apps.push(cli);
-  await connected(cli.page);
   const turnId = await sendRpc(cli.page, b.threadId, "this turn must fail");
   const end = await waitTurnEnd(h.dataDir, b.threadId, turnId, 90_000);
   expect(end.type, "the fake-API turn failed").toBe("turn-failed");
@@ -1575,5 +1691,4 @@ test("mcp-share-no-leak", async () => {
   expect(fileFacts(file)).toEqual(facts0);
   expect(siblingsOf(h.home)).toEqual([]);
   evidence(t, { canaries: canaries.length, hits, failedTurnScanned: true, failureMessageChars: failureMessage.length, fileUnchanged: true, siblings: 0 });
-  appendFileSync(join(h.root, "scan-done"), "1");
 });

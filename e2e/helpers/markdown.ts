@@ -95,10 +95,20 @@ export type HostileScan = {
   onAttributes: string[];
   /** `attr@tag` of every `href`/`src`/`xlink:href` starting with `javascript:` (case/space-insensitive). */
   javascriptUrls: string[];
-  /** `foreignObject` elements that hold any element (mermaid HTML labels, i.e. `securityLevel: loose`). */
-  foreignObjectsWithHtml: number;
+  /**
+   * Unsafe content inside mermaid `foreignObject` labels: a script, an `on*` attribute, a
+   * `javascript:` URL or an external (non-`#`) href/src. Strict mermaid keeps sanitized HTML labels
+   * (review I2), so their mere presence is not a finding; these are.
+   */
+  foreignObjectUnsafe: string[];
   /** Anchors inside a rendered mermaid SVG (a `click … href` honoured). */
   mermaidAnchors: number;
+  /** `image`/`img` elements inside a mermaid SVG (an `@{ img }` shape or an `<img>` label kept). */
+  mermaidImages: number;
+  /** `attr@tag` of every href/xlink:href/src/srcset inside a mermaid block not pointing at a local `#id`. */
+  mermaidNonLocalRefs: string[];
+  /** `attr@tag` of media URLs in `scope` that would fetch from a network origin (http(s), `//`). */
+  externalMedia: string[];
   /** The page-wide side-effect counter the hostile corpus tries to bump (must stay undefined). */
   hostileCounter: number | null;
   /** `#root` is still the app's root and the only element with that id (the `[^root]` footnote did not take it). */
@@ -120,7 +130,34 @@ export function hostileScan(scope: Locator): Promise<HostileScan> {
         }
       }
     }
-    const foreign = Array.from(root.querySelectorAll("foreignObject")).filter((f) => f.querySelector("*") !== null).length;
+    const isExternal = (v: string): boolean => /^\s*(https?:|\/\/)/i.test(v) || /(^|,\s*)(https?:|\/\/)/i.test(v);
+    const isJs = (v: string): boolean => /^\s*javascript:/i.test(v.replace(/[\u0000-\u001f]/g, ""));
+    const foreignObjectUnsafe: string[] = [];
+    for (const f of Array.from(root.querySelectorAll("foreignObject"))) {
+      for (const el of Array.from(f.querySelectorAll("*"))) {
+        const tag = el.tagName.toLowerCase();
+        if (tag === "script") foreignObjectUnsafe.push("script");
+        for (const attr of Array.from(el.attributes)) {
+          const name = attr.name.toLowerCase();
+          if (name.startsWith("on")) foreignObjectUnsafe.push(`${name}@${tag}`);
+          if (["href", "xlink:href", "src", "srcset", "poster", "action"].includes(name) && (isJs(attr.value) || !attr.value.trim().startsWith("#"))) foreignObjectUnsafe.push(`${name}@${tag}`);
+        }
+      }
+    }
+    const mermaidNonLocalRefs: string[] = [];
+    for (const el of Array.from(root.querySelectorAll('[data-testid="md-mermaid"] *'))) {
+      for (const attr of Array.from(el.attributes)) {
+        const name = attr.name.toLowerCase();
+        if (["href", "xlink:href", "src", "srcset", "poster"].includes(name) && !attr.value.trim().startsWith("#")) mermaidNonLocalRefs.push(`${name}@${el.tagName.toLowerCase()}`);
+      }
+    }
+    const externalMedia: string[] = [];
+    for (const el of Array.from(root.querySelectorAll("img, image, video, audio, source, input, picture, track, embed, object, link"))) {
+      for (const attr of Array.from(el.attributes)) {
+        const name = attr.name.toLowerCase();
+        if (["src", "href", "xlink:href", "srcset", "poster", "data"].includes(name) && isExternal(attr.value)) externalMedia.push(`${name}@${el.tagName.toLowerCase()}`);
+      }
+    }
     const appRoot = document.getElementById("root");
     return {
       scripts: root.querySelectorAll("script").length,
@@ -128,8 +165,11 @@ export function hostileScan(scope: Locator): Promise<HostileScan> {
       styles: root.querySelectorAll("style").length,
       onAttributes,
       javascriptUrls,
-      foreignObjectsWithHtml: foreign,
+      foreignObjectUnsafe,
       mermaidAnchors: root.querySelectorAll('[data-testid="md-mermaid"] svg a').length,
+      mermaidImages: root.querySelectorAll('[data-testid="md-mermaid"] svg image, [data-testid="md-mermaid"] svg img').length,
+      mermaidNonLocalRefs,
+      externalMedia,
       hostileCounter: (window as unknown as { __amHostile?: number }).__amHostile ?? null,
       rootIntact: appRoot !== null && appRoot.contains(root) && document.querySelectorAll('[id="root"]').length === 1,
     };

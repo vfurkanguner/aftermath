@@ -6,10 +6,13 @@
 //
 // Safety: scratch homes only (`seedP10Home`), the scripted agent, phase 9's account-CLI stand-in,
 // hidden windows. The fake `~/.claude.json` lives in the scratch home.
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { appendFileSync, mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import {
+  AUDIT_CONSOLE_LOG,
+  safeDetail,
   AUDIT_SCREENS,
   AUDIT_VIEWPORTS,
   beginScreen,
@@ -96,7 +99,13 @@ test("ui-audit", async () => {
         reached[key] = true;
       } catch (error) {
         reached[key] = false;
-        findings.push({ id: findingId("reach-failed", screen.name, vp.name, "screen"), rule: "reach-failed", severity: "major", screen: screen.name, viewport: vp.name, selector: "screen", detail: String(error).split("\n")[0]!.slice(0, 300), screenshot: screenshotRel(screen.name, vp.name) });
+        // Review M7: a reason tag and a hash in findings.json; the raw message only in test-results/.
+        const message = String(error).split("\n")[0] ?? "";
+        const tag = /Timeout|timed out/i.test(message) ? "timeout" : /expect/i.test(message) ? "assertion" : "error";
+        const hash = createHash("sha1").update(message).digest("hex").slice(0, 12);
+        mkdirSync(dirname(AUDIT_CONSOLE_LOG), { recursive: true });
+        appendFileSync(AUDIT_CONSOLE_LOG, `reach ${screen.name}--${vp.name}\t${hash}\t${safeDetail(message)}\n`);
+        findings.push({ id: findingId("reach-failed", screen.name, vp.name, "screen"), rule: "reach-failed", severity: "major", screen: screen.name, viewport: vp.name, selector: "screen", detail: `${tag} (sha1 ${hash})`, screenshot: screenshotRel(screen.name, vp.name) });
       }
       await sleep(SETTLE_MS);
       await page.screenshot({ path: join(artifactDir, screenshotRel(screen.name, vp.name)) });
