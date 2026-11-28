@@ -60,7 +60,8 @@ const withoutPrivateEnv = (
 
 const childEnv = (): Record<string, string | undefined> => withoutPrivateEnv(process.env);
 
-/** The SDK's platform package holding the native CLI (arm64 macOS is the one packaged target). */
+/** The SDK's platform package holding the native CLI: arm64 macOS is the one packaged target. */
+const CLAUDE_PLATFORM = { platform: "darwin", arch: "arm64" } as const;
 const CLAUDE_PLATFORM_PACKAGE = "@anthropic-ai/claude-agent-sdk-darwin-arm64";
 const CLAUDE_BINARY_NAME = "claude";
 const ASAR_SEGMENT = `${sep}app.asar${sep}`;
@@ -76,8 +77,21 @@ const UNPACKED_SEGMENT = `${sep}app.asar.unpacked${sep}`;
  * nothing in dev. Node's own search dirs for that folder are walked for the file, which is not a
  * module load: the binary ships through the deploy's platform-package check, never through the
  * bundle's externals, and the realpath is what the SDK's `require.resolve` would return.
+ *
+ * On any other host (another platform or arch) it is `undefined`: the SDK picks its own package.
+ * The first path found is kept; a miss is retried on the next turn, like `loadQuery`.
  */
+let claudePath: string | undefined;
 export const claudeExecutablePath = (): string | undefined => {
+  if (claudePath !== undefined) return claudePath;
+  if (process.platform !== CLAUDE_PLATFORM.platform || process.arch !== CLAUDE_PLATFORM.arch) {
+    return undefined;
+  }
+  claudePath = findClaudeExecutable();
+  return claudePath;
+};
+
+const findClaudeExecutable = (): string | undefined => {
   let searchDirs: ReadonlyArray<string>;
   try {
     const sdkEntry = createRequire(import.meta.url).resolve("@anthropic-ai/claude-agent-sdk");
@@ -95,13 +109,6 @@ export const claudeExecutablePath = (): string | undefined => {
   }
   return undefined;
 };
-
-/** A spawned agent CLI child, recorded so a later server can sweep it. */
-export interface AgentChild {
-  readonly pid: number;
-  /** `Date.now()` right after the spawn returned. */
-  readonly spawnedAt: number;
-}
 
 /**
  * The SDK reads the child's stderr only for its own spawn, and folds its tail into the exit error;
@@ -264,7 +271,7 @@ export interface ClaudeAdapterOptions {
    */
   readonly query?: QueryFn;
   /** Called once per spawned `claude` child, right after the spawn. */
-  readonly onChildSpawned?: (child: AgentChild) => void;
+  readonly onChildSpawned?: (pid: number) => void;
   /** Called when that child has exited. */
   readonly onChildExited?: (pid: number) => void;
 }
@@ -298,7 +305,7 @@ const makeTurnProcess = (opts: ClaudeAdapterOptions): TurnProcess => {
     const pid = child.pid;
     if (pid !== undefined) {
       try {
-        opts.onChildSpawned?.({ pid, spawnedAt: Date.now() });
+        opts.onChildSpawned?.(pid);
       } catch {
         // A failing record never fails the turn.
       }
@@ -374,6 +381,9 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         // Packaged: the unpacked binary, never the asar's copy. Dev: the file the SDK would find.
         ...(executable === undefined ? {} : { pathToClaudeCodeExecutable: executable }),
         // Every child is recorded (pid, start time) so a server that dies hard leaves it sweepable.
+        // A custom spawn changes two SDK launch defaults: no default `--debug-file` (the SDK adds
+        // one only for its own spawn), and no `--await-initialize` on a resume (the SDK gates it on
+        // its own spawn); the resume probe (phase-8-agent-spawn) covers a resume's behaviour.
         spawnClaudeCodeProcess: child.spawn,
       };
 

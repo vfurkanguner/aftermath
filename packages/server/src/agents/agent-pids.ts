@@ -1,4 +1,3 @@
-import type { AgentChild } from "@aftermath/agent-claude";
 import { openPidRecord, type PidRecordStore } from "../terminal/pid-record.js";
 
 /*
@@ -13,6 +12,11 @@ import { openPidRecord, type PidRecordStore } from "../terminal/pid-record.js";
  *   the live children get SIGTERM, then SIGKILL after `AGENT_KILL_GRACE_MS` (the fast path);
  * - the server is SIGKILLed: no JS runs, the child is reparented to launchd, and the next server
  *   of this data dir sweeps it (the floor).
+ *
+ * On Electron 45 the floor is the path that actually runs: a probe saw no `close` when the main was
+ * SIGKILLed (the utility process died with it), on `child.kill()` (SIGTERM, then a graceful exit)
+ * or on `app.quit()`. What ends a `claude` child then is its stdin EOF (it exits within a second of
+ * its server dying) and, for anything left, the next boot's sweep.
  */
 
 export const AGENT_PIDS_FILE = "agent-pids";
@@ -26,8 +30,8 @@ const SIGKILL = "SIGKILL";
 
 const log = (line: string): void => console.error(`[server] ${line}`);
 
-/** pid → spawn time for every agent child this server spawned that has not exited yet. */
-const live = new Map<number, number>();
+/** Every agent child this server spawned that has not exited yet. */
+const live = new Set<number>();
 let record: PidRecordStore | undefined;
 
 /**
@@ -36,8 +40,8 @@ let record: PidRecordStore | undefined;
  * reused number.
  */
 export const agentChildHooks = {
-  onChildSpawned: ({ pid, spawnedAt }: AgentChild): void => {
-    live.set(pid, spawnedAt);
+  onChildSpawned: (pid: number): void => {
+    live.add(pid);
     void record?.add(pid);
   },
   onChildExited: (pid: number): void => {
@@ -56,7 +60,7 @@ const isAlive = (pid: number): boolean => {
 };
 
 const signalAll = (signal: typeof SIGTERM | typeof SIGKILL): void => {
-  for (const pid of live.keys()) {
+  for (const pid of live) {
     try {
       process.kill(pid, signal);
     } catch {
@@ -67,8 +71,17 @@ const signalAll = (signal: typeof SIGTERM | typeof SIGKILL): void => {
 
 let exiting = false;
 
+/**
+ * Set by the server's SIGTERM/SIGINT handler: a graceful shutdown (`close`: turns, PTYs, records,
+ * the database) is running and ends with its own exit, which the close path must not cut short.
+ */
+export const beginGracefulShutdown = (): void => {
+  exiting = true;
+};
+
 /** The desktop went away: SIGTERM every live agent child, SIGKILL what is left after the grace, exit. */
 const killChildrenAndExit = async (): Promise<void> => {
+  // Already exiting, gracefully or through here: a no-op.
   if (exiting) return;
   exiting = true;
   log(`desktop gone: stopping ${live.size} agent child(ren)`);
@@ -76,7 +89,7 @@ const killChildrenAndExit = async (): Promise<void> => {
   const deadline = Date.now() + AGENT_KILL_GRACE_MS;
   while (live.size > 0 && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, KILL_POLL_MS));
-    for (const pid of live.keys()) if (!isAlive(pid)) live.delete(pid);
+    for (const pid of live) if (!isAlive(pid)) live.delete(pid);
   }
   signalAll(SIGKILL);
   await record?.flush();
@@ -95,7 +108,7 @@ interface ClosablePort {
 export const openAgentPids = async (dataDir: string): Promise<void> => {
   const { store, swept } = await openPidRecord(dataDir, log, AGENT_PIDS_FILE);
   record = store;
-  for (const pid of live.keys()) void store.add(pid);
+  for (const pid of live) void store.add(pid);
   if (swept > 0) log(`agent sweep killed ${swept} recorded leftover(s)`);
   const port = (process as NodeJS.Process & { parentPort?: Partial<ClosablePort> }).parentPort;
   if (typeof port?.once === "function") {

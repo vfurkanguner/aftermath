@@ -1,6 +1,6 @@
 import { SERVER_READY } from "@aftermath/contracts";
 import { Cause, Effect, Logger, Schema } from "effect";
-import { openAgentPids } from "./agents/agent-pids.js";
+import { beginGracefulShutdown, openAgentPids } from "./agents/agent-pids.js";
 import { checkDataDir, type Launch, readConfig, ServerStartError } from "./config.js";
 import { resolveGitBinary } from "./git/binary.js";
 import { startServer } from "./http.js";
@@ -83,6 +83,8 @@ export const runEntry = (launch: Launch, report: Report): void => {
       void report(encodeReady(result));
       for (const signal of SHUTDOWN_SIGNALS) {
         process.once(signal, () => {
+          // The agent-pids close path stands down: this shutdown ends with its own exit.
+          beginGracefulShutdown();
           Effect.runPromise(close).finally(() => process.exit(EXIT_OK));
         });
       }
