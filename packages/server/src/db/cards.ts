@@ -6,7 +6,6 @@ import {
   AttachmentRef,
   BOARD_COLUMNS,
   BoardColumn,
-  DEFAULT_CLAUDE_ACCOUNT_ID,
   PermissionMode,
 } from "@aftermath/contracts";
 
@@ -54,10 +53,8 @@ const typedUnique = <A, E, R>(self: Effect.Effect<A, E | SqlError, R>) =>
     }),
   );
 
-/** `accountId` is a phase-9 Task 0 compile default until the account migration adds the column. */
 const COLUMNS = `id, project_id AS projectId, column_id AS "column", rank, title, description,
-  content_rev AS contentRev, agent, model, permission_mode AS permissionMode,
-  '${DEFAULT_CLAUDE_ACCOUNT_ID}' AS accountId,
+  content_rev AS contentRev, agent, model, permission_mode AS permissionMode, account_id AS accountId,
   thread_id AS threadId, slug, attention, last_error AS lastError,
   created_at AS createdAt, updated_at AS updatedAt`;
 
@@ -131,12 +128,23 @@ export const insert = (c: {
   readonly agent: AgentId;
   readonly model: string;
   readonly permissionMode: PermissionMode;
+  /**
+   * The card's account; the caller has resolved and checked it. Optional only until the board
+   * service passes it (phase 9 Task 5): omitted, the column's default (the seeded default
+   * account) applies.
+   */
+  readonly accountId?: string;
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const now = new Date().toISOString();
-    yield* sql`INSERT INTO cards (id, project_id, column_id, rank, title, description, agent, model, permission_mode, created_at, updated_at)
-      VALUES (${c.id}, ${c.projectId}, ${c.column}, ${c.rank}, ${c.title}, ${c.description}, ${c.agent}, ${c.model}, ${c.permissionMode}, ${now}, ${now})`;
+    if (c.accountId === undefined) {
+      yield* sql`INSERT INTO cards (id, project_id, column_id, rank, title, description, agent, model, permission_mode, created_at, updated_at)
+        VALUES (${c.id}, ${c.projectId}, ${c.column}, ${c.rank}, ${c.title}, ${c.description}, ${c.agent}, ${c.model}, ${c.permissionMode}, ${now}, ${now})`;
+    } else {
+      yield* sql`INSERT INTO cards (id, project_id, column_id, rank, title, description, agent, model, permission_mode, account_id, created_at, updated_at)
+        VALUES (${c.id}, ${c.projectId}, ${c.column}, ${c.rank}, ${c.title}, ${c.description}, ${c.agent}, ${c.model}, ${c.permissionMode}, ${c.accountId}, ${now}, ${now})`;
+    }
     return yield* Effect.fromOption(yield* byId(c.id));
   }).pipe(typedUnique, Effect.orDie);
 
@@ -164,6 +172,8 @@ export const update = (
     readonly agent?: AgentId;
     readonly model?: string;
     readonly permissionMode?: PermissionMode;
+    /** The caller refuses a change once the card has a thread (`AccountInvalid{ in-use }`). */
+    readonly accountId?: string;
   },
 ) =>
   write((sql, now) =>
@@ -173,7 +183,8 @@ export const update = (
                                            OR (?2 IS NOT NULL AND ?2 <> description) THEN 1 ELSE 0 END,
          title = COALESCE(?1, title), description = COALESCE(?2, description),
          agent = COALESCE(?3, agent), model = COALESCE(?4, model),
-         permission_mode = COALESCE(?5, permission_mode), updated_at = ?6
+         permission_mode = COALESCE(?5, permission_mode), account_id = COALESCE(?8, account_id),
+         updated_at = ?6
        WHERE id = ?7`,
       [
         fields.title ?? null,
@@ -183,6 +194,7 @@ export const update = (
         fields.permissionMode ?? null,
         now,
         id,
+        fields.accountId ?? null,
       ],
     ),
   );

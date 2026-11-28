@@ -1,3 +1,5 @@
+import { CREDENTIAL_ENV_KEYS } from "@aftermath/agent-claude";
+
 /**
  * Env variables a shell never inherits: the app's own settings, test switches and (in standalone
  * mode) the token, as the Claude child's `PRIVATE_ENV_PREFIX` rule in agent-claude (restated here
@@ -23,4 +25,14 @@ export const shellEnv = (base: NodeJS.ProcessEnv): Record<string, string> => {
   // An app launched from Finder has no locale at all; zsh then mangles every non-ASCII byte.
   if (LOCALE_KEYS.every((key) => env[key] === undefined)) env.LANG = DEFAULT_LANG;
   return env;
+};
+
+/**
+ * `env` without any credential key (agent-claude's `CREDENTIAL_ENV_KEYS`). Applied to account terminals and login checks only, before
+ * the account's own env (its `CLAUDE_CONFIG_DIR`) is added; project terminals keep the owner's env.
+ */
+export const withoutCredentials = (env: Readonly<Record<string, string>>): Record<string, string> => {
+  const out: Record<string, string> = { ...env };
+  for (const key of CREDENTIAL_ENV_KEYS) delete out[key];
+  return out;
 };

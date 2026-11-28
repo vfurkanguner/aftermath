@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
-import { USAGE_DDL, USAGE_TURNS_DDL } from "./usage-schema.js";
+import { USAGE_ACCOUNTS_DDL, USAGE_DDL, USAGE_TURNS_DDL } from "./usage-schema.js";
 
 /*
  * Append-only: later phases add new migrations (attachments, cards, card_runs, layouts)
@@ -187,6 +187,64 @@ const worktreeStates = Effect.gen(function* () {
   yield* sql`CREATE INDEX worktrees_unsettled ON worktrees(state) WHERE state IN ('creating','removing')`;
 });
 
+/**
+ * Agent accounts (phase 9). The seeded default account (config dir `NULL`: the agent's own home
+ * and the owner's current login) owns every existing thread, card, usage row and rate limit.
+ * Added columns carry no `REFERENCES` (SQLite refuses `ADD COLUMN … REFERENCES` with foreign keys
+ * on); the account service checks them, and an account is only ever soft-deleted. `rate_limits`
+ * is re-keyed by `(account_id, window)`: SQLite cannot change a primary key in place, so it is
+ * rebuilt (nothing references it). `AgentId` has one value (`claude`), so `(agent, window)` rows
+ * map one-to-one onto `(account_id, window)` and the copy keeps every row. Every statement is
+ * O(1) or one index build: no row is rewritten except the small `rate_limits` copy.
+ */
+const accounts = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`CREATE TABLE accounts (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    config_dir TEXT UNIQUE,
+    managed INTEGER NOT NULL,
+    share_setup INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'unknown',
+    status_at TEXT,
+    credential_warning INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    removed_at TEXT
+  )`;
+  // Live names are unique per kind; a removed account frees its name.
+  yield* sql`CREATE UNIQUE INDEX accounts_kind_name ON accounts(kind, name) WHERE removed_at IS NULL`;
+  const now = new Date().toISOString();
+  yield* sql`INSERT INTO accounts (id, kind, name, config_dir, managed, share_setup, created_at)
+    VALUES ('claude-default', 'claude', 'Claude (default)', NULL, 0, 0, ${now})`;
+  // The value is the bare account id (not JSON).
+  yield* sql`INSERT INTO settings (key, value) VALUES ('accounts.default.claude', 'claude-default')
+    ON CONFLICT(key) DO NOTHING`;
+  yield* sql`ALTER TABLE threads ADD COLUMN account_id TEXT NOT NULL DEFAULT 'claude-default'`;
+  yield* sql`ALTER TABLE threads ADD COLUMN sandbox TEXT NOT NULL DEFAULT 'on'`;
+  yield* sql`ALTER TABLE cards ADD COLUMN account_id TEXT NOT NULL DEFAULT 'claude-default'`;
+  // After `threads.account_id`: the re-created usage trigger reads it.
+  for (const statement of USAGE_ACCOUNTS_DDL) yield* sql.unsafe(statement);
+  // `DEFAULT`: rows written without an account (phase 5b's seeders) land on the default account.
+  yield* sql`CREATE TABLE rate_limits_new (
+    account_id TEXT NOT NULL DEFAULT 'claude-default',
+    agent TEXT NOT NULL,
+    "window" TEXT NOT NULL,
+    status TEXT NOT NULL,
+    used_pct REAL,
+    resets_at TEXT,
+    observed_at TEXT NOT NULL,
+    PRIMARY KEY (account_id, "window")
+  )`;
+  // `OR REPLACE` in observation order only matters if two agents ever shared a window (never
+  // today): the newest observation wins instead of the upgrade failing to boot.
+  yield* sql`INSERT OR REPLACE INTO rate_limits_new (account_id, agent, "window", status, used_pct, resets_at, observed_at)
+    SELECT 'claude-default', agent, "window", status, used_pct, resets_at, observed_at FROM rate_limits
+    ORDER BY observed_at`;
+  yield* sql`DROP TABLE rate_limits`;
+  yield* sql`ALTER TABLE rate_limits_new RENAME TO rate_limits`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -196,4 +254,5 @@ export const migrations = {
   "0006_kanban": kanban,
   "0007_usage_turns": usageTurns,
   "0008_worktree_states": worktreeStates,
+  "0009_accounts": accounts,
 };

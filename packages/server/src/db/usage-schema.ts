@@ -27,11 +27,19 @@ const turnModel = (row: string) => `COALESCE(
 const atMs = (row: string) =>
   `CAST(ROUND((julianday(${row}.at) - 2440587.5) * 86400000.0) AS INTEGER)`;
 
-const TURN_COLUMNS = `thread_id, seq, turn_id, project_id, agent, model, session_id, at_ms,
+/*
+ * Column lists come in two versions. `*_V1` is frozen: migration `0005_usage` builds its trigger
+ * from it, and that migration still runs on a fresh or old database before `0009_accounts` adds
+ * `account_id`. Since 0009 every projected row also carries its thread's account (`t.account_id`,
+ * taken the way `agent` is): 0009 re-creates the trigger, and the runtime back-fill, from the
+ * account-aware lists.
+ */
+const TURN_COLUMNS_V1 = `thread_id, seq, turn_id, project_id, agent, model, session_id, at_ms,
   input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, cost_usd, duration_ms, cumulative`;
+const TURN_COLUMNS = `${TURN_COLUMNS_V1}, account_id`;
 
 /** One `usage_turns` row from a `messages`-shaped row named `row`; `threads t` must be in scope. */
-const turnValues = (row: string) => `${row}.thread_id, ${row}.seq, ${row}.turn_id, t.project_id, t.agent,
+const turnValuesV1 = (row: string) => `${row}.thread_id, ${row}.seq, ${row}.turn_id, t.project_id, t.agent,
   ${turnModel(row)},
   json_extract(${row}.body, '$.cumulative.sessionId'),
   ${atMs(row)},
@@ -42,8 +50,13 @@ const turnValues = (row: string) => `${row}.thread_id, ${row}.seq, ${row}.turn_i
   CASE WHEN ${hasDetail(row)} THEN json_extract(${row}.body, '$.costUsd') END,
   json_extract(${row}.body, '$.durationMs'),
   json_extract(${row}.body, '$.cumulative')`;
+const turnValues = (row: string) => `${turnValuesV1(row)}, t.account_id`;
 
-const MODEL_COLUMNS = `thread_id, seq, model, agent, at_ms, input_tokens, output_tokens, cache_read_tokens, cost_usd`;
+const MODEL_COLUMNS_V1 = `thread_id, seq, model, agent, at_ms, input_tokens, output_tokens, cache_read_tokens, cost_usd`;
+const MODEL_COLUMNS = `${MODEL_COLUMNS_V1}, account_id`;
+
+/** Which column lists a projection statement uses: `v1` (0005 only) or `accounts` (0009 on). */
+type Columns = "v1" | "accounts";
 
 /** An element's model; a placeholder falls back to the turn's resolved model. */
 const elementModel = `COALESCE(${knownModel("json_extract(j.value, '$.model')")}, u.model)`;
@@ -68,30 +81,43 @@ const modelCostsAddUp = `u.cost_usd IS NOT NULL AND (
  * turn's own totals and model. Cache and cost stay NULL on rows without detail, like their turn.
  * A single model carries the turn's own cost.
  */
-const modelInserts = (source: string, filter: string) => [
-  `INSERT INTO usage_models (${MODEL_COLUMNS})
-    SELECT u.thread_id, u.seq, ${elementModel}, u.agent, u.at_ms,
-      SUM(COALESCE(json_extract(j.value, '$.inputTokens'), 0)),
-      SUM(COALESCE(json_extract(j.value, '$.outputTokens'), 0)),
-      CASE WHEN u.cache_read_tokens IS NOT NULL
-        THEN SUM(COALESCE(json_extract(j.value, '$.cacheReadTokens'), 0)) END,
-      CASE
-        WHEN u.cache_read_tokens IS NULL THEN NULL
-        WHEN json_array_length(m.body, '$.models') = 1 THEN u.cost_usd
-        WHEN ${modelCostsAddUp} THEN SUM(json_extract(j.value, '$.costUsd'))
-      END
-    FROM ${source} m
-    JOIN usage_turns u ON u.thread_id = m.thread_id AND u.seq = m.seq,
-      json_each(m.body, '$.models') j
-    WHERE ${filter}
-    GROUP BY u.thread_id, u.seq, ${elementModel}`,
-  `INSERT INTO usage_models (${MODEL_COLUMNS})
-    SELECT u.thread_id, u.seq, u.model, u.agent, u.at_ms,
-      u.input_tokens, u.output_tokens, u.cache_read_tokens, u.cost_usd
-    FROM ${source} m
-    JOIN usage_turns u ON u.thread_id = m.thread_id AND u.seq = m.seq
-    WHERE ${filter} AND COALESCE(json_array_length(m.body, '$.models'), 0) = 0`,
-];
+const modelInserts = (source: string, filter: string, columns: Columns) => {
+  const list = columns === "v1" ? MODEL_COLUMNS_V1 : MODEL_COLUMNS;
+  const account = columns === "v1" ? "" : ", u.account_id";
+  return [
+    `INSERT INTO usage_models (${list})
+      SELECT u.thread_id, u.seq, ${elementModel}, u.agent, u.at_ms,
+        SUM(COALESCE(json_extract(j.value, '$.inputTokens'), 0)),
+        SUM(COALESCE(json_extract(j.value, '$.outputTokens'), 0)),
+        CASE WHEN u.cache_read_tokens IS NOT NULL
+          THEN SUM(COALESCE(json_extract(j.value, '$.cacheReadTokens'), 0)) END,
+        CASE
+          WHEN u.cache_read_tokens IS NULL THEN NULL
+          WHEN json_array_length(m.body, '$.models') = 1 THEN u.cost_usd
+          WHEN ${modelCostsAddUp} THEN SUM(json_extract(j.value, '$.costUsd'))
+        END${account}
+      FROM ${source} m
+      JOIN usage_turns u ON u.thread_id = m.thread_id AND u.seq = m.seq,
+        json_each(m.body, '$.models') j
+      WHERE ${filter}
+      GROUP BY u.thread_id, u.seq, ${elementModel}`,
+    `INSERT INTO usage_models (${list})
+      SELECT u.thread_id, u.seq, u.model, u.agent, u.at_ms,
+        u.input_tokens, u.output_tokens, u.cache_read_tokens, u.cost_usd${account}
+      FROM ${source} m
+      JOIN usage_turns u ON u.thread_id = m.thread_id AND u.seq = m.seq
+      WHERE ${filter} AND COALESCE(json_array_length(m.body, '$.models'), 0) = 0`,
+  ];
+};
+
+/** The trigger that projects each stored usage row into `usage_turns` and `usage_models`. */
+const messagesUsageTrigger = (columns: Columns) => `CREATE TRIGGER messages_usage_ai AFTER INSERT ON messages
+  WHEN NEW.type = 'usage' BEGIN
+    INSERT INTO usage_turns (${columns === "v1" ? TURN_COLUMNS_V1 : TURN_COLUMNS})
+      SELECT ${columns === "v1" ? turnValuesV1("NEW") : turnValues("NEW")}
+      FROM threads t WHERE t.id = NEW.thread_id;
+    ${modelInserts("messages", "m.thread_id = NEW.thread_id AND m.seq = NEW.seq", columns).join(";\n    ")};
+  END`;
 
 /** Migration `0005_usage`, in order. Every range read of `db/usage.ts` is served by a covering index. */
 export const USAGE_DDL: ReadonlyArray<string> = [
@@ -168,12 +194,7 @@ export const USAGE_DDL: ReadonlyArray<string> = [
         ELSE COALESCE(cost_usd, 0) + excluded.cost_usd END,
       unknown_cost_turns = unknown_cost_turns + excluded.unknown_cost_turns;
   END`,
-  `CREATE TRIGGER messages_usage_ai AFTER INSERT ON messages WHEN NEW.type = 'usage' BEGIN
-    INSERT INTO usage_turns (${TURN_COLUMNS})
-      SELECT ${turnValues("NEW")}
-      FROM threads t WHERE t.id = NEW.thread_id;
-    ${modelInserts("messages", "m.thread_id = NEW.thread_id AND m.seq = NEW.seq").join(";\n    ")};
-  END`,
+  messagesUsageTrigger("v1"),
   // In the same transaction as the trigger: every usage row is either queued here or projected
   // by the trigger, never both, never neither. Index-only (`messages_type_thread_turn` carries
   // the rowid): measured 68–95 ms at 2 M `messages` rows, 100 k of them usage rows.
@@ -230,6 +251,24 @@ export const USAGE_TURNS_DDL: ReadonlyArray<string> = [
     FROM usage_turns GROUP BY thread_id`,
 ];
 
+/**
+ * Migration `0009_accounts`, the usage part: `usage_turns` and `usage_models` gain `account_id`
+ * (no `REFERENCES`: SQLite refuses an added column with a foreign key while foreign keys are on,
+ * and an account is never hard-deleted), existing rows get the default account, and the stored
+ * trigger is re-created from the account-aware column lists (a trigger already stored in a
+ * database keeps its old text until dropped). Each account index is `(account_id, <the
+ * unfiltered covering index's exact columns>)`, so a read filtered to one account stays
+ * index-only, `turn_id` (distinct turns) and the model rows' key included.
+ */
+export const USAGE_ACCOUNTS_DDL: ReadonlyArray<string> = [
+  `ALTER TABLE usage_turns ADD COLUMN account_id TEXT NOT NULL DEFAULT 'claude-default'`,
+  `ALTER TABLE usage_models ADD COLUMN account_id TEXT NOT NULL DEFAULT 'claude-default'`,
+  `CREATE INDEX usage_turns_account_at ON usage_turns(account_id, at_ms, project_id, thread_id, turn_id, input_tokens, output_tokens, cache_read_tokens, cost_usd)`,
+  `CREATE INDEX usage_models_account_at ON usage_models(account_id, at_ms, agent, model, input_tokens, output_tokens, cache_read_tokens, cost_usd, thread_id, seq)`,
+  `DROP TRIGGER messages_usage_ai`,
+  messagesUsageTrigger("accounts"),
+];
+
 /** Usage rows projected per back-fill transaction (each one holds the connection briefly). */
 export const USAGE_BACKFILL_CHUNK = 32;
 
@@ -260,7 +299,7 @@ export const USAGE_BACKFILL_STEP: ReadonlyArray<{ readonly sql: string; readonly
       ORDER BY m.thread_id, m.seq`,
     chunkParam: false,
   },
-  ...modelInserts("temp.usage_src", "1").map((sql) => ({ sql, chunkParam: false })),
+  ...modelInserts("temp.usage_src", "1", "accounts").map((sql) => ({ sql, chunkParam: false })),
   {
     sql: `DELETE FROM usage_backfill_queue
       WHERE msg_rowid IN (SELECT msg_rowid FROM usage_backfill_queue ORDER BY msg_rowid LIMIT ?)`,
@@ -275,8 +314,9 @@ export const USAGE_BACKFILL_STEP: ReadonlyArray<{ readonly sql: string; readonly
  */
 export const USAGE_BACKFILL_SKIP: ReadonlyArray<string> = [
   `INSERT OR IGNORE INTO usage_turns (thread_id, seq, turn_id, project_id, agent, model, at_ms,
-      input_tokens, output_tokens)
-    SELECT m.thread_id, m.seq, m.turn_id, t.project_id, t.agent, 'unknown', COALESCE(${atMs("m")}, 0), 0, 0
+      input_tokens, output_tokens, account_id)
+    SELECT m.thread_id, m.seq, m.turn_id, t.project_id, t.agent, 'unknown', COALESCE(${atMs("m")}, 0), 0, 0,
+      t.account_id
     FROM messages m JOIN threads t ON t.id = m.thread_id
     WHERE m.rowid IN (SELECT msg_rowid FROM usage_backfill_queue ORDER BY msg_rowid LIMIT ?)
       AND m.type = 'usage'`,

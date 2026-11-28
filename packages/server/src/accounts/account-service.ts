@@ -1,0 +1,524 @@
+import { randomUUID } from "node:crypto";
+import { lstat, mkdir, realpath } from "node:fs/promises";
+import { readlinkSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join, normalize, resolve, sep } from "node:path";
+import {
+  ACCOUNT_KINDS,
+  ACCOUNT_NAME_MAX,
+  ACCOUNTS_MAX,
+  type Account,
+  type AccountContext,
+  AccountInvalid,
+  type AccountKind,
+  type AccountLink,
+  AccountNotFound,
+  type AccountStatus,
+  type AccountTerminalAction,
+  canonicalDir,
+  DEFAULT_CLAUDE_ACCOUNT_ID,
+  defaultAccountKey,
+  SANDBOX_PATH_MAX,
+  SANDBOX_SETTINGS_KEY,
+  SHARED_SETUP_ENTRIES,
+  type SharedSetupEntry,
+} from "@aftermath/contracts";
+import { Context, Effect, Layer, Option, PubSub, Semaphore, Stream } from "effect";
+import { SqlClient } from "effect/sql";
+import { AgentRegistry } from "../agents/registry.js";
+import type { ServerConfig } from "../config.js";
+import * as Accounts from "../db/accounts.js";
+import type { AccountRow } from "../db/accounts.js";
+import * as Settings from "../db/settings.js";
+import { CACHE_WRITE_DIRS, TEMP_WRITE_DIRS } from "../sandbox/policy.js";
+import type { AccountCommand } from "../terminal/terminal-service.js";
+import { authCommand, runAuthStatus } from "./account-cli.js";
+import { createLinks, linkStates, relink as relinkEntry } from "./setup-links.js";
+
+/*
+ * Agent accounts (spec §10.6 rulings 10-14). An account is `{ kind, name, config dir }`; the
+ * service never stores a token, an email or a Keychain item name, and never reads inside a
+ * config dir or `~/.claude` (only `lstat`, `mkdir`, `symlink`, `rename`, `readlink`, `realpath`).
+ *
+ * - Reads (`list`, `get`, `contextFor`, `defaultFor`, `configDirs`) are in memory: a turn start
+ *   never reads the disk. The memory is loaded at boot and updated by every write.
+ * - Writes are serialised by one lock: two `CreateAccount`s of one name cannot both pass the
+ *   uniqueness check (the partial unique index is the backstop).
+ * - `changes` emits after every write and never polls. Link states are recomputed on a
+ *   subscribe and after a write only, never on a timer.
+ * - A config dir is never deleted, not even when its account is removed.
+ * - Logs carry reason tags and counts only: never a name or a path.
+ */
+
+/** Under the data dir: `accounts/<id>/config`, the managed config dirs (mode `0700`). */
+export const ACCOUNTS_DIR = "accounts";
+const CONFIG_SUBDIR = "config";
+export const ACCOUNT_DIR_MODE = 0o700;
+const ACCOUNT_ID_PREFIX = "acc-";
+/** The seeded default account of each kind (migration `0009_accounts`). */
+const SEEDED_DEFAULT: Record<AccountKind, string> = { claude: DEFAULT_CLAUDE_ACCOUNT_ID };
+const CLAUDE_HOME_DIR = ".claude";
+const ROOT = "/";
+
+const log = (line: string): void => console.error(`[server] accounts: ${line}`);
+
+export interface CreateAccountInput {
+  readonly kind: AccountKind;
+  readonly name: string;
+  readonly configDir?: string | undefined;
+  readonly shareSetup: boolean;
+}
+
+export interface AccountServiceShape {
+  /** Live accounts, in creation order. */
+  readonly list: () => Effect.Effect<ReadonlyArray<Account>>;
+  /** Any account, removed ones included (their threads still name them). */
+  readonly get: (id: string) => Effect.Effect<Account, AccountNotFound>;
+  /** What a turn needs; a removed account fails `AccountInvalid{ removed }`. */
+  readonly contextFor: (id: string) => Effect.Effect<AccountContext, AccountNotFound | AccountInvalid>;
+  /** Settings' default account of `kind`; the seeded one when that is unset or unusable. */
+  readonly defaultFor: (kind: AccountKind) => Effect.Effect<Account>;
+  readonly create: (input: CreateAccountInput) => Effect.Effect<Account, AccountInvalid>;
+  readonly rename: (id: string, name: string) => Effect.Effect<Account, AccountNotFound | AccountInvalid>;
+  readonly setDefault: (kind: AccountKind, id: string) => Effect.Effect<void, AccountNotFound | AccountInvalid>;
+  /** Soft: the row and the dir stay. The default account is refused `in-use`. */
+  readonly remove: (id: string) => Effect.Effect<void, AccountNotFound | AccountInvalid>;
+  readonly relink: (id: string, entry: SharedSetupEntry) => Effect.Effect<Account, AccountNotFound | AccountInvalid>;
+  /** Runs the agent's `auth status` (exit code only); under a test switch only the stand-in runs. */
+  readonly checkLogin: (id: string) => Effect.Effect<Account, AccountNotFound | AccountInvalid>;
+  /** No write and no `changes` frame when nothing changes (a turn may report `ok` each time). */
+  readonly markStatus: (id: string, status: AccountStatus, credentialWarning?: boolean) => Effect.Effect<void>;
+  /** The live list on subscribe, then after every write. */
+  readonly changes: Stream.Stream<ReadonlyArray<Account>>;
+  /** Every account's config dir, removed accounts' included: the sandbox denies writes to all. */
+  readonly configDirs: () => ReadonlyArray<string>;
+  /**
+   * The command of an account terminal's action, with the account it runs on; `null` when the
+   * agent has no such action or no CLI may run (a test without the stand-in CLI).
+   */
+  readonly terminalCommand: (
+    id: string,
+    action: AccountTerminalAction,
+  ) => Effect.Effect<{ readonly account: AccountContext; readonly command: AccountCommand | null }, AccountNotFound | AccountInvalid>;
+}
+
+export class AccountService extends Context.Service<AccountService, AccountServiceShape>()(
+  "aftermath/AccountService",
+) {}
+
+export type AccountServiceConfig = Pick<
+  ServerConfig,
+  "dataDir" | "profile" | "scriptedAgentDir" | "diagnostics" | "testClaudeApi" | "testAccountCli"
+>;
+
+const PATHS = {
+  resolve,
+  dirname,
+  join,
+  realpath: (p: string) => realpathSync.native(p),
+  readlink: (p: string) => readlinkSync(p),
+};
+
+/** `canonicalDir` of `p`; `null` when even that throws (then nothing can be compared safely). */
+const canonical = (p: string): string | null => {
+  try {
+    return canonicalDir(p, PATHS);
+  } catch {
+    return null;
+  }
+};
+
+/** `a` equals `b` or lies inside it (both canonical). */
+const within = (a: string, b: string): boolean =>
+  a === b || a.startsWith(b.endsWith(sep) ? b : `${b}${sep}`);
+
+/** Absolute, normalised, no trailing separator, not `/`, at most `SANDBOX_PATH_MAX`. */
+const wellFormed = (p: string): boolean =>
+  p.length > 0 &&
+  p.length <= SANDBOX_PATH_MAX &&
+  isAbsolute(p) &&
+  normalize(p) === p &&
+  p !== ROOT &&
+  !p.endsWith(sep);
+
+/** The owner's extra sandbox write paths as stored; `[]` when unset or unreadable. */
+const parseExtraWritePaths = (raw: Option.Option<string>): ReadonlyArray<string> => {
+  if (Option.isNone(raw)) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw.value);
+    const list =
+      typeof parsed === "object" && parsed !== null ? (parsed as { extraWritePaths?: unknown }).extraWritePaths : undefined;
+    return Array.isArray(list) ? list.filter((p): p is string => typeof p === "string") : [];
+  } catch {
+    return [];
+  }
+};
+
+const isUniqueViolation = (cause: unknown): { readonly constraint: string } | null => {
+  const err = cause as { _tag?: string; reason?: { _tag?: string; constraint?: string } };
+  return err._tag === "SqlError" && err.reason?._tag === "UniqueViolation"
+    ? { constraint: err.reason.constraint ?? "" }
+    : null;
+};
+
+export const accountServiceLayer = (
+  config: AccountServiceConfig,
+): Layer.Layer<AccountService, never, SqlClient.SqlClient | AgentRegistry> =>
+  Layer.effect(
+    AccountService,
+    Effect.gen(function* () {
+      const db = yield* Effect.context<SqlClient.SqlClient>();
+      const registry = yield* AgentRegistry;
+      const withDb = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
+        effect.pipe(Effect.provideContext(db));
+
+      const lock = Semaphore.makeUnsafe(1);
+      const serial = <A, E>(effect: Effect.Effect<A, E>) => Semaphore.withPermit(lock, effect);
+      const hub = yield* PubSub.sliding<ReadonlyArray<Account>>(1);
+      yield* Effect.addFinalizer(() => PubSub.shutdown(hub));
+
+      const rows = new Map<string, AccountRow>();
+      for (const row of yield* withDb(Accounts.all())) rows.set(row.id, row);
+      const defaults = new Map<AccountKind, string>();
+      for (const kind of ACCOUNT_KINDS) {
+        const stored = yield* withDb(Settings.get(defaultAccountKey(kind)));
+        if (Option.isSome(stored)) defaults.set(kind, stored.value);
+      }
+      const links = new Map<string, ReadonlyArray<AccountLink>>();
+
+      const isLive = (row: AccountRow | undefined): row is AccountRow => row !== undefined && row.removedAt === null;
+
+      const defaultIdOf = (kind: AccountKind): string => {
+        const id = defaults.get(kind);
+        const row = id === undefined ? undefined : rows.get(id);
+        return isLive(row) && row.kind === kind ? row.id : SEEDED_DEFAULT[kind];
+      };
+
+      const sharedEntriesOf = (kind: AccountKind): ReadonlyArray<SharedSetupEntry> => {
+        const offered = new Set(registry.get(kind).accountRecipe.sharedEntries);
+        return SHARED_SETUP_ENTRIES.filter((entry) => offered.has(entry));
+      };
+
+      const toAccount = (row: AccountRow): Account => ({
+        id: row.id,
+        kind: row.kind,
+        name: row.name,
+        configDir: row.configDir,
+        managed: row.managed,
+        shareSetup: row.shareSetup,
+        status: row.status,
+        statusAt: row.statusAt,
+        credentialWarning: row.credentialWarning,
+        links: links.get(row.id) ?? [],
+        isDefault: defaultIdOf(row.kind) === row.id,
+        createdAt: row.createdAt,
+      });
+
+      const liveList = (): ReadonlyArray<Account> => [...rows.values()].filter(isLive).map(toAccount);
+
+      /** `lstat` only, through `linkStates`; accounts that share nothing have no links. */
+      const refreshLinks = (only?: string) =>
+        Effect.promise(async () => {
+          const home = homedir();
+          for (const row of rows.values()) {
+            if (only !== undefined && row.id !== only) continue;
+            if (!isLive(row) || !row.shareSetup || row.configDir === null) {
+              links.delete(row.id);
+              continue;
+            }
+            const states = await linkStates(row.configDir, home, sharedEntriesOf(row.kind));
+            links.set(
+              row.id,
+              states.map(({ entry, state }) => ({ entry: entry as SharedSetupEntry, state })),
+            );
+          }
+        });
+
+      /** After a write: that account's links (all when unset), then one frame. */
+      const changed = (only?: string) =>
+        refreshLinks(only).pipe(Effect.andThen(Effect.suspend(() => PubSub.publish(hub, liveList()))), Effect.asVoid);
+
+      const rowOf = (id: string) =>
+        Effect.suspend(() => {
+          const row = rows.get(id);
+          return row === undefined ? Effect.fail(new AccountNotFound({ accountId: id })) : Effect.succeed(row);
+        });
+      const liveRowOf = (id: string) =>
+        Effect.flatMap(rowOf(id), (row) =>
+          row.removedAt === null ? Effect.succeed(row) : Effect.fail(new AccountInvalid({ reason: "removed" })),
+        );
+
+      /** Trimmed, 1..`ACCOUNT_NAME_MAX`, unique (case-insensitive) among the kind's live accounts. */
+      const validName = (kind: AccountKind, raw: string, self?: string) =>
+        Effect.suspend(() => {
+          const name = raw.trim();
+          if (name.length === 0 || name.length > ACCOUNT_NAME_MAX) {
+            return Effect.fail(new AccountInvalid({ reason: "name" }));
+          }
+          const folded = name.toLowerCase();
+          for (const row of rows.values()) {
+            if (isLive(row) && row.kind === kind && row.id !== self && row.name.toLowerCase() === folded) {
+              return Effect.fail(new AccountInvalid({ reason: "name" }));
+            }
+          }
+          return Effect.succeed(name);
+        });
+
+      /**
+       * Every sandbox allow-write root (R9-1), canonical: the projects (every thread's and
+       * worktree's cwd lies under one), the owner's extra paths, the temp roots and the caches.
+       * A config dir under one would let a sandboxed command plant a hook that runs unsandboxed.
+       */
+      const allowWriteRoots = Effect.gen(function* () {
+        const projects = yield* withDb(Accounts.projectPaths());
+        const extra = parseExtraWritePaths(yield* withDb(Settings.get(SANDBOX_SETTINGS_KEY)));
+        const home = homedir();
+        return [...projects, ...extra, ...TEMP_WRITE_DIRS, ...CACHE_WRITE_DIRS.map((dir) => join(home, dir))]
+          .map(canonical)
+          .filter((p): p is string => p !== null);
+      });
+
+      /**
+       * A config dir the owner picked: well formed, an existing directory, not overlapping
+       * `~/.claude`, the home dir, the data dir or another account's dir (equal, inside or
+       * containing), and not inside a sandbox allow-write root. `realpath`/`lstat` only.
+       */
+      const checkGivenDir = (p: string, self?: string) =>
+        Effect.gen(function* () {
+          const refuse = new AccountInvalid({ reason: "config-dir" });
+          if (!wellFormed(p)) return yield* Effect.fail(refuse);
+          const isDir = yield* Effect.promise(() =>
+            realpath(p).then(
+              (real) => lstat(real).then((stats) => stats.isDirectory()),
+              () => false,
+            ),
+          );
+          if (!isDir) return yield* Effect.fail(refuse);
+          const dir = canonical(p);
+          if (dir === null) return yield* Effect.fail(refuse);
+          const home = homedir();
+          const overlapping = [join(home, CLAUDE_HOME_DIR), config.dataDir];
+          for (const row of rows.values()) {
+            if (row.id !== self && row.configDir !== null) overlapping.push(row.configDir);
+          }
+          for (const other of overlapping) {
+            const c = canonical(other);
+            if (c === null || within(dir, c) || within(c, dir)) return yield* Effect.fail(refuse);
+          }
+          const homeDir = canonical(home);
+          if (homeDir === null || dir === homeDir) return yield* Effect.fail(refuse);
+          for (const root of yield* allowWriteRoots) {
+            if (within(dir, root)) return yield* Effect.fail(refuse);
+          }
+          return p;
+        });
+
+      const list: AccountServiceShape["list"] = () => Effect.sync(liveList);
+
+      const get: AccountServiceShape["get"] = (id) => Effect.map(rowOf(id), toAccount);
+
+      const contextFor: AccountServiceShape["contextFor"] = (id) =>
+        Effect.map(liveRowOf(id), (row) => ({ id: row.id, kind: row.kind, configDir: row.configDir }));
+
+      const defaultFor: AccountServiceShape["defaultFor"] = (kind) =>
+        Effect.suspend(() => {
+          const row = rows.get(defaultIdOf(kind));
+          // The seeded row is created by the migration and never hard-deleted.
+          return row === undefined ? Effect.die(new Error("seeded default account missing")) : Effect.succeed(toAccount(row));
+        });
+
+      const create: AccountServiceShape["create"] = (input) =>
+        serial(
+          Effect.gen(function* () {
+            const name = yield* validName(input.kind, input.name);
+            let live = 0;
+            for (const row of rows.values()) if (isLive(row)) live += 1;
+            if (live >= ACCOUNTS_MAX) return yield* Effect.fail(new AccountInvalid({ reason: "limit" }));
+            const id = `${ACCOUNT_ID_PREFIX}${randomUUID()}`;
+            let configDir: string;
+            const managed = input.configDir === undefined;
+            if (input.configDir === undefined) {
+              configDir = join(config.dataDir, ACCOUNTS_DIR, id, CONFIG_SUBDIR);
+              const made = yield* Effect.promise(() =>
+                mkdir(configDir, { recursive: true, mode: ACCOUNT_DIR_MODE }).then(
+                  () => true,
+                  () => false,
+                ),
+              );
+              if (!made) {
+                log("create refused (config-dir: mkdir failed)");
+                return yield* Effect.fail(new AccountInvalid({ reason: "config-dir" }));
+              }
+            } else {
+              configDir = yield* checkGivenDir(input.configDir);
+            }
+            const createdAt = new Date().toISOString();
+            yield* withDb(
+              Accounts.insert({ id, kind: input.kind, name, configDir, managed, shareSetup: input.shareSetup, createdAt }),
+            ).pipe(
+              Effect.catch((cause) => {
+                const unique = isUniqueViolation(cause);
+                if (unique === null) return Effect.die(cause);
+                return Effect.fail(
+                  new AccountInvalid({ reason: unique.constraint.includes("config_dir") ? "config-dir" : "name" }),
+                );
+              }),
+            );
+            rows.set(id, {
+              id,
+              kind: input.kind,
+              name,
+              configDir,
+              managed,
+              shareSetup: input.shareSetup,
+              status: "unknown",
+              statusAt: null,
+              credentialWarning: false,
+              createdAt,
+              removedAt: null,
+            });
+            if (input.shareSetup) {
+              const made = yield* Effect.promise(() => createLinks(configDir, homedir(), sharedEntriesOf(input.kind)));
+              log(`created (${managed ? "managed" : "picked"} dir, ${made} link(s))`);
+            } else {
+              log(`created (${managed ? "managed" : "picked"} dir, not shared)`);
+            }
+            yield* changed(id);
+            return toAccount(rows.get(id) ?? (yield* Effect.die(new Error("account vanished"))));
+          }),
+        );
+
+      const rename: AccountServiceShape["rename"] = (id, raw) =>
+        serial(
+          Effect.gen(function* () {
+            const row = yield* liveRowOf(id);
+            const name = yield* validName(row.kind, raw, id);
+            yield* withDb(Accounts.rename(id, name)).pipe(
+              Effect.catch((cause) =>
+                isUniqueViolation(cause) === null
+                  ? Effect.die(cause)
+                  : Effect.fail(new AccountInvalid({ reason: "name" })),
+              ),
+            );
+            const next = { ...row, name };
+            rows.set(id, next);
+            yield* changed(id);
+            return toAccount(next);
+          }),
+        );
+
+      const setDefault: AccountServiceShape["setDefault"] = (kind, id) =>
+        serial(
+          Effect.gen(function* () {
+            const row = yield* liveRowOf(id);
+            if (row.kind !== kind) return yield* Effect.fail(new AccountInvalid({ reason: "kind" }));
+            yield* withDb(Settings.set(defaultAccountKey(kind), id));
+            defaults.set(kind, id);
+            yield* changed();
+          }),
+        );
+
+      const remove: AccountServiceShape["remove"] = (id) =>
+        serial(
+          Effect.gen(function* () {
+            const row = yield* liveRowOf(id);
+            if (row.id === SEEDED_DEFAULT[row.kind] || defaultIdOf(row.kind) === row.id) {
+              return yield* Effect.fail(new AccountInvalid({ reason: "in-use" }));
+            }
+            const at = new Date().toISOString();
+            yield* withDb(Accounts.markRemoved(id, at));
+            rows.set(id, { ...row, removedAt: at });
+            links.delete(id);
+            log("removed (dir kept)");
+            yield* changed(id);
+          }),
+        );
+
+      const relink: AccountServiceShape["relink"] = (id, entry) =>
+        serial(
+          Effect.gen(function* () {
+            const row = yield* liveRowOf(id);
+            if (row.configDir === null || !row.shareSetup || !sharedEntriesOf(row.kind).includes(entry)) {
+              return yield* Effect.fail(new AccountInvalid({ reason: "config-dir" }));
+            }
+            // R9-1 again: a project or extra path added since may now cover a picked dir.
+            if (!row.managed) yield* checkGivenDir(row.configDir, id);
+            const dir = row.configDir;
+            const made = yield* Effect.promise(() => relinkEntry(dir, homedir(), entry).catch(() => false));
+            log(`relink (${made ? "linked" : "unchanged"})`);
+            yield* changed(id);
+            return toAccount(row);
+          }),
+        );
+
+      const writeStatus = (id: string, status: AccountStatus, credentialWarning: boolean | undefined) =>
+        serial(
+          Effect.gen(function* () {
+            const row = rows.get(id);
+            if (row === undefined) return;
+            const warning = credentialWarning ?? row.credentialWarning;
+            if (row.status === status && row.credentialWarning === warning && row.statusAt !== null) return;
+            const at = new Date().toISOString();
+            yield* withDb(Accounts.setStatus(id, status, at, credentialWarning));
+            rows.set(id, { ...row, status, statusAt: at, credentialWarning: warning });
+            yield* PubSub.publish(hub, liveList());
+          }),
+        );
+
+      const markStatus: AccountServiceShape["markStatus"] = (id, status, credentialWarning) =>
+        writeStatus(id, status, credentialWarning);
+
+      const checkLogin: AccountServiceShape["checkLogin"] = (id) =>
+        Effect.gen(function* () {
+          const row = yield* liveRowOf(id);
+          const account = { id: row.id, kind: row.kind, configDir: row.configDir };
+          const command = authCommand(account, "status", registry.get(row.kind).accountRecipe, config);
+          if (command === null) {
+            log("check skipped (no CLI may run)");
+            return toAccount(row);
+          }
+          // Outside the write lock: the check may take up to its timeout.
+          const ok = yield* Effect.promise(() => runAuthStatus(command));
+          yield* writeStatus(id, ok ? "ok" : "needs-login", undefined);
+          return yield* get(id);
+        });
+
+      const changes: AccountServiceShape["changes"] = Stream.unwrap(
+        Effect.gen(function* () {
+          const subscription = yield* PubSub.subscribe(hub);
+          yield* refreshLinks();
+          return Stream.make(liveList()).pipe(Stream.concat(Stream.fromSubscription(subscription)));
+        }),
+      );
+
+      const configDirs: AccountServiceShape["configDirs"] = () =>
+        [...rows.values()].flatMap((row) => (row.configDir === null ? [] : [row.configDir]));
+
+      const terminalCommand: AccountServiceShape["terminalCommand"] = (id, action) =>
+        Effect.map(liveRowOf(id), (row) => {
+          const account = { id: row.id, kind: row.kind, configDir: row.configDir };
+          return { account, command: authCommand(account, action, registry.get(row.kind).accountRecipe, config) };
+        });
+
+      // Boot: the link states once, so the first reads are complete.
+      yield* refreshLinks();
+      log(`loaded ${liveList().length} account(s)`);
+
+      return AccountService.of({
+        list,
+        get,
+        contextFor,
+        defaultFor,
+        create,
+        rename,
+        setDefault,
+        remove,
+        relink,
+        checkLogin,
+        markStatus,
+        changes,
+        configDirs,
+        terminalCommand,
+      });
+    }),
+  );

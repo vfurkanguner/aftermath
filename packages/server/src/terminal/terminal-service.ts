@@ -2,9 +2,10 @@ import { randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { constants as osConstants } from "node:os";
+import { homedir, constants as osConstants } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
+  type AccountContext,
   type NotFound,
   TERMINAL_DETACHED_TTL_MS,
   TERMINAL_INPUT_MAX_BYTES,
@@ -140,6 +141,16 @@ export interface TerminalServiceShape {
     readonly cols: number;
     readonly rows: number;
   }) => Effect.Effect<TerminalInfo, NotFound | TerminalUnavailable>;
+  /**
+   * A PTY running an account's agent CLI action (`auth login|logout`) in `homedir()`, with the
+   * same lifecycle, TTL and scrollback as a project terminal. `command` is built by the account
+   * CLI (`accounts/account-cli.ts`): the recipe's argv and the account's credential-free env.
+   */
+  readonly openAccountTerminal: (
+    account: AccountContext,
+    command: AccountCommand,
+    size: { readonly cols: number; readonly rows: number },
+  ) => Effect.Effect<TerminalInfo, TerminalUnavailable>;
   /** One `replay`, then live `data`, then `exit`. The last attach wins. */
   readonly attach: (terminalId: string) => Stream.Stream<TerminalEvent, TerminalNotFound>;
   /**
@@ -162,6 +173,13 @@ export interface TerminalServiceShape {
   readonly list: Effect.Effect<ReadonlyArray<TerminalInfo>>;
   /** Live PTYs, including those still inside their close grace, for `GetServerStats`. */
   readonly count: () => number;
+}
+
+/** An executable, its argv after the executable, and the complete env it runs with. */
+export interface AccountCommand {
+  readonly file: string;
+  readonly args: ReadonlyArray<string>;
+  readonly env: Record<string, string>;
 }
 
 export class TerminalService extends Context.Service<TerminalService, TerminalServiceShape>()(
@@ -385,47 +403,50 @@ export const terminalServiceLayer = (
         }
       };
 
-      const open: TerminalServiceShape["open"] = ({ projectId, threadId, cols, rows }) =>
-        Effect.gen(function* () {
-          const workdir = yield* workdirFor(projectId, threadId).pipe(Effect.provideContext(db));
-          const isDirectory = yield* Effect.promise(() =>
-            stat(workdir.path).then(
-              (stats) => stats.isDirectory(),
+      /** Fails `helper-not-executable` when node-pty's helper lost its exec bit, `limit` when full. */
+      const preflight = Effect.gen(function* () {
+        if (liveCount() >= TERMINAL_MAX_OPEN) {
+          return yield* new TerminalUnavailable({ reason: "limit" });
+        }
+        const helper = helperPath();
+        const helperOk =
+          helper !== null &&
+          (yield* Effect.promise(() =>
+            access(helper, fsConstants.X_OK).then(
+              () => true,
               () => false,
             ),
-          );
-          // A removed (or being removed) card worktree is gone for a terminal too.
-          const removed = workdir.kind === "worktree" && workdir.state !== "active";
-          if (!isDirectory || removed) return yield* new TerminalUnavailable({ reason: "cwd-missing" });
-          if (liveCount() >= TERMINAL_MAX_OPEN) {
-            return yield* new TerminalUnavailable({ reason: "limit" });
-          }
-          const helper = helperPath();
-          const helperOk =
-            helper !== null &&
-            (yield* Effect.promise(() =>
-              access(helper, fsConstants.X_OK).then(
-                () => true,
-                () => false,
-              ),
-            ));
-          // Never chmod at runtime: a packaging that lost the exec bit is reported, not patched.
-          if (!helperOk) return yield* new TerminalUnavailable({ reason: "helper-not-executable" });
+          ));
+        // Never chmod at runtime: a packaging that lost the exec bit is reported, not patched.
+        if (!helperOk) return yield* new TerminalUnavailable({ reason: "helper-not-executable" });
+      });
+
+      /**
+       * Spawns the PTY and registers it: the one lifecycle (TTL, scrollback, pid record, close)
+       * every terminal shares. `file`/`args` never reach a log line.
+       */
+      const spawnEntry = (spec: {
+        readonly file: string;
+        readonly args: ReadonlyArray<string>;
+        readonly cwd: string;
+        readonly env: Record<string, string>;
+        readonly cols: number;
+        readonly rows: number;
+        readonly owner: Pick<TerminalInfo, "projectId" | "threadId" | "accountId">;
+      }) =>
+        Effect.gen(function* () {
           // Checked again right before the spawn: another open may have run during the awaits.
           if (liveCount() >= TERMINAL_MAX_OPEN) {
             return yield* new TerminalUnavailable({ reason: "limit" });
           }
-
-          const env = shellEnv(process.env);
-          const shell = yield* Effect.promise(() => resolveShell(env));
           let pty: IPty;
           try {
-            pty = spawn(shell.file, shell.args, {
+            pty = spawn(spec.file, [...spec.args], {
               name: TERMINAL_NAME,
-              cols: clamp(cols, TERMINAL_MIN_COLS, TERMINAL_MAX_COLS),
-              rows: clamp(rows, TERMINAL_MIN_ROWS, TERMINAL_MAX_ROWS),
-              cwd: workdir.path,
-              env,
+              cols: clamp(spec.cols, TERMINAL_MIN_COLS, TERMINAL_MAX_COLS),
+              rows: clamp(spec.rows, TERMINAL_MIN_ROWS, TERMINAL_MAX_ROWS),
+              cwd: spec.cwd,
+              env: spec.env,
               encoding: "utf8",
             });
           } catch (error) {
@@ -441,10 +462,11 @@ export const terminalServiceLayer = (
           const entry: Entry = {
             info: {
               terminalId,
-              projectId,
-              threadId: threadId ?? null,
+              projectId: spec.owner.projectId,
+              ...(spec.owner.accountId === undefined ? {} : { accountId: spec.owner.accountId }),
+              threadId: spec.owner.threadId,
               pid: pty.pid,
-              shell: basename(shell.file),
+              shell: basename(spec.file),
             },
             pty,
             subscriptions: [],
@@ -478,6 +500,49 @@ export const terminalServiceLayer = (
           }
           log(`terminal ${terminalId} opened (pid ${pty.pid})`);
           return entry.info;
+        });
+
+      const open: TerminalServiceShape["open"] = ({ projectId, threadId, cols, rows }) =>
+        Effect.gen(function* () {
+          const workdir = yield* workdirFor(projectId, threadId).pipe(Effect.provideContext(db));
+          const isDirectory = yield* Effect.promise(() =>
+            stat(workdir.path).then(
+              (stats) => stats.isDirectory(),
+              () => false,
+            ),
+          );
+          // A removed (or being removed) card worktree is gone for a terminal too.
+          const removed = workdir.kind === "worktree" && workdir.state !== "active";
+          if (!isDirectory || removed) return yield* new TerminalUnavailable({ reason: "cwd-missing" });
+          yield* preflight;
+          const env = shellEnv(process.env);
+          const shell = yield* Effect.promise(() => resolveShell(env));
+          return yield* spawnEntry({
+            file: shell.file,
+            args: shell.args,
+            cwd: workdir.path,
+            env,
+            cols,
+            rows,
+            owner: { projectId, threadId: threadId ?? null },
+          });
+        });
+
+      // No project, no shell: the account's CLI action runs directly in the owner's home. The
+      // command (file, argv, env) comes from the agent's account recipe, never from the account
+      // name; its env already has every credential key removed and the account's own added.
+      const openAccountTerminal: TerminalServiceShape["openAccountTerminal"] = (account, command, size) =>
+        Effect.gen(function* () {
+          yield* preflight;
+          return yield* spawnEntry({
+            file: command.file,
+            args: command.args,
+            cwd: homedir(),
+            env: command.env,
+            cols: size.cols,
+            rows: size.rows,
+            owner: { projectId: null, threadId: null, accountId: account.id },
+          });
         });
 
       const live = (entry: Entry, attachment: Attachment): Stream.Stream<TerminalEvent> =>
@@ -722,6 +787,7 @@ export const terminalServiceLayer = (
 
       return {
         open,
+        openAccountTerminal,
         attach,
         write,
         resize,

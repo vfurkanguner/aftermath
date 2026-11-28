@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import {
   canonicalDir,
   DIAGNOSTICS_ENV,
@@ -80,6 +80,17 @@ export interface ServerConfig {
    * delete, so a test can act while it runs. The desktop strips it in a packaged app.
    */
   readonly removeHoldMs: number | undefined;
+  /**
+   * E2E only (`AFTERMATH_TEST_CLAUDE_API`, the fake-API tier): an `http://127.0.0.1:<port>` base
+   * URL of a loopback Messages-API stand-in; any other value is ignored. Honoured in the `dev`
+   * profile with or without the scripted agent; always `undefined` when packaged.
+   */
+  readonly testClaudeApi: string | undefined;
+  /**
+   * E2E only (`AFTERMATH_TEST_ACCOUNT_CLI`): an absolute path run instead of the agent CLI for
+   * account terminals and login checks. Always `undefined` when packaged.
+   */
+  readonly testAccountCli: string | undefined;
 }
 
 /** Per-launch values handed over by the entry point, never left in `process.env`. */
@@ -113,6 +124,8 @@ export const readConfig = (
       diagnostics: false,
       removeTimeoutMs: undefined,
       removeHoldMs: undefined,
+      testClaudeApi: undefined,
+      testAccountCli: undefined,
     };
   }
   return {
@@ -124,8 +137,23 @@ export const readConfig = (
     diagnostics: env[DIAGNOSTICS_ENV] === "1",
     removeTimeoutMs: testRemoveTimeout(env),
     removeHoldMs: testPositiveMs(env, env.AFTERMATH_TEST_REMOVE_HOLD_MS),
+    testClaudeApi: testLoopbackUrl(env.AFTERMATH_TEST_CLAUDE_API),
+    testAccountCli: testAbsolutePath(env.AFTERMATH_TEST_ACCOUNT_CLI),
   };
 };
+
+/** `http://127.0.0.1:<port>` with a port and nothing else that could leave loopback; else `undefined`. */
+const LOOPBACK_URL = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/?$/;
+const PORT_MAX = 65_535;
+const testLoopbackUrl = (raw: string | undefined): string | undefined => {
+  const match = LOOPBACK_URL.exec(raw ?? "");
+  if (match === null || Number(match[1]) > PORT_MAX) return undefined;
+  return `http://${LOOPBACK_HOST}:${match[1]}`;
+};
+
+/** An absolute, normalised path; else `undefined`. */
+const testAbsolutePath = (raw: string | undefined): string | undefined =>
+  raw !== undefined && isAbsolute(raw) && normalize(raw) === raw ? raw : undefined;
 
 const errnoOf = (cause: unknown): string | undefined =>
   typeof cause === "object" && cause !== null && "code" in cause

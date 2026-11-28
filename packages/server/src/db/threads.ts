@@ -1,6 +1,6 @@
 import { Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
-import { AgentId, DEFAULT_CLAUDE_ACCOUNT_ID, PermissionMode, Thread } from "@aftermath/contracts";
+import { AgentId, PermissionMode, type SandboxMode, Thread } from "@aftermath/contracts";
 import { toTotals } from "./usage.js";
 
 /** A thread as stored: no derived `status`, plus the session and always-allow list. */
@@ -19,6 +19,7 @@ export type ThreadRow = Omit<Thread, "status"> & {
 const COLUMNS = `threads.id AS id, threads.project_id AS projectId, threads.title AS title,
   threads.agent AS agent, threads.model AS model, threads.permission_mode AS permissionMode,
   threads.agent_session_id AS agentSessionId, threads.always_allowed_tools AS alwaysAllowedTools,
+  threads.account_id AS accountId, threads.sandbox AS sandbox,
   threads.created_at AS createdAt, threads.updated_at AS updatedAt,
   tu.turns AS usageTurns, tu.input_tokens AS usageInputTokens, tu.output_tokens AS usageOutputTokens,
   tu.cache_read_tokens AS usageCacheReadTokens, tu.cache_known_input_tokens AS usageCacheKnownInputTokens,
@@ -28,10 +29,7 @@ const COLUMNS = `threads.id AS id, threads.project_id AS projectId, threads.titl
 const FROM = `threads LEFT JOIN thread_usage tu ON tu.thread_id = threads.id
   LEFT JOIN worktrees wt ON wt.thread_id = threads.id`;
 
-/** Phase 9 Task 0: compile defaults until the account migration adds the columns. */
-const { usage: _usage, worktree: _worktree, accountId: _accountId, sandbox: _sandbox, ...rowFields } =
-  ThreadRow.fields;
-const ROW_DEFAULTS = { accountId: DEFAULT_CLAUDE_ACCOUNT_ID, sandbox: "on" } as const;
+const { usage: _usage, worktree: _worktree, ...rowFields } = ThreadRow.fields;
 const UsageCount = Schema.NullOr(Schema.Number);
 const StoredRow = Schema.Struct({
   ...rowFields,
@@ -59,9 +57,8 @@ const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
     worktreeCardId,
     ...rest
   } = stored;
-  const base = { ...rest, ...ROW_DEFAULTS };
   const row: ThreadRow =
-    worktreeBranch === null ? base : { ...base, worktree: { branch: worktreeBranch, cardId: worktreeCardId } };
+    worktreeBranch === null ? rest : { ...rest, worktree: { branch: worktreeBranch, cardId: worktreeCardId } };
   if (usageTurns === null) return row;
   return {
     ...row,
@@ -107,12 +104,23 @@ export const insert = (t: {
   readonly agent: AgentId;
   readonly model: string;
   readonly permissionMode: PermissionMode;
+  /**
+   * The thread's account, fixed for its life; the caller has resolved and checked it. Optional
+   * only until the chat service passes it (phase 9 Task 5): omitted, the column's default (the
+   * seeded default account) applies.
+   */
+  readonly accountId?: string;
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const now = new Date().toISOString();
-    yield* sql`INSERT INTO threads (id, project_id, title, agent, model, permission_mode, created_at, updated_at)
-      VALUES (${t.id}, ${t.projectId}, ${t.title}, ${t.agent}, ${t.model}, ${t.permissionMode}, ${now}, ${now})`;
+    if (t.accountId === undefined) {
+      yield* sql`INSERT INTO threads (id, project_id, title, agent, model, permission_mode, created_at, updated_at)
+        VALUES (${t.id}, ${t.projectId}, ${t.title}, ${t.agent}, ${t.model}, ${t.permissionMode}, ${now}, ${now})`;
+    } else {
+      yield* sql`INSERT INTO threads (id, project_id, title, agent, model, permission_mode, account_id, created_at, updated_at)
+        VALUES (${t.id}, ${t.projectId}, ${t.title}, ${t.agent}, ${t.model}, ${t.permissionMode}, ${t.accountId}, ${now}, ${now})`;
+    }
     return toRow(yield* Effect.fromOption(yield* byId(t.id)));
   }).pipe(Effect.orDie);
 
@@ -137,6 +145,10 @@ export const rename = (id: string, title: string) =>
 /** Does not bump `updated_at`: a settings change must not reorder the sidebar. */
 export const setPermissionMode = (id: string, mode: PermissionMode) =>
   update((sql) => sql`UPDATE threads SET permission_mode = ${mode} WHERE id = ${id}`);
+
+/** Does not bump `updated_at`: a settings change must not reorder the sidebar. Read at each turn. */
+export const setSandbox = (id: string, mode: SandboxMode) =>
+  update((sql) => sql`UPDATE threads SET sandbox = ${mode} WHERE id = ${id}`);
 
 /** Does not bump `updated_at`: a session id is bookkeeping, not thread activity. */
 export const setSessionId = (id: string, sessionId: string) =>
