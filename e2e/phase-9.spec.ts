@@ -67,6 +67,7 @@ import {
   NOTIFY_WINDOW_MS,
   openSettings,
   OUTSIDE_ROOT,
+  P9_FIXTURES_DIR,
   ROUTING_PROBE_ENV,
   SANDBOX_NETWORK,
   SANDBOX_PATH_MAX,
@@ -128,6 +129,9 @@ const LATENCY_PACE_MS = 2_600;
 const SUMMARY_WAIT_MS = NOTIFY_WINDOW_MS + 3_000;
 const MAIN_SHOWN_MAX_MS = 180_000;
 const MIGRATION_SETTLE_MS = 60_000;
+/** `fixtures/agent/phase-9/echo-slow.json`'s `echoDelayMs`: long enough for the toggle to land mid-turn. */
+const ECHO_SLOW_DELAY_MS = 4_000;
+const TERMINAL_TYPES = ["turn-completed", "turn-failed", "turn-interrupted"];
 
 let apps: Launched[] = [];
 let homes: ScratchHome[] = [];
@@ -748,12 +752,20 @@ test("sandbox-toggle-off-warns", async () => {
 
   // Review M7: a turn running while the toggle flips keeps the options it started with. The
   // delayed echo (`echo-slow`, T3 bd1dfda) captures them at turn start and replies later.
+  const slowFixture = JSON.parse(readFileSync(join(P9_FIXTURES_DIR, "echo-slow.json"), "utf8")) as { echoDelayMs?: number };
+  expect(slowFixture.echoDelayMs, "echo-slow.json's delay and ECHO_SLOW_DELAY_MS disagree").toBe(ECHO_SLOW_DELAY_MS);
   const slowTurn = await sendRpc(e.page, thread.id, "echo-slow");
   await expect.poll(() => storedEvents(e.dataDir, thread.id).some((x) => x.turnId === slowTurn && x.type === "session"), { timeout: UI_MS }).toBe(true);
   await clickSandboxToggle(panel);
   await e.page.getByTestId("sandbox-confirm").getByRole("button", { name: "Turn off sandbox" }).click();
   await expect(panel.getByTestId("sandbox-chip")).toContainText("Unsandboxed", { timeout: UI_MS });
-  const slowEnd = await waitTurnEnd(e.dataDir, thread.id, slowTurn);
+  // The toggle landed while the turn was still running: no reply and no terminal event yet.
+  expect(threadRow(e.dataDir, thread.id).sandbox).toBe("off");
+  expect(
+    storedEvents(e.dataDir, thread.id).filter((x) => x.turnId === slowTurn && (x.type === "text-delta" || TERMINAL_TYPES.includes(x.type))),
+    "the delayed turn ended before the toggle landed",
+  ).toHaveLength(0);
+  const slowEnd = await waitTurnEnd(e.dataDir, thread.id, slowTurn, ECHO_SLOW_DELAY_MS + UI_MS);
   expect(slowEnd.type).toBe("turn-completed");
   const inFlight = echoedOptions(e.dataDir, thread.id, slowTurn);
   expect(inFlight.sandbox.enabled, "the running turn lost its sandbox").toBe(true);

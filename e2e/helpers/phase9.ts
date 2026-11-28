@@ -290,14 +290,16 @@ export function securityShim(root: string): { dir: string; log: string } {
   return { dir, log };
 }
 
-const DEFAULT_KEYCHAIN_ITEM = "Claude Code-credentials";
-const HASHED_ITEM = /-[0-9a-f]{8}$/;
-/** `security` subcommands that read beyond one named item: never acceptable from a test CLI. */
-const BROAD_SUBCOMMANDS = ["dump-keychain", "export", "list-keychains"];
+/** The only `security` subcommands a test CLI may run, each on one named, hashed item. */
+const ALLOWED_SUBCOMMANDS = ["find-generic-password", "add-generic-password", "delete-generic-password"];
+/** A per-config-dir item: `Claude Code-<8 hex>` or `Claude Code-credentials-<8 hex>` (never the bare default). */
+const HASHED_CLAUDE_ITEM = /^Claude Code(?:-credentials)?-[0-9a-f]{8}$/;
 
 /**
- * Every `security` call the shim logged named only hashed per-config-dir items (by service or
- * label), never the owner's default login, and no broad read. Returns a redacted summary.
+ * Allow-list check of every `security` call the shim logged: the subcommand must be one of
+ * `ALLOWED_SUBCOMMANDS` (a flag-first form such as `security -i` or `-v dump-keychain` logs the
+ * flag as the subcommand and fails), and the call must name a hashed item by `-s`; a nameless
+ * lookup fails. Returns a redacted summary.
  */
 export function expectHashedKeychainOnly(log: string): string[] {
   let lines: string[] = [];
@@ -309,13 +311,10 @@ export function expectHashedKeychainOnly(log: string): string[] {
   const out: string[] = [];
   for (const line of lines) {
     const f = Object.fromEntries(line.split("\t").map((kv) => [kv.slice(0, kv.indexOf("=")), kv.slice(kv.indexOf("=") + 1)]));
-    expect(BROAD_SUBCOMMANDS, `a broad security call: ${f.cmd}`).not.toContain(f.cmd);
-    const names = [f.s ?? "", f.l ?? ""].filter((n) => n !== "");
-    for (const n of names) {
-      expect(n, "the owner's default Keychain item was asked for").not.toBe(DEFAULT_KEYCHAIN_ITEM);
-      if (n.startsWith("Claude Code")) expect(n).toMatch(HASHED_ITEM);
-    }
-    out.push(`${f.cmd ?? "?"}:${names.length === 0 ? "<no name>" : names.every((n) => HASHED_ITEM.test(n)) ? "<hashed item>" : "<other>"}`);
+    expect(ALLOWED_SUBCOMMANDS, `security subcommand not allowed: ${f.cmd}`).toContain(f.cmd);
+    expect(f.s ?? "", "a security call without a hashed -s item").toMatch(HASHED_CLAUDE_ITEM);
+    if ((f.l ?? "") !== "") expect(f.l, "a security label that is not a hashed item").toMatch(HASHED_CLAUDE_ITEM);
+    out.push(`${f.cmd}:<hashed item>`);
   }
   return out;
 }
