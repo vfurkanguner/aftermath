@@ -366,6 +366,8 @@ test("accounts-composer-lock", async () => {
   const t = "accounts-composer-lock";
   const { page, dataDir } = await setup();
   const b = await createAccount(page, "B", { shareSetup: false });
+  // The picker belongs to a draft's composer: open one.
+  await page.getByTestId("new-chat").first().click();
   const picker = page.getByTestId("account-picker");
   await expect(picker).toBeVisible({ timeout: UI_MS });
   await expect(picker).toContainText(DEFAULT_ACCOUNT_NAME);
