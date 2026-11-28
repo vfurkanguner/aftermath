@@ -1,5 +1,6 @@
 import { runEntry } from "./boot.js";
 import { TOKEN_ENV } from "./config.js";
+import { noopShellPort } from "./notify/shell-port.js";
 
 // Runnable without Electron: the token comes from AFTERMATH_TOKEN and is removed from
 // the environment at once, so nothing this process spawns later can inherit it.
@@ -14,11 +15,13 @@ const token = process.env[TOKEN_ENV];
 delete process.env[TOKEN_ENV];
 
 // No desktop hands this entry a profile: it is always a dev server, with the data dir from
-// `AFTERMATH_DATA_DIR` or the dev default, and the test switches read from env as before.
+// `AFTERMATH_DATA_DIR` or the dev default, and the test switches read from env as before. No
+// desktop shows notifications either: the shell port is the no-op one (nothing notifies).
 runEntry(
   { token, profile: "dev" },
   (message) =>
     new Promise<void>((resolve) => {
       process.stdout.write(`${JSON.stringify(message)}\n`, () => resolve());
     }),
+  noopShellPort,
 );

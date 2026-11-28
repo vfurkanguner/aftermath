@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
+  AccountInvalid,
+  type AccountNotFound,
   AttachmentRejected,
   type AgentId,
   BOARD_CARDS_MAX,
@@ -23,12 +25,15 @@ import {
   type RemoveWorktreeResult,
   type OrphanWorktree,
   type Timing,
+  TURN_FAILURE_REASONS,
+  type TurnFailureReason,
   WorktreeError,
   type WorktreeState,
 } from "@aftermath/contracts";
 import { lstat } from "node:fs/promises";
 import { Cause, Context, Duration, Effect, Exit, Layer, Option, PubSub, Stream } from "effect";
 import { SqlClient } from "effect/sql";
+import { AccountService } from "../accounts/account-service.js";
 import { AgentRegistry } from "../agents/registry.js";
 import { ChatService } from "../chat/chat-service.js";
 import { makeTimingRing, ThreadHub } from "../chat/hub.js";
@@ -58,6 +63,8 @@ const WAKE_CAPACITY = 1;
 const DEFAULT_PERMISSION_MODE: PermissionMode = "auto";
 
 const utf8Bytes = (s: string) => Buffer.byteLength(s, "utf8");
+const isTurnFailureReason = (value: string): value is TurnFailureReason =>
+  (TURN_FAILURE_REASONS as ReadonlyArray<string>).includes(value);
 
 export interface BoardServiceShape {
   readonly snapshot: (projectId: string) => Effect.Effect<Board, NotFound>;
@@ -72,7 +79,9 @@ export interface BoardServiceShape {
     readonly agent?: AgentId;
     readonly model?: string;
     readonly permissionMode?: PermissionMode;
-  }) => Effect.Effect<BoardCard, NotFound | CardInvalid>;
+    /** Absent: the settings' default account of the card's agent. */
+    readonly accountId?: string | undefined;
+  }) => Effect.Effect<BoardCard, NotFound | CardInvalid | AccountNotFound | AccountInvalid>;
   readonly update: (p: {
     readonly cardId: string;
     readonly title?: string;
@@ -80,7 +89,9 @@ export interface BoardServiceShape {
     readonly permissionMode?: PermissionMode;
     readonly agent?: AgentId;
     readonly model?: string;
-  }) => Effect.Effect<CardDetail, CardNotFound | CardLocked | CardInvalid>;
+    /** Refused `AccountInvalid{ in-use }` once the card has a thread (or a live run). */
+    readonly accountId?: string | undefined;
+  }) => Effect.Effect<CardDetail, CardNotFound | CardLocked | CardInvalid | AccountNotFound | AccountInvalid>;
   readonly remove: (cardId: string) => Effect.Effect<void, CardNotFound | CardBusy>;
   readonly addImage: (
     cardId: string,
@@ -136,7 +147,20 @@ export const boardServiceLayer = (
     const chat = yield* ChatService;
     const hub = yield* ThreadHub;
     const registry = yield* AgentRegistry;
+    const accounts = yield* AccountService;
     const terminals = yield* TerminalService;
+
+    /**
+     * A card's account, checked like a thread's: it exists, is not removed and is of the agent's
+     * kind; the settings' default of that kind when none is given.
+     */
+    const cardAccount = (agent: AgentId, accountId: string | undefined) =>
+      Effect.gen(function* () {
+        if (accountId === undefined) return (yield* accounts.defaultFor(agent)).id;
+        const account = yield* accounts.get(accountId);
+        if (account.kind !== agent) return yield* Effect.fail(new AccountInvalid({ reason: "kind" }));
+        return (yield* accounts.contextFor(accountId)).id;
+      });
     const snapshotTiming = makeTimingRing();
     const removeHoldMs = opts.removeHoldMs;
     let watchers = 0;
@@ -191,6 +215,7 @@ export const boardServiceLayer = (
       imageCount: number,
       queuePosition: number | null,
       nowMs: number,
+      failureReasons: ReadonlyMap<string, TurnFailureReason>,
     ): BoardCard => {
       const live = engine.liveRunOf(card.id);
       const badge = badgeOf(card, live);
@@ -209,6 +234,7 @@ export const boardServiceLayer = (
         branch: worktree?.branch ?? null,
         worktree: worktreeStateOf(card, worktree),
         badge,
+        failureReason: badge === "failed" ? (failureReasons.get(card.id) ?? null) : null,
         queuePosition: badge === "queued" ? queuePosition : null,
         undoRunId: inWindow ? live.id : null,
         undoRemainingMs: inWindow ? Math.max(0, Math.round((live.startsAtMs ?? nowMs) - nowMs)) : null,
@@ -230,6 +256,21 @@ export const boardServiceLayer = (
       return positions;
     };
 
+    /**
+     * The typed reasons of the cards that show `failed` (their latest run's `turn-failed`): one
+     * pair of indexed lookups per failed card with a thread, none for any other card.
+     */
+    const failureReasonsOf = (cards: ReadonlyArray<CardRow>) =>
+      Effect.gen(function* () {
+        const reasons = new Map<string, TurnFailureReason>();
+        for (const card of cards) {
+          if (card.threadId === null || card.attention !== "failed") continue;
+          const reason = yield* CardRuns.latestFailureReason(card.id, card.threadId).pipe(withDb);
+          if (reason !== null && isTurnFailureReason(reason)) reasons.set(card.id, reason);
+        }
+        return reasons;
+      });
+
     const requireProject = (projectId: string) =>
       Projects.get(projectId).pipe(
         withDb,
@@ -246,13 +287,14 @@ export const boardServiceLayer = (
         const byCard = new Map<string, WorktreeRow>();
         for (const w of worktrees) if (w.cardId !== null) byCard.set(w.cardId, w);
         const positions = queuePositions(cards);
+        const reasons = yield* failureReasonsOf(cards);
         const nowMs = Date.now();
         const board: Board = {
           projectId,
           maxRunning: engine.maxRunning(),
           runningAll: engine.usedSlots(),
           cards: cards.map((c) =>
-            toBoardCard(c, byCard.get(c.id), counts.get(c.id) ?? 0, positions.get(c.id) ?? null, nowMs),
+            toBoardCard(c, byCard.get(c.id), counts.get(c.id) ?? 0, positions.get(c.id) ?? null, nowMs, reasons),
           ),
         };
         return board;
@@ -331,7 +373,8 @@ export const boardServiceLayer = (
         const images = yield* Cards.images(cardId).pipe(withDb);
         const cards = yield* Cards.listByProject(card.projectId).pipe(withDb);
         const position = queuePositions(cards).get(cardId) ?? null;
-        return toBoardCard(card, Option.getOrUndefined(worktree), images.length, position, Date.now());
+        const reasons = yield* failureReasonsOf([card]);
+        return toBoardCard(card, Option.getOrUndefined(worktree), images.length, position, Date.now(), reasons);
       });
 
     /**
@@ -430,6 +473,7 @@ export const boardServiceLayer = (
           if (!registry.get(agent).info.models.some((m) => m.id === model)) {
             return yield* Effect.fail(new NotFound({ what: "model", id: model }));
           }
+          const accountId = yield* cardAccount(agent, p.accountId);
           const column: BoardColumn = p.column;
           const ranks = yield* Cards.neighbours(p.projectId, column).pipe(withDb);
           const rank = rankAt(ranks, 0);
@@ -443,6 +487,7 @@ export const boardServiceLayer = (
             agent,
             model,
             permissionMode: p.permissionMode ?? DEFAULT_PERMISSION_MODE,
+            accountId,
           }).pipe(withDb, Effect.orDie);
           if (needsRebalance(rank)) yield* placeCard(card, column, 0).pipe(withDb);
           return card.id;
@@ -470,12 +515,25 @@ export const boardServiceLayer = (
                 return yield* Effect.fail(new CardLocked({ field: "model" }));
               }
             }
+            // The account is fixed once the card has a thread; a live run (its thread not made
+            // yet) holds it too, so the run starts on the account it was requested with.
+            const accountChanges = p.accountId !== undefined && p.accountId !== card.accountId;
+            if (accountChanges && (card.threadId !== null || engine.liveRunOf(card.id) !== undefined)) {
+              return yield* Effect.fail(new AccountInvalid({ reason: "in-use" }));
+            }
+            const nextAgent = p.agent ?? card.agent;
+            // A new account, or a new agent under the kept one: the pair is checked again.
+            const accountId =
+              accountChanges || nextAgent !== card.agent
+                ? yield* cardAccount(nextAgent, p.accountId ?? card.accountId)
+                : undefined;
             yield* Cards.update(card.id, {
               ...(title === undefined ? {} : { title }),
               ...(description === undefined ? {} : { description }),
               ...(p.agent === undefined ? {} : { agent: p.agent }),
               ...(p.model === undefined ? {} : { model: p.model }),
               ...(p.permissionMode === undefined ? {} : { permissionMode: p.permissionMode }),
+              ...(accountId === undefined ? {} : { accountId }),
             }).pipe(withDb);
             if (p.permissionMode !== undefined && card.threadId !== null) {
               yield* chat.setPermissionMode(card.threadId, p.permissionMode).pipe(Effect.catch(() => Effect.void));

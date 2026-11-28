@@ -31,6 +31,7 @@ import {
   Stream,
 } from "effect";
 import { SqlClient } from "effect/sql";
+import { AccountService } from "../accounts/account-service.js";
 import { ChatService, WORKTREE_MISSING_MESSAGE } from "../chat/chat-service.js";
 import { ThreadHub } from "../chat/hub.js";
 import * as CardRuns from "../db/card-runs.js";
@@ -99,6 +100,10 @@ export const START_FAILURE_COPY: Partial<Record<WorktreeError["reason"], string>
 const GENERIC_START_FAILURE = "The card's run could not start.";
 const MODEL_UNAVAILABLE = "The card's agent or model is not available.";
 const ATTACHMENT_FAILURE = "An image of the card could not be sent.";
+/** A run that failed `account-login-required`: the card's red badge (spec §10.6). */
+export const ACCOUNT_LOGIN_LAST_ERROR = "Account needs login";
+/** The card's account is removed (or not of its agent's kind): no thread is made for it. */
+const ACCOUNT_UNAVAILABLE = "The card's account is not available.";
 /** Shown (from memory) while a run's end could not be saved yet. */
 export const UNSAVED_END_MESSAGE = "The run ended, but its result could not be saved.";
 /** Shown (from memory) when the undo window closed but the run could not be queued or started. */
@@ -130,6 +135,11 @@ export interface LiveRun {
   readonly requestedAt: string;
   threadId: string | null;
   turnId: string | null;
+  /**
+   * The card's account when the run was requested; the board service refuses an account change
+   * while the card has a live run, so it stays the card's.
+   */
+  readonly accountId: string;
   /** The card's attention the drop cleared; Undo puts it back. */
   readonly clearedAttention: { readonly attention: CardAttention; readonly lastError: string | null } | null;
 }
@@ -249,6 +259,7 @@ export const kanbanEngineLayer = Layer.effect(
     const db = yield* Effect.context<SqlClient.SqlClient>();
     const withDb = Effect.provideContext(db);
     const chat = yield* ChatService;
+    const accounts = yield* AccountService;
     const hub = yield* ThreadHub;
     const scope = yield* Effect.scope;
 
@@ -282,6 +293,16 @@ export const kanbanEngineLayer = Layer.effect(
       Semaphore.withPermit(lockOf(gitLocks, projectId), effect);
 
     const threadIdle = (threadId: string | null) => threadId === null || hub.status(threadId) === "idle";
+    /**
+     * A queued run on an account that needs login waits (T9 M1): starting it would only fail the
+     * same way, so after a login failure no queued card of that account starts in its place. It
+     * is promoted again once the account's status changes (a login check, or an owner turn that
+     * completes on it). Read from the account service's memory: no disk read.
+     */
+    const accountBlocked = (accountId: string) => {
+      const account = Effect.runSyncExit(accounts.get(accountId));
+      return Exit.isSuccess(account) && account.value.status === "needs-login";
+    };
 
     const usedSlots = () => {
       let used = stopping.size;
@@ -297,7 +318,9 @@ export const kanbanEngineLayer = Layer.effect(
     const queuedIdle = (except?: LiveRun) => {
       let n = 0;
       for (const run of runs.values()) {
-        if (run !== except && run.phase === "queued" && threadIdle(run.threadId)) n += 1;
+        if (run !== except && run.phase === "queued" && threadIdle(run.threadId) && !accountBlocked(run.accountId)) {
+          n += 1;
+        }
       }
       return n;
     };
@@ -716,8 +739,14 @@ export const kanbanEngineLayer = Layer.effect(
               model: card.value.model,
               permissionMode: card.value.permissionMode,
               title: card.value.title,
+              // The card's own account, never the default one.
+              accountId: card.value.accountId,
             })
-            .pipe(Effect.mapError(() => MODEL_UNAVAILABLE));
+            .pipe(
+              Effect.mapError((e) =>
+                e._tag === "AccountNotFound" || e._tag === "AccountInvalid" ? ACCOUNT_UNAVAILABLE : MODEL_UNAVAILABLE,
+              ),
+            );
           const sql = yield* SqlClient.SqlClient;
           const bound = yield* sql
             .withTransaction(
@@ -779,7 +808,9 @@ export const kanbanEngineLayer = Layer.effect(
         while (usedSlots() < maxRunning) {
           let best: LiveRun | undefined;
           for (const list of queues.values()) {
-            const head = list.find((r) => r.phase === "queued" && runs.get(r.id) === r && threadIdle(r.threadId));
+            const head = list.find(
+              (r) => r.phase === "queued" && runs.get(r.id) === r && threadIdle(r.threadId) && !accountBlocked(r.accountId),
+            );
             if (head !== undefined && (best === undefined || head.requestedAt < best.requestedAt)) best = head;
           }
           if (best === undefined) break;
@@ -911,6 +942,7 @@ export const kanbanEngineLayer = Layer.effect(
           requestedAt,
           threadId: card.threadId,
           turnId: null,
+          accountId: card.accountId,
           clearedAttention: card.attention === null ? null : { attention: card.attention, lastError: card.lastError },
         };
         runs.set(run.id, run);
@@ -1180,7 +1212,11 @@ export const kanbanEngineLayer = Layer.effect(
           }
           yield* logRun(run.id, "completed");
         } else if (activity.outcome === "failed") {
-          const message = activity.message ?? GENERIC_START_FAILURE;
+          // A login failure: the card stays in In Progress with the badge; nothing re-queues.
+          const message =
+            activity.reason === "account-login-required"
+              ? ACCOUNT_LOGIN_LAST_ERROR
+              : (activity.message ?? GENERIC_START_FAILURE);
           const ok = yield* CardRuns.setState(run.id, "running", "failed", { error: message, endedAt });
           if (!ok) return;
           if (mayTouchCard) yield* Cards.setAttention(run.cardId, "failed", message);
@@ -1249,6 +1285,8 @@ export const kanbanEngineLayer = Layer.effect(
           if (activity.origin === "owner") yield* ownerTurnStarted(activity.threadId, activity.turnId);
           return;
         }
+        // The notifier's approval signals: nothing for the board.
+        if (activity.type === "approval-requested" || activity.type === "approval-resolved") return;
         if (activity.type === "turn-ended") yield* turnEnded(activity);
         // A slot or a thread was freed.
         yield* promote;
@@ -1259,6 +1297,8 @@ export const kanbanEngineLayer = Layer.effect(
       );
 
     yield* Effect.forkScoped(Stream.runForEach(chat.activity, onActivity));
+    // An account's status changed (a login fixed, say): runs waiting on it may start now.
+    yield* Effect.forkScoped(Stream.runForEach(accounts.changes, () => promote));
 
     return KanbanEngine.of({
       withProject,

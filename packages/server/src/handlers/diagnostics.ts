@@ -10,6 +10,7 @@ import { AttachmentStore } from "../media/attachment-store.js";
 import { BoardService } from "../kanban/board-service.js";
 import { KanbanEngine } from "../kanban/engine.js";
 import { MediaGrants } from "../media/grants.js";
+import { Notifier } from "../notify/notifier.js";
 import { UsageService } from "../usage/usage-service.js";
 
 /** Two passes: the first can leave finalizer-held objects for the second. */
@@ -57,7 +58,11 @@ const exposedGc = (): Gc | undefined => {
  * The test-only probe. Off (`NotFound`) unless the server was started with the diagnostics
  * flag. Token-guarded like every RPC; returns counts, timings and states only.
  */
-export const makeDiagnosticsHandlers = (enabled: boolean) =>
+export const makeDiagnosticsHandlers = (
+  enabled: boolean,
+  /** The account migration's boot time in this process (`http.ts`); null when it did not run. */
+  migrationMs: number | null,
+) =>
   DiagnosticsRpcs.toLayer(
     Effect.gen(function* () {
       const hub = yield* ThreadHub;
@@ -68,6 +73,7 @@ export const makeDiagnosticsHandlers = (enabled: boolean) =>
       const usage = yield* UsageService;
       const board = yield* BoardService;
       const kanban = yield* KanbanEngine;
+      const notifier = yield* Notifier;
       const sql = yield* SqlClient.SqlClient;
 
       const pragmas = Effect.gen(function* () {
@@ -105,6 +111,8 @@ export const makeDiagnosticsHandlers = (enabled: boolean) =>
             const sqlite = yield* pragmas;
             const hubStats = hub.stats();
             const approvals = gate.stats();
+            const chatStats = chat.stats();
+            const notify = notifier.stats();
             const { rss, heapUsed, heapTotal, external, arrayBuffers } = process.memoryUsage();
             const result: ServerDiagnostics = {
               hub: {
@@ -113,7 +121,7 @@ export const makeDiagnosticsHandlers = (enabled: boolean) =>
                 writers: hubStats.writers,
                 statuses: hubStats.statuses,
               },
-              turns: chat.stats().turns,
+              turns: chatStats.turns,
               approvals: { pending: approvals.pending, openTurns: approvals.openTurns },
               grants: grants.size(),
               uploads: store.uploadCount(),
@@ -124,12 +132,10 @@ export const makeDiagnosticsHandlers = (enabled: boolean) =>
               gcRan,
               usage: { watchers: usage.stats().watchers },
               board: { ...kanban.stats(), ...board.stats() },
-              // Phase 9 counters: compile defaults until the notifier, the turn setup and the
-              // account migration report them.
-              notify: { timers: 0, targets: 0 },
-              turnSetupMs: { count: 0, p50Ms: 0, p95Ms: 0, maxMs: 0 },
-              migrationMs: null,
-              agentCallsByAccount: {},
+              notify: { timers: notify.timers, targets: notify.targets },
+              turnSetupMs: chatStats.turnSetupMs,
+              migrationMs,
+              agentCallsByAccount: { ...chatStats.agentCallsByAccount },
             };
             return result;
           }),

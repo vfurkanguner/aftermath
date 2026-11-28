@@ -208,3 +208,22 @@ export const interruptAllLive = (at: string) =>
       }),
     );
   }).pipe(Effect.orDie);
+
+/**
+ * The typed failure reason (phase 9) of the card's latest run, read from that run's own
+ * `turn-failed` in its thread; null when the latest run did not fail with a reason (or has no
+ * turn). Two indexed lookups: the card's newest run (`UNIQUE(card_id, seq)`), then its turn's
+ * terminal (`messages_type_thread_turn`).
+ */
+export const latestFailureReason = (cardId: string, threadId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly reason: unknown }>`
+      SELECT json_extract(m.body, '$.reason') AS reason
+      FROM messages m
+      WHERE m.type = 'turn-failed' AND m.thread_id = ${threadId}
+        AND m.turn_id = (SELECT r.turn_id FROM card_runs r WHERE r.card_id = ${cardId} ORDER BY r.seq DESC LIMIT 1)
+      LIMIT 1`;
+    const reason = rows[0]?.reason;
+    return typeof reason === "string" ? reason : null;
+  }).pipe(Effect.orDie);

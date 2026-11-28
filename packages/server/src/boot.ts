@@ -4,6 +4,7 @@ import { beginGracefulShutdown, openAgentPids } from "./agents/agent-pids.js";
 import { checkDataDir, type Launch, readConfig, ServerStartError } from "./config.js";
 import { resolveGitBinary } from "./git/binary.js";
 import { startServer } from "./http.js";
+import type { ShellPortShape } from "./notify/shell-port.js";
 
 const encodeReady = Schema.encodeSync(SERVER_READY);
 
@@ -21,7 +22,11 @@ const failed = (message: string): Booted => ({
   close: Effect.void,
 });
 
-export const boot = (env: NodeJS.ProcessEnv, launch: Launch): Effect.Effect<Booted> =>
+export const boot = (
+  env: NodeJS.ProcessEnv,
+  launch: Launch,
+  shellPort: ShellPortShape,
+): Effect.Effect<Booted> =>
   Effect.gen(function* () {
     const config = readConfig(env, launch);
     if (config.failBoot) {
@@ -47,6 +52,10 @@ export const boot = (env: NodeJS.ProcessEnv, launch: Launch): Effect.Effect<Boot
       diagnostics: config.diagnostics,
       removeTimeoutMs: config.removeTimeoutMs,
       removeHoldMs: config.removeHoldMs,
+      profile: config.profile,
+      testClaudeApi: config.testClaudeApi,
+      testAccountCli: config.testAccountCli,
+      shellPort,
       ...(launch.port === undefined ? {} : { port: launch.port }),
     });
     return { result: { type: "ready" as const, port }, close };
@@ -67,9 +76,9 @@ export type Report = (message: SERVER_READY) => Promise<void> | void;
 /**
  * Boots the server, reports once through `report`, then serves until SIGTERM or
  * SIGINT, which close the listener and exit 0. Any failure reports `failed` and
- * exits 1.
+ * exits 1. `shellPort` is the desktop main's channel (the notifier's), or `noopShellPort`.
  */
-export const runEntry = (launch: Launch, report: Report): void => {
+export const runEntry = (launch: Launch, report: Report, shellPort: ShellPortShape): void => {
   const exitAfterReport = (message: SERVER_READY): void => {
     Promise.resolve()
       .then(() => report(message))
@@ -77,7 +86,7 @@ export const runEntry = (launch: Launch, report: Report): void => {
       .finally(() => process.exit(EXIT_FAILED));
   };
   const fail = (message: string): void => exitAfterReport({ type: "failed", message });
-  Effect.runPromise(boot(process.env, launch))
+  Effect.runPromise(boot(process.env, launch, shellPort))
     .then(({ result, close }) => {
       if (result.type === "failed") return exitAfterReport(encodeReady(result));
       void report(encodeReady(result));

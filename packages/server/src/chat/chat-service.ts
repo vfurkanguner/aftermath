@@ -1,10 +1,17 @@
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { realpath } from "node:fs";
 import { stat } from "node:fs/promises";
-import { basename } from "node:path";
+import { homedir } from "node:os";
+import { basename, isAbsolute, resolve as resolvePath } from "node:path";
+import { performance } from "node:perf_hooks";
+import { LOGIN_REQUIRED_MESSAGE, SANDBOX_UNAVAILABLE_MESSAGE } from "@aftermath/agent-claude";
 import {
+  type AccountContext,
+  AccountInvalid,
+  type AccountNotFound,
   type AgentError,
   type AttachmentRejected,
-  DEFAULT_CLAUDE_ACCOUNT_ID,
   InvalidTitle,
   NotFound,
   NotGitRepo,
@@ -19,19 +26,29 @@ import {
   type PermissionMode,
   type Project,
   type RateLimitSignal,
+  type SandboxMode,
+  type SandboxPolicy,
   type Thread,
   type ThreadEvent,
   type TurnContext,
+  type TurnFailureReason,
   type TurnInput,
+  type Timing,
   type Workspace,
 } from "@aftermath/contracts";
 import { Cause, Context, Deferred, Effect, Exit, FiberSet, Layer, Option, PubSub, Stream } from "effect";
 import { SqlClient } from "effect/sql";
+import { AccountService } from "../accounts/account-service.js";
 import { AgentRegistry } from "../agents/registry.js";
 import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
 import type { ThreadRow } from "../db/threads.js";
+import * as Worktrees from "../db/worktrees.js";
+import { resolveGitBinary } from "../git/binary.js";
+import { gitBaseEnv } from "../git/env.js";
 import { AttachmentStore } from "../media/attachment-store.js";
+import { realpathCached, sandboxPolicyFor } from "../sandbox/policy.js";
+import { SettingsService } from "../settings/settings-service.js";
 import { UsageService } from "../usage/usage-service.js";
 import { excludedFor, workdirFor } from "../workdir.js";
 import { ApprovalGate, isOutsideCwd } from "./approval-gate.js";
@@ -43,7 +60,7 @@ import {
   makeWriteBarrier,
 } from "./coalesce.js";
 import { gitRoot } from "./git.js";
-import { ThreadHub } from "./hub.js";
+import { makeTimingRing, ThreadHub } from "./hub.js";
 
 /** After an interrupt, how long the adapter gets to end its stream before it is cut. */
 const INTERRUPT_GRACE_MS = 8_000;
@@ -58,12 +75,28 @@ export const WORKTREE_MISSING_MESSAGE = "Worktree folder is missing";
 export const WORKTREE_REMOVED_MESSAGE =
   "This card's worktree was removed. Press Recreate, or move the card back to In Progress.";
 
+/** A thread whose account was removed: its history stays, a send fails `account-removed`. */
+export const ACCOUNT_REMOVED_MESSAGE = "This thread's account was removed.";
+/**
+ * The fake-API tier never runs the default account (its login is the owner's real Keychain item);
+ * the same fixed text as the adapter's own refusal, so either refusal reads the same.
+ */
+export const TEST_API_DEFAULT_ACCOUNT_MESSAGE = "The test API mode never runs the default account";
+/** `git rev-parse --git-common-dir` of a worktree: one short local call, cached per worktree row. */
+const GIT_COMMON_DIR_TIMEOUT_MS = 10_000;
+/** Worktree rows whose git common dir is remembered (one per card worktree; oldest dropped first). */
+const GIT_COMMON_DIRS_MAX = 512;
+
 /** Who started a turn: the owner's own message, or the kanban engine for a card run. */
 export type TurnOrigin = "owner" | "board";
 
 /**
- * Turn lifecycle signals for the kanban engine (internal, never an RPC). `turn-ended` is
- * published after the terminal event is persisted and the thread is idle again.
+ * Turn lifecycle signals (internal, never an RPC) for the kanban engine and the notifier.
+ * `turn-ended` is published after the terminal event is persisted (`at`: its time, epoch ms) and
+ * the account's status is written, while the turn still holds the thread; `thread-idle` follows
+ * the release. `approval-requested` is published once the owner is actually asked (never for a
+ * policy decision), and every request gets exactly one `approval-resolved`: on its answer, its
+ * cancellation, or, at the latest, just before its turn's `turn-ended`.
  */
 export type ThreadActivity =
   | {
@@ -79,9 +112,26 @@ export type ThreadActivity =
       readonly outcome: "completed" | "failed" | "interrupted";
       readonly interruptReason?: InterruptReason;
       readonly message?: string;
+      /** A failed turn's typed reason (phase 9), as persisted on its `turn-failed`. */
+      readonly reason?: TurnFailureReason;
+      readonly origin: TurnOrigin;
+      readonly at: number;
     }
   /** After `turn-ended`, once the turn released the thread (it may take another turn now). */
-  | { readonly type: "thread-idle"; readonly threadId: string };
+  | { readonly type: "thread-idle"; readonly threadId: string }
+  | {
+      readonly type: "approval-requested";
+      readonly threadId: string;
+      readonly turnId: string;
+      readonly toolCallId: string;
+      readonly at: number;
+    }
+  | {
+      readonly type: "approval-resolved";
+      readonly threadId: string;
+      readonly turnId: string;
+      readonly toolCallId: string;
+    };
 
 type InterruptReason = Extract<EventBody, { readonly type: "turn-interrupted" }>["reason"];
 
@@ -91,6 +141,16 @@ type TerminalBody = Extract<
 >;
 const USER_INTERRUPTED: TerminalBody = { type: "turn-interrupted", reason: "user" };
 const failed = (message: string): TerminalBody => ({ type: "turn-failed", message });
+/** A typed failure; an account reason also names the account the turn ran on. */
+const failedWith = (reason: TurnFailureReason, message: string, accountId: string): TerminalBody =>
+  reason === "sandbox-unavailable"
+    ? { type: "turn-failed", message, reason }
+    : { type: "turn-failed", message, reason, accountId };
+/** Epoch ms of a persisted event's ISO time; now when it cannot be read. */
+const epochMs = (iso: string): number => {
+  const ms = Date.parse(iso);
+  return Number.isNaN(ms) ? Date.now() : ms;
+};
 
 const isAgentTerminal = (
   event: AgentEvent,
@@ -109,6 +169,7 @@ const log = (line: string) => Effect.sync(() => console.error(`[server] ${line}`
 interface RunningTurn {
   readonly turnId: string;
   readonly agent: AgentId;
+  readonly origin: TurnOrigin;
   interrupted: boolean;
   /** Set once the turn is writing its terminal event; a late interrupt then does nothing. */
   ending: boolean;
@@ -155,13 +216,15 @@ export interface ChatServiceShape {
   readonly getAgents: () => ReadonlyArray<AgentInfo>;
   readonly watchWorkspace: () => Stream.Stream<Workspace>;
   readonly addProject: (path: string) => Effect.Effect<Project, NotGitRepo>;
+  /** `accountId` absent: the settings' default account of `agent`'s kind. */
   readonly createThread: (p: {
     readonly projectId: string;
     readonly agent: AgentId;
     readonly model: string;
     readonly permissionMode: PermissionMode;
     readonly title: string;
-  }) => Effect.Effect<Thread, NotFound | InvalidTitle>;
+    readonly accountId?: string | undefined;
+  }) => Effect.Effect<Thread, NotFound | InvalidTitle | AccountNotFound | AccountInvalid>;
   readonly renameThread: (
     threadId: string,
     title: string,
@@ -170,6 +233,8 @@ export interface ChatServiceShape {
     threadId: string,
     mode: PermissionMode,
   ) => Effect.Effect<Thread, NotFound>;
+  /** Persists the thread's sandbox mode; the next turn uses it, a running one never changes. */
+  readonly setSandbox: (threadId: string, mode: SandboxMode) => Effect.Effect<Thread, NotFound>;
   readonly sendMessage: (
     threadId: string,
     text: string,
@@ -185,8 +250,15 @@ export interface ChatServiceShape {
     threadId: string,
     afterSeq: number,
   ) => Effect.Effect<Stream.Stream<ThreadEvent>, NotFound>;
-  /** Diagnostics: running turns, a count only. */
-  readonly stats: () => { readonly turns: number };
+  /**
+   * Diagnostics: running turns (a count), each turn setup's time (resolving the account and
+   * building the sandbox policy) and the adapter `startTurn` calls per account since start.
+   */
+  readonly stats: () => {
+    readonly turns: number;
+    readonly turnSetupMs: Timing;
+    readonly agentCallsByAccount: Readonly<Record<string, number>>;
+  };
   /** Internal (the kanban engine): every turn's start and end, in order. */
   readonly activity: Stream.Stream<ThreadActivity>;
   /** Internal: `sendMessage` for a card run (origin `board`). */
@@ -195,14 +267,18 @@ export interface ChatServiceShape {
     text: string,
     attachmentIds: ReadonlyArray<string>,
   ) => Effect.Effect<{ readonly turnId: string }, NotFound | ThreadBusy | AttachmentRejected>;
-  /** Internal: a card's thread. No RPC title rules beyond `TITLE_MAX` (the card title's own cap). */
+  /**
+   * Internal: a card's thread, on the card's account (checked like `createThread`'s). No RPC
+   * title rules beyond `TITLE_MAX` (the card title's own cap).
+   */
   readonly createThreadInternal: (p: {
     readonly projectId: string;
     readonly agent: AgentId;
     readonly model: string;
     readonly permissionMode: PermissionMode;
     readonly title: string;
-  }) => Effect.Effect<Thread, NotFound>;
+    readonly accountId: string;
+  }) => Effect.Effect<Thread, NotFound | AccountNotFound | AccountInvalid>;
 }
 
 /** Every ChatRpcs procedure. DB failures surface as defects; the RPC layer maps them. */
@@ -210,7 +286,34 @@ export class ChatService extends Context.Service<ChatService, ChatServiceShape>(
   "aftermath/ChatService",
 ) {}
 
-export const chatServiceLayer = Layer.effect(
+/**
+ * The git common dir of a worktree (`git rev-parse --git-common-dir`, run in the worktree with
+ * the boot's one absolute git and the cleaned git env), as a realpath; null when git cannot say.
+ */
+const gitCommonDirOf = (worktree: string): Effect.Effect<string | null> =>
+  Effect.promise(async () => {
+    const git = await resolveGitBinary();
+    return new Promise<string | null>((done) => {
+      execFile(
+        git,
+        ["-C", worktree, "rev-parse", "--git-common-dir"],
+        { timeout: GIT_COMMON_DIR_TIMEOUT_MS, windowsHide: true, env: gitBaseEnv() },
+        (error, stdout) => {
+          const out = String(stdout).trim();
+          if (error !== null || out === "") return done(null);
+          const abs = isAbsolute(out) ? out : resolvePath(worktree, out);
+          realpath.native(abs, (failed, real) => done(failed === null ? real : null));
+        },
+      );
+    });
+  });
+
+export interface ChatServiceOptions {
+  /** The Aftermath data dir: denied to every sandboxed turn (R9-1). */
+  readonly dataDir: string;
+}
+
+export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
   ChatService,
   Effect.gen(function* () {
     const db = yield* Effect.context<SqlClient.SqlClient>();
@@ -219,7 +322,27 @@ export const chatServiceLayer = Layer.effect(
     const registry = yield* AgentRegistry;
     const attachments = yield* AttachmentStore;
     const usage = yield* UsageService;
+    const accounts = yield* AccountService;
+    const settings = yield* SettingsService;
     const withDb = Effect.provideContext(db);
+
+    const setupTiming = makeTimingRing();
+    const callsByAccount = new Map<string, number>();
+    /** Worktree row id → its git common dir (realpath); a row's repo never changes. */
+    const commonDirs = new Map<string, string>();
+    const gitCommonDirFor = (rowId: string, worktree: string) =>
+      Effect.gen(function* () {
+        const known = commonDirs.get(rowId);
+        if (known !== undefined) return known;
+        const dir = yield* gitCommonDirOf(worktree);
+        if (dir === null) return null;
+        if (commonDirs.size >= GIT_COMMON_DIRS_MAX) {
+          const oldest = commonDirs.keys().next().value;
+          if (oldest !== undefined) commonDirs.delete(oldest);
+        }
+        commonDirs.set(rowId, dir);
+        return dir;
+      });
 
     const turns = new Map<string, RunningTurn>();
     // Unbounded: the engine must see every start and end, in order. Ends with the server.
@@ -292,14 +415,143 @@ export const chatServiceLayer = Layer.effect(
         }).pipe(
           Effect.andThen(gate.cancelAll(threadId)),
           Effect.andThen(hub.append(threadId, turnId, body)),
-          Effect.andThen(
+          Effect.tap((event) =>
             Effect.sync(() => {
               terminalWritten = true;
               endedWith = body;
+              endedAt = epochMs(event.at);
             }),
           ),
           Effect.andThen(log(`turn ${turnId} ended: ${body.type}`)),
         );
+
+      /**
+       * Approvals the owner is being asked in this turn (request id → tool call id). Each one
+       * leaves with exactly one `approval-resolved`: on its answer or cancellation, or in the
+       * sweep just before `turn-ended`.
+       */
+      const openApprovals = new Map<string, string>();
+      const approvalResolved = (requestId: string) =>
+        Effect.suspend(() => {
+          const toolCallId = openApprovals.get(requestId);
+          if (toolCallId === undefined) return Effect.void;
+          openApprovals.delete(requestId);
+          return publishActivity({ type: "approval-resolved", threadId, turnId, toolCallId });
+        });
+      const resolveAllApprovals = Effect.suspend(() =>
+        Effect.forEach([...openApprovals.keys()], approvalResolved, { discard: true }),
+      );
+      const approve = (ask: Parameters<TurnContext["approve"]>[0]) => {
+        let opened: string | undefined;
+        return gate
+          .approve(threadId, turnId, ask, (requestId, at) =>
+            Effect.suspend(() => {
+              opened = requestId;
+              openApprovals.set(requestId, ask.toolCallId);
+              return publishActivity({
+                type: "approval-requested",
+                threadId,
+                turnId,
+                toolCallId: ask.toolCallId,
+                at: epochMs(at),
+              });
+            }),
+          )
+          .pipe(Effect.ensuring(Effect.suspend(() => (opened === undefined ? Effect.void : approvalResolved(opened)))));
+      };
+
+      /**
+       * The thread's account and sandbox policy, resolved afresh for every attempt (the stale-
+       * resume retry included) from the thread row as it was at the turn's start: the same
+       * account (never another) and the same mode (a `SetThreadSandbox` during the turn waits for
+       * the next one). A failure is the turn's terminal; the adapter is then never called.
+       */
+      const setup = (cwd: string, excluded: ReadonlyArray<string>) =>
+        Effect.gen(function* () {
+          // A worktree thread's git common dir (a cached git call, outside the timed setup).
+          let commonDir: string | null = null;
+          if (thread.sandbox !== "off") {
+            const worktree = yield* Worktrees.byThread(threadId).pipe(withDb);
+            if (Option.isSome(worktree)) {
+              commonDir = yield* gitCommonDirFor(worktree.value.id, worktree.value.path);
+              if (commonDir === null) {
+                yield* log(`turn ${turnId} sandbox refused (git common dir)`);
+                return { ok: false as const, terminal: failedWith("sandbox-unavailable", SANDBOX_UNAVAILABLE_MESSAGE, thread.accountId) };
+              }
+            }
+          }
+          const started = performance.now();
+          const done = <A>(value: A) =>
+            Effect.sync(() => {
+              setupTiming.record(performance.now() - started);
+              return value;
+            });
+          const account = yield* accounts.contextFor(thread.accountId).pipe(Effect.option);
+          if (Option.isNone(account)) {
+            // Removed (or, never expected, gone): no fallback to any other account.
+            return yield* done({
+              ok: false as const,
+              terminal: failedWith("account-removed", ACCOUNT_REMOVED_MESSAGE, thread.accountId),
+            });
+          }
+          // The fake-API tier never runs the default account (the adapter refuses it too).
+          if (registry.testApiMode && account.value.configDir === null) {
+            return yield* done({ ok: false as const, terminal: failed(TEST_API_DEFAULT_ACCOUNT_MESSAGE) });
+          }
+          const prefs = settings.get().sandbox;
+          const realCwd = realpathCached(cwd);
+          // R9-1 at turn time: an account config dir that is, holds or sits in one of this turn's
+          // write roots ends the turn, whatever the sandbox mode.
+          const cwdRoots = commonDir === null ? [realCwd] : [realCwd, commonDir];
+          if (accounts.accountDirConflicts(account.value.id, { cwdRoots, extraWritePaths: prefs.extraWritePaths })) {
+            yield* log(`turn ${turnId} sandbox refused (account dir)`);
+            return yield* done({
+              ok: false as const,
+              terminal: failedWith("sandbox-unavailable", SANDBOX_UNAVAILABLE_MESSAGE, account.value.id),
+            });
+          }
+          let sandbox: SandboxPolicy | null = null;
+          if (thread.sandbox !== "off") {
+            const policy = sandboxPolicyFor({
+              cwd: realCwd,
+              worktreeGitCommonDir: commonDir,
+              excluded,
+              prefs,
+              home: homedir(),
+              // Removed accounts' dirs included: every config dir is denied.
+              accountConfigDirs: accounts.configDirs(),
+              dataDir: opts.dataDir,
+            });
+            if (!policy.ok) {
+              yield* log(`turn ${turnId} sandbox refused (${policy.issue.list} ${policy.issue.issue})`);
+              return yield* done({
+                ok: false as const,
+                terminal: failedWith("sandbox-unavailable", SANDBOX_UNAVAILABLE_MESSAGE, account.value.id),
+              });
+            }
+            sandbox = policy.policy;
+          }
+          const ready: { readonly ok: true; readonly account: AccountContext; readonly sandbox: SandboxPolicy | null } = {
+            ok: true,
+            account: account.value,
+            sandbox,
+          };
+          return yield* done(ready);
+        });
+
+      /** The account the turn ran on, for its status: set once an attempt's setup passed. */
+      let ranOn: AccountContext | undefined;
+      /** After the terminal is persisted and before `turn-ended`: the account's status. */
+      const markAccount = Effect.suspend(() => {
+        const body = endedWith;
+        // Taken whatever the outcome, so the registry never keeps a turn's warning.
+        const warning = registry.takeCredentialWarning(turnId);
+        if (ranOn === undefined || body === undefined) return Effect.void;
+        if (body.type === "turn-failed" && body.reason === "account-login-required") {
+          return accounts.markStatus(ranOn.id, "needs-login");
+        }
+        return body.type === "turn-completed" ? accounts.markStatus(ranOn.id, "ok", warning) : Effect.void;
+      }).pipe(Effect.catchCause(() => log(`turn ${turnId} account status not stored`)));
 
       /**
        * `turn-ended`, exactly once per turn (unless the process is shutting down), from the
@@ -309,17 +561,28 @@ export const chatServiceLayer = Layer.effect(
        * turn's `turn-started` can never overtake it; `thread-idle` follows the release.
        */
       let endedWith: TerminalBody | undefined;
+      let endedAt: number | undefined;
       let endPublished = false;
       const publishEnd = Effect.suspend(() => {
         if (endPublished) return Effect.void;
         endPublished = true;
         const body = endedWith ?? failed(INTERNAL_FAILURE_MESSAGE);
-        return publishActivity(
-          body.type === "turn-completed"
-            ? { type: "turn-ended", threadId, turnId, outcome: "completed" }
-            : body.type === "turn-failed"
-              ? { type: "turn-ended", threadId, turnId, outcome: "failed", message: body.message }
-              : { type: "turn-ended", threadId, turnId, outcome: "interrupted", interruptReason: body.reason },
+        const common = { type: "turn-ended" as const, threadId, turnId, origin: turn.origin, at: endedAt ?? Date.now() };
+        return resolveAllApprovals.pipe(
+          Effect.andThen(
+            publishActivity(
+              body.type === "turn-completed"
+                ? { ...common, outcome: "completed" }
+                : body.type === "turn-failed"
+                  ? {
+                      ...common,
+                      outcome: "failed",
+                      message: body.message,
+                      ...(body.reason === undefined ? {} : { reason: body.reason }),
+                    }
+                  : { ...common, outcome: "interrupted", interruptReason: body.reason },
+            ),
+          ),
         );
       });
 
@@ -345,9 +608,18 @@ export const chatServiceLayer = Layer.effect(
 
         const adapter = registry.get(thread.agent);
 
-        /** One run of the adapter; `captured` is the terminal it reported, if any. */
+        /**
+         * One run of the adapter on the turn's account and policy (resolved again for this
+         * attempt); `captured` is the terminal it reported, if any. `refused`: the setup failed,
+         * and the adapter was never called.
+         */
         const attempt = (resumeSessionId: string | null) =>
           Effect.gen(function* () {
+            const ready = yield* setup(cwd, excluded);
+            if (!ready.ok) {
+              return { exit: Exit.void as Exit.Exit<void, AgentError>, captured: ready.terminal as TerminalBody | undefined, refused: true };
+            }
+            ranOn = ready.account;
             let captured: TerminalBody | undefined;
             /** Set when the group the Stop marker closed has been written: later output is dropped. */
             let stopped = false;
@@ -373,16 +645,13 @@ export const chatServiceLayer = Layer.effect(
                   Effect.raceFirst(Deferred.await(turn.interruptRequested)),
                   Effect.andThen(barrier.drained),
                   Effect.andThen(
-                    Effect.suspend(() =>
-                      turn.interrupted ? Effect.succeed("deny" as const) : gate.approve(threadId, turnId, ask),
-                    ),
+                    Effect.suspend(() => (turn.interrupted ? Effect.succeed("deny" as const) : approve(ask))),
                   ),
                 ),
               isOutsideCwd: (toolName, input) => isOutsideCwd(cwd, toolName, input, excluded),
-              // Phase 9 Task 0: compile defaults (the default account, no sandbox option) until
-              // the account service and the sandbox policy are wired.
-              account: { id: DEFAULT_CLAUDE_ACCOUNT_ID, kind: thread.agent, configDir: null },
-              sandbox: null,
+              // The thread's own account, never another; `null`: the thread is unsandboxed.
+              account: ready.account,
+              sandbox: ready.sandbox,
             };
 
             const write = (event: AgentEvent) =>
@@ -406,6 +675,9 @@ export const chatServiceLayer = Layer.effect(
                   : persisted;
               });
 
+            yield* Effect.sync(() => {
+              callsByAccount.set(ready.account.id, (callsByAccount.get(ready.account.id) ?? 0) + 1);
+            });
             const exit = yield* adapter.startTurn(ctx).pipe(
               Stream.takeUntil(isAgentTerminal),
               // A rate-limit observation goes to `rate_limits`, never to the thread. It is taken
@@ -413,7 +685,7 @@ export const chatServiceLayer = Layer.effect(
               Stream.tap((event) =>
                 event.type === "rate-limit"
                   ? usage
-                      .recordRateLimit(thread.agent, event)
+                      .recordRateLimit(thread.agent, event, threadId)
                       .pipe(Effect.catchCause(() => log("rate limit not stored (database)")))
                   : Effect.void,
               ),
@@ -443,10 +715,11 @@ export const chatServiceLayer = Layer.effect(
               // However the stream ended, no ask may wait for a call that will never be stored.
               Effect.ensuring(calls.close),
             );
-            return { exit, captured: captured as TerminalBody | undefined };
+            return { exit, captured: captured as TerminalBody | undefined, refused: false };
           });
 
-        let { exit, captured } = yield* attempt(thread.agentSessionId);
+        let { exit, captured, refused } = yield* attempt(thread.agentSessionId);
+        if (refused) return captured ?? failed(INTERNAL_FAILURE_MESSAGE);
         // The stored session is gone (pruned or deleted transcript): forget it, say so, and
         // run the turn once more without resume. A fresh run cannot hit this again, so no loop.
         if (!turn.interrupted && thread.agentSessionId !== null && resumeNotFound(exit)) {
@@ -454,17 +727,29 @@ export const chatServiceLayer = Layer.effect(
           yield* hub.append(threadId, turnId, { type: "notice", text: FRESH_SESSION_NOTICE });
           yield* log(`turn ${turnId} resume session not found; retrying with a fresh session`);
           // A Stop during the bookkeeping above: no fresh run; the interrupt check below ends it.
-          if (!turn.interrupted) ({ exit, captured } = yield* attempt(null));
+          if (!turn.interrupted) {
+            ({ exit, captured, refused } = yield* attempt(null));
+            if (refused) return captured ?? failed(INTERNAL_FAILURE_MESSAGE);
+          }
         }
 
         // Deliberate (brief precedence): an interrupt that lands after the adapter's own
         // terminal was captured, but before it was written, still records the turn as
         // `turn-interrupted{user}`, because the owner asked to stop and the UI showed Stop.
         if (turn.interrupted) return USER_INTERRUPTED;
-        if (Exit.isSuccess(exit)) return captured ?? failed(NO_RESULT_MESSAGE);
+        // The adapter's terminal carries a failure reason as it reported it; an account reason
+        // also names the account (the adapter's own frame does not).
+        const withAccount = (body: TerminalBody): TerminalBody =>
+          body.type === "turn-failed" && body.reason !== undefined && ranOn !== undefined
+            ? failedWith(body.reason, body.message, ranOn.id)
+            : body;
+        if (Exit.isSuccess(exit)) return withAccount(captured ?? failed(NO_RESULT_MESSAGE));
         if (shuttingDown) return yield* Effect.interrupt;
         const error = Cause.findErrorOption(exit.cause);
-        if (Option.isSome(error)) return failed(error.value.message);
+        if (Option.isSome(error)) {
+          const { reason, message } = error.value;
+          return reason !== undefined && ranOn !== undefined ? failedWith(reason, message, ranOn.id) : failed(message);
+        }
         if (Cause.hasInterruptsOnly(exit.cause)) return failed(NO_RESULT_MESSAGE);
         yield* log(`turn ${turnId} stream died`);
         return failed(INTERNAL_FAILURE_MESSAGE);
@@ -472,6 +757,8 @@ export const chatServiceLayer = Layer.effect(
 
       return produce.pipe(
         Effect.flatMap(writeTerminal),
+        // Before `turn-ended`: the engine must see the account's new status when it promotes.
+        Effect.andThen(markAccount),
         Effect.catchCause((cause) => {
           // Shutdown: write nothing; boot recovery ends the turn as `app-restart`.
           if (shuttingDown) return Effect.failCause(cause);
@@ -518,6 +805,7 @@ export const chatServiceLayer = Layer.effect(
         const turn: RunningTurn = {
           turnId: randomUUID(),
           agent: thread.agent,
+          origin,
           interrupted: false,
           ending: false,
           interruptRequested: Deferred.makeUnsafe<void>(),
@@ -629,7 +917,25 @@ export const chatServiceLayer = Layer.effect(
         return project;
       });
 
-    const insertThread = (p: Parameters<ChatServiceShape["createThreadInternal"]>[0], title: string) =>
+    /**
+     * The account a new thread (or card) gets: the given one when it exists, is not removed and
+     * is of the agent's kind; the settings' default of that kind when none is given. Stored on
+     * the row by id: every turn resolves it again, so a later removal is seen.
+     */
+    const accountFor = (agent: AgentId, accountId: string | undefined) =>
+      Effect.gen(function* () {
+        if (accountId === undefined) return (yield* accounts.defaultFor(agent)).id;
+        const account = yield* accounts.get(accountId);
+        if (account.kind !== agent) return yield* Effect.fail(new AccountInvalid({ reason: "kind" }));
+        return (yield* accounts.contextFor(accountId)).id;
+      });
+
+    const insertThread = (
+      p: Omit<Parameters<ChatServiceShape["createThreadInternal"]>[0], "accountId"> & {
+        readonly accountId?: string | undefined;
+      },
+      title: string,
+    ) =>
       Effect.gen(function* () {
         const project = yield* Projects.get(p.projectId).pipe(withDb);
         if (Option.isNone(project)) {
@@ -638,6 +944,7 @@ export const chatServiceLayer = Layer.effect(
         // The model is fixed for the thread's life: only an id the agent offers is stored.
         const offered = registry.get(p.agent).info.models.some((m) => m.id === p.model);
         if (!offered) return yield* Effect.fail(new NotFound({ what: "model", id: p.model }));
+        const accountId = yield* accountFor(p.agent, p.accountId);
         const row = yield* Threads.insert({
           id: randomUUID(),
           projectId: p.projectId,
@@ -645,6 +952,7 @@ export const chatServiceLayer = Layer.effect(
           agent: p.agent,
           model: p.model,
           permissionMode: p.permissionMode,
+          accountId,
         }).pipe(withDb);
         yield* hub.workspaceChanged;
         return toThread(row, hub.status(row.id), !usage.computing() && !usage.partial());
@@ -675,11 +983,24 @@ export const chatServiceLayer = Layer.effect(
         return yield* threadView(threadId);
       });
 
+    const setSandbox = (threadId: string, mode: SandboxMode) =>
+      Effect.gen(function* () {
+        yield* getThread(threadId);
+        // A running turn keeps the policy it started with: it read its row at its start.
+        yield* Threads.setSandbox(threadId, mode).pipe(withDb);
+        yield* hub.workspaceChanged;
+        return yield* threadView(threadId);
+      });
+
     const subscribeThread = (threadId: string, afterSeq: number) =>
       Effect.map(getThread(threadId), () => hub.subscribe(threadId, afterSeq));
 
     return ChatService.of({
-      stats: () => ({ turns: turns.size }),
+      stats: () => ({
+        turns: turns.size,
+        turnSetupMs: setupTiming.timing(),
+        agentCallsByAccount: Object.fromEntries(callsByAccount),
+      }),
       getAgents: () => registry.list(),
       watchWorkspace: () =>
         hub
@@ -700,6 +1021,7 @@ export const chatServiceLayer = Layer.effect(
       createThread,
       renameThread,
       setPermissionMode,
+      setSandbox,
       sendMessage: (threadId, text, attachmentIds) => sendMessage(threadId, text, attachmentIds, "owner"),
       sendFromBoard: (threadId, text, attachmentIds) => sendMessage(threadId, text, attachmentIds, "board"),
       createThreadInternal,

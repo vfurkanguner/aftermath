@@ -128,23 +128,14 @@ export const insert = (c: {
   readonly agent: AgentId;
   readonly model: string;
   readonly permissionMode: PermissionMode;
-  /**
-   * The card's account; the caller has resolved and checked it. Optional only until the board
-   * service passes it (phase 9 Task 5): omitted, the column's default (the seeded default
-   * account) applies.
-   */
-  readonly accountId?: string;
+  /** The card's account; the caller has resolved and checked it. */
+  readonly accountId: string;
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const now = new Date().toISOString();
-    if (c.accountId === undefined) {
-      yield* sql`INSERT INTO cards (id, project_id, column_id, rank, title, description, agent, model, permission_mode, created_at, updated_at)
-        VALUES (${c.id}, ${c.projectId}, ${c.column}, ${c.rank}, ${c.title}, ${c.description}, ${c.agent}, ${c.model}, ${c.permissionMode}, ${now}, ${now})`;
-    } else {
-      yield* sql`INSERT INTO cards (id, project_id, column_id, rank, title, description, agent, model, permission_mode, account_id, created_at, updated_at)
-        VALUES (${c.id}, ${c.projectId}, ${c.column}, ${c.rank}, ${c.title}, ${c.description}, ${c.agent}, ${c.model}, ${c.permissionMode}, ${c.accountId}, ${now}, ${now})`;
-    }
+    yield* sql`INSERT INTO cards (id, project_id, column_id, rank, title, description, agent, model, permission_mode, account_id, created_at, updated_at)
+      VALUES (${c.id}, ${c.projectId}, ${c.column}, ${c.rank}, ${c.title}, ${c.description}, ${c.agent}, ${c.model}, ${c.permissionMode}, ${c.accountId}, ${now}, ${now})`;
     return yield* Effect.fromOption(yield* byId(c.id));
   }).pipe(typedUnique, Effect.orDie);
 

@@ -151,10 +151,16 @@ export class ApprovalGate extends Context.Service<
   {
     /** Opens `turnId` for approvals; asks for any other turn of the thread are denied. */
     readonly beginTurn: (threadId: string, turnId: string) => Effect.Effect<void>;
+    /**
+     * `onOpened` runs once the request is persisted and pending (under the thread lock), with
+     * its request id and the persisted event's time: the owner is now being asked (phase 9's
+     * notifier input). It never runs for a policy decision that asks nobody.
+     */
     readonly approve: (
       threadId: string,
       turnId: string,
       ask: ToolAsk,
+      onOpened?: (requestId: string, at: string) => Effect.Effect<void>,
     ) => Effect.Effect<"allow" | "deny">;
     readonly respond: (
       threadId: string,
@@ -180,7 +186,12 @@ export const approvalGateLayer = Layer.effect(
     const pendingOf = (threadId: string) =>
       [...pending.entries()].filter(([, p]) => p.threadId === threadId);
 
-    const approve = (threadId: string, turnId: string, ask: ToolAsk) =>
+    const approve = (
+      threadId: string,
+      turnId: string,
+      ask: ToolAsk,
+      onOpened?: (requestId: string, at: string) => Effect.Effect<void>,
+    ) =>
       Effect.gen(function* () {
         // The thread's current mode and always-list, read on every call.
         const thread = yield* Threads.get(threadId).pipe(Effect.provideContext(db));
@@ -217,7 +228,7 @@ export const approvalGateLayer = Layer.effect(
               allowAlways: decision.allowAlways,
               deferred,
             });
-            yield* append(turnId, {
+            const event = yield* append(turnId, {
               type: "approval-request",
               requestId,
               toolCallId: ask.toolCallId,
@@ -228,6 +239,7 @@ export const approvalGateLayer = Layer.effect(
               allowAlways: decision.allowAlways,
             });
             yield* hub.setStatus(threadId, "awaiting-approval");
+            if (onOpened !== undefined) yield* onOpened(requestId, event.at);
             return true;
           }),
         );

@@ -1,18 +1,21 @@
 import { timingSafeEqual } from "node:crypto";
 import { type Server, createServer } from "node:http";
+import { homedir } from "node:os";
 import { AftermathRpcs, FILES_PATH, RPC_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { NodeHttpServer } from "@effect/platform-node";
-import { Context, Duration, Effect, Exit, Layer, Scope } from "effect";
+import { Context, Duration, Effect, Exit, Layer, Option, Scope, Stream } from "effect";
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { RpcSerialization, RpcServer } from "effect/rpc";
+import { SqlClient } from "effect/sql";
+import { AccountService, type AccountServiceConfig, accountServiceLayer } from "./accounts/account-service.js";
+import { accountHandlersLayer } from "./accounts/handlers.js";
 import { agentRegistryLayer } from "./agents/registry.js";
 import { approvalGateLayer } from "./chat/approval-gate.js";
-import { chatServiceLayer } from "./chat/chat-service.js";
+import { ChatService, type ThreadActivity, chatServiceLayer } from "./chat/chat-service.js";
 import { threadHubLayer } from "./chat/hub.js";
 import { recoverInterruptedTurns } from "./chat/recover.js";
 import { GRACEFUL_SHUTDOWN_MS, LOOPBACK_HOST, RANDOM_PORT, ServerStartError } from "./config.js";
 import { dbLayer } from "./db/client.js";
-import { accountHandlersLayer } from "./handlers/accounts.js";
 import { makeAppHandlers } from "./handlers/app.js";
 import { boardHandlersLayer } from "./handlers/board.js";
 import { chatHandlersLayer } from "./handlers/chat.js";
@@ -23,13 +26,18 @@ import { boardServiceLayer } from "./kanban/board-service.js";
 import { kanbanEngineLayer } from "./kanban/engine.js";
 import { recoverCardRuns, recoverWorktrees } from "./kanban/recover.js";
 import { reviewHandlersLayer } from "./handlers/review.js";
-import { settingsHandlersLayer } from "./handlers/settings.js";
 import { terminalHandlersLayer } from "./handlers/terminal.js";
 import { usageHandlersLayer } from "./handlers/usage.js";
 import { AttachmentStore, attachmentStoreLayer } from "./media/attachment-store.js";
 import { filesRoute } from "./media/files-route.js";
 import { mediaGrantsLayer } from "./media/grants.js";
+import { notifyHandlersLayer } from "./notify/handlers.js";
+import { type NotifyInput, notifierLayer } from "./notify/notifier.js";
+import { Presence, presenceLayer } from "./notify/presence.js";
+import { type ShellPortShape, shellPortLayer } from "./notify/shell-port.js";
 import { perfMonitorLayer } from "./perf.js";
+import { validateExtraWritePath } from "./sandbox/policy.js";
+import { settingsServiceLayer } from "./settings/settings-service.js";
 import { terminalServiceLayer } from "./terminal/terminal-service.js";
 import { usageServiceLayer } from "./usage/usage-service.js";
 
@@ -51,7 +59,62 @@ export interface StartServerOptions {
   readonly removeHoldMs?: number | undefined;
   /** Fixed port to bind; a random free one when absent. */
   readonly port?: number;
+  /** The server config the account service reads (profile and the test switches). */
+  readonly profile: AccountServiceConfig["profile"];
+  /** E2E only: the fake-API tier's loopback stand-in (undefined when packaged). */
+  readonly testClaudeApi: string | undefined;
+  /** E2E only: the stand-in account CLI (undefined when packaged). */
+  readonly testAccountCli: string | undefined;
+  /** The desktop main's channel; `noopShellPort` for the standalone server (nothing notifies). */
+  readonly shellPort: ShellPortShape;
 }
+
+/** The account migration (`0009_accounts`) in effect/sql's migrations table. */
+const ACCOUNT_MIGRATION_ID = 9;
+const MS_PER_SECOND = 1000;
+
+/**
+ * The account migration's boot time, when it ran in this process: the database open (migrations
+ * included) took `elapsedMs`, and `0009`'s row was written no earlier than `startedAt` (its
+ * `created_at` has second precision, UTC). Null otherwise, or when the row cannot be read.
+ */
+const accountMigrationMs = (startedAt: number, elapsedMs: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly createdAt: string }>`
+      SELECT created_at AS createdAt FROM effect_sql_migrations WHERE migration_id = ${ACCOUNT_MIGRATION_ID}`;
+    const createdAt = rows[0]?.createdAt;
+    if (createdAt === undefined) return null;
+    const ranAt = Date.parse(`${createdAt.replace(" ", "T")}Z`);
+    if (Number.isNaN(ranAt)) return null;
+    return ranAt >= Math.floor(startedAt / MS_PER_SECOND) * MS_PER_SECOND ? elapsedMs : null;
+  }).pipe(Effect.catchCause(() => Effect.succeed(null)));
+
+/** The notifier's input: the chat service's approval and turn-end signals (pre-flight A19). */
+const notifyInputOf = (activity: ThreadActivity): Option.Option<NotifyInput> => {
+  switch (activity.type) {
+    case "approval-requested":
+      return Option.some({
+        type: "approval-requested",
+        threadId: activity.threadId,
+        toolCallId: activity.toolCallId,
+        at: activity.at,
+      });
+    case "approval-resolved":
+      return Option.some({ type: "approval-resolved", threadId: activity.threadId, toolCallId: activity.toolCallId });
+    case "turn-ended":
+      return Option.some({
+        type: "turn-ended",
+        threadId: activity.threadId,
+        outcome: activity.outcome,
+        ...(activity.reason === undefined ? {} : { reason: activity.reason }),
+        origin: activity.origin,
+        at: activity.at,
+      });
+    default:
+      return Option.none();
+  }
+};
 
 export interface RunningServer {
   readonly port: number;
@@ -106,6 +169,7 @@ export const startServer = (
       return Scope.close(scope, Exit.void).pipe(Effect.ensuring(Effect.sync(() => clearTimeout(cut))));
     });
 
+    const dbStartedAt = Date.now();
     const db = yield* Layer.buildWithScope(dbLayer(opts.dataDir), scope).pipe(
       Effect.mapError(
         // A refusal raised by the database layer itself (`schema-newer:`) keeps its message.
@@ -116,11 +180,40 @@ export const startServer = (
       ),
       Effect.tapError(() => close),
     );
-    const chat = chatServiceLayer.pipe(
+    const migrationMs = yield* accountMigrationMs(dbStartedAt, Date.now() - dbStartedAt).pipe(
+      Effect.provideContext(db),
+    );
+    // Accounts (in memory, loaded at boot) and settings; an owner extra write path is refused
+    // when it touches `~/.claude`, any account's config dir (removed ones too) or the data dir.
+    const accounts = accountServiceLayer({
+      dataDir: opts.dataDir,
+      profile: opts.profile,
+      scriptedAgentDir: opts.scriptedAgentDir,
+      diagnostics: opts.diagnostics,
+      testClaudeApi: opts.testClaudeApi,
+      testAccountCli: opts.testAccountCli,
+    });
+    const settings = Layer.unwrap(
+      Effect.gen(function* () {
+        const service = yield* AccountService;
+        return settingsServiceLayer((path) =>
+          validateExtraWritePath(path, homedir(), [...service.configDirs(), opts.dataDir]),
+        );
+      }),
+    );
+    const chat = chatServiceLayer({ dataDir: opts.dataDir }).pipe(
       Layer.provideMerge(usageServiceLayer),
       Layer.provideMerge(approvalGateLayer),
       Layer.provideMerge(threadHubLayer),
-      Layer.provideMerge(agentRegistryLayer(opts.scriptedAgentDir)),
+      Layer.provideMerge(settings),
+      Layer.provideMerge(accounts),
+      // The fake-API tier only with a loopback stand-in; chat refuses default-account turns then.
+      Layer.provideMerge(
+        agentRegistryLayer(
+          opts.scriptedAgentDir,
+          opts.testClaudeApi === undefined ? {} : { testApi: { url: opts.testClaudeApi } },
+        ),
+      ),
       Layer.provide(Layer.succeedContext(db)),
     );
     const media = yield* Layer.buildWithScope(
@@ -173,6 +266,31 @@ export const startServer = (
       scope,
     ).pipe(Effect.onError(() => close));
 
+    // The notifier hears the chat service's approval and turn-end signals, the main's window
+    // state and clicks (the shell port) and panel presence; it reads names from memory only.
+    const chatService = Context.get(engine, ChatService);
+    const accountService = Context.get(engine, AccountService);
+    const notify = yield* Layer.buildWithScope(
+      notifierLayer({
+        events: chatService.activity.pipe(
+          Stream.map(notifyInputOf),
+          Stream.filter(Option.isSome),
+          Stream.map((input) => input.value),
+        ),
+        accountName: (accountId) => {
+          const account = Effect.runSyncExit(accountService.get(accountId));
+          return Exit.isSuccess(account) ? account.value.name : undefined;
+        },
+      }).pipe(
+        Layer.provideMerge(presenceLayer),
+        Layer.provideMerge(shellPortLayer(opts.shellPort)),
+        Layer.provide(Layer.succeedContext(engine)),
+        Layer.provide(Layer.succeedContext(db)),
+      ),
+      scope,
+    ).pipe(Effect.onError(() => close));
+    const presence = Context.get(notify, Presence);
+
     const handlers = Layer.mergeAll(
       makeAppHandlers({
         version: opts.version,
@@ -186,10 +304,16 @@ export const startServer = (
       reviewHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       usageHandlersLayer.pipe(Layer.provide(Layer.succeedContext(engine))),
       boardHandlersLayer.pipe(Layer.provide(Layer.succeedContext(kanban))),
-      // Phase 9 Task 0: stubs that fail `DbError("not wired")` until their services land.
-      accountHandlersLayer,
-      settingsHandlersLayer,
-      makeDiagnosticsHandlers(opts.diagnostics).pipe(
+      accountHandlersLayer.pipe(
+        Layer.provide(Layer.succeedContext(terminals)),
+        Layer.provide(Layer.succeedContext(engine)),
+      ),
+      notifyHandlersLayer.pipe(
+        Layer.provide(Layer.succeedContext(notify)),
+        Layer.provide(Layer.succeedContext(engine)),
+      ),
+      makeDiagnosticsHandlers(opts.diagnostics, migrationMs).pipe(
+        Layer.provide(Layer.succeedContext(notify)),
         Layer.provide(Layer.succeedContext(kanban)),
         Layer.provide(Layer.succeedContext(engine)),
         Layer.provide(Layer.succeedContext(media)),
@@ -200,8 +324,12 @@ export const startServer = (
       group: AftermathRpcs,
       path: RPC_PATH,
       protocol: "websocket",
-      // A renderer that reloads or crashes mid-upload frees its upload slots at once.
-      onDisconnect: (clientId) => Context.get(media, AttachmentStore).dropClient(clientId),
+      // A renderer that reloads or crashes mid-upload frees its upload slots at once, and its
+      // presence report goes (a dead renderer never keeps a thread "visible").
+      onDisconnect: (clientId) =>
+        Context.get(media, AttachmentStore)
+          .dropClient(clientId)
+          .pipe(Effect.andThen(presence.drop(clientId))),
     }).pipe(Layer.provide(handlers), Layer.provide(RpcSerialization.layerJson));
     const files = filesRoute.pipe(Layer.provide(Layer.succeedContext(media)));
     const app = Layer.mergeAll(rpc, files).pipe(Layer.provide(tokenGuard(opts.token)));

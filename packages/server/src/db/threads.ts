@@ -104,23 +104,14 @@ export const insert = (t: {
   readonly agent: AgentId;
   readonly model: string;
   readonly permissionMode: PermissionMode;
-  /**
-   * The thread's account, fixed for its life; the caller has resolved and checked it. Optional
-   * only until the chat service passes it (phase 9 Task 5): omitted, the column's default (the
-   * seeded default account) applies.
-   */
-  readonly accountId?: string;
+  /** The thread's account, fixed for its life; the caller has resolved and checked it. */
+  readonly accountId: string;
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const now = new Date().toISOString();
-    if (t.accountId === undefined) {
-      yield* sql`INSERT INTO threads (id, project_id, title, agent, model, permission_mode, created_at, updated_at)
-        VALUES (${t.id}, ${t.projectId}, ${t.title}, ${t.agent}, ${t.model}, ${t.permissionMode}, ${now}, ${now})`;
-    } else {
-      yield* sql`INSERT INTO threads (id, project_id, title, agent, model, permission_mode, account_id, created_at, updated_at)
-        VALUES (${t.id}, ${t.projectId}, ${t.title}, ${t.agent}, ${t.model}, ${t.permissionMode}, ${t.accountId}, ${now}, ${now})`;
-    }
+    yield* sql`INSERT INTO threads (id, project_id, title, agent, model, permission_mode, account_id, created_at, updated_at)
+      VALUES (${t.id}, ${t.projectId}, ${t.title}, ${t.agent}, ${t.model}, ${t.permissionMode}, ${t.accountId}, ${now}, ${now})`;
     return toRow(yield* Effect.fromOption(yield* byId(t.id)));
   }).pipe(Effect.orDie);
 

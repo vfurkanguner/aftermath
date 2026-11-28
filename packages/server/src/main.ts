@@ -1,11 +1,16 @@
 import { SERVER_CONFIG, type SERVER_READY } from "@aftermath/contracts";
 import { Option, Schema } from "effect";
 import { type Report, runEntry } from "./boot.js";
+import { makeParentShellPort, type ParentPortLike } from "./notify/shell-port.js";
 
-// Electron's utilityProcess adds `parentPort` to `process`; plain Node has none.
+type MessageListener = (event: { data: unknown }) => void;
+
+// Electron's utilityProcess adds `parentPort` to `process` (an EventEmitter); plain Node has none.
 interface ParentPort {
   postMessage(message: unknown): void;
-  once(event: "message", listener: (event: { data: unknown }) => void): void;
+  once(event: "message", listener: MessageListener): void;
+  on(event: "message", listener: MessageListener): unknown;
+  off(event: "message", listener: MessageListener): unknown;
 }
 const { parentPort } = process as NodeJS.Process & { parentPort?: ParentPort };
 
@@ -18,6 +23,40 @@ if (parentPort === undefined) {
 const POST_FLUSH_MS = 100;
 const EXIT_FAILED = 1;
 const decodeConfig = Schema.decodeUnknownOption(SERVER_CONFIG);
+/** Shell messages kept until the notifier listens (the main sends its window state on ready). */
+const EARLY_MESSAGES_MAX = 16;
+
+/**
+ * The parent port as the shell port sees it, listening from right after the config message: the
+ * main posts its window state as soon as the server reports ready, possibly before the notifier's
+ * listener is attached, so messages that arrive with no listener are kept (at most
+ * `EARLY_MESSAGES_MAX`) and handed to the first listener. After that, only live listeners hear.
+ */
+const bufferedPort = (port: ParentPort): ParentPortLike => {
+  const listeners = new Set<MessageListener>();
+  let early: Array<{ data: unknown }> | null = [];
+  port.on("message", (event) => {
+    if (listeners.size === 0) {
+      if (early !== null && early.length < EARLY_MESSAGES_MAX) early.push(event);
+      return;
+    }
+    for (const listener of [...listeners]) listener(event);
+  });
+  return {
+    postMessage: (message) => port.postMessage(message),
+    on: (_event, listener) => {
+      listeners.add(listener);
+      const queued = early;
+      early = null;
+      for (const event of queued ?? []) listener(event);
+      return undefined;
+    },
+    off: (_event, listener) => {
+      listeners.delete(listener);
+      return undefined;
+    },
+  };
+};
 
 const report: Report = async (message: SERVER_READY) => {
   parentPort.postMessage(message);
@@ -37,6 +76,9 @@ parentPort.once("message", ({ data }) => {
   // `dataDir` and `profile` come from the desktop; a parent that names no profile gets the
   // packaged rules (every test switch inert), see `readConfig`.
   const { token, port, dataDir, profile } = config.value;
+  // From here on the port also carries the main's SHELL_TO_SERVER messages (window state,
+  // notification clicks and closes) and the notifier's SERVER_TO_SHELL ones.
+  const shellPort = makeParentShellPort(bufferedPort(parentPort));
   runEntry(
     {
       token,
@@ -45,5 +87,6 @@ parentPort.once("message", ({ data }) => {
       ...(profile === undefined ? {} : { profile }),
     },
     report,
+    shellPort,
   );
 });

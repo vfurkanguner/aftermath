@@ -1,7 +1,7 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { AccountInvalid, AccountNotFound } from "./accounts.js";
-import { AgentId, NonNegativeInt, PermissionMode, PositiveInt, TITLE_MAX } from "./domain.js";
+import { AgentId, NonNegativeInt, PermissionMode, PositiveInt, TITLE_MAX, TURN_FAILURE_REASONS } from "./domain.js";
 import { DbError, NotFound } from "./errors.js";
 import { AttachmentRef, AttachmentRejected, MAX_ATTACHMENTS_PER_MESSAGE } from "./media.js";
 
@@ -118,6 +118,11 @@ export const BoardCard = Schema.Struct({
   branch: Schema.NullOr(Schema.String),
   worktree: WorktreeState,
   badge: Schema.NullOr(CardBadge),
+  /**
+   * With the `failed` badge only: the typed reason (phase 9) of the latest run's own
+   * `turn-failed` (e.g. `account-login-required`), read from the card thread; null otherwise.
+   */
+  failureReason: Schema.NullOr(Schema.Literals(TURN_FAILURE_REASONS)),
   /** 1-based; only with the `queued` badge. */
   queuePosition: Schema.NullOr(PositiveInt),
   /** Only while `starting`, or `queued` within its undo window. */
