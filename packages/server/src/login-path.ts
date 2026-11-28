@@ -99,3 +99,26 @@ export const resolveLoginPath = async (signal: AbortSignal): Promise<ReadonlyArr
   console.error(`[server] login PATH: ${dirs.length} dirs`);
   return resolved;
 };
+
+/** `loginPathReady`'s own bound: the shell's timeout plus a margin for the spawn. */
+const READY_DEADLINE_MS = SHELL_TIMEOUT_MS + 1_000;
+let ready: Promise<void> | undefined;
+
+/**
+ * Resolves once the login PATH is in `process.env.PATH`, or once this call's own deadline
+ * (`READY_DEADLINE_MS`) passes; never rejects. For turn setup: a turn that awaits it starts its
+ * child with the merged PATH whenever the shell answers in time. Calls share one pending lookup;
+ * after a failure the next call looks again.
+ */
+export const loginPathReady = (): Promise<void> => {
+  if (resolved !== undefined) return Promise.resolve();
+  ready ??= resolveLoginPath(AbortSignal.timeout(READY_DEADLINE_MS))
+    .then(
+      () => undefined,
+      () => undefined,
+    )
+    .finally(() => {
+      ready = undefined;
+    });
+  return ready;
+};

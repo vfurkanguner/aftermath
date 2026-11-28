@@ -145,6 +145,56 @@ type ListProps = {
  * remounted. The virtualizer runs in both modes and the wrappers are measured from the DOM all
  * along, so at the switch every mounted turn already has its real size, never the estimate.
  */
+/**
+ * Gates `use-stick-to-bottom`'s own writes to `ctx.state.scrollTop`: while `held()` is true they are
+ * dropped (the list owns the position then). Returns the list's own writer, which goes through the
+ * library's setter (so its scroll handler does not read the move as the reader's) and is never
+ * dropped. The original accessor is restored on unmount.
+ */
+function useLibraryWritesGate(ctx: StickContext, held: () => boolean): (top: number) => void {
+  const heldRef = useRef(held);
+  heldRef.current = held;
+  const state = ctx.state as unknown as object;
+  const original = useRef<{ state: object; desc: PropertyDescriptor } | null>(null);
+  if (original.current?.state !== state) {
+    let proto: object | null = state;
+    let desc: PropertyDescriptor | undefined;
+    while (proto !== null && desc === undefined) {
+      desc = Object.getOwnPropertyDescriptor(proto, "scrollTop");
+      proto = Object.getPrototypeOf(proto) as object | null;
+    }
+    if (desc?.set !== undefined && desc.get !== undefined) {
+      const { get, set } = desc;
+      original.current = { state, desc };
+      Object.defineProperty(state, "scrollTop", {
+        configurable: true,
+        enumerable: desc.enumerable ?? true,
+        get,
+        set(top: number) {
+          if (heldRef.current()) return;
+          set.call(this, top);
+        },
+      });
+    }
+  }
+  useEffect(
+    () => () => {
+      const kept = original.current;
+      if (kept !== null) Object.defineProperty(kept.state, "scrollTop", { ...kept.desc, configurable: true });
+      original.current = null;
+    },
+    [],
+  );
+  return useCallback(
+    (top: number) => {
+      const set = original.current?.desc.set;
+      if (set !== undefined) set.call(ctx.state, top);
+      else ctx.state.scrollTop = top;
+    },
+    [ctx],
+  );
+}
+
 function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: ListProps) {
   const virtualRef = useRef(virtual);
   virtualRef.current = virtual;
@@ -301,6 +351,16 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
     return () => el.removeEventListener("scroll", onScroll);
   }, [ctx.scrollRef, ctx.state, ctx.stopScroll]);
 
+  // The flip guard (see `guardFlipFollow` below): set while it holds the follow.
+  const flipGuard = useRef<(() => void) | null>(null);
+  // One owner positions the list while the flip guard holds it. `use-stick-to-bottom` writes
+  // `scrollTop` on its own (its ResizeObserver clamps to its bottom, `scrollHeight - 1 -
+  // clientHeight`, one pixel above ours, and its follow animation), and those writes would
+  // alternate with the guard's pin frame by frame (a 1 px jitter at the flip). While the guard is
+  // active, the library's writes through its state are dropped; the list's own writes go through
+  // `writeScrollTop`, which always reaches the element.
+  const writeScrollTop = useLibraryWritesGate(ctx, () => flipGuard.current !== null);
+
   // Settling (see `SETTLE_MAX_MS`): from the mount, and again from every re-show.
   const settleUntil = useRef(0);
   const settleFrame = useRef<number | null>(null);
@@ -313,8 +373,8 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
     if (el === null || !el.isConnected || el.clientHeight === 0) return;
     const bottom = el.scrollHeight - el.clientHeight;
     // Through the library's setter, so its scroll handler does not read this as the reader's own scroll.
-    if (el.scrollTop < bottom) ctx.state.scrollTop = bottom;
-  }, [ctx, scrollElement]);
+    if (el.scrollTop < bottom) writeScrollTop(bottom);
+  }, [scrollElement, writeScrollTop]);
   const settle = useCallback((): void => {
     if (settleFrame.current !== null) cancelAnimationFrame(settleFrame.current);
     settleUntil.current = performance.now() + SETTLE_MAX_MS;
@@ -377,8 +437,8 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
   // `SETTLE_MAX_MS`, and after it while a turn streams, the lock is kept and the bottom re-pinned
   // each frame. It lets go the moment anything moves the view up that is not our own pin and not
   // a shrinking list (find-in-page, `scrollIntoView`, a jump to a turn, the scrollbar, the wheel,
-  // keys), when the panel is hidden, and when the scroll element is replaced.
-  const flipGuard = useRef<(() => void) | null>(null);
+  // keys), when the panel is hidden, and when the scroll element is replaced. (`flipGuard`, its
+  // handle, is declared above with the write gate it drives.)
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   useEffect(() => () => flipGuard.current?.(), []);
