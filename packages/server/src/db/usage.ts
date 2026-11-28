@@ -251,9 +251,9 @@ export const topThreads = (start: number, end: number, limit: number, accountId?
 const decodeAccountKind = Schema.decodeUnknownOption(AccountKind);
 
 /**
- * One grouped read over `accounts` (every row, removed ones included, flagged) LEFT JOINed to
- * `usage_turns`: each account is one range SEARCH of the covering account index
- * (`account_id = ? AND at_ms` in range), never a scan of all history. Turns are counted once: the
+ * One grouped read over `accounts` (every row, removed ones included, flagged) joined to
+ * `usage_turns` (a pinned inner join): each account is one range SEARCH of the covering account
+ * index (`account_id = ? AND at_ms` in range), never a scan of all history. Turns are counted once: the
  * totals count distinct turn ids, so a multi-model turn (several `usage_models` rows) cannot be
  * counted twice. An account without a turn in the range is left out. The join order is pinned
  * (`CROSS JOIN`) and so is the index (`INDEXED BY`): the server never runs ANALYZE, and without
@@ -336,9 +336,9 @@ const ACCOUNT_OF_THREAD = `SELECT account_id AS accountId FROM threads WHERE id 
  * transaction; the default account when none is given or found). A known `resets_at` is never
  * overwritten with NULL (an observation may omit it). A known `used_pct` is kept only for the
  * same window: same status, no new reset time, and a stored reset time that has not passed;
- * otherwise it becomes NULL, so a status change never reads "Allowed · 100% used". True when the stored status, percent or reset time
- * changed, the row expired, or `observed_at` moved by `OBSERVED_REFRESH_MS` or more. Also drops
- * expired windows.
+ * otherwise it becomes NULL, so a status change never reads "Allowed · 100% used". True when
+ * the stored status, percent or reset time changed, the row expired, or `observed_at` moved by
+ * `OBSERVED_REFRESH_MS` or more. Also drops expired windows.
  */
 export const upsertRateLimit = (
   agent: AgentIdType,
