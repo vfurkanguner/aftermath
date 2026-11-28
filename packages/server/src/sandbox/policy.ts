@@ -3,6 +3,7 @@ import { tmpdir, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { sandboxPathShapeIssue } from "@aftermath/agent-claude";
 import type { SandboxPathIssue, SandboxPolicy, SandboxPrefs } from "@aftermath/contracts";
+import { childPathDirs } from "../login-path.js";
 
 /**
  * A sandboxed thread's write policy (spec §10.6 ruling 6, coordinator rulings R9-1 and R9-3).
@@ -153,16 +154,17 @@ const isRootLike = (path: string): boolean => {
 };
 
 /**
- * Ruling R9-7c: every absolute directory on the PATH the server was started with. A binary
- * planted there runs unsandboxed later, so no write root may be one, contain one or sit inside
- * one. Read once at load (the start env). A PATH dir that already lies under a temp root is left
- * out: the temp roots are writable by design (R6), and refusing them would refuse every turn.
- * Dev-only effect: a dev-launched server whose PATH holds a project's `node_modules/.bin` refuses
- * turns whose cwd contains that dir (a packaged app launched from Finder has a minimal PATH).
+ * Ruling R9-7c: every absolute directory on the PATH the server's children run with
+ * (`login-path.ts` `childPathDirs`: the start PATH merged with the owner's login-shell PATH once
+ * that is resolved, the same value the `claude` child and terminals get, so a Finder-launched app
+ * protects the owner's Homebrew and tool dirs too). A binary planted there runs unsandboxed
+ * later, so no write root may be one, contain one or sit inside one. Read per check. A PATH dir
+ * that already lies under a temp root is left out: the temp roots are writable by design (R6), and
+ * refusing them would refuse every turn. A server whose PATH holds a project's
+ * `node_modules/.bin` refuses turns whose cwd contains that dir.
  */
-const STARTUP_PATH_DIRS: ReadonlyArray<string> = (process.env.PATH ?? "")
-  .split(":")
-  .filter((dir) => dir !== "" && sandboxPathShapeIssue(dir) === null);
+const childPathDirsChecked = (): string[] =>
+  childPathDirs().filter((dir) => dir !== "" && sandboxPathShapeIssue(dir) === null);
 
 /** `path` is `root` or inside it. */
 const atOrUnder = (path: string, root: string): boolean => {
@@ -248,7 +250,7 @@ export const PROTECTED_SYSTEM_DIRS = ["/Library/LaunchAgents", "/Library/LaunchD
 /** The R9-7c PATH dirs, both spellings each, without those already under a temp root. */
 const pathDirs = (): string[] => {
   const temps = TEMP_WRITE_DIRS.map(realpathOrSelf);
-  return dedupe(withRealpaths(STARTUP_PATH_DIRS)).filter((dir) => !temps.some((t) => atOrUnder(dir, t)));
+  return dedupe(withRealpaths(childPathDirsChecked())).filter((dir) => !temps.some((t) => atOrUnder(dir, t)));
 };
 
 /** `path` is, contains or sits inside one of `dirs` (the R9-7c PATH dirs). */

@@ -96,6 +96,9 @@ const killChildrenAndExit = async (): Promise<void> => {
   process.exit(EXIT_OK);
 };
 
+/** How long a swept orphaned `claude` gets between SIGTERM and SIGKILL. */
+const SWEEP_TERM_GRACE_MS = 1_000;
+
 /** Electron's utilityProcess adds `parentPort` (an EventEmitter) to `process`; plain Node has none. */
 interface ClosablePort {
   once(event: "close", listener: () => void): unknown;
@@ -106,7 +109,10 @@ interface ClosablePort {
  * server's record, and kills the agent children if the desktop's port closes.
  */
 export const openAgentPids = async (dataDir: string): Promise<void> => {
-  const { store, swept } = await openPidRecord(dataDir, log, AGENT_PIDS_FILE);
+  // SIGTERM first: an orphaned `claude` may still be running Bash tool children or MCP servers, and
+  // only a chance to exit lets it end them (A-M9); whatever is still that process after the grace
+  // is SIGKILLed.
+  const { store, swept } = await openPidRecord(dataDir, log, AGENT_PIDS_FILE, { termGraceMs: SWEEP_TERM_GRACE_MS });
   record = store;
   for (const pid of live) void store.add(pid);
   if (swept > 0) log(`agent sweep killed ${swept} recorded leftover(s)`);

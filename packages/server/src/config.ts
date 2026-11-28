@@ -11,7 +11,10 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import {
   canonicalDir,
+  DATA_DIR_NAME,
+  DEV_DATA_DIR_NAME,
   DIAGNOSTICS_ENV,
+  ELECTRON_PROFILE_DIR,
   PROFILE_MARKER,
   PROFILES,
   type Profile,
@@ -30,18 +33,18 @@ export class ServerStartError extends Data.TaggedError("ServerStartError")<{
 
 const APPLICATION_SUPPORT = join(homedir(), "Library", "Application Support");
 /** The packaged app's data dir; the desktop hands the same path over `parentPort`. */
-export const DEFAULT_DATA_DIR = join(APPLICATION_SUPPORT, "Aftermath");
+export const DEFAULT_DATA_DIR = join(APPLICATION_SUPPORT, DATA_DIR_NAME);
 /** A dev server's default when neither the desktop nor `AFTERMATH_DATA_DIR` names one. */
-export const DEV_DEFAULT_DATA_DIR = join(APPLICATION_SUPPORT, "Aftermath Dev");
+export const DEV_DEFAULT_DATA_DIR = join(APPLICATION_SUPPORT, DEV_DATA_DIR_NAME);
 /** Names the profile a data dir belongs to (shared with the desktop through contracts). */
 export { PROFILE_MARKER };
 export const MARKER_MODE = 0o600;
 export const DATA_DIR_MODE = 0o700;
 /**
- * Entries that do not make a data dir "non-empty": the desktop's Electron profile (the desktop's
+ * Entries that do not make a data dir "non-empty": the desktop's Electron profile (contracts'
  * `ELECTRON_PROFILE_DIR`, created by Electron before the server boots) and Finder's metadata.
  */
-const NOT_DATA_ENTRIES: ReadonlySet<string> = new Set(["electron", ".DS_Store"]);
+const NOT_DATA_ENTRIES: ReadonlySet<string> = new Set([ELECTRON_PROFILE_DIR, ".DS_Store"]);
 const ERRNO_NOT_FOUND = "ENOENT";
 const ERRNO_EXISTS = "EEXIST";
 

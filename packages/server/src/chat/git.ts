@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import { NotGitRepo, type ProjectHead } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { resolveGitBinaryWithin } from "../git/binary.js";
+import { gitBaseEnv } from "../git/env.js";
 
 const GIT_TIMEOUT_MS = 10_000;
 /** The native realpath: canonical casing, the same spelling the approval gate compares against. */
@@ -19,7 +20,8 @@ const topLevel = async (dir: string): Promise<string | null> => {
     execFile(
       git,
       ["-C", dir, "rev-parse", "--show-toplevel"],
-      { timeout: GIT_TIMEOUT_MS, windowsHide: true },
+      // The one cleaned env (git/env.ts): an inherited GIT_DIR/GIT_WORK_TREE cannot redirect it.
+      { env: gitBaseEnv(), timeout: GIT_TIMEOUT_MS, windowsHide: true },
       (error, stdout) => {
         const top = String(stdout).trim();
         resolve(error === null && top !== "" ? top : null);
@@ -67,7 +69,7 @@ const gitLine = async (dir: string, args: readonly string[]): Promise<string | n
     execFile(
       git,
       ["-C", dir, ...args],
-      { cwd: dir, timeout, maxBuffer: HEAD_MAX_BYTES, windowsHide: true },
+      { cwd: dir, env: gitBaseEnv(), timeout, maxBuffer: HEAD_MAX_BYTES, windowsHide: true },
       (error, stdout) => {
         const line = String(stdout).trim();
         resolve(error === null && line !== "" ? line : null);

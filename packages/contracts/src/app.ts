@@ -49,6 +49,12 @@ export type Profile = (typeof PROFILES)[number];
 export const PROFILE_MARKER = ".aftermath-profile";
 /** In a data dir: the SQLite database. */
 export const DB_FILE = "aftermath.db";
+/** The packaged app's data dir under `~/Library/Application Support` (spec §7.3). */
+export const DATA_DIR_NAME = "Aftermath";
+/** An unpackaged build's default data dir, next to the packaged one and never inside it. */
+export const DEV_DATA_DIR_NAME = "Aftermath Dev";
+/** In a data dir: Electron's `userData`, `sessionData` and crash dumps (created before the server boots). */
+export const ELECTRON_PROFILE_DIR = "electron";
 /** Symlinks followed by `canonicalDir` before it gives up on a loop. */
 const MAX_LINK_HOPS = 40;
 /**

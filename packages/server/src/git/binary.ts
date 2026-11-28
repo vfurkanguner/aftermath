@@ -4,7 +4,8 @@
  * `git` would miss the owner's Homebrew git, and `/usr/bin/git` without the Command Line Tools
  * is only Apple's installer stub (running it pops an install dialog). Resolution order:
  *
- *   1. each `git` on the owner's login-shell PATH (`$SHELL -l -c 'printenv PATH'`);
+ *   1. each `git` on the owner's login-shell PATH (`../login-path.ts`, which also gives that PATH
+ *      to every child of the server);
  *   2. `/usr/bin/git`, only when it is a real git and not the stub.
  *
  * Among the real ones, the first with worktree support (>= WORKTREE_MIN) wins; failing that, the
@@ -14,20 +15,18 @@
  */
 import { execFile } from "node:child_process";
 import { accessSync, constants, existsSync, realpathSync } from "node:fs";
-import { userInfo } from "node:os";
-import { delimiter, isAbsolute, join } from "node:path";
+import { join } from "node:path";
 import { Effect } from "effect";
+import { resolveLoginPath } from "../login-path.js";
 import { gitBaseEnv } from "./env.js";
 
 const SYSTEM_GIT = "/usr/bin/git";
 /** Asks for the active developer dir without ever prompting an install. */
 const XCODE_SELECT = "/usr/bin/xcode-select";
-const DEFAULT_SHELL = "/bin/zsh";
 /** Never spawned: a missing git surfaces as ENOENT at each call site, as before. */
 const NO_GIT = "/nonexistent/aftermath-no-git/git";
 /** Card worktrees need `--attr-source` and friends (phase 6's ATTR_SOURCE_MIN). */
 export const WORKTREE_MIN: readonly [number, number] = [2, 46];
-const SHELL_TIMEOUT_MS = 5_000;
 const PROBE_TIMEOUT_MS = 3_000;
 const PROBE_MAX_BYTES = 64 * 1024;
 const VERSION_PATTERN = /git version (\d+)\.(\d+)/;
@@ -53,30 +52,6 @@ const run = (
       (error, stdout) => resolve(error === null ? String(stdout) : null),
     );
   });
-
-const loginShell = (): string => {
-  try {
-    const shell = userInfo().shell;
-    if (shell && isAbsolute(shell)) return shell;
-  } catch {
-    // No passwd entry: fall through.
-  }
-  return DEFAULT_SHELL;
-};
-
-/** The owner's login-shell PATH entries; empty when the shell fails or times out. */
-const loginPath = async (signal: AbortSignal): Promise<string[]> => {
-  const out = await run(
-    loginShell(),
-    ["-l", "-c", "/usr/bin/printenv PATH"],
-    SHELL_TIMEOUT_MS,
-    signal,
-  );
-  if (out === null) return [];
-  // Profile scripts may print first; PATH is the last line.
-  const last = out.trimEnd().split("\n").pop() ?? "";
-  return last.split(delimiter).filter((dir) => isAbsolute(dir));
-};
 
 const isExecutable = (path: string): boolean => {
   try {
@@ -113,20 +88,28 @@ const probe = async (path: string, signal: AbortSignal): Promise<Found | null> =
 export const versionAtLeast = (v: readonly [number, number], min: readonly [number, number]) =>
   v[0] > min[0] || (v[0] === min[0] && v[1] >= min[1]);
 
-const resolve = async (signal: AbortSignal): Promise<Found | null> => {
-  const candidates = [...(await loginPath(signal)).map((dir) => join(dir, "git")), SYSTEM_GIT];
+/** What one resolution found, and whether the login shell answered (a failed one is retried). */
+interface Resolution {
+  readonly found: Found | null;
+  readonly loginPathFailed: boolean;
+}
+
+const resolve = async (signal: AbortSignal): Promise<Resolution> => {
+  const login = await resolveLoginPath(signal);
+  const candidates = [...(login ?? []).map((dir) => join(dir, "git")), SYSTEM_GIT];
+  const loginPathFailed = login === null;
   const seen = new Set<string>();
   let fallback: Found | null = null;
   for (const candidate of candidates) {
-    if (signal.aborted) return null;
+    if (signal.aborted) return { found: null, loginPathFailed };
     if (seen.has(candidate)) continue;
     seen.add(candidate);
     const found = await probe(candidate, signal);
     if (found === null) continue;
-    if (versionAtLeast(found.version, WORKTREE_MIN)) return found;
+    if (versionAtLeast(found.version, WORKTREE_MIN)) return { found, loginPathFailed };
     fallback ??= found;
   }
-  return fallback;
+  return { found: fallback, loginPathFailed };
 };
 
 /**
@@ -138,7 +121,10 @@ const RESOLVE_DEADLINE_MS = 10_000;
 const RETRY_AFTER_MS = 30_000;
 
 let resolving: Promise<string> | undefined;
-/** When the memoised resolution came back with no git (`NO_GIT`); undefined while it holds one. */
+/**
+ * When the memoised resolution must be redone: it came back with no git (`NO_GIT`), or with a git
+ * found while the login shell failed (A-I4). Undefined while the result is final.
+ */
 let failedAt: number | undefined;
 
 const withDeadline = <A>(promise: Promise<A>, ms: number, onTimeout: A): Promise<A> =>
@@ -157,7 +143,7 @@ const withDeadline = <A>(promise: Promise<A>, ms: number, onTimeout: A): Promise
     );
   });
 
-type Outcome = Found | "none" | "failed";
+type Outcome = { readonly found: Found; readonly retry: boolean } | "none" | "failed";
 
 /** The last outcome logged (`none`, `failed` or a version): a retry that changes nothing stays quiet. */
 let lastLogged: string | undefined;
@@ -177,7 +163,17 @@ const resolveOnce = (): Promise<string> => {
   timer.unref();
   return resolve(deadline.signal)
     .then(
-      (found): Outcome => (deadline.signal.aborted ? "failed" : (found ?? "none")),
+      ({ found, loginPathFailed }): Outcome =>
+        deadline.signal.aborted
+          ? "failed"
+          : found === null
+            ? loginPathFailed
+              ? "failed"
+              : "none"
+            : // A login shell that failed or timed out may have hidden the owner's newer git (and
+              // their PATH from every child): keep this git, but resolve again after the backoff
+              // instead of pinning it for the life of the process.
+              { found, retry: loginPathFailed },
       (): Outcome => "failed",
     )
     .then((outcome) => {
@@ -193,22 +189,24 @@ const resolveOnce = (): Promise<string> => {
         failedAt = Date.now();
         return NO_GIT;
       }
-      failedAt = undefined;
-      const [major, minor] = outcome.version;
-      const worktrees = versionAtLeast(outcome.version, WORKTREE_MIN) ? "yes" : "no";
+      failedAt = outcome.retry ? Date.now() : undefined;
+      const [major, minor] = outcome.found.version;
+      const worktrees = versionAtLeast(outcome.found.version, WORKTREE_MIN) ? "yes" : "no";
+      const retry = outcome.retry ? "; login shell failed or timed out, will retry" : "";
       logOnChange(
-        `${major}.${minor}`,
-        `[server] git: ${major}.${minor} (worktrees: ${worktrees})`,
+        `${major}.${minor}${retry}`,
+        `[server] git: ${major}.${minor} (worktrees: ${worktrees}${retry})`,
       );
-      return outcome.path;
+      return outcome.found.path;
     });
 };
 
 /**
  * Starts the resolution (boot calls it once; later calls share it) and resolves to the absolute
  * git path, or to a path that does not exist when there is no usable git. A resolution that found
- * none, failed or timed out is retried by a call made `RETRY_AFTER_MS` later (a git installed,
- * or a slow login shell at boot). Logs the version and worktree support, never the path.
+ * none, failed or timed out, or that found a git while the login shell failed or timed out, is
+ * retried by a call made `RETRY_AFTER_MS` later (a git installed, or a slow login shell at boot).
+ * Logs the version and worktree support, never the path.
  */
 export const resolveGitBinary = (): Promise<string> => {
   if (resolving === undefined || (failedAt !== undefined && Date.now() - failedAt >= RETRY_AFTER_MS)) {

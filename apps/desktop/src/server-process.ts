@@ -141,8 +141,11 @@ export const startServerProcess = (
 
 export interface SupervisedServer {
   readonly endpoint: ServerEndpoint;
-  /** Stops watching and kills the current child (app quit). */
-  readonly stop: () => void;
+  /**
+   * Stops watching and sends the current child SIGTERM (app quit); resolves once it has exited
+   * (its graceful close ran: PTYs ended, records flushed, DB closed) or after `graceMs`.
+   */
+  readonly stop: (graceMs: number) => Promise<void>;
   /** Posts to the CURRENT child (a respawn replaces it); a dead child drops the message. */
   readonly post: (m: SHELL_TO_SERVER) => void;
 }
@@ -216,9 +219,18 @@ export const superviseServer = async (
 
   return {
     endpoint: { port, token },
-    stop: () => {
+    stop: (graceMs) => {
       stopped = true;
-      current.child.kill();
+      const child = current.child;
+      if (child.pid === undefined) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, graceMs);
+        child.once("exit", () => {
+          clearTimeout(timer);
+          resolve();
+        });
+        child.kill();
+      });
     },
     post: (m) => {
       try {

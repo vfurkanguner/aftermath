@@ -15,7 +15,7 @@ export interface EchoOptionsView {
 
 /** The prefix of an echo turn's one reply. */
 export const ECHO_OPTIONS_PREFIX = "OPTIONS ";
-/** Only env key NAMES matching this are echoed; no value ever is. */
+/** Only env key NAMES matching this are echoed; no value ever is (PATH's dirs aside, below). */
 const ECHO_ENV_KEY = /^(CLAUDE_|ANTHROPIC_)/;
 const CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR";
 
@@ -132,6 +132,8 @@ export const echoOptionsText = (options: EchoOptionsView): string => {
       .sort(),
     configDir: env[CONFIG_DIR_ENV] ?? null,
     settingSources: options.settingSources ?? null,
+    // The child's PATH dirs (not a credential): proves the login-shell PATH reaches the child.
+    pathDirs: (env.PATH ?? "").split(":").filter((dir) => dir !== ""),
   })}`;
 };
 

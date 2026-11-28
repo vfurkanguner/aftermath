@@ -1,15 +1,19 @@
 import { existsSync, readFileSync, readlinkSync, realpathSync, renameSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import path from "node:path";
-import { canonicalDir, DB_FILE, PROFILE_MARKER, type Profile } from "@aftermath/contracts";
+import {
+  canonicalDir,
+  DATA_DIR_NAME,
+  DB_FILE,
+  DEV_DATA_DIR_NAME,
+  ELECTRON_PROFILE_DIR,
+  PROFILE_MARKER,
+  type Profile,
+} from "@aftermath/contracts";
 import { app } from "electron";
 
-/** The packaged app's data dir under `~/Library/Application Support` (spec §7.3). */
-export const DATA_DIR_NAME = "Aftermath";
-/** An unpackaged build's default data dir, next to the packaged one and never inside it. */
-export const DEV_DATA_DIR_NAME = "Aftermath Dev";
-/** Electron's `userData`, `sessionData` and crash dumps, inside the data dir. */
-export const ELECTRON_PROFILE_DIR = "electron";
+// The data-dir names are defined once, in contracts (the server reads the same ones).
+export { DATA_DIR_NAME, DEV_DATA_DIR_NAME, ELECTRON_PROFILE_DIR };
 
 const DATA_DIR_ENV = "AFTERMATH_DATA_DIR";
 const CRASH_DUMPS_DIR = "Crashpad";
@@ -46,12 +50,42 @@ const legacyIsDev = (legacy: string): boolean => {
   }
 };
 
+/** Chromium's single-instance lock in a profile dir: a symlink to `<host>-<pid>`. */
+const SINGLETON_LOCK = "SingletonLock";
+const LOCK_TARGET = /^(.*)-(\d+)$/;
+
+/**
+ * True when an app holds `dir/electron` right now: its SingletonLock names this host and a pid
+ * that is alive. A packaged app that has just opened an unmarked legacy `Aftermath` (and is about
+ * to refuse it) holds its Electron profile and lock there; moving the folder under it would move
+ * the running app's profile (A-M10).
+ */
+const profileInUse = (dir: string): boolean => {
+  let target: string;
+  try {
+    target = readlinkSync(path.join(dir, ELECTRON_PROFILE_DIR, SINGLETON_LOCK));
+  } catch {
+    return false;
+  }
+  const m = LOCK_TARGET.exec(target);
+  if (m === null) return true; // unreadable shape: assume held, never move it
+  if (m[1] !== hostname()) return false;
+  try {
+    process.kill(Number(m[2]), 0);
+    return true;
+  } catch (cause) {
+    // EPERM: alive but not ours to signal, still in use.
+    return errnoOf(cause) === "EPERM";
+  }
+};
+
 /**
  * Dev only, with `AFTERMATH_DATA_DIR` unset: before phase 8 a dev build kept its data in
  * `Aftermath`, which is now the packaged app's. When `Aftermath Dev` does not exist yet and
  * `Aftermath` holds a dev database (no marker, or a `dev` one), it is moved into place with one
  * `rename` (atomic on one volume; a move, never a copy). Nothing is ever deleted. A racing
- * launch's EEXIST/ENOENT counts as `kept`. Logs the outcome, never a path.
+ * launch's EEXIST/ENOENT counts as `kept`, and so does a folder whose Electron profile a running
+ * app holds (`profileInUse`). Logs the outcome, never a path.
  */
 export const adoptLegacyDevDir = (home: string): "moved" | "kept" | "none" => {
   const support = applicationSupport(home);
@@ -59,7 +93,7 @@ export const adoptLegacyDevDir = (home: string): "moved" | "kept" | "none" => {
   const target = path.join(support, DEV_DATA_DIR_NAME);
   const outcome = ((): "moved" | "kept" | "none" => {
     if (!existsSync(path.join(legacy, DB_FILE))) return "none";
-    if (existsSync(target) || !legacyIsDev(legacy)) return "kept";
+    if (existsSync(target) || !legacyIsDev(legacy) || profileInUse(legacy)) return "kept";
     try {
       renameSync(legacy, target);
       return "moved";

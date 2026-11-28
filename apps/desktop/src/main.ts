@@ -4,6 +4,11 @@ import { installAppMenu } from "./menu.js";
 import { resolveProfile } from "./profile.js";
 import { announceWindowState, installNotifier } from "./notify.js";
 import { e2eHidden, openWindow, showError, STOPPED_TITLE, watchWindowState } from "./window.js";
+import { installE2eGuards } from "./e2e-guards.js";
+
+// E2E hidden mode: no native alert, dialog or OS hand-off may reach the screen, even on a failure
+// path. First of all, so a throw anywhere below is caught too.
+if (e2eHidden()) installE2eGuards();
 
 // The profile picks the data dir, and Electron's own profile (and with it the single-instance
 // lock, session data and crash dumps) moves inside it before anything else runs: no Electron
@@ -14,6 +19,9 @@ declare const __AFTERMATH_VERSION__: string;
 const APP_VERSION = __AFTERMATH_VERSION__;
 // Undocumented but present; keeps app.getVersion() in agreement with the baked-in version.
 (app as unknown as { setVersion?: (v: string) => void }).setVersion?.(APP_VERSION);
+
+/** How long quitting waits for the server child to finish its graceful close. */
+const SERVER_STOP_GRACE_MS = 2_000;
 
 let server: SupervisedServer | undefined;
 let window: BrowserWindow | undefined;
@@ -42,9 +50,15 @@ if (!app.requestSingleInstanceLock()) {
     window.focus();
   });
 
-  app.on("before-quit", () => {
+  // Quit waits (bounded) for the server's graceful close to finish: Electron would otherwise tear
+  // the utility process down while it is still ending PTYs, flushing records and closing the DB.
+  let serverStopped = false;
+  app.on("before-quit", (event) => {
     notifier.dispose();
-    server?.stop();
+    if (server === undefined || serverStopped) return;
+    serverStopped = true;
+    event.preventDefault();
+    void server.stop(SERVER_STOP_GRACE_MS).finally(() => app.quit());
   });
 
   // The server lives with the window: quitting here avoids an orphaned server.

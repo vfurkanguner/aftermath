@@ -21,6 +21,9 @@ const PS_MAX_BUFFER = 1_048_576;
 /** `ps` start times have one-second resolution and the record is taken just after the spawn. */
 const START_TOLERANCE_MS = 2_000;
 const SIGKILL = "SIGKILL";
+const SIGTERM = "SIGTERM";
+/** Every lookup child by absolute path: a minimal or odd PATH never picks another `ps`. */
+const PS = "/bin/ps";
 
 interface PidRecord {
   readonly pid: number;
@@ -53,7 +56,7 @@ interface PsRow {
 const psRows = (pids: ReadonlyArray<number>): Promise<Map<number, PsRow>> =>
   new Promise((resolve) => {
     execFile(
-      "ps",
+      PS,
       ["-o", "pid=,ppid=,lstart=", "-p", pids.join(",")],
       {
         timeout: PS_TIMEOUT_MS,
@@ -85,15 +88,27 @@ export interface PidRecordStore {
   readonly flush: () => Promise<void>;
 }
 
+export interface PidRecordOptions {
+  /**
+   * When set, the sweep sends SIGTERM first and SIGKILLs only what is still the recorded process
+   * this long after (the agent record: an orphaned `claude` gets the chance to end its own Bash
+   * and MCP children). Unset: SIGKILL at once (a PTY's shell dies with its terminal anyway).
+   */
+  readonly termGraceMs?: number;
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
 /**
- * At boot, before any spawn: SIGKILL each recorded pid that is orphaned to launchd and still
- * has its recorded start time, then clear the file. Returns the store for this server and how
- * many leftovers were killed.
+ * At boot, before any spawn: end each recorded pid that is orphaned to launchd and still has its
+ * recorded start time (SIGKILL, or SIGTERM then SIGKILL with `termGraceMs`), then clear the file.
+ * Returns the store for this server and how many leftovers were ended.
  */
 export const openPidRecord = async (
   dataDir: string,
   log: (line: string) => void,
   fileName: string = FILE_NAME,
+  options: PidRecordOptions = {},
 ): Promise<{ readonly store: PidRecordStore; readonly swept: number }> => {
   const file = join(dataDir, fileName);
   // The terminal record keeps its phase 5 log text; another record names its file.
@@ -131,26 +146,41 @@ export const openPidRecord = async (
     return chain;
   };
 
-  let swept = 0;
-  const recorded = parse(await readFile(file, "utf8").catch(() => ""));
-  if (recorded.length > 0) {
-    const rows = await psRows(recorded.map((record) => record.pid));
-    for (const record of recorded) {
+  /** The recorded pids that are still the recorded, orphaned process. */
+  const orphans = async (records: ReadonlyArray<PidRecord>): Promise<PidRecord[]> => {
+    if (records.length === 0) return [];
+    const rows = await psRows(records.map((record) => record.pid));
+    return records.filter((record) => {
       const row = rows.get(record.pid);
-      if (
-        row === undefined ||
-        row.ppid !== LAUNCHD_PID ||
-        Math.abs(record.spawnedAt - row.startedAt) > START_TOLERANCE_MS
-      ) {
-        continue;
-      }
+      return (
+        row !== undefined &&
+        row.ppid === LAUNCHD_PID &&
+        Math.abs(record.spawnedAt - row.startedAt) <= START_TOLERANCE_MS
+      );
+    });
+  };
+  const signal = (records: ReadonlyArray<PidRecord>, sig: NodeJS.Signals): number => {
+    let sent = 0;
+    for (const record of records) {
       try {
-        process.kill(record.pid, SIGKILL);
-        swept += 1;
+        process.kill(record.pid, sig);
+        sent += 1;
       } catch {
         // Gone already.
       }
     }
+    return sent;
+  };
+
+  let swept = 0;
+  const recorded = parse(await readFile(file, "utf8").catch(() => ""));
+  const found = await orphans(recorded);
+  if (options.termGraceMs === undefined) swept = signal(found, SIGKILL);
+  else if (found.length > 0) {
+    swept = signal(found, SIGTERM);
+    await sleep(options.termGraceMs);
+    // Re-checked by identity: a pid that ended and was reused in the grace is never hit.
+    signal(await orphans(found), SIGKILL);
   }
   await write();
 

@@ -454,27 +454,32 @@ const io = <A>(f: () => Promise<A>, tag: string) =>
 // ---------------------------------------------------------------------------------------------
 
 /**
- * git's version, cached per binary: the `git` a spawn resolves is whatever `PATH` (and
- * `GIT_EXEC_PATH`) name, so the key is those two. An unparsable answer is never cached, so a
- * fixed or upgraded git is seen without a restart.
+ * git's version, cached per binary: every spawn runs the absolute path `gitBinary` resolved (not
+ * whatever PATH names), so the key is that path plus `GIT_EXEC_PATH`. A parsed version is kept for
+ * the process: a newer git that the resolution picks later (a retry after a slow login shell, a
+ * git installed meanwhile) is a new key and is asked afresh, but an in-place upgrade of the same
+ * path is seen only after a restart. An unparsable answer is never cached.
  */
 const gitVersions = new Map<string, readonly [number, number]>();
 const UNKNOWN_VERSION: readonly [number, number] = [0, 0];
-const gitVersionOf = (dir: string, env: Env) => {
-  const key = `${env.PATH ?? ""}\0${env.GIT_EXEC_PATH ?? ""}`;
-  const known = gitVersions.get(key);
-  return known !== undefined
-    ? Effect.succeed(known)
-    : runGit(dir, ["version"], env, { readOnly: true }).pipe(
-        Effect.map((out) => {
-          const m = /(\d+)\.(\d+)/.exec(out);
-          if (m === null) return UNKNOWN_VERSION;
-          const v: readonly [number, number] = [Number(m[1]), Number(m[2])];
-          gitVersions.set(key, v);
-          return v;
-        }),
-      );
-};
+const gitVersionOf = (dir: string, env: Env) =>
+  gitBinary.pipe(
+    Effect.flatMap((binary) => {
+      const key = `${binary}\0${env.GIT_EXEC_PATH ?? ""}`;
+      const known = gitVersions.get(key);
+      return known !== undefined
+        ? Effect.succeed(known)
+        : runGit(dir, ["version"], env, { readOnly: true }).pipe(
+            Effect.map((out) => {
+              const m = /(\d+)\.(\d+)/.exec(out);
+              if (m === null) return UNKNOWN_VERSION;
+              const v: readonly [number, number] = [Number(m[1]), Number(m[2])];
+              gitVersions.set(key, v);
+              return v;
+            }),
+          );
+    }),
+  );
 
 const versionAtLeast = (v: readonly [number, number], min: readonly [number, number]) =>
   v[0] > min[0] || (v[0] === min[0] && v[1] >= min[1]);
