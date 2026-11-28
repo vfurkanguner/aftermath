@@ -1,5 +1,12 @@
-import type { NotifyKind, SERVER_TO_SHELL, SHELL_TO_SERVER, ShellEvent, TurnFailureReason } from "@aftermath/contracts";
-import { Cause, Context, Duration, Effect, type Fiber, Layer, Option, PubSub, Scope, Semaphore, Stream } from "effect";
+import type {
+  AppSettings,
+  NotifyKind,
+  SERVER_TO_SHELL,
+  SHELL_TO_SERVER,
+  ShellEvent,
+  TurnFailureReason,
+} from "@aftermath/contracts";
+import { Cause, Context, Duration, Effect, Fiber, Layer, Option, PubSub, Scope, Semaphore, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import * as Cards from "../db/cards.js";
 import * as Projects from "../db/projects.js";
@@ -11,22 +18,28 @@ import { ShellPort } from "./shell-port.js";
 
 /*
  * The notifier (spec §10.6 rulings 2-5). It hears thread events (an injected `NotifyInput`
- * stream), the main's window state and clicks (`ShellPort`) and panel presence, and posts
- * `notify` / `notify-close` to the main. Rules, in order, per event:
+ * stream), the main's window state, clicks and closes (`ShellPort`), panel presence and the
+ * settings, and posts `notify` / `notify-close` to the main. Rules, in order, per event:
  *   1. the kind's settings switch (and the master switch): a disabled kind is dropped before it
  *      can count toward anything;
  *   2. visibility (`when`);
- *   3. one live notification per thread: completed/failed events within the thread cooldown are
- *      dropped (an approval never is); an accepted event closes the thread's live one first;
+ *   3. one live notification per thread: a completed/failed event within the cooldown of the
+ *      thread's last turn end is dropped (approvals neither consume nor obey the cooldown), but
+ *      it still closes the thread's open approval notification (that turn is over); an accepted
+ *      event closes the thread's live notification first;
  *   4. the sliding window: past `NOTIFY_MAX_PER_WINDOW` shown in `NOTIFY_WINDOW_MS`, the event is
  *      counted into a pending summary, shown when the oldest leaves the window (counts only, no
- *      target);
- *   5. post with a fresh id and remember its click target (LRU).
- * All state changes run under one lock, so the three input streams and the summary timer never
- * interleave. Held memory: at most one timer fiber (only while a summary is pending), at most
- * `NOTIFY_TARGETS_MAX` targets (released on close, click, replacement or eviction), and the window
- * and cooldown entries, pruned on every event to the last window. The standalone server
- * (`ShellPort.connected === false`) subscribes to nothing and never notifies.
+ *      target). The summary is cancelled when the window becomes focused and visible or the
+ *      master switch turns off; a kind switched off leaves the count, a resolved approval too,
+ *      so the summary only ever counts what the switches allow when it is sent;
+ *   5. post with a fresh id and remember its click target (LRU, TTL).
+ * All state changes run under one lock, so the input streams and the timers never interleave.
+ * Held memory: at most two timer fibers — the summary (only while a summary is pending) and the
+ * target prune (only while a target is held) — at most `NOTIFY_TARGETS_MAX` targets (released on
+ * close, click, the main's `notification-closed`, replacement, eviction, or after
+ * `NOTIFY_TARGET_TTL_MS`), and the window and cooldown entries, pruned on every event. An idle
+ * app therefore drains `notify.timers` and `notify.targets` to 0. The standalone server
+ * (`ShellPort.connected === false`) drains its events and never notifies.
  * Logs carry reason tags and counts only.
  */
 
@@ -36,6 +49,8 @@ export const NOTIFY_MAX_PER_WINDOW = 4;
 export const NOTIFY_THREAD_COOLDOWN_MS = 3_000;
 /** Click targets kept (LRU). */
 export const NOTIFY_TARGETS_MAX = 64;
+/** A click target older than this is released (a later click on it is ignored, quietly). */
+export const NOTIFY_TARGET_TTL_MS = 15 * 60_000;
 
 /** Clicks waiting for a slow `WatchShellEvents` reader; older ones slide out. */
 const SHELL_EVENTS_CAPACITY = 16;
@@ -44,6 +59,7 @@ const SHELL_EVENTS_CAPACITY = 16;
  * The notifier's input (pre-flight A19). Task 5 feeds it from the chat service's activity:
  * `at` is the epoch-ms time the terminal event was persisted (the latency clock), `reason` the
  * turn's failure reason, `origin` who started the turn (a card's board run moves it to Review).
+ * Task 5 should also emit `approval-resolved` for every approval still pending when a turn ends.
  */
 export type NotifyInput =
   | {
@@ -63,6 +79,7 @@ export type NotifyInput =
     };
 
 export interface NotifierParams {
+  /** Read continuously (also in standalone mode), so a producer never stalls on the notifier. */
   readonly events: Stream.Stream<NotifyInput>;
   /** The account's display name (from the account service, in memory). */
   readonly accountName: (accountId: string) => string | undefined;
@@ -73,7 +90,7 @@ export interface NotifierShape {
   readonly shellEvents: Stream.Stream<ShellEvent>;
   /** `SendTestNotification`: fixed text, bypasses visibility and the window, not the master switch. */
   readonly sendTest: Effect.Effect<void>;
-  /** Diagnostics `notify.timers` / `notify.targets`. */
+  /** Diagnostics `notify.timers` (summary + target prune fibers) / `notify.targets`. */
   readonly stats: () => { readonly timers: number; readonly targets: number };
 }
 
@@ -85,16 +102,30 @@ interface Target {
   readonly cardId: string | null;
 }
 
+interface HeldTarget extends Target {
+  /** Creation time, for the TTL. */
+  readonly at: number;
+}
+
 interface Live {
   readonly notificationId: string;
   readonly kind: NotifyKind;
+  /** Set for an approval: only resolving that tool call closes it. */
+  readonly toolCallId: string | null;
 }
 
 /** What an accepted event shows, resolved from the database before the lock is taken. */
 interface Prepared {
   readonly kind: NotifyKind;
+  readonly toolCallId: string | null;
   readonly target: Target;
   readonly text: NotificationText;
+}
+
+/** A timer fiber plus a generation: a fiber whose generation is stale does nothing when it wakes. */
+interface Timer {
+  fiber: Fiber.Fiber<void> | undefined;
+  generation: number;
 }
 
 const log = (line: string) => Effect.sync(() => console.error(`[server] ${line}`));
@@ -129,17 +160,62 @@ export const notifierLayer = (params: NotifierParams) =>
       let window: { focused: boolean; visible: boolean } = { focused: false, visible: false };
       /** Show times inside the current window, oldest first. */
       const shown: Array<number> = [];
-      /** The thread's last accepted event time, for the cooldown; pruned past the cooldown. */
-      const lastAt = new Map<string, number>();
+      /** The thread's last accepted turn end, for the cooldown; pruned past the cooldown. */
+      const lastEnd = new Map<string, number>();
       /** Thread → its live notification. */
       const live = new Map<string, Live>();
-      /** Notification id → click target, insertion order = recency (LRU). */
-      const targets = new Map<string, Target>();
-      const pending = { updates: 0, approvals: 0 };
-      let summaryFiber: Fiber.Fiber<void> | undefined;
+      /** Notification id → click target; insertion order = creation order (LRU and TTL). */
+      const targets = new Map<string, HeldTarget>();
+      /**
+       * Suppressed events awaiting the summary, per kind. Approvals by tool call, so a resolved
+       * one leaves the count. Bounded by one window's worth of events: every send or cancel
+       * empties it, and the summary fires at most `NOTIFY_WINDOW_MS` after it was armed.
+       */
+      const pending = { completed: 0, failed: 0, approvals: new Set<string>() };
+      const summary: Timer = { fiber: undefined, generation: 0 };
+      const pruner: Timer = { fiber: undefined, generation: 0 };
 
       const silent = () => !settings.get().notify.sound;
       const post = (message: SERVER_TO_SHELL) => port.post(message);
+      const focusedVisible = () => window.focused && window.visible;
+      const pendingTotal = () => pending.completed + pending.failed + pending.approvals.size;
+
+      /** Stops a timer: its fiber is interrupted outside the lock, and a late wake-up is a no-op. */
+      const cancel = (timer: Timer) => {
+        timer.generation += 1;
+        const fiber = timer.fiber;
+        timer.fiber = undefined;
+        return fiber === undefined ? Effect.void : Fiber.interrupt(fiber).pipe(Effect.forkIn(scope), Effect.asVoid);
+      };
+
+      /** Forks `body` (run under the lock) after `delay`, unless the timer is cancelled or re-armed first. */
+      const arm = (timer: Timer, delay: number, body: () => Effect.Effect<void>) => {
+        timer.generation += 1;
+        const generation = timer.generation;
+        return Effect.sleep(Duration.millis(Math.max(0, delay))).pipe(
+          Effect.andThen(
+            locked(
+              Effect.suspend(() => {
+                if (timer.generation !== generation) return Effect.void;
+                // This fiber is ending: a re-arm from inside `body` starts a fresh one.
+                timer.fiber = undefined;
+                return body();
+              }),
+            ),
+          ),
+          guarded("timer"),
+          Effect.forkIn(scope),
+          Effect.tap((fiber) =>
+            Effect.sync(() => {
+              timer.fiber = fiber;
+              fiber.addObserver(() => {
+                if (timer.fiber === fiber) timer.fiber = undefined;
+              });
+            }),
+          ),
+          Effect.asVoid,
+        );
+      };
 
       const forgetTarget = (notificationId: string) => {
         const target = targets.get(notificationId);
@@ -148,9 +224,27 @@ export const notifierLayer = (params: NotifierParams) =>
         if (live.get(target.threadId)?.notificationId === notificationId) live.delete(target.threadId);
       };
 
-      const remember = (notificationId: string, target: Target, kind: NotifyKind) => {
-        targets.set(notificationId, target);
-        live.set(target.threadId, { notificationId, kind });
+      /** Releases targets past the TTL; the prune timer runs only while a target is held. */
+      const pruneTargets = (): Effect.Effect<void> => {
+        const now = Date.now();
+        for (const [id, target] of targets) {
+          if (target.at > now - NOTIFY_TARGET_TTL_MS) break; // creation order: the rest are younger
+          forgetTarget(id);
+        }
+        return syncPruner();
+      };
+
+      /** Keeps the prune timer armed for the oldest target, or stops it when none is held. */
+      function syncPruner(): Effect.Effect<void> {
+        const oldest = targets.values().next();
+        if (oldest.done === true) return cancel(pruner);
+        if (pruner.fiber !== undefined) return Effect.void;
+        return arm(pruner, oldest.value.at + NOTIFY_TARGET_TTL_MS - Date.now(), pruneTargets);
+      }
+
+      const remember = (notificationId: string, target: Target, kind: NotifyKind, toolCallId: string | null) => {
+        targets.set(notificationId, { ...target, at: Date.now() });
+        live.set(target.threadId, { notificationId, kind, toolCallId });
         while (targets.size > NOTIFY_TARGETS_MAX) {
           const oldest = targets.keys().next();
           if (oldest.done === true) break;
@@ -158,18 +252,17 @@ export const notifierLayer = (params: NotifierParams) =>
         }
       };
 
-      /** Closes the thread's live notification (of `onlyKind`, when given). */
-      const closeThread = (threadId: string, onlyKind?: NotifyKind) => {
+      /** Closes the thread's live notification, when `match` (default: any) accepts it. */
+      const closeThread = (threadId: string, match: (current: Live) => boolean = () => true) => {
         const current = live.get(threadId);
-        if (current === undefined) return;
-        if (onlyKind !== undefined && current.kind !== onlyKind) return;
+        if (current === undefined || !match(current)) return;
         post({ type: "notify-close", notificationId: current.notificationId });
         forgetTarget(current.notificationId);
       };
 
       /** In a focused, visible window, a thread the owner is looking at has no business notifying. */
       const closeVisible = () => {
-        if (!(window.focused && window.visible)) return;
+        if (!focusedVisible()) return;
         for (const threadId of [...live.keys()]) {
           if (presence.isVisible(threadId)) closeThread(threadId);
         }
@@ -177,56 +270,53 @@ export const notifierLayer = (params: NotifierParams) =>
 
       const prune = (now: number) => {
         while (shown.length > 0 && (shown[0] ?? now) <= now - NOTIFY_WINDOW_MS) shown.shift();
-        for (const [threadId, at] of lastAt) {
-          if (at <= now - NOTIFY_THREAD_COOLDOWN_MS) lastAt.delete(threadId);
+        for (const [threadId, at] of lastEnd) {
+          if (at <= now - NOTIFY_THREAD_COOLDOWN_MS) lastEnd.delete(threadId);
         }
       };
 
-      const showSummary = Effect.suspend(() => {
+      /** Drops the pending summary and its timer. */
+      const clearSummary = () => {
+        pending.completed = 0;
+        pending.failed = 0;
+        pending.approvals.clear();
+        return cancel(summary);
+      };
+
+      /** Takes out the counts the current switches no longer allow; cancels when nothing is left. */
+      const applySwitches = (notify: AppSettings["notify"]) => {
+        if (!notify.enabled) return clearSummary();
+        if (!notify.turnCompleted) pending.completed = 0;
+        if (!notify.turnFailed) pending.failed = 0;
+        if (!notify.approval) pending.approvals.clear();
+        return pendingTotal() === 0 ? clearSummary() : Effect.void;
+      };
+
+      const showSummary = (): Effect.Effect<void> => {
         const now = Date.now();
         prune(now);
-        if (pending.updates + pending.approvals === 0) return Effect.void;
+        const notify = settings.get().notify;
+        // A summary counts only what the switches allow at send time, and never into a window
+        // the owner is looking at.
+        if (focusedVisible()) return clearSummary();
+        const applied = applySwitches(notify);
+        if (pendingTotal() === 0) return applied;
         if (shown.length >= NOTIFY_MAX_PER_WINDOW) return armSummary(now);
-        const text = summaryText(pending.updates, pending.approvals);
-        pending.updates = 0;
-        pending.approvals = 0;
-        if (!settings.get().notify.enabled) return Effect.void;
+        const text = summaryText(pending.completed + pending.failed, pending.approvals.size);
         post({ type: "notify", notificationId: crypto.randomUUID(), ...text, silent: silent() });
         shown.push(now);
-        return Effect.void;
-      });
+        return clearSummary();
+      };
 
       /** Arms the one summary timer for when the oldest shown notification leaves the window. */
       function armSummary(now: number): Effect.Effect<void> {
-        if (summaryFiber !== undefined) return Effect.void;
+        if (summary.fiber !== undefined) return Effect.void;
         const oldest = shown[0] ?? now;
-        const delay = Math.max(0, oldest + NOTIFY_WINDOW_MS - now);
-        return Effect.sleep(Duration.millis(delay)).pipe(
-          Effect.andThen(
-            locked(
-              Effect.suspend(() => {
-                // This fiber is ending: a re-arm from inside `showSummary` must start a fresh one.
-                summaryFiber = undefined;
-                return showSummary;
-              }),
-            ),
-          ),
-          guarded("summary"),
-          Effect.forkIn(scope),
-          Effect.tap((fiber) =>
-            Effect.sync(() => {
-              summaryFiber = fiber;
-              fiber.addObserver(() => {
-                if (summaryFiber === fiber) summaryFiber = undefined;
-              });
-            }),
-          ),
-          Effect.asVoid,
-        );
+        return arm(summary, oldest + NOTIFY_WINDOW_MS - now, showSummary);
       }
 
       const wantsNotification = (threadId: string) => {
-        const background = !(window.focused && window.visible);
+        const background = !focusedVisible();
         return settings.get().notify.when === "background" ? background : background || !presence.isVisible(threadId);
       };
 
@@ -238,8 +328,10 @@ export const notifierLayer = (params: NotifierParams) =>
         return notify.turnFailed;
       };
 
+      const isApproval = (current: Live) => current.kind === "approval";
+
       /** Resolves names and the click target; none for a thread that no longer exists. */
-      const prepare = (threadId: string, kind: NotifyKind, textKind: NotificationTextKind) =>
+      const prepare = (threadId: string, kind: NotifyKind, textKind: NotificationTextKind, toolCallId: string | null) =>
         Effect.gen(function* () {
           const thread = yield* Threads.get(threadId);
           if (Option.isNone(thread)) return Option.none<Prepared>();
@@ -254,6 +346,7 @@ export const notifierLayer = (params: NotifierParams) =>
           });
           return Option.some<Prepared>({
             kind,
+            toolCallId,
             target: { threadId, projectId: thread.value.projectId, cardId: cardRow?.id ?? null },
             text,
           });
@@ -262,24 +355,31 @@ export const notifierLayer = (params: NotifierParams) =>
       const accept = (prepared: Prepared) =>
         locked(
           Effect.suspend(() => {
-            const { kind, target, text } = prepared;
+            const { kind, toolCallId, target, text } = prepared;
             if (!kindEnabled(kind)) return Effect.void;
             if (!wantsNotification(target.threadId)) return Effect.void;
             const now = Date.now();
             prune(now);
-            if (kind !== "approval" && lastAt.has(target.threadId)) return Effect.void;
+            if (kind !== "approval") {
+              if (lastEnd.has(target.threadId)) {
+                // Dropped by the cooldown, but the turn is over: its approval prompt goes.
+                closeThread(target.threadId, isApproval);
+                return Effect.void;
+              }
+              lastEnd.set(target.threadId, now);
+            }
             closeThread(target.threadId);
-            lastAt.set(target.threadId, now);
             if (shown.length >= NOTIFY_MAX_PER_WINDOW) {
-              if (kind === "approval") pending.approvals += 1;
-              else pending.updates += 1;
+              if (kind === "approval" && toolCallId !== null) pending.approvals.add(toolCallId);
+              else if (kind === "turn-completed") pending.completed += 1;
+              else if (kind === "turn-failed") pending.failed += 1;
               return armSummary(now);
             }
             const notificationId = crypto.randomUUID();
             post({ type: "notify", notificationId, ...text, silent: silent() });
             shown.push(now);
-            remember(notificationId, target, kind);
-            return Effect.void;
+            remember(notificationId, target, kind, toolCallId);
+            return syncPruner();
           }),
         );
 
@@ -294,7 +394,14 @@ export const notifierLayer = (params: NotifierParams) =>
 
       const onInput = (input: NotifyInput): Effect.Effect<void> => {
         if (input.type === "approval-resolved") {
-          return locked(Effect.sync(() => closeThread(input.threadId, "approval")));
+          return locked(
+            Effect.suspend(() => {
+              closeThread(input.threadId, (current) => current.toolCallId === input.toolCallId);
+              // A resolved approval never reaches a summary.
+              if (pending.approvals.delete(input.toolCallId) && pendingTotal() === 0) return clearSummary();
+              return syncPruner();
+            }),
+          );
         }
         const kind: NotifyKind =
           input.type === "approval-requested"
@@ -306,7 +413,8 @@ export const notifierLayer = (params: NotifierParams) =>
         if (input.type === "turn-ended" && input.outcome === "interrupted") return Effect.void;
         if (!kindEnabled(kind)) return Effect.void;
         const textKind = input.type === "approval-requested" ? "approval" : textKindOf(input);
-        return prepare(input.threadId, kind, textKind).pipe(
+        const toolCallId = input.type === "approval-requested" ? input.toolCallId : null;
+        return prepare(input.threadId, kind, textKind, toolCallId).pipe(
           Effect.flatMap(Option.match({ onNone: () => Effect.void, onSome: accept })),
         );
       };
@@ -314,21 +422,35 @@ export const notifierLayer = (params: NotifierParams) =>
       const onShellMessage = (message: SHELL_TO_SERVER): Effect.Effect<void> =>
         locked(
           Effect.suspend(() => {
-            if (message.type === "window-state") {
-              window = { focused: message.focused, visible: message.visible };
-              closeVisible();
-              return Effect.void;
+            switch (message.type) {
+              case "window-state": {
+                window = { focused: message.focused, visible: message.visible };
+                closeVisible();
+                return Effect.andThen(focusedVisible() ? clearSummary() : Effect.void, syncPruner());
+              }
+              case "notification-closed": {
+                forgetTarget(message.notificationId);
+                return syncPruner();
+              }
+              case "notification-click": {
+                const target = targets.get(message.notificationId);
+                // An unknown id (expired, evicted, or from before a server respawn) is ignored.
+                if (target === undefined) return Effect.void;
+                forgetTarget(message.notificationId);
+                const event: ShellEvent = {
+                  type: "focus-thread",
+                  projectId: target.projectId,
+                  threadId: target.threadId,
+                  cardId: target.cardId,
+                };
+                return PubSub.publish(shellHub, event).pipe(Effect.andThen(syncPruner()));
+              }
             }
-            const target = targets.get(message.notificationId);
-            // An unknown id (evicted, or from before a server respawn) is ignored.
-            if (target === undefined) return Effect.void;
-            forgetTarget(message.notificationId);
-            const event: ShellEvent = { type: "focus-thread", ...target };
-            return PubSub.publish(shellHub, event).pipe(Effect.asVoid);
           }),
         );
 
-      const onPresenceChange = locked(Effect.sync(closeVisible));
+      const onPresenceChange = locked(Effect.suspend(() => (closeVisible(), syncPruner())));
+      const onSettings = (next: AppSettings) => locked(Effect.suspend(() => applySwitches(next.notify)));
 
       if (port.connected) {
         yield* Stream.runForEach(params.events, (input) => onInput(input).pipe(guarded("event"))).pipe(
@@ -340,14 +462,21 @@ export const notifierLayer = (params: NotifierParams) =>
         yield* Stream.runForEach(presence.changes, () => onPresenceChange.pipe(guarded("presence"))).pipe(
           Effect.forkIn(scope),
         );
+        yield* Stream.runForEach(settings.changes, (next) => onSettings(next).pipe(guarded("settings"))).pipe(
+          Effect.forkIn(scope),
+        );
+      } else {
+        // Standalone: nothing to show, but the producer must never block on an unread stream.
+        yield* Stream.runDrain(params.events).pipe(Effect.forkIn(scope));
       }
-      // Releases every held entry on shutdown (the timer fiber is interrupted with the scope).
+      // Releases every held entry on shutdown (the timer fibers are interrupted with the scope).
       yield* Scope.addFinalizer(
         scope,
         Effect.sync(() => {
           targets.clear();
           live.clear();
-          lastAt.clear();
+          lastEnd.clear();
+          pending.approvals.clear();
           shown.length = 0;
         }),
       );
@@ -360,7 +489,10 @@ export const notifierLayer = (params: NotifierParams) =>
       return {
         shellEvents: Stream.fromPubSub(shellHub),
         sendTest,
-        stats: () => ({ timers: summaryFiber === undefined ? 0 : 1, targets: targets.size }),
+        stats: () => ({
+          timers: (summary.fiber === undefined ? 0 : 1) + (pruner.fiber === undefined ? 0 : 1),
+          targets: targets.size,
+        }),
       };
     }),
   );

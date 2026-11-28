@@ -74,6 +74,10 @@ export const installNotifier = (
   const live = new Map<string, Live>();
   const log: RecordedNotification[] = [];
 
+  /** Tells the server the notification is gone, so it releases the click target (R9-5). Idempotent there. */
+  const closed = (id: string): void => {
+    post({ type: "notification-closed", notificationId: id });
+  };
   const drop = (id: string): void => {
     live.delete(id);
   };
@@ -107,6 +111,8 @@ export const installNotifier = (
       const oldest = live.keys().next().value;
       if (oldest === undefined) return;
       close(oldest);
+      // `close()` on a real notification need not emit its `close` event: say so explicitly.
+      closed(oldest);
     }
   };
 
@@ -125,6 +131,7 @@ export const installNotifier = (
       live.set(m.notificationId, {
         close: () => {
           entry.closedAt = Date.now();
+          closed(m.notificationId);
         },
       });
       evictOldest();
@@ -136,14 +143,16 @@ export const installNotifier = (
     }
     const n = new Notification({ title: m.title, body: m.body, silent: m.silent });
     n.on("click", () => clicked(m.notificationId));
-    n.on("close", () => {
+    /** Gone (dismissed, closed or refused): release our entry here and the target on the server. */
+    const gone = () => {
       // Only drop our own entry: a replacement with the same id may already be live.
-      if (live.get(m.notificationId)?.close === closer) drop(m.notificationId);
-    });
+      const ours = live.get(m.notificationId)?.close === closer;
+      if (ours) drop(m.notificationId);
+      if (ours || !live.has(m.notificationId)) closed(m.notificationId);
+    };
+    n.on("close", gone);
     // A notification the OS refused to show would otherwise stay referenced until evicted.
-    n.on("failed", () => {
-      if (live.get(m.notificationId)?.close === closer) drop(m.notificationId);
-    });
+    n.on("failed", gone);
     const closer = () => n.close();
     live.set(m.notificationId, { close: closer });
     evictOldest();

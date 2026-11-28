@@ -122,7 +122,7 @@ export const SERVER_TO_SHELL = Schema.Union([
 ]);
 export type SERVER_TO_SHELL = typeof SERVER_TO_SHELL.Type;
 
-/** Desktop main → server over `parentPort`, after `SERVER_CONFIG`: window state and clicks. */
+/** Desktop main → server over `parentPort`, after `SERVER_CONFIG`: window state, clicks and closes. */
 export const SHELL_TO_SERVER = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("window-state"),
@@ -130,5 +130,7 @@ export const SHELL_TO_SERVER = Schema.Union([
     visible: Schema.Boolean,
   }),
   Schema.Struct({ type: Schema.Literal("notification-click"), notificationId: NotificationId }),
+  /** The notification is gone (dismissed, closed, evicted or refused by the OS): its click target is released. */
+  Schema.Struct({ type: Schema.Literal("notification-closed"), notificationId: NotificationId }),
 ]);
 export type SHELL_TO_SERVER = typeof SHELL_TO_SERVER.Type;

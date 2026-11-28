@@ -4,8 +4,9 @@ import { NOTIFY_BODY_MAX, NOTIFY_TITLE_MAX } from "@aftermath/contracts";
  * The only place notification text is built (spec §10.6 ruling 5). Titles are fixed phrases;
  * bodies are names only (thread or card title, project name, account name). No event body, tool
  * input, prompt or output ever reaches this module. Every name is stripped of control and format
- * characters (`\p{Cc}`, `\p{Cf}`: newlines, bidi overrides, zero-width marks) and line/paragraph
- * separators, its whitespace collapsed, and the result cut to the contract's limits with `…`.
+ * characters (`\p{Cc}`, `\p{Cf}`: newlines, bidi overrides, zero-width marks; ZWJ/ZWNJ kept
+ * only inside a sequence) and line/paragraph separators, its whitespace collapsed,
+ * and the result cut to the contract's limits with `…`.
  */
 
 /** The notification kinds `copy.ts` has text for (finer than `NOTIFY_KINDS`, which the settings switch). */
@@ -36,7 +37,13 @@ const UNKNOWN_ACCOUNT = "Unknown account";
 /** The second part of a body (project or thread name) gets at most this share of the budget. */
 const SECOND_PART_SHARE = 0.5;
 
-const CONTROL_OR_FORMAT = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu;
+/** Control characters and line/paragraph separators: replaced by a space. */
+const CONTROL_OR_SEPARATOR = /[\p{Cc}\p{Zl}\p{Zp}]+/gu;
+/** Format characters (bidi controls, zero-width marks) other than the joiners: removed. */
+const FORMAT_NOT_JOINER = /(?!\p{Join_Control})\p{Cf}/gu;
+/** ZWJ/ZWNJ only survive inside a sequence (emoji, joined script); at an edge they are removed. */
+const STRAY_JOINER = /(?<!\S)\p{Join_Control}+|\p{Join_Control}+(?!\S)/gu;
+const TRAILING_JOINER = /\p{Join_Control}+$/u;
 const WHITESPACE_RUN = /\s+/gu;
 
 /** Cuts `text` to at most `max` UTF-16 units, ending in `…` when cut; never splits a surrogate pair. */
@@ -47,12 +54,17 @@ export const cut = (text: string, max: number): string => {
     if (out.length + point.length + ELLIPSIS.length > max) break;
     out += point;
   }
-  return `${out.trimEnd()}${ELLIPSIS}`;
+  return `${out.trimEnd().replace(TRAILING_JOINER, "")}${ELLIPSIS}`;
 };
 
 /** A name as it may appear in a notification: no control/format chars, one-space runs, trimmed. */
 export const cleanName = (name: string | undefined, fallback: string = UNTITLED): string => {
-  const cleaned = (name ?? "").replace(CONTROL_OR_FORMAT, " ").replace(WHITESPACE_RUN, " ").trim();
+  const cleaned = (name ?? "")
+    .replace(FORMAT_NOT_JOINER, "")
+    .replace(CONTROL_OR_SEPARATOR, " ")
+    .replace(STRAY_JOINER, "")
+    .replace(WHITESPACE_RUN, " ")
+    .trim();
   return cleaned.length === 0 ? fallback : cleaned;
 };
 

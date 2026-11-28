@@ -17,7 +17,8 @@ import * as Settings from "../db/settings.js";
  * App settings (phase 9): notifications and the owner's extra sandbox write paths, stored as JSON
  * under `notify` and `sandbox` in the phase-6 `settings` table (one row each, upserted). Read once
  * at boot and kept in memory: a turn or a notification never reads the disk. Writes are
- * serialised, so racing updates apply one after another and the last one wins whole.
+ * serialised and transactional, so racing updates apply one after another and the last one
+ * wins whole.
  */
 
 /** Validates one extra write path (T3's `validateExtraWritePath` bound to the account config dirs). */
@@ -48,7 +49,14 @@ const decodeNotify = Schema.decodeUnknownOption(Schema.fromJsonString(NotifySett
 const decodeSandbox = Schema.decodeUnknownOption(Schema.fromJsonString(SandboxPrefs));
 const encodeJson = (value: unknown) => JSON.stringify(value);
 
-/** The first refused path, or none. Duplicates are exact-string (every accepted path is normalised). */
+/**
+ * The duplicate key of an accepted (already normalised) path: NFC and lower case, because APFS is
+ * case-insensitive and normalisation-insensitive by default, so `/Users/a/x` and `/users/a/x` are
+ * one folder.
+ */
+const duplicateKey = (path: string) => path.normalize("NFC").toLowerCase();
+
+/** The first refused path, or none. */
 export const firstInvalidPath = (
   paths: ReadonlyArray<string>,
   validatePath: ValidatePath,
@@ -57,8 +65,9 @@ export const firstInvalidPath = (
   for (const [index, path] of paths.entries()) {
     const verdict = validatePath(path);
     if (verdict !== "ok") return new SettingsInvalid({ reason: verdict, index });
-    if (seen.has(path)) return new SettingsInvalid({ reason: "duplicate", index });
-    seen.add(path);
+    const key = duplicateKey(path);
+    if (seen.has(key)) return new SettingsInvalid({ reason: "duplicate", index });
+    seen.add(key);
   }
   return undefined;
 };
@@ -101,14 +110,26 @@ export const settingsServiceLayer = (validatePath: ValidatePath) =>
               notify: patch.notify ?? current.notify,
               sandbox: patch.sandbox ?? current.sandbox,
             };
-            if (patch.notify !== undefined) {
-              yield* Settings.set(NOTIFY_SETTINGS_KEY, encodeJson(next.notify)).pipe(withDb);
-            }
-            if (patch.sandbox !== undefined) {
-              yield* Settings.set(SANDBOX_SETTINGS_KEY, encodeJson(next.sandbox)).pipe(withDb);
-            }
-            // Memory follows the disk: a failed write (a defect) leaves the old settings in force.
-            yield* SubscriptionRef.set(ref, next);
+            // Both rows in one transaction, and memory set only after it committed; the pair is
+            // uninterruptible, so a client leaving mid-write never splits memory from disk. A
+            // failed write (a defect) leaves the old settings in force.
+            const write = Effect.gen(function* () {
+              const sql = yield* SqlClient.SqlClient;
+              yield* sql
+                .withTransaction(
+                  Effect.gen(function* () {
+                    if (patch.notify !== undefined) {
+                      yield* Settings.set(NOTIFY_SETTINGS_KEY, encodeJson(next.notify));
+                    }
+                    if (patch.sandbox !== undefined) {
+                      yield* Settings.set(SANDBOX_SETTINGS_KEY, encodeJson(next.sandbox));
+                    }
+                  }),
+                )
+                .pipe(Effect.orDie);
+              yield* SubscriptionRef.set(ref, next);
+            }).pipe(withDb, Effect.uninterruptible);
+            yield* write;
             return next;
           }),
         );
