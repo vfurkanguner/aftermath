@@ -17,7 +17,7 @@ import { execFile } from "node:child_process";
 import { accessSync, constants, existsSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { resolveLoginPath } from "../login-path.js";
+import { loginPathGaveUp, resolveLoginPath } from "../login-path.js";
 import { gitBaseEnv } from "./env.js";
 
 const SYSTEM_GIT = "/usr/bin/git";
@@ -97,7 +97,8 @@ interface Resolution {
 const resolve = async (signal: AbortSignal): Promise<Resolution> => {
   const login = await resolveLoginPath(signal);
   const candidates = [...(login ?? []).map((dir) => join(dir, "git")), SYSTEM_GIT];
-  const loginPathFailed = login === null;
+  // A login shell the server gave up on is final: the git found without it is not retried.
+  const loginPathFailed = login === null && !loginPathGaveUp();
   const seen = new Set<string>();
   let fallback: Found | null = null;
   for (const candidate of candidates) {

@@ -5,10 +5,13 @@
  * `node`, `npx`, `uvx` or Homebrew tools for its MCP servers, hooks and Bash tool, and a terminal
  * would start without them.
  *
- * - The lookup is `$SHELL -l -c 'printenv PATH'` with the owner's passwd shell, bounded by the
- *   caller's deadline (git/binary.ts's resolution runs it at boot). A success is kept for the
- *   process; a failure or timeout is not, so the next resolution (after git/binary.ts's
- *   `RETRY_AFTER_MS` backoff) runs the shell again.
+ * - The lookup is `$SHELL -l -c 'printenv PATH'` with the owner's passwd shell, in its own
+ *   process group: at `SHELL_TIMEOUT_MS` the whole group is killed, so a profile script's
+ *   children (a stuck `nvm`, `brew shellenv`, a prompt) never outlive it. Concurrent callers
+ *   share one lookup; a caller's own deadline only stops its wait.
+ * - A success is kept for the process. A failure is not, but retries are bounded: the next
+ *   lookup waits `RETRY_AFTER_MS` after a failure, and after `MAX_FAILURES` failures the server
+ *   stops asking for the life of the process (children keep the start PATH; logged once).
  * - Once resolved, `process.env.PATH` becomes the merged PATH (`mergeChildPath`), so every child
  *   that copies the server env (the `claude` child through `childEnvFor`, terminals, `claude auth
  *   status`, git) gets the same value with no per-site plumbing. Before it resolves they get the
@@ -16,7 +19,7 @@
  * - The sandbox's R9-7c rule (sandbox/policy.ts) reads `childPathDirs()`: the very PATH the
  *   children get, never the start PATH alone.
  */
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { userInfo } from "node:os";
 import { delimiter, isAbsolute } from "node:path";
 import { gitBaseEnv } from "./git/env.js";
@@ -25,6 +28,11 @@ const DEFAULT_SHELL = "/bin/zsh";
 const PRINTENV = "/usr/bin/printenv";
 const SHELL_TIMEOUT_MS = 5_000;
 const SHELL_MAX_BYTES = 64 * 1024;
+/** After a failed lookup, the next one runs no sooner than this. */
+const RETRY_AFTER_MS = 30_000;
+/** Failed lookups after which the server stops running the login shell for the life of the process. */
+const MAX_FAILURES = 3;
+const KILL_SIGNAL = "SIGKILL";
 /** launchd's default PATH for an app started from Finder: what the login PATH must come before. */
 export const LAUNCHD_PATH_DIRS: ReadonlyArray<string> = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 
@@ -68,36 +76,117 @@ export const childPathDirs = (): string[] => splitPath(childPath());
 /** The resolved login-shell PATH dirs, or undefined while none has been resolved. */
 export const loginPathDirs = (): ReadonlyArray<string> | undefined => resolved;
 
-const lookup = (signal: AbortSignal): Promise<string[] | null> =>
+/** Kills the shell's whole process group (it leads its own group), ignoring a group already gone. */
+const killGroup = (pid: number | undefined): void => {
+  if (pid === undefined) return;
+  try {
+    process.kill(-pid, KILL_SIGNAL);
+  } catch {
+    // Already exited.
+  }
+};
+
+/** One login-shell run, bounded by `SHELL_TIMEOUT_MS` and `SHELL_MAX_BYTES`; null on any failure. */
+const lookup = (): Promise<string[] | null> =>
   new Promise((done) => {
-    if (signal.aborted) return done(null);
-    execFile(
-      loginShell(),
-      ["-l", "-c", `${PRINTENV} PATH`],
-      { env: gitBaseEnv(), timeout: SHELL_TIMEOUT_MS, maxBuffer: SHELL_MAX_BYTES, windowsHide: true, signal },
-      (error, stdout) => {
-        if (error !== null) return done(null);
-        // Profile scripts may print first; PATH is the last line.
-        const last = String(stdout).trimEnd().split("\n").pop() ?? "";
-        const dirs = splitPath(last);
-        done(dirs.length === 0 ? null : dirs);
-      },
-    );
+    let settled = false;
+    let bytes = 0;
+    const chunks: Buffer[] = [];
+    const finish = (dirs: string[] | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      done(dirs);
+    };
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(loginShell(), ["-l", "-c", `${PRINTENV} PATH`], {
+        env: gitBaseEnv(),
+        stdio: ["ignore", "pipe", "ignore"],
+        detached: true,
+        windowsHide: true,
+      });
+    } catch {
+      return done(null);
+    }
+    const timer = setTimeout(() => {
+      killGroup(child.pid);
+      finish(null);
+    }, SHELL_TIMEOUT_MS);
+    timer.unref();
+    child.stdout?.on("data", (chunk: Buffer) => {
+      bytes += chunk.length;
+      if (bytes > SHELL_MAX_BYTES) {
+        killGroup(child.pid);
+        return finish(null);
+      }
+      chunks.push(chunk);
+    });
+    child.on("error", () => finish(null));
+    child.on("close", (code) => {
+      // A profile script may have left a background child in the group: it goes with the shell.
+      killGroup(child.pid);
+      if (code !== 0) return finish(null);
+      // Profile scripts may print first; PATH is the last line.
+      const last = Buffer.concat(chunks).toString("utf8").trimEnd().split("\n").pop() ?? "";
+      const dirs = splitPath(last);
+      finish(dirs.length === 0 ? null : dirs);
+    });
   });
 
+let failures = 0;
+let failedAt: number | undefined;
+let inFlight: Promise<ReadonlyArray<string> | null> | undefined;
+
+/** True once `MAX_FAILURES` lookups failed: the server no longer runs the login shell. */
+export const loginPathGaveUp = (): boolean => resolved === undefined && failures >= MAX_FAILURES;
+
+/** One shared lookup (or null at once inside the backoff, or after giving up). */
+const sharedLookup = (): Promise<ReadonlyArray<string> | null> => {
+  if (resolved !== undefined) return Promise.resolve(resolved);
+  if (loginPathGaveUp()) return Promise.resolve(null);
+  if (inFlight !== undefined) return inFlight;
+  if (failedAt !== undefined && Date.now() - failedAt < RETRY_AFTER_MS) return Promise.resolve(null);
+  inFlight = lookup()
+    .then((dirs) => {
+      if (dirs === null) {
+        failures += 1;
+        failedAt = Date.now();
+        console.error(
+          failures >= MAX_FAILURES
+            ? `[server] login PATH: failed ${failures} times; children keep the start PATH`
+            : `[server] login PATH: failed (${failures}/${MAX_FAILURES}); will retry`,
+        );
+        return null;
+      }
+      resolved = dirs;
+      process.env.PATH = childPath();
+      console.error(`[server] login PATH: ${dirs.length} dirs`);
+      return resolved;
+    })
+    .finally(() => {
+      inFlight = undefined;
+    });
+  return inFlight;
+};
+
 /**
- * The owner's login-shell PATH dirs, or null when the shell failed or timed out (`signal` is the
- * caller's deadline; it kills the shell). A success is kept for the process and merged into
- * `process.env.PATH`; a failure is not kept, so the caller's next attempt runs the shell again.
+ * The owner's login-shell PATH dirs, or null when the shell failed, timed out, is inside its
+ * retry backoff, was given up on, or did not answer before the caller's `signal` (which only ends
+ * this caller's wait: the shared lookup keeps its own bound). A success is kept for the process
+ * and merged into `process.env.PATH`.
  */
-export const resolveLoginPath = async (signal: AbortSignal): Promise<ReadonlyArray<string> | null> => {
-  if (resolved !== undefined) return resolved;
-  const dirs = await lookup(signal);
-  if (dirs === null || signal.aborted) return null;
-  resolved = dirs;
-  process.env.PATH = childPath();
-  console.error(`[server] login PATH: ${dirs.length} dirs`);
-  return resolved;
+export const resolveLoginPath = (signal: AbortSignal): Promise<ReadonlyArray<string> | null> => {
+  if (resolved !== undefined) return Promise.resolve(resolved);
+  if (signal.aborted) return Promise.resolve(null);
+  return new Promise((done) => {
+    const onAbort = (): void => done(null);
+    signal.addEventListener("abort", onAbort, { once: true });
+    void sharedLookup().then((dirs) => {
+      signal.removeEventListener("abort", onAbort);
+      done(signal.aborted ? null : dirs);
+    });
+  });
 };
 
 /** `loginPathReady`'s own bound: the shell's timeout plus a margin for the spawn. */
@@ -108,7 +197,8 @@ let ready: Promise<void> | undefined;
  * Resolves once the login PATH is in `process.env.PATH`, or once this call's own deadline
  * (`READY_DEADLINE_MS`) passes; never rejects. For turn setup: a turn that awaits it starts its
  * child with the merged PATH whenever the shell answers in time. Calls share one pending lookup;
- * after a failure the next call looks again.
+ * after a failure the next call looks again only past the retry backoff, and never after the
+ * server gave up (`loginPathGaveUp`).
  */
 export const loginPathReady = (): Promise<void> => {
   if (resolved !== undefined) return Promise.resolve();
