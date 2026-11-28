@@ -16,6 +16,7 @@ import { usageDiagnostics } from "./data/usage";
 import { presenceDiagnostics } from "./shell/presence";
 import { spotlightDiagnostics } from "./spotlight/diagnostics";
 import { markdownDiagnostics } from "./markdown/diagnostics";
+import { type TurnRailDiagnostics, turnRailDiagnostics } from "./chat/turn-rail/diagnostics";
 
 /**
  * Test-only counts of what the renderer holds. Counts, sizes and states only: never an id,
@@ -68,6 +69,8 @@ export interface RendererDiagnostics {
   spotlight: { inflight: number; subscriptions: number };
   /** Phase 10: mermaid renders since start, and those run while their turn streamed (must be 0). */
   markdown: { mermaidRenders: number; mermaidRendersWhileStreaming: number };
+  /** Phase 10: turn-rail subscriptions, in-flow observers, tick renders and mount timings. */
+  turnRail: TurnRailDiagnostics;
 }
 
 /** The global the probe is installed under. */
@@ -98,6 +101,7 @@ const read = (): RendererDiagnostics => {
     presence: presenceDiagnostics(),
     spotlight: spotlightDiagnostics(),
     markdown: markdownDiagnostics(),
+    turnRail: turnRailDiagnostics(),
   };
 };
 

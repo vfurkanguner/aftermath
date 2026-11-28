@@ -1,0 +1,82 @@
+import type { TurnView } from "@/data/thread-view";
+import { TURN_RAIL_LABEL_WORDS, TURN_RAIL_PREVIEW_MAX_CHARS } from "./constants";
+
+/*
+ * The turn rail's preview text (phase 10, spec §11.7). Run only for the tick whose preview is
+ * open, never per tick or per render of the rail. A cheap pass, no markdown parser: the output is
+ * plain text that the preview renders as React text (never HTML).
+ */
+
+/** Fenced code blocks (``` or ~~~), closed or still open at the end. */
+const FENCED = /(^|\n)[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(\n[ \t]*\2[ \t]*(?=\n|$)|$)/g;
+/** Inline code spans. */
+const INLINE_CODE = /(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)/g;
+/** An http(s) URL; stops at whitespace, brackets, quotes and angle brackets. */
+const URL_RE = /https?:\/\/[^\s<>()[\]{}"'`]+/i;
+/** Punctuation that ends a sentence rather than the URL. */
+const URL_TRAILING = /[.,;:!?*_~]+$/;
+
+/** The text with every code block and code span removed (for finding a URL outside code). */
+const withoutCode = (text: string): string => text.replace(FENCED, "\n").replace(INLINE_CODE, " ");
+
+/** The first http(s) URL outside code, or null. */
+export const firstUrl = (text: string): string | null => {
+  const match = URL_RE.exec(withoutCode(text));
+  if (match === null) return null;
+  const url = match[0].replace(URL_TRAILING, "");
+  return url.length > "https://".length ? url : null;
+};
+
+/** Markdown syntax dropped, whitespace folded; code blocks dropped, code spans keep their text. */
+export const plainText = (markdown: string): string =>
+  markdown
+    .replace(FENCED, "\n")
+    .replace(INLINE_CODE, (_all, _ticks: string, body: string) => body)
+    .replace(/<[^>\n]*>/g, " ")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[\^[^\]]*\]:?/g, "")
+    .replace(/^[ \t]*#{1,6}[ \t]+/gm, "")
+    .replace(/^[ \t]*>[ \t]?(\[![a-z]+\])?/gim, "")
+    .replace(/^[ \t]*([-*+]|\d+[.)])[ \t]+(\[[ xX]\][ \t]+)?/gm, "")
+    .replace(/^[ \t]*([-*_][ \t]*){3,}$/gm, "")
+    .replace(/^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(\|[ \t]*:?-{3,}:?[ \t]*)*\|?[ \t]*$/gm, "")
+    .replace(/\|/g, " ")
+    .replace(/(\*\*|__|~~)(?=\S)([\s\S]*?\S)\1/g, "$2")
+    .replace(/(^|[^\w*])[*_](?=\S)([^*_\n]*?\S)[*_](?![\w*])/g, "$1$2")
+    .replace(/\$\$[\s\S]*?\$\$/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/** Cut to `max` code points. */
+const cut = (text: string, max: number): string => {
+  const points = Array.from(text);
+  return points.length <= max ? text : points.slice(0, max).join("");
+};
+
+/** The first `TURN_RAIL_LABEL_WORDS` words of the prompt, for the tick's accessible name. */
+export const promptWords = (prompt: string): string => {
+  const words = prompt.trim().split(/\s+/).filter((word) => word.length > 0);
+  const head = words.slice(0, TURN_RAIL_LABEL_WORDS).join(" ");
+  return words.length > TURN_RAIL_LABEL_WORDS ? `${head}…` : head;
+};
+
+/** The reply's text parts joined (tool rows, reasoning and notices are not the reply). */
+const replyText = (turn: TurnView): string => {
+  let text = "";
+  for (const part of turn.parts) if (part.kind === "text") text += `${part.text}\n\n`;
+  return text;
+};
+
+/**
+ * The preview of one turn: the first URL outside code in the reply (else in the prompt), the
+ * reply as plain text (the prompt while there is no reply yet) cut to
+ * `TURN_RAIL_PREVIEW_MAX_CHARS`, and the prompt's first words.
+ */
+export const turnPreview = (turn: TurnView): { url: string | null; text: string; label: string } => {
+  const reply = replyText(turn);
+  const url = firstUrl(reply) ?? firstUrl(turn.userText);
+  const replyPlain = plainText(reply);
+  const text = cut(replyPlain.length > 0 ? replyPlain : plainText(turn.userText), TURN_RAIL_PREVIEW_MAX_CHARS);
+  return { url, text, label: promptWords(turn.userText) };
+};

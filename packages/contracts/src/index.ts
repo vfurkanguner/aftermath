@@ -16,3 +16,4 @@ export * from "./agent.js";
 export * from "./accounts.js";
 export * from "./notify.js";
 export * from "./settings.js";
+export * from "./bookmarks.js";

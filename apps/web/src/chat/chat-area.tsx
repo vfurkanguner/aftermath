@@ -9,6 +9,7 @@ import { useAgents, useProject, useThreadMeta } from "@/data/store";
 import { ChatHeader, type ReviewToggle } from "./chat-header";
 import { Composer, type DraftValues } from "./composer";
 import { TURN_SCROLL_CLASS, TurnList } from "./turn-list";
+import { TurnRail } from "./turn-rail/turn-rail";
 
 export function ChatArea({
   params,
@@ -96,6 +97,7 @@ export function ChatArea({
               visible={visible}
             />
           </ConversationContent>
+          <TurnRail threadId={threadId} visible={visible} />
           <ConversationScrollButton />
         </Conversation>
       )}

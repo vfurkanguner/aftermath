@@ -1,0 +1,38 @@
+import { memo } from "react";
+import { countTickRender } from "./diagnostics";
+
+/**
+ * One turn's tick (phase 10, spec §11.7). Memoised on its turn id and bookmark state only: the
+ * active state (`data-active`, `aria-current`) and the roving tab stop are flipped on the element
+ * by the rail, never through props, so scrolling re-renders no tick. Events are handled by the
+ * rail through delegation; the tick itself has no handlers.
+ */
+export const RailTick = memo(function RailTick({
+  turnId,
+  index,
+  label,
+  bookmarked,
+}: {
+  turnId: string;
+  index: number;
+  /** The prompt's first words. */
+  label: string;
+  bookmarked: boolean;
+}) {
+  countTickRender();
+  return (
+    <button
+      type="button"
+      data-testid="turn-rail-tick"
+      data-turn-id={turnId}
+      data-index={index}
+      data-bookmarked={bookmarked ? "true" : undefined}
+      tabIndex={-1}
+      aria-label={label.length > 0 ? `Turn ${index + 1}: ${label}` : `Turn ${index + 1}`}
+      aria-description={bookmarked ? "Bookmarked" : undefined}
+      className="turn-rail-tick"
+    >
+      <span className="turn-rail-tick-line" aria-hidden="true" />
+    </button>
+  );
+});
