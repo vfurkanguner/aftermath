@@ -25,7 +25,7 @@ import {
 } from "react";
 import { IMAGE_ACCEPT, uploadAttachment } from "@/chat/attachments";
 import { DiffCounts, MODE_LABEL } from "@/chat/chat-header";
-import { MessageResponse } from "@/components/ai-elements/message";
+import { RichMarkdown } from "@/markdown/rich-markdown";
 import { TextOnlyImage } from "@/media/agent-media";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -774,7 +774,13 @@ export function CardDrawer({
               {description.trim() === "" ? (
                 <span className="text-text-muted">No description</span>
               ) : (
-                <MessageResponse components={DESCRIPTION_COMPONENTS}>{description}</MessageResponse>
+                <RichMarkdown
+                  text={description}
+                  scopeId={`card-${cardId}`}
+                  streaming={false}
+                  variant="card"
+                  components={DESCRIPTION_COMPONENTS}
+                />
               )}
             </div>
           ) : (

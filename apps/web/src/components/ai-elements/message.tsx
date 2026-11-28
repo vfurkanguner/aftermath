@@ -316,11 +316,19 @@ export const MessageResponse = memo(
       {...props}
     />
   ),
+  // Identity checks only: RichMarkdown hands over module-level or memoised objects, so a turn
+  // whose own props did not change never re-renders (500-turn threads).
   (prevProps, nextProps) =>
     prevProps.children === nextProps.children &&
     prevProps.plugins === nextProps.plugins &&
     prevProps.components === nextProps.components &&
-    prevProps.remarkPlugins === nextProps.remarkPlugins
+    prevProps.remarkPlugins === nextProps.remarkPlugins &&
+    prevProps.remarkRehypeOptions === nextProps.remarkRehypeOptions &&
+    prevProps.isAnimating === nextProps.isAnimating &&
+    prevProps.animated === nextProps.animated &&
+    prevProps.controls === nextProps.controls &&
+    prevProps.allowedTags === nextProps.allowedTags &&
+    prevProps.className === nextProps.className
 );
 
 MessageResponse.displayName = "MessageResponse";

@@ -1,0 +1,56 @@
+/*
+ * Rich markdown (phase 10): what Streamdown's own classes leave to the app. Wide content
+ * (tables, display math, diagrams) scrolls inside the message column instead of widening it;
+ * links use the §7.8 `link` token (R17, P10-R3: `--link`, defined by T4 in styles.css).
+ */
+
+.am-md {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Tables: Streamdown's wrapper holds an `overflow-x: auto` box; keep the wrapper itself narrow. */
+.am-md [data-streamdown="table-wrapper"] {
+  min-width: 0;
+  max-width: 100%;
+}
+.am-md [data-streamdown="table-wrapper"] > div:last-child {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+/* Display math scrolls sideways; inline math never wraps mid-formula. */
+.am-md .katex-display {
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-block: 0.25em;
+}
+
+/* Task lists are a read-only view (remark-gfm marks them disabled; no pointer either). */
+.am-md input[type="checkbox"] {
+  pointer-events: none;
+}
+
+/* Links: Streamdown's link-safety buttons and the in-page footnote anchors alike. */
+.am-md a,
+.am-md [data-streamdown="link"] {
+  color: var(--link);
+}
+
+/* Diagrams: never wider than the column; a wide one scrolls. */
+.am-mermaid-svg {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.am-mermaid-svg svg {
+  max-width: 100%;
+  height: auto;
+}
+
+/* Footnotes read as a quiet appendix to the message. */
+.am-md section[data-footnotes] {
+  margin-top: 1rem;
+  font-size: 0.875em;
+  color: var(--color-text-muted);
+}

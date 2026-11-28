@@ -1,0 +1,118 @@
+import { code } from "@streamdown/code";
+import { memo, useMemo } from "react";
+import { defaultRemarkPlugins } from "streamdown";
+import type { Components, ControlsConfig, PluginConfig, StreamdownProps } from "streamdown";
+import { MessageResponse } from "@/components/ai-elements/message";
+import { motionAllowed } from "@/motion/reduced";
+import { cn } from "@/lib/utils";
+import { ALERT_ALLOWED_TAGS, AlertDiv, remarkAlerts } from "./alerts";
+import { STREAM_FADE_ENABLED } from "./constants";
+import { MarkdownLink, MarkdownSection, useFootnoteOptions } from "./footnotes";
+import { needsMath, needsMermaid, useMathPlugin, useMermaidPlugin } from "./lazy";
+import { MarkdownCode, MermaidScopeContext } from "./mermaid-block";
+import "./markdown.css";
+
+/*
+ * The one entry point for agent-authored markdown (turn text, reasoning, card descriptions):
+ * Streamdown with GitHub alerts, per-message footnotes, KaTeX math and mermaid diagrams. Math and
+ * diagrams load lazily, only for a message that has them. Every object handed to Streamdown is
+ * module-level or memoised, so a 500-turn thread never rebuilds a processor or re-renders a turn
+ * that did not change. Controls are copy-only: a download is a blob anchor that would reach
+ * Electron's download path.
+ */
+
+type PluggableList = NonNullable<StreamdownProps["remarkPlugins"]>;
+
+export interface RichMarkdownProps {
+  text: string;
+  /** Unique per rendered message (footnote ids are prefixed with it). */
+  scopeId: string;
+  /** True while the message's turn is open: no diagram renders, Streamdown completes partial syntax. */
+  streaming: boolean;
+  variant: "turn" | "reasoning" | "card";
+  components?: Components;
+  remarkPlugins?: PluggableList;
+}
+
+const CONTROLS: ControlsConfig = {
+  table: { copy: true, download: false, fullscreen: true },
+  code: { copy: true, download: false },
+  mermaid: { copy: true, download: false, fullscreen: true, panZoom: true },
+  image: { download: false },
+};
+
+const BASE_COMPONENTS: Components = {
+  a: MarkdownLink,
+  code: MarkdownCode,
+  div: AlertDiv,
+  section: MarkdownSection,
+};
+
+const DEFAULT_REMARK = Object.values(defaultRemarkPlugins);
+
+/** One extended list per caller list (callers pass module-level arrays), so identity is stable. */
+const withAlerts = new WeakMap<PluggableList, PluggableList>();
+const remarkFor = (list: PluggableList | undefined): PluggableList => {
+  const base = list ?? DEFAULT_REMARK;
+  let extended = withAlerts.get(base);
+  if (extended === undefined) {
+    extended = [...base, remarkAlerts];
+    withAlerts.set(base, extended);
+  }
+  return extended;
+};
+
+/** One merged map per caller map (callers pass module-level objects). */
+const mergedComponents = new WeakMap<Components, Components>();
+const componentsFor = (extra: Components | undefined): Components => {
+  if (extra === undefined) return BASE_COMPONENTS;
+  let merged = mergedComponents.get(extra);
+  if (merged === undefined) {
+    merged = { ...BASE_COMPONENTS, ...extra };
+    mergedComponents.set(extra, merged);
+  }
+  return merged;
+};
+
+/** One plugin object per loaded state (code alone, + math), shared by every message. */
+const PLUGINS_CODE: PluginConfig = { code };
+let pluginsWithMath: { math: NonNullable<PluginConfig["math"]>; plugins: PluginConfig } | null = null;
+const pluginsFor = (math: PluginConfig["math"]): PluginConfig => {
+  if (math === undefined) return PLUGINS_CODE;
+  if (pluginsWithMath?.math !== math) pluginsWithMath = { math, plugins: { code, math } };
+  return pluginsWithMath.plugins;
+};
+
+const VARIANT_CLASS: Record<RichMarkdownProps["variant"], string | undefined> = {
+  turn: undefined,
+  reasoning: "am-md-reasoning",
+  card: "am-md-card",
+};
+
+function RichMarkdownImpl({ text, scopeId, streaming, variant, components, remarkPlugins }: RichMarkdownProps) {
+  const math = useMathPlugin(needsMath(text));
+  const mermaid = useMermaidPlugin(needsMermaid(text));
+  const remarkRehypeOptions = useFootnoteOptions(scopeId, text);
+  const mermaidScope = useMemo(() => ({ streaming, plugin: mermaid }), [streaming, mermaid]);
+  return (
+    <MermaidScopeContext.Provider value={mermaidScope}>
+      <MessageResponse
+        data-md-root=""
+        className={cn("am-md", VARIANT_CLASS[variant])}
+        plugins={pluginsFor(math)}
+        components={componentsFor(components)}
+        remarkPlugins={remarkFor(remarkPlugins)}
+        remarkRehypeOptions={remarkRehypeOptions}
+        allowedTags={ALERT_ALLOWED_TAGS}
+        controls={CONTROLS}
+        isAnimating={streaming}
+        animated={STREAM_FADE_ENABLED && motionAllowed()}
+      >
+        {text}
+      </MessageResponse>
+    </MermaidScopeContext.Provider>
+  );
+}
+
+/** Agent-authored markdown. Re-renders only when one of its own props changed. */
+export const RichMarkdown = memo(RichMarkdownImpl);

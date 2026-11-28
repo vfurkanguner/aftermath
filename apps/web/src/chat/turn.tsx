@@ -1,10 +1,9 @@
 import { Loader } from "@/components/ai-elements/loader";
-import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
+import { Message, MessageContent } from "@/components/ai-elements/message";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
 import type { MediaSource, StoredAttachmentRef } from "@aftermath/contracts";
 import type { PartView, TurnState, TurnView } from "@/data/thread-view";
 import { memo, useMemo, useState } from "react";
-import { code } from "@streamdown/code";
 import { AgentImage, agentTextRemarkPlugins, AgentMediaProvider, AgentMediaStrip } from "@/media/agent-media";
 import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
 import { MediaView } from "@/media/media-view";
@@ -15,6 +14,7 @@ import { ApprovalCard } from "./approval-card";
 import { requestSandboxToggle } from "./sandbox-toggle";
 import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
 import { schedulePreloadHighlighter } from "./highlighter-preload";
+import { RichMarkdown } from "@/markdown/rich-markdown";
 import { ToolRow } from "./tool-row";
 import { TurnUsage } from "./turn-usage";
 
@@ -24,7 +24,6 @@ schedulePreloadHighlighter();
 const turnRenders = new Map<string, number>();
 export const turnRenderDiagnostics = (): number[] => [...turnRenders.values()];
 
-const streamdownPlugins = { code };
 /** An image in agent text renders through the grant path, never as a raw `<img src>`. */
 const agentImages = { img: AgentImage };
 
@@ -55,7 +54,7 @@ function UserAttachment({ attachment }: { attachment: StoredAttachmentRef }) {
   );
 }
 
-function ReasoningPart({ text, streaming }: { text: string; streaming: boolean }) {
+function ReasoningPart({ text, streaming, scopeId, turnOpen }: { text: string; streaming: boolean; scopeId: string; turnOpen: boolean }) {
   // Frozen at mount: AI Elements auto-closes only while defaultOpen is true,
   // so a block that streamed live collapses once, and a historical one starts closed.
   const [openAtMount] = useState(streaming);
@@ -63,7 +62,9 @@ function ReasoningPart({ text, streaming }: { text: string; streaming: boolean }
     <div data-testid="reasoning">
       <Reasoning isStreaming={streaming} defaultOpen={openAtMount}>
         <ReasoningTrigger />
-        <ReasoningContent>{text}</ReasoningContent>
+        <ReasoningContent scopeId={scopeId} streaming={turnOpen}>
+          {text}
+        </ReasoningContent>
       </Reasoning>
     </div>
   );
@@ -121,30 +122,42 @@ function TurnError({ threadId, turn }: { threadId: string; turn: TurnView }) {
 
 const Part = memo(function Part({
   threadId,
+  turnId,
   part,
   streaming,
   agentLabel,
   turnState,
 }: {
   threadId: string;
+  turnId: string;
   part: PartView;
+  /** This part is the one still receiving deltas. */
   streaming: boolean;
   agentLabel: string;
   turnState: TurnState;
 }) {
+  // Rich markdown waits for the whole turn (no diagram renders until it ends), not just this part.
+  const turnOpen = turnState === "running";
   switch (part.kind) {
     case "text":
       return (
         // Not resolved while its own text still streams, so a half-typed path is never requested.
         <AgentMediaProvider threadId={threadId} resolve={!streaming}>
-          <MessageResponse plugins={streamdownPlugins} components={agentImages} remarkPlugins={agentTextRemarkPlugins}>
-            {part.text}
-          </MessageResponse>
+          <RichMarkdown
+            text={part.text}
+            scopeId={`${turnId}-${part.partId}`}
+            streaming={turnOpen}
+            variant="turn"
+            components={agentImages}
+            remarkPlugins={agentTextRemarkPlugins}
+          />
           <AgentMediaStrip text={part.text} />
         </AgentMediaProvider>
       );
     case "reasoning":
-      return <ReasoningPart text={part.text} streaming={streaming} />;
+      return (
+        <ReasoningPart text={part.text} streaming={streaming} scopeId={`${turnId}-${part.partId}`} turnOpen={turnOpen} />
+      );
     case "tool":
       return <ToolRow part={part} />;
     case "approval":
@@ -204,6 +217,7 @@ function TurnImpl({ threadId, turn, agentLabel }: TurnProps) {
             <Part
               key={partKey(part)}
               threadId={threadId}
+              turnId={turn.turnId}
               part={part}
               streaming={running && i === lastIndex}
               agentLabel={agentLabel}

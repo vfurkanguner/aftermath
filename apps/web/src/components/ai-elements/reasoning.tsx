@@ -10,8 +10,8 @@ import { cn } from "@/lib/utils";
 import { BrainIcon, ChevronDownIcon } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 import { createContext, memo, useContext, useEffect, useState } from "react";
-import { Streamdown } from "streamdown";
 import { TextOnlyImage } from "@/media/agent-media";
+import { RichMarkdown } from "@/markdown/rich-markdown";
 import { Shimmer } from "./shimmer";
 
 /** Reasoning never loads an image: it renders as text (alt plus the url). */
@@ -162,10 +162,14 @@ export type ReasoningContentProps = ComponentProps<
   typeof CollapsibleContent
 > & {
   children: string;
+  /** Unique per rendered reasoning block (its footnote ids are prefixed with it). */
+  scopeId: string;
+  /** True while the turn is open. */
+  streaming: boolean;
 };
 
 export const ReasoningContent = memo(
-  ({ className, children, ...props }: ReasoningContentProps) => (
+  ({ className, children, scopeId, streaming, ...props }: ReasoningContentProps) => (
     <CollapsibleContent
       className={cn(
         "mt-4 text-sm",
@@ -174,7 +178,13 @@ export const ReasoningContent = memo(
       )}
       {...props}
     >
-      <Streamdown components={reasoningComponents}>{children}</Streamdown>
+      <RichMarkdown
+        text={children}
+        scopeId={scopeId}
+        streaming={streaming}
+        variant="reasoning"
+        components={reasoningComponents}
+      />
     </CollapsibleContent>
   )
 );
