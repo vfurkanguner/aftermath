@@ -123,6 +123,12 @@ export const BoardCard = Schema.Struct({
    * `turn-failed` (e.g. `account-login-required`), read from the card thread; null otherwise.
    */
   failureReason: Schema.NullOr(Schema.Literals(TURN_FAILURE_REASONS)),
+  /**
+   * With the `queued` badge only: why the run is not being started. `account-login`: the card's
+   * account needs login, so its queued runs wait until the account's status changes (shown as
+   * "Waiting for account login"). Null otherwise.
+   */
+  waitingFor: Schema.NullOr(Schema.Literals(["account-login"])),
   /** 1-based; only with the `queued` badge. */
   queuePosition: Schema.NullOr(PositiveInt),
   /** Only while `starting`, or `queued` within its undo window. */

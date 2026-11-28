@@ -102,6 +102,9 @@ const MODEL_UNAVAILABLE = "The card's agent or model is not available.";
 const ATTACHMENT_FAILURE = "An image of the card could not be sent.";
 /** A run that failed `account-login-required`: the card's red badge (spec §10.6). */
 export const ACCOUNT_LOGIN_LAST_ERROR = "Account needs login";
+/** The account watch's first restart delay after a failure; doubled up to the max (review I2). */
+const ACCOUNT_WATCH_RESTART_MS = 1_000;
+const ACCOUNT_WATCH_RESTART_MAX_MS = 30_000;
 /** The card's account is removed (or not of its agent's kind): no thread is made for it. */
 const ACCOUNT_UNAVAILABLE = "The card's account is not available.";
 /** Shown (from memory) while a run's end could not be saved yet. */
@@ -166,6 +169,11 @@ export interface KanbanEngineShape {
   /** A subscription to board change signals (project ids, or `ALL_PROJECTS`). */
   readonly subscribe: Effect.Effect<PubSub.Subscription<string>, never, Scope.Scope>;
   readonly liveRunOf: (cardId: string) => LiveRun | undefined;
+  /**
+   * Why a queued run of the card is not being started, or null: `account-login` while its
+   * account needs login (T9 M1; the board shows it as `BoardCard.waitingFor`).
+   */
+  readonly waitingForOf: (cardId: string) => "account-login" | null;
   /** A run end the DB refused, still being re-written: the card shows `failed`. */
   readonly unsavedEndOf: (cardId: string) => string | undefined;
   readonly usedSlots: () => number;
@@ -1297,8 +1305,31 @@ export const kanbanEngineLayer = Layer.effect(
       );
 
     yield* Effect.forkScoped(Stream.runForEach(chat.activity, onActivity));
-    // An account's status changed (a login fixed, say): runs waiting on it may start now.
-    yield* Effect.forkScoped(Stream.runForEach(accounts.changes, () => promote));
+    /**
+     * An account's status changed (a login fixed, say): runs waiting on it may start now, and
+     * every board's "waiting for login" hints are re-read. A failed step is logged and skipped;
+     * a failed watch restarts after a bounded, doubling delay, so blocked cards never strand.
+     */
+    const onAccountsChanged = promote.pipe(
+      Effect.andThen(PubSub.publish(signals, ALL_PROJECTS)),
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log("card account promote failed"),
+      ),
+    );
+    const watchAccounts = (restartMs: number): Effect.Effect<void> =>
+      Stream.runForEach(accounts.changes, () => onAccountsChanged).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.failCause(cause)
+            : log(`card account watch failed; restarting in ${restartMs} ms`).pipe(
+                Effect.andThen(Effect.sleep(Duration.millis(restartMs))),
+                Effect.andThen(
+                  Effect.suspend(() => watchAccounts(Math.min(restartMs * 2, ACCOUNT_WATCH_RESTART_MAX_MS))),
+                ),
+              ),
+        ),
+      );
+    yield* Effect.forkScoped(watchAccounts(ACCOUNT_WATCH_RESTART_MS));
 
     return KanbanEngine.of({
       withProject,
@@ -1306,6 +1337,10 @@ export const kanbanEngineLayer = Layer.effect(
       changed,
       subscribe: PubSub.subscribe(signals),
       liveRunOf,
+      waitingForOf: (cardId) => {
+        const run = liveRunOf(cardId);
+        return run !== undefined && run.phase === "queued" && accountBlocked(run.accountId) ? "account-login" : null;
+      },
       unsavedEndOf: (cardId) => unsaved.get(cardId),
       usedSlots,
       maxRunning: () => maxRunning,

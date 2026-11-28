@@ -23,21 +23,24 @@ if (parentPort === undefined) {
 const POST_FLUSH_MS = 100;
 const EXIT_FAILED = 1;
 const decodeConfig = Schema.decodeUnknownOption(SERVER_CONFIG);
-/** Shell messages kept until the notifier listens (the main sends its window state on ready). */
+/** Shell messages kept until the notifier listens (the newest ones; window state is latest-wins). */
 const EARLY_MESSAGES_MAX = 16;
 
 /**
  * The parent port as the shell port sees it, listening from right after the config message: the
  * main posts its window state as soon as the server reports ready, possibly before the notifier's
- * listener is attached, so messages that arrive with no listener are kept (at most
- * `EARLY_MESSAGES_MAX`) and handed to the first listener. After that, only live listeners hear.
+ * listener is attached, so messages that arrive with no listener are kept (the newest
+ * `EARLY_MESSAGES_MAX`: an overflow drops the oldest) and handed to the first listener. After
+ * that, only live listeners hear.
  */
 const bufferedPort = (port: ParentPort): ParentPortLike => {
   const listeners = new Set<MessageListener>();
   let early: Array<{ data: unknown }> | null = [];
   port.on("message", (event) => {
     if (listeners.size === 0) {
-      if (early !== null && early.length < EARLY_MESSAGES_MAX) early.push(event);
+      if (early === null) return;
+      early.push(event);
+      if (early.length > EARLY_MESSAGES_MAX) early.shift();
       return;
     }
     for (const listener of [...listeners]) listener(event);

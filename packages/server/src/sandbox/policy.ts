@@ -128,7 +128,7 @@ const VAR_ROOTS = ["/var", "/private/var"] as const;
  * since APFS treats `.CLAUDE` and `.claude` as one name even where no realpath resolves. On a
  * case-sensitive volume this can only refuse more, never less.
  */
-const fold = (path: string): string =>
+export const fold = (path: string): string =>
   path
     .normalize("NFKC")
     .toUpperCase()

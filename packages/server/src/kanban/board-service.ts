@@ -34,6 +34,7 @@ import { lstat } from "node:fs/promises";
 import { Cause, Context, Duration, Effect, Exit, Layer, Option, PubSub, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { AccountService } from "../accounts/account-service.js";
+import { resolveAccountFor } from "../accounts/resolve.js";
 import { AgentRegistry } from "../agents/registry.js";
 import { ChatService } from "../chat/chat-service.js";
 import { makeTimingRing, ThreadHub } from "../chat/hub.js";
@@ -155,12 +156,7 @@ export const boardServiceLayer = (
      * kind; the settings' default of that kind when none is given.
      */
     const cardAccount = (agent: AgentId, accountId: string | undefined) =>
-      Effect.gen(function* () {
-        if (accountId === undefined) return (yield* accounts.defaultFor(agent)).id;
-        const account = yield* accounts.get(accountId);
-        if (account.kind !== agent) return yield* Effect.fail(new AccountInvalid({ reason: "kind" }));
-        return (yield* accounts.contextFor(accountId)).id;
-      });
+      resolveAccountFor(accounts, agent, accountId);
     const snapshotTiming = makeTimingRing();
     const removeHoldMs = opts.removeHoldMs;
     let watchers = 0;
@@ -235,6 +231,7 @@ export const boardServiceLayer = (
         worktree: worktreeStateOf(card, worktree),
         badge,
         failureReason: badge === "failed" ? (failureReasons.get(card.id) ?? null) : null,
+        waitingFor: badge === "queued" ? engine.waitingForOf(card.id) : null,
         queuePosition: badge === "queued" ? queuePosition : null,
         undoRunId: inWindow ? live.id : null,
         undoRemainingMs: inWindow ? Math.max(0, Math.round((live.startsAtMs ?? nowMs) - nowMs)) : null,

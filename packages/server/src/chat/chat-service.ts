@@ -8,7 +8,7 @@ import { performance } from "node:perf_hooks";
 import { LOGIN_REQUIRED_MESSAGE, SANDBOX_UNAVAILABLE_MESSAGE } from "@aftermath/agent-claude";
 import {
   type AccountContext,
-  AccountInvalid,
+  type AccountInvalid,
   type AccountNotFound,
   type AgentError,
   type AttachmentRejected,
@@ -39,6 +39,7 @@ import {
 import { Cause, Context, Deferred, Effect, Exit, FiberSet, Layer, Option, PubSub, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { AccountService } from "../accounts/account-service.js";
+import { resolveAccountFor } from "../accounts/resolve.js";
 import { AgentRegistry } from "../agents/registry.js";
 import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
@@ -47,7 +48,7 @@ import * as Worktrees from "../db/worktrees.js";
 import { resolveGitBinary } from "../git/binary.js";
 import { gitBaseEnv } from "../git/env.js";
 import { AttachmentStore } from "../media/attachment-store.js";
-import { realpathCached, sandboxPolicyFor } from "../sandbox/policy.js";
+import { fold, realpathCached, sandboxPolicyFor } from "../sandbox/policy.js";
 import { SettingsService } from "../settings/settings-service.js";
 import { UsageService } from "../usage/usage-service.js";
 import { excludedFor, workdirFor } from "../workdir.js";
@@ -82,9 +83,15 @@ export const ACCOUNT_REMOVED_MESSAGE = "This thread's account was removed.";
  * the same fixed text as the adapter's own refusal, so either refusal reads the same.
  */
 export const TEST_API_DEFAULT_ACCOUNT_MESSAGE = "The test API mode never runs the default account";
+/**
+ * An unsandboxed thread whose folder (or an extra write path) holds an account's config folder:
+ * still refused (R9-1, `sandbox-unavailable`), but turning the sandbox off cannot fix it, so the
+ * text says what does.
+ */
+export const ACCOUNT_DIR_IN_FOLDER_MESSAGE = "This thread's folder holds an account's config folder.";
 /** `git rev-parse --git-common-dir` of a worktree: one short local call, cached per worktree row. */
 const GIT_COMMON_DIR_TIMEOUT_MS = 10_000;
-/** Worktree rows whose git common dir is remembered (one per card worktree; oldest dropped first). */
+/** Projects whose repo's git common dir is remembered (oldest dropped first). */
 const GIT_COMMON_DIRS_MAX = 512;
 
 /** Who started a turn: the owner's own message, or the kanban engine for a card run. */
@@ -328,20 +335,37 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
 
     const setupTiming = makeTimingRing();
     const callsByAccount = new Map<string, number>();
-    /** Worktree row id → its git common dir (realpath); a row's repo never changes. */
-    const commonDirs = new Map<string, string>();
-    const gitCommonDirFor = (rowId: string, worktree: string) =>
+    /**
+     * Project id → the project repo's git common dir (realpath), asked of the stored project
+     * root once per process. It is the only common dir a worktree turn may ever write to.
+     */
+    const projectCommonDirs = new Map<string, string>();
+    const projectCommonDirFor = (projectId: string, root: string) =>
       Effect.gen(function* () {
-        const known = commonDirs.get(rowId);
+        const known = projectCommonDirs.get(projectId);
         if (known !== undefined) return known;
-        const dir = yield* gitCommonDirOf(worktree);
+        const dir = yield* gitCommonDirOf(root);
         if (dir === null) return null;
-        if (commonDirs.size >= GIT_COMMON_DIRS_MAX) {
-          const oldest = commonDirs.keys().next().value;
-          if (oldest !== undefined) commonDirs.delete(oldest);
+        if (projectCommonDirs.size >= GIT_COMMON_DIRS_MAX) {
+          const oldest = projectCommonDirs.keys().next().value;
+          if (oldest !== undefined) projectCommonDirs.delete(oldest);
         }
-        commonDirs.set(rowId, dir);
+        projectCommonDirs.set(projectId, dir);
         return dir;
+      });
+    /**
+     * A worktree's git common dir, checked (review I1): the worktree's own `.git` pointer and its
+     * gitdir's `commondir` file sit inside the turn's writable cwd, so a sandboxed command could
+     * point them at another repository. The worktree's answer is asked afresh on every attempt
+     * and accepted only when it is, canonically (native realpath, case- and Unicode-folded), the
+     * project repo's own common dir; anything else is null (the turn ends `sandbox-unavailable`).
+     */
+    const verifiedCommonDir = (projectId: string, root: string, worktree: string) =>
+      Effect.gen(function* () {
+        const project = yield* projectCommonDirFor(projectId, root);
+        if (project === null) return null;
+        const own = yield* gitCommonDirOf(worktree);
+        return own !== null && fold(own) === fold(project) ? project : null;
       });
 
     const turns = new Map<string, RunningTurn>();
@@ -468,24 +492,28 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
        */
       const setup = (cwd: string, excluded: ReadonlyArray<string>) =>
         Effect.gen(function* () {
-          // A worktree thread's git common dir (a cached git call, outside the timed setup).
-          let commonDir: string | null = null;
-          if (thread.sandbox !== "off") {
-            const worktree = yield* Worktrees.byThread(threadId).pipe(withDb);
-            if (Option.isSome(worktree)) {
-              commonDir = yield* gitCommonDirFor(worktree.value.id, worktree.value.path);
-              if (commonDir === null) {
-                yield* log(`turn ${turnId} sandbox refused (git common dir)`);
-                return { ok: false as const, terminal: failedWith("sandbox-unavailable", SANDBOX_UNAVAILABLE_MESSAGE, thread.accountId) };
-              }
-            }
-          }
+          // Timed from here (review M2): the worktree's checked git common dir is part of setup.
           const started = performance.now();
           const done = <A>(value: A) =>
             Effect.sync(() => {
               setupTiming.record(performance.now() - started);
               return value;
             });
+          // A worktree thread's git common dir: the project repo's, checked against the worktree.
+          let commonDir: string | null = null;
+          if (thread.sandbox !== "off") {
+            const worktree = yield* Worktrees.byThread(threadId).pipe(withDb);
+            if (Option.isSome(worktree)) {
+              commonDir = yield* verifiedCommonDir(thread.projectId, project.path, worktree.value.path);
+              if (commonDir === null) {
+                yield* log(`turn ${turnId} sandbox refused (git common dir)`);
+                return yield* done({
+                  ok: false as const,
+                  terminal: failedWith("sandbox-unavailable", SANDBOX_UNAVAILABLE_MESSAGE, thread.accountId),
+                });
+              }
+            }
+          }
           const account = yield* accounts.contextFor(thread.accountId).pipe(Effect.option);
           if (Option.isNone(account)) {
             // Removed (or, never expected, gone): no fallback to any other account.
@@ -505,9 +533,10 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           const cwdRoots = commonDir === null ? [realCwd] : [realCwd, commonDir];
           if (accounts.accountDirConflicts(account.value.id, { cwdRoots, extraWritePaths: prefs.extraWritePaths })) {
             yield* log(`turn ${turnId} sandbox refused (account dir)`);
+            const message = thread.sandbox === "off" ? ACCOUNT_DIR_IN_FOLDER_MESSAGE : SANDBOX_UNAVAILABLE_MESSAGE;
             return yield* done({
               ok: false as const,
-              terminal: failedWith("sandbox-unavailable", SANDBOX_UNAVAILABLE_MESSAGE, account.value.id),
+              terminal: failedWith("sandbox-unavailable", message, account.value.id),
             });
           }
           let sandbox: SandboxPolicy | null = null;
@@ -773,6 +802,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         }),
         Effect.ensuring(
           Effect.suspend(() => {
+            // Whatever the path (a DB defect skips `markAccount`): the registry never keeps this
+            // turn's credential warning (taking it again after `markAccount` is a no-op).
+            registry.takeCredentialWarning(turnId);
             if (shuttingDown) {
               if (turns.get(threadId) === turn) turns.delete(threadId);
               return Effect.void;
@@ -923,12 +955,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
      * the row by id: every turn resolves it again, so a later removal is seen.
      */
     const accountFor = (agent: AgentId, accountId: string | undefined) =>
-      Effect.gen(function* () {
-        if (accountId === undefined) return (yield* accounts.defaultFor(agent)).id;
-        const account = yield* accounts.get(accountId);
-        if (account.kind !== agent) return yield* Effect.fail(new AccountInvalid({ reason: "kind" }));
-        return (yield* accounts.contextFor(accountId)).id;
-      });
+      resolveAccountFor(accounts, agent, accountId);
 
     const insertThread = (
       p: Omit<Parameters<ChatServiceShape["createThreadInternal"]>[0], "accountId"> & {
