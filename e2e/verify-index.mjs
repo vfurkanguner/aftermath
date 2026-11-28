@@ -3,7 +3,7 @@
 // `index verified: <n> files, <phases> phases, <tests> tests`.
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { homedir, tmpdir, userInfo } from "node:os";
+import { homedir, hostname, tmpdir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -21,8 +21,9 @@ const OPEN_DEPENDENCIES = JSON.parse(readFileSync(join(here, "helpers", "phases.
 
 /**
  * I5: the owner's identity must never reach a committed artifact (the writers redact it). Derived
- * here at verify time, never written into the repo: the login name as a whole word, the home
- * directory, this machine's temp dir in both spellings, and any per-user temp root.
+ * here at verify time, never written into the repo: the login name as a whole token, the host
+ * name, the home directory and this machine's temp dir (each plain and URL-encoded, both
+ * spellings), and any per-user temp root.
  */
 const realpathOr = (p) => {
   try {
@@ -32,12 +33,19 @@ const realpathOr = (p) => {
   }
 };
 const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** A path plain and URL-encoded (`/` → `%2F`), the spellings `report.ts` `redactArtifactText` replaces. */
+const pathSpellings = (p) => [p, encodeURIComponent(p)];
+/** A name as a whole token: no letter or digit on either side (`\b` misses `<name>_x`). */
+const wholeToken = (s, flags = "") => new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(s)}(?![A-Za-z0-9])`, flags);
 const IDENTITY_PATTERNS = [
-  ...new Set([homedir(), realpathOr(homedir()), tmpdir(), realpathOr(tmpdir())].filter((p) => p.length > 1)),
-].map((p) => ({ what: "a home or temp path", re: new RegExp(escapeRegExp(p)) }));
-IDENTITY_PATTERNS.push({ what: "a per-user temp root", re: /\/var\/folders\// });
+  ...new Set([homedir(), realpathOr(homedir()), tmpdir(), realpathOr(tmpdir())].filter((p) => p.length > 1).flatMap(pathSpellings)),
+].map((p) => ({ what: "a home or temp path", re: new RegExp(escapeRegExp(p), "i") }));
+IDENTITY_PATTERNS.push({ what: "a per-user temp root", re: /\/var\/folders\/|%2Fvar%2Ffolders%2F/i });
 const ownerName = userInfo().username;
-if (ownerName.length > 0) IDENTITY_PATTERNS.push({ what: "the owner's login name", re: new RegExp(`\\b${escapeRegExp(ownerName)}\\b`) });
+if (ownerName.length > 0) IDENTITY_PATTERNS.push({ what: "the owner's login name", re: wholeToken(ownerName) });
+for (const h of new Set([hostname(), hostname().split(".")[0] ?? ""])) {
+  if (h.length > 1) IDENTITY_PATTERNS.push({ what: "the machine's host name", re: wholeToken(h, "i") });
+}
 
 /**
  * What must never be in an artifact. Plain "token" is NOT an offence: usage evidence counts tokens and

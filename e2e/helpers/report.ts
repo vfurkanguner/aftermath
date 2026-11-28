@@ -9,7 +9,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { homedir, tmpdir, userInfo } from "node:os";
+import { homedir, hostname, tmpdir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test as playwrightTest, type Page } from "@playwright/test";
@@ -51,9 +51,22 @@ function pendingDependenciesOfCurrentTest(): string[] {
 }
 
 /** I5: what replaces the owner's identity in a committed artifact. */
-export const REDACTED = { tmp: "<tmp>", varFolders: "<var-folders>", home: "<home>", user: "<user>" } as const;
+export const REDACTED = { tmp: "<tmp>", varFolders: "<var-folders>", home: "<home>", user: "<user>", host: "<host>" } as const;
 /** Any macOS per-user temp root (`/var/folders/<xx>/<id>`), with or without `/private`. */
 const VAR_FOLDERS = /(?:\/private)?\/var\/folders\/[^/\s"'<>]+\/[^/\s"'<>]+/g;
+/** The same root URL-encoded (`%2Fvar%2Ffolders%2F…`), as a `file:` URL or a query parameter carries it. */
+const VAR_FOLDERS_ENCODED = /(?:%2Fprivate)?%2Fvar%2Ffolders%2F[^%\s"'<>/]+%2F[^%\s"'<>/]+/gi;
+/**
+ * A name as a whole token: no letter or digit on either side. `\b` would miss `<user>_x`
+ * (underscore is a word character), so the boundary is spelled out.
+ */
+const wholeToken = (s: string, flags: string): RegExp =>
+  new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(s)}(?![A-Za-z0-9])`, flags);
+/** A path in every spelling an artifact can carry it: plain and URL-encoded (`/` → `%2F`, either case). */
+const pathSpellings = (p: string): string[] => {
+  const encoded = encodeURIComponent(p);
+  return [...new Set([p, encoded, encoded.replace(/%2F/g, "%2f")])];
+};
 const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const realpathOr = (p: string): string => {
   try {
@@ -65,17 +78,21 @@ const realpathOr = (p: string): string => {
 
 /**
  * I5: an artifact is redacted when it is written, never after: this run's temp dir (both spellings),
- * any other per-user temp root, the owner's home and the owner's login name (as a whole word)
- * become stable placeholders. `verify-index.mjs` fails on any of them that is left.
+ * any other per-user temp root, the owner's home (each plain and URL-encoded), the machine's host
+ * name and the owner's login name (as a whole token, `_` included as a boundary) become stable
+ * placeholders. `verify-index.mjs` fails on any of them that is left.
  */
 export function redactArtifactText(text: string): string {
-  const tmps = [...new Set([realpathOr(tmpdir()), tmpdir(), `/private${tmpdir()}`])].sort((a, b) => b.length - a.length);
+  const byLength = (list: string[]): string[] => [...new Set(list)].sort((a, b) => b.length - a.length);
+  const tmps = byLength([realpathOr(tmpdir()), tmpdir(), `/private${tmpdir()}`].flatMap(pathSpellings));
   let out = text;
   for (const t of tmps) out = out.split(t).join(REDACTED.tmp);
-  out = out.replace(VAR_FOLDERS, REDACTED.varFolders);
-  for (const h of [...new Set([realpathOr(homedir()), homedir()])].sort((a, b) => b.length - a.length)) out = out.split(h).join(REDACTED.home);
+  out = out.replace(VAR_FOLDERS, REDACTED.varFolders).replace(VAR_FOLDERS_ENCODED, REDACTED.varFolders);
+  for (const h of byLength([realpathOr(homedir()), homedir()].flatMap(pathSpellings))) out = out.split(h).join(REDACTED.home);
+  const host = hostname();
+  for (const h of byLength([host, host.split(".")[0] ?? ""].filter((h) => h.length > 1))) out = out.replace(wholeToken(h, "gi"), REDACTED.host);
   const user = userInfo().username;
-  if (user.length > 0) out = out.replace(new RegExp(`\\b${escapeRegExp(user)}\\b`, "g"), REDACTED.user);
+  if (user.length > 0) out = out.replace(wholeToken(user, "g"), REDACTED.user);
   return out;
 }
 
