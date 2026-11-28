@@ -110,29 +110,25 @@ type ListProps = {
   threadId: string;
   agentLabel: string;
   turns: TurnView[];
+  /** Virtual mode: only the turns near the viewport are mounted, each absolutely placed. */
+  virtual: boolean;
   visible: boolean;
   ctx: StickContext;
   kept: RefObject<KeptScroll | null>;
 };
 
-/** Every turn, in flow (threads under `VIRTUALIZE_MIN_TURNS` turns). */
-function PlainTurns({ threadId, agentLabel, turns, visible, ctx, kept }: ListProps) {
-  // Following the bottom on a re-show is left to `use-stick-to-bottom`, as before.
-  useReshow(ctx, visible, kept, () => {});
-  return useMemo(
-    () => (
-      <>
-        {turns.map((turn) => (
-          <Turn key={turn.turnId} threadId={threadId} turn={turn} agentLabel={agentLabel} />
-        ))}
-      </>
-    ),
-    [turns, threadId, agentLabel],
-  );
-}
-
-/** Only the turns near the viewport, plus the last (possibly running) one. */
-function VirtualTurns({ threadId, agentLabel, turns, visible, ctx, kept }: ListProps) {
+/**
+ * Every thread's turns, through this one component in both modes (Phase 8, M9). Under
+ * `VIRTUALIZE_MIN_TURNS` turns every turn is mounted in flow; from there on only the turns near
+ * the viewport, plus the last (possibly running) one, with the wrapper's positioning style the
+ * only difference. The list element, each turn's wrapper (`data-turn-key`, keyed by the turn id)
+ * and the `Turn` inside stay the same elements across the switch, so the running turn is never
+ * remounted. The virtualizer runs in both modes and the wrappers are measured from the DOM all
+ * along, so at the switch every mounted turn already has its real size, never the estimate.
+ */
+function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: ListProps) {
+  const virtualRef = useRef(virtual);
+  virtualRef.current = virtual;
   const listRef = useRef<HTMLDivElement>(null);
   const count = turns.length;
   // On the first commit the list's layout effects run before the scroll element's ref is
@@ -152,7 +148,8 @@ function VirtualTurns({ threadId, agentLabel, turns, visible, ctx, kept }: ListP
   useLayoutEffect(() => {
     const grew = count - counted.current;
     counted.current = count;
-    if (grew > 1 && visible && !ctx.state.escapedFromLock) toBottom(scrollElement());
+    if (virtualRef.current && grew > 1 && visible && !ctx.state.escapedFromLock)
+      toBottom(scrollElement());
   }, [count, visible, ctx, scrollElement]);
 
   const getItemKey = useCallback((i: number) => turns[i]!.turnId, [turns]);
@@ -177,7 +174,8 @@ function VirtualTurns({ threadId, agentLabel, turns, visible, ctx, kept }: ListP
   });
 
   // A measured height above the viewport shifts the view to keep the reader's turn still: the
-  // virtualizer's own default, which runs while this predicate reads `undefined`. Never while
+  // virtualizer's own default, which runs while this predicate reads `undefined`. Never in flow
+  // mode (the browser anchors the scroll there, and an adjustment would be a second one), never while
   // following the bottom, though: `use-stick-to-bottom` pins the bottom then, and an adjustment
   // written from the virtualizer's last-seen offset lands behind its animation, reads as a scroll
   // up and breaks the follow. A getter, so the choice is made at each measurement.
@@ -186,7 +184,7 @@ function VirtualTurns({ threadId, agentLabel, turns, visible, ctx, kept }: ListP
     adjustHooked.current = true;
     Object.defineProperty(virtualizer, "shouldAdjustScrollPositionOnItemSizeChange", {
       configurable: true,
-      get: () => (ctx.state.isAtBottom ? NEVER_ADJUST : undefined),
+      get: () => (ctx.state.isAtBottom || !virtualRef.current ? NEVER_ADJUST : undefined),
     });
   }
 
@@ -203,6 +201,7 @@ function VirtualTurns({ threadId, agentLabel, turns, visible, ctx, kept }: ListP
     const onScroll = (): void => {
       const { scrollTop, scrollHeight } = el;
       if (
+        virtualRef.current &&
         ctx.state.isAtBottom &&
         el.isConnected &&
         scrollTop < lastTop &&
@@ -256,7 +255,8 @@ function VirtualTurns({ threadId, agentLabel, turns, visible, ctx, kept }: ListP
     settleFrame.current = requestAnimationFrame(tick);
   }, [followingBottom, pin, scrollElement]);
   useEffect(() => {
-    settle();
+    // A list that starts in flow has nothing to settle: its turns are all measured.
+    if (virtualRef.current) settle();
     return () => {
       if (settleFrame.current !== null) cancelAnimationFrame(settleFrame.current);
       settleFrame.current = null;
@@ -266,10 +266,12 @@ function VirtualTurns({ threadId, agentLabel, turns, visible, ctx, kept }: ListP
   }, []);
   // Every commit while settling (a measurement re-render moves the bottom): pinned before paint.
   useLayoutEffect(() => {
-    if (settleUntil.current > 0 && followingBottom()) pin();
+    if (virtualRef.current && settleUntil.current > 0 && followingBottom()) pin();
   });
 
   useReshow(ctx, visible, kept, (restored) => {
+    // Following the bottom on a re-show of a list in flow is left to `use-stick-to-bottom`.
+    if (!virtualRef.current) return;
     // Detaching the panel made the virtualizer drop its size observers for the mounted turns;
     // the same nodes are still mounted, so they are observed (and measured) again.
     const list = listRef.current;
@@ -282,36 +284,58 @@ function VirtualTurns({ threadId, agentLabel, turns, visible, ctx, kept }: ListP
     }
   });
 
-  const items = virtualizer.getVirtualItems();
+  // In flow the wrappers never depend on a measurement, so a scroll or a resize re-renders none.
+  const inFlow = useMemo(
+    () =>
+      virtual ? null : (
+        <>
+          {turns.map((turn, index) => (
+            <div
+              key={turn.turnId}
+              data-turn-key={turn.turnId}
+              data-index={index}
+              ref={virtualizer.measureElement}
+              className={cn("w-full", index < turns.length - 1 && "pb-8")}
+            >
+              <Turn threadId={threadId} turn={turn} agentLabel={agentLabel} />
+            </div>
+          ))}
+        </>
+      ),
+    [virtual, turns, threadId, agentLabel, virtualizer.measureElement],
+  );
   return (
     <div
       ref={listRef}
-      data-virtual-turns=""
-      aria-live="off"
+      data-virtual-turns={virtual ? "" : undefined}
+      aria-live={virtual ? "off" : undefined}
       className="relative w-full"
-      style={{ height: virtualizer.getTotalSize() }}
+      style={virtual ? { height: virtualizer.getTotalSize() } : undefined}
     >
-      {items.map((item) => {
-        const turn = turns[item.index]!;
-        return (
-          <div
-            key={item.key}
-            data-index={item.index}
-            ref={virtualizer.measureElement}
-            role="article"
-            aria-setsize={count}
-            aria-posinset={item.index + 1}
-            // The log itself is not live here, or turns mounted by scrolling up would be read out
-            // as new. Only the last turn, where new and streaming text lands, is announced.
-            aria-live={item.index === count - 1 ? "polite" : undefined}
-            // The list's 32 px gap between turns, inside each measured item.
-            className={cn("absolute top-0 left-0 w-full", item.index < count - 1 && "pb-8")}
-            style={{ transform: `translateY(${item.start}px)` }}
-          >
-            <Turn threadId={threadId} turn={turn} agentLabel={agentLabel} />
-          </div>
-        );
-      })}
+      {virtual
+        ? virtualizer.getVirtualItems().map((item) => {
+            const turn = turns[item.index]!;
+            return (
+              <div
+                key={item.key}
+                data-turn-key={turn.turnId}
+                data-index={item.index}
+                ref={virtualizer.measureElement}
+                role="article"
+                aria-setsize={count}
+                aria-posinset={item.index + 1}
+                // The log itself is not live here, or turns mounted by scrolling up would be read out
+                // as new. Only the last turn, where new and streaming text lands, is announced.
+                aria-live={item.index === count - 1 ? "polite" : undefined}
+                // The list's 32 px gap between turns, inside each measured item.
+                className={cn("absolute top-0 left-0 w-full", item.index < count - 1 && "pb-8")}
+                style={{ transform: `translateY(${item.start}px)` }}
+              >
+                <Turn threadId={threadId} turn={turn} agentLabel={agentLabel} />
+              </div>
+            );
+          })
+        : inFlow}
     </div>
   );
 }
@@ -349,6 +373,14 @@ export function TurnList({
     ctx.state.escapedFromLock = false;
     void ctx.scrollToBottom("instant");
   }, [dropped, kept, ctx]);
-  const props: ListProps = { threadId, agentLabel, turns, visible, ctx, kept };
-  return virtualized.current ? <VirtualTurns {...props} /> : <PlainTurns {...props} />;
+  const props: ListProps = {
+    threadId,
+    agentLabel,
+    turns,
+    virtual: virtualized.current,
+    visible,
+    ctx,
+    kept,
+  };
+  return <Turns {...props} />;
 }
