@@ -355,6 +355,11 @@ interface TurnProcess {
   readonly withStderr: (message: string) => Promise<string>;
   /** Set when the spawn was refused because the child env held an unexpected stripped key. */
   readonly envRefused: () => boolean;
+  /**
+   * SIGTERMs the live child now, without the SDK's stdin-EOF grace: an account or sandbox failure
+   * ends the attempt at once (R9-2), and the CLI must not send its own retries in the meantime.
+   */
+  readonly killNow: () => void;
 }
 
 /** Logs a refused child-env key by NAME only (never its value). */
@@ -365,6 +370,7 @@ const makeTurnProcess = (opts: ClaudeAdapterOptions): TurnProcess => {
   let stderrTail = "";
   let stderrClosed: Promise<void> = Promise.resolve();
   let refused = false;
+  let live: ReturnType<typeof spawn> | undefined;
 
   const spawnChild = (options: SpawnOptions): SpawnedProcess => {
     // The SDK's `env` is ours (`childEnvFor`) plus its own CLAUDE_* keys; filtered again, never
@@ -390,6 +396,10 @@ const makeTurnProcess = (opts: ClaudeAdapterOptions): TurnProcess => {
       stderrTail = (stderrTail + chunk).slice(-STDERR_TAIL_MAX_CHARS);
     });
     stderrClosed = new Promise((resolve) => child.stderr.once("close", () => resolve()));
+    live = child;
+    child.once("exit", () => {
+      if (live === child) live = undefined;
+    });
     const pid = child.pid;
     if (pid !== undefined) {
       try {
@@ -416,7 +426,17 @@ const makeTurnProcess = (opts: ClaudeAdapterOptions): TurnProcess => {
     return tail === "" || message.includes(tail) ? message : `${message}. stderr: ${tail}`;
   };
 
-  return { spawn: spawnChild, withStderr, envRefused: () => refused };
+  const killNow = (): void => {
+    const child = live;
+    if (child === undefined || child.exitCode !== null || child.signalCode !== null) return;
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      // Already gone.
+    }
+  };
+
+  return { spawn: spawnChild, withStderr, envRefused: () => refused, killNow };
 };
 
 export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter => {
@@ -590,6 +610,9 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
             // Stopped from outside (fiber interrupted), failed, or ended on an account/sandbox
             // reason: make sure the subprocess goes.
             const mustAbort = !Exit.isSuccess(exit) || state.failedWith !== null;
+            // An account or sandbox reason: one attempt only, so the CLI's own retry loop (a 401
+            // is retried with backoff) is ended now, not after the SDK's grace (R9-2).
+            if (state.failedWith !== null) child.killNow();
             if (mustAbort && !abort.signal.aborted) abort.abort();
             if (running.get(ctx.threadId) === turn) running.delete(ctx.threadId);
             markEnded();
