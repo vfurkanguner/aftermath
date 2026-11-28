@@ -35,7 +35,10 @@ export interface AccountOpenError {
 export const isAccountOpenError = (v: TerminalInfo | AccountOpenError): v is AccountOpenError =>
   "_tag" in v && v._tag === "AccountOpenError";
 
-const fail = (reason: AccountOpenFailure): AccountOpenError => ({ _tag: "AccountOpenError", reason });
+const fail = (reason: AccountOpenFailure): AccountOpenError => ({
+  _tag: "AccountOpenError",
+  reason,
+});
 
 const tagOf = (e: unknown): string | null =>
   typeof e === "object" && e !== null && "_tag" in e ? String((e as { _tag: unknown })._tag) : null;
@@ -68,7 +71,11 @@ const opening = new Map<string, OpenEntry>();
 const requested = new Map<string, { accountId: string; action: AccountTerminalAction }>();
 
 /** The dock asks for a terminal in a freshly added panel. */
-export const requestAccountOpen = (panelId: string, accountId: string, action: AccountTerminalAction): void => {
+export const requestAccountOpen = (
+  panelId: string,
+  accountId: string,
+  action: AccountTerminalAction,
+): void => {
   requested.set(panelId, { accountId, action });
 };
 

@@ -54,7 +54,8 @@ export function AccountTerminalPanel(props: IDockviewPanelProps<DockPanelParams>
   // No PTY yet and one was asked for: open it (single-flight, so a StrictMode double mount
   // spawns one shell). A panel nobody asked for (a restored one) has no shell and opens none.
   useEffect(() => {
-    if (accountId === undefined || terminalId !== undefined || !hasAccountOpenRequest(panelId)) return;
+    if (accountId === undefined || terminalId !== undefined || !hasAccountOpenRequest(panelId))
+      return;
     let cancelled = false;
     const root = rootRef.current;
     const cols = estimate(root?.clientWidth ?? 0, CELL_WIDTH_ESTIMATE_PX, DEFAULT_COLS);
@@ -66,7 +67,11 @@ export function AccountTerminalPanel(props: IDockviewPanelProps<DockPanelParams>
         setFailure(result.reason);
         return;
       }
-      props.api.updateParameters({ kind: "account-terminal", accountId, terminalId: result.terminalId });
+      props.api.updateParameters({
+        kind: "account-terminal",
+        accountId,
+        terminalId: result.terminalId,
+      });
       forgetAccountOpen(panelId);
     });
     return () => {

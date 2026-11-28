@@ -7,8 +7,17 @@ import {
 import type { DockviewApi, IDockviewPanel } from "dockview-react";
 import { useSyncExternalStore } from "react";
 import { addProject, discardUnsent, getThreadMeta } from "@/data/store";
-import { closeTerminal, isTerminalExited, releasePanel, setDockTerminalIds } from "@/terminal/terminal-client";
-import { ACCOUNT_TERMINAL_TITLE, releaseAccountPanel, requestAccountOpen } from "./account-terminal-open";
+import {
+  closeTerminal,
+  isTerminalExited,
+  releasePanel,
+  setDockTerminalIds,
+} from "@/terminal/terminal-client";
+import {
+  ACCOUNT_TERMINAL_TITLE,
+  releaseAccountPanel,
+  requestAccountOpen,
+} from "./account-terminal-open";
 
 /*
  * The only holder of the `DockviewApi`. Every open/close/convert goes through here, so the
@@ -87,7 +96,10 @@ export const panelParams = (panel: IDockviewPanel | undefined): DockPanelParams 
   panel === undefined ? null : decodeDockPanelParams(panel.params);
 
 /** Panels that belong to no project: Usage, and phase 9's Settings and account terminals. */
-type ProjectlessParams = Extract<DockPanelParams, { kind: "usage" | "settings" | "account-terminal" }>;
+type ProjectlessParams = Extract<
+  DockPanelParams,
+  { kind: "usage" | "settings" | "account-terminal" }
+>;
 export const isProjectless = (p: DockPanelParams): p is ProjectlessParams =>
   p.kind === "usage" || p.kind === "settings" || p.kind === "account-terminal";
 
@@ -383,7 +395,9 @@ export const openTerminal = (opts: {
  * for the project's root (drafts, boards, and every thread without a worktree; a terminal opened
  * for a thread resolves the same way on the server).
  */
-const workdirOfParams = (p: Exclude<DockPanelParams, ProjectlessParams>): string | null | undefined => {
+const workdirOfParams = (
+  p: Exclude<DockPanelParams, ProjectlessParams>,
+): string | null | undefined => {
   if (p.kind !== "thread" && !(p.kind === "terminal" && p.threadId !== undefined)) return null;
   const threadId = p.kind === "thread" ? p.threadId : (p.threadId as string);
   const meta = getThreadMeta(threadId);
@@ -409,7 +423,8 @@ export const terminalShortcut = (fallbackProjectId?: string): void => {
   }
   if (isProjectless(p)) {
     // The Usage panel (and every project-less panel) has no project: the empty-dock rule's project, as a new tab beside it.
-    if (fallbackProjectId !== undefined) openTerminal({ projectId: fallbackProjectId, split: "within" });
+    if (fallbackProjectId !== undefined)
+      openTerminal({ projectId: fallbackProjectId, split: "within" });
     return;
   }
   if (p.kind === "terminal") {
@@ -475,7 +490,14 @@ export const openSettings = (): void => {
     existing.api.setActive();
     return;
   }
-  addDockPanel(api, SETTINGS_COMPONENT, SETTINGS_COMPONENT, { kind: "settings" }, "within", SETTINGS_PANEL_ID);
+  addDockPanel(
+    api,
+    SETTINGS_COMPONENT,
+    SETTINGS_COMPONENT,
+    { kind: "settings" },
+    "within",
+    SETTINGS_PANEL_ID,
+  );
 };
 
 /**
@@ -566,8 +588,14 @@ export const openThreadBesideBoard = (threadId: string, projectId: string): void
   };
   const panel =
     group !== undefined && group.id !== boardGroup.id
-      ? api.addPanel<DockPanelParams>({ ...base, position: { referenceGroup: group.id, direction: "within" } })
-      : api.addPanel<DockPanelParams>({ ...base, position: { referenceGroup: boardGroup.id, direction: "right" } });
+      ? api.addPanel<DockPanelParams>({
+          ...base,
+          position: { referenceGroup: group.id, direction: "within" },
+        })
+      : api.addPanel<DockPanelParams>({
+          ...base,
+          position: { referenceGroup: boardGroup.id, direction: "right" },
+        });
   cardChatGroups.set(projectId, panel.group.id);
   panel.api.setActive();
   refresh();

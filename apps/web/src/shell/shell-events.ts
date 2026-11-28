@@ -19,5 +19,7 @@ export const handleShellEvent = (event: ShellEvent): void => {
 /** Starts the subscription; returns the disposer. */
 export const startShellEvents = (): (() => void) =>
   onConnected((client) =>
-    Stream.runForEach(client.WatchShellEvents({}), (event) => Effect.sync(() => handleShellEvent(event))),
+    Stream.runForEach(client.WatchShellEvents({}), (event) =>
+      Effect.sync(() => handleShellEvent(event)),
+    ),
   );

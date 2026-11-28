@@ -51,7 +51,9 @@ const utf8 = new TextEncoder();
 
 const errorName = (e: unknown): string => (e instanceof Error ? e.name : "unknown");
 const tagName = (e: unknown): string =>
-  typeof e === "object" && e !== null && "_tag" in e ? String((e as { _tag: unknown })._tag) : errorName(e);
+  typeof e === "object" && e !== null && "_tag" in e
+    ? String((e as { _tag: unknown })._tag)
+    : errorName(e);
 
 /**
  * The envelope for the dock as it is now. dockview's `toJSON()` carries `undefined` fields,
@@ -130,15 +132,16 @@ const fetchLayout = (): Promise<Fetched> =>
   });
 
 /** The component and tab component each panel kind is drawn with. */
-const COMPONENT_OF: Readonly<Record<DockPanelParams["kind"], { component: string; tab: string }>> = {
-  draft: { component: PANEL_COMPONENT, tab: TAB_COMPONENT },
-  thread: { component: PANEL_COMPONENT, tab: TAB_COMPONENT },
-  terminal: { component: TERMINAL_COMPONENT, tab: TERMINAL_COMPONENT },
-  usage: { component: USAGE_COMPONENT, tab: USAGE_COMPONENT },
-  board: { component: BOARD_COMPONENT, tab: BOARD_COMPONENT },
-  settings: { component: SETTINGS_COMPONENT, tab: SETTINGS_COMPONENT },
-  "account-terminal": { component: ACCOUNT_TERMINAL_COMPONENT, tab: ACCOUNT_TERMINAL_COMPONENT },
-};
+const COMPONENT_OF: Readonly<Record<DockPanelParams["kind"], { component: string; tab: string }>> =
+  {
+    draft: { component: PANEL_COMPONENT, tab: TAB_COMPONENT },
+    thread: { component: PANEL_COMPONENT, tab: TAB_COMPONENT },
+    terminal: { component: TERMINAL_COMPONENT, tab: TERMINAL_COMPONENT },
+    usage: { component: USAGE_COMPONENT, tab: USAGE_COMPONENT },
+    board: { component: BOARD_COMPONENT, tab: BOARD_COMPONENT },
+    settings: { component: SETTINGS_COMPONENT, tab: SETTINGS_COMPONENT },
+    "account-terminal": { component: ACCOUNT_TERMINAL_COMPONENT, tab: ACCOUNT_TERMINAL_COMPONENT },
+  };
 
 /**
  * A panel this build cannot draw: a component name from another phase's build, or one that
@@ -184,7 +187,10 @@ const prune = (
     }
     // A board panel survives while its project exists (the project check below); it restores
     // with its `WatchBoard` and nothing else happens. One per project, under its own id.
-    if (p.kind === "board" && (panel.id !== boardPanelId(p.projectId) || seenBoards.has(p.projectId))) {
+    if (
+      p.kind === "board" &&
+      (panel.id !== boardPanelId(p.projectId) || seenBoards.has(p.projectId))
+    ) {
       doomed.push(panel);
       continue;
     }

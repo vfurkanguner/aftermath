@@ -7,7 +7,15 @@
  * Settings item).
  */
 
-export type ShortcutId = "split-right" | "split-down" | "new-tab" | "close-tab" | "terminal" | "usage" | "board" | "settings";
+export type ShortcutId =
+  | "split-right"
+  | "split-down"
+  | "new-tab"
+  | "close-tab"
+  | "terminal"
+  | "usage"
+  | "board"
+  | "settings";
 
 const BACKSLASH_CODE = "Backslash";
 const BACKSLASH_KEY = "\\";

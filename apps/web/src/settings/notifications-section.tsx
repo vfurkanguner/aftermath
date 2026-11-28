@@ -1,14 +1,32 @@
 import { NOTIFY_WHEN, type NotifySettings, type NotifyWhen } from "@aftermath/contracts";
-import { useState } from "react";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useRef, useState } from "react";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { call } from "@/data/connection";
 import { ActionButton, Row, Section, Switch } from "./controls";
 
 type NotifyKey = keyof Omit<NotifySettings, "when">;
 
-const KIND_ROWS: ReadonlyArray<{ readonly key: NotifyKey; readonly label: string; readonly hint?: string }> = [
-  { key: "enabled", label: "Notifications", hint: "The master switch for every notification below." },
-  { key: "approval", label: "Approval needed", hint: "A chat is waiting for you to allow or deny a tool." },
+const KIND_ROWS: ReadonlyArray<{
+  readonly key: NotifyKey;
+  readonly label: string;
+  readonly hint?: string;
+}> = [
+  {
+    key: "enabled",
+    label: "Notifications",
+    hint: "The master switch for every notification below.",
+  },
+  {
+    key: "approval",
+    label: "Approval needed",
+    hint: "A chat is waiting for you to allow or deny a tool.",
+  },
   { key: "turnCompleted", label: "Turn finished" },
   { key: "turnFailed", label: "Turn failed" },
   { key: "sound", label: "Sound" },
@@ -27,15 +45,29 @@ export function NotificationsSection({ notify }: { readonly notify: NotifySettin
   const [error, setError] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<string | null>(null);
 
-  const update = (next: NotifySettings): void => {
+  /** The newest value sent or received, so a second click inside one round trip builds on the first. */
+  const latest = useRef(notify);
+  const seen = useRef(notify);
+  if (seen.current !== notify) {
+    seen.current = notify;
+    latest.current = notify;
+  }
+  const update = (patch: Partial<NotifySettings>): void => {
+    const next = { ...latest.current, ...patch };
+    latest.current = next;
     setError(null);
     void call((c) => c.UpdateSettings({ notify: next })).then((r) => {
-      if (!r.ok) setError(UPDATE_FAILED);
+      if (!r.ok) {
+        latest.current = seen.current;
+        setError(UPDATE_FAILED);
+      }
     });
   };
   const sendTest = (): void => {
     setTestResult(null);
-    void call((c) => c.SendTestNotification({})).then((r) => setTestResult(r.ok ? TEST_SENT : TEST_FAILED));
+    void call((c) => c.SendTestNotification({})).then((r) =>
+      setTestResult(r.ok ? TEST_SENT : TEST_FAILED),
+    );
   };
 
   return (
@@ -46,12 +78,12 @@ export function NotificationsSection({ notify }: { readonly notify: NotifySettin
             testId={`notify-toggle-${key}`}
             label={label}
             checked={notify[key]}
-            onChange={(next) => update({ ...notify, [key]: next })}
+            onChange={(next) => update({ [key]: next })}
           />
         </Row>
       ))}
       <Row label="When">
-        <Select value={notify.when} onValueChange={(when) => update({ ...notify, when: when as NotifyWhen })}>
+        <Select value={notify.when} onValueChange={(when) => update({ when: when as NotifyWhen })}>
           <SelectTrigger data-testid="notify-when" size="sm" className="max-w-[320px] text-xs">
             <SelectValue />
           </SelectTrigger>

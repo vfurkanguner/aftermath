@@ -14,6 +14,10 @@ import { panelParams } from "@/dock/dock-store";
 /** Quiet time after the last change before the report goes out. */
 export const PRESENCE_DEBOUNCE_MS = 100;
 
+/** A failed report is retried after these waits (doubling), at most this many times in a row. */
+const RETRY_BASE_MS = 1_000;
+const RETRY_MAX_ATTEMPTS = 4;
+
 let timer: ReturnType<typeof setTimeout> | null = null;
 
 /** Diagnostics, counts only: pending debounce timers (0 or 1). */
@@ -41,6 +45,9 @@ export const startPresence = (api: DockviewApi): (() => void) => {
   /** What the server holds for this connection; `null` before the first report of a connection. */
   let sent: readonly string[] | null = null;
   let disposed = false;
+  /** Sequence of the latest report; only its reply may record `sent`. */
+  let latest = 0;
+  let failures = 0;
   const panelSubs = new Map<string, { dispose(): void }>();
 
   const send = (): void => {
@@ -48,17 +55,28 @@ export const startPresence = (api: DockviewApi): (() => void) => {
     if (disposed) return;
     const ids = visibleThreadIds(api);
     if (sent !== null && sameIds(sent, ids)) return;
+    latest += 1;
+    const seq = latest;
     void call((c) => c.ReportPresence({ visibleThreadIds: ids })).then((r) => {
-      if (disposed) return;
-      // A call that never got through leaves `sent` unknown: the next connect reports again.
-      if (r.ok) sent = ids;
+      if (disposed || seq !== latest) return;
+      if (r.ok) {
+        sent = ids;
+        failures = 0;
+        return;
+      }
+      // Not delivered: try again with a bounded backoff; a reconnect resets it and reports anyway.
+      if (failures >= RETRY_MAX_ATTEMPTS) return;
+      const wait = RETRY_BASE_MS * 2 ** failures;
+      failures += 1;
+      scheduleAfter(wait);
     });
   };
-  const schedule = (): void => {
+  const scheduleAfter = (ms: number): void => {
     if (disposed) return;
     if (timer !== null) clearTimeout(timer);
-    timer = setTimeout(send, PRESENCE_DEBOUNCE_MS);
+    timer = setTimeout(send, ms);
   };
+  const schedule = (): void => scheduleAfter(PRESENCE_DEBOUNCE_MS);
 
   const watchPanel = (id: string, subscribe: () => { dispose(): void }): void => {
     if (!panelSubs.has(id)) panelSubs.set(id, subscribe());
@@ -93,6 +111,7 @@ export const startPresence = (api: DockviewApi): (() => void) => {
   const stopConnected = onConnected(() =>
     Effect.sync(() => {
       sent = null;
+      failures = 0;
       schedule();
     }),
   );

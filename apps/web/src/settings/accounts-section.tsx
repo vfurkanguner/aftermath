@@ -74,15 +74,27 @@ function AddAccount() {
           <span className="text-xs text-text-muted">A new folder is created for you.</span>
         ) : (
           <>
-            <span data-testid="account-config-dir" className="min-w-0 flex-1 truncate font-mono text-xs text-text" title={configDir}>
+            <span
+              data-testid="account-config-dir"
+              className="min-w-0 flex-1 truncate font-mono text-xs text-text"
+              title={configDir}
+            >
               {configDir}
             </span>
             <ActionButton onClick={() => setConfigDir(null)}>Clear</ActionButton>
           </>
         )}
       </div>
-      <Row label="Share my ~/.claude setup" hint="Links CLAUDE.md, settings, agents, commands, skills, hooks and plugins.">
-        <Switch testId="account-share-setup" label="Share my ~/.claude setup" checked={shareSetup} onChange={setShareSetup} />
+      <Row
+        label="Share my ~/.claude setup"
+        hint="Links CLAUDE.md, settings, agents, commands, skills, hooks and plugins."
+      >
+        <Switch
+          testId="account-share-setup"
+          label="Share my ~/.claude setup"
+          checked={shareSetup}
+          onChange={setShareSetup}
+        />
       </Row>
       <p className="text-[11px] text-text-muted">{MCP_NOTE}</p>
       {error === null ? null : (
@@ -91,7 +103,11 @@ function AddAccount() {
         </div>
       )}
       <div className="flex gap-2">
-        <ActionButton testId="account-create" disabled={busy || name.trim() === ""} onClick={() => void create()}>
+        <ActionButton
+          testId="account-create"
+          disabled={busy || name.trim() === ""}
+          onClick={() => void create()}
+        >
           Create account
         </ActionButton>
         <ActionButton testId="account-create-cancel" onClick={reset}>
@@ -103,7 +119,11 @@ function AddAccount() {
 }
 
 /** Accounts: one row per account, and the add form (hidden once the limit is reached). */
-export function AccountsSection({ accounts }: { readonly accounts: ReadonlyArray<Account> | null }) {
+export function AccountsSection({
+  accounts,
+}: {
+  readonly accounts: ReadonlyArray<Account> | null;
+}) {
   return (
     <Section testId="settings-accounts" title="Accounts" note={SECTION_NOTE}>
       {accounts === null ? (

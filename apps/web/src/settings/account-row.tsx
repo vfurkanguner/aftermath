@@ -24,15 +24,19 @@ export const LINK_LABEL: Readonly<Record<LinkState, string>> = {
 export const INVALID_COPY: Readonly<Record<AccountInvalidReason, string>> = {
   name: "The name must be 1 to 40 characters.",
   limit: "The account limit is reached. Remove one first.",
-  "config-dir": "That config folder cannot be used (it must be an absolute, unused folder outside ~/.claude).",
+  "config-dir":
+    "That config folder cannot be used (it must be an absolute, unused folder outside ~/.claude).",
   kind: "That account is not for this agent.",
   removed: "This account was removed.",
   "in-use": "This account is in use and cannot be changed that way.",
 };
 const FAILED_COPY = "That did not work. Try again.";
-const CREDENTIAL_WARNING = "Not this account's login: the agent reported a credential from somewhere else.";
-const RELINK_NOTE = "Re-link renames the file that replaced the link to <name>.aftermath-unlinked-<time> and links it again. Nothing is deleted.";
-const REMOVE_NOTE = "Chats keep their history; sending from them fails until you pick another account. Nothing in the config folder is deleted.";
+const CREDENTIAL_WARNING =
+  "Not this account's login: the agent reported a credential from somewhere else.";
+const RELINK_NOTE =
+  "Re-link renames the file that replaced the link to <name>.aftermath-unlinked-<time> and links it again. Nothing is deleted.";
+const REMOVE_NOTE =
+  "Chats keep their history; sending from them fails until you pick another account. Nothing in the config folder is deleted.";
 
 const tagOf = (e: unknown): string | null =>
   typeof e === "object" && e !== null && "_tag" in e ? String((e as { _tag: unknown })._tag) : null;
@@ -56,7 +60,10 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
   const [error, setError] = useState<string | null>(null);
 
   /** Runs one account call: its failure shows on the row, its success leaves the watch to update. */
-  const run = async (what: string, f: () => Promise<CallResult<unknown, unknown>>): Promise<boolean> => {
+  const run = async (
+    what: string,
+    f: () => Promise<CallResult<unknown, unknown>>,
+  ): Promise<boolean> => {
     setPending(what);
     setError(null);
     const r = await f();
@@ -66,7 +73,9 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
   };
 
   const rename = async (): Promise<void> => {
-    const ok = await run("rename", () => call((c) => c.RenameAccount({ accountId: account.id, name: draft.trim() })));
+    const ok = await run("rename", () =>
+      call((c) => c.RenameAccount({ accountId: account.id, name: draft.trim() })),
+    );
     if (ok) setMode("view");
   };
   const remove = async (): Promise<void> => {
@@ -91,7 +100,9 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
           checked={account.isDefault}
           disabled={busy}
           onChange={() =>
-            void run("default", () => call((c) => c.SetDefaultAccount({ kind: account.kind, accountId: account.id })))
+            void run("default", () =>
+              call((c) => c.SetDefaultAccount({ kind: account.kind, accountId: account.id })),
+            )
           }
           className="size-3.5 shrink-0 accent-[#ececec]"
         />
@@ -111,7 +122,9 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
           ) : (
             <span className="truncate text-[13px] font-medium text-text">{account.name}</span>
           )}
-          <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[11px] text-text-muted">{account.kind}</span>
+          <span className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[11px] text-text-muted">
+            {account.kind}
+          </span>
           <span
             data-testid={`account-status-${account.id}`}
             data-status={account.status}
@@ -146,7 +159,9 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
                   disabled={busy}
                   onClick={() =>
                     void run("relink", () =>
-                      call((c) => c.RelinkAccountSetup({ accountId: account.id, entry: link.entry })),
+                      call((c) =>
+                        c.RelinkAccountSetup({ accountId: account.id, entry: link.entry }),
+                      ),
                     )
                   }
                 >
@@ -177,7 +192,10 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
             >
               Remove account
             </ActionButton>
-            <ActionButton testId={`account-remove-cancel-${account.id}`} onClick={() => setMode("view")}>
+            <ActionButton
+              testId={`account-remove-cancel-${account.id}`}
+              onClick={() => setMode("view")}
+            >
               Cancel
             </ActionButton>
           </div>
@@ -186,7 +204,11 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
         <div className="flex flex-wrap gap-1.5">
           {mode === "rename" ? (
             <>
-              <ActionButton testId={`account-rename-save-${account.id}`} disabled={busy} onClick={() => void rename()}>
+              <ActionButton
+                testId={`account-rename-save-${account.id}`}
+                disabled={busy}
+                onClick={() => void rename()}
+              >
                 Save name
               </ActionButton>
               <ActionButton
@@ -200,16 +222,26 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
             </>
           ) : (
             <>
-              <ActionButton testId={`account-login-${account.id}`} onClick={() => openAccountTerminal(account.id, "login")}>
+              <ActionButton
+                testId={`account-login-${account.id}`}
+                onClick={() => openAccountTerminal(account.id, "login")}
+              >
                 Log in
               </ActionButton>
-              <ActionButton testId={`account-logout-${account.id}`} onClick={() => openAccountTerminal(account.id, "logout")}>
+              <ActionButton
+                testId={`account-logout-${account.id}`}
+                onClick={() => openAccountTerminal(account.id, "logout")}
+              >
                 Log out
               </ActionButton>
               <ActionButton
                 testId={`account-check-${account.id}`}
                 disabled={busy}
-                onClick={() => void run("check", () => call((c) => c.CheckAccountLogin({ accountId: account.id })))}
+                onClick={() =>
+                  void run("check", () =>
+                    call((c) => c.CheckAccountLogin({ accountId: account.id })),
+                  )
+                }
               >
                 {pending === "check" ? "Checking…" : "Check"}
               </ActionButton>
@@ -240,7 +272,11 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
         </div>
       )}
       {error === null ? null : (
-        <div data-testid={`account-error-${account.id}`} role="alert" className="text-xs text-danger">
+        <div
+          data-testid={`account-error-${account.id}`}
+          role="alert"
+          className="text-xs text-danger"
+        >
           {error}
         </div>
       )}

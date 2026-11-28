@@ -89,7 +89,9 @@ function ThreadRow({
       data-status={thread.status}
       aria-current={active ? "true" : undefined}
       data-open={open ? "true" : "false"}
-      onClick={(e) => openThread(thread.id, thread.projectId, e.metaKey ? { split: true } : undefined)}
+      onClick={(e) =>
+        openThread(thread.id, thread.projectId, e.metaKey ? { split: true } : undefined)
+      }
       onDoubleClick={() => setEditing(true)}
       className={cn(
         "ml-3 flex h-8 w-[calc(100%-0.75rem)] items-center gap-2 truncate rounded-md px-2 text-left text-sm text-text hover:bg-surface",

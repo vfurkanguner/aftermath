@@ -9,7 +9,8 @@ import { call } from "@/data/connection";
 import { cn } from "@/lib/utils";
 import { ActionButton, Section } from "./controls";
 
-const EXPLANATION = "Shell commands can write only inside the chat's folder, temp folders and package caches.";
+const EXPLANATION =
+  "Shell commands can write only inside the chat's folder, temp folders and package caches.";
 /** The built-in write roots, shown read-only (the server composes the real paths per turn). */
 const FIXED_PATHS: ReadonlyArray<string> = [
   "The chat's folder (a card chat: its worktree and the repository's git folder)",
