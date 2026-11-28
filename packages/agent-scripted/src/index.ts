@@ -20,6 +20,9 @@ import type {
 } from "@aftermath/contracts";
 import { DEFAULT_CHUNK_MS, DEFAULT_CHUNK_SIZE, Fixture } from "./fixture.js";
 import type { FileOp, FixtureCumulativeUsage, FixtureUsage, Step } from "./fixture.js";
+import { echoOptionsFrames, failWithFrames, type EchoOptionsView } from "./sdk-frames.js";
+
+export { ECHO_OPTIONS_PREFIX, echoOptionsText, type EchoOptionsView } from "./sdk-frames.js";
 
 const FALLBACK_FIXTURE = "echo";
 const DENIED_OUTPUT = "Denied by the user.";
@@ -257,15 +260,24 @@ const usageFor = (ctx: TurnContext, fixture: Fixture, sessionId: string): AgentE
   };
 };
 
-/** Plays raw SDK frames through the Claude adapter's own mapping (`replaySdkFrames`). */
+/**
+ * Plays raw SDK frames through the Claude adapter's own mapping (`replaySdkFrames`). `frames`
+ * may be a builder of the options the adapter really handed `query()` (`echoOptions`).
+ */
 export type SdkReplay = (
   ctx: TurnContext,
-  frames: ReadonlyArray<unknown>,
+  frames: ReadonlyArray<unknown> | ((options: EchoOptionsView) => ReadonlyArray<unknown>),
 ) => Stream.Stream<AgentEvent, AgentError>;
 
 export interface ScriptedAdapterOptions {
-  /** Runs `sdkFrames` fixtures; without it such a fixture fails the turn. */
+  /** Runs `sdkFrames`, `echoOptions` and `failWith` fixtures; without it they fail the turn. */
   readonly sdkReplay?: SdkReplay;
+  /**
+   * The account recipe of the agent this one stands in for (the registry passes Claude's), so
+   * account setup and terminals behave as with the real agent. The scripted agent itself never
+   * spawns a CLI.
+   */
+  readonly accountRecipe?: AgentAdapter["accountRecipe"];
 }
 
 const NOW_PLACEHOLDER = /^\{\{now([+-]\d+)(s|ms)\}\}$/;
@@ -395,18 +407,27 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
         const done = Effect.sync(() => {
           if (running.get(ctx.threadId) === stop) running.delete(ctx.threadId);
         });
-        if (fixture.sdkFrames !== undefined) {
+        if (
+          fixture.echoOptions === true ||
+          fixture.failWith !== undefined ||
+          fixture.sdkFrames !== undefined
+        ) {
           const replay = opts.sdkReplay;
           if (replay === undefined) {
             yield* done;
             return yield* Effect.fail(new AgentError({ message: "sdkFrames need the SDK replay" }));
           }
-          const frames = fillFrames(
-            fixture.sdkFrames,
-            sessionId,
-            `${SCRIPTED_SESSION_PREFIX}${ctx.turnId}${NEW_SESSION_SUFFIX}`,
-            Date.now(),
-          );
+          const frames =
+            fixture.echoOptions === true
+              ? echoOptionsFrames(sessionId, ctx.turnId)
+              : fixture.failWith !== undefined
+                ? failWithFrames(fixture.failWith, sessionId, ctx.turnId)
+                : fillFrames(
+                    fixture.sdkFrames ?? [],
+                    sessionId,
+                    `${SCRIPTED_SESSION_PREFIX}${ctx.turnId}${NEW_SESSION_SUFFIX}`,
+                    Date.now(),
+                  );
           return replay(ctx, frames).pipe(Stream.interruptWhen(Deferred.await(stop)), Stream.ensuring(done));
         }
         const attachments = yield* describeAttachments(ctx.input.attachments);
@@ -451,8 +472,12 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
       return stop === undefined ? Effect.void : Deferred.succeed(stop, undefined).pipe(Effect.asVoid);
     });
 
-  // Phase 9 Task 0 placeholder: the scripted agent never spawns a CLI.
-  const accountRecipe: AgentAdapter["accountRecipe"] = { env: () => ({}), authArgv: () => null, sharedEntries: [] };
+  // Without a stand-in recipe: no env, no auth argv, nothing shared (it never spawns a CLI).
+  const accountRecipe: AgentAdapter["accountRecipe"] = opts.accountRecipe ?? {
+    env: () => ({}),
+    authArgv: () => null,
+    sharedEntries: [],
+  };
 
   return { info, startTurn, interrupt, accountRecipe };
 };

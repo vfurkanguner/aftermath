@@ -1,6 +1,7 @@
 import {
   NAME_MAX,
   clampPct,
+  type TurnFailureReason,
   differenceUsage,
   normalizeRateStatus,
   primaryModel,
@@ -11,11 +12,13 @@ import {
 } from "@aftermath/contracts";
 import type {
   ModelUsage,
+  SDKAssistantMessageError,
   SDKMessage,
   SDKRateLimitInfo,
   SDKResultMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import type { Schema } from "effect";
+import { SANDBOX_UNAVAILABLE_MESSAGE } from "./sandbox-option.js";
 
 /** Tool results longer than this many UTF-8 bytes are cut. */
 export const TOOL_RESULT_MAX_BYTES = 64 * 1024;
@@ -58,6 +61,11 @@ export interface MapState {
   resumed: boolean;
   /** Set by a `conversation_reset` frame (`/clear` and the like): the running totals restarted. */
   conversationReset: boolean;
+  /**
+   * Set once the turn failed for an account or sandbox reason: nothing after that frame maps
+   * (the CLI's own error result and retries repeat the same failure).
+   */
+  failedWith: TurnFailureReason | null;
 }
 
 export interface MapStateOptions {
@@ -74,7 +82,61 @@ export const makeMapState = (opts: MapStateOptions): MapState => ({
   usageBaseline: opts.usageBaseline,
   resumed: opts.resumed,
   conversationReset: false,
+  failedWith: null,
 });
+
+/**
+ * An internal map output, never a stored event: where the CLI says the turn's credential came
+ * from (the init frame's `apiKeySource`). `notOwnLogin` is true for a source that is not the
+ * account's own login (spec §10.6 ruling 13). Older frames without `apiKeySource` give none.
+ */
+export interface CredentialSourceSignal {
+  readonly type: "credential-source";
+  readonly notOwnLogin: boolean;
+}
+
+/** What one SDK frame maps to: adapter events, plus the internal credential signal. */
+export type MapOutput = AgentEvent | CredentialSourceSignal;
+
+/** `apiKeySource` values that are not the account's own login (`none`/`oauth`/`/login managed key` are). */
+export const NOT_OWN_LOGIN_SOURCES: ReadonlySet<string> = new Set([
+  "ANTHROPIC_API_KEY",
+  "apiKeyHelper",
+  "user",
+  "project",
+  "org",
+  "temporary",
+]);
+
+/**
+ * `SDKAssistantMessage.error` values that mean the account must log in. `billing_error`,
+ * `rate_limit` and the rest are not login failures and keep the generic mapping.
+ */
+export const LOGIN_ERRORS: ReadonlySet<SDKAssistantMessageError> = new Set<SDKAssistantMessageError>([
+  "authentication_failed",
+  "oauth_org_not_allowed",
+  "verification_required",
+]);
+
+/** A failed result's text that means the account must log in (the CLI's own wording). */
+export const LOGIN_TEXT = /Not logged in|Please run \/login|Invalid API key/;
+
+/** Ruling R9-2: an `api_retry` for this error or HTTP status is a login failure, never retried. */
+const RETRY_LOGIN_ERROR: SDKAssistantMessageError = "authentication_failed";
+const HTTP_UNAUTHORIZED = 401;
+
+/** The turn-failure message of a login failure (the fixed copy, never the CLI's text). */
+export const LOGIN_REQUIRED_MESSAGE = "Account needs login";
+
+/** The startup failure the SDK reports for a sandbox that cannot start (Task 0's S4). */
+const SANDBOX_STARTUP_FAILURE = "sandbox_required_unavailable";
+
+/** Ends the turn for an account or sandbox reason; held-back CLI error text is dropped. */
+const reasonFailure = (state: MapState, reason: TurnFailureReason, message: string): AgentEvent => {
+  state.failedWith = reason;
+  state.pendingText = [];
+  return { type: "turn-failed", message, reason };
+};
 
 /** Model rows when the SDK names no model at all (a crash/startup result); the server's own fallback name. */
 const UNKNOWN_MODEL = "unknown";
@@ -340,14 +402,23 @@ const partIdFor = (slot: StreamSlot, index: number, fallbackId: string): string 
 };
 
 /** Pure mapping of one SDK message to zero or more adapter events (state aside). */
-export const mapSdkMessage = (msg: SDKMessage, state: MapState): AgentEvent[] => {
-  const events: AgentEvent[] = [];
+export const mapSdkMessage = (msg: SDKMessage, state: MapState): MapOutput[] => {
+  const events: MapOutput[] = [];
+  // After an account or sandbox failure nothing more counts (the error result, more retries).
+  if (state.failedWith !== null) return events;
 
   if ("session_id" in msg && typeof msg.session_id === "string" && msg.session_id !== "") {
     if (!state.seenSessions.has(msg.session_id)) {
       state.seenSessions.add(msg.session_id);
       events.push({ type: "session", sessionId: msg.session_id });
     }
+  }
+
+  // A login failure on an assistant frame (e.g. the CLI's synthetic "Not logged in" message):
+  // its own text and any held-back text are the CLI's error copy, never shown as the reply.
+  if (msg.type === "assistant" && msg.error !== undefined && LOGIN_ERRORS.has(msg.error)) {
+    events.push(reasonFailure(state, "account-login-required", LOGIN_REQUIRED_MESSAGE));
+    return events;
   }
 
   // Held-back text is released before the next content message, keeping order.
@@ -451,7 +522,32 @@ export const mapSdkMessage = (msg: SDKMessage, state: MapState): AgentEvent[] =>
       break;
     }
 
+    case "system": {
+      if (msg.subtype === "init") {
+        // Absent on older frames: no signal, never a guess.
+        const source: unknown = (msg as { apiKeySource?: unknown }).apiKeySource;
+        if (typeof source === "string") {
+          events.push({ type: "credential-source", notOwnLogin: NOT_OWN_LOGIN_SOURCES.has(source) });
+        }
+      } else if (msg.subtype === "api_retry") {
+        // Task 0's S3: a rejected credential is retried for minutes with no other frame; the
+        // first such retry ends the turn (ruling R9-2). Other retries (rate limit, overload) wait.
+        if (msg.error === RETRY_LOGIN_ERROR || msg.error_status === HTTP_UNAUTHORIZED) {
+          events.push(reasonFailure(state, "account-login-required", LOGIN_REQUIRED_MESSAGE));
+        }
+      }
+      break;
+    }
+
     case "result": {
+      // Task 0's S4: a sandbox that cannot start (or settings that fail validation) is reported
+      // on a zeroed startup-failure result. It is never retried unsandboxed.
+      if (msg.subtype !== "success" && msg.startup_failure_reason === SANDBOX_STARTUP_FAILURE) {
+        const usage = usageEvent(msg, state, true);
+        if (usage !== null) events.push(usage);
+        events.push(reasonFailure(state, "sandbox-unavailable", SANDBOX_UNAVAILABLE_MESSAGE));
+        break;
+      }
       const failed = !(msg.subtype === "success" && !msg.is_error);
       // A success result with is_error carries the API error text in `result`.
       const joined = msg.subtype === "success" ? "" : msg.errors.join("; ");
@@ -467,6 +563,10 @@ export const mapSdkMessage = (msg: SDKMessage, state: MapState): AgentEvent[] =>
       state.pendingText = [];
       const usage = usageEvent(msg, state, failed);
       if (usage !== null) events.push(usage);
+      if (failed && LOGIN_TEXT.test(failure)) {
+        events.push(reasonFailure(state, "account-login-required", LOGIN_REQUIRED_MESSAGE));
+        break;
+      }
       events.push(failed ? { type: "turn-failed", message: failure } : { type: "turn-completed" });
       break;
     }

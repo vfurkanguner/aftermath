@@ -121,6 +121,30 @@ const FixtureRateLimit = Schema.Struct({
   resetsAt: Schema.NullOr(IsoUtc),
 });
 
+/** The SDK assistant errors a `failWith` can replay: three login ones and two that are not. */
+export const FAIL_WITH_ERRORS = [
+  "authentication_failed",
+  "oauth_org_not_allowed",
+  "verification_required",
+  "billing_error",
+  "rate_limit",
+] as const;
+export type FailWithError = (typeof FAIL_WITH_ERRORS)[number];
+
+/**
+ * How the failure arrives, both recorded from the bundled CLI 0.3.332:
+ * - `api-retry` (default; Task 0's S3, a rejected key): `init`, then `system/api_retry` frames
+ *   with the error and its HTTP status. A login error ends the turn on the first one (R9-2);
+ *   for any other error the replay goes on with the assistant/result pair below.
+ * - `assistant` (Task 3's fresh-config spike, no credential at all): `init` with
+ *   `apiKeySource: "none"`, a synthetic assistant message carrying `error`, then an error result.
+ */
+const FailWith = Schema.Struct({
+  assistantError: Schema.Literals(FAIL_WITH_ERRORS),
+  via: Schema.optionalKey(Schema.Literals(["api-retry", "assistant"])),
+});
+export type FailWith = typeof FailWith.Type;
+
 export const Fixture = Schema.Struct({
   steps: Schema.Array(Step),
   /** This turn's usage. Absent (and no `cumulativeUsage`): the fixed default usage. */
@@ -146,5 +170,14 @@ export const Fixture = Schema.Struct({
    * (no resume) plays the steps normally.
    */
   missingResume: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Phase 9 (spec R9 tier a): the turn runs the Claude adapter's real option code through the SDK
+   * replay with a capturing `query()`, and replies with one text, `OPTIONS ` + JSON of
+   * `{ sandbox, envKeys, configDir, settingSources }` as the adapter built them (`envKeys`: the
+   * sorted `CLAUDE_*`/`ANTHROPIC_*` env key names only, never a value). Wins over `steps`.
+   */
+  echoOptions: Schema.optionalKey(Schema.Boolean),
+  /** Phase 9: replays a recorded login (or non-login) failure through the Claude mapping. */
+  failWith: Schema.optionalKey(FailWith),
 });
 export type Fixture = typeof Fixture.Type;

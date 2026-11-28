@@ -1,0 +1,62 @@
+import { SANDBOX_PATH_MAX, type SandboxPathIssue, type SandboxPolicy } from "@aftermath/contracts";
+import type { SandboxSettings } from "@anthropic-ai/claude-agent-sdk";
+import { isAbsolute, normalize } from "node:path";
+
+/**
+ * Task 0's S2: open egress with no permission ask. With `network` omitted the sandbox asks
+ * `canUseTool` as `SandboxNetworkAccess` for every host and refuses loopback; this form passes
+ * both with no ask. Ruling R9-4: phase 9 sandboxes writes only, the network stays open.
+ */
+export const SANDBOX_NETWORK = { allowedDomains: ["*"], allowLocalBinding: true } as const;
+
+/** The turn-failure message of a sandbox that cannot start or a policy that is not valid. */
+export const SANDBOX_UNAVAILABLE_MESSAGE =
+  "The Bash sandbox could not start. This chat can be switched to Unsandboxed.";
+
+const ROOT = "/";
+
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+
+/**
+ * The shape checks of one sandbox path (the first four of `SANDBOX_PATH_ISSUES`), shared by the
+ * server's policy builder and this adapter's last-line check. Task 0's S4: the SDK accepts an
+ * empty or relative `allowWrite` entry without failing, so nothing may rely on it to refuse one.
+ */
+export const sandboxPathShapeIssue = (
+  path: unknown,
+): Extract<SandboxPathIssue, "empty" | "relative" | "not-normalised" | "too-long"> | null => {
+  if (typeof path !== "string" || path === "") return "empty";
+  if (path !== path.trim() || CONTROL_CHARS.test(path)) return "not-normalised";
+  if (!isAbsolute(path)) return "relative";
+  // `.`/`..` segments, doubled separators and a trailing separator all change under normalize.
+  if (normalize(path) !== path || (path !== ROOT && path.endsWith(ROOT))) return "not-normalised";
+  if (path.length > SANDBOX_PATH_MAX) return "too-long";
+  return null;
+};
+
+/**
+ * The adapter's own last check of the policy it was handed (ruling R9-3): every entry passes the
+ * shape checks, and no `allowWrite` entry is `/`. Anything else ends the turn as
+ * `sandbox-unavailable`; an entry is never dropped or passed through.
+ */
+export const policyIsSound = (policy: SandboxPolicy): boolean =>
+  policy.allowWrite.every((p) => sandboxPathShapeIssue(p) === null && p !== ROOT) &&
+  policy.denyWrite.every((p) => sandboxPathShapeIssue(p) === null);
+
+/**
+ * The SDK option for a thread (spec §10.6 rulings 6 and 8). Unsandboxed passes `enabled: false`
+ * explicitly: omitting the option would let the owner's `settings.json` decide. Sandboxed sets
+ * every safety flag explicitly, never leaving one to an SDK default.
+ */
+export const sandboxOption = (policy: SandboxPolicy | null): SandboxSettings =>
+  policy === null
+    ? { enabled: false }
+    : {
+        enabled: true,
+        failIfUnavailable: true,
+        allowUnsandboxedCommands: false,
+        autoAllowBashIfSandboxed: false,
+        filesystem: { allowWrite: [...policy.allowWrite], denyWrite: [...policy.denyWrite] },
+        network: { allowedDomains: [...SANDBOX_NETWORK.allowedDomains], allowLocalBinding: SANDBOX_NETWORK.allowLocalBinding },
+      };

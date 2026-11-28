@@ -24,14 +24,44 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, sep } from "node:path";
 import { Effect, Exit, Stream, type Schema } from "effect";
-import { makeMapState, mapSdkMessage } from "./map-messages.js";
+import {
+  childEnvFor,
+  claudeAccountRecipe,
+  isLoopbackTestApi,
+  withoutPrivateEnv,
+  type TestApi,
+} from "./account-env.js";
+import { LOGIN_REQUIRED_MESSAGE, makeMapState, mapSdkMessage } from "./map-messages.js";
+import { SANDBOX_UNAVAILABLE_MESSAGE, policyIsSound, sandboxOption } from "./sandbox-option.js";
 
 export {
   mapSdkMessage,
   makeMapState,
+  LOGIN_ERRORS,
+  LOGIN_REQUIRED_MESSAGE,
+  LOGIN_TEXT,
+  NOT_OWN_LOGIN_SOURCES,
+  type CredentialSourceSignal,
+  type MapOutput,
   type MapState,
   type MapStateOptions,
 } from "./map-messages.js";
+export {
+  CONFIG_DIR_ENV,
+  CREDENTIAL_ENV_KEYS,
+  FAKE_API_KEY,
+  childEnvFor,
+  claudeAccountRecipe,
+  isLoopbackTestApi,
+  type TestApi,
+} from "./account-env.js";
+export {
+  SANDBOX_NETWORK,
+  SANDBOX_UNAVAILABLE_MESSAGE,
+  policyIsSound,
+  sandboxOption,
+  sandboxPathShapeIssue,
+} from "./sandbox-option.js";
 
 /** How long `interrupt` waits for the stream to end before it aborts the subprocess. */
 const INTERRUPT_ABORT_AFTER_MS = 5_000;
@@ -58,15 +88,9 @@ const RESUME_NOT_FOUND_VIA = {
 const logResumeNotFound = (via: string): void =>
   console.error(`[server] agent claude: resume not found (via ${via})`);
 
-/** Env variables the Claude child never inherits: the app's own settings and test switches. */
-const PRIVATE_ENV_PREFIX = "AFTERMATH_";
-
-const withoutPrivateEnv = (
-  env: Record<string, string | undefined>,
-): Record<string, string | undefined> =>
-  Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith(PRIVATE_ENV_PREFIX)));
-
-const childEnv = (): Record<string, string | undefined> => withoutPrivateEnv(process.env);
+/** The test-API tier refuses these turns before anything is spawned (fixed copy, no paths). */
+const TEST_API_DEFAULT_ACCOUNT_MESSAGE = "The test API mode never runs the default account";
+const TEST_API_NOT_LOOPBACK_MESSAGE = "The test API URL is not a loopback address";
 
 /** The SDK's platform package holding the native CLI: arm64 macOS is the one packaged target. */
 const CLAUDE_PLATFORM = { platform: "darwin", arch: "arm64" } as const;
@@ -282,7 +306,41 @@ export interface ClaudeAdapterOptions {
   readonly onChildSpawned?: (pid: number) => void;
   /** Called when that child has exited. */
   readonly onChildExited?: (pid: number) => void;
+  /**
+   * The fake-API tier (server test mode, never packaged): the real CLI against a loopback
+   * stand-in with the fake key. Default-account turns are refused (the owner's Keychain item).
+   */
+  readonly testApi?: TestApi;
+  /** Where the turn's credential came from (the init frame), per turn. Never a stored event. */
+  readonly onCredentialSource?: (signal: CredentialSource) => void;
+  /** Test-only (`replaySdkFrames`): the exact options handed to `query()`. */
+  readonly onOptions?: (options: Options) => void;
 }
+
+/**
+ * A turn's credential source. `notOwnLogin` is true when the CLI used a credential that is not
+ * the account's own login (an env key, an `apiKeyHelper`, …); always false for the default
+ * account, whose warning the spec does not show (§10.6 ruling 13).
+ */
+export interface CredentialSource {
+  readonly threadId: string;
+  readonly turnId: string;
+  readonly accountId: string;
+  readonly notOwnLogin: boolean;
+}
+
+/**
+ * Ends a turn for an account or sandbox reason: the `turn-failed` the engine stores, then the
+ * stream's `AgentError` with the same reason (for a consumer that keeps pulling).
+ */
+const reasonEnd = (
+  reason: NonNullable<AgentError["reason"]>,
+  message: string,
+): Stream.Stream<AgentEvent, AgentError> =>
+  Stream.concat(
+    Stream.make({ type: "turn-failed", message, reason } as AgentEvent),
+    Stream.fail(new AgentError({ message, reason })),
+  );
 
 /** One turn's `claude` child: spawned by the SDK through `spawn`, stderr kept for the turn's error. */
 interface TurnProcess {
@@ -360,6 +418,21 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
     images: ReadonlyArray<LoadedImage>,
   ): Stream.Stream<AgentEvent, AgentError> =>
     Stream.suspend(() => {
+      // The fake-API tier never runs the default account: without CLAUDE_CONFIG_DIR the CLI's
+      // Keychain item is the owner's real login, and its token would go to the test's listener.
+      if (opts.testApi !== undefined) {
+        if (!isLoopbackTestApi(opts.testApi)) {
+          return Stream.fail(new AgentError({ message: TEST_API_NOT_LOOPBACK_MESSAGE }));
+        }
+        if (ctx.account.configDir === null) {
+          return Stream.fail(new AgentError({ message: TEST_API_DEFAULT_ACCOUNT_MESSAGE }));
+        }
+      }
+      // Ruling R9-3: a policy entry that is not a sound absolute path ends the turn; it is never
+      // dropped, and the turn never runs unsandboxed instead.
+      if (ctx.sandbox !== null && !policyIsSound(ctx.sandbox)) {
+        return reasonEnd("sandbox-unavailable", SANDBOX_UNAVAILABLE_MESSAGE);
+      }
       const resuming = ctx.resumeSessionId !== null;
       /** A failure that says the resumed session is gone, while resuming: flagged for the engine. */
       const classify = (message: string, via?: string): AgentError => {
@@ -384,8 +457,12 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         },
         includePartialMessages: true,
         abortController: abort,
-        // The server env minus every AFTERMATH_* variable (the token is never in it).
-        env: childEnv(),
+        // The server env minus every AFTERMATH_* variable (the token is never in it) and every
+        // credential key, plus the account's own CLAUDE_CONFIG_DIR (none for the default account).
+        // Rebuilt from `ctx` on every attempt, the stale-resume retry included.
+        env: childEnvFor(ctx.account, opts.testApi),
+        // Always explicit: `{ enabled: false }` when unsandboxed, so settings.json cannot decide.
+        sandbox: sandboxOption(ctx.sandbox),
         // Packaged: the unpacked binary, never the asar's copy. Dev: the file the SDK would find.
         ...(executable === undefined ? {} : { pathToClaudeCodeExecutable: executable }),
         // Every child is recorded (pid, start time) so a server that dies hard leaves it sweepable.
@@ -402,6 +479,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
 
       let q: Query;
       try {
+        opts.onOptions?.(options);
         q = query({ prompt: promptFor(ctx.input, images), options });
       } catch (error) {
         return Stream.fail(classify(errorMessage(error)));
@@ -411,6 +489,18 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
 
       // The SDK's usage totals are cumulative per session: the turn is differenced against this baseline.
       const state = makeMapState({ usageBaseline: ctx.usageBaseline, resumed: resuming });
+      const reportCredential = (notOwnLogin: boolean): void => {
+        try {
+          opts.onCredentialSource?.({
+            threadId: ctx.threadId,
+            turnId: ctx.turnId,
+            accountId: ctx.account.id,
+            notOwnLogin: notOwnLogin && ctx.account.configDir !== null,
+          });
+        } catch {
+          // A failing report never fails the turn.
+        }
+      };
       return Stream.fromAsyncIterable(q, (error) => error).pipe(
         // The SDK's exit error, with the stderr tail its own spawn would have folded in
         // ("No conversation found" for a lost resume arrives there).
@@ -424,6 +514,29 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
           ),
         ),
         Stream.flatMap((msg) => Stream.fromIterable(mapSdkMessage(msg, state))),
+        // The credential signal is reported, never emitted: it is not a thread event.
+        Stream.filter((out): out is AgentEvent => {
+          if (out.type !== "credential-source") return true;
+          reportCredential(out.notOwnLogin);
+          return false;
+        }),
+        // An account or sandbox failure ends the turn at once: no more frames, the child goes
+        // (one attempt, nothing retried), and the stream fails with the same reason.
+        Stream.takeUntil((event) => event.type === "turn-failed" && event.reason !== undefined),
+        Stream.concat(
+          Stream.suspend(() => {
+            const reason = state.failedWith;
+            if (reason === null) return Stream.empty;
+            if (!abort.signal.aborted) abort.abort();
+            return Stream.fail(
+              new AgentError({
+                message:
+                  reason === "sandbox-unavailable" ? SANDBOX_UNAVAILABLE_MESSAGE : LOGIN_REQUIRED_MESSAGE,
+                reason,
+              }),
+            );
+          }),
+        ),
         // An error result that says the resumed session is gone becomes the flagged error.
         Stream.mapEffect((event) =>
           event.type === "turn-failed" && classify(event.message).resumeNotFound === true
@@ -459,11 +572,24 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
     info: { id: "claude", label: "Claude", models: CLAUDE_MODELS, scripted: false },
     startTurn,
     interrupt,
-    // Phase 9 Task 0 placeholder: no env, no auth argv, nothing shared. The child env and
-    // the spawn path are untouched until the account recipe lands.
-    accountRecipe: { env: () => ({}), authArgv: () => null, sharedEntries: [] },
+    accountRecipe: claudeAccountRecipe,
   };
 };
+
+/**
+ * The options `replaySdkFrames` hands a frames builder: the fields an echo turn reports, taken
+ * from the exact object the adapter passed to `query()`.
+ */
+export interface ReplayedOptions {
+  readonly sandbox: Options["sandbox"] | undefined;
+  readonly env: Options["env"] | undefined;
+  readonly settingSources: Options["settingSources"] | undefined;
+}
+
+export interface ReplayOptions {
+  /** Forwarded to the replay adapter (`ClaudeAdapterOptions.onCredentialSource`). */
+  readonly onCredentialSource?: (signal: CredentialSource) => void;
+}
 
 /** Yields between replayed frames, so a Stop can land mid-turn as it would on a live stream. */
 const nextTick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
@@ -474,15 +600,24 @@ const nextTick = (): Promise<void> => new Promise((resolve) => setImmediate(reso
  * shapes. The frames run through the adapter's real mapping (`mapSdkMessage`): the cumulative
  * differencing, the drop rules, `conversation_reset` and every rate-limit conversion. The
  * frames are not validated: they are the test's own recordings.
+ *
+ * `frames` may be a builder of the options the adapter really built (the `echoOptions` fixture,
+ * spec R9 tier a): the replayed `query()` receives the adapter's own `options` object, so what
+ * an echo turn prints is what the SDK would get.
  */
 export const replaySdkFrames = (
   ctx: TurnContext,
-  frames: ReadonlyArray<unknown>,
+  frames: ReadonlyArray<unknown> | ((options: ReplayedOptions) => ReadonlyArray<unknown>),
+  replayOpts: ReplayOptions = {},
 ): Stream.Stream<AgentEvent, AgentError> => {
   const query: QueryFn = ({ options }) => {
     const signal = options?.abortController?.signal;
+    const played =
+      typeof frames === "function"
+        ? frames({ sandbox: options?.sandbox, env: options?.env, settingSources: options?.settingSources })
+        : frames;
     async function* replay(): AsyncGenerator<SDKMessage, void> {
-      for (const frame of frames) {
+      for (const frame of played) {
         if (signal?.aborted === true) return;
         await nextTick();
         yield frame as SDKMessage;
@@ -494,5 +629,10 @@ export const replaySdkFrames = (
     };
     return Object.assign(q, { interrupt }) as unknown as Query;
   };
-  return makeClaudeAdapter({ query }).startTurn(ctx);
+  return makeClaudeAdapter({
+    query,
+    ...(replayOpts.onCredentialSource === undefined
+      ? {}
+      : { onCredentialSource: replayOpts.onCredentialSource }),
+  }).startTurn(ctx);
 };
