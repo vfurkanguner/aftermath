@@ -64,11 +64,6 @@
 .board-running-dot {
   animation: board-pulse 1.6s ease-in-out infinite;
 }
-@media (prefers-reduced-motion: reduce) {
-  .board-running-dot {
-    animation: none;
-  }
-}
 
 /* Two-line title clamp. */
 .board-card-title {
@@ -109,15 +104,4 @@
 /* The card drawer slides in from the right; closing is immediate (it unmounts). */
 [data-testid="card-drawer"] {
   animation: am-drawer-in var(--motion-base) var(--motion-easing);
-}
-@media (prefers-reduced-motion: reduce) {
-  .board-card {
-    transition: none;
-  }
-  .board-card:hover:not([data-drag-source="true"]) {
-    translate: none;
-  }
-  [data-testid="card-drawer"] {
-    animation: none;
-  }
 }

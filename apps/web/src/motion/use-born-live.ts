@@ -47,6 +47,14 @@ export const trackTurns = (
   tracker.populated = turns.length > 0;
 };
 
+/** The thread's list unmounted: forget what it had seen (bounded state; a re-open reads as history). */
+export const releaseTurns = (threadId: string): void => {
+  const tracker = trackers.get(threadId);
+  if (tracker === undefined) return;
+  for (const id of tracker.seen) pending.delete(id);
+  trackers.delete(threadId);
+};
+
 /**
  * True for the instance that mounts a born-live turn first, false for history and for every
  * remount of the same turn. Stable for the life of the component.

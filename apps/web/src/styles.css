@@ -31,6 +31,8 @@
   --motion-slow: 240ms;
   --motion-easing: cubic-bezier(0.2, 0, 0, 1);
   --motion-enter-offset: 4px;
+  --motion-toast-offset: 12px;
+  --motion-drawer-offset: 24px;
   --motion-flash-ms: 1200ms;
 
   /* shadcn variables mapped onto the tokens */
@@ -211,13 +213,13 @@
 @keyframes am-toast-in {
   from {
     opacity: 0;
-    transform: translateY(12px);
+    transform: translateY(var(--motion-toast-offset));
   }
 }
 @keyframes am-drawer-in {
   from {
     opacity: 0;
-    transform: translateX(24px);
+    transform: translateX(var(--motion-drawer-offset));
   }
 }
 @keyframes am-flash {
@@ -243,13 +245,13 @@
 
 /* A turn born live: fades in once from a few pixels below. History never carries the class. */
 .am-enter {
-  animation: am-slide-from-bottom var(--motion-base) var(--motion-easing) both;
+  animation: am-slide-from-bottom var(--motion-base) var(--motion-easing);
 }
 
 /* A revealed turn (Spotlight, the turn rail): one background pulse, then the class is removed. */
 .am-flash {
   border-radius: var(--radius-lg);
-  animation: am-flash var(--motion-flash-ms) var(--motion-easing) both;
+  animation: am-flash var(--motion-flash-ms) var(--motion-easing);
 }
 
 /*
@@ -259,6 +261,9 @@
  */
 .am-collapse {
   display: grid;
+}
+/* Open only: a closed node computes no animation, so Radix unmounts it at once (no exit). */
+.am-collapse[data-state="open"] {
   animation: am-collapse-open var(--motion-base) var(--motion-easing);
 }
 .am-collapse[hidden] {
@@ -329,39 +334,49 @@
   animation-name: am-slide-from-right;
 }
 
-/* The owner's "Reduce motion": no duration, no enter, no collapse, no smooth scroll. */
-@media (prefers-reduced-motion: reduce) {
-  :root {
-    --motion-fast: 0ms;
-    --motion-base: 0ms;
-    --motion-slow: 0ms;
-  }
-  html {
-    scroll-behavior: auto;
-  }
-  .am-enter {
-    animation: none;
-  }
-  .am-collapse {
-    animation: none;
-    transition: none;
-  }
-  /* The flash stays, as a static outline for the same time (the class is removed after it). */
-  .am-flash {
-    animation: none;
-    outline: 2px solid var(--text-muted);
-    outline-offset: -2px;
-  }
-}
-
 /* A toast enters from below; it leaves at once (the host unmounts it). */
 [data-testid="start-toast"],
 [data-testid="board-notice"] {
   animation: am-toast-in var(--motion-base) var(--motion-easing);
 }
+
+/*
+ * The owner's "Reduce motion": the ONE reduced-motion block of the app. No duration, no enter,
+ * no collapse, no smooth scroll, no Tailwind transition (`--default-transition-duration`) and no
+ * `animate-*` utility (spinners and pulses included).
+ */
 @media (prefers-reduced-motion: reduce) {
-  [data-testid="start-toast"],
-  [data-testid="board-notice"] {
+  :root {
+    --motion-fast: 0ms;
+    --motion-base: 0ms;
+    --motion-slow: 0ms;
+    --default-transition-duration: 0ms;
+  }
+  html {
+    scroll-behavior: auto;
+  }
+  /* `:root` lifts the specificity above the surfaces' own rules, whatever the file order. */
+  :root [class*="animate-"],
+  :root .am-enter,
+  :root .am-collapse,
+  :root .board-running-dot,
+  :root [data-testid="start-toast"],
+  :root [data-testid="board-notice"],
+  :root [data-testid="card-drawer"],
+  :root .dockview-theme-aftermath .dv-groupview > .dv-content-container > * {
     animation: none;
+  }
+  :root .am-collapse,
+  :root .board-card {
+    transition: none;
+  }
+  :root .board-card:hover:not([data-drag-source="true"]) {
+    translate: none;
+  }
+  /* The flash stays, as a static outline for the same time (the class is removed after it). */
+  :root .am-flash {
+    animation: none;
+    outline: 2px solid var(--text-muted);
+    outline-offset: -2px;
   }
 }

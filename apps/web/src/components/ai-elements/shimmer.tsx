@@ -1,6 +1,7 @@
 "use client";
 
 import { cn } from "@/lib/utils";
+import { useMotionAllowed } from "@/motion/reduced";
 import { motion } from "motion/react";
 import {
   type CSSProperties,
@@ -25,6 +26,8 @@ const ShimmerComponent = ({
   duration = 2,
   spread = 2,
 }: TextShimmerProps) => {
+  // Reduced motion: the gradient stays put (no loop).
+  const moving = useMotionAllowed();
   const MotionComponent = motion.create(
     Component as keyof JSX.IntrinsicElements
   );
@@ -42,7 +45,7 @@ const ShimmerComponent = ({
         "[--bg:linear-gradient(90deg,#0000_calc(50%-var(--spread)),var(--color-background),#0000_calc(50%+var(--spread)))] [background-repeat:no-repeat,padding-box]",
         className
       )}
-      initial={{ backgroundPosition: "100% center" }}
+      initial={{ backgroundPosition: moving ? "100% center" : "0% center" }}
       style={
         {
           "--spread": `${dynamicSpread}px`,
@@ -50,11 +53,11 @@ const ShimmerComponent = ({
             "var(--bg), linear-gradient(var(--color-muted-foreground), var(--color-muted-foreground))",
         } as CSSProperties
       }
-      transition={{
-        repeat: Number.POSITIVE_INFINITY,
-        duration,
-        ease: "linear",
-      }}
+      transition={
+        moving
+          ? { repeat: Number.POSITIVE_INFINITY, duration, ease: "linear" }
+          : { duration: 0 }
+      }
     >
       {children}
     </MotionComponent>

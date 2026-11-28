@@ -8,7 +8,7 @@ import { useStickToBottomContext } from "use-stick-to-bottom";
 import { clearReveal, useRevealRequest } from "./reveal";
 import { motionAllowed } from "@/motion/reduced";
 import { REVEAL_FLASH_MS } from "@/motion/tokens";
-import { trackTurns, useBornLive } from "@/motion/use-born-live";
+import { releaseTurns, trackTurns, useBornLive } from "@/motion/use-born-live";
 import { Turn } from "./turn";
 
 /**
@@ -660,6 +660,8 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
   const reveal = useRevealRequest(threadId);
   const revealedNonce = useRef(0);
   const revealTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // The request whose flash is running: cleared if the list unmounts first, so it never replays.
+  const flashingNonce = useRef<number | null>(null);
   useEffect(() => {
     if (reveal === null || !visible || revealedNonce.current === reveal.nonce) return;
     const index = turnsRef.current.findIndex((turn) => turn.turnId === reveal.turnId);
@@ -668,6 +670,7 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
     clearTimeout(revealTimer.current);
     // Let go of the bottom first: the follow, the settle and the flip guard would all pull back.
     revealing.current = true;
+    flashingNonce.current = reveal.nonce;
     flipGuard.current?.();
     settleUntil.current = 0;
     ctx.stopScroll();
@@ -681,6 +684,7 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
     revealTimer.current = setTimeout(() => {
       revealing.current = false;
       setFlashed(null);
+      flashingNonce.current = null;
       clearReveal(threadId, reveal.nonce);
     }, REVEAL_FLASH_MS);
   }, [reveal, visible, count, ctx, threadId, virtualizer]);
@@ -688,8 +692,10 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
     () => () => {
       clearTimeout(revealTimer.current);
       revealing.current = false;
+      if (flashingNonce.current !== null) clearReveal(threadId, flashingNonce.current);
+      releaseTurns(threadId);
     },
-    [],
+    [threadId],
   );
 
   // In flow the wrappers never depend on a measurement, so a scroll or a resize re-renders none.

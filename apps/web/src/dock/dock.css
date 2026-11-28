@@ -21,22 +21,7 @@
   --dv-tabs-container-scrollbar-color: var(--border);
 }
 
-/* A tab's activation: colour and background settle over `--motion-fast`. */
-.dockview-theme-aftermath .dv-tab {
-  transition:
-    color var(--motion-fast) var(--motion-easing),
-    background-color var(--motion-fast) var(--motion-easing);
-}
-
-/* A group's newly activated panel fades in: opacity only, once per mount. */
+/* A group's newly activated panel fades in: opacity only, once per mount. Tabs change colour at once. */
 .dockview-theme-aftermath .dv-groupview > .dv-content-container > * {
   animation: am-fade-in var(--motion-fast) var(--motion-easing);
-}
-@media (prefers-reduced-motion: reduce) {
-  .dockview-theme-aftermath .dv-tab {
-    transition: none;
-  }
-  .dockview-theme-aftermath .dv-groupview > .dv-content-container > * {
-    animation: none;
-  }
 }
