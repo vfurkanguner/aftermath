@@ -1005,6 +1005,43 @@ test("spotlight-empty-and-scope", async () => {
   evidence(t, { recentRows: recent, groupOrder: order, scopedRows: 1, emptyShown: true });
 });
 
+// Ruling P10-R13 (review M12): no thread delete exists, so the "entry removed while Spotlight is
+// open" case is covered with a card, which the app can delete.
+test("spotlight-deleted-card", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "spotlight-deleted-card";
+  const e = await setupP10(tr);
+  const u = uid();
+  const doomed = await rpcCard(e.page, e.projectId, `zg${u} doomed card`);
+  const kept = await rpcCard(e.page, e.projectId, `zg${u} kept card`);
+  await waitIndexed(e.page);
+  await openSpotlight(e.page);
+  await typeQuery(e.page, `zg${u}`);
+  const doomedRow = itemsOf(e.page, "card").filter({ hasText: "doomed" });
+  await expect(doomedRow).toHaveCount(1, { timeout: UI_MS });
+  await selectByKeyboard(e.page, doomedRow);
+  await shot(e.page, t, "card-hit");
+  // The card is deleted through the app's server while Spotlight shows (and has selected) its hit.
+  const deleted = await rawRpc(e.page, "DeleteCard", { cardId: doomed.id });
+  expect(deleted.ok, "DeleteCard").toBe(true);
+  // Enter on the stale row never opens the deleted card.
+  await e.page.keyboard.press("Enter");
+  await sleep(SETTLE_MS * 2);
+  const drawer = e.page.getByTestId("card-drawer");
+  const drawerTitle = (await drawer.count()) > 0 ? await drawer.getByTestId("drawer-title").inputValue().catch(() => "") : "";
+  expect(drawerTitle, "the deleted card's drawer opened").not.toContain("doomed");
+  await shot(e.page, t, "after-enter");
+  if ((await drawer.count()) > 0) await e.page.getByTestId("drawer-close").click().catch(() => undefined);
+  // The next result list drops it; the other card stays.
+  if ((await spotlightOpen(e.page).count()) === 0) await openSpotlight(e.page);
+  await typeQuery(e.page, `zg${u}`);
+  await expect(itemsOf(e.page, "card").filter({ hasText: "kept" })).toHaveCount(1, { timeout: UI_MS });
+  await expect(itemsOf(e.page, "card").filter({ hasText: "doomed" })).toHaveCount(0);
+  expect((await search(e.page, `zg${u}`, { kinds: ["card"] })).hits.map((h) => h.cardId)).toEqual([kept.id]);
+  await shot(e.page, t, "dropped");
+  evidence(t, { deletedWhileOpen: true, enterOpenedDeleted: false, nextListDropsIt: true, otherCardKept: true });
+});
+
 // ================================================================ Motion
 
 /** The walk motion-reduced and motion-idle share: dialogs, menus, drawer, tabs, a live turn, tools, the rail. */
