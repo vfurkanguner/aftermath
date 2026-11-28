@@ -7,15 +7,21 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.332",
+    "@anthropic-ai/sdk": "1.14.0",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "file-type": "^22.3.0",
+    "fractional-indexing": "^4.0.0",
+    "node-pty": "^1.1.0",
+    "ws": "8.23.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
     "@aftermath/agent-claude": "workspace:*",
     "@aftermath/agent-scripted": "workspace:*",
     "@aftermath/contracts": "workspace:*",
-    "@anthropic-ai/claude-agent-sdk": "0.3.332",
     "@effect/platform-node": "^4.1.6",
     "@effect/sql-sqlite-node": "4.1.6",
-    "effect": "4.1.6",
-    "file-type": "^22.3.0",
-    "fractional-indexing": "^4.0.0",
-    "node-pty": "^1.1.0"
+    "effect": "4.1.6"
   }
 }

@@ -7,15 +7,19 @@
     "build": "vp run -r build",
     "typecheck": "vp run -r typecheck",
     "lint": "vp lint",
-    "e2e": "vp run build && node e2e/run.mjs",
-    "postinstall": "node scripts/node-pty-helper.mjs"
+    "e2e": "vp run build && node scripts/package.mjs && node e2e/run.mjs",
+    "postinstall": "node scripts/node-pty-helper.mjs",
+    "package": "vp run build && node scripts/package.mjs",
+    "e2e:dev": "vp run build && AFTERMATH_E2E_TARGET=dev node e2e/run.mjs"
   },
   "devDependencies": {
+    "@electron/asar": "4.3.4",
+    "@electron/fuses": "2.1.3",
     "@playwright/test": "^1.65.1",
     "@types/ws": "^8.18.2",
     "typescript": "5.9.3",
     "vite-plus": "^1.8.0",
-    "ws": "^8.23.0"
+    "ws": "^8.23.1"
   },
   "packageManager": "pnpm@12.6.0"
 }
