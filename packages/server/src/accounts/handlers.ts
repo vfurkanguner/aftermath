@@ -27,7 +27,10 @@ export const accountHandlersLayer = AccountRpcs.toLayer(
         Effect.gen(function* () {
           const { account, command } = yield* accounts.terminalCommand(accountId, action);
           // No action for this agent, or a test run without the stand-in CLI: nothing is spawned.
-          if (command === null) return yield* new TerminalUnavailable({ reason: "spawn-failed" });
+          if (command === null) {
+            console.error("[server] accounts: terminal refused (no CLI may run)");
+            return yield* new TerminalUnavailable({ reason: "spawn-failed" });
+          }
           return yield* terminals.openAccountTerminal(account, command, { cols, rows });
         }).pipe(dbBoundary("OpenAccountTerminal")),
     };

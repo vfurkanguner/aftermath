@@ -59,6 +59,8 @@ const ACCOUNT_ID_PREFIX = "acc-";
 const SEEDED_DEFAULT: Record<AccountKind, string> = { claude: DEFAULT_CLAUDE_ACCOUNT_ID };
 const CLAUDE_HOME_DIR = ".claude";
 const ROOT = "/";
+/** Canonical spellings kept for the turn-time check before the cache starts over. */
+const CANONICAL_CACHE_MAX = 256;
 
 const log = (line: string): void => console.error(`[server] accounts: ${line}`);
 
@@ -100,6 +102,18 @@ export interface AccountServiceShape {
     id: string,
     action: AccountTerminalAction,
   ) => Effect.Effect<{ readonly account: AccountContext; readonly command: AccountCommand | null }, AccountNotFound | AccountInvalid>;
+  /**
+   * Turn time (R9-1, for Task 5): whether the account's config dir equals, lies inside or
+   * contains one of this turn's allow-write roots (its cwd roots and the owner's extra paths;
+   * for a picked dir also the temp roots and caches). True means the turn must not run
+   * (`sandbox-unavailable`). Pure path arithmetic over cached canonical spellings, no disk read
+   * after the first sight of a path. The default account (no config dir) never conflicts. T3's
+   * policy denying writes to every config dir and the data dir is the backstop either way.
+   */
+  readonly accountDirConflicts: (
+    id: string,
+    roots: { readonly cwdRoots: ReadonlyArray<string>; readonly extraWritePaths: ReadonlyArray<string> },
+  ) => boolean;
 }
 
 export class AccountService extends Context.Service<AccountService, AccountServiceShape>()(
@@ -265,23 +279,31 @@ export const accountServiceLayer = (
         });
 
       /**
-       * Every sandbox allow-write root (R9-1), canonical: the projects (every thread's and
-       * worktree's cwd lies under one), the owner's extra paths, the temp roots and the caches.
-       * A config dir under one would let a sandboxed command plant a hook that runs unsandboxed.
+       * The sandbox allow-write roots the owner controls (R9-1), canonical: the projects (every
+       * thread's and worktree's cwd lies under one) and the owner's extra paths.
        */
-      const allowWriteRoots = Effect.gen(function* () {
+      const ownerRoots = Effect.gen(function* () {
         const projects = yield* withDb(Accounts.projectPaths());
         const extra = parseExtraWritePaths(yield* withDb(Settings.get(SANDBOX_SETTINGS_KEY)));
+        return [...projects, ...extra].map(canonical).filter((p): p is string => p !== null);
+      });
+      /** The fixed allow-write roots every policy has: both temp roots and the caches, canonical. */
+      const fixedRoots = (): ReadonlyArray<string> => {
         const home = homedir();
-        return [...projects, ...extra, ...TEMP_WRITE_DIRS, ...CACHE_WRITE_DIRS.map((dir) => join(home, dir))]
+        return [...TEMP_WRITE_DIRS, ...CACHE_WRITE_DIRS.map((dir) => join(home, dir))]
           .map(canonical)
           .filter((p): p is string => p !== null);
-      });
+      };
+      /** `dir` equals, lies inside or contains one of `roots` (all canonical). */
+      const overlapsAny = (dir: string, roots: ReadonlyArray<string>): boolean =>
+        roots.some((root) => within(dir, root) || within(root, dir));
 
       /**
        * A config dir the owner picked: well formed, an existing directory, not overlapping
-       * `~/.claude`, the home dir, the data dir or another account's dir (equal, inside or
-       * containing), and not inside a sandbox allow-write root. `realpath`/`lstat` only.
+       * `~/.claude`, the data dir, another account's dir or any sandbox allow-write root (equal,
+       * inside or containing: a config dir inside a root lets a sandboxed command plant a hook
+       * that runs unsandboxed; one containing a root would be denied over that project's own
+       * cwd), and not the home dir. `realpath`/`lstat` only.
        */
       const checkGivenDir = (p: string, self?: string) =>
         Effect.gen(function* () {
@@ -307,11 +329,48 @@ export const accountServiceLayer = (
           }
           const homeDir = canonical(home);
           if (homeDir === null || dir === homeDir) return yield* Effect.fail(refuse);
-          for (const root of yield* allowWriteRoots) {
-            if (within(dir, root)) return yield* Effect.fail(refuse);
-          }
+          if (overlapsAny(dir, [...(yield* ownerRoots), ...fixedRoots()])) return yield* Effect.fail(refuse);
           return p;
         });
+
+      /**
+       * A managed dir (`<dataDir>/accounts/<id>/config`, not created yet) against the owner's
+       * roots: a project or extra path covering the data dir would make it writable. The fixed
+       * roots are not checked here: an E2E data dir always lies in a temp root, and the packaged
+       * one never does; T3's policy denies writes to the data dir and every config dir anyway.
+       */
+      const checkManagedDir = (p: string) =>
+        Effect.gen(function* () {
+          const dir = canonical(p);
+          if (dir === null || overlapsAny(dir, yield* ownerRoots)) {
+            return yield* Effect.fail(new AccountInvalid({ reason: "config-dir" }));
+          }
+        });
+
+      /** Canonical spellings for the turn-time check: one `realpath` per path, then memory. */
+      const canonicalCache = new Map<string, string | null>();
+      const cachedCanonical = (p: string): string | null => {
+        const hit = canonicalCache.get(p);
+        if (hit !== undefined || canonicalCache.has(p)) return hit ?? null;
+        if (canonicalCache.size >= CANONICAL_CACHE_MAX) canonicalCache.clear();
+        const value = canonical(p);
+        canonicalCache.set(p, value);
+        return value;
+      };
+
+      const accountDirConflicts: AccountServiceShape["accountDirConflicts"] = (id, roots) => {
+        const row = rows.get(id);
+        if (row === undefined || row.configDir === null) return false;
+        const dir = cachedCanonical(row.configDir);
+        // Unresolvable: fail closed.
+        if (dir === null) return true;
+        const owner = [...roots.cwdRoots, ...roots.extraWritePaths].map(cachedCanonical);
+        if (owner.some((root) => root === null)) return true;
+        const checked = owner.filter((root): root is string => root !== null);
+        // Picked dirs also never overlap the fixed roots (see `checkManagedDir` for managed ones).
+        const fixed = row.managed ? [] : fixedRoots().map(cachedCanonical).filter((r): r is string => r !== null);
+        return overlapsAny(dir, [...checked, ...fixed]);
+      };
 
       const list: AccountServiceShape["list"] = () => Effect.sync(liveList);
 
@@ -335,10 +394,35 @@ export const accountServiceLayer = (
             for (const row of rows.values()) if (isLive(row)) live += 1;
             if (live >= ACCOUNTS_MAX) return yield* Effect.fail(new AccountInvalid({ reason: "limit" }));
             const id = `${ACCOUNT_ID_PREFIX}${randomUUID()}`;
-            let configDir: string;
             const managed = input.configDir === undefined;
-            if (input.configDir === undefined) {
-              configDir = join(config.dataDir, ACCOUNTS_DIR, id, CONFIG_SUBDIR);
+            const configDir =
+              input.configDir === undefined
+                ? join(config.dataDir, ACCOUNTS_DIR, id, CONFIG_SUBDIR)
+                : yield* checkGivenDir(input.configDir);
+            if (managed) yield* checkManagedDir(configDir);
+            const createdAt = new Date().toISOString();
+            // Not wrapped in `withDb` here: it runs on the transaction's connection below.
+            const insert = Accounts.insert({
+              id,
+              kind: input.kind,
+              name,
+              configDir,
+              managed,
+              shareSetup: input.shareSetup,
+              createdAt,
+            }).pipe(
+              Effect.catch((cause) => {
+                const unique = isUniqueViolation(cause);
+                if (unique === null) return Effect.die(cause);
+                return Effect.fail(
+                  new AccountInvalid({ reason: unique.constraint.includes("config_dir") ? "config-dir" : "name" }),
+                );
+              }),
+            );
+            // A managed dir is made only after its row is in, inside the row's transaction: a
+            // refused insert leaves no dir, and a failed mkdir rolls the row back.
+            const makeDir = Effect.gen(function* () {
+              if (!managed) return;
               const made = yield* Effect.promise(() =>
                 mkdir(configDir, { recursive: true, mode: ACCOUNT_DIR_MODE }).then(
                   () => true,
@@ -349,21 +433,10 @@ export const accountServiceLayer = (
                 log("create refused (config-dir: mkdir failed)");
                 return yield* Effect.fail(new AccountInvalid({ reason: "config-dir" }));
               }
-            } else {
-              configDir = yield* checkGivenDir(input.configDir);
-            }
-            const createdAt = new Date().toISOString();
+            });
             yield* withDb(
-              Accounts.insert({ id, kind: input.kind, name, configDir, managed, shareSetup: input.shareSetup, createdAt }),
-            ).pipe(
-              Effect.catch((cause) => {
-                const unique = isUniqueViolation(cause);
-                if (unique === null) return Effect.die(cause);
-                return Effect.fail(
-                  new AccountInvalid({ reason: unique.constraint.includes("config_dir") ? "config-dir" : "name" }),
-                );
-              }),
-            );
+              Effect.flatMap(SqlClient.SqlClient, (sql) => sql.withTransaction(Effect.andThen(insert, makeDir))),
+            ).pipe(Effect.catchTag("SqlError", (cause) => Effect.die(cause)));
             rows.set(id, {
               id,
               kind: input.kind,
@@ -519,6 +592,7 @@ export const accountServiceLayer = (
         changes,
         configDirs,
         terminalCommand,
+        accountDirConflicts,
       });
     }),
   );
