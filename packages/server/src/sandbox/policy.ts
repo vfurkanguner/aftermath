@@ -158,9 +158,37 @@ const credentialRoots = (home: string, forbiddenRoots: ReadonlyArray<string>): s
 type WriteRootIssue = Exclude<SandboxPathIssue, "duplicate">;
 
 /**
+ * Coordinator ruling R9-7: persistence and credential locations under a home (`$HOME` and the OS
+ * account's), never a write root, whether a root is one of them, contains one or sits inside one.
+ */
+export const PROTECTED_HOME_DIRS = [
+  "Library/LaunchAgents",
+  "Library/Application Support/com.apple.backgroundtaskmanagementagent",
+  ".ssh",
+  ".gnupg",
+  ".aws",
+  ".config/gcloud",
+  ".docker",
+  ".kube",
+] as const;
+/** R9-7: the system-wide persistence locations, likewise. */
+export const PROTECTED_SYSTEM_DIRS = ["/Library/LaunchAgents", "/Library/LaunchDaemons"] as const;
+
+/** Every R9-7 location for these homes, both spellings each. */
+const protectedLocations = (homes: ReadonlyArray<string>): string[] =>
+  dedupe(
+    withRealpaths([
+      ...homes.flatMap((h) => PROTECTED_HOME_DIRS.map((rel) => join(h, rel))),
+      ...PROTECTED_SYSTEM_DIRS,
+    ]),
+  );
+
+/**
  * The checks every write root gets, on its own spelling and its realpath: `/` or a top-level dir
  * (`root`); at or above a protected home (`home`: `~/Library/LaunchAgents` and every dotfile would
- * open); at or under a credential root (`claude-dir`).
+ * open); at, above or inside an R9-7 persistence/credential location (reported as `home`, the
+ * nearest existing reason: those locations are the home's own); at or under a credential root
+ * (`claude-dir`).
  */
 const writeRootIssue = (
   path: string,
@@ -170,6 +198,8 @@ const writeRootIssue = (
   const spellings = withRealpaths([path]);
   if (spellings.some((p) => p === ROOT || depth(p) <= TOP_LEVEL_DEPTH)) return "root";
   if (spellings.some((p) => homes.some((h) => atOrAbove(p, h)))) return "home";
+  const guarded = protectedLocations(homes);
+  if (spellings.some((p) => guarded.some((g) => atOrAbove(p, g) || atOrUnder(p, g)))) return "home";
   if (spellings.some((p) => roots.some((r) => atOrUnder(p, r)))) return "claude-dir";
   return null;
 };
