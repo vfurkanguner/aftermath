@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
+import { basename } from "node:path";
 import {
   BOARD_MAX_RUNNING_KEY,
   type BoardColumn,
@@ -451,6 +452,9 @@ export const kanbanEngineLayer = Layer.effect(
           }
           const others = (yield* Cards.listByProject(card.projectId).pipe(withDb)).filter((c) => c.id !== card.id);
           const taken = new Set(others.flatMap((c) => (c.slug === null ? [] : [c.slug])));
+          // A path some row still holds (a removal mid-way, a deleted card's live tree) is taken
+          // too, even when git no longer shows it.
+          for (const held of yield* Worktrees.heldPaths(card.projectId).pipe(withDb)) taken.add(basename(held));
           let slug: string | null = null;
           for (let attempt = 0; attempt < SLUG_ATTEMPTS && slug === null; attempt += 1) {
             const candidate = yield* pickSlug(root, card.slug ?? slugify(card.title), taken);
@@ -469,7 +473,14 @@ export const kanbanEngineLayer = Layer.effect(
           const id = randomUUID();
           let recorded = false;
           const record = (slot: { readonly path: string; readonly branch: string }) =>
-            Worktrees.insert({
+            Effect.gen(function* () {
+              // Belt and braces for a row that took the path after the slug pick: a typed
+              // refusal, never a UNIQUE defect (released rows are taken over by `insert`).
+              const held = yield* Worktrees.stateAtPath(slot.path).pipe(withDb);
+              if (Option.isSome(held) && held.value !== "removed" && held.value !== "stale") {
+                return yield* Effect.fail(new WorktreeError({ reason: "removing" }));
+              }
+            }).pipe(Effect.andThen(Worktrees.insert({
               id,
               projectId: card.projectId,
               cardId: card.id,
@@ -488,7 +499,7 @@ export const kanbanEngineLayer = Layer.effect(
                 }),
               ),
               Effect.asVoid,
-            );
+            )));
           // Interruptible only inside the git call: an add that finished is always recorded
           // `active`; an interrupted one (rolled back by the git layer) leaves its row `stale`
           // for the next start or boot to reconcile; a failed one (rolled back) leaves nothing.

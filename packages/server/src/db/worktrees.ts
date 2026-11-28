@@ -128,6 +128,38 @@ export const listUnsettled = () =>
 
 export const get = (id: string) => byId(id).pipe(Effect.orDie);
 
+const heldRows = SqlSchema.findAll({
+  Request: Schema.String,
+  Result: Schema.Struct({ path: Schema.String, state: Schema.String }),
+  execute: (projectId) =>
+    Effect.flatMap(SqlClient.SqlClient, (sql) =>
+      sql.unsafe(`SELECT path, state FROM worktrees WHERE project_id = ? AND state NOT IN ('removed', 'stale')`, [
+        projectId,
+      ]),
+    ),
+});
+
+/**
+ * Paths a row still holds (a live, creating, removing or half-removed worktree, a card's or a
+ * deleted card's): a new slug never lands on one, even while git no longer shows it (a removal
+ * that has deleted the folder and branch but not yet written `removed`).
+ */
+export const heldPaths = (projectId: string) =>
+  heldRows(projectId).pipe(
+    Effect.map((rows) => rows.map((r) => r.path)),
+    Effect.orDie,
+  );
+
+const pathRow = SqlSchema.findOneOption({
+  Request: Schema.String,
+  Result: Schema.Struct({ state: Schema.String }),
+  execute: (path) =>
+    Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe(`SELECT state FROM worktrees WHERE path = ?`, [path])),
+});
+
+/** The state of the row holding `path`, if any. */
+export const stateAtPath = (path: string) => pathRow(path).pipe(Effect.map(Option.map((r) => r.state)), Effect.orDie);
+
 export const byThread = (threadId: string) => byThreadId(threadId).pipe(Effect.orDie);
 
 export const byCard = (cardId: string) => byCardId(cardId).pipe(Effect.orDie);

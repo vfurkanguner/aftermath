@@ -77,6 +77,7 @@ const ORPHAN_COPY = {
   branchKeptCheckedOut: "Worktree removed. Branch kept: it is checked out elsewhere.",
   locked: "The worktree is locked, so it was not removed.",
   stopped: "The removal did not finish. The worktree may be half-deleted: remove it again.",
+  alreadyRemoving: "This worktree is already being removed. Wait for it to finish.",
 } as const;
 
 const ORPHAN_STATE_LABEL: Readonly<Record<OrphanWorktree["state"], string>> = {
@@ -104,14 +105,15 @@ export function OrphanWorktrees({ projectId }: { projectId: string }) {
   const [deleteBranch, setDeleteBranch] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (): Promise<readonly OrphanWorktree[] | null> => {
     const r = await call((c) => c.ListOrphanWorktrees({ projectId }));
     if (r.ok) {
       setRows(r.value);
       setError(null);
-    } else {
-      setError(ORPHAN_COPY.loadFailed);
+      return r.value;
     }
+    setError(ORPHAN_COPY.loadFailed);
+    return null;
   }, [projectId]);
 
   useEffect(() => {
@@ -124,10 +126,13 @@ export function OrphanWorktrees({ projectId }: { projectId: string }) {
     const r = await call((c) => c.RemoveOrphanWorktree({ worktreeId: remove.id, force, deleteBranch }));
     setBusy(false);
     if (!r.ok) {
+      const id = remove.id;
       setRemove(null);
-      const reason = typeof r.error === "object" && r.error !== null && "reason" in r.error ? r.error.reason : null;
-      setNote(reason === "git-timeout" || reason === "git-error" ? ORPHAN_COPY.stopped : actionErrorCopy(r.error));
-      await load();
+      // The refreshed row decides the copy: half-deleted only when git had started deleting.
+      const fresh = await load();
+      const stopped = fresh?.some((w) => w.id === id && w.state === "removal-failed") ?? false;
+      const removingNow = typeof r.error === "object" && r.error !== null && "reason" in r.error && r.error.reason === "removing";
+      setNote(stopped ? ORPHAN_COPY.stopped : removingNow ? ORPHAN_COPY.alreadyRemoving : actionErrorCopy(r.error));
       return;
     }
     const result = r.value;

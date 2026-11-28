@@ -1009,8 +1009,10 @@ export const createWorktree = <R = never>(
    * Runs once every check passed, right before `worktree add`, with the exact path and branch
    * the add will make (the caller records them first, so a quit mid-checkout leaves a record).
    */
-  beforeAdd: (slot: { readonly path: string; readonly branch: string }) => Effect.Effect<void, never, R> = () =>
-    Effect.void as Effect.Effect<void, never, R>,
+  beforeAdd: (slot: {
+    readonly path: string;
+    readonly branch: string;
+  }) => Effect.Effect<void, WorktreeError, R> = () => Effect.void as Effect.Effect<void, WorktreeError, R>,
 ): Effect.Effect<{ readonly path: string; readonly branch: string }, WorktreeError, R> =>
   Effect.gen(function* () {
     const sha = yield* checkedSha(baseSha);
@@ -1306,6 +1308,8 @@ export const removeWorktree = (
     readonly deleteBranch: boolean;
     /** Replaces the size-aware timeout (E2E only, to force a half-deleted tree). */
     readonly timeoutMs?: number;
+    /** E2E only: waits this long before the delete, so a test can act while a removal runs. */
+    readonly holdMs?: number;
     /**
      * Runs right before `git worktree remove` itself: an error before it deleted nothing (the
      * caller puts the row back), an error after it may have deleted part of the tree.
@@ -1356,6 +1360,7 @@ export const removeWorktree = (
     const timeoutMs =
       opts.timeoutMs ??
       removalTimeoutMs(folder ? yield* Effect.promise(() => countEntries(checked)) : 0);
+    if (opts.holdMs !== undefined) yield* Effect.sleep(opts.holdMs);
     opts.onDeleting?.();
     const refused = yield* runGit(layout.realRoot, args, env, { timeoutMs }).pipe(
       Effect.as(null),

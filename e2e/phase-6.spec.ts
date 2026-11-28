@@ -2042,3 +2042,61 @@ test("removal-edges-and-slug-reuse", async () => {
   facts.slugReuse = { samePath: true, sameBranch: true, state: "active", run: second.card.column };
   evidence("removal-edges-and-slug-reuse", facts);
 });
+
+/** Holds a removal open this long before its delete (test hook, dev profile only). */
+const REMOVE_HOLD_MS = 20_000;
+/** A test removal timeout long enough never to fire; it also arms the hold hook. */
+const REMOVE_NO_TIMEOUT_MS = "600000";
+
+test("removal-in-flight", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const { page, repo: r, projectId } = await setup({
+    env: { AFTERMATH_TEST_REMOVE_TIMEOUT_MS: REMOVE_NO_TIMEOUT_MS, AFTERMATH_TEST_REMOVE_HOLD_MS: String(REMOVE_HOLD_MS) },
+  });
+  const held = await startRpc(page, projectId, "echo held removal", inReview);
+  const heldWt = held.worktree!.path;
+  await rpcMove(page, held.card.id, "done", 0);
+  const other = await rpcCard(page, projectId, "hang beside removal");
+  await expect(card(page, "hang beside removal")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+
+  const drawer = await openDrawer(page, cardById(page, held.card.id));
+  await drawer.getByTestId("drawer-remove-worktree").click();
+  await page.getByTestId("drawer-remove-dialog-confirm").click();
+  const removalAt = Date.now();
+  await expect(drawer.getByTestId("drawer-worktree-removing")).toHaveText("Removing the worktree…", { timeout: UI_TIMEOUT_MS });
+  expect((await cardDetail(page, held.card.id)).worktree?.state).toBe("removing");
+  await screenshot(page, "removal-in-flight", "removing");
+
+  // A second removal is refused with its own reason; nothing runs twice.
+  const second = await rpcDetailed(page, "RemoveWorktree", { cardId: held.card.id, force: true, deleteBranch: false });
+  expect(second.ok).toBe(false);
+  const secondReason = second.ok ? null : second.error?.reason;
+  expect(secondReason).toBe("removing");
+
+  // The removed card's start is refused with the removing copy; another card starts meanwhile.
+  await rpcMove(page, held.card.id, "in_progress", 0);
+  await rpcMove(page, other.id, "in_progress", 1);
+  const refused = await waitDetail(page, held.card.id, failed, WITHIN_START_MS + RUN_DONE_MS);
+  expect(refused.lastError).toBe("The card's worktree is being removed. Start the card again once that finishes.");
+  await waitBadge(page, "hang beside removal", "running", WITHIN_START_MS + UI_TIMEOUT_MS);
+  const otherRunningMs = Date.now() - removalAt;
+  expect(otherRunningMs).toBeLessThan(REMOVE_HOLD_MS);
+  expect((await cardDetail(page, held.card.id)).worktree?.state).toBe("removing");
+  expect(existsSync(heldWt)).toBe(true);
+  await screenshot(page, "removal-in-flight", "other-started-while-removing");
+
+  // The held removal then finishes.
+  await waitDetail(page, held.card.id, (d) => d.worktree?.state === "removed", REMOVE_HOLD_MS + RUN_DONE_MS);
+  expect(existsSync(heldWt)).toBe(false);
+  expect(cardWorktrees(r).length).toBe(1);
+  await screenshot(page, "removal-in-flight", "removed");
+  await stopAll(page, [other.id]);
+  evidence("removal-in-flight", {
+    holdMs: REMOVE_HOLD_MS,
+    shownWhileRunning: "Removing the worktree…",
+    secondRemoval: secondReason,
+    startOfRemovedCard: "refused: removing",
+    otherCardRunningAfterMs: otherRunningMs,
+    finished: "removed",
+  });
+});

@@ -64,6 +64,7 @@ const COPY = {
   branchMissing: "The card's branch is gone, so its worktree cannot be recreated.",
   removed: "The worktree was removed. The branch is kept.",
   removing: "Removing the worktree…",
+  alreadyRemoving: "The worktree is already being removed. Wait for it to finish.",
   removalFailed:
     "Removing the worktree did not finish, so it may be half-deleted. No agent runs there until you retry the removal or recreate it.",
   removalStopped: "The removal did not finish. The worktree may be half-deleted: retry the removal or recreate it.",
@@ -428,8 +429,10 @@ export function CardDrawer({
     setDetail(d);
   }, []);
 
-  // Read on open and whenever the card's snapshot says it changed.
+  // Read on open and whenever the card's snapshot says it changed (its row, or its worktree's
+  // state: a removal starting or ending does not touch the card row).
   const updatedAt = card?.updatedAt;
+  const worktreeState = card?.worktree;
   useEffect(() => {
     readSeq.current += 1;
     const seq = readSeq.current;
@@ -440,7 +443,7 @@ export function CardDrawer({
         setLoadError(null);
       } else setLoadError(actionErrorCopy(r.error));
     });
-  }, [cardId, updatedAt]);
+  }, [cardId, updatedAt, worktreeState]);
 
   // The card was deleted (here or elsewhere): nothing left to show.
   useEffect(() => {
@@ -597,13 +600,14 @@ export function CardDrawer({
       setBusy(false);
       if (!r.ok) {
         setRemoveStep("closed");
-        const tag = typeof r.error === "object" && r.error !== null && "_tag" in r.error ? r.error._tag : null;
-        const reason = typeof r.error === "object" && r.error !== null && "reason" in r.error ? r.error.reason : null;
-        // git failed part-way (a timeout, a crash): the row is `removal-failed` now.
-        const stopped = tag === "WorktreeError" && (reason === "git-timeout" || reason === "git-error");
-        setActionError(stopped ? COPY.removalStopped : actionErrorCopy(r.error));
+        // The server's row decides the copy: `removal-failed` only when git had started
+        // deleting; a refusal before that left the tree intact (and the row as it was).
         const fresh = await call((c) => c.GetCard({ cardId }));
-        if (fresh.ok && alive.current) takeDetail(fresh.value);
+        if (!alive.current) return;
+        if (fresh.ok) takeDetail(fresh.value);
+        const stopped = fresh.ok && fresh.value.worktree?.state === "removal-failed";
+        const removingNow = typeof r.error === "object" && r.error !== null && "reason" in r.error && r.error.reason === "removing";
+        setActionError(stopped ? COPY.removalStopped : removingNow ? COPY.alreadyRemoving : actionErrorCopy(r.error));
         return;
       }
       const result = r.value;

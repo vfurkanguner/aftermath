@@ -119,6 +119,17 @@ const pathExists = (path: string) =>
     ),
   );
 
+/**
+ * E2E only: `AFTERMATH_TEST_REMOVE_HOLD_MS` holds a removal open before its delete. Honoured
+ * only when the test removal timeout is set, which the server config allows only in a dev
+ * profile beside the scripted agent (a packaged server never has it).
+ */
+const testRemoveHold = (removeTimeoutMs: number | undefined): number | undefined => {
+  if (removeTimeoutMs === undefined) return undefined;
+  const n = Number.parseInt(process.env.AFTERMATH_TEST_REMOVE_HOLD_MS ?? "", 10);
+  return Number.isInteger(n) && n > 0 ? n : undefined;
+};
+
 export const boardServiceLayer = (opts: { readonly removeTimeoutMs?: number | undefined } = {}) =>
   Layer.effect(
   BoardService,
@@ -131,6 +142,7 @@ export const boardServiceLayer = (opts: { readonly removeTimeoutMs?: number | un
     const registry = yield* AgentRegistry;
     const terminals = yield* TerminalService;
     const snapshotTiming = makeTimingRing();
+    const removeHoldMs = testRemoveHold(opts.removeTimeoutMs);
     let watchers = 0;
 
     const getCard = (cardId: string) =>
@@ -593,6 +605,7 @@ export const boardServiceLayer = (opts: { readonly removeTimeoutMs?: number | un
               removeWorktree(root, w.path, w.branch, {
                 ...p,
                 ...(opts.removeTimeoutMs === undefined ? {} : { timeoutMs: opts.removeTimeoutMs }),
+                ...(removeHoldMs === undefined ? {} : { holdMs: removeHoldMs }),
                 onDeleting: () => {
                   deleting = true;
                 },
@@ -655,6 +668,8 @@ export const boardServiceLayer = (opts: { readonly removeTimeoutMs?: number | un
             const worktree = yield* Worktrees.byCard(cardId).pipe(withDb);
             if (Option.isNone(worktree)) return yield* Effect.fail(new WorktreeError({ reason: "worktree-missing" }));
             const w = worktree.value;
+            // A removal already running: typed, so the owner is told to wait for it.
+            if (w.state === "removing") return yield* Effect.fail(new WorktreeError({ reason: "removing" }));
             // A retry of a removal that stopped part-way is allowed from any column.
             const retry = w.state === "removal-failed";
             if (card.column !== "done" && !retry) return yield* Effect.fail(new WorktreeError({ reason: "not-in-done" }));
@@ -712,9 +727,8 @@ export const boardServiceLayer = (opts: { readonly removeTimeoutMs?: number | un
             }
             const worktree = yield* Worktrees.byCard(cardId).pipe(withDb);
             if (Option.isNone(worktree)) return yield* Effect.fail(new WorktreeError({ reason: "worktree-missing" }));
-            if (worktree.value.state === "removing" || worktree.value.state === "creating") {
-              return yield* Effect.fail(new WorktreeError({ reason: "running" }));
-            }
+            if (worktree.value.state === "removing") return yield* Effect.fail(new WorktreeError({ reason: "removing" }));
+            if (worktree.value.state === "creating") return yield* Effect.fail(new WorktreeError({ reason: "running" }));
             if (worktree.value.state === "removal-failed" && (yield* terminalOpen(card.threadId))) {
               return yield* Effect.fail(new WorktreeError({ reason: "terminal-open" }));
             }
@@ -799,7 +813,8 @@ export const boardServiceLayer = (opts: { readonly removeTimeoutMs?: number | un
             const again = yield* Worktrees.get(worktreeId).pipe(withDb);
             if (Option.isNone(again) || again.value.cardId !== null) return yield* Effect.fail(notFound);
             const w = again.value;
-            if (w.state === "removed" || w.state === "removing" || w.state === "creating") {
+            if (w.state === "removing") return yield* Effect.fail(new WorktreeError({ reason: "removing" }));
+            if (w.state === "removed" || w.state === "creating") {
               return yield* Effect.fail(new WorktreeError({ reason: "worktree-missing" }));
             }
             if (threadBusy(w.threadId)) return yield* Effect.fail(new WorktreeError({ reason: "running" }));
