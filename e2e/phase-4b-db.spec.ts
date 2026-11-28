@@ -2,7 +2,6 @@ import { rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, expect, type Page } from "@playwright/test";
-import { undoAccountsMigration } from "./helpers/accounts-migration";
 import { sendIn } from "./helpers/dock";
 import { makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
 import { seedMediaRepo } from "./helpers/media";
@@ -19,6 +18,7 @@ import {
   serverStartedAt,
 } from "./helpers/perf";
 import { LONG_THREAD_SEED, onlyProjectId, seedLongThread, seedOpenTurn } from "./helpers/seed";
+import { dropMigrationsFrom } from "./helpers/usage";
 
 /*
  * Task 6 (phase 4b): SQLite durability level and the boot index. Four tests, all on a real
@@ -44,6 +44,8 @@ const SYNCHRONOUS_NORMAL = 1;
 const JOURNAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
 const WAL_CHECKPOINT_EVERY_MS = 30_000;
 const BOOT_INDEX = "messages_type_thread_turn";
+/** Migration 0004 creates `BOOT_INDEX`; downgrading to 0003 drops it and everything after. */
+const BOOT_INDEX_MIGRATION_ID = 4;
 
 // The three queries below are copied verbatim from `packages/server/src/db/events.ts`.
 const AFTER_SQL = `SELECT thread_id AS threadId, seq, turn_id AS turnId, at, body
@@ -221,17 +223,8 @@ test("query-plans-use-indexes", async () => {
 function downgradeTo0003(dataDir: string): void {
   const db = new DatabaseSync(join(dataDir, DB_FILE));
   try {
-    undoAccountsMigration(db);
-    db.exec(`DROP INDEX ${BOOT_INDEX}`);
-    db.exec("DROP TRIGGER IF EXISTS messages_usage_ai");
-    for (const table of ["usage_models", "usage_turns", "thread_usage", "rate_limits", "usage_backfill_queue"]) {
-      db.exec(`DROP TABLE IF EXISTS ${table}`);
-    }
-    // 0006's kanban tables, children first (its indexes go with their tables).
-    for (const table of ["card_attachments", "card_runs", "worktrees", "cards", "settings"]) {
-      db.exec(`DROP TABLE IF EXISTS ${table}`);
-    }
-    db.exec("DELETE FROM effect_sql_migrations WHERE migration_id >= 4");
+    // Exactly the 0001–0003 schema, read from sqlite_master (the boot index is 0004's).
+    dropMigrationsFrom(db, BOOT_INDEX_MIGRATION_ID);
   } finally {
     db.close();
   }

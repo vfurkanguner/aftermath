@@ -331,46 +331,84 @@ const declaration = (src: string, name: string): string => {
   return end === null ? rest : rest.slice(0, end.index);
 };
 
-/** Objects the migrations from `fromId` on create, in creation order, read from their source. */
-export function laterMigrationObjects(fromId: number): { tables: string[]; triggers: string[]; indexes: string[] } {
+/** The `id → identifier` entries of the migrations map, in order. */
+const migrationEntries = (): { id: number; body: string }[] => {
   const migrations = readFileSync(MIGRATIONS_SOURCE, "utf8");
-  const schema = readFileSync(USAGE_SCHEMA_SOURCE, "utf8");
   const map = declaration(migrations, "migrations");
-  let text = "";
-  for (const [, id, ident] of map.matchAll(/"(\d{4})_\w+":\s*(\w+)/g)) {
-    if (Number(id) < fromId) continue;
-    const body = declaration(migrations, ident!);
-    text += body;
-    // A migration that runs a DDL array (`for (const statement of USAGE_DDL)`) creates what it holds.
-    for (const [, ddl] of body.matchAll(/\b([A-Z][A-Z_]*_DDL)\b/g)) text += declaration(schema, ddl!);
-  }
+  return [...map.matchAll(/"(\d{4})_\w+":\s*(\w+)/g)].map(([, id, ident]) => ({ id: Number(id), body: declaration(migrations, ident!) }));
+};
+
+const createdNames = (text: string) => {
   const names = (re: RegExp): string[] => [...new Set([...text.matchAll(re)].map((m) => m[1]!))];
   return {
     tables: names(/CREATE TABLE (?:IF NOT EXISTS )?"?(\w+)/g),
     triggers: names(/CREATE TRIGGER (?:IF NOT EXISTS )?"?(\w+)/g),
     indexes: names(/CREATE (?:UNIQUE )?INDEX (?:IF NOT EXISTS )?"?(\w+)/g),
   };
-}
+};
 
 /**
- * Undoes migration 0005 and every later one (their tables, triggers, indexes and ledger rows) so
- * the next launch runs them again and back-fills every usage row already stored. The migrator
- * runs only ids above the highest recorded one, hence the later ones too. What to drop is read
- * from the migrations' own source, so a new migration needs no edit here. The app must be closed.
- * Phase 9's 0009 also adds columns to `threads`, which survives here, so 0009 is undone first:
- * its re-run would fail on a duplicate column.
+ * Objects the migrations BEFORE `beforeId` create, read from their source. These early migrations
+ * (0001–0004) are plain SQL with literal names, so the text is reliable for them; later ones build
+ * DDL from helpers (e.g. `messagesUsageTrigger("v1")`), which is why the drop side below never
+ * relies on matching their text.
  */
+export function earlierMigrationObjects(beforeId: number): { tables: string[]; triggers: string[]; indexes: string[] } {
+  return createdNames(
+    migrationEntries()
+      .filter((m) => m.id < beforeId)
+      .map((m) => m.body)
+      .join("\n"),
+  );
+}
+
+/** Objects the migrations from `fromId` on create, as far as their source text names them (informational). */
+export function laterMigrationObjects(fromId: number): { tables: string[]; triggers: string[]; indexes: string[] } {
+  const schema = readFileSync(USAGE_SCHEMA_SOURCE, "utf8");
+  let text = "";
+  for (const m of migrationEntries()) {
+    if (m.id < fromId) continue;
+    text += m.body;
+    for (const [, ddl] of m.body.matchAll(/\b([A-Z][A-Z_]*_DDL)\b/g)) text += declaration(schema, ddl!);
+  }
+  return createdNames(text);
+}
+
+/** Tables SQLite or the migrator own, never dropped. */
+const KEPT_TABLES = new Set(["effect_sql_migrations", "sqlite_sequence", "sqlite_stat1", "sqlite_stat4"]);
+
+/**
+ * Brings an open database to EXACTLY the schema the migrations before `fromId` leave: 0009 is
+ * undone first (it adds columns to `threads`, which survives), then every trigger, index and table
+ * in `sqlite_master` that those earlier migrations do not create is dropped, whatever DDL built it,
+ * and the ledger rows from `fromId` on are deleted. The migrator runs only ids above the highest
+ * recorded one, so the next launch runs all of them again.
+ */
+export function dropMigrationsFrom(db: DatabaseSync, fromId: number): void {
+  const keep = earlierMigrationObjects(fromId);
+  db.exec("PRAGMA foreign_keys = OFF");
+  undoAccountsMigration(db);
+  const objects = (type: string) =>
+    (db.prepare("SELECT name FROM sqlite_master WHERE type = ? AND name NOT LIKE 'sqlite_%' ORDER BY rowid").all(type) as { name: string }[]).map((r) => r.name);
+  for (const trigger of objects("trigger")) if (!keep.triggers.includes(trigger)) db.exec(`DROP TRIGGER "${trigger}"`);
+  for (const index of objects("index")) if (!keep.indexes.includes(index)) db.exec(`DROP INDEX IF EXISTS "${index}"`);
+  // Newest first: children before their parents.
+  for (const table of objects("table").toReversed()) {
+    if (!keep.tables.includes(table) && !KEPT_TABLES.has(table)) db.exec(`DROP TABLE "${table}"`);
+  }
+  db.prepare("DELETE FROM effect_sql_migrations WHERE migration_id >= ?").run(fromId);
+  const left = { triggers: objects("trigger"), indexes: objects("index"), tables: objects("table").filter((t) => !KEPT_TABLES.has(t)) };
+  for (const kind of ["triggers", "indexes", "tables"] as const) {
+    const extra = left[kind].filter((n) => !keep[kind].includes(n));
+    if (extra.length > 0) throw new Error(`dropMigrationsFrom(${fromId}): ${kind} left over: ${extra.join(", ")}`);
+  }
+}
+
+/** Undoes migration 0005 and every later one (see `dropMigrationsFrom`). The app must be closed. */
 export function dropUsageMigration(dataDir: string): void {
-  const objects = laterMigrationObjects(USAGE_MIGRATION_ID);
   const db = new DatabaseSync(join(dataDir, DB_FILE));
   try {
-    db.exec("PRAGMA foreign_keys = OFF");
-    undoAccountsMigration(db);
-    for (const trigger of objects.triggers) db.exec(`DROP TRIGGER IF EXISTS "${trigger}"`);
-    for (const index of objects.indexes) db.exec(`DROP INDEX IF EXISTS "${index}"`);
-    // Created last, dropped first: children before their parents.
-    for (const table of objects.tables.toReversed()) db.exec(`DROP TABLE IF EXISTS "${table}"`);
-    db.prepare("DELETE FROM effect_sql_migrations WHERE migration_id >= ?").run(USAGE_MIGRATION_ID);
+    dropMigrationsFrom(db, USAGE_MIGRATION_ID);
   } finally {
     db.close();
   }
