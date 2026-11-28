@@ -1,4 +1,5 @@
 import type { RateLimitStatus } from "@aftermath/contracts";
+import { useAccounts } from "@/data/accounts";
 import { formatResetTime, useMinuteNow } from "@/data/usage";
 import { Meter } from "./stat-tile";
 
@@ -102,6 +103,8 @@ export function RateLimits({
   accountNames: ReadonlyMap<string, string>;
 }) {
   const now = useMinuteNow(visible && limits.length > 0);
+  // A live account is named from the live list even with no usage in range; removed or unknown ones fall back.
+  const live = useAccounts();
   if (limits.length === 0) return null;
   const groups = new Map<string, RateLimitStatus[]>();
   for (const l of limits) groups.set(l.accountId, [...(groups.get(l.accountId) ?? []), l]);
@@ -113,7 +116,7 @@ export function RateLimits({
       <div className="text-xs text-text-muted">Plan limits</div>
       {[...groups].map(([accountId, rows]) => (
         <div key={accountId} data-testid={`rate-limits-account-${accountId}`} className="flex flex-col gap-3">
-          <div className="text-[13px] font-medium text-text">{accountNames.get(accountId) ?? REMOVED_ACCOUNT}</div>
+          <div className="text-[13px] font-medium text-text">{live?.find((a) => a.id === accountId)?.name ?? accountNames.get(accountId) ?? REMOVED_ACCOUNT}</div>
           {rows.map((l) => (
             <RateLimitRow key={`${l.agent}:${l.window}`} limit={l} now={now} />
           ))}
