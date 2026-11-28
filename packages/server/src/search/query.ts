@@ -11,7 +11,7 @@ import {
 } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
-import { foldSearchText } from "../db/search-schema.js";
+import { foldSearchText, stripMarkers } from "../db/search-schema.js";
 import { plainSegments, toSegments } from "./snippet.js";
 
 /** BM25 column weights: a title hit outranks a body hit. Turn entries carry no title (F6). */
@@ -97,7 +97,7 @@ const textHit = (kind: TextKind, row: Row): SearchHit => {
       return { ...base, threadId, title: str(row.entry_title), snippet: toSegments(str(row.title_marked)) };
     case "turn":
       // The title is the thread's current one (joined; turn entries store none, F6).
-      return { ...base, threadId, title: str(row.thread_title), snippet: toSegments(str(row.snip)) };
+      return { ...base, threadId, title: stripMarkers(str(row.thread_title)), snippet: toSegments(str(row.snip)) };
     case "card":
       return {
         ...base,

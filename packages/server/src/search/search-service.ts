@@ -12,7 +12,7 @@ import { SqlClient } from "effect/sql";
 import { ChatService } from "../chat/chat-service.js";
 import { makeTimingRing } from "../chat/hub.js";
 import { makeFileIndex } from "./file-index.js";
-import { indexChunk, queuePending } from "./indexer.js";
+import { indexChunk, queuePending, skipPoisonChunk } from "./indexer.js";
 import { buildMatchQuery, cutQuery, fileHits, textHits, type TextKind } from "./query.js";
 
 /** Projects refreshed at once by an all-projects file search. */
@@ -72,27 +72,54 @@ export const searchServiceLayer = (options: SearchServiceOptions) =>
        */
       let draining = false;
       let again = false;
+      /** True while queue rows remain to try. A failed chunk is retried row by row, poison skipped. */
+      const step = Effect.gen(function* () {
+        const started = performance.now();
+        const chunk = yield* Effect.exit(indexChunk().pipe(withDb));
+        if (Exit.isSuccess(chunk)) {
+          if (chunk.value > 0) chunkTiming.record(performance.now() - started);
+          return chunk.value > 0;
+        }
+        if (Cause.hasInterruptsOnly(chunk.cause)) return yield* Effect.interrupt;
+        const { skipped, cleared } = yield* skipPoisonChunk().pipe(withDb);
+        if (skipped > 0) yield* log(`search index rows skipped (database): ${skipped}`);
+        if (!cleared) {
+          // Whatever is still queued is retried on the next wake or boot.
+          yield* log("search index chunk failed (database)");
+          return false;
+        }
+        return true;
+      });
       const drainOnce = Effect.gen(function* () {
-        let taken = 1;
-        while (taken > 0) {
-          const started = performance.now();
-          taken = yield* indexChunk().pipe(withDb);
-          if (taken > 0) chunkTiming.record(performance.now() - started);
+        let more = true;
+        while (more) {
+          more = yield* step;
           yield* Effect.yieldNow;
         }
       });
-      const drain: Effect.Effect<void> = Effect.gen(function* () {
-        do {
+      /** The exit decision, atomic: a wake that set `again` is never lost between check and clear. */
+      const runAgain = Effect.sync(() => {
+        if (again) {
           again = false;
+          return true;
+        }
+        draining = false;
+        return false;
+      });
+      const drain: Effect.Effect<void> = Effect.gen(function* () {
+        let loop = true;
+        while (loop) {
           const exit = yield* Effect.exit(drainOnce);
           if (Exit.isFailure(exit)) {
             if (Cause.hasInterruptsOnly(exit.cause)) return yield* Effect.interrupt;
-            // Whatever is still queued is retried on the next wake or boot.
             yield* log("search index chunk failed (database)");
-            again = false;
           }
-        } while (again);
-      }).pipe(Effect.ensuring(Effect.sync(() => (draining = false))));
+          loop = yield* runAgain;
+        }
+      }).pipe(
+        // The normal exit clears `draining` inside `runAgain`; this covers interruption and defects.
+        Effect.onExit((exit) => (Exit.isSuccess(exit) ? Effect.void : Effect.sync(() => (draining = false)))),
+      );
       const wake = Effect.suspend(() => {
         if (draining) {
           again = true;
@@ -112,7 +139,7 @@ export const searchServiceLayer = (options: SearchServiceOptions) =>
 
       const filesFor = (raw: string, projectId: string | null, solo: boolean) =>
         Effect.gen(function* () {
-          if (cutQuery(raw).length < FILE_QUERY_MIN_CHARS) return { hits: [] as ReadonlyArray<SearchHit>, truncated: false };
+          if (Array.from(cutQuery(raw)).length < FILE_QUERY_MIN_CHARS) return { hits: [] as ReadonlyArray<SearchHit>, truncated: false };
           const ids = projectId === null ? yield* files.projectIds() : [projectId];
           const outcomes = yield* Effect.forEach(ids, (id) => Effect.exit(files.ensureFresh(id)), {
             concurrency: FILE_REFRESH_CONCURRENCY,

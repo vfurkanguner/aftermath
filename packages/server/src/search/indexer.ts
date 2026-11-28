@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Cause, Effect, Exit } from "effect";
 import { SqlClient } from "effect/sql";
 import { atMsSql, stripMarkers } from "../db/search-schema.js";
 
@@ -53,6 +53,30 @@ const turnBody = (prompt: string, reply: string): string => {
     .join("");
 };
 
+/** Builds `head`'s queued turns into `turn` entries and dequeues them, in the caller's transaction. */
+const indexTurns = (head: ReadonlyArray<Row>) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    for (const queued of head) {
+      const threadId = str(queued.thread_id);
+      const turnId = str(queued.turn_id);
+      const rows = yield* sql.unsafe<Row>(TURN, [threadId, turnId, PART_SEPARATOR]);
+      const turn = rows[0];
+      const projectId = turn?.project_id;
+      if (turn !== undefined && typeof projectId === "string") {
+        const body = turnBody(str(turn.prompt), str(turn.reply));
+        const refId = turnRefId(threadId, turnId);
+        if (body === "") {
+          yield* sql.unsafe(DROP_ENTRY, [refId]);
+        } else {
+          const atMs = turn.at_ms === null || turn.at_ms === undefined ? null : Number(turn.at_ms);
+          yield* sql.unsafe(UPSERT, [refId, projectId, threadId, turnId, atMs, body]);
+        }
+      }
+      yield* sql.unsafe(DEQUEUE, [threadId, turnId]);
+    }
+  });
+
 /**
  * Builds up to `SEARCH_INDEX_CHUNK` queued turns into `turn` entries and removes them from the
  * queue, in one transaction. A queued turn whose thread is gone is only dequeued; a turn with no
@@ -64,27 +88,33 @@ export const indexChunk = () =>
     return yield* sql.withTransaction(
       Effect.gen(function* () {
         const head = yield* sql.unsafe<Row>(HEAD, [SEARCH_INDEX_CHUNK]);
-        for (const queued of head) {
-          const threadId = str(queued.thread_id);
-          const turnId = str(queued.turn_id);
-          const rows = yield* sql.unsafe<Row>(TURN, [threadId, turnId, PART_SEPARATOR]);
-          const turn = rows[0];
-          const projectId = turn?.project_id;
-          if (turn !== undefined && typeof projectId === "string") {
-            const body = turnBody(str(turn.prompt), str(turn.reply));
-            const refId = turnRefId(threadId, turnId);
-            if (body === "") {
-              yield* sql.unsafe(DROP_ENTRY, [refId]);
-            } else {
-              const atMs = turn.at_ms === null || turn.at_ms === undefined ? null : Number(turn.at_ms);
-              yield* sql.unsafe(UPSERT, [refId, projectId, threadId, turnId, atMs, body]);
-            }
-          }
-          yield* sql.unsafe(DEQUEUE, [threadId, turnId]);
-        }
+        yield* indexTurns(head);
         return head.length;
       }),
     );
+  });
+
+/**
+ * After a failed chunk (usage's skip-poison pattern): the same head is re-built one turn per
+ * transaction, and a turn that still fails on its own is dequeued and counted (its next terminal
+ * event queues it again). Returns `{ skipped, cleared }`: `cleared` is false when a failing turn
+ * could not even be dequeued (the database is down), and the drain then stops.
+ */
+export const skipPoisonChunk = () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const head = yield* sql.unsafe<Row>(HEAD, [SEARCH_INDEX_CHUNK]);
+    let skipped = 0;
+    let cleared = true;
+    for (const queued of head) {
+      const built = yield* Effect.exit(sql.withTransaction(indexTurns([queued])));
+      if (Exit.isSuccess(built)) continue;
+      if (Cause.hasInterruptsOnly(built.cause)) return yield* Effect.interrupt;
+      const dropped = yield* Effect.exit(sql.unsafe(DEQUEUE, [str(queued.thread_id), str(queued.turn_id)]));
+      if (Exit.isSuccess(dropped)) skipped += 1;
+      else cleared = false;
+    }
+    return { skipped, cleared };
   });
 
 /** Turns still queued for indexing. */

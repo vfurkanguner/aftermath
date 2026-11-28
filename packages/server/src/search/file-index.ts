@@ -229,11 +229,17 @@ export const makeFileIndex = (
       if (refreshedMs !== null && now - refreshedMs < FILE_INDEX_TTL_MS) {
         return { truncated: Number(row.truncated) === 1 };
       }
-      // Checked again after the read: another caller may have started the refresh meanwhile.
-      const again = inflight.get(projectId);
-      if (again !== undefined) return yield* Deferred.await(again);
-      const done = yield* Deferred.make<{ readonly truncated: boolean }, SearchFailed>();
-      inflight.set(projectId, done);
+      // Checked again after the read, and claimed in the same step: another caller may have
+      // started the refresh meanwhile, and two callers can never both fork one.
+      const fresh = Deferred.makeUnsafe<{ readonly truncated: boolean }, SearchFailed>();
+      const claim = yield* Effect.sync(() => {
+        const running = inflight.get(projectId);
+        if (running !== undefined) return { owner: false as const, done: running };
+        inflight.set(projectId, fresh);
+        return { owner: true as const, done: fresh };
+      });
+      if (!claim.owner) return yield* Deferred.await(claim.done);
+      const done = claim.done;
       // In the service scope: a caller interrupted by a newer query never kills the refresh.
       yield* refresh(projectId, String(row.root)).pipe(
         Effect.exit,
