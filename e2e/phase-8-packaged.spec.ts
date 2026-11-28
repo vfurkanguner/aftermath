@@ -587,8 +587,9 @@ test("codesign-and-fuses", async () => {
   const shippedWire = await fuseWire(APP_PATH);
   expect(shippedWire).toEqual(expected);
 
-  // The probe differs from the shipped app in exactly two places (owner ruling): the inspect fuse,
-  // and the probe-only bootstrap entry in its asar (every shipped file byte-identical).
+  // The probe differs from the shipped app in exactly three places (owner rulings): the inspect
+  // fuse, the probe-only bootstrap entry in its asar (every shipped file byte-identical), and
+  // Info.plist's LSUIElement (plus the integrity hash the re-pack implies).
   const probeWire = await fuseWire(PROBE_APP);
   const differing = Object.keys({ ...shippedWire, ...probeWire }).filter((k) => shippedWire[k] !== probeWire[k]);
   expect(differing).toEqual(["EnableNodeCliInspectArguments"]);

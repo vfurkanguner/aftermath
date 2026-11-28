@@ -4,7 +4,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createPackageWithOptions, extractAll, getRawHeader, listPackage, statFile } from "@electron/asar";
-import { APP_PATH, ASAR_REL, HIDE_WINDOW_SOURCE, PROBE_APP, PROBE_DIR, repoRoot, sha256File } from "./target";
+import { APP_PATH, ASAR_REL, HIDE_WINDOW_SOURCE, PROBE_APP, PROBE_DIR, PROBE_HIDING_PROOF, repoRoot, sha256File } from "./target";
 
 const FRAMEWORK_REL = "Contents/Frameworks/Electron Framework.framework";
 const CODESIGN = "/usr/bin/codesign";
@@ -16,6 +16,10 @@ const INFO_PLIST_REL = "Contents/Info.plist";
 const UNPACKED_SUFFIX = ".unpacked";
 /** The asar header hash electron-builder writes and the integrity fuse checks. */
 const INTEGRITY_KEY = ":ElectronAsarIntegrity:Resources/app.asar:hash";
+/** Info.plist key making the probe an accessory (no Dock tile, never activated) from launch. */
+export const UI_ELEMENT_KEY = "LSUIElement";
+/** Bumped whenever the probe's build changes in a way its inputs do not show (3: LSUIElement). */
+const PROBE_LAYOUT = 3;
 /** What the probe's asar adds (probe-only test instrumentation; the shipped app never has them). */
 export const PROBE_BOOTSTRAP_SOURCE = join(dirname(HIDE_WINDOW_SOURCE), "probe-bootstrap.cjs");
 export const PROBE_BOOTSTRAP_NAME = "aftermath-probe-bootstrap.cjs";
@@ -89,9 +93,10 @@ const unpackedFiles = (asar: string): string[] =>
     })
     .sort();
 
-type ProbeSource = { shippedAsarSha256: string; bootstrapSha256: string; hiderSha256: string };
+type ProbeSource = { layout: number; shippedAsarSha256: string; bootstrapSha256: string; hiderSha256: string };
 
 const probeSource = (shippedAsar: string): ProbeSource => ({
+  layout: PROBE_LAYOUT,
   shippedAsarSha256: sha256File(shippedAsar),
   bootstrapSha256: sha256File(PROBE_BOOTSTRAP_SOURCE),
   hiderSha256: sha256File(HIDE_WINDOW_SOURCE),
@@ -123,14 +128,18 @@ function repackWithBootstrap(shippedAsar: string, probePath: string, scratch: st
 }
 
 /**
- * Builds (or reuses) the probe: the shipped `.app` with exactly two changes, both test
- * instrumentation (owner ruling, Task 6):
+ * Builds (or reuses) the probe: the shipped `.app` with exactly three changes, all test
+ * instrumentation (owner rulings, Task 6):
  * 1. the `EnableNodeCliInspectArguments` fuse on, so Playwright can attach;
  * 2. a probe-only entry: the asar's package.json `main` is `probe-bootstrap.cjs`, which loads
  *    `hide-window.cjs` and then the real main (a packaged app ignores `-r`, so this is how the
  *    harness hides its windows). The asar is re-packed with those two files added and Info.plist's
- *    `ElectronAsarIntegrity` hash updated, so the integrity fuse still holds.
- * Every shipped file is byte-identical inside the probe's asar. Reused only when built from the
+ *    `ElectronAsarIntegrity` hash updated, so the integrity fuse still holds;
+ * 3. `LSUIElement = true` in Info.plist: the probe is an accessory app from the moment it launches,
+ *    so no Dock tile can flash before any JavaScript runs (the hider's activation policy comes too
+ *    late for that; the hiding proof's LaunchServices sampling caught such a flash).
+ * Info.plist therefore differs from the shipped one in exactly `ElectronAsarIntegrity` and
+ * `LSUIElement` (codesign-and-fuses checks that). Every shipped file is byte-identical inside the probe's asar. Reused only when built from the
  * same shipped asar and the same bootstrap and hider. Returns the probe's path.
  */
 export async function ensureProbe(appPath: string = APP_PATH, probePath: string = PROBE_APP): Promise<string> {
@@ -146,6 +155,8 @@ export async function ensureProbe(appPath: string = APP_PATH, probePath: string 
   }
 
   rmSync(PROBE_SOURCE, { force: true });
+  // A rebuilt probe must be proven again, even when its asar comes out byte-identical.
+  rmSync(PROBE_HIDING_PROOF, { force: true });
   rmSync(probePath, { recursive: true, force: true });
   mkdirSync(dirname(probePath), { recursive: true });
   execFileSync(DITTO, [appPath, probePath], { stdio: "ignore" });
@@ -171,6 +182,8 @@ export async function ensureProbe(appPath: string = APP_PATH, probePath: string 
     execFileSync(PLIST_BUDDY, ["-c", `Set ${INTEGRITY_KEY} ${asarHeaderHash(probeAsar)}`, join(probePath, INFO_PLIST_REL)], {
       stdio: "ignore",
     });
+    // No Dock tile from the very first moment of the launch (before any JavaScript).
+    execFileSync(PLIST_BUDDY, ["-c", `Add :${UI_ELEMENT_KEY} bool true`, join(probePath, INFO_PLIST_REL)], { stdio: "ignore" });
 
     flipInspectFuse(probePath);
     // The flip rewrote the framework's binary: sign it again, then the bundle that seals it
