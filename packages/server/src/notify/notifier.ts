@@ -364,7 +364,7 @@ export const notifierLayer = (params: NotifierParams) =>
               if (lastEnd.has(target.threadId)) {
                 // Dropped by the cooldown, but the turn is over: its approval prompt goes.
                 closeThread(target.threadId, isApproval);
-                return Effect.void;
+                return syncPruner();
               }
               lastEnd.set(target.threadId, now);
             }
@@ -373,7 +373,7 @@ export const notifierLayer = (params: NotifierParams) =>
               if (kind === "approval" && toolCallId !== null) pending.approvals.add(toolCallId);
               else if (kind === "turn-completed") pending.completed += 1;
               else if (kind === "turn-failed") pending.failed += 1;
-              return armSummary(now);
+              return Effect.andThen(armSummary(now), syncPruner());
             }
             const notificationId = crypto.randomUUID();
             post({ type: "notify", notificationId, ...text, silent: silent() });
@@ -398,8 +398,8 @@ export const notifierLayer = (params: NotifierParams) =>
             Effect.suspend(() => {
               closeThread(input.threadId, (current) => current.toolCallId === input.toolCallId);
               // A resolved approval never reaches a summary.
-              if (pending.approvals.delete(input.toolCallId) && pendingTotal() === 0) return clearSummary();
-              return syncPruner();
+              const emptied = pending.approvals.delete(input.toolCallId) && pendingTotal() === 0;
+              return Effect.andThen(emptied ? clearSummary() : Effect.void, syncPruner());
             }),
           );
         }
