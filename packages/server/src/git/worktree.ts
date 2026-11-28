@@ -94,8 +94,6 @@ const GLOBAL_FLAGS: readonly string[] = [
   "-c",
   "core.fsmonitor=false",
   "-c",
-  "core.attributesFile=/dev/null",
-  "-c",
   "gc.auto=0",
   "-c",
   "submodule.recurse=false",
@@ -108,6 +106,15 @@ const GLOBAL_FLAGS: readonly string[] = [
   "-c",
   "core.quotepath=off",
 ];
+
+/** Every call but the read-only attribute reads: no global/XDG attributes file. */
+const NO_ATTRIBUTES_FILE: readonly string[] = ["-c", "core.attributesFile=/dev/null"];
+/** `ls-tree -r` and `check-attr` of a whole base tree. */
+const TREE_SCAN_MAX_BUFFER = 64 * 1024 * 1024;
+/** check-attr values that mean "no value". */
+const ATTR_NO_VALUE = new Set(["unspecified", "unset", "set"]);
+/** The one filter allowed in a card worktree: `git-lfs clean` passes a pointer file through. */
+const ALLOWED_FILTER = "lfs";
 
 type GitFailure = "exit" | "timeout" | "overflow" | "missing";
 
@@ -126,6 +133,14 @@ type GitOpts = {
   readonly maxBuffer?: number;
   /** `GIT_OPTIONAL_LOCKS=0`: a read never takes (or refreshes) the index lock. */
   readonly readOnly?: boolean;
+  /**
+   * Read the owner's attributes as the owner's own git would (global/XDG attributes file).
+   * Only for calls that run no program even with attributes on: `check-attr`, and `status`
+   * with every filter driver emptied.
+   */
+  readonly ownerAttributes?: boolean;
+  /** Bytes on stdin. */
+  readonly input?: Buffer;
 };
 
 type Env = NodeJS.ProcessEnv;
@@ -206,13 +221,19 @@ const runGit = (
     Effect.andThen(
       Effect.callback<string, GitRunError>((resume, signal) => {
         const maxBuffer = opts.maxBuffer ?? GIT_MAX_BUFFER;
-        const child = spawn("git", ["-C", dir, ...GLOBAL_FLAGS, ...args], {
+        const flags =
+          opts.ownerAttributes === true ? GLOBAL_FLAGS : [...GLOBAL_FLAGS, ...NO_ATTRIBUTES_FILE];
+        const child = spawn("git", ["-C", dir, ...flags, ...args], {
           cwd: dir,
           env: opts.readOnly === true ? { ...env, GIT_OPTIONAL_LOCKS: "0" } : env,
           windowsHide: true,
           detached: true,
-          stdio: ["ignore", "pipe", "pipe"],
+          stdio: [opts.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
         });
+        if (opts.input !== undefined && child.stdin !== null) {
+          child.stdin.on("error", () => {});
+          child.stdin.end(opts.input);
+        }
         const out: Buffer[] = [];
         const err: Buffer[] = [];
         let outLen = 0;
@@ -228,12 +249,12 @@ const runGit = (
         const timer = setTimeout(() => stop("timeout"), opts.timeoutMs ?? GIT_TIMEOUT_MS);
         const onAbort = () => stop("timeout");
         signal.addEventListener("abort", onAbort, { once: true });
-        child.stdout.on("data", (chunk: Buffer) => {
+        child.stdout?.on("data", (chunk: Buffer) => {
           outLen += chunk.length;
           if (outLen > maxBuffer) return stop("overflow");
           out.push(chunk);
         });
-        child.stderr.on("data", (chunk: Buffer) => {
+        child.stderr?.on("data", (chunk: Buffer) => {
           if (errLen >= GIT_MAX_BUFFER) return;
           errLen += chunk.length;
           err.push(chunk);
@@ -560,18 +581,31 @@ const safeEnv = (dirs: readonly [string, ...string[]]) =>
     for (const dir of dirs) yield* configuredDrivers(dir, base, drivers);
     yield* infoAttributeDrivers(commonDir, drivers);
     // GIT_CONFIG_* rather than `-c`: a driver name may hold `=`.
-    const env: Env = { ...base, GIT_ATTR_SOURCE: emptyTree };
-    const entries: [string, string][] = [["attr.tree", emptyTree]];
+    const filterEntries: [string, string][] = [];
     for (const driver of drivers) {
-      for (const key of FILTER_KEYS) entries.push([`filter.${driver}.${key}`, ""]);
-      entries.push([`filter.${driver}.required`, "false"]);
+      for (const key of FILTER_KEYS) filterEntries.push([`filter.${driver}.${key}`, ""]);
+      filterEntries.push([`filter.${driver}.required`, "false"]);
     }
-    entries.forEach(([key, value], n) => {
-      env[`GIT_CONFIG_KEY_${n}`] = key;
-      env[`GIT_CONFIG_VALUE_${n}`] = value;
-    });
-    env.GIT_CONFIG_COUNT = String(entries.length);
-    return { env, commonDir };
+    const withConfig = (start: Env, entries: readonly (readonly [string, string])[]): Env => {
+      const out: Env = { ...start };
+      entries.forEach(([key, value], n) => {
+        out[`GIT_CONFIG_KEY_${n}`] = key;
+        out[`GIT_CONFIG_VALUE_${n}`] = value;
+      });
+      out.GIT_CONFIG_COUNT = String(entries.length);
+      return out;
+    };
+    /** Checkouts and removals: attributes from the empty tree, every driver emptied. */
+    const env = withConfig({ ...base, GIT_ATTR_SOURCE: emptyTree }, [
+      ["attr.tree", emptyTree],
+      ...filterEntries,
+    ]);
+    /**
+     * Reads that must see the owner's real attributes (eol, encoding) and run no program:
+     * every driver emptied, attributes as the owner's git reads them.
+     */
+    const ownerEnv = withConfig(base, filterEntries);
+    return { env, ownerEnv, commonDir };
   });
 
 // ---------------------------------------------------------------------------------------------
@@ -706,7 +740,7 @@ export const repoFacts = (root: string): Effect.Effect<RepoFacts, WorktreeError>
     yield* runGit(realRoot, ["rev-parse", "--show-toplevel"], baseEnv(), { readOnly: true }).pipe(
       Effect.catch((e) => (e.failure === "timeout" ? toWorktreeError(e) : fail("not-git"))),
     );
-    const { env, commonDir } = yield* safeEnv([realRoot]);
+    const { env, ownerEnv, commonDir } = yield* safeEnv([realRoot]);
     const read = (args: readonly string[]) =>
       runGit(realRoot, args, env, { readOnly: true }).pipe(
         Effect.map((s) => s.trim()),
@@ -725,8 +759,10 @@ export const repoFacts = (root: string): Effect.Effect<RepoFacts, WorktreeError>
         "--ignore-submodules=dirty",
         "--no-renames",
       ],
-      env,
-      { readOnly: true },
+      // The owner's real attributes (eol, working-tree-encoding) so a racily-clean converted
+      // file is compared as the owner's git compares it; every filter driver stays emptied.
+      ownerEnv,
+      { readOnly: true, ownerAttributes: true },
     ).pipe(
       Effect.map((out) => statusPaths(out).some((p) => !isAftermathEntry(p))),
       // More output than the cap is certainly not empty.
@@ -890,6 +926,50 @@ const addWithRollback = (
   );
 
 /**
+ * Refuses a checkout whose files the empty attribute source would corrupt for the agent.
+ * The card worktree is checked out with no attributes, but the agent's own git reads them:
+ * a `working-tree-encoding` file would arrive as raw UTF-8 and be committed back as mojibake,
+ * and a filter's `clean` would run over raw blob bytes. So any path of `rev` with
+ * `working-tree-encoding`, or with a filter other than `lfs` (whose clean passes a pointer
+ * through), fails closed as `unsupported` (tag `attr-unsafe-checkout`): the owner can make
+ * that worktree with their own git. Read-only: `ls-tree` | `check-attr --source`, which run
+ * no program, with the owner's attributes (in-tree, info/attributes, attributes file).
+ */
+const checkoutAttributesSafe = (realRoot: string, rev: string, ownerEnv: Env) =>
+  Effect.gen(function* () {
+    const ro = { readOnly: true, ownerAttributes: true, maxBuffer: TREE_SCAN_MAX_BUFFER } as const;
+    const files = yield* runGit(realRoot, ["ls-tree", "-r", "-z", "--name-only", rev], ownerEnv, ro).pipe(
+      Effect.catch((e) =>
+        e.failure === "overflow" ? fail("unsupported", "tree-too-large") : toWorktreeError(e),
+      ),
+    );
+    if (files === "") return;
+    const out = yield* runGit(
+      realRoot,
+      ["check-attr", "--stdin", "-z", `--source=${rev}`, "working-tree-encoding", "filter"],
+      ownerEnv,
+      { ...ro, input: Buffer.from(files, "utf8") },
+    ).pipe(
+      Effect.catch((e) =>
+        e.failure === "overflow" ? fail("unsupported", "tree-too-large") : toWorktreeError(e),
+      ),
+    );
+    // Records: path NUL attribute NUL value NUL.
+    const fields = out.split("\0");
+    for (let i = 0; i + 2 < fields.length; i += 3) {
+      const attr = fields[i + 1];
+      const value = fields[i + 2] ?? "unspecified";
+      if (ATTR_NO_VALUE.has(value)) continue;
+      if (attr === "working-tree-encoding") {
+        return yield* fail("unsupported", "attr-unsafe-checkout");
+      }
+      if (attr === "filter" && value !== ALLOWED_FILTER) {
+        return yield* fail("unsupported", "attr-unsafe-checkout");
+      }
+    }
+  });
+
+/**
  * `git worktree add --no-track -b aftermath/<slug> <path> <baseSha>`. No repo-configured
  * program runs during the checkout. On failure or timeout only what this call created is
  * rolled back, then the original reason surfaces.
@@ -907,7 +987,8 @@ export const createWorktree = (
     return yield* singleFlight(
       `root:${layout.realRoot}`,
       Effect.gen(function* () {
-        const { env, commonDir } = yield* safeEnv([layout.realRoot]);
+        const { env, ownerEnv, commonDir } = yield* safeEnv([layout.realRoot]);
+        yield* checkoutAttributesSafe(layout.realRoot, sha, ownerEnv);
         yield* io(() => mkdir(layout.dir, { recursive: true }), "mkdir");
         // A fresh resolver after the mkdir: `.aftermath` must not have become a symlink.
         const paths = makeResolver();
@@ -976,7 +1057,7 @@ export const reattach = (
       Effect.gen(function* () {
         const paths = makeResolver();
         const checked = yield* checkedPath(paths, layout, path);
-        const { env, commonDir } = yield* safeEnv([layout.realRoot]);
+        const { env, ownerEnv, commonDir } = yield* safeEnv([layout.realRoot]);
         const state = refState(yield* headsOf(layout.realRoot, env), name);
         if (state === "absent") return yield* fail("branch-missing");
         if (state === "ambiguous") return yield* fail("unsupported", "branch-case-conflict");
@@ -995,6 +1076,14 @@ export const reattach = (
         }
         // A folder that git does not list is a stale one: never reused.
         if (folder) return yield* fail("git-error", "stale-folder");
+        const tip = (yield* runGit(
+          layout.realRoot,
+          ["rev-parse", "--verify", "-q", `${BRANCH_REF_PREFIX}${name}^{commit}`],
+          env,
+          { readOnly: true },
+        ).pipe(Effect.catch(toWorktreeError))).trim();
+        if (!FULL_SHA.test(tip)) return yield* fail("branch-missing");
+        yield* checkoutAttributesSafe(layout.realRoot, tip, ownerEnv);
         yield* io(() => mkdir(layout.dir, { recursive: true }), "mkdir");
         const fresh = makeResolver();
         const again = yield* slugPath(fresh, yield* layoutOf(fresh, root), basename(checked));
