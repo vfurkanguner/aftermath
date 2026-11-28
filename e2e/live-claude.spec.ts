@@ -14,6 +14,7 @@ import {
   judgeGuardedBash,
   pickCheapestModel,
   setAskMode,
+  stopGuardThenKill,
 } from "./helpers/live-ui";
 import { descendantsOf, envKeysOf, expectConnected, killSurvivors, psAll, stillAlive, waitGone, type PsRow } from "./helpers/packaged";
 import { ASAR_REL, PACKAGED_DATA_SUBPATH, PROBE_APP } from "./helpers/target";
@@ -647,7 +648,6 @@ test("live-hard-kill-no-orphan", async () => {
   const { launched } = await liveChat({}, { ask: true });
   const { page, app } = launched;
   const server = await serverPid(page);
-  const mainPid = app.process().pid!;
   const finishApprovals = guardApprovals(page, SLEEP_EXACT);
   const facts: Record<string, unknown> = { budgetMs: LIVE_ORPHAN_WAIT_MS };
   let survivors: { role: string; pid: number; ppid: number }[] = [];
@@ -665,13 +665,13 @@ test("live-hard-kill-no-orphan", async () => {
     watchedProcs = [...found.tree, ...(serverRow ? [serverRow] : [])];
     facts.watched = { claude: 1, descendants: found.tree.length - 1, sleep: true };
     await screenshot(page, "live-hard-kill-no-orphan", "sleeping");
-    // The watcher stops and its verdict is taken BEFORE the kill: a dead page is not a violation.
-    stoppedVerdict = finishApprovals();
-
-    const killedAt = Date.now();
-    process.kill(mainPid, "SIGKILL");
-    const reaped = await waitGone(found.tree, LIVE_ORPHAN_WAIT_MS, LIVE_ORPHAN_POLL_MS);
-    facts.waitedMs = reaped.ms;
+    // The shared helper stops the watcher and takes its verdict BEFORE the kill (pinned free by
+    // phase-2 `approval-guard-stops-before-kill` and its control): a dead page is not a violation.
+    const killed = await stopGuardThenKill(finishApprovals, app.process());
+    stoppedVerdict = killed.verdict;
+    const killedAt = killed.killedAt;
+    const reaped = await waitGone(found.tree, Math.max(0, LIVE_ORPHAN_WAIT_MS - (Date.now() - killedAt)), LIVE_ORPHAN_POLL_MS);
+    facts.waitedMs = Date.now() - killedAt;
     facts.msSinceKill = Date.now() - killedAt;
     survivors = reaped.survivors.map((r) => ({
       role: r.pid === found!.claude.pid ? "claude" : SLEEP_COMMAND.test(r.command) ? "sleep" : "claude-descendant",

@@ -20,8 +20,10 @@ import {
   CHEAPEST_MODEL_ID,
   guardApprovals,
   judgeGuardedBash,
+  killAndSettle,
   pickCheapestModel,
   setAskMode,
+  stopGuardThenKill,
 } from "./helpers/live-ui";
 import { createReporter } from "./helpers/report";
 
@@ -1186,7 +1188,10 @@ test("model-picker-offers-cheapest", async () => {
  * different command and an outside-the-project write are denied and recorded.
  */
 const GUARD_COMMAND = "ls";
-const GUARD_DEAD_PAGE_WAIT_MS = 1_500;
+/** The renderer is kept busy this long, so a watcher call issued meanwhile is still in flight at the kill. */
+const PAGE_BUSY_MS = 6_000;
+/** Longer than a few watcher polls: by then the watcher has issued a call that waits on the busy page. */
+const WATCHER_IN_FLIGHT_WAIT_MS = 1_200;
 test("approval-guard-approves-exact-once", async () => {
   const launched = await launchChat();
   apps.push(launched);
@@ -1256,11 +1261,11 @@ test("approval-guard-no-card-path", async () => {
   }
 });
 
-/*
- * The kill order of `live-hard-kill-no-orphan`: the watcher is stopped and its verdict taken
- * BEFORE the app is SIGKILLed, so the dead page is never counted. The same helper, free.
+/**
+ * One approved `ls` turn under a running watcher, then the renderer is kept busy so the watcher's
+ * next page call is in flight (not yet answered) when the app is killed.
  */
-test("approval-guard-stops-before-kill", async () => {
+async function guardedTurnThenBusyPage() {
   const launched = await launchChat();
   apps.push(launched);
   const { page, app } = launched;
@@ -1272,49 +1277,95 @@ test("approval-guard-stops-before-kill", async () => {
   await send(page, "card-ask");
   await expect(lastTurn(page)).toHaveAttribute("data-turn-state", "completed", { timeout: UI_TIMEOUT_MS });
   const threadId = (await page.getByTestId("thread-row").first().getAttribute("data-thread-id")) ?? "";
-  const verdict = guard();
-  const main = app.process();
-  process.kill(main.pid!, "SIGKILL");
-  await expect.poll(() => main.exitCode !== null || main.signalCode !== null, { timeout: UI_TIMEOUT_MS }).toBe(true);
-  // Let any in-flight watcher poll hit the dead page: it must not be recorded.
-  await new Promise((r) => setTimeout(r, GUARD_DEAD_PAGE_WAIT_MS));
+  void page
+    .evaluate((ms) => {
+      const end = Date.now() + ms;
+      while (Date.now() < end) {
+        // keep the renderer busy
+      }
+    }, PAGE_BUSY_MS)
+    .catch(() => undefined);
+  await new Promise((r) => setTimeout(r, WATCHER_IN_FLIGHT_WAIT_MS));
+  return { launched, main: app.process(), guard, threadId };
+}
+
+/*
+ * The kill order of `live-hard-kill-no-orphan`, through the SAME helper (`stopGuardThenKill`): the
+ * watcher is stopped and its verdict taken BEFORE the SIGKILL, so the call in flight that dies
+ * with the page is never counted. Killing first, or dropping the watcher's `stopped` check, records
+ * that call as an error here (the control below proves such a call is recorded when not stopped).
+ */
+test("approval-guard-stops-before-kill", async () => {
+  const { launched, main, guard, threadId } = await guardedTurnThenBusyPage();
+  const { verdict } = await stopGuardThenKill(guard, main);
   const facts = judgeGuardedBash(verdict, bashCommandsOf(launched.dataDir, threadId), GUARD_COMMAND);
   evidence("approval-guard-stops-before-kill", { facts });
   expect(facts).toMatchObject({ path: "approved-card", approved: 1, denied: [], errors: [], violations: [] });
 });
 
+/* The control: the same kill with the watcher left running records the dead page as an error. */
+test("approval-guard-kill-unstopped-records-error", async () => {
+  const { launched, main, guard, threadId } = await guardedTurnThenBusyPage();
+  await killAndSettle(main);
+  const peeked = guard.peek();
+  guard();
+  const facts = judgeGuardedBash(peeked, bashCommandsOf(launched.dataDir, threadId), GUARD_COMMAND);
+  evidence("approval-guard-kill-unstopped-records-error", { facts });
+  expect(peeked.approved).toBe(1);
+  expect(peeked.errors.length).toBeGreaterThan(0);
+  expect(facts.violations).toContain("the approval watcher failed");
+});
+
 /*
  * The "no outside-the-project reason" clause on its own: a card that is a Bash card with exactly
  * the expected summary, but carries the outside-cwd reason line, must be denied. The scripted
- * agent cannot flag a Bash card as outside (only the SDK's `blockedPath` does), so the card is
- * injected into the page with the real card's structure and the guard's real page-side code
- * decides; a control card without the reason is approved.
+ * agent cannot flag a Bash card as outside (only the SDK's `blockedPath` does), so the fixture is
+ * the outerHTML of a REAL card rendered in this same run (`card-ask`, pending), cloned into the
+ * page with only the reason line added (and "Approve always" removed, as the real outside card
+ * does). The guard's real page-side code decides; a clone without the reason is approved.
  */
 test("approval-guard-denies-bash-with-outside-reason", async () => {
   const launched = await launchChat();
   apps.push(launched);
   const { page } = launched;
+  const repo = makeGitRepo();
+  tempDirs.push(dirname(repo));
+  await addProject(launched, repo);
+  await setAskMode(page);
+  // A real pending card, captured before any watcher runs, then answered by hand.
+  await send(page, "card-ask");
+  const real = page.getByTestId("approval-card").first();
+  await expect(real.getByTestId("approval-approve")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  const captured = await real.evaluate((el) => ({
+    html: el.outerHTML,
+    children: Array.from(el.children).map((c) => (c.textContent ?? "").trim()),
+    buttonsWrapped: el.querySelector('[data-testid="approval-approve"]')?.parentElement !== el,
+  }));
+  expect(captured.children).toHaveLength(3);
+  expect(captured.children[0]).toMatch(/wants to run `Bash`$/);
+  expect(captured.children[1]).toBe(`Run \`${GUARD_COMMAND}\``);
+  expect(captured.buttonsWrapped).toBe(true);
+  await real.getByTestId("approval-deny").click();
+  await expect(lastTurn(page)).toHaveAttribute("data-turn-state", "completed", { timeout: UI_TIMEOUT_MS });
+
   const guard = guardApprovals(page, GUARD_COMMAND);
   const inject = (withReason: boolean) =>
     page.evaluate(
-      ({ withReason: reasoned, command }) => {
-        const card = document.createElement("div");
-        card.setAttribute("data-testid", "approval-card");
-        const title = document.createElement("div");
-        title.textContent = "Claude wants to run `Bash`";
-        const summary = document.createElement("div");
-        summary.textContent = `Run \`${command}\``;
-        card.append(title, summary);
-        if (reasoned) {
+      ({ html, reasonText }) => {
+        const tpl = document.createElement("template");
+        tpl.innerHTML = html.trim();
+        const card = tpl.content.firstElementChild as HTMLElement;
+        card.setAttribute("data-injected", "true");
+        if (reasonText !== null) {
+          // Same element and class as the card's reason line, right after the summary.
           const reason = document.createElement("div");
-          reason.textContent = "Writes outside the project: /tmp/elsewhere";
-          card.append(reason);
+          reason.className = "text-text-muted";
+          reason.textContent = reasonText;
+          card.children[1]!.after(reason);
+          card.querySelector('[data-testid="approval-approve-always"]')?.remove();
         }
-        for (const id of ["approval-approve", "approval-deny"]) {
-          const b = document.createElement("button");
-          b.setAttribute("data-testid", id);
-          b.addEventListener("click", () => card.setAttribute("data-clicked", id));
-          card.append(b);
+        for (const id of ["approval-approve", "approval-approve-always", "approval-deny"]) {
+          card.querySelector(`[data-testid="${id}"]`)?.addEventListener("click", () => card.setAttribute("data-clicked", id));
         }
         document.body.append(card);
         return new Promise<string>((resolve) => {
@@ -1327,17 +1378,17 @@ test("approval-guard-denies-bash-with-outside-reason", async () => {
           }, 20);
         });
       },
-      { withReason, command: GUARD_COMMAND },
+      { html: captured.html, reasonText: withReason ? `${OUTSIDE_PREFIX}/tmp/elsewhere` : null },
     );
   try {
     expect(await inject(true)).toBe("approval-deny");
     expect(await inject(false)).toBe("approval-approve");
   } finally {
     const verdict = guard();
-    evidence("approval-guard-denies-bash-with-outside-reason", { verdict });
+    evidence("approval-guard-denies-bash-with-outside-reason", { captured: captured.children, verdict });
     expect(verdict.errors).toEqual([]);
     expect(verdict.approved).toBe(1);
     expect(verdict.denied).toHaveLength(1);
-    expect(verdict.denied[0]).toContain("Writes outside the project");
+    expect(verdict.denied[0]).toContain(OUTSIDE_PREFIX.trim());
   }
 });

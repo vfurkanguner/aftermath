@@ -1,3 +1,4 @@
+import type { ChildProcess } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { expect, type Page } from "@playwright/test";
@@ -103,6 +104,39 @@ export function guardApprovals(page: Page, command: string): GuardHandle {
   /** A copy of the verdict so far; the watcher keeps running. */
   const peek = (): CardVerdict => ({ approved: verdict.approved, denied: [...verdict.denied], errors: [...verdict.errors] });
   return Object.assign(stop, { peek });
+}
+
+/** How long a SIGKILLed main may take to be reported gone. */
+const KILL_EXIT_WAIT_MS = 10_000;
+const KILL_EXIT_POLL_MS = 50;
+/** After the kill: several watcher polls long, so a watcher still running would hit the dead page. */
+export const KILL_SETTLE_MS = GUARD_POLL_MS * 4;
+
+/**
+ * SIGKILLs the main process, waits until it is reported gone, then waits `KILL_SETTLE_MS` so any
+ * watcher call in flight (or a watcher still polling) meets the dead page. Returns the kill time.
+ */
+export async function killAndSettle(main: ChildProcess): Promise<number> {
+  const killedAt = Date.now();
+  process.kill(main.pid!, "SIGKILL");
+  const gone = () => main.exitCode !== null || main.signalCode !== null;
+  while (!gone()) {
+    if (Date.now() - killedAt > KILL_EXIT_WAIT_MS) throw new Error(`main ${main.pid} still running ${KILL_EXIT_WAIT_MS} ms after SIGKILL`);
+    await new Promise((r) => setTimeout(r, KILL_EXIT_POLL_MS));
+  }
+  await new Promise((r) => setTimeout(r, KILL_SETTLE_MS));
+  return killedAt;
+}
+
+/**
+ * The only hard-kill order: stop the approval watcher and take its verdict FIRST, then kill and
+ * settle. The verdict is the live object, so anything the watcher recorded after the kill still
+ * shows in it; a stopped watcher records nothing for the dead page.
+ */
+export async function stopGuardThenKill(guard: GuardHandle, main: ChildProcess): Promise<{ verdict: CardVerdict; killedAt: number }> {
+  const verdict = guard();
+  const killedAt = await killAndSettle(main);
+  return { verdict, killedAt };
 }
 
 /** The `command` of every Bash tool call stored for the thread, in order (read-only). */
