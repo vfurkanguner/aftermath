@@ -43,6 +43,7 @@ export function ChatArea({
           agent: firstAgent.id,
           model: firstAgent.models[0]?.id ?? "default",
           mode: DEFAULT_PERMISSION_MODE,
+          accountId: null,
         });
 
   const agentId = thread?.agent ?? effectiveDraft?.agent;
@@ -54,6 +55,7 @@ export function ChatArea({
     agent: "claude",
     model: "default",
     mode: DEFAULT_PERMISSION_MODE,
+    accountId: null,
   };
 
   return (

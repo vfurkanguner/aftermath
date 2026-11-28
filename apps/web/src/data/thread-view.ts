@@ -1,4 +1,4 @@
-import type { StoredAttachmentRef, ThreadEvent } from "@aftermath/contracts";
+import type { StoredAttachmentRef, ThreadEvent, TurnFailureReason } from "@aftermath/contracts";
 
 export type TurnState = "running" | "completed" | "failed" | "interrupted";
 export type Decision = "approve" | "approve-always" | "deny" | "cancelled";
@@ -33,6 +33,10 @@ export interface TurnView {
   userAttachments: StoredAttachmentRef[];
   state: TurnState;
   error: string | null;
+  /** Phase 9: why the turn failed, when the server said (account and sandbox failures). */
+  failureReason: TurnFailureReason | null;
+  /** The account an account failure ran on. */
+  failureAccountId: string | null;
   interruptedBy: "user" | "app-restart" | null;
   parts: PartView[];
   usage: TurnUsageView | null;
@@ -66,6 +70,8 @@ const newTurn = (turnId: string): TurnView => ({
   userAttachments: [],
   state: "running",
   error: null,
+  failureReason: null,
+  failureAccountId: null,
   interruptedBy: null,
   parts: [],
   usage: null,
@@ -278,6 +284,8 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
       case "turn-failed":
         turn.state = "failed";
         turn.error = body.message;
+        turn.failureReason = body.reason ?? null;
+        turn.failureAccountId = body.accountId ?? null;
         break;
       case "turn-interrupted":
         turn.state = "interrupted";

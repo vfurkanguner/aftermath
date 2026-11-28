@@ -806,8 +806,11 @@ export const createCard = async (
   projectId: string,
   column: "backlog" | "todo",
   title: string,
+  accountId?: string,
 ): Promise<CreateOutcome> => {
-  const r = await call((c) => c.CreateCard({ projectId, column, title }));
+  const r = await call((c) =>
+    c.CreateCard({ projectId, column, title, ...(accountId === undefined ? {} : { accountId }) }),
+  );
   if (!r.ok) {
     const reason = reasonOf(r.error);
     return { ok: false, error: (reason !== null ? CREATE_ERROR_COPY[reason] : undefined) ?? actionErrorCopy(r.error) };

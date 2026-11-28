@@ -1,4 +1,4 @@
-import type { AgentInfo, PermissionMode } from "@aftermath/contracts";
+import type { Account, AgentInfo, PermissionMode } from "@aftermath/contracts";
 import { PaperclipIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ClipboardEvent } from "react";
 import {
@@ -19,6 +19,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { useAccounts } from "@/data/accounts";
 import {
   interrupt,
   send,
@@ -36,7 +37,22 @@ export interface DraftValues {
   agent: AgentInfo["id"];
   model: string;
   mode: PermissionMode;
+  /** The chosen account; `null` follows the agent's default account (even if that changes). */
+  accountId: string | null;
 }
+
+/**
+ * The account a draft would run on: the chosen one while it is still a live account of the
+ * agent's kind, else that kind's default. A removed or foreign choice never survives.
+ */
+export const resolveDraftAccount = (
+  accounts: ReadonlyArray<Account> | null,
+  agent: AgentInfo["id"],
+  chosen: string | null,
+): Account | undefined => {
+  const ofKind = (accounts ?? []).filter((a) => a.kind === agent);
+  return ofKind.find((a) => a.id === chosen) ?? ofKind.find((a) => a.isDefault) ?? ofKind[0];
+};
 
 export type ComposerTarget =
   | {
@@ -57,6 +73,42 @@ export type ComposerTarget =
       mode: PermissionMode;
       running: boolean;
     };
+
+/** The draft's account `Select`: live accounts of the agent's kind only; gone after the first message. */
+function AccountPicker({
+  accounts,
+  agent,
+  chosen,
+  onChange,
+}: {
+  accounts: ReadonlyArray<Account> | null;
+  agent: AgentInfo["id"];
+  chosen: string | null;
+  onChange: (accountId: string) => void;
+}) {
+  const ofKind = (accounts ?? []).filter((a) => a.kind === agent);
+  const current = resolveDraftAccount(accounts, agent, chosen);
+  if (current === undefined) return null;
+  return (
+    <Select value={current.id} onValueChange={onChange}>
+      <SelectTrigger
+        data-testid="account-picker"
+        aria-label="Account"
+        size="sm"
+        className="min-w-0 shrink *:data-[slot=select-value]:block *:data-[slot=select-value]:truncate"
+      >
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {ofKind.map((a) => (
+          <SelectItem key={a.id} value={a.id}>
+            {a.name}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
 
 const SCRIPTED_LABEL = "Scripted";
 const PLACEHOLDER = "Ask Aftermath to build something…";
@@ -86,6 +138,7 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
     const unsentText = threadId === null ? null : takeUnsent(threadId);
     return { text: unsentText ?? "", restored };
   });
+  const accounts = useAccounts();
   const [text, setText] = useState(initial.text);
   const hasText = text !== "";
   useEffect(() => {
@@ -160,6 +213,8 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
         agent: target.draft.agent,
         model: target.draft.model,
         permissionMode: target.draft.mode,
+        // Sent explicitly, resolved now: a default that changed or was removed since the draft opened.
+        accountId: resolveDraftAccount(accounts, target.draft.agent, target.draft.accountId)?.id,
         text: body,
         attachmentIds,
         onCreated: target.onThreadStarted,
@@ -253,6 +308,7 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
                   target.onDraft({
                     ...target.draft,
                     agent: v as AgentInfo["id"],
+                    accountId: null,
                     model: agents.find((a) => a.id === v)?.models[0]?.id ?? target.draft.model,
                   })
                 }
@@ -282,6 +338,14 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
                 >
                   {SCRIPTED_LABEL}
                 </Badge>
+              ) : null}
+              {target.kind === "draft" ? (
+                <AccountPicker
+                  accounts={accounts}
+                  agent={target.draft.agent}
+                  chosen={target.draft.accountId}
+                  onChange={(accountId) => target.onDraft({ ...target.draft, accountId })}
+                />
               ) : null}
               <Select
                 value={values.model}

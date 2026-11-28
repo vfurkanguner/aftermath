@@ -1,7 +1,10 @@
 import { CARD_TITLE_MAX } from "@aftermath/contracts";
 import { Plus } from "lucide-react";
 import { type KeyboardEvent, useCallback, useState } from "react";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useAccounts } from "@/data/accounts";
 import { createCard } from "@/data/board";
+import { useAgents } from "@/data/store";
 
 /**
  * `+` in the Backlog and To Do headers: an inline title input. Enter creates the card at the top
@@ -20,11 +23,19 @@ export function NewCard({
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [accountId, setAccountId] = useState<string | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const kind = useAgents()[0]?.id;
+  const accounts = (useAccounts() ?? []).filter((a) => a.kind === kind);
+  // A removed or foreign choice falls back to the default account.
+  const account = accounts.find((a) => a.id === accountId) ?? accounts.find((a) => a.isDefault) ?? accounts[0];
 
   const close = useCallback(() => {
     setEditing(false);
     setTitle("");
     setError(null);
+    setAccountId(null);
+    setPickerOpen(false);
   }, []);
 
   const submit = useCallback(async () => {
@@ -34,11 +45,11 @@ export function NewCard({
       return;
     }
     setBusy(true);
-    const r = await createCard(projectId, column, trimmed);
+    const r = await createCard(projectId, column, trimmed, account?.id);
     setBusy(false);
     if (r.ok) close();
     else setError(r.error);
-  }, [title, projectId, column, close]);
+  }, [title, projectId, column, account, close]);
 
   const onKeyDown = useCallback(
     (e: KeyboardEvent<HTMLInputElement>) => {
@@ -81,10 +92,26 @@ export function NewCard({
         onChange={(e) => setTitle(e.target.value)}
         onKeyDown={onKeyDown}
         onBlur={() => {
-          if (!busy && title.trim() === "") close();
+          if (!busy && !pickerOpen && title.trim() === "") close();
         }}
         className="h-8 w-full rounded-md border border-border bg-surface-2 px-2 text-[13px] text-text outline-none placeholder:text-text-muted focus:border-text-muted"
       />
+      {account === undefined ? null : (
+        <div className="mt-1">
+          <Select value={account.id} disabled={busy} onValueChange={setAccountId} onOpenChange={setPickerOpen}>
+            <SelectTrigger data-testid="card-account" aria-label="Account" size="sm" className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {accounts.map((a) => (
+                <SelectItem key={a.id} value={a.id}>
+                  {a.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      )}
       {error !== null ? (
         <div data-testid="new-card-error" role="alert" className="mt-1 text-[11px] text-danger">
           {error}

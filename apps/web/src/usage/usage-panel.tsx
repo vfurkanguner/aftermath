@@ -1,6 +1,7 @@
 import type { DockPanelParams, UsageRange, UsageSummary, UsageTotals } from "@aftermath/contracts";
 import type { IDockviewPanelProps } from "dockview-react";
 import { useEffect, useMemo, useState } from "react";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useAgents } from "@/data/store";
 import { currentTimeZone, useUsageSummary } from "@/data/usage";
 import { openThread } from "@/dock/dock-store";
@@ -24,6 +25,9 @@ const METRICS: ReadonlyArray<{ readonly value: ChartMetric; readonly label: stri
 const NO_LIMITS_NOTE = "Plan limits appear after a Claude turn (claude.ai sign-in only).";
 const EMPTY_COPY = "No usage yet. Totals appear after an agent turn finishes.";
 const FAILED_COPY = "Could not load usage.";
+
+const ALL_ACCOUNTS = "all";
+const accountLabel = (a: { name: string; removed: boolean }): string => (a.removed ? `${a.name} (removed)` : a.name);
 
 const tileTotals = (s: UsageSummary, range: UsageRange): UsageTotals =>
   range === "today" ? s.tiles.today : range === "7d" ? s.tiles.last7 : s.tiles.last30;
@@ -107,7 +111,14 @@ function Body({ summary, range, visible }: { summary: UsageSummary; range: Usage
       onOpen: () => openThread(t.threadId, t.projectId),
       attrs: { "data-testid": "usage-thread-row", "data-thread-id": t.threadId },
     }));
-    return { byProject, byModel, threads };
+    const byAccount: BreakdownRow[] = summary.byAccount.map((a) => ({
+      key: a.accountId,
+      label: accountLabel(a),
+      totals: a.totals,
+      attrs: { "data-account-id": a.accountId },
+    }));
+    const accountNames = new Map(summary.byAccount.map((a) => [a.accountId, accountLabel(a)]));
+    return { byProject, byModel, threads, byAccount, accountNames };
   }, [summary, agents]);
 
   return (
@@ -131,7 +142,7 @@ function Body({ summary, range, visible }: { summary: UsageSummary; range: Usage
           </div>
         </StatTile>
       </div>
-      <RateLimits limits={summary.rateLimits} visible={visible} />
+      <RateLimits limits={summary.rateLimits} visible={visible} accountNames={lists.accountNames} />
       {summary.tiles.last30.turns === 0 ? (
         <div
           data-testid="usage-empty"
@@ -162,6 +173,7 @@ function Body({ summary, range, visible }: { summary: UsageSummary; range: Usage
             <BreakdownList testId="usage-by-project" title="Projects" rows={lists.byProject} />
             <BreakdownList testId="usage-by-model" title="Models" rows={lists.byModel} />
           </div>
+          <BreakdownList testId="usage-by-account" title="By account" rows={lists.byAccount} />
           <BreakdownList testId="usage-threads" title="Top threads" rows={lists.threads} />
         </>
       )}
@@ -192,7 +204,8 @@ function usePanelVisible(api: IDockviewPanelProps<DockPanelParams>["api"]): bool
 /** The Usage dock panel: spend and tokens from Aftermath's own agent turns, live. */
 export function UsagePanel({ api }: IDockviewPanelProps<DockPanelParams>) {
   const [range, setRange] = useState<UsageRange>(DEFAULT_RANGE);
-  const { summary, state, failed, retry } = useUsageSummary(range);
+  const [accountId, setAccountId] = useState<string | null>(null);
+  const { summary, state, failed, retry } = useUsageSummary(range, accountId);
   const visible = usePanelVisible(api);
   const timeZone = summary?.timeZone ?? currentTimeZone();
   return (
@@ -214,6 +227,24 @@ export function UsagePanel({ api }: IDockviewPanelProps<DockPanelParams>) {
             <span data-testid="usage-partial" className="text-xs text-warn">
               computing failed — partial
             </span>
+          ) : null}
+          {summary !== null && summary.byAccount.length > 0 ? (
+            <Select
+              value={accountId ?? ALL_ACCOUNTS}
+              onValueChange={(v) => setAccountId(v === ALL_ACCOUNTS ? null : v)}
+            >
+              <SelectTrigger data-testid="usage-account-filter" aria-label="Account" size="sm" className="min-w-0 max-w-[12rem]">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL_ACCOUNTS}>All accounts</SelectItem>
+                {summary.byAccount.map((a) => (
+                  <SelectItem key={a.accountId} value={a.accountId}>
+                    {accountLabel(a)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           ) : null}
           <div className="ml-auto">
             <Segmented

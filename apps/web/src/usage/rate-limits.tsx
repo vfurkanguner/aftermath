@@ -90,17 +90,33 @@ function RateLimitRow({ limit, now }: { limit: RateLimitStatus; now: number }) {
  * Relative times re-render once a minute while the panel is visible (`useMinuteNow`), so a
  * passed reset turns into `Reset since last update` without a new summary.
  */
-export function RateLimits({ limits, visible }: { limits: ReadonlyArray<RateLimitStatus>; visible: boolean }) {
+export function RateLimits({
+  limits,
+  visible,
+  accountNames,
+}: {
+  limits: ReadonlyArray<RateLimitStatus>;
+  visible: boolean;
+  /** Account id to display name (removed accounts included). */
+  accountNames: ReadonlyMap<string, string>;
+}) {
   const now = useMinuteNow(visible && limits.length > 0);
   if (limits.length === 0) return null;
+  const groups = new Map<string, RateLimitStatus[]>();
+  for (const l of limits) groups.set(l.accountId, [...(groups.get(l.accountId) ?? []), l]);
   return (
     <div
       data-testid="usage-rate-limits"
       className="flex flex-col gap-4 rounded-xl border border-border bg-surface px-4 py-3"
     >
       <div className="text-xs text-text-muted">Plan limits</div>
-      {limits.map((l) => (
-        <RateLimitRow key={`${l.agent}:${l.window}`} limit={l} now={now} />
+      {[...groups].map(([accountId, rows]) => (
+        <div key={accountId} data-testid={`rate-limits-account-${accountId}`} className="flex flex-col gap-3">
+          <div className="text-[13px] font-medium text-text">{accountNames.get(accountId) ?? accountId}</div>
+          {rows.map((l) => (
+            <RateLimitRow key={`${l.agent}:${l.window}`} limit={l} now={now} />
+          ))}
+        </div>
       ))}
     </div>
   );

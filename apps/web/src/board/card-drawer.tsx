@@ -38,6 +38,7 @@ import {
   stopCard,
   useBoardCard,
 } from "@/data/board";
+import { useAccounts } from "@/data/accounts";
 import { call } from "@/data/connection";
 import { useDiffSummary } from "@/data/diff";
 import { useAgents, useThreadMeta } from "@/data/store";
@@ -49,6 +50,8 @@ import { ConfirmDialog } from "./confirm-dialog";
 const SAVE_DEBOUNCE_MS = 400;
 const SHORT_SHA = 7;
 const LOCKED = "Locked after the first run";
+const ACCOUNT_LOCKED = "Locked: the card's chat has started";
+const REMOVED_ACCOUNT = "Removed account";
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 const MODES: readonly PermissionMode[] = ["auto", "ask"];
@@ -284,9 +287,16 @@ function AgentFields({
 }: {
   card: BoardCard;
   agents: readonly AgentInfo[];
-  onChange: (patch: { agent?: AgentInfo["id"]; model?: string; permissionMode?: PermissionMode }) => void;
+  onChange: (patch: {
+    agent?: AgentInfo["id"];
+    model?: string;
+    permissionMode?: PermissionMode;
+    accountId?: string;
+  }) => void;
 }) {
   const locked = card.threadId !== null;
+  const accounts = useAccounts();
+  const ofKind = (accounts ?? []).filter((a) => a.kind === card.agent);
   const agent = agents.find((a) => a.id === card.agent);
   const models = agent?.models ?? [];
   return (
@@ -332,6 +342,28 @@ function AgentFields({
           </Select>
         </span>
       </div>
+      <span title={locked ? ACCOUNT_LOCKED : undefined} className="min-w-0">
+        <Select value={card.accountId} disabled={locked} onValueChange={(v) => onChange({ accountId: v })}>
+          <SelectTrigger data-testid="card-account" aria-label="Account" size="sm" className="w-full">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {ofKind.map((a) => (
+              <SelectItem key={a.id} value={a.id}>
+                {a.name}
+              </SelectItem>
+            ))}
+            {ofKind.some((a) => a.id === card.accountId) ? null : (
+              <SelectItem value={card.accountId}>{REMOVED_ACCOUNT}</SelectItem>
+            )}
+          </SelectContent>
+        </Select>
+      </span>
+      {locked ? (
+        <p data-testid="card-account-locked" className="-mt-1 text-[11px] text-text-muted">
+          {ACCOUNT_LOCKED}
+        </p>
+      ) : null}
       <div
         data-testid="drawer-mode"
         data-value={card.permissionMode}
@@ -526,7 +558,12 @@ export function CardDrawer({
   }, [flush, onClose]);
 
   const update = useCallback(
-    async (patch: { agent?: AgentInfo["id"]; model?: string; permissionMode?: PermissionMode }) => {
+    async (patch: {
+      agent?: AgentInfo["id"];
+      model?: string;
+      permissionMode?: PermissionMode;
+      accountId?: string;
+    }) => {
       setActionError(null);
       const r = await call((c) => c.UpdateCard({ cardId, ...patch }));
       if (r.ok) takeDetail(r.value);

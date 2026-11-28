@@ -1,11 +1,13 @@
 import type { AgentInfo, PermissionMode, ProjectHead, UsageTotals } from "@aftermath/contracts";
 import { memo, useEffect } from "react";
 import { Badge } from "@/components/ui/badge";
+import { useAccounts } from "@/data/accounts";
 import { useDiffSummary } from "@/data/diff";
 import { useProjectHead } from "@/data/project-head";
 import { useThreadMeta } from "@/data/store";
 import { cn } from "@/lib/utils";
 import { prefetchReviewPane } from "@/review/load";
+import { SandboxChip, SandboxControl } from "./sandbox-toggle";
 import { formatCost, formatCostExact, formatTokens, formatTokensExact } from "@/usage/format";
 
 export const MODE_LABEL: Record<PermissionMode, string> = { auto: "Auto", ask: "Ask" };
@@ -119,6 +121,26 @@ const ThreadUsage = memo(function ThreadUsage({ usage }: { usage: UsageTotals })
   );
 });
 
+/** The thread's account by name, with a warning dot when its init reported another credential source. */
+const AccountChip = memo(function AccountChip({ accountId }: { accountId: string }) {
+  const accounts = useAccounts();
+  const account = accounts?.find((a) => a.id === accountId);
+  if (accounts === null) return null;
+  return (
+    <span
+      data-testid="account-chip"
+      data-account-id={accountId}
+      title={account?.credentialWarning === true ? "Not this account's login" : undefined}
+      className="inline-flex min-w-0 max-w-[10rem] shrink items-center gap-1 rounded bg-surface-2 px-1.5 py-0.5 text-[11px]"
+    >
+      <span className="truncate">{account?.name ?? "Removed account"}</span>
+      {account?.credentialWarning === true ? (
+        <span data-testid="account-chip-warning" aria-label="Not this account's login" className="size-1.5 shrink-0 rounded-full bg-warn" />
+      ) : null}
+    </span>
+  );
+});
+
 /**
  * The thin per-chat top bar: project, branch, agent · model, mode. Memoised: its props are the
  * thread's and project's stable records, so a workspace emit that changes neither skips it.
@@ -192,6 +214,8 @@ export const ChatHeader = memo(function ChatHeader({
       <span data-testid="chat-agent" className="truncate @max-[420px]/panel:hidden">
         {`${agent?.label ?? "Agent"} · ${modelLabel}`}
       </span>
+      {threadId !== null && meta !== undefined ? <AccountChip accountId={meta.accountId} /> : null}
+      {threadId !== null ? <SandboxChip threadId={threadId} /> : null}
       {showUsage ? (
         <span className="ml-auto flex shrink-0 items-center">
           <ThreadUsage usage={usage} />
@@ -204,6 +228,7 @@ export const ChatHeader = memo(function ChatHeader({
       >
         {MODE_LABEL[mode]}
       </Badge>
+      {threadId !== null ? <SandboxControl threadId={threadId} /> : null}
     </header>
   );
 });

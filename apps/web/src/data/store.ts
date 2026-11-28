@@ -209,6 +209,8 @@ export interface StartThreadInput {
   agent: AgentInfo["id"];
   model: string;
   permissionMode?: PermissionMode;
+  /** The draft's chosen account (fixed for the thread's life); absent: the server's default. */
+  accountId?: string;
   text: string;
   attachmentIds?: string[];
   /**
@@ -272,6 +274,7 @@ export const startThread = async (input: StartThreadInput): Promise<StartThreadR
       model: input.model,
       permissionMode: input.permissionMode ?? DEFAULT_PERMISSION_MODE,
       title: titleFromPrompt(input.text),
+      ...(input.accountId === undefined ? {} : { accountId: input.accountId }),
     }),
   );
   if (!created.ok) {
@@ -328,6 +331,16 @@ export const rename = async (threadId: string, title: string): Promise<RenameRes
   if (tagOf(r.error) === "InvalidTitle") return "invalid";
   fail("Could not rename", r.error);
   return "error";
+};
+
+/**
+ * Sets the thread's sandbox. Resolves true only when the server stored it; the UI reads the
+ * stored value back from the workspace stream, never from this call's intent.
+ */
+export const setThreadSandbox = async (threadId: string, sandbox: "on" | "off"): Promise<boolean> => {
+  const r = await call((c) => c.SetThreadSandbox({ threadId, sandbox }));
+  if (!r.ok) fail("Could not change the sandbox", r.error);
+  return r.ok;
 };
 
 export const setMode = async (threadId: string, mode: PermissionMode): Promise<void> => {

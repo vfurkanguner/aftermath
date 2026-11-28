@@ -1,0 +1,117 @@
+import { EllipsisIcon } from "lucide-react";
+import { DropdownMenu } from "radix-ui";
+import { useCallback, useEffect, useState } from "react";
+import { ConfirmDialog } from "@/board/confirm-dialog";
+import { Button } from "@/components/ui/button";
+import { setThreadSandbox, useThreadMeta } from "@/data/store";
+
+const COPY = {
+  menu: "Chat options",
+  turnOff: "Turn off sandbox…",
+  turnOn: "Turn sandbox on",
+  title: "Turn off the sandbox?",
+  warning:
+    "Shell commands in this chat can write anywhere on your Mac, without asking in Auto mode. This takes effect from the next turn.",
+  confirm: "Turn off sandbox",
+} as const;
+
+const MENU_CLASS =
+  "z-50 min-w-[10rem] rounded-md border border-border bg-surface-2 p-1 text-[13px] text-text shadow-md";
+const ITEM_CLASS =
+  "flex cursor-default items-center rounded-sm px-2 py-1.5 outline-hidden select-none focus:bg-surface data-[disabled]:opacity-50";
+
+/** Chips and menus ask the chat's header to open the confirm (a failed turn's button). */
+const openers = new Set<(threadId: string) => void>();
+export const requestSandboxToggle = (threadId: string): void => {
+  for (const open of openers) open(threadId);
+};
+
+/** The red header chip: only a thread whose stored sandbox is `off`. Reads the server's record. */
+export function SandboxChip({ threadId }: { threadId: string }) {
+  const off = useThreadMeta(threadId)?.sandbox === "off";
+  if (!off) return null;
+  return (
+    <span
+      data-testid="sandbox-chip"
+      title="Shell commands in this chat are not sandboxed"
+      className="shrink-0 rounded bg-danger/15 px-1.5 py-0.5 text-[11px] text-danger"
+    >
+      Unsandboxed
+    </span>
+  );
+}
+
+/**
+ * The header's menu (`sandbox-toggle` inside): turning the sandbox off asks first, turning it on
+ * applies at once. Nothing is assumed: the chip and the item follow the stored thread record,
+ * so a refused change leaves both as they were.
+ */
+export function SandboxControl({ threadId }: { threadId: string }) {
+  const off = useThreadMeta(threadId)?.sandbox === "off";
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const open = (id: string): void => {
+      if (id === threadId) setConfirming(true);
+    };
+    openers.add(open);
+    return () => {
+      openers.delete(open);
+    };
+  }, [threadId]);
+
+  const apply = useCallback(
+    async (sandbox: "on" | "off") => {
+      setBusy(true);
+      await setThreadSandbox(threadId, sandbox);
+      setBusy(false);
+      setConfirming(false);
+    },
+    [threadId],
+  );
+
+  return (
+    <>
+      <DropdownMenu.Root modal={false}>
+        <DropdownMenu.Trigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            data-testid="chat-menu"
+            aria-label={COPY.menu}
+            className="size-6 shrink-0 text-text-muted"
+          >
+            <EllipsisIcon className="size-4" />
+          </Button>
+        </DropdownMenu.Trigger>
+        {/* Not portaled: the item stays inside this chat's panel, where its own tests look for it. */}
+        <DropdownMenu.Content align="end" sideOffset={4} className={MENU_CLASS}>
+          <DropdownMenu.Item
+            data-testid="sandbox-toggle"
+            className={ITEM_CLASS}
+            disabled={busy}
+            onSelect={() => {
+              if (off) void apply("on");
+              else setConfirming(true);
+            }}
+          >
+            {off ? COPY.turnOn : COPY.turnOff}
+          </DropdownMenu.Item>
+        </DropdownMenu.Content>
+      </DropdownMenu.Root>
+      <ConfirmDialog
+        open={confirming}
+        testId="sandbox-confirm"
+        title={COPY.title}
+        description={COPY.warning}
+        confirmLabel={COPY.confirm}
+        danger
+        busy={busy}
+        onConfirm={() => void apply("off")}
+        onCancel={() => setConfirming(false)}
+      />
+    </>
+  );
+}

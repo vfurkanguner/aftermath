@@ -8,7 +8,11 @@ import { code } from "@streamdown/code";
 import { AgentImage, agentTextRemarkPlugins, AgentMediaProvider, AgentMediaStrip } from "@/media/agent-media";
 import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
 import { MediaView } from "@/media/media-view";
+import { useAccounts } from "@/data/accounts";
+import { useThreadMeta } from "@/data/store";
+import { openAccountTerminal } from "@/dock/panel-openers";
 import { ApprovalCard } from "./approval-card";
+import { requestSandboxToggle } from "./sandbox-toggle";
 import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
 import { schedulePreloadHighlighter } from "./highlighter-preload";
 import { ToolRow } from "./tool-row";
@@ -61,6 +65,56 @@ function ReasoningPart({ text, streaming }: { text: string; streaming: boolean }
         <ReasoningTrigger />
         <ReasoningContent>{text}</ReasoningContent>
       </Reasoning>
+    </div>
+  );
+}
+
+const ACCOUNT_REMOVED_COPY = "This chat's account was removed.";
+const FAILED_COPY = "The turn failed";
+const SANDBOX_SWITCH_LABEL = "Switch this chat to Unsandboxed";
+const ERROR_BUTTON_CLASS =
+  "mt-2 h-7 rounded-md border border-border px-2.5 text-[12px] text-text hover:bg-surface-2";
+
+/** "<account> needs login", with the button that opens that account's login terminal. Never shows credentials. */
+function LoginRequired({ threadId, accountId }: { threadId: string; accountId: string | null }) {
+  const threadAccount = useThreadMeta(threadId)?.accountId;
+  const id = accountId ?? threadAccount ?? null;
+  const name = useAccounts()?.find((a) => a.id === id)?.name ?? "This account";
+  return (
+    <div data-testid="login-required-card" className="rounded-lg border border-border bg-surface px-3 py-2.5 text-text">
+      <div>{`${name} needs login. Log in, then send your message again.`}</div>
+      {id === null ? null : (
+        <button
+          type="button"
+          data-testid="login-required-open"
+          className={ERROR_BUTTON_CLASS}
+          onClick={() => openAccountTerminal(id, "login")}
+        >
+          Log in
+        </button>
+      )}
+    </div>
+  );
+}
+
+function TurnError({ threadId, turn }: { threadId: string; turn: TurnView }) {
+  const reason = turn.failureReason;
+  return (
+    <div data-testid="turn-error" data-reason={reason ?? undefined} className="text-danger">
+      {reason === "account-login-required" ? (
+        <LoginRequired threadId={threadId} accountId={turn.failureAccountId} />
+      ) : reason === "account-removed" ? (
+        ACCOUNT_REMOVED_COPY
+      ) : reason === "sandbox-unavailable" ? (
+        <>
+          <div>{turn.error ?? FAILED_COPY}</div>
+          <button type="button" className={ERROR_BUTTON_CLASS} onClick={() => requestSandboxToggle(threadId)}>
+            {SANDBOX_SWITCH_LABEL}
+          </button>
+        </>
+      ) : (
+        (turn.error ?? FAILED_COPY)
+      )}
     </div>
   );
 }
@@ -163,9 +217,7 @@ function TurnImpl({ threadId, turn, agentLabel }: TurnProps) {
             </div>
           ) : null}
           {turn.state === "failed" ? (
-            <div data-testid="turn-error" className="text-danger">
-              {turn.error ?? "The turn failed"}
-            </div>
+            <TurnError threadId={threadId} turn={turn} />
           ) : null}
           {turn.state === "interrupted" ? (
             <div data-testid="turn-interrupted" className="text-text-muted">

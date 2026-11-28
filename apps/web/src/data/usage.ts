@@ -18,6 +18,8 @@ export interface UsageView {
   readonly state: UsageState;
   /** The stream failed (a server answer, not a drop) before any summary arrived. */
   readonly failed: boolean;
+  /** The account filter the summary was subscribed with (`null`: every account). */
+  readonly accountId: string | null;
 }
 
 /** A midnight timer fires this long after the computed instant, so the new day has begun. */
@@ -56,15 +58,15 @@ const msUntilMidnight = (now: number, timeZone: string): number => {
   return next > now ? next - now + MIDNIGHT_SLACK_MS : MIDNIGHT_RETRY_MS;
 };
 
-const LOADING: UsageView = { summary: null, state: "loading", failed: false };
+const LOADING: UsageView = { summary: null, state: "loading", failed: false, accountId: null };
 
 /** A dropped stream keeps the last summary, marked stale until the next emit. */
 const toStale = (v: UsageView): UsageView =>
-  v.summary === null || v.state === "stale" ? v : { summary: v.summary, state: "stale", failed: false };
+  v.summary === null || v.state === "stale" ? v : { summary: v.summary, state: "stale", failed: false, accountId: v.accountId };
 
 /** A failed stream: stale with what it had; with nothing yet, an error the panel can retry. */
 const toFailed = (v: UsageView): UsageView =>
-  v.summary === null ? { summary: null, state: "stale", failed: true } : toStale(v);
+  v.summary === null ? { summary: null, state: "stale", failed: true, accountId: v.accountId } : toStale(v);
 
 /**
  * The live summary for `range`. Re-subscribes on every (re)connect, on a range change, at local
@@ -74,7 +76,10 @@ const toFailed = (v: UsageView): UsageView =>
  * subscribe. A summary of
  * another range (a range just switched) reads as `loading` until the new one arrives.
  */
-export const useUsageSummary = (range: UsageRange): UsageView & { retry: () => void } => {
+export const useUsageSummary = (
+  range: UsageRange,
+  accountId: string | null = null,
+): UsageView & { retry: () => void } => {
   const [view, setView] = useState<UsageView>(LOADING);
   const [epoch, setEpoch] = useState(0);
   const retry = useCallback(() => {
@@ -89,9 +94,9 @@ export const useUsageSummary = (range: UsageRange): UsageView & { retry: () => v
       const timeZone = currentTimeZone();
       const endDay = localDay(timeZone, Date.now());
       subscribedDay = endDay;
-      return Stream.runForEach(client.WatchUsage({ timeZone, endDay, range }), (summary) =>
+      return Stream.runForEach(client.WatchUsage({ timeZone, endDay, range, ...(accountId === null ? {} : { accountId }) }), (summary) =>
         Effect.sync(() => {
-          if (live) setView({ summary, state: "ready", failed: false });
+          if (live) setView({ summary, state: "ready", failed: false, accountId });
         }),
       ).pipe(
         // A drop interrupts the stream; an error or an end leaves it too. Not our own dispose.
@@ -135,10 +140,14 @@ export const useUsageSummary = (range: UsageRange): UsageView & { retry: () => v
       document.removeEventListener("visibilitychange", onWake);
       window.removeEventListener("focus", onWake);
     };
-  }, [range, epoch]);
+  }, [range, accountId, epoch]);
 
-  if (view.summary !== null && view.summary.range !== range && view.state === "ready") {
-    return { summary: view.summary, state: "loading", failed: false, retry };
+  if (
+    view.summary !== null &&
+    (view.summary.range !== range || view.accountId !== accountId) &&
+    view.state === "ready"
+  ) {
+    return { summary: view.summary, state: "loading", failed: false, accountId: view.accountId, retry };
   }
   return { ...view, retry };
 };
