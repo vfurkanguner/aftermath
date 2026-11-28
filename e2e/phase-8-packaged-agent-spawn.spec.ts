@@ -6,11 +6,23 @@
 // - The app's environment is an ALLOWLIST (`ALLOWED_ENV` from the test env, plus the isolation vars
 //   below), never the test env minus a denylist: no credential, provider switch (Bedrock, Vertex,
 //   Foundry, …), OAuth fd, custom header or socket variable can reach the server or the CLI.
-// - Scratch HOME and CLAUDE_CONFIG_DIR: the owner's ~/.claude and ~/.claude.json are never read.
-// - ANTHROPIC_API_KEY is an obviously invalid dummy, and ANTHROPIC_BASE_URL is a 127.0.0.1 listener
-//   this test owns, which records each request's head and never answers. So no request can reach
-//   Anthropic, and the request the CLI does send proves which credential it used: the dummy
-//   `x-api-key`, and no `authorization` header (no OAuth/keychain token).
+// - Scratch HOME: the owner's ~/.claude and ~/.claude.json are never read.
+// - Every turn runs on a NON-DEFAULT account (phase 9, pre-flight A1). Since phase 9 the adapter drops
+//   CLAUDE_CONFIG_DIR and ANTHROPIC_API_KEY from the child env for every account and sets only the
+//   account's own CLAUDE_CONFIG_DIR, so a default-account turn would run with no config dir: the
+//   CLI would then use the un-hashed Keychain item (the owner's real login) and send its OAuth token
+//   to this test's listener. A non-default account always has a scratch config dir (managed, under
+//   the scratch data dir), so the CLI only ever asks for the hashed item of that dir.
+// - The account's credential is an obviously invalid dummy, supplied from INSIDE its config dir:
+//   `<configDir>/settings.json` `env.ANTHROPIC_API_KEY` (user settings, read through the "user"
+//   setting source). Not `apiKeyHelper`: the CLI sends a helper's value as `authorization: Bearer`
+//   too, and the no-`authorization` check below is what proves no OAuth/Keychain token was used.
+// - The server env still carries a DECOY scratch CLAUDE_CONFIG_DIR and a DIFFERENT dummy key: if the
+//   account's env did not reach the child, the CLI would read the decoy (never the Keychain default)
+//   and the request would carry the decoy key, which fails the test.
+// - ANTHROPIC_BASE_URL is a 127.0.0.1 listener this test owns, which records each request's head and
+//   never answers. So no request can reach Anthropic, and the request the CLI does send proves which
+//   credential it used: the account's dummy `x-api-key`, and no `authorization` header.
 // - The run refuses to start when any macOS managed-settings source of the CLI exists.
 // A resume of an unknown session is answered by the CLI from disk ("No conversation found") before any
 // request; the fresh retry that follows sends one request to the listener and waits on it, which is
@@ -58,7 +70,12 @@ const GRACEFUL_LOG = "[server] graceful shutdown (SIGTERM)";
 const PLATFORM_PACKAGE = "@anthropic-ai/claude-agent-sdk-darwin-arm64";
 const PLATFORM_BINARY = `node_modules/${PLATFORM_PACKAGE}/claude`;
 const MESSAGES_PATH = "/v1/messages";
+/** The account's own (dummy) credential, from its config dir's settings.json. */
 const DUMMY_API_KEY = "sk-ant-api03-INVALID-aftermath-e2e-dummy-key-never-valid";
+/** The decoy in the SERVER env: a request carrying it means the account env never reached the child. */
+const SERVER_ENV_DECOY_KEY = "sk-ant-api03-INVALID-aftermath-e2e-server-env-decoy-must-not-be-used";
+const SPAWN_ACCOUNT_NAME = "spawn probe";
+const ACCOUNT_SETTINGS_FILE = "settings.json";
 /** The only test-env variables the app (and so the server and the CLI) inherits. */
 const ALLOWED_ENV = ["PATH", "TMPDIR", "LANG", "USER", "LOGNAME", "SHELL", "AFTERMATH_E2E_TARGET"];
 /** Every macOS source of managed (admin) settings the CLI reads: the folder and the MDM profiles. */
@@ -215,12 +232,13 @@ function locations(): { root: string; home: string; dataDir: string } {
 }
 
 function isolatedEnv(root: string, home: string, port: number): Record<string, string> {
-  const config = join(root, "claude-config");
+  // The decoy: never written by this test, so it holds no settings and no credential.
+  const config = join(root, "server-env-decoy-claude-config");
   mkdirSync(config, { recursive: true });
   return {
     HOME: home,
     CLAUDE_CONFIG_DIR: config,
-    ANTHROPIC_API_KEY: DUMMY_API_KEY,
+    ANTHROPIC_API_KEY: SERVER_ENV_DECOY_KEY,
     ANTHROPIC_BASE_URL: `http://${LOOPBACK}:${port}`,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     DISABLE_TELEMETRY: "1",
@@ -310,12 +328,35 @@ const openThread = async (page: Page): Promise<void> => {
   await expect(page.getByTestId("composer-input")).toBeVisible({ timeout: UI_TIMEOUT_MS });
 };
 
-/** The request the CLI sent: Messages API, the dummy key, no bearer token. */
+/** The request the CLI sent: Messages API, the account's dummy key (never the decoy), no bearer token. */
 function expectDummyKeyRequest(request: RequestHead): void {
   expect(request.method).toBe("POST");
   expect(request.path.startsWith(MESSAGES_PATH)).toBe(true);
+  expect(request.headers["x-api-key"]).not.toBe(SERVER_ENV_DECOY_KEY);
   expect(request.headers["x-api-key"]).toBe(DUMMY_API_KEY);
   expect(request.headers["authorization"]).toBeUndefined();
+}
+
+/**
+ * A managed (Aftermath-created) non-default account whose config dir lives under the scratch data
+ * dir, with the dummy credential and the listener in its own settings.json. Fails the test (before
+ * any turn, so before any spawn) when accounts are not available.
+ */
+async function createSpawnAccount(page: Page, dataDir: string, port: number): Promise<{ id: string; configDir: string }> {
+  const created = await rawRpc(page, "CreateAccount", { kind: "claude", name: SPAWN_ACCOUNT_NAME, shareSetup: false });
+  expect(created.ok).toBe(true);
+  const account = (created as { ok: true; value: { id: string; configDir: string | null; isDefault: boolean } }).value;
+  expect(account.isDefault).toBe(false);
+  expect(account.configDir).not.toBeNull();
+  const configDir = account.configDir!;
+  // Scratch only: the managed dir must sit below this test's data dir.
+  expect(configDir.startsWith(`${dataDir}/`)).toBe(true);
+  writeFileSync(
+    join(configDir, ACCOUNT_SETTINGS_FILE),
+    JSON.stringify({ env: { ANTHROPIC_API_KEY: DUMMY_API_KEY, ANTHROPIC_BASE_URL: `http://${LOOPBACK}:${port}` } }, null, 2) + "\n",
+    { mode: RECORD_MODE },
+  );
+  return { id: account.id, configDir };
 }
 
 test("agent-spawn-real-claude-resume", async () => {
@@ -331,15 +372,18 @@ test("agent-spawn-real-claude-resume", async () => {
   const first = await launch(env, dataDir);
   expect(first.output()).toContain(SDK_LOG);
   await addProject(first, repo);
+  const account = await createSpawnAccount(first.page, dataDir, hole.port);
   const created = await rawRpc(first.page, "CreateThread", {
     projectId: onlyProjectId(dataDir),
+    accountId: account.id,
     agent: "claude",
     model: "haiku",
     permissionMode: "auto",
     title: "resume probe",
   });
   expect(created.ok).toBe(true);
-  const threadId = (created as { ok: true; value: { id: string } }).value.id;
+  const threadId = (created as { ok: true; value: { id: string; accountId: string } }).value.id;
+  expect((created as { ok: true; value: { accountId: string } }).value.accountId).toBe(account.id);
   await first.cleanup();
   expect(hole.connections()).toBe(0);
 
@@ -399,8 +443,8 @@ test("agent-spawn-real-claude-resume", async () => {
     isolation: {
       envAllowlist: ALLOWED_ENV,
       home: "<temp>/home",
-      claudeConfigDir: "<temp>/claude-config",
-      anthropicApiKey: "dummy (invalid)",
+      account: { name: SPAWN_ACCOUNT_NAME, default: false, configDir: "<data dir>/…(managed)", credential: "settings.json env, dummy (invalid)" },
+      serverEnvDecoy: { claudeConfigDir: "<temp>/server-env-decoy-claude-config", anthropicApiKey: "decoy dummy (invalid)" },
       anthropicBaseUrl: `http://${LOOPBACK}:<test listener, never answers>`,
       managedSettingsChecked: managedChecked,
     },
@@ -410,6 +454,7 @@ test("agent-spawn-real-claude-resume", async () => {
         method: r.method,
         path: r.path,
         xApiKeyIsDummy: r.headers["x-api-key"] === DUMMY_API_KEY,
+        xApiKeyIsServerEnvDecoy: r.headers["x-api-key"] === SERVER_ENV_DECOY_KEY,
         hasAuthorization: r.headers["authorization"] !== undefined,
         headerNames: Object.keys(r.headers).sort(),
       })),
