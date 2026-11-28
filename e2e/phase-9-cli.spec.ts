@@ -424,11 +424,18 @@ test("cli-unsandboxed-writes", async () => {
   await e.page.getByTestId("sandbox-confirm").getByRole("button", { name: "Turn off sandbox" }).click();
   await expect(panel.getByTestId("sandbox-chip")).toContainText("Unsandboxed", { timeout: UI_MS });
   e.stand.enqueue(...bashTurn(`printf x > ${outside}/escape.txt`));
-  const end = await waitTurnEnd(e.dataDir, thread.id, await sendRpc(e.page, thread.id, "escape"), CLI_TURN_MS);
+  const turnId = await sendRpc(e.page, thread.id, "escape");
+  // Unsandboxed, the phase-2 outside-write gate is the only guard left: it asks, and only the
+  // owner's approval lets the write through.
+  await expect(panel.getByRole("button", { name: "Approve" })).toBeVisible({ timeout: CLI_TURN_MS });
+  expect(existsSync(join(outside, "escape.txt")), "written before the approval").toBe(false);
+  await shot(e.page, t, "approval");
+  await panel.getByRole("button", { name: "Approve" }).click();
+  const end = await waitTurnEnd(e.dataDir, thread.id, turnId, CLI_TURN_MS);
   expect(end.type).toBe("turn-completed");
   expect(existsSync(join(outside, "escape.txt"))).toBe(true);
   await shot(e.page, t, "written");
-  evidence(t, { keychainLookups: expectHashedKeychainOnly(e.shimLog), confirmedToggle: true, escapeWritten: true, outsideDir: "e2e/test-results/phase-9-outside/<random>" });
+  evidence(t, { keychainLookups: expectHashedKeychainOnly(e.shimLog), confirmedToggle: true, outsideWriteAskedApproval: true, escapeWritten: true, outsideDir: "e2e/test-results/phase-9-outside/<random>" });
 });
 
 test("cli-network-open", async () => {
