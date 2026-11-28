@@ -1,4 +1,4 @@
-import { Cause, Effect, Exit } from "effect";
+import { Cause, Duration, Effect, Exit, Schedule } from "effect";
 import { SqlClient } from "effect/sql";
 import { atMsSql, stripMarkers } from "../db/search-schema.js";
 
@@ -6,6 +6,11 @@ import { atMsSql, stripMarkers } from "../db/search-schema.js";
 export const SEARCH_INDEX_CHUNK = 32;
 /** A turn entry's body is cut to this many characters (prompt, blank line, assistant text). */
 export const SEARCH_TURN_BODY_MAX_CHARS = 32_768;
+
+/** Tries per turn on the row-by-row pass before it is dropped (usage's `BACKFILL_ATTEMPTS`). */
+export const SEARCH_TURN_ATTEMPTS = 3;
+/** First backoff of that pass; it doubles per retry (50 ms, then 100 ms), bounded by the attempts. */
+const SEARCH_TURN_RETRY_MS = 50;
 
 /** Between the prompt and the reply, and between two text parts of the reply. */
 const PART_SEPARATOR = "\n\n";
@@ -96,7 +101,8 @@ export const indexChunk = () =>
 
 /**
  * After a failed chunk (usage's skip-poison pattern): the same head is re-built one turn per
- * transaction, and a turn that still fails on its own is dequeued and counted (its next terminal
+ * transaction, each tried `SEARCH_TURN_ATTEMPTS` times with backoff, and a turn that still
+ * fails is dequeued and counted (its next terminal
  * event queues it again). Returns `{ skipped, cleared }`: `cleared` is false when a failing turn
  * could not even be dequeued (the database is down), and the drain then stops.
  */
@@ -107,7 +113,16 @@ export const skipPoisonChunk = () =>
     let skipped = 0;
     let cleared = true;
     for (const queued of head) {
-      const built = yield* Effect.exit(sql.withTransaction(indexTurns([queued])));
+      // Retried inside this drain with a finite backoff: a transient error (busy, disk) does not
+      // drop the turn; nothing waits or polls once the drain ends.
+      const built = yield* Effect.exit(
+        sql.withTransaction(indexTurns([queued])).pipe(
+          Effect.retry({
+            times: SEARCH_TURN_ATTEMPTS - 1,
+            schedule: Schedule.exponential(Duration.millis(SEARCH_TURN_RETRY_MS)),
+          }),
+        ),
+      );
       if (Exit.isSuccess(built)) continue;
       if (Cause.hasInterruptsOnly(built.cause)) return yield* Effect.interrupt;
       const dropped = yield* Effect.exit(sql.unsafe(DEQUEUE, [str(queued.thread_id), str(queued.turn_id)]));
