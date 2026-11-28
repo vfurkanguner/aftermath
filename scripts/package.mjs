@@ -77,7 +77,7 @@ const DIST_SOURCES = {
     "packages/agent-scripted/src",
   ],
 };
-const SERVER_CHUNK = /^(main|boot-[\w-]+)\.js$/;
+export const SERVER_CHUNK = /^(main|boot-[\w-]+)\.js$/;
 /** Mach-O: 64-bit little-endian magic and the arm64 CPU type; fat (universal) magic. */
 const MH_MAGIC_64_LE = 0xfeedfacf;
 const CPU_TYPE_ARM64 = 0x0100000c;

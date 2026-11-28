@@ -27,7 +27,7 @@ function shippedStamp(): BuildStamp {
 }
 
 /** Fails the whole run unless the shipped package was built from this commit and today's build output. */
-function assertPackageFresh(): void {
+export function assertPackageFresh(): void {
   const stamp = shippedStamp();
   const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoRoot, encoding: "utf8" }).trim();
   if (stamp.commit !== head) throw new Error(`${STALE_MESSAGE} (stamped commit ${stamp.commit} is not HEAD ${head})`);

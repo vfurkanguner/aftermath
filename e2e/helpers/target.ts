@@ -1,8 +1,11 @@
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+// The build stamp is defined by the package script: its hashing and chunk filter are reused, never copied.
+// @ts-expect-error TS7016: a plain .mjs without declarations
+import { hashTree, SERVER_CHUNK } from "../../scripts/package.mjs";
 
 /**
  * The one place that knows which app a run drives:
@@ -35,7 +38,7 @@ export const PACKAGED_DATA_SUBPATH = join("Library", "Application Support", "Aft
 const WEB_DIST = join(repoRoot, "apps/web/dist");
 const MAIN_DIST = join(repoRoot, "apps/desktop/dist/main.js");
 const PRELOAD_DIST = join(repoRoot, "apps/desktop/dist/preload.cjs");
-const SERVER_DIST = join(repoRoot, "packages/server/dist/main.js");
+const SERVER_DIST_DIR = join(repoRoot, "packages/server/dist");
 
 export function target(): Target {
   const raw = process.env.AFTERMATH_E2E_TARGET ?? DEFAULT_TARGET;
@@ -85,37 +88,13 @@ export type BuildStamp = { commit: string; dirty: boolean; builtAt: string; dist
 
 export const sha256File = (path: string): string => createHash("sha256").update(readFileSync(path)).digest("hex");
 
-function walkFiles(dir: string): string[] {
-  const out: string[] = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...walkFiles(full));
-    else if (entry.isFile() || statSync(full).isFile()) out.push(full);
-  }
-  return out;
-}
-
-/** Sorted POSIX-relative file list plus contents: `<rel>\0<bytes>\0` per file. */
-export function sha256Tree(dir: string): string {
-  const hash = createHash("sha256");
-  const files = walkFiles(dir)
-    .map((f) => relative(dir, f).split(sep).join("/"))
-    .sort();
-  for (const rel of files) {
-    hash.update(rel);
-    hash.update("\0");
-    hash.update(readFileSync(join(dir, rel)));
-    hash.update("\0");
-  }
-  return hash.digest("hex");
-}
-
 /** The sha256 of the repo's current build output, in the shape `aftermathBuild.distSha256` has. */
 export function currentDistHashes(): DistHashes {
+  const serverChunks = readdirSync(SERVER_DIST_DIR).filter((f) => (SERVER_CHUNK as RegExp).test(f)).sort();
   return {
     main: sha256File(MAIN_DIST),
     preload: sha256File(PRELOAD_DIST),
-    server: sha256File(SERVER_DIST),
-    web: sha256Tree(WEB_DIST),
+    server: (hashTree as (dir: string, files?: string[]) => string)(SERVER_DIST_DIR, serverChunks),
+    web: (hashTree as (dir: string, files?: string[]) => string)(WEB_DIST),
   };
 }

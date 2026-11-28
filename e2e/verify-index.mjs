@@ -16,11 +16,21 @@ const LIVE_PHASE = "live";
 const allowPartial = process.argv.includes("--allow-partial");
 
 /**
- * What must never be in an artifact: the variable's name, or a 64-hex value next to the word
- * "token". Plain "token" is NOT an offence: usage evidence counts tokens, and phase 1's evidence
- * names the token to prove it is absent from argv.
+ * What must never be in an artifact. Plain "token" is NOT an offence: usage evidence counts tokens and
+ * phase 1's evidence names the token to prove it is absent from argv. The rule is by context:
+ * - the variable's name `AFTERMATH_TOKEN`;
+ * - a key or assignment whose name contains token / secret / password / authorization / api key,
+ *   followed by a value run of 32+ base64url or hex characters (the server token is 64 hex);
+ * - `Bearer <run of 32+>`;
+ * - a `?token=` / `&token=` URL parameter with a 16+ run.
  */
-const SECRET_PATTERNS = [/AFTERMATH_TOKEN/i, /token["'\s]*[:=]\s*["']?[0-9a-f]{64}/i, /[?&]token=[0-9a-f]{16,}/i, /Bearer\s+[0-9a-f]{64}/i];
+const RUN = "[A-Za-z0-9_\\-+/=.]{32,}";
+const SECRET_PATTERNS = [
+  /AFTERMATH_TOKEN/i,
+  new RegExp(`(token|secret|password|authorization|api[_-]?key)[\\w-]*["'\\s]*[:=]\\s*["']?${RUN}`, "i"),
+  new RegExp(`Bearer\\s+${RUN}`, "i"),
+  /[?&]token=[A-Za-z0-9_\-+/=.]{16,}/i,
+];
 
 const fail = (message) => {
   console.error(`index verification FAILED: ${message}`);
