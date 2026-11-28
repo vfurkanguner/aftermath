@@ -279,7 +279,24 @@ export async function expectConnected(page: Page, ms = CONNECT_TIMEOUT_MS): Prom
 /** loadavg now: the run's conditions, never a path. */
 export const loadNow = (): number[] => loadavg().map((v) => Math.round(v * 100) / 100);
 
-export type MachineLoad = { loadavg1: number; otherE2eRuns: number; packageBuilds: number; otherElectronApps: number };
+export type MachineLoad = {
+  loadavg1: number;
+  otherE2eRuns: number;
+  packageBuilds: number;
+  otherElectronApps: number;
+  /** The busiest processes by %CPU, by executable NAME only (`ps -c`), never a path or argument. */
+  topCpu: { name: string; cpuPct: number }[];
+};
+const TOP_CPU_COUNT = 3;
+
+const topCpu = (): { name: string; cpuPct: number }[] =>
+  execFileSync(PS, ["-Aceo", "pcpu=,comm="], { encoding: "utf8", env: PS_ENV, maxBuffer: PS_MAX_BUFFER })
+    .split("\n")
+    .map((line) => /^\s*([\d.]+)\s+(.+)$/.exec(line))
+    .filter((m): m is RegExpExecArray => m !== null)
+    .map((m) => ({ name: m[2]!.trim(), cpuPct: Number(m[1]) }))
+    .sort((a, b) => b.cpuPct - a.cpuPct)
+    .slice(0, TOP_CPU_COUNT);
 const E2E_RUN = /node .*e2e\/run\.mjs/;
 const PACKAGE_BUILD = /scripts\/package\.mjs|electron-builder|vp run (package|build)/;
 const ELECTRON_MAIN = /\.app\/Contents\/MacOS\/[^/]+$|\.app\/Contents\/MacOS\/\S+ /;
@@ -311,6 +328,7 @@ export function machineLoad(): MachineLoad {
     otherE2eRuns: others.filter((r) => E2E_RUN.test(r.command)).length,
     packageBuilds: others.filter((r) => PACKAGE_BUILD.test(r.command)).length,
     otherElectronApps: others.filter((r) => ELECTRON_MAIN.test(r.command) && !/--type=/.test(r.command) && /Electron|Aftermath/.test(r.command)).length,
+    topCpu: topCpu(),
   };
 }
 
