@@ -74,7 +74,7 @@ function UsageTile({ range, label, totals }: { range: UsageRange; label: string;
       attrs={{ "data-testid": "usage-tile", "data-range": range }}
       label={label}
       value={costText(totals)}
-      sub={`${formatTokens(totalTokens(totals))} tokens · ${totals.turns} turns`}
+      sub={`${formatTokens(totalTokens(totals))} tokens · ${totals.turns} ${totals.turns === 1 ? "turn" : "turns"}`}
     />
   );
 }

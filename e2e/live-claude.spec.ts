@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test, expect } from "@playwright/test";
 import { launchApp, type Launched } from "./helpers/launch";
 import { threadFacts } from "./helpers/observe";
@@ -48,6 +49,100 @@ async function liveChat(): Promise<{ launched: Launched; repo: string }> {
 const lastTurnState = (launched: Launched) =>
   launched.page.locator("[data-turn-state]").last().getAttribute("data-turn-state");
 
+/** A plausible reset is within this of now (the weekly window plus a day of slack). */
+const RESET_HORIZON_MS = 8 * 86_400_000;
+const PCT_MAX = 100;
+const COST_EPSILON = 1e-6;
+
+type LiveUsageRow = {
+  seq: number;
+  sessionId: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number | null;
+  cumulative: string | null;
+};
+type LiveRateLimit = { usedPct: number | null; resetsAt: string | null };
+
+/** The thread's `usage_turns` rows and every `rate_limits` row, read-only. */
+function liveUsage(dataDir: string, threadId: string): { turns: LiveUsageRow[]; limits: LiveRateLimit[]; models: string[][] } {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"), { readOnly: true });
+  try {
+    const turns = db
+      .prepare(
+        `SELECT seq, session_id AS sessionId, input_tokens AS inputTokens, output_tokens AS outputTokens,
+          cost_usd AS costUsd, cumulative FROM usage_turns WHERE thread_id = ? ORDER BY seq`,
+      )
+      .all(threadId) as LiveUsageRow[];
+    const models = turns.map((t) =>
+      (db.prepare("SELECT model FROM usage_models WHERE thread_id = ? AND seq = ? ORDER BY model").all(threadId, t.seq) as {
+        model: string;
+      }[]).map((m) => m.model),
+    );
+    const limits = db.prepare("SELECT used_pct AS usedPct, resets_at AS resetsAt FROM rate_limits").all() as LiveRateLimit[];
+    return { turns, limits, models };
+  } finally {
+    db.close();
+  }
+}
+
+const snapshotOf = (row: LiveUsageRow): { costUsd: number | null; models: { model: string }[] } | null =>
+  row.cumulative === null ? null : (JSON.parse(row.cumulative) as { costUsd: number | null; models: { model: string }[] });
+
+const exactInt = new Intl.NumberFormat("en-US");
+const exactMoney = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 4,
+});
+
+/** Ruling 3's units: a percent in 0..100 and a reset time within the next 8 days. */
+function rateLimitUnits(limits: LiveRateLimit[]): { rateLimitsSeen: boolean; usedPctInRange: boolean; resetsAtPlausible: boolean } {
+  const now = Date.now();
+  return {
+    rateLimitsSeen: limits.length > 0,
+    usedPctInRange: limits.every((l) => l.usedPct === null || (l.usedPct >= 0 && l.usedPct <= PCT_MAX)),
+    resetsAtPlausible: limits.every((l) => {
+      if (l.resetsAt === null) return true;
+      const t = Date.parse(l.resetsAt);
+      return Number.isFinite(t) && t > now - RESET_HORIZON_MS && t < now + RESET_HORIZON_MS;
+    }),
+  };
+}
+
+/**
+ * Per session: the turns' known costs never add up to more than the session's last running
+ * total (nothing billed twice), and a turn whose running total dropped without a restart has
+ * an unknown cost (Task 3 ruling I2).
+ */
+function billingFacts(turns: LiveUsageRow[]): { noDoubleBilling: boolean; regressionSeen: boolean; regressedTurnsCostNull: boolean } {
+  let noDoubleBilling = true;
+  let regressionSeen = false;
+  let regressedTurnsCostNull = true;
+  const sessions = new Map<string, LiveUsageRow[]>();
+  for (const t of turns) {
+    if (t.sessionId === null) continue;
+    sessions.set(t.sessionId, [...(sessions.get(t.sessionId) ?? []), t]);
+  }
+  for (const rows of sessions.values()) {
+    let known = 0;
+    let lastTotal: number | null = null;
+    for (const [i, row] of rows.entries()) {
+      known += row.costUsd ?? 0;
+      const snap = snapshotOf(row);
+      const prev = i === 0 ? null : snapshotOf(rows[i - 1]!);
+      if (snap !== null && prev !== null && snap.costUsd !== null && prev.costUsd !== null && snap.costUsd < prev.costUsd) {
+        regressionSeen = true;
+        if (row.costUsd !== null) regressedTurnsCostNull = false;
+      }
+      if (snap !== null && snap.costUsd !== null) lastTotal = Math.max(lastTotal ?? 0, snap.costUsd);
+    }
+    if (lastTotal !== null && known > lastTotal + COST_EPSILON) noDoubleBilling = false;
+  }
+  return { noDoubleBilling, regressionSeen, regressedTurnsCostNull };
+}
+
 test("live-hello", async () => {
   test.setTimeout(LIVE_TEST_TIMEOUT_MS);
   const { launched } = await liveChat();
@@ -62,12 +157,37 @@ test("live-hello", async () => {
   );
   const threadId = await page.getByTestId("thread-row").first().getAttribute("data-thread-id");
   const facts = threadFacts(launched.dataDir, threadId ?? "");
+
+  // Phase 5b: the footnote shows real tokens, and the stored row is what it shows.
+  const footnote = page.getByTestId("turn-usage").last();
+  await expect(footnote).toBeVisible({ timeout: REPLY_TIMEOUT_MS });
+  const summary = (await footnote.textContent()) ?? "";
+  const tokensShown = /^([\d.]+[kM]?) tokens/.exec(summary)?.[1] ?? "0";
+  expect(tokensShown).not.toBe("0");
+  const usage = liveUsage(launched.dataDir, threadId ?? "");
+  expect(usage.turns).toHaveLength(1);
+  const row = usage.turns[0]!;
+  expect(row.inputTokens + row.outputTokens).toBeGreaterThan(0);
+  // A known cost, or the footnote says it is unknown.
+  if (row.costUsd === null) expect(summary).toContain("—");
+  await footnote.click();
+  const detail = page.getByTestId("turn-usage-detail").last();
+  await expect(detail).toContainText(`Input${exactInt.format(row.inputTokens)}`);
+  await expect(detail).toContainText(`Output${exactInt.format(row.outputTokens)}`);
+  await expect(detail).toContainText(`Cost${row.costUsd === null ? "—" : exactMoney.format(row.costUsd)}`);
+  const units = rateLimitUnits(usage.limits);
+  expect(units.usedPctInRange).toBe(true);
+  expect(units.resetsAtPlausible).toBe(true);
   // Whether a session id was stored, never its value.
   evidence("live-hello", {
     replyContainsPong: ((await reply.textContent()) ?? "").includes("pong"),
     turnState: await lastTurnState(launched),
     sessionStored: facts.agentSessionId !== null && facts.agentSessionId !== "",
     terminalsPerTurn: facts.terminalsPerTurn,
+    usageTokensPositive: row.inputTokens + row.outputTokens > 0,
+    usageCostKnown: row.costUsd !== null,
+    footnoteMatchesRow: true,
+    ...units,
   });
   await screenshot(page, "live-hello", "replied");
 });
@@ -130,4 +250,55 @@ test("live-image", async () => {
     attachmentsShown: await page.getByTestId("message-attachment").count(),
   });
   await screenshot(page, "live-image", "replied");
+});
+
+/*
+ * Task 3 carry-overs, on the real SDK: a resumed session whose model set changes (a subagent
+ * brings in a second model; the next resumed turn does not call it, so its `canonicalModel` may
+ * come back missing), and a `/clear` that may drop the running totals. Whatever the SDK does,
+ * nothing may be billed twice, and a drop without a restart must leave that turn's cost unknown.
+ */
+test("live-usage-resume", async () => {
+  test.setTimeout(LIVE_TEST_TIMEOUT_MS * 2);
+  const { launched } = await liveChat();
+  const { page } = launched;
+  const prompts = [
+    "Reply with exactly: one",
+    "Use the Task tool with the Explore subagent to list the files in this folder, then reply with exactly: listed",
+    "Reply with exactly: three",
+    "/clear",
+    "Reply with exactly: five",
+  ];
+  for (const [i, prompt] of prompts.entries()) {
+    await send(page, prompt);
+    await expect(page.locator("[data-turn-state]")).toHaveCount(i + 1, { timeout: REPLY_TIMEOUT_MS });
+    await expect(page.locator("[data-turn-state]").last()).not.toHaveAttribute("data-turn-state", "running", {
+      timeout: REPLY_TIMEOUT_MS,
+    });
+  }
+  const threadId = (await page.getByTestId("thread-row").first().getAttribute("data-thread-id")) ?? "";
+  const usage = liveUsage(launched.dataDir, threadId);
+  const billing = billingFacts(usage.turns);
+  const keysPerTurn = usage.turns.map((t) => (snapshotOf(t)?.models ?? []).map((m) => m.model).sort().join(","));
+  const modelSetChanged = new Set(keysPerTurn).size > 1;
+  // A resumed turn after the model set changed still has a known cost (no false regression).
+  const afterChangeKnown = usage.turns
+    .slice(1)
+    .filter((t, i) => keysPerTurn[i + 1] !== keysPerTurn[i] && t.sessionId === usage.turns[i]!.sessionId)
+    .every((t) => t.costUsd !== null);
+  expect(usage.turns.every((t) => t.inputTokens >= 0 && t.outputTokens >= 0 && (t.costUsd ?? 0) >= 0)).toBe(true);
+  expect(billing.noDoubleBilling).toBe(true);
+  expect(billing.regressedTurnsCostNull).toBe(true);
+  const units = rateLimitUnits(usage.limits);
+  expect(units.usedPctInRange).toBe(true);
+  expect(units.resetsAtPlausible).toBe(true);
+  evidence("live-usage-resume", {
+    turns: usage.turns.length,
+    modelSetChanged,
+    canonicalDiffersFromKey: usage.models.some((m, i) => m.join(",") !== keysPerTurn[i]),
+    afterModelChangeCostKnown: afterChangeKnown,
+    ...billing,
+    ...units,
+  });
+  await screenshot(page, "live-usage-resume", "done");
 });
