@@ -40,9 +40,18 @@ export const bookmarksHandlersLayer = BookmarkRpcs.toLayer(
             yield* store.remove(threadId, turnId).pipe(db("SetBookmark"));
             return { on: false };
           }
-          const exists = yield* store.turnExists(threadId, turnId).pipe(db("SetBookmark"));
-          if (!exists) return yield* new BookmarkFailed({ reason: "unknown-turn" });
-          yield* store.set(threadId, turnId).pipe(db("SetBookmark"));
+          // One transaction: a thread deleted between the check and the insert cannot leave a
+          // row its trigger has already passed.
+          const stored = yield* sql
+            .withTransaction(
+              Effect.gen(function* () {
+                if (!(yield* store.turnExists(threadId, turnId))) return false;
+                yield* store.set(threadId, turnId);
+                return true;
+              }),
+            )
+            .pipe(db("SetBookmark"));
+          if (!stored) return yield* new BookmarkFailed({ reason: "unknown-turn" });
           return { on: true };
         }).pipe(provide, boundary("SetBookmark")),
     };

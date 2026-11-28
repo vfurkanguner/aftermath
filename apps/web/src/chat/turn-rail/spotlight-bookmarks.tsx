@@ -1,10 +1,10 @@
 import { type Bookmark, SEARCH_GROUP_LIMIT } from "@aftermath/contracts";
-import { useEffect, useMemo, useState } from "react";
+import { type PointerEvent, useEffect, useMemo, useState } from "react";
 import { CommandGroup } from "@/components/ui/command";
 import { listBookmarks } from "@/data/bookmarks";
 import { useWorkspace } from "@/data/store";
 import { matchScore } from "@/spotlight/commands";
-import { openTurnTarget } from "@/spotlight/openers";
+import { type OpenOptions, openTurnTarget } from "@/spotlight/openers";
 import { ResultRow } from "@/spotlight/result-row";
 
 /*
@@ -44,11 +44,17 @@ const releaseList = (): void => {
 export function BookmarksGroup({
   query,
   pick,
+  options,
+  onRowPointerDown,
 }: {
   /** The input with any prefix stripped; empty on an empty query. */
   query: string;
   /** The dialog's close-then-run: the action runs once the dialog has closed and given focus back. */
   pick: (action: () => void) => void;
+  /** The dialog's open options at pick time (⌘Enter / ⌘-click: to the right). */
+  options: () => OpenOptions;
+  /** The dialog's row pointer-down, which records ⌘ for a click. */
+  onRowPointerDown: (e: PointerEvent<HTMLDivElement>) => void;
 }) {
   const workspace = useWorkspace();
   const [bookmarks, setBookmarks] = useState<ReadonlyArray<Bookmark> | null>(null);
@@ -99,9 +105,11 @@ export function BookmarksGroup({
           title={bookmark.threadTitle}
           projectName={projectNames.get(bookmark.projectId)}
           snippet={bookmark.preview.length > 0 ? [{ text: bookmark.preview, hit: false }] : undefined}
-          onSelect={() =>
-            pick(() => openTurnTarget(bookmark.threadId, bookmark.turnId, bookmark.projectId, { split: false }))
-          }
+          onPointerDown={onRowPointerDown}
+          onSelect={() => {
+            const opts = options();
+            pick(() => openTurnTarget(bookmark.threadId, bookmark.turnId, bookmark.projectId, opts));
+          }}
         />
       ))}
     </CommandGroup>

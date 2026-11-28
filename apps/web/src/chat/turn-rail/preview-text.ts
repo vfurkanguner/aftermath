@@ -13,6 +13,11 @@ const FENCED = /(^|\n)[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(\n[ \t]*\2[ \t]*(?=\n|
 const INLINE_CODE = /(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)/g;
 /** An http(s) URL; stops at whitespace, brackets, quotes and angle brackets. */
 const URL_RE = /https?:\/\/[^\s<>()[\]{}"'`]+/i;
+/**
+ * Only this many leading characters of a reply (or prompt) are scanned: the preview keeps
+ * `TURN_RAIL_PREVIEW_MAX_CHARS`, and markdown syntax and code rarely take more than this ratio.
+ */
+export const PREVIEW_SCAN_MAX_CHARS = TURN_RAIL_PREVIEW_MAX_CHARS * 16;
 /** Punctuation that ends a sentence rather than the URL. */
 const URL_TRAILING = /[.,;:!?*_~]+$/;
 
@@ -56,7 +61,7 @@ const cut = (text: string, max: number): string => {
 
 /** The first `TURN_RAIL_LABEL_WORDS` words of the prompt, for the tick's accessible name. */
 export const promptWords = (prompt: string): string => {
-  const words = prompt.trim().split(/\s+/).filter((word) => word.length > 0);
+  const words = prompt.slice(0, PREVIEW_SCAN_MAX_CHARS).trim().split(/\s+/).filter((word) => word.length > 0);
   const head = words.slice(0, TURN_RAIL_LABEL_WORDS).join(" ");
   return words.length > TURN_RAIL_LABEL_WORDS ? `${head}…` : head;
 };
@@ -64,7 +69,11 @@ export const promptWords = (prompt: string): string => {
 /** The reply's text parts joined (tool rows, reasoning and notices are not the reply). */
 const replyText = (turn: TurnView): string => {
   let text = "";
-  for (const part of turn.parts) if (part.kind === "text") text += `${part.text}\n\n`;
+  for (const part of turn.parts) {
+    if (part.kind !== "text") continue;
+    text += `${part.text}\n\n`;
+    if (text.length >= PREVIEW_SCAN_MAX_CHARS) break;
+  }
   return text;
 };
 
@@ -74,9 +83,10 @@ const replyText = (turn: TurnView): string => {
  * `TURN_RAIL_PREVIEW_MAX_CHARS`, and the prompt's first words.
  */
 export const turnPreview = (turn: TurnView): { url: string | null; text: string; label: string } => {
-  const reply = replyText(turn);
-  const url = firstUrl(reply) ?? firstUrl(turn.userText);
+  const reply = replyText(turn).slice(0, PREVIEW_SCAN_MAX_CHARS);
+  const prompt = turn.userText.slice(0, PREVIEW_SCAN_MAX_CHARS);
+  const url = firstUrl(reply) ?? firstUrl(prompt);
   const replyPlain = plainText(reply);
-  const text = cut(replyPlain.length > 0 ? replyPlain : plainText(turn.userText), TURN_RAIL_PREVIEW_MAX_CHARS);
-  return { url, text, label: promptWords(turn.userText) };
+  const text = cut(replyPlain.length > 0 ? replyPlain : plainText(prompt), TURN_RAIL_PREVIEW_MAX_CHARS);
+  return { url, text, label: promptWords(prompt) };
 };

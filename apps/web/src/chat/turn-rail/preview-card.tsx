@@ -36,9 +36,12 @@ export function PreviewCard({
   threadId,
   turnAt,
   scroller,
+  onClosed,
 }: {
   ref: Ref<PreviewHandle>;
   threadId: string;
+  /** The card closed on its own (pointer out, Esc, outside press, a conversation scroll). */
+  onClosed: () => void;
   /** The turn at an index, read at open time. */
   turnAt: (index: number) => TurnView | undefined;
   /** The conversation's scroll element: a scroll closes the card. */
@@ -96,6 +99,15 @@ export function PreviewCard({
   );
 
   useEffect(() => clearTimer, []);
+
+  // Every close, whatever caused it, re-arms the rail's hover.
+  const onClosedRef = useRef(onClosed);
+  onClosedRef.current = onClosed;
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (wasOpen.current && !open) onClosedRef.current();
+    wasOpen.current = open;
+  }, [open]);
 
   // While open, a scroll of the conversation or the rail closes the card (one listener each).
   useEffect(() => {

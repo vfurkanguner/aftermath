@@ -90,9 +90,3 @@
   -webkit-box-orient: vertical;
   overflow-wrap: anywhere;
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .turn-rail-tick-line {
-    transition: none;
-  }
-}

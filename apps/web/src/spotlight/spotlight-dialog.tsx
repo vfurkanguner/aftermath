@@ -246,7 +246,7 @@ function SpotlightBody({
             ))}
           </CommandGroup>
         ) : null}
-        {emptyQuery ? <BookmarksGroup query="" pick={pick} /> : null}
+        {emptyQuery ? <BookmarksGroup query="" pick={pick} options={options} onRowPointerDown={onRowPointerDown} /> : null}
         {commands.length > 0 ? (
           <CommandGroup data-testid={groupTestId("command")} heading={COMMANDS_GROUP_LABEL}>
             {commands.map((command) => (
@@ -270,7 +270,7 @@ function SpotlightBody({
             ))}
           </CommandGroup>
         ) : null}
-        {!emptyQuery && parsed.scope === "all" ? <BookmarksGroup query={parsed.query} pick={pick} /> : null}
+        {!emptyQuery && parsed.scope === "all" ? <BookmarksGroup query={parsed.query} pick={pick} options={options} onRowPointerDown={onRowPointerDown} /> : null}
         {groups.map((group) => (
           <CommandGroup
             key={group.kind}

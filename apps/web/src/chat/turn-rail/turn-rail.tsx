@@ -181,7 +181,15 @@ function RailNav({ threadId, turns }: { threadId: string; turns: TurnView[] }) {
 
   const turnAt = useCallback((index: number): TurnView | undefined => turnsRef.current[index], []);
   const scroller = useCallback((): HTMLElement | null => ctx.scrollRef.current, [ctx.scrollRef]);
+  const onPreviewClosed = useCallback((): void => {
+    hovered.current = null;
+  }, []);
 
+  /** Closes the card and re-arms the hover, so the same tick opens it again. */
+  const closePreview = (): void => {
+    hovered.current = null;
+    previewRef.current?.close();
+  };
   const onPointerOver = (event: PointerEvent<HTMLElement>): void => {
     const tick = tickOf(event.target);
     if (tick === null || tick === hovered.current) return;
@@ -208,11 +216,12 @@ function RailNav({ threadId, turns }: { threadId: string; turns: TurnView[] }) {
     const tick = tickOf(event.target);
     const turnId = tick?.dataset.turnId;
     if (turnId === undefined) return;
+    closePreview();
     requestReveal(threadId, turnId);
   };
   const onKeyDown = (event: KeyboardEvent<HTMLElement>): void => {
     if (event.key === "Escape") {
-      previewRef.current?.close();
+      closePreview();
       return;
     }
     const tick = tickOf(event.target);
@@ -243,10 +252,16 @@ function RailNav({ threadId, turns }: { threadId: string; turns: TurnView[] }) {
       onBlur={onBlur}
       onClick={onClick}
       onKeyDown={onKeyDown}
-      onScroll={() => previewRef.current?.close()}
+      onScroll={closePreview}
     >
       {ticks}
-      <PreviewCard ref={previewRef} threadId={threadId} turnAt={turnAt} scroller={scroller} />
+      <PreviewCard
+        ref={previewRef}
+        threadId={threadId}
+        turnAt={turnAt}
+        scroller={scroller}
+        onClosed={onPreviewClosed}
+      />
     </nav>
   );
 }
