@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { downgradeTo0008 } from "./helpers/accounts-migration";
-import { boardPanel, cardDetail, git, makeBoardRepo, rpcCard, rpcMove, type CardDetailView } from "./helpers/board";
+import { boardPanel, cardDetail, git, makeBoardRepo, openBoardViaKey, rpcCard, rpcMove, type CardDetailView } from "./helpers/board";
 import { panelOf, tabOf } from "./helpers/dock";
 import { launchApp, type Launched } from "./helpers/launch";
 import { makeLiveHome } from "./helpers/live-home";
@@ -1119,6 +1119,8 @@ test("notify-click-focuses-thread", async () => {
   await expect(tabOf(page, t2.id)).toHaveAttribute("data-active", "true", { timeout: UI_MS });
   await shot(page, t, "chat-focused");
 
+  // A card's chat opens beside its board when the board is open (phase 6): open it first.
+  await openBoardViaKey(page, projectId);
   from = await logLength(launched);
   const c = await rpcCard(page, projectId, "done card");
   await rpcMove(page, c.id, "in_progress", 0);
@@ -1438,6 +1440,7 @@ test("card-account-field", async () => {
   const t = "card-account-field";
   const { page, dataDir, projectId } = await setup();
   const b = await createAccount(page, "B", { shareSetup: false });
+  await openBoardViaKey(page, projectId);
   const callsBefore = (await p9Diag(page)).agentCallsByAccount;
   const c1 = await rpcCard(page, projectId, "echo-options on B", { accountId: b.id });
   await rpcMove(page, c1.id, "in_progress", 0);
