@@ -276,9 +276,12 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
   // and virtual mode renders them in full, so a reader following the bottom is pinned there
   // at once and for the remeasure burst that follows, never left to the smooth follow.
   const wasVirtual = useRef(virtual);
+  const turnsBefore = useRef(count);
   useLayoutEffect(() => {
-    const flipped = virtual && !wasVirtual.current;
+    // An open is not a flip: the list is empty while the history loads, then arrives in bulk.
+    const flipped = virtual && !wasVirtual.current && turnsBefore.current > 0;
     wasVirtual.current = virtual;
+    turnsBefore.current = count;
     // The send that makes the 40th turn starts the smooth follow, so `isAtBottom` may already be
     // false here: a reader who has not escaped the lock is following the bottom all the same.
     if (!flipped || !visible || ctx.state.escapedFromLock) return;

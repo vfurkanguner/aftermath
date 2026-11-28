@@ -488,7 +488,14 @@ async function crossSwitch(t: string, reshow: boolean): Promise<void> {
     .replace(/\s+/g, "");
   expect(gaps, "no seq gap in the persisted thread").toBe(0);
   expect(persistedText.length).toBeGreaterThan(0);
-  expect(probe.finalText).toBe(persistedText);
+  // The probe's last sample is of the running turn; the finished turn's text is read afresh.
+  const finishedText = await page.evaluate(() => {
+    const turns = document.querySelectorAll("[data-turn-key]");
+    const text = turns[turns.length - 1]?.querySelector('[data-testid="message-assistant"]')?.textContent ?? "";
+    return text.replace(/\s+/g, "").split("LoaderThinking…").join("");
+  });
+  expect(finishedText).toBe(persistedText);
+  expect(persistedText.startsWith(probe.finalText), "the last running frame is a prefix of the persisted reply").toBe(true);
 
   const metrics = {
     VIRTUALIZE_SWITCH_LONG_TASK_MAX_MS: probe.longTaskMaxMs,
