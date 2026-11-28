@@ -243,6 +243,13 @@ export class WorktreeError extends Schema.TaggedError<WorktreeError>()("Worktree
     "unsafe-input",
     /** git too old to keep repo-configured programs off, or a case-ambiguous card branch. */
     "unsupported",
+    /** `RemoveWorktree` while a terminal of the card's thread is open in the worktree. */
+    "terminal-open",
+    /**
+     * An unregistered folder sits at the card's worktree path (something recreated it after a
+     * removal). It is never reused or deleted: the owner moves it away, then presses Recreate.
+     */
+    "stale-folder",
   ]),
 }) {}
 

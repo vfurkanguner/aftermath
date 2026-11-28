@@ -122,6 +122,10 @@ export interface RunFields {
   readonly startsAt?: string | null;
   readonly startedAt?: string | null;
   readonly endedAt?: string | null;
+  /** What the run actually sent: written when the run starts, not when it was requested. */
+  readonly titleSnapshot?: string;
+  readonly descriptionSnapshot?: string;
+  readonly contentRev?: number;
 }
 const FIELD_COLUMNS: ReadonlyArray<readonly [keyof RunFields, string]> = [
   ["turnId", "turn_id"],
@@ -129,6 +133,9 @@ const FIELD_COLUMNS: ReadonlyArray<readonly [keyof RunFields, string]> = [
   ["startsAt", "starts_at"],
   ["startedAt", "started_at"],
   ["endedAt", "ended_at"],
+  ["titleSnapshot", "title_snapshot"],
+  ["descriptionSnapshot", "description_snapshot"],
+  ["contentRev", "content_rev"],
 ];
 
 /**
@@ -148,7 +155,7 @@ export const setState = (
     const froms = typeof from === "string" ? [from] : from;
     if (froms.length === 0) return false;
     const sets = ["state = ?"];
-    const params: Array<string | null> = [to];
+    const params: Array<string | number | null> = [to];
     for (const [key, column] of FIELD_COLUMNS) {
       const value = fields[key];
       if (value === undefined) continue;

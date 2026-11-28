@@ -142,21 +142,23 @@ export const startServer = (
     // starts paid work). Before the engine exists, so it begins with no live run.
     yield* recoverCardRuns.pipe(Effect.provideContext(db), Effect.onError(() => close));
     yield* Context.get(media, AttachmentStore).collectGarbage.pipe(Effect.onError(() => close));
-    // The kanban engine, forked into the server scope after the chat engine (it reacts to its
-    // turns), and the board service on top of it.
-    const kanban = yield* Layer.buildWithScope(
-      boardServiceLayer.pipe(
-        Layer.provideMerge(kanbanEngineLayer),
-        Layer.provide(Layer.succeedContext(engine)),
-        Layer.provide(Layer.succeedContext(db)),
-      ),
-      scope,
-    ).pipe(Effect.onError(() => close));
     // After the database and before the listener: on close every PTY is killed (its finalizer
     // waits for the grace kills) before the database closes.
     const terminals = yield* Layer.buildWithScope(
       terminalServiceLayer(opts.dataDir).pipe(
         Layer.provideMerge(perfMonitorLayer),
+        Layer.provide(Layer.succeedContext(db)),
+      ),
+      scope,
+    ).pipe(Effect.onError(() => close));
+
+    // The kanban engine, forked into the server scope after the chat engine (it reacts to its
+    // turns), and the board service on top of it (it reads open terminals before a removal).
+    const kanban = yield* Layer.buildWithScope(
+      boardServiceLayer.pipe(
+        Layer.provideMerge(kanbanEngineLayer),
+        Layer.provide(Layer.succeedContext(terminals)),
+        Layer.provide(Layer.succeedContext(engine)),
         Layer.provide(Layer.succeedContext(db)),
       ),
       scope,

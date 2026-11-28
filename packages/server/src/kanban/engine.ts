@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { lstat } from "node:fs/promises";
 import {
   BOARD_MAX_RUNNING_KEY,
   type BoardColumn,
@@ -18,6 +19,7 @@ import {
   Context,
   Duration,
   Effect,
+  Exit,
   Fiber,
   FiberSet,
   Layer,
@@ -28,11 +30,11 @@ import {
   Stream,
 } from "effect";
 import { SqlClient } from "effect/sql";
-import { ChatService } from "../chat/chat-service.js";
+import { ChatService, WORKTREE_MISSING_MESSAGE } from "../chat/chat-service.js";
 import { ThreadHub } from "../chat/hub.js";
 import * as CardRuns from "../db/card-runs.js";
 import * as Cards from "../db/cards.js";
-import type { CardRow } from "../db/cards.js";
+import type { CardAttention, CardRow } from "../db/cards.js";
 import * as Projects from "../db/projects.js";
 import * as Settings from "../db/settings.js";
 import * as Worktrees from "../db/worktrees.js";
@@ -60,6 +62,10 @@ import { slugify } from "./slug.js";
  * card mutations) and goes through `CardRuns.setState`'s compare-and-set, so two actors can
  * never both claim a run. Every reaction to a turn is idempotent by `(runId, turnId)`.
  *
+ * Bound on DB failures at a run's end: the in-memory run (and so its slot) is always freed;
+ * the card shows `failed` from memory while the end is re-written in the background; a DB row
+ * still left `running` is closed by the next boot (`recoverCardRuns`).
+ *
  * Logs carry ids, states and reason tags only: never a title, a path, a prompt or git output.
  */
 
@@ -71,7 +77,7 @@ const logWorktree = (what: string) => log(`worktree ${what}`);
 export const ALL_PROJECTS = "*";
 
 /** Fixed copy for a start that failed; the drawer and the run history show it. */
-const START_FAILURE_COPY: Partial<Record<WorktreeError["reason"], string>> = {
+export const START_FAILURE_COPY: Partial<Record<WorktreeError["reason"], string>> = {
   "not-git": "The project is not a git repository.",
   "no-commits": "The project has no commits yet.",
   "git-timeout": "git took too long to respond.",
@@ -82,14 +88,22 @@ const START_FAILURE_COPY: Partial<Record<WorktreeError["reason"], string>> = {
   "branch-checked-out": "The card's branch is checked out in another worktree.",
   "unsafe-input": "The card's worktree record is not valid.",
   unsupported: "This git version cannot run card worktrees safely.",
+  "stale-folder": "A folder is in the way of the card's worktree. Move it away, then press Recreate.",
 };
 const GENERIC_START_FAILURE = "The card's run could not start.";
 const MODEL_UNAVAILABLE = "The card's agent or model is not available.";
 const ATTACHMENT_FAILURE = "An image of the card could not be sent.";
+/** Shown (from memory) while a run's end could not be saved yet. */
+export const UNSAVED_END_MESSAGE = "The run ended, but its result could not be saved.";
 /** `card_runs.error` of a run the owner stopped from the chat or the card. */
 const USER_INTERRUPT_REASON = "user";
 /** Tries of `pickSlug` + `setSlug` when another card took the slug in between. */
 const SLUG_ATTEMPTS = 3;
+/** Background re-writes of a run end the DB refused; backoff n × this. */
+const SETTLE_ATTEMPTS = 3;
+const SETTLE_RETRY_MS = 1_000;
+/** A reply on a thread no run ever started on: every card field counts as unsent. */
+const NEVER_SENT_REV = -1;
 
 /**
  * A live run of this process. `window`: in its undo window (`pending` in the DB); `reserved`
@@ -108,6 +122,8 @@ export interface LiveRun {
   readonly requestedAt: string;
   threadId: string | null;
   turnId: string | null;
+  /** The card's attention the drop cleared; Undo puts it back. */
+  readonly clearedAttention: { readonly attention: CardAttention; readonly lastError: string | null } | null;
 }
 
 export type MissingState = "missing" | "branch-missing";
@@ -126,10 +142,17 @@ export interface KanbanEngineShape {
   /** A subscription to board change signals (project ids, or `ALL_PROJECTS`). */
   readonly subscribe: Effect.Effect<PubSub.Subscription<string>, never, Scope.Scope>;
   readonly liveRunOf: (cardId: string) => LiveRun | undefined;
+  /** A run end the DB refused, still being re-written: the card shows `failed`. */
+  readonly unsavedEndOf: (cardId: string) => string | undefined;
   readonly usedSlots: () => number;
   readonly maxRunning: () => number;
   readonly missingOf: (cardId: string) => MissingState | undefined;
   readonly setMissing: (cardId: string, state: MissingState | null) => void;
+  /**
+   * Re-attaches a removed or vanished worktree to its own branch (`ensureExcluded` first,
+   * atomic per project with creates). A folder git does not list is `stale-folder`.
+   */
+  readonly reattachWorktree: (root: string, worktree: WorktreeRow) => Effect.Effect<void, WorktreeError>;
   readonly move: (p: {
     readonly cardId: string;
     readonly toColumn: BoardColumn;
@@ -197,6 +220,15 @@ export const placeCard = (card: Pick<CardRow, "id" | "projectId" | "column" | "r
     return keys[at] ?? rank;
   });
 
+/** Whether anything (even a dangling symlink) is at `path`. */
+const pathExists = (path: string) =>
+  Effect.promise(() =>
+    lstat(path).then(
+      () => true,
+      () => false,
+    ),
+  );
+
 export const kanbanEngineLayer = Layer.effect(
   KanbanEngine,
   Effect.gen(function* () {
@@ -210,6 +242,9 @@ export const kanbanEngineLayer = Layer.effect(
 
     const runs = new Map<string, LiveRun>();
     const turnIndex = new Map<string, string>();
+    /** Turns of runs stopped by a confirmed move-out: they hold a slot until the turn ends. */
+    const stopping = new Map<string, string>();
+    const unsaved = new Map<string, string>();
     const undoFibers = new Map<string, Fiber.Fiber<void>>();
     const missing = new Map<string, MissingState>();
     const projectLocks = new Map<string, Semaphore.Semaphore>();
@@ -232,8 +267,10 @@ export const kanbanEngineLayer = Layer.effect(
     const withGit = <A, E, R>(projectId: string, effect: Effect.Effect<A, E, R>) =>
       Semaphore.withPermit(lockOf(gitLocks, projectId), effect);
 
+    const threadIdle = (threadId: string | null) => threadId === null || hub.status(threadId) === "idle";
+
     const usedSlots = () => {
-      let used = 0;
+      let used = stopping.size;
       for (const run of runs.values()) {
         if (run.phase === "starting" || run.phase === "running" || (run.phase === "window" && run.reserved)) {
           used += 1;
@@ -241,6 +278,16 @@ export const kanbanEngineLayer = Layer.effect(
       }
       return used;
     };
+
+    /** Queued runs that could start right now: a new request must not overtake them. */
+    const queuedIdle = (except?: LiveRun) => {
+      let n = 0;
+      for (const run of runs.values()) {
+        if (run !== except && run.phase === "queued" && threadIdle(run.threadId)) n += 1;
+      }
+      return n;
+    };
+    const slotFree = (except?: LiveRun) => usedSlots() + queuedIdle(except) < maxRunning;
 
     let lastBroadcastSlots = 0;
     /** The project's boards; every board too when the slots in use changed (`runningAll`). */
@@ -263,8 +310,6 @@ export const kanbanEngineLayer = Layer.effect(
         if (run.turnId !== null && turnIndex.get(run.turnId) === run.id) turnIndex.delete(run.turnId);
       });
 
-    const threadIdle = (threadId: string | null) => threadId === null || hub.status(threadId) === "idle";
-
     const now = () => new Date().toISOString();
 
     const getCard = (cardId: string) =>
@@ -278,28 +323,91 @@ export const kanbanEngineLayer = Layer.effect(
         ),
       );
 
-    /** Ends a run that failed to start: `failed` with the fixed copy, attention `failed`. */
+    /**
+     * Writes a run's end. Whatever happens, the in-memory run is forgotten (its slot freed).
+     * When the DB refuses, the card shows `failed` from memory and the write is retried in the
+     * background, under the project lock each time.
+     */
+    const settle = (run: LiveRun, write: Effect.Effect<void>) =>
+      write.pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.failCause(cause)
+            : Effect.sync(() => unsaved.set(run.cardId, UNSAVED_END_MESSAGE)).pipe(
+                Effect.andThen(log(`card run ${run.id} end not saved (database); retrying`)),
+                Effect.andThen(FiberSet.run(starts, retrySettle(run, write))),
+                Effect.asVoid,
+              ),
+        ),
+        Effect.ensuring(forget(run)),
+      );
+
+    const retrySettle = (run: LiveRun, write: Effect.Effect<void>): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        for (let attempt = 1; attempt <= SETTLE_ATTEMPTS; attempt += 1) {
+          yield* Effect.sleep(Duration.millis(SETTLE_RETRY_MS * attempt));
+          const exit = yield* Effect.exit(withProject(run.projectId, write));
+          if (Exit.isSuccess(exit)) {
+            unsaved.delete(run.cardId);
+            yield* changed(run.projectId);
+            return;
+          }
+          if (Cause.hasInterruptsOnly(exit.cause)) return yield* Effect.failCause(exit.cause);
+        }
+        yield* log(`card run ${run.id} end still not saved; the next start closes it`);
+      });
+
+    /**
+     * Ends a run that failed before or at its start: `failed` with the fixed copy, attention
+     * `failed`. A run that never got a turn has its `started_at` cleared, so the next run still
+     * sends the full first prompt.
+     */
     const failRun = (run: LiveRun, message: string) =>
       withProject(
         run.projectId,
-        Effect.gen(function* () {
-          const ok = yield* CardRuns.setState(run.id, ["pending", "queued", "running"], "failed", {
-            error: message,
-            endedAt: now(),
-          }).pipe(withDb);
-          if (ok) {
-            yield* Cards.setAttention(run.cardId, "failed", message).pipe(withDb);
-            yield* logRun(run.id, "failed");
-          }
-          yield* forget(run);
-        }),
+        settle(
+          run,
+          Effect.gen(function* () {
+            const ok = yield* CardRuns.setState(run.id, ["pending", "queued", "running"], "failed", {
+              error: message,
+              endedAt: now(),
+              ...(run.turnId === null ? { startedAt: null } : {}),
+            }).pipe(withDb);
+            if (ok) {
+              yield* Cards.setAttention(run.cardId, "failed", message).pipe(withDb);
+              yield* logRun(run.id, "failed");
+            }
+          }),
+        ),
       ).pipe(Effect.andThen(changed(run.projectId)));
 
     /** Whether `run` is still this engine's claimed start (not cancelled meanwhile). */
     const stillStarting = (run: LiveRun) => runs.get(run.id) === run && run.phase === "starting";
 
+    const reattachWorktree: KanbanEngineShape["reattachWorktree"] = (root, w) =>
+      withGit(
+        w.projectId,
+        Effect.gen(function* () {
+          // An unregistered folder at the path is never reused or deleted (ruling 7).
+          if (yield* pathExists(w.path)) {
+            if (w.cardId !== null) missing.set(w.cardId, "missing");
+            return yield* Effect.fail(new WorktreeError({ reason: "stale-folder" }));
+          }
+          const facts = yield* repoFacts(root);
+          yield* ensureExcluded(facts.commonDir);
+          yield* reattach(root, w.path, w.branch);
+          yield* Worktrees.markActive(w.id).pipe(withDb);
+          if (w.cardId !== null) missing.delete(w.cardId);
+          yield* logWorktree("reattached");
+        }),
+      );
+
     /** The card's worktree, created (first start) or re-attached (after a removal). */
-    const ensureWorktree = (card: CardRow, root: string): Effect.Effect<WorktreeRow, WorktreeError> =>
+    const ensureWorktree = (
+      card: CardRow,
+      root: string,
+      run: LiveRun,
+    ): Effect.Effect<WorktreeRow, WorktreeError> =>
       Effect.gen(function* () {
         const existing = yield* Worktrees.byCard(card.id).pipe(withDb);
         if (Option.isNone(existing)) {
@@ -308,6 +416,8 @@ export const kanbanEngineLayer = Layer.effect(
           return yield* withGit(
             card.projectId,
             Effect.gen(function* () {
+              // Cancelled while waiting for the lock: no worktree, no branch.
+              if (!stillStarting(run)) return yield* Effect.interrupt;
               const facts = yield* repoFacts(root);
               if (facts.headSha === null) return yield* Effect.fail(new WorktreeError({ reason: "no-commits" }));
               const others = (yield* Cards.listByProject(card.projectId).pipe(withDb)).filter((c) => c.id !== card.id);
@@ -326,6 +436,7 @@ export const kanbanEngineLayer = Layer.effect(
               }
               if (slug === null) return yield* Effect.fail(new WorktreeError({ reason: "slug-exhausted" }));
               yield* ensureExcluded(facts.commonDir);
+              if (!stillStarting(run)) return yield* Effect.interrupt;
               const created = yield* createWorktree(root, slug, facts.headSha);
               const row = yield* Worktrees.insert({
                 id: randomUUID(),
@@ -351,6 +462,11 @@ export const kanbanEngineLayer = Layer.effect(
           missing.delete(card.id);
           return w;
         }
+        if (status === "locked-initializing") {
+          // git's own lock from a killed add: only the owner may unlock or prune it.
+          missing.set(card.id, "missing");
+          return yield* Effect.fail(new WorktreeError({ reason: "git-error" }));
+        }
         if (status === "branch-missing") {
           missing.set(card.id, "branch-missing");
           return yield* Effect.fail(new WorktreeError({ reason: "branch-missing" }));
@@ -359,12 +475,11 @@ export const kanbanEngineLayer = Layer.effect(
         // own branch (never a second branch); gone otherwise, the owner presses Recreate.
         if (w.state !== "removed") {
           missing.set(card.id, "missing");
-          return yield* Effect.fail(new WorktreeError({ reason: "worktree-missing" }));
+          return yield* Effect.fail(
+            new WorktreeError({ reason: (yield* pathExists(w.path)) ? "stale-folder" : "worktree-missing" }),
+          );
         }
-        yield* reattach(root, w.path, w.branch);
-        yield* Worktrees.markActive(w.id).pipe(withDb);
-        missing.delete(card.id);
-        yield* logWorktree("reattached");
+        yield* reattachWorktree(root, w);
         return w;
       }).pipe(Effect.tapError((e) => logWorktree(`failed:${e.reason}`)));
 
@@ -387,9 +502,13 @@ export const kanbanEngineLayer = Layer.effect(
             ? firstPrompt(card.value)
             : continuePrompt(card.value, lastStarted.value);
           const images = (yield* Cards.unsentImages(run.cardId).pipe(withDb)).map((i) => i.id);
-          // The claim: only a run still pending or queued becomes running.
+          // The claim: only a run still pending or queued becomes running. The snapshots are
+          // what this run actually sends, so the next continue compares against them.
           const claimed = yield* CardRuns.setState(run.id, ["pending", "queued"], "running", {
             startedAt: now(),
+            titleSnapshot: card.value.title,
+            descriptionSnapshot: card.value.description,
+            contentRev: card.value.contentRev,
           }).pipe(withDb);
           if (!claimed) {
             yield* forget(run);
@@ -406,12 +525,17 @@ export const kanbanEngineLayer = Layer.effect(
             }
             return yield* Effect.fail(error._tag === "AttachmentRejected" ? ATTACHMENT_FAILURE : GENERIC_START_FAILURE);
           }
+          // Registered at once, still under the lock: a fast turn's end (handled under the same
+          // lock) always finds its run. From here the turn is live, so a DB failure below only
+          // loses bookkeeping: it never fails the run under a running agent.
           const { turnId } = sent.success;
-          yield* CardRuns.setState(run.id, "running", "running", { turnId }).pipe(withDb);
           run.turnId = turnId;
           run.phase = "running";
           turnIndex.set(turnId, run.id);
-          yield* Cards.markSent(images, run.id).pipe(withDb);
+          yield* Effect.all([
+            CardRuns.setState(run.id, "running", "running", { turnId }).pipe(withDb),
+            Cards.markSent(images, run.id).pipe(withDb),
+          ]).pipe(Effect.catchCause(() => log(`card run ${run.id} turn not recorded (database)`)));
           yield* logRun(run.id, "running");
           return "running" as const;
         }),
@@ -420,6 +544,7 @@ export const kanbanEngineLayer = Layer.effect(
     /** A claimed run: worktree, thread, then the turn. Forked; never awaited by an RPC. */
     const start = (run: LiveRun): Effect.Effect<void> =>
       Effect.gen(function* () {
+        if (!stillStarting(run)) return;
         const card = yield* Cards.get(run.cardId).pipe(withDb);
         const project = Option.isSome(card) ? yield* Projects.get(card.value.projectId).pipe(withDb) : Option.none();
         if (Option.isNone(card) || Option.isNone(project)) {
@@ -430,9 +555,10 @@ export const kanbanEngineLayer = Layer.effect(
           yield* forget(run);
           return;
         }
-        const worktree = yield* ensureWorktree(card.value, project.value.path).pipe(
+        const worktree = yield* ensureWorktree(card.value, project.value.path, run).pipe(
           Effect.mapError((e) => START_FAILURE_COPY[e.reason] ?? GENERIC_START_FAILURE),
         );
+        // Cancelled during git: no thread is made.
         if (!stillStarting(run)) return;
         let threadId = card.value.threadId;
         if (threadId === null) {
@@ -561,14 +687,32 @@ export const kanbanEngineLayer = Layer.effect(
         undoFibers.set(run.id, fiber);
       });
 
+    interface Snapshot {
+      readonly title: string;
+      readonly description: string;
+      readonly contentRev: number;
+    }
+
     const insertLive = (
       card: CardRow,
       kind: CardRunKind,
       phase: LiveRun["phase"],
-      opts: { reserved: boolean; fromColumn: BoardColumn | null; fromRank: string | null; startsAtMs: number | null },
+      opts: {
+        reserved: boolean;
+        fromColumn: BoardColumn | null;
+        fromRank: string | null;
+        startsAtMs: number | null;
+        /** Default: the card now (a board run re-writes it when it actually starts). */
+        snapshot?: Snapshot;
+      },
     ) =>
       Effect.gen(function* () {
         const requestedAt = now();
+        const snapshot = opts.snapshot ?? {
+          title: card.title,
+          description: card.description,
+          contentRev: card.contentRev,
+        };
         const row = yield* CardRuns.insert({
           id: randomUUID(),
           cardId: card.id,
@@ -576,13 +720,14 @@ export const kanbanEngineLayer = Layer.effect(
           state: phase === "window" ? "pending" : "queued",
           fromColumn: opts.fromColumn,
           fromRank: opts.fromRank,
-          titleSnapshot: card.title,
-          descriptionSnapshot: card.description,
-          contentRev: card.contentRev,
+          titleSnapshot: snapshot.title,
+          descriptionSnapshot: snapshot.description,
+          contentRev: snapshot.contentRev,
           requestedAt,
           startsAt: opts.startsAtMs === null ? null : new Date(opts.startsAtMs).toISOString(),
         }).pipe(withDb);
         if (card.attention !== null) yield* Cards.setAttention(card.id, null, null).pipe(withDb);
+        unsaved.delete(card.id);
         const run: LiveRun = {
           id: row.id,
           cardId: card.id,
@@ -594,6 +739,7 @@ export const kanbanEngineLayer = Layer.effect(
           requestedAt,
           threadId: card.threadId,
           turnId: null,
+          clearedAttention: card.attention === null ? null : { attention: card.attention, lastError: card.lastError },
         };
         runs.set(run.id, run);
         return run;
@@ -613,6 +759,8 @@ export const kanbanEngineLayer = Layer.effect(
                 if (live.phase === "running") {
                   if (!confirmInterrupt) return yield* Effect.fail(new CardBusy({ reason: "running" }));
                   const stopped = yield* CardRuns.setState(live.id, "running", "stopped", { endedAt: now() }).pipe(withDb);
+                  // The slot is held until the interrupted turn really ends.
+                  if (live.turnId !== null) stopping.set(live.turnId, live.projectId);
                   yield* forget(live);
                   if (stopped) yield* logRun(live.id, "stopped");
                   if (live.threadId !== null) yield* chat.interruptTurn(live.threadId);
@@ -629,12 +777,14 @@ export const kanbanEngineLayer = Layer.effect(
               }
               yield* placeCard(card, toColumn, toIndex).pipe(withDb);
               if (card.attention !== null) yield* Cards.setAttention(card.id, null, null).pipe(withDb);
+              unsaved.delete(card.id);
               return { start: null, freed: live !== undefined };
             }
             if (toColumn === "in_progress" && from !== "in_progress") {
               if (live !== undefined) return yield* Effect.fail(new CardInvalid({ reason: "column" }));
               yield* placeCard(card, toColumn, toIndex).pipe(withDb);
-              const reserved = usedSlots() < maxRunning;
+              // Queued runs that could start now go first: board order stays strict.
+              const reserved = slotFree();
               const run = yield* insertLive(card, card.threadId === null ? "first" : "continue", "window", {
                 reserved,
                 fromColumn: from,
@@ -674,6 +824,12 @@ export const kanbanEngineLayer = Layer.effect(
             yield* forget(run);
             if (!cancelled) return yield* Effect.fail(new UndoExpired({ runId }));
             yield* logRun(run.id, "cancelled");
+            // The drop cleared the card's attention: Undo puts it back.
+            if (run.clearedAttention !== null) {
+              yield* Cards.setAttention(card.id, run.clearedAttention.attention, run.clearedAttention.lastError).pipe(
+                withDb,
+              );
+            }
             const fromColumn = Option.isSome(row) ? row.value.fromColumn : null;
             const fromRank = Option.isSome(row) ? row.value.fromRank : null;
             if (fromColumn === null) return;
@@ -709,15 +865,18 @@ export const kanbanEngineLayer = Layer.effect(
                 }),
               );
             }
-            if (card.attention === null) return yield* Effect.fail(new CardBusy({ reason: "not-interrupted" }));
-            // No undo window: the owner pressed a button. Admitted at once when a slot is free.
+            if (card.attention === null && !unsaved.has(card.id)) {
+              return yield* Effect.fail(new CardBusy({ reason: "not-interrupted" }));
+            }
+            // No undo window: the owner pressed a button. Admitted at once when a slot is free
+            // and no queued run that could start is ahead of it.
             const run = yield* insertLive(card, "resume", "queued", {
               reserved: false,
               fromColumn: null,
               fromRank: null,
               startsAtMs: null,
             });
-            const admitted = usedSlots() < maxRunning && threadIdle(run.threadId);
+            const admitted = slotFree(run) && threadIdle(run.threadId);
             if (admitted) {
               run.phase = "starting";
               yield* logRun(run.id, "starting");
@@ -729,6 +888,7 @@ export const kanbanEngineLayer = Layer.effect(
           }),
         );
         yield* changed(first.projectId);
+        if (start.queued) yield* promote;
         return start;
       });
 
@@ -760,7 +920,15 @@ export const kanbanEngineLayer = Layer.effect(
         return n;
       });
 
-    /** An owner's own reply on a card thread. */
+    /**
+     * An owner's own reply on a card thread. In Review it moves the card back with a tracked
+     * `reply` run; in In Progress with no live run it is tracked in place. A reply is never
+     * queued: it is the owner's direct action (it still uses a slot).
+     *
+     * Known and allowed (M6): when the owner's turn wins the thread while a board run is
+     * starting, that run is requeued and runs right after the owner's turn; the owner's turn is
+     * not tracked as a run then (the card already has one).
+     */
     const ownerTurnStarted = (threadId: string, turnId: string) =>
       Effect.gen(function* () {
         const found = yield* Cards.byThread(threadId).pipe(withDb);
@@ -773,20 +941,29 @@ export const kanbanEngineLayer = Layer.effect(
             if (Option.isNone(card)) return;
             const live = liveRunOf(card.value.id);
             const inReview = card.value.column === "review";
-            // A reply in Review moves the card back; a reply in In Progress with no live run is
-            // tracked. A reply is never queued: it is the owner's direct action (it uses a slot).
             if (!inReview && !(card.value.column === "in_progress" && live === undefined)) return;
+            // The reply carries no card text: its snapshot is what the agent was last told, so
+            // the next continue still sends any edit made since (never-told: everything).
+            const last = yield* CardRuns.latestStarted(card.value.id).pipe(withDb);
+            const snapshot: Snapshot = Option.isSome(last)
+              ? {
+                  title: last.value.titleSnapshot,
+                  description: last.value.descriptionSnapshot,
+                  contentRev: last.value.contentRev,
+                }
+              : { title: "", description: "", contentRev: NEVER_SENT_REV };
             const run = yield* insertLive(card.value, "reply", "queued", {
               reserved: false,
               fromColumn: null,
               fromRank: null,
               startsAtMs: null,
+              snapshot,
             });
-            yield* CardRuns.setState(run.id, "queued", "running", { turnId, startedAt: now() }).pipe(withDb);
             run.phase = "running";
             run.threadId = threadId;
             run.turnId = turnId;
             turnIndex.set(turnId, run.id);
+            yield* CardRuns.setState(run.id, "queued", "running", { turnId, startedAt: now() }).pipe(withDb);
             if (inReview) yield* placeCard(card.value, "in_progress", 0).pipe(withDb);
             yield* logRun(run.id, "running");
           }),
@@ -794,55 +971,62 @@ export const kanbanEngineLayer = Layer.effect(
         yield* changed(projectId);
       });
 
-    const turnEnded = (activity: Extract<Parameters<typeof onActivity>[0], { type: "turn-ended" }>) =>
+    type TurnEnded = Extract<Stream.Success<typeof chat.activity>, { type: "turn-ended" }>;
+
+    /** The run's end write, by outcome; settled (memory always freed) by the caller. */
+    const endWrite = (run: LiveRun, activity: TurnEnded) =>
       Effect.gen(function* () {
-        const runId = turnIndex.get(activity.turnId);
-        const run = runId === undefined ? undefined : runs.get(runId);
-        if (run === undefined) {
-          // Not a card run's turn (or already settled): the thread is idle again, which may
-          // free a queued run of that card, and a card's badge may change.
-          const card = yield* Cards.byThread(activity.threadId).pipe(withDb);
-          if (Option.isSome(card)) yield* changed(card.value.projectId);
-          return;
+        const endedAt = now();
+        if (activity.outcome === "completed") {
+          const ok = yield* CardRuns.setState(run.id, "running", "completed", { endedAt }).pipe(withDb);
+          if (!ok) return;
+          const card = yield* Cards.get(run.cardId).pipe(withDb);
+          if (Option.isSome(card)) {
+            yield* placeCard(card.value, "review", 0).pipe(withDb);
+            if (card.value.attention !== null) yield* Cards.setAttention(run.cardId, null, null).pipe(withDb);
+          }
+          yield* logRun(run.id, "completed");
+        } else if (activity.outcome === "failed") {
+          const message = activity.message ?? GENERIC_START_FAILURE;
+          const ok = yield* CardRuns.setState(run.id, "running", "failed", { error: message, endedAt }).pipe(withDb);
+          if (!ok) return;
+          yield* Cards.setAttention(run.cardId, "failed", message).pipe(withDb);
+          yield* logRun(run.id, "failed");
+        } else {
+          const ok = yield* CardRuns.setState(run.id, "running", "interrupted", {
+            error: USER_INTERRUPT_REASON,
+            endedAt,
+          }).pipe(withDb);
+          if (!ok) return;
+          yield* Cards.setAttention(run.cardId, "interrupted", null).pipe(withDb);
+          yield* logRun(run.id, "interrupted");
         }
+      });
+
+    const turnEnded = (activity: TurnEnded) =>
+      Effect.gen(function* () {
         // Shutdown: boot recovery settles the run as interrupted.
         if (activity.outcome === "interrupted" && activity.interruptReason === "app-restart") return;
+        // The project lock is taken BEFORE the turn lookup: `send` registers a turn under the
+        // same lock, so a turn that ends fast is never mistaken for an untracked one.
+        const known = runs.get(turnIndex.get(activity.turnId) ?? "");
+        const card = known === undefined ? yield* Cards.byThread(activity.threadId).pipe(withDb) : Option.none();
+        const projectId = known?.projectId ?? stopping.get(activity.turnId) ?? Option.getOrUndefined(card)?.projectId;
+        if (projectId === undefined) return;
+        if (activity.outcome === "failed" && activity.message === WORKTREE_MISSING_MESSAGE) {
+          const cardId = known?.cardId ?? Option.getOrUndefined(card)?.id;
+          if (cardId !== undefined) missing.set(cardId, "missing");
+        }
         yield* withProject(
-          run.projectId,
+          projectId,
           Effect.gen(function* () {
-            if (runs.get(run.id) !== run || run.turnId !== activity.turnId || run.phase !== "running") return;
-            const endedAt = now();
-            if (activity.outcome === "completed") {
-              const ok = yield* CardRuns.setState(run.id, "running", "completed", { endedAt }).pipe(withDb);
-              if (ok) {
-                const card = yield* Cards.get(run.cardId).pipe(withDb);
-                if (Option.isSome(card)) {
-                  yield* placeCard(card.value, "review", 0).pipe(withDb);
-                  if (card.value.attention !== null) yield* Cards.setAttention(run.cardId, null, null).pipe(withDb);
-                }
-                yield* logRun(run.id, "completed");
-              }
-            } else if (activity.outcome === "failed") {
-              const message = activity.message ?? GENERIC_START_FAILURE;
-              const ok = yield* CardRuns.setState(run.id, "running", "failed", { error: message, endedAt }).pipe(withDb);
-              if (ok) {
-                yield* Cards.setAttention(run.cardId, "failed", message).pipe(withDb);
-                yield* logRun(run.id, "failed");
-              }
-            } else {
-              const ok = yield* CardRuns.setState(run.id, "running", "interrupted", {
-                error: USER_INTERRUPT_REASON,
-                endedAt,
-              }).pipe(withDb);
-              if (ok) {
-                yield* Cards.setAttention(run.cardId, "interrupted", null).pipe(withDb);
-                yield* logRun(run.id, "interrupted");
-              }
-            }
-            yield* forget(run);
+            if (stopping.delete(activity.turnId)) return;
+            const run = runs.get(turnIndex.get(activity.turnId) ?? "");
+            if (run === undefined || run.turnId !== activity.turnId || run.phase !== "running") return;
+            yield* settle(run, endWrite(run, activity));
           }),
         );
-        yield* changed(run.projectId);
+        yield* changed(projectId);
       });
 
     const onActivity = (activity: Stream.Success<typeof chat.activity>) =>
@@ -851,10 +1035,14 @@ export const kanbanEngineLayer = Layer.effect(
           if (activity.origin === "owner") yield* ownerTurnStarted(activity.threadId, activity.turnId);
           return;
         }
-        yield* turnEnded(activity);
+        if (activity.type === "turn-ended") yield* turnEnded(activity);
         // A slot or a thread was freed.
         yield* promote;
-      }).pipe(Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log("card activity failed (database)"))));
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log("card activity failed (database)"),
+        ),
+      );
 
     yield* Effect.forkScoped(Stream.runForEach(chat.activity, onActivity));
 
@@ -863,6 +1051,7 @@ export const kanbanEngineLayer = Layer.effect(
       changed,
       subscribe: PubSub.subscribe(signals),
       liveRunOf,
+      unsavedEndOf: (cardId) => unsaved.get(cardId),
       usedSlots,
       maxRunning: () => maxRunning,
       missingOf: (cardId) => missing.get(cardId),
@@ -870,6 +1059,7 @@ export const kanbanEngineLayer = Layer.effect(
         if (state === null) missing.delete(cardId);
         else missing.set(cardId, state);
       },
+      reattachWorktree,
       move,
       undo,
       resume,
@@ -878,7 +1068,7 @@ export const kanbanEngineLayer = Layer.effect(
       stats: () => {
         let pending = 0;
         let queued = 0;
-        let running = 0;
+        let running = stopping.size;
         for (const run of runs.values()) {
           if (run.phase === "window") pending += 1;
           else if (run.phase === "queued") queued += 1;

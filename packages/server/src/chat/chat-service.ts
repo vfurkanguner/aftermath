@@ -52,7 +52,7 @@ const INTERNAL_FAILURE_MESSAGE = "The turn stopped because of an internal error.
 export const FRESH_SESSION_NOTICE = "Previous Claude session not found; started a fresh session.";
 const projectMissingMessage = (path: string) => `Project folder not found: ${path}`;
 /** A card thread whose worktree folder is gone (removed, or deleted by hand). */
-const WORKTREE_MISSING_MESSAGE = "Worktree folder is missing";
+export const WORKTREE_MISSING_MESSAGE = "Worktree folder is missing";
 
 /** Who started a turn: the owner's own message, or the kanban engine for a card run. */
 export type TurnOrigin = "owner" | "board";
@@ -75,7 +75,9 @@ export type ThreadActivity =
       readonly outcome: "completed" | "failed" | "interrupted";
       readonly interruptReason?: InterruptReason;
       readonly message?: string;
-    };
+    }
+  /** After `turn-ended`, once the turn released the thread (it may take another turn now). */
+  | { readonly type: "thread-idle"; readonly threadId: string };
 
 type InterruptReason = Extract<EventBody, { readonly type: "turn-interrupted" }>["reason"];
 
@@ -287,28 +289,33 @@ export const chatServiceLayer = Layer.effect(
           Effect.andThen(
             Effect.sync(() => {
               terminalWritten = true;
+              endedWith = body;
             }),
           ),
-          Effect.andThen(release),
           Effect.andThen(log(`turn ${turnId} ended: ${body.type}`)),
-          // After the terminal is persisted and the thread is idle: the engine may start the
-          // card's next run on this thread at once.
-          Effect.andThen(
-            publishActivity(
-              body.type === "turn-completed"
-                ? { type: "turn-ended", threadId, turnId, outcome: "completed" }
-                : body.type === "turn-failed"
-                  ? { type: "turn-ended", threadId, turnId, outcome: "failed", message: body.message }
-                  : {
-                      type: "turn-ended",
-                      threadId,
-                      turnId,
-                      outcome: "interrupted",
-                      interruptReason: body.reason,
-                    },
-            ),
-          ),
         );
+
+      /**
+       * `turn-ended`, exactly once per turn (unless the process is shutting down), from the
+       * `ensuring` block below: after the terminal was persisted, or, when it could not be
+       * persisted (a DB defect), as `failed` with the internal-failure message, so the engine
+       * never keeps a run Running. Published while the turn still holds the thread, so a next
+       * turn's `turn-started` can never overtake it; `thread-idle` follows the release.
+       */
+      let endedWith: TerminalBody | undefined;
+      let endPublished = false;
+      const publishEnd = Effect.suspend(() => {
+        if (endPublished) return Effect.void;
+        endPublished = true;
+        const body = endedWith ?? failed(INTERNAL_FAILURE_MESSAGE);
+        return publishActivity(
+          body.type === "turn-completed"
+            ? { type: "turn-ended", threadId, turnId, outcome: "completed" }
+            : body.type === "turn-failed"
+              ? { type: "turn-ended", threadId, turnId, outcome: "failed", message: body.message }
+              : { type: "turn-ended", threadId, turnId, outcome: "interrupted", interruptReason: body.reason },
+        );
+      });
 
       const produce: Effect.Effect<TerminalBody> = Effect.gen(function* () {
         if (turn.interrupted) return USER_INTERRUPTED;
@@ -316,7 +323,9 @@ export const chatServiceLayer = Layer.effect(
         const workdir = yield* workdirFor(thread.projectId, threadId).pipe(withDb, Effect.option);
         if (Option.isNone(workdir)) return failed(projectMissingMessage(project.path));
         const cwd = workdir.value.path;
-        if (!(yield* folderExists(cwd))) {
+        // A removed (or being removed) worktree is gone for the agent, whatever the disk says.
+        const removed = workdir.value.kind === "worktree" && workdir.value.state === "removed";
+        if (removed || !(yield* folderExists(cwd))) {
           return failed(workdir.value.kind === "worktree" ? WORKTREE_MISSING_MESSAGE : projectMissingMessage(cwd));
         }
         // A root thread treats `.aftermath/` (the card worktrees) as outside its cwd.
@@ -465,7 +474,10 @@ export const chatServiceLayer = Layer.effect(
               if (turns.get(threadId) === turn) turns.delete(threadId);
               return Effect.void;
             }
-            return release.pipe(
+            return publishEnd.pipe(
+              Effect.andThen(release),
+              // The thread is free: the engine may start a card run queued on it.
+              Effect.andThen(publishActivity({ type: "thread-idle", threadId })),
               Effect.andThen(Threads.touch(threadId).pipe(withDb)),
               Effect.andThen(hub.workspaceChanged),
               Effect.catchCause(() => log(`turn ${turnId} touch failed (database)`)),

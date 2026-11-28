@@ -24,6 +24,8 @@ export interface Workdir {
   readonly path: string;
   readonly kind: "root" | "worktree";
   readonly branch?: string;
+  /** A worktree's row state: `removed` (or being removed) means no turn may run there. */
+  readonly state?: "active" | "removed";
 }
 
 /**
@@ -49,6 +51,7 @@ export const workdirFor = (projectId: string, threadId?: string) =>
           path: worktree.value.path,
           kind: "worktree",
           branch: worktree.value.branch,
+          state: worktree.value.state,
         };
         return w;
       }
@@ -94,6 +97,10 @@ const real = (path: string) =>
   );
 
 /**
+ * Note (spec §7.4, owner decision): this confines the Write-family tools and media only. In
+ * `auto`, a Bash command may still write anywhere the shell can, `.aftermath/` included; Bash is
+ * not path-gated by design.
+ *
  * Directories inside the thread's cwd that still count as outside it, for writes (the approval
  * gate) and media. A root thread: `<project realpath>/.aftermath` (the card worktrees), so a
  * root chat cannot silently edit a card's worktree. A worktree thread: none (the root checkout

@@ -37,7 +37,8 @@ import type { CardRow } from "../db/cards.js";
 import * as Projects from "../db/projects.js";
 import * as Worktrees from "../db/worktrees.js";
 import type { WorktreeRow } from "../db/worktrees.js";
-import { reattach, removeWorktree, worktreeStatus } from "../git/worktree.js";
+import { removeWorktree, worktreeStatus } from "../git/worktree.js";
+import { TerminalService } from "../terminal/terminal-service.js";
 import { ALL_PROJECTS, KanbanEngine, type LiveRun, placeCard } from "./engine.js";
 import { needsRebalance, rankAt } from "./ranks.js";
 
@@ -110,6 +111,7 @@ export const boardServiceLayer = Layer.effect(
     const chat = yield* ChatService;
     const hub = yield* ThreadHub;
     const registry = yield* AgentRegistry;
+    const terminals = yield* TerminalService;
     const snapshotTiming = makeTimingRing();
     let watchers = 0;
 
@@ -137,13 +139,17 @@ export const boardServiceLayer = Layer.effect(
         if (status === "running") return "running";
       }
       if (live !== undefined) return "running";
+      if (engine.unsavedEndOf(card.id) !== undefined) return "failed";
       return card.attention;
     };
 
     const worktreeStateOf = (card: CardRow, worktree: WorktreeRow | undefined): WorktreeState => {
       if (worktree === undefined) return "none";
-      if (worktree.state === "removed") return "removed";
-      return engine.missingOf(card.id) ?? "active";
+      // A start or Recreate that found the folder gone (or a stale folder in the way) wins, so
+      // Recreate is offered even for a removed worktree.
+      const missingState = engine.missingOf(card.id);
+      if (missingState !== undefined) return missingState;
+      return worktree.state === "removed" ? "removed" : "active";
     };
 
     const toBoardCard = (
@@ -294,8 +300,27 @@ export const boardServiceLayer = Layer.effect(
         return toBoardCard(card, Option.getOrUndefined(worktree), images.length, position, Date.now());
       });
 
+    /**
+     * The drawer re-checks an active worktree on disk (M4): `missing` lives in memory only, so
+     * after a relaunch a folder deleted by hand would otherwise show `active` with no Recreate.
+     */
+    const refreshMissing = (cardId: string) =>
+      Effect.gen(function* () {
+        const card = yield* Cards.get(cardId).pipe(withDb);
+        const worktree = yield* Worktrees.byCard(cardId).pipe(withDb);
+        if (Option.isNone(card) || Option.isNone(worktree) || worktree.value.state !== "active") return;
+        const project = yield* Projects.get(card.value.projectId).pipe(withDb);
+        if (Option.isNone(project)) return;
+        const status = yield* worktreeStatus(project.value.path, worktree.value.path, worktree.value.branch);
+        const next = status === "active" ? undefined : status === "branch-missing" ? status : "missing";
+        if (engine.missingOf(cardId) === next) return;
+        engine.setMissing(cardId, next ?? null);
+        yield* engine.changed(card.value.projectId);
+      }).pipe(Effect.catch(() => Effect.void));
+
     const detail: BoardServiceShape["detail"] = (cardId) =>
       Effect.gen(function* () {
+        yield* refreshMissing(cardId);
         const view = yield* cardView(cardId);
         const card = yield* getCard(cardId);
         const images = yield* Cards.images(cardId).pipe(withDb);
@@ -503,19 +528,32 @@ export const boardServiceLayer = Layer.effect(
             const card = yield* getCard(cardId);
             if (card.column !== "done") return yield* Effect.fail(new WorktreeError({ reason: "not-in-done" }));
             if (busy(card)) return yield* Effect.fail(new WorktreeError({ reason: "running" }));
+            // A shell in the folder would survive the removal and could recreate files there,
+            // leaving a stale folder that blocks every later re-attach.
+            if (card.threadId !== null) {
+              const open = yield* terminals.list;
+              if (open.some((t) => t.threadId === card.threadId)) {
+                return yield* Effect.fail(new WorktreeError({ reason: "terminal-open" }));
+              }
+            }
             const worktree = yield* Worktrees.byCard(cardId).pipe(withDb);
             if (Option.isNone(worktree) || worktree.value.state !== "active") {
               return yield* Effect.fail(new WorktreeError({ reason: "worktree-missing" }));
             }
+            const w = worktree.value;
             const root = yield* projectRoot(card.projectId);
-            const removed = yield* removeWorktree(root, worktree.value.path, worktree.value.branch, {
-              force,
-              deleteBranch,
-            });
+            // Marked removed BEFORE git runs: an owner turn racing the removal (SendMessage takes
+            // no board lock) then fails "Worktree folder is missing" instead of starting in a
+            // folder being deleted. Rolled back when git refuses or fails.
+            yield* Worktrees.markRemoved(w.id).pipe(withDb);
+            const removed = yield* removeWorktree(root, w.path, w.branch, { force, deleteBranch }).pipe(
+              Effect.onError(() => Worktrees.markActive(w.id).pipe(withDb, Effect.catchCause(() => Effect.void))),
+            );
             if (removed.removed) {
-              yield* Worktrees.markRemoved(worktree.value.id).pipe(withDb);
               engine.setMissing(cardId, null);
               yield* log("worktree removed");
+            } else {
+              yield* Worktrees.markActive(w.id).pipe(withDb);
             }
             return removed;
           }).pipe(Effect.tapError((e) => (e._tag === "WorktreeError" ? logWorktreeFailure(e) : Effect.void))),
@@ -543,12 +581,18 @@ export const boardServiceLayer = Layer.effect(
               engine.setMissing(cardId, "branch-missing");
               return yield* Effect.fail(new WorktreeError({ reason: "branch-missing" }));
             }
+            if (status === "locked-initializing") {
+              // git's own lock from a killed add: only the owner may unlock or prune it.
+              engine.setMissing(cardId, "missing");
+              return yield* Effect.fail(new WorktreeError({ reason: "git-error" }));
+            }
             if (status === "missing") {
               engine.setMissing(cardId, "missing");
-              yield* reattach(root, w.path, w.branch);
-              yield* log("worktree reattached");
+              // `stale-folder` when something sits at the path: the owner moves it, then retries.
+              yield* engine.reattachWorktree(root, w);
+            } else if (w.state === "removed") {
+              yield* Worktrees.markActive(w.id).pipe(withDb);
             }
-            if (w.state === "removed") yield* Worktrees.markActive(w.id).pipe(withDb);
             engine.setMissing(cardId, null);
           }).pipe(Effect.tapError((e) => (e._tag === "WorktreeError" ? logWorktreeFailure(e) : Effect.void))),
         ).pipe(Effect.ensuring(engine.changed(first.projectId)));
