@@ -1,0 +1,109 @@
+import { NOTIFY_BODY_MAX, NOTIFY_TITLE_MAX } from "@aftermath/contracts";
+
+/*
+ * The only place notification text is built (spec §10.6 ruling 5). Titles are fixed phrases;
+ * bodies are names only (thread or card title, project name, account name). No event body, tool
+ * input, prompt or output ever reaches this module. Every name is stripped of control and format
+ * characters (`\p{Cc}`, `\p{Cf}`: newlines, bidi overrides, zero-width marks) and line/paragraph
+ * separators, its whitespace collapsed, and the result cut to the contract's limits with `…`.
+ */
+
+/** The notification kinds `copy.ts` has text for (finer than `NOTIFY_KINDS`, which the settings switch). */
+export type NotificationTextKind =
+  | "approval"
+  | "turn-finished"
+  | "moved-to-review"
+  | "turn-failed"
+  | "login-required";
+
+export const TITLES: Readonly<Record<NotificationTextKind, string>> = {
+  approval: "Needs approval",
+  "turn-finished": "Turn finished",
+  "moved-to-review": "Moved to Review",
+  "turn-failed": "Turn failed",
+  "login-required": "Account needs login",
+};
+
+/** The app's own name: the summary's and the test notification's title. */
+export const APP_TITLE = "Aftermath";
+export const TEST_BODY = "Notifications are on.";
+
+const SEPARATOR = " · ";
+const ELLIPSIS = "…";
+/** Shown for a name that is empty once cleaned. */
+const UNTITLED = "Untitled";
+const UNKNOWN_ACCOUNT = "Unknown account";
+/** The second part of a body (project or thread name) gets at most this share of the budget. */
+const SECOND_PART_SHARE = 0.5;
+
+const CONTROL_OR_FORMAT = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu;
+const WHITESPACE_RUN = /\s+/gu;
+
+/** Cuts `text` to at most `max` UTF-16 units, ending in `…` when cut; never splits a surrogate pair. */
+export const cut = (text: string, max: number): string => {
+  if (text.length <= max) return text;
+  let out = "";
+  for (const point of text) {
+    if (out.length + point.length + ELLIPSIS.length > max) break;
+    out += point;
+  }
+  return `${out.trimEnd()}${ELLIPSIS}`;
+};
+
+/** A name as it may appear in a notification: no control/format chars, one-space runs, trimmed. */
+export const cleanName = (name: string | undefined, fallback: string = UNTITLED): string => {
+  const cleaned = (name ?? "").replace(CONTROL_OR_FORMAT, " ").replace(WHITESPACE_RUN, " ").trim();
+  return cleaned.length === 0 ? fallback : cleaned;
+};
+
+/** `<first> · <second>`, the second part capped at its share so the first always shows. */
+const twoPartBody = (first: string, second: string): string => {
+  const secondMax = Math.floor((NOTIFY_BODY_MAX - SEPARATOR.length) * SECOND_PART_SHARE);
+  const secondCut = cut(second, secondMax);
+  const firstMax = NOTIFY_BODY_MAX - SEPARATOR.length - secondCut.length;
+  return cut(`${cut(first, firstMax)}${SEPARATOR}${secondCut}`, NOTIFY_BODY_MAX);
+};
+
+export interface NotificationNames {
+  /** The thread title, or the card title for a card thread. */
+  readonly title: string | undefined;
+  readonly projectName: string | undefined;
+  /** Only for `login-required`. */
+  readonly accountName?: string | undefined;
+}
+
+export interface NotificationText {
+  readonly title: string;
+  readonly body: string;
+}
+
+/**
+ * The fixed title of `kind` and its names-only body: `<thread or card title> · <project name>`,
+ * or for a login failure `<account name> · <thread title>`.
+ */
+export const notificationText = (kind: NotificationTextKind, names: NotificationNames): NotificationText => {
+  const title = cut(TITLES[kind], NOTIFY_TITLE_MAX);
+  const threadTitle = cleanName(names.title);
+  const body =
+    kind === "login-required"
+      ? twoPartBody(cleanName(names.accountName, UNKNOWN_ACCOUNT), threadTitle)
+      : twoPartBody(threadTitle, cleanName(names.projectName));
+  return { title, body };
+};
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * The counts-only overflow summary: "<n> more updates · <k> need approval" (the second part only
+ * when k > 0). `updates` and `approvals` are disjoint counts; n is their total, every suppressed
+ * notification, and k the approvals among them.
+ */
+export const summaryText = (updates: number, approvals: number): NotificationText => {
+  const total = updates + approvals;
+  const more = plural(total, "more update", "more updates");
+  const body = approvals > 0 ? `${more}${SEPARATOR}${plural(approvals, "needs approval", "need approval")}` : more;
+  return { title: APP_TITLE, body: cut(body, NOTIFY_BODY_MAX) };
+};
+
+/** `SendTestNotification`'s fixed text. */
+export const testText = (): NotificationText => ({ title: APP_TITLE, body: TEST_BODY });
