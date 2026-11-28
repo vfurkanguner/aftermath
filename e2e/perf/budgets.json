@@ -697,5 +697,32 @@
       "hard": false,
       "note": "SERVER_LOOP_MAX_MS: GetServerStats loopDelayMaxMs from the drop until 4 cards run (4 git worktree adds on a 2 000-file repo)"
     }
+  },
+  "phase-8": {
+    "$comment": "Phase 8 budgets (task 4, M9). Keyed <test>.<metric>; e2e/phase-8-minors.spec.ts reads them from here, so the spec and this file cannot disagree. Measured values land in e2e/artifacts/phase-8/perf.json.",
+    "virtualize-switch.VIRTUALIZE_SWITCH_LONG_TASK_MAX_MS": {
+      "max": 200,
+      "unit": "ms",
+      "hard": true,
+      "note": "RENDERER_LONG_TASK_MAX_MS: the longest task within the switch window (100 ms before to 500 ms after the first frame holding [data-virtual-turns])"
+    },
+    "virtualize-switch.VIRTUALIZE_SWITCH_SCROLL_JUMP_PX": {
+      "max": 4,
+      "unit": "px",
+      "hard": true,
+      "note": "BOTTOM_SLACK_PX: the largest frame-to-frame move of the pinned bottom across the switch"
+    },
+    "virtualize-switch.VIRTUALIZE_SWITCH_RUNNING_REMOUNTS": {
+      "max": 0,
+      "unit": "count",
+      "hard": true,
+      "note": "the running turn's wrapper is the same node from its first frame to the end of the stream"
+    },
+    "virtualize-switch.VIRTUALIZE_SWITCH_FINISHED_REMOUNTS": {
+      "max": 0,
+      "unit": "count",
+      "hard": true,
+      "note": "the last finished turns that were mounted before the switch stay the same nodes (the PlainTurns to VirtualTurns swap used to replace them)"
+    }
   }
 }

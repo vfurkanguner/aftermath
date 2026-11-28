@@ -2,7 +2,8 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { panelOf, press, sendIn } from "./helpers/dock";
+import { DatabaseSync } from "node:sqlite";
+import { panelOf, press, sendIn, tabOf } from "./helpers/dock";
 import { makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
 import { seedMediaRepo } from "./helpers/media";
 import { launchPerf } from "./helpers/perf";
@@ -43,20 +44,29 @@ const ANCHOR_TURN = 3;
 /** Scroll steps toward the skipped turn, in px. */
 const SCROLL_STEP_PX = 120;
 const MAX_SCROLL_STEPS = 400;
+/**
+ * Probes read fractional rects, and the virtualizer rounds item sizes to whole pixels, so "does
+ * not move" means within one pixel.
+ */
+const SUBPIXEL_TOLERANCE_PX = 1;
 /** The anchor's content offset may move by at most this much when the skipped turn renders. */
-const ANCHOR_MOVE_MAX_PX = 0;
+const ANCHOR_MOVE_MAX_PX = SUBPIXEL_TOLERANCE_PX;
 /** A rendered finished turn keeps its height to within this after a trip out of view and back. */
-const KEPT_HEIGHT_TOLERANCE_PX = 0;
+const KEPT_HEIGHT_TOLERANCE_PX = SUBPIXEL_TOLERANCE_PX;
 /** The page-side sampling bound while following the switch. */
 const BOTTOM_SLACK_PX = 4;
 
-/** The budgets of the three switch metrics (the names are the brief's). */
-const VIRTUALIZE_SWITCH_LONG_TASK_MAX_MS = 200;
-const VIRTUALIZE_SWITCH_SCROLL_JUMP_PX = 4;
-const VIRTUALIZE_SWITCH_RUNNING_REMOUNTS = 0;
 
 const REACT_VIRTUAL = "@tanstack/react-virtual";
 const REACT_VIRTUAL_PIN = "3.14.28";
+/**
+ * `turn-list.tsx` patches `shouldAdjustScrollPositionOnItemSizeChange` on the virtualizer
+ * instance, an internal of the transitive `@tanstack/virtual-core`. react-virtual resolves it
+ * with a caret, so the lockfile's resolution is the pin: a bump fails here, and whoever bumps it
+ * re-checks that patch (and `measureElement`'s re-observe on re-show) first.
+ */
+const VIRTUAL_CORE = "@tanstack/virtual-core";
+const VIRTUAL_CORE_RESOLVED = "3.19.13";
 
 let apps: Launched[] = [];
 let tempDirs: string[] = [];
@@ -138,12 +148,13 @@ const scrollState = (panel: Locator): Promise<ScrollState> =>
 /** Turn `n` (1-based) as the wrapper the list renders for it, in both modes. */
 const turnWrapper = (panel: Locator, n: number): Locator => panel.locator(`[data-turn-key][data-index="${n - 1}"]`);
 
-/** `checkVisibility({ contentVisibilityAuto: true })` of turn `n`'s `[data-turn-state]`: false means skipped. */
+/** `checkVisibility({ contentVisibilityAuto: true })` of turn `n`'s content: false means skipped. */
 const renders = (panel: Locator, n: number): Promise<boolean> =>
   turnWrapper(panel, n).evaluate((w) => {
-    const turn = w.querySelector("[data-turn-state]");
-    if (!(turn instanceof HTMLElement)) throw new Error("no turn element");
-    return turn.checkVisibility({ contentVisibilityAuto: true });
+    // The turn element is the skip root and always "visible" itself; what it skips is its content.
+    const content = w.querySelector("[data-turn-state]")?.firstElementChild;
+    if (!(content instanceof HTMLElement)) throw new Error("no turn content element");
+    return content.checkVisibility({ contentVisibilityAuto: true });
   });
 
 /** The wrapper's offset from the scroll content's top, and its height. */
@@ -289,98 +300,168 @@ type SwitchProbe = {
   runningRemounts: number;
   finishedRemounts: number;
   runningSeen: boolean;
+  /** Frames where the running reply's text was shorter than the previous frame's. */
   textShrinks: number;
-  finalTextLength: number;
+  textRewrites: number;
+  finalText: string;
   samples: number;
 };
 
+/** From 100 ms before the switch frame to this long after it. */
 const SWITCH_WINDOW_MS = 500;
+/** The pinned bottom is judged over the switch frame and this many frames after it (the stream's own growth follows later). */
+const SWITCH_JUMP_FRAMES = 6;
+const SWITCH_LEAD_MS = 100;
+/** The last finished turns before the send whose wrapper nodes must survive the switch. */
+const WATCHED_FINISHED_TURNS = 3;
 
 /** Installs the page-side recorder (the probe lives in `window`, never in the app). */
-async function installSwitchProbe(page: Page, bottomTurnIndex: number): Promise<void> {
+async function installSwitchProbe(page: Page, firstWatchedIndex: number): Promise<void> {
   await page.evaluate(
-    ({ window: windowMs, bottomIndex }) => {
-      type Probe = Record<string, number | boolean | null>;
-      type Tracked = { switchedAt: number | null; tasks: { start: number; dur: number }[]; probe: Probe };
-      const w = window as unknown as { __switch: Tracked & { read: () => Probe; stop: () => void } };
+    ({ windowMs, leadMs, watchedFrom, watchedCount, jumpFrames }) => {
+      type Probe = Record<string, number | boolean | string | null>;
       const log = document.querySelector('[role="log"]')!.firstElementChild as HTMLElement;
-      const bottomNode = document.querySelector(`[data-turn-key][data-index="${bottomIndex}"]`);
-      const bottomRef = new WeakRef(bottomNode!);
+      const watched = Array.from({ length: watchedCount }, (_, i) => {
+        const index = watchedFrom + i;
+        return { index, ref: new WeakRef(document.querySelector(`[data-turn-key][data-index="${index}"]`)!) };
+      });
       let runningRef: WeakRef<Element> | null = null;
-      const state: Tracked = {
-        switchedAt: null,
-        tasks: [],
-        probe: { runningRemounts: 0, finishedRemounts: 0, runningSeen: false, textShrinks: 0, finalTextLength: 0, samples: 0, maxBottomMovePx: 0 },
+      let switchedAt: number | null = null;
+      const tasks: { start: number; dur: number }[] = [];
+      const probe: Probe = {
+        runningRemounts: 0,
+        finishedRemounts: 0,
+        runningSeen: false,
+        textShrinks: 0,
+        textRewrites: 0,
+        finalText: "",
+        samples: 0,
+        maxBottomMovePx: 0,
       };
       new PerformanceObserver((list) => {
-        for (const e of list.getEntries()) state.tasks.push({ start: e.startTime, dur: e.duration });
+        for (const e of list.getEntries()) tasks.push({ start: e.startTime, dur: e.duration });
       }).observe({ type: "longtask", buffered: false });
       let lastFromBottom: number | null = null;
-      let lastTextLength = 0;
+      let lastText = "";
       let alive = true;
+      let framesSinceSwitch = 0;
+      // The running reply carries a transient "Thinking…" loader (its text comes and goes with each
+      // update); it is not reply text, and the reply's own text must only ever grow.
+      const squash = (t: string): string => t.replace(/\s+/g, "").split("LoaderThinking…").join("");
       const frame = (): void => {
         if (!alive) return;
         const now = performance.now();
-        const list = document.querySelector("[data-virtual-turns]");
-        if (list !== null && state.switchedAt === null) state.switchedAt = now;
-        // Where the pinned bottom is, from the log's own geometry.
+        if (switchedAt === null && document.querySelector("[data-virtual-turns]") !== null) switchedAt = now;
         const fromBottom = log.scrollHeight - log.clientHeight - log.scrollTop;
-        if (state.switchedAt !== null && now - state.switchedAt <= windowMs && lastFromBottom !== null)
-          state.probe.maxBottomMovePx = Math.max(state.probe.maxBottomMovePx as number, Math.abs(fromBottom - lastFromBottom));
+        if (switchedAt !== null) framesSinceSwitch++;
+        if (switchedAt !== null && framesSinceSwitch <= jumpFrames && lastFromBottom !== null)
+          probe.maxBottomMovePx = Math.max(probe.maxBottomMovePx as number, Math.abs(fromBottom - lastFromBottom));
         lastFromBottom = fromBottom;
-        // The running turn: the same wrapper from its first sighting on.
         const running = document.querySelector('[data-turn-key] [data-turn-state="running"]')?.closest("[data-turn-key]") ?? null;
         if (running !== null) {
-          state.probe.runningSeen = true;
+          probe.runningSeen = true;
           if (runningRef === null) runningRef = new WeakRef(running);
           else if (runningRef.deref() !== running) {
-            state.probe.runningRemounts = (state.probe.runningRemounts as number) + 1;
+            probe.runningRemounts = (probe.runningRemounts as number) + 1;
             runningRef = new WeakRef(running);
           }
-          const len = (running.textContent ?? "").length;
-          if (len < lastTextLength) state.probe.textShrinks = (state.probe.textShrinks as number) + 1;
-          lastTextLength = len;
-          state.probe.finalTextLength = len;
+          const text = squash(running.querySelector('[data-testid="message-assistant"]')?.textContent ?? "");
+          if (!text.startsWith(lastText)) {
+            probe.textRewrites = (probe.textRewrites as number) + 1;
+            if ((probe.textRewrites as number) <= 3) {
+              let d = 0;
+              while (d < text.length && d < lastText.length && text[d] === lastText[d]) d++;
+              probe[`rewrite${probe.textRewrites}`] = `at ${d}: was ${JSON.stringify(lastText.slice(Math.max(0, d - 20), d + 30))} now ${JSON.stringify(text.slice(Math.max(0, d - 20), d + 30))} (len ${lastText.length} -> ${text.length})`;
+            }
+          }
+          if (text.length < lastText.length) probe.textShrinks = (probe.textShrinks as number) + 1;
+          lastText = text;
+          probe.finalText = text;
         }
-        // The last finished turn before the send is still mounted, as the very same node.
-        const current = document.querySelector(`[data-turn-key][data-index="${bottomIndex}"]`);
-        if (current !== null && bottomRef.deref() !== current) {
-          state.probe.finishedRemounts = (state.probe.finishedRemounts as number) + 1;
+        for (const w of watched) {
+          const current = document.querySelector(`[data-turn-key][data-index="${w.index}"]`);
+          if (current !== null && w.ref.deref() !== current) {
+            probe.finishedRemounts = (probe.finishedRemounts as number) + 1;
+            w.ref = new WeakRef(current);
+          }
         }
-        state.probe.samples = (state.probe.samples as number) + 1;
+        probe.samples = (probe.samples as number) + 1;
         requestAnimationFrame(frame);
       };
       requestAnimationFrame(frame);
-      w.__switch = {
-        ...state,
+      (window as unknown as { __switch: unknown }).__switch = {
         stop: () => {
           alive = false;
         },
         read: () => {
-          const at = state.switchedAt;
-          const inWindow = at === null ? [] : state.tasks.filter((t) => t.start + t.dur >= at - 100 && t.start <= at + windowMs);
+          const inWindow =
+            switchedAt === null ? [] : tasks.filter((t) => t.start + t.dur >= switchedAt! - leadMs && t.start <= switchedAt! + windowMs);
           return {
-            ...state.probe,
-            switchedAt: at,
+            ...probe,
+            switchedAt,
             longTaskMaxMs: inWindow.length === 0 ? 0 : Math.max(...inWindow.map((t) => t.dur)),
             longTasksInWindow: inWindow.length,
           };
         },
-      } as never;
+      };
     },
-    { window: SWITCH_WINDOW_MS, bottomIndex: bottomTurnIndex },
+    { windowMs: SWITCH_WINDOW_MS, leadMs: SWITCH_LEAD_MS, jumpFrames: SWITCH_JUMP_FRAMES, watchedFrom: firstWatchedIndex, watchedCount: WATCHED_FINISHED_TURNS },
   );
 }
 
-test("minors-virtualize-switch-no-hitch", async () => {
+type Budget = { max: number };
+const BUDGETS_SECTION = "phase-8";
+const SWITCH_BUDGET_PREFIX = "virtualize-switch";
+
+/** The switch budgets, read from `e2e/perf/budgets.json` (one place for the numbers). */
+function switchBudgets(metrics: readonly string[]): Record<string, number> {
+  const file = JSON.parse(readFileSync(join(here, "perf/budgets.json"), "utf8")) as Record<string, Record<string, Budget>>;
+  return Object.fromEntries(
+    metrics.map((m) => {
+      const entry = file[BUDGETS_SECTION]?.[`${SWITCH_BUDGET_PREFIX}.${m}`];
+      expect(entry, `budgets.json "${BUDGETS_SECTION}" has no ${SWITCH_BUDGET_PREFIX}.${m}`).toBeDefined();
+      return [m, entry!.max];
+    }),
+  );
+}
+
+type PersistedRow = { seq: number; turnId: string; type: string; text: string };
+
+/** The thread's persisted rows in seq order (read-only; WAL lets the app keep running). */
+function persistedRows(dataDir: string, threadId: string): PersistedRow[] {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"), { readOnly: true });
+  try {
+    const rows = db
+      .prepare("SELECT seq, turn_id AS turnId, type, body FROM messages WHERE thread_id = ? ORDER BY seq")
+      .all(threadId) as { seq: number; turnId: string; type: string; body: string }[];
+    return rows.map((r) => ({ seq: Number(r.seq), turnId: r.turnId, type: r.type, text: String((JSON.parse(r.body) as { text?: unknown }).text ?? "") }));
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * A pinned 39-turn thread streams its 40th turn across the virtualization switch. `reshow` first
+ * hides the panel (a new tab) and shows it again, which detaches it from the document.
+ */
+async function crossSwitch(t: string, reshow: boolean): Promise<void> {
   test.setTimeout(SEEDED_TEST_TIMEOUT_MS);
-  const t = "minors-virtualize-switch-no-hitch";
-  const { page, panel } = await openSeeded(JUST_BELOW_SWITCH_TURNS);
+  const { launched, page, panel, threadId } = await openSeeded(JUST_BELOW_SWITCH_TURNS);
   await scrollToEnd(page, panel);
   expect(await panel.locator("[data-virtual-turns]").count(), "39 turns are still in flow").toBe(0);
   await screenshot(page, t, "pinned-39-turns");
 
-  await installSwitchProbe(page, JUST_BELOW_SWITCH_TURNS - 1);
+  if (reshow) {
+    await press(page, "Meta+KeyT");
+    await expect(panelOf(page, threadId)).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
+    await screenshot(page, t, "other-tab");
+    await tabOf(page, threadId).click();
+    await expect(panel).toBeVisible({ timeout: UI_TIMEOUT_MS });
+    await scrollToEnd(page, panel);
+    await screenshot(page, t, "shown-again-pinned");
+  }
+
+  await installSwitchProbe(page, JUST_BELOW_SWITCH_TURNS - WATCHED_FINISHED_TURNS);
   await sendIn(panel, `${STREAM_FIXTURE} s`);
   await expect(panel.locator("[data-virtual-turns]")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
   await screenshot(page, t, "switched-to-virtual");
@@ -388,32 +469,50 @@ test("minors-virtualize-switch-no-hitch", async () => {
   await nextFrames(page, 5);
   await screenshot(page, t, "stream-finished");
 
-  const probe = await page.evaluate(() => (window as unknown as { __switch: { read: () => unknown; stop: () => void } }).__switch.read());
+  const probe = (await page.evaluate(() => (window as unknown as { __switch: { read: () => unknown } }).__switch.read())) as SwitchProbe;
   await page.evaluate(() => (window as unknown as { __switch: { stop: () => void } }).__switch.stop());
-  const p = probe as SwitchProbe;
-  expect(p.switchedAt, "the switch frame was seen").not.toBeNull();
-  expect(p.runningSeen).toBe(true);
-  expect(p.textShrinks, "the stream's text only grows").toBe(0);
+  expect(probe.switchedAt, "the switch frame was seen").not.toBeNull();
+  expect(probe.runningSeen).toBe(true);
+  expect(probe.textRewrites, "every frame's reply text extends the previous frame's").toBe(0);
   expect((await scrollState(panel)).fromBottom).toBeLessThanOrEqual(BOTTOM_SLACK_PX);
 
-  // Seq continuity: the persisted deltas of the last turn are contiguous.
+  // Seq continuity: the thread's persisted seqs have no gap, and the reply the page ended with
+  // is exactly the text of the persisted deltas (nothing dropped, nothing doubled).
+  const rows = persistedRows(launched.dataDir, threadId);
+  const gaps = rows.filter((r, i) => i > 0 && r.seq !== rows[i - 1]!.seq + 1).length;
+  const lastTurn = rows.filter((r) => r.turnId === rows.at(-1)!.turnId);
+  const persistedText = lastTurn
+    .filter((r) => r.type === "text-delta")
+    .map((r) => r.text)
+    .join("")
+    .replace(/\s+/g, "");
+  expect(gaps, "no seq gap in the persisted thread").toBe(0);
+  expect(persistedText.length).toBeGreaterThan(0);
+  expect(probe.finalText).toBe(persistedText);
+
   const metrics = {
-    VIRTUALIZE_SWITCH_LONG_TASK_MAX_MS: p.longTaskMaxMs,
-    VIRTUALIZE_SWITCH_SCROLL_JUMP_PX: p.maxBottomMovePx,
-    VIRTUALIZE_SWITCH_RUNNING_REMOUNTS: p.runningRemounts,
-    VIRTUALIZE_SWITCH_FINISHED_REMOUNTS: p.finishedRemounts,
+    VIRTUALIZE_SWITCH_LONG_TASK_MAX_MS: probe.longTaskMaxMs,
+    VIRTUALIZE_SWITCH_SCROLL_JUMP_PX: probe.maxBottomMovePx,
+    VIRTUALIZE_SWITCH_RUNNING_REMOUNTS: probe.runningRemounts,
+    VIRTUALIZE_SWITCH_FINISHED_REMOUNTS: probe.finishedRemounts,
   };
-  const budgets = {
-    VIRTUALIZE_SWITCH_LONG_TASK_MAX_MS,
-    VIRTUALIZE_SWITCH_SCROLL_JUMP_PX,
-    VIRTUALIZE_SWITCH_RUNNING_REMOUNTS,
-    VIRTUALIZE_SWITCH_FINISHED_REMOUNTS: 0,
-  };
+  const budgets = switchBudgets(Object.keys(metrics));
   writePerf(t, metrics, budgets);
-  evidence(t, { test: t, probe: p, metrics, budgets });
+  evidence(t, {
+    test: t,
+    reshowFirst: reshow,
+    note: "The running turn is born in the flip commit (a thread runs one turn at a time and the turn count includes it), so runningRemounts proves its stability after the flip; finishedRemounts proves the turns mounted BEFORE the flip keep their nodes.",
+    probe: { ...probe, finalText: `${probe.finalText.length} chars` },
+    persisted: { rows: rows.length, gaps, textChars: persistedText.length },
+    metrics,
+    budgets,
+  });
   for (const [name, value] of Object.entries(metrics))
-    expect.soft(value, `${name} = ${value}`).toBeLessThanOrEqual(budgets[name as keyof typeof budgets]);
-});
+    expect.soft(value, `${name} = ${value}`).toBeLessThanOrEqual(budgets[name]!);
+}
+
+test("minors-virtualize-switch-no-hitch", () => crossSwitch("minors-virtualize-switch-no-hitch", false));
+test("minors-virtualize-switch-after-reshow", () => crossSwitch("minors-virtualize-switch-after-reshow", true));
 
 /** Merges this test's metrics into `artifacts/phase-8/perf.json`. */
 function writePerf(test: string, values: Record<string, number>, budgets: Record<string, number>): void {
@@ -423,7 +522,7 @@ function writePerf(test: string, values: Record<string, number>, budgets: Record
   before[test] = {
     recordedAt: new Date().toISOString(),
     metrics: Object.fromEntries(
-      Object.entries(budgets).map(([k, budget]) => [k, { value: values[k], budget, ok: (values[k] ?? Infinity) <= budget }]),
+      Object.entries(budgets).map(([k, budget]) => [k, { value: values[k], budget, ok: (values[k] ?? Infinity) <= budget, hard: true }]),
     ),
   };
   writeFileSync(file, JSON.stringify(before, null, 2) + "\n");
@@ -452,5 +551,11 @@ test("minors-react-virtual-pinned", async () => {
     expect(r.specifier).toBe(REACT_VIRTUAL_PIN);
     expect(r.version).toBe(REACT_VIRTUAL_PIN);
   }
-  evidence(t, { test: t, pin: REACT_VIRTUAL_PIN, manifest: manifest.dependencies?.[REACT_VIRTUAL], lockEntries: entries, importers: resolved });
+  // The `packages:` and the `snapshots:` section each list the one resolution.
+  const coreEntries = [...new Set([...lock.matchAll(/^ {2}'?@tanstack\/virtual-core@([^':\s(]+)'?:/gm)].map((m) => m[1]!))];
+  expect(coreEntries, "exactly one virtual-core in the tree").toEqual([VIRTUAL_CORE_RESOLVED]);
+  const coreUsers = [...lock.matchAll(/'@tanstack\/virtual-core': ([^\s\n]+)/g)].map((m) => m[1]!);
+  expect(coreUsers.length).toBeGreaterThanOrEqual(1);
+  for (const v of coreUsers) expect(v, `${VIRTUAL_CORE} as resolved for react-virtual`).toBe(VIRTUAL_CORE_RESOLVED);
+  evidence(t, { test: t, virtualCore: { package: VIRTUAL_CORE, resolved: coreEntries, users: coreUsers }, pin: REACT_VIRTUAL_PIN, manifest: manifest.dependencies?.[REACT_VIRTUAL], lockEntries: entries, importers: resolved });
 });

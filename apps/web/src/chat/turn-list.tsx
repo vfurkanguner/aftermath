@@ -129,6 +129,8 @@ type ListProps = {
 function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: ListProps) {
   const virtualRef = useRef(virtual);
   virtualRef.current = virtual;
+  const turnsRef = useRef(turns);
+  turnsRef.current = turns;
   const listRef = useRef<HTMLDivElement>(null);
   const count = turns.length;
   // On the first commit the list's layout effects run before the scroll element's ref is
@@ -269,15 +271,63 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
     if (virtualRef.current && settleUntil.current > 0 && followingBottom()) pin();
   });
 
+  // The flip from flow to virtual (the 40th turn): the turns mounted in flow were measured at
+  // whatever size they had rendered, a never-reached one at its `content-visibility` placeholder,
+  // and virtual mode renders them in full, so a reader following the bottom is pinned there
+  // at once and for the remeasure burst that follows, never left to the smooth follow.
+  const wasVirtual = useRef(virtual);
+  useLayoutEffect(() => {
+    const flipped = virtual && !wasVirtual.current;
+    wasVirtual.current = virtual;
+    // The send that makes the 40th turn starts the smooth follow, so `isAtBottom` may already be
+    // false here: a reader who has not escaped the lock is following the bottom all the same.
+    if (!flipped || !visible || ctx.state.escapedFromLock) return;
+    pin();
+    settle();
+    guardFlipFollow();
+  });
+  // Re-laying the list out at the flip lowers `scrollHeight` for a moment, and the clamped scroll
+  // reads to `use-stick-to-bottom` as the reader scrolling up: it would drop the follow and the
+  // stream would grow below the view (measured: 36 px more below the bottom every line). For
+  // `SETTLE_MAX_MS` (and while a turn streams after it) the lock is kept and the bottom re-pinned each frame, unless the reader
+  // themselves wheels, touches, clicks or presses a key.
+  const flipGuard = useRef<(() => void) | null>(null);
+  useEffect(() => () => flipGuard.current?.(), []);
+  function guardFlipFollow(): void {
+    flipGuard.current?.();
+    const el = scrollElement();
+    if (el === null) return;
+    const until = performance.now() + SETTLE_MAX_MS;
+    let frame = 0;
+    const readerInput = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+    const stop = (): void => {
+      cancelAnimationFrame(frame);
+      for (const type of readerInput) el.removeEventListener(type, stop);
+      flipGuard.current = null;
+    };
+    for (const type of readerInput) el.addEventListener(type, stop, { passive: true });
+    flipGuard.current = stop;
+    const tick = (): void => {
+      // Past the settle window the guard lasts while a turn streams: the library does not take
+      // the follow back on its own after the flip (measured: it stayed dropped to the end).
+      if (performance.now() >= until && turnsRef.current.at(-1)?.state !== "running") return stop();
+      ctx.state.escapedFromLock = false;
+      pin();
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+  }
+
   useReshow(ctx, visible, kept, (restored) => {
-    // Following the bottom on a re-show of a list in flow is left to `use-stick-to-bottom`.
-    if (!virtualRef.current) return;
-    // Detaching the panel made the virtualizer drop its size observers for the mounted turns;
-    // the same nodes are still mounted, so they are observed (and measured) again.
+    // Detaching the panel made the virtualizer drop its size observers for the mounted turns,
+    // in flow mode as well (it runs in both); the same nodes are still mounted, so they are
+    // observed (and measured) again, or their sizes would go stale before the switch.
     const list = listRef.current;
     if (list !== null)
       for (const node of list.querySelectorAll<HTMLElement>(":scope > [data-index]"))
         virtualizer.measureElement(node);
+    // Following the bottom on a re-show of a list in flow is left to `use-stick-to-bottom`.
+    if (!virtualRef.current) return;
     if (!restored) {
       toBottom(scrollElement());
       settle();

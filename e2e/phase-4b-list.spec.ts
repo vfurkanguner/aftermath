@@ -406,14 +406,14 @@ test("short-thread-not-virtualized", async () => {
   const { page, panel } = await openSeeded(SHORT_THREAD_TURNS);
   await expect(panel.getByTestId("message-assistant")).toHaveCount(SHORT_THREAD_TURNS);
   await expect(panel.getByTestId("message-user")).toHaveCount(SHORT_THREAD_TURNS);
-  await expect(panel.locator("[data-index]")).toHaveCount(0);
+  await expect(panel.locator("[data-virtual-turns] [data-index]")).toHaveCount(0);
   await expect(panel.locator("[data-virtual-turns]")).toHaveCount(0);
   await screenshot(page, "short-thread-not-virtualized", "opened");
   evidence("short-thread-not-virtualized", {
     test: "short-thread-not-virtualized",
     seededTurns: SHORT_THREAD_TURNS,
     replies: await panel.getByTestId("message-assistant").count(),
-    virtualItems: await panel.locator("[data-index]").count(),
+    virtualItems: await panel.locator("[data-virtual-turns] [data-index]").count(),
   });
 });
 
