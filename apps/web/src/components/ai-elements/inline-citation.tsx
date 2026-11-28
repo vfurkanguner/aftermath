@@ -53,6 +53,15 @@ export const InlineCitationCard = (props: InlineCitationCardProps) => (
   <HoverCard closeDelay={0} openDelay={0} {...props} />
 );
 
+/** The source's hostname; a source that is not a URL is shown as its raw text. */
+const sourceLabel = (source: string): string => {
+  try {
+    return new URL(source).hostname || source;
+  } catch {
+    return source;
+  }
+};
+
 export type InlineCitationCardTriggerProps = ComponentProps<typeof Badge> & {
   sources: string[];
 };
@@ -70,7 +79,7 @@ export const InlineCitationCardTrigger = ({
     >
       {sources[0] ? (
         <>
-          {new URL(sources[0]).hostname}{" "}
+          {sourceLabel(sources[0])}{" "}
           {sources.length > 1 && `+${sources.length - 1}`}
         </>
       ) : (
