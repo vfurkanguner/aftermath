@@ -33,6 +33,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { serverRuntimeChunks } from "./check-externals.mjs";
 
 export const STAGE_DIR = "apps/desktop/.stage";
 export const RELEASE_DIR = "apps/desktop/release";
@@ -101,7 +102,13 @@ const DIST_INPUTS = {
 const BUILD_STAMP = "node_modules/.cache/aftermath/dist-build-stamp.json";
 /** File names that never affect a build (Finder metadata). */
 const IGNORED_INPUT_NAMES = new Set([".DS_Store"]);
-export const SERVER_CHUNK = /^(main|boot-[\w-]+)\.js$/;
+// The server chunks the app ships are defined once, in check-externals.mjs (A-I1).
+export { serverRuntimeChunks };
+/**
+ * Paths whose changes never make a build "dirty": run artifacts and the agents' ledgers. The one
+ * definition, shared by the build stamp, the E2E stale guard and the E2E index.
+ */
+export const DIRTY_EXCLUDES = ["e2e/artifacts", "e2e/test-results", ".superpowers"];
 /** Mach-O: 64-bit little-endian magic and the arm64 CPU type; fat (universal) magic. */
 const MH_MAGIC_64_LE = 0xfeedfacf;
 const CPU_TYPE_ARM64 = 0x0100000c;
@@ -250,7 +257,7 @@ const writeBuildStamp = (inputsBefore) => {
  * inputs as they are now: an edited, added or deleted input, or a dist rebuilt or copied by
  * anything else, fails. Content hashes, so mtimes (cp -p, tar, touch) do not matter.
  */
-const checkDistFresh = () => {
+export const checkDistFresh = () => {
   const stampPath = abs(BUILD_STAMP);
   if (!existsSync(stampPath)) fail(`no build stamp at ${BUILD_STAMP}: run without --skip-build`);
   const stamp = JSON.parse(readFileSync(stampPath, "utf8"));
@@ -263,12 +270,17 @@ const checkDistFresh = () => {
   ok("fresh dist", Object.entries(DIST_INPUTS).map(([n, { dist }]) => `${dist} (${n} inputs ${inputs[n].slice(0, 12)})`).join(", "));
 };
 
+/** The one definition of a dirty work tree: any change outside `DIRTY_EXCLUDES`. */
+export const worktreeDirty = () => {
+  const status = capture("git", ["status", "--porcelain", "--", ".", ...DIRTY_EXCLUDES.map((p) => `:!${p}`)]);
+  if (status.status !== 0) fail(`git status --porcelain: ${status.stderr}`);
+  return status.stdout.trim().length > 0;
+};
+
 const gitStamp = () => {
   const head = capture("git", ["rev-parse", "HEAD"]);
   if (head.status !== 0) fail(`git rev-parse HEAD: ${head.stderr}`);
-  const status = capture("git", ["status", "--porcelain"]);
-  if (status.status !== 0) fail(`git status --porcelain: ${status.stderr}`);
-  return { commit: head.stdout.trim(), dirty: status.stdout.trim().length > 0 };
+  return { commit: head.stdout.trim(), dirty: worktreeDirty() };
 };
 
 const stagePayload = (stage) => {
@@ -283,9 +295,17 @@ const stagePayload = (stage) => {
 
   const serverDist = join(stage, "packages/server/dist");
   mkdirSync(serverDist, { recursive: true });
-  const chunks = readdirSync(abs("packages/server/dist")).filter((f) => SERVER_CHUNK.test(f)).sort();
+  let chunks;
+  try {
+    chunks = serverRuntimeChunks(abs("packages/server/dist"));
+  } catch (error) {
+    fail(error instanceof Error ? error.message : String(error));
+  }
   if (!chunks.includes("main.js") || chunks.length < 2) fail(`server dist has no main.js + boot chunk: ${chunks}`);
-  for (const chunk of chunks) cpSync(abs(`packages/server/dist/${chunk}`), join(serverDist, chunk));
+  for (const chunk of chunks) {
+    mkdirSync(dirname(join(serverDist, chunk)), { recursive: true });
+    cpSync(abs(`packages/server/dist/${chunk}`), join(serverDist, chunk));
+  }
 
   for (const file of listFiles(stage)) {
     if (file.endsWith(".map")) fail(`a source map was staged: ${file}`);

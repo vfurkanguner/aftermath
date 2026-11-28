@@ -22,7 +22,8 @@
 // later reassignment (`let q; q = require`) or through an object property is not followed;
 // rolldown/vite output uses `createRequire(import.meta.url)(…)`, which is.
 //
-// Server (`main.js`, `boot-*.js`; never `standalone.js`) — exits 1 and names the offender when:
+// Server (`main.js` and every chunk it reaches through relative imports, `serverRuntimeChunks`;
+// never `standalone.js`) — exits 1 when a relative import does not resolve inside the dist, or and names the offender when:
 //   - a bare import is not a declared `dependency`;
 //   - a bare import is not in RUNTIME_EXTERNALS (the bundle grew an external);
 //   - a RUNTIME_EXTERNALS name is never imported (the list is stale);
@@ -31,17 +32,17 @@
 // Desktop (`main.js`, `preload.cjs`), when given: any bare import other than DESKTOP_EXTERNALS
 // fails, because the packaged app has no node_modules beside the desktop code.
 // Node builtins (`node:x` or a bare builtin name) are always allowed.
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { builtinModules, createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 /** The only bare imports the server bundle may keep. */
 export const RUNTIME_EXTERNALS = ["@anthropic-ai/claude-agent-sdk", "node-pty", "file-type", "ws"];
 /** `@anthropic-ai/claude-agent-sdk`'s peer dependencies: declared, never imported by the bundle. */
 export const RUNTIME_PEERS = ["zod", "@anthropic-ai/sdk", "@modelcontextprotocol/sdk"];
-/** The server chunks the packaged app loads. */
-export const RUNTIME_CHUNK = /^(main|boot-[\w-]+)\.js$/;
+/** The server entry the packaged app loads; every chunk it ships is what this file reaches. */
+export const SERVER_ENTRY = "main.js";
 /** The desktop files the packaged app loads. */
 export const DESKTOP_FILES = ["main.js", "preload.cjs"];
 /** The only bare import the desktop code may keep: Electron provides it. */
@@ -61,6 +62,7 @@ const ts = createRequire(join(root, "package.json"))("typescript");
 const builtins = new Set(builtinModules);
 
 const isBare = (spec) => !spec.startsWith(".") && !spec.startsWith("/") && !spec.startsWith("node:");
+const isRelative = (spec) => spec.startsWith("./") || spec.startsWith("../");
 const packageName = (spec) => {
   const parts = spec.split("/");
   return spec.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0];
@@ -151,7 +153,9 @@ export const importsOf = (file) => {
 
   const names = new Set();
   const dynamic = [];
+  const relativeSpecs = new Set();
   const add = (spec) => {
+    if (isRelative(spec)) relativeSpecs.add(spec);
     if (!isBare(spec)) return;
     const name = packageName(spec);
     if (!builtins.has(name)) names.add(name);
@@ -174,13 +178,46 @@ export const importsOf = (file) => {
     ts.forEachChild(node, visit);
   };
   visit(sf);
-  return { names, dynamic };
+  return { names, dynamic, relative: relativeSpecs };
+};
+
+/**
+ * The one definition of which server chunks the packaged app ships (A-I1): `main.js` and every
+ * file it reaches through relative imports (static, re-export or `import("./x.js")`), followed
+ * transitively and parsed with the same binder as the externals check. Paths are relative to
+ * `distDir`, `/`-separated and sorted. Throws when a relative import does not resolve to a file
+ * inside `distDir`, so a new lazy chunk can never be left out of the app silently.
+ */
+export const serverRuntimeChunks = (distDir) => {
+  const root = resolve(distDir);
+  const seen = new Set();
+  const queue = [SERVER_ENTRY];
+  while (queue.length > 0) {
+    const file = queue.shift();
+    if (seen.has(file)) continue;
+    const path = join(root, file);
+    if (!existsSync(path)) throw new Error(`server chunk ${file} (imported in ${distDir}) does not exist`);
+    seen.add(file);
+    for (const spec of importsOf(path).relative) {
+      const target = posix.normalize(posix.join(posix.dirname(file), spec));
+      const inside = relative(root, join(root, target));
+      if (inside.startsWith("..") || inside.split(sep).join("/") !== target) {
+        throw new Error(`server ${file} imports ${spec}, which resolves outside ${distDir}`);
+      }
+      queue.push(target);
+    }
+  }
+  return [...seen].sort();
 };
 
 export const checkExternals = (distDir, packageJsonPath, desktopDistDir) => {
-  const chunks = readdirSync(distDir).filter((f) => RUNTIME_CHUNK.test(f)).sort();
   const problems = [];
-  if (!chunks.includes("main.js")) problems.push(`no main.js in ${distDir}`);
+  let chunks = [];
+  try {
+    chunks = serverRuntimeChunks(distDir);
+  } catch (error) {
+    problems.push(error instanceof Error ? error.message : String(error));
+  }
 
   const imported = new Set();
   for (const chunk of chunks) {
