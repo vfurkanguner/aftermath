@@ -13,6 +13,8 @@ const phasesFile = join(dirname(fileURLToPath(import.meta.url)), "phases.json");
 const { phases, live: LIVE_PHASE } = JSON.parse(readFileSync(phasesFile, "utf8")) as { phases: string[]; live: string };
 export const PHASES: readonly string[] = phases;
 
+/** HEAD as `assertPackageFresh` saw it at the start of the run (read by phase 8's bundle-layout). */
+export const SETUP_HEAD_ENV = "E2E_SETUP_HEAD";
 const STALE_MESSAGE = "package is stale: run vp run package";
 /** Specs that launch the probe app. */
 const PROBE_SPEC = /phase-8-packaged|live-/;
@@ -32,6 +34,9 @@ export function assertPackageFresh(): void {
   const stamp = shippedStamp();
   const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoRoot, encoding: "utf8" }).trim();
   if (stamp.commit !== head) throw new Error(`${STALE_MESSAGE} (stamped commit ${stamp.commit} is not HEAD ${head})`);
+  // The commit the guard accepted, for tests that compare against it: HEAD may move mid-run
+  // (other agents commit), the package under test does not. Workers inherit this env.
+  process.env[SETUP_HEAD_ENV] = head;
   const now = currentDistHashes();
   for (const part of ["main", "preload", "server", "web"] as const) {
     if (stamp.distSha256[part] !== now[part]) throw new Error(`${STALE_MESSAGE} (${part} differs from the build output)`);

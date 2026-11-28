@@ -279,6 +279,41 @@ export async function expectConnected(page: Page, ms = CONNECT_TIMEOUT_MS): Prom
 /** loadavg now: the run's conditions, never a path. */
 export const loadNow = (): number[] => loadavg().map((v) => Math.round(v * 100) / 100);
 
+export type MachineLoad = { loadavg1: number; otherE2eRuns: number; packageBuilds: number; otherElectronApps: number };
+const E2E_RUN = /node .*e2e\/run\.mjs/;
+const PACKAGE_BUILD = /scripts\/package\.mjs|electron-builder|vp run (package|build)/;
+const ELECTRON_MAIN = /\.app\/Contents\/MacOS\/[^/]+$|\.app\/Contents\/MacOS\/\S+ /;
+
+/**
+ * The machine around a measurement: 1-minute load, E2E runs other than this one (this worker's
+ * own run.mjs is an ancestor and is not counted), package builds, and Electron app main
+ * processes outside this run. Counts only: no command line leaves this function.
+ */
+export function machineLoad(): MachineLoad {
+  const rows = psAll();
+  // This run: the nearest run.mjs above this worker, and everything below it.
+  const ancestors = new Set<number>();
+  let runRoot = process.pid;
+  for (let pid = process.pid; pid > 1; ) {
+    ancestors.add(pid);
+    const row = rows.find((r) => r.pid === pid);
+    if (row === undefined) break;
+    if (E2E_RUN.test(row.command)) {
+      runRoot = pid;
+      break;
+    }
+    pid = row.ppid;
+  }
+  const mine = new Set(descendantsOf(runRoot, rows).map((r) => r.pid));
+  const others = rows.filter((r) => !ancestors.has(r.pid) && !mine.has(r.pid));
+  return {
+    loadavg1: loadNow()[0] ?? 0,
+    otherE2eRuns: others.filter((r) => E2E_RUN.test(r.command)).length,
+    packageBuilds: others.filter((r) => PACKAGE_BUILD.test(r.command)).length,
+    otherElectronApps: others.filter((r) => ELECTRON_MAIN.test(r.command) && !/--type=/.test(r.command) && /Electron|Aftermath/.test(r.command)).length,
+  };
+}
+
 // ---------------------------------------------------------------- perf.json
 
 /** `ok` overrides the judgement (a hard-kill miss records its measured time with `ok: false`). */

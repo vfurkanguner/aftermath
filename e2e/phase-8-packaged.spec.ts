@@ -28,6 +28,7 @@ import { extractFile, getRawHeader, listPackage } from "@electron/asar";
 import { FuseState, FuseV1Options, getCurrentFuseWire } from "@electron/fuses";
 import { chromium, expect, test, type Browser, type Page } from "@playwright/test";
 import { ENTITLEMENTS, postChecks } from "../scripts/package.mjs";
+import { SETUP_HEAD_ENV } from "./helpers/global-setup";
 import { E2E_HIDDEN_ENV, launchApp, makeTempHome, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
 import {
   COLD_LAUNCHES,
@@ -41,6 +42,8 @@ import {
   launchTimes,
   onScreenWindowsOf,
   loadNow,
+  machineLoad,
+  type MachineLoad,
   medianOf,
   PACKAGED_COLD_CONNECTED_MAX_MS,
   PACKAGED_CONNECTED_MAX_MS,
@@ -150,7 +153,6 @@ const CODESIGN = "/usr/bin/codesign";
 const SPCTL = "/usr/sbin/spctl";
 const XATTR = "/usr/bin/xattr";
 const DU = "/usr/bin/du";
-const GIT = "git";
 const PHASE_4B_STARTUP = join(artifactDirOf("phase-4b"), "perf-startup.json");
 
 /** The runtime externals and their peers, as the server imports them (Global Constraints). */
@@ -238,7 +240,6 @@ async function waitForOutput(launched: Launched, re: RegExp | string, ms = LOG_T
 const shippedStamp = (): BuildStamp =>
   (JSON.parse(extractFile(SHIPPED_ASAR, "package.json").toString("utf8")) as { aftermathBuild: BuildStamp }).aftermathBuild;
 
-const gitHead = (): string => execFileSync(GIT, ["rev-parse", "HEAD"], { cwd: repoRoot, encoding: "utf8" }).trim();
 
 /** Every migration id this build knows, read from the server's migration record. */
 function migrationIds(): number[] {
@@ -435,9 +436,12 @@ test("bundle-layout", async () => {
   await postChecks(stageStamp, fuseTable);
   postChecksPassed = true;
 
+  // HEAD as the stale guard saw it at global-setup: other agents may commit while the run goes on,
+  // and the package under test is the one the guard accepted.
   const stamp = shippedStamp();
-  const head = gitHead();
-  expect(stamp.commit, "the asar stamp's commit is HEAD").toBe(head);
+  const head = process.env[SETUP_HEAD_ENV];
+  expect(head, "global-setup did not record the HEAD it accepted").toMatch(/^[0-9a-f]{40}$/);
+  expect(stamp.commit, "the asar stamp's commit is the run's HEAD").toBe(head);
 
   const entries = listPackage(SHIPPED_ASAR, { isPack: false });
   const sdkPlatforms = entries.filter((p) => SDK_PLATFORM_PACKAGE.test(p));
@@ -460,6 +464,7 @@ test("bundle-layout", async () => {
   evidence(t, {
     postChecksPassed,
     stampCommitIsHead: stamp.commit === head,
+    headIsTheRunsAcceptedHead: true,
     stampDirty: stamp.dirty,
     stampEqualsStage: JSON.stringify(stamp) === JSON.stringify(stageStamp),
     asarEntries: entries.length,
@@ -1281,13 +1286,17 @@ test("packaged-startup", async () => {
   test.setTimeout(STARTUP_TEST_TIMEOUT_MS);
   const t = "packaged-startup";
   const loadStart = loadNow();
-  type Times = { connectedMs: number; fcpMs: number | null };
+  // Every launch records the machine's state around it (load and concurrent E2E runs / package
+  // builds / other Electron apps), so a miss under someone else's load is visible as such.
+  type Times = { connectedMs: number; fcpMs: number | null; before: MachineLoad; after: MachineLoad };
   const measure = async (dataDir?: string): Promise<Times> => {
+    const before = machineLoad();
     const launched = track(await launchProbe({}, dataDir === undefined ? {} : { dataDir }));
     const times = await launchTimes(launched);
+    const after = machineLoad();
     await expectProbeHidden(launched);
     await launched.app.close();
-    return times;
+    return { ...times, before, after };
   };
 
   // One HOME with seeded data (a project), and the idle calibration on it.
@@ -1344,6 +1353,10 @@ test("packaged-startup", async () => {
     env: { ...perfEnv(), ...conditions },
     conditions: {
       loadavgStart: loadStart,
+      busiestLaunch: [...warm, ...cold].reduce((m, x) => Math.max(m, x.before.loadavg1, x.after.loadavg1), 0),
+      launchesWithConcurrentRunsOrBuilds: [...warm, ...cold].filter(
+        (x) => x.before.otherE2eRuns + x.before.packageBuilds + x.after.otherE2eRuns + x.after.packageBuilds > 0,
+      ).length,
       loadavgEnd: loadNow(),
       idleFrameP50Ms: medianOf(calibrations, (c) => c.frameP50Ms),
       idleFrameP95Ms: medianOf(calibrations, (c) => c.frameP95Ms),
