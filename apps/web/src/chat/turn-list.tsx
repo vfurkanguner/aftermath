@@ -193,8 +193,24 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
   // Virtual mode sizes a wrapper only once its content has rendered (see `TURN_MEASURED_ATTR`).
   // A skipped one keeps the size the virtualizer already holds, unless that is the browser's
   // placeholder (a turn that never rendered): it is then given the mean of the turns truly
-  // measured so far, and its own size once it is promoted. Flow mode measures as ever.
-  const measuredSizes = useRef({ sum: 0, count: 0 });
+  // measured so far, and its own size once it is promoted. Flow mode measures as ever. The mean
+  // is over turns, not over measurements: each mounted wrapper counts once with its latest size
+  // (a streaming turn resized hundreds of times would otherwise dominate it), and a wrapper that
+  // has unmounted no longer counts.
+  const measuredSizes = useRef(new Map<string, { size: number; node: WeakRef<HTMLElement> }>());
+  const meanMeasured = (): number | null => {
+    let sum = 0;
+    let count = 0;
+    for (const [key, entry] of measuredSizes.current) {
+      if (entry.node.deref()?.isConnected !== true) {
+        measuredSizes.current.delete(key);
+        continue;
+      }
+      sum += entry.size;
+      count += 1;
+    }
+    return count > 0 ? Math.round(sum / count) : null;
+  };
   const isPlaceholder = (el: HTMLElement): boolean => {
     const turn = el.querySelector("[data-turn-state]");
     const content = turn?.firstElementChild;
@@ -213,22 +229,18 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
     ): number => {
       const unpromoted = virtualRef.current && !el.hasAttribute(TURN_MEASURED_ATTR);
       const placeholder = isPlaceholder(el);
-      const stats = measuredSizes.current;
       if (unpromoted) {
         const index = Number(el.getAttribute("data-index"));
-        if (placeholder)
-          return stats.count > 0 ? Math.round(stats.sum / stats.count) : ESTIMATED_TURN_PX;
+        if (placeholder) return meanMeasured() ?? ESTIMATED_TURN_PX;
         return instance.measurementsCache[index]?.size ?? ESTIMATED_TURN_PX;
       }
       const box = entry?.borderBoxSize?.[0];
       const size = Math.round(box !== undefined ? box.blockSize : el.getBoundingClientRect().height);
-      if (!placeholder) {
-        stats.sum += size;
-        stats.count += 1;
-      }
+      const key = el.getAttribute("data-turn-key");
+      if (!placeholder && key !== null) measuredSizes.current.set(key, { size, node: new WeakRef(el) });
       return size;
     },
-    // `isPlaceholder` closes over nothing that changes.
+    // `isPlaceholder` and `meanMeasured` close over nothing that changes.
     // oxlint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
@@ -395,8 +407,11 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
     const tick = (): void => {
       if (!visibleRef.current) return stop("hidden");
       if (!el.isConnected || scrollElement() !== el) return stop("detached");
-      // Moved up while the list did not shrink: not ours, not a re-layout.
-      if (el.scrollTop < lastTop - GUARD_RELEASE_UP_PX && el.scrollHeight >= lastHeight) return stop("scroll-up");
+      // Moved up by more than the list shrank: not ours, not a re-layout. A shrink (the running
+      // turn's transient loader row) excuses only its own height, so a programmatic scroll up
+      // that lands in such a frame still releases.
+      const shrunk = Math.max(0, lastHeight - el.scrollHeight);
+      if (el.scrollTop < lastTop - shrunk - GUARD_RELEASE_UP_PX) return stop("scroll-up");
       // Past the settle window the guard lasts while a turn streams: the library does not take
       // the follow back on its own after the flip (measured: it stayed dropped to the end).
       if (performance.now() >= until && turnsRef.current.at(-1)?.state !== "running") return stop("settled");
