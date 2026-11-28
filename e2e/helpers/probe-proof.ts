@@ -32,6 +32,8 @@ import {
  *    the requested options were recorded; the WindowServer lists no on-screen window of the pid;
  *    no Dock tile (`app.dock.isVisible()` false, LaunchServices type not `Foreground`); and the
  *    frontmost app is the one that was frontmost before the launch. Checked at once and after a settle.
+ * Every stage also requires the hider's `Notification` to be the recording no-op (phase 9, A2): the
+ * packaged app posts real notifications while its window is hidden, so none may reach Notification Center.
  */
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -79,7 +81,14 @@ async function frontmost(): Promise<number | null> {
   return frontmostPid();
 }
 
-export type HiderReport = { installed: boolean; redirected: number; windows: number; exitedBeforeWindow?: boolean };
+export type HiderReport = {
+  installed: boolean;
+  redirected: number;
+  windows: number;
+  exitedBeforeWindow?: boolean;
+  /** Phase 9 (A2): the shim's `Notification` is the recording no-op, so nothing reaches Notification Center. */
+  notificationShimmed?: boolean;
+};
 
 /**
  * Stage 1b: the probe with no lock holder and the report env set. The hider exits the process the
@@ -148,14 +157,27 @@ export async function proveProbeHiding(): Promise<HidingProof> {
     const guardedHome = join(scratch, "guarded-home");
     mkdirSync(guardedHome, { recursive: true });
     const guarded = await guardedHiderCheck(guardedHome, scratch);
-    if (!guarded.report.installed || guarded.report.redirected < 1 || guarded.report.windows !== 0 || !guarded.refused) {
+    if (
+      !guarded.report.installed ||
+      guarded.report.redirected < 1 ||
+      guarded.report.windows !== 0 ||
+      guarded.report.notificationShimmed !== true ||
+      !guarded.refused
+    ) {
       throw new Error(`hiding proof: the guarded stage failed (${JSON.stringify(guarded)}); no unguarded launch made`);
     }
     const exitHome = join(scratch, "exit-home");
     mkdirSync(exitHome, { recursive: true });
     const beforeWindow = await exitBeforeWindowCheck(exitHome, scratch);
     const b = beforeWindow.report;
-    if (!b.installed || b.redirected < 1 || b.windows !== 1 || b.exitedBeforeWindow !== true || beforeWindow.signal !== "SIGKILL") {
+    if (
+      !b.installed ||
+      b.redirected < 1 ||
+      b.windows !== 1 ||
+      b.exitedBeforeWindow !== true ||
+      b.notificationShimmed !== true ||
+      beforeWindow.signal !== "SIGKILL"
+    ) {
       throw new Error(`hiding proof: the exit-before-window stage failed (${JSON.stringify(beforeWindow)}); no real launch made`);
     }
 
@@ -186,6 +208,27 @@ export async function proveProbeHiding(): Promise<HidingProof> {
       const first = await sample();
       await sleep(SETTLE_MS);
       const settled = await sample();
+      // Phase 9 (A2): the app's ESM `Notification` binding is the recording no-op (the redirect above
+      // proves the binding goes through the shim; this proves what the shim exports and that it records).
+      const notification = await app.evaluate(({ Notification: RealNotification }) => {
+        const g = globalThis as unknown as {
+          __aftermathHideWindowElectron?: { Notification?: unknown };
+          __aftermathProbeNotifications?: { constructed: number; shown: unknown[] };
+        };
+        const Shimmed = g.__aftermathHideWindowElectron?.Notification as
+          | (new (options: object) => { show(): void; close(): void })
+          | undefined;
+        const log = g.__aftermathProbeNotifications;
+        if (Shimmed === undefined || log === undefined || Shimmed === (RealNotification as unknown)) {
+          return { shimmed: false, recorded: false, shownByAppAtStart: -1 };
+        }
+        const shownByAppAtStart = log.shown.length;
+        new Shimmed({ title: "hiding proof", body: "recorded, never shown", silent: true }).show();
+        return { shimmed: true, recorded: log.shown.length === shownByAppAtStart + 1, shownByAppAtStart };
+      });
+      if (!notification.shimmed || !notification.recorded) {
+        throw new Error(`hiding proof: Notification is not the recording no-op (${JSON.stringify(notification)})`);
+      }
       const ok = [first, settled].every(
         (s) =>
           s.exists &&
@@ -208,7 +251,14 @@ export async function proveProbeHiding(): Promise<HidingProof> {
       writeFileSync(
         PROBE_HIDING_PROOF,
         JSON.stringify(
-          { ...proof, guarded, beforeWindow, dock: { visible: settled.dockVisible, applicationType: settled.applicationType }, frontmostUnchanged: true },
+          {
+            ...proof,
+            guarded,
+            beforeWindow,
+            dock: { visible: settled.dockVisible, applicationType: settled.applicationType },
+            frontmostUnchanged: true,
+            notification,
+          },
           null,
           2,
         ) + "\n",
