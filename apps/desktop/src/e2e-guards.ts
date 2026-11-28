@@ -33,7 +33,11 @@ const fail = (kind: string, error: unknown): void => {
   app.exit(EXIT_CODE);
 };
 
+let installed = false;
+
 export function installE2eGuards(): void {
+  if (installed) return;
+  installed = true;
   process.on("uncaughtException", (error) => fail("uncaught exception", error));
   process.on("unhandledRejection", (reason) => fail("unhandled rejection", reason));
   const blocked: Blocked = [];
@@ -62,3 +66,11 @@ export function installE2eGuards(): void {
   shell.showItemInFolder = noop("shell.showItemInFolder", () => undefined);
   app.focus = noop("app.focus", () => undefined);
 }
+
+/**
+ * Installed when this module is evaluated: `main.ts` imports it first, and the bundle evaluates
+ * modules in import order, so the guards are in place before any other module (bundled `effect`
+ * and contracts included) runs a line. The same test as `window.ts` `e2eHidden()`, inlined: this
+ * module imports nothing of the app.
+ */
+if (!app.isPackaged && process.env.AFTERMATH_E2E_HIDDEN === "1") installE2eGuards();

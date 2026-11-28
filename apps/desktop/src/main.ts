@@ -1,13 +1,15 @@
+// First import: in E2E hidden mode it installs the crash and dialog guards while it is evaluated,
+// before any module below (bundled dependencies included) runs, so an import-time throw is caught.
+import { installE2eGuards } from "./e2e-guards.js";
 import { app, type BrowserWindow } from "electron";
 import { superviseServer, type SupervisedServer } from "./server-process.js";
 import { installAppMenu } from "./menu.js";
 import { resolveProfile } from "./profile.js";
 import { announceWindowState, installNotifier } from "./notify.js";
 import { e2eHidden, openWindow, showError, STOPPED_TITLE, watchWindowState } from "./window.js";
-import { installE2eGuards } from "./e2e-guards.js";
 
 // E2E hidden mode: no native alert, dialog or OS hand-off may reach the screen, even on a failure
-// path. First of all, so a throw anywhere below is caught too.
+// path. Already installed by the first import; kept as the explicit, idempotent statement of it.
 if (e2eHidden()) installE2eGuards();
 
 // The profile picks the data dir, and Electron's own profile (and with it the single-instance
