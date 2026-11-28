@@ -2,7 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { type Server, createServer } from "node:http";
 import { AftermathRpcs, FILES_PATH, RPC_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { NodeHttpServer } from "@effect/platform-node";
-import { Context, Data, Duration, Effect, Exit, Layer, Scope } from "effect";
+import { Context, Duration, Effect, Exit, Layer, Scope } from "effect";
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { RpcSerialization, RpcServer } from "effect/rpc";
 import { agentRegistryLayer } from "./agents/registry.js";
@@ -10,7 +10,7 @@ import { approvalGateLayer } from "./chat/approval-gate.js";
 import { chatServiceLayer } from "./chat/chat-service.js";
 import { threadHubLayer } from "./chat/hub.js";
 import { recoverInterruptedTurns } from "./chat/recover.js";
-import { GRACEFUL_SHUTDOWN_MS, LOOPBACK_HOST, RANDOM_PORT } from "./config.js";
+import { GRACEFUL_SHUTDOWN_MS, LOOPBACK_HOST, RANDOM_PORT, ServerStartError } from "./config.js";
 import { dbLayer } from "./db/client.js";
 import { makeAppHandlers } from "./handlers/app.js";
 import { boardHandlersLayer } from "./handlers/board.js";
@@ -33,10 +33,7 @@ import { usageServiceLayer } from "./usage/usage-service.js";
 
 const HTTP_UNAUTHORIZED = 401;
 
-export class ServerStartError extends Data.TaggedError("ServerStartError")<{
-  readonly message: string;
-  readonly cause?: unknown;
-}> {}
+export { ServerStartError };
 
 export interface StartServerOptions {
   readonly token: string;
@@ -107,7 +104,11 @@ export const startServer = (
 
     const db = yield* Layer.buildWithScope(dbLayer(opts.dataDir), scope).pipe(
       Effect.mapError(
-        (cause) => new ServerStartError({ message: `database: ${cause.message}`, cause }),
+        // A refusal raised by the database layer itself (`schema-newer:`) keeps its message.
+        (cause) =>
+          cause instanceof ServerStartError
+            ? cause
+            : new ServerStartError({ message: `database: ${cause.message}`, cause }),
       ),
       Effect.tapError(() => close),
     );

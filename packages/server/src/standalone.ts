@@ -13,8 +13,10 @@ import { TOKEN_ENV } from "./config.js";
 const token = process.env[TOKEN_ENV];
 delete process.env[TOKEN_ENV];
 
+// No desktop hands this entry a profile: it is always a dev server, with the data dir from
+// `AFTERMATH_DATA_DIR` or the dev default, and the test switches read from env as before.
 runEntry(
-  { token },
+  { token, profile: "dev" },
   (message) =>
     new Promise<void>((resolve) => {
       process.stdout.write(`${JSON.stringify(message)}\n`, () => resolve());

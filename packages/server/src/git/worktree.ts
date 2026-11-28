@@ -15,6 +15,7 @@ import {
 } from "@aftermath/contracts";
 import { Effect, Semaphore } from "effect";
 import { candidates } from "../kanban/slug.js";
+import { gitBinary } from "./binary.js";
 import { gitBaseEnv } from "./env.js";
 
 /*
@@ -219,12 +220,13 @@ const runGit = (
   opts: GitOpts = {},
 ): Effect.Effect<string, GitRunError> =>
   nextSpawnTurn.pipe(
-    Effect.andThen(
+    Effect.andThen(gitBinary),
+    Effect.flatMap((git) =>
       Effect.callback<string, GitRunError>((resume, signal) => {
         const maxBuffer = opts.maxBuffer ?? GIT_MAX_BUFFER;
         const flags =
           opts.ownerAttributes === true ? GLOBAL_FLAGS : [...GLOBAL_FLAGS, ...NO_ATTRIBUTES_FILE];
-        const child = spawn("git", ["-C", dir, ...flags, ...args], {
+        const child = spawn(git, ["-C", dir, ...flags, ...args], {
           cwd: dir,
           env: opts.readOnly === true ? { ...env, GIT_OPTIONAL_LOCKS: "0" } : env,
           windowsHide: true,

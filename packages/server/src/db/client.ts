@@ -3,6 +3,7 @@ import { SqliteClient, SqliteMigrator } from "@effect/sql-sqlite-node";
 import { Effect, Layer } from "effect";
 import { Migrator, SqlClient } from "effect/sql";
 import type { SqlError } from "effect/sql/SqlError";
+import { ServerStartError } from "../config.js";
 import { migrations } from "./migrations.js";
 
 export const DB_FILE = "aftermath.db";
@@ -26,15 +27,47 @@ const connectionPragmas = Layer.effectDiscard(
   }),
 );
 
+/** effect/sql's default migrations table (`Migrator.make`'s `table`). */
+const MIGRATIONS_TABLE = "effect_sql_migrations";
+/** `fromRecord` takes a migration's id from its key's leading digits (`0008_name` is 8). */
+const MIGRATION_KEY = /^(\d+)_/;
+const SCHEMA_NEWER = "schema-newer: this data was written by a newer Aftermath";
+
+/** The highest migration id this binary knows. */
+export const KNOWN_MIGRATION_ID = Math.max(
+  ...Object.keys(migrations).map((key) => Number(MIGRATION_KEY.exec(key)?.[1] ?? 0)),
+);
+
+/**
+ * Runs before the migrator: a database whose recorded migrations go past what this binary knows
+ * was written by a newer build (a downgrade). It is never migrated or opened further. An empty
+ * database (no migrations table yet) passes, and the migrator then runs every migration.
+ */
+const schemaGuard = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const tables = yield* sql<{ readonly name: string }>`
+      SELECT name FROM sqlite_master WHERE type = 'table' AND name = ${MIGRATIONS_TABLE}`;
+    if (tables.length === 0) return;
+    const rows = yield* sql<{ readonly top: number | null }>`
+      SELECT max(migration_id) AS top FROM ${sql(MIGRATIONS_TABLE)}`;
+    const top = rows[0]?.top ?? null;
+    if (top !== null && Number(top) > KNOWN_MIGRATION_ID) {
+      return yield* Effect.fail(new ServerStartError({ message: SCHEMA_NEWER }));
+    }
+  }),
+);
+
 export const dbLayer = (
   dataDir: string,
-): Layer.Layer<SqlClient.SqlClient, SqlError | Migrator.MigrationError> => {
+): Layer.Layer<SqlClient.SqlClient, SqlError | Migrator.MigrationError | ServerStartError> => {
   const connected = Layer.provideMerge(
     connectionPragmas,
     SqliteClient.layer({ filename: join(dataDir, DB_FILE) }),
   );
+  const guarded = Layer.provideMerge(schemaGuard, connected);
   return Layer.provideMerge(
     SqliteMigrator.layer({ loader: Migrator.fromRecord(migrations) }),
-    connected,
+    guarded,
   );
 };

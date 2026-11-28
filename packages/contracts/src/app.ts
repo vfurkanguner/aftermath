@@ -38,13 +38,24 @@ export const SERVER_READY = Schema.Union([
 export type SERVER_READY = typeof SERVER_READY.Type;
 
 /**
+ * Which build a process belongs to. `packaged` is the shipped `.app`: its data lives in
+ * `Aftermath` and every test switch is inert. `dev` is an unpackaged run: its data lives in
+ * `Aftermath Dev` (or `AFTERMATH_DATA_DIR`).
+ */
+export const PROFILES = ["packaged", "dev"] as const;
+export type Profile = (typeof PROFILES)[number];
+
+/**
  * First message the desktop main sends a utilityProcess server over `parentPort`.
  * The token never travels through env or argv; `port`, when set, is bound instead
- * of a random one (a respawned server keeps its predecessor's port).
+ * of a random one (a respawned server keeps its predecessor's port). `dataDir` and
+ * `profile` win over the server's own env; a server told no profile treats itself as packaged.
  */
 export const SERVER_CONFIG = Schema.Struct({
   type: Schema.Literal("config"),
   token: Schema.String,
   port: Schema.optionalKey(Schema.Int),
+  dataDir: Schema.optionalKey(Schema.String),
+  profile: Schema.optionalKey(Schema.Literals(PROFILES)),
 });
 export type SERVER_CONFIG = typeof SERVER_CONFIG.Type;

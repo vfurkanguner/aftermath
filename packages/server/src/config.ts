@@ -1,8 +1,44 @@
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { DIAGNOSTICS_ENV } from "@aftermath/contracts";
+import { DIAGNOSTICS_ENV, PROFILES, type Profile } from "@aftermath/contracts";
+import { Data, Effect } from "effect";
 
-export const DEFAULT_DATA_DIR = join(homedir(), "Library", "Application Support", "Aftermath");
+/**
+ * A boot failure; its `message` is what the desktop's "Server failed to start" page shows.
+ * Lives here (not in `http.ts`) so the data-dir and schema checks can raise it without an
+ * import cycle; `http.ts` re-exports it.
+ */
+export class ServerStartError extends Data.TaggedError("ServerStartError")<{
+  readonly message: string;
+  readonly cause?: unknown;
+}> {}
+
+const APPLICATION_SUPPORT = join(homedir(), "Library", "Application Support");
+/** The packaged app's data dir; the desktop hands the same path over `parentPort`. */
+export const DEFAULT_DATA_DIR = join(APPLICATION_SUPPORT, "Aftermath");
+/** A dev server's default when neither the desktop nor `AFTERMATH_DATA_DIR` names one. */
+export const DEV_DEFAULT_DATA_DIR = join(APPLICATION_SUPPORT, "Aftermath Dev");
+/** Names the profile a data dir belongs to; its whole content is one of `PROFILES`. */
+export const PROFILE_MARKER = ".aftermath-profile";
+export const MARKER_MODE = 0o600;
+export const DATA_DIR_MODE = 0o700;
+/**
+ * Entries that do not make a data dir "non-empty": the desktop's Electron profile (the desktop's
+ * `ELECTRON_PROFILE_DIR`, created by Electron before the server boots) and Finder's metadata.
+ */
+const NOT_DATA_ENTRIES: ReadonlySet<string> = new Set(["electron", ".DS_Store"]);
+const ERRNO_NOT_FOUND = "ENOENT";
+const ERRNO_EXISTS = "EEXIST";
+
+export const DATA_DIR_UNMARKED = "data-dir-unmarked: this folder holds data from an older or development build";
+const DATA_DIR_MARKER_UNREADABLE = "data-dir-unmarked: this folder's profile marker cannot be read";
+const DATA_DIR_FOREIGN: Record<Profile, string> = {
+  packaged: "data-dir-foreign: this folder belongs to the installed Aftermath app",
+  dev: "data-dir-foreign: this folder belongs to a development build of Aftermath",
+};
+const DATA_DIR_CREATE_FAILED = "data-dir-create: cannot create the data folder";
+
 export const LOOPBACK_HOST = "127.0.0.1";
 export const FAIL_BOOT_FLAG = "1";
 /** Read by the standalone entry only; a utilityProcess server gets its token over parentPort. */
@@ -13,6 +49,7 @@ export const RANDOM_PORT = 0;
 /** Non-secret settings. The token never comes from here (see `Launch`). */
 export interface ServerConfig {
   readonly dataDir: string;
+  readonly profile: Profile;
   readonly version: string;
   readonly failBoot: boolean;
   /** Absolute fixtures dir of the scripted fake agent (E2E only); unset means the real SDK. */
@@ -30,16 +67,121 @@ export interface ServerConfig {
 export interface Launch {
   readonly token: string | undefined;
   readonly port?: number;
+  /** The desktop's resolved data dir; wins over `AFTERMATH_DATA_DIR`. */
+  readonly dataDir?: string;
+  /** Unset (a parent that said nothing) is treated as `packaged`: every test switch inert. */
+  readonly profile?: Profile;
 }
 
-export const readConfig = (env: NodeJS.ProcessEnv): ServerConfig => ({
-  dataDir: env.AFTERMATH_DATA_DIR || DEFAULT_DATA_DIR,
-  version: env.AFTERMATH_VERSION || "0.0.0",
-  failBoot: env.AFTERMATH_TEST_FAIL_BOOT === FAIL_BOOT_FLAG,
-  scriptedAgentDir: env.AFTERMATH_TEST_SCRIPTED_AGENT || undefined,
-  diagnostics: env[DIAGNOSTICS_ENV] === "1",
-  removeTimeoutMs: testRemoveTimeout(env),
-});
+/**
+ * The parent's `dataDir` and `profile` win over env. A packaged server ignores every test field
+ * and `AFTERMATH_DATA_DIR` whatever the env says: the desktop strips them, and this is the
+ * second line should one leak through.
+ */
+export const readConfig = (
+  env: NodeJS.ProcessEnv,
+  launch: Pick<Launch, "dataDir" | "profile"> = {},
+): ServerConfig => {
+  const profile: Profile = launch.profile ?? "packaged";
+  const version = env.AFTERMATH_VERSION || "0.0.0";
+  if (profile === "packaged") {
+    return {
+      dataDir: launch.dataDir || DEFAULT_DATA_DIR,
+      profile,
+      version,
+      failBoot: false,
+      scriptedAgentDir: undefined,
+      diagnostics: false,
+      removeTimeoutMs: undefined,
+    };
+  }
+  return {
+    dataDir: launch.dataDir || env.AFTERMATH_DATA_DIR || DEV_DEFAULT_DATA_DIR,
+    profile,
+    version,
+    failBoot: env.AFTERMATH_TEST_FAIL_BOOT === FAIL_BOOT_FLAG,
+    scriptedAgentDir: env.AFTERMATH_TEST_SCRIPTED_AGENT || undefined,
+    diagnostics: env[DIAGNOSTICS_ENV] === "1",
+    removeTimeoutMs: testRemoveTimeout(env),
+  };
+};
+
+const errnoOf = (cause: unknown): string | undefined =>
+  typeof cause === "object" && cause !== null && "code" in cause
+    ? String((cause as { code: unknown }).code)
+    : undefined;
+
+type MarkerRead =
+  | { readonly state: "missing" }
+  | { readonly state: "unreadable" }
+  | { readonly state: "unknown" }
+  | { readonly state: "marked"; readonly profile: Profile };
+
+const readMarker = (dir: string): MarkerRead => {
+  let raw: string;
+  try {
+    raw = readFileSync(join(dir, PROFILE_MARKER), "utf8");
+  } catch (cause) {
+    return errnoOf(cause) === ERRNO_NOT_FOUND ? { state: "missing" } : { state: "unreadable" };
+  }
+  const content = raw.trim();
+  const profile = PROFILES.find((p) => p === content);
+  return profile === undefined ? { state: "unknown" } : { state: "marked", profile };
+};
+
+/** Writes the marker only if none exists yet (`wx`); false when another writer got there first. */
+const writeMarker = (dir: string, profile: Profile): boolean => {
+  try {
+    writeFileSync(join(dir, PROFILE_MARKER), profile, { flag: "wx", mode: MARKER_MODE });
+    return true;
+  } catch (cause) {
+    if (errnoOf(cause) === ERRNO_EXISTS) return false;
+    throw cause;
+  }
+};
+
+const holdsData = (dir: string): boolean =>
+  readdirSync(dir).some((entry) => !NOT_DATA_ENTRIES.has(entry));
+
+/** The marker after any write, as a pass/fail; never names the path. */
+const judge = (dir: string, profile: Profile, attempt: number): string | undefined => {
+  const marker = readMarker(dir);
+  switch (marker.state) {
+    case "marked":
+      return marker.profile === profile ? undefined : DATA_DIR_FOREIGN[marker.profile];
+    case "unreadable":
+      return DATA_DIR_MARKER_UNREADABLE;
+    case "unknown":
+      return DATA_DIR_UNMARKED;
+    case "missing": {
+      // An unmarked dir with data is an older or dev build's: the packaged app never opens it;
+      // a dev server adopts it (the pre-phase-8 dev data had no marker).
+      if (profile === "packaged" && holdsData(dir)) return DATA_DIR_UNMARKED;
+      if (writeMarker(dir, profile)) return undefined;
+      // Someone wrote one between the read and the write: judge what is there now, once.
+      return attempt === 0 ? judge(dir, profile, attempt + 1) : DATA_DIR_MARKER_UNREADABLE;
+    }
+  }
+};
+
+/**
+ * Creates the data dir (`0700`) and checks its profile marker before anything opens the
+ * database. Missing marker: an empty dir gets one; a non-empty dir is adopted by a dev server
+ * and refused by a packaged one. The other profile's marker, or a marker that cannot be read
+ * or holds anything but a profile name, fails closed. Messages never carry a path.
+ */
+export const checkDataDir = (dir: string, profile: Profile): Effect.Effect<void, ServerStartError> =>
+  Effect.gen(function* () {
+    yield* Effect.try({
+      try: () => mkdirSync(dir, { recursive: true, mode: DATA_DIR_MODE }),
+      catch: (cause) => new ServerStartError({ message: DATA_DIR_CREATE_FAILED, cause }),
+    });
+    const refusal = yield* Effect.try({
+      try: () => judge(dir, profile, 0),
+      catch: (cause) => new ServerStartError({ message: DATA_DIR_MARKER_UNREADABLE, cause }),
+    });
+    if (refusal !== undefined) return yield* Effect.fail(new ServerStartError({ message: refusal }));
+  });
 
 /** `AFTERMATH_TEST_REMOVE_TIMEOUT_MS`: a positive integer, and only beside the scripted agent. */
 const testRemoveTimeout = (env: NodeJS.ProcessEnv): number | undefined => {

@@ -1,13 +1,13 @@
-import path from "node:path";
 import { app, type BrowserWindow } from "electron";
 import { superviseServer, type SupervisedServer } from "./server-process.js";
 import { installAppMenu } from "./menu.js";
+import { resolveProfile } from "./profile.js";
 import { e2eHidden, openWindow, showError, STOPPED_TITLE } from "./window.js";
 
-// Tests (and anyone overriding the data dir) get an Electron profile inside it too,
-// so the single-instance lock never collides with a real install. Must precede the lock.
-const dataDir = process.env.AFTERMATH_DATA_DIR;
-if (dataDir) app.setPath("userData", path.join(dataDir, "electron"));
+// The profile picks the data dir, and Electron's own profile (and with it the single-instance
+// lock, session data and crash dumps) moves inside it before anything else runs: no Electron
+// default may create `~/Library/Application Support/Aftermath` behind it. Must precede the lock.
+const profile = resolveProfile();
 
 declare const __AFTERMATH_VERSION__: string;
 const APP_VERSION = __AFTERMATH_VERSION__;
@@ -47,7 +47,7 @@ if (!app.requestSingleInstanceLock()) {
     if (e2eHidden()) app.dock?.hide();
     installAppMenu();
     try {
-      server = await superviseServer(APP_VERSION, onServerStopped);
+      server = await superviseServer(APP_VERSION, profile, onServerStopped);
       console.error(
         `[desktop] server ready on port ${server.endpoint.port} (version ${APP_VERSION})`,
       );

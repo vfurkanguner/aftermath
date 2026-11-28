@@ -82,6 +82,9 @@ export const openWindow = async (
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
+      // The shipped app has no devtools at all: no shortcut, menu item or stray
+      // `openDevTools()` can open them.
+      devTools: !app.isPackaged,
       ...(hidden ? { backgroundThrottling: false } : {}),
     },
   });

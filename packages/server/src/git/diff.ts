@@ -15,6 +15,7 @@ import {
   type DiffTotals,
 } from "@aftermath/contracts";
 import { Deferred, Effect } from "effect";
+import { gitBinary } from "./binary.js";
 import { gitBaseEnv } from "./env.js";
 
 /*
@@ -214,9 +215,9 @@ const spawnGit = (
   args: readonly string[],
   opts: RunOpts,
 ): Effect.Effect<Buffer, GitRunError> =>
-  Effect.callback<Buffer, GitRunError>((resume, signal) => {
+  Effect.flatMap(gitBinary, (git) => Effect.callback<Buffer, GitRunError>((resume, signal) => {
     const child = execFile(
-      "git",
+      git,
       ["-C", workdir, ...GLOBAL_FLAGS, ...args],
       {
         cwd: workdir,
@@ -243,7 +244,7 @@ const spawnGit = (
     );
     child.stdin?.on("error", () => {});
     child.stdin?.end(opts.input ?? "");
-  });
+  }));
 
 const toDiffFailed = (e: GitRunError): DiffFailed =>
   new DiffFailed({
@@ -497,7 +498,7 @@ const streamUntracked = (
   workdir: string,
   env: NodeJS.ProcessEnv,
 ): Effect.Effect<Untracked, GitRunError> =>
-  Effect.callback<Untracked, GitRunError>((resume, signal) => {
+  Effect.flatMap(gitBinary, (git) => Effect.callback<Untracked, GitRunError>((resume, signal) => {
     const records: Buffer[] = [];
     let partial: Buffer[] = [];
     let partialLen = 0;
@@ -506,7 +507,7 @@ const streamUntracked = (
     let stopped = false;
     let failure: GitFailure | null = null;
     const child = spawn(
-      "git",
+      git,
       ["-C", workdir, ...GLOBAL_FLAGS, "ls-files", "--others", "--exclude-standard", "-z"],
       { cwd: workdir, env, windowsHide: true, signal, stdio: ["ignore", "pipe", "ignore"] },
     );
@@ -558,7 +559,7 @@ const streamUntracked = (
       if (stopped || code === 0) return finish(Effect.succeed({ records, rest }));
       finish(Effect.fail(new GitRunError("exit")));
     });
-  });
+  }));
 
 type UntrackedPlan = {
   /** Added to the temp index with intent-to-add, so they diff (and rename) like tracked files. */

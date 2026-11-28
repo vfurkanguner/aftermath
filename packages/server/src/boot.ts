@@ -1,8 +1,8 @@
-import { mkdirSync } from "node:fs";
 import { SERVER_READY } from "@aftermath/contracts";
 import { Cause, Effect, Logger, Schema } from "effect";
-import { type Launch, readConfig } from "./config.js";
-import { ServerStartError, startServer } from "./http.js";
+import { checkDataDir, type Launch, readConfig, ServerStartError } from "./config.js";
+import { resolveGitBinary } from "./git/binary.js";
+import { startServer } from "./http.js";
 
 const encodeReady = Schema.encodeSync(SERVER_READY);
 
@@ -22,7 +22,7 @@ const failed = (message: string): Booted => ({
 
 export const boot = (env: NodeJS.ProcessEnv, launch: Launch): Effect.Effect<Booted> =>
   Effect.gen(function* () {
-    const config = readConfig(env);
+    const config = readConfig(env, launch);
     if (config.failBoot) {
       return yield* Effect.fail(new ServerStartError({ message: "forced boot failure" }));
     }
@@ -30,11 +30,11 @@ export const boot = (env: NodeJS.ProcessEnv, launch: Launch): Effect.Effect<Boot
       return yield* Effect.fail(new ServerStartError({ message: "no auth token was provided" }));
     }
     const token = launch.token;
-    yield* Effect.try({
-      try: () => mkdirSync(config.dataDir, { recursive: true }),
-      catch: (cause) =>
-        new ServerStartError({ message: `cannot create data dir ${config.dataDir}`, cause }),
-    });
+    // Before the SQL layer: a packaged server never opens another build's data.
+    yield* checkDataDir(config.dataDir, config.profile);
+    // One absolute git for every git child, found off the critical path (a login shell may be
+    // slow); git callers wait on it.
+    resolveGitBinary();
     const { port, close } = yield* startServer({
       token,
       dataDir: config.dataDir,
@@ -46,7 +46,9 @@ export const boot = (env: NodeJS.ProcessEnv, launch: Launch): Effect.Effect<Boot
     });
     return { result: { type: "ready" as const, port }, close };
   }).pipe(
-    // Typed failures and defects alike become a `failed` message.
+    // A typed start failure reports its own message (the `data-dir-*:` and `schema-newer:`
+    // refusals begin with their code); any other failure or defect becomes a `failed` message.
+    Effect.catchTag("ServerStartError", (error) => Effect.succeed(failed(error.message))),
     Effect.catchCause((cause) =>
       Effect.succeed(failed(Cause.pretty(cause).split("\n")[0] ?? "boot failed")),
     ),

@@ -24,7 +24,7 @@ const report: Report = async (message: SERVER_READY) => {
   await new Promise((resolve) => setTimeout(resolve, POST_FLUSH_MS));
 };
 
-// The token (and an optional fixed port) arrive in the parent's first message, never
+// The token (and an optional fixed port, the data dir and the profile) arrive in the parent's first message, never
 // through env or argv. Messages are queued until this listener is attached.
 parentPort.once("message", ({ data }) => {
   const config = decodeConfig(data);
@@ -34,6 +34,16 @@ parentPort.once("message", ({ data }) => {
     );
     return;
   }
-  const { token, port } = config.value;
-  runEntry(port === undefined ? { token } : { token, port }, report);
+  // `dataDir` and `profile` come from the desktop; a parent that names no profile gets the
+  // packaged rules (every test switch inert), see `readConfig`.
+  const { token, port, dataDir, profile } = config.value;
+  runEntry(
+    {
+      token,
+      ...(port === undefined ? {} : { port }),
+      ...(dataDir === undefined ? {} : { dataDir }),
+      ...(profile === undefined ? {} : { profile }),
+    },
+    report,
+  );
 });

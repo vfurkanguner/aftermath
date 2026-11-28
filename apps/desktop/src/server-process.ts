@@ -2,7 +2,12 @@ import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { DIAGNOSTICS_ENV, SERVER_READY, type SERVER_CONFIG } from "@aftermath/contracts";
+import {
+  DIAGNOSTICS_ENV,
+  type Profile,
+  SERVER_READY,
+  type SERVER_CONFIG,
+} from "@aftermath/contracts";
 import { Option, Schema } from "effect";
 import { app, utilityProcess, type UtilityProcess } from "electron";
 
@@ -16,9 +21,10 @@ const decodeReady = Schema.decodeUnknownOption(SERVER_READY);
 
 /** Env names the server child must never inherit from the desktop's own environment. */
 const TOKEN_ENV = "AFTERMATH_TOKEN";
-const FAIL_BOOT_ENV = "AFTERMATH_TEST_FAIL_BOOT";
-const SCRIPTED_AGENT_ENV = "AFTERMATH_TEST_SCRIPTED_AGENT";
-const REMOVE_TIMEOUT_ENV = "AFTERMATH_TEST_REMOVE_TIMEOUT_MS";
+/** The config message carries the data dir now; env must not offer a second answer. */
+const DATA_DIR_ENV = "AFTERMATH_DATA_DIR";
+/** A packaged app hands the server none of its own variables but the version. */
+const APP_ENV_PREFIX = "AFTERMATH_";
 /** Lets a diagnostics run force a server GC. */
 const EXPOSE_GC_FLAG = "--expose-gc";
 const DIAGNOSTICS_ON = "1";
@@ -38,6 +44,12 @@ export interface RunningServer extends ServerEndpoint {
 
 export const newToken = (): string => randomBytes(TOKEN_BYTES).toString("hex");
 
+/** What the desktop resolved at launch (`resolveProfile`), handed to every server it starts. */
+export interface ServerLaunch {
+  readonly profile: Profile;
+  readonly dataDir: string;
+}
+
 /** Resolves the server entry: the monorepo build output next to the desktop app. */
 const serverMainPath = (): string => {
   const candidate = path.resolve(here, "../../../packages/server/dist/main.js");
@@ -48,30 +60,29 @@ const serverMainPath = (): string => {
 };
 
 /**
- * The child inherits the full environment (PATH/HOME for spawned CLIs) minus any token,
- * and minus the test-only switches in a packaged app; AFTERMATH_VERSION wins.
+ * The child inherits the full environment (PATH/HOME for spawned CLIs) minus any token and
+ * the data dir (the config message carries it). A packaged app strips every `AFTERMATH_*`
+ * variable, not a list, so no test switch survives; AFTERMATH_VERSION is set last and wins.
  */
 const childEnv = (version: string): Record<string, string> => {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
-    if (value !== undefined) env[key] = value;
+    if (value === undefined) continue;
+    if (app.isPackaged && key.startsWith(APP_ENV_PREFIX)) continue;
+    env[key] = value;
   }
   delete env[TOKEN_ENV];
-  if (app.isPackaged) {
-    delete env[FAIL_BOOT_ENV];
-    delete env[SCRIPTED_AGENT_ENV];
-    delete env[REMOVE_TIMEOUT_ENV];
-    delete env[DIAGNOSTICS_ENV];
-  }
+  delete env[DATA_DIR_ENV];
   return { ...env, AFTERMATH_VERSION: version };
 };
 
 /**
- * Forks the server and hands it `token` (and `port`, when given) in its first
- * parentPort message. Resolves once it reports ready.
+ * Forks the server and hands it `token`, the data dir and the profile (and `port`, when
+ * given) in its first parentPort message. Resolves once it reports ready.
  */
 export const startServerProcess = (
   version: string,
+  launch: ServerLaunch,
   token: string,
   port?: number,
 ): Promise<RunningServer> =>
@@ -81,8 +92,13 @@ export const startServerProcess = (
       stdio: "inherit",
       ...(diagnosticsEnabled() ? { execArgv: [EXPOSE_GC_FLAG] } : {}),
     });
-    const config: SERVER_CONFIG =
-      port === undefined ? { type: "config", token } : { type: "config", token, port };
+    const config: SERVER_CONFIG = {
+      type: "config",
+      token,
+      ...(port === undefined ? {} : { port }),
+      dataDir: launch.dataDir,
+      profile: launch.profile,
+    };
     child.postMessage(config);
     let settled = false;
     const settle = (fn: () => void) => {
@@ -124,10 +140,11 @@ export interface SupervisedServer {
  */
 export const superviseServer = async (
   version: string,
+  launch: ServerLaunch,
   onStopped: (lastError: string) => void,
 ): Promise<SupervisedServer> => {
   const token = newToken();
-  let current = await startServerProcess(version, token);
+  let current = await startServerProcess(version, launch, token);
   const { port } = current;
   let stopped = false;
   let exits: number[] = [];
@@ -149,7 +166,7 @@ export const superviseServer = async (
       console.error(
         `[desktop] server exited (code ${code}), respawning (${exits.length}/${MAX_RESPAWNS})`,
       );
-      startServerProcess(version, token, port).then(
+      startServerProcess(version, launch, token, port).then(
         (next) => {
           if (stopped) {
             next.child.kill();

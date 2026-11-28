@@ -1,0 +1,144 @@
+/*
+ * The one git binary every git child of the server runs, resolved once per process to an
+ * absolute path. A packaged app launched from Finder inherits launchd's minimal PATH, so a bare
+ * `git` would miss the owner's Homebrew git, and `/usr/bin/git` without the Command Line Tools
+ * is only Apple's installer stub (running it pops an install dialog). Resolution order:
+ *
+ *   1. each `git` on the owner's login-shell PATH (`$SHELL -l -c 'printenv PATH'`);
+ *   2. `/usr/bin/git`, only when it is a real git and not the stub.
+ *
+ * Among the real ones, the first with worktree support (>= WORKTREE_MIN) wins; failing that, the
+ * first real one (diffs work with older git; worktree calls then fail closed as `git-too-old`).
+ * With no git at all, `gitBinary` resolves to a path that does not exist, so every spawn fails
+ * with ENOENT exactly as a missing `git` on PATH did ("missing" / NotGitRepo).
+ */
+import { execFile } from "node:child_process";
+import { accessSync, constants, existsSync, realpathSync } from "node:fs";
+import { userInfo } from "node:os";
+import { delimiter, isAbsolute, join } from "node:path";
+import { Effect } from "effect";
+import { gitBaseEnv } from "./env.js";
+
+const SYSTEM_GIT = "/usr/bin/git";
+/** Asks for the active developer dir without ever prompting an install. */
+const XCODE_SELECT = "/usr/bin/xcode-select";
+const DEFAULT_SHELL = "/bin/zsh";
+/** Never spawned: a missing git surfaces as ENOENT at each call site, as before. */
+const NO_GIT = "/nonexistent/aftermath-no-git/git";
+/** Card worktrees need `--attr-source` and friends (phase 6's ATTR_SOURCE_MIN). */
+export const WORKTREE_MIN: readonly [number, number] = [2, 46];
+const SHELL_TIMEOUT_MS = 5_000;
+const PROBE_TIMEOUT_MS = 3_000;
+const PROBE_MAX_BYTES = 64 * 1024;
+const VERSION_PATTERN = /git version (\d+)\.(\d+)/;
+
+interface Found {
+  readonly path: string;
+  readonly version: readonly [number, number];
+}
+
+const run = (file: string, args: readonly string[], timeout: number): Promise<string | null> =>
+  new Promise((resolve) => {
+    execFile(
+      file,
+      [...args],
+      { env: gitBaseEnv(), timeout, maxBuffer: PROBE_MAX_BYTES, windowsHide: true },
+      (error, stdout) => resolve(error === null ? String(stdout) : null),
+    );
+  });
+
+const loginShell = (): string => {
+  try {
+    const shell = userInfo().shell;
+    if (shell && isAbsolute(shell)) return shell;
+  } catch {
+    // No passwd entry: fall through.
+  }
+  return DEFAULT_SHELL;
+};
+
+/** The owner's login-shell PATH entries; empty when the shell fails or times out. */
+const loginPath = async (): Promise<string[]> => {
+  const out = await run(loginShell(), ["-l", "-c", "/usr/bin/printenv PATH"], SHELL_TIMEOUT_MS);
+  if (out === null) return [];
+  // Profile scripts may print first; PATH is the last line.
+  const last = out.trimEnd().split("\n").pop() ?? "";
+  return last.split(delimiter).filter((dir) => isAbsolute(dir));
+};
+
+const isExecutable = (path: string): boolean => {
+  try {
+    accessSync(path, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * `/usr/bin/git` is a shim that runs the active developer dir's git. Without Xcode or the CLT
+ * there is none and the shim would open the installer, so it counts only when that git exists.
+ */
+const systemGitIsReal = async (): Promise<boolean> => {
+  const dir = (await run(XCODE_SELECT, ["-p"], PROBE_TIMEOUT_MS))?.trim();
+  return dir !== undefined && dir !== "" && existsSync(join(dir, "usr", "bin", "git"));
+};
+
+const probe = async (path: string): Promise<Found | null> => {
+  if (!isExecutable(path)) return null;
+  let real: string;
+  try {
+    real = realpathSync(path);
+  } catch {
+    return null;
+  }
+  if (real === SYSTEM_GIT && !(await systemGitIsReal())) return null;
+  const out = await run(path, ["--version"], PROBE_TIMEOUT_MS);
+  const m = out === null ? null : VERSION_PATTERN.exec(out);
+  return m === null ? null : { path, version: [Number(m[1]), Number(m[2])] };
+};
+
+export const versionAtLeast = (v: readonly [number, number], min: readonly [number, number]) =>
+  v[0] > min[0] || (v[0] === min[0] && v[1] >= min[1]);
+
+const resolve = async (): Promise<Found | null> => {
+  const candidates = [...(await loginPath()).map((dir) => join(dir, "git")), SYSTEM_GIT];
+  const seen = new Set<string>();
+  let fallback: Found | null = null;
+  for (const candidate of candidates) {
+    if (seen.has(candidate)) continue;
+    seen.add(candidate);
+    const found = await probe(candidate);
+    if (found === null) continue;
+    if (versionAtLeast(found.version, WORKTREE_MIN)) return found;
+    fallback ??= found;
+  }
+  return fallback;
+};
+
+let resolving: Promise<string> | undefined;
+
+/**
+ * Starts the one resolution (boot calls it once; later calls share it) and resolves to the
+ * absolute git path, or to a path that does not exist when there is no usable git. Logs the
+ * version and worktree support, never the path.
+ */
+export const resolveGitBinary = (): Promise<string> => {
+  resolving ??= resolve().then(
+    (found) => {
+      if (found === null) {
+        console.error("[server] git: none");
+        return NO_GIT;
+      }
+      const [major, minor] = found.version;
+      const worktrees = versionAtLeast(found.version, WORKTREE_MIN) ? "yes" : "no";
+      console.error(`[server] git: ${major}.${minor} (worktrees: ${worktrees})`);
+      return found.path;
+    },
+    () => NO_GIT,
+  );
+  return resolving;
+};
+
+/** The resolved git path for Effect-based callers. */
+export const gitBinary: Effect.Effect<string> = Effect.promise(resolveGitBinary);

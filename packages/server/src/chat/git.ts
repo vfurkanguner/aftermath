@@ -3,17 +3,19 @@ import { realpath, stat } from "node:fs";
 import { promisify } from "node:util";
 import { NotGitRepo, type ProjectHead } from "@aftermath/contracts";
 import { Effect } from "effect";
+import { resolveGitBinary } from "../git/binary.js";
 
 const GIT_TIMEOUT_MS = 10_000;
 /** The native realpath: canonical casing, the same spelling the approval gate compares against. */
 const realpathNative = promisify(realpath.native);
 
 /** The work tree's top-level folder, or null when `dir` is not inside a work tree. */
-const topLevel = (dir: string): Promise<string | null> =>
-  new Promise((resolve) => {
+const topLevel = async (dir: string): Promise<string | null> => {
+  const git = await resolveGitBinary();
+  return new Promise((resolve) => {
     // execFile: no shell, the path is a single argv entry.
     execFile(
-      "git",
+      git,
       ["-C", dir, "rev-parse", "--show-toplevel"],
       { timeout: GIT_TIMEOUT_MS, windowsHide: true },
       (error, stdout) => {
@@ -22,6 +24,7 @@ const topLevel = (dir: string): Promise<string | null> =>
       },
     );
   });
+};
 
 /**
  * The canonical (realpath) root of the git work tree that contains `path`. A subfolder
@@ -50,10 +53,11 @@ const HEAD_TIMEOUT_MS = 3_000;
 const HEAD_MAX_BYTES = 4096;
 
 /** Trimmed stdout of one git command, or null on failure or empty output. */
-const gitLine = (dir: string, args: readonly string[]): Promise<string | null> =>
-  new Promise((resolve) => {
+const gitLine = async (dir: string, args: readonly string[]): Promise<string | null> => {
+  const git = await resolveGitBinary();
+  return new Promise((resolve) => {
     execFile(
-      "git",
+      git,
       ["-C", dir, ...args],
       { cwd: dir, timeout: HEAD_TIMEOUT_MS, maxBuffer: HEAD_MAX_BYTES, windowsHide: true },
       (error, stdout) => {
@@ -62,6 +66,7 @@ const gitLine = (dir: string, args: readonly string[]): Promise<string | null> =
       },
     );
   });
+};
 
 /** What a panel header shows for `path`: a branch, a detached short sha, no git, or a missing folder. Never fails. */
 export const projectHead = (path: string): Effect.Effect<ProjectHead> =>
