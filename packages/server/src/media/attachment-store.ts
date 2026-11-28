@@ -455,7 +455,9 @@ export const attachmentStoreLayer = (dataDir: string) =>
         const cutoff = new Date(Date.now() - PENDING_TTL_MS).toISOString();
         const expired = yield* Attachments.pendingOlderThan(cutoff).pipe(withDb);
         for (const row of expired) {
-          yield* Attachments.remove(row.id).pipe(withDb);
+          // A card image linked since the read above is left alone (file and row).
+          const deleted = yield* Attachments.removeUnlinkedPending(row.id).pipe(withDb);
+          if (!deleted) continue;
           count(yield* Effect.promise(() => removeQuietly(join(dir, row.fileName))));
         }
 

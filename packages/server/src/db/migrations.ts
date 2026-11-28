@@ -129,8 +129,9 @@ const kanban = Effect.gen(function* () {
     sent_run_id TEXT,
     PRIMARY KEY (card_id, attachment_id)
   )`;
-  // The pending-attachment sweep asks "is this attachment a card image?" by attachment id.
-  yield* sql`CREATE INDEX card_attachments_attachment ON card_attachments(attachment_id)`;
+  // One attachment is at most one card's image. The pending-attachment sweep and the cascade
+  // from a deleted attachment also look links up by attachment id.
+  yield* sql`CREATE UNIQUE INDEX card_attachments_attachment ON card_attachments(attachment_id)`;
   yield* sql`CREATE TABLE worktrees (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,

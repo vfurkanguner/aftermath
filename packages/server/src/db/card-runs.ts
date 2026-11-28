@@ -80,11 +80,15 @@ const liveRows = SqlSchema.findAll({
       `SELECT ${COLUMNS}, c.project_id AS projectId, c.column_id AS "column", c.rank AS rank
        FROM card_runs r JOIN cards c ON c.id = r.card_id
        WHERE r.state IN ${LIVE_STATES}
-       ORDER BY ${columnRank}, c.rank COLLATE BINARY, r.seq`,
+       ORDER BY c.project_id, ${columnRank}, c.rank COLLATE BINARY, r.id`,
     ),
 });
 
-/** Adds the card's next run (`seq` = the highest + 1), without a turn yet. */
+/**
+ * Adds the card's next run (`seq` = the highest + 1), without a turn yet. The snapshots copy the title and description, so a run's row
+ * is bounded by the description cap (`CARD_DESCRIPTION_MAX_BYTES`, enforced before `Cards.insert`/`update`).
+ * `error` is a reason tag, never a path or card text.
+ */
 export const insert = (r: {
   readonly id: string;
   readonly cardId: string;
@@ -127,20 +131,36 @@ const FIELD_COLUMNS: ReadonlyArray<readonly [keyof RunFields, string]> = [
   ["endedAt", "ended_at"],
 ];
 
-/** Moves a run to `state` and writes the given fields in one statement. A missing id is a no-op. */
-export const setState = (id: string, state: CardRunState, fields: RunFields = {}) =>
+/**
+ * Compare-and-set: moves a run from `from` (one state or several) to `to` and writes the given
+ * fields in one statement, only while the run is still in a `from` state. Returns whether it
+ * changed: false means the run is gone or another actor moved it first (a lost race: a double
+ * claim, or a late `completed` after `stopped`). Every state transition goes through here.
+ */
+export const setState = (
+  id: string,
+  from: CardRunState | ReadonlyArray<CardRunState>,
+  to: CardRunState,
+  fields: RunFields = {},
+) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const froms = typeof from === "string" ? [from] : from;
+    if (froms.length === 0) return false;
     const sets = ["state = ?"];
-    const params: Array<string | null> = [state];
+    const params: Array<string | null> = [to];
     for (const [key, column] of FIELD_COLUMNS) {
       const value = fields[key];
       if (value === undefined) continue;
       sets.push(`${column} = ?`);
       params.push(value);
     }
-    yield* sql.unsafe(`UPDATE card_runs SET ${sets.join(", ")} WHERE id = ?`, [...params, id]);
-  }).pipe(Effect.asVoid, Effect.orDie);
+    const rows = yield* sql.unsafe(
+      `UPDATE card_runs SET ${sets.join(", ")} WHERE id = ? AND state IN (${froms.map(() => "?").join(", ")}) RETURNING id`,
+      [...params, id, ...froms],
+    );
+    return rows.length > 0;
+  }).pipe(Effect.orDie);
 
 /** The card's newest run. */
 export const latest = (cardId: string) => latestOf(cardId).pipe(Effect.orDie);
@@ -151,7 +171,11 @@ export const latestStarted = (cardId: string) => latestStartedOf(cardId).pipe(Ef
 /** Newest first. */
 export const listForCard = (cardId: string, limit: number) => listOf({ cardId, limit }).pipe(Effect.orDie);
 
-/** Every pending, queued or running run in queue order: column order, then rank. */
+/**
+ * Every pending, queued or running run: by project, then column order, then rank, then run id
+ * (deterministic). Ranks compare only within a project, so the engine takes the queue order of
+ * one project from this and never compares positions across projects.
+ */
 export const live = () => liveRows(undefined).pipe(Effect.orDie);
 
 /**

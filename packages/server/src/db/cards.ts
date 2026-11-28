@@ -1,5 +1,6 @@
-import { Effect, Schema } from "effect";
+import { Data, Effect, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
+import type { SqlError } from "effect/sql/SqlError";
 import { AgentId, AttachmentRef, BOARD_COLUMNS, BoardColumn, PermissionMode } from "@aftermath/contracts";
 
 /** The card's stored `attention` flag: set by boot recovery and by a failed run. */
@@ -27,6 +28,24 @@ export const CardRow = Schema.Struct({
 });
 export type CardRow = typeof CardRow.Type;
 
+/** Another card of the column already holds this rank (concurrent drops or creates). */
+export class RankTaken extends Data.TaggedError("RankTaken")<{}> {}
+/** Another card of the project already holds this slug. */
+export class SlugTaken extends Data.TaggedError("SlugTaken")<{}> {}
+
+/** Turns a rank or slug unique violation into its typed error; every other DB failure is a defect. */
+const typedUnique = <A, E, R>(self: Effect.Effect<A, E | SqlError, R>) =>
+  self.pipe(
+    Effect.catch((e): Effect.Effect<never, RankTaken | SlugTaken> => {
+      const err = e as { _tag?: string; reason?: { _tag?: string; constraint?: string } };
+      const unique = err._tag === "SqlError" && err.reason?._tag === "UniqueViolation";
+      const constraint = unique ? (err.reason?.constraint ?? "") : "";
+      if (constraint.includes("rank")) return Effect.fail(new RankTaken());
+      if (constraint.includes("slug")) return Effect.fail(new SlugTaken());
+      return Effect.die(e);
+    }),
+  );
+
 const COLUMNS = `id, project_id AS projectId, column_id AS "column", rank, title, description,
   content_rev AS contentRev, agent, model, permission_mode AS permissionMode,
   thread_id AS threadId, slug, attention, last_error AS lastError,
@@ -36,20 +55,17 @@ const query = (text: string, params: ReadonlyArray<string | number | null> = [])
   Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe(text, params));
 
 /*
- * The board's ordered read. One ordered index range per column, concatenated in board order:
- * `ORDER BY CASE column_id ...` could not use the (project_id, column_id, rank) index and
- * sorted in a temp B-tree. `rank` sorts bytewise (the index's collation), so the keys
- * `fractional-indexing` produces order correctly.
+ * The board's ordered read: one index range scan, `ORDER BY column_id, rank` (the order of the
+ * unique `(project_id, column_id, rank)` index, so no sort), then grouped into board order in
+ * memory. The SQL guarantees the order within a column; the grouping is ours, so no SQLite
+ * version can reorder it. `rank` sorts bytewise, so `fractional-indexing` keys order correctly.
  */
-const LIST_SQL = BOARD_COLUMNS.map(
-  (c) =>
-    `SELECT * FROM (SELECT ${COLUMNS} FROM cards WHERE project_id = ? AND column_id = '${c}' ORDER BY rank COLLATE BINARY)`,
-).join(" UNION ALL ");
+const LIST_SQL = `SELECT ${COLUMNS} FROM cards WHERE project_id = ? ORDER BY column_id, rank COLLATE BINARY`;
 
 const byProject = SqlSchema.findAll({
   Request: Schema.String,
   Result: CardRow,
-  execute: (projectId) => query(LIST_SQL, BOARD_COLUMNS.map(() => projectId)),
+  execute: (projectId) => query(LIST_SQL, [projectId]),
 });
 const byId = SqlSchema.findOneOption({
   Request: Schema.String,
@@ -74,7 +90,7 @@ const imageRows = (cardId: string, unsentOnly: boolean) =>
   query(
     `SELECT a.id AS id, a.name AS name, a.mime AS mime, a.kind AS kind, a.size AS size
      FROM card_attachments ca JOIN attachments a ON a.id = ca.attachment_id
-     WHERE ca.card_id = ?${unsentOnly ? " AND ca.sent_run_id IS NULL" : ""}
+     WHERE ca.card_id = ?${unsentOnly ? " AND a.thread_id IS NULL" : ""}
      ORDER BY ca.position`,
     [cardId],
   );
@@ -84,8 +100,12 @@ const images_ = SqlSchema.findAll({
   execute: ({ cardId, unsentOnly }) => imageRows(cardId, unsentOnly),
 });
 
-/** Every card of the project, in column order, then rank. */
-export const listByProject = (projectId: string) => byProject(projectId).pipe(Effect.orDie);
+/** Every card of the project, in column order, then rank. At most `BOARD_CARDS_MAX` rows. */
+export const listByProject = (projectId: string) =>
+  byProject(projectId).pipe(
+    Effect.map((rows) => BOARD_COLUMNS.flatMap((column) => rows.filter((r) => r.column === column))),
+    Effect.orDie,
+  );
 
 export const get = (id: string) => byId(id).pipe(Effect.orDie);
 
@@ -108,13 +128,15 @@ export const insert = (c: {
     yield* sql`INSERT INTO cards (id, project_id, column_id, rank, title, description, agent, model, permission_mode, created_at, updated_at)
       VALUES (${c.id}, ${c.projectId}, ${c.column}, ${c.rank}, ${c.title}, ${c.description}, ${c.agent}, ${c.model}, ${c.permissionMode}, ${now}, ${now})`;
     return yield* Effect.fromOption(yield* byId(c.id));
-  }).pipe(Effect.orDie);
+  }).pipe(typedUnique, Effect.orDie);
 
-const write = (run: (sql: SqlClient.SqlClient, now: string) => Effect.Effect<unknown, unknown>) =>
+const writeRaw = (run: (sql: SqlClient.SqlClient, now: string) => Effect.Effect<unknown, SqlError>) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* run(sql, new Date().toISOString());
-  }).pipe(Effect.asVoid, Effect.orDie);
+  }).pipe(Effect.asVoid);
+const write = (run: (sql: SqlClient.SqlClient, now: string) => Effect.Effect<unknown, SqlError>) =>
+  writeRaw(run).pipe(Effect.orDie);
 
 /*
  * Writing to a missing id is a silent no-op (as in `threads.ts`): callers check with `get`.
@@ -155,16 +177,27 @@ export const update = (
     ),
   );
 
+/** Fails with `RankTaken` when another card of the column holds the rank. */
 export const move = (id: string, column: BoardColumn, rank: string) =>
-  write(
+  writeRaw(
     (sql, now) => sql`UPDATE cards SET column_id = ${column}, rank = ${rank}, updated_at = ${now} WHERE id = ${id}`,
-  );
+  ).pipe(typedUnique);
 
-export const setThread = (id: string, threadId: string | null) =>
-  write((sql, now) => sql`UPDATE cards SET thread_id = ${threadId}, updated_at = ${now} WHERE id = ${id}`);
+/**
+ * A card owns one thread for life: sets it only while the card has none. Returns whether it
+ * was set (false: the card already has a thread, or is gone).
+ */
+export const setThread = (id: string, threadId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql`UPDATE cards SET thread_id = ${threadId}, updated_at = ${new Date().toISOString()}
+      WHERE id = ${id} AND thread_id IS NULL RETURNING id`;
+    return rows.length > 0;
+  }).pipe(Effect.orDie);
 
+/** Fails with `SlugTaken` when another card of the project holds the slug. */
 export const setSlug = (id: string, slug: string | null) =>
-  write((sql) => sql`UPDATE cards SET slug = ${slug} WHERE id = ${id}`);
+  writeRaw((sql) => sql`UPDATE cards SET slug = ${slug} WHERE id = ${id}`).pipe(typedUnique);
 
 export const setAttention = (id: string, attention: CardAttention | null, lastError: string | null) =>
   write(
@@ -192,39 +225,54 @@ export const countByProject = (projectId: string) =>
 
 /*
  * Card images. They are ordinary attachments, pending (unbound) until a run sends them;
- * `Attachments.pendingOlderThan` skips every linked one, so they never expire.
+ * `Attachments.pendingOlderThan` skips every linked one, so they never expire. "Sent" means
+ * the attachment is bound to a thread (`attachments.thread_id`), so an image the boot recovery
+ * returns to pending is unsent again and is offered again. `card_attachments.sent_run_id` only
+ * records which run sent it, as history.
  */
 
 /** The card's images in order, sent or not. */
 export const images = (cardId: string) => images_({ cardId, unsentOnly: false }).pipe(Effect.orDie);
 
-/** Images no run has sent yet, in order. */
+/** Images not bound to a thread (never sent, or returned to pending), in order. */
 export const unsentImages = (cardId: string) => images_({ cardId, unsentOnly: true }).pipe(Effect.orDie);
 
-/** Appends at the end; linking an already-linked attachment is a no-op. */
+/**
+ * Appends at the end, in one statement that also checks the attachment is still there and
+ * pending (the sweep's guarded delete and this link cannot both win). One attachment belongs to
+ * at most one card. Returns whether a link was added: false for a repeat, an image of another
+ * card, a sent or swept attachment. A missing card fails the foreign key (a defect).
+ */
 export const addImage = (cardId: string, attachmentId: string) =>
-  write(
-    (sql) =>
-      sql`INSERT INTO card_attachments (card_id, attachment_id, position)
-        SELECT ${cardId}, ${attachmentId}, COALESCE(MAX(position), -1) + 1
-        FROM card_attachments WHERE card_id = ${cardId}
-        ON CONFLICT(card_id, attachment_id) DO NOTHING`,
-  );
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql`INSERT OR IGNORE INTO card_attachments (card_id, attachment_id, position)
+      SELECT ${cardId}, a.id, COALESCE((SELECT MAX(position) FROM card_attachments WHERE card_id = ${cardId}), -1) + 1
+      FROM attachments a WHERE a.id = ${attachmentId} AND a.thread_id IS NULL
+      RETURNING attachment_id`;
+    return rows.length > 0;
+  }).pipe(Effect.orDie);
 
-/** Unlinks only: the attachment itself goes back to pending, and the sweep expires it. */
+/**
+ * Unlinks an image that has not been sent; the attachment itself goes back to plain pending and
+ * the sweep expires it. Returns whether a link was removed (false: sent, not linked or gone).
+ */
 export const removeImage = (cardId: string, attachmentId: string) =>
-  write(
-    (sql) => sql`DELETE FROM card_attachments WHERE card_id = ${cardId} AND attachment_id = ${attachmentId}`,
-  );
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql`DELETE FROM card_attachments WHERE card_id = ${cardId} AND attachment_id = ${attachmentId}
+      AND EXISTS (SELECT 1 FROM attachments a WHERE a.id = attachment_id AND a.thread_id IS NULL) RETURNING attachment_id`;
+    return rows.length > 0;
+  }).pipe(Effect.orDie);
 
-/** Marks images as sent by a run. Only that run's card's links change, and only unsent ones. */
+/** Records which run sent these images (history; "sent" itself is the thread binding). */
 export const markSent = (ids: ReadonlyArray<string>, runId: string) =>
   Effect.gen(function* () {
     if (ids.length === 0) return;
     const sql = yield* SqlClient.SqlClient;
     yield* sql.unsafe(
       `UPDATE card_attachments SET sent_run_id = ?
-       WHERE sent_run_id IS NULL AND card_id = (SELECT card_id FROM card_runs WHERE id = ?)
+       WHERE card_id = (SELECT card_id FROM card_runs WHERE id = ?)
          AND attachment_id IN (${ids.map(() => "?").join(", ")})`,
       [runId, runId, ...ids],
     );
