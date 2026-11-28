@@ -122,6 +122,11 @@ interface Prepared {
   readonly toolCallId: string | null;
   readonly target: Target;
   readonly text: NotificationText;
+  /**
+   * R9-8d: shown beside the thread's live notification, never replacing it (and never replaced):
+   * it is not the thread's live one, so only its click target is held (TTL, click, close).
+   */
+  readonly alongside?: boolean;
 }
 
 /** A timer fiber plus a generation: a fiber whose generation is stale does nothing when it wakes. */
@@ -244,9 +249,15 @@ export const notifierLayer = (params: NotifierParams) =>
         return arm(pruner, oldest.value.at + NOTIFY_TARGET_TTL_MS - Date.now(), pruneTargets);
       }
 
-      const remember = (notificationId: string, target: Target, kind: NotifyKind, toolCallId: string | null) => {
+      const remember = (
+        notificationId: string,
+        target: Target,
+        kind: NotifyKind,
+        toolCallId: string | null,
+        alongside = false,
+      ) => {
         targets.set(notificationId, { ...target, at: Date.now() });
-        live.set(target.threadId, { notificationId, kind, toolCallId });
+        if (!alongside) live.set(target.threadId, { notificationId, kind, toolCallId });
         while (targets.size > NOTIFY_TARGETS_MAX) {
           const oldest = targets.keys().next();
           if (oldest.done === true) break;
@@ -358,11 +369,12 @@ export const notifierLayer = (params: NotifierParams) =>
         locked(
           Effect.suspend(() => {
             const { kind, toolCallId, target, text } = prepared;
+            const alongside = prepared.alongside === true;
             if (!kindEnabled(kind)) return Effect.void;
             if (!wantsNotification(target.threadId)) return Effect.void;
             const now = Date.now();
             prune(now);
-            if (kind !== "approval") {
+            if (kind !== "approval" && !alongside) {
               if (lastEnd.has(target.threadId)) {
                 // Dropped by the cooldown, but the turn is over: its approval prompt goes.
                 closeThread(target.threadId, isApproval);
@@ -370,7 +382,7 @@ export const notifierLayer = (params: NotifierParams) =>
               }
               lastEnd.set(target.threadId, now);
             }
-            closeThread(target.threadId);
+            if (!alongside) closeThread(target.threadId);
             if (shown.length >= NOTIFY_MAX_PER_WINDOW) {
               if (kind === "approval" && toolCallId !== null) pending.approvals.add(toolCallId);
               else if (kind === "turn-completed") pending.completed += 1;
@@ -380,7 +392,7 @@ export const notifierLayer = (params: NotifierParams) =>
             const notificationId = crypto.randomUUID();
             post({ type: "notify", notificationId, ...text, silent: silent() });
             shown.push(now);
-            remember(notificationId, target, kind, toolCallId);
+            remember(notificationId, target, kind, toolCallId, alongside);
             return syncPruner();
           }),
         );
@@ -405,14 +417,22 @@ export const notifierLayer = (params: NotifierParams) =>
             }),
           );
         }
-        // R9-8d: a nested repository the turn made is approval-worthy (the approval switch, no
-        // cooldown, replaces the thread's notification), whatever the turn's outcome.
-        if (input.type === "turn-ended" && input.nestedRepo === true) {
-          if (!kindEnabled("approval")) return Effect.void;
-          return prepare(input.threadId, "approval", "nested-repo", `nested-repo:${input.threadId}:${input.at}`).pipe(
-            Effect.flatMap(Option.match({ onNone: () => Effect.void, onSome: accept })),
-          );
-        }
+        // R9-8d: a nested repository the turn made (or could not check) is approval-worthy: under
+        // the approval switch, no cooldown, shown beside the turn's own notification, which then
+        // follows as usual (review N3: a failed or login-required text is never replaced, and
+        // with approvals off only the turn's own notification is shown).
+        const nestedRepo =
+          input.type === "turn-ended" && input.nestedRepo === true && kindEnabled("approval")
+            ? prepare(input.threadId, "approval", "nested-repo", `nested-repo:${input.threadId}:${input.at}`).pipe(
+                Effect.flatMap(
+                  Option.match({ onNone: () => Effect.void, onSome: (p) => accept({ ...p, alongside: true }) }),
+                ),
+              )
+            : Effect.void;
+        return nestedRepo.pipe(Effect.andThen(Effect.suspend(() => onTurnOrApproval(input))));
+      };
+
+      const onTurnOrApproval = (input: Exclude<NotifyInput, { type: "approval-resolved" }>): Effect.Effect<void> => {
         const kind: NotifyKind =
           input.type === "approval-requested"
             ? "approval"

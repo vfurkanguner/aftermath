@@ -356,6 +356,67 @@ const classifyPath = (
   return "allow";
 };
 
+/**
+ * Review N4: settings whose value git runs as a program (or hands to a shell). An include that
+ * lands in the working tree is agent-writable, so any of these in it is refused outright (a
+ * program in the working tree is fine when the owner configured it in `.git/config`, never when
+ * the agent can write the config line itself). `section` is the section name without its
+ * subsection; `*` matches any subsection (or none).
+ */
+const PROGRAM_SETTINGS: ReadonlyArray<{ readonly section: string; readonly sub: "*" | null; readonly key: string }> = [
+  { section: "core", sub: null, key: "fsmonitor" },
+  { section: "core", sub: null, key: "hookspath" },
+  { section: "core", sub: null, key: "sshcommand" },
+  { section: "core", sub: null, key: "editor" },
+  { section: "core", sub: null, key: "pager" },
+  { section: "core", sub: null, key: "askpass" },
+  { section: "core", sub: null, key: "gitproxy" },
+  { section: "core", sub: null, key: "worktree" },
+  { section: "sequence", sub: null, key: "editor" },
+  { section: "diff", sub: null, key: "external" },
+  { section: "diff", sub: "*", key: "textconv" },
+  { section: "diff", sub: "*", key: "command" },
+  { section: "merge", sub: "*", key: "driver" },
+  { section: "filter", sub: "*", key: "clean" },
+  { section: "filter", sub: "*", key: "smudge" },
+  { section: "filter", sub: "*", key: "process" },
+  { section: "credential", sub: "*", key: "helper" },
+  { section: "gpg", sub: "*", key: "program" },
+  { section: "pager", sub: "*", key: "*" },
+  { section: "difftool", sub: "*", key: "cmd" },
+  { section: "mergetool", sub: "*", key: "cmd" },
+  { section: "browser", sub: "*", key: "cmd" },
+  { section: "browser", sub: "*", key: "path" },
+  { section: "man", sub: "*", key: "cmd" },
+  { section: "man", sub: "*", key: "path" },
+  { section: "web", sub: null, key: "browser" },
+  { section: "remote", sub: "*", key: "uploadpack" },
+  { section: "remote", sub: "*", key: "receivepack" },
+  { section: "uploadpack", sub: null, key: "packobjectshook" },
+  { section: "interactive", sub: null, key: "difffilter" },
+  { section: "ssh", sub: null, key: "variant" },
+];
+/** The one program setting kept in an included file: Git LFS's own filter driver. */
+const ALLOWED_FILTER_SUBSECTION = "lfs";
+const ALIAS_SECTION = "alias";
+/** A `!`-alias runs its value in a shell. */
+const SHELL_ALIAS_PREFIX = "!";
+
+/** `entry` is a program-valued setting (an included working-tree file may hold none). */
+const isProgramSetting = (entry: ConfigEntry): boolean => {
+  const dot = entry.section.indexOf(".");
+  const name = dot === -1 ? entry.section : entry.section.slice(0, dot);
+  const sub = dot === -1 ? null : entry.section.slice(dot + 1);
+  if (name === ALIAS_SECTION) return entry.value.trimStart().startsWith(SHELL_ALIAS_PREFIX);
+  if (name === "filter" && sub?.toLowerCase() === ALLOWED_FILTER_SUBSECTION) return false;
+  return PROGRAM_SETTINGS.some(
+    (rule) =>
+      rule.section === name &&
+      (rule.sub === "*" || (rule.sub === null && sub === null)) &&
+      (rule.key === "*" || rule.key === entry.key),
+  );
+};
+
 /** The first word of a shell command (`core.sshCommand`, `core.fsmonitor` as a command). */
 const firstWord = (command: string): string => command.trim().split(/\s+/)[0] ?? "";
 
@@ -383,6 +444,8 @@ const fileRedirects = (
   const entries = parseConfig(text);
   if (entries === null) return true;
   const fileDir = dirname(file);
+  // An included file (depth > 0) is always one in the working tree: agent-writable (review N4).
+  if (depth > 0 && entries.some(isProgramSetting)) return true;
   for (const { section, key, value } of entries) {
     if (section === "core" && key === "worktree") return true;
     const include = section === "include" || section.startsWith("includeif.");

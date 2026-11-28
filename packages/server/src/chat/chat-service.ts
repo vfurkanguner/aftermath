@@ -96,6 +96,12 @@ export const TEST_API_DEFAULT_ACCOUNT_MESSAGE = "The test API mode never runs th
 /** R9-8d: a populated gitlink whose `.git` is not a submodule absorbed into `.git/modules`. */
 export const NESTED_REPO_REFUSED_MESSAGE =
   "A nested git repository in this folder keeps its own config in the working tree. Absorb it (git submodule absorbgitdirs) or remove it.";
+/** R9-8d / review N1: the gitlink scan before a turn could not run (fail closed). */
+export const NESTED_SCAN_FAILED_MESSAGE =
+  "Aftermath could not check this folder for nested git repositories, so the turn did not run.";
+/** The gitlink scan at a turn's end could not run: the owner is told (and notified). */
+const NESTED_CHECK_FAILED_NOTICE =
+  "This turn's nested-repository check could not run — check the folder before running git yourself.";
 /** At most this many nested-repository notices per turn; the rest are counted. */
 const NESTED_NOTICES_MAX = 5;
 const nestedRepoNotice = (path: string) =>
@@ -324,12 +330,15 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
 
     const setupTiming = makeTimingRing();
     const nestedScanTiming = makeTimingRing();
-    /** R9-8d: the workdir's gitlinks and what sits at each `.git`; null when git cannot say. */
+    /**
+     * R9-8d: the workdir's gitlinks and what sits at each `.git`; null when the scan failed (a
+     * timeout or a git error: the callers fail closed).
+     */
     const nestedReposOf = (cwd: string) =>
       Effect.gen(function* () {
         const started = performance.now();
-        const gitlinks = yield* indexGitlinks(cwd);
-        const state = gitlinks === null ? null : nestedRepoState(cwd, gitlinks);
+        const scan = yield* indexGitlinks(cwd);
+        const state = scan.kind === "failed" ? null : nestedRepoState(cwd, scan.paths);
         nestedScanTiming.record(performance.now() - started);
         return state;
       });
@@ -499,7 +508,16 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             const scanStarted = performance.now();
             const state = yield* nestedReposOf(cwd);
             scanMs = performance.now() - scanStarted;
-            if (state !== null && nestedRepoIssue(cwd, check.gitDir, state)) {
+            // A scan that could not run refuses the turn (review N1): an agent that breaks the scan
+            // (an oversized or corrupt index, say) must not switch the check off.
+            if (state === null) {
+              yield* log(`turn ${turnId} sandbox refused (git nested-repo scan failed)`);
+              return yield* done({
+                ok: false as const,
+                terminal: failedWith("sandbox-unavailable", NESTED_SCAN_FAILED_MESSAGE, thread.accountId),
+              });
+            }
+            if (nestedRepoIssue(cwd, check.gitDir, state)) {
               yield* log(`turn ${turnId} sandbox refused (git nested-repo)`);
               return yield* done({
                 ok: false as const,
@@ -567,19 +585,28 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       let ranOn: AccountContext | undefined;
 
       /** R9-8d: the workdir's gitlink state before the first attempt (sandboxed turns only). */
-      let nested: { readonly cwd: string; readonly before: ReadonlyMap<string, string> | null } | undefined;
+      let nested: { readonly cwd: string; readonly before: ReadonlyMap<string, string> } | undefined;
       /** Set when the turn made or repointed a nested repository (turn-ended carries it). */
       let nestedRepoAdded = false;
       /**
        * At the turn's end, before its terminal: gitlinks whose `.git` is new or changed since the
        * turn started get a visible notice each (at most `NESTED_NOTICES_MAX`, then a count).
        */
+      /** The end check could not run: the owner is told and notified (review N1, fail closed). */
+      const nestedCheckFailed = Effect.suspend(() => {
+        nestedRepoAdded = true;
+        return log(`turn ${turnId} nested repository check failed`).pipe(
+          Effect.andThen(hub.append(threadId, turnId, { type: "notice", text: NESTED_CHECK_FAILED_NOTICE })),
+          Effect.asVoid,
+          Effect.catchCause(() => log(`turn ${turnId} nested repository notice not stored`)),
+        );
+      });
       const checkNestedRepos = Effect.suspend(() => {
-        if (nested === undefined || nested.before === null) return Effect.void;
+        if (nested === undefined) return Effect.void;
         const { cwd, before } = nested;
         return Effect.gen(function* () {
           const after = yield* nestedReposOf(cwd);
-          if (after === null) return;
+          if (after === null) return yield* nestedCheckFailed;
           const changed = [...after].filter(([path, sig]) => sig !== "none" && before.get(path) !== sig).map(([path]) => path);
           if (changed.length === 0) return;
           nestedRepoAdded = true;
@@ -594,7 +621,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             });
           }
         });
-      }).pipe(Effect.catchCause(() => log(`turn ${turnId} nested repository check failed`)));
+      }).pipe(Effect.catchCause(() => nestedCheckFailed));
       /** After the terminal is persisted and before `turn-ended`: the account's status. */
       const markAccount = Effect.suspend(() => {
         const body = endedWith;

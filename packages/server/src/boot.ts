@@ -11,6 +11,11 @@ const encodeReady = Schema.encodeSync(SERVER_READY);
 const EXIT_FAILED = 1;
 const EXIT_OK = 0;
 const SHUTDOWN_SIGNALS = ["SIGTERM", "SIGINT"] as const;
+/**
+ * A signal that lands mid-boot waits this long for the boot to settle (a long migration, say);
+ * a boot that has not settled by then is hung, and the process exits 1 without closing it.
+ */
+export const SHUTDOWN_BOOT_WAIT_MS = 10_000;
 
 interface Booted {
   readonly result: SERVER_READY;
@@ -80,8 +85,8 @@ export type Report = (message: SERVER_READY) => Promise<void> | void;
  *
  * The shutdown handlers are installed BEFORE the boot starts (phase 8 A-M8): a signal that lands
  * mid-boot waits for the boot to finish, then closes what it built (no half-built server is left
- * running, and nothing is closed twice). A server told to stop during its boot never reports
- * `ready`.
+ * running, and nothing is closed twice), for at most `SHUTDOWN_BOOT_WAIT_MS`: a hung boot then
+ * exits 1. A server told to stop during its boot never reports `ready`.
  */
 export const runEntry = (launch: Launch, report: Report, shellPort: ShellPortShape): void => {
   const exitAfterReport = (message: SERVER_READY): void => {
@@ -100,7 +105,12 @@ export const runEntry = (launch: Launch, report: Report, shellPort: ShellPortSha
       console.error(`[server] graceful shutdown (${signal})`);
       // The agent-pids close path stands down: this shutdown ends with its own exit.
       beginGracefulShutdown();
+      const backstop = setTimeout(() => {
+        console.error("[server] boot did not settle; exiting");
+        process.exit(EXIT_FAILED);
+      }, SHUTDOWN_BOOT_WAIT_MS);
       booting
+        .finally(() => clearTimeout(backstop))
         .then(({ close }) => Effect.runPromise(close))
         .catch(() => undefined)
         .finally(() => process.exit(EXIT_OK));

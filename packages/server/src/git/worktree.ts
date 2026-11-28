@@ -155,6 +155,11 @@ type GitOpts = {
   readonly ownerAttributes?: boolean;
   /** Bytes on stdin. */
   readonly input?: Buffer;
+  /**
+   * Streams stdout to this callback instead of buffering it: no `maxBuffer` cap applies, and the
+   * call succeeds with an empty string (only the timeout bounds it).
+   */
+  readonly onStdout?: (chunk: Buffer) => void;
 };
 
 type Env = NodeJS.ProcessEnv;
@@ -258,6 +263,7 @@ const runGit = (
           closed = resolve;
         });
         child.stdout?.on("data", (chunk: Buffer) => {
+          if (opts.onStdout !== undefined) return opts.onStdout(chunk);
           outLen += chunk.length;
           if (outLen > maxBuffer) return stop("overflow");
           out.push(chunk);
@@ -1422,31 +1428,55 @@ export const deleteCardBranch = (
     );
   });
 
+const GITLINK_MODE = Buffer.from("160000 ");
+const NUL = 0;
+const TAB = 0x09;
+
+/** What the gitlink scan found: the paths, nothing to scan (no git binary), or a failure. */
+export type GitlinkScan =
+  | { readonly kind: "ok"; readonly paths: ReadonlyArray<string> }
+  | { readonly kind: "failed" };
+
+/**
+ * R9-8d: the gitlink paths (mode 160000) in `workdir`'s index, read with the hardened flags
+ * (`ls-files` reads the index only: no submodule recursion, no fsmonitor, no hooks). The output
+ * is streamed and only mode-160000 records are kept, so an index of any size is read with flat
+ * memory; only `GIT_TIMEOUT_MS` bounds it, and a timeout or any git failure is `failed` (the
+ * caller fails closed). A missing git binary is an empty scan: no git of the owner's can run in
+ * the folder either. The caller has checked `workdir`'s links into the project `.git` first.
+ */
+export const indexGitlinks = (workdir: string): Effect.Effect<GitlinkScan> =>
+  Effect.suspend(() => {
+    const paths: Array<string> = [];
+    let pending: Buffer = Buffer.alloc(0);
+    const record = (bytes: Buffer) => {
+      if (bytes.length <= GITLINK_MODE.length || !bytes.subarray(0, GITLINK_MODE.length).equals(GITLINK_MODE)) return;
+      const tab = bytes.indexOf(TAB);
+      if (tab !== -1) paths.push(bytes.subarray(tab + 1).toString("utf8"));
+    };
+    const onStdout = (chunk: Buffer) => {
+      let data = pending.length === 0 ? chunk : Buffer.concat([pending, chunk]);
+      let nul = data.indexOf(NUL);
+      while (nul !== -1) {
+        record(data.subarray(0, nul));
+        data = data.subarray(nul + 1);
+        nul = data.indexOf(NUL);
+      }
+      // Only an unfinished record is carried over (one path at most).
+      pending = Buffer.from(data);
+    };
+    return runGit(workdir, ["ls-files", "-s", "-z"], baseEnv(), { readOnly: true, onStdout }).pipe(
+      Effect.map((): GitlinkScan => ({ kind: "ok", paths })),
+      Effect.catch((error) =>
+        Effect.succeed<GitlinkScan>(error.failure === "missing" ? { kind: "ok", paths: [] } : { kind: "failed" }),
+      ),
+    );
+  });
+
 /**
  * The card's diff base: `baseSha` while it is an ancestor of the worktree's HEAD, else (the
  * branch was rebased) `merge-base <baseSha> HEAD`, else `baseSha`.
  */
-/** Room for `ls-files -s -z` of a large index (about 100 bytes an entry). */
-const GITLINK_SCAN_MAX_BUFFER = 128 * 1024 * 1024;
-const GITLINK_MODE = "160000 ";
-
-/**
- * R9-8d: the gitlink paths (mode 160000) in `workdir`'s index, read with the hardened flags
- * (`ls-files` reads the index only: no submodule recursion, no fsmonitor, no hooks). Null when git
- * cannot say. The caller has checked `workdir`'s links into the project `.git` first.
- */
-export const indexGitlinks = (workdir: string): Effect.Effect<ReadonlyArray<string> | null> =>
-  runGit(workdir, ["ls-files", "-s", "-z"], baseEnv(), { readOnly: true, maxBuffer: GITLINK_SCAN_MAX_BUFFER }).pipe(
-    Effect.map((out) =>
-      out.split("\0").flatMap((record) => {
-        if (!record.startsWith(GITLINK_MODE)) return [];
-        const tab = record.indexOf("\t");
-        return tab === -1 ? [] : [record.slice(tab + 1)];
-      }),
-    ),
-    Effect.catch(() => Effect.succeed(null)),
-  );
-
 export const branchPoint = (path: string, baseSha: string): Effect.Effect<string, WorktreeError> =>
   Effect.gen(function* () {
     const sha = yield* checkedSha(baseSha);
