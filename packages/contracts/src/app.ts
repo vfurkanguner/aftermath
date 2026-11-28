@@ -48,14 +48,14 @@ export type Profile = (typeof PROFILES)[number];
 export const PROFILE_MARKER = ".aftermath-profile";
 /** In a data dir: the SQLite database. */
 export const DB_FILE = "aftermath.db";
+/** Symlinks followed by `canonicalDir` before it gives up on a loop. */
+const MAX_LINK_HOPS = 40;
 /**
  * The canonical spelling of `p` for "is this the same folder" checks: the deepest existing
  * ancestor goes through `realpath` (symlinks, `..`), the rest is appended, and the result is
  * lower-cased because APFS is case-insensitive by default. Callers pass node's path functions
  * and `realpathSync.native`, so this module stays free of node imports (the web bundle reads it).
  */
-/** Symlinks followed by `canonicalDir` before it gives up on a loop. */
-const MAX_LINK_HOPS = 40;
 export const canonicalDir = (
   p: string,
   fs: {

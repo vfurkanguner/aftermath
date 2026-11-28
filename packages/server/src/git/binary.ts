@@ -37,12 +37,19 @@ interface Found {
   readonly version: readonly [number, number];
 }
 
-const run = (file: string, args: readonly string[], timeout: number): Promise<string | null> =>
+/** One lookup child; `signal` (the resolution's deadline) kills it mid-run. */
+const run = (
+  file: string,
+  args: readonly string[],
+  timeout: number,
+  signal: AbortSignal,
+): Promise<string | null> =>
   new Promise((resolve) => {
+    if (signal.aborted) return resolve(null);
     execFile(
       file,
       [...args],
-      { env: gitBaseEnv(), timeout, maxBuffer: PROBE_MAX_BYTES, windowsHide: true },
+      { env: gitBaseEnv(), timeout, maxBuffer: PROBE_MAX_BYTES, windowsHide: true, signal },
       (error, stdout) => resolve(error === null ? String(stdout) : null),
     );
   });
@@ -58,8 +65,13 @@ const loginShell = (): string => {
 };
 
 /** The owner's login-shell PATH entries; empty when the shell fails or times out. */
-const loginPath = async (): Promise<string[]> => {
-  const out = await run(loginShell(), ["-l", "-c", "/usr/bin/printenv PATH"], SHELL_TIMEOUT_MS);
+const loginPath = async (signal: AbortSignal): Promise<string[]> => {
+  const out = await run(
+    loginShell(),
+    ["-l", "-c", "/usr/bin/printenv PATH"],
+    SHELL_TIMEOUT_MS,
+    signal,
+  );
   if (out === null) return [];
   // Profile scripts may print first; PATH is the last line.
   const last = out.trimEnd().split("\n").pop() ?? "";
@@ -79,12 +91,12 @@ const isExecutable = (path: string): boolean => {
  * `/usr/bin/git` is a shim that runs the active developer dir's git. Without Xcode or the CLT
  * there is none and the shim would open the installer, so it counts only when that git exists.
  */
-const systemGitIsReal = async (): Promise<boolean> => {
-  const dir = (await run(XCODE_SELECT, ["-p"], PROBE_TIMEOUT_MS))?.trim();
+const systemGitIsReal = async (signal: AbortSignal): Promise<boolean> => {
+  const dir = (await run(XCODE_SELECT, ["-p"], PROBE_TIMEOUT_MS, signal))?.trim();
   return dir !== undefined && dir !== "" && existsSync(join(dir, "usr", "bin", "git"));
 };
 
-const probe = async (path: string): Promise<Found | null> => {
+const probe = async (path: string, signal: AbortSignal): Promise<Found | null> => {
   if (!isExecutable(path)) return null;
   let real: string;
   try {
@@ -92,8 +104,8 @@ const probe = async (path: string): Promise<Found | null> => {
   } catch {
     return null;
   }
-  if (real === SYSTEM_GIT && !(await systemGitIsReal())) return null;
-  const out = await run(path, ["--version"], PROBE_TIMEOUT_MS);
+  if (real === SYSTEM_GIT && !(await systemGitIsReal(signal))) return null;
+  const out = await run(path, ["--version"], PROBE_TIMEOUT_MS, signal);
   const m = out === null ? null : VERSION_PATTERN.exec(out);
   return m === null ? null : { path, version: [Number(m[1]), Number(m[2])] };
 };
@@ -101,14 +113,15 @@ const probe = async (path: string): Promise<Found | null> => {
 export const versionAtLeast = (v: readonly [number, number], min: readonly [number, number]) =>
   v[0] > min[0] || (v[0] === min[0] && v[1] >= min[1]);
 
-const resolve = async (): Promise<Found | null> => {
-  const candidates = [...(await loginPath()).map((dir) => join(dir, "git")), SYSTEM_GIT];
+const resolve = async (signal: AbortSignal): Promise<Found | null> => {
+  const candidates = [...(await loginPath(signal)).map((dir) => join(dir, "git")), SYSTEM_GIT];
   const seen = new Set<string>();
   let fallback: Found | null = null;
   for (const candidate of candidates) {
+    if (signal.aborted) return null;
     if (seen.has(candidate)) continue;
     seen.add(candidate);
-    const found = await probe(candidate);
+    const found = await probe(candidate, signal);
     if (found === null) continue;
     if (versionAtLeast(found.version, WORKTREE_MIN)) return found;
     fallback ??= found;
@@ -146,28 +159,50 @@ const withDeadline = <A>(promise: Promise<A>, ms: number, onTimeout: A): Promise
 
 type Outcome = Found | "none" | "failed";
 
-const resolveOnce = (): Promise<string> =>
-  withDeadline<Outcome>(
-    resolve().then((found) => found ?? "none"),
-    RESOLVE_DEADLINE_MS,
-    "failed",
-  ).then((outcome) => {
-    if (outcome === "none" || outcome === "failed") {
-      // No path and no output: only whether the search found nothing or did not finish.
-      console.error(
-        outcome === "none"
-          ? "[server] git: none"
-          : "[server] git: none (resolution failed or timed out; will retry)",
+/** The last outcome logged (`none`, `failed` or a version): a retry that changes nothing stays quiet. */
+let lastLogged: string | undefined;
+const logOnChange = (key: string, line: string): void => {
+  if (key === lastLogged) return;
+  lastLogged = key;
+  console.error(line);
+};
+
+/**
+ * One resolution under `RESOLVE_DEADLINE_MS`: at the deadline the lookup is aborted, which kills
+ * the login shell or probe still running (and skips the rest), and the outcome is `failed`.
+ */
+const resolveOnce = (): Promise<string> => {
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(), RESOLVE_DEADLINE_MS);
+  timer.unref();
+  return resolve(deadline.signal)
+    .then(
+      (found): Outcome => (deadline.signal.aborted ? "failed" : (found ?? "none")),
+      (): Outcome => "failed",
+    )
+    .then((outcome) => {
+      clearTimeout(timer);
+      if (outcome === "none" || outcome === "failed") {
+        // No path and no output: only whether the search found nothing or did not finish.
+        logOnChange(
+          outcome,
+          outcome === "none"
+            ? "[server] git: none"
+            : "[server] git: none (resolution failed or timed out; will retry)",
+        );
+        failedAt = Date.now();
+        return NO_GIT;
+      }
+      failedAt = undefined;
+      const [major, minor] = outcome.version;
+      const worktrees = versionAtLeast(outcome.version, WORKTREE_MIN) ? "yes" : "no";
+      logOnChange(
+        `${major}.${minor}`,
+        `[server] git: ${major}.${minor} (worktrees: ${worktrees})`,
       );
-      failedAt = Date.now();
-      return NO_GIT;
-    }
-    failedAt = undefined;
-    const [major, minor] = outcome.version;
-    const worktrees = versionAtLeast(outcome.version, WORKTREE_MIN) ? "yes" : "no";
-    console.error(`[server] git: ${major}.${minor} (worktrees: ${worktrees})`);
-    return outcome.path;
-  });
+      return outcome.path;
+    });
+};
 
 /**
  * Starts the resolution (boot calls it once; later calls share it) and resolves to the absolute
