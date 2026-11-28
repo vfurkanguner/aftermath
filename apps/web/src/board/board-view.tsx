@@ -37,6 +37,7 @@ import { CARD_CLASS, CardFace, HANDLE_CLASS, cardElement } from "./board-card";
 import { BoardColumn } from "./board-column";
 import { BoardSettings, OrphanWorktrees } from "./board-settings";
 import { CardDrawer } from "./card-drawer";
+import { clearCardDrawerRequest, useCardDrawerRequest } from "./card-drawer-request";
 import { ConfirmDialog } from "./confirm-dialog";
 
 /** The click that ends a pointer drag lands within this long of the drop; it opens nothing. */
@@ -298,6 +299,13 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
   const rootRef = useRef<HTMLDivElement>(null);
   const instructionsId = useId();
   const [drawerCardId, setDrawerCardId] = useState<string | null>(null);
+  // The Spotlight's "open this card" (phase 10): taken once, by nonce, when it names this board.
+  const drawerRequest = useCardDrawerRequest(projectId);
+  useEffect(() => {
+    if (drawerRequest === null) return;
+    setDrawerCardId(drawerRequest.cardId);
+    clearCardDrawerRequest(projectId, drawerRequest.nonce);
+  }, [drawerRequest, projectId]);
   const [confirm, setConfirm] = useState<PendingConfirm | null>(null);
   const drag = useRef<DragState | null>(null);
   const lastDragEnd = useRef(-Infinity);

@@ -297,12 +297,16 @@ export const openThread = (
   addChatPanel(api, { kind: "thread", projectId, threadId }, opts?.split ? "right" : undefined);
 };
 
+/**
+ * Opens (or, without a split, reuses the active) draft of `projectId`. Returns the draft panel's
+ * id, so a caller can hand its composer text (`insertIntoComposer`); `null` before the dock exists.
+ */
 export const openDraft = (
   projectId: string,
   opts?: { split?: DockSplit; focusComposer?: boolean },
-): void => {
+): string | null => {
   const api = dockApi;
-  if (api === null) return;
+  if (api === null) return null;
   if (opts?.split === undefined) {
     const active = api.activePanel;
     const p = panelParams(active);
@@ -314,11 +318,12 @@ export const openDraft = (
         );
         if (root !== null) focusComposerIn(root);
       }
-      return;
+      return active.id;
     }
   }
   const id = addChatPanel(api, { kind: "draft", projectId }, opts?.split);
   if (opts?.focusComposer) requestFocus(id);
+  return id;
 };
 
 /** Adds a project through the folder picker and opens a draft on it (nothing on cancel). */
@@ -468,6 +473,28 @@ export const closeActivePanel = (): void => {
 };
 
 export const activeProjectId = (): string | null => projectIdOf(panelParams(dockApi?.activePanel));
+
+/** The active panel's kind, `null` on an empty dock (the Spotlight hides what cannot run). */
+export const activePanelKind = (): DockPanelParams["kind"] | null =>
+  panelParams(dockApi?.activePanel)?.kind ?? null;
+
+/** Whether the dock holds any panel (⌘W has something to close). */
+export const hasDockPanels = (): boolean => (dockApi?.panels.length ?? 0) > 0;
+
+/** The active panel's id when it is a chat (a thread or a draft), else `null`. */
+export const activeChatPanelId = (): string | null => {
+  const active = dockApi?.activePanel;
+  const kind = panelParams(active)?.kind;
+  return active !== undefined && (kind === "thread" || kind === "draft") ? active.id : null;
+};
+
+/** Opens or closes the active thread's review pane, as its header toggle does; else a no-op. */
+export const toggleActiveReview = (): void => {
+  const active = dockApi?.activePanel;
+  const p = panelParams(active);
+  if (active === undefined || p?.kind !== "thread") return;
+  active.api.updateParameters({ ...p, reviewOpen: p.reviewOpen !== true });
+};
 
 /** ⌘U and the sidebar's Usage: activates the singleton Usage panel, or adds it. */
 export const openUsage = (): void => {

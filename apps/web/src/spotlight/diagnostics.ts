@@ -1,9 +1,19 @@
 /*
  * Spotlight diagnostics (phase 10), counts only: `Search` requests in flight and live search
- * subscriptions. Zero in wave A; T3 owns this file and keeps the counters.
+ * subscriptions (mounted `useSearch` hooks). Never a query, a title or a path.
  */
 
 const counters = { inflight: 0, subscriptions: 0 };
+
+/** A `Search` request left (+1), or it settled, failed or was interrupted (-1). */
+export const countInflight = (delta: 1 | -1): void => {
+  counters.inflight += delta;
+};
+
+/** A `useSearch` hook mounted (+1) or unmounted (-1). */
+export const countSubscription = (delta: 1 | -1): void => {
+  counters.subscriptions += delta;
+};
 
 /** Diagnostics: Spotlight's in-flight `Search` requests and live subscriptions. */
 export const spotlightDiagnostics = (): { inflight: number; subscriptions: number } => ({

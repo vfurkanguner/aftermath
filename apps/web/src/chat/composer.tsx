@@ -1,6 +1,6 @@
 import type { Account, AgentInfo, PermissionMode } from "@aftermath/contracts";
 import { PaperclipIcon } from "lucide-react";
-import { useEffect, useRef, useState, type ClipboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent } from "react";
 import {
   PromptInput,
   PromptInputBody,
@@ -121,6 +121,29 @@ const FILES_DRAG_TYPE = "Files";
 let composersWithText = 0;
 export const composerDiagnostics = (): { keptText: number } => ({ keptText: composersWithText });
 
+/** The chat panel a composer sits in carries its dock panel id here. */
+const PANEL_ID_SELECTOR = "[data-panel-id]";
+const COMPOSER_INPUT_SELECTOR = '[data-testid="composer-input"]';
+/** Mounted composers by their chat panel's id (a thread or a draft panel). */
+const inserters = new Map<string, (text: string) => void>();
+/** Text handed to a panel whose composer has not mounted yet (a draft opened for it). */
+const pendingInserts = new Map<string, string[]>();
+
+/**
+ * Phase 10 (Spotlight, R9): puts `text` into the composer of the chat panel `panelId`, at the
+ * caret when the input has had one, else appended, and focuses the input with the caret after
+ * it. Keyed by panel id, not thread id, so a focused draft is reachable too. A panel whose
+ * composer is not mounted yet (a draft just opened) takes the text when it mounts.
+ */
+export const insertIntoComposer = (panelId: string, text: string): void => {
+  const insert = inserters.get(panelId);
+  if (insert !== undefined) {
+    insert(text);
+    return;
+  }
+  pendingInserts.set(panelId, [...(pendingInserts.get(panelId) ?? []), text]);
+};
+
 /*
  * Unsent text and the attachment tray are plain component state: a dock panel's composer stays
  * mounted while its tab is hidden or dragged to another group, and closing the panel unmounts
@@ -168,6 +191,44 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
   const noProject = isDraft && target.projectId === null;
 
   const restore = (body: string) => setText((t) => (t === "" ? body : t));
+
+  /** The input's last selection while it had focus; `null` until it ever had one. */
+  const caret = useRef<{ start: number; end: number } | null>(null);
+  /** Where the caret goes after an `insertIntoComposer`, applied once the new text rendered. */
+  const pendingCaret = useRef<number | null>(null);
+  const inputEl = (): HTMLTextAreaElement | null =>
+    composerRef.current?.querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR) ?? null;
+  useLayoutEffect(() => {
+    const at = pendingCaret.current;
+    if (at === null) return;
+    pendingCaret.current = null;
+    const input = inputEl();
+    if (input === null) return;
+    input.focus();
+    input.setSelectionRange(at, at);
+    caret.current = { start: at, end: at };
+  });
+  // Registered under the dock panel this composer sits in, for the Spotlight's file hits.
+  useEffect(() => {
+    const panelId = composerRef.current?.closest<HTMLElement>(PANEL_ID_SELECTOR)?.dataset.panelId;
+    if (panelId === undefined) return;
+    const insert = (snippet: string): void => {
+      setText((t) => {
+        const at = caret.current;
+        const start = at === null ? t.length : Math.min(at.start, t.length);
+        const end = at === null ? t.length : Math.min(at.end, t.length);
+        pendingCaret.current = start + snippet.length;
+        return t.slice(0, start) + snippet + t.slice(end);
+      });
+    };
+    inserters.set(panelId, insert);
+    const queued = pendingInserts.get(panelId);
+    pendingInserts.delete(panelId);
+    for (const snippet of queued ?? []) insert(snippet);
+    return () => {
+      if (inserters.get(panelId) === insert) inserters.delete(panelId);
+    };
+  }, []);
 
   // Captured before PromptInput's own form-level drop listener, which must never see a file.
   const composerRef = useRef<HTMLDivElement>(null);
@@ -266,6 +327,10 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
               placeholder={PLACEHOLDER}
               value={text}
               onChange={(e) => setText(e.currentTarget.value)}
+              onSelect={(e) => {
+                const input = e.currentTarget;
+                caret.current = { start: input.selectionStart, end: input.selectionEnd };
+              }}
               onPaste={onPaste}
               onKeyDown={(e) => {
                 // Enter must never start a second turn while one runs.

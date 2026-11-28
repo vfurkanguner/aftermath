@@ -27,6 +27,11 @@ export const HIDDEN_VIEWS_MAX_BYTES = 8 * 1024 * 1024;
 const UTF16_BYTES = 2;
 /** A hidden panel keeps its stream this long, so a quick re-show needs no replay. */
 export const STREAM_RELEASE_DELAY_MS = 10_000;
+/**
+ * `ensureTurnLoaded` gives up after this long: the replay has no end marker, so a turn id the
+ * thread does not hold (deleted, or a stale search hit) is known only by its absence.
+ */
+export const ENSURE_TURN_TIMEOUT_MS = 15_000;
 
 interface Entry {
   readonly threadId: string;
@@ -403,5 +408,41 @@ export const awaitUserMessage = (
     };
     entry.listeners.add(check);
     timer = setTimeout(() => finish(false), timeoutMs);
+    check();
+  });
+
+/** Why `ensureTurnLoaded` rejected: the thread's view never held the turn in time. */
+export class TurnNotLoaded extends Error {
+  override readonly name = "TurnNotLoaded";
+}
+
+/**
+ * Resolves once the thread's folded view holds `turnId` (phase 10: a Spotlight message hit or a
+ * turn-rail tick in a far turn). The whole thread is replayed into memory and only rendering is
+ * virtualized, so there is no page to fetch: the thread is retained and streamed until its view
+ * contains the turn, then let go (the panel opened for it holds its own lease by then). Rejects
+ * with `TurnNotLoaded` after `ENSURE_TURN_TIMEOUT_MS`. No new RPC.
+ */
+export const ensureTurnLoaded = (threadId: string, turnId: string): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const { entry, release } = retain(threadId);
+    const stopStream = acquire(entry);
+    let done = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const finish = (found: boolean): void => {
+      if (done) return;
+      done = true;
+      if (timer !== null) clearTimeout(timer);
+      entry.listeners.delete(check);
+      stopStream();
+      release();
+      if (found) resolve();
+      else reject(new TurnNotLoaded());
+    };
+    const check = (): void => {
+      if (entry.view.turns.some((t) => t.turnId === turnId)) finish(true);
+    };
+    entry.listeners.add(check);
+    timer = setTimeout(() => finish(false), ENSURE_TURN_TIMEOUT_MS);
     check();
   });

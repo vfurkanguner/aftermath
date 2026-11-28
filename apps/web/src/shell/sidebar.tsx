@@ -4,6 +4,7 @@ import {
   GitBranchIcon,
   LayoutDashboardIcon,
   PlusIcon,
+  SearchIcon,
   SettingsIcon,
   SquarePenIcon,
 } from "lucide-react";
@@ -20,7 +21,10 @@ import {
   openUsage,
   useDockState,
 } from "@/dock/dock-store";
+import { formatShortcut } from "@/dock/shortcuts";
 import type { AppInfoState } from "@/rpc/use-app-info";
+import { openSpotlight } from "@/spotlight/spotlight-host";
+import { SPOTLIGHT_SHORTCUT_ID } from "@/spotlight/constants";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -134,6 +138,16 @@ export function Sidebar({ app }: { app: AppInfoState }) {
     >
       <div className="drag-region h-7 shrink-0" />
       <div className="no-drag flex flex-col gap-1 px-2 pt-1">
+        <Button
+          data-testid="open-spotlight"
+          onClick={() => openSpotlight()}
+          variant="ghost"
+          className="h-9 justify-start gap-2 px-3 text-text"
+        >
+          <SearchIcon className="size-4" />
+          Search
+          <span className="ml-auto text-xs text-text-muted">{formatShortcut(SPOTLIGHT_SHORTCUT_ID)}</span>
+        </Button>
         <Button
           data-testid="new-chat"
           onClick={() => {

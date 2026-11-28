@@ -1,0 +1,338 @@
+import {
+  FILE_QUERY_MIN_CHARS,
+  SEARCH_KINDS,
+  SEARCH_QUERY_MAX_CHARS,
+  type SearchHit,
+  type SearchKind,
+  type Thread,
+  type Workspace,
+} from "@aftermath/contracts";
+import { type KeyboardEvent, type PointerEvent, type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Command,
+  CommandGroup,
+  CommandInput,
+  CommandList,
+} from "@/components/ui/command";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { useWorkspace } from "@/data/store";
+import { activePanelKind, hasDockPanels, useDockState } from "@/dock/dock-store";
+import { cn } from "@/lib/utils";
+import { type CommandContext, type SpotlightCommand, matchCommands } from "./commands";
+import {
+  COMMANDS_GROUP_LABEL,
+  FILES_TRUNCATED_TEXT,
+  RECENT_GROUP_LABEL,
+  SCOPE_PROJECT_LABEL,
+  SEARCH_FAILED_TEXT,
+  SEARCH_GROUP_LABELS,
+  SPOTLIGHT_DESCRIPTION,
+  SPOTLIGHT_PLACEHOLDER,
+  SPOTLIGHT_PREFIXES,
+  SPOTLIGHT_RECENT_THREADS,
+  SPOTLIGHT_TITLE,
+  type SpotlightPrefixScope,
+  emptyText,
+  indexingText,
+} from "./constants";
+import { type OpenOptions, openHit, openThreadTarget } from "./openers";
+import { ResultRow } from "./result-row";
+import { useSearch } from "./use-search";
+
+/*
+ * The ⌘K Spotlight dialog (phase 10). Radix `Dialog` + cmdk `Command` with `shouldFilter={false}`:
+ * the server already ranked and capped its hits, so cmdk never filters them again; commands are
+ * matched locally. The body mounts only while open, so its query, its search subscription and
+ * its timers all go away on close. Enter (⌘Enter: to the right) closes the dialog first; the
+ * chosen action runs once the dialog has given focus back (`onCloseAutoFocus`), so the opener's
+ * own focus (a composer, a terminal) is never overwritten by the dialog's focus restore.
+ */
+
+/** What the input asks for: every group, or one prefix's group; `query` has the prefix stripped. */
+interface ParsedInput {
+  readonly scope: "all" | SpotlightPrefixScope;
+  readonly query: string;
+}
+
+const PREFIX_SCOPES = Object.keys(SPOTLIGHT_PREFIXES) as SpotlightPrefixScope[];
+
+const parseInput = (input: string): ParsedInput => {
+  const trimmed = input.trimStart();
+  for (const scope of PREFIX_SCOPES) {
+    const prefix = SPOTLIGHT_PREFIXES[scope];
+    if (trimmed.startsWith(prefix)) return { scope, query: trimmed.slice(prefix.length).trim() };
+  }
+  return { scope: "all", query: trimmed.trim() };
+};
+
+const NO_KINDS: ReadonlyArray<SearchKind> = [];
+const CARD_KINDS: ReadonlyArray<SearchKind> = ["card"];
+const FILE_KINDS: ReadonlyArray<SearchKind> = ["file"];
+const KINDS_WITHOUT_FILES: ReadonlyArray<SearchKind> = SEARCH_KINDS.filter((k) => k !== "file");
+
+/** The server kinds a parsed input asks for; files only from `FILE_QUERY_MIN_CHARS` characters. */
+const kindsFor = ({ scope, query }: ParsedInput): ReadonlyArray<SearchKind> => {
+  const files = query.length >= FILE_QUERY_MIN_CHARS;
+  if (scope === "commands") return NO_KINDS;
+  if (scope === "cards") return CARD_KINDS;
+  if (scope === "files") return files ? FILE_KINDS : NO_KINDS;
+  return files ? SEARCH_KINDS : KINDS_WITHOUT_FILES;
+};
+
+/** The most recently updated threads across all projects (the workspace's own `updatedAt`). */
+const recentThreads = (workspace: Workspace | null): Thread[] =>
+  (workspace?.projects ?? [])
+    .flatMap((entry) => entry.threads)
+    .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0))
+    .slice(0, SPOTLIGHT_RECENT_THREADS);
+
+const ROW_ID = {
+  recent: (threadId: string) => `recent:${threadId}`,
+  command: (commandId: string) => `command:${commandId}`,
+  hit: (hit: SearchHit) => `${hit.kind}:${hit.id}`,
+};
+const groupTestId = (group: string): string => `spotlight-group-${group}`;
+const FILES_HINT = `Type ${FILE_QUERY_MIN_CHARS}+ characters to search files`;
+const ENTER_KEY = "Enter";
+
+/** The dialog body: mounted only while the Spotlight is open. */
+function SpotlightBody({
+  initialQuery,
+  inputRef,
+  pick,
+}: {
+  initialQuery: string;
+  inputRef: RefObject<HTMLInputElement | null>;
+  /** Closes the dialog, then runs `action`. */
+  pick: (action: () => void) => void;
+}) {
+  const workspace = useWorkspace();
+  const dock = useDockState();
+  const [input, setInput] = useState(initialQuery);
+  const [selected, setSelected] = useState("");
+  const [projectOnly, setProjectOnly] = useState(false);
+  /** ⌘ was held on the Enter or the click that picked the row: open to the right. */
+  const split = useRef(false);
+
+  const parsed = parseInput(input);
+  const scopeProjectId = projectOnly ? dock.activeProjectId : null;
+  const kinds = kindsFor(parsed);
+  const { result, loading, failed } = useSearch(parsed.query, kinds, scopeProjectId);
+
+  const projectNames = useMemo(
+    () => new Map((workspace?.projects ?? []).map((e) => [e.project.id, e.project.name] as const)),
+    [workspace],
+  );
+  const recent = useMemo(() => recentThreads(workspace), [workspace]);
+  const ctx: CommandContext = {
+    activeProjectId: dock.activeProjectId,
+    fallbackProjectId: workspace?.projects[0]?.project.id,
+    activeKind: activePanelKind(),
+    hasPanels: hasDockPanels(),
+  };
+
+  const emptyQuery = parsed.scope === "all" && parsed.query === "";
+  const showCommands = parsed.scope === "all" || parsed.scope === "commands";
+  const commands: SpotlightCommand[] = showCommands
+    ? matchCommands(parsed.query, ctx, emptyQuery || parsed.scope === "commands" ? Infinity : undefined)
+    : [];
+  // Hits of kinds this input no longer asks for (a reply that raced a prefix change) are not shown.
+  const hits = kinds.length === 0 ? [] : (result?.hits ?? []).filter((h) => kinds.includes(h.kind));
+  const groups = SEARCH_KINDS.map((kind) => ({ kind, hits: hits.filter((h) => h.kind === kind) })).filter(
+    (g) => g.hits.length > 0,
+  );
+
+  const rowIds = [
+    ...(emptyQuery ? recent.map((t) => ROW_ID.recent(t.id)) : []),
+    ...commands.map((c) => ROW_ID.command(c.id)),
+    ...groups.flatMap((g) => g.hits.map(ROW_ID.hit)),
+  ];
+  const rowIdsKey = rowIds.join("\n");
+  // Keep the selected row across list updates; if it vanished, the first row (never a ghost).
+  useEffect(() => {
+    const ids = rowIdsKey === "" ? [] : rowIdsKey.split("\n");
+    setSelected((current) => (ids.includes(current) ? current : (ids[0] ?? "")));
+  }, [rowIdsKey]);
+
+  const options = (): OpenOptions => ({ split: split.current });
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
+    if (e.key === ENTER_KEY) split.current = e.metaKey;
+  };
+  const onRowPointerDown = (e: PointerEvent<HTMLDivElement>): void => {
+    split.current = e.metaKey;
+  };
+
+  const filesAsked = parsed.scope === "all" || parsed.scope === "files";
+  const showFilesHint = filesAsked && parsed.query.length > 0 && parsed.query.length < FILE_QUERY_MIN_CHARS;
+  const typed = !emptyQuery && (parsed.query !== "" || parsed.scope === "commands");
+  const showEmpty = typed && !loading && rowIds.length === 0;
+  const indexPending = result?.indexPending ?? 0;
+
+  return (
+    <Command
+      shouldFilter={false}
+      loop
+      value={selected}
+      onValueChange={setSelected}
+      onKeyDown={onKeyDown}
+      label={SPOTLIGHT_TITLE}
+      className="bg-transparent text-text"
+    >
+      <CommandInput
+        ref={inputRef}
+        autoFocus
+        data-testid="spotlight-input"
+        value={input}
+        onValueChange={setInput}
+        maxLength={SEARCH_QUERY_MAX_CHARS + 1}
+        placeholder={SPOTLIGHT_PLACEHOLDER}
+        className="h-12 text-[15px] text-text placeholder:text-text-muted"
+      />
+      <CommandList className="max-h-[min(60vh,480px)] px-1.5 py-1.5">
+        {emptyQuery && recent.length > 0 ? (
+          <CommandGroup data-testid={groupTestId("recent")} heading={RECENT_GROUP_LABEL}>
+            {recent.map((thread) => (
+              <ResultRow
+                key={thread.id}
+                value={ROW_ID.recent(thread.id)}
+                kind="recent"
+                title={thread.title}
+                projectName={projectNames.get(thread.projectId)}
+                onPointerDown={onRowPointerDown}
+                onSelect={() => {
+                  const opts = options();
+                  pick(() => openThreadTarget(thread.id, thread.projectId, opts));
+                }}
+              />
+            ))}
+          </CommandGroup>
+        ) : null}
+        {commands.length > 0 ? (
+          <CommandGroup data-testid={groupTestId("command")} heading={COMMANDS_GROUP_LABEL}>
+            {commands.map((command) => (
+              <ResultRow
+                key={command.id}
+                value={ROW_ID.command(command.id)}
+                kind="command"
+                title={command.title}
+                shortcut={command.shortcut}
+                commandId={command.id}
+                onPointerDown={onRowPointerDown}
+                onSelect={() => {
+                  const at: CommandContext = {
+                    ...ctx,
+                    activeKind: activePanelKind(),
+                    hasPanels: hasDockPanels(),
+                  };
+                  pick(() => command.run(at));
+                }}
+              />
+            ))}
+          </CommandGroup>
+        ) : null}
+        {groups.map((group) => (
+          <CommandGroup
+            key={group.kind}
+            data-testid={groupTestId(group.kind)}
+            heading={SEARCH_GROUP_LABELS[group.kind]}
+          >
+            {group.hits.map((hit) => (
+              <ResultRow
+                key={hit.id}
+                value={ROW_ID.hit(hit)}
+                kind={hit.kind}
+                title={hit.kind === "file" ? (hit.path ?? hit.title) : hit.title}
+                projectName={projectNames.get(hit.projectId)}
+                snippet={hit.snippet}
+                onPointerDown={onRowPointerDown}
+                onSelect={() => {
+                  const opts = options();
+                  pick(() => openHit(hit, opts));
+                }}
+              />
+            ))}
+          </CommandGroup>
+        ))}
+        {showEmpty ? (
+          <div data-testid="spotlight-empty" className="px-3 py-6 text-center text-sm text-text-muted">
+            {emptyText(parsed.query)}
+          </div>
+        ) : null}
+      </CommandList>
+      <div className="flex min-h-9 items-center gap-3 border-t border-border px-3 py-1.5 text-xs text-text-muted">
+        <button
+          type="button"
+          data-testid="spotlight-scope-project"
+          aria-pressed={projectOnly}
+          disabled={dock.activeProjectId === null}
+          onClick={() => {
+            setProjectOnly((on) => !on);
+            inputRef.current?.focus();
+          }}
+          className={cn(
+            "h-6 rounded-full border px-2.5 text-xs transition-colors disabled:opacity-50",
+            projectOnly ? "border-text-muted bg-surface-2 text-text" : "border-border text-text-muted hover:text-text",
+          )}
+        >
+          {SCOPE_PROJECT_LABEL}
+        </button>
+        {showFilesHint ? <span>{FILES_HINT}</span> : null}
+        {failed ? <span className="text-danger">{SEARCH_FAILED_TEXT}</span> : null}
+        <span className="ml-auto flex items-center gap-3">
+          {result?.filesTruncated === true ? (
+            <span data-testid="spotlight-files-truncated">{FILES_TRUNCATED_TEXT}</span>
+          ) : null}
+          {indexPending > 0 ? <span data-testid="spotlight-indexing">{indexingText(indexPending)}</span> : null}
+        </span>
+      </div>
+    </Command>
+  );
+}
+
+export function SpotlightDialog({
+  open,
+  initialQuery,
+  bodyKey,
+  inputRef,
+  onOpenChange,
+}: {
+  open: boolean;
+  initialQuery: string;
+  /** Changes when `openSpotlight(text)` re-opens with a new query: the body remounts with it. */
+  bodyKey: number;
+  inputRef: RefObject<HTMLInputElement | null>;
+  onOpenChange: (open: boolean) => void;
+}) {
+  /** The picked row's action, run once the dialog has closed and given focus back. */
+  const pending = useRef<(() => void) | null>(null);
+  const pick = (action: () => void): void => {
+    pending.current = action;
+    onOpenChange(false);
+  };
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        data-testid="spotlight"
+        showCloseButton={false}
+        onOpenAutoFocus={(e) => {
+          // The input took focus as it mounted (autoFocus); keep it there.
+          e.preventDefault();
+          inputRef.current?.focus();
+        }}
+        onCloseAutoFocus={() => {
+          const action = pending.current;
+          pending.current = null;
+          // Focus goes back to where it was first (Radix does that right after this handler);
+          // the action runs after it, so a composer or terminal the opener focuses keeps focus,
+          // and an action that focuses nothing (Toggle review pane) leaves it where it was.
+          if (action !== null) queueMicrotask(action);
+        }}
+        className="top-[14%] max-w-[calc(100%-2rem)] translate-y-0 gap-0 overflow-hidden rounded-xl border-border bg-surface p-0 text-text shadow-2xl sm:max-w-[640px]"
+      >
+        <DialogTitle className="sr-only">{SPOTLIGHT_TITLE}</DialogTitle>
+        <DialogDescription className="sr-only">{SPOTLIGHT_DESCRIPTION}</DialogDescription>
+        <SpotlightBody key={bodyKey} initialQuery={initialQuery} inputRef={inputRef} pick={pick} />
+      </DialogContent>
+    </Dialog>
+  );
+}
