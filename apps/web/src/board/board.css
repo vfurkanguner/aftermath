@@ -66,3 +66,30 @@
   overflow: hidden;
   overflow-wrap: anywhere;
 }
+
+/*
+ * Narrow boards (a card chat docked beside the board): below 1100 px of column strip, its columns narrow to 200 px; the column strip then scrolls sideways while each
+ * column's header stays put above its own scrolling cards. "Needs approval" is never only in a
+ * column scrolled out of view: the header carries a board-level count that jumps to the card.
+ */
+/*
+ * The column strip is the size container, never the board root: containment makes an element
+ * the containing block of its fixed-position descendants, and the drag overlay (a sibling of
+ * the strip) must stay positioned against the viewport.
+ */
+.board-columns {
+  container: board / inline-size;
+}
+.board-column {
+  min-width: 260px;
+  max-width: 320px;
+}
+.board-column-header {
+  position: sticky;
+  top: 0;
+}
+@container board (max-width: 1100px) {
+  .board-column {
+    min-width: 200px;
+  }
+}

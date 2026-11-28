@@ -63,6 +63,9 @@ const COPY = {
   missing: "Worktree folder is missing",
   branchMissing: "The card's branch is gone, so its worktree cannot be recreated.",
   removed: "The worktree was removed. The branch is kept.",
+  removalFailed:
+    "Removing the worktree did not finish, so it may be half-deleted. No agent runs there until you retry the removal or recreate it.",
+  removalStopped: "The removal did not finish. The worktree may be half-deleted: retry the removal or recreate it.",
   edited: "Edits will be sent when the card next runs.",
   removeTitle: "Remove the worktree folder?",
   removeDirty: "The worktree has uncommitted or untracked changes. Removing it deletes them.",
@@ -73,7 +76,8 @@ const COPY = {
   branchDeleted: "Worktree and branch removed.",
   worktreeRemoved: "Worktree removed.",
   deleteTitle: "Delete this card?",
-  deleteText: "The card is deleted. Its thread and worktree are kept.",
+  deleteText:
+    "The card is deleted. Its thread and worktree are kept; remove the worktree later from the board's Worktrees list.",
 } as const;
 
 const utf8Bytes = (s: string): number => new TextEncoder().encode(s).length;
@@ -219,6 +223,15 @@ function WorktreeSection({
         <p data-testid="drawer-worktree-removed" className="text-[12px] text-text-muted">
           {COPY.removed}
         </p>
+      ) : worktree.state === "removal-failed" ? (
+        <div data-testid="drawer-removal-failed" className="flex flex-col gap-1.5 text-[12px] text-text-muted">
+          <span>{COPY.removalFailed}</span>
+          <span>
+            <Button type="button" size="xs" variant="outline" data-testid="drawer-recreate" disabled={busy} onClick={recreate}>
+              Recreate worktree
+            </Button>
+          </span>
+        </div>
       ) : null}
       {error !== null ? (
         <p role="alert" className="text-[12px] text-danger">
@@ -579,7 +592,13 @@ export function CardDrawer({
       setBusy(false);
       if (!r.ok) {
         setRemoveStep("closed");
-        setActionError(actionErrorCopy(r.error));
+        const tag = typeof r.error === "object" && r.error !== null && "_tag" in r.error ? r.error._tag : null;
+        const reason = typeof r.error === "object" && r.error !== null && "reason" in r.error ? r.error.reason : null;
+        // git failed part-way (a timeout, a crash): the row is `removal-failed` now.
+        const stopped = tag === "WorktreeError" && (reason === "git-timeout" || reason === "git-error");
+        setActionError(stopped ? COPY.removalStopped : actionErrorCopy(r.error));
+        const fresh = await call((c) => c.GetCard({ cardId }));
+        if (fresh.ok && alive.current) takeDetail(fresh.value);
         return;
       }
       const result = r.value;
@@ -646,7 +665,8 @@ export function CardDrawer({
   const worktree = detail?.worktree ?? null;
   const canResume = badge === "interrupted" || badge === "failed";
   const canStop = badge === "running" || badge === "needs-approval";
-  const canRemoveWorktree = live?.column === "done" && worktree?.state === "active";
+  const retryRemoval = worktree?.state === "removal-failed";
+  const canRemoveWorktree = (live?.column === "done" && worktree?.state === "active") || retryRemoval;
 
   return (
     <div
@@ -850,7 +870,7 @@ export function CardDrawer({
                 setRemoveStep("confirm");
               }}
             >
-              Remove worktree
+              {retryRemoval ? "Retry removal" : "Remove worktree"}
             </Button>
           ) : null}
           <Button

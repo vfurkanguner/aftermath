@@ -41,6 +41,10 @@ export interface BoardMeta {
   readonly runningAll: number;
   /** The live stream failed: what is shown may be out of date until it is back. */
   readonly stale: boolean;
+  /** Cards waiting for the owner's approval: the header shows the count at any board width. */
+  readonly needsApproval: number;
+  /** The first of them in board order (the header badge jumps to it). */
+  readonly firstNeedsApproval: string | null;
 }
 
 export type ColumnLists = Readonly<Record<BoardColumn, readonly string[]>>;
@@ -53,7 +57,14 @@ export interface DropIndicator {
 }
 
 const EMPTY_IDS: readonly string[] = Object.freeze([]);
-const LOADING_META: BoardMeta = Object.freeze({ state: "loading", maxRunning: 0, runningAll: 0, stale: false });
+const LOADING_META: BoardMeta = Object.freeze({
+  state: "loading",
+  maxRunning: 0,
+  runningAll: 0,
+  stale: false,
+  needsApproval: 0,
+  firstNeedsApproval: null,
+});
 const MISSING_TAG = "NotFound";
 
 interface Placement {
@@ -268,8 +279,12 @@ const checkPendingOpens = (entry: Entry): void => {
     } else if (card.threadId !== null) {
       entry.pendingOpens.delete(cardId);
       openCardThread(card.threadId, entry.projectId);
-    } else if (card.badge === null || (card.undoRunId !== null && card.undoRunId !== runId)) {
-      // Undone, or replaced by another run: nothing of ours will start.
+    } else if (
+      (card.badge !== "starting" && card.badge !== "queued" && card.badge !== "running") ||
+      (card.undoRunId !== null && card.undoRunId !== runId)
+    ) {
+      // Undone, failed before it had a thread, or replaced by another run: nothing of ours will
+      // start, so a later run never pops this chat open unasked.
       entry.pendingOpens.delete(cardId);
     }
   }
@@ -281,7 +296,9 @@ const setMeta = (entry: Entry, next: BoardMeta): void => {
     prev.state === next.state &&
     prev.maxRunning === next.maxRunning &&
     prev.runningAll === next.runningAll &&
-    prev.stale === next.stale
+    prev.stale === next.stale &&
+    prev.needsApproval === next.needsApproval &&
+    prev.firstNeedsApproval === next.firstNeedsApproval
   ) {
     return;
   }
@@ -293,7 +310,13 @@ const applySnapshot = (entry: Entry, board: Board): void => {
   const lists: Record<BoardColumn, string[]> = { backlog: [], todo: [], in_progress: [], review: [], done: [] };
   const changedCards: string[] = [];
   const seen = new Set<string>();
+  let needsApproval = 0;
+  let firstNeedsApproval: string | null = null;
   for (const card of board.cards) {
+    if (card.badge === "needs-approval") {
+      needsApproval += 1;
+      firstNeedsApproval ??= card.id;
+    }
     const prev = entry.cards.get(card.id);
     if (prev === undefined || !sameCard(prev, card)) {
       entry.cards.set(card.id, card);
@@ -317,7 +340,14 @@ const applySnapshot = (entry: Entry, board: Board): void => {
     const card = entry.cards.get(cardId);
     if (card === undefined || card.updatedAt >= p.confirmAt) entry.placements.delete(cardId);
   }
-  setMeta(entry, { state: "ready", maxRunning: board.maxRunning, runningAll: board.runningAll, stale: false });
+  setMeta(entry, {
+    state: "ready",
+    maxRunning: board.maxRunning,
+    runningAll: board.runningAll,
+    stale: false,
+    needsApproval,
+    firstNeedsApproval,
+  });
   syncShown(entry);
   for (const id of changedCards) notifySet(entry.cardListeners.get(id));
   checkPendingOpens(entry);
@@ -544,9 +574,15 @@ const MOVE_ERROR_COPY: Readonly<Record<string, string>> = {
   CardInvalid: "That move is not allowed.",
   WorktreeError: "Could not prepare the card's worktree.",
   DbError: "Could not save the move.",
-  Disconnected: "Not connected. The move was not saved.",
+  Disconnected: "The connection dropped. The move may not have been saved; checking once it is back.",
 };
 const MOVE_ERROR_FALLBACK = "Could not move the card.";
+/** After a lost `MoveCard` reply, the card as the server has it decides what the owner is told. */
+const MOVE_LOST_SAVED = "The move was saved.";
+const MOVE_LOST_NOT_SAVED = "The move was not saved.";
+const MOVE_LOST_UNKNOWN = "Could not check the move. The board shows what the server has.";
+/** How long a lost move waits for the connection to come back before it gives up checking. */
+const MOVE_RECHECK_MS = 30_000;
 const ACTION_ERROR_COPY: Readonly<Record<string, string>> = {
   CardNotFound: "That card no longer exists.",
   CardBusy: "The card is busy. Try again once it settles.",
@@ -564,6 +600,67 @@ export const actionErrorCopy = (error: unknown): string => ACTION_ERROR_COPY[tag
 export type MoveOutcome =
   | { readonly ok: true; readonly result: MoveResult }
   | { readonly ok: false; readonly tag: string; readonly reason: string | null };
+
+/**
+ * A `MoveCard` whose reply was lost (the socket dropped mid-call): the server may well have
+ * applied it, and a move into In Progress then starts its run after the undo window. So the
+ * placement stays, and once the connection is back the card is read again: moved means saved
+ * (with the server's own undo run and remaining window, so Undo is offered), not moved means not
+ * saved (the placement goes). The owner is never told "not saved" for a move the server kept.
+ */
+const recheckLostMove = (entry: Entry, cardId: string, toColumn: BoardColumn, placement: Placement): void => {
+  let settled = false;
+  let stop: (() => void) | null = null;
+  const settle = (text: string): void => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(giveUp);
+    stop?.();
+    pushNoticeToast(text);
+    maybeDrop(entry);
+  };
+  const giveUp = setTimeout(() => {
+    if (entry.placements.get(cardId) === placement) entry.placements.delete(cardId);
+    syncShown(entry);
+    settle(MOVE_LOST_UNKNOWN);
+  }, MOVE_RECHECK_MS);
+  stop = onConnected((client) =>
+    client.GetCard({ cardId }).pipe(
+      Effect.match({
+        onSuccess: (detail) => {
+          if (settled) return;
+          const card = detail.card;
+          const mine = entry.placements.get(cardId) === placement;
+          upsertCard(entry, card);
+          if (card.column === toColumn) {
+            if (mine) placement.confirmAt = card.updatedAt;
+            syncShown(entry);
+            if (card.undoRunId !== null && card.undoRemainingMs !== null && card.undoRemainingMs > 0) {
+              pushStartToast({
+                cardId,
+                runId: card.undoRunId,
+                title: card.title,
+                queued: card.badge === "queued",
+                undoMs: card.undoRemainingMs,
+              });
+            }
+            settle(MOVE_LOST_SAVED);
+          } else {
+            if (mine) entry.placements.delete(cardId);
+            syncShown(entry);
+            settle(MOVE_LOST_NOT_SAVED);
+          }
+        },
+        onFailure: (error) => {
+          if (tagOf(error) !== "CardNotFound") return;
+          if (entry.placements.get(cardId) === placement) entry.placements.delete(cardId);
+          syncShown(entry);
+          settle(MOVE_ERROR_COPY.CardNotFound ?? MOVE_ERROR_FALLBACK);
+        },
+      }),
+    ),
+  );
+};
 
 /** A start from this window: toast it, and open the chat of a first run once it has a thread. */
 const announceStart = (entry: Entry, before: BoardCard | undefined, result: MoveResult): void => {
@@ -655,6 +752,12 @@ export const moveCard = async (
   }
   const tag = tagOf(r.error) ?? "unknown";
   const reason = reasonOf(r.error);
+  if (tag === "Disconnected" && mine) {
+    // The reply was lost, not the move: keep showing it and ask the server once it is back.
+    pushNoticeToast(MOVE_ERROR_COPY.Disconnected ?? MOVE_ERROR_FALLBACK);
+    recheckLostMove(entry, cardId, toColumn, placement);
+    return { ok: false, tag, reason };
+  }
   if (tag === "CardBusy" && reason === "running" && opts.onBusyRunning !== undefined) opts.onBusyRunning();
   else pushNoticeToast(MOVE_ERROR_COPY[tag] ?? MOVE_ERROR_FALLBACK);
   if (mine) entry.placements.delete(cardId);

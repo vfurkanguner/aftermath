@@ -40,6 +40,8 @@ export interface StartToast {
   /** Whole seconds left in the undo window (0 once it passed). */
   readonly secondsLeft: number;
   readonly phase: StartToastPhase;
+  /** False for a start with no undo window (Resume): no Undo button at all. */
+  readonly undoable: boolean;
 }
 
 export interface NoticeToast {
@@ -155,18 +157,29 @@ export const pushStartToast = (input: StartToastInput): void => {
       text: startText(input.queued, input.title),
       secondsLeft: Math.ceil(input.undoMs / TICK_MS),
       phase: "pending",
+      undoable: input.undoMs > 0,
     },
     dismissTimer: null,
     tickTimer: null,
     deadline,
   };
   slots.set(input.runId, slot);
-  slot.dismissTimer = arm(() => {
-    slot.dismissTimer = null;
-    dismissToast(input.runId);
-  }, input.undoMs + START_LINGER_MS);
+  armStartDismiss(slot, input.runId, input.undoMs + START_LINGER_MS);
   scheduleTick(input.runId);
   publish();
+};
+
+/**
+ * A start toast's dismissal. Never while Undo is in flight: the toast stays until Undo's reply
+ * says what happened, so a slow reply never looks like a success while the run starts.
+ */
+const armStartDismiss = (slot: Slot, id: string, ms: number): void => {
+  slot.dismissTimer = disarm(slot.dismissTimer);
+  slot.dismissTimer = arm(() => {
+    slot.dismissTimer = null;
+    if (slot.toast.kind === "start" && slot.toast.phase === "undoing") return;
+    dismissToast(id);
+  }, ms);
 };
 
 /** A short notice with fixed copy (never server text). */
@@ -192,6 +205,8 @@ export const undoStartToast = async (runId: string): Promise<void> => {
   if (slot === undefined || slot.toast.kind !== "start") return;
   if (slot.toast.phase !== "pending" && slot.toast.phase !== "failed") return;
   const { cardId } = slot.toast;
+  // Held until the reply: no dismissal while undoing.
+  slot.dismissTimer = disarm(slot.dismissTimer);
   patchStart(slot, { phase: "undoing" });
   const r = await call((c) => c.UndoStart({ cardId, runId }));
   const current = slots.get(runId);
@@ -204,11 +219,29 @@ export const undoStartToast = async (runId: string): Promise<void> => {
   if (tag === "UndoExpired") {
     current.tickTimer = disarm(current.tickTimer);
     patchStart(current, { phase: "expired", text: ALREADY_STARTED, secondsLeft: 0 });
+    armStartDismiss(current, runId, START_LINGER_MS);
   } else if (tag === "CardNotFound") {
     dismissToast(runId);
   } else {
+    // Undo may be tried again while the window is open (the server judges it).
     patchStart(current, { phase: "failed", text: UNDO_FAILED });
+    armStartDismiss(current, runId, Math.max(current.deadline - performance.now(), 0) + NOTICE_MS);
   }
+};
+
+/**
+ * Undo from the card itself (driven by the board snapshot's `undoRunId`): the toast's Undo when
+ * this window still shows one, else `UndoStart` directly. A reload or a second window has no
+ * toast, but the card still offers Undo for the server's remaining window.
+ */
+export const undoRun = async (cardId: string, runId: string): Promise<void> => {
+  const slot = slots.get(runId);
+  if (slot !== undefined && slot.toast.kind === "start") return undoStartToast(runId);
+  const r = await call((c) => c.UndoStart({ cardId, runId }));
+  if (r.ok) return;
+  const tag = typeof r.error === "object" && r.error !== null && "_tag" in r.error ? r.error._tag : null;
+  if (tag === "UndoExpired") pushNoticeToast(ALREADY_STARTED);
+  else if (tag !== "CardNotFound") pushNoticeToast(UNDO_FAILED);
 };
 
 const subscribe = (cb: () => void): (() => void) => {

@@ -1,11 +1,57 @@
 import type { BoardCard as BoardCardData, BoardColumn } from "@aftermath/contracts";
 import { useSortable } from "@dnd-kit/react/sortable";
-import { type KeyboardEvent, type MouseEvent, memo, useCallback, useState } from "react";
+import { type KeyboardEvent, type MouseEvent, memo, useCallback, useEffect, useRef, useState } from "react";
 import { countCardRender, useBoardCard, useCardIndex } from "@/data/board";
 import { cn } from "@/lib/utils";
 import { useBoardActions } from "./board-context";
 import { CardBadges, CardResume } from "./card-badges";
 import { MoveMenu } from "./move-menu";
+import { undoRun } from "./toast-store";
+
+const TICK_MS = 1_000;
+
+/**
+ * Undo on the card itself, for the server's undo window (`undoRunId`, `undoRemainingMs` from the
+ * snapshot): it survives a reload, a second window, and a lost toast. Its own 1 s timer only
+ * re-renders this button, never the card.
+ */
+function CardUndo({ cardId, runId, remainingMs }: { cardId: string; runId: string; remainingMs: number }) {
+  // The deadline is fixed when this run is first seen; later snapshots only confirm it.
+  const deadline = useRef<{ runId: string; at: number } | null>(null);
+  if (deadline.current === null || deadline.current.runId !== runId) {
+    deadline.current = { runId, at: performance.now() + remainingMs };
+  }
+  const secondsLeft = (): number => Math.max(0, Math.ceil((deadline.current!.at - performance.now()) / TICK_MS));
+  const [left, setLeft] = useState(secondsLeft);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    setLeft(secondsLeft());
+    const timer = setInterval(() => {
+      const next = secondsLeft();
+      setLeft(next);
+      if (next === 0) clearInterval(timer);
+    }, TICK_MS);
+    return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runId]);
+  if (left === 0) return null;
+  return (
+    <button
+      type="button"
+      data-testid="board-card-undo"
+      data-run-id={runId}
+      disabled={busy}
+      onClick={() => {
+        setBusy(true);
+        void undoRun(cardId, runId).finally(() => setBusy(false));
+      }}
+      className="h-6 rounded border border-border px-2 text-[12px] font-medium text-text underline underline-offset-2 hover:bg-surface-2 disabled:opacity-50"
+    >
+      Undo
+      <span aria-hidden="true">{` (${left})`}</span>
+    </button>
+  );
+}
 
 /** The keys that open the card's menu: ⇧F10 and the context-menu key, matched on `e.key`. */
 const MENU_KEY = "F10";
@@ -137,6 +183,11 @@ export const BoardCard = memo(function BoardCard({
       {card.badge === "interrupted" || card.badge === "failed" ? (
         <div className="px-3 pb-2.5">
           <CardResume cardId={id} />
+        </div>
+      ) : null}
+      {card.undoRunId !== null && card.undoRemainingMs !== null && card.undoRemainingMs > 0 ? (
+        <div className="px-3 pb-2.5">
+          <CardUndo cardId={id} runId={card.undoRunId} remainingMs={card.undoRemainingMs} />
         </div>
       ) : null}
     </div>

@@ -26,7 +26,7 @@ export function ToastHost() {
             <span data-testid="start-toast-text" className="max-w-[360px] truncate">
               {toast.text}
             </span>
-            {toast.phase === "pending" || toast.phase === "undoing" || toast.phase === "failed" ? (
+            {toast.undoable && (toast.phase === "pending" || toast.phase === "undoing" || toast.phase === "failed") ? (
               <button
                 type="button"
                 data-testid="start-toast-undo"
@@ -34,8 +34,10 @@ export function ToastHost() {
                 disabled={toast.phase === "undoing"}
                 onClick={() => void undoStartToast(toast.runId)}
                 className={cn(
-                  "h-6 rounded px-2 text-[12px] font-medium text-accent hover:bg-surface",
-                  "disabled:opacity-50",
+                  // The one control that cancels paid work: body text on the toast (WCAG AA),
+                  // underlined and outlined so it reads as a button.
+                  "h-6 rounded border border-border px-2 text-[12px] font-medium text-text underline underline-offset-2",
+                  "hover:bg-surface disabled:opacity-50",
                 )}
               >
                 Undo

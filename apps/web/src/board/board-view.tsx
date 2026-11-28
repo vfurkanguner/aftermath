@@ -35,7 +35,7 @@ import { useProject } from "@/data/store";
 import { type BoardActions, BoardActionsContext } from "./board-context";
 import { CARD_CLASS, CardFace, HANDLE_CLASS, cardElement } from "./board-card";
 import { BoardColumn } from "./board-column";
-import { BoardSettings } from "./board-settings";
+import { BoardSettings, OrphanWorktrees } from "./board-settings";
 import { CardDrawer } from "./card-drawer";
 import { ConfirmDialog } from "./confirm-dialog";
 
@@ -51,6 +51,30 @@ const INSTRUCTIONS =
 const STOP_TITLE = "Stop the agent?";
 const STOP_CONFIRM = "Stop and move";
 const STALE_TEXT = "The board may be out of date: its live updates stopped.";
+const needsApprovalText = (n: number): string => `${n} need${n === 1 ? "s" : ""} approval`;
+
+/**
+ * Scrolls `el` into view inside the board's own scroll boxes only (the column strip sideways,
+ * the column's card list up and down), never an ancestor of the board (the dock).
+ */
+const revealInBoard = (root: HTMLElement | null, el: HTMLElement | null): void => {
+  if (root === null || el === null) return;
+  const strip = root.querySelector<HTMLElement>('[data-testid="board-columns"]');
+  const column = el.closest<HTMLElement>('[data-testid="board-column"]');
+  const body = el.closest<HTMLElement>('[data-testid="board-column-body"]');
+  if (strip !== null && column !== null) {
+    const s = strip.getBoundingClientRect();
+    const c = column.getBoundingClientRect();
+    if (c.left < s.left) strip.scrollLeft -= s.left - c.left;
+    else if (c.right > s.right) strip.scrollLeft += Math.min(c.right - s.right, c.left - s.left);
+  }
+  if (body !== null) {
+    const b = body.getBoundingClientRect();
+    const e = el.getBoundingClientRect();
+    if (e.top < b.top) body.scrollTop -= b.top - e.top;
+    else if (e.bottom > b.bottom) body.scrollTop += e.bottom - b.bottom;
+  }
+};
 const stopText = (title: string): string =>
   `“${title}” is running. Moving it out of In Progress stops the agent.`;
 
@@ -203,18 +227,45 @@ function DragMoveWatcher({ projectId, dragging }: { projectId: string; dragging:
   return null;
 }
 
-function BoardHeader({ projectId, meta }: { projectId: string; meta: BoardMeta }) {
+function BoardHeader({
+  projectId,
+  meta,
+  onReveal,
+}: {
+  projectId: string;
+  meta: BoardMeta;
+  onReveal: (cardId: string, focus: boolean) => void;
+}) {
   const project = useProject(projectId);
+  // A card that newly needs approval is scrolled into view (never focused: the owner may be typing).
+  const seen = useRef(meta.needsApproval);
+  useEffect(() => {
+    if (meta.needsApproval > seen.current && meta.firstNeedsApproval !== null) onReveal(meta.firstNeedsApproval, false);
+    seen.current = meta.needsApproval;
+  }, [meta.needsApproval, meta.firstNeedsApproval, onReveal]);
   return (
     <header className="shrink-0 px-4 pt-3 pb-2">
       <div className="flex items-center gap-3">
         <h2 data-testid="board-title" className="min-w-0 truncate text-[14px] font-medium text-text">
           {project?.name ?? "Board"}
         </h2>
-        <span data-testid="board-running" className="text-[12px] text-text-muted tabular-nums">
+        <span data-testid="board-running" className="shrink-0 text-[12px] text-text-muted tabular-nums">
           {`Running ${meta.runningAll}/${meta.maxRunning}`}
         </span>
-        <div className="ml-auto">
+        {meta.needsApproval > 0 && meta.firstNeedsApproval !== null ? (
+          <button
+            type="button"
+            data-testid="board-needs-approval"
+            data-count={meta.needsApproval}
+            onClick={() => onReveal(meta.firstNeedsApproval as string, true)}
+            className="flex h-6 shrink-0 items-center gap-1.5 rounded-full border border-warn/60 px-2 text-[12px] text-text hover:bg-surface-2"
+          >
+            <span aria-hidden="true" className="size-1.5 rounded-full bg-warn" />
+            {needsApprovalText(meta.needsApproval)}
+          </button>
+        ) : null}
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          <OrphanWorktrees projectId={projectId} />
           <BoardSettings projectId={projectId} maxRunning={meta.maxRunning} />
         </div>
       </div>
@@ -323,6 +374,11 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
   }, [focusCard]);
 
   const openDrawer = useCallback((cardId: string) => setDrawerCardId(cardId), []);
+  const reveal = useCallback((cardId: string, focus: boolean) => {
+    const el = cardElement(rootRef.current, cardId);
+    revealInBoard(rootRef.current, el);
+    if (focus) el?.focus({ preventScroll: true });
+  }, []);
   const closeDrawer = useCallback(() => {
     const id = drawerCardId;
     setDrawerCardId(null);
@@ -455,9 +511,9 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
         ref={rootRef}
         tabIndex={-1}
         data-pointer-activation={pointerMode}
-        className="relative flex h-full min-h-0 flex-col outline-none"
+        className="board-root relative flex h-full min-h-0 flex-col outline-none"
       >
-        <BoardHeader projectId={projectId} meta={meta} />
+        <BoardHeader projectId={projectId} meta={meta} onReveal={reveal} />
         <p id={instructionsId} hidden>
           {INSTRUCTIONS}
         </p>
@@ -471,7 +527,7 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
           <DragMoveWatcher projectId={projectId} dragging={draggingId} />
           <div
             data-testid="board-columns"
-            className="flex min-h-0 flex-1 items-stretch gap-3 overflow-x-auto overflow-y-hidden px-4 pb-4"
+            className="board-columns flex min-h-0 flex-1 items-stretch gap-3 overflow-x-auto overflow-y-hidden px-4 pb-4"
           >
             {BOARD_COLUMNS.map((column) => (
               <BoardColumn key={column} projectId={projectId} column={column} />
