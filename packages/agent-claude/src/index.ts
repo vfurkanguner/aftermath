@@ -51,6 +51,7 @@ export {
   CREDENTIAL_ENV_KEYS,
   ROUTING_ENV_KEYS,
   ROUTING_ENV_PREFIXES,
+  ADAPTER_SET_ENV_KEYS,
   isAccountStrippedEnvKey,
   FAKE_API_KEY,
   childEnvFor,
