@@ -187,7 +187,8 @@ export const RemoveWorktreeResult = Schema.Struct({
   removed: Schema.Boolean,
   refused: Schema.NullOr(Schema.Literals(["dirty", "locked"])),
   branchDeleted: Schema.Boolean,
-  branchKept: Schema.NullOr(Schema.Literals(["not-requested", "unmerged", "checked-out"])),
+  /** `error`: the worktree WAS removed, but `git branch -d` failed for another reason. */
+  branchKept: Schema.NullOr(Schema.Literals(["not-requested", "unmerged", "checked-out", "error"])),
 });
 export type RemoveWorktreeResult = typeof RemoveWorktreeResult.Type;
 
@@ -238,6 +239,10 @@ export class WorktreeError extends Schema.TaggedError<WorktreeError>()("Worktree
     "branch-checked-out",
     "not-in-done",
     "running",
+    /** A slug, branch, path or sha the app could not have made (a DB or programming fault). */
+    "unsafe-input",
+    /** git too old to keep repo-configured programs off, or a case-ambiguous card branch. */
+    "unsupported",
   ]),
 }) {}
 

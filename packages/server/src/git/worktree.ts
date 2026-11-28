@@ -1,6 +1,7 @@
-import { execFile } from "node:child_process";
-import { appendFile, lstat, mkdir, readFile } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { spawn } from "node:child_process";
+import { appendFile, lstat, mkdir, readFile, readlink, realpath } from "node:fs/promises";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import {
   BOARD_CARDS_MAX,
   BRANCH_PREFIX,
@@ -13,7 +14,6 @@ import {
 } from "@aftermath/contracts";
 import { Effect, Semaphore } from "effect";
 import { candidates } from "../kanban/slug.js";
-import { physicalPath } from "../fs/physical-path.js";
 
 /*
  * Card worktrees in the owner's repository. What this module may do there is exactly:
@@ -25,54 +25,89 @@ import { physicalPath } from "../fs/physical-path.js";
  * Never `.gitignore`, the root's index or HEAD, another branch or worktree, `worktree prune`,
  * `branch -D`, `reset`, `clean` or a `checkout` in the root, and never an adopted branch.
  *
- * Every git call (phase 5's hardening): `execFile` with no shell, `windowsHide`, a timeout and
- * a byte cap; every inherited GIT_* variable dropped; hooks off, fsmonitor off, every
- * configured filter driver emptied (so a checkout runs no smudge/LFS program), submodules
- * never recursed, and no transport at all (`protocol.allow=never` plus `GIT_NO_LAZY_FETCH`),
- * so a partial clone's missing object fails the command instead of fetching it. Every slug,
- * branch and path is re-checked right before the call that names it. Logs carry a reason tag
- * and counts only, never a path, a branch or git output.
+ * No repo-configured program runs (phase 5's hardening, extended for checkouts):
+ * - `spawn` with no shell, `windowsHide`, its own process group (a timeout kills git AND its
+ *   checkout children), a timeout and byte caps; every inherited GIT_* variable dropped;
+ * - hooks, fsmonitor, submodule recursion and every transport off (`protocol.allow=never` and
+ *   each `protocol.<name>.allow=never`, which beat a repo's own per-protocol setting), plus
+ *   `GIT_NO_LAZY_FETCH`: a partial clone's missing object fails the command, never fetches;
+ * - filters are made impossible, not just blanked: attributes come from the EMPTY tree
+ *   (`GIT_ATTR_SOURCE` + `attr.tree`, so no `.gitattributes` names a filter) and
+ *   `core.attributesFile=/dev/null`. Defence in depth: every filter driver named in
+ *   `info/attributes`, configured at any scope, or defined in ANY include/includeIf target
+ *   (read with no condition applied, recursively) is emptied. A git too old to honour the
+ *   attribute source fails closed as `unsupported`.
+ * Every slug, branch, sha and path is re-checked right before the call that names it. Paths
+ * are resolved asynchronously (symlinks and `..` the way the kernel walks them), once per call.
+ * Logs carry a reason tag and counts only, never a path, a branch or git output.
  */
 
 export const GIT_TIMEOUT_MS = 10_000;
 export const WORKTREE_ADD_TIMEOUT_MS = 120_000;
 export const GIT_MAX_BUFFER = 65_536;
-/** `worktree list` names every card's worktree: room for every card of a full board. */
+/** `worktree list` and `for-each-ref` name every card: room for every card of a full board. */
 const LIST_MAX_BUFFER = BOARD_CARDS_MAX * 4096;
+/** After SIGTERM to the process group, SIGKILL follows this much later. */
+const KILL_GRACE_MS = 5_000;
+/** `attr.tree` (and the GIT_ATTR_SOURCE that children inherit) is honoured from this git on. */
+const ATTR_SOURCE_MIN: readonly [number, number] = [2, 46];
+/** git's own include depth limit. */
+const INCLUDE_DEPTH_MAX = 10;
+const INCLUDE_FILES_MAX = 256;
+const SYMLINK_HOPS_MAX = 40;
 
 const APP_ENV_PREFIX = "AFTERMATH_";
 const GIT_ENV_PREFIX = "GIT_";
 /** Kept: a git installed outside its build prefix may need it; it points at no repo data. */
 const GIT_ENV_ALLOW = new Set(["GIT_EXEC_PATH"]);
 const FILTER_KEYS = ["clean", "smudge", "process"] as const;
+const FILTER_KEY_REGEX = "^filter\\..*\\.(clean|smudge|process)$";
+const INCLUDE_KEY_REGEX = "^include(if\\..+)?\\.path$";
+const FILTER_ATTRIBUTE = /(?:^|\s)filter=(\S+)/g;
 const BRANCH_REF_PREFIX = "refs/heads/";
 const EXCLUDE_BLOCK = `\n# Aftermath card worktrees (never edit .gitignore)\n${EXCLUDE_LINE}\n`;
 const AFTERMATH_DIR = WORKTREES_DIR.split("/")[0] ?? ".aftermath";
 const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const EMPTY_TREE: Readonly<Record<string, string>> = {
+  sha1: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+  sha256: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+};
 const ENOENT = "ENOENT";
 const EXIT_NOT_ANCESTOR = 1;
+const EXIT_CONFIG_NONE = 1;
+const LOCK_INITIALIZING = "initializing";
+const PATH_PLACEHOLDER = "<path>";
+const PROTOCOLS = ["file", "ext", "ssh", "git", "http", "https"] as const;
 
-/**
- * On every call. A child git (the dirty check `worktree remove` runs, a checkout's helpers)
- * inherits these through GIT_CONFIG_PARAMETERS.
- */
-const GLOBAL_FLAGS = [
+/** git's own messages under LC_ALL=C, matched after every known path is scrubbed out. */
+const BRANCH_EXISTS = /a branch named '[^']*' already exists/;
+const DIRTY_REFUSAL = /contains modified or untracked files/;
+const LOCKED_REFUSAL = /cannot remove a locked working tree/;
+const NOT_A_WORKTREE = /is not a working tree/;
+const UNMERGED_REFUSAL = /is not fully merged/;
+const CHECKED_OUT_REFUSAL = /(?:checked out|used by worktree) at/;
+
+/** On every call. A child git inherits them through GIT_CONFIG_PARAMETERS. */
+const GLOBAL_FLAGS: readonly string[] = [
   "-c",
   "core.hooksPath=/dev/null",
   "-c",
   "core.fsmonitor=false",
+  "-c",
+  "core.attributesFile=/dev/null",
   "-c",
   "gc.auto=0",
   "-c",
   "submodule.recurse=false",
   "-c",
   "protocol.allow=never",
+  ...PROTOCOLS.flatMap((p) => ["-c", `protocol.${p}.allow=never`]),
   // Nothing under `.git/logs` for the card branch: the only ref writes are refs/heads/aftermath/*.
   "-c",
   "core.logAllRefUpdates=false",
   "-c",
   "core.quotepath=off",
-] as const;
+];
 
 type GitFailure = "exit" | "timeout" | "overflow" | "missing";
 
@@ -94,8 +129,9 @@ type GitOpts = {
 };
 
 type Env = NodeJS.ProcessEnv;
+type Reason = WorktreeError["reason"];
 
-const fail = (reason: WorktreeError["reason"], tag: string = reason) =>
+const fail = (reason: Reason, tag: string = reason) =>
   Effect.logWarning("worktree failed").pipe(
     Effect.annotateLogs({ reason: tag }),
     Effect.andThen(Effect.fail(new WorktreeError({ reason }))),
@@ -105,10 +141,21 @@ const fail = (reason: WorktreeError["reason"], tag: string = reason) =>
 const toWorktreeError = (e: GitRunError) =>
   fail(e.failure === "timeout" ? "git-timeout" : "git-error", `git-${e.failure}`);
 
+const isExit = (e: GitRunError) => e.failure === "exit";
+
 const errnoCode = (error: unknown): unknown =>
   typeof error === "object" && error !== null && "code" in error
     ? (error as { code: unknown }).code
     : undefined;
+
+/** git's stderr with every known path replaced, so a path can never spell a marker. */
+const scrub = (stderr: string, paths: readonly string[]): string => {
+  let out = stderr;
+  for (const p of [...paths].sort((a, b) => b.length - a.length)) {
+    if (p !== "") out = out.split(p).join(PATH_PLACEHOLDER);
+  }
+  return out;
+};
 
 /** The inherited env, cleaned (phase 5's `baseEnv`). */
 const baseEnv = (): Env => {
@@ -124,24 +171,6 @@ const baseEnv = (): Env => {
   return env;
 };
 
-/** `env` plus every named filter driver emptied (`GIT_CONFIG_*`: a driver name may hold `=`). */
-const withFiltersEmptied = (env: Env, drivers: ReadonlySet<string>): Env => {
-  const out: Env = { ...env };
-  let n = 0;
-  for (const driver of drivers) {
-    for (const key of FILTER_KEYS) {
-      out[`GIT_CONFIG_KEY_${n}`] = `filter.${driver}.${key}`;
-      out[`GIT_CONFIG_VALUE_${n}`] = "";
-      n++;
-    }
-    out[`GIT_CONFIG_KEY_${n}`] = `filter.${driver}.required`;
-    out[`GIT_CONFIG_VALUE_${n}`] = "false";
-    n++;
-  }
-  out.GIT_CONFIG_COUNT = String(n);
-  return out;
-};
-
 /**
  * Starting a child is synchronous work on the event loop; spawns are serialized one per
  * macrotask so four card starts never stack their spawns into one loop turn.
@@ -153,7 +182,20 @@ const nextSpawnTurn = Effect.promise(() => {
   return turn;
 });
 
-/** One git call in `dir`: stdout as UTF-8. Interrupting the fiber kills the child. */
+const killGroup = (pid: number | undefined, signal: NodeJS.Signals) => {
+  if (pid === undefined) return;
+  try {
+    process.kill(-pid, signal);
+  } catch {
+    // Already gone.
+  }
+};
+
+/**
+ * One git call in `dir`: stdout as UTF-8. git runs in its own process group: a timeout, an
+ * overflow or an interrupted fiber signals the whole group (SIGTERM, then SIGKILL), so a
+ * checkout child never outlives the call that started it.
+ */
 const runGit = (
   dir: string,
   args: readonly string[],
@@ -163,96 +205,200 @@ const runGit = (
   nextSpawnTurn.pipe(
     Effect.andThen(
       Effect.callback<string, GitRunError>((resume, signal) => {
-        const child = execFile(
-          "git",
-          ["-C", dir, ...GLOBAL_FLAGS, ...args],
-          {
-            cwd: dir,
-            env: opts.readOnly === true ? { ...env, GIT_OPTIONAL_LOCKS: "0" } : env,
-            timeout: opts.timeoutMs ?? GIT_TIMEOUT_MS,
-            maxBuffer: opts.maxBuffer ?? GIT_MAX_BUFFER,
-            windowsHide: true,
-            encoding: "buffer",
-            signal,
-          },
-          (error, stdout, stderr) => {
-            if (error === null) return resume(Effect.succeed(stdout.toString("utf8")));
-            const e = error as { code?: unknown; killed?: boolean; signal?: unknown };
-            const failure: GitFailure =
-              e.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
-                ? "overflow"
-                : e.code === ENOENT
-                  ? "missing"
-                  : e.killed === true && e.signal !== null
-                    ? "timeout"
-                    : "exit";
-            const exitCode = typeof e.code === "number" ? e.code : null;
-            resume(Effect.fail(new GitRunError(failure, exitCode, stderr.toString("utf8"))));
-          },
-        );
-        child.stdin?.on("error", () => {});
-        child.stdin?.end();
+        const maxBuffer = opts.maxBuffer ?? GIT_MAX_BUFFER;
+        const child = spawn("git", ["-C", dir, ...GLOBAL_FLAGS, ...args], {
+          cwd: dir,
+          env: opts.readOnly === true ? { ...env, GIT_OPTIONAL_LOCKS: "0" } : env,
+          windowsHide: true,
+          detached: true,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        const out: Buffer[] = [];
+        const err: Buffer[] = [];
+        let outLen = 0;
+        let errLen = 0;
+        let failure: GitFailure | null = null;
+        let done = false;
+        let killTimer: NodeJS.Timeout | undefined;
+        const stop = (why: GitFailure) => {
+          if (failure === null) failure = why;
+          killGroup(child.pid, "SIGTERM");
+          killTimer ??= setTimeout(() => killGroup(child.pid, "SIGKILL"), KILL_GRACE_MS);
+        };
+        const timer = setTimeout(() => stop("timeout"), opts.timeoutMs ?? GIT_TIMEOUT_MS);
+        const onAbort = () => stop("timeout");
+        signal.addEventListener("abort", onAbort, { once: true });
+        child.stdout.on("data", (chunk: Buffer) => {
+          outLen += chunk.length;
+          if (outLen > maxBuffer) return stop("overflow");
+          out.push(chunk);
+        });
+        child.stderr.on("data", (chunk: Buffer) => {
+          if (errLen >= GIT_MAX_BUFFER) return;
+          errLen += chunk.length;
+          err.push(chunk);
+        });
+        const finish = (code: number | null, spawnError: boolean) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          if (killTimer !== undefined) clearTimeout(killTimer);
+          signal.removeEventListener("abort", onAbort);
+          const stderr = Buffer.concat(err).toString("utf8");
+          if (spawnError) return resume(Effect.fail(new GitRunError("missing", null, "")));
+          if (failure !== null) return resume(Effect.fail(new GitRunError(failure, code, stderr)));
+          if (code === 0) return resume(Effect.succeed(Buffer.concat(out).toString("utf8")));
+          resume(Effect.fail(new GitRunError("exit", code, stderr)));
+        };
+        child.on("error", () => finish(null, true));
+        child.on("close", (code) => finish(code, false));
       }),
     ),
   );
 
-/** Like `runGit`, but a non-zero exit is `false` (a probe), and a timeout/overflow still fails. */
+/** A non-zero exit is `false` (a probe); a timeout/overflow still fails. */
 const probe = (dir: string, args: readonly string[], env: Env) =>
   runGit(dir, args, env, { readOnly: true }).pipe(
     Effect.as(true),
-    Effect.catchIf(
-      (e: GitRunError) => e.failure === "exit",
-      () => Effect.succeed(false),
-    ),
+    Effect.catchIf(isExit, () => Effect.succeed(false)),
   );
 
-/** Names of every filter driver configured at any scope git reads in `dir`. */
-const filterDriversOf = (dir: string, env: Env) =>
-  runGit(
-    dir,
-    ["config", "--name-only", "-z", "--get-regexp", "^filter\\..*\\.(clean|smudge|process)$"],
-    env,
-    { readOnly: true, maxBuffer: LIST_MAX_BUFFER },
-  ).pipe(
-    // Exit 1: nothing configured.
-    Effect.catchIf(
-      (e: GitRunError) => e.failure === "exit" && e.exitCode === 1,
-      () => Effect.succeed(""),
-    ),
-    Effect.map((out) => {
-      const drivers = new Set<string>();
-      for (const name of out.split("\0")) {
-        const key = name.trim();
-        const last = key.lastIndexOf(".");
-        if (key.startsWith("filter.") && last > "filter.".length) {
-          drivers.add(key.slice("filter.".length, last));
-        }
-      }
-      return drivers;
-    }),
-  );
+// ---------------------------------------------------------------------------------------------
+// Paths: an async walk equal to phase 2's `physicalPath`, cached once per public call.
+// ---------------------------------------------------------------------------------------------
 
-/** The env for one operation in `dirs`: cleaned, with every filter driver they configure emptied. */
-const envFor = (...dirs: readonly string[]) =>
+const lstatOrNull = async (path: string) => {
+  try {
+    return await lstat(path);
+  } catch (error) {
+    if (errnoCode(error) === ENOENT) return null;
+    throw error;
+  }
+};
+
+/** Where the kernel would land `absolute` (symlinks followed before any later `..`). */
+const walk = async (absolute: string, budget: { hops: number }): Promise<string> => {
+  const { root } = parse(absolute);
+  let current = root;
+  let exists = true;
+  for (const part of absolute.slice(root.length).split(sep)) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      // `..` out of a missing directory could climb back past a symlink: fail closed.
+      if (!exists) throw new Error("`..` after a missing component");
+      current = dirname(current);
+      continue;
+    }
+    const next = join(current, part);
+    if (!exists) {
+      current = next;
+      continue;
+    }
+    const stats = await lstatOrNull(next);
+    if (stats === null) {
+      exists = false;
+      current = next;
+      continue;
+    }
+    if (!stats.isSymbolicLink()) {
+      current = next;
+      continue;
+    }
+    budget.hops += 1;
+    if (budget.hops > SYMLINK_HOPS_MAX) throw new Error("too many symlink hops");
+    const link = await readlink(next);
+    current = await walk(isAbsolute(link) ? link : `${current}${sep}${link}`, budget);
+    if ((await lstatOrNull(current)) === null) exists = false;
+  }
+  return current;
+};
+
+/** The native realpath of the deepest existing ancestor, plus the missing tail. */
+const canonical = async (path: string): Promise<string> => {
+  const tail: string[] = [];
+  let current = path;
+  for (;;) {
+    try {
+      return join(await realpath(current), ...tail.reverse());
+    } catch {
+      const parent = dirname(current);
+      if (parent === current) throw new Error("no existing ancestor");
+      tail.push(basename(current));
+      current = parent;
+    }
+  }
+};
+
+/** One public call's path resolver: each path is walked at most once per call. */
+const makeResolver = () => {
+  const cache = new Map<string, Promise<string>>();
+  const resolveRaw = (path: string): Promise<string> => {
+    let hit = cache.get(path);
+    if (hit === undefined) {
+      hit = walk(path, { hops: 0 }).then(canonical);
+      cache.set(path, hit);
+    }
+    return hit;
+  };
+  return {
+    /** Fails closed (`git-error`, `unresolvable-path`). */
+    physical: (path: string) =>
+      Effect.tryPromise({ try: () => resolveRaw(path), catch: () => "unresolvable-path" }).pipe(
+        Effect.catch((tag: string) => fail("git-error", tag)),
+      ),
+    /** `null` when it cannot be resolved. */
+    physicalOrNull: (path: string) =>
+      Effect.promise(() =>
+        resolveRaw(path).then(
+          (p): string | null => p,
+          () => null,
+        ),
+      ),
+  };
+};
+type Resolver = ReturnType<typeof makeResolver>;
+
+type Layout = { readonly realRoot: string; readonly dir: string };
+
+/** The root's physical path and its worktrees folder (no symlink or `..` on the way). */
+const layoutOf = (paths: Resolver, root: string) =>
   Effect.gen(function* () {
-    const base = baseEnv();
-    const drivers = new Set<string>();
-    for (const dir of dirs) for (const d of yield* filterDriversOf(dir, base)) drivers.add(d);
-    return withFiltersEmptied(base, drivers);
+    if (!isAbsolute(root)) return yield* fail("unsafe-input", "relative-root");
+    const realRoot = yield* paths.physical(root);
+    const dir = join(realRoot, WORKTREES_DIR);
+    if ((yield* paths.physical(dir)) !== dir) return yield* fail("git-error", "unsafe-path");
+    const layout: Layout = { realRoot, dir };
+    return layout;
   });
 
-const io = <A>(f: () => Promise<A>, tag: string) =>
-  Effect.tryPromise({ try: f, catch: () => tag }).pipe(
-    Effect.catch((t: string) => fail("git-error", t)),
-  );
+/** `<root>/.aftermath/worktrees/<slug>`, verified to be exactly that on disk. */
+const slugPath = (paths: Resolver, layout: Layout, slug: string) =>
+  Effect.gen(function* () {
+    if (!isSafeSlug(slug)) return yield* fail("unsafe-input", "unsafe-slug");
+    const path = join(layout.dir, slug);
+    if ((yield* paths.physical(path)) !== path) return yield* fail("git-error", "unsafe-path");
+    return path;
+  });
 
-/** `lstat` → whether anything (even a dangling symlink) is there. */
+/** A stored worktree path: must be `<root>/.aftermath/worktrees/<safe slug>`, physically. */
+const checkedPath = (paths: Resolver, layout: Layout, path: string) =>
+  Effect.gen(function* () {
+    if (join(layout.dir, basename(path)) !== path) {
+      return yield* fail("unsafe-input", "path-shape");
+    }
+    return yield* slugPath(paths, layout, basename(path));
+  });
+
+const checkedBranch = (branch: string) =>
+  isSafeBranchName(branch) ? Effect.succeed(branch) : fail("unsafe-input", "unsafe-branch");
+
+const checkedSha = (sha: string) =>
+  FULL_SHA.test(sha) ? Effect.succeed(sha) : fail("unsafe-input", "unsafe-sha");
+
 const exists = (path: string) =>
-  Effect.tryPromise({
-    try: () => lstat(path).then(() => true),
-    catch: (error) => errnoCode(error),
-  }).pipe(
-    Effect.catch((code) => (code === ENOENT ? Effect.succeed(false) : fail("git-error", "lstat"))),
+  Effect.tryPromise({ try: () => lstatOrNull(path), catch: () => "lstat" }).pipe(
+    Effect.map((s) => s !== null),
+    Effect.catch((tag: string) => fail("git-error", tag)),
   );
 
 const isDirectory = (path: string) =>
@@ -263,104 +409,259 @@ const isDirectory = (path: string) =>
     ),
   );
 
-/** Where the kernel lands `path` (phase 2's resolver); any failure fails closed. */
-const physical = (path: string) =>
-  Effect.suspend(() => {
-    try {
-      return Effect.succeed(physicalPath(path));
-    } catch {
-      return fail("git-error", "unresolvable-path");
+const io = <A>(f: () => Promise<A>, tag: string) =>
+  Effect.tryPromise({ try: f, catch: () => tag }).pipe(
+    Effect.catch((t: string) => fail("git-error", t)),
+  );
+
+// ---------------------------------------------------------------------------------------------
+// The env for calls that may check out, compare content or run a child git.
+// ---------------------------------------------------------------------------------------------
+
+let gitVersion: readonly [number, number] | null = null;
+const gitVersionOf = (dir: string, env: Env) =>
+  gitVersion !== null
+    ? Effect.succeed(gitVersion)
+    : runGit(dir, ["version"], env, { readOnly: true }).pipe(
+        Effect.map((out) => {
+          const m = /(\d+)\.(\d+)/.exec(out);
+          const v: readonly [number, number] = m ? [Number(m[1]), Number(m[2])] : [0, 0];
+          gitVersion = v;
+          return v;
+        }),
+      );
+
+const versionAtLeast = (v: readonly [number, number], min: readonly [number, number]) =>
+  v[0] > min[0] || (v[0] === min[0] && v[1] >= min[1]);
+
+/** Filter driver names from `config --name-only -z` output. */
+const driverNames = (out: string, into: Set<string>) => {
+  for (const name of out.split("\0")) {
+    const key = name.trim();
+    const last = key.lastIndexOf(".");
+    if (key.toLowerCase().startsWith("filter.") && last > "filter.".length) {
+      into.add(key.slice("filter.".length, last));
+    }
+  }
+};
+
+/** An include path as git resolves it: `~/` from HOME, relative to the including file. */
+const includeTarget = (value: string, fromFile: string | null): string | null => {
+  if (value.startsWith("~/")) return join(homedir(), value.slice(2));
+  if (value.startsWith("~") || value.startsWith("%(")) return null;
+  if (isAbsolute(value)) return value;
+  return fromFile === null ? null : resolve(dirname(fromFile), value);
+};
+
+/** `key\nvalue` records of `config -z --get-regexp` → the values. */
+const includeValues = (records: readonly string[]): string[] => {
+  const values: string[] = [];
+  for (const entry of records) {
+    const nl = entry.indexOf("\n");
+    if (nl !== -1) values.push(entry.slice(nl + 1));
+  }
+  return values;
+};
+
+/**
+ * Every filter driver git could see from `dir`: the active config at every scope, plus every
+ * include/includeIf target read with NO condition applied (an `onbranch:aftermath/**` or
+ * `gitdir:` include activates only inside the new worktree), recursively.
+ */
+const configuredDrivers = (dir: string, env: Env, into: Set<string>) =>
+  Effect.gen(function* () {
+    const ro = { readOnly: true, maxBuffer: LIST_MAX_BUFFER } as const;
+    /** Exit 1: no such key, nothing to read. */
+    const none = (e: Effect.Effect<string, GitRunError>) =>
+      e.pipe(
+        Effect.catchIf(
+          (x: GitRunError) => isExit(x) && x.exitCode === EXIT_CONFIG_NONE,
+          () => Effect.succeed(""),
+        ),
+        Effect.catch(toWorktreeError),
+      );
+    driverNames(
+      yield* none(
+        runGit(dir, ["config", "--name-only", "-z", "--get-regexp", FILTER_KEY_REGEX], env, ro),
+      ),
+      into,
+    );
+    const top = yield* none(
+      runGit(dir, ["config", "-z", "--show-origin", "--get-regexp", INCLUDE_KEY_REGEX], env, ro),
+    );
+    const pending: { target: string; depth: number }[] = [];
+    const fields = top.split("\0");
+    for (let i = 0; i + 1 < fields.length; i += 2) {
+      const origin = fields[i] ?? "";
+      const from = origin.startsWith("file:") ? resolve(dir, origin.slice("file:".length)) : null;
+      for (const value of includeValues([fields[i + 1] ?? ""])) {
+        const target = includeTarget(value, from);
+        if (target !== null) pending.push({ target, depth: 1 });
+      }
+    }
+    const seen = new Set<string>();
+    while (pending.length > 0) {
+      const { target, depth } = pending.shift()!;
+      if (seen.has(target) || depth > INCLUDE_DEPTH_MAX) continue;
+      seen.add(target);
+      if (seen.size > INCLUDE_FILES_MAX) return yield* fail("unsupported", "too-many-includes");
+      const read = (args: readonly string[]) =>
+        runGit(dir, ["config", "-f", target, "-z", ...args], env, ro).pipe(
+          Effect.catchIf(isExit, () => Effect.succeed("")),
+          Effect.catch(toWorktreeError),
+        );
+      driverNames(yield* read(["--name-only", "--get-regexp", FILTER_KEY_REGEX]), into);
+      const nested = (yield* read(["--get-regexp", INCLUDE_KEY_REGEX])).split("\0");
+      for (const value of includeValues(nested)) {
+        const next = includeTarget(value, target);
+        if (next !== null) pending.push({ target: next, depth: depth + 1 });
+      }
     }
   });
 
-/** The root's physical path and its worktrees folder (no symlink or `..` on the way). */
-const layoutOf = (root: string) =>
+/** Filter names any line of `<commonDir>/info/attributes` (or one of its macros) assigns. */
+const infoAttributeDrivers = (commonDir: string, into: Set<string>) =>
+  Effect.tryPromise({
+    try: () => readFile(join(commonDir, "info", "attributes"), "utf8"),
+    catch: (error) => errnoCode(error),
+  }).pipe(
+    Effect.catch((code) =>
+      code === ENOENT ? Effect.succeed("") : fail("git-error", "attributes-read"),
+    ),
+    Effect.map((text) => {
+      for (const m of text.matchAll(FILTER_ATTRIBUTE)) if (m[1] !== undefined) into.add(m[1]);
+    }),
+  );
+
+/**
+ * The env for one operation run from `dirs[0]` (reading config in every dir): attributes from
+ * the empty tree, and every filter driver found anywhere emptied.
+ */
+const safeEnv = (dirs: readonly [string, ...string[]]) =>
   Effect.gen(function* () {
-    if (!isAbsolute(root)) return yield* fail("git-error", "relative-root");
-    const realRoot = yield* physical(root);
-    const dir = join(realRoot, WORKTREES_DIR);
-    if ((yield* physical(dir)) !== dir) return yield* fail("git-error", "unsafe-path");
-    return { realRoot, dir };
+    const base = baseEnv();
+    const main = dirs[0];
+    const fromGit = <A>(e: Effect.Effect<A, GitRunError>) =>
+      e.pipe(Effect.catch(toWorktreeError));
+    if (!versionAtLeast(yield* fromGit(gitVersionOf(main, base)), ATTR_SOURCE_MIN)) {
+      return yield* fail("unsupported", "git-too-old");
+    }
+    const format = (yield* fromGit(
+      runGit(main, ["rev-parse", "--show-object-format"], base, { readOnly: true }),
+    )).trim();
+    const emptyTree = EMPTY_TREE[format];
+    if (emptyTree === undefined) return yield* fail("unsupported", "object-format");
+    const commonDir = (yield* fromGit(
+      runGit(main, ["rev-parse", "--path-format=absolute", "--git-common-dir"], base, {
+        readOnly: true,
+      }),
+    )).trim();
+    const drivers = new Set<string>();
+    for (const dir of dirs) yield* configuredDrivers(dir, base, drivers);
+    yield* infoAttributeDrivers(commonDir, drivers);
+    // GIT_CONFIG_* rather than `-c`: a driver name may hold `=`.
+    const env: Env = { ...base, GIT_ATTR_SOURCE: emptyTree };
+    const entries: [string, string][] = [["attr.tree", emptyTree]];
+    for (const driver of drivers) {
+      for (const key of FILTER_KEYS) entries.push([`filter.${driver}.${key}`, ""]);
+      entries.push([`filter.${driver}.required`, "false"]);
+    }
+    entries.forEach(([key, value], n) => {
+      env[`GIT_CONFIG_KEY_${n}`] = key;
+      env[`GIT_CONFIG_VALUE_${n}`] = value;
+    });
+    env.GIT_CONFIG_COUNT = String(entries.length);
+    return { env, commonDir };
   });
 
-/** `<root>/.aftermath/worktrees/<slug>`, verified to be exactly that on disk. */
-const slugPath = (layout: { readonly dir: string }, slug: string) =>
-  Effect.gen(function* () {
-    if (!isSafeSlug(slug)) return yield* fail("git-error", "unsafe-slug");
-    const path = join(layout.dir, slug);
-    if ((yield* physical(path)) !== path) return yield* fail("git-error", "unsafe-path");
-    return path;
-  });
-
-/** A stored worktree path: must be `<root>/.aftermath/worktrees/<safe slug>`, physically. */
-const checkedPath = (layout: { readonly dir: string }, path: string) =>
-  Effect.gen(function* () {
-    const checked = yield* slugPath(layout, basename(path));
-    if (checked !== path) return yield* fail("git-error", "unsafe-path");
-    return checked;
-  });
-
-const checkedBranch = (branch: string) =>
-  isSafeBranchName(branch) ? Effect.succeed(branch) : fail("git-error", "unsafe-branch");
-
-const checkedSha = (sha: string) =>
-  FULL_SHA.test(sha) ? Effect.succeed(sha) : fail("git-error", "unsafe-sha");
+// ---------------------------------------------------------------------------------------------
+// Worktrees and refs.
+// ---------------------------------------------------------------------------------------------
 
 /** One entry of `worktree list --porcelain -z`. */
 type ListedWorktree = {
   readonly path: string;
+  /** Physical spelling, resolved once per call; `null` when unresolvable. */
+  readonly real: string | null;
   readonly branch: string | null;
   readonly prunable: boolean;
+  /** The lock reason (`""` for none given), or `null` when not locked. */
+  readonly locked: string | null;
 };
 
-const listWorktrees = (realRoot: string, env: Env) =>
-  runGit(realRoot, ["worktree", "list", "--porcelain", "-z"], env, {
+type RawWorktree = { path: string; branch: string | null; prunable: boolean; locked: string | null };
+
+const parseWorktreeList = (out: string): RawWorktree[] => {
+  const raw: RawWorktree[] = [];
+  let cur: RawWorktree | null = null;
+  for (const field of out.split("\0")) {
+    if (field === "") {
+      if (cur !== null) raw.push(cur);
+      cur = null;
+    } else if (field.startsWith("worktree ")) {
+      if (cur !== null) raw.push(cur);
+      cur = { path: field.slice("worktree ".length), branch: null, prunable: false, locked: null };
+    } else if (cur !== null) {
+      if (field.startsWith("branch ")) {
+        const ref = field.slice("branch ".length);
+        cur.branch = ref.startsWith(BRANCH_REF_PREFIX) ? ref.slice(BRANCH_REF_PREFIX.length) : ref;
+      } else if (field === "prunable" || field.startsWith("prunable ")) {
+        cur.prunable = true;
+      } else if (field === "locked" || field.startsWith("locked ")) {
+        cur.locked = field.slice("locked".length).trim();
+      }
+    }
+  }
+  if (cur !== null) raw.push(cur);
+  return raw;
+};
+
+const listWorktrees = (paths: Resolver, realRoot: string, env: Env) =>
+  Effect.gen(function* () {
+    const out = yield* runGit(realRoot, ["worktree", "list", "--porcelain", "-z"], env, {
+      readOnly: true,
+      maxBuffer: LIST_MAX_BUFFER,
+    }).pipe(Effect.catch(toWorktreeError));
+    const listed: ListedWorktree[] = [];
+    for (const w of parseWorktreeList(out)) {
+      listed.push({ ...w, real: yield* paths.physicalOrNull(w.path) });
+    }
+    return listed;
+  });
+
+const at = (listed: readonly ListedWorktree[], path: string) =>
+  listed.find((w) => w.path === path || w.real === path);
+
+/** Case folding as a case-insensitive filesystem applies it (APFS, NTFS). */
+const fold = (s: string): string => s.normalize("NFD").toLowerCase();
+
+/** Two refs that one case-insensitive ref store cannot keep apart (same file, or file/dir). */
+const clashes = (a: string, b: string): boolean => {
+  const fa = fold(a);
+  const fb = fold(b);
+  return fa === fb || fa.startsWith(`${fb}/`) || fb.startsWith(`${fa}/`);
+};
+
+/** Every branch, loose AND packed (`show-ref --verify` misses a case-folded packed one). */
+const headsOf = (realRoot: string, env: Env) =>
+  runGit(realRoot, ["for-each-ref", "--format=%(refname)", BRANCH_REF_PREFIX], env, {
     readOnly: true,
     maxBuffer: LIST_MAX_BUFFER,
   }).pipe(
-    Effect.map((out) => {
-      const entries: ListedWorktree[] = [];
-      let path: string | null = null;
-      let branch: string | null = null;
-      let prunable = false;
-      const flush = () => {
-        if (path !== null) entries.push({ path, branch, prunable });
-        path = null;
-        branch = null;
-        prunable = false;
-      };
-      for (const field of out.split("\0")) {
-        if (field === "") {
-          flush();
-          continue;
-        }
-        if (field.startsWith("worktree ")) {
-          flush();
-          path = field.slice("worktree ".length);
-        } else if (field.startsWith("branch ")) {
-          const ref = field.slice("branch ".length);
-          branch = ref.startsWith(BRANCH_REF_PREFIX) ? ref.slice(BRANCH_REF_PREFIX.length) : ref;
-        } else if (field === "prunable" || field.startsWith("prunable ")) {
-          prunable = true;
-        }
-      }
-      flush();
-      return entries;
-    }),
+    Effect.map((out) => out.split("\n").filter((r) => r !== "")),
+    Effect.catch(toWorktreeError),
   );
 
-/** Whether `listed` (git's spelling) and `path` (physical) are the same folder. */
-const samePath = (listed: string, path: string): boolean => {
-  if (listed === path) return true;
-  try {
-    return physicalPath(listed) === path;
-  } catch {
-    return false;
-  }
-};
+const branchClashes = (heads: readonly string[], branch: string) =>
+  heads.some((r) => clashes(r, `${BRANCH_REF_PREFIX}${branch}`));
 
-const branchExists = (realRoot: string, branch: string, env: Env) =>
-  probe(realRoot, ["show-ref", "--verify", "--quiet", `${BRANCH_REF_PREFIX}${branch}`], env);
+type RefState = "exact" | "absent" | "ambiguous";
+/** `ambiguous`: another branch shares its case-folded name, so git could resolve either. */
+const refState = (heads: readonly string[], branch: string): RefState => {
+  const ref = `${BRANCH_REF_PREFIX}${branch}`;
+  if (heads.some((r) => r !== ref && clashes(r, ref))) return "ambiguous";
+  return heads.includes(ref) ? "exact" : "absent";
+};
 
 /** Single flight per root (create, reattach, remove) and per common dir (the exclude file). */
 const locks = new Map<string, Semaphore.Semaphore>();
@@ -374,7 +675,7 @@ const singleFlight = <A, E, R>(key: string, effect: Effect.Effect<A, E, R>) => {
 };
 
 const isAftermathEntry = (path: string): boolean =>
-  path === `${AFTERMATH_DIR}/` || path === AFTERMATH_DIR || path.startsWith(`${AFTERMATH_DIR}/`);
+  path === AFTERMATH_DIR || path.startsWith(`${AFTERMATH_DIR}/`);
 
 /** Paths of `status --porcelain=v1 -z` (a rename's second, original path is skipped). */
 const statusPaths = (out: string): string[] => {
@@ -397,40 +698,23 @@ export type RepoFacts = {
   readonly dirty: boolean;
 };
 
-/** The project's git facts. Read-only: no index refresh, no lock. */
+/** The project's git facts. Read-only: no index refresh, no lock, no filter. */
 export const repoFacts = (root: string): Effect.Effect<RepoFacts, WorktreeError> =>
   Effect.gen(function* () {
-    const { realRoot } = yield* layoutOf(root);
-    const env = yield* envFor(realRoot).pipe(Effect.catch(() => fail("not-git")));
-    yield* runGit(realRoot, ["rev-parse", "--show-toplevel"], env, { readOnly: true }).pipe(
+    const paths = makeResolver();
+    const { realRoot } = yield* layoutOf(paths, root);
+    yield* runGit(realRoot, ["rev-parse", "--show-toplevel"], baseEnv(), { readOnly: true }).pipe(
       Effect.catch((e) => (e.failure === "timeout" ? toWorktreeError(e) : fail("not-git"))),
     );
-    const commonDir = (yield* runGit(
-      realRoot,
-      ["rev-parse", "--path-format=absolute", "--git-common-dir"],
-      env,
-      { readOnly: true },
-    ).pipe(Effect.catch(toWorktreeError))).trim();
-    const headSha =
-      (yield* runGit(realRoot, ["rev-parse", "--verify", "-q", "HEAD^{commit}"], env, {
-        readOnly: true,
-      }).pipe(
-        Effect.catchIf(
-          (e: GitRunError) => e.failure === "exit",
-          () => Effect.succeed(""),
-        ),
+    const { env, commonDir } = yield* safeEnv([realRoot]);
+    const read = (args: readonly string[]) =>
+      runGit(realRoot, args, env, { readOnly: true }).pipe(
+        Effect.map((s) => s.trim()),
+        Effect.catchIf(isExit, () => Effect.succeed("")),
         Effect.catch(toWorktreeError),
-      )).trim() || null;
-    const headRef =
-      (yield* runGit(realRoot, ["symbolic-ref", "-q", "--short", "HEAD"], env, {
-        readOnly: true,
-      }).pipe(
-        Effect.catchIf(
-          (e: GitRunError) => e.failure === "exit",
-          () => Effect.succeed(""),
-        ),
-        Effect.catch(toWorktreeError),
-      )).trim() || null;
+      );
+    const headSha = (yield* read(["rev-parse", "--verify", "-q", "HEAD^{commit}"])) || null;
+    const headRef = (yield* read(["symbolic-ref", "-q", "--short", "HEAD"])) || null;
     const dirty = yield* runGit(
       realRoot,
       [
@@ -461,12 +745,13 @@ export const repoFacts = (root: string): Effect.Effect<RepoFacts, WorktreeError>
  */
 export const ensureExcluded = (commonDir: string): Effect.Effect<void, WorktreeError> =>
   Effect.gen(function* () {
-    if (!isAbsolute(commonDir)) return yield* fail("git-error", "relative-common-dir");
-    const realCommon = yield* physical(commonDir);
+    if (!isAbsolute(commonDir)) return yield* fail("unsafe-input", "relative-common-dir");
+    const paths = makeResolver();
+    const realCommon = yield* paths.physical(commonDir);
     const infoDir = join(realCommon, "info");
     const file = join(infoDir, "exclude");
     // A symlinked `info` or `exclude` would carry the write outside `.git`: refuse.
-    if ((yield* physical(file)) !== file) return yield* fail("git-error", "unsafe-path");
+    if ((yield* paths.physical(file)) !== file) return yield* fail("git-error", "unsafe-path");
     yield* singleFlight(
       `exclude:${realCommon}`,
       Effect.gen(function* () {
@@ -485,11 +770,36 @@ export const ensureExcluded = (commonDir: string): Effect.Effect<void, WorktreeE
     );
   });
 
+/** Whether candidate `c` is free in git and on disk (the DB set is the caller's). */
+const slugFree = (
+  paths: Resolver,
+  layout: Layout,
+  heads: readonly string[],
+  listed: readonly ListedWorktree[],
+  c: string,
+  env: Env,
+) =>
+  Effect.gen(function* () {
+    const branch = `${BRANCH_PREFIX}${c}`;
+    if (!isSafeSlug(c) || !isSafeBranchName(branch)) return false;
+    const formatOk = yield* probe(
+      layout.realRoot,
+      ["check-ref-format", "--branch", branch],
+      env,
+    ).pipe(Effect.catch(toWorktreeError));
+    if (!formatOk) return false;
+    // Never adopt: any branch whose case-folded name collides (loose or packed) takes it.
+    if (branchClashes(heads, branch)) return false;
+    const path = yield* slugPath(paths, layout, c);
+    if (yield* exists(path)) return false;
+    return at(listed, path) === undefined;
+  });
+
 /**
  * The first candidate of `base` that is free everywhere: not in the DB, a valid branch name,
- * no `refs/heads/aftermath/<c>` (an existing branch is never adopted), no folder at
- * `<root>/.aftermath/worktrees/<c>` and no registered worktree at that path (a stale folder
- * or a registered-but-missing worktree is never reused).
+ * no branch that case-folds onto `refs/heads/aftermath/<c>` (an existing branch is never
+ * adopted), no folder at `<root>/.aftermath/worktrees/<c>` and no registered worktree at that
+ * path (a stale folder or a registered-but-missing worktree is never reused).
  */
 export const pickSlug = (
   root: string,
@@ -497,64 +807,51 @@ export const pickSlug = (
   takenInDb: ReadonlySet<string>,
 ): Effect.Effect<string, WorktreeError> =>
   Effect.gen(function* () {
-    const layout = yield* layoutOf(root);
+    const paths = makeResolver();
+    const layout = yield* layoutOf(paths, root);
     const env = baseEnv();
-    const listed = yield* listWorktrees(layout.realRoot, env).pipe(Effect.catch(toWorktreeError));
+    const heads = yield* headsOf(layout.realRoot, env);
+    const listed = yield* listWorktrees(paths, layout.realRoot, env);
     for (const c of candidates(base)) {
-      if (takenInDb.has(c) || !isSafeSlug(c)) continue;
-      const branch = `${BRANCH_PREFIX}${c}`;
-      if (!isSafeBranchName(branch)) continue;
-      const formatOk = yield* probe(
-        layout.realRoot,
-        ["check-ref-format", "--branch", branch],
-        env,
-      ).pipe(Effect.catch(toWorktreeError));
-      if (!formatOk) continue;
-      if (yield* branchExists(layout.realRoot, branch, env).pipe(Effect.catch(toWorktreeError))) {
-        continue;
-      }
-      const path = yield* slugPath(layout, c);
-      if (yield* exists(path)) continue;
-      if (listed.some((w) => samePath(w.path, path))) continue;
-      return c;
+      if (takenInDb.has(c)) continue;
+      if (yield* slugFree(paths, layout, heads, listed, c, env)) return c;
     }
     return yield* fail("slug-exhausted");
   });
 
-/** Whether `path` is registered in `worktree list` at all (live, locked or prunable). */
-const registered = (realRoot: string, path: string, env: Env) =>
-  listWorktrees(realRoot, env).pipe(Effect.map((ws) => ws.some((w) => samePath(w.path, path))));
+type CreatedBranch = { readonly name: string; readonly sha: string };
 
 /**
- * Rollback of a failed `worktree add` THIS call ran: the folder it left (only when the path
- * was free before the call), and the branch it created (only while it still points at
- * `baseSha`, i.e. carries no commit). Best effort: a rollback failure is logged, never hides
- * the original reason.
+ * Rollback of a failed `worktree add` THIS call ran: the folder it registered (only when the
+ * path was free and unregistered before), and the branch it created (only while it still
+ * points at the sha it was created at). Best effort: a rollback failure is logged and never
+ * hides the original reason.
  */
 const rollback = (
+  paths: Resolver,
   realRoot: string,
   path: string | null,
-  branch: { readonly name: string; readonly sha: string } | null,
+  branch: CreatedBranch | null,
   env: Env,
 ) =>
   Effect.gen(function* () {
-    if (path !== null && (yield* exists(path)) && (yield* registered(realRoot, path, env))) {
+    if (path !== null && (yield* exists(path))) {
+      const listed = yield* listWorktrees(paths, realRoot, env);
       // One --force: the folder holds nothing but this call's checkout.
-      yield* runGit(realRoot, ["worktree", "remove", "--force", path], env);
+      if (at(listed, path) !== undefined) {
+        yield* runGit(realRoot, ["worktree", "remove", "--force", path], env);
+      }
     }
-    if (branch !== null) {
+    if (branch !== null && refState(yield* headsOf(realRoot, env), branch.name) === "exact") {
       const ref = `${BRANCH_REF_PREFIX}${branch.name}`;
-      const at = yield* runGit(realRoot, ["rev-parse", "--verify", "-q", ref], env, {
+      const sha = yield* runGit(realRoot, ["rev-parse", "--verify", "-q", ref], env, {
         readOnly: true,
       }).pipe(
         Effect.map((s) => s.trim()),
-        Effect.catchIf(
-          (e: GitRunError) => e.failure === "exit",
-          () => Effect.succeed(""),
-        ),
+        Effect.catchIf(isExit, () => Effect.succeed("")),
       );
       // Compare-and-delete: refuses if the branch moved since (never `branch -D`).
-      if (at === branch.sha) yield* runGit(realRoot, ["update-ref", "-d", ref, branch.sha], env);
+      if (sha === branch.sha) yield* runGit(realRoot, ["update-ref", "-d", ref, branch.sha], env);
     }
     yield* Effect.logInfo("worktree rollback").pipe(Effect.annotateLogs({ reason: "rolled-back" }));
   }).pipe(
@@ -567,6 +864,7 @@ const rollback = (
 
 /** Runs `add` uninterruptibly: a failed add is always rolled back before the error surfaces. */
 const addWithRollback = (
+  paths: Resolver,
   realRoot: string,
   args: readonly string[],
   env: Env,
@@ -574,24 +872,27 @@ const addWithRollback = (
     /** The folder, when the path was free (and unregistered) before this call. */
     readonly path: string | null;
     /** The branch and the sha it was created at, when this call creates one. */
-    readonly branch: { readonly name: string; readonly sha: string } | null;
+    readonly branch: CreatedBranch | null;
   },
+  knownPaths: readonly string[],
 ) =>
   Effect.uninterruptible(
     runGit(realRoot, args, env, { timeoutMs: WORKTREE_ADD_TIMEOUT_MS }).pipe(
       Effect.asVoid,
-      Effect.catch((e) =>
-        rollback(realRoot, created.path, created.branch, env).pipe(
+      Effect.catch((e) => {
+        // git refused because the branch was already there: this call created no branch.
+        const branch = BRANCH_EXISTS.test(scrub(e.stderr, knownPaths)) ? null : created.branch;
+        return rollback(paths, realRoot, created.path, branch, env).pipe(
           Effect.andThen(toWorktreeError(e)),
-        ),
-      ),
+        );
+      }),
     ),
   );
 
 /**
- * `git worktree add --no-track -b aftermath/<slug> <path> <baseSha>`. Hooks and filters stay
- * off (no repo-configured program runs during the checkout). On failure or timeout, only what
- * this call created is rolled back, then the original reason surfaces.
+ * `git worktree add --no-track -b aftermath/<slug> <path> <baseSha>`. No repo-configured
+ * program runs during the checkout. On failure or timeout only what this call created is
+ * rolled back, then the original reason surfaces.
  */
 export const createWorktree = (
   root: string,
@@ -599,32 +900,43 @@ export const createWorktree = (
   baseSha: string,
 ): Effect.Effect<{ readonly path: string; readonly branch: string }, WorktreeError> =>
   Effect.gen(function* () {
-    const layout = yield* layoutOf(root);
+    const sha = yield* checkedSha(baseSha);
+    if (!isSafeSlug(slug)) return yield* fail("unsafe-input", "unsafe-slug");
+    const branch = yield* checkedBranch(`${BRANCH_PREFIX}${slug}`);
+    const layout = yield* layoutOf(makeResolver(), root);
     return yield* singleFlight(
       `root:${layout.realRoot}`,
       Effect.gen(function* () {
-        const sha = yield* checkedSha(baseSha);
-        const branch = yield* checkedBranch(`${BRANCH_PREFIX}${slug}`);
-        const env = yield* envFor(layout.realRoot).pipe(Effect.catch(toWorktreeError));
+        const { env, commonDir } = yield* safeEnv([layout.realRoot]);
         yield* io(() => mkdir(layout.dir, { recursive: true }), "mkdir");
-        // Re-checked after the mkdir: `.aftermath` must not have become a symlink.
-        const path = yield* slugPath(yield* layoutOf(root), slug);
+        // A fresh resolver after the mkdir: `.aftermath` must not have become a symlink.
+        const paths = makeResolver();
+        const path = yield* slugPath(paths, yield* layoutOf(paths, root), slug);
         if (yield* exists(path)) return yield* fail("git-error", "path-taken");
-        if (yield* branchExists(layout.realRoot, branch, env).pipe(Effect.catch(toWorktreeError))) {
+        if (branchClashes(yield* headsOf(layout.realRoot, env), branch)) {
           return yield* fail("git-error", "branch-taken");
         }
+        if (at(yield* listWorktrees(paths, layout.realRoot, env), path) !== undefined) {
+          return yield* fail("git-error", "path-registered");
+        }
         yield* addWithRollback(
+          paths,
           layout.realRoot,
           ["worktree", "add", "--no-track", "-b", branch, path, sha],
           env,
           { path, branch: { name: branch, sha } },
+          [path, layout.realRoot, root, commonDir],
         );
         return { path, branch };
       }),
     );
   });
 
-export type WorktreeStatus = "active" | "missing" | "branch-missing";
+/**
+ * `locked-initializing`: a `worktree add` was killed mid-checkout and git's own lock stays.
+ * Removal refuses it (`locked`), and the app may not unlock or prune it: the owner must.
+ */
+export type WorktreeStatus = "active" | "missing" | "branch-missing" | "locked-initializing";
 
 /** `active`: the folder is there and git lists it. Else whether the branch survives. */
 export const worktreeStatus = (
@@ -633,18 +945,17 @@ export const worktreeStatus = (
   branch: string,
 ): Effect.Effect<WorktreeStatus, WorktreeError> =>
   Effect.gen(function* () {
-    const layout = yield* layoutOf(root);
-    const checked = yield* checkedPath(layout, path);
     const name = yield* checkedBranch(branch);
+    const paths = makeResolver();
+    const layout = yield* layoutOf(paths, root);
+    const checked = yield* checkedPath(paths, layout, path);
     const env = baseEnv();
-    if (yield* isDirectory(checked)) {
-      const listed = yield* listWorktrees(layout.realRoot, env).pipe(Effect.catch(toWorktreeError));
-      if (listed.some((w) => !w.prunable && samePath(w.path, checked))) return "active";
-    }
-    const has = yield* branchExists(layout.realRoot, name, env).pipe(
-      Effect.catch(toWorktreeError),
-    );
-    return has ? "missing" : "branch-missing";
+    const here = at(yield* listWorktrees(paths, layout.realRoot, env), checked);
+    if (here?.locked === LOCK_INITIALIZING) return "locked-initializing";
+    if (here !== undefined && !here.prunable && (yield* isDirectory(checked))) return "active";
+    const state = refState(yield* headsOf(layout.realRoot, env), name);
+    if (state === "ambiguous") return yield* fail("unsupported", "branch-case-conflict");
+    return state === "exact" ? "missing" : "branch-missing";
   });
 
 /**
@@ -658,55 +969,75 @@ export const reattach = (
   branch: string,
 ): Effect.Effect<{ readonly path: string; readonly branch: string }, WorktreeError> =>
   Effect.gen(function* () {
-    const layout = yield* layoutOf(root);
+    const name = yield* checkedBranch(branch);
+    const layout = yield* layoutOf(makeResolver(), root);
     return yield* singleFlight(
       `root:${layout.realRoot}`,
       Effect.gen(function* () {
-        const checked = yield* checkedPath(layout, path);
-        const name = yield* checkedBranch(branch);
-        const env = yield* envFor(layout.realRoot).pipe(Effect.catch(toWorktreeError));
-        if (!(yield* branchExists(layout.realRoot, name, env).pipe(Effect.catch(toWorktreeError)))) {
-          return yield* fail("branch-missing");
+        const paths = makeResolver();
+        const checked = yield* checkedPath(paths, layout, path);
+        const { env, commonDir } = yield* safeEnv([layout.realRoot]);
+        const state = refState(yield* headsOf(layout.realRoot, env), name);
+        if (state === "absent") return yield* fail("branch-missing");
+        if (state === "ambiguous") return yield* fail("unsupported", "branch-case-conflict");
+        const listed = yield* listWorktrees(paths, layout.realRoot, env);
+        const here = at(listed, checked);
+        if (here?.locked === LOCK_INITIALIZING) {
+          return yield* fail("git-error", "locked-initializing");
         }
-        const listed = yield* listWorktrees(layout.realRoot, env).pipe(
-          Effect.catch(toWorktreeError),
-        );
-        const here = listed.find((w) => samePath(w.path, checked));
         const folder = yield* exists(checked);
         if (here !== undefined && !here.prunable && folder) {
           if (here.branch === name) return { path: checked, branch: name };
           return yield* fail("git-error", "path-taken");
         }
-        if (listed.some((w) => w.branch === name && !w.prunable && !samePath(w.path, checked))) {
+        if (listed.some((w) => w !== here && w.branch === name && !w.prunable)) {
           return yield* fail("branch-checked-out");
         }
         // A folder that git does not list is a stale one: never reused.
         if (folder) return yield* fail("git-error", "stale-folder");
         yield* io(() => mkdir(layout.dir, { recursive: true }), "mkdir");
-        const again = yield* slugPath(yield* layoutOf(root), basename(checked));
+        const fresh = makeResolver();
+        const again = yield* slugPath(fresh, yield* layoutOf(fresh, root), basename(checked));
         const args =
           here !== undefined
             ? ["worktree", "add", "-f", again, name]
             : ["worktree", "add", again, name];
         // The folder is rolled back only when this call made the registration too.
-        yield* addWithRollback(layout.realRoot, args, env, {
-          path: here === undefined ? again : null,
-          branch: null,
-        });
+        yield* addWithRollback(
+          fresh,
+          layout.realRoot,
+          args,
+          env,
+          { path: here === undefined ? again : null, branch: null },
+          [again, layout.realRoot, root, commonDir],
+        );
         return { path: again, branch: name };
       }),
     );
   });
 
-const DIRTY_REFUSAL = /contains modified or untracked files/;
-const LOCKED_REFUSAL = /locked working tree/;
-const NOT_A_WORKTREE = /is not a working tree/;
-const UNMERGED_REFUSAL = /not fully merged/;
-const CHECKED_OUT_REFUSAL = /checked out at|used by worktree/;
+/** `git branch -d` after a removal: classified, never a failure (the folder is already gone). */
+const deleteMergedBranch = (realRoot: string, name: string, env: Env, known: readonly string[]) =>
+  Effect.gen(function* () {
+    if (refState(yield* headsOf(realRoot, env), name) !== "exact") return "error" as const;
+    return yield* runGit(realRoot, ["branch", "-d", name], env).pipe(
+      Effect.as(null),
+      Effect.catch((e) => {
+        const msg = scrub(e.stderr, known);
+        if (isExit(e) && UNMERGED_REFUSAL.test(msg)) return Effect.succeed("unmerged" as const);
+        if (isExit(e) && CHECKED_OUT_REFUSAL.test(msg)) {
+          return Effect.succeed("checked-out" as const);
+        }
+        return Effect.succeed("error" as const);
+      }),
+    );
+  }).pipe(Effect.catch(() => Effect.succeed("error" as const)));
 
 /**
  * `git worktree remove [--force] <path>` (one `--force` at most, so a locked worktree is still
- * refused), then `git branch -d` when the owner asked. A refusal is a result, not a failure.
+ * refused), then `git branch -d` when the owner asked. The path must be registered ON that
+ * branch (or detached). A refusal is a result, not a failure; once the folder is gone the
+ * call never fails (`branchKept: "error"` instead).
  */
 export const removeWorktree = (
   root: string,
@@ -715,33 +1046,40 @@ export const removeWorktree = (
   opts: { readonly force: boolean; readonly deleteBranch: boolean },
 ): Effect.Effect<RemoveWorktreeResult, WorktreeError> =>
   Effect.gen(function* () {
-    const layout = yield* layoutOf(root);
+    const name = yield* checkedBranch(branch);
+    const layout = yield* layoutOf(makeResolver(), root);
     return yield* singleFlight(
       `root:${layout.realRoot}`,
       Effect.gen(function* () {
-        const checked = yield* checkedPath(layout, path);
-        const name = yield* checkedBranch(branch);
+        const paths = makeResolver();
+        const checked = yield* checkedPath(paths, layout, path);
+        const here = at(yield* listWorktrees(paths, layout.realRoot, baseEnv()), checked);
+        if (here === undefined) return yield* fail("worktree-missing");
+        if (here.branch !== null && here.branch !== name) {
+          return yield* fail("unsafe-input", "path-branch-mismatch");
+        }
+        // The dirty check git runs in the worktree reads that worktree's config too.
         const folder = yield* isDirectory(checked);
-        // The dirty check git runs in the worktree reads its config too.
-        const env = yield* (folder
-          ? envFor(layout.realRoot, checked)
-          : envFor(layout.realRoot)
-        ).pipe(Effect.catch(toWorktreeError));
+        const { env, commonDir } = yield* safeEnv(
+          folder ? [layout.realRoot, checked] : [layout.realRoot],
+        );
+        const known = [checked, layout.realRoot, root, commonDir, here.path];
         const args = opts.force
           ? ["worktree", "remove", "--force", checked]
           : ["worktree", "remove", checked];
-        const removed = yield* runGit(layout.realRoot, args, env).pipe(
+        const refused = yield* runGit(layout.realRoot, args, env).pipe(
           Effect.as(null),
           Effect.catch((e) => {
-            if (e.failure !== "exit") return toWorktreeError(e);
-            if (LOCKED_REFUSAL.test(e.stderr)) return Effect.succeed("locked" as const);
-            if (DIRTY_REFUSAL.test(e.stderr)) return Effect.succeed("dirty" as const);
-            if (NOT_A_WORKTREE.test(e.stderr)) return fail("worktree-missing");
+            if (!isExit(e)) return toWorktreeError(e);
+            const msg = scrub(e.stderr, known);
+            if (LOCKED_REFUSAL.test(msg)) return Effect.succeed("locked" as const);
+            if (DIRTY_REFUSAL.test(msg)) return Effect.succeed("dirty" as const);
+            if (NOT_A_WORKTREE.test(msg)) return fail("worktree-missing");
             return toWorktreeError(e);
           }),
         );
-        if (removed !== null) {
-          return { removed: false, refused: removed, branchDeleted: false, branchKept: null };
+        if (refused !== null) {
+          return { removed: false, refused, branchDeleted: false, branchKept: null };
         }
         if (!opts.deleteBranch) {
           return {
@@ -751,27 +1089,15 @@ export const removeWorktree = (
             branchKept: "not-requested" as const,
           };
         }
-        const kept = yield* runGit(layout.realRoot, ["branch", "-d", name], env).pipe(
-          Effect.as(null),
-          Effect.catch((e) => {
-            if (e.failure !== "exit") return toWorktreeError(e);
-            if (UNMERGED_REFUSAL.test(e.stderr)) return Effect.succeed("unmerged" as const);
-            if (CHECKED_OUT_REFUSAL.test(e.stderr)) return Effect.succeed("checked-out" as const);
-            return toWorktreeError(e);
-          }),
-        );
+        const kept = yield* deleteMergedBranch(layout.realRoot, name, env, known);
+        if (kept === "error") {
+          yield* Effect.logWarning("branch kept").pipe(
+            Effect.annotateLogs({ reason: "branch-delete-error" }),
+          );
+        }
         return { removed: true, refused: null, branchDeleted: kept === null, branchKept: kept };
       }),
     );
-  });
-
-/** A stored worktree path, checked without its root: `<abs>/.aftermath/worktrees/<slug>`. */
-const checkedWorktreeOnly = (path: string) =>
-  Effect.gen(function* () {
-    if (!isAbsolute(path)) return yield* fail("git-error", "relative-path");
-    const root = dirname(dirname(dirname(path)));
-    const layout = yield* layoutOf(root);
-    return yield* checkedPath(layout, path);
   });
 
 /**
@@ -780,26 +1106,25 @@ const checkedWorktreeOnly = (path: string) =>
  */
 export const branchPoint = (path: string, baseSha: string): Effect.Effect<string, WorktreeError> =>
   Effect.gen(function* () {
-    const dir = yield* checkedWorktreeOnly(path);
     const sha = yield* checkedSha(baseSha);
+    if (!isAbsolute(path)) return yield* fail("unsafe-input", "relative-path");
+    const paths = makeResolver();
+    const layout = yield* layoutOf(paths, dirname(dirname(dirname(path))));
+    const dir = yield* checkedPath(paths, layout, path);
     const env = baseEnv();
     const ancestor = yield* runGit(dir, ["merge-base", "--is-ancestor", sha, "HEAD"], env, {
       readOnly: true,
     }).pipe(
       Effect.as(true),
-      Effect.catchIf(
-        (e: GitRunError) => e.failure === "exit",
-        (e) => Effect.succeed(e.exitCode === EXIT_NOT_ANCESTOR ? false : null),
+      Effect.catchIf(isExit, (e) =>
+        Effect.succeed(e.exitCode === EXIT_NOT_ANCESTOR ? false : null),
       ),
       Effect.catch(toWorktreeError),
     );
     if (ancestor !== false) return sha;
     const base = yield* runGit(dir, ["merge-base", sha, "HEAD"], env, { readOnly: true }).pipe(
       Effect.map((out) => out.trim()),
-      Effect.catchIf(
-        (e: GitRunError) => e.failure === "exit",
-        () => Effect.succeed(""),
-      ),
+      Effect.catchIf(isExit, () => Effect.succeed("")),
       Effect.catch(toWorktreeError),
     );
     return FULL_SHA.test(base) ? base : sha;
