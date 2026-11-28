@@ -64,7 +64,7 @@ const realpathOrSelf = (path: string, hops = 0): string => {
       return join(realpathSync.native(head), ...tail);
     } catch {
       const target = hops < MAX_LINK_HOPS ? linkTarget(head, hops) : null;
-      if (target !== null && hops < MAX_LINK_HOPS) return realpathOrSelf(join(target, ...tail), hops + 1);
+      if (target !== null) return realpathOrSelf(join(target, ...tail), hops + 1);
       tail.unshift(basename(head));
       head = dirname(head);
     }
@@ -106,6 +106,13 @@ const accountHome = (): string | null => {
   }
 };
 
+/** `/System/Volumes/Data/Users/x` is `/Users/x` (case-folded form). */
+const FIRMLINK_PREFIX = /^\/system\/volumes\/data(?=\/)/;
+/** What still folds to `/system/volumes` or below is a volume mount itself: never a write root. */
+const SYSTEM_VOLUMES = "/system/volumes";
+/** `/var` and `/private/var` themselves are never write roots (the `/var/folders` temp subtree is). */
+const VAR_ROOTS = ["/var", "/private/var"] as const;
+
 /**
  * Paths compare case-folded (and Unicode-normalised): a second layer beside the native realpath,
  * since APFS treats `.CLAUDE` and `.claude` as one name even where no realpath resolves. On a
@@ -119,8 +126,31 @@ const fold = (path: string): string =>
     // The Data volume's firmlink spelling names the same file: compare it as the short one.
     .replace(FIRMLINK_PREFIX, "");
 
-/** `/System/Volumes/Data/Users/x` is `/Users/x` (case-folded form). */
-const FIRMLINK_PREFIX = /^\/system\/volumes\/data(?=\/)/;
+/**
+ * `root` for a path that is `/`, a top-level dir, `/var` or `/private/var` themselves, or a bare
+ * firmlink / volume path (anything still folding to `/system/volumes` or below).
+ */
+const isRootLike = (path: string): boolean => {
+  const f = fold(path);
+  return (
+    path === ROOT ||
+    depth(path) <= TOP_LEVEL_DEPTH ||
+    depth(f) <= TOP_LEVEL_DEPTH ||
+    f === SYSTEM_VOLUMES ||
+    f.startsWith(`${SYSTEM_VOLUMES}${SEP}`) ||
+    VAR_ROOTS.some((v) => f === v)
+  );
+};
+
+/**
+ * Ruling R9-7c: every absolute directory on the PATH the server was started with. A binary
+ * planted there runs unsandboxed later, so no write root may be one, contain one or sit inside
+ * one. Read once at load (the start env). A PATH dir that already lies under a temp root is left
+ * out: the temp roots are writable by design (R6), and refusing them would refuse every turn.
+ */
+const STARTUP_PATH_DIRS: ReadonlyArray<string> = (process.env.PATH ?? "")
+  .split(":")
+  .filter((dir) => dir !== "" && sandboxPathShapeIssue(dir) === null);
 
 /** `path` is `root` or inside it. */
 const atOrUnder = (path: string, root: string): boolean => {
@@ -203,6 +233,16 @@ export const PROTECTED_HOME_DIRS = [
 /** R9-7: the system-wide persistence locations, likewise. */
 export const PROTECTED_SYSTEM_DIRS = ["/Library/LaunchAgents", "/Library/LaunchDaemons"] as const;
 
+/** The R9-7c PATH dirs, both spellings each, without those already under a temp root. */
+const pathDirs = (): string[] => {
+  const temps = TEMP_WRITE_DIRS.map(realpathOrSelf);
+  return dedupe(withRealpaths(STARTUP_PATH_DIRS)).filter((dir) => !temps.some((t) => atOrUnder(dir, t)));
+};
+
+/** `path` is, contains or sits inside one of `dirs` (the R9-7c PATH dirs). */
+const touchesAny = (path: string, dirs: ReadonlyArray<string>): boolean =>
+  dirs.some((dir) => atOrAbove(path, dir) || atOrUnder(path, dir));
+
 /** Every R9-7 location for these homes, both spellings each. */
 const protectedLocations = (homes: ReadonlyArray<string>): string[] =>
   dedupe(
@@ -223,12 +263,15 @@ const writeRootIssue = (
   path: string,
   homes: ReadonlyArray<string>,
   roots: ReadonlyArray<string>,
+  guarded: ReadonlyArray<string> = protectedLocations(homes),
+  binDirs: ReadonlyArray<string> = pathDirs(),
 ): WriteRootIssue | null => {
   const spellings = withRealpaths([path]);
-  if (spellings.some((p) => p === ROOT || depth(p) <= TOP_LEVEL_DEPTH)) return "root";
+  if (spellings.some(isRootLike)) return "root";
   if (spellings.some((p) => homes.some((h) => atOrAbove(p, h)))) return "home";
-  const guarded = protectedLocations(homes);
-  if (spellings.some((p) => guarded.some((g) => atOrAbove(p, g) || atOrUnder(p, g)))) return "home";
+  if (spellings.some((p) => touchesAny(p, guarded))) return "home";
+  // R9-7c, reported as `root` (a system-wide location, like the others under that reason).
+  if (spellings.some((p) => touchesAny(p, binDirs))) return "root";
   if (spellings.some((p) => roots.some((r) => atOrUnder(p, r)))) return "claude-dir";
   return null;
 };
@@ -296,11 +339,20 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
   const homes = protectedHomes(input.home);
   const account = accountHome();
   const tempRoots = TEMP_WRITE_DIRS.map(realpathOrSelf);
+  const binDirs = pathDirs();
+  const guarded = protectedLocations(homes);
+  // R9-7c vs R6: a cache dir that is, holds or sits in a startup PATH dir (pnpm's global bin is
+  // `~/Library/pnpm`, PNPM_HOME) is not offered as a write root at all: a planted binary there
+  // would run unsandboxed. It is the app's own default, not an owner entry, so leaving it out
+  // drops nothing the owner asked for (R9-3 still refuses any owner path that does this).
+  const caches = CACHE_WRITE_DIRS.map((dir) => join(input.home, dir)).filter(
+    (dir) => !withRealpaths([dir]).some((p) => touchesAny(p, binDirs)),
+  );
   const allowWrite = dedupe([
     input.cwd,
     ...(input.worktreeGitCommonDir === null ? [] : [input.worktreeGitCommonDir]),
     ...tempRoots,
-    ...CACHE_WRITE_DIRS.map((dir) => join(input.home, dir)),
+    ...caches,
     ...input.prefs.extraWritePaths,
   ]);
   const denyWrite = dedupe([...withRealpaths(input.excluded), ...roots]);
@@ -315,18 +367,19 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
       // TMPDIR inside ~/Library, say) would open part of it.
       const realHomes = account === null ? [] : withRealpaths([account]);
       const spellings = withRealpaths([path]);
-      if (spellings.some((p) => p === ROOT || depth(p) <= TOP_LEVEL_DEPTH)) return "root";
+      if (spellings.some(isRootLike)) return "root";
       if (spellings.some((p) => realHomes.some((h) => atOrAbove(p, h) || atOrUnder(p, h)))) {
         return "home";
       }
       // R9-7 for temp roots too: the system locations and the real home's own.
-      const guarded = protectedLocations(realHomes);
-      if (spellings.some((p) => guarded.some((g) => atOrAbove(p, g) || atOrUnder(p, g)))) {
-        return "home";
-      }
+      const realGuarded = protectedLocations(realHomes);
+      if (spellings.some((p) => touchesAny(p, realGuarded))) return "home";
+      // R9-7c: PATH dirs under a temp root are left out of `binDirs`, so only a temp root that
+      // sits in (or holds) a PATH dir elsewhere is refused here.
+      if (spellings.some((p) => touchesAny(p, binDirs))) return "root";
       return spellings.some((p) => roots.some((r) => atOrUnder(p, r))) ? "claude-dir" : null;
     }
-    return writeRootIssue(path, homes, roots);
+    return writeRootIssue(path, homes, roots, guarded, binDirs);
   };
   for (const [index, path] of allowWrite.entries()) {
     const issue = entryIssue(path);

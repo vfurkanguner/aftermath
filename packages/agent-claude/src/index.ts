@@ -28,6 +28,8 @@ import {
   childEnvFor,
   claudeAccountRecipe,
   isLoopbackTestApi,
+  unexpectedOwnEnvKey,
+  unexpectedSpawnEnvKey,
   withoutPrivateEnv,
   type TestApi,
 } from "./account-env.js";
@@ -53,6 +55,7 @@ export {
   ROUTING_ENV_PREFIXES,
   ADAPTER_SET_ENV_KEYS,
   PASS_THROUGH_ENV_KEYS,
+  SDK_SET_ENV_KEYS,
   isAccountStrippedEnvKey,
   FAKE_API_KEY,
   childEnvFor,
@@ -350,18 +353,34 @@ interface TurnProcess {
   readonly spawn: (options: SpawnOptions) => SpawnedProcess;
   /** The SDK's error message with the child's stderr tail, once that stderr has closed (bounded). */
   readonly withStderr: (message: string) => Promise<string>;
+  /** Set when the spawn was refused because the child env held an unexpected stripped key. */
+  readonly envRefused: () => boolean;
 }
+
+/** Logs a refused child-env key by NAME only (never its value). */
+const logEnvRefused = (key: string): void =>
+  console.error(`[server] agent claude: child env refused (key ${key})`);
 
 const makeTurnProcess = (opts: ClaudeAdapterOptions): TurnProcess => {
   let stderrTail = "";
   let stderrClosed: Promise<void> = Promise.resolve();
+  let refused = false;
 
   const spawnChild = (options: SpawnOptions): SpawnedProcess => {
-    // The SDK's `env` is ours (`childEnv()`) plus its own CLAUDE_* keys; filtered again, never
+    // The SDK's `env` is ours (`childEnvFor`) plus its own CLAUDE_* keys; filtered again, never
     // widened with the parent's env. Not detached: the child stays in the server's process group.
+    const env = withoutPrivateEnv(options.env);
+    // ADAPTER_SET_ENV_KEYS enforced at the spawn itself: no stripped-name key but Aftermath's own,
+    // the pass-through switches and the pinned SDK's own; otherwise nothing is spawned.
+    const unexpected = unexpectedSpawnEnvKey(env);
+    if (unexpected !== null) {
+      refused = true;
+      logEnvRefused(unexpected);
+      throw new Error("child env refused");
+    }
     const child = spawn(options.command, options.args, {
       cwd: options.cwd,
-      env: withoutPrivateEnv(options.env),
+      env,
       stdio: ["pipe", "pipe", "pipe"],
       // The SDK's forwarded signal: it aborts only after stdin EOF and the SDK's ~2 s grace.
       signal: options.signal,
@@ -397,7 +416,7 @@ const makeTurnProcess = (opts: ClaudeAdapterOptions): TurnProcess => {
     return tail === "" || message.includes(tail) ? message : `${message}. stderr: ${tail}`;
   };
 
-  return { spawn: spawnChild, withStderr };
+  return { spawn: spawnChild, withStderr, envRefused: () => refused };
 };
 
 export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter => {
@@ -480,6 +499,14 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         markEnded = resolve;
       });
 
+      // ADAPTER_SET_ENV_KEYS enforced on our own env before anything starts (the spawn checks
+      // again with the SDK's keys added).
+      const ownUnexpected = unexpectedOwnEnvKey(options.env ?? {});
+      if (ownUnexpected !== null) {
+        logEnvRefused(ownUnexpected);
+        return reasonEnd("sandbox-unavailable", SANDBOX_UNAVAILABLE_MESSAGE);
+      }
+
       let q: Query;
       try {
         q = query({ prompt: promptFor(ctx.input, images), options });
@@ -507,7 +534,11 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         // The SDK's exit error, with the stderr tail its own spawn would have folded in
         // ("No conversation found" for a lost resume arrives there).
         Stream.catch((error) =>
-          Stream.fromEffect(
+          child.envRefused()
+            ? Stream.fail(
+                new AgentError({ message: SANDBOX_UNAVAILABLE_MESSAGE, reason: "sandbox-unavailable" }),
+              )
+            : Stream.fromEffect(
             Effect.promise(() => child.withStderr(errorMessage(error))).pipe(
               Effect.flatMap((message) =>
                 Effect.fail(classify(message, RESUME_NOT_FOUND_VIA.exitStderr)),
@@ -546,6 +577,13 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
           event.type === "turn-failed" && classify(event.message).resumeNotFound === true
             ? Effect.fail(classify(event.message, RESUME_NOT_FOUND_VIA.errorResult))
             : Effect.succeed(event),
+        ),
+        // A spawn refused for its env ends the turn like any sandbox failure: the stored
+        // `turn-failed{sandbox-unavailable}`, then the error.
+        Stream.catch((error) =>
+          child.envRefused() && state.failedWith === null
+            ? reasonEnd("sandbox-unavailable", SANDBOX_UNAVAILABLE_MESSAGE)
+            : Stream.fail(error),
         ),
         Stream.onExit((exit) =>
           Effect.sync(() => {

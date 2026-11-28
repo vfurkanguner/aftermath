@@ -93,10 +93,61 @@ export const ADAPTER_SET_ENV_KEYS = [
  * separate (phase 8).
  */
 export const isAccountStrippedEnvKey = (key: string): boolean =>
-  !(PASS_THROUGH_ENV_KEYS as ReadonlyArray<string>).includes(key) &&
-  ((CREDENTIAL_ENV_KEYS as ReadonlyArray<string>).includes(key) ||
-    (ROUTING_ENV_KEYS as ReadonlyArray<string>).includes(key) ||
-    ROUTING_ENV_PREFIXES.some((prefix) => key.startsWith(prefix)));
+  !(PASS_THROUGH_ENV_KEYS as ReadonlyArray<string>).includes(key) && hasStrippedName(key);
+
+/** The name alone matches a stripped key or prefix (pass-through not considered). */
+const hasStrippedName = (key: string): boolean =>
+  (CREDENTIAL_ENV_KEYS as ReadonlyArray<string>).includes(key) ||
+  (ROUTING_ENV_KEYS as ReadonlyArray<string>).includes(key) ||
+  ROUTING_ENV_PREFIXES.some((prefix) => key.startsWith(prefix));
+
+/**
+ * The stripped-prefix keys the pinned SDK (0.3.332, `sdk.mjs` query setup) itself adds to the
+ * child env for the options this adapter passes. Revisit on every SDK bump: an unknown SDK key
+ * fails the turn closed. Deliberately absent: `CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH` /
+ * `_HAS_HOST_AUTH_REFRESH` (auth hand-offs this adapter never asks for).
+ */
+export const SDK_SET_ENV_KEYS = [
+  "CLAUDE_CODE_ENTRYPOINT",
+  "CLAUDE_AGENT_SDK_VERSION",
+  "CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING",
+  "CLAUDE_CODE_SDK_READS_SESSION_STATE",
+  "CLAUDE_CODE_SDK_READS_STARTUP_MARKS",
+  "CLAUDE_CODE_QUESTION_PREVIEW_FORMAT",
+  "CLAUDE_CODE_QUESTION_EXTENDED",
+  "CLAUDE_CODE_QUESTION_OPTIONAL_DESCRIPTIONS",
+  "CLAUDE_CODE_AGENT_PROGRESS_SUMMARIES",
+] as const;
+
+/** What the adapter's own `options.env` may hold with a stripped name. */
+const OWN_ENV_ALLOWED: ReadonlySet<string> = new Set<string>([
+  ...ADAPTER_SET_ENV_KEYS,
+  ...PASS_THROUGH_ENV_KEYS,
+]);
+/** What the spawned child's env may hold with a stripped name: the above plus the SDK's own. */
+const SPAWN_ENV_ALLOWED: ReadonlySet<string> = new Set<string>([
+  ...OWN_ENV_ALLOWED,
+  ...SDK_SET_ENV_KEYS,
+]);
+
+const firstUnexpected = (
+  env: Readonly<Record<string, string | undefined>>,
+  allowed: ReadonlySet<string>,
+): string | null =>
+  Object.keys(env).find((key) => env[key] !== undefined && hasStrippedName(key) && !allowed.has(key)) ??
+  null;
+
+/**
+ * Enforces `ADAPTER_SET_ENV_KEYS`: the first key in the adapter's own `options.env` with a
+ * stripped name that is neither Aftermath's own nor a pass-through switch; `null` when none.
+ */
+export const unexpectedOwnEnvKey = (env: Readonly<Record<string, string | undefined>>): string | null =>
+  firstUnexpected(env, OWN_ENV_ALLOWED);
+
+/** The same check on the env the child is actually spawned with (the SDK's own keys allowed). */
+export const unexpectedSpawnEnvKey = (
+  env: Readonly<Record<string, string | undefined>>,
+): string | null => firstUnexpected(env, SPAWN_ENV_ALLOWED);
 
 /** E2E and the server's test-API mode only: the fake key the loopback stand-in accepts. */
 export const FAKE_API_KEY = "aftermath-e2e-fake-key";
