@@ -206,13 +206,26 @@ const testApiEnv = (testApi: TestApi): Record<string, string> => ({
  * are never added for it here either (without `CLAUDE_CONFIG_DIR` the CLI's Keychain item is the
  * owner's real one).
  */
+/**
+ * Inherited `GIT_*` keys never reach the agent child (R9-8b), as the server's own git env
+ * (`gitBaseEnv`) drops them: `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_CONFIG_PARAMETERS` and the like
+ * would point the agent's git at another repository or config. `GIT_EXEC_PATH` passes, as there:
+ * a git installed outside its build prefix needs it to find its own helpers. Only inherited keys
+ * are filtered here; the SDK's own spawn env is not affected.
+ */
+const GIT_ENV_PREFIX = "GIT_";
+const GIT_ENV_KEPT = "GIT_EXEC_PATH";
+const isInheritedGitEnvKey = (key: string): boolean => key.startsWith(GIT_ENV_PREFIX) && key !== GIT_ENV_KEPT;
+
 export const childEnvFor = (
   account: AccountContext,
   testApi?: TestApi,
   serverEnv: Readonly<Record<string, string | undefined>> = process.env,
 ): Record<string, string | undefined> => {
   const base = Object.fromEntries(
-    Object.entries(withoutPrivateEnv(serverEnv)).filter(([key]) => !isAccountStrippedEnvKey(key)),
+    Object.entries(withoutPrivateEnv(serverEnv)).filter(
+      ([key]) => !isAccountStrippedEnvKey(key) && !isInheritedGitEnvKey(key),
+    ),
   );
   return {
     ...base,
