@@ -50,6 +50,9 @@ function pendingDependenciesOfCurrentTest(): string[] {
   }
 }
 
+/** The fill of a masked region in a screenshot: the dark surface token, so PNGs stay dark. */
+const SCREENSHOT_MASK_COLOR = "#232323";
+
 /** I5: what replaces the owner's identity in a committed artifact. */
 export const REDACTED = { tmp: "<tmp>", varFolders: "<var-folders>", home: "<home>", user: "<user>", host: "<host>" } as const;
 /** Any macOS per-user temp root (`/var/folders/<xx>/<id>`), with or without `/private`. */
@@ -124,7 +127,11 @@ export function createReporter(phase: string) {
   async function screenshot(page: Page, test: string, step?: string): Promise<void> {
     mkdirSync(artifactDir, { recursive: true });
     const file = step === undefined ? `${test}.png` : `${test}--${step}.png`;
-    await page.screenshot({ path: join(artifactDir, file) });
+    // I5 for pixels: any element showing a path of the owner's real home (a scripted echo of the
+    // sandbox policy lists the OS account's ~/.claude and PATH dirs) is masked in the PNG.
+    const homes = [...new Set([homedir(), realpathOr(homedir())])].filter((h) => h.length > 1);
+    const mask = homes.map((h) => page.getByText(h, { exact: false }));
+    await page.screenshot({ path: join(artifactDir, file), mask, maskColor: SCREENSHOT_MASK_COLOR });
     shots.set(test, [...(shots.get(test) ?? []), `artifacts/${phase}/${file}`]);
   }
 
