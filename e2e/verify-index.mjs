@@ -105,7 +105,10 @@ if (index.run?.sleepCheck === "unavailable" && !allowPartial) fail("run is not v
 // I3: the tested package, the HEAD the stale guard accepted and the index agree, all clean.
 {
   const r = index.run ?? {};
-  if (r.target !== DEV_TARGET) {
+  // A dev-target run checks the package too when its stale guard ran: global-setup runs it on the
+  // dev target only for a run that launches the probe, so such an index tested a package.
+  const devLaunchedProbe = r.target === DEV_TARGET && typeof r.setupHead === "string" && r.setupHead !== "";
+  if (r.target !== DEV_TARGET || devLaunchedProbe) {
     const build = index.app?.build;
     if (build === null || build === undefined) fail("the index records no package build stamp for a packaged/payload run");
     if (typeof r.setupHead !== "string" || r.setupHead === "") fail("the index records no HEAD accepted by the stale guard");
@@ -113,7 +116,7 @@ if (index.run?.sleepCheck === "unavailable" && !allowPartial) fail("run is not v
     if (build.commit !== r.commit) fail(`the package was stamped at ${build.commit}, the run tested ${r.commit}`);
     if (build.dirty !== false) fail("the package was built from a dirty work tree");
     if (r.dirty !== false) fail("the work tree was dirty when the run was indexed");
-    if (r.target === "packaged" || (index.phases ?? []).some((p) => p.phase === "phase-8" && !p.missing)) {
+    if (r.target === "packaged" || devLaunchedProbe || (index.phases ?? []).some((p) => p.phase === "phase-8" && !p.missing)) {
       if (typeof index.app?.probe?.asarSha256 !== "string") fail("the index records no proven probe (index.app.probe)");
     }
   }

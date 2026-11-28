@@ -125,8 +125,12 @@ function machine() {
   };
 }
 
+/** `run.mjs` read it from global-setup: the HEAD the stale guard accepted (null when the guard did not run). */
+const setupHead = typeof run.setupHead === "string" && run.setupHead !== "" ? run.setupHead : null;
+
 function appInfo() {
-  if (target === "dev" || !existsSync(ASAR)) {
+  // A dev-target run whose stale guard ran (it launched the probe) tested a package: record it.
+  if ((target === "dev" && setupHead === null) || !existsSync(ASAR)) {
     return { path: null, sizeBytes: null, asarSha256: null, build: null, probe: null };
   }
   let build = null;
@@ -218,8 +222,6 @@ const phases = PHASES.map(phaseEntry);
 const slept = Array.isArray(run.slept) ? run.slept : [];
 const exitCode = typeof run.exitCode === "number" ? run.exitCode : null;
 const missingPhase = phases.some((p) => p.missing);
-/** `run.mjs` read it from global-setup: the HEAD the stale guard accepted (null when the guard did not run). */
-const setupHead = typeof run.setupHead === "string" && run.setupHead !== "" ? run.setupHead : null;
 /** "ok", "not-mac" or "unavailable" (the power log could not be read: the run cannot show it stayed awake). */
 const sleepCheck = typeof run.sleepCheck === "string" ? run.sleepCheck : "unavailable";
 const dirty = (() => {
