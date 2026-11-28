@@ -1,13 +1,13 @@
-import { lstat, readFile, stat } from "node:fs/promises";
-import type { Stats } from "node:fs";
+import { lstat, open, stat } from "node:fs/promises";
+import { constants, type Stats } from "node:fs";
 import { join } from "node:path";
 import type { McpShareReason, Timing } from "@aftermath/contracts";
 import { makeTimingRing } from "../chat/hub.js";
 
 /*
  * The one read of `~/.claude.json` (spec §11.9, rulings 11.6.22–11.6.24). This module is the only
- * code that opens that file, and it only ever calls `lstat`, `stat` (a symlink's target) and
- * `readFile`: it never writes, renames, copies, links, locks, watches or chmods it, and makes no
+ * code that opens that file, and it only ever calls `lstat`, `stat` (a symlink's target) and a
+ * read-only, non-blocking `open` whose handle is `fstat`ed and read: it never writes, renames, copies, links, locks, watches or chmods it, and makes no
  * temp file beside it.
  *
  * - Only the top-level `mcpServers` object outlives the parse; `oauthAccount`, `projects` (and the
@@ -25,11 +25,16 @@ import { makeTimingRing } from "../chat/hub.js";
 
 /** Under the home dir: the default account's global Claude config. */
 export const MCP_SHARE_FILE = ".claude.json";
-/** Checked against `lstat`/`stat`'s size before reading (and against what was read). */
+/**
+ * Checked against `lstat`/`stat`'s size, against the open handle's `fstat`, and on the read
+ * itself: at most this many bytes plus one are ever read.
+ */
 export const MCP_SHARE_FILE_MAX_BYTES = 16 * 1024 * 1024;
 /** Valid servers kept per file, the first by key order; the rest are counted as dropped. */
 export const MCP_SHARED_SERVERS_MAX = 64;
 
+/** One byte past the cap: reading that many proves the file is over it. */
+const READ_LIMIT_BYTES = MCP_SHARE_FILE_MAX_BYTES + 1;
 const MCP_SERVERS_KEY = "mcpServers";
 /** Keys never copied into a map, whatever they hold (dropped and counted). */
 const PROTOTYPE_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
@@ -50,7 +55,7 @@ export interface SharedMcp {
   readonly reason: McpShareReason | null;
 }
 
-/** File opens (`readFile` calls), not stats; and the wall time of each `resolveSharedMcp`. */
+/** File opens (read-only handles), not stats; and the wall time of each `resolveSharedMcp`. */
 let fileReads = 0;
 const resolveTiming = makeTimingRing();
 
@@ -132,34 +137,75 @@ const statFile = async (path: string): Promise<StatResult> => {
 const keyOf = (stats: Stats): string => `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeMs}`;
 
 type ParseResult =
-  | { readonly kind: "servers"; readonly servers: Record<string, unknown> }
-  | { readonly kind: "fail"; readonly reason: McpShareReason };
+  | { readonly kind: "servers"; readonly key: string; readonly servers: Record<string, unknown> }
+  | { readonly kind: "fail"; readonly key: string | null; readonly reason: McpShareReason };
+
+type ReadResult =
+  | { readonly kind: "text"; readonly key: string; readonly text: string }
+  | { readonly kind: "fail"; readonly key: string | null; readonly reason: McpShareReason };
+
+/**
+ * The bytes of the file the handle names, bound to that handle: opened read-only and
+ * non-blocking (a FIFO swapped in after the `lstat` cannot hang the turn), `fstat`ed (a regular
+ * file only, within the cap; the cache key comes from this stat), then at most `cap + 1` bytes
+ * read. `EACCES`, `EISDIR` and any other error are `unreadable`.
+ */
+const readBounded = async (path: string): Promise<ReadResult> => {
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    fileReads += 1;
+    handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch {
+    return { kind: "fail", key: null, reason: "unreadable" };
+  }
+  try {
+    const stats = await handle.stat();
+    if (!stats.isFile()) return { kind: "fail", key: null, reason: "unreadable" };
+    const key = keyOf(stats);
+    if (stats.size > MCP_SHARE_FILE_MAX_BYTES) return { kind: "fail", key, reason: "too-large" };
+    // At most cap + 1 bytes, ever; the buffer starts at the stat's size and grows (up to that
+    // limit) only if the file grew since the stat.
+    let buffer = Buffer.allocUnsafe(Math.min(stats.size + 1, READ_LIMIT_BYTES));
+    let filled = 0;
+    for (;;) {
+      if (filled === buffer.length) {
+        if (buffer.length >= READ_LIMIT_BYTES) break;
+        const grown = Buffer.allocUnsafe(Math.min(buffer.length * 2, READ_LIMIT_BYTES));
+        buffer.copy(grown, 0, 0, filled);
+        buffer = grown;
+      }
+      const { bytesRead } = await handle.read(buffer, filled, buffer.length - filled, filled);
+      if (bytesRead === 0) break;
+      filled += bytesRead;
+    }
+    if (filled > MCP_SHARE_FILE_MAX_BYTES) return { kind: "fail", key, reason: "too-large" };
+    return { kind: "text", key, text: buffer.toString("utf8", 0, filled) };
+  } catch {
+    return { kind: "fail", key: null, reason: "unreadable" };
+  } finally {
+    await handle.close().catch(() => undefined);
+  }
+};
 
 /**
  * Reads and parses the file, keeping only its `mcpServers` object (the rest of the parse is
- * unreachable once this returns). `EACCES`, `EISDIR` and any other read error are `unreadable`.
+ * unreachable once this returns).
  */
 const readMcpServers = async (path: string): Promise<ParseResult> => {
-  let text: string;
-  try {
-    fileReads += 1;
-    text = await readFile(path, "utf8");
-  } catch {
-    return { kind: "fail", reason: "unreadable" };
-  }
-  // The file may have grown between the stat and the read.
-  if (text.length > MCP_SHARE_FILE_MAX_BYTES) return { kind: "fail", reason: "too-large" };
+  const read = await readBounded(path);
+  if (read.kind === "fail") return read;
+  const { key, text } = read;
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch {
-    return { kind: "fail", reason: "invalid-json" };
+    return { kind: "fail", key, reason: "invalid-json" };
   }
-  if (!isPlainObject(parsed)) return { kind: "fail", reason: "not-object" };
-  if (!Object.hasOwn(parsed, MCP_SERVERS_KEY)) return { kind: "fail", reason: "no-servers" };
+  if (!isPlainObject(parsed)) return { kind: "fail", key, reason: "not-object" };
+  if (!Object.hasOwn(parsed, MCP_SERVERS_KEY)) return { kind: "fail", key, reason: "no-servers" };
   const servers = parsed[MCP_SERVERS_KEY];
-  if (!isPlainObject(servers)) return { kind: "fail", reason: "not-object" };
-  return { kind: "servers", servers };
+  if (!isPlainObject(servers)) return { kind: "fail", key, reason: "not-object" };
+  return { kind: "servers", key, servers };
 };
 
 /** Valid entries into a null-prototype map, the first `MCP_SHARED_SERVERS_MAX` by key order. */
@@ -215,7 +261,9 @@ export const resolveSharedMcp = async (home: string): Promise<SharedMcp> => {
       } else {
         const parsed = await readMcpServers(path);
         result = parsed.kind === "fail" ? none(parsed.reason) : sanitize(parsed.servers);
-        cached = { path, key, result };
+        // Keyed by the handle's own stat: the bytes parsed are the bytes the key names. A read
+        // that could not stat its handle is not cached (the next turn tries again).
+        cached = parsed.key === null ? undefined : { path, key: parsed.key, result };
       }
     }
   } catch {
@@ -258,7 +306,7 @@ export const ownMcpNames = async (configDir: string): Promise<ReadonlySet<string
     const names: ReadonlySet<string> = new Set(
       Object.keys(parsed.servers).filter((name) => !PROTOTYPE_KEYS.has(name)),
     );
-    ownCache.set(configDir, { key, names });
+    ownCache.set(configDir, { key: parsed.key, names });
     return names;
   } catch {
     return null;

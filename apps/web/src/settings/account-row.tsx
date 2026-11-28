@@ -47,10 +47,17 @@ export const MCP_SHARE_REASON_COPY: Readonly<Record<McpShareReason, string>> = {
   "no-servers": "No MCP servers in ~/.claude.json",
 };
 const MCP_NOT_SHARED_PREFIX = "MCP servers not shared: ";
+/** Count 0 with no reason: the default account has servers, and this account defines every name itself. */
+const MCP_ALL_OVERRIDDEN_COPY = "Its own MCP servers override the shared ones";
 
-/** The line under a non-default account: counts and a reason, never a server's name or value. */
+/**
+ * The line under a non-default account: counts and a reason, never a server's name or value. The
+ * state is memory-only and set by the account's turns, so the line appears after its first turn
+ * (and again after a server restart).
+ */
 const mcpShareCopy = (share: AccountMcpShare): string => {
   if (share.reason !== null) return `${MCP_NOT_SHARED_PREFIX}${MCP_SHARE_REASON_COPY[share.reason]}`;
+  if (share.count === 0) return MCP_ALL_OVERRIDDEN_COPY;
   const uses = `Uses ${share.count} MCP servers from your default account`;
   return share.dropped > 0 ? `${uses} · ${share.dropped} skipped` : uses;
 };

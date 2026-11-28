@@ -508,6 +508,7 @@ export const accountServiceLayer = (
             yield* withDb(Accounts.markRemoved(id, at));
             rows.set(id, { ...row, removedAt: at });
             links.delete(id);
+            mcpShares.delete(id);
             log("removed (dir kept)");
             yield* changed(id);
           }),
