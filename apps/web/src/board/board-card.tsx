@@ -1,25 +1,26 @@
 import type { BoardCard as BoardCardData, BoardColumn } from "@aftermath/contracts";
 import { useSortable } from "@dnd-kit/react/sortable";
-import { type KeyboardEvent, type MouseEvent, type ReactNode, memo, useCallback, useRef, useState } from "react";
-import { countCardRender, useBoardCard } from "@/data/board";
+import { type KeyboardEvent, type MouseEvent, memo, useCallback, useState } from "react";
+import { countCardRender, useBoardCard, useCardIndex } from "@/data/board";
 import { cn } from "@/lib/utils";
 import { useBoardActions } from "./board-context";
-import { CardBadges } from "./card-badges";
+import { CardBadges, CardResume } from "./card-badges";
 import { MoveMenu } from "./move-menu";
 
 /** The keys that open the card's menu: ⇧F10 and the context-menu key, matched on `e.key`. */
 const MENU_KEY = "F10";
 const CONTEXT_MENU_KEY = "ContextMenu";
 
-/** What a card shows; shared by the sortable card and the drag overlay. */
-export function CardFace({ card, menu }: { card: BoardCardData; menu?: ReactNode }) {
+/** The focusable handle of `cardId` (a card moved to another column is a new element). */
+export const cardElement = (root: ParentNode | null, cardId: string): HTMLElement | null =>
+  root?.querySelector<HTMLElement>(`[data-testid="board-card-handle"][data-card-id="${CSS.escape(cardId)}"]`) ?? null;
+
+/** What a card shows inside its handle; shared by the sortable card and the drag overlay. */
+export function CardFace({ card }: { card: BoardCardData }) {
   return (
     <>
-      <div className="flex items-start gap-1">
-        <div data-testid="card-title" className="board-card-title min-w-0 flex-1 text-[13px] leading-snug text-text">
-          {card.title}
-        </div>
-        {menu}
+      <div data-testid="card-title" className="board-card-title text-[13px] leading-snug text-text">
+        {card.title}
       </div>
       {card.branch !== null ? (
         <div data-testid="card-branch" className="mt-1 truncate font-mono text-[11px] text-text-muted">
@@ -27,7 +28,6 @@ export function CardFace({ card, menu }: { card: BoardCardData; menu?: ReactNode
         </div>
       ) : null}
       <CardBadges
-        cardId={card.id}
         badge={card.badge}
         queuePosition={card.queuePosition}
         permissionMode={card.permissionMode}
@@ -38,36 +38,40 @@ export function CardFace({ card, menu }: { card: BoardCardData; menu?: ReactNode
 }
 
 export const CARD_CLASS =
-  "board-card relative cursor-grab rounded-lg border border-border bg-surface px-3 py-2.5 text-left outline-none select-none hover:border-text-muted/40";
+  "board-card relative rounded-lg border border-border bg-surface text-left select-none hover:border-text-muted/40";
+export const HANDLE_CLASS = "block cursor-grab rounded-lg py-2.5 pr-9 pl-3 outline-none";
 
 /**
- * One card. Reads its own card through a per-id selector, so a snapshot that changes another
- * card, or a drag in another column, never re-renders it. The movement of a drag is
- * `@dnd-kit`'s transform, never React state.
+ * One card. Its props are ids only: it reads its card and its index through per-key selectors,
+ * so a snapshot that changes another card, or a drag anywhere, never re-renders it. A drag moves
+ * the overlay by `@dnd-kit`'s transform and shows a drop indicator; no list changes until the drop.
+ *
+ * The card is a container: its handle (`board-card-handle`, `role="button"`, the drag handle and
+ * the keyboard pick-up point) and its controls (the `…` menu, Resume) are siblings, so no
+ * interactive element sits inside another.
  */
 export const BoardCard = memo(function BoardCard({
   projectId,
   id,
-  index,
   column,
 }: {
   projectId: string;
   id: string;
-  index: number;
   column: BoardColumn;
 }) {
   countCardRender();
   const card = useBoardCard(projectId, id);
+  const index = useCardIndex(projectId, column, id);
   const actions = useBoardActions();
-  const { ref, isDragSource } = useSortable({ id, index, group: column, type: "card", accept: "card" });
-  const elementRef = useRef<HTMLDivElement | null>(null);
-  const setRef = useCallback(
-    (el: HTMLDivElement | null) => {
-      elementRef.current = el;
-      ref(el);
-    },
-    [ref],
-  );
+  const { ref, handleRef, isDragSource } = useSortable({
+    id,
+    index,
+    group: column,
+    type: "card",
+    accept: "card",
+    // No list changes during a drag, so there is nothing to animate between slots.
+    transition: null,
+  });
   const [menuOpen, setMenuOpen] = useState(false);
 
   const onClick = useCallback(
@@ -78,51 +82,63 @@ export const BoardCard = memo(function BoardCard({
     [actions, id],
   );
   const onKeyDown = useCallback((e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.target !== e.currentTarget) return;
     if ((e.key === MENU_KEY && e.shiftKey) || e.key === CONTEXT_MENU_KEY) {
       e.preventDefault();
       setMenuOpen(true);
     }
   }, []);
   const openFromMenu = useCallback(() => actions.openDrawer(id), [actions, id]);
-  // Back to the card, unless what the menu did took focus somewhere (the drawer).
+  // Back to the card (found again: a move remounts it in its new column), unless what the menu
+  // did took focus somewhere else (the drawer).
   const onMenuClosed = useCallback(() => {
-    const active = document.activeElement;
-    if (active === null || active === document.body) elementRef.current?.focus();
-  }, []);
+    requestAnimationFrame(() => {
+      const active = document.activeElement;
+      if (active === null || active === document.body) cardElement(document, id)?.focus();
+    });
+  }, [id]);
 
   if (card === undefined) return null;
   return (
     <div
-      ref={setRef}
-      role="button"
-      tabIndex={0}
-      aria-roledescription="card"
-      aria-describedby={actions.instructionsId}
+      ref={ref}
       data-testid="board-card"
       data-card-id={id}
       data-column={column}
       data-badge={card.badge ?? ""}
       data-queue-position={card.queuePosition ?? undefined}
       data-drag-source={isDragSource ? "true" : undefined}
-      onClick={onClick}
-      onKeyDown={onKeyDown}
       className={cn(CARD_CLASS, card.badge === "failed" && "border-danger/60")}
     >
-      <CardFace
-        card={card}
-        menu={
-          <MoveMenu
-            cardId={id}
-            column={column}
-            title={card.title}
-            open={menuOpen}
-            onOpenChange={setMenuOpen}
-            onOpenCard={openFromMenu}
-            onClosed={onMenuClosed}
-          />
-        }
-      />
+      <div
+        ref={handleRef}
+        role="button"
+        tabIndex={0}
+        aria-roledescription="card"
+        aria-describedby={actions.instructionsId}
+        data-testid="board-card-handle"
+        data-card-id={id}
+        onClick={onClick}
+        onKeyDown={onKeyDown}
+        className={HANDLE_CLASS}
+      >
+        <CardFace card={card} />
+      </div>
+      <div className="absolute top-2 right-2">
+        <MoveMenu
+          cardId={id}
+          column={column}
+          title={card.title}
+          open={menuOpen}
+          onOpenChange={setMenuOpen}
+          onOpenCard={openFromMenu}
+          onClosed={onMenuClosed}
+        />
+      </div>
+      {card.badge === "interrupted" || card.badge === "failed" ? (
+        <div className="px-3 pb-2.5">
+          <CardResume cardId={id} />
+        </div>
+      ) : null}
     </div>
   );
 });

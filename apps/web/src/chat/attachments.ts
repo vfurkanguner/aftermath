@@ -3,6 +3,7 @@ import {
   type AttachmentRejectedReason,
   type MediaKind,
   MAX_ATTACHMENTS_PER_MESSAGE,
+  MEDIA_TYPES,
   UPLOAD_CHUNK_BYTES,
   mediaKindOf,
 } from "@aftermath/contracts";
@@ -61,6 +62,65 @@ const errorCopy = (error: unknown, fileType: string): string => {
     return rejectionCopy(e.reason, e.kind, fileType);
   }
   return COPY_FAILED;
+};
+
+/** The image types an upload may carry, for a file input's `accept`. */
+export const IMAGE_ACCEPT = Object.keys(MEDIA_TYPES)
+  .filter((mime) => mediaKindOf(mime) === "image")
+  .join(",");
+
+export type UploadOutcome =
+  | { readonly ok: true; readonly ref: AttachmentRef }
+  /** The caller gave the upload up (`dropped()`); its server copy is already discarded. */
+  | { readonly ok: false; readonly dropped: true }
+  /** A failure; `attachmentId` is the server's id when one is still held (not discarded). */
+  | { readonly ok: false; readonly dropped: false; readonly error: string; readonly attachmentId: string | null };
+
+const discardUpload = (attachmentId: string | null): void => {
+  if (attachmentId !== null) void call((c) => c.DiscardAttachment({ attachmentId }));
+};
+
+/**
+ * One chunked upload: `BeginAttachment`, `AppendAttachmentChunk` per `UPLOAD_CHUNK_BYTES`, then
+ * `CommitAttachment`. `dropped()` is checked before each chunk and after the commit; a dropped
+ * upload discards its server copy. A failed call leaves the copy to the caller (the composer's
+ * tray keeps the row until it is removed); an unreadable file or a thrown call discards it.
+ */
+export const uploadAttachment = async (
+  file: File,
+  hooks: { readonly dropped: () => boolean; readonly onBegun?: (attachmentId: string) => void },
+): Promise<UploadOutcome> => {
+  let attachmentId: string | null = null;
+  const fail = (error: unknown): UploadOutcome => {
+    if (hooks.dropped()) {
+      discardUpload(attachmentId);
+      return { ok: false, dropped: true };
+    }
+    return { ok: false, dropped: false, error: errorCopy(error, file.type), attachmentId };
+  };
+  try {
+    const begun = await call((c) => c.BeginAttachment({ name: file.name, mime: file.type, size: file.size }));
+    if (!begun.ok) return fail(begun.error);
+    const id = begun.value.attachmentId;
+    attachmentId = id;
+    hooks.onBegun?.(id);
+    for (let offset = 0; offset < file.size; offset += UPLOAD_CHUNK_BYTES) {
+      if (hooks.dropped()) return fail(null);
+      const bytes = new Uint8Array(await file.slice(offset, offset + UPLOAD_CHUNK_BYTES).arrayBuffer());
+      const appended = await call((c) => c.AppendAttachmentChunk({ attachmentId: id, offset, bytes }));
+      if (!appended.ok) return fail(appended.error);
+    }
+    if (hooks.dropped()) return fail(null);
+    const committed = await call((c) => c.CommitAttachment({ attachmentId: id }));
+    if (!committed.ok) return fail(committed.error);
+    if (hooks.dropped()) return fail(null);
+    return { ok: true, ref: committed.value };
+  } catch (error) {
+    // An unreadable file (moved, deleted, a folder) or a thrown call: "Upload failed", discarded.
+    const outcome = fail(error);
+    discardUpload(attachmentId);
+    return outcome.ok || outcome.dropped ? outcome : { ...outcome, attachmentId: null };
+  }
 };
 
 /** A first message that failed to send keeps its uploaded ids; they come back as ready items. */
@@ -216,43 +276,18 @@ export function useAttachmentTray(restored?: RestoredAttachments): AttachmentTra
     [itemsRef, setItems],
   );
 
-  const discard = (attachmentId: string | null): void => {
-    if (attachmentId !== null) void call((c) => c.DiscardAttachment({ attachmentId }));
-  };
-
   const upload = useCallback(
     async (localId: string, file: File): Promise<void> => {
-      let attachmentId: string | null = null;
-      const fail = (error: unknown): void => {
-        if (dropped.current.has(localId)) return discard(attachmentId);
-        patch(localId, { state: "error", error: errorCopy(error, file.type) });
-      };
       try {
-        const begun = await call((c) => c.BeginAttachment({ name: file.name, mime: file.type, size: file.size }));
-        if (!begun.ok) return fail(begun.error);
-        const id = begun.value.attachmentId;
-        attachmentId = id;
-        patch(localId, { attachmentId: id });
-        for (let offset = 0; offset < file.size; offset += UPLOAD_CHUNK_BYTES) {
-          if (dropped.current.has(localId)) return discard(id);
-          const bytes = new Uint8Array(await file.slice(offset, offset + UPLOAD_CHUNK_BYTES).arrayBuffer());
-          const appended = await call((c) => c.AppendAttachmentChunk({ attachmentId: id, offset, bytes }));
-          if (!appended.ok) return fail(appended.error);
-        }
-        if (dropped.current.has(localId)) return discard(id);
-        const committed = await call((c) => c.CommitAttachment({ attachmentId: id }));
-        if (!committed.ok) return fail(committed.error);
-        if (dropped.current.has(localId)) return discard(id);
-        patch(localId, {
-          state: "ready",
-          ref: committed.value,
-          kind: committed.value.kind,
-          attachmentId: committed.value.id,
+        const r = await uploadAttachment(file, {
+          dropped: () => dropped.current.has(localId),
+          onBegun: (attachmentId) => patch(localId, { attachmentId }),
         });
-      } catch (error) {
-        // An unreadable file (moved, deleted, a folder) or a thrown call: "Upload failed", row discarded.
-        fail(error);
-        discard(attachmentId);
+        if (r.ok) {
+          patch(localId, { state: "ready", ref: r.ref, kind: r.ref.kind, attachmentId: r.ref.id });
+        } else if (!r.dropped) {
+          patch(localId, { state: "error", error: r.error });
+        }
       } finally {
         dropped.current.delete(localId);
       }

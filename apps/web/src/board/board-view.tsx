@@ -5,34 +5,38 @@ import {
   type BoardCard as BoardCardData,
   type BoardColumn as BoardColumnId,
 } from "@aftermath/contracts";
-import { move } from "@dnd-kit/helpers";
 import {
   type DragEndEvent,
+  type DragMoveEvent,
   type DragOverEvent,
   type DragStartEvent,
   DragDropProvider,
   DragOverlay,
   KeyboardSensor,
   PointerSensor,
+  useDragDropManager,
 } from "@dnd-kit/react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   type BoardMeta,
-  type ColumnLists,
+  type DropIndicator,
   getBoardCard,
+  getDropIndicator,
   getShownLists,
   holdLists,
   moveCard,
-  setShownLists,
+  previewPlacement,
+  retryBoard,
+  setDropIndicator,
   shownPosition,
   useBoardCard,
 } from "@/data/board";
 import { useProject } from "@/data/store";
 import { type BoardActions, BoardActionsContext } from "./board-context";
-import { CARD_CLASS, CardFace } from "./board-card";
+import { CARD_CLASS, CardFace, HANDLE_CLASS, cardElement } from "./board-card";
 import { BoardColumn } from "./board-column";
 import { BoardSettings } from "./board-settings";
-import { CardDrawer, drawerFocusTarget } from "./card-drawer";
+import { CardDrawer } from "./card-drawer";
 import { ConfirmDialog } from "./confirm-dialog";
 
 /** The click that ends a pointer drag lands within this long of the drop; it opens nothing. */
@@ -46,6 +50,7 @@ const INSTRUCTIONS =
   "for the card's menu. Click a card to open it.";
 const STOP_TITLE = "Stop the agent?";
 const STOP_CONFIRM = "Stop and move";
+const STALE_TEXT = "The board may be out of date: its live updates stopped.";
 const stopText = (title: string): string =>
   `“${title}” is running. Moving it out of In Progress stops the agent.`;
 
@@ -59,7 +64,8 @@ type ConstraintsFn = Extract<NonNullable<PointerOptions["activationConstraints"]
  * Pointer activation: a 4 px distance for a mouse or pen, so a click opens the drawer and does
  * not drag; touch keeps `@dnd-kit`'s press delay. `@dnd-kit/react` does not re-export the
  * constraint classes, so the distance class is taken from the sensor's own defaults (the one of
- * its default constraints without a `tolerance`). If that ever fails, the defaults stand.
+ * its default constraints without a `tolerance`). If that fails, the defaults stand, and the
+ * board says so in `data-pointer-activation="default"` for the tests to catch.
  */
 const pointerActivation = (): PointerOptions | null => {
   try {
@@ -86,9 +92,11 @@ const pointerActivation = (): PointerOptions | null => {
 };
 
 let sensors: DndSensors | null = null;
+let pointerMode: "distance" | "default" = "default";
 const boardSensors = (): DndSensors => {
   if (sensors === null) {
     const pointer = pointerActivation();
+    pointerMode = pointer === null ? "default" : "distance";
     sensors = [pointer === null ? PointerSensor : PointerSensor.configure(pointer), KeyboardSensor] as DndSensors;
   }
   return sensors;
@@ -96,6 +104,7 @@ const boardSensors = (): DndSensors => {
 
 const label = (column: BoardColumnId): string => BOARD_COLUMN_LABELS[column];
 const quoted = (title: string): string => `“${title}”`;
+const isColumnId = (id: string): id is BoardColumnId => (BOARD_COLUMNS as readonly string[]).includes(id);
 
 /** Moving this card to `toColumn` would stop its agent: ask first. */
 const stopsAgent = (card: BoardCardData | undefined, toColumn: BoardColumnId): boolean =>
@@ -106,7 +115,6 @@ const stopsAgent = (card: BoardCardData | undefined, toColumn: BoardColumnId): b
 
 interface DragState {
   readonly cardId: string;
-  readonly base: ColumnLists;
   readonly from: { column: BoardColumnId; index: number; count: number } | null;
   readonly release: () => void;
 }
@@ -116,14 +124,53 @@ interface PendingConfirm {
   readonly title: string;
   readonly toColumn: BoardColumnId;
   readonly toIndex: number;
-  /** The shown lists already place the card there (a drop). */
-  readonly applied: boolean;
   readonly release: () => void;
 }
+
+type DragEventLike = DragOverEvent | DragMoveEvent | DragEndEvent;
 
 const sourceId = (event: { operation: { source: { id: unknown } | null } }): string | null => {
   const source = event.operation.source;
   return source === null ? null : String(source.id);
+};
+
+/**
+ * Where the dragged card would land, counted with the card itself left out.
+ * - Over itself: where it is.
+ * - Over a column (empty space): the end of that column.
+ * - Over a card, by pointer: before it, or after it when the pointer is below its middle.
+ * - Over a card, by keyboard: in the card's own column it takes the target's slot; in another
+ *   column it goes before the target, or after it when the last step went down that column.
+ */
+const computeDrop = (
+  projectId: string,
+  event: DragEventLike,
+  cardId: string,
+  previous: DropIndicator | null,
+): DropIndicator | null => {
+  const target = event.operation.target;
+  if (target === null) return previous;
+  const targetId = String(target.id);
+  const shown = getShownLists(projectId);
+  const from = shownPosition(projectId, cardId);
+  if (targetId === cardId) return from === null ? null : { cardId, column: from.column, index: from.index };
+  if (isColumnId(targetId)) {
+    return { cardId, column: targetId, index: shown[targetId].filter((id) => id !== cardId).length };
+  }
+  const at = shownPosition(projectId, targetId);
+  if (at === null) return previous;
+  const without = shown[at.column].filter((id) => id !== cardId);
+  const slot = without.indexOf(targetId);
+  if (event.operation.activatorEvent instanceof KeyboardEvent) {
+    if (from !== null && from.column === at.column) {
+      return { cardId, column: at.column, index: at.index > from.index ? slot + 1 : slot };
+    }
+    const down = previous !== null && previous.column === at.column && previous.index <= slot;
+    return { cardId, column: at.column, index: down ? slot + 1 : slot };
+  }
+  const point = event.operation.shape?.current.center ?? event.operation.position.current;
+  const below = target.shape !== null && target.shape !== undefined && point.y > target.shape.center.y;
+  return { cardId, column: at.column, index: below ? slot + 1 : slot };
 };
 
 /** The card under the pointer while dragging. */
@@ -132,9 +179,28 @@ function OverlayCard({ projectId, id }: { projectId: string; id: string }) {
   if (card === undefined) return null;
   return (
     <div data-testid="board-card-overlay" className={`${CARD_CLASS} board-card-overlay`}>
-      <CardFace card={card} />
+      <div className={HANDLE_CLASS}>
+        <CardFace card={card} />
+      </div>
     </div>
   );
+}
+
+/**
+ * Follows the pointer inside one target (above or below a card's middle). Listens on the
+ * manager directly: the provider's `onDragMove` would schedule a React transition per move.
+ */
+function DragMoveWatcher({ projectId, dragging }: { projectId: string; dragging: () => string | null }) {
+  const manager = useDragDropManager();
+  useEffect(() => {
+    if (manager === null) return;
+    return manager.monitor.addEventListener("dragmove", (event: DragMoveEvent) => {
+      const cardId = dragging();
+      if (cardId === null || event.operation.activatorEvent instanceof KeyboardEvent) return;
+      setDropIndicator(projectId, computeDrop(projectId, event, cardId, getDropIndicator(projectId)));
+    });
+  }, [manager, projectId, dragging]);
+  return null;
 }
 
 function BoardHeader({ projectId, meta }: { projectId: string; meta: BoardMeta }) {
@@ -155,6 +221,23 @@ function BoardHeader({ projectId, meta }: { projectId: string; meta: BoardMeta }
       <p data-testid="board-hint" className="mt-1 text-[12px] text-text-muted">
         {HINT}
       </p>
+      {meta.stale ? (
+        <div
+          data-testid="board-stale"
+          role="status"
+          className="mt-2 flex items-center gap-2 rounded-md border border-border bg-surface-2 px-3 py-1.5 text-[12px] text-text-muted"
+        >
+          <span>{STALE_TEXT}</span>
+          <button
+            type="button"
+            data-testid="board-stale-retry"
+            onClick={() => retryBoard(projectId)}
+            className="ml-auto h-6 rounded border border-border px-2 text-[12px] text-text hover:bg-surface"
+          >
+            Retry
+          </button>
+        </div>
+      ) : null}
     </header>
   );
 }
@@ -178,43 +261,45 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
     () => () => {
       drag.current?.release();
       drag.current = null;
+      setDropIndicator(projectId, null);
       confirmRef.current?.release();
-    },
-    [],
-  );
-
-  const askConfirm = useCallback(
-    (cardId: string, toColumn: BoardColumnId, toIndex: number, applied: boolean) => {
-      const card = getBoardCard(projectId, cardId);
-      confirmRef.current?.release();
-      setConfirm({
-        cardId,
-        title: card?.title ?? "",
-        toColumn,
-        toIndex,
-        applied,
-        release: holdLists(projectId),
-      });
     },
     [projectId],
   );
 
-  /** Sends the move; a refusal because the agent runs turns into the confirm. */
-  const commit = useCallback(
-    (cardId: string, toColumn: BoardColumnId, toIndex: number, applied: boolean) => {
-      void moveCard(cardId, toColumn, toIndex, { applied, quietBusy: true }).then((outcome) => {
-        if (!outcome.ok && outcome.tag === "CardBusy" && outcome.reason === "running") {
-          askConfirm(cardId, toColumn, toIndex, false);
-        }
-      });
+  const focusCard = useCallback((cardId: string) => {
+    requestAnimationFrame(() => {
+      const active = document.activeElement;
+      if (active === null || active === document.body) cardElement(rootRef.current, cardId)?.focus();
+    });
+  }, []);
+
+  /** Asks before stopping an agent; the card shows at its new place while the dialog is open. */
+  const askConfirm = useCallback(
+    (cardId: string, toColumn: BoardColumnId, toIndex: number) => {
+      const card = getBoardCard(projectId, cardId);
+      confirmRef.current?.release();
+      const release = holdLists(projectId);
+      previewPlacement(projectId, cardId, toColumn, toIndex);
+      setConfirm({ cardId, title: card?.title ?? "", toColumn, toIndex, release });
     },
-    [askConfirm],
+    [projectId],
+  );
+
+  /** Sends the move; a refusal because the agent runs turns into the confirm, without a jump. */
+  const commit = useCallback(
+    (cardId: string, toColumn: BoardColumnId, toIndex: number) => {
+      void moveCard(cardId, toColumn, toIndex, {
+        onBusyRunning: () => askConfirm(cardId, toColumn, toIndex),
+      }).then(() => focusCard(cardId));
+    },
+    [askConfirm, focusCard],
   );
 
   const requestMove = useCallback(
     (cardId: string, toColumn: BoardColumnId, toIndex: number) => {
-      if (stopsAgent(getBoardCard(projectId, cardId), toColumn)) askConfirm(cardId, toColumn, toIndex, false);
-      else commit(cardId, toColumn, toIndex, false);
+      if (stopsAgent(getBoardCard(projectId, cardId), toColumn)) askConfirm(cardId, toColumn, toIndex);
+      else commit(cardId, toColumn, toIndex);
     },
     [projectId, askConfirm, commit],
   );
@@ -223,10 +308,10 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
     const c = confirmRef.current;
     if (c === null) return;
     setConfirm(null);
-    // `moveCard` holds the lists itself before the dialog's hold is released.
-    void moveCard(c.cardId, c.toColumn, c.toIndex, { applied: c.applied, confirmInterrupt: true });
+    // The move's placement is in place before the dialog's hold is released: no jump.
+    void moveCard(c.cardId, c.toColumn, c.toIndex, { confirmInterrupt: true }).then(() => focusCard(c.cardId));
     c.release();
-  }, []);
+  }, [focusCard]);
 
   const onCancelConfirm = useCallback(() => {
     const c = confirmRef.current;
@@ -234,13 +319,17 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
     setConfirm(null);
     // The card goes back where the server has it.
     c.release();
-  }, []);
+    focusCard(c.cardId);
+  }, [focusCard]);
 
   const openDrawer = useCallback((cardId: string) => setDrawerCardId(cardId), []);
   const closeDrawer = useCallback(() => {
     const id = drawerCardId;
     setDrawerCardId(null);
-    if (id !== null) drawerFocusTarget(rootRef.current, id)?.focus();
+    if (id === null) return;
+    // The card, or the board itself when the card is gone (deleted).
+    const target = cardElement(rootRef.current, id) ?? rootRef.current;
+    target?.focus();
   }, [drawerCardId]);
 
   const actions = useMemo<BoardActions>(
@@ -254,28 +343,28 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
     [projectId, requestMove, openDrawer, instructionsId],
   );
 
+  const draggingId = useCallback(() => drag.current?.cardId ?? null, []);
+
   const onDragStart = useCallback(
     (event: DragStartEvent) => {
       const cardId = sourceId(event);
       if (cardId === null) return;
       drag.current?.release();
-      const shown = getShownLists(projectId);
-      drag.current = {
-        cardId,
-        base: { ...shown },
-        from: shownPosition(projectId, cardId),
-        release: holdLists(projectId),
-      };
+      const from = shownPosition(projectId, cardId);
+      drag.current = { cardId, from, release: holdLists(projectId) };
+      setDropIndicator(projectId, from === null ? null : { cardId, column: from.column, index: from.index });
     },
     [projectId],
   );
 
+  // No list changes during a drag: only the indicator moves. Preventing the event also stops
+  // `@dnd-kit`'s optimistic sorting from moving card elements behind React's back.
   const onDragOver = useCallback(
     (event: DragOverEvent) => {
-      if (event.operation.source?.type !== "card") return;
-      const lists = getShownLists(projectId);
-      const next = move(lists as unknown as Record<string, string[]>, event) as unknown as ColumnLists;
-      if (next !== (lists as unknown)) setShownLists(projectId, next);
+      event.preventDefault();
+      const d = drag.current;
+      if (d === null) return;
+      setDropIndicator(projectId, computeDrop(projectId, event, d.cardId, getDropIndicator(projectId)));
     },
     [projectId],
   );
@@ -285,20 +374,17 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
       lastDragEnd.current = performance.now();
       const d = drag.current;
       drag.current = null;
+      const to = getDropIndicator(projectId);
+      setDropIndicator(projectId, null);
       if (d === null) return;
-      if (event.canceled) {
-        setShownLists(projectId, d.base);
-        d.release();
-        return;
-      }
-      const to = shownPosition(projectId, d.cardId);
-      const unchanged = to === null || (d.from !== null && to.column === d.from.column && to.index === d.from.index);
-      if (to !== null && !unchanged) {
-        if (stopsAgent(getBoardCard(projectId, d.cardId), to.column)) {
-          askConfirm(d.cardId, to.column, to.index, true);
-        } else {
-          commit(d.cardId, to.column, to.index, true);
-        }
+      const moved =
+        !event.canceled &&
+        to !== null &&
+        to.cardId === d.cardId &&
+        (d.from === null || to.column !== d.from.column || to.index !== d.from.index);
+      if (moved) {
+        if (stopsAgent(getBoardCard(projectId, d.cardId), to.column)) askConfirm(d.cardId, to.column, to.index);
+        else commit(d.cardId, to.column, to.index);
       }
       d.release();
     },
@@ -308,39 +394,37 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
   // English announcements for the live region, with positions counted from 1.
   const plugins = useMemo<DndPlugins>(() => {
     const titleOf = (id: string): string => quoted(getBoardCard(projectId, id)?.title ?? "card");
-    const where = (id: string): string => {
-      const pos = shownPosition(projectId, id);
-      return pos === null ? "" : ` In ${label(pos.column)}, position ${pos.index + 1} of ${pos.count}.`;
+    const at = (column: BoardColumnId, index: number, cardId: string): string => {
+      const others = getShownLists(projectId)[column].filter((id) => id !== cardId).length;
+      return `${label(column)}, position ${index + 1} of ${others + 1}`;
     };
     const announcements = {
       dragstart: (event: DragStartEvent) => {
         const id = sourceId(event);
-        return id === null ? undefined : `Picked up ${titleOf(id)}.${where(id)}`;
+        if (id === null) return undefined;
+        const pos = shownPosition(projectId, id);
+        return pos === null
+          ? `Picked up ${titleOf(id)}.`
+          : `Picked up ${titleOf(id)}. In ${label(pos.column)}, position ${pos.index + 1} of ${pos.count}.`;
       },
       dragover: (event: DragOverEvent) => {
         const id = sourceId(event);
-        const target = event.operation.target;
-        if (id === null || target === null || String(target.id) === id) return undefined;
-        const targetId = String(target.id);
-        if ((BOARD_COLUMNS as readonly string[]).includes(targetId)) {
-          return `${titleOf(id)} is over ${label(targetId as BoardColumnId)}.`;
-        }
-        const pos = shownPosition(projectId, targetId);
-        if (pos === null) return undefined;
-        const from = shownPosition(projectId, id);
-        const count = from !== null && from.column === pos.column ? pos.count : pos.count + 1;
-        return `${titleOf(id)} moved to ${label(pos.column)}, position ${pos.index + 1} of ${count}.`;
+        if (id === null) return undefined;
+        // Runs before the board's own handler: the same computation it is about to make.
+        const next = computeDrop(projectId, event, id, getDropIndicator(projectId));
+        return next === null ? undefined : `${titleOf(id)} will go to ${at(next.column, next.index, id)}.`;
       },
       dragend: (event: DragEndEvent) => {
         const id = sourceId(event);
         if (id === null) return undefined;
-        if (event.canceled) {
-          const from = drag.current?.from ?? null;
+        const from = drag.current?.from ?? null;
+        const to = getDropIndicator(projectId);
+        if (event.canceled || to === null) {
           return from === null
             ? `Cancelled. ${titleOf(id)} was not moved.`
             : `Cancelled. ${titleOf(id)} is back in ${label(from.column)}, position ${from.index + 1} of ${from.count}.`;
         }
-        return `Dropped ${titleOf(id)}.${where(id)}`;
+        return `Dropped ${titleOf(id)} in ${at(to.column, to.index, id)}.`;
       },
     };
     const options = {
@@ -359,20 +443,27 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
       )) as DndPlugins;
   }, [projectId, instructionsId]);
 
+  const boardSensorList = boardSensors();
   return (
     <BoardActionsContext.Provider value={actions}>
-      <div ref={rootRef} className="relative flex h-full min-h-0 flex-col">
+      <div
+        ref={rootRef}
+        tabIndex={-1}
+        data-pointer-activation={pointerMode}
+        className="relative flex h-full min-h-0 flex-col outline-none"
+      >
         <BoardHeader projectId={projectId} meta={meta} />
         <p id={instructionsId} hidden>
           {INSTRUCTIONS}
         </p>
         <DragDropProvider
-          sensors={boardSensors()}
+          sensors={boardSensorList}
           plugins={plugins}
           onDragStart={onDragStart}
           onDragOver={onDragOver}
           onDragEnd={onDragEnd}
         >
+          <DragMoveWatcher projectId={projectId} dragging={draggingId} />
           <div
             data-testid="board-columns"
             className="flex min-h-0 flex-1 items-stretch gap-3 overflow-x-auto overflow-y-hidden px-4 pb-4"

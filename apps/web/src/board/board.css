@@ -13,9 +13,21 @@
   opacity: 0.35;
 }
 
-.board-card:focus-visible {
+[data-testid="board-card-handle"]:focus-visible {
   outline: 2px solid var(--text-muted);
   outline-offset: 1px;
+}
+
+/*
+ * Where a dragged card would land. 2 px tall with margins that cancel the column's 8 px gap, so
+ * showing or moving it never shifts a card (and never re-lays out the cards around it).
+ */
+.board-drop-indicator {
+  height: 2px;
+  margin: -5px 0;
+  border-radius: 1px;
+  background: var(--text-muted);
+  flex: none;
 }
 
 /* The card under the pointer while dragging: drawn by `DragOverlay`, never transitioned. */

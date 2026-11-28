@@ -20,13 +20,14 @@ import { call, onConnected } from "./connection";
  * again paints its last board at once and the next snapshot replaces it.
  *
  * Re-renders are per key: a card reads its own object (`useBoardCard`), kept by reference while
- * every field is equal (structural sharing), and a column reads its own id list (`useColumnIds`),
- * replaced only when its membership or order changes. A snapshot that changes one card
- * re-renders that card and nothing else.
+ * every field is equal (structural sharing), and its own index (`useCardIndex`); a column reads
+ * its own id list (`useColumnIds`), replaced only when its membership or order changes.
  *
- * Moves are optimistic. While a drag, a move in flight or a confirm dialog holds the board, the
- * shown lists are local; snapshots still update the cards and the server's lists underneath, and
- * the first snapshot after the hold ends replaces the local lists. Nothing here polls, and
+ * Moves are optimistic. Each move is a placement (card → column, index) laid over the server's
+ * lists from the moment it is sent until the snapshot that confirms it (one carrying the card at
+ * or after the move's `updatedAt`) arrives; a failed move drops only its own placement. While a
+ * drag or a confirm dialog holds the board, the shown lists do not change at all; a drag shows
+ * where the card will land with a drop indicator, never by moving cards. Nothing here polls, and
  * nothing logs a title, a description or an id.
  */
 
@@ -37,13 +38,29 @@ export interface BoardMeta {
   readonly maxRunning: number;
   /** Slots used across every project. */
   readonly runningAll: number;
+  /** The live stream failed: what is shown may be out of date until it is back. */
+  readonly stale: boolean;
 }
 
 export type ColumnLists = Readonly<Record<BoardColumn, readonly string[]>>;
 
+/** Where a drag would put its card: `index` in `column` with the card itself left out. */
+export interface DropIndicator {
+  readonly cardId: string;
+  readonly column: BoardColumn;
+  readonly index: number;
+}
+
 const EMPTY_IDS: readonly string[] = Object.freeze([]);
-const LOADING_META: BoardMeta = Object.freeze({ state: "loading", maxRunning: 0, runningAll: 0 });
+const LOADING_META: BoardMeta = Object.freeze({ state: "loading", maxRunning: 0, runningAll: 0, stale: false });
 const MISSING_TAG = "NotFound";
+
+interface Placement {
+  readonly column: BoardColumn;
+  readonly index: number;
+  /** The moved card's `updatedAt` from the reply; `null` while the move is in flight. */
+  confirmAt: string | null;
+}
 
 interface Entry {
   readonly projectId: string;
@@ -51,18 +68,20 @@ interface Entry {
   readonly cards: Map<string, BoardCard>;
   /** The server's lists, from the last snapshot. */
   server: Record<BoardColumn, readonly string[]>;
-  /** The lists on screen: the server's, or local ones while `holds > 0` or `awaitSnapshot`. */
+  /** The lists on screen: the server's with the placements laid over, unless held. */
   shown: Record<BoardColumn, readonly string[]>;
-  /** Drags, moves in flight and open confirm dialogs that keep the local lists on screen. */
+  /** Moves sent and not yet confirmed by a snapshot, in send order. */
+  readonly placements: Map<string, Placement>;
+  /** Drags and open confirm dialogs that keep the shown lists as they are. */
   holds: number;
-  /** A move succeeded before the snapshot that confirms it arrived. */
-  awaitSnapshot: boolean;
+  indicator: DropIndicator | null;
   /** `useBoard` holders with `enabled`; the subscription lives while this is above 0. */
   watchers: number;
   stopWatch: (() => void) | null;
   readonly metaListeners: Set<() => void>;
   readonly cardListeners: Map<string, Set<() => void>>;
   readonly columnListeners: Map<BoardColumn, Set<() => void>>;
+  readonly indicatorListeners: Map<BoardColumn, Set<() => void>>;
   /** First runs started from this window, by card id → run id: their chat opens beside the board. */
   readonly pendingOpens: Map<string, string>;
 }
@@ -87,13 +106,15 @@ const entryFor = (projectId: string): Entry => {
       cards: new Map(),
       server: emptyLists(),
       shown: emptyLists(),
+      placements: new Map(),
       holds: 0,
-      awaitSnapshot: false,
+      indicator: null,
       watchers: 0,
       stopWatch: null,
       metaListeners: new Set(),
       cardListeners: new Map(),
       columnListeners: new Map(),
+      indicatorListeners: new Map(),
       pendingOpens: new Map(),
     };
     entries.set(projectId, entry);
@@ -105,6 +126,7 @@ const listenerCount = (entry: Entry): number => {
   let n = entry.metaListeners.size;
   for (const set of entry.cardListeners.values()) n += set.size;
   for (const set of entry.columnListeners.values()) n += set.size;
+  for (const set of entry.indicatorListeners.values()) n += set.size;
   return n;
 };
 
@@ -185,7 +207,7 @@ export const openCardThread = (threadId: string, projectId: string): void => {
 };
 
 // ---------------------------------------------------------------------------------------------
-// Snapshots.
+// Lists.
 
 const sameIds = (a: readonly string[], b: readonly string[]): boolean => {
   if (a.length !== b.length) return false;
@@ -197,6 +219,18 @@ const sameCard = (a: BoardCard, b: BoardCard): boolean => {
   const keys = Object.keys(a) as (keyof BoardCard)[];
   if (keys.length !== Object.keys(b).length) return false;
   return keys.every((k) => Object.is(a[k], b[k]));
+};
+
+/** `lists` with `id` taken out and put at `toIndex` of `toColumn`. Untouched columns keep identity. */
+export const placed = (lists: ColumnLists, id: string, toColumn: BoardColumn, toIndex: number): ColumnLists => {
+  const next: Record<BoardColumn, readonly string[]> = { ...lists };
+  for (const column of BOARD_COLUMNS) {
+    if (next[column].includes(id)) next[column] = next[column].filter((x) => x !== id);
+  }
+  const target = [...next[toColumn]];
+  target.splice(Math.min(Math.max(0, toIndex), target.length), 0, id);
+  next[toColumn] = target;
+  return next;
 };
 
 /** Puts `next` on screen, replacing only the columns whose ids changed. */
@@ -211,10 +245,14 @@ const showLists = (entry: Entry, next: ColumnLists): void => {
   for (const column of changed) notifySet(entry.columnListeners.get(column));
 };
 
-/** The server's lists go on screen unless something holds the local ones. */
+/** The server's lists with every unconfirmed placement laid over, unless a drag or dialog holds. */
 const syncShown = (entry: Entry): void => {
-  if (entry.holds > 0 || entry.awaitSnapshot) return;
-  showLists(entry, entry.server);
+  if (entry.holds > 0) return;
+  let lists: ColumnLists = entry.server;
+  for (const [cardId, p] of entry.placements) {
+    if (entry.cards.has(cardId)) lists = placed(lists, cardId, p.column, p.index);
+  }
+  showLists(entry, lists);
 };
 
 /** A first run this window started has its thread now: open its chat once. */
@@ -235,7 +273,12 @@ const checkPendingOpens = (entry: Entry): void => {
 
 const setMeta = (entry: Entry, next: BoardMeta): void => {
   const prev = entry.meta;
-  if (prev.state === next.state && prev.maxRunning === next.maxRunning && prev.runningAll === next.runningAll) {
+  if (
+    prev.state === next.state &&
+    prev.maxRunning === next.maxRunning &&
+    prev.runningAll === next.runningAll &&
+    prev.stale === next.stale
+  ) {
     return;
   }
   entry.meta = next;
@@ -264,8 +307,13 @@ const applySnapshot = (entry: Entry, board: Board): void => {
   for (const column of BOARD_COLUMNS) {
     if (!sameIds(entry.server[column], lists[column])) entry.server[column] = lists[column];
   }
-  entry.awaitSnapshot = false;
-  setMeta(entry, { state: "ready", maxRunning: board.maxRunning, runningAll: board.runningAll });
+  // A placement is confirmed by a snapshot that has the card at or after the move (or no card).
+  for (const [cardId, p] of [...entry.placements]) {
+    if (p.confirmAt === null) continue;
+    const card = entry.cards.get(cardId);
+    if (card === undefined || card.updatedAt >= p.confirmAt) entry.placements.delete(cardId);
+  }
+  setMeta(entry, { state: "ready", maxRunning: board.maxRunning, runningAll: board.runningAll, stale: false });
   syncShown(entry);
   for (const id of changedCards) notifySet(entry.cardListeners.get(id));
   checkPendingOpens(entry);
@@ -277,6 +325,11 @@ const upsertCard = (entry: Entry, card: BoardCard): void => {
   if (prev !== undefined && sameCard(prev, card)) return;
   entry.cards.set(card.id, card);
   notifySet(entry.cardListeners.get(card.id));
+};
+
+const failureTag = (cause: Cause.Cause<unknown>): string | null => {
+  const failure: unknown = Cause.squash(cause);
+  return typeof failure === "object" && failure !== null && "_tag" in failure ? String(failure._tag) : null;
 };
 
 const startWatch = (entry: Entry): void => {
@@ -291,10 +344,10 @@ const startWatch = (entry: Entry): void => {
       Effect.onExit((exit) =>
         Effect.sync(() => {
           if (entry.stopWatch === null || !Exit.isFailure(exit) || Cause.hasInterruptsOnly(exit.cause)) return;
-          const failure = Cause.squash(exit.cause);
-          if (typeof failure === "object" && failure !== null && "_tag" in failure && failure._tag === MISSING_TAG) {
-            setMeta(entry, { ...entry.meta, state: "missing" });
-          }
+          // Not found ends the board; any other failure is retried by the connection every 2 s,
+          // and until a snapshot arrives the board says it may be out of date.
+          if (failureTag(exit.cause) === MISSING_TAG) setMeta(entry, { ...entry.meta, state: "missing" });
+          else setMeta(entry, { ...entry.meta, stale: true });
         }),
       ),
     ),
@@ -323,6 +376,14 @@ const retainWatch = (projectId: string): (() => void) => {
   };
 };
 
+/** Subscribes again at once (the stale banner's Retry). */
+export const retryBoard = (projectId: string): void => {
+  const entry = entries.get(projectId);
+  if (entry === undefined || entry.watchers === 0) return;
+  stopWatch(entry);
+  startWatch(entry);
+};
+
 // ---------------------------------------------------------------------------------------------
 // Hooks.
 
@@ -345,37 +406,53 @@ export const useBoard = (projectId: string, enabled: boolean): BoardMeta => {
   return useSyncExternalStore(sub, () => entries.get(projectId)?.meta ?? LOADING_META);
 };
 
-/** One card, by reference while unchanged; `undefined` once it is gone. */
-export const useBoardCard = (projectId: string, id: string): BoardCard | undefined => {
-  const sub = useCallback(
+const useKeyed = <K>(
+  projectId: string,
+  pick: (entry: Entry) => Map<K, Set<() => void>>,
+  key: K,
+): ((cb: () => void) => () => void) =>
+  // `pick` is a stable property accessor.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useCallback(
     (cb: () => void) => {
       const entry = entryFor(projectId);
-      const off = addListener(entry.cardListeners, id, cb);
+      const off = addListener(pick(entry), key, cb);
       return () => {
         off();
         maybeDrop(entry);
       };
     },
-    [projectId, id],
+    [projectId, key],
   );
-  return useSyncExternalStore(sub, () => entries.get(projectId)?.cards.get(id));
-};
+
+const cardListenersOf = (e: Entry) => e.cardListeners;
+const columnListenersOf = (e: Entry) => e.columnListeners;
+const indicatorListenersOf = (e: Entry) => e.indicatorListeners;
+
+/** One card, by reference while unchanged; `undefined` once it is gone. */
+export const useBoardCard = (projectId: string, id: string): BoardCard | undefined =>
+  useSyncExternalStore(useKeyed(projectId, cardListenersOf, id), () => entries.get(projectId)?.cards.get(id));
 
 /** One column's card ids as shown, in order; the same array until its membership or order changes. */
-export const useColumnIds = (projectId: string, column: BoardColumn): readonly string[] => {
-  const sub = useCallback(
-    (cb: () => void) => {
-      const entry = entryFor(projectId);
-      const off = addListener(entry.columnListeners, column, cb);
-      return () => {
-        off();
-        maybeDrop(entry);
-      };
-    },
-    [projectId, column],
+export const useColumnIds = (projectId: string, column: BoardColumn): readonly string[] =>
+  useSyncExternalStore(
+    useKeyed(projectId, columnListenersOf, column),
+    () => entries.get(projectId)?.shown[column] ?? EMPTY_IDS,
   );
-  return useSyncExternalStore(sub, () => entries.get(projectId)?.shown[column] ?? EMPTY_IDS);
-};
+
+/** A card's index in its shown column: changes only when that column's list does. */
+export const useCardIndex = (projectId: string, column: BoardColumn, id: string): number =>
+  useSyncExternalStore(
+    useKeyed(projectId, columnListenersOf, column),
+    () => entries.get(projectId)?.shown[column].indexOf(id) ?? -1,
+  );
+
+/** The drop indicator, when it is in `column`; only the columns it enters or leaves re-render. */
+export const useDropIndicator = (projectId: string, column: BoardColumn): DropIndicator | null =>
+  useSyncExternalStore(useKeyed(projectId, indicatorListenersOf, column), () => {
+    const indicator = entries.get(projectId)?.indicator ?? null;
+    return indicator !== null && indicator.column === column ? indicator : null;
+  });
 
 // ---------------------------------------------------------------------------------------------
 // Reads outside React (drag handlers, announcements).
@@ -384,6 +461,8 @@ export const getBoardCard = (projectId: string, id: string): BoardCard | undefin
   entries.get(projectId)?.cards.get(id);
 
 export const getShownLists = (projectId: string): ColumnLists => entries.get(projectId)?.shown ?? emptyLists();
+
+export const getDropIndicator = (projectId: string): DropIndicator | null => entries.get(projectId)?.indicator ?? null;
 
 /** Where a card is shown: its column and index, or `null`. */
 export const shownPosition = (
@@ -399,9 +478,9 @@ export const shownPosition = (
 };
 
 // ---------------------------------------------------------------------------------------------
-// Local lists: drags, holds.
+// Drags, holds, previews.
 
-/** Keeps the local lists on screen until the returned function runs (a drag, a dialog). */
+/** Keeps the shown lists as they are until the returned function runs (a drag, a dialog). */
 export const holdLists = (projectId: string): (() => void) => {
   const entry = entryFor(projectId);
   entry.holds += 1;
@@ -415,30 +494,30 @@ export const holdLists = (projectId: string): (() => void) => {
   };
 };
 
-/** Shows local lists (a drag over another slot). Only the columns that changed re-render. */
-export const setShownLists = (projectId: string, next: ColumnLists): void => {
+/** Shows the card at a place while held (the stop confirm); the release puts the truth back. */
+export const previewPlacement = (projectId: string, id: string, toColumn: BoardColumn, toIndex: number): void => {
   const entry = entries.get(projectId);
-  if (entry !== undefined) showLists(entry, next);
+  if (entry !== undefined) showLists(entry, placed(entry.shown, id, toColumn, toIndex));
 };
 
-/** Back to the server's lists, whatever is held (a cancelled drag, a failed move). */
-export const restoreServerLists = (projectId: string): void => {
+/** Moves the drop indicator; only the column it leaves and the one it enters re-render. */
+export const setDropIndicator = (projectId: string, next: DropIndicator | null): void => {
   const entry = entries.get(projectId);
   if (entry === undefined) return;
-  entry.awaitSnapshot = false;
-  showLists(entry, entry.server);
-};
-
-/** `lists` with `id` taken out and put at `toIndex` of `toColumn`. */
-const placed = (lists: ColumnLists, id: string, toColumn: BoardColumn, toIndex: number): ColumnLists => {
-  const next: Record<BoardColumn, readonly string[]> = { ...lists };
-  for (const column of BOARD_COLUMNS) {
-    if (next[column].includes(id)) next[column] = next[column].filter((x) => x !== id);
+  const prev = entry.indicator;
+  if (
+    prev === next ||
+    (prev !== null &&
+      next !== null &&
+      prev.cardId === next.cardId &&
+      prev.column === next.column &&
+      prev.index === next.index)
+  ) {
+    return;
   }
-  const target = [...next[toColumn]];
-  target.splice(Math.min(Math.max(0, toIndex), target.length), 0, id);
-  next[toColumn] = target;
-  return next;
+  entry.indicator = next;
+  if (prev !== null) notifySet(entry.indicatorListeners.get(prev.column));
+  if (next !== null && next.column !== prev?.column) notifySet(entry.indicatorListeners.get(next.column));
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -503,17 +582,31 @@ const entryOfCard = (cardId: string): Entry | undefined => {
   return undefined;
 };
 
+/**
+ * `toIndex` counted in the shown list, turned into the server's list: the card goes right after
+ * the same neighbour, so a card that a mid-drag snapshot added or removed does not shift it.
+ */
+const serverIndex = (entry: Entry, cardId: string, toColumn: BoardColumn, toIndex: number): number => {
+  const shownWithout = entry.shown[toColumn].filter((id) => id !== cardId);
+  const serverWithout = entry.server[toColumn].filter((id) => id !== cardId);
+  if (toIndex <= 0) return 0;
+  const before = shownWithout[Math.min(toIndex, shownWithout.length) - 1];
+  const at = before === undefined ? -1 : serverWithout.indexOf(before);
+  return at === -1 ? Math.min(toIndex, serverWithout.length) : at + 1;
+};
+
 export interface MoveOptions {
   readonly confirmInterrupt?: boolean;
-  /** The shown lists already place the card there (a drop). Otherwise the move is applied first. */
-  readonly applied?: boolean;
-  /** `CardBusy("running")` is returned without a toast: the caller asks to confirm. */
-  readonly quietBusy?: boolean;
+  /**
+   * `CardBusy("running")`: called before the move's placement is dropped, with no toast, so the
+   * caller can hold the lists and ask to confirm without the card jumping back first.
+   */
+  readonly onBusyRunning?: () => void;
 }
 
 /**
- * Applies the move on screen, then sends `MoveCard`. The confirming snapshot replaces the local
- * lists; a failure restores the server's lists and shows a toast with fixed copy. A start comes
+ * Shows the move at once, then sends `MoveCard`. The placement stays until the snapshot that
+ * confirms it; a failure drops it (and only it) and shows a toast with fixed copy. A start comes
  * back as a start toast.
  */
 export const moveCard = async (
@@ -528,34 +621,40 @@ export const moveCard = async (
     return { ok: false, tag: "CardNotFound", reason: null };
   }
   const before = entry.cards.get(cardId);
-  entry.holds += 1;
-  if (opts.applied !== true) showLists(entry, placed(entry.shown, cardId, toColumn, toIndex));
+  const sendIndex = serverIndex(entry, cardId, toColumn, toIndex);
+  // Laid over the server's lists, so it is counted in them.
+  const placement: Placement = { column: toColumn, index: sendIndex, confirmAt: null };
+  entry.placements.delete(cardId);
+  entry.placements.set(cardId, placement);
+  syncShown(entry);
   const r = await call((c) =>
     c.MoveCard({
       cardId,
       toColumn,
-      toIndex,
+      toIndex: sendIndex,
       ...(opts.confirmInterrupt === true ? { confirmInterrupt: true } : {}),
     }),
   );
-  entry.holds -= 1;
+  const mine = entry.placements.get(cardId) === placement;
   if (r.ok) {
+    // The confirming snapshot may already be here: one carrying the card at or after the reply.
+    const snap = entry.cards.get(cardId);
+    if (mine) {
+      if (snap !== undefined && snap.updatedAt >= r.value.card.updatedAt) entry.placements.delete(cardId);
+      else placement.confirmAt = r.value.card.updatedAt;
+    }
     upsertCard(entry, r.value.card);
-    // The snapshot carrying this move may already be here (same column and rank): show it.
-    const fromServer = entry.server[toColumn].includes(cardId);
-    entry.awaitSnapshot = !fromServer || entry.cards.get(cardId)?.rank !== r.value.card.rank;
-    if (fromServer && !entry.awaitSnapshot) syncShown(entry);
+    syncShown(entry);
     announceStart(entry, before, r.value);
     maybeDrop(entry);
     return { ok: true, result: r.value };
   }
   const tag = tagOf(r.error) ?? "unknown";
   const reason = reasonOf(r.error);
-  entry.awaitSnapshot = false;
-  if (entry.holds === 0) showLists(entry, entry.server);
-  if (!(opts.quietBusy === true && tag === "CardBusy" && reason === "running")) {
-    pushNoticeToast(MOVE_ERROR_COPY[tag] ?? MOVE_ERROR_FALLBACK);
-  }
+  if (tag === "CardBusy" && reason === "running" && opts.onBusyRunning !== undefined) opts.onBusyRunning();
+  else pushNoticeToast(MOVE_ERROR_COPY[tag] ?? MOVE_ERROR_FALLBACK);
+  if (mine) entry.placements.delete(cardId);
+  syncShown(entry);
   maybeDrop(entry);
   return { ok: false, tag, reason };
 };
@@ -609,7 +708,7 @@ export const createCard = async (
   const entry = entries.get(projectId);
   if (entry !== undefined) {
     upsertCard(entry, r.value);
-    if (!entry.shown[column].includes(r.value.id)) {
+    if (entry.holds === 0 && !entry.shown[column].includes(r.value.id)) {
       showLists(entry, { ...entry.shown, [column]: [r.value.id, ...entry.shown[column]] });
     }
   }

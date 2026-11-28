@@ -1,8 +1,7 @@
 import { BOARD_COLUMN_LABELS, type BoardColumn as BoardColumnId } from "@aftermath/contracts";
 import { useDroppable } from "@dnd-kit/react";
-import { memo } from "react";
-import { useColumnIds } from "@/data/board";
-import { cn } from "@/lib/utils";
+import { Fragment, memo } from "react";
+import { useColumnIds, useDropIndicator } from "@/data/board";
 import { BoardCard } from "./board-card";
 import { NewCard } from "./new-card";
 
@@ -10,9 +9,15 @@ import { NewCard } from "./new-card";
 const COLUMN_COLLISION_PRIORITY = 1;
 const COLUMN_ACCEPT = "card";
 
+/** Where a dragged card would land: a line that takes no space (its margins cancel the gap). */
+function DropLine() {
+  return <div data-testid="board-drop-indicator" aria-hidden="true" className="board-drop-indicator" />;
+}
+
 /**
  * One column: its label and count, `+` in Backlog and To Do, and its cards. It re-renders only
- * when its own id list changes (a drag over it, a snapshot that moved a card in or out).
+ * when its own id list changes, or when the drop indicator enters, moves in or leaves it; its
+ * cards take ids only, so neither re-renders them.
  */
 export const BoardColumn = memo(function BoardColumn({
   projectId,
@@ -22,7 +27,8 @@ export const BoardColumn = memo(function BoardColumn({
   column: BoardColumnId;
 }) {
   const ids = useColumnIds(projectId, column);
-  const { ref, isDropTarget } = useDroppable({
+  const indicator = useDropIndicator(projectId, column);
+  const { ref } = useDroppable({
     id: column,
     type: "column",
     accept: COLUMN_ACCEPT,
@@ -30,10 +36,14 @@ export const BoardColumn = memo(function BoardColumn({
   });
   const label = BOARD_COLUMN_LABELS[column];
   const headingId = `board-col-${projectId}-${column}`;
+  // The indicator's index counts the cards with the dragged one left out.
+  let others = 0;
+  let lineShown = false;
   return (
     <section
       data-testid="board-column"
       data-column={column}
+      data-drop-target={indicator !== null ? "true" : undefined}
       aria-labelledby={headingId}
       className="flex max-h-full min-h-0 max-w-[320px] min-w-[260px] flex-1 flex-col rounded-xl bg-sidebar"
     >
@@ -53,20 +63,26 @@ export const BoardColumn = memo(function BoardColumn({
       <div
         ref={ref}
         data-testid="board-column-body"
-        className={cn(
-          "flex min-h-16 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2",
-          isDropTarget && "bg-surface/40",
-        )}
+        className="flex min-h-16 flex-1 flex-col gap-2 overflow-y-auto px-2 pb-2"
       >
-        {ids.length === 0 ? (
+        {ids.length === 0 && indicator === null ? (
           <div data-testid="board-column-empty" className="px-1 py-3 text-center text-[12px] text-text-muted">
             No cards
           </div>
-        ) : (
-          ids.map((id, index) => (
-            <BoardCard key={id} projectId={projectId} id={id} index={index} column={column} />
-          ))
-        )}
+        ) : null}
+        {ids.map((id) => {
+          const isSource = indicator !== null && id === indicator.cardId;
+          const line = indicator !== null && !lineShown && !isSource && others === indicator.index;
+          if (line) lineShown = true;
+          if (!isSource) others += 1;
+          return (
+            <Fragment key={id}>
+              {line ? <DropLine /> : null}
+              <BoardCard projectId={projectId} id={id} column={column} />
+            </Fragment>
+          );
+        })}
+        {indicator !== null && !lineShown ? <DropLine /> : null}
       </div>
     </section>
   );

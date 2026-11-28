@@ -10,7 +10,6 @@ import {
   type CardRunSummary,
   type CardWorktree,
   type PermissionMode,
-  UPLOAD_CHUNK_BYTES,
   mediaKindOf,
 } from "@aftermath/contracts";
 import { ImagePlus, X } from "lucide-react";
@@ -20,12 +19,14 @@ import {
   memo,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
-import { rejectionCopy } from "@/chat/attachments";
+import { IMAGE_ACCEPT, uploadAttachment } from "@/chat/attachments";
 import { DiffCounts, MODE_LABEL } from "@/chat/chat-header";
 import { MessageResponse } from "@/components/ai-elements/message";
+import { TextOnlyImage } from "@/media/agent-media";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
@@ -48,16 +49,16 @@ import { ConfirmDialog } from "./confirm-dialog";
 const SAVE_DEBOUNCE_MS = 400;
 const SHORT_SHA = 7;
 const LOCKED = "Locked after the first run";
-const IMAGE_ACCEPT = "image/png,image/jpeg,image/gif,image/webp";
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 const MODES: readonly PermissionMode[] = ["auto", "ask"];
+/** A description's images render as text, never as an `<img>`: a card never loads a URL it names. */
+const DESCRIPTION_COMPONENTS = { img: TextOnlyImage };
 const COPY = {
   titleRequired: "A title is required.",
   descriptionTooLarge: "The description is too long.",
   imagesFull: `Up to ${CARD_IMAGES_MAX} images per card.`,
   notImage: "Only images can be added to a card (PNG, JPEG, GIF, WebP).",
-  uploadFailed: "Upload failed",
   dirty: "The project had uncommitted changes; this worktree started from the last commit without them.",
   missing: "Worktree folder is missing",
   branchMissing: "The card's branch is gone, so its worktree cannot be recreated.",
@@ -74,10 +75,6 @@ const COPY = {
   deleteTitle: "Delete this card?",
   deleteText: "The card is deleted. Its thread and worktree are kept.",
 } as const;
-
-/** The card element to focus once the drawer closes. */
-export const drawerFocusTarget = (root: HTMLElement | null, cardId: string): HTMLElement | null =>
-  root?.querySelector<HTMLElement>(`[data-testid="board-card"][data-card-id="${CSS.escape(cardId)}"]`) ?? null;
 
 const utf8Bytes = (s: string): number => new TextEncoder().encode(s).length;
 const basename = (path: string): string => path.split(/[\\/]/).filter((p) => p !== "").pop() ?? path;
@@ -98,63 +95,8 @@ const relativeTime = (iso: string | null, now: number): string => {
   return "just now";
 };
 
-const tagOf = (value: unknown): string | null =>
-  typeof value === "object" && value !== null && "_tag" in value
-    ? String((value as { _tag: unknown })._tag)
-    : null;
-
 // ---------------------------------------------------------------------------------------------
-// Images: phase 3's upload path (Begin, Append chunks, Commit), then `AddCardImage`.
-
-type UploadResult = { ok: true; attachmentId: string } | { ok: false; error: string };
-
-const errorOfUpload = (error: unknown, fileType: string): string => {
-  if (tagOf(error) === "AttachmentRejected") {
-    const e = error as { reason: Parameters<typeof rejectionCopy>[0]; kind: Parameters<typeof rejectionCopy>[1] };
-    return rejectionCopy(e.reason, e.kind, fileType);
-  }
-  return COPY.uploadFailed;
-};
-
-const uploadImage = async (file: File, alive: () => boolean): Promise<UploadResult> => {
-  if (mediaKindOf(file.type) !== "image") return { ok: false, error: COPY.notImage };
-  let id: string | null = null;
-  const discard = (): void => {
-    const attachmentId = id;
-    if (attachmentId !== null) void call((c) => c.DiscardAttachment({ attachmentId }));
-  };
-  try {
-    const begun = await call((c) => c.BeginAttachment({ name: file.name, mime: file.type, size: file.size }));
-    if (!begun.ok) return { ok: false, error: errorOfUpload(begun.error, file.type) };
-    const attachmentId = begun.value.attachmentId;
-    id = attachmentId;
-    for (let offset = 0; offset < file.size; offset += UPLOAD_CHUNK_BYTES) {
-      if (!alive()) {
-        discard();
-        return { ok: false, error: COPY.uploadFailed };
-      }
-      const bytes = new Uint8Array(await file.slice(offset, offset + UPLOAD_CHUNK_BYTES).arrayBuffer());
-      const appended = await call((c) => c.AppendAttachmentChunk({ attachmentId, offset, bytes }));
-      if (!appended.ok) {
-        discard();
-        return { ok: false, error: errorOfUpload(appended.error, file.type) };
-      }
-    }
-    const committed = await call((c) => c.CommitAttachment({ attachmentId }));
-    if (!committed.ok) {
-      discard();
-      return { ok: false, error: errorOfUpload(committed.error, file.type) };
-    }
-    if (!alive()) {
-      discard();
-      return { ok: false, error: COPY.uploadFailed };
-    }
-    return { ok: true, attachmentId: committed.value.id };
-  } catch {
-    discard();
-    return { ok: false, error: COPY.uploadFailed };
-  }
-};
+// Images: phase 3's upload path (`uploadAttachment`), then `AddCardImage`.
 
 const Thumbnail = memo(function Thumbnail({
   image,
@@ -257,7 +199,7 @@ function WorktreeSection({
         {`Based on ${worktree.baseRef ?? sha} @${sha}`}
       </div>
       {worktree.baseDirty ? (
-        <p data-testid="drawer-dirty-warning" className="text-[12px] text-warn">
+        <p data-testid="drawer-dirty-warning" className="text-[12px] text-text-muted">
           {COPY.dirty}
         </p>
       ) : null}
@@ -287,7 +229,8 @@ function WorktreeSection({
 }
 
 function RunsSection({ runs, lastError }: { runs: readonly CardRunSummary[]; lastError: string | null }) {
-  const [now] = useState(Date.now);
+  // Relative times as of the latest read: every snapshot change re-reads the card.
+  const now = useMemo(() => Date.now(), [runs]);
   if (runs.length === 0 && lastError === null) return null;
   return (
     <section data-testid="drawer-runs" className="flex flex-col gap-1">
@@ -582,14 +525,24 @@ export function CardDrawer({
       const taken = files.slice(0, Math.max(0, room));
       setUploading((n) => n + taken.length);
       for (const file of taken) {
-        const up = await uploadImage(file, () => alive.current);
+        if (mediaKindOf(file.type) !== "image") {
+          setUploading((n) => n - 1);
+          setImageError(COPY.notImage);
+          continue;
+        }
+        const up = await uploadAttachment(file, { dropped: () => !alive.current });
         if (!alive.current) return;
         setUploading((n) => n - 1);
         if (!up.ok) {
-          setImageError(up.error);
+          if (!up.dropped) {
+            // The card never took it: nothing else will discard it.
+            const leftover = up.attachmentId;
+            if (leftover !== null) void call((c) => c.DiscardAttachment({ attachmentId: leftover }));
+            setImageError(up.error);
+          }
           continue;
         }
-        const attachmentId = up.attachmentId;
+        const attachmentId = up.ref.id;
         const added = await call((c) => c.AddCardImage({ cardId, attachmentId }));
         if (added.ok) takeDetail(added.value);
         else {
@@ -754,7 +707,7 @@ export function CardDrawer({
               {description.trim() === "" ? (
                 <span className="text-text-muted">No description</span>
               ) : (
-                <MessageResponse>{description}</MessageResponse>
+                <MessageResponse components={DESCRIPTION_COMPONENTS}>{description}</MessageResponse>
               )}
             </div>
           ) : (

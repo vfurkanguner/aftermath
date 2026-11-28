@@ -188,7 +188,9 @@ export const pushNoticeToast = (text: string): void => {
  */
 export const undoStartToast = async (runId: string): Promise<void> => {
   const slot = slots.get(runId);
-  if (slot === undefined || slot.toast.kind !== "start" || slot.toast.phase !== "pending") return;
+  // A failed Undo (a dropped connection) may be tried again; the server still judges the window.
+  if (slot === undefined || slot.toast.kind !== "start") return;
+  if (slot.toast.phase !== "pending" && slot.toast.phase !== "failed") return;
   const { cardId } = slot.toast;
   patchStart(slot, { phase: "undoing" });
   const r = await call((c) => c.UndoStart({ cardId, runId }));
