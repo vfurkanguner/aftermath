@@ -249,14 +249,14 @@ export const chatServiceLayer = Layer.effect(
       );
 
     const threadView = (threadId: string) =>
-      Effect.map(getThread(threadId), (row) => toThread(row, hub.status(threadId), !usage.computing()));
+      Effect.map(getThread(threadId), (row) => toThread(row, hub.status(threadId), !usage.computing() && !usage.partial()));
 
     const buildWorkspace: Effect.Effect<Workspace> = Effect.gen(function* () {
       const projects = yield* Projects.list().pipe(withDb);
       const entries = yield* Effect.forEach(projects, (project) =>
         Effect.map(Threads.listByProject(project.id).pipe(withDb), (rows) => ({
           project,
-          threads: rows.map((row) => toThread(row, hub.status(row.id), !usage.computing())),
+          threads: rows.map((row) => toThread(row, hub.status(row.id), !usage.computing() && !usage.partial())),
         })),
       );
       return { projects: entries };
@@ -640,7 +640,7 @@ export const chatServiceLayer = Layer.effect(
           permissionMode: p.permissionMode,
         }).pipe(withDb);
         yield* hub.workspaceChanged;
-        return toThread(row, hub.status(row.id), !usage.computing());
+        return toThread(row, hub.status(row.id), !usage.computing() && !usage.partial());
       });
 
     const createThread: ChatServiceShape["createThread"] = (p) =>

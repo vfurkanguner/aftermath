@@ -1,9 +1,0 @@
-{
-  "test": "usage-ignores-claude-transcripts",
-  "baitTokens": 999999,
-  "panelEmpty": true,
-  "projectedRows": 0,
-  "bundleMatches": 1,
-  "bundleMatchesThatAreGrammarScopes": 1,
-  "bundleMatchesThatNameTranscripts": 0
-}

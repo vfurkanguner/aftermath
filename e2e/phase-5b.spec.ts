@@ -1180,7 +1180,7 @@ test("turns-count-distinct-turns", async () => {
  */
 test("backfill-stopped-shows-partial", async () => {
   test.setTimeout(LONG_TEST_MS);
-  const { page } = await seededApp(SMALL_SEED, {
+  const { page, seeded } = await seededApp(SMALL_SEED, {
     before: (dataDir) =>
       writeDb(dataDir, [
         { name: "queue", sql: "INSERT INTO usage_backfill_queue (msg_rowid) SELECT MIN(rowid) FROM messages", params: [] },
@@ -1198,10 +1198,20 @@ test("backfill-stopped-shows-partial", async () => {
   });
   await expect(page.getByTestId("usage-computing")).toHaveCount(0);
   await screenshot(page, "backfill-stopped-shows-partial", "partial");
+  // A thread's header never shows its (possibly incomplete) total as final while partial.
+  const row = page.getByTestId("usage-thread-row").first();
+  await expect(row).toHaveAttribute("data-thread-id", seeded.threads.B1!);
+  await row.click();
+  await expect(activeTab(page)).toHaveAttribute("data-thread-id", seeded.threads.B1!, { timeout: UI_TIMEOUT_MS });
+  const chat = panelOf(page, seeded.threads.B1!);
+  await expect(chat.getByTestId("chat-header")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect(chat.getByTestId("chat-usage")).toHaveCount(0);
+  await screenshot(page, "backfill-stopped-shows-partial", "thread-header-without-total");
   evidence("backfill-stopped-shows-partial", {
     test: "backfill-stopped-shows-partial",
     partialShown: true,
     computingCleared: true,
+    threadHeaderTotalHidden: true,
   });
 });
 
