@@ -1,5 +1,6 @@
 import { SERVER_READY } from "@aftermath/contracts";
 import { Cause, Effect, Logger, Schema } from "effect";
+import { openAgentPids } from "./agents/agent-pids.js";
 import { checkDataDir, type Launch, readConfig, ServerStartError } from "./config.js";
 import { resolveGitBinary } from "./git/binary.js";
 import { startServer } from "./http.js";
@@ -35,6 +36,9 @@ export const boot = (env: NodeJS.ProcessEnv, launch: Launch): Effect.Effect<Boot
     // One absolute git for every git child, found off the critical path (a login shell may be
     // slow); git callers wait on it.
     resolveGitBinary();
+    // Before the first turn: a previous server's orphaned `claude` children (recorded, checked by
+    // start time, never found by name) go, and this server's children are recorded from here on.
+    yield* Effect.promise(() => openAgentPids(config.dataDir));
     const { port, close } = yield* startServer({
       token,
       dataDir: config.dataDir,

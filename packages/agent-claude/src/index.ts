@@ -15,8 +15,14 @@ import type {
   Query,
   SDKMessage,
   SDKUserMessage,
+  SpawnedProcess,
+  SpawnOptions,
 } from "@anthropic-ai/claude-agent-sdk";
+import { spawn } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { join, sep } from "node:path";
 import { Effect, Exit, Stream, type Schema } from "effect";
 import { makeMapState, mapSdkMessage } from "./map-messages.js";
 
@@ -47,10 +53,63 @@ const RESUME_NOT_FOUND = /No conversation found/;
 /** Env variables the Claude child never inherits: the app's own settings and test switches. */
 const PRIVATE_ENV_PREFIX = "AFTERMATH_";
 
-const childEnv = (): Record<string, string | undefined> =>
-  Object.fromEntries(
-    Object.entries(process.env).filter(([key]) => !key.startsWith(PRIVATE_ENV_PREFIX)),
-  );
+const withoutPrivateEnv = (
+  env: Record<string, string | undefined>,
+): Record<string, string | undefined> =>
+  Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith(PRIVATE_ENV_PREFIX)));
+
+const childEnv = (): Record<string, string | undefined> => withoutPrivateEnv(process.env);
+
+/** The SDK's platform package holding the native CLI (arm64 macOS is the one packaged target). */
+const CLAUDE_PLATFORM_PACKAGE = "@anthropic-ai/claude-agent-sdk-darwin-arm64";
+const CLAUDE_BINARY_NAME = "claude";
+const ASAR_SEGMENT = `${sep}app.asar${sep}`;
+const UNPACKED_SEGMENT = `${sep}app.asar.unpacked${sep}`;
+
+/**
+ * The `claude` binary the SDK would spawn, as a path that can be executed: inside a packaged app
+ * the asar's copy is rewritten to the `app.asar.unpacked` one (an asar entry cannot be exec'd).
+ * `undefined` when the package is missing, which leaves the SDK's own lookup.
+ *
+ * Looked up from the SDK's own folder, as the SDK's lookup does (`createRequire(sdk.mjs)`): under
+ * pnpm the platform package sits beside the SDK, not beside this code, so a lookup from here finds
+ * nothing in dev. Node's own search dirs for that folder are walked for the file, which is not a
+ * module load: the binary ships through the deploy's platform-package check, never through the
+ * bundle's externals, and the realpath is what the SDK's `require.resolve` would return.
+ */
+export const claudeExecutablePath = (): string | undefined => {
+  let searchDirs: ReadonlyArray<string>;
+  try {
+    const sdkEntry = createRequire(import.meta.url).resolve("@anthropic-ai/claude-agent-sdk");
+    searchDirs = createRequire(sdkEntry).resolve.paths(CLAUDE_PLATFORM_PACKAGE) ?? [];
+  } catch {
+    return undefined;
+  }
+  for (const dir of searchDirs) {
+    try {
+      const found = realpathSync(join(dir, CLAUDE_PLATFORM_PACKAGE, CLAUDE_BINARY_NAME));
+      return found.replace(ASAR_SEGMENT, UNPACKED_SEGMENT);
+    } catch {
+      // Not in this dir.
+    }
+  }
+  return undefined;
+};
+
+/** A spawned agent CLI child, recorded so a later server can sweep it. */
+export interface AgentChild {
+  readonly pid: number;
+  /** `Date.now()` right after the spawn returned. */
+  readonly spawnedAt: number;
+}
+
+/**
+ * The SDK reads the child's stderr only for its own spawn, and folds its tail into the exit error;
+ * a custom spawn keeps that tail itself. This much is kept.
+ */
+const STDERR_TAIL_MAX_CHARS = 4_096;
+/** How long a failed turn waits for the child's stderr to close before it reports. */
+const STDERR_SETTLE_MS = 500;
 
 type QueryFn = typeof import("@anthropic-ai/claude-agent-sdk").query;
 let sdkQuery: Promise<QueryFn> | undefined;
@@ -204,7 +263,66 @@ export interface ClaudeAdapterOptions {
    * resume classification) is the adapter's own. Only `replaySdkFrames` sets it.
    */
   readonly query?: QueryFn;
+  /** Called once per spawned `claude` child, right after the spawn. */
+  readonly onChildSpawned?: (child: AgentChild) => void;
+  /** Called when that child has exited. */
+  readonly onChildExited?: (pid: number) => void;
 }
+
+/** One turn's `claude` child: spawned by the SDK through `spawn`, stderr kept for the turn's error. */
+interface TurnProcess {
+  readonly spawn: (options: SpawnOptions) => SpawnedProcess;
+  /** The SDK's error message with the child's stderr tail, once that stderr has closed (bounded). */
+  readonly withStderr: (message: string) => Promise<string>;
+}
+
+const makeTurnProcess = (opts: ClaudeAdapterOptions): TurnProcess => {
+  let stderrTail = "";
+  let stderrClosed: Promise<void> = Promise.resolve();
+
+  const spawnChild = (options: SpawnOptions): SpawnedProcess => {
+    // The SDK's `env` is ours (`childEnv()`) plus its own CLAUDE_* keys; filtered again, never
+    // widened with the parent's env. Not detached: the child stays in the server's process group.
+    const child = spawn(options.command, options.args, {
+      cwd: options.cwd,
+      env: withoutPrivateEnv(options.env),
+      stdio: ["pipe", "pipe", "pipe"],
+      // The SDK's forwarded signal: it aborts only after stdin EOF and the SDK's ~2 s grace.
+      signal: options.signal,
+    });
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk: string) => {
+      stderrTail = (stderrTail + chunk).slice(-STDERR_TAIL_MAX_CHARS);
+    });
+    stderrClosed = new Promise((resolve) => child.stderr.once("close", () => resolve()));
+    const pid = child.pid;
+    if (pid !== undefined) {
+      try {
+        opts.onChildSpawned?.({ pid, spawnedAt: Date.now() });
+      } catch {
+        // A failing record never fails the turn.
+      }
+      child.once("exit", () => {
+        try {
+          opts.onChildExited?.(pid);
+        } catch {
+          // As above.
+        }
+      });
+    }
+    return child;
+  };
+
+  const withStderr = async (message: string): Promise<string> => {
+    const settle = sleep(STDERR_SETTLE_MS);
+    await Promise.race([stderrClosed, settle.done]);
+    settle.cancel();
+    const tail = stderrTail.trim();
+    return tail === "" || message.includes(tail) ? message : `${message}. stderr: ${tail}`;
+  };
+
+  return { spawn: spawnChild, withStderr };
+};
 
 export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter => {
   const running = new Map<string, RunningTurn>();
@@ -235,6 +353,8 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
           ...(resuming && RESUME_NOT_FOUND.test(message) ? { resumeNotFound: true } : {}),
         });
       const abort = new AbortController();
+      const child = makeTurnProcess(opts);
+      const executable = claudeExecutablePath();
       const options: Options = {
         cwd: ctx.cwd,
         resume: ctx.resumeSessionId ?? undefined,
@@ -251,6 +371,10 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         abortController: abort,
         // The server env minus every AFTERMATH_* variable (the token is never in it).
         env: childEnv(),
+        // Packaged: the unpacked binary, never the asar's copy. Dev: the file the SDK would find.
+        ...(executable === undefined ? {} : { pathToClaudeCodeExecutable: executable }),
+        // Every child is recorded (pid, start time) so a server that dies hard leaves it sweepable.
+        spawnClaudeCodeProcess: child.spawn,
       };
 
       let markEnded: () => void = () => {};
@@ -269,7 +393,16 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
 
       // The SDK's usage totals are cumulative per session: the turn is differenced against this baseline.
       const state = makeMapState({ usageBaseline: ctx.usageBaseline, resumed: resuming });
-      return Stream.fromAsyncIterable(q, (error) => classify(errorMessage(error))).pipe(
+      return Stream.fromAsyncIterable(q, (error) => error).pipe(
+        // The SDK's exit error, with the stderr tail its own spawn would have folded in
+        // ("No conversation found" for a lost resume arrives there).
+        Stream.catch((error) =>
+          Stream.fromEffect(
+            Effect.promise(() => child.withStderr(errorMessage(error))).pipe(
+              Effect.flatMap((message) => Effect.fail(classify(message))),
+            ),
+          ),
+        ),
         Stream.flatMap((msg) => Stream.fromIterable(mapSdkMessage(msg, state))),
         // An error result that says the resumed session is gone becomes the flagged error.
         Stream.mapEffect((event) =>

@@ -11,6 +11,7 @@ import { join } from "node:path";
  * stored, never a command line or any terminal content.
  */
 
+/** The terminal record's file; other records (the agent children) pass their own name. */
 const FILE_NAME = "terminal-pids";
 const FILE_MODE = 0o600;
 const RECORD_VERSION = 1;
@@ -92,8 +93,11 @@ export interface PidRecordStore {
 export const openPidRecord = async (
   dataDir: string,
   log: (line: string) => void,
+  fileName: string = FILE_NAME,
 ): Promise<{ readonly store: PidRecordStore; readonly swept: number }> => {
-  const file = join(dataDir, FILE_NAME);
+  const file = join(dataDir, fileName);
+  // The terminal record keeps its phase 5 log text; another record names its file.
+  const label = fileName === FILE_NAME ? "terminal pid record" : `${fileName} record`;
   const tmp = `${file}.tmp`;
   const live = new Map<number, number>();
   let chain: Promise<void> = Promise.resolve();
@@ -122,7 +126,7 @@ export const openPidRecord = async (
           typeof error === "object" && error !== null && "code" in error
             ? String((error as { code: unknown }).code)
             : "unknown";
-        log(`terminal pid record write failed (${code})`);
+        log(`${label} write failed (${code})`);
       });
     return chain;
   };
