@@ -3,8 +3,12 @@ import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
 import { useThread } from "@/data/use-thread";
 import { cn } from "@/lib/utils";
 import { defaultRangeExtractor, type Range, useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
-import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
+import { clearReveal, useRevealRequest } from "./reveal";
+import { motionAllowed } from "@/motion/reduced";
+import { REVEAL_FLASH_MS } from "@/motion/tokens";
+import { trackTurns, useBornLive } from "@/motion/use-born-live";
 import { Turn } from "./turn";
 
 /**
@@ -55,6 +59,32 @@ const NEAR_BOTTOM_PX = 70;
 const GUARD_RELEASE_UP_PX = 1;
 
 type StickContext = ReturnType<typeof useStickToBottomContext>;
+
+/**
+ * A turn, with the one-time enter of a turn born live (`useBornLive`). The wrapper is always
+ * present, so a turn never changes shape between renders; history and remounts carry no class.
+ */
+function LiveTurn({
+  threadId,
+  turn,
+  agentLabel,
+  flashed,
+}: {
+  threadId: string;
+  turn: TurnView;
+  agentLabel: string;
+  flashed: boolean;
+}) {
+  const born = useBornLive(turn.turnId);
+  return (
+    <div
+      className={cn(born && "am-enter", flashed && "am-flash")}
+      data-testid={flashed ? "turn-revealed" : undefined}
+    >
+      <Turn threadId={threadId} turn={turn} agentLabel={agentLabel} />
+    </div>
+  );
+}
 
 /** Where the reader was when the panel was last shown: escaped up to `top`, or following the bottom. */
 type KeptScroll = { top: number; escaped: boolean };
@@ -201,6 +231,12 @@ function useLibraryWritesGate(ctx: StickContext, held: () => boolean): (top: num
 }
 
 function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: ListProps) {
+  // Before any turn renders: which of them are born live (see `use-born-live.ts`).
+  trackTurns(threadId, turns);
+  // A reveal in progress (Spotlight or the turn rail asked for a turn): the bottom pin yields
+  // to it for the length of the flash, and the flashed turn carries `am-flash`.
+  const revealing = useRef(false);
+  const [flashed, setFlashed] = useState<string | null>(null);
   const virtualRef = useRef(virtual);
   virtualRef.current = virtual;
   const turnsRef = useRef(turns);
@@ -234,7 +270,7 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
   useLayoutEffect(() => {
     const grew = count - counted.current;
     counted.current = count;
-    if (virtualRef.current && grew > 1 && visible && !ctx.state.escapedFromLock)
+    if (virtualRef.current && grew > 1 && visible && !ctx.state.escapedFromLock && !revealing.current)
       toBottom(scrollElement());
   }, [count, visible, ctx, scrollElement]);
 
@@ -370,12 +406,12 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
   const settleUntil = useRef(0);
   const settleFrame = useRef<number | null>(null);
   const followingBottom = useCallback(
-    (): boolean => visible && ctx.state.isAtBottom && !ctx.state.escapedFromLock,
+    (): boolean => visible && ctx.state.isAtBottom && !ctx.state.escapedFromLock && !revealing.current,
     [visible, ctx],
   );
   const pin = useCallback((): void => {
     const el = scrollElement();
-    if (el === null || !el.isConnected || el.clientHeight === 0) return;
+    if (el === null || !el.isConnected || el.clientHeight === 0 || revealing.current) return;
     const bottom = el.scrollHeight - el.clientHeight;
     // Through the library's setter, so its scroll handler does not read this as the reader's own scroll.
     if (el.scrollTop < bottom) writeScrollTop(bottom);
@@ -619,6 +655,43 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
     }
   });
 
+  // Reveal requests (phase 10). The turn may not be loaded yet (the requester loads it, see
+  // `ensureTurnLoaded`): the effect waits for it, and each request is acted on once (its nonce).
+  const reveal = useRevealRequest(threadId);
+  const revealedNonce = useRef(0);
+  const revealTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => {
+    if (reveal === null || !visible || revealedNonce.current === reveal.nonce) return;
+    const index = turnsRef.current.findIndex((turn) => turn.turnId === reveal.turnId);
+    if (index < 0) return;
+    revealedNonce.current = reveal.nonce;
+    clearTimeout(revealTimer.current);
+    // Let go of the bottom first: the follow, the settle and the flip guard would all pull back.
+    revealing.current = true;
+    flipGuard.current?.();
+    settleUntil.current = 0;
+    ctx.stopScroll();
+    const behavior = motionAllowed() ? "smooth" : "auto";
+    if (virtualRef.current) virtualizer.scrollToIndex(index, { align: "center", behavior });
+    else
+      listRef.current
+        ?.querySelector<HTMLElement>(`[data-turn-key="${CSS.escape(reveal.turnId)}"]`)
+        ?.scrollIntoView({ block: "center", behavior });
+    setFlashed(reveal.turnId);
+    revealTimer.current = setTimeout(() => {
+      revealing.current = false;
+      setFlashed(null);
+      clearReveal(threadId, reveal.nonce);
+    }, REVEAL_FLASH_MS);
+  }, [reveal, visible, count, ctx, threadId, virtualizer]);
+  useEffect(
+    () => () => {
+      clearTimeout(revealTimer.current);
+      revealing.current = false;
+    },
+    [],
+  );
+
   // In flow the wrappers never depend on a measurement, so a scroll or a resize re-renders none.
   const inFlow = useMemo(
     () =>
@@ -632,12 +705,12 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
               ref={virtualizer.measureElement}
               className={cn("w-full", index < turns.length - 1 && "pb-8")}
             >
-              <Turn threadId={threadId} turn={turn} agentLabel={agentLabel} />
+              <LiveTurn threadId={threadId} turn={turn} agentLabel={agentLabel} flashed={flashed === turn.turnId} />
             </div>
           ))}
         </>
       ),
-    [virtual, turns, threadId, agentLabel, virtualizer.measureElement],
+    [virtual, turns, threadId, agentLabel, flashed, virtualizer.measureElement],
   );
   return (
     <div
@@ -666,7 +739,7 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
                 className={cn("absolute top-0 left-0 w-full", item.index < count - 1 && "pb-8")}
                 style={{ transform: `translateY(${item.start}px)` }}
               >
-                <Turn threadId={threadId} turn={turn} agentLabel={agentLabel} />
+                <LiveTurn threadId={threadId} turn={turn} agentLabel={agentLabel} flashed={flashed === turn.turnId} />
               </div>
             );
           })

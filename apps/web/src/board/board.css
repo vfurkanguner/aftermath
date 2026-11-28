@@ -6,11 +6,22 @@
 
 .board-card {
   contain: layout paint style;
+  /* `translate`, not `transform`: the drag library owns the card's transform. */
+  transition:
+    translate var(--motion-fast) var(--motion-easing),
+    opacity var(--motion-fast) var(--motion-easing);
+}
+@media (hover: hover) {
+  .board-card:hover:not([data-drag-source="true"]) {
+    translate: 0 -1px;
+  }
 }
 
 /* The slot a dragged card leaves behind (the overlay carries the card). */
 .board-card[data-drag-source="true"] {
   opacity: 0.35;
+  /* Picking up is immediate; only the drop settles back (the transition above). */
+  transition: none;
 }
 
 [data-testid="board-card-handle"]:focus-visible {
@@ -36,6 +47,7 @@
   cursor: grabbing;
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.45);
   transition: none;
+  translate: none;
   will-change: transform;
 }
 
@@ -91,5 +103,21 @@
 @container board (max-width: 1100px) {
   .board-column {
     min-width: 200px;
+  }
+}
+
+/* The card drawer slides in from the right; closing is immediate (it unmounts). */
+[data-testid="card-drawer"] {
+  animation: am-drawer-in var(--motion-base) var(--motion-easing);
+}
+@media (prefers-reduced-motion: reduce) {
+  .board-card {
+    transition: none;
+  }
+  .board-card:hover:not([data-drag-source="true"]) {
+    translate: none;
+  }
+  [data-testid="card-drawer"] {
+    animation: none;
   }
 }

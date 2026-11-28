@@ -22,6 +22,16 @@
   --chart-bar-active: #ececec;
   --chart-grid: #2a2a2a;
   --warn: #f59e0b;
+  /* Links in rendered markdown and the bookmarked rail ticks (phase 10, spec 7.8). */
+  --link: #7cacf8;
+
+  /* Motion (phase 10, spec 11.6.7). Mirrors `motion/tokens.ts`. */
+  --motion-fast: 120ms;
+  --motion-base: 180ms;
+  --motion-slow: 240ms;
+  --motion-easing: cubic-bezier(0.2, 0, 0, 1);
+  --motion-enter-offset: 4px;
+  --motion-flash-ms: 1200ms;
 
   /* shadcn variables mapped onto the tokens */
   --background: var(--bg);
@@ -74,6 +84,7 @@
   --color-chart-bar-active: var(--chart-bar-active);
   --color-chart-grid: var(--chart-grid);
   --color-warn: var(--warn);
+  --color-link: var(--link);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
@@ -154,4 +165,203 @@
 [data-virtual-turns] [data-turn-key][data-turn-measured] [data-turn-state] {
   content-visibility: visible;
   contain-intrinsic-size: none;
+}
+
+/*
+ * Motion (phase 10). `transform` and `opacity` only, the one exception being a collapsible's
+ * `grid-template-rows`. Nothing here loops, nothing transitions `all`, and nothing exits: Radix
+ * unmounts a closed surface when its exit animation ends, and an exit would hold back the focus
+ * return and keep the surface's listeners alive. Every surface enters through `data-state`.
+ */
+@keyframes am-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes am-scale-in {
+  from {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+@keyframes am-slide-from-top {
+  from {
+    opacity: 0;
+    transform: translateY(calc(var(--motion-enter-offset) * -1));
+  }
+}
+@keyframes am-slide-from-bottom {
+  from {
+    opacity: 0;
+    transform: translateY(var(--motion-enter-offset));
+  }
+}
+@keyframes am-slide-from-left {
+  from {
+    opacity: 0;
+    transform: translateX(calc(var(--motion-enter-offset) * -1));
+  }
+}
+@keyframes am-slide-from-right {
+  from {
+    opacity: 0;
+    transform: translateX(var(--motion-enter-offset));
+  }
+}
+@keyframes am-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+}
+@keyframes am-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+}
+@keyframes am-flash {
+  from {
+    background-color: rgb(236 236 236 / 0.1);
+  }
+  to {
+    background-color: rgb(236 236 236 / 0);
+  }
+}
+@keyframes am-collapse-open {
+  from {
+    grid-template-rows: 0fr;
+    opacity: 0;
+    overflow: hidden;
+  }
+  to {
+    grid-template-rows: 1fr;
+    opacity: 1;
+    overflow: hidden;
+  }
+}
+
+/* A turn born live: fades in once from a few pixels below. History never carries the class. */
+.am-enter {
+  animation: am-slide-from-bottom var(--motion-base) var(--motion-easing) both;
+}
+
+/* A revealed turn (Spotlight, the turn rail): one background pulse, then the class is removed. */
+.am-flash {
+  border-radius: var(--radius-lg);
+  animation: am-flash var(--motion-flash-ms) var(--motion-easing) both;
+}
+
+/*
+ * A collapsible's content (`ui/collapsible.tsx`): grid rows 0fr -> 1fr on open. Close is
+ * immediate (Radix unmounts closed content, so a 500-turn thread keeps closed tool outputs out
+ * of the DOM). The content's single child is the clipped row.
+ */
+.am-collapse {
+  display: grid;
+  animation: am-collapse-open var(--motion-base) var(--motion-easing);
+}
+.am-collapse[hidden] {
+  display: none;
+}
+.am-collapse > .am-collapse-inner {
+  min-height: 0;
+}
+
+/* Dialog (and the Spotlight, which is one). */
+[data-slot="dialog-overlay"][data-state="open"] {
+  animation: am-fade-in var(--motion-base) var(--motion-easing);
+}
+[data-slot="dialog-content"][data-state="open"] {
+  animation: am-scale-in var(--motion-base) var(--motion-easing);
+}
+
+/*
+ * Menus, selects, hover cards and tooltips: fade and a 4 px slide from the side Radix reports.
+ * A tooltip opened inside the provider's skip window (`instant-open`: the pointer moved from one
+ * trigger to the next) does not animate, so a row of controls does not flicker.
+ */
+:is(
+    [data-slot="dropdown-menu-content"],
+    [data-slot="dropdown-menu-sub-content"],
+    [data-slot="select-content"],
+    [data-slot="hover-card-content"],
+    [data-slot="tooltip-content"]:not([data-state="instant-open"])
+  ):not([data-state="closed"]) {
+  animation-duration: var(--motion-fast);
+  animation-timing-function: var(--motion-easing);
+  animation-name: am-fade-in;
+}
+:is(
+    [data-slot="dropdown-menu-content"],
+    [data-slot="dropdown-menu-sub-content"],
+    [data-slot="select-content"],
+    [data-slot="hover-card-content"],
+    [data-slot="tooltip-content"]:not([data-state="instant-open"])
+  ):not([data-state="closed"])[data-side="bottom"] {
+  animation-name: am-slide-from-top;
+}
+:is(
+    [data-slot="dropdown-menu-content"],
+    [data-slot="dropdown-menu-sub-content"],
+    [data-slot="select-content"],
+    [data-slot="hover-card-content"],
+    [data-slot="tooltip-content"]:not([data-state="instant-open"])
+  ):not([data-state="closed"])[data-side="top"] {
+  animation-name: am-slide-from-bottom;
+}
+:is(
+    [data-slot="dropdown-menu-content"],
+    [data-slot="dropdown-menu-sub-content"],
+    [data-slot="select-content"],
+    [data-slot="hover-card-content"],
+    [data-slot="tooltip-content"]:not([data-state="instant-open"])
+  ):not([data-state="closed"])[data-side="right"] {
+  animation-name: am-slide-from-left;
+}
+:is(
+    [data-slot="dropdown-menu-content"],
+    [data-slot="dropdown-menu-sub-content"],
+    [data-slot="select-content"],
+    [data-slot="hover-card-content"],
+    [data-slot="tooltip-content"]:not([data-state="instant-open"])
+  ):not([data-state="closed"])[data-side="left"] {
+  animation-name: am-slide-from-right;
+}
+
+/* The owner's "Reduce motion": no duration, no enter, no collapse, no smooth scroll. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-fast: 0ms;
+    --motion-base: 0ms;
+    --motion-slow: 0ms;
+  }
+  html {
+    scroll-behavior: auto;
+  }
+  .am-enter {
+    animation: none;
+  }
+  .am-collapse {
+    animation: none;
+    transition: none;
+  }
+  /* The flash stays, as a static outline for the same time (the class is removed after it). */
+  .am-flash {
+    animation: none;
+    outline: 2px solid var(--text-muted);
+    outline-offset: -2px;
+  }
+}
+
+/* A toast enters from below; it leaves at once (the host unmounts it). */
+[data-testid="start-toast"],
+[data-testid="board-notice"] {
+  animation: am-toast-in var(--motion-base) var(--motion-easing);
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-testid="start-toast"],
+  [data-testid="board-notice"] {
+    animation: none;
+  }
 }
