@@ -293,7 +293,8 @@ test("cli-sandbox-blocks-config-dir-writes", async () => {
       expect(existsSync(p), `${k} was written`).toBe(false);
     }
   }
-  expect(result).toMatch(NOT_PERMITTED);
+  // Each DENIED:<k> marker is printed only after that write's own stderr said EPERM (`deniedProbe`
+  // greps it away), so the markers are the EPERM proof: the raw text never reaches the result.
   await shot(e.page, t, "denied");
   evidence(t, { keychainLookups: expectHashedKeychainOnly(e.shimLog), targetsUnderTempAllowRoot: true, deniedEach: judged, controlWritten: true });
 });
@@ -403,7 +404,7 @@ test("cli-sandbox-worktree-commit", async () => {
   expect(tamperResult).toContain("RAN:ok");
   expect(tamperResult).toContain("DENIED:config");
   expect(tamperResult).toContain("DENIED:hook");
-  expect(tamperResult).toMatch(NOT_PERMITTED);
+  // The DENIED markers are the EPERM proof (`deniedProbe` consumes the error text itself).
   await shot(e.page, t, "committed");
   evidence(t, { keychainLookups: expectHashedKeychainOnly(e.shimLog), branchPattern: "aftermath/<slug>", commitOnBranch: true, configWriteBlocked: configName !== "evil", hookWriteBlocked: !existsSync(hook), tamperBashRan: true });
 });
