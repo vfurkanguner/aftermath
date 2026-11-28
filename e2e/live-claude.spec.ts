@@ -9,6 +9,7 @@ import { makeLiveHome, type LiveHome } from "./helpers/live-home";
 import {
   bashCommandsOf,
   CHEAPEST_MODEL_ID,
+  type CardVerdict,
   guardApprovals,
   judgeGuardedBash,
   pickCheapestModel,
@@ -655,6 +656,7 @@ test("live-hard-kill-no-orphan", async () => {
   let threadId = "";
   let guardViolations: string[] = [];
   let lastLaunched: Launched = launched;
+  let stoppedVerdict: CardVerdict | undefined;
   try {
     await send(page, `Use your Bash tool to run exactly: ${SLEEP_EXACT}\nThen reply with: done`);
     threadId = (await page.getByTestId("thread-row").first().getAttribute("data-thread-id")) ?? "";
@@ -663,6 +665,8 @@ test("live-hard-kill-no-orphan", async () => {
     watchedProcs = [...found.tree, ...(serverRow ? [serverRow] : [])];
     facts.watched = { claude: 1, descendants: found.tree.length - 1, sleep: true };
     await screenshot(page, "live-hard-kill-no-orphan", "sleeping");
+    // The watcher stops and its verdict is taken BEFORE the kill: a dead page is not a violation.
+    stoppedVerdict = finishApprovals();
 
     const killedAt = Date.now();
     process.kill(mainPid, "SIGKILL");
@@ -696,7 +700,7 @@ test("live-hard-kill-no-orphan", async () => {
     await screenshot(lastLaunched.page, "live-hard-kill-no-orphan", "relaunched");
   } finally {
     // Evidence first, whatever happened above (a denied card, no claude seen, survivors).
-    const verdict = finishApprovals();
+    const verdict = stoppedVerdict ?? finishApprovals();
     const guarded = judgeGuardedBash(verdict, threadId === "" ? [] : bashCommandsOf(launched.dataDir, threadId), SLEEP_EXACT);
     guardViolations = guarded.violations;
     evidence("live-hard-kill-no-orphan", { ...facts, guard: guarded, claudeSeen: found !== undefined });

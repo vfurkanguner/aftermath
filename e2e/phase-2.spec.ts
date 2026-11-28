@@ -1186,6 +1186,7 @@ test("model-picker-offers-cheapest", async () => {
  * different command and an outside-the-project write are denied and recorded.
  */
 const GUARD_COMMAND = "ls";
+const GUARD_DEAD_PAGE_WAIT_MS = 1_500;
 test("approval-guard-approves-exact-once", async () => {
   const launched = await launchChat();
   apps.push(launched);
@@ -1252,5 +1253,91 @@ test("approval-guard-no-card-path", async () => {
     await screenshot(page, "approval-guard-no-card-path", "ran");
   } finally {
     guard();
+  }
+});
+
+/*
+ * The kill order of `live-hard-kill-no-orphan`: the watcher is stopped and its verdict taken
+ * BEFORE the app is SIGKILLed, so the dead page is never counted. The same helper, free.
+ */
+test("approval-guard-stops-before-kill", async () => {
+  const launched = await launchChat();
+  apps.push(launched);
+  const { page, app } = launched;
+  const repo = makeGitRepo();
+  tempDirs.push(dirname(repo));
+  await addProject(launched, repo);
+  await setAskMode(page);
+  const guard = guardApprovals(page, GUARD_COMMAND);
+  await send(page, "card-ask");
+  await expect(lastTurn(page)).toHaveAttribute("data-turn-state", "completed", { timeout: UI_TIMEOUT_MS });
+  const threadId = (await page.getByTestId("thread-row").first().getAttribute("data-thread-id")) ?? "";
+  const verdict = guard();
+  const main = app.process();
+  process.kill(main.pid!, "SIGKILL");
+  await expect.poll(() => main.exitCode !== null || main.signalCode !== null, { timeout: UI_TIMEOUT_MS }).toBe(true);
+  // Let any in-flight watcher poll hit the dead page: it must not be recorded.
+  await new Promise((r) => setTimeout(r, GUARD_DEAD_PAGE_WAIT_MS));
+  const facts = judgeGuardedBash(verdict, bashCommandsOf(launched.dataDir, threadId), GUARD_COMMAND);
+  evidence("approval-guard-stops-before-kill", { facts });
+  expect(facts).toMatchObject({ path: "approved-card", approved: 1, denied: [], errors: [], violations: [] });
+});
+
+/*
+ * The "no outside-the-project reason" clause on its own: a card that is a Bash card with exactly
+ * the expected summary, but carries the outside-cwd reason line, must be denied. The scripted
+ * agent cannot flag a Bash card as outside (only the SDK's `blockedPath` does), so the card is
+ * injected into the page with the real card's structure and the guard's real page-side code
+ * decides; a control card without the reason is approved.
+ */
+test("approval-guard-denies-bash-with-outside-reason", async () => {
+  const launched = await launchChat();
+  apps.push(launched);
+  const { page } = launched;
+  const guard = guardApprovals(page, GUARD_COMMAND);
+  const inject = (withReason: boolean) =>
+    page.evaluate(
+      ({ withReason: reasoned, command }) => {
+        const card = document.createElement("div");
+        card.setAttribute("data-testid", "approval-card");
+        const title = document.createElement("div");
+        title.textContent = "Claude wants to run `Bash`";
+        const summary = document.createElement("div");
+        summary.textContent = `Run \`${command}\``;
+        card.append(title, summary);
+        if (reasoned) {
+          const reason = document.createElement("div");
+          reason.textContent = "Writes outside the project: /tmp/elsewhere";
+          card.append(reason);
+        }
+        for (const id of ["approval-approve", "approval-deny"]) {
+          const b = document.createElement("button");
+          b.setAttribute("data-testid", id);
+          b.addEventListener("click", () => card.setAttribute("data-clicked", id));
+          card.append(b);
+        }
+        document.body.append(card);
+        return new Promise<string>((resolve) => {
+          const t = setInterval(() => {
+            const c = card.getAttribute("data-clicked");
+            if (c !== null) {
+              clearInterval(t);
+              resolve(c);
+            }
+          }, 20);
+        });
+      },
+      { withReason, command: GUARD_COMMAND },
+    );
+  try {
+    expect(await inject(true)).toBe("approval-deny");
+    expect(await inject(false)).toBe("approval-approve");
+  } finally {
+    const verdict = guard();
+    evidence("approval-guard-denies-bash-with-outside-reason", { verdict });
+    expect(verdict.errors).toEqual([]);
+    expect(verdict.approved).toBe(1);
+    expect(verdict.denied).toHaveLength(1);
+    expect(verdict.denied[0]).toContain("Writes outside the project");
   }
 });

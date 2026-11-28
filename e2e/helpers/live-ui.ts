@@ -123,7 +123,7 @@ export function bashCommandsOf(dataDir: string, threadId: string): string[] {
 
 export type GuardedBashFacts = {
   /** `approved-card`: one Ask card for the expected command was approved. `no-card`: the SDK never asked (an owner allow rule) and the command still ran once. */
-  path: "approved-card" | "no-card" | "invalid";
+  path: "approved-card" | "no-card";
   approved: number;
   denied: string[];
   errors: string[];
@@ -142,6 +142,6 @@ export function judgeGuardedBash(verdict: CardVerdict, bashCommands: string[], c
   if (verdict.denied.length > 0) violations.push("an unexpected approval card was denied");
   if (verdict.approved > 1) violations.push("more than one approval");
   if (bashCommands.length !== 1 || bashCommands[0] !== command) violations.push("the Bash tool calls are not exactly the expected command");
-  const path = verdict.approved === 1 ? "approved-card" : verdict.approved === 0 ? "no-card" : "invalid";
+  const path = verdict.approved >= 1 ? "approved-card" : "no-card";
   return { path, approved: verdict.approved, denied: verdict.denied, errors: verdict.errors, bashCommands, violations };
 }
