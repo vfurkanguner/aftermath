@@ -191,6 +191,9 @@ export const accountServiceLayer = (
 
       const rows = new Map<string, AccountRow>();
       for (const row of yield* withDb(Accounts.all())) rows.set(row.id, row);
+      // Accounts of a kind this build does not know: never listed or usable, but their config
+      // dirs stay sandbox-denied and cannot become another account's dir.
+      const foreignDirs = yield* withDb(Accounts.foreignConfigDirs());
       const defaults = new Map<AccountKind, string>();
       for (const kind of ACCOUNT_KINDS) {
         const stored = yield* withDb(Settings.get(defaultAccountKey(kind)));
@@ -317,7 +320,7 @@ export const accountServiceLayer = (
           const dir = canonical(p);
           if (dir === null) return yield* Effect.fail(refuse);
           const home = homedir();
-          const overlapping = [join(home, CLAUDE_HOME_DIR), config.dataDir];
+          const overlapping = [join(home, CLAUDE_HOME_DIR), config.dataDir, ...foreignDirs];
           for (const row of rows.values()) {
             if (row.id !== self && row.configDir !== null) overlapping.push(row.configDir);
           }
@@ -561,7 +564,7 @@ export const accountServiceLayer = (
       );
 
       const configDirs: AccountServiceShape["configDirs"] = () =>
-        [...rows.values()].flatMap((row) => (row.configDir === null ? [] : [row.configDir]));
+        [...[...rows.values()].flatMap((row) => (row.configDir === null ? [] : [row.configDir])), ...foreignDirs];
 
       const terminalCommand: AccountServiceShape["terminalCommand"] = (id, action) =>
         Effect.map(liveRowOf(id), (row) => {

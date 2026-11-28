@@ -10,9 +10,15 @@ import { SqlClient, SqlSchema } from "effect/sql";
 
 const SqlBool = Schema.Number;
 
+/**
+ * `kind` is read as any string: a row of a kind this build does not know (an account a newer build
+ * added, e.g. Codex) must never fail the boot. `all()` returns the known kinds only;
+ * `foreignConfigDirs()` keeps the others' config dirs, which stay denied to sandboxed turns and
+ * unusable as another account's dir.
+ */
 const StoredAccount = Schema.Struct({
   id: Schema.String,
-  kind: Schema.Literals(ACCOUNT_KINDS),
+  kind: Schema.String,
   name: Schema.String,
   configDir: Schema.NullOr(Schema.String),
   managed: SqlBool,
@@ -43,7 +49,9 @@ const COLUMNS = `id, kind, name, config_dir AS configDir, managed, share_setup A
   status_at AS statusAt, credential_warning AS credentialWarning, created_at AS createdAt,
   removed_at AS removedAt`;
 
-const toRow = (stored: typeof StoredAccount.Type): AccountRow => ({
+const isKnownKind = (kind: string): kind is AccountKind => (ACCOUNT_KINDS as ReadonlyArray<string>).includes(kind);
+
+const toRow = (stored: typeof StoredAccount.Type & { readonly kind: AccountKind }): AccountRow => ({
   ...stored,
   managed: stored.managed !== 0,
   shareSetup: stored.shareSetup !== 0,
@@ -59,8 +67,24 @@ const allRows = SqlSchema.findAll({
     ),
 });
 
-/** Every account, removed ones included, in creation order. */
-export const all = () => allRows(undefined).pipe(Effect.map((rows) => rows.map(toRow)), Effect.orDie);
+/** Every account of a known kind, removed ones included, in creation order. */
+export const all = () =>
+  allRows(undefined).pipe(
+    Effect.map((rows) =>
+      rows.flatMap((row) => {
+        const kind = row.kind;
+        return isKnownKind(kind) ? [toRow({ ...row, kind })] : [];
+      }),
+    ),
+    Effect.orDie,
+  );
+
+/** The config dirs of accounts of a kind this build does not know (removed ones included). */
+export const foreignConfigDirs = () =>
+  allRows(undefined).pipe(
+    Effect.map((rows) => rows.flatMap((row) => (isKnownKind(row.kind) || row.configDir === null ? [] : [row.configDir]))),
+    Effect.orDie,
+  );
 
 /** Fails with the SQL error on a unique violation (a live name or a config dir taken). */
 export const insert = (a: {
