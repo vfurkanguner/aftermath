@@ -1,0 +1,156 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { _electron } from "@playwright/test";
+import {
+  ASAR_REL,
+  PROBE_APP,
+  PROBE_BINARY,
+  PROBE_HIDING_PROOF,
+  probeHidingProof,
+  sha256File,
+  stockElectron,
+  type HidingProof,
+} from "./target";
+
+/*
+ * The hiding proof (owner ruling, Task 6). The packaged target refuses to launch until this has
+ * passed for the current probe asar. Two stages, so no window can appear even if hiding fails:
+ *
+ * 1. Guarded: a stock-Electron lock holder (`lock-holder/`) holds the probe's single-instance lock
+ *    on a temp HOME, so the probe quits at `requestSingleInstanceLock()` before any window. The
+ *    probe's bootstrap must have installed the hider AND redirected the main's ESM `electron`
+ *    import to the hiding subclass (the hider's own status report says so), and the holder must
+ *    have seen the refused launch (so the real main ran with that binding).
+ * 2. Only then, a real launch: from the main process, the window exists, `isVisible()` is false and
+ *    the requested options were recorded; the WindowServer lists no on-screen window of the pid,
+ *    checked at once and again after a settle.
+ */
+
+const here = dirname(fileURLToPath(import.meta.url));
+const LOCK_HOLDER_APP = join(here, "lock-holder");
+const HIDER_REPORT_ENV = "PROBE_HIDER_REPORT";
+const HOLD_TIMEOUT_MS = 20_000;
+const PROBE_EXIT_TIMEOUT_MS = 20_000;
+const WINDOW_TIMEOUT_MS = 20_000;
+const SETTLE_MS = 1_500;
+const POLL_MS = 50;
+const HOLDING = "HOLDING";
+const SECOND_INSTANCE = "SECOND-INSTANCE";
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function waitFor(check: () => boolean, ms: number, what: string): Promise<void> {
+  const t0 = Date.now();
+  while (!check()) {
+    if (Date.now() - t0 > ms) throw new Error(`hiding proof: timed out waiting for ${what}`);
+    await sleep(POLL_MS);
+  }
+}
+
+const exited = (child: ChildProcess): boolean => child.exitCode !== null || child.signalCode !== null;
+
+async function stop(child: ChildProcess): Promise<void> {
+  if (exited(child)) return;
+  child.kill("SIGTERM");
+  const t0 = Date.now();
+  while (!exited(child) && Date.now() - t0 < PROBE_EXIT_TIMEOUT_MS) await sleep(POLL_MS);
+  if (!exited(child)) child.kill("SIGKILL");
+}
+
+/** The JXA on-screen check (imported lazily: packaged.ts imports launch.ts, which imports target.ts). */
+async function onScreen(pid: number): Promise<{ windows: number; onscreen: number }> {
+  const { onScreenWindowsOf } = await import("./packaged");
+  return onScreenWindowsOf(pid);
+}
+
+export type HiderReport = { installed: boolean; redirected: number; windows: number };
+
+/** Stage 1: the probe under the lock holder; resolves with the hider's report. Never shows a window. */
+export async function guardedHiderCheck(home: string, scratch: string): Promise<{ report: HiderReport; refused: boolean }> {
+  const reportFile = join(scratch, "hider-report.json");
+  let holderOut = "";
+  const holder = spawn(stockElectron(), [LOCK_HOLDER_APP], {
+    env: { PATH: process.env.PATH ?? "", HOME: home, TMPDIR: process.env.TMPDIR ?? tmpdir() },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  holder.stdout!.on("data", (c: Buffer) => (holderOut += c.toString("utf8")));
+  try {
+    await waitFor(() => holderOut.includes(HOLDING) || exited(holder), HOLD_TIMEOUT_MS, "the lock holder");
+    if (!holderOut.includes(HOLDING)) throw new Error("hiding proof: the lock holder did not get the lock");
+    const probe = spawn(PROBE_BINARY, [], {
+      env: { ...(process.env as Record<string, string>), HOME: home, [HIDER_REPORT_ENV]: reportFile },
+      stdio: ["ignore", "ignore", "ignore"],
+    });
+    try {
+      await waitFor(() => exited(probe), PROBE_EXIT_TIMEOUT_MS, "the guarded probe to quit at the lock");
+    } finally {
+      await stop(probe);
+    }
+    await waitFor(() => holderOut.includes(SECOND_INSTANCE), HOLD_TIMEOUT_MS, "the holder to see the refused launch").catch(
+      () => undefined,
+    );
+    const report = existsSync(reportFile)
+      ? (JSON.parse(readFileSync(reportFile, "utf8")) as HiderReport)
+      : { installed: false, redirected: 0, windows: 0 };
+    return { report, refused: holderOut.includes(SECOND_INSTANCE) };
+  } finally {
+    await stop(holder);
+  }
+}
+
+/** Runs both stages for the current probe and writes the proof; throws (and writes nothing) on any failure. */
+export async function proveProbeHiding(): Promise<HidingProof> {
+  const existing = probeHidingProof();
+  if (existing !== undefined) return existing;
+  rmSync(PROBE_HIDING_PROOF, { force: true });
+  const probeAsarSha256 = sha256File(join(PROBE_APP, ASAR_REL));
+  const scratch = mkdtempSync(join(tmpdir(), "aftermath-hiding-proof-"));
+  try {
+    const guardedHome = join(scratch, "guarded-home");
+    mkdirSync(guardedHome, { recursive: true });
+    const guarded = await guardedHiderCheck(guardedHome, scratch);
+    if (!guarded.report.installed || guarded.report.redirected < 1 || guarded.report.windows !== 0 || !guarded.refused) {
+      throw new Error(`hiding proof: the guarded stage failed (${JSON.stringify(guarded)}); no unguarded launch made`);
+    }
+
+    const home = join(scratch, "home");
+    mkdirSync(home, { recursive: true });
+    const app = await _electron.launch({
+      executablePath: PROBE_BINARY,
+      args: [],
+      env: { ...(process.env as Record<string, string>), HOME: home },
+      timeout: WINDOW_TIMEOUT_MS,
+    });
+    try {
+      await app.firstWindow({ timeout: WINDOW_TIMEOUT_MS });
+      const pid = app.process().pid!;
+      const read = () =>
+        app.evaluate(({ BrowserWindow }) => {
+          const w = BrowserWindow.getAllWindows()[0];
+          const requested = (globalThis as unknown as { __aftermathRequested?: unknown[] }).__aftermathRequested;
+          return { exists: w !== undefined, visible: w?.isVisible() ?? true, requested: Array.isArray(requested) ? requested.length : 0 };
+        });
+      const first = { ...(await read()), ...(await onScreen(pid)) };
+      await sleep(SETTLE_MS);
+      const settled = { ...(await read()), ...(await onScreen(pid)) };
+      const ok = [first, settled].every((s) => s.exists && !s.visible && s.requested > 0 && s.onscreen === 0);
+      if (!ok) throw new Error(`hiding proof: the launch was not hidden (${JSON.stringify({ first, settled })})`);
+      const proof: HidingProof = {
+        probeAsarSha256,
+        provenAt: new Date().toISOString(),
+        visible: settled.visible,
+        onscreen: Math.max(first.onscreen, settled.onscreen),
+        requested: settled.requested,
+      };
+      writeFileSync(PROBE_HIDING_PROOF, JSON.stringify({ ...proof, guarded }, null, 2) + "\n");
+      return proof;
+    } finally {
+      await app.close().catch(() => undefined);
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}

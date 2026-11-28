@@ -34,6 +34,7 @@ export const HIDE_WINDOW_PRELOAD = join(here, "hide-window.cjs");
 /**
  * Written only by the hiding proof (`e2e/helpers/probe-proof.ts`): the probe asar sha256 for which
  * a guarded launch showed the window hidden (not visible, no on-screen window of the pid).
+ * `global-setup` runs the proof after building the probe.
  */
 export const PROBE_HIDING_PROOF = join(PROBE_DIR, "hiding-proof.json");
 export const PROBE_UNPROVEN =
@@ -83,7 +84,8 @@ export function appEntry(t: Target = target()): AppEntry {
     case "packaged":
       // The owner's rule is absolute: no packaged launch until hiding is proven for this probe.
       if (probeHidingProof() === undefined) throw new Error(PROBE_UNPROVEN);
-      return { executablePath: PROBE_BINARY, args: ["-r", HIDE_WINDOW_PRELOAD] };
+      // No args: the probe's own bootstrap entry loads hide-window.cjs (a packaged app ignores -r).
+      return { executablePath: PROBE_BINARY, args: [] };
   }
 }
 
@@ -93,7 +95,9 @@ export function appEntry(t: Target = target()): AppEntry {
  */
 export function webIndexUrl(t: Target = target()): string {
   if (t === "dev") return pathToFileURL(join(WEB_DIST, "index.html")).href;
-  return pathToFileURL(join(SHIPPED_ASAR, "apps/web/dist/index.html")).href;
+  // The probe loads the web bundle from its own asar (byte-identical to the shipped one's).
+  const asar = t === "packaged" ? join(PROBE_APP, ASAR_REL) : SHIPPED_ASAR;
+  return pathToFileURL(join(asar, "apps/web/dist/index.html")).href;
 }
 
 /**

@@ -116,8 +116,9 @@ const FUSE_NAMES = {
   onlyLoadAppFromAsar: "OnlyLoadAppFromAsar",
   loadBrowserProcessSpecificV8Snapshot: "LoadBrowserProcessSpecificV8Snapshot",
   grantFileProtocolExtraPrivileges: "GrantFileProtocolExtraPrivileges",
+  wasmTrapHandlers: "WasmTrapHandlers",
 };
-const ENTITLEMENTS = [
+export const ENTITLEMENTS = [
   "com.apple.security.cs.allow-jit",
   "com.apple.security.cs.allow-unsigned-executable-memory",
   "com.apple.security.cs.disable-library-validation",
@@ -445,10 +446,10 @@ const runBuilder = async () => {
     `${APP_PATH} built from the installed Electron dist; no package manager ran` +
       (attempts.length > 0 ? ` (refused by the shim: ${attempts.join("; ")})` : ""),
   );
-  return configModule.ELECTRON_FUSES;
+  return { ...configModule.ELECTRON_FUSES, ...configModule.ELECTRON_DEFAULT_FUSES };
 };
 
-const postChecks = async (stamp, expectedFuses) => {
+export const postChecks = async (stamp, expectedFuses) => {
   const appPath = abs(APP_PATH);
   if (!existsSync(appPath)) fail(`${APP_PATH} was not produced`);
   const resources = join(appPath, "Contents/Resources");
@@ -476,6 +477,11 @@ const postChecks = async (stamp, expectedFuses) => {
     const index = fuses.FuseV1Options[FUSE_NAMES[key]];
     const expected = want ? fuses.FuseState.ENABLE : fuses.FuseState.DISABLE;
     if (wire[index] !== expected) mismatches.push(`${key}=${wire[index]} (want ${expected})`);
+  }
+  // Every fuse on the wire is named by the table: a new Electron fuse must be decided, not ignored.
+  const named = new Set(Object.keys(expectedFuses).map((key) => String(fuses.FuseV1Options[FUSE_NAMES[key]])));
+  for (const index of Object.keys(wire)) {
+    if (index !== "version" && !named.has(index)) mismatches.push(`${fuses.FuseV1Options[index] ?? index} is not in the table`);
   }
   if (mismatches.length > 0) fail(`fuse wire: ${mismatches.join(", ")}`);
   ok("2 fuses", Object.entries(expectedFuses).map(([k, v]) => `${k}=${v ? "on" : "off"}`).join(" "));

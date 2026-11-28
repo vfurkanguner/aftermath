@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { extractFile } from "@electron/asar";
 import { ensureProbe } from "./probe";
+import { proveProbeHiding } from "./probe-proof";
 import { resetPhase } from "./report";
 import { currentDistHashes, repoRoot, SHIPPED_ASAR, target, type BuildStamp } from "./target";
 
@@ -43,10 +44,14 @@ function runIncludesProbeSpecs(): boolean {
   return filters.length === 0 || filters.some((a) => PROBE_SPEC.test(a));
 }
 
-export default function globalSetup(): void {
+export default async function globalSetup(): Promise<void> {
   const live = process.env.AFTERMATH_LIVE_CLAUDE === "1";
   for (const phase of live ? [...PHASES, LIVE_PHASE] : PHASES) resetPhase(phase);
   const probe = runIncludesProbeSpecs();
   if (target() !== "dev" || probe) assertPackageFresh();
-  if (probe) ensureProbe();
+  if (probe) {
+    await ensureProbe();
+    // The packaged target stays refused unless this proves the probe's windows are hidden.
+    await proveProbeHiding();
+  }
 }

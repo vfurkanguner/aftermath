@@ -38,6 +38,15 @@ export const ELECTRON_FUSES = {
   grantFileProtocolExtraPrivileges: true,
 };
 
+/**
+ * Fuses this Electron carries that electron-builder's `electronFuses` cannot set (its schema
+ * refuses unknown keys), left at Electron's default. package.mjs checks them with the table above,
+ * so every fuse on the wire is named.
+ */
+export const ELECTRON_DEFAULT_FUSES = {
+  wasmTrapHandlers: true,
+};
+
 /** @type {import("electron-builder").Configuration} */
 export default {
   appId: APP_ID,

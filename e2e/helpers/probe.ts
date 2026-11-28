@@ -1,14 +1,30 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { APP_PATH, ASAR_REL, PROBE_APP, repoRoot, sha256File } from "./target";
+import { createPackageWithOptions, extractAll, getRawHeader, listPackage, statFile } from "@electron/asar";
+import { APP_PATH, ASAR_REL, HIDE_WINDOW_PRELOAD, PROBE_APP, PROBE_DIR, repoRoot, sha256File } from "./target";
 
 const FRAMEWORK_REL = "Contents/Frameworks/Electron Framework.framework";
 const CODESIGN = "/usr/bin/codesign";
 const DITTO = "/usr/bin/ditto";
 const AD_HOC = "-";
 const MAX_BUFFER = 64 * 1024 * 1024;
+const PLIST_BUDDY = "/usr/libexec/PlistBuddy";
+const INFO_PLIST_REL = "Contents/Info.plist";
+const UNPACKED_SUFFIX = ".unpacked";
+/** The asar header hash electron-builder writes and the integrity fuse checks. */
+const INTEGRITY_KEY = ":ElectronAsarIntegrity:Resources/app.asar:hash";
+/** What the probe's asar adds (probe-only test instrumentation; the shipped app never has them). */
+export const PROBE_BOOTSTRAP_SOURCE = join(dirname(HIDE_WINDOW_PRELOAD), "probe-bootstrap.cjs");
+export const PROBE_BOOTSTRAP_NAME = "aftermath-probe-bootstrap.cjs";
+export const PROBE_HIDER_NAME = "aftermath-probe-hide-window.cjs";
+/** The shipped `.app`'s asarUnpack patterns (electron-builder.config.mjs), re-applied on re-pack. */
+const UNPACK_GLOB = "{**/node_modules/node-pty/**,**/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/**}";
+/** Which shipped asar and which instrumentation the probe was built from. */
+const PROBE_SOURCE = join(PROBE_DIR, "probe-source.json");
+const PERMISSION_BITS = 0o777;
 
 /** The signed entitlements plist of `path`, or `null` when it has none. Never reads the owner's keychain. */
 function entitlementsOf(path: string): string | null {
@@ -48,18 +64,81 @@ function flipInspectFuse(app: string): void {
   });
 }
 
+const sha256 = (data: string | Buffer): string => createHash("sha256").update(data).digest("hex");
+
+/** sha256 of the asar header string: Info.plist's `ElectronAsarIntegrity` value. */
+export const asarHeaderHash = (asar: string): string => sha256(getRawHeader(asar).headerString);
+
+/** Every file path the asar flags unpacked, sorted. */
+const unpackedFiles = (asar: string): string[] =>
+  listPackage(asar, { isPack: false })
+    .filter((p) => {
+      try {
+        const st = statFile(asar, p.replace(/^\//, ""), false) as { unpacked?: boolean; files?: unknown };
+        return st.unpacked === true && st.files === undefined;
+      } catch {
+        return false;
+      }
+    })
+    .sort();
+
+type ProbeSource = { shippedAsarSha256: string; bootstrapSha256: string; hiderSha256: string };
+
+const probeSource = (shippedAsar: string): ProbeSource => ({
+  shippedAsarSha256: sha256File(shippedAsar),
+  bootstrapSha256: sha256File(PROBE_BOOTSTRAP_SOURCE),
+  hiderSha256: sha256File(HIDE_WINDOW_PRELOAD),
+});
+
 /**
- * Builds (or reuses) the probe: the shipped `.app` with exactly one change, the
- * `EnableNodeCliInspectArguments` fuse on, so Playwright can attach. Everything else, the asar
- * included, is byte-identical. Returns the probe's path.
+ * Re-packs the probe's asar: the shipped asar's files, plus the bootstrap and the hider, with
+ * package.json `main` pointing at the bootstrap (the original kept as `aftermathProbe.main`).
+ * Unpacked files stay unpacked, with their modes; then Info.plist's integrity hash is updated.
  */
-export function ensureProbe(appPath: string = APP_PATH, probePath: string = PROBE_APP): string {
+function repackWithBootstrap(shippedAsar: string, probePath: string, scratch: string): void {
+  const probeAsar = join(probePath, ASAR_REL);
+  const tree = join(scratch, "app");
+  extractAll(shippedAsar, tree);
+  // extractAll drops the exec bit: give every unpacked file its shipped mode before packing (the
+  // header's `executable` flag and the unpacked copy both come from the tree).
+  for (const rel of unpackedFiles(shippedAsar)) {
+    chmodSync(join(tree, rel), statSync(join(shippedAsar + UNPACKED_SUFFIX, rel)).mode & PERMISSION_BITS);
+  }
+  copyFileSync(PROBE_BOOTSTRAP_SOURCE, join(tree, PROBE_BOOTSTRAP_NAME));
+  copyFileSync(HIDE_WINDOW_PRELOAD, join(tree, PROBE_HIDER_NAME));
+  const manifestPath = join(tree, "package.json");
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
+  manifest.aftermathProbe = { main: manifest.main };
+  manifest.main = PROBE_BOOTSTRAP_NAME;
+  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+  rmSync(probeAsar, { force: true });
+  rmSync(probeAsar + UNPACKED_SUFFIX, { recursive: true, force: true });
+}
+
+/**
+ * Builds (or reuses) the probe: the shipped `.app` with exactly two changes, both test
+ * instrumentation (owner ruling, Task 6):
+ * 1. the `EnableNodeCliInspectArguments` fuse on, so Playwright can attach;
+ * 2. a probe-only entry: the asar's package.json `main` is `probe-bootstrap.cjs`, which loads
+ *    `hide-window.cjs` and then the real main (a packaged app ignores `-r`, so this is how the
+ *    harness hides its windows). The asar is re-packed with those two files added and Info.plist's
+ *    `ElectronAsarIntegrity` hash updated, so the integrity fuse still holds.
+ * Every shipped file is byte-identical inside the probe's asar. Reused only when built from the
+ * same shipped asar and the same bootstrap and hider. Returns the probe's path.
+ */
+export async function ensureProbe(appPath: string = APP_PATH, probePath: string = PROBE_APP): Promise<string> {
   const shipped = join(appPath, ASAR_REL);
   if (!existsSync(shipped)) throw new Error(`no packaged app at ${appPath}: run vp run package`);
-  const shippedSha = sha256File(shipped);
+  const want = probeSource(shipped);
   const probeAsar = join(probePath, ASAR_REL);
-  if (existsSync(probeAsar) && sha256File(probeAsar) === shippedSha) return probePath;
+  try {
+    const have = JSON.parse(readFileSync(PROBE_SOURCE, "utf8")) as ProbeSource;
+    if (existsSync(probeAsar) && JSON.stringify(have) === JSON.stringify(want)) return probePath;
+  } catch {
+    // no record: build
+  }
 
+  rmSync(PROBE_SOURCE, { force: true });
   rmSync(probePath, { recursive: true, force: true });
   mkdirSync(dirname(probePath), { recursive: true });
   execFileSync(DITTO, [appPath, probePath], { stdio: "ignore" });
@@ -69,14 +148,32 @@ export function ensureProbe(appPath: string = APP_PATH, probePath: string = PROB
     const frameworkPath = join(probePath, FRAMEWORK_REL);
     const frameworkPlist = entitlementsOf(frameworkPath);
     const appPlist = entitlementsOf(probePath);
+
+    repackWithBootstrap(shipped, probePath, scratch);
+    await createPackageWithOptions(join(scratch, "app"), probeAsar, { unpack: UNPACK_GLOB });
+    const wantUnpacked = unpackedFiles(shipped);
+    const gotUnpacked = unpackedFiles(probeAsar);
+    if (JSON.stringify(gotUnpacked) !== JSON.stringify(wantUnpacked)) {
+      throw new Error(`probe asar unpacks ${gotUnpacked.length} files, the shipped one ${wantUnpacked.length}`);
+    }
+    for (const rel of wantUnpacked) {
+      const from = statSync(join(shipped + UNPACKED_SUFFIX, rel)).mode & PERMISSION_BITS;
+      const to = statSync(join(probeAsar + UNPACKED_SUFFIX, rel)).mode & PERMISSION_BITS;
+      if (from !== to) throw new Error(`probe unpacked ${rel} has mode 0o${to.toString(8)}, shipped 0o${from.toString(8)}`);
+    }
+    execFileSync(PLIST_BUDDY, ["-c", `Set ${INTEGRITY_KEY} ${asarHeaderHash(probeAsar)}`, join(probePath, INFO_PLIST_REL)], {
+      stdio: "ignore",
+    });
+
     flipInspectFuse(probePath);
-    // The flip rewrote the framework's binary: sign it again, then the bundle that seals it.
+    // The flip rewrote the framework's binary: sign it again, then the bundle that seals it
+    // (Info.plist and the re-packed asar included).
     resign(frameworkPath, frameworkPlist, scratch, "framework");
     resign(probePath, appPlist, scratch, "app");
-    execFileSync(CODESIGN, ["--verify", "--strict", probePath], { stdio: "ignore" });
+    execFileSync(CODESIGN, ["--verify", "--deep", "--strict", probePath], { stdio: "ignore" });
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
-  if (sha256File(probeAsar) !== shippedSha) throw new Error("probe asar differs from the shipped asar");
+  writeFileSync(PROBE_SOURCE, JSON.stringify(want, null, 2) + "\n");
   return probePath;
 }

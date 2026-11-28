@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Locator, type Page } from "@playwright/test";
@@ -8,7 +8,7 @@ import { makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
 import { seedMediaRepo } from "./helpers/media";
 import { launchPerf } from "./helpers/perf";
 import { addProject, makeGitRepo } from "./helpers/project";
-import { artifactDirOf, createReporter } from "./helpers/report";
+import { createReporter, mergePerf } from "./helpers/report";
 import { LONG_THREAD_SEED, onlyProjectId, replyHeading, seedLongThread } from "./helpers/seed";
 
 /*
@@ -569,24 +569,21 @@ async function crossSwitch(t: string, reshow: boolean): Promise<void> {
 test("minors-virtualize-switch-no-hitch", () => crossSwitch("minors-virtualize-switch-no-hitch", false));
 test("minors-virtualize-switch-after-reshow", () => crossSwitch("minors-virtualize-switch-after-reshow", true));
 
-/** Merges this test's metrics into `artifacts/phase-8/perf.json`. */
+/** Merges this test's metrics into `artifacts/phase-8/perf.json` (the shared `mergePerf`). */
 function writePerf(
   test: string,
   values: Record<string, number>,
   budgets: Record<string, Required<Budget>>,
   measured: Record<string, number>,
 ): void {
-  const file = join(artifactDirOf(PHASE), "perf.json");
-  mkdirSync(dirname(file), { recursive: true });
-  const before = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>) : {};
-  before[test] = {
-    recordedAt: new Date().toISOString(),
-    metrics: Object.fromEntries(
-      Object.entries(budgets).map(([k, b]) => [k, { value: values[k], budget: b.max, ok: (values[k] ?? Infinity) <= b.max, hard: b.hard }]),
+  mergePerf(
+    PHASE,
+    test,
+    Object.fromEntries(
+      Object.entries(budgets).map(([k, b]) => [k, { value: values[k] ?? null, budget: b.max, ok: (values[k] ?? Infinity) <= b.max, hard: b.hard }]),
     ),
     measured,
-  };
-  writeFileSync(file, JSON.stringify(before, null, 2) + "\n");
+  );
 }
 
 // ---------------------------------------------------------------- the follow guard lets go

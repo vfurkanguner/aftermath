@@ -4,6 +4,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -90,4 +91,33 @@ export function createReporter(phase: string) {
   }
 
   return { screenshot, evidence, record, hasScreenshot, writeReport, artifactDir };
+}
+
+/** One metric in a phase's `perf.json`: `compare.mjs` normalises it to a `{ test, metric, … }` row. */
+export type PerfMetric = { value: number | null; budget: number | null; ok: boolean; hard: boolean; informational?: true };
+type PerfTestEntry = { recordedAt: string; metrics: Record<string, PerfMetric>; measured: Record<string, unknown> };
+
+/**
+ * The ONE writer of `artifacts/<phase>/perf.json` (phase 8: the minors and packaged specs share
+ * it). Shape: `{ [test]: { recordedAt, metrics: { [metric]: PerfMetric }, measured } }`. It merges
+ * by test and then by metric key into whatever the file holds (never replaces the file), and
+ * writes through a temp file + rename so a reader never sees half a file.
+ */
+export function mergePerf(phase: string, test: string, metrics: Record<string, PerfMetric>, measured: Record<string, unknown> = {}): void {
+  const file = join(artifactDirOf(phase), "perf.json");
+  mkdirSync(dirname(file), { recursive: true });
+  const before = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as unknown) : {};
+  if (typeof before !== "object" || before === null || Array.isArray(before)) {
+    throw new Error(`${phase}/perf.json is not the per-test object shape`);
+  }
+  const all = before as Record<string, PerfTestEntry>;
+  const old = all[test];
+  all[test] = {
+    recordedAt: new Date().toISOString(),
+    metrics: { ...(old?.metrics ?? {}), ...metrics },
+    measured: { ...(old?.measured ?? {}), ...measured },
+  };
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(all, null, 2) + "\n");
+  renameSync(tmp, file);
 }
