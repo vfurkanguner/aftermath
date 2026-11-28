@@ -14,13 +14,13 @@
   },
   "rounds": [
     {
-      "reconnectMs": 2016.10009765625,
-      "bannerVisibleMs": 2000.6000000238419,
+      "reconnectMs": 2016.60009765625,
+      "bannerVisibleMs": 2000.4000000953674,
       "catchUp": {
-        "durationMs": 7004,
+        "durationMs": 7004.200000047684,
         "frames": 839,
         "frameP50Ms": 8.300000000000182,
-        "frameP95Ms": 9.899999999999636,
+        "frameP95Ms": 9.600000000000364,
         "droppedFramePct": 0,
         "longTasks50": 0,
         "longTasks100": 0,
@@ -32,8 +32,8 @@
         "keyToFrameP95Ms": null,
         "keystrokes": 0,
         "rafAlive": true,
-        "mainBusyMs": 379.92199999999985,
-        "mainBusyPct": 5.410761080169191,
+        "mainBusyMs": 503.4430000000001,
+        "mainBusyPct": 7.169101731626074,
         "observed": [
           "longtask",
           "long-animation-frame"
@@ -59,55 +59,10 @@
       ]
     },
     {
-      "reconnectMs": 2033.89990234375,
-      "bannerVisibleMs": 2017.5,
+      "reconnectMs": 2015.7998046875,
+      "bannerVisibleMs": 1996,
       "catchUp": {
-        "durationMs": 7022.399999976158,
-        "frames": 840,
-        "frameP50Ms": 8.300000000000182,
-        "frameP95Ms": 10,
-        "droppedFramePct": 0,
-        "longTasks50": 0,
-        "longTasks100": 0,
-        "longTaskMaxMs": 0,
-        "longTaskTotalMs": 0,
-        "loafMaxBlockingMs": 0,
-        "typingLatencyP95Ms": null,
-        "typingLatencyMaxMs": null,
-        "keyToFrameP95Ms": null,
-        "keystrokes": 0,
-        "rafAlive": true,
-        "mainBusyMs": 483.43800000000005,
-        "mainBusyPct": 6.866236791320221,
-        "observed": [
-          "longtask",
-          "long-animation-frame"
-        ]
-      },
-      "perPanel": [
-        {
-          "interrupted": 1,
-          "duplicatedBlocks": 0
-        },
-        {
-          "interrupted": 1,
-          "duplicatedBlocks": 0
-        },
-        {
-          "interrupted": 1,
-          "duplicatedBlocks": 0
-        },
-        {
-          "interrupted": 1,
-          "duplicatedBlocks": 0
-        }
-      ]
-    },
-    {
-      "reconnectMs": 2016.5,
-      "bannerVisibleMs": 1998.8999999761581,
-      "catchUp": {
-        "durationMs": 7003.299999952316,
+        "durationMs": 6999.899999976158,
         "frames": 838,
         "frameP50Ms": 8.300000000000182,
         "frameP95Ms": 10,
@@ -122,8 +77,53 @@
         "keyToFrameP95Ms": null,
         "keystrokes": 0,
         "rafAlive": true,
-        "mainBusyMs": 471.31999999999994,
-        "mainBusyPct": 6.712239027075687,
+        "mainBusyMs": 547.6479999999999,
+        "mainBusyPct": 7.799698065939264,
+        "observed": [
+          "longtask",
+          "long-animation-frame"
+        ]
+      },
+      "perPanel": [
+        {
+          "interrupted": 1,
+          "duplicatedBlocks": 0
+        },
+        {
+          "interrupted": 1,
+          "duplicatedBlocks": 0
+        },
+        {
+          "interrupted": 1,
+          "duplicatedBlocks": 0
+        },
+        {
+          "interrupted": 1,
+          "duplicatedBlocks": 0
+        }
+      ]
+    },
+    {
+      "reconnectMs": 2016.300048828125,
+      "bannerVisibleMs": 2000.7000000476837,
+      "catchUp": {
+        "durationMs": 7006.400000095367,
+        "frames": 840,
+        "frameP50Ms": 8.300000000000182,
+        "frameP95Ms": 10,
+        "droppedFramePct": 0,
+        "longTasks50": 0,
+        "longTasks100": 0,
+        "longTaskMaxMs": 0,
+        "longTaskTotalMs": 0,
+        "loafMaxBlockingMs": 0,
+        "typingLatencyP95Ms": null,
+        "typingLatencyMaxMs": null,
+        "keyToFrameP95Ms": null,
+        "keystrokes": 0,
+        "rafAlive": true,
+        "mainBusyMs": 480.28000000000003,
+        "mainBusyPct": 6.837601970335984,
         "observed": [
           "longtask",
           "long-animation-frame"
@@ -150,10 +150,10 @@
     }
   ],
   "metrics": {
-    "reconnectMs": 2016.5,
+    "reconnectMs": 2016.300048828125,
     "catchUpLongTaskMaxMs": 0,
     "catchUpLongTasks100": 0,
-    "catchUpMainBusyPct": 6.712239027075687,
+    "catchUpMainBusyPct": 7.169101731626074,
     "duplicatedBlocks": 0
   }
 }

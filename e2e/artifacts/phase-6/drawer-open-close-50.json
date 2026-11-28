@@ -7,23 +7,23 @@
     "renderer": {
       "jsEventListeners": 1960,
       "nodes": 2605,
-      "heapUsed": 31020764
+      "heapUsed": 31080548
     },
-    "serverHeap": 11886716
+    "serverHeap": 12079372
   },
   "after": {
     "renderer": {
       "jsEventListeners": 1960,
       "nodes": 2605,
-      "heapUsed": 31894536
+      "heapUsed": 31954112
     },
-    "serverHeap": 12675380
+    "serverHeap": 13088776
   },
   "growth": {
     "listeners": 0,
     "nodes": 0,
-    "heapBytes": 873772,
-    "serverHeapBytes": 788664
+    "heapBytes": 873564,
+    "serverHeapBytes": 1009404
   },
   "grantsBefore": {
     "server": 2,
@@ -50,9 +50,9 @@
       "running": 0,
       "snapshot": {
         "count": 6,
-        "p50Ms": 1.1010829999995622,
-        "p95Ms": 3.2890840000000026,
-        "maxMs": 3.2890840000000026
+        "p50Ms": 1.2154579999996713,
+        "p95Ms": 1.7141249999995125,
+        "maxMs": 1.7141249999995125
       }
     },
     "renderer": {
@@ -72,73 +72,73 @@
   },
   "host": {
     "before": {
-      "at": "2026-11-28T05:58:27.169Z",
+      "at": "2026-11-28T14:37:41.181Z",
       "loadAvg": [
-        2.76,
-        4.09,
-        4.53
+        4.9,
+        5.7,
+        5.94
       ],
       "top": [
         {
-          "cpuPct": 157,
+          "cpuPct": 190.1,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 39.6,
+          "cpuPct": 45.9,
           "name": "WindowServer"
         },
         {
-          "cpuPct": 7.3,
+          "cpuPct": 20,
+          "name": "Brave Browser Helper"
+        },
+        {
+          "cpuPct": 13,
           "name": "Electron Helper (Renderer)"
         },
         {
-          "cpuPct": 6.5,
-          "name": "Electron Helper"
-        },
-        {
-          "cpuPct": 5.5,
-          "name": "sysmond"
+          "cpuPct": 6.7,
+          "name": "Brave Browser Helper (Renderer)"
         }
       ],
       "power": {
-        "source": "AC Power",
-        "batteryPct": 100,
-        "charging": "charged"
+        "source": "Battery Power",
+        "batteryPct": 71,
+        "charging": "discharging"
       }
     },
     "after": {
-      "at": "2026-11-28T05:58:41.130Z",
+      "at": "2026-11-28T14:37:55.344Z",
       "loadAvg": [
-        3.2,
-        4.12,
-        4.53
+        4.17,
+        5.5,
+        5.86
       ],
       "top": [
         {
-          "cpuPct": 169.8,
+          "cpuPct": 177,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 38.4,
+          "cpuPct": 55,
           "name": "Electron Helper (Renderer)"
         },
         {
-          "cpuPct": 18.9,
-          "name": "Electron"
-        },
-        {
-          "cpuPct": 7.5,
-          "name": "Electron Helper"
-        },
-        {
-          "cpuPct": 6.9,
+          "cpuPct": 45.7,
           "name": "WindowServer"
+        },
+        {
+          "cpuPct": 19.8,
+          "name": "Brave Browser Helper"
+        },
+        {
+          "cpuPct": 13.5,
+          "name": "Electron"
         }
       ],
       "power": {
-        "source": "AC Power",
-        "batteryPct": 100,
-        "charging": "charged"
+        "source": "Battery Power",
+        "batteryPct": 71,
+        "charging": "discharging"
       }
     }
   }

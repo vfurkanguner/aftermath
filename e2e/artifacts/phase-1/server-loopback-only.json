@@ -1,6 +1,6 @@
 {
-  "port": 61920,
+  "port": 55644,
   "lsofListenLines": [
-    "Electron  70267  vfg   29u  IPv4 0x44352187516b1f11      0t0  TCP 127.0.0.1:61920 (LISTEN)"
+    "Electron  64029  vfg   29u  IPv4 0x5e4392a81b3e8309      0t0  TCP 127.0.0.1:55644 (LISTEN)"
   ]
 }

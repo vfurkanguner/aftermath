@@ -6,7 +6,7 @@
     "journalSizeLimit": 67108864,
     "walCheckpoints": 0
   },
-  "walAfterTurnBytes": 387312,
-  "walTruncatedMs": 29909,
+  "walAfterTurnBytes": 412032,
+  "walTruncatedMs": 29918,
   "walCheckpoints": 1
 }

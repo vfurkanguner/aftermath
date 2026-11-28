@@ -1,0 +1,131 @@
+{
+  "minors-virtualize-switch-no-hitch": {
+    "recordedAt": "2026-11-28T14:47:13.963Z",
+    "metrics": {
+      "VIRTUALIZE_SWITCH_LONG_TASK_MAX_MS": {
+        "value": 0,
+        "budget": 200,
+        "ok": true,
+        "hard": true
+      },
+      "VIRTUALIZE_SWITCH_SCROLL_JUMP_PX": {
+        "value": 0,
+        "budget": 4,
+        "ok": true,
+        "hard": true
+      },
+      "VIRTUALIZE_SWITCH_FINISHED_REMOUNTS": {
+        "value": 0,
+        "budget": 0,
+        "ok": true,
+        "hard": true
+      },
+      "VIRTUALIZE_SWITCH_FLIP_NEWLY_RENDERED_TURNS": {
+        "value": 1,
+        "budget": 1,
+        "ok": true,
+        "hard": true
+      }
+    },
+    "measured": {
+      "followMaxMovePx": 0,
+      "mountedAtFlip": 6,
+      "runningRemounts": 0,
+      "newlyRenderedDetail": "[{\"index\":39,\"frame\":1,\"viewports\":0,\"promoted\":true,\"running\":true}]"
+    }
+  },
+  "minors-virtualize-switch-after-reshow": {
+    "recordedAt": "2026-11-28T14:47:24.034Z",
+    "metrics": {
+      "VIRTUALIZE_SWITCH_LONG_TASK_MAX_MS": {
+        "value": 0,
+        "budget": 200,
+        "ok": true,
+        "hard": true
+      },
+      "VIRTUALIZE_SWITCH_SCROLL_JUMP_PX": {
+        "value": 0,
+        "budget": 4,
+        "ok": true,
+        "hard": true
+      },
+      "VIRTUALIZE_SWITCH_FINISHED_REMOUNTS": {
+        "value": 0,
+        "budget": 0,
+        "ok": true,
+        "hard": true
+      },
+      "VIRTUALIZE_SWITCH_FLIP_NEWLY_RENDERED_TURNS_AFTER_RESHOW": {
+        "value": 1,
+        "budget": 3,
+        "ok": true,
+        "hard": true
+      }
+    },
+    "measured": {
+      "followMaxMovePx": 0,
+      "mountedAtFlip": 6,
+      "runningRemounts": 0,
+      "newlyRenderedDetail": "[{\"index\":39,\"frame\":1,\"viewports\":0,\"promoted\":true,\"running\":true}]"
+    }
+  },
+  "bundle-layout": {
+    "recordedAt": "2026-11-28T14:48:10.272Z",
+    "metrics": {
+      "APP_SIZE_BYTES": {
+        "value": 686256128,
+        "budget": null,
+        "ok": true,
+        "hard": false,
+        "informational": true
+      }
+    },
+    "measured": {}
+  },
+  "hard-kill-no-orphans": {
+    "recordedAt": "2026-11-28T14:48:35.593Z",
+    "metrics": {
+      "HARD_KILL_REAP_MS": {
+        "value": 116,
+        "budget": 5000,
+        "ok": true,
+        "hard": true
+      }
+    },
+    "measured": {
+      "survivorsAfterObserveMs": 0
+    }
+  },
+  "packaged-startup": {
+    "recordedAt": "2026-11-28T14:48:49.118Z",
+    "metrics": {
+      "PACKAGED_CONNECTED_MAX_MS": {
+        "value": 570.900146484375,
+        "budget": 1500,
+        "ok": true,
+        "hard": false
+      },
+      "PACKAGED_FCP_MAX_MS": {
+        "value": 584.300048828125,
+        "budget": 900,
+        "ok": true,
+        "hard": false
+      },
+      "PACKAGED_COLD_CONNECTED_MAX_MS": {
+        "value": 552.199951171875,
+        "budget": 3000,
+        "ok": true,
+        "hard": false
+      },
+      "PACKAGED_VS_PAYLOAD_CONNECTED_RATIO": {
+        "value": 1.2697957684280432,
+        "budget": 1.5,
+        "ok": true,
+        "hard": false
+      }
+    },
+    "measured": {
+      "payloadLaunchToConnectedMs": 449.5999755859375
+    }
+  }
+}

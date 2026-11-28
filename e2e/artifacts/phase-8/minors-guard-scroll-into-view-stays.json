@@ -1,0 +1,13 @@
+{
+  "test": "minors-guard-scroll-into-view-stays",
+  "target": {
+    "index": 35,
+    "word": "Reply 036"
+  },
+  "held": {
+    "first": 3860,
+    "min": 3860,
+    "client": 656,
+    "running": true
+  }
+}

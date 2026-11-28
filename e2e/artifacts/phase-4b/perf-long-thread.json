@@ -16,186 +16,186 @@
     {
       "colds": [
         {
-          "coldOpenMs": 159.5,
+          "coldOpenMs": 373.89999997615814,
           "viewsHeldBefore": 0
         },
         {
-          "coldOpenMs": 162.10000002384186,
+          "coldOpenMs": 381.7999999523163,
           "viewsHeldBefore": 0
         },
         {
-          "coldOpenMs": 160.80000007152557,
+          "coldOpenMs": 381.7000000476837,
           "viewsHeldBefore": 0
         }
       ]
     },
     {
       "reference": {
-        "usedBytes": 28451848,
-        "totalBytes": 29900800,
-        "nodes": 161,
+        "usedBytes": 29108424,
+        "totalBytes": 30425088,
+        "nodes": 162,
         "documents": 1,
         "jsEventListeners": 479
       },
       "opens": [
         {
-          "openMs": 25.799999952316284,
-          "openHeapDeltaMb": 1.2691993713378906,
+          "openMs": 27.399999976158142,
+          "openHeapDeltaMb": 0.862091064453125,
           "openDomNodes": 1252,
-          "closeHeapDeltaMb": 0.5465507507324219
+          "closeHeapDeltaMb": 0.1535797119140625
         },
         {
-          "openMs": 24.399999976158142,
-          "openHeapDeltaMb": 1.3963050842285156,
+          "openMs": 30.399999976158142,
+          "openHeapDeltaMb": 1.0379409790039062,
           "openDomNodes": 1252,
-          "closeHeapDeltaMb": 0.7070999145507812
+          "closeHeapDeltaMb": 0.281341552734375
         },
         {
-          "openMs": 25.399999976158142,
-          "openHeapDeltaMb": 1.6519889831542969,
+          "openMs": 27.600000023841858,
+          "openHeapDeltaMb": 1.2088241577148438,
           "openDomNodes": 1252,
-          "closeHeapDeltaMb": 0.9058189392089844
+          "closeHeapDeltaMb": 0.4971351623535156
         },
         {
-          "openMs": 30.199999928474426,
-          "openHeapDeltaMb": 1.673248291015625,
+          "openMs": 31.199999928474426,
+          "openHeapDeltaMb": 1.3107109069824219,
           "openDomNodes": 1252,
-          "closeHeapDeltaMb": 0.9542694091796875
+          "closeHeapDeltaMb": 0.5510940551757812
         },
         {
-          "openMs": 34.199999928474426,
-          "openHeapDeltaMb": 1.7622795104980469,
+          "openMs": 29,
+          "openHeapDeltaMb": 1.3347702026367188,
           "openDomNodes": 1252,
-          "closeHeapDeltaMb": 1.0364532470703125
+          "closeHeapDeltaMb": 0.63018798828125
         },
         {
-          "openMs": 24.899999976158142,
-          "openHeapDeltaMb": 1.8137550354003906,
+          "openMs": 27.09999990463257,
+          "openHeapDeltaMb": 1.4464111328125,
           "openDomNodes": 1252,
-          "closeHeapDeltaMb": 1.0985984802246094
+          "closeHeapDeltaMb": 0.6920166015625
         },
         {
-          "openMs": 24.600000023841858,
-          "openHeapDeltaMb": 2.262317657470703,
+          "openMs": 32.90000009536743,
+          "openHeapDeltaMb": 1.8280067443847656,
           "openDomNodes": 1252,
-          "closeHeapDeltaMb": 1.6131668090820312
+          "closeHeapDeltaMb": 1.2096099853515625
         },
         {
-          "openMs": 32.299999952316284,
-          "openHeapDeltaMb": 2.387126922607422,
+          "openMs": 35.39999997615814,
+          "openHeapDeltaMb": 2.0144729614257812,
           "openDomNodes": 1252,
-          "closeHeapDeltaMb": 1.6661567687988281
+          "closeHeapDeltaMb": 1.2482261657714844
         },
         {
-          "openMs": 31.100000023841858,
-          "openHeapDeltaMb": 2.4756736755371094,
+          "openMs": 34.700000047683716,
+          "openHeapDeltaMb": 2.0307350158691406,
           "openDomNodes": 1252,
-          "closeHeapDeltaMb": 1.728912353515625
+          "closeHeapDeltaMb": 1.3106193542480469
         },
         {
-          "openMs": 24.200000047683716,
-          "openHeapDeltaMb": 2.4474639892578125,
+          "openMs": 31.699999928474426,
+          "openHeapDeltaMb": 2.0867156982421875,
           "openDomNodes": 1252,
-          "closeHeapDeltaMb": 1.7417411804199219
+          "closeHeapDeltaMb": 1.3301620483398438
         },
         {
-          "openMs": 25.300000071525574,
-          "openHeapDeltaMb": 2.5285987854003906,
+          "openMs": 39.60000002384186,
+          "openHeapDeltaMb": 2.078533172607422,
           "openDomNodes": 1252,
-          "closeHeapDeltaMb": 1.7845115661621094
+          "closeHeapDeltaMb": 1.3612403869628906
         },
         {
-          "openMs": 23.5,
-          "openHeapDeltaMb": 2.5170936584472656,
+          "openMs": 36,
+          "openHeapDeltaMb": 2.14556884765625,
           "openDomNodes": 1252,
-          "closeHeapDeltaMb": 1.8142814636230469
+          "closeHeapDeltaMb": 1.38665771484375
         },
         {
-          "openMs": 29.299999952316284,
-          "openHeapDeltaMb": 2.5729904174804688,
+          "openMs": 28,
+          "openHeapDeltaMb": 2.118328094482422,
           "openDomNodes": 1252,
-          "closeHeapDeltaMb": 1.8128013610839844
+          "closeHeapDeltaMb": 1.3974151611328125
         },
         {
-          "openMs": 23.799999952316284,
-          "openHeapDeltaMb": 2.5311050415039062,
+          "openMs": 27.299999952316284,
+          "openHeapDeltaMb": 2.20953369140625,
           "openDomNodes": 1252,
-          "closeHeapDeltaMb": 1.8224525451660156
+          "closeHeapDeltaMb": 1.4452781677246094
         },
         {
-          "openMs": 23.699999928474426,
-          "openHeapDeltaMb": 2.583160400390625,
+          "openMs": 34,
+          "openHeapDeltaMb": 2.180828094482422,
           "openDomNodes": 1252,
-          "closeHeapDeltaMb": 1.8356056213378906
+          "closeHeapDeltaMb": 1.4603157043457031
         },
         {
-          "openMs": 24.600000023841858,
-          "openHeapDeltaMb": 2.6016464233398438,
+          "openMs": 31.700000047683716,
+          "openHeapDeltaMb": 2.229644775390625,
           "openDomNodes": 1252,
-          "closeHeapDeltaMb": 1.8931732177734375
+          "closeHeapDeltaMb": 1.4687957763671875
         },
         {
-          "openMs": 23.799999952316284,
-          "openHeapDeltaMb": 2.6614227294921875,
+          "openMs": 27.700000047683716,
+          "openHeapDeltaMb": 2.2149581909179688,
           "openDomNodes": 1252,
-          "closeHeapDeltaMb": 1.9042205810546875
+          "closeHeapDeltaMb": 1.49951171875
         },
         {
-          "openMs": 24.299999952316284,
-          "openHeapDeltaMb": 2.625274658203125,
+          "openMs": 28.699999928474426,
+          "openHeapDeltaMb": 2.260967254638672,
           "openDomNodes": 1252,
-          "closeHeapDeltaMb": 1.9123916625976562
+          "closeHeapDeltaMb": 1.4993705749511719
         },
         {
-          "openMs": 24.399999976158142,
-          "openHeapDeltaMb": 2.6710968017578125,
+          "openMs": 28.5,
+          "openHeapDeltaMb": 2.2250633239746094,
           "openDomNodes": 1252,
-          "closeHeapDeltaMb": 1.923553466796875
+          "closeHeapDeltaMb": 1.5172958374023438
         },
         {
-          "openMs": 33.5,
-          "openHeapDeltaMb": 2.642253875732422,
+          "openMs": 40.10000002384186,
+          "openHeapDeltaMb": 2.2924232482910156,
           "openDomNodes": 1252,
-          "closeHeapDeltaMb": 1.9282608032226562
+          "closeHeapDeltaMb": 1.525970458984375
         }
       ],
       "closeHeapDeltaSeriesMb": [
-        0.5465507507324219,
-        0.7070999145507812,
-        0.9058189392089844,
-        0.9542694091796875,
-        1.0364532470703125,
-        1.0985984802246094,
-        1.6131668090820312,
-        1.6661567687988281,
-        1.728912353515625,
-        1.7417411804199219,
-        1.7845115661621094,
-        1.8142814636230469,
-        1.8128013610839844,
-        1.8224525451660156,
-        1.8356056213378906,
-        1.8931732177734375,
-        1.9042205810546875,
-        1.9123916625976562,
-        1.923553466796875,
-        1.9282608032226562
+        0.1535797119140625,
+        0.281341552734375,
+        0.4971351623535156,
+        0.5510940551757812,
+        0.63018798828125,
+        0.6920166015625,
+        1.2096099853515625,
+        1.2482261657714844,
+        1.3106193542480469,
+        1.3301620483398438,
+        1.3612403869628906,
+        1.38665771484375,
+        1.3974151611328125,
+        1.4452781677246094,
+        1.4603157043457031,
+        1.4687957763671875,
+        1.49951171875,
+        1.4993705749511719,
+        1.5172958374023438,
+        1.525970458984375
       ]
     },
     {
       "throttleRate": 4,
       "throttledOpenMs": [
-        104.09999990463257,
-        77.80000007152557,
-        101.19999992847443
+        119,
+        84.60000002384186,
+        100.10000002384186
       ]
     },
     {
       "frame": {
-        "durationMs": 9305.899999976158,
-        "frames": 1111,
+        "durationMs": 9351.299999952316,
+        "frames": 1113,
         "frameP50Ms": 8.299999999999272,
-        "frameP95Ms": 10,
+        "frameP95Ms": 9.200000000000728,
         "droppedFramePct": 0,
         "longTasks50": 0,
         "longTasks100": 0,
@@ -207,8 +207,8 @@
         "keyToFrameP95Ms": null,
         "keystrokes": 0,
         "rafAlive": true,
-        "mainBusyMs": 2073.338,
-        "mainBusyPct": 22.279822478269832,
+        "mainBusyMs": 2136.0570000000002,
+        "mainBusyPct": 22.842353469687556,
         "observed": [
           "longtask",
           "long-animation-frame"
@@ -218,10 +218,10 @@
     },
     {
       "frame": {
-        "durationMs": 9334.799999952316,
-        "frames": 1115,
-        "frameP50Ms": 8.299999999999272,
-        "frameP95Ms": 10,
+        "durationMs": 9347.5,
+        "frames": 1121,
+        "frameP50Ms": 8.30000000000291,
+        "frameP95Ms": 9.19999999999709,
         "droppedFramePct": 0,
         "longTasks50": 0,
         "longTasks100": 0,
@@ -233,8 +233,8 @@
         "keyToFrameP95Ms": null,
         "keystrokes": 0,
         "rafAlive": true,
-        "mainBusyMs": 1793.133,
-        "mainBusyPct": 19.2091207097009,
+        "mainBusyMs": 1872.1799999999994,
+        "mainBusyPct": 20.02867076758491,
         "observed": [
           "longtask",
           "long-animation-frame"
@@ -244,10 +244,10 @@
     },
     {
       "frame": {
-        "durationMs": 9334.899999976158,
-        "frames": 1118,
-        "frameP50Ms": 8.299999999995634,
-        "frameP95Ms": 10,
+        "durationMs": 9337,
+        "frames": 1117,
+        "frameP50Ms": 8.30000000000291,
+        "frameP95Ms": 9.19999999999709,
         "droppedFramePct": 0,
         "longTasks50": 0,
         "longTasks100": 0,
@@ -259,8 +259,8 @@
         "keyToFrameP95Ms": null,
         "keystrokes": 0,
         "rafAlive": true,
-        "mainBusyMs": 1886.3390000000004,
-        "mainBusyPct": 20.207383046468824,
+        "mainBusyMs": 1863.0590000000007,
+        "mainBusyPct": 19.953507550605128,
         "observed": [
           "longtask",
           "long-animation-frame"
@@ -272,15 +272,15 @@
       "replays": {
         "timing": {
           "count": 28,
-          "p50Ms": 0.05849999999918509,
-          "p95Ms": 0.08670800000072632,
-          "maxMs": 75.26037400000013
+          "p50Ms": 0.06662500000129512,
+          "p95Ms": 0.11945900000137044,
+          "maxMs": 77.99124799999998
         },
         "pages": {
           "count": 41,
-          "p50Ms": 0.0703750000011496,
-          "p95Ms": 5.91112499999997,
-          "maxMs": 7.574208999999996
+          "p50Ms": 0.08066600000165636,
+          "p95Ms": 6.192791999999997,
+          "maxMs": 7.7151250000000005
         },
         "lastRows": 0,
         "lastEvents": 0
@@ -288,18 +288,18 @@
     }
   ],
   "metrics": {
-    "coldOpenMs": 160.80000007152557,
-    "openMs": 24.75,
-    "throttledOpenMs": 101.19999992847443,
-    "openHeapDeltaMb": 2.4963836669921875,
+    "coldOpenMs": 381.7000000476837,
+    "openMs": 30.799999952316284,
+    "throttledOpenMs": 100.10000002384186,
+    "openHeapDeltaMb": 2.0826244354248047,
     "openDomNodes": 1252,
-    "closeHeapDeltaMb": 1.7631263732910156,
-    "closeHeapDriftMb": 0.18651962280273438,
+    "closeHeapDeltaMb": 1.3457012176513672,
+    "closeHeapDriftMb": 0.19580841064453125,
     "scrollLongTasks50": 0,
-    "scrollFrameP95Ms": 10,
-    "scrollMainBusyPct": 20.207383046468824,
-    "replayMsP95": 0.08670800000072632,
-    "replayPageMsMax": 7.574208999999996,
+    "scrollFrameP95Ms": 9.19999999999709,
+    "scrollMainBusyPct": 20.02867076758491,
+    "replayMsP95": 0.11945900000137044,
+    "replayPageMsMax": 7.7151250000000005,
     "replayEvents": 0,
     "grantMountsAfterClose": 0,
     "seededRows": 69491,

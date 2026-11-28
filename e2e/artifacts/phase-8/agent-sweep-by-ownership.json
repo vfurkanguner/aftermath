@@ -1,0 +1,15 @@
+{
+  "target": "payload",
+  "exactStartOrphan": {
+    "pid": 7470,
+    "recordedOffsetMs": 0,
+    "killed": true
+  },
+  "shiftedStartOrphan": {
+    "pid": 7486,
+    "recordedOffsetMs": -5000,
+    "alive": true
+  },
+  "sweepLogged": true,
+  "recordAfterBoot": []
+}

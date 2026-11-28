@@ -2,7 +2,7 @@
   {
     "test": "perf-usage-10k",
     "metric": "queryMaxMs",
-    "value": 12.060582999999951,
+    "value": 13.758125000000007,
     "budget": 50,
     "hard": true,
     "ok": true,
@@ -11,7 +11,7 @@
   {
     "test": "perf-usage-10k",
     "metric": "openMedianMs",
-    "value": 17.799999952316284,
+    "value": 19.800000071525574,
     "budget": 500,
     "hard": true,
     "ok": true,
@@ -47,7 +47,7 @@
   {
     "test": "usage-panel-open-close-20",
     "metric": "heapGrowthBytes",
-    "value": 1393896,
+    "value": 1393820,
     "budget": 4194304,
     "hard": true,
     "ok": true,
@@ -83,7 +83,7 @@
   {
     "test": "perf-usage-does-not-slow-chat",
     "metric": "appendP95Ms",
-    "value": 0.8779169999979786,
+    "value": 0.5521250000019791,
     "budget": 5,
     "hard": false,
     "ok": true,

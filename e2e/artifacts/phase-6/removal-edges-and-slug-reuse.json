@@ -1,0 +1,18 @@
+{
+  "refusedBeforeDelete": {
+    "reason": "unsafe-input",
+    "stateAfter": "active",
+    "treeIntact": true,
+    "removedOnceFixed": true
+  },
+  "staleOrphan": {
+    "listedAs": "missing",
+    "branchDeleted": true
+  },
+  "slugReuse": {
+    "samePath": true,
+    "sameBranch": true,
+    "state": "active",
+    "run": "review"
+  }
+}

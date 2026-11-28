@@ -16,77 +16,77 @@
     {
       "fresh": [
         {
-          "serverReadyMs": 260,
-          "serverReadyLineMs": 267,
-          "fcpMs": 518.60009765625,
-          "connectedMs": 495.800048828125
+          "serverReadyMs": 252,
+          "serverReadyLineMs": 258,
+          "fcpMs": 494.5,
+          "connectedMs": 476.60009765625
         },
         {
-          "serverReadyMs": 196,
-          "serverReadyLineMs": 202,
-          "fcpMs": 447,
-          "connectedMs": 426.39990234375
+          "serverReadyMs": 236,
+          "serverReadyLineMs": 242,
+          "fcpMs": 498.60009765625,
+          "connectedMs": 473.400146484375
         },
         {
-          "serverReadyMs": 199,
-          "serverReadyLineMs": 205,
-          "fcpMs": 434.89990234375,
-          "connectedMs": 421.099853515625
+          "serverReadyMs": 223,
+          "serverReadyLineMs": 229,
+          "fcpMs": 469.699951171875,
+          "connectedMs": 448.599853515625
         },
         {
-          "serverReadyMs": 201,
-          "serverReadyLineMs": 207,
-          "fcpMs": 436.39990234375,
-          "connectedMs": 417
+          "serverReadyMs": 225,
+          "serverReadyLineMs": 232,
+          "fcpMs": 464.800048828125,
+          "connectedMs": 444.60009765625
         },
         {
-          "serverReadyMs": 206,
-          "serverReadyLineMs": 213,
-          "fcpMs": 452.800048828125,
-          "connectedMs": 434.400146484375
+          "serverReadyMs": 217,
+          "serverReadyLineMs": 224,
+          "fcpMs": 472.60009765625,
+          "connectedMs": 450.60009765625
         },
         {
-          "serverReadyMs": 208,
-          "serverReadyLineMs": 215,
-          "fcpMs": 459.39990234375,
-          "connectedMs": 438.39990234375
+          "serverReadyMs": 222,
+          "serverReadyLineMs": 228,
+          "fcpMs": 457.300048828125,
+          "connectedMs": 441.400146484375
         },
         {
-          "serverReadyMs": 205,
-          "serverReadyLineMs": 211,
-          "fcpMs": 445.39990234375,
-          "connectedMs": 428.89990234375
+          "serverReadyMs": 227,
+          "serverReadyLineMs": 234,
+          "fcpMs": 472.89990234375,
+          "connectedMs": 454.39990234375
         }
       ],
       "discarded": 1,
       "seeded": [
         {
-          "serverReadyMs": 199,
-          "serverReadyLineMs": 205,
-          "fcpMs": 441.300048828125,
-          "connectedMs": 429.60009765625
+          "serverReadyMs": 221,
+          "serverReadyLineMs": 227,
+          "fcpMs": 453,
+          "connectedMs": 440.10009765625
         },
         {
-          "serverReadyMs": 229,
-          "serverReadyLineMs": 235,
-          "fcpMs": 471.60009765625,
-          "connectedMs": 461.400146484375
+          "serverReadyMs": 214,
+          "serverReadyLineMs": 220,
+          "fcpMs": 446.199951171875,
+          "connectedMs": 437.099853515625
         },
         {
-          "serverReadyMs": 193,
-          "serverReadyLineMs": 199,
-          "fcpMs": 425.89990234375,
-          "connectedMs": 410.39990234375
+          "serverReadyMs": 222,
+          "serverReadyLineMs": 228,
+          "fcpMs": 448.10009765625,
+          "connectedMs": 440.400146484375
         }
       ]
     }
   ],
   "metrics": {
-    "launchToServerReadyMs": 203,
-    "launchToFcpMs": 446.199951171875,
-    "launchToConnectedMs": 427.64990234375,
-    "launchToConnectedSeededMs": 429.60009765625,
-    "mainChunkBytes": 2125144,
+    "launchToServerReadyMs": 224,
+    "launchToFcpMs": 471.1500244140625,
+    "launchToConnectedMs": 449.5999755859375,
+    "launchToConnectedSeededMs": 440.10009765625,
+    "mainChunkBytes": 2129328,
     "seededRows": 69491
   }
 }

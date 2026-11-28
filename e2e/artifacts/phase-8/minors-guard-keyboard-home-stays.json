@@ -1,0 +1,11 @@
+{
+  "test": "minors-guard-keyboard-home-stays",
+  "released": "keydown",
+  "focused": true,
+  "held": {
+    "first": 30535,
+    "min": 30535,
+    "client": 656,
+    "running": true
+  }
+}

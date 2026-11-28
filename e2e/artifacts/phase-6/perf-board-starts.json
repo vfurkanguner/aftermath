@@ -3,81 +3,81 @@
   "repoFiles": 2000,
   "cards": 204,
   "maxRunning": 4,
-  "runningAfterMs": 5118,
+  "runningAfterMs": 5113,
   "cardWorktrees": 4,
   "serverStats": {
-    "loopDelayMaxMs": 12.754943,
-    "loopDelayP99Ms": 12.287999
+    "loopDelayMaxMs": 12.959743,
+    "loopDelayP99Ms": 12.279807
   },
   "host": {
     "before": {
-      "at": "2026-11-28T05:58:49.622Z",
+      "at": "2026-11-28T14:38:03.766Z",
       "loadAvg": [
-        3.09,
-        4.06,
-        4.51
+        4.52,
+        5.53,
+        5.87
       ],
       "top": [
         {
-          "cpuPct": 202.7,
+          "cpuPct": 133.6,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 34.5,
-          "name": "Electron Helper (Renderer)"
-        },
-        {
-          "cpuPct": 4.6,
-          "name": "esbuild"
-        },
-        {
-          "cpuPct": 4.1,
+          "cpuPct": 47.1,
           "name": "WindowServer"
         },
         {
-          "cpuPct": 3.9,
+          "cpuPct": 41.5,
+          "name": "Electron Helper (Renderer)"
+        },
+        {
+          "cpuPct": 21.9,
+          "name": "Brave Browser Helper"
+        },
+        {
+          "cpuPct": 9.7,
           "name": "Electron Helper"
         }
       ],
       "power": {
-        "source": "AC Power",
-        "batteryPct": 100,
-        "charging": "charged"
+        "source": "Battery Power",
+        "batteryPct": 71,
+        "charging": "discharging"
       }
     },
     "after": {
-      "at": "2026-11-28T05:58:56.799Z",
+      "at": "2026-11-28T14:38:11.060Z",
       "loadAvg": [
-        3.24,
-        4.08,
-        4.51
+        4.55,
+        5.52,
+        5.86
       ],
       "top": [
         {
-          "cpuPct": 153.3,
+          "cpuPct": 75.6,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 38,
+          "cpuPct": 46.9,
           "name": "WindowServer"
         },
         {
-          "cpuPct": 23.4,
+          "cpuPct": 22.8,
+          "name": "Brave Browser Helper"
+        },
+        {
+          "cpuPct": 16.6,
+          "name": "Electron"
+        },
+        {
+          "cpuPct": 13.4,
           "name": "fseventsd"
-        },
-        {
-          "cpuPct": 9.4,
-          "name": "Electron Helper (Renderer)"
-        },
-        {
-          "cpuPct": 9.2,
-          "name": "Electron Helper"
         }
       ],
       "power": {
-        "source": "AC Power",
-        "batteryPct": 100,
-        "charging": "charged"
+        "source": "Battery Power",
+        "batteryPct": 71,
+        "charging": "discharging"
       }
     }
   }

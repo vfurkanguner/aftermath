@@ -1,0 +1,57 @@
+{
+  "test": "minors-virtualize-switch-after-reshow",
+  "reshowFirst": true,
+  "note": "A thread runs one turn at a time and the turn count includes the running one, so the running turn is born in the flip commit: a running turn that exists before the flip is unreachable. runningRemounts therefore proves its stability after the flip (asserted, not budgeted); finishedRemounts proves the turns mounted BEFORE the flip keep their nodes (budgeted).",
+  "probe": {
+    "runningRemounts": 0,
+    "finishedRemounts": 0,
+    "runningSeen": true,
+    "textShrinks": 0,
+    "textRewrites": 0,
+    "finalText": "2211 chars",
+    "samples": 489,
+    "flipFrameShiftPx": 0,
+    "followMaxMovePx": 0,
+    "newlyRenderedAtFlip": 1,
+    "newlyRenderedDetail": "[{\"index\":39,\"frame\":1,\"viewports\":0,\"promoted\":true,\"running\":true}]",
+    "mountedAtFlip": 6,
+    "switchedAt": 4874.600000023842,
+    "longTaskMaxMs": 0,
+    "longTasksInWindow": 0
+  },
+  "persisted": {
+    "rows": 5485,
+    "gaps": 0,
+    "textChars": 2211
+  },
+  "metrics": {
+    "VIRTUALIZE_SWITCH_LONG_TASK_MAX_MS": 0,
+    "VIRTUALIZE_SWITCH_SCROLL_JUMP_PX": 0,
+    "VIRTUALIZE_SWITCH_FINISHED_REMOUNTS": 0,
+    "VIRTUALIZE_SWITCH_FLIP_NEWLY_RENDERED_TURNS_AFTER_RESHOW": 1
+  },
+  "measured": {
+    "followMaxMovePx": 0,
+    "mountedAtFlip": 6,
+    "runningRemounts": 0,
+    "newlyRenderedDetail": "[{\"index\":39,\"frame\":1,\"viewports\":0,\"promoted\":true,\"running\":true}]"
+  },
+  "budgets": {
+    "VIRTUALIZE_SWITCH_LONG_TASK_MAX_MS": {
+      "max": 200,
+      "hard": true
+    },
+    "VIRTUALIZE_SWITCH_SCROLL_JUMP_PX": {
+      "max": 4,
+      "hard": true
+    },
+    "VIRTUALIZE_SWITCH_FINISHED_REMOUNTS": {
+      "max": 0,
+      "hard": true
+    },
+    "VIRTUALIZE_SWITCH_FLIP_NEWLY_RENDERED_TURNS_AFTER_RESHOW": {
+      "max": 3,
+      "hard": true
+    }
+  }
+}

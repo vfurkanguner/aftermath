@@ -1,0 +1,14 @@
+{
+  "firstLaunch": "moved",
+  "secondLaunch": "none",
+  "legacyLeftBehind": false,
+  "dbSha256BeforeOpen": "8d02864d1a6ab4acbc20de44e4ba3ad780c21f01e6e7fea127d67769896cf0ba",
+  "sameInodeAfterMove": true,
+  "sameProjectRowAfterCleanClose": true,
+  "devMarker": "dev",
+  "projectShownInSidebar": true,
+  "onscreenWindows": {
+    "first": 0,
+    "second": 0
+  }
+}

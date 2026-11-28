@@ -7,7 +7,7 @@
       "boardFrames": 0,
       "allFrames": 5,
       "rafCalls": 0,
-      "framesRan": 600,
+      "framesRan": 599,
       "rafPerSec": 0
     },
     {
@@ -21,7 +21,7 @@
       "boardFrames": 0,
       "allFrames": 5,
       "rafCalls": 0,
-      "framesRan": 601,
+      "framesRan": 600,
       "rafPerSec": 0
     }
   ],
@@ -36,73 +36,73 @@
   },
   "host": {
     "before": {
-      "at": "2026-11-28T05:57:42.738Z",
+      "at": "2026-11-28T14:36:56.522Z",
       "loadAvg": [
-        3.83,
-        4.44,
-        4.67
+        5.4,
+        5.89,
+        6.01
       ],
       "top": [
         {
-          "cpuPct": 120.7,
+          "cpuPct": 166.5,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 1.8,
+          "cpuPct": 46.5,
+          "name": "WindowServer"
+        },
+        {
+          "cpuPct": 20.5,
+          "name": "Brave Browser Helper"
+        },
+        {
+          "cpuPct": 6.3,
+          "name": "Brave Browser Helper (Renderer)"
+        },
+        {
+          "cpuPct": 3,
           "name": "claude"
-        },
-        {
-          "cpuPct": 1.6,
-          "name": "stable"
-        },
-        {
-          "cpuPct": 1.4,
-          "name": "launchd"
-        },
-        {
-          "cpuPct": 1.3,
-          "name": "WhatsApp"
         }
       ],
       "power": {
-        "source": "AC Power",
-        "batteryPct": 100,
-        "charging": "charged"
+        "source": "Battery Power",
+        "batteryPct": 72,
+        "charging": "discharging"
       }
     },
     "after": {
-      "at": "2026-11-28T05:57:57.954Z",
+      "at": "2026-11-28T14:37:11.661Z",
       "loadAvg": [
-        3.3,
-        4.29,
-        4.61
+        5.55,
+        5.89,
+        6.01
       ],
       "top": [
         {
-          "cpuPct": 209,
+          "cpuPct": 138.3,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 11.5,
-          "name": "Electron Helper"
+          "cpuPct": 59.8,
+          "name": "PerfPowerServices"
         },
         {
-          "cpuPct": 9.5,
-          "name": "Electron"
-        },
-        {
-          "cpuPct": 4.5,
-          "name": "Activity Monitor"
-        },
-        {
-          "cpuPct": 2.7,
+          "cpuPct": 43.9,
           "name": "WindowServer"
+        },
+        {
+          "cpuPct": 24,
+          "name": "Brave Browser Helper"
+        },
+        {
+          "cpuPct": 19.7,
+          "name": "runningboardd"
         }
       ],
       "power": {
-        "source": "AC Power",
-        "batteryPct": 100,
-        "charging": "charged"
+        "source": "Battery Power",
+        "batteryPct": 72,
+        "charging": "discharging"
       }
     }
   }

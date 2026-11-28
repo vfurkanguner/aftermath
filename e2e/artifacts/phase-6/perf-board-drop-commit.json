@@ -5,77 +5,7 @@
     {
       "to": "review",
       "index": 0,
-      "confirmMs": 109.69999992847443
-    },
-    {
-      "to": "todo",
-      "index": 0,
-      "confirmMs": 106.10000002384186
-    },
-    {
-      "to": "review",
-      "index": 0,
-      "confirmMs": 108.40000009536743
-    },
-    {
-      "to": "todo",
-      "index": 0,
-      "confirmMs": 106.20000004768372
-    },
-    {
-      "to": "review",
-      "index": 0,
-      "confirmMs": 105.09999990463257
-    },
-    {
-      "to": "todo",
-      "index": 0,
-      "confirmMs": 108.09999990463257
-    },
-    {
-      "to": "review",
-      "index": 0,
-      "confirmMs": 106.39999997615814
-    },
-    {
-      "to": "todo",
-      "index": 0,
       "confirmMs": 107.80000007152557
-    },
-    {
-      "to": "review",
-      "index": 0,
-      "confirmMs": 104.60000002384186
-    },
-    {
-      "to": "todo",
-      "index": 0,
-      "confirmMs": 108.89999997615814
-    },
-    {
-      "to": "review",
-      "index": 0,
-      "confirmMs": 106
-    },
-    {
-      "to": "todo",
-      "index": 0,
-      "confirmMs": 106.29999995231628
-    },
-    {
-      "to": "review",
-      "index": 0,
-      "confirmMs": 107.39999997615814
-    },
-    {
-      "to": "todo",
-      "index": 0,
-      "confirmMs": 105.29999995231628
-    },
-    {
-      "to": "review",
-      "index": 0,
-      "confirmMs": 104.10000002384186
     },
     {
       "to": "todo",
@@ -85,30 +15,100 @@
     {
       "to": "review",
       "index": 0,
-      "confirmMs": 106.60000002384186
+      "confirmMs": 108.19999992847443
     },
     {
       "to": "todo",
       "index": 0,
-      "confirmMs": 107.80000007152557
+      "confirmMs": 106.69999992847443
     },
     {
       "to": "review",
       "index": 0,
-      "confirmMs": 107.10000002384186
+      "confirmMs": 108.19999992847443
     },
     {
       "to": "todo",
       "index": 0,
-      "confirmMs": 106.10000002384186
+      "confirmMs": 106.20000004768372
+    },
+    {
+      "to": "review",
+      "index": 0,
+      "confirmMs": 104.70000004768372
+    },
+    {
+      "to": "todo",
+      "index": 0,
+      "confirmMs": 109.29999995231628
+    },
+    {
+      "to": "review",
+      "index": 0,
+      "confirmMs": 103.39999997615814
+    },
+    {
+      "to": "todo",
+      "index": 0,
+      "confirmMs": 103.89999997615814
+    },
+    {
+      "to": "review",
+      "index": 0,
+      "confirmMs": 105.70000004768372
+    },
+    {
+      "to": "todo",
+      "index": 0,
+      "confirmMs": 106.89999997615814
+    },
+    {
+      "to": "review",
+      "index": 0,
+      "confirmMs": 109.79999995231628
+    },
+    {
+      "to": "todo",
+      "index": 0,
+      "confirmMs": 103.80000007152557
+    },
+    {
+      "to": "review",
+      "index": 0,
+      "confirmMs": 107.30000007152557
+    },
+    {
+      "to": "todo",
+      "index": 0,
+      "confirmMs": 104.89999997615814
+    },
+    {
+      "to": "review",
+      "index": 0,
+      "confirmMs": 105.29999995231628
+    },
+    {
+      "to": "todo",
+      "index": 0,
+      "confirmMs": 104
+    },
+    {
+      "to": "review",
+      "index": 0,
+      "confirmMs": 105.20000004768372
+    },
+    {
+      "to": "todo",
+      "index": 0,
+      "confirmMs": 104.5
     }
   ],
-  "dropConfirmP95Ms": 108.93999997377395,
+  "dropConfirmP95Ms": 109.32499995231629,
   "serverSnapshot": {
     "count": 42,
-    "p50Ms": 1.319167000001471,
-    "p95Ms": 2.087666999999783,
-    "maxMs": 2.270792000000256
+    "p50Ms": 0.7655000000013388,
+    "p95Ms": 1.6871659999997064,
+    "maxMs": 2.1374160000013944
   },
   "rebalance": {
     "movesToRebalance": 277,
@@ -122,7 +122,7 @@
     },
     "longTaskMaxMs": 0,
     "longTasks50": 0,
-    "mainBusyMs": 18.278999999999932
+    "mainBusyMs": 32.63199999999999
   },
   "conditions": {
     "windowMode": "hidden",
@@ -133,73 +133,73 @@
   },
   "host": {
     "before": {
-      "at": "2026-11-28T05:57:00.634Z",
+      "at": "2026-11-28T14:36:14.355Z",
       "loadAvg": [
-        3.28,
-        4.49,
-        4.7
+        6.36,
+        6.12,
+        6.1
       ],
       "top": [
         {
-          "cpuPct": 167.1,
+          "cpuPct": 191.2,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 38.3,
+          "cpuPct": 46.4,
+          "name": "WindowServer"
+        },
+        {
+          "cpuPct": 29.9,
           "name": "Electron Helper (Renderer)"
         },
         {
-          "cpuPct": 4.6,
-          "name": "Electron Helper"
-        },
-        {
-          "cpuPct": 3.8,
-          "name": "node"
-        },
-        {
-          "cpuPct": 3.7,
-          "name": "WindowServer"
-        }
-      ],
-      "power": {
-        "source": "AC Power",
-        "batteryPct": 100,
-        "charging": "charged"
-      }
-    },
-    "after": {
-      "at": "2026-11-28T05:57:33.824Z",
-      "loadAvg": [
-        3.51,
-        4.4,
-        4.66
-      ],
-      "top": [
-        {
-          "cpuPct": 202.6,
-          "name": "com.apple.Virtualization.VirtualMachine"
+          "cpuPct": 21.3,
+          "name": "Brave Browser Helper"
         },
         {
           "cpuPct": 6.7,
-          "name": "Electron"
-        },
-        {
-          "cpuPct": 6.6,
-          "name": "Electron Helper"
-        },
-        {
-          "cpuPct": 5.5,
-          "name": "sysmond"
-        },
-        {
-          "cpuPct": 4.6,
-          "name": "Electron Helper (Renderer)"
+          "name": "Brave Browser Helper (Renderer)"
         }
       ],
       "power": {
-        "source": "AC Power",
-        "batteryPct": 100,
-        "charging": "charged"
+        "source": "Battery Power",
+        "batteryPct": 72,
+        "charging": "discharging"
+      }
+    },
+    "after": {
+      "at": "2026-11-28T14:36:47.609Z",
+      "loadAvg": [
+        5.17,
+        5.85,
+        6
+      ],
+      "top": [
+        {
+          "cpuPct": 135.7,
+          "name": "com.apple.Virtualization.VirtualMachine"
+        },
+        {
+          "cpuPct": 45.5,
+          "name": "WindowServer"
+        },
+        {
+          "cpuPct": 27.2,
+          "name": "node"
+        },
+        {
+          "cpuPct": 22.2,
+          "name": "Brave Browser Helper"
+        },
+        {
+          "cpuPct": 18.3,
+          "name": "Electron"
+        }
+      ],
+      "power": {
+        "source": "Battery Power",
+        "batteryPct": 72,
+        "charging": "discharging"
       }
     }
   }

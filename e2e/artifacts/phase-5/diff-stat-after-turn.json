@@ -3,7 +3,7 @@
     "+0 −0",
     "+1 −1"
   ],
-  "base": "Changes vs HEAD @d75a771",
+  "base": "Changes vs HEAD @dd69136",
   "files": [
     {
       "path": "src/app.ts",

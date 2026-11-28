@@ -1,0 +1,51 @@
+{
+  "owner": {
+    "aftermathExists": true,
+    "aftermathDevExists": false,
+    "statsUnchanged": true
+  },
+  "dataDirMode": "0o700",
+  "marker": "packaged",
+  "electronDir": true,
+  "crashpadDirExists": false,
+  "electronPathsInsideDataDir": true,
+  "applicationSupportAftermathEntries": [
+    "Aftermath"
+  ],
+  "knownMigrations": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9
+  ],
+  "migrationsAfterFirst": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9
+  ],
+  "migrationsAfterSecond": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9
+  ],
+  "migrationRowsUnchanged": true,
+  "migrationLogLinesFirst": 0,
+  "migrationLogLinesSecond": 0
+}

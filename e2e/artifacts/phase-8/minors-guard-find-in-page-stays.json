@@ -1,0 +1,14 @@
+{
+  "test": "minors-guard-find-in-page-stays",
+  "target": {
+    "index": 35,
+    "word": "Reply 036"
+  },
+  "matches": 6,
+  "held": {
+    "first": 4333,
+    "min": 4333,
+    "client": 656,
+    "running": true
+  }
+}

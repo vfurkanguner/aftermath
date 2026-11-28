@@ -1,0 +1,50 @@
+{
+  "imports": [
+    {
+      "name": "@anthropic-ai/claude-agent-sdk",
+      "entry": "@anthropic-ai/claude-agent-sdk/sdk.mjs",
+      "ok": true
+    },
+    {
+      "name": "zod",
+      "entry": "zod/index.js",
+      "ok": true
+    },
+    {
+      "name": "@anthropic-ai/sdk",
+      "entry": "@anthropic-ai/sdk/index.mjs",
+      "ok": true
+    },
+    {
+      "name": "@modelcontextprotocol/sdk",
+      "entry": "@modelcontextprotocol/sdk/dist/esm/client/index.js",
+      "ok": true
+    },
+    {
+      "name": "file-type",
+      "entry": "file-type/source/index.js",
+      "ok": true
+    },
+    {
+      "name": "ws",
+      "entry": "ws/wrapper.mjs",
+      "ok": true
+    },
+    {
+      "name": "node-pty",
+      "entry": "node-pty/./lib/index.js",
+      "ok": true
+    }
+  ],
+  "versions": [
+    "@anthropic-ai/claude-agent-sdk@0.3.332",
+    "zod@4.6.7",
+    "@anthropic-ai/sdk@1.14.0",
+    "@modelcontextprotocol/sdk@1.32.2",
+    "file-type@22.3.0",
+    "ws@8.23.1",
+    "node-pty@1.1.0"
+  ],
+  "claudeVersion": "2.1.332 (Claude Code)",
+  "claudeExitCode": 0
+}

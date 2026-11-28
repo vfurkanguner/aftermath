@@ -1,0 +1,36 @@
+{
+  "connected": true,
+  "hidden": {
+    "visible": false,
+    "windows": 1,
+    "onscreen": 0,
+    "dockVisible": false,
+    "applicationType": "UIElement"
+  },
+  "sdkAgentLogged": true,
+  "scriptedLogged": false,
+  "diagnosticsGlobal": "undefined",
+  "getDiagnosticsRefused": true,
+  "getDiagnosticsTag": "NotFound",
+  "requestedShow": null,
+  "requestedBackgroundThrottling": null,
+  "backgroundThrottlingNow": false,
+  "backgroundThrottlingNowNote": "forced off by the harness (hide-window.cjs), not by the app",
+  "pageUrlIsShippedIndex": true,
+  "markerServerRequests": 0,
+  "overrideDirCreated": false,
+  "dbUnderHomeLibrary": true,
+  "secondInstanceWithNodeOptions": {
+    "exitCode": 0,
+    "refusedAtLock": true
+  },
+  "canaryRan": false,
+  "onscreenAfterSecondInstance": 0,
+  "serverAppEnvKeys": [
+    "AFTERMATH_VERSION"
+  ],
+  "testClaudeApiLogged": false,
+  "accountCliStandInRan": false,
+  "accountCliCheck": "skipped: account RPCs not wired yet (phase 9 T5)",
+  "keychainLookups": []
+}

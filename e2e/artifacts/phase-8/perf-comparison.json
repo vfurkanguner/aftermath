@@ -1,0 +1,1734 @@
+{
+  "rows": [
+    {
+      "phase": "phase-4b",
+      "test": "boot-recovers-open-turn",
+      "metric": "launchToConnectedSeededMs",
+      "value": 442.89990234375,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "boot-recovers-open-turn",
+      "metric": "launchToServerReadyMs",
+      "value": 219,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "boot-recovers-open-turn",
+      "metric": "seededRows",
+      "value": 69491,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-four-streams",
+      "metric": "appendP95Ms",
+      "value": 0.29679200000100536,
+      "budget": 5,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-four-streams",
+      "metric": "droppedFramePct",
+      "value": 0.30651812642333803,
+      "budget": 5,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-four-streams",
+      "metric": "durationMs",
+      "value": 16247,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-four-streams",
+      "metric": "frameP50Ms",
+      "value": 8.30000000000291,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-four-streams",
+      "metric": "frameP95Ms",
+      "value": 9.19999999999709,
+      "budget": 10.375000000000227,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-four-streams",
+      "metric": "frames",
+      "value": 1943,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-four-streams",
+      "metric": "idleFrameP50Ms",
+      "value": 8.299999999999955,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-four-streams",
+      "metric": "keyToFrameP95Ms",
+      "value": 7.900000047680805,
+      "budget": 33,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-four-streams",
+      "metric": "keystrokes",
+      "value": 121,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-four-streams",
+      "metric": "loafMaxBlockingMs",
+      "value": 0,
+      "budget": 50,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-four-streams",
+      "metric": "longTaskMaxMs",
+      "value": 0,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-four-streams",
+      "metric": "longTaskTotalMs",
+      "value": 0,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-four-streams",
+      "metric": "longTasks100",
+      "value": 0,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-four-streams",
+      "metric": "longTasks50",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-four-streams",
+      "metric": "mainBusyMs",
+      "value": 6092.798999999999,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-four-streams",
+      "metric": "mainBusyPct",
+      "value": 36.80438896843677,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-four-streams",
+      "metric": "rendererCpuPct",
+      "value": 4.92157817373684,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-four-streams",
+      "metric": "rendererHeapAfterMb",
+      "value": 58.10973358154297,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-four-streams",
+      "metric": "rowsPerTurn",
+      "value": 345.25,
+      "budget": 503,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-four-streams",
+      "metric": "serverCpuPct",
+      "value": 4.433555011083888,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-four-streams",
+      "metric": "serverRssMaxMb",
+      "value": 131.90625,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-four-streams",
+      "metric": "typingLatencyMaxMs",
+      "value": 8,
+      "budget": 50,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-four-streams",
+      "metric": "typingLatencyP95Ms",
+      "value": 2.799999952316284,
+      "budget": 16,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-four-streams",
+      "metric": "wsFramesPerSecPerStream",
+      "value": 22.193861669675655,
+      "budget": 35,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-idle",
+      "metric": "gpuCpuPct",
+      "value": 0.12666547526856098,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-idle",
+      "metric": "idleFrameP50Ms",
+      "value": 8.300000000000182,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-idle",
+      "metric": "idleFrameP95Ms",
+      "value": 10,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-idle",
+      "metric": "idleMainBusyPct",
+      "value": 5.830991074857778,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-idle",
+      "metric": "longTasks",
+      "value": 0,
+      "budget": 0,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-idle",
+      "metric": "mainCpuPct",
+      "value": 0.015647125881212663,
+      "budget": 1,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-idle",
+      "metric": "rafCallsPerSec",
+      "value": 0,
+      "budget": 1,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-idle",
+      "metric": "rendererCpuPct",
+      "value": 0.2714655865622301,
+      "budget": 1,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-idle",
+      "metric": "serverCpuPct",
+      "value": 0.7939658594680424,
+      "budget": 1,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-long-thread",
+      "metric": "closeHeapDeltaMb",
+      "value": 1.3457012176513672,
+      "budget": 4,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-long-thread",
+      "metric": "closeHeapDriftMb",
+      "value": 0.19580841064453125,
+      "budget": 0.5,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-long-thread",
+      "metric": "coldOpenMs",
+      "value": 381.7000000476837,
+      "budget": 800,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-long-thread",
+      "metric": "grantMountsAfterClose",
+      "value": 0,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-long-thread",
+      "metric": "openDomNodes",
+      "value": 1252,
+      "budget": 1787,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-long-thread",
+      "metric": "openHeapDeltaMb",
+      "value": 2.0826244354248047,
+      "budget": 3,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-long-thread",
+      "metric": "openMs",
+      "value": 30.799999952316284,
+      "budget": 800,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-long-thread",
+      "metric": "replayEvents",
+      "value": 0,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-long-thread",
+      "metric": "replayMsP95",
+      "value": 0.11945900000137044,
+      "budget": 150,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-long-thread",
+      "metric": "replayPageMsMax",
+      "value": 7.7151250000000005,
+      "budget": 30,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-long-thread",
+      "metric": "scrollFrameP95Ms",
+      "value": 9.19999999999709,
+      "budget": 10.375000000000227,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-long-thread",
+      "metric": "scrollLongTasks50",
+      "value": 0,
+      "budget": 0,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-long-thread",
+      "metric": "scrollMainBusyPct",
+      "value": 20.02867076758491,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-long-thread",
+      "metric": "seededRows",
+      "value": 69491,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-long-thread",
+      "metric": "throttledOpenMs",
+      "value": 100.10000002384186,
+      "budget": 300,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-long-thread",
+      "metric": "wheels",
+      "value": 160,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-respawn-under-load",
+      "metric": "catchUpLongTaskMaxMs",
+      "value": 0,
+      "budget": 100,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-respawn-under-load",
+      "metric": "catchUpLongTasks100",
+      "value": 0,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-respawn-under-load",
+      "metric": "catchUpMainBusyPct",
+      "value": 7.169101731626074,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-respawn-under-load",
+      "metric": "duplicatedBlocks",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-respawn-under-load",
+      "metric": "reconnectMs",
+      "value": 2016.300048828125,
+      "budget": 4000,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-soak",
+      "metric": "domNodesGrowthPct",
+      "value": 0,
+      "budget": 5,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-soak",
+      "metric": "heapGrowthMb",
+      "value": 2.0084457397460938,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-soak",
+      "metric": "heapGrowthPct",
+      "value": 6.396750341675077,
+      "budget": 10,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-soak",
+      "metric": "listenersBaseline",
+      "value": 503,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-soak",
+      "metric": "listenersGrowth",
+      "value": 0,
+      "budget": 10.06,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-soak",
+      "metric": "longDaySegments",
+      "value": 4,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-soak",
+      "metric": "rendererClaimedThreads",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-soak",
+      "metric": "rendererConnectionRegistrationsGrowth",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-soak",
+      "metric": "rendererGrantMounts",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-soak",
+      "metric": "rendererHiddenViewBytes",
+      "value": 0,
+      "budget": 0,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-soak",
+      "metric": "rendererIdleViewBytes",
+      "value": 914468,
+      "budget": 4194304,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-soak",
+      "metric": "rendererKeptText",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-soak",
+      "metric": "rendererLiveThreads",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-soak",
+      "metric": "rendererMediaPathBytes",
+      "value": 406508,
+      "budget": 1048576,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-soak",
+      "metric": "rendererObjectUrls",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-soak",
+      "metric": "rendererProjectHeads",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-soak",
+      "metric": "rendererThreadEntries",
+      "value": 8,
+      "budget": 8,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-soak",
+      "metric": "rendererTraySlots",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-soak",
+      "metric": "serverApprovalsOpenTurns",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-soak",
+      "metric": "serverApprovalsPending",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-soak",
+      "metric": "serverHeapBaselineMb",
+      "value": 12.043048858642578,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-soak",
+      "metric": "serverHeapGrowthMb",
+      "value": 0.9458084106445312,
+      "budget": 4,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-soak",
+      "metric": "serverHubEntries",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-soak",
+      "metric": "serverHubSubscribers",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-soak",
+      "metric": "serverRssGrowthMb",
+      "value": -1.953125,
+      "budget": 30,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-soak",
+      "metric": "serverStatuses",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-soak",
+      "metric": "serverTurns",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-soak",
+      "metric": "serverUploads",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-startup",
+      "metric": "launchToConnectedMs",
+      "value": 449.5999755859375,
+      "budget": 1500,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-startup",
+      "metric": "launchToConnectedSeededMs",
+      "value": 440.10009765625,
+      "budget": 1700,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-startup",
+      "metric": "launchToFcpMs",
+      "value": 471.1500244140625,
+      "budget": 900,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-startup",
+      "metric": "launchToServerReadyMs",
+      "value": 224,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-startup",
+      "metric": "mainChunkBytes",
+      "value": 2129328,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "perf-startup",
+      "metric": "seededRows",
+      "value": 69491,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "upgrade-path-builds-index",
+      "metric": "oneTimeMigrationCostMs",
+      "value": 70,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "upgrade-path-builds-index",
+      "metric": "seededRows",
+      "value": 69491,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "upgrade-path-builds-index",
+      "metric": "steadyServerReadyMs",
+      "value": 221,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-4b",
+      "test": "upgrade-path-builds-index",
+      "metric": "upgradeServerReadyMs",
+      "value": 291,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-5",
+      "test": "diff-perf-budget",
+      "metric": "firstPaintMs",
+      "value": 512,
+      "budget": 1000,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-5",
+      "test": "diff-perf-budget",
+      "metric": "paneDomNodes",
+      "value": 4940,
+      "budget": 20000,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-5",
+      "test": "diff-perf-budget",
+      "metric": "mountedDiffHosts",
+      "value": 2,
+      "budget": 299,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-5",
+      "test": "diff-perf-budget",
+      "metric": "patchBytesPeak",
+      "value": 8908,
+      "budget": 2097152,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-5",
+      "test": "diff-perf-budget",
+      "metric": "serverLoopDelayMaxMs",
+      "value": 13.123583,
+      "budget": 50,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-5",
+      "test": "diff-perf-budget",
+      "metric": "rendererLongTaskMaxMs",
+      "value": 56,
+      "budget": 200,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-5",
+      "test": "diff-perf-budget",
+      "metric": "nodesGrowthAfterClose",
+      "value": 231,
+      "budget": 500,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-5",
+      "test": "terminal-flood-and-replay",
+      "metric": "serverLoopDelayMaxMs",
+      "value": 12.132351,
+      "budget": 50,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-5",
+      "test": "terminal-flood-and-replay",
+      "metric": "rendererLongTaskMaxMs",
+      "value": 0,
+      "budget": 200,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-5",
+      "test": "terminal-flood-and-replay",
+      "metric": "rafIntervalP95Ms",
+      "value": 10.100000000000023,
+      "budget": 50,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-5",
+      "test": "terminal-flood-and-replay",
+      "metric": "serverHeapGrowthBytes",
+      "value": -927820,
+      "budget": 33554432,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-5",
+      "test": "terminal-flood-and-replay",
+      "metric": "replayBytes",
+      "value": 262079,
+      "budget": 262144,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-5",
+      "test": "terminal-open-close-50",
+      "metric": "terminalsAfter",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-5",
+      "test": "terminal-open-close-50",
+      "metric": "pidsAlive",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-5",
+      "test": "terminal-open-close-50",
+      "metric": "xtermsAfter",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-5",
+      "test": "terminal-open-close-50",
+      "metric": "jsEventListenersGrowth",
+      "value": 0,
+      "budget": 10,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-5",
+      "test": "terminal-open-close-50",
+      "metric": "nodesGrowth",
+      "value": 0,
+      "budget": 500,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-5",
+      "test": "terminal-open-close-50",
+      "metric": "heapUsedGrowthBytes",
+      "value": 2282992,
+      "budget": 8388608,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-5",
+      "test": "terminal-open-close-50",
+      "metric": "serverHeapGrowthBytes",
+      "value": 2720072,
+      "budget": 33554432,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-5b",
+      "test": "perf-usage-10k",
+      "metric": "queryMaxMs",
+      "value": 13.758125000000007,
+      "budget": 50,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-5b",
+      "test": "perf-usage-10k",
+      "metric": "openMedianMs",
+      "value": 19.800000071525574,
+      "budget": 500,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-5b",
+      "test": "perf-usage-10k",
+      "metric": "openLongTaskMaxMs",
+      "value": 0,
+      "budget": 100,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-5b",
+      "test": "usage-panel-open-close-20",
+      "metric": "listenersGrowth",
+      "value": 0,
+      "budget": 10,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-5b",
+      "test": "usage-panel-open-close-20",
+      "metric": "nodesGrowth",
+      "value": 0,
+      "budget": 500,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-5b",
+      "test": "usage-panel-open-close-20",
+      "metric": "heapGrowthBytes",
+      "value": 1393820,
+      "budget": 4194304,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-5b",
+      "test": "usage-panel-open-close-20",
+      "metric": "serverWatchersAfter",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-5b",
+      "test": "usage-panel-open-close-20",
+      "metric": "rendererSubscriptionsAfter",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-5b",
+      "test": "usage-panel-open-close-20",
+      "metric": "rendererTimersAfter",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-5b",
+      "test": "perf-usage-does-not-slow-chat",
+      "metric": "appendP95Ms",
+      "value": 0.5521250000019791,
+      "budget": 5,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-5b",
+      "test": "panel-live-update",
+      "metric": "idleUsageFrames",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "perf-board-open-200",
+      "metric": "openMedianMs",
+      "value": 33.89999997615814,
+      "budget": 400,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "perf-board-open-200",
+      "metric": "openLongTaskMaxMs",
+      "value": 0,
+      "budget": 100,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "perf-board-drag-200",
+      "metric": "pointerFrameP95Ms",
+      "value": 10.099999999999635,
+      "budget": 10.375000000001364,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "perf-board-drag-200",
+      "metric": "keyboardFrameP95Ms",
+      "value": 10,
+      "budget": 10.375000000001364,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "perf-board-drag-200",
+      "metric": "longTasks50",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "perf-board-drag-200",
+      "metric": "droppedFramePct",
+      "value": 0.5614557261901383,
+      "budget": 5,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "perf-board-drag-200",
+      "metric": "foreignRenders",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "perf-board-drop-commit",
+      "metric": "dropConfirmP95Ms",
+      "value": 109.32499995231629,
+      "budget": 150,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "perf-board-drop-commit",
+      "metric": "snapshotServerMaxMs",
+      "value": 2.1374160000013944,
+      "budget": 20,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "perf-board-drop-commit",
+      "metric": "rebalanceColumnRenders",
+      "value": 40,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "perf-board-drop-commit",
+      "metric": "rebalanceLongTaskMaxMs",
+      "value": 0,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "perf-board-idle",
+      "metric": "boardFrames",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "perf-board-idle",
+      "metric": "rafPerSec",
+      "value": 0,
+      "budget": 1,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "board-open-close-50",
+      "metric": "listenersGrowth",
+      "value": 0,
+      "budget": 10,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "board-open-close-50",
+      "metric": "nodesGrowth",
+      "value": 0,
+      "budget": 500,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "board-open-close-50",
+      "metric": "heapGrowthBytes",
+      "value": 3673436,
+      "budget": 4194304,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "board-open-close-50",
+      "metric": "serverHeapGrowthBytes",
+      "value": 553620,
+      "budget": 8388608,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "board-open-close-50",
+      "metric": "serverWatchersAfter",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "board-open-close-50",
+      "metric": "serverTimersAfter",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "board-open-close-50",
+      "metric": "rendererSubscriptionsAfter",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "board-open-close-50",
+      "metric": "rendererToastTimersAfter",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "board-open-close-50",
+      "metric": "rendererDrawerMountedAfter",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "drawer-open-close-50",
+      "metric": "listenersGrowth",
+      "value": 0,
+      "budget": 10,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "drawer-open-close-50",
+      "metric": "nodesGrowth",
+      "value": 0,
+      "budget": 500,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "drawer-open-close-50",
+      "metric": "heapGrowthBytes",
+      "value": 873564,
+      "budget": 4194304,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "drawer-open-close-50",
+      "metric": "serverHeapGrowthBytes",
+      "value": 1009404,
+      "budget": 8388608,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "drawer-open-close-50",
+      "metric": "serverWatchersAfter",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "drawer-open-close-50",
+      "metric": "serverTimersAfter",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "drawer-open-close-50",
+      "metric": "rendererSubscriptionsAfter",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "drawer-open-close-50",
+      "metric": "rendererToastTimersAfter",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "drawer-open-close-50",
+      "metric": "rendererDrawerMountedAfter",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "drawer-open-close-50",
+      "metric": "serverGrantsGrowth",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "drawer-open-close-50",
+      "metric": "rendererGrantsMountedGrowth",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-6",
+      "test": "perf-board-starts",
+      "metric": "serverLoopDelayMaxMs",
+      "value": 12.959743,
+      "budget": 50,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-8",
+      "test": "minors-virtualize-switch-no-hitch",
+      "metric": "VIRTUALIZE_SWITCH_LONG_TASK_MAX_MS",
+      "value": 0,
+      "budget": 200,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-8",
+      "test": "minors-virtualize-switch-no-hitch",
+      "metric": "VIRTUALIZE_SWITCH_SCROLL_JUMP_PX",
+      "value": 0,
+      "budget": 4,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-8",
+      "test": "minors-virtualize-switch-no-hitch",
+      "metric": "VIRTUALIZE_SWITCH_FINISHED_REMOUNTS",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-8",
+      "test": "minors-virtualize-switch-no-hitch",
+      "metric": "VIRTUALIZE_SWITCH_FLIP_NEWLY_RENDERED_TURNS",
+      "value": 1,
+      "budget": 1,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-8",
+      "test": "minors-virtualize-switch-after-reshow",
+      "metric": "VIRTUALIZE_SWITCH_LONG_TASK_MAX_MS",
+      "value": 0,
+      "budget": 200,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-8",
+      "test": "minors-virtualize-switch-after-reshow",
+      "metric": "VIRTUALIZE_SWITCH_SCROLL_JUMP_PX",
+      "value": 0,
+      "budget": 4,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-8",
+      "test": "minors-virtualize-switch-after-reshow",
+      "metric": "VIRTUALIZE_SWITCH_FINISHED_REMOUNTS",
+      "value": 0,
+      "budget": 0,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-8",
+      "test": "minors-virtualize-switch-after-reshow",
+      "metric": "VIRTUALIZE_SWITCH_FLIP_NEWLY_RENDERED_TURNS_AFTER_RESHOW",
+      "value": 1,
+      "budget": 3,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-8",
+      "test": "bundle-layout",
+      "metric": "APP_SIZE_BYTES",
+      "value": 686256128,
+      "budget": null,
+      "H": false,
+      "informational": true,
+      "ok": true
+    },
+    {
+      "phase": "phase-8",
+      "test": "hard-kill-no-orphans",
+      "metric": "HARD_KILL_REAP_MS",
+      "value": 116,
+      "budget": 5000,
+      "H": true,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-8",
+      "test": "packaged-startup",
+      "metric": "PACKAGED_CONNECTED_MAX_MS",
+      "value": 570.900146484375,
+      "budget": 1500,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-8",
+      "test": "packaged-startup",
+      "metric": "PACKAGED_FCP_MAX_MS",
+      "value": 584.300048828125,
+      "budget": 900,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-8",
+      "test": "packaged-startup",
+      "metric": "PACKAGED_COLD_CONNECTED_MAX_MS",
+      "value": 552.199951171875,
+      "budget": 3000,
+      "H": false,
+      "informational": false,
+      "ok": true
+    },
+    {
+      "phase": "phase-8",
+      "test": "packaged-startup",
+      "metric": "PACKAGED_VS_PAYLOAD_CONNECTED_RATIO",
+      "value": 1.2697957684280432,
+      "budget": 1.5,
+      "H": false,
+      "informational": false,
+      "ok": true
+    }
+  ]
+}

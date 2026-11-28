@@ -2,14 +2,14 @@
   "test": "usage-panel-open-close-20",
   "cycles": 20,
   "before": {
-    "usedBytes": 9077004,
+    "usedBytes": 9149028,
     "totalBytes": 9748480,
     "nodes": 155,
     "documents": 1,
     "jsEventListeners": 339
   },
   "after": {
-    "usedBytes": 10470900,
+    "usedBytes": 10542848,
     "totalBytes": 11321344,
     "nodes": 155,
     "documents": 1,
@@ -17,68 +17,68 @@
   },
   "listenersGrowth": 0,
   "nodesGrowth": 0,
-  "heapGrowthBytes": 1393896,
+  "heapGrowthBytes": 1393820,
   "serverWatchersAfter": 0,
   "rendererSubscriptionsAfter": 0,
   "rendererTimersAfter": 0,
   "machine": {
     "before": {
-      "at": "2026-11-28T05:54:08.621Z",
+      "at": "2026-11-28T14:33:16.472Z",
       "loadAvg": [
-        3.78,
-        5.35,
-        4.99
+        5.44,
+        5.68,
+        5.98
       ],
       "top": [
         {
-          "cpuPct": 195.5,
+          "cpuPct": 73.4,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 25.9,
+          "cpuPct": 45.8,
           "name": "WindowServer"
         },
         {
-          "cpuPct": 6.7,
+          "cpuPct": 19.1,
+          "name": "Brave Browser Helper"
+        },
+        {
+          "cpuPct": 7,
+          "name": "Brave Browser Helper (Renderer)"
+        },
+        {
+          "cpuPct": 5,
           "name": "node"
-        },
-        {
-          "cpuPct": 3.4,
-          "name": "fontd"
-        },
-        {
-          "cpuPct": 2.3,
-          "name": "stable"
         }
       ]
     },
     "after": {
-      "at": "2026-11-28T05:54:10.559Z",
+      "at": "2026-11-28T14:33:18.387Z",
       "loadAvg": [
-        3.78,
-        5.35,
-        4.99
+        5.08,
+        5.61,
+        5.95
       ],
       "top": [
         {
-          "cpuPct": 194.5,
+          "cpuPct": 87.9,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 23.3,
-          "name": "Electron Helper (Renderer)"
+          "cpuPct": 80.8,
+          "name": "rustc"
         },
         {
-          "cpuPct": 10.3,
+          "cpuPct": 45.7,
           "name": "WindowServer"
         },
         {
-          "cpuPct": 5.5,
-          "name": "node"
+          "cpuPct": 21.3,
+          "name": "Electron Helper (Renderer)"
         },
         {
-          "cpuPct": 5.2,
-          "name": "Electron Helper"
+          "cpuPct": 19.6,
+          "name": "Brave Browser Helper"
         }
       ]
     }

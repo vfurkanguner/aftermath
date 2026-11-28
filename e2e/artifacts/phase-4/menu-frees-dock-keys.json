@@ -10,13 +10,13 @@
   "taken": [],
   "items": [
     {
-      "label": "Electron",
+      "label": "Aftermath",
       "role": "appmenu",
       "accelerator": null,
       "userAccelerator": null
     },
     {
-      "label": "About Electron",
+      "label": "About Aftermath",
       "role": "about",
       "accelerator": null,
       "userAccelerator": null
@@ -40,7 +40,7 @@
       "userAccelerator": null
     },
     {
-      "label": "Hide Electron",
+      "label": "Hide Aftermath",
       "role": "hide",
       "accelerator": "Command+H",
       "userAccelerator": null
@@ -64,7 +64,7 @@
       "userAccelerator": null
     },
     {
-      "label": "Quit Electron",
+      "label": "Quit Aftermath",
       "role": "quit",
       "accelerator": "CommandOrControl+Q",
       "userAccelerator": null

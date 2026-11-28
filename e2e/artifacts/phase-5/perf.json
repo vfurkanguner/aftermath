@@ -1,9 +1,9 @@
 {
   "diff-perf-budget": {
-    "recordedAt": "2026-11-28T05:52:52.041Z",
+    "recordedAt": "2026-11-28T14:31:57.917Z",
     "metrics": {
       "firstPaintMs": {
-        "value": 463,
+        "value": 512,
         "budget": 1000,
         "ok": true,
         "hard": true,
@@ -24,21 +24,21 @@
         "unit": "count"
       },
       "patchBytesPeak": {
-        "value": 13362,
+        "value": 8908,
         "budget": 2097152,
         "ok": true,
         "hard": true,
         "unit": "bytes"
       },
       "serverLoopDelayMaxMs": {
-        "value": 12.304383,
+        "value": 13.123583,
         "budget": 50,
         "ok": true,
         "hard": true,
         "unit": "ms"
       },
       "rendererLongTaskMaxMs": {
-        "value": 68,
+        "value": 56,
         "budget": 200,
         "ok": true,
         "hard": true,
@@ -54,16 +54,16 @@
     },
     "measured": {
       "listedFiles": 302,
-      "listedMs": 156,
+      "listedMs": 173,
       "longTasks": 2,
-      "serverLoopDelayP99Ms": 12.197887
+      "serverLoopDelayP99Ms": 12.312575
     }
   },
   "terminal-flood-and-replay": {
-    "recordedAt": "2026-11-28T05:53:05.836Z",
+    "recordedAt": "2026-11-28T14:32:12.241Z",
     "metrics": {
       "serverLoopDelayMaxMs": {
-        "value": 12.476415,
+        "value": 12.132351,
         "budget": 50,
         "ok": true,
         "hard": true,
@@ -77,21 +77,21 @@
         "unit": "ms"
       },
       "rafIntervalP95Ms": {
-        "value": 9.900000000000034,
+        "value": 10.100000000000023,
         "budget": 50,
         "ok": true,
         "hard": true,
         "unit": "ms"
       },
       "serverHeapGrowthBytes": {
-        "value": -483692,
+        "value": -927820,
         "budget": 33554432,
         "ok": true,
         "hard": true,
         "unit": "bytes"
       },
       "replayBytes": {
-        "value": 262071,
+        "value": 262079,
         "budget": 262144,
         "ok": true,
         "hard": true,
@@ -99,16 +99,16 @@
       }
     },
     "measured": {
-      "floodMs": 447,
-      "tabOpenMs": 9,
-      "frames": 53,
+      "floodMs": 470,
+      "tabOpenMs": 10,
+      "frames": 55,
       "longTasks": 0,
-      "serverHeapBeforeBytes": 13526792,
-      "serverHeapAfterBytes": 13043100
+      "serverHeapBeforeBytes": 14435084,
+      "serverHeapAfterBytes": 13507264
     }
   },
   "terminal-open-close-50": {
-    "recordedAt": "2026-11-28T05:53:31.873Z",
+    "recordedAt": "2026-11-28T14:32:38.721Z",
     "metrics": {
       "terminalsAfter": {
         "value": 0,
@@ -146,14 +146,14 @@
         "unit": "count"
       },
       "heapUsedGrowthBytes": {
-        "value": 2271464,
+        "value": 2282992,
         "budget": 8388608,
         "ok": true,
         "hard": true,
         "unit": "bytes"
       },
       "serverHeapGrowthBytes": {
-        "value": -54624,
+        "value": 2720072,
         "budget": 33554432,
         "ok": true,
         "hard": true,

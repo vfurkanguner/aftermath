@@ -2,7 +2,7 @@
   "fixturePath": "dang.txt",
   "link": "dang.txt -> <repo>/../dangling-target.txt (missing)",
   "mode": "Auto",
-  "reason": "Writes outside the project: /private/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-repo-ijTinQ/dangling-target.txt",
+  "reason": "Writes outside the project: /private/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-repo-AAOnaR/dangling-target.txt",
   "approveOffered": true,
   "approveAlwaysOffered": false
 }

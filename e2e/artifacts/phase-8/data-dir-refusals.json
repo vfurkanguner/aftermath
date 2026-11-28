@@ -1,0 +1,41 @@
+{
+  "newestKnownMigration": 9,
+  "cases": [
+    {
+      "case": "unmarked",
+      "marker": null,
+      "seededMigrationTop": null,
+      "title": "Server failed to start",
+      "messagePrefix": "data-dir-unmarked",
+      "messageStartsWithPrefix": true,
+      "hidden": true,
+      "dbSha256Before": "f18cf360c83ef2575395842f49c8c4c194ff1831f15c950a70f9cd6c28f69e1c",
+      "dbSha256After": "f18cf360c83ef2575395842f49c8c4c194ff1831f15c950a70f9cd6c28f69e1c",
+      "dbUnchanged": true
+    },
+    {
+      "case": "foreign",
+      "marker": "dev",
+      "seededMigrationTop": null,
+      "title": "Server failed to start",
+      "messagePrefix": "data-dir-foreign",
+      "messageStartsWithPrefix": true,
+      "hidden": true,
+      "dbSha256Before": "f18cf360c83ef2575395842f49c8c4c194ff1831f15c950a70f9cd6c28f69e1c",
+      "dbSha256After": "f18cf360c83ef2575395842f49c8c4c194ff1831f15c950a70f9cd6c28f69e1c",
+      "dbUnchanged": true
+    },
+    {
+      "case": "schema-newer",
+      "marker": "packaged",
+      "seededMigrationTop": 10,
+      "title": "Server failed to start",
+      "messagePrefix": "schema-newer",
+      "messageStartsWithPrefix": true,
+      "hidden": true,
+      "dbSha256Before": "128a72fc5f1bfabdc90badad420ab6debef9574be46771287649187bcf058a63",
+      "dbSha256After": "128a72fc5f1bfabdc90badad420ab6debef9574be46771287649187bcf058a63",
+      "dbUnchanged": true
+    }
+  ]
+}
