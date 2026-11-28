@@ -40,7 +40,7 @@ import {
 } from "@/data/board";
 import { call } from "@/data/connection";
 import { useDiffSummary } from "@/data/diff";
-import { useAgents } from "@/data/store";
+import { useAgents, useThreadMeta } from "@/data/store";
 import { useMediaGrant } from "@/media/grants";
 import { cn } from "@/lib/utils";
 import { ConfirmDialog } from "./confirm-dialog";
@@ -139,7 +139,8 @@ const Thumbnail = memo(function Thumbnail({
 // ---------------------------------------------------------------------------------------------
 
 function DrawerDiffStat({ threadId, projectId }: { threadId: string; projectId: string }) {
-  const { summary, stale } = useDiffSummary(threadId, projectId);
+  const worktree = useThreadMeta(threadId)?.worktree !== undefined;
+  const { summary, stale } = useDiffSummary(threadId, projectId, worktree);
   if (summary === null || summary.state !== "ok") return null;
   const { totals } = summary;
   return (

@@ -8,8 +8,9 @@ import {
 } from "@aftermath/contracts";
 import { Cause, Effect, Exit, Stream } from "effect";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
-import { pushNoticeToast, pushStartToast } from "@/board/toast-store";
+import { pushNoticeToast, pushStartToast, toastDiagnostics } from "@/board/toast-store";
 import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
+import { getBoardHost, registerBoardDiagnostics } from "./board-host";
 import { call, onConnected } from "./connection";
 
 /*
@@ -192,19 +193,13 @@ export const countCardRender = (): void => {
   if (DIAGNOSTICS_ENABLED) cardRenders += 1;
 };
 
-/** What the board needs from the dock (wired by the dock, Task 6). */
-export interface BoardHost {
-  openThreadBesideBoard(threadId: string, projectId: string): void;
-}
-let host: BoardHost | null = null;
-/** The dock registers itself; `null` unregisters. */
-export const setBoardHost = (next: BoardHost | null): void => {
-  host = next;
-};
-/** Opens a card's chat beside the board; a no-op until the dock registered. */
+/** Opens a card's chat beside the board; a no-op until the dock registered (`board-host.ts`). */
 export const openCardThread = (threadId: string, projectId: string): void => {
-  host?.openThreadBesideBoard(threadId, projectId);
+  getBoardHost()?.openThreadBesideBoard(threadId, projectId);
 };
+
+// The shell's diagnostics read these counters without importing this module.
+registerBoardDiagnostics(() => ({ ...boardDiagnostics(), ...drawerDiagnostics(), ...toastDiagnostics() }));
 
 // ---------------------------------------------------------------------------------------------
 // Lists.

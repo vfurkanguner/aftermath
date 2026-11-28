@@ -6,19 +6,25 @@ import {
   type GetTabContextMenuItemsParams,
 } from "dockview-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { BoardPanel } from "@/board/board-panel";
+import { setBoardHost } from "@/data/board-host";
 import { useWorkspace } from "@/data/store";
 import { EmptyThread } from "@/shell/empty-thread";
 import { ChatPanel } from "./chat-panel";
+import { BoardTab } from "./board-tab";
 import { ChatTab } from "./chat-tab";
 import {
+  BOARD_COMPONENT,
   PANEL_COMPONENT,
   TAB_COMPONENT,
   TERMINAL_COMPONENT,
   USAGE_COMPONENT,
   activeProjectId,
   addProjectAndOpen,
+  boardShortcut,
   closeActivePanel,
   openDraft,
+  openThreadBesideBoard,
   openUsage,
   setDockApi,
   terminalShortcut,
@@ -36,11 +42,13 @@ const COMPONENTS = {
   [PANEL_COMPONENT]: ChatPanel,
   [TERMINAL_COMPONENT]: TerminalPanel,
   [USAGE_COMPONENT]: UsagePanel,
+  [BOARD_COMPONENT]: BoardPanel,
 };
 const TAB_COMPONENTS = {
   [TAB_COMPONENT]: ChatTab,
   [TERMINAL_COMPONENT]: TerminalTab,
   [USAGE_COMPONENT]: UsageTab,
+  [BOARD_COMPONENT]: BoardTab,
 };
 const TAB_MENU = (_params: GetTabContextMenuItemsParams): BuiltInContextMenuItem[] => [
   "close",
@@ -96,6 +104,12 @@ export function DockArea() {
     };
   }, [api, hasWorkspace]);
 
+  // The board opens a card's chat beside itself through this seam.
+  useEffect(() => {
+    setBoardHost({ openThreadBesideBoard });
+    return () => setBoardHost(null);
+  }, []);
+
   useEffect(
     () =>
       installShortcuts((id: ShortcutId) => {
@@ -105,6 +119,11 @@ export function DockArea() {
         }
         if (id === "usage") {
           openUsage();
+          return;
+        }
+        if (id === "board") {
+          // The active panel's project, else the first project; nothing without a project.
+          boardShortcut(workspaceRef.current?.projects[0]?.project.id);
           return;
         }
         if (id === "terminal") {

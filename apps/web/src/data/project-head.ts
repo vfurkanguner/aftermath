@@ -4,7 +4,8 @@ import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { call, onConnected } from "./connection";
 
 /*
- * One cache entry per project, shared by every mounted panel of that project. The entry
+ * One cache entry per checkout (the project's root, or one card thread's worktree), shared by
+ * every mounted panel of it. The entry
  * reads the head on every (re)connect while anyone watches it; a failed read keeps the last
  * value. An entry nobody watches is dropped, so a removed project leaves nothing behind.
  */
@@ -23,8 +24,15 @@ interface Entry {
 
 const entries = new Map<string, Entry>();
 
-const entryFor = (projectId: string): Entry => {
-  let entry = entries.get(projectId);
+/** The cache key: the project plus its root checkout or one card thread's worktree. */
+const keyOf = (projectId: string, worktreeThreadId: string | null): string =>
+  `${projectId}:${worktreeThreadId ?? "root"}`;
+
+const headRequest = (projectId: string, worktreeThreadId: string | null) =>
+  worktreeThreadId === null ? { projectId } : { projectId, threadId: worktreeThreadId };
+
+const entryFor = (key: string): Entry => {
+  let entry = entries.get(key);
   if (entry === undefined) {
     entry = {
       value: null,
@@ -34,7 +42,7 @@ const entryFor = (projectId: string): Entry => {
       published: 0,
       inflight: 0,
     };
-    entries.set(projectId, entry);
+    entries.set(key, entry);
   }
   return entry;
 };
@@ -52,23 +60,24 @@ const beginRead = (entry: Entry): ((value: ProjectHead) => void) => {
   };
 };
 
-const refresh = async (projectId: string): Promise<void> => {
+const refresh = async (projectId: string, worktreeThreadId: string | null): Promise<void> => {
   // Never re-creates an entry its last subscriber already dropped (an effect after unsubscribe).
-  const entry = entries.get(projectId);
+  const entry = entries.get(keyOf(projectId, worktreeThreadId));
   if (entry === undefined) return;
   const publish = beginRead(entry);
-  const r = await call((c) => c.GetProjectHead({ projectId }));
+  const r = await call((c) => c.GetProjectHead(headRequest(projectId, worktreeThreadId)));
   entry.inflight -= 1;
   if (r.ok) publish(r.value);
 };
 
-const subscribe = (projectId: string, cb: () => void): (() => void) => {
-  const entry = entryFor(projectId);
+const subscribe = (projectId: string, worktreeThreadId: string | null, cb: () => void): (() => void) => {
+  const key = keyOf(projectId, worktreeThreadId);
+  const entry = entryFor(key);
   entry.listeners.add(cb);
   entry.stopConnected ??= onConnected((client) =>
     Effect.suspend(() => {
       const publish = beginRead(entry);
-      return client.GetProjectHead({ projectId }).pipe(
+      return client.GetProjectHead(headRequest(projectId, worktreeThreadId)).pipe(
         Effect.tap((value) => Effect.sync(() => publish(value))),
         Effect.ensuring(Effect.sync(() => (entry.inflight -= 1))),
       );
@@ -79,7 +88,7 @@ const subscribe = (projectId: string, cb: () => void): (() => void) => {
     if (entry.listeners.size === 0) {
       entry.stopConnected?.();
       entry.stopConnected = null;
-      if (entries.get(projectId) === entry) entries.delete(projectId);
+      if (entries.get(key) === entry) entries.delete(key);
     }
   };
 };
@@ -87,18 +96,26 @@ const subscribe = (projectId: string, cb: () => void): (() => void) => {
 /** Diagnostics: project heads held (an entry lives while a header shows it). */
 export const projectHeadDiagnostics = (): number => entries.size;
 
-/** The project's git head: on mount, whenever `refreshKey` changes, and on every reconnect. */
-export const useProjectHead = (projectId: string, refreshKey: unknown): ProjectHead | null => {
-  // Stable per project, so a re-render never drops and re-registers the reconnect listener.
-  const sub = useCallback((cb: () => void) => subscribe(projectId, cb), [projectId]);
-  const value = useSyncExternalStore(sub, () => entries.get(projectId)?.value ?? null);
+/**
+ * The git head of the project's root (`worktreeThreadId` null) or of a card thread's worktree:
+ * on mount, whenever `refreshKey` changes, and on every reconnect.
+ */
+export const useProjectHead = (
+  projectId: string,
+  worktreeThreadId: string | null,
+  refreshKey: unknown,
+): ProjectHead | null => {
+  const key = keyOf(projectId, worktreeThreadId);
+  // Stable per checkout, so a re-render never drops and re-registers the reconnect listener.
+  const sub = useCallback((cb: () => void) => subscribe(projectId, worktreeThreadId, cb), [projectId, worktreeThreadId]);
+  const value = useSyncExternalStore(sub, () => entries.get(key)?.value ?? null);
   const mounted = useRef(false);
   useEffect(() => {
     const first = !mounted.current;
     mounted.current = true;
     // On mount, a read already running (the reconnect listener's, or another panel's) is it.
-    if (first && (entries.get(projectId)?.inflight ?? 0) > 0) return;
-    void refresh(projectId);
-  }, [projectId, refreshKey]);
+    if (first && (entries.get(key)?.inflight ?? 0) > 0) return;
+    void refresh(projectId, worktreeThreadId);
+  }, [projectId, worktreeThreadId, key, refreshKey]);
   return value;
 };

@@ -13,9 +13,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { call, onConnected } from "./connection";
 
 /*
- * The working-tree diff of a thread's checkout. Every thread of a project shares one checkout
- * today, so an invalidation is per project: it refetches every mounted summary and every open
- * review of that project. Entries are ref-counted like `useThread`: the last unmount disposes
+ * The working-tree diff of a thread's checkout. Invalidation is by workdir key: every ROOT thread
+ * of a project shares the project's checkout (key `root`), so a root thread going idle refetches
+ * every root-thread summary and open review of that project; a card thread has its own worktree
+ * (key = its thread id), so it refetches only its own summary and review. Entries are ref-counted like `useThread`: the last unmount disposes
  * the reconnect registration, and the window `focus` listener lives only while something is
  * mounted. A failed read keeps the last value and marks it stale, so an old number is never
  * shown as current. Nothing here logs a path or patch text.
@@ -57,6 +58,7 @@ export const diffErrorOf = (error: unknown): DiffError => {
 interface SummaryEntry {
   readonly threadId: string;
   readonly projectId: string;
+  readonly workdir: string;
   view: DiffSummaryView;
   readonly listeners: Set<() => void>;
   stopConnected: (() => void) | null;
@@ -68,9 +70,17 @@ interface SummaryEntry {
 
 const summaries = new Map<string, SummaryEntry>();
 
+/** The workdir key of every thread that works in its project's root checkout. */
+const ROOT_WORKDIR = "root";
+const KEY_SEPARATOR = "\u0000";
+/** The checkout a thread works in: its own worktree, or the project's root. */
+const workdirOf = (threadId: string, worktree: boolean): string => (worktree ? threadId : ROOT_WORKDIR);
+const invalidationKey = (projectId: string, workdir: string): string => `${projectId}${KEY_SEPARATOR}${workdir}`;
+
 /** Open reviews: each refetches when its project is invalidated. */
 interface DiffWatcher {
   readonly projectId: string;
+  readonly workdir: string;
   readonly refetch: () => void;
 }
 const watchers = new Set<DiffWatcher>();
@@ -82,7 +92,7 @@ const readSummary = async (entry: SummaryEntry): Promise<void> => {
   if (seq <= entry.published) return;
   entry.published = seq;
   // Still refreshing when a newer read runs, or one is coalescing.
-  const refreshing = entry.started > seq || pending.has(entry.projectId);
+  const refreshing = entry.started > seq || pending.has(invalidationKey(entry.projectId, entry.workdir));
   entry.view = r.ok
     ? { summary: r.value, stale: false, error: null, refreshing }
     : {
@@ -99,38 +109,49 @@ const readSummary = async (entry: SummaryEntry): Promise<void> => {
 
 const pending = new Map<string, ReturnType<typeof setTimeout>>();
 
-const flushProject = (projectId: string): void => {
-  pending.delete(projectId);
+const flushWorkdir = (projectId: string, workdir: string): void => {
+  pending.delete(invalidationKey(projectId, workdir));
   for (const entry of summaries.values()) {
-    if (entry.projectId === projectId) void readSummary(entry);
+    if (entry.projectId === projectId && entry.workdir === workdir) void readSummary(entry);
   }
-  for (const w of watchers) if (w.projectId === projectId) w.refetch();
+  for (const w of watchers) if (w.projectId === projectId && w.workdir === workdir) w.refetch();
 };
 
 /**
- * Refetches every mounted summary and open review of `projectId`, coalescing calls within
- * `DIFF_REFRESH_COALESCE_MS` into one read.
+ * Refetches every mounted summary and open review of one checkout, coalescing calls within
+ * `DIFF_REFRESH_COALESCE_MS` into one read. `worktreeThreadId` null: the project's root checkout
+ * (every root thread of the project); a thread id: that card thread's own worktree only.
  */
-export const invalidateProject = (projectId: string): void => {
+export const invalidateWorkdir = (projectId: string, worktreeThreadId: string | null): void => {
+  const workdir = worktreeThreadId ?? ROOT_WORKDIR;
   // The numbers shown are about to be re-read: mark them until the read answers.
   for (const entry of summaries.values()) {
-    if (entry.projectId !== projectId || entry.view.refreshing || entry.view.summary === null) continue;
+    if (entry.projectId !== projectId || entry.workdir !== workdir) continue;
+    if (entry.view.refreshing || entry.view.summary === null) continue;
     entry.view = { ...entry.view, refreshing: true };
     for (const l of entry.listeners) l();
   }
-  const timer = pending.get(projectId);
+  const key = invalidationKey(projectId, workdir);
+  const timer = pending.get(key);
   if (timer !== undefined) clearTimeout(timer);
   pending.set(
-    projectId,
-    setTimeout(() => flushProject(projectId), DIFF_REFRESH_COALESCE_MS),
+    key,
+    setTimeout(() => flushWorkdir(projectId, workdir), DIFF_REFRESH_COALESCE_MS),
   );
 };
 
-const mountedProjects = (): Set<string> => {
-  const ids = new Set<string>();
-  for (const e of summaries.values()) ids.add(e.projectId);
-  for (const w of watchers) ids.add(w.projectId);
-  return ids;
+/** Every (project, checkout) pair something mounted shows. */
+const mountedWorkdirs = (): Map<string, { projectId: string; worktreeThreadId: string | null }> => {
+  const found = new Map<string, { projectId: string; worktreeThreadId: string | null }>();
+  const add = (projectId: string, workdir: string): void => {
+    found.set(invalidationKey(projectId, workdir), {
+      projectId,
+      worktreeThreadId: workdir === ROOT_WORKDIR ? null : workdir,
+    });
+  };
+  for (const e of summaries.values()) add(e.projectId, e.workdir);
+  for (const w of watchers) add(w.projectId, w.workdir);
+  return found;
 };
 
 let lastFocusRefresh = Number.NEGATIVE_INFINITY;
@@ -138,7 +159,9 @@ const onFocus = (): void => {
   const now = performance.now();
   if (now - lastFocusRefresh < DIFF_FOCUS_REFRESH_MS) return;
   lastFocusRefresh = now;
-  for (const id of mountedProjects()) invalidateProject(id);
+  for (const { projectId, worktreeThreadId } of mountedWorkdirs().values()) {
+    invalidateWorkdir(projectId, worktreeThreadId);
+  }
 };
 let focusListening = false;
 
@@ -166,12 +189,18 @@ export const diffDiagnostics = (): { summaries: number; reviews: number; focusLi
 // ---------------------------------------------------------------------------------------------
 // Hooks.
 
-const subscribeSummary = (threadId: string, projectId: string, cb: () => void): (() => void) => {
+const subscribeSummary = (
+  threadId: string,
+  projectId: string,
+  workdir: string,
+  cb: () => void,
+): (() => void) => {
   let entry = summaries.get(threadId);
   if (entry === undefined) {
     entry = {
       threadId,
       projectId,
+      workdir,
       view: EMPTY_VIEW,
       listeners: new Set(),
       stopConnected: null,
@@ -199,12 +228,14 @@ const subscribeSummary = (threadId: string, projectId: string, cb: () => void): 
 
 /**
  * The thread's diff summary: read on first use, on every reconnect and on every invalidation
- * of its project. `projectId` is the thread's (a thread never changes project).
+ * of its checkout. `projectId` is the thread's (a thread never changes project); `worktree` is
+ * true for a card thread, whose checkout is its own.
  */
-export const useDiffSummary = (threadId: string, projectId: string): DiffSummaryView => {
+export const useDiffSummary = (threadId: string, projectId: string, worktree = false): DiffSummaryView => {
+  const workdir = workdirOf(threadId, worktree);
   const sub = useCallback(
-    (cb: () => void) => subscribeSummary(threadId, projectId, cb),
-    [threadId, projectId],
+    (cb: () => void) => subscribeSummary(threadId, projectId, workdir, cb),
+    [threadId, projectId, workdir],
   );
   return useSyncExternalStore(sub, () => summaries.get(threadId)?.view ?? EMPTY_VIEW);
 };
@@ -263,7 +294,7 @@ type OkDiff = Extract<DiffResult, { state: "ok" }>;
  * and on every invalidation of its project. A failure keeps the last result (`error` set marks
  * it stale). Nothing runs while disabled.
  */
-export const useDiff = (threadId: string, projectId: string, enabled: boolean): DiffState => {
+export const useDiff = (threadId: string, projectId: string, enabled: boolean, worktree = false): DiffState => {
   const [listing, setListing] = useState<DiffResult | null>(null);
   const [patches, setPatches] = useState<ReadonlyMap<string, DiffFile>>(() => new Map());
   const [loading, setLoading] = useState(false);
@@ -448,7 +479,7 @@ export const useDiff = (threadId: string, projectId: string, enabled: boolean): 
       // Files that came near while this read ran.
       queueFlush();
     };
-    const watcher: DiffWatcher = { projectId, refetch: () => void read() };
+    const watcher: DiffWatcher = { projectId, workdir: workdirOf(threadId, worktree), refetch: () => void read() };
     watchers.add(watcher);
     syncFocusListener();
     const stop = onConnected(() => Effect.promise(read));
@@ -460,7 +491,7 @@ export const useDiff = (threadId: string, projectId: string, enabled: boolean): 
       watchers.delete(watcher);
       syncFocusListener();
     };
-  }, [threadId, projectId, enabled]);
+  }, [threadId, projectId, enabled, worktree]);
 
   const want = useCallback((path: string, wanted: boolean) => {
     const st = ref.current;
@@ -501,7 +532,10 @@ export const useDiff = (threadId: string, projectId: string, enabled: boolean): 
     st.flush();
   }, []);
 
-  const refresh = useCallback(() => invalidateProject(projectId), [projectId]);
+  const refresh = useCallback(
+    () => invalidateWorkdir(projectId, worktree ? threadId : null),
+    [projectId, threadId, worktree],
+  );
   return {
     result,
     loading: loading || (enabled && listing === null && error === null),

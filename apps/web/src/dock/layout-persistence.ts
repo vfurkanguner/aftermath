@@ -11,11 +11,13 @@ import { Cause, Effect } from "effect";
 import { call, causeTag, isTransportError, onConnected } from "@/data/connection";
 import { listTerminalIds } from "@/terminal/terminal-client";
 import {
+  BOARD_COMPONENT,
   PANEL_COMPONENT,
   TAB_COMPONENT,
   TERMINAL_COMPONENT,
   USAGE_COMPONENT,
   USAGE_PANEL_ID,
+  boardPanelId,
   closeSilently,
   dropEmptyGroups,
   panelParams,
@@ -130,8 +132,7 @@ const COMPONENT_OF: Readonly<Record<DockPanelParams["kind"], { component: string
   thread: { component: PANEL_COMPONENT, tab: TAB_COMPONENT },
   terminal: { component: TERMINAL_COMPONENT, tab: TERMINAL_COMPONENT },
   usage: { component: USAGE_COMPONENT, tab: USAGE_COMPONENT },
-  // Task 6 registers the board component; until then a board panel is pruned below.
-  board: { component: "board", tab: "board" },
+  board: { component: BOARD_COMPONENT, tab: BOARD_COMPONENT },
 };
 
 /**
@@ -151,7 +152,8 @@ const unknownComponent = (panel: IDockviewPanel, kind: DockPanelParams["kind"]):
  * Drops every panel that cannot be shown: an unknown component, params that do not decode, a
  * thread or project not in `workspace`, every second panel on the same thread, and every
  * terminal whose PTY is not in `liveTerminals` (a renderer reload keeps its terminals; an app
- * relaunch or a server respawn drops them all). The stateless Usage panel survives, once, under
+ * relaunch or a server respawn drops them all). A board panel survives once per existing project.
+ * The stateless Usage panel survives, once, under
  * its singleton id; any other usage panel is dropped. Only ever run right after a restore: a thread
  * created a moment ago may not be in the workspace stream yet.
  */
@@ -164,6 +166,7 @@ const prune = (
   const threadIds = new Set(workspace.projects.flatMap((e) => e.threads.map((t) => t.id)));
   const seenThreads = new Set<string>();
   let seenUsage = false;
+  const seenBoards = new Set<string>();
   const doomed: IDockviewPanel[] = [];
   /** Terminals whose PTY is dead already: closed without a `CloseTerminal`. */
   const deadTerminals: IDockviewPanel[] = [];
@@ -173,11 +176,13 @@ const prune = (
       doomed.push(panel);
       continue;
     }
-    // No board component is registered until Task 6: a restored board panel cannot be drawn.
-    if (p.kind === "board") {
+    // A board panel survives while its project exists (the project check below); it restores
+    // with its `WatchBoard` and nothing else happens. One per project, under its own id.
+    if (p.kind === "board" && (panel.id !== boardPanelId(p.projectId) || seenBoards.has(p.projectId))) {
       doomed.push(panel);
       continue;
     }
+    if (p.kind === "board") seenBoards.add(p.projectId);
     if (p.kind === "usage") {
       if (panel.id !== USAGE_PANEL_ID || seenUsage) doomed.push(panel);
       else seenUsage = true;

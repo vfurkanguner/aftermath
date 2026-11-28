@@ -2,11 +2,11 @@
  * The dock's keys. None of them is a key a macOS text field edits with (⌘A/C/V/X/Z, ⌘⇧Z,
  * ⌘/⌥ + arrows, ⌘⌫), so they fire inside the composer too, the way ⌘W closes a browser tab
  * while you type. Nothing fires during IME composition or on auto-repeat.
- * ⌘J opens or focuses a terminal. ⌘U opens or focuses the Usage panel. ⌘B is not bound yet
- * (phase 6): it passes through.
+ * ⌘J opens or focuses a terminal. ⌘U opens or focuses the Usage panel. ⌘B opens or focuses the
+ * active project's board.
  */
 
-export type ShortcutId = "split-right" | "split-down" | "new-tab" | "close-tab" | "terminal" | "usage";
+export type ShortcutId = "split-right" | "split-down" | "new-tab" | "close-tab" | "terminal" | "usage" | "board";
 
 const BACKSLASH_CODE = "Backslash";
 const BACKSLASH_KEY = "\\";
@@ -16,10 +16,12 @@ const NEW_TAB_KEY = "t";
 const CLOSE_TAB_KEY = "w";
 const TERMINAL_KEY = "j";
 const USAGE_KEY = "u";
+const BOARD_KEY = "b";
 const NEW_TAB_CODE = "KeyT";
 const CLOSE_TAB_CODE = "KeyW";
 const TERMINAL_CODE = "KeyJ";
 const USAGE_CODE = "KeyU";
+const BOARD_CODE = "KeyB";
 /** Space through tilde: a key that types one of these is matched by its character only. */
 const PRINTABLE_ASCII = /^[\x20-\x7e]$/;
 
@@ -41,6 +43,7 @@ export const matchShortcut = (e: KeyboardEvent): ShortcutId | null => {
     if (key === CLOSE_TAB_KEY) return "close-tab";
     if (key === TERMINAL_KEY) return "terminal";
     if (key === USAGE_KEY) return "usage";
+    if (key === BOARD_KEY) return "board";
     return null;
   }
   if (e.code === BACKSLASH_CODE) return split(e);
@@ -49,6 +52,7 @@ export const matchShortcut = (e: KeyboardEvent): ShortcutId | null => {
   if (e.code === CLOSE_TAB_CODE) return "close-tab";
   if (e.code === TERMINAL_CODE) return "terminal";
   if (e.code === USAGE_CODE) return "usage";
+  if (e.code === BOARD_CODE) return "board";
   return null;
 };
 

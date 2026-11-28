@@ -4,6 +4,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAppInfo } from "@/rpc/use-app-info";
 import { ConnectionBanner } from "@/shell/connection-banner";
 import { DockArea } from "@/dock/dock-area";
+import { ToastMount } from "@/shell/toast-mount";
 import { Sidebar } from "@/shell/sidebar";
 
 export function App() {
@@ -28,6 +29,7 @@ export function App() {
           {app.status === "disconnected" ? <ConnectionBanner /> : null}
           <DockArea />
         </main>
+        <ToastMount />
       </div>
     </TooltipProvider>
   );

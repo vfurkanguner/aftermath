@@ -3,6 +3,7 @@ import { attachmentsDiagnostics } from "./chat/attachments";
 import { highlighterDiagnostics } from "./chat/highlighter-preload";
 import { turnRenderDiagnostics } from "./chat/turn";
 import { composerDiagnostics } from "./chat/composer";
+import { readBoardDiagnostics } from "./data/board-host";
 import { connectionDiagnostics } from "./data/connection";
 import { projectHeadDiagnostics } from "./data/project-head";
 import { storeDiagnostics } from "./data/store";
@@ -42,10 +43,16 @@ export interface RendererDiagnostics {
   /** The Usage panel's live `WatchUsage` subscriptions and midnight timers (0 or 1 each). */
   usage: { subscriptions: number; timers: number };
   /**
-   * The board (phase 6): live `WatchBoard` subscriptions, undo-toast timers and mounted card
-   * drawers. Zeros until Task 6 wires them.
+   * The board (phase 6): live `WatchBoard` subscriptions, the board store's listeners, `BoardCard`
+   * renders, live toast timers and mounted card drawers.
    */
-  board: { subscriptions: number; toastTimers: number; drawerMounted: number };
+  board: {
+    subscriptions: number;
+    listeners: number;
+    cardRenders: number;
+    toastTimers: number;
+    drawerMounted: number;
+  };
 }
 
 /** The global the probe is installed under. */
@@ -70,7 +77,7 @@ const read = (): RendererDiagnostics => {
     highlighter: highlighterDiagnostics(),
     mediaPaths: mediaPathsDiagnostics(),
     usage: usageDiagnostics(),
-    board: { subscriptions: 0, toastTimers: 0, drawerMounted: 0 },
+    board: readBoardDiagnostics(),
   };
 };
 

@@ -13,7 +13,7 @@ import {
 import { Effect, Stream } from "effect";
 import { useRef, useSyncExternalStore } from "react";
 import { call, onConnected, startConnection } from "./connection";
-import { invalidateProject } from "./diff";
+import { invalidateWorkdir } from "./diff";
 import { awaitUserMessage, turnCount } from "./use-thread";
 
 /**
@@ -102,6 +102,10 @@ const findThread = (workspace: Workspace, threadId: string): Thread | undefined 
   return undefined;
 };
 
+/** The thread's record right now, outside React (undefined when unknown). */
+export const getThreadMeta = (threadId: string): Thread | undefined =>
+  state.workspace === null ? undefined : findThread(state.workspace, threadId);
+
 /** The workspace's record of a thread (undefined when unknown); stable while it is unchanged. */
 export const useThreadMeta = (threadId: string | null): Thread | undefined =>
   useWorkspaceRecord(threadId, findThread);
@@ -109,6 +113,17 @@ export const useThreadMeta = (threadId: string | null): Thread | undefined =>
 /** The workspace's record of a project (undefined when unknown); stable while it is unchanged. */
 export const useProject = (projectId: string): Project | undefined =>
   useWorkspaceRecord(projectId, (workspace, id) => workspace.projects.find((e) => e.project.id === id)?.project);
+/**
+ * Whether any card thread of the project is waiting for the owner's approval: the board tab's dot.
+ * Read from the workspace stream, which is live even while the board panel is hidden (a hidden
+ * board holds no `WatchBoard`). A boolean snapshot, so other emits re-render nothing.
+ */
+export const useCardAwaitsApproval = (projectId: string): boolean =>
+  use((s) =>
+    (s.workspace?.projects.find((e) => e.project.id === projectId)?.threads ?? []).some(
+      (t) => t.worktree !== undefined && t.status === "awaiting-approval",
+    ),
+  );
 /** Whether any project exists: a boolean snapshot, so other workspace emits re-render nothing. */
 export const useHasProjects = (): boolean => use((s) => (s.workspace?.projects.length ?? 0) > 0);
 export const useAgents = (): AgentInfo[] => use((s) => s.agents);
@@ -116,7 +131,8 @@ export const useSidebarError = (): string | null => use((s) => s.error);
 
 /**
  * A turn that ended (completed, failed or interrupted: any status back to `idle`) may have
- * changed its checkout, so the diff of its project is read again, in any panel, open or not.
+ * changed its checkout, so that checkout's diff is read again, in any panel, open or not: a root
+ * thread's is the project's (shared by every root thread), a card thread's is its own worktree.
  */
 const invalidateEndedTurns = (before: Workspace | null, after: Workspace): void => {
   if (before === null) return;
@@ -125,7 +141,7 @@ const invalidateEndedTurns = (before: Workspace | null, after: Workspace): void 
   for (const entry of after.projects) {
     for (const t of entry.threads) {
       const prev = was.get(t.id);
-      if (prev !== undefined && prev !== "idle" && t.status === "idle") invalidateProject(t.projectId);
+      if (prev !== undefined && prev !== "idle" && t.status === "idle") invalidateWorkdir(t.projectId, t.worktree === undefined ? null : t.id);
     }
   }
 };

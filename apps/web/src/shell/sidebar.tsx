@@ -1,10 +1,11 @@
-import { ChartColumnIcon, FolderIcon, LayoutDashboardIcon, PlusIcon, SquarePenIcon } from "lucide-react";
+import { ChartColumnIcon, FolderIcon, GitBranchIcon, LayoutDashboardIcon, PlusIcon, SquarePenIcon } from "lucide-react";
 import type { Thread } from "@aftermath/contracts";
 import { useRef, useState } from "react";
 import { rename, useSidebarError, useWorkspace } from "@/data/store";
 import {
   activeProjectId,
   addProjectAndOpen,
+  boardShortcut,
   openDraft,
   openThread,
   openUsage,
@@ -94,6 +95,16 @@ function ThreadRow({
           )}
         />
       ) : null}
+      {thread.worktree !== undefined ? (
+        <span
+          data-testid="thread-worktree-glyph"
+          title={thread.worktree.branch}
+          aria-label={`Worktree branch ${thread.worktree.branch}`}
+          className="shrink-0 text-text-muted"
+        >
+          <GitBranchIcon aria-hidden="true" className="size-3.5" />
+        </span>
+      ) : null}
       <span className="truncate">{thread.title}</span>
     </button>
   );
@@ -127,6 +138,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
         </Button>
         <Button
           data-testid="open-board"
+          onClick={() => boardShortcut(projects[0]?.project.id)}
           variant="ghost"
           className="h-9 justify-start gap-2 px-3 text-text"
         >

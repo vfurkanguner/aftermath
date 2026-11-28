@@ -16,6 +16,7 @@ import {
 import { DiffCounts } from "@/chat/chat-header";
 import { ErrorBoundary, errorTag } from "@/components/error-boundary";
 import { type DiffError, useDiff } from "@/data/diff";
+import { useThreadMeta } from "@/data/store";
 import { cn } from "@/lib/utils";
 import { type DiffStyle, FileDiffBody, PIERRE_THEME, sameFile } from "./file-diff";
 
@@ -97,8 +98,14 @@ const FAILURE_COPY: Record<DiffError, string> = {
   unavailable: "The diff is unavailable for this thread.",
 };
 
-const baseLabel = (base: DiffBase): string =>
-  base.sha === null ? "Changes (no commits yet)" : `Changes vs HEAD @${base.sha.slice(0, SHA_SHOWN)}`;
+const baseLabel = (base: DiffBase): string => {
+  if (base.kind === "branch-point") {
+    // A card's worktree: against the commit its branch was cut from. Detached root: no branch name.
+    const sha = base.sha.slice(0, SHA_SHOWN);
+    return base.baseRef === null ? `Changes vs ${sha}` : `Changes vs ${base.baseRef} @${sha}`;
+  }
+  return base.sha === null ? "Changes (no commits yet)" : `Changes vs HEAD @${base.sha.slice(0, SHA_SHOWN)}`;
+};
 
 const STATUS_LETTER: Record<DiffFile["status"], string> = {
   added: "A",
@@ -575,10 +582,12 @@ function ReviewPaneInner({
   visible: boolean;
   onClose: () => void;
 }) {
+  const worktree = useThreadMeta(threadId)?.worktree !== undefined;
   const { result, loading, error, refresh, want, failures, retry, patchBytes, patchBytesPeak } = useDiff(
     threadId,
     projectId,
     visible,
+    worktree,
   );
   const [diffStyle, setDiffStyle] = useState<DiffStyle>(readDiffStyle);
   useEffect(() => {

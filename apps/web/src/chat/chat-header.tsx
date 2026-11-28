@@ -3,6 +3,7 @@ import { memo, useEffect } from "react";
 import { Badge } from "@/components/ui/badge";
 import { useDiffSummary } from "@/data/diff";
 import { useProjectHead } from "@/data/project-head";
+import { useThreadMeta } from "@/data/store";
 import { cn } from "@/lib/utils";
 import { prefetchReviewPane } from "@/review/load";
 import { formatCost, formatCostExact, formatTokens, formatTokensExact } from "@/usage/format";
@@ -53,12 +54,14 @@ const DiffStat = memo(function DiffStat({
   threadId,
   projectId,
   review,
+  worktree,
 }: {
   threadId: string;
   projectId: string;
   review: ReviewToggle;
+  worktree: boolean;
 }) {
-  const { summary, stale, refreshing } = useDiffSummary(threadId, projectId);
+  const { summary, stale, refreshing } = useDiffSummary(threadId, projectId, worktree);
   const shown = summary !== null && summary.state === "ok";
   // A stat on screen may be clicked: have the review's code ready by then.
   useEffect(() => {
@@ -144,7 +147,8 @@ export const ChatHeader = memo(function ChatHeader({
   usage: UsageTotals | undefined;
 }) {
   // The thread's status is the refresh key: the branch re-reads when each turn ends.
-  const head = useProjectHead(projectId, `${threadId ?? ""}:${running}`);
+  const isWorktree = useThreadMeta(threadId)?.worktree !== undefined;
+  const head = useProjectHead(projectId, isWorktree ? threadId : null, `${threadId ?? ""}:${running}`);
   const branch = branchLabel(head);
   const showUsage = usage !== undefined && usage.turns > 0;
   const modelLabel = agent?.models.find((m) => m.id === modelId)?.label ?? modelId;
@@ -156,13 +160,18 @@ export const ChatHeader = memo(function ChatHeader({
       <span data-testid="chat-project" className="truncate text-text">
         {projectName}
       </span>
+      {isWorktree ? (
+        <span data-testid="chat-worktree-badge" title="This chat works in its own git worktree" className="shrink-0 rounded bg-surface-2 px-1.5 py-0.5 text-[11px]">
+          worktree
+        </span>
+      ) : null}
       {branch !== null ? (
         <span data-testid="chat-branch" className="min-w-0 truncate">
           {branch}
         </span>
       ) : null}
       {threadId !== null && review !== null ? (
-        <DiffStat threadId={threadId} projectId={projectId} review={review} />
+        <DiffStat threadId={threadId} projectId={projectId} review={review} worktree={isWorktree} />
       ) : null}
       {head?.state === "missing" ? (
         <span data-testid="chat-folder-missing" className="shrink-0 text-danger">

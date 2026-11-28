@@ -1,7 +1,7 @@
 import { type DockPanelParams, decodeDockPanelParams } from "@aftermath/contracts";
 import type { DockviewApi, IDockviewPanel } from "dockview-react";
 import { useSyncExternalStore } from "react";
-import { addProject, discardUnsent } from "@/data/store";
+import { addProject, discardUnsent, getThreadMeta } from "@/data/store";
 import { closeTerminal, isTerminalExited, releasePanel, setDockTerminalIds } from "@/terminal/terminal-client";
 
 /*
@@ -18,6 +18,10 @@ export const TERMINAL_COMPONENT = "terminal";
 export const USAGE_COMPONENT = "usage";
 /** The Usage panel is a singleton: always this id. */
 export const USAGE_PANEL_ID = "usage";
+/** The board panel's component and tab component name (phase 6). */
+export const BOARD_COMPONENT = "board";
+/** One board per project: its panel id is `board:<projectId>`. */
+export const boardPanelId = (projectId: string): string => `board:${projectId}`;
 const PANEL_ID_PREFIX = "p-";
 /** The narrowest a chat panel gets: its composer toolbar still fits (see `four-chats-narrow`). */
 const PANEL_MIN_WIDTH_PX = 280;
@@ -57,6 +61,12 @@ const pendingFocus = new Set<string>();
  * draft, but the thread is already in the sidebar. thread id → panel id.
  */
 const claimedThreads = new Map<string, string>();
+
+/**
+ * The group each project's card chats open into (the one to the right of its board), by id. A
+ * group that was closed or emptied is gone from the dock, so the next card chat makes a new one.
+ */
+const cardChatGroups = new Map<string, string>();
 
 const forgetClaimsOf = (panelId: string): void => {
   for (const [threadId, owner] of claimedThreads) {
@@ -152,6 +162,7 @@ export const setDockApi = (api: DockviewApi | null): void => {
   for (const d of apiSubscriptions) d.dispose();
   apiSubscriptions = [];
   dockApi = api;
+  cardChatGroups.clear();
   if (api !== null) {
     apiSubscriptions = [
       api.onDidActivePanelChange(refresh),
@@ -344,7 +355,18 @@ export const openTerminal = (opts: {
 };
 
 /**
- * ⌘J. On a chat: that project's live terminal, activated and focused, or a new one below. On a
+ * The checkout a panel's work happens in: the thread id of a card thread's own worktree, `null`
+ * for the project's root (drafts, boards, and every thread without a worktree; a terminal opened
+ * for a thread resolves the same way on the server).
+ */
+const workdirOfParams = (p: Exclude<DockPanelParams, { kind: "usage" }>): string | null => {
+  if (p.kind !== "thread" && !(p.kind === "terminal" && p.threadId !== undefined)) return null;
+  const threadId = p.kind === "thread" ? p.threadId : (p.threadId as string);
+  return getThreadMeta(threadId)?.worktree === undefined ? null : threadId;
+};
+
+/**
+ * ⌘J. On a chat or board: that checkout's live terminal, activated and focused, or a new one below. On a
  * terminal: a new terminal tab beside it. On an empty dock: a terminal on `fallbackProjectId`.
  */
 export const terminalShortcut = (fallbackProjectId?: string): void => {
@@ -371,10 +393,19 @@ export const terminalShortcut = (fallbackProjectId?: string): void => {
     });
     return;
   }
+  // Reuse only the terminal that works in the same checkout as this panel: a worktree chat's
+  // (projectId, threadId) terminal, or a root-checkout terminal for every other panel. A root or
+  // sibling terminal is never focused from a worktree chat.
+  const workdir = workdirOfParams(p);
   const existing = api.panels.find((panel) => {
     const q = panelParams(panel);
     // An exited shell is not that project's terminal any more: ⌘J opens a fresh one.
-    return q?.kind === "terminal" && q.projectId === p.projectId && !isTerminalExited(panel.id);
+    return (
+      q?.kind === "terminal" &&
+      q.projectId === p.projectId &&
+      workdirOfParams(q) === workdir &&
+      !isTerminalExited(panel.id)
+    );
   });
   if (existing !== undefined) {
     existing.api.setActive();
@@ -405,6 +436,69 @@ export const openUsage = (): void => {
     return;
   }
   addDockPanel(api, USAGE_COMPONENT, USAGE_COMPONENT, { kind: "usage" }, undefined, USAGE_PANEL_ID);
+};
+
+/** ⌘B and the sidebar's Board: activates the project's board panel, or adds it. */
+export const openBoard = (projectId: string): void => {
+  const api = dockApi;
+  if (api === null) return;
+  const existing = api.getPanel(boardPanelId(projectId));
+  if (existing !== undefined) {
+    existing.api.setActive();
+    return;
+  }
+  // Within the active group (the first group of an empty dock).
+  addDockPanel(
+    api,
+    BOARD_COMPONENT,
+    BOARD_COMPONENT,
+    { kind: "board", projectId },
+    "within",
+    boardPanelId(projectId),
+  );
+};
+
+/** ⌘B: the active panel's project (chat, terminal or board), else `fallbackProjectId`, else nothing. */
+export const boardShortcut = (fallbackProjectId?: string): void => {
+  const projectId = activeProjectId() ?? fallbackProjectId;
+  if (projectId !== undefined) openBoard(projectId);
+};
+
+/**
+ * A card's chat opens beside its board: activated when its panel exists, else a tab of the one
+ * group to the right of the board's group (made the first time), so starting four cards never
+ * makes four panes.
+ */
+export const openThreadBesideBoard = (threadId: string, projectId: string): void => {
+  const api = dockApi;
+  if (api === null) return;
+  const existing = findThreadPanel(api, threadId);
+  if (existing !== undefined) {
+    existing.api.setActive();
+    return;
+  }
+  const params: DockPanelParams = { kind: "thread", projectId, threadId };
+  const boardGroup = api.getPanel(boardPanelId(projectId))?.group;
+  if (boardGroup === undefined) {
+    addChatPanel(api, params);
+    return;
+  }
+  const known = cardChatGroups.get(projectId);
+  const group = known === undefined ? undefined : api.getGroup(known);
+  const base = {
+    id: `${PANEL_ID_PREFIX}${crypto.randomUUID()}`,
+    component: PANEL_COMPONENT,
+    tabComponent: TAB_COMPONENT,
+    params,
+    minimumWidth: PANEL_MIN_WIDTH_PX,
+  };
+  const panel =
+    group !== undefined && group.id !== boardGroup.id
+      ? api.addPanel<DockPanelParams>({ ...base, position: { referenceGroup: group.id, direction: "within" } })
+      : api.addPanel<DockPanelParams>({ ...base, position: { referenceGroup: boardGroup.id, direction: "right" } });
+  cardChatGroups.set(projectId, panel.group.id);
+  panel.api.setActive();
+  refresh();
 };
 
 const subscribe = (cb: () => void): (() => void) => {

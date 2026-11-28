@@ -119,7 +119,8 @@ export function ChatPanel(props: IDockviewPanelProps<DockPanelParams>) {
   const narrow = useNarrowerThan(rootRef, REVIEW_SIDE_MIN_PX, reviewOpen);
   const covered = reviewOpen && narrow;
 
-  // Terminal and Usage panels have their own components; nothing to draw here.
+  // Terminal, Usage and Board panels have their own components; nothing to draw here (this
+  // only narrows the params union: a restore never mounts a board panel with this component).
   if (
     params === null ||
     params.kind === "terminal" ||
