@@ -1,4 +1,5 @@
 import type { TurnView } from "@/data/thread-view";
+import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
 import { useThread } from "@/data/use-thread";
 import { cn } from "@/lib/utils";
 import { defaultRangeExtractor, type Range, useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
@@ -369,6 +370,8 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   useEffect(() => () => flipGuard.current?.(), []);
+  // Set below, once `wakePromotion` exists: a guard that lets go wakes a queue it was holding.
+  const wakeRef = useRef<() => void>(() => {});
   function guardFlipFollow(): void {
     flipGuard.current?.();
     const el = scrollElement();
@@ -378,20 +381,25 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
     let lastTop = el.scrollTop;
     let lastHeight = el.scrollHeight;
     const readerInput = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
-    const stop = (): void => {
+    const onInput = (event: Event): void => stop(event.type);
+    const stop = (reason: string): void => {
       cancelAnimationFrame(frame);
-      for (const type of readerInput) el.removeEventListener(type, stop);
+      for (const type of readerInput) el.removeEventListener(type, onInput);
       flipGuard.current = null;
+      // Why it let go, for the E2E (the same gate as the other diagnostics).
+      if (DIAGNOSTICS_ENABLED) listRef.current?.setAttribute("data-flip-guard-release", reason);
+      wakeRef.current();
     };
-    for (const type of readerInput) el.addEventListener(type, stop, { passive: true });
-    flipGuard.current = stop;
+    for (const type of readerInput) el.addEventListener(type, onInput, { passive: true });
+    flipGuard.current = () => stop("replaced");
     const tick = (): void => {
-      if (!visibleRef.current || !el.isConnected || scrollElement() !== el) return stop();
+      if (!visibleRef.current) return stop("hidden");
+      if (!el.isConnected || scrollElement() !== el) return stop("detached");
       // Moved up while the list did not shrink: not ours, not a re-layout.
-      if (el.scrollTop < lastTop - GUARD_RELEASE_UP_PX && el.scrollHeight >= lastHeight) return stop();
+      if (el.scrollTop < lastTop - GUARD_RELEASE_UP_PX && el.scrollHeight >= lastHeight) return stop("scroll-up");
       // Past the settle window the guard lasts while a turn streams: the library does not take
       // the follow back on its own after the flip (measured: it stayed dropped to the end).
-      if (performance.now() >= until && turnsRef.current.at(-1)?.state !== "running") return stop();
+      if (performance.now() >= until && turnsRef.current.at(-1)?.state !== "running") return stop("settled");
       ctx.state.escapedFromLock = false;
       pin();
       lastTop = el.scrollTop;
@@ -399,6 +407,7 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
+    if (DIAGNOSTICS_ENABLED) listRef.current?.removeAttribute("data-flip-guard-release");
   }
 
   // Promotion of virtual-mode wrappers (see `TURN_MEASURED_ATTR`): one skipped wrapper per frame,
@@ -414,6 +423,9 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
   );
   const promoteNext = useCallback((): void => {
     promoteFrame.current = null;
+    // A hidden panel is detached: its geometry reads zero, which is not "at the bottom". The
+    // queue holds and is woken again when the panel is shown (see the re-show handler).
+    if (!visibleRef.current) return;
     const el = scrollElement();
     const queue = promoteQueue.current;
     for (const node of queue) if (!node.isConnected) queue.delete(node);
@@ -452,6 +464,7 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
     if (promoteQueue.current.size > 0 && promoteFrame.current === null)
       promoteFrame.current = requestAnimationFrame(promoteNext);
   }, [promoteNext]);
+  wakeRef.current = wakePromotion;
   useEffect(() => {
     const el = scrollElement();
     el?.addEventListener("scroll", wakePromotion, { passive: true });
@@ -508,6 +521,7 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
     if (list !== null && virtualRef.current)
       for (const node of list.querySelectorAll<HTMLElement>(`:scope > [data-index]:not([${TURN_MEASURED_ATTR}])`))
         consider(node, true);
+    wakePromotion();
     // Following the bottom on a re-show of a list in flow is left to `use-stick-to-bottom`.
     if (!virtualRef.current) return;
     if (!restored) {

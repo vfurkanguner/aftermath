@@ -736,6 +736,10 @@ test("minors-guard-keyboard-home-stays", async () => {
   });
   expect(focused, "the scroller holds the keyboard focus").toBe(true);
   await page.keyboard.press("PageUp");
+  // The release is the key's own: the guard records why it let go (diagnostics), and it was the
+  // keydown, before any scroll the key made could be read as a scroll-up.
+  const released = await panel.locator("[data-virtual-turns]").getAttribute("data-flip-guard-release");
+  expect(released, "the keydown released the guard").toBe("keydown");
   await page.keyboard.press("Home");
   await sleep(KEY_SCROLL_SETTLE_MS);
   await screenshot(page, t, "after-keys");
@@ -744,7 +748,7 @@ test("minors-guard-keyboard-home-stays", async () => {
   // The keys moved the view up by a real distance, and nothing pulled it back down.
   expect(held.first, "PageUp and Home moved the view up").toBeGreaterThan(KEY_MOVED_MIN_PX);
   expect(held.min, "and the guard did not pull it back").toBeGreaterThanOrEqual(held.first - SUBPIXEL_TOLERANCE_PX);
-  evidence(t, { test: t, held });
+  evidence(t, { test: t, released, focused, held });
 });
 
 test("minors-guard-scrollbar-drag-stays", async () => {
