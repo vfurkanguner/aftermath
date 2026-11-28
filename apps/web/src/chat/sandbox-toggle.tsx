@@ -34,7 +34,7 @@ export function SandboxChip({ threadId }: { threadId: string }) {
     <span
       data-testid="sandbox-chip"
       title="Shell commands in this chat are not sandboxed"
-      className="shrink-0 rounded bg-danger/15 px-1.5 py-0.5 text-[11px] text-danger"
+      className="min-w-0 shrink truncate rounded bg-danger/15 px-1.5 py-0.5 text-[11px] text-danger @max-[420px]/panel:max-w-[5.5rem]"
     >
       Unsandboxed
     </span>

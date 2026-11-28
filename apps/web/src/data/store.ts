@@ -12,6 +12,7 @@ import {
 } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { useRef, useSyncExternalStore } from "react";
+import { accountErrorCopy } from "./account-errors";
 import { call, onConnected, startConnection } from "./connection";
 import { invalidateWorkdir } from "./diff";
 import { awaitUserMessage, turnCount } from "./use-thread";
@@ -175,7 +176,7 @@ const fail = (what: string, error: unknown, threadId?: string): void => {
     const e = error as { reason: AttachmentRejectedReason; attachmentId?: string; kind: MediaKind | null };
     rejections.set(threadId, { reason: e.reason, attachmentId: e.attachmentId, kind: e.kind });
   }
-  set({ error: `${what}: ${tagOf(error)}` });
+  set({ error: `${what}: ${accountErrorCopy(error) ?? tagOf(error)}` });
 };
 
 export interface SendRejection {

@@ -104,7 +104,9 @@ export const useUsageSummary = (
           Effect.sync(() => {
             if (!live) return;
             const failed = Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause);
-            setView(failed ? toFailed : toStale);
+            const fallback = failed ? toFailed : toStale;
+            // A summary of another filter is never shown as this filter's stale one.
+            setView((v) => fallback(v.accountId === accountId ? v : { ...LOADING, accountId }));
           }),
         ),
       );

@@ -131,7 +131,7 @@ const AccountChip = memo(function AccountChip({ accountId }: { accountId: string
       data-testid="account-chip"
       data-account-id={accountId}
       title={account?.credentialWarning === true ? "Not this account's login" : undefined}
-      className="inline-flex min-w-0 max-w-[10rem] shrink items-center gap-1 rounded bg-surface-2 px-1.5 py-0.5 text-[11px]"
+      className="inline-flex min-w-0 max-w-[10rem] shrink items-center @max-[420px]/panel:max-w-[5rem] gap-1 rounded bg-surface-2 px-1.5 py-0.5 text-[11px]"
     >
       <span className="truncate">{account?.name ?? "Removed account"}</span>
       {account?.credentialWarning === true ? (

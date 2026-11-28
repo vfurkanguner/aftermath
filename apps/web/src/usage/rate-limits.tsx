@@ -27,6 +27,7 @@ const STATUS_WORD: Readonly<Record<RateLimitStatus["status"], string>> = {
 };
 
 const PCT_MAX = 100;
+const REMOVED_ACCOUNT = "Removed account";
 const relative = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
 const UNITS: ReadonlyArray<readonly [Intl.RelativeTimeFormatUnit, number]> = [
   ["day", 86_400_000],
@@ -112,7 +113,7 @@ export function RateLimits({
       <div className="text-xs text-text-muted">Plan limits</div>
       {[...groups].map(([accountId, rows]) => (
         <div key={accountId} data-testid={`rate-limits-account-${accountId}`} className="flex flex-col gap-3">
-          <div className="text-[13px] font-medium text-text">{accountNames.get(accountId) ?? accountId}</div>
+          <div className="text-[13px] font-medium text-text">{accountNames.get(accountId) ?? REMOVED_ACCOUNT}</div>
           {rows.map((l) => (
             <RateLimitRow key={`${l.agent}:${l.window}`} limit={l} now={now} />
           ))}

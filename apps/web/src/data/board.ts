@@ -11,6 +11,7 @@ import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { pushNoticeToast, pushStartToast, toastDiagnostics } from "@/board/toast-store";
 import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
 import { getBoardHost, registerBoardDiagnostics } from "./board-host";
+import { accountErrorCopy } from "./account-errors";
 import { call, onConnected } from "./connection";
 
 /*
@@ -595,7 +596,8 @@ const ACTION_ERROR_COPY: Readonly<Record<string, string>> = {
 const ACTION_ERROR_FALLBACK = "Something went wrong.";
 
 /** The fixed copy for a failed card action (drawer, menu, resume). */
-export const actionErrorCopy = (error: unknown): string => ACTION_ERROR_COPY[tagOf(error) ?? ""] ?? ACTION_ERROR_FALLBACK;
+export const actionErrorCopy = (error: unknown): string =>
+  accountErrorCopy(error) ?? ACTION_ERROR_COPY[tagOf(error) ?? ""] ?? ACTION_ERROR_FALLBACK;
 
 export type MoveOutcome =
   | { readonly ok: true; readonly result: MoveResult }
