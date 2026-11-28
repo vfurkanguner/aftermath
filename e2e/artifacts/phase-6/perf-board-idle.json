@@ -1,0 +1,109 @@
+{
+  "test": "perf-board-idle",
+  "cards": 200,
+  "windowMs": 5000,
+  "windows": [
+    {
+      "boardFrames": 0,
+      "allFrames": 5,
+      "rafCalls": 0,
+      "framesRan": 599,
+      "rafPerSec": 0
+    },
+    {
+      "boardFrames": 0,
+      "allFrames": 4,
+      "rafCalls": 0,
+      "framesRan": 600,
+      "rafPerSec": 0
+    },
+    {
+      "boardFrames": 0,
+      "allFrames": 5,
+      "rafCalls": 0,
+      "framesRan": 600,
+      "rafPerSec": 0
+    }
+  ],
+  "boardFrames": 0,
+  "rafPerSec": 0,
+  "conditions": {
+    "windowMode": "hidden",
+    "visibilityState": "visible",
+    "documentHidden": false,
+    "hasFocus": true,
+    "rafAlive": true
+  },
+  "host": {
+    "before": {
+      "at": "2026-11-28T03:44:36.358Z",
+      "loadAvg": [
+        3.48,
+        4.25,
+        4.75
+      ],
+      "top": [
+        {
+          "cpuPct": 151.8,
+          "name": "com.apple.Virtualization.VirtualMachine"
+        },
+        {
+          "cpuPct": 3.3,
+          "name": "WindowServer"
+        },
+        {
+          "cpuPct": 3.1,
+          "name": "stable"
+        },
+        {
+          "cpuPct": 1.9,
+          "name": "claude bg-spare"
+        },
+        {
+          "cpuPct": 1.5,
+          "name": "claude"
+        }
+      ],
+      "power": {
+        "source": "AC Power",
+        "batteryPct": 100,
+        "charging": "charged"
+      }
+    },
+    "after": {
+      "at": "2026-11-28T03:44:51.500Z",
+      "loadAvg": [
+        3.73,
+        4.27,
+        4.75
+      ],
+      "top": [
+        {
+          "cpuPct": 277.6,
+          "name": "com.apple.Virtualization.VirtualMachine"
+        },
+        {
+          "cpuPct": 4.3,
+          "name": "WindowServer"
+        },
+        {
+          "cpuPct": 3.4,
+          "name": "stable"
+        },
+        {
+          "cpuPct": 2.4,
+          "name": "Electron Helper (Renderer)"
+        },
+        {
+          "cpuPct": 1.9,
+          "name": "dasd"
+        }
+      ],
+      "power": {
+        "source": "AC Power",
+        "batteryPct": 100,
+        "charging": "charged"
+      }
+    }
+  }
+}

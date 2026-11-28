@@ -1,0 +1,145 @@
+{
+  "test": "drawer-open-close-50",
+  "cycles": 50,
+  "cards": 201,
+  "images": 2,
+  "before": {
+    "renderer": {
+      "jsEventListeners": 1959,
+      "nodes": 2603,
+      "heapUsed": 30932444
+    },
+    "serverHeap": 11825496
+  },
+  "after": {
+    "renderer": {
+      "jsEventListeners": 1959,
+      "nodes": 2603,
+      "heapUsed": 31753344
+    },
+    "serverHeap": 12614044
+  },
+  "growth": {
+    "listeners": 0,
+    "nodes": 0,
+    "heapBytes": 820900,
+    "serverHeapBytes": 788548
+  },
+  "grantsBefore": {
+    "server": 2,
+    "renderer": 0
+  },
+  "grantsAfter": {
+    "server": 2,
+    "renderer": 0
+  },
+  "drawerMountedWithBoardOpen": 0,
+  "narrowDrawer": {
+    "left": 660,
+    "right": 1100,
+    "viewport": 1100,
+    "overflowX": 0,
+    "pageOverflowX": 0
+  },
+  "countersAfter": {
+    "server": {
+      "watchers": 0,
+      "timers": 0,
+      "pending": 0,
+      "queued": 0,
+      "running": 0,
+      "snapshot": {
+        "count": 6,
+        "p50Ms": 0.8974580000012793,
+        "p95Ms": 3.477458999999726,
+        "maxMs": 3.477458999999726
+      }
+    },
+    "renderer": {
+      "subscriptions": 0,
+      "listeners": 0,
+      "cardRenders": 405,
+      "cardRendersByColumn": {
+        "backlog": 40,
+        "todo": 121,
+        "in_progress": 123,
+        "review": 81,
+        "done": 40
+      },
+      "drawerMounted": 0,
+      "toastTimers": 0
+    }
+  },
+  "host": {
+    "before": {
+      "at": "2026-11-28T03:45:20.819Z",
+      "loadAvg": [
+        4.23,
+        4.34,
+        4.76
+      ],
+      "top": [
+        {
+          "cpuPct": 221.9,
+          "name": "com.apple.Virtualization.VirtualMachine"
+        },
+        {
+          "cpuPct": 38.6,
+          "name": "WindowServer"
+        },
+        {
+          "cpuPct": 14.9,
+          "name": "claude"
+        },
+        {
+          "cpuPct": 10.5,
+          "name": "Claude Helper (Renderer)"
+        },
+        {
+          "cpuPct": 10.2,
+          "name": "searchpartyd"
+        }
+      ],
+      "power": {
+        "source": "AC Power",
+        "batteryPct": 100,
+        "charging": "charged"
+      }
+    },
+    "after": {
+      "at": "2026-11-28T03:45:34.942Z",
+      "loadAvg": [
+        4.49,
+        4.39,
+        4.77
+      ],
+      "top": [
+        {
+          "cpuPct": 95.8,
+          "name": "com.apple.Virtualization.VirtualMachine"
+        },
+        {
+          "cpuPct": 86.6,
+          "name": "rustc"
+        },
+        {
+          "cpuPct": 40,
+          "name": "Electron Helper (Renderer)"
+        },
+        {
+          "cpuPct": 18.9,
+          "name": "Electron"
+        },
+        {
+          "cpuPct": 7.9,
+          "name": "WindowServer"
+        }
+      ],
+      "power": {
+        "source": "AC Power",
+        "batteryPct": 100,
+        "charging": "charged"
+      }
+    }
+  }
+}

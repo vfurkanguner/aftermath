@@ -1,0 +1,34 @@
+{
+  "unknownCard": "CardNotFound",
+  "moveRunningOut": [
+    "CardBusy",
+    "running"
+  ],
+  "undoWrongRun": "UndoExpired",
+  "resumeTwice": [
+    "CardBusy",
+    "starting"
+  ],
+  "resumeRunsStarted": 1,
+  "removeOutsideDone": [
+    "WorktreeError",
+    "not-in-done"
+  ],
+  "maxRunning0": [
+    "CardInvalid",
+    "max-running"
+  ],
+  "maxRunning9": [
+    "CardInvalid",
+    "max-running"
+  ],
+  "sameAgentOnStarted": "ok",
+  "modelOnStarted": [
+    "CardLocked",
+    "model"
+  ],
+  "descriptionTooLarge": [
+    "CardInvalid",
+    "description-too-large"
+  ]
+}

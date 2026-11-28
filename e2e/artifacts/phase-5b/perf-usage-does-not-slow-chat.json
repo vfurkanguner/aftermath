@@ -3,40 +3,40 @@
   "seededRows": 69491,
   "usageHistoryTurns": 10000,
   "colds": [
-    172.60000002384186,
-    168.79999995231628,
-    193.70000004768372
+    172.79999995231628,
+    168,
+    160.09999990463257
   ],
   "warm": [
-    20,
+    21,
+    19.600000023841858,
+    21,
     19.100000023841858,
-    21.5,
-    19.59999990463257,
-    18.5
+    18.399999976158142
   ],
   "throttled": [
-    90.59999990463257,
-    95.5,
-    96.19999992847443
+    98,
+    96.29999995231628,
+    88.29999995231628
   ],
   "throttleRate": 4,
   "seeded": [
-    498.10009765625,
-    439.5,
-    450
+    497.099853515625,
+    444.39990234375,
+    447.699951171875
   ],
   "appendP95": [
-    0.7893329999999423,
-    0.6142079999990528,
-    0.6152500000007421
+    2.7181250000001,
+    0.6610000000000582,
+    0.9206249999988358
   ],
-  "summariesRead": 128,
+  "summariesRead": 127,
   "metrics": {
-    "coldOpenMs": 172.60000002384186,
-    "openMs": 19.59999990463257,
-    "throttledOpenMs": 95.5,
-    "launchToConnectedSeededMs": 450,
-    "appendP95Ms": 0.6152500000007421
+    "coldOpenMs": 168,
+    "openMs": 19.600000023841858,
+    "throttledOpenMs": 96.29999995231628,
+    "launchToConnectedSeededMs": 447.699951171875,
+    "appendP95Ms": 0.9206249999988358
   },
   "budgets": {
     "coldOpenMs": 800,
@@ -54,121 +54,121 @@
   },
   "machine": {
     "before": {
-      "at": "2026-11-28T01:46:29.917Z",
+      "at": "2026-11-28T03:41:07.276Z",
       "loadAvg": [
-        4.21,
-        3.73,
-        3.47
+        3.55,
+        4.89,
+        5.07
       ],
       "top": [
         {
-          "cpuPct": 150.9,
+          "cpuPct": 196.3,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 100,
+          "cpuPct": 87,
           "name": "node"
         },
         {
-          "cpuPct": 1.5,
+          "cpuPct": 7,
           "name": "WindowServer"
         },
         {
-          "cpuPct": 1.3,
-          "name": "mobileassetd"
+          "cpuPct": 4.3,
+          "name": "Finder"
         },
         {
-          "cpuPct": 1.1,
-          "name": "claude"
+          "cpuPct": 2.3,
+          "name": "stable"
         }
       ]
     },
     "afterOpens": {
-      "at": "2026-11-28T01:46:37.646Z",
+      "at": "2026-11-28T03:41:14.977Z",
       "loadAvg": [
-        3.71,
-        3.64,
-        3.44
+        3.59,
+        4.88,
+        5.06
       ],
       "top": [
         {
-          "cpuPct": 152.6,
+          "cpuPct": 156.8,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 13.3,
+          "cpuPct": 8.7,
+          "name": "WindowServer"
+        },
+        {
+          "cpuPct": 8.5,
           "name": "Electron Helper (Renderer)"
         },
         {
-          "cpuPct": 3.1,
-          "name": "com.docker.backend"
-        },
-        {
-          "cpuPct": 2.9,
+          "cpuPct": 6.4,
           "name": "claude"
         },
         {
-          "cpuPct": 1.9,
-          "name": "claude"
+          "cpuPct": 6.1,
+          "name": "stable"
         }
       ]
     },
     "afterStartup": {
-      "at": "2026-11-28T01:46:39.243Z",
+      "at": "2026-11-28T03:41:16.562Z",
       "loadAvg": [
-        3.71,
-        3.64,
-        3.44
+        3.62,
+        4.86,
+        5.06
       ],
       "top": [
         {
-          "cpuPct": 189.9,
+          "cpuPct": 171,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 26.6,
+          "cpuPct": 26.8,
           "name": "WindowServer"
         },
         {
-          "cpuPct": 9,
-          "name": "Finder"
+          "cpuPct": 5.7,
+          "name": "node"
         },
         {
-          "cpuPct": 8.9,
-          "name": "claude"
+          "cpuPct": 4.9,
+          "name": "fontd"
         },
         {
-          "cpuPct": 7.5,
-          "name": "searchpartyuseragent"
+          "cpuPct": 3.5,
+          "name": "stable"
         }
       ]
     },
     "afterStreams": {
-      "at": "2026-11-28T01:47:14.497Z",
+      "at": "2026-11-28T03:41:51.714Z",
       "loadAvg": [
-        3.89,
-        3.7,
-        3.47
+        3.19,
+        4.62,
+        4.96
       ],
       "top": [
         {
-          "cpuPct": 182.3,
+          "cpuPct": 116.5,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 34.2,
-          "name": "Electron Helper (Renderer)"
-        },
-        {
-          "cpuPct": 31.1,
+          "cpuPct": 43.6,
           "name": "WindowServer"
         },
         {
-          "cpuPct": 13.6,
+          "cpuPct": 43.5,
+          "name": "Electron Helper (Renderer)"
+        },
+        {
+          "cpuPct": 14.9,
           "name": "Electron Helper"
         },
         {
-          "cpuPct": 13.1,
+          "cpuPct": 14,
           "name": "Electron Helper"
         }
       ]

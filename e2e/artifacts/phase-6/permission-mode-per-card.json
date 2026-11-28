@@ -1,0 +1,6 @@
+{
+  "defaultMode": "auto",
+  "modeAtStart": "ask",
+  "askPrompted": true,
+  "modeAfterSwitch": "auto"
+}

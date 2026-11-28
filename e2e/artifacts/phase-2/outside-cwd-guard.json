@@ -1,7 +1,7 @@
 {
   "fixturePath": "../outside.txt",
   "mode": "Auto",
-  "reason": "Writes outside the project: /private/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-repo-FvZr6A/outside.txt",
+  "reason": "Writes outside the project: /private/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-repo-ZO4Vw8/outside.txt",
   "approveOffered": true,
   "approveAlwaysOffered": false
 }

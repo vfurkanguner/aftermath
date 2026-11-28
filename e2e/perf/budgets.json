@@ -510,5 +510,192 @@
       "hard": false,
       "note": "Phase 4b's perf-four-streams.appendP95Ms budget, asserted while the usage panel is open and summaries are read during the stream (summary reads share the SQLite connection)."
     }
+  },
+  "phase-6": {
+    "$comment": "Phase 6 budgets (plan 2026-11-27-phase-6-kanban, Global Constraints: the owner's own numbers). Keyed <test>.<metric>; e2e/helpers/board-perf.ts holds the same numbers as constants and recordBoardPerf fails when the two disagree. A relativeTo entry is factor x that metric of the same test, measured in the same run. Measured values land in e2e/artifacts/phase-6/perf.json.",
+    "perf-board-open-200.openMedianMs": {
+      "max": 400,
+      "unit": "ms",
+      "hard": true,
+      "note": "BOARD_OPEN_MAX_MS: Cmd+B keydown until board-panel[data-state=ready] with 200 board-cards painted, median of 5"
+    },
+    "perf-board-open-200.openLongTaskMaxMs": {
+      "max": 100,
+      "unit": "ms",
+      "hard": false,
+      "note": "BOARD_OPEN_LONG_TASK_MAX_MS: the longest renderer long task during the 5 opens"
+    },
+    "perf-board-drag-200.pointerFrameP95Ms": {
+      "relativeTo": "idleFrameP50Ms",
+      "factor": 1.25,
+      "unit": "ms",
+      "hard": true,
+      "note": "BOARD_DRAG_FRAME_P95: rAF interval p95 during the pointer drag through all five columns (60 steps over 1 s), median of rounds, vs 1.25 x the idle calibration's frame p50"
+    },
+    "perf-board-drag-200.keyboardFrameP95Ms": {
+      "relativeTo": "idleFrameP50Ms",
+      "factor": 1.25,
+      "unit": "ms",
+      "hard": true,
+      "note": "BOARD_DRAG_FRAME_P95 for the keyboard drag (10 arrow moves at 100 ms)"
+    },
+    "perf-board-drag-200.longTasks50": {
+      "max": 0,
+      "unit": "count",
+      "hard": true,
+      "note": "BOARD_DRAG_LONG_TASKS_50: tasks over 50 ms during either drag, max over rounds"
+    },
+    "perf-board-drag-200.droppedFramePct": {
+      "max": 5,
+      "unit": "%",
+      "hard": false,
+      "note": "BOARD_DRAG_DROPPED_FRAME_PCT, median of rounds (worse of pointer and keyboard)"
+    },
+    "perf-board-drag-200.foreignRenders": {
+      "max": 0,
+      "unit": "count",
+      "hard": true,
+      "note": "BOARD_DRAG_FOREIGN_RENDERS: BoardCard renders outside the source and target columns during one drag-and-drop (diagnostics delta by column), max over rounds and both drags"
+    },
+    "perf-board-drop-commit.dropConfirmP95Ms": {
+      "max": 150,
+      "unit": "ms",
+      "hard": false,
+      "note": "BOARD_DROP_CONFIRM_P95_MS: pointerup until the first WatchBoard frame (in-page session) with the card in its target column at its slot, 20 drops To Do <-> Review"
+    },
+    "perf-board-drop-commit.snapshotServerMaxMs": {
+      "max": 20,
+      "unit": "ms",
+      "hard": false,
+      "note": "BOARD_SNAPSHOT_SERVER_MAX_MS: GetDiagnostics board.snapshot.maxMs (build and encode one 200-card snapshot)"
+    },
+    "perf-board-idle.boardFrames": {
+      "max": 0,
+      "unit": "count",
+      "hard": true,
+      "note": "BOARD_IDLE_FRAMES: WatchBoard frames received over 5 s, board open, nothing changing (median of 3 windows)"
+    },
+    "perf-board-idle.rafPerSec": {
+      "max": 1,
+      "unit": "calls/s",
+      "hard": false,
+      "note": "BOARD_IDLE_RAF_PER_SEC: requestAnimationFrame calls per second while idle (median of 3 windows)"
+    },
+    "board-open-close-50.listenersGrowth": {
+      "max": 10,
+      "unit": "count",
+      "hard": true,
+      "note": "LEAK_LISTENERS_SLACK"
+    },
+    "board-open-close-50.nodesGrowth": {
+      "max": 500,
+      "unit": "count",
+      "hard": true,
+      "note": "LEAK_NODES_SLACK"
+    },
+    "board-open-close-50.heapGrowthBytes": {
+      "max": 4194304,
+      "unit": "bytes",
+      "hard": true,
+      "note": "LEAK_HEAP_SLACK_BYTES"
+    },
+    "board-open-close-50.serverHeapGrowthBytes": {
+      "max": 8388608,
+      "unit": "bytes",
+      "hard": true,
+      "note": "SERVER_HEAP_SLACK_BYTES"
+    },
+    "board-open-close-50.serverWatchersAfter": {
+      "max": 0,
+      "unit": "count",
+      "hard": true
+    },
+    "board-open-close-50.serverTimersAfter": {
+      "max": 0,
+      "unit": "count",
+      "hard": true
+    },
+    "board-open-close-50.rendererSubscriptionsAfter": {
+      "max": 0,
+      "unit": "count",
+      "hard": true
+    },
+    "board-open-close-50.rendererToastTimersAfter": {
+      "max": 0,
+      "unit": "count",
+      "hard": true
+    },
+    "board-open-close-50.rendererDrawerMountedAfter": {
+      "max": 0,
+      "unit": "count",
+      "hard": true
+    },
+    "drawer-open-close-50.listenersGrowth": {
+      "max": 10,
+      "unit": "count",
+      "hard": true,
+      "note": "LEAK_LISTENERS_SLACK"
+    },
+    "drawer-open-close-50.nodesGrowth": {
+      "max": 500,
+      "unit": "count",
+      "hard": true,
+      "note": "LEAK_NODES_SLACK"
+    },
+    "drawer-open-close-50.heapGrowthBytes": {
+      "max": 4194304,
+      "unit": "bytes",
+      "hard": true,
+      "note": "LEAK_HEAP_SLACK_BYTES"
+    },
+    "drawer-open-close-50.serverHeapGrowthBytes": {
+      "max": 8388608,
+      "unit": "bytes",
+      "hard": true,
+      "note": "SERVER_HEAP_SLACK_BYTES"
+    },
+    "drawer-open-close-50.serverWatchersAfter": {
+      "max": 0,
+      "unit": "count",
+      "hard": true
+    },
+    "drawer-open-close-50.serverTimersAfter": {
+      "max": 0,
+      "unit": "count",
+      "hard": true
+    },
+    "drawer-open-close-50.rendererSubscriptionsAfter": {
+      "max": 0,
+      "unit": "count",
+      "hard": true
+    },
+    "drawer-open-close-50.rendererToastTimersAfter": {
+      "max": 0,
+      "unit": "count",
+      "hard": true
+    },
+    "drawer-open-close-50.rendererDrawerMountedAfter": {
+      "max": 0,
+      "unit": "count",
+      "hard": true
+    },
+    "drawer-open-close-50.serverGrantsGrowth": {
+      "max": 0,
+      "unit": "count",
+      "hard": true,
+      "note": "the server grant count returns to its baseline"
+    },
+    "drawer-open-close-50.rendererGrantsMountedGrowth": {
+      "max": 0,
+      "unit": "count",
+      "hard": true,
+      "note": "the renderer's mounted grants return to their baseline"
+    },
+    "perf-board-starts.serverLoopDelayMaxMs": {
+      "max": 50,
+      "unit": "ms",
+      "hard": false,
+      "note": "SERVER_LOOP_MAX_MS: GetServerStats loopDelayMaxMs from the drop until 4 cards run (4 git worktree adds on a 2 000-file repo)"
+    }
   }
 }

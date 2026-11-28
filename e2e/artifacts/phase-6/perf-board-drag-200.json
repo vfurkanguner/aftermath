@@ -1,0 +1,285 @@
+{
+  "test": "perf-board-drag-200",
+  "cards": 200,
+  "window": {
+    "width": 1920,
+    "height": 1080
+  },
+  "idle": {
+    "frameP50Ms": 8.300000000001091,
+    "reports": [
+      {
+        "durationMs": 2002.3999999761581,
+        "frames": 240,
+        "frameP50Ms": 8.300000000000182,
+        "frameP95Ms": 10,
+        "droppedFramePct": 0,
+        "longTasks50": 0,
+        "longTasks100": 0,
+        "longTaskMaxMs": 0,
+        "longTaskTotalMs": 0,
+        "loafMaxBlockingMs": 0,
+        "typingLatencyP95Ms": null,
+        "typingLatencyMaxMs": null,
+        "keyToFrameP95Ms": null,
+        "keystrokes": 0,
+        "rafAlive": true,
+        "mainBusyMs": 96.06500000000001,
+        "mainBusyPct": 4.797493008447055,
+        "observed": [
+          "longtask",
+          "long-animation-frame"
+        ]
+      },
+      {
+        "durationMs": 2003.7000000476837,
+        "frames": 239,
+        "frameP50Ms": 8.300000000001091,
+        "frameP95Ms": 10,
+        "droppedFramePct": 0,
+        "longTasks50": 0,
+        "longTasks100": 0,
+        "longTaskMaxMs": 0,
+        "longTaskTotalMs": 0,
+        "loafMaxBlockingMs": 0,
+        "typingLatencyP95Ms": null,
+        "typingLatencyMaxMs": null,
+        "keyToFrameP95Ms": null,
+        "keystrokes": 0,
+        "rafAlive": true,
+        "mainBusyMs": 24.954000000000004,
+        "mainBusyPct": 1.245396017338232,
+        "observed": [
+          "longtask",
+          "long-animation-frame"
+        ]
+      },
+      {
+        "durationMs": 2002.8000000715256,
+        "frames": 240,
+        "frameP50Ms": 8.300000000001091,
+        "frameP95Ms": 9.799999999999454,
+        "droppedFramePct": 0,
+        "longTasks50": 0,
+        "longTasks100": 0,
+        "longTaskMaxMs": 0,
+        "longTaskTotalMs": 0,
+        "loafMaxBlockingMs": 0,
+        "typingLatencyP95Ms": null,
+        "typingLatencyMaxMs": null,
+        "keyToFrameP95Ms": null,
+        "keystrokes": 0,
+        "rafAlive": true,
+        "mainBusyMs": 24.347999999999995,
+        "mainBusyPct": 1.2156980227247083,
+        "observed": [
+          "longtask",
+          "long-animation-frame"
+        ]
+      }
+    ]
+  },
+  "frameBudgetMs": 10.375000000001364,
+  "rounds": [
+    {
+      "kind": "pointer",
+      "title": "Todo 00",
+      "frameP50Ms": 8.200000000000728,
+      "frameP95Ms": 10.164999999999418,
+      "droppedFramePct": 0.5239237470253649,
+      "longTasks50": 0,
+      "longTaskMaxMs": 0,
+      "loafMaxBlockingMs": 0,
+      "mainBusyPct": 23.06987754175615,
+      "rendersByColumn": {
+        "backlog": 0,
+        "todo": 40,
+        "in_progress": 0,
+        "review": 43,
+        "done": 0
+      },
+      "foreignRenders": 0
+    },
+    {
+      "kind": "keyboard",
+      "title": "Todo 01",
+      "frameP50Ms": 8.299999999999272,
+      "frameP95Ms": 10,
+      "droppedFramePct": 0,
+      "longTasks50": 0,
+      "longTaskMaxMs": 0,
+      "loafMaxBlockingMs": 0,
+      "mainBusyPct": 22.618422510545734,
+      "rendersByColumn": {
+        "backlog": 0,
+        "todo": 39,
+        "in_progress": 0,
+        "review": 43,
+        "done": 0
+      },
+      "foreignRenders": 0
+    },
+    {
+      "kind": "pointer",
+      "title": "Todo 02",
+      "frameP50Ms": 8.299999999999272,
+      "frameP95Ms": 9.799999999999272,
+      "droppedFramePct": 0,
+      "longTasks50": 0,
+      "longTaskMaxMs": 0,
+      "loafMaxBlockingMs": 0,
+      "mainBusyPct": 21.807269021739135,
+      "rendersByColumn": {
+        "backlog": 0,
+        "todo": 38,
+        "in_progress": 0,
+        "review": 45,
+        "done": 0
+      },
+      "foreignRenders": 0
+    },
+    {
+      "kind": "keyboard",
+      "title": "Todo 03",
+      "frameP50Ms": 8.299999999999272,
+      "frameP95Ms": 9.84000000000087,
+      "droppedFramePct": 0,
+      "longTasks50": 0,
+      "longTaskMaxMs": 0,
+      "loafMaxBlockingMs": 0,
+      "mainBusyPct": 15.40772081531809,
+      "rendersByColumn": {
+        "backlog": 0,
+        "todo": 37,
+        "in_progress": 0,
+        "review": 45,
+        "done": 0
+      },
+      "foreignRenders": 0
+    },
+    {
+      "kind": "pointer",
+      "title": "Todo 04",
+      "frameP50Ms": 8.299999999999272,
+      "frameP95Ms": 10,
+      "droppedFramePct": 0,
+      "longTasks50": 0,
+      "longTaskMaxMs": 0,
+      "loafMaxBlockingMs": 0,
+      "mainBusyPct": 17.839084362959763,
+      "rendersByColumn": {
+        "backlog": 0,
+        "todo": 36,
+        "in_progress": 0,
+        "review": 47,
+        "done": 0
+      },
+      "foreignRenders": 0
+    },
+    {
+      "kind": "keyboard",
+      "title": "Todo 05",
+      "frameP50Ms": 8.30000000000291,
+      "frameP95Ms": 9.900000000001455,
+      "droppedFramePct": 0,
+      "longTasks50": 0,
+      "longTaskMaxMs": 0,
+      "loafMaxBlockingMs": 0,
+      "mainBusyPct": 14.546796502321923,
+      "rendersByColumn": {
+        "backlog": 0,
+        "todo": 35,
+        "in_progress": 0,
+        "review": 47,
+        "done": 0
+      },
+      "foreignRenders": 0
+    }
+  ],
+  "metrics": {
+    "pointerFrameP95Ms": 10,
+    "keyboardFrameP95Ms": 9.900000000001455,
+    "longTasks50": 0,
+    "droppedFramePct": 0,
+    "foreignRenders": 0
+  },
+  "conditions": {
+    "windowMode": "hidden",
+    "visibilityState": "visible",
+    "documentHidden": false,
+    "hasFocus": true,
+    "rafAlive": true
+  },
+  "host": {
+    "before": {
+      "at": "2026-11-28T03:43:30.162Z",
+      "loadAvg": [
+        3.93,
+        4.5,
+        4.88
+      ],
+      "top": [
+        {
+          "cpuPct": 158.7,
+          "name": "com.apple.Virtualization.VirtualMachine"
+        },
+        {
+          "cpuPct": 15.1,
+          "name": "Electron Helper (Renderer)"
+        },
+        {
+          "cpuPct": 6.2,
+          "name": "WindowServer"
+        },
+        {
+          "cpuPct": 3.5,
+          "name": "Electron Helper"
+        },
+        {
+          "cpuPct": 3,
+          "name": "Electron"
+        }
+      ],
+      "power": {
+        "source": "AC Power",
+        "batteryPct": 100,
+        "charging": "charged"
+      }
+    },
+    "after": {
+      "at": "2026-11-28T03:43:47.002Z",
+      "loadAvg": [
+        3.8,
+        4.44,
+        4.84
+      ],
+      "top": [
+        {
+          "cpuPct": 99.3,
+          "name": "com.apple.Virtualization.VirtualMachine"
+        },
+        {
+          "cpuPct": 50.8,
+          "name": "rustc"
+        },
+        {
+          "cpuPct": 25,
+          "name": "mds"
+        },
+        {
+          "cpuPct": 20.8,
+          "name": "ld"
+        },
+        {
+          "cpuPct": 18,
+          "name": "Electron"
+        }
+      ],
+      "power": {
+        "source": "AC Power",
+        "batteryPct": 100,
+        "charging": "charged"
+      }
+    }
+  }
+}

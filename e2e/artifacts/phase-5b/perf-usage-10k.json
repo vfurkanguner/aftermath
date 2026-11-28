@@ -8,23 +8,23 @@
     "models": 3,
     "seed": 5
   },
-  "seededTurns30d": 3193,
+  "seededTurns30d": 3199,
   "queryMs": [
-    11.592375000000004,
-    4.128874999999994,
-    5.065958000000023,
-    4.058249999999987,
-    5.185625000000016,
-    3.983249999999998,
-    5.297665999999992,
-    4.071790999999962,
-    5.187749999999994,
-    4.075457999999969
+    11.091499999999996,
+    4.176166000000023,
+    5.290500000000009,
+    4.152000000000044,
+    5.275125000000003,
+    4.163499999999999,
+    5.3442079999999805,
+    4.049040999999988,
+    5.135874999999999,
+    3.9829169999999863
   ],
-  "queryMaxMs": 11.592375000000004,
+  "queryMaxMs": 11.091499999999996,
   "opens": [
     {
-      "openMs": 24.5,
+      "openMs": 25,
       "longTaskMaxMs": 0
     },
     {
@@ -32,19 +32,19 @@
       "longTaskMaxMs": 0
     },
     {
-      "openMs": 18,
+      "openMs": 15.799999952316284,
       "longTaskMaxMs": 0
     },
     {
-      "openMs": 16,
+      "openMs": 16.800000071525574,
       "longTaskMaxMs": 0
     },
     {
-      "openMs": 15.100000023841858,
+      "openMs": 15.700000047683716,
       "longTaskMaxMs": 0
     }
   ],
-  "openMedianMs": 16,
+  "openMedianMs": 15.799999952316284,
   "openLongTaskMaxMs": 0,
   "conditions": {
     "windowMode": "hidden",
@@ -55,91 +55,91 @@
   },
   "machine": {
     "before": {
-      "at": "2026-11-28T01:46:22.583Z",
+      "at": "2026-11-28T03:40:59.893Z",
       "loadAvg": [
-        4.31,
-        3.75,
-        3.48
+        3.47,
+        4.93,
+        5.08
       ],
       "top": [
         {
-          "cpuPct": 227,
+          "cpuPct": 199.9,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 91.5,
+          "cpuPct": 90.1,
           "name": "node"
         },
         {
-          "cpuPct": 2.7,
+          "cpuPct": 2.2,
           "name": "WindowServer"
         },
         {
-          "cpuPct": 2.7,
-          "name": "node"
+          "cpuPct": 0.9,
+          "name": "WhatsApp"
         },
         {
-          "cpuPct": 1.7,
-          "name": "claude"
+          "cpuPct": 0.5,
+          "name": "stable"
         }
       ]
     },
     "afterQueries": {
-      "at": "2026-11-28T01:46:23.206Z",
+      "at": "2026-11-28T03:41:00.497Z",
       "loadAvg": [
-        4.31,
-        3.75,
-        3.48
+        3.47,
+        4.93,
+        5.08
       ],
       "top": [
         {
-          "cpuPct": 110.7,
+          "cpuPct": 193.4,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 41.7,
+          "cpuPct": 44.3,
           "name": "Electron Helper (Renderer)"
         },
         {
-          "cpuPct": 37.2,
+          "cpuPct": 33.5,
           "name": "Electron Helper"
         },
         {
-          "cpuPct": 23.6,
-          "name": "WindowServer"
+          "cpuPct": 22.3,
+          "name": "Electron"
         },
         {
-          "cpuPct": 21.1,
-          "name": "node"
+          "cpuPct": 21.5,
+          "name": "WindowServer"
         }
       ]
     },
     "afterOpens": {
-      "at": "2026-11-28T01:46:24.284Z",
+      "at": "2026-11-28T03:41:01.567Z",
       "loadAvg": [
-        4.31,
-        3.75,
-        3.48
+        3.43,
+        4.89,
+        5.07
       ],
       "top": [
         {
-          "cpuPct": 183.1,
+          "cpuPct": 148.2,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 29.4,
+          "cpuPct": 34.7,
           "name": "WindowServer"
         },
         {
-          "cpuPct": 21.7,
+          "cpuPct": 22.5,
           "name": "Electron Helper"
         },
         {
-          "cpuPct": 21.5,
+          "cpuPct": 21.6,
           "name": "Electron Helper (Renderer)"
         },
         {
-          "cpuPct": 7.2,
+          "cpuPct": 7.6,
           "name": "Electron Helper"
         }
       ]

@@ -8,21 +8,21 @@
     "items": 5,
     "viewportTurns": 1,
     "bound": 12,
-    "domNodes": 646
+    "domNodes": 671
   },
   "atTop": {
     "replies": 6,
     "items": 6,
     "viewportTurns": 1,
     "bound": 12,
-    "domNodes": 757,
-    "wheels": 148
+    "domNodes": 785,
+    "wheels": 153
   },
   "backAtBottom": {
     "replies": 5,
     "items": 5,
     "viewportTurns": 1,
     "bound": 12,
-    "domNodes": 654
+    "domNodes": 679
   }
 }

@@ -1,14 +1,14 @@
 {
   "orderBefore": [
-    "1c4b49cf-9292-434f-90ce-ac68d502f591",
-    "554132aa-24f3-43d0-90c4-b7bbbfc94a4c"
+    "3efc8774-1192-461c-aa4d-75d61bf5d281",
+    "e136aac1-fc08-43e7-acc2-fe85a722851c"
   ],
   "orderAfterModeToggleAndRename": [
-    "1c4b49cf-9292-434f-90ce-ac68d502f591",
-    "554132aa-24f3-43d0-90c4-b7bbbfc94a4c"
+    "3efc8774-1192-461c-aa4d-75d61bf5d281",
+    "e136aac1-fc08-43e7-acc2-fe85a722851c"
   ],
   "orderAfterNewTurn": [
-    "554132aa-24f3-43d0-90c4-b7bbbfc94a4c",
-    "1c4b49cf-9292-434f-90ce-ac68d502f591"
+    "e136aac1-fc08-43e7-acc2-fe85a722851c",
+    "3efc8774-1192-461c-aa4d-75d61bf5d281"
   ]
 }

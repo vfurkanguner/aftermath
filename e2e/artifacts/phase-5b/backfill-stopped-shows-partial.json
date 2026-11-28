@@ -1,5 +1,6 @@
 {
   "test": "backfill-stopped-shows-partial",
   "partialShown": true,
-  "computingCleared": true
+  "computingCleared": true,
+  "threadHeaderTotalHidden": true
 }

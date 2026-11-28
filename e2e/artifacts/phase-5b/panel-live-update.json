@@ -2,7 +2,7 @@
   "test": "panel-live-update",
   "tokensRise": 1545,
   "costRise": 0.0123,
-  "updateDelayMs": 292,
+  "updateDelayMs": 288,
   "updateBudgetMs": 2000,
   "idleWindowMs": 5000,
   "idleUsageFrames": 0,

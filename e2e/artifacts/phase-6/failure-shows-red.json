@@ -1,0 +1,18 @@
+{
+  "badges": {
+    "fail z": "failed",
+    "crash-mid-window w": "failed"
+  },
+  "badgeColor": "rgb(239, 68, 68)",
+  "lastError": "Simulated agent failure",
+  "runs": [
+    {
+      "kind": "resume",
+      "state": "completed"
+    },
+    {
+      "kind": "first",
+      "state": "failed"
+    }
+  ]
+}

@@ -1,0 +1,109 @@
+{
+  "test": "perf-board-open-200",
+  "cards": 200,
+  "perColumn": 40,
+  "worktreesAfterSeed": 0,
+  "opens": [
+    {
+      "openMs": 55,
+      "longTaskMaxMs": 0
+    },
+    {
+      "openMs": 35.89999997615814,
+      "longTaskMaxMs": 0
+    },
+    {
+      "openMs": 34.10000002384186,
+      "longTaskMaxMs": 0
+    },
+    {
+      "openMs": 32.800000071525574,
+      "longTaskMaxMs": 0
+    },
+    {
+      "openMs": 27.799999952316284,
+      "longTaskMaxMs": 0
+    }
+  ],
+  "openMedianMs": 34.10000002384186,
+  "openLongTaskMaxMs": 0,
+  "conditions": {
+    "windowMode": "hidden",
+    "visibilityState": "visible",
+    "documentHidden": false,
+    "hasFocus": true,
+    "rafAlive": true
+  },
+  "host": {
+    "before": {
+      "at": "2026-11-28T03:43:21.597Z",
+      "loadAvg": [
+        4.18,
+        4.56,
+        4.9
+      ],
+      "top": [
+        {
+          "cpuPct": 127.5,
+          "name": "com.apple.Virtualization.VirtualMachine"
+        },
+        {
+          "cpuPct": 6.2,
+          "name": "Electron Helper (Renderer)"
+        },
+        {
+          "cpuPct": 2.7,
+          "name": "WindowServer"
+        },
+        {
+          "cpuPct": 2.6,
+          "name": "claude"
+        },
+        {
+          "cpuPct": 1.4,
+          "name": "stable"
+        }
+      ],
+      "power": {
+        "source": "AC Power",
+        "batteryPct": 100,
+        "charging": "charged"
+      }
+    },
+    "after": {
+      "at": "2026-11-28T03:43:22.832Z",
+      "loadAvg": [
+        4.18,
+        4.56,
+        4.9
+      ],
+      "top": [
+        {
+          "cpuPct": 199.8,
+          "name": "com.apple.Virtualization.VirtualMachine"
+        },
+        {
+          "cpuPct": 34.6,
+          "name": "Electron Helper (Renderer)"
+        },
+        {
+          "cpuPct": 11.7,
+          "name": "node"
+        },
+        {
+          "cpuPct": 6,
+          "name": "WindowServer"
+        },
+        {
+          "cpuPct": 3.1,
+          "name": "Electron Helper"
+        }
+      ],
+      "power": {
+        "source": "AC Power",
+        "batteryPct": 100,
+        "charging": "charged"
+      }
+    }
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "threadIdsSame": true,
+  "worktreePathSame": true,
+  "branchCount": 1,
+  "worktreeCountBeforeBlocker": 2,
+  "messageStartsWithContinue": [
+    true,
+    true,
+    true
+  ],
+  "editsCarried": {
+    "drawer": true,
+    "undoWindow": true,
+    "queued": true
+  },
+  "noEditMessageExact": true,
+  "attachmentCounts": [
+    1,
+    0,
+    0,
+    0
+  ]
+}

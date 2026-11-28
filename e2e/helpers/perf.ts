@@ -554,6 +554,8 @@ export type ServerDiagnostics = {
   sqlite: { journalMode: string; synchronous: number; journalSizeLimit: number; walCheckpoints: number };
   memory: { rss: number; heapUsed: number; heapTotal: number; external: number; arrayBuffers: number };
   gcRan: boolean;
+  /** Phase 6's board engine: open `WatchBoard` streams, live undo/coalesce timers, run states, snapshot timing. */
+  board: { watchers: number; timers: number; pending: number; queued: number; running: number; snapshot: Timing };
 };
 /** Task 1's `RendererDiagnostics` (`apps/web/src/diagnostics.ts`). */
 export type RendererDiagnostics = {
@@ -579,6 +581,15 @@ export type RendererDiagnostics = {
   highlighter: { languages: number; ready: number };
   /** The settled-text media-path cache (`agent-media.tsx`). */
   mediaPaths: { entries: number; bytes: number };
+  /** Phase 6's board: `WatchBoard` subscriptions, store listeners, `BoardCard` renders (total and by column), toast timers, drawers. */
+  board: {
+    subscriptions: number;
+    listeners: number;
+    cardRenders: number;
+    cardRendersByColumn: Record<string, number>;
+    toastTimers: number;
+    drawerMounted: number;
+  };
 };
 
 export async function serverDiagnostics(page: Page, gc: boolean): Promise<ServerDiagnostics> {

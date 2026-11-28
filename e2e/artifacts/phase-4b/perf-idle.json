@@ -16,34 +16,34 @@
     {
       "calibrations": [
         {
-          "durationMs": 3004,
-          "frames": 350,
-          "frameP50Ms": 8.299999999999955,
-          "frameP95Ms": 9.900000000000045,
-          "droppedFramePct": 2.7740790057700844,
+          "durationMs": 3003.899999976158,
+          "frames": 348,
+          "frameP50Ms": 8.300000000000068,
+          "frameP95Ms": 9.900000000000091,
+          "droppedFramePct": 2.774171355038275,
           "longTasks50": 1,
           "longTasks100": 0,
-          "longTaskMaxMs": 83,
-          "longTaskTotalMs": 83,
-          "loafMaxBlockingMs": 33.1,
+          "longTaskMaxMs": 91,
+          "longTaskTotalMs": 91,
+          "loafMaxBlockingMs": 41.5,
           "typingLatencyP95Ms": null,
           "typingLatencyMaxMs": null,
           "keyToFrameP95Ms": null,
           "keystrokes": 0,
           "rafAlive": true,
-          "mainBusyMs": 151.646,
-          "mainBusyPct": 5.048135818908122,
+          "mainBusyMs": 182.33,
+          "mainBusyPct": 6.0697759579695445,
           "observed": [
             "longtask",
             "long-animation-frame"
           ]
         },
         {
-          "durationMs": 3002.2999999523163,
-          "frames": 351,
+          "durationMs": 3003.7999999523163,
+          "frames": 348,
           "frameP50Ms": 8.300000000000182,
-          "frameP95Ms": 10.009999999999948,
-          "droppedFramePct": 2.220519823725993,
+          "frameP95Ms": 10,
+          "droppedFramePct": 2.2194109683642376,
           "longTasks50": 0,
           "longTasks100": 0,
           "longTaskMaxMs": 0,
@@ -54,18 +54,18 @@
           "keyToFrameP95Ms": null,
           "keystrokes": 0,
           "rafAlive": true,
-          "mainBusyMs": 256.12199999999996,
-          "mainBusyPct": 8.530859674385232,
+          "mainBusyMs": 300.17199999999997,
+          "mainBusyPct": 9.993075437937447,
           "observed": [
             "longtask",
             "long-animation-frame"
           ]
         },
         {
-          "durationMs": 3002.7000000476837,
+          "durationMs": 3003.6999999284744,
           "frames": 360,
           "frameP50Ms": 8.300000000000182,
-          "frameP95Ms": 9.900000000000636,
+          "frameP95Ms": 9.810000000000123,
           "droppedFramePct": 0,
           "longTasks50": 0,
           "longTasks100": 0,
@@ -77,8 +77,8 @@
           "keyToFrameP95Ms": null,
           "keystrokes": 0,
           "rafAlive": true,
-          "mainBusyMs": 26.473999999999997,
-          "mainBusyPct": 0.8816731608079257,
+          "mainBusyMs": 31.784999999999954,
+          "mainBusyPct": 1.0581948929905394,
           "observed": [
             "longtask",
             "long-animation-frame"
@@ -87,36 +87,36 @@
       ]
     },
     {
-      "rafCalls": 143,
+      "rafCalls": 313,
       "framesRan": 1200,
-      "rafCallsPerSec": 14.3,
+      "rafCallsPerSec": 31.3,
       "longTasks": 0,
       "series": {
-        "serverCpuPctWindow": 0.7938870695643546,
+        "serverCpuPctWindow": 0.794360043689802,
         "samples": 9,
         "browser": {
-          "cpuPctMedian": 0.01898345387892599,
-          "cpuPctMax": 0.049360927379876955,
-          "memMbMedian": 170.53125,
-          "memMbMax": 170.625
+          "cpuPctMedian": 0.013548792502274651,
+          "cpuPctMax": 0.04850983447476074,
+          "memMbMedian": 142.140625,
+          "memMbMax": 142.328125
         },
         "renderer": {
-          "cpuPctMedian": 0.2620604366381586,
-          "cpuPctMax": 0.6341845224521336,
-          "memMbMedian": 246.171875,
-          "memMbMax": 246.53125
+          "cpuPctMedian": 0.31063649589576625,
+          "cpuPctMax": 0.7511022914512392,
+          "memMbMedian": 213.40625,
+          "memMbMax": 214.828125
         },
         "gpu": {
-          "cpuPctMedian": 0.1272217470293286,
-          "cpuPctMax": 0.19820971867007672,
-          "memMbMedian": 94.234375,
-          "memMbMax": 118.5625
+          "cpuPctMedian": 0.15283762675724594,
+          "cpuPctMax": 0.2156561138264191,
+          "memMbMedian": 81.984375,
+          "memMbMax": 106.296875
         },
         "server": {
-          "cpuPctMedian": 0.9900990099009855,
-          "cpuPctMax": 2.9791459781529324,
-          "memMbMedian": 107.453125,
-          "memMbMax": 107.453125
+          "cpuPctMedian": 0.992063492063493,
+          "cpuPctMax": 2.9821073558648084,
+          "memMbMedian": 92.625,
+          "memMbMax": 92.71875
         }
       }
     },
@@ -126,78 +126,78 @@
       "rafCallsPerSec": 0,
       "longTasks": 0,
       "series": {
-        "serverCpuPctWindow": 0.49573666468371985,
+        "serverCpuPctWindow": 0.4960809604127392,
         "samples": 9,
         "browser": {
-          "cpuPctMedian": 0.015529289111361949,
-          "cpuPctMax": 0.02309709307860747,
-          "memMbMedian": 170.6875,
-          "memMbMax": 170.78125
+          "cpuPctMedian": 0.011585932473968882,
+          "cpuPctMax": 0.0284612586971839,
+          "memMbMedian": 140.90625,
+          "memMbMax": 141.359375
         },
         "renderer": {
-          "cpuPctMedian": 0.26700482057624914,
-          "cpuPctMax": 0.2962598386130086,
-          "memMbMedian": 247.0625,
-          "memMbMax": 247.421875
+          "cpuPctMedian": 0.3112023533631434,
+          "cpuPctMax": 0.43311059999206886,
+          "memMbMedian": 195.234375,
+          "memMbMax": 195.703125
         },
         "gpu": {
-          "cpuPctMedian": 0.12380581492943148,
-          "cpuPctMax": 0.14441560914271886,
-          "memMbMedian": 94.234375,
-          "memMbMax": 94.234375
+          "cpuPctMedian": 0.14681796969513822,
+          "cpuPctMax": 0.19612897341358398,
+          "memMbMedian": 78.015625,
+          "memMbMax": 78.046875
         },
         "server": {
-          "cpuPctMedian": 0,
-          "cpuPctMax": 0.9930486593843108,
-          "memMbMedian": 107.515625,
-          "memMbMax": 107.578125
+          "cpuPctMedian": 0.990099009900991,
+          "cpuPctMax": 0.9940357852882713,
+          "memMbMedian": 92.390625,
+          "memMbMax": 92.390625
         }
       }
     },
     {
       "rafCalls": 0,
-      "framesRan": 1200,
+      "framesRan": 1202,
       "rafCallsPerSec": 0,
       "longTasks": 0,
       "series": {
-        "serverCpuPctWindow": 0.9926543577526302,
+        "serverCpuPctWindow": 1.2905787749429167,
         "samples": 9,
         "browser": {
-          "cpuPctMedian": 0.012687022068480183,
-          "cpuPctMax": 0.25445160776029574,
-          "memMbMedian": 169.578125,
-          "memMbMax": 169.640625
+          "cpuPctMedian": 0.010415862209628137,
+          "cpuPctMax": 0.07180697456732589,
+          "memMbMedian": 143.609375,
+          "memMbMax": 143.875
         },
         "renderer": {
-          "cpuPctMedian": 0.2579565753890113,
-          "cpuPctMax": 1.0265194317065345,
-          "memMbMedian": 213.046875,
-          "memMbMax": 213.421875
+          "cpuPctMedian": 0.2537077684870552,
+          "cpuPctMax": 1.5524161629156257,
+          "memMbMedian": 175.546875,
+          "memMbMax": 176.875
         },
         "gpu": {
-          "cpuPctMedian": 0.1245489790129048,
-          "cpuPctMax": 0.1385908591285318,
-          "memMbMedian": 94.234375,
-          "memMbMax": 94.234375
+          "cpuPctMedian": 0.10122515319382297,
+          "cpuPctMax": 0.18324415523721638,
+          "memMbMedian": 77.984375,
+          "memMbMax": 78
         },
         "server": {
-          "cpuPctMedian": 0.990099009900991,
-          "cpuPctMax": 5.970149253731349,
-          "memMbMedian": 105.59375,
-          "memMbMax": 105.640625
+          "cpuPctMedian": 0.992063492063493,
+          "cpuPctMax": 7.936507936507944,
+          "memMbMedian": 90.09375,
+          "memMbMax": 91.078125
         }
       }
     }
   ],
   "metrics": {
     "idleFrameP50Ms": 8.300000000000182,
-    "idleFrameP95Ms": 9.900000000000636,
+    "idleFrameP95Ms": 9.900000000000091,
     "rafCallsPerSec": 0,
-    "rendererCpuPct": 0.2620604366381586,
-    "mainCpuPct": 0.015529289111361949,
-    "gpuCpuPct": 0.1245489790129048,
-    "serverCpuPct": 0.7938870695643546,
+    "rendererCpuPct": 0.31063649589576625,
+    "mainCpuPct": 0.011585932473968882,
+    "gpuCpuPct": 0.14681796969513822,
+    "serverCpuPct": 0.794360043689802,
     "longTasks": 0,
-    "idleMainBusyPct": 5.048135818908122
+    "idleMainBusyPct": 6.0697759579695445
   }
 }

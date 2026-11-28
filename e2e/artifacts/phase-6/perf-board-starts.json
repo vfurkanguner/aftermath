@@ -1,0 +1,84 @@
+{
+  "test": "perf-board-starts",
+  "repoFiles": 2000,
+  "cards": 204,
+  "maxRunning": 4,
+  "runningAfterMs": 5101,
+  "cardWorktrees": 4,
+  "serverStats": {
+    "loopDelayMaxMs": 12.558335,
+    "loopDelayP99Ms": 12.124159
+  },
+  "host": {
+    "before": {
+      "at": "2026-11-28T03:45:43.688Z",
+      "loadAvg": [
+        4.5,
+        4.39,
+        4.76
+      ],
+      "top": [
+        {
+          "cpuPct": 221.8,
+          "name": "com.apple.Virtualization.VirtualMachine"
+        },
+        {
+          "cpuPct": 36.2,
+          "name": "Electron Helper (Renderer)"
+        },
+        {
+          "cpuPct": 8.4,
+          "name": "WindowServer"
+        },
+        {
+          "cpuPct": 6.3,
+          "name": "Electron Helper"
+        },
+        {
+          "cpuPct": 5.5,
+          "name": "node"
+        }
+      ],
+      "power": {
+        "source": "AC Power",
+        "batteryPct": 100,
+        "charging": "charged"
+      }
+    },
+    "after": {
+      "at": "2026-11-28T03:45:50.935Z",
+      "loadAvg": [
+        4.38,
+        4.37,
+        4.75
+      ],
+      "top": [
+        {
+          "cpuPct": 48.6,
+          "name": "com.apple.Virtualization.VirtualMachine"
+        },
+        {
+          "cpuPct": 41.6,
+          "name": "WindowServer"
+        },
+        {
+          "cpuPct": 23.6,
+          "name": "fseventsd"
+        },
+        {
+          "cpuPct": 17.4,
+          "name": "Electron"
+        },
+        {
+          "cpuPct": 10.3,
+          "name": "Electron Helper (Renderer)"
+        }
+      ],
+      "power": {
+        "source": "AC Power",
+        "batteryPct": 100,
+        "charging": "charged"
+      }
+    }
+  }
+}

@@ -1,0 +1,206 @@
+{
+  "test": "perf-board-drop-commit",
+  "cards": 200,
+  "drops": [
+    {
+      "to": "review",
+      "index": 0,
+      "confirmMs": 111.39999997615814
+    },
+    {
+      "to": "todo",
+      "index": 0,
+      "confirmMs": 106.70000004768372
+    },
+    {
+      "to": "review",
+      "index": 0,
+      "confirmMs": 108.39999997615814
+    },
+    {
+      "to": "todo",
+      "index": 0,
+      "confirmMs": 104.39999997615814
+    },
+    {
+      "to": "review",
+      "index": 0,
+      "confirmMs": 105.80000007152557
+    },
+    {
+      "to": "todo",
+      "index": 0,
+      "confirmMs": 105.70000004768372
+    },
+    {
+      "to": "review",
+      "index": 0,
+      "confirmMs": 104.70000004768372
+    },
+    {
+      "to": "todo",
+      "index": 0,
+      "confirmMs": 108.5
+    },
+    {
+      "to": "review",
+      "index": 0,
+      "confirmMs": 103.89999997615814
+    },
+    {
+      "to": "todo",
+      "index": 0,
+      "confirmMs": 104.79999995231628
+    },
+    {
+      "to": "review",
+      "index": 0,
+      "confirmMs": 104.29999995231628
+    },
+    {
+      "to": "todo",
+      "index": 0,
+      "confirmMs": 105.69999992847443
+    },
+    {
+      "to": "review",
+      "index": 0,
+      "confirmMs": 103.80000007152557
+    },
+    {
+      "to": "todo",
+      "index": 0,
+      "confirmMs": 106.19999992847443
+    },
+    {
+      "to": "review",
+      "index": 0,
+      "confirmMs": 106.19999992847443
+    },
+    {
+      "to": "todo",
+      "index": 0,
+      "confirmMs": 107.69999992847443
+    },
+    {
+      "to": "review",
+      "index": 0,
+      "confirmMs": 104.19999992847443
+    },
+    {
+      "to": "todo",
+      "index": 0,
+      "confirmMs": 107.79999995231628
+    },
+    {
+      "to": "review",
+      "index": 0,
+      "confirmMs": 106.60000002384186
+    },
+    {
+      "to": "todo",
+      "index": 0,
+      "confirmMs": 105.29999995231628
+    }
+  ],
+  "dropConfirmP95Ms": 108.6449999988079,
+  "serverSnapshot": {
+    "count": 42,
+    "p50Ms": 1.1451659999984258,
+    "p95Ms": 1.8315830000010465,
+    "maxMs": 2.3670419999998558
+  },
+  "rebalance": {
+    "movesToRebalance": 277,
+    "keyLengthBefore": 48,
+    "rendersByColumn": {
+      "backlog": 0,
+      "todo": 40,
+      "in_progress": 0,
+      "review": 0,
+      "done": 0
+    },
+    "longTaskMaxMs": 0,
+    "longTasks50": 0,
+    "mainBusyMs": 16.647999999999996
+  },
+  "conditions": {
+    "windowMode": "hidden",
+    "visibilityState": "visible",
+    "documentHidden": false,
+    "hasFocus": true,
+    "rafAlive": true
+  },
+  "host": {
+    "before": {
+      "at": "2026-11-28T03:43:54.496Z",
+      "loadAvg": [
+        3.49,
+        4.36,
+        4.82
+      ],
+      "top": [
+        {
+          "cpuPct": 135.6,
+          "name": "com.apple.Virtualization.VirtualMachine"
+        },
+        {
+          "cpuPct": 36.8,
+          "name": "Electron Helper (Renderer)"
+        },
+        {
+          "cpuPct": 6.1,
+          "name": "Brave Browser"
+        },
+        {
+          "cpuPct": 5.8,
+          "name": "node"
+        },
+        {
+          "cpuPct": 4.3,
+          "name": "WindowServer"
+        }
+      ],
+      "power": {
+        "source": "AC Power",
+        "batteryPct": 100,
+        "charging": "charged"
+      }
+    },
+    "after": {
+      "at": "2026-11-28T03:44:27.440Z",
+      "loadAvg": [
+        3.43,
+        4.26,
+        4.76
+      ],
+      "top": [
+        {
+          "cpuPct": 134.3,
+          "name": "com.apple.Virtualization.VirtualMachine"
+        },
+        {
+          "cpuPct": 5.1,
+          "name": "WindowServer"
+        },
+        {
+          "cpuPct": 4.8,
+          "name": "PerfPowerServices"
+        },
+        {
+          "cpuPct": 4.7,
+          "name": "Electron Helper (Renderer)"
+        },
+        {
+          "cpuPct": 4.6,
+          "name": "node"
+        }
+      ],
+      "power": {
+        "source": "AC Power",
+        "batteryPct": 100,
+        "charging": "charged"
+      }
+    }
+  }
+}
