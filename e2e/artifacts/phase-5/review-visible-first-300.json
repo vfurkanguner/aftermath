@@ -1,7 +1,7 @@
 {
-  "firstPaintMs": 298,
+  "firstPaintMs": 315,
   "budgetFirstPaintMs": 1000,
-  "paneNodes": 8487,
+  "paneNodes": 8485,
   "budgetNodes": 20000,
   "files": 300,
   "mounted": 2,

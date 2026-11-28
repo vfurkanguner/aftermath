@@ -1,16 +1,16 @@
 {
   "opened": {
-    "terminalId": "t-1c78da91-8d22-4762-94bb-4e171d01a7ed",
-    "pid": 55151
+    "terminalId": "t-d1596d45-4b27-41e1-b0ca-03cf14deb14c",
+    "pid": 68897
   },
   "moved": {
-    "terminalId": "t-1c78da91-8d22-4762-94bb-4e171d01a7ed",
-    "pid": 55151,
+    "terminalId": "t-d1596d45-4b27-41e1-b0ca-03cf14deb14c",
+    "pid": 68897,
     "beforeMoveLines": 1
   },
   "reloaded": {
-    "terminalId": "t-1c78da91-8d22-4762-94bb-4e171d01a7ed",
-    "pid": 55151,
+    "terminalId": "t-d1596d45-4b27-41e1-b0ca-03cf14deb14c",
+    "pid": 68897,
     "lineCounts": {
       "beforeMove": 1,
       "afterMove": 1

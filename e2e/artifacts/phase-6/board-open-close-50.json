@@ -6,23 +6,23 @@
     "renderer": {
       "jsEventListeners": 336,
       "nodes": 154,
-      "heapUsed": 24903248
+      "heapUsed": 24944908
     },
-    "serverHeap": 9454944
+    "serverHeap": 9497140
   },
   "after": {
     "renderer": {
       "jsEventListeners": 336,
       "nodes": 154,
-      "heapUsed": 28543936
+      "heapUsed": 28620228
     },
-    "serverHeap": 9995924
+    "serverHeap": 10038872
   },
   "growth": {
     "listeners": 0,
     "nodes": 0,
-    "heapBytes": 3640688,
-    "serverHeapBytes": 540980
+    "heapBytes": 3675320,
+    "serverHeapBytes": 541732
   },
   "countersAfter": {
     "server": {
@@ -33,9 +33,9 @@
       "running": 0,
       "snapshot": {
         "count": 51,
-        "p50Ms": 0.5990000000001601,
-        "p95Ms": 0.8350419999987935,
-        "maxMs": 1.3631249999998545
+        "p50Ms": 0.5895000000000437,
+        "p95Ms": 0.9098749999993743,
+        "maxMs": 1.4729580000002898
       }
     },
     "renderer": {
@@ -55,32 +55,32 @@
   },
   "host": {
     "before": {
-      "at": "2026-11-28T03:44:58.824Z",
+      "at": "2026-11-28T05:58:05.248Z",
       "loadAvg": [
-        3.61,
-        4.23,
-        4.73
+        3.27,
+        4.27,
+        4.6
       ],
       "top": [
         {
-          "cpuPct": 96.4,
+          "cpuPct": 173.5,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 4.7,
+          "cpuPct": 8.8,
           "name": "Electron Helper (Renderer)"
         },
         {
-          "cpuPct": 2.4,
-          "name": "claude"
-        },
-        {
-          "cpuPct": 1.7,
+          "cpuPct": 1.2,
           "name": "WhatsApp"
         },
         {
-          "cpuPct": 1.7,
-          "name": "WindowServer"
+          "cpuPct": 1,
+          "name": "claude bg-spare"
+        },
+        {
+          "cpuPct": 0.3,
+          "name": "com.apple.Virtualization.VirtualMachine"
         }
       ],
       "power": {
@@ -90,32 +90,32 @@
       }
     },
     "after": {
-      "at": "2026-11-28T03:45:06.750Z",
+      "at": "2026-11-28T05:58:13.148Z",
       "loadAvg": [
-        4.54,
-        4.4,
-        4.79
+        3,
+        4.18,
+        4.56
       ],
       "top": [
         {
-          "cpuPct": 101.9,
+          "cpuPct": 88.1,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 18.9,
+          "cpuPct": 11.6,
           "name": "Electron Helper (Renderer)"
         },
         {
-          "cpuPct": 7.9,
+          "cpuPct": 6.8,
           "name": "Electron Helper"
         },
         {
-          "cpuPct": 3.2,
+          "cpuPct": 3,
           "name": "claude"
         },
         {
-          "cpuPct": 2.2,
-          "name": "claude"
+          "cpuPct": 2.5,
+          "name": "Activity Monitor"
         }
       ],
       "power": {

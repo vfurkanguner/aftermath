@@ -2,7 +2,7 @@
   {
     "test": "scripted-agent-switch",
     "status": "passed",
-    "durationMs": 1843,
+    "durationMs": 1244,
     "screenshots": [
       "artifacts/phase-2/scripted-agent-switch--scripted-reply.png",
       "artifacts/phase-2/scripted-agent-switch--sdk-draft.png"
@@ -14,7 +14,7 @@
   {
     "test": "add-project",
     "status": "passed",
-    "durationMs": 757,
+    "durationMs": 554,
     "screenshots": [
       "artifacts/phase-2/add-project--added.png"
     ],
@@ -23,7 +23,7 @@
   {
     "test": "add-project-cancel",
     "status": "passed",
-    "durationMs": 726,
+    "durationMs": 525,
     "screenshots": [
       "artifacts/phase-2/add-project-cancel--cancelled.png"
     ],
@@ -32,7 +32,7 @@
   {
     "test": "add-project-rejects-non-git",
     "status": "passed",
-    "durationMs": 719,
+    "durationMs": 515,
     "screenshots": [
       "artifacts/phase-2/add-project-rejects-non-git--rejected.png"
     ],
@@ -41,7 +41,7 @@
   {
     "test": "add-project-duplicate",
     "status": "passed",
-    "durationMs": 790,
+    "durationMs": 659,
     "screenshots": [
       "artifacts/phase-2/add-project-duplicate--first.png",
       "artifacts/phase-2/add-project-duplicate--second.png"
@@ -51,7 +51,7 @@
   {
     "test": "markdown-streams",
     "status": "passed",
-    "durationMs": 1934,
+    "durationMs": 1612,
     "screenshots": [
       "artifacts/phase-2/markdown-streams--streaming.png",
       "artifacts/phase-2/markdown-streams--completed.png"
@@ -61,7 +61,7 @@
   {
     "test": "tool-and-reasoning",
     "status": "passed",
-    "durationMs": 1091,
+    "durationMs": 829,
     "screenshots": [
       "artifacts/phase-2/tool-and-reasoning--reasoning.png",
       "artifacts/phase-2/tool-and-reasoning--tool-expanded.png"
@@ -71,7 +71,7 @@
   {
     "test": "auto-mode-no-prompt",
     "status": "passed",
-    "durationMs": 825,
+    "durationMs": 661,
     "screenshots": [
       "artifacts/phase-2/auto-mode-no-prompt--done.png"
     ],
@@ -80,7 +80,7 @@
   {
     "test": "ask-mode-approve",
     "status": "passed",
-    "durationMs": 898,
+    "durationMs": 763,
     "screenshots": [
       "artifacts/phase-2/ask-mode-approve--card.png",
       "artifacts/phase-2/ask-mode-approve--approved.png"
@@ -90,7 +90,7 @@
   {
     "test": "ask-mode-approve-always",
     "status": "passed",
-    "durationMs": 910,
+    "durationMs": 828,
     "screenshots": [
       "artifacts/phase-2/ask-mode-approve-always--card.png",
       "artifacts/phase-2/ask-mode-approve-always--both-edited.png"
@@ -100,7 +100,7 @@
   {
     "test": "ask-mode-deny",
     "status": "passed",
-    "durationMs": 980,
+    "durationMs": 789,
     "screenshots": [
       "artifacts/phase-2/ask-mode-deny--card.png",
       "artifacts/phase-2/ask-mode-deny--denied.png"
@@ -110,7 +110,7 @@
   {
     "test": "outside-cwd-guard",
     "status": "passed",
-    "durationMs": 984,
+    "durationMs": 748,
     "screenshots": [
       "artifacts/phase-2/outside-cwd-guard--card.png",
       "artifacts/phase-2/outside-cwd-guard--denied.png"
@@ -122,7 +122,7 @@
   {
     "test": "outside-cwd-absolute",
     "status": "passed",
-    "durationMs": 955,
+    "durationMs": 813,
     "screenshots": [
       "artifacts/phase-2/outside-cwd-absolute--card.png",
       "artifacts/phase-2/outside-cwd-absolute--denied.png"
@@ -134,7 +134,7 @@
   {
     "test": "outside-cwd-symlink",
     "status": "passed",
-    "durationMs": 1019,
+    "durationMs": 757,
     "screenshots": [
       "artifacts/phase-2/outside-cwd-symlink--card.png",
       "artifacts/phase-2/outside-cwd-symlink--denied.png"
@@ -146,7 +146,7 @@
   {
     "test": "outside-cwd-dangling-link",
     "status": "passed",
-    "durationMs": 954,
+    "durationMs": 754,
     "screenshots": [
       "artifacts/phase-2/outside-cwd-dangling-link--card.png",
       "artifacts/phase-2/outside-cwd-dangling-link--denied.png"
@@ -158,7 +158,7 @@
   {
     "test": "outside-cwd-dotdot-after-missing",
     "status": "passed",
-    "durationMs": 795,
+    "durationMs": 725,
     "screenshots": [
       "artifacts/phase-2/outside-cwd-dotdot-after-missing--card.png",
       "artifacts/phase-2/outside-cwd-dotdot-after-missing--denied.png"
@@ -170,7 +170,7 @@
   {
     "test": "inside-symlink-no-prompt",
     "status": "passed",
-    "durationMs": 803,
+    "durationMs": 683,
     "screenshots": [
       "artifacts/phase-2/inside-symlink-no-prompt--no-card.png"
     ],
@@ -179,7 +179,7 @@
   {
     "test": "approve-always-does-not-cover-outside",
     "status": "passed",
-    "durationMs": 2161,
+    "durationMs": 1923,
     "screenshots": [
       "artifacts/phase-2/approve-always-does-not-cover-outside--write-approved-always.png",
       "artifacts/phase-2/approve-always-does-not-cover-outside--write-remembered.png",
@@ -192,7 +192,7 @@
   {
     "test": "mode-switch-mid-thread",
     "status": "passed",
-    "durationMs": 989,
+    "durationMs": 911,
     "screenshots": [
       "artifacts/phase-2/mode-switch-mid-thread--turn-1-auto.png",
       "artifacts/phase-2/mode-switch-mid-thread--switched-to-ask.png",
@@ -203,7 +203,7 @@
   {
     "test": "interrupt",
     "status": "passed",
-    "durationMs": 1078,
+    "durationMs": 1045,
     "screenshots": [
       "artifacts/phase-2/interrupt--running.png",
       "artifacts/phase-2/interrupt--interrupted.png",
@@ -214,7 +214,7 @@
   {
     "test": "interrupt-during-approval",
     "status": "passed",
-    "durationMs": 826,
+    "durationMs": 743,
     "screenshots": [
       "artifacts/phase-2/interrupt-during-approval--card.png",
       "artifacts/phase-2/interrupt-during-approval--cancelled.png"
@@ -224,7 +224,7 @@
   {
     "test": "turn-failed",
     "status": "passed",
-    "durationMs": 852,
+    "durationMs": 861,
     "screenshots": [
       "artifacts/phase-2/turn-failed--failed.png",
       "artifacts/phase-2/turn-failed--follow-up.png"
@@ -234,7 +234,7 @@
   {
     "test": "turn-without-result",
     "status": "passed",
-    "durationMs": 846,
+    "durationMs": 822,
     "screenshots": [
       "artifacts/phase-2/turn-without-result--failed.png",
       "artifacts/phase-2/turn-without-result--next-turn.png"
@@ -246,7 +246,7 @@
   {
     "test": "send-blocked-while-running",
     "status": "passed",
-    "durationMs": 1980,
+    "durationMs": 1949,
     "screenshots": [
       "artifacts/phase-2/send-blocked-while-running--running.png",
       "artifacts/phase-2/send-blocked-while-running--enter-ignored.png",
@@ -257,7 +257,7 @@
   {
     "test": "send-busy-rpc",
     "status": "passed",
-    "durationMs": 1919,
+    "durationMs": 1914,
     "screenshots": [
       "artifacts/phase-2/send-busy-rpc--rejected.png",
       "artifacts/phase-2/send-busy-rpc--stopped.png"
@@ -269,7 +269,7 @@
   {
     "test": "rename-thread",
     "status": "passed",
-    "durationMs": 967,
+    "durationMs": 924,
     "screenshots": [
       "artifacts/phase-2/rename-thread--renamed.png",
       "artifacts/phase-2/rename-thread--empty-rejected.png",
@@ -280,7 +280,7 @@
   {
     "test": "resume-after-restart",
     "status": "passed",
-    "durationMs": 1698,
+    "durationMs": 1628,
     "screenshots": [
       "artifacts/phase-2/resume-after-restart--before-close.png",
       "artifacts/phase-2/resume-after-restart--history.png",
@@ -293,7 +293,7 @@
   {
     "test": "restart-mid-turn",
     "status": "passed",
-    "durationMs": 4701,
+    "durationMs": 4614,
     "screenshots": [
       "artifacts/phase-2/restart-mid-turn--running.png",
       "artifacts/phase-2/restart-mid-turn--interrupted.png",
@@ -306,7 +306,7 @@
   {
     "test": "stream-survives-server-respawn",
     "status": "passed",
-    "durationMs": 3899,
+    "durationMs": 3969,
     "screenshots": [
       "artifacts/phase-2/stream-survives-server-respawn--running.png",
       "artifacts/phase-2/stream-survives-server-respawn--disconnected.png",
@@ -320,7 +320,7 @@
   {
     "test": "restart-mid-approval",
     "status": "passed",
-    "durationMs": 1477,
+    "durationMs": 1551,
     "screenshots": [
       "artifacts/phase-2/restart-mid-approval--card.png",
       "artifacts/phase-2/restart-mid-approval--cancelled.png",
@@ -333,7 +333,7 @@
   {
     "test": "respawn-mid-approval",
     "status": "passed",
-    "durationMs": 3464,
+    "durationMs": 3597,
     "screenshots": [
       "artifacts/phase-2/respawn-mid-approval--card.png",
       "artifacts/phase-2/respawn-mid-approval--cancelled.png",
@@ -346,7 +346,7 @@
   {
     "test": "project-folder-missing",
     "status": "passed",
-    "durationMs": 643,
+    "durationMs": 620,
     "screenshots": [
       "artifacts/phase-2/project-folder-missing--failed.png"
     ],
@@ -355,7 +355,7 @@
   {
     "test": "stale-resume-session",
     "status": "passed",
-    "durationMs": 1169,
+    "durationMs": 1145,
     "screenshots": [
       "artifacts/phase-2/stale-resume-session--fresh-session.png",
       "artifacts/phase-2/stale-resume-session--next-turn-resumes-fresh.png"
@@ -367,7 +367,7 @@
   {
     "test": "create-thread-rejects-unknown-model",
     "status": "passed",
-    "durationMs": 565,
+    "durationMs": 545,
     "screenshots": [
       "artifacts/phase-2/create-thread-rejects-unknown-model--only-valid-thread.png"
     ],
@@ -378,7 +378,7 @@
   {
     "test": "settings-keep-sidebar-order",
     "status": "passed",
-    "durationMs": 1190,
+    "durationMs": 1160,
     "screenshots": [
       "artifacts/phase-2/settings-keep-sidebar-order--order-kept.png",
       "artifacts/phase-2/settings-keep-sidebar-order--activity-reorders.png"
@@ -390,7 +390,7 @@
   {
     "test": "add-project-subfolder-resolves-root",
     "status": "passed",
-    "durationMs": 554,
+    "durationMs": 586,
     "screenshots": [
       "artifacts/phase-2/add-project-subfolder-resolves-root--root-project.png"
     ],
@@ -401,7 +401,7 @@
   {
     "test": "markdown-link-opens-externally",
     "status": "passed",
-    "durationMs": 1826,
+    "durationMs": 1857,
     "screenshots": [
       "artifacts/phase-2/markdown-link-opens-externally--opened.png"
     ],
@@ -412,7 +412,7 @@
   {
     "test": "server-sigkill-mid-turn",
     "status": "passed",
-    "durationMs": 3822,
+    "durationMs": 3850,
     "screenshots": [
       "artifacts/phase-2/server-sigkill-mid-turn--running.png",
       "artifacts/phase-2/server-sigkill-mid-turn--recovered.png",

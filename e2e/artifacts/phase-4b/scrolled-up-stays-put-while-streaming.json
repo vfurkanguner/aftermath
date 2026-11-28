@@ -16,7 +16,7 @@
   "follow": {
     "samples": 154,
     "edgeOutOfView": 0,
-    "maxTrailPx": 247.5,
+    "maxTrailPx": 257,
     "misses": []
   }
 }

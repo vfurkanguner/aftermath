@@ -1,0 +1,14 @@
+{
+  "listed": 2,
+  "dirty": {
+    "refusedFirst": "dirty",
+    "discardConfirmed": true,
+    "folderGone": true,
+    "branchDeleted": true
+  },
+  "clean": {
+    "folderGone": true,
+    "branchKept": true
+  },
+  "worktreesLeft": 0
+}

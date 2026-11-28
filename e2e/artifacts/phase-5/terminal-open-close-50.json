@@ -3,15 +3,15 @@
   "baseline": {
     "jsEventListeners": 1425,
     "nodes": 336,
-    "heapUsed": 27593088,
-    "serverHeapUsedBytes": 14532456,
+    "heapUsed": 27591112,
+    "serverHeapUsedBytes": 14539632,
     "terminals": 0
   },
   "final": {
     "jsEventListeners": 1425,
     "nodes": 336,
-    "heapUsed": 29862628,
-    "serverHeapUsedBytes": 14531076,
+    "heapUsed": 29862576,
+    "serverHeapUsedBytes": 14485008,
     "terminals": 0
   },
   "pidsRecorded": 50,

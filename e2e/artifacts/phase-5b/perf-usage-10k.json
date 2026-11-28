@@ -8,43 +8,43 @@
     "models": 3,
     "seed": 5
   },
-  "seededTurns30d": 3199,
+  "seededTurns30d": 3211,
   "queryMs": [
-    11.091499999999996,
-    4.176166000000023,
-    5.290500000000009,
-    4.152000000000044,
-    5.275125000000003,
-    4.163499999999999,
-    5.3442079999999805,
-    4.049040999999988,
-    5.135874999999999,
-    3.9829169999999863
+    12.060582999999951,
+    4.113417000000027,
+    5.292624999999987,
+    3.888791000000026,
+    5.078624999999988,
+    3.926249999999982,
+    5.137207999999987,
+    4.0434999999999945,
+    5.202375000000018,
+    3.951416999999992
   ],
-  "queryMaxMs": 11.091499999999996,
+  "queryMaxMs": 12.060582999999951,
   "opens": [
     {
-      "openMs": 25,
-      "longTaskMaxMs": 0
-    },
-    {
-      "openMs": 15.299999952316284,
-      "longTaskMaxMs": 0
-    },
-    {
-      "openMs": 15.799999952316284,
-      "longTaskMaxMs": 0
-    },
-    {
-      "openMs": 16.800000071525574,
+      "openMs": 25.100000023841858,
       "longTaskMaxMs": 0
     },
     {
       "openMs": 15.700000047683716,
       "longTaskMaxMs": 0
+    },
+    {
+      "openMs": 18.800000071525574,
+      "longTaskMaxMs": 0
+    },
+    {
+      "openMs": 17.799999952316284,
+      "longTaskMaxMs": 0
+    },
+    {
+      "openMs": 15.799999952316284,
+      "longTaskMaxMs": 0
     }
   ],
-  "openMedianMs": 15.799999952316284,
+  "openMedianMs": 17.799999952316284,
   "openLongTaskMaxMs": 0,
   "conditions": {
     "windowMode": "hidden",
@@ -55,23 +55,23 @@
   },
   "machine": {
     "before": {
-      "at": "2026-11-28T03:40:59.893Z",
+      "at": "2026-11-28T05:54:06.296Z",
       "loadAvg": [
-        3.47,
-        4.93,
-        5.08
+        3.67,
+        5.36,
+        4.99
       ],
       "top": [
         {
-          "cpuPct": 199.9,
+          "cpuPct": 187.9,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 90.1,
+          "cpuPct": 98.5,
           "name": "node"
         },
         {
-          "cpuPct": 2.2,
+          "cpuPct": 1.1,
           "name": "WindowServer"
         },
         {
@@ -79,67 +79,67 @@
           "name": "WhatsApp"
         },
         {
-          "cpuPct": 0.5,
-          "name": "stable"
+          "cpuPct": 0.7,
+          "name": "sysmond"
         }
       ]
     },
     "afterQueries": {
-      "at": "2026-11-28T03:41:00.497Z",
+      "at": "2026-11-28T05:54:06.867Z",
       "loadAvg": [
-        3.47,
-        4.93,
-        5.08
+        3.67,
+        5.36,
+        4.99
       ],
       "top": [
         {
-          "cpuPct": 193.4,
+          "cpuPct": 139.1,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 44.3,
+          "cpuPct": 44.4,
           "name": "Electron Helper (Renderer)"
         },
         {
-          "cpuPct": 33.5,
+          "cpuPct": 38.9,
           "name": "Electron Helper"
         },
         {
-          "cpuPct": 22.3,
-          "name": "Electron"
+          "cpuPct": 23.3,
+          "name": "WindowServer"
         },
         {
-          "cpuPct": 21.5,
-          "name": "WindowServer"
+          "cpuPct": 21,
+          "name": "Electron"
         }
       ]
     },
     "afterOpens": {
-      "at": "2026-11-28T03:41:01.567Z",
+      "at": "2026-11-28T05:54:07.942Z",
       "loadAvg": [
-        3.43,
-        4.89,
-        5.07
+        3.78,
+        5.35,
+        4.99
       ],
       "top": [
         {
-          "cpuPct": 148.2,
+          "cpuPct": 224.7,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 34.7,
+          "cpuPct": 31.1,
           "name": "WindowServer"
         },
         {
-          "cpuPct": 22.5,
+          "cpuPct": 22.6,
           "name": "Electron Helper"
         },
         {
-          "cpuPct": 21.6,
+          "cpuPct": 22.3,
           "name": "Electron Helper (Renderer)"
         },
         {
-          "cpuPct": 7.6,
+          "cpuPct": 7.7,
           "name": "Electron Helper"
         }
       ]

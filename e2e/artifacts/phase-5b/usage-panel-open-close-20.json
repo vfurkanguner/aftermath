@@ -2,14 +2,14 @@
   "test": "usage-panel-open-close-20",
   "cycles": 20,
   "before": {
-    "usedBytes": 9071756,
+    "usedBytes": 9077004,
     "totalBytes": 9748480,
     "nodes": 155,
     "documents": 1,
     "jsEventListeners": 339
   },
   "after": {
-    "usedBytes": 10467712,
+    "usedBytes": 10470900,
     "totalBytes": 11321344,
     "nodes": 155,
     "documents": 1,
@@ -17,68 +17,68 @@
   },
   "listenersGrowth": 0,
   "nodesGrowth": 0,
-  "heapGrowthBytes": 1395956,
+  "heapGrowthBytes": 1393896,
   "serverWatchersAfter": 0,
   "rendererSubscriptionsAfter": 0,
   "rendererTimersAfter": 0,
   "machine": {
     "before": {
-      "at": "2026-11-28T03:41:02.329Z",
+      "at": "2026-11-28T05:54:08.621Z",
       "loadAvg": [
-        3.43,
-        4.89,
-        5.07
+        3.78,
+        5.35,
+        4.99
       ],
       "top": [
         {
-          "cpuPct": 138.3,
+          "cpuPct": 195.5,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 24.8,
+          "cpuPct": 25.9,
           "name": "WindowServer"
         },
         {
-          "cpuPct": 11.9,
+          "cpuPct": 6.7,
           "name": "node"
         },
         {
-          "cpuPct": 7.6,
-          "name": "sysmond"
+          "cpuPct": 3.4,
+          "name": "fontd"
         },
         {
-          "cpuPct": 2.7,
-          "name": "fontd"
+          "cpuPct": 2.3,
+          "name": "stable"
         }
       ]
     },
     "after": {
-      "at": "2026-11-28T03:41:04.186Z",
+      "at": "2026-11-28T05:54:10.559Z",
       "loadAvg": [
-        3.43,
-        4.89,
-        5.07
+        3.78,
+        5.35,
+        4.99
       ],
       "top": [
         {
-          "cpuPct": 66.8,
+          "cpuPct": 194.5,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 18.7,
+          "cpuPct": 23.3,
           "name": "Electron Helper (Renderer)"
         },
         {
-          "cpuPct": 16.4,
+          "cpuPct": 10.3,
           "name": "WindowServer"
         },
         {
-          "cpuPct": 9.7,
-          "name": "stable"
+          "cpuPct": 5.5,
+          "name": "node"
         },
         {
-          "cpuPct": 8.1,
-          "name": "GitHub Desktop Helper (Renderer)"
+          "cpuPct": 5.2,
+          "name": "Electron Helper"
         }
       ]
     }

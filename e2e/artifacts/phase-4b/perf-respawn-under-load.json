@@ -14,103 +14,13 @@
   },
   "rounds": [
     {
-      "reconnectMs": 2037.699951171875,
-      "bannerVisibleMs": 2021.1000000238419,
+      "reconnectMs": 2016.10009765625,
+      "bannerVisibleMs": 2000.6000000238419,
       "catchUp": {
-        "durationMs": 7039.799999952316,
-        "frames": 843,
-        "frameP50Ms": 8.299999999999272,
-        "frameP95Ms": 10.099999999999454,
-        "droppedFramePct": 0,
-        "longTasks50": 0,
-        "longTasks100": 0,
-        "longTaskMaxMs": 0,
-        "longTaskTotalMs": 0,
-        "loafMaxBlockingMs": 0,
-        "typingLatencyP95Ms": null,
-        "typingLatencyMaxMs": null,
-        "keyToFrameP95Ms": null,
-        "keystrokes": 0,
-        "rafAlive": true,
-        "mainBusyMs": 362.2880000000002,
-        "mainBusyPct": 5.127926397735318,
-        "observed": [
-          "longtask",
-          "long-animation-frame"
-        ]
-      },
-      "perPanel": [
-        {
-          "interrupted": 1,
-          "duplicatedBlocks": 0
-        },
-        {
-          "interrupted": 1,
-          "duplicatedBlocks": 0
-        },
-        {
-          "interrupted": 1,
-          "duplicatedBlocks": 0
-        },
-        {
-          "interrupted": 1,
-          "duplicatedBlocks": 0
-        }
-      ]
-    },
-    {
-      "reconnectMs": 2031.39990234375,
-      "bannerVisibleMs": 2015.5999999046326,
-      "catchUp": {
-        "durationMs": 7030.699999928474,
-        "frames": 841,
-        "frameP50Ms": 8.300000000000182,
-        "frameP95Ms": 10.100000000000364,
-        "droppedFramePct": 0.23705558005371047,
-        "longTasks50": 0,
-        "longTasks100": 0,
-        "longTaskMaxMs": 0,
-        "longTaskTotalMs": 0,
-        "loafMaxBlockingMs": 0,
-        "typingLatencyP95Ms": null,
-        "typingLatencyMaxMs": null,
-        "keyToFrameP95Ms": null,
-        "keystrokes": 0,
-        "rafAlive": true,
-        "mainBusyMs": 405.27599999999995,
-        "mainBusyPct": 5.746965399886556,
-        "observed": [
-          "longtask",
-          "long-animation-frame"
-        ]
-      },
-      "perPanel": [
-        {
-          "interrupted": 1,
-          "duplicatedBlocks": 0
-        },
-        {
-          "interrupted": 1,
-          "duplicatedBlocks": 0
-        },
-        {
-          "interrupted": 1,
-          "duplicatedBlocks": 0
-        },
-        {
-          "interrupted": 1,
-          "duplicatedBlocks": 0
-        }
-      ]
-    },
-    {
-      "reconnectMs": 2017.699951171875,
-      "bannerVisibleMs": 2001.2000000476837,
-      "catchUp": {
-        "durationMs": 7004.700000047684,
+        "durationMs": 7004,
         "frames": 839,
-        "frameP50Ms": 8.299999999999272,
-        "frameP95Ms": 10.100000000000364,
+        "frameP50Ms": 8.300000000000182,
+        "frameP95Ms": 9.899999999999636,
         "droppedFramePct": 0,
         "longTasks50": 0,
         "longTasks100": 0,
@@ -122,8 +32,98 @@
         "keyToFrameP95Ms": null,
         "keystrokes": 0,
         "rafAlive": true,
-        "mainBusyMs": 362.9,
-        "mainBusyPct": 5.167013127474903,
+        "mainBusyMs": 379.92199999999985,
+        "mainBusyPct": 5.410761080169191,
+        "observed": [
+          "longtask",
+          "long-animation-frame"
+        ]
+      },
+      "perPanel": [
+        {
+          "interrupted": 1,
+          "duplicatedBlocks": 0
+        },
+        {
+          "interrupted": 1,
+          "duplicatedBlocks": 0
+        },
+        {
+          "interrupted": 1,
+          "duplicatedBlocks": 0
+        },
+        {
+          "interrupted": 1,
+          "duplicatedBlocks": 0
+        }
+      ]
+    },
+    {
+      "reconnectMs": 2033.89990234375,
+      "bannerVisibleMs": 2017.5,
+      "catchUp": {
+        "durationMs": 7022.399999976158,
+        "frames": 840,
+        "frameP50Ms": 8.300000000000182,
+        "frameP95Ms": 10,
+        "droppedFramePct": 0,
+        "longTasks50": 0,
+        "longTasks100": 0,
+        "longTaskMaxMs": 0,
+        "longTaskTotalMs": 0,
+        "loafMaxBlockingMs": 0,
+        "typingLatencyP95Ms": null,
+        "typingLatencyMaxMs": null,
+        "keyToFrameP95Ms": null,
+        "keystrokes": 0,
+        "rafAlive": true,
+        "mainBusyMs": 483.43800000000005,
+        "mainBusyPct": 6.866236791320221,
+        "observed": [
+          "longtask",
+          "long-animation-frame"
+        ]
+      },
+      "perPanel": [
+        {
+          "interrupted": 1,
+          "duplicatedBlocks": 0
+        },
+        {
+          "interrupted": 1,
+          "duplicatedBlocks": 0
+        },
+        {
+          "interrupted": 1,
+          "duplicatedBlocks": 0
+        },
+        {
+          "interrupted": 1,
+          "duplicatedBlocks": 0
+        }
+      ]
+    },
+    {
+      "reconnectMs": 2016.5,
+      "bannerVisibleMs": 1998.8999999761581,
+      "catchUp": {
+        "durationMs": 7003.299999952316,
+        "frames": 838,
+        "frameP50Ms": 8.300000000000182,
+        "frameP95Ms": 10,
+        "droppedFramePct": 0,
+        "longTasks50": 0,
+        "longTasks100": 0,
+        "longTaskMaxMs": 0,
+        "longTaskTotalMs": 0,
+        "loafMaxBlockingMs": 0,
+        "typingLatencyP95Ms": null,
+        "typingLatencyMaxMs": null,
+        "keyToFrameP95Ms": null,
+        "keystrokes": 0,
+        "rafAlive": true,
+        "mainBusyMs": 471.31999999999994,
+        "mainBusyPct": 6.712239027075687,
         "observed": [
           "longtask",
           "long-animation-frame"
@@ -150,10 +150,10 @@
     }
   ],
   "metrics": {
-    "reconnectMs": 2031.39990234375,
+    "reconnectMs": 2016.5,
     "catchUpLongTaskMaxMs": 0,
     "catchUpLongTasks100": 0,
-    "catchUpMainBusyPct": 5.167013127474903,
+    "catchUpMainBusyPct": 6.712239027075687,
     "duplicatedBlocks": 0
   }
 }

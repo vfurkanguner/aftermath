@@ -3,40 +3,40 @@
   "repoFiles": 2000,
   "cards": 204,
   "maxRunning": 4,
-  "runningAfterMs": 5101,
+  "runningAfterMs": 5118,
   "cardWorktrees": 4,
   "serverStats": {
-    "loopDelayMaxMs": 12.558335,
-    "loopDelayP99Ms": 12.124159
+    "loopDelayMaxMs": 12.754943,
+    "loopDelayP99Ms": 12.287999
   },
   "host": {
     "before": {
-      "at": "2026-11-28T03:45:43.688Z",
+      "at": "2026-11-28T05:58:49.622Z",
       "loadAvg": [
-        4.5,
-        4.39,
-        4.76
+        3.09,
+        4.06,
+        4.51
       ],
       "top": [
         {
-          "cpuPct": 221.8,
+          "cpuPct": 202.7,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 36.2,
+          "cpuPct": 34.5,
           "name": "Electron Helper (Renderer)"
         },
         {
-          "cpuPct": 8.4,
+          "cpuPct": 4.6,
+          "name": "esbuild"
+        },
+        {
+          "cpuPct": 4.1,
           "name": "WindowServer"
         },
         {
-          "cpuPct": 6.3,
+          "cpuPct": 3.9,
           "name": "Electron Helper"
-        },
-        {
-          "cpuPct": 5.5,
-          "name": "node"
         }
       ],
       "power": {
@@ -46,32 +46,32 @@
       }
     },
     "after": {
-      "at": "2026-11-28T03:45:50.935Z",
+      "at": "2026-11-28T05:58:56.799Z",
       "loadAvg": [
-        4.38,
-        4.37,
-        4.75
+        3.24,
+        4.08,
+        4.51
       ],
       "top": [
         {
-          "cpuPct": 48.6,
+          "cpuPct": 153.3,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 41.6,
+          "cpuPct": 38,
           "name": "WindowServer"
         },
         {
-          "cpuPct": 23.6,
+          "cpuPct": 23.4,
           "name": "fseventsd"
         },
         {
-          "cpuPct": 17.4,
-          "name": "Electron"
+          "cpuPct": 9.4,
+          "name": "Electron Helper (Renderer)"
         },
         {
-          "cpuPct": 10.3,
-          "name": "Electron Helper (Renderer)"
+          "cpuPct": 9.2,
+          "name": "Electron Helper"
         }
       ],
       "power": {

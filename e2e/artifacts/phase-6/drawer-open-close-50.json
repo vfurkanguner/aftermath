@@ -5,25 +5,25 @@
   "images": 2,
   "before": {
     "renderer": {
-      "jsEventListeners": 1959,
-      "nodes": 2603,
-      "heapUsed": 30932444
+      "jsEventListeners": 1960,
+      "nodes": 2605,
+      "heapUsed": 31020764
     },
-    "serverHeap": 11825496
+    "serverHeap": 11886716
   },
   "after": {
     "renderer": {
-      "jsEventListeners": 1959,
-      "nodes": 2603,
-      "heapUsed": 31753344
+      "jsEventListeners": 1960,
+      "nodes": 2605,
+      "heapUsed": 31894536
     },
-    "serverHeap": 12614044
+    "serverHeap": 12675380
   },
   "growth": {
     "listeners": 0,
     "nodes": 0,
-    "heapBytes": 820900,
-    "serverHeapBytes": 788548
+    "heapBytes": 873772,
+    "serverHeapBytes": 788664
   },
   "grantsBefore": {
     "server": 2,
@@ -50,9 +50,9 @@
       "running": 0,
       "snapshot": {
         "count": 6,
-        "p50Ms": 0.8974580000012793,
-        "p95Ms": 3.477458999999726,
-        "maxMs": 3.477458999999726
+        "p50Ms": 1.1010829999995622,
+        "p95Ms": 3.2890840000000026,
+        "maxMs": 3.2890840000000026
       }
     },
     "renderer": {
@@ -72,32 +72,32 @@
   },
   "host": {
     "before": {
-      "at": "2026-11-28T03:45:20.819Z",
+      "at": "2026-11-28T05:58:27.169Z",
       "loadAvg": [
-        4.23,
-        4.34,
-        4.76
+        2.76,
+        4.09,
+        4.53
       ],
       "top": [
         {
-          "cpuPct": 221.9,
+          "cpuPct": 157,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 38.6,
+          "cpuPct": 39.6,
           "name": "WindowServer"
         },
         {
-          "cpuPct": 14.9,
-          "name": "claude"
+          "cpuPct": 7.3,
+          "name": "Electron Helper (Renderer)"
         },
         {
-          "cpuPct": 10.5,
-          "name": "Claude Helper (Renderer)"
+          "cpuPct": 6.5,
+          "name": "Electron Helper"
         },
         {
-          "cpuPct": 10.2,
-          "name": "searchpartyd"
+          "cpuPct": 5.5,
+          "name": "sysmond"
         }
       ],
       "power": {
@@ -107,23 +107,19 @@
       }
     },
     "after": {
-      "at": "2026-11-28T03:45:34.942Z",
+      "at": "2026-11-28T05:58:41.130Z",
       "loadAvg": [
-        4.49,
-        4.39,
-        4.77
+        3.2,
+        4.12,
+        4.53
       ],
       "top": [
         {
-          "cpuPct": 95.8,
+          "cpuPct": 169.8,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 86.6,
-          "name": "rustc"
-        },
-        {
-          "cpuPct": 40,
+          "cpuPct": 38.4,
           "name": "Electron Helper (Renderer)"
         },
         {
@@ -131,7 +127,11 @@
           "name": "Electron"
         },
         {
-          "cpuPct": 7.9,
+          "cpuPct": 7.5,
+          "name": "Electron Helper"
+        },
+        {
+          "cpuPct": 6.9,
           "name": "WindowServer"
         }
       ],

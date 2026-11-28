@@ -1,10 +1,10 @@
 {
-  "serverPid": 43285,
-  "port": 56107,
+  "serverPid": 70386,
+  "port": 61972,
   "listeningBefore": [
-    "Electron  43285  vfg   29u  IPv4 0x3265834a97dad157      0t0  TCP 127.0.0.1:56107 (LISTEN)"
+    "Electron  70386  vfg   29u  IPv4 0xe2b37f16784181f7      0t0  TCP 127.0.0.1:61972 (LISTEN)"
   ],
   "serverAliveAfterQuit": false,
-  "goneWithinMs": 62,
+  "goneWithinMs": 45,
   "listeningAfter": []
 }

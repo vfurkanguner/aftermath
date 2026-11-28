@@ -5,27 +5,27 @@
   "worktreesAfterSeed": 0,
   "opens": [
     {
-      "openMs": 55,
+      "openMs": 31.800000071525574,
       "longTaskMaxMs": 0
     },
     {
-      "openMs": 35.89999997615814,
+      "openMs": 33,
       "longTaskMaxMs": 0
     },
     {
-      "openMs": 34.10000002384186,
+      "openMs": 32.60000002384186,
       "longTaskMaxMs": 0
     },
     {
-      "openMs": 32.800000071525574,
+      "openMs": 35,
       "longTaskMaxMs": 0
     },
     {
-      "openMs": 27.799999952316284,
+      "openMs": 25.5,
       "longTaskMaxMs": 0
     }
   ],
-  "openMedianMs": 34.10000002384186,
+  "openMedianMs": 32.60000002384186,
   "openLongTaskMaxMs": 0,
   "conditions": {
     "windowMode": "hidden",
@@ -36,32 +36,32 @@
   },
   "host": {
     "before": {
-      "at": "2026-11-28T03:43:21.597Z",
+      "at": "2026-11-28T05:56:27.602Z",
       "loadAvg": [
-        4.18,
+        2.86,
         4.56,
-        4.9
+        4.73
       ],
       "top": [
         {
-          "cpuPct": 127.5,
+          "cpuPct": 112.3,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 6.2,
-          "name": "Electron Helper (Renderer)"
-        },
-        {
-          "cpuPct": 2.7,
+          "cpuPct": 8.5,
           "name": "WindowServer"
         },
         {
-          "cpuPct": 2.6,
-          "name": "claude"
+          "cpuPct": 8.1,
+          "name": "NotificationCenter"
         },
         {
-          "cpuPct": 1.4,
-          "name": "stable"
+          "cpuPct": 7.4,
+          "name": "Electron Helper (Renderer)"
+        },
+        {
+          "cpuPct": 4.1,
+          "name": "PerfPowerServices"
         }
       ],
       "power": {
@@ -71,23 +71,23 @@
       }
     },
     "after": {
-      "at": "2026-11-28T03:43:22.832Z",
+      "at": "2026-11-28T05:56:28.820Z",
       "loadAvg": [
-        4.18,
+        2.86,
         4.56,
-        4.9
+        4.73
       ],
       "top": [
         {
-          "cpuPct": 199.8,
+          "cpuPct": 177.9,
           "name": "com.apple.Virtualization.VirtualMachine"
         },
         {
-          "cpuPct": 34.6,
+          "cpuPct": 40.9,
           "name": "Electron Helper (Renderer)"
         },
         {
-          "cpuPct": 11.7,
+          "cpuPct": 16.2,
           "name": "node"
         },
         {
@@ -95,8 +95,8 @@
           "name": "WindowServer"
         },
         {
-          "cpuPct": 3.1,
-          "name": "Electron Helper"
+          "cpuPct": 4.3,
+          "name": "node"
         }
       ],
       "power": {
