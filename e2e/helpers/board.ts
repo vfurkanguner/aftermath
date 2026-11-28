@@ -25,6 +25,8 @@ const AUTOSCROLL_EDGE_PX = 6;
 const AUTOSCROLL_WAIT_MS = 120;
 const AUTOSCROLL_TRIES = 60;
 const SETTLE_MS = 120;
+/** Re-aims at a slot that an auto-scroll moved, until it holds still. */
+const REAIM_TRIES = 6;
 /** Past the board's `DRAG_CLICK_GUARD_MS` (250). */
 const DRAG_CLICK_GUARD_MS = 300;
 const KEY_GAP_MS = 150;
@@ -479,11 +481,15 @@ export async function dragCard(
   if (target === null) throw new Error(`dragCard: ${toColumn} never came into view`);
   await page.mouse.move(target.x, target.y, { steps: DRAG_STEPS });
   await page.waitForTimeout(SETTLE_MS);
-  // The slot may have moved under an auto-scroll: aim once more.
-  const again = await slotPoint(page, title, toColumn, toIndex);
-  if (again !== null && (Math.abs(again.x - target.x) > 2 || Math.abs(again.y - target.y) > 2)) {
+  // The slot may move under an auto-scroll (a narrow board's 200 px columns put a card close to
+  // the strip's scroll edge): aim again until it holds still.
+  let aimed = target;
+  for (let i = 0; i < REAIM_TRIES; i++) {
+    const again = await slotPoint(page, title, toColumn, toIndex);
+    if (again === null || (Math.abs(again.x - aimed.x) <= 2 && Math.abs(again.y - aimed.y) <= 2)) break;
     await page.mouse.move(again.x, again.y, { steps: 5 });
     await page.waitForTimeout(SETTLE_MS);
+    aimed = again;
   }
   if (opts.beforeDrop !== undefined) await opts.beforeDrop();
   await page.mouse.up();
