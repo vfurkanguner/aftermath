@@ -127,7 +127,7 @@ const BURST_THREADS = 4;
 const BURST_TURNS = 5;
 const BURST_WITHIN_MS = 2_000;
 const LATENCY_THREADS = 4;
-/** One turn per 2.6 s keeps every turn under the 4-per-10-s window and past each thread's cooldown. */
+/** One notification per 2.6 s (paced from each notification) keeps every turn under the 4-per-10-s window and past each thread's cooldown. */
 const LATENCY_PACE_MS = 2_600;
 const SUMMARY_WAIT_MS = NOTIFY_WINDOW_MS + 3_000;
 const MAIN_SHOWN_MAX_MS = 180_000;
@@ -1375,12 +1375,13 @@ test("notify-latency", async () => {
   const latencies: number[] = [];
   for (let i = 0; i < NOTIFY_LATENCY_TURNS; i++) {
     const th = threads[i % LATENCY_THREADS]!;
-    const paced = Date.now() + LATENCY_PACE_MS;
     const from = await logLength(launched);
     const end = await waitTurnEnd(dataDir, th.id, await sendRpc(page, th.id, "done"));
     const n = await waitForNotification(launched.app, (x) => x.body.startsWith(`latency ${i % LATENCY_THREADS} `), { from });
     latencies.push(n.at - Date.parse(end.at));
-    await sleep(Math.max(0, paced - Date.now()));
+    // Paced from the notification itself, not the send: a slow turn followed by a fast one must
+    // not put 5 notifications in one rate window (they would be summarised, not measured).
+    await sleep(Math.max(0, n.at + LATENCY_PACE_MS - Date.now()));
   }
   recordP9Perf(t, "NOTIFY_LATENCY_P95_MS", percentile(latencies, 95), NOTIFY_LATENCY_P95_MS, { measured: { turns: latencies.length, medianMs: median(latencies), maxMs: Math.max(...latencies) } });
   await shot(page, t, "done");
