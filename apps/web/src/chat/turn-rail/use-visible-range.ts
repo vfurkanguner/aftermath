@@ -21,9 +21,10 @@ const isAtBottom = (el: HTMLElement | null): boolean =>
 
 const indexOf = (el: Element): number => Number(el.getAttribute("data-index") ?? -1);
 
-export function useVisibleRangePublisher(
+/** Generic over the item element type: the turn list's virtualizer measures `HTMLElement`s. */
+export function useVisibleRangePublisher<Item extends Element = Element>(
   threadId: string,
-  virtualizer: Virtualizer<HTMLElement, Element> | null,
+  virtualizer: Virtualizer<HTMLElement, Item> | null,
   list: RefObject<HTMLElement | null>,
 ): void {
   const ctx = useStickToBottomContext();

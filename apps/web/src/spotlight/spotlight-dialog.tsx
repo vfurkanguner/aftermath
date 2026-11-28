@@ -36,6 +36,7 @@ import {
   indexingText,
 } from "./constants";
 import { type OpenOptions, openHit, openThreadTarget } from "./openers";
+import { BookmarksGroup } from "@/chat/turn-rail/spotlight-bookmarks";
 import { ResultRow } from "./result-row";
 import { useSearch } from "./use-search";
 
@@ -207,6 +208,7 @@ function SpotlightBody({
             ))}
           </CommandGroup>
         ) : null}
+        {emptyQuery ? <BookmarksGroup query="" pick={pick} /> : null}
         {commands.length > 0 ? (
           <CommandGroup data-testid={groupTestId("command")} heading={COMMANDS_GROUP_LABEL}>
             {commands.map((command) => (
@@ -230,6 +232,7 @@ function SpotlightBody({
             ))}
           </CommandGroup>
         ) : null}
+        {!emptyQuery && parsed.scope === "all" ? <BookmarksGroup query={parsed.query} pick={pick} /> : null}
         {groups.map((group) => (
           <CommandGroup
             key={group.kind}

@@ -10,6 +10,7 @@ import { motionAllowed } from "@/motion/reduced";
 import { REVEAL_FLASH_MS } from "@/motion/tokens";
 import { releaseTurns, trackTurns, useBornLive } from "@/motion/use-born-live";
 import { Turn } from "./turn";
+import { useVisibleRangePublisher } from "./turn-rail/use-visible-range";
 
 /**
  * Marks `StickToBottom.Content`'s scroll element (its `scrollClassName`, set by `ChatArea`), so
@@ -349,6 +350,7 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
       return el !== null && ctx.state.escapedFromLock ? el.scrollTop : count * ESTIMATED_TURN_PX;
     },
   });
+  useVisibleRangePublisher(threadId, virtual ? virtualizer : null, listRef);
 
   // A measured height above the viewport shifts the view to keep the reader's turn still: the
   // virtualizer's own default, which runs while this predicate reads `undefined`. Never in flow

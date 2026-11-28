@@ -3,6 +3,7 @@ import { Rpc, RpcGroup } from "effect/rpc";
 import { AccountInvalid, AccountNotFound, AccountRpcs } from "./accounts.js";
 import { AppRpcs } from "./app.js";
 import { BoardRpcs } from "./board.js";
+import { BookmarkRpcs } from "./bookmarks.js";
 import { AgentId, AgentInfo, PermissionMode, Project, SANDBOX_MODES, Thread, Workspace } from "./domain.js";
 import { DockRpcs } from "./dock.js";
 import { DiagnosticsRpcs } from "./diagnostics.js";
@@ -126,4 +127,5 @@ export const AftermathRpcs = AppRpcs.merge(
   AccountRpcs,
   SettingsRpcs,
   SearchRpcs,
+  BookmarkRpcs,
 );

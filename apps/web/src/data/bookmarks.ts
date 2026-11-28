@@ -1,6 +1,7 @@
-import { type Bookmark, BookmarkFailed } from "@aftermath/contracts";
+import type { Bookmark } from "@aftermath/contracts";
 import { useCallback, useSyncExternalStore } from "react";
 import { pushNoticeToast } from "@/board/toast-store";
+import { call } from "./connection";
 
 /*
  * Turn bookmarks in the renderer (phase 10, spec §11.7). One `Set` of bookmarked turn ids per
@@ -21,15 +22,10 @@ interface Transport {
 /** Copy of the failure toast (fixed text, never server text). */
 const SAVE_FAILED_TOAST = "Couldn't save the bookmark";
 
-const NOT_WIRED: Result<never> = { ok: false, error: new BookmarkFailed({ reason: "db" }) };
-
-/**
- * Until the bookmark RPCs are served (T11 commit B wires this to the RPC client), every call fails
- * with `BookmarkFailed{ reason: "db" }`: never a silent success.
- */
+/** The bookmark RPCs on the live connection; a dropped socket is a failure like any other. */
 const transport: Transport = {
-  list: () => Promise.resolve(NOT_WIRED),
-  set: () => Promise.resolve(NOT_WIRED),
+  list: (threadId) => call((client) => client.ListBookmarks({ threadId })),
+  set: (threadId, turnId, on) => call((client) => client.SetBookmark({ threadId, turnId, on })),
 };
 
 const EMPTY: ReadonlySet<string> = new Set();

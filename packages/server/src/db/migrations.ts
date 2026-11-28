@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
+import { bookmarksMigration } from "./bookmarks-schema.js";
 import { SEARCH_DDL } from "./search-schema.js";
 import { USAGE_ACCOUNTS_DDL, USAGE_DDL, USAGE_TURNS_DDL } from "./usage-schema.js";
 
@@ -268,4 +269,5 @@ export const migrations = {
   "0008_worktree_states": worktreeStates,
   "0009_accounts": accounts,
   "0010_search": search,
+  "0011_bookmarks": bookmarksMigration,
 };
