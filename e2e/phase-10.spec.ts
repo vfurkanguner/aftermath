@@ -20,7 +20,7 @@ import { rpcCard } from "./helpers/board";
 import { deleteThreadRow, panelOf } from "./helpers/dock";
 import { startBlackhole, startFakeAnthropic, type FakeAnthropic } from "./helpers/fake-anthropic";
 import { launchApp, type Launched } from "./helpers/launch";
-import { CORPORA, CORPUS_FIXTURE, hostileScan, mermaidStates, tokenColour } from "./helpers/markdown";
+import { CORPORA, CORPUS_FIXTURE, hostileScan, loadCorpus, mermaidStates, tokenColour } from "./helpers/markdown";
 import {
   canaryHits,
   fakeClaudeJson,
@@ -386,11 +386,31 @@ test("markdown-adversarial", async () => {
   const net = await recordNetwork(e.page);
   const end = await sendAndWait(e.page, e.dataDir, c.panel, c.id, "md-adversarial go");
   expect(end.type).toBe("turn-completed");
-  await mermaidSettled(c.panel);
+  // Review round 2, N1(b): every hostile diagram reached a terminal state before requests are
+  // counted (a diagram still waiting to render could fetch after the count).
+  const fences = (loadCorpus("adversarial").match(/^```mermaid$/gm) ?? []).length;
+  const terminal = ["rendered", "error", "too-large"];
+  await expect
+    .poll(async () => (await mermaidStates(lastReply(c.panel))).filter((s) => terminal.includes(s)).length, { timeout: UI_MS })
+    .toBe(fences);
+  expect(await mermaidStates(lastReply(c.panel)), "a diagram has no terminal state").toHaveLength(fences);
   await sleep(SETTLE_MS * 3);
   const disallowed = net.disallowed();
-  await net.stop();
+  const violationsHostile = await errors.violations();
+  const cspHostile = errors.consoleCsp().length;
   expect(disallowed, "the hostile corpus made a network request").toEqual([]);
+  // N1(a): a positive control in the same page, with the same recorder: an element that requests
+  // the closed loopback port (CSP-blocked) must be caught, or "zero requests" proves nothing.
+  await e.page.evaluate(() => {
+    const img = document.createElement("img");
+    img.id = "am-positive-control";
+    img.src = "http://127.0.0.1:9/am-positive-control.png";
+    document.body.appendChild(img);
+  });
+  await expect.poll(() => net.disallowed().some((u) => u.includes("127.0.0.1:9") && u.includes("am-positive-control")), { timeout: UI_MS }).toBe(true);
+  await expect.poll(async () => (await errors.violations()) + errors.consoleCsp().length, { timeout: UI_MS }).toBeGreaterThan(violationsHostile + cspHostile);
+  await e.page.evaluate(() => document.getElementById("am-positive-control")?.remove());
+  await net.stop();
   const scan = await hostileScan(c.panel);
   expect(scan.scripts).toBe(0);
   expect(scan.iframes).toBe(0);
@@ -413,8 +433,9 @@ test("markdown-adversarial", async () => {
   expect(outsideSvgStyles).toBe(0);
   expect(await e.page.evaluate(() => getComputedStyle(document.body).display)).not.toBe("none");
   await expect(lastReply(c.panel)).toContainText("level 50");
-  expect(await errors.violations()).toBe(0);
-  expect(errors.consoleCsp()).toEqual([]);
+  // Measured before the positive control (which is expected to raise both).
+  expect(violationsHostile).toBe(0);
+  expect(cspHostile).toBe(0);
   const states = await mermaidStates(lastReply(c.panel));
   await shot(e.page, t, "inert");
   evidence(t, {
@@ -1027,9 +1048,11 @@ test("spotlight-deleted-card", async () => {
   // Enter on the stale row never opens the deleted card.
   await e.page.keyboard.press("Enter");
   await sleep(SETTLE_MS * 2);
+  // Review round 2, N2: no drawer for the deleted card's id exists, in any state (not just an empty title).
   const drawer = e.page.getByTestId("card-drawer");
-  const drawerTitle = (await drawer.count()) > 0 ? await drawer.getByTestId("drawer-title").inputValue().catch(() => "") : "";
-  expect(drawerTitle, "the deleted card's drawer opened").not.toContain("doomed");
+  await expect(e.page.locator(`[data-testid="card-drawer"][data-card-id="${doomed.id}"]`), "a drawer for the deleted card opened").toHaveCount(0);
+  await sleep(SETTLE_MS);
+  await expect(e.page.locator(`[data-testid="card-drawer"][data-card-id="${doomed.id}"]`)).toHaveCount(0);
   await shot(e.page, t, "after-enter");
   if ((await drawer.count()) > 0) await e.page.getByTestId("drawer-close").click().catch(() => undefined);
   // The next result list drops it; the other card stays.

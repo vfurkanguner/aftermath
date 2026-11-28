@@ -118,6 +118,23 @@ export type HostileScan = {
 /** Scans `scope` (the chat, a drawer) for anything executable that hostile text could have produced. */
 export function hostileScan(scope: Locator): Promise<HostileScan> {
   return scope.evaluate((root) => {
+    // The app's own server origin (its media grants, `/files?cap=…`) is the one network origin a
+    // media element may use (review round 2, N3); any other origin, loopback included, is external.
+    const server = (() => {
+      try {
+        return new URL((window as unknown as { aftermath?: { serverUrl?: string } }).aftermath?.serverUrl ?? "");
+      } catch {
+        return null;
+      }
+    })();
+    const ownOrigin = (u: string): boolean => {
+      try {
+        const p = new URL(u, document.baseURI);
+        return server !== null && (p.protocol === "http:" || p.protocol === "https:") && p.hostname === server.hostname && p.port === server.port;
+      } catch {
+        return false;
+      }
+    };
     const all = [root, ...Array.from(root.querySelectorAll("*"))];
     const onAttributes: string[] = [];
     const javascriptUrls: string[] = [];
@@ -130,7 +147,12 @@ export function hostileScan(scope: Locator): Promise<HostileScan> {
         }
       }
     }
-    const isExternal = (v: string): boolean => /^\s*(https?:|\/\/)/i.test(v) || /(^|,\s*)(https?:|\/\/)/i.test(v);
+    // Every URL in the value (a srcset holds several); external = a network URL not on the app's own origin.
+    const isExternal = (v: string): boolean =>
+      v
+        .split(",")
+        .map((part) => part.trim().split(/\s+/)[0] ?? "")
+        .some((u) => /^(https?:|\/\/)/i.test(u) && !ownOrigin(u));
     const isJs = (v: string): boolean => /^\s*javascript:/i.test(v.replace(/[\u0000-\u001f]/g, ""));
     const foreignObjectUnsafe: string[] = [];
     for (const f of Array.from(root.querySelectorAll("foreignObject"))) {

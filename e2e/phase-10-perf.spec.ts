@@ -564,8 +564,6 @@ test("perf-turn-rail-500", async () => {
     tickRenders += (await railCounters(e.page)).tickRenders - rendersBefore;
     droppedRounds.push(frames.droppedFramePct);
   }
-  const rendersAfter = tickRenders;
-  const rendersBefore = 0;
   recordP10Perf(t, "TURN_RAIL_SCROLL_TICK_RENDERS", tickRenders, TURN_RAIL_SCROLL_TICK_RENDERS, { hard: true, measured: { rounds: PERF_ROUNDS } });
   recordP10Perf(t, "TURN_RAIL_SCROLL_DROPPED_FRAME_PCT", droppedRounds.every((x) => x !== null) ? median(droppedRounds as number[]) : null, TURN_RAIL_SCROLL_DROPPED_FRAME_PCT, { measured: { rounds: droppedRounds } });
   // Hover → preview painted, minus the open delay, median of 10.
@@ -615,7 +613,7 @@ test("perf-turn-rail-500", async () => {
     await sleep(1_400);
   }
   recordP10Perf(t, "TURN_RAIL_CLICK_REVEAL_MS", median(reveals), TURN_RAIL_CLICK_REVEAL_MS, { measured: { rounds: reveals } });
-  evidence(t, { turns: turnIds.length, mounts: mounts.length, tickRendersOnScroll: rendersAfter - rendersBefore, hovers: hovers.length, reveals: reveals.length });
+  evidence(t, { turns: turnIds.length, mounts: mounts.length, tickRendersOnScroll: tickRenders, hovers: hovers.length, reveals: reveals.length });
 });
 
 test("turn-rail-open-close-20", async () => {
