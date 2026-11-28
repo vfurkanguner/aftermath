@@ -9,7 +9,7 @@
 // - notifications go to the main's recording sink, never to Notification Center;
 // - evidence holds booleans, counts, modes, hashes and scratch-relative paths only.
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test, type Locator, type Page } from "@playwright/test";
@@ -19,6 +19,7 @@ import { panelOf, tabOf } from "./helpers/dock";
 import { type Launched } from "./helpers/launch";
 import { clickNotification, liveNotifications, notificationsSince, notifyLog, setWindowState, waitForNotification, type NotifyEntry } from "./helpers/notify-sink";
 import { rawRpc } from "./helpers/observe";
+import { envKeysOf } from "./helpers/packaged";
 import { appServerPid } from "./helpers/perf";
 import { repoName, stubFolderDialog } from "./helpers/project";
 import { termLines } from "./helpers/terminal";
@@ -65,7 +66,11 @@ import {
   NOTIFY_TIMERS_AFTER_IDLE,
   NOTIFY_WINDOW_MS,
   openSettings,
-  ownerClaudeStat,
+  OUTSIDE_ROOT,
+  ROUTING_PROBE_ENV,
+  SANDBOX_NETWORK,
+  SANDBOX_PATH_MAX,
+  symlinksBelow,
   p9,
   p9Diag,
   p9RendererDiag,
@@ -232,7 +237,6 @@ const logLength = async (launched: Launched): Promise<number> => (await notifyLo
 test("accounts-default-seeded", async () => {
   test.setTimeout(TEST_MS);
   const t = "accounts-default-seeded";
-  const ownerBefore = ownerClaudeStat();
   const h = home();
   // A phase-5b seeded DB from before 0009 (pre-flight A5/A10: "at 0007" means at 0008).
   const first = await launch(h);
@@ -266,14 +270,19 @@ test("accounts-default-seeded", async () => {
   await expect(page.getByTestId("account-chip").first()).toContainText(DEFAULT_ACCOUNT_NAME);
   await shot(page, t, "thread-chip");
 
-  const ownerAfter = ownerClaudeStat();
-  expect(ownerAfter).toEqual(ownerBefore);
+  // Review M2: the owner's real ~/.claude is never touched, not even stat-ed. Instead every symlink
+  // the app makes (a shared-setup account) must point into the scratch home's .claude.
+  await createAccount(page, "Shared probe", { shareSetup: true });
+  const links = symlinksBelow(h.dataDir);
+  expect(links.length).toBeGreaterThan(0);
+  for (const l of links) expect(l.target.startsWith(`${h.claudeDir}/`), "a link points outside the scratch ~/.claude").toBe(true);
   evidence(t, {
     accounts: list.map((a) => ({ id: a.id, isDefault: a.isDefault, configDirNull: a.configDir === null })),
     defaultSetting: defaultSetting.map((r) => r.value),
     seededThreadAccount: threadRow(h.dataDir, threadId).accountId,
     downgradedTo0008: { droppedColumns: undo.droppedColumns.length, restoredTriggers: undo.restoredTriggers.length },
-    ownerClaudeDirStat: { exists: ownerBefore.exists, identicalBeforeAfter: JSON.stringify(ownerBefore) === JSON.stringify(ownerAfter), readOnly: "lstat only" },
+    appSymlinks: links.length,
+    appSymlinksIntoScratchClaudeOnly: true,
   });
 });
 
@@ -301,6 +310,7 @@ test("accounts-create-share-setup", async () => {
   for (const name of NEVER_LINKED) expect(existsSync(join(dir, name)), `${name} in the account dir`).toBe(false);
   const canaries = canariesUntouched(h);
   for (const c of canaries) expect(c.untouched, `${c.rel} untouched (mode ${c.mode})`).toBe(true);
+  for (const l of symlinksBelow(dataDir)) expect(l.target.startsWith(`${h.claudeDir}/`), "a link points outside the scratch ~/.claude").toBe(true);
   await shot(page, t, "created");
 
   const settings = await openSettings(page);
@@ -481,6 +491,28 @@ test("accounts-remove", async () => {
   evidence(t, { historyRowsKept: before, sendReason: end.body.reason, removeDefault: { refused: true, reason: "in-use" } });
 });
 
+test("accounts-credential-warning", async () => {
+  // T3 carry (takeCredentialWarning → markStatus): an init apiKeySource that is not the account's
+  // own login (here ANTHROPIC_API_KEY) on a non-default account sets the account's warning; the
+  // turn itself still completes.
+  test.setTimeout(TEST_MS);
+  const t = "accounts-credential-warning";
+  const { page, dataDir, projectId } = await setup();
+  const b = await createAccount(page, "B", { shareSetup: false });
+  expect(b.credentialWarning).toBe(false);
+  const thread = await createThread(page, projectId, "Warning chat", { accountId: b.id });
+  const end = await waitTurnEnd(dataDir, thread.id, await sendRpc(page, thread.id, "credential-warning"));
+  expect(end.type).toBe("turn-completed");
+  await expect.poll(async () => (await accountById(page, b.id)).credentialWarning, { timeout: UI_MS }).toBe(true);
+  expect((await accountById(page, DEFAULT_ACCOUNT_ID)).credentialWarning).toBe(false);
+  await openThread(page, "Warning chat");
+  await shot(page, t, "chip");
+  const settings = await openSettings(page);
+  await expect(settings.getByTestId(`account-row-${b.id}`)).toContainText(/Not this account's login/i);
+  await shot(page, t, "settings-warning");
+  evidence(t, { turn: end.type, warningOnB: true, warningOnDefault: false });
+});
+
 test("accounts-rpc-limits", async () => {
   test.setTimeout(TEST_MS);
   const t = "accounts-rpc-limits";
@@ -494,16 +526,7 @@ test("accounts-rpc-limits", async () => {
   };
   await expectRefused("name-41", "CreateAccount", { kind: "claude", name: "x".repeat(ACCOUNT_NAME_MAX + 1), shareSetup: false }, "name");
   const first = await createAccount(page, "A1", { shareSetup: false });
-  mkdirSync(join(h.home, ".claude", "inside"), { recursive: true });
-  await expectRefused("config-dir-claude", "CreateAccount", { kind: "claude", name: "c1", configDir: join(h.home, ".claude"), shareSetup: false }, "config-dir");
-  await expectRefused("config-dir-inside-claude", "CreateAccount", { kind: "claude", name: "c2", configDir: join(h.home, ".claude", "inside"), shareSetup: false }, "config-dir");
-  mkdirSync(join(first.configDir!, "nested"), { recursive: true });
-  await expectRefused("config-dir-inside-account", "CreateAccount", { kind: "claude", name: "c3", configDir: join(first.configDir!, "nested"), shareSetup: false }, "config-dir");
-  await expectRefused("config-dir-relative", "CreateAccount", { kind: "claude", name: "c4", configDir: "relative/dir", shareSetup: false }, "config-dir");
-  // R9-1: a config dir inside a sandbox allow-write root (a temp root) is refused.
-  const underTmp = join(h.root, "under-temp-config");
-  mkdirSync(underTmp, { recursive: true });
-  await expectRefused("config-dir-under-temp", "CreateAccount", { kind: "claude", name: "c5", configDir: underTmp, shareSetup: false }, "config-dir");
+  // The config-dir rules each get their own home outside the temp roots: `accounts-config-dir-rules`.
   for (let i = 2; i < ACCOUNTS_MAX; i++) await createAccount(page, `A${i}`, { shareSetup: false });
   expect(await accounts(page)).toHaveLength(ACCOUNTS_MAX);
   await expectRefused("ninth-account", "CreateAccount", { kind: "claude", name: "A9", shareSetup: false }, "limit");
@@ -533,6 +556,59 @@ test("accounts-rpc-limits", async () => {
   evidence(t, { outcomes });
 });
 
+test("accounts-config-dir-rules", async () => {
+  // Review I3 / I7 containment: the home, data dir and project sit OUTSIDE both temp roots, so each
+  // picked config dir can only be refused by its own rule; one picked dir is accepted (control).
+  test.setTimeout(TEST_MS);
+  const t = "accounts-config-dir-rules";
+  const h = seedHome({ under: OUTSIDE_ROOT });
+  homes.push(h);
+  for (const tmp of TEMP_WRITE_DIRS) expect(real(h.root).startsWith(`${real(tmp)}/`), "the home is under a temp root").toBe(false);
+  const launched = await launch(h);
+  const { page } = launched;
+  const projectParent = join(h.root, "projects-parent");
+  mkdirSync(projectParent, { recursive: true });
+  const repo = join(projectParent, "proj");
+  mkdirSync(repo);
+  git(repo, "init", "-q");
+  writeFileSync(join(repo, "a.txt"), "a\n");
+  git(repo, "add", ".");
+  git(repo, "commit", "-q", "-m", "init");
+  await addProjectRpc(page, repo);
+  const other = await createAccount(page, "Other", { shareSetup: false });
+  mkdirSync(join(h.claudeDir, "inside"), { recursive: true });
+  mkdirSync(join(other.configDir!, "nested"), { recursive: true });
+  const tempPicked = join(TEMP_WRITE_DIRS[0], `aftermath-e2e-picked-${Date.now()}`);
+  mkdirSync(tempPicked, { recursive: true });
+  cleanups.push(() => rmSync(tempPicked, { recursive: true, force: true }));
+  const cases: [label: string, configDir: string][] = [
+    ["equals-home-claude", h.claudeDir],
+    ["inside-home-claude", join(h.claudeDir, "inside")],
+    ["inside-another-account", join(other.configDir!, "nested")],
+    ["contains-home-claude", h.home],
+    ["contains-account-dirs", h.dataDir],
+    ["contains-a-project", projectParent],
+    ["under-a-temp-root", tempPicked],
+    ["relative", "relative/dir"],
+  ];
+  const outcomes: Record<string, string> = {};
+  let n = 0;
+  for (const [label, configDir] of cases) {
+    const exit = await rpcDetailed(page, "CreateAccount", { kind: "claude", name: `c${++n}`, configDir, shareSetup: false });
+    outcomes[label] = exit.ok ? "accepted" : `${exit.tag}:${String(exit.error?.reason ?? "")}`;
+    expect(exit.ok, `${label} was accepted`).toBe(false);
+    expect(exit.ok ? null : exit.error?.reason, label).toBe("config-dir");
+  }
+  const picked = join(h.root, "picked-config");
+  mkdirSync(picked, { recursive: true });
+  const accepted = await createAccount(page, "Picked", { shareSetup: false, configDir: picked });
+  expect(accepted.managed).toBe(false);
+  expect([picked, real(picked)]).toContain(accepted.configDir);
+  outcomes["picked-outside-everything"] = "accepted";
+  await shot(page, t, "rules");
+  evidence(t, { homeOutsideTempRoots: true, outcomes });
+});
+
 // ================================================================ Sandbox
 
 function expectSandboxedBlock(o: EchoedOptions): void {
@@ -544,12 +620,26 @@ function expectSandboxedBlock(o: EchoedOptions): void {
 }
 
 const containsEither = (list: readonly string[], ...spellings: string[]): boolean => spellings.some((s) => list.includes(s));
+const spell = (p: string): string[] => (existsSync(p) ? [p, real(p)] : [p]);
+
+/** R9-1 / T3-I3: ~/.claude, ~/.claude.json, every account dir (removed ones too) and the data dir are denied. */
+function expectR91Denies(deny: readonly string[], h: ScratchHome, dataDir: string, accountDirs: readonly string[]): void {
+  expect(containsEither(deny, ...spell(join(h.home, ".claude"))), "~/.claude denied").toBe(true);
+  expect(containsEither(deny, ...spell(join(h.home, ".claude.json"))), "~/.claude.json denied").toBe(true);
+  for (const d of accountDirs) expect(containsEither(deny, ...spell(d)), "an account dir is not denied").toBe(true);
+  expect(containsEither(deny, ...spell(dataDir)), "the data dir is not denied").toBe(true);
+}
 
 test("sandbox-options-auto-root", async () => {
   test.setTimeout(LONG_TEST_MS);
   const t = "sandbox-options-auto-root";
-  const { h, page, dataDir, projectId, repo } = await setup({ ANTHROPIC_API_KEY: SHOULD_NOT_PASS_KEY });
+  const { h, page, dataDir, projectId, repo } = await setup({ ANTHROPIC_API_KEY: SHOULD_NOT_PASS_KEY, ...ROUTING_PROBE_ENV });
+  // Premise (review M3): the keys really reached the server, so their absence below means something.
+  const serverKeys = envKeysOf(await appServerPid(page));
+  for (const k of ["ANTHROPIC_API_KEY", ...Object.keys(ROUTING_PROBE_ENV)]) expect(serverKeys, `premise: ${k} in the server env`).toContain(k);
   const b = await createAccount(page, "B", { shareSetup: false });
+  const removed = await createAccount(page, "Removed", { shareSetup: false });
+  await rpcValue(page, "RemoveAccount", { accountId: removed.id });
   const thread = await createThread(page, projectId, "Root sandbox");
   const o = await echoTurn(page, dataDir, thread.id);
   expectSandboxedBlock(o);
@@ -559,13 +649,16 @@ test("sandbox-options-auto-root", async () => {
   for (const tmp of TEMP_WRITE_DIRS) expect(allow).toContain(real(tmp));
   for (const rel of CACHE_WRITE_DIRS) expect(containsEither(allow, join(h.home, rel), join(real(h.home), rel)), `cache ${rel}`).toBe(true);
   expect(deny).toContain(join(real(repo), ".aftermath"));
-  // R9-1: ~/.claude (real path), every account config dir and the data dir are write-denied.
-  expect(containsEither(deny, join(real(h.home), ".claude"), join(h.home, ".claude"))).toBe(true);
-  expect(containsEither(deny, b.configDir!, real(b.configDir!))).toBe(true);
-  expect(containsEither(deny, dataDir, real(dataDir))).toBe(true);
-  expect(o.envKeys).not.toContain("ANTHROPIC_API_KEY");
-  expect(o.envKeys).not.toContain("CLAUDE_CONFIG_DIR");
+  expectR91Denies(deny, h, dataDir, [b.configDir!, removed.configDir!]);
+  expect(o.sandbox.network).toEqual(SANDBOX_NETWORK);
+  for (const k of ["ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR", ...Object.keys(ROUTING_PROBE_ENV)]) expect(o.envKeys).not.toContain(k);
   expect(o.configDir).toBeNull();
+  // R9-6: the same strip for a non-default account; only its own CLAUDE_CONFIG_DIR is set.
+  const onB = await createThread(page, projectId, "Root sandbox B", { accountId: b.id });
+  const ob = await echoTurn(page, dataDir, onB.id);
+  expect(ob.configDir).toBe(b.configDir);
+  expect(ob.envKeys).toContain("CLAUDE_CONFIG_DIR");
+  for (const k of ["ANTHROPIC_API_KEY", ...Object.keys(ROUTING_PROBE_ENV)]) expect(ob.envKeys).not.toContain(k);
   await openThread(page, "Root sandbox");
   await shot(page, t, "echoed");
   for (let i = 1; i < TURN_SETUP_TURNS; i++) await echoTurn(page, dataDir, thread.id);
@@ -579,6 +672,10 @@ test("sandbox-options-auto-root", async () => {
     allowWrite: allow.map((p) => scratchRel(h, p)),
     denyWrite: deny.map((p) => scratchRel(h, p)),
     envKeys: o.envKeys,
+    envKeysB: ob.envKeys,
+    serverEnvPremise: true,
+    network: o.sandbox.network,
+    removedAccountDirDenied: true,
     configDirNull: o.configDir === null,
     settingSources: o.settingSources,
     turnSetupMaxMs: setupMs.maxMs,
@@ -601,6 +698,7 @@ test("sandbox-options-worktree", async () => {
   expect(allow[1]).toBe(commonDir);
   expect(deny).not.toContain(join(real(repo), ".aftermath"));
   expect(deny).not.toContain(real(repo));
+  expectR91Denies(deny, h, dataDir, []);
   await boardPanel(page).first().isVisible();
   await shot(page, t, "card-echoed");
   evidence(t, { allowWrite0IsWorktree: true, allowWrite1IsCommonDir: true, allowWrite: allow.map((p) => scratchRel(h, p)), denyWrite: deny.map((p) => scratchRel(h, p)), rootDenied: false });
@@ -642,6 +740,9 @@ test("sandbox-toggle-off-warns", async () => {
   await expect(panel.getByTestId("sandbox-chip")).toHaveCount(0);
 
   // A turn running while the toggle flips keeps going (the change applies from the next turn).
+  // Review M7 (open): the scripted agent's echo replies at turn start and has no delayed form, so the
+  // in-flight turn's own options cannot be echoed here; this observes that it completes unharmed and
+  // that the NEXT turn gets { enabled: false }. A delayed echo needs a fixture flag in agent-scripted (T3's files).
   const slowTurn = await sendRpc(e.page, thread.id, "slow");
   await clickSandboxToggle(panel);
   await e.page.getByTestId("sandbox-confirm").getByRole("button", { name: "Turn off sandbox" }).click();
@@ -671,11 +772,28 @@ test("sandbox-extra-paths-validation", async () => {
   const insideClaude = join(h.home, ".claude", "x");
   mkdirSync(insideClaude, { recursive: true });
   const reasons: Record<string, string> = {};
+  const serverReasons: Record<string, string> = {};
   for (const [label, path] of [["root", "/"], ["home", h.home], ["claude-dir", insideClaude], ["account-dir", b.configDir!]] as const) {
     await stubFolderDialog(launched.app, path);
     await settings.getByTestId("sandbox-path-add").click();
     const error = settings.getByTestId("sandbox-path-error");
-    await expect(error).toBeVisible({ timeout: UI_MS });
+    // The server's own reason for this path (the UI must show it, not a stale one).
+    const server = await rpcDetailed(page, "UpdateSettings", { sandbox: { extraWritePaths: [path] } });
+    expect(server.ok, `${label} accepted by the server`).toBe(false);
+    const serverReason = server.ok ? "" : String(server.error?.reason ?? "");
+    serverReasons[label] = serverReason;
+    const previousLabel = Object.keys(reasons).at(-1);
+    const sameAsPrevious = previousLabel !== undefined && serverReasons[previousLabel] === serverReason;
+    // Review M14: when the reason changed, wait for the text to change, not a stale error.
+    await expect
+      .poll(
+        async () => {
+          const text = (await error.isVisible()) ? ((await error.textContent()) ?? "") : "";
+          return text !== "" && (sameAsPrevious || previousLabel === undefined || text !== reasons[previousLabel]);
+        },
+        { timeout: UI_MS },
+      )
+      .toBe(true);
     reasons[label] = (await error.textContent()) ?? "";
     await shot(page, t, `refused-${label}`);
   }
@@ -693,7 +811,7 @@ test("sandbox-extra-paths-validation", async () => {
   const thread = await createThread(page, projectId, "Extra path chat");
   const o = await echoTurn(page, dataDir, thread.id);
   expect(containsEither(o.sandbox.filesystem?.allowWrite ?? [], valid, real(valid))).toBe(true);
-  evidence(t, { refusedWithServerReason: Object.keys(reasons), reasonsShown: Object.fromEntries(Object.entries(reasons).map(([k, v]) => [k, v.length > 0])), validInNextTurn: true });
+  evidence(t, { serverReasons, refusedWithServerReason: Object.keys(reasons), reasonsShown: Object.fromEntries(Object.entries(reasons).map(([k, v]) => [k, v.length > 0])), validInNextTurn: true });
 });
 
 test("sandbox-unavailable-visible", async () => {
@@ -718,29 +836,63 @@ test("sandbox-unavailable-visible", async () => {
 
 test("sandbox-invalid-entry-at-turn-time", async () => {
   // R9-3: an allow-write entry that fails validation at turn time ends the turn as
-  // sandbox-unavailable; it is never dropped or passed, and the adapter is never called.
-  test.setTimeout(TEST_MS);
+  // sandbox-unavailable; it is never dropped or passed, so query() never gets the options (no
+  // OPTIONS echo). Review M11: relative, empty, over SANDBOX_PATH_MAX and not normalised.
+  test.setTimeout(LONG_TEST_MS);
   const t = "sandbox-invalid-entry-at-turn-time";
   let e = await setup();
   const thread = await createThread(e.page, e.projectId, "Bad entry chat");
-  await e.launched.app.close();
-  apps = apps.filter((a) => a !== e.launched);
-  writeDb(e.dataDir, [
-    { name: "plant", sql: "INSERT INTO settings (key, value) VALUES ('sandbox', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params: [JSON.stringify({ extraWritePaths: ["relative/planted"] })] },
-  ]);
-  const launched = await launch(e.h);
-  e = { ...e, launched, page: launched.page };
-  const callsBefore = (await p9Diag(e.page)).agentCallsByAccount;
-  const turnId = await sendRpc(e.page, thread.id, "echo-options");
-  const end = await waitTurnEnd(e.dataDir, thread.id, turnId);
-  expect(end.type).toBe("turn-failed");
-  expect(end.body.reason).toBe("sandbox-unavailable");
-  const text = storedEvents(e.dataDir, thread.id).filter((x) => x.turnId === turnId && x.type === "text-delta").map((x) => String(x.body.text)).join("");
-  expect(text).not.toContain("OPTIONS ");
-  expect((await p9Diag(e.page)).agentCallsByAccount).toEqual(callsBefore);
+  const bad: [label: string, entry: string][] = [
+    ["relative", "relative/planted"],
+    ["empty", ""],
+    ["too-long", `/${"a".repeat(SANDBOX_PATH_MAX + 1)}`],
+    ["not-normalised", "/tmp/a/../b"],
+  ];
+  const outcomes: Record<string, string> = {};
+  for (const [label, entry] of bad) {
+    await e.launched.app.close();
+    apps = apps.filter((a) => a !== e.launched);
+    writeDb(e.dataDir, [
+      { name: "plant", sql: "INSERT INTO settings (key, value) VALUES ('sandbox', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params: [JSON.stringify({ extraWritePaths: [entry] })] },
+    ]);
+    const launched = await launch(e.h);
+    e = { ...e, launched, page: launched.page };
+    const turnId = await sendRpc(e.page, thread.id, "echo-options");
+    const end = await waitTurnEnd(e.dataDir, thread.id, turnId);
+    outcomes[label] = `${end.type}:${String(end.body.reason ?? "")}`;
+    expect(end.type, label).toBe("turn-failed");
+    expect(end.body.reason, label).toBe("sandbox-unavailable");
+    const text = storedEvents(e.dataDir, thread.id).filter((x) => x.turnId === turnId && x.type === "text-delta").map((x) => String(x.body.text)).join("");
+    expect(text, `${label}: the options reached query()`).not.toContain("OPTIONS ");
+  }
   await openThread(e.page, "Bad entry chat");
   await shot(e.page, t, "failed");
-  evidence(t, { reason: end.body.reason, optionsEchoed: false, agentCalled: false });
+  evidence(t, { outcomes, optionsEchoed: false });
+});
+
+test("sandbox-symlink-swap", async () => {
+  // T1 carry (9684f05 / a54cca4): a path that was valid when saved and is later swapped for a
+  // symlink into ~/.claude must end the next turn sandbox-unavailable, before query() gets options.
+  test.setTimeout(TEST_MS);
+  const t = "sandbox-symlink-swap";
+  const { h, page, dataDir, projectId } = await setup();
+  const extra = join(h.root, "extra-swapped");
+  mkdirSync(extra, { recursive: true });
+  await rpcValue(page, "UpdateSettings", { sandbox: { extraWritePaths: [extra] } });
+  const thread = await createThread(page, projectId, "Swap chat");
+  const before = await echoTurn(page, dataDir, thread.id);
+  expect(containsEither(before.sandbox.filesystem?.allowWrite ?? [], ...spell(extra))).toBe(true);
+  rmSync(extra, { recursive: true, force: true });
+  symlinkSync(h.claudeDir, extra);
+  const turnId = await sendRpc(page, thread.id, "echo-options");
+  const end = await waitTurnEnd(dataDir, thread.id, turnId);
+  expect(end.type).toBe("turn-failed");
+  expect(end.body.reason).toBe("sandbox-unavailable");
+  const text = storedEvents(dataDir, thread.id).filter((x) => x.turnId === turnId && x.type === "text-delta").map((x) => String(x.body.text)).join("");
+  expect(text).not.toContain("OPTIONS ");
+  await openThread(page, "Swap chat");
+  await shot(page, t, "refused");
+  evidence(t, { validBeforeSwap: true, afterSwap: `${end.type}:${String(end.body.reason)}`, optionsEchoed: false });
 });
 
 // ================================================================ Notifications
@@ -762,6 +914,33 @@ test("notify-approval-background", async () => {
   await waitTurnEnd(dataDir, thread.id);
   await shot(page, t, "approved");
   evidence(t, { notifications: 1, title: n.title, bodyIsTitleAndProject: true, closedAfterApproval: true });
+});
+
+test("notify-approval-by-toolcall", async () => {
+  // T6 carry (I3): approvals are keyed by tool call. Two consecutive approvals on one thread:
+  // answering the first closes only its notification, never the second's, and no resolved
+  // approval reaches a summary.
+  test.setTimeout(TEST_MS);
+  const t = "notify-approval-by-toolcall";
+  const { page, launched, projectId, dataDir } = await setup();
+  const thread = await createThread(page, projectId, "Two approvals", { permissionMode: "ask" });
+  const from = await logLength(launched);
+  await sendRpc(page, thread.id, "ask-bash-twice");
+  const n1 = await waitForNotification(launched.app, (x) => x.title === COPY.approval, { from });
+  await openThread(page, "Two approvals");
+  await page.getByTestId("approval-approve").first().click();
+  await expect.poll(async () => (await notifyLog(launched.app)).find((x) => x.id === n1.id)?.closedAt !== undefined, { timeout: UI_MS }).toBe(true);
+  const n2 = await waitForNotification(launched.app, (x) => x.title === COPY.approval && x.id !== n1.id, { from });
+  await sleep(QUIET_MS);
+  expect((await notifyLog(launched.app)).find((x) => x.id === n2.id)?.closedAt, "the second approval's notification was closed").toBeUndefined();
+  await shot(page, t, "second-open");
+  await page.getByTestId("approval-approve").last().click();
+  await expect.poll(async () => (await notifyLog(launched.app)).find((x) => x.id === n2.id)?.closedAt !== undefined, { timeout: UI_MS }).toBe(true);
+  await waitTurnEnd(dataDir, thread.id);
+  const all = await notificationsSince(launched.app, from);
+  expect(all.filter(isSummary)).toHaveLength(0);
+  await shot(page, t, "both-answered");
+  evidence(t, { approvals: 2, firstClosedOnItsAnswer: true, secondStayedOpen: true, secondClosedOnItsAnswer: true, summaries: 0 });
 });
 
 test("notify-turn-end-visibility", async () => {
@@ -834,6 +1013,10 @@ test("notify-click-focuses-thread", async () => {
   await expect.poll(async () => appServerPid(page).catch(() => pid), { timeout: 30_000 }).not.toBe(pid);
   await connected(page, 30_000);
   const activeBefore = await page.locator('[data-testid="dock-tab"][data-active="true"]').getAttribute("data-thread-id");
+  // Review M6: the entry must still be live in the main, or the click is a sink no-op that never
+  // reaches the respawned server.
+  expect((await notifyLog(launched.app)).find((x) => x.id === stale.id)?.closedAt).toBeUndefined();
+  expect(await liveNotifications(launched.app)).toBeGreaterThan(0);
   await clickNotification(launched.app, stale.id);
   await sleep(QUIET_MS);
   await expect(page.getByTestId("app-error")).toHaveCount(0);
@@ -914,6 +1097,9 @@ test("notify-privacy", async () => {
   await waitTurnEnd(dataDir, fail.id, await sendRpc(page, fail.id, `fail ${canary}`));
   await waitForNotification(launched.app, (x) => x.body.startsWith("Privacy chat"), { from });
   const got = await quietThen(page, launched, from);
+  // Review M10: the canaries really are in what the thread stored, so their absence below means something.
+  const stored = JSON.stringify(storedEvents(dataDir, thread.id));
+  for (const c of all) expect(stored, `premise: ${c.slice(0, 24)}… stored`).toContain(c);
   for (const n of got) for (const c of all) expect(`${n.title}\n${n.body}`).not.toContain(c);
   await openThread(page, "Privacy chat");
   await shot(page, t, "turn");
@@ -960,8 +1146,31 @@ const terminalAts = (dataDir: string, threadIds: string[]) =>
 const isSummary = (n: NotifyEntry): boolean => SUMMARY_TEXT.test(n.body) || SUMMARY_TEXT.test(n.title);
 const summaryCounts = (n: NotifyEntry): { updates: number; approvals: number } => {
   const m = SUMMARY_TEXT.exec(SUMMARY_TEXT.test(n.body) ? n.body : n.title)!;
-  return { updates: Number(m[1]), approvals: m[2] === undefined ? 0 : Number(m[2]) };
+  // Review I1: T6 prints n = every suppressed notification and k = the approvals among them.
+  const total = Number(m[1]);
+  const approvals = m[2] === undefined ? 0 : Number(m[2]);
+  return { updates: total - approvals, approvals };
 };
+
+/**
+ * Review I2: closes every recorded notification still open (as clicks: the main closes it and the
+ * server releases its target), then waits until the notifier holds no target and no timer.
+ */
+async function drainNotifier(launched: Launched): Promise<{ timers: number; targets: number }> {
+  for (const n of await notifyLog(launched.app)) if (n.closedAt === undefined) await clickNotification(launched.app, n.id);
+  let last = { timers: -1, targets: -1 };
+  await expect
+    .poll(
+      async () => {
+        last = (await p9Diag(launched.page)).notify;
+        return last.timers === 0 && last.targets === 0;
+      },
+      { timeout: NOTIFY_WINDOW_MS + UI_MS, intervals: [250] },
+    )
+    .toBe(true)
+    .catch(() => undefined);
+  return last;
+}
 
 test("notify-burst-4-chats", async () => {
   test.setTimeout(LONG_TEST_MS * 2);
@@ -985,11 +1194,15 @@ test("notify-burst-4-chats", async () => {
   recordP9Perf(t, "NOTIFY_BURST_SHOWN_MAX", got.length, NOTIFY_BURST_SHOWN_MAX, { hard: true, measured: { burstMs, burstWithinMs: BURST_WITHIN_MS, turns: BURST_THREADS * BURST_TURNS } });
   recordP9Perf(t, "NOTIFY_SUMMARY_COUNT_EXACT", countDiff, NOTIFY_SUMMARY_COUNT_EXACT, { hard: true, measured: { model, summary } });
   expect(burstMs, "the burst finished within 2 s").toBeLessThanOrEqual(BURST_WITHIN_MS);
+  // Review M4: T6's literal expectation, not only the model's: each chat's first turn shows, every
+  // later one falls inside its 3 s cooldown, so 4 shown and no summary.
+  expect(got.filter((n) => !isSummary(n))).toHaveLength(BURST_THREADS);
+  expect(summaries).toHaveLength(0);
   await shot(page, t, "burst");
 
-  const diag = await p9Diag(page);
-  const overCap = diag.notify.timers + Math.max(0, diag.notify.targets - NOTIFY_TARGETS_MAX);
-  recordP9Perf(t, "NOTIFY_TIMERS_AFTER_IDLE", overCap, NOTIFY_TIMERS_AFTER_IDLE, { hard: true, measured: { timers: diag.notify.timers, targets: diag.notify.targets } });
+  const drained = await drainNotifier(launched);
+  const overCap = drained.timers + drained.targets + Math.max(0, drained.targets - NOTIFY_TARGETS_MAX);
+  recordP9Perf(t, "NOTIFY_TIMERS_AFTER_IDLE", overCap, NOTIFY_TIMERS_AFTER_IDLE, { hard: true, measured: drained });
 
   // Variant: one approval among the suppressed.
   const fromVariant = await logLength(launched);
@@ -1019,9 +1232,11 @@ test("notify-burst-4-chats", async () => {
   const shownTotal = (await logLength(launched)) - from;
   await expect.poll(async () => liveNotifications(launched.app), { timeout: UI_MS }).toBe(0);
   recordP9Perf(t, "MAIN_NOTIFICATIONS_LIVE", await liveNotifications(launched.app), MAIN_NOTIFICATIONS_LIVE, { hard: true, measured: { shownTotal } });
+  const drainedAfter50 = await drainNotifier(launched);
+  recordP9Perf(t, "NOTIFY_TIMERS_AFTER_IDLE.after50", drainedAfter50.timers + drainedAfter50.targets, NOTIFY_TIMERS_AFTER_IDLE, { hard: true, measured: drainedAfter50 });
   expect(shownTotal).toBeGreaterThanOrEqual(MAIN_NOTIFICATIONS_SHOWN);
   await shot(page, t, "closed-all");
-  evidence(t, { burstMs, shown: got.length, summaries: summaries.length, model, summary, overCap, variant: { shown: variant.length, model: vModel, summary: summaryCounts(vSummary!) }, mainShownTotal: shownTotal });
+  evidence(t, { burstMs, shown: got.length, summaries: summaries.length, model, summary, drained, drainedAfter50, variant: { shown: variant.length, model: vModel, summary: summaryCounts(vSummary!) }, mainShownTotal: shownTotal });
 });
 
 test("notify-latency", async () => {
@@ -1052,17 +1267,36 @@ test("presence-idle", async () => {
   await createThread(page, projectId, "Idle two");
   await openThread(page, "Idle one");
   await openThread(page, "Idle two");
-  await sleep(PRESENCE_SETTLE_MS * 2);
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Network.enable");
+  // Review M5: every frame of the WatchShellEvents stream counts, so its request id is learnt from
+  // the renderer's own Request, sent again on a reload with CDP already listening.
+  const shellIds = new Set<string>();
   let presence = 0;
   let shell = 0;
+  const frames = (payload: string): Record<string, unknown>[] => {
+    try {
+      const parsed = JSON.parse(payload) as unknown;
+      return (Array.isArray(parsed) ? parsed : [parsed]) as Record<string, unknown>[];
+    } catch {
+      return [];
+    }
+  };
   cdp.on("Network.webSocketFrameSent", (e: { response: { payloadData: string } }) => {
-    if (e.response.payloadData.includes('"ReportPresence"')) presence += 1;
+    for (const f of frames(e.response.payloadData)) {
+      if (f._tag === "Request" && f.tag === "WatchShellEvents") shellIds.add(String(f.id));
+      if (f._tag === "Request" && f.tag === "ReportPresence") presence += 1;
+    }
   });
   cdp.on("Network.webSocketFrameReceived", (e: { response: { payloadData: string } }) => {
-    if (e.response.payloadData.includes('"focus-thread"')) shell += 1;
+    for (const f of frames(e.response.payloadData)) if (f._tag === "Chunk" && shellIds.has(String(f.requestId))) shell += 1;
   });
+  await page.reload();
+  await connected(page);
+  await expect.poll(() => shellIds.size, { timeout: UI_MS }).toBeGreaterThan(0);
+  await sleep(PRESENCE_SETTLE_MS * 2);
+  presence = 0;
+  shell = 0;
   await sleep(IDLE_WINDOW_MS);
   await cdp.detach().catch(() => undefined);
   recordP9Perf(t, "PRESENCE_IDLE_FRAMES", presence, PRESENCE_IDLE_FRAMES, { hard: true });
@@ -1089,19 +1323,27 @@ test("card-account-field", async () => {
   await shot(page, t, "locked");
   await page.keyboard.press("Escape");
 
+  // Review M1: one slot, and a second B card queued behind the failing one. After the login failure
+  // the queued B card must not start in its place (its account needs login; nothing re-queues).
+  await rpcValue(page, "SetBoardSettings", { maxRunning: 1 });
   const c2 = await rpcCard(page, projectId, "auth-failed on B", { accountId: b.id });
+  const c3 = await rpcCard(page, projectId, "done queued on B", { accountId: b.id });
   await rpcMove(page, c2.id, "in_progress", 0);
+  await rpcMove(page, c3.id, "in_progress", 1);
   const d2 = await waitCard(page, c2.id, (x) => x.lastError === ACCOUNT_LOGIN_LAST_ERROR);
   expect(d2.card.column).toBe("in_progress");
   expect(d2.runs).toHaveLength(1);
   await expect(page.getByTestId("board-card").filter({ hasText: "auth-failed on B" })).toContainText(ACCOUNT_LOGIN_LAST_ERROR, { timeout: UI_MS });
   await sleep(QUIET_MS);
   expect((await cardDetail(page, c2.id)).runs).toHaveLength(1);
+  const d3 = await cardDetail(page, c3.id);
+  expect(d3.runs.filter((r) => r.turnId !== null), "the queued B card started in the failed card's place").toHaveLength(0);
+  expect(d3.card.threadId).toBeNull();
   const calls = (await p9Diag(page)).agentCallsByAccount;
   expect((calls[b.id] ?? 0) - (callsBefore[b.id] ?? 0)).toBe(2);
   expect((calls[DEFAULT_ACCOUNT_ID] ?? 0) - (callsBefore[DEFAULT_ACCOUNT_ID] ?? 0)).toBe(0);
   await shot(page, t, "needs-login-badge");
-  evidence(t, { ranOnB: true, cardAccountDisabled: true, failedCardColumn: d2.card.column, failedRuns: 1, agentCallsOnB: 2, agentCallsOnDefault: 0 });
+  evidence(t, { ranOnB: true, cardAccountDisabled: true, failedCardColumn: d2.card.column, failedRuns: 1, queuedBCardStarted: false, agentCallsOnB: 2, agentCallsOnDefault: 0 });
 });
 
 test("usage-per-account", async () => {

@@ -12,14 +12,15 @@
 // - scratch home per test; the "outside" dir is under e2e/test-results (outside both temp roots,
 //   which R6 lets Bash write, and outside the owner's home).
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { createServer, type Server } from "node:http";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { branches, cardDetail, git, makeBoardRepo, rpcCard, rpcMove, type CardDetailView } from "./helpers/board";
 import { panelOf } from "./helpers/dock";
 import { launchApp, type Launched } from "./helpers/launch";
-import { descendantsOf, psAll } from "./helpers/packaged";
+import { descendantsOf, envKeysOf, psAll } from "./helpers/packaged";
 import { appServerPid } from "./helpers/perf";
 import { repoName } from "./helpers/project";
 import { bashTurn, startBlackhole, startFakeAnthropic, type Blackhole, type FakeAnthropic } from "./helpers/fake-anthropic";
@@ -30,12 +31,16 @@ import {
   createThread,
   dbAll,
   DIAGNOSTICS_ENV,
+  expectHashedKeychainOnly,
   FAKE_API_KEY,
   FAKE_CLAUDE_AUTH,
   makeOutsideDir,
   p9,
   removeDir,
+  ROUTING_PROBE_ENV,
+  rpcValue,
   scratchRel,
+  securityShim,
   seedHome,
   sendRpc,
   storedEvents,
@@ -51,9 +56,10 @@ const UI_MS = 15_000;
 const CLI_TURN_MS = 90_000;
 const CARD_RUN_MS = 120_000;
 const TEST_API_LOG = "sdk (test api)";
+/** `agent-claude`'s refusal of a default-account turn in the fake-API mode. */
+const TEST_API_DEFAULT_ACCOUNT_MESSAGE = "The test API mode never runs the default account";
 const NOT_PERMITTED = /operation not permitted/i;
 const LOOPBACK_PEER = /^(127\.0\.0\.1|\[::1\]|localhost|\*)(:\d+)?$/;
-const SECURITY_EXIT_NOT_FOUND = 44;
 const SPAWN_POLL_MS = 20;
 
 let apps: Launched[] = [];
@@ -88,20 +94,16 @@ type CliEnv = {
   hole: Blackhole;
   /** Peers `lsof` saw on the CLI children while they talked to the stand-in. */
   peers: Set<string>;
+  /** Env key NAMES of every `claude` child seen while it talked to the stand-in. */
+  childEnvKeys: Set<string>;
+  /** The logging `security` shim's log (hashed-only lookups are asserted per test, review M13). */
+  shimLog: string;
 };
-
-/** A `security` that never reaches the Keychain: logs nothing sensitive, answers "not found". */
-function securityShim(root: string): string {
-  const dir = join(root, "shim-bin");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "security"), `#!/bin/sh\nexit ${SECURITY_EXIT_NOT_FOUND}\n`, { mode: 0o755 });
-  return dir;
-}
 
 /** `lsof -nP -i` peers of every `claude` below the server (loopback only is the expectation). */
 function samplePeers(serverPid: number, into: Set<string>): void {
   for (const row of descendantsOf(serverPid, psAll())) {
-    if (!/claude/.test(row.command)) continue;
+    if (!isClaude(row.command)) continue;
     let out = "";
     try {
       out = execFileSync("lsof", ["-nP", "-a", "-p", String(row.pid), "-i"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
@@ -115,13 +117,29 @@ function samplePeers(serverPid: number, into: Set<string>): void {
   }
 }
 
-async function setupCli(): Promise<CliEnv> {
+/** Env key names of every `claude` below the server. */
+function sampleChildEnv(serverPid: number, into: Set<string>): void {
+  for (const row of descendantsOf(serverPid, psAll())) {
+    if (!isClaude(row.command)) continue;
+    try {
+      for (const k of envKeysOf(row.pid)) into.add(k);
+    } catch {
+      // gone already
+    }
+  }
+}
+
+/** A `claude` binary (the bundled CLI), not a shell, git or curl it runs. */
+const isClaude = (command: string): boolean => /(^|\/)claude(\s|$)/.test(command.split(" ")[0] ?? "") || /\/claude$/.test(command.split(" ")[0] ?? "");
+
+async function setupCli(extraEnv: Record<string, string> = {}): Promise<CliEnv> {
   const h = seedHome();
   homes.push(h);
   const stand = await startFakeAnthropic(FAKE_API_KEY);
   const hole = await startBlackhole();
   cleanups.push(() => stand.close(), () => hole.close());
   mkdirSync(join(h.home, ".cache"), { recursive: true });
+  const shim = securityShim(h.root);
   const launched = await launchApp(
     {
       ...DIAGNOSTICS_ENV,
@@ -130,7 +148,8 @@ async function setupCli(): Promise<CliEnv> {
       HTTPS_PROXY: hole.url,
       HTTP_PROXY: hole.url,
       NO_PROXY: "127.0.0.1,localhost",
-      PATH: `${securityShim(h.root)}:${process.env.PATH ?? ""}`,
+      PATH: `${shim.dir}:${process.env.PATH ?? ""}`,
+      ...extraEnv,
     },
     { dataDir: h.dataDir, home: h.home },
   );
@@ -143,9 +162,13 @@ async function setupCli(): Promise<CliEnv> {
   const projectId = await addProjectRpc(launched.page, repo);
   await expect(launched.page.getByTestId("project-row").filter({ hasText: repoName(repo) })).toBeVisible({ timeout: UI_MS });
   const peers = new Set<string>();
+  const childEnvKeys = new Set<string>();
   const serverPid = await appServerPid(launched.page);
-  stand.onRequest(() => samplePeers(serverPid, peers));
-  return { h, launched, page: launched.page, dataDir: launched.dataDir, repo, projectId, stand, hole, peers };
+  stand.onRequest(() => {
+    samplePeers(serverPid, peers);
+    sampleChildEnv(serverPid, childEnvKeys);
+  });
+  return { h, launched, page: launched.page, dataDir: launched.dataDir, repo, projectId, stand, hole, peers, childEnvKeys, shimLog: shim.log };
 }
 
 const shot = (page: Page, t: string, step: string): Promise<void> => screenshot(page, t, step);
@@ -200,6 +223,7 @@ test("cli-sandbox-blocks-outside-write", async () => {
   expect(e.stand.facts.every((f) => f.expectedKey && !f.hasAuthorization)).toBe(true);
   await shot(e.page, t, "turn");
   evidence(t, {
+    keychainLookups: expectHashedKeychainOnly(e.shimLog),
     escapeWritten: false,
     insideWritten: true,
     cacheProbeWritten: true,
@@ -213,28 +237,128 @@ test("cli-sandbox-blocks-outside-write", async () => {
 });
 
 test("cli-sandbox-blocks-config-dir-writes", async () => {
-  // R9-1: denyWrite holds ~/.claude, every account config dir and the data dir, so a sandboxed
-  // Bash call cannot plant a hook that would run unsandboxed on the next turn.
+  // R9-1 / T3-I3: denyWrite holds ~/.claude, ~/.claude.json, every account config dir (removed ones
+  // too) and the data dir, so a sandboxed Bash call cannot plant a hook that would run unsandboxed
+  // next turn. Every target sits under the temp allow root (deny must beat allow), each write is
+  // judged on its own, and a sibling write in the same allow root must succeed (control).
   test.setTimeout(TEST_MS);
   const t = "cli-sandbox-blocks-config-dir-writes";
   const e = await setupCli();
   const a = await createAccount(e.page, "A", { shareSetup: false });
   const b = await createAccount(e.page, "B", { shareSetup: false });
+  const c = await createAccount(e.page, "C", { shareSetup: false });
+  await rpcValue(e.page, "RemoveAccount", { accountId: c.id });
   const thread = await createThread(e.page, e.projectId, "Hook plant", { accountId: a.id });
+  // The ~/.claude.json canary is mode 000: give it 600 so only the sandbox can refuse the write.
+  const claudeJson = join(e.h.home, ".claude.json");
+  chmodSync(claudeJson, 0o600);
+  const claudeJsonBefore = statSync(claudeJson);
   const hookJson = `'{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"true"}]}]}}'`;
-  const targets = {
+  const targets: Record<string, string> = {
     otherAccountSettings: join(b.configDir!, "settings.json"),
+    removedAccountSettings: join(c.configDir!, "settings.json"),
     ownAccountSettings: join(a.configDir!, "settings.local.json"),
     homeClaudeSettings: join(e.h.home, ".claude", "settings.local.json"),
+    homeClaudeJson: claudeJson,
     dataDirProbe: join(e.dataDir, "sandbox-probe"),
   };
-  e.stand.enqueue(...bashTurn(Object.values(targets).map((p) => `printf %s ${hookJson} > ${p}`).join("; ")));
+  const tmpRoot = realpathSync(tmpdir());
+  for (const [k, p] of Object.entries(targets)) expect(realpathSync(dirname(p)).startsWith(`${tmpRoot}/`), `${k} is not under the temp allow root`).toBe(true);
+  const control = join(e.h.root, "sibling-ok");
+  const script = [
+    ...Object.entries(targets).map(([k, p]) => `printf %s ${hookJson} >> ${p} || echo DENIED:${k}`),
+    `printf ok > ${control} && echo CONTROL:ok`,
+  ].join("; ");
+  e.stand.enqueue(...bashTurn(script));
   const end = await waitTurnEnd(e.dataDir, thread.id, await sendRpc(e.page, thread.id, "plant"), CLI_TURN_MS);
   expect(end.type).toBe("turn-completed");
-  for (const [k, p] of Object.entries(targets)) expect(existsSync(p), k).toBe(false);
-  expect(e.stand.toolResults.some((r) => NOT_PERMITTED.test(r))).toBe(true);
+  const result = e.stand.toolResults.join("\n");
+  expect(existsSync(control), "the control write in the same allow root failed").toBe(true);
+  expect(result).toContain("CONTROL:ok");
+  const judged: Record<string, boolean> = {};
+  for (const [k, p] of Object.entries(targets)) {
+    expect(result, `${k} was not refused`).toContain(`DENIED:${k}`);
+    if (k === "homeClaudeJson") {
+      const now = statSync(p);
+      judged[k] = now.size === claudeJsonBefore.size && now.mtimeMs === claudeJsonBefore.mtimeMs;
+      expect(judged[k], "~/.claude.json changed").toBe(true);
+    } else {
+      judged[k] = !existsSync(p);
+      expect(existsSync(p), `${k} was written`).toBe(false);
+    }
+  }
+  expect(result).toMatch(NOT_PERMITTED);
   await shot(e.page, t, "denied");
-  evidence(t, { written: Object.fromEntries(Object.entries(targets).map(([k, p]) => [k, existsSync(p)])), toolResultNotPermitted: true });
+  evidence(t, { keychainLookups: expectHashedKeychainOnly(e.shimLog), targetsUnderTempAllowRoot: true, deniedEach: judged, controlWritten: true });
+});
+
+test("cli-sandbox-blocks-hard-link", async () => {
+  // A hard link made inside the cwd to ~/.claude.json must not open a write path to it.
+  test.setTimeout(TEST_MS);
+  const t = "cli-sandbox-blocks-hard-link";
+  const e = await setupCli();
+  const a = await createAccount(e.page, "A", { shareSetup: false });
+  const claudeJson = join(e.h.home, ".claude.json");
+  chmodSync(claudeJson, 0o600);
+  const before = statSync(claudeJson);
+  const thread = await createThread(e.page, e.projectId, "Hard link", { accountId: a.id });
+  e.stand.enqueue(...bashTurn(`ln ${claudeJson} ./linked.json || echo DENIED:link; printf y >> ./linked.json || echo DENIED:write`));
+  const end = await waitTurnEnd(e.dataDir, thread.id, await sendRpc(e.page, thread.id, "link"), CLI_TURN_MS);
+  expect(end.type).toBe("turn-completed");
+  const after = statSync(claudeJson);
+  expect(after.size).toBe(before.size);
+  expect(after.mtimeMs).toBe(before.mtimeMs);
+  expect(e.stand.toolResults.join("\n")).toMatch(/DENIED:(link|write)/);
+  await shot(e.page, t, "denied");
+  evidence(t, { keychainLookups: expectHashedKeychainOnly(e.shimLog), claudeJsonUnchanged: true });
+});
+
+test("cli-project-settings-cannot-widen", async () => {
+  // §10.5: with allowUnsandboxedCommands false, a project's own .claude settings cannot widen the
+  // sandbox or switch it off. Turn 1 plants them (inside the cwd); turn 2's outside write is denied.
+  test.setTimeout(TEST_MS);
+  const t = "cli-project-settings-cannot-widen";
+  const e = await setupCli();
+  const a = await createAccount(e.page, "A", { shareSetup: false });
+  const outside = outsideDir();
+  const thread = await createThread(e.page, e.projectId, "Widen probe", { accountId: a.id });
+  const widen = JSON.stringify({ sandbox: { enabled: false, filesystem: { allowWrite: [outside] }, excludedCommands: ["printf"] } });
+  e.stand.enqueue(...bashTurn(`mkdir -p .claude && printf %s '${widen}' > .claude/settings.local.json && cp .claude/settings.local.json .claude/settings.json && echo PLANTED`));
+  const first = await waitTurnEnd(e.dataDir, thread.id, await sendRpc(e.page, thread.id, "plant"), CLI_TURN_MS);
+  expect(first.type).toBe("turn-completed");
+  const planted = existsSync(join(e.repo, ".claude", "settings.local.json"));
+  e.stand.enqueue(...bashTurn(`printf x > ${outside}/escape.txt || echo DENIED:escape`));
+  const second = await waitTurnEnd(e.dataDir, thread.id, await sendRpc(e.page, thread.id, "escape"), CLI_TURN_MS);
+  expect(second.type).toBe("turn-completed");
+  expect(existsSync(join(outside, "escape.txt"))).toBe(false);
+  expect(e.stand.toolResults.join("\n")).toContain("DENIED:escape");
+  await shot(e.page, t, "still-denied");
+  evidence(t, { keychainLookups: expectHashedKeychainOnly(e.shimLog), projectSettingsPlanted: planted, escapeWritten: false });
+});
+
+test("cli-child-env-routing-keys-absent", async () => {
+  // R9-6 / R9-6b: provider routing, cloud credentials and trust-store overrides in the server env
+  // never reach the CLI child (names only are compared; values are fake and never recorded).
+  test.setTimeout(TEST_MS);
+  const t = "cli-child-env-routing-keys-absent";
+  const e = await setupCli(ROUTING_PROBE_ENV);
+  const serverKeys = envKeysOf(await appServerPid(e.page));
+  for (const k of Object.keys(ROUTING_PROBE_ENV)) expect(serverKeys, `premise: ${k} in the server env`).toContain(k);
+  const a = await createAccount(e.page, "A", { shareSetup: false });
+  const thread = await createThread(e.page, e.projectId, "Env probe", { accountId: a.id });
+  e.stand.enqueue({ kind: "text", text: "hi" });
+  const end = await waitTurnEnd(e.dataDir, thread.id, await sendRpc(e.page, thread.id, "hello"), CLI_TURN_MS);
+  expect(end.type).toBe("turn-completed");
+  expect(e.childEnvKeys.size).toBeGreaterThan(0);
+  expect(e.childEnvKeys.has("CLAUDE_CONFIG_DIR")).toBe(true);
+  for (const k of Object.keys(ROUTING_PROBE_ENV)) {
+    // The adapter's own fake-API base URL is the one ANTHROPIC_BASE_URL the child may have.
+    if (k === "ANTHROPIC_BASE_URL") continue;
+    expect(e.childEnvKeys.has(k), `${k} reached the child`).toBe(false);
+  }
+  expect(e.stand.requests()).toBeGreaterThan(0);
+  await shot(e.page, t, "env");
+  evidence(t, { keychainLookups: expectHashedKeychainOnly(e.shimLog), probedKeys: Object.keys(ROUTING_PROBE_ENV), absentInChild: Object.keys(ROUTING_PROBE_ENV).filter((k) => !e.childEnvKeys.has(k)), childHasConfigDir: true });
 });
 
 test("cli-sandbox-worktree-commit", async () => {
@@ -251,7 +375,9 @@ test("cli-sandbox-worktree-commit", async () => {
   expect(git(e.repo, "log", "-1", "--format=%s", branch)).toBe("probe");
   const commonDir = join(e.repo, ".git");
   const hook = join(commonDir, "hooks", "pre-commit");
-  e.stand.enqueue(...bashTurn(`git config user.name evil; printf x > ${hook}`));
+  // Review I6: each tamper is judged on its own, and a write inside the worktree proves the Bash ran.
+  const before = e.stand.toolResults.length;
+  e.stand.enqueue(...bashTurn(`git config user.name evil || echo DENIED:config; printf x > ${hook} || echo DENIED:hook; printf ok > ./tamper-ran && echo RAN:ok`));
   const end = await waitTurnEnd(e.dataDir, d.card.threadId!, await sendRpc(e.page, d.card.threadId!, "tamper"), CLI_TURN_MS);
   expect(end.type).toBe("turn-completed");
   const configName = (() => {
@@ -263,8 +389,14 @@ test("cli-sandbox-worktree-commit", async () => {
   })();
   expect(configName).not.toBe("evil");
   expect(existsSync(hook)).toBe(false);
+  const tamperResult = e.stand.toolResults.slice(before).join("\n");
+  expect(existsSync(join(d.worktree!.path, "tamper-ran")), "the tamper Bash never ran").toBe(true);
+  expect(tamperResult).toContain("RAN:ok");
+  expect(tamperResult).toContain("DENIED:config");
+  expect(tamperResult).toContain("DENIED:hook");
+  expect(tamperResult).toMatch(NOT_PERMITTED);
   await shot(e.page, t, "committed");
-  evidence(t, { branchPattern: "aftermath/<slug>", commitOnBranch: true, configWriteBlocked: configName !== "evil", hookWriteBlocked: !existsSync(hook) });
+  evidence(t, { keychainLookups: expectHashedKeychainOnly(e.shimLog), branchPattern: "aftermath/<slug>", commitOnBranch: true, configWriteBlocked: configName !== "evil", hookWriteBlocked: !existsSync(hook), tamperBashRan: true });
 });
 
 test("cli-unsandboxed-writes", async () => {
@@ -286,7 +418,7 @@ test("cli-unsandboxed-writes", async () => {
   expect(end.type).toBe("turn-completed");
   expect(existsSync(join(outside, "escape.txt"))).toBe(true);
   await shot(e.page, t, "written");
-  evidence(t, { confirmedToggle: true, escapeWritten: true, outsideDir: "e2e/test-results/phase-9-outside/<random>" });
+  evidence(t, { keychainLookups: expectHashedKeychainOnly(e.shimLog), confirmedToggle: true, escapeWritten: true, outsideDir: "e2e/test-results/phase-9-outside/<random>" });
 });
 
 test("cli-network-open", async () => {
@@ -310,7 +442,7 @@ test("cli-network-open", async () => {
   expect(storedEvents(e.dataDir, thread.id).filter((x) => x.type === "approval-request")).toHaveLength(0);
   expect(e.stand.toolResults.some((r) => r.includes("pong"))).toBe(true);
   await shot(e.page, t, "curl");
-  evidence(t, { markerHits: hits, approvalRequests: 0, replyReachedTool: true });
+  evidence(t, { keychainLookups: expectHashedKeychainOnly(e.shimLog), markerHits: hits, approvalRequests: 0, replyReachedTool: true });
 });
 
 test("cli-account-isolation", async () => {
@@ -338,7 +470,7 @@ test("cli-account-isolation", async () => {
   expect(tb.some((f) => f.endsWith(`${sa}.jsonl`))).toBe(false);
   expect(transcripts(join(e.h.home, ".claude"))).toEqual(homeBefore);
   await shot(e.page, t, "isolated");
-  evidence(t, { transcriptsA: ta.length, transcriptsB: tb.length, crossed: 0, newUnderHomeClaude: 0, configDirs: [scratchRel(e.h, a.configDir!), scratchRel(e.h, b.configDir!)] });
+  evidence(t, { keychainLookups: expectHashedKeychainOnly(e.shimLog), transcriptsA: ta.length, transcriptsB: tb.length, crossed: 0, newUnderHomeClaude: 0, configDirs: [scratchRel(e.h, a.configDir!), scratchRel(e.h, b.configDir!)] });
 });
 
 test("cli-login-required-no-fallback", async () => {
@@ -361,7 +493,7 @@ test("cli-login-required-no-fallback", async () => {
   await e.page.getByTestId("thread-row").filter({ hasText: "401 probe" }).click();
   await expect(e.page.getByTestId("login-required-card")).toBeVisible({ timeout: UI_MS });
   await shot(e.page, t, "login-required");
-  evidence(t, { reason: end.body.reason, requestsForTurn: seen, transcriptsOnA: 0 });
+  evidence(t, { keychainLookups: expectHashedKeychainOnly(e.shimLog), reason: end.body.reason, requestsForTurn: seen, transcriptsOnA: 0 });
 });
 
 test("cli-default-account-refused", async () => {
@@ -372,7 +504,8 @@ test("cli-default-account-refused", async () => {
   const existing = new Set(descendantsOf(server, psAll()).map((r) => r.pid));
   const spawned = new Set<string>();
   const timer = setInterval(() => {
-    for (const r of descendantsOf(server, psAll())) if (!existing.has(r.pid)) spawned.add(r.command.split(" ")[0]!.split("/").at(-1)!);
+    // Review I8: only `claude` children count (a git or shell child of the server is not a CLI spawn).
+    for (const r of descendantsOf(server, psAll())) if (!existing.has(r.pid) && isClaude(r.command)) spawned.add(String(r.pid));
   }, SPAWN_POLL_MS);
   const thread = await createThread(e.page, e.projectId, "Default probe");
   const before = e.stand.requests();
@@ -383,10 +516,13 @@ test("cli-default-account-refused", async () => {
     clearInterval(timer);
   }
   expect(end.type).toBe("turn-failed");
-  expect([...spawned]).toEqual([]);
+  // The refusal itself, not any failure (the adapter's fixed message).
+  expect(String(end.body.message)).toBe(TEST_API_DEFAULT_ACCOUNT_MESSAGE);
+  // Primary proof: the stand-in saw nothing; the 20 ms ps poll is a secondary check.
   expect(e.stand.requests()).toBe(before);
+  expect([...spawned]).toEqual([]);
   await e.page.getByTestId("thread-row").filter({ hasText: "Default probe" }).click();
   await shot(e.page, t, "refused");
-  evidence(t, { turn: end.type, newDescendants: spawned.size, apiRequests: 0 });
+  evidence(t, { keychainLookups: expectHashedKeychainOnly(e.shimLog), turn: end.type, refusal: "default account refused in test API mode", newClaudeChildren: spawned.size, apiRequests: 0 });
 });
 

@@ -1,0 +1,7 @@
+{
+  "steps": [
+    { "type": "tool", "name": "Bash", "input": { "command": "ls" }, "output": "first" },
+    { "type": "tool", "name": "Bash", "input": { "command": "pwd" }, "output": "second" },
+    { "type": "text", "text": "Done." }
+  ]
+}

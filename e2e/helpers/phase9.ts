@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -78,6 +78,7 @@ export const COPY = {
   testTitle: "Aftermath",
   testBody: "Notifications are on.",
 } as const;
+/** T6's summary: n = every suppressed notification, k = the approvals among them (so updates = n − k). */
 export const SUMMARY_TEXT = /^(\d+) more updates?(?: · (\d+) needs? approval)?$/;
 export const ACCOUNT_REMOVED_TEXT = "This chat's account was removed.";
 export const SANDBOX_UNAVAILABLE_TEXT = "The Bash sandbox could not start. This chat can be switched to Unsandboxed.";
@@ -173,8 +174,15 @@ const PACKAGED_DATA_SUBPATH = "Library/Application Support/Aftermath";
  * agents/ and commands/ (hooks, output-styles and plugins deliberately absent), the mode-000
  * credential canaries, and phase 6's scratch gitconfig copied to `~/.gitconfig` (A13).
  */
-export function seedHome(): ScratchHome {
-  const made = makeTempRoot();
+export function seedHome(opts: { under?: string } = {}): ScratchHome {
+  // `under`: a root outside both temp roots (review I3), so a refusal can only come from its own rule.
+  let made: { root: string; dataDir: string };
+  if (opts.under === undefined) made = makeTempRoot();
+  else {
+    mkdirSync(opts.under, { recursive: true });
+    const root = mkdtempSync(join(opts.under, "home-"));
+    made = { root, dataDir: join(root, "data") };
+  }
   const home = join(made.root, "home");
   const claudeDir = join(home, ".claude");
   mkdirSync(claudeDir, { recursive: true, mode: 0o700 });
@@ -192,7 +200,14 @@ export function seedHome(): ScratchHome {
     canaries.push({ rel, path, ...canaryStat(path) });
   }
   const dataDir = target() === "packaged" ? join(home, PACKAGED_DATA_SUBPATH) : made.dataDir;
-  return { root: made.root, home, claudeDir, dataDir, canaries, cleanup: () => removeTempRoot(made.root) };
+  return {
+    root: made.root,
+    home,
+    claudeDir,
+    dataDir,
+    canaries,
+    cleanup: () => (opts.under === undefined ? removeTempRoot(made.root) : rmSync(made.root, { recursive: true, force: true })),
+  };
 }
 
 /** `lstat` only: size, mtime and permission bits (never the contents). */
@@ -213,19 +228,28 @@ export function canariesUntouched(h: ScratchHome): { rel: string; untouched: boo
 export const scratchRel = (h: ScratchHome, path: string): string =>
   path.startsWith(`${h.root}/`) ? `<scratch>/${path.slice(h.root.length + 1)}` : path.startsWith(`${realpathSync(h.root)}/`) ? `<scratch>/${path.slice(realpathSync(h.root).length + 1)}` : "<outside scratch>";
 
-export type OwnerStat = { exists: boolean; ino: number; mode: number; mtimeMs: number; ctimeMs: number; size: number };
-
 /**
- * The owner's REAL `~/.claude`, `lstat`ed read-only (Review Focus 5). Never opened, never listed.
- * Only compared before/after; evidence records the comparison, never the path or the numbers.
+ * Every symlink below `dir` with its target (review M2: instead of touching the owner's real
+ * `~/.claude`, prove every link the app made points into the scratch home's `.claude`).
  */
-export function ownerClaudeStat(): OwnerStat {
-  try {
-    const st = lstatSync(join(homedir(), ".claude"));
-    return { exists: true, ino: st.ino, mode: st.mode, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, size: st.size };
-  } catch {
-    return { exists: false, ino: 0, mode: 0, mtimeMs: 0, ctimeMs: 0, size: 0 };
-  }
+export function symlinksBelow(dir: string): { path: string; target: string }[] {
+  const out: { path: string; target: string }[] = [];
+  const walk = (d: string): void => {
+    let entries: string[];
+    try {
+      entries = readdirSync(d);
+    } catch {
+      return;
+    }
+    for (const name of entries) {
+      const p = join(d, name);
+      const st = lstatSync(p);
+      if (st.isSymbolicLink()) out.push({ path: p, target: readlinkSync(p) });
+      else if (st.isDirectory()) walk(p);
+    }
+  };
+  walk(dir);
+  return out;
 }
 
 /** A fresh "outside" dir (see `OUTSIDE_ROOT`); asserts it is under neither temp root. */
@@ -240,6 +264,50 @@ export function makeOutsideDir(): string {
   if (real.startsWith(`${realpathSync(homedir())}/`)) throw new Error("the outside dir sits under the owner's home");
   return dir;
 }
+
+/** A logging `security` shim (exit 44 = "not found"): put its dir first on PATH of any CLI-spawning launch. */
+export function securityShim(root: string): { dir: string; log: string } {
+  const dir = join(root, "security-shim");
+  const log = join(root, "security-shim.log");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, "security"),
+    `#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ "$1" = "-s" ]; then printf '%s\\n' "$2" >> ${JSON.stringify(log)}; fi; shift; done\nexit 44\n`,
+    { mode: 0o755 },
+  );
+  return { dir, log };
+}
+
+const DEFAULT_KEYCHAIN_ITEM = "Claude Code-credentials";
+const HASHED_ITEM = /-[0-9a-f]{8}$/;
+
+/** Every Keychain name the shim saw is a hashed per-config-dir item; returns them redacted. */
+export function expectHashedKeychainOnly(log: string): string[] {
+  let names: string[] = [];
+  try {
+    names = readFileSync(log, "utf8").split("\n").filter(Boolean);
+  } catch {
+    names = [];
+  }
+  for (const n of names) {
+    expect(n, "the owner's default Keychain item was asked for").not.toBe(DEFAULT_KEYCHAIN_ITEM);
+    if (n.startsWith("Claude Code")) expect(n).toMatch(HASHED_ITEM);
+  }
+  return names.map((n) => (HASHED_ITEM.test(n) ? "<hashed item>" : "<other>"));
+}
+
+export const SANDBOX_PATH_MAX = 1024;
+/** R9-4 / S2: the network form every sandboxed turn carries. */
+export const SANDBOX_NETWORK = { allowedDomains: ["*"], allowLocalBinding: true } as const;
+/** R9-6/R9-6b keys the launch env sets and no child may inherit (names only ever compared). */
+export const ROUTING_PROBE_ENV = {
+  ANTHROPIC_BASE_URL: "http://127.0.0.1:9",
+  CLAUDE_CODE_USE_BEDROCK: "1",
+  AWS_ACCESS_KEY_ID: "AKIAAFTERMATHE2EFAKE",
+  GOOGLE_CLOUD_PROJECT: "aftermath-e2e-fake",
+  NODE_EXTRA_CA_CERTS: "/nonexistent/aftermath-e2e-ca.pem",
+  SSL_CERT_FILE: "/nonexistent/aftermath-e2e-cert.pem",
+} as const;
 
 export const uniqueCanary = (label: string): string => `AFTERMATH-CANARY-${label}-${randomUUID()}`;
 

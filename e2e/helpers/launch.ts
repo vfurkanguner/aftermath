@@ -60,9 +60,17 @@ const homeOfDataDir = (dataDir: string): string => {
 /** A scratch home's git config file (phase 9's `seedHome` copies phase 6's scratch gitconfig there). */
 export const HOME_GITCONFIG = ".gitconfig";
 const HOME_XDG = ".config";
+const XDG_DIRS: Readonly<Record<string, string>> = {
+  XDG_DATA_HOME: ".local/share",
+  XDG_CACHE_HOME: ".cache",
+  XDG_STATE_HOME: ".local/state",
+  XDG_RUNTIME_DIR: ".xdg/runtime",
+  XDG_CONFIG_DIRS: ".xdg/config-dirs",
+  XDG_DATA_DIRS: ".xdg/data-dirs",
+};
 
 /**
- * Phase 9 (pre-flight A13): the env of a launch on one scratch home. `HOME`, `XDG_CONFIG_HOME`,
+ * Phase 9 (pre-flight A13): the env of a launch on one scratch home. `HOME`, every `XDG_*`,
  * `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_NOSYSTEM=1`, all from that one root, so nothing the app, its
  * terminals or a spawned CLI does can reach the owner's real home or global git config. The home
  * must already hold its gitconfig: a missing file throws rather than leave git a fallback.
@@ -72,7 +80,14 @@ export function scratchHomeEnv(home: string): Record<string, string> {
   if (!existsSync(gitconfig)) throw new Error(`scratch home has no ${HOME_GITCONFIG}: ${home}`);
   const xdg = join(home, HOME_XDG);
   mkdirSync(xdg, { recursive: true });
-  return { HOME: home, XDG_CONFIG_HOME: xdg, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: "1" };
+  // Every XDG_* points into the home (review M12): the standard four, and any other XDG_* the
+  // runner's own env carries (it would otherwise reach the app through launchApp's env merge).
+  const xdgEnv: Record<string, string> = {};
+  for (const key of Object.keys(process.env)) if (key.startsWith("XDG_")) xdgEnv[key] = join(home, ".xdg", key.toLowerCase());
+  for (const [key, rel] of Object.entries(XDG_DIRS)) xdgEnv[key] = join(home, rel);
+  xdgEnv.XDG_CONFIG_HOME = xdg;
+  for (const dir of Object.values(xdgEnv)) mkdirSync(dir, { recursive: true });
+  return { HOME: home, ...xdgEnv, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: "1" };
 }
 
 export const removeTempRoot = (root: string): void => {
