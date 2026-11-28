@@ -232,7 +232,10 @@ export const scratchRel = (h: ScratchHome, path: string): string =>
 /**
  * Every symlink below `dir` with its target (review M2: instead of touching the owner's real
  * `~/.claude`, prove every link the app made points into the scratch home's `.claude`).
+ * Electron's own profile dir (`<dataDir>/electron`) is skipped: its `Singleton*` lock links point
+ * at a host-pid name or a socket, never at a file, and are not links the app made.
  */
+const ELECTRON_PROFILE_DIR = "electron";
 export function symlinksBelow(dir: string): { path: string; target: string }[] {
   const out: { path: string; target: string }[] = [];
   const walk = (d: string): void => {
@@ -244,6 +247,7 @@ export function symlinksBelow(dir: string): { path: string; target: string }[] {
     }
     for (const name of entries) {
       const p = join(d, name);
+      if (d === dir && name === ELECTRON_PROFILE_DIR) continue;
       const st = lstatSync(p);
       if (st.isSymbolicLink()) out.push({ path: p, target: readlinkSync(p) });
       else if (st.isDirectory()) walk(p);
