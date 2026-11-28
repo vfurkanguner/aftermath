@@ -48,6 +48,16 @@ export const showError = async (win: BrowserWindow, title: string, message: stri
 export const e2eHidden = (): boolean =>
   !app.isPackaged && process.env.AFTERMATH_E2E_HIDDEN === "1";
 
+/** Calls `onChange` whenever the window's focus or visibility may have changed. */
+export const watchWindowState = (win: BrowserWindow, onChange: () => void): void => {
+  win.on("focus", onChange);
+  win.on("blur", onChange);
+  win.on("show", onChange);
+  win.on("hide", onChange);
+  win.on("minimize", onChange);
+  win.on("restore", onChange);
+};
+
 let appSuspensionBlocked = false;
 
 /** Dev-only override; a packaged app always loads its own build. */

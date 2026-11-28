@@ -2,7 +2,8 @@ import { app, type BrowserWindow } from "electron";
 import { superviseServer, type SupervisedServer } from "./server-process.js";
 import { installAppMenu } from "./menu.js";
 import { resolveProfile } from "./profile.js";
-import { e2eHidden, openWindow, showError, STOPPED_TITLE } from "./window.js";
+import { announceWindowState, installNotifier } from "./notify.js";
+import { e2eHidden, openWindow, showError, STOPPED_TITLE, watchWindowState } from "./window.js";
 
 // The profile picks the data dir, and Electron's own profile (and with it the single-instance
 // lock, session data and crash dumps) moves inside it before anything else runs: no Electron
@@ -18,6 +19,11 @@ let server: SupervisedServer | undefined;
 let window: BrowserWindow | undefined;
 /** Set when the server stopped for good before the window existed. */
 let stoppedWith: string | undefined;
+
+const getWindow = (): BrowserWindow | undefined => window;
+const notifier = installNotifier(getWindow, (m) => server?.post(m));
+/** Tells the CURRENT server child whether the window is focused / visible. */
+const sendWindowState = (): void => announceWindowState(getWindow, (m) => server?.post(m));
 
 /** The server is gone for good: replace the shell with the "Server stopped" page. */
 const onServerStopped = (lastError: string): void => {
@@ -37,6 +43,7 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.on("before-quit", () => {
+    notifier.dispose();
     server?.stop();
   });
 
@@ -47,11 +54,18 @@ if (!app.requestSingleInstanceLock()) {
     if (e2eHidden()) app.dock?.hide();
     installAppMenu();
     try {
-      server = await superviseServer(APP_VERSION, profile, onServerStopped);
+      // The server learns the window state after every (re)ready, never before: its first
+      // parentPort message must stay the config. A respawn starts blind, so it is told again.
+      server = await superviseServer(APP_VERSION, profile, onServerStopped, {
+        onShellMessage: notifier.handle,
+        onReady: () => queueMicrotask(sendWindowState),
+      });
       console.error(
         `[desktop] server ready on port ${server.endpoint.port} (version ${APP_VERSION})`,
       );
       window = await openWindow(server.endpoint);
+      watchWindowState(window, sendWindowState);
+      sendWindowState();
       if (stoppedWith !== undefined) await showError(window, STOPPED_TITLE, stoppedWith);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

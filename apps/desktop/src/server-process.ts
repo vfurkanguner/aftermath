@@ -6,7 +6,9 @@ import {
   DIAGNOSTICS_ENV,
   type Profile,
   SERVER_READY,
+  SERVER_TO_SHELL,
   type SERVER_CONFIG,
+  type SHELL_TO_SERVER,
 } from "@aftermath/contracts";
 import { Option, Schema } from "effect";
 import { app, utilityProcess, type UtilityProcess } from "electron";
@@ -18,6 +20,7 @@ export const MAX_RESPAWNS = 3;
 const RESPAWN_WINDOW_MS = 60_000;
 const here = path.dirname(fileURLToPath(import.meta.url));
 const decodeReady = Schema.decodeUnknownOption(SERVER_READY);
+const decodeShell = Schema.decodeUnknownOption(SERVER_TO_SHELL);
 
 /** Env names the server child must never inherit from the desktop's own environment. */
 const TOKEN_ENV = "AFTERMATH_TOKEN";
@@ -85,6 +88,7 @@ export const startServerProcess = (
   launch: ServerLaunch,
   token: string,
   port?: number,
+  onShellMessage?: (m: SERVER_TO_SHELL) => void,
 ): Promise<RunningServer> =>
   new Promise((resolve, reject) => {
     const child = utilityProcess.fork(serverMainPath(), [], {
@@ -118,10 +122,19 @@ export const startServerProcess = (
     );
     child.on("message", (raw: unknown) => {
       const msg = decodeReady(raw);
-      if (Option.isNone(msg)) return;
-      const ready = msg.value;
-      if (ready.type === "ready") settle(() => resolve({ port: ready.port, token, child }));
-      else fail(ready.message);
+      if (Option.isSome(msg)) {
+        const ready = msg.value;
+        if (ready.type === "ready") settle(() => resolve({ port: ready.port, token, child }));
+        else fail(ready.message);
+        return;
+      }
+      const shell = decodeShell(raw);
+      // A malformed message is dropped and logged without its content (it may carry user text).
+      if (Option.isNone(shell)) {
+        console.error("[desktop] dropped a malformed message from the server");
+        return;
+      }
+      onShellMessage?.(shell.value);
     });
     child.on("exit", (code) => fail(`Server exited with code ${code} before it was ready`));
   });
@@ -130,6 +143,16 @@ export interface SupervisedServer {
   readonly endpoint: ServerEndpoint;
   /** Stops watching and kills the current child (app quit). */
   readonly stop: () => void;
+  /** Posts to the CURRENT child (a respawn replaces it); a dead child drops the message. */
+  readonly post: (m: SHELL_TO_SERVER) => void;
+}
+
+/** Callbacks `superviseServer` wires to every child it starts, the respawns included. */
+export interface ServerHooks {
+  /** A decoded server → shell message. */
+  readonly onShellMessage?: (m: SERVER_TO_SHELL) => void;
+  /** A child reported ready (first start and every respawn). */
+  readonly onReady?: () => void;
 }
 
 /**
@@ -142,9 +165,10 @@ export const superviseServer = async (
   version: string,
   launch: ServerLaunch,
   onStopped: (lastError: string) => void,
+  hooks: ServerHooks = {},
 ): Promise<SupervisedServer> => {
   const token = newToken();
-  let current = await startServerProcess(version, launch, token);
+  let current = await startServerProcess(version, launch, token, undefined, hooks.onShellMessage);
   const { port } = current;
   let stopped = false;
   let exits: number[] = [];
@@ -166,7 +190,7 @@ export const superviseServer = async (
       console.error(
         `[desktop] server exited (code ${code}), respawning (${exits.length}/${MAX_RESPAWNS})`,
       );
-      startServerProcess(version, launch, token, port).then(
+      startServerProcess(version, launch, token, port, hooks.onShellMessage).then(
         (next) => {
           if (stopped) {
             next.child.kill();
@@ -175,6 +199,7 @@ export const superviseServer = async (
           current = next;
           console.error(`[desktop] server ready on port ${next.port} (respawned)`);
           watch(next);
+          hooks.onReady?.();
         },
         (error: unknown) => {
           if (stopped) return;
@@ -187,12 +212,20 @@ export const superviseServer = async (
     });
   };
   watch(current);
+  hooks.onReady?.();
 
   return {
     endpoint: { port, token },
     stop: () => {
       stopped = true;
       current.child.kill();
+    },
+    post: (m) => {
+      try {
+        current.child.postMessage(m);
+      } catch {
+        // The child is gone; the respawn re-announces the window state when it is ready.
+      }
     },
   };
 };
