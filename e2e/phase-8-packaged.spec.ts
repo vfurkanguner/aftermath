@@ -749,6 +749,17 @@ test("test-switches-inert", async () => {
   const accountCli = join(scratch, "account-cli.sh");
   writeFileSync(accountCli, `#!/bin/sh\necho ran > ${JSON.stringify(accountCliRan)}\nexit 0\n`, { mode: 0o755 });
   const testApiLog = "sdk (test api)";
+  // Review C1: the packaged app ignores the switch, so "Check" runs the REAL bundled CLI. A logging
+  // `security` shim (exit 44, "not found") is first on this launch's PATH, so the real Keychain is
+  // never reached; the check below only runs when the server's live PATH starts with it.
+  const shimDir = join(scratch, "security-shim");
+  const shimLog = join(scratch, "security-shim.log");
+  mkdirSync(shimDir, { recursive: true });
+  writeFileSync(
+    join(shimDir, "security"),
+    `#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ "$1" = "-s" ]; then printf '%s\\n' "$2" >> ${JSON.stringify(shimLog)}; fi; shift; done\nexit 44\n`,
+    { mode: 0o755 },
+  );
   let markerRequests = 0;
   const marker = createServer((_req, res) => {
     markerRequests += 1;
@@ -769,6 +780,7 @@ test("test-switches-inert", async () => {
       AFTERMATH_TOKEN: "x",
       AFTERMATH_TEST_CLAUDE_API: `http://127.0.0.1:${port}`,
       AFTERMATH_TEST_ACCOUNT_CLI: accountCli,
+      PATH: `${shimDir}:${process.env.PATH ?? ""}`,
     }),
   );
   const { app, page, dataDir } = launched;
@@ -826,18 +838,38 @@ test("test-switches-inert", async () => {
   // packaged app it runs the bundled `claude auth status` for that account's own config dir (its
   // hashed Keychain item, never the owner's default), and only the exit code is kept.
   // Until phase 9's T5 wires the account RPCs, CreateAccount fails with the not-wired DbError: this
-  // check alone is skipped (annotated), the rest of the test still runs. Any other failure fails.
+  // check alone is skipped (annotated), the rest of the test still runs. Once wired, the check runs
+  // ONLY when (a) the account is a scratch non-default managed account whose config dir sits under
+  // this launch's scratch HOME and (b) the server's live PATH starts with the security shim;
+  // otherwise it is skipped with the reason (never run unguarded). After it, every Keychain name the
+  // shim saw must be a hashed (per-config-dir) item, never the owner's default login.
   const account = await rawRpc(page, "CreateAccount", { kind: "claude", name: "inert probe", shareSetup: false });
-  const accountsWired = account.ok || account.tag !== "DbError";
   let accountCliCheck = "skipped: account RPCs not wired yet (phase 9 T5)";
-  if (!accountsWired) {
-    test.info().annotations.push({ type: "skip-block", description: `AFTERMATH_TEST_ACCOUNT_CLI check ${accountCliCheck}` });
-  } else {
+  let keychainLookups: string[] = [];
+  if (account.ok || account.tag !== "DbError") {
     expect(account.ok, `CreateAccount: ${account.ok ? "" : account.tag}`).toBe(true);
-    const accountId = (account as { ok: true; value: { id: string } }).value.id;
-    const checked = await rawRpc(page, "CheckAccountLogin", { accountId });
-    expect(checked.ok, "CheckAccountLogin").toBe(true);
-    accountCliCheck = "checked";
+    const created = (account as { ok: true; value: { id: string; configDir: string | null; isDefault: boolean } }).value;
+    const scratchHome = homeOf(dataDir);
+    const serverPathHead = (/(?:^| )PATH=([^: ]*)/.exec(
+      execFileSync("ps", ["-Eww", "-o", "command=", "-p", String(serverPid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } }),
+    ) ?? [])[1];
+    const guarded =
+      !created.isDefault && created.id !== "claude-default" && created.configDir !== null && created.configDir.startsWith(`${scratchHome}/`) && serverPathHead === shimDir;
+    if (!guarded) {
+      accountCliCheck = "skipped: could not guarantee a scratch account and the security shim first on the server's PATH";
+    } else {
+      const checked = await rawRpc(page, "CheckAccountLogin", { accountId: created.id });
+      expect(checked.ok, "CheckAccountLogin").toBe(true);
+      accountCliCheck = "checked";
+    }
+  }
+  if (accountCliCheck !== "checked") {
+    test.info().annotations.push({ type: "skip-block", description: `AFTERMATH_TEST_ACCOUNT_CLI check ${accountCliCheck}` });
+  }
+  keychainLookups = existsSync(shimLog) ? readFileSync(shimLog, "utf8").split("\n").filter(Boolean) : [];
+  for (const name of keychainLookups) {
+    expect(name, "the owner's default Keychain item was asked for").not.toBe("Claude Code-credentials");
+    if (name.startsWith("Claude Code")) expect(name).toMatch(/-[0-9a-f]{8}$/);
   }
   expect(existsSync(accountCliRan), "AFTERMATH_TEST_ACCOUNT_CLI ran").toBe(false);
   expect(launched.output()).not.toContain(testApiLog);
@@ -865,6 +897,7 @@ test("test-switches-inert", async () => {
     testClaudeApiLogged: launched.output().includes(testApiLog),
     accountCliStandInRan: existsSync(accountCliRan),
     accountCliCheck,
+    keychainLookups: keychainLookups.map((n) => (/-[0-9a-f]{8}$/.test(n) ? "<hashed item>" : "<other>")),
   });
 });
 
