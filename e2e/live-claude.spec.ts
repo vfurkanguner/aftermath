@@ -6,6 +6,7 @@ import { launchApp, type Launched } from "./helpers/launch";
 import { threadFacts } from "./helpers/observe";
 import { addProject, makeGitRepo, send } from "./helpers/project";
 import { media } from "./helpers/media";
+import { appGitEnv, card, cardDetail, dragCard, makeBoardRepo, openBoardViaKey, rpcCard, workspace } from "./helpers/board";
 import { createReporter } from "./helpers/report";
 
 // Real Claude, the owner's own CLI login: costs money, so it never runs without the opt-in.
@@ -15,6 +16,8 @@ const { screenshot, evidence, record, writeReport } = createReporter("live");
 
 const REPLY_TIMEOUT_MS = 120_000;
 const LIVE_TEST_TIMEOUT_MS = 240_000;
+/** A live card run reaches Review within this (phase 6 brief). */
+const LIVE_CARD_TIMEOUT_MS = 180_000;
 const OUTSIDE_FILE = "aftermath-live-outside.txt";
 /** Owner rules that would let Claude write outside unasked: the guard must still prompt. */
 const OWNER_ALLOW_RULES = ["Write", "Write(../**)", "Edit(../**)"];
@@ -313,4 +316,37 @@ test("live-usage-resume", async () => {
     ...units,
   });
   await screenshot(page, "live-usage-resume", "done");
+});
+
+test("live-card-run", async () => {
+  test.setTimeout(LIVE_TEST_TIMEOUT_MS);
+  const title = "Create hello.txt containing the word hi";
+  const repo = makeBoardRepo();
+  repoParent = dirname(repo);
+  current = await launchApp(appGitEnv());
+  await addProject(current, repo);
+  const { page } = current;
+  const projectId = (await workspace(page)).projects[0]!.project.id;
+  await openBoardViaKey(page, projectId);
+  // The cheapest model: the card is created with it, then dragged by the owner's own pointer.
+  await rpcCard(page, projectId, title, { model: "haiku" });
+  await expect(card(page, title)).toBeVisible({ timeout: REPLY_TIMEOUT_MS });
+  const cardId = (await card(page, title).getAttribute("data-card-id"))!;
+  await dragCard(page, title, "in_progress", 0);
+  await expect(card(page, title)).toHaveAttribute("data-column", "review", { timeout: LIVE_CARD_TIMEOUT_MS });
+  const detail = await cardDetail(page, cardId);
+  const worktree = detail.worktree?.path ?? "";
+  const inWorktree = worktree !== "" && existsSync(join(worktree, "hello.txt"));
+  const inRoot = existsSync(join(repo, "hello.txt"));
+  await screenshot(page, "live-card-run", "review");
+  evidence("live-card-run", {
+    column: "review",
+    model: detail.card.model,
+    helloInWorktree: inWorktree,
+    helloInRoot: inRoot,
+    runs: detail.runs.map((r) => ({ kind: r.kind, state: r.state })),
+  });
+  expect(detail.card.model).toBe("haiku");
+  expect(inWorktree).toBe(true);
+  expect(inRoot).toBe(false);
 });

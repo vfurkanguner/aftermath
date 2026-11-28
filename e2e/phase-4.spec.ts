@@ -44,8 +44,6 @@ const RECONNECT_TIMEOUT_MS = 20_000;
 const EMPTY_SAVE_WAIT_MS = 2_000;
 /** A restore must not save: how long after relaunch `updated_at` must stay put. */
 const NO_SAVE_AFTER_RESTORE_MS = 2_000;
-/** ⌘B / ⌘J must not change the saved layout within this time. */
-const UNBOUND_SETTLE_MS = 1_500;
 /** Debounce (500 ms) plus a save round trip, twice over. */
 const LAYOUT_SAVE_TIMEOUT_MS = 5_000;
 /** A layout counts as settled once `updated_at` held this long. */
@@ -1066,40 +1064,6 @@ test("shortcuts-while-typing", async () => {
   await expect(page.getByTestId("dock-tab")).toHaveCount(afterBack.tabs + 1);
   await note("synthetic-control-cmd-t");
   evidence("shortcuts-while-typing", steps);
-});
-
-test("board-key-unbound", async () => {
-  const { launched, page } = await chatWithProject();
-  const a = (await echoThread(page, "echo a")).threadId;
-  await press(page, "Meta+Backslash");
-  await expect(page.getByTestId("dock-group")).toHaveCount(2);
-  const saved = await settledLayout(launched.dataDir, (row) => bodyNames(row, a) && panelCountOf(row) === 2);
-  const before = await counts(page);
-  await screenshot(page, "board-key-unbound", "before");
-
-  // Phase 5 binds ⌘J (the terminal, its ruling 9); ⌘B stays unbound until the board phase.
-  await press(page, "Meta+KeyB");
-  await page.waitForTimeout(UNBOUND_SETTLE_MS);
-  const afterKeys = await counts(page);
-  expect(afterKeys).toEqual(before);
-  const rowAfterKeys = layoutRow(launched.dataDir);
-  expect(rowAfterKeys?.body).toEqual(saved.body);
-  await screenshot(page, "board-key-unbound", "after-keys");
-
-  await page.getByTestId("open-board").click();
-  await page.waitForTimeout(UNBOUND_SETTLE_MS);
-  const afterBoard = await counts(page);
-  expect(afterBoard).toEqual(before);
-  const rowAfterBoard = layoutRow(launched.dataDir);
-  expect(rowAfterBoard?.body).toEqual(saved.body);
-  await screenshot(page, "board-key-unbound", "after-board");
-  evidence("board-key-unbound", {
-    before,
-    afterKeys,
-    afterBoard,
-    bodyChanged: JSON.stringify(rowAfterKeys?.body) !== JSON.stringify(saved.body) ||
-      JSON.stringify(rowAfterBoard?.body) !== JSON.stringify(saved.body),
-  });
 });
 
 test("menu-frees-dock-keys", async () => {

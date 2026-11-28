@@ -1060,6 +1060,9 @@ test("diff-lfs-filtered", async () => {
   writeFileSync(join(r, ".gitattributes"), "*.dat filter=lfs diff=lfs merge=lfs -text\n");
   git(r, "add", ".gitattributes");
   git(r, "commit", "-q", "-m", "lfs-tracked");
+  // A repo-local `lfs` driver: the test never depends on the owner's global config (or git-lfs).
+  git(r, "config", "filter.lfs.clean", "cat");
+  git(r, "config", "filter.lfs.smudge", "cat");
   writeFileSync(join(r, "model.dat"), "version 2\nmore\n");
   const before = indexFacts(r);
   const { page, panel } = await openThread(r);

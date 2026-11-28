@@ -1,0 +1,12 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": ".aftermath/worktrees/card-write-target/x.txt", "content": "x\n" },
+      "output": "Wrote .aftermath/worktrees/card-write-target/x.txt",
+      "apply": [{ "op": "write", "path": ".aftermath/worktrees/card-write-target/x.txt", "text": "x\n" }]
+    },
+    { "type": "text", "text": "Done." }
+  ]
+}
