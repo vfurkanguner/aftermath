@@ -41,3 +41,7 @@ export type ShellEvent = typeof ShellEvent.Type;
 /** Fixed-phrase text, length-checked so an over-long message never reaches the main. */
 export const NotifyTitle = Schema.String.check(Schema.isMaxLength(NOTIFY_TITLE_MAX));
 export const NotifyBody = Schema.String.check(Schema.isMaxLength(NOTIFY_BODY_MAX));
+
+/** Longest notification id the shell channel carries (server-minted ids are far shorter). */
+export const NOTIFICATION_ID_MAX = 128;
+export const NotificationId = Schema.String.check(Schema.isMaxLength(NOTIFICATION_ID_MAX));

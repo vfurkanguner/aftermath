@@ -10,6 +10,9 @@ import { e2eHidden } from "./window.js";
 /** Live `Notification` objects kept from GC; past this the oldest is closed. */
 export const MAIN_NOTIFICATIONS_MAX = 16;
 
+/** The sink log keeps this many entries; older ones are dropped. */
+export const SINK_LOG_MAX = 512;
+
 const decodeShell = Schema.decodeUnknownOption(SERVER_TO_SHELL);
 
 export interface WindowState {
@@ -118,6 +121,7 @@ export const installNotifier = (
         silent: m.silent,
       };
       log.push(entry);
+      if (log.length > SINK_LOG_MAX) log.splice(0, log.length - SINK_LOG_MAX);
       live.set(m.notificationId, {
         close: () => {
           entry.closedAt = Date.now();
@@ -134,6 +138,10 @@ export const installNotifier = (
     n.on("click", () => clicked(m.notificationId));
     n.on("close", () => {
       // Only drop our own entry: a replacement with the same id may already be live.
+      if (live.get(m.notificationId)?.close === closer) drop(m.notificationId);
+    });
+    // A notification the OS refused to show would otherwise stay referenced until evicted.
+    n.on("failed", () => {
       if (live.get(m.notificationId)?.close === closer) drop(m.notificationId);
     });
     const closer = () => n.close();
