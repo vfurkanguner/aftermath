@@ -63,6 +63,7 @@ const COPY = {
   missing: "Worktree folder is missing",
   branchMissing: "The card's branch is gone, so its worktree cannot be recreated.",
   removed: "The worktree was removed. The branch is kept.",
+  removing: "Removing the worktree…",
   removalFailed:
     "Removing the worktree did not finish, so it may be half-deleted. No agent runs there until you retry the removal or recreate it.",
   removalStopped: "The removal did not finish. The worktree may be half-deleted: retry the removal or recreate it.",
@@ -77,7 +78,7 @@ const COPY = {
   worktreeRemoved: "Worktree removed.",
   deleteTitle: "Delete this card?",
   deleteText:
-    "The card is deleted. Its thread and worktree are kept; remove the worktree later from the board's Worktrees list.",
+    "The card is deleted. Its thread and worktree are kept; remove the worktree later from the board's Orphaned worktrees list.",
 } as const;
 
 const utf8Bytes = (s: string): number => new TextEncoder().encode(s).length;
@@ -218,6 +219,10 @@ function WorktreeSection({
       ) : worktree.state === "branch-missing" ? (
         <p data-testid="drawer-branch-missing" className="text-[12px] text-text-muted">
           {COPY.branchMissing}
+        </p>
+      ) : worktree.state === "removing" ? (
+        <p data-testid="drawer-worktree-removing" role="status" className="text-[12px] text-text-muted">
+          {COPY.removing}
         </p>
       ) : worktree.state === "removed" ? (
         <p data-testid="drawer-worktree-removed" className="text-[12px] text-text-muted">

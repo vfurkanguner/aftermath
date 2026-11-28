@@ -1306,13 +1306,22 @@ export const removeWorktree = (
     readonly deleteBranch: boolean;
     /** Replaces the size-aware timeout (E2E only, to force a half-deleted tree). */
     readonly timeoutMs?: number;
+    /**
+     * Runs right before `git worktree remove` itself: an error before it deleted nothing (the
+     * caller puts the row back), an error after it may have deleted part of the tree.
+     */
+    readonly onDeleting?: () => void;
   },
 ): Effect.Effect<RemoveWorktreeResult, WorktreeError> =>
   Effect.gen(function* () {
     const name = yield* checkedBranch(branch);
     const layout = yield* layoutOf(makeResolver(), root);
-    return yield* singleFlight(
-      `root:${layout.realRoot}`,
+    const rootKey = `root:${layout.realRoot}`;
+    // The checks, the relink and the env under the root's single flight; the long delete runs
+    // outside it (the DB row is `removing`, so nothing else touches this path), so another
+    // card's create in the same project waits only for these short steps.
+    const prep = yield* singleFlight(
+      rootKey,
       Effect.gen(function* () {
         const paths = makeResolver();
         const checked = yield* checkedPath(paths, layout, path);
@@ -1337,42 +1346,64 @@ export const removeWorktree = (
         const { env, commonDir } = yield* safeEnv(
           folder ? [layout.realRoot, checked] : [layout.realRoot],
         );
-        const known = [checked, layout.realRoot, root, commonDir, here.path];
-        const args = opts.force
-          ? ["worktree", "remove", "--force", checked]
-          : ["worktree", "remove", checked];
-        const timeoutMs =
-          opts.timeoutMs ??
-          removalTimeoutMs(folder ? yield* Effect.promise(() => countEntries(checked)) : 0);
-        const refused = yield* runGit(layout.realRoot, args, env, { timeoutMs }).pipe(
-          Effect.as(null),
-          Effect.catch((e) => {
-            if (!isExit(e)) return toWorktreeError(e);
-            const msg = scrub(e.stderr, known);
-            if (LOCKED_REFUSAL.test(msg)) return Effect.succeed("locked" as const);
-            if (DIRTY_REFUSAL.test(msg)) return Effect.succeed("dirty" as const);
-            if (NOT_A_WORKTREE.test(msg)) return fail("worktree-missing");
-            return toWorktreeError(e);
-          }),
-        );
-        if (refused !== null) {
-          return { removed: false, refused, branchDeleted: false, branchKept: null };
-        }
-        if (!opts.deleteBranch) {
-          return {
-            removed: true,
-            refused: null,
-            branchDeleted: false,
-            branchKept: "not-requested" as const,
-          };
-        }
-        const kept = yield* deleteMergedBranch(layout.realRoot, name, env, known);
-        if (kept === "error") {
-          yield* Effect.logWarning("branch kept").pipe(
-            Effect.annotateLogs({ reason: "branch-delete-error" }),
-          );
-        }
-        return { removed: true, refused: null, branchDeleted: kept === null, branchKept: kept };
+        return { checked, folder, env, known: [checked, layout.realRoot, root, commonDir, here.path] };
+      }),
+    );
+    const { checked, folder, env, known } = prep;
+    const args = opts.force
+      ? ["worktree", "remove", "--force", checked]
+      : ["worktree", "remove", checked];
+    const timeoutMs =
+      opts.timeoutMs ??
+      removalTimeoutMs(folder ? yield* Effect.promise(() => countEntries(checked)) : 0);
+    opts.onDeleting?.();
+    const refused = yield* runGit(layout.realRoot, args, env, { timeoutMs }).pipe(
+      Effect.as(null),
+      Effect.catch((e) => {
+        if (!isExit(e)) return toWorktreeError(e);
+        const msg = scrub(e.stderr, known);
+        if (LOCKED_REFUSAL.test(msg)) return Effect.succeed("locked" as const);
+        if (DIRTY_REFUSAL.test(msg)) return Effect.succeed("dirty" as const);
+        if (NOT_A_WORKTREE.test(msg)) return fail("worktree-missing");
+        return toWorktreeError(e);
+      }),
+    );
+    if (refused !== null) {
+      return { removed: false, refused, branchDeleted: false, branchKept: null };
+    }
+    if (!opts.deleteBranch) {
+      return {
+        removed: true,
+        refused: null,
+        branchDeleted: false,
+        branchKept: "not-requested" as const,
+      };
+    }
+    const kept = yield* singleFlight(rootKey, deleteMergedBranch(layout.realRoot, name, env, known));
+    if (kept === "error") {
+      yield* Effect.logWarning("branch kept").pipe(Effect.annotateLogs({ reason: "branch-delete-error" }));
+    }
+    return { removed: true, refused: null, branchDeleted: kept === null, branchKept: kept };
+  });
+
+/**
+ * `git branch -d aftermath/<slug>` for a worktree that is already gone (an orphan whose folder
+ * vanished): the same merged-only rule as after a removal, never `-D`. `null`: deleted.
+ */
+export const deleteCardBranch = (
+  root: string,
+  branch: string,
+): Effect.Effect<"unmerged" | "checked-out" | "error" | null, WorktreeError> =>
+  Effect.gen(function* () {
+    const name = yield* checkedBranch(branch);
+    const layout = yield* layoutOf(makeResolver(), root);
+    return yield* singleFlight(
+      `root:${layout.realRoot}`,
+      Effect.gen(function* () {
+        const { env, commonDir } = yield* safeEnv([layout.realRoot]);
+        // Already gone: nothing to delete.
+        if (refState(yield* headsOf(layout.realRoot, env), name) === "absent") return null;
+        return yield* deleteMergedBranch(layout.realRoot, name, env, [layout.realRoot, root, commonDir]);
       }),
     );
   });

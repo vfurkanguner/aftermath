@@ -1977,3 +1977,68 @@ test("one-worktree-per-card-race-and-quit", async () => {
   await stopAll(s.page, [b.id]);
   evidence("one-worktree-per-card-race-and-quit", facts);
 });
+
+test("removal-edges-and-slug-reuse", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const { page, repo: r, projectId } = await setup();
+  const facts: Record<string, unknown> = {};
+
+  // A removal refused before git deletes anything leaves the worktree active, with a typed error.
+  const pre = await startRpc(page, projectId, "echo refused early", inReview);
+  const preWt = pre.worktree!.path;
+  await rpcMove(page, pre.card.id, "done", 0);
+  git(preWt, "checkout", "-q", "-b", "elsewhere");
+  const early = await rpcDetailed(page, "RemoveWorktree", { cardId: pre.card.id, force: false, deleteBranch: false });
+  expect(early.ok).toBe(false);
+  const earlyReason = early.ok ? null : early.error?.reason;
+  expect(earlyReason).toBe("unsafe-input");
+  const afterEarly = await cardDetail(page, pre.card.id);
+  expect(afterEarly.worktree?.state).toBe("active");
+  expect(existsSync(join(preWt, "src/app.ts"))).toBe(true);
+  git(preWt, "checkout", "-q", pre.worktree!.branch);
+  const late = await rpcDetailed(page, "RemoveWorktree", { cardId: pre.card.id, force: false, deleteBranch: false });
+  expect(late.ok).toBe(true);
+  expect((await cardDetail(page, pre.card.id)).worktree?.state).toBe("removed");
+  facts.refusedBeforeDelete = { reason: earlyReason, stateAfter: "active", treeIntact: true, removedOnceFixed: true };
+
+  // An orphan whose folder vanished: its branch still goes by the `-d` + tick rule.
+  const stale = await startRpc(page, projectId, "echo stale orphan", inReview);
+  const staleWt = stale.worktree!.path;
+  await rpcMove(page, stale.card.id, "done", 0);
+  expect((await rawRpc(page, "DeleteCard", { cardId: stale.card.id })).ok).toBe(true);
+  rmSync(staleWt, { recursive: true, force: true });
+  git(r, "worktree", "prune");
+  await page.getByTestId("board-orphans-open").click();
+  const list = page.getByTestId("board-orphans");
+  const staleRow = list.getByTestId("board-orphan").filter({ hasText: stale.worktree!.branch });
+  await expect(staleRow).toHaveAttribute("data-state", "missing", { timeout: UI_TIMEOUT_MS });
+  await screenshot(page, "removal-edges-and-slug-reuse", "stale-orphan");
+  await staleRow.getByTestId("board-orphan-remove").click();
+  await page.getByTestId("orphan-delete-branch").check();
+  await page.getByTestId("orphan-remove-dialog-confirm").click();
+  await expect(list.getByTestId("board-orphans-note")).toHaveText("Worktree and branch removed.", { timeout: UI_TIMEOUT_MS });
+  expect(branches(r)).not.toContain(stale.worktree!.branch);
+  facts.staleOrphan = { listedAs: "missing", branchDeleted: true };
+
+  // Delete a card, remove its worktree and branch, then a new card with the same title reuses
+  // the slug (and its path) without tripping the removed row's UNIQUE path.
+  const first = await startRpc(page, projectId, "echo reuse slug", inReview);
+  const firstPath = first.worktree!.path;
+  await rpcMove(page, first.card.id, "done", 0);
+  expect((await rawRpc(page, "DeleteCard", { cardId: first.card.id })).ok).toBe(true);
+  await page.keyboard.press("Escape");
+  await page.getByTestId("board-orphans-open").click();
+  const reuseRow = list.getByTestId("board-orphan").filter({ hasText: first.worktree!.branch });
+  await reuseRow.getByTestId("board-orphan-remove").click();
+  await page.getByTestId("orphan-delete-branch").check();
+  await page.getByTestId("orphan-remove-dialog-confirm").click();
+  await expect(list.getByTestId("board-orphans-note")).toHaveText("Worktree and branch removed.", { timeout: UI_TIMEOUT_MS });
+  await page.keyboard.press("Escape");
+  const second = await startRpc(page, projectId, "echo reuse slug", inReview);
+  expect(second.worktree?.path).toBe(firstPath);
+  expect(second.worktree?.branch).toBe(first.worktree!.branch);
+  expect(second.worktree?.state).toBe("active");
+  await screenshot(page, "removal-edges-and-slug-reuse", "slug-reused");
+  facts.slugReuse = { samePath: true, sameBranch: true, state: "active", run: second.card.column };
+  evidence("removal-edges-and-slug-reuse", facts);
+});

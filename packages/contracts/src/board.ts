@@ -96,6 +96,8 @@ export const WorktreeState = Schema.Literals([
   "removed",
   "branch-missing",
   "removal-failed",
+  /** A removal is running (it can take minutes on a large tree). */
+  "removing",
 ]);
 export type WorktreeState = typeof WorktreeState.Type;
 
@@ -210,7 +212,7 @@ export const OrphanWorktree = Schema.Struct({
   branch: Schema.String,
   path: Schema.String,
   threadId: Schema.NullOr(Schema.String),
-  state: Schema.Literals(["active", "missing", "removal-failed"]),
+  state: Schema.Literals(["active", "missing", "removal-failed", "removing"]),
   createdAt: Schema.String,
 });
 export type OrphanWorktree = typeof OrphanWorktree.Type;
@@ -275,6 +277,8 @@ export class WorktreeError extends Schema.TaggedError<WorktreeError>()("Worktree
     "stale-folder",
     /** A removal stopped part-way: the tree may be half-deleted, so nothing runs there. */
     "removal-failed",
+    /** The card's worktree is being removed right now. */
+    "removing",
   ]),
 }) {}
 

@@ -61,6 +61,13 @@ export const insert = (w: {
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const now = new Date().toISOString();
+    // A deleted card's row that is gone from disk (removed, or a create that never came to be)
+    // still holds its path, which is UNIQUE. A new card that reuses the slug takes the path: the
+    // old row keeps its thread link but releases the path (a tombstone no git call ever reads;
+    // the state is `removed`, so turns and terminals refuse it anyway).
+    yield* sql`UPDATE worktrees SET path = path || '#released:' || id, state = 'removed',
+        removed_at = COALESCE(removed_at, ${now})
+      WHERE path = ${w.path} AND card_id IS NULL AND state IN ('removed', 'stale')`;
     yield* sql`INSERT INTO worktrees (id, project_id, card_id, thread_id, path, branch, base_ref, base_sha, base_dirty, state, created_at)
       VALUES (${w.id}, ${w.projectId}, ${w.cardId}, ${w.threadId}, ${w.path}, ${w.branch}, ${w.baseRef}, ${w.baseSha},
         ${w.baseDirty ? 1 : 0}, ${w.state ?? "active"}, ${now})`;

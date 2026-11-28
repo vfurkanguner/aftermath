@@ -39,7 +39,7 @@ import type { CardRow } from "../db/cards.js";
 import * as Projects from "../db/projects.js";
 import * as Worktrees from "../db/worktrees.js";
 import type { WorktreeRow } from "../db/worktrees.js";
-import { removeWorktree, restoreWorktree, worktreeStatus } from "../git/worktree.js";
+import { deleteCardBranch, removeWorktree, restoreWorktree, worktreeStatus } from "../git/worktree.js";
 import { TerminalService } from "../terminal/terminal-service.js";
 import { ALL_PROJECTS, KanbanEngine, type LiveRun, placeCard } from "./engine.js";
 import { needsRebalance, rankAt } from "./ranks.js";
@@ -173,7 +173,8 @@ export const boardServiceLayer = (opts: { readonly removeTimeoutMs?: number | un
       if (missingState !== undefined) return missingState;
       // A create that never finished: Recreate re-attaches its own branch.
       if (worktree.state === "stale") return "missing";
-      return worktree.state === "removed" || worktree.state === "removing" ? "removed" : "active";
+      if (worktree.state === "removing") return "removing";
+      return worktree.state === "removed" ? "removed" : "active";
     };
 
     const toBoardCard = (
@@ -564,13 +565,14 @@ export const boardServiceLayer = (opts: { readonly removeTimeoutMs?: number | un
     const threadBusy = (threadId: string | null) => threadId !== null && hub.status(threadId) !== "idle";
 
     /**
-     * The git half of a removal, under the project's GIT lock only (M11): a long removal never
-     * holds the card lock, so other cards, turn ends and promotions go on meanwhile. The row is
+     * The git half of a removal, outside the card lock (M11) and outside the project's git lock:
+     * a long removal never holds up other cards, turn ends, promotions or starts. The row is
      * `removing` already (written under the card lock); this writes where it ends:
      * - removed: `removed`;
-     * - refused (dirty, locked: git deleted nothing): back to the state it had;
-     * - any error (a timeout part-way, a crash of git): `removal-failed`, NEVER `active` again,
-     *   so no run or terminal starts in a half-deleted tree;
+     * - refused (dirty, locked), or any error BEFORE `git worktree remove` ran (a check,
+     *   `unsupported`, a relink): git deleted nothing, so back to the state it had;
+     * - an error once the delete ran (a timeout part-way, a crash of git): `removal-failed`,
+     *   NEVER `active` again, so no run or terminal starts in a half-deleted tree;
      * - interrupted (the app quitting): left `removing`; the next boot reconciles it.
      */
     const finishRemoval = (
@@ -579,49 +581,68 @@ export const boardServiceLayer = (opts: { readonly removeTimeoutMs?: number | un
       previous: Worktrees.WorktreeRowState,
       p: { readonly force: boolean; readonly deleteBranch: boolean },
     ) =>
-      engine.withGit(
-        w.projectId,
-        Effect.uninterruptibleMask((restore) =>
-          Effect.gen(function* () {
-            const exit = yield* Effect.exit(
-              restore(
-                removeWorktree(root, w.path, w.branch, {
-                  ...p,
-                  ...(opts.removeTimeoutMs === undefined ? {} : { timeoutMs: opts.removeTimeoutMs }),
-                }),
-              ),
-            );
-            if (Exit.isSuccess(exit)) {
-              const removed = exit.value;
-              if (removed.removed) {
-                yield* Worktrees.setState(w.id, "removing", "removed").pipe(withDb);
-                if (w.cardId !== null) engine.setMissing(w.cardId, null);
-                yield* log("worktree removed");
-              } else {
-                yield* Worktrees.setState(w.id, "removing", previous).pipe(withDb);
-              }
-              return removed;
+      // No project git lock is held for the delete itself (it can take minutes): the git layer
+      // serializes only its short steps per repository, and the row is `removing`, so neither a
+      // start nor a Recreate of this card touches the path meanwhile. Other cards' starts in the
+      // project go on.
+      Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          let deleting = false;
+          const exit = yield* Effect.exit(
+            restore(
+              removeWorktree(root, w.path, w.branch, {
+                ...p,
+                ...(opts.removeTimeoutMs === undefined ? {} : { timeoutMs: opts.removeTimeoutMs }),
+                onDeleting: () => {
+                  deleting = true;
+                },
+              }),
+            ),
+          );
+          if (Exit.isSuccess(exit)) {
+            const removed = exit.value;
+            if (removed.removed) {
+              yield* Worktrees.setState(w.id, "removing", "removed").pipe(withDb);
+              if (w.cardId !== null) engine.setMissing(w.cardId, null);
+              yield* log("worktree removed");
+            } else {
+              yield* Worktrees.setState(w.id, "removing", previous).pipe(withDb);
             }
-            if (Cause.hasInterruptsOnly(exit.cause)) return yield* Effect.failCause(exit.cause);
-            const error = Cause.findErrorOption(exit.cause);
-            // git no longer lists it and nothing is left on disk: it is simply gone.
-            const gone =
-              Option.isSome(error) && error.value.reason === "worktree-missing" && !(yield* pathExists(w.path));
-            yield* Worktrees.setState(w.id, "removing", gone ? "removed" : "removal-failed").pipe(withDb);
+            return removed;
+          }
+          if (Cause.hasInterruptsOnly(exit.cause)) return yield* Effect.failCause(exit.cause);
+          const error = Cause.findErrorOption(exit.cause);
+          // git no longer lists it and nothing is left on disk: it is simply gone (an orphan
+          // whose folder vanished); its branch still goes when asked, by the same `-d` rule.
+          const gone =
+            Option.isSome(error) && error.value.reason === "worktree-missing" && !(yield* pathExists(w.path));
+          if (gone) {
+            yield* Worktrees.setState(w.id, "removing", "removed").pipe(withDb);
             if (w.cardId !== null) engine.setMissing(w.cardId, null);
-            yield* log(gone ? "worktree removed (already gone)" : "worktree removal failed part-way");
-            if (gone) {
-              const result: RemoveWorktreeResult = {
-                removed: true,
-                refused: null,
-                branchDeleted: false,
-                branchKept: p.deleteBranch ? "error" : "not-requested",
-              };
-              return result;
-            }
+            yield* log("worktree removed (already gone)");
+            const kept = p.deleteBranch
+              ? yield* deleteCardBranch(root, w.branch).pipe(Effect.catch(() => Effect.succeed("error" as const)))
+              : ("not-requested" as const);
+            const result: RemoveWorktreeResult = {
+              removed: true,
+              refused: null,
+              branchDeleted: kept === null,
+              branchKept: kept,
+            };
+            return result;
+          }
+          if (!deleting) {
+            // Refused before git deleted anything (a check, `unsupported`, a relink): the tree is
+            // intact, so the row goes back to what it was and the typed error surfaces.
+            yield* Worktrees.setState(w.id, "removing", previous).pipe(withDb);
+            yield* log("worktree removal refused before deleting");
             return yield* Effect.failCause(exit.cause);
-          }),
-        ),
+          }
+          yield* Worktrees.setState(w.id, "removing", "removal-failed").pipe(withDb);
+          if (w.cardId !== null) engine.setMissing(w.cardId, null);
+          yield* log("worktree removal failed part-way");
+          return yield* Effect.failCause(exit.cause);
+        }),
       );
 
     const removeWorktree_: BoardServiceShape["removeWorktree"] = ({ cardId, force, deleteBranch }) =>
@@ -752,8 +773,8 @@ export const boardServiceLayer = (opts: { readonly removeTimeoutMs?: number | un
         for (const w of rows) {
           if (w.state === "creating") continue;
           const state: OrphanWorktree["state"] =
-            w.state === "removal-failed"
-              ? "removal-failed"
+            w.state === "removal-failed" || w.state === "removing"
+              ? w.state
               : w.state === "stale" || !(yield* pathExists(w.path))
                 ? "missing"
                 : "active";

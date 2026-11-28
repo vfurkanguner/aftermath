@@ -93,6 +93,7 @@ export const START_FAILURE_COPY: Partial<Record<WorktreeError["reason"], string>
   "stale-folder": "A folder is in the way of the card's worktree. Move it away, then press Recreate.",
   "removal-failed":
     "Removing the card's worktree did not finish, so it may be half-deleted. Retry the removal or press Recreate.",
+  removing: "The card's worktree is being removed. Start the card again once that finishes.",
 };
 const GENERIC_START_FAILURE = "The card's run could not start.";
 const MODEL_UNAVAILABLE = "The card's agent or model is not available.";
@@ -585,9 +586,8 @@ export const kanbanEngineLayer = Layer.effect(
         if (made.created !== undefined) return made.created;
         const w = made.existing;
         // A removal that stopped part-way (or is still running): never a run on that tree.
-        if (w.state === "removal-failed" || w.state === "removing") {
-          return yield* Effect.fail(new WorktreeError({ reason: "removal-failed" }));
-        }
+        if (w.state === "removing") return yield* Effect.fail(new WorktreeError({ reason: "removing" }));
+        if (w.state === "removal-failed") return yield* Effect.fail(new WorktreeError({ reason: "removal-failed" }));
         const status = yield* worktreeStatus(root, w.path, w.branch);
         if (status === "active") {
           if (w.state !== "active") yield* Worktrees.markActive(w.id).pipe(withDb);

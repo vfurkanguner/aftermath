@@ -83,6 +83,7 @@ const ORPHAN_STATE_LABEL: Readonly<Record<OrphanWorktree["state"], string>> = {
   active: "On disk",
   missing: "Folder missing",
   "removal-failed": "Removal did not finish",
+  removing: "Removing…",
 };
 
 const basename = (path: string): string => path.split(/[\\/]/).filter((p) => p !== "").pop() ?? path;
@@ -199,7 +200,7 @@ export function OrphanWorktrees({ projectId }: { projectId: string }) {
                     size="xs"
                     variant="outline"
                     data-testid="board-orphan-remove"
-                    disabled={busy}
+                    disabled={busy || w.state === "removing"}
                     onClick={() => {
                       setDeleteBranch(false);
                       setNote(null);
