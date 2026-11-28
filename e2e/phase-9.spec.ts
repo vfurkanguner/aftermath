@@ -607,8 +607,10 @@ test("accounts-rpc-limits", async () => {
   const t = "accounts-rpc-limits";
   const { h, page, projectId, dataDir } = await setup();
   const outcomes: Record<string, string> = {};
+  // The app is relaunched below: refusals go to the live page.
+  let rpcPage = page;
   const expectRefused = async (label: string, tag: string, payload: unknown, reason?: string) => {
-    const exit = await rpcDetailed(page, tag, payload);
+    const exit = await rpcDetailed(rpcPage, tag, payload);
     outcomes[label] = exit.ok ? "accepted" : `${exit.tag}${exit.error?.reason === undefined ? "" : `:${String(exit.error.reason)}`}`;
     expect(exit.ok, `${label} was accepted`).toBe(false);
     if (reason !== undefined) expect(exit.ok ? null : exit.error?.reason, label).toBe(reason);
@@ -640,6 +642,7 @@ test("accounts-rpc-limits", async () => {
     db.close();
   }
   const third = await launch(h);
+  rpcPage = third.page;
   await expectRefused("thread-other-kind", "CreateThread", { projectId, agent: "claude", model: "haiku", permissionMode: "auto", title: "x", accountId: "other-kind" });
   await shot(third.page, t, "other-kind");
   evidence(t, { outcomes });
