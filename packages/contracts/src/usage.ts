@@ -58,9 +58,7 @@ export const UsageSummary = Schema.Struct({
   byProject: Schema.Array(
     Schema.Struct({ projectId: Schema.String, name: Schema.String, totals: UsageTotals }),
   ),
-  byModel: Schema.Array(
-    Schema.Struct({ agent: AgentId, model: BoundedName, totals: UsageTotals }),
-  ),
+  byModel: Schema.Array(Schema.Struct({ agent: AgentId, model: BoundedName, totals: UsageTotals })),
   /** At most `USAGE_TOP_THREADS`. */
   topThreads: Schema.Array(
     Schema.Struct({
@@ -72,7 +70,11 @@ export const UsageSummary = Schema.Struct({
     }),
   ),
   rateLimits: Schema.Array(RateLimitStatus),
-  /** Per account (phase 9), sorted as the other lists; `removed` accounts keep their history. */
+  /**
+   * Per account (phase 9), sorted as the other lists; `removed` accounts keep their history.
+   * Always unfiltered: with `accountId` set it still lists every account so they can be
+   * compared, so it does not reconcile with the filtered totals above.
+   */
   byAccount: Schema.Array(
     Schema.Struct({
       accountId: Schema.String,

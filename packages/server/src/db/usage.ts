@@ -34,7 +34,8 @@ type Row = Readonly<Record<string, unknown>>;
 const query = (text: string, params: ReadonlyArray<string | number | null>) =>
   Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe<Row>(text, params));
 
-const num = (v: unknown): number => (typeof v === "number" ? v : v === null || v === undefined ? 0 : Number(v));
+const num = (v: unknown): number =>
+  typeof v === "number" ? v : v === null || v === undefined ? 0 : Number(v);
 const numOrNull = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
 
 /** The raw sums a totals row carries, before the derived fields. */
@@ -62,7 +63,8 @@ export const toTotals = (raw: RawTotals): UsageTotals => ({
   cacheKnownInputTokens: raw.cacheKnownInputTokens,
   costUsd: raw.turns === 0 ? 0 : raw.turns === raw.unknownCostTurns ? null : (raw.costUsd ?? 0),
   unknownCostTurns: raw.unknownCostTurns,
-  cacheHitRatio: raw.cacheKnownInputTokens === 0 ? null : raw.cacheReadTokens / raw.cacheKnownInputTokens,
+  cacheHitRatio:
+    raw.cacheKnownInputTokens === 0 ? null : raw.cacheReadTokens / raw.cacheKnownInputTokens,
 });
 
 const TOTAL_KEYS = ["turns", "inp", "outp", "cread", "cknown", "cost", "unk"] as const;
@@ -151,7 +153,11 @@ export const tiles = (w: UsageWindows, accountId?: string) =>
       ],
     );
     const row = rows[0] ?? {};
-    return { today: readTotals(row, "d_"), last7: readTotals(row, "w_"), last30: readTotals(row, "m_") };
+    return {
+      today: readTotals(row, "d_"),
+      last7: readTotals(row, "w_"),
+      last30: readTotals(row, "m_"),
+    };
   }).pipe(Effect.orDie);
 
 /** One entry per day of `w`, oldest first; a day without usage has zero totals. */
@@ -183,7 +189,11 @@ export const byProject = (start: number, end: number, accountId?: string) =>
       [start, end, ...acct.params],
     );
     return rows
-      .map((row) => ({ projectId: String(row.projectId), name: String(row.name), totals: readTotals(row) }))
+      .map((row) => ({
+        projectId: String(row.projectId),
+        name: String(row.name),
+        totals: readTotals(row),
+      }))
       .sort(byCostThenTokens((r) => r.name || r.projectId));
   }).pipe(Effect.orDie);
 
@@ -203,7 +213,9 @@ export const byModel = (start: number, end: number, accountId?: string) =>
     const out = rows.flatMap((row) =>
       Option.match(decodeAgent(row.agent), {
         onNone: () => [],
-        onSome: (agent: AgentIdType) => [{ agent, model: String(row.model), totals: readTotals(row) }],
+        onSome: (agent: AgentIdType) => [
+          { agent, model: String(row.model), totals: readTotals(row) },
+        ],
       }),
     );
     return out.sort(byCostThenTokens((r) => r.model));
@@ -242,6 +254,8 @@ const decodeAccountKind = Schema.decodeUnknownOption(AccountKind);
  * One grouped read over `usage_turns` (turns are counted once: the totals count distinct turn
  * ids, so a multi-model turn, which has several `usage_models` rows, cannot be counted twice),
  * joined to `accounts` for name, kind and removed. A removed account keeps its row here, flagged.
+ * The covering account index is pinned (`INDEXED BY`): the server never runs ANALYZE, and without
+ * statistics the planner prefers `usage_turns_at`, which lacks `account_id` (a table lookup per turn).
  * Never filtered: the breakdown is how accounts compare, whichever one the rest is filtered to.
  */
 export const byAccount = (start: number, end: number) =>
@@ -249,7 +263,7 @@ export const byAccount = (start: number, end: number) =>
     const rows = yield* query(
       `SELECT g.*, a.name AS name, a.kind AS kind, a.removed_at IS NOT NULL AS removed FROM (
         SELECT u.account_id AS accountId, ${totalsColumns("")}
-        FROM usage_turns u WHERE u.at_ms >= ? AND u.at_ms < ?
+        FROM usage_turns u INDEXED BY usage_turns_account_at WHERE u.at_ms >= ? AND u.at_ms < ?
         GROUP BY u.account_id) g
       JOIN accounts a ON a.id = g.accountId`,
       [start, end],
@@ -317,8 +331,8 @@ const ACCOUNT_OF_THREAD = `SELECT account_id AS accountId FROM threads WHERE id 
 
 /**
  * Stores an observation, for the account of `threadId` (one indexed read in the same
- * transaction; the default account when none is given or found). A known `resets_at` is never overwritten with NULL (an observation may
- * omit it). A known `used_pct` is kept only for the same window: same status, no new reset
+ * transaction; the default account when none is given or found). A known `resets_at` is never
+ * overwritten with NULL (an observation may omit it). A known `used_pct` is kept only for the same window: same status, no new reset
  * time, and a stored reset time that has not passed; otherwise it becomes NULL, so a status
  * change never reads "Allowed · 100% used". True when the stored status, percent or reset time
  * changed, the row expired, or `observed_at` moved by `OBSERVED_REFRESH_MS` or more. Also drops
@@ -335,7 +349,8 @@ export const upsertRateLimit = (
     return yield* sql.withTransaction(
       Effect.gen(function* () {
         const owner = threadId === undefined ? [] : yield* query(ACCOUNT_OF_THREAD, [threadId]);
-        const accountId = typeof owner[0]?.accountId === "string" ? owner[0].accountId : DEFAULT_CLAUDE_ACCOUNT_ID;
+        const accountId =
+          typeof owner[0]?.accountId === "string" ? owner[0].accountId : DEFAULT_CLAUDE_ACCOUNT_ID;
         const before = yield* query(RATE_ROW, [accountId, signal.window]);
         yield* query(
           `INSERT INTO rate_limits (account_id, agent, "window", status, used_pct, resets_at, observed_at)
@@ -352,7 +367,15 @@ export const upsertRateLimit = (
             agent = excluded.agent,
             observed_at = excluded.observed_at`,
           // `null` binds as SQL NULL.
-          [accountId, agent, signal.window, signal.status, signal.usedPct, signal.resetsAt, observedAt],
+          [
+            accountId,
+            agent,
+            signal.window,
+            signal.status,
+            signal.usedPct,
+            signal.resetsAt,
+            observedAt,
+          ],
         );
         yield* query(`DELETE FROM rate_limits WHERE ${RATE_LIMIT_EXPIRED}`, []);
         const after = yield* query(RATE_ROW, [accountId, signal.window]);
@@ -363,7 +386,8 @@ export const upsertRateLimit = (
           old.status !== now.status ||
           numOrNull(old.usedPct) !== numOrNull(now.usedPct) ||
           old.resetsAt !== now.resetsAt ||
-          Date.parse(String(now.observedAt)) - Date.parse(String(old.observedAt)) >= OBSERVED_REFRESH_MS
+          Date.parse(String(now.observedAt)) - Date.parse(String(old.observedAt)) >=
+            OBSERVED_REFRESH_MS
         );
       }),
     );
@@ -381,7 +405,7 @@ export const rateLimits = (accountId?: string) =>
     const rows = yield* query(
       `SELECT agent, account_id AS accountId, "window" AS window, status,
         used_pct AS usedPct, resets_at AS resetsAt, observed_at AS observedAt
-      FROM rate_limits WHERE NOT (${RATE_LIMIT_EXPIRED})${acct.sql} ORDER BY account_id, agent, "window"`,
+      FROM rate_limits WHERE NOT (${RATE_LIMIT_EXPIRED})${acct.sql} ORDER BY agent, "window", account_id`,
       [...acct.params],
     );
     return rows.flatMap((row): RateLimitStatus[] => {
@@ -398,7 +422,12 @@ export const rateLimits = (accountId?: string) =>
  * whole summary. An append landing between two reads publishes a change, which recomputes the
  * summary, so a watcher always converges on a consistent one.
  */
-export const summaryRows = (w: UsageWindows, range: UsageRange, topLimit: number, accountId?: string) =>
+export const summaryRows = (
+  w: UsageWindows,
+  range: UsageRange,
+  topLimit: number,
+  accountId?: string,
+) =>
   Effect.gen(function* () {
     const [start, end] = rangeBounds(w, range);
     return yield* Effect.all({
@@ -463,4 +492,5 @@ export const backfillSkipChunk = () =>
     );
   }).pipe(Effect.orDie);
 
-export const backfillCleanup = () => query(USAGE_BACKFILL_CLEANUP, []).pipe(Effect.asVoid, Effect.orDie);
+export const backfillCleanup = () =>
+  query(USAGE_BACKFILL_CLEANUP, []).pipe(Effect.asVoid, Effect.orDie);

@@ -63,7 +63,10 @@ export interface UsageServiceShape {
   /** Completes when the back-fill is done (at once when there was none). */
   readonly ready: Effect.Effect<void>;
   /** The snapshot the next turn of `sessionId` differences against; null when none. */
-  readonly baselineFor: (threadId: string, sessionId: string) => Effect.Effect<UsageSnapshot | null>;
+  readonly baselineFor: (
+    threadId: string,
+    sessionId: string,
+  ) => Effect.Effect<UsageSnapshot | null>;
   /** Diagnostics: open `watch` streams, a count only. */
   readonly stats: () => { readonly watchers: number };
 }
@@ -108,7 +111,8 @@ export const usageServiceLayer = Layer.effect(
           const exit = yield* Effect.exit(Usage.backfillStep().pipe(withDb));
           if (Exit.isSuccess(exit)) return exit.value;
           if (Cause.hasInterruptsOnly(exit.cause)) return yield* Effect.failCause(exit.cause);
-          if (attempt < BACKFILL_ATTEMPTS) yield* Effect.sleep(Duration.millis(BACKFILL_RETRY_MS * attempt));
+          if (attempt < BACKFILL_ATTEMPTS)
+            yield* Effect.sleep(Duration.millis(BACKFILL_RETRY_MS * attempt));
         }
         skipped += yield* Usage.backfillSkipChunk().pipe(withDb);
         return yield* Usage.backfillPending().pipe(withDb);
@@ -121,7 +125,10 @@ export const usageServiceLayer = Layer.effect(
           // Always yield to the event loop between chunks (appends, socket I/O).
           if (more) yield* Effect.sleep(Duration.millis(BACKFILL_PAUSE_MS));
         }
-        yield* Usage.backfillCleanup().pipe(withDb, Effect.catchCause(() => Effect.void));
+        yield* Usage.backfillCleanup().pipe(
+          withDb,
+          Effect.catchCause(() => Effect.void),
+        );
         const elapsed = Math.round(performance.now() - started);
         yield* finish(
           skipped === 0
@@ -195,7 +202,10 @@ export const usageServiceLayer = Layer.effect(
             Effect.andThen(PubSub.takeUpTo(subscription, CHANGE_CAPACITY)),
             Effect.andThen(summary(tz, endDay, range, accountId)),
           );
-          return Stream.concat(Stream.fromEffect(summary(tz, endDay, range, accountId)), Stream.fromEffectRepeat(sample));
+          return Stream.concat(
+            Stream.fromEffect(summary(tz, endDay, range, accountId)),
+            Stream.fromEffectRepeat(sample),
+          );
         }),
       );
 
