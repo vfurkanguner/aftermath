@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { loadavg } from "node:os";
 import { expect, type Page } from "@playwright/test";
 import { launchApp, type LaunchHooks, type Launched } from "./launch";
@@ -234,11 +234,11 @@ export async function expectProbeHidden(
   }));
   const pid = launched.app.process().pid!;
   const listed = onScreenWindowsOf(pid);
-  const applicationType = applicationTypeOf(pid);
+  const applicationType = await registeredApplicationType(pid);
   expect(visible, "the probe's window is visible").toBe(false);
   expect(listed.onscreen, "the probe has an on-screen window").toBe(0);
   expect(dockVisible, "the probe shows a Dock icon").toBe(false);
-  expect(applicationType, "the probe is a foreground (Dock) app").not.toBe(FOREGROUND_APP);
+  expect(HIDDEN_APP_TYPES, `the probe's LaunchServices type is ${applicationType}`).toContain(applicationType);
   return { visible, ...listed, dockVisible, applicationType };
 }
 
@@ -260,6 +260,71 @@ export function applicationTypeOf(pid: number): string {
   if (asn === undefined) return "none";
   const out = execFileSync(LSAPPINFO, ["info", "-only", "ApplicationType", asn], { encoding: "utf8" });
   return /"ApplicationType"="([^"]*)"/.exec(out)?.[1] ?? "none";
+}
+
+/** LaunchServices types without a Dock tile: the accessory policy (UIElement) or background-only. */
+export const HIDDEN_APP_TYPES = ["UIElement", "BackgroundOnly"];
+const REGISTER_TIMEOUT_MS = 5_000;
+const REGISTER_POLL_MS = 50;
+
+/** `applicationTypeOf`, retried until LaunchServices has registered the pid (`none` until then). */
+export async function registeredApplicationType(pid: number, ms = REGISTER_TIMEOUT_MS): Promise<string> {
+  const t0 = Date.now();
+  for (;;) {
+    const type = applicationTypeOf(pid);
+    if (type !== "none" || Date.now() - t0 > ms) return type;
+    await new Promise((r) => setTimeout(r, REGISTER_POLL_MS));
+  }
+}
+
+const execFileAsync = (file: string, args: string[]): Promise<string> =>
+  new Promise((resolve) => {
+    execFile(file, args, { encoding: "utf8" }, (_error, stdout) => resolve(String(stdout ?? "")));
+  });
+
+export type LaunchServicesSample = { at: number; front: number | null; probeTypes: string[] };
+
+/**
+ * Samples LaunchServices about every `everyMs` from before a launch until `stop()`: the frontmost
+ * app's pid, and the type of every running process of `binary` (so a Dock tile or activation that
+ * happened before any app JavaScript ran is caught, not only the state after settling). Async,
+ * so Playwright's launch in the same process keeps running.
+ */
+export function sampleLaunchServices(binary: string, everyMs = REGISTER_POLL_MS): { stop: () => Promise<LaunchServicesSample[]> } {
+  const samples: LaunchServicesSample[] = [];
+  let running = true;
+  const loop = (async () => {
+    while (running) {
+      const t = Date.now();
+      const front = await execFileAsync(LSAPPINFO, ["front"]);
+      const frontInfo = front.trim() === "" ? "" : await execFileAsync(LSAPPINFO, ["info", "-only", "pid", front.trim()]);
+      const frontPid = Number(/"pid"=(\d+)/.exec(frontInfo)?.[1]);
+      const ps = await execFileAsync(PS, ["-axww", "-o", "pid=,command="]);
+      const pids = ps
+        .split("\n")
+        .map((l) => /^\s*(\d+)\s+(.*)$/.exec(l))
+        .filter((m): m is RegExpExecArray => m !== null && m[2]!.startsWith(binary) && !m[2]!.includes("--type="))
+        .map((m) => Number(m[1]));
+      const probeTypes: string[] = [];
+      for (const pid of pids) {
+        const asn = (await execFileAsync(LSAPPINFO, ["find", `pid=${pid}`])).trim().split(/\s+/)[0] ?? "";
+        if (!asn.startsWith("ASN:")) continue;
+        const info = await execFileAsync(LSAPPINFO, ["info", "-only", "ApplicationType", asn]);
+        probeTypes.push(/"ApplicationType"="([^"]*)"/.exec(info)?.[1] ?? "none");
+      }
+      samples.push({ at: t, front: Number.isInteger(frontPid) && frontPid > 0 ? frontPid : null, probeTypes });
+      const wait = everyMs - (Date.now() - t);
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    }
+  })();
+  // Idempotent: a second stop() returns the same samples.
+  return {
+    stop: async () => {
+      running = false;
+      await loop;
+      return samples;
+    },
+  };
 }
 
 /** The pid of the frontmost (active) app, from LaunchServices. */
@@ -284,19 +349,31 @@ export type MachineLoad = {
   otherE2eRuns: number;
   packageBuilds: number;
   otherElectronApps: number;
-  /** The busiest processes by %CPU, by executable NAME only (`ps -c`), never a path or argument. */
-  topCpu: { name: string; cpuPct: number }[];
+  /**
+   * The busiest processes by %CPU, each only as `ours` (this project's tools: Aftermath, Electron,
+   * node, claude, vp) or `other`: no foreign process name ever lands in a committed artifact.
+   */
+  topCpu: { owner: "ours" | "other"; cpuPct: number }[];
+  /** Total %CPU of all processes (100 = one core), and the share of it that is `other`. */
+  totalCpuPct: number;
+  otherCpuPct: number;
 };
 const TOP_CPU_COUNT = 3;
+const OUR_PROCESS = /^(Aftermath|Electron|node|claude|vp)\b/;
 
-const topCpu = (): { name: string; cpuPct: number }[] =>
-  execFileSync(PS, ["-Aceo", "pcpu=,comm="], { encoding: "utf8", env: PS_ENV, maxBuffer: PS_MAX_BUFFER })
+function cpuSample(): Pick<MachineLoad, "topCpu" | "totalCpuPct" | "otherCpuPct"> {
+  const rows = execFileSync(PS, ["-Aceo", "pcpu=,comm="], { encoding: "utf8", env: PS_ENV, maxBuffer: PS_MAX_BUFFER })
     .split("\n")
     .map((line) => /^\s*([\d.]+)\s+(.+)$/.exec(line))
     .filter((m): m is RegExpExecArray => m !== null)
-    .map((m) => ({ name: m[2]!.trim(), cpuPct: Number(m[1]) }))
-    .sort((a, b) => b.cpuPct - a.cpuPct)
-    .slice(0, TOP_CPU_COUNT);
+    .map((m) => ({ owner: OUR_PROCESS.test(m[2]!.trim()) ? ("ours" as const) : ("other" as const), cpuPct: Number(m[1]) }));
+  const round = (v: number) => Math.round(v * 10) / 10;
+  return {
+    topCpu: [...rows].sort((a, b) => b.cpuPct - a.cpuPct).slice(0, TOP_CPU_COUNT),
+    totalCpuPct: round(rows.reduce((t, r) => t + r.cpuPct, 0)),
+    otherCpuPct: round(rows.filter((r) => r.owner === "other").reduce((t, r) => t + r.cpuPct, 0)),
+  };
+}
 const E2E_RUN = /node .*e2e\/run\.mjs/;
 const PACKAGE_BUILD = /scripts\/package\.mjs|electron-builder|vp run (package|build)/;
 const ELECTRON_MAIN = /\.app\/Contents\/MacOS\/[^/]+$|\.app\/Contents\/MacOS\/\S+ /;
@@ -328,7 +405,7 @@ export function machineLoad(): MachineLoad {
     otherE2eRuns: others.filter((r) => E2E_RUN.test(r.command)).length,
     packageBuilds: others.filter((r) => PACKAGE_BUILD.test(r.command)).length,
     otherElectronApps: others.filter((r) => ELECTRON_MAIN.test(r.command) && !/--type=/.test(r.command) && /Electron|Aftermath/.test(r.command)).length,
-    topCpu: topCpu(),
+    ...cpuSample(),
   };
 }
 

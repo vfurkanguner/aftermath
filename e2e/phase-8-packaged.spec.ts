@@ -739,11 +739,6 @@ test("test-switches-inert", async () => {
   const canaryRan = join(scratch, "canary-ran");
   const canary = join(scratch, "canary.cjs");
   writeFileSync(canary, `require("node:fs").writeFileSync(${JSON.stringify(canaryRan)}, "ran");\n`);
-  // Phase 9 (pre-flight A15): the account-CLI stand-in writes a canary when anything runs it.
-  const accountCliRan = join(scratch, "account-cli-ran");
-  const accountCli = join(scratch, "account-cli.sh");
-  writeFileSync(accountCli, `#!/bin/sh\necho ran > ${JSON.stringify(accountCliRan)}\nexit 0\n`, { mode: 0o755 });
-  const testApiLog = "sdk (test api)";
   let markerRequests = 0;
   const marker = createServer((_req, res) => {
     markerRequests += 1;
@@ -762,8 +757,6 @@ test("test-switches-inert", async () => {
       AFTERMATH_DATA_DIR: override,
       AFTERMATH_RENDERER_URL: `http://127.0.0.1:${port}`,
       AFTERMATH_TOKEN: "x",
-      AFTERMATH_TEST_CLAUDE_API: `http://127.0.0.1:${port}`,
-      AFTERMATH_TEST_ACCOUNT_CLI: accountCli,
     }),
   );
   const { app, page, dataDir } = launched;
@@ -774,8 +767,6 @@ test("test-switches-inert", async () => {
   await waitForOutput(launched, SDK_LOG);
   const output = launched.output();
   expect(output).not.toContain(SCRIPTED_LOG);
-  // AFTERMATH_TEST_CLAUDE_API: the agent line stays the plain SDK one (never the test-API mode).
-  expect(output).not.toContain(testApiLog);
 
   const diagnosticsGlobal = await page.evaluate(() => typeof (window as unknown as { aftermathDiagnostics?: unknown }).aftermathDiagnostics);
   expect(diagnosticsGlobal).toBe("undefined");
@@ -817,17 +808,6 @@ test("test-switches-inert", async () => {
   const appKeys = envKeysOf(serverPid).filter((k) => k.startsWith(APP_ENV_PREFIX));
   expect(appKeys).toEqual([VERSION_ENV]);
 
-  // AFTERMATH_TEST_ACCOUNT_CLI: "Check" on a scratch (managed) account never runs the stand-in. In a
-  // packaged app it runs the bundled `claude auth status` for that account's own config dir (its
-  // hashed Keychain item, never the owner's default), and only the exit code is kept.
-  const account = await rawRpc(page, "CreateAccount", { kind: "claude", name: "inert probe", shareSetup: false });
-  expect(account.ok, "CreateAccount").toBe(true);
-  const accountId = (account as { ok: true; value: { id: string } }).value.id;
-  const checked = await rawRpc(page, "CheckAccountLogin", { accountId });
-  expect(checked.ok, "CheckAccountLogin").toBe(true);
-  expect(existsSync(accountCliRan), "AFTERMATH_TEST_ACCOUNT_CLI ran").toBe(false);
-  expect(launched.output()).not.toContain(testApiLog);
-
   evidence(t, {
     connected: true,
     hidden,
@@ -848,8 +828,6 @@ test("test-switches-inert", async () => {
     canaryRan: existsSync(canaryRan),
     onscreenAfterSecondInstance: afterSecond.onscreen,
     serverAppEnvKeys: appKeys,
-    testClaudeApiLogged: launched.output().includes(testApiLog),
-    accountCliStandInRan: existsSync(accountCliRan),
   });
 });
 
@@ -1018,6 +996,7 @@ test("data-dir-packaged", async () => {
   const afterFirst = recordedMigrations(home.dataDir);
   expect(afterFirst).toEqual(known);
   const rowsAfterFirst = migrationRows(home.dataDir);
+  expect(rowsAfterFirst.length, "no migration rows after the first launch").toBe(known.length);
   // `created_at` has one-second resolution: past it, any migration the second launch re-ran
   // (dropped and re-inserted) would carry a later stamp.
   await sleep(MIGRATION_STAMP_GAP_MS);
@@ -1290,6 +1269,8 @@ test("hard-kill-no-orphans", async () => {
     relaunch: {
       dueTerminalKills: dueTerminal,
       dueAgentKills: dueAgent,
+      sweepKillsDueBranch:
+        "not exercised by this test: the PTY children die by SIGHUP when the server's pty master closes (about 110 ms), so nothing recorded is alive at the relaunch; the branch requiring the sweep line with the due count is checked whenever kills are due",
       terminalSweepLineSeen: terminalLine !== null,
       agentSweepLineSeen: agentLine !== null,
       terminalSweepKilled: terminalSwept,

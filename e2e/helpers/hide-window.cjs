@@ -89,6 +89,8 @@ class HiddenBrowserWindow extends Original {
       exitedBeforeWindow = true;
       report();
       process.kill(process.pid, "SIGKILL");
+      // Never reached; if it ever were, no native window may follow.
+      throw new Error("hide-window: the proof stage must not construct a window");
     }
     report();
     super({

@@ -73,9 +73,26 @@ async function onScreen(pid: number): Promise<{ windows: number; onscreen: numbe
   return onScreenWindowsOf(pid);
 }
 async function appType(pid: number): Promise<string> {
-  const { applicationTypeOf } = await import("./packaged");
-  return applicationTypeOf(pid);
+  const { registeredApplicationType } = await import("./packaged");
+  return registeredApplicationType(pid);
 }
+const HIDDEN_TYPES = ["UIElement", "BackgroundOnly"];
+async function lsSampler(): Promise<{ stop: () => Promise<{ at: number; front: number | null; probeTypes: string[] }[]> }> {
+  const { sampleLaunchServices } = await import("./packaged");
+  return sampleLaunchServices(PROBE_BINARY);
+}
+/** Throws unless every sample kept the frontmost app and showed no Dock (Foreground) probe process. */
+function judgeSamples(stage: string, frontBefore: number | null, samples: { front: number | null; probeTypes: string[] }[], probePid: number | null): void {
+  if (samples.length < 2) throw new Error(`hiding proof: ${stage}: too few LaunchServices samples (${samples.length})`);
+  const bad = samples.filter(
+    (s) => s.probeTypes.some((t) => t === "Foreground") || s.front !== frontBefore || (probePid !== null && s.front === probePid),
+  );
+  if (bad.length > 0) {
+    throw new Error(`hiding proof: ${stage}: Dock tile or activation seen in ${bad.length}/${samples.length} samples (${JSON.stringify(bad.slice(0, 3))})`);
+  }
+  lsEvidence[stage] = { samples: samples.length, dockOrActivation: 0 };
+}
+const lsEvidence: Record<string, { samples: number; dockOrActivation: number }> = {};
 async function frontmost(): Promise<number | null> {
   const { frontmostPid } = await import("./packaged");
   return frontmostPid();
@@ -168,7 +185,15 @@ export async function proveProbeHiding(): Promise<HidingProof> {
     }
     const exitHome = join(scratch, "exit-home");
     mkdirSync(exitHome, { recursive: true });
-    const beforeWindow = await exitBeforeWindowCheck(exitHome, scratch);
+    const frontBefore1b = await frontmost();
+    const sampler1b = await lsSampler();
+    let beforeWindow: Awaited<ReturnType<typeof exitBeforeWindowCheck>>;
+    let samples1b: { front: number | null; probeTypes: string[] }[];
+    try {
+      beforeWindow = await exitBeforeWindowCheck(exitHome, scratch);
+    } finally {
+      samples1b = await sampler1b.stop();
+    }
     const b = beforeWindow.report;
     if (
       !b.installed ||
@@ -180,15 +205,23 @@ export async function proveProbeHiding(): Promise<HidingProof> {
     ) {
       throw new Error(`hiding proof: the exit-before-window stage failed (${JSON.stringify(beforeWindow)}); no real launch made`);
     }
+    judgeSamples("the exit-before-window stage", frontBefore1b, samples1b, null);
 
     const home = join(scratch, "home");
     mkdirSync(home, { recursive: true });
     const frontBefore = await frontmost();
+    if (frontBefore === null) throw new Error("hiding proof: no frontmost app to compare against");
+    // From before the spawn until after the settle, about every 50 ms: a Dock tile or an
+    // activation at any moment (even before any app JavaScript ran) fails the proof.
+    const sampler = await lsSampler();
     const app = await _electron.launch({
       executablePath: PROBE_BINARY,
       args: [],
       env: { ...(process.env as Record<string, string>), HOME: home },
       timeout: WINDOW_TIMEOUT_MS,
+    }).catch(async (error: unknown) => {
+      await sampler.stop();
+      throw error;
     });
     try {
       await app.firstWindow({ timeout: WINDOW_TIMEOUT_MS });
@@ -236,11 +269,13 @@ export async function proveProbeHiding(): Promise<HidingProof> {
           s.requested > 0 &&
           s.onscreen === 0 &&
           !s.dockVisible &&
-          s.applicationType !== "Foreground" &&
+          HIDDEN_TYPES.includes(s.applicationType) &&
           s.front === frontBefore &&
           s.front !== pid,
       );
+      const samples = await sampler.stop();
       if (!ok) throw new Error(`hiding proof: the launch was not hidden (${JSON.stringify({ frontBefore, first, settled })})`);
+      judgeSamples("the real launch", frontBefore, samples, pid);
       const proof: HidingProof = {
         probeAsarSha256,
         provenAt: new Date().toISOString(),
@@ -256,7 +291,7 @@ export async function proveProbeHiding(): Promise<HidingProof> {
             guarded,
             beforeWindow,
             dock: { visible: settled.dockVisible, applicationType: settled.applicationType },
-            frontmostUnchanged: true,
+            frontmostUnchanged: true, launchServicesSampling: lsEvidence,
             notification,
           },
           null,
@@ -265,6 +300,7 @@ export async function proveProbeHiding(): Promise<HidingProof> {
       );
       return proof;
     } finally {
+      await sampler.stop();
       await app.close().catch(() => undefined);
     }
   } finally {
