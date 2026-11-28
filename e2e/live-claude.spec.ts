@@ -1,10 +1,14 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { test, expect } from "@playwright/test";
+import { test, expect, type Page } from "@playwright/test";
 import { launchApp, type Launched } from "./helpers/launch";
+import { makeLiveHome, type LiveHome } from "./helpers/live-home";
+import { descendantsOf, envKeysOf, killSurvivors, psAll, stillAlive, waitGone, type PsRow } from "./helpers/packaged";
+import { PACKAGED_DATA_SUBPATH } from "./helpers/target";
 import { threadFacts } from "./helpers/observe";
-import { addProject, makeGitRepo, send } from "./helpers/project";
+import { addProject, makeGitRepo, send, serverPid } from "./helpers/project";
 import { media } from "./helpers/media";
 import { appGitEnv, card, cardDetail, dragCard, makeBoardRepo, openBoardViaKey, rpcCard, workspace } from "./helpers/board";
 import { createReporter } from "./helpers/report";
@@ -22,8 +26,30 @@ const OUTSIDE_FILE = "aftermath-live-outside.txt";
 /** Owner rules that would let Claude write outside unasked: the guard must still prompt. */
 const OWNER_ALLOW_RULES = ["Write", "Write(../**)", "Edit(../**)"];
 
+/** Every live turn uses this model (the cheapest the picker offers). */
+const CHEAPEST_MODEL_LABEL = "Haiku";
+/** After a hard kill of the main, nothing the claude child started may be alive within this. */
+const LIVE_ORPHAN_WAIT_MS = 10_000;
+const LIVE_ORPHAN_POLL_MS = 100;
+const PROCESS_WAIT_MS = 120_000;
+const SAMPLE_POLL_MS = 150;
+const APPROVE_POLL_MS = 400;
+/** The SDK's `claude` child: the binary is named `claude` (not `claude-*` helpers or paths that merely contain it). */
+const CLAUDE_CHILD = /(?:^|\/)claude(?:\s|$)/;
+const SLEEP_COMMAND = /(?:^|[\s/])sleep 120(?:\s|$)/;
+/** The server's own log line for one stale-resume retry (chat-service). */
+const RESUME_RETRY_LOG = /resume session not found; retrying with a fresh session/g;
+const AGENT_SWEEP_LOG = /agent sweep killed (\d+) recorded leftover/;
+const CANARY_ENV = "AFTERMATH_LIVE_CANARY";
+
 let current: Launched | undefined;
 let repoParent: string | undefined;
+/** The packaged app's `HOME`: symlinks to the owner's Claude login, nothing copied. */
+let liveHome: LiveHome | undefined;
+/** Every app a test launched (a relaunch keeps the first one's record for cleanup). */
+let launches: Launched[] = [];
+/** Processes a test recorded; any still alive at the end are killed, never left behind. */
+let watchedProcs: PsRow[] = [];
 
 // oxlint-disable-next-line no-empty-pattern
 test.afterEach(async ({}, info) => {
@@ -32,21 +58,92 @@ test.afterEach(async ({}, info) => {
   }
   record(info.title, info.status ?? "unknown", info.duration);
   try {
-    await current?.cleanup();
+    for (const l of launches) await l.cleanup();
   } finally {
+    killSurvivors(watchedProcs);
+    liveHome?.cleanup();
     if (repoParent) rmSync(repoParent, { recursive: true, force: true });
     current = undefined;
     repoParent = undefined;
+    liveHome = undefined;
+    launches = [];
+    watchedProcs = [];
   }
 });
 test.afterAll(() => writeReport());
 
-async function liveChat(): Promise<{ launched: Launched; repo: string }> {
-  current = await launchApp();
+/**
+ * The packaged probe on the live `HOME`, whatever the run's target is. The data dir is the one
+ * below that HOME, so a relaunch on `liveHome` sees the same database.
+ */
+async function launchLive(env: Record<string, string> = {}): Promise<Launched> {
+  liveHome ??= makeLiveHome();
+  const launched = await launchApp(env, { dataDir: join(liveHome.home, PACKAGED_DATA_SUBPATH), target: "packaged" });
+  launches.push(launched);
+  current = launched;
+  return launched;
+}
+
+/** Draft threads only: picks the cheapest model the picker offers. */
+async function pickCheapestModel(page: Page): Promise<void> {
+  await page.getByTestId("model-picker").click();
+  await page.getByRole("option", { name: CHEAPEST_MODEL_LABEL, exact: true }).click();
+  await expect(page.getByTestId("model-picker")).toContainText(CHEAPEST_MODEL_LABEL);
+}
+
+/**
+ * Approves every tool approval card that shows up (the turns here run the owner's own Bash
+ * command), until stopped. Returns how many it approved.
+ */
+function autoApprove(page: Page): () => number {
+  let approved = 0;
+  let stopped = false;
+  void (async () => {
+    while (!stopped) {
+      const button = page.getByTestId("approval-approve").first();
+      if (await button.isVisible().catch(() => false)) {
+        await button.click({ timeout: 2_000 }).then(
+          () => (approved += 1),
+          () => undefined,
+        );
+      }
+      await new Promise((r) => setTimeout(r, APPROVE_POLL_MS));
+    }
+  })();
+  return () => {
+    stopped = true;
+    return approved;
+  };
+}
+
+async function liveChat(env: Record<string, string> = {}): Promise<{ launched: Launched; repo: string }> {
+  const launched = await launchLive(env);
   const repo = makeGitRepo();
   repoParent = dirname(repo);
-  await addProject(current, repo);
-  return { launched: current, repo };
+  await addProject(launched, repo);
+  await pickCheapestModel(launched.page);
+  return { launched, repo };
+}
+
+/** The first `claude` descendant of the server, and the server's whole subtree at that moment. */
+const claudeOf = (server: number): { claude: PsRow; tree: PsRow[] } | undefined => {
+  const rows = psAll();
+  const claude = descendantsOf(server, rows).find((r) => CLAUDE_CHILD.test(r.command));
+  return claude === undefined ? undefined : { claude, tree: [claude, ...descendantsOf(claude.pid, rows)] };
+};
+
+/** Polls until `claudeOf` finds a claude child; a `check` that must hold of the tree can narrow it. */
+async function waitForClaude(
+  server: number,
+  check: (tree: PsRow[]) => boolean = () => true,
+): Promise<{ claude: PsRow; tree: PsRow[] }> {
+  const t0 = Date.now();
+  for (;;) {
+    const found = claudeOf(server);
+    if (found !== undefined && check(found.tree)) return found;
+    if (Date.now() - t0 > PROCESS_WAIT_MS) throw new Error("no claude child of the server appeared in time");
+    await new Promise((r) => setTimeout(r, SAMPLE_POLL_MS));
+  }
 }
 
 const lastTurnState = (launched: Launched) =>
@@ -323,9 +420,9 @@ test("live-card-run", async () => {
   const title = "Create hello.txt containing the word hi";
   const repo = makeBoardRepo();
   repoParent = dirname(repo);
-  current = await launchApp(appGitEnv());
-  await addProject(current, repo);
-  const { page } = current;
+  const launched = await launchLive(appGitEnv());
+  await addProject(launched, repo);
+  const { page } = launched;
   const projectId = (await workspace(page)).projects[0]!.project.id;
   await openBoardViaKey(page, projectId);
   // The cheapest model: the card is created with it, then dragged by the owner's own pointer.
@@ -349,4 +446,163 @@ test("live-card-run", async () => {
   expect(detail.card.model).toBe("haiku");
   expect(inWorktree).toBe(true);
   expect(inRoot).toBe(false);
+});
+
+/*
+ * Phase 8, in the packaged app. The stored session is replaced with one that does not exist: the
+ * server must retry once with a fresh session and the turn must still complete, with no failure
+ * shown.
+ */
+test("live-stale-resume", async () => {
+  test.setTimeout(LIVE_TEST_TIMEOUT_MS * 2);
+  const { launched } = await liveChat();
+  await send(launched.page, "Reply with exactly: first");
+  await expect(launched.page.locator("[data-turn-state]").last()).toHaveAttribute("data-turn-state", "completed", {
+    timeout: REPLY_TIMEOUT_MS,
+  });
+  const threadId = (await launched.page.getByTestId("thread-row").first().getAttribute("data-thread-id")) ?? "";
+  const storedBefore = threadFacts(launched.dataDir, threadId).agentSessionId;
+  expect(storedBefore).not.toBeNull();
+  // The app is closed before its database is rewritten.
+  await launched.cleanup();
+  const bogus = randomUUID();
+  const db = new DatabaseSync(join(launched.dataDir, "aftermath.db"));
+  try {
+    db.prepare("UPDATE threads SET agent_session_id = ? WHERE id = ?").run(bogus, threadId);
+  } finally {
+    db.close();
+  }
+
+  const again = await launchLive();
+  await again.page.getByTestId("thread-row").first().click();
+  await send(again.page, "Reply with exactly: again");
+  const reply = again.page.getByTestId("message-assistant").last();
+  await expect(reply).toContainText("again", { timeout: REPLY_TIMEOUT_MS });
+  await expect(again.page.locator("[data-turn-state]").last()).toHaveAttribute("data-turn-state", "completed", {
+    timeout: REPLY_TIMEOUT_MS,
+  });
+  const retries = (again.output().match(RESUME_RETRY_LOG) ?? []).length;
+  const failedTurnsShown = await again.page.locator('[data-turn-state="failed"]').count();
+  const facts = threadFacts(again.dataDir, threadId);
+  evidence("live-stale-resume", {
+    storedSessionBeforeRewrite: storedBefore !== null,
+    replyContainsAgain: ((await reply.textContent()) ?? "").includes("again"),
+    turnState: await lastTurnState(again),
+    resumeNotFoundRetries: retries,
+    failedTurnsShown,
+    turnFailedEvents: facts.eventTypes["turn-failed"] ?? 0,
+    sessionAfterIsNotTheBogusOne: facts.agentSessionId !== null && facts.agentSessionId !== bogus,
+  });
+  await screenshot(again.page, "live-stale-resume", "retried");
+  expect(retries).toBe(1);
+  expect(failedTurnsShown).toBe(0);
+  expect(facts.eventTypes["turn-failed"] ?? 0).toBe(0);
+});
+
+/*
+ * The packaged app strips every AFTERMATH_* variable before the server and claude child start.
+ * The canary is set on the app, and Claude's own Bash tool counts what it can see.
+ */
+test("live-env-filter", async () => {
+  test.setTimeout(LIVE_TEST_TIMEOUT_MS);
+  const { launched } = await liveChat({ [CANARY_ENV]: "1" });
+  const { page } = launched;
+  const server = await serverPid(page);
+  let keys: string[] | undefined;
+  let claudePid: number | undefined;
+  let sampling = true;
+  const sampler = (async () => {
+    while (sampling && keys === undefined) {
+      const found = claudeOf(server);
+      if (found !== undefined) {
+        try {
+          keys = envKeysOf(found.claude.pid);
+          claudePid = found.claude.pid;
+        } catch {
+          // the child ended between the listing and the read: try again
+        }
+      }
+      await new Promise((r) => setTimeout(r, SAMPLE_POLL_MS));
+    }
+  })();
+  const stopApproving = autoApprove(page);
+  try {
+    await send(
+      page,
+      "Use your Bash tool to run exactly: env | grep -c '^AFTERMATH_' || true\nThen reply with the number only.",
+    );
+    const reply = page.getByTestId("message-assistant").last();
+    await expect(page.locator("[data-turn-state]").last()).toHaveAttribute("data-turn-state", "completed", {
+      timeout: REPLY_TIMEOUT_MS,
+    });
+    const text = ((await reply.textContent()) ?? "").trim();
+    sampling = false;
+    await sampler;
+    const aftermathKeys = (keys ?? []).filter((k) => k.startsWith("AFTERMATH_"));
+    evidence("live-env-filter", {
+      canaryName: CANARY_ENV,
+      reply: text,
+      claudeChildSampled: keys !== undefined,
+      claudeChildEnvKeyCount: keys?.length ?? null,
+      claudeChildAftermathKeys: aftermathKeys,
+      approvalsGiven: stopApproving(),
+    });
+    await screenshot(page, "live-env-filter", "replied");
+    expect(text).toBe("0");
+    expect(keys, "the claude child's environment was never sampled").toBeDefined();
+    expect(aftermathKeys).toEqual([]);
+    expect(claudePid).toBeDefined();
+  } finally {
+    sampling = false;
+    stopApproving();
+  }
+});
+
+/*
+ * SIGKILL of the main while claude runs `sleep 120`: the server's pid-bound shutdown reaps the
+ * claude child and the sleep. If anything survives the test records which, proves the next
+ * launch's agent sweep kills them, and still fails.
+ */
+test("live-hard-kill-no-orphan", async () => {
+  test.setTimeout(LIVE_TEST_TIMEOUT_MS);
+  const { launched } = await liveChat();
+  const { page, app } = launched;
+  const server = await serverPid(page);
+  const mainPid = app.process().pid!;
+  const stopApproving = autoApprove(page);
+  let found: { claude: PsRow; tree: PsRow[] };
+  try {
+    await send(page, "Use your Bash tool to run exactly: sleep 120\nThen reply with: done");
+    found = await waitForClaude(server, (tree) => tree.some((r) => SLEEP_COMMAND.test(r.command)));
+  } finally {
+    stopApproving();
+  }
+  const serverRow = psAll().find((r) => r.pid === server);
+  watchedProcs = [...found.tree, ...(serverRow ? [serverRow] : [])];
+  await screenshot(page, "live-hard-kill-no-orphan", "sleeping");
+
+  const killedAt = Date.now();
+  process.kill(mainPid, "SIGKILL");
+  const reaped = await waitGone(found.tree, LIVE_ORPHAN_WAIT_MS, LIVE_ORPHAN_POLL_MS);
+  const survivors = reaped.survivors.map((r) => ({
+    role: r.pid === found.claude.pid ? "claude" : SLEEP_COMMAND.test(r.command) ? "sleep" : "claude-descendant",
+    pid: r.pid,
+    ppid: r.ppid,
+  }));
+
+  // The next launch on the same HOME sweeps what the dead server recorded (by pid + start time).
+  const relaunched = await launchLive();
+  const sweepKilled = Number(AGENT_SWEEP_LOG.exec(relaunched.output())?.[1] ?? 0);
+  const aliveAfterRelaunch = found.tree.filter(stillAlive).length;
+  evidence("live-hard-kill-no-orphan", {
+    watched: { claude: 1, descendants: found.tree.length - 1, sleep: found.tree.some((r) => SLEEP_COMMAND.test(r.command)) },
+    waitedMs: reaped.ms,
+    budgetMs: LIVE_ORPHAN_WAIT_MS,
+    msSinceKill: Date.now() - killedAt,
+    survivors,
+    relaunch: { agentSweepKilled: sweepKilled, recordedAliveAfter: aliveAfterRelaunch },
+  });
+  await screenshot(relaunched.page, "live-hard-kill-no-orphan", "relaunched");
+  expect(survivors, "processes outlived the hard kill").toEqual([]);
+  expect(aliveAfterRelaunch).toBe(0);
 });
