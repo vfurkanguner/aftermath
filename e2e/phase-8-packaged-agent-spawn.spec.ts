@@ -416,7 +416,13 @@ async function createSpawnAccount(page: Page, dataDir: string, port: number): Pr
  * holds the dummy helper; (c) the `security` shim is first on the PATH the app was launched with,
  * and executable. Any miss throws before a message is sent, so before any `claude` spawn.
  */
-function assertSafeToSpawn(env: Record<string, string>, root: string, dataDir: string, account: SpawnAccount, threadId: string): void {
+/** The first PATH entry of a live process (read locally, never recorded). */
+function pathHeadOf(pid: number): string | undefined {
+  const out = execFileSync("ps", ["-Eww", "-o", "command=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } });
+  return /(?:^| )PATH=([^: ]*)/.exec(out)?.[1];
+}
+
+function assertSafeToSpawn(env: Record<string, string>, root: string, dataDir: string, account: SpawnAccount, threadId: string, server: number): void {
   const db = new DatabaseSync(join(dataDir, DB_FILE), { readOnly: true });
   let row: { accountId: string } | undefined;
   try {
@@ -437,6 +443,8 @@ function assertSafeToSpawn(env: Record<string, string>, root: string, dataDir: s
   const shimDir = join(root, SHIM_DIR);
   if ((env.PATH ?? "").split(":")[0] !== shimDir) throw new Error("refusing to spawn: the security shim is not first on PATH");
   accessSync(join(shimDir, "security"), fsConstants.X_OK);
+  // Review M9: the server's LIVE PATH too, not only what the launch asked for.
+  if (pathHeadOf(server) !== shimDir) throw new Error("refusing to spawn: the security shim is not first on the server's live PATH");
 }
 
 /** Once a child exists: its env key NAMES carry the account's config dir and no credential key. */
@@ -510,7 +518,7 @@ test("agent-spawn-real-claude-resume", async () => {
   const { page } = second;
   const server = await serverPid(page);
   await openThread(page);
-  assertSafeToSpawn(env, root, dataDir, account, threadId);
+  assertSafeToSpawn(env, root, dataDir, account, threadId, server);
   const watch = watchRecord(dataDir);
   await send(page, "resume probe");
   // The adapter flagged resumeNotFound: the engine logs its one retry and shows the notice.
@@ -528,6 +536,7 @@ test("agent-spawn-real-claude-resume", async () => {
   expectDummyKeyRequest(hole.requests[0]!);
   const retry = await liveRecordedClaude(dataDir, server, new Set());
   const childEnvKeys = expectChildEnv(retry.pid);
+  expect(pathHeadOf(retry.pid), "the claude child's PATH does not start with the security shim").toBe(join(root, SHIM_DIR));
   await page.getByTestId("composer-stop").click();
   await gone(retry.pid);
   // Observed by the poll itself: how long after the child was gone the record dropped it.
@@ -538,7 +547,7 @@ test("agent-spawn-real-claude-resume", async () => {
 
   // A graceful quit with a live child: the server's graceful shutdown runs, the child and server go.
   const requestsBefore = hole.requests.length;
-  assertSafeToSpawn(env, root, dataDir, account, threadId);
+  assertSafeToSpawn(env, root, dataDir, account, threadId, server);
   await send(page, "graceful probe");
   await expect.poll(() => hole.requests.length, { timeout: CHILD_TIMEOUT_MS }).toBeGreaterThan(requestsBefore);
   for (const request of hole.requests) expectDummyKeyRequest(request);
