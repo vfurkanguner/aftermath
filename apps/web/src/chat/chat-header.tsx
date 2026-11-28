@@ -147,7 +147,10 @@ export const ChatHeader = memo(function ChatHeader({
   usage: UsageTotals | undefined;
 }) {
   // The thread's status is the refresh key: the branch re-reads when each turn ends.
-  const isWorktree = useThreadMeta(threadId)?.worktree !== undefined;
+  const meta = useThreadMeta(threadId);
+  const isWorktree = meta?.worktree !== undefined;
+  // A card chat can open before the workspace stream has its record: no root branch until it does.
+  const loadingThread = threadId !== null && meta === undefined;
   const head = useProjectHead(projectId, isWorktree ? threadId : null, `${threadId ?? ""}:${running}`);
   const branch = branchLabel(head);
   const showUsage = usage !== undefined && usage.turns > 0;
@@ -165,7 +168,11 @@ export const ChatHeader = memo(function ChatHeader({
           worktree
         </span>
       ) : null}
-      {branch !== null ? (
+      {loadingThread ? (
+        <span data-testid="chat-branch-loading" aria-hidden="true" className="shrink-0">
+          …
+        </span>
+      ) : branch !== null ? (
         <span data-testid="chat-branch" className="min-w-0 truncate">
           {branch}
         </span>

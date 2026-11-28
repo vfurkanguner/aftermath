@@ -30,6 +30,7 @@ export function ToastHost() {
               <button
                 type="button"
                 data-testid="start-toast-undo"
+                aria-label="Undo"
                 disabled={toast.phase === "undoing"}
                 onClick={() => void undoStartToast(toast.runId)}
                 className={cn(
@@ -37,7 +38,8 @@ export function ToastHost() {
                   "disabled:opacity-50",
                 )}
               >
-                {toast.secondsLeft > 0 ? `Undo (${toast.secondsLeft})` : "Undo"}
+                Undo
+                {toast.secondsLeft > 0 ? <span aria-hidden="true">{` (${toast.secondsLeft})`}</span> : null}
               </button>
             ) : null}
           </div>

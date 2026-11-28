@@ -359,10 +359,13 @@ export const openTerminal = (opts: {
  * for the project's root (drafts, boards, and every thread without a worktree; a terminal opened
  * for a thread resolves the same way on the server).
  */
-const workdirOfParams = (p: Exclude<DockPanelParams, { kind: "usage" }>): string | null => {
+const workdirOfParams = (p: Exclude<DockPanelParams, { kind: "usage" }>): string | null | undefined => {
   if (p.kind !== "thread" && !(p.kind === "terminal" && p.threadId !== undefined)) return null;
   const threadId = p.kind === "thread" ? p.threadId : (p.threadId as string);
-  return getThreadMeta(threadId)?.worktree === undefined ? null : threadId;
+  const meta = getThreadMeta(threadId);
+  // An unknown thread fails closed: `undefined` matches no workdir, so no terminal is reused.
+  if (meta === undefined) return undefined;
+  return meta.worktree === undefined ? null : threadId;
 };
 
 /**
@@ -403,6 +406,7 @@ export const terminalShortcut = (fallbackProjectId?: string): void => {
     return (
       q?.kind === "terminal" &&
       q.projectId === p.projectId &&
+      workdir !== undefined &&
       workdirOfParams(q) === workdir &&
       !isTerminalExited(panel.id)
     );
@@ -483,7 +487,19 @@ export const openThreadBesideBoard = (threadId: string, projectId: string): void
     addChatPanel(api, params);
     return;
   }
-  const known = cardChatGroups.get(projectId);
+  let known = cardChatGroups.get(projectId);
+  if (known === undefined || api.getGroup(known) === undefined) {
+    // After a restore: reuse the group a card chat of this project already sits in.
+    known = api.panels.find((panel) => {
+      const q = panelParams(panel);
+      return (
+        q?.kind === "thread" &&
+        q.projectId === projectId &&
+        getThreadMeta(q.threadId)?.worktree !== undefined &&
+        panel.group.id !== boardGroup.id
+      );
+    })?.group.id;
+  }
   const group = known === undefined ? undefined : api.getGroup(known);
   const base = {
     id: `${PANEL_ID_PREFIX}${crypto.randomUUID()}`,

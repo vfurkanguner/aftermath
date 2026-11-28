@@ -121,7 +121,7 @@ export const useProject = (projectId: string): Project | undefined =>
 export const useCardAwaitsApproval = (projectId: string): boolean =>
   use((s) =>
     (s.workspace?.projects.find((e) => e.project.id === projectId)?.threads ?? []).some(
-      (t) => t.worktree !== undefined && t.status === "awaiting-approval",
+      (t) => t.worktree !== undefined && t.worktree.cardId !== null && t.status === "awaiting-approval",
     ),
   );
 /** Whether any project exists: a boolean snapshot, so other workspace emits re-render nothing. */
