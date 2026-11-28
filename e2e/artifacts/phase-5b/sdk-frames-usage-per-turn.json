@@ -1,0 +1,21 @@
+{
+  "test": "sdk-frames-usage-per-turn",
+  "turnsSent": 4,
+  "usageRows": 4,
+  "distinctTurns": 4,
+  "perTurnCost": [
+    0.41,
+    0.5,
+    null,
+    0.15000000000000002
+  ],
+  "perTurnTokens": [
+    3920,
+    3900,
+    190,
+    500
+  ],
+  "dropTurnCostNull": true,
+  "dropTurnUsesMainLoopTokens": true,
+  "afterDropCostKnown": true
+}

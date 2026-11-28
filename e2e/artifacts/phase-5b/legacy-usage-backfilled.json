@@ -1,0 +1,11 @@
+{
+  "test": "legacy-usage-backfilled",
+  "fillerTurns": 20000,
+  "projectedRows": 20002,
+  "computingSeen": true,
+  "computingCleared": true,
+  "legacyCostNull": true,
+  "legacyCacheNull": true,
+  "tokens30d": 1800,
+  "turns30d": 2
+}
