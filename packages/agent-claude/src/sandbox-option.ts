@@ -31,7 +31,8 @@ export const sandboxPathShapeIssue = (
   if (!isAbsolute(path)) return "relative";
   // `.`/`..` segments, doubled separators and a trailing separator all change under normalize.
   if (normalize(path) !== path || (path !== ROOT && path.endsWith(ROOT))) return "not-normalised";
-  if (path.length > SANDBOX_PATH_MAX) return "too-long";
+  // Bytes, not UTF-16 units: the limit is about what reaches the CLI and the seatbelt profile.
+  if (Buffer.byteLength(path, "utf8") > SANDBOX_PATH_MAX) return "too-long";
   return null;
 };
 

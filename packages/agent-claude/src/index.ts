@@ -49,6 +49,9 @@ export {
 export {
   CONFIG_DIR_ENV,
   CREDENTIAL_ENV_KEYS,
+  ROUTING_ENV_KEYS,
+  ROUTING_ENV_PREFIXES,
+  isAccountStrippedEnvKey,
   FAKE_API_KEY,
   childEnvFor,
   claudeAccountRecipe,
@@ -313,8 +316,6 @@ export interface ClaudeAdapterOptions {
   readonly testApi?: TestApi;
   /** Where the turn's credential came from (the init frame), per turn. Never a stored event. */
   readonly onCredentialSource?: (signal: CredentialSource) => void;
-  /** Test-only (`replaySdkFrames`): the exact options handed to `query()`. */
-  readonly onOptions?: (options: Options) => void;
 }
 
 /**
@@ -479,7 +480,6 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
 
       let q: Query;
       try {
-        opts.onOptions?.(options);
         q = query({ prompt: promptFor(ctx.input, images), options });
       } catch (error) {
         return Stream.fail(classify(errorMessage(error)));
@@ -520,14 +520,16 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
           reportCredential(out.notOwnLogin);
           return false;
         }),
-        // An account or sandbox failure ends the turn at once: no more frames, the child goes
-        // (one attempt, nothing retried), and the stream fails with the same reason.
+        // An account or sandbox failure ends the turn at once: no more frames are pulled (one
+        // attempt, nothing retried). The child goes because ending the pull returns the SDK's
+        // message generator, whose `finally` runs its cleanup (the engine's own `takeUntil` stops
+        // at this `turn-failed`, so the error below is reached only by a consumer that keeps
+        // pulling); `onExit` also aborts once a reason failure was seen.
         Stream.takeUntil((event) => event.type === "turn-failed" && event.reason !== undefined),
         Stream.concat(
           Stream.suspend(() => {
             const reason = state.failedWith;
             if (reason === null) return Stream.empty;
-            if (!abort.signal.aborted) abort.abort();
             return Stream.fail(
               new AgentError({
                 message:
@@ -545,8 +547,10 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         ),
         Stream.onExit((exit) =>
           Effect.sync(() => {
-            // Stopped from outside (fiber interrupted) or failed: make sure the subprocess goes.
-            if (!Exit.isSuccess(exit) && !abort.signal.aborted) abort.abort();
+            // Stopped from outside (fiber interrupted), failed, or ended on an account/sandbox
+            // reason: make sure the subprocess goes.
+            const mustAbort = !Exit.isSuccess(exit) || state.failedWith !== null;
+            if (mustAbort && !abort.signal.aborted) abort.abort();
             if (running.get(ctx.threadId) === turn) running.delete(ctx.threadId);
             markEnded();
           }),

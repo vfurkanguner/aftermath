@@ -131,12 +131,37 @@ export const LOGIN_REQUIRED_MESSAGE = "Account needs login";
 /** The startup failure the SDK reports for a sandbox that cannot start (Task 0's S4). */
 const SANDBOX_STARTUP_FAILURE = "sandbox_required_unavailable";
 
-/** Ends the turn for an account or sandbox reason; held-back CLI error text is dropped. */
-const reasonFailure = (state: MapState, reason: TurnFailureReason, message: string): AgentEvent => {
+/**
+ * Ends the turn for an account or sandbox reason. Held-back text received before the failure is
+ * kept (e.g. a reply cut off by an expired token), except text that only repeats the CLI's own
+ * error copy (`cliText`, or a login phrase).
+ */
+const reasonFailure = (
+  state: MapState,
+  reason: TurnFailureReason,
+  message: string,
+  cliText = "",
+): AgentEvent[] => {
+  const kept = state.pendingText.filter((pending) => {
+    if (pending.type !== "text-delta") return true;
+    const text = pending.text.trim();
+    if (text === "") return true;
+    return !(cliText.includes(text) || LOGIN_TEXT.test(text));
+  });
   state.failedWith = reason;
   state.pendingText = [];
-  return { type: "turn-failed", message, reason };
+  return [...kept, { type: "turn-failed", message, reason }];
 };
+
+/** The text blocks of an assistant frame, joined (the CLI's synthetic error copy). */
+const assistantText = (content: ReadonlyArray<{ readonly type: string }>): string =>
+  content
+    .flatMap((block) =>
+      block.type === "text" && typeof (block as { text?: unknown }).text === "string"
+        ? [(block as unknown as { text: string }).text]
+        : [],
+    )
+    .join("\n");
 
 /** Model rows when the SDK names no model at all (a crash/startup result); the server's own fallback name. */
 const UNKNOWN_MODEL = "unknown";
@@ -415,9 +440,16 @@ export const mapSdkMessage = (msg: SDKMessage, state: MapState): MapOutput[] => 
   }
 
   // A login failure on an assistant frame (e.g. the CLI's synthetic "Not logged in" message):
-  // its own text and any held-back text are the CLI's error copy, never shown as the reply.
+  // its own text is the CLI's error copy, never shown as the reply; earlier text is kept.
   if (msg.type === "assistant" && msg.error !== undefined && LOGIN_ERRORS.has(msg.error)) {
-    events.push(reasonFailure(state, "account-login-required", LOGIN_REQUIRED_MESSAGE));
+    events.push(
+      ...reasonFailure(
+        state,
+        "account-login-required",
+        LOGIN_REQUIRED_MESSAGE,
+        assistantText(msg.message.content),
+      ),
+    );
     return events;
   }
 
@@ -533,7 +565,7 @@ export const mapSdkMessage = (msg: SDKMessage, state: MapState): MapOutput[] => 
         // Task 0's S3: a rejected credential is retried for minutes with no other frame; the
         // first such retry ends the turn (ruling R9-2). Other retries (rate limit, overload) wait.
         if (msg.error === RETRY_LOGIN_ERROR || msg.error_status === HTTP_UNAUTHORIZED) {
-          events.push(reasonFailure(state, "account-login-required", LOGIN_REQUIRED_MESSAGE));
+          events.push(...reasonFailure(state, "account-login-required", LOGIN_REQUIRED_MESSAGE));
         }
       }
       break;
@@ -544,8 +576,16 @@ export const mapSdkMessage = (msg: SDKMessage, state: MapState): MapOutput[] => 
       // on a zeroed startup-failure result. It is never retried unsandboxed.
       if (msg.subtype !== "success" && msg.startup_failure_reason === SANDBOX_STARTUP_FAILURE) {
         const usage = usageEvent(msg, state, true);
+        const failure = reasonFailure(
+          state,
+          "sandbox-unavailable",
+          SANDBOX_UNAVAILABLE_MESSAGE,
+          msg.errors.join("\n"),
+        );
+        // Kept text first, then usage, then the terminal.
+        events.push(...failure.slice(0, -1));
         if (usage !== null) events.push(usage);
-        events.push(reasonFailure(state, "sandbox-unavailable", SANDBOX_UNAVAILABLE_MESSAGE));
+        events.push(...failure.slice(-1));
         break;
       }
       const failed = !(msg.subtype === "success" && !msg.is_error);
@@ -564,7 +604,7 @@ export const mapSdkMessage = (msg: SDKMessage, state: MapState): MapOutput[] => 
       const usage = usageEvent(msg, state, failed);
       if (usage !== null) events.push(usage);
       if (failed && LOGIN_TEXT.test(failure)) {
-        events.push(reasonFailure(state, "account-login-required", LOGIN_REQUIRED_MESSAGE));
+        events.push(...reasonFailure(state, "account-login-required", LOGIN_REQUIRED_MESSAGE));
         break;
       }
       events.push(failed ? { type: "turn-failed", message: failure } : { type: "turn-completed" });

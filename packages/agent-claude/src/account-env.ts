@@ -20,6 +20,42 @@ export const CREDENTIAL_ENV_KEYS = [
 
 export const CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR";
 
+/**
+ * Coordinator ruling R9-6: variables that route the CLI's requests (and so a login's token) to
+ * another host or provider, dropped for EVERY account like the credential keys. Every
+ * `ANTHROPIC_*` key goes (`ANTHROPIC_BASE_URL`, `ANTHROPIC_CUSTOM_HEADERS`,
+ * `ANTHROPIC_UNIX_SOCKET`, the Bedrock/Vertex/Foundry base URLs and ids, …), as do the provider
+ * switches and skips (`CLAUDE_CODE_USE_*`, `CLAUDE_CODE_SKIP_*_AUTH`) and the AWS / Google
+ * credential and project variables the CLI honours. Only the test-API tier, for a non-default
+ * account, sets its own loopback base URL and fake key afterwards.
+ */
+export const ROUTING_ENV_PREFIXES = [
+  "ANTHROPIC_",
+  "CLAUDE_CODE_USE_",
+  "CLAUDE_CODE_SKIP_",
+  "AWS_",
+  "GOOGLE_",
+  "GCLOUD_",
+  "CLOUDSDK_",
+  "VERTEX_REGION_",
+] as const;
+export const ROUTING_ENV_KEYS = [
+  "CLOUD_ML_REGION",
+  "CLAUDE_CODE_API_KEY_HELPER_TTL_MS",
+  "CLAUDE_CODE_CLIENT_CERT",
+  "CLAUDE_CODE_CLIENT_KEY",
+  "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE",
+] as const;
+
+/**
+ * True for a key no account's child (or account terminal) inherits: a credential key (R13) or a
+ * routing variable (R9-6). The AFTERMATH_* filter is separate (phase 8).
+ */
+export const isAccountStrippedEnvKey = (key: string): boolean =>
+  (CREDENTIAL_ENV_KEYS as ReadonlyArray<string>).includes(key) ||
+  (ROUTING_ENV_KEYS as ReadonlyArray<string>).includes(key) ||
+  ROUTING_ENV_PREFIXES.some((prefix) => key.startsWith(prefix));
+
 /** E2E and the server's test-API mode only: the fake key the loopback stand-in accepts. */
 export const FAKE_API_KEY = "aftermath-e2e-fake-key";
 
@@ -68,26 +104,26 @@ const testApiEnv = (testApi: TestApi): Record<string, string> => ({
 });
 
 /**
- * The child env for one turn: the server env minus `AFTERMATH_*` (phase 8), minus
- * `CREDENTIAL_ENV_KEYS`, plus the account recipe's keys; with `testApi`, plus the fake-API keys.
- * S1 needed no proxy variables (the CLI made no non-loopback call), so none are added; a test
- * that wants egress recorded sets `HTTPS_PROXY` in the server env, which passes through.
+ * The child env for one turn: the server env minus `AFTERMATH_*` (phase 8), minus every
+ * credential and routing key (`isAccountStrippedEnvKey`: R13, R9-6), plus the account recipe's
+ * keys; with `testApi` and a NON-default account, plus the fake-API keys. S1 needed no proxy
+ * variables (the CLI made no non-loopback call), so none are added.
  *
- * The caller refuses the default account in test-API mode (`configDir === null`): without
- * `CLAUDE_CONFIG_DIR` the CLI's Keychain item is the owner's real one.
+ * The adapter refuses the default account in test-API mode before this runs; the fake-API keys
+ * are never added for it here either (without `CLAUDE_CONFIG_DIR` the CLI's Keychain item is the
+ * owner's real one).
  */
 export const childEnvFor = (
   account: AccountContext,
   testApi?: TestApi,
   serverEnv: Readonly<Record<string, string | undefined>> = process.env,
 ): Record<string, string | undefined> => {
-  const credential = new Set<string>(CREDENTIAL_ENV_KEYS);
   const base = Object.fromEntries(
-    Object.entries(withoutPrivateEnv(serverEnv)).filter(([key]) => !credential.has(key)),
+    Object.entries(withoutPrivateEnv(serverEnv)).filter(([key]) => !isAccountStrippedEnvKey(key)),
   );
   return {
     ...base,
     ...claudeAccountRecipe.env(account),
-    ...(testApi === undefined ? {} : testApiEnv(testApi)),
+    ...(testApi === undefined || account.configDir === null ? {} : testApiEnv(testApi)),
   };
 };

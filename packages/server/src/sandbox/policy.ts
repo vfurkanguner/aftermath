@@ -1,12 +1,14 @@
 import { realpathSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { tmpdir, userInfo } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { sandboxPathShapeIssue } from "@aftermath/agent-claude";
 import type { SandboxPathIssue, SandboxPolicy, SandboxPrefs } from "@aftermath/contracts";
 
 /**
  * A sandboxed thread's write policy (spec §10.6 ruling 6, coordinator rulings R9-1 and R9-3).
- * Pure path arithmetic plus cached `realpath`s: no disk read per turn beyond the first.
+ * Path arithmetic plus `realpath` lookups: only the cwd's realpath is cached (the plan's "one
+ * cached realpath per cwd"); every other entry is resolved again on every turn, so a path later
+ * swapped for a symlink into a credential root fails that turn's check.
  */
 
 /** Package-manager caches a build writes, relative to the home dir (pnpm's macOS store included). */
@@ -15,34 +17,70 @@ export const CACHE_WRITE_DIRS = [".cache", "Library/Caches", "Library/pnpm", ".l
 /** Temp roots every shell command may write. */
 export const TEMP_WRITE_DIRS = [tmpdir(), "/private/tmp"] as const;
 
-/** The CLI's default config home, under the home dir. */
+/** The CLI's default config home and its global state file, under the home dir. */
 const CLAUDE_DIR = ".claude";
+const CLAUDE_STATE_FILE = ".claude.json";
 const ROOT = "/";
 const SEP = "/";
+/** Top-level dirs (`/Users`, `/Volumes`, `/private`, …) are never write roots: depth ≤ 1. */
+const TOP_LEVEL_DEPTH = 1;
 
-/** At most this many paths keep a cached realpath (cwds, temp roots, credential roots). */
-const REALPATH_CACHE_MAX = 512;
-const realpaths = new Map<string, string>();
+/** At most this many cwds keep a cached realpath. */
+const CWD_REALPATH_CACHE_MAX = 512;
+const cwdRealpaths = new Map<string, string>();
 
 /**
- * `realpath(path)`, cached; the path itself when it does not resolve (not created yet). The
- * caller caches the cwd's realpath through this too, so a turn does one lookup at most.
+ * `realpath(path)`, uncached. A path that does not exist yet resolves through its nearest
+ * existing ancestor (`/var/x/new` → `/private/var/x/new`); with no resolvable ancestor, the path.
  */
-export const realpathCached = (path: string): string => {
-  const hit = realpaths.get(path);
+const realpathOrSelf = (path: string): string => {
+  // A bad entry stays as given, so the shape checks still see (and refuse) it.
+  if (sandboxPathShapeIssue(path) !== null && sandboxPathShapeIssue(path) !== "too-long") return path;
+  let head = path;
+  const tail: string[] = [];
+  while (head !== ROOT && head !== "") {
+    try {
+      return join(realpathSync(head), ...tail);
+    } catch {
+      tail.unshift(basename(head));
+      head = dirname(head);
+    }
+  }
+  return path;
+};
+
+/**
+ * The cwd's realpath, cached (only a resolved path is cached, never a miss). For the thread's
+ * cwd only: nothing else may go through this cache (R9-3 re-resolves every other entry).
+ */
+export const realpathCached = (cwd: string): string => {
+  const hit = cwdRealpaths.get(cwd);
   if (hit !== undefined) return hit;
   let real: string;
   try {
-    real = realpathSync(path);
+    real = realpathSync(cwd);
   } catch {
-    real = path;
+    return cwd;
   }
-  if (realpaths.size >= REALPATH_CACHE_MAX) {
-    const oldest = realpaths.keys().next().value;
-    if (oldest !== undefined) realpaths.delete(oldest);
+  if (cwdRealpaths.size >= CWD_REALPATH_CACHE_MAX) {
+    const oldest = cwdRealpaths.keys().next().value;
+    if (oldest !== undefined) cwdRealpaths.delete(oldest);
   }
-  realpaths.set(path, real);
+  cwdRealpaths.set(cwd, real);
   return real;
+};
+
+/**
+ * The OS account's own home (from the user database, not `$HOME`): a test's scratch `HOME` may
+ * differ, and the owner's real home must never become writable whatever `HOME` says.
+ */
+const accountHome = (): string | null => {
+  try {
+    const home = userInfo().homedir;
+    return home === "" ? null : home;
+  } catch {
+    return null;
+  }
 };
 
 /** `path` is `root` or inside it. */
@@ -53,39 +91,73 @@ const atOrUnder = (path: string, root: string): boolean =>
 const atOrAbove = (path: string, child: string): boolean =>
   path === ROOT || child === path || child.startsWith(`${path}${SEP}`);
 
-/** Each path and, when it differs, its realpath: a symlinked spelling never slips past a check. */
-const withRealpaths = (paths: ReadonlyArray<string>): string[] =>
-  paths.flatMap((p) => {
-    const real = realpathCached(p);
-    return real === p ? [p] : [p, real];
-  });
-
-/** The credential roots: `~/.claude` (both spellings), every account config dir, the data dir. */
-const credentialRoots = (home: string, forbiddenRoots: ReadonlyArray<string>): string[] =>
-  dedupe(withRealpaths([join(home, CLAUDE_DIR), ...forbiddenRoots]));
+const depth = (path: string): number => path.split(SEP).filter((s) => s !== "").length;
 
 const dedupe = (paths: ReadonlyArray<string>): string[] => [...new Set(paths)];
 
+/** Each path and, when it differs, its realpath: a symlinked spelling never slips past a check. */
+const withRealpaths = (paths: ReadonlyArray<string>): string[] =>
+  paths.flatMap((p) => {
+    const real = realpathOrSelf(p);
+    return real === p ? [p] : [p, real];
+  });
+
+/** The homes no write root may be at or above: `home` and the OS account's home, both spellings. */
+const protectedHomes = (home: string): string[] => {
+  const account = accountHome();
+  return dedupe(withRealpaths(account === null ? [home] : [home, account]));
+};
+
+/**
+ * The credential roots, both spellings each: `~/.claude` and `~/.claude.json` of `home` and of
+ * the OS account's home, every account config dir, the data dir (`forbiddenRoots`).
+ */
+const credentialRoots = (home: string, forbiddenRoots: ReadonlyArray<string>): string[] => {
+  const account = accountHome();
+  const homes = account === null || account === home ? [home] : [home, account];
+  return dedupe(
+    withRealpaths([
+      ...homes.flatMap((h) => [join(h, CLAUDE_DIR), join(h, CLAUDE_STATE_FILE)]),
+      ...forbiddenRoots,
+    ]),
+  );
+};
+
+type WriteRootIssue = Exclude<SandboxPathIssue, "duplicate">;
+
+/**
+ * The checks every write root gets, on its own spelling and its realpath: `/` or a top-level dir
+ * (`root`); at or above a protected home (`home`: `~/Library/LaunchAgents` and every dotfile would
+ * open); at or under a credential root (`claude-dir`).
+ */
+const writeRootIssue = (
+  path: string,
+  homes: ReadonlyArray<string>,
+  roots: ReadonlyArray<string>,
+): WriteRootIssue | null => {
+  const spellings = withRealpaths([path]);
+  if (spellings.some((p) => p === ROOT || depth(p) <= TOP_LEVEL_DEPTH)) return "root";
+  if (spellings.some((p) => homes.some((h) => atOrAbove(p, h)))) return "home";
+  if (spellings.some((p) => roots.some((r) => atOrUnder(p, r)))) return "claude-dir";
+  return null;
+};
+
 /**
  * One owner extra write path, refused in this order: a bad shape (`empty`, `not-normalised` for
- * surrounding whitespace or `.`/`..` segments, `relative`); `/`; the home dir or an ancestor of it
- * (`/Users` would open every home); anything at or under `~/.claude`, an account config dir or
- * the data dir (`forbiddenRoots`), by its own spelling or its realpath (`claude-dir`); over
- * `SANDBOX_PATH_MAX` (`too-long`). `duplicate` is the settings service's own check.
+ * surrounding whitespace or `.`/`..` segments, `relative`); `/` or a top-level dir; the home dir
+ * or an ancestor of it; anything at or under `~/.claude`, `~/.claude.json`, an account config dir
+ * or the data dir (`forbiddenRoots`), by its own spelling or its realpath (`claude-dir`); over
+ * `SANDBOX_PATH_MAX` bytes (`too-long`). `duplicate` is the settings service's own check.
  */
 export const validateExtraWritePath = (
   path: string,
   home: string,
   forbiddenRoots: ReadonlyArray<string>,
-): "ok" | Exclude<SandboxPathIssue, "duplicate"> => {
+): "ok" | WriteRootIssue => {
   const shape = sandboxPathShapeIssue(path);
   if (shape !== null && shape !== "too-long") return shape;
-  const spellings = withRealpaths([path]);
-  if (spellings.includes(ROOT)) return "root";
-  const homes = withRealpaths([home]);
-  if (spellings.some((p) => homes.some((h) => atOrAbove(p, h)))) return "home";
-  const roots = credentialRoots(home, forbiddenRoots);
-  if (spellings.some((p) => roots.some((r) => atOrUnder(p, r)))) return "claude-dir";
+  const issue = writeRootIssue(path, protectedHomes(home), credentialRoots(home, forbiddenRoots));
+  if (issue !== null) return issue;
   if (shape === "too-long") return "too-long";
   return "ok";
 };
@@ -120,42 +192,46 @@ export type SandboxPolicyResult =
  * The policy for one sandboxed turn:
  * - `allowWrite`: the cwd, the worktree's git common dir, the temp roots' realpaths, the caches
  *   under `home`, then the owner's extra paths; de-duplicated, order kept.
- * - `denyWrite`: `excluded`, then `~/.claude`, every account config dir and the data dir (R9-1:
- *   a writable config dir lets a command plant hooks that run unsandboxed next turn), each with
- *   its realpath when that differs.
+ * - `denyWrite`: `excluded`, then `~/.claude`, `~/.claude.json`, every account config dir and the
+ *   data dir (R9-1: a writable config lets a command plant hooks or MCP servers that run
+ *   unsandboxed next turn), each with its realpath when that differs.
  *
- * Every entry is checked again here (R9-3). A failure is returned, never dropped or passed: the
- * caller ends the turn as `sandbox-unavailable`.
+ * Every entry is checked again here, every turn, uncached except the cwd (R9-3). A failure is
+ * returned, never dropped or passed: the caller ends the turn as `sandbox-unavailable`.
  */
 export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult => {
   const forbidden = [...input.accountConfigDirs, input.dataDir];
   const roots = credentialRoots(input.home, forbidden);
-  const builtIn = dedupe([
+  const homes = protectedHomes(input.home);
+  const account = accountHome();
+  const tempRoots = TEMP_WRITE_DIRS.map(realpathOrSelf);
+  const allowWrite = dedupe([
     input.cwd,
     ...(input.worktreeGitCommonDir === null ? [] : [input.worktreeGitCommonDir]),
-    ...TEMP_WRITE_DIRS.map(realpathCached),
+    ...tempRoots,
     ...CACHE_WRITE_DIRS.map((dir) => join(input.home, dir)),
+    ...input.prefs.extraWritePaths,
   ]);
-  const allowWrite = dedupe([...builtIn, ...input.prefs.extraWritePaths]);
-  const denyWrite = dedupe([...input.excluded, ...roots]);
+  const denyWrite = dedupe([...withRealpaths(input.excluded), ...roots]);
 
-  const builtInIssue = (path: string): SandboxPathIssue | null => {
+  const tempSet = new Set<string>(tempRoots);
+  const entryIssue = (path: string): SandboxPathIssue | null => {
     const shape = sandboxPathShapeIssue(path);
     if (shape !== null) return shape;
-    if (path === ROOT) return "root";
-    if (path === input.home) return "home";
-    return roots.some((r) => atOrUnder(path, r)) ? "claude-dir" : null;
-  };
-  const builtInSet = new Set(builtIn);
-  for (const [index, path] of allowWrite.entries()) {
-    // The owner's own paths get the full Settings check again; the app's own the base checks
-    // (a temp root may hold a scratch home in tests, so ancestors of home are not refused here).
-    const verdict = builtInSet.has(path)
-      ? builtInIssue(path)
-      : validateExtraWritePath(path, input.home, forbidden);
-    if (verdict !== null && verdict !== "ok") {
-      return { ok: false, issue: { list: "allowWrite", index, issue: verdict } };
+    if (tempSet.has(path)) {
+      // A temp root may hold a test's scratch HOME, so only the OS account's real home counts
+      // here: a temp root at or above it would open the owner's home.
+      const realHomes = account === null ? [] : withRealpaths([account]);
+      const spellings = withRealpaths([path]);
+      if (spellings.some((p) => p === ROOT || depth(p) <= TOP_LEVEL_DEPTH)) return "root";
+      if (spellings.some((p) => realHomes.some((h) => atOrAbove(p, h)))) return "home";
+      return spellings.some((p) => roots.some((r) => atOrUnder(p, r))) ? "claude-dir" : null;
     }
+    return writeRootIssue(path, homes, roots);
+  };
+  for (const [index, path] of allowWrite.entries()) {
+    const issue = entryIssue(path);
+    if (issue !== null) return { ok: false, issue: { list: "allowWrite", index, issue } };
   }
   for (const [index, path] of denyWrite.entries()) {
     const shape = sandboxPathShapeIssue(path);
