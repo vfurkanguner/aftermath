@@ -130,8 +130,12 @@ export function createReporter(phase: string) {
     // I5 for pixels: any element showing a path of the owner's real home (a scripted echo of the
     // sandbox policy lists the OS account's ~/.claude and PATH dirs) is masked in the PNG.
     const homes = [...new Set([homedir(), realpathOr(homedir())])].filter((h) => h.length > 1);
-    const mask = homes.map((h) => page.getByText(h, { exact: false }));
-    await page.screenshot({ path: join(artifactDir, file), mask, maskColor: SCREENSHOT_MASK_COLOR });
+    // Only when such text is on screen: Playwright's mask installs its own overlay (with event
+    // listeners) in the page, which a leak test measuring the page's listeners would count.
+    const candidates = homes.map((h) => page.getByText(h, { exact: false }));
+    const mask = [];
+    for (const l of candidates) if ((await l.count()) > 0) mask.push(l);
+    await page.screenshot({ path: join(artifactDir, file), ...(mask.length > 0 ? { mask, maskColor: SCREENSHOT_MASK_COLOR } : {}) });
     shots.set(test, [...(shots.get(test) ?? []), `artifacts/${phase}/${file}`]);
   }
 
