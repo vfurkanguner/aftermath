@@ -1,0 +1,56 @@
+/*
+ * The kanban board (phase 6). A card is its own layout, paint and style boundary, so a drag
+ * that moves one card never re-lays out its neighbours' contents. Nothing here transitions or
+ * animates `box-shadow` or `filter`: the dragged card moves by `@dnd-kit`'s transform only.
+ */
+
+.board-card {
+  contain: layout paint style;
+}
+
+/* The slot a dragged card leaves behind (the overlay carries the card). */
+.board-card[data-drag-source="true"] {
+  opacity: 0.35;
+}
+
+.board-card:focus-visible {
+  outline: 2px solid var(--text-muted);
+  outline-offset: 1px;
+}
+
+/* The card under the pointer while dragging: drawn by `DragOverlay`, never transitioned. */
+.board-card-overlay {
+  contain: layout paint style;
+  cursor: grabbing;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.45);
+  transition: none;
+  will-change: transform;
+}
+
+/* `Running`: a dot that pulses only while the badge is shown, and never with reduced motion. */
+@keyframes board-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.3;
+  }
+}
+.board-running-dot {
+  animation: board-pulse 1.6s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .board-running-dot {
+    animation: none;
+  }
+}
+
+/* Two-line title clamp. */
+.board-card-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
