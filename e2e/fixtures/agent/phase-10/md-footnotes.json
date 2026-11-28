@@ -1,0 +1,1 @@
+{ "steps": [{ "type": "text", "text": "{{corpus:footnotes.md}}", "chunkSize": 48, "chunkMs": 8 }] }

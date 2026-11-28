@@ -1,0 +1,6 @@
+{
+  "$note": "perf-rich-four-streams: math, tables and alerts streamed slowly; no mermaid.",
+  "steps": [
+    { "type": "text", "text": "{{corpus:math.md}}\n\n{{corpus:alerts.md}}\n\n{{corpus:tables-wide.md}}\n\n{{corpus:currency.md}}", "chunkSize": 12, "chunkMs": 15 }
+  ]
+}

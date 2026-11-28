@@ -1,0 +1,127 @@
+// Phase 10's UI/UX audit (Task 5 harness; pass 1 in Task 6, pass 2 in Task 10). The demo seed is
+// walked screen by screen at three window sizes; every screen gets a PNG and the heuristic rules,
+// and `manual-findings.json` is re-checked by machine. Findings go to
+// `e2e/artifacts/phase-10/audit/findings.json` (stable ids) and `summary.json`; the test fails on
+// any finding not in `e2e/fixtures/audit/accepted.json`.
+//
+// Safety: scratch homes only (`seedP10Home`), the scripted agent, phase 9's account-CLI stand-in,
+// hidden windows. The fake `~/.claude.json` lives in the scratch home.
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test, type Page } from "@playwright/test";
+import {
+  AUDIT_SCREENS,
+  AUDIT_VIEWPORTS,
+  beginScreen,
+  checkManual,
+  findingId,
+  prepareMcpAccounts,
+  readAccepted,
+  readManualFindings,
+  resetScreen,
+  runAudit,
+  screenshotRel,
+  startDemoLiveBadges,
+  type AuditContext,
+  type Finding,
+} from "./helpers/audit";
+import { seedDemoWorkspace } from "./helpers/demo-seed";
+import { closeApp, disposeTracker, homeOf, launchTracked, newTracker, p10, setContentSize, setReducedMotion, sleep, type P10Env } from "./helpers/phase10";
+import { writeArtifactJson } from "./helpers/report";
+
+const { evidence, record, writeReport, artifactDir, screenshot } = p10;
+const tr = newTracker();
+const AUDIT_TEST_MS = 3_600_000;
+const SETTLE_MS = 400;
+
+// oxlint-disable-next-line no-empty-pattern
+test.afterEach(async ({}, info) => {
+  const last = tr.apps.at(-1);
+  if (last && info.status !== "passed") await screenshot(last.page, info.title, "failure").catch(() => undefined);
+  record(info.title, info.status ?? "unknown", info.duration);
+  await disposeTracker(tr);
+});
+test.afterAll(() => writeReport());
+
+function count<T>(items: readonly T[], key: (x: T) => string): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const x of items) out[key(x)] = (out[key(x)] ?? 0) + 1;
+  return Object.fromEntries(Object.entries(out).sort());
+}
+
+test("ui-audit", async () => {
+  test.setTimeout(AUDIT_TEST_MS);
+  const t = "ui-audit";
+  const auditDir = join(artifactDir, "audit");
+  mkdirSync(auditDir, { recursive: true });
+  // The demo app: boot once for the schema, seed, boot again, put the live badges and MCP states on.
+  const h = homeOf(tr);
+  const first = await launchTracked(tr, h);
+  await closeApp(tr, { launched: first } as P10Env);
+  const seed = seedDemoWorkspace(h.dataDir, h.home);
+  const demo = await launchTracked(tr, h);
+  await startDemoLiveBadges(demo.page, seed);
+  await prepareMcpAccounts(demo.page, seed, h.home, h.dataDir);
+  // The empty app: a fresh home with no projects.
+  const empty = await launchTracked(tr, homeOf(tr));
+  const manual = readManualFindings();
+  const findings: Finding[] = [];
+  const reached: Record<string, boolean> = {};
+  for (const vp of AUDIT_VIEWPORTS) {
+    const sized: Record<string, boolean> = {};
+    for (const [name, launched] of [["demo", demo], ["empty", empty]] as const) {
+      try {
+        await setContentSize(launched.app, launched.page, vp.width, vp.height);
+        sized[name] = true;
+      } catch {
+        sized[name] = false;
+      }
+      await setReducedMotion(launched.page, true);
+    }
+    for (const screen of AUDIT_SCREENS) {
+      const launched = screen.empty === true ? empty : demo;
+      const page: Page = launched.page;
+      const key = `${screen.name}--${vp.name}`;
+      if (!sized[screen.empty === true ? "empty" : "demo"]) {
+        // Preflight F33: a size the screen clamps is a finding, never a silent mis-sized PNG.
+        findings.push({ id: findingId("viewport-size", screen.name, vp.name, "window"), rule: "viewport-size", severity: "major", screen: screen.name, viewport: vp.name, selector: "window", detail: `could not size the window to ${vp.width}×${vp.height}`, screenshot: screenshotRel(screen.name, vp.name) });
+        reached[key] = false;
+        continue;
+      }
+      const ctx: AuditContext = { page, app: launched.app, seed, dataDir: launched.dataDir, viewport: vp.name };
+      await resetScreen(page);
+      await beginScreen(page);
+      try {
+        await screen.reach(ctx);
+        reached[key] = true;
+      } catch (error) {
+        reached[key] = false;
+        findings.push({ id: findingId("reach-failed", screen.name, vp.name, "screen"), rule: "reach-failed", severity: "major", screen: screen.name, viewport: vp.name, selector: "screen", detail: String(error).split("\n")[0]!.slice(0, 300), screenshot: screenshotRel(screen.name, vp.name) });
+      }
+      await sleep(SETTLE_MS);
+      await page.screenshot({ path: join(artifactDir, screenshotRel(screen.name, vp.name)) });
+      if (reached[key]) findings.push(...(await runAudit(page, screen.name, vp.name)));
+      for (const m of manual.filter((x) => x.screen === screen.name && (x.viewport === undefined || x.viewport === vp.name))) {
+        const f = await checkManual(page, m, screen.name, vp.name);
+        if (f !== null) findings.push(f);
+      }
+      await screen.leave?.(ctx).catch(() => undefined);
+    }
+  }
+  const unique = [...new Map(findings.map((f) => [f.id, f])).values()].sort((a, b) => a.id.localeCompare(b.id));
+  writeArtifactJson(join(auditDir, "findings.json"), unique);
+  const summary = {
+    screens: AUDIT_SCREENS.length,
+    viewports: AUDIT_VIEWPORTS.map((v) => v.name),
+    total: unique.length,
+    byRule: count(unique, (f) => f.rule),
+    bySeverity: count(unique, (f) => f.severity),
+    byScreen: count(unique, (f) => f.screen),
+    reached,
+  };
+  writeArtifactJson(join(auditDir, "summary.json"), summary);
+  const accepted = new Set(readAccepted().map((a) => a.id));
+  const open = unique.filter((f) => !accepted.has(f.id));
+  evidence(t, { total: unique.length, open: open.length, accepted: accepted.size, bySeverity: summary.bySeverity, manualEntries: manual.length });
+  expect(open.map((f) => `${f.severity} ${f.rule} ${f.screen}--${f.viewport} ${f.selector}: ${f.detail}`), "audit findings not in accepted.json").toEqual([]);
+});

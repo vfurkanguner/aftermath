@@ -1,0 +1,4 @@
+{
+  "$corpusNote": "{{corpus:<file>}} is replaced with e2e/fixtures/markdown/<file> by phase10.ts's fixture builder before the scripted agent reads this file.",
+  "steps": [{ "type": "text", "text": "{{corpus:rich.md}}", "chunkSize": 48, "chunkMs": 8 }]
+}

@@ -1,5 +1,5 @@
 {
-  "phases": ["phase-1", "phase-2", "phase-3", "phase-4", "phase-4b", "phase-5", "phase-5b", "phase-6", "phase-8", "phase-9"],
+  "phases": ["phase-1", "phase-2", "phase-3", "phase-4", "phase-4b", "phase-5", "phase-5b", "phase-6", "phase-8", "phase-9", "phase-10"],
   "live": "live",
   "$pending": "Open cross-phase dependencies a test may name in a pending-dependency annotation (\"<phase>/<task>\": true while open). verify-index fails any annotation whose dependency is not listed here as open; the task that closes one deletes its key.",
   "pending": {}

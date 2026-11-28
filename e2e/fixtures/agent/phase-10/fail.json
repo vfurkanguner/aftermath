@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "type": "text", "text": "Starting." },
+    { "type": "fail", "message": "Simulated agent failure" }
+  ]
+}

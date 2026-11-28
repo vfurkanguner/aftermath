@@ -128,6 +128,8 @@ const BYTES_PER_KB = 1024;
 const BOOT_FAILED_TITLE = "Server failed to start";
 const SECOND_INSTANCE_LOG = "[desktop] second-instance: focusing window";
 const SECOND_INSTANCE_TIMEOUT_MS = 20_000;
+/** Phase 10 (F14): a packaged Search answers far inside the 5 000 ms test delay it must ignore. */
+const SEARCH_INERT_MAX_MS = 1_000;
 const SDK_LOG = "[server] agent claude: sdk";
 const SCRIPTED_LOG = "scripted";
 const TERMINAL_SWEEP_LOG = /\[server\] terminal sweep killed (\d+) recorded leftover\(s\)/;
@@ -788,6 +790,8 @@ test("test-switches-inert", async () => {
       AFTERMATH_TEST_ACCOUNT_CLI: accountCli,
       AFTERMATH_TEST_REMOVE_TIMEOUT_MS: "1",
       AFTERMATH_TEST_REMOVE_HOLD_MS: "1",
+      // Phase 10 (preflight F14): a 5 s Search delay, proven ignored by the timed Search below.
+      AFTERMATH_TEST_SEARCH_DELAY_MS: "5000",
       PATH: `${shimDir}:${process.env.PATH ?? ""}`,
     }),
   );
@@ -804,6 +808,12 @@ test("test-switches-inert", async () => {
 
   const diagnosticsGlobal = await page.evaluate(() => typeof (window as unknown as { aftermathDiagnostics?: unknown }).aftermathDiagnostics);
   expect(diagnosticsGlobal).toBe("undefined");
+  // AFTERMATH_TEST_SEARCH_DELAY_MS (phase 10, F14): a raw Search answers well inside the 5 s delay.
+  const searchStarted = Date.now();
+  const searched = await rawRpc(page, "Search", { query: "inert", kinds: ["thread"], projectId: null });
+  const searchMs = Date.now() - searchStarted;
+  expect(searched.ok, `Search: ${searched.ok ? "" : searched.tag}`).toBe(true);
+  expect(searchMs, "the packaged app honoured AFTERMATH_TEST_SEARCH_DELAY_MS").toBeLessThan(SEARCH_INERT_MAX_MS);
   const diagnostics = await rawRpc(page, "GetDiagnostics", { gc: false });
   expect(diagnostics.ok, "GetDiagnostics was served").toBe(false);
   expect(diagnostics.ok ? null : diagnostics.tag).toBe(DIAGNOSTICS_REFUSED_TAG);
@@ -895,6 +905,7 @@ test("test-switches-inert", async () => {
     accountCliStandInRan: existsSync(accountCliRan),
     accountCliCheck,
     keychainLookups,
+    searchDelayIgnored: { ok: searched.ok, underMs: SEARCH_INERT_MAX_MS, fast: searchMs < SEARCH_INERT_MAX_MS },
   });
 });
 

@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "type": "text", "text": "{{corpus:mermaid.md}}", "chunkSize": 48, "chunkMs": 8 },
+    { "type": "text", "text": "\n\nThe stream goes on for a few seconds after the diagrams' fences closed.", "chunkSize": 2, "chunkMs": 80 }
+  ]
+}

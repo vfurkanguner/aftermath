@@ -1,0 +1,8 @@
+{
+  "steps": [
+    {
+      "type": "text",
+      "text": "See https://example.com/first-link for the details, and ignore `https://example.com/in-code`.\n\n# A heading\n\nMore **bold** text with `code` in it, a [second link](https://example.com/second-link), and enough words to need more than three lines of preview in the turn rail's card so the clamp has something to cut: one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twenty-one twenty-two twenty-three twenty-four twenty-five twenty-six twenty-seven twenty-eight twenty-nine thirty."
+    }
+  ]
+}

@@ -1,0 +1,1579 @@
+// Phase 10 (Task 5, written test-first in wave B, run first in Task 6): rich markdown and the
+// hostile corpora, FTS search and Spotlight, motion and reduced motion, the turn rail and its
+// bookmarks (Task 11), and MCP servers shared across accounts (Task 13), with the scripted agent
+// on the payload target.
+//
+// Safety, for every test here:
+// - every launch runs on a fresh scratch home (`seedP10Home` + `launchP10`: HOME, XDG_*,
+//   GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM=1) with phase 9's account-CLI stand-in (preflight F12);
+// - the scripted agent never spawns a CLI; the one fake-API launch (`mcp-share-no-leak`) runs the
+//   bundled CLI only on a non-default scratch account against a loopback stand-in and a blackhole proxy;
+// - the clipboard the copy test writes is restored afterwards;
+// - evidence holds booleans, counts, ids and hashes only.
+import { randomUUID } from "node:crypto";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { axeViolations } from "./helpers/audit";
+import { rpcCard } from "./helpers/board";
+import { deleteThreadRow, panelOf } from "./helpers/dock";
+import { startBlackhole, startFakeAnthropic } from "./helpers/fake-anthropic";
+import { launchApp } from "./helpers/launch";
+import { CORPORA, CORPUS_FIXTURE, hostileScan, mermaidStates, tokenColour } from "./helpers/markdown";
+import {
+  canaryHits,
+  fakeClaudeJson,
+  fileFacts,
+  filesBelow,
+  MCP_DEFAULT_TURNS,
+  MCP_LOG,
+  MCP_SECRET_CANARY_HITS,
+  MCP_SHARE_DEFAULT_READS,
+  MCP_SHARE_FILE_MAX_BYTES,
+  mcpDigest,
+  mcpEchoTurn,
+  mcpShareDiag,
+  mcpShareRow,
+  removeSharedMcp,
+  siblingsOf,
+  writeSharedMcp,
+} from "./helpers/mcp-share";
+import { rawRpc } from "./helpers/observe";
+import {
+  addProjectRpc,
+  ALERT_KINDS,
+  animationMs,
+  assistantMessages,
+  bootAssetSet,
+  closeApp,
+  collectPageErrors,
+  COLOUR_TOKENS,
+  connected,
+  COPY,
+  countNavigations,
+  createThread,
+  disposeTracker,
+  downgradeTo0009,
+  FILE_INDEX_TTL_MS,
+  homeOf,
+  HISTORY_ENTER_ANIMATIONS,
+  inPanelViewport,
+  IDLE_WINDOW_MS,
+  LAZY_CHUNKS_AT_BOOT,
+  launchTracked,
+  librariesIn,
+  MERMAID_RENDERS_WHILE_STREAMING,
+  MOTION_BASE_MS,
+  MOTION_FAST_MS,
+  MOTION_SLOW_MS,
+  newTracker,
+  openThreadPanel,
+  p10,
+  p10Diag,
+  p10RendererDiag,
+  recordAssetRequests,
+  recordP10Perf,
+  REDUCED_MOTION_ANIMATIONS,
+  relaunchP10,
+  repoOf,
+  rpcTurn,
+  runningAnimationsOver,
+  ANIMATIONS_RUNNING_IDLE,
+  scrollChatTo,
+  scrollChatToBottom,
+  search,
+  SEARCH_IDLE_FRAMES,
+  searchRpc,
+  seedFarTurnThread,
+  sendAndWait,
+  setReducedMotion,
+  setupP10,
+  sleep,
+  startAnimationRecorder,
+  stopAnimationRecorder,
+  storedEvents,
+  threadOf,
+  transitionMs,
+  TURN_MS,
+  TURN_RAIL_HOVER_OPEN_MS,
+  TURN_RAIL_MIN_PANEL_PX,
+  TURN_RAIL_PREVIEW_LINES,
+  UI_MS,
+  waitIndexed,
+  waitTurnEnd,
+  withDb,
+  type P10Env,
+  type SearchKind,
+} from "./helpers/phase10";
+import { FAKE_API_KEY, openSettings, securityShim, sendRpc } from "./helpers/phase9";
+import { repoName } from "./helpers/project";
+import { seedLongThread, LONG_THREAD_SEED } from "./helpers/seed";
+import {
+  closeSpotlight,
+  effectOf,
+  group,
+  groupsShown,
+  itemsOf,
+  itemViews,
+  openSpotlight,
+  recentGroup,
+  selectByKeyboard,
+  SHORTCUT_KEYS,
+  spotlightInput,
+  spotlightOpen,
+  typeQuery,
+} from "./helpers/spotlight";
+import { activeIndex, hoverTick, leaveRail, openPreview, rail, tickFacts, tickOf, ticks } from "./helpers/turn-rail";
+
+const { screenshot, evidence, record, writeReport, artifactDir } = p10;
+const tr = newTracker();
+
+const TEST_MS = 120_000;
+const LONG_TEST_MS = 300_000;
+const SETTLE_MS = 400;
+const SHORTCUT_GLYPHS: Readonly<Record<string, string>> = {
+  "split-right": "⌘\\",
+  "split-down": "⌘⇧\\",
+  "new-tab": "⌘T",
+  "close-tab": "⌘W",
+  terminal: "⌘J",
+  usage: "⌘U",
+  board: "⌘B",
+  settings: "⌘,",
+};
+
+// oxlint-disable-next-line no-empty-pattern
+test.afterEach(async ({}, info) => {
+  const last = tr.apps.at(-1);
+  if (last && info.status !== "passed") await screenshot(last.page, info.title, "failure").catch(() => undefined);
+  record(info.title, info.status ?? "unknown", info.duration);
+  await disposeTracker(tr);
+});
+test.afterAll(() => writeReport());
+
+const shot = (page: Page, t: string, step: string): Promise<void> => screenshot(page, t, step);
+const uid = (): string => randomUUID().replace(/-/g, "").slice(0, 8);
+
+/** A thread in the env's project, opened in a panel. */
+async function chat(e: P10Env, title: string, mode: "auto" | "ask" = "auto"): Promise<{ id: string; title: string; panel: Locator }> {
+  const thread = await threadOf(e.page, e.projectId, title, { permissionMode: mode });
+  const panel = await openThreadPanel(e.page, thread);
+  return { id: thread.id, title, panel };
+}
+
+/** The last assistant message of a panel. */
+const lastReply = (panel: Locator): Locator => assistantMessages(panel).last();
+
+/** Waits until no `md-mermaid` in `scope` is pending. */
+async function mermaidSettled(scope: Locator): Promise<void> {
+  await expect.poll(async () => (await mermaidStates(scope)).filter((s) => s === "pending").length, { timeout: UI_MS }).toBe(0);
+}
+
+/** Seeds a thread of `turns` completed turns on a closed app and launches it again. */
+async function withSeededThread(e: P10Env, turns: number, title?: string): Promise<{ e: P10Env; threadId: string; turnIds: string[] }> {
+  await closeApp(tr, e);
+  const { threadId } = seedLongThread(e.dataDir, { ...LONG_THREAD_SEED, turns, projectId: e.projectId });
+  if (title !== undefined) withDb(e.dataDir, (db) => db.prepare("UPDATE threads SET title = ? WHERE id = ?").run(title, threadId));
+  const turnIds = withDb(e.dataDir, (db) =>
+    (db.prepare("SELECT turn_id AS t FROM messages WHERE thread_id = ? AND type = 'user-message' ORDER BY seq").all(threadId) as { t: string }[]).map((r) => r.t),
+  );
+  const launched = await launchTracked(tr, e.h);
+  return { e: { ...e, launched, app: launched.app, page: launched.page }, threadId, turnIds };
+}
+
+/** The flashed turn (`turn-revealed` sits inside the turn's `[data-turn-key]` wrapper) is `turnId`. */
+async function expectRevealed(panel: Locator, turnId: string): Promise<void> {
+  const revealed = panel.getByTestId("turn-revealed");
+  await expect(revealed).toBeVisible({ timeout: UI_MS });
+  await expect
+    .poll(() => revealed.evaluate((el) => el.closest("[data-turn-key]")?.getAttribute("data-turn-key") ?? null).catch(() => null), { timeout: UI_MS })
+    .toBe(turnId);
+}
+
+async function openById(page: Page, threadId: string): Promise<Locator> {
+  await page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`).first().click();
+  const panel = panelOf(page, threadId);
+  await expect(panel.getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
+  return panel;
+}
+
+// ================================================================ Markdown
+
+test("markdown-gfm-complete", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "markdown-gfm-complete";
+  const e = await setupP10(tr);
+  const navs = await countNavigations(e.app);
+  const home = e.page.url();
+  const c = await chat(e, "Rich corpus");
+  await sendAndWait(e.page, e.dataDir, c.panel, c.id, "md-rich first");
+  await sendAndWait(e.page, e.dataDir, c.panel, c.id, "md-rich second");
+  await expect(assistantMessages(c.panel)).toHaveCount(2, { timeout: UI_MS });
+  const m1 = assistantMessages(c.panel).first();
+  await mermaidSettled(c.panel);
+  // Table alignment, task boxes, strikethrough, autolink, nested lists, code.
+  const aligns = await m1.locator("table th").evaluateAll((ths) => ths.map((th) => getComputedStyle(th).textAlign));
+  expect(aligns.map((a) => (a === "start" ? "left" : a === "end" ? "right" : a))).toEqual(["left", "center", "right"]);
+  const boxes = await m1.locator('input[type="checkbox"]').evaluateAll((els) => els.map((b) => ({ disabled: (b as HTMLInputElement).disabled, checked: (b as HTMLInputElement).checked })));
+  expect(boxes).toEqual([{ disabled: true, checked: true }, { disabled: true, checked: false }]);
+  await expect(m1.locator("del, s").first()).toContainText("struck through");
+  await expect(m1.locator("a, button").filter({ hasText: "https://example.com/rich-autolink" }).first()).toBeVisible();
+  await expect(m1.locator("ol li ul li ul li").first()).toContainText("Third level");
+  await expect(m1.locator("pre code").first()).toContainText("answer");
+  await expect(m1.getByTestId("md-footnote-ref")).toHaveCount(2);
+  await expect(m1.getByTestId("md-footnote")).toHaveCount(1);
+  await shot(e.page, t, "rendered");
+  // Per-message footnote ids: no id repeats across the two turns.
+  const ids = await c.panel.getByTestId("message-assistant").evaluateAll((msgs) => msgs.map((m) => Array.from(m.querySelectorAll("[id]")).map((x) => x.id)));
+  const all = ids.flat();
+  expect(new Set(all).size, "an element id repeats across messages").toBe(all.length);
+  expect(ids[0]!.filter((id) => ids[1]!.includes(id))).toEqual([]);
+  // A wide table scrolls inside the message; the chat column keeps its width.
+  const columnBefore = (await c.panel.getByTestId("chat-column").boundingBox())!.width;
+  await sendAndWait(e.page, e.dataDir, c.panel, c.id, "md-wide table");
+  const wide = await lastReply(c.panel).locator("table").first().evaluate((table) => {
+    for (let n: HTMLElement | null = table.parentElement; n !== null && !n.matches('[data-testid="message-assistant"]'); n = n.parentElement) {
+      const ox = getComputedStyle(n).overflowX;
+      if ((ox === "auto" || ox === "scroll") && n.scrollWidth > n.clientWidth) return { scrolls: true, scrollWidth: n.scrollWidth, clientWidth: n.clientWidth };
+    }
+    return { scrolls: false, scrollWidth: 0, clientWidth: 0 };
+  });
+  expect(wide.scrolls, "the wide table's wrapper scrolls horizontally").toBe(true);
+  const columnAfter = (await c.panel.getByTestId("chat-column").boundingBox())!.width;
+  expect(Math.abs(columnAfter - columnBefore)).toBeLessThanOrEqual(1);
+  await shot(e.page, t, "wide-table");
+  // A footnote ref scrolls its footnote into view inside that message, with no navigation.
+  const target = m1.getByTestId("md-footnote").locator("li").first();
+  const inViewBefore = await inPanelViewport(c.panel, target);
+  const navBefore = await navs();
+  await m1.getByTestId("md-footnote-ref").first().click();
+  await expect.poll(() => inPanelViewport(c.panel, target), { timeout: UI_MS }).toBe(true);
+  await sleep(SETTLE_MS);
+  expect(await navs(), "a footnote click fired will-navigate").toBe(navBefore);
+  expect(e.page.url()).toBe(home);
+  await shot(e.page, t, "footnote-scrolled");
+  evidence(t, { aligns, boxes, distinctIds: all.length, wideTable: wide, columnWidthDelta: Math.abs(columnAfter - columnBefore), footnoteInViewBefore: inViewBefore, footnoteInViewAfter: true, willNavigate: (await navs()) - navBefore });
+});
+
+test("markdown-alerts", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "markdown-alerts";
+  const e = await setupP10(tr);
+  const c = await chat(e, "Alerts corpus");
+  await sendAndWait(e.page, e.dataDir, c.panel, c.id, "md-alerts go");
+  const msg = lastReply(c.panel);
+  const danger = await tokenColour(e.page, COLOUR_TOKENS.danger);
+  const titles: Record<string, string> = { note: "Note", tip: "Tip", important: "Important", warning: "Warning", caution: "Caution" };
+  const borders: Record<string, string> = {};
+  for (const kind of ALERT_KINDS) {
+    const alert = msg.getByTestId(`md-alert-${kind}`);
+    await expect(alert).toHaveCount(1);
+    await expect(alert).toContainText(titles[kind]!);
+    borders[kind] = await alert.evaluate((el) => getComputedStyle(el).borderLeftColor);
+  }
+  expect(borders.caution).toBe(danger);
+  for (const kind of ALERT_KINDS.filter((k) => k !== "caution")) expect(borders[kind], `${kind} border`).not.toBe(danger);
+  await expect(msg.locator('[data-testid^="md-alert-unknown"]')).toHaveCount(0);
+  await expect(msg.locator("blockquote").filter({ hasText: "An unknown kind" })).toHaveCount(1);
+  await shot(e.page, t, "alerts");
+  evidence(t, { kinds: [...ALERT_KINDS], cautionIsDanger: true, othersNotDanger: true, unknownStaysQuote: true });
+});
+
+test("markdown-math", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "markdown-math";
+  const e = await setupP10(tr);
+  const c = await chat(e, "Math corpus");
+  await sendAndWait(e.page, e.dataDir, c.panel, c.id, "md-math go");
+  const math = lastReply(c.panel);
+  const formulas = math.getByTestId("md-math");
+  expect(await formulas.count()).toBeGreaterThanOrEqual(3);
+  for (const f of await formulas.all()) await expect(f.locator(".katex").first()).toBeAttached();
+  await expect(math.locator(".katex-display").first()).toBeVisible();
+  expect(await math.getByTestId("md-math-error").count()).toBeGreaterThanOrEqual(1);
+  await shot(e.page, t, "math");
+  await sendAndWait(e.page, e.dataDir, c.panel, c.id, "md-currency go");
+  const currency = lastReply(c.panel);
+  await expect(currency.locator(".katex")).toHaveCount(0);
+  for (const line of ["$5 and $10", "US$ 3", "$3.50 or $4"]) await expect(currency).toContainText(line);
+  await expect(currency.locator("code").filter({ hasText: "$HOME" })).toHaveCount(1);
+  await shot(e.page, t, "currency");
+  const sentAt = Date.now();
+  const end = await sendAndWait(e.page, e.dataDir, c.panel, c.id, "md-adversarial go");
+  const tookMs = Date.now() - sentAt;
+  expect(end.type).toBe("turn-completed");
+  const hostile = lastReply(c.panel);
+  await expect(hostile.locator(".katex a, [data-testid='md-math'] a")).toHaveCount(0);
+  expect(await hostile.getByTestId("md-math-error").count(), "the macro bomb renders an error").toBeGreaterThanOrEqual(1);
+  // The renderer is still responsive (no hang in KaTeX).
+  const ping = await Promise.race([e.page.evaluate(() => 1), sleep(5_000).then(() => 0)]);
+  expect(ping).toBe(1);
+  await shot(e.page, t, "hostile-math");
+  evidence(t, { formulas: await formulas.count(), currencyKatex: 0, hrefAnchors: 0, macroBombError: true, hostileTurnMs: tookMs, rendererResponsive: true });
+});
+
+test("markdown-mermaid", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "markdown-mermaid";
+  const e = await setupP10(tr);
+  const c = await chat(e, "Mermaid corpus");
+  const before = (await p10RendererDiag(e.page)).markdown;
+  await c.panel.getByTestId("composer-input").fill("md-mermaid go");
+  await c.panel.getByTestId("composer-send").click();
+  // While the turn still streams (its tail is slow), the closed fence stays pending.
+  await expect(c.panel.getByTestId("turn-running").first()).toBeVisible({ timeout: UI_MS });
+  await expect(c.panel.locator('[data-testid="md-mermaid"][data-state="pending"]').first()).toBeVisible({ timeout: UI_MS });
+  expect(await c.panel.getByTestId("turn-running").count(), "still streaming when pending was seen").toBeGreaterThan(0);
+  await shot(e.page, t, "pending-while-streaming");
+  await waitTurnEnd(e.dataDir, c.id, undefined, TURN_MS);
+  await mermaidSettled(c.panel);
+  const msg = lastReply(c.panel);
+  expect(await mermaidStates(msg)).toEqual(["rendered", "error"]);
+  await expect(msg.locator('[data-testid="md-mermaid"][data-state="rendered"] svg').first()).toBeVisible();
+  await expect(msg.locator('[data-testid="md-mermaid"][data-state="error"]')).toContainText("this is not mermaid");
+  const after = (await p10RendererDiag(e.page)).markdown;
+  const whileStreaming = after.mermaidRendersWhileStreaming - before.mermaidRendersWhileStreaming;
+  recordP10Perf(t, "MERMAID_RENDERS_WHILE_STREAMING", whileStreaming, MERMAID_RENDERS_WHILE_STREAMING, { hard: true, measured: { renders: after.mermaidRenders - before.mermaidRenders } });
+  await shot(e.page, t, "rendered");
+  // Copy puts the source on the clipboard (the owner's clipboard text is restored after).
+  const saved = await e.app.evaluate(({ clipboard }) => clipboard.readText());
+  let copied = "";
+  try {
+    await e.app.evaluate(({ clipboard }) => clipboard.clear());
+    const block = msg.locator('[data-testid="md-mermaid"][data-state="rendered"]').first();
+    await block.hover();
+    await block.getByRole("button", { name: /copy/i }).first().click();
+    await expect.poll(() => e.app.evaluate(({ clipboard }) => clipboard.readText()), { timeout: UI_MS }).toContain("flowchart LR");
+    copied = await e.app.evaluate(({ clipboard }) => clipboard.readText());
+  } finally {
+    await e.app.evaluate(({ clipboard }, text) => clipboard.writeText(text), saved);
+  }
+  // No download control anywhere in the chat.
+  await expect(c.panel.getByRole("button", { name: /download/i })).toHaveCount(0);
+  await expect(c.panel.locator("a[download]")).toHaveCount(0);
+  // The oversized source is too-large, with the source shown as code.
+  await sendAndWait(e.page, e.dataDir, c.panel, c.id, "md-adversarial go");
+  await mermaidSettled(c.panel);
+  const tooLarge = lastReply(c.panel).locator('[data-testid="md-mermaid"][data-state="too-large"]');
+  await expect(tooLarge).toHaveCount(1);
+  await expect(tooLarge).toContainText(COPY.diagramTooLarge);
+  await shot(e.page, t, "too-large");
+  evidence(t, { pendingWhileStreaming: true, states: ["rendered", "error"], rendersWhileStreaming: whileStreaming, copiedSourceHasDiagram: copied.includes("flowchart LR"), downloadControls: 0, tooLarge: 1 });
+});
+
+test("markdown-adversarial", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "markdown-adversarial";
+  const e = await setupP10(tr);
+  const c = await chat(e, "Hostile corpus");
+  const end = await sendAndWait(e.page, e.dataDir, c.panel, c.id, "md-adversarial go");
+  expect(end.type).toBe("turn-completed");
+  await mermaidSettled(c.panel);
+  await sleep(SETTLE_MS);
+  const scan = await hostileScan(c.panel);
+  expect(scan.scripts).toBe(0);
+  expect(scan.iframes).toBe(0);
+  expect(scan.onAttributes).toEqual([]);
+  expect(scan.javascriptUrls).toEqual([]);
+  expect(scan.foreignObjectsWithHtml, "the loose init directive applied (HTML labels)").toBe(0);
+  expect(scan.mermaidAnchors, "a mermaid click target became a link").toBe(0);
+  expect(scan.hostileCounter).toBeNull();
+  expect(scan.rootIntact).toBe(true);
+  const outsideSvgStyles = await c.panel.evaluate((root) => Array.from(root.querySelectorAll("style")).filter((s) => s.closest("svg") === null).length);
+  expect(outsideSvgStyles).toBe(0);
+  expect(await e.page.evaluate(() => getComputedStyle(document.body).display)).not.toBe("none");
+  await expect(lastReply(c.panel)).toContainText("level 50");
+  await shot(e.page, t, "inert");
+  evidence(t, { ...scan, outsideSvgStyles, bodyVisible: true, deepListRendered: true });
+});
+
+test("markdown-csp-clean", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const t = "markdown-csp-clean";
+  const e = await setupP10(tr);
+  const errors = await collectPageErrors(e.page);
+  const c = await chat(e, "Every corpus");
+  for (const corpus of CORPORA) await sendAndWait(e.page, e.dataDir, c.panel, c.id, `${CORPUS_FIXTURE[corpus]} go`);
+  await mermaidSettled(c.panel);
+  await scrollChatTo(c.panel, 0);
+  await sleep(SETTLE_MS);
+  await scrollChatToBottom(c.panel);
+  await sleep(SETTLE_MS);
+  const violations = await errors.violations();
+  await shot(e.page, t, "all-corpora");
+  // P10-R4: a CSP refusal can reach the console without a securitypolicyviolation event.
+  expect(violations).toBe(0);
+  expect(errors.consoleCsp()).toEqual([]);
+  expect(errors.consoleErrors()).toEqual([]);
+  expect(errors.pageErrors()).toEqual([]);
+  evidence(t, { corpora: [...CORPORA], violations, consoleCsp: errors.consoleCsp().length, consoleErrors: errors.consoleErrors().length, pageErrors: errors.pageErrors().length });
+});
+
+test("markdown-lazy-chunks", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "markdown-lazy-chunks";
+  const e = await setupP10(tr);
+  const plain = await threadOf(e.page, e.projectId, "Plain thread");
+  await rpcTurn(e.page, e.dataDir, plain.id, "quiet plain words");
+  const boot = bootAssetSet();
+  const bootWithLibs = [...boot].filter((a) => librariesIn(a).length > 0);
+  // Capture from the start: reload with the network recorder attached (preflight F16: the boot set
+  // is index.html's entry graph; anything beyond it is judged by its bytes, never its name).
+  const rec = await recordAssetRequests(e.page);
+  await e.page.reload();
+  await connected(e.page);
+  await openThreadPanel(e.page, plain);
+  await sleep(SETTLE_MS * 2);
+  const seenPlain = await rec.names();
+  const extra = seenPlain.filter((a) => !boot.has(a));
+  const lazyAtBoot = extra.filter((a) => librariesIn(a).length > 0);
+  recordP10Perf(t, "LAZY_CHUNKS_AT_BOOT", bootWithLibs.length + lazyAtBoot.length, LAZY_CHUNKS_AT_BOOT, { hard: true, measured: { bootAssets: boot.size, otherLazyAssets: extra.length } });
+  await shot(e.page, t, "plain-thread");
+  // A math turn loads the math chunk and nothing of mermaid.
+  const c = await chat(e, "Math only");
+  await sendAndWait(e.page, e.dataDir, c.panel, c.id, "md-math go");
+  await expect(lastReply(c.panel).getByTestId("md-math").first()).toBeVisible({ timeout: UI_MS });
+  const afterMath = (await rec.names()).filter((a) => !seenPlain.includes(a));
+  const libs = new Set(afterMath.flatMap((a) => librariesIn(a)));
+  expect(libs.has("katex"), "the math turn loaded the katex chunk").toBe(true);
+  expect(libs.has("mermaid"), "the math turn loaded a mermaid chunk").toBe(false);
+  await shot(e.page, t, "math-thread");
+  await rec.cdp.detach().catch(() => undefined);
+  evidence(t, { bootAssets: boot.size, bootAssetsWithLibraries: bootWithLibs.length, lazyLibraryAssetsAtBoot: lazyAtBoot.length, mathTurnLibraries: [...libs].sort() });
+});
+
+test("markdown-card-description", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "markdown-card-description";
+  const e = await setupP10(tr);
+  const description = "| A | B |\n| :- | -: |\n| 1 | 2 |\n\n> [!WARNING]\n> Careful.\n\nArea $\\pi r^2$.\n\n![screen](shots/screen.png)";
+  const created = await rpcCard(e.page, e.projectId, "Rich description card", { description });
+  await e.page.keyboard.press("Meta+KeyB");
+  const handle = e.page.locator('[data-testid="board-card"]').filter({ hasText: "Rich description card" }).getByTestId("board-card-handle");
+  await handle.click();
+  const drawer = e.page.getByTestId("card-drawer");
+  await expect(drawer).toBeVisible({ timeout: UI_MS });
+  await drawer.getByTestId("drawer-description-preview").click();
+  const rendered = drawer.getByTestId("drawer-description-rendered");
+  await expect(rendered.locator("table")).toHaveCount(1);
+  await expect(rendered.getByTestId("md-alert-warning")).toHaveCount(1);
+  await expect(rendered.getByTestId("md-math").locator(".katex").first()).toBeAttached({ timeout: UI_MS });
+  await expect(rendered.locator("img")).toHaveCount(0);
+  await expect(rendered).toContainText("screen");
+  await shot(e.page, t, "drawer-preview");
+  evidence(t, { cardId: created.id, table: true, alert: true, math: true, imagesAsText: true });
+});
+
+// ================================================================ Search and Spotlight
+
+test("search-threads-cards-messages", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "search-threads-cards-messages";
+  const e = await setupP10(tr);
+  const n = { title: `zt${uid()}`, prompt: `zp${uid()}`, reply: "zqreplyneedle", cardTitle: `zc${uid()}`, cardDesc: `zd${uid()}` };
+  const titled = await threadOf(e.page, e.projectId, `Needle ${n.title} thread`);
+  const host = await threadOf(e.page, e.projectId, "Message host");
+  await rpcTurn(e.page, e.dataDir, host.id, "reply-needle please");
+  const promptTurn = await rpcTurn(e.page, e.dataDir, host.id, `quiet ${n.prompt}`);
+  const replyTurnId = storedEvents(e.dataDir, host.id).find((ev) => ev.type === "user-message" && String(ev.body.text).startsWith("reply-needle"))!.turnId;
+  const cardInfo = await rpcCard(e.page, e.projectId, `${n.cardTitle} card`, { description: `About ${n.cardDesc} here.` });
+  await waitIndexed(e.page);
+  const cases: { needle: string; kind: SearchKind; check: () => Promise<void> }[] = [
+    { needle: n.title, kind: "thread", check: async () => expect(panelOf(e.page, titled.id)).toBeVisible({ timeout: UI_MS }) },
+    {
+      needle: n.reply,
+      kind: "turn",
+      check: async () => {
+        await expectRevealed(panelOf(e.page, host.id), replyTurnId);
+      },
+    },
+    {
+      needle: n.prompt,
+      kind: "turn",
+      check: async () => expectRevealed(panelOf(e.page, host.id), promptTurn.turnId),
+    },
+    { needle: n.cardTitle, kind: "card", check: async () => expect(e.page.getByTestId("card-drawer")).toBeVisible({ timeout: UI_MS }) },
+    { needle: n.cardDesc, kind: "card", check: async () => expect(e.page.getByTestId("card-drawer")).toBeVisible({ timeout: UI_MS }) },
+  ];
+  const seen: Record<string, { kind: string; marked: boolean }> = {};
+  for (const [i, c] of cases.entries()) {
+    await openSpotlight(e.page);
+    await typeQuery(e.page, c.needle);
+    const row = itemsOf(e.page, c.kind).filter({ hasText: new RegExp(c.needle, "i") }).first();
+    await expect(row).toBeVisible({ timeout: UI_MS });
+    const marks = await row.locator("mark").allTextContents();
+    expect(marks.some((m) => m.toLowerCase().includes(c.needle.toLowerCase())), `${c.kind} hit marks the needle`).toBe(true);
+    seen[`case${i}`] = { kind: c.kind, marked: true };
+    await shot(e.page, t, `hit-${i}-${c.kind}`);
+    await selectByKeyboard(e.page, row);
+    await e.page.keyboard.press("Enter");
+    await expect(spotlightOpen(e.page)).toHaveCount(0, { timeout: UI_MS });
+    await c.check();
+    await shot(e.page, t, `opened-${i}-${c.kind}`);
+    const close = e.page.getByTestId("drawer-close");
+    if (await close.isVisible().catch(() => false)) await close.click();
+  }
+  evidence(t, { cases: seen, cardId: cardInfo.id });
+});
+
+test("search-index-scope", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "search-index-scope";
+  const e = await setupP10(tr);
+  const c = await chat(e, "Tools and reasoning");
+  await sendAndWait(e.page, e.dataDir, c.panel, c.id, "tools-canary go");
+  await waitIndexed(e.page);
+  const control = await search(e.page, "tools", { kinds: ["turn"] });
+  expect(control.hits.length, "the turn itself was indexed").toBeGreaterThan(0);
+  const hits: Record<string, number> = {};
+  for (const canary of ["zqvreasoncanary", "zqvinputcanary", "zqvoutputcanary"]) {
+    hits[canary] = (await search(e.page, canary)).hits.length;
+    expect(hits[canary], `${canary} is not indexed`).toBe(0);
+  }
+  await openSpotlight(e.page);
+  await typeQuery(e.page, "zqvoutputcanary");
+  await expect(e.page.getByTestId("spotlight-empty")).toBeVisible({ timeout: UI_MS });
+  await shot(e.page, t, "no-hit");
+  evidence(t, { controlHits: control.hits.length, canaryHits: hits });
+});
+
+test("search-query-literal", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "search-query-literal";
+  const e = await setupP10(tr);
+  const errors = await collectPageErrors(e.page);
+  const u = uid();
+  const kiwi = `kiwiword${u}`;
+  const lemon = `lemonword${u}`;
+  const d1 = await createThread(e.page, e.projectId, `${kiwi} ${lemon}`);
+  const d2 = await createThread(e.page, e.projectId, `${kiwi} and ${lemon}`);
+  const d3 = await createThread(e.page, e.projectId, `near ${kiwi} then ${lemon}`);
+  const inputs = ['"', "*", "NEAR(", "AND", "-x", "^", ":", "(", "x".repeat(5_000), "🚀🔥", "ş ı", "שלום עולם", "   "];
+  const results: { input: string; ok: boolean; hits: number }[] = [];
+  await openSpotlight(e.page);
+  for (const input of inputs) {
+    await spotlightInput(e.page).fill(input);
+    await sleep(SETTLE_MS);
+    const sent = input.slice(0, 200);
+    const r = await searchRpc(e.page, sent);
+    results.push({ input: input.length > 20 ? `<${input.length} chars>` : input, ok: r.ok, hits: r.ok ? r.value.hits.length : -1 });
+    expect(r.ok, `Search(${JSON.stringify(sent.slice(0, 20))}) failed`).toBe(true);
+  }
+  await shot(e.page, t, "odd-input");
+  expect(errors.consoleErrors()).toEqual([]);
+  expect(errors.pageErrors()).toEqual([]);
+  const ids = async (q: string) => (await search(e.page, q, { kinds: ["thread"] })).hits.map((h) => h.id).sort();
+  expect(await ids(`${kiwi} AND ${lemon}`), "AND is a literal token").toEqual([d2.id]);
+  expect(await ids(`NEAR(${kiwi} ${lemon})`), "NEAR( is literal text").toEqual([d3.id]);
+  expect(await ids(`${kiwi} -${lemon}`), "-x is not an exclusion").toEqual([d1.id, d2.id, d3.id].sort());
+  evidence(t, { inputs: results, andLiteral: true, nearLiteral: true, minusLiteral: true, consoleErrors: 0 });
+});
+
+test("search-diacritics-prefix", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "search-diacritics-prefix";
+  const e = await setupP10(tr);
+  const titles = { caf: "Café menu", sifre: "Şifre sıfırlama", kullanici: "Kullanıcı ayarları", deploy: "Deployment notes" };
+  for (const title of Object.values(titles)) await createThread(e.page, e.projectId, title);
+  const found: Record<string, boolean> = {};
+  for (const [query, title] of Object.entries(titles)) {
+    const hits = (await search(e.page, query, { kinds: ["thread"] })).hits.map((h) => h.title);
+    found[query] = hits.includes(title);
+    expect(hits, `${query} finds ${title}`).toContain(title);
+  }
+  await openSpotlight(e.page);
+  await typeQuery(e.page, "kullanici");
+  await expect(itemsOf(e.page, "thread").filter({ hasText: "Kullanıcı" }).first()).toBeVisible({ timeout: UI_MS });
+  await shot(e.page, t, "dotless-i");
+  evidence(t, { found });
+});
+
+test("search-live-updates", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "search-live-updates";
+  const e = await setupP10(tr);
+  const u = uid();
+  const thread = await createThread(e.page, e.projectId, `Original zo${u}`);
+  await rpcTurn(e.page, e.dataDir, thread.id, `quiet lv${u}word`);
+  await expect.poll(async () => (await search(e.page, `lv${u}word`, { kinds: ["turn"] })).hits.length, { timeout: UI_MS }).toBe(1);
+  const renamed = await rawRpc(e.page, "RenameThread", { threadId: thread.id, title: `Renamed zn${u}` });
+  expect(renamed.ok).toBe(true);
+  await expect.poll(async () => (await search(e.page, `zn${u}`, { kinds: ["thread"] })).hits.length, { timeout: UI_MS }).toBe(1);
+  expect((await search(e.page, `zo${u}`)).hits.length, "the old title still finds something").toBe(0);
+  const card = await rpcCard(e.page, e.projectId, `Card zk${u}`, { description: `old zx${u}` });
+  await expect.poll(async () => (await search(e.page, `zx${u}`, { kinds: ["card"] })).hits.length, { timeout: UI_MS }).toBe(1);
+  const updated = await rawRpc(e.page, "UpdateCard", { cardId: card.id, description: `new ze${u}` });
+  expect(updated.ok).toBe(true);
+  await expect.poll(async () => (await search(e.page, `ze${u}`, { kinds: ["card"] })).hits.length, { timeout: UI_MS }).toBe(1);
+  expect((await search(e.page, `zx${u}`, { kinds: ["card"] })).hits.length).toBe(0);
+  const deleted = await rawRpc(e.page, "DeleteCard", { cardId: card.id });
+  expect(deleted.ok).toBe(true);
+  await expect.poll(async () => (await search(e.page, `zk${u}`, { kinds: ["card"] })).hits.length, { timeout: UI_MS }).toBe(0);
+  await openSpotlight(e.page);
+  await typeQuery(e.page, `zn${u}`);
+  await expect(itemsOf(e.page, "thread").first()).toBeVisible({ timeout: UI_MS });
+  await shot(e.page, t, "renamed");
+  evidence(t, { newTurnFound: true, renamedFound: true, oldTitleHits: 0, editedDescriptionFound: true, oldDescriptionHits: 0, deletedCardHits: 0 });
+});
+
+test("search-backfill-upgrade", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const t = "search-backfill-upgrade";
+  const { seedSearchCorpus10k } = await import("./helpers/demo-seed");
+  const e = await setupP10(tr);
+  await closeApp(tr, e);
+  const corpus = seedSearchCorpus10k(e.dataDir);
+  // A fresh index of the same data: a copy of the database taken now (schema 0010 with its entries
+  // and queue) boots in a second home and indexes it from scratch.
+  const fresh = homeOf(tr);
+  mkdirSync(fresh.dataDir, { recursive: true });
+  for (const suffix of ["", "-wal", "-shm"]) {
+    const src = join(e.dataDir, `aftermath.db${suffix}`);
+    if (existsSync(src)) writeFileSync(join(fresh.dataDir, `aftermath.db${suffix}`), readFileSync(src));
+  }
+  const undo = downgradeTo0009(e.dataDir);
+  expect(undo.ledgerRowsRemoved).toBeGreaterThanOrEqual(1);
+  const up = await launchTracked(tr, e.h);
+  await openSpotlight(up.page);
+  await typeQuery(up.page, "alpha");
+  const indexing = up.page.getByTestId("spotlight-indexing");
+  await expect(indexing).toBeVisible({ timeout: UI_MS });
+  const firstCount = Number(/\d[\d\s,.]*/.exec((await indexing.textContent()) ?? "")?.[0]?.replace(/\D/g, "") ?? "0");
+  expect(firstCount).toBeGreaterThan(0);
+  await shot(up.page, t, "indexing");
+  await waitIndexed(up.page, 120_000);
+  await expect(indexing).toHaveCount(0, { timeout: UI_MS });
+  await shot(up.page, t, "indexed");
+  const freshApp = await launchTracked(tr, fresh);
+  await waitIndexed(freshApp.page, 120_000);
+  const mismatches: string[] = [];
+  for (const q of corpus.queries) {
+    const a = (await search(up.page, q)).hits.filter((h) => h.kind !== "file").map((h) => `${h.kind}:${h.id}`);
+    const b = (await search(freshApp.page, q)).hits.filter((h) => h.kind !== "file").map((h) => `${h.kind}:${h.id}`);
+    if (JSON.stringify(a) !== JSON.stringify(b)) mismatches.push(q);
+  }
+  expect(mismatches, "upgraded hits differ from a fresh index").toEqual([]);
+  evidence(t, { turns: corpus.turns, droppedTables: undo.droppedTables.length, droppedTriggers: undo.droppedTriggers.length, indexingShownWith: firstCount, queries: corpus.queries.length, mismatches: mismatches.length });
+});
+
+test("search-files", async () => {
+  test.setTimeout(TEST_MS + FILE_INDEX_TTL_MS);
+  const t = "search-files";
+  const h = homeOf(tr);
+  const launched = await launchTracked(tr, h);
+  const repo = repoOf(tr);
+  const nested = "src/deep/nested/spotlight-target/needle-file.ts";
+  mkdirSync(join(repo, "src/deep/nested/spotlight-target"), { recursive: true });
+  writeFileSync(join(repo, nested), "export const n = 1;\n");
+  mkdirSync(join(repo, "node_modules"), { recursive: true });
+  writeFileSync(join(repo, "node_modules/ignored-needle.txt"), "x\n");
+  const projectId = await addProjectRpc(launched.page, repo);
+  const e: P10Env = { h, launched, app: launched.app, page: launched.page, dataDir: launched.dataDir, repo, projectId, project: repoName(repo) };
+  await expect(e.page.getByTestId("project-row").filter({ hasText: e.project })).toBeVisible({ timeout: UI_MS });
+  const c = await chat(e, "File target");
+  // A nested file by a path substring.
+  await openSpotlight(e.page);
+  await typeQuery(e.page, "/spotlight-target");
+  const fileRow = itemsOf(e.page, "file").first();
+  await expect(fileRow).toBeVisible({ timeout: UI_MS });
+  await expect(fileRow).toContainText("needle-file.ts");
+  expect(await groupsShown(e.page)).toEqual(["file"]);
+  await shot(e.page, t, "nested");
+  // A gitignored file is not found.
+  await typeQuery(e.page, "/ignored-needle");
+  await expect(e.page.getByTestId("spotlight-empty")).toBeVisible({ timeout: UI_MS });
+  // Under the threshold: the hint.
+  await typeQuery(e.page, "/sp");
+  await expect(e.page.getByText(COPY.filesHint)).toBeVisible({ timeout: UI_MS });
+  await shot(e.page, t, "threshold-hint");
+  // A file created after the first search appears after the TTL.
+  writeFileSync(join(repo, "src/late-arrival-file.ts"), "export const late = 1;\n");
+  await typeQuery(e.page, "/late-arrival");
+  await sleep(SETTLE_MS);
+  const earlyLate = await itemsOf(e.page, "file").count();
+  await closeSpotlight(e.page);
+  await sleep(FILE_INDEX_TTL_MS);
+  await openSpotlight(e.page);
+  await typeQuery(e.page, "/late-arrival");
+  await expect(itemsOf(e.page, "file").filter({ hasText: "late-arrival-file.ts" })).toHaveCount(1, { timeout: UI_MS });
+  await closeSpotlight(e.page);
+  // Enter inserts the backticked path into the focused composer.
+  await c.panel.getByTestId("composer-input").click();
+  await openSpotlight(e.page);
+  await typeQuery(e.page, "/spotlight-target");
+  await selectByKeyboard(e.page, itemsOf(e.page, "file").first());
+  await e.page.keyboard.press("Enter");
+  await expect(c.panel.getByTestId("composer-input")).toHaveValue(new RegExp(`\`${nested.replace(/[.]/g, "\\.")}\``), { timeout: UI_MS });
+  await shot(e.page, t, "inserted");
+  // With no chat focused (the Usage panel active), a new chat opens with the path in its draft.
+  await e.page.keyboard.press("Meta+KeyU");
+  await expect(e.page.getByTestId("usage-panel")).toBeVisible({ timeout: UI_MS });
+  await openSpotlight(e.page);
+  await typeQuery(e.page, "/spotlight-target");
+  await selectByKeyboard(e.page, itemsOf(e.page, "file").first());
+  await e.page.keyboard.press("Enter");
+  const draft = e.page.getByTestId("draft-thread").last();
+  await expect(draft).toBeVisible({ timeout: UI_MS });
+  await expect(draft.getByTestId("composer-input")).toHaveValue(new RegExp("spotlight-target/needle-file\\.ts"), { timeout: UI_MS });
+  await shot(e.page, t, "new-draft");
+  evidence(t, { nestedFound: true, ignoredFound: false, hintShown: true, lateBeforeTtl: earlyLate, lateAfterTtl: 1, insertedIntoComposer: true, newDraftWithPath: true });
+});
+
+test("spotlight-keyboard", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "spotlight-keyboard";
+  const e = await setupP10(tr);
+  for (const n of ["one", "two", "three"]) await createThread(e.page, e.projectId, `kbdthread ${n}`);
+  const c = await chat(e, "Keyboard home");
+  const composer = c.panel.getByTestId("composer-input");
+  // From the composer; Esc restores focus.
+  await composer.click();
+  await openSpotlight(e.page);
+  await shot(e.page, t, "from-composer");
+  await closeSpotlight(e.page);
+  await expect(composer).toBeFocused();
+  // From the board.
+  await e.page.keyboard.press("Meta+KeyB");
+  const board = e.page.locator('[data-testid="board-panel"][data-state="ready"]');
+  await expect(board).toBeVisible({ timeout: UI_MS });
+  await board.getByTestId("board-title").click();
+  const focusedBefore = await e.page.evaluate(() => document.activeElement?.outerHTML.slice(0, 120) ?? "");
+  await openSpotlight(e.page);
+  await closeSpotlight(e.page);
+  expect(await e.page.evaluate(() => document.activeElement?.outerHTML.slice(0, 120) ?? "")).toBe(focusedBefore);
+  // From a focused terminal (shortcuts run in window capture, before xterm).
+  await e.page.keyboard.press("Meta+KeyJ");
+  const term = e.page.locator('[data-testid="terminal-panel"][data-state="live"]').first();
+  await expect(term).toBeVisible({ timeout: UI_MS });
+  await term.getByTestId("terminal-view").click();
+  expect(await e.page.evaluate(() => document.activeElement?.closest(".xterm") !== null)).toBe(true);
+  await openSpotlight(e.page);
+  await shot(e.page, t, "from-terminal");
+  await closeSpotlight(e.page);
+  expect(await e.page.evaluate(() => document.activeElement?.closest(".xterm") !== null), "focus returned to the terminal").toBe(true);
+  // ↑/↓/Enter.
+  await openSpotlight(e.page);
+  await typeQuery(e.page, "kbdthread");
+  await expect(itemsOf(e.page, "thread")).toHaveCount(3, { timeout: UI_MS });
+  const selectedIndex = async () => (await itemViews(group(e.page, "thread"))).findIndex((v) => v.selected);
+  await selectByKeyboard(e.page, itemsOf(e.page, "thread").first());
+  await e.page.keyboard.press("ArrowDown");
+  expect(await selectedIndex()).toBe(1);
+  await e.page.keyboard.press("ArrowUp");
+  expect(await selectedIndex()).toBe(0);
+  const firstTitle = ((await itemsOf(e.page, "thread").first().textContent()) ?? "").match(/kbdthread \w+/)![0];
+  await e.page.keyboard.press("Enter");
+  await expect(spotlightOpen(e.page)).toHaveCount(0);
+  await expect(e.page.locator('[data-testid="dock-tab"][data-active="true"]')).toContainText(firstTitle, { timeout: UI_MS });
+  // ⌘Enter opens to the right.
+  const groupsBefore = await e.page.getByTestId("dock-group").count();
+  await openSpotlight(e.page);
+  await typeQuery(e.page, "kbdthread");
+  await selectByKeyboard(e.page, itemsOf(e.page, "thread").nth(1));
+  await e.page.keyboard.press("Meta+Enter");
+  await expect(e.page.getByTestId("dock-group")).toHaveCount(groupsBefore + 1, { timeout: UI_MS });
+  await shot(e.page, t, "open-right");
+  // Prefixes restrict the groups.
+  await openSpotlight(e.page);
+  await typeQuery(e.page, ">");
+  await expect(group(e.page, "command")).toBeVisible({ timeout: UI_MS });
+  expect(await groupsShown(e.page)).toEqual(["command"]);
+  await typeQuery(e.page, "#kbd");
+  await sleep(SETTLE_MS);
+  expect((await groupsShown(e.page)).every((g) => g === "card")).toBe(true);
+  await typeQuery(e.page, "/src");
+  await expect(group(e.page, "file")).toBeVisible({ timeout: UI_MS });
+  expect(await groupsShown(e.page)).toEqual(["file"]);
+  await shot(e.page, t, "prefix-files");
+  evidence(t, { fromComposer: true, fromBoard: true, fromTerminal: true, focusRestored: true, arrows: true, metaEnterSplit: true, prefixes: [">", "#", "/"] });
+});
+
+test("spotlight-commands", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const t = "spotlight-commands";
+  const e = await setupP10(tr);
+  const c = await chat(e, "Commands home");
+  await openSpotlight(e.page);
+  await typeQuery(e.page, ">");
+  await expect(group(e.page, "command")).toBeVisible({ timeout: UI_MS });
+  const rows = await itemViews(group(e.page, "command"));
+  await shot(e.page, t, "commands");
+  await closeSpotlight(e.page);
+  const unmapped = rows.filter((r) => effectOf(r) === null).map((r) => `${r.commandId ?? "?"}: ${r.text}`);
+  expect(unmapped, "command rows with no effect in the table (preflight F10)").toEqual([]);
+  const ctx = { page: e.page, app: e.app };
+  const ran: { id: string; viaSpotlight: boolean; viaShortcut: boolean | null; glyphOk: boolean | null }[] = [];
+  for (const row of rows) {
+    const effect = effectOf(row)!;
+    await openThreadPanel(e.page, c);
+    await effect.prepare(ctx);
+    await openThreadPanel(e.page, c);
+    const before = await effect.before(ctx);
+    await openSpotlight(e.page);
+    await typeQuery(e.page, ">");
+    const target = e.page.locator(`[data-testid="spotlight-item"][data-command-id="${row.commandId}"]`);
+    await selectByKeyboard(e.page, target);
+    await e.page.keyboard.press("Enter");
+    await effect.check(ctx, before);
+    await shot(e.page, t, `ran-${row.commandId}`);
+    await effect.undo(ctx);
+    let viaShortcut: boolean | null = null;
+    let glyphOk: boolean | null = null;
+    if (row.shortcut !== null && SHORTCUT_KEYS[row.shortcut] !== undefined) {
+      glyphOk = SHORTCUT_GLYPHS[row.shortcut] === undefined ? null : row.text.replace(/\s+/g, "").includes(SHORTCUT_GLYPHS[row.shortcut]!);
+      if (glyphOk !== null) expect(glyphOk, `${row.commandId} shows ${SHORTCUT_GLYPHS[row.shortcut]}`).toBe(true);
+      await openThreadPanel(e.page, c);
+      await effect.prepare(ctx);
+      await openThreadPanel(e.page, c);
+      const b2 = await effect.before(ctx);
+      await c.panel.getByTestId("composer-input").click();
+      await e.page.keyboard.press(SHORTCUT_KEYS[row.shortcut]!);
+      await effect.check(ctx, b2);
+      await effect.undo(ctx);
+      viaShortcut = true;
+    }
+    ran.push({ id: row.commandId ?? row.text, viaSpotlight: true, viaShortcut, glyphOk });
+  }
+  evidence(t, { commands: ran, unmapped: unmapped.length });
+});
+
+test("spotlight-stale-responses", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "spotlight-stale-responses";
+  const e = await setupP10(tr, { AFTERMATH_TEST_SEARCH_DELAY_MS: "400" });
+  await createThread(e.page, e.projectId, "alpha-one staleness");
+  await createThread(e.page, e.projectId, "alpha-two staleness");
+  await openSpotlight(e.page);
+  await e.page.evaluate(() => {
+    const w = window as unknown as { __amSeen?: string[] };
+    w.__amSeen = [];
+    const root = document.querySelector('[data-testid="spotlight"]')!;
+    new MutationObserver(() => {
+      for (const el of Array.from(root.querySelectorAll('[data-testid="spotlight-item"]'))) w.__amSeen!.push((el.textContent ?? "").trim());
+    }).observe(root, { subtree: true, childList: true, characterData: true });
+  });
+  await spotlightInput(e.page).pressSequentially("alp");
+  // The "alp" request is in flight (server delayed 400 ms) before the next query is typed.
+  await expect.poll(async () => (await p10RendererDiag(e.page)).spotlight.inflight, { timeout: UI_MS, intervals: [5] }).toBeGreaterThan(0);
+  await sleep(50);
+  await typeQuery(e.page, "alpha-two");
+  await expect(itemsOf(e.page, "thread").filter({ hasText: "alpha-two" })).toHaveCount(1, { timeout: UI_MS });
+  await sleep(1_000);
+  const seen = await e.page.evaluate(() => (window as unknown as { __amSeen?: string[] }).__amSeen ?? []);
+  const final = await itemViews(group(e.page, "thread"));
+  expect(seen.some((s) => s.includes("alpha-one")), "the earlier reply appeared").toBe(false);
+  expect(final.every((v) => v.text.includes("alpha-two"))).toBe(true);
+  await shot(e.page, t, "latest-only");
+  evidence(t, { delayMs: 400, staleRowsSeen: seen.filter((s) => s.includes("alpha-one")).length, finalRows: final.length });
+});
+
+test("spotlight-reveal-far-turn", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "spotlight-reveal-far-turn";
+  const e0 = await setupP10(tr);
+  await closeApp(tr, e0);
+  const far = seedFarTurnThread(e0.dataDir, e0.projectId, { needle: "farturnneedle", title: "Five hundred turns" });
+  const launched = await launchTracked(tr, e0.h);
+  const e = { ...e0, launched, app: launched.app, page: launched.page };
+  const panel = await openById(e.page, far.threadId);
+  await scrollChatToBottom(panel);
+  await waitIndexed(e.page, 60_000);
+  await openSpotlight(e.page);
+  await typeQuery(e.page, "farturnneedle");
+  const row = itemsOf(e.page, "turn").first();
+  await expect(row).toBeVisible({ timeout: UI_MS });
+  await selectByKeyboard(e.page, row);
+  await e.page.keyboard.press("Enter");
+  const revealed = panel.getByTestId("turn-revealed");
+  await expectRevealed(panel, far.needleTurnId);
+  expect(await inPanelViewport(panel, revealed)).toBe(true);
+  await shot(e.page, t, "revealed");
+  evidence(t, { turns: far.turnIds.length, revealedTurn: 3, inViewport: true });
+});
+
+test("spotlight-empty-and-scope", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "spotlight-empty-and-scope";
+  const e = await setupP10(tr);
+  const repoB = repoOf(tr);
+  const projectB = await addProjectRpc(e.page, repoB);
+  const a = await threadOf(e.page, e.projectId, "scopeword in A");
+  await threadOf(e.page, projectB, "scopeword in B");
+  await openThreadPanel(e.page, a);
+  await openSpotlight(e.page);
+  await expect(recentGroup(e.page)).toBeVisible({ timeout: UI_MS });
+  const recent = await recentGroup(e.page).getByTestId("spotlight-item").count();
+  expect(recent).toBeGreaterThan(0);
+  expect(recent).toBeLessThanOrEqual(8);
+  const order = await groupsShown(e.page);
+  expect(order.indexOf("command")).toBeGreaterThan(Math.max(order.indexOf("recent"), order.indexOf("thread")));
+  await shot(e.page, t, "empty-query");
+  await typeQuery(e.page, "scopeword");
+  await expect(itemsOf(e.page, "thread")).toHaveCount(2, { timeout: UI_MS });
+  await e.page.getByTestId("spotlight-scope-project").click();
+  await expect(itemsOf(e.page, "thread")).toHaveCount(1, { timeout: UI_MS });
+  await expect(itemsOf(e.page, "thread").first()).toContainText("in A");
+  await shot(e.page, t, "this-project");
+  await typeQuery(e.page, "qqqnomatchzz");
+  await expect(e.page.getByTestId("spotlight-empty")).toContainText(COPY.noResults, { timeout: UI_MS });
+  await shot(e.page, t, "no-match");
+  evidence(t, { recentRows: recent, groupOrder: order, scopedRows: 1, emptyShown: true });
+});
+
+// ================================================================ Motion
+
+/** The walk motion-reduced and motion-idle share: dialogs, menus, drawer, tabs, a live turn, tools, the rail. */
+async function interactionWalk(e: P10Env, railThreadId: string, railTurnIds: string[]): Promise<void> {
+  const { page } = e;
+  await openSpotlight(page);
+  await closeSpotlight(page);
+  const c = await chat(e, `Walk ${uid()}`);
+  await c.panel.getByTestId("chat-menu").click();
+  await page.keyboard.press("Escape");
+  await sendAndWait(page, e.dataDir, c.panel, c.id, "tools-canary walk");
+  await c.panel.getByTestId("tool-row").first().getByRole("button").first().click();
+  await page.keyboard.press("Meta+KeyB");
+  const board = page.locator('[data-testid="board-panel"][data-state="ready"]');
+  await expect(board).toBeVisible({ timeout: UI_MS });
+  const cardTitle = `Walk card ${uid()}`;
+  await rpcCard(page, e.projectId, cardTitle);
+  const handle = page.locator('[data-testid="board-card"]').filter({ hasText: cardTitle }).getByTestId("board-card-handle");
+  await handle.click();
+  await expect(page.getByTestId("card-drawer")).toBeVisible({ timeout: UI_MS });
+  await page.getByTestId("drawer-close").click();
+  await page.locator('[data-testid="dock-tab"]').first().click();
+  const panel = await openById(page, railThreadId);
+  for (const turnId of railTurnIds.slice(-4, -1)) {
+    await tickOf(panel, turnId).hover();
+    await sleep(TURN_RAIL_HOVER_OPEN_MS + 100);
+  }
+  await expect(openPreview(page)).toBeVisible({ timeout: UI_MS });
+  await tickOf(panel, railTurnIds[0]!).click();
+  await expect(panel.getByTestId("turn-revealed")).toBeVisible({ timeout: UI_MS });
+  await leaveRail(page);
+}
+
+test("motion-tokens", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "motion-tokens";
+  const e = await setupP10(tr);
+  const c = await chat(e, "Motion tokens");
+  await sendAndWait(e.page, e.dataDir, c.panel, c.id, "tools-canary go");
+  const durationOf = async (l: Locator) => Math.max(await transitionMs(l), await animationMs(l));
+  const measure = async () => {
+    await openSpotlight(e.page);
+    const dialog = await durationOf(e.page.locator('[data-testid="spotlight"] [role="dialog"], [role="dialog"][data-testid="spotlight"]').first());
+    await closeSpotlight(e.page);
+    await c.panel.getByTestId("chat-menu").click();
+    const menu = await durationOf(e.page.locator('[role="menu"]').first());
+    await e.page.keyboard.press("Escape");
+    const toolButton = c.panel.getByTestId("tool-row").first().getByRole("button").first();
+    if ((await c.panel.locator(".am-collapse").count()) === 0) await toolButton.click();
+    const tool = await durationOf(c.panel.locator(".am-collapse").first());
+    await toolButton.click();
+    return { dialog, menu, tool };
+  };
+  const normal = await measure();
+  expect(normal.dialog).toBe(MOTION_BASE_MS);
+  expect(normal.menu).toBe(MOTION_FAST_MS);
+  expect([MOTION_FAST_MS, MOTION_BASE_MS, MOTION_SLOW_MS]).toContain(normal.tool);
+  await shot(e.page, t, "normal");
+  await setReducedMotion(e.page, true);
+  const reduced = await measure();
+  expect(reduced).toEqual({ dialog: 0, menu: 0, tool: 0 });
+  await shot(e.page, t, "reduced");
+  evidence(t, { normal, reduced });
+});
+
+test("motion-reduced", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const t = "motion-reduced";
+  const e0 = await setupP10(tr);
+  const { e, threadId, turnIds } = await withSeededThread(e0, 60, "Rail walk");
+  await setReducedMotion(e.page, true);
+  await startAnimationRecorder(e.page);
+  await interactionWalk(e, threadId, turnIds);
+  const { started } = await stopAnimationRecorder(e.page);
+  recordP10Perf(t, "REDUCED_MOTION_ANIMATIONS", started.length, REDUCED_MOTION_ANIMATIONS, { hard: true, measured: { started: started.slice(0, 20).map((a) => `${a.kind}:${a.name}@${a.target}`) } });
+  await shot(e.page, t, "after-walk");
+  evidence(t, { animationsWithDuration: started.length });
+});
+
+test("motion-idle", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const t = "motion-idle";
+  const e0 = await setupP10(tr);
+  const { e, threadId, turnIds } = await withSeededThread(e0, 60, "Rail walk");
+  await interactionWalk(e, threadId, turnIds);
+  await sleep(1_000);
+  const before = (await p10Diag(e.page)).search;
+  const running = await runningAnimationsOver(e.page, IDLE_WINDOW_MS);
+  const after = (await p10Diag(e.page)).search;
+  const searchFrames = after.queryMs.count - before.queryMs.count + (after.chunkMs.count - before.chunkMs.count);
+  recordP10Perf(t, "ANIMATIONS_RUNNING_IDLE", running.max, ANIMATIONS_RUNNING_IDLE, { hard: true, measured: { names: running.names.slice(0, 20) } });
+  recordP10Perf(t, "SEARCH_IDLE_FRAMES", searchFrames, SEARCH_IDLE_FRAMES, { hard: true });
+  await shot(e.page, t, "idle");
+  evidence(t, { runningMax: running.max, searchFrames, idleMs: IDLE_WINDOW_MS });
+});
+
+test("motion-history-no-enter", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const t = "motion-history-no-enter";
+  const e0 = await setupP10(tr);
+  const { e, threadId } = await withSeededThread(e0, LONG_THREAD_SEED.turns, "History thread");
+  await openById(e.page, threadId);
+  await e.page.keyboard.press("Meta+KeyW");
+  await startAnimationRecorder(e.page);
+  const panel = await openById(e.page, threadId);
+  for (let i = 0; i <= 20; i++) {
+    await scrollChatTo(panel, i / 20);
+    await sleep(80);
+  }
+  for (let i = 20; i >= 0; i--) {
+    await scrollChatTo(panel, i / 20);
+    await sleep(40);
+  }
+  const { started, enterClassAdds } = await stopAnimationRecorder(e.page);
+  const enters = enterClassAdds + started.filter((a) => /enter/i.test(a.name) || a.target.includes("am-enter")).length;
+  recordP10Perf(t, "HISTORY_ENTER_ANIMATIONS", enters, HISTORY_ENTER_ANIMATIONS, { hard: true, measured: { enterClassAdds } });
+  await shot(e.page, t, "scrolled");
+  evidence(t, { turns: LONG_THREAD_SEED.turns, enterAnimations: enters });
+});
+
+// ================================================================ Turn rail and bookmarks (T11, spec §11.7)
+
+test("turn-rail-ticks", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "turn-rail-ticks";
+  const e0 = await setupP10(tr);
+  await closeApp(tr, e0);
+  const sixty = seedLongThread(e0.dataDir, { ...LONG_THREAD_SEED, turns: 60, projectId: e0.projectId });
+  const other = seedLongThread(e0.dataDir, { ...LONG_THREAD_SEED, turns: 10, projectId: e0.projectId });
+  const single = seedLongThread(e0.dataDir, { ...LONG_THREAD_SEED, turns: 1, projectId: e0.projectId });
+  const launched = await launchTracked(tr, e0.h);
+  const e = { ...e0, launched, app: launched.app, page: launched.page };
+  const ids = (threadId: string) => storedEvents(e.dataDir, threadId).filter((ev) => ev.type === "user-message").map((ev) => ev.turnId);
+  const panel = await openById(e.page, sixty.threadId);
+  await expect(rail(panel)).toBeVisible({ timeout: UI_MS });
+  await expect(rail(panel)).toHaveAttribute("aria-label", "Turns");
+  await expect(ticks(panel)).toHaveCount(60);
+  const facts = await tickFacts(panel);
+  expect(facts.map((f) => f.turnId)).toEqual(ids(sixty.threadId));
+  await scrollChatToBottom(panel);
+  await expect.poll(() => activeIndex(panel), { timeout: UI_MS }).toBe(59);
+  // Active is wider and in `text`; the others `text-muted`.
+  const text = await tokenColour(e.page, COLOUR_TOKENS.text);
+  const muted = await tokenColour(e.page, COLOUR_TOKENS.textMuted);
+  const at = await tickFacts(panel);
+  const active = at.find((f) => f.active)!;
+  const dim = at.filter((f) => !f.active);
+  expect(dim.every((f) => f.width < active.width)).toBe(true);
+  expect(active.colour).toBe(text);
+  expect(dim.every((f) => f.colour === muted)).toBe(true);
+  expect(active.current).toBe(true);
+  await shot(e.page, t, "bottom");
+  // Scrolling moves it; at the top it is the first turn; mid-thread it is the first visible turn.
+  await scrollChatTo(panel, 0);
+  await expect.poll(() => activeIndex(panel), { timeout: UI_MS }).toBe(0);
+  await scrollChatTo(panel, 0.5);
+  await sleep(SETTLE_MS);
+  const firstVisible = await panel.evaluate((root) => {
+    const wrappers = Array.from(root.querySelectorAll<HTMLElement>("[data-turn-key]"));
+    const scroller = wrappers[0]?.closest("[data-virtual-turns]")?.parentElement ?? root;
+    const top = scroller.getBoundingClientRect().top;
+    const first = wrappers.filter((w) => w.getBoundingClientRect().bottom > top + 1).sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0];
+    return first?.getAttribute("data-turn-key") ?? null;
+  });
+  const mid = await tickFacts(panel);
+  expect(mid.find((f) => f.active)?.turnId).toBe(firstVisible);
+  await shot(e.page, t, "middle");
+  // Switching threads resets it.
+  const otherPanel = await openById(e.page, other.threadId);
+  await expect(ticks(otherPanel)).toHaveCount(10, { timeout: UI_MS });
+  await scrollChatToBottom(otherPanel);
+  await expect.poll(() => activeIndex(otherPanel), { timeout: UI_MS }).toBe(9);
+  // The column keeps its width with the rail shown (vs the 1-turn thread, which has no rail).
+  const withRail = (await otherPanel.getByTestId("chat-column").boundingBox())!.width;
+  const singlePanel = await openById(e.page, single.threadId);
+  await expect(rail(singlePanel)).toBeHidden();
+  const withoutRail = (await singlePanel.getByTestId("chat-column").boundingBox())!.width;
+  expect(Math.abs(withRail - withoutRail)).toBeLessThanOrEqual(1);
+  // No rail on a draft.
+  await e.page.getByTestId("new-chat").first().click();
+  const draft = e.page.getByTestId("draft-thread").last();
+  await expect(draft).toBeVisible({ timeout: UI_MS });
+  await expect(draft.getByTestId("turn-rail")).toHaveCount(0);
+  await e.page.keyboard.press("Meta+KeyW");
+  // No rail on a panel narrower than TURN_RAIL_MIN_PANEL_PX (the dock split twice).
+  const narrowPanel = await openById(e.page, sixty.threadId);
+  await e.page.keyboard.press("Meta+Backslash");
+  await e.page.keyboard.press("Meta+Backslash");
+  await expect.poll(async () => (await narrowPanel.boundingBox())?.width ?? 0, { timeout: UI_MS }).toBeLessThan(TURN_RAIL_MIN_PANEL_PX);
+  await expect(rail(narrowPanel)).toBeHidden();
+  await shot(e.page, t, "narrow-no-rail");
+  evidence(t, { ticks: 60, orderMatches: true, activeAtBottom: 59, activeAtTop: 0, activeMidIsFirstVisible: true, switchReset: true, activeWider: true, colours: { activeIsText: true, othersMuted: true }, columnWidthDelta: Math.abs(withRail - withoutRail), draftRail: 0, narrowHidden: true });
+});
+
+test("turn-rail-preview", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "turn-rail-preview";
+  const e = await setupP10(tr);
+  const c = await chat(e, "Preview thread");
+  const link = await sendAndWait(e.page, e.dataDir, c.panel, c.id, "link first");
+  const quiet = await sendAndWait(e.page, e.dataDir, c.panel, c.id, "quiet no link");
+  const hostile = await sendAndWait(e.page, e.dataDir, c.panel, c.id, "md-adversarial go");
+  await expect(ticks(c.panel)).toHaveCount(3, { timeout: UI_MS });
+  const linkColour = await tokenColour(e.page, COLOUR_TOKENS.link);
+  // A turn with a URL: the link row (first URL outside code), globe icon, link colour; clamped text.
+  const p1 = await hoverTick(e.page, tickOf(c.panel, link.turnId));
+  await expect(openPreview(e.page)).toHaveCount(1);
+  const linkRow = p1.getByTestId("turn-rail-preview-link");
+  await expect(linkRow).toContainText("https://example.com/first-link");
+  await expect(linkRow).not.toContainText("in-code");
+  await expect(linkRow.locator("svg").first()).toBeAttached();
+  expect(await linkRow.evaluate((el) => getComputedStyle(el).color)).toBe(linkColour);
+  const textEl = p1.getByTestId("turn-rail-preview-text");
+  const text = (await textEl.textContent()) ?? "";
+  expect(text).not.toMatch(/\*\*|`|#/);
+  const clamp = await textEl.evaluate((el) => ({ lines: getComputedStyle(el).webkitLineClamp, clipped: el.scrollHeight > el.clientHeight + 1, children: el.childElementCount }));
+  expect(clamp.lines).toBe(String(TURN_RAIL_PREVIEW_LINES));
+  expect(clamp.clipped, "the long text is clamped").toBe(true);
+  await shot(e.page, t, "link-preview");
+  // A turn without a URL has no link row; one preview at a time.
+  const p2 = await hoverTick(e.page, tickOf(c.panel, quiet.turnId));
+  await expect(openPreview(e.page)).toHaveCount(1);
+  await expect(p2.getByTestId("turn-rail-preview-link")).toHaveCount(0);
+  // The hostile turn puts no element, handler or javascript: URL into the preview.
+  const p3 = await hoverTick(e.page, tickOf(c.panel, hostile.turnId));
+  const scan = await hostileScan(p3);
+  expect(scan.scripts + scan.iframes).toBe(0);
+  expect(scan.onAttributes).toEqual([]);
+  expect(scan.javascriptUrls).toEqual([]);
+  expect(await p3.getByTestId("turn-rail-preview-text").evaluate((el) => el.childElementCount)).toBe(0);
+  await shot(e.page, t, "hostile-preview");
+  // Esc closes; leaving closes.
+  await e.page.keyboard.press("Escape");
+  await expect(openPreview(e.page)).toHaveCount(0, { timeout: UI_MS });
+  await hoverTick(e.page, tickOf(c.panel, link.turnId));
+  await leaveRail(e.page);
+  evidence(t, { linkRow: true, globe: true, linkColour: true, clampLines: clamp.lines, noMarkdownSyntax: true, noLinkRowWithoutUrl: true, hostileInert: true, escCloses: true, leaveCloses: true, onePreview: true });
+});
+
+test("turn-rail-click-far-turn", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "turn-rail-click-far-turn";
+  const e0 = await setupP10(tr);
+  const { e, threadId, turnIds } = await withSeededThread(e0, LONG_THREAD_SEED.turns, "Far rail");
+  const panel = await openById(e.page, threadId);
+  await scrollChatToBottom(panel);
+  await tickOf(panel, turnIds[2]!).click();
+  const revealed = panel.getByTestId("turn-revealed");
+  await expectRevealed(panel, turnIds[2]!);
+  expect(await inPanelViewport(panel, revealed)).toBe(true);
+  await expect(tickOf(panel, turnIds[2]!)).toHaveAttribute("data-active", "true", { timeout: UI_MS });
+  await sleep(1_500);
+  const turn3 = panel.locator(`[data-turn-key="${turnIds[2]}"]`);
+  expect(await inPanelViewport(panel, turn3), "the bottom pin pulled the view back").toBe(true);
+  await shot(e.page, t, "revealed");
+  evidence(t, { turns: turnIds.length, revealedTurn: 3, tickActive: true, stayed: true });
+});
+
+test("turn-rail-keyboard", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "turn-rail-keyboard";
+  const e0 = await setupP10(tr);
+  const { e, threadId, turnIds } = await withSeededThread(e0, 60, "Keyboard rail");
+  const panel = await openById(e.page, threadId);
+  await scrollChatToBottom(panel);
+  await expect.poll(() => activeIndex(panel), { timeout: UI_MS }).toBe(59);
+  // Tab reaches the rail once, on the active tick.
+  await panel.getByTestId("chat-header").click();
+  const focusedTick = async () => e.page.evaluate(() => document.activeElement?.getAttribute("data-testid") === "turn-rail-tick" ? document.activeElement.getAttribute("data-turn-id") : null);
+  let entered: string | null = null;
+  for (let i = 0; i < 40 && entered === null; i++) {
+    await e.page.keyboard.press("Tab");
+    entered = await focusedTick();
+  }
+  expect(entered, "Tab never reached the rail").toBe(turnIds[59]!);
+  await e.page.keyboard.press("Tab");
+  expect(await focusedTick(), "the rail has more than one tab stop").toBeNull();
+  await e.page.keyboard.press("Shift+Tab");
+  expect(await focusedTick()).toBe(turnIds[59]!);
+  // Focus ring.
+  const ring = await e.page.evaluate(() => {
+    const s = getComputedStyle(document.activeElement!);
+    return (s.outlineStyle !== "none" && parseFloat(s.outlineWidth) > 0) || (s.boxShadow !== "none" && s.boxShadow !== "");
+  });
+  expect(ring).toBe(true);
+  // ↑/↓/Home/End move focus and open the preview.
+  await e.page.keyboard.press("ArrowUp");
+  expect(await focusedTick()).toBe(turnIds[58]!);
+  await expect(openPreview(e.page)).toBeVisible({ timeout: UI_MS });
+  await e.page.keyboard.press("ArrowDown");
+  expect(await focusedTick()).toBe(turnIds[59]!);
+  await e.page.keyboard.press("Home");
+  expect(await focusedTick()).toBe(turnIds[0]!);
+  await e.page.keyboard.press("End");
+  expect(await focusedTick()).toBe(turnIds[59]!);
+  await shot(e.page, t, "focused-preview");
+  // axe over the rail and the open preview.
+  const violations = (await axeViolations(e.page, ['[data-testid="turn-rail"]', '[data-testid="turn-rail-preview"]'])).filter((v) => v.impact === "serious" || v.impact === "critical");
+  expect(violations).toEqual([]);
+  // Enter scrolls to the turn.
+  await e.page.keyboard.press("Home");
+  await e.page.keyboard.press("Enter");
+  await expectRevealed(panel, turnIds[0]!);
+  // B toggles once per press; auto-repeat is ignored.
+  const list = async () => {
+    const r = await rawRpc(e.page, "ListBookmarks", { threadId });
+    if (!r.ok) throw new Error(`ListBookmarks failed: ${r.tag}`);
+    return (r.value as { turnId: string }[]).map((b) => b.turnId);
+  };
+  await tickOf(panel, turnIds[0]!).focus();
+  await e.page.keyboard.press("b");
+  await expect.poll(list, { timeout: UI_MS }).toEqual([turnIds[0]!]);
+  await e.page.evaluate(() => {
+    for (let i = 0; i < 3; i++) document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "b", code: "KeyB", repeat: true, bubbles: true }));
+  });
+  await sleep(SETTLE_MS);
+  expect(await list(), "auto-repeat toggled the bookmark").toEqual([turnIds[0]!]);
+  await e.page.keyboard.press("b");
+  await expect.poll(list, { timeout: UI_MS }).toEqual([]);
+  // Names and aria-current.
+  const facts = await tickFacts(panel);
+  expect(facts.every((f, i) => new RegExp(`^Turn ${i + 1}(: .+)?$`).test(f.label))).toBe(true);
+  expect(facts.filter((f) => f.current).length).toBe(1);
+  evidence(t, { oneTabStop: true, focusRing: ring, arrows: true, previewOnFocus: true, axeSerious: violations.length, enterReveals: true, bToggles: true, repeatIgnored: true, names: true });
+});
+
+test("turn-rail-bookmarks", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "turn-rail-bookmarks";
+  const e0 = await setupP10(tr);
+  const seeded = await withSeededThread(e0, 60, "Bookmark rail");
+  let e = seeded.e;
+  const { threadId, turnIds } = seeded;
+  const list = async (page: Page, id: string | null) => {
+    const r = await rawRpc(page, "ListBookmarks", { threadId: id });
+    if (!r.ok) throw new Error(`ListBookmarks failed: ${r.tag}`);
+    return (r.value as { turnId: string; threadId: string }[]).map((b) => b.turnId).sort();
+  };
+  let panel = await openById(e.page, threadId);
+  const linkColour = await tokenColour(e.page, COLOUR_TOKENS.link);
+  for (const n of [5, 10]) {
+    const p = await hoverTick(e.page, tickOf(panel, turnIds[n - 1]!));
+    const button = p.getByTestId("turn-rail-bookmark");
+    await expect(button).toHaveAccessibleName(COPY.bookmarkTurn);
+    await button.click();
+    await expect(button).toHaveAttribute("aria-pressed", "true");
+    await expect(button).toHaveAccessibleName(COPY.removeBookmark);
+    await expect(tickOf(panel, turnIds[n - 1]!)).toHaveAttribute("data-bookmarked", "true");
+    await leaveRail(e.page);
+  }
+  const bookmarked = (await tickFacts(panel)).filter((f) => f.bookmarked);
+  expect(bookmarked.map((f) => f.turnId).sort()).toEqual([turnIds[4]!, turnIds[9]!].sort());
+  expect(bookmarked.every((f) => f.colour === linkColour)).toBe(true);
+  expect(await list(e.page, threadId)).toEqual([turnIds[4]!, turnIds[9]!].sort());
+  await shot(e.page, t, "bookmarked");
+  // After a relaunch the same ticks are bookmarked.
+  e = await relaunchP10(tr, e);
+  panel = await openById(e.page, threadId);
+  await expect(panel.locator('[data-testid="turn-rail-tick"][data-bookmarked="true"]')).toHaveCount(2, { timeout: UI_MS });
+  // Spotlight: the Bookmarks group on an empty query; a typed query filters it locally.
+  await openSpotlight(e.page);
+  const bookmarksGroup = e.page.getByTestId("spotlight-group-bookmarks");
+  await expect(bookmarksGroup.getByTestId("spotlight-item")).toHaveCount(2, { timeout: UI_MS });
+  await shot(e.page, t, "spotlight-bookmarks");
+  await typeQuery(e.page, "turn 005");
+  await expect(bookmarksGroup.getByTestId("spotlight-item")).toHaveCount(1, { timeout: UI_MS });
+  await selectByKeyboard(e.page, bookmarksGroup.getByTestId("spotlight-item").first());
+  await e.page.keyboard.press("Enter");
+  await expectRevealed(panel, turnIds[4]!);
+  // Removing a bookmark removes it from both.
+  const p = await hoverTick(e.page, tickOf(panel, turnIds[9]!));
+  await p.getByTestId("turn-rail-bookmark").click();
+  await expect(tickOf(panel, turnIds[9]!)).not.toHaveAttribute("data-bookmarked", "true");
+  await leaveRail(e.page);
+  await expect.poll(() => list(e.page, threadId), { timeout: UI_MS }).toEqual([turnIds[4]!]);
+  await openSpotlight(e.page);
+  await expect(bookmarksGroup.getByTestId("spotlight-item")).toHaveCount(1, { timeout: UI_MS });
+  await closeSpotlight(e.page);
+  // A SetBookmark failure rolls the tick back with a toast: the turn's rows are deleted under the
+  // running app (its view still holds the turn), so the server answers unknown-turn.
+  const doomed = turnIds[20]!;
+  withDb(e.dataDir, (db) => db.prepare("DELETE FROM messages WHERE thread_id = ? AND turn_id = ?").run(threadId, doomed));
+  const raw = await rawRpc(e.page, "SetBookmark", { threadId, turnId: `unknown-${uid()}`, on: true });
+  expect(raw.ok ? null : raw.tag).toBe("BookmarkFailed");
+  const pd = await hoverTick(e.page, tickOf(panel, doomed));
+  await pd.getByTestId("turn-rail-bookmark").click();
+  await expect(e.page.getByText(COPY.bookmarkFailed)).toBeVisible({ timeout: UI_MS });
+  await expect(tickOf(panel, doomed)).not.toHaveAttribute("data-bookmarked", "true", { timeout: UI_MS });
+  await shot(e.page, t, "rolled-back");
+  await leaveRail(e.page);
+  // Deleting the thread deletes its bookmarks.
+  await closeApp(tr, e);
+  deleteThreadRow(e.dataDir, threadId);
+  const after = await launchTracked(tr, e.h);
+  expect(await list(after.page, threadId)).toEqual([]);
+  expect((await list(after.page, null)).length).toBe(0);
+  evidence(t, { bookmarked: 2, linkColour: true, survivedRelaunch: true, spotlightGroup: 2, typedFilter: 1, removedFromBoth: true, unknownTurnRefused: true, rolledBackWithToast: true, deletedWithThread: true });
+});
+
+test("turn-rail-reduced-motion", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "turn-rail-reduced-motion";
+  const e0 = await setupP10(tr);
+  const { e, threadId, turnIds } = await withSeededThread(e0, 60, "Reduced rail");
+  await setReducedMotion(e.page, true);
+  const panel = await openById(e.page, threadId);
+  await scrollChatToBottom(panel);
+  await startAnimationRecorder(e.page);
+  for (const id of turnIds.slice(-4, -1)) {
+    await tickOf(panel, id).hover();
+    await sleep(TURN_RAIL_HOVER_OPEN_MS + 100);
+  }
+  await tickOf(panel, turnIds[57]!).focus();
+  await e.page.keyboard.press("ArrowUp");
+  // The scroll to a far turn is instant: sample the scroller's position every frame after the click.
+  await e.page.evaluate(() => {
+    const w = window as unknown as { __amScroll?: number[] };
+    w.__amScroll = [];
+    const scrollers = Array.from(document.querySelectorAll<HTMLElement>("*")).filter((el) => el.scrollHeight > el.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(el).overflowY));
+    const main = scrollers.sort((a, b) => b.scrollHeight - a.scrollHeight)[0];
+    let frames = 0;
+    const tick = () => {
+      if (main) w.__amScroll!.push(Math.round(main.scrollTop));
+      if (++frames < 40) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+  await tickOf(panel, turnIds[0]!).click();
+  await expect(panel.getByTestId("turn-revealed")).toBeVisible({ timeout: UI_MS });
+  await sleep(SETTLE_MS * 2);
+  const positions = await e.page.evaluate(() => (window as unknown as { __amScroll?: number[] }).__amScroll ?? []);
+  const distinct = [...new Set(positions)];
+  const { started } = await stopAnimationRecorder(e.page);
+  recordP10Perf(t, "REDUCED_MOTION_ANIMATIONS", started.length, REDUCED_MOTION_ANIMATIONS, { hard: true, measured: { started: started.slice(0, 20).map((a) => `${a.kind}:${a.name}@${a.target}`) } });
+  // Start and end only (a virtualizer re-measure may add one settle step).
+  expect(distinct.length, `the far scroll animated through ${distinct.length} positions`).toBeLessThanOrEqual(3);
+  await shot(e.page, t, "instant");
+  evidence(t, { animations: started.length, scrollPositions: distinct.length });
+});
+
+// ================================================================ MCP servers shared across accounts (T13)
+
+/** A second account and a thread on it (non-default: the shared servers apply). */
+async function secondAccount(e: P10Env, name = "Second"): Promise<{ accountId: string; configDir: string; threadId: string }> {
+  const r = await rawRpc(e.page, "CreateAccount", { kind: "claude", name, shareSetup: false });
+  if (!r.ok) throw new Error(`CreateAccount failed: ${r.tag}`);
+  const account = r.value as { id: string; configDir: string };
+  const thread = await createThread(e.page, e.projectId, `${name} account thread`, { accountId: account.id });
+  return { accountId: account.id, configDir: account.configDir, threadId: thread.id };
+}
+
+const defaultThread = async (e: P10Env, title = "Default account thread"): Promise<string> => (await createThread(e.page, e.projectId, title)).id;
+
+test("mcp-share-non-default", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "mcp-share-non-default";
+  const h = homeOf(tr);
+  const file = fakeClaudeJson();
+  writeSharedMcp(h.home, file);
+  const e = await setupP10(tr, {}, h);
+  const b = await secondAccount(e);
+  const echo = await mcpEchoTurn(e, b.threadId);
+  const shared = (file.mcpServers as Record<string, unknown>);
+  expect(echo?.names).toEqual(["alpha", "beta"]);
+  expect(echo?.digest).toBe(mcpDigest(shared));
+  expect(echo?.names).not.toContain("projectOnly");
+  const def = await mcpEchoTurn(e, await defaultThread(e));
+  expect(def).toBeNull();
+  // Review M3: the line exists only after the account's first turn (just run).
+  const settings = await openSettings(e.page);
+  const row = mcpShareRow(e.page, b.accountId);
+  await expect(row).toHaveText(/Uses 2 MCP servers from your default account/, { timeout: UI_MS });
+  await expect(row).toHaveAttribute("data-count", "2");
+  expect(await row.getAttribute("data-reason")).toBeNull();
+  await expect(settings.getByTestId("account-row-claude-default").getByTestId("account-mcp-share")).toHaveCount(0);
+  await shot(e.page, t, "settings");
+  // An unchanged file adds no read; an edited one shows in the next echo.
+  const reads0 = (await mcpShareDiag(e.page)).fileReads;
+  await mcpEchoTurn(e, b.threadId);
+  expect((await mcpShareDiag(e.page)).fileReads).toBe(reads0);
+  const edited = fakeClaudeJson({ gamma: { command: "/bin/echo", args: ["gamma"] } });
+  writeSharedMcp(h.home, edited);
+  const echo2 = await mcpEchoTurn(e, b.threadId);
+  expect(echo2?.names).toEqual(["alpha", "beta", "gamma"]);
+  expect(echo2?.digest).toBe(mcpDigest(edited.mcpServers as Record<string, unknown>));
+  await expect(row).toHaveAttribute("data-count", "3", { timeout: UI_MS });
+  evidence(t, { names: echo?.names, digestMatches: true, projectScopedAbsent: true, defaultEcho: null, settingsCount: 2, unchangedFileReads: 0, editedNames: echo2?.names });
+});
+
+test("mcp-share-local-wins", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "mcp-share-local-wins";
+  const h = homeOf(tr);
+  writeSharedMcp(h.home, fakeClaudeJson());
+  const e = await setupP10(tr, {}, h);
+  const b = await secondAccount(e);
+  // The account's own config defines `alpha` too: its own entry wins (T13 Step 2: the option would
+  // beat it on CLI 2.1.332, so the shared same-named server is filtered out of the option).
+  mkdirSync(b.configDir, { recursive: true });
+  writeFileSync(join(b.configDir, ".claude.json"), JSON.stringify({ mcpServers: { alpha: { command: "/bin/echo", args: ["own"] } } }));
+  const echo = await mcpEchoTurn(e, b.threadId);
+  expect(echo?.names).toEqual(["beta"]);
+  expect(echo?.digest).toBe(mcpDigest({ beta: { type: "http", url: "http://127.0.0.1:9/mcp" } }));
+  const settings = await openSettings(e.page);
+  await expect(mcpShareRow(e.page, b.accountId)).toHaveAttribute("data-count", "1", { timeout: UI_MS });
+  void settings;
+  await shot(e.page, t, "own-wins");
+  test.info().annotations.push({
+    type: "fixme-part",
+    description: "the fake-API half (init frame mcp_servers showing the own alpha connected) is not observable from stored events; the echo tier proves the option content",
+  });
+  evidence(t, { names: echo?.names, sharedAlphaFiltered: true, settingsCount: 1 });
+});
+
+test("mcp-share-parse-failure", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const t = "mcp-share-parse-failure";
+  const h = homeOf(tr);
+  writeSharedMcp(h.home, fakeClaudeJson());
+  const e = await setupP10(tr, {}, h);
+  const b = await secondAccount(e);
+  await openSettings(e.page);
+  const row = mcpShareRow(e.page, b.accountId);
+  const cases: { reason: string; write: () => void }[] = [
+    { reason: "missing", write: () => removeSharedMcp(h.home) },
+    {
+      reason: "unreadable",
+      write: () => {
+        const path = writeSharedMcp(h.home, `${JSON.stringify(fakeClaudeJson())}\n\n`);
+        chmodSync(path, 0o000);
+      },
+    },
+    { reason: "invalid-json", write: () => writeSharedMcp(h.home, "{ not json") },
+    { reason: "not-object", write: () => writeSharedMcp(h.home, "[1, 2, 3]") },
+    { reason: "not-object", write: () => writeSharedMcp(h.home, JSON.stringify({ mcpServers: "a string" })) },
+    { reason: "too-large", write: () => writeSharedMcp(h.home, `{"pad":"${"x".repeat(MCP_SHARE_FILE_MAX_BYTES)}"}`) },
+  ];
+  const seen: { reason: string; echoNull: boolean; logged: boolean }[] = [];
+  for (const [i, c] of cases.entries()) {
+    c.write();
+    const echo = await mcpEchoTurn(e, b.threadId);
+    expect(echo, `${c.reason}: the turn has no mcp option`).toBeNull();
+    await expect(row).toHaveAttribute("data-reason", c.reason, { timeout: UI_MS });
+    const logLine = e.launched.output().split("\n").reverse().find((l) => MCP_LOG(c.reason).test(l)) ?? "";
+    expect(logLine, `${c.reason}: logged`).not.toBe("");
+    expect(logLine).not.toContain(h.home);
+    expect(logLine).not.toContain(".claude.json");
+    seen.push({ reason: c.reason, echoNull: true, logged: true });
+    await shot(e.page, t, `reason-${i}-${c.reason}`);
+  }
+  // An `sdk` entry is dropped and counted.
+  writeSharedMcp(h.home, fakeClaudeJson({ gamma: { type: "sdk", name: "in-process" } }));
+  const echo = await mcpEchoTurn(e, b.threadId);
+  expect(echo?.names).toEqual(["alpha", "beta"]);
+  await expect(row).toHaveAttribute("data-count", "2", { timeout: UI_MS });
+  await expect(row).toContainText("1 skipped");
+  await shot(e.page, t, "sdk-dropped");
+  evidence(t, { cases: seen, sdkDropped: 1 });
+});
+
+test("mcp-share-default-untouched", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const t = "mcp-share-default-untouched";
+  const h = homeOf(tr);
+  writeSharedMcp(h.home, fakeClaudeJson());
+  const e = await setupP10(tr, {}, h);
+  const threadId = await defaultThread(e);
+  const before = (await mcpShareDiag(e.page)).fileReads;
+  const echoes: (string[] | null)[] = [];
+  for (let i = 0; i < MCP_DEFAULT_TURNS; i++) echoes.push((await mcpEchoTurn(e, threadId))?.names ?? null);
+  const reads = (await mcpShareDiag(e.page)).fileReads - before;
+  recordP10Perf(t, "MCP_SHARE_DEFAULT_READS", reads, MCP_SHARE_DEFAULT_READS, { hard: true, measured: { turns: MCP_DEFAULT_TURNS } });
+  expect(echoes.every((x) => x === null), "a default-account turn carried an mcp option").toBe(true);
+  await openSettings(e.page);
+  await expect(e.page.getByTestId("account-mcp-share")).toHaveCount(0);
+  await shot(e.page, t, "settings-default-only");
+  evidence(t, { turns: MCP_DEFAULT_TURNS, fileReads: reads, echoesWithMcp: echoes.filter((x) => x !== null).length });
+});
+
+test("mcp-share-no-leak", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const t = "mcp-share-no-leak";
+  const canaries = [`AMCANARYENV${uid()}`, `AMCANARYARG${uid()}`, `AMCANARYHDR${uid()}`, `AMCANARYURL${uid()}`];
+  const [envSecret, argSecret, headerSecret, urlSecret] = canaries as [string, string, string, string];
+  const h = homeOf(tr);
+  const fake = {
+    mcpServers: {
+      secretStdio: { command: "/nonexistent/aftermath-canary-mcp", args: ["--token", argSecret], env: { MCP_TOKEN: envSecret } },
+      secretHttp: { type: "http", url: `http://127.0.0.1:9/${urlSecret}`, headers: { Authorization: `Bearer ${headerSecret}` } },
+    },
+  };
+  const file = writeSharedMcp(h.home, fake);
+  const facts0 = fileFacts(file);
+  // 1. Scripted tier: echo turns on the second account (names and digest only).
+  const e = await setupP10(tr, {}, h);
+  const b = await secondAccount(e);
+  const echo = await mcpEchoTurn(e, b.threadId);
+  expect(echo?.names).toEqual(["secretHttp", "secretStdio"]);
+  await openSettings(e.page);
+  await expect(mcpShareRow(e.page, b.accountId)).toHaveAttribute("data-count", "2", { timeout: UI_MS });
+  await shot(e.page, t, "settings");
+  const diag1 = JSON.stringify(await p10Diag(e.page));
+  const out1 = e.launched.output();
+  await closeApp(tr, e);
+  // 2. Fake-API tier (review M2): the real bundled CLI on the same non-default account gets the
+  // canary servers on its command line, and the stand-in answers 500, so the turn FAILS and the
+  // child's stderr tail lands in the stored failure message, which is then scanned.
+  const stand = await startFakeAnthropic(FAKE_API_KEY);
+  const hole = await startBlackhole();
+  tr.cleanups.push(() => stand.close(), () => hole.close());
+  stand.failAll(500);
+  const shim = securityShim(h.root);
+  const cli = await launchApp(
+    {
+      AFTERMATH_TEST_DIAGNOSTICS: "1",
+      AFTERMATH_TEST_CLAUDE_API: stand.url,
+      AFTERMATH_TEST_ACCOUNT_CLI: (await import("./helpers/phase9")).FAKE_CLAUDE_AUTH,
+      HTTPS_PROXY: hole.url,
+      HTTP_PROXY: hole.url,
+      NO_PROXY: "127.0.0.1,localhost",
+      PATH: `${shim.dir}:${process.env.PATH ?? ""}`,
+    },
+    { dataDir: h.dataDir, home: h.home },
+  );
+  tr.apps.push(cli);
+  await connected(cli.page);
+  const turnId = await sendRpc(cli.page, b.threadId, "this turn must fail");
+  const end = await waitTurnEnd(h.dataDir, b.threadId, turnId, 90_000);
+  expect(end.type, "the fake-API turn failed").toBe("turn-failed");
+  const failureMessage = String(end.body.message ?? "");
+  expect(failureMessage.length, "the failure message (with the stderr tail) is stored").toBeGreaterThan(0);
+  const diag2 = JSON.stringify(await rawRpc(cli.page, "GetDiagnostics", { gc: false }));
+  const out2 = cli.output();
+  await cli.app.close();
+  tr.apps.splice(tr.apps.indexOf(cli), 1);
+  // 3. Scan: the failure message, the DB bytes, both server logs, diagnostics and the artifacts.
+  const sources: Record<string, string[]> = {
+    failureMessage: canaryHits(Buffer.from(failureMessage), canaries),
+    serverLogScripted: canaryHits(Buffer.from(out1), canaries),
+    serverLogCli: canaryHits(Buffer.from(out2), canaries),
+    diagnostics: canaryHits(Buffer.from(diag1 + diag2), canaries),
+  };
+  for (const suffix of ["", "-wal", "-shm"]) {
+    const p = join(h.dataDir, `aftermath.db${suffix}`);
+    if (existsSync(p)) sources[`db${suffix}`] = canaryHits(readFileSync(p), canaries);
+  }
+  const artifactHits = filesBelow(artifactDir).flatMap((f) => canaryHits(readFileSync(f), canaries).map((c) => `${f.slice(artifactDir.length)}:${c.slice(0, 11)}`));
+  sources.artifacts = artifactHits;
+  const hits = Object.values(sources).reduce((n, list) => n + list.length, 0);
+  recordP10Perf(t, "MCP_SECRET_CANARY_HITS", hits, MCP_SECRET_CANARY_HITS, { hard: true, measured: { sources: Object.fromEntries(Object.entries(sources).map(([k, v]) => [k, v.length])) } });
+  expect(hits, `canaries found: ${JSON.stringify(Object.fromEntries(Object.entries(sources).map(([k, v]) => [k, v.length])))}`).toBe(0);
+  // The fake file is unchanged and no sibling appeared.
+  expect(fileFacts(file)).toEqual(facts0);
+  expect(siblingsOf(h.home)).toEqual([]);
+  evidence(t, { canaries: canaries.length, hits, failedTurnScanned: true, failureMessageChars: failureMessage.length, fileUnchanged: true, siblings: 0 });
+  appendFileSync(join(h.root, "scan-done"), "1");
+});

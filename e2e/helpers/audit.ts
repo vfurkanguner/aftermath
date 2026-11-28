@@ -1,0 +1,704 @@
+import { createHash } from "node:crypto";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+import { expect, type ElectronApplication, type Locator, type Page } from "@playwright/test";
+import { card, cardDetail, dragCard, readyBoard, rpcMove } from "./board";
+import { SECOND_ACCOUNT, type DemoSeed } from "./demo-seed";
+import { rawRpc } from "./observe";
+import { collectPageErrors, createThread, sendRpc, sleep, startAnimationRecorder, stopAnimationRecorder, UI_MS, waitTurnEnd, type PageErrors } from "./phase10";
+import { openSpotlight, typeQuery } from "./spotlight";
+import { hoverTick, tickOf } from "./turn-rail";
+import { repoRoot } from "./target";
+
+/*
+ * Phase 10's UI/UX audit (spec R13): the viewports, the screens (each reached from the demo seed),
+ * the heuristic rules, the manual-finding vocabulary and `runAudit`.
+ *
+ * A screen is audited with reduced motion emulated (so `motion-reduced` can judge it and the PNGs
+ * are stable). `beginScreen` starts the per-screen collectors (console/CSP, layout shift,
+ * animations) before the screen is reached; `runAudit` then runs every rule and returns the
+ * findings. Finding ids are `sha1(rule|screen|viewport|selector)`: stable across runs.
+ */
+
+export const AUDIT_VIEWPORTS = [
+  { name: "compact", width: 1024, height: 680 },
+  { name: "default", width: 1440, height: 900 },
+  { name: "wide", width: 1920, height: 1200 },
+] as const;
+export type AuditViewport = (typeof AUDIT_VIEWPORTS)[number];
+
+export type Severity = "major" | "minor";
+export type Finding = { id: string; rule: string; severity: Severity; screen: string; viewport: string; selector: string; detail: string; screenshot: string };
+
+/** The manual-finding vocabulary (`e2e/fixtures/audit/manual-findings.json`). */
+export const MANUAL_CHECKS = ["visible", "hasAccessibleName", "textEquals", "minSize", "noOverflow", "contrastAtLeast", "focusVisible"] as const;
+export type ManualCheck = (typeof MANUAL_CHECKS)[number];
+export type ManualFinding = { id: string; screen: string; viewport?: string; selector: string; check: ManualCheck; value?: unknown; note: string };
+
+export const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa", "best-practice"] as const;
+export const OVERFLOW_SLACK_PX = 1;
+export const HIT_TARGET_MIN_PX = 24;
+export const LAYOUT_SHIFT_MAX = 0.1;
+export const FOCUS_TAB_STOPS = 40;
+const AXE_SOURCE_PATH = createRequire(join(repoRoot, "package.json")).resolve("axe-core/axe.min.js");
+
+export const findingId = (rule: string, screen: string, viewport: string, selector: string): string =>
+  createHash("sha1").update(`${rule}|${screen}|${viewport}|${selector}`).digest("hex");
+
+export const screenshotRel = (screen: string, viewport: string): string => `audit/${screen}--${viewport}.png`;
+
+// ---------------------------------------------------------------- screens
+
+export type AuditContext = { page: Page; app: ElectronApplication; seed: DemoSeed; dataDir: string; viewport: string };
+export type AuditScreen = {
+  name: string;
+  /** Reached in a second app on a fresh home with no projects. */
+  empty?: boolean;
+  reach: (ctx: AuditContext) => Promise<void>;
+  /** Undoes what `reach` started (a running turn, an open dialog), so the next screen starts clean. */
+  leave?: (ctx: AuditContext) => Promise<void>;
+};
+
+const threadRow = (page: Page, threadId: string): Locator => page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`);
+const panelOfThread = (page: Page, threadId: string): Locator => page.locator(`[data-testid="chat-panel"][data-thread-id="${threadId}"]`);
+
+/** Escape a few times: closes Spotlight, menus, dialogs and previews left by the previous screen. */
+export async function resetScreen(page: Page): Promise<void> {
+  for (let i = 0; i < 3; i++) await page.keyboard.press("Escape");
+  await page.mouse.move(2, 2);
+}
+
+/** Opens a thread by id from the sidebar and waits for its composer. */
+export async function openThreadById(page: Page, threadId: string): Promise<Locator> {
+  const row = threadRow(page, threadId);
+  await row.scrollIntoViewIfNeeded();
+  await row.click();
+  const panel = panelOfThread(page, threadId);
+  await expect(panel.getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
+  return panel;
+}
+
+/** A fresh thread in `projectId` (title carries the viewport, so each viewport gets its own), opened. */
+async function freshThread(ctx: AuditContext, label: string, mode: "auto" | "ask" = "auto"): Promise<{ id: string; panel: Locator }> {
+  const t = await createThread(ctx.page, ctx.seed.projectIds.comet!, `${label} (${ctx.viewport})`, { permissionMode: mode });
+  await expect(threadRow(ctx.page, t.id)).toBeVisible({ timeout: UI_MS });
+  return { id: t.id, panel: await openThreadById(ctx.page, t.id) };
+}
+
+async function sendInPanel(panel: Locator, text: string): Promise<void> {
+  await panel.getByTestId("composer-input").fill(text);
+  await panel.getByTestId("composer-send").click();
+}
+
+/** The board of the demo's board project, ready. */
+async function openDemoBoard(ctx: AuditContext): Promise<Locator> {
+  const { page, seed } = ctx;
+  const board = readyBoard(page, seed.boardProjectId);
+  if ((await board.count()) > 0 && (await board.isVisible())) return board;
+  await page.locator(`[data-testid="project-row"][data-project-id="${seed.boardProjectId}"]`).click();
+  await page.keyboard.press("Meta+KeyB");
+  await expect(board).toBeVisible({ timeout: UI_MS });
+  return board;
+}
+
+const streaming: { threadId: string | null } = { threadId: null };
+
+export const AUDIT_SCREENS: readonly AuditScreen[] = [
+  { name: "empty-app", empty: true, reach: async ({ page }) => expect(page.getByTestId("projects-empty")).toBeVisible({ timeout: UI_MS }) },
+  {
+    name: "sidebar-busy",
+    reach: async ({ page }) => {
+      await expect(page.getByTestId("sidebar")).toBeVisible();
+      await expect(page.getByTestId("thread-row").nth(9)).toBeVisible({ timeout: UI_MS });
+    },
+  },
+  {
+    name: "chat-rich",
+    reach: async (ctx) => {
+      const panel = await openThreadById(ctx.page, ctx.seed.threadIds.needle!);
+      await expect(panel.getByTestId("message-assistant").first()).toBeVisible({ timeout: UI_MS });
+      await expect(panel.locator('[data-testid="md-mermaid"][data-state="rendered"]').first()).toBeVisible({ timeout: UI_MS });
+    },
+  },
+  {
+    name: "chat-streaming",
+    reach: async (ctx) => {
+      const { id, panel } = await freshThread(ctx, "Streaming demo");
+      streaming.threadId = id;
+      await sendInPanel(panel, "hang streaming demo");
+      await expect(panel.getByTestId("turn-running").first()).toBeVisible({ timeout: UI_MS });
+    },
+    leave: async ({ page }) => {
+      if (streaming.threadId !== null) await rawRpc(page, "InterruptTurn", { threadId: streaming.threadId });
+      streaming.threadId = null;
+    },
+  },
+  {
+    name: "chat-approval",
+    reach: async (ctx) => {
+      const { panel } = await freshThread(ctx, "Approval demo", "ask");
+      await sendInPanel(panel, "ask approval demo");
+      await expect(panel.getByTestId("approval-card").first()).toBeVisible({ timeout: UI_MS });
+    },
+    leave: async ({ page }) => {
+      const deny = page.getByTestId("approval-deny").first();
+      if (await deny.isVisible().catch(() => false)) await deny.click();
+    },
+  },
+  {
+    name: "chat-failed",
+    reach: async (ctx) => {
+      const { panel } = await freshThread(ctx, "Failure demo");
+      await sendInPanel(panel, "fail failure demo");
+      await expect(panel.getByTestId("turn-error").first()).toBeVisible({ timeout: UI_MS });
+    },
+  },
+  {
+    name: "chat-tools-expanded",
+    reach: async (ctx) => {
+      const { panel } = await freshThread(ctx, "Tools demo");
+      await sendInPanel(panel, "tools-canary tools demo");
+      const row = panel.getByTestId("tool-row").first();
+      await expect(row).toBeVisible({ timeout: UI_MS });
+      await row.getByRole("button").first().click();
+      await expect(panel.getByTestId("reasoning").first()).toBeVisible({ timeout: UI_MS });
+    },
+  },
+  {
+    name: "composer-draft",
+    reach: async ({ page }) => {
+      await page.getByTestId("new-chat").first().click();
+      const draft = page.getByTestId("draft-thread").last();
+      await expect(draft).toBeVisible({ timeout: UI_MS });
+      await draft.getByTestId("composer-input").fill("A draft message that is not sent yet, long enough to wrap onto a second line in a compact window.");
+    },
+    leave: async ({ page }) => {
+      await page.getByTestId("draft-thread").last().getByTestId("composer-input").fill("");
+      await page.keyboard.press("Meta+KeyW");
+    },
+  },
+  {
+    name: "review-pane",
+    reach: async (ctx) => {
+      appendFileSync(join(ctx.seed.repos.atlas!, "README.md"), `\nAn unstaged change for the review pane (${ctx.viewport}).\n`);
+      // The 500-turn thread belongs to atlas-web, the repo just changed.
+      const panel = await openThreadById(ctx.page, ctx.seed.longThreadId);
+      await panel.getByTestId("chat-diff-stat").click();
+      await expect(panel.getByTestId("review-pane")).toBeVisible({ timeout: UI_MS });
+    },
+    leave: async ({ page }) => {
+      const close = page.getByTestId("review-close").first();
+      if (await close.isVisible().catch(() => false)) await close.click();
+    },
+  },
+  {
+    name: "terminal",
+    reach: async ({ page }) => {
+      await page.keyboard.press("Meta+KeyJ");
+      await expect(page.locator('[data-testid="terminal-panel"][data-state="live"]').first()).toBeVisible({ timeout: UI_MS });
+      await sleep(500);
+    },
+  },
+  {
+    name: "board-busy",
+    reach: async (ctx) => {
+      const board = await openDemoBoard(ctx);
+      for (const badge of ["running", "needs-approval", "queued", "interrupted", "failed"]) {
+        await expect(board.locator(`[data-testid="board-card"][data-badge="${badge}"]`).first()).toBeVisible({ timeout: UI_MS });
+      }
+    },
+  },
+  {
+    name: "card-drawer",
+    reach: async (ctx) => {
+      await openDemoBoard(ctx);
+      await card(ctx.page, `Spotlight ${ctx.seed.needles.cardTitle} checklist`).getByTestId("board-card-handle").click();
+      const drawer = ctx.page.getByTestId("card-drawer");
+      await expect(drawer).toBeVisible({ timeout: UI_MS });
+      await drawer.getByTestId("drawer-description-preview").click();
+      await expect(drawer.getByTestId("drawer-description-rendered")).toBeVisible();
+    },
+    leave: async ({ page }) => {
+      const close = page.getByTestId("drawer-close");
+      if (await close.isVisible().catch(() => false)) await close.click();
+    },
+  },
+  {
+    name: "new-card",
+    reach: async (ctx) => {
+      const board = await openDemoBoard(ctx);
+      const todo = board.locator('[data-testid="board-column"][data-column="todo"]');
+      await todo.getByTestId("new-card").click();
+      await todo.getByTestId("new-card-input").fill("A new card title");
+    },
+    leave: async ({ page }) => {
+      await page.keyboard.press("Escape");
+    },
+  },
+  {
+    name: "usage",
+    reach: async ({ page }) => {
+      await page.keyboard.press("Meta+KeyU");
+      await expect(page.getByTestId("usage-panel")).toBeVisible({ timeout: UI_MS });
+    },
+  },
+  {
+    name: "settings",
+    reach: async ({ page }) => {
+      await page.keyboard.press("Meta+Comma");
+      await expect(page.locator('[data-testid="settings-panel"][data-state="ready"]')).toBeVisible({ timeout: UI_MS });
+    },
+  },
+  { name: "spotlight-empty", reach: async ({ page }) => openSpotlight(page), leave: async ({ page }) => resetScreen(page) },
+  {
+    name: "spotlight-results",
+    reach: async ({ page }) => {
+      await openSpotlight(page);
+      await typeQuery(page, "walkthrough");
+      await expect(page.getByTestId("spotlight-item").nth(1)).toBeVisible({ timeout: UI_MS });
+    },
+    leave: async ({ page }) => resetScreen(page),
+  },
+  {
+    name: "spotlight-no-results",
+    reach: async ({ page }) => {
+      await openSpotlight(page);
+      await typeQuery(page, "qqqnomatchzz");
+      await expect(page.getByTestId("spotlight-empty")).toBeVisible({ timeout: UI_MS });
+    },
+    leave: async ({ page }) => resetScreen(page),
+  },
+  {
+    name: "confirm-dialog",
+    reach: async (ctx) => {
+      await openDemoBoard(ctx);
+      await dragCard(ctx.page, "hang demo running card", "todo", 0);
+      await expect(ctx.page.getByTestId("confirm-dialog")).toBeVisible({ timeout: UI_MS });
+    },
+    leave: async ({ page }) => {
+      const cancel = page.getByTestId("confirm-dialog-cancel");
+      if (await cancel.isVisible().catch(() => false)) await cancel.click();
+    },
+  },
+  {
+    name: "toast",
+    reach: async (ctx) => {
+      await openDemoBoard(ctx);
+      await dragCard(ctx.page, "Write the onboarding guide", "in_progress", 0);
+      await expect(ctx.page.getByTestId("start-toast").first()).toBeVisible({ timeout: UI_MS });
+    },
+    leave: async ({ page }) => {
+      const undo = page.getByTestId("start-toast-undo").first();
+      if (await undo.isVisible().catch(() => false)) await undo.click();
+    },
+  },
+  {
+    name: "chat-rail-preview",
+    reach: async (ctx) => {
+      const panel = await openThreadById(ctx.page, ctx.seed.longThreadId);
+      const turnId = ctx.seed.bookmarkedTurnIds.at(-1) ?? ctx.seed.longTurnIds.at(-1)!;
+      await hoverTick(ctx.page, tickOf(panel, turnId));
+    },
+    leave: async ({ page }) => resetScreen(page),
+  },
+  {
+    name: "settings-accounts-mcp",
+    reach: async ({ page }) => {
+      await page.keyboard.press("Meta+Comma");
+      const panel = page.locator('[data-testid="settings-panel"][data-state="ready"]');
+      await expect(panel).toBeVisible({ timeout: UI_MS });
+      await expect(panel.getByTestId("account-mcp-share")).toHaveCount(2, { timeout: UI_MS });
+      await panel.getByTestId("account-mcp-share").first().scrollIntoViewIfNeeded();
+    },
+  },
+  {
+    name: "spotlight-bookmarks",
+    reach: async ({ page }) => {
+      await openSpotlight(page);
+      await expect(page.getByTestId("spotlight-group-bookmarks")).toBeVisible({ timeout: UI_MS });
+    },
+    leave: async ({ page }) => resetScreen(page),
+  },
+];
+
+/**
+ * Puts the three live badges on the demo board (the app running): max running 2, then the
+ * `hang` card (running), the `ask` card (needs approval, ask mode) and the second `hang` card
+ * (queued behind them).
+ */
+export async function startDemoLiveBadges(page: Page, seed: DemoSeed): Promise<void> {
+  const set = await rawRpc(page, "SetBoardSettings", { maxRunning: 2 });
+  if (!set.ok) throw new Error(`SetBoardSettings failed: ${set.tag}`);
+  const want: [string, string][] = [
+    [seed.liveCardIds.running, "running"],
+    [seed.liveCardIds.approval, "needs-approval"],
+    [seed.liveCardIds.queued, "queued"],
+  ];
+  for (const [cardId, badge] of want) {
+    await rpcMove(page, cardId, "in_progress", 0);
+    await expect.poll(async () => (await cardDetail(page, cardId)).card.badge, { timeout: 30_000, intervals: [200] }).toBe(badge);
+  }
+}
+
+/**
+ * T13's two Settings states for `settings-accounts-mcp` (review M3: the line appears only after an
+ * account's first turn, memory-only): one echo turn on the seeded "Work" account while the fake
+ * `~/.claude.json` is valid (sharing), then a third account "Lab" whose first turn runs while the
+ * file is invalid JSON (a reason); the valid file is then restored. Run once per app launch.
+ */
+export async function prepareMcpAccounts(page: Page, seed: DemoSeed, home: string, dataDir: string): Promise<void> {
+  const projectId = seed.projectIds.comet!;
+  const turn = async (accountId: string, title: string): Promise<void> => {
+    const t = await createThread(page, projectId, title, { accountId });
+    const turnId = await sendRpc(page, t.id, "echo-options");
+    await waitTurnEnd(dataDir, t.id, turnId);
+  };
+  await turn(SECOND_ACCOUNT.id, "MCP sharing check (Work)");
+  const lab = await rawRpc(page, "CreateAccount", { kind: "claude", name: "Lab", shareSetup: false });
+  if (!lab.ok) throw new Error(`CreateAccount failed: ${lab.tag}`);
+  const labId = (lab.value as { id: string }).id;
+  const file = join(home, ".claude.json");
+  const valid = readFileSync(file, "utf8");
+  writeFileSync(file, "{ this is not json");
+  try {
+    await turn(labId, "MCP sharing check (Lab)");
+  } finally {
+    writeFileSync(file, valid);
+  }
+}
+
+// ---------------------------------------------------------------- per-screen collectors
+
+type ScreenState = { errors: PageErrors };
+const states = new WeakMap<Page, ScreenState>();
+
+/** Starts the per-screen collectors; call before reaching each screen (reduced motion already on). */
+export async function beginScreen(page: Page): Promise<void> {
+  let state = states.get(page);
+  if (state === undefined) {
+    state = { errors: await collectPageErrors(page) };
+    states.set(page, state);
+  }
+  await state.errors.reset();
+  await startAnimationRecorder(page);
+  await page.evaluate(() => {
+    const w = window as unknown as { __amCls?: { value: number; stop: () => void } };
+    w.__amCls?.stop();
+    const s = { value: 0, stop: () => undefined as void };
+    const o = new PerformanceObserver((list) => {
+      for (const e of list.getEntries() as (PerformanceEntry & { value: number; hadRecentInput: boolean })[]) if (!e.hadRecentInput) s.value += e.value;
+    });
+    o.observe({ type: "layout-shift", buffered: false });
+    s.stop = () => o.disconnect();
+    w.__amCls = s;
+  });
+}
+
+// ---------------------------------------------------------------- rules
+
+export type RuleOutput = { selector: string; severity: Severity; detail: string; rule?: string };
+export type AuditRule = { id: string; run: (page: Page) => Promise<RuleOutput[]> };
+
+async function injectAxe(page: Page): Promise<void> {
+  const has = await page.evaluate(() => typeof (window as unknown as { axe?: unknown }).axe === "object");
+  if (!has) await page.evaluate(readFileSync(AXE_SOURCE_PATH, "utf8"));
+}
+
+/** axe over the elements matching `include` only (e.g. the turn rail and its open preview). */
+export async function axeViolations(page: Page, include: readonly string[]): Promise<{ id: string; impact: string | null; targets: string[] }[]> {
+  await injectAxe(page);
+  return page.evaluate(
+    async ({ sel, tags }) => {
+      const axe = (window as unknown as { axe: { run: (ctx: unknown, opts: unknown) => Promise<{ violations: { id: string; impact: string | null; nodes: { target: unknown[] }[] }[] }> } }).axe;
+      const r = await axe.run({ include: sel.map((s) => [s]) }, { runOnly: { type: "tag", values: tags }, resultTypes: ["violations"] });
+      return r.violations.map((v) => ({ id: v.id, impact: v.impact, targets: v.nodes.map((n) => n.target.map(String).join(" ")) }));
+    },
+    { sel: [...include], tags: [...AXE_TAGS] },
+  );
+}
+
+/**
+ * A short, stable CSS path of an element (testids first), installed in the page as
+ * `window.__amPath` by a string `page.evaluate` (CDP evaluate: not subject to the CSP, unlike a
+ * `new Function` inside the page, which `script-src` without `unsafe-eval` refuses).
+ */
+const CSS_PATH_FN = `(el) => {
+  const parts = [];
+  let node = el;
+  for (let depth = 0; node && node.nodeType === 1 && depth < 5; depth++) {
+    const id = node.getAttribute("data-testid");
+    if (id) { parts.unshift('[data-testid="' + id + '"]'); break; }
+    const tag = node.tagName.toLowerCase();
+    const parent = node.parentElement;
+    const same = parent ? Array.from(parent.children).filter((c) => c.tagName === node.tagName) : [];
+    parts.unshift(same.length > 1 ? tag + ":nth-of-type(" + (same.indexOf(node) + 1) + ")" : tag);
+    node = parent;
+  }
+  return parts.join(" > ");
+}`;
+
+async function ensurePath(page: Page): Promise<void> {
+  await page.evaluate(`window.__amPath = window.__amPath || (${CSS_PATH_FN}); true`);
+}
+
+/** `window.__amPath` typed, for use inside `page.evaluate` callbacks. */
+type PathWindow = { __amPath: (el: Element) => string };
+
+export const AUDIT_RULES: readonly AuditRule[] = [
+  {
+    id: "axe",
+    run: async (page) => {
+      await injectAxe(page);
+      const violations = await page.evaluate(async (tags) => {
+        const axe = (window as unknown as { axe: { run: (ctx: unknown, opts: unknown) => Promise<{ violations: { id: string; impact: string | null; help: string; nodes: { target: unknown[] }[] }[] }> } }).axe;
+        const r = await axe.run(document, { runOnly: { type: "tag", values: tags }, resultTypes: ["violations"] });
+        return r.violations.map((v) => ({ id: v.id, impact: v.impact, help: v.help, targets: v.nodes.map((n) => n.target.map(String).join(" ")) }));
+      }, [...AXE_TAGS]);
+      return violations.flatMap((v) =>
+        v.targets.map((t) => ({ rule: `axe:${v.id}`, selector: t, severity: v.impact === "serious" || v.impact === "critical" ? ("major" as const) : ("minor" as const), detail: `${v.impact ?? "unknown"}: ${v.help}` })),
+      );
+    },
+  },
+  {
+    id: "overflow-clipped",
+    run: async (page) =>
+      page.evaluate(
+        ({ slack }) => {
+          const path = (window as unknown as PathWindow).__amPath;
+          const out: { selector: string; severity: "major"; detail: string }[] = [];
+          const doc = document.documentElement;
+          if (doc.scrollWidth > doc.clientWidth + slack) out.push({ selector: "html", severity: "major", detail: `page scrolls horizontally (${doc.scrollWidth} > ${doc.clientWidth})` });
+          for (const el of Array.from(document.body.querySelectorAll<HTMLElement>("*"))) {
+            if (el.closest(".xterm, svg, [aria-hidden='true'], .sr-only")) continue;
+            const s = getComputedStyle(el);
+            if (s.display === "none" || s.visibility === "hidden" || el.clientWidth <= 1) continue;
+            if (!(s.overflowX === "hidden" || s.overflowX === "clip")) continue;
+            if (s.textOverflow === "ellipsis") continue;
+            if (el.scrollWidth > el.clientWidth + slack && (el.textContent ?? "").trim() !== "") {
+              out.push({ selector: path(el), severity: "major", detail: `content clipped (${el.scrollWidth} > ${el.clientWidth})` });
+            }
+          }
+          return out;
+        },
+        { slack: OVERFLOW_SLACK_PX },
+      ),
+  },
+  {
+    id: "truncated-no-name",
+    run: async (page) =>
+      page.evaluate(() => {
+        const path = (window as unknown as PathWindow).__amPath;
+        const out: { selector: string; severity: "minor"; detail: string }[] = [];
+        for (const el of Array.from(document.body.querySelectorAll<HTMLElement>("*"))) {
+          const s = getComputedStyle(el);
+          if (s.textOverflow !== "ellipsis" || el.scrollWidth <= el.clientWidth + 1 || s.display === "none") continue;
+          let named = false;
+          for (let n: Element | null = el, i = 0; n !== null && i < 3; n = n.parentElement, i++) {
+            if (n.hasAttribute("title") || n.hasAttribute("aria-label") || n.hasAttribute("aria-describedby") || n.hasAttribute("data-state")) named = true;
+          }
+          if (!named) out.push({ selector: path(el), severity: "minor", detail: "ellipsis-truncated text without a title, label or tooltip" });
+        }
+        return out;
+      }),
+  },
+  {
+    id: "hit-target",
+    run: async (page) =>
+      page.evaluate(
+        ({ min }) => {
+          const path = (window as unknown as PathWindow).__amPath;
+          const out: { selector: string; severity: "minor"; detail: string }[] = [];
+          const sel = 'a[href], button, input:not([type="hidden"]), select, textarea, [role="button"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="switch"], [tabindex]:not([tabindex="-1"])';
+          for (const el of Array.from(document.querySelectorAll<HTMLElement>(sel))) {
+            if (el.closest(".xterm")) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width === 0 || r.height === 0 || getComputedStyle(el).visibility === "hidden") continue;
+            // WCAG 2.5.8's inline exception: a link inside a run of text.
+            if (el.tagName === "A" && getComputedStyle(el).display === "inline") continue;
+            if (r.width < min || r.height < min) out.push({ selector: path(el), severity: "minor", detail: `${Math.round(r.width)}×${Math.round(r.height)} px` });
+          }
+          return out;
+        },
+        { min: HIT_TARGET_MIN_PX },
+      ),
+  },
+  {
+    id: "focus-invisible",
+    run: async (page) => {
+      const out: RuleOutput[] = [];
+      const seen = new Set<string>();
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      for (let i = 0; i < FOCUS_TAB_STOPS; i++) {
+        await page.keyboard.press("Tab");
+        const f = await page.evaluate(() => {
+          const path = (window as unknown as PathWindow).__amPath;
+          const el = document.activeElement as HTMLElement | null;
+          if (el === null || el === document.body) return null;
+          if (el.closest(".xterm")) return { selector: path(el), invisible: false, xterm: true };
+          const s = getComputedStyle(el);
+          const outline = s.outlineStyle !== "none" && parseFloat(s.outlineWidth) > 0;
+          const shadow = s.boxShadow !== "none" && s.boxShadow !== "";
+          return { selector: path(el), invisible: !outline && !shadow, xterm: false };
+        });
+        if (f === null) continue;
+        if (f.xterm) break;
+        if (seen.has(f.selector)) break;
+        seen.add(f.selector);
+        if (f.invisible) out.push({ selector: f.selector, severity: "major", detail: "focused element shows no outline and no box-shadow" });
+      }
+      return out;
+    },
+  },
+  {
+    id: "icon-button-no-name",
+    run: async (page) =>
+      page.evaluate(() => {
+        const path = (window as unknown as PathWindow).__amPath;
+        const out: { selector: string; severity: "major"; detail: string }[] = [];
+        for (const el of Array.from(document.querySelectorAll<HTMLElement>('button, [role="button"]'))) {
+          const r = el.getBoundingClientRect();
+          if (r.width === 0 || r.height === 0) continue;
+          if ((el.textContent ?? "").trim() !== "") continue;
+          const labelled = el.getAttribute("aria-labelledby");
+          const named =
+            (el.getAttribute("aria-label") ?? "").trim() !== "" ||
+            (el.getAttribute("title") ?? "").trim() !== "" ||
+            (labelled !== null && labelled.split(/\s+/).some((id) => (document.getElementById(id)?.textContent ?? "").trim() !== "")) ||
+            el.querySelector("img[alt]:not([alt='']), svg title") !== null;
+          if (!named) out.push({ selector: path(el), severity: "major", detail: "a button with no text and no accessible name" });
+        }
+        return out;
+      }),
+  },
+  {
+    id: "console-or-csp",
+    run: async (page) => {
+      const s = states.get(page);
+      if (s === undefined) return [{ selector: "console", severity: "major", detail: "beginScreen was not called: errors not collected" }];
+      const lines = [...s.errors.consoleErrors(), ...s.errors.consoleCsp(), ...s.errors.pageErrors()];
+      const violations = await s.errors.violations();
+      const out: RuleOutput[] = [...new Set(lines)].map((l) => ({
+        selector: `console:${createHash("sha1").update(l.replace(/\d+/g, "#")).digest("hex").slice(0, 12)}`,
+        severity: "major",
+        detail: l,
+      }));
+      if (violations > 0) out.push({ selector: "securitypolicyviolation", severity: "major", detail: `${violations} CSP violation event(s)` });
+      return out;
+    },
+  },
+  {
+    id: "motion-reduced",
+    run: async (page) => {
+      const { started } = await stopAnimationRecorder(page);
+      await startAnimationRecorder(page);
+      const byTarget = new Map<string, string>();
+      for (const a of started) byTarget.set(`${a.kind}:${a.target}`, `${a.name} ${a.durationMs} ms`);
+      return [...byTarget].map(([selector, detail]) => ({ selector, severity: "major" as const, detail: `animation under reduced motion: ${detail}` }));
+    },
+  },
+  {
+    id: "layout-shift",
+    run: async (page) => {
+      const cls = await page.evaluate(() => (window as unknown as { __amCls?: { value: number } }).__amCls?.value ?? 0);
+      return cls > LAYOUT_SHIFT_MAX ? [{ selector: "document", severity: "minor" as const, detail: `cumulative layout shift ${cls.toFixed(3)}` }] : [];
+    },
+  },
+];
+
+/** Runs every rule on the current screen; findings carry stable ids. Call after `beginScreen` + reach + screenshot. */
+export async function runAudit(page: Page, screen: string, viewport: string): Promise<Finding[]> {
+  await ensurePath(page);
+  const out: Finding[] = [];
+  for (const rule of AUDIT_RULES) {
+    let rows: RuleOutput[];
+    try {
+      rows = await rule.run(page);
+    } catch (error) {
+      rows = [{ selector: `rule-error:${rule.id}`, severity: "major", detail: `the rule threw: ${String(error).slice(0, 200)}` }];
+    }
+    for (const r of rows) {
+      const ruleId = r.rule ?? rule.id;
+      out.push({ id: findingId(ruleId, screen, viewport, r.selector), rule: ruleId, severity: r.severity, screen, viewport, selector: r.selector, detail: r.detail, screenshot: screenshotRel(screen, viewport) });
+    }
+  }
+  const unique = new Map(out.map((f) => [f.id, f]));
+  return [...unique.values()];
+}
+
+// ---------------------------------------------------------------- manual findings
+
+/** Evaluates one manual entry on the current screen; a failing check is a major finding. */
+export async function checkManual(page: Page, entry: ManualFinding, screen: string, viewport: string): Promise<Finding | null> {
+  const target = page.locator(entry.selector).first();
+  const fail = (detail: string): Finding => ({
+    id: findingId(`manual:${entry.id}`, screen, viewport, entry.selector),
+    rule: `manual:${entry.id}`,
+    severity: "major",
+    screen,
+    viewport,
+    selector: entry.selector,
+    detail: `${entry.check}: ${detail} (${entry.note})`,
+    screenshot: screenshotRel(screen, viewport),
+  });
+  if ((await target.count()) === 0) return entry.check === "visible" ? fail("not found") : fail("selector matched nothing");
+  switch (entry.check) {
+    case "visible":
+      return (await target.isVisible()) ? null : fail("not visible");
+    case "hasAccessibleName": {
+      const name = await target.evaluate((el) => (el.getAttribute("aria-label") ?? el.getAttribute("title") ?? el.textContent ?? "").trim());
+      return name !== "" ? null : fail("no accessible name");
+    }
+    case "textEquals": {
+      const text = ((await target.textContent()) ?? "").trim();
+      return text === String(entry.value) ? null : fail(`text is “${text.slice(0, 80)}”`);
+    }
+    case "minSize": {
+      const min = typeof entry.value === "number" ? { width: entry.value, height: entry.value } : (entry.value as { width: number; height: number });
+      const b = await target.boundingBox();
+      return b !== null && b.width >= min.width && b.height >= min.height ? null : fail(`box ${b === null ? "none" : `${Math.round(b.width)}×${Math.round(b.height)}`}`);
+    }
+    case "noOverflow": {
+      const over = await target.evaluate((el) => el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1);
+      return over ? fail("content overflows") : null;
+    }
+    case "contrastAtLeast": {
+      const ratio = await target.evaluate((el) => {
+        const parse = (c: string): number[] => (c.match(/[\d.]+/g) ?? ["0", "0", "0"]).slice(0, 3).map(Number);
+        const lum = ([r, g, b]: number[]) =>
+          [r!, g!, b!].map((v) => {
+            const s = v / 255;
+            return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+          }).reduce((acc, v, i) => acc + v * [0.2126, 0.7152, 0.0722][i]!, 0);
+        let bg = "rgba(0, 0, 0, 0)";
+        for (let n: Element | null = el; n !== null && /rgba\(.*, 0\)$|transparent/.test(bg); n = n.parentElement) bg = getComputedStyle(n).backgroundColor;
+        const a = lum(parse(getComputedStyle(el).color));
+        const b = lum(parse(bg));
+        return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+      });
+      return ratio >= Number(entry.value) ? null : fail(`contrast ${ratio.toFixed(2)}`);
+    }
+    case "focusVisible": {
+      await target.focus();
+      const visible = await target.evaluate((el) => {
+        const s = getComputedStyle(el);
+        return (s.outlineStyle !== "none" && parseFloat(s.outlineWidth) > 0) || (s.boxShadow !== "none" && s.boxShadow !== "");
+      });
+      return visible ? null : fail("no visible focus indicator");
+    }
+  }
+}
+
+export const MANUAL_FINDINGS_FILE = join(repoRoot, "e2e/fixtures/audit/manual-findings.json");
+export const ACCEPTED_FILE = join(repoRoot, "e2e/fixtures/audit/accepted.json");
+
+export function readManualFindings(): ManualFinding[] {
+  const list = JSON.parse(readFileSync(MANUAL_FINDINGS_FILE, "utf8")) as ManualFinding[];
+  for (const m of list) if (!(MANUAL_CHECKS as readonly string[]).includes(m.check)) throw new Error(`manual finding ${m.id}: unknown check ${m.check}`);
+  return list;
+}
+
+/** `accepted.json`: `[{ id, reason }]` (T9 owns its entries; each reason cites the spec). */
+export function readAccepted(): { id: string; reason: string }[] {
+  return JSON.parse(readFileSync(ACCEPTED_FILE, "utf8")) as { id: string; reason: string }[];
+}

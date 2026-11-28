@@ -1,0 +1,1 @@
+{ "steps": [{ "type": "text", "text": "{{corpus:adversarial.md}}", "chunkSize": 512, "chunkMs": 4 }] }

@@ -1,0 +1,7 @@
+{
+  "steps": [
+    { "type": "reasoning", "text": "Thinking about zqvreasoncanary before running the tool." },
+    { "type": "tool", "name": "Bash", "input": { "command": "echo zqvinputcanary" }, "output": "zqvoutputcanary" },
+    { "type": "text", "text": "Done with the tools." }
+  ]
+}

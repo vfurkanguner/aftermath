@@ -1,0 +1,1 @@
+{ "steps": [{ "type": "text", "text": "{{corpus:math.md}}", "chunkSize": 48, "chunkMs": 8 }] }

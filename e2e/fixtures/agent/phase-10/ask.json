@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "type": "tool", "name": "Bash", "input": { "command": "ls" }, "output": "card.txt" },
+    { "type": "text", "text": "Done." }
+  ]
+}
