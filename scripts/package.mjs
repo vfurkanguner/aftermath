@@ -2,7 +2,9 @@
 //
 // Usage: node scripts/package.mjs [--skip-build]
 //
-//   1. `vp run build` (unless --skip-build), then refuse a dist older than its sources.
+//   1. `vp run build` and record the build stamp (input + dist content hashes) unless
+//      --skip-build; then refuse any dist that is not the stamped output of the current inputs.
+//      --skip-build is valid only after a package.mjs build (the root scripts build through it).
 //   2. Empty STAGE_DIR and copy the payload into it at the monorepo's own paths.
 //   3. Write the stage `package.json` with the build stamp (no `dependencies`).
 //   4. `pnpm deploy` the server's runtime externals (hoisted, offline) into the stage.
@@ -64,36 +66,41 @@ const BUILDER_COLLECTOR = "traversal";
 /** The only top-level entries app.asar may hold, and the only node_modules it may hold. */
 const ASAR_TOP_LEVEL = ["/apps", "/package.json", "/packages"];
 const ASAR_NODE_MODULES = "/packages/server/node_modules/";
+/** Inputs shared by every build: the root vite config, the base tsconfig, the resolved versions. */
+const ROOT_INPUTS = ["vite.config.ts", "tsconfig.base.json", "pnpm-lock.yaml"];
+/** A built package: sources, vite config, manifest (versions, the desktop's baked-in version), tsconfig. */
+const builtPackage = (dir) => [`${dir}/src`, `${dir}/vite.config.ts`, `${dir}/package.json`, `${dir}/tsconfig.json`];
+/** A bundled library (no build of its own): everything above but a vite config. */
+const bundledLibrary = (dir) => [`${dir}/src`, `${dir}/package.json`, `${dir}/tsconfig.json`];
 /**
- * Everything of a workspace package that shapes its build output: sources, the vite config,
- * the manifest (versions, the desktop's baked-in version) and the tsconfig. Missing entries
- * are skipped, so a package without a vite config (a bundled library) lists only the rest.
+ * Each dist and every input it is built from. Every listed path must exist. The build stamp
+ * records a content hash of these inputs and of the dist itself; `--skip-build` recomputes both.
+ * electron-builder.config.mjs is not here: it shapes the .app, not a dist, and is read every run.
  */
-const packageInputs = (dir) => [`${dir}/src`, `${dir}/vite.config.ts`, `${dir}/package.json`, `${dir}/tsconfig.json`];
-/** Resolved versions of every bundled dependency. */
-const LOCKFILE = "pnpm-lock.yaml";
-/**
- * Inputs each dist is built from: any input newer than its dist means a stale payload (a
- * `--skip-build` after an edit). electron-builder.config.mjs is not here: it shapes the .app,
- * not a dist, and electron-builder reads it on every run.
- */
-const DIST_SOURCES = {
-  "apps/desktop/dist/main.js": [...packageInputs("apps/desktop"), ...packageInputs("packages/contracts"), LOCKFILE],
-  "apps/desktop/dist/preload.cjs": [...packageInputs("apps/desktop"), LOCKFILE],
-  "apps/web/dist/index.html": [
-    ...packageInputs("apps/web"),
-    "apps/web/index.html",
-    ...packageInputs("packages/contracts"),
-    LOCKFILE,
-  ],
-  "packages/server/dist/main.js": [
-    ...packageInputs("packages/server"),
-    ...packageInputs("packages/contracts"),
-    ...packageInputs("packages/agent-claude"),
-    ...packageInputs("packages/agent-scripted"),
-    LOCKFILE,
-  ],
+const DIST_INPUTS = {
+  desktop: {
+    dist: "apps/desktop/dist",
+    inputs: [...ROOT_INPUTS, ...builtPackage("apps/desktop"), ...bundledLibrary("packages/contracts")],
+  },
+  web: {
+    dist: "apps/web/dist",
+    inputs: [...ROOT_INPUTS, ...builtPackage("apps/web"), "apps/web/index.html", ...bundledLibrary("packages/contracts")],
+  },
+  server: {
+    dist: "packages/server/dist",
+    inputs: [
+      ...ROOT_INPUTS,
+      ...builtPackage("packages/server"),
+      ...bundledLibrary("packages/contracts"),
+      ...bundledLibrary("packages/agent-claude"),
+      ...bundledLibrary("packages/agent-scripted"),
+    ],
+  },
 };
+/** Where the build stamp lives: outside every dist (web/dist ships whole) and git-ignored. */
+const BUILD_STAMP = "node_modules/.cache/aftermath/dist-build-stamp.json";
+/** File names that never affect a build (Finder metadata). */
+const IGNORED_INPUT_NAMES = new Set([".DS_Store"]);
 export const SERVER_CHUNK = /^(main|boot-[\w-]+)\.js$/;
 /** Mach-O: 64-bit little-endian magic and the arm64 CPU type; fat (universal) magic. */
 const MH_MAGIC_64_LE = 0xfeedfacf;
@@ -193,28 +200,66 @@ const vpBinary = () => {
   return probe.error ? join(homedir(), ".local/share/vite-plus/bin/vp") : "vp";
 };
 
-const newestMtime = (path) => {
-  const stat = statSync(path);
-  if (!stat.isDirectory()) return stat.mtimeMs;
-  let newest = 0;
-  for (const entry of readdirSync(path, { withFileTypes: true })) {
-    if (entry.name === "node_modules" || entry.name === "dist") continue;
-    newest = Math.max(newest, newestMtime(join(path, entry.name)));
-  }
-  return newest;
-};
-
-/** Refuses a dist older than any of its sources (`--skip-build` after an edit). */
-const checkDistFresh = () => {
-  for (const [dist, sources] of Object.entries(DIST_SOURCES)) {
-    if (!existsSync(abs(dist))) fail(`${dist} is missing: run the build`);
-    const builtAt = statSync(abs(dist)).mtimeMs;
-    for (const source of sources) {
-      if (!existsSync(abs(source))) continue;
-      if (newestMtime(abs(source)) > builtAt) fail(`${dist} is older than ${source}: stale dist, rebuild`);
+/** Root-relative files an input list names; a listed path that does not exist is an error. */
+const expandInputs = (inputs) => {
+  const files = [];
+  for (const input of inputs) {
+    const full = abs(input);
+    if (!existsSync(full)) fail(`build input ${input} does not exist (DIST_INPUTS is out of date)`);
+    if (statSync(full).isDirectory()) {
+      for (const file of listFiles(full)) {
+        if (!IGNORED_INPUT_NAMES.has(file.split("/").pop())) files.push(`${input}/${file}`);
+      }
+    } else {
+      files.push(input);
     }
   }
-  ok("fresh dist", Object.keys(DIST_SOURCES).join(", "));
+  return [...new Set(files)].sort();
+};
+
+/** Content hashes of every dist's inputs (sorted root-relative paths + bytes, via hashTree). */
+const hashInputs = () =>
+  Object.fromEntries(Object.entries(DIST_INPUTS).map(([name, { inputs }]) => [name, hashTree(ROOT, expandInputs(inputs))]));
+
+/** Content hashes of every dist dir. */
+const hashDists = () =>
+  Object.fromEntries(
+    Object.entries(DIST_INPUTS).map(([name, { dist }]) => {
+      if (!existsSync(abs(dist))) fail(`${dist} is missing: run the build`);
+      return [name, hashTree(abs(dist))];
+    }),
+  );
+
+/**
+ * After a build package.mjs ran itself: records what it consumed (input hashes taken before
+ * the build) and what it produced. Refuses inputs that changed while the build ran.
+ */
+const writeBuildStamp = (inputsBefore) => {
+  const inputsAfter = hashInputs();
+  for (const name of Object.keys(DIST_INPUTS)) {
+    if (inputsAfter[name] !== inputsBefore[name]) fail(`${name} inputs changed while the build ran: rebuild`);
+  }
+  const stampPath = abs(BUILD_STAMP);
+  mkdirSync(dirname(stampPath), { recursive: true });
+  writeFileSync(stampPath, `${JSON.stringify({ inputs: inputsBefore, dist: hashDists() }, null, 2)}\n`);
+};
+
+/**
+ * Refuses a payload whose dist is not exactly what package.mjs's last build produced from the
+ * inputs as they are now: an edited, added or deleted input, or a dist rebuilt or copied by
+ * anything else, fails. Content hashes, so mtimes (cp -p, tar, touch) do not matter.
+ */
+const checkDistFresh = () => {
+  const stampPath = abs(BUILD_STAMP);
+  if (!existsSync(stampPath)) fail(`no build stamp at ${BUILD_STAMP}: run without --skip-build`);
+  const stamp = JSON.parse(readFileSync(stampPath, "utf8"));
+  const inputs = hashInputs();
+  const dists = hashDists();
+  for (const [name, { dist }] of Object.entries(DIST_INPUTS)) {
+    if (stamp.inputs?.[name] !== inputs[name]) fail(`${name} inputs changed since ${dist} was built: stale dist, rebuild`);
+    if (stamp.dist?.[name] !== dists[name]) fail(`${dist} is not the output of the last package build: rebuild`);
+  }
+  ok("fresh dist", Object.entries(DIST_INPUTS).map(([n, { dist }]) => `${dist} (${n} inputs ${inputs[n].slice(0, 12)})`).join(", "));
 };
 
 const gitStamp = () => {
@@ -496,7 +541,11 @@ const main = async () => {
   const skipBuild = process.argv.includes("--skip-build");
   if (process.platform !== "darwin" || process.arch !== "arm64") fail("packaging targets macOS arm64 only");
 
-  if (!skipBuild) run(vpBinary(), ["run", "build"]);
+  if (!skipBuild) {
+    const inputsBefore = hashInputs();
+    run(vpBinary(), ["run", "build"]);
+    writeBuildStamp(inputsBefore);
+  }
   checkDistFresh();
 
   const stage = abs(STAGE_DIR);

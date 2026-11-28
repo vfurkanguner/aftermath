@@ -3,16 +3,24 @@
 //
 // Usage: node scripts/check-externals.mjs <serverDistDir> <serverPackageJson> [<desktopDistDir>]
 //
-// Parses each file with the TypeScript parser, so specifiers inside comments and strings are
-// not counted, and collects every module load:
-//   - static `import … from "x"`, `export … from "x"`;
-//   - `import("x")`;
-//   - a call through a LOADER: an identifier named `require` or ending in `require`
-//     (case-insensitive, so bundler renames like `__require` count), any variable assigned from
-//     `createRequire(…)` / `module.createRequire(…)`, or a `createRequire(…)` call itself
-//     (`createRequire(import.meta.url)("x")`);
+// Each file is parsed and bound by the TypeScript compiler (already a root devDependency), so
+// specifiers inside comments and strings are not counted and identifiers are resolved to their
+// declarations rather than matched by name. A module load is:
+//   - ESM syntax: `import … from "x"`, `export … from "x"`, `import("x")`;
+//   - a call through a LOADER, where a loader is decided by binding, not by name:
+//       - the free (undeclared) identifier `require`;
+//       - a `createRequire(…)` call, where `createRequire` is bound to the `createRequire` export
+//         of "node:module"/"module" (named import under any alias, `m.createRequire` on a
+//         namespace/default import of that module, or a `require("node:module")` result);
+//       - a variable whose initializer is a loader (`const q = require`, `const r = cr(url)`),
+//         followed through any chain of such aliases;
 //   - `<loader>.resolve("x")`: it names a package that must ship as surely as a load does.
 // A loader call whose specifier is not a string literal is an error: it could load anything.
+// A function that merely has "require" in its name (`lazyRequire(n)`), or a bundler shim whose
+// value is computed at run time (esbuild's `var __require = (…)(function (x) {…})`), is not a
+// loader, because its binding is not one of the above. Known limit: a loader reached only by a
+// later reassignment (`let q; q = require`) or through an object property is not followed;
+// rolldown/vite output uses `createRequire(import.meta.url)(…)`, which is.
 //
 // Server (`main.js`, `boot-*.js`; never `standalone.js`) — exits 1 and names the offender when:
 //   - a bare import is not a declared `dependency`;
@@ -39,9 +47,14 @@ export const DESKTOP_FILES = ["main.js", "preload.cjs"];
 /** The only bare import the desktop code may keep: Electron provides it. */
 export const DESKTOP_EXTERNALS = ["electron"];
 
-const LOADER_NAME = /require$/i;
+const REQUIRE = "require";
 const CREATE_REQUIRE = "createRequire";
 const RESOLVE = "resolve";
+const NODE_MODULE_SPECIFIERS = new Set(["module", "node:module"]);
+/** Alias chains longer than this are not followed (a cycle guard). */
+const MAX_ALIAS_DEPTH = 16;
+/** What an expression is, as far as module loading goes. */
+const KIND = { LOADER: "loader", CREATE_REQUIRE: "createRequire", MODULE_NS: "moduleNamespace" };
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const ts = createRequire(join(root, "package.json"))("typescript");
@@ -59,50 +72,83 @@ const unwrap = (expr) => {
   return current;
 };
 
-/** `createRequire(…)` or `<x>.createRequire(…)`. */
-const isCreateRequireCall = (expr) => {
-  const node = unwrap(expr);
-  if (!ts.isCallExpression(node)) return false;
-  const callee = unwrap(node.expression);
-  return (
-    (ts.isIdentifier(callee) && callee.text === CREATE_REQUIRE) ||
-    (ts.isPropertyAccessExpression(callee) && callee.name.text === CREATE_REQUIRE)
-  );
+/** `(0, x)` → `x`: bundlers call imports this way to drop the receiver. */
+const unwrapComma = (expr) => {
+  let current = unwrap(expr);
+  while (ts.isBinaryExpression(current) && current.operatorToken.kind === ts.SyntaxKind.CommaToken) {
+    current = unwrap(current.right);
+  }
+  return current;
 };
 
-/** Bare package names one file loads, plus the line of every non-literal loader call. */
-const importsOf = (file) => {
-  const text = readFileSync(file, "utf8");
-  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS);
+/** The string a module specifier node names, if it is a literal. */
+const literalSpecifier = (node) => (node !== undefined && ts.isStringLiteralLike(node) ? node.text : undefined);
 
-  // Pass 1: names bound to a createRequire result.
-  const loaderNames = new Set();
-  const collect = (node) => {
-    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer !== undefined) {
-      if (isCreateRequireCall(node.initializer)) loaderNames.add(node.name.text);
-    }
-    if (
-      ts.isBinaryExpression(node) &&
-      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-      ts.isIdentifier(node.left) &&
-      isCreateRequireCall(node.right)
-    ) {
-      loaderNames.add(node.left.text);
-    }
-    ts.forEachChild(node, collect);
+/**
+ * Bare package names one file loads, plus the line of every non-literal loader call.
+ * Exported so a probe can run the loader rule on a planted file.
+ */
+export const importsOf = (file) => {
+  const program = ts.createProgram({
+    rootNames: [file],
+    options: { allowJs: true, noLib: true, noResolve: true, types: [], target: ts.ScriptTarget.Latest },
+  });
+  const checker = program.getTypeChecker();
+  const sf = program.getSourceFile(file);
+  if (sf === undefined) throw new Error(`cannot parse ${file}`);
+
+  /** The declaration an identifier is bound to, or undefined for a free (global) name. */
+  const declarationOf = (id) => {
+    const symbol = checker.getSymbolAtLocation(id);
+    return symbol?.declarations?.[0];
   };
-  collect(sf);
 
-  const isLoader = (expr) => {
-    const node = unwrap(expr);
-    // `createRequire` itself ends in "require" but makes a loader rather than loading.
+  /** Classifies an expression as a loader, `createRequire`, the node:module namespace, or nothing. */
+  const classify = (expr, depth = 0) => {
+    if (depth > MAX_ALIAS_DEPTH) return undefined;
+    const node = unwrapComma(expr);
+
     if (ts.isIdentifier(node)) {
-      return (node.text !== CREATE_REQUIRE && LOADER_NAME.test(node.text)) || loaderNames.has(node.text);
+      const decl = declarationOf(node);
+      if (decl === undefined) return node.text === REQUIRE ? KIND.LOADER : undefined;
+      if (ts.isImportSpecifier(decl)) {
+        const from = literalSpecifier(decl.parent.parent.parent.moduleSpecifier);
+        const imported = (decl.propertyName ?? decl.name).text;
+        return NODE_MODULE_SPECIFIERS.has(from) && imported === CREATE_REQUIRE ? KIND.CREATE_REQUIRE : undefined;
+      }
+      if (ts.isNamespaceImport(decl) || ts.isImportClause(decl)) {
+        const importDecl = ts.isNamespaceImport(decl) ? decl.parent.parent : decl.parent;
+        return NODE_MODULE_SPECIFIERS.has(literalSpecifier(importDecl.moduleSpecifier)) ? KIND.MODULE_NS : undefined;
+      }
+      if (ts.isVariableDeclaration(decl) && ts.isIdentifier(decl.name) && decl.initializer !== undefined) {
+        return classify(decl.initializer, depth + 1);
+      }
+      return undefined;
     }
-    return isCreateRequireCall(node);
+
+    if (ts.isCallExpression(node)) {
+      const calleeKind = classify(node.expression, depth + 1);
+      // createRequire(url) makes a loader; a loader called with "node:module" yields the namespace.
+      if (calleeKind === KIND.CREATE_REQUIRE) return KIND.LOADER;
+      if (calleeKind === KIND.LOADER && NODE_MODULE_SPECIFIERS.has(literalSpecifier(node.arguments[0]))) {
+        return KIND.MODULE_NS;
+      }
+      return undefined;
+    }
+
+    if (ts.isPropertyAccessExpression(node) && node.name.text === CREATE_REQUIRE) {
+      return classify(node.expression, depth + 1) === KIND.MODULE_NS ? KIND.CREATE_REQUIRE : undefined;
+    }
+    return undefined;
   };
 
-  // Pass 2: every load.
+  const isLoaderCall = (call) => {
+    if (call.expression.kind === ts.SyntaxKind.ImportKeyword) return true;
+    const callee = unwrapComma(call.expression);
+    if (classify(callee) === KIND.LOADER) return true;
+    return ts.isPropertyAccessExpression(callee) && callee.name.text === RESOLVE && classify(callee.expression) === KIND.LOADER;
+  };
+
   const names = new Set();
   const dynamic = [];
   const add = (spec) => {
@@ -119,12 +165,7 @@ const importsOf = (file) => {
       add(node.moduleSpecifier.text);
     }
     if (ts.isCallExpression(node)) {
-      const callee = unwrap(node.expression);
-      const loads =
-        node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-        isLoader(callee) ||
-        (ts.isPropertyAccessExpression(callee) && callee.name.text === RESOLVE && isLoader(callee.expression));
-      if (loads) {
+      if (isLoaderCall(node)) {
         const arg = node.arguments[0];
         if (arg !== undefined && ts.isStringLiteralLike(arg)) add(arg.text);
         else dynamic.push(sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1);
