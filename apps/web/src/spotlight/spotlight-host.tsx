@@ -24,6 +24,8 @@ export function SpotlightHost() {
   const [initialQuery, setInitialQuery] = useState("");
   const [bodyKey, setBodyKey] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  /** The element focused before the dialog opened; focus returns there on close. */
+  const restoreFocus = useRef<HTMLElement | null>(null);
   const openRef = useRef(false);
   openRef.current = open;
 
@@ -34,6 +36,10 @@ export function SpotlightHost() {
         input?.focus();
         input?.select();
         return;
+      }
+      if (!openRef.current) {
+        const active = document.activeElement;
+        restoreFocus.current = active instanceof HTMLElement && active !== document.body ? active : null;
       }
       flushSync(() => {
         setInitialQuery(initial ?? "");
@@ -63,6 +69,7 @@ export function SpotlightHost() {
       initialQuery={initialQuery}
       bodyKey={bodyKey}
       inputRef={inputRef}
+      restoreFocus={restoreFocus}
       onOpenChange={(next) => {
         openRef.current = next;
         setOpen(next);

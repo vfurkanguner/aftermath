@@ -56,6 +56,7 @@ export function ResultRow({
     <CommandItem
       value={value}
       data-testid="spotlight-item"
+      data-row-id={value}
       data-kind={kind}
       data-command-id={commandId}
       data-shortcut={shortcut ?? undefined}

@@ -126,8 +126,12 @@ const PANEL_ID_SELECTOR = "[data-panel-id]";
 const COMPOSER_INPUT_SELECTOR = '[data-testid="composer-input"]';
 /** Mounted composers by their chat panel's id (a thread or a draft panel). */
 const inserters = new Map<string, (text: string) => void>();
-/** Text handed to a panel whose composer has not mounted yet (a draft opened for it). */
-const pendingInserts = new Map<string, string[]>();
+/**
+ * Text handed to a panel whose composer has not mounted yet (a draft just opened for it). One
+ * slot: a newer hand-over replaces it, and the first composer to mount takes or drops it, so text
+ * for a panel that never mounts cannot pile up. No timer.
+ */
+let pendingInsert: { readonly panelId: string; readonly texts: ReadonlyArray<string> } | null = null;
 
 /**
  * Phase 10 (Spotlight, R9): puts `text` into the composer of the chat panel `panelId`, at the
@@ -141,7 +145,8 @@ export const insertIntoComposer = (panelId: string, text: string): void => {
     insert(text);
     return;
   }
-  pendingInserts.set(panelId, [...(pendingInserts.get(panelId) ?? []), text]);
+  const queued = pendingInsert?.panelId === panelId ? pendingInsert.texts : [];
+  pendingInsert = { panelId, texts: [...queued, text] };
 };
 
 /*
@@ -222,9 +227,10 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
       });
     };
     inserters.set(panelId, insert);
-    const queued = pendingInserts.get(panelId);
-    pendingInserts.delete(panelId);
-    for (const snippet of queued ?? []) insert(snippet);
+    // The first composer to mount after a hand-over takes it if it is the one, else drops it.
+    const queued = pendingInsert;
+    pendingInsert = null;
+    if (queued?.panelId === panelId) for (const snippet of queued.texts) insert(snippet);
     return () => {
       if (inserters.get(panelId) === insert) inserters.delete(panelId);
     };

@@ -7,7 +7,15 @@ import {
   type Thread,
   type Workspace,
 } from "@aftermath/contracts";
-import { type KeyboardEvent, type PointerEvent, type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type PointerEvent,
+  type RefObject,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   Command,
   CommandGroup,
@@ -93,6 +101,13 @@ const ROW_ID = {
   hit: (hit: SearchHit) => `${hit.kind}:${hit.id}`,
 };
 const groupTestId = (group: string): string => `spotlight-group-${group}`;
+/** Every row (this file's and the Bookmarks group's) carries its id here (`ResultRow`). */
+const ROW_SELECTOR = "[data-row-id]";
+/** Row ids this file builds; any other id in the list belongs to a mounted group (Bookmarks). */
+const OWN_ROW_PREFIXES = ["recent:", "command:", ...SEARCH_KINDS.map((kind) => `${kind}:`)];
+const isOwnRowId = (id: string): boolean => OWN_ROW_PREFIXES.some((prefix) => id.startsWith(prefix));
+const sameIds = (a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean =>
+  a.length === b.length && a.every((id, i) => id === b[i]);
 const FILES_HINT = `Type ${FILE_QUERY_MIN_CHARS}+ characters to search files`;
 const ENTER_KEY = "Enter";
 
@@ -148,12 +163,32 @@ function SpotlightBody({
     ...commands.map((c) => ROW_ID.command(c.id)),
     ...groups.flatMap((g) => g.hits.map(ROW_ID.hit)),
   ];
-  const rowIdsKey = rowIds.join("\n");
-  // Keep the selected row across list updates; if it vanished, the first row (never a ghost).
-  useEffect(() => {
-    const ids = rowIdsKey === "" ? [] : rowIdsKey.split("\n");
-    setSelected((current) => (ids.includes(current) ? current : (ids[0] ?? "")));
-  }, [rowIdsKey]);
+  /*
+   * The rows the list shows, in DOM order, including the Bookmarks group's (which loads its own
+   * list). One MutationObserver on the list; its callback runs before the next input event.
+   */
+  const listRef = useRef<HTMLDivElement>(null);
+  const [domIds, setDomIds] = useState<ReadonlyArray<string>>([]);
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (list === null) return;
+    const read = (): void => {
+      const ids = [...list.querySelectorAll<HTMLElement>(ROW_SELECTOR)].map((el) => el.dataset.rowId ?? "");
+      setDomIds((prev) => (sameIds(prev, ids) ? prev : ids));
+    };
+    read();
+    const observer = new MutationObserver(read);
+    observer.observe(list, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, []);
+  /*
+   * The selection, derived during render: the chosen row while it is still listed (this file's
+   * rows by this render's ids, the Bookmarks rows by the DOM), else the first row. Never an id
+   * of a vanished row, so no Enter is swallowed after new results.
+   */
+  const ownIds = new Set(rowIds);
+  const listed = (id: string): boolean => (isOwnRowId(id) ? ownIds.has(id) : domIds.includes(id));
+  const effective = listed(selected) ? selected : (domIds.find(listed) ?? rowIds[0] ?? "");
 
   const options = (): OpenOptions => ({ split: split.current });
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
@@ -166,14 +201,17 @@ function SpotlightBody({
   const filesAsked = parsed.scope === "all" || parsed.scope === "files";
   const showFilesHint = filesAsked && parsed.query.length > 0 && parsed.query.length < FILE_QUERY_MIN_CHARS;
   const typed = !emptyQuery && (parsed.query !== "" || parsed.scope === "commands");
-  const showEmpty = typed && !loading && rowIds.length === 0;
+  // Only after a search that could find something ran (not "/ab" under the files threshold).
+  const searched = kinds.length > 0 || showCommands;
+  const showEmpty =
+    typed && searched && !loading && !failed && rowIds.length === 0 && domIds.length === 0;
   const indexPending = result?.indexPending ?? 0;
 
   return (
     <Command
       shouldFilter={false}
       loop
-      value={selected}
+      value={effective}
       onValueChange={setSelected}
       onKeyDown={onKeyDown}
       label={SPOTLIGHT_TITLE}
@@ -189,7 +227,7 @@ function SpotlightBody({
         placeholder={SPOTLIGHT_PLACEHOLDER}
         className="h-12 text-[15px] text-text placeholder:text-text-muted"
       />
-      <CommandList className="max-h-[min(60vh,480px)] px-1.5 py-1.5">
+      <CommandList ref={listRef} className="max-h-[min(60vh,480px)] px-1.5 py-1.5">
         {emptyQuery && recent.length > 0 ? (
           <CommandGroup data-testid={groupTestId("recent")} heading={RECENT_GROUP_LABEL}>
             {recent.map((thread) => (
@@ -268,6 +306,11 @@ function SpotlightBody({
           data-testid="spotlight-scope-project"
           aria-pressed={projectOnly}
           disabled={dock.activeProjectId === null}
+          // cmdk's root handles Enter for the selected row whatever the target; the chip's own
+          // Enter must toggle the chip.
+          onKeyDown={(e) => {
+            if (e.key === ENTER_KEY) e.stopPropagation();
+          }}
           onClick={() => {
             setProjectOnly((on) => !on);
             inputRef.current?.focus();
@@ -297,6 +340,7 @@ export function SpotlightDialog({
   initialQuery,
   bodyKey,
   inputRef,
+  restoreFocus,
   onOpenChange,
 }: {
   open: boolean;
@@ -304,6 +348,8 @@ export function SpotlightDialog({
   /** Changes when `openSpotlight(text)` re-opens with a new query: the body remounts with it. */
   bodyKey: number;
   inputRef: RefObject<HTMLInputElement | null>;
+  /** The element focused before the Spotlight opened: focus returns there on close. */
+  restoreFocus: RefObject<HTMLElement | null>;
   onOpenChange: (open: boolean) => void;
 }) {
   /** The picked row's action, run once the dialog has closed and given focus back. */
@@ -322,12 +368,17 @@ export function SpotlightDialog({
           e.preventDefault();
           inputRef.current?.focus();
         }}
-        onCloseAutoFocus={() => {
+        onCloseAutoFocus={(e) => {
           const action = pending.current;
           pending.current = null;
-          // Focus goes back to where it was first (Radix does that right after this handler);
-          // the action runs after it, so a composer or terminal the opener focuses keeps focus,
-          // and an action that focuses nothing (Toggle review pane) leaves it where it was.
+          // Radix would focus the dialog's trigger, and the Spotlight has none (⌘K, openSpotlight),
+          // so focus would fall to <body>. Focus goes back to the element focused before ⌘K
+          // first; the picked action runs after, so a composer or terminal it focuses keeps
+          // focus, and an action that focuses nothing leaves it where it was.
+          e.preventDefault();
+          const previous = restoreFocus.current;
+          restoreFocus.current = null;
+          if (previous?.isConnected === true) previous.focus({ preventScroll: true });
           if (action !== null) queueMicrotask(action);
         }}
         className="top-[14%] max-w-[calc(100%-2rem)] translate-y-0 gap-0 overflow-hidden rounded-xl border-border bg-surface p-0 text-text shadow-2xl sm:max-w-[640px]"
