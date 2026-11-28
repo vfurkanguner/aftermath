@@ -77,6 +77,11 @@ export type Report = (message: SERVER_READY) => Promise<void> | void;
  * Boots the server, reports once through `report`, then serves until SIGTERM or
  * SIGINT, which close the listener and exit 0. Any failure reports `failed` and
  * exits 1. `shellPort` is the desktop main's channel (the notifier's), or `noopShellPort`.
+ *
+ * The shutdown handlers are installed BEFORE the boot starts (phase 8 A-M8): a signal that lands
+ * mid-boot waits for the boot to finish, then closes what it built (no half-built server is left
+ * running, and nothing is closed twice). A server told to stop during its boot never reports
+ * `ready`.
  */
 export const runEntry = (launch: Launch, report: Report, shellPort: ShellPortShape): void => {
   const exitAfterReport = (message: SERVER_READY): void => {
@@ -86,18 +91,26 @@ export const runEntry = (launch: Launch, report: Report, shellPort: ShellPortSha
       .finally(() => process.exit(EXIT_FAILED));
   };
   const fail = (message: string): void => exitAfterReport({ type: "failed", message });
-  Effect.runPromise(boot(process.env, launch, shellPort))
-    .then(({ result, close }) => {
+  let stopping = false;
+  const booting = Effect.runPromise(boot(process.env, launch, shellPort));
+  for (const signal of SHUTDOWN_SIGNALS) {
+    process.once(signal, () => {
+      if (stopping) return;
+      stopping = true;
+      console.error(`[server] graceful shutdown (${signal})`);
+      // The agent-pids close path stands down: this shutdown ends with its own exit.
+      beginGracefulShutdown();
+      booting
+        .then(({ close }) => Effect.runPromise(close))
+        .catch(() => undefined)
+        .finally(() => process.exit(EXIT_OK));
+    });
+  }
+  booting
+    .then(({ result }) => {
       if (result.type === "failed") return exitAfterReport(encodeReady(result));
+      if (stopping) return;
       void report(encodeReady(result));
-      for (const signal of SHUTDOWN_SIGNALS) {
-        process.once(signal, () => {
-          console.error(`[server] graceful shutdown (${signal})`);
-          // The agent-pids close path stands down: this shutdown ends with its own exit.
-          beginGracefulShutdown();
-          Effect.runPromise(close).finally(() => process.exit(EXIT_OK));
-        });
-      }
     })
     .catch((cause: unknown) => fail(cause instanceof Error ? cause.message : String(cause)));
 };
