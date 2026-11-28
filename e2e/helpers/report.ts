@@ -4,10 +4,12 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { homedir, tmpdir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test as playwrightTest, type Page } from "@playwright/test";
@@ -48,6 +50,40 @@ function pendingDependenciesOfCurrentTest(): string[] {
   }
 }
 
+/** I5: what replaces the owner's identity in a committed artifact. */
+export const REDACTED = { tmp: "<tmp>", varFolders: "<var-folders>", home: "<home>", user: "<user>" } as const;
+/** Any macOS per-user temp root (`/var/folders/<xx>/<id>`), with or without `/private`. */
+const VAR_FOLDERS = /(?:\/private)?\/var\/folders\/[^/\s"'<>]+\/[^/\s"'<>]+/g;
+const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const realpathOr = (p: string): string => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return p;
+  }
+};
+
+/**
+ * I5: an artifact is redacted when it is written, never after: this run's temp dir (both spellings),
+ * any other per-user temp root, the owner's home and the owner's login name (as a whole word)
+ * become stable placeholders. `verify-index.mjs` fails on any of them that is left.
+ */
+export function redactArtifactText(text: string): string {
+  const tmps = [...new Set([realpathOr(tmpdir()), tmpdir(), `/private${tmpdir()}`])].sort((a, b) => b.length - a.length);
+  let out = text;
+  for (const t of tmps) out = out.split(t).join(REDACTED.tmp);
+  out = out.replace(VAR_FOLDERS, REDACTED.varFolders);
+  for (const h of [...new Set([realpathOr(homedir()), homedir()])].sort((a, b) => b.length - a.length)) out = out.split(h).join(REDACTED.home);
+  const user = userInfo().username;
+  if (user.length > 0) out = out.replace(new RegExp(`\\b${escapeRegExp(user)}\\b`, "g"), REDACTED.user);
+  return out;
+}
+
+/** Writes `data` as pretty JSON, redacted (every committed JSON artifact goes through this). */
+export function writeArtifactJson(path: string, data: unknown): void {
+  writeFileSync(path, redactArtifactText(JSON.stringify(data, null, 2)) + "\n");
+}
+
 export const artifactDirOf = (phase: string): string => resolve(here, "../artifacts", phase);
 // Workers restart after a failed test, so records live on disk, not in memory.
 const recordsFileOf = (phase: string): string =>
@@ -79,7 +115,7 @@ export function createReporter(phase: string) {
   function evidence(test: string, data: unknown): void {
     mkdirSync(artifactDir, { recursive: true });
     const file = `${test}.json`;
-    writeFileSync(join(artifactDir, file), JSON.stringify(data, null, 2) + "\n");
+    writeArtifactJson(join(artifactDir, file), data);
     evidenceFiles.set(test, [`artifacts/${phase}/${file}`]);
   }
 
@@ -110,7 +146,7 @@ export function createReporter(phase: string) {
           .filter(Boolean)
           .map((l) => JSON.parse(l))
       : [];
-    writeFileSync(join(artifactDir, "report.json"), JSON.stringify(records, null, 2) + "\n");
+    writeArtifactJson(join(artifactDir, "report.json"), records);
   }
 
   return { screenshot, evidence, record, hasScreenshot, writeReport, artifactDir };
@@ -153,6 +189,6 @@ export function mergePerf(phase: string, test: string, metrics: Record<string, P
     measured: { ...(old?.measured ?? {}), ...measured },
   };
   const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(all, null, 2) + "\n");
+  writeArtifactJson(tmp, all);
   renameSync(tmp, file);
 }

@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, type Page } from "@playwright/test";
 import { rpcSession } from "./observe";
 import { SERVER_LOOP_MAX_MS, rendererDiagnostics, serverDiagnostics, type RendererDiagnostics, type ServerDiagnostics } from "./perf";
 import { machineLoad, type MachineLoad } from "./usage-perf";
+import { writeArtifactJson } from "./report";
 
 /*
  * Phase 6 perf and leak budgets (the plan's Global Constraints, the owner's own numbers).
@@ -81,7 +82,7 @@ function writeRow(row: BoardPerfRow): void {
   mkdirSync(dirname(PERF_FILE), { recursive: true });
   const before = existsSync(PERF_FILE) ? (readJson(PERF_FILE) as BoardPerfRow[]) : [];
   const kept = before.filter((r) => !(r.test === row.test && r.metric === row.metric));
-  writeFileSync(PERF_FILE, JSON.stringify([...kept, row], null, 2) + "\n");
+  writeArtifactJson(PERF_FILE, [...kept, row]);
 }
 
 /**

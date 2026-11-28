@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
 import WebSocket from "ws";
-import { type Launched } from "./launch";
+import { type Launched, SCRATCH_GITCONFIG_TEXT } from "./launch";
 import { rawRpc, rpcSession, type RpcDetailedExit } from "./observe";
 import { launchTerminalApp } from "./terminal";
 
@@ -44,10 +44,7 @@ export function gitScratch(): { home: string; xdg: string; gitconfig: string } {
   const xdg = join(home, ".config");
   mkdirSync(join(xdg, "git"), { recursive: true });
   const gitconfig = join(home, "gitconfig");
-  writeFileSync(
-    gitconfig,
-    "[user]\n\tname = Aftermath E2E\n\temail = e2e@aftermath.invalid\n[init]\n\tdefaultBranch = main\n[advice]\n\tdetachedHead = false\n",
-  );
+  writeFileSync(gitconfig, SCRATCH_GITCONFIG_TEXT);
   scratch = { home, xdg, gitconfig };
   return scratch;
 }

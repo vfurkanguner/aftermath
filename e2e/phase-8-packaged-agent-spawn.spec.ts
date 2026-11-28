@@ -23,8 +23,8 @@
 //     row, the helper in that dir, the shim first on the launch PATH) and aborts otherwise; once a
 //     child exists its env key NAMES must hold CLAUDE_CONFIG_DIR and no other credential key, and
 //     the shim log must name only hashed Keychain items;
-//   - until the account RPCs are wired (T5), `CreateAccount` fails `DbError` and the test SKIPS
-//     with that reason, before any turn (so before any spawn).
+//   - `CreateAccount` must succeed (phase 9 T5 wired it): any failure fails the test before any
+//     turn, so before any spawn. There is no skip.
 // - ANTHROPIC_BASE_URL is a 127.0.0.1 listener this test owns, which records each request's head and
 //   never answers. The listener MUST receive the request (else the CLI went to the real host with the
 //   dummy key, and the test fails), and the request proves which credential it used: the dummy
@@ -46,17 +46,19 @@ import { rawRpc, rpcSession } from "./helpers/observe";
 import { expectHashedKeychainOnly, securityShimScript } from "./helpers/phase9";
 import { envKeysOf } from "./helpers/packaged";
 import { addProject, makeGitRepo, send, serverPid } from "./helpers/project";
-import { createReporter, PENDING_DEPENDENCY } from "./helpers/report";
+import { createReporter } from "./helpers/report";
 import { onlyProjectId } from "./helpers/seed";
 import { ASAR_REL, PROBE_APP, repoRoot, SHIPPED_ASAR, target } from "./helpers/target";
 
 const { screenshot, evidence, record, writeReport } = createReporter("phase-8");
 
-const TEST_TIMEOUT_MS = 150_000;
+const TEST_TIMEOUT_MS = 210_000;
 const UI_TIMEOUT_MS = 10_000;
 const RESUME_TIMEOUT_MS = 30_000;
 const CHILD_TIMEOUT_MS = 20_000;
 const GONE_TIMEOUT_MS = 15_000;
+/** After a SIGKILL of the main: how long a real `claude` child gets to exit on stdin EOF by itself. */
+const HARD_KILL_CLAUDE_GONE_MS = 5_000;
 const POLL_MS = 20;
 const LOOPBACK = "127.0.0.1";
 const DB_FILE = "aftermath.db";
@@ -86,10 +88,6 @@ const CREDENTIAL_ENV_KEYS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUD
 const CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR";
 const SHIM_DIR = "security-shim";
 const SHIM_LOG = "security-shim.log";
-const NOT_WIRED_TAG = "DbError";
-/** The structured skip `verify-index.mjs` accepts outside the live phase (phase 9's T11 removes this skip). */
-const PENDING_TEST = "agent-spawn-real-claude-resume";
-const PENDING_REASON = "phase-9/T5: the account RPCs are not wired yet; this probe must never run on the default account";
 
 /** Processes below `root` (any depth) whose command names a `claude` binary: none may exist before a turn. */
 function claudeDescendantsOf(root: number): number {
@@ -124,7 +122,7 @@ let planted: { pid: number; startedAt: number }[] = [];
 // oxlint-disable-next-line no-empty-pattern
 test.afterEach(async ({}, info) => {
   const last = apps.at(-1);
-  if (last && info.status !== "passed") await screenshot(last.page, info.title, "failure").catch(() => undefined);
+  if (last && info.status !== "passed" && info.status !== "skipped") await screenshot(last.page, info.title, "failure").catch(() => undefined);
   record(info.title, info.status ?? "unknown", info.duration);
   try {
     for (const launched of apps) await launched.cleanup().catch(() => undefined);
@@ -386,26 +384,16 @@ const accountSettings = (port: number) => ({
 
 /**
  * A managed (Aftermath-created) non-default account: config dir under the scratch data dir, the
- * dummy `apiKeyHelper` in its settings.json. SKIPS the test while the account RPCs are not wired
- * (T5): no turn has run at that point, so nothing was spawned.
+ * dummy `apiKeyHelper` in its settings.json. A failed CreateAccount fails the test here, before
+ * any turn, so before any spawn.
  */
-async function createSpawnAccount(page: Page, dataDir: string, port: number, listenerConnections: () => number): Promise<SpawnAccount> {
+async function createSpawnAccount(page: Page, dataDir: string, port: number): Promise<SpawnAccount> {
   const session = await rpcSession(page);
   let exit;
   try {
     exit = await session.call("CreateAccount", { kind: "claude", name: SPAWN_ACCOUNT_NAME, shareSetup: false });
   } finally {
     session.close();
-  }
-  if (!exit.ok && exit.tag === NOT_WIRED_TAG) {
-    // The verifier accepts this skip only with the annotation AND this evidence that nothing spawned.
-    const server = await serverPid(page);
-    const proof = { skippedBeforeAnySpawn: true, turnsSent: 0, listenerConnections: listenerConnections(), claudeDescendants: claudeDescendantsOf(server) };
-    evidence(PENDING_TEST, { pendingDependency: proof });
-    expect(proof.listenerConnections).toBe(0);
-    expect(proof.claudeDescendants).toBe(0);
-    test.info().annotations.push({ type: PENDING_DEPENDENCY, description: PENDING_REASON });
-    test.skip(true, PENDING_REASON);
   }
   expect(exit.ok, `CreateAccount: ${exit.ok ? "" : exit.tag}`).toBe(true);
   const account = (exit as { ok: true; value: { id: string; configDir: string | null; isDefault: boolean } }).value;
@@ -496,7 +484,7 @@ test("agent-spawn-real-claude-resume", async () => {
   const first = await launch(env, dataDir);
   expect(first.output()).toContain(SDK_LOG);
   await addProject(first, repo);
-  const account = await createSpawnAccount(first.page, dataDir, hole.port, () => hole.connections());
+  const account = await createSpawnAccount(first.page, dataDir, hole.port);
   const created = await rawRpc(first.page, "CreateThread", {
     projectId: onlyProjectId(dataDir),
     accountId: account.id,
@@ -526,6 +514,7 @@ test("agent-spawn-real-claude-resume", async () => {
   const server = await serverPid(page);
   await openThread(page);
   assertSafeToSpawn(env, root, dataDir, account, threadId, server);
+  expect(claudeDescendantsOf(server), "no claude child exists before the first turn").toBe(0);
   const watch = watchRecord(dataDir);
   await send(page, "resume probe");
   // The adapter flagged resumeNotFound: the engine logs its one retry and shows the notice.
@@ -569,6 +558,34 @@ test("agent-spawn-real-claude-resume", async () => {
   // Every pid the record ever held was one of this server's `claude` children, and none is alive.
   for (const pid of watch.seen) expect(psRow(pid)).toBeUndefined();
 
+  // A-M2, free: a HARD kill of the main with a live real `claude` child. The child either exits on
+  // its own (stdin EOF when the server dies) within HARD_KILL_CLAUDE_GONE_MS, or the next boot of
+  // this data dir sweeps it ("agent sweep killed 1"); either way no orphaned claude remains.
+  const third = await launch(env, dataDir);
+  const thirdServer = await serverPid(third.page);
+  await openThread(third.page);
+  assertSafeToSpawn(env, root, dataDir, account, threadId, thirdServer);
+  const requestsBeforeKill = hole.requests.length;
+  await send(third.page, "hard kill probe");
+  await expect.poll(() => hole.requests.length, { timeout: CHILD_TIMEOUT_MS }).toBeGreaterThan(requestsBeforeKill);
+  for (const request of hole.requests) expectDummyKeyRequest(request);
+  const killed = await liveRecordedClaude(dataDir, thirdServer, new Set([retry.pid, lingering.pid]));
+  process.kill(third.app.process().pid!, "SIGKILL");
+  let hardKill: { claudeGoneOnItsOwn: boolean; sweptAtNextBoot: boolean };
+  try {
+    await expect.poll(() => psRow(killed.pid) === undefined, { timeout: HARD_KILL_CLAUDE_GONE_MS }).toBe(true);
+    hardKill = { claudeGoneOnItsOwn: true, sweptAtNextBoot: false };
+  } catch {
+    // Still alive (orphaned to launchd): the next boot must sweep exactly it.
+    const fourth = await launch(env, dataDir);
+    await expect.poll(() => fourth.output().includes(SWEEP_ONE_LOG), { timeout: UI_TIMEOUT_MS }).toBe(true);
+    await gone(killed.pid);
+    await fourth.app.close();
+    hardKill = { claudeGoneOnItsOwn: false, sweptAtNextBoot: true };
+  }
+  await gone(thirdServer);
+  expect(psRow(killed.pid), "no orphaned claude after a hard kill").toBeUndefined();
+
   const keychainLookups = expectHashedLookupsOnly(root);
   expectNoDefaultThreads(dataDir);
 
@@ -608,6 +625,7 @@ test("agent-spawn-real-claude-resume", async () => {
     gracefulShutdownLogged: output.split(GRACEFUL_LOG).length - 1,
     pidsSeenInRecord: [...watch.seen],
     pidsAliveAtEnd: [...watch.seen].filter((pid) => psRow(pid) !== undefined),
+    hardKillChild: { pid: killed.pid, binary: killed.command.split(" ")[0], ...hardKill },
   });
 });
 

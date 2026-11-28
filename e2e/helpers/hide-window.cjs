@@ -16,6 +16,9 @@
 //   The shim never calls the real `Notification`; construction, `show()` and `close()` are logged on
 //   `globalThis.__aftermathProbeNotifications` (`{ constructed, shown: [{ at, title, body, silent,
 //   closedAt? }] }`) and `isSupported()` is true, so the app's own path runs up to `show()`.
+// - No native alert, dialog or OS hand-off: an uncaught exception or unhandled rejection is logged and
+//   the process exits (Electron's default shows an alert); every `dialog.*`, `shell.openExternal`,
+//   `openPath`, `showItemInFolder` and `app.focus` is a recording no-op (`globalThis.__aftermathBlocked`).
 // - With `PROBE_HIDER_REPORT` set (the hiding proof's first stage) it writes its status there and the
 //   process exits BEFORE a native window is constructed: that stage can never show a window.
 //
@@ -30,8 +33,64 @@
 
 const electron = require("electron");
 const { EventEmitter } = require("node:events");
-const { writeFileSync } = require("node:fs");
+const { writeFileSync, writeSync } = require("node:fs");
 const nodeModule = require("node:module");
+
+// Before anything else: a throw or a rejection anywhere in the probe's main is logged and the
+// process exits. Electron's default handler would show a native "A JavaScript error occurred in
+// the main process" alert, which LSUIElement does not stop. This file's own fail-closed throws
+// (below) take the same path.
+const failClosed = (kind, error) => {
+  const text = error instanceof Error ? (error.stack ?? error.message) : String(error);
+  try {
+    writeSync(2, `[hide-window] ${kind} (exiting, no native alert): ${text}\n`);
+  } catch {
+    // stderr gone: exit anyway.
+  }
+  process.kill(process.pid, "SIGKILL");
+};
+process.on("uncaughtException", (error) => failClosed("uncaught exception", error));
+process.on("unhandledRejection", (reason) => failClosed("unhandled rejection", reason));
+
+// Every native dialog and every hand-off to the OS is a recording no-op, for every probe launch
+// (not per test). The real objects are patched in place, so the ESM shim (which re-exports the
+// same objects) and a test's `app.evaluate(({ dialog }) => ...)` stub see one method; a test that
+// needs the folder picker or a link replaces the method afterwards, as before.
+const BLOCKED_GLOBAL = "__aftermathBlocked";
+const NOOP_MARK = "__aftermathNoop";
+const blocked = [];
+globalThis[BLOCKED_GLOBAL] = blocked;
+const noop = (api, result) => {
+  const fn = () => {
+    blocked.push({ api, at: Date.now() });
+    return result();
+  };
+  Object.defineProperty(fn, NOOP_MARK, { value: true });
+  return fn;
+};
+const blockOs = () => {
+  const { app, dialog, shell } = electron;
+  dialog.showErrorBox = noop("dialog.showErrorBox", () => undefined);
+  dialog.showMessageBox = noop("dialog.showMessageBox", async () => ({ response: 0, checkboxChecked: false }));
+  dialog.showMessageBoxSync = noop("dialog.showMessageBoxSync", () => 0);
+  dialog.showOpenDialog = noop("dialog.showOpenDialog", async () => ({ canceled: true, filePaths: [] }));
+  dialog.showOpenDialogSync = noop("dialog.showOpenDialogSync", () => undefined);
+  dialog.showSaveDialog = noop("dialog.showSaveDialog", async () => ({ canceled: true, filePath: "" }));
+  dialog.showSaveDialogSync = noop("dialog.showSaveDialogSync", () => undefined);
+  dialog.showCertificateTrustDialog = noop("dialog.showCertificateTrustDialog", async () => undefined);
+  shell.openExternal = noop("shell.openExternal", async () => undefined);
+  shell.openPath = noop("shell.openPath", async () => "");
+  shell.showItemInFolder = noop("shell.showItemInFolder", () => undefined);
+  app.focus = noop("app.focus", () => undefined);
+};
+blockOs();
+/** True when the dialogs, the shell and app.focus are the recording no-ops (the hiding proof checks it). */
+const osBlocked = () =>
+  electron.dialog.showErrorBox[NOOP_MARK] === true &&
+  electron.dialog.showOpenDialog[NOOP_MARK] === true &&
+  electron.dialog.showMessageBox[NOOP_MARK] === true &&
+  electron.shell.openExternal[NOOP_MARK] === true &&
+  electron.app.focus[NOOP_MARK] === true;
 
 // First of all: no Dock tile, no activation (macOS).
 const ACCESSORY = "accessory";
@@ -52,7 +111,7 @@ const report = () => {
   if (!file) return;
   writeFileSync(
     file,
-    JSON.stringify({ installed: true, redirected, windows: requested.length, exitedBeforeWindow, notificationShimmed }),
+    JSON.stringify({ installed: true, redirected, windows: requested.length, exitedBeforeWindow, notificationShimmed, osBlocked: osBlocked() }),
   );
 };
 

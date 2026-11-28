@@ -1,8 +1,9 @@
 // node e2e/verify-index.mjs [--allow-partial]
 // The judge of e2e/artifacts/phase-8/index.json: exits 1 naming the first offence, else prints
 // `index verified: <n> files, <phases> phases, <tests> tests`.
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
+import { homedir, tmpdir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -14,6 +15,29 @@ const PASSED = "passed";
 const SKIPPED = "skipped";
 const LIVE_PHASE = "live";
 const allowPartial = process.argv.includes("--allow-partial");
+const DEV_TARGET = "dev";
+/** Open cross-phase dependencies (`phases.json` `pending`): an annotation naming a closed one fails. */
+const OPEN_DEPENDENCIES = JSON.parse(readFileSync(join(here, "helpers", "phases.json"), "utf8")).pending ?? {};
+
+/**
+ * I5: the owner's identity must never reach a committed artifact (the writers redact it). Derived
+ * here at verify time, never written into the repo: the login name as a whole word, the home
+ * directory, this machine's temp dir in both spellings, and any per-user temp root.
+ */
+const realpathOr = (p) => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return p;
+  }
+};
+const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const IDENTITY_PATTERNS = [
+  ...new Set([homedir(), realpathOr(homedir()), tmpdir(), realpathOr(tmpdir())].filter((p) => p.length > 1)),
+].map((p) => ({ what: "a home or temp path", re: new RegExp(escapeRegExp(p)) }));
+IDENTITY_PATTERNS.push({ what: "a per-user temp root", re: /\/var\/folders\// });
+const ownerName = userInfo().username;
+if (ownerName.length > 0) IDENTITY_PATTERNS.push({ what: "the owner's login name", re: new RegExp(`\\b${escapeRegExp(ownerName)}\\b`) });
 
 /**
  * What must never be in an artifact. Plain "token" is NOT an offence: usage evidence counts tokens and
@@ -65,14 +89,62 @@ const check = (entry, what) => {
 
 if (index.run?.valid !== true && !allowPartial) {
   const r = index.run ?? {};
-  const why = r.partial ? "partial run (a file or grep filter was used)" : r.slept?.length > 0 ? "the host slept" : r.exitCode !== 0 ? `exit code ${r.exitCode}` : "run.valid is false";
+  const why = r.partial
+    ? "partial run (a file or grep filter was used)"
+    : r.slept?.length > 0
+      ? "the host slept"
+      : r.sleepCheck === "unavailable"
+        ? "the power log could not be read (the run cannot show it stayed awake)"
+        : r.exitCode !== 0
+          ? `exit code ${r.exitCode}`
+          : "run.valid is false";
   fail(`run is not valid: ${why}`);
+}
+if (index.run?.sleepCheck === "unavailable" && !allowPartial) fail("run is not valid: the power log could not be read");
+
+// I3: the tested package, the HEAD the stale guard accepted and the index agree, all clean.
+{
+  const r = index.run ?? {};
+  if (r.target !== DEV_TARGET) {
+    const build = index.app?.build;
+    if (build === null || build === undefined) fail("the index records no package build stamp for a packaged/payload run");
+    if (typeof r.setupHead !== "string" || r.setupHead === "") fail("the index records no HEAD accepted by the stale guard");
+    if (r.commit !== r.setupHead) fail(`run.commit ${r.commit} is not the HEAD the stale guard accepted (${r.setupHead})`);
+    if (build.commit !== r.commit) fail(`the package was stamped at ${build.commit}, the run tested ${r.commit}`);
+    if (build.dirty !== false) fail("the package was built from a dirty work tree");
+    if (r.dirty !== false) fail("the work tree was dirty when the run was indexed");
+    if (r.target === "packaged" || (index.phases ?? []).some((p) => p.phase === "phase-8" && !p.missing)) {
+      if (typeof index.app?.probe?.asarSha256 !== "string") fail("the index records no proven probe (index.app.probe)");
+    }
+  }
 }
 
 let tests = 0;
 let pendingSkips = 0;
 /** `"<phase>/<task>: <reason>"`, e.g. `phase-9/T5: the account RPCs are not wired yet`. */
 const PENDING_DESCRIPTION = /^[\w.-]+\/[\w.-]+: \S/;
+/**
+ * Every `pending-dependency` annotation, on a skipped OR a passed test (a passed test with an unrun
+ * block is "passed with pending blocks", never a plain pass): the description has the form above,
+ * the hashed report.json record says the same (the index alone could be hand-edited), and the
+ * dependency it names is still open in phases.json `pending`.
+ */
+const checkPendingAnnotations = (phase, t, expectedStatus) => {
+  const what = `${phase.phase}/${t.test}`;
+  const described = Array.isArray(t.pendingDependencies) ? t.pendingDependencies : [];
+  for (const d of described) {
+    if (typeof d !== "string" || !PENDING_DESCRIPTION.test(d)) fail(`${what}: pending-dependency "${d}" is not "<phase>/<task>: <reason>"`);
+    const dependency = d.slice(0, d.indexOf(":"));
+    if (OPEN_DEPENDENCIES[dependency] !== true) fail(`${what}: pending-dependency "${dependency}" is not open (phases.json pending): the block must run now`);
+  }
+  const records = JSON.parse(readFileSync(resolve(INDEX_DIR, phase.report), "utf8"));
+  const record = Array.isArray(records) ? records.find((r) => r.test === t.test) : undefined;
+  if (record?.status !== expectedStatus || JSON.stringify(record.pendingDependencies ?? []) !== JSON.stringify(described)) {
+    fail(`${what}: the index's pending-dependency does not match report.json`);
+  }
+  return described;
+};
+let passedWithPending = 0;
 /**
  * A skip outside the live phase passes ONLY as a pending dependency:
  * - the index entry carries a `pending-dependency` description of the form above, and the hashed
@@ -85,12 +157,7 @@ const pendingSkipOrFail = (phase, t) => {
   const what = `${phase.phase}/${t.test} is skipped`;
   const described = Array.isArray(t.pendingDependencies) ? t.pendingDependencies : [];
   if (described.length === 0) fail(`${what}, not passed (no pending-dependency annotation)`);
-  for (const d of described) if (typeof d !== "string" || !PENDING_DESCRIPTION.test(d)) fail(`${what}: pending-dependency "${d}" is not "<phase>/<task>: <reason>"`);
-  const records = JSON.parse(readFileSync(resolve(INDEX_DIR, phase.report), "utf8"));
-  const record = Array.isArray(records) ? records.find((r) => r.test === t.test) : undefined;
-  if (record?.status !== SKIPPED || JSON.stringify(record.pendingDependencies ?? []) !== JSON.stringify(described)) {
-    fail(`${what}: the index's pending-dependency does not match report.json`);
-  }
+  checkPendingAnnotations(phase, t, SKIPPED);
   const proven = t.evidence.some((e) => {
     try {
       const p = JSON.parse(readFileSync(resolve(INDEX_DIR, e.path), "utf8"))?.pendingDependency;
@@ -113,7 +180,11 @@ for (const phase of index.phases ?? []) {
     const live = phase.phase === LIVE_PHASE;
     for (const s of t.screenshots) check(s, `${phase.phase}/${t.test} screenshot`);
     for (const e of t.evidence) check(e, `${phase.phase}/${t.test} evidence`);
-    if (t.status === PASSED || (live && t.status === SKIPPED)) continue;
+    if (t.status === PASSED) {
+      if (checkPendingAnnotations(phase, t, PASSED).length > 0) passedWithPending += 1;
+      continue;
+    }
+    if (live && t.status === SKIPPED) continue;
     if (t.status !== SKIPPED) fail(`${phase.phase}/${t.test} is ${t.status}, not passed`);
     pendingSkipOrFail(phase, t);
     pendingSkips += 1;
@@ -129,7 +200,8 @@ if (index.perfComparison) {
   for (const r of rows) {
     const name = `${r.phase}/${r.test}.${r.metric}`;
     if (r.ok === false && r.informational !== true) fail(`perf MISS: ${name} = ${r.value} over ${r.budget}`);
-    if (r.ok === "NULL") fail(`perf NULL: ${name} was not measured`);
+    // A partial run (never valid) may lack a cross-phase input; a full run may not.
+    if (r.ok === "NULL" && !allowPartial) fail(`perf NULL: ${name} was not measured or has no budget`);
     if (r.ok === "UNKNOWN-SHAPE") fail(`perf UNKNOWN-SHAPE: ${name}`);
   }
 } else if (!allowPartial) {
@@ -144,12 +216,15 @@ for (const dir of readdirSync(ARTIFACTS)) {
     const file = join(full, f);
     if (!statSync(file).isFile()) continue;
     if (f.endsWith(".png") && !linked.has(file)) fail(`PNG is not linked from the index: ${dir}/${f}`);
-    if (f.endsWith(".json")) {
+    if (f.endsWith(".json") || f.endsWith(".html")) {
       const text = readFileSync(file, "utf8");
       const hit = SECRET_PATTERNS.find((p) => p.test(text));
       if (hit) fail(`${dir}/${f} matches ${hit} (a token must never reach an artifact)`);
+      // The pattern is never printed: it would carry the very identity it guards.
+      const identity = IDENTITY_PATTERNS.find((p) => p.re.test(text));
+      if (identity) fail(`${dir}/${f} holds ${identity.what} (artifacts are redacted at write time)`);
     }
   }
 }
 
-console.log(`index verified: ${files} files, ${(index.phases ?? []).filter((p) => !p.missing).length} phases, ${tests} tests${pendingSkips > 0 ? `, ${pendingSkips} pending-dependency skip(s)` : ""}`);
+console.log(`index verified: ${files} files, ${(index.phases ?? []).filter((p) => !p.missing).length} phases, ${tests} tests${pendingSkips > 0 ? `, ${pendingSkips} pending-dependency skip(s)` : ""}${passedWithPending > 0 ? `, ${passedWithPending} passed with pending blocks` : ""}`);

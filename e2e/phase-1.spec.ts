@@ -1,8 +1,9 @@
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { test, expect, type Page } from "@playwright/test";
 import WebSocket from "ws";
-import { appEntry, E2E_HIDDEN_ENV, launchApp, type Launched } from "./helpers/launch";
+import { appEntry, E2E_HIDDEN_ENV, isolatedHomeEnv, launchApp, type Launched } from "./helpers/launch";
 import { createReporter } from "./helpers/report";
 const { screenshot, evidence, record, hasScreenshot, writeReport } = createReporter("phase-1");
 
@@ -208,7 +209,8 @@ test("single-instance", async () => {
   await expect(page.getByTestId("sidebar")).toBeVisible();
   const entry = appEntry();
   const child = spawn(entry.executablePath, entry.args, {
-    env: { ...process.env, ...E2E_HIDDEN_ENV, AFTERMATH_DATA_DIR: dataDir },
+    // The same scratch home `launchApp` gave the first instance (`<root>/home` beside `<root>/data`).
+    env: { ...process.env, ...isolatedHomeEnv(join(dirname(dataDir), "home")), ...E2E_HIDDEN_ENV, AFTERMATH_DATA_DIR: dataDir },
     stdio: "ignore",
   });
   const exitCode = await new Promise<number | null | "timeout">((resolve) => {

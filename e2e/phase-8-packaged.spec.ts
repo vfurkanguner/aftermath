@@ -29,7 +29,7 @@ import { chromium, expect, test, type Browser, type Page } from "@playwright/tes
 import { ENTITLEMENTS, postChecks } from "../scripts/package.mjs";
 import { SETUP_HEAD_ENV } from "./helpers/global-setup";
 import { expectHashedKeychainOnly, securityShimScript } from "./helpers/phase9";
-import { E2E_HIDDEN_ENV, launchApp, makeTempHome, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
+import { E2E_HIDDEN_ENV, isolatedHomeEnv, launchApp, makeTempHome, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
 import {
   COLD_LAUNCHES,
   descendantsOf,
@@ -388,7 +388,13 @@ const SPAWN_EXIT_MS = 10_000;
  * AFTERMATH_DATA_DIR, so the dev profile resolves its own data dir below `HOME`.
  */
 async function spawnPayload(env: Record<string, string>): Promise<Spawned> {
-  const childEnv: Record<string, string> = { ...(process.env as Record<string, string>), ...E2E_HIDDEN_ENV, ...env };
+  if (env.HOME === undefined) throw new Error("spawnPayload needs the scratch HOME it runs on");
+  const childEnv: Record<string, string> = {
+    ...(process.env as Record<string, string>),
+    ...isolatedHomeEnv(env.HOME),
+    ...env,
+    ...E2E_HIDDEN_ENV,
+  };
   delete childEnv.AFTERMATH_DATA_DIR;
   const child = spawn(stockElectron(), [SHIPPED_ASAR, "--remote-debugging-port=0"], {
     env: childEnv,
@@ -780,6 +786,8 @@ test("test-switches-inert", async () => {
       AFTERMATH_TOKEN: "x",
       AFTERMATH_TEST_CLAUDE_API: `http://127.0.0.1:${port}`,
       AFTERMATH_TEST_ACCOUNT_CLI: accountCli,
+      AFTERMATH_TEST_REMOVE_TIMEOUT_MS: "1",
+      AFTERMATH_TEST_REMOVE_HOLD_MS: "1",
       PATH: `${shimDir}:${process.env.PATH ?? ""}`,
     }),
   );
@@ -820,7 +828,7 @@ test("test-switches-inert", async () => {
   // instance spawned directly with it, on the same HOME. That instance quits at the single-instance
   // lock this launch holds (no window), and a --require it honoured would have run first.
   const second = spawnSync(PROBE_BINARY, [], {
-    env: { ...(process.env as Record<string, string>), HOME: homeOf(dataDir), NODE_OPTIONS: `--require=${canary}` },
+    env: { ...(process.env as Record<string, string>), ...isolatedHomeEnv(homeOf(dataDir)), NODE_OPTIONS: `--require=${canary}` },
     timeout: SECOND_INSTANCE_TIMEOUT_MS,
     stdio: "ignore",
   });
@@ -837,37 +845,29 @@ test("test-switches-inert", async () => {
   // AFTERMATH_TEST_ACCOUNT_CLI: "Check" on a scratch (managed) account never runs the stand-in. In a
   // packaged app it runs the bundled `claude auth status` for that account's own config dir (its
   // hashed Keychain item, never the owner's default), and only the exit code is kept.
-  // Until phase 9's T5 wires the account RPCs, CreateAccount fails with the not-wired DbError: this
-  // check alone is skipped (annotated), the rest of the test still runs. Once wired, the check runs
-  // ONLY when (a) the account is a scratch non-default managed account whose config dir sits under
-  // this launch's scratch HOME and (b) the server's live PATH starts with the security shim;
-  // otherwise it is skipped with the reason (never run unguarded). After it, every Keychain name the
-  // shim saw must be a hashed (per-config-dir) item, never the owner's default login.
+  // The check always runs (phase 9 T5 wired the account RPCs), and FAILS CLOSED: it runs ONLY when
+  // (a) the account is a scratch non-default managed account whose config dir sits under this
+  // launch's scratch HOME and (b) the server's live PATH starts with the security shim; any miss
+  // fails the test before CheckAccountLogin, never runs it unguarded and never skips. After it,
+  // every Keychain name the shim saw must be a hashed (per-config-dir) item, never the owner's
+  // default login, and at least one lookup must have reached the shim (else the shim proved nothing).
   const account = await rawRpc(page, "CreateAccount", { kind: "claude", name: "inert probe", shareSetup: false });
-  let accountCliCheck = "skipped: account RPCs not wired yet (phase 9 T5)";
-  let keychainLookups: string[] = [];
-  if (account.ok || account.tag !== "DbError") {
-    expect(account.ok, `CreateAccount: ${account.ok ? "" : account.tag}`).toBe(true);
-    const created = (account as { ok: true; value: { id: string; configDir: string | null; isDefault: boolean } }).value;
-    const scratchHome = homeOf(dataDir);
-    const serverPathHead = (/(?:^| )PATH=([^: ]*)/.exec(
-      execFileSync("ps", ["-Eww", "-o", "command=", "-p", String(serverPid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } }),
-    ) ?? [])[1];
-    const guarded =
-      !created.isDefault && created.id !== "claude-default" && created.configDir !== null && created.configDir.startsWith(`${scratchHome}/`) && serverPathHead === shimDir;
-    if (!guarded) {
-      accountCliCheck = "skipped: could not guarantee a scratch account and the security shim first on the server's PATH";
-    } else {
-      const checked = await rawRpc(page, "CheckAccountLogin", { accountId: created.id });
-      expect(checked.ok, "CheckAccountLogin").toBe(true);
-      accountCliCheck = "checked";
-    }
-  }
-  if (accountCliCheck !== "checked") {
-    test.info().annotations.push({ type: "skip-block", description: `AFTERMATH_TEST_ACCOUNT_CLI check ${accountCliCheck}` });
-  }
+  expect(account.ok, `CreateAccount: ${account.ok ? "" : account.tag}`).toBe(true);
+  const created = (account as { ok: true; value: { id: string; configDir: string | null; isDefault: boolean } }).value;
+  const scratchHome = homeOf(dataDir);
+  const serverPathHead = (/(?:^| )PATH=([^: ]*)/.exec(
+    execFileSync("/bin/ps", ["-Eww", "-o", "command=", "-p", String(serverPid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } }),
+  ) ?? [])[1];
+  expect(created.isDefault, "guard: the account is not the default one").toBe(false);
+  expect(created.id, "guard: the account is not the default one").not.toBe("claude-default");
+  expect(created.configDir?.startsWith(`${scratchHome}/`), "guard: the account's config dir is below the scratch HOME").toBe(true);
+  expect(serverPathHead === shimDir, "guard: the security shim is first on the server's live PATH").toBe(true);
+  const checked = await rawRpc(page, "CheckAccountLogin", { accountId: created.id });
+  expect(checked.ok, "CheckAccountLogin").toBe(true);
+  const accountCliCheck = "checked";
   // Every security call (any subcommand), by service or label: hashed items only (re-review M-c).
-  keychainLookups = expectHashedKeychainOnly(shimLog);
+  const keychainLookups = expectHashedKeychainOnly(shimLog);
+  expect(keychainLookups.length, "the bundled CLI's Keychain lookup reached the shim (else the shim proved nothing)").toBeGreaterThanOrEqual(1);
   expect(existsSync(accountCliRan), "AFTERMATH_TEST_ACCOUNT_CLI ran").toBe(false);
   expect(launched.output()).not.toContain(testApiLog);
 
@@ -1413,8 +1413,9 @@ test("packaged-startup", async () => {
         test: t,
         metric: "PACKAGED_VS_PAYLOAD_CONNECTED_RATIO",
         value: ratio,
+        // Never informational (M4): without this run's phase-4b number the row is NULL, which a
+        // full run's index refuses; only a partial run (never valid) may lack it.
         budget: PACKAGED_VS_PAYLOAD_CONNECTED_RATIO,
-        ...(ratio === null ? { informational: true as const } : {}),
       },
     ],
     { payloadLaunchToConnectedMs: payloadConnected },
@@ -1439,7 +1440,6 @@ test("packaged-startup", async () => {
       coldConnectedMs: coldConnected,
       payloadLaunchToConnectedMs: payloadConnected,
       ratio,
-      ratioInformational: ratio === null,
     },
   });
   expect(warmConnected).not.toBeNull();

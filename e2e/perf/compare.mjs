@@ -120,13 +120,19 @@ const isMeasure = (v) => v === null || (typeof v === "number" && Number.isFinite
 const unknownRow = (phase, test, detail) => ({ phase, test, metric: detail, value: null, budget: null, H: false, informational: false, ok: UNKNOWN_SHAPE });
 
 /** `{ phase, test, metric, value, budget, H, informational, ok }` for one measured metric. */
+/**
+ * Only an explicit `informational: true` makes a row informational (M4): a row with no numeric
+ * budget that is not marked so (a typo'd budget key, a missing cross-phase input) is "NULL", never a
+ * silent pass, and so is a missing value of a judged row.
+ */
 const makeRow = (phase, test, metric, value, budget, flags) => {
   const hasBudget = typeof budget === "number";
-  const informational = flags.informational === true || !hasBudget;
+  const informational = flags.informational === true;
   let ok;
-  if (value === null) ok = informational ? true : NULL_ROW;
+  if (informational) ok = true;
+  else if (value === null || !hasBudget) ok = NULL_ROW;
   else if (typeof flags.ok === "boolean") ok = flags.ok;
-  else ok = hasBudget ? value <= budget : true;
+  else ok = value <= budget;
   return { phase, test, metric, value, budget: hasBudget ? budget : null, H: flags.H === true, informational, ok };
 };
 

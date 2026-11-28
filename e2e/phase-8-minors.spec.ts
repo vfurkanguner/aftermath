@@ -1,13 +1,16 @@
-import { readFileSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { DatabaseSync } from "node:sqlite";
 import { panelOf, press, sendIn, tabOf } from "./helpers/dock";
-import { makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
+import { launchApp, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
+import { rawRpc } from "./helpers/observe";
+import { addProjectRpc, echoTurn, P9_FIXTURES_DIR } from "./helpers/phase9";
 import { seedMediaRepo } from "./helpers/media";
 import { launchPerf } from "./helpers/perf";
-import { addProject, makeGitRepo } from "./helpers/project";
+import { addProject, makeGitRepo, serverPid } from "./helpers/project";
 import { createReporter, mergePerf, perfOk } from "./helpers/report";
 import { LONG_THREAD_SEED, onlyProjectId, replyHeading, seedLongThread } from "./helpers/seed";
 
@@ -303,6 +306,7 @@ type SwitchProbe = {
   mountedAtFlip: number;
   runningRemounts: number;
   finishedRemounts: number;
+  longTaskControlMs: number;
   runningSeen: boolean;
   /** Frames where the running reply's text was shorter than the previous frame's. */
   textShrinks: number;
@@ -318,13 +322,17 @@ const SWITCH_JUMP_FRAMES = 6;
 /** Turns rendered in full are counted over the flip frame and this many frames after it. */
 const SWITCH_RENDER_FRAMES = 2;
 const SWITCH_LEAD_MS = 100;
+/** The positive-control busy loop run right after the longtask observer starts. */
+const LONG_TASK_CONTROL_MS = 120;
+/** The control is seen when the observer reports a task at least this long overlapping it. */
+const LONG_TASK_CONTROL_MIN_MS = 100;
 /** The last finished turns before the send whose wrapper nodes must survive the switch. */
 const WATCHED_FINISHED_TURNS = 3;
 
 /** Installs the page-side recorder (the probe lives in `window`, never in the app). */
 async function installSwitchProbe(page: Page, firstWatchedIndex: number): Promise<void> {
   await page.evaluate(
-    ({ windowMs, leadMs, watchedFrom, watchedCount, jumpFrames, renderFrames }) => {
+    ({ windowMs, leadMs, watchedFrom, watchedCount, jumpFrames, renderFrames, controlMs }) => {
       type Probe = Record<string, number | boolean | string | null>;
       const log = document.querySelector('[role="log"]')!.firstElementChild as HTMLElement;
       const watched = Array.from({ length: watchedCount }, (_, i) => {
@@ -351,6 +359,21 @@ async function installSwitchProbe(page: Page, firstWatchedIndex: number): Promis
       new PerformanceObserver((list) => {
         for (const e of list.getEntries()) tasks.push({ start: e.startTime, dur: e.duration });
       }).observe({ type: "longtask", buffered: false });
+      // Positive control: one known long task right after the observer starts. The test requires
+      // the observer to report it (a broken or unsupported observer would otherwise read 0 for
+      // ever), and the switch window leaves it out.
+      // A task of its own (a timer), as the app's work would be: the evaluate that installs the
+      // observer is not one the observer reports.
+      let controlStart = Number.POSITIVE_INFINITY;
+      let controlEnd = Number.NEGATIVE_INFINITY;
+      setTimeout(() => {
+        controlStart = performance.now();
+        while (performance.now() - controlStart < controlMs) {
+          /* busy: the control long task */
+        }
+        controlEnd = performance.now();
+      }, 0);
+      const isControl = (t: { start: number; dur: number }): boolean => t.start <= controlEnd && t.start + t.dur >= controlStart;
       let lastFromBottom: number | null = null;
       let lastText = "";
       let alive = true;
@@ -373,8 +396,11 @@ async function installSwitchProbe(page: Page, firstWatchedIndex: number): Promis
         if (switchedAt === null && document.querySelector("[data-virtual-turns]") !== null) switchedAt = now;
         const fromBottom = log.scrollHeight - log.clientHeight - log.scrollTop;
         if (switchedAt !== null) framesSinceSwitch++;
-        if (switchedAt !== null && framesSinceSwitch >= 1 && framesSinceSwitch <= renderFrames + 1)
+        if (switchedAt !== null && framesSinceSwitch >= 1 && framesSinceSwitch <= renderFrames + 1) {
           probe.flipFrameShiftPx = Math.max(probe.flipFrameShiftPx as number, Math.abs(fromBottom));
+          // Each judged frame's raw distance and its inputs (fractional scroll positions included).
+          probe.flipFrames = `${probe.flipFrames ?? ""}${framesSinceSwitch}:${fromBottom}(sh ${log.scrollHeight} ch ${log.clientHeight} st ${log.scrollTop}) `;
+        }
         if (switchedAt !== null && lastFromBottom !== null) {
           const move = Math.abs(fromBottom - lastFromBottom);
           
@@ -444,9 +470,13 @@ async function installSwitchProbe(page: Page, firstWatchedIndex: number): Promis
         },
         read: () => {
           const inWindow =
-            switchedAt === null ? [] : tasks.filter((t) => t.start + t.dur >= switchedAt! - leadMs && t.start <= switchedAt! + windowMs);
+            switchedAt === null
+              ? []
+              : tasks.filter((t) => !isControl(t) && t.start + t.dur >= switchedAt! - leadMs && t.start <= switchedAt! + windowMs);
+          const control = tasks.filter(isControl);
           return {
             ...probe,
+            longTaskControlMs: control.length === 0 ? 0 : Math.max(...control.map((t) => t.dur)),
             switchedAt,
             longTaskMaxMs: inWindow.length === 0 ? 0 : Math.max(...inWindow.map((t) => t.dur)),
             longTasksInWindow: inWindow.length,
@@ -454,8 +484,15 @@ async function installSwitchProbe(page: Page, firstWatchedIndex: number): Promis
         },
       };
     },
-    { windowMs: SWITCH_WINDOW_MS, leadMs: SWITCH_LEAD_MS, jumpFrames: SWITCH_JUMP_FRAMES, renderFrames: SWITCH_RENDER_FRAMES, watchedFrom: firstWatchedIndex, watchedCount: WATCHED_FINISHED_TURNS },
+    { windowMs: SWITCH_WINDOW_MS, leadMs: SWITCH_LEAD_MS, jumpFrames: SWITCH_JUMP_FRAMES, renderFrames: SWITCH_RENDER_FRAMES, watchedFrom: firstWatchedIndex, watchedCount: WATCHED_FINISHED_TURNS, controlMs: LONG_TASK_CONTROL_MS },
   );
+  // The observer must see the control task before the switch is measured with it.
+  await expect
+    .poll(
+      () => page.evaluate(() => (window as unknown as { __switch: { read: () => { longTaskControlMs: number } } }).__switch.read().longTaskControlMs),
+      { message: "the longtask observer reports the positive-control task", timeout: UI_TIMEOUT_MS },
+    )
+    .toBeGreaterThanOrEqual(LONG_TASK_CONTROL_MIN_MS);
 }
 
 type Budget = { max: number; hard?: boolean };
@@ -552,25 +589,25 @@ async function crossSwitch(t: string, reshow: boolean): Promise<void> {
   const metrics = {
     VIRTUALIZE_SWITCH_LONG_TASK_MAX_MS: probe.longTaskMaxMs,
     VIRTUALIZE_SWITCH_SCROLL_JUMP_PX: probe.flipFrameShiftPx,
+    VIRTUALIZE_SWITCH_RUNNING_REMOUNTS: probe.runningRemounts,
     VIRTUALIZE_SWITCH_FINISHED_REMOUNTS: probe.finishedRemounts,
     [`VIRTUALIZE_SWITCH_FLIP_NEWLY_RENDERED_TURNS${reshow ? "_AFTER_RESHOW" : ""}`]: probe.newlyRenderedAtFlip,
   };
   // Measured, not budgeted: the follow of the stream's own growth after the flip, how many turns
-  // the flip mounted, and the running turn's node identity (see the note below).
+  // the flip mounted, and the long-task observer's positive control.
   const measured = {
     followMaxMovePx: probe.followMaxMovePx,
     mountedAtFlip: probe.mountedAtFlip,
-    runningRemounts: probe.runningRemounts,
     newlyRenderedDetail: probe.newlyRenderedDetail,
+    longTaskControlMs: probe.longTaskControlMs,
   };
-  expect(probe.runningRemounts, "the running turn keeps its node from its first frame to the end").toBe(0);
   expect(probe.newlyRenderedAtFlip, "the flip does not render every mounted turn in one frame").toBeLessThan(probe.mountedAtFlip);
   const budgets = switchBudgets(Object.keys(metrics));
   writePerf(t, metrics, budgets, measured);
   evidence(t, {
     test: t,
     reshowFirst: reshow,
-    note: "A thread runs one turn at a time and the turn count includes the running one, so the running turn is born in the flip commit: a running turn that exists before the flip is unreachable. runningRemounts therefore proves its stability after the flip (asserted, not budgeted); finishedRemounts proves the turns mounted BEFORE the flip keep their nodes (budgeted).",
+    note: "A thread runs one turn at a time and the turn count includes the running one, so the running turn is born in the flip commit: a running turn that exists before the flip is unreachable. VIRTUALIZE_SWITCH_RUNNING_REMOUNTS therefore proves its stability from the flip to the end (budgeted, hard 0); finishedRemounts proves the turns mounted BEFORE the flip keep their nodes (budgeted).",
     probe: { ...probe, finalText: `${probe.finalText.length} chars` },
     persisted: { rows: rows.length, gaps, textChars: persistedText.length },
     metrics,
@@ -801,4 +838,150 @@ test("minors-react-virtual-pinned", async () => {
   expect(coreUsers.length).toBeGreaterThanOrEqual(1);
   for (const v of coreUsers) expect(v, `${VIRTUAL_CORE} as resolved for react-virtual`).toBe(VIRTUAL_CORE_RESOLVED);
   evidence(t, { test: t, virtualCore: { package: VIRTUAL_CORE, resolved: coreEntries, users: coreUsers }, pin: REACT_VIRTUAL_PIN, manifest: manifest.dependencies?.[REACT_VIRTUAL], lockEntries: entries, importers: resolved });
+});
+
+// ---------------------------------------------------------------- A-I3: login-shell PATH
+
+/** launchd's PATH for an app started from Finder (what a packaged app inherits). */
+const LAUNCHD_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
+/** A dir only the scratch home's login profile puts on PATH. */
+const LOGIN_ONLY_DIR = "login-only-bin";
+/** The login profiles a zsh, bash or sh login shell reads from the scratch home. */
+const LOGIN_PROFILES = [".zprofile", ".bash_profile", ".profile"];
+const LOGIN_PATH_LOG = /\[server\] login PATH: (\d+) dirs/;
+const DEFAULT_ACCOUNT_ID = "claude-default";
+
+test("login-path-reaches-agent-child", async () => {
+  const t = "login-path-reaches-agent-child";
+  const { root, dataDir } = makeTempRoot();
+  tempRoots.push(root);
+  const home = join(root, "home");
+  const marker = join(home, LOGIN_ONLY_DIR);
+  mkdirSync(marker, { recursive: true });
+  for (const profile of LOGIN_PROFILES) writeFileSync(join(home, profile), `export PATH="$PATH:${marker}"\n`);
+  // The app starts with launchd's minimal PATH, as from Finder; ZDOTDIR keeps zsh on the scratch home.
+  const launched = await launchApp(
+    { AFTERMATH_TEST_SCRIPTED_AGENT: P9_FIXTURES_DIR, PATH: LAUNCHD_PATH, ZDOTDIR: home },
+    { dataDir, home },
+  );
+  apps.push(launched);
+  const { page } = launched;
+  await connected(page);
+  const server = await serverPid(page);
+  // Premise: the server itself was started with exactly the launchd PATH.
+  const startEnv = execFileSync("/bin/ps", ["-Eww", "-o", "command=", "-p", String(server)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } });
+  expect(/(?:^| )PATH=(\S*)/.exec(startEnv)?.[1], "the server started with launchd's PATH").toBe(LAUNCHD_PATH);
+  await expect.poll(() => LOGIN_PATH_LOG.test(launched.output()), { timeout: CONNECT_TIMEOUT_MS, message: "the login PATH resolved" }).toBe(true);
+
+  const repo = makeGitRepo();
+  tempDirs.push(dirname(repo));
+  const projectId = await addProjectRpc(page, repo);
+  const created = await rawRpc(page, "CreateThread", { projectId, accountId: DEFAULT_ACCOUNT_ID, agent: "claude", model: "haiku", permissionMode: "auto", title: "login path" });
+  expect(created.ok, `CreateThread: ${created.ok ? "" : created.tag}`).toBe(true);
+  const threadId = (created as { ok: true; value: { id: string } }).value.id;
+  // The adapter's real option code builds the child env (the scripted echo captures it, no spawn).
+  const echoed = await echoTurn(page, dataDir, threadId);
+  const childPath = echoed.pathDirs ?? [];
+  await screenshot(page, t, "echoed");
+  expect(childPath, "the claude child's PATH holds the login-shell-only dir").toContain(marker);
+  expect(childPath.length, "the child's PATH is more than launchd's four dirs").toBeGreaterThan(LAUNCHD_PATH.split(":").length);
+  for (const dir of LAUNCHD_PATH.split(":")) expect(childPath, `launchd's ${dir} is kept`).toContain(dir);
+  evidence(t, {
+    test: t,
+    serverStartPath: LAUNCHD_PATH,
+    loginPathDirs: Number(LOGIN_PATH_LOG.exec(launched.output())?.[1]),
+    childPathDirCount: childPath.length,
+    loginOnlyDirInChildPath: childPath.includes(marker),
+    loginOnlyDirIndex: childPath.indexOf(marker),
+  });
+});
+
+/** Longer than the login-shell lookup's own timeout (login-path.ts SHELL_TIMEOUT_MS, 5 s). */
+const SLOW_PROFILE_SLEEP_S = 8;
+/** git/binary.ts RETRY_AFTER_MS (30 s) plus slack. */
+const RETRY_WAIT_MS = 33_000;
+const GIT_RETRY_LOG = /\[server\] git: (?:\d+\.\d+ \(worktrees: \w+; login shell failed or timed out, will retry\)|none \(resolution failed or timed out; will retry\))/;
+
+test("login-path-retries-after-timeout", async () => {
+  test.setTimeout(120_000);
+  const t = "login-path-retries-after-timeout";
+  const { root, dataDir } = makeTempRoot();
+  tempRoots.push(root);
+  const home = join(root, "home");
+  const marker = join(home, LOGIN_ONLY_DIR);
+  mkdirSync(marker, { recursive: true });
+  // A login profile slower than the lookup's timeout: the first resolution must fail, not pin a git.
+  const slow = `sleep ${SLOW_PROFILE_SLEEP_S}\nexport PATH="$PATH:${marker}"\n`;
+  for (const profile of LOGIN_PROFILES) writeFileSync(join(home, profile), slow);
+  const launched = await launchApp(
+    { AFTERMATH_TEST_SCRIPTED_AGENT: P9_FIXTURES_DIR, PATH: LAUNCHD_PATH, ZDOTDIR: home },
+    { dataDir, home },
+  );
+  apps.push(launched);
+  const { page } = launched;
+  await connected(page);
+  await expect.poll(() => GIT_RETRY_LOG.test(launched.output()), { timeout: 20_000, message: "the timed-out lookup is logged as retryable" }).toBe(true);
+  expect(LOGIN_PATH_LOG.test(launched.output()), "no login PATH while the shell times out").toBe(false);
+  await screenshot(page, t, "timed-out");
+
+  // The profile is fast now; after the backoff, the next git call resolves again.
+  for (const profile of LOGIN_PROFILES) writeFileSync(join(home, profile), `export PATH="$PATH:${marker}"\n`);
+  await sleep(RETRY_WAIT_MS);
+  const repo = makeGitRepo();
+  tempDirs.push(dirname(repo));
+  const projectId = await addProjectRpc(page, repo);
+  await expect.poll(() => LOGIN_PATH_LOG.test(launched.output()), { timeout: 20_000, message: "the retry resolved the login PATH" }).toBe(true);
+  const created = await rawRpc(page, "CreateThread", { projectId, accountId: DEFAULT_ACCOUNT_ID, agent: "claude", model: "haiku", permissionMode: "auto", title: "login path retry" });
+  expect(created.ok).toBe(true);
+  const echoed = await echoTurn(page, dataDir, (created as { ok: true; value: { id: string } }).value.id);
+  expect(echoed.pathDirs ?? [], "after the retry the child's PATH holds the login-shell-only dir").toContain(marker);
+  await screenshot(page, t, "retried");
+  evidence(t, {
+    test: t,
+    profileSleepS: SLOW_PROFILE_SLEEP_S,
+    retryableLogged: true,
+    loginPathAfterRetry: true,
+    loginOnlyDirInChildPath: true,
+  });
+});
+
+// ---------------------------------------------------------------- B-I1: no native alert or dialog
+
+const CRASH_LOG = "[desktop] uncaught exception (E2E: exiting, no native alert)";
+const APP_EXIT_TIMEOUT_MS = 10_000;
+
+test("hidden-mode-blocks-dialogs-and-alerts", async () => {
+  const t = "hidden-mode-blocks-dialogs-and-alerts";
+  const launched = await launchApp();
+  apps.push(launched);
+  const { app, page } = launched;
+  await connected(page);
+  // Every dialog and OS hand-off is the recording no-op, and calling one records it.
+  const os = await app.evaluate(({ app: electronApp, dialog, shell }) => {
+    const mark = (fn: unknown) => (fn as { __aftermathNoop?: boolean }).__aftermathNoop === true;
+    const log = (globalThis as unknown as { __aftermathBlocked?: { api: string }[] }).__aftermathBlocked;
+    const before = log?.length ?? -1;
+    dialog.showErrorBox("e2e", "recorded, never shown");
+    void shell.openExternal("https://example.invalid/");
+    return {
+      marked: [dialog.showErrorBox, dialog.showMessageBox, dialog.showMessageBoxSync, dialog.showOpenDialog, dialog.showSaveDialog, shell.openExternal, shell.openPath, shell.showItemInFolder, electronApp.focus].every(mark),
+      recorded: (log ?? []).slice(before).map((e) => e.api),
+      crashHandlers: [process.listenerCount("uncaughtException"), process.listenerCount("unhandledRejection")],
+    };
+  });
+  expect(os.marked).toBe(true);
+  expect(os.recorded).toEqual(["dialog.showErrorBox", "shell.openExternal"]);
+  expect(os.crashHandlers.every((n) => n > 0)).toBe(true);
+  await screenshot(page, t, "connected");
+  // An uncaught exception in the main: logged and the app exits (Electron's default is a native alert).
+  const exited = new Promise<number | null>((resolve) => app.process().once("exit", (code) => resolve(code)));
+  await app.evaluate(() => {
+    setTimeout(() => {
+      throw new Error("e2e: uncaught in main");
+    }, 0);
+  });
+  const code = await Promise.race([exited, sleep(APP_EXIT_TIMEOUT_MS).then(() => "timeout" as const)]);
+  expect(code, "the main exited on the uncaught exception").toBe(1);
+  expect(launched.output()).toContain(CRASH_LOG);
+  evidence(t, { test: t, ...os, uncaughtExitCode: code, crashLogged: true });
 });

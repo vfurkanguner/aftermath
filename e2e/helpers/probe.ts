@@ -4,7 +4,17 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createPackageWithOptions, extractAll, getRawHeader, listPackage, statFile } from "@electron/asar";
-import { APP_PATH, ASAR_REL, HIDE_WINDOW_SOURCE, PROBE_APP, PROBE_DIR, PROBE_HIDING_PROOF, repoRoot, sha256File } from "./target";
+import {
+  APP_PATH,
+  ASAR_REL,
+  HIDE_WINDOW_SOURCE,
+  PROBE_APP,
+  PROBE_BOOTSTRAP_SOURCE,
+  PROBE_HIDING_PROOF,
+  PROBE_SOURCE_FILE,
+  repoRoot,
+  sha256File,
+} from "./target";
 
 const FRAMEWORK_REL = "Contents/Frameworks/Electron Framework.framework";
 const CODESIGN = "/usr/bin/codesign";
@@ -21,7 +31,7 @@ export const UI_ELEMENT_KEY = "LSUIElement";
 /** Bumped whenever the probe's build changes in a way its inputs do not show (3: LSUIElement). */
 const PROBE_LAYOUT = 3;
 /** What the probe's asar adds (probe-only test instrumentation; the shipped app never has them). */
-export const PROBE_BOOTSTRAP_SOURCE = join(dirname(HIDE_WINDOW_SOURCE), "probe-bootstrap.cjs");
+export { PROBE_BOOTSTRAP_SOURCE };
 export const PROBE_BOOTSTRAP_NAME = "aftermath-probe-bootstrap.cjs";
 export const PROBE_HIDER_NAME = "aftermath-probe-hide-window.cjs";
 const BUILDER_CONFIG = join(repoRoot, "apps/desktop/electron-builder.config.mjs");
@@ -34,7 +44,7 @@ async function unpackGlob(): Promise<string> {
   return patterns.length === 1 ? patterns[0]! : `{${patterns.join(",")}}`;
 }
 /** Which shipped asar and which instrumentation the probe was built from. */
-const PROBE_SOURCE = join(PROBE_DIR, "probe-source.json");
+const PROBE_SOURCE = PROBE_SOURCE_FILE;
 const PERMISSION_BITS = 0o777;
 
 /** The signed entitlements plist of `path`, or `null` when it has none. Never reads the owner's keychain. */

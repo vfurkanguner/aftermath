@@ -73,7 +73,7 @@ let watchedProcs: PsRow[] = [];
 
 // oxlint-disable-next-line no-empty-pattern
 test.afterEach(async ({}, info) => {
-  if (current && info.status !== "passed") {
+  if (current && info.status !== "passed" && info.status !== "skipped") {
     await screenshot(current.page, info.title, "failure").catch(() => undefined);
   }
   record(info.title, info.status ?? "unknown", info.duration);

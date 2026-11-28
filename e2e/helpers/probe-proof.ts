@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { _electron } from "@playwright/test";
+import { isolatedHomeEnv } from "./launch";
 import {
   ASAR_REL,
   PROBE_APP,
@@ -105,6 +106,8 @@ export type HiderReport = {
   exitedBeforeWindow?: boolean;
   /** Phase 9 (A2): the shim's `Notification` is the recording no-op, so nothing reaches Notification Center. */
   notificationShimmed?: boolean;
+  /** B-I1: every `dialog.*`, `shell.openExternal` and `app.focus` is the recording no-op, and the crash handler is in. */
+  osBlocked?: boolean;
 };
 
 /**
@@ -115,7 +118,7 @@ export type HiderReport = {
 export async function exitBeforeWindowCheck(home: string, scratch: string): Promise<{ report: HiderReport; signal: string | null }> {
   const reportFile = join(scratch, "hider-report-exit.json");
   const probe = spawn(PROBE_BINARY, [], {
-    env: { ...(process.env as Record<string, string>), HOME: home, [HIDER_REPORT_ENV]: reportFile },
+    env: { ...(process.env as Record<string, string>), ...isolatedHomeEnv(home), [HIDER_REPORT_ENV]: reportFile },
     stdio: ["ignore", "ignore", "ignore"],
   });
   try {
@@ -135,7 +138,7 @@ export async function guardedHiderCheck(home: string, scratch: string): Promise<
   let holderOut = "";
   const lockDir = join(home, PACKAGED_DATA_SUBPATH, PACKAGED_ELECTRON_PROFILE_DIR);
   const holder = spawn(stockElectron(), [LOCK_HOLDER_APP, lockDir], {
-    env: { PATH: process.env.PATH ?? "", HOME: home, TMPDIR: process.env.TMPDIR ?? tmpdir() },
+    env: { PATH: process.env.PATH ?? "", ...isolatedHomeEnv(home), TMPDIR: process.env.TMPDIR ?? tmpdir() },
     stdio: ["ignore", "pipe", "pipe"],
   });
   holder.stdout!.on("data", (c: Buffer) => (holderOut += c.toString("utf8")));
@@ -143,7 +146,7 @@ export async function guardedHiderCheck(home: string, scratch: string): Promise<
     await waitFor(() => holderOut.includes(HOLDING) || exited(holder), HOLD_TIMEOUT_MS, "the lock holder");
     if (!holderOut.includes(HOLDING)) throw new Error("hiding proof: the lock holder did not get the lock");
     const probe = spawn(PROBE_BINARY, [], {
-      env: { ...(process.env as Record<string, string>), HOME: home, [HIDER_REPORT_ENV]: reportFile },
+      env: { ...(process.env as Record<string, string>), ...isolatedHomeEnv(home), [HIDER_REPORT_ENV]: reportFile },
       stdio: ["ignore", "ignore", "ignore"],
     });
     try {
@@ -179,6 +182,7 @@ export async function proveProbeHiding(): Promise<HidingProof> {
       guarded.report.redirected < 1 ||
       guarded.report.windows !== 0 ||
       guarded.report.notificationShimmed !== true ||
+      guarded.report.osBlocked !== true ||
       !guarded.refused
     ) {
       throw new Error(`hiding proof: the guarded stage failed (${JSON.stringify(guarded)}); no unguarded launch made`);
@@ -201,6 +205,7 @@ export async function proveProbeHiding(): Promise<HidingProof> {
       b.windows !== 1 ||
       b.exitedBeforeWindow !== true ||
       b.notificationShimmed !== true ||
+      b.osBlocked !== true ||
       beforeWindow.signal !== "SIGKILL"
     ) {
       throw new Error(`hiding proof: the exit-before-window stage failed (${JSON.stringify(beforeWindow)}); no real launch made`);
@@ -217,7 +222,7 @@ export async function proveProbeHiding(): Promise<HidingProof> {
     const app = await _electron.launch({
       executablePath: PROBE_BINARY,
       args: [],
-      env: { ...(process.env as Record<string, string>), HOME: home },
+      env: { ...(process.env as Record<string, string>), ...isolatedHomeEnv(home) },
       timeout: WINDOW_TIMEOUT_MS,
     }).catch(async (error: unknown) => {
       await sampler.stop();
@@ -262,6 +267,23 @@ export async function proveProbeHiding(): Promise<HidingProof> {
       if (!notification.shimmed || !notification.recorded) {
         throw new Error(`hiding proof: Notification is not the recording no-op (${JSON.stringify(notification)})`);
       }
+      // B-I1: the native alert and the OS hand-offs are the recording no-ops in the real launch, and
+      // calling one records it and puts nothing on screen.
+      const os = await app.evaluate(({ app: electronApp, dialog, shell }) => {
+        const mark = (fn: unknown) => (fn as { __aftermathNoop?: boolean }).__aftermathNoop === true;
+        const log = (globalThis as unknown as { __aftermathBlocked?: { api: string }[] }).__aftermathBlocked;
+        const before = log?.length ?? -1;
+        dialog.showErrorBox("hiding proof", "recorded, never shown");
+        return {
+          marked: mark(dialog.showErrorBox) && mark(dialog.showOpenDialog) && mark(dialog.showMessageBox) && mark(shell.openExternal) && mark(electronApp.focus),
+          recorded: log !== undefined && log.length === before + 1 && log.at(-1)?.api === "dialog.showErrorBox",
+          crashHandler: process.listenerCount("uncaughtException") > 0 && process.listenerCount("unhandledRejection") > 0,
+        };
+      });
+      const afterAlert = await onScreen(pid);
+      if (!os.marked || !os.recorded || !os.crashHandler || afterAlert.onscreen !== 0) {
+        throw new Error(`hiding proof: dialogs/shell/crash handler are not blocked (${JSON.stringify({ os, afterAlert })})`);
+      }
       const ok = [first, settled].every(
         (s) =>
           s.exists &&
@@ -293,6 +315,7 @@ export async function proveProbeHiding(): Promise<HidingProof> {
             dock: { visible: settled.dockVisible, applicationType: settled.applicationType },
             frontmostUnchanged: true, launchServicesSampling: lsEvidence,
             notification,
+            os,
           },
           null,
           2,

@@ -13,6 +13,7 @@ import { createRequire } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { extractFile } from "@electron/asar";
+import { worktreeDirty } from "../scripts/package.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "..");
@@ -24,6 +25,8 @@ const COMPARISON = join(INDEX_DIR, "perf-comparison.json");
 const COMPARE_SCRIPT = join(here, "perf", "compare.mjs");
 const { phases: PHASES } = JSON.parse(readFileSync(join(here, "helpers", "phases.json"), "utf8"));
 const APP_PATH = join(root, "apps/desktop/release/mac-arm64/Aftermath.app");
+/** The hiding proof the packaged tests ran under (`e2e/helpers/target.ts` PROBE_HIDING_PROOF). */
+const PROBE_HIDING_PROOF = join(here, ".packaged", "hiding-proof.json");
 const ASAR = join(APP_PATH, "Contents/Resources/app.asar");
 const REPORT = "report.json";
 const PERF = "perf.json";
@@ -124,7 +127,7 @@ function machine() {
 
 function appInfo() {
   if (target === "dev" || !existsSync(ASAR)) {
-    return { path: null, sizeBytes: null, asarSha256: null, build: null };
+    return { path: null, sizeBytes: null, asarSha256: null, build: null, probe: null };
   }
   let build = null;
   try {
@@ -138,7 +141,10 @@ function appInfo() {
   } catch {
     sizeBytes = null;
   }
-  return { path: rel(APP_PATH), sizeBytes, asarSha256: sha256(ASAR), build };
+  const proof = readJson(PROBE_HIDING_PROOF);
+  const probe =
+    typeof proof?.probeAsarSha256 === "string" ? { asarSha256: proof.probeAsarSha256, provenAt: proof.provenAt ?? null } : null;
+  return { path: rel(APP_PATH), sizeBytes, asarSha256: sha256(ASAR), build, probe };
 }
 
 /** Every file under `dir`, one level deep (phase dirs are flat), sorted. */
@@ -212,10 +218,24 @@ const phases = PHASES.map(phaseEntry);
 const slept = Array.isArray(run.slept) ? run.slept : [];
 const exitCode = typeof run.exitCode === "number" ? run.exitCode : null;
 const missingPhase = phases.some((p) => p.missing);
+/** `run.mjs` read it from global-setup: the HEAD the stale guard accepted (null when the guard did not run). */
+const setupHead = typeof run.setupHead === "string" && run.setupHead !== "" ? run.setupHead : null;
+/** "ok", "not-mac" or "unavailable" (the power log could not be read: the run cannot show it stayed awake). */
+const sleepCheck = typeof run.sleepCheck === "string" ? run.sleepCheck : "unavailable";
+const dirty = (() => {
+  try {
+    return worktreeDirty();
+  } catch {
+    return true;
+  }
+})();
 const index = {
   run: {
-    commit: git("rev-parse", "HEAD"),
-    dirty: (git("status", "--porcelain", "--", ".", ":!e2e/artifacts", ":!e2e/test-results", ":!.superpowers") ?? "") !== "",
+    // The commit the run tested: the HEAD the stale guard accepted, never a HEAD that moved later.
+    commit: setupHead ?? git("rev-parse", "HEAD"),
+    setupHead,
+    headAtIndex: git("rev-parse", "HEAD"),
+    dirty,
     target,
     args: runArgs,
     excludedSpecs,
@@ -223,8 +243,9 @@ const index = {
     startedAt: run.startedAt ?? null,
     finishedAt: run.finishedAt ?? null,
     slept,
+    sleepCheck,
     exitCode,
-    valid: !partial && slept.length === 0 && exitCode === 0 && !missingPhase && compare.status === 0,
+    valid: !partial && slept.length === 0 && sleepCheck !== "unavailable" && exitCode === 0 && !missingPhase && compare.status === 0,
     machine: machine(),
   },
   app: appInfo(),
@@ -263,16 +284,25 @@ const perfRows = comparisonRows
     return `<tr${cls}><td>${esc(r.phase)}</td><td>${esc(r.test)}</td><td>${esc(r.metric)}</td><td>${num(r.value)}</td><td>${num(r.budget)}${r.H ? " H" : ""}</td><td>${esc(verdict)}</td></tr>`;
   })
   .join("\n");
-/** Skips that wait on another phase's task: listed at the top, each with its reason. */
-const pendingSkips = index.phases.flatMap((p) =>
-  p.tests.filter((t) => t.status === SKIPPED && t.pendingDependencies.length > 0).map((t) => ({ phase: p.phase, test: t.test, reasons: t.pendingDependencies })),
-);
-const pendingHtml =
-  pendingSkips.length === 0
+/**
+ * Tests that wait on another phase's task, listed at the top with their reasons: skipped ones, and
+ * passed ones that left a block unrun ("passed with pending blocks"): neither reads as a plain pass.
+ */
+const pendingOf = (status) =>
+  index.phases.flatMap((p) =>
+    p.tests
+      .filter((t) => (status === SKIPPED ? t.status === SKIPPED : t.status !== SKIPPED) && t.pendingDependencies.length > 0)
+      .map((t) => ({ phase: p.phase, test: t.test, status: t.status, reasons: t.pendingDependencies })),
+  );
+const pendingSkips = pendingOf(SKIPPED);
+const passedWithPending = pendingOf(PASSED);
+const pendingList = (title, list) =>
+  list.length === 0
     ? ""
-    : `<section><h2 class="bad">Pending-dependency skips (${pendingSkips.length})</h2><ul>${pendingSkips
-        .map((s) => `<li><b>${esc(s.phase)}/${esc(s.test)}</b>: ${esc(s.reasons.join("; "))}</li>`)
+    : `<section><h2 class="bad">${esc(title)} (${list.length})</h2><ul>${list
+        .map((s) => `<li><b>${esc(s.phase)}/${esc(s.test)}</b> (${esc(s.status)}): ${esc(s.reasons.join("; "))}</li>`)
         .join("")}</ul></section>`;
+const pendingHtml = pendingList("Pending-dependency skips", pendingSkips) + pendingList("Passed with pending blocks", passedWithPending);
 const html = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Aftermath E2E index</title><style>${CSS}</style></head>
 <body>

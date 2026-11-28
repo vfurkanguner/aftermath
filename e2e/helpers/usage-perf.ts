@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect } from "@playwright/test";
 import { addDaysTo, localDayOf, localTimeIso, seedUsageTurns, type SeedTurn } from "./usage";
+import { writeArtifactJson } from "./report";
 
 /*
  * Phase 5b perf and leak budgets (the plan's Global Constraints, the owner's own numbers).
@@ -156,7 +157,7 @@ export function perfRecord(test: string, metric: string, value: number, budget: 
   mkdirSync(dirname(PERF_FILE), { recursive: true });
   const before = existsSync(PERF_FILE) ? (readJson(PERF_FILE) as PerfRow[]) : [];
   const kept = before.filter((r) => !(r.test === test && r.metric === metric));
-  writeFileSync(PERF_FILE, JSON.stringify([...kept, row], null, 2) + "\n");
+  writeArtifactJson(PERF_FILE, [...kept, row]);
   expect.soft(value, `${test}.${metric} = ${value} over budget ≤ ${budget}${row.hard ? " [H]" : ""}`).toBeLessThanOrEqual(budget);
 }
 

@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 // The build stamp is defined by the package script: its path, hashing and chunk filter are reused, never copied.
 // (Importing it is safe: its `main` only runs when it is the entry script. Types: scripts/package.d.mts.)
-import { APP_PATH as APP_REL_PATH, hashTree, SERVER_CHUNK } from "../../scripts/package.mjs";
+import { APP_PATH as APP_REL_PATH, hashTree, serverRuntimeChunks } from "../../scripts/package.mjs";
 
 /**
  * The one place that knows which app a run drives:
@@ -31,6 +31,12 @@ export const PROBE_APP = join(PROBE_DIR, "Aftermath-probe.app");
 export const PROBE_BINARY = join(PROBE_APP, "Contents/MacOS/Aftermath");
 /** The harness's window hider (test instrumentation, not an app switch), loaded by the probe-only bootstrap entry. */
 export const HIDE_WINDOW_SOURCE = join(here, "hide-window.cjs");
+/** The probe-only bootstrap entry (`ensureProbe` makes it the probe's `main`). */
+export const PROBE_BOOTSTRAP_SOURCE = join(here, "probe-bootstrap.cjs");
+/** `ensureProbe`'s record of which shipped asar and which instrumentation the probe was built from. */
+export const PROBE_SOURCE_FILE = join(PROBE_DIR, "probe-source.json");
+export const PROBE_STALE =
+  "packaged target refused: the probe was built from another shipped asar or other instrumentation than the current ones; run the suite with a probe spec (global-setup rebuilds and proves it)";
 /**
  * Written only by the hiding proof (`e2e/helpers/probe-proof.ts`): the probe asar sha256 for which
  * a guarded launch showed the window hidden (not visible, no on-screen window of the pid).
@@ -50,6 +56,40 @@ export function probeHidingProof(): HidingProof | undefined {
     return ok && proof.probeAsarSha256 === probeAsarSha256() ? proof : undefined;
   } catch {
     return undefined;
+  }
+}
+
+/** A file's sha256, hashed again only when its identity (inode, size, mtime) changes. */
+const hashCache = new Map<string, { key: string; sha256: string }>();
+function cachedSha256(path: string): string {
+  const st = statSync(path);
+  const key = `${st.ino}:${st.size}:${st.mtimeMs}`;
+  const hit = hashCache.get(path);
+  if (hit?.key === key) return hit.sha256;
+  const sha256 = sha256File(path);
+  hashCache.set(path, { key, sha256 });
+  return sha256;
+}
+
+/**
+ * B-I4: the probe on disk was built from TODAY's shipped asar, hider and bootstrap. A run that skips
+ * `ensureProbe` (a file filter global-setup did not see as a probe spec) must not drive a probe
+ * built from an older package under its own, still valid, hiding proof.
+ */
+export function probeIsCurrent(): boolean {
+  try {
+    const have = JSON.parse(readFileSync(PROBE_SOURCE_FILE, "utf8")) as {
+      shippedAsarSha256?: string;
+      hiderSha256?: string;
+      bootstrapSha256?: string;
+    };
+    return (
+      have.shippedAsarSha256 === cachedSha256(SHIPPED_ASAR) &&
+      have.hiderSha256 === sha256File(HIDE_WINDOW_SOURCE) &&
+      have.bootstrapSha256 === sha256File(PROBE_BOOTSTRAP_SOURCE)
+    );
+  } catch {
+    return false;
   }
 }
 
@@ -98,6 +138,7 @@ export function appEntry(t: Target = target()): AppEntry {
       return { executablePath: stockElectron(), args: [join(repoRoot, "apps/desktop/dist/main.js")] };
     case "packaged":
       // The owner's rule is absolute: no packaged launch until hiding is proven for this probe.
+      if (!probeIsCurrent()) throw new Error(PROBE_STALE);
       if (probeHidingProof() === undefined) throw new Error(PROBE_UNPROVEN);
       // No args: the probe's own bootstrap entry loads hide-window.cjs (a packaged app ignores -r).
       return { executablePath: PROBE_BINARY, args: [] };
@@ -131,7 +172,7 @@ export const sha256File = (path: string): string => createHash("sha256").update(
 
 /** The sha256 of the repo's current build output, in the shape `aftermathBuild.distSha256` has. */
 export function currentDistHashes(): DistHashes {
-  const serverChunks = readdirSync(SERVER_DIST_DIR).filter((f) => SERVER_CHUNK.test(f)).sort();
+  const serverChunks = serverRuntimeChunks(SERVER_DIST_DIR);
   return {
     main: sha256File(MAIN_DIST),
     preload: sha256File(PRELOAD_DIST),

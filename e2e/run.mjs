@@ -6,7 +6,7 @@
 // that "stays running", a click that never gets a frame) and wall-clock timeouts expire on
 // wake. Such a run is not evidence of anything, so it says so loudly.
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { loadavg } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,6 +40,10 @@ const [command, commandArgs] =
     ? [CAFFEINATE, [CAFFEINATE_FLAGS, playwright, ...playwrightArgs]]
     : [playwright, playwrightArgs];
 
+/** global-setup writes the HEAD its stale guard accepted here; a previous run's must never count. */
+const SETUP_HEAD_FILE = join(root, "e2e", ".packaged", "setup-head");
+rmSync(SETUP_HEAD_FILE, { force: true });
+
 /** Seconds-resolution log: start one second early so an event in the first second counts. */
 const startedAt = Date.now() - 1000;
 const startedIso = new Date().toISOString();
@@ -52,11 +56,20 @@ const result = spawnSync(command, commandArgs, {
 const finishedIso = new Date().toISOString();
 const loadavgEnd = loadavg();
 
-/** Sleep and wake events the power log recorded since `since`; empty off macOS or on any error. */
+/** Set when the power log could not be read on macOS: the run cannot show it did not sleep. */
+let sleepCheck = onMac ? "ok" : "not-mac";
+/** Sleep and wake events the power log recorded since `since`; empty off macOS. */
 function powerEventsSince(since) {
-  if (!onMac || !existsSync(PMSET)) return [];
+  if (!onMac) return [];
+  if (!existsSync(PMSET)) {
+    sleepCheck = "unavailable";
+    return [];
+  }
   const log = spawnSync(PMSET, ["-g", "log"], { encoding: "utf8", maxBuffer: PMSET_MAX_BUFFER });
-  if (log.status !== 0 || typeof log.stdout !== "string") return [];
+  if (log.status !== 0 || typeof log.stdout !== "string") {
+    sleepCheck = "unavailable";
+    return [];
+  }
   const events = [];
   for (const line of log.stdout.split("\n")) {
     const m = POWER_EVENT.exec(line);
@@ -88,6 +101,8 @@ const indexRun = {
   target,
   args,
   slept,
+  sleepCheck,
+  setupHead: existsSync(SETUP_HEAD_FILE) ? readFileSync(SETUP_HEAD_FILE, "utf8").trim() : null,
   exitCode: result.status ?? 1,
   loadavgStart,
   loadavgEnd,
@@ -98,4 +113,5 @@ const index = spawnSync(process.execPath, [join(root, "e2e", "report-index.mjs")
 });
 const status = result.status ?? 1;
 if (status !== 0) process.exit(status);
-process.exit(slept.length > 0 || index.status !== 0 ? 1 : 0);
+if (sleepCheck === "unavailable") console.error("!!! The power log could not be read: this run cannot show the host stayed awake (invalid).");
+process.exit(slept.length > 0 || sleepCheck === "unavailable" || index.status !== 0 ? 1 : 0);

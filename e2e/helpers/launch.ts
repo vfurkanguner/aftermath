@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { _electron, type ElectronApplication, type Page } from "@playwright/test";
 import { appEntry, PACKAGED_DATA_SUBPATH, stockElectron, target, type Target } from "./target";
@@ -90,6 +90,41 @@ export function scratchHomeEnv(home: string): Record<string, string> {
   return { HOME: home, ...xdgEnv, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: "1" };
 }
 
+/**
+ * The git config every scratch home starts with (phase 6's identity, so the app's own commits
+ * work): `board.ts`'s `gitScratch` writes the same text.
+ */
+export const SCRATCH_GITCONFIG_TEXT =
+  "[user]\n\tname = Aftermath E2E\n\temail = e2e@aftermath.invalid\n[init]\n\tdefaultBranch = main\n[advice]\n\tdetachedHead = false\n";
+
+/** Refuses the owner's real home (or anything inside it) as a scratch home. */
+function assertNotRealHome(home: string): void {
+  const real = realpathSync(homedir());
+  mkdirSync(home, { recursive: true });
+  const resolved = realpathSync(home);
+  if (resolved === real || resolved.startsWith(`${real}/`)) throw new Error(`a launch home must be a scratch dir, not the owner's home: ${home}`);
+}
+
+/**
+ * The env of any app launch on `home` (I6): the home is created if missing, seeded with the
+ * scratch git config when it has none, and every `HOME`/`XDG_*`/`GIT_CONFIG_*` points into it.
+ * Every E2E launch, `launchApp` or a direct spawn, starts from this.
+ */
+export function isolatedHomeEnv(home: string): Record<string, string> {
+  assertNotRealHome(home);
+  const gitconfig = join(home, HOME_GITCONFIG);
+  if (!existsSync(gitconfig)) writeFileSync(gitconfig, SCRATCH_GITCONFIG_TEXT);
+  return scratchHomeEnv(home);
+}
+
+/** A fresh scratch home in its own temp root (removed with `removeTempRoot`). */
+export function makeScratchHome(): { root: string; home: string; env: Record<string, string> } {
+  const root = mkdtempSync(join(tmpdir(), "aftermath-e2e-"));
+  trackedRoots.add(root);
+  const home = join(root, "home");
+  return { root, home, env: isolatedHomeEnv(home) };
+}
+
 export const removeTempRoot = (root: string): void => {
   rmSync(root, { recursive: true, force: true });
   trackedRoots.delete(root);
@@ -97,7 +132,12 @@ export const removeTempRoot = (root: string): void => {
 
 export async function launchApp(
   env: Record<string, string> = {},
-  opts: { dataDir?: string; target?: Target; home?: string } = {},
+  /**
+   * `home`: the scratch home to run on. Without it the launch still runs on a scratch home (I6):
+   * the caller's `env.HOME` when it gives one, the packaged data dir's home, or a fresh one. Only
+   * `inheritHome: true` keeps the runner's own `HOME`/`XDG_*`/git config; no test needs it today.
+   */
+  opts: { dataDir?: string; target?: Target; home?: string; inheritHome?: boolean } = {},
   hooks: LaunchHooks = {},
 ): Promise<Launched> {
   // `opts.target` drives another app than the run's (phase 8 launches the probe from any run).
@@ -113,13 +153,25 @@ export async function launchApp(
   const givenDataDir = opts.dataDir ?? homeDataDir;
   const temp = givenDataDir ? undefined : packaged ? makeTempHome() : makeTempRoot();
   const dataDir = givenDataDir ?? temp!.dataDir;
-  // The packaged app ignores AFTERMATH_DATA_DIR: its data lives below HOME.
+  // The packaged app ignores AFTERMATH_DATA_DIR: its data lives below HOME. Every launch runs on
+  // one scratch home: the given one, the caller's env HOME, the packaged data dir's home, or a
+  // fresh one beside the data dir (or in its own temp root when the caller owns the data dir).
+  let ownHome: string | undefined;
+  const home =
+    opts.home ??
+    env.HOME ??
+    (packaged
+      ? homeOfDataDir(dataDir)
+      : temp !== undefined
+        ? join(temp.root, "home")
+        : (ownHome = mkdtempSync(join(tmpdir(), "aftermath-e2e-home-"))));
   const location: Record<string, string> = {
     ...(packaged ? { HOME: homeOfDataDir(dataDir) } : { AFTERMATH_DATA_DIR: dataDir }),
-    ...(opts.home === undefined ? {} : scratchHomeEnv(opts.home)),
+    ...(opts.inheritHome === true ? {} : isolatedHomeEnv(home)),
   };
   const removeTemp = () => {
     if (temp) removeTempRoot(temp.root);
+    if (ownHome !== undefined) rmSync(ownHome, { recursive: true, force: true });
   };
   let app: ElectronApplication;
   const launchedAt = Date.now();
@@ -127,11 +179,14 @@ export async function launchApp(
     app = await _electron.launch({
       executablePath: entry.executablePath,
       args: entry.args,
+      // The hidden switch is spread last for the unpackaged targets: no caller env can turn it
+      // off (the packaged app ignores it; the probe hides through its preload).
       env: {
         ...(process.env as Record<string, string>),
         ...E2E_HIDDEN_ENV,
         ...location,
         ...env,
+        ...(packaged ? {} : E2E_HIDDEN_ENV),
       },
     });
   } catch (error) {

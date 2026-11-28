@@ -701,16 +701,22 @@
   "phase-8": {
     "$comment": "Phase 8 budgets (task 4, M9). Keyed <test>.<metric>; e2e/phase-8-minors.spec.ts reads them from here, so the spec and this file cannot disagree. Measured values land in e2e/artifacts/phase-8/perf.json.",
     "virtualize-switch.VIRTUALIZE_SWITCH_LONG_TASK_MAX_MS": {
-      "max": 200,
+      "max": 50,
       "unit": "ms",
       "hard": true,
       "note": "RENDERER_LONG_TASK_MAX_MS: the longest task within the switch window (100 ms before to 500 ms after the first frame holding [data-virtual-turns])"
     },
     "virtualize-switch.VIRTUALIZE_SWITCH_SCROLL_JUMP_PX": {
-      "max": 4,
+      "max": 0,
       "unit": "px",
       "hard": true,
       "note": "how far the bottom strays from pinned (distance from the viewport's bottom edge) in the flip frame and the two after it; the frame before the flip may already lag by the smooth follow of the send and is not the flip's. The stream's own growth and follow are recorded apart as measured.followMaxMovePx"
+    },
+    "virtualize-switch.VIRTUALIZE_SWITCH_RUNNING_REMOUNTS": {
+      "max": 0,
+      "unit": "count",
+      "hard": true,
+      "note": "plan budget: remounts of the running turn's element across the switch (it is born in the flip commit, so this counts from its first frame to the end of the stream)"
     },
     "virtualize-switch.VIRTUALIZE_SWITCH_FINISHED_REMOUNTS": {
       "max": 0,

@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { extractFile } from "@electron/asar";
 import { ensureProbe } from "./probe";
 import { proveProbeHiding } from "./probe-proof";
 import { resetPhase } from "./report";
+import { checkDistFresh } from "../../scripts/package.mjs";
 import { currentDistHashes, repoRoot, SHIPPED_ASAR, target, type BuildStamp } from "./target";
 
 /** The list is shared with `e2e/report-index.mjs`, which cannot import TypeScript. */
@@ -16,8 +17,17 @@ export const PHASES: readonly string[] = phases;
 /** HEAD as `assertPackageFresh` saw it at the start of the run (read by phase 8's bundle-layout). */
 export const SETUP_HEAD_ENV = "E2E_SETUP_HEAD";
 const STALE_MESSAGE = "package is stale: run vp run package";
-/** Specs that launch the probe app. */
-const PROBE_SPEC = /phase-8-packaged|live-/;
+/**
+ * Where global-setup records the HEAD the stale guard accepted, for `report-index.mjs` (which runs
+ * in another process after Playwright): the index's `run.commit` is that HEAD, never a later one.
+ */
+export const SETUP_HEAD_FILE = join(repoRoot, "e2e/.packaged/setup-head");
+/** A spec launches the probe when its source names the packaged target or the probe binary. */
+const PROBE_LAUNCH = /target:\s*"packaged"|PROBE_BINARY|launchProbe/;
+const SPEC_DIR = join(repoRoot, "e2e");
+/** Every spec file that launches the probe, read from the specs themselves (B-I4): never a hand list. */
+const probeSpecs = (): string[] =>
+  readdirSync(SPEC_DIR).filter((f) => f.endsWith(".spec.ts") && PROBE_LAUNCH.test(readFileSync(join(SPEC_DIR, f), "utf8")));
 
 /** The `aftermathBuild` stamp inside the shipped asar's root `package.json`. */
 function shippedStamp(): BuildStamp {
@@ -32,21 +42,40 @@ function shippedStamp(): BuildStamp {
 /** Fails the whole run unless the shipped package was built from this commit and today's build output. */
 export function assertPackageFresh(): void {
   const stamp = shippedStamp();
+  // One definition of dirty (package.mjs `worktreeDirty`): a package built from uncommitted source
+  // never stands for a commit.
+  if (stamp.dirty) throw new Error(`${STALE_MESSAGE} (the package was built from a dirty work tree; commit, then package)`);
   const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoRoot, encoding: "utf8" }).trim();
   if (stamp.commit !== head) throw new Error(`${STALE_MESSAGE} (stamped commit ${stamp.commit} is not HEAD ${head})`);
+  // One definition of fresh (package.mjs `checkDistFresh`): the workspace dist is the last package
+  // build's output from today's inputs, so an edited source without a rebuild fails here too.
+  try {
+    checkDistFresh();
+  } catch (error) {
+    throw new Error(`${STALE_MESSAGE} (${error instanceof Error ? error.message : String(error)})`);
+  }
   // The commit the guard accepted, for tests that compare against it: HEAD may move mid-run
   // (other agents commit), the package under test does not. Workers inherit this env.
   process.env[SETUP_HEAD_ENV] = head;
+  mkdirSync(dirname(SETUP_HEAD_FILE), { recursive: true });
+  writeFileSync(SETUP_HEAD_FILE, `${head}\n`);
   const now = currentDistHashes();
   for (const part of ["main", "preload", "server", "web"] as const) {
     if (stamp.distSha256[part] !== now[part]) throw new Error(`${STALE_MESSAGE} (${part} differs from the build output)`);
   }
 }
 
-/** True when this invocation can run a spec that launches the probe (no file filter selects every spec). */
+/**
+ * True when this invocation can launch the probe: the run's target is the probe, no file filter
+ * selects every spec, or a filter matches a spec that launches it. (`appEntry("packaged")` also
+ * refuses a probe built from another package, so a miss here fails loudly, never silently.)
+ */
 function runIncludesProbeSpecs(): boolean {
-  const filters = process.argv.slice(2).filter((a) => /\.spec\.ts$|\.spec$/.test(a) || /spec/.test(a));
-  return filters.length === 0 || filters.some((a) => PROBE_SPEC.test(a));
+  if (target() === "packaged") return true;
+  const filters = process.argv.slice(2).filter((a) => /spec/.test(a));
+  if (filters.length === 0) return true;
+  const specs = probeSpecs();
+  return filters.some((a) => specs.some((spec) => spec.includes(a.replace(/^.*\//, "")) || a.includes(spec.replace(/\.ts$/, ""))));
 }
 
 export default async function globalSetup(): Promise<void> {

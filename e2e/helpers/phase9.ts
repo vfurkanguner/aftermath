@@ -515,6 +515,8 @@ export type EchoedOptions = {
   envKeys: string[];
   configDir: string | null;
   settingSources: string[];
+  /** The child's PATH dirs (phase 8 A-I3: the login-shell PATH reaches the child). */
+  pathDirs?: string[];
 };
 
 export function echoedOptions(dataDir: string, threadId: string, turnId?: string): EchoedOptions {

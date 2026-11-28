@@ -9,7 +9,7 @@ import type { CDPSession, ElectronApplication, Page } from "@playwright/test";
 import { launchApp, type Launched } from "./launch";
 import { rawRpc } from "./observe";
 import { FIXTURES_DIR } from "./project";
-import { createReporter } from "./report";
+import { createReporter, writeArtifactJson } from "./report";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -860,7 +860,7 @@ export function assertBudgets(test: string, metrics: Record<string, unknown>): C
   mkdirSync(perfReporter.artifactDir, { recursive: true });
   const file = join(perfReporter.artifactDir, COMPARISON_FILE);
   const before = existsSync(file) ? (readJsonFile(file) as ComparisonRow[]) : [];
-  writeFileSync(file, JSON.stringify([...before, ...rows], null, 2) + "\n");
+  writeArtifactJson(file, [...before, ...rows]);
   return rows;
 }
 
@@ -1017,7 +1017,7 @@ export function recordPerf(test: string, values: Record<string, number>, budgets
   const before = existsSync(PHASE_5_PERF_FILE) ? (readJsonFile(PHASE_5_PERF_FILE) as Record<string, unknown>) : {};
   const extra = Object.fromEntries(Object.entries(values).filter(([k]) => !(k in budgets)));
   before[test] = { recordedAt: new Date().toISOString(), metrics: rows, measured: extra };
-  writeFileSync(PHASE_5_PERF_FILE, JSON.stringify(before, null, 2) + "\n");
+  writeArtifactJson(PHASE_5_PERF_FILE, before);
   for (const [metric, row] of Object.entries(rows)) {
     expect.soft(row.value, `${test}.${metric} = ${row.value} over budget ≤ ${row.budget}`).toBeLessThanOrEqual(row.budget);
   }
