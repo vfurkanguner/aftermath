@@ -1,4 +1,11 @@
-import type { Account, AccountInvalidReason, AccountStatus, LinkState } from "@aftermath/contracts";
+import type {
+  Account,
+  AccountInvalidReason,
+  AccountMcpShare,
+  AccountStatus,
+  LinkState,
+  McpShareReason,
+} from "@aftermath/contracts";
 import { memo, useState } from "react";
 import { type CallResult, call } from "@/data/connection";
 import { openAccountTerminal } from "@/dock/panel-openers";
@@ -29,6 +36,23 @@ export const INVALID_COPY: Readonly<Record<AccountInvalidReason, string>> = {
   kind: "That account is not for this agent.",
   removed: "This account was removed.",
   "in-use": "This account is in use and cannot be changed that way.",
+};
+/** Why the default account's MCP servers are not shared (spec §11.9), after "MCP servers not shared: ". */
+export const MCP_SHARE_REASON_COPY: Readonly<Record<McpShareReason, string>> = {
+  missing: "~/.claude.json not found",
+  unreadable: "~/.claude.json couldn't be read",
+  "too-large": "~/.claude.json is too large",
+  "invalid-json": "~/.claude.json isn't valid JSON",
+  "not-object": "~/.claude.json has an unexpected shape",
+  "no-servers": "No MCP servers in ~/.claude.json",
+};
+const MCP_NOT_SHARED_PREFIX = "MCP servers not shared: ";
+
+/** The line under a non-default account: counts and a reason, never a server's name or value. */
+const mcpShareCopy = (share: AccountMcpShare): string => {
+  if (share.reason !== null) return `${MCP_NOT_SHARED_PREFIX}${MCP_SHARE_REASON_COPY[share.reason]}`;
+  const uses = `Uses ${share.count} MCP servers from your default account`;
+  return share.dropped > 0 ? `${uses} · ${share.dropped} skipped` : uses;
 };
 const FAILED_COPY = "That did not work. Try again.";
 const CREDENTIAL_WARNING =
@@ -138,6 +162,17 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
       {account.credentialWarning ? (
         <div data-testid={`account-warning-${account.id}`} className="text-xs text-warn">
           {CREDENTIAL_WARNING}
+        </div>
+      ) : null}
+
+      {account.configDir !== null && account.mcpShare !== null ? (
+        <div
+          data-testid="account-mcp-share"
+          data-count={account.mcpShare.count}
+          data-reason={account.mcpShare.reason ?? undefined}
+          className="text-xs text-text-muted"
+        >
+          {mcpShareCopy(account.mcpShare)}
         </div>
       ) : null}
 

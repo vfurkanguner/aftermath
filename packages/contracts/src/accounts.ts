@@ -66,6 +66,25 @@ export const AccountLink = Schema.Struct({
 });
 export type AccountLink = typeof AccountLink.Type;
 
+/**
+ * Why the default account's user-scope MCP servers are not shared with another account (spec
+ * §11.9, R22): `~/.claude.json` is missing, unreadable (or not a regular file), over the size
+ * cap, not JSON, not a JSON object (or its `mcpServers` is not one), or holds no valid server.
+ */
+export const MCP_SHARE_REASONS = ["missing", "unreadable", "too-large", "invalid-json", "not-object", "no-servers"] as const;
+export type McpShareReason = (typeof MCP_SHARE_REASONS)[number];
+
+/** Counts and a reason tag only: never a server name, command, url or value. */
+export const AccountMcpShare = Schema.Struct({
+  /** Shared servers this account's turns get (after its own same-named servers win). */
+  count: Schema.Int,
+  /** Entries skipped: invalid, of type `sdk` or unknown, a prototype key, or over the cap. */
+  dropped: Schema.Int,
+  /** `null` while sharing works; else why nothing is shared. */
+  reason: Schema.NullOr(Schema.Literals(MCP_SHARE_REASONS)),
+});
+export type AccountMcpShare = typeof AccountMcpShare.Type;
+
 export const Account = Schema.Struct({
   id: Schema.String,
   kind: AccountKind,
@@ -81,6 +100,11 @@ export const Account = Schema.Struct({
   /** "Not this account's login": an init reported a credential source that is not the account's. */
   credentialWarning: Schema.Boolean,
   links: Schema.Array(AccountLink),
+  /**
+   * Shared MCP servers (§11.9): `null` on the default account, and on another account until its
+   * first turn resolved them (the last state is kept in memory, never stored).
+   */
+  mcpShare: Schema.NullOr(AccountMcpShare),
   isDefault: Schema.Boolean,
   createdAt: Schema.String,
 });

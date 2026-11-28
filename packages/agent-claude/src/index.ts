@@ -2,6 +2,7 @@ import {
   AgentError,
   CLAUDE_MODELS,
   DEFAULT_MODEL_ID,
+  type AccountContext,
   type AgentAdapter,
   type AgentEvent,
   type TurnAttachment,
@@ -63,6 +64,7 @@ export {
   isLoopbackTestApi,
   type TestApi,
 } from "./account-env.js";
+export { buildMcpOption, type SharedMcpServers } from "./mcp-option.js";
 export {
   SANDBOX_NETWORK,
   SANDBOX_UNAVAILABLE_MESSAGE,
@@ -321,6 +323,13 @@ export interface ClaudeAdapterOptions {
   readonly testApi?: TestApi;
   /** Where the turn's credential came from (the init frame), per turn. Never a stored event. */
   readonly onCredentialSource?: (signal: CredentialSource) => void;
+  /**
+   * The default account's shared MCP servers for another account's turn (spec §11.9), asked once
+   * per attempt before `query()`. Never called when `account.configDir === null` (the default
+   * account's turns get no `mcpServers` option). A rejection is logged by tag and the turn runs
+   * without them.
+   */
+  readonly sharedMcpServers?: (account: AccountContext) => Promise<Options["mcpServers"] | undefined>;
 }
 
 /**
@@ -365,6 +374,27 @@ interface TurnProcess {
 /** Logs a refused child-env key by NAME only (never its value). */
 const logEnvRefused = (key: string): void =>
   console.error(`[server] agent claude: child env refused (key ${key})`);
+
+type McpOption = Options["mcpServers"] | undefined;
+
+/**
+ * A non-default account's shared MCP servers (`undefined` for the default account, or without a
+ * provider). Never fails: a provider that throws or rejects is logged by the error's name only
+ * (never its message, which could carry a value) and the turn runs without them.
+ */
+const sharedMcpFor = (opts: ClaudeAdapterOptions, account: AccountContext): Effect.Effect<McpOption> => {
+  const provider = opts.sharedMcpServers;
+  if (account.configDir === null || provider === undefined) return Effect.succeed(undefined);
+  return Effect.promise(() =>
+    Promise.resolve()
+      .then(() => provider(account))
+      .catch((cause: unknown): McpOption => {
+        const name = cause instanceof Error ? cause.name : typeof cause;
+        console.error(`[server] agent claude: shared mcp skipped (${name})`);
+        return undefined;
+      }),
+  );
+};
 
 const makeTurnProcess = (opts: ClaudeAdapterOptions): TurnProcess => {
   let stderrTail = "";
@@ -450,7 +480,10 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
           return yield* Effect.fail(new AgentError({ message: "Nothing to send" }));
         }
         const images = yield* loadImages(ctx.input);
-        return runTurn(query, ctx, images);
+        // Asked on every attempt (the stale-resume retry is a new `startTurn`): an edit to
+        // `~/.claude.json` reaches the next attempt.
+        const mcpServers = yield* sharedMcpFor(opts, ctx.account);
+        return runTurn(query, ctx, images, mcpServers);
       }),
     );
 
@@ -458,6 +491,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
     query: QueryFn,
     ctx: TurnContext,
     images: ReadonlyArray<LoadedImage>,
+    mcpServers: McpOption,
   ): Stream.Stream<AgentEvent, AgentError> =>
     Stream.suspend(() => {
       // The fake-API tier never runs the default account: without CLAUDE_CONFIG_DIR the CLI's
@@ -512,6 +546,9 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         // one only for its own spawn), and no `--await-initialize` on a resume (the SDK gates it on
         // its own spawn); the resume probe (phase-8-packaged-agent-spawn) covers a resume's behaviour.
         spawnClaudeCodeProcess: child.spawn,
+        // Non-default accounts only: the default account's shared user-scope servers, the
+        // account's own same-named ones already dropped (R23). Becomes `--mcp-config` (R24).
+        ...(mcpServers === undefined ? {} : { mcpServers }),
       };
 
       let markEnded: () => void = () => {};
@@ -651,11 +688,14 @@ export interface ReplayedOptions {
   readonly sandbox: Options["sandbox"] | undefined;
   readonly env: Options["env"] | undefined;
   readonly settingSources: Options["settingSources"] | undefined;
+  readonly mcpServers: Options["mcpServers"] | undefined;
 }
 
 export interface ReplayOptions {
   /** Forwarded to the replay adapter (`ClaudeAdapterOptions.onCredentialSource`). */
   readonly onCredentialSource?: (signal: CredentialSource) => void;
+  /** Forwarded to the replay adapter (`ClaudeAdapterOptions.sharedMcpServers`). */
+  readonly sharedMcpServers?: ClaudeAdapterOptions["sharedMcpServers"];
 }
 
 /** Yields between replayed frames, so a Stop can land mid-turn as it would on a live stream. */
@@ -681,7 +721,12 @@ export const replaySdkFrames = (
     const signal = options?.abortController?.signal;
     const played =
       typeof frames === "function"
-        ? frames({ sandbox: options?.sandbox, env: options?.env, settingSources: options?.settingSources })
+        ? frames({
+            sandbox: options?.sandbox,
+            env: options?.env,
+            settingSources: options?.settingSources,
+            mcpServers: options?.mcpServers,
+          })
         : frames;
     async function* replay(): AsyncGenerator<SDKMessage, void> {
       for (const frame of played) {
@@ -701,5 +746,8 @@ export const replaySdkFrames = (
     ...(replayOpts.onCredentialSource === undefined
       ? {}
       : { onCredentialSource: replayOpts.onCredentialSource }),
+    ...(replayOpts.sharedMcpServers === undefined
+      ? {}
+      : { sharedMcpServers: replayOpts.sharedMcpServers }),
   }).startTurn(ctx);
 };

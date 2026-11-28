@@ -12,6 +12,7 @@ import {
   AccountInvalid,
   type AccountKind,
   type AccountLink,
+  type AccountMcpShare,
   AccountNotFound,
   type AccountStatus,
   type AccountTerminalAction,
@@ -200,6 +201,11 @@ export const accountServiceLayer = (
         if (Option.isSome(stored)) defaults.set(kind, stored.value);
       }
       const links = new Map<string, ReadonlyArray<AccountLink>>();
+      /**
+       * Each non-default account's last shared-MCP state (spec §11.9), as its latest turn
+       * resolved it: memory only, never stored; counts and a reason tag, never a value.
+       */
+      const mcpShares = new Map<string, AccountMcpShare>();
 
       const isLive = (row: AccountRow | undefined): row is AccountRow => row !== undefined && row.removedAt === null;
 
@@ -225,6 +231,7 @@ export const accountServiceLayer = (
         statusAt: row.statusAt,
         credentialWarning: row.credentialWarning,
         links: links.get(row.id) ?? [],
+        mcpShare: row.configDir === null ? null : (mcpShares.get(row.id) ?? null),
         isDefault: defaultIdOf(row.kind) === row.id,
         createdAt: row.createdAt,
       });
@@ -571,6 +578,24 @@ export const accountServiceLayer = (
           const account = { id: row.id, kind: row.kind, configDir: row.configDir };
           return { account, command: authCommand(account, action, registry.get(row.kind).accountRecipe, config) };
         });
+
+      // A turn's shared-MCP state: a `WatchAccounts` frame only when it changed (a turn reports
+      // on every attempt). Never for the default account, which never resolves it.
+      registry.onMcpShare((accountId, share) => {
+        const row = rows.get(accountId);
+        if (!isLive(row) || row.configDir === null) return;
+        const last = mcpShares.get(accountId);
+        if (
+          last !== undefined &&
+          last.count === share.count &&
+          last.dropped === share.dropped &&
+          last.reason === share.reason
+        ) {
+          return;
+        }
+        mcpShares.set(accountId, share);
+        Effect.runFork(Effect.suspend(() => PubSub.publish(hub, liveList())));
+      });
 
       // Boot: the link states once, so the first reads are complete.
       yield* refreshLinks();

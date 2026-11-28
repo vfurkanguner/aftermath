@@ -176,8 +176,11 @@ export const Fixture = Schema.Struct({
   /**
    * Phase 9 (spec R9 tier a): the turn runs the Claude adapter's real option code through the SDK
    * replay with a capturing `query()`, and replies with one text, `OPTIONS ` + JSON of
-   * `{ sandbox, envKeys, configDir, settingSources }` as the adapter built them (`envKeys`: the
-   * sorted `CLAUDE_*`/`ANTHROPIC_*` env key names only, never a value). Wins over `steps`.
+   * `{ sandbox, envKeys, configDir, settingSources, pathDirs, mcp }` as the adapter built them
+   * (`envKeys`: the sorted `CLAUDE_*`/`ANTHROPIC_*` env key names only, never a value; `mcp`:
+   * `null` without an `mcpServers` option, else `{ names, digest }`, the sorted server names and
+   * the SHA-256 hex of the option's canonical JSON, keys sorted recursively, never a value, R24).
+   * Wins over `steps`.
    */
   echoOptions: Schema.optionalKey(Schema.Boolean),
   /**

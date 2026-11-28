@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { FailWith, FailWithError } from "./fixture.js";
 
 /**
@@ -11,6 +12,8 @@ export interface EchoOptionsView {
   readonly sandbox: unknown;
   readonly env: Readonly<Record<string, string | undefined>> | undefined;
   readonly settingSources: unknown;
+  /** The SDK `mcpServers` option (shared MCP servers, spec §11.9); echoed as names + digest only. */
+  readonly mcpServers: Readonly<Record<string, unknown>> | undefined;
 }
 
 /** The prefix of an echo turn's one reply. */
@@ -122,6 +125,34 @@ export const failWithFrames = (failWith: FailWith, sessionId: string, turnId: st
   return [initFrame(sessionId, turnId, "ANTHROPIC_API_KEY"), retry(1), retry(2), ...tail];
 };
 
+/** JSON with every object's keys sorted, recursively (arrays keep their order). */
+const canonicalJson = (value: unknown): string => {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (typeof value === "object" && value !== null) {
+    const obj = value as Record<string, unknown>;
+    const parts = Object.keys(obj)
+      .filter((key) => obj[key] !== undefined)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(obj[key])}`);
+    return `{${parts.join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+};
+
+/**
+ * R24: the `mcpServers` option as its sorted names and the SHA-256 hex of its canonical JSON,
+ * never a command, arg, env, url or header value. `null` when the option is absent.
+ */
+const mcpView = (
+  mcpServers: EchoOptionsView["mcpServers"],
+): { readonly names: ReadonlyArray<string>; readonly digest: string } | null =>
+  mcpServers === undefined
+    ? null
+    : {
+        names: Object.keys(mcpServers).sort(),
+        digest: createHash("sha256").update(canonicalJson(mcpServers)).digest("hex"),
+      };
+
 /** The echo reply's JSON, from the options object the adapter handed `query()`. */
 export const echoOptionsText = (options: EchoOptionsView): string => {
   const env = options.env ?? {};
@@ -134,6 +165,7 @@ export const echoOptionsText = (options: EchoOptionsView): string => {
     settingSources: options.settingSources ?? null,
     // The child's PATH dirs (not a credential): proves the login-shell PATH reaches the child.
     pathDirs: (env.PATH ?? "").split(":").filter((dir) => dir !== ""),
+    mcp: mcpView(options.mcpServers),
   })}`;
 };
 

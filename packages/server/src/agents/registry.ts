@@ -1,4 +1,6 @@
+import { homedir } from "node:os";
 import {
+  buildMcpOption,
   claudeAccountRecipe,
   isLoopbackTestApi,
   makeClaudeAdapter,
@@ -7,8 +9,15 @@ import {
   type TestApi,
 } from "@aftermath/agent-claude";
 import { makeScriptedAdapter } from "@aftermath/agent-scripted";
-import type { AgentAdapter, AgentId, AgentInfo } from "@aftermath/contracts";
+import type {
+  AccountContext,
+  AccountMcpShare,
+  AgentAdapter,
+  AgentId,
+  AgentInfo,
+} from "@aftermath/contracts";
 import { Context, Effect, Layer } from "effect";
+import { ownMcpNames, resolveSharedMcp } from "../accounts/mcp-share.js";
 import { agentChildHooks } from "./agent-pids.js";
 
 /** At most this many turns' credential sources wait to be taken (oldest dropped first). */
@@ -31,6 +40,12 @@ export class AgentRegistry extends Context.Service<
      * that failed before init, scripted steps).
      */
     readonly takeCredentialWarning: (turnId: string) => boolean | undefined;
+    /**
+     * Where each non-default account's shared-MCP state goes after its turn resolved it (spec
+     * §11.9): counts and a reason tag only. One listener (the account service, which is built on
+     * top of this registry and so cannot be one of its dependencies); a later call replaces it.
+     */
+    readonly onMcpShare: (listener: (accountId: string, share: AccountMcpShare) => void) => void;
   }
 >()("aftermath/AgentRegistry") {}
 
@@ -63,19 +78,40 @@ export const agentRegistryLayer = (
       // Only a loopback URL turns the mode on; anything else is ignored (said so, never the URL).
       const testApi =
         opts.testApi !== undefined && isLoopbackTestApi(opts.testApi) ? opts.testApi : undefined;
+      let mcpShareListener: ((accountId: string, share: AccountMcpShare) => void) | undefined;
+      // A non-default account's turn only (the adapter never asks for the default account): the
+      // default account's `~/.claude.json` servers, minus the names this account defines itself
+      // (the precedence probe found the option beating the account's own server).
+      const sharedMcpServers = async (account: AccountContext) => {
+        if (account.configDir === null) return undefined;
+        const shared = await resolveSharedMcp(homedir());
+        const own = shared.count === 0 ? null : await ownMcpNames(account.configDir);
+        const option = buildMcpOption(shared, own);
+        try {
+          mcpShareListener?.(account.id, {
+            count: option === undefined ? 0 : Object.keys(option).length,
+            dropped: shared.dropped,
+            reason: shared.reason,
+          });
+        } catch {
+          // A failing report never fails the turn.
+        }
+        return option;
+      };
       if (opts.testApi !== undefined && testApi === undefined) {
         console.error("[server] agent claude: test api ignored (not loopback)");
       }
       const claude =
         testApi !== undefined
-          ? makeClaudeAdapter({ ...agentChildHooks, testApi, onCredentialSource })
+          ? makeClaudeAdapter({ ...agentChildHooks, testApi, onCredentialSource, sharedMcpServers })
           : scriptedAgentDir === undefined
             ? // Every `claude` child goes into `<dataDir>/agent-pids` (opened and swept at boot).
-              makeClaudeAdapter({ ...agentChildHooks, onCredentialSource })
+              makeClaudeAdapter({ ...agentChildHooks, onCredentialSource, sharedMcpServers })
             : // E2E only: SDK-frame fixtures replay raw SDK messages through the Claude mapping;
               // `echoOptions` runs the adapter's real option code with a capturing `query()`.
               makeScriptedAdapter(scriptedAgentDir, {
-                sdkReplay: (ctx, frames) => replaySdkFrames(ctx, frames, { onCredentialSource }),
+                sdkReplay: (ctx, frames) =>
+                  replaySdkFrames(ctx, frames, { onCredentialSource, sharedMcpServers }),
                 accountRecipe: claudeAccountRecipe,
               });
       const mode =
@@ -90,6 +126,9 @@ export const agentRegistryLayer = (
           const warning = warnings.get(turnId);
           warnings.delete(turnId);
           return warning;
+        },
+        onMcpShare: (listener) => {
+          mcpShareListener = listener;
         },
       });
     }),
