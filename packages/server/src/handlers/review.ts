@@ -1,4 +1,6 @@
 import { DiffFailed, ReviewRpcs } from "@aftermath/contracts";
+import { lstat, stat } from "node:fs/promises";
+import { join } from "node:path";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { sweepStaleDiffTemps, workingTreeDiff } from "../git/diff.js";
@@ -10,8 +12,29 @@ import { dbBoundary } from "./chat.js";
  * R9-8: the diff runs git in the thread's workdir; a workdir whose `.git` links are not in their
  * checked shape (a planted redirect) is refused before any git command.
  */
-const checkedWorkdir = <A extends { readonly workdir: string }>(spec: A) =>
+const checkedWorkdir = <A extends { readonly workdir: string }>(spec: A): Effect.Effect<A, DiffFailed> =>
   workdirGitCheck(spec.workdir).ok ? Effect.succeed(spec) : Effect.fail(new DiffFailed({ reason: "unsupported-repo" }));
+
+/**
+ * A workdir with no `.git` at all is not a planted redirect, it is no repository: it shows as
+ * `no-git` (or `missing` when the folder itself is gone), as before R9-8, and no git command runs
+ * there (git would otherwise search the folder's parents for a repository). Anything else goes
+ * through the R9-8 check and the diff. `null` means "not decided here".
+ */
+const NO_ENTRY = "ENOENT";
+const withoutRepo = (workdir: string): Effect.Effect<{ readonly state: "no-git" | "missing" } | null> =>
+  Effect.promise(async () => {
+    const isDir = await stat(workdir).then(
+      (s) => s.isDirectory(),
+      () => false,
+    );
+    if (!isDir) return { state: "missing" as const };
+    const absent = await lstat(join(workdir, ".git")).then(
+      () => false,
+      (error: unknown) => (error as { code?: unknown } | null)?.code === NO_ENTRY,
+    );
+    return absent ? { state: "no-git" as const } : null;
+  });
 
 export const reviewHandlersLayer = ReviewRpcs.toLayer(
   Effect.gen(function* () {
@@ -22,15 +45,25 @@ export const reviewHandlersLayer = ReviewRpcs.toLayer(
     return {
       GetDiffSummary: ({ threadId }: { threadId: string }) =>
         diffBaseFor(threadId).pipe(
-          Effect.flatMap(checkedWorkdir),
-          Effect.flatMap(({ workdir, base }) => workingTreeDiff(workdir, base, "summary")),
+          Effect.flatMap((spec) =>
+            Effect.flatMap(withoutRepo(spec.workdir), (early) =>
+              early !== null
+                ? Effect.succeed(early)
+                : checkedWorkdir(spec).pipe(Effect.flatMap(({ workdir, base }) => workingTreeDiff(workdir, base, "summary"))),
+            ),
+          ),
           withSql,
           dbBoundary("GetDiffSummary"),
         ),
       GetDiff: ({ threadId, paths }: { threadId: string; paths?: readonly string[] }) =>
         diffBaseFor(threadId).pipe(
-          Effect.flatMap(checkedWorkdir),
-          Effect.flatMap(({ workdir, base }) => workingTreeDiff(workdir, base, "full", paths)),
+          Effect.flatMap((spec) =>
+            Effect.flatMap(withoutRepo(spec.workdir), (early) =>
+              early !== null
+                ? Effect.succeed(early)
+                : checkedWorkdir(spec).pipe(Effect.flatMap(({ workdir, base }) => workingTreeDiff(workdir, base, "full", paths))),
+            ),
+          ),
           withSql,
           dbBoundary("GetDiff"),
         ),
