@@ -116,29 +116,79 @@ const resolve = async (): Promise<Found | null> => {
   return fallback;
 };
 
+/**
+ * One deadline over the whole resolution (login shell plus every probe): past it the result
+ * counts as a failure, logged and retried later, so no caller waits on a stuck shell for long.
+ */
+const RESOLVE_DEADLINE_MS = 10_000;
+/** A failed or empty resolution is retried by the next git call after this long. */
+const RETRY_AFTER_MS = 30_000;
+
 let resolving: Promise<string> | undefined;
+/** When the memoised resolution came back with no git (`NO_GIT`); undefined while it holds one. */
+let failedAt: number | undefined;
+
+const withDeadline = <A>(promise: Promise<A>, ms: number, onTimeout: A): Promise<A> =>
+  new Promise((done) => {
+    const timer = setTimeout(() => done(onTimeout), ms);
+    timer.unref();
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        done(value);
+      },
+      () => {
+        clearTimeout(timer);
+        done(onTimeout);
+      },
+    );
+  });
+
+type Outcome = Found | "none" | "failed";
+
+const resolveOnce = (): Promise<string> =>
+  withDeadline<Outcome>(
+    resolve().then((found) => found ?? "none"),
+    RESOLVE_DEADLINE_MS,
+    "failed",
+  ).then((outcome) => {
+    if (outcome === "none" || outcome === "failed") {
+      // No path and no output: only whether the search found nothing or did not finish.
+      console.error(
+        outcome === "none"
+          ? "[server] git: none"
+          : "[server] git: none (resolution failed or timed out; will retry)",
+      );
+      failedAt = Date.now();
+      return NO_GIT;
+    }
+    failedAt = undefined;
+    const [major, minor] = outcome.version;
+    const worktrees = versionAtLeast(outcome.version, WORKTREE_MIN) ? "yes" : "no";
+    console.error(`[server] git: ${major}.${minor} (worktrees: ${worktrees})`);
+    return outcome.path;
+  });
 
 /**
- * Starts the one resolution (boot calls it once; later calls share it) and resolves to the
- * absolute git path, or to a path that does not exist when there is no usable git. Logs the
- * version and worktree support, never the path.
+ * Starts the resolution (boot calls it once; later calls share it) and resolves to the absolute
+ * git path, or to a path that does not exist when there is no usable git. A resolution that found
+ * none, failed or timed out is retried by a call made `RETRY_AFTER_MS` later (a git installed,
+ * or a slow login shell at boot). Logs the version and worktree support, never the path.
  */
 export const resolveGitBinary = (): Promise<string> => {
-  resolving ??= resolve().then(
-    (found) => {
-      if (found === null) {
-        console.error("[server] git: none");
-        return NO_GIT;
-      }
-      const [major, minor] = found.version;
-      const worktrees = versionAtLeast(found.version, WORKTREE_MIN) ? "yes" : "no";
-      console.error(`[server] git: ${major}.${minor} (worktrees: ${worktrees})`);
-      return found.path;
-    },
-    () => NO_GIT,
-  );
+  if (resolving === undefined || (failedAt !== undefined && Date.now() - failedAt >= RETRY_AFTER_MS)) {
+    failedAt = undefined;
+    resolving = resolveOnce();
+  }
   return resolving;
 };
+
+/**
+ * The resolved git, or null when it is not known within `ms` (the caller then answers as for no
+ * git). Lets a caller with its own budget (a panel header) never wait on resolution beyond it.
+ */
+export const resolveGitBinaryWithin = (ms: number): Promise<string | null> =>
+  withDeadline<string | null>(resolveGitBinary(), ms, null);
 
 /** The resolved git path for Effect-based callers. */
 export const gitBinary: Effect.Effect<string> = Effect.promise(resolveGitBinary);

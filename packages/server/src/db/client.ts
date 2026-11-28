@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { DB_FILE } from "@aftermath/contracts";
 import { SqliteClient, SqliteMigrator } from "@effect/sql-sqlite-node";
 import { Effect, Layer } from "effect";
 import { Migrator, SqlClient } from "effect/sql";
@@ -6,7 +7,7 @@ import type { SqlError } from "effect/sql/SqlError";
 import { ServerStartError } from "../config.js";
 import { migrations } from "./migrations.js";
 
-export const DB_FILE = "aftermath.db";
+export { DB_FILE };
 /**
  * After a checkpoint the WAL file is cut back to at most this many bytes. Without it the `-wal`
  * file keeps its largest size ever (a seeding or upgrade burst) for the life of the database.

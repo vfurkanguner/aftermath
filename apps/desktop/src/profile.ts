@@ -1,7 +1,7 @@
-import { existsSync, readFileSync, renameSync } from "node:fs";
+import { existsSync, readFileSync, readlinkSync, realpathSync, renameSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import type { Profile } from "@aftermath/contracts";
+import { canonicalDir, DB_FILE, PROFILE_MARKER, type Profile } from "@aftermath/contracts";
 import { app } from "electron";
 
 /** The packaged app's data dir under `~/Library/Application Support` (spec §7.3). */
@@ -13,10 +13,16 @@ export const ELECTRON_PROFILE_DIR = "electron";
 
 const DATA_DIR_ENV = "AFTERMATH_DATA_DIR";
 const CRASH_DUMPS_DIR = "Crashpad";
-/** Must match the server's `PROFILE_MARKER` and `DB_FILE`. */
-const PROFILE_MARKER = ".aftermath-profile";
-const DB_FILE = "aftermath.db";
 const DEV_PROFILE: Profile = "dev";
+const PACKAGED_PROFILE: Profile = "packaged";
+const EXIT_REFUSED = 1;
+const PATHS = {
+  resolve: path.resolve,
+  dirname: path.dirname,
+  join: path.join,
+  realpath: (p: string) => realpathSync.native(p),
+  readlink: (p: string) => readlinkSync(p),
+};
 /** A racing launch already moved it, or something now sits at the destination. */
 const RACE_ERRNOS = new Set(["EEXIST", "ENOENT", "ENOTEMPTY"]);
 
@@ -68,6 +74,32 @@ export const adoptLegacyDevDir = (home: string): "moved" | "kept" | "none" => {
   return outcome;
 };
 
+/** The marker's profile, or undefined when there is none or it cannot be read. */
+const markerOf = (dir: string): string | undefined => {
+  try {
+    return readFileSync(path.join(dir, PROFILE_MARKER), "utf8").trim();
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Why a dev build must not use `dataDir`, or undefined when it may: the installed app's own
+ * folder (however spelled: symlink, case, `..`), claimed or not yet, or any folder the
+ * installed app has marked. Using either would put dev's Electron profile and single-instance
+ * lock there and could mark and migrate the app's database.
+ */
+const devRefusal = (dataDir: string, home: string): string | undefined => {
+  const packagedDir = path.join(applicationSupport(home), DATA_DIR_NAME);
+  if (canonicalDir(dataDir, PATHS) === canonicalDir(packagedDir, PATHS)) {
+    return "the data dir is the installed Aftermath app's folder";
+  }
+  if (markerOf(dataDir) === PACKAGED_PROFILE) {
+    return "the data dir belongs to the installed Aftermath app";
+  }
+  return undefined;
+};
+
 /**
  * Picks the profile and data dir, then points every Electron path into it. Called once at the
  * top of `main.ts`, before the single-instance lock and before anything can make Electron
@@ -75,7 +107,8 @@ export const adoptLegacyDevDir = (home: string): "moved" | "kept" | "none" => {
  *
  * Packaged: `~/Library/Application Support/Aftermath`, always; `AFTERMATH_DATA_DIR` is ignored
  * (`homedir()` reads `HOME`, which is how the E2E isolates the packaged app).
- * Dev: `AFTERMATH_DATA_DIR`, else `Aftermath Dev` (adopting the old dev data first).
+ * Dev: `AFTERMATH_DATA_DIR`, else `Aftermath Dev` (adopting the old dev data first); the
+ * installed app's folder, or any folder it marked, is refused before anything is written.
  */
 export const resolveProfile = (): { profile: Profile; dataDir: string } => {
   const home = homedir();
@@ -92,6 +125,13 @@ export const resolveProfile = (): { profile: Profile; dataDir: string } => {
     } else {
       adoptLegacyDevDir(home);
       dataDir = path.join(applicationSupport(home), DEV_DATA_DIR_NAME);
+    }
+    const refusal = devRefusal(dataDir, home);
+    if (refusal !== undefined) {
+      // Before any setPath or the single-instance lock: nothing is created anywhere. A window
+      // would need an Electron profile somewhere, so the refusal is a log line and an exit.
+      console.error(`[desktop] dev data dir refused: ${refusal}; set AFTERMATH_DATA_DIR elsewhere`);
+      process.exit(EXIT_REFUSED);
     }
   }
   const electronDir = path.join(dataDir, ELECTRON_PROFILE_DIR);

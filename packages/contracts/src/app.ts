@@ -44,6 +44,51 @@ export type SERVER_READY = typeof SERVER_READY.Type;
  */
 export const PROFILES = ["packaged", "dev"] as const;
 export type Profile = (typeof PROFILES)[number];
+/** In a data dir: names the profile that owns it; its whole content is one of `PROFILES`. */
+export const PROFILE_MARKER = ".aftermath-profile";
+/** In a data dir: the SQLite database. */
+export const DB_FILE = "aftermath.db";
+/**
+ * The canonical spelling of `p` for "is this the same folder" checks: the deepest existing
+ * ancestor goes through `realpath` (symlinks, `..`), the rest is appended, and the result is
+ * lower-cased because APFS is case-insensitive by default. Callers pass node's path functions
+ * and `realpathSync.native`, so this module stays free of node imports (the web bundle reads it).
+ */
+/** Symlinks followed by `canonicalDir` before it gives up on a loop. */
+const MAX_LINK_HOPS = 40;
+export const canonicalDir = (
+  p: string,
+  fs: {
+    readonly resolve: (...parts: string[]) => string;
+    readonly dirname: (p: string) => string;
+    readonly join: (...parts: string[]) => string;
+    readonly realpath: (p: string) => string;
+    /** A symlink's target, or throws; follows a dangling link to where it points. */
+    readonly readlink: (p: string) => string;
+  },
+): string => {
+  let head = fs.resolve(p);
+  const tail: string[] = [];
+  for (let hops = 0; ; ) {
+    try {
+      return fs.join(fs.realpath(head), ...tail.reverse()).toLowerCase();
+    } catch {
+      if (hops < MAX_LINK_HOPS) {
+        try {
+          head = fs.resolve(fs.dirname(head), fs.readlink(head));
+          hops++;
+          continue;
+        } catch {
+          // Not a symlink: walk up.
+        }
+      }
+      const parent = fs.dirname(head);
+      if (parent === head) return fs.resolve(p).toLowerCase();
+      tail.push(head.slice(parent.length).replace(/^[\\/]+/, ""));
+      head = parent;
+    }
+  }
+};
 
 /**
  * First message the desktop main sends a utilityProcess server over `parentPort`.

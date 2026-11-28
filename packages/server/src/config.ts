@@ -1,7 +1,21 @@
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
-import { DIAGNOSTICS_ENV, PROFILES, type Profile } from "@aftermath/contracts";
+import { dirname, join, resolve } from "node:path";
+import {
+  canonicalDir,
+  DIAGNOSTICS_ENV,
+  PROFILE_MARKER,
+  PROFILES,
+  type Profile,
+} from "@aftermath/contracts";
 import { Data, Effect } from "effect";
 
 /**
@@ -19,8 +33,8 @@ const APPLICATION_SUPPORT = join(homedir(), "Library", "Application Support");
 export const DEFAULT_DATA_DIR = join(APPLICATION_SUPPORT, "Aftermath");
 /** A dev server's default when neither the desktop nor `AFTERMATH_DATA_DIR` names one. */
 export const DEV_DEFAULT_DATA_DIR = join(APPLICATION_SUPPORT, "Aftermath Dev");
-/** Names the profile a data dir belongs to; its whole content is one of `PROFILES`. */
-export const PROFILE_MARKER = ".aftermath-profile";
+/** Names the profile a data dir belongs to (shared with the desktop through contracts). */
+export { PROFILE_MARKER };
 export const MARKER_MODE = 0o600;
 export const DATA_DIR_MODE = 0o700;
 /**
@@ -172,6 +186,12 @@ const judge = (dir: string, profile: Profile, attempt: number): string | undefin
  */
 export const checkDataDir = (dir: string, profile: Profile): Effect.Effect<void, ServerStartError> =>
   Effect.gen(function* () {
+    // A dev server never touches the installed app's folder, even before the installed app has
+    // marked it (it would write a `dev` marker and migrate, locking the app out). Nothing is
+    // created or written before this check.
+    if (profile === "dev" && isPackagedDataDir(dir)) {
+      return yield* Effect.fail(new ServerStartError({ message: DATA_DIR_FOREIGN.packaged }));
+    }
     yield* Effect.try({
       try: () => mkdirSync(dir, { recursive: true, mode: DATA_DIR_MODE }),
       catch: (cause) => new ServerStartError({ message: DATA_DIR_CREATE_FAILED, cause }),
@@ -181,7 +201,26 @@ export const checkDataDir = (dir: string, profile: Profile): Effect.Effect<void,
       catch: (cause) => new ServerStartError({ message: DATA_DIR_MARKER_UNREADABLE, cause }),
     });
     if (refusal !== undefined) return yield* Effect.fail(new ServerStartError({ message: refusal }));
+    // `mode` applies only to a dir mkdir creates: an existing (or adopted legacy) dir is tightened
+    // here. Best effort: a dir the owner cannot chmod still works.
+    try {
+      chmodSync(dir, DATA_DIR_MODE);
+    } catch {
+      // Not ours to fix.
+    }
   });
+
+const PATHS = {
+  resolve,
+  dirname,
+  join,
+  realpath: (p: string) => realpathSync.native(p),
+  readlink: (p: string) => readlinkSync(p),
+};
+
+/** Whether `dir` is the installed app's data dir, however it is spelled (symlink, case, `..`). */
+export const isPackagedDataDir = (dir: string): boolean =>
+  canonicalDir(dir, PATHS) === canonicalDir(DEFAULT_DATA_DIR, PATHS);
 
 /** `AFTERMATH_TEST_REMOVE_TIMEOUT_MS`: a positive integer, and only beside the scripted agent. */
 const testRemoveTimeout = (env: NodeJS.ProcessEnv): number | undefined => {

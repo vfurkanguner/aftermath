@@ -3,7 +3,7 @@ import { realpath, stat } from "node:fs";
 import { promisify } from "node:util";
 import { NotGitRepo, type ProjectHead } from "@aftermath/contracts";
 import { Effect } from "effect";
-import { resolveGitBinary } from "../git/binary.js";
+import { resolveGitBinaryWithin } from "../git/binary.js";
 
 const GIT_TIMEOUT_MS = 10_000;
 /** The native realpath: canonical casing, the same spelling the approval gate compares against. */
@@ -11,7 +11,9 @@ const realpathNative = promisify(realpath.native);
 
 /** The work tree's top-level folder, or null when `dir` is not inside a work tree. */
 const topLevel = async (dir: string): Promise<string | null> => {
-  const git = await resolveGitBinary();
+  // Waiting for the git lookup comes out of the same budget as the call itself.
+  const git = await resolveGitBinaryWithin(GIT_TIMEOUT_MS);
+  if (git === null) return null;
   return new Promise((resolve) => {
     // execFile: no shell, the path is a single argv entry.
     execFile(
@@ -50,16 +52,22 @@ export const gitRoot = (path: string): Effect.Effect<string, NotGitRepo> =>
 const statNative = promisify(stat);
 /** A panel header must not wait on a hung git: a timeout reads as "no git". */
 const HEAD_TIMEOUT_MS = 3_000;
+/** What a header call keeps for git itself when the lookup ate nearly all of its budget. */
+const MIN_LEFT_MS = 250;
 const HEAD_MAX_BYTES = 4096;
 
 /** Trimmed stdout of one git command, or null on failure or empty output. */
 const gitLine = async (dir: string, args: readonly string[]): Promise<string | null> => {
-  const git = await resolveGitBinary();
+  // A header never waits on the git lookup beyond its own budget: unknown reads as "no git".
+  const startedAt = Date.now();
+  const git = await resolveGitBinaryWithin(HEAD_TIMEOUT_MS);
+  if (git === null) return null;
+  const timeout = Math.max(MIN_LEFT_MS, HEAD_TIMEOUT_MS - (Date.now() - startedAt));
   return new Promise((resolve) => {
     execFile(
       git,
       ["-C", dir, ...args],
-      { cwd: dir, timeout: HEAD_TIMEOUT_MS, maxBuffer: HEAD_MAX_BYTES, windowsHide: true },
+      { cwd: dir, timeout, maxBuffer: HEAD_MAX_BYTES, windowsHide: true },
       (error, stdout) => {
         const line = String(stdout).trim();
         resolve(error === null && line !== "" ? line : null);
