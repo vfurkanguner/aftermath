@@ -86,10 +86,12 @@ const REFUSED_SOURCE = [
   /^\s*(click|links?)\b/im,
   /\$link\s*=/i,
   /<\s*img\b/i,
-  /url\s*\(/i,
-  /image-set\s*\(/i,
-  /cross-fade\s*\(/i,
-  /(?<![\w-])image\s*\(/i,
+  // CSS function tokens: no whitespace before "(" (a space makes it not a function), so a label
+  // like "Upload image (png)" renders; escapes are refused by the backslash rule below.
+  /url\(/i,
+  /image-set\(/i,
+  /cross-fade\(/i,
+  /(?<![\w-])image\(/i,
   /@import/i,
   /%%\s*\{/,
   /^\s*---\s*$/m,
@@ -155,7 +157,7 @@ const HREF_ATTRS = new Set(["href", "xlink:href", "src", "srcset", "action", "fo
 const EXTERNAL_URL = /url\(\s*(?!['"]?\s*#)[^)]*\)/gi;
 const IMPORT_RULE = /@import[^;]*;?/gi;
 /** CSS functions that fetch an image without a literal `url(`; renamed so the value is invalid. */
-const FETCHING_FN = /(?:-webkit-)?image-set\s*\(|cross-fade\s*\(|(?<![\w-])image\s*\(/gi;
+const FETCHING_FN = /(?:-webkit-)?image-set\(|cross-fade\(|(?<![\w-])image\(/gi;
 /** A CSS rule containing a backslash (an escape can spell url() or image-set()). */
 const ESCAPED_RULE = /[^{}]*\{[^{}]*\\[^{}]*\}/g;
 
