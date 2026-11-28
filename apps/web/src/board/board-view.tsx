@@ -412,7 +412,12 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
         if (id === null) return undefined;
         // Runs before the board's own handler: the same computation it is about to make.
         const next = computeDrop(projectId, event, id, getDropIndicator(projectId));
-        return next === null ? undefined : `${titleOf(id)} will go to ${at(next.column, next.index, id)}.`;
+        if (next === null) return undefined;
+        // Still the card's own starting slot (the first dragover fires with the dragstart): say
+        // nothing, so "Picked up …" is not overwritten.
+        const from = drag.current?.from ?? shownPosition(projectId, id);
+        if (from !== null && from.column === next.column && from.index === next.index) return undefined;
+        return `${titleOf(id)} will go to ${at(next.column, next.index, id)}.`;
       },
       dragend: (event: DragEndEvent) => {
         const id = sourceId(event);
