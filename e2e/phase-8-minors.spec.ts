@@ -539,7 +539,7 @@ async function crossSwitch(t: string, reshow: boolean): Promise<void> {
     VIRTUALIZE_SWITCH_LONG_TASK_MAX_MS: probe.longTaskMaxMs,
     VIRTUALIZE_SWITCH_SCROLL_JUMP_PX: probe.flipFrameShiftPx,
     VIRTUALIZE_SWITCH_FINISHED_REMOUNTS: probe.finishedRemounts,
-    VIRTUALIZE_SWITCH_FLIP_NEWLY_RENDERED_TURNS: probe.newlyRenderedAtFlip,
+    [`VIRTUALIZE_SWITCH_FLIP_NEWLY_RENDERED_TURNS${reshow ? "_AFTER_RESHOW" : ""}`]: probe.newlyRenderedAtFlip,
   };
   // Measured, not budgeted: the follow of the stream's own growth after the flip, how many turns
   // the flip mounted, and the running turn's node identity (see the note below).
@@ -597,7 +597,12 @@ const GUARD_FIXTURE = "stream-perf";
 const PAST_SETTLE_MS = 1_800;
 const HOLD_MS = 2_000;
 const HOLD_STEP_MS = 100;
-const WHEEL_UP_PX = 2_500;
+/** A PageUp scrolls by most of a viewport; less than this means the key did not scroll the log. */
+const KEY_MOVED_MIN_PX = 100;
+/** Keys scroll smoothly: the view is read once the animation is over. */
+const KEY_SCROLL_SETTLE_MS = 600;
+/** How far inside the scroller's edge a scrollbar drag starts and ends. */
+const SCROLLBAR_EDGE_PX = 3;
 
 /** Opens 39 turns, streams the 40th past the flip, and waits until the settle window is over. */
 async function streamPastFlip(t: string) {
@@ -622,16 +627,18 @@ const earliestMounted = (panel: Locator): Promise<{ index: number; word: string 
   });
 
 /** The smallest distance from the bottom over `HOLD_MS`, sampled in the page. */
-async function holdAway(panel: Locator): Promise<{ min: number; client: number; running: boolean }> {
+async function holdAway(panel: Locator): Promise<{ first: number; min: number; client: number; running: boolean }> {
   let min = Infinity;
+  let first = -1;
   let client = 0;
   for (let waited = 0; waited < HOLD_MS; waited += HOLD_STEP_MS) {
     const st = await scrollState(panel);
+    if (first < 0) first = st.fromBottom;
     min = Math.min(min, st.fromBottom);
     client = st.client;
     await sleep(HOLD_STEP_MS);
   }
-  return { min, client, running: (await panel.getByTestId("turn-running").count()) > 0 };
+  return { first, min, client, running: (await panel.getByTestId("turn-running").count()) > 0 };
 }
 
 test("minors-guard-find-in-page-stays", async () => {
@@ -672,24 +679,74 @@ test("minors-guard-scroll-into-view-stays", async () => {
   evidence(t, { test: t, target, held });
 });
 
-test("minors-guard-reshow-then-scroll-up-stays", async () => {
-  const t = "minors-guard-reshow-then-scroll-up-stays";
-  const { page, panel, threadId } = await streamPastFlip(t);
+/** Scrolls the log up with no input event at all (what find-in-page, anchors and jumps do). */
+const scrollUpProgrammatically = (panel: Locator): Promise<void> =>
+  panel.evaluate((root) => {
+    const el = root.querySelector('[role="log"]')!.firstElementChild as HTMLElement;
+    el.scrollTop = 0;
+  });
+
+async function hideAndShow(page: Page, panel: Locator, threadId: string, t: string, step: string): Promise<void> {
   await press(page, "Meta+KeyT");
   await expect(panelOf(page, threadId)).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
-  await screenshot(page, t, "other-tab");
+  await screenshot(page, t, `${step}-other-tab`);
   await tabOf(page, threadId).click();
   await expect(panel).toBeVisible({ timeout: UI_TIMEOUT_MS });
+}
+
+test("minors-guard-reattached-twice-then-programmatic-scroll-up-stays", async () => {
+  const t = "minors-guard-reattached-twice-then-programmatic-scroll-up-stays";
+  const { page, panel, threadId } = await streamPastFlip(t);
+  // The panel is detached and re-attached twice mid-stream: a guard bound to the element it first
+  // saw, or one that survives the hide, would pin a later programmatic jump back to the bottom.
+  await hideAndShow(page, panel, threadId, t, "first");
+  await hideAndShow(page, panel, threadId, t, "second");
   await sleep(PAST_SETTLE_MS);
   await expect(panel.getByTestId("turn-running")).toHaveCount(1);
-  const box = (await panel.locator('[role="log"]').boundingBox())!;
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.wheel(0, -WHEEL_UP_PX);
+  await scrollUpProgrammatically(panel);
   await screenshot(page, t, "scrolled-up");
   const held = await holdAway(panel);
   expect(held.running).toBe(true);
-  expect(held.min, "a reader who scrolls up after a hide and show is not pulled back").toBeGreaterThan(held.client);
+  expect(held.min, "a jump with no input event after re-attaching stays").toBeGreaterThan(held.client);
   await screenshot(page, t, "held");
+  evidence(t, { test: t, held });
+});
+
+test("minors-guard-keyboard-home-stays", async () => {
+  const t = "minors-guard-keyboard-home-stays";
+  const { page, panel } = await streamPastFlip(t);
+  // Focus the log's scroller (a click on the list), then Home: a real key, delivered to it.
+  const box = (await panel.locator('[role="log"]').boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await page.keyboard.press("PageUp");
+  await page.keyboard.press("Home");
+  await sleep(KEY_SCROLL_SETTLE_MS);
+  await screenshot(page, t, "after-keys");
+  const held = await holdAway(panel);
+  expect(held.running).toBe(true);
+  // The keys moved the view up by a real distance, and nothing pulled it back down.
+  expect(held.first, "PageUp and Home moved the view up").toBeGreaterThan(KEY_MOVED_MIN_PX);
+  expect(held.min, "and the guard did not pull it back").toBeGreaterThanOrEqual(held.first - SUBPIXEL_TOLERANCE_PX);
+  evidence(t, { test: t, held });
+});
+
+test("minors-guard-scrollbar-drag-stays", async () => {
+  const t = "minors-guard-scrollbar-drag-stays";
+  const { page, panel } = await streamPastFlip(t);
+  // Press on the scroller's right edge (its scrollbar) and drag up; `pointerdown` reaches the
+  // scroller either way. Where the platform scrollbar does not take the drag, the scroll that
+  // follows the press is made programmatically, so the guard's release is still what is tested.
+  const box = (await panel.locator('[role="log"]').boundingBox())!;
+  const x = box.x + box.width - SCROLLBAR_EDGE_PX;
+  await page.mouse.move(x, box.y + box.height - SCROLLBAR_EDGE_PX);
+  await page.mouse.down();
+  await page.mouse.move(x, box.y + SCROLLBAR_EDGE_PX, { steps: 8 });
+  await page.mouse.up();
+  if ((await scrollState(panel)).fromBottom <= BOTTOM_SLACK_PX) await scrollUpProgrammatically(panel);
+  await screenshot(page, t, "dragged");
+  const held = await holdAway(panel);
+  expect(held.running).toBe(true);
+  expect(held.min, "a scrollbar drag is not pulled back").toBeGreaterThan(held.client);
   evidence(t, { test: t, held });
 });
 

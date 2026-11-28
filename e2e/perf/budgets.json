@@ -719,10 +719,16 @@
       "note": "the last finished turns that were mounted before the switch stay the same nodes (the PlainTurns to VirtualTurns swap used to replace them)"
     },
     "virtualize-switch.VIRTUALIZE_SWITCH_FLIP_NEWLY_RENDERED_TURNS": {
+      "max": 1,
+      "unit": "count",
+      "hard": true,
+      "note": "reader following the bottom: only the new running turn renders in the flip frame and the two after it; the turns kept across the flip stay skipped (staged promotion waits while the bottom is followed)"
+    },
+    "virtualize-switch.VIRTUALIZE_SWITCH_FLIP_NEWLY_RENDERED_TURNS_AFTER_RESHOW": {
       "max": 3,
       "unit": "count",
       "hard": true,
-      "note": "turns that were skipped by content-visibility before the flip and render in the flip frame or the next two: the new running turn plus one staged promotion per frame, never every mounted turn"
+      "note": "after a hide and show the follow state differs and staged promotion proceeds: the new running turn plus at most one promotion per frame over the two frames after the flip frame (1 + 2). This is also the highest value observed, so it has no headroom"
     }
   }
 }

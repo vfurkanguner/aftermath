@@ -43,6 +43,11 @@ const SETTLE_QUIET_FRAMES = 2;
  * placeholder the browser reports for skipped content. See `styles.css`.
  */
 export const TURN_MEASURED_ATTR = "data-turn-measured";
+/**
+ * The size `styles.css` gives a skipped turn that has never rendered (`contain-intrinsic-size:
+ * auto 600px`). A measurement of exactly this is the browser's placeholder, not the turn.
+ */
+const PLACEHOLDER_TURN_PX = 600;
 /** The guard that keeps the follow after the flip lets go when the view moves up by more than this. */
 const GUARD_RELEASE_UP_PX = 1;
 
@@ -178,21 +183,46 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
     if (last >= 0 && indexes.at(-1) !== last) indexes.push(last);
     return indexes;
   }, []);
-  // Virtual mode sizes a wrapper only once its content has rendered (see `TURN_MEASURED_ATTR`);
-  // a skipped one keeps the size the virtualizer already holds. Flow mode measures as ever.
+  // Virtual mode sizes a wrapper only once its content has rendered (see `TURN_MEASURED_ATTR`).
+  // A skipped one keeps the size the virtualizer already holds, unless that is the browser's
+  // placeholder (a turn that never rendered): it is then given the mean of the turns truly
+  // measured so far, and its own size once it is promoted. Flow mode measures as ever.
+  const measuredSizes = useRef({ sum: 0, count: 0 });
+  const isPlaceholder = (el: HTMLElement): boolean => {
+    const turn = el.querySelector("[data-turn-state]");
+    const content = turn?.firstElementChild;
+    return (
+      turn instanceof HTMLElement &&
+      content instanceof HTMLElement &&
+      !content.checkVisibility({ contentVisibilityAuto: true }) &&
+      Math.round(turn.getBoundingClientRect().height) === PLACEHOLDER_TURN_PX
+    );
+  };
   const measureTurn = useCallback(
     (
       el: HTMLElement,
       entry: ResizeObserverEntry | undefined,
       instance: Virtualizer<HTMLElement, HTMLElement>,
     ): number => {
-      if (virtualRef.current && !el.hasAttribute(TURN_MEASURED_ATTR)) {
+      const unpromoted = virtualRef.current && !el.hasAttribute(TURN_MEASURED_ATTR);
+      const placeholder = isPlaceholder(el);
+      const stats = measuredSizes.current;
+      if (unpromoted) {
         const index = Number(el.getAttribute("data-index"));
+        if (placeholder)
+          return stats.count > 0 ? Math.round(stats.sum / stats.count) : ESTIMATED_TURN_PX;
         return instance.measurementsCache[index]?.size ?? ESTIMATED_TURN_PX;
       }
       const box = entry?.borderBoxSize?.[0];
-      return Math.round(box !== undefined ? box.blockSize : el.getBoundingClientRect().height);
+      const size = Math.round(box !== undefined ? box.blockSize : el.getBoundingClientRect().height);
+      if (!placeholder) {
+        stats.sum += size;
+        stats.count += 1;
+      }
+      return size;
     },
+    // `isPlaceholder` closes over nothing that changes.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
   const virtualizer = useVirtualizer({
@@ -414,17 +444,18 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
   useEffect(() => {
     const el = scrollElement();
     el?.addEventListener("scroll", wakePromotion, { passive: true });
+    // A chain cancelled by the last cleanup (a dependency changed) starts again.
+    wakePromotion();
     return () => {
       el?.removeEventListener("scroll", wakePromotion);
       if (promoteFrame.current !== null) cancelAnimationFrame(promoteFrame.current);
       promoteFrame.current = null;
     };
   }, [scrollElement, wakePromotion]);
-  /** The virtual wrapper's ref: measured as ever, then promoted now (in view, rendered) or in turn. */
-  const itemRef = useCallback(
-    (node: HTMLElement | null): void => {
-      virtualizer.measureElement(node as HTMLElement);
-      if (node === null || node.hasAttribute(TURN_MEASURED_ATTR)) return;
+  /** Promotes `node` now (in view, or already rendered), or queues it for its turn when `staged`. */
+  const consider = useCallback(
+    (node: HTMLElement, staged: boolean): void => {
+      if (node.hasAttribute(TURN_MEASURED_ATTR)) return;
       const content = node.querySelector("[data-turn-state]")?.firstElementChild;
       const el = scrollElement();
       const rendered = content instanceof HTMLElement && content.checkVisibility({ contentVisibilityAuto: true });
@@ -434,13 +465,22 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
         const r = node.getBoundingClientRect();
         inView = r.bottom > view.top && r.top < view.bottom;
       }
-      // Only the turns kept across the flip wait their turn; a turn mounted later (an open, a
-      // scroll) is measured at once, as it always was.
-      if (rendered || inView || !flipping.current) return promote(node);
+      if (rendered || inView || !staged) return promote(node);
       promoteQueue.current.add(node);
       if (promoteFrame.current === null) promoteFrame.current = requestAnimationFrame(promoteNext);
     },
-    [virtualizer, promote, promoteNext, scrollElement],
+    [promote, promoteNext, scrollElement],
+  );
+  /**
+   * The virtual wrapper's ref: measured as ever, then promoted now or in turn. Only the turns
+   * kept across the flip wait; a turn mounted later (an open, a scroll) is measured at once.
+   */
+  const itemRef = useCallback(
+    (node: HTMLElement | null): void => {
+      virtualizer.measureElement(node as HTMLElement);
+      if (node !== null) consider(node, flipping.current);
+    },
+    [virtualizer, consider],
   );
 
   useReshow(ctx, visible, kept, (restored) => {
@@ -451,10 +491,11 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
     if (list !== null)
       for (const node of list.querySelectorAll<HTMLElement>(":scope > [data-index]"))
         virtualizer.measureElement(node);
-    // Wrappers still waiting for promotion were dropped from the queue while detached.
+    // Wrappers still waiting for promotion were dropped from the queue while detached: they wait
+    // again, in stages like at the flip, not all in one frame.
     if (list !== null && virtualRef.current)
       for (const node of list.querySelectorAll<HTMLElement>(`:scope > [data-index]:not([${TURN_MEASURED_ATTR}])`))
-        itemRef(node);
+        consider(node, true);
     // Following the bottom on a re-show of a list in flow is left to `use-stick-to-bottom`.
     if (!virtualRef.current) return;
     if (!restored) {
