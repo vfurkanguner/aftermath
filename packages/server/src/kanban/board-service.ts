@@ -546,6 +546,14 @@ export const boardServiceLayer = Layer.effect(
             // no board lock) then fails "Worktree folder is missing" instead of starting in a
             // folder being deleted. Rolled back when git refuses or fails.
             yield* Worktrees.markRemoved(w.id).pipe(withDb);
+            // Re-checked after the mark, right before git: a turn or a terminal that started in
+            // the gap rolls the mark back. From here on both are refused (a turn fails "Worktree
+            // folder is missing", `OpenTerminal` fails `cwd-missing` on a removed worktree).
+            const terminalNow = card.threadId !== null && (yield* terminals.list).some((t) => t.threadId === card.threadId);
+            if (busy(card) || terminalNow) {
+              yield* Worktrees.markActive(w.id).pipe(withDb);
+              return yield* Effect.fail(new WorktreeError({ reason: terminalNow ? "terminal-open" : "running" }));
+            }
             const removed = yield* removeWorktree(root, w.path, w.branch, { force, deleteBranch }).pipe(
               Effect.onError(() => Worktrees.markActive(w.id).pipe(withDb, Effect.catchCause(() => Effect.void))),
             );

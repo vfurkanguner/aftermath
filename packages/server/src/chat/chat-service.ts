@@ -53,6 +53,9 @@ export const FRESH_SESSION_NOTICE = "Previous Claude session not found; started 
 const projectMissingMessage = (path: string) => `Project folder not found: ${path}`;
 /** A card thread whose worktree folder is gone (removed, or deleted by hand). */
 export const WORKTREE_MISSING_MESSAGE = "Worktree folder is missing";
+/** A card thread whose worktree the owner removed: Recreate (or a move back to In Progress) restores it. */
+export const WORKTREE_REMOVED_MESSAGE =
+  "This card's worktree was removed. Press Recreate, or move the card back to In Progress.";
 
 /** Who started a turn: the owner's own message, or the kanban engine for a card run. */
 export type TurnOrigin = "owner" | "board";
@@ -326,7 +329,13 @@ export const chatServiceLayer = Layer.effect(
         // A removed (or being removed) worktree is gone for the agent, whatever the disk says.
         const removed = workdir.value.kind === "worktree" && workdir.value.state === "removed";
         if (removed || !(yield* folderExists(cwd))) {
-          return failed(workdir.value.kind === "worktree" ? WORKTREE_MISSING_MESSAGE : projectMissingMessage(cwd));
+          return failed(
+            removed
+              ? WORKTREE_REMOVED_MESSAGE
+              : workdir.value.kind === "worktree"
+                ? WORKTREE_MISSING_MESSAGE
+                : projectMissingMessage(cwd),
+          );
         }
         // A root thread treats `.aftermath/` (the card worktrees) as outside its cwd.
         const excluded = yield* excludedFor(threadId).pipe(withDb);

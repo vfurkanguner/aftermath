@@ -328,14 +328,14 @@ export const kanbanEngineLayer = Layer.effect(
      * When the DB refuses, the card shows `failed` from memory and the write is retried in the
      * background, under the project lock each time.
      */
-    const settle = (run: LiveRun, write: Effect.Effect<void>) =>
+    const settle = (run: LiveRun, write: Effect.Effect<void>, retryWrite: Effect.Effect<void> = write) =>
       write.pipe(
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.failCause(cause)
             : Effect.sync(() => unsaved.set(run.cardId, UNSAVED_END_MESSAGE)).pipe(
                 Effect.andThen(log(`card run ${run.id} end not saved (database); retrying`)),
-                Effect.andThen(FiberSet.run(starts, retrySettle(run, write))),
+                Effect.andThen(FiberSet.run(starts, retrySettle(run, retryWrite))),
                 Effect.asVoid,
               ),
         ),
@@ -498,7 +498,10 @@ export const kanbanEngineLayer = Layer.effect(
           const card = yield* Cards.get(run.cardId).pipe(withDb);
           if (Option.isNone(card)) return "gone" as const;
           const lastStarted = yield* CardRuns.latestStarted(run.cardId).pipe(withDb);
-          const text = Option.isNone(lastStarted)
+          // Never told the task (no started run, or only a reply on a never-told thread): the
+          // task itself, not an "edited" notice.
+          const text =
+            Option.isNone(lastStarted) || lastStarted.value.contentRev === NEVER_SENT_REV
             ? firstPrompt(card.value)
             : continuePrompt(card.value, lastStarted.value);
           const images = (yield* Cards.unsentImages(run.cardId).pipe(withDb)).map((i) => i.id);
@@ -973,49 +976,86 @@ export const kanbanEngineLayer = Layer.effect(
 
     type TurnEnded = Extract<Stream.Success<typeof chat.activity>, { type: "turn-ended" }>;
 
-    /** The run's end write, by outcome; settled (memory always freed) by the caller. */
-    const endWrite = (run: LiveRun, activity: TurnEnded) =>
+    /**
+     * The run's end write, by outcome, in one transaction (all or nothing); settled (memory
+     * always freed) by the caller. A background retry (`retry`) runs after the run was
+     * forgotten: it closes the run row, but touches the card (column, attention) only while the
+     * card is still in In Progress with no newer live run, so it never moves a card the owner
+     * has moved since.
+     */
+    const endWrite = (run: LiveRun, activity: TurnEnded, retry: boolean) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql.withTransaction(endSteps(run, activity, retry)).pipe(Effect.orDie);
+      }).pipe(withDb);
+
+    const endSteps = (run: LiveRun, activity: TurnEnded, retry: boolean) =>
       Effect.gen(function* () {
         const endedAt = now();
+        const current = yield* Cards.get(run.cardId);
+        const mayTouchCard =
+          Option.isSome(current) &&
+          (!retry || (current.value.column === "in_progress" && liveRunOf(run.cardId) === undefined));
         if (activity.outcome === "completed") {
-          const ok = yield* CardRuns.setState(run.id, "running", "completed", { endedAt }).pipe(withDb);
+          const ok = yield* CardRuns.setState(run.id, "running", "completed", { endedAt });
           if (!ok) return;
-          const card = yield* Cards.get(run.cardId).pipe(withDb);
+          const card = mayTouchCard ? current : Option.none();
           if (Option.isSome(card)) {
-            yield* placeCard(card.value, "review", 0).pipe(withDb);
-            if (card.value.attention !== null) yield* Cards.setAttention(run.cardId, null, null).pipe(withDb);
+            yield* placeCard(card.value, "review", 0);
+            if (card.value.attention !== null) yield* Cards.setAttention(run.cardId, null, null);
           }
           yield* logRun(run.id, "completed");
         } else if (activity.outcome === "failed") {
           const message = activity.message ?? GENERIC_START_FAILURE;
-          const ok = yield* CardRuns.setState(run.id, "running", "failed", { error: message, endedAt }).pipe(withDb);
+          const ok = yield* CardRuns.setState(run.id, "running", "failed", { error: message, endedAt });
           if (!ok) return;
-          yield* Cards.setAttention(run.cardId, "failed", message).pipe(withDb);
+          if (mayTouchCard) yield* Cards.setAttention(run.cardId, "failed", message);
           yield* logRun(run.id, "failed");
         } else {
           const ok = yield* CardRuns.setState(run.id, "running", "interrupted", {
             error: USER_INTERRUPT_REASON,
             endedAt,
-          }).pipe(withDb);
+          });
           if (!ok) return;
-          yield* Cards.setAttention(run.cardId, "interrupted", null).pipe(withDb);
+          if (mayTouchCard) yield* Cards.setAttention(run.cardId, "interrupted", null);
           yield* logRun(run.id, "interrupted");
         }
       });
+
+    /**
+     * A turn failed `Worktree folder is missing`: show `missing` (Recreate) only for an active
+     * worktree; a cleanly removed one keeps showing `removed`. Best effort (display only).
+     */
+    const markMissingFromTurn = (threadId: string) =>
+      Effect.gen(function* () {
+        const worktree = yield* Worktrees.byThread(threadId).pipe(withDb);
+        if (Option.isSome(worktree) && worktree.value.state === "active" && worktree.value.cardId !== null) {
+          missing.set(worktree.value.cardId, "missing");
+        }
+      }).pipe(Effect.catchCause(() => Effect.void));
 
     const turnEnded = (activity: TurnEnded) =>
       Effect.gen(function* () {
         // Shutdown: boot recovery settles the run as interrupted.
         if (activity.outcome === "interrupted" && activity.interruptReason === "app-restart") return;
-        // The project lock is taken BEFORE the turn lookup: `send` registers a turn under the
-        // same lock, so a turn that ends fast is never mistaken for an untracked one.
-        const known = runs.get(turnIndex.get(activity.turnId) ?? "");
-        const card = known === undefined ? yield* Cards.byThread(activity.threadId).pipe(withDb) : Option.none();
-        const projectId = known?.projectId ?? stopping.get(activity.turnId) ?? Option.getOrUndefined(card)?.projectId;
-        if (projectId === undefined) return;
         if (activity.outcome === "failed" && activity.message === WORKTREE_MISSING_MESSAGE) {
-          const cardId = known?.cardId ?? Option.getOrUndefined(card)?.id;
-          if (cardId !== undefined) missing.set(cardId, "missing");
+          yield* markMissingFromTurn(activity.threadId);
+        }
+        // The project comes from memory first (a stopping turn, or a live run on this thread,
+        // registered or still in `send`), so no DB read stands between a turn end and its slot.
+        // The lock is taken BEFORE the turn lookup: `send` registers a turn under the same lock,
+        // so a turn that ends fast is never mistaken for an untracked one.
+        const tracked =
+          runs.get(turnIndex.get(activity.turnId) ?? "") ??
+          [...runs.values()].find(
+            (r) => r.threadId === activity.threadId && (r.phase === "running" || r.phase === "starting"),
+          );
+        const projectId = stopping.get(activity.turnId) ?? tracked?.projectId;
+        if (projectId === undefined) {
+          // Not a run's turn (an owner turn outside a run): only the board signal needs it.
+          const card = yield* Cards.byThread(activity.threadId).pipe(withDb);
+          if (Option.isSome(card)) yield* changed(card.value.projectId);
+          return;
         }
         yield* withProject(
           projectId,
@@ -1023,7 +1063,7 @@ export const kanbanEngineLayer = Layer.effect(
             if (stopping.delete(activity.turnId)) return;
             const run = runs.get(turnIndex.get(activity.turnId) ?? "");
             if (run === undefined || run.turnId !== activity.turnId || run.phase !== "running") return;
-            yield* settle(run, endWrite(run, activity));
+            yield* settle(run, endWrite(run, activity, false), endWrite(run, activity, true));
           }),
         );
         yield* changed(projectId);

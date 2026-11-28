@@ -394,7 +394,9 @@ export const terminalServiceLayer = (
               () => false,
             ),
           );
-          if (!isDirectory) return yield* new TerminalUnavailable({ reason: "cwd-missing" });
+          // A removed (or being removed) card worktree is gone for a terminal too.
+          const removed = workdir.kind === "worktree" && workdir.state === "removed";
+          if (!isDirectory || removed) return yield* new TerminalUnavailable({ reason: "cwd-missing" });
           if (liveCount() >= TERMINAL_MAX_OPEN) {
             return yield* new TerminalUnavailable({ reason: "limit" });
           }
