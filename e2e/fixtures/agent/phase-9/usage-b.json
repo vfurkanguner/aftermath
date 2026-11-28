@@ -1,0 +1,5 @@
+{
+  "steps": [{ "type": "text", "text": "Done." }],
+  "usage": { "uncachedInputTokens": 7000, "cacheReadTokens": 500, "cacheCreationTokens": 0, "outputTokens": 900, "costUsd": 0.0375, "model": "claude-opus-4-7", "durationMs": 2200 },
+  "rateLimits": [{ "window": "five_hour", "status": "warning", "usedPct": 87, "resetsAt": "2099-01-02T03:00:00Z" }]
+}

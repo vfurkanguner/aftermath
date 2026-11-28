@@ -1,0 +1,12 @@
+{
+  "steps": [
+    { "type": "text", "text": "Echo: {{prompt}}" },
+    {
+      "type": "tool",
+      "name": "Bash",
+      "input": { "command": "echo AFTERMATH-CANARY-tool-input-6b1f2c9e-phase9-privacy" },
+      "output": "AFTERMATH-CANARY-tool-output-0d7a4e31-phase9-privacy"
+    },
+    { "type": "text", "text": "Done." }
+  ]
+}

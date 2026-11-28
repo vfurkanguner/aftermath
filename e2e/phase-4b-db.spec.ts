@@ -2,6 +2,7 @@ import { rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, expect, type Page } from "@playwright/test";
+import { undoAccountsMigration } from "./helpers/accounts-migration";
 import { sendIn } from "./helpers/dock";
 import { makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
 import { seedMediaRepo } from "./helpers/media";
@@ -214,11 +215,13 @@ test("query-plans-use-indexes", async () => {
  * (0005's usage projection, 0006's kanban tables), no ledger row from 0004 on. The app is closed.
  * The migrator runs only ids above the highest recorded one, so a ledger that kept 0005 or 0006
  * would skip 0004. A table a later migration adds must be dropped here too, or its migration
- * fails with "table already exists" on the upgrade boot.
+ * fails with "table already exists" on the upgrade boot. Phase 9's 0009 adds columns to `threads`,
+ * which survives here, so 0009 is undone first (pre-flight A9): its re-run would fail on a duplicate column.
  */
 function downgradeTo0003(dataDir: string): void {
   const db = new DatabaseSync(join(dataDir, DB_FILE));
   try {
+    undoAccountsMigration(db);
     db.exec(`DROP INDEX ${BOOT_INDEX}`);
     db.exec("DROP TRIGGER IF EXISTS messages_usage_ai");
     for (const table of ["usage_models", "usage_turns", "thread_usage", "rate_limits", "usage_backfill_queue"]) {

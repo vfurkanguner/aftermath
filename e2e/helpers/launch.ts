@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { _electron, type ElectronApplication, type Page } from "@playwright/test";
@@ -57,6 +57,24 @@ const homeOfDataDir = (dataDir: string): string => {
   return dataDir.slice(0, -suffix.length);
 };
 
+/** A scratch home's git config file (phase 9's `seedHome` copies phase 6's scratch gitconfig there). */
+export const HOME_GITCONFIG = ".gitconfig";
+const HOME_XDG = ".config";
+
+/**
+ * Phase 9 (pre-flight A13): the env of a launch on one scratch home. `HOME`, `XDG_CONFIG_HOME`,
+ * `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_NOSYSTEM=1`, all from that one root, so nothing the app, its
+ * terminals or a spawned CLI does can reach the owner's real home or global git config. The home
+ * must already hold its gitconfig: a missing file throws rather than leave git a fallback.
+ */
+export function scratchHomeEnv(home: string): Record<string, string> {
+  const gitconfig = join(home, HOME_GITCONFIG);
+  if (!existsSync(gitconfig)) throw new Error(`scratch home has no ${HOME_GITCONFIG}: ${home}`);
+  const xdg = join(home, HOME_XDG);
+  mkdirSync(xdg, { recursive: true });
+  return { HOME: home, XDG_CONFIG_HOME: xdg, GIT_CONFIG_GLOBAL: gitconfig, GIT_CONFIG_NOSYSTEM: "1" };
+}
+
 export const removeTempRoot = (root: string): void => {
   rmSync(root, { recursive: true, force: true });
   trackedRoots.delete(root);
@@ -64,7 +82,7 @@ export const removeTempRoot = (root: string): void => {
 
 export async function launchApp(
   env: Record<string, string> = {},
-  opts: { dataDir?: string; target?: Target } = {},
+  opts: { dataDir?: string; target?: Target; home?: string } = {},
   hooks: LaunchHooks = {},
 ): Promise<Launched> {
   // `opts.target` drives another app than the run's (phase 8 launches the probe from any run).
@@ -72,10 +90,19 @@ export async function launchApp(
   const packaged = launchTarget === "packaged";
   // First: a refused target (the packaged guard) must throw before anything is created.
   const entry = appEntry(launchTarget);
-  const temp = opts.dataDir ? undefined : packaged ? makeTempHome() : makeTempRoot();
-  const dataDir = opts.dataDir ?? temp!.dataDir;
+  // Phase 9: with `opts.home`, a packaged data dir derives from that home (one HOME per launch).
+  const homeDataDir = opts.home !== undefined && packaged ? join(opts.home, PACKAGED_DATA_SUBPATH) : undefined;
+  if (homeDataDir !== undefined && opts.dataDir !== undefined && opts.dataDir !== homeDataDir) {
+    throw new Error(`a packaged launch with a home keeps its data at ${homeDataDir}, not ${opts.dataDir}`);
+  }
+  const givenDataDir = opts.dataDir ?? homeDataDir;
+  const temp = givenDataDir ? undefined : packaged ? makeTempHome() : makeTempRoot();
+  const dataDir = givenDataDir ?? temp!.dataDir;
   // The packaged app ignores AFTERMATH_DATA_DIR: its data lives below HOME.
-  const location: Record<string, string> = packaged ? { HOME: homeOfDataDir(dataDir) } : { AFTERMATH_DATA_DIR: dataDir };
+  const location: Record<string, string> = {
+    ...(packaged ? { HOME: homeOfDataDir(dataDir) } : { AFTERMATH_DATA_DIR: dataDir }),
+    ...(opts.home === undefined ? {} : scratchHomeEnv(opts.home)),
+  };
   const removeTemp = () => {
     if (temp) removeTempRoot(temp.root);
   };

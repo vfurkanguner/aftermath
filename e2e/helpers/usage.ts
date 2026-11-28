@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { undoAccountsMigration } from "./accounts-migration";
 
 /*
  * Phase 5b: usage seeding and reads, straight on the app's SQLite file through `node:sqlite`.
@@ -356,12 +357,15 @@ export function laterMigrationObjects(fromId: number): { tables: string[]; trigg
  * the next launch runs them again and back-fills every usage row already stored. The migrator
  * runs only ids above the highest recorded one, hence the later ones too. What to drop is read
  * from the migrations' own source, so a new migration needs no edit here. The app must be closed.
+ * Phase 9's 0009 also adds columns to `threads`, which survives here, so 0009 is undone first:
+ * its re-run would fail on a duplicate column.
  */
 export function dropUsageMigration(dataDir: string): void {
   const objects = laterMigrationObjects(USAGE_MIGRATION_ID);
   const db = new DatabaseSync(join(dataDir, DB_FILE));
   try {
     db.exec("PRAGMA foreign_keys = OFF");
+    undoAccountsMigration(db);
     for (const trigger of objects.triggers) db.exec(`DROP TRIGGER IF EXISTS "${trigger}"`);
     for (const index of objects.indexes) db.exec(`DROP INDEX IF EXISTS "${index}"`);
     // Created last, dropped first: children before their parents.

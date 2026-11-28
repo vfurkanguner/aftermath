@@ -1,0 +1,5 @@
+{
+  "steps": [{ "type": "text", "text": "Done." }],
+  "usage": { "uncachedInputTokens": 1000, "cacheReadTokens": 2000, "cacheCreationTokens": 300, "outputTokens": 400, "costUsd": 0.0125, "model": "claude-sonnet-4-6", "durationMs": 1200 },
+  "rateLimits": [{ "window": "five_hour", "status": "allowed", "usedPct": 21, "resetsAt": "2099-01-01T15:40:00Z" }]
+}
