@@ -168,6 +168,7 @@ function phaseEntry(phase) {
       test: r.test,
       status: r.status,
       durationMs: r.durationMs ?? null,
+      pendingDependencies: Array.isArray(r.pendingDependencies) ? r.pendingDependencies.filter((d) => typeof d === "string") : [],
       screenshots: png.sort().map((f) => link(join(dir, f))),
       evidence: json.sort().map((f) => link(join(dir, f))),
     };
@@ -262,12 +263,23 @@ const perfRows = comparisonRows
     return `<tr${cls}><td>${esc(r.phase)}</td><td>${esc(r.test)}</td><td>${esc(r.metric)}</td><td>${num(r.value)}</td><td>${num(r.budget)}${r.H ? " H" : ""}</td><td>${esc(verdict)}</td></tr>`;
   })
   .join("\n");
+/** Skips that wait on another phase's task: listed at the top, each with its reason. */
+const pendingSkips = index.phases.flatMap((p) =>
+  p.tests.filter((t) => t.status === SKIPPED && t.pendingDependencies.length > 0).map((t) => ({ phase: p.phase, test: t.test, reasons: t.pendingDependencies })),
+);
+const pendingHtml =
+  pendingSkips.length === 0
+    ? ""
+    : `<section><h2 class="bad">Pending-dependency skips (${pendingSkips.length})</h2><ul>${pendingSkips
+        .map((s) => `<li><b>${esc(s.phase)}/${esc(s.test)}</b>: ${esc(s.reasons.join("; "))}</li>`)
+        .join("")}</ul></section>`;
 const html = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Aftermath E2E index</title><style>${CSS}</style></head>
 <body>
 <h1>Aftermath E2E index</h1>
 <p class="muted">commit ${esc(run_.commit)}${run_.dirty ? " (dirty)" : ""} · target ${esc(run_.target)} · ${esc(run_.startedAt ?? "?")} to ${esc(run_.finishedAt ?? "?")}</p>
 <p>${run_.valid ? '<span class="ok">valid run</span>' : '<span class="bad">INVALID run</span>'}${run_.partial ? ' · <span class="bad">partial</span>' : ""}${run_.slept.length > 0 ? ' · <span class="bad">host slept</span>' : ""}${run_.excludedSpecs.length > 0 ? ` · not run (unregistered phase): ${esc(run_.excludedSpecs.join(", "))}` : ""} · exit ${esc(run_.exitCode)} · <a href="index.json">index.json</a></p>
+${pendingHtml}
 ${sections}
 <section><h2>Perf comparison</h2>${perfComparison ? `<p class="muted"><a href="${esc(perfComparison.path)}">perf-comparison.json</a> · ${perfComparison.misses} misses · ${perfComparison.nulls} nulls · ${perfComparison.unknownShapes} unknown shapes</p>` : '<p class="bad">no comparison</p>'}
 <table><thead><tr><th>phase</th><th>test</th><th>metric</th><th>value</th><th>budget</th><th>ok</th></tr></thead><tbody>

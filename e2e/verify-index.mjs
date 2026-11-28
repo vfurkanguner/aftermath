@@ -70,6 +70,37 @@ if (index.run?.valid !== true && !allowPartial) {
 }
 
 let tests = 0;
+let pendingSkips = 0;
+/** `"<phase>/<task>: <reason>"`, e.g. `phase-9/T5: the account RPCs are not wired yet`. */
+const PENDING_DESCRIPTION = /^[\w.-]+\/[\w.-]+: \S/;
+/**
+ * A skip outside the live phase passes ONLY as a pending dependency:
+ * - the index entry carries a `pending-dependency` description of the form above, and the hashed
+ *   report.json record says the same (the index alone could be hand-edited);
+ * - one of its hashed evidence files records `pendingDependency.skippedBeforeAnySpawn: true` with
+ *   no turn sent, no listener connection and no `claude` process below the server.
+ * Every other skip fails.
+ */
+const pendingSkipOrFail = (phase, t) => {
+  const what = `${phase.phase}/${t.test} is skipped`;
+  const described = Array.isArray(t.pendingDependencies) ? t.pendingDependencies : [];
+  if (described.length === 0) fail(`${what}, not passed (no pending-dependency annotation)`);
+  for (const d of described) if (typeof d !== "string" || !PENDING_DESCRIPTION.test(d)) fail(`${what}: pending-dependency "${d}" is not "<phase>/<task>: <reason>"`);
+  const records = JSON.parse(readFileSync(resolve(INDEX_DIR, phase.report), "utf8"));
+  const record = Array.isArray(records) ? records.find((r) => r.test === t.test) : undefined;
+  if (record?.status !== SKIPPED || JSON.stringify(record.pendingDependencies ?? []) !== JSON.stringify(described)) {
+    fail(`${what}: the index's pending-dependency does not match report.json`);
+  }
+  const proven = t.evidence.some((e) => {
+    try {
+      const p = JSON.parse(readFileSync(resolve(INDEX_DIR, e.path), "utf8"))?.pendingDependency;
+      return p?.skippedBeforeAnySpawn === true && p.turnsSent === 0 && p.listenerConnections === 0 && p.claudeDescendants === 0;
+    } catch {
+      return false;
+    }
+  });
+  if (!proven) fail(`${what}: no evidence that the skip came before any spawn`);
+};
 for (const phase of index.phases ?? []) {
   if (phase.missing === true) {
     if (allowPartial) continue;
@@ -80,9 +111,12 @@ for (const phase of index.phases ?? []) {
   for (const t of phase.tests) {
     tests += 1;
     const live = phase.phase === LIVE_PHASE;
-    if (t.status !== PASSED && !(live && t.status === SKIPPED)) fail(`${phase.phase}/${t.test} is ${t.status}, not passed`);
     for (const s of t.screenshots) check(s, `${phase.phase}/${t.test} screenshot`);
     for (const e of t.evidence) check(e, `${phase.phase}/${t.test} evidence`);
+    if (t.status === PASSED || (live && t.status === SKIPPED)) continue;
+    if (t.status !== SKIPPED) fail(`${phase.phase}/${t.test} is ${t.status}, not passed`);
+    pendingSkipOrFail(phase, t);
+    pendingSkips += 1;
   }
   for (const s of phase.otherScreenshots ?? []) check(s, `${phase.phase} screenshot`);
   for (const f of phase.otherFiles ?? []) check(f, `${phase.phase} file`);
@@ -118,4 +152,4 @@ for (const dir of readdirSync(ARTIFACTS)) {
   }
 }
 
-console.log(`index verified: ${files} files, ${(index.phases ?? []).filter((p) => !p.missing).length} phases, ${tests} tests`);
+console.log(`index verified: ${files} files, ${(index.phases ?? []).filter((p) => !p.missing).length} phases, ${tests} tests${pendingSkips > 0 ? `, ${pendingSkips} pending-dependency skip(s)` : ""}`);

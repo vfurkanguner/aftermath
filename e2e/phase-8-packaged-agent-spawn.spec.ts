@@ -46,7 +46,7 @@ import { rawRpc, rpcSession } from "./helpers/observe";
 import { expectHashedKeychainOnly, securityShimScript } from "./helpers/phase9";
 import { envKeysOf } from "./helpers/packaged";
 import { addProject, makeGitRepo, send, serverPid } from "./helpers/project";
-import { createReporter } from "./helpers/report";
+import { createReporter, PENDING_DEPENDENCY } from "./helpers/report";
 import { onlyProjectId } from "./helpers/seed";
 import { ASAR_REL, PROBE_APP, repoRoot, SHIPPED_ASAR, target } from "./helpers/target";
 
@@ -87,6 +87,24 @@ const CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR";
 const SHIM_DIR = "security-shim";
 const SHIM_LOG = "security-shim.log";
 const NOT_WIRED_TAG = "DbError";
+/** The structured skip `verify-index.mjs` accepts outside the live phase (phase 9's T11 removes this skip). */
+const PENDING_TEST = "agent-spawn-real-claude-resume";
+const PENDING_REASON = "phase-9/T5: the account RPCs are not wired yet; this probe must never run on the default account";
+
+/** Processes below `root` (any depth) whose command names a `claude` binary: none may exist before a turn. */
+function claudeDescendantsOf(root: number): number {
+  const rows = execFileSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } })
+    .split("\n")
+    .map((l) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l))
+    .filter((m): m is RegExpExecArray => m !== null)
+    .map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), command: m[3]! }));
+  const below = new Set([root]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const r of rows) if (below.has(r.ppid) && !below.has(r.pid)) (below.add(r.pid), (grew = true));
+  }
+  return rows.filter((r) => r.pid !== root && below.has(r.pid) && /(^|\/)claude(\s|$)/.test(r.command)).length;
+}
 const SPAWN_ACCOUNT_NAME = "spawn probe";
 const ACCOUNT_SETTINGS_FILE = "settings.json";
 /** The only test-env variables the app (and so the server and the CLI) inherits. */
@@ -371,7 +389,7 @@ const accountSettings = (port: number) => ({
  * dummy `apiKeyHelper` in its settings.json. SKIPS the test while the account RPCs are not wired
  * (T5): no turn has run at that point, so nothing was spawned.
  */
-async function createSpawnAccount(page: Page, dataDir: string, port: number): Promise<SpawnAccount> {
+async function createSpawnAccount(page: Page, dataDir: string, port: number, listenerConnections: () => number): Promise<SpawnAccount> {
   const session = await rpcSession(page);
   let exit;
   try {
@@ -379,10 +397,16 @@ async function createSpawnAccount(page: Page, dataDir: string, port: number): Pr
   } finally {
     session.close();
   }
-  test.skip(
-    !exit.ok && exit.tag === NOT_WIRED_TAG,
-    "phase 9: the account RPCs are not wired yet (T5); this probe must never run on the default account",
-  );
+  if (!exit.ok && exit.tag === NOT_WIRED_TAG) {
+    // The verifier accepts this skip only with the annotation AND this evidence that nothing spawned.
+    const server = await serverPid(page);
+    const proof = { skippedBeforeAnySpawn: true, turnsSent: 0, listenerConnections: listenerConnections(), claudeDescendants: claudeDescendantsOf(server) };
+    evidence(PENDING_TEST, { pendingDependency: proof });
+    expect(proof.listenerConnections).toBe(0);
+    expect(proof.claudeDescendants).toBe(0);
+    test.info().annotations.push({ type: PENDING_DEPENDENCY, description: PENDING_REASON });
+    test.skip(true, PENDING_REASON);
+  }
   expect(exit.ok, `CreateAccount: ${exit.ok ? "" : exit.tag}`).toBe(true);
   const account = (exit as { ok: true; value: { id: string; configDir: string | null; isDefault: boolean } }).value;
   expect(account.id).not.toBe(DEFAULT_ACCOUNT_ID);
@@ -472,7 +496,7 @@ test("agent-spawn-real-claude-resume", async () => {
   const first = await launch(env, dataDir);
   expect(first.output()).toContain(SDK_LOG);
   await addProject(first, repo);
-  const account = await createSpawnAccount(first.page, dataDir, hole.port);
+  const account = await createSpawnAccount(first.page, dataDir, hole.port, () => hole.connections());
   const created = await rawRpc(first.page, "CreateThread", {
     projectId: onlyProjectId(dataDir),
     accountId: account.id,

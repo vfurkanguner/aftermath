@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Page } from "@playwright/test";
+import { test as playwrightTest, type Page } from "@playwright/test";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -25,7 +25,28 @@ export type TestRecord = {
   screenshots: string[];
   /** JSON evidence files for process-level tests (status codes, lsof lines, log lines). */
   evidence: string[];
+  /**
+   * The test's `pending-dependency` annotations (`"<phase>/<task>: <reason>"`): a skip that waits on
+   * another phase's task. `verify-index.mjs` accepts a non-live skip only with one of these AND
+   * evidence that the skip came before any spawn.
+   */
+  pendingDependencies?: string[];
 };
+
+/** The annotation type of a skip that waits on another phase's task. */
+export const PENDING_DEPENDENCY = "pending-dependency";
+
+/** The running test's `pending-dependency` descriptions; empty outside a test. */
+function pendingDependenciesOfCurrentTest(): string[] {
+  try {
+    return playwrightTest
+      .info()
+      .annotations.filter((a) => a.type === PENDING_DEPENDENCY && typeof a.description === "string")
+      .map((a) => a.description!);
+  } catch {
+    return [];
+  }
+}
 
 export const artifactDirOf = (phase: string): string => resolve(here, "../artifacts", phase);
 // Workers restart after a failed test, so records live on disk, not in memory.
@@ -75,6 +96,8 @@ export function createReporter(phase: string) {
       screenshots: shots.get(test) ?? [],
       evidence: evidenceFiles.get(test) ?? [],
     };
+    const pending = pendingDependenciesOfCurrentTest();
+    if (pending.length > 0) rec.pendingDependencies = pending;
     appendFileSync(recordsFile, JSON.stringify(rec) + "\n");
   }
 
