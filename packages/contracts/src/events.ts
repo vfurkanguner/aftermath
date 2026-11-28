@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { AgentId, NonNegativeInt, PermissionMode } from "./domain.js";
+import { AgentId, NonNegativeInt, PermissionMode, TURN_FAILURE_REASONS } from "./domain.js";
 import { StoredAttachmentRef } from "./media.js";
 import { BoundedName, CostUsd, UsageModelRow, UsageSnapshot } from "./usage-totals.js";
 
@@ -93,6 +93,10 @@ export const TurnCompleted = Schema.Struct({
 export const TurnFailed = Schema.Struct({
   type: Schema.Literal("turn-failed"),
   message: Schema.String,
+  /** Added in phase 9; optional so older rows still decode. */
+  reason: Schema.optionalKey(Schema.Literals(TURN_FAILURE_REASONS)),
+  /** The account the failed turn ran on (phase 9), set with an account `reason`. */
+  accountId: Schema.optionalKey(Schema.String),
 });
 /** A server note shown inside the turn, e.g. that a stale agent session was replaced. */
 export const Notice = Schema.Struct({

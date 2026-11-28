@@ -1,0 +1,75 @@
+import { Schema } from "effect";
+import { Rpc, RpcGroup } from "effect/rpc";
+import { DbError } from "./errors.js";
+import { NotifySettings, PRESENCE_THREADS_MAX, ShellEvent } from "./notify.js";
+
+/*
+ * App settings (phase 9): notifications and the Bash sandbox, kept in the phase-6 `settings`
+ * table under `NOTIFY_SETTINGS_KEY` and `SANDBOX_SETTINGS_KEY`. Browser-safe: Schema and RPC
+ * definitions only.
+ */
+
+export const NOTIFY_SETTINGS_KEY = "notify";
+export const SANDBOX_SETTINGS_KEY = "sandbox";
+/** The settings key of the default account of `kind`. */
+export const defaultAccountKey = (kind: string): string => `accounts.default.${kind}`;
+
+export const NOTIFY_DEFAULTS: NotifySettings = {
+  enabled: true,
+  approval: true,
+  turnCompleted: true,
+  turnFailed: true,
+  sound: true,
+  when: "background-or-hidden",
+};
+
+/** The owner's extra sandbox write paths. */
+export const SANDBOX_EXTRA_PATHS_MAX = 32;
+export const SANDBOX_PATH_MAX = 1024;
+
+export const SandboxPrefs = Schema.Struct({
+  extraWritePaths: Schema.Array(Schema.String).check(Schema.isMaxLength(SANDBOX_EXTRA_PATHS_MAX)),
+});
+export type SandboxPrefs = typeof SandboxPrefs.Type;
+
+export const SANDBOX_DEFAULTS: SandboxPrefs = { extraWritePaths: [] };
+
+export const AppSettings = Schema.Struct({
+  notify: NotifySettings,
+  sandbox: SandboxPrefs,
+});
+export type AppSettings = typeof AppSettings.Type;
+
+/**
+ * `index` names the offending `extraWritePaths` entry. Reasons: `relative`, `root`, `home`,
+ * `claude-dir` (inside `~/.claude` or an account config dir), `too-long`, `duplicate`.
+ */
+export class SettingsInvalid extends Schema.TaggedError<SettingsInvalid>()("SettingsInvalid", {
+  reason: Schema.String,
+  index: Schema.optionalKey(Schema.Int),
+}) {}
+
+export const SettingsRpcs = RpcGroup.make(
+  /** Emits on subscribe and on every change. */
+  Rpc.make("WatchSettings", { payload: {}, success: AppSettings, error: DbError, stream: true }),
+  /** Each given section replaces the stored one whole. */
+  Rpc.make("UpdateSettings", {
+    payload: {
+      notify: Schema.optionalKey(NotifySettings),
+      sandbox: Schema.optionalKey(SandboxPrefs),
+    },
+    success: AppSettings,
+    error: Schema.Union([SettingsInvalid, DbError]),
+  }),
+  /** The thread panels visible right now. Sent only on change (debounced), never on a timer. */
+  Rpc.make("ReportPresence", {
+    payload: {
+      visibleThreadIds: Schema.Array(Schema.String).check(Schema.isMaxLength(PRESENCE_THREADS_MAX)),
+    },
+    error: DbError,
+  }),
+  /** Notification clicks to act on; emits only on a click. */
+  Rpc.make("WatchShellEvents", { payload: {}, success: ShellEvent, error: DbError, stream: true }),
+  /** Shows one fixed-text notification, ignoring the visibility rules. */
+  Rpc.make("SendTestNotification", { payload: {}, error: DbError }),
+);

@@ -1,0 +1,169 @@
+import { Schema } from "effect";
+import { Rpc, RpcGroup } from "effect/rpc";
+import type { AgentId } from "./domain.js";
+import { DbError } from "./errors.js";
+import {
+  TERMINAL_MAX_COLS,
+  TERMINAL_MAX_ROWS,
+  TERMINAL_MIN_COLS,
+  TERMINAL_MIN_ROWS,
+  TerminalInfo,
+  TerminalUnavailable,
+} from "./terminal.js";
+
+/*
+ * Agent accounts (phase 9, spec §10.6 rulings 10-14). Browser-safe: Schema and RPC definitions
+ * only. An account is `{ kind, name, config dir }`: Aftermath never stores a token, an email or
+ * a Keychain item name, and never reads anything inside a config dir.
+ */
+
+/** Equals `AgentId`'s literals; Codex adds `"codex"` to both. */
+export const ACCOUNT_KINDS = ["claude"] as const;
+export const AccountKind = Schema.Literals(ACCOUNT_KINDS);
+export type AccountKind = typeof AccountKind.Type;
+/** Compile-time guard: the kinds and the agent ids never drift apart. */
+const _kindsEqualAgents: [AccountKind, AgentId] extends [AgentId, AccountKind] ? true : never = true;
+void _kindsEqualAgents;
+
+/** The seeded default Claude account: config dir `null`, i.e. `~/.claude` and today's login. */
+export const DEFAULT_CLAUDE_ACCOUNT_ID = "claude-default";
+export const DEFAULT_CLAUDE_ACCOUNT_NAME = "Claude (default)";
+
+export const ACCOUNT_NAME_MAX = 40;
+/** Non-removed accounts, all kinds. */
+export const ACCOUNTS_MAX = 8;
+
+export const ACCOUNT_STATUSES = ["unknown", "ok", "needs-login"] as const;
+export type AccountStatus = (typeof ACCOUNT_STATUSES)[number];
+
+/** The `~/.claude` entries an account may share through symlinks (ruling 12). */
+export const SHARED_SETUP_ENTRIES = [
+  "CLAUDE.md",
+  "settings.json",
+  "agents",
+  "commands",
+  "skills",
+  "hooks",
+  "output-styles",
+  "plugins",
+] as const;
+export type SharedSetupEntry = (typeof SHARED_SETUP_ENTRIES)[number];
+
+/**
+ * `linked`: the account's entry is our symlink. `missing-source`: `~/.claude` has no such entry.
+ * `replaced`: a file now sits where our link was (e.g. the CLI rewrote it atomically).
+ * `absent`: the source exists but the account has no entry for it.
+ */
+export const LINK_STATES = ["linked", "missing-source", "replaced", "absent"] as const;
+export type LinkState = (typeof LINK_STATES)[number];
+
+export const ACCOUNT_TERMINAL_ACTIONS = ["login", "logout"] as const;
+export type AccountTerminalAction = (typeof ACCOUNT_TERMINAL_ACTIONS)[number];
+
+export const AccountLink = Schema.Struct({
+  entry: Schema.Literals(SHARED_SETUP_ENTRIES),
+  state: Schema.Literals(LINK_STATES),
+});
+export type AccountLink = typeof AccountLink.Type;
+
+export const Account = Schema.Struct({
+  id: Schema.String,
+  kind: AccountKind,
+  name: Schema.String,
+  /** `null` for the default account (the agent's own default home). */
+  configDir: Schema.NullOr(Schema.String),
+  /** True when Aftermath created the config dir (under the data dir). */
+  managed: Schema.Boolean,
+  shareSetup: Schema.Boolean,
+  status: Schema.Literals(ACCOUNT_STATUSES),
+  /** When `status` was last set; `null` while `unknown`. */
+  statusAt: Schema.NullOr(Schema.String),
+  /** "Not this account's login": an init reported a credential source that is not the account's. */
+  credentialWarning: Schema.Boolean,
+  links: Schema.Array(AccountLink),
+  isDefault: Schema.Boolean,
+  createdAt: Schema.String,
+});
+export type Account = typeof Account.Type;
+
+/** What a turn knows about its account (`TurnContext.account`). */
+export interface AccountContext {
+  readonly id: string;
+  readonly kind: AccountKind;
+  readonly configDir: string | null;
+}
+
+export class AccountNotFound extends Schema.TaggedError<AccountNotFound>()("AccountNotFound", {
+  accountId: Schema.String,
+}) {}
+
+export class AccountInvalid extends Schema.TaggedError<AccountInvalid>()("AccountInvalid", {
+  reason: Schema.Literals(["name", "limit", "config-dir", "kind", "removed", "in-use"]),
+}) {}
+
+const Cols = Schema.Int.check(
+  Schema.isGreaterThanOrEqualTo(TERMINAL_MIN_COLS),
+  Schema.isLessThanOrEqualTo(TERMINAL_MAX_COLS),
+);
+const Rows = Schema.Int.check(
+  Schema.isGreaterThanOrEqualTo(TERMINAL_MIN_ROWS),
+  Schema.isLessThanOrEqualTo(TERMINAL_MAX_ROWS),
+);
+
+export const AccountRpcs = RpcGroup.make(
+  /** Emits on subscribe and on every change; never polls. Removed accounts are left out. */
+  Rpc.make("WatchAccounts", {
+    payload: {},
+    success: Schema.Array(Account),
+    error: DbError,
+    stream: true,
+  }),
+  /** Without `configDir` the server creates `<data dir>/accounts/<id>/config` (mode 0700). */
+  Rpc.make("CreateAccount", {
+    payload: {
+      kind: AccountKind,
+      name: Schema.String,
+      configDir: Schema.optionalKey(Schema.String),
+      shareSetup: Schema.Boolean,
+    },
+    success: Account,
+    error: Schema.Union([AccountInvalid, DbError]),
+  }),
+  Rpc.make("RenameAccount", {
+    payload: { accountId: Schema.String, name: Schema.String },
+    success: Account,
+    error: Schema.Union([AccountNotFound, AccountInvalid, DbError]),
+  }),
+  Rpc.make("SetDefaultAccount", {
+    payload: { kind: AccountKind, accountId: Schema.String },
+    error: Schema.Union([AccountNotFound, AccountInvalid, DbError]),
+  }),
+  /** A soft delete: threads keep their history and a send fails `account-removed`. */
+  Rpc.make("RemoveAccount", {
+    payload: { accountId: Schema.String },
+    error: Schema.Union([AccountNotFound, AccountInvalid, DbError]),
+  }),
+  /** Renames a replacing file to `<name>.aftermath-unlinked-<timestamp>` and relinks; deletes nothing. */
+  Rpc.make("RelinkAccountSetup", {
+    payload: { accountId: Schema.String, entry: Schema.Literals(SHARED_SETUP_ENTRIES) },
+    success: Account,
+    error: Schema.Union([AccountNotFound, AccountInvalid, DbError]),
+  }),
+  /** Runs the agent's `auth status` and keeps only its exit code. */
+  Rpc.make("CheckAccountLogin", {
+    payload: { accountId: Schema.String },
+    success: Account,
+    error: Schema.Union([AccountNotFound, AccountInvalid, DbError]),
+  }),
+  /** A PTY running the agent's `auth login|logout` with the account's env. */
+  Rpc.make("OpenAccountTerminal", {
+    payload: {
+      accountId: Schema.String,
+      action: Schema.Literals(ACCOUNT_TERMINAL_ACTIONS),
+      cols: Cols,
+      rows: Rows,
+    },
+    success: TerminalInfo,
+    error: Schema.Union([AccountNotFound, AccountInvalid, TerminalUnavailable, DbError]),
+  }),
+);

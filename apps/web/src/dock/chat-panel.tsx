@@ -125,7 +125,9 @@ export function ChatPanel(props: IDockviewPanelProps<DockPanelParams>) {
     params === null ||
     params.kind === "terminal" ||
     params.kind === "usage" ||
-    params.kind === "board"
+    params.kind === "board" ||
+    params.kind === "settings" ||
+    params.kind === "account-terminal"
   ) {
     return null;
   }

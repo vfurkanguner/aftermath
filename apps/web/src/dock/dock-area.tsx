@@ -14,8 +14,10 @@ import { ChatPanel } from "./chat-panel";
 import { BoardTab } from "./board-tab";
 import { ChatTab } from "./chat-tab";
 import {
+  ACCOUNT_TERMINAL_COMPONENT,
   BOARD_COMPONENT,
   PANEL_COMPONENT,
+  SETTINGS_COMPONENT,
   TAB_COMPONENT,
   TERMINAL_COMPONENT,
   USAGE_COMPONENT,
@@ -38,17 +40,24 @@ import { DOCK_THEME } from "./theme";
 import { UsageTab } from "./usage-tab";
 import { UsagePanel } from "@/usage/usage-panel";
 
+/** Phase 9 panel kinds: Task 0 registers them rendering nothing until their panels land. */
+const EmptyPanel = (): null => null;
+
 const COMPONENTS = {
   [PANEL_COMPONENT]: ChatPanel,
   [TERMINAL_COMPONENT]: TerminalPanel,
   [USAGE_COMPONENT]: UsagePanel,
   [BOARD_COMPONENT]: BoardPanel,
+  [SETTINGS_COMPONENT]: EmptyPanel,
+  [ACCOUNT_TERMINAL_COMPONENT]: EmptyPanel,
 };
 const TAB_COMPONENTS = {
   [TAB_COMPONENT]: ChatTab,
   [TERMINAL_COMPONENT]: TerminalTab,
   [USAGE_COMPONENT]: UsageTab,
   [BOARD_COMPONENT]: BoardTab,
+  [SETTINGS_COMPONENT]: EmptyPanel,
+  [ACCOUNT_TERMINAL_COMPONENT]: EmptyPanel,
 };
 const TAB_MENU = (_params: GetTabContextMenuItemsParams): BuiltInContextMenuItem[] => [
   "close",

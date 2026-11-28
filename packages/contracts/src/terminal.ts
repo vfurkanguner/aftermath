@@ -40,7 +40,10 @@ const Rows = Schema.Int.check(
 
 export const TerminalInfo = Schema.Struct({
   terminalId: Schema.String,
-  projectId: Schema.String,
+  /** `null` for an account terminal (phase 9), which belongs to no project. */
+  projectId: Schema.NullOr(Schema.String),
+  /** Set for an account terminal (phase 9): the account its `auth` command runs as. */
+  accountId: Schema.optionalKey(Schema.String),
   threadId: Schema.NullOr(Schema.String),
   pid: PositiveInt,
   /** The shell's basename only, never its path. */

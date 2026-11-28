@@ -1,7 +1,14 @@
 import { Data, Effect, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 import type { SqlError } from "effect/sql/SqlError";
-import { AgentId, AttachmentRef, BOARD_COLUMNS, BoardColumn, PermissionMode } from "@aftermath/contracts";
+import {
+  AgentId,
+  AttachmentRef,
+  BOARD_COLUMNS,
+  BoardColumn,
+  DEFAULT_CLAUDE_ACCOUNT_ID,
+  PermissionMode,
+} from "@aftermath/contracts";
 
 /** The card's stored `attention` flag: set by boot recovery and by a failed run. */
 export const CardAttention = Schema.Literals(["interrupted", "failed"]);
@@ -19,6 +26,7 @@ export const CardRow = Schema.Struct({
   agent: AgentId,
   model: Schema.String,
   permissionMode: PermissionMode,
+  accountId: Schema.String,
   threadId: Schema.NullOr(Schema.String),
   slug: Schema.NullOr(Schema.String),
   attention: Schema.NullOr(CardAttention),
@@ -46,8 +54,10 @@ const typedUnique = <A, E, R>(self: Effect.Effect<A, E | SqlError, R>) =>
     }),
   );
 
+/** `accountId` is a phase-9 Task 0 compile default until the account migration adds the column. */
 const COLUMNS = `id, project_id AS projectId, column_id AS "column", rank, title, description,
   content_rev AS contentRev, agent, model, permission_mode AS permissionMode,
+  '${DEFAULT_CLAUDE_ACCOUNT_ID}' AS accountId,
   thread_id AS threadId, slug, attention, last_error AS lastError,
   created_at AS createdAt, updated_at AS updatedAt`;
 

@@ -73,6 +73,14 @@ export const ServerDiagnostics = Schema.Struct({
     running: NonNegativeInt,
     snapshot: Timing,
   }),
+  /** The notifier (phase 9): live timer fibers and remembered click targets. */
+  notify: Schema.Struct({ timers: NonNegativeInt, targets: NonNegativeInt }),
+  /** Per turn: resolving the account and building the sandbox policy (phase 9). */
+  turnSetupMs: Timing,
+  /** The account migration's boot time; `null` when it did not run in this process. */
+  migrationMs: Schema.NullOr(Schema.Number),
+  /** Adapter `startTurn` calls per account id since start (phase 9). */
+  agentCallsByAccount: Schema.Record(Schema.String, NonNegativeInt),
 });
 export type ServerDiagnostics = typeof ServerDiagnostics.Type;
 

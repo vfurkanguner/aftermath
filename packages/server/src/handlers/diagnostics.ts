@@ -124,6 +124,12 @@ export const makeDiagnosticsHandlers = (enabled: boolean) =>
               gcRan,
               usage: { watchers: usage.stats().watchers },
               board: { ...kanban.stats(), ...board.stats() },
+              // Phase 9 counters: compile defaults until the notifier, the turn setup and the
+              // account migration report them.
+              notify: { timers: 0, targets: 0 },
+              turnSetupMs: { count: 0, p50Ms: 0, p95Ms: 0, maxMs: 0 },
+              migrationMs: null,
+              agentCallsByAccount: {},
             };
             return result;
           }),

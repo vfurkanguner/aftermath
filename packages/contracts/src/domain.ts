@@ -44,6 +44,21 @@ export const Project = Schema.Struct({
 });
 export type Project = typeof Project.Type;
 
+/**
+ * Why a turn failed, when the server or adapter knows a reason the UI acts on. Stored on
+ * `turn-failed` as an optional key, so older events still decode.
+ */
+export const TURN_FAILURE_REASONS = [
+  "account-login-required",
+  "account-removed",
+  "sandbox-unavailable",
+] as const;
+export type TurnFailureReason = (typeof TURN_FAILURE_REASONS)[number];
+
+/** Thread sandbox values; `"on"` is the default for every thread. */
+export const SANDBOX_MODES = ["on", "off"] as const;
+export type SandboxMode = (typeof SANDBOX_MODES)[number];
+
 export const ThreadStatus = Schema.Literals(["idle", "running", "awaiting-approval"]);
 export type ThreadStatus = typeof ThreadStatus.Type;
 
@@ -55,6 +70,10 @@ export const Thread = Schema.Struct({
   model: Schema.String,
   permissionMode: PermissionMode,
   status: ThreadStatus,
+  /** The account the thread runs on, fixed for its life (phase 9). */
+  accountId: Schema.String,
+  /** `off` only behind the owner's confirmed "Unsandboxed" toggle (phase 9). */
+  sandbox: Schema.Literals(SANDBOX_MODES),
   createdAt: Schema.String,
   updatedAt: Schema.String,
   /** Absent when the thread has no usage rows. */

@@ -1,6 +1,6 @@
 import { Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
-import { AgentId, PermissionMode, Thread } from "@aftermath/contracts";
+import { AgentId, DEFAULT_CLAUDE_ACCOUNT_ID, PermissionMode, Thread } from "@aftermath/contracts";
 import { toTotals } from "./usage.js";
 
 /** A thread as stored: no derived `status`, plus the session and always-allow list. */
@@ -28,7 +28,10 @@ const COLUMNS = `threads.id AS id, threads.project_id AS projectId, threads.titl
 const FROM = `threads LEFT JOIN thread_usage tu ON tu.thread_id = threads.id
   LEFT JOIN worktrees wt ON wt.thread_id = threads.id`;
 
-const { usage: _usage, worktree: _worktree, ...rowFields } = ThreadRow.fields;
+/** Phase 9 Task 0: compile defaults until the account migration adds the columns. */
+const { usage: _usage, worktree: _worktree, accountId: _accountId, sandbox: _sandbox, ...rowFields } =
+  ThreadRow.fields;
+const ROW_DEFAULTS = { accountId: DEFAULT_CLAUDE_ACCOUNT_ID, sandbox: "on" } as const;
 const UsageCount = Schema.NullOr(Schema.Number);
 const StoredRow = Schema.Struct({
   ...rowFields,
@@ -56,8 +59,9 @@ const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
     worktreeCardId,
     ...rest
   } = stored;
+  const base = { ...rest, ...ROW_DEFAULTS };
   const row: ThreadRow =
-    worktreeBranch === null ? rest : { ...rest, worktree: { branch: worktreeBranch, cardId: worktreeCardId } };
+    worktreeBranch === null ? base : { ...base, worktree: { branch: worktreeBranch, cardId: worktreeCardId } };
   if (usageTurns === null) return row;
   return {
     ...row,

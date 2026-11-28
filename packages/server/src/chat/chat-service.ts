@@ -4,6 +4,7 @@ import { basename } from "node:path";
 import {
   type AgentError,
   type AttachmentRejected,
+  DEFAULT_CLAUDE_ACCOUNT_ID,
   InvalidTitle,
   NotFound,
   NotGitRepo,
@@ -123,6 +124,8 @@ const toThread = (row: ThreadRow, status: Thread["status"], withUsage: boolean):
   model: row.model,
   permissionMode: row.permissionMode,
   status,
+  accountId: row.accountId,
+  sandbox: row.sandbox,
   createdAt: row.createdAt,
   updatedAt: row.updatedAt,
   ...(row.usage === undefined || !withUsage ? {} : { usage: row.usage }),
@@ -376,6 +379,10 @@ export const chatServiceLayer = Layer.effect(
                   ),
                 ),
               isOutsideCwd: (toolName, input) => isOutsideCwd(cwd, toolName, input, excluded),
+              // Phase 9 Task 0: compile defaults (the default account, no sandbox option) until
+              // the account service and the sandbox policy are wired.
+              account: { id: DEFAULT_CLAUDE_ACCOUNT_ID, kind: thread.agent, configDir: null },
+              sandbox: null,
             };
 
             const write = (event: AgentEvent) =>

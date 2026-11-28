@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
+import { AccountKind } from "./accounts.js";
 import { AgentId } from "./domain.js";
 import { DbError } from "./errors.js";
 import { BoundedName, USAGE_RANGES, UsageTotals } from "./usage-totals.js";
@@ -27,6 +28,8 @@ export type RateLimitWindow = typeof RateLimitWindow.Type;
 
 export const RateLimitStatus = Schema.Struct({
   agent: AgentId,
+  /** The account the window belongs to (phase 9): rate limits are per login. */
+  accountId: Schema.String,
   window: RateLimitWindow,
   /** `unknown` is what the adapter maps any status string it does not recognise to. */
   status: Schema.Literals(["allowed", "warning", "rejected", "unknown"]),
@@ -69,6 +72,16 @@ export const UsageSummary = Schema.Struct({
     }),
   ),
   rateLimits: Schema.Array(RateLimitStatus),
+  /** Per account (phase 9), sorted as the other lists; `removed` accounts keep their history. */
+  byAccount: Schema.Array(
+    Schema.Struct({
+      accountId: Schema.String,
+      name: Schema.String,
+      kind: AccountKind,
+      removed: Schema.Boolean,
+      totals: UsageTotals,
+    }),
+  ),
   queryMs: Schema.Number,
   /**
    * Present and true while usage stored before this version is still being projected (a
@@ -92,6 +105,8 @@ const SummaryPayload = {
   timeZone: Schema.String,
   endDay: DayString,
   range: UsageRange,
+  /** Phase 9: only this account's usage; every account when absent. */
+  accountId: Schema.optionalKey(Schema.String),
 };
 const SummaryError = Schema.Union([InvalidTimeZone, DbError]);
 

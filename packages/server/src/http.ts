@@ -12,6 +12,7 @@ import { threadHubLayer } from "./chat/hub.js";
 import { recoverInterruptedTurns } from "./chat/recover.js";
 import { GRACEFUL_SHUTDOWN_MS, LOOPBACK_HOST, RANDOM_PORT, ServerStartError } from "./config.js";
 import { dbLayer } from "./db/client.js";
+import { accountHandlersLayer } from "./handlers/accounts.js";
 import { makeAppHandlers } from "./handlers/app.js";
 import { boardHandlersLayer } from "./handlers/board.js";
 import { chatHandlersLayer } from "./handlers/chat.js";
@@ -22,6 +23,7 @@ import { boardServiceLayer } from "./kanban/board-service.js";
 import { kanbanEngineLayer } from "./kanban/engine.js";
 import { recoverCardRuns, recoverWorktrees } from "./kanban/recover.js";
 import { reviewHandlersLayer } from "./handlers/review.js";
+import { settingsHandlersLayer } from "./handlers/settings.js";
 import { terminalHandlersLayer } from "./handlers/terminal.js";
 import { usageHandlersLayer } from "./handlers/usage.js";
 import { AttachmentStore, attachmentStoreLayer } from "./media/attachment-store.js";
@@ -184,6 +186,9 @@ export const startServer = (
       reviewHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       usageHandlersLayer.pipe(Layer.provide(Layer.succeedContext(engine))),
       boardHandlersLayer.pipe(Layer.provide(Layer.succeedContext(kanban))),
+      // Phase 9 Task 0: stubs that fail `DbError("not wired")` until their services land.
+      accountHandlersLayer,
+      settingsHandlersLayer,
       makeDiagnosticsHandlers(opts.diagnostics).pipe(
         Layer.provide(Layer.succeedContext(kanban)),
         Layer.provide(Layer.succeedContext(engine)),

@@ -451,5 +451,8 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
       return stop === undefined ? Effect.void : Deferred.succeed(stop, undefined).pipe(Effect.asVoid);
     });
 
-  return { info, startTurn, interrupt };
+  // Phase 9 Task 0 placeholder: the scripted agent never spawns a CLI.
+  const accountRecipe: AgentAdapter["accountRecipe"] = { env: () => ({}), authArgv: () => null, sharedEntries: [] };
+
+  return { info, startTurn, interrupt, accountRecipe };
 };

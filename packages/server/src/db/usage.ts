@@ -1,5 +1,6 @@
 import {
   AgentId,
+  DEFAULT_CLAUDE_ACCOUNT_ID,
   type AgentId as AgentIdType,
   type RateLimitSignal,
   RateLimitStatus,
@@ -311,8 +312,8 @@ const decodeRateLimit = Schema.decodeUnknownOption(RateLimitStatus);
 export const rateLimits = () =>
   Effect.gen(function* () {
     const rows = yield* query(
-      `SELECT agent, "window" AS window, status, used_pct AS usedPct, resets_at AS resetsAt,
-        observed_at AS observedAt
+      `SELECT agent, '${DEFAULT_CLAUDE_ACCOUNT_ID}' AS accountId, "window" AS window, status,
+        used_pct AS usedPct, resets_at AS resetsAt, observed_at AS observedAt
       FROM rate_limits WHERE NOT (${RATE_LIMIT_EXPIRED}) ORDER BY agent, "window"`,
       [],
     );
@@ -342,7 +343,7 @@ export const summaryRows = (w: UsageWindows, range: UsageRange, topLimit: number
       rateLimits: rateLimits(),
     });
   }) satisfies Effect.Effect<
-    Omit<UsageSummary, "timeZone" | "endDay" | "range" | "queryMs" | "computing">,
+    Omit<UsageSummary, "timeZone" | "endDay" | "range" | "queryMs" | "computing" | "byAccount">,
     never,
     SqlClient.SqlClient
   >;

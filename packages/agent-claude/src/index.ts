@@ -459,6 +459,9 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
     info: { id: "claude", label: "Claude", models: CLAUDE_MODELS, scripted: false },
     startTurn,
     interrupt,
+    // Phase 9 Task 0 placeholder: no env, no auth argv, nothing shared. The child env and
+    // the spawn path are untouched until the account recipe lands.
+    accountRecipe: { env: () => ({}), authArgv: () => null, sharedEntries: [] },
   };
 };
 

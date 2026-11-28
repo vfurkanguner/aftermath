@@ -41,6 +41,8 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
         chat.renameThread(threadId, title).pipe(dbBoundary("RenameThread")),
       SetPermissionMode: ({ threadId, mode }) =>
         chat.setPermissionMode(threadId, mode).pipe(dbBoundary("SetPermissionMode")),
+      // Phase 9 Task 0 stub: fails until the thread sandbox column and its service land.
+      SetThreadSandbox: () => Effect.fail(new DbError({ message: "not wired" })),
       SendMessage: ({ threadId, text, attachmentIds }) =>
         chat.sendMessage(threadId, text, attachmentIds ?? []).pipe(dbBoundary("SendMessage")),
       InterruptTurn: ({ threadId }) =>

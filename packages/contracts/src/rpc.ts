@@ -1,14 +1,16 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
+import { AccountInvalid, AccountNotFound, AccountRpcs } from "./accounts.js";
 import { AppRpcs } from "./app.js";
 import { BoardRpcs } from "./board.js";
-import { AgentId, AgentInfo, PermissionMode, Project, Thread, Workspace } from "./domain.js";
+import { AgentId, AgentInfo, PermissionMode, Project, SANDBOX_MODES, Thread, Workspace } from "./domain.js";
 import { DockRpcs } from "./dock.js";
 import { DiagnosticsRpcs } from "./diagnostics.js";
 import { DbError, NotFound } from "./errors.js";
 import { NonNegativeInt, ThreadEvent } from "./events.js";
 import { AttachmentRejected, MediaRpcs } from "./media.js";
 import { ReviewRpcs } from "./review.js";
+import { SettingsRpcs } from "./settings.js";
 import { TerminalRpcs } from "./terminal.js";
 import { UsageRpcs } from "./usage.js";
 
@@ -53,9 +55,14 @@ export const ChatRpcs = RpcGroup.make(
       model: Schema.String,
       permissionMode: PermissionMode,
       title: Schema.String,
+      /**
+       * A non-removed account of `agent`'s kind, fixed for the thread's life. Absent: the
+       * settings' default account of that kind (callers from before phase 9 send none).
+       */
+      accountId: Schema.optionalKey(Schema.String),
     },
     success: Thread,
-    error: Schema.Union([NotFound, InvalidTitle, DbError]),
+    error: Schema.Union([NotFound, InvalidTitle, AccountNotFound, AccountInvalid, DbError]),
   }),
   /** The title is trimmed and must be 1..TITLE_MAX long. */
   Rpc.make("RenameThread", {
@@ -66,6 +73,12 @@ export const ChatRpcs = RpcGroup.make(
   /** Takes effect on the next tool decision, including in a running turn. */
   Rpc.make("SetPermissionMode", {
     payload: { threadId: Schema.String, mode: PermissionMode },
+    success: Thread,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /** Takes effect from the next turn; `off` disables the Bash sandbox explicitly. */
+  Rpc.make("SetThreadSandbox", {
+    payload: { threadId: Schema.String, sandbox: Schema.Literals(SANDBOX_MODES) },
     success: Thread,
     error: Schema.Union([NotFound, DbError]),
   }),
@@ -100,4 +113,15 @@ export const ChatRpcs = RpcGroup.make(
 );
 
 /** The group the server serves and the web client uses. */
-export const AftermathRpcs = AppRpcs.merge(ChatRpcs, MediaRpcs, DockRpcs, DiagnosticsRpcs, TerminalRpcs, ReviewRpcs, UsageRpcs, BoardRpcs);
+export const AftermathRpcs = AppRpcs.merge(
+  ChatRpcs,
+  MediaRpcs,
+  DockRpcs,
+  DiagnosticsRpcs,
+  TerminalRpcs,
+  ReviewRpcs,
+  UsageRpcs,
+  BoardRpcs,
+  AccountRpcs,
+  SettingsRpcs,
+);

@@ -204,6 +204,7 @@ export const boardServiceLayer = (
         agent: card.agent,
         model: card.model,
         permissionMode: card.permissionMode,
+        accountId: card.accountId,
         threadId: card.threadId,
         branch: worktree?.branch ?? null,
         worktree: worktreeStateOf(card, worktree),

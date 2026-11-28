@@ -1,11 +1,12 @@
 import { Schema } from "effect";
 import type { Effect, Stream } from "effect";
-import type { AgentInfo } from "./domain.js";
+import type { AccountContext } from "./accounts.js";
+import { type AgentInfo, TURN_FAILURE_REASONS } from "./domain.js";
 import type { AgentEvent } from "./events.js";
 import type { MediaKind, MediaMime } from "./media.js";
 import type { UsageSnapshot } from "./usage-totals.js";
 
-/** Domain adapter interface (spec §7.4). Browser-safe: only type imports plus Schema. */
+/** Domain adapter interface (spec §7.4). Browser-safe: type imports, Schema and plain constants only. */
 
 export interface TurnAttachment {
   readonly id: string;
@@ -34,6 +35,22 @@ export interface ToolAsk {
   readonly blockedPath?: string;
 }
 
+/** A sandboxed thread's write policy: absolute paths only. The adapter maps it to its own option. */
+export interface SandboxPolicy {
+  readonly allowWrite: ReadonlyArray<string>;
+  readonly denyWrite: ReadonlyArray<string>;
+}
+
+/** How an adapter runs on an account (spec §10.6 ruling 14). */
+export interface AccountRecipe {
+  /** The env keys the agent child gets for `account` (e.g. `CLAUDE_CONFIG_DIR`). */
+  env(account: AccountContext): Record<string, string>;
+  /** The argv (after the executable) of the agent's auth action; `null` when it has none. */
+  authArgv(action: "login" | "logout" | "status"): ReadonlyArray<string> | null;
+  /** The setup entries of the agent's default home an account may share by symlink. */
+  readonly sharedEntries: ReadonlyArray<string>;
+}
+
 export interface TurnContext {
   readonly threadId: string;
   readonly turnId: string;
@@ -47,6 +64,10 @@ export interface TurnContext {
   readonly approve: (ask: ToolAsk) => Effect.Effect<"allow" | "deny">;
   /** True when a write tool's target resolves outside cwd (symlinks resolved). */
   readonly isOutsideCwd: (toolName: string, input: unknown) => boolean;
+  /** The thread's account: the only credential source of the turn. */
+  readonly account: AccountContext;
+  /** `null`: the thread is unsandboxed (the adapter disables the sandbox explicitly). */
+  readonly sandbox: SandboxPolicy | null;
 }
 
 export class AgentError extends Schema.TaggedError<AgentError>()("AgentError", {
@@ -56,6 +77,7 @@ export class AgentError extends Schema.TaggedError<AgentError>()("AgentError", {
    * longer has. The engine then clears the stored id and retries once, fresh.
    */
   resumeNotFound: Schema.optionalKey(Schema.Boolean),
+  reason: Schema.optionalKey(Schema.Literals(TURN_FAILURE_REASONS)),
 }) {}
 
 export interface AgentAdapter {
@@ -64,4 +86,6 @@ export interface AgentAdapter {
   readonly startTurn: (ctx: TurnContext) => Stream.Stream<AgentEvent, AgentError>;
   /** Stops the running turn of `threadId`, if any; the stream then ends promptly. */
   readonly interrupt: (threadId: string) => Effect.Effect<void>;
+  /** How this agent runs on an account. */
+  readonly accountRecipe: AccountRecipe;
 }

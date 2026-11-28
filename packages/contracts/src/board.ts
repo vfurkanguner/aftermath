@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
+import { AccountInvalid, AccountNotFound } from "./accounts.js";
 import { AgentId, NonNegativeInt, PermissionMode, PositiveInt, TITLE_MAX } from "./domain.js";
 import { DbError, NotFound } from "./errors.js";
 import { AttachmentRef, AttachmentRejected, MAX_ATTACHMENTS_PER_MESSAGE } from "./media.js";
@@ -111,6 +112,8 @@ export const BoardCard = Schema.Struct({
   agent: AgentId,
   model: Schema.String,
   permissionMode: PermissionMode,
+  /** The account the card's runs use (phase 9); locked once the card has a thread. */
+  accountId: Schema.String,
   threadId: Schema.NullOr(Schema.String),
   branch: Schema.NullOr(Schema.String),
   worktree: WorktreeState,
@@ -303,9 +306,11 @@ export const BoardRpcs = RpcGroup.make(
       agent: Schema.optionalKey(AgentId),
       model: Schema.optionalKey(Schema.String),
       permissionMode: Schema.optionalKey(PermissionMode),
+      /** Default: the settings' default account of the card's agent. */
+      accountId: Schema.optionalKey(Schema.String),
     },
     success: BoardCard,
-    error: Schema.Union([NotFound, CardInvalid, DbError]),
+    error: Schema.Union([NotFound, CardInvalid, AccountNotFound, AccountInvalid, DbError]),
   }),
   Rpc.make("GetCard", {
     payload: { cardId: Schema.String },
@@ -314,7 +319,8 @@ export const BoardRpcs = RpcGroup.make(
   }),
   /**
    * `CardLocked` for agent/model once the card has a thread. A mode change on a card with a
-   * thread also sets the thread's mode.
+   * thread also sets the thread's mode. An `accountId` change once the card has a thread fails
+   * `AccountInvalid("in-use")`.
    */
   Rpc.make("UpdateCard", {
     payload: {
@@ -324,9 +330,10 @@ export const BoardRpcs = RpcGroup.make(
       permissionMode: Schema.optionalKey(PermissionMode),
       agent: Schema.optionalKey(AgentId),
       model: Schema.optionalKey(Schema.String),
+      accountId: Schema.optionalKey(Schema.String),
     },
     success: CardDetail,
-    error: Schema.Union([CardNotFound, CardLocked, CardInvalid, DbError]),
+    error: Schema.Union([CardNotFound, CardLocked, CardInvalid, AccountNotFound, AccountInvalid, DbError]),
   }),
   /**
    * `toIndex` is the position in the target column's list with the moved card left out,

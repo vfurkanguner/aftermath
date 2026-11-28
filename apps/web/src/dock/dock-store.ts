@@ -20,6 +20,9 @@ export const USAGE_COMPONENT = "usage";
 export const USAGE_PANEL_ID = "usage";
 /** The board panel's component and tab component name (phase 6). */
 export const BOARD_COMPONENT = "board";
+/** Phase 9: the Settings panel's and an account terminal's component and tab component names. */
+export const SETTINGS_COMPONENT = "settings";
+export const ACCOUNT_TERMINAL_COMPONENT = "account-terminal";
 /** One board per project: its panel id is `board:<projectId>`. */
 export const boardPanelId = (projectId: string): string => `board:${projectId}`;
 const PANEL_ID_PREFIX = "p-";
@@ -77,9 +80,14 @@ const forgetClaimsOf = (panelId: string): void => {
 export const panelParams = (panel: IDockviewPanel | undefined): DockPanelParams | null =>
   panel === undefined ? null : decodeDockPanelParams(panel.params);
 
-/** The project a panel belongs to; `null` for none and for the project-less Usage panel. */
+/** Panels that belong to no project: Usage, and phase 9's Settings and account terminals. */
+type ProjectlessParams = Extract<DockPanelParams, { kind: "usage" | "settings" | "account-terminal" }>;
+export const isProjectless = (p: DockPanelParams): p is ProjectlessParams =>
+  p.kind === "usage" || p.kind === "settings" || p.kind === "account-terminal";
+
+/** The project a panel belongs to; `null` for none and for a project-less panel. */
 export const projectIdOf = (p: DockPanelParams | null): string | null =>
-  p === null || p.kind === "usage" ? null : p.projectId;
+  p === null || isProjectless(p) ? null : p.projectId;
 
 const sameIds = (a: ReadonlySet<string>, b: ReadonlySet<string>): boolean =>
   a.size === b.size && [...a].every((id) => b.has(id));
@@ -299,7 +307,7 @@ export const convertDraft = (panelId: string, threadId: string): void => {
   const panel = api.getPanel(panelId);
   const p = panelParams(panel);
   // No composer will take a failed first send's text and uploads: they are discarded.
-  if (panel === undefined || p === null || p.kind === "usage") {
+  if (panel === undefined || p === null || isProjectless(p)) {
     discardUnsent(threadId);
     return;
   }
@@ -359,7 +367,7 @@ export const openTerminal = (opts: {
  * for the project's root (drafts, boards, and every thread without a worktree; a terminal opened
  * for a thread resolves the same way on the server).
  */
-const workdirOfParams = (p: Exclude<DockPanelParams, { kind: "usage" }>): string | null | undefined => {
+const workdirOfParams = (p: Exclude<DockPanelParams, ProjectlessParams>): string | null | undefined => {
   if (p.kind !== "thread" && !(p.kind === "terminal" && p.threadId !== undefined)) return null;
   const threadId = p.kind === "thread" ? p.threadId : (p.threadId as string);
   const meta = getThreadMeta(threadId);
@@ -383,8 +391,8 @@ export const terminalShortcut = (fallbackProjectId?: string): void => {
     }
     return;
   }
-  if (p.kind === "usage") {
-    // The Usage panel has no project: the empty-dock rule's project, as a new tab beside it.
+  if (isProjectless(p)) {
+    // The Usage panel (and every project-less panel) has no project: the empty-dock rule's project, as a new tab beside it.
     if (fallbackProjectId !== undefined) openTerminal({ projectId: fallbackProjectId, split: "within" });
     return;
   }

@@ -155,6 +155,8 @@ export const usageServiceLayer = Layer.effect(
           endDay,
           range,
           ...rows,
+          // Phase 9 Task 0: a compile default until usage is kept per account.
+          byAccount: [],
           queryMs,
           ...(computing ? { computing: true } : {}),
           ...(partial ? { partial: true } : {}),

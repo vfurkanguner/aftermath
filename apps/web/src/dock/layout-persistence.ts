@@ -11,8 +11,10 @@ import { Cause, Effect } from "effect";
 import { call, causeTag, isTransportError, onConnected } from "@/data/connection";
 import { listTerminalIds } from "@/terminal/terminal-client";
 import {
+  ACCOUNT_TERMINAL_COMPONENT,
   BOARD_COMPONENT,
   PANEL_COMPONENT,
+  SETTINGS_COMPONENT,
   TAB_COMPONENT,
   TERMINAL_COMPONENT,
   USAGE_COMPONENT,
@@ -133,6 +135,8 @@ const COMPONENT_OF: Readonly<Record<DockPanelParams["kind"], { component: string
   terminal: { component: TERMINAL_COMPONENT, tab: TERMINAL_COMPONENT },
   usage: { component: USAGE_COMPONENT, tab: USAGE_COMPONENT },
   board: { component: BOARD_COMPONENT, tab: BOARD_COMPONENT },
+  settings: { component: SETTINGS_COMPONENT, tab: SETTINGS_COMPONENT },
+  "account-terminal": { component: ACCOUNT_TERMINAL_COMPONENT, tab: ACCOUNT_TERMINAL_COMPONENT },
 };
 
 /**
@@ -186,6 +190,11 @@ const prune = (
     if (p.kind === "usage") {
       if (panel.id !== USAGE_PANEL_ID || seenUsage) doomed.push(panel);
       else seenUsage = true;
+      continue;
+    }
+    // Phase 9 Task 0: these panels draw nothing yet, so a restored one is pruned.
+    if (p.kind === "settings" || p.kind === "account-terminal") {
+      doomed.push(panel);
       continue;
     }
     if (p.kind === "terminal" && (p.terminalId === undefined || !liveTerminals.has(p.terminalId))) {

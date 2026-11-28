@@ -42,7 +42,21 @@ export const DockPanelParams = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("usage") }),
   /** A project's kanban board (phase 6): panel id `board:${projectId}`. */
   Schema.Struct({ kind: Schema.Literal("board"), projectId: Schema.String }),
+  /**
+   * The singleton Settings panel (phase 9, id `SETTINGS_PANEL_ID`, `⌘,`). An older build prunes
+   * it as an unknown component.
+   */
+  Schema.Struct({ kind: Schema.Literal("settings") }),
+  /** An account's login/logout terminal (phase 9); an older build prunes it as unknown. */
+  Schema.Struct({
+    kind: Schema.Literal("account-terminal"),
+    accountId: Schema.String,
+    terminalId: Schema.optionalKey(Schema.String),
+  }),
 ]);
+/** The Settings panel's singleton id and its shortcut id. */
+export const SETTINGS_PANEL_ID = "settings";
+export const SETTINGS_SHORTCUT_ID = "settings";
 export type DockPanelParams = typeof DockPanelParams.Type;
 
 const decodePanelParams = Schema.decodeUnknownOption(DockPanelParams);

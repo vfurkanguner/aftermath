@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
+import { NotifyBody, NotifyTitle } from "./notify.js";
 
 export const TOKEN_QUERY_PARAM = "token";
 export const RPC_PATH = "/rpc";
@@ -104,3 +105,30 @@ export const SERVER_CONFIG = Schema.Struct({
   profile: Schema.optionalKey(Schema.Literals(PROFILES)),
 });
 export type SERVER_CONFIG = typeof SERVER_CONFIG.Type;
+
+/**
+ * Server → desktop main over the same `parentPort` (phase 9, ruling 1): show or close a
+ * notification. Text is built by the server's fixed copy only and length-checked here.
+ */
+export const SERVER_TO_SHELL = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("notify"),
+    notificationId: Schema.String,
+    title: NotifyTitle,
+    body: NotifyBody,
+    silent: Schema.Boolean,
+  }),
+  Schema.Struct({ type: Schema.Literal("notify-close"), notificationId: Schema.String }),
+]);
+export type SERVER_TO_SHELL = typeof SERVER_TO_SHELL.Type;
+
+/** Desktop main → server over `parentPort`, after `SERVER_CONFIG`: window state and clicks. */
+export const SHELL_TO_SERVER = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("window-state"),
+    focused: Schema.Boolean,
+    visible: Schema.Boolean,
+  }),
+  Schema.Struct({ type: Schema.Literal("notification-click"), notificationId: Schema.String }),
+]);
+export type SHELL_TO_SERVER = typeof SHELL_TO_SERVER.Type;
