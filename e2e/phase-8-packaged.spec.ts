@@ -1,6 +1,7 @@
-// Phase 8 (Task 6): the shipped `.app` and its probe copy. Every probe launch is hidden by the
-// harness's `-r e2e/helpers/hide-window.cjs` (test instrumentation, never an app switch) and runs
-// on a temp HOME. The packaged app ignores every AFTERMATH_* switch, so the scripted agent is inert
+// Phase 8 (Task 6): the shipped `.app` and its probe copy. Every probe launch is hidden by
+// `e2e/helpers/hide-window.cjs`, loaded by the probe-only bootstrap entry `ensureProbe` builds into
+// the probe (test instrumentation, never an app switch; global-setup proves the hiding before any
+// probe launch), with no Dock tile, and runs on a temp HOME. The packaged app ignores every AFTERMATH_* switch, so the scripted agent is inert
 // here: no test in this file ever sends a chat message (a send would reach the real SDK).
 //
 // Evidence holds booleans, counts, modes, hashes and log-line outcomes: never a path under the
@@ -64,8 +65,9 @@ import { addProject, FIXTURES_DIR, makeGitRepo, realPath, repoName } from "./hel
 import { artifactDirOf, createReporter } from "./helpers/report";
 import {
   APP_PATH,
-  HIDE_WINDOW_PRELOAD,
+  HIDE_WINDOW_SOURCE,
   PACKAGED_DATA_SUBPATH,
+  PACKAGED_ELECTRON_PROFILE_DIR,
   PROBE_BINARY,
   PROBE_APP,
   repoRoot,
@@ -100,7 +102,7 @@ const MARKER_MODE = 0o600;
 const DATA_DIR_MODE = 0o700;
 const PERMISSION_BITS = 0o777;
 const EXEC_MODE = 0o755;
-const ELECTRON_PROFILE_DIR = "electron";
+const ELECTRON_PROFILE_DIR = PACKAGED_ELECTRON_PROFILE_DIR;
 const CRASHPAD_DIR = "Crashpad";
 const DATA_DIR_NAME = "Aftermath";
 const DEV_DATA_DIR_NAME = "Aftermath Dev";
@@ -129,7 +131,10 @@ const TERMINAL_SWEEP_LOG = /\[server\] terminal sweep killed (\d+) recorded left
 const AGENT_SWEEP_LOG = /\[server\] agent sweep killed (\d+) recorded leftover\(s\)/;
 const DEV_DIR_LOG = /\[desktop\] dev data dir: (moved|kept|none)/;
 const MIGRATION_LINE = /migrat/i;
+const MIGRATION_STAMP_GAP_MS = 1_100;
 const VERSION_ENV = "AFTERMATH_VERSION";
+/** packages/server/src/http.ts: with diagnostics off, `GetDiagnostics` fails `NotFound`. */
+const DIAGNOSTICS_REFUSED_TAG = "NotFound";
 const APP_ENV_PREFIX = "AFTERMATH_";
 const UTILITY_FLAG = "--type=utility";
 const VIEW_ROLES = ["togglefullscreen", "resetzoom", "zoomin", "zoomout"];
@@ -241,6 +246,21 @@ function migrationIds(): number[] {
   return [...source.matchAll(MIGRATION_KEY)].map((m) => Number(m[1])).sort((a, b) => a - b);
 }
 
+/** The full migrations rows (`id|created_at|name`): a re-run migration would change its row. */
+function migrationRows(dataDir: string): string[] {
+  const db = new DatabaseSync(join(dataDir, DB_FILE), { readOnly: true });
+  try {
+    const rows = db.prepare(`SELECT migration_id, created_at, name FROM ${MIGRATIONS_TABLE} ORDER BY migration_id`).all() as {
+      migration_id: number;
+      created_at: string;
+      name: string;
+    }[];
+    return rows.map((r) => `${r.migration_id}|${r.created_at}|${r.name}`);
+  } finally {
+    db.close();
+  }
+}
+
 function recordedMigrations(dataDir: string): number[] {
   const db = new DatabaseSync(join(dataDir, DB_FILE), { readOnly: true });
   try {
@@ -269,6 +289,19 @@ function buildCsp(): string {
     return out;
   };
   return expand("BUILD_CSP").join("; ");
+}
+
+const TERMINAL_PIDS_FILE = "terminal-pids";
+const AGENT_PIDS_FILE = "agent-pids";
+
+/** How many processes a server pid record (`{ pids: [{ pid }] }`) lists that are still alive. */
+function recordedAlive(dataDir: string, file: string): number {
+  try {
+    const body = JSON.parse(readFileSync(join(dataDir, file), "utf8")) as { pids?: { pid: number }[] };
+    return (body.pids ?? []).filter((p) => psRow(p.pid) !== undefined).length;
+  } catch {
+    return 0;
+  }
 }
 
 /** `{ exists, mtimeMs, size, ino, mode }` of a path, read-only. */
@@ -504,8 +537,22 @@ function compareProbeAsar(shippedAsar: string, probeAsar: string) {
   );
   const addedMatchSources =
     extractFile(probeAsar, PROBE_BOOTSTRAP_NAME).equals(readFileSync(PROBE_BOOTSTRAP_SOURCE)) &&
-    extractFile(probeAsar, PROBE_HIDER_NAME).equals(readFileSync(HIDE_WINDOW_PRELOAD));
+    extractFile(probeAsar, PROBE_HIDER_NAME).equals(readFileSync(HIDE_WINDOW_SOURCE));
   return { same: a.size - changed.length - removed.length, changed, added, removed, manifestDelta, shippedMain: shippedManifest.main, addedMatchSources };
+}
+
+/** Top-level Info.plist keys whose values differ between two apps (`plutil -convert json`). */
+function infoPlistDiff(a: string, b: string): string[] {
+  const read = (app: string) =>
+    JSON.parse(execFileSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", join(app, "Contents/Info.plist")], { encoding: "utf8" })) as Record<
+      string,
+      unknown
+    >;
+  const x = read(a);
+  const y = read(b);
+  return Object.keys({ ...x, ...y })
+    .filter((k) => JSON.stringify(x[k]) !== JSON.stringify(y[k]))
+    .sort();
 }
 
 /** Info.plist's `ElectronAsarIntegrity` hash of an app. */
@@ -552,6 +599,9 @@ test("codesign-and-fuses", async () => {
   const probeIntegrity = plistIntegrityHash(PROBE_APP);
   expect(probeIntegrity).toBe(asarHeaderHash(probeAsar));
   expect(plistIntegrityHash(APP_PATH)).toBe(asarHeaderHash(SHIPPED_ASAR));
+  // Info.plist: only the integrity hash may differ.
+  const plistDiff = infoPlistDiff(APP_PATH, PROBE_APP);
+  expect(plistDiff).toEqual(["ElectronAsarIntegrity"]);
   const probeVerify = capture(CODESIGN, ["--verify", "--deep", "--strict", PROBE_APP]);
   expect(probeVerify.status, probeVerify.stderr).toBe(0);
 
@@ -581,6 +631,7 @@ test("codesign-and-fuses", async () => {
       manifestDelta: asarDiff.manifestDelta,
       addedFilesEqualE2eSources: asarDiff.addedMatchSources,
       integrityHashMatchesHeader: probeIntegrity === asarHeaderHash(probeAsar),
+      infoPlistKeysDiffering: plistDiff,
       codesignVerifyDeepStrict: probeVerify.status === 0,
     },
     spctl: { exitCode: spctl.status, verdict, source, expected: "rejected (no Developer ID)" },
@@ -716,6 +767,7 @@ test("test-switches-inert", async () => {
   expect(diagnosticsGlobal).toBe("undefined");
   const diagnostics = await rawRpc(page, "GetDiagnostics", { gc: false });
   expect(diagnostics.ok, "GetDiagnostics was served").toBe(false);
+  expect(diagnostics.ok ? null : diagnostics.tag).toBe(DIAGNOSTICS_REFUSED_TAG);
 
   const requested = (await app.evaluate(() => (globalThis as unknown as { __aftermathRequested: unknown[] }).__aftermathRequested)) as {
     show?: boolean;
@@ -758,6 +810,7 @@ test("test-switches-inert", async () => {
     scriptedLogged: output.includes(SCRIPTED_LOG),
     diagnosticsGlobal,
     getDiagnosticsRefused: !diagnostics.ok,
+    getDiagnosticsTag: diagnostics.ok ? null : diagnostics.tag,
     requestedShow: requested[0]!.show ?? null,
     requestedBackgroundThrottling: requested[0]!.webPreferences?.backgroundThrottling ?? null,
     backgroundThrottlingNow: throttlingNow,
@@ -799,7 +852,8 @@ test("menu-devtools-csp", async () => {
 
   const openedByCall = await app.evaluate(async ({ BrowserWindow }, settleMs) => {
     const wc = BrowserWindow.getAllWindows()[0]!.webContents;
-    wc.openDevTools();
+    // Docked and not activated: a regression could never pop a detached, on-screen DevTools window.
+    wc.openDevTools({ mode: "right", activate: false });
     await new Promise((r) => setTimeout(r, settleMs));
     return wc.isDevToolsOpened();
   }, DEVTOOLS_SETTLE_MS);
@@ -936,15 +990,21 @@ test("data-dir-packaged", async () => {
   expect(known.length).toBeGreaterThan(0);
   const afterFirst = recordedMigrations(home.dataDir);
   expect(afterFirst).toEqual(known);
+  const rowsAfterFirst = migrationRows(home.dataDir);
+  // `created_at` has one-second resolution: past it, any migration the second launch re-ran
+  // (dropped and re-inserted) would carry a later stamp.
+  await sleep(MIGRATION_STAMP_GAP_MS);
 
   const second = await connectedProbe(await launchProbe({}, { dataDir: home.dataDir }));
   await screenshot(second.page, t, "second-launch");
   const secondOutput = second.output();
   await second.app.close();
   const afterSecond = recordedMigrations(home.dataDir);
-  expect(afterSecond.length).toBe(afterFirst.length);
+  const rowsAfterSecond = migrationRows(home.dataDir);
+  expect(rowsAfterSecond, "a migration ran again on the second launch").toEqual(rowsAfterFirst);
+  // The server logs no migration line at all (recorded, not judged: early output is unreliable
+  // under _electron.launch, and the rows above are the proof).
   const secondMigrationLines = secondOutput.split("\n").filter((l) => MIGRATION_LINE.test(l));
-  expect(secondMigrationLines).toEqual([]);
 
   const after = { aftermath: statOf(ownerPaths.aftermath), aftermathDev: statOf(ownerPaths.aftermathDev) };
   expect(after).toEqual(before);
@@ -963,6 +1023,7 @@ test("data-dir-packaged", async () => {
     knownMigrations: known,
     migrationsAfterFirst: afterFirst,
     migrationsAfterSecond: afterSecond,
+    migrationRowsUnchanged: JSON.stringify(rowsAfterSecond) === JSON.stringify(rowsAfterFirst),
     migrationLogLinesFirst: firstMigrationLines,
     migrationLogLinesSecond: secondMigrationLines.length,
   });
@@ -1169,17 +1230,24 @@ test("hard-kill-no-orphans", async () => {
     ppid: psRow(r.pid)?.ppid ?? null,
   }));
   const helpersAlive = helperRows.filter(stillAlive).length;
-  recordPackagedPerf(t, [{ test: t, metric: "HARD_KILL_REAP_MS", value: reap.survivors.length === 0 ? reap.ms : null, budget: HARD_KILL_REAP_MS, H: true }], {
+  // The observed time is always recorded; survivors make it a miss whatever the time.
+  const reapOk = reap.survivors.length === 0 && reap.ms <= HARD_KILL_REAP_MS;
+  recordPackagedPerf(t, [{ test: t, metric: "HARD_KILL_REAP_MS", value: reap.ms, budget: HARD_KILL_REAP_MS, H: true, ok: reapOk }], {
     survivorsAfterObserveMs: survivorsAfterReap.length,
   });
 
-  // The next launch on the same HOME: its boot sweeps report what they killed (no line = 0), and
-  // nothing recorded before the kill is alive afterwards.
+  // The next launch on the same HOME. Its boot sweeps log only when they kill something, so what
+  // they must kill is computed first from the pid records (recorded processes still alive): a
+  // missing line is then a failure when kills were due, never read as 0.
+  const dueTerminal = recordedAlive(home.dataDir, TERMINAL_PIDS_FILE);
+  const dueAgent = recordedAlive(home.dataDir, AGENT_PIDS_FILE);
   const relaunched = await connectedProbe(await launchProbeShell({ dataDir: home.dataDir }));
   await screenshot(relaunched.page, t, "relaunched");
   const relaunchOutput = relaunched.output();
-  const terminalSwept = Number(TERMINAL_SWEEP_LOG.exec(relaunchOutput)?.[1] ?? 0);
-  const agentSwept = Number(AGENT_SWEEP_LOG.exec(relaunchOutput)?.[1] ?? 0);
+  const terminalLine = TERMINAL_SWEEP_LOG.exec(relaunchOutput);
+  const agentLine = AGENT_SWEEP_LOG.exec(relaunchOutput);
+  const terminalSwept = terminalLine === null ? null : Number(terminalLine[1]);
+  const agentSwept = agentLine === null ? null : Number(agentLine[1]);
   const aliveAfterRelaunch = watched.filter(stillAlive).length;
 
   evidence(t, {
@@ -1192,8 +1260,18 @@ test("hard-kill-no-orphans", async () => {
     H: true,
     survivorsAfterObserve: survivorsAfterReap,
     chromiumHelpersAliveAfterObserve: helpersAlive,
-    relaunch: { terminalSweepKilled: terminalSwept, agentSweepKilled: agentSwept, recordedAliveAfter: aliveAfterRelaunch },
+    relaunch: {
+      dueTerminalKills: dueTerminal,
+      dueAgentKills: dueAgent,
+      terminalSweepLineSeen: terminalLine !== null,
+      agentSweepLineSeen: agentLine !== null,
+      terminalSweepKilled: terminalSwept,
+      agentSweepKilled: agentSwept,
+      recordedAliveAfter: aliveAfterRelaunch,
+    },
   });
+  expect(terminalSwept, "terminal sweep line vs recorded leftovers").toBe(dueTerminal > 0 ? dueTerminal : null);
+  expect(agentSwept, "agent sweep line vs recorded leftovers").toBe(dueAgent > 0 ? dueAgent : null);
   expect(survivorsAfterReap, "processes outlived the hard kill").toEqual([]);
   expect(reap.ms).toBeLessThanOrEqual(HARD_KILL_REAP_MS);
   expect(aliveAfterRelaunch).toBe(0);

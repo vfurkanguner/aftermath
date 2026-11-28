@@ -8,6 +8,8 @@ import {
   ASAR_REL,
   PROBE_APP,
   PROBE_BINARY,
+  PACKAGED_DATA_SUBPATH,
+  PACKAGED_ELECTRON_PROFILE_DIR,
   PROBE_HIDING_PROOF,
   probeHidingProof,
   sha256File,
@@ -24,9 +26,12 @@ import {
  *    probe's bootstrap must have installed the hider AND redirected the main's ESM `electron`
  *    import to the hiding subclass (the hider's own status report says so), and the holder must
  *    have seen the refused launch (so the real main ran with that binding).
+ * 1b. No holder, the report env set: the hider SIGKILLs the process when the main constructs its first
+ *    window, before `super()`, so no native window can exist; it must report that it got there.
  * 2. Only then, a real launch: from the main process, the window exists, `isVisible()` is false and
- *    the requested options were recorded; the WindowServer lists no on-screen window of the pid,
- *    checked at once and again after a settle.
+ *    the requested options were recorded; the WindowServer lists no on-screen window of the pid;
+ *    no Dock tile (`app.dock.isVisible()` false, LaunchServices type not `Foreground`); and the
+ *    frontmost app is the one that was frontmost before the launch. Checked at once and after a settle.
  */
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -60,19 +65,50 @@ async function stop(child: ChildProcess): Promise<void> {
   if (!exited(child)) child.kill("SIGKILL");
 }
 
-/** The JXA on-screen check (imported lazily: packaged.ts imports launch.ts, which imports target.ts). */
+/** The JXA / LaunchServices checks (imported lazily: packaged.ts imports launch.ts, which imports target.ts). */
 async function onScreen(pid: number): Promise<{ windows: number; onscreen: number }> {
   const { onScreenWindowsOf } = await import("./packaged");
   return onScreenWindowsOf(pid);
 }
+async function appType(pid: number): Promise<string> {
+  const { applicationTypeOf } = await import("./packaged");
+  return applicationTypeOf(pid);
+}
+async function frontmost(): Promise<number | null> {
+  const { frontmostPid } = await import("./packaged");
+  return frontmostPid();
+}
 
-export type HiderReport = { installed: boolean; redirected: number; windows: number };
+export type HiderReport = { installed: boolean; redirected: number; windows: number; exitedBeforeWindow?: boolean };
+
+/**
+ * Stage 1b: the probe with no lock holder and the report env set. The hider exits the process the
+ * moment the main constructs its first window, before `super()`, so no native window can exist;
+ * the report shows the main reached the hiding subclass.
+ */
+export async function exitBeforeWindowCheck(home: string, scratch: string): Promise<{ report: HiderReport; signal: string | null }> {
+  const reportFile = join(scratch, "hider-report-exit.json");
+  const probe = spawn(PROBE_BINARY, [], {
+    env: { ...(process.env as Record<string, string>), HOME: home, [HIDER_REPORT_ENV]: reportFile },
+    stdio: ["ignore", "ignore", "ignore"],
+  });
+  try {
+    await waitFor(() => exited(probe), PROBE_EXIT_TIMEOUT_MS, "the probe to exit before its first window");
+  } finally {
+    await stop(probe);
+  }
+  const report = existsSync(reportFile)
+    ? (JSON.parse(readFileSync(reportFile, "utf8")) as HiderReport)
+    : { installed: false, redirected: 0, windows: 0 };
+  return { report, signal: probe.signalCode };
+}
 
 /** Stage 1: the probe under the lock holder; resolves with the hider's report. Never shows a window. */
 export async function guardedHiderCheck(home: string, scratch: string): Promise<{ report: HiderReport; refused: boolean }> {
   const reportFile = join(scratch, "hider-report.json");
   let holderOut = "";
-  const holder = spawn(stockElectron(), [LOCK_HOLDER_APP], {
+  const lockDir = join(home, PACKAGED_DATA_SUBPATH, PACKAGED_ELECTRON_PROFILE_DIR);
+  const holder = spawn(stockElectron(), [LOCK_HOLDER_APP, lockDir], {
     env: { PATH: process.env.PATH ?? "", HOME: home, TMPDIR: process.env.TMPDIR ?? tmpdir() },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -115,9 +151,17 @@ export async function proveProbeHiding(): Promise<HidingProof> {
     if (!guarded.report.installed || guarded.report.redirected < 1 || guarded.report.windows !== 0 || !guarded.refused) {
       throw new Error(`hiding proof: the guarded stage failed (${JSON.stringify(guarded)}); no unguarded launch made`);
     }
+    const exitHome = join(scratch, "exit-home");
+    mkdirSync(exitHome, { recursive: true });
+    const beforeWindow = await exitBeforeWindowCheck(exitHome, scratch);
+    const b = beforeWindow.report;
+    if (!b.installed || b.redirected < 1 || b.windows !== 1 || b.exitedBeforeWindow !== true || beforeWindow.signal !== "SIGKILL") {
+      throw new Error(`hiding proof: the exit-before-window stage failed (${JSON.stringify(beforeWindow)}); no real launch made`);
+    }
 
     const home = join(scratch, "home");
     mkdirSync(home, { recursive: true });
+    const frontBefore = await frontmost();
     const app = await _electron.launch({
       executablePath: PROBE_BINARY,
       args: [],
@@ -128,16 +172,32 @@ export async function proveProbeHiding(): Promise<HidingProof> {
       await app.firstWindow({ timeout: WINDOW_TIMEOUT_MS });
       const pid = app.process().pid!;
       const read = () =>
-        app.evaluate(({ BrowserWindow }) => {
+        app.evaluate(({ app: electronApp, BrowserWindow }) => {
           const w = BrowserWindow.getAllWindows()[0];
           const requested = (globalThis as unknown as { __aftermathRequested?: unknown[] }).__aftermathRequested;
-          return { exists: w !== undefined, visible: w?.isVisible() ?? true, requested: Array.isArray(requested) ? requested.length : 0 };
+          return {
+            exists: w !== undefined,
+            visible: w?.isVisible() ?? true,
+            dockVisible: electronApp.dock?.isVisible() ?? false,
+            requested: Array.isArray(requested) ? requested.length : 0,
+          };
         });
-      const first = { ...(await read()), ...(await onScreen(pid)) };
+      const sample = async () => ({ ...(await read()), ...(await onScreen(pid)), applicationType: await appType(pid), front: await frontmost() });
+      const first = await sample();
       await sleep(SETTLE_MS);
-      const settled = { ...(await read()), ...(await onScreen(pid)) };
-      const ok = [first, settled].every((s) => s.exists && !s.visible && s.requested > 0 && s.onscreen === 0);
-      if (!ok) throw new Error(`hiding proof: the launch was not hidden (${JSON.stringify({ first, settled })})`);
+      const settled = await sample();
+      const ok = [first, settled].every(
+        (s) =>
+          s.exists &&
+          !s.visible &&
+          s.requested > 0 &&
+          s.onscreen === 0 &&
+          !s.dockVisible &&
+          s.applicationType !== "Foreground" &&
+          s.front === frontBefore &&
+          s.front !== pid,
+      );
+      if (!ok) throw new Error(`hiding proof: the launch was not hidden (${JSON.stringify({ frontBefore, first, settled })})`);
       const proof: HidingProof = {
         probeAsarSha256,
         provenAt: new Date().toISOString(),
@@ -145,7 +205,14 @@ export async function proveProbeHiding(): Promise<HidingProof> {
         onscreen: Math.max(first.onscreen, settled.onscreen),
         requested: settled.requested,
       };
-      writeFileSync(PROBE_HIDING_PROOF, JSON.stringify({ ...proof, guarded }, null, 2) + "\n");
+      writeFileSync(
+        PROBE_HIDING_PROOF,
+        JSON.stringify(
+          { ...proof, guarded, beforeWindow, dock: { visible: settled.dockVisible, applicationType: settled.applicationType }, frontmostUnchanged: true },
+          null,
+          2,
+        ) + "\n",
+      );
       return proof;
     } finally {
       await app.close().catch(() => undefined);

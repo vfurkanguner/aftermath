@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 // The build stamp is defined by the package script: its path, hashing and chunk filter are reused, never copied.
@@ -29,8 +29,8 @@ export const PROBE_DIR = join(repoRoot, "e2e/.packaged");
 export const PROBE_APP = join(PROBE_DIR, "Aftermath-probe.app");
 /** The probe's executable, as the bundle names it. */
 export const PROBE_BINARY = join(PROBE_APP, "Contents/MacOS/Aftermath");
-/** The harness's window hider (test instrumentation, not an app switch); the probe loads it. */
-export const HIDE_WINDOW_PRELOAD = join(here, "hide-window.cjs");
+/** The harness's window hider (test instrumentation, not an app switch), loaded by the probe-only bootstrap entry. */
+export const HIDE_WINDOW_SOURCE = join(here, "hide-window.cjs");
 /**
  * Written only by the hiding proof (`e2e/helpers/probe-proof.ts`): the probe asar sha256 for which
  * a guarded launch showed the window hidden (not visible, no on-screen window of the pid).
@@ -47,13 +47,28 @@ export function probeHidingProof(): HidingProof | undefined {
   try {
     const proof = JSON.parse(readFileSync(PROBE_HIDING_PROOF, "utf8")) as HidingProof;
     const ok = proof.visible === false && proof.onscreen === 0 && proof.requested > 0;
-    return ok && proof.probeAsarSha256 === sha256File(join(PROBE_APP, ASAR_REL)) ? proof : undefined;
+    return ok && proof.probeAsarSha256 === probeAsarSha256() ? proof : undefined;
   } catch {
     return undefined;
   }
 }
+
+let probeAsarHash: { key: string; sha256: string } | undefined;
+/**
+ * The probe asar's sha256, hashed again only when its identity (inode, size, mtime) changes: a
+ * rebuild writes a new file, so a cached hash never outlives the asar it was taken from.
+ */
+export function probeAsarSha256(): string {
+  const asar = join(PROBE_APP, ASAR_REL);
+  const st = statSync(asar);
+  const key = `${st.ino}:${st.size}:${st.mtimeMs}`;
+  if (probeAsarHash?.key !== key) probeAsarHash = { key, sha256: sha256File(asar) };
+  return probeAsarHash.sha256;
+}
 /** Where macOS puts a packaged app's data below `HOME`. */
 export const PACKAGED_DATA_SUBPATH = join("Library", "Application Support", "Aftermath");
+/** The packaged app's Electron profile dir inside its data dir (profile.ts `ELECTRON_PROFILE_DIR`): its userData and single-instance lock. */
+export const PACKAGED_ELECTRON_PROFILE_DIR = "electron";
 
 const WEB_DIST = join(repoRoot, "apps/web/dist");
 const MAIN_DIST = join(repoRoot, "apps/desktop/dist/main.js");

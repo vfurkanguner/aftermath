@@ -1,32 +1,47 @@
-// Test instrumentation, loaded with `-r` into the packaged PROBE only (never shipped, never an app
-// switch): the shipped app has no hidden mode, so the harness hides its windows from outside.
+// Test instrumentation for the packaged PROBE only (never shipped, never an app switch), loaded by
+// the probe-only bootstrap (`probe-bootstrap.cjs`, which `ensureProbe` makes the probe's entry) before
+// the app's real main: the shipped app has no hidden mode, so the harness hides it from outside.
+// (A packaged app ignores `-r`, a default_app-only option, hence the bootstrap entry.)
 //
+// - No Dock icon and no activation: the accessory activation policy is set before anything else
+//   (and the Dock icon hidden again once ready), as the payload does in E2E mode.
 // - Every BrowserWindow the app constructs is forced `show: false`, `paintWhenInitiallyHidden: true`
 //   and `webPreferences.backgroundThrottling: false`; `show()`, `showInactive()` and `focus()` are
 //   no-ops. Screenshots still paint, and nothing ever takes over the owner's screen.
 // - The options the app ASKED for are recorded on `globalThis.__aftermathRequested`, so a test can
 //   prove what the app requested (for example that it did not ask to be hidden).
+// - With `PROBE_HIDER_REPORT` set (the hiding proof's first stage) it writes its status there and the
+//   process exits BEFORE a native window is constructed: that stage can never show a window.
 //
 // Why a module hook and not a property swap: `require("electron").BrowserWindow` is a
 // non-configurable getter, and the app's `main.js` is ESM (`import { BrowserWindow } from
 // "electron"` binds at link time). So the hook resolves the app's `electron` specifier to a shim
 // module whose named exports are the real ones except `BrowserWindow`, the hiding subclass. The
-// shim is installed before `main.js` is even resolved (`-r` runs first), so the binding is the
-// subclass from the start. If the hook API is missing, this file throws: the probe then fails to
-// start rather than ever showing a window.
+// bootstrap installs the hook before it imports `main.js`, so the binding is the subclass from the
+// start. If the hook API is missing, this file throws: the probe then fails to start rather than
+// ever showing a window.
 "use strict";
 
 const electron = require("electron");
 const { writeFileSync } = require("node:fs");
 const nodeModule = require("node:module");
 
+// First of all: no Dock tile, no activation (macOS).
+const ACCESSORY = "accessory";
+electron.app.setActivationPolicy?.(ACCESSORY);
+void electron.app.whenReady().then(() => {
+  electron.app.setActivationPolicy?.(ACCESSORY);
+  electron.app.dock?.hide();
+});
+
 /** Harness-only: where the hiding proof wants this file's status (not an AFTERMATH_* app switch). */
 const REPORT_ENV = "PROBE_HIDER_REPORT";
 let redirected = 0;
+let exitedBeforeWindow = false;
 const report = () => {
   const file = process.env[REPORT_ENV];
   if (!file) return;
-  writeFileSync(file, JSON.stringify({ installed: true, redirected, windows: requested.length }));
+  writeFileSync(file, JSON.stringify({ installed: true, redirected, windows: requested.length, exitedBeforeWindow }));
 };
 
 const SHIM_URL = "aftermath-hide-window:electron";
@@ -55,6 +70,14 @@ const snapshot = (options) => {
 class HiddenBrowserWindow extends Original {
   constructor(options = {}) {
     requested.push(snapshot(options));
+    if (process.env[REPORT_ENV]) {
+      // The proof's first stage: the main reached the hiding subclass. Leave before super(), at
+      // once: Electron's process.exit returns and lets this constructor go on, so the process
+      // kills itself (the report is already on disk; the proof expects SIGKILL).
+      exitedBeforeWindow = true;
+      report();
+      process.kill(process.pid, "SIGKILL");
+    }
     report();
     super({
       ...options,

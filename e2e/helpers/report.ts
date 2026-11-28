@@ -98,6 +98,18 @@ export type PerfMetric = { value: number | null; budget: number | null; ok: bool
 type PerfTestEntry = { recordedAt: string; metrics: Record<string, PerfMetric>; measured: Record<string, unknown> };
 
 /**
+ * The one ok-policy of every phase-8 perf writer: an informational metric is always ok; a missing
+ * (null) value is NOT ok (never a silent pass); else `value <= budget`. `force` (a test's own
+ * verdict, e.g. a miss whose value is still recorded) wins.
+ */
+export function perfOk(value: number | null | undefined, budget: number | null, informational = false, force?: boolean): boolean {
+  if (force !== undefined) return force;
+  if (informational) return true;
+  if (value === null || value === undefined || budget === null) return false;
+  return value <= budget;
+}
+
+/**
  * The ONE writer of `artifacts/<phase>/perf.json` (phase 8: the minors and packaged specs share
  * it). Shape: `{ [test]: { recordedAt, metrics: { [metric]: PerfMetric }, measured } }`. It merges
  * by test and then by metric key into whatever the file holds (never replaces the file), and

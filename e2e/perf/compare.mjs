@@ -132,8 +132,9 @@ const makeRow = (phase, test, metric, value, budget, flags) => {
 
 /**
  * One phase's `perf.json`, in whichever of the three shapes it was written:
- * - phase 5: `{ "<test>": { metrics: { "<metric>": { value, budget, ok, hard, unit } }, measured } }`;
- * - phases 5b, 6 and 8: `[ { test, metric, value, budget, ok?, hard? | H?, informational? } ]`.
+ * - phases 5 and 8: `{ "<test>": { metrics: { "<metric>": { value, budget, ok, hard, informational?, unit? } }, measured } }`
+ *   (phase 8 through the shared `mergePerf` in e2e/helpers/report.ts);
+ * - phases 5b and 6: `[ { test, metric, value, budget, ok?, hard? | H?, informational? } ]`.
  * Anything else, or a row that is not a measurement, is a row of its own with `ok: "UNKNOWN-SHAPE"`.
  */
 export function normalisePerf(phase, json) {

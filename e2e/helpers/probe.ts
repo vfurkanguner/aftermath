@@ -4,7 +4,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createPackageWithOptions, extractAll, getRawHeader, listPackage, statFile } from "@electron/asar";
-import { APP_PATH, ASAR_REL, HIDE_WINDOW_PRELOAD, PROBE_APP, PROBE_DIR, repoRoot, sha256File } from "./target";
+import { APP_PATH, ASAR_REL, HIDE_WINDOW_SOURCE, PROBE_APP, PROBE_DIR, repoRoot, sha256File } from "./target";
 
 const FRAMEWORK_REL = "Contents/Frameworks/Electron Framework.framework";
 const CODESIGN = "/usr/bin/codesign";
@@ -17,11 +17,18 @@ const UNPACKED_SUFFIX = ".unpacked";
 /** The asar header hash electron-builder writes and the integrity fuse checks. */
 const INTEGRITY_KEY = ":ElectronAsarIntegrity:Resources/app.asar:hash";
 /** What the probe's asar adds (probe-only test instrumentation; the shipped app never has them). */
-export const PROBE_BOOTSTRAP_SOURCE = join(dirname(HIDE_WINDOW_PRELOAD), "probe-bootstrap.cjs");
+export const PROBE_BOOTSTRAP_SOURCE = join(dirname(HIDE_WINDOW_SOURCE), "probe-bootstrap.cjs");
 export const PROBE_BOOTSTRAP_NAME = "aftermath-probe-bootstrap.cjs";
 export const PROBE_HIDER_NAME = "aftermath-probe-hide-window.cjs";
-/** The shipped `.app`'s asarUnpack patterns (electron-builder.config.mjs), re-applied on re-pack. */
-const UNPACK_GLOB = "{**/node_modules/node-pty/**,**/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/**}";
+const BUILDER_CONFIG = join(repoRoot, "apps/desktop/electron-builder.config.mjs");
+
+/** The shipped `.app`'s `asarUnpack` patterns, read from electron-builder's config (one definition), as one glob. */
+async function unpackGlob(): Promise<string> {
+  const config = (await import(BUILDER_CONFIG)) as { default: { asarUnpack?: string[] } };
+  const patterns = config.default.asarUnpack ?? [];
+  if (patterns.length === 0) throw new Error("electron-builder.config.mjs has no asarUnpack");
+  return patterns.length === 1 ? patterns[0]! : `{${patterns.join(",")}}`;
+}
 /** Which shipped asar and which instrumentation the probe was built from. */
 const PROBE_SOURCE = join(PROBE_DIR, "probe-source.json");
 const PERMISSION_BITS = 0o777;
@@ -87,7 +94,7 @@ type ProbeSource = { shippedAsarSha256: string; bootstrapSha256: string; hiderSh
 const probeSource = (shippedAsar: string): ProbeSource => ({
   shippedAsarSha256: sha256File(shippedAsar),
   bootstrapSha256: sha256File(PROBE_BOOTSTRAP_SOURCE),
-  hiderSha256: sha256File(HIDE_WINDOW_PRELOAD),
+  hiderSha256: sha256File(HIDE_WINDOW_SOURCE),
 });
 
 /**
@@ -105,7 +112,7 @@ function repackWithBootstrap(shippedAsar: string, probePath: string, scratch: st
     chmodSync(join(tree, rel), statSync(join(shippedAsar + UNPACKED_SUFFIX, rel)).mode & PERMISSION_BITS);
   }
   copyFileSync(PROBE_BOOTSTRAP_SOURCE, join(tree, PROBE_BOOTSTRAP_NAME));
-  copyFileSync(HIDE_WINDOW_PRELOAD, join(tree, PROBE_HIDER_NAME));
+  copyFileSync(HIDE_WINDOW_SOURCE, join(tree, PROBE_HIDER_NAME));
   const manifestPath = join(tree, "package.json");
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
   manifest.aftermathProbe = { main: manifest.main };
@@ -150,7 +157,7 @@ export async function ensureProbe(appPath: string = APP_PATH, probePath: string 
     const appPlist = entitlementsOf(probePath);
 
     repackWithBootstrap(shipped, probePath, scratch);
-    await createPackageWithOptions(join(scratch, "app"), probeAsar, { unpack: UNPACK_GLOB });
+    await createPackageWithOptions(join(scratch, "app"), probeAsar, { unpack: await unpackGlob() });
     const wantUnpacked = unpackedFiles(shipped);
     const gotUnpacked = unpackedFiles(probeAsar);
     if (JSON.stringify(gotUnpacked) !== JSON.stringify(wantUnpacked)) {

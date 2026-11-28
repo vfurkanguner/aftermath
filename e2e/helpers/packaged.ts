@@ -4,7 +4,7 @@ import { expect, type Page } from "@playwright/test";
 import { launchApp, type LaunchHooks, type Launched } from "./launch";
 // Phase 4b's probes and helpers, imported, never copied.
 import { clockOffset, medianOf, perfConditions, perfEnv, POLL_INTERVAL_MS, type PerfConditions } from "./perf";
-import { mergePerf } from "./report";
+import { mergePerf, perfOk } from "./report";
 import { probeHidingProof } from "./target";
 import { pidAlive } from "./terminal";
 
@@ -225,13 +225,50 @@ export function onScreenWindowsOf(pid: number): { windows: number; onscreen: num
 // ---------------------------------------------------------------- probe checks
 
 /** The harness hid the window: not visible from the main process, and nothing of the pid on screen. */
-export async function expectProbeHidden(launched: Launched): Promise<{ visible: boolean; windows: number; onscreen: number }> {
-  const visible = await launched.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isVisible() ?? true);
+export async function expectProbeHidden(
+  launched: Launched,
+): Promise<{ visible: boolean; windows: number; onscreen: number; dockVisible: boolean; applicationType: string }> {
+  const { visible, dockVisible } = await launched.app.evaluate(({ app, BrowserWindow }) => ({
+    visible: BrowserWindow.getAllWindows()[0]?.isVisible() ?? true,
+    dockVisible: app.dock?.isVisible() ?? false,
+  }));
   const pid = launched.app.process().pid!;
   const listed = onScreenWindowsOf(pid);
+  const applicationType = applicationTypeOf(pid);
   expect(visible, "the probe's window is visible").toBe(false);
   expect(listed.onscreen, "the probe has an on-screen window").toBe(0);
-  return { visible, ...listed };
+  expect(dockVisible, "the probe shows a Dock icon").toBe(false);
+  expect(applicationType, "the probe is a foreground (Dock) app").not.toBe(FOREGROUND_APP);
+  return { visible, ...listed, dockVisible, applicationType };
+}
+
+const LSAPPINFO = "/usr/bin/lsappinfo";
+/** LaunchServices' type of an app with a Dock tile and a menu bar. */
+export const FOREGROUND_APP = "Foreground";
+/** The ASN (`ASN:0x0-0x…:`) LaunchServices knows `pid` by, or undefined when it has none. */
+const asnOf = (pid: number): string | undefined => {
+  const out = execFileSync(LSAPPINFO, ["find", `pid=${pid}`], { encoding: "utf8" }).trim();
+  return /^ASN:\S+/.test(out) ? out.split(/\s+/)[0] : undefined;
+};
+
+/**
+ * LaunchServices' `ApplicationType` of a pid: `Foreground` (a Dock tile), `UIElement` (the accessory
+ * policy: no Dock tile), `BackgroundOnly`, or `none` when the pid never registered as an app.
+ */
+export function applicationTypeOf(pid: number): string {
+  const asn = asnOf(pid);
+  if (asn === undefined) return "none";
+  const out = execFileSync(LSAPPINFO, ["info", "-only", "ApplicationType", asn], { encoding: "utf8" });
+  return /"ApplicationType"="([^"]*)"/.exec(out)?.[1] ?? "none";
+}
+
+/** The pid of the frontmost (active) app, from LaunchServices. */
+export function frontmostPid(): number | null {
+  const front = execFileSync(LSAPPINFO, ["front"], { encoding: "utf8" }).trim();
+  if (front === "") return null;
+  const out = execFileSync(LSAPPINFO, ["info", "-only", "pid", front], { encoding: "utf8" });
+  const pid = Number(/"pid"=(\d+)/.exec(out)?.[1]);
+  return Number.isInteger(pid) && pid > 0 ? pid : null;
 }
 
 /** `server-status` reads "Connected". */
@@ -244,7 +281,8 @@ export const loadNow = (): number[] => loadavg().map((v) => Math.round(v * 100) 
 
 // ---------------------------------------------------------------- perf.json
 
-export type PerfRow = { test: string; metric: string; value: number | null; budget: number | null; H?: true; informational?: true };
+/** `ok` overrides the judgement (a hard-kill miss records its measured time with `ok: false`). */
+export type PerfRow = { test: string; metric: string; value: number | null; budget: number | null; H?: true; informational?: true; ok?: boolean };
 
 const PHASE = "phase-8";
 
@@ -259,7 +297,7 @@ export function recordPackagedPerf(test: string, rows: readonly PerfRow[], measu
         {
           value: r.value,
           budget: r.budget,
-          ok: r.informational === true || r.value === null || r.budget === null ? true : r.value <= r.budget,
+          ok: perfOk(r.value, r.budget, r.informational === true, r.ok),
           hard: r.H === true,
           ...(r.informational === true ? { informational: true as const } : {}),
         },
