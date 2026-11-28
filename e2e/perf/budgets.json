@@ -444,5 +444,71 @@
       "hard": true,
       "note": "LEAK_NODES_SLACK"
     }
+  },
+  "phase-5b": {
+    "$comment": "Phase 5b budgets (plan 2026-11-27-phase-5b-usage, Global Constraints: the owner's own numbers). Keyed <test>.<metric>; e2e/helpers/usage-perf.ts holds the same numbers as constants and perfRecord fails when the two disagree. Measured values land in e2e/artifacts/phase-5b/perf.json.",
+    "perf-usage-10k.queryMaxMs": {
+      "max": 50,
+      "unit": "ms",
+      "hard": true,
+      "note": "USAGE_SERVER_QUERY_MAX_MS: max of 10 GetUsageSummary calls, cold one included, on 10k turns"
+    },
+    "perf-usage-10k.openMedianMs": {
+      "max": 500,
+      "unit": "ms",
+      "hard": true,
+      "note": "USAGE_PANEL_OPEN_MAX_MS: open-usage click until ready with 30 bars, median of 5"
+    },
+    "perf-usage-10k.openLongTaskMaxMs": {
+      "max": 100,
+      "unit": "ms",
+      "hard": false,
+      "note": "USAGE_PANEL_LONG_TASK_MAX_MS"
+    },
+    "panel-live-update.idleUsageFrames": {
+      "max": 0,
+      "unit": "count",
+      "hard": true,
+      "note": "USAGE_IDLE_FRAMES_MAX: usage summary frames over 5 s idle with the panel open"
+    },
+    "usage-panel-open-close-20.listenersGrowth": {
+      "max": 10,
+      "unit": "count",
+      "hard": true,
+      "note": "LEAK_LISTENERS_SLACK"
+    },
+    "usage-panel-open-close-20.nodesGrowth": {
+      "max": 500,
+      "unit": "count",
+      "hard": true,
+      "note": "LEAK_NODES_SLACK"
+    },
+    "usage-panel-open-close-20.heapGrowthBytes": {
+      "max": 4194304,
+      "unit": "bytes",
+      "hard": true,
+      "note": "LEAK_HEAP_SLACK_BYTES"
+    },
+    "usage-panel-open-close-20.serverWatchersAfter": {
+      "max": 0,
+      "unit": "count",
+      "hard": true
+    },
+    "usage-panel-open-close-20.rendererSubscriptionsAfter": {
+      "max": 0,
+      "unit": "count",
+      "hard": true
+    },
+    "usage-panel-open-close-20.rendererTimersAfter": {
+      "max": 0,
+      "unit": "count",
+      "hard": true
+    },
+    "perf-usage-does-not-slow-chat.appendP95Ms": {
+      "max": 5,
+      "unit": "ms",
+      "hard": false,
+      "note": "Phase 4b's perf-four-streams.appendP95Ms budget, asserted while the usage panel is open and summaries are read during the stream (summary reads share the SQLite connection)."
+    }
   }
 }

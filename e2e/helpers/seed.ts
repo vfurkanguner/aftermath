@@ -27,6 +27,8 @@ export type SeedOptions = {
   replyChars: number;
   deltaChars: number;
   mediaEvery: number;
+  /** The usage event body of every turn (default: the pre-5b `USAGE`). */
+  usage?: Record<string, unknown>;
 };
 
 const nnn = (n: number): string => String(n).padStart(NUMBER_WIDTH, "0");
@@ -119,7 +121,7 @@ export function seedLongThread(dataDir: string, opts: SeedOptions): { threadId: 
         for (const text of chunk(replyText(n, opts.replyChars, mediaPath), opts.deltaChars)) {
           put(turnId, { type: "text-delta", partId, text }, at);
         }
-        put(turnId, { type: "usage", ...USAGE }, at);
+        put(turnId, { type: "usage", ...(opts.usage ?? USAGE) }, at);
         put(turnId, { type: "turn-completed" }, at);
       }
       db.exec("COMMIT");

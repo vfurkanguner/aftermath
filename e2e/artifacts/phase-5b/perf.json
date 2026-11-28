@@ -1,0 +1,101 @@
+[
+  {
+    "test": "perf-usage-10k",
+    "metric": "queryMaxMs",
+    "value": 11.691874999999982,
+    "budget": 50,
+    "hard": true,
+    "ok": true,
+    "unit": "ms"
+  },
+  {
+    "test": "perf-usage-10k",
+    "metric": "openMedianMs",
+    "value": 15.5,
+    "budget": 500,
+    "hard": true,
+    "ok": true,
+    "unit": "ms"
+  },
+  {
+    "test": "perf-usage-10k",
+    "metric": "openLongTaskMaxMs",
+    "value": 0,
+    "budget": 100,
+    "hard": false,
+    "ok": true,
+    "unit": "ms"
+  },
+  {
+    "test": "usage-panel-open-close-20",
+    "metric": "listenersGrowth",
+    "value": 0,
+    "budget": 10,
+    "hard": true,
+    "ok": true,
+    "unit": "count"
+  },
+  {
+    "test": "usage-panel-open-close-20",
+    "metric": "nodesGrowth",
+    "value": 0,
+    "budget": 500,
+    "hard": true,
+    "ok": true,
+    "unit": "count"
+  },
+  {
+    "test": "usage-panel-open-close-20",
+    "metric": "heapGrowthBytes",
+    "value": 1434400,
+    "budget": 4194304,
+    "hard": true,
+    "ok": true,
+    "unit": "bytes"
+  },
+  {
+    "test": "usage-panel-open-close-20",
+    "metric": "serverWatchersAfter",
+    "value": 0,
+    "budget": 0,
+    "hard": true,
+    "ok": true,
+    "unit": "count"
+  },
+  {
+    "test": "usage-panel-open-close-20",
+    "metric": "rendererSubscriptionsAfter",
+    "value": 0,
+    "budget": 0,
+    "hard": true,
+    "ok": true,
+    "unit": "count"
+  },
+  {
+    "test": "usage-panel-open-close-20",
+    "metric": "rendererTimersAfter",
+    "value": 0,
+    "budget": 0,
+    "hard": true,
+    "ok": true,
+    "unit": "count"
+  },
+  {
+    "test": "perf-usage-does-not-slow-chat",
+    "metric": "appendP95Ms",
+    "value": 1.1337920000005397,
+    "budget": 5,
+    "hard": false,
+    "ok": true,
+    "unit": "ms"
+  },
+  {
+    "test": "panel-live-update",
+    "metric": "idleUsageFrames",
+    "value": 0,
+    "budget": 0,
+    "hard": true,
+    "ok": true,
+    "unit": "count"
+  }
+]

@@ -1,0 +1,177 @@
+{
+  "test": "perf-usage-does-not-slow-chat",
+  "seededRows": 69491,
+  "usageHistoryTurns": 10000,
+  "colds": [
+    384.7000000476837,
+    227.5,
+    240.60000002384186
+  ],
+  "warm": [
+    31,
+    24.40000009536743,
+    35.40000009536743,
+    28.299999952316284,
+    20.100000023841858
+  ],
+  "throttled": [
+    117.69999992847443,
+    124,
+    129.89999997615814
+  ],
+  "throttleRate": 4,
+  "seeded": [
+    635.5,
+    721.699951171875,
+    701.5
+  ],
+  "appendP95": [
+    0.82666700000118,
+    1.1337920000005397,
+    1.4896660000013071
+  ],
+  "summariesRead": 200,
+  "metrics": {
+    "coldOpenMs": 240.60000002384186,
+    "openMs": 28.299999952316284,
+    "throttledOpenMs": 124,
+    "launchToConnectedSeededMs": 701.5,
+    "appendP95Ms": 1.1337920000005397
+  },
+  "budgets": {
+    "coldOpenMs": 800,
+    "openMs": 800,
+    "throttledOpenMs": 300,
+    "launchToConnectedSeededMs": 1700,
+    "appendP95Ms": 5
+  },
+  "conditions": {
+    "windowMode": "hidden",
+    "visibilityState": "visible",
+    "documentHidden": false,
+    "hasFocus": true,
+    "rafAlive": true
+  },
+  "machine": {
+    "before": {
+      "at": "2026-11-28T00:32:32.166Z",
+      "loadAvg": [
+        19,
+        14.94,
+        11.57
+      ],
+      "top": [
+        {
+          "cpuPct": 255,
+          "name": "com.apple.Virtualization.VirtualMachine"
+        },
+        {
+          "cpuPct": 230.8,
+          "name": "node"
+        },
+        {
+          "cpuPct": 67.2,
+          "name": "node"
+        },
+        {
+          "cpuPct": 49.3,
+          "name": "Electron Helper (Renderer)"
+        },
+        {
+          "cpuPct": 47.5,
+          "name": "rustc"
+        }
+      ]
+    },
+    "afterOpens": {
+      "at": "2026-11-28T00:32:42.891Z",
+      "loadAvg": [
+        19.03,
+        15.09,
+        11.67
+      ],
+      "top": [
+        {
+          "cpuPct": 306.4,
+          "name": "node"
+        },
+        {
+          "cpuPct": 303.3,
+          "name": "com.apple.Virtualization.VirtualMachine"
+        },
+        {
+          "cpuPct": 77.4,
+          "name": "rustc"
+        },
+        {
+          "cpuPct": 34.6,
+          "name": "WindowServer"
+        },
+        {
+          "cpuPct": 25.8,
+          "name": "Electron Helper (Renderer)"
+        }
+      ]
+    },
+    "afterStartup": {
+      "at": "2026-11-28T00:32:45.497Z",
+      "loadAvg": [
+        19.43,
+        15.24,
+        11.74
+      ],
+      "top": [
+        {
+          "cpuPct": 208,
+          "name": "com.apple.Virtualization.VirtualMachine"
+        },
+        {
+          "cpuPct": 147.6,
+          "name": "node"
+        },
+        {
+          "cpuPct": 64.5,
+          "name": "rustc"
+        },
+        {
+          "cpuPct": 29.6,
+          "name": "WindowServer"
+        },
+        {
+          "cpuPct": 24.5,
+          "name": "node"
+        }
+      ]
+    },
+    "afterStreams": {
+      "at": "2026-11-28T00:33:41.116Z",
+      "loadAvg": [
+        19.35,
+        15.85,
+        12.18
+      ],
+      "top": [
+        {
+          "cpuPct": 304.6,
+          "name": "com.apple.Virtualization.VirtualMachine"
+        },
+        {
+          "cpuPct": 95.3,
+          "name": "node"
+        },
+        {
+          "cpuPct": 73.3,
+          "name": "rustc"
+        },
+        {
+          "cpuPct": 39.8,
+          "name": "WindowServer"
+        },
+        {
+          "cpuPct": 31.9,
+          "name": "Electron Helper (Renderer)"
+        }
+      ]
+    }
+  }
+}

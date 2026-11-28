@@ -25,6 +25,7 @@ import {
   SMALL_SEED,
   usageRows,
 } from "./helpers/usage";
+import { perfRecord, USAGE_IDLE_FRAMES_MAX } from "./helpers/usage-perf";
 
 /*
  * Phase 5b, Task 6: usage on the real built app (hidden windows). Footnotes, the thread total,
@@ -46,8 +47,6 @@ const LONG_TEST_MS = 120_000;
 const LIVE_UPDATE_MAX_MS = 2_000;
 /** The idle window with the panel open. */
 const IDLE_WINDOW_MS = 5_000;
-/** `USAGE_IDLE_FRAMES_MAX` (plan budget table, hard line); Task 7's `usage-perf.ts` holds the perf copy. */
-const USAGE_IDLE_FRAMES_MAX = 0;
 /** Past `USAGE_NOTIFY_COALESCE_MS` (250) with margin: a burst's last summary has landed. */
 const COALESCE_SETTLE_MS = 1_000;
 /** Three sends land within this of each other. */
@@ -640,6 +639,7 @@ test("panel-live-update", async () => {
   const idle = frames.read();
   await frames.off();
   expect(idle.summaries).toBeLessThanOrEqual(USAGE_IDLE_FRAMES_MAX);
+  perfRecord("panel-live-update", "idleUsageFrames", idle.summaries, USAGE_IDLE_FRAMES_MAX);
   await screenshot(page, "panel-live-update", "idle");
 
   evidence("panel-live-update", {

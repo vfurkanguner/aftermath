@@ -1,0 +1,65 @@
+{
+  "test": "query-plans-use-usage-indexes",
+  "plans": {
+    "tiles": [
+      "SEARCH u USING COVERING INDEX usage_turns_at (at_ms>? AND at_ms<?)"
+    ],
+    "daily": [
+      "CO-ROUTINE days",
+      "SCAN 30 CONSTANT ROWS",
+      "SCAN d",
+      "SEARCH u USING COVERING INDEX usage_turns_at (at_ms>? AND at_ms<?) LEFT-JOIN",
+      "USE TEMP B-TREE FOR GROUP BY",
+      "USE TEMP B-TREE FOR ORDER BY"
+    ],
+    "byProject": [
+      "CO-ROUTINE g",
+      "SEARCH u USING COVERING INDEX usage_turns_at (at_ms>? AND at_ms<?)",
+      "USE TEMP B-TREE FOR GROUP BY",
+      "SCAN g",
+      "SEARCH p USING INDEX sqlite_autoindex_projects_1 (id=?)"
+    ],
+    "byModel": [
+      "SEARCH u USING COVERING INDEX usage_models_at (at_ms>? AND at_ms<?)",
+      "USE TEMP B-TREE FOR GROUP BY"
+    ],
+    "topThreads": [
+      "CO-ROUTINE g",
+      "SEARCH u USING COVERING INDEX usage_turns_at (at_ms>? AND at_ms<?)",
+      "USE TEMP B-TREE FOR GROUP BY",
+      "USE TEMP B-TREE FOR ORDER BY",
+      "SCAN g",
+      "SEARCH t USING INDEX sqlite_autoindex_threads_1 (id=?)",
+      "SEARCH p USING INDEX sqlite_autoindex_projects_1 (id=?)"
+    ],
+    "baselineFor": [
+      "SEARCH usage_turns USING INDEX usage_turns_session (thread_id=? AND session_id=?)"
+    ]
+  },
+  "verdicts": {
+    "tiles": {
+      "usesIndex": true,
+      "unindexedUsageScans": 0
+    },
+    "daily": {
+      "usesIndex": true,
+      "unindexedUsageScans": 0
+    },
+    "byProject": {
+      "usesIndex": true,
+      "unindexedUsageScans": 0
+    },
+    "byModel": {
+      "usesIndex": true,
+      "unindexedUsageScans": 0
+    },
+    "topThreads": {
+      "usesIndex": true,
+      "unindexedUsageScans": 0
+    },
+    "baselineFor": {
+      "usesIndex": true,
+      "unindexedUsageScans": 0
+    }
+  }
+}

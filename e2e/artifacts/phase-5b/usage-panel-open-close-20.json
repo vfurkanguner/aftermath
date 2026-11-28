@@ -1,0 +1,86 @@
+{
+  "test": "usage-panel-open-close-20",
+  "cycles": 20,
+  "before": {
+    "usedBytes": 8943660,
+    "totalBytes": 9519104,
+    "nodes": 151,
+    "documents": 1,
+    "jsEventListeners": 338
+  },
+  "after": {
+    "usedBytes": 10378060,
+    "totalBytes": 11091968,
+    "nodes": 151,
+    "documents": 1,
+    "jsEventListeners": 338
+  },
+  "listenersGrowth": 0,
+  "nodesGrowth": 0,
+  "heapGrowthBytes": 1434400,
+  "serverWatchersAfter": 0,
+  "rendererSubscriptionsAfter": 0,
+  "rendererTimersAfter": 0,
+  "machine": {
+    "before": {
+      "at": "2026-11-28T00:32:22.806Z",
+      "loadAvg": [
+        18.47,
+        14.7,
+        11.45
+      ],
+      "top": [
+        {
+          "cpuPct": 314.2,
+          "name": "com.apple.Virtualization.VirtualMachine"
+        },
+        {
+          "cpuPct": 197.6,
+          "name": "node"
+        },
+        {
+          "cpuPct": 49.8,
+          "name": "rustc"
+        },
+        {
+          "cpuPct": 34.4,
+          "name": "WindowServer"
+        },
+        {
+          "cpuPct": 19.3,
+          "name": "BackgroundShortcutRunner"
+        }
+      ]
+    },
+    "after": {
+      "at": "2026-11-28T00:32:25.470Z",
+      "loadAvg": [
+        18.91,
+        14.86,
+        11.52
+      ],
+      "top": [
+        {
+          "cpuPct": 358.4,
+          "name": "com.apple.Virtualization.VirtualMachine"
+        },
+        {
+          "cpuPct": 83.9,
+          "name": "node"
+        },
+        {
+          "cpuPct": 73.8,
+          "name": "rustc"
+        },
+        {
+          "cpuPct": 48.8,
+          "name": "Electron Helper (Renderer)"
+        },
+        {
+          "cpuPct": 32.9,
+          "name": "WindowServer"
+        }
+      ]
+    }
+  }
+}
