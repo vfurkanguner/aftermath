@@ -40,8 +40,13 @@ const [command, commandArgs] =
     ? [CAFFEINATE, [CAFFEINATE_FLAGS, playwright, ...playwrightArgs]]
     : [playwright, playwrightArgs];
 
-/** global-setup writes the HEAD its stale guard accepted here; a previous run's must never count. */
-const SETUP_HEAD_FILE = join(root, "e2e", ".packaged", "setup-head");
+/**
+ * global-setup writes the HEAD its stale guard accepted here. The file is this run's own (named by
+ * this process's pid, passed down in the env): a previous run's must never count, and a second run
+ * started meanwhile must never overwrite or delete it.
+ */
+const SETUP_HEAD_FILE_ENV = "AFTERMATH_E2E_SETUP_HEAD_FILE";
+const SETUP_HEAD_FILE = join(root, "e2e", ".packaged", `setup-head-${process.pid}`);
 rmSync(SETUP_HEAD_FILE, { force: true });
 
 /** Seconds-resolution log: start one second early so an event in the first second counts. */
@@ -51,7 +56,7 @@ const loadavgStart = loadavg();
 const result = spawnSync(command, commandArgs, {
   cwd: root,
   stdio: "inherit",
-  env: { ...process.env, AFTERMATH_E2E_TARGET: target },
+  env: { ...process.env, AFTERMATH_E2E_TARGET: target, [SETUP_HEAD_FILE_ENV]: SETUP_HEAD_FILE },
 });
 const finishedIso = new Date().toISOString();
 const loadavgEnd = loadavg();
@@ -94,6 +99,14 @@ if (slept.length > 0) {
   );
 }
 
+/** Reads this run's setup-head file once and removes it: it belongs to no later run. */
+function readSetupHead() {
+  if (!existsSync(SETUP_HEAD_FILE)) return null;
+  const head = readFileSync(SETUP_HEAD_FILE, "utf8").trim();
+  rmSync(SETUP_HEAD_FILE, { force: true });
+  return head;
+}
+
 // Always index what the run left behind, even after a failure: the index says whether it is valid.
 const indexRun = {
   startedAt: startedIso,
@@ -102,7 +115,7 @@ const indexRun = {
   args,
   slept,
   sleepCheck,
-  setupHead: existsSync(SETUP_HEAD_FILE) ? readFileSync(SETUP_HEAD_FILE, "utf8").trim() : null,
+  setupHead: readSetupHead(),
   exitCode: result.status ?? 1,
   loadavgStart,
   loadavgEnd,

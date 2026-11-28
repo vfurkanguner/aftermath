@@ -20,8 +20,10 @@ const STALE_MESSAGE = "package is stale: run vp run package";
 /**
  * Where global-setup records the HEAD the stale guard accepted, for `report-index.mjs` (which runs
  * in another process after Playwright): the index's `run.commit` is that HEAD, never a later one.
+ * `run.mjs` names one file per run in this env var, so two runs never share it; a bare Playwright
+ * invocation (no run.mjs) writes nowhere, since no index follows it.
  */
-export const SETUP_HEAD_FILE = join(repoRoot, "e2e/.packaged/setup-head");
+export const SETUP_HEAD_FILE_ENV = "AFTERMATH_E2E_SETUP_HEAD_FILE";
 /** A spec launches the probe when its source names the packaged target or the probe binary. */
 const PROBE_LAUNCH = /target:\s*"packaged"|PROBE_BINARY|launchProbe/;
 const SPEC_DIR = join(repoRoot, "e2e");
@@ -57,8 +59,11 @@ export function assertPackageFresh(): void {
   // The commit the guard accepted, for tests that compare against it: HEAD may move mid-run
   // (other agents commit), the package under test does not. Workers inherit this env.
   process.env[SETUP_HEAD_ENV] = head;
-  mkdirSync(dirname(SETUP_HEAD_FILE), { recursive: true });
-  writeFileSync(SETUP_HEAD_FILE, `${head}\n`);
+  const setupHeadFile = process.env[SETUP_HEAD_FILE_ENV];
+  if (setupHeadFile !== undefined && setupHeadFile !== "") {
+    mkdirSync(dirname(setupHeadFile), { recursive: true });
+    writeFileSync(setupHeadFile, `${head}\n`);
+  }
   const now = currentDistHashes();
   for (const part of ["main", "preload", "server", "web"] as const) {
     if (stamp.distSha256[part] !== now[part]) throw new Error(`${STALE_MESSAGE} (${part} differs from the build output)`);
