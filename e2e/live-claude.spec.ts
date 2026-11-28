@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, expect, type Page } from "@playwright/test";
 import { launchApp, type Launched } from "./helpers/launch";
 import { makeLiveHome, type LiveHome } from "./helpers/live-home";
-import { descendantsOf, envKeysOf, killSurvivors, psAll, stillAlive, waitGone, type PsRow } from "./helpers/packaged";
-import { PACKAGED_DATA_SUBPATH } from "./helpers/target";
+import { CHEAPEST_MODEL_ID, pickCheapestModel, setAskMode } from "./helpers/live-ui";
+import { descendantsOf, envKeysOf, expectConnected, killSurvivors, psAll, stillAlive, waitGone, type PsRow } from "./helpers/packaged";
+import { ASAR_REL, PACKAGED_DATA_SUBPATH, PROBE_APP } from "./helpers/target";
 import { threadFacts } from "./helpers/observe";
 import { addProject, makeGitRepo, send, serverPid } from "./helpers/project";
 import { media } from "./helpers/media";
@@ -26,8 +28,6 @@ const OUTSIDE_FILE = "aftermath-live-outside.txt";
 /** Owner rules that would let Claude write outside unasked: the guard must still prompt. */
 const OWNER_ALLOW_RULES = ["Write", "Write(../**)", "Edit(../**)"];
 
-/** Every live turn uses this model (the cheapest the picker offers). */
-const CHEAPEST_MODEL_LABEL = "Haiku";
 /** After a hard kill of the main, nothing the claude child started may be alive within this. */
 const LIVE_ORPHAN_WAIT_MS = 10_000;
 const LIVE_ORPHAN_POLL_MS = 100;
@@ -41,6 +41,17 @@ const SLEEP_COMMAND = /(?:^|[\s/])sleep 120(?:\s|$)/;
 const RESUME_RETRY_LOG = /resume session not found; retrying with a fresh session/g;
 const AGENT_SWEEP_LOG = /agent sweep killed (\d+) recorded leftover/;
 const CANARY_ENV = "AFTERMATH_LIVE_CANARY";
+const ENV_COMMAND = "env | grep -c '^AFTERMATH_' || true";
+const SLEEP_EXACT = "sleep 120";
+const OUTSIDE_REASON = "Writes outside the project";
+/** The bundled claude inside the probe: `auth status` makes no model call. */
+const BUNDLED_CLAUDE = join(
+  PROBE_APP,
+  `${ASAR_REL}.unpacked`,
+  "packages/server/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude",
+);
+const AUTH_STATUS_TIMEOUT_MS = 30_000;
+const ASSISTANT_TEXT_WAIT_MS = 10_000;
 
 let current: Launched | undefined;
 let repoParent: string | undefined;
@@ -59,6 +70,7 @@ test.afterEach(async ({}, info) => {
   record(info.title, info.status ?? "unknown", info.duration);
   try {
     for (const l of launches) await l.cleanup();
+    await recordPaidModels(info.title);
   } finally {
     killSurvivors(watchedProcs);
     liveHome?.cleanup();
@@ -77,51 +89,139 @@ test.afterAll(() => writeReport());
  * below that HOME, so a relaunch on `liveHome` sees the same database.
  */
 async function launchLive(env: Record<string, string> = {}): Promise<Launched> {
-  liveHome ??= makeLiveHome();
+  if (liveHome === undefined) {
+    liveHome = makeLiveHome();
+    authPreflight(liveHome.home);
+  }
   const launched = await launchApp(env, { dataDir: join(liveHome.home, PACKAGED_DATA_SUBPATH), target: "packaged" });
   launches.push(launched);
   current = launched;
   return launched;
 }
 
-/** Draft threads only: picks the cheapest model the picker offers. */
-async function pickCheapestModel(page: Page): Promise<void> {
-  await page.getByTestId("model-picker").click();
-  await page.getByRole("option", { name: CHEAPEST_MODEL_LABEL, exact: true }).click();
-  await expect(page.getByTestId("model-picker")).toContainText(CHEAPEST_MODEL_LABEL);
+/**
+ * Free, before any paid turn: the bundled claude's `auth status` (no model call) must find the
+ * owner's login under the temp HOME. Only the verdict is recorded, never the output.
+ */
+function authPreflight(home: string): void {
+  const run = spawnSync(BUNDLED_CLAUDE, ["auth", "status"], {
+    encoding: "utf8",
+    timeout: AUTH_STATUS_TIMEOUT_MS,
+    env: { PATH: process.env.PATH ?? "", HOME: home },
+  });
+  let loggedIn = false;
+  let method = "unknown";
+  try {
+    const parsed = JSON.parse(run.stdout) as { loggedIn?: boolean; authMethod?: string };
+    loggedIn = parsed.loggedIn === true;
+    method = parsed.authMethod ?? "unknown";
+  } catch {
+    // not JSON: treated as not logged in
+  }
+  evidence("live-auth-preflight", { exitStatus: run.status, loggedIn, authMethod: method });
+  if (!loggedIn) {
+    throw new Error("auth preflight failed: the bundled claude is not logged in under the temp HOME; nothing was spent");
+  }
 }
 
+type CardVerdict = { approved: number; denied: string[] };
+
 /**
- * Approves every tool approval card that shows up (the turns here run the owner's own Bash
- * command), until stopped. Returns how many it approved.
+ * Watches the approval cards of an Ask-mode thread. A card is approved only when it is a `Bash`
+ * card with no outside-the-project reason whose summary is exactly "Run `<command>`", and only
+ * once; every other card is denied and recorded (the test then fails). Returns the verdict.
  */
-function autoApprove(page: Page): () => number {
-  let approved = 0;
+function guardApprovals(page: Page, command: string): () => CardVerdict {
+  const verdict: CardVerdict = { approved: 0, denied: [] };
+  const expectedSummary = `Run \`${command}\``;
   let stopped = false;
   void (async () => {
     while (!stopped) {
-      const button = page.getByTestId("approval-approve").first();
-      if (await button.isVisible().catch(() => false)) {
-        await button.click({ timeout: 2_000 }).then(
-          () => (approved += 1),
-          () => undefined,
-        );
+      try {
+        const card = page.getByTestId("approval-card").filter({ has: page.getByTestId("approval-approve") }).first();
+        if (await card.isVisible()) {
+          const title = ((await card.locator("> div").nth(0).textContent()) ?? "").trim();
+          const summary = ((await card.locator("> div").nth(1).textContent()) ?? "").trim();
+          const whole = (await card.textContent()) ?? "";
+          const ok = title.endsWith("wants to run `Bash`") && summary === expectedSummary && !whole.includes(OUTSIDE_REASON);
+          if (ok && verdict.approved === 0) {
+            await card.getByTestId("approval-approve").click({ timeout: 2_000 });
+            verdict.approved += 1;
+          } else {
+            verdict.denied.push(whole.replace(/\s+/g, " ").trim().slice(0, 300));
+            await card.getByTestId("approval-deny").click({ timeout: 2_000 });
+          }
+        }
+      } catch {
+        // the card went away between the check and the click
       }
       await new Promise((r) => setTimeout(r, APPROVE_POLL_MS));
     }
   })();
   return () => {
     stopped = true;
-    return approved;
+    return verdict;
   };
 }
 
-async function liveChat(env: Record<string, string> = {}): Promise<{ launched: Launched; repo: string }> {
+/** The last assistant text part of the thread's last turn, from the stored events, read-only. */
+function lastAssistantText(dataDir: string, threadId: string): string {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"), { readOnly: true });
+  try {
+    const rows = db
+      .prepare("SELECT turn_id AS turnId, body FROM messages WHERE thread_id = ? AND type = 'text-delta' ORDER BY seq")
+      .all(threadId) as { turnId: string; body: string }[];
+    const lastTurn = rows.at(-1)?.turnId;
+    const parts = new Map<string, string>();
+    for (const r of rows.filter((x) => x.turnId === lastTurn)) {
+      const body = JSON.parse(r.body) as { partId: string; text: string };
+      parts.set(body.partId, (parts.get(body.partId) ?? "") + body.text);
+    }
+    return [...parts.values()].at(-1) ?? "";
+  } finally {
+    db.close();
+  }
+}
+
+/** "0", "`0`" or "0." all read as 0. */
+const plainReply = (text: string): string => text.trim().replace(/^`+|`+$/g, "").replace(/\.$/, "").trim();
+
+/**
+ * Every paid thread in the live data dir ran Haiku: the stored thread model, and each turn's
+ * model keys from its usage snapshot. `live-usage-resume` may bring a subagent's model in, so
+ * its turn models are recorded, not asserted.
+ */
+async function recordPaidModels(title: string): Promise<void> {
+  const dataDir = liveHome === undefined ? undefined : join(liveHome.home, PACKAGED_DATA_SUBPATH);
+  if (dataDir === undefined || !existsSync(join(dataDir, "aftermath.db"))) return;
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"), { readOnly: true });
+  let threads: { id: string; model: string }[];
+  try {
+    threads = db.prepare("SELECT id, model FROM threads").all() as { id: string; model: string }[];
+  } finally {
+    db.close();
+  }
+  const turnModels = threads.map((t) => ({ thread: t.id, models: liveUsage(dataDir, t.id).models.flat() }));
+  evidence(`${title}-models`, { threadModels: threads.map((t) => t.model), turnModels: turnModels.map((t) => t.models) });
+  expect(threads.every((t) => t.model === CHEAPEST_MODEL_ID), "a live thread is not on the cheapest model").toBe(true);
+  if (title !== "live-usage-resume") {
+    expect(
+      turnModels.every((t) => t.models.every((m) => m.toLowerCase().includes(CHEAPEST_MODEL_ID))),
+      "a paid turn ran a model other than the cheapest",
+    ).toBe(true);
+  }
+}
+
+async function liveChat(
+  env: Record<string, string> = {},
+  opts: { ask?: boolean } = {},
+): Promise<{ launched: Launched; repo: string }> {
   const launched = await launchLive(env);
   const repo = makeGitRepo();
   repoParent = dirname(repo);
   await addProject(launched, repo);
   await pickCheapestModel(launched.page);
+  if (opts.ask === true) await setAskMode(launched.page);
   return { launched, repo };
 }
 
@@ -505,11 +605,10 @@ test("live-stale-resume", async () => {
  */
 test("live-env-filter", async () => {
   test.setTimeout(LIVE_TEST_TIMEOUT_MS);
-  const { launched } = await liveChat({ [CANARY_ENV]: "1" });
+  const { launched } = await liveChat({ [CANARY_ENV]: "1" }, { ask: true });
   const { page } = launched;
   const server = await serverPid(page);
   let keys: string[] | undefined;
-  let claudePid: number | undefined;
   let sampling = true;
   const sampler = (async () => {
     while (sampling && keys === undefined) {
@@ -517,7 +616,6 @@ test("live-env-filter", async () => {
       if (found !== undefined) {
         try {
           keys = envKeysOf(found.claude.pid);
-          claudePid = found.claude.pid;
         } catch {
           // the child ended between the listing and the read: try again
         }
@@ -525,17 +623,16 @@ test("live-env-filter", async () => {
       await new Promise((r) => setTimeout(r, SAMPLE_POLL_MS));
     }
   })();
-  const stopApproving = autoApprove(page);
+  const finishApprovals = guardApprovals(page, ENV_COMMAND);
   try {
-    await send(
-      page,
-      "Use your Bash tool to run exactly: env | grep -c '^AFTERMATH_' || true\nThen reply with the number only.",
-    );
-    const reply = page.getByTestId("message-assistant").last();
+    await send(page, `Use your Bash tool to run exactly: ${ENV_COMMAND}\nThen reply with the number only.`);
     await expect(page.locator("[data-turn-state]").last()).toHaveAttribute("data-turn-state", "completed", {
       timeout: REPLY_TIMEOUT_MS,
     });
-    const text = ((await reply.textContent()) ?? "").trim();
+    const threadId = (await page.getByTestId("thread-row").first().getAttribute("data-thread-id")) ?? "";
+    // Only the final text part: the message element also holds the Bash row, which names AFTERMATH_.
+    const text = plainReply(lastAssistantText(launched.dataDir, threadId));
+    const verdict = finishApprovals();
     sampling = false;
     await sampler;
     const aftermathKeys = (keys ?? []).filter((k) => k.startsWith("AFTERMATH_"));
@@ -545,16 +642,18 @@ test("live-env-filter", async () => {
       claudeChildSampled: keys !== undefined,
       claudeChildEnvKeyCount: keys?.length ?? null,
       claudeChildAftermathKeys: aftermathKeys,
-      approvalsGiven: stopApproving(),
+      approvalsGiven: verdict.approved,
+      cardsDenied: verdict.denied,
     });
     await screenshot(page, "live-env-filter", "replied");
-    expect(text).toBe("0");
+    expect(verdict.denied, "an unexpected approval card was denied").toEqual([]);
+    expect(verdict.approved).toBe(1);
+    expect(text).toMatch(/^0$/);
     expect(keys, "the claude child's environment was never sampled").toBeDefined();
     expect(aftermathKeys).toEqual([]);
-    expect(claudePid).toBeDefined();
   } finally {
     sampling = false;
-    stopApproving();
+    finishApprovals();
   }
 });
 
@@ -565,18 +664,21 @@ test("live-env-filter", async () => {
  */
 test("live-hard-kill-no-orphan", async () => {
   test.setTimeout(LIVE_TEST_TIMEOUT_MS);
-  const { launched } = await liveChat();
+  const { launched } = await liveChat({}, { ask: true });
   const { page, app } = launched;
   const server = await serverPid(page);
   const mainPid = app.process().pid!;
-  const stopApproving = autoApprove(page);
+  const finishApprovals = guardApprovals(page, SLEEP_EXACT);
   let found: { claude: PsRow; tree: PsRow[] };
   try {
-    await send(page, "Use your Bash tool to run exactly: sleep 120\nThen reply with: done");
+    await send(page, `Use your Bash tool to run exactly: ${SLEEP_EXACT}\nThen reply with: done`);
     found = await waitForClaude(server, (tree) => tree.some((r) => SLEEP_COMMAND.test(r.command)));
   } finally {
-    stopApproving();
+    finishApprovals();
   }
+  const verdict = finishApprovals();
+  expect(verdict.denied, "an unexpected approval card was denied").toEqual([]);
+  expect(verdict.approved).toBe(1);
   const serverRow = psAll().find((r) => r.pid === server);
   watchedProcs = [...found.tree, ...(serverRow ? [serverRow] : [])];
   await screenshot(page, "live-hard-kill-no-orphan", "sleeping");
@@ -592,6 +694,11 @@ test("live-hard-kill-no-orphan", async () => {
 
   // The next launch on the same HOME sweeps what the dead server recorded (by pid + start time).
   const relaunched = await launchLive();
+  // The sweep runs at server boot: wait for the app to be connected before reading its line.
+  await expectConnected(relaunched.page, PROCESS_WAIT_MS);
+  await expect
+    .poll(() => AGENT_SWEEP_LOG.test(relaunched.output()) || found.tree.every((r) => !stillAlive(r)), { timeout: LIVE_ORPHAN_WAIT_MS })
+    .toBe(true);
   const sweepKilled = Number(AGENT_SWEEP_LOG.exec(relaunched.output())?.[1] ?? 0);
   const aliveAfterRelaunch = found.tree.filter(stillAlive).length;
   evidence("live-hard-kill-no-orphan", {

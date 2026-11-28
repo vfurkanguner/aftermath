@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test, expect, type Page } from "@playwright/test";
 import { launchApp, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
 import { rawRpc, threadFacts } from "./helpers/observe";
@@ -14,6 +15,7 @@ import {
   serverPid,
   stubFolderDialog,
 } from "./helpers/project";
+import { CHEAPEST_MODEL_ID, pickCheapestModel, setAskMode } from "./helpers/live-ui";
 import { createReporter } from "./helpers/report";
 
 const { screenshot, evidence, record, writeReport } = createReporter("phase-2");
@@ -1144,4 +1146,29 @@ test("server-sigkill-mid-turn", async () => {
     terminalsPerTurnAfterNextTurn: threadFacts(launched.dataDir, id).terminalsPerTurn,
   });
   await screenshot(page, "server-sigkill-mid-turn", "next-turn");
+});
+
+/*
+ * The live spec's two draft-composer steps, proven free against the scripted agent: the "Haiku"
+ * option click and the Ask toggle, and that both reach the stored thread.
+ */
+test("model-picker-offers-cheapest", async () => {
+  const launched = await launchChat();
+  apps.push(launched);
+  const { page } = launched;
+  const repo = makeGitRepo();
+  tempDirs.push(dirname(repo));
+  await addProject(launched, repo);
+  await pickCheapestModel(page);
+  await setAskMode(page);
+  await screenshot(page, "model-picker-offers-cheapest", "picked");
+  await nextTurnWorks(page, "echo cheapest", 1);
+  const db = new DatabaseSync(join(launched.dataDir, "aftermath.db"), { readOnly: true });
+  try {
+    const rows = db.prepare("SELECT model, permission_mode AS mode FROM threads").all() as { model: string; mode: string }[];
+    evidence("model-picker-offers-cheapest", { threads: rows });
+    expect(rows).toEqual([{ model: CHEAPEST_MODEL_ID, mode: "ask" }]);
+  } finally {
+    db.close();
+  }
 });
