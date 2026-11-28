@@ -64,6 +64,15 @@ const linkTarget = (path: string, hops: number): string | null => {
  * ancestor (`/var/x/new` → `/private/var/x/new`). A dangling symlink on the way is followed to
  * its target, so a link into `~/.claude/new` counts as inside `~/.claude`.
  */
+/** True only when `path` itself is absent (ENOENT); any other lstat error is left to realpath. */
+const missing = (path: string): boolean => {
+  try {
+    return lstatSync(path, { throwIfNoEntry: false }) === undefined;
+  } catch {
+    return false;
+  }
+};
+
 const realpathOrSelf = (path: string, hops = 0): string => {
   // A bad entry stays as given, so the shape checks still see (and refuse) it.
   const shape = sandboxPathShapeIssue(path);
@@ -71,6 +80,14 @@ const realpathOrSelf = (path: string, hops = 0): string => {
   let head = path;
   const tail: string[] = [];
   while (head !== ROOT && head !== "") {
+    // A name that does not exist (and is no dangling link: lstat sees a link itself) can neither
+    // resolve nor be followed: go up without a throwing realpath. Most protected locations do not
+    // exist, and a thrown error per name was most of a policy's cost.
+    if (missing(head)) {
+      tail.unshift(basename(head));
+      head = dirname(head);
+      continue;
+    }
     try {
       return join(realpathSync.native(head), ...tail);
     } catch {
@@ -129,13 +146,30 @@ const VAR_ROOTS = ["/var", "/private/var"] as const;
  * since APFS treats `.CLAUDE` and `.claude` as one name even where no realpath resolves. On a
  * case-sensitive volume this can only refuse more, never less.
  */
-export const fold = (path: string): string =>
+const foldUncached = (path: string): string =>
   path
     .normalize("NFKC")
     .toUpperCase()
     .toLowerCase()
     // The Data volume's firmlink spelling names the same file: compare it as the short one.
     .replace(FIRMLINK_PREFIX, "");
+
+/**
+ * `fold` is a pure function of the string (no file system read), so its results are memoised:
+ * one policy compares every write root against every protected location and PATH dir, both
+ * spellings each, and recomputing the NFKC fold each time was most of a turn's setup. This is not
+ * a realpath cache: R9-3's per-turn re-resolution is unchanged. Bounded; cleared when full.
+ */
+const FOLD_CACHE_MAX = 4_096;
+const folded = new Map<string, string>();
+export const fold = (path: string): string => {
+  const hit = folded.get(path);
+  if (hit !== undefined) return hit;
+  const value = foldUncached(path);
+  if (folded.size >= FOLD_CACHE_MAX) folded.clear();
+  folded.set(path, value);
+  return value;
+};
 
 /**
  * `root` for a path that is `/`, a top-level dir, `/var` or `/private/var` themselves, or a bare
@@ -378,6 +412,15 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
   const denyWrite = dedupe([...withRealpaths(input.excluded), ...roots]);
 
   const tempSet = new Set<string>(tempRoots);
+  // Resolved once per policy (still every turn, R9-3), only when a temp root is checked.
+  let realHomeChecks: { realHomes: string[]; realGuarded: string[] } | undefined;
+  const realHomeChecksOnce = () => {
+    if (realHomeChecks === undefined) {
+      const realHomes = account === null ? [] : withRealpaths([account]);
+      realHomeChecks = { realHomes, realGuarded: protectedLocations(realHomes) };
+    }
+    return realHomeChecks;
+  };
   const entryIssue = (path: string): SandboxPathIssue | null => {
     const shape = sandboxPathShapeIssue(path);
     if (shape !== null) return shape;
@@ -385,14 +428,13 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
       // A temp root may hold a test's scratch HOME, so only the OS account's real home counts
       // here: a temp root at or above it would open the owner's home, and one under it (a
       // TMPDIR inside ~/Library, say) would open part of it.
-      const realHomes = account === null ? [] : withRealpaths([account]);
+      const { realHomes, realGuarded } = realHomeChecksOnce();
       const spellings = withRealpaths([path]);
       if (spellings.some(isRootLike)) return "root";
       if (spellings.some((p) => realHomes.some((h) => atOrAbove(p, h) || atOrUnder(p, h)))) {
         return "home";
       }
       // R9-7 for temp roots too: the system locations and the real home's own.
-      const realGuarded = protectedLocations(realHomes);
       if (spellings.some((p) => touchesAny(p, realGuarded))) return "home";
       // R9-7c: PATH dirs under a temp root are left out of `binDirs`, so only a temp root that
       // sits in (or holds) a PATH dir elsewhere is refused here.
