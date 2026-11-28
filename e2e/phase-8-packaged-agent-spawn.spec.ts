@@ -1,24 +1,34 @@
 // Task 3 (phase 8): the REAL `claude` binary through the adapter's `spawnClaudeCodeProcess`, and the
-// boot sweep of `<dataDir>/agent-pids` by ownership.
+// boot sweep of `<dataDir>/agent-pids` by ownership. Runs on every target (dev, payload, packaged);
+// the name matches global-setup's probe pattern so the packaged target gets its probe app.
 //
-// Strictly free and isolated. The app runs with a scratch HOME and a scratch CLAUDE_CONFIG_DIR, so the
-// owner's ~/.claude, ~/.claude.json and that config dir's keychain entry are never read. ANTHROPIC_API_KEY
-// is an obviously invalid dummy, and ANTHROPIC_BASE_URL is a closed 127.0.0.1 port, so no request can
-// reach Anthropic. A resume of an unknown session is answered by the CLI from disk ("No conversation
-// found") before any request; the fresh retry that follows can only hit the closed port.
+// Strictly free and isolated:
+// - The app's environment is an ALLOWLIST (`ALLOWED_ENV` from the test env, plus the isolation vars
+//   below), never the test env minus a denylist: no credential, provider switch (Bedrock, Vertex,
+//   Foundry, …), OAuth fd, custom header or socket variable can reach the server or the CLI.
+// - Scratch HOME and CLAUDE_CONFIG_DIR: the owner's ~/.claude and ~/.claude.json are never read.
+// - ANTHROPIC_API_KEY is an obviously invalid dummy, and ANTHROPIC_BASE_URL is a 127.0.0.1 listener
+//   this test owns, which records each request's head and never answers. So no request can reach
+//   Anthropic, and the request the CLI does send proves which credential it used: the dummy
+//   `x-api-key`, and no `authorization` header (no OAuth/keychain token).
+// - The run refuses to start when any macOS managed-settings source of the CLI exists.
+// A resume of an unknown session is answered by the CLI from disk ("No conversation found") before any
+// request; the fresh retry that follows sends one request to the listener and waits on it, which is
+// what keeps that child alive (not a retry loop).
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { createServer, type Server, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test, type Page } from "@playwright/test";
-import { launchApp, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
+import { launchApp, makeTempHome, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
 import { rawRpc } from "./helpers/observe";
 import { addProject, makeGitRepo, send, serverPid } from "./helpers/project";
 import { createReporter } from "./helpers/report";
 import { onlyProjectId } from "./helpers/seed";
-import { SHIPPED_ASAR, target } from "./helpers/target";
+import { ASAR_REL, PROBE_APP, repoRoot, SHIPPED_ASAR, target } from "./helpers/target";
 
 const { screenshot, evidence, record, writeReport } = createReporter("phase-8");
 
@@ -42,23 +52,24 @@ const SDK_LOG = "[server] agent claude: sdk";
 const SWEEP_ONE_LOG = "[server] agent sweep killed 1 recorded leftover(s)";
 const FRESH_SESSION_LOG = "resume session not found; retrying with a fresh session";
 const FRESH_SESSION_NOTICE = "Previous Claude session not found; started a fresh session.";
-/** The close fast path's log line: it must never run during a graceful quit. */
-const DESKTOP_GONE_LOG = "desktop gone: stopping";
-const PLATFORM_BINARY = "node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude";
+/** The adapter names which signal flagged the lost resume. */
+const RESUME_VIA_LOG = /\[server\] agent claude: resume not found \(via ([^)]+)\)/g;
+const GRACEFUL_LOG = "[server] graceful shutdown (SIGTERM)";
+const PLATFORM_PACKAGE = "@anthropic-ai/claude-agent-sdk-darwin-arm64";
+const PLATFORM_BINARY = `node_modules/${PLATFORM_PACKAGE}/claude`;
+const MESSAGES_PATH = "/v1/messages";
 const DUMMY_API_KEY = "sk-ant-api03-INVALID-aftermath-e2e-dummy-key-never-valid";
-/** Credentials that would beat the dummy key: refused outright rather than overridden. */
-const FORBIDDEN_ENV = [
-  "ANTHROPIC_AUTH_TOKEN",
-  "CLAUDE_CODE_OAUTH_TOKEN",
-  "CLAUDE_CODE_USE_BEDROCK",
-  "CLAUDE_CODE_USE_VERTEX",
-  "AWS_BEARER_TOKEN_BEDROCK",
-];
-const MANAGED_SETTINGS = "/Library/Application Support/ClaudeCode/managed-settings.json";
+/** The only test-env variables the app (and so the server and the CLI) inherits. */
+const ALLOWED_ENV = ["PATH", "TMPDIR", "LANG", "USER", "LOGNAME", "SHELL", "AFTERMATH_E2E_TARGET"];
+/** Every macOS source of managed (admin) settings the CLI reads: the folder and the MDM profiles. */
+const MANAGED_SETTINGS_DIR = "/Library/Application Support/ClaudeCode";
+const MANAGED_PREFERENCES_DIR = "/Library/Managed Preferences";
+const MDM_PROFILE = "com.anthropic.claudecode.plist";
 
 let apps: Launched[] = [];
 let tempDirs: string[] = [];
 let tempRoots: string[] = [];
+let listeners: Blackhole[] = [];
 /** Orphans this file planted; the afterEach kills any still alive, after checking identity. */
 let planted: { pid: number; startedAt: number }[] = [];
 
@@ -69,6 +80,7 @@ test.afterEach(async ({}, info) => {
   record(info.title, info.status ?? "unknown", info.duration);
   try {
     for (const launched of apps) await launched.cleanup().catch(() => undefined);
+    for (const listener of listeners) await listener.close();
     for (const orphan of planted) {
       const row = psRow(orphan.pid);
       if (row !== undefined && row.startedAt === orphan.startedAt && row.command.startsWith(`${SLEEP} `)) {
@@ -81,6 +93,7 @@ test.afterEach(async ({}, info) => {
     apps = [];
     tempDirs = [];
     tempRoots = [];
+    listeners = [];
     planted = [];
   }
 });
@@ -113,60 +126,139 @@ const recordedPids = (dataDir: string): number[] => {
   }
 };
 
-/** A 127.0.0.1 port nothing listens on: bound, read, closed. */
-async function closedPort(): Promise<number> {
-  const server = createServer();
+type RequestHead = { method: string; path: string; headers: Record<string, string> };
+type Blackhole = {
+  port: number;
+  requests: RequestHead[];
+  /** Connections accepted so far (each held open, never answered). */
+  connections: () => number;
+  close: () => Promise<void>;
+};
+
+/** A 127.0.0.1 listener that records each request head and never answers. */
+async function blackhole(): Promise<Blackhole> {
+  const requests: RequestHead[] = [];
+  const sockets = new Set<Socket>();
+  let accepted = 0;
+  const server: Server = createServer((socket) => {
+    accepted += 1;
+    sockets.add(socket);
+    let head = "";
+    let parsed = false;
+    socket.on("data", (chunk: Buffer) => {
+      if (parsed) return;
+      head += chunk.toString("latin1");
+      const end = head.indexOf("\r\n\r\n");
+      if (end < 0) return;
+      parsed = true;
+      const [requestLine = "", ...lines] = head.slice(0, end).split("\r\n");
+      const [method = "", path = ""] = requestLine.split(" ");
+      const headers: Record<string, string> = {};
+      for (const line of lines) {
+        const colon = line.indexOf(":");
+        if (colon > 0) headers[line.slice(0, colon).trim().toLowerCase()] = line.slice(colon + 1).trim();
+      }
+      requests.push({ method, path, headers });
+    });
+    socket.on("close", () => sockets.delete(socket));
+    socket.on("error", () => undefined);
+  });
   await new Promise<void>((resolve) => server.listen(0, LOOPBACK, resolve));
   const address = server.address();
   if (address === null || typeof address === "string") throw new Error("no port");
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return address.port;
+  const hole: Blackhole = {
+    port: address.port,
+    requests,
+    connections: () => accepted,
+    close: async () => {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+  listeners.push(hole);
+  return hole;
 }
 
-/** The isolation every launch of this file uses; refuses to run when a stronger credential is in env. */
-async function isolatedEnv(root: string): Promise<{ env: Record<string, string>; port: number }> {
-  for (const name of FORBIDDEN_ENV) {
-    if (process.env[name] !== undefined) throw new Error(`refusing to run: ${name} is set in the test env`);
+/** Refuses to run when any managed-settings source exists; returns what was checked. */
+function assertNoManagedSettings(): string[] {
+  const checked = [MANAGED_SETTINGS_DIR, `${MANAGED_PREFERENCES_DIR}/**/${MDM_PROFILE}`];
+  if (existsSync(MANAGED_SETTINGS_DIR)) throw new Error(`refusing to run: ${MANAGED_SETTINGS_DIR} exists`);
+  if (existsSync(MANAGED_PREFERENCES_DIR)) {
+    const found = (readdirSync(MANAGED_PREFERENCES_DIR, { recursive: true }) as string[]).filter((f) =>
+      f.endsWith(MDM_PROFILE),
+    );
+    if (found.length > 0) throw new Error(`refusing to run: managed profile ${found.join(", ")}`);
   }
-  if (existsSync(MANAGED_SETTINGS)) throw new Error(`refusing to run: ${MANAGED_SETTINGS} exists`);
-  const home = join(root, "home");
-  const config = join(root, "claude-config");
+  return checked;
+}
+
+/** The target's locations: packaged data lives below its HOME; dev and payload use `<root>/data`. */
+function locations(): { root: string; home: string; dataDir: string } {
+  if (target() === "packaged") {
+    const made = makeTempHome();
+    tempRoots.push(made.root);
+    return made;
+  }
+  const made = makeTempRoot();
+  tempRoots.push(made.root);
+  const home = join(made.root, "home");
   mkdirSync(home, { recursive: true });
+  return { root: made.root, home, dataDir: made.dataDir };
+}
+
+function isolatedEnv(root: string, home: string, port: number): Record<string, string> {
+  const config = join(root, "claude-config");
   mkdirSync(config, { recursive: true });
-  const port = await closedPort();
   return {
-    port,
-    env: {
-      HOME: home,
-      CLAUDE_CONFIG_DIR: config,
-      ANTHROPIC_API_KEY: DUMMY_API_KEY,
-      ANTHROPIC_BASE_URL: `http://${LOOPBACK}:${port}`,
-      CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
-      DISABLE_TELEMETRY: "1",
-      DISABLE_ERROR_REPORTING: "1",
-      DISABLE_AUTOUPDATER: "1",
-    },
+    HOME: home,
+    CLAUDE_CONFIG_DIR: config,
+    ANTHROPIC_API_KEY: DUMMY_API_KEY,
+    ANTHROPIC_BASE_URL: `http://${LOOPBACK}:${port}`,
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    DISABLE_TELEMETRY: "1",
+    DISABLE_ERROR_REPORTING: "1",
+    DISABLE_AUTOUPDATER: "1",
   };
 }
 
+/**
+ * `launchApp` builds the app's env from `process.env` when it is called (synchronously, before its
+ * first await), so the test env is cut to the allowlist for exactly that call and then restored.
+ */
 async function launch(env: Record<string, string>, dataDir: string): Promise<Launched> {
-  const launched = await launchApp(env, { dataDir });
+  const saved = { ...process.env };
+  for (const key of Object.keys(process.env)) if (!ALLOWED_ENV.includes(key)) delete process.env[key];
+  let pending: Promise<Launched>;
+  try {
+    pending = launchApp(env, { dataDir });
+  } finally {
+    for (const key of Object.keys(process.env)) delete process.env[key];
+    Object.assign(process.env, saved);
+  }
+  const launched = await pending;
   apps.push(launched);
   await expect(launched.page.getByTestId("server-status")).toContainText("Connected", { timeout: UI_TIMEOUT_MS });
   return launched;
 }
 
-const sharedRoot = (): { root: string; dataDir: string } => {
-  const made = makeTempRoot();
-  tempRoots.push(made.root);
-  return made;
-};
+/** The binary this target must spawn: the unpacked copy of its own app, or the workspace's in dev. */
+function expectedClaude(): string {
+  switch (target()) {
+    case "payload":
+      return join(`${SHIPPED_ASAR}.unpacked`, "packages/server", PLATFORM_BINARY);
+    case "packaged":
+      return join(PROBE_APP, `${ASAR_REL}.unpacked`, "packages/server", PLATFORM_BINARY);
+    case "dev": {
+      // Node's own resolution from the SDK's folder (what the SDK itself does), not the adapter's walk.
+      const sdk = createRequire(join(repoRoot, "packages/agent-claude/package.json")).resolve(
+        "@anthropic-ai/claude-agent-sdk",
+      );
+      return createRequire(sdk).resolve(`${PLATFORM_PACKAGE}/claude`);
+    }
+  }
+}
 
-/** The binary a packaged app must spawn: the unpacked copy, never one inside app.asar. */
-const expectedClaude = (): string | undefined =>
-  target() === "dev" ? undefined : join(`${SHIPPED_ASAR}.unpacked`, "packages/server", PLATFORM_BINARY);
-
-/** Waits for a recorded pid that is alive, a child of the server and the unpacked `claude`. */
+/** Waits for a recorded pid that is alive, a child of the server and the expected `claude`. */
 async function liveRecordedClaude(dataDir: string, server: number, exclude: Set<number>): Promise<PsRow> {
   let found: PsRow | undefined;
   await expect
@@ -188,9 +280,7 @@ async function liveRecordedClaude(dataDir: string, server: number, exclude: Set<
   const row = found!;
   expect(row.ppid).toBe(server);
   expect(row.command).not.toContain("/app.asar/");
-  expect(row.command.split(" ")[0]!.endsWith(`/${PLATFORM_BINARY}`)).toBe(true);
-  const want = expectedClaude();
-  if (want !== undefined) expect(row.command.startsWith(`${want} `)).toBe(true);
+  expect(row.command.startsWith(`${expectedClaude()} `)).toBe(true);
   return row;
 }
 
@@ -212,10 +302,20 @@ const openThread = async (page: Page): Promise<void> => {
   await expect(page.getByTestId("composer-input")).toBeVisible({ timeout: UI_TIMEOUT_MS });
 };
 
+/** The request the CLI sent: Messages API, the dummy key, no bearer token. */
+function expectDummyKeyRequest(request: RequestHead): void {
+  expect(request.method).toBe("POST");
+  expect(request.path.startsWith(MESSAGES_PATH)).toBe(true);
+  expect(request.headers["x-api-key"]).toBe(DUMMY_API_KEY);
+  expect(request.headers["authorization"]).toBeUndefined();
+}
+
 test("agent-spawn-real-claude-resume", async () => {
   test.setTimeout(TEST_TIMEOUT_MS);
-  const { root, dataDir } = sharedRoot();
-  const { env, port } = await isolatedEnv(root);
+  const managedChecked = assertNoManagedSettings();
+  const { root, home, dataDir } = locations();
+  const hole = await blackhole();
+  const env = isolatedEnv(root, home, hole.port);
   const repo = makeGitRepo();
   tempDirs.push(dirname(repo));
 
@@ -233,6 +333,7 @@ test("agent-spawn-real-claude-resume", async () => {
   expect(created.ok).toBe(true);
   const threadId = (created as { ok: true; value: { id: string } }).value.id;
   await first.cleanup();
+  expect(hole.connections()).toBe(0);
 
   // The thread now resumes a session the CLI has never had.
   const unknownSession = randomUUID();
@@ -253,17 +354,25 @@ test("agent-spawn-real-claude-resume", async () => {
   // The adapter flagged resumeNotFound: the engine logs its one retry and shows the notice.
   await expect.poll(() => second.output().includes(FRESH_SESSION_LOG), { timeout: RESUME_TIMEOUT_MS }).toBe(true);
   await expect(page.getByTestId("turn-notice").last()).toHaveText(FRESH_SESSION_NOTICE, { timeout: UI_TIMEOUT_MS });
+  const resumeVia = [...second.output().matchAll(RESUME_VIA_LOG)].map((m) => m[1]);
+  expect(resumeVia).toHaveLength(1);
   await screenshot(page, "agent-spawn-real-claude-resume", "resume-not-found");
 
-  // The fresh retry's child can only reach the closed port: it lives, recorded, until stopped.
+  // The fresh retry sends one request to the listener and waits on it: that is what keeps it alive.
+  await expect.poll(() => hole.requests.length, { timeout: CHILD_TIMEOUT_MS }).toBeGreaterThanOrEqual(1);
+  expectDummyKeyRequest(hole.requests[0]!);
   const retry = await liveRecordedClaude(dataDir, server, new Set());
   await page.getByTestId("composer-stop").click();
   await gone(retry.pid);
   await expect.poll(() => recordedPids(dataDir).includes(retry.pid), { timeout: GONE_TIMEOUT_MS }).toBe(false);
+  const retryLeftRecord = !recordedPids(dataDir).includes(retry.pid);
   await screenshot(page, "agent-spawn-real-claude-resume", "stopped");
 
-  // A graceful quit with a live child: the close fast path stands down, the child still goes.
+  // A graceful quit with a live child: the server's graceful shutdown runs, the child and server go.
+  const requestsBefore = hole.requests.length;
   await send(page, "graceful probe");
+  await expect.poll(() => hole.requests.length, { timeout: CHILD_TIMEOUT_MS }).toBeGreaterThan(requestsBefore);
+  for (const request of hole.requests) expectDummyKeyRequest(request);
   const lingering = await liveRecordedClaude(dataDir, server, new Set([retry.pid]));
   await screenshot(page, "agent-spawn-real-claude-resume", "live-before-quit");
   await second.app.close();
@@ -271,30 +380,43 @@ test("agent-spawn-real-claude-resume", async () => {
   await gone(server);
   watch.stop();
   const output = second.output();
-  expect(output).not.toContain(DESKTOP_GONE_LOG);
+  expect(output.split(GRACEFUL_LOG).length - 1).toBe(1);
   // Every pid the record ever held was one of this server's `claude` children, and none is alive.
   for (const pid of watch.seen) expect(psRow(pid)).toBeUndefined();
 
   evidence("agent-spawn-real-claude-resume", {
     target: target(),
     isolation: {
+      envAllowlist: ALLOWED_ENV,
       home: "<temp>/home",
       claudeConfigDir: "<temp>/claude-config",
       anthropicApiKey: "dummy (invalid)",
-      anthropicBaseUrl: `http://${LOOPBACK}:<closed port>`,
-      closedPortListening: false,
-      port,
+      anthropicBaseUrl: `http://${LOOPBACK}:<test listener, never answers>`,
+      managedSettingsChecked: managedChecked,
+    },
+    listener: {
+      connections: hole.connections(),
+      requests: hole.requests.map((r) => ({
+        method: r.method,
+        path: r.path,
+        xApiKeyIsDummy: r.headers["x-api-key"] === DUMMY_API_KEY,
+        hasAuthorization: r.headers["authorization"] !== undefined,
+        headerNames: Object.keys(r.headers).sort(),
+      })),
     },
     adapter: SDK_LOG,
     unknownSession,
     resumeNotFoundRetryLogged: output.split(FRESH_SESSION_LOG).length - 1,
+    resumeNotFoundVia: resumeVia,
     notice: FRESH_SESSION_NOTICE,
     serverPid: server,
+    expectedBinary: expectedClaude(),
     retryChild: { pid: retry.pid, ppid: retry.ppid, binary: retry.command.split(" ")[0] },
-    retryChildLeftRecordAfterStop: true,
-    gracefulQuitChild: { pid: lingering.pid, binary: lingering.command.split(" ")[0] },
-    desktopGoneLogged: output.includes(DESKTOP_GONE_LOG),
+    retryChildLeftRecordAfterStop: retryLeftRecord,
+    gracefulQuitChild: { pid: lingering.pid, ppid: lingering.ppid, binary: lingering.command.split(" ")[0] },
+    gracefulShutdownLogged: output.split(GRACEFUL_LOG).length - 1,
     pidsSeenInRecord: [...watch.seen],
+    pidsAliveAtEnd: [...watch.seen].filter((pid) => psRow(pid) !== undefined),
   });
 });
 
@@ -312,8 +434,10 @@ function plantOrphan(): { pid: number; startedAt: number } {
 
 test("agent-sweep-by-ownership", async () => {
   test.setTimeout(TEST_TIMEOUT_MS);
-  const { root, dataDir } = sharedRoot();
-  const { env } = await isolatedEnv(root);
+  assertNoManagedSettings();
+  const { root, home, dataDir } = locations();
+  const hole = await blackhole();
+  const env = isolatedEnv(root, home, hole.port);
   // A real, marked data dir first.
   const first = await launch(env, dataDir);
   await first.cleanup();
@@ -340,11 +464,13 @@ test("agent-sweep-by-ownership", async () => {
   expect(survivor?.ppid).toBe(LAUNCHD_PID);
   expect(survivor?.startedAt).toBe(shifted.startedAt);
   expect(recordedPids(dataDir)).toEqual([]);
+  expect(hole.connections()).toBe(0);
   await screenshot(second.page, "agent-sweep-by-ownership", "swept");
   evidence("agent-sweep-by-ownership", {
+    target: target(),
     exactStartOrphan: { pid: exact.pid, recordedOffsetMs: 0, killed: psRow(exact.pid) === undefined },
     shiftedStartOrphan: { pid: shifted.pid, recordedOffsetMs: -START_OFFSET_MS, alive: survivor !== undefined },
-    sweepLog: SWEEP_ONE_LOG,
+    sweepLogged: second.output().includes(SWEEP_ONE_LOG),
     recordAfterBoot: recordedPids(dataDir),
   });
 });

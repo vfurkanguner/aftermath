@@ -50,6 +50,14 @@ export const SDK_UNAVAILABLE_MESSAGE = "Claude Agent SDK not available";
  */
 const RESUME_NOT_FOUND = /No conversation found/;
 
+/** Which signal flagged a lost resume, logged once per flagged turn (no message text, no paths). */
+const RESUME_NOT_FOUND_VIA = {
+  errorResult: "error result",
+  exitStderr: "exit error with stderr tail",
+} as const;
+const logResumeNotFound = (via: string): void =>
+  console.error(`[server] agent claude: resume not found (via ${via})`);
+
 /** Env variables the Claude child never inherits: the app's own settings and test switches. */
 const PRIVATE_ENV_PREFIX = "AFTERMATH_";
 
@@ -354,11 +362,11 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
     Stream.suspend(() => {
       const resuming = ctx.resumeSessionId !== null;
       /** A failure that says the resumed session is gone, while resuming: flagged for the engine. */
-      const classify = (message: string): AgentError =>
-        new AgentError({
-          message,
-          ...(resuming && RESUME_NOT_FOUND.test(message) ? { resumeNotFound: true } : {}),
-        });
+      const classify = (message: string, via?: string): AgentError => {
+        const resumeNotFound = resuming && RESUME_NOT_FOUND.test(message);
+        if (resumeNotFound && via !== undefined) logResumeNotFound(via);
+        return new AgentError({ message, ...(resumeNotFound ? { resumeNotFound: true } : {}) });
+      };
       const abort = new AbortController();
       const child = makeTurnProcess(opts);
       const executable = claudeExecutablePath();
@@ -383,7 +391,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         // Every child is recorded (pid, start time) so a server that dies hard leaves it sweepable.
         // A custom spawn changes two SDK launch defaults: no default `--debug-file` (the SDK adds
         // one only for its own spawn), and no `--await-initialize` on a resume (the SDK gates it on
-        // its own spawn); the resume probe (phase-8-agent-spawn) covers a resume's behaviour.
+        // its own spawn); the resume probe (phase-8-packaged-agent-spawn) covers a resume's behaviour.
         spawnClaudeCodeProcess: child.spawn,
       };
 
@@ -409,7 +417,9 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         Stream.catch((error) =>
           Stream.fromEffect(
             Effect.promise(() => child.withStderr(errorMessage(error))).pipe(
-              Effect.flatMap((message) => Effect.fail(classify(message))),
+              Effect.flatMap((message) =>
+                Effect.fail(classify(message, RESUME_NOT_FOUND_VIA.exitStderr)),
+              ),
             ),
           ),
         ),
@@ -417,7 +427,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         // An error result that says the resumed session is gone becomes the flagged error.
         Stream.mapEffect((event) =>
           event.type === "turn-failed" && classify(event.message).resumeNotFound === true
-            ? Effect.fail(classify(event.message))
+            ? Effect.fail(classify(event.message, RESUME_NOT_FOUND_VIA.errorResult))
             : Effect.succeed(event),
         ),
         Stream.onExit((exit) =>

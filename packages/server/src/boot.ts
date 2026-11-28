@@ -83,6 +83,7 @@ export const runEntry = (launch: Launch, report: Report): void => {
       void report(encodeReady(result));
       for (const signal of SHUTDOWN_SIGNALS) {
         process.once(signal, () => {
+          console.error(`[server] graceful shutdown (${signal})`);
           // The agent-pids close path stands down: this shutdown ends with its own exit.
           beginGracefulShutdown();
           Effect.runPromise(close).finally(() => process.exit(EXIT_OK));
