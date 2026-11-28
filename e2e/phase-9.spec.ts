@@ -16,7 +16,8 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { downgradeTo0008 } from "./helpers/accounts-migration";
 import { boardPanel, cardDetail, git, makeBoardRepo, rpcCard, rpcMove, type CardDetailView } from "./helpers/board";
 import { panelOf, tabOf } from "./helpers/dock";
-import { type Launched } from "./helpers/launch";
+import { launchApp, type Launched } from "./helpers/launch";
+import { makeLiveHome } from "./helpers/live-home";
 import { clickNotification, liveNotifications, notificationsSince, notifyLog, setWindowState, waitForNotification, type NotifyEntry } from "./helpers/notify-sink";
 import { rawRpc } from "./helpers/observe";
 import { envKeysOf } from "./helpers/packaged";
@@ -42,10 +43,12 @@ import {
   createAccount,
   createThread,
   dbAll,
+  DIAGNOSTICS_ENV,
   DEFAULT_ACCOUNT_ID,
   DEFAULT_ACCOUNT_NAME,
   echoedOptions,
   echoTurn,
+  FAKE_CLAUDE_AUTH,
   FAKE_STATUS_FILE,
   IDLE_WINDOW_MS,
   launchP9,
@@ -425,6 +428,84 @@ test("accounts-login-required-no-fallback", async () => {
   await expect(settings.getByTestId(`account-status-${b.id}`)).toContainText(STATUS_TEXT["needs-login"]);
   await shot(page, t, "status");
   evidence(t, { reason: end.body.reason, failedOnB: end.body.accountId === b.id, notifications: all.length, loginNotifications: 1, otherThreadTurns: 0, agentCallsDelta: { B: 1, others: 0 }, terminalOpened: true });
+});
+
+/*
+ * Task 10's `live-second-account-needs-login`, proven free with the stand-ins: the app on the
+ * live spec's HOME shape (`makeLiveHome`, linked to this test's scratch home, never the owner's),
+ * a second account on `<live root>/accounts/second`, which R9-1 accepts because the live root is
+ * outside both temp roots, a default-account thread made by RPC that stays untouched, the
+ * login-required card on the second, then RemoveAccount and cleanup of the whole live root.
+ */
+test("accounts-live-second-account-flow", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "accounts-live-second-account-flow";
+  const h = home();
+  const live = makeLiveHome(h.home, { extraAccountDir: true });
+  let liveCleaned = false;
+  cleanups.push(() => {
+    if (!liveCleaned) live.cleanup();
+  });
+  const launched = await launchApp(
+    { AFTERMATH_TEST_SCRIPTED_AGENT: P9_FIXTURES_DIR, AFTERMATH_TEST_ACCOUNT_CLI: FAKE_CLAUDE_AUTH, ...DIAGNOSTICS_ENV },
+    { home: live.home },
+  );
+  apps.push(launched);
+  cleanups.push(() => launched.cleanup());
+  await connected(launched.page);
+  const { page, dataDir } = launched;
+  const repo = makeBoardRepo();
+  cleanups.push(() => rmSync(join(repo, ".."), { recursive: true, force: true }));
+  const projectId = await addProjectRpc(page, repo);
+  await expect(page.getByTestId("project-row").filter({ hasText: repoName(repo) })).toBeVisible({ timeout: UI_MS });
+
+  const second = await createAccount(page, "Second (live)", { shareSetup: false, configDir: live.secondAccountDir! });
+  const onDefault = await createThread(page, projectId, "Default stays untouched");
+  const onSecond = await createThread(page, projectId, "Second needs login", { accountId: second.id });
+  const defaultStatusBefore = (await accountById(page, DEFAULT_ACCOUNT_ID)).status;
+  await openThread(page, "Second needs login");
+  await page.getByTestId("composer-input").fill("auth-failed");
+  await page.getByTestId("composer-send").click();
+  const end = await waitTurnEnd(dataDir, onSecond.id);
+  await expect(page.getByTestId("login-required-card")).toBeVisible({ timeout: UI_MS });
+  await expect.poll(async () => (await accountById(page, second.id)).status, { timeout: UI_MS }).toBe("needs-login");
+  await shot(page, t, "login-required");
+  const facts = {
+    configDirIsLiveSecond: second.configDir === live.secondAccountDir,
+    defaultOnDefault: onDefault.accountId === DEFAULT_ACCOUNT_ID,
+    defaultSandbox: onDefault.sandbox,
+    endType: end.type,
+    endReason: end.body.reason,
+    endOnSecond: end.body.accountId === second.id,
+    secondTextParts: storedEvents(dataDir, onSecond.id).filter((e) => e.type === "text-delta").length,
+    defaultEvents: storedEvents(dataDir, onDefault.id).length,
+    defaultStatusUnchanged: (await accountById(page, DEFAULT_ACCOUNT_ID)).status === defaultStatusBefore,
+    removed: false,
+    liveRootGone: false,
+    scratchClaudeUntouched: false,
+  };
+  await rpcValue(page, "RemoveAccount", { accountId: second.id });
+  facts.removed = !(await accounts(page)).some((a) => a.id === second.id);
+  await launched.cleanup();
+  live.cleanup();
+  liveCleaned = true;
+  facts.liveRootGone = !existsSync(live.root);
+  facts.scratchClaudeUntouched = canariesUntouched(h).every((c) => c.untouched);
+  evidence(t, facts);
+  expect(facts).toEqual({
+    configDirIsLiveSecond: true,
+    defaultOnDefault: true,
+    defaultSandbox: "on",
+    endType: "turn-failed",
+    endReason: "account-login-required",
+    endOnSecond: true,
+    secondTextParts: 0,
+    defaultEvents: 0,
+    defaultStatusUnchanged: true,
+    removed: true,
+    liveRootGone: true,
+    scratchClaudeUntouched: true,
+  });
 });
 
 test("accounts-login-terminal", async () => {

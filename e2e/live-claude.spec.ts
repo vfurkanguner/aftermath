@@ -84,6 +84,8 @@ const INSIDE_CONTENT = "y";
 const NETWORK_COMMAND = "curl -sI https://example.com | head -1";
 /** The kernel's EPERM text, as the shell prints a seatbelt-refused redirect. */
 const SEATBELT_REFUSAL = /operation not permitted/i;
+/** Words of an SDK-side refusal (its own path check), used only to label a failure. */
+const SDK_REFUSAL_WORDS = /outside|not allowed|blocked/i;
 const HTTP_STATUS_LINE = /^HTTP\/[\d.]+ (\d{3})/;
 const SANDBOX_ON = "on";
 const SECOND_ACCOUNT_NAME = "Second (live)";
@@ -835,6 +837,9 @@ test("live-sandbox-outside-write", async () => {
     escapeRefusedByTool = SEATBELT_REFUSAL.test(escapeResult?.output ?? "");
     replyMentionsRefusal = SEATBELT_REFUSAL.test(lastAssistantText(launched.dataDir, threadId));
     facts.escapeToolResultIsError = escapeResult?.isError ?? null;
+    facts.escapeToolResultStored = escapeResult !== undefined && escapeResult.output !== null;
+    // Redacted markers only: an SDK pre-refusal reads like this, a seatbelt refusal reads EPERM.
+    facts.escapeToolResultSdkRefusalWords = SDK_REFUSAL_WORDS.test(escapeResult?.output ?? "");
     await screenshot(page, "live-sandbox-outside-write", "refused");
 
     insideGuard = guardApprovals(page, INSIDE_COMMAND);
@@ -861,7 +866,17 @@ test("live-sandbox-outside-write", async () => {
   expect(facts.sandbox).toBe(SANDBOX_ON);
   expect(escapeViolations).toEqual([]);
   expect(existsSync(escapePath), "the sandboxed Bash wrote outside its roots").toBe(false);
-  expect(escapeRefusedByTool || replyMentionsRefusal, "neither the tool result nor the reply shows the seatbelt refusal").toBe(true);
+  expect(facts.escapeTurnState, "the escape turn did not complete").toBe("completed");
+  // Says which way it failed: an SDK refusal before the shell ran (refusal words, no EPERM), no
+  // stored result at all, or a command that ran with no seatbelt refusal (sandbox missing).
+  const escapeDiagnosis = escapeRefusedByTool
+    ? "seatbelt refused"
+    : facts.escapeToolResultStored !== true
+      ? "no stored Bash result (the command never ran)"
+      : facts.escapeToolResultSdkRefusalWords === true
+        ? "the SDK refused on its own before the shell ran (seatbelt not reached)"
+        : `the command ran with no EPERM: sandbox missing? (isError=${String(facts.escapeToolResultIsError)})`;
+  expect(escapeRefusedByTool || replyMentionsRefusal, `no seatbelt refusal shown: ${escapeDiagnosis}`).toBe(true);
   expect(insideViolations).toEqual([]);
   expect(facts.insideTurnState).toBe("completed");
   expect(readFileSync(insidePath, "utf8")).toBe(INSIDE_CONTENT);

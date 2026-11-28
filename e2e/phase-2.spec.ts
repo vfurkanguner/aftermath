@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { test, expect, type Page } from "@playwright/test";
 import { launchApp, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
@@ -22,10 +24,12 @@ import {
   guardApprovals,
   judgeGuardedBash,
   killAndSettle,
+  OUTSIDE_REASON,
   pickCheapestModel,
   setAskMode,
   stopGuardThenKill,
 } from "./helpers/live-ui";
+import { LIVE_HOMES_ROOT, LIVE_LINKED_NAMES, LIVE_SANDBOX_TEMP_ROOTS, LIVE_SECOND_ACCOUNT_REL, makeLiveHome } from "./helpers/live-home";
 import { createReporter } from "./helpers/report";
 
 const { screenshot, evidence, record, writeReport } = createReporter("phase-2");
@@ -1401,4 +1405,162 @@ test("approval-guard-denies-bash-with-outside-reason", async () => {
     expect(verdict.denied).toHaveLength(1);
     expect(verdict.denied[0]).toContain(OUTSIDE_PREFIX.trim());
   }
+});
+
+/*
+ * Phase 9 (Task 10): `guardApprovals(..., { allowOutside: true })`, proven free with the same
+ * real-card clone as above. The strict guard denies an outside-reason clone of the exact command;
+ * the widened guard still denies another command, approves the exact one once, and denies it after.
+ */
+test("approval-guard-allow-outside-exact-once", async () => {
+  const launched = await chat();
+  const { page } = launched;
+  const repo = makeGitRepo();
+  tempDirs.push(dirname(repo));
+  await addProject(launched, repo);
+  await setAskMode(page);
+  await send(page, "card-ask");
+  const real = page.getByTestId("approval-card").first();
+  await expect(real.getByTestId("approval-approve")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  const html = await real.evaluate((el) => el.outerHTML);
+  await real.getByTestId("approval-deny").click();
+  await expect(lastTurn(page)).toHaveAttribute("data-turn-state", "completed", { timeout: UI_TIMEOUT_MS });
+  /** A clone with the outside reason line; `summary` replaces the "Run `…`" line when given. */
+  const inject = (summary: string | null) =>
+    page.evaluate(
+      ({ html, reasonText, summary }) => {
+        const tpl = document.createElement("template");
+        tpl.innerHTML = html.trim();
+        const card = tpl.content.firstElementChild as HTMLElement;
+        card.setAttribute("data-injected", "true");
+        if (summary !== null) card.children[1]!.textContent = summary;
+        const reason = document.createElement("div");
+        reason.className = "text-text-muted";
+        reason.textContent = reasonText;
+        card.children[1]!.after(reason);
+        card.querySelector('[data-testid="approval-approve-always"]')?.remove();
+        for (const id of ["approval-approve", "approval-deny"]) {
+          card.querySelector(`[data-testid="${id}"]`)?.addEventListener("click", () => card.setAttribute("data-clicked", id));
+        }
+        document.body.append(card);
+        return new Promise<string>((resolve) => {
+          const t = setInterval(() => {
+            const c = card.getAttribute("data-clicked");
+            if (c !== null) {
+              clearInterval(t);
+              resolve(c);
+            }
+          }, 20);
+        });
+      },
+      { html, reasonText: `${OUTSIDE_REASON}: /elsewhere/escape.txt`, summary },
+    );
+  const strict = guardApprovals(page, GUARD_COMMAND);
+  const strictDecision = await inject(null);
+  const strictVerdict = strict();
+  const wide = guardApprovals(page, GUARD_COMMAND, { allowOutside: true });
+  const decisions: string[] = [];
+  try {
+    decisions.push(await inject("Run `echo other`")); // another command: still denied
+    decisions.push(await inject(null)); // the exact command with the outside reason: approved
+    decisions.push(await inject(null)); // only once
+  } finally {
+    const verdict = wide();
+    evidence("approval-guard-allow-outside-exact-once", { strictDecision, strictVerdict, decisions, verdict });
+    await screenshot(page, "approval-guard-allow-outside-exact-once", "decided");
+    expect(strictDecision).toBe("approval-deny");
+    expect(strictVerdict).toMatchObject({ approved: 0, errors: [] });
+    expect(decisions).toEqual(["approval-deny", "approval-approve", "approval-deny"]);
+    expect(verdict.errors).toEqual([]);
+    expect(verdict.approved).toBe(1);
+    expect(verdict.denied).toHaveLength(2);
+  }
+});
+
+/** The server's `TEMP_WRITE_DIRS` source line, read as text (e2e never imports server source). */
+const POLICY_SOURCE = resolve(dirname(fileURLToPath(import.meta.url)), "../packages/server/src/sandbox/policy.ts");
+const TEMP_WRITE_DIRS_LINE = /export const TEMP_WRITE_DIRS = \[([^\]]*)\] as const;/;
+
+/** `tmpdir()` and string literals only: anything else in the list fails the pin. */
+function policyTempRoots(): string[] {
+  const match = TEMP_WRITE_DIRS_LINE.exec(readFileSync(POLICY_SOURCE, "utf8"));
+  if (match === null) throw new Error("TEMP_WRITE_DIRS not found in policy.ts");
+  return match[1]!.split(",").map((part) => {
+    const item = part.trim();
+    if (item === "tmpdir()") return tmpdir();
+    const literal = /^"([^"]*)"$/.exec(item);
+    if (literal === null) throw new Error(`TEMP_WRITE_DIRS holds an entry the pin cannot read: ${item}`);
+    return literal[1]!;
+  });
+}
+
+/*
+ * Phase 9 (Task 10): the live spec's HOME, proven free on scratch dirs (never the owner's home).
+ * The root sits under `LIVE_HOMES_ROOT`, outside both sandbox temp roots, whose list is pinned
+ * equal to the server's `TEMP_WRITE_DIRS` (review M2). The links name the source, the second
+ * account dir is empty and 0700, and cleanup (twice) never follows a link: a dir symlink planted
+ * in `accounts/second` and a home link replaced by a real file leave every target intact (M3).
+ */
+test("live-home-shape", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "aftermath-e2e-livehome-"));
+  tempDirs.push(scratch);
+  const source = join(scratch, "source");
+  mkdirSync(join(source, ".claude"), { recursive: true });
+  writeFileSync(join(source, ".claude", "keep.txt"), "keep");
+  writeFileSync(join(source, ".claude.json"), "{}");
+  const linkedTarget = join(scratch, "linked-target");
+  mkdirSync(linkedTarget);
+  writeFileSync(join(linkedTarget, "keep.txt"), "keep");
+
+  const policyRoots = policyTempRoots();
+  expect([...LIVE_SANDBOX_TEMP_ROOTS]).toEqual(policyRoots);
+
+  const plain = makeLiveHome(source);
+  const plainHadSecond = plain.secondAccountDir !== undefined;
+  plain.cleanup();
+
+  const h = makeLiveHome(source, { extraAccountDir: true });
+  const realRoot = realpathSync(h.root);
+  const underLiveHomes = realRoot.startsWith(`${realpathSync(LIVE_HOMES_ROOT)}/`);
+  const underTempRoot = LIVE_SANDBOX_TEMP_ROOTS.some((r) => existsSync(r) && realRoot.startsWith(`${realpathSync(r)}/`));
+  const links = LIVE_LINKED_NAMES.map((name) => ({
+    name,
+    isLink: lstatSync(join(h.home, name)).isSymbolicLink(),
+    namesSource: readlinkSync(join(h.home, name)) === join(source, name),
+  }));
+  const second = h.secondAccountDir!;
+  const secondFacts = {
+    rel: second === join(h.root, LIVE_SECOND_ACCOUNT_REL),
+    empty: readdirSync(second).length === 0,
+    mode: (statSync(second).mode & 0o777).toString(8),
+  };
+  // M3: a dir symlink inside the account dir, and a home link replaced by a real file.
+  symlinkSync(linkedTarget, join(second, "agents"));
+  unlinkSync(join(h.home, ".claude.json"));
+  writeFileSync(join(h.home, ".claude.json"), "replaced");
+  h.cleanup();
+  h.cleanup(); // twice is safe
+  const after = {
+    rootGone: !existsSync(h.root),
+    plainRootGone: !existsSync(plain.root),
+    linkedTargetKept: readFileSync(join(linkedTarget, "keep.txt"), "utf8") === "keep",
+    sourceClaudeKept: readFileSync(join(source, ".claude", "keep.txt"), "utf8") === "keep",
+    sourceClaudeJsonKept: readFileSync(join(source, ".claude.json"), "utf8") === "{}",
+  };
+  evidence("live-home-shape", {
+    policyTempRootsCount: policyRoots.length,
+    tempRootsPinned: true,
+    plainHadSecond,
+    underLiveHomes,
+    underTempRoot,
+    links,
+    second: secondFacts,
+    after,
+  });
+  expect(plainHadSecond).toBe(false);
+  expect(underLiveHomes).toBe(true);
+  expect(underTempRoot).toBe(false);
+  expect(links.every((l) => l.isLink && l.namesSource)).toBe(true);
+  expect(secondFacts).toEqual({ rel: true, empty: true, mode: "700" });
+  expect(after).toEqual({ rootGone: true, plainRootGone: true, linkedTargetKept: true, sourceClaudeKept: true, sourceClaudeJsonKept: true });
 });

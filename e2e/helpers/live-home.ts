@@ -1,5 +1,5 @@
 import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -24,8 +24,12 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 /** Where every live root is made (each removed by its `cleanup`). */
 export const LIVE_HOMES_ROOT = resolve(here, "../test-results/live-homes");
-/** The roots a sandboxed Bash may write whatever the policy says (policy.ts `TEMP_WRITE_DIRS`). */
-const SANDBOX_TEMP_ROOTS = [tmpdir(), "/private/tmp"] as const;
+/**
+ * The roots a sandboxed Bash may write whatever the policy says: the same list as the server's
+ * `TEMP_WRITE_DIRS` (packages/server/src/sandbox/policy.ts). e2e does not import server source, so
+ * phase-2's free `live-home-shape` pins the two lists equal (review M2).
+ */
+export const LIVE_SANDBOX_TEMP_ROOTS = [tmpdir(), "/private/tmp"] as const;
 
 /** What the links are called inside the temp home, and so inside the owner's real home. */
 export const LIVE_LINKED_NAMES = [".claude", ".claude.json"] as const;
@@ -57,15 +61,21 @@ const atOrUnder = (path: string, root: string): boolean => {
 /** Throws unless `dir` (which exists) is outside both sandbox temp roots and the owner's home. */
 function assertOutsideTempAndHome(dir: string): void {
   const real = realpathSync(dir);
-  for (const root of SANDBOX_TEMP_ROOTS) {
+  for (const root of LIVE_SANDBOX_TEMP_ROOTS) {
     if (atOrUnder(real, root)) throw new Error(`the live root sits under a sandbox temp root (${root})`);
   }
-  if (atOrUnder(real, homedir())) throw new Error("the live root sits under the owner's home");
+  // The OS account's home from the user database, not `$HOME` (review M1, as policy.ts does): a
+  // runner with an overridden HOME must still never put the live root inside the real home.
+  for (const owner of new Set([userInfo().homedir, homedir()])) {
+    if (owner !== "" && atOrUnder(real, owner)) throw new Error("the live root sits under the owner's home");
+  }
 }
 
 /**
- * `source` is the directory the links point into; it defaults to the owner's real home. Only a
- * harness check passes another one (a scratch dir), so it never touches real data.
+ * `source` is the directory the links point into; it defaults to the runner's `$HOME` on purpose:
+ * the links must name the login a terminal on this runner would use (`claude` resolves `~` from
+ * `$HOME`), not the user database's home. Only a harness check passes another one (a scratch
+ * dir), so it never touches real data.
  * `extraAccountDir: true` also makes an empty `<root>/accounts/second` (pre-flight A14 signature).
  */
 export function makeLiveHome(source: string = homedir(), opts: { extraAccountDir?: true } = {}): LiveHome {
