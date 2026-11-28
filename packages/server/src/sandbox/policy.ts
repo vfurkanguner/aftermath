@@ -1,6 +1,6 @@
-import { realpathSync } from "node:fs";
+import { lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { sandboxPathShapeIssue } from "@aftermath/agent-claude";
 import type { SandboxPathIssue, SandboxPolicy, SandboxPrefs } from "@aftermath/contracts";
 
@@ -29,19 +29,38 @@ const TOP_LEVEL_DEPTH = 1;
 const CWD_REALPATH_CACHE_MAX = 512;
 const cwdRealpaths = new Map<string, string>();
 
+/** At most this many symlink hops are followed for a path that does not fully resolve. */
+const MAX_LINK_HOPS = 40;
+
+/** A symlink's target as an absolute, normalised path; `null` when `path` is no symlink. */
+const linkTarget = (path: string): string | null => {
+  try {
+    if (!lstatSync(path).isSymbolicLink()) return null;
+    return resolve(dirname(path), readlinkSync(path));
+  } catch {
+    return null;
+  }
+};
+
 /**
- * `realpath(path)`, uncached. A path that does not exist yet resolves through its nearest
- * existing ancestor (`/var/x/new` → `/private/var/x/new`); with no resolvable ancestor, the path.
+ * `realpath(path)`, uncached, with the native call: it returns the file system's own spelling
+ * (APFS is case-insensitive, so `/users/x` → `/Users/x`, `.CLAUDE` → `.claude`), as `config.ts`
+ * does for the data dir. A path that does not exist yet resolves through its nearest existing
+ * ancestor (`/var/x/new` → `/private/var/x/new`). A dangling symlink on the way is followed to
+ * its target, so a link into `~/.claude/new` counts as inside `~/.claude`.
  */
-const realpathOrSelf = (path: string): string => {
+const realpathOrSelf = (path: string, hops = 0): string => {
   // A bad entry stays as given, so the shape checks still see (and refuse) it.
-  if (sandboxPathShapeIssue(path) !== null && sandboxPathShapeIssue(path) !== "too-long") return path;
+  const shape = sandboxPathShapeIssue(path);
+  if (shape !== null && shape !== "too-long") return path;
   let head = path;
   const tail: string[] = [];
   while (head !== ROOT && head !== "") {
     try {
-      return join(realpathSync(head), ...tail);
+      return join(realpathSync.native(head), ...tail);
     } catch {
+      const target = linkTarget(head);
+      if (target !== null && hops < MAX_LINK_HOPS) return realpathOrSelf(join(target, ...tail), hops + 1);
       tail.unshift(basename(head));
       head = dirname(head);
     }
@@ -58,7 +77,7 @@ export const realpathCached = (cwd: string): string => {
   if (hit !== undefined) return hit;
   let real: string;
   try {
-    real = realpathSync(cwd);
+    real = realpathSync.native(cwd);
   } catch {
     return cwd;
   }
@@ -83,13 +102,26 @@ const accountHome = (): string | null => {
   }
 };
 
+/**
+ * Paths compare case-folded (and Unicode-normalised): a second layer beside the native realpath,
+ * since APFS treats `.CLAUDE` and `.claude` as one name even where no realpath resolves. On a
+ * case-sensitive volume this can only refuse more, never less.
+ */
+const fold = (path: string): string => path.normalize("NFC").toLowerCase();
+
 /** `path` is `root` or inside it. */
-const atOrUnder = (path: string, root: string): boolean =>
-  root !== ROOT && (path === root || path.startsWith(`${root}${SEP}`));
+const atOrUnder = (path: string, root: string): boolean => {
+  const p = fold(path);
+  const r = fold(root);
+  return r !== ROOT && (p === r || p.startsWith(`${r}${SEP}`));
+};
 
 /** `path` is `child` or one of its ancestors. */
-const atOrAbove = (path: string, child: string): boolean =>
-  path === ROOT || child === path || child.startsWith(`${path}${SEP}`);
+const atOrAbove = (path: string, child: string): boolean => {
+  const p = fold(path);
+  const c = fold(child);
+  return p === ROOT || c === p || c.startsWith(`${p}${SEP}`);
+};
 
 const depth = (path: string): number => path.split(SEP).filter((s) => s !== "").length;
 
@@ -220,11 +252,14 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
     if (shape !== null) return shape;
     if (tempSet.has(path)) {
       // A temp root may hold a test's scratch HOME, so only the OS account's real home counts
-      // here: a temp root at or above it would open the owner's home.
+      // here: a temp root at or above it would open the owner's home, and one under it (a
+      // TMPDIR inside ~/Library, say) would open part of it.
       const realHomes = account === null ? [] : withRealpaths([account]);
       const spellings = withRealpaths([path]);
       if (spellings.some((p) => p === ROOT || depth(p) <= TOP_LEVEL_DEPTH)) return "root";
-      if (spellings.some((p) => realHomes.some((h) => atOrAbove(p, h)))) return "home";
+      if (spellings.some((p) => realHomes.some((h) => atOrAbove(p, h) || atOrUnder(p, h)))) {
+        return "home";
+      }
       return spellings.some((p) => roots.some((r) => atOrUnder(p, r))) ? "claude-dir" : null;
     }
     return writeRootIssue(path, homes, roots);

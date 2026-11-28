@@ -21,35 +21,57 @@ export const CREDENTIAL_ENV_KEYS = [
 export const CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR";
 
 /**
- * Coordinator ruling R9-6: variables that route the CLI's requests (and so a login's token) to
- * another host or provider, dropped for EVERY account like the credential keys. Every
- * `ANTHROPIC_*` key goes (`ANTHROPIC_BASE_URL`, `ANTHROPIC_CUSTOM_HEADERS`,
- * `ANTHROPIC_UNIX_SOCKET`, the Bedrock/Vertex/Foundry base URLs and ids, …), as do the provider
- * switches and skips (`CLAUDE_CODE_USE_*`, `CLAUDE_CODE_SKIP_*_AUTH`) and the AWS / Google
- * credential and project variables the CLI honours. Only the test-API tier, for a non-default
- * account, sets its own loopback base URL and fake key afterwards.
+ * Coordinator rulings R9-6 and R9-6b: deny by prefix. No account's child (or account terminal)
+ * inherits ANY key with these prefixes: every `ANTHROPIC_*` and every `CLAUDE_*` (base URLs such
+ * as `CLAUDE_CODE_API_BASE_URL`, OAuth/session/refresh tokens and their file descriptors, host
+ * credential hand-offs, provider switches, client certs, cert stores, the CLI's own proxies…),
+ * and the AWS / Google / Vertex credential, project and metadata variables.
  */
 export const ROUTING_ENV_PREFIXES = [
   "ANTHROPIC_",
-  "CLAUDE_CODE_USE_",
-  "CLAUDE_CODE_SKIP_",
+  "CLAUDE_",
   "AWS_",
   "GOOGLE_",
   "GCLOUD_",
   "CLOUDSDK_",
-  "VERTEX_REGION_",
-] as const;
-export const ROUTING_ENV_KEYS = [
-  "CLOUD_ML_REGION",
-  "CLAUDE_CODE_API_KEY_HELPER_TTL_MS",
-  "CLAUDE_CODE_CLIENT_CERT",
-  "CLAUDE_CODE_CLIENT_KEY",
-  "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE",
+  "GCE_METADATA_",
+  "VERTEX_",
 ] as const;
 
 /**
- * True for a key no account's child (or account terminal) inherits: a credential key (R13) or a
- * routing variable (R9-6). The AFTERMATH_* filter is separate (phase 8).
+ * Exact keys stripped likewise: the Vertex region, and every trust-store override. With no CA
+ * override able to reach the child, TLS stays pinned to the system trust store, so the owner's
+ * `HTTP(S)_PROXY` / `NO_PROXY` (which still pass) cannot read a login's token.
+ */
+export const ROUTING_ENV_KEYS = [
+  "CLOUD_ML_REGION",
+  "NODE_EXTRA_CA_CERTS",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "NODE_TLS_REJECT_UNAUTHORIZED",
+  "NODE_OPTIONS",
+  "REQUESTS_CA_BUNDLE",
+  "CURL_CA_BUNDLE",
+] as const;
+
+/**
+ * The allowlist: the only `CLAUDE_*` / `ANTHROPIC_*` keys a child ever has, all written by
+ * Aftermath itself AFTER the strip, never inherited: the account recipe's `CLAUDE_CONFIG_DIR`,
+ * and on the test-API tier (non-default accounts only) its loopback base URL, fake key and
+ * nonessential-traffic switch. (The SDK then adds its own entrypoint keys.)
+ */
+export const ADAPTER_SET_ENV_KEYS = [
+  CONFIG_DIR_ENV,
+  "ANTHROPIC_BASE_URL",
+  "ANTHROPIC_API_KEY",
+  "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+] as const;
+
+/**
+ * True for a key no account's child (or account terminal: `terminal/env.ts` `withoutCredentials`
+ * filters with this) inherits: a credential key (R13), a stripped prefix or key (R9-6/R9-6b).
+ * An inherited `ADAPTER_SET_ENV_KEYS` value is stripped too; only Aftermath's own value is set
+ * afterwards. The AFTERMATH_* filter is separate (phase 8).
  */
 export const isAccountStrippedEnvKey = (key: string): boolean =>
   (CREDENTIAL_ENV_KEYS as ReadonlyArray<string>).includes(key) ||
