@@ -24,7 +24,7 @@ export async function setAskMode(page: Page): Promise<void> {
 
 // ---------------------------------------------------------------- the approval guard
 
-const OUTSIDE_REASON = "Writes outside the project";
+export const OUTSIDE_REASON = "Writes outside the project";
 /** The approval watcher's interval between page checks. */
 export const GUARD_POLL_MS = 400;
 const SUMMARY_MAX = 300;
@@ -38,7 +38,7 @@ export type CardVerdict = {
   errors: string[];
 };
 
-type GuardArg = { expectedSummary: string; mayApprove: boolean; outside: string; summaryMax: number };
+type GuardArg = { expectedSummary: string; mayApprove: boolean; outside: string; allowOutside: boolean; summaryMax: number };
 type GuardResult = { action: "approved" | "denied"; text: string } | null;
 
 /**
@@ -58,7 +58,10 @@ function decideOneCard(arg: GuardArg): GuardResult {
     const summary = (parts[1]?.textContent ?? "").trim();
     const whole = card.textContent ?? "";
     const ok =
-      arg.mayApprove && title.endsWith("wants to run `Bash`") && summary === arg.expectedSummary && !whole.includes(arg.outside);
+      arg.mayApprove &&
+      title.endsWith("wants to run `Bash`") &&
+      summary === arg.expectedSummary &&
+      (arg.allowOutside || !whole.includes(arg.outside));
     (ok ? approve : deny).click();
     return { action: ok ? "approved" : "denied", text: whole.replace(/\s+/g, " ").trim().slice(0, arg.summaryMax) };
   }
@@ -70,10 +73,15 @@ function decideOneCard(arg: GuardArg): GuardResult {
  * card with no outside-the-project reason whose summary is exactly "Run `<command>`", and only
  * once; every other card is denied and recorded. Call the returned function to stop and read the
  * verdict. The decision and the click happen in one page-side step, never a separate read and click.
+ *
+ * `allowOutside: true` (phase 9's `live-sandbox-outside-write` only) lifts the outside-the-project
+ * clause and nothing else: the exact Bash command is still approved once, every other card is
+ * still denied. It exists so the SDK's own outside-write ask cannot stop the command before the
+ * seatbelt sees it; with `allowUnsandboxedCommands: false` the approved command still runs sandboxed.
  */
 export type GuardHandle = (() => CardVerdict) & { peek(): CardVerdict };
 
-export function guardApprovals(page: Page, command: string): GuardHandle {
+export function guardApprovals(page: Page, command: string, opts: { allowOutside?: true } = {}): GuardHandle {
   const verdict: CardVerdict = { approved: 0, denied: [], errors: [] };
   const expectedSummary = `Run \`${command}\``;
   let stopped = false;
@@ -84,6 +92,7 @@ export function guardApprovals(page: Page, command: string): GuardHandle {
           expectedSummary,
           mayApprove: verdict.approved === 0,
           outside: OUTSIDE_REASON,
+          allowOutside: opts.allowOutside === true,
           summaryMax: SUMMARY_MAX,
         });
         if (result?.action === "approved") verdict.approved += 1;

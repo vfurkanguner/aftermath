@@ -1,9 +1,10 @@
-import { lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 /*
- * The live spec's HOME. The packaged app always runs with `HOME=<temp>/home`; the paid Claude
+ * The live spec's HOME. The packaged app always runs with `HOME=<root>/home`; the paid Claude
  * runs need the owner's own CLI login, so that home holds two SYMLINKS to the owner's
  * `~/.claude` and `~/.claude.json`, the way a terminal sees them.
  *
@@ -11,27 +12,66 @@ import { join } from "node:path";
  * lists either target: `symlinkSync` writes the link text without looking at what it names, and
  * the cleanup unlinks the links themselves (`lstat`, never `stat`) before removing the temp root.
  * Aftermath's own code never reads them either; only the SDK's `claude` does, as in a terminal.
+ *
+ * Phase 9: the root sits below `e2e/test-results` (git-ignored), outside BOTH sandbox temp roots
+ * (`os.tmpdir()` and `/private/tmp`, which a sandboxed Bash may write, R6) and outside the owner's
+ * real home. Two live checks need that: `~/aftermath-live-outside` must be a place the seatbelt
+ * refuses (under a temp root it would be writable, and the check would prove nothing), and
+ * `CreateAccount` refuses a config dir inside any temp root (R9-1), so `accounts/second` could not
+ * be added there. Every live test uses the same location, so they all see the same HOME shape.
  */
+
+const here = dirname(fileURLToPath(import.meta.url));
+/** Where every live root is made (each removed by its `cleanup`). */
+export const LIVE_HOMES_ROOT = resolve(here, "../test-results/live-homes");
+/** The roots a sandboxed Bash may write whatever the policy says (policy.ts `TEMP_WRITE_DIRS`). */
+const SANDBOX_TEMP_ROOTS = [tmpdir(), "/private/tmp"] as const;
 
 /** What the links are called inside the temp home, and so inside the owner's real home. */
 export const LIVE_LINKED_NAMES = [".claude", ".claude.json"] as const;
+/** The never-logged-in second account's config dir, relative to the live root. */
+export const LIVE_SECOND_ACCOUNT_REL = "accounts/second";
 
 export type LiveHome = {
-  /** `<tmp>/home`: the `HOME` of the packaged launch. */
+  /** The live root: `home`, and `accounts/second` when asked for, are below it. */
+  root: string;
+  /** `<root>/home`: the `HOME` of the packaged launch. */
   home: string;
-  /** Removes the links (never their targets), then the whole temp root. Safe to call twice. */
+  /** `<root>/accounts/second`, empty and never logged in; only with `extraAccountDir: true`. */
+  secondAccountDir?: string;
+  /** Removes the links (never their targets), then the whole root. Safe to call twice. */
   cleanup(): void;
 };
 
+/** True when the real path `path` is `root` or below it (`root` compared by its real path too). */
+const atOrUnder = (path: string, root: string): boolean => {
+  let realRoot: string;
+  try {
+    realRoot = realpathSync(root);
+  } catch {
+    return false; // a root that does not exist holds nothing
+  }
+  return path === realRoot || path.startsWith(`${realRoot}/`);
+};
+
+/** Throws unless `dir` (which exists) is outside both sandbox temp roots and the owner's home. */
+function assertOutsideTempAndHome(dir: string): void {
+  const real = realpathSync(dir);
+  for (const root of SANDBOX_TEMP_ROOTS) {
+    if (atOrUnder(real, root)) throw new Error(`the live root sits under a sandbox temp root (${root})`);
+  }
+  if (atOrUnder(real, homedir())) throw new Error("the live root sits under the owner's home");
+}
+
 /**
- * `source` is the directory the links point into; it defaults to the owner's real home. Only the
- * harness's own link check passes another one (a scratch dir), so it never touches real data.
+ * `source` is the directory the links point into; it defaults to the owner's real home. Only a
+ * harness check passes another one (a scratch dir), so it never touches real data.
+ * `extraAccountDir: true` also makes an empty `<root>/accounts/second` (pre-flight A14 signature).
  */
-export function makeLiveHome(source: string = homedir()): LiveHome {
-  const root = mkdtempSync(join(tmpdir(), "aftermath-live-"));
+export function makeLiveHome(source: string = homedir(), opts: { extraAccountDir?: true } = {}): LiveHome {
+  mkdirSync(LIVE_HOMES_ROOT, { recursive: true });
+  const root = mkdtempSync(join(LIVE_HOMES_ROOT, "aftermath-live-"));
   const home = join(root, "home");
-  mkdirSync(home, { recursive: true });
-  for (const name of LIVE_LINKED_NAMES) symlinkSync(join(source, name), join(home, name));
   const cleanup = (): void => {
     for (const name of LIVE_LINKED_NAMES) {
       const link = join(home, name);
@@ -42,7 +82,21 @@ export function makeLiveHome(source: string = homedir()): LiveHome {
         // already gone
       }
     }
+    // Node's recursive rm never follows a symlink: links an account dir holds go, their targets stay.
     rmSync(root, { recursive: true, force: true });
   };
-  return { home, cleanup };
+  try {
+    assertOutsideTempAndHome(root);
+    mkdirSync(home, { recursive: true });
+    for (const name of LIVE_LINKED_NAMES) symlinkSync(join(source, name), join(home, name));
+    let secondAccountDir: string | undefined;
+    if (opts.extraAccountDir === true) {
+      secondAccountDir = join(root, LIVE_SECOND_ACCOUNT_REL);
+      mkdirSync(secondAccountDir, { recursive: true, mode: 0o700 });
+    }
+    return { root, home, ...(secondAccountDir === undefined ? {} : { secondAccountDir }), cleanup };
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
 }

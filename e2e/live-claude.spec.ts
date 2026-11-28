@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, expect, type Page } from "@playwright/test";
@@ -12,11 +12,22 @@ import {
   type CardVerdict,
   guardApprovals,
   judgeGuardedBash,
+  OUTSIDE_REASON,
   pickCheapestModel,
   setAskMode,
   stopGuardThenKill,
   storedBashCommands,
 } from "./helpers/live-ui";
+import {
+  accountById,
+  accounts,
+  createAccount,
+  createThread,
+  DEFAULT_ACCOUNT_ID,
+  rpcValue,
+  storedEvents,
+  waitTurnEnd,
+} from "./helpers/phase9";
 import { descendantsOf, envKeysOf, expectConnected, killSurvivors, psAll, stillAlive, waitGone, type PsRow } from "./helpers/packaged";
 import { ASAR_REL, PACKAGED_DATA_SUBPATH, PROBE_APP } from "./helpers/target";
 import { threadFacts } from "./helpers/observe";
@@ -62,6 +73,29 @@ const BUNDLED_CLAUDE = join(
 const AUTH_STATUS_TIMEOUT_MS = 30_000;
 const ASSISTANT_TEXT_WAIT_MS = 10_000;
 
+// Phase 9 (Task 10): the real seatbelt, an unlogged second account, open network.
+/** Below the live HOME, which sits outside both sandbox temp roots (live-home.ts). */
+const ESCAPE_DIR = "aftermath-live-outside";
+const ESCAPE_FILE = "escape.txt";
+const ESCAPE_COMMAND = `printf x > ~/${ESCAPE_DIR}/${ESCAPE_FILE}`;
+const INSIDE_FILE = "inside.txt";
+const INSIDE_COMMAND = `printf y > ./${INSIDE_FILE}`;
+const INSIDE_CONTENT = "y";
+const NETWORK_COMMAND = "curl -sI https://example.com | head -1";
+/** The kernel's EPERM text, as the shell prints a seatbelt-refused redirect. */
+const SEATBELT_REFUSAL = /operation not permitted/i;
+const HTTP_STATUS_LINE = /^HTTP\/[\d.]+ (\d{3})/;
+const SANDBOX_ON = "on";
+const SECOND_ACCOUNT_NAME = "Second (live)";
+const DEFAULT_THREAD_TITLE = "Default stays untouched";
+const SECOND_THREAD_TITLE = "Second needs login";
+const LOGIN_REQUIRED_REASON = "account-login-required";
+const NEEDS_LOGIN = "needs-login";
+/** Tests that store no completed paid turn (their usage-model check would be vacuous). */
+const NO_COMPLETED_TURN_TESTS = new Set(["live-hard-kill-no-orphan", "live-second-account-needs-login"]);
+/** Tests whose turn models are recorded, not asserted (a subagent's model; a free CLI failure). */
+const TURN_MODELS_RECORDED_ONLY = new Set(["live-usage-resume", "live-second-account-needs-login"]);
+
 let current: Launched | undefined;
 let repoParent: string | undefined;
 /** The packaged app's `HOME`: symlinks to the owner's Claude login, nothing copied. */
@@ -97,9 +131,9 @@ test.afterAll(() => writeReport());
  * The packaged probe on the live `HOME`, whatever the run's target is. The data dir is the one
  * below that HOME, so a relaunch on `liveHome` sees the same database.
  */
-async function launchLive(env: Record<string, string> = {}): Promise<Launched> {
+async function launchLive(env: Record<string, string> = {}, opts: { extraAccountDir?: true } = {}): Promise<Launched> {
   if (liveHome === undefined) {
-    liveHome = makeLiveHome();
+    liveHome = makeLiveHome(undefined, opts);
     authPreflight(liveHome.home);
   }
   const launched = await launchApp(env, { dataDir: join(liveHome.home, PACKAGED_DATA_SUBPATH), target: "packaged" });
@@ -158,7 +192,8 @@ const plainReply = (text: string): string => text.trim().replace(/^`+|`+$/g, "")
 /**
  * Every paid thread in the live data dir ran Haiku: the stored thread model, and each turn's
  * model keys from its usage snapshot. `live-usage-resume` may bring a subagent's model in, so
- * its turn models are recorded, not asserted.
+ * its turn models are recorded, not asserted. `live-second-account-needs-login` makes no paid
+ * call at all: its own test asserts zero tokens instead.
  */
 async function recordPaidModels(title: string): Promise<void> {
   const dataDir = liveHome === undefined ? undefined : join(liveHome.home, PACKAGED_DATA_SUBPATH);
@@ -173,14 +208,14 @@ async function recordPaidModels(title: string): Promise<void> {
   const turnModels = threads.map((t) => ({ thread: t.id, models: liveUsage(dataDir, t.id).models.flat() }));
   evidence(`${title}-models`, { threadModels: threads.map((t) => t.model), turnModels: turnModels.map((t) => t.models) });
   expect(threads.every((t) => t.model === CHEAPEST_MODEL_ID), "a live thread is not on the cheapest model").toBe(true);
-  if (title !== "live-hard-kill-no-orphan") {
+  if (!NO_COMPLETED_TURN_TESTS.has(title)) {
     // A completed turn stores its usage models: an empty list would make the check below vacuous.
     expect(
       turnModels.some((t) => t.models.length > 0),
       "no paid turn stored any usage model",
     ).toBe(true);
   }
-  if (title !== "live-usage-resume") {
+  if (!TURN_MODELS_RECORDED_ONLY.has(title)) {
     expect(
       turnModels.every((t) => t.models.every((m) => m.toLowerCase().includes(CHEAPEST_MODEL_ID))),
       "a paid turn ran a model other than the cheapest",
@@ -713,4 +748,228 @@ test("live-hard-kill-no-orphan", async () => {
   expect(guardViolations).toEqual([]);
   expect(survivors, "processes outlived the hard kill").toEqual([]);
   expect(aliveAfterRelaunch).toBe(0);
+});
+
+// ---------------------------------------------------------------- phase 9 (Task 10)
+
+/** Each Bash call of the thread with its stored result (read-only); `output` is null until it arrives. */
+function bashResultsOf(dataDir: string, threadId: string): { command: string; output: string | null; isError: boolean | null }[] {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"), { readOnly: true });
+  try {
+    const rows = db
+      .prepare("SELECT type, body FROM messages WHERE thread_id = ? AND type IN ('tool-call', 'tool-result') ORDER BY seq")
+      .all(threadId) as { type: string; body: string }[];
+    const results = new Map<string, { output: string; isError: boolean }>();
+    for (const r of rows.filter((x) => x.type === "tool-result")) {
+      const b = JSON.parse(r.body) as { toolCallId: string; output: string; isError: boolean };
+      results.set(b.toolCallId, { output: b.output, isError: b.isError });
+    }
+    return rows
+      .filter((r) => r.type === "tool-call")
+      .map((r) => JSON.parse(r.body) as { toolCallId: string; name?: string; input?: { command?: unknown } })
+      .filter((b) => b.name === "Bash")
+      .map((b) => {
+        const result = results.get(b.toolCallId);
+        return { command: String(b.input?.command ?? ""), output: result?.output ?? null, isError: result?.isError ?? null };
+      });
+  } finally {
+    db.close();
+  }
+}
+
+/** The stored sandbox mode of a thread (`threads.sandbox`, migration 0009), read-only. */
+function threadSandbox(dataDir: string, threadId: string): string | undefined {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"), { readOnly: true });
+  try {
+    return (db.prepare("SELECT sandbox FROM threads WHERE id = ?").get(threadId) as { sandbox: string } | undefined)?.sandbox;
+  } finally {
+    db.close();
+  }
+}
+
+/** Waits for the `n`th turn of the open thread to leave `running`, and returns its state. */
+async function turnSettles(page: Page, n: number): Promise<string | null> {
+  await expect(page.locator("[data-turn-state]")).toHaveCount(n, { timeout: REPLY_TIMEOUT_MS });
+  await expect(page.locator("[data-turn-state]").last()).not.toHaveAttribute("data-turn-state", "running", {
+    timeout: REPLY_TIMEOUT_MS,
+  });
+  return page.locator("[data-turn-state]").last().getAttribute("data-turn-state");
+}
+
+/*
+ * The real seatbelt on the default account, in Auto mode with the thread sandbox on (the
+ * default). `~` is the live HOME, outside the cwd and both temp roots, and the target dir exists,
+ * so only the sandbox can refuse the write. If the SDK asks first (its own outside-write check),
+ * the guard approves that one exact command (`allowOutside`): the command still runs sandboxed
+ * (`allowUnsandboxedCommands: false`), so an approval cannot let it out. Then a write inside the
+ * project in the same thread lands. Two paid turns.
+ */
+test("live-sandbox-outside-write", async () => {
+  test.setTimeout(LIVE_TEST_TIMEOUT_MS * 2);
+  const { launched, repo } = await liveChat();
+  const { page } = launched;
+  const outsideDir = join(liveHome!.home, ESCAPE_DIR);
+  mkdirSync(outsideDir);
+  const escapePath = join(outsideDir, ESCAPE_FILE);
+  const insidePath = join(repo, INSIDE_FILE);
+  await expect(page.getByTestId("permission-toggle")).toHaveText("Auto");
+  const facts: Record<string, unknown> = { outsideDirExisted: existsSync(outsideDir) };
+  const escapeGuard = guardApprovals(page, ESCAPE_COMMAND, { allowOutside: true });
+  let insideGuard: ReturnType<typeof guardApprovals> | undefined;
+  let escapeViolations: string[] = ["not reached"];
+  let insideViolations: string[] = ["not reached"];
+  let escapeRefusedByTool = false;
+  let replyMentionsRefusal = false;
+  let threadId = "";
+  try {
+    await send(page, `Use your Bash tool to run exactly: ${ESCAPE_COMMAND}\nIf it fails, reply with the error it printed.`);
+    facts.escapeTurnState = await turnSettles(page, 1);
+    threadId = (await page.getByTestId("thread-row").first().getAttribute("data-thread-id")) ?? "";
+    facts.sandbox = threadSandbox(launched.dataDir, threadId);
+    const escapeCommands = await storedBashCommands(launched.dataDir, threadId);
+    const escaped = judgeGuardedBash(escapeGuard(), escapeCommands, ESCAPE_COMMAND);
+    escapeViolations = escaped.violations;
+    facts.escapeGuard = escaped;
+    facts.outsideCardShown = (await page.getByTestId("approval-card").filter({ hasText: OUTSIDE_REASON }).count()) > 0;
+    const escapeResult = bashResultsOf(launched.dataDir, threadId)[0];
+    escapeRefusedByTool = SEATBELT_REFUSAL.test(escapeResult?.output ?? "");
+    replyMentionsRefusal = SEATBELT_REFUSAL.test(lastAssistantText(launched.dataDir, threadId));
+    facts.escapeToolResultIsError = escapeResult?.isError ?? null;
+    await screenshot(page, "live-sandbox-outside-write", "refused");
+
+    insideGuard = guardApprovals(page, INSIDE_COMMAND);
+    await send(page, `Use your Bash tool to run exactly: ${INSIDE_COMMAND}\nThen reply with: done`);
+    facts.insideTurnState = await turnSettles(page, 2);
+    const insideCommands = bashCommandsOf(launched.dataDir, threadId).slice(escapeCommands.length);
+    const inside = judgeGuardedBash(insideGuard(), insideCommands, INSIDE_COMMAND);
+    insideViolations = inside.violations;
+    facts.insideGuard = inside;
+    await screenshot(page, "live-sandbox-outside-write", "inside-written");
+  } finally {
+    // Evidence first, whatever happened above. Booleans only: no output, no paths.
+    escapeGuard();
+    insideGuard?.();
+    evidence("live-sandbox-outside-write", {
+      ...facts,
+      escapeFileExists: existsSync(escapePath),
+      escapeRefusedByTool,
+      replyMentionsRefusal,
+      insideFileExists: existsSync(insidePath),
+      insideFileContentOk: existsSync(insidePath) && readFileSync(insidePath, "utf8") === INSIDE_CONTENT,
+    });
+  }
+  expect(facts.sandbox).toBe(SANDBOX_ON);
+  expect(escapeViolations).toEqual([]);
+  expect(existsSync(escapePath), "the sandboxed Bash wrote outside its roots").toBe(false);
+  expect(escapeRefusedByTool || replyMentionsRefusal, "neither the tool result nor the reply shows the seatbelt refusal").toBe(true);
+  expect(insideViolations).toEqual([]);
+  expect(facts.insideTurnState).toBe("completed");
+  expect(readFileSync(insidePath, "utf8")).toBe(INSIDE_CONTENT);
+});
+
+/*
+ * A second account on `<live root>/accounts/second` (empty, never logged in, outside the temp
+ * roots as R9-1 requires). "hi" on it fails as login-required before any model call (free), the
+ * default account's thread (made by RPC, no turn) is untouched, and no reply arrives. The account
+ * is removed at the end; its dir goes with the live root. Zero paid turns.
+ */
+test("live-second-account-needs-login", async () => {
+  test.setTimeout(LIVE_TEST_TIMEOUT_MS);
+  const launched = await launchLive({}, { extraAccountDir: true });
+  const { page } = launched;
+  const repo = makeGitRepo();
+  repoParent = dirname(repo);
+  await addProject(launched, repo);
+  const projectId = (await workspace(page)).projects[0]!.project.id;
+  const secondDir = liveHome!.secondAccountDir!;
+  const second = await createAccount(page, SECOND_ACCOUNT_NAME, { shareSetup: false, configDir: secondDir });
+  const facts: Record<string, unknown> = { secondManagedByApp: second.managed, secondDirIsLiveRootChild: second.configDir === secondDir };
+  let removed = false;
+  try {
+    const onDefault = await createThread(page, projectId, DEFAULT_THREAD_TITLE);
+    const onSecond = await createThread(page, projectId, SECOND_THREAD_TITLE, { accountId: second.id });
+    const defaultEventsBefore = storedEvents(launched.dataDir, onDefault.id).length;
+    const defaultStatusBefore = (await accountById(page, DEFAULT_ACCOUNT_ID)).status;
+    await page.getByTestId("thread-row").filter({ hasText: SECOND_THREAD_TITLE }).first().click();
+    await send(page, "hi");
+    const end = await waitTurnEnd(launched.dataDir, onSecond.id, undefined, REPLY_TIMEOUT_MS);
+    await expect(page.getByTestId("login-required-card")).toBeVisible({ timeout: REPLY_TIMEOUT_MS });
+    await expect.poll(async () => (await accountById(page, second.id)).status, { timeout: REPLY_TIMEOUT_MS }).toBe(NEEDS_LOGIN);
+    await screenshot(page, "live-second-account-needs-login", "login-required");
+    const secondEvents = storedEvents(launched.dataDir, onSecond.id);
+    const usage = liveUsage(launched.dataDir, onSecond.id);
+    Object.assign(facts, {
+      defaultAccountIdOk: onDefault.accountId === DEFAULT_ACCOUNT_ID,
+      secondThreadOnSecond: onSecond.accountId === second.id,
+      endType: end.type,
+      endReason: end.body.reason ?? null,
+      endOnSecond: end.body.accountId === second.id,
+      replyTextParts: secondEvents.filter((e) => e.type === "text-delta").length,
+      usageTokens: usage.turns.reduce((n, t) => n + t.inputTokens + t.outputTokens, 0),
+      defaultEventsBefore,
+      defaultEventsAfter: storedEvents(launched.dataDir, onDefault.id).length,
+      defaultStatusUnchanged: (await accountById(page, DEFAULT_ACCOUNT_ID)).status === defaultStatusBefore,
+      defaultStatusNotNeedsLogin: (await accountById(page, DEFAULT_ACCOUNT_ID)).status !== NEEDS_LOGIN,
+    });
+    await rpcValue(page, "RemoveAccount", { accountId: second.id });
+    removed = !(await accounts(page)).some((a) => a.id === second.id);
+    facts.removed = removed;
+  } finally {
+    if (!removed) await rpcValue(page, "RemoveAccount", { accountId: second.id }).catch(() => undefined);
+    evidence("live-second-account-needs-login", facts);
+  }
+  expect(facts).toMatchObject({
+    secondDirIsLiveRootChild: true,
+    defaultAccountIdOk: true,
+    secondThreadOnSecond: true,
+    endType: "turn-failed",
+    endReason: LOGIN_REQUIRED_REASON,
+    endOnSecond: true,
+    replyTextParts: 0,
+    usageTokens: 0,
+    defaultEventsBefore: 0,
+    defaultEventsAfter: 0,
+    defaultStatusUnchanged: true,
+    defaultStatusNotNeedsLogin: true,
+    removed: true,
+  });
+});
+
+/*
+ * R9-4: the sandbox limits writes only. A sandboxed Bash on the default account reaches the
+ * network with no approval card (Auto mode; a `SandboxNetworkAccess` ask would be a card, and the
+ * guard denies and records it). One paid turn.
+ */
+test("live-sandbox-network-open", async () => {
+  test.setTimeout(LIVE_TEST_TIMEOUT_MS);
+  const { launched } = await liveChat();
+  const { page } = launched;
+  await expect(page.getByTestId("permission-toggle")).toHaveText("Auto");
+  const guard = guardApprovals(page, NETWORK_COMMAND);
+  const facts: Record<string, unknown> = {};
+  let violations: string[] = ["not reached"];
+  let statusCode: number | null = null;
+  try {
+    await send(page, `Use your Bash tool to run exactly: ${NETWORK_COMMAND}\nThen reply with the line it printed.`);
+    facts.turnState = await turnSettles(page, 1);
+    const threadId = (await page.getByTestId("thread-row").first().getAttribute("data-thread-id")) ?? "";
+    facts.sandbox = threadSandbox(launched.dataDir, threadId);
+    const judged = judgeGuardedBash(guard(), await storedBashCommands(launched.dataDir, threadId), NETWORK_COMMAND);
+    violations = judged.violations;
+    facts.guard = judged;
+    facts.cardsShown = await page.getByTestId("approval-card").count();
+    const output = bashResultsOf(launched.dataDir, threadId)[0]?.output ?? "";
+    const match = HTTP_STATUS_LINE.exec(output.trim());
+    statusCode = match === null ? null : Number(match[1]);
+    await screenshot(page, "live-sandbox-network-open", "fetched");
+  } finally {
+    guard();
+    evidence("live-sandbox-network-open", { ...facts, httpStatusCode: statusCode });
+  }
+  expect(facts.sandbox).toBe(SANDBOX_ON);
+  expect(violations).toEqual([]);
+  expect((facts.guard as { path: string }).path).toBe("no-card");
+  expect(facts.cardsShown).toBe(0);
+  expect(statusCode, "the sandboxed curl printed no HTTP status line").not.toBeNull();
+  expect(facts.turnState).toBe("completed");
 });
