@@ -45,6 +45,8 @@ export interface StartServerOptions {
   readonly diagnostics: boolean;
   /** E2E only: a fixed `worktree remove` timeout (see `ServerConfig.removeTimeoutMs`). */
   readonly removeTimeoutMs?: number | undefined;
+  /** E2E only: holds a removal open before its delete (see `ServerConfig.removeHoldMs`). */
+  readonly removeHoldMs?: number | undefined;
   /** Fixed port to bind; a random free one when absent. */
   readonly port?: number;
 }
@@ -160,7 +162,7 @@ export const startServer = (
     // The kanban engine, forked into the server scope after the chat engine (it reacts to its
     // turns), and the board service on top of it (it reads open terminals before a removal).
     const kanban = yield* Layer.buildWithScope(
-      boardServiceLayer({ removeTimeoutMs: opts.removeTimeoutMs }).pipe(
+      boardServiceLayer({ removeTimeoutMs: opts.removeTimeoutMs, removeHoldMs: opts.removeHoldMs }).pipe(
         Layer.provideMerge(kanbanEngineLayer),
         Layer.provide(Layer.succeedContext(terminals)),
         Layer.provide(Layer.succeedContext(engine)),

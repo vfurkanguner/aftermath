@@ -75,6 +75,11 @@ export interface ServerConfig {
    * timeout, so a test can stop a removal part-way. The desktop strips it in a packaged app.
    */
   readonly removeTimeoutMs: number | undefined;
+  /**
+   * E2E only (honoured only with the scripted agent): holds a removal open this long before its
+   * delete, so a test can act while it runs. The desktop strips it in a packaged app.
+   */
+  readonly removeHoldMs: number | undefined;
 }
 
 /** Per-launch values handed over by the entry point, never left in `process.env`. */
@@ -107,6 +112,7 @@ export const readConfig = (
       scriptedAgentDir: undefined,
       diagnostics: false,
       removeTimeoutMs: undefined,
+      removeHoldMs: undefined,
     };
   }
   return {
@@ -117,6 +123,7 @@ export const readConfig = (
     scriptedAgentDir: env.AFTERMATH_TEST_SCRIPTED_AGENT || undefined,
     diagnostics: env[DIAGNOSTICS_ENV] === "1",
     removeTimeoutMs: testRemoveTimeout(env),
+    removeHoldMs: testPositiveMs(env, env.AFTERMATH_TEST_REMOVE_HOLD_MS),
   };
 };
 
@@ -223,6 +230,13 @@ export const isPackagedDataDir = (dir: string): boolean =>
   canonicalDir(dir, PATHS) === canonicalDir(DEFAULT_DATA_DIR, PATHS);
 
 /** `AFTERMATH_TEST_REMOVE_TIMEOUT_MS`: a positive integer, and only beside the scripted agent. */
+/** A test switch's positive integer milliseconds, and only beside the scripted agent. */
+const testPositiveMs = (env: NodeJS.ProcessEnv, raw: string | undefined): number | undefined => {
+  if (!env.AFTERMATH_TEST_SCRIPTED_AGENT) return undefined;
+  const n = Number.parseInt(raw ?? "", 10);
+  return Number.isInteger(n) && n > 0 ? n : undefined;
+};
+
 const testRemoveTimeout = (env: NodeJS.ProcessEnv): number | undefined => {
   if (!env.AFTERMATH_TEST_SCRIPTED_AGENT) return undefined;
   const n = Number.parseInt(env.AFTERMATH_TEST_REMOVE_TIMEOUT_MS ?? "", 10);

@@ -119,18 +119,14 @@ const pathExists = (path: string) =>
     ),
   );
 
-/**
- * E2E only: `AFTERMATH_TEST_REMOVE_HOLD_MS` holds a removal open before its delete. Honoured
- * only when the test removal timeout is set, which the server config allows only in a dev
- * profile beside the scripted agent (a packaged server never has it).
- */
-const testRemoveHold = (removeTimeoutMs: number | undefined): number | undefined => {
-  if (removeTimeoutMs === undefined) return undefined;
-  const n = Number.parseInt(process.env.AFTERMATH_TEST_REMOVE_HOLD_MS ?? "", 10);
-  return Number.isInteger(n) && n > 0 ? n : undefined;
-};
-
-export const boardServiceLayer = (opts: { readonly removeTimeoutMs?: number | undefined } = {}) =>
+export const boardServiceLayer = (
+  opts: {
+    /** E2E only (`ServerConfig.removeTimeoutMs`). */
+    readonly removeTimeoutMs?: number | undefined;
+    /** E2E only (`ServerConfig.removeHoldMs`). */
+    readonly removeHoldMs?: number | undefined;
+  } = {},
+) =>
   Layer.effect(
   BoardService,
   Effect.gen(function* () {
@@ -142,7 +138,7 @@ export const boardServiceLayer = (opts: { readonly removeTimeoutMs?: number | un
     const registry = yield* AgentRegistry;
     const terminals = yield* TerminalService;
     const snapshotTiming = makeTimingRing();
-    const removeHoldMs = testRemoveHold(opts.removeTimeoutMs);
+    const removeHoldMs = opts.removeHoldMs;
     let watchers = 0;
 
     const getCard = (cardId: string) =>

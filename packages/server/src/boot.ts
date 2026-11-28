@@ -42,6 +42,7 @@ export const boot = (env: NodeJS.ProcessEnv, launch: Launch): Effect.Effect<Boot
       scriptedAgentDir: config.scriptedAgentDir,
       diagnostics: config.diagnostics,
       removeTimeoutMs: config.removeTimeoutMs,
+      removeHoldMs: config.removeHoldMs,
       ...(launch.port === undefined ? {} : { port: launch.port }),
     });
     return { result: { type: "ready" as const, port }, close };
