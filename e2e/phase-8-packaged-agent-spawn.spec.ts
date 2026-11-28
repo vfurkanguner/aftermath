@@ -28,7 +28,8 @@
 // - ANTHROPIC_BASE_URL is a 127.0.0.1 listener this test owns, which records each request's head and
 //   never answers. The listener MUST receive the request (else the CLI went to the real host with the
 //   dummy key, and the test fails), and the request proves which credential it used: the dummy
-//   `x-api-key` and no `authorization` header (no OAuth/Keychain token).
+//   `x-api-key`, and an `authorization` header that is absent or exactly `Bearer <dummy>` (R9-9: the
+//   CLI sends an apiKeyHelper's value both ways), never another bearer, OAuth value or cookie.
 // - The run refuses to start when any macOS managed-settings source of the CLI exists.
 // A resume of an unknown session is answered by the CLI from disk ("No conversation found") before any
 // request; the fresh retry that follows sends one request to the listener and waits on it, which is
@@ -370,8 +371,11 @@ function expectDummyKeyRequest(request: RequestHead): void {
   expect(request.method).toBe("POST");
   expect(request.path.startsWith(MESSAGES_PATH)).toBe(true);
   expect(request.headers["x-api-key"]).toBe(DUMMY_API_KEY);
-  // No OAuth/Keychain token.
-  expect(request.headers["authorization"]).toBeUndefined();
+  // R9-9: no OAuth/Keychain token. The CLI sends an apiKeyHelper's value as a Bearer too, so the
+  // header is absent or exactly the dummy; any other value (another bearer, an OAuth token) fails.
+  const authorization = request.headers["authorization"];
+  if (authorization !== undefined) expect(authorization).toBe(`Bearer ${DUMMY_API_KEY}`);
+  expect(request.headers["cookie"]).toBeUndefined();
 }
 
 type SpawnAccount = { id: string; configDir: string; port: number };
@@ -609,6 +613,8 @@ test("agent-spawn-real-claude-resume", async () => {
         path: r.path,
         xApiKeyIsDummy: r.headers["x-api-key"] === DUMMY_API_KEY,
         hasAuthorization: r.headers["authorization"] !== undefined,
+        authorizationIsDummyBearer: r.headers["authorization"] === `Bearer ${DUMMY_API_KEY}`,
+        hasCookie: r.headers["cookie"] !== undefined,
         headerNames: Object.keys(r.headers).sort(),
       })),
     },
