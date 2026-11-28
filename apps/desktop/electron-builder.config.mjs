@@ -1,0 +1,110 @@
+// electron-builder configuration for the local `.app` (plan phase 8, rulings 1, 3, 4 and 12).
+// Driven by scripts/package.mjs through the programmatic `build()`; the app dir is the
+// staged payload `.stage/`, which package.mjs fills first.
+import { readFileSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const desktopManifest = join(here, "package.json");
+const { devDependencies } = JSON.parse(readFileSync(desktopManifest, "utf8"));
+
+export const STAGE_DIR = join(here, ".stage");
+const RELEASE_DIR = join(here, "release");
+const BUILD_RESOURCES = join(here, "build");
+const ENTITLEMENTS = join(BUILD_RESOURCES, "entitlements.mac.plist");
+
+export const APP_ID = "local.aftermath.desktop";
+export const PRODUCT_NAME = "Aftermath";
+
+/** The installed Electron's own `dist`, so electron-builder never downloads one. */
+export const ELECTRON_DIST = join(
+  dirname(createRequire(desktopManifest).resolve("electron/package.json")),
+  "dist",
+);
+
+const FOLDER_USAGE = "Aftermath's agents, terminals and diffs work in the project folders you add.";
+
+/** Ruling 4. package.mjs checks the built binary against this exact table. */
+export const ELECTRON_FUSES = {
+  runAsNode: false,
+  enableCookieEncryption: false,
+  enableNodeOptionsEnvironmentVariable: false,
+  enableNodeCliInspectArguments: false,
+  enableEmbeddedAsarIntegrityValidation: true,
+  onlyLoadAppFromAsar: true,
+  loadBrowserProcessSpecificV8Snapshot: false,
+  grantFileProtocolExtraPrivileges: true,
+};
+
+/** @type {import("electron-builder").Configuration} */
+export default {
+  appId: APP_ID,
+  productName: PRODUCT_NAME,
+  // The plan's `.stage` and `release`, below apps/desktop, written absolute: package.mjs runs
+  // `build()` with `projectDir` = the stage itself, because electron-builder's node-module
+  // collector also traverses `projectDir`, and from apps/desktop it shipped the desktop's own
+  // workspace deps (`effect`, `@aftermath/contracts`) into the asar's root node_modules.
+  directories: { app: STAGE_DIR, output: RELEASE_DIR, buildResources: BUILD_RESOURCES },
+  electronVersion: devDependencies.electron,
+  electronDist: ELECTRON_DIST,
+
+  npmRebuild: false,
+  nodeGypRebuild: false,
+  buildDependenciesFromSource: false,
+  publish: null,
+
+  // electron-builder 26 has no `includeSubNodeModules` (Task 0): node_modules come from its
+  // dependency collector, which finds nothing for a stage root without `dependencies`, and its
+  // defaults then exclude every node_modules. A positive pattern naming node_modules makes it
+  // place that exclusion before the pattern, so the staged server node_modules ship.
+  files: [
+    "**/*",
+    "packages/server/node_modules/**",
+    "!**/*.map",
+    "!**/*.ts",
+    // TypeScript's ESM/CJS declaration flavours (`.d.mts`, `.d.cts`), never loaded at runtime.
+    "!**/*.{mts,cts}",
+    "!**/node_modules/node-pty/prebuilds/{win32,linux}-*/**",
+    // arm64-only target: the x64 prebuild is another platform's binary too.
+    "!**/node_modules/node-pty/prebuilds/darwin-x64/**",
+    "!**/node_modules/node-pty/{src,deps,scripts}/**",
+    // Windows-only ConPTY binaries (OpenConsole.exe): codesign refuses them, and they never run here.
+    "!**/node_modules/node-pty/third_party/**",
+  ],
+
+  asar: true,
+  asarUnpack: [
+    "**/node_modules/node-pty/**",
+    "**/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/**",
+  ],
+
+  mac: {
+    target: [{ target: "dir", arch: ["arm64"] }],
+    identity: "-",
+    hardenedRuntime: true,
+    gatekeeperAssess: false,
+    notarize: false,
+    entitlements: ENTITLEMENTS,
+    entitlementsInherit: ENTITLEMENTS,
+    extendInfo: {
+      NSDocumentsFolderUsageDescription: FOLDER_USAGE,
+      NSDesktopFolderUsageDescription: FOLDER_USAGE,
+      NSDownloadsFolderUsageDescription: FOLDER_USAGE,
+      NSRemovableVolumesUsageDescription: FOLDER_USAGE,
+      NSNetworkVolumesUsageDescription: FOLDER_USAGE,
+      LSMinimumSystemVersion: "14.0",
+    },
+  },
+
+  electronFuses: ELECTRON_FUSES,
+
+  // With a custom `electronDist`, electron-builder keeps Electron's `default_app.asar` (it only
+  // deletes it after unpacking a downloaded zip). The app never loads it; drop it before signing.
+  afterPack: async ({ appOutDir, packager }) => {
+    rmSync(join(appOutDir, `${packager.appInfo.productFilename}.app`, "Contents/Resources/default_app.asar"), {
+      force: true,
+    });
+  },
+};
