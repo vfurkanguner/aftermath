@@ -21,6 +21,8 @@ const allowPartial = process.argv.includes("--allow-partial");
  * - the variable's name `AFTERMATH_TOKEN`;
  * - a key or assignment whose name contains token / secret / password / authorization / api key,
  *   followed by a value run of 32+ base64url or hex characters (the server token is 64 hex);
+ * - a CLI flag `--token <run of 32+>` or `--token=<run>` (space or `=`);
+ * - a bare array element that is a 64-hex string (`["...", "<64 hex>"]`), the server token's exact shape;
  * - `Bearer <run of 32+>`;
  * - a `?token=` / `&token=` URL parameter with a 16+ run.
  */
@@ -28,6 +30,8 @@ const RUN = "[A-Za-z0-9_\\-+/=.]{32,}";
 const SECRET_PATTERNS = [
   /AFTERMATH_TOKEN/i,
   new RegExp(`(token|secret|password|authorization|api[_-]?key)[\\w-]*["'\\s]*[:=]\\s*["']?${RUN}`, "i"),
+  new RegExp(`--[\\w-]*(token|secret|password|api[_-]?key)[\\w-]*[\\s=]+["']?${RUN}`, "i"),
+  /[[,]\s*["'][0-9a-f]{64}["']\s*[\],]/i,
   new RegExp(`Bearer\\s+${RUN}`, "i"),
   /[?&]token=[A-Za-z0-9_\-+/=.]{16,}/i,
 ];

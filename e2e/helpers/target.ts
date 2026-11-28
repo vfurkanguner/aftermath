@@ -3,9 +3,9 @@ import { createRequire } from "node:module";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-// The build stamp is defined by the package script: its hashing and chunk filter are reused, never copied.
-// @ts-expect-error TS7016: a plain .mjs without declarations
-import { hashTree, SERVER_CHUNK } from "../../scripts/package.mjs";
+// The build stamp is defined by the package script: its path, hashing and chunk filter are reused, never copied.
+// (Importing it is safe: its `main` only runs when it is the entry script. Types: scripts/package.d.mts.)
+import { APP_PATH as APP_REL_PATH, hashTree, SERVER_CHUNK } from "../../scripts/package.mjs";
 
 /**
  * The one place that knows which app a run drives:
@@ -20,8 +20,7 @@ export const DEFAULT_TARGET: Target = "payload";
 const here = dirname(fileURLToPath(import.meta.url));
 export const repoRoot = resolve(here, "../..");
 
-/** `scripts/package.mjs`'s `APP_PATH`, repeated here because that script runs a build when imported. */
-export const APP_REL_PATH = "apps/desktop/release/mac-arm64/Aftermath.app";
+export { APP_REL_PATH };
 export const APP_PATH = join(repoRoot, APP_REL_PATH);
 export const ASAR_REL = "Contents/Resources/app.asar";
 export const SHIPPED_ASAR = join(APP_PATH, ASAR_REL);
@@ -90,11 +89,11 @@ export const sha256File = (path: string): string => createHash("sha256").update(
 
 /** The sha256 of the repo's current build output, in the shape `aftermathBuild.distSha256` has. */
 export function currentDistHashes(): DistHashes {
-  const serverChunks = readdirSync(SERVER_DIST_DIR).filter((f) => (SERVER_CHUNK as RegExp).test(f)).sort();
+  const serverChunks = readdirSync(SERVER_DIST_DIR).filter((f) => SERVER_CHUNK.test(f)).sort();
   return {
     main: sha256File(MAIN_DIST),
     preload: sha256File(PRELOAD_DIST),
-    server: (hashTree as (dir: string, files?: string[]) => string)(SERVER_DIST_DIR, serverChunks),
-    web: (hashTree as (dir: string, files?: string[]) => string)(WEB_DIST),
+    server: hashTree(SERVER_DIST_DIR, serverChunks),
+    web: hashTree(WEB_DIST),
   };
 }
