@@ -56,6 +56,8 @@ const PHASE = "phase-6";
 const { screenshot, evidence, record, writeReport } = createReporter(PHASE);
 
 const UI_TIMEOUT_MS = 10_000;
+/** The engine's fixed copy for WorktreeError{unsafe-repo} (R9-8: the project .git checked on disk). */
+const UNSAFE_REPO_COPY = "The project's .git folder is not in a shape the app can trust.";
 /** `START_UNDO_MS` (5 s) plus the 2 s the brief allows for the start itself. */
 const START_WINDOW_MS = 5_000;
 const WITHIN_START_MS = 7_000;
@@ -1055,11 +1057,19 @@ test("worktree-edge-cases", async () => {
   const nogit = repo();
   const nogitId = await addProjectRpc(page, nogit);
   renameSync(join(nogit, ".git"), join(nogit, ".git-away"));
+  // Phase 9 (R9-8, 06e1ba7): the project git dir is checked on disk before any git command, so a
+  // missing <root>/.git is refused as WorktreeError{unsafe-repo}. Its fixed copy is one-to-one with
+  // that reason (not not-git's, not the generic one, not git's own stderr), so the exact text is the
+  // typed reason as the card exposes it.
   const ng = await startRpc(page, nogitId, "echo nogit", failed);
-  expect(ng.lastError).toContain("is not a git repository");
+  expect(ng.lastError).toBe(UNSAFE_REPO_COPY);
+  expect(ng.lastError).not.toContain("is not a git repository");
   expect(ng.card.threadId).toBeNull();
+  expect(ng.worktree).toBeNull();
   expect(existsSync(join(nogit, ".aftermath"))).toBe(false);
-  table["not-git"] = { badge: "failed", lastError: ng.lastError, thread: null, aftermathCreated: false };
+  // Visibly failed: the card's badge (its own project's board is not the one open here).
+  expect(ng.card.badge).toBe("failed");
+  table["not-git"] = { badge: "failed", reason: "unsafe-repo", lastError: ng.lastError, thread: null, worktree: null, aftermathCreated: false };
 
   // No commits.
   const empty = repo({ commit: false });
