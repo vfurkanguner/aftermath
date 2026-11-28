@@ -88,9 +88,12 @@ const readBody = (req: IncomingMessage): Promise<string> =>
     req.on("error", reject);
   });
 
-/** Every tool_result block's text in the request's last user message. */
+/**
+ * Every tool_result block's text in the request's last USER message. The bundled CLI ends its
+ * messages with a `system`-role entry (a reminder), so the last message is not the user's.
+ */
 function toolResultTexts(body: MessagesBody): string[] {
-  const last = body.messages?.at(-1);
+  const last = body.messages?.findLast((m) => m?.role === "user");
   if (last === undefined || !Array.isArray(last.content)) return [];
   const out: string[] = [];
   for (const block of last.content as ContentBlock[]) {
