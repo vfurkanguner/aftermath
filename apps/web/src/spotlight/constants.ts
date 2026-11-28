@@ -31,7 +31,6 @@ export const SPOTLIGHT_DESCRIPTION = "Search threads, messages, cards and files,
 export const SPOTLIGHT_PLACEHOLDER = "Search or type > for commands, # for cards, / for files";
 export const SCOPE_PROJECT_LABEL = "This project";
 export const FILES_TRUNCATED_TEXT = "File list truncated";
-export const FILES_HINT_TEXT = "Type 3+ characters to search files";
 export const SEARCH_FAILED_TEXT = "Search failed";
 export const indexingText = (left: number): string => `Indexing… ${left} left`;
 export const emptyText = (query: string): string => `No results for “${query}”`;
