@@ -90,3 +90,16 @@ export const isInsideDir = (realCwd: string, realTarget: string): boolean => {
   const rel = relative(realCwd, realTarget);
   return rel === "" || (!isAbsolute(rel) && rel !== PARENT && !rel.startsWith(`${PARENT}${sep}`));
 };
+
+/** macOS volumes are case-insensitive by default (APFS, HFS+). */
+const CASE_INSENSITIVE_FS = process.platform === "darwin";
+const foldCase = (p: string): string => p.normalize("NFD").toLowerCase();
+
+/**
+ * `isInsideDir` for an EXCLUDED directory (a root thread's `.aftermath`): on a case-insensitive
+ * volume `.AFTERMATH/...` is the same folder, and a missing path keeps its literal spelling after
+ * canonicalisation, so the exclusion compares case-folded there. Over-excluding a case variant
+ * on a case-sensitive volume only asks for approval; under-excluding would leak into a worktree.
+ */
+export const isInsideExcluded = (excludedDir: string, realTarget: string): boolean =>
+  CASE_INSENSITIVE_FS ? isInsideDir(foldCase(excludedDir), foldCase(realTarget)) : isInsideDir(excludedDir, realTarget);

@@ -15,6 +15,7 @@ import {
   type DiffTotals,
 } from "@aftermath/contracts";
 import { Deferred, Effect } from "effect";
+import { gitBaseEnv } from "./env.js";
 
 /*
  * The working tree diffed against a base. The owner's repository is read, never written:
@@ -54,15 +55,6 @@ const NUL = 0;
 const FILTER_KEYS = ["clean", "smudge", "process"] as const;
 /** check-attr values that mean "no filter driver". */
 const NO_FILTER = new Set(["unspecified", "unset", "set"]);
-
-const APP_ENV_PREFIX = "AFTERMATH_";
-const GIT_ENV_PREFIX = "GIT_";
-/**
- * Every inherited GIT_* variable is dropped (they redirect the repo, index, objects, config
- * or trace output to stderr/files) except GIT_EXEC_PATH: a git installed outside its build
- * prefix may need it to find its own helpers, and it cannot point git at other repo data.
- */
-const GIT_ENV_ALLOW = new Set(["GIT_EXEC_PATH"]);
 
 /**
  * Global flags on every call: the brief's four, plus flags that keep a read-only diff from
@@ -149,21 +141,16 @@ const quoteAlternate = (path: string): string =>
     ? `"${path.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`
     : path;
 
-/** The inherited environment, cleaned. Built once per run. */
-const baseEnv = (): NodeJS.ProcessEnv => {
-  const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (key.startsWith(APP_ENV_PREFIX)) continue;
-    if (key.startsWith(GIT_ENV_PREFIX) && !GIT_ENV_ALLOW.has(key)) continue;
-    env[key] = value;
-  }
-  env.GIT_OPTIONAL_LOCKS = "0";
-  env.GIT_LITERAL_PATHSPECS = "1";
-  // A partial clone never fetches a missing object (git >= 2.44; older git: see run()).
-  env.GIT_NO_LAZY_FETCH = "1";
-  env.LC_ALL = "C";
-  return env;
-};
+/**
+ * The shared cleaned environment (`gitBaseEnv`: no lazy fetch of a missing object on git >=
+ * 2.44, older git: see run()), plus a diff's own: optional locks off, literal pathspecs.
+ * Built once per run.
+ */
+const baseEnv = (): NodeJS.ProcessEnv => ({
+  ...gitBaseEnv(),
+  GIT_OPTIONAL_LOCKS: "0",
+  GIT_LITERAL_PATHSPECS: "1",
+});
 
 /** The env for temp-index calls: temp index and objects, and every filter driver emptied. */
 const tempEnv = (

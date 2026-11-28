@@ -18,6 +18,7 @@ const decodeReady = Schema.decodeUnknownOption(SERVER_READY);
 const TOKEN_ENV = "AFTERMATH_TOKEN";
 const FAIL_BOOT_ENV = "AFTERMATH_TEST_FAIL_BOOT";
 const SCRIPTED_AGENT_ENV = "AFTERMATH_TEST_SCRIPTED_AGENT";
+const REMOVE_TIMEOUT_ENV = "AFTERMATH_TEST_REMOVE_TIMEOUT_MS";
 /** Lets a diagnostics run force a server GC. */
 const EXPOSE_GC_FLAG = "--expose-gc";
 const DIAGNOSTICS_ON = "1";
@@ -59,6 +60,7 @@ const childEnv = (version: string): Record<string, string> => {
   if (app.isPackaged) {
     delete env[FAIL_BOOT_ENV];
     delete env[SCRIPTED_AGENT_ENV];
+    delete env[REMOVE_TIMEOUT_ENV];
     delete env[DIAGNOSTICS_ENV];
   }
   return { ...env, AFTERMATH_VERSION: version };

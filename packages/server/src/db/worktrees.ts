@@ -1,7 +1,12 @@
 import { Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 
-/** A card's worktree as stored. `baseDirty`: the root had uncommitted changes when it was made. */
+/**
+ * A card's worktree as stored. `baseDirty`: the root had uncommitted changes when it was made.
+ * Only `active` is a folder a turn or a terminal may use. `creating` / `removing`: a git step
+ * in flight (left behind by a quit, the next boot reconciles them). `removal-failed`: a removal
+ * stopped part-way, so the tree may be half-deleted. `stale`: a create that never finished.
+ */
 export const WorktreeRow = Schema.Struct({
   id: Schema.String,
   projectId: Schema.String,
@@ -12,7 +17,7 @@ export const WorktreeRow = Schema.Struct({
   baseRef: Schema.NullOr(Schema.String),
   baseSha: Schema.String,
   baseDirty: Schema.Boolean,
-  state: Schema.Literals(["active", "removed"]),
+  state: Schema.Literals(["creating", "active", "removing", "removed", "removal-failed", "stale"]),
   createdAt: Schema.String,
   removedAt: Schema.NullOr(Schema.String),
 });
@@ -51,13 +56,14 @@ export const insert = (w: {
   readonly baseRef: string | null;
   readonly baseSha: string;
   readonly baseDirty: boolean;
+  readonly state?: "creating" | "active" | "stale";
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const now = new Date().toISOString();
     yield* sql`INSERT INTO worktrees (id, project_id, card_id, thread_id, path, branch, base_ref, base_sha, base_dirty, state, created_at)
       VALUES (${w.id}, ${w.projectId}, ${w.cardId}, ${w.threadId}, ${w.path}, ${w.branch}, ${w.baseRef}, ${w.baseSha},
-        ${w.baseDirty ? 1 : 0}, 'active', ${now})`;
+        ${w.baseDirty ? 1 : 0}, ${w.state ?? "active"}, ${now})`;
     return yield* Effect.fromOption(yield* byId(w.id));
   }).pipe(Effect.orDie);
 
@@ -77,6 +83,44 @@ export const listByProject = (projectId: string) =>
     Effect.orDie,
   );
 
+const orphanRows = SqlSchema.findAll({
+  Request: Schema.String,
+  Result: StoredRow,
+  execute: (projectId) =>
+    Effect.flatMap(SqlClient.SqlClient, (sql) =>
+      sql.unsafe(
+        `SELECT ${COLUMNS} FROM worktrees WHERE project_id = ? AND card_id IS NULL AND state <> 'removed'
+          ORDER BY created_at`,
+        [projectId],
+      ),
+    ),
+});
+
+/** Worktrees of the project whose card was deleted and whose folder may still be on disk. */
+export const listOrphans = (projectId: string) =>
+  orphanRows(projectId).pipe(
+    Effect.map((rows) => rows.map(toRow)),
+    Effect.orDie,
+  );
+
+const unsettledRows = SqlSchema.findAll({
+  Request: Schema.Void,
+  Result: StoredRow,
+  execute: () =>
+    Effect.flatMap(SqlClient.SqlClient, (sql) =>
+      sql.unsafe(`SELECT ${COLUMNS} FROM worktrees WHERE state IN ('creating','removing')`),
+    ),
+});
+
+/** Rows a quit left mid-create or mid-removal (boot reconciles them). */
+export const listUnsettled = () =>
+  unsettledRows(undefined).pipe(
+    Effect.map((rows) => rows.map(toRow)),
+    Effect.orDie,
+  );
+
+export const get = (id: string) => byId(id).pipe(Effect.orDie);
+
 export const byThread = (threadId: string) => byThreadId(threadId).pipe(Effect.orDie);
 
 export const byCard = (cardId: string) => byCardId(cardId).pipe(Effect.orDie);
@@ -88,15 +132,38 @@ export const bindThread = (id: string, threadId: string) =>
     yield* sql`UPDATE worktrees SET thread_id = ${threadId} WHERE id = ${id}`;
   }).pipe(Effect.asVoid, Effect.orDie);
 
-export const markRemoved = (id: string) =>
+export type WorktreeRowState = WorktreeRow["state"];
+
+/**
+ * Compare-and-set of a row's state: only a row in one of `from` changes. `removed` stamps
+ * `removed_at`; any other state clears it. True when the row changed.
+ */
+export const setState = (
+  id: string,
+  from: WorktreeRowState | ReadonlyArray<WorktreeRowState>,
+  to: WorktreeRowState,
+) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    yield* sql`UPDATE worktrees SET state = 'removed', removed_at = ${new Date().toISOString()} WHERE id = ${id}`;
-  }).pipe(Effect.asVoid, Effect.orDie);
+    const states = typeof from === "string" ? [from] : from;
+    const removedAt = to === "removed" ? new Date().toISOString() : null;
+    const rows = yield* sql.unsafe<{ id: string }>(
+      `UPDATE worktrees SET state = ?, removed_at = ? WHERE id = ? AND state IN (${states.map(() => "?").join(", ")}) RETURNING id`,
+      [to, removedAt, id, ...states],
+    );
+    return rows.length > 0;
+  }).pipe(Effect.orDie);
 
-/** Recreate or re-entry after a removal: the same row, active again. */
+/** Recreate or re-entry after a removal: the same row, active again (from any state). */
 export const markActive = (id: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`UPDATE worktrees SET state = 'active', removed_at = NULL WHERE id = ${id}`;
+  }).pipe(Effect.asVoid, Effect.orDie);
+
+/** A `creating` row whose add was rolled back: nothing of it exists on disk. */
+export const deleteCreating = (id: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`DELETE FROM worktrees WHERE id = ${id} AND state IN ('creating','stale')`;
   }).pipe(Effect.asVoid, Effect.orDie);

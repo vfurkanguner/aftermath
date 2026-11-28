@@ -155,6 +155,38 @@ const usageTurns = Effect.gen(function* () {
   for (const statement of USAGE_TURNS_DDL) yield* sql.unsafe(statement);
 });
 
+/**
+ * Worktree rows gain the states of a create or a removal in flight, so a quit mid-way leaves a
+ * record the next boot reconciles: `creating` (written before `git worktree add`), `removing`
+ * (before `git worktree remove`), `removal-failed` (the removal stopped part-way: never treated
+ * as active again) and `stale` (a create that never finished). SQLite cannot change a CHECK in
+ * place, so the table is rebuilt; nothing references it.
+ */
+const worktreeStates = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`CREATE TABLE worktrees_next (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    card_id TEXT UNIQUE REFERENCES cards(id) ON DELETE SET NULL,
+    thread_id TEXT UNIQUE REFERENCES threads(id) ON DELETE SET NULL,
+    path TEXT NOT NULL UNIQUE,
+    branch TEXT NOT NULL,
+    base_ref TEXT,
+    base_sha TEXT NOT NULL,
+    base_dirty INTEGER NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('creating','active','removing','removed','removal-failed','stale')),
+    created_at TEXT NOT NULL,
+    removed_at TEXT
+  )`;
+  yield* sql`INSERT INTO worktrees_next SELECT id, project_id, card_id, thread_id, path, branch, base_ref, base_sha,
+    base_dirty, state, created_at, removed_at FROM worktrees`;
+  yield* sql`DROP TABLE worktrees`;
+  yield* sql`ALTER TABLE worktrees_next RENAME TO worktrees`;
+  // The orphan list and the boot reconcile read by project and by state.
+  yield* sql`CREATE INDEX worktrees_project ON worktrees(project_id)`;
+  yield* sql`CREATE INDEX worktrees_unsettled ON worktrees(state) WHERE state IN ('creating','removing')`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -163,4 +195,5 @@ export const migrations = {
   "0005_usage": usage,
   "0006_kanban": kanban,
   "0007_usage_turns": usageTurns,
+  "0008_worktree_states": worktreeStates,
 };

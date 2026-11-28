@@ -19,6 +19,11 @@ export interface ServerConfig {
   readonly scriptedAgentDir: string | undefined;
   /** Serve `GetDiagnostics` (E2E only); the desktop strips the env in a packaged app. */
   readonly diagnostics: boolean;
+  /**
+   * E2E only (honoured only with the scripted agent): replaces the size-aware `worktree remove`
+   * timeout, so a test can stop a removal part-way. The desktop strips it in a packaged app.
+   */
+  readonly removeTimeoutMs: number | undefined;
 }
 
 /** Per-launch values handed over by the entry point, never left in `process.env`. */
@@ -33,7 +38,15 @@ export const readConfig = (env: NodeJS.ProcessEnv): ServerConfig => ({
   failBoot: env.AFTERMATH_TEST_FAIL_BOOT === FAIL_BOOT_FLAG,
   scriptedAgentDir: env.AFTERMATH_TEST_SCRIPTED_AGENT || undefined,
   diagnostics: env[DIAGNOSTICS_ENV] === "1",
+  removeTimeoutMs: testRemoveTimeout(env),
 });
+
+/** `AFTERMATH_TEST_REMOVE_TIMEOUT_MS`: a positive integer, and only beside the scripted agent. */
+const testRemoveTimeout = (env: NodeJS.ProcessEnv): number | undefined => {
+  if (!env.AFTERMATH_TEST_SCRIPTED_AGENT) return undefined;
+  const n = Number.parseInt(env.AFTERMATH_TEST_REMOVE_TIMEOUT_MS ?? "", 10);
+  return Number.isInteger(n) && n > 0 ? n : undefined;
+};
 
 /** Under the data dir: committed attachment files, `<id>.<ext>`. Created `0700`. */
 export const ATTACHMENTS_DIR = "attachments";

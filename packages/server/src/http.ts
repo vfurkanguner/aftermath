@@ -20,7 +20,7 @@ import { dockHandlersLayer } from "./handlers/dock.js";
 import { mediaHandlersLayer } from "./handlers/media.js";
 import { boardServiceLayer } from "./kanban/board-service.js";
 import { kanbanEngineLayer } from "./kanban/engine.js";
-import { recoverCardRuns } from "./kanban/recover.js";
+import { recoverCardRuns, recoverWorktrees } from "./kanban/recover.js";
 import { reviewHandlersLayer } from "./handlers/review.js";
 import { terminalHandlersLayer } from "./handlers/terminal.js";
 import { usageHandlersLayer } from "./handlers/usage.js";
@@ -46,6 +46,8 @@ export interface StartServerOptions {
   readonly scriptedAgentDir: string | undefined;
   /** Serve `GetDiagnostics`; when false it fails `NotFound`. */
   readonly diagnostics: boolean;
+  /** E2E only: a fixed `worktree remove` timeout (see `ServerConfig.removeTimeoutMs`). */
+  readonly removeTimeoutMs?: number | undefined;
   /** Fixed port to bind; a random free one when absent. */
   readonly port?: number;
 }
@@ -141,6 +143,8 @@ export const startServer = (
     // After the turns: no card run survives a restart, and nothing is restarted (boot never
     // starts paid work). Before the engine exists, so it begins with no live run.
     yield* recoverCardRuns.pipe(Effect.provideContext(db), Effect.onError(() => close));
+    // Worktree rows a quit left mid-create or mid-removal, against `git worktree list`.
+    yield* recoverWorktrees.pipe(Effect.provideContext(db), Effect.onError(() => close));
     yield* Context.get(media, AttachmentStore).collectGarbage.pipe(Effect.onError(() => close));
     // After the database and before the listener: on close every PTY is killed (its finalizer
     // waits for the grace kills) before the database closes.
@@ -155,7 +159,7 @@ export const startServer = (
     // The kanban engine, forked into the server scope after the chat engine (it reacts to its
     // turns), and the board service on top of it (it reads open terminals before a removal).
     const kanban = yield* Layer.buildWithScope(
-      boardServiceLayer.pipe(
+      boardServiceLayer({ removeTimeoutMs: opts.removeTimeoutMs }).pipe(
         Layer.provideMerge(kanbanEngineLayer),
         Layer.provide(Layer.succeedContext(terminals)),
         Layer.provide(Layer.succeedContext(engine)),

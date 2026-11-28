@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import { appendFile, lstat, mkdir, readFile, readlink, realpath } from "node:fs/promises";
+import type { Dirent } from "node:fs";
+import { appendFile, lstat, mkdir, readdir, readFile, readlink, realpath, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
 import {
@@ -14,6 +15,7 @@ import {
 } from "@aftermath/contracts";
 import { Effect, Semaphore } from "effect";
 import { candidates } from "../kanban/slug.js";
+import { gitBaseEnv } from "./env.js";
 
 /*
  * Card worktrees in the owner's repository. What this module may do there is exactly:
@@ -21,7 +23,10 @@ import { candidates } from "../kanban/slug.js";
  *   that same worktree and branch when the command itself fails;
  * - append one `/.aftermath/` line to `<git-common-dir>/info/exclude`;
  * - `git worktree add [-f] <path> aftermath/<slug>` (Recreate, re-entry after a removal);
- * - `git worktree remove [--force] <path>` and `git branch -d aftermath/<slug>`.
+ * - `git worktree remove [--force] <path>` and `git branch -d aftermath/<slug>`;
+ * - for a card tree a removal stopped part-way only: write back its own `.git` link file, and
+ *   `ls-files -d` | `checkout-index -u --stdin` against that worktree's admin dir (restores
+ *   deleted tracked files, never overwrites one).
  * Never `.gitignore`, the root's index or HEAD, another branch or worktree, `worktree prune`,
  * `branch -D`, `reset`, `clean` or a `checkout` in the root, and never an adopted branch.
  *
@@ -44,6 +49,17 @@ import { candidates } from "../kanban/slug.js";
 
 export const GIT_TIMEOUT_MS = 10_000;
 export const WORKTREE_ADD_TIMEOUT_MS = 120_000;
+/**
+ * `worktree remove` deletes the working files before its admin dir, so a kill mid-way leaves a
+ * half-deleted tree. Its timeout grows with the tree: a base plus a per-entry allowance (about
+ * 20x what APFS needs to unlink one entry), capped. Entries are counted by a bounded walk.
+ */
+export const WORKTREE_REMOVE_BASE_MS = 120_000;
+export const WORKTREE_REMOVE_PER_ENTRY_MS = 2;
+export const WORKTREE_REMOVE_MAX_MS = 30 * 60_000;
+/** The walk stops counting here (the timeout is then the cap) and after this long. */
+const REMOVE_COUNT_MAX = (WORKTREE_REMOVE_MAX_MS - WORKTREE_REMOVE_BASE_MS) / WORKTREE_REMOVE_PER_ENTRY_MS;
+const REMOVE_COUNT_BUDGET_MS = 15_000;
 export const GIT_MAX_BUFFER = 65_536;
 /** `worktree list` and `for-each-ref` name every card: room for every card of a full board. */
 const LIST_MAX_BUFFER = BOARD_CARDS_MAX * 4096;
@@ -56,10 +72,6 @@ const INCLUDE_DEPTH_MAX = 10;
 const INCLUDE_FILES_MAX = 256;
 const SYMLINK_HOPS_MAX = 40;
 
-const APP_ENV_PREFIX = "AFTERMATH_";
-const GIT_ENV_PREFIX = "GIT_";
-/** Kept: a git installed outside its build prefix may need it; it points at no repo data. */
-const GIT_ENV_ALLOW = new Set(["GIT_EXEC_PATH"]);
 const FILTER_KEYS = ["clean", "smudge", "process"] as const;
 const FILTER_KEY_REGEX = "^filter\\..*\\.(clean|smudge|process)$";
 const INCLUDE_KEY_REGEX = "^include(if\\..+)?\\.path$";
@@ -172,19 +184,8 @@ const scrub = (stderr: string, paths: readonly string[]): string => {
   return out;
 };
 
-/** The inherited env, cleaned (phase 5's `baseEnv`). */
-const baseEnv = (): Env => {
-  const env: Env = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (key.startsWith(APP_ENV_PREFIX)) continue;
-    if (key.startsWith(GIT_ENV_PREFIX) && !GIT_ENV_ALLOW.has(key)) continue;
-    env[key] = value;
-  }
-  env.GIT_TERMINAL_PROMPT = "0";
-  env.GIT_NO_LAZY_FETCH = "1";
-  env.LC_ALL = "C";
-  return env;
-};
+/** The inherited env, cleaned: the one shared with the diff (`git/env.ts`). */
+const baseEnv = (): Env => gitBaseEnv();
 
 /**
  * Starting a child is synchronous work on the event loop; spawns are serialized one per
@@ -249,6 +250,10 @@ const runGit = (
         const timer = setTimeout(() => stop("timeout"), opts.timeoutMs ?? GIT_TIMEOUT_MS);
         const onAbort = () => stop("timeout");
         signal.addEventListener("abort", onAbort, { once: true });
+        let closed: () => void = () => {};
+        const exited = new Promise<void>((resolve) => {
+          closed = resolve;
+        });
         child.stdout?.on("data", (chunk: Buffer) => {
           outLen += chunk.length;
           if (outLen > maxBuffer) return stop("overflow");
@@ -262,6 +267,7 @@ const runGit = (
         const finish = (code: number | null, spawnError: boolean) => {
           if (done) return;
           done = true;
+          closed();
           clearTimeout(timer);
           if (killTimer !== undefined) clearTimeout(killTimer);
           signal.removeEventListener("abort", onAbort);
@@ -273,6 +279,12 @@ const runGit = (
         };
         child.on("error", () => finish(null, true));
         child.on("close", (code) => finish(code, false));
+        // An interrupted call (a cancel, the app quitting) kills the group and returns only once
+        // git is gone, so a rollback that follows never races a checkout still writing files.
+        return Effect.promise(() => {
+          if (!done) stop("timeout");
+          return exited;
+        });
       }),
     ),
   );
@@ -439,18 +451,28 @@ const io = <A>(f: () => Promise<A>, tag: string) =>
 // The env for calls that may check out, compare content or run a child git.
 // ---------------------------------------------------------------------------------------------
 
-let gitVersion: readonly [number, number] | null = null;
-const gitVersionOf = (dir: string, env: Env) =>
-  gitVersion !== null
-    ? Effect.succeed(gitVersion)
+/**
+ * git's version, cached per binary: the `git` a spawn resolves is whatever `PATH` (and
+ * `GIT_EXEC_PATH`) name, so the key is those two. An unparsable answer is never cached, so a
+ * fixed or upgraded git is seen without a restart.
+ */
+const gitVersions = new Map<string, readonly [number, number]>();
+const UNKNOWN_VERSION: readonly [number, number] = [0, 0];
+const gitVersionOf = (dir: string, env: Env) => {
+  const key = `${env.PATH ?? ""}\0${env.GIT_EXEC_PATH ?? ""}`;
+  const known = gitVersions.get(key);
+  return known !== undefined
+    ? Effect.succeed(known)
     : runGit(dir, ["version"], env, { readOnly: true }).pipe(
         Effect.map((out) => {
           const m = /(\d+)\.(\d+)/.exec(out);
-          const v: readonly [number, number] = m ? [Number(m[1]), Number(m[2])] : [0, 0];
-          gitVersion = v;
+          if (m === null) return UNKNOWN_VERSION;
+          const v: readonly [number, number] = [Number(m[1]), Number(m[2])];
+          gitVersions.set(key, v);
           return v;
         }),
       );
+};
 
 const versionAtLeast = (v: readonly [number, number], min: readonly [number, number]) =>
   v[0] > min[0] || (v[0] === min[0] && v[1] >= min[1]);
@@ -898,7 +920,11 @@ const rollback = (
     ),
   );
 
-/** Runs `add` uninterruptibly: a failed add is always rolled back before the error surfaces. */
+/**
+ * Runs `add`: a failed add is always rolled back before the error surfaces. An interrupted add
+ * (the app quitting mid-checkout) kills git's group, waits for it to exit, then rolls back the
+ * same way, so shutdown never waits out a long checkout and leaves nothing half-made.
+ */
 const addWithRollback = (
   paths: Resolver,
   realRoot: string,
@@ -912,17 +938,16 @@ const addWithRollback = (
   },
   knownPaths: readonly string[],
 ) =>
-  Effect.uninterruptible(
-    runGit(realRoot, args, env, { timeoutMs: WORKTREE_ADD_TIMEOUT_MS }).pipe(
-      Effect.asVoid,
-      Effect.catch((e) => {
-        // git refused because the branch was already there: this call created no branch.
-        const branch = BRANCH_EXISTS.test(scrub(e.stderr, knownPaths)) ? null : created.branch;
-        return rollback(paths, realRoot, created.path, branch, env).pipe(
-          Effect.andThen(toWorktreeError(e)),
-        );
-      }),
-    ),
+  runGit(realRoot, args, env, { timeoutMs: WORKTREE_ADD_TIMEOUT_MS }).pipe(
+    Effect.asVoid,
+    Effect.catch((e) => {
+      // git refused because the branch was already there: this call created no branch.
+      const branch = BRANCH_EXISTS.test(scrub(e.stderr, knownPaths)) ? null : created.branch;
+      return Effect.uninterruptible(rollback(paths, realRoot, created.path, branch, env)).pipe(
+        Effect.andThen(toWorktreeError(e)),
+      );
+    }),
+    Effect.onInterrupt(() => rollback(paths, realRoot, created.path, created.branch, env)),
   );
 
 /**
@@ -974,11 +999,17 @@ const checkoutAttributesSafe = (realRoot: string, rev: string, ownerEnv: Env) =>
  * program runs during the checkout. On failure or timeout only what this call created is
  * rolled back, then the original reason surfaces.
  */
-export const createWorktree = (
+export const createWorktree = <R = never>(
   root: string,
   slug: string,
   baseSha: string,
-): Effect.Effect<{ readonly path: string; readonly branch: string }, WorktreeError> =>
+  /**
+   * Runs once every check passed, right before `worktree add`, with the exact path and branch
+   * the add will make (the caller records them first, so a quit mid-checkout leaves a record).
+   */
+  beforeAdd: (slot: { readonly path: string; readonly branch: string }) => Effect.Effect<void, never, R> = () =>
+    Effect.void as Effect.Effect<void, never, R>,
+): Effect.Effect<{ readonly path: string; readonly branch: string }, WorktreeError, R> =>
   Effect.gen(function* () {
     const sha = yield* checkedSha(baseSha);
     if (!isSafeSlug(slug)) return yield* fail("unsafe-input", "unsafe-slug");
@@ -1000,6 +1031,7 @@ export const createWorktree = (
         if (at(yield* listWorktrees(paths, layout.realRoot, env), path) !== undefined) {
           return yield* fail("git-error", "path-registered");
         }
+        yield* beforeAdd({ path, branch });
         yield* addWithRollback(
           paths,
           layout.realRoot,
@@ -1037,6 +1069,19 @@ export const worktreeStatus = (
     const state = refState(yield* headsOf(layout.realRoot, env), name);
     if (state === "ambiguous") return yield* fail("unsupported", "branch-case-conflict");
     return state === "exact" ? "missing" : "branch-missing";
+  });
+
+/** Where the card worktree of `slug` lives (physical spelling) and the branch it would carry. */
+export const worktreeSlot = (
+  root: string,
+  slug: string,
+): Effect.Effect<{ readonly path: string; readonly branch: string }, WorktreeError> =>
+  Effect.gen(function* () {
+    if (!isSafeSlug(slug)) return yield* fail("unsafe-input", "unsafe-slug");
+    const branch = yield* checkedBranch(`${BRANCH_PREFIX}${slug}`);
+    const paths = makeResolver();
+    const path = yield* slugPath(paths, yield* layoutOf(paths, root), slug);
+    return { path, branch };
   });
 
 /**
@@ -1105,6 +1150,99 @@ export const reattach = (
     );
   });
 
+/**
+ * The admin dir (`<commonDir>/worktrees/<id>`) whose `gitdir` file names `<path>/.git`, or
+ * `null`. Read-only: it is how git itself links a worktree back to its repository.
+ */
+const adminDirOf = (commonDir: string, path: string) =>
+  Effect.promise(async () => {
+    const base = join(commonDir, "worktrees");
+    let ids: string[];
+    try {
+      ids = await readdir(base);
+    } catch {
+      return null;
+    }
+    const want = join(path, ".git");
+    for (const id of ids) {
+      try {
+        const gitdir = (await readFile(join(base, id, "gitdir"), "utf8")).trim();
+        if (gitdir === want || (await canonical(gitdir).catch(() => gitdir)) === want) return join(base, id);
+      } catch {
+        // Not a worktree admin dir.
+      }
+    }
+    return null;
+  });
+
+/**
+ * A removal killed mid-way may have deleted the worktree's own `.git` file, after which git
+ * lists the tree as prunable and `git -C <path>` would find the ROOT repository instead. The
+ * link is written back exactly as git writes it (`gitdir: <admin dir>`), never over a file.
+ */
+const relinkGitFile = (path: string, admin: string) =>
+  Effect.gen(function* () {
+    if (yield* exists(join(path, ".git"))) return;
+    yield* io(() => writeFile(join(path, ".git"), `gitdir: ${admin}\n`, { flag: "wx" }), "relink");
+    yield* Effect.logInfo("worktree relinked").pipe(Effect.annotateLogs({ reason: "git-file-restored" }));
+  });
+
+export type RestoreResult = "restored" | "unregistered" | "folder-gone";
+
+/**
+ * Recreate of a tree a removal stopped part-way through: the tracked files git already
+ * deleted are checked out again from the worktree's own index (`ls-files -d` |
+ * `checkout-index -u --stdin`), which never overwrites a file that is still there, so nothing
+ * the owner kept is lost. Ignored and untracked files a removal deleted stay gone. Every call
+ * names the worktree's admin dir and folder explicitly, so it can never touch the root.
+ * `unregistered`: git no longer lists it (re-attach instead); `folder-gone`: listed, no folder
+ * (re-attach with `add -f`).
+ */
+export const restoreWorktree = (
+  root: string,
+  path: string,
+  branch: string,
+): Effect.Effect<RestoreResult, WorktreeError> =>
+  Effect.gen(function* () {
+    const name = yield* checkedBranch(branch);
+    const layout = yield* layoutOf(makeResolver(), root);
+    return yield* singleFlight(
+      `root:${layout.realRoot}`,
+      Effect.gen(function* () {
+        const paths = makeResolver();
+        const checked = yield* checkedPath(paths, layout, path);
+        const here = at(yield* listWorktrees(paths, layout.realRoot, baseEnv()), checked);
+        if (here === undefined) return "unregistered" as const;
+        if (here.branch !== null && here.branch !== name) {
+          return yield* fail("unsafe-input", "path-branch-mismatch");
+        }
+        if (here.locked === LOCK_INITIALIZING) return yield* fail("git-error", "locked-initializing");
+        if (!(yield* isDirectory(checked))) return "folder-gone" as const;
+        const { env, ownerEnv, commonDir } = yield* safeEnv([layout.realRoot]);
+        const admin = yield* adminDirOf(commonDir, checked);
+        if (admin === null) return yield* fail("git-error", "admin-dir-missing");
+        yield* relinkGitFile(checked, admin);
+        const explicit = [`--git-dir=${admin}`, `--work-tree=${checked}`];
+        const head = (yield* runGit(layout.realRoot, [...explicit, "rev-parse", "--verify", "-q", "HEAD^{commit}"], env, {
+          readOnly: true,
+        }).pipe(Effect.catch(toWorktreeError))).trim();
+        if (!FULL_SHA.test(head)) return yield* fail("git-error", "no-head");
+        yield* checkoutAttributesSafe(layout.realRoot, head, ownerEnv);
+        const deleted = yield* runGit(layout.realRoot, [...explicit, "ls-files", "-d", "-z"], env, {
+          readOnly: true,
+          maxBuffer: TREE_SCAN_MAX_BUFFER,
+        }).pipe(Effect.catch(toWorktreeError));
+        if (deleted !== "") {
+          yield* runGit(layout.realRoot, [...explicit, "checkout-index", "-u", "-z", "--stdin"], env, {
+            timeoutMs: WORKTREE_ADD_TIMEOUT_MS,
+            input: Buffer.from(deleted, "utf8"),
+          }).pipe(Effect.catch(toWorktreeError));
+        }
+        return "restored" as const;
+      }),
+    );
+  });
+
 /** `git branch -d` after a removal: classified, never a failure (the folder is already gone). */
 const deleteMergedBranch = (realRoot: string, name: string, env: Env, known: readonly string[]) =>
   Effect.gen(function* () {
@@ -1123,6 +1261,35 @@ const deleteMergedBranch = (realRoot: string, name: string, env: Env, known: rea
   }).pipe(Effect.catch(() => Effect.succeed("error" as const)));
 
 /**
+ * Entries under `dir` (never following a symlink), up to `REMOVE_COUNT_MAX`; `null` when the
+ * cap or the time budget is reached first.
+ */
+const countEntries = async (dir: string): Promise<number | null> => {
+  const started = Date.now();
+  let n = 0;
+  const stack = [dir];
+  while (stack.length > 0) {
+    if (n >= REMOVE_COUNT_MAX || Date.now() - started > REMOVE_COUNT_BUDGET_MS) return null;
+    const next = stack.pop() as string;
+    let entries: Dirent[];
+    try {
+      entries = await readdir(next, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    n += entries.length;
+    for (const e of entries) if (e.isDirectory()) stack.push(join(next, e.name));
+  }
+  return n;
+};
+
+/** The removal timeout of a tree with `entries` entries (`null`: too many to count). */
+export const removalTimeoutMs = (entries: number | null): number =>
+  entries === null
+    ? WORKTREE_REMOVE_MAX_MS
+    : Math.min(WORKTREE_REMOVE_MAX_MS, WORKTREE_REMOVE_BASE_MS + entries * WORKTREE_REMOVE_PER_ENTRY_MS);
+
+/**
  * `git worktree remove [--force] <path>` (one `--force` at most, so a locked worktree is still
  * refused), then `git branch -d` when the owner asked. The path must be registered ON that
  * branch (or detached). A refusal is a result, not a failure; once the folder is gone the
@@ -1132,7 +1299,12 @@ export const removeWorktree = (
   root: string,
   path: string,
   branch: string,
-  opts: { readonly force: boolean; readonly deleteBranch: boolean },
+  opts: {
+    readonly force: boolean;
+    readonly deleteBranch: boolean;
+    /** Replaces the size-aware timeout (E2E only, to force a half-deleted tree). */
+    readonly timeoutMs?: number;
+  },
 ): Effect.Effect<RemoveWorktreeResult, WorktreeError> =>
   Effect.gen(function* () {
     const name = yield* checkedBranch(branch);
@@ -1149,6 +1321,17 @@ export const removeWorktree = (
         }
         // The dirty check git runs in the worktree reads that worktree's config too.
         const folder = yield* isDirectory(checked);
+        if (folder) {
+          // A retry after a removal killed mid-way: git refuses a tree whose `.git` is gone.
+          const common = (yield* runGit(
+            layout.realRoot,
+            ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            baseEnv(),
+            { readOnly: true },
+          ).pipe(Effect.catch(toWorktreeError))).trim();
+          const admin = yield* adminDirOf(common, checked);
+          if (admin !== null) yield* relinkGitFile(checked, admin);
+        }
         const { env, commonDir } = yield* safeEnv(
           folder ? [layout.realRoot, checked] : [layout.realRoot],
         );
@@ -1156,7 +1339,10 @@ export const removeWorktree = (
         const args = opts.force
           ? ["worktree", "remove", "--force", checked]
           : ["worktree", "remove", checked];
-        const refused = yield* runGit(layout.realRoot, args, env).pipe(
+        const timeoutMs =
+          opts.timeoutMs ??
+          removalTimeoutMs(folder ? yield* Effect.promise(() => countEntries(checked)) : 0);
+        const refused = yield* runGit(layout.realRoot, args, env, { timeoutMs }).pipe(
           Effect.as(null),
           Effect.catch((e) => {
             if (!isExit(e)) return toWorktreeError(e);

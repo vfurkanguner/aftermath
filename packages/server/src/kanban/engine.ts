@@ -40,11 +40,13 @@ import * as Settings from "../db/settings.js";
 import * as Worktrees from "../db/worktrees.js";
 import type { WorktreeRow } from "../db/worktrees.js";
 import {
+  branchPoint,
   createWorktree,
   ensureExcluded,
   pickSlug,
   reattach,
   repoFacts,
+  worktreeSlot,
   worktreeStatus,
 } from "../git/worktree.js";
 import { continuePrompt, firstPrompt } from "./prompt.js";
@@ -87,14 +89,18 @@ export const START_FAILURE_COPY: Partial<Record<WorktreeError["reason"], string>
   "branch-missing": "The card's branch no longer exists.",
   "branch-checked-out": "The card's branch is checked out in another worktree.",
   "unsafe-input": "The card's worktree record is not valid.",
-  unsupported: "This git version cannot run card worktrees safely.",
+  unsupported: "This repository or git version can't host card worktrees safely; create the worktree with your own git.",
   "stale-folder": "A folder is in the way of the card's worktree. Move it away, then press Recreate.",
+  "removal-failed":
+    "Removing the card's worktree did not finish, so it may be half-deleted. Retry the removal or press Recreate.",
 };
 const GENERIC_START_FAILURE = "The card's run could not start.";
 const MODEL_UNAVAILABLE = "The card's agent or model is not available.";
 const ATTACHMENT_FAILURE = "An image of the card could not be sent.";
 /** Shown (from memory) while a run's end could not be saved yet. */
 export const UNSAVED_END_MESSAGE = "The run ended, but its result could not be saved.";
+/** Shown (from memory) when the undo window closed but the run could not be queued or started. */
+export const WINDOW_FAILED_MESSAGE = "The run could not be started (database). Press Resume to try again.";
 /** `card_runs.error` of a run the owner stopped from the chat or the card. */
 const USER_INTERRUPT_REASON = "user";
 /** Tries of `pickSlug` + `setSlug` when another card took the slug in between. */
@@ -137,6 +143,12 @@ export interface StartInfo {
 export interface KanbanEngineShape {
   /** Runs `effect` under the project's card lock (every card mutation of that project). */
   readonly withProject: <A, E, R>(projectId: string, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+  /**
+   * Runs `effect` under the project's git lock: every create, re-attach and removal of that
+   * project's worktrees, so a create never races a removal and a card never gets two worktrees.
+   * Never taken while holding the project lock's long work: git runs here, not under the card lock.
+   */
+  readonly withGit: <A, E, R>(projectId: string, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
   /** Signals the project's board watchers (`ALL_PROJECTS`: every board). */
   readonly changed: (projectId: string) => Effect.Effect<void>;
   /** A subscription to board change signals (project ids, or `ALL_PROJECTS`). */
@@ -402,6 +414,166 @@ export const kanbanEngineLayer = Layer.effect(
         }),
       );
 
+    /**
+     * The card's create, under the git lock (so nothing else creates, re-attaches or removes
+     * one of this project's worktrees meanwhile). The row is read HERE, inside the lock: an
+     * earlier run of this card whose `worktree add` just finished has recorded its row by now,
+     * so a card never gets a second worktree. The row is written `creating` BEFORE the add
+     * (same critical section): a quit mid-checkout leaves a record that boot (or the next
+     * start) reconciles against `git worktree list`.
+     *
+     * `existing`: the card already has a row (handled outside the lock); `created`: made now.
+     */
+    type Made = { readonly existing: WorktreeRow; readonly created?: undefined } | { readonly created: WorktreeRow };
+    const createUnderLock = (card: CardRow, root: string, run: LiveRun): Effect.Effect<Made, WorktreeError> =>
+      withGit(
+        card.projectId,
+        Effect.gen(function* () {
+          // Cancelled while waiting for the lock: no worktree, no branch.
+          if (!stillStarting(run)) return yield* Effect.interrupt;
+          const existing = yield* Worktrees.byCard(card.id).pipe(withDb);
+          if (Option.isSome(existing)) {
+            const w = existing.value;
+            if (w.state !== "creating" && w.state !== "stale") return { existing: w } as const;
+            // An unfinished create (no create is in flight: they all hold this lock).
+            const settled = yield* settleUnfinished(root, w);
+            if (settled !== null) return { existing: settled } as const;
+          }
+          const facts = yield* repoFacts(root);
+          if (facts.headSha === null) return yield* Effect.fail(new WorktreeError({ reason: "no-commits" }));
+          const headSha = facts.headSha;
+          if (card.slug !== null) {
+            // The card's own slot from an earlier start whose row was lost: adopt the worktree
+            // (or its branch), never make `<slug>-2` beside it.
+            const own = yield* adoptOwnSlot(card, root, headSha, facts.headRef, facts.dirty);
+            if (own !== null) return { existing: own } as const;
+          }
+          const others = (yield* Cards.listByProject(card.projectId).pipe(withDb)).filter((c) => c.id !== card.id);
+          const taken = new Set(others.flatMap((c) => (c.slug === null ? [] : [c.slug])));
+          let slug: string | null = null;
+          for (let attempt = 0; attempt < SLUG_ATTEMPTS && slug === null; attempt += 1) {
+            const candidate = yield* pickSlug(root, card.slug ?? slugify(card.title), taken);
+            const set = yield* Cards.setSlug(card.id, candidate).pipe(
+              withDb,
+              Effect.as(true),
+              Effect.catchTag("SlugTaken", () => Effect.succeed(false)),
+              Effect.orDie,
+            );
+            if (set) slug = candidate;
+            else taken.add(candidate);
+          }
+          if (slug === null) return yield* Effect.fail(new WorktreeError({ reason: "slug-exhausted" }));
+          yield* ensureExcluded(facts.commonDir);
+          if (!stillStarting(run)) return yield* Effect.interrupt;
+          const id = randomUUID();
+          let recorded = false;
+          const record = (slot: { readonly path: string; readonly branch: string }) =>
+            Worktrees.insert({
+              id,
+              projectId: card.projectId,
+              cardId: card.id,
+              threadId: card.threadId,
+              path: slot.path,
+              branch: slot.branch,
+              baseRef: facts.headRef,
+              baseSha: headSha,
+              baseDirty: facts.dirty,
+              state: "creating",
+            }).pipe(
+              withDb,
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  recorded = true;
+                }),
+              ),
+              Effect.asVoid,
+            );
+          // Interruptible only inside the git call: an add that finished is always recorded
+          // `active`; an interrupted one (rolled back by the git layer) leaves its row `stale`
+          // for the next start or boot to reconcile; a failed one (rolled back) leaves nothing.
+          const row = yield* Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function* () {
+              const exit = yield* Effect.exit(restore(createWorktree(root, slug, headSha, record)));
+              if (Exit.isSuccess(exit)) {
+                yield* Worktrees.setState(id, "creating", "active").pipe(withDb);
+                return yield* Effect.fromOption(yield* Worktrees.get(id).pipe(withDb)).pipe(Effect.orDie);
+              }
+              if (recorded) {
+                if (Cause.hasInterruptsOnly(exit.cause)) {
+                  yield* Worktrees.setState(id, "creating", "stale").pipe(withDb);
+                } else {
+                  yield* Worktrees.deleteCreating(id).pipe(withDb);
+                }
+              }
+              return yield* Effect.failCause(exit.cause);
+            }),
+          );
+          missing.delete(card.id);
+          yield* logWorktree("created");
+          return { created: row } as const;
+        }),
+      );
+
+    /**
+     * A `creating` or `stale` row with no create in flight (called under the git lock): the
+     * worktree is adopted when git really lists it at its path on its branch; a row whose
+     * branch and folder never came to be is dropped (`null`: create afresh, same slug);
+     * otherwise the row is `stale` (its own branch is re-attached; a folder in the way is
+     * surfaced, never reused).
+     */
+    const settleUnfinished = (root: string, w: WorktreeRow) =>
+      Effect.gen(function* () {
+        const status = yield* worktreeStatus(root, w.path, w.branch);
+        if (status === "active") {
+          yield* Worktrees.markActive(w.id).pipe(withDb);
+          yield* logWorktree("adopted");
+          return { ...w, state: "active" } as WorktreeRow;
+        }
+        if (status === "branch-missing" && !(yield* pathExists(w.path))) {
+          yield* Worktrees.deleteCreating(w.id).pipe(withDb);
+          return null;
+        }
+        if (w.state === "creating") yield* Worktrees.setState(w.id, "creating", "stale").pipe(withDb);
+        if (status === "locked-initializing") {
+          if (w.cardId !== null) missing.set(w.cardId, "missing");
+          return yield* Effect.fail(new WorktreeError({ reason: "git-error" }));
+        }
+        return { ...w, state: "stale" } as WorktreeRow;
+      });
+
+    /**
+     * A card with a slug but no row (a row lost before this fix, or a failed insert): its own
+     * `aftermath/<slug>` at its own path is recorded rather than doubled. `null`: the slot is
+     * free (no branch), so the normal slug pick runs.
+     */
+    const adoptOwnSlot = (card: CardRow, root: string, headSha: string, headRef: string | null, dirty: boolean) =>
+      Effect.gen(function* () {
+        if (card.slug === null) return null;
+        const slot = yield* worktreeSlot(root, card.slug);
+        const status = yield* worktreeStatus(root, slot.path, slot.branch);
+        if (status === "branch-missing") return null;
+        if (status === "locked-initializing") {
+          missing.set(card.id, "missing");
+          return yield* Effect.fail(new WorktreeError({ reason: "git-error" }));
+        }
+        const baseSha =
+          status === "active" ? yield* branchPoint(slot.path, headSha).pipe(Effect.catch(() => Effect.succeed(headSha))) : headSha;
+        const row = yield* Worktrees.insert({
+          id: randomUUID(),
+          projectId: card.projectId,
+          cardId: card.id,
+          threadId: card.threadId,
+          path: slot.path,
+          branch: slot.branch,
+          baseRef: headRef,
+          baseSha,
+          baseDirty: dirty,
+          state: status === "active" ? "active" : "stale",
+        }).pipe(withDb);
+        yield* logWorktree(status === "active" ? "adopted" : "recorded-stale");
+        return row;
+      });
+
     /** The card's worktree, created (first start) or re-attached (after a removal). */
     const ensureWorktree = (
       card: CardRow,
@@ -409,56 +581,16 @@ export const kanbanEngineLayer = Layer.effect(
       run: LiveRun,
     ): Effect.Effect<WorktreeRow, WorktreeError> =>
       Effect.gen(function* () {
-        const existing = yield* Worktrees.byCard(card.id).pipe(withDb);
-        if (Option.isNone(existing)) {
-          // Slug picking and the create are atomic per project: two first starts never race
-          // for one slug, and the exclude line is in place before every create.
-          return yield* withGit(
-            card.projectId,
-            Effect.gen(function* () {
-              // Cancelled while waiting for the lock: no worktree, no branch.
-              if (!stillStarting(run)) return yield* Effect.interrupt;
-              const facts = yield* repoFacts(root);
-              if (facts.headSha === null) return yield* Effect.fail(new WorktreeError({ reason: "no-commits" }));
-              const others = (yield* Cards.listByProject(card.projectId).pipe(withDb)).filter((c) => c.id !== card.id);
-              const taken = new Set(others.flatMap((c) => (c.slug === null ? [] : [c.slug])));
-              let slug: string | null = null;
-              for (let attempt = 0; attempt < SLUG_ATTEMPTS && slug === null; attempt += 1) {
-                const candidate = yield* pickSlug(root, card.slug ?? slugify(card.title), taken);
-                const set = yield* Cards.setSlug(card.id, candidate).pipe(
-                  withDb,
-                  Effect.as(true),
-                  Effect.catchTag("SlugTaken", () => Effect.succeed(false)),
-                  Effect.orDie,
-                );
-                if (set) slug = candidate;
-                else taken.add(candidate);
-              }
-              if (slug === null) return yield* Effect.fail(new WorktreeError({ reason: "slug-exhausted" }));
-              yield* ensureExcluded(facts.commonDir);
-              if (!stillStarting(run)) return yield* Effect.interrupt;
-              const created = yield* createWorktree(root, slug, facts.headSha);
-              const row = yield* Worktrees.insert({
-                id: randomUUID(),
-                projectId: card.projectId,
-                cardId: card.id,
-                threadId: card.threadId,
-                path: created.path,
-                branch: created.branch,
-                baseRef: facts.headRef,
-                baseSha: facts.headSha,
-                baseDirty: facts.dirty,
-              }).pipe(withDb);
-              missing.delete(card.id);
-              yield* logWorktree("created");
-              return row;
-            }),
-          );
+        const made = yield* createUnderLock(card, root, run);
+        if (made.created !== undefined) return made.created;
+        const w = made.existing;
+        // A removal that stopped part-way (or is still running): never a run on that tree.
+        if (w.state === "removal-failed" || w.state === "removing") {
+          return yield* Effect.fail(new WorktreeError({ reason: "removal-failed" }));
         }
-        const w = existing.value;
         const status = yield* worktreeStatus(root, w.path, w.branch);
         if (status === "active") {
-          if (w.state === "removed") yield* Worktrees.markActive(w.id).pipe(withDb);
+          if (w.state !== "active") yield* Worktrees.markActive(w.id).pipe(withDb);
           missing.delete(card.id);
           return w;
         }
@@ -471,9 +603,10 @@ export const kanbanEngineLayer = Layer.effect(
           missing.set(card.id, "branch-missing");
           return yield* Effect.fail(new WorktreeError({ reason: "branch-missing" }));
         }
-        // The folder is gone. After the owner's "Remove worktree" it is re-attached to its
-        // own branch (never a second branch); gone otherwise, the owner presses Recreate.
-        if (w.state !== "removed") {
+        // The folder is gone. After the owner's "Remove worktree" (or an unfinished create) it
+        // is re-attached to its own branch (never a second branch); gone otherwise, the owner
+        // presses Recreate.
+        if (w.state !== "removed" && w.state !== "stale") {
           missing.set(card.id, "missing");
           return yield* Effect.fail(
             new WorktreeError({ reason: (yield* pathExists(w.path)) ? "stale-folder" : "worktree-missing" }),
@@ -669,7 +802,32 @@ export const kanbanEngineLayer = Layer.effect(
         run.phase = "queued";
         run.reserved = false;
         yield* logRun(run.id, "queued");
-      });
+      }).pipe(
+        // The DB refused: the run must never stay in `window` (a reserved one would hold a slot
+        // forever, an unreserved one would show Queued forever). It is forgotten (the slot is
+        // freed) and the card shows `failed` from memory; the row is closed best effort (a row
+        // left `pending` is interrupted by the next boot).
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.failCause(cause)
+            : Effect.gen(function* () {
+                const run = runs.get(runId);
+                if (run === undefined) return;
+                yield* forget(run);
+                unsaved.set(run.cardId, WINDOW_FAILED_MESSAGE);
+                yield* log(`card run ${run.id} window close not saved (database)`);
+                yield* CardRuns.setState(run.id, ["pending", "queued"], "failed", {
+                  error: WINDOW_FAILED_MESSAGE,
+                  endedAt: now(),
+                }).pipe(
+                  withDb,
+                  Effect.andThen(Cards.setAttention(run.cardId, "failed", WINDOW_FAILED_MESSAGE).pipe(withDb)),
+                  Effect.andThen(Effect.sync(() => unsaved.delete(run.cardId))),
+                  Effect.catchCause(() => Effect.void),
+                );
+              }),
+        ),
+      );
 
     const forkUndo = (run: LiveRun) =>
       Effect.gen(function* () {
@@ -777,6 +935,11 @@ export const kanbanEngineLayer = Layer.effect(
                   yield* forget(live);
                   if (cancelled) yield* logRun(live.id, "cancelled");
                 }
+              } else if (confirmInterrupt && card.threadId !== null && hub.status(card.threadId) !== "idle") {
+                // The badge said running / needs approval because of the owner's own turn (no
+                // run): the confirmed "Stop the agent?" stops that turn too.
+                yield* chat.interruptTurn(card.threadId);
+                yield* log(`card ${card.id} owner turn stopped`);
               }
               yield* placeCard(card, toColumn, toIndex).pipe(withDb);
               if (card.attention !== null) yield* Cards.setAttention(card.id, null, null).pipe(withDb);
@@ -1088,6 +1251,7 @@ export const kanbanEngineLayer = Layer.effect(
 
     return KanbanEngine.of({
       withProject,
+      withGit,
       changed,
       subscribe: PubSub.subscribe(signals),
       liveRunOf,

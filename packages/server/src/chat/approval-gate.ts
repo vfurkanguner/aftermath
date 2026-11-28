@@ -10,7 +10,7 @@ import {
 import { Context, Deferred, Effect, Layer, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import * as Threads from "../db/threads.js";
-import { isInsideDir, physicalPath } from "../fs/physical-path.js";
+import { isInsideDir, isInsideExcluded, physicalPath } from "../fs/physical-path.js";
 import { excludedFor, workdirFor } from "../workdir.js";
 import { ThreadHub } from "./hub.js";
 
@@ -67,7 +67,7 @@ const resolveOutside = (
 ): Option.Option<string> => {
   const realCwd = physicalPath(cwd);
   const outside = (real: string) =>
-    !isInsideDir(realCwd, real) || excluded.some((dir) => isInsideDir(dir, real));
+    !isInsideDir(realCwd, real) || excluded.some((dir) => isInsideExcluded(dir, real));
   const raw = isAbsolute(target) ? target : `${cwd}${sep}${target}`;
   const kernel = physicalPath(raw);
   if (outside(kernel)) return Option.some(kernel);

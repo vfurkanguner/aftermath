@@ -24,8 +24,8 @@ export interface Workdir {
   readonly path: string;
   readonly kind: "root" | "worktree";
   readonly branch?: string;
-  /** A worktree's row state: `removed` (or being removed) means no turn may run there. */
-  readonly state?: "active" | "removed";
+  /** A worktree's row state: anything but `active` means no turn or terminal may use it. */
+  readonly state?: Worktrees.WorktreeRowState;
 }
 
 /**

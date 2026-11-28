@@ -19,7 +19,7 @@ import { SqlClient } from "effect/sql";
 import { MAX_GRANTS, PARTIAL_DIR } from "../config.js";
 import * as Attachments from "../db/attachments.js";
 import * as Threads from "../db/threads.js";
-import { isInsideDir, physicalPath } from "../fs/physical-path.js";
+import { isInsideDir, isInsideExcluded, physicalPath } from "../fs/physical-path.js";
 import { excludedFor, workdirFor } from "../workdir.js";
 import { AttachmentStore } from "./attachment-store.js";
 import { SNIFF_BYTES, sniffHead } from "./sniff.js";
@@ -85,7 +85,7 @@ export const provenAt = (
   }
   if (canon !== realPath) return "outside-roots";
   if (!confinement.roots.some((root) => isInsideDir(root, canon))) return "outside-roots";
-  if (confinement.excluded.some((dir) => isInsideDir(dir, canon))) return "outside-roots";
+  if (confinement.excluded.some((dir) => isInsideExcluded(dir, canon))) return "outside-roots";
   let there;
   try {
     there = statSync(canon);
@@ -281,7 +281,7 @@ export const mediaGrantsLayer = Layer.effect(
         }
         if (
           !roots.some((root) => isInsideDir(root, realPath)) ||
-          excluded.some((dir) => isInsideDir(dir, realPath))
+          excluded.some((dir) => isInsideExcluded(dir, realPath))
         ) {
           return yield* unavailable("outside-roots");
         }

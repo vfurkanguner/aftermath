@@ -84,10 +84,19 @@ export const CardBadge = Schema.Literals([
 export type CardBadge = typeof CardBadge.Type;
 
 /**
- * `missing`: the worktree folder is gone but its branch exists (Recreate is offered).
- * `branch-missing`: the card's branch is gone, so the worktree cannot be recreated.
+ * `missing`: the worktree folder is gone (or a create never finished) but its branch exists
+ * (Recreate is offered). `branch-missing`: the card's branch is gone, so the worktree cannot be
+ * recreated. `removal-failed`: a removal stopped part-way and the tree may be half-deleted: no
+ * run starts there; the owner retries the removal or presses Recreate.
  */
-export const WorktreeState = Schema.Literals(["none", "active", "missing", "removed", "branch-missing"]);
+export const WorktreeState = Schema.Literals([
+  "none",
+  "active",
+  "missing",
+  "removed",
+  "branch-missing",
+  "removal-failed",
+]);
 export type WorktreeState = typeof WorktreeState.Type;
 
 export const BoardCard = Schema.Struct({
@@ -192,6 +201,20 @@ export const RemoveWorktreeResult = Schema.Struct({
 });
 export type RemoveWorktreeResult = typeof RemoveWorktreeResult.Type;
 
+/**
+ * A card worktree whose card was deleted (the delete keeps it). `removal-failed`: an earlier
+ * removal stopped part-way. Its folder and branch stay until the owner removes them here.
+ */
+export const OrphanWorktree = Schema.Struct({
+  id: Schema.String,
+  branch: Schema.String,
+  path: Schema.String,
+  threadId: Schema.NullOr(Schema.String),
+  state: Schema.Literals(["active", "missing", "removal-failed"]),
+  createdAt: Schema.String,
+});
+export type OrphanWorktree = typeof OrphanWorktree.Type;
+
 export const BoardSettings = Schema.Struct({ maxRunning: Schema.Int });
 export type BoardSettings = typeof BoardSettings.Type;
 
@@ -250,6 +273,8 @@ export class WorktreeError extends Schema.TaggedError<WorktreeError>()("Worktree
      * removal). It is never reused or deleted: the owner moves it away, then presses Recreate.
      */
     "stale-folder",
+    /** A removal stopped part-way: the tree may be half-deleted, so nothing runs there. */
+    "removal-failed",
   ]),
 }) {}
 
@@ -350,6 +375,21 @@ export const BoardRpcs = RpcGroup.make(
     payload: { cardId: Schema.String },
     success: CardDetail,
     error: Schema.Union([CardNotFound, WorktreeError, DbError]),
+  }),
+  /** Worktrees of the project's deleted cards that are still on disk, oldest first. */
+  Rpc.make("ListOrphanWorktrees", {
+    payload: { projectId: Schema.String },
+    success: Schema.Array(OrphanWorktree),
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /**
+   * The same guarded removal as `RemoveWorktree`, for an orphaned worktree: `force` only after
+   * the owner confirmed discarding its changes, the branch deleted (`-d`) only when asked.
+   */
+  Rpc.make("RemoveOrphanWorktree", {
+    payload: { worktreeId: Schema.String, force: Schema.Boolean, deleteBranch: Schema.Boolean },
+    success: RemoveWorktreeResult,
+    error: Schema.Union([NotFound, WorktreeError, DbError]),
   }),
   /** Refuses with `CardBusy` while starting, queued or running. Never touches the thread or worktree. */
   Rpc.make("DeleteCard", {

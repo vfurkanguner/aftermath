@@ -40,6 +40,9 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
       RemoveWorktree: (payload) => board.removeWorktree(payload).pipe(dbBoundary("RemoveWorktree")),
       RecreateWorktree: ({ cardId }) => board.recreateWorktree(cardId).pipe(dbBoundary("RecreateWorktree")),
       DeleteCard: ({ cardId }) => board.remove(cardId).pipe(dbBoundary("DeleteCard")),
+      ListOrphanWorktrees: ({ projectId }) =>
+        board.listOrphans(projectId).pipe(dbBoundary("ListOrphanWorktrees")),
+      RemoveOrphanWorktree: (payload) => board.removeOrphan(payload).pipe(dbBoundary("RemoveOrphanWorktree")),
       GetBoardSettings: () => Effect.sync(() => ({ maxRunning: engine.maxRunning() })),
       SetBoardSettings: ({ maxRunning }) =>
         engine.setMaxRunning(maxRunning).pipe(

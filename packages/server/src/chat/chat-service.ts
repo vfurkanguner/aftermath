@@ -327,7 +327,7 @@ export const chatServiceLayer = Layer.effect(
         if (Option.isNone(workdir)) return failed(projectMissingMessage(project.path));
         const cwd = workdir.value.path;
         // A removed (or being removed) worktree is gone for the agent, whatever the disk says.
-        const removed = workdir.value.kind === "worktree" && workdir.value.state === "removed";
+        const removed = workdir.value.kind === "worktree" && workdir.value.state !== "active";
         if (removed || !(yield* folderExists(cwd))) {
           return failed(
             removed
