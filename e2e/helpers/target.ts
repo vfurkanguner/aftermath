@@ -29,8 +29,28 @@ export const PROBE_DIR = join(repoRoot, "e2e/.packaged");
 export const PROBE_APP = join(PROBE_DIR, "Aftermath-probe.app");
 /** The probe's executable, as the bundle names it. */
 export const PROBE_BINARY = join(PROBE_APP, "Contents/MacOS/Aftermath");
-/** Loaded with `-r` into the probe only: the harness hides the window (test instrumentation, not an app switch). */
+/** The harness's window hider (test instrumentation, not an app switch); the probe loads it. */
 export const HIDE_WINDOW_PRELOAD = join(here, "hide-window.cjs");
+/**
+ * Written only by the hiding proof (`e2e/helpers/probe-proof.ts`): the probe asar sha256 for which
+ * a guarded launch showed the window hidden (not visible, no on-screen window of the pid).
+ */
+export const PROBE_HIDING_PROOF = join(PROBE_DIR, "hiding-proof.json");
+export const PROBE_UNPROVEN =
+  "packaged target refused: the probe's window hiding is not proven for this probe (E2E windows are never visible); run the hiding proof first";
+
+export type HidingProof = { probeAsarSha256: string; provenAt: string; visible: boolean; onscreen: number; requested: number };
+
+/** The proof on disk when it is a passing proof for the probe as it is now, else undefined. */
+export function probeHidingProof(): HidingProof | undefined {
+  try {
+    const proof = JSON.parse(readFileSync(PROBE_HIDING_PROOF, "utf8")) as HidingProof;
+    const ok = proof.visible === false && proof.onscreen === 0 && proof.requested > 0;
+    return ok && proof.probeAsarSha256 === sha256File(join(PROBE_APP, ASAR_REL)) ? proof : undefined;
+  } catch {
+    return undefined;
+  }
+}
 /** Where macOS puts a packaged app's data below `HOME`. */
 export const PACKAGED_DATA_SUBPATH = join("Library", "Application Support", "Aftermath");
 
@@ -53,13 +73,16 @@ export const stockElectron = (): string =>
 
 export type AppEntry = { executablePath: string; args: string[] };
 
-export function appEntry(): AppEntry {
-  switch (target()) {
+/** `t` defaults to the run's target; a spec may drive another one (phase 8 drives the probe from any run). */
+export function appEntry(t: Target = target()): AppEntry {
+  switch (t) {
     case "payload":
       return { executablePath: stockElectron(), args: [SHIPPED_ASAR] };
     case "dev":
       return { executablePath: stockElectron(), args: [join(repoRoot, "apps/desktop/dist/main.js")] };
     case "packaged":
+      // The owner's rule is absolute: no packaged launch until hiding is proven for this probe.
+      if (probeHidingProof() === undefined) throw new Error(PROBE_UNPROVEN);
       return { executablePath: PROBE_BINARY, args: ["-r", HIDE_WINDOW_PRELOAD] };
   }
 }
@@ -68,8 +91,8 @@ export function appEntry(): AppEntry {
  * The `file:` URL of the page the app loads. Shipped targets load it from inside the asar;
  * `dev` loads the workspace build.
  */
-export function webIndexUrl(): string {
-  if (target() === "dev") return pathToFileURL(join(WEB_DIST, "index.html")).href;
+export function webIndexUrl(t: Target = target()): string {
+  if (t === "dev") return pathToFileURL(join(WEB_DIST, "index.html")).href;
   return pathToFileURL(join(SHIPPED_ASAR, "apps/web/dist/index.html")).href;
 }
 

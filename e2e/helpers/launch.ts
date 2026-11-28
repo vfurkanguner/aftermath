@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { _electron, type ElectronApplication, type Page } from "@playwright/test";
-import { appEntry, PACKAGED_DATA_SUBPATH, stockElectron, target } from "./target";
+import { appEntry, PACKAGED_DATA_SUBPATH, stockElectron, target, type Target } from "./target";
 
 export { appEntry } from "./target";
 
@@ -64,15 +64,18 @@ export const removeTempRoot = (root: string): void => {
 
 export async function launchApp(
   env: Record<string, string> = {},
-  opts: { dataDir?: string } = {},
+  opts: { dataDir?: string; target?: Target } = {},
   hooks: LaunchHooks = {},
 ): Promise<Launched> {
-  const packaged = target() === "packaged";
+  // `opts.target` drives another app than the run's (phase 8 launches the probe from any run).
+  const launchTarget = opts.target ?? target();
+  const packaged = launchTarget === "packaged";
+  // First: a refused target (the packaged guard) must throw before anything is created.
+  const entry = appEntry(launchTarget);
   const temp = opts.dataDir ? undefined : packaged ? makeTempHome() : makeTempRoot();
   const dataDir = opts.dataDir ?? temp!.dataDir;
   // The packaged app ignores AFTERMATH_DATA_DIR: its data lives below HOME.
   const location: Record<string, string> = packaged ? { HOME: homeOfDataDir(dataDir) } : { AFTERMATH_DATA_DIR: dataDir };
-  const entry = appEntry();
   const removeTemp = () => {
     if (temp) removeTempRoot(temp.root);
   };
