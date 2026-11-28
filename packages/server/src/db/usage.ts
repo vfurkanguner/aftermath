@@ -1,4 +1,5 @@
 import {
+  AccountKind,
   AgentId,
   DEFAULT_CLAUDE_ACCOUNT_ID,
   type AgentId as AgentIdType,
@@ -110,6 +111,16 @@ const byCostThenTokens =
     return ka < kb ? -1 : ka > kb ? 1 : 0;
   };
 
+/**
+ * The account filter as a SQL fragment plus its params, in the order the fragment's `?` appear.
+ * Two variants, never `(? IS NULL OR ...)`: the unfiltered text is exactly the phase-5b statement
+ * (`usage_turns_at`), the filtered one adds an equality that selects the account-leading index.
+ */
+const accountFilter = (accountId: string | undefined, column = "u.account_id") =>
+  accountId === undefined
+    ? { sql: "", params: [] as ReadonlyArray<string> }
+    : { sql: ` AND ${column} = ?`, params: [accountId] as ReadonlyArray<string> };
+
 /** [start, end) of `range` in `w`. */
 export const rangeBounds = (w: UsageWindows, range: UsageRange): readonly [number, number] => {
   switch (range) {
@@ -123,18 +134,20 @@ export const rangeBounds = (w: UsageWindows, range: UsageRange): readonly [numbe
 };
 
 /** The three tiles in one statement over the widest range. */
-export const tiles = (w: UsageWindows) =>
+export const tiles = (w: UsageWindows, accountId?: string) =>
   Effect.gen(function* () {
+    const acct = accountFilter(accountId);
     const rows = yield* query(
       `SELECT ${totalsColumns("d_", "u.at_ms >= ?")}, ${totalsColumns("w_", "u.at_ms >= ?")},
         ${totalsColumns("m_")}
-      FROM usage_turns u WHERE u.at_ms >= ? AND u.at_ms < ?`,
+      FROM usage_turns u WHERE u.at_ms >= ? AND u.at_ms < ?${acct.sql}`,
       [
         // Each `?` in `totalsColumns` appears in its 7 columns, in order.
         ...Array<number>(TOTAL_KEYS.length).fill(w.todayStart),
         ...Array<number>(TOTAL_KEYS.length).fill(w.last7Start),
         w.last30Start,
         w.endMs,
+        ...acct.params,
       ],
     );
     const row = rows[0] ?? {};
@@ -142,14 +155,15 @@ export const tiles = (w: UsageWindows) =>
   }).pipe(Effect.orDie);
 
 /** One entry per day of `w`, oldest first; a day without usage has zero totals. */
-export const daily = (w: UsageWindows) =>
+export const daily = (w: UsageWindows, accountId?: string) =>
   Effect.gen(function* () {
+    const acct = accountFilter(accountId);
     const values = w.days.map(() => "(?, ?, ?)").join(", ");
-    const params = w.days.flatMap((d) => [d.day, d.startMs, d.endMs]);
+    const params = [...w.days.flatMap((d) => [d.day, d.startMs, d.endMs]), ...acct.params];
     const rows = yield* query(
       `WITH days(day, s, e) AS (VALUES ${values})
       SELECT d.day AS day, ${totalsColumns("")}
-      FROM days d LEFT JOIN usage_turns u ON u.at_ms >= d.s AND u.at_ms < d.e
+      FROM days d LEFT JOIN usage_turns u ON u.at_ms >= d.s AND u.at_ms < d.e${acct.sql}
       GROUP BY d.day ORDER BY MIN(d.s)`,
       params,
     );
@@ -157,30 +171,32 @@ export const daily = (w: UsageWindows) =>
     return rows.map((row) => ({ day: String(row.day), totals: readTotals(row) }));
   }).pipe(Effect.orDie);
 
-export const byProject = (start: number, end: number) =>
+export const byProject = (start: number, end: number, accountId?: string) =>
   Effect.gen(function* () {
+    const acct = accountFilter(accountId);
     const rows = yield* query(
       `SELECT g.*, p.name AS name FROM (
         SELECT u.project_id AS projectId, ${totalsColumns("")}
-        FROM usage_turns u WHERE u.at_ms >= ? AND u.at_ms < ?
+        FROM usage_turns u WHERE u.at_ms >= ? AND u.at_ms < ?${acct.sql}
         GROUP BY u.project_id) g
       JOIN projects p ON p.id = g.projectId`,
-      [start, end],
+      [start, end, ...acct.params],
     );
     return rows
       .map((row) => ({ projectId: String(row.projectId), name: String(row.name), totals: readTotals(row) }))
       .sort(byCostThenTokens((r) => r.name || r.projectId));
   }).pipe(Effect.orDie);
 
-export const byModel = (start: number, end: number) =>
+export const byModel = (start: number, end: number, accountId?: string) =>
   Effect.gen(function* () {
+    const acct = accountFilter(accountId);
     const rows = yield* query(
       // The turn id comes from the turn's own row (a primary-key lookup per model row).
       `SELECT u.agent AS agent, u.model AS model, ${totalsColumns("", "1", "t.turn_id")}
       FROM usage_models u JOIN usage_turns t ON t.thread_id = u.thread_id AND t.seq = u.seq
-      WHERE u.at_ms >= ? AND u.at_ms < ?
+      WHERE u.at_ms >= ? AND u.at_ms < ?${acct.sql}
       GROUP BY u.agent, u.model`,
-      [start, end],
+      [start, end, ...acct.params],
     );
     // A row of an agent id this build does not know (stored by another version) is left out:
     // one odd row must never fail the whole summary.
@@ -194,19 +210,20 @@ export const byModel = (start: number, end: number) =>
   }).pipe(Effect.orDie);
 
 /** The `limit` costliest threads; titles and names are joined after the LIMIT. */
-export const topThreads = (start: number, end: number, limit: number) =>
+export const topThreads = (start: number, end: number, limit: number, accountId?: string) =>
   Effect.gen(function* () {
+    const acct = accountFilter(accountId);
     const rows = yield* query(
       `SELECT g.*, t.title AS title, t.project_id AS projectId, p.name AS projectName FROM (
         SELECT u.thread_id AS threadId, ${totalsColumns("")}
-        FROM usage_turns u WHERE u.at_ms >= ? AND u.at_ms < ?
+        FROM usage_turns u WHERE u.at_ms >= ? AND u.at_ms < ?${acct.sql}
         GROUP BY u.thread_id
         ORDER BY COALESCE(SUM(u.cost_usd), 0) DESC, SUM(u.input_tokens) + SUM(u.output_tokens) DESC,
           u.thread_id ASC
         LIMIT ?) g
       JOIN threads t ON t.id = g.threadId
       JOIN projects p ON p.id = t.project_id`,
-      [start, end, limit],
+      [start, end, ...acct.params, limit],
     );
     return rows
       .map((row) => ({
@@ -217,6 +234,43 @@ export const topThreads = (start: number, end: number, limit: number) =>
         totals: readTotals(row),
       }))
       .sort(byCostThenTokens((r) => r.threadId));
+  }).pipe(Effect.orDie);
+
+const decodeAccountKind = Schema.decodeUnknownOption(AccountKind);
+
+/**
+ * One grouped read over `usage_turns` (turns are counted once: the totals count distinct turn
+ * ids, so a multi-model turn, which has several `usage_models` rows, cannot be counted twice),
+ * joined to `accounts` for name, kind and removed. A removed account keeps its row here, flagged.
+ * Never filtered: the breakdown is how accounts compare, whichever one the rest is filtered to.
+ */
+export const byAccount = (start: number, end: number) =>
+  Effect.gen(function* () {
+    const rows = yield* query(
+      `SELECT g.*, a.name AS name, a.kind AS kind, a.removed_at IS NOT NULL AS removed FROM (
+        SELECT u.account_id AS accountId, ${totalsColumns("")}
+        FROM usage_turns u WHERE u.at_ms >= ? AND u.at_ms < ?
+        GROUP BY u.account_id) g
+      JOIN accounts a ON a.id = g.accountId`,
+      [start, end],
+    );
+    // A kind this build does not know (stored by another version) is left out, like an unknown agent.
+    return rows
+      .flatMap((row) =>
+        Option.match(decodeAccountKind(row.kind), {
+          onNone: () => [],
+          onSome: (kind) => [
+            {
+              accountId: String(row.accountId),
+              name: String(row.name),
+              kind,
+              removed: num(row.removed) !== 0,
+              totals: readTotals(row),
+            },
+          ],
+        }),
+      )
+      .sort(byCostThenTokens((r) => r.name || r.accountId));
   }).pipe(Effect.orDie);
 
 const decodeSnapshot = Schema.decodeUnknownOption(Schema.fromJsonString(UsageSnapshot));
@@ -256,26 +310,37 @@ const RATE_LIMIT_EXPIRED = `(CASE WHEN "window" = '${UNKNOWN_WINDOW}' AND status
 const OBSERVED_REFRESH_MS = 60_000;
 
 const RATE_ROW = `SELECT status, used_pct AS usedPct, resets_at AS resetsAt, observed_at AS observedAt
-  FROM rate_limits WHERE agent = ? AND "window" = ?`;
+  FROM rate_limits WHERE account_id = ? AND "window" = ?`;
+
+/** The account a thread runs under; the default account for a thread this read cannot find. */
+const ACCOUNT_OF_THREAD = `SELECT account_id AS accountId FROM threads WHERE id = ?`;
 
 /**
- * Stores an observation. A known `resets_at` is never overwritten with NULL (an observation may
+ * Stores an observation, for the account of `threadId` (one indexed read in the same
+ * transaction; the default account when none is given or found). A known `resets_at` is never overwritten with NULL (an observation may
  * omit it). A known `used_pct` is kept only for the same window: same status, no new reset
  * time, and a stored reset time that has not passed; otherwise it becomes NULL, so a status
  * change never reads "Allowed · 100% used". True when the stored status, percent or reset time
  * changed, the row expired, or `observed_at` moved by `OBSERVED_REFRESH_MS` or more. Also drops
  * expired windows.
  */
-export const upsertRateLimit = (agent: AgentIdType, signal: RateLimitSignal, observedAt: string) =>
+export const upsertRateLimit = (
+  agent: AgentIdType,
+  signal: RateLimitSignal,
+  observedAt: string,
+  threadId?: string,
+) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     return yield* sql.withTransaction(
       Effect.gen(function* () {
-        const before = yield* query(RATE_ROW, [agent, signal.window]);
+        const owner = threadId === undefined ? [] : yield* query(ACCOUNT_OF_THREAD, [threadId]);
+        const accountId = typeof owner[0]?.accountId === "string" ? owner[0].accountId : DEFAULT_CLAUDE_ACCOUNT_ID;
+        const before = yield* query(RATE_ROW, [accountId, signal.window]);
         yield* query(
-          `INSERT INTO rate_limits (agent, "window", status, used_pct, resets_at, observed_at)
-          VALUES (?, ?, ?, ?, ?, ?)
-          ON CONFLICT(agent, "window") DO UPDATE SET status = excluded.status,
+          `INSERT INTO rate_limits (account_id, agent, "window", status, used_pct, resets_at, observed_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(account_id, "window") DO UPDATE SET status = excluded.status,
             used_pct = CASE
               WHEN excluded.used_pct IS NOT NULL THEN excluded.used_pct
               WHEN excluded.status = rate_limits.status
@@ -284,12 +349,13 @@ export const upsertRateLimit = (agent: AgentIdType, signal: RateLimitSignal, obs
                 THEN rate_limits.used_pct
             END,
             resets_at = COALESCE(excluded.resets_at, rate_limits.resets_at),
+            agent = excluded.agent,
             observed_at = excluded.observed_at`,
           // `null` binds as SQL NULL.
-          [agent, signal.window, signal.status, signal.usedPct, signal.resetsAt, observedAt],
+          [accountId, agent, signal.window, signal.status, signal.usedPct, signal.resetsAt, observedAt],
         );
         yield* query(`DELETE FROM rate_limits WHERE ${RATE_LIMIT_EXPIRED}`, []);
-        const after = yield* query(RATE_ROW, [agent, signal.window]);
+        const after = yield* query(RATE_ROW, [accountId, signal.window]);
         const old = before[0];
         const now = after[0];
         if (old === undefined || now === undefined) return old !== now;
@@ -309,13 +375,14 @@ const decodeRateLimit = Schema.decodeUnknownOption(RateLimitStatus);
  * Unexpired windows. A row whose stored status this build does not know reads as `unknown`; a
  * row that still does not decode (an unknown agent id) is left out. Never fails on a row.
  */
-export const rateLimits = () =>
+export const rateLimits = (accountId?: string) =>
   Effect.gen(function* () {
+    const acct = accountFilter(accountId, "account_id");
     const rows = yield* query(
-      `SELECT agent, '${DEFAULT_CLAUDE_ACCOUNT_ID}' AS accountId, "window" AS window, status,
+      `SELECT agent, account_id AS accountId, "window" AS window, status,
         used_pct AS usedPct, resets_at AS resetsAt, observed_at AS observedAt
-      FROM rate_limits WHERE NOT (${RATE_LIMIT_EXPIRED}) ORDER BY agent, "window"`,
-      [],
+      FROM rate_limits WHERE NOT (${RATE_LIMIT_EXPIRED})${acct.sql} ORDER BY account_id, agent, "window"`,
+      [...acct.params],
     );
     return rows.flatMap((row): RateLimitStatus[] => {
       const direct = decodeRateLimit(row);
@@ -331,19 +398,20 @@ export const rateLimits = () =>
  * whole summary. An append landing between two reads publishes a change, which recomputes the
  * summary, so a watcher always converges on a consistent one.
  */
-export const summaryRows = (w: UsageWindows, range: UsageRange, topLimit: number) =>
+export const summaryRows = (w: UsageWindows, range: UsageRange, topLimit: number, accountId?: string) =>
   Effect.gen(function* () {
     const [start, end] = rangeBounds(w, range);
     return yield* Effect.all({
-      tiles: tiles(w),
-      daily: daily(w),
-      byProject: byProject(start, end),
-      byModel: byModel(start, end),
-      topThreads: topThreads(start, end, topLimit),
-      rateLimits: rateLimits(),
+      tiles: tiles(w, accountId),
+      daily: daily(w, accountId),
+      byProject: byProject(start, end, accountId),
+      byModel: byModel(start, end, accountId),
+      topThreads: topThreads(start, end, topLimit, accountId),
+      byAccount: byAccount(start, end),
+      rateLimits: rateLimits(accountId),
     });
   }) satisfies Effect.Effect<
-    Omit<UsageSummary, "timeZone" | "endDay" | "range" | "queryMs" | "computing" | "byAccount">,
+    Omit<UsageSummary, "timeZone" | "endDay" | "range" | "queryMs" | "computing">,
     never,
     SqlClient.SqlClient
   >;

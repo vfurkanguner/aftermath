@@ -7,10 +7,10 @@ export const usageHandlersLayer = UsageRpcs.toLayer(
   Effect.gen(function* () {
     const usage = yield* UsageService;
     return {
-      GetUsageSummary: ({ timeZone, endDay, range }) =>
-        usage.summary(timeZone, endDay, range).pipe(dbBoundary("GetUsageSummary")),
-      WatchUsage: ({ timeZone, endDay, range }) =>
-        usage.watch(timeZone, endDay, range).pipe(dbBoundaryStream("WatchUsage")),
+      GetUsageSummary: ({ timeZone, endDay, range, accountId }) =>
+        usage.summary(timeZone, endDay, range, accountId).pipe(dbBoundary("GetUsageSummary")),
+      WatchUsage: ({ timeZone, endDay, range, accountId }) =>
+        usage.watch(timeZone, endDay, range, accountId).pipe(dbBoundaryStream("WatchUsage")),
     };
   }),
 );

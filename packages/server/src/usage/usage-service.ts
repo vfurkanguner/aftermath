@@ -32,6 +32,7 @@ export interface UsageServiceShape {
     tz: string,
     endDay: DayString,
     range: UsageRange,
+    accountId?: string,
   ) => Effect.Effect<UsageSummary, InvalidTimeZone>;
   /** Signals every watcher that usage or a rate limit changed. */
   readonly changed: Effect.Effect<void>;
@@ -44,9 +45,17 @@ export interface UsageServiceShape {
     tz: string,
     endDay: DayString,
     range: UsageRange,
+    accountId?: string,
   ) => Stream.Stream<UsageSummary, InvalidTimeZone>;
-  /** Stores the observation; watchers recompute only when it changed what is stored. */
-  readonly recordRateLimit: (agent: AgentId, signal: RateLimitSignal) => Effect.Effect<void>;
+  /**
+   * Stores the observation under the account of `threadId` (the default account without one);
+   * watchers recompute only when it changed what is stored.
+   */
+  readonly recordRateLimit: (
+    agent: AgentId,
+    signal: RateLimitSignal,
+    threadId?: string,
+  ) => Effect.Effect<void>;
   /** True while usage stored before migration 0005 is still being back-filled. */
   readonly computing: () => boolean;
   /** True once a back-fill stopped on a database error (until the next start retries it). */
@@ -134,12 +143,12 @@ export const usageServiceLayer = Layer.effect(
       yield* Deferred.succeed(ready, undefined);
     }
 
-    const summary: UsageServiceShape["summary"] = (tz, endDay, range) =>
+    const summary: UsageServiceShape["summary"] = (tz, endDay, range, accountId) =>
       Effect.gen(function* () {
         const zone = yield* assertTimeZone(tz);
         const started = performance.now();
         const w = windows(zone, endDay);
-        const rows = yield* Usage.summaryRows(w, range, USAGE_TOP_THREADS).pipe(withDb);
+        const rows = yield* Usage.summaryRows(w, range, USAGE_TOP_THREADS, accountId).pipe(withDb);
         const queryMs = performance.now() - started;
         if (queryMs > SLOW_SUMMARY_MS) {
           const count =
@@ -147,6 +156,7 @@ export const usageServiceLayer = Layer.effect(
             rows.byProject.length +
             rows.byModel.length +
             rows.topThreads.length +
+            rows.byAccount.length +
             rows.rateLimits.length;
           yield* log(`usage summary ${Math.round(queryMs)} ms (${count} rows)`);
         }
@@ -155,8 +165,6 @@ export const usageServiceLayer = Layer.effect(
           endDay,
           range,
           ...rows,
-          // Phase 9 Task 0: a compile default until usage is kept per account.
-          byAccount: [],
           queryMs,
           ...(computing ? { computing: true } : {}),
           ...(partial ? { partial: true } : {}),
@@ -164,7 +172,7 @@ export const usageServiceLayer = Layer.effect(
         return result;
       });
 
-    const watch: UsageServiceShape["watch"] = (tz, endDay, range) =>
+    const watch: UsageServiceShape["watch"] = (tz, endDay, range, accountId) =>
       Stream.unwrap(
         Effect.gen(function* () {
           yield* assertTimeZone(tz);
@@ -185,14 +193,14 @@ export const usageServiceLayer = Layer.effect(
           const sample = PubSub.take(subscription).pipe(
             Effect.andThen(Effect.sleep(Duration.millis(USAGE_NOTIFY_COALESCE_MS))),
             Effect.andThen(PubSub.takeUpTo(subscription, CHANGE_CAPACITY)),
-            Effect.andThen(summary(tz, endDay, range)),
+            Effect.andThen(summary(tz, endDay, range, accountId)),
           );
-          return Stream.concat(Stream.fromEffect(summary(tz, endDay, range)), Stream.fromEffectRepeat(sample));
+          return Stream.concat(Stream.fromEffect(summary(tz, endDay, range, accountId)), Stream.fromEffectRepeat(sample));
         }),
       );
 
-    const recordRateLimit: UsageServiceShape["recordRateLimit"] = (agent, signal) =>
-      Usage.upsertRateLimit(agent, signal, new Date().toISOString()).pipe(
+    const recordRateLimit: UsageServiceShape["recordRateLimit"] = (agent, signal, threadId) =>
+      Usage.upsertRateLimit(agent, signal, new Date().toISOString(), threadId).pipe(
         withDb,
         Effect.flatMap((didChange) => (didChange ? changed : Effect.void)),
       );
