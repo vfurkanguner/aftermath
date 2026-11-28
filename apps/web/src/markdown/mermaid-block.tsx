@@ -1,6 +1,6 @@
 import { CheckIcon, CopyIcon } from "lucide-react";
 import type { ComponentProps, ReactElement, ReactNode } from "react";
-import { createContext, createElement, isValidElement, useContext, useEffect, useRef, useState } from "react";
+import { createContext, createElement, isValidElement, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { defaultComponents, useIsCodeFenceIncomplete } from "streamdown";
 import type { ExtraProps } from "streamdown";
 import { MERMAID_SOURCE_MAX_CHARS } from "./constants";
@@ -13,17 +13,19 @@ import type { AftermathDiagramPlugin, MermaidOutcome } from "./mermaid-plugin";
  *               shows as an ordinary code block and nothing renders;
  *   rendered  — the SVG (mermaid's strict mode sanitizes it);
  *   error     — the source plus mermaid's message, in `danger`;
- *   too-large — over MERMAID_SOURCE_MAX_CHARS: the source plus "Diagram too large to render".
+ *   too-large — over MERMAID_SOURCE_MAX_CHARS: the source as plain text (no highlighting) plus
+ *               "Diagram too large to render";
+ * A source that would fetch or link is refused by mermaid-plugin.ts and shows as `error`.
  */
 
 interface MermaidScope {
-  /** True while this message's turn is open. */
-  streaming: boolean;
+  /** True while this message's turn is open: no diagram renders until it ends. */
+  holdDiagrams: boolean;
   /** The lazy renderer, once its chunk loaded. */
   plugin: AftermathDiagramPlugin | undefined;
 }
 
-export const MermaidScopeContext = createContext<MermaidScope>({ streaming: false, plugin: undefined });
+export const MermaidScopeContext = createContext<MermaidScope>({ holdDiagrams: false, plugin: undefined });
 
 const TOO_LARGE_COPY = "Diagram too large to render";
 const COPY_LABEL = "Copy diagram source";
@@ -70,14 +72,38 @@ function CopySource({ source }: { source: string }) {
 
 type Result = { source: string; outcome: Exclude<MermaidOutcome, { kind: "cancelled" }> };
 
+let instanceCounter = 0;
+
+/**
+ * The SVG under this mount's own id: every internal id (and each `url(#…)` / `href="#…"` to it)
+ * is built from the render's unique token, so swapping the token keeps a cached diagram shown
+ * twice from repeating ids (a `url(#marker)` would otherwise resolve to the other copy).
+ */
+const useInstanceSvg = (svg: string | undefined, token: string | undefined): string | undefined => {
+  const [instanceId] = useState(() => `am-mermaid-m${(instanceCounter += 1)}`);
+  return useMemo(
+    () => (svg === undefined || token === undefined ? undefined : svg.replaceAll(token, instanceId)),
+    [svg, token, instanceId],
+  );
+};
+
+/** A capped source: plain text, never through the highlighter (a 2 MB fence must not freeze shiki). */
+function PlainSource({ source }: { source: string }) {
+  return (
+    <pre className="my-4 max-h-[400px] overflow-auto rounded-xl border border-border bg-surface p-3 font-mono text-xs text-text">
+      <code>{source}</code>
+    </pre>
+  );
+}
+
 function MermaidCode(props: CodeProps) {
   const source = codeText(props.children);
   const incomplete = useIsCodeFenceIncomplete();
-  const { streaming, plugin } = useContext(MermaidScopeContext);
-  const streamingRef = useRef(streaming);
-  streamingRef.current = streaming;
+  const { holdDiagrams, plugin } = useContext(MermaidScopeContext);
+  const holdRef = useRef(holdDiagrams);
+  holdRef.current = holdDiagrams;
   const tooLarge = source.length > MERMAID_SOURCE_MAX_CHARS;
-  const ready = !tooLarge && !streaming && !incomplete && plugin !== undefined;
+  const ready = !tooLarge && !holdDiagrams && !incomplete && plugin !== undefined;
   const cached = ready ? plugin.cached(source) : undefined;
   const [result, setResult] = useState<Result | null>(null);
 
@@ -85,25 +111,33 @@ function MermaidCode(props: CodeProps) {
     if (!ready || cached !== undefined) return;
     let cancelled = false;
     plugin
-      .renderQueued(source, { isStreaming: () => streamingRef.current, cancelled: () => cancelled })
+      .renderQueued(source, { isStreaming: () => holdRef.current, cancelled: () => cancelled })
       .then((outcome) => {
         if (!cancelled && outcome.kind !== "cancelled") setResult({ source, outcome });
       }, () => undefined);
     return () => {
       cancelled = true;
     };
-  }, [ready, cached, plugin, source]);
+  }, [ready, cached !== undefined, plugin, source]);
 
-  const fallback = <DefaultCode {...props} />;
+  const outcome =
+    cached !== undefined
+      ? ({ kind: "rendered", ...cached } as const)
+      : ready && result?.source === source
+        ? result.outcome
+        : null;
+  const rendered = outcome?.kind === "rendered" ? outcome : undefined;
+  const svg = useInstanceSvg(rendered?.svg, rendered?.token);
+
   if (tooLarge) {
     return (
       <div data-testid="md-mermaid" data-state="too-large">
-        {fallback}
+        <PlainSource source={source} />
         <div className="-mt-2 mb-4 text-xs text-text-muted">{TOO_LARGE_COPY}</div>
       </div>
     );
   }
-  const outcome = cached !== undefined ? ({ kind: "rendered", svg: cached } as const) : ready && result?.source === source ? result.outcome : null;
+  const fallback = <DefaultCode {...props} />;
   if (outcome === null) {
     return (
       <div data-testid="md-mermaid" data-state="pending">
@@ -121,8 +155,8 @@ function MermaidCode(props: CodeProps) {
   }
   return (
     <div data-testid="md-mermaid" data-state="rendered" className="am-mermaid relative my-4">
-      {/* mermaid's own output under securityLevel "strict" (DOMPurify-sanitized SVG). */}
-      <div className="am-mermaid-svg" dangerouslySetInnerHTML={{ __html: outcome.svg }} />
+      {/* mermaid's strict output, then filtered inert in mermaid-plugin.ts (no fetch, no link). */}
+      <div className="am-mermaid-svg" dangerouslySetInnerHTML={{ __html: svg ?? "" }} />
       <CopySource source={source} />
     </div>
   );

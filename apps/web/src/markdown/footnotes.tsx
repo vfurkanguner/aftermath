@@ -1,5 +1,5 @@
 import type { ComponentProps, MouseEvent } from "react";
-import { createElement, useMemo } from "react";
+import { createContext, createElement, useContext, useMemo } from "react";
 import { defaultComponents } from "streamdown";
 import type { ExtraProps, StreamdownProps } from "streamdown";
 import { motionAllowed } from "@/motion/reduced";
@@ -9,9 +9,12 @@ import { REVEAL_FLASH_MS } from "@/motion/tokens";
  * Footnotes, per message. Every message's footnote ids get their own prefix
  * (`am-<scopeId>-fn-1`), so two turns with `[^1]` never collide. Streamdown's link safety renders
  * every link as a button with no href (spike S2), footnote refs included, so an in-page href
- * (`#am-…`; the sanitizer clobbers it to `#user-content-am-…`, matching the clobbered id) is drawn here as a real anchor whose click never navigates (phase 1's navigation
- * lock): it scrolls to the target inside the same message (`[data-md-root]`) and flashes it with
- * T4's `.am-flash`.
+ * (`#am-…`; the sanitizer clobbers it to `#user-content-am-…`, matching the clobbered id) is
+ * drawn here as a real anchor whose click never navigates (phase 1's navigation lock): it
+ * scrolls to the target inside the same message (`[data-md-root]`) and flashes it with T4's
+ * `.am-flash`. mdast-util-to-hast hard-codes the sr-only label id (`footnote-label`, which comes
+ * out as `user-content-footnote-label`), so the heading and each ref's `aria-describedby` are
+ * rewritten to the message's own label id (no duplicate ids across messages).
  */
 
 const SCOPE_PREFIX = "am-";
@@ -26,20 +29,34 @@ const ROOT_SELECTOR = "[data-md-root]";
 
 type RemarkRehypeOptions = StreamdownProps["remarkRehypeOptions"];
 
+/** The label id remark-rehype + the sanitizer produce in every message. */
+const SHARED_LABEL_ID = `${SANITIZE_PREFIX}footnote-label`;
+
+/** This message's footnote label id (undefined when it has no footnotes). */
+export const FootnoteLabelContext = createContext<string | undefined>(undefined);
+
 /** `[^…]` anywhere: only then does a message need its own prefix (and its own processor). */
 const FOOTNOTE_MARK = "[^";
 
+interface FootnoteScope {
+  remarkRehypeOptions: RemarkRehypeOptions;
+  labelId: string | undefined;
+}
+
+const NO_FOOTNOTES: FootnoteScope = { remarkRehypeOptions: undefined, labelId: undefined };
+
 /**
  * Streamdown `remarkRehypeOptions` for one message: its own clobber prefix when it has
- * footnotes, `undefined` otherwise (so footnote-free messages share one cached processor).
- * Memoised per scope.
+ * footnotes, `undefined` otherwise (so footnote-free messages share one cached processor); and
+ * the message's own label id. Memoised per scope.
  */
-export const useFootnoteOptions = (scopeId: string, text: string): RemarkRehypeOptions => {
+export const useFootnoteScope = (scopeId: string, text: string): FootnoteScope => {
   const hasFootnotes = text.includes(FOOTNOTE_MARK);
-  return useMemo(
-    () => (hasFootnotes ? { clobberPrefix: `${SCOPE_PREFIX}${scopeId}-` } : undefined),
-    [scopeId, hasFootnotes],
-  );
+  return useMemo(() => {
+    if (!hasFootnotes) return NO_FOOTNOTES;
+    const prefix = `${SCOPE_PREFIX}${scopeId}-`;
+    return { remarkRehypeOptions: { clobberPrefix: prefix }, labelId: `${SANITIZE_PREFIX}${prefix}footnote-label` };
+  }, [scopeId, hasFootnotes]);
 };
 
 const flashTimers = new WeakMap<Element, number>();
@@ -85,6 +102,7 @@ const DefaultAnchor = defaultComponents.a as (props: AnchorProps) => ReturnType<
 
 /** Streamdown `components.a`: in-page footnote links stay in the message; every other link is Streamdown's. */
 export function MarkdownLink(props: AnchorProps) {
+  const labelId = useContext(FootnoteLabelContext);
   // rehype-harden marks every link `target="_blank"`; an in-page jump must never open a window.
   const { href, node: _node, children, className: _className, target: _target, rel: _rel, ...rest } = props;
   if (!isInPage(href)) return createElement(DefaultAnchor, props);
@@ -93,6 +111,9 @@ export function MarkdownLink(props: AnchorProps) {
   return (
     <a
       {...rest}
+      aria-describedby={
+        rest["aria-describedby"] === SHARED_LABEL_ID && labelId !== undefined ? labelId : rest["aria-describedby"]
+      }
       href={href}
       data-testid={isRef ? "md-footnote-ref" : undefined}
       className="font-medium text-[var(--link)] no-underline hover:underline"
@@ -111,4 +132,15 @@ const DefaultSection = defaultComponents.section as (props: SectionProps) => Ret
 export function MarkdownSection(props: SectionProps) {
   if (!("data-footnotes" in props)) return createElement(DefaultSection, props);
   return createElement(DefaultSection, { ...props, "data-testid": "md-footnote" } as SectionProps);
+}
+
+type HeadingProps = ComponentProps<"h2"> & ExtraProps;
+
+const DefaultHeading2 = defaultComponents.h2 as (props: HeadingProps) => ReturnType<typeof createElement> | null;
+
+/** Streamdown `components.h2`: the footnotes' sr-only label takes this message's own id. */
+export function MarkdownHeading2(props: HeadingProps) {
+  const labelId = useContext(FootnoteLabelContext);
+  if (props.id !== SHARED_LABEL_ID || labelId === undefined) return createElement(DefaultHeading2, props);
+  return createElement(DefaultHeading2, { ...props, id: labelId });
 }

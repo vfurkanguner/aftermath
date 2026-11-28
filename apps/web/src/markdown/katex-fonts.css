@@ -5,6 +5,8 @@
  * declared here with `?no-inline`, and `math-plugin.ts` injects katex.min.css without its own
  * @font-face rules. Chromium reads woff2, so the woff/ttf fallbacks are not shipped.
  * Families, styles and weights are KaTeX 0.19.1's own (katex.min.css).
+ * The `../../node_modules/katex/...` urls resolve only because katex is a direct dependency of
+ * apps/web (package.json); keep it there.
  */
 @font-face { font-display: block; font-family: KaTeX_AMS; font-style: normal; font-weight: 400; src: url("../../node_modules/katex/dist/fonts/KaTeX_AMS-Regular.woff2?no-inline") format("woff2"); }
 @font-face { font-display: block; font-family: KaTeX_Caligraphic; font-style: normal; font-weight: 700; src: url("../../node_modules/katex/dist/fonts/KaTeX_Caligraphic-Bold.woff2?no-inline") format("woff2"); }

@@ -62,7 +62,7 @@ function ReasoningPart({ text, streaming, scopeId, turnOpen }: { text: string; s
     <div data-testid="reasoning">
       <Reasoning isStreaming={streaming} defaultOpen={openAtMount}>
         <ReasoningTrigger />
-        <ReasoningContent scopeId={scopeId} streaming={turnOpen}>
+        <ReasoningContent scopeId={scopeId} streaming={streaming} holdDiagrams={turnOpen}>
           {text}
         </ReasoningContent>
       </Reasoning>
@@ -136,7 +136,8 @@ const Part = memo(function Part({
   agentLabel: string;
   turnState: TurnState;
 }) {
-  // Rich markdown waits for the whole turn (no diagram renders until it ends), not just this part.
+  // Diagrams wait for the whole turn; partial-syntax handling and disabled copy buttons apply only
+  // to the part receiving deltas, so a finished part's code and tables stay copyable meanwhile.
   const turnOpen = turnState === "running";
   switch (part.kind) {
     case "text":
@@ -146,7 +147,8 @@ const Part = memo(function Part({
           <RichMarkdown
             text={part.text}
             scopeId={`${turnId}-${part.partId}`}
-            streaming={turnOpen}
+            streaming={streaming}
+            holdDiagrams={turnOpen}
             variant="turn"
             components={agentImages}
             remarkPlugins={agentTextRemarkPlugins}

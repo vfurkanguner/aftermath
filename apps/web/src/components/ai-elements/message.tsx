@@ -328,6 +328,7 @@ export const MessageResponse = memo(
     prevProps.animated === nextProps.animated &&
     prevProps.controls === nextProps.controls &&
     prevProps.allowedTags === nextProps.allowedTags &&
+    prevProps.remend === nextProps.remend &&
     prevProps.className === nextProps.className
 );
 

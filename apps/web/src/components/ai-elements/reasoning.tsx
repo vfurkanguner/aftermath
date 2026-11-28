@@ -164,12 +164,14 @@ export type ReasoningContentProps = ComponentProps<
   children: string;
   /** Unique per rendered reasoning block (its footnote ids are prefixed with it). */
   scopeId: string;
-  /** True while the turn is open. */
+  /** True while this block receives deltas (Streamdown completes partial syntax). */
   streaming: boolean;
+  /** True while the turn is open: no diagram renders until it ends. */
+  holdDiagrams: boolean;
 };
 
 export const ReasoningContent = memo(
-  ({ className, children, scopeId, streaming, ...props }: ReasoningContentProps) => (
+  ({ className, children, scopeId, streaming, holdDiagrams, ...props }: ReasoningContentProps) => (
     <CollapsibleContent
       className={cn(
         "mt-4 text-sm",
@@ -182,6 +184,7 @@ export const ReasoningContent = memo(
         text={children}
         scopeId={scopeId}
         streaming={streaming}
+        holdDiagrams={holdDiagrams}
         variant="reasoning"
         components={reasoningComponents}
       />

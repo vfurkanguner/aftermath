@@ -5,8 +5,12 @@ import { MATH_SOURCE_MAX_CHARS } from "./constants";
  * money ("$5 and $10", "US$ 3 or $4", "$HOME and $PATH") parses as inline math. TeX written on
  * purpose never starts or ends with whitespace inside its dollars, and never starts with a digit
  * and then contains a space, so such a node goes back to the exact text the agent wrote (sliced
- * from the source: remark-math trims one space of padding from the node's value). A math source
- * over MATH_SOURCE_MAX_CHARS is shown as code and never reaches KaTeX.
+ * from the source: remark-math trims one space of padding from the node's value). Pandoc's rule
+ * also applies: a closing `$` followed by a digit is not math ("$5-$10", "$20k–$30k").
+ * A math source over MATH_SOURCE_MAX_CHARS is shown as code and never reaches KaTeX, and so is a
+ * block whose closing `$$` has not arrived yet (an unclosed math flow runs to the end of its
+ * block, like an unclosed code fence): while a message streams, partial math shows as source,
+ * never as a KaTeX error redrawn on every delta.
  */
 
 /** The slice of mdast this step reads (mdast types are not a direct dependency of the app). */
@@ -21,6 +25,8 @@ const LEADING_DIGIT = /^\d/;
 const ANY_SPACE = /\s/;
 const EDGE_SPACE = /^\s|\s$/;
 const DOLLARS = /^\$+|\$+$/g;
+const DIGIT = /\d/;
+const BLOCK_CLOSE = /\$\$\s*$/;
 
 const looksLikeCurrency = (inner: string): boolean =>
   EDGE_SPACE.test(inner) || (LEADING_DIGIT.test(inner) && ANY_SPACE.test(inner));
@@ -39,11 +45,16 @@ const replacement = (node: MdNode, file: string): MdNode | null => {
   if (node.type === "inlineMath") {
     if (value.length > MATH_SOURCE_MAX_CHARS) return { type: "inlineCode", value, position: node.position };
     const source = sourceOf(node, file);
-    if (looksLikeCurrency(source.replace(DOLLARS, ""))) return { type: "text", value: source, position: node.position };
+    const end = node.position?.end?.offset;
+    const digitAfter = end !== undefined && DIGIT.test(file.charAt(end));
+    if (digitAfter || looksLikeCurrency(source.replace(DOLLARS, ""))) {
+      return { type: "text", value: source, position: node.position };
+    }
     return null;
   }
-  if (node.type === "math" && value.length > MATH_SOURCE_MAX_CHARS) {
-    return { type: "code", value, position: node.position };
+  if (node.type === "math") {
+    const unclosed = node.position?.end?.offset !== undefined && !BLOCK_CLOSE.test(sourceOf(node, file));
+    if (unclosed || value.length > MATH_SOURCE_MAX_CHARS) return { type: "code", value, position: node.position };
   }
   return null;
 };

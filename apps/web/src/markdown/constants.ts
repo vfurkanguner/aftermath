@@ -32,7 +32,7 @@ export const MERMAID_THEME_VARIABLES = {
 } as const;
 
 /**
- * Streamdown's per-word fade while a turn streams. Off until T6 proves phase 4b's
- * `perf-four-streams` still passes with it on (R7); only T6 flips it.
+ * Streamdown's per-word fade while a turn streams. Off until T10 proves phase 4b's
+ * `perf-four-streams` still passes with it on (R7); only T10 flips it.
  */
 export const STREAM_FADE_ENABLED = false;

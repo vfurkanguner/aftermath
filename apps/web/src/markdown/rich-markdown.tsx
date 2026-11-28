@@ -7,7 +7,7 @@ import { motionAllowed } from "@/motion/reduced";
 import { cn } from "@/lib/utils";
 import { ALERT_ALLOWED_TAGS, AlertDiv, remarkAlerts } from "./alerts";
 import { STREAM_FADE_ENABLED } from "./constants";
-import { MarkdownLink, MarkdownSection, useFootnoteOptions } from "./footnotes";
+import { FootnoteLabelContext, MarkdownHeading2, MarkdownLink, MarkdownSection, useFootnoteScope } from "./footnotes";
 import { needsMath, needsMermaid, useMathPlugin, useMermaidPlugin } from "./lazy";
 import { MarkdownCode, MermaidScopeContext } from "./mermaid-block";
 import "./markdown.css";
@@ -27,8 +27,13 @@ export interface RichMarkdownProps {
   text: string;
   /** Unique per rendered message (footnote ids are prefixed with it). */
   scopeId: string;
-  /** True while the message's turn is open: no diagram renders, Streamdown completes partial syntax. */
+  /**
+   * True while this message itself receives deltas: Streamdown completes partial syntax (math
+   * left as source) and disables its copy buttons. False on a finished part of an open turn.
+   */
   streaming: boolean;
+  /** True while the message's turn is open: no diagram renders until it ends. Defaults to `streaming`. */
+  holdDiagrams?: boolean;
   variant: "turn" | "reasoning" | "card";
   components?: Components;
   remarkPlugins?: PluggableList;
@@ -37,15 +42,20 @@ export interface RichMarkdownProps {
 const CONTROLS: ControlsConfig = {
   table: { copy: true, download: false, fullscreen: true },
   code: { copy: true, download: false },
-  mermaid: { copy: true, download: false, fullscreen: true, panZoom: true },
+  // No `mermaid` entry: diagrams are drawn by mermaid-block.tsx (S2), never by Streamdown, so its
+  // mermaid controls (fullscreen, pan-zoom) do not exist here; the diagram has its own copy button.
   image: { download: false },
 };
+
+/** While a message streams: an unclosed `$$` / `$` stays source (no KaTeX error per delta). */
+const REMEND_STREAMING: NonNullable<StreamdownProps["remend"]> = { katex: false, inlineKatex: false };
 
 const BASE_COMPONENTS: Components = {
   a: MarkdownLink,
   code: MarkdownCode,
   div: AlertDiv,
   section: MarkdownSection,
+  h2: MarkdownHeading2,
 };
 
 const DEFAULT_REMARK = Object.values(defaultRemarkPlugins);
@@ -89,27 +99,38 @@ const VARIANT_CLASS: Record<RichMarkdownProps["variant"], string | undefined> = 
   card: "am-md-card",
 };
 
-function RichMarkdownImpl({ text, scopeId, streaming, variant, components, remarkPlugins }: RichMarkdownProps) {
+function RichMarkdownImpl({
+  text,
+  scopeId,
+  streaming,
+  holdDiagrams = streaming,
+  variant,
+  components,
+  remarkPlugins,
+}: RichMarkdownProps) {
   const math = useMathPlugin(needsMath(text));
   const mermaid = useMermaidPlugin(needsMermaid(text));
-  const remarkRehypeOptions = useFootnoteOptions(scopeId, text);
-  const mermaidScope = useMemo(() => ({ streaming, plugin: mermaid }), [streaming, mermaid]);
+  const footnotes = useFootnoteScope(scopeId, text);
+  const mermaidScope = useMemo(() => ({ holdDiagrams, plugin: mermaid }), [holdDiagrams, mermaid]);
   return (
     <MermaidScopeContext.Provider value={mermaidScope}>
+      <FootnoteLabelContext.Provider value={footnotes.labelId}>
       <MessageResponse
         data-md-root=""
         className={cn("am-md", VARIANT_CLASS[variant])}
         plugins={pluginsFor(math)}
         components={componentsFor(components)}
         remarkPlugins={remarkFor(remarkPlugins)}
-        remarkRehypeOptions={remarkRehypeOptions}
+        remarkRehypeOptions={footnotes.remarkRehypeOptions}
         allowedTags={ALERT_ALLOWED_TAGS}
         controls={CONTROLS}
         isAnimating={streaming}
+        remend={streaming ? REMEND_STREAMING : undefined}
         animated={STREAM_FADE_ENABLED && motionAllowed()}
       >
         {text}
       </MessageResponse>
+      </FootnoteLabelContext.Provider>
     </MermaidScopeContext.Provider>
   );
 }

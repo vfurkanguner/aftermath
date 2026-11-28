@@ -7,11 +7,24 @@ import { countMermaidRender } from "./diagnostics";
  * The lazy mermaid chunk. Loaded only by `lazy.ts` when a message holds a ```mermaid fence.
  *
  * - Initialized once, `securityLevel: "strict"`, and the keys an init directive or front matter
- *   could use to loosen it (or restyle the app) are in `secure`, so a diagram cannot change them.
- *   No icon packs are registered and the font is the app's own, so nothing is fetched.
+ *   could use to loosen it (or restyle the app, or fetch a stylesheet) are in `secure`, so a
+ *   diagram cannot change them. No icon packs are registered and the font is the app's own.
+ * - Diagrams are inert: they never fetch (not even 127.0.0.1, which the CSP's img-src allows)
+ *   and never link (a link would reach `shell.openExternal` past link safety). mermaid 12.4's
+ *   strict level does not give that on its own (chunk-QDWOWVBQ.mjs:5510-5535: label text only
+ *   loses <script>/<style>; chunk-GZTWQ64R.mjs:2936 sets an `@{ img }` shape's <image href>;
+ *   `click … "url"` keeps the url, chunk-OWCVCYLK.mjs:142-151). So three layers:
+ *     1. `dompurifyConfig` (also in `secure`) forbids img/image/a and src/href in labels before
+ *        mermaid inserts them into its temporary node;
+ *     2. a source using images, icons, links, clicks, url() or @import is refused before render
+ *        (an image shape fetches during the render, so it cannot be cleaned afterwards);
+ *     3. the finished SVG is filtered in an inert DOMParser document: no <a> (children kept),
+ *        <image>, <img>, <use> to anything but a local #id, no on* attribute, no href other than
+ *        a local #id, no url() other than url(#…), no @import.
  * - One render at a time, each started at idle (`requestIdleCallback` with a timeout).
  * - Render ids are unique per call (`am-mermaid-<fnv1a(source)>-<counter>`), so two diagrams with
- *   one source never share a temporary node.
+ *   one source never share a temporary node; the id is returned as `token` so each mounted copy
+ *   can re-id the SVG (`mermaid-block.tsx`).
  * - Whatever mermaid leaves in `document.body` (a rejected render leaves `#d<id>`) is removed in
  *   `finally`.
  * - Results are kept in an LRU of MERMAID_SVG_CACHE_MAX by source hash, so a virtualized turn
@@ -22,8 +35,14 @@ import { countMermaidRender } from "./diagnostics";
  * once its turn has finished.
  */
 
+/** A rendered diagram: its inert SVG and the id token every internal id is built from. */
+export interface RenderedDiagram {
+  svg: string;
+  token: string;
+}
+
 export type MermaidOutcome =
-  | { kind: "rendered"; svg: string }
+  | ({ kind: "rendered" } & RenderedDiagram)
   | { kind: "error"; message: string }
   | { kind: "cancelled" };
 
@@ -36,11 +55,37 @@ export interface RenderRequest {
 
 /** Streamdown's DiagramPlugin shape plus Aftermath's queued, cached render. */
 export interface AftermathDiagramPlugin extends DiagramPlugin {
-  /** The cached SVG for this exact source, if it rendered before. */
-  cached(source: string): string | undefined;
+  /** The cached diagram for this exact source, if it rendered before. */
+  cached(source: string): RenderedDiagram | undefined;
   /** Queue one render: idle-started, one at a time, cached by source. */
   renderQueued(source: string, request: RenderRequest): Promise<MermaidOutcome>;
 }
+
+/** Inline formatting a label may keep. */
+const LABEL_TAGS = [
+  "b", "i", "em", "strong", "u", "s", "del", "ins", "mark", "small", "sub", "sup",
+  "br", "span", "div", "p", "code", "ul", "ol", "li",
+] as const;
+
+export const REFUSED_SOURCE_COPY = "Images and links are not rendered in diagrams.";
+
+/**
+ * Source constructs that fetch or link: an `@{ img: … }` / `@{ icon: … }` shape, `click`,
+ * `link`/`links` (class and sequence diagrams), C4's `$link=`, a raw <img>, url(), image-set(),
+ * @import, and a backslash in a style / classDef / linkStyle line (a CSS escape can spell url()).
+ */
+const REFUSED_SOURCE = [
+  /@\{[^}]*\b(img|icon)\s*:/i,
+  /^\s*(click|links?)\b/im,
+  /\$link\s*=/i,
+  /<\s*img\b/i,
+  /url\s*\(/i,
+  /image-set\s*\(/i,
+  /@import/i,
+  /^\s*(style|classDef|linkStyle)\b.*\\/im,
+] as const;
+
+const refused = (source: string): boolean => REFUSED_SOURCE.some((rule) => rule.test(source));
 
 const FNV_OFFSET = 0x811c9dc5;
 const FNV_PRIME = 0x01000193;
@@ -71,24 +116,83 @@ const initialize = (): void => {
     fontFamily: getComputedStyle(document.body).fontFamily,
     // A parse error rejects the render; mermaid must not draw its own error SVG into the page.
     suppressErrorRendering: true,
-    secure: [...new Set([...defaults, "securityLevel", "theme", "themeVariables", "startOnLoad"])],
+    // Label text: an allowlist of inline formatting with no attribute but `class`, so nothing a
+    // label holds can load (img, image, video poster, srcset, style url()…) in mermaid's
+    // temporary node, which sits in the live document.
+    dompurifyConfig: {
+      ALLOWED_TAGS: [...LABEL_TAGS],
+      ALLOWED_ATTR: ["class"],
+      FORBID_TAGS: ["img", "image", "a", "style", "video", "audio", "picture", "source", "input"],
+      FORBID_ATTR: ["src", "href", "xlink:href", "srcset", "poster", "style", "background", "data"],
+    },
+    secure: [
+      ...new Set([
+        ...defaults,
+        "securityLevel",
+        "theme",
+        "themeVariables",
+        "themeCSS",
+        "startOnLoad",
+        "dompurifyConfig",
+      ]),
+    ],
   });
 };
 
-/** Least-recently-used SVG cache: Map insertion order, a hit moves to the end. */
-const cache = new Map<string, { source: string; svg: string }>();
+const DROP_TAGS = new Set(["image", "img", "script", "iframe", "object", "embed", "audio", "video", "link", "meta"]);
+const HREF_ATTRS = new Set(["href", "xlink:href", "src", "srcset", "action", "formaction"]);
+const EXTERNAL_URL = /url\(\s*(?!['"]?\s*#)[^)]*\)/gi;
+const IMPORT_RULE = /@import[^;]*;?/gi;
 
-const cacheGet = (key: string, source: string): string | undefined => {
+const isLocalRef = (value: string): boolean => value.trim().startsWith("#");
+
+/** The SVG with every fetching or linking construct removed, parsed in an inert document. */
+const inertSvg = (svg: string): string => {
+  const doc = new DOMParser().parseFromString(svg, "text/html");
+  const root = doc.body.querySelector("svg");
+  if (root === null) return "";
+  for (const el of [...root.querySelectorAll("*")]) {
+    const tag = el.localName.toLowerCase();
+    if (DROP_TAGS.has(tag)) {
+      el.remove();
+      continue;
+    }
+    if (tag === "a") {
+      el.replaceWith(...el.childNodes);
+      continue;
+    }
+    if (tag === "style") {
+      el.textContent = (el.textContent ?? "").replace(IMPORT_RULE, "").replace(EXTERNAL_URL, "none");
+      continue;
+    }
+    for (const attr of [...el.attributes]) {
+      const name = attr.name.toLowerCase();
+      if (name.startsWith("on")) el.removeAttribute(attr.name);
+      else if (HREF_ATTRS.has(name) && !isLocalRef(attr.value)) el.removeAttribute(attr.name);
+      else if (EXTERNAL_URL.test(attr.value)) el.setAttribute(attr.name, attr.value.replace(EXTERNAL_URL, "none"));
+      EXTERNAL_URL.lastIndex = 0;
+    }
+  }
+  for (const attr of [...root.attributes]) {
+    if (attr.name.toLowerCase().startsWith("on")) root.removeAttribute(attr.name);
+  }
+  return root.outerHTML;
+};
+
+/** Least-recently-used diagram cache: Map insertion order, a hit moves to the end. */
+const cache = new Map<string, { source: string } & RenderedDiagram>();
+
+const cacheGet = (key: string, source: string): RenderedDiagram | undefined => {
   const entry = cache.get(key);
   if (entry === undefined || entry.source !== source) return undefined;
   cache.delete(key);
   cache.set(key, entry);
-  return entry.svg;
+  return { svg: entry.svg, token: entry.token };
 };
 
-const cachePut = (key: string, source: string, svg: string): void => {
+const cachePut = (key: string, source: string, diagram: RenderedDiagram): void => {
   cache.delete(key);
-  cache.set(key, { source, svg });
+  cache.set(key, { source, ...diagram });
   while (cache.size > MERMAID_SVG_CACHE_MAX) {
     const oldest = cache.keys().next().value;
     if (oldest === undefined) break;
@@ -124,15 +228,16 @@ const runRender = async (source: string, key: string, request: RenderRequest): P
   if (request.cancelled()) return { kind: "cancelled" };
   // A duplicate queued behind the first render of the same source.
   const hit = cacheGet(key, source);
-  if (hit !== undefined) return { kind: "rendered", svg: hit };
+  if (hit !== undefined) return { kind: "rendered", ...hit };
   initialize();
   renderCounter += 1;
   const id = `am-mermaid-${key}-${renderCounter}`;
   countMermaidRender(request.isStreaming());
   try {
     const { svg } = await mermaid.render(id, source);
-    cachePut(key, source, svg);
-    return { kind: "rendered", svg };
+    const diagram = { svg: inertSvg(svg), token: id };
+    cachePut(key, source, diagram);
+    return { kind: "rendered", ...diagram };
   } catch (cause) {
     return { kind: "error", message: errorMessage(cause) };
   } finally {
@@ -143,9 +248,10 @@ const runRender = async (source: string, key: string, request: RenderRequest): P
 };
 
 const renderQueued = (source: string, request: RenderRequest): Promise<MermaidOutcome> => {
+  if (refused(source)) return Promise.resolve({ kind: "error", message: REFUSED_SOURCE_COPY });
   const key = fnv1a(source);
   const hit = cacheGet(key, source);
-  if (hit !== undefined) return Promise.resolve({ kind: "rendered", svg: hit });
+  if (hit !== undefined) return Promise.resolve({ kind: "rendered", ...hit });
   const job = tail.then(() => runRender(source, key, request));
   tail = job.catch(() => undefined);
   return job;
@@ -168,6 +274,6 @@ export const mermaidPlugin: AftermathDiagramPlugin = {
       },
     };
   },
-  cached: (source) => cacheGet(fnv1a(source), source),
+  cached: (source) => (refused(source) ? undefined : cacheGet(fnv1a(source), source)),
   renderQueued,
 };
