@@ -142,12 +142,16 @@
 }
 
 /*
- * Inside the virtualized turn list every mounted turn renders in full. The list mounts only the
- * turns near the viewport, each absolutely placed, so a stream no longer lays out the others,
- * and the virtualizer must measure a turn's real height, not the placeholder: a turn that
- * swapped 600 px for its real height on entering the viewport would move the view.
+ * Inside the virtualized turn list the virtualizer must measure a turn's real height, not the
+ * placeholder: a turn that swapped 600 px for its real height on entering the viewport would
+ * move the view. So a mounted turn renders in full once it is promoted (`data-turn-measured`,
+ * set by `turn-list.tsx` when it is on screen, already rendered, or its turn comes in the
+ * queue: one per frame, nearest the viewport first) and is measured then. Until that, a turn
+ * mounted off screen (the overscan, the turns kept at the flip from flow) keeps the rule above:
+ * skipped, and measured as the size the virtualizer already held, never the placeholder. The
+ * flip therefore never renders every mounted turn in one frame.
  */
-[data-virtual-turns] [data-turn-state] {
+[data-virtual-turns] [data-turn-key][data-turn-measured] [data-turn-state] {
   content-visibility: visible;
   contain-intrinsic-size: none;
 }

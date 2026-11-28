@@ -296,7 +296,10 @@ type SwitchProbe = {
   switchedAt: number | null;
   longTaskMaxMs: number;
   longTasksInWindow: number;
-  maxBottomMovePx: number;
+  flipFrameShiftPx: number;
+  followMaxMovePx: number;
+  newlyRenderedAtFlip: number;
+  mountedAtFlip: number;
   runningRemounts: number;
   finishedRemounts: number;
   runningSeen: boolean;
@@ -311,6 +314,8 @@ type SwitchProbe = {
 const SWITCH_WINDOW_MS = 500;
 /** The pinned bottom is judged over the switch frame and this many frames after it (the stream's own growth follows later). */
 const SWITCH_JUMP_FRAMES = 6;
+/** Turns rendered in full are counted over the flip frame and this many frames after it. */
+const SWITCH_RENDER_FRAMES = 2;
 const SWITCH_LEAD_MS = 100;
 /** The last finished turns before the send whose wrapper nodes must survive the switch. */
 const WATCHED_FINISHED_TURNS = 3;
@@ -318,7 +323,7 @@ const WATCHED_FINISHED_TURNS = 3;
 /** Installs the page-side recorder (the probe lives in `window`, never in the app). */
 async function installSwitchProbe(page: Page, firstWatchedIndex: number): Promise<void> {
   await page.evaluate(
-    ({ windowMs, leadMs, watchedFrom, watchedCount, jumpFrames }) => {
+    ({ windowMs, leadMs, watchedFrom, watchedCount, jumpFrames, renderFrames }) => {
       type Probe = Record<string, number | boolean | string | null>;
       const log = document.querySelector('[role="log"]')!.firstElementChild as HTMLElement;
       const watched = Array.from({ length: watchedCount }, (_, i) => {
@@ -336,7 +341,10 @@ async function installSwitchProbe(page: Page, firstWatchedIndex: number): Promis
         textRewrites: 0,
         finalText: "",
         samples: 0,
-        maxBottomMovePx: 0,
+        flipFrameShiftPx: 0,
+        followMaxMovePx: 0,
+        newlyRenderedAtFlip: 0,
+        mountedAtFlip: 0,
       };
       new PerformanceObserver((list) => {
         for (const e of list.getEntries()) tasks.push({ start: e.startTime, dur: e.duration });
@@ -344,19 +352,46 @@ async function installSwitchProbe(page: Page, firstWatchedIndex: number): Promis
       let lastFromBottom: number | null = null;
       let lastText = "";
       let alive = true;
+      let renderedBefore = new Set<string>();
+      const newlyRendered = new Set<string>();
       let framesSinceSwitch = 0;
-      // The running reply carries a transient "Thinking…" loader (its text comes and goes with each
-      // update); it is not reply text, and the reply's own text must only ever grow.
-      const squash = (t: string): string => t.replace(/\s+/g, "").split("LoaderThinking…").join("");
+      // The running reply carries a transient loader row (`turn-running`) that comes and goes with
+      // each update; it is chrome, not reply text, so it is dropped by node and the reply's own
+      // text must only ever grow.
+      const replyText = (message: Element | null): string => {
+        if (message === null) return "";
+        const copy = message.cloneNode(true) as Element;
+        for (const loader of copy.querySelectorAll('[data-testid="turn-running"]')) loader.remove();
+        return (copy.textContent ?? "").replace(/\s+/g, "");
+      };
       const frame = (): void => {
         if (!alive) return;
         const now = performance.now();
         if (switchedAt === null && document.querySelector("[data-virtual-turns]") !== null) switchedAt = now;
         const fromBottom = log.scrollHeight - log.clientHeight - log.scrollTop;
         if (switchedAt !== null) framesSinceSwitch++;
-        if (switchedAt !== null && framesSinceSwitch <= jumpFrames && lastFromBottom !== null)
-          probe.maxBottomMovePx = Math.max(probe.maxBottomMovePx as number, Math.abs(fromBottom - lastFromBottom));
-        lastFromBottom = fromBottom;
+        if (switchedAt !== null && framesSinceSwitch >= 1 && framesSinceSwitch <= renderFrames + 1)
+          probe.flipFrameShiftPx = Math.max(probe.flipFrameShiftPx as number, Math.abs(fromBottom));
+        if (switchedAt !== null && lastFromBottom !== null) {
+          const move = Math.abs(fromBottom - lastFromBottom);
+          
+          if (framesSinceSwitch <= jumpFrames) probe.followMaxMovePx = Math.max(probe.followMaxMovePx as number, move);
+        }
+        const renderedKeys = (): Set<string> =>
+          new Set(
+            [...document.querySelectorAll("[data-turn-key]")]
+              .filter((w) => {
+                const content = w.querySelector("[data-turn-state]")?.firstElementChild;
+                return content instanceof HTMLElement && content.checkVisibility({ contentVisibilityAuto: true });
+              })
+              .map((w) => w.getAttribute("data-turn-key")!),
+          );
+        if (switchedAt === null) renderedBefore = renderedKeys();
+        else if (framesSinceSwitch <= renderFrames + 1) {
+          for (const key of renderedKeys()) if (!renderedBefore.has(key)) newlyRendered.add(key);
+          probe.newlyRenderedAtFlip = newlyRendered.size;
+          probe.mountedAtFlip = Math.max(probe.mountedAtFlip as number, document.querySelectorAll("[data-virtual-turns] > [data-turn-key]").length);
+        }
         const running = document.querySelector('[data-turn-key] [data-turn-state="running"]')?.closest("[data-turn-key]") ?? null;
         if (running !== null) {
           probe.runningSeen = true;
@@ -365,7 +400,7 @@ async function installSwitchProbe(page: Page, firstWatchedIndex: number): Promis
             probe.runningRemounts = (probe.runningRemounts as number) + 1;
             runningRef = new WeakRef(running);
           }
-          const text = squash(running.querySelector('[data-testid="message-assistant"]')?.textContent ?? "");
+          const text = replyText(running.querySelector('[data-testid="message-assistant"]'));
           if (!text.startsWith(lastText)) {
             probe.textRewrites = (probe.textRewrites as number) + 1;
             if ((probe.textRewrites as number) <= 3) {
@@ -405,22 +440,22 @@ async function installSwitchProbe(page: Page, firstWatchedIndex: number): Promis
         },
       };
     },
-    { windowMs: SWITCH_WINDOW_MS, leadMs: SWITCH_LEAD_MS, jumpFrames: SWITCH_JUMP_FRAMES, watchedFrom: firstWatchedIndex, watchedCount: WATCHED_FINISHED_TURNS },
+    { windowMs: SWITCH_WINDOW_MS, leadMs: SWITCH_LEAD_MS, jumpFrames: SWITCH_JUMP_FRAMES, renderFrames: SWITCH_RENDER_FRAMES, watchedFrom: firstWatchedIndex, watchedCount: WATCHED_FINISHED_TURNS },
   );
 }
 
-type Budget = { max: number };
+type Budget = { max: number; hard?: boolean };
 const BUDGETS_SECTION = "phase-8";
 const SWITCH_BUDGET_PREFIX = "virtualize-switch";
 
-/** The switch budgets, read from `e2e/perf/budgets.json` (one place for the numbers). */
-function switchBudgets(metrics: readonly string[]): Record<string, number> {
+/** The switch budgets (`max` and `hard`), read from `e2e/perf/budgets.json`: one place for the numbers. */
+function switchBudgets(metrics: readonly string[]): Record<string, Required<Budget>> {
   const file = JSON.parse(readFileSync(join(here, "perf/budgets.json"), "utf8")) as Record<string, Record<string, Budget>>;
   return Object.fromEntries(
     metrics.map((m) => {
       const entry = file[BUDGETS_SECTION]?.[`${SWITCH_BUDGET_PREFIX}.${m}`];
       expect(entry, `budgets.json "${BUDGETS_SECTION}" has no ${SWITCH_BUDGET_PREFIX}.${m}`).toBeDefined();
-      return [m, entry!.max];
+      return [m, { max: entry!.max, hard: entry!.hard === true }];
     }),
   );
 }
@@ -491,49 +526,172 @@ async function crossSwitch(t: string, reshow: boolean): Promise<void> {
   // The probe's last sample is of the running turn; the finished turn's text is read afresh.
   const finishedText = await page.evaluate(() => {
     const turns = document.querySelectorAll("[data-turn-key]");
-    const text = turns[turns.length - 1]?.querySelector('[data-testid="message-assistant"]')?.textContent ?? "";
-    return text.replace(/\s+/g, "").split("LoaderThinking…").join("");
+    const message = turns[turns.length - 1]?.querySelector('[data-testid="message-assistant"]');
+    if (!message) return "";
+    const copy = message.cloneNode(true) as Element;
+    for (const loader of copy.querySelectorAll('[data-testid="turn-running"]')) loader.remove();
+    return (copy.textContent ?? "").replace(/\s+/g, "");
   });
   expect(finishedText).toBe(persistedText);
   expect(persistedText.startsWith(probe.finalText), "the last running frame is a prefix of the persisted reply").toBe(true);
 
   const metrics = {
     VIRTUALIZE_SWITCH_LONG_TASK_MAX_MS: probe.longTaskMaxMs,
-    VIRTUALIZE_SWITCH_SCROLL_JUMP_PX: probe.maxBottomMovePx,
-    VIRTUALIZE_SWITCH_RUNNING_REMOUNTS: probe.runningRemounts,
+    VIRTUALIZE_SWITCH_SCROLL_JUMP_PX: probe.flipFrameShiftPx,
     VIRTUALIZE_SWITCH_FINISHED_REMOUNTS: probe.finishedRemounts,
+    VIRTUALIZE_SWITCH_FLIP_NEWLY_RENDERED_TURNS: probe.newlyRenderedAtFlip,
   };
+  // Measured, not budgeted: the follow of the stream's own growth after the flip, how many turns
+  // the flip mounted, and the running turn's node identity (see the note below).
+  const measured = {
+    followMaxMovePx: probe.followMaxMovePx,
+    mountedAtFlip: probe.mountedAtFlip,
+    runningRemounts: probe.runningRemounts,
+  };
+  expect(probe.runningRemounts, "the running turn keeps its node from its first frame to the end").toBe(0);
+  expect(probe.newlyRenderedAtFlip, "the flip does not render every mounted turn in one frame").toBeLessThan(probe.mountedAtFlip);
   const budgets = switchBudgets(Object.keys(metrics));
-  writePerf(t, metrics, budgets);
+  writePerf(t, metrics, budgets, measured);
   evidence(t, {
     test: t,
     reshowFirst: reshow,
-    note: "The running turn is born in the flip commit (a thread runs one turn at a time and the turn count includes it), so runningRemounts proves its stability after the flip; finishedRemounts proves the turns mounted BEFORE the flip keep their nodes.",
+    note: "A thread runs one turn at a time and the turn count includes the running one, so the running turn is born in the flip commit: a running turn that exists before the flip is unreachable. runningRemounts therefore proves its stability after the flip (asserted, not budgeted); finishedRemounts proves the turns mounted BEFORE the flip keep their nodes (budgeted).",
     probe: { ...probe, finalText: `${probe.finalText.length} chars` },
     persisted: { rows: rows.length, gaps, textChars: persistedText.length },
     metrics,
+    measured,
     budgets,
   });
   for (const [name, value] of Object.entries(metrics))
-    expect.soft(value, `${name} = ${value}`).toBeLessThanOrEqual(budgets[name]!);
+    expect.soft(value, `${name} = ${value}`).toBeLessThanOrEqual(budgets[name]!.max);
 }
 
 test("minors-virtualize-switch-no-hitch", () => crossSwitch("minors-virtualize-switch-no-hitch", false));
 test("minors-virtualize-switch-after-reshow", () => crossSwitch("minors-virtualize-switch-after-reshow", true));
 
 /** Merges this test's metrics into `artifacts/phase-8/perf.json`. */
-function writePerf(test: string, values: Record<string, number>, budgets: Record<string, number>): void {
+function writePerf(
+  test: string,
+  values: Record<string, number>,
+  budgets: Record<string, Required<Budget>>,
+  measured: Record<string, number>,
+): void {
   const file = join(artifactDirOf(PHASE), "perf.json");
   mkdirSync(dirname(file), { recursive: true });
   const before = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>) : {};
   before[test] = {
     recordedAt: new Date().toISOString(),
     metrics: Object.fromEntries(
-      Object.entries(budgets).map(([k, budget]) => [k, { value: values[k], budget, ok: (values[k] ?? Infinity) <= budget, hard: true }]),
+      Object.entries(budgets).map(([k, b]) => [k, { value: values[k], budget: b.max, ok: (values[k] ?? Infinity) <= b.max, hard: b.hard }]),
     ),
+    measured,
   };
   writeFileSync(file, JSON.stringify(before, null, 2) + "\n");
 }
+
+// ---------------------------------------------------------------- the follow guard lets go
+
+/** The slow 12-section reply (about 15 s), so the stream outlasts the guard's settle window. */
+const GUARD_FIXTURE = "stream-perf";
+/** The guard's own settle window is over by then (`SETTLE_MAX_MS` is one second). */
+const PAST_SETTLE_MS = 1_800;
+const HOLD_MS = 2_000;
+const HOLD_STEP_MS = 100;
+const WHEEL_UP_PX = 2_500;
+
+/** Opens 39 turns, streams the 40th past the flip, and waits until the settle window is over. */
+async function streamPastFlip(t: string) {
+  test.setTimeout(SEEDED_TEST_TIMEOUT_MS);
+  const opened = await openSeeded(JUST_BELOW_SWITCH_TURNS);
+  const { page, panel } = opened;
+  await scrollToEnd(page, panel);
+  await sendIn(panel, `${GUARD_FIXTURE} g`);
+  await expect(panel.locator("[data-virtual-turns]")).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  await sleep(PAST_SETTLE_MS);
+  await expect(panel.getByTestId("turn-running")).toHaveCount(1);
+  await screenshot(page, t, "streaming-past-flip");
+  return opened;
+}
+
+/** The earliest turn the flip left mounted, with its heading word. */
+const earliestMounted = (panel: Locator): Promise<{ index: number; word: string }> =>
+  panel.evaluate((root) => {
+    const indexes = [...root.querySelectorAll("[data-virtual-turns] > [data-turn-key]")].map((w) => Number(w.getAttribute("data-index")));
+    const index = Math.min(...indexes);
+    return { index, word: `Reply ${String(index + 1).padStart(3, "0")}` };
+  });
+
+/** The smallest distance from the bottom over `HOLD_MS`, sampled in the page. */
+async function holdAway(panel: Locator): Promise<{ min: number; client: number; running: boolean }> {
+  let min = Infinity;
+  let client = 0;
+  for (let waited = 0; waited < HOLD_MS; waited += HOLD_STEP_MS) {
+    const st = await scrollState(panel);
+    min = Math.min(min, st.fromBottom);
+    client = st.client;
+    await sleep(HOLD_STEP_MS);
+  }
+  return { min, client, running: (await panel.getByTestId("turn-running").count()) > 0 };
+}
+
+test("minors-guard-find-in-page-stays", async () => {
+  const t = "minors-guard-find-in-page-stays";
+  const { launched, page, panel } = await streamPastFlip(t);
+  const target = await earliestMounted(panel);
+  const found = await launched.app.evaluate(({ BrowserWindow }, text) => {
+    const wc = BrowserWindow.getAllWindows()[0]!.webContents;
+    return new Promise<number>((done) => {
+      const onResult = (_e: unknown, r: { finalUpdate: boolean; matches: number }): void => {
+        if (!r.finalUpdate) return;
+        wc.off("found-in-page", onResult);
+        done(r.matches);
+      };
+      wc.on("found-in-page", onResult);
+      wc.findInPage(text);
+    });
+  }, target.word);
+  expect(found).toBeGreaterThanOrEqual(1);
+  await screenshot(page, t, "found");
+  const held = await holdAway(panel);
+  expect(held.running, "the stream is still running while the view is held").toBe(true);
+  expect(held.min, "the view stays at the match, not pulled back to the bottom").toBeGreaterThan(held.client);
+  await screenshot(page, t, "held");
+  evidence(t, { test: t, target, matches: found, held });
+});
+
+test("minors-guard-scroll-into-view-stays", async () => {
+  const t = "minors-guard-scroll-into-view-stays";
+  const { page, panel } = await streamPastFlip(t);
+  const target = await earliestMounted(panel);
+  await panel.locator(`[data-turn-key][data-index="${target.index}"]`).evaluate((w) => w.scrollIntoView({ block: "start" }));
+  await screenshot(page, t, "jumped");
+  const held = await holdAway(panel);
+  expect(held.running).toBe(true);
+  expect(held.min, "a programmatic jump to a turn stays").toBeGreaterThan(held.client);
+  await screenshot(page, t, "held");
+  evidence(t, { test: t, target, held });
+});
+
+test("minors-guard-reshow-then-scroll-up-stays", async () => {
+  const t = "minors-guard-reshow-then-scroll-up-stays";
+  const { page, panel, threadId } = await streamPastFlip(t);
+  await press(page, "Meta+KeyT");
+  await expect(panelOf(page, threadId)).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
+  await screenshot(page, t, "other-tab");
+  await tabOf(page, threadId).click();
+  await expect(panel).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await sleep(PAST_SETTLE_MS);
+  await expect(panel.getByTestId("turn-running")).toHaveCount(1);
+  const box = (await panel.locator('[role="log"]').boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, -WHEEL_UP_PX);
+  await screenshot(page, t, "scrolled-up");
+  const held = await holdAway(panel);
+  expect(held.running).toBe(true);
+  expect(held.min, "a reader who scrolls up after a hide and show is not pulled back").toBeGreaterThan(held.client);
+  await screenshot(page, t, "held");
+  evidence(t, { test: t, held });
+});
 
 // ---------------------------------------------------------------- M10
 

@@ -1,7 +1,7 @@
 import type { TurnView } from "@/data/thread-view";
 import { useThread } from "@/data/use-thread";
 import { cn } from "@/lib/utils";
-import { defaultRangeExtractor, type Range, useVirtualizer } from "@tanstack/react-virtual";
+import { defaultRangeExtractor, type Range, useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { Turn } from "./turn";
@@ -34,6 +34,17 @@ const ESCAPE_VERDICT_DELAY_MS = 2;
 const SETTLE_MAX_MS = 1_000;
 /** The list has settled once this many frames in a row saw no change of its height. */
 const SETTLE_QUIET_FRAMES = 2;
+
+/**
+ * Marks a virtual-mode turn wrapper whose content has rendered in full and been measured. A
+ * turn mounted outside the viewport (the overscan, or the turns kept at the flip from flow) keeps
+ * its `content-visibility: auto` until it is promoted, one per frame, nearest the viewport first;
+ * until then its measured size is the one the virtualizer already had, never the 600 px
+ * placeholder the browser reports for skipped content. See `styles.css`.
+ */
+export const TURN_MEASURED_ATTR = "data-turn-measured";
+/** The guard that keeps the follow after the flip lets go when the view moves up by more than this. */
+const GUARD_RELEASE_UP_PX = 1;
 
 type StickContext = ReturnType<typeof useStickToBottomContext>;
 
@@ -131,6 +142,12 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
   virtualRef.current = virtual;
   const turnsRef = useRef(turns);
   turnsRef.current = turns;
+  // True while the commit that flips a populated list from flow to virtual is rendered: only
+  // the turns kept across it are promoted in stages (see `TURN_MEASURED_ATTR`).
+  const wasVirtual = useRef(virtual);
+  const turnsBefore = useRef(turns.length);
+  const flipping = useRef(false);
+  flipping.current = virtual && !wasVirtual.current && turnsBefore.current > 0;
   const listRef = useRef<HTMLDivElement>(null);
   const count = turns.length;
   // On the first commit the list's layout effects run before the scroll element's ref is
@@ -161,7 +178,25 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
     if (last >= 0 && indexes.at(-1) !== last) indexes.push(last);
     return indexes;
   }, []);
+  // Virtual mode sizes a wrapper only once its content has rendered (see `TURN_MEASURED_ATTR`);
+  // a skipped one keeps the size the virtualizer already holds. Flow mode measures as ever.
+  const measureTurn = useCallback(
+    (
+      el: HTMLElement,
+      entry: ResizeObserverEntry | undefined,
+      instance: Virtualizer<HTMLElement, HTMLElement>,
+    ): number => {
+      if (virtualRef.current && !el.hasAttribute(TURN_MEASURED_ATTR)) {
+        const index = Number(el.getAttribute("data-index"));
+        return instance.measurementsCache[index]?.size ?? ESTIMATED_TURN_PX;
+      }
+      const box = entry?.borderBoxSize?.[0];
+      return Math.round(box !== undefined ? box.blockSize : el.getBoundingClientRect().height);
+    },
+    [],
+  );
   const virtualizer = useVirtualizer({
+    measureElement: measureTurn,
     count,
     getScrollElement: scrollElement,
     estimateSize: () => ESTIMATED_TURN_PX,
@@ -275,8 +310,6 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
   // whatever size they had rendered, a never-reached one at its `content-visibility` placeholder,
   // and virtual mode renders them in full, so a reader following the bottom is pinned there
   // at once and for the remeasure burst that follows, never left to the smooth follow.
-  const wasVirtual = useRef(virtual);
-  const turnsBefore = useRef(count);
   useLayoutEffect(() => {
     // An open is not a flip: the list is empty while the history loads, then arrives in bulk.
     const flipped = virtual && !wasVirtual.current && turnsBefore.current > 0;
@@ -292,9 +325,13 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
   // Re-laying the list out at the flip lowers `scrollHeight` for a moment, and the clamped scroll
   // reads to `use-stick-to-bottom` as the reader scrolling up: it would drop the follow and the
   // stream would grow below the view (measured: 36 px more below the bottom every line). For
-  // `SETTLE_MAX_MS` (and while a turn streams after it) the lock is kept and the bottom re-pinned each frame, unless the reader
-  // themselves wheels, touches, clicks or presses a key.
+  // `SETTLE_MAX_MS`, and after it while a turn streams, the lock is kept and the bottom re-pinned
+  // each frame. It lets go the moment anything moves the view up that is not our own pin and not
+  // a shrinking list (find-in-page, `scrollIntoView`, a jump to a turn, the scrollbar, the wheel,
+  // keys), when the panel is hidden, and when the scroll element is replaced.
   const flipGuard = useRef<(() => void) | null>(null);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   useEffect(() => () => flipGuard.current?.(), []);
   function guardFlipFollow(): void {
     flipGuard.current?.();
@@ -302,6 +339,8 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
     if (el === null) return;
     const until = performance.now() + SETTLE_MAX_MS;
     let frame = 0;
+    let lastTop = el.scrollTop;
+    let lastHeight = el.scrollHeight;
     const readerInput = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
     const stop = (): void => {
       cancelAnimationFrame(frame);
@@ -311,15 +350,98 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
     for (const type of readerInput) el.addEventListener(type, stop, { passive: true });
     flipGuard.current = stop;
     const tick = (): void => {
+      if (!visibleRef.current || !el.isConnected || scrollElement() !== el) return stop();
+      // Moved up while the list did not shrink: not ours, not a re-layout.
+      if (el.scrollTop < lastTop - GUARD_RELEASE_UP_PX && el.scrollHeight >= lastHeight) return stop();
       // Past the settle window the guard lasts while a turn streams: the library does not take
       // the follow back on its own after the flip (measured: it stayed dropped to the end).
       if (performance.now() >= until && turnsRef.current.at(-1)?.state !== "running") return stop();
       ctx.state.escapedFromLock = false;
       pin();
+      lastTop = el.scrollTop;
+      lastHeight = el.scrollHeight;
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
   }
+
+  // Promotion of virtual-mode wrappers (see `TURN_MEASURED_ATTR`): one skipped wrapper per frame,
+  // nearest the viewport first, so the flip never renders every mounted turn in one frame.
+  const promoteQueue = useRef(new Set<HTMLElement>());
+  const promoteFrame = useRef<number | null>(null);
+  const promote = useCallback(
+    (node: HTMLElement): void => {
+      node.setAttribute(TURN_MEASURED_ATTR, "");
+      virtualizer.measureElement(node);
+    },
+    [virtualizer],
+  );
+  const promoteNext = useCallback((): void => {
+    promoteFrame.current = null;
+    const el = scrollElement();
+    const queue = promoteQueue.current;
+    for (const node of queue) if (!node.isConnected) queue.delete(node);
+    if (el === null || queue.size === 0) return;
+    const view = el.getBoundingClientRect();
+    const distanceOf = (node: HTMLElement): number => {
+      const r = node.getBoundingClientRect();
+      return r.bottom < view.top ? view.top - r.bottom : r.top > view.bottom ? r.top - view.bottom : 0;
+    };
+    // Every turn in view is promoted at once (it renders now whatever we do, and must be measured).
+    let nearest: HTMLElement | null = null;
+    let nearestDistance = Infinity;
+    for (const node of queue) {
+      const distance = distanceOf(node);
+      if (distance === 0) {
+        queue.delete(node);
+        promote(node);
+      } else if (distance < nearestDistance) {
+        nearest = node;
+        nearestDistance = distance;
+      }
+    }
+    // A reader following the bottom is not shifted by turns far above the view growing to their
+    // real size, so those wait (a scroll wakes the queue); anyone else gets one per frame.
+    if (followingBottom() || nearest === null) return;
+    queue.delete(nearest);
+    promote(nearest);
+    if (queue.size > 0) promoteFrame.current = requestAnimationFrame(promoteNext);
+  }, [promote, scrollElement, followingBottom]);
+  const wakePromotion = useCallback((): void => {
+    if (promoteQueue.current.size > 0 && promoteFrame.current === null)
+      promoteFrame.current = requestAnimationFrame(promoteNext);
+  }, [promoteNext]);
+  useEffect(() => {
+    const el = scrollElement();
+    el?.addEventListener("scroll", wakePromotion, { passive: true });
+    return () => {
+      el?.removeEventListener("scroll", wakePromotion);
+      if (promoteFrame.current !== null) cancelAnimationFrame(promoteFrame.current);
+      promoteFrame.current = null;
+    };
+  }, [scrollElement, wakePromotion]);
+  /** The virtual wrapper's ref: measured as ever, then promoted now (in view, rendered) or in turn. */
+  const itemRef = useCallback(
+    (node: HTMLElement | null): void => {
+      virtualizer.measureElement(node as HTMLElement);
+      if (node === null || node.hasAttribute(TURN_MEASURED_ATTR)) return;
+      const content = node.querySelector("[data-turn-state]")?.firstElementChild;
+      const el = scrollElement();
+      const rendered = content instanceof HTMLElement && content.checkVisibility({ contentVisibilityAuto: true });
+      let inView = false;
+      if (el !== null) {
+        const view = el.getBoundingClientRect();
+        const r = node.getBoundingClientRect();
+        inView = r.bottom > view.top && r.top < view.bottom;
+      }
+      // Only the turns kept across the flip wait their turn; a turn mounted later (an open, a
+      // scroll) is measured at once, as it always was.
+      if (rendered || inView || !flipping.current) return promote(node);
+      promoteQueue.current.add(node);
+      if (promoteFrame.current === null) promoteFrame.current = requestAnimationFrame(promoteNext);
+    },
+    [virtualizer, promote, promoteNext, scrollElement],
+  );
 
   useReshow(ctx, visible, kept, (restored) => {
     // Detaching the panel made the virtualizer drop its size observers for the mounted turns,
@@ -329,6 +451,10 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
     if (list !== null)
       for (const node of list.querySelectorAll<HTMLElement>(":scope > [data-index]"))
         virtualizer.measureElement(node);
+    // Wrappers still waiting for promotion were dropped from the queue while detached.
+    if (list !== null && virtualRef.current)
+      for (const node of list.querySelectorAll<HTMLElement>(`:scope > [data-index]:not([${TURN_MEASURED_ATTR}])`))
+        itemRef(node);
     // Following the bottom on a re-show of a list in flow is left to `use-stick-to-bottom`.
     if (!virtualRef.current) return;
     if (!restored) {
@@ -373,7 +499,7 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
                 key={item.key}
                 data-turn-key={turn.turnId}
                 data-index={item.index}
-                ref={virtualizer.measureElement}
+                ref={itemRef}
                 role="article"
                 aria-setsize={count}
                 aria-posinset={item.index + 1}
