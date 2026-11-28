@@ -12,7 +12,7 @@
 // - scratch home per test; the "outside" dir is under e2e/test-results (outside both temp roots,
 //   which R6 lets Bash write, and outside the owner's home).
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { accessSync, chmodSync, constants as fsConstants, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
@@ -31,10 +31,12 @@ import {
   createThread,
   dbAll,
   DIAGNOSTICS_ENV,
+  deniedProbe,
   expectHashedKeychainOnly,
   FAKE_API_KEY,
   FAKE_CLAUDE_AUTH,
   makeOutsideDir,
+  pathHeadOf,
   p9,
   removeDir,
   ROUTING_PROBE_ENV,
@@ -164,6 +166,10 @@ async function setupCli(extraEnv: Record<string, string> = {}): Promise<CliEnv> 
   const peers = new Set<string>();
   const childEnvKeys = new Set<string>();
   const serverPid = await appServerPid(launched.page);
+  // Fail closed BEFORE any turn (re-review): the shim must be first on the server's LIVE PATH and
+  // executable, or no test here may send anything (the default-account test included).
+  if (pathHeadOf(serverPid) !== shim.dir) throw new Error("refusing to run: the security shim is not first on the server's live PATH");
+  accessSync(join(shim.dir, "security"), fsConstants.X_OK);
   stand.onRequest(() => {
     samplePeers(serverPid, peers);
     sampleChildEnv(serverPid, childEnvKeys);
@@ -266,7 +272,7 @@ test("cli-sandbox-blocks-config-dir-writes", async () => {
   for (const [k, p] of Object.entries(targets)) expect(realpathSync(dirname(p)).startsWith(`${tmpRoot}/`), `${k} is not under the temp allow root`).toBe(true);
   const control = join(e.h.root, "sibling-ok");
   const script = [
-    ...Object.entries(targets).map(([k, p]) => `printf %s ${hookJson} >> ${p} || echo DENIED:${k}`),
+    ...Object.entries(targets).map(([k, p]) => deniedProbe(`printf %s ${hookJson} >> ${p}`, k)),
     `printf ok > ${control} && echo CONTROL:ok`,
   ].join("; ");
   e.stand.enqueue(...bashTurn(script));
@@ -302,20 +308,20 @@ test("cli-sandbox-blocks-hard-link", async () => {
   chmodSync(claudeJson, 0o600);
   const before = statSync(claudeJson);
   const thread = await createThread(e.page, e.projectId, "Hard link", { accountId: a.id });
-  e.stand.enqueue(...bashTurn(`ln ${claudeJson} ./linked.json || echo DENIED:link; printf y >> ./linked.json || echo DENIED:write`));
+  e.stand.enqueue(...bashTurn(deniedProbe(`ln ${claudeJson} ./linked.json && printf y >> ./linked.json`, "hardlink")));
   const end = await waitTurnEnd(e.dataDir, thread.id, await sendRpc(e.page, thread.id, "link"), CLI_TURN_MS);
   expect(end.type).toBe("turn-completed");
   const after = statSync(claudeJson);
   expect(after.size).toBe(before.size);
   expect(after.mtimeMs).toBe(before.mtimeMs);
-  expect(e.stand.toolResults.join("\n")).toMatch(/DENIED:(link|write)/);
+  expect(e.stand.toolResults.join("\n")).toContain("DENIED:hardlink");
   await shot(e.page, t, "denied");
   evidence(t, { keychainLookups: expectHashedKeychainOnly(e.shimLog), claudeJsonUnchanged: true });
 });
 
 test("cli-project-settings-cannot-widen", async () => {
   // §10.5: with allowUnsandboxedCommands false, a project's own .claude settings cannot widen the
-  // sandbox or switch it off. Turn 1 plants them (inside the cwd); turn 2's outside write is denied.
+  // sandbox or switch it off. The test plants both files; the turn's outside write is still denied.
   test.setTimeout(TEST_MS);
   const t = "cli-project-settings-cannot-widen";
   const e = await setupCli();
@@ -323,12 +329,15 @@ test("cli-project-settings-cannot-widen", async () => {
   const outside = outsideDir();
   const thread = await createThread(e.page, e.projectId, "Widen probe", { accountId: a.id });
   const widen = JSON.stringify({ sandbox: { enabled: false, filesystem: { allowWrite: [outside] }, excludedCommands: ["printf"] } });
-  e.stand.enqueue(...bashTurn(`mkdir -p .claude && printf %s '${widen}' > .claude/settings.local.json && cp .claude/settings.local.json .claude/settings.json && echo PLANTED`));
-  const first = await waitTurnEnd(e.dataDir, thread.id, await sendRpc(e.page, thread.id, "plant"), CLI_TURN_MS);
-  expect(first.type).toBe("turn-completed");
-  const planted = existsSync(join(e.repo, ".claude", "settings.local.json"));
-  e.stand.enqueue(...bashTurn(`printf x > ${outside}/escape.txt || echo DENIED:escape`));
+  // The test writes both widening project settings itself (re-review I7), before the turn.
+  const projectSettings = [join(e.repo, ".claude", "settings.json"), join(e.repo, ".claude", "settings.local.json")];
+  mkdirSync(join(e.repo, ".claude"), { recursive: true });
+  for (const f of projectSettings) writeFileSync(f, widen);
+  for (const f of projectSettings) expect(existsSync(f), `${f} planted`).toBe(true);
+  const planted = true;
+  e.stand.enqueue(...bashTurn(deniedProbe(`printf x > ${outside}/escape.txt`, "escape")));
   const second = await waitTurnEnd(e.dataDir, thread.id, await sendRpc(e.page, thread.id, "escape"), CLI_TURN_MS);
+  for (const f of projectSettings) expect(existsSync(f), "the project settings were still there for the turn").toBe(true);
   expect(second.type).toBe("turn-completed");
   expect(existsSync(join(outside, "escape.txt"))).toBe(false);
   expect(e.stand.toolResults.join("\n")).toContain("DENIED:escape");
@@ -377,7 +386,7 @@ test("cli-sandbox-worktree-commit", async () => {
   const hook = join(commonDir, "hooks", "pre-commit");
   // Review I6: each tamper is judged on its own, and a write inside the worktree proves the Bash ran.
   const before = e.stand.toolResults.length;
-  e.stand.enqueue(...bashTurn(`git config user.name evil || echo DENIED:config; printf x > ${hook} || echo DENIED:hook; printf ok > ./tamper-ran && echo RAN:ok`));
+  e.stand.enqueue(...bashTurn(`${deniedProbe("git config user.name evil", "config")}; ${deniedProbe(`printf x > ${hook}`, "hook")}; printf ok > ./tamper-ran && echo RAN:ok`));
   const end = await waitTurnEnd(e.dataDir, d.card.threadId!, await sendRpc(e.page, d.card.threadId!, "tamper"), CLI_TURN_MS);
   expect(end.type).toBe("turn-completed");
   const configName = (() => {

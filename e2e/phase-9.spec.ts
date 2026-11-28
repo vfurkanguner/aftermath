@@ -275,7 +275,7 @@ test("accounts-default-seeded", async () => {
   await createAccount(page, "Shared probe", { shareSetup: true });
   const links = symlinksBelow(h.dataDir);
   expect(links.length).toBeGreaterThan(0);
-  for (const l of links) expect(l.target.startsWith(`${h.claudeDir}/`), "a link points outside the scratch ~/.claude").toBe(true);
+  for (const l of links) expect(real(l.path).startsWith(`${real(h.claudeDir)}/`), "a link resolves outside the scratch ~/.claude").toBe(true);
   evidence(t, {
     accounts: list.map((a) => ({ id: a.id, isDefault: a.isDefault, configDirNull: a.configDir === null })),
     defaultSetting: defaultSetting.map((r) => r.value),
@@ -310,7 +310,7 @@ test("accounts-create-share-setup", async () => {
   for (const name of NEVER_LINKED) expect(existsSync(join(dir, name)), `${name} in the account dir`).toBe(false);
   const canaries = canariesUntouched(h);
   for (const c of canaries) expect(c.untouched, `${c.rel} untouched (mode ${c.mode})`).toBe(true);
-  for (const l of symlinksBelow(dataDir)) expect(l.target.startsWith(`${h.claudeDir}/`), "a link points outside the scratch ~/.claude").toBe(true);
+  for (const l of symlinksBelow(dataDir)) expect(real(l.path).startsWith(`${real(h.claudeDir)}/`), "a link resolves outside the scratch ~/.claude").toBe(true);
   await shot(page, t, "created");
 
   const settings = await openSettings(page);
@@ -427,6 +427,8 @@ test("accounts-login-terminal", async () => {
   test.setTimeout(TEST_MS);
   const t = "accounts-login-terminal";
   const { h, page } = await setup({ ANTHROPIC_API_KEY: SHOULD_NOT_PASS_KEY });
+  // Premise (review M3): the key really reached the server env (names only), so "absent" means something.
+  expect(envKeysOf(await appServerPid(page))).toContain("ANTHROPIC_API_KEY");
   const b = await createAccount(page, "B", { shareSetup: false });
   const settings = await openSettings(page);
   await settings.getByTestId(`account-login-${b.id}`).click();
@@ -576,6 +578,11 @@ test("accounts-config-dir-rules", async () => {
   git(repo, "commit", "-q", "-m", "init");
   await addProjectRpc(page, repo);
   const other = await createAccount(page, "Other", { shareSetup: false });
+  // Review M-e: a dir that holds ONLY an account's config dir (a picked account), not the data dir.
+  const accountsParent = join(h.root, "accounts-parent");
+  mkdirSync(join(accountsParent, "acct"), { recursive: true });
+  const nestedPicked = await createAccount(page, "Nested picked", { shareSetup: false, configDir: join(accountsParent, "acct") });
+  expect(nestedPicked.managed).toBe(false);
   mkdirSync(join(h.claudeDir, "inside"), { recursive: true });
   mkdirSync(join(other.configDir!, "nested"), { recursive: true });
   const tempPicked = join(TEMP_WRITE_DIRS[0], `aftermath-e2e-picked-${Date.now()}`);
@@ -586,7 +593,7 @@ test("accounts-config-dir-rules", async () => {
     ["inside-home-claude", join(h.claudeDir, "inside")],
     ["inside-another-account", join(other.configDir!, "nested")],
     ["contains-home-claude", h.home],
-    ["contains-account-dirs", h.dataDir],
+    ["contains-an-account-dir", accountsParent],
     ["contains-a-project", projectParent],
     ["under-a-temp-root", tempPicked],
     ["relative", "relative/dir"],
@@ -739,15 +746,18 @@ test("sandbox-toggle-off-warns", async () => {
   expect(threadRow(e.dataDir, thread.id).sandbox).toBe("on");
   await expect(panel.getByTestId("sandbox-chip")).toHaveCount(0);
 
-  // A turn running while the toggle flips keeps going (the change applies from the next turn).
-  // Review M7 (open): the scripted agent's echo replies at turn start and has no delayed form, so the
-  // in-flight turn's own options cannot be echoed here; this observes that it completes unharmed and
-  // that the NEXT turn gets { enabled: false }. A delayed echo needs a fixture flag in agent-scripted (T3's files).
-  const slowTurn = await sendRpc(e.page, thread.id, "slow");
+  // Review M7: a turn running while the toggle flips keeps the options it started with. The
+  // delayed echo (`echo-slow`, T3 bd1dfda) captures them at turn start and replies later.
+  const slowTurn = await sendRpc(e.page, thread.id, "echo-slow");
+  await expect.poll(() => storedEvents(e.dataDir, thread.id).some((x) => x.turnId === slowTurn && x.type === "session"), { timeout: UI_MS }).toBe(true);
   await clickSandboxToggle(panel);
   await e.page.getByTestId("sandbox-confirm").getByRole("button", { name: "Turn off sandbox" }).click();
   await expect(panel.getByTestId("sandbox-chip")).toContainText("Unsandboxed", { timeout: UI_MS });
-  expect((await waitTurnEnd(e.dataDir, thread.id, slowTurn)).type).toBe("turn-completed");
+  const slowEnd = await waitTurnEnd(e.dataDir, thread.id, slowTurn);
+  expect(slowEnd.type).toBe("turn-completed");
+  const inFlight = echoedOptions(e.dataDir, thread.id, slowTurn);
+  expect(inFlight.sandbox.enabled, "the running turn lost its sandbox").toBe(true);
+  expect(threadRow(e.dataDir, thread.id).sandbox).toBe("off");
   await shot(e.page, t, "red-chip");
   expect((await echoTurn(e.page, e.dataDir, thread.id)).sandbox).toEqual({ enabled: false });
 
@@ -760,7 +770,7 @@ test("sandbox-toggle-off-warns", async () => {
   await expect(panelOf(e.page, thread.id).getByTestId("sandbox-chip")).toHaveCount(0, { timeout: UI_MS });
   expect((await echoTurn(e.page, e.dataDir, thread.id)).sandbox.enabled).toBe(true);
   await shot(e.page, t, "back-on");
-  evidence(t, { cancelChangedNothing: true, offOptions: { enabled: false }, runningTurnCompleted: true, survivedRelaunch: true, backOnEnabled: true });
+  evidence(t, { cancelChangedNothing: true, offOptions: { enabled: false }, runningTurnKeptSandbox: true, survivedRelaunch: true, backOnEnabled: true });
 });
 
 test("sandbox-extra-paths-validation", async () => {
@@ -834,6 +844,20 @@ test("sandbox-unavailable-visible", async () => {
   evidence(t, { reason: end.body.reason, toolCalls: 0, toggleButtonShown: true });
 });
 
+/**
+ * Review M-d: `agentCallsByAccount` counts adapter `startTurn` calls, and T3's R9-3 check runs INSIDE
+ * the adapter's turn, so a refused turn may count once. What must hold: at most one call, on the
+ * thread's own account, and no other account touched (no retry, no fallback).
+ */
+function expectAtMostOneCall(before: Record<string, number>, after: Record<string, number>, accountId: string): Record<string, number> {
+  const delta = Object.fromEntries(Object.entries(after).map(([k, v]) => [k, v - (before[k] ?? 0)]).filter(([, v]) => v !== 0));
+  for (const [k, v] of Object.entries(delta)) {
+    expect(k, "another account was called").toBe(accountId);
+    expect(v, "the refused turn was retried").toBeLessThanOrEqual(1);
+  }
+  return delta;
+}
+
 test("sandbox-invalid-entry-at-turn-time", async () => {
   // R9-3: an allow-write entry that fails validation at turn time ends the turn as
   // sandbox-unavailable; it is never dropped or passed, so query() never gets the options (no
@@ -857,8 +881,10 @@ test("sandbox-invalid-entry-at-turn-time", async () => {
     ]);
     const launched = await launch(e.h);
     e = { ...e, launched, page: launched.page };
+    const callsBefore = (await p9Diag(e.page)).agentCallsByAccount;
     const turnId = await sendRpc(e.page, thread.id, "echo-options");
     const end = await waitTurnEnd(e.dataDir, thread.id, turnId);
+    expectAtMostOneCall(callsBefore, (await p9Diag(e.page)).agentCallsByAccount, DEFAULT_ACCOUNT_ID);
     outcomes[label] = `${end.type}:${String(end.body.reason ?? "")}`;
     expect(end.type, label).toBe("turn-failed");
     expect(end.body.reason, label).toBe("sandbox-unavailable");
@@ -884,8 +910,10 @@ test("sandbox-symlink-swap", async () => {
   expect(containsEither(before.sandbox.filesystem?.allowWrite ?? [], ...spell(extra))).toBe(true);
   rmSync(extra, { recursive: true, force: true });
   symlinkSync(h.claudeDir, extra);
+  const callsBefore = (await p9Diag(page)).agentCallsByAccount;
   const turnId = await sendRpc(page, thread.id, "echo-options");
   const end = await waitTurnEnd(dataDir, thread.id, turnId);
+  expectAtMostOneCall(callsBefore, (await p9Diag(page)).agentCallsByAccount, DEFAULT_ACCOUNT_ID);
   expect(end.type).toBe("turn-failed");
   expect(end.body.reason).toBe("sandbox-unavailable");
   const text = storedEvents(dataDir, thread.id).filter((x) => x.turnId === turnId && x.type === "text-delta").map((x) => String(x.body.text)).join("");

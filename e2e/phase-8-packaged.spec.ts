@@ -29,6 +29,7 @@ import { FuseState, FuseV1Options, getCurrentFuseWire } from "@electron/fuses";
 import { chromium, expect, test, type Browser, type Page } from "@playwright/test";
 import { ENTITLEMENTS, postChecks } from "../scripts/package.mjs";
 import { SETUP_HEAD_ENV } from "./helpers/global-setup";
+import { expectHashedKeychainOnly, securityShimScript } from "./helpers/phase9";
 import { E2E_HIDDEN_ENV, launchApp, makeTempHome, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
 import {
   COLD_LAUNCHES,
@@ -757,7 +758,7 @@ test("test-switches-inert", async () => {
   mkdirSync(shimDir, { recursive: true });
   writeFileSync(
     join(shimDir, "security"),
-    `#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ "$1" = "-s" ]; then printf '%s\\n' "$2" >> ${JSON.stringify(shimLog)}; fi; shift; done\nexit 44\n`,
+    securityShimScript(shimLog),
     { mode: 0o755 },
   );
   let markerRequests = 0;
@@ -866,11 +867,8 @@ test("test-switches-inert", async () => {
   if (accountCliCheck !== "checked") {
     test.info().annotations.push({ type: "skip-block", description: `AFTERMATH_TEST_ACCOUNT_CLI check ${accountCliCheck}` });
   }
-  keychainLookups = existsSync(shimLog) ? readFileSync(shimLog, "utf8").split("\n").filter(Boolean) : [];
-  for (const name of keychainLookups) {
-    expect(name, "the owner's default Keychain item was asked for").not.toBe("Claude Code-credentials");
-    if (name.startsWith("Claude Code")) expect(name).toMatch(/-[0-9a-f]{8}$/);
-  }
+  // Every security call (any subcommand), by service or label: hashed items only (re-review M-c).
+  keychainLookups = expectHashedKeychainOnly(shimLog);
   expect(existsSync(accountCliRan), "AFTERMATH_TEST_ACCOUNT_CLI ran").toBe(false);
   expect(launched.output()).not.toContain(testApiLog);
 
@@ -897,7 +895,7 @@ test("test-switches-inert", async () => {
     testClaudeApiLogged: launched.output().includes(testApiLog),
     accountCliStandInRan: existsSync(accountCliRan),
     accountCliCheck,
-    keychainLookups: keychainLookups.map((n) => (/-[0-9a-f]{8}$/.test(n) ? "<hashed item>" : "<other>")),
+    keychainLookups,
   });
 });
 

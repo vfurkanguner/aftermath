@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -265,36 +266,68 @@ export function makeOutsideDir(): string {
   return dir;
 }
 
-/** A logging `security` shim (exit 44 = "not found"): put its dir first on PATH of any CLI-spawning launch. */
+/**
+ * The shell body of a logging `security` shim (exit 44 = "not found"). It logs EVERY invocation:
+ * the subcommand and the `-s` (service), `-l` (label) and `-a` (account) values, tab-separated,
+ * never a password (review M-c). Shared by every CLI-spawning launch.
+ */
+export const securityShimScript = (log: string): string =>
+  [
+    "#!/bin/sh",
+    'sub="$1"; s=""; l=""; a=""',
+    'while [ $# -gt 0 ]; do case "$1" in -s) s="$2";; -l) l="$2";; -a) a="$2";; esac; shift; done',
+    `printf 'cmd=%s\\ts=%s\\tl=%s\\ta=%s\\n' "$sub" "$s" "$l" "$a" >> ${JSON.stringify(log)}`,
+    "exit 44",
+    "",
+  ].join("\n");
+
+/** A logging `security` shim: put its dir first on PATH of any CLI-spawning launch. */
 export function securityShim(root: string): { dir: string; log: string } {
   const dir = join(root, "security-shim");
   const log = join(root, "security-shim.log");
   mkdirSync(dir, { recursive: true });
-  writeFileSync(
-    join(dir, "security"),
-    `#!/bin/sh\nwhile [ $# -gt 0 ]; do if [ "$1" = "-s" ]; then printf '%s\\n' "$2" >> ${JSON.stringify(log)}; fi; shift; done\nexit 44\n`,
-    { mode: 0o755 },
-  );
+  writeFileSync(join(dir, "security"), securityShimScript(log), { mode: 0o755 });
   return { dir, log };
 }
 
 const DEFAULT_KEYCHAIN_ITEM = "Claude Code-credentials";
 const HASHED_ITEM = /-[0-9a-f]{8}$/;
+/** `security` subcommands that read beyond one named item: never acceptable from a test CLI. */
+const BROAD_SUBCOMMANDS = ["dump-keychain", "export", "list-keychains"];
 
-/** Every Keychain name the shim saw is a hashed per-config-dir item; returns them redacted. */
+/**
+ * Every `security` call the shim logged named only hashed per-config-dir items (by service or
+ * label), never the owner's default login, and no broad read. Returns a redacted summary.
+ */
 export function expectHashedKeychainOnly(log: string): string[] {
-  let names: string[] = [];
+  let lines: string[] = [];
   try {
-    names = readFileSync(log, "utf8").split("\n").filter(Boolean);
+    lines = readFileSync(log, "utf8").split("\n").filter(Boolean);
   } catch {
-    names = [];
+    lines = [];
   }
-  for (const n of names) {
-    expect(n, "the owner's default Keychain item was asked for").not.toBe(DEFAULT_KEYCHAIN_ITEM);
-    if (n.startsWith("Claude Code")) expect(n).toMatch(HASHED_ITEM);
+  const out: string[] = [];
+  for (const line of lines) {
+    const f = Object.fromEntries(line.split("\t").map((kv) => [kv.slice(0, kv.indexOf("=")), kv.slice(kv.indexOf("=") + 1)]));
+    expect(BROAD_SUBCOMMANDS, `a broad security call: ${f.cmd}`).not.toContain(f.cmd);
+    const names = [f.s ?? "", f.l ?? ""].filter((n) => n !== "");
+    for (const n of names) {
+      expect(n, "the owner's default Keychain item was asked for").not.toBe(DEFAULT_KEYCHAIN_ITEM);
+      if (n.startsWith("Claude Code")) expect(n).toMatch(HASHED_ITEM);
+    }
+    out.push(`${f.cmd ?? "?"}:${names.length === 0 ? "<no name>" : names.every((n) => HASHED_ITEM.test(n)) ? "<hashed item>" : "<other>"}`);
   }
-  return names.map((n) => (HASHED_ITEM.test(n) ? "<hashed item>" : "<other>"));
+  return out;
 }
+
+/** The first PATH entry of a live process (read locally, never recorded). */
+export function pathHeadOf(pid: number): string | undefined {
+  const out = execFileSync("ps", ["-Eww", "-o", "command=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } });
+  return /(?:^| )PATH=([^: ]*)/.exec(out)?.[1];
+}
+
+/** Bash that prints `DENIED:<k>` only when `cmd` failed with EPERM ("Operation not permitted"). */
+export const deniedProbe = (cmd: string, k: string): string => `{ ${cmd}; } 2>&1 | grep -qi 'operation not permitted' && echo DENIED:${k}`;
 
 export const SANDBOX_PATH_MAX = 1024;
 /** R9-4 / S2: the network form every sandboxed turn carries. */

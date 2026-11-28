@@ -43,6 +43,7 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, test, type Page } from "@playwright/test";
 import { launchApp, makeTempHome, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
 import { rawRpc, rpcSession } from "./helpers/observe";
+import { expectHashedKeychainOnly, securityShimScript } from "./helpers/phase9";
 import { envKeysOf } from "./helpers/packaged";
 import { addProject, makeGitRepo, send, serverPid } from "./helpers/project";
 import { createReporter } from "./helpers/report";
@@ -85,10 +86,6 @@ const CREDENTIAL_ENV_KEYS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUD
 const CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR";
 const SHIM_DIR = "security-shim";
 const SHIM_LOG = "security-shim.log";
-const SECURITY_EXIT_NOT_FOUND = 44;
-/** The un-hashed (default-login) Keychain item; with a config dir the CLI appends `-<8 hex>`. */
-const DEFAULT_KEYCHAIN_ITEM = "Claude Code-credentials";
-const HASHED_ITEM = /-[0-9a-f]{8}$/;
 const NOT_WIRED_TAG = "DbError";
 const SPAWN_ACCOUNT_NAME = "spawn probe";
 const ACCOUNT_SETTINGS_FILE = "settings.json";
@@ -258,7 +255,7 @@ function isolatedEnv(root: string, home: string): Record<string, string> {
   const log = join(root, SHIM_LOG);
   writeFileSync(
     join(shimDir, "security"),
-    `#!/bin/sh\n# Aftermath E2E: never the real Keychain. Logs the -s service name only, then "not found".\nwhile [ $# -gt 0 ]; do if [ "$1" = "-s" ]; then printf '%s\\n' "$2" >> ${JSON.stringify(log)}; fi; shift; done\nexit ${SECURITY_EXIT_NOT_FOUND}\n`,
+    securityShimScript(log),
     { mode: 0o755 },
   );
   return {
@@ -270,15 +267,6 @@ function isolatedEnv(root: string, home: string): Record<string, string> {
     DISABLE_AUTOUPDATER: "1",
   };
 }
-
-/** Every Keychain service name the shim was asked for. */
-const shimLookups = (root: string): string[] => {
-  try {
-    return readFileSync(join(root, SHIM_LOG), "utf8").split("\n").filter(Boolean);
-  } catch {
-    return [];
-  }
-};
 
 /**
  * `launchApp` builds the app's env from `process.env` when it is called (synchronously, before its
@@ -455,14 +443,9 @@ function expectChildEnv(pid: number): string[] {
   return keys.filter((k) => k === CONFIG_DIR_ENV || CREDENTIAL_ENV_KEYS.includes(k) || k.startsWith("ANTHROPIC_"));
 }
 
-/** Only hashed Keychain items were asked for (never the owner's default login). */
+/** Every security call the shim logged (any subcommand) named only hashed items (re-review M-c). */
 function expectHashedLookupsOnly(root: string): string[] {
-  const names = shimLookups(root);
-  for (const n of names) {
-    expect(n).not.toBe(DEFAULT_KEYCHAIN_ITEM);
-    if (n.startsWith(DEFAULT_KEYCHAIN_ITEM)) expect(n).toMatch(HASHED_ITEM);
-  }
-  return names;
+  return expectHashedKeychainOnly(join(root, SHIM_LOG));
 }
 
 /** No thread of the data dir is on the default account. */
@@ -572,7 +555,7 @@ test("agent-spawn-real-claude-resume", async () => {
       home: "<temp>/home",
       account: { name: SPAWN_ACCOUNT_NAME, default: false, configDir: "<data dir>/…(managed)", credential: "settings.json apiKeyHelper, dummy (invalid)", listener: "settings.json env.ANTHROPIC_BASE_URL (loopback)" },
       securityShimFirstOnPath: true,
-      keychainLookups: keychainLookups.map((n) => (n.startsWith(DEFAULT_KEYCHAIN_ITEM) ? `${DEFAULT_KEYCHAIN_ITEM}-<hash8>` : "<other>")),
+      keychainLookups,
       childEnvKeys,
       threadsOnDefaultAccount: 0,
       anthropicBaseUrl: `http://${LOOPBACK}:<test listener, never answers> (from the account settings.json)`,
