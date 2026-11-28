@@ -13,8 +13,10 @@
 //   default-account turn would run with no config dir: the CLI would read the un-hashed Keychain
 //   item (the owner's real login) and send its OAuth token to this test's listener. So:
 //   - the account is a managed one (config dir created by Aftermath under the scratch data dir);
-//   - its credential is a dummy `apiKeyHelper` in `<configDir>/settings.json` (env keys are
-//     stripped for every account; the helper works in every target, the packaged one included);
+//   - its credential is a dummy `apiKeyHelper` AND the listener URL (`env.ANTHROPIC_BASE_URL`) in
+//     `<configDir>/settings.json`: since R9-6 the child env drops every ANTHROPIC_* (and provider)
+//     key for every account, so neither can come from the launch env; the CLI applies the user
+//     settings `env` block from the account's own config home, in every target;
 //   - a `security` shim (logs the `-s` name, exits 44) is FIRST on the app's PATH, so even a stray
 //     default-account child could not read the real Keychain;
 //   - FAIL CLOSED: before every turn, `assertSafeToSpawn` checks all three (the thread's account
@@ -24,9 +26,9 @@
 //   - until the account RPCs are wired (T5), `CreateAccount` fails `DbError` and the test SKIPS
 //     with that reason, before any turn (so before any spawn).
 // - ANTHROPIC_BASE_URL is a 127.0.0.1 listener this test owns, which records each request's head and
-//   never answers. So no request can reach Anthropic, and the request the CLI does send proves which
-//   credential it used: the dummy `x-api-key`, and either no `authorization` header or exactly the
-//   helper's dummy as a bearer (the CLI may send a helper's value both ways) — never anything else.
+//   never answers. The listener MUST receive the request (else the CLI went to the real host with the
+//   dummy key, and the test fails), and the request proves which credential it used: the dummy
+//   `x-api-key` and no `authorization` header (no OAuth/Keychain token).
 // - The run refuses to start when any macOS managed-settings source of the CLI exists.
 // A resume of an unknown session is answered by the CLI from disk ("No conversation found") before any
 // request; the fresh retry that follows sends one request to the listener and waits on it, which is
@@ -250,7 +252,7 @@ function locations(): { root: string; home: string; dataDir: string } {
  * CLAUDE_CONFIG_DIR or ANTHROPIC_API_KEY: the adapter strips both for every account, so they would
  * be inert here and only mislead (T3's A1 step 5).
  */
-function isolatedEnv(root: string, home: string, port: number): Record<string, string> {
+function isolatedEnv(root: string, home: string): Record<string, string> {
   const shimDir = join(root, SHIM_DIR);
   mkdirSync(shimDir, { recursive: true });
   const log = join(root, SHIM_LOG);
@@ -262,7 +264,6 @@ function isolatedEnv(root: string, home: string, port: number): Record<string, s
   return {
     HOME: home,
     PATH: `${shimDir}:${process.env.PATH ?? ""}`,
-    ANTHROPIC_BASE_URL: `http://${LOOPBACK}:${port}`,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     DISABLE_TELEMETRY: "1",
     DISABLE_ERROR_REPORTING: "1",
@@ -365,19 +366,24 @@ function expectDummyKeyRequest(request: RequestHead): void {
   expect(request.method).toBe("POST");
   expect(request.path.startsWith(MESSAGES_PATH)).toBe(true);
   expect(request.headers["x-api-key"]).toBe(DUMMY_API_KEY);
-  // No OAuth/Keychain token: no bearer at all, or exactly the helper's dummy.
-  const authorization = request.headers["authorization"];
-  if (authorization !== undefined) expect(authorization).toBe(`Bearer ${DUMMY_API_KEY}`);
+  // No OAuth/Keychain token.
+  expect(request.headers["authorization"]).toBeUndefined();
 }
 
-type SpawnAccount = { id: string; configDir: string };
+type SpawnAccount = { id: string; configDir: string; port: number };
+
+/** The scratch account's own settings: the dummy credential and the listener, nothing else. */
+const accountSettings = (port: number) => ({
+  apiKeyHelper: `printf ${DUMMY_API_KEY}`,
+  env: { ANTHROPIC_BASE_URL: `http://${LOOPBACK}:${port}` },
+});
 
 /**
  * A managed (Aftermath-created) non-default account: config dir under the scratch data dir, the
  * dummy `apiKeyHelper` in its settings.json. SKIPS the test while the account RPCs are not wired
  * (T5): no turn has run at that point, so nothing was spawned.
  */
-async function createSpawnAccount(page: Page, dataDir: string): Promise<SpawnAccount> {
+async function createSpawnAccount(page: Page, dataDir: string, port: number): Promise<SpawnAccount> {
   const session = await rpcSession(page);
   let exit;
   try {
@@ -398,10 +404,10 @@ async function createSpawnAccount(page: Page, dataDir: string): Promise<SpawnAcc
   expect(configDir.startsWith(`${dataDir}/`), "the account's config dir is scratch (below the data dir)").toBe(true);
   writeFileSync(
     join(configDir, ACCOUNT_SETTINGS_FILE),
-    JSON.stringify({ apiKeyHelper: `printf ${DUMMY_API_KEY}` }, null, 2) + "\n",
+    JSON.stringify(accountSettings(port), null, 2) + "\n",
     { mode: RECORD_MODE },
   );
-  return { id: account.id, configDir };
+  return { id: account.id, configDir, port };
 }
 
 /**
@@ -424,8 +430,10 @@ function assertSafeToSpawn(env: Record<string, string>, root: string, dataDir: s
   if (!account.configDir.startsWith(`${dataDir}/`) || !existsSync(account.configDir)) {
     throw new Error("refusing to spawn: the account's config dir is not a scratch dir");
   }
-  const settings = JSON.parse(readFileSync(join(account.configDir, ACCOUNT_SETTINGS_FILE), "utf8")) as { apiKeyHelper?: unknown };
-  if (settings.apiKeyHelper !== `printf ${DUMMY_API_KEY}`) throw new Error("refusing to spawn: no dummy apiKeyHelper in the account's config dir");
+  const settings = readFileSync(join(account.configDir, ACCOUNT_SETTINGS_FILE), "utf8");
+  if (JSON.stringify(JSON.parse(settings)) !== JSON.stringify(accountSettings(account.port))) {
+    throw new Error("refusing to spawn: the account's settings.json is not exactly the dummy apiKeyHelper + the loopback listener");
+  }
   const shimDir = join(root, SHIM_DIR);
   if ((env.PATH ?? "").split(":")[0] !== shimDir) throw new Error("refusing to spawn: the security shim is not first on PATH");
   accessSync(join(shimDir, "security"), fsConstants.X_OK);
@@ -465,7 +473,7 @@ test("agent-spawn-real-claude-resume", async () => {
   const managedChecked = assertNoManagedSettings();
   const { root, home, dataDir } = locations();
   const hole = await blackhole();
-  const env = isolatedEnv(root, home, hole.port);
+  const env = isolatedEnv(root, home);
   const repo = makeGitRepo();
   tempDirs.push(dirname(repo));
 
@@ -473,7 +481,7 @@ test("agent-spawn-real-claude-resume", async () => {
   const first = await launch(env, dataDir);
   expect(first.output()).toContain(SDK_LOG);
   await addProject(first, repo);
-  const account = await createSpawnAccount(first.page, dataDir);
+  const account = await createSpawnAccount(first.page, dataDir, hole.port);
   const created = await rawRpc(first.page, "CreateThread", {
     projectId: onlyProjectId(dataDir),
     accountId: account.id,
@@ -513,7 +521,10 @@ test("agent-spawn-real-claude-resume", async () => {
   await screenshot(page, "agent-spawn-real-claude-resume", "resume-not-found");
 
   // The fresh retry sends one request to the listener and waits on it: that is what keeps it alive.
-  await expect.poll(() => hole.requests.length, { timeout: CHILD_TIMEOUT_MS }).toBeGreaterThanOrEqual(1);
+  // The listener MUST get it: otherwise the CLI used another base URL (the real host) with the dummy key.
+  await expect
+    .poll(() => hole.requests.length, { timeout: CHILD_TIMEOUT_MS, message: "the loopback listener received no request" })
+    .toBeGreaterThanOrEqual(1);
   expectDummyKeyRequest(hole.requests[0]!);
   const retry = await liveRecordedClaude(dataDir, server, new Set());
   const childEnvKeys = expectChildEnv(retry.pid);
@@ -550,12 +561,12 @@ test("agent-spawn-real-claude-resume", async () => {
     isolation: {
       envAllowlist: ALLOWED_ENV,
       home: "<temp>/home",
-      account: { name: SPAWN_ACCOUNT_NAME, default: false, configDir: "<data dir>/…(managed)", credential: "settings.json apiKeyHelper, dummy (invalid)" },
+      account: { name: SPAWN_ACCOUNT_NAME, default: false, configDir: "<data dir>/…(managed)", credential: "settings.json apiKeyHelper, dummy (invalid)", listener: "settings.json env.ANTHROPIC_BASE_URL (loopback)" },
       securityShimFirstOnPath: true,
       keychainLookups: keychainLookups.map((n) => (n.startsWith(DEFAULT_KEYCHAIN_ITEM) ? `${DEFAULT_KEYCHAIN_ITEM}-<hash8>` : "<other>")),
       childEnvKeys,
       threadsOnDefaultAccount: 0,
-      anthropicBaseUrl: `http://${LOOPBACK}:<test listener, never answers>`,
+      anthropicBaseUrl: `http://${LOOPBACK}:<test listener, never answers> (from the account settings.json)`,
       managedSettingsChecked: managedChecked,
     },
     listener: {
@@ -564,7 +575,6 @@ test("agent-spawn-real-claude-resume", async () => {
         method: r.method,
         path: r.path,
         xApiKeyIsDummy: r.headers["x-api-key"] === DUMMY_API_KEY,
-        authorizationIsHelperDummy: r.headers["authorization"] === `Bearer ${DUMMY_API_KEY}`,
         hasAuthorization: r.headers["authorization"] !== undefined,
         headerNames: Object.keys(r.headers).sort(),
       })),
@@ -602,7 +612,7 @@ test("agent-sweep-by-ownership", async () => {
   assertNoManagedSettings();
   const { root, home, dataDir } = locations();
   const hole = await blackhole();
-  const env = isolatedEnv(root, home, hole.port);
+  const env = isolatedEnv(root, home);
   // A real, marked data dir first.
   const first = await launch(env, dataDir);
   await first.cleanup();
