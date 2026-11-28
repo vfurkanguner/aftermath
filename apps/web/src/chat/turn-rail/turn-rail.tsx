@@ -192,7 +192,14 @@ function RailNav({ threadId, turns }: { threadId: string; turns: TurnView[] }) {
   };
   const onPointerOver = (event: PointerEvent<HTMLElement>): void => {
     const tick = tickOf(event.target);
-    if (tick === null || tick === hovered.current) return;
+    if (tick === null) return;
+    if (tick === hovered.current) {
+      // Back on the tick that owns the card (the portaled card is inside the nav in React's tree,
+      // so leaving the tick for the card fired no nav leave): cancel the card's pending close.
+      // Moves between the tick's own children are ignored.
+      const from = event.relatedTarget;
+      if (from instanceof Node && tick.contains(from)) return;
+    }
     hovered.current = tick;
     previewRef.current?.show(indexOf(tick), tick);
   };
