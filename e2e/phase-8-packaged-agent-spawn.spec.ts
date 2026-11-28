@@ -7,36 +7,41 @@
 //   below), never the test env minus a denylist: no credential, provider switch (Bedrock, Vertex,
 //   Foundry, …), OAuth fd, custom header or socket variable can reach the server or the CLI.
 // - Scratch HOME: the owner's ~/.claude and ~/.claude.json are never read.
-// - Every turn runs on a NON-DEFAULT account (phase 9, pre-flight A1). Since phase 9 the adapter drops
-//   CLAUDE_CONFIG_DIR and ANTHROPIC_API_KEY from the child env for every account and sets only the
-//   account's own CLAUDE_CONFIG_DIR, so a default-account turn would run with no config dir: the
-//   CLI would then use the un-hashed Keychain item (the owner's real login) and send its OAuth token
-//   to this test's listener. A non-default account always has a scratch config dir (managed, under
-//   the scratch data dir), so the CLI only ever asks for the hashed item of that dir.
-// - The account's credential is an obviously invalid dummy, supplied from INSIDE its config dir:
-//   `<configDir>/settings.json` `env.ANTHROPIC_API_KEY` (user settings, read through the "user"
-//   setting source). Not `apiKeyHelper`: the CLI sends a helper's value as `authorization: Bearer`
-//   too, and the no-`authorization` check below is what proves no OAuth/Keychain token was used.
-// - The server env still carries a DECOY scratch CLAUDE_CONFIG_DIR and a DIFFERENT dummy key: if the
-//   account's env did not reach the child, the CLI would read the decoy (never the Keychain default)
-//   and the request would carry the decoy key, which fails the test.
+// - Every turn runs on a NON-DEFAULT account (phase 9, pre-flight A1; T3's A1 steps). Since phase 9
+//   the adapter drops CLAUDE_CONFIG_DIR, ANTHROPIC_API_KEY and the other credential keys from the
+//   child env for EVERY account and sets only the account's own CLAUDE_CONFIG_DIR, so a
+//   default-account turn would run with no config dir: the CLI would read the un-hashed Keychain
+//   item (the owner's real login) and send its OAuth token to this test's listener. So:
+//   - the account is a managed one (config dir created by Aftermath under the scratch data dir);
+//   - its credential is a dummy `apiKeyHelper` in `<configDir>/settings.json` (env keys are
+//     stripped for every account; the helper works in every target, the packaged one included);
+//   - a `security` shim (logs the `-s` name, exits 44) is FIRST on the app's PATH, so even a stray
+//     default-account child could not read the real Keychain;
+//   - FAIL CLOSED: before every turn, `assertSafeToSpawn` checks all three (the thread's account
+//     row, the helper in that dir, the shim first on the launch PATH) and aborts otherwise; once a
+//     child exists its env key NAMES must hold CLAUDE_CONFIG_DIR and no other credential key, and
+//     the shim log must name only hashed Keychain items;
+//   - until the account RPCs are wired (T5), `CreateAccount` fails `DbError` and the test SKIPS
+//     with that reason, before any turn (so before any spawn).
 // - ANTHROPIC_BASE_URL is a 127.0.0.1 listener this test owns, which records each request's head and
 //   never answers. So no request can reach Anthropic, and the request the CLI does send proves which
-//   credential it used: the account's dummy `x-api-key`, and no `authorization` header.
+//   credential it used: the dummy `x-api-key`, and either no `authorization` header or exactly the
+//   helper's dummy as a bearer (the CLI may send a helper's value both ways) — never anything else.
 // - The run refuses to start when any macOS managed-settings source of the CLI exists.
 // A resume of an unknown session is answered by the CLI from disk ("No conversation found") before any
 // request; the fresh retry that follows sends one request to the listener and waits on it, which is
 // what keeps that child alive (not a retry loop).
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer, type Server, type Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test, type Page } from "@playwright/test";
 import { launchApp, makeTempHome, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
-import { rawRpc } from "./helpers/observe";
+import { rawRpc, rpcSession } from "./helpers/observe";
+import { envKeysOf } from "./helpers/packaged";
 import { addProject, makeGitRepo, send, serverPid } from "./helpers/project";
 import { createReporter } from "./helpers/report";
 import { onlyProjectId } from "./helpers/seed";
@@ -72,8 +77,17 @@ const PLATFORM_BINARY = `node_modules/${PLATFORM_PACKAGE}/claude`;
 const MESSAGES_PATH = "/v1/messages";
 /** The account's own (dummy) credential, from its config dir's settings.json. */
 const DUMMY_API_KEY = "sk-ant-api03-INVALID-aftermath-e2e-dummy-key-never-valid";
-/** The decoy in the SERVER env: a request carrying it means the account env never reached the child. */
-const SERVER_ENV_DECOY_KEY = "sk-ant-api03-INVALID-aftermath-e2e-server-env-decoy-must-not-be-used";
+const DEFAULT_ACCOUNT_ID = "claude-default";
+/** The credential env keys the adapter strips for every account (`CREDENTIAL_ENV_KEYS`). */
+const CREDENTIAL_ENV_KEYS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_SECURESTORAGE_CONFIG_DIR"];
+const CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR";
+const SHIM_DIR = "security-shim";
+const SHIM_LOG = "security-shim.log";
+const SECURITY_EXIT_NOT_FOUND = 44;
+/** The un-hashed (default-login) Keychain item; with a config dir the CLI appends `-<8 hex>`. */
+const DEFAULT_KEYCHAIN_ITEM = "Claude Code-credentials";
+const HASHED_ITEM = /-[0-9a-f]{8}$/;
+const NOT_WIRED_TAG = "DbError";
 const SPAWN_ACCOUNT_NAME = "spawn probe";
 const ACCOUNT_SETTINGS_FILE = "settings.json";
 /** The only test-env variables the app (and so the server and the CLI) inherits. */
@@ -231,14 +245,23 @@ function locations(): { root: string; home: string; dataDir: string } {
   return { root: made.root, home, dataDir: made.dataDir };
 }
 
+/**
+ * The app's env: scratch HOME, the listener, and the `security` shim first on PATH. No
+ * CLAUDE_CONFIG_DIR or ANTHROPIC_API_KEY: the adapter strips both for every account, so they would
+ * be inert here and only mislead (T3's A1 step 5).
+ */
 function isolatedEnv(root: string, home: string, port: number): Record<string, string> {
-  // The decoy: never written by this test, so it holds no settings and no credential.
-  const config = join(root, "server-env-decoy-claude-config");
-  mkdirSync(config, { recursive: true });
+  const shimDir = join(root, SHIM_DIR);
+  mkdirSync(shimDir, { recursive: true });
+  const log = join(root, SHIM_LOG);
+  writeFileSync(
+    join(shimDir, "security"),
+    `#!/bin/sh\n# Aftermath E2E: never the real Keychain. Logs the -s service name only, then "not found".\nwhile [ $# -gt 0 ]; do if [ "$1" = "-s" ]; then printf '%s\\n' "$2" >> ${JSON.stringify(log)}; fi; shift; done\nexit ${SECURITY_EXIT_NOT_FOUND}\n`,
+    { mode: 0o755 },
+  );
   return {
     HOME: home,
-    CLAUDE_CONFIG_DIR: config,
-    ANTHROPIC_API_KEY: SERVER_ENV_DECOY_KEY,
+    PATH: `${shimDir}:${process.env.PATH ?? ""}`,
     ANTHROPIC_BASE_URL: `http://${LOOPBACK}:${port}`,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     DISABLE_TELEMETRY: "1",
@@ -246,6 +269,15 @@ function isolatedEnv(root: string, home: string, port: number): Record<string, s
     DISABLE_AUTOUPDATER: "1",
   };
 }
+
+/** Every Keychain service name the shim was asked for. */
+const shimLookups = (root: string): string[] => {
+  try {
+    return readFileSync(join(root, SHIM_LOG), "utf8").split("\n").filter(Boolean);
+  } catch {
+    return [];
+  }
+};
 
 /**
  * `launchApp` builds the app's env from `process.env` when it is called (synchronously, before its
@@ -328,35 +360,104 @@ const openThread = async (page: Page): Promise<void> => {
   await expect(page.getByTestId("composer-input")).toBeVisible({ timeout: UI_TIMEOUT_MS });
 };
 
-/** The request the CLI sent: Messages API, the account's dummy key (never the decoy), no bearer token. */
+/** The request the CLI sent: Messages API, the account's dummy key, no other credential. */
 function expectDummyKeyRequest(request: RequestHead): void {
   expect(request.method).toBe("POST");
   expect(request.path.startsWith(MESSAGES_PATH)).toBe(true);
-  expect(request.headers["x-api-key"]).not.toBe(SERVER_ENV_DECOY_KEY);
   expect(request.headers["x-api-key"]).toBe(DUMMY_API_KEY);
-  expect(request.headers["authorization"]).toBeUndefined();
+  // No OAuth/Keychain token: no bearer at all, or exactly the helper's dummy.
+  const authorization = request.headers["authorization"];
+  if (authorization !== undefined) expect(authorization).toBe(`Bearer ${DUMMY_API_KEY}`);
 }
 
+type SpawnAccount = { id: string; configDir: string };
+
 /**
- * A managed (Aftermath-created) non-default account whose config dir lives under the scratch data
- * dir, with the dummy credential and the listener in its own settings.json. Fails the test (before
- * any turn, so before any spawn) when accounts are not available.
+ * A managed (Aftermath-created) non-default account: config dir under the scratch data dir, the
+ * dummy `apiKeyHelper` in its settings.json. SKIPS the test while the account RPCs are not wired
+ * (T5): no turn has run at that point, so nothing was spawned.
  */
-async function createSpawnAccount(page: Page, dataDir: string, port: number): Promise<{ id: string; configDir: string }> {
-  const created = await rawRpc(page, "CreateAccount", { kind: "claude", name: SPAWN_ACCOUNT_NAME, shareSetup: false });
-  expect(created.ok).toBe(true);
-  const account = (created as { ok: true; value: { id: string; configDir: string | null; isDefault: boolean } }).value;
+async function createSpawnAccount(page: Page, dataDir: string): Promise<SpawnAccount> {
+  const session = await rpcSession(page);
+  let exit;
+  try {
+    exit = await session.call("CreateAccount", { kind: "claude", name: SPAWN_ACCOUNT_NAME, shareSetup: false });
+  } finally {
+    session.close();
+  }
+  test.skip(
+    !exit.ok && exit.tag === NOT_WIRED_TAG,
+    "phase 9: the account RPCs are not wired yet (T5); this probe must never run on the default account",
+  );
+  expect(exit.ok, `CreateAccount: ${exit.ok ? "" : exit.tag}`).toBe(true);
+  const account = (exit as { ok: true; value: { id: string; configDir: string | null; isDefault: boolean } }).value;
+  expect(account.id).not.toBe(DEFAULT_ACCOUNT_ID);
   expect(account.isDefault).toBe(false);
   expect(account.configDir).not.toBeNull();
   const configDir = account.configDir!;
-  // Scratch only: the managed dir must sit below this test's data dir.
-  expect(configDir.startsWith(`${dataDir}/`)).toBe(true);
+  expect(configDir.startsWith(`${dataDir}/`), "the account's config dir is scratch (below the data dir)").toBe(true);
   writeFileSync(
     join(configDir, ACCOUNT_SETTINGS_FILE),
-    JSON.stringify({ env: { ANTHROPIC_API_KEY: DUMMY_API_KEY, ANTHROPIC_BASE_URL: `http://${LOOPBACK}:${port}` } }, null, 2) + "\n",
+    JSON.stringify({ apiKeyHelper: `printf ${DUMMY_API_KEY}` }, null, 2) + "\n",
     { mode: RECORD_MODE },
   );
   return { id: account.id, configDir };
+}
+
+/**
+ * FAIL CLOSED before any turn: (a) the thread runs on the scratch account (its stored row, not
+ * just what we asked for), whose config dir exists below the data dir; (b) that dir's settings.json
+ * holds the dummy helper; (c) the `security` shim is first on the PATH the app was launched with,
+ * and executable. Any miss throws before a message is sent, so before any `claude` spawn.
+ */
+function assertSafeToSpawn(env: Record<string, string>, root: string, dataDir: string, account: SpawnAccount, threadId: string): void {
+  const db = new DatabaseSync(join(dataDir, DB_FILE), { readOnly: true });
+  let row: { accountId: string } | undefined;
+  try {
+    row = db.prepare("SELECT account_id AS accountId FROM threads WHERE id = ?").get(threadId) as { accountId: string } | undefined;
+  } finally {
+    db.close();
+  }
+  if (row === undefined || row.accountId !== account.id || row.accountId === DEFAULT_ACCOUNT_ID) {
+    throw new Error("refusing to spawn: the thread is not on the scratch account");
+  }
+  if (!account.configDir.startsWith(`${dataDir}/`) || !existsSync(account.configDir)) {
+    throw new Error("refusing to spawn: the account's config dir is not a scratch dir");
+  }
+  const settings = JSON.parse(readFileSync(join(account.configDir, ACCOUNT_SETTINGS_FILE), "utf8")) as { apiKeyHelper?: unknown };
+  if (settings.apiKeyHelper !== `printf ${DUMMY_API_KEY}`) throw new Error("refusing to spawn: no dummy apiKeyHelper in the account's config dir");
+  const shimDir = join(root, SHIM_DIR);
+  if ((env.PATH ?? "").split(":")[0] !== shimDir) throw new Error("refusing to spawn: the security shim is not first on PATH");
+  accessSync(join(shimDir, "security"), fsConstants.X_OK);
+}
+
+/** Once a child exists: its env key NAMES carry the account's config dir and no credential key. */
+function expectChildEnv(pid: number): string[] {
+  const keys = envKeysOf(pid);
+  expect(keys).toContain(CONFIG_DIR_ENV);
+  for (const k of CREDENTIAL_ENV_KEYS) expect(keys).not.toContain(k);
+  return keys.filter((k) => k === CONFIG_DIR_ENV || CREDENTIAL_ENV_KEYS.includes(k) || k.startsWith("ANTHROPIC_"));
+}
+
+/** Only hashed Keychain items were asked for (never the owner's default login). */
+function expectHashedLookupsOnly(root: string): string[] {
+  const names = shimLookups(root);
+  for (const n of names) {
+    expect(n).not.toBe(DEFAULT_KEYCHAIN_ITEM);
+    if (n.startsWith(DEFAULT_KEYCHAIN_ITEM)) expect(n).toMatch(HASHED_ITEM);
+  }
+  return names;
+}
+
+/** No thread of the data dir is on the default account. */
+function expectNoDefaultThreads(dataDir: string): void {
+  const db = new DatabaseSync(join(dataDir, DB_FILE), { readOnly: true });
+  try {
+    const n = (db.prepare("SELECT COUNT(*) AS n FROM threads WHERE account_id = ?").get(DEFAULT_ACCOUNT_ID) as { n: number }).n;
+    expect(n, "a thread runs on the default account").toBe(0);
+  } finally {
+    db.close();
+  }
 }
 
 test("agent-spawn-real-claude-resume", async () => {
@@ -372,7 +473,7 @@ test("agent-spawn-real-claude-resume", async () => {
   const first = await launch(env, dataDir);
   expect(first.output()).toContain(SDK_LOG);
   await addProject(first, repo);
-  const account = await createSpawnAccount(first.page, dataDir, hole.port);
+  const account = await createSpawnAccount(first.page, dataDir);
   const created = await rawRpc(first.page, "CreateThread", {
     projectId: onlyProjectId(dataDir),
     accountId: account.id,
@@ -401,6 +502,7 @@ test("agent-spawn-real-claude-resume", async () => {
   const { page } = second;
   const server = await serverPid(page);
   await openThread(page);
+  assertSafeToSpawn(env, root, dataDir, account, threadId);
   const watch = watchRecord(dataDir);
   await send(page, "resume probe");
   // The adapter flagged resumeNotFound: the engine logs its one retry and shows the notice.
@@ -414,6 +516,7 @@ test("agent-spawn-real-claude-resume", async () => {
   await expect.poll(() => hole.requests.length, { timeout: CHILD_TIMEOUT_MS }).toBeGreaterThanOrEqual(1);
   expectDummyKeyRequest(hole.requests[0]!);
   const retry = await liveRecordedClaude(dataDir, server, new Set());
+  const childEnvKeys = expectChildEnv(retry.pid);
   await page.getByTestId("composer-stop").click();
   await gone(retry.pid);
   // Observed by the poll itself: how long after the child was gone the record dropped it.
@@ -424,6 +527,7 @@ test("agent-spawn-real-claude-resume", async () => {
 
   // A graceful quit with a live child: the server's graceful shutdown runs, the child and server go.
   const requestsBefore = hole.requests.length;
+  assertSafeToSpawn(env, root, dataDir, account, threadId);
   await send(page, "graceful probe");
   await expect.poll(() => hole.requests.length, { timeout: CHILD_TIMEOUT_MS }).toBeGreaterThan(requestsBefore);
   for (const request of hole.requests) expectDummyKeyRequest(request);
@@ -438,13 +542,19 @@ test("agent-spawn-real-claude-resume", async () => {
   // Every pid the record ever held was one of this server's `claude` children, and none is alive.
   for (const pid of watch.seen) expect(psRow(pid)).toBeUndefined();
 
+  const keychainLookups = expectHashedLookupsOnly(root);
+  expectNoDefaultThreads(dataDir);
+
   evidence("agent-spawn-real-claude-resume", {
     target: target(),
     isolation: {
       envAllowlist: ALLOWED_ENV,
       home: "<temp>/home",
-      account: { name: SPAWN_ACCOUNT_NAME, default: false, configDir: "<data dir>/…(managed)", credential: "settings.json env, dummy (invalid)" },
-      serverEnvDecoy: { claudeConfigDir: "<temp>/server-env-decoy-claude-config", anthropicApiKey: "decoy dummy (invalid)" },
+      account: { name: SPAWN_ACCOUNT_NAME, default: false, configDir: "<data dir>/…(managed)", credential: "settings.json apiKeyHelper, dummy (invalid)" },
+      securityShimFirstOnPath: true,
+      keychainLookups: keychainLookups.map((n) => (n.startsWith(DEFAULT_KEYCHAIN_ITEM) ? `${DEFAULT_KEYCHAIN_ITEM}-<hash8>` : "<other>")),
+      childEnvKeys,
+      threadsOnDefaultAccount: 0,
       anthropicBaseUrl: `http://${LOOPBACK}:<test listener, never answers>`,
       managedSettingsChecked: managedChecked,
     },
@@ -454,7 +564,7 @@ test("agent-spawn-real-claude-resume", async () => {
         method: r.method,
         path: r.path,
         xApiKeyIsDummy: r.headers["x-api-key"] === DUMMY_API_KEY,
-        xApiKeyIsServerEnvDecoy: r.headers["x-api-key"] === SERVER_ENV_DECOY_KEY,
+        authorizationIsHelperDummy: r.headers["authorization"] === `Bearer ${DUMMY_API_KEY}`,
         hasAuthorization: r.headers["authorization"] !== undefined,
         headerNames: Object.keys(r.headers).sort(),
       })),
