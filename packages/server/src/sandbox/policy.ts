@@ -14,6 +14,16 @@ import type { SandboxPathIssue, SandboxPolicy, SandboxPrefs } from "@aftermath/c
 /** Package-manager caches a build writes, relative to the home dir (pnpm's macOS store included). */
 export const CACHE_WRITE_DIRS = [".cache", "Library/Caches", "Library/pnpm", ".local/share/pnpm"] as const;
 
+/** pnpm's macOS home (PNPM_HOME: its global bin, usually on PATH) and its store inside it. */
+const PNPM_HOME_DIR = "Library/pnpm";
+/**
+ * The single named exception to R9-7c (coordinator ruling): `~/Library/pnpm/store` is a cache
+ * write root even though it sits inside the PATH dir `~/Library/pnpm`. It is content-addressed,
+ * not on PATH, and a sandboxed `pnpm install` needs it. `~/Library/pnpm` itself and every other
+ * child of it stay refused.
+ */
+export const PNPM_STORE_EXCEPTION = `${PNPM_HOME_DIR}/store`;
+
 /** Temp roots every shell command may write. */
 export const TEMP_WRITE_DIRS = [tmpdir(), "/private/tmp"] as const;
 
@@ -147,6 +157,8 @@ const isRootLike = (path: string): boolean => {
  * planted there runs unsandboxed later, so no write root may be one, contain one or sit inside
  * one. Read once at load (the start env). A PATH dir that already lies under a temp root is left
  * out: the temp roots are writable by design (R6), and refusing them would refuse every turn.
+ * Dev-only effect: a dev-launched server whose PATH holds a project's `node_modules/.bin` refuses
+ * turns whose cwd contains that dir (a packaged app launched from Finder has a minimal PATH).
  */
 const STARTUP_PATH_DIRS: ReadonlyArray<string> = (process.env.PATH ?? "")
   .split(":")
@@ -348,11 +360,17 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
   const caches = CACHE_WRITE_DIRS.map((dir) => join(input.home, dir)).filter(
     (dir) => !withRealpaths([dir]).some((p) => touchesAny(p, binDirs)),
   );
+  // The one named exception (coordinator ruling): pnpm's content-addressed store, offered only
+  // when its parent `~/Library/pnpm` was left out above, by its real path.
+  const pnpmParent = join(input.home, PNPM_HOME_DIR);
+  const pnpmStore =
+    caches.includes(pnpmParent) ? null : realpathOrSelf(join(input.home, PNPM_STORE_EXCEPTION));
   const allowWrite = dedupe([
     input.cwd,
     ...(input.worktreeGitCommonDir === null ? [] : [input.worktreeGitCommonDir]),
     ...tempRoots,
     ...caches,
+    ...(pnpmStore === null ? [] : [pnpmStore]),
     ...input.prefs.extraWritePaths,
   ]);
   const denyWrite = dedupe([...withRealpaths(input.excluded), ...roots]);
@@ -378,6 +396,13 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
       // sits in (or holds) a PATH dir elsewhere is refused here.
       if (spellings.some((p) => touchesAny(p, binDirs))) return "root";
       return spellings.some((p) => roots.some((r) => atOrUnder(p, r))) ? "claude-dir" : null;
+    }
+    if (pnpmStore !== null && fold(path) === fold(pnpmStore)) {
+      // The store sits inside the PATH dir `~/Library/pnpm` by design: only the PATH dirs that
+      // are its ancestors are waived for it. It is refused if it is a PATH dir or holds one, and
+      // every other check applies unchanged.
+      const waived = binDirs.filter((dir) => !(atOrAbove(dir, path) && fold(dir) !== fold(path)));
+      return writeRootIssue(path, homes, roots, guarded, waived);
     }
     return writeRootIssue(path, homes, roots, guarded, binDirs);
   };
