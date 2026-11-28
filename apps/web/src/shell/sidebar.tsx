@@ -1,4 +1,12 @@
-import { ChartColumnIcon, FolderIcon, GitBranchIcon, LayoutDashboardIcon, PlusIcon, SquarePenIcon } from "lucide-react";
+import {
+  ChartColumnIcon,
+  FolderIcon,
+  GitBranchIcon,
+  LayoutDashboardIcon,
+  PlusIcon,
+  SettingsIcon,
+  SquarePenIcon,
+} from "lucide-react";
 import type { Thread } from "@aftermath/contracts";
 import { useRef, useState } from "react";
 import { rename, useSidebarError, useWorkspace } from "@/data/store";
@@ -7,6 +15,7 @@ import {
   addProjectAndOpen,
   boardShortcut,
   openDraft,
+  openSettings,
   openThread,
   openUsage,
   useDockState,
@@ -217,12 +226,12 @@ export function Sidebar({ app }: { app: AppInfoState }) {
         )}
       </div>
 
-      <div className="no-drag border-t border-border p-3">
+      <div className="no-drag flex items-center gap-1 border-t border-border p-3">
         <Tooltip>
           <TooltipTrigger asChild>
             <div
               data-testid="server-status"
-              className="flex cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-xs text-text-muted hover:bg-surface"
+              className="flex min-w-0 flex-1 cursor-default items-center gap-2 rounded-md px-2 py-1.5 text-xs text-text-muted hover:bg-surface"
             >
               <span className={cn("size-2 rounded-full", STATUS_DOT[app.status])} />
               {statusText(app)}
@@ -235,6 +244,21 @@ export function Sidebar({ app }: { app: AppInfoState }) {
               </span>
             </TooltipContent>
           ) : null}
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              data-testid="open-settings"
+              variant="ghost"
+              size="icon"
+              aria-label="Settings"
+              onClick={openSettings}
+              className="size-8 shrink-0 text-text-muted"
+            >
+              <SettingsIcon className="size-4" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="top">Settings ⌘,</TooltipContent>
         </Tooltip>
       </div>
     </aside>

@@ -4,12 +4,15 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAppInfo } from "@/rpc/use-app-info";
 import { ConnectionBanner } from "@/shell/connection-banner";
 import { DockArea } from "@/dock/dock-area";
+import { startShellEvents } from "@/shell/shell-events";
 import { ToastMount } from "@/shell/toast-mount";
 import { Sidebar } from "@/shell/sidebar";
 
 export function App() {
   const app = useAppInfo();
   useEffect(startStore, []);
+  // Notification clicks (focus-thread) for the app's life.
+  useEffect(startShellEvents, []);
   // A stray file drop anywhere must never navigate the window to the file.
   useEffect(() => {
     const stop = (e: Event) => e.preventDefault();

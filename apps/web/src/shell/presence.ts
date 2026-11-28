@@ -1,0 +1,110 @@
+import { PRESENCE_THREADS_MAX } from "@aftermath/contracts";
+import type { DockviewApi } from "dockview-react";
+import { Effect } from "effect";
+import { call, onConnected } from "@/data/connection";
+import { panelParams } from "@/dock/dock-store";
+
+/*
+ * Presence: which thread panels the owner can see right now, so the server can stay quiet about
+ * a turn that finished in front of them. Computed from dockview (a panel its group shows) and
+ * the document's visibility (a hidden or minimised window shows nothing). Sent only when the
+ * set changes, debounced, and once per (re)connect: never per render, never on a timer.
+ */
+
+/** Quiet time after the last change before the report goes out. */
+export const PRESENCE_DEBOUNCE_MS = 100;
+
+let timer: ReturnType<typeof setTimeout> | null = null;
+
+/** Diagnostics, counts only: pending debounce timers (0 or 1). */
+export const presenceDiagnostics = (): { timers: number } => ({ timers: timer === null ? 0 : 1 });
+
+/** The ids of the thread panels shown by their group; none while the page is hidden. */
+export const visibleThreadIds = (api: DockviewApi): string[] => {
+  if (document.visibilityState !== "visible") return [];
+  const ids = new Set<string>();
+  for (const panel of api.panels) {
+    const p = panelParams(panel);
+    if (p?.kind === "thread" && panel.api.isVisible) ids.add(p.threadId);
+  }
+  return [...ids].sort().slice(0, PRESENCE_THREADS_MAX);
+};
+
+const sameIds = (a: readonly string[], b: readonly string[]): boolean =>
+  a.length === b.length && a.every((id, i) => id === b[i]);
+
+/**
+ * Starts reporting for `api`; returns the disposer, which cancels the pending report and every
+ * subscription it holds.
+ */
+export const startPresence = (api: DockviewApi): (() => void) => {
+  /** What the server holds for this connection; `null` before the first report of a connection. */
+  let sent: readonly string[] | null = null;
+  let disposed = false;
+  const panelSubs = new Map<string, { dispose(): void }>();
+
+  const send = (): void => {
+    timer = null;
+    if (disposed) return;
+    const ids = visibleThreadIds(api);
+    if (sent !== null && sameIds(sent, ids)) return;
+    void call((c) => c.ReportPresence({ visibleThreadIds: ids })).then((r) => {
+      if (disposed) return;
+      // A call that never got through leaves `sent` unknown: the next connect reports again.
+      if (r.ok) sent = ids;
+    });
+  };
+  const schedule = (): void => {
+    if (disposed) return;
+    if (timer !== null) clearTimeout(timer);
+    timer = setTimeout(send, PRESENCE_DEBOUNCE_MS);
+  };
+
+  const watchPanel = (id: string, subscribe: () => { dispose(): void }): void => {
+    if (!panelSubs.has(id)) panelSubs.set(id, subscribe());
+  };
+  const trackPanels = (): void => {
+    const live = new Set<string>();
+    for (const panel of api.panels) {
+      live.add(panel.id);
+      watchPanel(panel.id, () => panel.api.onDidVisibilityChange(schedule));
+    }
+    for (const [id, sub] of panelSubs) {
+      if (live.has(id)) continue;
+      sub.dispose();
+      panelSubs.delete(id);
+    }
+  };
+  const onDockChange = (): void => {
+    trackPanels();
+    schedule();
+  };
+
+  const subs = [
+    api.onDidAddPanel(onDockChange),
+    api.onDidRemovePanel(onDockChange),
+    api.onDidActivePanelChange(schedule),
+    api.onDidActiveGroupChange(schedule),
+    api.onDidLayoutChange(schedule),
+  ];
+  document.addEventListener("visibilitychange", schedule);
+  trackPanels();
+  // Once on (re)connect: the server forgets a dropped connection's presence.
+  const stopConnected = onConnected(() =>
+    Effect.sync(() => {
+      sent = null;
+      schedule();
+    }),
+  );
+
+  return () => {
+    disposed = true;
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    stopConnected();
+    document.removeEventListener("visibilitychange", schedule);
+    for (const s of subs) s.dispose();
+    for (const s of panelSubs.values()) s.dispose();
+    panelSubs.clear();
+  };
+};

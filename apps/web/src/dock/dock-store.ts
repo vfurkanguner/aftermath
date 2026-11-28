@@ -1,8 +1,14 @@
-import { type DockPanelParams, decodeDockPanelParams } from "@aftermath/contracts";
+import {
+  type AccountTerminalAction,
+  type DockPanelParams,
+  SETTINGS_PANEL_ID,
+  decodeDockPanelParams,
+} from "@aftermath/contracts";
 import type { DockviewApi, IDockviewPanel } from "dockview-react";
 import { useSyncExternalStore } from "react";
 import { addProject, discardUnsent, getThreadMeta } from "@/data/store";
 import { closeTerminal, isTerminalExited, releasePanel, setDockTerminalIds } from "@/terminal/terminal-client";
+import { ACCOUNT_TERMINAL_TITLE, releaseAccountPanel, requestAccountOpen } from "./account-terminal-open";
 
 /*
  * The only holder of the `DockviewApi`. Every open/close/convert goes through here, so the
@@ -141,6 +147,12 @@ export const dropEmptyGroups = (api: DockviewApi): void => {
 const closeTerminalOnRemove = (panel: IDockviewPanel): void => {
   const silent = silentRemovals.delete(panel.id);
   const p = panelParams(panel);
+  if (p?.kind === "account-terminal") {
+    releasePanel(panel.id, p.terminalId);
+    releaseAccountPanel(panel.id, p.terminalId);
+    if (!silent && p.terminalId !== undefined) closeTerminal(p.terminalId);
+    return;
+  }
   if (p?.kind !== "terminal") return;
   releasePanel(panel.id, p.terminalId);
   if (!silent && p.terminalId !== undefined) closeTerminal(p.terminalId);
@@ -159,7 +171,9 @@ const dockTerminalIds = (): ReadonlySet<string> => {
   const ids = new Set<string>();
   for (const panel of dockApi?.panels ?? []) {
     const p = panelParams(panel);
-    if (p?.kind === "terminal" && p.terminalId !== undefined) ids.add(p.terminalId);
+    if ((p?.kind === "terminal" || p?.kind === "account-terminal") && p.terminalId !== undefined) {
+      ids.add(p.terminalId);
+    }
   }
   return ids;
 };
@@ -216,12 +230,14 @@ const addDockPanel = (
   params: DockPanelParams,
   split?: DockSplit | "within",
   id = `${PANEL_ID_PREFIX}${crypto.randomUUID()}`,
+  title?: string,
 ): string => {
   const base = {
     id,
     component,
     tabComponent,
     params,
+    ...(title === undefined ? {} : { title }),
     minimumWidth: PANEL_MIN_WIDTH_PX,
   };
   const group = api.activeGroup;
@@ -448,6 +464,38 @@ export const openUsage = (): void => {
     return;
   }
   addDockPanel(api, USAGE_COMPONENT, USAGE_COMPONENT, { kind: "usage" }, undefined, USAGE_PANEL_ID);
+};
+
+/** ⌘, and the sidebar's gear: activates the singleton Settings panel, or adds it. */
+export const openSettings = (): void => {
+  const api = dockApi;
+  if (api === null) return;
+  const existing = api.getPanel(SETTINGS_PANEL_ID);
+  if (existing !== undefined) {
+    existing.api.setActive();
+    return;
+  }
+  addDockPanel(api, SETTINGS_COMPONENT, SETTINGS_COMPONENT, { kind: "settings" }, "within", SETTINGS_PANEL_ID);
+};
+
+/**
+ * A new terminal tab running the agent's `auth login|logout` for `accountId`, beside the active
+ * panel (a new one each time: a finished login is a dead shell, never reused).
+ */
+export const openAccountTerminal = (accountId: string, action: AccountTerminalAction): void => {
+  const api = dockApi;
+  if (api === null) return;
+  const id = `${PANEL_ID_PREFIX}${crypto.randomUUID()}`;
+  requestAccountOpen(id, accountId, action);
+  addDockPanel(
+    api,
+    ACCOUNT_TERMINAL_COMPONENT,
+    ACCOUNT_TERMINAL_COMPONENT,
+    { kind: "account-terminal", accountId },
+    "within",
+    id,
+    ACCOUNT_TERMINAL_TITLE[action],
+  );
 };
 
 /** ⌘B and the sidebar's Board: activates the project's board panel, or adds it. */

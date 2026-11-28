@@ -1,0 +1,39 @@
+import type { DockPanelParams } from "@aftermath/contracts";
+import type { IDockviewPanelProps } from "dockview-react";
+import { useAccounts, useAppSettings } from "@/data/accounts";
+import { AccountsSection } from "./accounts-section";
+import { NotificationsSection } from "./notifications-section";
+import { SandboxSection } from "./sandbox-section";
+
+/**
+ * The Settings dock panel (a singleton, ⌘,): notifications, the Bash sandbox's extra folders and
+ * the agent accounts. It holds the shared settings and accounts watches while it is mounted;
+ * dockview unmounts it when hidden, so nothing stays subscribed behind another tab. Never shows
+ * credential contents: an account is a name, a status and link states.
+ */
+export function SettingsPanel(_props: IDockviewPanelProps<DockPanelParams>) {
+  const settings = useAppSettings();
+  const accounts = useAccounts();
+  const ready = settings !== null && accounts !== null;
+  return (
+    <section
+      data-testid="settings-panel"
+      data-state={ready ? "ready" : "loading"}
+      aria-label="Settings"
+      className="h-full min-h-0 overflow-y-auto bg-bg"
+    >
+      <div className="mx-auto flex max-w-[760px] flex-col gap-6 px-6 py-6">
+        <h2 className="text-lg font-medium text-text">Settings</h2>
+        {settings === null ? (
+          <div className="py-10 text-center text-[13px] text-text-muted">Loading…</div>
+        ) : (
+          <>
+            <NotificationsSection notify={settings.notify} />
+            <SandboxSection sandbox={settings.sandbox} />
+          </>
+        )}
+        <AccountsSection accounts={accounts} />
+      </div>
+    </section>
+  );
+}

@@ -26,6 +26,7 @@ import {
   boardShortcut,
   closeActivePanel,
   openDraft,
+  openSettings,
   openThreadBesideBoard,
   openUsage,
   setDockApi,
@@ -39,25 +40,27 @@ import { TerminalTab } from "./terminal-tab";
 import { DOCK_THEME } from "./theme";
 import { UsageTab } from "./usage-tab";
 import { UsagePanel } from "@/usage/usage-panel";
-
-/** Phase 9 panel kinds: Task 0 registers them rendering nothing until their panels land. */
-const EmptyPanel = (): null => null;
+import { SettingsPanel } from "@/settings/settings-panel";
+import { startPresence } from "@/shell/presence";
+import { AccountTerminalPanel } from "./account-terminal-panel";
+import { AccountTerminalTab } from "./account-terminal-tab";
+import { SettingsTab } from "./settings-tab";
 
 const COMPONENTS = {
   [PANEL_COMPONENT]: ChatPanel,
   [TERMINAL_COMPONENT]: TerminalPanel,
   [USAGE_COMPONENT]: UsagePanel,
   [BOARD_COMPONENT]: BoardPanel,
-  [SETTINGS_COMPONENT]: EmptyPanel,
-  [ACCOUNT_TERMINAL_COMPONENT]: EmptyPanel,
+  [SETTINGS_COMPONENT]: SettingsPanel,
+  [ACCOUNT_TERMINAL_COMPONENT]: AccountTerminalPanel,
 };
 const TAB_COMPONENTS = {
   [TAB_COMPONENT]: ChatTab,
   [TERMINAL_COMPONENT]: TerminalTab,
   [USAGE_COMPONENT]: UsageTab,
   [BOARD_COMPONENT]: BoardTab,
-  [SETTINGS_COMPONENT]: EmptyPanel,
-  [ACCOUNT_TERMINAL_COMPONENT]: EmptyPanel,
+  [SETTINGS_COMPONENT]: SettingsTab,
+  [ACCOUNT_TERMINAL_COMPONENT]: AccountTerminalTab,
 };
 const TAB_MENU = (_params: GetTabContextMenuItemsParams): BuiltInContextMenuItem[] => [
   "close",
@@ -113,6 +116,9 @@ export function DockArea() {
     };
   }, [api, hasWorkspace]);
 
+  // Presence: the thread panels the owner can see, reported on change only.
+  useEffect(() => (api === null ? undefined : startPresence(api)), [api]);
+
   // The board opens a card's chat beside itself through this seam.
   useEffect(() => {
     setBoardHost({ openThreadBesideBoard });
@@ -128,6 +134,10 @@ export function DockArea() {
         }
         if (id === "usage") {
           openUsage();
+          return;
+        }
+        if (id === "settings") {
+          openSettings();
           return;
         }
         if (id === "board") {

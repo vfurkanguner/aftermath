@@ -4,6 +4,7 @@ import { highlighterDiagnostics } from "./chat/highlighter-preload";
 import { turnRenderDiagnostics } from "./chat/turn";
 import { composerDiagnostics } from "./chat/composer";
 import { readBoardDiagnostics } from "./data/board-host";
+import { accountsDiagnostics } from "./data/accounts";
 import { connectionDiagnostics } from "./data/connection";
 import { projectHeadDiagnostics } from "./data/project-head";
 import { storeDiagnostics } from "./data/store";
@@ -12,6 +13,7 @@ import { dockDiagnostics } from "./dock/dock-store";
 import { mediaPathsDiagnostics } from "./media/agent-media";
 import { grantsDiagnostics } from "./media/grants";
 import { usageDiagnostics } from "./data/usage";
+import { presenceDiagnostics } from "./shell/presence";
 
 /**
  * Test-only counts of what the renderer holds. Counts, sizes and states only: never an id,
@@ -55,6 +57,11 @@ export interface RendererDiagnostics {
     toastTimers: number;
     drawerMounted: number;
   };
+  /** Phase 9: the shared `WatchAccounts` / `WatchSettings` subscriptions (0 or 1 each). */
+  accounts: { subscriptions: number };
+  settings: { subscriptions: number };
+  /** The presence reporter's pending debounce timers (0 or 1). */
+  presence: { timers: number };
 }
 
 /** The global the probe is installed under. */
@@ -80,6 +87,9 @@ const read = (): RendererDiagnostics => {
     mediaPaths: mediaPathsDiagnostics(),
     usage: usageDiagnostics(),
     board: readBoardDiagnostics(),
+    accounts: accountsDiagnostics().accounts,
+    settings: accountsDiagnostics().settings,
+    presence: presenceDiagnostics(),
   };
 };
 
