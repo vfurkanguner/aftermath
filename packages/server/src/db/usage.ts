@@ -251,21 +251,23 @@ export const topThreads = (start: number, end: number, limit: number, accountId?
 const decodeAccountKind = Schema.decodeUnknownOption(AccountKind);
 
 /**
- * One grouped read over `usage_turns` (turns are counted once: the totals count distinct turn
- * ids, so a multi-model turn, which has several `usage_models` rows, cannot be counted twice),
- * joined to `accounts` for name, kind and removed. A removed account keeps its row here, flagged.
- * The covering account index is pinned (`INDEXED BY`): the server never runs ANALYZE, and without
- * statistics the planner prefers `usage_turns_at`, which lacks `account_id` (a table lookup per turn).
+ * One grouped read over `accounts` (every row, removed ones included, flagged) LEFT JOINed to
+ * `usage_turns`: each account is one range SEARCH of the covering account index
+ * (`account_id = ? AND at_ms` in range), never a scan of all history. Turns are counted once: the
+ * totals count distinct turn ids, so a multi-model turn (several `usage_models` rows) cannot be
+ * counted twice. An account without a turn in the range is left out. The join order is pinned
+ * (`CROSS JOIN`) and so is the index (`INDEXED BY`): the server never runs ANALYZE, and without
+ * statistics the planner may prefer `usage_turns_at`, which lacks `account_id`.
  * Never filtered: the breakdown is how accounts compare, whichever one the rest is filtered to.
  */
 export const byAccount = (start: number, end: number) =>
   Effect.gen(function* () {
     const rows = yield* query(
-      `SELECT g.*, a.name AS name, a.kind AS kind, a.removed_at IS NOT NULL AS removed FROM (
-        SELECT u.account_id AS accountId, ${totalsColumns("")}
-        FROM usage_turns u INDEXED BY usage_turns_account_at WHERE u.at_ms >= ? AND u.at_ms < ?
-        GROUP BY u.account_id) g
-      JOIN accounts a ON a.id = g.accountId`,
+      `SELECT a.id AS accountId, a.name AS name, a.kind AS kind,
+        a.removed_at IS NOT NULL AS removed, ${totalsColumns("")}
+      FROM accounts a CROSS JOIN usage_turns u INDEXED BY usage_turns_account_at
+        ON u.account_id = a.id AND u.at_ms >= ? AND u.at_ms < ?
+      GROUP BY a.id HAVING COUNT(u.turn_id) > 0`,
       [start, end],
     );
     // A kind this build does not know (stored by another version) is left out, like an unknown agent.
@@ -332,9 +334,9 @@ const ACCOUNT_OF_THREAD = `SELECT account_id AS accountId FROM threads WHERE id 
 /**
  * Stores an observation, for the account of `threadId` (one indexed read in the same
  * transaction; the default account when none is given or found). A known `resets_at` is never
- * overwritten with NULL (an observation may omit it). A known `used_pct` is kept only for the same window: same status, no new reset
- * time, and a stored reset time that has not passed; otherwise it becomes NULL, so a status
- * change never reads "Allowed · 100% used". True when the stored status, percent or reset time
+ * overwritten with NULL (an observation may omit it). A known `used_pct` is kept only for the
+ * same window: same status, no new reset time, and a stored reset time that has not passed;
+ * otherwise it becomes NULL, so a status change never reads "Allowed · 100% used". True when the stored status, percent or reset time
  * changed, the row expired, or `observed_at` moved by `OBSERVED_REFRESH_MS` or more. Also drops
  * expired windows.
  */
