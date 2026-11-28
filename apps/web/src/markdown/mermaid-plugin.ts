@@ -16,11 +16,14 @@ import { countMermaidRender } from "./diagnostics";
  *   `click … "url"` keeps the url, chunk-OWCVCYLK.mjs:142-151). So three layers:
  *     1. `dompurifyConfig` (also in `secure`) forbids img/image/a and src/href in labels before
  *        mermaid inserts them into its temporary node;
- *     2. a source using images, icons, links, clicks, url() or @import is refused before render
- *        (an image shape fetches during the render, so it cannot be cleaned afterwards);
+ *     2. a source using images, icons, links, clicks, url(), image functions, @import, an init
+ *        directive, front matter or any backslash is refused before render (REFUSED_SOURCE; a
+ *        fetch would fire during the render, so it cannot be cleaned afterwards);
  *     3. the finished SVG is filtered in an inert DOMParser document: no <a> (children kept),
- *        <image>, <img>, <use> to anything but a local #id, no on* attribute, no href other than
- *        a local #id, no url() other than url(#…), no @import.
+ *        <image>, <img>, no on* attribute, no href other than a local #id; any attribute whose
+ *        value has a backslash, a non-local url() or an image function is dropped, and CSS rules
+ *        with a backslash are dropped, @import removed, url()/image-set()/cross-fade()/image()
+ *        neutralised — the filter never relies on reading a literal `url(`.
  * - One render at a time, each started at idle (`requestIdleCallback` with a timeout).
  * - Render ids are unique per call (`am-mermaid-<fnv1a(source)>-<counter>`), so two diagrams with
  *   one source never share a temporary node; the id is returned as `token` so each mounted copy
@@ -70,9 +73,13 @@ const LABEL_TAGS = [
 export const REFUSED_SOURCE_COPY = "Images and links are not rendered in diagrams.";
 
 /**
- * Source constructs that fetch or link: an `@{ img: … }` / `@{ icon: … }` shape, `click`,
- * `link`/`links` (class and sequence diagrams), C4's `$link=`, a raw <img>, url(), image-set(),
- * @import, and a backslash in a style / classDef / linkStyle line (a CSS escape can spell url()).
+ * Source constructs that fetch, link or reconfigure (refused outright, P10-R12): an
+ * `@{ img: … }` / `@{ icon: … }` shape, `click`, `link`/`links` (class and sequence diagrams),
+ * C4's `$link=`, a raw <img>, url(), image-set() / -webkit-image-set(), cross-fade(), image(),
+ * @import, any `%%{…}%%` init directive and YAML front matter (they carry config, and JSON
+ * escapes can hide anything in them), and a backslash on ANY line: a CSS escape (`\75 rl(`) can
+ * spell url() in a style, classDef, linkStyle, a quadrant point's style or a label, and the
+ * request would fire during mermaid's render, before any filter could run.
  */
 const REFUSED_SOURCE = [
   /@\{[^}]*\b(img|icon)\s*:/i,
@@ -81,8 +88,12 @@ const REFUSED_SOURCE = [
   /<\s*img\b/i,
   /url\s*\(/i,
   /image-set\s*\(/i,
+  /cross-fade\s*\(/i,
+  /(?<![\w-])image\s*\(/i,
   /@import/i,
-  /^\s*(style|classDef|linkStyle)\b.*\\/im,
+  /%%\s*\{/,
+  /^\s*---\s*$/m,
+  /\\/,
 ] as const;
 
 const refused = (source: string): boolean => REFUSED_SOURCE.some((rule) => rule.test(source));
@@ -143,6 +154,21 @@ const DROP_TAGS = new Set(["image", "img", "script", "iframe", "object", "embed"
 const HREF_ATTRS = new Set(["href", "xlink:href", "src", "srcset", "action", "formaction"]);
 const EXTERNAL_URL = /url\(\s*(?!['"]?\s*#)[^)]*\)/gi;
 const IMPORT_RULE = /@import[^;]*;?/gi;
+/** CSS functions that fetch an image without a literal `url(`; renamed so the value is invalid. */
+const FETCHING_FN = /(?:-webkit-)?image-set\s*\(|cross-fade\s*\(|(?<![\w-])image\s*\(/gi;
+/** A CSS rule containing a backslash (an escape can spell url() or image-set()). */
+const ESCAPED_RULE = /[^{}]*\{[^{}]*\\[^{}]*\}/g;
+
+/** A CSS text with nothing left that fetches: escaped rules dropped, @import and urls neutralised. */
+const inertCss = (css: string): string =>
+  css.replace(ESCAPED_RULE, "").replace(IMPORT_RULE, "").replace(EXTERNAL_URL, "none").replace(FETCHING_FN, "invalid(");
+
+const fetches = (value: string): boolean => {
+  const hit = value.includes("\\") || EXTERNAL_URL.test(value) || FETCHING_FN.test(value);
+  EXTERNAL_URL.lastIndex = 0;
+  FETCHING_FN.lastIndex = 0;
+  return hit;
+};
 
 const isLocalRef = (value: string): boolean => value.trim().startsWith("#");
 
@@ -162,15 +188,16 @@ const inertSvg = (svg: string): string => {
       continue;
     }
     if (tag === "style") {
-      el.textContent = (el.textContent ?? "").replace(IMPORT_RULE, "").replace(EXTERNAL_URL, "none");
+      el.textContent = inertCss(el.textContent ?? "");
       continue;
     }
     for (const attr of [...el.attributes]) {
       const name = attr.name.toLowerCase();
       if (name.startsWith("on")) el.removeAttribute(attr.name);
       else if (HREF_ATTRS.has(name) && !isLocalRef(attr.value)) el.removeAttribute(attr.name);
-      else if (EXTERNAL_URL.test(attr.value)) el.setAttribute(attr.name, attr.value.replace(EXTERNAL_URL, "none"));
-      EXTERNAL_URL.lastIndex = 0;
+      // Any value with a backslash, a non-local url() or an image function is dropped whole:
+      // the filter does not try to read CSS escapes.
+      else if (fetches(attr.value)) el.removeAttribute(attr.name);
     }
   }
   for (const attr of [...root.attributes]) {
