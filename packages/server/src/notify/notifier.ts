@@ -77,7 +77,7 @@ export type NotifyInput =
       readonly origin?: "owner" | "board";
       readonly at: number;
       /** R9-8d: the turn made or repointed a nested git repository; notified like an approval. */
-      readonly nestedRepo?: boolean;
+      readonly nestedRepo?: "added" | "unchecked";
     };
 
 export interface NotifierParams {
@@ -422,8 +422,13 @@ export const notifierLayer = (params: NotifierParams) =>
         // follows as usual (review N3: a failed or login-required text is never replaced, and
         // with approvals off only the turn's own notification is shown).
         const nestedRepo =
-          input.type === "turn-ended" && input.nestedRepo === true && kindEnabled("approval")
-            ? prepare(input.threadId, "approval", "nested-repo", `nested-repo:${input.threadId}:${input.at}`).pipe(
+          input.type === "turn-ended" && input.nestedRepo !== undefined && kindEnabled("approval")
+            ? prepare(
+                input.threadId,
+                "approval",
+                input.nestedRepo === "added" ? "nested-repo" : "nested-check-failed",
+                `nested-repo:${input.threadId}:${input.at}`,
+              ).pipe(
                 Effect.flatMap(
                   Option.match({ onNone: () => Effect.void, onSome: (p) => accept({ ...p, alongside: true }) }),
                 ),

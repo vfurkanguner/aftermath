@@ -108,6 +108,12 @@ const nestedRepoNotice = (path: string) =>
   `This turn added a nested git repository at ${path} — check it before running git yourself.`;
 export const ACCOUNT_DIR_IN_FOLDER_MESSAGE = "This thread's folder holds an account's config folder.";
 
+/**
+ * R9-8d on `turn-ended`: `added` (the turn made or repointed a nested git repository) or
+ * `unchecked` (the end check could not run). Both are stored as notices and notified.
+ */
+export type NestedRepoSignal = "added" | "unchecked";
+
 /** Who started a turn: the owner's own message, or the kanban engine for a card run. */
 export type TurnOrigin = "owner" | "board";
 
@@ -138,7 +144,7 @@ export type ThreadActivity =
       readonly origin: TurnOrigin;
       readonly at: number;
       /** R9-8d: the turn made or repointed a nested git repository (a notice was stored). */
-      readonly nestedRepo?: true;
+      readonly nestedRepo?: NestedRepoSignal;
     }
   /** After `turn-ended`, once the turn released the thread (it may take another turn now). */
   | { readonly type: "thread-idle"; readonly threadId: string }
@@ -587,14 +593,14 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       /** R9-8d: the workdir's gitlink state before the first attempt (sandboxed turns only). */
       let nested: { readonly cwd: string; readonly before: ReadonlyMap<string, string> } | undefined;
       /** Set when the turn made or repointed a nested repository (turn-ended carries it). */
-      let nestedRepoAdded = false;
+      let nestedRepoAdded: NestedRepoSignal | undefined;
       /**
        * At the turn's end, before its terminal: gitlinks whose `.git` is new or changed since the
        * turn started get a visible notice each (at most `NESTED_NOTICES_MAX`, then a count).
        */
       /** The end check could not run: the owner is told and notified (review N1, fail closed). */
       const nestedCheckFailed = Effect.suspend(() => {
-        nestedRepoAdded = true;
+        nestedRepoAdded ??= "unchecked";
         return log(`turn ${turnId} nested repository check failed`).pipe(
           Effect.andThen(hub.append(threadId, turnId, { type: "notice", text: NESTED_CHECK_FAILED_NOTICE })),
           Effect.asVoid,
@@ -609,7 +615,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           if (after === null) return yield* nestedCheckFailed;
           const changed = [...after].filter(([path, sig]) => sig !== "none" && before.get(path) !== sig).map(([path]) => path);
           if (changed.length === 0) return;
-          nestedRepoAdded = true;
+          nestedRepoAdded = "added";
           yield* log(`turn ${turnId} nested repositories changed: ${changed.length}`);
           for (const path of changed.slice(0, NESTED_NOTICES_MAX)) {
             yield* hub.append(threadId, turnId, { type: "notice", text: nestedRepoNotice(path) });
@@ -654,7 +660,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           turnId,
           origin: turn.origin,
           at: endedAt ?? Date.now(),
-          ...(nestedRepoAdded ? { nestedRepo: true as const } : {}),
+          ...(nestedRepoAdded === undefined ? {} : { nestedRepo: nestedRepoAdded }),
         };
         return resolveAllApprovals.pipe(
           Effect.andThen(

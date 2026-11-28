@@ -357,62 +357,104 @@ const classifyPath = (
 };
 
 /**
- * Review N4: settings whose value git runs as a program (or hands to a shell). An include that
- * lands in the working tree is agent-writable, so any of these in it is refused outright (a
- * program in the working tree is fine when the owner configured it in `.git/config`, never when
- * the agent can write the config line itself). `section` is the section name without its
- * subsection; `*` matches any subsection (or none).
+ * Review R3 (N4): an include that lands in the working tree is agent-writable config, so it may
+ * hold only settings known to be data, never a program: this ALLOWLIST, and nothing else.
+ * `section` is the section name without its subsection; `sub` is `null` (no subsection) or `*`
+ * (any); `key` `*` is any key of that section. `include.path` / `includeIf.*.path` are scanned
+ * recursively instead; `alias.*` and `filter.lfs.*` have their own rules below.
  */
-const PROGRAM_SETTINGS: ReadonlyArray<{ readonly section: string; readonly sub: "*" | null; readonly key: string }> = [
-  { section: "core", sub: null, key: "fsmonitor" },
-  { section: "core", sub: null, key: "hookspath" },
-  { section: "core", sub: null, key: "sshcommand" },
-  { section: "core", sub: null, key: "editor" },
-  { section: "core", sub: null, key: "pager" },
-  { section: "core", sub: null, key: "askpass" },
-  { section: "core", sub: null, key: "gitproxy" },
-  { section: "core", sub: null, key: "worktree" },
-  { section: "sequence", sub: null, key: "editor" },
-  { section: "diff", sub: null, key: "external" },
-  { section: "diff", sub: "*", key: "textconv" },
-  { section: "diff", sub: "*", key: "command" },
-  { section: "merge", sub: "*", key: "driver" },
-  { section: "filter", sub: "*", key: "clean" },
-  { section: "filter", sub: "*", key: "smudge" },
-  { section: "filter", sub: "*", key: "process" },
-  { section: "credential", sub: "*", key: "helper" },
-  { section: "gpg", sub: "*", key: "program" },
-  { section: "pager", sub: "*", key: "*" },
-  { section: "difftool", sub: "*", key: "cmd" },
-  { section: "mergetool", sub: "*", key: "cmd" },
-  { section: "browser", sub: "*", key: "cmd" },
-  { section: "browser", sub: "*", key: "path" },
-  { section: "man", sub: "*", key: "cmd" },
-  { section: "man", sub: "*", key: "path" },
-  { section: "web", sub: null, key: "browser" },
-  { section: "remote", sub: "*", key: "uploadpack" },
-  { section: "remote", sub: "*", key: "receivepack" },
-  { section: "uploadpack", sub: null, key: "packobjectshook" },
-  { section: "interactive", sub: null, key: "difffilter" },
-  { section: "ssh", sub: null, key: "variant" },
+const INCLUDE_DATA_SETTINGS: ReadonlyArray<{ readonly section: string; readonly sub: "*" | null; readonly key: string }> = [
+  { section: "user", sub: null, key: "name" },
+  { section: "user", sub: null, key: "email" },
+  { section: "user", sub: null, key: "usecredentials" },
+  { section: "author", sub: null, key: "name" },
+  { section: "author", sub: null, key: "email" },
+  { section: "committer", sub: null, key: "name" },
+  { section: "committer", sub: null, key: "email" },
+  { section: "core", sub: null, key: "autocrlf" },
+  { section: "core", sub: null, key: "eol" },
+  { section: "core", sub: null, key: "safecrlf" },
+  { section: "core", sub: null, key: "ignorecase" },
+  { section: "core", sub: null, key: "filemode" },
+  { section: "core", sub: null, key: "symlinks" },
+  { section: "core", sub: null, key: "whitespace" },
+  { section: "core", sub: null, key: "quotepath" },
+  { section: "core", sub: null, key: "precomposeunicode" },
+  { section: "core", sub: null, key: "abbrev" },
+  { section: "core", sub: null, key: "commentchar" },
+  { section: "branch", sub: "*", key: "remote" },
+  { section: "branch", sub: "*", key: "pushremote" },
+  { section: "branch", sub: "*", key: "merge" },
+  { section: "branch", sub: "*", key: "rebase" },
+  { section: "branch", sub: "*", key: "description" },
+  { section: "branch", sub: null, key: "autosetupmerge" },
+  { section: "branch", sub: null, key: "autosetuprebase" },
+  { section: "branch", sub: null, key: "sort" },
+  { section: "remote", sub: "*", key: "url" },
+  { section: "remote", sub: "*", key: "pushurl" },
+  { section: "remote", sub: "*", key: "fetch" },
+  { section: "remote", sub: "*", key: "push" },
+  { section: "remote", sub: "*", key: "prune" },
+  { section: "remote", sub: "*", key: "tagopt" },
+  { section: "remote", sub: null, key: "pushdefault" },
+  { section: "pull", sub: null, key: "rebase" },
+  { section: "pull", sub: null, key: "ff" },
+  { section: "push", sub: null, key: "default" },
+  { section: "push", sub: null, key: "autosetupremote" },
+  { section: "push", sub: null, key: "followtags" },
+  { section: "fetch", sub: null, key: "prune" },
+  { section: "fetch", sub: null, key: "prunetags" },
+  { section: "rebase", sub: null, key: "autosquash" },
+  { section: "rebase", sub: null, key: "autostash" },
+  { section: "rebase", sub: null, key: "updaterefs" },
+  { section: "merge", sub: null, key: "ff" },
+  { section: "merge", sub: null, key: "conflictstyle" },
+  { section: "diff", sub: null, key: "algorithm" },
+  { section: "diff", sub: null, key: "renames" },
+  { section: "diff", sub: null, key: "colormoved" },
+  { section: "diff", sub: null, key: "mnemonicprefix" },
+  { section: "color", sub: "*", key: "*" },
+  { section: "init", sub: null, key: "defaultbranch" },
+  { section: "commit", sub: null, key: "verbose" },
+  { section: "log", sub: null, key: "date" },
+  { section: "status", sub: null, key: "showuntrackedfiles" },
 ];
-/** The one program setting kept in an included file: Git LFS's own filter driver. */
-const ALLOWED_FILTER_SUBSECTION = "lfs";
 const ALIAS_SECTION = "alias";
 /** A `!`-alias runs its value in a shell. */
 const SHELL_ALIAS_PREFIX = "!";
+/** Git LFS's own filter driver: subsection exactly `lfs` (case-sensitive, as git reads it). */
+const LFS_FILTER_SUBSECTION = "lfs";
+const LFS_FILTER_PROGRAM = "git-lfs";
+const LFS_PROGRAM_KEYS = new Set(["clean", "smudge", "process"]);
+const LFS_DATA_KEYS = new Set(["required"]);
+/** A remote URL with a transport helper (`<helper>::…`, `ext::` runs a command). */
+const TRANSPORT_HELPER = "::";
+const INCLUDE_KEY = "path";
 
-/** `entry` is a program-valued setting (an included working-tree file may hold none). */
-const isProgramSetting = (entry: ConfigEntry): boolean => {
+/**
+ * Whether an entry of an included working-tree file is allowed (review R2/R3): an allowlisted
+ * data setting (a remote URL without a transport helper), a plain alias, `filter.lfs` with a
+ * value that runs exactly `git-lfs`, or a nested include (scanned itself). Anything else is
+ * refused.
+ */
+const isAllowedIncludeSetting = (entry: ConfigEntry): boolean => {
   const dot = entry.section.indexOf(".");
   const name = dot === -1 ? entry.section : entry.section.slice(0, dot);
   const sub = dot === -1 ? null : entry.section.slice(dot + 1);
-  if (name === ALIAS_SECTION) return entry.value.trimStart().startsWith(SHELL_ALIAS_PREFIX);
-  if (name === "filter" && sub?.toLowerCase() === ALLOWED_FILTER_SUBSECTION) return false;
-  return PROGRAM_SETTINGS.some(
+  if ((name === "include" || name === "includeif") && entry.key === INCLUDE_KEY) return true;
+  if (name === ALIAS_SECTION && sub === null) return !entry.value.trimStart().startsWith(SHELL_ALIAS_PREFIX);
+  if (name === "filter") {
+    if (sub !== LFS_FILTER_SUBSECTION) return false;
+    if (LFS_DATA_KEYS.has(entry.key)) return true;
+    return LFS_PROGRAM_KEYS.has(entry.key) && firstWord(entry.value) === LFS_FILTER_PROGRAM;
+  }
+  if (name === "remote" && (entry.key === "url" || entry.key === "pushurl") && entry.value.includes(TRANSPORT_HELPER)) {
+    return false;
+  }
+  return INCLUDE_DATA_SETTINGS.some(
     (rule) =>
       rule.section === name &&
-      (rule.sub === "*" || (rule.sub === null && sub === null)) &&
+      (rule.sub === "*" ? sub !== null || rule.key === "*" : sub === null) &&
       (rule.key === "*" || rule.key === entry.key),
   );
 };
@@ -444,8 +486,9 @@ const fileRedirects = (
   const entries = parseConfig(text);
   if (entries === null) return true;
   const fileDir = dirname(file);
-  // An included file (depth > 0) is always one in the working tree: agent-writable (review N4).
-  if (depth > 0 && entries.some(isProgramSetting)) return true;
+  // An included file (depth > 0) is always one in the working tree: agent-writable, so only
+  // allowlisted data settings may appear in it (review N4, R2, R3).
+  if (depth > 0 && !entries.every(isAllowedIncludeSetting)) return true;
   for (const { section, key, value } of entries) {
     if (section === "core" && key === "worktree") return true;
     const include = section === "include" || section.startsWith("includeif.");

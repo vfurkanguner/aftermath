@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import type { Dirent } from "node:fs";
+import { existsSync, type Dirent } from "node:fs";
 import { appendFile, lstat, mkdir, readdir, readFile, readlink, realpath, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, resolve, sep } from "node:path";
@@ -1442,8 +1442,8 @@ export type GitlinkScan =
  * (`ls-files` reads the index only: no submodule recursion, no fsmonitor, no hooks). The output
  * is streamed and only mode-160000 records are kept, so an index of any size is read with flat
  * memory; only `GIT_TIMEOUT_MS` bounds it, and a timeout or any git failure is `failed` (the
- * caller fails closed). A missing git binary is an empty scan: no git of the owner's can run in
- * the folder either. The caller has checked `workdir`'s links into the project `.git` first.
+ * caller fails closed). A git binary that is not on disk is an empty scan: no git of the owner's
+ * can run in the folder either. The caller has checked `workdir`'s links into the project `.git` first.
  */
 export const indexGitlinks = (workdir: string): Effect.Effect<GitlinkScan> =>
   Effect.suspend(() => {
@@ -1467,8 +1467,13 @@ export const indexGitlinks = (workdir: string): Effect.Effect<GitlinkScan> =>
     };
     return runGit(workdir, ["ls-files", "-s", "-z"], baseEnv(), { readOnly: true, onStdout }).pipe(
       Effect.map((): GitlinkScan => ({ kind: "ok", paths })),
+      // Only a git binary that is not on disk means "nothing to scan" (review R1): any other
+      // spawn error (EAGAIN, EMFILE, EACCES, a missing cwd) is a failed scan, so the caller fails
+      // closed.
       Effect.catch((error) =>
-        Effect.succeed<GitlinkScan>(error.failure === "missing" ? { kind: "ok", paths: [] } : { kind: "failed" }),
+        error.failure === "missing"
+          ? Effect.map(gitBinary, (git): GitlinkScan => (existsSync(git) ? { kind: "failed" } : { kind: "ok", paths: [] }))
+          : Effect.succeed<GitlinkScan>({ kind: "failed" }),
       ),
     );
   });
