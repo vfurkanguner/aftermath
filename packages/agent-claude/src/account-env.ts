@@ -119,6 +119,14 @@ export const SDK_SET_ENV_KEYS = [
   "CLAUDE_CODE_AGENT_PROGRESS_SUMMARIES",
 ] as const;
 
+/**
+ * Stripped-prefix keys the pinned SDK sets to one fixed value, allowed in the spawned child's env
+ * with exactly that value only. `sdk.mjs` sets `BUN_ENABLE_CRASH_REPORTING=0` (Bun's crash
+ * reporter off) whenever the env carries no crash-reporting setting of its own, which, after the
+ * `BUN_` strip (R9-6b), is every spawn. Any other value, or any other `BUN_*` key, still refuses.
+ */
+export const SDK_FIXED_ENV: Readonly<Record<string, string>> = { BUN_ENABLE_CRASH_REPORTING: "0" };
+
 /** What the adapter's own `options.env` may hold with a stripped name. */
 const OWN_ENV_ALLOWED: ReadonlySet<string> = new Set<string>([
   ...ADAPTER_SET_ENV_KEYS,
@@ -133,9 +141,15 @@ const SPAWN_ENV_ALLOWED: ReadonlySet<string> = new Set<string>([
 const firstUnexpected = (
   env: Readonly<Record<string, string | undefined>>,
   allowed: ReadonlySet<string>,
+  fixed: Readonly<Record<string, string>> = {},
 ): string | null =>
-  Object.keys(env).find((key) => env[key] !== undefined && hasStrippedName(key) && !allowed.has(key)) ??
-  null;
+  Object.keys(env).find(
+    (key) =>
+      env[key] !== undefined &&
+      hasStrippedName(key) &&
+      !allowed.has(key) &&
+      !(Object.hasOwn(fixed, key) && fixed[key] === env[key]),
+  ) ?? null;
 
 /**
  * Enforces `ADAPTER_SET_ENV_KEYS`: the first key in the adapter's own `options.env` with a
@@ -144,10 +158,13 @@ const firstUnexpected = (
 export const unexpectedOwnEnvKey = (env: Readonly<Record<string, string | undefined>>): string | null =>
   firstUnexpected(env, OWN_ENV_ALLOWED);
 
-/** The same check on the env the child is actually spawned with (the SDK's own keys allowed). */
+/**
+ * The same check on the env the child is actually spawned with: the SDK's own keys allowed, and
+ * its fixed-value keys (`SDK_FIXED_ENV`) with exactly their value.
+ */
 export const unexpectedSpawnEnvKey = (
   env: Readonly<Record<string, string | undefined>>,
-): string | null => firstUnexpected(env, SPAWN_ENV_ALLOWED);
+): string | null => firstUnexpected(env, SPAWN_ENV_ALLOWED, SDK_FIXED_ENV);
 
 /** E2E and the server's test-API mode only: the fake key the loopback stand-in accepts. */
 export const FAKE_API_KEY = "aftermath-e2e-fake-key";
