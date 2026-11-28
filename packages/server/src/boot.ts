@@ -57,6 +57,7 @@ export const boot = (
       diagnostics: config.diagnostics,
       removeTimeoutMs: config.removeTimeoutMs,
       removeHoldMs: config.removeHoldMs,
+      testSearchDelayMs: config.testSearchDelayMs,
       profile: config.profile,
       testClaudeApi: config.testClaudeApi,
       testAccountCli: config.testAccountCli,

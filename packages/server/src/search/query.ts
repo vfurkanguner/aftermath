@@ -1,0 +1,191 @@
+import {
+  SEARCH_GROUP_LIMIT,
+  SEARCH_QUERY_MAX_CHARS,
+  SEARCH_SNIPPET_TOKENS,
+  SEARCH_TOKENS_MAX,
+  type SearchHit,
+  type SearchKind,
+  SNIPPET_HIT_CLOSE,
+  SNIPPET_HIT_OPEN,
+  type SnippetSegment,
+} from "@aftermath/contracts";
+import { Effect } from "effect";
+import { SqlClient } from "effect/sql";
+import { foldSearchText } from "../db/search-schema.js";
+import { plainSegments, toSegments } from "./snippet.js";
+
+/** BM25 column weights: a title hit outranks a body hit. Turn entries carry no title (F6). */
+export const TITLE_WEIGHT = 4;
+export const BODY_WEIGHT = 1;
+
+/** `snippet()`'s ellipsis where it cuts the column. */
+const SNIPPET_ELLIPSIS = "…";
+/** `search_fts` column indexes for `snippet()` / `highlight()`. */
+const TITLE_COLUMN = 0;
+const BODY_COLUMN = 1;
+const QUOTE = '"';
+const PREFIX = "*";
+/** A token that holds no letter or digit tokenizes to nothing; it is dropped, never sent. */
+const SEARCHABLE = /[\p{L}\p{N}]/u;
+const WHITESPACE = /\s+/u;
+
+type Row = Readonly<Record<string, unknown>>;
+
+const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
+const strOrNull = (v: unknown): string | null => (v === null || v === undefined ? null : String(v));
+const numOrNull = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
+
+/** The raw query trimmed and cut to `SEARCH_QUERY_MAX_CHARS` characters (code points). */
+export const cutQuery = (raw: string): string =>
+  Array.from(raw.trim()).slice(0, SEARCH_QUERY_MAX_CHARS).join("").trim();
+
+const quote = (token: string): string => `${QUOTE}${token.replaceAll(QUOTE, QUOTE + QUOTE)}${QUOTE}`;
+
+/**
+ * An FTS5 MATCH string that is never FTS syntax: the query trimmed and cut, split on Unicode
+ * whitespace, tokens without a letter or digit dropped, the first `SEARCH_TOKENS_MAX` kept, each
+ * folded like the index (`foldSearchText`) and quoted with inner `"` doubled, the last one
+ * prefix-matched. `null` when nothing searchable remains.
+ */
+export const buildMatchQuery = (raw: string): string | null => {
+  const tokens = cutQuery(raw)
+    .split(WHITESPACE)
+    .filter((token) => token !== "" && SEARCHABLE.test(token))
+    .slice(0, SEARCH_TOKENS_MAX)
+    .map((token) => quote(foldSearchText(token)));
+  if (tokens.length === 0) return null;
+  tokens[tokens.length - 1] += PREFIX;
+  return tokens.join(" ");
+};
+
+/** The trigram MATCH string for file paths: the whole cut query as one quoted literal. */
+export const buildFileMatchQuery = (raw: string): string => quote(cutQuery(raw));
+
+export type TextKind = Exclude<SearchKind, "file">;
+
+/** One kind's statement; `scoped` adds the project filter. Served by the FTS index (EXPLAIN in T1's commit). */
+const textStatement = (scoped: boolean) => `SELECT e.kind, e.ref_id, e.project_id, e.thread_id, e.turn_id, e.card_id, e.at_ms,
+    e.title AS entry_title, t.title AS thread_title, c.thread_id AS card_thread_id,
+    snippet(search_fts, ${BODY_COLUMN}, ?, ?, ?, ${SEARCH_SNIPPET_TOKENS}) AS snip,
+    highlight(search_fts, ${TITLE_COLUMN}, ?, ?) AS title_marked,
+    bm25(search_fts, ${TITLE_WEIGHT}, ${BODY_WEIGHT}) AS rank
+  FROM search_fts
+  JOIN search_entries e ON e.rowid = search_fts.rowid
+  LEFT JOIN threads t ON t.id = e.thread_id
+  LEFT JOIN cards c ON c.id = e.card_id
+  WHERE search_fts MATCH ? AND e.kind = ?${scoped ? " AND e.project_id = ?" : ""}
+  ORDER BY rank, e.at_ms DESC
+  LIMIT ${SEARCH_GROUP_LIMIT}`;
+
+export const TEXT_STATEMENT_ALL = textStatement(false);
+export const TEXT_STATEMENT_PROJECT = textStatement(true);
+
+const textHit = (kind: TextKind, row: Row): SearchHit => {
+  const threadId = strOrNull(row.thread_id);
+  const base = {
+    kind,
+    id: str(row.ref_id),
+    projectId: str(row.project_id),
+    turnId: strOrNull(row.turn_id),
+    cardId: strOrNull(row.card_id),
+    path: null,
+    atMs: numOrNull(row.at_ms),
+  };
+  switch (kind) {
+    case "thread":
+      // A thread hit's snippet is its title, hits marked.
+      return { ...base, threadId, title: str(row.entry_title), snippet: toSegments(str(row.title_marked)) };
+    case "turn":
+      // The title is the thread's current one (joined; turn entries store none, F6).
+      return { ...base, threadId, title: str(row.thread_title), snippet: toSegments(str(row.snip)) };
+    case "card":
+      return {
+        ...base,
+        threadId: strOrNull(row.card_thread_id),
+        title: str(row.entry_title),
+        snippet: toSegments(str(row.snip)),
+      };
+  }
+};
+
+/** One kind's hits for a built MATCH string, best first, at most `SEARCH_GROUP_LIMIT`. */
+export const textHits = (kind: TextKind, match: string, projectId: string | null) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const params: Array<string> = [
+      SNIPPET_HIT_OPEN,
+      SNIPPET_HIT_CLOSE,
+      SNIPPET_ELLIPSIS,
+      SNIPPET_HIT_OPEN,
+      SNIPPET_HIT_CLOSE,
+      match,
+      kind,
+    ];
+    if (projectId !== null) params.push(projectId);
+    const rows = yield* sql.unsafe<Row>(projectId === null ? TEXT_STATEMENT_ALL : TEXT_STATEMENT_PROJECT, params);
+    return rows.map((row) => textHit(kind, row));
+  });
+
+const fileStatement = (scoped: boolean) => `SELECT p.project_id, p.path
+  FROM file_paths_fts
+  JOIN file_paths p ON p.rowid = file_paths_fts.rowid
+  WHERE file_paths_fts MATCH ?${scoped ? " AND p.project_id = ?" : ""}
+  ORDER BY length(p.path), p.path
+  LIMIT ${SEARCH_GROUP_LIMIT}`;
+
+export const FILE_STATEMENT_ALL = fileStatement(false);
+export const FILE_STATEMENT_PROJECT = fileStatement(true);
+
+const SEPARATOR = "/";
+
+/**
+ * `text` as segments with every case-insensitive occurrence of `needle` marked. When lower-casing
+ * changes either string's length (rare scripts) nothing is marked rather than mis-marked.
+ */
+const markOccurrences = (text: string, needle: string): ReadonlyArray<SnippetSegment> => {
+  const lowerText = text.toLowerCase();
+  const lowerNeedle = needle.toLowerCase();
+  if (needle === "" || lowerText.length !== text.length || lowerNeedle.length !== needle.length) {
+    return plainSegments(text);
+  }
+  const segments: Array<SnippetSegment> = [];
+  let from = 0;
+  for (let at = lowerText.indexOf(lowerNeedle); at !== -1; at = lowerText.indexOf(lowerNeedle, from)) {
+    if (at > from) segments.push({ text: text.slice(from, at), hit: false });
+    segments.push({ text: text.slice(at, at + needle.length), hit: true });
+    from = at + needle.length;
+  }
+  if (from < text.length) segments.push({ text: text.slice(from), hit: false });
+  return segments;
+};
+
+const fileHit = (row: Row, needle: string): SearchHit => {
+  const projectId = str(row.project_id);
+  const path = str(row.path);
+  const cut = path.lastIndexOf(SEPARATOR);
+  const dir = cut === -1 ? "" : path.slice(0, cut);
+  return {
+    kind: "file",
+    id: `${projectId}:${path}`,
+    projectId,
+    threadId: null,
+    turnId: null,
+    cardId: null,
+    path,
+    // The basename is the title; the directory (match marked) is the snippet.
+    title: cut === -1 ? path : path.slice(cut + 1),
+    snippet: markOccurrences(dir, needle),
+    atMs: null,
+  };
+};
+
+/** File-path hits: shortest paths first, at most `SEARCH_GROUP_LIMIT`. */
+export const fileHits = (raw: string, projectId: string | null) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const needle = cutQuery(raw);
+    const params: Array<string> = [buildFileMatchQuery(raw)];
+    if (projectId !== null) params.push(projectId);
+    const rows = yield* sql.unsafe<Row>(projectId === null ? FILE_STATEMENT_ALL : FILE_STATEMENT_PROJECT, params);
+    return rows.map((row) => fileHit(row, needle));
+  });

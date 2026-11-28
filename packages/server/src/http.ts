@@ -26,7 +26,6 @@ import { boardServiceLayer } from "./kanban/board-service.js";
 import { kanbanEngineLayer } from "./kanban/engine.js";
 import { recoverCardRuns, recoverWorktrees } from "./kanban/recover.js";
 import { reviewHandlersLayer } from "./handlers/review.js";
-import { searchHandlersLayer } from "./handlers/search.js";
 import { terminalHandlersLayer } from "./handlers/terminal.js";
 import { usageHandlersLayer } from "./handlers/usage.js";
 import { AttachmentStore, attachmentStoreLayer } from "./media/attachment-store.js";
@@ -37,6 +36,8 @@ import { type NotifyInput, notifierLayer } from "./notify/notifier.js";
 import { Presence, presenceLayer } from "./notify/presence.js";
 import { type ShellPortShape, shellPortLayer } from "./notify/shell-port.js";
 import { perfMonitorLayer } from "./perf.js";
+import { searchHandlersLayer } from "./search/handlers.js";
+import { SearchService, searchServiceLayer } from "./search/search-service.js";
 import { validateExtraWritePath } from "./sandbox/policy.js";
 import { settingsServiceLayer } from "./settings/settings-service.js";
 import { terminalServiceLayer } from "./terminal/terminal-service.js";
@@ -58,6 +59,8 @@ export interface StartServerOptions {
   readonly removeTimeoutMs?: number | undefined;
   /** E2E only: holds a removal open before its delete (see `ServerConfig.removeHoldMs`). */
   readonly removeHoldMs?: number | undefined;
+  /** E2E only: delays every `Search` reply (see `ServerConfig.testSearchDelayMs`). */
+  readonly testSearchDelayMs?: number | undefined;
   /** Fixed port to bind; a random free one when absent. */
   readonly port?: number;
   /** The server config the account service reads (profile and the test switches). */
@@ -293,6 +296,16 @@ export const startServer = (
     ).pipe(Effect.onError(() => close));
     const presence = Context.get(notify, Presence);
 
+    // Spotlight search: woken by the chat service's turn starts and ends, never by a timer; its
+    // first drain (the migration's back-fill) starts once the listener is up.
+    const search = yield* Layer.buildWithScope(
+      searchServiceLayer({ testSearchDelayMs: opts.testSearchDelayMs }).pipe(
+        Layer.provide(Layer.succeedContext(engine)),
+        Layer.provide(Layer.succeedContext(db)),
+      ),
+      scope,
+    ).pipe(Effect.onError(() => close));
+
     const handlers = Layer.mergeAll(
       makeAppHandlers({
         version: opts.version,
@@ -306,7 +319,7 @@ export const startServer = (
       reviewHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       usageHandlersLayer.pipe(Layer.provide(Layer.succeedContext(engine))),
       boardHandlersLayer.pipe(Layer.provide(Layer.succeedContext(kanban))),
-      searchHandlersLayer,
+      searchHandlersLayer.pipe(Layer.provide(Layer.succeedContext(search))),
       accountHandlersLayer.pipe(
         Layer.provide(Layer.succeedContext(terminals)),
         Layer.provide(Layer.succeedContext(engine)),
@@ -316,6 +329,7 @@ export const startServer = (
         Layer.provide(Layer.succeedContext(engine)),
       ),
       makeDiagnosticsHandlers(opts.diagnostics, migrationMs).pipe(
+        Layer.provide(Layer.succeedContext(search)),
         Layer.provide(Layer.succeedContext(notify)),
         Layer.provide(Layer.succeedContext(kanban)),
         Layer.provide(Layer.succeedContext(engine)),
@@ -357,6 +371,7 @@ export const startServer = (
       Effect.tapError(() => close),
     );
     const server = Context.get(context, HttpServer.HttpServer);
+    yield* Context.get(search, SearchService).start;
     if (server.address._tag === "UnixPathAddress") {
       yield* close;
       return yield* Effect.fail(

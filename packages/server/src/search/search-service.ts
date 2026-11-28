@@ -1,0 +1,176 @@
+import {
+  FILE_QUERY_MIN_CHARS,
+  SEARCH_KINDS,
+  SearchFailed,
+  type SearchHit,
+  type SearchRequest,
+  type SearchResult,
+  type Timing,
+} from "@aftermath/contracts";
+import { Cause, Context, Duration, Effect, Exit, Layer, Stream } from "effect";
+import { SqlClient } from "effect/sql";
+import { ChatService } from "../chat/chat-service.js";
+import { makeTimingRing } from "../chat/hub.js";
+import { makeFileIndex } from "./file-index.js";
+import { indexChunk, queuePending } from "./indexer.js";
+import { buildMatchQuery, cutQuery, fileHits, textHits, type TextKind } from "./query.js";
+
+/** Projects refreshed at once by an all-projects file search. */
+const FILE_REFRESH_CONCURRENCY = 4;
+
+const log = (line: string) => Effect.sync(() => console.error(`[server] ${line}`));
+
+export interface SearchServiceOptions {
+  /** E2E only: every `Search` reply waits this long first (`ServerConfig.testSearchDelayMs`). */
+  readonly testSearchDelayMs: number | undefined;
+}
+
+export interface SearchServiceShape {
+  readonly search: (req: SearchRequest) => Effect.Effect<SearchResult, SearchFailed>;
+  /** Turns still queued for indexing. */
+  readonly pending: () => Effect.Effect<number>;
+  /** Runs the first drain of the queue (the migration's back-fill); called once after server-ready. */
+  readonly start: Effect.Effect<void>;
+  /** Diagnostics: timings only. */
+  readonly stats: () => {
+    readonly chunkMs: Timing;
+    readonly queryMs: Timing;
+    readonly fileRefreshMs: Timing;
+  };
+}
+
+/** Spotlight search over the FTS5 index (threads, turns, cards) and the per-project file paths. */
+export class SearchService extends Context.Service<SearchService, SearchServiceShape>()(
+  "aftermath/SearchService",
+) {}
+
+const TEXT_KINDS: ReadonlyArray<TextKind> = ["thread", "turn", "card"];
+
+export const searchServiceLayer = (options: SearchServiceOptions) =>
+  Layer.effect(
+    SearchService,
+    Effect.gen(function* () {
+      const db = yield* Effect.context<SqlClient.SqlClient>();
+      const withDb = Effect.provideContext(db);
+      const chat = yield* ChatService;
+      const scope = yield* Effect.scope;
+      const chunkTiming = makeTimingRing();
+      const queryTiming = makeTimingRing();
+      const fileTiming = makeTimingRing();
+      const files = makeFileIndex(scope, db, fileTiming);
+
+      const pending = () =>
+        queuePending().pipe(
+          withDb,
+          Effect.catchCause(() => Effect.succeed(0)),
+        );
+
+      /*
+       * The indexer never polls: one drain fiber at a time runs chunks until the queue is empty,
+       * yielding between them; it runs once after server-ready and again on each turn start and
+       * end. A wake during a drain sets `again`, and the drain then runs once more.
+       */
+      let draining = false;
+      let again = false;
+      const drainOnce = Effect.gen(function* () {
+        let taken = 1;
+        while (taken > 0) {
+          const started = performance.now();
+          taken = yield* indexChunk().pipe(withDb);
+          if (taken > 0) chunkTiming.record(performance.now() - started);
+          yield* Effect.yieldNow;
+        }
+      });
+      const drain: Effect.Effect<void> = Effect.gen(function* () {
+        do {
+          again = false;
+          const exit = yield* Effect.exit(drainOnce);
+          if (Exit.isFailure(exit)) {
+            if (Cause.hasInterruptsOnly(exit.cause)) return yield* Effect.interrupt;
+            // Whatever is still queued is retried on the next wake or boot.
+            yield* log("search index chunk failed (database)");
+            again = false;
+          }
+        } while (again);
+      }).pipe(Effect.ensuring(Effect.sync(() => (draining = false))));
+      const wake = Effect.suspend(() => {
+        if (draining) {
+          again = true;
+          return Effect.void;
+        }
+        draining = true;
+        return drain.pipe(Effect.forkIn(scope), Effect.asVoid);
+      });
+
+      // A turn's user message is queued before `turn-started` (its prompt is findable while it
+      // runs); its terminal event before `turn-ended` (the full turn is re-built).
+      yield* Effect.forkScoped(
+        Stream.runForEach(chat.activity, (activity) =>
+          activity.type === "turn-started" || activity.type === "turn-ended" ? wake : Effect.void,
+        ),
+      );
+
+      const filesFor = (raw: string, projectId: string | null, solo: boolean) =>
+        Effect.gen(function* () {
+          if (cutQuery(raw).length < FILE_QUERY_MIN_CHARS) return { hits: [] as ReadonlyArray<SearchHit>, truncated: false };
+          const ids = projectId === null ? yield* files.projectIds() : [projectId];
+          const outcomes = yield* Effect.forEach(ids, (id) => Effect.exit(files.ensureFresh(id)), {
+            concurrency: FILE_REFRESH_CONCURRENCY,
+          });
+          let truncated = false;
+          let failures = 0;
+          for (const outcome of outcomes) {
+            if (Exit.isSuccess(outcome)) truncated ||= outcome.value.truncated;
+            else failures += 1;
+          }
+          // Only when files were the sole kind asked and no project could be listed.
+          if (solo && ids.length > 0 && failures === ids.length) {
+            return yield* Effect.fail(new SearchFailed({ reason: "git" }));
+          }
+          const hits = yield* fileHits(raw, projectId).pipe(withDb);
+          return { hits, truncated };
+        });
+
+      const search: SearchServiceShape["search"] = (req) =>
+        Effect.gen(function* () {
+          const started = performance.now();
+          const kinds = new Set(req.kinds);
+          const match = buildMatchQuery(req.query);
+          const hits: Array<SearchHit> = [];
+          let filesTruncated = false;
+          // Hits are returned in `SEARCH_KINDS` order.
+          for (const kind of SEARCH_KINDS) {
+            if (!kinds.has(kind)) continue;
+            if (kind === "file") {
+              const found = yield* filesFor(req.query, req.projectId, kinds.size === 1);
+              hits.push(...found.hits);
+              filesTruncated = found.truncated;
+            } else if (match !== null && TEXT_KINDS.includes(kind)) {
+              hits.push(...(yield* textHits(kind, match, req.projectId).pipe(withDb)));
+            }
+          }
+          const tookMs = performance.now() - started;
+          queryTiming.record(tookMs);
+          const indexPending = yield* pending();
+          if (options.testSearchDelayMs !== undefined && options.testSearchDelayMs > 0) {
+            yield* Effect.sleep(Duration.millis(options.testSearchDelayMs));
+          }
+          const result: SearchResult = { hits, indexPending, filesTruncated, tookMs };
+          return result;
+        }).pipe(
+          Effect.catchTag("SqlError", () => Effect.fail(new SearchFailed({ reason: "db" }))),
+          Effect.catchDefect(() => Effect.fail(new SearchFailed({ reason: "db" }))),
+        );
+
+      return SearchService.of({
+        search,
+        pending,
+        start: wake,
+        stats: () => ({
+          chunkMs: chunkTiming.timing(),
+          queryMs: queryTiming.timing(),
+          fileRefreshMs: fileTiming.timing(),
+        }),
+      });
+    }),
+  );

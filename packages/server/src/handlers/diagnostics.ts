@@ -1,6 +1,6 @@
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
-import { DiagnosticsRpcs, NotFound, type ServerDiagnostics, type Timing } from "@aftermath/contracts";
+import { DiagnosticsRpcs, NotFound, type ServerDiagnostics } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { ApprovalGate } from "../chat/approval-gate.js";
@@ -11,14 +11,13 @@ import { BoardService } from "../kanban/board-service.js";
 import { KanbanEngine } from "../kanban/engine.js";
 import { MediaGrants } from "../media/grants.js";
 import { Notifier } from "../notify/notifier.js";
+import { SearchService } from "../search/search-service.js";
 import { UsageService } from "../usage/usage-service.js";
 
 /** Two passes: the first can leave finalizer-held objects for the second. */
 const GC_PASSES = 2;
 const UNKNOWN_JOURNAL_MODE = "unknown";
 const UNKNOWN_SYNCHRONOUS = -1;
-/** A timing with no samples (the search counters until the search service exists, phase 10 T1). */
-const NO_SAMPLES: Timing = { count: 0, p50Ms: 0, p95Ms: 0, maxMs: 0 };
 
 const EXPOSE_GC_FLAG = "--expose-gc";
 const GC_GLOBAL = "gc";
@@ -76,6 +75,7 @@ export const makeDiagnosticsHandlers = (
       const board = yield* BoardService;
       const kanban = yield* KanbanEngine;
       const notifier = yield* Notifier;
+      const search = yield* SearchService;
       const sql = yield* SqlClient.SqlClient;
 
       const pragmas = Effect.gen(function* () {
@@ -139,12 +139,7 @@ export const makeDiagnosticsHandlers = (
               nestedRepoScanMs: chatStats.nestedRepoScanMs,
               migrationMs,
               agentCallsByAccount: { ...chatStats.agentCallsByAccount },
-              search: {
-                indexPending: 0,
-                chunkMs: NO_SAMPLES,
-                queryMs: NO_SAMPLES,
-                fileRefreshMs: NO_SAMPLES,
-              },
+              search: { indexPending: yield* search.pending(), ...search.stats() },
             };
             return result;
           }),

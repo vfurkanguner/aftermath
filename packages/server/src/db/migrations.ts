@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
+import { SEARCH_DDL } from "./search-schema.js";
 import { USAGE_ACCOUNTS_DDL, USAGE_DDL, USAGE_TURNS_DDL } from "./usage-schema.js";
 
 /*
@@ -245,6 +246,17 @@ const accounts = Effect.gen(function* () {
   yield* sql`ALTER TABLE rate_limits_new RENAME TO rate_limits`;
 });
 
+/**
+ * Spotlight search (phase 10): the FTS5 index over threads, turns and cards, its triggers, the
+ * per-project file-path index, and the back-fill. Creates tables and enqueues only (threads and
+ * cards are inserted directly, stored turns are queued by an index-only scan); the indexer builds
+ * turn entries after server-ready, in chunks, so boot never waits for them.
+ */
+const search = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  for (const statement of SEARCH_DDL) yield* sql.unsafe(statement);
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -255,4 +267,5 @@ export const migrations = {
   "0007_usage_turns": usageTurns,
   "0008_worktree_states": worktreeStates,
   "0009_accounts": accounts,
+  "0010_search": search,
 };

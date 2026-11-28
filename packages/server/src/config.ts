@@ -94,6 +94,12 @@ export interface ServerConfig {
    * account terminals and login checks. Always `undefined` when packaged.
    */
   readonly testAccountCli: string | undefined;
+  /**
+   * E2E only (`AFTERMATH_TEST_SEARCH_DELAY_MS`, an integer 0..5000; anything else is ignored):
+   * every `Search` reply waits this long, so a test can prove stale responses are dropped.
+   * Always `undefined` when packaged.
+   */
+  readonly testSearchDelayMs: number | undefined;
 }
 
 /** Per-launch values handed over by the entry point, never left in `process.env`. */
@@ -129,6 +135,7 @@ export const readConfig = (
       removeHoldMs: undefined,
       testClaudeApi: undefined,
       testAccountCli: undefined,
+      testSearchDelayMs: undefined,
     };
   }
   return {
@@ -142,7 +149,19 @@ export const readConfig = (
     removeHoldMs: testPositiveMs(env, env.AFTERMATH_TEST_REMOVE_HOLD_MS),
     testClaudeApi: testLoopbackUrl(env.AFTERMATH_TEST_CLAUDE_API),
     testAccountCli: testAbsolutePath(env.AFTERMATH_TEST_ACCOUNT_CLI),
+    testSearchDelayMs: testSearchDelay(env.AFTERMATH_TEST_SEARCH_DELAY_MS),
   };
+};
+
+/** `AFTERMATH_TEST_SEARCH_DELAY_MS`'s accepted range, in milliseconds. */
+export const TEST_SEARCH_DELAY_MAX_MS = 5_000;
+const INTEGER = /^(0|[1-9][0-9]*)$/;
+
+/** An integer 0..`TEST_SEARCH_DELAY_MAX_MS`; anything else (empty, signed, fractional, larger) is ignored. */
+const testSearchDelay = (raw: string | undefined): number | undefined => {
+  if (raw === undefined || !INTEGER.test(raw)) return undefined;
+  const n = Number(raw);
+  return n <= TEST_SEARCH_DELAY_MAX_MS ? n : undefined;
 };
 
 /** `http://127.0.0.1:<port>` with a port and nothing else that could leave loopback; else `undefined`. */
