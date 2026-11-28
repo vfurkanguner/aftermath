@@ -79,6 +79,7 @@ export function CardFace({ card }: { card: BoardCardData }) {
         permissionMode={card.permissionMode}
         imageCount={card.imageCount}
         failureReason={card.failureReason}
+        waitingFor={card.waitingFor}
       />
     </>
   );

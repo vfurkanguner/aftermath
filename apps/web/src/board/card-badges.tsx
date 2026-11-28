@@ -28,6 +28,7 @@ export function CardResume({ cardId }: { cardId: string }) {
 }
 
 const ACCOUNT_NEEDS_LOGIN = "Account needs login";
+const WAITING_FOR_LOGIN = "Waiting for account login";
 
 /** The card's run badge, its mode chip and its image count: text only, nothing interactive. */
 export const CardBadges = memo(function CardBadges({
@@ -36,12 +37,14 @@ export const CardBadges = memo(function CardBadges({
   permissionMode,
   imageCount,
   failureReason,
+  waitingFor,
 }: {
   badge: BoardCard["badge"];
   queuePosition: number | null;
   permissionMode: BoardCard["permissionMode"];
   imageCount: number;
   failureReason: BoardCard["failureReason"];
+  waitingFor: BoardCard["waitingFor"];
 }) {
   if (badge === null && permissionMode === "auto" && imageCount === 0) return null;
   return (
@@ -74,6 +77,15 @@ export const CardBadges = memo(function CardBadges({
       ) : badge === "failed" ? (
         <span data-testid="card-badge" data-kind="failed" className={cn(BADGE_BASE, "bg-danger/15 text-danger")}>
           Failed
+        </span>
+      ) : null}
+      {badge === "queued" && waitingFor === "account-login" ? (
+        <span
+          data-testid="card-waiting-for"
+          data-kind="account-login"
+          className={cn(BADGE_BASE, "border border-warn/50 text-warn")}
+        >
+          {WAITING_FOR_LOGIN}
         </span>
       ) : null}
       {badge === "failed" && failureReason === "account-login-required" ? (
