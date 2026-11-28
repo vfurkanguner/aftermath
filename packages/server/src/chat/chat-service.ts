@@ -43,8 +43,16 @@ import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
 import type { ThreadRow } from "../db/threads.js";
 import * as Worktrees from "../db/worktrees.js";
-import { projectGitDenyPaths, projectGitDir, worktreeGitDir } from "../git/project-git-dir.js";
+import {
+  nestedRepoIssue,
+  nestedRepoState,
+  projectGitDenyPaths,
+  projectGitDir,
+  worktreeGitDir,
+} from "../git/project-git-dir.js";
+import { indexGitlinks } from "../git/worktree.js";
 import { AttachmentStore } from "../media/attachment-store.js";
+import { loginPathReady } from "../login-path.js";
 import { realpathCached, sandboxPolicyFor } from "../sandbox/policy.js";
 import { SettingsService } from "../settings/settings-service.js";
 import { UsageService } from "../usage/usage-service.js";
@@ -85,6 +93,13 @@ export const TEST_API_DEFAULT_ACCOUNT_MESSAGE = "The test API mode never runs th
  * still refused (R9-1, `sandbox-unavailable`), but turning the sandbox off cannot fix it, so the
  * text says what does.
  */
+/** R9-8d: a populated gitlink whose `.git` is not a submodule absorbed into `.git/modules`. */
+export const NESTED_REPO_REFUSED_MESSAGE =
+  "A nested git repository in this folder keeps its own config in the working tree. Absorb it (git submodule absorbgitdirs) or remove it.";
+/** At most this many nested-repository notices per turn; the rest are counted. */
+const NESTED_NOTICES_MAX = 5;
+const nestedRepoNotice = (path: string) =>
+  `This turn added a nested git repository at ${path} — check it before running git yourself.`;
 export const ACCOUNT_DIR_IN_FOLDER_MESSAGE = "This thread's folder holds an account's config folder.";
 
 /** Who started a turn: the owner's own message, or the kanban engine for a card run. */
@@ -116,6 +131,8 @@ export type ThreadActivity =
       readonly reason?: TurnFailureReason;
       readonly origin: TurnOrigin;
       readonly at: number;
+      /** R9-8d: the turn made or repointed a nested git repository (a notice was stored). */
+      readonly nestedRepo?: true;
     }
   /** After `turn-ended`, once the turn released the thread (it may take another turn now). */
   | { readonly type: "thread-idle"; readonly threadId: string }
@@ -257,6 +274,7 @@ export interface ChatServiceShape {
   readonly stats: () => {
     readonly turns: number;
     readonly turnSetupMs: Timing;
+    readonly nestedRepoScanMs: Timing;
     readonly agentCallsByAccount: Readonly<Record<string, number>>;
   };
   /** Internal (the kanban engine): every turn's start and end, in order. */
@@ -305,6 +323,16 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const withDb = Effect.provideContext(db);
 
     const setupTiming = makeTimingRing();
+    const nestedScanTiming = makeTimingRing();
+    /** R9-8d: the workdir's gitlinks and what sits at each `.git`; null when git cannot say. */
+    const nestedReposOf = (cwd: string) =>
+      Effect.gen(function* () {
+        const started = performance.now();
+        const gitlinks = yield* indexGitlinks(cwd);
+        const state = gitlinks === null ? null : nestedRepoState(cwd, gitlinks);
+        nestedScanTiming.record(performance.now() - started);
+        return state;
+      });
     const callsByAccount = new Map<string, number>();
     const turns = new Map<string, RunningTurn>();
     // Unbounded: the engine must see every start and end, in order. Ends with the server.
@@ -430,11 +458,18 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
        */
       const setup = (cwd: string, excluded: ReadonlyArray<string>) =>
         Effect.gen(function* () {
+          // R9-7c timing: the policy's PATH-dir rule and the child read the merged login PATH, not
+          // the start PATH (a turn in the first second after boot waits for it, bounded by its
+          // own deadline). Instant once resolved; outside the timed setup.
+          yield* Effect.promise(loginPathReady);
           // Timed from here (review M2): the worktree's checked git common dir is part of setup.
+          // The gitlink scan (one `git ls-files`) is timed on its own (`nestedRepoScanMs`) and
+          // left out of this time.
           const started = performance.now();
+          let scanMs = 0;
           const done = <A>(value: A) =>
             Effect.sync(() => {
-              setupTiming.record(performance.now() - started);
+              setupTiming.record(performance.now() - started - scanMs);
               return value;
             });
           // R9-8, checked on disk on every attempt and never asked of git: the project's `.git`
@@ -457,6 +492,21 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             }
             if (Option.isSome(worktree)) commonDir = check.gitDir;
             gitDeny = projectGitDenyPaths(check.gitDir);
+            // R9-8d: the index's gitlinks, before the adapter runs. A populated one that is not a
+            // submodule absorbed into `.git/modules` (a nested repo dir, or a gitfile into the
+            // working tree) refuses the turn; the first attempt's state is what the turn's end
+            // compares against (a turn that adds or repoints one gets a warning).
+            const scanStarted = performance.now();
+            const state = yield* nestedReposOf(cwd);
+            scanMs = performance.now() - scanStarted;
+            if (state !== null && nestedRepoIssue(cwd, check.gitDir, state)) {
+              yield* log(`turn ${turnId} sandbox refused (git nested-repo)`);
+              return yield* done({
+                ok: false as const,
+                terminal: failedWith("sandbox-unavailable", NESTED_REPO_REFUSED_MESSAGE, thread.accountId),
+              });
+            }
+            if (nested === undefined) nested = { cwd, before: state };
           }
           const account = yield* accounts.contextFor(thread.accountId).pipe(Effect.option);
           if (Option.isNone(account)) {
@@ -515,6 +565,36 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
 
       /** The account the turn ran on, for its status: set once an attempt's setup passed. */
       let ranOn: AccountContext | undefined;
+
+      /** R9-8d: the workdir's gitlink state before the first attempt (sandboxed turns only). */
+      let nested: { readonly cwd: string; readonly before: ReadonlyMap<string, string> | null } | undefined;
+      /** Set when the turn made or repointed a nested repository (turn-ended carries it). */
+      let nestedRepoAdded = false;
+      /**
+       * At the turn's end, before its terminal: gitlinks whose `.git` is new or changed since the
+       * turn started get a visible notice each (at most `NESTED_NOTICES_MAX`, then a count).
+       */
+      const checkNestedRepos = Effect.suspend(() => {
+        if (nested === undefined || nested.before === null) return Effect.void;
+        const { cwd, before } = nested;
+        return Effect.gen(function* () {
+          const after = yield* nestedReposOf(cwd);
+          if (after === null) return;
+          const changed = [...after].filter(([path, sig]) => sig !== "none" && before.get(path) !== sig).map(([path]) => path);
+          if (changed.length === 0) return;
+          nestedRepoAdded = true;
+          yield* log(`turn ${turnId} nested repositories changed: ${changed.length}`);
+          for (const path of changed.slice(0, NESTED_NOTICES_MAX)) {
+            yield* hub.append(threadId, turnId, { type: "notice", text: nestedRepoNotice(path) });
+          }
+          if (changed.length > NESTED_NOTICES_MAX) {
+            yield* hub.append(threadId, turnId, {
+              type: "notice",
+              text: `…and ${changed.length - NESTED_NOTICES_MAX} more nested git repositories.`,
+            });
+          }
+        });
+      }).pipe(Effect.catchCause(() => log(`turn ${turnId} nested repository check failed`)));
       /** After the terminal is persisted and before `turn-ended`: the account's status. */
       const markAccount = Effect.suspend(() => {
         const body = endedWith;
@@ -541,7 +621,14 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         if (endPublished) return Effect.void;
         endPublished = true;
         const body = endedWith ?? failed(INTERNAL_FAILURE_MESSAGE);
-        const common = { type: "turn-ended" as const, threadId, turnId, origin: turn.origin, at: endedAt ?? Date.now() };
+        const common = {
+          type: "turn-ended" as const,
+          threadId,
+          turnId,
+          origin: turn.origin,
+          at: endedAt ?? Date.now(),
+          ...(nestedRepoAdded ? { nestedRepo: true as const } : {}),
+        };
         return resolveAllApprovals.pipe(
           Effect.andThen(
             publishActivity(
@@ -730,6 +817,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       });
 
       return produce.pipe(
+        Effect.tap(() => (shuttingDown ? Effect.void : checkNestedRepos)),
         Effect.flatMap(writeTerminal),
         // Before `turn-ended`: the engine must see the account's new status when it promotes.
         Effect.andThen(markAccount),
@@ -971,6 +1059,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       stats: () => ({
         turns: turns.size,
         turnSetupMs: setupTiming.timing(),
+        nestedRepoScanMs: nestedScanTiming.timing(),
         agentCallsByAccount: Object.fromEntries(callsByAccount),
       }),
       getAgents: () => registry.list(),

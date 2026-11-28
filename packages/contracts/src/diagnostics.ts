@@ -77,6 +77,8 @@ export const ServerDiagnostics = Schema.Struct({
   notify: Schema.Struct({ timers: NonNegativeInt, targets: NonNegativeInt }),
   /** Per turn: resolving the account and building the sandbox policy (phase 9). */
   turnSetupMs: Timing,
+  /** R9-8d: each gitlink scan of a sandboxed turn's index (before the turn and at its end). */
+  nestedRepoScanMs: Timing,
   /** The account migration's boot time; `null` when it did not run in this process. */
   migrationMs: Schema.NullOr(Schema.Number),
   /** Adapter `startTurn` calls per account id since start (phase 9). */

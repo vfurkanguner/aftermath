@@ -1,6 +1,7 @@
-import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
-import { WorktreeError } from "@aftermath/contracts";
+import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { homedir, userInfo } from "node:os";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { WORKTREES_DIR as CARD_WORKTREES_DIR, WorktreeError } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { fold } from "../sandbox/policy.js";
 
@@ -43,9 +44,31 @@ const CONFIG_FILES = ["config", "config.worktree"] as const;
  * project may never write (R9-8b): its configs, hooks, submodule gitdirs (whole subtree), the
  * attributes file and the `commondir` redirect.
  */
-const DENIED_IN_GIT_DIR = ["config", "config.worktree", "hooks", "modules", "info/attributes", COMMONDIR] as const;
+/**
+ * Also git's own sequencer state, from which `rebase --continue` / `cherry-pick --continue` run
+ * `exec` lines (review M3): `rebase-merge`, `rebase-apply`, `sequencer`. A rebase inside a
+ * sandboxed turn therefore fails closed.
+ */
+const GIT_STATE_DIRS = ["rebase-merge", "rebase-apply", "sequencer"] as const;
+const DENIED_IN_GIT_DIR = [
+  "config",
+  "config.worktree",
+  "hooks",
+  "modules",
+  "info/attributes",
+  COMMONDIR,
+  ...GIT_STATE_DIRS,
+] as const;
 /** The same for each `worktrees/<name>/` admin dir, plus its back-pointer `gitdir`. */
-const DENIED_IN_WORKTREE_DIR = ["config", "config.worktree", COMMONDIR, "gitdir", "hooks", "modules"] as const;
+const DENIED_IN_WORKTREE_DIR = [
+  "config",
+  "config.worktree",
+  COMMONDIR,
+  "gitdir",
+  "hooks",
+  "modules",
+  ...GIT_STATE_DIRS,
+] as const;
 
 export const PROJECT_GIT_ISSUES = [
   /** The root or its `.git` cannot be resolved. */
@@ -64,6 +87,12 @@ export const PROJECT_GIT_ISSUES = [
   "worktree-gitdir-outside",
   /** The worktree gitdir's `commondir` does not resolve to the project `.git`. */
   "worktree-commondir",
+  /**
+   * R9-8d: a gitlink in the index whose `.git` is a nested repo dir, a symlink, or a gitfile that
+   * does not resolve into `<project .git>/modules/` (a nested repo whose config the agent can
+   * write; the owner's `git status` would run it).
+   */
+  "nested-repo",
 ] as const;
 export type ProjectGitIssue = (typeof PROJECT_GIT_ISSUES)[number];
 
@@ -148,116 +177,243 @@ interface ConfigEntry {
   readonly value: string;
 }
 
-/** Strips a trailing `#`/`;` comment outside quotes, removes quotes and simple escapes. */
-const configValue = (raw: string): string => {
-  let out = "";
-  let quoted = false;
-  for (let i = 0; i < raw.length; i += 1) {
-    const ch = raw[i] ?? "";
-    if (ch === "\\" && i + 1 < raw.length) {
-      out += raw[i + 1] ?? "";
-      i += 1;
-    } else if (ch === '"') {
-      quoted = !quoted;
-    } else if (!quoted && (ch === "#" || ch === ";")) {
-      break;
-    } else {
-      out += ch;
-    }
-  }
-  return out.trim();
-};
+const isNameChar = (ch: string): boolean => /[A-Za-z0-9-]/.test(ch);
+const isSpace = (ch: string): boolean => ch === " " || ch === "\t" || ch === "\r" || ch === "\v" || ch === "\f";
 
-const isComment = (line: string): boolean => line === "" || line.startsWith("#") || line.startsWith(";");
-
-const parseConfig = (text: string): ReadonlyArray<ConfigEntry> => {
+/**
+ * git's own config grammar (config.c), char by char, so the scan reads what git reads:
+ * - a `#`/`;` comment line ends at its newline (a trailing backslash does not continue it);
+ * - inside a value, `\` + newline continues the value; `\t`, `\n`, `\b`, `\\`, `\"` are escapes
+ *   (any other escape is a git error); quotes toggle; an unquoted `#`/`;` starts a comment that
+ *   ends at the newline, where the value ends too;
+ * - `[section]`, `[section "sub"]` (with `\"`/`\\`) and the legacy `[section.sub]`; a variable
+ *   may follow the header on the same line; a bare name is boolean true.
+ * Returns null where git would refuse the file (the caller then refuses: fail closed).
+ */
+const parseConfig = (text: string): ReadonlyArray<ConfigEntry> | null => {
+  const src = text.replace(/\r\n/g, "\n");
   const entries: Array<ConfigEntry> = [];
-  // Continuation lines (a trailing backslash) are joined first.
-  const lines = text.replace(/\\\r?\n/g, "").split(/\r?\n/);
-  let section = "";
-  for (const rawLine of lines) {
-    let line = rawLine.trim();
-    if (isComment(line)) continue;
-    if (line.startsWith("[")) {
-      const close = line.indexOf("]");
-      if (close === -1) continue;
-      const header = line.slice(1, close).trim();
-      const sub = /^([^\s"]+)\s+"(.*)"$/.exec(header);
-      section = sub === null ? header.toLowerCase() : `${(sub[1] ?? "").toLowerCase()}.${sub[2] ?? ""}`;
-      line = line.slice(close + 1).trim();
-      if (isComment(line)) continue;
+  let section: string | null = null;
+  let i = 0;
+  const peek = () => src[i] ?? "";
+  while (i < src.length) {
+    const ch = peek();
+    if (ch === "\n" || isSpace(ch)) {
+      i += 1;
+      continue;
     }
-    const eq = line.indexOf("=");
-    const key = (eq === -1 ? line : line.slice(0, eq)).trim().toLowerCase();
-    const value = eq === -1 ? "true" : configValue(line.slice(eq + 1));
-    entries.push({ section, key, value });
+    if (ch === "#" || ch === ";") {
+      while (i < src.length && peek() !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "[") {
+      i += 1;
+      let name = "";
+      while (i < src.length && (isNameChar(peek()) || peek() === ".")) name += src[i++];
+      if (peek() === "]") {
+        i += 1;
+        section = name.toLowerCase();
+        continue;
+      }
+      if (!isSpace(peek()) || name === "" || name.includes(".")) return null;
+      while (isSpace(peek())) i += 1;
+      if (peek() !== '"') return null;
+      i += 1;
+      let sub = "";
+      for (;;) {
+        if (i >= src.length || peek() === "\n") return null;
+        const c = src[i++] ?? "";
+        if (c === '"') break;
+        if (c === "\\") {
+          if (i >= src.length || peek() === "\n") return null;
+          sub += src[i++];
+          continue;
+        }
+        sub += c;
+      }
+      if (peek() !== "]") return null;
+      i += 1;
+      section = `${name.toLowerCase()}.${sub}`;
+      continue;
+    }
+    if (!/[A-Za-z]/.test(ch) || section === null) return null;
+    let key = "";
+    while (i < src.length && isNameChar(peek())) key += src[i++];
+    while (isSpace(peek())) i += 1;
+    if (peek() === "\n" || i >= src.length) {
+      entries.push({ section, key: key.toLowerCase(), value: "true" });
+      continue;
+    }
+    if (peek() !== "=") return null;
+    i += 1;
+    while (isSpace(peek())) i += 1;
+    let value = "";
+    let spaces = "";
+    let quoted = false;
+    let comment = false;
+    for (;;) {
+      if (i >= src.length) {
+        if (quoted) return null;
+        break;
+      }
+      const c = src[i++] ?? "";
+      if (c === "\n") {
+        if (quoted) return null;
+        break;
+      }
+      if (comment) continue;
+      if (isSpace(c) && !quoted) {
+        if (value !== "") spaces += c;
+        continue;
+      }
+      if (!quoted && (c === ";" || c === "#")) {
+        comment = true;
+        continue;
+      }
+      value += spaces;
+      spaces = "";
+      if (c === "\\") {
+        const next = src[i++] ?? "";
+        if (next === "\n") continue;
+        if (next === "t") value += "\t";
+        else if (next === "b") value += "\b";
+        else if (next === "n") value += "\n";
+        else if (next === "\\" || next === '"') value += next;
+        else return null;
+        continue;
+      }
+      if (c === '"') {
+        quoted = !quoted;
+        continue;
+      }
+      value += c;
+    }
+    entries.push({ section, key: key.toLowerCase(), value });
   }
   return entries;
 };
 
 const BOOLEAN_WORDS = new Set(["true", "false", "yes", "no", "on", "off", "1", "0", ""]);
-const HOME_PREFIX = "~";
+/** git's own maximum include depth (config.c `MAX_INCLUDE_DEPTH`); deeper is refused. */
+const INCLUDE_DEPTH_MAX = 10;
+const TILDE = "~";
+const PREFIX_PLACEHOLDER = "%(prefix)/";
 
 /**
- * True when `value` names a path inside one of `gitDirs` (its lexical spelling or its realpath).
- * A relative value is taken from `relativeBase`; `~` paths are the owner's own (outside). With
- * `program`, a bare name (no `/`) is a PATH lookup, never a git dir.
+ * git's path interpolation before a path is classified: `~` and `~/…` are the owner's home; a
+ * `~<user>/…` is the owner's home only for the owner's own user name; anything else (another
+ * user, `%(prefix)/`) is an expansion the scan cannot follow, so null (refused).
  */
-const pointsIntoGitDir = (
-  value: string,
-  gitDirs: ReadonlyArray<string>,
-  relativeBase: string,
-  program = false,
-): boolean => {
-  if (value.startsWith(HOME_PREFIX)) return false;
-  if (program && !value.includes("/")) return false;
-  const path = resolve(relativeBase, value);
+const expandPath = (value: string): string | null => {
+  if (value.startsWith(PREFIX_PLACEHOLDER)) return null;
+  if (!value.startsWith(TILDE)) return value;
+  const slash = value.indexOf("/");
+  const user = slash === -1 ? value.slice(1) : value.slice(1, slash);
+  const rest = slash === -1 ? "" : value.slice(slash);
+  if (user !== "") {
+    let own: string | null = null;
+    try {
+      own = userInfo().username;
+    } catch {
+      own = null;
+    }
+    if (own === null || user !== own) return null;
+  }
+  return `${homedir()}${rest}`;
+};
+
+/** `path` (lexically, or by its realpath) equals or lies under one of `dirs`. */
+const isUnder = (path: string, dirs: ReadonlyArray<string>): boolean => {
   const spelled = fold(path);
   const real = realpathOrNull(path);
-  return gitDirs.some((dir) => {
+  return dirs.some((dir) => {
     const d = fold(dir);
     const under = (p: string) => p === d || p.startsWith(`${d}/`);
     return under(spelled) || (real !== null && under(fold(real)));
   });
 };
 
+type PathVerdict = "refuse" | "allow" | { readonly scan: string };
+
+/**
+ * A path-valued setting: refused when it cannot be expanded or lands in a git dir; with
+ * `program`, a bare name (no `/`) is a PATH lookup. An include that lands in the working tree is
+ * returned to be scanned itself (`scan`).
+ */
+const classifyPath = (
+  raw: string,
+  base: string,
+  gitDirs: ReadonlyArray<string>,
+  workTree: string,
+  opts: { readonly program?: boolean; readonly include?: boolean } = {},
+): PathVerdict => {
+  const expanded = expandPath(raw);
+  if (expanded === null) return "refuse";
+  if (opts.program === true && !expanded.includes("/")) return "allow";
+  const path = resolve(base, expanded);
+  if (isUnder(path, gitDirs)) return "refuse";
+  if (opts.include === true && isUnder(path, [workTree])) return { scan: path };
+  return "allow";
+};
+
 /** The first word of a shell command (`core.sshCommand`, `core.fsmonitor` as a command). */
 const firstWord = (command: string): string => command.trim().split(/\s+/)[0] ?? "";
 
 /**
- * Ruling R9-8c: a config in `configDir` (the project `.git`, or a worktree gitdir) that redirects
- * git, or runs a program from a location the sandbox protects (inside a git dir): `core.worktree`;
- * `include.path` / `includeIf.*.path` into a git dir (relative ones are relative to the config's
- * own dir, so inside it); `core.fsmonitor`, `core.hooksPath`, `core.sshCommand` into a git dir
- * (relative ones taken from the working tree `workTree`). Paths into the working tree itself
- * (husky's `.husky/_`, say) are allowed: files there are agent-editable by design and reviewed by
- * the owner like any change; the sandbox protects what lies outside the working tree. An
- * unreadable or oversized config is refused too.
+ * Rulings R9-8c / R9-8d: one config file that redirects git, or runs a program from a location
+ * the sandbox protects (inside a git dir): `core.worktree`; `include.path` / `includeIf.*.path`
+ * into a git dir (relative ones are relative to the including file's dir); `core.fsmonitor`,
+ * `core.hooksPath`, `core.sshCommand` into a git dir (relative ones taken from the working tree).
+ * Paths into the working tree itself (husky's `.husky/_`) are allowed: files there are
+ * agent-editable by design and reviewed by the owner like any change. An include that lands in
+ * the working tree is agent-writable config, so it is scanned with the same rules, at most
+ * `INCLUDE_DEPTH_MAX` deep. A missing include is skipped (git skips it); an unreadable, oversized
+ * or unparsable file is refused.
  */
-const configRedirects = (configDir: string, gitDirs: ReadonlyArray<string>, workTree: string): boolean => {
-  for (const name of CONFIG_FILES) {
-    const file = join(configDir, name);
-    if (lstatOrNull(file) === null) continue;
-    const text = smallFile(file, CONFIG_MAX_BYTES);
-    if (text === null) return true;
-    for (const { section, key, value } of parseConfig(text)) {
-      if (section === "core" && key === "worktree") return true;
-      const include = section === "include" || section.startsWith("includeif.");
-      if (include && key === "path" && pointsIntoGitDir(value, gitDirs, configDir)) return true;
-      if (section !== "core") continue;
-      if (key === "hookspath" && pointsIntoGitDir(value, gitDirs, workTree)) return true;
-      if (
-        key === "fsmonitor" &&
-        !BOOLEAN_WORDS.has(value.toLowerCase()) &&
-        pointsIntoGitDir(firstWord(value), gitDirs, workTree, true)
-      ) {
-        return true;
-      }
-      if (key === "sshcommand" && pointsIntoGitDir(firstWord(value), gitDirs, workTree, true)) return true;
+const fileRedirects = (
+  file: string,
+  gitDirs: ReadonlyArray<string>,
+  workTree: string,
+  depth: number,
+): boolean => {
+  if (depth > INCLUDE_DEPTH_MAX) return true;
+  if (lstatOrNull(file) === null) return false;
+  const text = smallFile(file, CONFIG_MAX_BYTES);
+  if (text === null) return true;
+  const entries = parseConfig(text);
+  if (entries === null) return true;
+  const fileDir = dirname(file);
+  for (const { section, key, value } of entries) {
+    if (section === "core" && key === "worktree") return true;
+    const include = section === "include" || section.startsWith("includeif.");
+    if (include && key === "path") {
+      const verdict = classifyPath(value, fileDir, gitDirs, workTree, { include: true });
+      if (verdict === "refuse") return true;
+      if (verdict !== "allow" && fileRedirects(verdict.scan, gitDirs, workTree, depth + 1)) return true;
+      continue;
+    }
+    if (section !== "core") continue;
+    if (key === "hookspath" && classifyPath(value, workTree, gitDirs, workTree) === "refuse") return true;
+    if (
+      key === "fsmonitor" &&
+      !BOOLEAN_WORDS.has(value.toLowerCase()) &&
+      classifyPath(firstWord(value), workTree, gitDirs, workTree, { program: true }) === "refuse"
+    ) {
+      return true;
+    }
+    if (
+      key === "sshcommand" &&
+      classifyPath(firstWord(value), workTree, gitDirs, workTree, { program: true }) === "refuse"
+    ) {
+      return true;
     }
   }
   return false;
 };
+
+/** Every config file of `configDir` (the project `.git`, or a worktree gitdir), as `fileRedirects`. */
+const configRedirects = (configDir: string, gitDirs: ReadonlyArray<string>, workTree: string): boolean =>
+  CONFIG_FILES.some((name) => fileRedirects(join(configDir, name), gitDirs, workTree, 0));
 
 /** The project's own git dir (`<root>/.git`, its native realpath), or why it cannot be trusted. */
 export const projectGitDir = (root: string): ProjectGitCheck => {
@@ -327,6 +483,74 @@ export const projectGitDenyPaths = (gitDir: string): ReadonlyArray<string> => {
     // No worktrees dir yet: nothing more to deny.
   }
   return paths;
+};
+
+// ---- nested repositories (R9-8d) ----
+
+const MODULES_DIR = "modules";
+const NONE = "none";
+
+/**
+ * What sits at `<workdir>/<gitlink>/.git` for each gitlink path (from the index): `none`, `dir`,
+ * `link:<target>`, `file:<first line>`, `other`. Compared before and after a turn (a change is a
+ * nested repo the turn made or repointed) and checked by `nestedRepoIssue`.
+ */
+export const nestedRepoState = (workdir: string, gitlinks: ReadonlyArray<string>): ReadonlyMap<string, string> => {
+  const state = new Map<string, string>();
+  for (const path of gitlinks) {
+    const dotGit = join(workdir, path, GIT_DIR);
+    let sig = "other";
+    try {
+      const stat = lstatOrNull(dotGit);
+      if (stat === null) sig = NONE;
+      else if (stat.isSymbolicLink()) sig = `link:${readlinkSync(dotGit)}`;
+      else if (stat.isDirectory()) sig = "dir";
+      else if (stat.isFile()) sig = `file:${pointerLine(dotGit) ?? ""}`;
+    } catch {
+      sig = "other";
+    }
+    state.set(path, sig);
+  }
+  return state;
+};
+
+/**
+ * True when any populated gitlink is not a submodule absorbed into the project `.git`: its `.git`
+ * must be a gitfile whose target (resolved as the kernel does, `..` after symlinks) lies in a
+ * real, symlink-free `<gitDir>/modules/`. A nested repo dir, a symlink or a gitfile pointing into
+ * the working tree (agent-writable config) is refused.
+ */
+export const nestedRepoIssue = (
+  workdir: string,
+  gitDir: string,
+  state: ReadonlyMap<string, string>,
+): boolean => {
+  const modules = join(gitDir, MODULES_DIR);
+  const modulesReal = realpathOrNull(modules);
+  for (const [path, sig] of state) {
+    if (sig === NONE) continue;
+    if (!sig.startsWith("file:")) return true;
+    const line = sig.slice("file:".length);
+    if (!line.startsWith(GITDIR_PREFIX)) return true;
+    const named = line.slice(GITDIR_PREFIX.length).trim();
+    if (named === "") return true;
+    const target = realpathOrNull(isAbsolute(named) ? named : `${join(workdir, path)}/${named}`);
+    if (target === null || modulesReal === null || !same(modulesReal, modules)) return true;
+    if (!fold(target).startsWith(`${fold(modulesReal)}/`)) return true;
+  }
+  return false;
+};
+
+/**
+ * The check for git run IN `workdir`: a project root (its `.git` a real dir), or a card worktree
+ * at `<root>/.aftermath/worktrees/<slug>` (its links into the project `.git`). Anything else is
+ * refused. For callers that know only the workdir (the dock header, the review diff).
+ */
+export const workdirGitCheck = (workdir: string): ProjectGitCheck => {
+  if (isRealDir(join(workdir, GIT_DIR))) return projectGitDir(workdir);
+  const root = dirname(dirname(dirname(workdir)));
+  if (join(root, CARD_WORKTREES_DIR, basename(workdir)) !== workdir) return refused("worktree-pointer");
+  return worktreeGitDir(root, workdir);
 };
 
 /**

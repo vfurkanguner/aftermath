@@ -110,6 +110,7 @@ const notifyInputOf = (activity: ThreadActivity): Option.Option<NotifyInput> => 
         ...(activity.reason === undefined ? {} : { reason: activity.reason }),
         origin: activity.origin,
         at: activity.at,
+        ...(activity.nestedRepo === true ? { nestedRepo: true } : {}),
       });
     default:
       return Option.none();

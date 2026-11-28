@@ -197,16 +197,6 @@ const testApiEnv = (testApi: TestApi): Record<string, string> => ({
 });
 
 /**
- * The child env for one turn: the server env minus `AFTERMATH_*` (phase 8), minus every
- * credential and routing key (`isAccountStrippedEnvKey`: R13, R9-6), plus the account recipe's
- * keys; with `testApi` and a NON-default account, plus the fake-API keys. S1 needed no proxy
- * variables (the CLI made no non-loopback call), so none are added.
- *
- * The adapter refuses the default account in test-API mode before this runs; the fake-API keys
- * are never added for it here either (without `CLAUDE_CONFIG_DIR` the CLI's Keychain item is the
- * owner's real one).
- */
-/**
  * Inherited `GIT_*` keys never reach the agent child (R9-8b), as the server's own git env
  * (`gitBaseEnv`) drops them: `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_CONFIG_PARAMETERS` and the like
  * would point the agent's git at another repository or config. `GIT_EXEC_PATH` passes, as there:
@@ -217,6 +207,17 @@ const GIT_ENV_PREFIX = "GIT_";
 const GIT_ENV_KEPT = "GIT_EXEC_PATH";
 const isInheritedGitEnvKey = (key: string): boolean => key.startsWith(GIT_ENV_PREFIX) && key !== GIT_ENV_KEPT;
 
+/**
+ * The child env for one turn: the server env minus `AFTERMATH_*` (phase 8), minus every
+ * credential and routing key (`isAccountStrippedEnvKey`: R13, R9-6) and every inherited `GIT_*`
+ * key but `GIT_EXEC_PATH` (R9-8b), plus the account recipe's
+ * keys; with `testApi` and a NON-default account, plus the fake-API keys. S1 needed no proxy
+ * variables (the CLI made no non-loopback call), so none are added.
+ *
+ * The adapter refuses the default account in test-API mode before this runs; the fake-API keys
+ * are never added for it here either (without `CLAUDE_CONFIG_DIR` the CLI's Keychain item is the
+ * owner's real one).
+ */
 export const childEnvFor = (
   account: AccountContext,
   testApi?: TestApi,

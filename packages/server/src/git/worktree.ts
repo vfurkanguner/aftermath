@@ -17,6 +17,7 @@ import { Effect, Semaphore } from "effect";
 import { candidates } from "../kanban/slug.js";
 import { gitBinary } from "./binary.js";
 import { gitBaseEnv } from "./env.js";
+import { projectGitDir, worktreeGitDir } from "./project-git-dir.js";
 
 /*
  * Card worktrees in the owner's repository. What this module may do there is exactly:
@@ -399,6 +400,9 @@ type Layout = { readonly realRoot: string; readonly dir: string };
 const layoutOf = (paths: Resolver, root: string) =>
   Effect.gen(function* () {
     if (!isAbsolute(root)) return yield* fail("unsafe-input", "relative-root");
+    // R9-8: every entry point resolves its layout here first; a project whose `.git` is not in
+    // its checked shape (a planted `commondir` or config redirect) gets no git command at all.
+    if (!projectGitDir(root).ok) return yield* fail("unsafe-repo");
     const realRoot = yield* paths.physical(root);
     const dir = join(realRoot, WORKTREES_DIR);
     if ((yield* paths.physical(dir)) !== dir) return yield* fail("git-error", "unsafe-path");
@@ -1422,6 +1426,27 @@ export const deleteCardBranch = (
  * The card's diff base: `baseSha` while it is an ancestor of the worktree's HEAD, else (the
  * branch was rebased) `merge-base <baseSha> HEAD`, else `baseSha`.
  */
+/** Room for `ls-files -s -z` of a large index (about 100 bytes an entry). */
+const GITLINK_SCAN_MAX_BUFFER = 128 * 1024 * 1024;
+const GITLINK_MODE = "160000 ";
+
+/**
+ * R9-8d: the gitlink paths (mode 160000) in `workdir`'s index, read with the hardened flags
+ * (`ls-files` reads the index only: no submodule recursion, no fsmonitor, no hooks). Null when git
+ * cannot say. The caller has checked `workdir`'s links into the project `.git` first.
+ */
+export const indexGitlinks = (workdir: string): Effect.Effect<ReadonlyArray<string> | null> =>
+  runGit(workdir, ["ls-files", "-s", "-z"], baseEnv(), { readOnly: true, maxBuffer: GITLINK_SCAN_MAX_BUFFER }).pipe(
+    Effect.map((out) =>
+      out.split("\0").flatMap((record) => {
+        if (!record.startsWith(GITLINK_MODE)) return [];
+        const tab = record.indexOf("\t");
+        return tab === -1 ? [] : [record.slice(tab + 1)];
+      }),
+    ),
+    Effect.catch(() => Effect.succeed(null)),
+  );
+
 export const branchPoint = (path: string, baseSha: string): Effect.Effect<string, WorktreeError> =>
   Effect.gen(function* () {
     const sha = yield* checkedSha(baseSha);
@@ -1429,6 +1454,8 @@ export const branchPoint = (path: string, baseSha: string): Effect.Effect<string
     const paths = makeResolver();
     const layout = yield* layoutOf(paths, dirname(dirname(dirname(path))));
     const dir = yield* checkedPath(paths, layout, path);
+    // R9-8: git runs IN the worktree here, so its own links into the project `.git` are checked.
+    if (!worktreeGitDir(layout.realRoot, dir).ok) return yield* fail("unsafe-repo");
     const env = baseEnv();
     const ancestor = yield* runGit(dir, ["merge-base", "--is-ancestor", sha, "HEAD"], env, {
       readOnly: true,

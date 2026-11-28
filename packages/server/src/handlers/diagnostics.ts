@@ -134,6 +134,7 @@ export const makeDiagnosticsHandlers = (
               board: { ...kanban.stats(), ...board.stats() },
               notify: { timers: notify.timers, targets: notify.targets },
               turnSetupMs: chatStats.turnSetupMs,
+              nestedRepoScanMs: chatStats.nestedRepoScanMs,
               migrationMs,
               agentCallsByAccount: { ...chatStats.agentCallsByAccount },
             };

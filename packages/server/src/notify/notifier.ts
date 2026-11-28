@@ -76,6 +76,8 @@ export type NotifyInput =
       readonly reason?: TurnFailureReason;
       readonly origin?: "owner" | "board";
       readonly at: number;
+      /** R9-8d: the turn made or repointed a nested git repository; notified like an approval. */
+      readonly nestedRepo?: boolean;
     };
 
 export interface NotifierParams {
@@ -401,6 +403,14 @@ export const notifierLayer = (params: NotifierParams) =>
               const emptied = pending.approvals.delete(input.toolCallId) && pendingTotal() === 0;
               return Effect.andThen(emptied ? clearSummary() : Effect.void, syncPruner());
             }),
+          );
+        }
+        // R9-8d: a nested repository the turn made is approval-worthy (the approval switch, no
+        // cooldown, replaces the thread's notification), whatever the turn's outcome.
+        if (input.type === "turn-ended" && input.nestedRepo === true) {
+          if (!kindEnabled("approval")) return Effect.void;
+          return prepare(input.threadId, "approval", "nested-repo", `nested-repo:${input.threadId}:${input.at}`).pipe(
+            Effect.flatMap(Option.match({ onNone: () => Effect.void, onSome: accept })),
           );
         }
         const kind: NotifyKind =

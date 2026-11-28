@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import { NotGitRepo, type ProjectHead } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { resolveGitBinaryWithin } from "../git/binary.js";
+import { workdirGitCheck } from "../git/project-git-dir.js";
 import { gitBaseEnv } from "../git/env.js";
 
 const GIT_TIMEOUT_MS = 10_000;
@@ -86,6 +87,8 @@ export const projectHead = (path: string): Effect.Effect<ProjectHead> =>
       () => false,
     );
     if (!isDir) return { state: "missing" };
+    // R9-8: no git runs in a folder whose links into its `.git` are not in their checked shape.
+    if (!workdirGitCheck(path).ok) return { state: "no-git" };
     const name = await gitLine(path, ["branch", "--show-current"]); // bare name even when a tag shares it; empty when detached
     if (name !== null) return { state: "branch", name };
     const sha = await gitLine(path, ["rev-parse", "--short=7", "HEAD"]);

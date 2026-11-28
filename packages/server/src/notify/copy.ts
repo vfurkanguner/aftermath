@@ -15,7 +15,9 @@ export type NotificationTextKind =
   | "turn-finished"
   | "moved-to-review"
   | "turn-failed"
-  | "login-required";
+  | "login-required"
+  /** R9-8d: the turn made or repointed a nested git repository (approval-worthy). */
+  | "nested-repo";
 
 export const TITLES: Readonly<Record<NotificationTextKind, string>> = {
   approval: "Needs approval",
@@ -23,6 +25,7 @@ export const TITLES: Readonly<Record<NotificationTextKind, string>> = {
   "moved-to-review": "Moved to Review",
   "turn-failed": "Turn failed",
   "login-required": "Account needs login",
+  "nested-repo": "Check nested repository",
 };
 
 /** The app's own name: the summary's and the test notification's title. */
