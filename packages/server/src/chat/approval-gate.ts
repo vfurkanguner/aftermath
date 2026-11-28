@@ -9,9 +9,9 @@ import {
 } from "@aftermath/contracts";
 import { Context, Deferred, Effect, Layer, Option } from "effect";
 import { SqlClient } from "effect/sql";
-import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
 import { isInsideDir, physicalPath } from "../fs/physical-path.js";
+import { excludedFor, workdirFor } from "../workdir.js";
 import { ThreadHub } from "./hub.js";
 
 export const WRITE_TOOLS: ReadonlyArray<string> = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
@@ -44,24 +44,35 @@ export interface DecideInput {
   readonly toolName: string;
   readonly input: unknown;
   readonly cwd: string;
+  /**
+   * Directories inside `cwd` that count as outside it (`excludedFor`): a root thread's
+   * `.aftermath/`. A write there is `outside-cwd` (it prompts, and has no "always").
+   */
+  readonly excluded: ReadonlyArray<string>;
   readonly alwaysAllowed: ReadonlyArray<string>;
   /** The agent's own "outside the allowed dirs" flag (e.g. a Bash redirect); always outside-cwd. */
   readonly blockedPath?: string | undefined;
 }
 
 /**
- * The resolved target when it is outside `cwd`, else None. Two resolutions, and
- * outside if EITHER is outside: physical (`..` after following symlinks, as the kernel
- * does) and lexical (`..` folded first, as a tool that normalizes the path would do).
+ * The resolved target when it is outside `cwd` (or inside one of `excluded`), else None. Two
+ * resolutions, and outside if EITHER is outside: physical (`..` after following symlinks, as
+ * the kernel does) and lexical (`..` folded first, as a tool that normalizes the path would do).
  * Throws when anything cannot be resolved.
  */
-const resolveOutside = (cwd: string, target: string): Option.Option<string> => {
+const resolveOutside = (
+  cwd: string,
+  target: string,
+  excluded: ReadonlyArray<string>,
+): Option.Option<string> => {
   const realCwd = physicalPath(cwd);
+  const outside = (real: string) =>
+    !isInsideDir(realCwd, real) || excluded.some((dir) => isInsideDir(dir, real));
   const raw = isAbsolute(target) ? target : `${cwd}${sep}${target}`;
   const kernel = physicalPath(raw);
-  if (!isInsideDir(realCwd, kernel)) return Option.some(kernel);
+  if (outside(kernel)) return Option.some(kernel);
   const lexical = physicalPath(resolve(cwd, target));
-  if (!isInsideDir(realCwd, lexical)) return Option.some(lexical);
+  if (outside(lexical)) return Option.some(lexical);
   return Option.none();
 };
 
@@ -77,6 +88,7 @@ const outsidePath = (
   toolName: string,
   input: unknown,
   blockedPath: string | undefined,
+  excluded: ReadonlyArray<string>,
 ): Option.Option<string> => {
   if (blockedPath !== undefined) {
     // The agent itself flagged it: outside whatever it resolves to.
@@ -90,17 +102,25 @@ const outsidePath = (
   const target = writeTarget(input);
   if (typeof target !== "string" || target === "") return Option.some(UNKNOWN_PATH);
   try {
-    return resolveOutside(cwd, target);
+    return resolveOutside(cwd, target, excluded);
   } catch {
     // Anything we cannot resolve is treated as outside: the owner decides.
     return Option.some(target);
   }
 };
 
-/** Rule 1 alone: a write tool whose target resolves outside `cwd` (symlinks resolved). */
-export const isOutsideCwd = (cwd: string, toolName: string, input: unknown): boolean => {
+/**
+ * Rule 1 alone: a write tool whose target resolves outside `cwd` or inside one of `excluded`
+ * (symlinks resolved). The same rule as `decide`, so the scripted agent agrees with the gate.
+ */
+export const isOutsideCwd = (
+  cwd: string,
+  toolName: string,
+  input: unknown,
+  excluded: ReadonlyArray<string> = [],
+): boolean => {
   try {
-    return Option.isSome(outsidePath(cwd, toolName, input, undefined));
+    return Option.isSome(outsidePath(cwd, toolName, input, undefined, excluded));
   } catch {
     return true;
   }
@@ -108,7 +128,7 @@ export const isOutsideCwd = (cwd: string, toolName: string, input: unknown): boo
 
 /** The single approval policy, rules in order. */
 export const decide = (d: DecideInput): Decision => {
-  const outside = outsidePath(d.cwd, d.toolName, d.input, d.blockedPath);
+  const outside = outsidePath(d.cwd, d.toolName, d.input, d.blockedPath, d.excluded);
   if (Option.isSome(outside)) {
     return { kind: "ask", reason: "outside-cwd", path: outside.value, allowAlways: false };
   }
@@ -165,13 +185,19 @@ export const approvalGateLayer = Layer.effect(
         // The thread's current mode and always-list, read on every call.
         const thread = yield* Threads.get(threadId).pipe(Effect.provideContext(db));
         if (Option.isNone(thread)) return "deny" as const;
-        const project = yield* Projects.get(thread.value.projectId).pipe(Effect.provideContext(db));
-        if (Option.isNone(project)) return "deny" as const;
+        // The thread's own workdir (a card's worktree, or the project root) is the boundary.
+        const workdir = yield* workdirFor(thread.value.projectId, threadId).pipe(
+          Effect.provideContext(db),
+          Effect.option,
+        );
+        if (Option.isNone(workdir)) return "deny" as const;
+        const excluded = yield* excludedFor(threadId).pipe(Effect.provideContext(db));
         const decision = decide({
           mode: thread.value.permissionMode,
           toolName: ask.toolName,
           input: ask.input,
-          cwd: project.value.path,
+          cwd: workdir.value.path,
+          excluded,
           alwaysAllowed: thread.value.alwaysAllowedTools,
           blockedPath: ask.blockedPath,
         });

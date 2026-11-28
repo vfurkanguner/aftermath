@@ -18,9 +18,9 @@ import { Context, Effect, Layer, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import { MAX_GRANTS, PARTIAL_DIR } from "../config.js";
 import * as Attachments from "../db/attachments.js";
-import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
 import { isInsideDir, physicalPath } from "../fs/physical-path.js";
+import { excludedFor, workdirFor } from "../workdir.js";
 import { AttachmentStore } from "./attachment-store.js";
 import { SNIFF_BYTES, sniffHead } from "./sniff.js";
 
@@ -184,7 +184,7 @@ export const mediaGrantsLayer = Layer.effect(
     const db = yield* Effect.context<SqlClient.SqlClient>();
     const withDb = Effect.provideContext(db);
     const store = yield* AttachmentStore;
-    const excluded = [join(store.dir, PARTIAL_DIR)];
+    const baseExcluded = [join(store.dir, PARTIAL_DIR)];
 
     /** Insertion order is recency: the first key is the least recently used. */
     const byKey = new Map<string, Stored>();
@@ -263,8 +263,14 @@ export const mediaGrantsLayer = Layer.effect(
         );
       });
 
-    const judge = (candidate: string, roots: ReadonlyArray<string>, owner?: PathOwner) =>
+    const judge = (
+      candidate: string,
+      roots: ReadonlyArray<string>,
+      owner?: PathOwner,
+      threadExcluded: ReadonlyArray<string> = [],
+    ) =>
       Effect.gen(function* () {
+        const excluded = [...baseExcluded, ...threadExcluded];
         const confinement: Confinement = { roots, excluded };
         let realPath: string;
         try {
@@ -332,16 +338,21 @@ export const mediaGrantsLayer = Layer.effect(
         if (Option.isNone(thread)) {
           return yield* Effect.fail(new NotFound({ what: "thread", id: source.threadId }));
         }
-        const project = yield* Projects.get(thread.value.projectId).pipe(withDb);
-        if (Option.isNone(project)) {
-          return yield* Effect.fail(new NotFound({ what: "project", id: thread.value.projectId }));
-        }
-        const cwd = project.value.path;
+        // The thread's own workdir: a card thread sees only its worktree (plus attachments),
+        // and a root thread does not see `.aftermath/` (the card worktrees).
+        const workdir = yield* workdirFor(thread.value.projectId, source.threadId).pipe(withDb);
+        const threadExcluded = yield* excludedFor(source.threadId).pipe(withDb);
+        const cwd = workdir.path;
         // Joined by hand, not `resolve`d: `..` is applied physically, after symlinks.
         const candidate = isAbsolute(source.path) ? source.path : `${cwd}${sep}${source.path}`;
         const projectRoot = realRoot(cwd);
         const roots = [projectRoot, store.dir].filter((root): root is string => root !== null);
-        return yield* judge(candidate, roots, { threadId: source.threadId, projectRoot });
+        return yield* judge(
+          candidate,
+          roots,
+          { threadId: source.threadId, projectRoot },
+          threadExcluded,
+        );
       }).pipe(
         Effect.catchDefect(() =>
           log("media grant failed (database)").pipe(

@@ -112,7 +112,15 @@ const DIFF_FLAGS = [
   "--ignore-submodules=dirty",
 ] as const;
 
-export type DiffBaseSpec = { readonly kind: "head" };
+/** HEAD of the workdir, or (a card worktree) its recorded fork sha, already resolved by `diffBaseFor`. */
+export type DiffBaseSpec =
+  | { readonly kind: "head" }
+  | {
+      readonly kind: "branch-point";
+      readonly branch: string;
+      readonly baseRef: string | null;
+      readonly sha: string;
+    };
 export type DiffMode = "summary" | "full";
 
 type GitFailure = "exit" | "timeout" | "overflow" | "missing" | "unsupported";
@@ -407,8 +415,13 @@ const opaque = (path: string, status: DiffFile["status"], kind: DiffFile["kind"]
   patch: null,
 });
 
-/** Today only HEAD. Phase 6: `{ kind: "branch-point", branch }` → `git merge-base HEAD <branch>`. */
-const resolveBaseSha = (workdir: string, env: NodeJS.ProcessEnv, _base: DiffBaseSpec) =>
+/** A branch-point base is the sha `diffBaseFor` resolved; HEAD is read here. */
+const resolveBaseSha = (workdir: string, env: NodeJS.ProcessEnv, base: DiffBaseSpec) =>
+  base.kind === "branch-point"
+    ? Effect.succeed<string | null>(base.sha)
+    : resolveHeadSha(workdir, env);
+
+const resolveHeadSha = (workdir: string, env: NodeJS.ProcessEnv) =>
   runGit(workdir, ["rev-parse", "--verify", "-q", "HEAD^{commit}"], {
     env,
     maxBuffer: SMALL_MAX_BYTES,
@@ -1106,7 +1119,10 @@ const run = (
       (yield* runGit(workdir, ["hash-object", "-t", "tree", "--stdin"], { ...small, input: "" }))
         .toString("utf8")
         .trim();
-    const diffBase = { kind: "head" as const, sha };
+    const diffBase =
+      base.kind === "branch-point"
+        ? { kind: "branch-point" as const, branch: base.branch, baseRef: base.baseRef, sha: base.sha }
+        : { kind: "head" as const, sha };
     const [ownerObjectDir = "", ownerIndex = ""] = gitPaths.toString("utf8").split("\n");
     const ownerIndexSplit = yield* Effect.promise(() =>
       readdir(dirname(ownerIndex)).then(

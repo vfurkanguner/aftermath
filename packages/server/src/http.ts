@@ -18,6 +18,9 @@ import { chatHandlersLayer } from "./handlers/chat.js";
 import { makeDiagnosticsHandlers } from "./handlers/diagnostics.js";
 import { dockHandlersLayer } from "./handlers/dock.js";
 import { mediaHandlersLayer } from "./handlers/media.js";
+import { boardServiceLayer } from "./kanban/board-service.js";
+import { kanbanEngineLayer } from "./kanban/engine.js";
+import { recoverCardRuns } from "./kanban/recover.js";
 import { reviewHandlersLayer } from "./handlers/review.js";
 import { terminalHandlersLayer } from "./handlers/terminal.js";
 import { usageHandlersLayer } from "./handlers/usage.js";
@@ -135,7 +138,20 @@ export const startServer = (
       Effect.provideContext(db),
       Effect.onError(() => close),
     );
+    // After the turns: no card run survives a restart, and nothing is restarted (boot never
+    // starts paid work). Before the engine exists, so it begins with no live run.
+    yield* recoverCardRuns.pipe(Effect.provideContext(db), Effect.onError(() => close));
     yield* Context.get(media, AttachmentStore).collectGarbage.pipe(Effect.onError(() => close));
+    // The kanban engine, forked into the server scope after the chat engine (it reacts to its
+    // turns), and the board service on top of it.
+    const kanban = yield* Layer.buildWithScope(
+      boardServiceLayer.pipe(
+        Layer.provideMerge(kanbanEngineLayer),
+        Layer.provide(Layer.succeedContext(engine)),
+        Layer.provide(Layer.succeedContext(db)),
+      ),
+      scope,
+    ).pipe(Effect.onError(() => close));
     // After the database and before the listener: on close every PTY is killed (its finalizer
     // waits for the grace kills) before the database closes.
     const terminals = yield* Layer.buildWithScope(
@@ -158,8 +174,9 @@ export const startServer = (
       terminalHandlersLayer.pipe(Layer.provide(Layer.succeedContext(terminals))),
       reviewHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       usageHandlersLayer.pipe(Layer.provide(Layer.succeedContext(engine))),
-      boardHandlersLayer,
+      boardHandlersLayer.pipe(Layer.provide(Layer.succeedContext(kanban))),
       makeDiagnosticsHandlers(opts.diagnostics).pipe(
+        Layer.provide(Layer.succeedContext(kanban)),
         Layer.provide(Layer.succeedContext(engine)),
         Layer.provide(Layer.succeedContext(media)),
         Layer.provide(Layer.succeedContext(db)),

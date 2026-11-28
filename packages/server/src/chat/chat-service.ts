@@ -24,7 +24,7 @@ import {
   type TurnInput,
   type Workspace,
 } from "@aftermath/contracts";
-import { Cause, Context, Deferred, Effect, Exit, FiberSet, Layer, Option, Stream } from "effect";
+import { Cause, Context, Deferred, Effect, Exit, FiberSet, Layer, Option, PubSub, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { AgentRegistry } from "../agents/registry.js";
 import * as Projects from "../db/projects.js";
@@ -32,6 +32,7 @@ import * as Threads from "../db/threads.js";
 import type { ThreadRow } from "../db/threads.js";
 import { AttachmentStore } from "../media/attachment-store.js";
 import { UsageService } from "../usage/usage-service.js";
+import { excludedFor, workdirFor } from "../workdir.js";
 import { ApprovalGate, isOutsideCwd } from "./approval-gate.js";
 import {
   DELTA_COALESCE_MAX_CHARS,
@@ -50,6 +51,33 @@ const INTERNAL_FAILURE_MESSAGE = "The turn stopped because of an internal error.
 /** Shown in the turn when the stored agent session no longer exists and a fresh one was used. */
 export const FRESH_SESSION_NOTICE = "Previous Claude session not found; started a fresh session.";
 const projectMissingMessage = (path: string) => `Project folder not found: ${path}`;
+/** A card thread whose worktree folder is gone (removed, or deleted by hand). */
+const WORKTREE_MISSING_MESSAGE = "Worktree folder is missing";
+
+/** Who started a turn: the owner's own message, or the kanban engine for a card run. */
+export type TurnOrigin = "owner" | "board";
+
+/**
+ * Turn lifecycle signals for the kanban engine (internal, never an RPC). `turn-ended` is
+ * published after the terminal event is persisted and the thread is idle again.
+ */
+export type ThreadActivity =
+  | {
+      readonly type: "turn-started";
+      readonly threadId: string;
+      readonly turnId: string;
+      readonly origin: TurnOrigin;
+    }
+  | {
+      readonly type: "turn-ended";
+      readonly threadId: string;
+      readonly turnId: string;
+      readonly outcome: "completed" | "failed" | "interrupted";
+      readonly interruptReason?: InterruptReason;
+      readonly message?: string;
+    };
+
+type InterruptReason = Extract<EventBody, { readonly type: "turn-interrupted" }>["reason"];
 
 type TerminalBody = Extract<
   EventBody,
@@ -93,6 +121,7 @@ const toThread = (row: ThreadRow, status: Thread["status"], withUsage: boolean):
   createdAt: row.createdAt,
   updatedAt: row.updatedAt,
   ...(row.usage === undefined || !withUsage ? {} : { usage: row.usage }),
+  ...(row.worktree === undefined ? {} : { worktree: row.worktree }),
 });
 
 const validTitle = (raw: string): Effect.Effect<string, InvalidTitle> => {
@@ -150,6 +179,22 @@ export interface ChatServiceShape {
   ) => Effect.Effect<Stream.Stream<ThreadEvent>, NotFound>;
   /** Diagnostics: running turns, a count only. */
   readonly stats: () => { readonly turns: number };
+  /** Internal (the kanban engine): every turn's start and end, in order. */
+  readonly activity: Stream.Stream<ThreadActivity>;
+  /** Internal: `sendMessage` for a card run (origin `board`). */
+  readonly sendFromBoard: (
+    threadId: string,
+    text: string,
+    attachmentIds: ReadonlyArray<string>,
+  ) => Effect.Effect<{ readonly turnId: string }, NotFound | ThreadBusy | AttachmentRejected>;
+  /** Internal: a card's thread. No RPC title rules beyond `TITLE_MAX` (the card title's own cap). */
+  readonly createThreadInternal: (p: {
+    readonly projectId: string;
+    readonly agent: AgentId;
+    readonly model: string;
+    readonly permissionMode: PermissionMode;
+    readonly title: string;
+  }) => Effect.Effect<Thread, NotFound>;
 }
 
 /** Every ChatRpcs procedure. DB failures surface as defects; the RPC layer maps them. */
@@ -169,6 +214,11 @@ export const chatServiceLayer = Layer.effect(
     const withDb = Effect.provideContext(db);
 
     const turns = new Map<string, RunningTurn>();
+    // Unbounded: the engine must see every start and end, in order. Ends with the server.
+    const activityHub = yield* PubSub.unbounded<ThreadActivity>();
+    yield* Effect.addFinalizer(() => PubSub.shutdown(activityHub));
+    const publishActivity = (activity: ThreadActivity) =>
+      PubSub.publish(activityHub, activity).pipe(Effect.asVoid);
     let shuttingDown = false;
     // Created before the shutdown finalizer, so (finalizers run in reverse) the flag is
     // set before the set interrupts the turns: a turn cut by shutdown writes nothing,
@@ -241,11 +291,36 @@ export const chatServiceLayer = Layer.effect(
           ),
           Effect.andThen(release),
           Effect.andThen(log(`turn ${turnId} ended: ${body.type}`)),
+          // After the terminal is persisted and the thread is idle: the engine may start the
+          // card's next run on this thread at once.
+          Effect.andThen(
+            publishActivity(
+              body.type === "turn-completed"
+                ? { type: "turn-ended", threadId, turnId, outcome: "completed" }
+                : body.type === "turn-failed"
+                  ? { type: "turn-ended", threadId, turnId, outcome: "failed", message: body.message }
+                  : {
+                      type: "turn-ended",
+                      threadId,
+                      turnId,
+                      outcome: "interrupted",
+                      interruptReason: body.reason,
+                    },
+            ),
+          ),
         );
 
       const produce: Effect.Effect<TerminalBody> = Effect.gen(function* () {
         if (turn.interrupted) return USER_INTERRUPTED;
-        if (!(yield* folderExists(project.path))) return failed(projectMissingMessage(project.path));
+        // The thread's workdir: a card's worktree, or the project root.
+        const workdir = yield* workdirFor(thread.projectId, threadId).pipe(withDb, Effect.option);
+        if (Option.isNone(workdir)) return failed(projectMissingMessage(project.path));
+        const cwd = workdir.value.path;
+        if (!(yield* folderExists(cwd))) {
+          return failed(workdir.value.kind === "worktree" ? WORKTREE_MISSING_MESSAGE : projectMissingMessage(cwd));
+        }
+        // A root thread treats `.aftermath/` (the card worktrees) as outside its cwd.
+        const excluded = yield* excludedFor(threadId).pipe(withDb);
 
         const adapter = registry.get(thread.agent);
 
@@ -267,7 +342,7 @@ export const chatServiceLayer = Layer.effect(
             const ctx: TurnContext = {
               threadId,
               turnId,
-              cwd: project.path,
+              cwd,
               model: thread.model,
               resumeSessionId,
               usageBaseline,
@@ -282,7 +357,7 @@ export const chatServiceLayer = Layer.effect(
                     ),
                   ),
                 ),
-              isOutsideCwd: (toolName, input) => isOutsideCwd(project.path, toolName, input),
+              isOutsideCwd: (toolName, input) => isOutsideCwd(cwd, toolName, input, excluded),
             };
 
             const write = (event: AgentEvent) =>
@@ -400,7 +475,12 @@ export const chatServiceLayer = Layer.effect(
       );
     };
 
-    const sendMessage = (threadId: string, text: string, attachmentIds: ReadonlyArray<string>) =>
+    const sendMessage = (
+      threadId: string,
+      text: string,
+      attachmentIds: ReadonlyArray<string>,
+      origin: TurnOrigin,
+    ) =>
       Effect.gen(function* () {
         const thread = yield* getThread(threadId);
         const project = yield* Projects.get(thread.projectId).pipe(withDb);
@@ -456,6 +536,7 @@ export const chatServiceLayer = Layer.effect(
             ),
           );
           yield* log(`thread ${threadId} turn ${turn.turnId} started`);
+          yield* publishActivity({ type: "turn-started", threadId, turnId: turn.turnId, origin });
           return { turnId: turn.turnId };
         });
 
@@ -520,9 +601,8 @@ export const chatServiceLayer = Layer.effect(
         return project;
       });
 
-    const createThread: ChatServiceShape["createThread"] = (p) =>
+    const insertThread = (p: Parameters<ChatServiceShape["createThreadInternal"]>[0], title: string) =>
       Effect.gen(function* () {
-        const title = yield* validTitle(p.title);
         const project = yield* Projects.get(p.projectId).pipe(withDb);
         if (Option.isNone(project)) {
           return yield* Effect.fail(new NotFound({ what: "project", id: p.projectId }));
@@ -541,6 +621,14 @@ export const chatServiceLayer = Layer.effect(
         yield* hub.workspaceChanged;
         return toThread(row, hub.status(row.id), !usage.computing());
       });
+
+    const createThread: ChatServiceShape["createThread"] = (p) =>
+      Effect.flatMap(validTitle(p.title), (title) => insertThread(p, title));
+
+    /** A card title is already 1..TITLE_MAX; this only guards the cap and an empty title. */
+    const CARD_THREAD_FALLBACK_TITLE = "Card";
+    const createThreadInternal: ChatServiceShape["createThreadInternal"] = (p) =>
+      insertThread(p, p.title.trim().slice(0, TITLE_MAX) || CARD_THREAD_FALLBACK_TITLE);
 
     const renameThread = (threadId: string, rawTitle: string) =>
       Effect.gen(function* () {
@@ -584,7 +672,10 @@ export const chatServiceLayer = Layer.effect(
       createThread,
       renameThread,
       setPermissionMode,
-      sendMessage,
+      sendMessage: (threadId, text, attachmentIds) => sendMessage(threadId, text, attachmentIds, "owner"),
+      sendFromBoard: (threadId, text, attachmentIds) => sendMessage(threadId, text, attachmentIds, "board"),
+      createThreadInternal,
+      activity: Stream.fromPubSub(activityHub),
       interruptTurn,
       respondToApproval: (threadId, requestId, decision) =>
         gate.respond(threadId, requestId, decision),

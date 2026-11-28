@@ -16,15 +16,19 @@ export type ThreadRow = Omit<Thread, "status"> & {
 };
 
 /** With the thread's usage totals (`thread_usage`, kept by migration 0005's triggers); NULL without usage. */
-const COLUMNS = `threads.id AS id, project_id AS projectId, title, agent, model,
-  permission_mode AS permissionMode, agent_session_id AS agentSessionId,
-  always_allowed_tools AS alwaysAllowedTools, created_at AS createdAt, updated_at AS updatedAt,
+const COLUMNS = `threads.id AS id, threads.project_id AS projectId, threads.title AS title,
+  threads.agent AS agent, threads.model AS model, threads.permission_mode AS permissionMode,
+  threads.agent_session_id AS agentSessionId, threads.always_allowed_tools AS alwaysAllowedTools,
+  threads.created_at AS createdAt, threads.updated_at AS updatedAt,
   tu.turns AS usageTurns, tu.input_tokens AS usageInputTokens, tu.output_tokens AS usageOutputTokens,
   tu.cache_read_tokens AS usageCacheReadTokens, tu.cache_known_input_tokens AS usageCacheKnownInputTokens,
-  tu.cost_usd AS usageCostUsd, tu.unknown_cost_turns AS usageUnknownCostTurns`;
-const FROM = "threads LEFT JOIN thread_usage tu ON tu.thread_id = threads.id";
+  tu.cost_usd AS usageCostUsd, tu.unknown_cost_turns AS usageUnknownCostTurns,
+  wt.branch AS worktreeBranch, wt.card_id AS worktreeCardId`;
+/** With the thread's worktree (phase 6, `worktrees.thread_id` is unique): branch and card only, never a path. */
+const FROM = `threads LEFT JOIN thread_usage tu ON tu.thread_id = threads.id
+  LEFT JOIN worktrees wt ON wt.thread_id = threads.id`;
 
-const { usage: _usage, ...rowFields } = ThreadRow.fields;
+const { usage: _usage, worktree: _worktree, ...rowFields } = ThreadRow.fields;
 const UsageCount = Schema.NullOr(Schema.Number);
 const StoredRow = Schema.Struct({
   ...rowFields,
@@ -35,6 +39,8 @@ const StoredRow = Schema.Struct({
   usageCacheKnownInputTokens: UsageCount,
   usageCostUsd: UsageCount,
   usageUnknownCostTurns: UsageCount,
+  worktreeBranch: Schema.NullOr(Schema.String),
+  worktreeCardId: Schema.NullOr(Schema.String),
 });
 
 const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
@@ -46,8 +52,12 @@ const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
     usageCacheKnownInputTokens,
     usageCostUsd,
     usageUnknownCostTurns,
-    ...row
+    worktreeBranch,
+    worktreeCardId,
+    ...rest
   } = stored;
+  const row: ThreadRow =
+    worktreeBranch === null ? rest : { ...rest, worktree: { branch: worktreeBranch, cardId: worktreeCardId } };
   if (usageTurns === null) return row;
   return {
     ...row,
@@ -76,7 +86,7 @@ const byProject = SqlSchema.findAll({
   Result: StoredRow,
   execute: (projectId) =>
     query(
-      `SELECT ${COLUMNS} FROM ${FROM} WHERE project_id = ? ORDER BY updated_at DESC, threads.rowid DESC`,
+      `SELECT ${COLUMNS} FROM ${FROM} WHERE threads.project_id = ? ORDER BY threads.updated_at DESC, threads.rowid DESC`,
       [projectId],
     ),
 });

@@ -61,6 +61,22 @@ export const insert = (w: {
     return yield* Effect.fromOption(yield* byId(w.id));
   }).pipe(Effect.orDie);
 
+const byProjectRows = SqlSchema.findAll({
+  Request: Schema.String,
+  Result: StoredRow,
+  execute: (projectId) =>
+    Effect.flatMap(SqlClient.SqlClient, (sql) =>
+      sql.unsafe(`SELECT ${COLUMNS} FROM worktrees WHERE project_id = ? AND card_id IS NOT NULL`, [projectId]),
+    ),
+});
+
+/** Every card worktree of a project (the board snapshot's second query). */
+export const listByProject = (projectId: string) =>
+  byProjectRows(projectId).pipe(
+    Effect.map((rows) => rows.map(toRow)),
+    Effect.orDie,
+  );
+
 export const byThread = (threadId: string) => byThreadId(threadId).pipe(Effect.orDie);
 
 export const byCard = (cardId: string) => byCardId(cardId).pipe(Effect.orDie);

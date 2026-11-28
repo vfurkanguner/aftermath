@@ -6,14 +6,13 @@ import {
   LAYOUT_VERSION,
   LayoutTooLarge,
   LayoutVersionUnsupported,
-  NotFound,
   type SaveLayoutEnvelope,
 } from "@aftermath/contracts";
 import { Effect, Option, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { projectHead } from "../chat/git.js";
 import { getLayout, putLayout } from "../db/layouts.js";
-import * as Projects from "../db/projects.js";
+import { workdirFor } from "../workdir.js";
 import { dbBoundary } from "./chat.js";
 
 const decodeLayout = Schema.decodeUnknownOption(DockLayout);
@@ -54,14 +53,13 @@ export const dockHandlersLayer = DockRpcs.toLayer(
           }
           yield* putLayout(LAYOUT_ID, LAYOUT_VERSION, body);
         }).pipe(withSql, dbBoundary("SaveLayout")),
-      GetProjectHead: ({ projectId }: { projectId: string }) =>
-        Effect.gen(function* () {
-          const project = yield* Projects.get(projectId);
-          if (Option.isNone(project)) {
-            return yield* Effect.fail(new NotFound({ what: "project", id: projectId }));
-          }
-          return yield* projectHead(project.value.path);
-        }).pipe(withSql, dbBoundary("GetProjectHead")),
+      // With a thread: that thread's workdir (a card's worktree), else the project root.
+      GetProjectHead: ({ projectId, threadId }: { projectId: string; threadId?: string }) =>
+        workdirFor(projectId, threadId).pipe(
+          Effect.flatMap((workdir) => projectHead(workdir.path)),
+          withSql,
+          dbBoundary("GetProjectHead"),
+        ),
     };
   }),
 );

@@ -7,6 +7,8 @@ import { ApprovalGate } from "../chat/approval-gate.js";
 import { ChatService } from "../chat/chat-service.js";
 import { ThreadHub } from "../chat/hub.js";
 import { AttachmentStore } from "../media/attachment-store.js";
+import { BoardService } from "../kanban/board-service.js";
+import { KanbanEngine } from "../kanban/engine.js";
 import { MediaGrants } from "../media/grants.js";
 import { UsageService } from "../usage/usage-service.js";
 
@@ -64,6 +66,8 @@ export const makeDiagnosticsHandlers = (enabled: boolean) =>
       const grants = yield* MediaGrants;
       const store = yield* AttachmentStore;
       const usage = yield* UsageService;
+      const board = yield* BoardService;
+      const kanban = yield* KanbanEngine;
       const sql = yield* SqlClient.SqlClient;
 
       const pragmas = Effect.gen(function* () {
@@ -119,15 +123,7 @@ export const makeDiagnosticsHandlers = (enabled: boolean) =>
               memory: { rss, heapUsed, heapTotal, external, arrayBuffers },
               gcRan,
               usage: { watchers: usage.stats().watchers },
-              // Zeros until Task 4 wires the board engine's stats.
-              board: {
-                watchers: 0,
-                timers: 0,
-                pending: 0,
-                queued: 0,
-                running: 0,
-                snapshot: { count: 0, p50Ms: 0, p95Ms: 0, maxMs: 0 },
-              },
+              board: { ...kanban.stats(), ...board.stats() },
             };
             return result;
           }),

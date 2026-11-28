@@ -1,15 +1,36 @@
+import { realpath } from "node:fs/promises";
+import { join } from "node:path";
 import { NotFound } from "@aftermath/contracts";
 import { Effect, Option } from "effect";
 import * as Projects from "./db/projects.js";
 import * as Threads from "./db/threads.js";
+import * as Worktrees from "./db/worktrees.js";
+import { branchPoint } from "./git/worktree.js";
 
 /**
  * The one seam that decides where a project or thread works and what its diff is measured
- * against. Phase 6 changes this file (a thread's worktree path, a branch-point base); nothing
- * else computes a cwd or a base.
+ * against. Nothing else computes a cwd or a base: the turn's cwd, the approval gate's
+ * outside-cwd boundary, the media grant roots, the terminal cwd, the top-bar head and the diff
+ * all come from here.
  */
 
-/** Today the project's path. A `threadId` is only checked to belong to the project. */
+/** The folder every card worktree lives under, relative to the project root. */
+const AFTERMATH_DIR = ".aftermath";
+/** A full object name (SHA-1 or SHA-256): the only base sha ever handed to git. */
+const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+export interface Workdir {
+  readonly projectId: string;
+  readonly path: string;
+  readonly kind: "root" | "worktree";
+  readonly branch?: string;
+}
+
+/**
+ * The project's path, or (for a thread with a `worktrees` row, whether `active` or `removed`)
+ * that worktree's path. A removed or missing folder is reported by the caller's own folder
+ * check (a turn then fails `Worktree folder is missing`). A `threadId` must belong to the project.
+ */
 export const workdirFor = (projectId: string, threadId?: string) =>
   Effect.gen(function* () {
     const project = yield* Projects.get(projectId);
@@ -21,17 +42,73 @@ export const workdirFor = (projectId: string, threadId?: string) =>
       if (Option.isNone(thread) || thread.value.projectId !== projectId) {
         return yield* Effect.fail(new NotFound({ what: "thread", id: threadId }));
       }
+      const worktree = yield* Worktrees.byThread(threadId);
+      if (Option.isSome(worktree)) {
+        const w: Workdir = {
+          projectId,
+          path: worktree.value.path,
+          kind: "worktree",
+          branch: worktree.value.branch,
+        };
+        return w;
+      }
     }
-    return { projectId, path: project.value.path };
+    const root: Workdir = { projectId, path: project.value.path, kind: "root" };
+    return root;
   });
 
-/** Today always HEAD of the project's checkout. Task 3 resolves the base to a sha. */
+/**
+ * HEAD of the project's checkout for a root thread. For a worktree thread, the card's recorded
+ * fork sha (`branchPoint`: the merge-base when the branch was rebased); when git cannot answer
+ * (a missing folder), the recorded base sha.
+ */
 export const diffBaseFor = (threadId: string) =>
   Effect.gen(function* () {
     const thread = yield* Threads.get(threadId);
     if (Option.isNone(thread)) {
       return yield* Effect.fail(new NotFound({ what: "thread", id: threadId }));
     }
-    const { path } = yield* workdirFor(thread.value.projectId, threadId);
-    return { workdir: path, base: { kind: "head" as const } };
+    const workdir = yield* workdirFor(thread.value.projectId, threadId);
+    const worktree = yield* Worktrees.byThread(threadId);
+    if (workdir.kind === "worktree" && Option.isSome(worktree) && FULL_SHA.test(worktree.value.baseSha)) {
+      const w = worktree.value;
+      const sha = yield* branchPoint(w.path, w.baseSha).pipe(
+        Effect.catch(() => Effect.succeed(w.baseSha)),
+      );
+      if (!FULL_SHA.test(sha)) return { workdir: workdir.path, base: { kind: "head" as const } };
+      return {
+        workdir: workdir.path,
+        base: { kind: "branch-point" as const, branch: w.branch, baseRef: w.baseRef, sha },
+      };
+    }
+    return { workdir: workdir.path, base: { kind: "head" as const } };
+  });
+
+/** The kernel's spelling of `path`, or `path` itself when it cannot be resolved. */
+const real = (path: string) =>
+  Effect.promise(() =>
+    realpath(path).then(
+      (p) => p,
+      () => path,
+    ),
+  );
+
+/**
+ * Directories inside the thread's cwd that still count as outside it, for writes (the approval
+ * gate) and media. A root thread: `<project realpath>/.aftermath` (the card worktrees), so a
+ * root chat cannot silently edit a card's worktree. A worktree thread: none (the root checkout
+ * and the sibling worktrees are already outside its cwd).
+ */
+export const excludedFor = (threadId: string) =>
+  Effect.gen(function* () {
+    const none: ReadonlyArray<string> = [];
+    const thread = yield* Threads.get(threadId);
+    if (Option.isNone(thread)) return none;
+    const workdir = yield* workdirFor(thread.value.projectId, threadId).pipe(
+      Effect.catch(() => Effect.succeed(null)),
+    );
+    if (workdir === null || workdir.kind === "worktree") return none;
+    const root = yield* real(workdir.path);
+    const excluded: ReadonlyArray<string> = [join(root, AFTERMATH_DIR)];
+    return excluded;
   });

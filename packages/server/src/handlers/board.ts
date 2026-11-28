@@ -1,23 +1,51 @@
 import { BoardRpcs } from "@aftermath/contracts";
-import { Effect, Stream } from "effect";
+import { Effect } from "effect";
+import { BoardService } from "../kanban/board-service.js";
+import { KanbanEngine } from "../kanban/engine.js";
+import { dbBoundary, dbBoundaryStream } from "./chat.js";
 
-/** Compile shim: Task 4 replaces every handler with the board service. */
-const NOT_WIRED = "wired in Task 4";
-
-export const boardHandlersLayer = BoardRpcs.toLayer({
-  WatchBoard: () => Stream.die(NOT_WIRED),
-  CreateCard: () => Effect.die(NOT_WIRED),
-  GetCard: () => Effect.die(NOT_WIRED),
-  UpdateCard: () => Effect.die(NOT_WIRED),
-  MoveCard: () => Effect.die(NOT_WIRED),
-  UndoStart: () => Effect.die(NOT_WIRED),
-  ResumeCard: () => Effect.die(NOT_WIRED),
-  StopCard: () => Effect.die(NOT_WIRED),
-  AddCardImage: () => Effect.die(NOT_WIRED),
-  RemoveCardImage: () => Effect.die(NOT_WIRED),
-  RemoveWorktree: () => Effect.die(NOT_WIRED),
-  RecreateWorktree: () => Effect.die(NOT_WIRED),
-  DeleteCard: () => Effect.die(NOT_WIRED),
-  GetBoardSettings: () => Effect.die(NOT_WIRED),
-  SetBoardSettings: () => Effect.die(NOT_WIRED),
-});
+/**
+ * The board RPCs: reads and card CRUD go to the board service, every run transition to the
+ * engine. Repository defects become a typed `DbError` at this boundary.
+ */
+export const boardHandlersLayer = BoardRpcs.toLayer(
+  Effect.gen(function* () {
+    const board = yield* BoardService;
+    const engine = yield* KanbanEngine;
+    return {
+      WatchBoard: ({ projectId }) => board.watch(projectId).pipe(dbBoundaryStream("WatchBoard")),
+      CreateCard: (payload) => board.create(payload).pipe(dbBoundary("CreateCard")),
+      GetCard: ({ cardId }) => board.detail(cardId).pipe(dbBoundary("GetCard")),
+      UpdateCard: (payload) => board.update(payload).pipe(dbBoundary("UpdateCard")),
+      MoveCard: ({ cardId, toColumn, toIndex, confirmInterrupt }) =>
+        engine
+          .move({ cardId, toColumn, toIndex, confirmInterrupt: confirmInterrupt === true })
+          .pipe(
+            Effect.flatMap((start) => Effect.map(board.cardView(cardId), (card) => ({ card, start }))),
+            dbBoundary("MoveCard"),
+          ),
+      UndoStart: ({ cardId, runId }) =>
+        engine.undo(cardId, runId).pipe(Effect.andThen(board.cardView(cardId)), dbBoundary("UndoStart")),
+      ResumeCard: ({ cardId }) =>
+        engine.resume(cardId).pipe(
+          Effect.flatMap((start) => Effect.map(board.cardView(cardId), (card) => ({ card, start }))),
+          dbBoundary("ResumeCard"),
+        ),
+      StopCard: ({ cardId }) =>
+        engine.stop(cardId).pipe(Effect.andThen(board.cardView(cardId)), dbBoundary("StopCard")),
+      AddCardImage: ({ cardId, attachmentId }) =>
+        board.addImage(cardId, attachmentId).pipe(dbBoundary("AddCardImage")),
+      RemoveCardImage: ({ cardId, attachmentId }) =>
+        board.removeImage(cardId, attachmentId).pipe(dbBoundary("RemoveCardImage")),
+      RemoveWorktree: (payload) => board.removeWorktree(payload).pipe(dbBoundary("RemoveWorktree")),
+      RecreateWorktree: ({ cardId }) => board.recreateWorktree(cardId).pipe(dbBoundary("RecreateWorktree")),
+      DeleteCard: ({ cardId }) => board.remove(cardId).pipe(dbBoundary("DeleteCard")),
+      GetBoardSettings: () => Effect.sync(() => ({ maxRunning: engine.maxRunning() })),
+      SetBoardSettings: ({ maxRunning }) =>
+        engine.setMaxRunning(maxRunning).pipe(
+          Effect.map((n) => ({ maxRunning: n })),
+          dbBoundary("SetBoardSettings"),
+        ),
+    };
+  }),
+);
