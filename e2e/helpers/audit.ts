@@ -767,18 +767,33 @@ export async function checkManual(page: Page, entry: ManualFinding, screen: stri
     }
     case "noOverlap": {
       // T6 round 1: the target's box intersects no visible element matching `value` (a selector).
+      // Round 2 (R1-I1): each match's box is first clipped to the viewport and to every ancestor
+      // whose overflow clips (a scrolling board column), so a card scrolled out of sight under the
+      // target never counts.
       const others = String(entry.value);
       const hits = await target.evaluate((el, sel) => {
-        const a = el.getBoundingClientRect();
+        type Box = { left: number; top: number; right: number; bottom: number };
+        const meet = (p: Box, q: Box): Box => ({ left: Math.max(p.left, q.left), top: Math.max(p.top, q.top), right: Math.min(p.right, q.right), bottom: Math.min(p.bottom, q.bottom) });
+        const empty = (b: Box): boolean => b.right <= b.left || b.bottom <= b.top;
+        const visibleBox = (node: Element): Box => {
+          let box: Box = node.getBoundingClientRect();
+          box = meet(box, { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight });
+          for (let n = node.parentElement; n !== null && !empty(box); n = n.parentElement) {
+            const s = getComputedStyle(n);
+            if (s.overflowX !== "visible" || s.overflowY !== "visible") box = meet(box, n.getBoundingClientRect());
+          }
+          return box;
+        };
+        const a = visibleBox(el);
+        if (empty(a)) return -1;
         let n = 0;
         for (const o of Array.from(document.querySelectorAll(sel))) {
           if (o === el || el.contains(o) || o.contains(el)) continue;
-          const b = o.getBoundingClientRect();
-          if (b.width === 0 || b.height === 0) continue;
-          if (a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom) n++;
+          if (!empty(meet(a, visibleBox(o)))) n++;
         }
         return n;
       }, others);
+      if (hits < 0) return fail("the target is not visible on screen");
       return hits === 0 ? null : fail(`covers ${hits} × ${others}`);
     }
     case "onTop": {
