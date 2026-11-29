@@ -226,7 +226,7 @@ function SpotlightBody({
         onValueChange={setInput}
         maxLength={SEARCH_QUERY_MAX_CHARS + 1}
         placeholder={SPOTLIGHT_PLACEHOLDER}
-        className="h-12 text-[15px] text-text placeholder:text-text-muted"
+        className="h-12 text-[15px] text-text placeholder:text-text-muted focus-visible:shadow-[inset_0_-2px_0_0_var(--ring)]"
       />
       <CommandList ref={listRef} className="max-h-[min(60vh,480px)] px-1.5 py-1.5">
         {emptyQuery && recent.length > 0 ? (
