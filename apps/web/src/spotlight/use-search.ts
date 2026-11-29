@@ -1,7 +1,7 @@
 import { SEARCH_QUERY_MAX_CHARS, type SearchKind, type SearchResult } from "@aftermath/contracts";
 import { useEffect, useRef, useState } from "react";
 import { search } from "@/data/search";
-import { SPOTLIGHT_DEBOUNCE_MS } from "./constants";
+import { SPOTLIGHT_DEBOUNCE_MS, SPOTLIGHT_INDEXING_REFRESH_MS } from "./constants";
 import { countSubscription } from "./diagnostics";
 
 /*
@@ -9,7 +9,8 @@ import { countSubscription } from "./diagnostics";
  * last change; a change (or unmount) clears the pending timer and interrupts the request in
  * flight; a reply whose sequence number is not the latest is dropped, so a slow old reply never
  * replaces a newer list. An empty query sends nothing. The last list stays shown while the next
- * one loads.
+ * one loads. While a reply reports `indexPending > 0`, the same query is sent again after
+ * `SPOTLIGHT_INDEXING_REFRESH_MS`, so the indexing count falls to 0 and the hits fill in.
  */
 
 export interface SearchState {
@@ -29,6 +30,7 @@ export const useSearch = (
 ): SearchState => {
   const [state, setState] = useState<SearchState>(IDLE);
   const seq = useRef(0);
+  const [refresh, setRefresh] = useState(0);
   // A primitive key, so a fresh array with the same kinds starts no request.
   const kindsKey = kinds.join(KINDS_SEPARATOR);
 
@@ -62,7 +64,14 @@ export const useSearch = (
       clearTimeout(timer);
       controller.abort();
     };
-  }, [query, kindsKey, projectId]);
+  }, [query, kindsKey, projectId, refresh]);
+
+  const indexPending = state.result?.indexPending ?? 0;
+  useEffect(() => {
+    if (indexPending === 0) return;
+    const timer = setTimeout(() => setRefresh((n) => n + 1), SPOTLIGHT_INDEXING_REFRESH_MS);
+    return () => clearTimeout(timer);
+  }, [state.result, indexPending]);
 
   return state;
 };

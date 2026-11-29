@@ -8,6 +8,11 @@ import type { ShortcutId } from "@/dock/shortcuts";
 
 /** Quiet time after the last keystroke before a `Search` request leaves. */
 export const SPOTLIGHT_DEBOUNCE_MS = 60;
+/**
+ * While a reply reports `indexPending > 0`, the same query is sent again this long after it, so
+ * the "Indexing… n left" count falls and the hits fill in (only while the Spotlight is open).
+ */
+export const SPOTLIGHT_INDEXING_REFRESH_MS = 1_000;
 /** Threads listed under "Recent threads" on an empty query. */
 export const SPOTLIGHT_RECENT_THREADS = 8;
 /** A leading prefix restricts the list to one group and is stripped before the request. */
