@@ -113,10 +113,14 @@ const SCROLLER_LABELS: ReadonlyArray<readonly [string, string]> = [
 ];
 const SCROLLER_ATTR = "data-am-scroll";
 
-/** Makes every overflowing scroller of a finished message focusable and named. */
+/**
+ * Makes every code, table and formula scroller of a finished message focusable and named. No
+ * overflow is measured (no layout read per mounted turn, and a scroller that overflows only after
+ * a later resize is covered too).
+ */
 const focusableScrollers = (root: Element): void => {
   for (const el of root.querySelectorAll<HTMLElement>(SCROLLER_SELECTOR)) {
-    if (el.hasAttribute(SCROLLER_ATTR) || el.scrollWidth <= el.clientWidth + 1) continue;
+    if (el.hasAttribute(SCROLLER_ATTR)) continue;
     el.setAttribute(SCROLLER_ATTR, "");
     el.tabIndex = 0;
     el.setAttribute("role", "region");
