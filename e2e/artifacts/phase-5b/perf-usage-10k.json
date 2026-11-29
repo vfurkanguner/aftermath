@@ -8,43 +8,43 @@
     "models": 3,
     "seed": 5
   },
-  "seededTurns30d": 3244,
+  "seededTurns30d": 3219,
   "queryMs": [
-    13.758125000000007,
-    4.499082999999985,
-    5.813125000000014,
-    4.507042000000013,
-    5.689166999999998,
-    4.1914580000000115,
-    5.572458999999981,
-    4.100416999999993,
-    5.457042000000001,
-    4.149083000000019
+    13.002291999999954,
+    4.313083000000006,
+    5.797249999999963,
+    4.399583000000007,
+    5.781207999999992,
+    4.187666999999976,
+    5.6057500000000005,
+    4.1641669999999635,
+    5.660124999999994,
+    4.0782500000000255
   ],
-  "queryMaxMs": 13.758125000000007,
+  "queryMaxMs": 13.002291999999954,
   "opens": [
     {
-      "openMs": 27.600000023841858,
+      "openMs": 28.899999976158142,
       "longTaskMaxMs": 0
     },
     {
-      "openMs": 18,
+      "openMs": 20,
       "longTaskMaxMs": 0
     },
     {
-      "openMs": 19.800000071525574,
+      "openMs": 17.799999952316284,
       "longTaskMaxMs": 0
     },
     {
-      "openMs": 21,
+      "openMs": 18.399999976158142,
       "longTaskMaxMs": 0
     },
     {
-      "openMs": 17.09999990463257,
+      "openMs": 18.199999928474426,
       "longTaskMaxMs": 0
     }
   ],
-  "openMedianMs": 19.800000071525574,
+  "openMedianMs": 18.399999976158142,
   "openLongTaskMaxMs": 0,
   "conditions": {
     "windowMode": "hidden",
@@ -55,92 +55,92 @@
   },
   "machine": {
     "before": {
-      "at": "2026-11-28T14:33:13.905Z",
+      "at": "2026-11-29T08:15:58.438Z",
       "loadAvg": [
-        5.44,
-        5.68,
-        5.98
+        3.33,
+        3.43,
+        3.48
       ],
       "top": [
         {
-          "cpuPct": 124.7,
-          "name": "com.apple.Virtualization.VirtualMachine"
+          "cpuPct": 100.1,
+          "owner": "ours"
         },
         {
-          "cpuPct": 78.4,
-          "name": "node"
+          "cpuPct": 90.1,
+          "owner": "other"
         },
         {
-          "cpuPct": 46.9,
-          "name": "WindowServer"
+          "cpuPct": 2.4,
+          "owner": "other"
         },
         {
-          "cpuPct": 18.7,
-          "name": "Brave Browser Helper"
+          "cpuPct": 1.2,
+          "owner": "other"
         },
         {
-          "cpuPct": 6.2,
-          "name": "Brave Browser Helper (Renderer)"
+          "cpuPct": 0.8,
+          "owner": "other"
         }
       ]
     },
     "afterQueries": {
-      "at": "2026-11-28T14:33:14.589Z",
+      "at": "2026-11-29T08:15:59.108Z",
       "loadAvg": [
-        5.44,
-        5.68,
-        5.98
+        3.33,
+        3.43,
+        3.48
       ],
       "top": [
         {
-          "cpuPct": 225.6,
-          "name": "com.apple.Virtualization.VirtualMachine"
+          "cpuPct": 115,
+          "owner": "other"
         },
         {
-          "cpuPct": 44.8,
-          "name": "WindowServer"
+          "cpuPct": 95.3,
+          "owner": "ours"
         },
         {
-          "cpuPct": 44.3,
-          "name": "Electron Helper (Renderer)"
+          "cpuPct": 35.4,
+          "owner": "ours"
         },
         {
-          "cpuPct": 25.9,
-          "name": "Electron Helper"
+          "cpuPct": 15.8,
+          "owner": "ours"
         },
         {
-          "cpuPct": 19.2,
-          "name": "Brave Browser Helper"
+          "cpuPct": 15.4,
+          "owner": "other"
         }
       ]
     },
     "afterOpens": {
-      "at": "2026-11-28T14:33:15.732Z",
+      "at": "2026-11-29T08:16:00.179Z",
       "loadAvg": [
-        5.44,
-        5.68,
-        5.98
+        3.33,
+        3.43,
+        3.48
       ],
       "top": [
         {
-          "cpuPct": 185.2,
-          "name": "com.apple.Virtualization.VirtualMachine"
+          "cpuPct": 138.9,
+          "owner": "other"
         },
         {
-          "cpuPct": 50.1,
-          "name": "WindowServer"
+          "cpuPct": 24.1,
+          "owner": "ours"
         },
         {
-          "cpuPct": 23.1,
-          "name": "Electron Helper"
+          "cpuPct": 22.6,
+          "owner": "ours"
         },
         {
-          "cpuPct": 22.7,
-          "name": "Electron Helper (Renderer)"
+          "cpuPct": 22,
+          "owner": "ours"
         },
         {
-          "cpuPct": 19,
-          "name": "Brave Browser Helper"
+          "cpuPct": 13.8,
+          "owner": "other"
         }
       ]
     }

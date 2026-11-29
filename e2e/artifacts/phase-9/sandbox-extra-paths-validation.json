@@ -1,0 +1,23 @@
+{
+  "serverReasons": {
+    "root": "root",
+    "home": "home",
+    "claude-dir": "claude-dir",
+    "account-dir": "claude-dir"
+  },
+  "refusedWithServerReason": [
+    "root",
+    "home",
+    "claude-dir",
+    "account-dir",
+    "relative"
+  ],
+  "reasonsShown": {
+    "root": true,
+    "home": true,
+    "claude-dir": true,
+    "account-dir": true,
+    "relative": true
+  },
+  "validInNextTurn": true
+}

@@ -14,7 +14,7 @@
     "denied": [
       "Claude wants to run `Bash`Run `ls`ApproveApprove always for this threadDeny",
       "Claude wants to run `Bash`Run `echo other`ApproveApprove always for this threadDeny",
-      "Claude wants to run `Write`Write ../outside.txtWrites outside the project: /private/var/folders/mf/_1qfxm5511z6_s3c6gcblz880000gn/T/aftermath-repo-AIf5Ir/outside.txtApproveDeny"
+      "Claude wants to run `Write`Write ../outside.txtWrites outside the project: <tmp>/aftermath-repo-ndbDxN/outside.txtApproveDeny"
     ],
     "errors": []
   }

@@ -1,0 +1,14 @@
+{
+  "dirtyDialogBeforeForce": true,
+  "folderRemoved": true,
+  "branchKept": true,
+  "historyKept": true,
+  "missingMessage": true,
+  "recreatedSameBranch": true,
+  "recreateNoop": true,
+  "mergedBranchDeleted": true,
+  "runningRefused": true,
+  "terminalRefusal": "terminal-open",
+  "rootNotFound": true,
+  "cardNotFound": true
+}

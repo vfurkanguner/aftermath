@@ -7,7 +7,7 @@
       "boardFrames": 0,
       "allFrames": 5,
       "rafCalls": 0,
-      "framesRan": 599,
+      "framesRan": 600,
       "rafPerSec": 0
     },
     {
@@ -36,73 +36,73 @@
   },
   "host": {
     "before": {
-      "at": "2026-11-28T14:36:56.522Z",
+      "at": "2026-11-29T08:21:02.507Z",
       "loadAvg": [
-        5.4,
-        5.89,
-        6.01
+        3.27,
+        3.4,
+        3.44
       ],
       "top": [
         {
-          "cpuPct": 166.5,
-          "name": "com.apple.Virtualization.VirtualMachine"
+          "cpuPct": 161.3,
+          "owner": "other"
         },
         {
-          "cpuPct": 46.5,
-          "name": "WindowServer"
+          "cpuPct": 13,
+          "owner": "other"
         },
         {
-          "cpuPct": 20.5,
-          "name": "Brave Browser Helper"
+          "cpuPct": 2.2,
+          "owner": "other"
         },
         {
-          "cpuPct": 6.3,
-          "name": "Brave Browser Helper (Renderer)"
+          "cpuPct": 1.2,
+          "owner": "other"
         },
         {
-          "cpuPct": 3,
-          "name": "claude"
+          "cpuPct": 0.7,
+          "owner": "other"
         }
       ],
       "power": {
-        "source": "Battery Power",
-        "batteryPct": 72,
-        "charging": "discharging"
+        "source": "AC Power",
+        "batteryPct": 100,
+        "charging": "charged"
       }
     },
     "after": {
-      "at": "2026-11-28T14:37:11.661Z",
+      "at": "2026-11-29T08:21:17.636Z",
       "loadAvg": [
-        5.55,
-        5.89,
-        6.01
+        2.99,
+        3.33,
+        3.41
       ],
       "top": [
         {
-          "cpuPct": 138.3,
-          "name": "com.apple.Virtualization.VirtualMachine"
+          "cpuPct": 238.3,
+          "owner": "other"
         },
         {
-          "cpuPct": 59.8,
-          "name": "PerfPowerServices"
+          "cpuPct": 12.3,
+          "owner": "ours"
         },
         {
-          "cpuPct": 43.9,
-          "name": "WindowServer"
+          "cpuPct": 4,
+          "owner": "other"
         },
         {
-          "cpuPct": 24,
-          "name": "Brave Browser Helper"
+          "cpuPct": 3.9,
+          "owner": "ours"
         },
         {
-          "cpuPct": 19.7,
-          "name": "runningboardd"
+          "cpuPct": 3.8,
+          "owner": "ours"
         }
       ],
       "power": {
-        "source": "Battery Power",
-        "batteryPct": 72,
-        "charging": "discharging"
+        "source": "AC Power",
+        "batteryPct": 100,
+        "charging": "charged"
       }
     }
   }

@@ -5,25 +5,25 @@
   "images": 2,
   "before": {
     "renderer": {
-      "jsEventListeners": 1960,
-      "nodes": 2605,
-      "heapUsed": 31080548
+      "jsEventListeners": 2109,
+      "nodes": 2626,
+      "heapUsed": 31638388
     },
-    "serverHeap": 12079372
+    "serverHeap": 12840552
   },
   "after": {
     "renderer": {
-      "jsEventListeners": 1960,
-      "nodes": 2605,
-      "heapUsed": 31954112
+      "jsEventListeners": 2109,
+      "nodes": 2626,
+      "heapUsed": 32486364
     },
-    "serverHeap": 13088776
+    "serverHeap": 13733868
   },
   "growth": {
     "listeners": 0,
     "nodes": 0,
-    "heapBytes": 873564,
-    "serverHeapBytes": 1009404
+    "heapBytes": 847976,
+    "serverHeapBytes": 893316
   },
   "grantsBefore": {
     "server": 2,
@@ -35,8 +35,8 @@
   },
   "drawerMountedWithBoardOpen": 0,
   "narrowDrawer": {
-    "left": 660,
-    "right": 1100,
+    "left": 660.1590576171875,
+    "right": 1100.1590576171875,
     "viewport": 1100,
     "overflowX": 0,
     "pageOverflowX": 0
@@ -49,19 +49,19 @@
       "queued": 0,
       "running": 0,
       "snapshot": {
-        "count": 6,
-        "p50Ms": 1.2154579999996713,
-        "p95Ms": 1.7141249999995125,
-        "maxMs": 1.7141249999995125
+        "count": 7,
+        "p50Ms": 0.8716669999994338,
+        "p95Ms": 3.4595420000005106,
+        "maxMs": 3.4595420000005106
       }
     },
     "renderer": {
       "subscriptions": 0,
       "listeners": 0,
-      "cardRenders": 405,
+      "cardRenders": 406,
       "cardRendersByColumn": {
         "backlog": 40,
-        "todo": 121,
+        "todo": 122,
         "in_progress": 123,
         "review": 81,
         "done": 40
@@ -72,73 +72,73 @@
   },
   "host": {
     "before": {
-      "at": "2026-11-28T14:37:41.181Z",
+      "at": "2026-11-29T08:21:47.093Z",
       "loadAvg": [
-        4.9,
-        5.7,
-        5.94
+        2.65,
+        3.2,
+        3.36
       ],
       "top": [
         {
-          "cpuPct": 190.1,
-          "name": "com.apple.Virtualization.VirtualMachine"
+          "cpuPct": 215.3,
+          "owner": "other"
         },
         {
-          "cpuPct": 45.9,
-          "name": "WindowServer"
+          "cpuPct": 9.6,
+          "owner": "other"
         },
         {
-          "cpuPct": 20,
-          "name": "Brave Browser Helper"
+          "cpuPct": 4.6,
+          "owner": "ours"
         },
         {
-          "cpuPct": 13,
-          "name": "Electron Helper (Renderer)"
+          "cpuPct": 4.4,
+          "owner": "ours"
         },
         {
-          "cpuPct": 6.7,
-          "name": "Brave Browser Helper (Renderer)"
+          "cpuPct": 3.6,
+          "owner": "ours"
         }
       ],
       "power": {
-        "source": "Battery Power",
-        "batteryPct": 71,
-        "charging": "discharging"
+        "source": "AC Power",
+        "batteryPct": 100,
+        "charging": "charged"
       }
     },
     "after": {
-      "at": "2026-11-28T14:37:55.344Z",
+      "at": "2026-11-29T08:22:04.107Z",
       "loadAvg": [
-        4.17,
-        5.5,
-        5.86
+        2.76,
+        3.21,
+        3.36
       ],
       "top": [
         {
-          "cpuPct": 177,
-          "name": "com.apple.Virtualization.VirtualMachine"
+          "cpuPct": 108,
+          "owner": "other"
         },
         {
-          "cpuPct": 55,
-          "name": "Electron Helper (Renderer)"
+          "cpuPct": 58.2,
+          "owner": "ours"
         },
         {
-          "cpuPct": 45.7,
-          "name": "WindowServer"
+          "cpuPct": 19.3,
+          "owner": "ours"
         },
         {
-          "cpuPct": 19.8,
-          "name": "Brave Browser Helper"
+          "cpuPct": 11.7,
+          "owner": "ours"
         },
         {
-          "cpuPct": 13.5,
-          "name": "Electron"
+          "cpuPct": 8.5,
+          "owner": "other"
         }
       ],
       "power": {
-        "source": "Battery Power",
-        "batteryPct": 71,
-        "charging": "discharging"
+        "source": "AC Power",
+        "batteryPct": 100,
+        "charging": "charged"
       }
     }
   }

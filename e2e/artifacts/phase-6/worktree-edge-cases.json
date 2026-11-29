@@ -24,8 +24,10 @@
   },
   "not-git": {
     "badge": "failed",
-    "lastError": "The project is not a git repository.",
+    "reason": "unsafe-repo",
+    "lastError": "The project's .git folder is not in a shape the app can trust.",
     "thread": null,
+    "worktree": null,
     "aftermathCreated": false
   },
   "no-commits": {

@@ -1,0 +1,14 @@
+{
+  "test": "hidden-mode-blocks-dialogs-and-alerts",
+  "marked": true,
+  "recorded": [
+    "dialog.showErrorBox",
+    "shell.openExternal"
+  ],
+  "crashHandlers": [
+    2,
+    1
+  ],
+  "uncaughtExitCode": 1,
+  "crashLogged": true
+}

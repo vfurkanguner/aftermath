@@ -1,0 +1,46 @@
+{
+  "opens": [
+    9.100000023841858,
+    9.699999928474426,
+    8.100000023841858,
+    6,
+    6.100000023841858
+  ],
+  "cycles": 20,
+  "counters": {
+    "before": {
+      "jsEventListeners": 484,
+      "nodes": 167,
+      "heapUsed": 9581564
+    },
+    "after": {
+      "jsEventListeners": 484,
+      "nodes": 167,
+      "heapUsed": 11117464
+    }
+  },
+  "rendererDiag": {
+    "before": {
+      "accounts": {
+        "subscriptions": 0
+      },
+      "settings": {
+        "subscriptions": 0
+      },
+      "presence": {
+        "timers": 0
+      }
+    },
+    "after": {
+      "accounts": {
+        "subscriptions": 0
+      },
+      "settings": {
+        "subscriptions": 0
+      },
+      "presence": {
+        "timers": 0
+      }
+    }
+  }
+}

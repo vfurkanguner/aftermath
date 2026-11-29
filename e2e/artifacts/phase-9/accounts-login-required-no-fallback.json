@@ -1,0 +1,12 @@
+{
+  "reason": "account-login-required",
+  "failedOnB": true,
+  "notifications": 1,
+  "loginNotifications": 1,
+  "otherThreadTurns": 0,
+  "agentCallsDelta": {
+    "B": 1,
+    "others": 0
+  },
+  "terminalOpened": true
+}

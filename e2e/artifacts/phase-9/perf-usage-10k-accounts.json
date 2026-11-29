@@ -1,0 +1,16 @@
+{
+  "turns": 10000,
+  "accounts": [
+    {
+      "turns": 3314
+    },
+    {
+      "turns": 3348
+    },
+    {
+      "turns": 3338
+    }
+  ],
+  "unfilteredMaxMs": 12.648541999999964,
+  "filteredMaxMs": 5.290416999999991
+}

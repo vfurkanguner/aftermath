@@ -1,0 +1,38 @@
+{
+  "byAccount": {
+    "A": {
+      "turns": 1,
+      "inputTokens": 3300,
+      "outputTokens": 400,
+      "cacheReadTokens": 2000,
+      "cacheKnownInputTokens": 3300,
+      "costUsd": 0.0125,
+      "unknownCostTurns": 0,
+      "cacheHitRatio": 0.6060606060606061
+    },
+    "B": {
+      "turns": 1,
+      "inputTokens": 7500,
+      "outputTokens": 900,
+      "cacheReadTokens": 500,
+      "cacheKnownInputTokens": 7500,
+      "costUsd": 0.0375,
+      "unknownCostTurns": 0,
+      "cacheHitRatio": 0.06666666666666667
+    }
+  },
+  "filteredToB": {
+    "turns": 1,
+    "inputTokens": 7500,
+    "outputTokens": 900,
+    "cacheReadTokens": 500,
+    "cacheKnownInputTokens": 7500,
+    "costUsd": 0.0375,
+    "unknownCostTurns": 0,
+    "cacheHitRatio": 0.06666666666666667
+  },
+  "rateLimitsFiveHour": {
+    "A": 21,
+    "B": 87
+  }
+}

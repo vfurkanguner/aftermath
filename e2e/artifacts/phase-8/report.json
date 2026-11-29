@@ -2,7 +2,7 @@
   {
     "test": "minors-finished-turn-visibility",
     "status": "passed",
-    "durationMs": 16770,
+    "durationMs": 16793,
     "screenshots": [
       "artifacts/phase-8/minors-finished-turn-visibility--skipped-offscreen.png",
       "artifacts/phase-8/minors-finished-turn-visibility--find-activated.png",
@@ -17,7 +17,7 @@
   {
     "test": "minors-virtualize-switch-no-hitch",
     "status": "passed",
-    "durationMs": 7710,
+    "durationMs": 7924,
     "screenshots": [
       "artifacts/phase-8/minors-virtualize-switch-no-hitch--pinned-39-turns.png",
       "artifacts/phase-8/minors-virtualize-switch-no-hitch--switched-to-virtual.png",
@@ -30,7 +30,7 @@
   {
     "test": "minors-virtualize-switch-after-reshow",
     "status": "passed",
-    "durationMs": 10013,
+    "durationMs": 10166,
     "screenshots": [
       "artifacts/phase-8/minors-virtualize-switch-after-reshow--pinned-39-turns.png",
       "artifacts/phase-8/minors-virtualize-switch-after-reshow--other-tab.png",
@@ -45,7 +45,7 @@
   {
     "test": "minors-guard-find-in-page-stays",
     "status": "passed",
-    "durationMs": 7938,
+    "durationMs": 7808,
     "screenshots": [
       "artifacts/phase-8/minors-guard-find-in-page-stays--streaming-past-flip.png",
       "artifacts/phase-8/minors-guard-find-in-page-stays--found.png",
@@ -58,7 +58,7 @@
   {
     "test": "minors-guard-scroll-into-view-stays",
     "status": "passed",
-    "durationMs": 7896,
+    "durationMs": 7763,
     "screenshots": [
       "artifacts/phase-8/minors-guard-scroll-into-view-stays--streaming-past-flip.png",
       "artifacts/phase-8/minors-guard-scroll-into-view-stays--jumped.png",
@@ -71,7 +71,7 @@
   {
     "test": "minors-guard-reattached-twice-then-programmatic-scroll-up-stays",
     "status": "passed",
-    "durationMs": 9897,
+    "durationMs": 9896,
     "screenshots": [
       "artifacts/phase-8/minors-guard-reattached-twice-then-programmatic-scroll-up-stays--streaming-past-flip.png",
       "artifacts/phase-8/minors-guard-reattached-twice-then-programmatic-scroll-up-stays--first-other-tab.png",
@@ -86,7 +86,7 @@
   {
     "test": "minors-guard-keyboard-home-stays",
     "status": "passed",
-    "durationMs": 8327,
+    "durationMs": 8373,
     "screenshots": [
       "artifacts/phase-8/minors-guard-keyboard-home-stays--streaming-past-flip.png",
       "artifacts/phase-8/minors-guard-keyboard-home-stays--after-keys.png"
@@ -98,7 +98,7 @@
   {
     "test": "minors-guard-scrollbar-drag-stays",
     "status": "passed",
-    "durationMs": 7937,
+    "durationMs": 7859,
     "screenshots": [
       "artifacts/phase-8/minors-guard-scrollbar-drag-stays--streaming-past-flip.png",
       "artifacts/phase-8/minors-guard-scrollbar-drag-stays--dragged.png"
@@ -110,30 +110,63 @@
   {
     "test": "minors-react-virtual-pinned",
     "status": "passed",
-    "durationMs": 4,
+    "durationMs": 10,
     "screenshots": [],
     "evidence": [
       "artifacts/phase-8/minors-react-virtual-pinned.json"
     ]
   },
   {
-    "test": "agent-spawn-real-claude-resume",
-    "status": "skipped",
-    "durationMs": 978,
+    "test": "login-path-reaches-agent-child",
+    "status": "passed",
+    "durationMs": 906,
     "screenshots": [
-      "artifacts/phase-8/agent-spawn-real-claude-resume--failure.png"
+      "artifacts/phase-8/login-path-reaches-agent-child--echoed.png"
+    ],
+    "evidence": [
+      "artifacts/phase-8/login-path-reaches-agent-child.json"
+    ]
+  },
+  {
+    "test": "login-path-retries-after-timeout",
+    "status": "passed",
+    "durationMs": 38616,
+    "screenshots": [
+      "artifacts/phase-8/login-path-retries-after-timeout--timed-out.png",
+      "artifacts/phase-8/login-path-retries-after-timeout--retried.png"
+    ],
+    "evidence": [
+      "artifacts/phase-8/login-path-retries-after-timeout.json"
+    ]
+  },
+  {
+    "test": "hidden-mode-blocks-dialogs-and-alerts",
+    "status": "passed",
+    "durationMs": 581,
+    "screenshots": [
+      "artifacts/phase-8/hidden-mode-blocks-dialogs-and-alerts--connected.png"
+    ],
+    "evidence": [
+      "artifacts/phase-8/hidden-mode-blocks-dialogs-and-alerts.json"
+    ]
+  },
+  {
+    "test": "agent-spawn-real-claude-resume",
+    "status": "passed",
+    "durationMs": 12307,
+    "screenshots": [
+      "artifacts/phase-8/agent-spawn-real-claude-resume--resume-not-found.png",
+      "artifacts/phase-8/agent-spawn-real-claude-resume--stopped.png",
+      "artifacts/phase-8/agent-spawn-real-claude-resume--live-before-quit.png"
     ],
     "evidence": [
       "artifacts/phase-8/agent-spawn-real-claude-resume.json"
-    ],
-    "pendingDependencies": [
-      "phase-9/T5: the account RPCs are not wired yet; this probe must never run on the default account"
     ]
   },
   {
     "test": "agent-sweep-by-ownership",
     "status": "passed",
-    "durationMs": 1544,
+    "durationMs": 2111,
     "screenshots": [
       "artifacts/phase-8/agent-sweep-by-ownership--swept.png"
     ],
@@ -144,7 +177,7 @@
   {
     "test": "bundle-layout",
     "status": "passed",
-    "durationMs": 1035,
+    "durationMs": 700,
     "screenshots": [],
     "evidence": [
       "artifacts/phase-8/bundle-layout.json"
@@ -153,7 +186,7 @@
   {
     "test": "codesign-and-fuses",
     "status": "passed",
-    "durationMs": 4110,
+    "durationMs": 1786,
     "screenshots": [],
     "evidence": [
       "artifacts/phase-8/codesign-and-fuses.json"
@@ -162,7 +195,7 @@
   {
     "test": "externals-resolve",
     "status": "passed",
-    "durationMs": 659,
+    "durationMs": 192,
     "screenshots": [],
     "evidence": [
       "artifacts/phase-8/externals-resolve.json"
@@ -171,7 +204,7 @@
   {
     "test": "test-switches-inert",
     "status": "passed",
-    "durationMs": 2023,
+    "durationMs": 1479,
     "screenshots": [
       "artifacts/phase-8/test-switches-inert--connected.png"
     ],
@@ -182,7 +215,7 @@
   {
     "test": "menu-devtools-csp",
     "status": "passed",
-    "durationMs": 3381,
+    "durationMs": 3010,
     "screenshots": [
       "artifacts/phase-8/menu-devtools-csp--connected.png",
       "artifacts/phase-8/menu-devtools-csp--after-csp-probes.png"
@@ -194,7 +227,7 @@
   {
     "test": "data-dir-packaged",
     "status": "passed",
-    "durationMs": 3525,
+    "durationMs": 2471,
     "screenshots": [
       "artifacts/phase-8/data-dir-packaged--first-launch.png",
       "artifacts/phase-8/data-dir-packaged--second-launch.png"
@@ -206,7 +239,7 @@
   {
     "test": "data-dir-refusals",
     "status": "passed",
-    "durationMs": 2696,
+    "durationMs": 1376,
     "screenshots": [
       "artifacts/phase-8/data-dir-refusals--unmarked.png",
       "artifacts/phase-8/data-dir-refusals--foreign.png",
@@ -219,7 +252,7 @@
   {
     "test": "dev-adopts-legacy-dir",
     "status": "passed",
-    "durationMs": 5119,
+    "durationMs": 1962,
     "screenshots": [
       "artifacts/phase-8/dev-adopts-legacy-dir--adopted-project.png",
       "artifacts/phase-8/dev-adopts-legacy-dir--second-launch.png"
@@ -231,7 +264,7 @@
   {
     "test": "packaged-terminal",
     "status": "passed",
-    "durationMs": 1731,
+    "durationMs": 1034,
     "screenshots": [
       "artifacts/phase-8/packaged-terminal--project.png",
       "artifacts/phase-8/packaged-terminal--forty-two.png"
@@ -243,7 +276,7 @@
   {
     "test": "hard-kill-no-orphans",
     "status": "passed",
-    "durationMs": 2643,
+    "durationMs": 1665,
     "screenshots": [
       "artifacts/phase-8/hard-kill-no-orphans--sleeping.png",
       "artifacts/phase-8/hard-kill-no-orphans--relaunched.png"
@@ -255,7 +288,7 @@
   {
     "test": "packaged-startup",
     "status": "passed",
-    "durationMs": 12527,
+    "durationMs": 9672,
     "screenshots": [
       "artifacts/phase-8/packaged-startup--seeded.png"
     ],

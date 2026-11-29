@@ -1,7 +1,7 @@
 {
   "test": "minors-virtualize-switch-no-hitch",
   "reshowFirst": false,
-  "note": "A thread runs one turn at a time and the turn count includes the running one, so the running turn is born in the flip commit: a running turn that exists before the flip is unreachable. runningRemounts therefore proves its stability after the flip (asserted, not budgeted); finishedRemounts proves the turns mounted BEFORE the flip keep their nodes (budgeted).",
+  "note": "A thread runs one turn at a time and the turn count includes the running one, so the running turn is born in the flip commit: a running turn that exists before the flip is unreachable. VIRTUALIZE_SWITCH_RUNNING_REMOUNTS therefore proves its stability from the flip to the end (budgeted, hard 0); finishedRemounts proves the turns mounted BEFORE the flip keep their nodes (budgeted).",
   "probe": {
     "runningRemounts": 0,
     "finishedRemounts": 0,
@@ -9,13 +9,15 @@
     "textShrinks": 0,
     "textRewrites": 0,
     "finalText": "2211 chars",
-    "samples": 477,
+    "samples": 496,
     "flipFrameShiftPx": 0,
     "followMaxMovePx": 0,
     "newlyRenderedAtFlip": 1,
     "newlyRenderedDetail": "[{\"index\":39,\"frame\":1,\"viewports\":0,\"promoted\":true,\"running\":true}]",
     "mountedAtFlip": 6,
-    "switchedAt": 2626.600000023842,
+    "flipFrames": "1:0(sh 25906 ch 656 st 25250) 2:0(sh 25906 ch 656 st 25250) 3:0(sh 25906 ch 656 st 25250) ",
+    "longTaskControlMs": 120,
+    "switchedAt": 2878.100000023842,
     "longTaskMaxMs": 0,
     "longTasksInWindow": 0
   },
@@ -27,22 +29,27 @@
   "metrics": {
     "VIRTUALIZE_SWITCH_LONG_TASK_MAX_MS": 0,
     "VIRTUALIZE_SWITCH_SCROLL_JUMP_PX": 0,
+    "VIRTUALIZE_SWITCH_RUNNING_REMOUNTS": 0,
     "VIRTUALIZE_SWITCH_FINISHED_REMOUNTS": 0,
     "VIRTUALIZE_SWITCH_FLIP_NEWLY_RENDERED_TURNS": 1
   },
   "measured": {
     "followMaxMovePx": 0,
     "mountedAtFlip": 6,
-    "runningRemounts": 0,
-    "newlyRenderedDetail": "[{\"index\":39,\"frame\":1,\"viewports\":0,\"promoted\":true,\"running\":true}]"
+    "newlyRenderedDetail": "[{\"index\":39,\"frame\":1,\"viewports\":0,\"promoted\":true,\"running\":true}]",
+    "longTaskControlMs": 120
   },
   "budgets": {
     "VIRTUALIZE_SWITCH_LONG_TASK_MAX_MS": {
-      "max": 200,
+      "max": 50,
       "hard": true
     },
     "VIRTUALIZE_SWITCH_SCROLL_JUMP_PX": {
-      "max": 4,
+      "max": 0,
+      "hard": true
+    },
+    "VIRTUALIZE_SWITCH_RUNNING_REMOUNTS": {
+      "max": 0,
       "hard": true
     },
     "VIRTUALIZE_SWITCH_FINISHED_REMOUNTS": {

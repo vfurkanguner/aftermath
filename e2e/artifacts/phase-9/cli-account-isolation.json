@@ -1,0 +1,16 @@
+{
+  "keychainLookups": [
+    "find-generic-password:<hashed item>",
+    "find-generic-password:<hashed item>",
+    "find-generic-password:<hashed item>",
+    "find-generic-password:<hashed item>"
+  ],
+  "transcriptsA": 1,
+  "transcriptsB": 1,
+  "crossed": 0,
+  "newUnderHomeClaude": 0,
+  "configDirs": [
+    "<scratch>/data/accounts/acc-b0456235-ffed-4344-bfa4-ee08f4f5a874/config",
+    "<scratch>/data/accounts/acc-bc05412f-41f9-4790-9d79-91d251aa990a/config"
+  ]
+}

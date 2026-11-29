@@ -1,0 +1,35 @@
+{
+  "cases": [
+    {
+      "reason": "missing",
+      "echoNull": true,
+      "logged": true
+    },
+    {
+      "reason": "unreadable",
+      "echoNull": true,
+      "logged": true
+    },
+    {
+      "reason": "invalid-json",
+      "echoNull": true,
+      "logged": true
+    },
+    {
+      "reason": "not-object",
+      "echoNull": true,
+      "logged": true
+    },
+    {
+      "reason": "not-object",
+      "echoNull": true,
+      "logged": true
+    },
+    {
+      "reason": "too-large",
+      "echoNull": true,
+      "logged": true
+    }
+  ],
+  "sdkDropped": 1
+}

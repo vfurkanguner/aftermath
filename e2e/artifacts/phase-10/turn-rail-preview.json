@@ -1,0 +1,12 @@
+{
+  "linkRow": true,
+  "globe": true,
+  "linkColour": true,
+  "clampLines": "3",
+  "noMarkdownSyntax": true,
+  "noLinkRowWithoutUrl": true,
+  "hostileInert": true,
+  "escCloses": true,
+  "leaveCloses": true,
+  "onePreview": true
+}

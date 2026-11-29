@@ -1,0 +1,5 @@
+{
+  "validBeforeSwap": true,
+  "afterSwap": "turn-failed:sandbox-unavailable",
+  "optionsEchoed": false
+}

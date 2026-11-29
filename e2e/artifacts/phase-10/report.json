@@ -1,0 +1,685 @@
+[
+  {
+    "test": "ui-audit",
+    "status": "passed",
+    "durationMs": 79152,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-10/ui-audit.json"
+    ]
+  },
+  {
+    "test": "perf-spotlight-10k",
+    "status": "passed",
+    "durationMs": 155215,
+    "screenshots": [
+      "artifacts/phase-10/perf-spotlight-10k--results.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/perf-spotlight-10k.json"
+    ]
+  },
+  {
+    "test": "search-backfill-10k",
+    "status": "passed",
+    "durationMs": 8508,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-10/search-backfill-10k.json"
+    ]
+  },
+  {
+    "test": "search-freshness",
+    "status": "passed",
+    "durationMs": 3854,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-10/search-freshness.json"
+    ]
+  },
+  {
+    "test": "spotlight-open-close-50",
+    "status": "passed",
+    "durationMs": 14505,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-10/spotlight-open-close-50.json"
+    ]
+  },
+  {
+    "test": "rich-thread-open-close-20",
+    "status": "passed",
+    "durationMs": 18955,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-10/rich-thread-open-close-20.json"
+    ]
+  },
+  {
+    "test": "perf-rich-thread",
+    "status": "passed",
+    "durationMs": 5122,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-10/perf-rich-thread.json"
+    ]
+  },
+  {
+    "test": "perf-rich-four-streams",
+    "status": "passed",
+    "durationMs": 8619,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-10/perf-rich-four-streams.json"
+    ]
+  },
+  {
+    "test": "motion-frames",
+    "status": "passed",
+    "durationMs": 29011,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-10/motion-frames.json"
+    ]
+  },
+  {
+    "test": "perf-turn-rail-500",
+    "status": "passed",
+    "durationMs": 28184,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-10/perf-turn-rail-500.json"
+    ]
+  },
+  {
+    "test": "turn-rail-open-close-20",
+    "status": "passed",
+    "durationMs": 29370,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-10/turn-rail-open-close-20.json"
+    ]
+  },
+  {
+    "test": "perf-mcp-share",
+    "status": "passed",
+    "durationMs": 3549,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-10/perf-mcp-share.json"
+    ]
+  },
+  {
+    "test": "perf-worktree-chat",
+    "status": "passed",
+    "durationMs": 4289,
+    "screenshots": [
+      "artifacts/phase-10/perf-worktree-chat--worktree-chat.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/perf-worktree-chat.json"
+    ]
+  },
+  {
+    "test": "markdown-gfm-complete",
+    "status": "passed",
+    "durationMs": 3467,
+    "screenshots": [
+      "artifacts/phase-10/markdown-gfm-complete--rendered.png",
+      "artifacts/phase-10/markdown-gfm-complete--wide-table.png",
+      "artifacts/phase-10/markdown-gfm-complete--footnote-scrolled.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/markdown-gfm-complete.json"
+    ]
+  },
+  {
+    "test": "markdown-alerts",
+    "status": "passed",
+    "durationMs": 844,
+    "screenshots": [
+      "artifacts/phase-10/markdown-alerts--alerts.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/markdown-alerts.json"
+    ]
+  },
+  {
+    "test": "markdown-math",
+    "status": "passed",
+    "durationMs": 1581,
+    "screenshots": [
+      "artifacts/phase-10/markdown-math--math.png",
+      "artifacts/phase-10/markdown-math--currency.png",
+      "artifacts/phase-10/markdown-math--hostile-math.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/markdown-math.json"
+    ]
+  },
+  {
+    "test": "markdown-mermaid",
+    "status": "passed",
+    "durationMs": 4960,
+    "screenshots": [
+      "artifacts/phase-10/markdown-mermaid--pending-while-streaming.png",
+      "artifacts/phase-10/markdown-mermaid--rendered.png",
+      "artifacts/phase-10/markdown-mermaid--too-large.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/markdown-mermaid.json"
+    ]
+  },
+  {
+    "test": "markdown-adversarial",
+    "status": "passed",
+    "durationMs": 2864,
+    "screenshots": [
+      "artifacts/phase-10/markdown-adversarial--inert.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/markdown-adversarial.json"
+    ]
+  },
+  {
+    "test": "markdown-footnote-navigation",
+    "status": "passed",
+    "durationMs": 3433,
+    "screenshots": [
+      "artifacts/phase-10/markdown-footnote-navigation--footnote.png",
+      "artifacts/phase-10/markdown-footnote-navigation--back-to-ref.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/markdown-footnote-navigation.json"
+    ]
+  },
+  {
+    "test": "markdown-csp-clean",
+    "status": "passed",
+    "durationMs": 6594,
+    "screenshots": [
+      "artifacts/phase-10/markdown-csp-clean--all-corpora.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/markdown-csp-clean.json"
+    ]
+  },
+  {
+    "test": "markdown-lazy-chunks",
+    "status": "passed",
+    "durationMs": 1986,
+    "screenshots": [
+      "artifacts/phase-10/markdown-lazy-chunks--plain-thread.png",
+      "artifacts/phase-10/markdown-lazy-chunks--math-thread.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/markdown-lazy-chunks.json"
+    ]
+  },
+  {
+    "test": "markdown-card-description",
+    "status": "passed",
+    "durationMs": 1044,
+    "screenshots": [
+      "artifacts/phase-10/markdown-card-description--drawer-preview.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/markdown-card-description.json"
+    ]
+  },
+  {
+    "test": "search-threads-cards-messages",
+    "status": "passed",
+    "durationMs": 2793,
+    "screenshots": [
+      "artifacts/phase-10/search-threads-cards-messages--hit-0-thread.png",
+      "artifacts/phase-10/search-threads-cards-messages--opened-0-thread.png",
+      "artifacts/phase-10/search-threads-cards-messages--hit-1-turn.png",
+      "artifacts/phase-10/search-threads-cards-messages--opened-1-turn.png",
+      "artifacts/phase-10/search-threads-cards-messages--hit-2-turn.png",
+      "artifacts/phase-10/search-threads-cards-messages--opened-2-turn.png",
+      "artifacts/phase-10/search-threads-cards-messages--hit-3-card.png",
+      "artifacts/phase-10/search-threads-cards-messages--opened-3-card.png",
+      "artifacts/phase-10/search-threads-cards-messages--hit-4-card.png",
+      "artifacts/phase-10/search-threads-cards-messages--opened-4-card.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/search-threads-cards-messages.json"
+    ]
+  },
+  {
+    "test": "search-index-scope",
+    "status": "passed",
+    "durationMs": 992,
+    "screenshots": [
+      "artifacts/phase-10/search-index-scope--no-hit.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/search-index-scope.json"
+    ]
+  },
+  {
+    "test": "search-query-literal",
+    "status": "passed",
+    "durationMs": 6085,
+    "screenshots": [
+      "artifacts/phase-10/search-query-literal--odd-input.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/search-query-literal.json"
+    ]
+  },
+  {
+    "test": "search-diacritics-prefix",
+    "status": "passed",
+    "durationMs": 757,
+    "screenshots": [
+      "artifacts/phase-10/search-diacritics-prefix--dotless-i.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/search-diacritics-prefix.json"
+    ]
+  },
+  {
+    "test": "search-live-updates",
+    "status": "passed",
+    "durationMs": 949,
+    "screenshots": [
+      "artifacts/phase-10/search-live-updates--renamed.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/search-live-updates.json"
+    ]
+  },
+  {
+    "test": "search-backfill-upgrade",
+    "status": "passed",
+    "durationMs": 7191,
+    "screenshots": [
+      "artifacts/phase-10/search-backfill-upgrade--indexing.png",
+      "artifacts/phase-10/search-backfill-upgrade--indexed.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/search-backfill-upgrade.json"
+    ]
+  },
+  {
+    "test": "search-files",
+    "status": "passed",
+    "durationMs": 31993,
+    "screenshots": [
+      "artifacts/phase-10/search-files--nested.png",
+      "artifacts/phase-10/search-files--threshold-hint.png",
+      "artifacts/phase-10/search-files--inserted.png",
+      "artifacts/phase-10/search-files--new-draft.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/search-files.json"
+    ]
+  },
+  {
+    "test": "spotlight-keyboard",
+    "status": "passed",
+    "durationMs": 2054,
+    "screenshots": [
+      "artifacts/phase-10/spotlight-keyboard--from-composer.png",
+      "artifacts/phase-10/spotlight-keyboard--from-terminal.png",
+      "artifacts/phase-10/spotlight-keyboard--open-right.png",
+      "artifacts/phase-10/spotlight-keyboard--prefix-files.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/spotlight-keyboard.json"
+    ]
+  },
+  {
+    "test": "spotlight-commands",
+    "status": "passed",
+    "durationMs": 3588,
+    "screenshots": [
+      "artifacts/phase-10/spotlight-commands--commands.png",
+      "artifacts/phase-10/spotlight-commands--ran-new-chat.png",
+      "artifacts/phase-10/spotlight-commands--ran-new-chat-worktree.png",
+      "artifacts/phase-10/spotlight-commands--ran-split-right.png",
+      "artifacts/phase-10/spotlight-commands--ran-split-down.png",
+      "artifacts/phase-10/spotlight-commands--ran-new-terminal.png",
+      "artifacts/phase-10/spotlight-commands--ran-open-board.png",
+      "artifacts/phase-10/spotlight-commands--ran-open-usage.png",
+      "artifacts/phase-10/spotlight-commands--ran-open-settings.png",
+      "artifacts/phase-10/spotlight-commands--ran-close-tab.png",
+      "artifacts/phase-10/spotlight-commands--ran-toggle-review.png",
+      "artifacts/phase-10/spotlight-commands--ran-add-project.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/spotlight-commands.json"
+    ]
+  },
+  {
+    "test": "spotlight-stale-responses",
+    "status": "passed",
+    "durationMs": 2569,
+    "screenshots": [
+      "artifacts/phase-10/spotlight-stale-responses--latest-only.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/spotlight-stale-responses.json"
+    ]
+  },
+  {
+    "test": "spotlight-reveal-far-turn",
+    "status": "passed",
+    "durationMs": 3748,
+    "screenshots": [
+      "artifacts/phase-10/spotlight-reveal-far-turn--revealed.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/spotlight-reveal-far-turn.json"
+    ]
+  },
+  {
+    "test": "spotlight-empty-and-scope",
+    "status": "passed",
+    "durationMs": 1204,
+    "screenshots": [
+      "artifacts/phase-10/spotlight-empty-and-scope--empty-query.png",
+      "artifacts/phase-10/spotlight-empty-and-scope--this-project.png",
+      "artifacts/phase-10/spotlight-empty-and-scope--no-match.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/spotlight-empty-and-scope.json"
+    ]
+  },
+  {
+    "test": "spotlight-deleted-card",
+    "status": "passed",
+    "durationMs": 2296,
+    "screenshots": [
+      "artifacts/phase-10/spotlight-deleted-card--card-hit.png",
+      "artifacts/phase-10/spotlight-deleted-card--after-enter.png",
+      "artifacts/phase-10/spotlight-deleted-card--dropped.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/spotlight-deleted-card.json"
+    ]
+  },
+  {
+    "test": "motion-tokens",
+    "status": "passed",
+    "durationMs": 1095,
+    "screenshots": [
+      "artifacts/phase-10/motion-tokens--normal.png",
+      "artifacts/phase-10/motion-tokens--reduced.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/motion-tokens.json"
+    ]
+  },
+  {
+    "test": "motion-reduced",
+    "status": "passed",
+    "durationMs": 2860,
+    "screenshots": [
+      "artifacts/phase-10/motion-reduced--after-walk.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/motion-reduced.json"
+    ]
+  },
+  {
+    "test": "motion-idle",
+    "status": "passed",
+    "durationMs": 10708,
+    "screenshots": [
+      "artifacts/phase-10/motion-idle--idle.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/motion-idle.json"
+    ]
+  },
+  {
+    "test": "motion-history-no-enter",
+    "status": "passed",
+    "durationMs": 5505,
+    "screenshots": [
+      "artifacts/phase-10/motion-history-no-enter--scrolled.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/motion-history-no-enter.json"
+    ]
+  },
+  {
+    "test": "turn-rail-ticks",
+    "status": "passed",
+    "durationMs": 2526,
+    "screenshots": [
+      "artifacts/phase-10/turn-rail-ticks--bottom.png",
+      "artifacts/phase-10/turn-rail-ticks--middle.png",
+      "artifacts/phase-10/turn-rail-ticks--narrow-no-rail.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/turn-rail-ticks.json"
+    ]
+  },
+  {
+    "test": "turn-rail-preview",
+    "status": "passed",
+    "durationMs": 3187,
+    "screenshots": [
+      "artifacts/phase-10/turn-rail-preview--link-preview.png",
+      "artifacts/phase-10/turn-rail-preview--hostile-preview.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/turn-rail-preview.json"
+    ]
+  },
+  {
+    "test": "turn-rail-click-far-turn",
+    "status": "passed",
+    "durationMs": 7998,
+    "screenshots": [
+      "artifacts/phase-10/turn-rail-click-far-turn--revealed.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/turn-rail-click-far-turn.json"
+    ]
+  },
+  {
+    "test": "turn-rail-keyboard",
+    "status": "passed",
+    "durationMs": 4755,
+    "screenshots": [
+      "artifacts/phase-10/turn-rail-keyboard--focused-preview.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/turn-rail-keyboard.json"
+    ]
+  },
+  {
+    "test": "turn-rail-bookmarks",
+    "status": "passed",
+    "durationMs": 5559,
+    "screenshots": [
+      "artifacts/phase-10/turn-rail-bookmarks--bookmarked.png",
+      "artifacts/phase-10/turn-rail-bookmarks--spotlight-bookmarks.png",
+      "artifacts/phase-10/turn-rail-bookmarks--rolled-back.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/turn-rail-bookmarks.json"
+    ]
+  },
+  {
+    "test": "turn-rail-reduced-motion",
+    "status": "passed",
+    "durationMs": 3257,
+    "screenshots": [
+      "artifacts/phase-10/turn-rail-reduced-motion--instant.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/turn-rail-reduced-motion.json"
+    ]
+  },
+  {
+    "test": "mcp-share-non-default",
+    "status": "passed",
+    "durationMs": 901,
+    "screenshots": [
+      "artifacts/phase-10/mcp-share-non-default--settings.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/mcp-share-non-default.json"
+    ]
+  },
+  {
+    "test": "mcp-share-local-wins",
+    "status": "passed",
+    "durationMs": 5478,
+    "screenshots": [
+      "artifacts/phase-10/mcp-share-local-wins--own-wins.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/mcp-share-local-wins.json"
+    ]
+  },
+  {
+    "test": "mcp-share-parse-failure",
+    "status": "passed",
+    "durationMs": 1534,
+    "screenshots": [
+      "artifacts/phase-10/mcp-share-parse-failure--reason-0-missing.png",
+      "artifacts/phase-10/mcp-share-parse-failure--reason-1-unreadable.png",
+      "artifacts/phase-10/mcp-share-parse-failure--reason-2-invalid-json.png",
+      "artifacts/phase-10/mcp-share-parse-failure--reason-3-not-object.png",
+      "artifacts/phase-10/mcp-share-parse-failure--reason-4-not-object.png",
+      "artifacts/phase-10/mcp-share-parse-failure--reason-5-too-large.png",
+      "artifacts/phase-10/mcp-share-parse-failure--sdk-dropped.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/mcp-share-parse-failure.json"
+    ]
+  },
+  {
+    "test": "mcp-share-default-untouched",
+    "status": "passed",
+    "durationMs": 1258,
+    "screenshots": [
+      "artifacts/phase-10/mcp-share-default-untouched--settings-default-only.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/mcp-share-default-untouched.json"
+    ]
+  },
+  {
+    "test": "mcp-share-no-leak",
+    "status": "passed",
+    "durationMs": 1980,
+    "screenshots": [
+      "artifacts/phase-10/mcp-share-no-leak--settings.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/mcp-share-no-leak.json"
+    ]
+  },
+  {
+    "test": "worktree-chat-create",
+    "status": "passed",
+    "durationMs": 2284,
+    "screenshots": [
+      "artifacts/phase-10/worktree-chat-create--draft.png",
+      "artifacts/phase-10/worktree-chat-create--created.png",
+      "artifacts/phase-10/worktree-chat-create--after-relaunch.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/worktree-chat-create.json"
+    ]
+  },
+  {
+    "test": "worktree-chat-diff-review",
+    "status": "passed",
+    "durationMs": 1429,
+    "screenshots": [
+      "artifacts/phase-10/worktree-chat-diff-review--worktree-diff.png",
+      "artifacts/phase-10/worktree-chat-diff-review--dirty-base.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/worktree-chat-diff-review.json"
+    ]
+  },
+  {
+    "test": "worktree-chat-command",
+    "status": "passed",
+    "durationMs": 3783,
+    "screenshots": [
+      "artifacts/phase-10/worktree-chat-command--command-draft.png",
+      "artifacts/phase-10/worktree-chat-command--not-git.png",
+      "artifacts/phase-10/worktree-chat-command--git-file.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/worktree-chat-command.json"
+    ]
+  },
+  {
+    "test": "worktree-chat-toggle-never-stuck",
+    "status": "passed",
+    "durationMs": 5367,
+    "screenshots": [
+      "artifacts/phase-10/worktree-chat-toggle-never-stuck--turned-off-no-git.png",
+      "artifacts/phase-10/worktree-chat-toggle-never-stuck--turned-off-git-file.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/worktree-chat-toggle-never-stuck.json"
+    ]
+  },
+  {
+    "test": "worktree-chat-fail-closed",
+    "status": "passed",
+    "durationMs": 1739,
+    "screenshots": [
+      "artifacts/phase-10/worktree-chat-fail-closed--toast.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/worktree-chat-fail-closed.json"
+    ]
+  },
+  {
+    "test": "worktree-chat-remove-dirty",
+    "status": "passed",
+    "durationMs": 9728,
+    "screenshots": [
+      "artifacts/phase-10/worktree-chat-remove-dirty--dirty-dialog.png",
+      "artifacts/phase-10/worktree-chat-remove-dirty--recreated.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/worktree-chat-remove-dirty.json"
+    ]
+  },
+  {
+    "test": "worktree-chat-not-orphan",
+    "status": "passed",
+    "durationMs": 7301,
+    "screenshots": [
+      "artifacts/phase-10/worktree-chat-not-orphan--board-orphans.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/worktree-chat-not-orphan.json"
+    ]
+  },
+  {
+    "test": "worktree-chat-root-unchanged",
+    "status": "passed",
+    "durationMs": 2243,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-10/worktree-chat-root-unchanged.json"
+    ]
+  },
+  {
+    "test": "worktree-chat-sandbox",
+    "status": "passed",
+    "durationMs": 2370,
+    "screenshots": [
+      "artifacts/phase-10/worktree-chat-sandbox--probed.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/worktree-chat-sandbox.json"
+    ]
+  }
+]

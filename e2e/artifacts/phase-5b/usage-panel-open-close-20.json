@@ -2,83 +2,83 @@
   "test": "usage-panel-open-close-20",
   "cycles": 20,
   "before": {
-    "usedBytes": 9149028,
-    "totalBytes": 9748480,
-    "nodes": 155,
+    "usedBytes": 9682888,
+    "totalBytes": 10272768,
+    "nodes": 177,
     "documents": 1,
-    "jsEventListeners": 339
+    "jsEventListeners": 488
   },
   "after": {
-    "usedBytes": 10542848,
-    "totalBytes": 11321344,
-    "nodes": 155,
+    "usedBytes": 11154320,
+    "totalBytes": 11845632,
+    "nodes": 177,
     "documents": 1,
-    "jsEventListeners": 339
+    "jsEventListeners": 488
   },
   "listenersGrowth": 0,
   "nodesGrowth": 0,
-  "heapGrowthBytes": 1393820,
+  "heapGrowthBytes": 1471432,
   "serverWatchersAfter": 0,
   "rendererSubscriptionsAfter": 0,
   "rendererTimersAfter": 0,
   "machine": {
     "before": {
-      "at": "2026-11-28T14:33:16.472Z",
+      "at": "2026-11-29T08:16:00.938Z",
       "loadAvg": [
-        5.44,
-        5.68,
-        5.98
+        3.33,
+        3.43,
+        3.48
       ],
       "top": [
         {
-          "cpuPct": 73.4,
-          "name": "com.apple.Virtualization.VirtualMachine"
+          "cpuPct": 162.1,
+          "owner": "other"
         },
         {
-          "cpuPct": 45.8,
-          "name": "WindowServer"
+          "cpuPct": 18.1,
+          "owner": "other"
         },
         {
-          "cpuPct": 19.1,
-          "name": "Brave Browser Helper"
+          "cpuPct": 13.4,
+          "owner": "ours"
         },
         {
-          "cpuPct": 7,
-          "name": "Brave Browser Helper (Renderer)"
+          "cpuPct": 2.8,
+          "owner": "other"
         },
         {
-          "cpuPct": 5,
-          "name": "node"
+          "cpuPct": 1.9,
+          "owner": "other"
         }
       ]
     },
     "after": {
-      "at": "2026-11-28T14:33:18.387Z",
+      "at": "2026-11-29T08:16:02.804Z",
       "loadAvg": [
-        5.08,
-        5.61,
-        5.95
+        3.14,
+        3.39,
+        3.47
       ],
       "top": [
         {
-          "cpuPct": 87.9,
-          "name": "com.apple.Virtualization.VirtualMachine"
+          "cpuPct": 52.3,
+          "owner": "other"
         },
         {
-          "cpuPct": 80.8,
-          "name": "rustc"
+          "cpuPct": 21.6,
+          "owner": "ours"
         },
         {
-          "cpuPct": 45.7,
-          "name": "WindowServer"
+          "cpuPct": 6.8,
+          "owner": "ours"
         },
         {
-          "cpuPct": 21.3,
-          "name": "Electron Helper (Renderer)"
+          "cpuPct": 4.3,
+          "owner": "ours"
         },
         {
-          "cpuPct": 19.6,
-          "name": "Brave Browser Helper"
+          "cpuPct": 4.3,
+          "owner": "other"
         }
       ]
     }

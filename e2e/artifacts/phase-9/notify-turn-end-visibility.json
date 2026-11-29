@@ -1,0 +1,9 @@
+{
+  "notificationsPerCase": {
+    "focused-visible": 0,
+    "focused-hidden-tab": 1,
+    "background-only-hidden-tab": 0,
+    "unfocused": 1,
+    "interrupted": 0
+  }
+}

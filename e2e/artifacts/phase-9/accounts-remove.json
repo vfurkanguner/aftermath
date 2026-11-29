@@ -1,0 +1,8 @@
+{
+  "historyRowsKept": 6,
+  "sendReason": "account-removed",
+  "removeDefault": {
+    "refused": true,
+    "reason": "in-use"
+  }
+}

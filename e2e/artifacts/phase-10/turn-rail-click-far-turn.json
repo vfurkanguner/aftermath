@@ -1,0 +1,10 @@
+{
+  "turns": 500,
+  "revealedTurn": 3,
+  "tickActive": true,
+  "stayed": true,
+  "mountedTicksAtBottom": 70,
+  "homeEndReached": true,
+  "focusSurvivedRailScroll": true,
+  "previewTickKept": true
+}

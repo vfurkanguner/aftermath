@@ -1,0 +1,12 @@
+{
+  "kinds": [
+    "note",
+    "tip",
+    "important",
+    "warning",
+    "caution"
+  ],
+  "cautionIsDanger": true,
+  "othersNotDanger": true,
+  "unknownStaysQuote": true
+}

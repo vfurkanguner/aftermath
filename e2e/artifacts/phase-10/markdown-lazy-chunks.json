@@ -1,0 +1,8 @@
+{
+  "bootAssets": 10,
+  "bootAssetsWithLibraries": 0,
+  "lazyLibraryAssetsAtBoot": 0,
+  "mathTurnLibraries": [
+    "katex"
+  ]
+}

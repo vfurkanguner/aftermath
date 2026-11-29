@@ -4,25 +4,25 @@
   "turnOverscan": 4,
   "maxMountedReplies": 30,
   "atBottom": {
-    "replies": 5,
-    "items": 5,
-    "viewportTurns": 1,
-    "bound": 12,
-    "domNodes": 671
+    "replies": 6,
+    "items": 77,
+    "viewportTurns": 28,
+    "bound": 30,
+    "domNodes": 601
   },
   "atTop": {
     "replies": 6,
-    "items": 6,
-    "viewportTurns": 1,
-    "bound": 12,
-    "domNodes": 785,
+    "items": 78,
+    "viewportTurns": 28,
+    "bound": 30,
+    "domNodes": 952,
     "wheels": 153
   },
   "backAtBottom": {
     "replies": 5,
-    "items": 5,
-    "viewportTurns": 1,
-    "bound": 12,
-    "domNodes": 679
+    "items": 75,
+    "viewportTurns": 28,
+    "bound": 30,
+    "domNodes": 843
   }
 }

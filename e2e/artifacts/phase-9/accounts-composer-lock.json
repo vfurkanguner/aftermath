@@ -1,0 +1,12 @@
+{
+  "pickerListed": [
+    "Claude (default)",
+    "B"
+  ],
+  "defaultedTo": "Claude (default)",
+  "chosen": "B",
+  "echoedConfigDirIsB": true,
+  "pickerGoneAfterFirstMessage": true,
+  "newDraftDefault": "B",
+  "existingThreadKept": true
+}

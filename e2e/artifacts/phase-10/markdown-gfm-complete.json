@@ -1,0 +1,27 @@
+{
+  "aligns": [
+    "left",
+    "center",
+    "right"
+  ],
+  "boxes": [
+    {
+      "disabled": true,
+      "checked": true
+    },
+    {
+      "disabled": true,
+      "checked": false
+    }
+  ],
+  "distinctIds": 10,
+  "wideTable": {
+    "scrolls": true,
+    "scrollWidth": 2174,
+    "clientWidth": 700
+  },
+  "columnWidthDelta": 0,
+  "footnoteInViewBefore": false,
+  "footnoteInViewAfter": true,
+  "willNavigate": 0
+}

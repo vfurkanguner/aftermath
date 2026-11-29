@@ -2,7 +2,7 @@
   {
     "test": "perf-board-open-200",
     "status": "passed",
-    "durationMs": 8500,
+    "durationMs": 8434,
     "screenshots": [
       "artifacts/phase-6/perf-board-open-200--board-open.png"
     ],
@@ -13,7 +13,7 @@
   {
     "test": "perf-board-drag-200",
     "status": "passed",
-    "durationMs": 24895,
+    "durationMs": 24325,
     "screenshots": [
       "artifacts/phase-6/perf-board-drag-200--pointer-drag.png",
       "artifacts/phase-6/perf-board-drag-200--keyboard-drag.png",
@@ -26,7 +26,7 @@
   {
     "test": "perf-board-drop-commit",
     "status": "passed",
-    "durationMs": 40565,
+    "durationMs": 43516,
     "screenshots": [
       "artifacts/phase-6/perf-board-drop-commit--dropped-in-review.png",
       "artifacts/phase-6/perf-board-drop-commit--after-rebalance.png"
@@ -38,7 +38,7 @@
   {
     "test": "perf-board-idle",
     "status": "passed",
-    "durationMs": 23977,
+    "durationMs": 23944,
     "screenshots": [
       "artifacts/phase-6/perf-board-idle--idle-board.png"
     ],
@@ -49,7 +49,7 @@
   {
     "test": "board-open-close-50",
     "status": "passed",
-    "durationMs": 15317,
+    "durationMs": 15209,
     "screenshots": [
       "artifacts/phase-6/board-open-close-50--after-cycles.png"
     ],
@@ -60,7 +60,7 @@
   {
     "test": "drawer-open-close-50",
     "status": "passed",
-    "durationMs": 28255,
+    "durationMs": 31167,
     "screenshots": [
       "artifacts/phase-6/drawer-open-close-50--drawer.png",
       "artifacts/phase-6/drawer-open-close-50--after-cycles.png",
@@ -73,7 +73,7 @@
   {
     "test": "perf-board-starts",
     "status": "passed",
-    "durationMs": 15665,
+    "durationMs": 15378,
     "screenshots": [
       "artifacts/phase-6/perf-board-starts--four-running.png"
     ],
@@ -84,7 +84,7 @@
   {
     "test": "board-open-key-and-button",
     "status": "passed",
-    "durationMs": 4828,
+    "durationMs": 4820,
     "screenshots": [
       "artifacts/phase-6/board-open-key-and-button--no-project.png",
       "artifacts/phase-6/board-open-key-and-button--opened.png",
@@ -101,7 +101,7 @@
   {
     "test": "card-crud",
     "status": "passed",
-    "durationMs": 1509,
+    "durationMs": 2194,
     "screenshots": [
       "artifacts/phase-6/card-crud--created.png",
       "artifacts/phase-6/card-crud--edited.png",
@@ -115,7 +115,7 @@
   {
     "test": "drag-starts-run",
     "status": "passed",
-    "durationMs": 8452,
+    "durationMs": 8305,
     "screenshots": [
       "artifacts/phase-6/drag-starts-run--dragging.png",
       "artifacts/phase-6/drag-starts-run--starting.png",
@@ -131,7 +131,7 @@
   {
     "test": "undo-starts-nothing",
     "status": "passed",
-    "durationMs": 15232,
+    "durationMs": 15323,
     "screenshots": [
       "artifacts/phase-6/undo-starts-nothing--toast.png",
       "artifacts/phase-6/undo-starts-nothing--undone.png",
@@ -146,7 +146,7 @@
   {
     "test": "keyboard-drag",
     "status": "passed",
-    "durationMs": 4350,
+    "durationMs": 4638,
     "screenshots": [
       "artifacts/phase-6/keyboard-drag--dropped.png",
       "artifacts/phase-6/keyboard-drag--undone.png",
@@ -160,7 +160,7 @@
   {
     "test": "concurrency-queues-fourth",
     "status": "passed",
-    "durationMs": 14949,
+    "durationMs": 15069,
     "screenshots": [
       "artifacts/phase-6/concurrency-queues-fourth--dropped.png",
       "artifacts/phase-6/concurrency-queues-fourth--three-running.png",
@@ -177,7 +177,7 @@
   {
     "test": "approval-holds-slot",
     "status": "passed",
-    "durationMs": 10216,
+    "durationMs": 10186,
     "screenshots": [
       "artifacts/phase-6/approval-holds-slot--needs-approval.png",
       "artifacts/phase-6/approval-holds-slot--held.png",
@@ -190,7 +190,7 @@
   {
     "test": "failure-shows-red",
     "status": "passed",
-    "durationMs": 14805,
+    "durationMs": 14872,
     "screenshots": [
       "artifacts/phase-6/failure-shows-red--fail.png",
       "artifacts/phase-6/failure-shows-red--crash.png",
@@ -203,7 +203,7 @@
   {
     "test": "reply-moves-back",
     "status": "passed",
-    "durationMs": 28200,
+    "durationMs": 28126,
     "screenshots": [
       "artifacts/phase-6/reply-moves-back--review.png",
       "artifacts/phase-6/reply-moves-back--replied.png",
@@ -216,7 +216,7 @@
   {
     "test": "reentry-continues",
     "status": "passed",
-    "durationMs": 45959,
+    "durationMs": 46006,
     "screenshots": [
       "artifacts/phase-6/reentry-continues--edited.png",
       "artifacts/phase-6/reentry-continues--continued.png",
@@ -231,7 +231,7 @@
   {
     "test": "leave-in-progress-confirm",
     "status": "passed",
-    "durationMs": 14643,
+    "durationMs": 14467,
     "screenshots": [
       "artifacts/phase-6/leave-in-progress-confirm--confirm.png",
       "artifacts/phase-6/leave-in-progress-confirm--cancelled.png",
@@ -245,7 +245,7 @@
   {
     "test": "relaunch-interrupted-no-autostart",
     "status": "passed",
-    "durationMs": 19625,
+    "durationMs": 19534,
     "screenshots": [
       "artifacts/phase-6/relaunch-interrupted-no-autostart--before-close.png",
       "artifacts/phase-6/relaunch-interrupted-no-autostart--interrupted.png",
@@ -259,7 +259,7 @@
   {
     "test": "server-respawn-no-autostart",
     "status": "passed",
-    "durationMs": 16221,
+    "durationMs": 16195,
     "screenshots": [
       "artifacts/phase-6/server-respawn-no-autostart--running.png",
       "artifacts/phase-6/server-respawn-no-autostart--disconnected.png",
@@ -273,7 +273,7 @@
   {
     "test": "worktree-edge-cases",
     "status": "passed",
-    "durationMs": 65418,
+    "durationMs": 64698,
     "screenshots": [
       "artifacts/phase-6/worktree-edge-cases--same-title.png",
       "artifacts/phase-6/worktree-edge-cases--owner-branch.png",
@@ -292,7 +292,7 @@
   {
     "test": "remove-worktree",
     "status": "passed",
-    "durationMs": 33332,
+    "durationMs": 35274,
     "screenshots": [
       "artifacts/phase-6/remove-worktree--done.png",
       "artifacts/phase-6/remove-worktree--terminal-open.png",
@@ -309,7 +309,7 @@
   {
     "test": "gate-media-terminal-in-worktree",
     "status": "passed",
-    "durationMs": 17449,
+    "durationMs": 17613,
     "screenshots": [
       "artifacts/phase-6/gate-media-terminal-in-worktree--worktree-asks.png",
       "artifacts/phase-6/gate-media-terminal-in-worktree--root-asks.png",
@@ -323,7 +323,7 @@
   {
     "test": "permission-mode-per-card",
     "status": "passed",
-    "durationMs": 7634,
+    "durationMs": 8111,
     "screenshots": [
       "artifacts/phase-6/permission-mode-per-card--ask.png",
       "artifacts/phase-6/permission-mode-per-card--asked.png",
@@ -336,7 +336,7 @@
   {
     "test": "card-images",
     "status": "passed",
-    "durationMs": 19827,
+    "durationMs": 20305,
     "screenshots": [
       "artifacts/phase-6/card-images--added.png",
       "artifacts/phase-6/card-images--after-relaunch.png",
@@ -349,7 +349,7 @@
   {
     "test": "board-rpc-limits",
     "status": "passed",
-    "durationMs": 6507,
+    "durationMs": 6405,
     "screenshots": [
       "artifacts/phase-6/board-rpc-limits--board.png"
     ],
@@ -360,7 +360,7 @@
   {
     "test": "board-csp",
     "status": "passed",
-    "durationMs": 8097,
+    "durationMs": 8060,
     "screenshots": [
       "artifacts/phase-6/board-csp--flow.png"
     ],
@@ -371,7 +371,7 @@
   {
     "test": "undo-contrast-inline-and-resume",
     "status": "passed",
-    "durationMs": 15299,
+    "durationMs": 14740,
     "screenshots": [
       "artifacts/phase-6/undo-contrast-inline-and-resume--toast-and-card-undo.png",
       "artifacts/phase-6/undo-contrast-inline-and-resume--card-undo-without-toast.png",
@@ -384,7 +384,7 @@
   {
     "test": "lost-move-reply-rechecks",
     "status": "passed",
-    "durationMs": 10751,
+    "durationMs": 10828,
     "screenshots": [
       "artifacts/phase-6/lost-move-reply-rechecks--saved-with-undo.png",
       "artifacts/phase-6/lost-move-reply-rechecks--undone.png"
@@ -396,7 +396,7 @@
   {
     "test": "narrow-board-needs-approval",
     "status": "passed",
-    "durationMs": 7081,
+    "durationMs": 7065,
     "screenshots": [
       "artifacts/phase-6/narrow-board-needs-approval--badge-visible.png",
       "artifacts/phase-6/narrow-board-needs-approval--revealed.png"
@@ -408,7 +408,7 @@
   {
     "test": "orphan-worktrees",
     "status": "passed",
-    "durationMs": 12577,
+    "durationMs": 13375,
     "screenshots": [
       "artifacts/phase-6/orphan-worktrees--listed.png",
       "artifacts/phase-6/orphan-worktrees--dirty-confirm.png",
@@ -421,7 +421,7 @@
   {
     "test": "removal-timeout-marks-failed",
     "status": "passed",
-    "durationMs": 15164,
+    "durationMs": 15190,
     "screenshots": [
       "artifacts/phase-6/removal-timeout-marks-failed--removal-failed.png",
       "artifacts/phase-6/removal-timeout-marks-failed--reentry-refused.png",
@@ -434,7 +434,7 @@
   {
     "test": "one-worktree-per-card-race-and-quit",
     "status": "passed",
-    "durationMs": 43763,
+    "durationMs": 35258,
     "screenshots": [
       "artifacts/phase-6/one-worktree-per-card-race-and-quit--one-after-race.png",
       "artifacts/phase-6/one-worktree-per-card-race-and-quit--one-after-quit.png"
@@ -446,7 +446,7 @@
   {
     "test": "removal-edges-and-slug-reuse",
     "status": "passed",
-    "durationMs": 23236,
+    "durationMs": 23814,
     "screenshots": [
       "artifacts/phase-6/removal-edges-and-slug-reuse--stale-orphan.png",
       "artifacts/phase-6/removal-edges-and-slug-reuse--slug-reused.png"
@@ -458,7 +458,7 @@
   {
     "test": "removal-in-flight",
     "status": "passed",
-    "durationMs": 26811,
+    "durationMs": 26982,
     "screenshots": [
       "artifacts/phase-6/removal-in-flight--removing.png",
       "artifacts/phase-6/removal-in-flight--other-started-while-removing.png",

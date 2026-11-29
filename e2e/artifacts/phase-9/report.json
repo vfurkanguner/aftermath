@@ -1,0 +1,525 @@
+[
+  {
+    "test": "cli-sandbox-blocks-outside-write",
+    "status": "passed",
+    "durationMs": 1927,
+    "screenshots": [
+      "artifacts/phase-9/cli-sandbox-blocks-outside-write--turn.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/cli-sandbox-blocks-outside-write.json"
+    ]
+  },
+  {
+    "test": "cli-sandbox-blocks-config-dir-writes",
+    "status": "passed",
+    "durationMs": 1624,
+    "screenshots": [
+      "artifacts/phase-9/cli-sandbox-blocks-config-dir-writes--denied.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/cli-sandbox-blocks-config-dir-writes.json"
+    ]
+  },
+  {
+    "test": "cli-sandbox-blocks-hard-link",
+    "status": "passed",
+    "durationMs": 1607,
+    "screenshots": [
+      "artifacts/phase-9/cli-sandbox-blocks-hard-link--denied.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/cli-sandbox-blocks-hard-link.json"
+    ]
+  },
+  {
+    "test": "cli-project-settings-cannot-widen",
+    "status": "passed",
+    "durationMs": 1541,
+    "screenshots": [
+      "artifacts/phase-9/cli-project-settings-cannot-widen--still-denied.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/cli-project-settings-cannot-widen.json"
+    ]
+  },
+  {
+    "test": "cli-child-env-routing-keys-absent",
+    "status": "passed",
+    "durationMs": 1384,
+    "screenshots": [
+      "artifacts/phase-9/cli-child-env-routing-keys-absent--env.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/cli-child-env-routing-keys-absent.json"
+    ]
+  },
+  {
+    "test": "cli-sandbox-worktree-commit",
+    "status": "passed",
+    "durationMs": 7732,
+    "screenshots": [
+      "artifacts/phase-9/cli-sandbox-worktree-commit--committed.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/cli-sandbox-worktree-commit.json"
+    ]
+  },
+  {
+    "test": "cli-unsandboxed-writes",
+    "status": "passed",
+    "durationMs": 2294,
+    "screenshots": [
+      "artifacts/phase-9/cli-unsandboxed-writes--approval.png",
+      "artifacts/phase-9/cli-unsandboxed-writes--written.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/cli-unsandboxed-writes.json"
+    ]
+  },
+  {
+    "test": "cli-network-open",
+    "status": "passed",
+    "durationMs": 1600,
+    "screenshots": [
+      "artifacts/phase-9/cli-network-open--curl.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/cli-network-open.json"
+    ]
+  },
+  {
+    "test": "cli-account-isolation",
+    "status": "passed",
+    "durationMs": 1775,
+    "screenshots": [
+      "artifacts/phase-9/cli-account-isolation--isolated.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/cli-account-isolation.json"
+    ]
+  },
+  {
+    "test": "cli-login-required-no-fallback",
+    "status": "passed",
+    "durationMs": 7489,
+    "screenshots": [
+      "artifacts/phase-9/cli-login-required-no-fallback--login-required.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/cli-login-required-no-fallback.json"
+    ]
+  },
+  {
+    "test": "cli-default-account-refused",
+    "status": "passed",
+    "durationMs": 743,
+    "screenshots": [
+      "artifacts/phase-9/cli-default-account-refused--refused.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/cli-default-account-refused.json"
+    ]
+  },
+  {
+    "test": "accounts-default-seeded",
+    "status": "passed",
+    "durationMs": 1307,
+    "screenshots": [
+      "artifacts/phase-9/accounts-default-seeded--booted.png",
+      "artifacts/phase-9/accounts-default-seeded--settings-default.png",
+      "artifacts/phase-9/accounts-default-seeded--thread-chip.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/accounts-default-seeded.json"
+    ]
+  },
+  {
+    "test": "accounts-create-share-setup",
+    "status": "passed",
+    "durationMs": 709,
+    "screenshots": [
+      "artifacts/phase-9/accounts-create-share-setup--created.png",
+      "artifacts/phase-9/accounts-create-share-setup--settings-links.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/accounts-create-share-setup.json"
+    ]
+  },
+  {
+    "test": "accounts-relink",
+    "status": "passed",
+    "durationMs": 761,
+    "screenshots": [
+      "artifacts/phase-9/accounts-relink--replaced.png",
+      "artifacts/phase-9/accounts-relink--relinked.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/accounts-relink.json"
+    ]
+  },
+  {
+    "test": "accounts-composer-lock",
+    "status": "passed",
+    "durationMs": 1002,
+    "screenshots": [
+      "artifacts/phase-9/accounts-composer-lock--picker-open.png",
+      "artifacts/phase-9/accounts-composer-lock--locked.png",
+      "artifacts/phase-9/accounts-composer-lock--new-default.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/accounts-composer-lock.json"
+    ]
+  },
+  {
+    "test": "accounts-login-required-no-fallback",
+    "status": "passed",
+    "durationMs": 2622,
+    "screenshots": [
+      "artifacts/phase-9/accounts-login-required-no-fallback--card.png",
+      "artifacts/phase-9/accounts-login-required-no-fallback--terminal-opened.png",
+      "artifacts/phase-9/accounts-login-required-no-fallback--status.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/accounts-login-required-no-fallback.json"
+    ]
+  },
+  {
+    "test": "accounts-live-second-account-flow",
+    "status": "passed",
+    "durationMs": 783,
+    "screenshots": [
+      "artifacts/phase-9/accounts-live-second-account-flow--login-required.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/accounts-live-second-account-flow.json"
+    ]
+  },
+  {
+    "test": "accounts-login-terminal",
+    "status": "passed",
+    "durationMs": 929,
+    "screenshots": [
+      "artifacts/phase-9/accounts-login-terminal--terminal.png",
+      "artifacts/phase-9/accounts-login-terminal--logged-in.png",
+      "artifacts/phase-9/accounts-login-terminal--needs-login.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/accounts-login-terminal.json"
+    ]
+  },
+  {
+    "test": "accounts-remove",
+    "status": "passed",
+    "durationMs": 893,
+    "screenshots": [
+      "artifacts/phase-9/accounts-remove--history-kept.png",
+      "artifacts/phase-9/accounts-remove--send-fails.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/accounts-remove.json"
+    ]
+  },
+  {
+    "test": "accounts-credential-warning",
+    "status": "passed",
+    "durationMs": 822,
+    "screenshots": [
+      "artifacts/phase-9/accounts-credential-warning--chip.png",
+      "artifacts/phase-9/accounts-credential-warning--settings-warning.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/accounts-credential-warning.json"
+    ]
+  },
+  {
+    "test": "accounts-rpc-limits",
+    "status": "passed",
+    "durationMs": 6448,
+    "screenshots": [
+      "artifacts/phase-9/accounts-rpc-limits--refusals.png",
+      "artifacts/phase-9/accounts-rpc-limits--other-kind.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/accounts-rpc-limits.json"
+    ]
+  },
+  {
+    "test": "accounts-config-dir-rules",
+    "status": "passed",
+    "durationMs": 631,
+    "screenshots": [
+      "artifacts/phase-9/accounts-config-dir-rules--rules.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/accounts-config-dir-rules.json"
+    ]
+  },
+  {
+    "test": "sandbox-options-auto-root",
+    "status": "passed",
+    "durationMs": 1964,
+    "screenshots": [
+      "artifacts/phase-9/sandbox-options-auto-root--echoed.png",
+      "artifacts/phase-9/sandbox-options-auto-root--turns-done.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/sandbox-options-auto-root.json"
+    ]
+  },
+  {
+    "test": "sandbox-options-worktree",
+    "status": "passed",
+    "durationMs": 5871,
+    "screenshots": [
+      "artifacts/phase-9/sandbox-options-worktree--card-echoed.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/sandbox-options-worktree.json"
+    ]
+  },
+  {
+    "test": "sandbox-options-ask-mode",
+    "status": "passed",
+    "durationMs": 1745,
+    "screenshots": [
+      "artifacts/phase-9/sandbox-options-ask-mode--approval-prompts.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/sandbox-options-ask-mode.json"
+    ]
+  },
+  {
+    "test": "sandbox-toggle-off-warns",
+    "status": "passed",
+    "durationMs": 6316,
+    "screenshots": [
+      "artifacts/phase-9/sandbox-toggle-off-warns--confirm.png",
+      "artifacts/phase-9/sandbox-toggle-off-warns--red-chip.png",
+      "artifacts/phase-9/sandbox-toggle-off-warns--after-relaunch.png",
+      "artifacts/phase-9/sandbox-toggle-off-warns--back-on.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/sandbox-toggle-off-warns.json"
+    ]
+  },
+  {
+    "test": "sandbox-extra-paths-validation",
+    "status": "passed",
+    "durationMs": 1355,
+    "screenshots": [
+      "artifacts/phase-9/sandbox-extra-paths-validation--refused-root.png",
+      "artifacts/phase-9/sandbox-extra-paths-validation--refused-home.png",
+      "artifacts/phase-9/sandbox-extra-paths-validation--refused-claude-dir.png",
+      "artifacts/phase-9/sandbox-extra-paths-validation--refused-account-dir.png",
+      "artifacts/phase-9/sandbox-extra-paths-validation--valid-added.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/sandbox-extra-paths-validation.json"
+    ]
+  },
+  {
+    "test": "sandbox-unavailable-visible",
+    "status": "passed",
+    "durationMs": 741,
+    "screenshots": [
+      "artifacts/phase-9/sandbox-unavailable-visible--failed.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/sandbox-unavailable-visible.json"
+    ]
+  },
+  {
+    "test": "sandbox-invalid-entry-at-turn-time",
+    "status": "passed",
+    "durationMs": 2982,
+    "screenshots": [
+      "artifacts/phase-9/sandbox-invalid-entry-at-turn-time--failed.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/sandbox-invalid-entry-at-turn-time.json"
+    ]
+  },
+  {
+    "test": "sandbox-symlink-swap",
+    "status": "passed",
+    "durationMs": 829,
+    "screenshots": [
+      "artifacts/phase-9/sandbox-symlink-swap--refused.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/sandbox-symlink-swap.json"
+    ]
+  },
+  {
+    "test": "notify-approval-background",
+    "status": "passed",
+    "durationMs": 2629,
+    "screenshots": [
+      "artifacts/phase-9/notify-approval-background--approval.png",
+      "artifacts/phase-9/notify-approval-background--approved.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/notify-approval-background.json"
+    ]
+  },
+  {
+    "test": "notify-approval-by-toolcall",
+    "status": "passed",
+    "durationMs": 2724,
+    "screenshots": [
+      "artifacts/phase-9/notify-approval-by-toolcall--second-open.png",
+      "artifacts/phase-9/notify-approval-by-toolcall--both-answered.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/notify-approval-by-toolcall.json"
+    ]
+  },
+  {
+    "test": "notify-turn-end-visibility",
+    "status": "passed",
+    "durationMs": 28199,
+    "screenshots": [
+      "artifacts/phase-9/notify-turn-end-visibility--focused-visible.png",
+      "artifacts/phase-9/notify-turn-end-visibility--focused-hidden-tab.png",
+      "artifacts/phase-9/notify-turn-end-visibility--background-only-hidden-tab.png",
+      "artifacts/phase-9/notify-turn-end-visibility--unfocused.png",
+      "artifacts/phase-9/notify-turn-end-visibility--interrupted.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/notify-turn-end-visibility.json"
+    ]
+  },
+  {
+    "test": "notify-click-focuses-thread",
+    "status": "passed",
+    "durationMs": 13226,
+    "screenshots": [
+      "artifacts/phase-9/notify-click-focuses-thread--chat-focused.png",
+      "artifacts/phase-9/notify-click-focuses-thread--card-chat-beside-board.png",
+      "artifacts/phase-9/notify-click-focuses-thread--after-respawn-click.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/notify-click-focuses-thread.json"
+    ]
+  },
+  {
+    "test": "notify-settings-per-kind",
+    "status": "passed",
+    "durationMs": 49869,
+    "screenshots": [
+      "artifacts/phase-9/notify-settings-per-kind--approval-off.png",
+      "artifacts/phase-9/notify-settings-per-kind--turnCompleted-off.png",
+      "artifacts/phase-9/notify-settings-per-kind--turnFailed-off.png",
+      "artifacts/phase-9/notify-settings-per-kind--master-off.png",
+      "artifacts/phase-9/notify-settings-per-kind--test-notification.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/notify-settings-per-kind.json"
+    ]
+  },
+  {
+    "test": "notify-privacy",
+    "status": "passed",
+    "durationMs": 2527,
+    "screenshots": [
+      "artifacts/phase-9/notify-privacy--turn.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/notify-privacy.json"
+    ]
+  },
+  {
+    "test": "notify-burst-4-chats",
+    "status": "passed",
+    "durationMs": 38360,
+    "screenshots": [
+      "artifacts/phase-9/notify-burst-4-chats--burst.png",
+      "artifacts/phase-9/notify-burst-4-chats--variant-summary.png",
+      "artifacts/phase-9/notify-burst-4-chats--closed-all.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/notify-burst-4-chats.json"
+    ]
+  },
+  {
+    "test": "notify-latency",
+    "status": "passed",
+    "durationMs": 53465,
+    "screenshots": [
+      "artifacts/phase-9/notify-latency--done.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/notify-latency.json"
+    ]
+  },
+  {
+    "test": "presence-idle",
+    "status": "passed",
+    "durationMs": 7109,
+    "screenshots": [
+      "artifacts/phase-9/presence-idle--idle.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/presence-idle.json"
+    ]
+  },
+  {
+    "test": "card-account-field",
+    "status": "passed",
+    "durationMs": 12936,
+    "screenshots": [
+      "artifacts/phase-9/card-account-field--locked.png",
+      "artifacts/phase-9/card-account-field--needs-login-badge.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/card-account-field.json"
+    ]
+  },
+  {
+    "test": "usage-per-account",
+    "status": "passed",
+    "durationMs": 1015,
+    "screenshots": [
+      "artifacts/phase-9/usage-per-account--all-accounts.png",
+      "artifacts/phase-9/usage-per-account--filtered-b.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/usage-per-account.json"
+    ]
+  },
+  {
+    "test": "usage-migration-backfill",
+    "status": "passed",
+    "durationMs": 3525,
+    "screenshots": [
+      "artifacts/phase-9/usage-migration-backfill--migrated.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/usage-migration-backfill.json"
+    ]
+  },
+  {
+    "test": "perf-usage-10k-accounts",
+    "status": "passed",
+    "durationMs": 3163,
+    "screenshots": [
+      "artifacts/phase-9/perf-usage-10k-accounts--panel.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/perf-usage-10k-accounts.json"
+    ]
+  },
+  {
+    "test": "settings-open-close-20",
+    "status": "passed",
+    "durationMs": 2281,
+    "screenshots": [
+      "artifacts/phase-9/settings-open-close-20--open.png",
+      "artifacts/phase-9/settings-open-close-20--after-cycles.png"
+    ],
+    "evidence": [
+      "artifacts/phase-9/settings-open-close-20.json"
+    ]
+  }
+]

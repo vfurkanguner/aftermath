@@ -1,0 +1,59 @@
+{
+  "configDir": "<scratch>/data/accounts/acc-3f7bcfc1-f816-48b3-9ea8-2f9ac9c9b79f/config",
+  "mode": "0700",
+  "links": {
+    "CLAUDE.md": {
+      "symlink": true,
+      "target": "<scratch>/home/.claude/CLAUDE.md"
+    },
+    "settings.json": {
+      "symlink": true,
+      "target": "<scratch>/home/.claude/settings.json"
+    },
+    "agents": {
+      "symlink": true,
+      "target": "<scratch>/home/.claude/agents"
+    },
+    "commands": {
+      "symlink": true,
+      "target": "<scratch>/home/.claude/commands"
+    },
+    "skills": {
+      "symlink": true,
+      "target": "<scratch>/home/.claude/skills"
+    }
+  },
+  "absent": [
+    "hooks",
+    "output-styles",
+    "plugins"
+  ],
+  "neverLinkedPresent": [],
+  "linkStates": {
+    "CLAUDE.md": "linked",
+    "settings.json": "linked",
+    "agents": "linked",
+    "commands": "linked",
+    "skills": "linked",
+    "hooks": "absent",
+    "output-styles": "absent",
+    "plugins": "absent"
+  },
+  "canaries": [
+    {
+      "rel": ".claude/.credentials.json",
+      "untouched": true,
+      "mode": "000"
+    },
+    {
+      "rel": ".claude/.claude.json",
+      "untouched": true,
+      "mode": "000"
+    },
+    {
+      "rel": ".claude.json",
+      "untouched": true,
+      "mode": "000"
+    }
+  ]
+}

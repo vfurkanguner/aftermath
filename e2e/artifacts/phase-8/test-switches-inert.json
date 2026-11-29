@@ -31,6 +31,14 @@
   ],
   "testClaudeApiLogged": false,
   "accountCliStandInRan": false,
-  "accountCliCheck": "skipped: account RPCs not wired yet (phase 9 T5)",
-  "keychainLookups": []
+  "accountCliCheck": "checked",
+  "keychainLookups": [
+    "find-generic-password:<hashed item>",
+    "find-generic-password:<hashed item>"
+  ],
+  "searchDelayIgnored": {
+    "ok": true,
+    "underMs": 1000,
+    "fast": true
+  }
 }

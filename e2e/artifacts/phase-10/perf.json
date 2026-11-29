@@ -1,0 +1,561 @@
+{
+  "perf-spotlight-10k": {
+    "recordedAt": "2026-11-29T07:52:26.049Z",
+    "metrics": {
+      "FILE_INDEX_REFRESH_MAX_MS": {
+        "value": 53.55766700000095,
+        "budget": 400,
+        "ok": true,
+        "hard": false
+      },
+      "SPOTLIGHT_TYPING_P95_MS": {
+        "value": 7.999999990465585,
+        "budget": 16,
+        "ok": true,
+        "hard": true
+      },
+      "SPOTLIGHT_KEY_TO_RESULTS_P95_MS": {
+        "value": 84.78499990820745,
+        "budget": 150,
+        "ok": true,
+        "hard": false
+      },
+      "SEARCH_SERVER_QUERY_P95_MS": {
+        "value": 14.691424349997032,
+        "budget": 30,
+        "ok": true,
+        "hard": false
+      }
+    },
+    "measured": {
+      "paths": 20000,
+      "rounds": [
+        {
+          "typingP95": 7.9649999368204565,
+          "keyToResultsP95": 84.78499990820745,
+          "tookP95": 14.691424349997032,
+          "samples": 40
+        },
+        {
+          "typingP95": 8.159999971388602,
+          "keyToResultsP95": 82.29999990701398,
+          "tookP95": 13.96762079999753,
+          "samples": 40
+        },
+        {
+          "typingP95": 7.999999990465585,
+          "keyToResultsP95": 87.31999997376843,
+          "tookP95": 15.241837500013206,
+          "samples": 40
+        }
+      ],
+      "diagMaxMs": 103.65795800000001,
+      "queries": 40,
+      "cumulativeCounterP95Ms": 20.396458000002895
+    }
+  },
+  "search-backfill-10k": {
+    "recordedAt": "2026-11-29T07:52:35.295Z",
+    "metrics": {
+      "SEARCH_MIGRATION_10K_MAX_MS": {
+        "value": 21,
+        "budget": 1500,
+        "ok": true,
+        "hard": false
+      },
+      "SEARCH_INDEX_CHUNK_P95_MS": {
+        "value": 7.309000000000026,
+        "budget": 25,
+        "ok": true,
+        "hard": false
+      }
+    },
+    "measured": {
+      "rounds": [
+        {
+          "migrationMs": 22,
+          "upgradeBootMs": 243,
+          "migratedBootMs": 221,
+          "chunkP95Ms": 7.585958000000005,
+          "chunks": 313
+        },
+        {
+          "migrationMs": 3,
+          "upgradeBootMs": 227,
+          "migratedBootMs": 224,
+          "chunkP95Ms": 7.309000000000026,
+          "chunks": 313
+        },
+        {
+          "migrationMs": 21,
+          "upgradeBootMs": 236,
+          "migratedBootMs": 215,
+          "chunkP95Ms": 7.228041999999959,
+          "chunks": 313
+        }
+      ],
+      "method": "boot with the migration minus the next boot of the same copy"
+    }
+  },
+  "search-freshness": {
+    "recordedAt": "2026-11-29T07:52:39.785Z",
+    "metrics": {
+      "SEARCH_FRESHNESS_P95_MS": {
+        "value": 46,
+        "budget": 500,
+        "ok": true,
+        "hard": false
+      }
+    },
+    "measured": {
+      "turns": 20,
+      "medianMs": 40
+    }
+  },
+  "spotlight-open-close-50": {
+    "recordedAt": "2026-11-29T07:52:54.341Z",
+    "metrics": {
+      "SPOTLIGHT_OPEN_MS": {
+        "value": 12.600000023841858,
+        "budget": 100,
+        "ok": true,
+        "hard": false
+      },
+      "SPOTLIGHT_FIRST_KEY_LOST": {
+        "value": 0,
+        "budget": 0,
+        "ok": true,
+        "hard": true
+      },
+      "LEAK_LISTENERS_SLACK": {
+        "value": 0,
+        "budget": 10,
+        "ok": true,
+        "hard": true
+      },
+      "LEAK_NODES_SLACK": {
+        "value": 0,
+        "budget": 500,
+        "ok": true,
+        "hard": true
+      },
+      "LEAK_HEAP_SLACK_BYTES": {
+        "value": 214712,
+        "budget": 4194304,
+        "ok": true,
+        "hard": true
+      },
+      "spotlight.inflight": {
+        "value": 0,
+        "budget": 0,
+        "ok": true,
+        "hard": true
+      },
+      "spotlight.subscriptions": {
+        "value": 0,
+        "budget": 0,
+        "ok": true,
+        "hard": true
+      }
+    },
+    "measured": {
+      "samples": 5,
+      "roundsNotExact": 0,
+      "baseline": 0
+    }
+  },
+  "rich-thread-open-close-20": {
+    "recordedAt": "2026-11-29T07:53:13.347Z",
+    "metrics": {
+      "LEAK_LISTENERS_SLACK": {
+        "value": 0,
+        "budget": 10,
+        "ok": true,
+        "hard": true
+      },
+      "LEAK_NODES_SLACK": {
+        "value": 0,
+        "budget": 500,
+        "ok": true,
+        "hard": true
+      },
+      "LEAK_HEAP_SLACK_BYTES": {
+        "value": 566404,
+        "budget": 4194304,
+        "ok": true,
+        "hard": true
+      },
+      "MERMAID_ORPHAN_NODES": {
+        "value": 0,
+        "budget": 0,
+        "ok": true,
+        "hard": true
+      }
+    },
+    "measured": {
+      "baseline": {
+        "children": 0,
+        "mermaid": 0
+      },
+      "after": {
+        "children": 0,
+        "mermaid": 0
+      }
+    }
+  },
+  "perf-rich-thread": {
+    "recordedAt": "2026-11-29T07:53:18.533Z",
+    "metrics": {
+      "RICH_THREAD_OPEN_MS": {
+        "value": 123.20000004768372,
+        "budget": 800,
+        "ok": true,
+        "hard": false
+      },
+      "MERMAID_RENDER_P95_MS": {
+        "value": 191.5,
+        "budget": null,
+        "ok": true,
+        "hard": false,
+        "informational": true
+      }
+    },
+    "measured": {
+      "rounds": [
+        197.80000007152557,
+        61.699999928474426,
+        123.20000004768372
+      ],
+      "samples": 1
+    }
+  },
+  "perf-rich-four-streams": {
+    "recordedAt": "2026-11-29T07:53:27.210Z",
+    "metrics": {
+      "RICH_FOUR_STREAMS_LONG_TASKS50": {
+        "value": 0,
+        "budget": 0,
+        "ok": true,
+        "hard": false
+      }
+    },
+    "measured": {
+      "rounds": [
+        1,
+        0,
+        0
+      ]
+    }
+  },
+  "motion-frames": {
+    "recordedAt": "2026-11-29T07:53:56.282Z",
+    "metrics": {
+      "TRANSITION_DROPPED_FRAME_PCT": {
+        "value": 0,
+        "budget": 5,
+        "ok": true,
+        "hard": false
+      },
+      "TRANSITION_LONG_TASKS50": {
+        "value": 0,
+        "budget": 0,
+        "ok": true,
+        "hard": false
+      }
+    },
+    "measured": {
+      "windows": [
+        {
+          "droppedPct": 0.8874783898921924,
+          "longTasks50": 1,
+          "frames": 1112
+        },
+        {
+          "droppedPct": 0,
+          "longTasks50": 0,
+          "frames": 1124
+        },
+        {
+          "droppedPct": 0,
+          "longTasks50": 0,
+          "frames": 1146
+        }
+      ]
+    }
+  },
+  "perf-turn-rail-500": {
+    "recordedAt": "2026-11-29T07:54:24.527Z",
+    "metrics": {
+      "TURN_RAIL_MOUNT_MS": {
+        "value": 9.800000071525574,
+        "budget": 16,
+        "ok": true,
+        "hard": false
+      },
+      "TURN_RAIL_SCROLL_TICK_RENDERS": {
+        "value": 0,
+        "budget": 0,
+        "ok": true,
+        "hard": true
+      },
+      "TURN_RAIL_SCROLL_DROPPED_FRAME_PCT": {
+        "value": 0,
+        "budget": 5,
+        "ok": true,
+        "hard": false
+      },
+      "TURN_RAIL_HOVER_PREVIEW_MS": {
+        "value": 13.499999988079253,
+        "budget": 50,
+        "ok": true,
+        "hard": false
+      },
+      "TURN_RAIL_CLICK_REVEAL_MS": {
+        "value": 19.399999976158142,
+        "budget": 300,
+        "ok": true,
+        "hard": false
+      }
+    },
+    "measured": {
+      "samples": 10,
+      "rounds": [
+        20.5,
+        22.100000023841858,
+        11.299999952316284,
+        15,
+        19.399999976158142
+      ]
+    }
+  },
+  "turn-rail-open-close-20": {
+    "recordedAt": "2026-11-29T07:54:53.962Z",
+    "metrics": {
+      "LEAK_LISTENERS_SLACK": {
+        "value": 0,
+        "budget": 10,
+        "ok": true,
+        "hard": true
+      },
+      "LEAK_NODES_SLACK": {
+        "value": 0,
+        "budget": 500,
+        "ok": true,
+        "hard": true
+      },
+      "LEAK_HEAP_SLACK_BYTES": {
+        "value": 466260,
+        "budget": 4194304,
+        "ok": true,
+        "hard": true
+      },
+      "turnRail.subscriptions": {
+        "value": 0,
+        "budget": 0,
+        "ok": true,
+        "hard": true
+      },
+      "turnRail.observers": {
+        "value": 0,
+        "budget": 0,
+        "ok": true,
+        "hard": true
+      }
+    },
+    "measured": {
+      "baseline": 0
+    }
+  },
+  "perf-mcp-share": {
+    "recordedAt": "2026-11-29T07:54:57.568Z",
+    "metrics": {
+      "MCP_SHARE_RESOLVE_WARM_P95_MS": {
+        "value": 0.06016599999998107,
+        "budget": 2,
+        "ok": true,
+        "hard": false
+      },
+      "MCP_SHARE_PARSE_MS": {
+        "value": 6.88108299999999,
+        "budget": 120,
+        "ok": true,
+        "hard": false
+      }
+    },
+    "measured": {
+      "turns": 20,
+      "samples": 21,
+      "fileBytes": 8388608,
+      "servers": 40,
+      "rounds": [
+        6.137083999999959,
+        7.012666000000024,
+        6.88108299999999
+      ],
+      "note": "resolveMs.maxMs of a fresh server after its first resolve of the big file"
+    }
+  },
+  "perf-worktree-chat": {
+    "recordedAt": "2026-11-29T07:55:01.819Z",
+    "metrics": {
+      "WORKTREE_CHAT_FIRST_TURN_MS": {
+        "value": 438,
+        "budget": 2000,
+        "ok": true,
+        "hard": false
+      }
+    },
+    "measured": {
+      "rounds": [
+        438,
+        454,
+        431
+      ],
+      "files": 2000
+    }
+  },
+  "markdown-mermaid": {
+    "recordedAt": "2026-11-29T07:55:12.354Z",
+    "metrics": {
+      "MERMAID_RENDERS_WHILE_STREAMING": {
+        "value": 0,
+        "budget": 0,
+        "ok": true,
+        "hard": true
+      }
+    },
+    "measured": {
+      "renders": 2
+    }
+  },
+  "markdown-lazy-chunks": {
+    "recordedAt": "2026-11-29T07:55:28.256Z",
+    "metrics": {
+      "LAZY_CHUNKS_AT_BOOT": {
+        "value": 0,
+        "budget": 0,
+        "ok": true,
+        "hard": true
+      }
+    },
+    "measured": {
+      "bootAssets": 10,
+      "otherLazyAssets": 1
+    }
+  },
+  "motion-reduced": {
+    "recordedAt": "2026-11-29T07:56:41.244Z",
+    "metrics": {
+      "REDUCED_MOTION_ANIMATIONS": {
+        "value": 0,
+        "budget": 0,
+        "ok": true,
+        "hard": true
+      }
+    },
+    "measured": {
+      "started": []
+    }
+  },
+  "motion-idle": {
+    "recordedAt": "2026-11-29T07:56:51.995Z",
+    "metrics": {
+      "ANIMATIONS_RUNNING_IDLE": {
+        "value": 0,
+        "budget": 0,
+        "ok": true,
+        "hard": true
+      },
+      "SEARCH_IDLE_FRAMES": {
+        "value": 0,
+        "budget": 0,
+        "ok": true,
+        "hard": true
+      }
+    },
+    "measured": {
+      "names": []
+    }
+  },
+  "motion-history-no-enter": {
+    "recordedAt": "2026-11-29T07:56:57.557Z",
+    "metrics": {
+      "HISTORY_ENTER_ANIMATIONS": {
+        "value": 0,
+        "budget": 0,
+        "ok": true,
+        "hard": true
+      }
+    },
+    "measured": {
+      "enterClassAdds": 0
+    }
+  },
+  "turn-rail-reduced-motion": {
+    "recordedAt": "2026-11-29T07:57:25.140Z",
+    "metrics": {
+      "REDUCED_MOTION_ANIMATIONS": {
+        "value": 0,
+        "budget": 0,
+        "ok": true,
+        "hard": true
+      }
+    },
+    "measured": {
+      "started": []
+    }
+  },
+  "mcp-share-default-untouched": {
+    "recordedAt": "2026-11-29T07:57:34.544Z",
+    "metrics": {
+      "MCP_SHARE_DEFAULT_READS": {
+        "value": 0,
+        "budget": 0,
+        "ok": true,
+        "hard": true
+      }
+    },
+    "measured": {
+      "turns": 10
+    }
+  },
+  "mcp-share-no-leak": {
+    "recordedAt": "2026-11-29T07:57:36.696Z",
+    "metrics": {
+      "MCP_SECRET_CANARY_HITS": {
+        "value": 0,
+        "budget": 0,
+        "ok": true,
+        "hard": true
+      }
+    },
+    "measured": {
+      "sources": {
+        "failureMessage": 0,
+        "serverLogScripted": 0,
+        "serverLogCli": 0,
+        "diagnostics": 0,
+        "db": 0,
+        "artifacts": 0
+      }
+    }
+  },
+  "worktree-chat-root-unchanged": {
+    "recordedAt": "2026-11-29T07:58:10.942Z",
+    "metrics": {
+      "ROOT_CHAT_WORKTREE_CALLS": {
+        "value": 0,
+        "budget": 0,
+        "ok": true,
+        "hard": true
+      }
+    },
+    "measured": {
+      "chats": 10,
+      "creates": 0,
+      "engineGitCalls": 0,
+      "rows": 0,
+      "gitWorktreeListDelta": 0
+    }
+  }
+}

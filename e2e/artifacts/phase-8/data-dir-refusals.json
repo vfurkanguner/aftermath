@@ -1,5 +1,5 @@
 {
-  "newestKnownMigration": 9,
+  "newestKnownMigration": 12,
   "cases": [
     {
       "case": "unmarked",
@@ -28,13 +28,13 @@
     {
       "case": "schema-newer",
       "marker": "packaged",
-      "seededMigrationTop": 10,
+      "seededMigrationTop": 13,
       "title": "Server failed to start",
       "messagePrefix": "schema-newer",
       "messageStartsWithPrefix": true,
       "hidden": true,
-      "dbSha256Before": "128a72fc5f1bfabdc90badad420ab6debef9574be46771287649187bcf058a63",
-      "dbSha256After": "128a72fc5f1bfabdc90badad420ab6debef9574be46771287649187bcf058a63",
+      "dbSha256Before": "344f2a83d10e8591a8d8ec8864cabd9d4781325b9d12339e5bc1a6511c284ce5",
+      "dbSha256After": "344f2a83d10e8591a8d8ec8864cabd9d4781325b9d12339e5bc1a6511c284ce5",
       "dbUnchanged": true
     }
   ]

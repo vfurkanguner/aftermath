@@ -6,9 +6,9 @@
   "timings": {
     "heldAtMs": 146,
     "bannerShownMs": 147,
-    "releasedAtMs": 8162,
-    "bannerGoneMs": 8242,
-    "regrantedMs": 8246
+    "releasedAtMs": 8154,
+    "bannerGoneMs": 8230,
+    "regrantedMs": 8233
   },
   "samples": {
     "samples": 13,

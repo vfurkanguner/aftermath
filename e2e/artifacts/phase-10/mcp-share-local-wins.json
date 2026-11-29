@@ -1,0 +1,11 @@
+{
+  "echoNames": [
+    "beta"
+  ],
+  "settingsCount": 1,
+  "fakeApiTurn": "turn-completed",
+  "mcpTools": [
+    "mcp__alpha__own_ping",
+    "mcp__beta__beta_ping"
+  ]
+}

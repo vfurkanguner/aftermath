@@ -1,0 +1,9 @@
+{
+  "ranOnB": true,
+  "cardAccountDisabled": true,
+  "failedCardColumn": "in_progress",
+  "failedRuns": 1,
+  "queuedBCardStarted": false,
+  "agentCallsOnB": 2,
+  "agentCallsOnDefault": 0
+}

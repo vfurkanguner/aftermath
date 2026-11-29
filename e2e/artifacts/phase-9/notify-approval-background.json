@@ -1,0 +1,6 @@
+{
+  "notifications": 1,
+  "title": "Needs approval",
+  "bodyIsTitleAndProject": true,
+  "closedAfterApproval": true
+}

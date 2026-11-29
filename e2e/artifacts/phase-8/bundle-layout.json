@@ -4,7 +4,7 @@
   "headIsTheRunsAcceptedHead": true,
   "stampDirty": false,
   "stampEqualsStage": true,
-  "asarEntries": 4269,
+  "asarEntries": 4384,
   "sdkPlatformPackages": [
     "claude-agent-sdk-darwin-arm64"
   ],
@@ -13,5 +13,5 @@
   ],
   "nodePtyForeignPrebuilds": 0,
   "reactVirtualUnderServer": 0,
-  "APP_SIZE_BYTES": 686256128
+  "APP_SIZE_BYTES": 692314112
 }
