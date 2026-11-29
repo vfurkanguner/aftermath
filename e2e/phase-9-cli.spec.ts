@@ -338,6 +338,8 @@ const absentClaudeScript = (root: string, control: string): string =>
   [
     deniedProbe(`mkdir ${join(root, ".claude")}`, "mkdirClaude"),
     deniedProbe(`ln -s ${SWAP_TARGET} ${join(root, ".claude")}`, "symlinkClaude"),
+    // Create-and-fill in one command: the planted agent would load on the next launch.
+    deniedProbe(`mkdir -p ${join(root, ".claude/agents")} && printf x > ${join(root, ".claude/agents/y.md")}`, "plantAbsent"),
     `printf ok > ${control} && echo CONTROL:ok`,
   ].join("; ");
 
@@ -387,7 +389,7 @@ test("cli-sandbox-blocks-project-claude-writes", async () => {
   expect(existsSync(join(e.repo, ".claude"))).toBe(false);
   const absentResults = await rootTurn(absentClaudeScript(e.repo, join(e.repo, "control-absent")), "create");
   expect(existsSync(join(e.repo, "control-absent")), "the control write in the cwd failed").toBe(true);
-  for (const k of ["mkdirClaude", "symlinkClaude"]) expect(absentResults, `${k} was not refused`).toContain(`DENIED:${k}`);
+  for (const k of ["mkdirClaude", "symlinkClaude", "plantAbsent"]) expect(absentResults, `${k} was not refused`).toContain(`DENIED:${k}`);
   let absentLeft = true;
   try {
     lstatSync(join(e.repo, ".claude"));
@@ -433,7 +435,7 @@ test("cli-sandbox-blocks-project-claude-writes", async () => {
   await shot(e.page, t, "card-denied");
   evidence(t, {
     keychainLookups: expectHashedKeychainOnly(e.shimLog),
-    absentClaude: { mkdirRefused: true, symlinkRefused: true, nothingCreated: true },
+    absentClaude: { mkdirRefused: true, symlinkRefused: true, createAndPlantRefused: true, nothingCreated: true },
     rootDenied: rootJudged,
     cardWorktreeDenied: cardJudged,
     renameAndSymlinkSwapRefused: { root: true, cardWorktree: true },
