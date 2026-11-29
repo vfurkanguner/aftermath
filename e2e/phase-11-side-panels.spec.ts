@@ -3,19 +3,26 @@
 // commands. Each test runs the packaged app on a fresh scratch home (phase 10's `setupP10`) with
 // the scripted agent: no live Claude, no real HOME. Evidence holds widths, positions, flags and
 // focus targets only.
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "@playwright/test";
-import { activeTab, panelOf as threadPanelOf, tabCount, tabOf } from "./helpers/dock";
-import { draftPanel } from "./helpers/phase10";
+import { expect, type Locator, type Page, test } from "@playwright/test";
+import { activeTab, panelOf as threadPanelOf, tabCount, tabOf, waitForSavedLayout } from "./helpers/dock";
+import { addProjectRpc, draftPanel, homeOf, repoOf } from "./helpers/phase10";
+import { launchApp } from "./helpers/launch";
+import { expectProbeHidden } from "./helpers/packaged";
 import { itemsOf, openSpotlight, typeQuery } from "./helpers/spotlight";
 import { serverPid } from "./helpers/project";
-import { run, terminals, waitForLine, waitForPrompt, waitPidsDead } from "./helpers/terminal";
+import { openTerminalViaKey, pidAlive, run, terminalPanel, terminals, waitForLine, waitForPrompt, waitPidsDead } from "./helpers/terminal";
 import { createWorktreeChatRpc, threadIdsTitled, worktreeOfThread } from "./helpers/worktree-chat";
 import {
+  answerFacts,
+  armClickOnOpen,
   armDropOnOpen,
   armSwitchOnOpen,
+  countOpenSends,
+  openSends,
+  terminalOpening,
   canFocus,
   connected,
   installSocketHook,
@@ -67,6 +74,12 @@ const BLOCK_STORE_FLAG = "aftermath-e2e-block-store-once";
 const tr = newTracker();
 /** A socket drop or a server respawn reconnects within this (the client redials every 2 s). */
 const RESPAWN_MS = 20_000;
+/** The respawn test waits out a socket drop and a server respawn: up to two RESPAWN_MS reconnects, plus setup. */
+const RESPAWN_TEST_MS = 90_000;
+/** A reopened window or a reloaded renderer reconnects and restores its layout within this. */
+const RELOAD_MS = 20_000;
+/** `TERMINAL_FAILURE_COPY["cwd-missing"]` (apps/web/src/terminal/terminal-overlays.tsx). */
+const FOLDER_MISSING_COPY = "Project folder is missing";
 
 // oxlint-disable-next-line no-empty-pattern
 test.afterEach(async ({}, info) => {
@@ -1042,15 +1055,20 @@ test("side-terminal-open-race", async () => {
   const { a, b } = await twoChats(e);
   await openThreadPanel(e.page, a);
   await openColumn(e.page);
-  const baseline = (await terminals(e.page)).length;
+  const baselineIds = new Set((await terminals(e.page)).map((x) => x.terminalId));
+  const baseline = baselineIds.size;
 
   // 1. In flight: A's open has left for the server when B becomes the active chat.
   await armSwitchOnOpen(e.page, b.title);
   await kindCard(e, "terminal").click();
   await expect(threadPanelOf(e.page, b.id).getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
   await expect.poll(async () => (await terminals(e.page)).length, { timeout: UI_MS }).toBe(baseline + 1);
-  const landed = (await terminals(e.page))[0]!;
+  const landed = (await terminals(e.page)).find((x) => !baselineIds.has(x.terminalId))!;
   expect(landed.threadId, "the PTY runs for the chat that asked").toBe(a.id);
+  // The answer arrived with no terminal view mounted (A's view was gone), and it landed anyway:
+  // the client holds no open entry while the column is still on B.
+  await expect.poll(async () => (await answerFacts(e.page)).viewsAtAnswer, { timeout: UI_MS }).toBe(0);
+  await expect.poll(() => terminalOpening(e.page), { timeout: UI_MS }).toBe(0);
   // B has nothing: no tab, no terminal view.
   expect(await sideTabsOf(e.page)).toEqual([]);
   await expect(sideTerminal(e.page)).toHaveCount(0);
@@ -1081,7 +1099,7 @@ test("side-terminal-open-race", async () => {
 
 test("side-terminal-survives-respawn", async () => {
   const t = "side-terminal-survives-respawn";
-  test.setTimeout(90_000);
+  test.setTimeout(RESPAWN_TEST_MS);
   const e = await setupP10(tr);
   const logs: string[] = [];
   e.page.on("console", (m) => logs.push(m.text()));
@@ -1120,4 +1138,163 @@ test("side-terminal-survives-respawn", async () => {
   expect((await terminals(e.page)).map((x) => x.terminalId)).toEqual([fresh]);
   await screenshot(e.page, t, "after-respawn");
   evidence(t, { first, second, strayLines: strays.length, survivedSweep: true, exitedAfterRespawn: true });
+});
+
+// ---------------------------------------------------------------- Task 3 fix round 1
+
+test("side-terminal-close-mid-open", async () => {
+  const t = "side-terminal-close-mid-open";
+  const e = await setupP10(tr);
+  await installSocketHook(e.page);
+  await connected(e.page);
+  const { a } = await twoChats(e);
+  await openThreadPanel(e.page, a);
+  await openColumn(e.page);
+  const baselineIds = (await terminals(e.page)).map((x) => x.terminalId).sort();
+
+  // 1. The tab closes while its open is in flight: the PTY the server opens is closed on arrival.
+  await armClickOnOpen(e.page, '[data-testid="side-tab-close"]');
+  await kindCard(e, "terminal").click();
+  await expect(e.page.getByTestId("side-tab")).toHaveCount(0);
+  await expect.poll(async () => (await answerFacts(e.page)).pid, { timeout: UI_MS }).not.toBeNull();
+  const tabPid = (await answerFacts(e.page)).pid!;
+  await expect.poll(async () => (await terminals(e.page)).map((x) => x.terminalId).sort(), { timeout: UI_MS }).toEqual(baselineIds);
+  await waitPidsDead([tabPid], UI_MS);
+  await screenshot(e.page, t, "tab-closed-mid-open");
+
+  // 2. A draft closes unsent while its terminal's open is in flight.
+  await threadPanelOf(e.page, a.id).getByTestId("composer-input").focus();
+  await e.page.keyboard.press("Meta+KeyT");
+  await expect(draftPanel(e.page)).toBeVisible({ timeout: UI_MS });
+  await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual([]);
+  await armClickOnOpen(e.page, '[data-testid="dock-tab"][data-active="true"] [data-testid="dock-tab-close"]');
+  await kindCard(e, "terminal").click();
+  await expect(draftPanel(e.page)).toHaveCount(0, { timeout: UI_MS });
+  await expect.poll(async () => (await answerFacts(e.page)).pid, { timeout: UI_MS }).not.toBeNull();
+  const draftPid = (await answerFacts(e.page)).pid!;
+  await expect.poll(async () => (await terminals(e.page)).map((x) => x.terminalId).sort(), { timeout: UI_MS }).toEqual(baselineIds);
+  await waitPidsDead([draftPid], UI_MS);
+  expect(await sideTabsOf(e.page)).toEqual([]);
+  await screenshot(e.page, t, "draft-closed-mid-open");
+  evidence(t, { baseline: baselineIds.length, tabCase: { spawned: true, closed: true }, draftCase: { spawned: true, closed: true } });
+});
+
+test("side-terminal-failed-open-kept", async () => {
+  const t = "side-terminal-failed-open-kept";
+  const e = await setupP10(tr);
+  await installSocketHook(e.page);
+  await connected(e.page);
+  const { a, b } = await twoChats(e);
+  await openThreadPanel(e.page, a);
+  await openColumn(e.page);
+  // The project folder goes missing: an open fails with "Project folder is missing".
+  const moved = `${e.repo}-moved`;
+  renameSync(e.repo, moved);
+  tr.cleanups.push(() => {
+    if (existsSync(moved)) renameSync(moved, e.repo);
+  });
+  await countOpenSends(e.page);
+  await kindCard(e, "terminal").click();
+  await expect(sideTerminal(e.page)).toHaveAttribute("data-state", "failed", { timeout: UI_MS });
+  await expect(e.page.getByTestId("terminal-failed")).toHaveText(FOLDER_MISSING_COPY);
+  expect(await openSends(e.page)).toBe(1);
+
+  // Away and back: the failure is still shown, and nothing was opened again.
+  await openThreadPanel(e.page, b);
+  await expect(sideTerminal(e.page)).toHaveCount(0);
+  await openThreadPanel(e.page, a);
+  await expect(sideTerminal(e.page)).toHaveAttribute("data-state", "failed");
+  await expect(e.page.getByTestId("terminal-failed")).toHaveText(FOLDER_MISSING_COPY);
+  expect(await openSends(e.page)).toBe(1);
+  await screenshot(e.page, t, "failure-kept");
+
+  // A retry is the owner's call: close the tab, open a new one (the folder is back by then).
+  renameSync(moved, e.repo);
+  await e.page.getByTestId("side-tab-close").click();
+  const id = await openTerminalTab(e);
+  expect(await openSends(e.page)).toBe(2);
+  evidence(t, { failureKeptAcrossSwitch: true, opensBeforeRetry: 1, retryTerminal: id.length > 0 });
+});
+
+/** A live dock terminal (cmd-J from A's composer) and a column terminal running `sleep`; their ids and the side shell's pid. */
+async function dockAndSideTerminals(page: Page, dataDir: string, kindCardOf: () => Locator, threadId: string) {
+  await panelOfThread(page, threadId).getByTestId("composer-input").focus();
+  const dockPanel = await openTerminalViaKey(page);
+  const dockId = (await dockPanel.getAttribute("data-terminal-id"))!;
+  // The new renderer restores the dock from the saved layout: wait until it holds the terminal.
+  await waitForSavedLayout(dataDir, (row) => JSON.stringify(row.body).includes(dockId), RELOAD_MS);
+  await openThreadPanelById(page, threadId);
+  await openColumn(page);
+  if ((await page.getByTestId("side-new-tab-page").count()) === 0) await page.getByTestId("side-new-tab").click();
+  await kindCardOf().click();
+  const sideId = await liveSideTerminal(page);
+  await waitForPrompt(sideTerminal(page));
+  await run(sideTerminal(page), "sleep 1000");
+  const sidePid = (await terminals(page)).find((x) => x.terminalId === sideId)!.pid;
+  return { dockId, sideId, sidePid };
+}
+const panelOfThread = (page: Page, threadId: string) => threadPanelOf(page, threadId);
+async function openThreadPanelById(page: Page, threadId: string): Promise<void> {
+  await page.locator(`[data-testid="dock-tab"][data-thread-id="${threadId}"]`).click();
+  await expect(threadPanelOf(page, threadId).getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
+}
+
+/** After a new renderer: the dock terminal is re-adopted and live, the column's PTY is gone. */
+async function expectOnlyDockTerminal(page: Page, ids: { dockId: string; sidePid: number }): Promise<void> {
+  await expect.poll(async () => (await terminals(page)).map((x) => x.terminalId), { timeout: RELOAD_MS }).toEqual([ids.dockId]);
+  await waitPidsDead([ids.sidePid], RELOAD_MS);
+  const tab = page.locator(`[data-testid="dock-tab"][data-terminal-id="${ids.dockId}"]`);
+  await expect(tab).toHaveCount(1, { timeout: RELOAD_MS });
+  await tab.click();
+  await expect(terminalPanel(page, ids.dockId)).toHaveAttribute("data-state", "live", { timeout: RELOAD_MS });
+}
+
+test("side-terminal-renderer-reload-no-orphan", async () => {
+  const t = "side-terminal-renderer-reload-no-orphan";
+  const e = await setupP10(tr);
+  const { a } = await twoChats(e);
+  await openThreadPanel(e.page, a);
+  const ids = await dockAndSideTerminals(e.page, e.dataDir, () => kindCard(e, "terminal"), a.id);
+  await screenshot(e.page, t, "before-reload");
+
+  // A new renderer on the same server (a dev reload, a renderer crash): its column holds nothing.
+  await e.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.reload());
+  await connected(e.page);
+  await expectOnlyDockTerminal(e.page, ids);
+  await screenshot(e.page, t, "after-reload");
+  evidence(t, { dockKept: true, sideShellDead: true, serverTerminals: 1 });
+});
+
+test("side-terminal-window-reopen-no-orphan", async () => {
+  const t = "side-terminal-window-reopen-no-orphan";
+  // The packaged probe: a hidden E2E app quits when its window closes, the probe stays in the Dock
+  // like the owner's app (macOS), so close + `activate` is the real reopen path.
+  const h = homeOf(tr);
+  const launched = await launchApp({ SHELL: "/bin/zsh" }, { home: h.home, target: "packaged" });
+  tr.apps.push(launched);
+  await connected(launched.page);
+  await expectProbeHidden(launched);
+  await setWindowSize(launched.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
+  const repo = repoOf(tr);
+  const projectId = await addProjectRpc(launched.page, repo);
+  const a = await threadOf(launched.page, projectId, "chat-a");
+  await openThreadPanel(launched.page, a);
+  const card = () => launched.page.locator('[data-testid="side-kind-card"][data-kind="terminal"]');
+  const ids = await dockAndSideTerminals(launched.page, launched.dataDir, card, a.id);
+  await screenshot(launched.page, t, "before-close");
+
+  await launched.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
+  await expect.poll(() => launched.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(0);
+  // The server and its PTYs outlive the window.
+  expect(pidAlive(ids.sidePid), "the side shell while the window is closed").toBe(true);
+  const reopened = launched.app.waitForEvent("window", { timeout: RELOAD_MS });
+  await launched.app.evaluate(({ app }) => {
+    app.emit("activate");
+  });
+  const page = await reopened;
+  await connected(page);
+  await expectProbeHidden({ ...launched, page });
+  await expectOnlyDockTerminal(page, ids);
+  await screenshot(page, t, "after-reopen");
+  evidence(t, { path: "window close + activate (packaged probe)", dockKept: true, sideShellDead: true, serverTerminals: 1 });
 });

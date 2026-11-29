@@ -170,8 +170,11 @@ export async function openColumn(page: Page): Promise<void> {
 /** The column's mounted terminal view (one at most: only the active tab's body is mounted). */
 export const sideTerminal = (page: Page): Locator => page.getByTestId("side-terminal");
 
+/** How long a new PTY may take to go live (spawn, first attach): the shared UI ceiling. */
+export const LIVE_TERMINAL_MS = 10_000;
+
 /** Waits for the column's terminal view to be live with a terminal id, and returns that id. */
-export async function liveSideTerminal(page: Page, ms = 10_000): Promise<string> {
+export async function liveSideTerminal(page: Page, ms = LIVE_TERMINAL_MS): Promise<string> {
   const view = sideTerminal(page);
   await expect(view).toHaveAttribute("data-state", "live", { timeout: ms });
   const id = await view.getAttribute("data-terminal-id");
@@ -238,26 +241,91 @@ export async function installSocketHook(page: Page): Promise<void> {
 export const OPEN_TERMINAL_FRAME = '"tag":"OpenTerminal"';
 
 /**
- * The next `OpenTerminal` the app sends: right after it leaves, the sidebar row titled `title`
- * is clicked (a chat switch while the open is in flight). One-shot.
+ * What the hooks saw of the answer to the armed `OpenTerminal`: the number of mounted
+ * `side-terminal` views when its Exit frame arrived, and the PTY pid the answer named.
  */
-export const armSwitchOnOpen = (page: Page, title: string): Promise<void> =>
+export type AnswerFacts = { viewsAtAnswer: number | null; pid: number | null };
+
+/**
+ * The next `OpenTerminal` the app sends: right after it leaves, `act` runs in a microtask (before
+ * any answer can arrive). The answer's Exit frame is observed, never swallowed: the mounted
+ * `side-terminal` count and the pid it names are kept for `answerFacts`. One-shot.
+ */
+const armOnOpen = (page: Page, act: { rowTitle?: string; click?: string }): Promise<void> =>
   page.evaluate(
-    ([frame, rowTitle]) => {
-      const w = window as unknown as { __e2eOnSend: ((s: WebSocket, d: string) => void) | null };
+    ([frame, rowTitle, click]) => {
+      type Hooks = {
+        __e2eOnSend: ((s: WebSocket, d: string) => void) | null;
+        __e2eOnMessage: ((s: WebSocket, d: string) => boolean) | null;
+        __e2eAnswer: { viewsAtAnswer: number | null; pid: number | null };
+      };
+      const w = window as unknown as Hooks;
+      w.__e2eAnswer = { viewsAtAnswer: null, pid: null };
+      const items = (data: string): Record<string, unknown>[] => {
+        try {
+          const parsed: unknown = JSON.parse(data);
+          return (Array.isArray(parsed) ? parsed : [parsed]) as Record<string, unknown>[];
+        } catch {
+          return [];
+        }
+      };
       w.__e2eOnSend = (_socket, data) => {
         if (!data.includes(frame as string)) return;
+        const request = items(data).find((m) => m.tag === "OpenTerminal");
+        if (request === undefined) return;
         w.__e2eOnSend = null;
+        const id = String(request.id);
+        w.__e2eOnMessage = (_s, incoming) => {
+          if (!items(incoming).some((m) => m._tag === "Exit" && String(m.requestId) === id)) return false;
+          w.__e2eOnMessage = null;
+          const pid = /"pid":(\d+)/.exec(incoming);
+          w.__e2eAnswer = {
+            viewsAtAnswer: document.querySelectorAll('[data-testid="side-terminal"]').length,
+            pid: pid === null ? null : Number(pid[1]),
+          };
+          return false;
+        };
         queueMicrotask(() => {
-          const row = [...document.querySelectorAll<HTMLElement>('[data-testid="thread-row"]')].find((r) =>
-            (r.textContent ?? "").includes(rowTitle as string),
-          );
-          row?.click();
+          if (rowTitle !== "") {
+            [...document.querySelectorAll<HTMLElement>('[data-testid="thread-row"]')]
+              .find((r) => (r.textContent ?? "").includes(rowTitle as string))
+              ?.click();
+          }
+          if (click !== "") document.querySelector<HTMLElement>(click as string)?.click();
         });
       };
     },
-    [OPEN_TERMINAL_FRAME, title],
+    [OPEN_TERMINAL_FRAME, act.rowTitle ?? "", act.click ?? ""] as const,
   );
+
+/** A chat switch (the sidebar row titled `title`) while the next open is in flight. */
+export const armSwitchOnOpen = (page: Page, title: string): Promise<void> => armOnOpen(page, { rowTitle: title });
+
+/** A click on `selector` while the next open is in flight (a tab's close, a dock tab's close). */
+export const armClickOnOpen = (page: Page, selector: string): Promise<void> => armOnOpen(page, { click: selector });
+
+export const answerFacts = (page: Page): Promise<AnswerFacts> =>
+  page.evaluate(() => (window as unknown as { __e2eAnswer?: AnswerFacts }).__e2eAnswer ?? { viewsAtAnswer: null, pid: null });
+
+/** Counts every `OpenTerminal` the app sends from now on (replaces any armed send hook). */
+export const countOpenSends = (page: Page): Promise<void> =>
+  page.evaluate((frame) => {
+    const w = window as unknown as { __e2eOnSend: ((s: WebSocket, d: string) => void) | null; __e2eOpenSends: number };
+    w.__e2eOpenSends = 0;
+    w.__e2eOnSend = (_s, data) => {
+      if (data.includes(frame)) w.__e2eOpenSends += 1;
+    };
+  }, OPEN_TERMINAL_FRAME);
+
+export const openSends = (page: Page): Promise<number> =>
+  page.evaluate(() => (window as unknown as { __e2eOpenSends?: number }).__e2eOpenSends ?? -1);
+
+/** The terminal client's open entries not yet landed (`__aftermathDiag().terminal.opening`; -1 when missing). */
+export const terminalOpening = (page: Page): Promise<number> =>
+  page.evaluate(() => {
+    const probe = (window as unknown as { __aftermathDiag?: () => { terminal?: { opening?: number } } }).__aftermathDiag;
+    return typeof probe === "function" ? (probe().terminal?.opening ?? -1) : -1;
+  });
 
 /** A close code in the application range: the client treats the socket as dropped. */
 export const DROP_CLOSE_CODE = 4001;
