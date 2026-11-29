@@ -216,6 +216,19 @@ export const makeFileIndex = (
   /** Worktree index keys, least recently searched first (review P10-M7). */
   const worktreeKeys: Array<string> = [];
 
+  /**
+   * Review m-4: a worktree listing evicted from `worktreeKeys` while its refresh was running is
+   * skipped by the eviction loop (its rows are still being written); once that refresh settles,
+   * its rows and state are dropped here, so at most `WORKTREE_INDEXES_MAX` listings stay stored.
+   */
+  const dropIfEvicted = (key: string) =>
+    key.startsWith(WORKTREE_INDEX_PREFIX) && !worktreeKeys.includes(key)
+      ? Effect.sync(() => failedAt.delete(key)).pipe(
+          Effect.andThen(clearProject(key).pipe(withDb)),
+          Effect.catchCause(() => Effect.void),
+        )
+      : Effect.void;
+
   const refresh = (projectId: string, root: string, gitCheck: () => ProjectGitCheck) =>
     Effect.gen(function* () {
       const started = performance.now();
@@ -263,7 +276,10 @@ export const makeFileIndex = (
       yield* refresh(projectId, String(row.root), gitCheck).pipe(
         Effect.exit,
         Effect.flatMap((exit) =>
-          Effect.sync(() => inflight.delete(projectId)).pipe(Effect.andThen(Deferred.done(done, exit))),
+          Effect.sync(() => inflight.delete(projectId)).pipe(
+            Effect.andThen(dropIfEvicted(projectId)),
+            Effect.andThen(Deferred.done(done, exit)),
+          ),
         ),
         Effect.forkIn(scope),
       );
