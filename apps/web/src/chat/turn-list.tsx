@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 import { defaultRangeExtractor, type Range, useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
-import { clearReveal, useRevealRequest } from "./reveal";
+import { clearReveal, READER_JUMP_EVENT, useRevealRequest } from "./reveal";
 import { motionAllowed } from "@/motion/reduced";
 import { REVEAL_FLASH_MS } from "@/motion/tokens";
 import { releaseTurns, trackTurns, useBornLive } from "@/motion/use-born-live";
@@ -656,6 +656,21 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
       settle();
     }
   });
+
+  // An in-message jump (a footnote link) lets go of the bottom before it scrolls, like a reveal:
+  // otherwise the follow's spring, still settling after the last turn, pulls the view back down.
+  // One document listener per list, matched by containment (the list element can mount later).
+  useEffect(() => {
+    const onJump = (event: Event): void => {
+      const list = listRef.current;
+      if (list === null || !(event.target instanceof Node) || !list.contains(event.target)) return;
+      flipGuard.current?.();
+      settleUntil.current = 0;
+      ctx.stopScroll();
+    };
+    document.addEventListener(READER_JUMP_EVENT, onJump);
+    return () => document.removeEventListener(READER_JUMP_EVENT, onJump);
+  }, [ctx]);
 
   // Reveal requests (phase 10). The turn may not be loaded yet (the requester loads it, see
   // `ensureTurnLoaded`): the effect waits for it, and each request is acted on once (its nonce).

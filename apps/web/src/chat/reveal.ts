@@ -46,3 +46,10 @@ export const clearReveal = (threadId: string, nonce: number): void => {
   requests.delete(threadId);
   notify();
 };
+
+/**
+ * Bubbled (a DOM `CustomEvent`) by an in-message jump the reader asked for, such as a footnote
+ * link, right before it scrolls: the turn list lets go of the bottom first, as a reveal does, so
+ * the bottom pin's spring never pulls the view back over the jump.
+ */
+export const READER_JUMP_EVENT = "am-reader-jump";
