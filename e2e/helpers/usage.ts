@@ -331,11 +331,22 @@ const declaration = (src: string, name: string): string => {
   return end === null ? rest : rest.slice(0, end.index);
 };
 
+/**
+ * The source of a migration's body: declared in `migrations.ts`, or imported into it from a sibling
+ * module (`import { bookmarksMigration } from "./bookmarks-schema.js"`, phase 10's 0011).
+ */
+const migrationBody = (migrations: string, ident: string): string => {
+  if (new RegExp(`^(?:export )?const ${ident}\\b`, "m").test(migrations)) return declaration(migrations, ident);
+  const from = new RegExp(`^import \\{[^}]*\\b${ident}\\b[^}]*\\} from "\\./([\\w-]+)\\.js";`, "m").exec(migrations);
+  if (from === null) throw new Error(`migration source: ${ident} is neither declared in nor imported into migrations.ts`);
+  return declaration(readFileSync(join(dirname(MIGRATIONS_SOURCE), `${from[1]}.ts`), "utf8"), ident);
+};
+
 /** The `id → identifier` entries of the migrations map, in order. */
 const migrationEntries = (): { id: number; body: string }[] => {
   const migrations = readFileSync(MIGRATIONS_SOURCE, "utf8");
   const map = declaration(migrations, "migrations");
-  return [...map.matchAll(/"(\d{4})_\w+":\s*(\w+)/g)].map(([, id, ident]) => ({ id: Number(id), body: declaration(migrations, ident!) }));
+  return [...map.matchAll(/"(\d{4})_\w+":\s*(\w+)/g)].map(([, id, ident]) => ({ id: Number(id), body: migrationBody(migrations, ident!) }));
 };
 
 const createdNames = (text: string) => {
