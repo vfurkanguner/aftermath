@@ -102,6 +102,9 @@ function ParsedDiff({ patch, diffStyle }: { patch: string; diffStyle: DiffStyle 
       unsafeCSS: UNSAFE_CSS,
       // The review row already names the file.
       disableFileHeader: true,
+      // A scrolling code box inside the diff's shadow DOM cannot take focus from outside (G18):
+      // long lines wrap, so nothing in the diff scrolls sideways out of keyboard reach.
+      overflow: "wrap" as const,
     }),
     [diffStyle],
   );

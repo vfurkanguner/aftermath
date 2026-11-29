@@ -27,9 +27,56 @@
   padding-block: 0.25em;
 }
 
-/* Task lists are a read-only view (remark-gfm marks them disabled; no pointer either). */
+/*
+ * Task lists are a read-only view (remark-gfm marks them disabled; no pointer either). The input
+ * itself is 24 px (the hit-target rule) and draws its own 14 px box, so the box looks as before.
+ */
 .am-md input[type="checkbox"] {
+  appearance: none;
+  display: inline-grid;
+  place-content: center;
+  width: 24px;
+  height: 24px;
+  margin: -4px 0.25em -4px 0;
+  vertical-align: middle;
   pointer-events: none;
+}
+.am-md input[type="checkbox"]::before {
+  content: "";
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--text-muted);
+  border-radius: 3px;
+}
+.am-md input[type="checkbox"]:checked::before {
+  border-color: var(--link);
+  background: var(--link);
+}
+
+/* Controls Streamdown draws on code blocks and tables: at least 24 px, glyph centred. */
+.am-md [data-streamdown^="code-block"] button,
+.am-md [data-streamdown^="table"] button {
+  display: inline-flex;
+  min-width: 24px;
+  min-height: 24px;
+  align-items: center;
+  justify-content: center;
+}
+
+/* A link-safety button sits inside a line of text: 24 px to hit, the line keeps its height. */
+.am-md [data-streamdown="link"] {
+  display: inline-block;
+  min-height: 24px;
+  margin-block: -2px;
+  vertical-align: baseline;
+}
+
+/* A scroller that takes keyboard focus shows it. */
+.am-md [data-am-scroll]:focus-visible,
+.am-mermaid-svg:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
 }
 
 /* Links: Streamdown's link-safety buttons and the in-page footnote anchors alike. */

@@ -2,7 +2,6 @@ import type { ComponentProps, MouseEvent } from "react";
 import { createContext, createElement, useContext, useMemo } from "react";
 import { defaultComponents } from "streamdown";
 import type { ExtraProps, StreamdownProps } from "streamdown";
-import { READER_JUMP_EVENT } from "@/chat/reveal";
 import { motionAllowed } from "@/motion/reduced";
 import { REVEAL_FLASH_MS } from "@/motion/tokens";
 
@@ -60,6 +59,13 @@ export const useFootnoteScope = (scopeId: string, text: string): FootnoteScope =
   }, [scopeId, hasFootnotes]);
 };
 
+/**
+ * Told, right before an in-page jump scrolls, that the reader is about to move on their own.
+ * Supplied by whoever hosts the message (the conversation lets go of its bottom pin); a message
+ * outside a conversation has none. Inverts the old markdown -> chat import (T6 review M6).
+ */
+export const ReaderJumpContext = createContext<((from: Element) => void) | null>(null);
+
 const flashTimers = new WeakMap<Element, number>();
 
 const flash = (target: HTMLElement): void => {
@@ -88,13 +94,13 @@ const findTarget = (from: Element, id: string): HTMLElement | null => {
   );
 };
 
-const onInPageClick = (event: MouseEvent<HTMLAnchorElement>): void => {
+const onInPageClick = (event: MouseEvent<HTMLAnchorElement>, announce: ((from: Element) => void) | null): void => {
   event.preventDefault();
   const href = event.currentTarget.getAttribute("href") ?? "";
   const target = findTarget(event.currentTarget, decodeURIComponent(href.slice(1)));
   if (target === null) return;
   // A message in a conversation that follows the bottom: the turn list lets go of it first.
-  event.currentTarget.dispatchEvent(new CustomEvent(READER_JUMP_EVENT, { bubbles: true }));
+  announce?.(event.currentTarget);
   target.scrollIntoView({ block: "center", behavior: motionAllowed() ? "smooth" : "auto" });
   flash(target);
 };
@@ -106,6 +112,7 @@ const DefaultAnchor = defaultComponents.a as (props: AnchorProps) => ReturnType<
 /** Streamdown `components.a`: in-page footnote links stay in the message; every other link is Streamdown's. */
 export function MarkdownLink(props: AnchorProps) {
   const labelId = useContext(FootnoteLabelContext);
+  const announce = useContext(ReaderJumpContext);
   // rehype-harden marks every link `target="_blank"`; an in-page jump must never open a window.
   const { href, node: _node, children, className: _className, target: _target, rel: _rel, ...rest } = props;
   if (!isInPage(href)) return createElement(DefaultAnchor, props);
@@ -120,7 +127,7 @@ export function MarkdownLink(props: AnchorProps) {
       href={href}
       data-testid={isRef ? "md-footnote-ref" : undefined}
       className="font-medium text-[var(--link)] no-underline hover:underline"
-      onClick={onInPageClick}
+      onClick={(event) => onInPageClick(event, announce)}
     >
       {children}
     </a>

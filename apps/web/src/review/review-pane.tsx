@@ -648,7 +648,7 @@ function ReviewPaneInner({
                 aria-pressed={diffStyle === s}
                 onClick={() => pick(s)}
                 className={cn(
-                  "h-5 rounded-sm px-2 capitalize",
+                  "h-6 rounded-sm px-2 capitalize",
                   diffStyle === s ? "bg-surface-2 text-text" : "hover:text-text",
                 )}
               >

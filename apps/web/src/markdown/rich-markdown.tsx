@@ -1,5 +1,5 @@
 import { code } from "@streamdown/code";
-import { memo, useMemo } from "react";
+import { memo, useEffect, useMemo, useRef } from "react";
 import { defaultRemarkPlugins } from "streamdown";
 import type { Components, ControlsConfig, PluginConfig, StreamdownProps } from "streamdown";
 import { MessageResponse } from "@/components/ai-elements/message";
@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 import { ALERT_ALLOWED_TAGS, AlertDiv, remarkAlerts } from "./alerts";
 import { STREAM_FADE_ENABLED } from "./constants";
 import { FootnoteLabelContext, MarkdownHeading2, MarkdownLink, MarkdownSection, useFootnoteScope } from "./footnotes";
+import { TaskCheckbox } from "./task-checkbox";
 import { needsMath, needsMermaid, useMathPlugin, useMermaidPlugin } from "./lazy";
 import { MarkdownCode, MermaidScopeContext } from "./mermaid-block";
 import "./markdown.css";
@@ -64,6 +65,7 @@ const BASE_COMPONENTS: Components = {
   section: MarkdownSection,
   h2: MarkdownHeading2,
   source: NoSource,
+  input: TaskCheckbox,
 };
 
 const DEFAULT_REMARK = Object.values(defaultRemarkPlugins);
@@ -101,6 +103,27 @@ const pluginsFor = (math: PluginConfig["math"]): PluginConfig => {
   return pluginsWithMath.plugins;
 };
 
+/** Boxes of wide content that scroll sideways: each must take keyboard focus (G21). */
+const SCROLLER_SELECTOR =
+  '[data-streamdown="code-block-body"], [data-streamdown="table-wrapper"] > div:last-child, .katex-display';
+const SCROLLER_LABELS: ReadonlyArray<readonly [string, string]> = [
+  ['[data-streamdown="code-block-body"]', "Code"],
+  ['[data-streamdown="table-wrapper"] > div:last-child', "Table"],
+  [".katex-display", "Formula"],
+];
+const SCROLLER_ATTR = "data-am-scroll";
+
+/** Makes every overflowing scroller of a finished message focusable and named. */
+const focusableScrollers = (root: Element): void => {
+  for (const el of root.querySelectorAll<HTMLElement>(SCROLLER_SELECTOR)) {
+    if (el.hasAttribute(SCROLLER_ATTR) || el.scrollWidth <= el.clientWidth + 1) continue;
+    el.setAttribute(SCROLLER_ATTR, "");
+    el.tabIndex = 0;
+    el.setAttribute("role", "region");
+    el.setAttribute("aria-label", SCROLLER_LABELS.find(([selector]) => el.matches(selector))?.[1] ?? "Content");
+  }
+};
+
 const VARIANT_CLASS: Record<RichMarkdownProps["variant"], string | undefined> = {
   turn: undefined,
   reasoning: "am-md-reasoning",
@@ -119,10 +142,18 @@ function RichMarkdownImpl({
   const math = useMathPlugin(needsMath(text));
   const mermaid = useMermaidPlugin(needsMermaid(text));
   const footnotes = useFootnoteScope(scopeId, text);
+  // A hidden sentinel just before the message root: its next sibling is the root to scan.
+  const sentinel = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (streaming) return;
+    const root = sentinel.current?.nextElementSibling;
+    if (root != null) focusableScrollers(root);
+  }, [streaming, text, math]);
   const mermaidScope = useMemo(() => ({ holdDiagrams, plugin: mermaid }), [holdDiagrams, mermaid]);
   return (
     <MermaidScopeContext.Provider value={mermaidScope}>
       <FootnoteLabelContext.Provider value={footnotes.labelId}>
+      <span ref={sentinel} hidden />
       <MessageResponse
         data-md-root=""
         className={cn("am-md", VARIANT_CLASS[variant])}
