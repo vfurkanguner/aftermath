@@ -11,14 +11,14 @@
 // - the clipboard the copy test writes is restored afterwards;
 // - evidence holds booleans, counts, ids and hashes only.
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { axeViolations } from "./helpers/audit";
-import { rpcCard } from "./helpers/board";
+import { branches, makeBoardRepo, rpcCard, worktrees } from "./helpers/board";
 import { deleteThreadRow, panelOf } from "./helpers/dock";
-import { startBlackhole, startFakeAnthropic, type FakeAnthropic } from "./helpers/fake-anthropic";
+import { bashTurn, startBlackhole, startFakeAnthropic, type FakeAnthropic } from "./helpers/fake-anthropic";
 import { launchApp, type Launched } from "./helpers/launch";
 import { CORPORA, CORPUS_FIXTURE, hostileScan, loadCorpus, mermaidStates, tokenColour } from "./helpers/markdown";
 import {
@@ -109,7 +109,29 @@ import {
   type P10Home,
   type SearchKind,
 } from "./helpers/phase10";
-import { FAKE_API_KEY, FAKE_CLAUDE_AUTH, openSettings, securityShim, sendRpc } from "./helpers/phase9";
+import { deniedProbe, FAKE_API_KEY, FAKE_CLAUDE_AUTH, openSettings, rpcDetailed, securityShim, sendRpc } from "./helpers/phase9";
+import {
+  BRANCH_PREFIX,
+  chatSlug,
+  createWorktreeChatRpc,
+  downgradeTo0011,
+  excludeLines,
+  insertCreatingChatRow,
+  insertProjectRow,
+  makeGitFileProject,
+  makeNotGitDir,
+  NOT_GIT_REASON,
+  porcelain,
+  ROOT_CHAT_WORKTREE_CALLS,
+  ROOT_CHATS,
+  threadIdsTitled,
+  WORKTREE_ERROR_COPY,
+  WORKTREE_MISSING_MESSAGE,
+  worktreeChatDiag,
+  worktreeOfThread,
+  worktreeRows,
+  WORKTREES_DIR,
+} from "./helpers/worktree-chat";
 import { repoName } from "./helpers/project";
 import { seedLongThread, LONG_THREAD_SEED } from "./helpers/seed";
 import {
@@ -1760,4 +1782,431 @@ test("mcp-share-no-leak", async () => {
   expect(fileFacts(file)).toEqual(facts0);
   expect(siblingsOf(h.home)).toEqual([]);
   evidence(t, { canaries: canaries.length, hits, failedTurnScanned: true, failureMessageChars: failureMessage.length, fileUnchanged: true, siblings: 0 });
+});
+
+// ================================================================ Worktree chats (T12, spec §11.8)
+
+/** The panel of the thread titled `title` once its first send created it. */
+async function threadByTitle(e: P10Env, title: string): Promise<{ id: string; panel: Locator }> {
+  let id: string | undefined;
+  await expect.poll(() => (id = threadIdsTitled(e.dataDir, title).at(-1)) !== undefined, { timeout: UI_MS }).toBe(true);
+  const panel = panelOf(e.page, id!);
+  await expect(panel.getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
+  return { id: id!, panel };
+}
+
+/** Opens a worktree draft from the sidebar's New-chat menu (the active project). */
+async function worktreeDraftFromSidebar(page: Page): Promise<Locator> {
+  await page.getByTestId("new-chat-menu").click();
+  await page.getByTestId("new-chat-worktree").click();
+  const draft = page.getByTestId("draft-thread").last();
+  await expect(draft.getByTestId("composer-worktree-toggle")).toHaveAttribute("aria-pressed", "true", { timeout: UI_MS });
+  return draft;
+}
+
+/** Sends the first message of a draft (which creates its thread). */
+async function sendInDraft(draft: Locator, text: string): Promise<void> {
+  await draft.getByTestId("composer-input").fill(text);
+  await draft.getByTestId("composer-send").click();
+}
+
+const projectRow = (page: Page, projectId: string): Locator => page.locator(`[data-testid="project-row"][data-project-id="${projectId}"]`);
+
+/** `aftermath/*` branches of a repo, or [] when git cannot read it. */
+function safeBranches(repo: string): string[] {
+  try {
+    return branches(repo);
+  } catch {
+    return [];
+  }
+}
+
+/** Relaunches a closed env on its home (projects added while it was closed show up). */
+async function relaunchFresh(e: P10Env): Promise<P10Env> {
+  const launched = await launchTracked(tr, e.h);
+  return { ...e, launched, app: launched.app, page: launched.page };
+}
+
+async function cardDetailOf(page: Page, cardId: string): Promise<{ card: { threadId: string | null; badge: string | null } }> {
+  const exit = await rawRpc(page, "GetCard", { cardId });
+  if (!exit.ok) throw new Error(`GetCard failed: ${exit.tag}`);
+  return exit.value as { card: { threadId: string | null; badge: string | null } };
+}
+
+test("worktree-chat-create", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const t = "worktree-chat-create";
+  const e = await setupP10(tr);
+  const root = realpathSync(e.repo);
+  await projectRow(e.page, e.projectId).click();
+  const draft = await worktreeDraftFromSidebar(e.page);
+  await shot(e.page, t, "draft");
+  const title = "wt-write first";
+  await sendInDraft(draft, title);
+  const { id, panel } = await threadByTitle(e, title);
+  const end = await waitTurnEnd(e.dataDir, id, undefined, TURN_MS);
+  expect(end.type).toBe("turn-completed");
+  const slug = chatSlug(title);
+  await expect(panel.getByTestId("chat-worktree-badge")).toBeVisible({ timeout: UI_MS });
+  await expect(panel.getByTestId("chat-branch")).toHaveText(`${BRANCH_PREFIX}${slug}`, { timeout: UI_MS });
+  const folder = join(root, WORKTREES_DIR, slug);
+  expect(existsSync(folder), "the worktree folder").toBe(true);
+  const listed = worktrees(e.repo).find((w) => realpathSync(w.path) === realpathSync(folder));
+  expect(listed?.branch).toBe(`${BRANCH_PREFIX}${slug}`);
+  // The scripted write lands in the worktree; the root stays clean.
+  expect(existsSync(join(folder, "wt-note.txt"))).toBe(true);
+  expect(existsSync(join(root, "wt-note.txt"))).toBe(false);
+  expect(porcelain(e.repo)).toBe("");
+  // The toggle went with the first message; the exclude line is written once; the sidebar shows the icon.
+  await expect(panel.getByTestId("composer-worktree-toggle")).toHaveCount(0);
+  expect(excludeLines(e.repo)).toBe(1);
+  await expect(e.page.locator(`[data-testid="thread-row"][data-thread-id="${id}"]`).getByTestId("sidebar-thread-worktree-icon")).toHaveCount(1);
+  expect(worktreeOfThread(e.dataDir, id)?.origin).toBe("chat");
+  await shot(e.page, t, "created");
+  // After a relaunch the thread is still bound (badge, branch, cwd).
+  const again = await relaunchP10(tr, e);
+  const panel2 = await openById(again.page, id);
+  await expect(panel2.getByTestId("chat-worktree-badge")).toBeVisible({ timeout: UI_MS });
+  await expect(panel2.getByTestId("chat-branch")).toHaveText(`${BRANCH_PREFIX}${slug}`, { timeout: UI_MS });
+  const second = await rpcTurn(again.page, again.dataDir, id, "wt-write again");
+  expect(second.type).toBe("turn-completed");
+  expect(porcelain(e.repo), "the cwd after relaunch is still the worktree").toBe("");
+  // Two worktree chats with the same first prompt get `<slug>` and `<slug>-2`.
+  const twin = await createWorktreeChatRpc(again.page, e.projectId, title);
+  expect(twin.ok).toBe(true);
+  expect(worktreeOfThread(again.dataDir, (twin as { id: string }).id)?.path.endsWith(`/${slug}-2`)).toBe(true);
+  expect(excludeLines(e.repo), "the exclude line is never duplicated").toBe(1);
+  await shot(again.page, t, "after-relaunch");
+  evidence(t, { slug, branchMatches: true, folder: true, gitListed: true, writeInWorktree: true, rootClean: true, toggleGone: true, excludeLines: 1, sidebarIcon: true, boundAfterRelaunch: true, twinSuffix: "-2" });
+});
+
+test("worktree-chat-diff-review", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const t = "worktree-chat-diff-review";
+  const e = await setupP10(tr);
+  const created = await createWorktreeChatRpc(e.page, e.projectId, "Diff review chat");
+  expect(created.ok).toBe(true);
+  const id = (created as { id: string }).id;
+  const panel = await openById(e.page, id);
+  await sendAndWait(e.page, e.dataDir, panel, id, "wt-write diff");
+  const stat = panel.getByTestId("chat-diff-stat");
+  await expect(stat).toBeVisible({ timeout: UI_MS });
+  await stat.click();
+  const pane = panel.getByTestId("review-pane");
+  await expect(pane).toBeVisible({ timeout: UI_MS });
+  await expect(pane.getByTestId("review-file-name").filter({ hasText: "wt-note.txt" })).toHaveCount(1, { timeout: UI_MS });
+  await shot(e.page, t, "worktree-diff");
+  // A root chat of the same project shows nothing of the worktree's change.
+  const rootChat = await chat(e, "Root chat beside");
+  const rootStat = rootChat.panel.getByTestId("chat-diff-stat");
+  if (await rootStat.isVisible().catch(() => false)) {
+    await rootStat.click();
+    await expect(rootChat.panel.getByTestId("review-file-name").filter({ hasText: "wt-note.txt" })).toHaveCount(0);
+  }
+  // A root made dirty before the create shows the dirty-base note.
+  appendFileSync(join(e.repo, "src/app.ts"), "export const dirty = true;\n");
+  const dirty = await createWorktreeChatRpc(e.page, e.projectId, "Dirty base chat");
+  expect(dirty.ok).toBe(true);
+  const dirtyPanel = await openById(e.page, (dirty as { id: string }).id);
+  await expect(dirtyPanel.getByTestId("chat-worktree-dirty-base")).toBeVisible({ timeout: UI_MS });
+  await shot(e.page, t, "dirty-base");
+  evidence(t, { worktreeDiffListsWrite: true, rootChatUnaffected: true, dirtyBaseShown: true });
+});
+
+test("worktree-chat-command", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const t = "worktree-chat-command";
+  const e0 = await setupP10(tr);
+  // ⌘K in a repo project: the command opens a worktree draft.
+  await projectRow(e0.page, e0.projectId).click();
+  await openSpotlight(e0.page);
+  await typeQuery(e0.page, ">");
+  await selectByKeyboard(e0.page, e0.page.locator('[data-testid="spotlight-item"][data-command-id="new-chat-worktree"]'));
+  await e0.page.keyboard.press("Enter");
+  await expect(e0.page.getByTestId("draft-thread").last().getByTestId("composer-worktree-toggle")).toHaveAttribute("aria-pressed", "true", { timeout: UI_MS });
+  await shot(e0.page, t, "command-draft");
+  // A non-repo project: the row is absent, the menu item disabled, the toggle disabled with the reason.
+  await closeApp(tr, e0);
+  const notGit = makeNotGitDir();
+  tr.cleanups.push(notGit.cleanup);
+  const notGitId = insertProjectRow(e0.dataDir, notGit.path, "plain-folder");
+  const e = await relaunchFresh(e0);
+  await projectRow(e.page, notGitId).click();
+  await openSpotlight(e.page);
+  await typeQuery(e.page, ">");
+  await expect(group(e.page, "command")).toBeVisible({ timeout: UI_MS });
+  await expect(e.page.locator('[data-testid="spotlight-item"][data-command-id="new-chat-worktree"]')).toHaveCount(0);
+  await closeSpotlight(e.page);
+  await e.page.getByTestId("new-chat-menu").click();
+  await expect(e.page.getByTestId("new-chat-worktree")).toHaveAttribute("aria-disabled", "true", { timeout: UI_MS });
+  await e.page.keyboard.press("Escape");
+  await e.page.getByTestId("new-chat").first().click();
+  const toggle = e.page.getByTestId("draft-thread").last().getByTestId("composer-worktree-toggle");
+  await expect(toggle).toHaveAttribute("aria-disabled", "true", { timeout: UI_MS });
+  await toggle.hover();
+  await expect(e.page.getByRole("tooltip").filter({ hasText: NOT_GIT_REASON }).first()).toBeVisible({ timeout: UI_MS });
+  await shot(e.page, t, "not-git");
+  evidence(t, { commandOpensWorktreeDraft: true, notGitRowAbsent: true, menuItemDisabled: true, notGitToggleDisabled: true, reason: NOT_GIT_REASON });
+});
+
+test("worktree-chat-toggle-never-stuck", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const t = "worktree-chat-toggle-never-stuck";
+  const e0 = await setupP10(tr);
+  await projectRow(e0.page, e0.projectId).click();
+  await worktreeDraftFromSidebar(e0.page);
+  await sleep(SETTLE_MS * 3);
+  // The layout (a worktree draft, toggle on) is saved; the project then stops being a repo.
+  await closeApp(tr, e0);
+  rmSync(join(e0.repo, ".git"), { recursive: true, force: true });
+  const e = await relaunchFresh(e0);
+  const toggle = e.page.getByTestId("draft-thread").last().getByTestId("composer-worktree-toggle");
+  await expect(toggle).toHaveAttribute("aria-pressed", "true", { timeout: UI_MS });
+  // It can always be turned off; it cannot be turned back on.
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "false", { timeout: UI_MS });
+  await expect(toggle).toHaveAttribute("aria-disabled", "true");
+  await toggle.click({ force: true });
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await shot(e.page, t, "turned-off");
+  evidence(t, { restoredOn: true, turnedOff: true, cannotTurnOn: true });
+});
+
+test("worktree-chat-fail-closed", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const t = "worktree-chat-fail-closed";
+  const e0 = await setupP10(tr);
+  await closeApp(tr, e0);
+  const gitFile = makeGitFileProject();
+  const notGit = makeNotGitDir();
+  const unborn = makeBoardRepo({ commit: false });
+  tr.cleanups.push(gitFile.cleanup, notGit.cleanup, () => rmSync(join(unborn, ".."), { recursive: true, force: true }));
+  const cases = [
+    { reason: "unsafe-repo", path: gitFile.path, id: insertProjectRow(e0.dataDir, gitFile.path, "git-file") },
+    { reason: "not-git", path: notGit.path, id: insertProjectRow(e0.dataDir, notGit.path, "not-git") },
+    { reason: "no-commits", path: unborn, id: insertProjectRow(e0.dataDir, unborn, "unborn") },
+  ] as const;
+  // A hand-inserted `creating` chat row (a quit mid-create) is settled by the next boot.
+  const ghostPath = join(realpathSync(e0.repo), WORKTREES_DIR, "chat-ghost");
+  const ghost = insertCreatingChatRow(e0.dataDir, e0.projectId, ghostPath, `${BRANCH_PREFIX}chat-ghost`);
+  const e = await relaunchFresh(e0);
+  await expect.poll(() => worktreeRows(e.dataDir).find((w) => w.id === ghost)?.state, { timeout: UI_MS }).toBe("stale");
+  expect(existsSync(ghostPath), "a creating row's folder was adopted").toBe(false);
+  const results: Record<string, unknown> = {};
+  for (const c of cases) {
+    const title = `fail closed ${c.reason}`;
+    const branchesBefore = safeBranches(c.path);
+    const r = await createWorktreeChatRpc(e.page, c.id, title);
+    expect(r.ok, `${c.reason}: the create succeeded`).toBe(false);
+    expect(r.ok ? null : r.tag).toBe("WorktreeError");
+    expect(r.ok ? null : r.reason).toBe(c.reason);
+    expect(threadIdsTitled(e.dataDir, title)).toEqual([]);
+    expect(worktreeRows(e.dataDir).filter((w) => w.projectId === c.id)).toEqual([]);
+    expect(existsSync(join(c.path, WORKTREES_DIR))).toBe(false);
+    expect(safeBranches(c.path)).toEqual(branchesBefore);
+    results[c.reason] = { refused: true, noThread: true, noRow: true, noFolder: true, noBranch: true };
+  }
+  // Through the UI (no-commits: the toggle is usable, the send fails closed): the toast copy, the draft text kept.
+  await projectRow(e.page, cases[2].id).click();
+  const draft = await worktreeDraftFromSidebar(e.page);
+  const text = "fail closed through the draft";
+  await sendInDraft(draft, text);
+  await expect(e.page.getByText(WORKTREE_ERROR_COPY["no-commits"]).first()).toBeVisible({ timeout: UI_MS });
+  await expect(draft.getByTestId("composer-input")).toHaveValue(text);
+  expect(threadIdsTitled(e.dataDir, text)).toEqual([]);
+  await shot(e.page, t, "toast");
+  evidence(t, { cases: results, creatingRowSettled: "stale", ghostFolderAdopted: false, toastCopy: true, draftKept: true });
+});
+
+test("worktree-chat-remove-dirty", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const t = "worktree-chat-remove-dirty";
+  const e = await setupP10(tr);
+  const created = await createWorktreeChatRpc(e.page, e.projectId, "Removable chat");
+  expect(created.ok).toBe(true);
+  const id = (created as { id: string }).id;
+  const panel = await openById(e.page, id);
+  await sendAndWait(e.page, e.dataDir, panel, id, "wt-write dirty");
+  const row = worktreeOfThread(e.dataDir, id)!;
+  expect(existsSync(join(row.path, "wt-note.txt")), "the uncommitted file").toBe(true);
+  // Remove → confirm (branch kept) → git refuses the dirty tree → the dirty dialog → force. No silent loss.
+  await panel.getByTestId("chat-worktree-menu").click();
+  await e.page.getByTestId("chat-worktree-remove").click();
+  await expect(e.page.getByTestId("chat-remove-confirm-dialog")).toBeVisible({ timeout: UI_MS });
+  await expect(e.page.getByTestId("chat-remove-delete-branch")).not.toBeChecked();
+  await e.page.getByTestId("chat-remove-confirm-dialog-confirm").click();
+  await expect(e.page.getByTestId("chat-remove-dirty-dialog")).toBeVisible({ timeout: UI_MS });
+  expect(existsSync(join(row.path, "wt-note.txt")), "nothing removed before the dirty confirm").toBe(true);
+  await shot(e.page, t, "dirty-dialog");
+  await e.page.getByTestId("chat-remove-dirty-dialog-confirm").click();
+  await expect.poll(() => existsSync(row.path), { timeout: UI_MS }).toBe(false);
+  expect(branches(e.repo)).toContain(row.branch);
+  expect(await panel.getByTestId("message-assistant").count(), "the history is still shown").toBeGreaterThan(0);
+  // The next send fails "Worktree folder is missing"; Recreate brings it back on the same branch.
+  const failed = await rpcTurn(e.page, e.dataDir, id, "quiet after removal");
+  expect(failed.type).toBe("turn-failed");
+  expect(String(failed.body.message ?? "")).toContain(WORKTREE_MISSING_MESSAGE);
+  await panel.getByTestId("chat-worktree-menu").click();
+  await e.page.getByTestId("chat-worktree-recreate").click();
+  await expect.poll(() => existsSync(row.path), { timeout: UI_MS }).toBe(true);
+  expect(worktrees(e.repo).find((w) => realpathSync(w.path) === realpathSync(row.path))?.branch).toBe(row.branch);
+  // Recreate on a healthy row is a no-op (always offered: ruling 11.6.21).
+  const noop = await rawRpc(e.page, "RecreateThreadWorktree", { threadId: id });
+  expect(noop.ok).toBe(true);
+  expect(existsSync(row.path)).toBe(true);
+  await shot(e.page, t, "recreated");
+  // "Also delete the branch" on a merged (unchanged) branch deletes it.
+  const merged = await createWorktreeChatRpc(e.page, e.projectId, "Merged branch chat");
+  expect(merged.ok).toBe(true);
+  const mergedId = (merged as { id: string }).id;
+  const mergedRow = worktreeOfThread(e.dataDir, mergedId)!;
+  const mergedPanel = await openById(e.page, mergedId);
+  await mergedPanel.getByTestId("chat-worktree-menu").click();
+  await e.page.getByTestId("chat-worktree-remove").click();
+  await e.page.getByTestId("chat-remove-delete-branch").check();
+  await e.page.getByTestId("chat-remove-confirm-dialog-confirm").click();
+  await expect.poll(() => existsSync(mergedRow.path), { timeout: UI_MS }).toBe(false);
+  await expect.poll(() => branches(e.repo).includes(mergedRow.branch), { timeout: UI_MS }).toBe(false);
+  // During a running turn the item is disabled, and the RPC refuses.
+  const hang = await createWorktreeChatRpc(e.page, e.projectId, "Running chat");
+  const hangId = (hang as { id: string }).id;
+  const hangPanel = await openById(e.page, hangId);
+  await hangPanel.getByTestId("composer-input").fill("hang running");
+  await hangPanel.getByTestId("composer-send").click();
+  await expect(hangPanel.getByTestId("turn-running").first()).toBeVisible({ timeout: UI_MS });
+  await hangPanel.getByTestId("chat-worktree-menu").click();
+  await expect(e.page.getByTestId("chat-worktree-remove")).toBeDisabled();
+  await e.page.keyboard.press("Escape");
+  const running = await rpcDetailed(e.page, "RemoveThreadWorktree", { threadId: hangId, force: true, deleteBranch: false });
+  const runningRefused = !running.ok || (running.value as { removed: boolean }).removed === false;
+  expect(runningRefused, "a running chat's worktree was removed").toBe(true);
+  expect(existsSync(worktreeOfThread(e.dataDir, hangId)!.path)).toBe(true);
+  await rawRpc(e.page, "InterruptTurn", { threadId: hangId });
+  await waitTurnEnd(e.dataDir, hangId, undefined, TURN_MS);
+  // With a terminal of the thread open it is refused (terminal-open).
+  await openById(e.page, hangId);
+  await e.page.keyboard.press("Meta+KeyJ");
+  await expect(e.page.locator('[data-testid="terminal-panel"][data-state="live"]').first()).toBeVisible({ timeout: UI_MS });
+  const withTerminal = await rpcDetailed(e.page, "RemoveThreadWorktree", { threadId: hangId, force: true, deleteBranch: false });
+  const terminalRefusal = withTerminal.ok ? String((withTerminal.value as { refused: string | null }).refused) : String(withTerminal.error?.reason ?? withTerminal.tag);
+  expect(withTerminal.ok && (withTerminal.value as { removed: boolean }).removed, "removed with a terminal open").toBeFalsy();
+  expect(existsSync(worktreeOfThread(e.dataDir, hangId)!.path)).toBe(true);
+  // A root thread and a card thread get NotFound.
+  const rootThread = await createThread(e.page, e.projectId, "Root thread for remove");
+  const rootRemove = await rpcDetailed(e.page, "RemoveThreadWorktree", { threadId: rootThread.id, force: false, deleteBranch: false });
+  expect(rootRemove.ok ? null : rootRemove.tag).toBe("NotFound");
+  const cardInfo = await rpcCard(e.page, e.projectId, "quiet card thread");
+  await rawRpc(e.page, "MoveCard", { cardId: cardInfo.id, toColumn: "in_progress", toIndex: 0 });
+  let cardThread: string | null = null;
+  await expect.poll(async () => (cardThread = (await cardDetailOf(e.page, cardInfo.id)).card.threadId) !== null, { timeout: 30_000 }).toBe(true);
+  const cardRemove = await rpcDetailed(e.page, "RemoveThreadWorktree", { threadId: cardThread!, force: false, deleteBranch: false });
+  expect(cardRemove.ok ? null : cardRemove.tag).toBe("NotFound");
+  evidence(t, { dirtyDialogBeforeForce: true, folderRemoved: true, branchKept: true, historyKept: true, missingMessage: true, recreatedSameBranch: true, recreateNoop: true, mergedBranchDeleted: true, runningRefused, terminalRefusal, rootNotFound: true, cardNotFound: true });
+});
+
+test("worktree-chat-not-orphan", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const t = "worktree-chat-not-orphan";
+  const e0 = await setupP10(tr);
+  // A card orphan from before 0012: a started card, then deleted (its worktree stays).
+  const orphanCard = await rpcCard(e0.page, e0.projectId, "quiet orphan card");
+  await rawRpc(e0.page, "MoveCard", { cardId: orphanCard.id, toColumn: "in_progress", toIndex: 0 });
+  await expect.poll(() => worktreeRows(e0.dataDir).some((w) => w.cardId === orphanCard.id && w.state === "active"), { timeout: 30_000 }).toBe(true);
+  await expect.poll(async () => (await cardDetailOf(e0.page, orphanCard.id)).card.badge, { timeout: 30_000 }).toBeNull();
+  const orphanPath = worktreeRows(e0.dataDir).find((w) => w.cardId === orphanCard.id)!.path;
+  expect((await rawRpc(e0.page, "DeleteCard", { cardId: orphanCard.id })).ok).toBe(true);
+  await closeApp(tr, e0);
+  const down = downgradeTo0011(e0.dataDir);
+  expect(down.droppedOrigin).toBe(true);
+  // Upgrade: 0012 runs again; every old row is `card`; the card orphan is still listed.
+  const e = await relaunchFresh(e0);
+  expect(worktreeRows(e.dataDir).every((w) => w.origin === "card")).toBe(true);
+  const listed0 = await rawRpc(e.page, "ListOrphanWorktrees", { projectId: e.projectId });
+  expect(listed0.ok).toBe(true);
+  expect((listed0 as { value: { path: string }[] }).value.map((o) => o.path)).toContain(orphanPath);
+  // A live worktree chat is never an orphan, on the RPC or on the board.
+  const created = await createWorktreeChatRpc(e.page, e.projectId, "Live chat not orphan");
+  expect(created.ok).toBe(true);
+  const chatRow = worktreeOfThread(e.dataDir, (created as { id: string }).id)!;
+  const listed = await rawRpc(e.page, "ListOrphanWorktrees", { projectId: e.projectId });
+  const paths = (listed as { value: { path: string }[] }).value.map((o) => o.path);
+  expect(paths).not.toContain(chatRow.path);
+  expect(paths).toContain(orphanPath);
+  const refused = await rpcDetailed(e.page, "RemoveOrphanWorktree", { worktreeId: chatRow.id, force: false, deleteBranch: false });
+  expect(refused.ok && (refused.value as { removed: boolean }).removed, "a live chat's worktree was removed as an orphan").toBeFalsy();
+  expect(existsSync(chatRow.path)).toBe(true);
+  await e.page.keyboard.press("Meta+KeyB");
+  const board = e.page.locator('[data-testid="board-panel"][data-state="ready"]');
+  await expect(board).toBeVisible({ timeout: UI_MS });
+  const openOrphans = board.getByTestId("board-orphans-open");
+  if (await openOrphans.isVisible().catch(() => false)) await openOrphans.click();
+  await expect(e.page.getByTestId("board-orphan").filter({ hasText: chatSlug("Live chat not orphan") })).toHaveCount(0);
+  await shot(e.page, t, "board-orphans");
+  evidence(t, { downgradedTo0011: true, oldRowsCard: true, cardOrphanListed: true, liveChatNotListed: true, removeOrphanRefused: true });
+});
+
+test("worktree-chat-root-unchanged", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const t = "worktree-chat-root-unchanged";
+  const e = await setupP10(tr);
+  const before = await worktreeChatDiag(e.page);
+  const rowsBefore = worktreeRows(e.dataDir).length;
+  const listBefore = worktrees(e.repo).length;
+  for (let i = 0; i < ROOT_CHATS; i++) {
+    const thread = await createThread(e.page, e.projectId, `Root chat ${i}`);
+    await rpcTurn(e.page, e.dataDir, thread.id, `quiet root ${i}`);
+  }
+  const after = await worktreeChatDiag(e.page);
+  const rows = worktreeRows(e.dataDir).length - rowsBefore;
+  const calls = after.creates - before.creates + (after.createMs.count - before.createMs.count) + rows + (worktrees(e.repo).length - listBefore);
+  recordP10Perf(t, "ROOT_CHAT_WORKTREE_CALLS", calls, ROOT_CHAT_WORKTREE_CALLS, { hard: true, measured: { chats: ROOT_CHATS, creates: after.creates - before.creates, rows } });
+  evidence(t, { chats: ROOT_CHATS, worktreeCalls: calls });
+});
+
+test("worktree-chat-sandbox", async () => {
+  test.setTimeout(LONG_TEST_MS);
+  const t = "worktree-chat-sandbox";
+  // The fake-API tier (the real bundled CLI under the Bash seatbelt) on a non-default account.
+  const e0 = await setupP10(tr);
+  const account = await rawRpc(e0.page, "CreateAccount", { kind: "claude", name: "Sandboxed", shareSetup: false });
+  if (!account.ok) throw new Error(`CreateAccount failed: ${account.tag}`);
+  const accountId = (account.value as { id: string }).id;
+  await closeApp(tr, e0);
+  const { stand, launched } = await launchFakeApi(e0.h);
+  const created = await createWorktreeChatRpc(launched.page, e0.projectId, "Sandboxed worktree chat", { accountId });
+  expect(created.ok, `create: ${created.ok ? "" : created.reason}`).toBe(true);
+  const id = (created as { id: string }).id;
+  const row = worktreeOfThread(launched.dataDir, id)!;
+  const name = row.path.split("/").at(-1)!;
+  const adminDir = join(realpathSync(e0.repo), ".git", "worktrees", name);
+  const adminFile = join(adminDir, "gitdir");
+  const pointer = join(row.path, ".git");
+  const adminBefore = readFileSync(adminFile, "utf8");
+  const pointerBefore = readFileSync(pointer, "utf8");
+  stand.enqueue(
+    ...bashTurn(
+      `${deniedProbe(`printf x >> ${adminFile}`, "admin")}; ${deniedProbe(`printf y > ${join(adminDir, "probe")}`, "admin-new")}; ${deniedProbe(`printf z > ${pointer}`, "pointer")}; printf ok > ./inside.txt`,
+    ),
+  );
+  const end = await waitTurnEnd(launched.dataDir, id, await sendRpc(launched.page, id, "probe the git admin files"), 90_000);
+  expect(end.type, String(end.body.message ?? "")).toBe("turn-completed");
+  // The main repo's .git/worktrees/<name> is denied (no write, no new file).
+  expect(readFileSync(adminFile, "utf8")).toBe(adminBefore);
+  expect(existsSync(join(adminDir, "probe"))).toBe(false);
+  expect(stand.toolResults.some((r) => r.includes("DENIED:admin"))).toBe(true);
+  expect(existsSync(join(row.path, "inside.txt")), "the worktree itself is writable").toBe(true);
+  // The worktree's .git pointer file: denied, or (phase 9's R9-8 design, T12 review) a repointed
+  // file makes the next attempt fail closed. Either way nothing runs against another repository.
+  const pointerChanged = readFileSync(pointer, "utf8") !== pointerBefore;
+  let nextTurn: string | null = null;
+  if (pointerChanged) {
+    stand.enqueue({ kind: "text", text: "should not run" });
+    const next = await waitTurnEnd(launched.dataDir, id, await sendRpc(launched.page, id, "after the pointer write"), 90_000);
+    nextTurn = next.type;
+    expect(next.type, "a repointed worktree did not fail closed").toBe("turn-failed");
+  } else {
+    expect(stand.toolResults.some((r) => r.includes("DENIED:pointer"))).toBe(true);
+  }
+  await shot(launched.page, t, "probed");
+  evidence(t, { adminDenied: true, adminNewFileDenied: true, worktreeWritable: true, pointerChanged, nextTurnAfterRepoint: nextTurn });
 });

@@ -2,7 +2,8 @@
 // H never relaxed). Every metric goes to `e2e/artifacts/phase-10/perf.json` through `mergePerf`.
 // Same safety rules as phase-10.spec.ts (scratch home, scripted agent, account-CLI stand-in).
 import { randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { LARGE_REPO_FILES, makeLargeRepo, threadIdsTitled, WORKTREE_CHAT_FIRST_TURN_MS } from "./helpers/worktree-chat";
 import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { rpcCard } from "./helpers/board";
@@ -68,6 +69,8 @@ import {
   UI_MS,
   waitIndexed,
   waitTurnEnd,
+  addProjectRpc,
+  storedEvents,
   withDb,
   type P10Env,
 } from "./helpers/phase10";
@@ -686,4 +689,50 @@ test("perf-mcp-share", async () => {
   const parseMs = median(parses);
   recordP10Perf(t, "MCP_SHARE_PARSE_MS", parseMs, MCP_SHARE_PARSE_MS, { measured: { fileBytes: MCP_PARSE_FILE_BYTES, servers: MCP_PARSE_SERVERS, rounds: parses, note: "resolveMs.maxMs of a fresh server after its first resolve of the big file" } });
   evidence(t, { warmTurns: MCP_WARM_TURNS, warmP95Ms: warm.resolveMs.p95Ms, parseMs, home: join("<scratch>", "home") });
+});
+
+// ---------------------------------------------------------------- worktree chat (T12)
+
+test("perf-worktree-chat", async () => {
+  test.setTimeout(PERF_TEST_MS);
+  const t = "perf-worktree-chat";
+  const h = homeOf(tr);
+  const launched = await launchTracked(tr, h);
+  // A 2 000-file committed repo (the demo seed's atlas-web size), git on the scratch git env.
+  const repo = makeLargeRepo(LARGE_REPO_FILES);
+  tr.cleanups.push(() => rmSync(join(repo, ".."), { recursive: true, force: true }));
+  const projectId = await addProjectRpc(launched.page, repo);
+  const row = launched.page.locator(`[data-testid="project-row"][data-project-id="${projectId}"]`);
+  await expect(row).toBeVisible({ timeout: UI_MS });
+  // Send in a worktree draft → the new thread's `turn-started` persisted; median of 3 rounds.
+  const samples: number[] = [];
+  for (let r = 0; r < PERF_ROUNDS; r++) {
+    await row.click();
+    await launched.page.getByTestId("new-chat-menu").click();
+    await launched.page.getByTestId("new-chat-worktree").click();
+    const draft = launched.page.getByTestId("draft-thread").last();
+    await expect(draft.getByTestId("composer-worktree-toggle")).toHaveAttribute("aria-pressed", "true", { timeout: UI_MS });
+    const title = `quiet perf worktree ${r} ${uid()}`;
+    await draft.getByTestId("composer-input").fill(title);
+    const sentAt = Date.now();
+    await draft.getByTestId("composer-send").click();
+    let threadId: string | undefined;
+    await expect.poll(() => (threadId = threadIdsTitled(launched.dataDir, title)[0]) !== undefined, { timeout: 30_000, intervals: [10] }).toBe(true);
+    let startedAt: number | null = null;
+    await expect
+      .poll(
+        () => {
+          const started = storedEvents(launched.dataDir, threadId!).find((ev) => ev.type === "turn-started");
+          startedAt = started === undefined ? null : Date.parse(started.at);
+          return startedAt !== null;
+        },
+        { timeout: 30_000, intervals: [10] },
+      )
+      .toBe(true);
+    samples.push(startedAt! - sentAt);
+    await waitTurnEnd(launched.dataDir, threadId!, undefined, 30_000);
+  }
+  recordP10Perf(t, "WORKTREE_CHAT_FIRST_TURN_MS", median(samples), WORKTREE_CHAT_FIRST_TURN_MS, { measured: { rounds: samples, files: LARGE_REPO_FILES } });
+  await screenshot(launched.page, t, "worktree-chat");
+  evidence(t, { rounds: samples.length, medianMs: median(samples), files: LARGE_REPO_FILES });
 });

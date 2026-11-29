@@ -19,6 +19,7 @@ import {
   checkManual,
   findingId,
   prepareMcpAccounts,
+  prepareWorktreeChat,
   readAccepted,
   readManualFindings,
   resetScreen,
@@ -65,6 +66,7 @@ test("ui-audit", async () => {
   const demo = await launchTracked(tr, h);
   await startDemoLiveBadges(demo.page, seed);
   await prepareMcpAccounts(demo.page, seed, h.home, h.dataDir);
+  await prepareWorktreeChat(demo.page, seed, h.dataDir);
   // The empty app: a fresh home with no projects.
   const empty = await launchTracked(tr, homeOf(tr));
   const manual = readManualFindings();

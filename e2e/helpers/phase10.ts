@@ -2,6 +2,7 @@ import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, type CDPSession, type ElectronApplication, type Locator, type Page } from "@playwright/test";
+import { undoPhase10Schema } from "./accounts-migration";
 import { makeBoardRepo } from "./board";
 import { panelOf } from "./dock";
 import { launchApp, type Launched } from "./launch";
@@ -390,6 +391,50 @@ export function withDb<T>(dataDir: string, fn: (db: DatabaseSync) => T): T {
 
 export type SearchUndo = { droppedTriggers: string[]; droppedTables: string[]; ledgerRowsRemoved: number };
 
+/** T12's `0012_worktree_origin` ledger id. */
+export const WORKTREE_ORIGIN_MIGRATION_ID = 12;
+
+/**
+ * Undoes `0012_worktree_origin` on an open database (idempotent): drops `worktrees.origin` (its
+ * column CHECK is its own, so SQLite allows the drop). Ledger rows are the caller's.
+ */
+export function undoWorktreeOrigin(db: DatabaseSync): boolean {
+  const cols = (db.prepare("SELECT name FROM pragma_table_info('worktrees')").all() as { name: string }[]).map((r) => r.name);
+  if (!cols.includes("origin")) return false;
+  db.exec('ALTER TABLE worktrees DROP COLUMN "origin"');
+  return true;
+}
+export { undoPhase10Schema };
+
+/**
+ * The database as it was at schema 0011 (plan T12 `downgradeTo0011`, phase 9's pattern): chat rows
+ * must not exist (they have no meaning before 0012), `worktrees.origin` is dropped and the ledger
+ * rows from 0012 on are deleted. The app must be closed. Returns whether the column was there.
+ */
+export function downgradeTo0011(dataDir: string): { droppedOrigin: boolean; ledgerRowsRemoved: number } {
+  const db = new DatabaseSync(join(dataDir, DB_FILE));
+  try {
+    db.exec("PRAGMA foreign_keys = OFF");
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const hasOrigin = (db.prepare("SELECT name FROM pragma_table_info('worktrees')").all() as { name: string }[]).some((r) => r.name === "origin");
+      if (hasOrigin) {
+        const chats = Number((db.prepare("SELECT COUNT(*) AS n FROM worktrees WHERE origin = 'chat'").get() as { n: number }).n);
+        if (chats > 0) throw new Error(`downgradeTo0011: ${chats} chat worktree rows exist (no meaning before 0012)`);
+      }
+      const droppedOrigin = undoWorktreeOrigin(db);
+      const ledgerRowsRemoved = Number(db.prepare("DELETE FROM effect_sql_migrations WHERE migration_id >= ?").run(WORKTREE_ORIGIN_MIGRATION_ID).changes);
+      db.exec("COMMIT");
+      return { droppedOrigin, ledgerRowsRemoved };
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  } finally {
+    db.close();
+  }
+}
+
 /**
  * The database as it was at schema 0009 (preflight F32, phase 9's `downgradeTo0008` pattern):
  * every object of `0010_search` and of `0011_bookmarks` (if present) is dropped, read from the
@@ -399,40 +444,20 @@ export type SearchUndo = { droppedTriggers: string[]; droppedTables: string[]; l
  */
 export function downgradeTo0009(dataDir: string): SearchUndo {
   const db = new DatabaseSync(join(dataDir, DB_FILE));
-  const out: SearchUndo = { droppedTriggers: [], droppedTables: [], ledgerRowsRemoved: 0 };
-  const ours = "(name LIKE 'search\\_%' ESCAPE '\\' OR name LIKE 'file\\_path%' ESCAPE '\\' OR name LIKE 'file\\_index%' ESCAPE '\\' OR name = 'bookmarks')";
   try {
     db.exec("PRAGMA foreign_keys = OFF");
     db.exec("BEGIN IMMEDIATE");
     try {
-      const triggers = db
-        .prepare(
-          "SELECT name FROM sqlite_master WHERE type = 'trigger' AND (sql LIKE '%search\\_%' ESCAPE '\\' OR sql LIKE '%file\\_path%' ESCAPE '\\' OR sql LIKE '%file\\_index%' ESCAPE '\\' OR sql LIKE '%bookmarks%')",
-        )
-        .all() as { name: string }[];
-      for (const t of triggers) {
-        db.exec(`DROP TRIGGER IF EXISTS "${t.name}"`);
-        out.droppedTriggers.push(t.name);
-      }
-      const virtual = db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE 'CREATE VIRTUAL TABLE%' AND ${ours}`).all() as { name: string }[];
-      for (const v of virtual) {
-        db.exec(`DROP TABLE IF EXISTS "${v.name}"`);
-        out.droppedTables.push(v.name);
-      }
-      const plain = db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND ${ours}`).all() as { name: string }[];
-      for (const p of plain) {
-        db.exec(`DROP TABLE IF EXISTS "${p.name}"`);
-        out.droppedTables.push(p.name);
-      }
-      out.ledgerRowsRemoved = Number(db.prepare("DELETE FROM effect_sql_migrations WHERE migration_id >= ?").run(SEARCH_MIGRATION_ID).changes);
+      // The shared undo (accounts-migration.ts): 0010 and 0011's objects, and T12's 0012 column
+      // too (later than 0009, so the next boot runs 0012 again and must find no column).
+      const undo = undoPhase10Schema(db);
+      const ledgerRowsRemoved = Number(db.prepare("DELETE FROM effect_sql_migrations WHERE migration_id >= ?").run(SEARCH_MIGRATION_ID).changes);
       db.exec("COMMIT");
+      return { droppedTriggers: undo.droppedTriggers, droppedTables: undo.droppedTables, ledgerRowsRemoved };
     } catch (error) {
       db.exec("ROLLBACK");
       throw error;
     }
-    const left = db.prepare(`SELECT name FROM sqlite_master WHERE type IN ('table', 'trigger') AND ${ours}`).all() as { name: string }[];
-    if (left.length > 0) throw new Error(`downgradeTo0009 left ${left.length} objects`);
-    return out;
   } finally {
     db.close();
   }

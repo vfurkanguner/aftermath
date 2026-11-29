@@ -1,0 +1,13 @@
+{
+  "$note": "T12: writes wt-note.txt in the turn's cwd (a worktree chat's worktree).",
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "wt-note.txt", "content": "hello from a worktree chat\n" },
+      "output": "Wrote wt-note.txt",
+      "apply": [{ "op": "write", "path": "wt-note.txt", "text": "hello from a worktree chat\n" }]
+    },
+    { "type": "text", "text": "Wrote the note." }
+  ]
+}

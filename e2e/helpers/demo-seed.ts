@@ -78,6 +78,8 @@ export type DemoSeed = DemoWorkspace & {
   bookmarkedTurnIds: string[];
   /** Card titles `startDemoLiveBadges` moves to In Progress, in order: running, needs approval, queued. */
   liveCardIds: { running: string; approval: string; queued: string };
+  /** T12: the demo's worktree chat, created once the app runs (`prepareWorktreeChat`). */
+  worktreeThreadId?: string;
   /** The project whose board carries every badge. */
   boardProjectId: string;
 };

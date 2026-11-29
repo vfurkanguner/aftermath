@@ -10,6 +10,7 @@ import { rawRpc } from "./observe";
 import { collectPageErrors, createThread, sendRpc, sleep, startAnimationRecorder, stopAnimationRecorder, UI_MS, waitTurnEnd, type PageErrors } from "./phase10";
 import { openSpotlight, typeQuery } from "./spotlight";
 import { hoverTick, tickOf } from "./turn-rail";
+import { createWorktreeChatRpc, worktreeOfThread } from "./worktree-chat";
 import { repoRoot } from "./target";
 
 /*
@@ -321,7 +322,60 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
     },
     leave: async ({ page }) => resetScreen(page),
   },
+  // T12 (spec §11.8): the New-chat menu, a worktree chat with its menu open, the dirty-remove dialog.
+  {
+    name: "new-chat-menu",
+    reach: async ({ page }) => {
+      await page.getByTestId("new-chat-menu").click();
+      await expect(page.getByTestId("new-chat-worktree")).toBeVisible({ timeout: UI_MS });
+    },
+    leave: async ({ page }) => resetScreen(page),
+  },
+  {
+    name: "chat-worktree",
+    reach: async (ctx) => {
+      const panel = await openThreadById(ctx.page, worktreeThread(ctx));
+      await expect(panel.getByTestId("chat-worktree-badge")).toBeVisible({ timeout: UI_MS });
+      await panel.getByTestId("chat-worktree-menu").click();
+      await expect(ctx.page.getByTestId("chat-worktree-remove")).toBeVisible({ timeout: UI_MS });
+    },
+    leave: async ({ page }) => resetScreen(page),
+  },
+  {
+    name: "chat-remove-dirty",
+    reach: async (ctx) => {
+      const panel = await openThreadById(ctx.page, worktreeThread(ctx));
+      await panel.getByTestId("chat-worktree-menu").click();
+      await ctx.page.getByTestId("chat-worktree-remove").click();
+      await ctx.page.getByTestId("chat-remove-confirm-dialog-confirm").click();
+      await expect(ctx.page.getByTestId("chat-remove-dirty-dialog")).toBeVisible({ timeout: UI_MS });
+    },
+    // Cancel: the worktree (with its uncommitted file) must survive every viewport's visit.
+    leave: async ({ page }) => {
+      const cancel = page.getByTestId("chat-remove-dirty-dialog-cancel");
+      if (await cancel.isVisible().catch(() => false)) await cancel.click();
+      await resetScreen(page);
+    },
+  },
 ];
+
+const worktreeThread = (ctx: AuditContext): string => {
+  if (ctx.seed.worktreeThreadId === undefined) throw new Error("prepareWorktreeChat was not run");
+  return ctx.seed.worktreeThreadId;
+};
+
+/**
+ * T12's demo worktree chat (the app running): `CreateThread { worktree: true }` in the board
+ * project, then an uncommitted file in its folder, so a Remove reaches the dirty dialog.
+ */
+export async function prepareWorktreeChat(page: Page, seed: DemoSeed, dataDir: string): Promise<void> {
+  const created = await createWorktreeChatRpc(page, seed.boardProjectId, "Worktree demo");
+  if (!created.ok) throw new Error(`worktree chat create failed: ${created.reason ?? created.tag}`);
+  const row = worktreeOfThread(dataDir, created.id);
+  if (row === undefined) throw new Error("the worktree chat has no worktree row");
+  writeFileSync(join(row.path, "uncommitted-note.md"), "An uncommitted change for the audit's dirty dialog.\n");
+  seed.worktreeThreadId = created.id;
+}
 
 /**
  * Puts the three live badges on the demo board (the app running): max running 2, then the
