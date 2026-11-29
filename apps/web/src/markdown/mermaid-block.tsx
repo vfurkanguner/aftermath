@@ -215,6 +215,7 @@ function useFollowNewestLine(code: string, streaming: boolean) {
   const following = useRef(true);
   const wasStreaming = useRef(false);
   const settleUntil = useRef(0);
+  const ownTop = useRef<number | null>(null);
   const scrollDown = useRef<() => void>(() => undefined);
   useEffect(() => {
     const root = wrapper.current;
@@ -224,12 +225,16 @@ function useFollowNewestLine(code: string, streaming: boolean) {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         const body = root.querySelector<HTMLElement>(CODE_BODY_SELECTOR);
-        if (body && following.current) body.scrollTo({ top: body.scrollHeight, behavior: "instant" });
+        if (!body || !following.current) return;
+        body.scrollTo({ top: body.scrollHeight, behavior: "instant" });
+        ownTop.current = body.scrollTop;
       });
     };
     const onScroll = (event: Event) => {
       const body = event.target;
       if (!(body instanceof HTMLElement) || !body.matches(CODE_BODY_SELECTOR)) return;
+      // Our own scroll lands on the position we set; content that grew since is not the user leaving.
+      if (ownTop.current !== null && Math.abs(body.scrollTop - ownTop.current) < 1) return;
       following.current = body.scrollHeight - body.scrollTop - body.clientHeight < FOLLOW_BOTTOM_SLACK_PX;
     };
     // The highlighted body lands after the last delta (and replaces the plain one): follow it too,
