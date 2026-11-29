@@ -66,6 +66,7 @@ import {
   TURN_RAIL_ROUNDS,
   TURN_RAIL_SCROLL_DROPPED_FRAME_PCT,
   TURN_RAIL_OVERSCAN,
+  listenerBreakdown,
   TURN_RAIL_PITCH_PX,
   TURN_RAIL_SCROLL_TICK_RENDERS,
   draftPanel,
@@ -669,10 +670,16 @@ test("turn-rail-open-close-20", async () => {
   await sleep(SETTLE_MS);
   const base = await rendererCounters(e.page);
   const baseRail = await railCounters(e.page);
+  const baseListeners = await listenerBreakdown(e.page);
   for (let i = 0; i < TURN_RAIL_CYCLES; i++) await railCycle();
   await sleep(SETTLE_MS * 2);
   const after = await rendererCounters(e.page);
   const rail = await railCounters(e.page);
+  // Review M1: a listener breach names its source (window/document listener types, non-node
+  // event targets) in `turn-rail-open-close-20-listeners.json` before the budget fails.
+  if (after.jsEventListeners - base.jsEventListeners > LEAK_LISTENERS_SLACK) {
+    evidence(`${t}-listeners`, { slack: after.jsEventListeners - base.jsEventListeners, before: baseListeners, after: await listenerBreakdown(e.page) });
+  }
   recordLeaks(t, base, after);
   recordP10Perf(t, "turnRail.subscriptions", rail.subscriptions - baseRail.subscriptions, 0, { hard: true, measured: { baseline: baseRail.subscriptions } });
   recordP10Perf(t, "turnRail.observers", rail.observers - baseRail.observers, 0, { hard: true, measured: { baseline: baseRail.observers } });

@@ -887,3 +887,37 @@ export function nextFrameAt(page: Page): Promise<number> {
 /** Leak counters for one page: two forced GCs, then listeners, nodes and heap. */
 export { rendererCounters } from "./perf";
 export { storedEvents, waitTurnEnd, sendRpc, createThread, addProjectRpc, connected, type StoredEvent, type ThreadView };
+
+/** Prototypes whose live instances `listenerBreakdown` counts (non-node event targets). */
+const LISTENER_TARGET_PROTOTYPES = ["MediaQueryList", "AbortSignal", "MessagePort", "BroadcastChannel", "Worker"] as const;
+const LISTENER_OBJECT_GROUP = "am-listener-breakdown";
+
+/**
+ * Review M1: where the renderer's event listeners are, for a leak test's evidence. Listener types
+ * and counts on `window` and `document` (DOMDebugger), and the live instance counts of the
+ * non-node event targets in LISTENER_TARGET_PROTOTYPES (Runtime.queryObjects).
+ */
+export async function listenerBreakdown(page: Page): Promise<Record<string, unknown>> {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const out: Record<string, unknown> = {};
+    for (const expression of ["window", "document"]) {
+      const { result } = await cdp.send("Runtime.evaluate", { expression, objectGroup: LISTENER_OBJECT_GROUP });
+      const { listeners } = await cdp.send("DOMDebugger.getEventListeners", { objectId: result.objectId! });
+      const byType: Record<string, number> = {};
+      for (const l of listeners) byType[l.type] = (byType[l.type] ?? 0) + 1;
+      out[expression] = byType;
+    }
+    for (const proto of LISTENER_TARGET_PROTOTYPES) {
+      const { result } = await cdp.send("Runtime.evaluate", { expression: `typeof ${proto} === "function" ? ${proto}.prototype : null`, objectGroup: LISTENER_OBJECT_GROUP });
+      if (result.objectId === undefined) continue;
+      const { objects } = await cdp.send("Runtime.queryObjects", { prototypeObjectId: result.objectId, objectGroup: LISTENER_OBJECT_GROUP });
+      const { result: len } = await cdp.send("Runtime.callFunctionOn", { objectId: objects.objectId!, functionDeclaration: "function () { return this.length; }", returnByValue: true });
+      out[proto] = len.value;
+    }
+    await cdp.send("Runtime.releaseObjectGroup", { objectGroup: LISTENER_OBJECT_GROUP });
+    return out;
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+}
