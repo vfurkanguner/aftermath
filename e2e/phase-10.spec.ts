@@ -1296,12 +1296,31 @@ test("turn-rail-ticks", async () => {
   await expect.poll(viewCovered, { timeout: UI_MS }).toBe(true);
   const seenIndices = new Set<number>();
   for (let step = 0; ; step++) {
-    const atEnd = await rail(panel).evaluate((nav, { step, pitch }) => {
-      nav.scrollTop = step * Math.max(pitch, nav.clientHeight - pitch);
-      return nav.scrollTop + nav.clientHeight >= nav.scrollHeight - 1;
-    }, { step, pitch: TURN_RAIL_PITCH_PX });
-    await expect.poll(viewCovered, { timeout: UI_MS }).toBe(true);
-    for (const f of await tickFacts(panel)) seenIndices.add(f.index);
+    // Set, then read the mounted indices in the same task once the view is covered at that very
+    // scroll position (a late active-turn change may still scroll the rail; then it is re-set).
+    let atEnd = false;
+    await expect
+      .poll(
+        async () =>
+          rail(panel).evaluate((nav, { step, pitch }) => {
+            const target = Math.min(nav.scrollHeight - nav.clientHeight, step * Math.max(pitch, nav.clientHeight - pitch));
+            if (Math.abs(nav.scrollTop - target) > 1) {
+              nav.scrollTop = target;
+              return null;
+            }
+            const mounted = Array.from(nav.querySelectorAll('[data-testid="turn-rail-tick"]')).map((t) => Number(t.getAttribute("data-index")));
+            const last = Math.min(Number(nav.getAttribute("data-turn-count")) - 1, Math.floor((nav.scrollTop + nav.clientHeight - 1) / pitch));
+            for (let i = Math.floor(nav.scrollTop / pitch); i <= last; i++) if (!mounted.includes(i)) return null;
+            return { mounted, atEnd: nav.scrollTop + nav.clientHeight >= nav.scrollHeight - 1 };
+          }, { step, pitch: TURN_RAIL_PITCH_PX }).then((r) => {
+            if (r === null) return false;
+            for (const i of r.mounted) seenIndices.add(i);
+            atEnd = r.atEnd;
+            return true;
+          }),
+        { timeout: UI_MS },
+      )
+      .toBe(true);
     if (atEnd) break;
   }
   expect([...seenIndices].sort((a, b) => a - b), "every turn's tick mounts somewhere in a sweep").toEqual(Array.from({ length: 60 }, (_, i) => i));
