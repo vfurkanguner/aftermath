@@ -137,7 +137,7 @@ const Thumbnail = memo(function Thumbnail({
         aria-label={`Remove ${image.name}`}
         disabled={disabled}
         onClick={() => onRemove(image.id)}
-        className="absolute -top-1.5 -right-1.5 flex size-5 items-center justify-center rounded-full border border-border bg-surface-2 text-text-muted hover:text-text disabled:opacity-50"
+        className="absolute -top-2 -right-2 flex size-6 items-center justify-center rounded-full border border-border bg-surface-2 text-text-muted hover:text-text disabled:opacity-50"
       >
         <X className="size-3" aria-hidden="true" />
       </button>
@@ -761,7 +761,7 @@ export function CardDrawer({
               data-testid="drawer-description-preview"
               aria-pressed={preview}
               onClick={() => setPreview((p) => !p)}
-              className="ml-auto rounded px-1.5 text-[12px] text-text-muted hover:bg-surface-2 hover:text-text"
+              className="ml-auto h-6 min-w-6 rounded px-2 text-[12px] text-text-muted hover:bg-surface-2 hover:text-text"
             >
               {preview ? "Edit" : "Preview"}
             </button>

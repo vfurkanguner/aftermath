@@ -47,7 +47,7 @@ export const BoardColumn = memo(function BoardColumn({
       aria-labelledby={headingId}
       className="board-column flex max-h-full min-h-0 flex-1 flex-col rounded-xl bg-sidebar"
     >
-      <header data-testid="board-column-header" className="board-column-header relative flex h-10 shrink-0 items-center gap-2 px-3">
+      <header data-testid="board-column-header" className="board-column-header relative z-10 flex h-10 shrink-0 items-center gap-2 px-3">
         <h3 id={headingId} className="text-[12px] font-medium text-text">
           {label}
         </h3>

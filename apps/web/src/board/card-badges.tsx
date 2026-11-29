@@ -20,7 +20,7 @@ export function CardResume({ cardId }: { cardId: string }) {
       data-testid="card-resume"
       disabled={busy}
       onClick={onClick}
-      className="h-5 rounded border border-border px-1.5 text-[11px] text-text hover:bg-surface-2 disabled:opacity-50"
+      className="h-6 min-w-6 rounded border border-border px-2 text-[11px] text-text hover:bg-surface-2 disabled:opacity-50"
     >
       Resume
     </button>
