@@ -81,8 +81,13 @@
   color: var(--link);
 }
 
-/* Drawn at the active length (TURN_RAIL_TICK_ACTIVE_PX) and scaled down to TURN_RAIL_TICK_PX. */
-.turn-rail-tick-line {
+/*
+ * The dash: drawn at the active length (TURN_RAIL_TICK_ACTIVE_PX) and scaled down to
+ * TURN_RAIL_TICK_PX. A pseudo-element, not a child node: a 500-turn thread then costs one DOM node
+ * per tick, inside phase 4b's perf-long-thread.openDomNodes budget.
+ */
+.turn-rail-tick::before {
+  content: "";
   display: block;
   width: 24px;
   height: 2px;
@@ -93,12 +98,12 @@
   transition: transform var(--motion-fast) var(--motion-easing);
 }
 
-.turn-rail-tick:hover .turn-rail-tick-line,
-.turn-rail-tick:focus-visible .turn-rail-tick-line {
+.turn-rail-tick:hover::before,
+.turn-rail-tick:focus-visible::before {
   transform: scaleX(0.6667);
 }
 
-.turn-rail-tick[data-active="true"] .turn-rail-tick-line {
+.turn-rail-tick[data-active="true"]::before {
   transform: scaleX(1);
 }
 

@@ -25,21 +25,25 @@ export const TICK_POINT = { x: TURN_RAIL_DASH_X_PX, y: TURN_RAIL_DASH_CENTER_PX 
 
 export type TickFact = { turnId: string; active: boolean; bookmarked: boolean; width: number; height: number; colour: string; label: string; current: boolean };
 
-/** Every tick's facts, in DOM order. Width/colour come from the visible bar (the tick or its first child). */
+/**
+ * Every tick's facts, in DOM order. Width/colour come from the visible dash: the tick's `::before`
+ * (drawn at the active length and scaled on X), so its rendered width is width × the transform's
+ * X scale, as the box would measure.
+ */
 export function tickFacts(scope: Page | Locator): Promise<TickFact[]> {
   return ticks(scope).evaluateAll((els) =>
     els.map((el) => {
       const truthy = (v: string | null) => v !== null && v !== "false";
-      const bar = (el.firstElementChild as HTMLElement | null) ?? (el as HTMLElement);
-      const r = bar.getBoundingClientRect();
-      const style = getComputedStyle(bar);
+      const style = getComputedStyle(el, "::before");
+      const m = /^matrix\(([^,]+),/.exec(style.transform);
+      const scaleX = m === null ? 1 : Number(m[1]);
       const colour = style.backgroundColor !== "rgba(0, 0, 0, 0)" ? style.backgroundColor : style.color;
       return {
         turnId: el.getAttribute("data-turn-id") ?? "",
         active: truthy(el.getAttribute("data-active")),
         bookmarked: truthy(el.getAttribute("data-bookmarked")),
-        width: r.width,
-        height: r.height,
+        width: parseFloat(style.width) * scaleX,
+        height: parseFloat(style.height),
         colour,
         label: el.getAttribute("aria-label") ?? (el.textContent ?? "").trim(),
         current: el.hasAttribute("aria-current") && el.getAttribute("aria-current") !== "false",

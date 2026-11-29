@@ -31,8 +31,6 @@ export const RailTick = memo(function RailTick({
       aria-label={label.length > 0 ? `Turn ${index + 1}: ${label}` : `Turn ${index + 1}`}
       aria-description={bookmarked ? "Bookmarked" : undefined}
       className="turn-rail-tick"
-    >
-      <span className="turn-rail-tick-line" aria-hidden="true" />
-    </button>
+    />
   );
 });
