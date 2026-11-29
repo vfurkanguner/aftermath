@@ -8,10 +8,10 @@ import type { DockviewApi, IDockviewPanel } from "dockview-react";
 import { useSyncExternalStore } from "react";
 import { addProject, discardUnsent, getThreadMeta } from "@/data/store";
 import {
+  addKnownTerminalIds,
   closeTerminal,
   isTerminalExited,
   releasePanel,
-  setDockTerminalIds,
 } from "@/terminal/terminal-client";
 import { dropSideTabs, rekeySideTabs } from "@/side/side-tabs-store";
 import {
@@ -158,7 +158,12 @@ const chatOf = (panel: IDockviewPanel | undefined): ActiveChat | null => {
   const p = panelParams(panel);
   if (panel === undefined || p === null) return null;
   if (p.kind === "thread") {
-    return { key: p.threadId, projectId: p.projectId, threadId: p.threadId, worktreePending: false };
+    return {
+      key: p.threadId,
+      projectId: p.projectId,
+      threadId: p.threadId,
+      worktreePending: false,
+    };
   }
   if (p.kind === "draft") {
     return {
@@ -176,7 +181,8 @@ const refresh = (): void => {
   // A non-chat active panel (board, terminal, usage, settings) keeps the last chat.
   // dockview still reports a panel that is being removed as active until it picks the next one.
   const live = dockApi?.activePanel;
-  const current = live !== undefined && dockApi?.getPanel(live.id) !== undefined ? chatOf(live) : null;
+  const current =
+    live !== undefined && dockApi?.getPanel(live.id) !== undefined ? chatOf(live) : null;
   const nextChat = current ?? activeChat;
   if (current !== null) {
     recentChats = [current, ...recentChats.filter((c) => c.key !== current.key)].slice(
@@ -266,7 +272,7 @@ const dockTerminalIds = (): ReadonlySet<string> => {
   }
   return ids;
 };
-setDockTerminalIds(dockTerminalIds);
+addKnownTerminalIds(dockTerminalIds);
 
 export const setDockApi = (api: DockviewApi | null): void => {
   if (api === dockApi) return;
@@ -412,7 +418,11 @@ export const openDraft = (
     }
   }
   // The key only when on, so a plain draft's params (and a saved layout) are unchanged.
-  const id = addChatPanel(api, { kind: "draft", projectId, ...(worktree ? { worktree: true } : {}) }, opts?.split);
+  const id = addChatPanel(
+    api,
+    { kind: "draft", projectId, ...(worktree ? { worktree: true } : {}) },
+    opts?.split,
+  );
   if (opts?.focusComposer) requestFocus(id);
   return id;
 };

@@ -63,7 +63,8 @@ const MIN_ROWS_SENT = Math.max(TERMINAL_MIN_ROWS, 2);
 const clamp = (n: number, min: number, max: number): number =>
   Math.min(max, Math.max(min, Math.floor(Number.isFinite(n) ? n : min)));
 
-export const clampCols = (cols: number): number => clamp(cols, TERMINAL_MIN_COLS, TERMINAL_MAX_COLS);
+export const clampCols = (cols: number): number =>
+  clamp(cols, TERMINAL_MIN_COLS, TERMINAL_MAX_COLS);
 export const clampRows = (rows: number): number => clamp(rows, MIN_ROWS_SENT, TERMINAL_MAX_ROWS);
 
 const tagOf = (value: unknown): string | null =>
@@ -100,15 +101,23 @@ interface OpenEntry {
 /** Opens by panel id, until the panel's params carry the terminal id or the panel is gone. */
 const opening = new Map<string, OpenEntry>();
 
-/** The terminal ids the dock's panels hold; set by the dock store. */
-let dockTerminalIds: () => ReadonlySet<string> = () => new Set();
-export const setDockTerminalIds = (provider: () => ReadonlySet<string>): void => {
-  dockTerminalIds = provider;
+/**
+ * Who holds terminal ids in this renderer: the dock's panels, the side column's tabs. Each
+ * provider registers here, so the stray sweep spares every terminal any of them holds.
+ */
+const knownIdProviders = new Set<() => ReadonlySet<string>>();
+/** Adds a holder of terminal ids to the stray sweep's known set; returns its removal. */
+export const addKnownTerminalIds = (provider: () => ReadonlySet<string>): (() => void) => {
+  knownIdProviders.add(provider);
+  return () => {
+    knownIdProviders.delete(provider);
+  };
 };
 
-/** Every terminal this renderer owns: in a panel's params, or answered to an open. */
+/** Every terminal this renderer owns: held by a provider, or answered to an open. */
 const knownTerminalIds = (): Set<string> => {
-  const known = new Set(dockTerminalIds());
+  const known = new Set<string>();
+  for (const provider of knownIdProviders) for (const id of provider()) known.add(id);
   for (const entry of opening.values()) {
     if (entry.value !== null && !isOpenError(entry.value)) known.add(entry.value.terminalId);
   }
