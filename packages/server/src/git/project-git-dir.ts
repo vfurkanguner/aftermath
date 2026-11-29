@@ -3,7 +3,7 @@ import { homedir, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { WORKTREES_DIR as CARD_WORKTREES_DIR, WorktreeError } from "@aftermath/contracts";
 import { Effect } from "effect";
-import { fold } from "../sandbox/policy.js";
+import { CACHE_WRITE_DIRS, fold, TEMP_WRITE_DIRS } from "../sandbox/policy.js";
 
 /*
  * Rulings R9-8 / R9-8b: the project's git dir, decided WITHOUT asking git. Git follows a
@@ -336,9 +336,31 @@ const isUnder = (path: string, dirs: ReadonlyArray<string>): boolean => {
 type PathVerdict = "refuse" | "allow" | { readonly scan: string };
 
 /**
+ * Review P9-M1: the write roots every sandboxed turn gets besides its project (the temp roots and
+ * the caches under `$HOME` and the OS account's home). An include that lands in one is
+ * agent-writable config exactly like one in the working tree, so it is scanned the same way.
+ */
+const sandboxWritableRoots = (): ReadonlyArray<string> => {
+  const homes = new Set<string>([homedir()]);
+  try {
+    const account = userInfo().homedir;
+    if (account !== "") homes.add(account);
+  } catch {
+    // No user database entry: `$HOME` only.
+  }
+  const roots = [...TEMP_WRITE_DIRS, ...[...homes].flatMap((h) => CACHE_WRITE_DIRS.map((rel) => join(h, rel)))];
+  // Both spellings: `/var/folders/…` and `/private/var/folders/…` name one temp root.
+  return roots.flatMap((root) => {
+    const real = realpathOrNull(root);
+    return real === null || real === root ? [root] : [root, real];
+  });
+};
+
+/**
  * A path-valued setting: refused when it cannot be expanded or lands in a git dir; with
- * `program`, a bare name (no `/`) is a PATH lookup. An include that lands in the working tree is
- * returned to be scanned itself (`scan`).
+ * `program`, a bare name (no `/`) is a PATH lookup. An include that lands in the working tree, or
+ * in a write root every sandboxed turn has (temp, caches: review P9-M1), is returned to be
+ * scanned itself (`scan`).
  */
 const classifyPath = (
   raw: string,
@@ -352,7 +374,7 @@ const classifyPath = (
   if (opts.program === true && !expanded.includes("/")) return "allow";
   const path = resolve(base, expanded);
   if (isUnder(path, gitDirs)) return "refuse";
-  if (opts.include === true && isUnder(path, [workTree])) return { scan: path };
+  if (opts.include === true && isUnder(path, [workTree, ...sandboxWritableRoots()])) return { scan: path };
   return "allow";
 };
 
@@ -486,8 +508,9 @@ const fileRedirects = (
   const entries = parseConfig(text);
   if (entries === null) return true;
   const fileDir = dirname(file);
-  // An included file (depth > 0) is always one in the working tree: agent-writable, so only
-  // allowlisted data settings may appear in it (review N4, R2, R3).
+  // An included file (depth > 0) is always one in the working tree or a sandbox write root
+  // (review P9-M1): agent-writable, so only allowlisted data settings may appear in it (review
+  // N4, R2, R3).
   if (depth > 0 && !entries.every(isAllowedIncludeSetting)) return true;
   for (const { section, key, value } of entries) {
     if (section === "core" && key === "worktree") return true;
