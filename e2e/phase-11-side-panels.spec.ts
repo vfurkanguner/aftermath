@@ -3,13 +3,25 @@
 // commands. Each test runs the packaged app on a fresh scratch home (phase 10's `setupP10`) with
 // the scripted agent: no live Claude, no real HOME. Evidence holds widths, positions, flags and
 // focus targets only.
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { panelOf as threadPanelOf, tabCount } from "./helpers/dock";
 import { draftPanel } from "./helpers/phase10";
 import { itemsOf, openSpotlight, typeQuery } from "./helpers/spotlight";
+import { serverPid } from "./helpers/project";
+import { run, terminals, waitForLine, waitForPrompt, waitPidsDead } from "./helpers/terminal";
+import { createWorktreeChatRpc, worktreeOfThread } from "./helpers/worktree-chat";
 import {
+  armDropOnOpen,
+  armSwitchOnOpen,
   canFocus,
   connected,
+  installSocketHook,
+  joinedRows,
+  liveSideTerminal,
+  sideTerminal,
   disposeTracker,
   DOCK_MIN_PX,
   DRAG_FAR_PX,
@@ -53,6 +65,8 @@ const { screenshot, evidence, record, writeReport } = p11;
 /** The `window.name` value that arms the blocked-store init script for one navigation. */
 const BLOCK_STORE_FLAG = "aftermath-e2e-block-store-once";
 const tr = newTracker();
+/** A socket drop or a server respawn reconnects within this (the client redials every 2 s). */
+const RESPAWN_MS = 20_000;
 
 // oxlint-disable-next-line no-empty-pattern
 test.afterEach(async ({}, info) => {
@@ -511,7 +525,7 @@ test("side-tabs-follow-chat", async () => {
   await expect(e.page.getByTestId("side-new-tab-page").getByRole("heading")).toHaveText(NEW_TAB_PAGE_HEADING);
   await screenshot(e.page, t, "a-new-tab-page");
   await kindCard(e, "terminal").click();
-  await expect(e.page.getByTestId("side-terminal-placeholder")).toHaveCount(1);
+  await expect(e.page.getByTestId("side-terminal")).toHaveCount(1);
   // Second tab: "+" and leave the page open.
   await e.page.getByTestId("side-new-tab").click();
   await expect(e.page.getByTestId("side-new-tab-page")).toBeVisible({ timeout: UI_MS });
@@ -524,7 +538,7 @@ test("side-tabs-follow-chat", async () => {
   await openThreadPanel(e.page, b);
   await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual([]);
   await expect(e.page.getByTestId("side-new-tab")).toBeVisible();
-  await expect(e.page.getByTestId("side-terminal-placeholder")).toHaveCount(0);
+  await expect(e.page.getByTestId("side-terminal")).toHaveCount(0);
   // An empty set shows the launcher (never a blank column); its card makes the first tab.
   await expect(e.page.getByTestId("side-new-tab-page")).toBeVisible();
   await expect(kindCard(e, "terminal")).toBeVisible();
@@ -539,14 +553,14 @@ test("side-tabs-follow-chat", async () => {
   // B's first tab, made from the empty launcher: its terminal view is B's alone.
   await openThreadPanel(e.page, b);
   await kindCard(e, "terminal").click();
-  await expect(e.page.getByTestId("side-terminal-placeholder")).toHaveCount(1);
+  await expect(e.page.getByTestId("side-terminal")).toHaveCount(1);
   const tabsB = await sideTabsOf(e.page);
   expect(tabsB.map((x) => x.kind)).toEqual(["terminal"]);
   await openThreadPanel(e.page, a);
   await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual(tabsA);
-  await expect(e.page.getByTestId("side-terminal-placeholder")).toHaveCount(0);
+  await expect(e.page.getByTestId("side-terminal")).toHaveCount(0);
   await openThreadPanel(e.page, b);
-  await expect(e.page.getByTestId("side-terminal-placeholder")).toHaveCount(1);
+  await expect(e.page.getByTestId("side-terminal")).toHaveCount(1);
   evidence(t, { tabsA, tabsB: tabsB.length, returned: true, otherChatViewUnmounted: true });
 });
 
@@ -588,6 +602,9 @@ test("side-tabs-draft-to-thread", async () => {
   await kindCard(e, "terminal").click();
   const before = await sideTabsOf(e.page);
   expect(before.map((x) => x.kind)).toEqual(["terminal"]);
+  // A draft's terminal runs in the project root (no thread yet); it stays put through the promotion.
+  const draftTerminal = await liveSideTerminal(e.page);
+  expect((await terminals(e.page)).find((x) => x.terminalId === draftTerminal)?.threadId ?? null).toBeNull();
   await screenshot(e.page, t, "draft-with-terminal");
 
   await draft.getByTestId("composer-input").fill("echo promote");
@@ -596,8 +613,10 @@ test("side-tabs-draft-to-thread", async () => {
   await expect(threadPanel).toHaveCount(1, { timeout: UI_MS });
   await expect(threadPanel.getByTestId("message-assistant")).toHaveText("You said: echo promote", { timeout: UI_MS });
   await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual(before);
+  expect(await liveSideTerminal(e.page)).toBe(draftTerminal);
+  expect((await terminals(e.page)).map((x) => x.terminalId)).toEqual([draftTerminal]);
   await screenshot(e.page, t, "promoted");
-  evidence(t, { tabId: before[0]!.id, kept: true });
+  evidence(t, { tabId: before[0]!.id, kept: true, terminalKept: true });
 });
 
 test("side-tabs-worktree-draft", async () => {
@@ -702,20 +721,20 @@ test("side-tabs-closed-column-mounts-nothing", async () => {
   await openColumn(e.page);
   await e.page.getByTestId("side-new-tab").click();
   await kindCard(e, "terminal").click();
-  await expect(e.page.getByTestId("side-terminal-placeholder")).toHaveCount(1);
+  await expect(e.page.getByTestId("side-terminal")).toHaveCount(1);
   const set = await sideTabsOf(e.page);
 
   await e.page.getByTestId("toggle-side-panel").click();
   await settled(e.page);
   await expect(e.page.getByTestId("side-panel")).toHaveAttribute("data-open", "false");
-  for (const id of ["side-tab", "side-terminal-placeholder", "side-new-tab-page", "side-new-tab", "side-empty"]) {
+  for (const id of ["side-tab", "side-terminal", "side-new-tab-page", "side-new-tab", "side-empty"]) {
     await expect(e.page.getByTestId(id), `${id} while closed`).toHaveCount(0);
   }
   await screenshot(e.page, t, "closed");
   await e.page.getByTestId("toggle-side-panel").click();
   await settled(e.page);
   expect(await sideTabsOf(e.page)).toEqual(set);
-  await expect(e.page.getByTestId("side-terminal-placeholder")).toHaveCount(1);
+  await expect(e.page.getByTestId("side-terminal")).toHaveCount(1);
   evidence(t, { mountedWhileClosed: 0, restoredOnOpen: true });
 });
 
@@ -754,6 +773,7 @@ test("side-tabs-draft-closed-unsent", async () => {
   await openColumn(e.page);
   await e.page.getByTestId("side-new-tab").click();
   await kindCard(e, "terminal").click();
+  const terminalA = await liveSideTerminal(e.page);
   const setA = await sideTabsOf(e.page);
 
   // A is open; a board becomes active, then a draft opens and closes unsent: the board is the
@@ -764,16 +784,21 @@ test("side-tabs-draft-closed-unsent", async () => {
   const draft = draftPanel(e.page);
   await expect(draft).toBeVisible({ timeout: UI_MS });
   await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual([]);
-  await e.page.getByTestId("side-new-tab").click();
+  // The draft gets a terminal of its own: closing the draft unsent must end its PTY (Task 3).
+  await kindCard(e, "terminal").click();
   await expect(e.page.getByTestId("side-tab")).toHaveCount(1);
+  const draftTerminal = await liveSideTerminal(e.page);
+  expect(new Set((await terminals(e.page)).map((x) => x.terminalId))).toEqual(new Set([terminalA, draftTerminal]));
   await draft.getByTestId("composer-input").focus();
   const dockBefore = await tabCount(e.page);
   await e.page.keyboard.press("Meta+KeyW");
   await expect.poll(() => tabCount(e.page), { timeout: UI_MS }).toBe(dockBefore - 1);
   await expect(e.page.getByTestId("side-empty")).toHaveCount(0);
   await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual(setA);
+  await expect.poll(async () => (await terminals(e.page)).map((x) => x.terminalId), { timeout: UI_MS }).toEqual([terminalA]);
+  expect(await liveSideTerminal(e.page)).toBe(terminalA);
   await screenshot(e.page, t, "back-on-a");
-  evidence(t, { followsLastChat: true, setA: setA.length });
+  evidence(t, { followsLastChat: true, setA: setA.length, draftTerminalEnded: true });
 });
 
 test("side-tabs-last-chat-panel-closed", async () => {
@@ -795,4 +820,297 @@ test("side-tabs-last-chat-panel-closed", async () => {
   expect(await sideTabsOf(e.page)).toEqual(set);
   await screenshot(e.page, t, "dock-empty");
   evidence(t, { keptAfterPanelClosed: true });
+});
+
+// ---------------------------------------------------------------- Task 2 carry-overs
+
+test("side-tabs-arrow-keys", async () => {
+  const t = "side-tabs-arrow-keys";
+  const e = await setupP10(tr);
+  const { a } = await twoChats(e);
+  await openThreadPanel(e.page, a);
+  await openColumn(e.page);
+  for (let i = 0; i < 3; i++) await e.page.getByTestId("side-new-tab").click();
+  const ids = (await sideTabsOf(e.page)).map((x) => x.id);
+  expect(ids).toHaveLength(3);
+  const selected = async () => (await sideTabsOf(e.page)).findIndex((x) => x.selected);
+  const focused = () => e.page.evaluate(() => document.activeElement?.getAttribute("data-tab-id") ?? null);
+  await e.page.getByTestId("side-tab").nth(2).focus();
+
+  // Arrows wrap, Home and End jump; the selected tab takes the focus each time.
+  const steps: { key: string; want: number }[] = [
+    { key: "ArrowRight", want: 0 },
+    { key: "ArrowLeft", want: 2 },
+    { key: "ArrowLeft", want: 1 },
+    { key: "Home", want: 0 },
+    { key: "End", want: 2 },
+    { key: "ArrowLeft", want: 1 },
+  ];
+  for (const s of steps) {
+    await e.page.keyboard.press(s.key);
+    await expect.poll(selected, { timeout: UI_MS }).toBe(s.want);
+    expect(await focused(), `focus after ${s.key}`).toBe(ids[s.want]);
+  }
+  await screenshot(e.page, t, "after-arrows");
+
+  // On a tab's close button the same keys move nothing.
+  await e.page.getByTestId("side-tab-close").nth(1).focus();
+  for (const key of ["ArrowLeft", "ArrowRight", "Home", "End"]) {
+    await e.page.keyboard.press(key);
+    expect(await selected(), `selection after ${key} on a close button`).toBe(1);
+    expect(
+      await e.page.evaluate(() => document.activeElement?.getAttribute("data-testid") ?? null),
+      `focus after ${key} on a close button`,
+    ).toBe("side-tab-close");
+  }
+  evidence(t, { tabs: ids.length, steps: steps.map((s) => s.key), closeButtonKeysIgnored: true });
+});
+
+test("side-tabs-worktree-fallback-enables", async () => {
+  const t = "side-tabs-worktree-fallback-enables";
+  const e = await setupP10(tr);
+  await setWindowSize(e.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
+  await projectRowOf(e).click();
+  await e.page.getByTestId("new-chat-menu").click();
+  await e.page.getByTestId("new-chat-worktree").click();
+  const draft = draftPanel(e.page);
+  await expect(draft.getByTestId("composer-worktree-toggle")).toHaveAttribute("aria-pressed", "true", { timeout: UI_MS });
+  await openColumn(e.page);
+  await e.page.getByTestId("side-new-tab").click();
+  await expect(kindCard(e, "terminal")).toHaveAttribute("aria-disabled", "true");
+  const set = await sideTabsOf(e.page);
+
+  // The first message goes, then the worktree chat stops being the active panel: a board, then a
+  // second draft. The column reaches the worktree chat again only through its recent-chats fallback.
+  await draft.getByTestId("composer-input").fill("echo worktree fallback");
+  await draft.getByTestId("composer-send").click();
+  await e.page.keyboard.press("Meta+KeyB");
+  await expect(e.page.getByTestId("board-panel").first()).toBeVisible({ timeout: UI_MS });
+  await e.page.keyboard.press("Meta+KeyT");
+  const second = draftPanel(e.page);
+  await expect(second).toBeVisible({ timeout: UI_MS });
+  await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual([]);
+  await expect(e.page.locator('[data-testid="chat-panel"][data-panel-kind="thread"]')).toHaveCount(1, { timeout: UI_MS });
+  const dockBefore = await tabCount(e.page);
+  await second.getByTestId("composer-input").focus();
+  await e.page.keyboard.press("Meta+KeyW");
+  await expect.poll(() => tabCount(e.page), { timeout: UI_MS }).toBe(dockBefore - 1);
+  await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual(set);
+  await expect(kindCard(e, "terminal")).toHaveAttribute("aria-disabled", "false", { timeout: UI_MS });
+  await expect(kindCard(e, "terminal")).not.toContainText(WORKTREE_PENDING_NOTE);
+  await screenshot(e.page, t, "enabled-via-fallback");
+  evidence(t, { enabledAfterFallback: true });
+});
+
+// ---------------------------------------------------------------- Task 3: terminal tabs
+
+/** Opens a terminal tab in the column's chat (from the launcher, else through "+") and waits for it. */
+async function openTerminalTab(e: P10Env): Promise<string> {
+  if ((await e.page.getByTestId("side-new-tab-page").count()) === 0) await e.page.getByTestId("side-new-tab").click();
+  await kindCard(e, "terminal").click();
+  const id = await liveSideTerminal(e.page);
+  await waitForPrompt(sideTerminal(e.page));
+  return id;
+}
+
+/** Runs `echo "CWD:$(pwd -P):END"` in the column's terminal and returns the path it printed. */
+async function printedCwd(e: P10Env, expected: string): Promise<string> {
+  const view = sideTerminal(e.page);
+  await run(view, 'echo "CWD:$(pwd -P):END"');
+  const marker = `CWD:${expected}:END`;
+  await expect.poll(async () => (await joinedRows(view)).includes(marker), { timeout: UI_MS }).toBe(true);
+  return expected;
+}
+
+test("side-terminal-cwd", async () => {
+  const t = "side-terminal-cwd";
+  const e = await setupP10(tr);
+  const { a } = await twoChats(e);
+  await openThreadPanel(e.page, a);
+  await openColumn(e.page);
+  await openTerminalTab(e);
+  const root = realpathSync(e.repo);
+  await printedCwd(e, root);
+  await screenshot(e.page, t, "root-checkout");
+
+  // A worktree chat's terminal runs in its worktree.
+  const created = await createWorktreeChatRpc(e.page, e.projectId, "wt-side");
+  if (!created.ok) throw new Error(`worktree chat not created: ${created.tag}`);
+  await openThreadPanel(e.page, { id: created.id, title: "wt-side" });
+  const row = worktreeOfThread(e.dataDir, created.id);
+  expect(row, "the worktree chat's worktree").toBeDefined();
+  const wt = realpathSync(row!.path);
+  expect(wt).not.toBe(root);
+  await openTerminalTab(e);
+  await printedCwd(e, wt);
+  await screenshot(e.page, t, "worktree");
+  const servers = await terminals(e.page);
+  expect(servers.map((x) => x.threadId).sort()).toEqual([a.id, created.id].sort());
+  evidence(t, { rootCheckout: root, worktree: wt });
+});
+
+test("side-terminal-output-while-away", async () => {
+  const t = "side-terminal-output-while-away";
+  const e = await setupP10(tr);
+  const { a, b } = await twoChats(e);
+  await openThreadPanel(e.page, a);
+  await openColumn(e.page);
+  const id = await openTerminalTab(e);
+  const doneDir = mkdtempSync(join(tmpdir(), "aftermath-p11-"));
+  tr.cleanups.push(() => rmSync(doneDir, { recursive: true, force: true }));
+  const done = join(doneDir, "ticks-done");
+  await run(sideTerminal(e.page), `for i in 1 2 3; do echo tick-$i; sleep 1; done; : > '${done}'`);
+  await openThreadPanel(e.page, b);
+  // Away: A's terminal view is unmounted (B has no terminal tab), while its shell keeps writing.
+  await expect(sideTerminal(e.page)).toHaveCount(0);
+  await screenshot(e.page, t, "away-on-b");
+  await expect.poll(() => existsSync(done), { timeout: UI_MS }).toBe(true);
+  await expect(sideTerminal(e.page)).toHaveCount(0);
+
+  await openThreadPanel(e.page, a);
+  expect(await liveSideTerminal(e.page)).toBe(id);
+  for (const line of ["tick-1", "tick-2", "tick-3"]) await waitForLine(sideTerminal(e.page), line);
+  await screenshot(e.page, t, "back-on-a");
+  evidence(t, { terminalId: id, unmountedWhileAway: true, ticksSeen: 3 });
+});
+
+test("side-terminal-close-ends-pty", async () => {
+  const t = "side-terminal-close-ends-pty";
+  const e = await setupP10(tr);
+  const { a } = await twoChats(e);
+  await openThreadPanel(e.page, a);
+  await openColumn(e.page);
+  const baseline = (await terminals(e.page)).length;
+  const first = await openTerminalTab(e);
+  const second = await openTerminalTab(e);
+  expect(first).not.toBe(second);
+  const opened = await terminals(e.page);
+  expect(opened).toHaveLength(baseline + 2);
+  const pids = opened.filter((x) => x.terminalId === first || x.terminalId === second).map((x) => x.pid);
+  expect(pids).toHaveLength(2);
+  await screenshot(e.page, t, "two-terminals");
+
+  await e.page.getByTestId("side-tab-close").nth(1).click();
+  await expect(e.page.getByTestId("side-tab")).toHaveCount(1);
+  await e.page.getByTestId("side-tab-close").first().click();
+  await expect(e.page.getByTestId("side-tab")).toHaveCount(0);
+  await expect.poll(async () => (await terminals(e.page)).length, { timeout: UI_MS }).toBe(baseline);
+  await waitPidsDead(pids, UI_MS);
+  await screenshot(e.page, t, "closed");
+  evidence(t, { baseline, opened: opened.length, after: baseline, shellsDead: pids.length });
+});
+
+test("side-terminal-survives-hide", async () => {
+  const t = "side-terminal-survives-hide";
+  const e = await setupP10(tr);
+  const { a } = await twoChats(e);
+  await openThreadPanel(e.page, a);
+  await openColumn(e.page);
+  const id = await openTerminalTab(e);
+  await run(sideTerminal(e.page), "echo before-hide");
+  await waitForLine(sideTerminal(e.page), "before-hide");
+
+  await e.page.getByTestId("toggle-side-panel").click();
+  await settled(e.page);
+  await expect(e.page.getByTestId("side-panel")).toHaveAttribute("data-open", "false");
+  await expect(sideTerminal(e.page)).toHaveCount(0);
+  expect((await terminals(e.page)).map((x) => x.terminalId)).toEqual([id]);
+  await screenshot(e.page, t, "hidden");
+
+  await e.page.getByTestId("toggle-side-panel").click();
+  await settled(e.page);
+  expect(await liveSideTerminal(e.page)).toBe(id);
+  await waitForLine(sideTerminal(e.page), "before-hide");
+  await run(sideTerminal(e.page), "echo after-hide");
+  await waitForLine(sideTerminal(e.page), "after-hide");
+  await screenshot(e.page, t, "shown-again");
+  evidence(t, { terminalId: id, sameIdAfterShow: true, liveAfterShow: true });
+});
+
+test("side-terminal-open-race", async () => {
+  const t = "side-terminal-open-race";
+  const e = await setupP10(tr);
+  await installSocketHook(e.page);
+  await connected(e.page);
+  const { a, b } = await twoChats(e);
+  await openThreadPanel(e.page, a);
+  await openColumn(e.page);
+  const baseline = (await terminals(e.page)).length;
+
+  // 1. In flight: A's open has left for the server when B becomes the active chat.
+  await armSwitchOnOpen(e.page, b.title);
+  await kindCard(e, "terminal").click();
+  await expect(threadPanelOf(e.page, b.id).getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
+  await expect.poll(async () => (await terminals(e.page)).length, { timeout: UI_MS }).toBe(baseline + 1);
+  const landed = (await terminals(e.page))[0]!;
+  expect(landed.threadId, "the PTY runs for the chat that asked").toBe(a.id);
+  // B has nothing: no tab, no terminal view.
+  expect(await sideTabsOf(e.page)).toEqual([]);
+  await expect(sideTerminal(e.page)).toHaveCount(0);
+  await screenshot(e.page, t, "on-b-after-race");
+  await openThreadPanel(e.page, a);
+  expect(await liveSideTerminal(e.page), "A's tab holds the PTY opened in flight").toBe(landed.terminalId);
+  expect(await terminals(e.page)).toHaveLength(baseline + 1);
+
+  // 2. The same task: B's card and the switch to A before React renders B's terminal at all.
+  await openThreadPanel(e.page, b);
+  await e.page.evaluate((title) => {
+    document.querySelector<HTMLElement>('[data-testid="side-kind-card"][data-kind="terminal"]')!.click();
+    [...document.querySelectorAll<HTMLElement>('[data-testid="thread-row"]')]
+      .find((r) => (r.textContent ?? "").includes(title))!
+      .click();
+  }, a.title);
+  await expect(threadPanelOf(e.page, a.id).getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
+  expect(await liveSideTerminal(e.page)).toBe(landed.terminalId);
+  await openThreadPanel(e.page, b);
+  const bTerminal = await liveSideTerminal(e.page);
+  const all = await terminals(e.page);
+  expect(all).toHaveLength(baseline + 2);
+  expect(all.find((x) => x.terminalId === bTerminal)?.threadId).toBe(b.id);
+  expect(all.find((x) => x.terminalId === landed.terminalId)?.threadId).toBe(a.id);
+  await screenshot(e.page, t, "b-own-terminal");
+  evidence(t, { baseline, inFlight: { threadIsA: true, bHadNone: true }, sameTask: { threadIsB: true }, serverCount: all.length });
+});
+
+test("side-terminal-survives-respawn", async () => {
+  const t = "side-terminal-survives-respawn";
+  test.setTimeout(90_000);
+  const e = await setupP10(tr);
+  const logs: string[] = [];
+  e.page.on("console", (m) => logs.push(m.text()));
+  await installSocketHook(e.page);
+  await connected(e.page);
+  const { a } = await twoChats(e);
+  await openThreadPanel(e.page, a);
+  await openColumn(e.page);
+  const first = await openTerminalTab(e);
+
+  // A socket drop loses the answer to a second open: on reconnect the open's stray sweep closes
+  // the PTY that answer named, and must spare the first tab's terminal (a column terminal).
+  await armDropOnOpen(e.page);
+  await e.page.getByTestId("side-new-tab").click();
+  await kindCard(e, "terminal").click();
+  const second = await liveSideTerminal(e.page, RESPAWN_MS);
+  expect(second).not.toBe(first);
+  await expect.poll(async () => (await terminals(e.page)).map((x) => x.terminalId).sort(), { timeout: UI_MS }).toEqual([first, second].sort());
+  const strays = logs.filter((l) => l.includes("terminal strays closed:"));
+  expect(strays, "the sweep ran and closed only the lost open's PTY").toEqual(["[aftermath] terminal strays closed: 1"]);
+  await e.page.getByTestId("side-tab").first().click();
+  expect(await liveSideTerminal(e.page)).toBe(first);
+  await run(sideTerminal(e.page), "echo after-drop");
+  await waitForLine(sideTerminal(e.page), "after-drop");
+  await screenshot(e.page, t, "after-drop");
+
+  // A server respawn ends every PTY: the tabs stay, showing the exited state; a new tab opens a fresh one.
+  process.kill(await serverPid(e.page));
+  const banner = e.page.getByTestId("connection-banner");
+  await expect(banner).toBeVisible({ timeout: RESPAWN_MS });
+  await expect(banner).toHaveCount(0, { timeout: RESPAWN_MS });
+  await expect(sideTerminal(e.page).getByTestId("terminal-exited")).toBeVisible({ timeout: UI_MS });
+  await expect(sideTerminal(e.page)).toHaveAttribute("data-terminal-id", first);
+  expect((await sideTabsOf(e.page)).map((x) => x.kind)).toEqual(["terminal", "terminal"]);
+  const fresh = await openTerminalTab(e);
+  expect((await terminals(e.page)).map((x) => x.terminalId)).toEqual([fresh]);
+  await screenshot(e.page, t, "after-respawn");
+  evidence(t, { first, second, strayLines: strays.length, survivedSweep: true, exitedAfterRespawn: true });
 });

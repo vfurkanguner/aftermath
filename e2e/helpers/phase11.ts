@@ -1,4 +1,4 @@
-import type { ElectronApplication, Locator, Page } from "@playwright/test";
+import { type ElectronApplication, expect, type Locator, type Page } from "@playwright/test";
 import { createReporter } from "./report";
 
 /*
@@ -164,3 +164,111 @@ export async function openColumn(page: Page): Promise<void> {
   await page.getByTestId("toggle-side-panel").click();
   await settled(page);
 }
+
+// ---------------------------------------------------------------- Task 3: terminal tabs
+
+/** The column's mounted terminal view (one at most: only the active tab's body is mounted). */
+export const sideTerminal = (page: Page): Locator => page.getByTestId("side-terminal");
+
+/** Waits for the column's terminal view to be live with a terminal id, and returns that id. */
+export async function liveSideTerminal(page: Page, ms = 10_000): Promise<string> {
+  const view = sideTerminal(page);
+  await expect(view).toHaveAttribute("data-state", "live", { timeout: ms });
+  const id = await view.getAttribute("data-terminal-id");
+  if (id === null || id === "") throw new Error("a live side terminal has no terminal id");
+  return id;
+}
+
+/** xterm's rows joined with nothing between them: a line the column's width wrapped reads whole. */
+export const joinedRows = (view: Locator): Promise<string> =>
+  view.evaluate((root) => {
+    const rows = root.querySelector(".xterm-rows");
+    if (rows === null) return "";
+    return [...rows.children].map((r) => (r.textContent ?? "").replace(/ /g, " ").replace(/\s+$/, "")).join("");
+  });
+
+/** The `window.name` value that arms the socket hook init script for one navigation. */
+export const SOCKET_HOOK_FLAG = "aftermath-e2e-socket-hook-once";
+
+/**
+ * Wraps the page's `WebSocket` (from the next load on): every socket is kept on
+ * `window.__e2eSockets`, and `window.__e2eOnSend(socket, data)` sees each string sent. The app's
+ * RPC client builds its socket from the global constructor, so its frames pass through here. Armed
+ * by a one-shot `window.name` flag, then the page reloads.
+ */
+export async function installSocketHook(page: Page): Promise<void> {
+  await page.addInitScript((flag) => {
+    if (window.name !== flag) return;
+    window.name = "";
+    const w = window as unknown as {
+      __e2eSockets: WebSocket[];
+      __e2eOnSend: ((socket: WebSocket, data: string) => void) | null;
+      WebSocket: typeof WebSocket;
+    };
+    w.__e2eSockets = [];
+    w.__e2eOnSend = null;
+    const Native = window.WebSocket;
+    class Hooked extends Native {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        w.__e2eSockets.push(this);
+      }
+      override send(data: string | ArrayBufferLike | Blob | ArrayBufferView): void {
+        super.send(data);
+        const hook = w.__e2eOnSend;
+        if (hook !== null && typeof data === "string") hook(this, data);
+      }
+    }
+    w.WebSocket = Hooked;
+  }, SOCKET_HOOK_FLAG);
+  await page.evaluate((flag) => {
+    window.name = flag;
+  }, SOCKET_HOOK_FLAG);
+  await page.reload();
+}
+
+/** An app frame that asks the server to open a terminal. */
+export const OPEN_TERMINAL_FRAME = '"tag":"OpenTerminal"';
+
+/**
+ * The next `OpenTerminal` the app sends: right after it leaves, the sidebar row titled `title`
+ * is clicked (a chat switch while the open is in flight). One-shot.
+ */
+export const armSwitchOnOpen = (page: Page, title: string): Promise<void> =>
+  page.evaluate(
+    ([frame, rowTitle]) => {
+      const w = window as unknown as { __e2eOnSend: ((s: WebSocket, d: string) => void) | null };
+      w.__e2eOnSend = (_socket, data) => {
+        if (!data.includes(frame as string)) return;
+        w.__e2eOnSend = null;
+        queueMicrotask(() => {
+          const row = [...document.querySelectorAll<HTMLElement>('[data-testid="thread-row"]')].find((r) =>
+            (r.textContent ?? "").includes(rowTitle as string),
+          );
+          row?.click();
+        });
+      };
+    },
+    [OPEN_TERMINAL_FRAME, title],
+  );
+
+/** A close code in the application range: the client treats the socket as dropped. */
+export const DROP_CLOSE_CODE = 4001;
+
+/**
+ * The next `OpenTerminal` the app sends is sent, then its socket is closed at once: the server
+ * opens the PTY, but its answer never reaches the app (a closing socket delivers no messages).
+ * One-shot.
+ */
+export const armDropOnOpen = (page: Page): Promise<void> =>
+  page.evaluate(
+    ([frame, code]) => {
+      const w = window as unknown as { __e2eOnSend: ((s: WebSocket, d: string) => void) | null };
+      w.__e2eOnSend = (socket, data) => {
+        if (!data.includes(frame as string)) return;
+        w.__e2eOnSend = null;
+        socket.close(code as number);
+      };
+    },
+    [OPEN_TERMINAL_FRAME, DROP_CLOSE_CODE] as const,
+  );
