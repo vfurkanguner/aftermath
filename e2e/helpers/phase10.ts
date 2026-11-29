@@ -916,6 +916,41 @@ export async function listenerBreakdown(page: Page): Promise<Record<string, unkn
       const { result: len } = await cdp.send("Runtime.callFunctionOn", { objectId: objects.objectId!, functionDeclaration: "function () { return this.length; }", returnByValue: true });
       out[proto] = len.value;
     }
+    // The document's whole subtree (shadow roots included): listeners by type on connected nodes.
+    {
+      const { result } = await cdp.send("Runtime.evaluate", { expression: "document", objectGroup: LISTENER_OBJECT_GROUP });
+      const { listeners } = await cdp.send("DOMDebugger.getEventListeners", { objectId: result.objectId!, depth: -1, pierce: true });
+      const byType: Record<string, number> = {};
+      for (const l of listeners) byType[l.type] = (byType[l.type] ?? 0) + 1;
+      out.subtree = { total: listeners.length, byType };
+    }
+    // React delegates every event to each container it renders into (the root, and each portal
+    // container): one full set of listeners per container. Which elements carry that set names
+    // the source of a whole-set growth (a portal container left in the document).
+    {
+      const { result } = await cdp.send("Runtime.evaluate", {
+        returnByValue: true,
+        expression: `(() => {
+          const out = [];
+          const all = [document.documentElement, ...document.querySelectorAll("*")];
+          for (const el of all) {
+            if (!Object.keys(el).some((k) => k.startsWith("_reactListening"))) continue;
+            const parent = el.parentElement;
+            out.push({
+              tag: el.tagName.toLowerCase(),
+              id: el.id || null,
+              testid: el.getAttribute("data-testid"),
+              cls: String(el.getAttribute("class") ?? "").slice(0, 80),
+              parent: parent === null ? null : parent.tagName.toLowerCase() + (parent.id ? "#" + parent.id : "") + (parent.getAttribute("data-testid") ? "[" + parent.getAttribute("data-testid") + "]" : ""),
+              children: el.childElementCount,
+              html: el.outerHTML.slice(0, 200),
+            });
+          }
+          return out;
+        })()`,
+      });
+      out.reactContainers = result.value;
+    }
     await cdp.send("Runtime.releaseObjectGroup", { objectGroup: LISTENER_OBJECT_GROUP });
     return out;
   } finally {
