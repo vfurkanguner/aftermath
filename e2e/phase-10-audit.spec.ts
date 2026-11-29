@@ -19,6 +19,7 @@ import {
   beginScreen,
   checkManual,
   findingId,
+  focusGuardSkips,
   prepareMcpAccounts,
   prepareWorktreeChat,
   readAccepted,
@@ -147,6 +148,6 @@ test("ui-audit", async () => {
   writeArtifactJson(join(auditDir, "summary.json"), summary);
   const accepted = new Set(readAccepted().map((a) => a.id));
   const open = unique.filter((f) => !accepted.has(f.id));
-  evidence(t, { total: unique.length, open: open.length, accepted: accepted.size, bySeverity: summary.bySeverity, manualEntries: manual.length, selfCheckProblems: selfCheck.length });
+  evidence(t, { total: unique.length, open: open.length, accepted: accepted.size, bySeverity: summary.bySeverity, manualEntries: manual.length, selfCheckProblems: selfCheck.length, focusGuardSkips: focusGuardSkips.count });
   expect(open.map((f) => `${f.severity} ${f.rule} ${f.screen}--${f.viewport} ${f.selector}: ${f.detail}`), "audit findings not in accepted.json").toEqual([]);
 });

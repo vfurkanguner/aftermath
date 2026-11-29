@@ -43,6 +43,8 @@ export const OVERFLOW_SLACK_PX = 1;
 export const HIT_TARGET_MIN_PX = 24;
 export const LAYOUT_SHIFT_MAX = 0.1;
 export const FOCUS_TAB_STOPS = 40;
+/** Review M2: Radix focus guards the focus walk skipped (behind an open non-modal menu), for the audit's evidence. */
+export const focusGuardSkips = { count: 0 };
 const AXE_SOURCE_PATH = createRequire(join(repoRoot, "package.json")).resolve("axe-core/axe.min.js");
 
 export const findingId = (rule: string, screen: string, viewport: string, selector: string): string =>
@@ -620,19 +622,23 @@ export const AUDIT_RULES: readonly AuditRule[] = [
           const path = (window as unknown as PathWindow).__amPath;
           const el = document.activeElement as HTMLElement | null;
           if (el === null || el === document.body) return null;
-          if (el.closest(".xterm")) return { selector: path(el), invisible: false, xterm: true };
+          if (el.closest(".xterm")) return { selector: path(el), invisible: false, xterm: true, guardSkipped: false };
           // Radix's focus guards (body edges) while a non-modal menu is open: only the walk's own
           // blur() above puts focus outside an open menu (a menu takes focus when it opens and
           // swallows Tab; a pointer-down outside closes it), so the guard is not a stop a user meets.
-          if (el.hasAttribute("data-radix-focus-guard") && document.querySelector('[role="menu"][data-state="open"]') !== null) {
-            return { selector: path(el), invisible: false, xterm: false };
+          // Review M2: only while no modal dialog is open (a modal's own stray guard focus, G12,
+          // still counts); the board drawer is a non-modal dialog. Every skip is counted.
+          const modalOpen = Array.from(document.querySelectorAll('[role="dialog"][data-state="open"]')).some((d) => d.getAttribute("aria-modal") !== "false");
+          if (el.hasAttribute("data-radix-focus-guard") && !modalOpen && document.querySelector('[role="menu"][data-state="open"]') !== null) {
+            return { selector: path(el), invisible: false, xterm: false, guardSkipped: true };
           }
           const s = getComputedStyle(el);
           const outline = s.outlineStyle !== "none" && parseFloat(s.outlineWidth) > 0;
           const shadow = s.boxShadow !== "none" && s.boxShadow !== "";
-          return { selector: path(el), invisible: !outline && !shadow, xterm: false };
+          return { selector: path(el), invisible: !outline && !shadow, xterm: false, guardSkipped: false };
         });
         if (f === null) continue;
+        if (f.guardSkipped) focusGuardSkips.count++;
         if (f.xterm) break;
         if (seen.has(f.selector)) break;
         seen.add(f.selector);
