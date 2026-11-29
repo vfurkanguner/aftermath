@@ -22,7 +22,15 @@ export const LAYOUT_SAVE_DEBOUNCE_MS = 500;
  * a phase-4 layout decodes unchanged, and a phase-4 build prunes `terminal` as an unknown component.
  */
 export const DockPanelParams = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("draft"), projectId: Schema.String }),
+  /**
+   * `worktree` (phase 10 T12): the draft's "Worktree" toggle, so its first send makes a worktree
+   * chat. Optional: an older layout decodes unchanged, and an older build ignores the key.
+   */
+  Schema.Struct({
+    kind: Schema.Literal("draft"),
+    projectId: Schema.String,
+    worktree: Schema.optionalKey(Schema.Boolean),
+  }),
   Schema.Struct({
     kind: Schema.Literal("thread"),
     projectId: Schema.String,

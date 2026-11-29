@@ -43,6 +43,7 @@ import { validateExtraWritePath } from "./sandbox/policy.js";
 import { settingsServiceLayer } from "./settings/settings-service.js";
 import { terminalServiceLayer } from "./terminal/terminal-service.js";
 import { usageServiceLayer } from "./usage/usage-service.js";
+import { worktreeChatServiceLayer } from "./worktree-chats/service.js";
 
 const HTTP_UNAUTHORIZED = 401;
 
@@ -272,6 +273,18 @@ export const startServer = (
       scope,
     ).pipe(Effect.onError(() => close));
 
+    // Worktree chats (phase 10 T12): phase 6's worktree engine under the board engine's project
+    // and git locks, then the chat service's thread insert. Only `CreateThread{ worktree: true }`
+    // reaches it.
+    const worktreeChats = yield* Layer.buildWithScope(
+      worktreeChatServiceLayer.pipe(
+        Layer.provide(Layer.succeedContext(kanban)),
+        Layer.provide(Layer.succeedContext(engine)),
+        Layer.provide(Layer.succeedContext(db)),
+      ),
+      scope,
+    ).pipe(Effect.onError(() => close));
+
     // The notifier hears the chat service's approval and turn-end signals, the main's window
     // state and clicks (the shell port) and panel presence; it reads names from memory only.
     const chatService = Context.get(engine, ChatService);
@@ -313,7 +326,10 @@ export const startServer = (
         dataDir: opts.dataDir,
         startedAt: new Date().toISOString(),
       }).pipe(Layer.provide(Layer.succeedContext(terminals))),
-      chatHandlersLayer.pipe(Layer.provide(Layer.succeedContext(engine))),
+      chatHandlersLayer.pipe(
+        Layer.provide(Layer.succeedContext(worktreeChats)),
+        Layer.provide(Layer.succeedContext(engine)),
+      ),
       mediaHandlersLayer.pipe(Layer.provide(Layer.succeedContext(media))),
       dockHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       terminalHandlersLayer.pipe(Layer.provide(Layer.succeedContext(terminals))),
@@ -331,6 +347,7 @@ export const startServer = (
         Layer.provide(Layer.succeedContext(engine)),
       ),
       makeDiagnosticsHandlers(opts.diagnostics, migrationMs).pipe(
+        Layer.provide(Layer.succeedContext(worktreeChats)),
         Layer.provide(Layer.succeedContext(search)),
         Layer.provide(Layer.succeedContext(notify)),
         Layer.provide(Layer.succeedContext(kanban)),

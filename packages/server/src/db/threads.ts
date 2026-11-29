@@ -1,7 +1,8 @@
 import { Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
-import { AgentId, PermissionMode, type SandboxMode, Thread } from "@aftermath/contracts";
+import { AgentId, PermissionMode, type SandboxMode, Thread, WORKTREE_ORIGINS } from "@aftermath/contracts";
 import { toTotals } from "./usage.js";
+import { bindChatThread } from "./worktrees.js";
 
 /** A thread as stored: no derived `status`, plus the session and always-allow list. */
 const { status: _status, ...threadFields } = Thread.fields;
@@ -24,8 +25,12 @@ const COLUMNS = `threads.id AS id, threads.project_id AS projectId, threads.titl
   tu.turns AS usageTurns, tu.input_tokens AS usageInputTokens, tu.output_tokens AS usageOutputTokens,
   tu.cache_read_tokens AS usageCacheReadTokens, tu.cache_known_input_tokens AS usageCacheKnownInputTokens,
   tu.cost_usd AS usageCostUsd, tu.unknown_cost_turns AS usageUnknownCostTurns,
-  wt.branch AS worktreeBranch, wt.card_id AS worktreeCardId`;
-/** With the thread's worktree (phase 6, `worktrees.thread_id` is unique): branch and card only, never a path. */
+  wt.branch AS worktreeBranch, wt.card_id AS worktreeCardId, wt.origin AS worktreeOrigin,
+  wt.base_dirty AS worktreeBaseDirty`;
+/**
+ * With the thread's worktree (phase 6, `worktrees.thread_id` is unique): branch, card, origin
+ * and the dirty-base flag only, never a path.
+ */
 const FROM = `threads LEFT JOIN thread_usage tu ON tu.thread_id = threads.id
   LEFT JOIN worktrees wt ON wt.thread_id = threads.id`;
 
@@ -42,6 +47,9 @@ const StoredRow = Schema.Struct({
   usageUnknownCostTurns: UsageCount,
   worktreeBranch: Schema.NullOr(Schema.String),
   worktreeCardId: Schema.NullOr(Schema.String),
+  worktreeOrigin: Schema.NullOr(Schema.Literals(WORKTREE_ORIGINS)),
+  /** SQLite hands the flag back as 0 or 1. */
+  worktreeBaseDirty: Schema.NullOr(Schema.Int),
 });
 
 const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
@@ -55,10 +63,22 @@ const toRow = (stored: typeof StoredRow.Type): ThreadRow => {
     usageUnknownCostTurns,
     worktreeBranch,
     worktreeCardId,
+    worktreeOrigin,
+    worktreeBaseDirty,
     ...rest
   } = stored;
   const row: ThreadRow =
-    worktreeBranch === null ? rest : { ...rest, worktree: { branch: worktreeBranch, cardId: worktreeCardId } };
+    worktreeBranch === null
+      ? rest
+      : {
+          ...rest,
+          worktree: {
+            branch: worktreeBranch,
+            cardId: worktreeCardId,
+            origin: worktreeOrigin ?? "card",
+            baseDirty: (worktreeBaseDirty ?? 0) !== 0,
+          },
+        };
   if (usageTurns === null) return row;
   return {
     ...row,
@@ -106,12 +126,32 @@ export const insert = (t: {
   readonly permissionMode: PermissionMode;
   /** The thread's account, fixed for its life; the caller has resolved and checked it. */
   readonly accountId: string;
+  /**
+   * Phase 10 T12: a worktree chat's fresh `active` worktree row. Bound in the SAME transaction
+   * as the insert (`Worktrees.bindChatThread`), so the thread never exists unbound (a send
+   * could otherwise run in the root); a row that cannot be bound rolls the insert back (a
+   * defect, like any failed insert). Absent: a root or card thread, the insert unchanged.
+   */
+  readonly bindWorktreeId?: string | undefined;
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const now = new Date().toISOString();
-    yield* sql`INSERT INTO threads (id, project_id, title, agent, model, permission_mode, account_id, created_at, updated_at)
+    const write = sql`INSERT INTO threads (id, project_id, title, agent, model, permission_mode, account_id, created_at, updated_at)
       VALUES (${t.id}, ${t.projectId}, ${t.title}, ${t.agent}, ${t.model}, ${t.permissionMode}, ${t.accountId}, ${now}, ${now})`;
+    const worktreeId = t.bindWorktreeId;
+    if (worktreeId === undefined) {
+      yield* write;
+    } else {
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* write;
+          if (!(yield* bindChatThread(worktreeId, t.id))) {
+            return yield* Effect.die(new Error("worktree chat bind refused"));
+          }
+        }),
+      );
+    }
     return toRow(yield* Effect.fromOption(yield* byId(t.id)));
   }).pipe(Effect.orDie);
 

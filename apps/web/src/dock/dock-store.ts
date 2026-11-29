@@ -300,17 +300,25 @@ export const openThread = (
 /**
  * Opens (or, without a split, reuses the active) draft of `projectId`. Returns the draft panel's
  * id, so a caller can hand its composer text (`insertIntoComposer`); `null` before the dock exists.
+ * `worktree` (phase 10 T12) opens the draft with its "Worktree" toggle on; an active draft of the
+ * project whose toggle differs is never flipped: a new draft opens beside it.
  */
 export const openDraft = (
   projectId: string,
-  opts?: { split?: DockSplit; focusComposer?: boolean },
+  opts?: { split?: DockSplit; focusComposer?: boolean; worktree?: boolean },
 ): string | null => {
   const api = dockApi;
   if (api === null) return null;
+  const worktree = opts?.worktree === true;
   if (opts?.split === undefined) {
     const active = api.activePanel;
     const p = panelParams(active);
-    if (active !== undefined && p?.kind === "draft" && p.projectId === projectId) {
+    if (
+      active !== undefined &&
+      p?.kind === "draft" &&
+      p.projectId === projectId &&
+      (p.worktree === true) === worktree
+    ) {
       active.api.setActive();
       if (opts?.focusComposer) {
         const root = document.querySelector<HTMLElement>(
@@ -321,9 +329,23 @@ export const openDraft = (
       return active.id;
     }
   }
-  const id = addChatPanel(api, { kind: "draft", projectId }, opts?.split);
+  // The key only when on, so a plain draft's params (and a saved layout) are unchanged.
+  const id = addChatPanel(api, { kind: "draft", projectId, ...(worktree ? { worktree: true } : {}) }, opts?.split);
   if (opts?.focusComposer) requestFocus(id);
   return id;
+};
+
+/**
+ * The draft composer's "Worktree" toggle (phase 10 T12): stored in that draft panel's params, so
+ * a saved layout keeps it and `openDraft` can tell the drafts apart. A no-op unless `panelId` is
+ * a draft (a draft that already turned into its thread keeps its thread params).
+ */
+export const setDraftWorktree = (panelId: string, worktree: boolean): void => {
+  const panel = dockApi?.getPanel(panelId);
+  const p = panelParams(panel);
+  if (panel === undefined || p?.kind !== "draft") return;
+  // dockview merges params and deletes a key passed as `undefined`: off removes the key.
+  panel.api.updateParameters({ ...p, worktree: worktree ? true : undefined });
 };
 
 /** Adds a project through the folder picker and opens a draft on it (nothing on cancel). */
@@ -354,7 +376,8 @@ export const convertDraft = (panelId: string, threadId: string): void => {
     return;
   }
   const next: DockPanelParams = { kind: "thread", projectId: p.projectId, threadId };
-  panel.api.updateParameters(next);
+  // dockview merges params: a draft's `worktree` key is dropped explicitly (`undefined` deletes).
+  panel.api.updateParameters({ ...next, worktree: undefined });
   refresh();
 };
 
@@ -600,7 +623,8 @@ export const openThreadBesideBoard = (threadId: string, projectId: string): void
       return (
         q?.kind === "thread" &&
         q.projectId === projectId &&
-        getThreadMeta(q.threadId)?.worktree !== undefined &&
+        // A card chat's group only, never a worktree chat's (phase 10 T12, no card).
+        (getThreadMeta(q.threadId)?.worktree?.cardId ?? null) !== null &&
         panel.group.id !== boardGroup.id
       );
     })?.group.id;

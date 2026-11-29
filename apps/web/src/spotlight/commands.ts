@@ -11,6 +11,7 @@ import {
   toggleActiveReview,
 } from "@/dock/dock-store";
 import type { ShortcutId } from "@/dock/shortcuts";
+import { peekProjectHead } from "@/data/project-head";
 
 /*
  * The Spotlight's commands (phase 10, R12): client-side, filtered locally, never sent to the
@@ -19,9 +20,10 @@ import type { ShortcutId } from "@/dock/shortcuts";
  * sentence case; `shortcut` drives the shown keys through `formatShortcut`, which reads the same
  * table `matchShortcut` does.
  *
- * Not listed: "New chat in a worktree" (R12) has no action behind it today; a worktree exists only
- * through a card (preflight F11, ruling P10-R8 adds it with Task 12). The Spotlight's own ⌘K is not
- * a command of itself.
+ * "New chat in a worktree" (R12, restored by Task 12 under ruling P10-R8) opens a draft in the
+ * active project with its "Worktree" toggle on; it is hidden when the top bar already knows that
+ * project is not a git repository or its folder is missing. The Spotlight's own ⌘K is not a
+ * command of itself.
  */
 
 export interface CommandContext {
@@ -58,6 +60,17 @@ const newChat = (ctx: CommandContext, split?: "right" | "below"): void => {
   openDraft(projectId, { focusComposer: true, ...(split === undefined ? {} : { split }) });
 };
 
+/**
+ * An active project the toggle can work in: its root head (as the top bar last read it) is
+ * neither `no-git` nor `missing`. An unread head counts as usable: a `.git` file or a repo with
+ * no commits is caught at send anyway, failing closed.
+ */
+const worktreeProject = (ctx: CommandContext): string | null => {
+  if (ctx.activeProjectId === null) return null;
+  const head = peekProjectHead(ctx.activeProjectId);
+  return head?.state === "no-git" || head?.state === "missing" ? null : ctx.activeProjectId;
+};
+
 export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   {
     id: "new-chat",
@@ -65,6 +78,17 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
     shortcut: "new-tab",
     keywords: ["new tab", "draft", "conversation"],
     run: (ctx) => newChat(ctx),
+  },
+  {
+    id: "new-chat-worktree",
+    title: "New chat in a worktree",
+    shortcut: null,
+    keywords: ["branch", "git", "isolated"],
+    run: (ctx) => {
+      const projectId = worktreeProject(ctx);
+      if (projectId !== null) openDraft(projectId, { focusComposer: true, worktree: true });
+    },
+    enabled: (ctx) => worktreeProject(ctx) !== null,
   },
   {
     id: "split-right",

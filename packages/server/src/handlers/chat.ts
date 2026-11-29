@@ -1,6 +1,7 @@
 import { ChatRpcs, DbError } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { ChatService } from "../chat/chat-service.js";
+import { WorktreeChatService } from "../worktree-chats/service.js";
 
 /** Fixed text: the raw error (SQL, paths, payloads) never reaches the client or the log. */
 const DB_ERROR_MESSAGE = "A database error occurred.";
@@ -32,11 +33,17 @@ export const dbBoundaryStream =
 export const chatHandlersLayer = ChatRpcs.toLayer(
   Effect.gen(function* () {
     const chat = yield* ChatService;
+    const worktreeChats = yield* WorktreeChatService;
     return {
       GetAgents: () => Effect.sync(() => chat.getAgents()),
       WatchWorkspace: () => chat.watchWorkspace().pipe(dbBoundaryStream("WatchWorkspace")),
       AddProject: ({ path }) => chat.addProject(path).pipe(dbBoundary("AddProject")),
-      CreateThread: (payload) => chat.createThread(payload).pipe(dbBoundary("CreateThread")),
+      // Phase 10 T12: only `worktree: true` reaches the worktree-chat service; a root chat's
+      // create is today's path untouched (no git call, no lock, no extra query).
+      CreateThread: ({ worktree, ...payload }) =>
+        (worktree === true ? worktreeChats.create(payload) : chat.createThread(payload)).pipe(
+          dbBoundary("CreateThread"),
+        ),
       RenameThread: ({ threadId, title }) =>
         chat.renameThread(threadId, title).pipe(dbBoundary("RenameThread")),
       SetPermissionMode: ({ threadId, mode }) =>

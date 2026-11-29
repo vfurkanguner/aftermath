@@ -59,6 +59,13 @@ export type TurnFailureReason = (typeof TURN_FAILURE_REASONS)[number];
 export const SANDBOX_MODES = ["on", "off"] as const;
 export type SandboxMode = (typeof SANDBOX_MODES)[number];
 
+/**
+ * Who made a worktree (phase 10 T12): a card's run or a worktree chat's first send. Defined here
+ * (re-exported by `board.ts`) so `Thread` can name it without an import cycle.
+ */
+export const WORKTREE_ORIGINS = ["card", "chat"] as const;
+export type WorktreeOrigin = (typeof WORKTREE_ORIGINS)[number];
+
 export const ThreadStatus = Schema.Literals(["idle", "running", "awaiting-approval"]);
 export type ThreadStatus = typeof ThreadStatus.Type;
 
@@ -79,11 +86,17 @@ export const Thread = Schema.Struct({
   /** Absent when the thread has no usage rows. */
   usage: Schema.optionalKey(UsageTotals),
   /**
-   * A card thread's worktree (phase 6); absent for a root thread. Never carries a path: the
-   * renderer learns a worktree's path from `GetCard` only.
+   * The thread's worktree: a card's (phase 6) or a worktree chat's (phase 10, `origin: "chat"`);
+   * absent for a root thread. Never carries a path: the renderer learns a card worktree's path
+   * from `GetCard` only. `baseDirty`: the root had uncommitted changes when it was made.
    */
   worktree: Schema.optionalKey(
-    Schema.Struct({ branch: Schema.String, cardId: Schema.NullOr(Schema.String) }),
+    Schema.Struct({
+      branch: Schema.String,
+      cardId: Schema.NullOr(Schema.String),
+      origin: Schema.Literals(WORKTREE_ORIGINS),
+      baseDirty: Schema.Boolean,
+    }),
   ),
 });
 export type Thread = typeof Thread.Type;

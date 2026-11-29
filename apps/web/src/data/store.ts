@@ -12,6 +12,7 @@ import {
 } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { useRef, useSyncExternalStore } from "react";
+import { pushNoticeToast } from "@/board/toast-store";
 import { accountErrorCopy } from "./account-errors";
 import { call, onConnected, startConnection } from "./connection";
 import { invalidateWorkdir } from "./diff";
@@ -212,6 +213,11 @@ export interface StartThreadInput {
   permissionMode?: PermissionMode;
   /** The draft's chosen account (fixed for the thread's life); absent: the server's default. */
   accountId?: string;
+  /**
+   * Phase 10 T12: the draft's "Worktree" toggle. The server makes the chat's worktree before
+   * the thread; absent or false sends today's request unchanged (no `worktree` key).
+   */
+  worktree?: boolean;
   text: string;
   attachmentIds?: string[];
   /**
@@ -262,6 +268,24 @@ export const storeDiagnostics = (): {
 const withAttachments = (ids: readonly string[] | undefined) =>
   ids !== undefined && ids.length > 0 ? { attachmentIds: [...ids] } : {};
 
+/** §11.8's copy for a worktree chat's failed create, by `WorktreeError` reason (fixed text). */
+const WORKTREE_ERROR_COPY: Readonly<Record<string, string>> = {
+  "unsafe-repo": "This project's .git is not a folder",
+  "not-git": "Not a git repository",
+  "no-commits": "The repository has no commits yet",
+};
+const WORKTREE_ERROR_FALLBACK = "Couldn't create the worktree";
+
+/** The toast text of a `WorktreeError`; `null` for any other error. */
+const worktreeErrorCopy = (error: unknown): string | null => {
+  if (tagOf(error) !== "WorktreeError") return null;
+  const reason =
+    typeof error === "object" && error !== null && "reason" in error && typeof error.reason === "string"
+      ? error.reason
+      : "";
+  return WORKTREE_ERROR_COPY[reason] ?? WORKTREE_ERROR_FALLBACK;
+};
+
 export type StartThreadResult =
   | { status: "failed" }
   | { status: "created"; threadId: string; sent: boolean };
@@ -276,10 +300,18 @@ export const startThread = async (input: StartThreadInput): Promise<StartThreadR
       permissionMode: input.permissionMode ?? DEFAULT_PERMISSION_MODE,
       title: titleFromPrompt(input.text),
       ...(input.accountId === undefined ? {} : { accountId: input.accountId }),
+      ...(input.worktree === true ? { worktree: true } : {}),
     }),
   );
   if (!created.ok) {
-    fail("Could not start chat", created.error);
+    // A worktree chat that could not be made: nothing was created, the draft keeps its text.
+    const worktreeCopy = worktreeErrorCopy(created.error);
+    if (worktreeCopy !== null) {
+      set({ error: worktreeCopy });
+      pushNoticeToast(worktreeCopy);
+    } else {
+      fail("Could not start chat", created.error);
+    }
     return { status: "failed" };
   }
   const threadId = created.value.id;

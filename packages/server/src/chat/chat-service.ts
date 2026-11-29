@@ -222,7 +222,8 @@ const toThread = (row: ThreadRow, status: Thread["status"], withUsage: boolean):
   ...(row.worktree === undefined ? {} : { worktree: row.worktree }),
 });
 
-const validTitle = (raw: string): Effect.Effect<string, InvalidTitle> => {
+/** `CreateThread`'s title rule (also run by a worktree chat's create, before any git call). */
+export const validTitle = (raw: string): Effect.Effect<string, InvalidTitle> => {
   const title = raw.trim();
   if (title.length === 0) return Effect.fail(new InvalidTitle({ reason: "The title is empty." }));
   if (title.length > TITLE_MAX) {
@@ -298,8 +299,10 @@ export interface ChatServiceShape {
     attachmentIds: ReadonlyArray<string>,
   ) => Effect.Effect<{ readonly turnId: string }, NotFound | ThreadBusy | AttachmentRejected>;
   /**
-   * Internal: a card's thread, on the card's account (checked like `createThread`'s). No RPC
-   * title rules beyond `TITLE_MAX` (the card title's own cap).
+   * Internal: a card's thread, on the card's account (checked like `createThread`'s), or a
+   * worktree chat's (phase 10 T12, `bindWorktreeId`: its fresh worktree row, bound inside the
+   * thread's insert transaction, before `workspaceChanged`). No RPC title rules beyond
+   * `TITLE_MAX` (the card title's own cap; a worktree chat validated its title already).
    */
   readonly createThreadInternal: (p: {
     readonly projectId: string;
@@ -308,6 +311,7 @@ export interface ChatServiceShape {
     readonly permissionMode: PermissionMode;
     readonly title: string;
     readonly accountId: string;
+    readonly bindWorktreeId?: string | undefined;
   }) => Effect.Effect<Thread, NotFound | AccountNotFound | AccountInvalid>;
 }
 
@@ -1046,6 +1050,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           model: p.model,
           permissionMode: p.permissionMode,
           accountId,
+          // A worktree chat's row is bound in this insert's transaction, before the emit below.
+          ...(p.bindWorktreeId === undefined ? {} : { bindWorktreeId: p.bindWorktreeId }),
         }).pipe(withDb);
         yield* hub.workspaceChanged;
         return toThread(row, hub.status(row.id), !usage.computing() && !usage.partial());

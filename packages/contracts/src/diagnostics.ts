@@ -98,6 +98,11 @@ export const ServerDiagnostics = Schema.Struct({
    * account's own file's key-name reads included) and each non-default turn's resolve time.
    */
   mcpShare: Schema.Struct({ fileReads: NonNegativeInt, resolveMs: Timing }),
+  /**
+   * Worktree chats (phase 10 T12): creates that made a worktree, rollbacks of a fresh worktree
+   * whose thread insert failed, and each create's time (checks, git and the thread insert).
+   */
+  worktreeChat: Schema.Struct({ creates: NonNegativeInt, rollbacks: NonNegativeInt, createMs: Timing }),
 });
 export type ServerDiagnostics = typeof ServerDiagnostics.Type;
 

@@ -1,5 +1,5 @@
 import type { Account, AgentInfo, PermissionMode } from "@aftermath/contracts";
-import { PaperclipIcon } from "lucide-react";
+import { GitBranchIcon, PaperclipIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent } from "react";
 import {
   PromptInput,
@@ -19,7 +19,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAccounts } from "@/data/accounts";
+import { useProjectHead } from "@/data/project-head";
+import { setDraftWorktree } from "@/dock/dock-store";
+import { cn } from "@/lib/utils";
 import {
   interrupt,
   send,
@@ -60,6 +64,8 @@ export type ComposerTarget =
       projectId: string | null;
       draft: DraftValues;
       onDraft: (d: DraftValues) => void;
+      /** The draft panel's "Worktree" toggle (its params): the first send makes a worktree chat. */
+      worktree: boolean;
       /** The thread exists (its first send may still run): claims it for this panel. */
       onThreadStarted: (threadId: string) => void;
       /** The first send created a thread: the panel turns into that thread in place. */
@@ -107,6 +113,64 @@ function AccountPicker({
         ))}
       </SelectContent>
     </Select>
+  );
+}
+
+const WORKTREE_LABEL = "Worktree";
+const WORKTREE_HINT = "Work in a new git worktree of this project";
+/** Why the toggle cannot work, from the project head the top bar already reads (no new field). */
+const WORKTREE_DISABLED_REASON = {
+  "no-git": "Not a git repository",
+  missing: "The project folder is missing",
+} as const;
+/** The draft header reads the root head under this same project key; this reuses its entry. */
+const DRAFT_HEAD_REFRESH_KEY = "draft";
+
+/**
+ * The draft's "Worktree" chip (phase 10 T12): off by default, gone with the first message like
+ * the account. Disabled (`aria-disabled`, the reason as its tooltip) when the top bar already
+ * knows the project is not a git repository or its folder is missing; a `.git` file or a repo
+ * with no commits is caught at send, fails closed and keeps the draft.
+ */
+function WorktreeToggle({
+  projectId,
+  on,
+  locked,
+  onToggle,
+}: {
+  projectId: string;
+  on: boolean;
+  locked: boolean;
+  onToggle: () => void;
+}) {
+  const head = useProjectHead(projectId, null, DRAFT_HEAD_REFRESH_KEY);
+  const reason = head?.state === "no-git" || head?.state === "missing" ? WORKTREE_DISABLED_REASON[head.state] : null;
+  const disabled = reason !== null || locked;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          data-testid="composer-worktree-toggle"
+          aria-pressed={on}
+          aria-disabled={disabled}
+          className={cn(
+            "shrink-0 gap-1",
+            on && "bg-surface-2 text-text",
+            disabled && "cursor-not-allowed opacity-50",
+          )}
+          onClick={() => {
+            if (!disabled) onToggle();
+          }}
+        >
+          <GitBranchIcon className="size-3.5" aria-hidden="true" />
+          {WORKTREE_LABEL}
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent side="top">{reason ?? WORKTREE_HINT}</TooltipContent>
+    </Tooltip>
   );
 }
 
@@ -284,6 +348,7 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
         accountId: resolveDraftAccount(accounts, target.draft.agent, target.draft.accountId)?.id,
         text: body,
         attachmentIds,
+        ...(target.worktree ? { worktree: true } : {}),
         onCreated: target.onThreadStarted,
       }).finally(() => {
         startingRef.current = false;
@@ -416,6 +481,17 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
                   agent={target.draft.agent}
                   chosen={target.draft.accountId}
                   onChange={(accountId) => target.onDraft({ ...target.draft, accountId })}
+                />
+              ) : null}
+              {target.kind === "draft" && target.projectId !== null ? (
+                <WorktreeToggle
+                  projectId={target.projectId}
+                  on={target.worktree}
+                  locked={starting}
+                  onToggle={() => {
+                    const panelId = composerRef.current?.closest<HTMLElement>(PANEL_ID_SELECTOR)?.dataset.panelId;
+                    if (panelId !== undefined) setDraftWorktree(panelId, !target.worktree);
+                  }}
                 />
               ) : null}
               <Select

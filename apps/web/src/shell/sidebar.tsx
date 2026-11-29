@@ -1,5 +1,6 @@
 import {
   ChartColumnIcon,
+  ChevronDownIcon,
   FolderIcon,
   GitBranchIcon,
   LayoutDashboardIcon,
@@ -26,6 +27,12 @@ import type { AppInfoState } from "@/rpc/use-app-info";
 import { openSpotlight } from "@/spotlight/spotlight-host";
 import { SPOTLIGHT_SHORTCUT_ID } from "@/spotlight/constants";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 
@@ -117,7 +124,12 @@ function ThreadRow({
           aria-label={`Worktree branch ${thread.worktree.branch}`}
           className="shrink-0 text-text-muted"
         >
-          <GitBranchIcon aria-hidden="true" className="size-3.5" />
+          {thread.worktree.origin === "chat" ? (
+            // Phase 10 T12: a worktree chat (not a card's thread) carries its own marker.
+            <GitBranchIcon data-testid="sidebar-thread-worktree-icon" aria-hidden="true" className="size-3.5" />
+          ) : (
+            <GitBranchIcon aria-hidden="true" className="size-3.5" />
+          )}
         </span>
       ) : null}
       <span className="truncate">{thread.title}</span>
@@ -131,6 +143,12 @@ export function Sidebar({ app }: { app: AppInfoState }) {
   const dock = useDockState();
   const error = useSidebarError();
   const projects = workspace?.projects ?? [];
+  /** A draft in the active (else first) project; `worktree` opens it with the toggle on (T12). */
+  const newChat = (worktree: boolean) => {
+    const projectId = activeProjectId() ?? projects[0]?.project.id;
+    if (projectId === undefined) void addProjectAndOpen(true);
+    else openDraft(projectId, { focusComposer: true, ...(worktree ? { worktree: true } : {}) });
+  };
   return (
     <aside
       data-testid="sidebar"
@@ -148,19 +166,40 @@ export function Sidebar({ app }: { app: AppInfoState }) {
           Search
           <span className="ml-auto text-xs text-text-muted">{formatShortcut(SPOTLIGHT_SHORTCUT_ID)}</span>
         </Button>
-        <Button
-          data-testid="new-chat"
-          onClick={() => {
-            const projectId = activeProjectId() ?? projects[0]?.project.id;
-            if (projectId === undefined) void addProjectAndOpen(true);
-            else openDraft(projectId, { focusComposer: true });
-          }}
-          variant="ghost"
-          className="h-9 justify-start gap-2 px-3 text-text"
-        >
-          <SquarePenIcon className="size-4" />
-          New chat
-        </Button>
+        <div className="flex items-center">
+          <Button
+            data-testid="new-chat"
+            onClick={() => newChat(false)}
+            variant="ghost"
+            className="h-9 flex-1 justify-start gap-2 px-3 text-text"
+          >
+            <SquarePenIcon className="size-4" />
+            New chat
+          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                data-testid="new-chat-menu"
+                variant="ghost"
+                size="icon"
+                aria-label="New chat options"
+                className="size-9 shrink-0 text-text-muted"
+              >
+                <ChevronDownIcon className="size-4" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem data-testid="new-chat-plain" onSelect={() => newChat(false)}>
+                <SquarePenIcon />
+                New chat
+              </DropdownMenuItem>
+              <DropdownMenuItem data-testid="new-chat-worktree" onSelect={() => newChat(true)}>
+                <GitBranchIcon />
+                New chat in a worktree
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
         <Button
           data-testid="open-board"
           onClick={() => boardShortcut(projects[0]?.project.id)}

@@ -115,6 +115,19 @@ export interface BoardServiceShape {
     readonly force: boolean;
     readonly deleteBranch: boolean;
   }) => Effect.Effect<RemoveWorktreeResult, NotFound | WorktreeError>;
+  /**
+   * Phase 10 T12 (ruling 11.6.21): a worktree chat's "Remove worktree…", through the same guard
+   * and git step as `removeOrphan` (no turn of the thread in flight, no terminal open there, no
+   * removal running; `force` only after the owner confirmed; the branch `-d` only when asked).
+   * Any thread whose worktree is not `origin: "chat"` fails `NotFound{ what: "worktree" }`.
+   */
+  readonly removeForThread: (p: {
+    readonly threadId: string;
+    readonly force: boolean;
+    readonly deleteBranch: boolean;
+  }) => Effect.Effect<RemoveWorktreeResult, NotFound | WorktreeError>;
+  /** Phase 10 T12: a worktree chat's "Recreate worktree", the card Recreate's own steps. */
+  readonly recreateForThread: (threadId: string) => Effect.Effect<void, NotFound | WorktreeError>;
   /** Diagnostics: open `watch` streams and the snapshot build-and-encode time. */
   readonly stats: () => { readonly watchers: number; readonly snapshot: Timing };
 }
@@ -794,47 +807,58 @@ export const boardServiceLayer = (
           }),
         );
         const { w, root } = prepared;
-        yield* Effect.gen(function* () {
-          if (w.state === "removal-failed") {
-            const restored = yield* engine.withGit(w.projectId, restoreWorktree(root, w.path, w.branch));
-            if (restored === "restored") {
-              yield* Worktrees.setState(w.id, "removal-failed", "active").pipe(withDb);
-              engine.setMissing(cardId, null);
-              yield* log("worktree restored");
-              return;
-            }
-            // Not a tree any more: re-attach it like a removed one.
-            yield* Worktrees.setState(w.id, "removal-failed", "removed").pipe(withDb);
-          }
-          const status = yield* worktreeStatus(root, w.path, w.branch);
-          if (status === "branch-missing") {
-            if (w.state === "stale" && !(yield* pathExists(w.path))) {
-              yield* Worktrees.deleteCreating(w.id).pipe(withDb);
-              engine.setMissing(cardId, null);
-              return;
-            }
-            engine.setMissing(cardId, "branch-missing");
-            return yield* Effect.fail(new WorktreeError({ reason: "branch-missing" }));
-          }
-          if (status === "locked-initializing") {
-            // git's own lock from a killed add: only the owner may unlock or prune it.
-            engine.setMissing(cardId, "missing");
-            return yield* Effect.fail(new WorktreeError({ reason: "git-error" }));
-          }
-          if (status === "missing") {
-            engine.setMissing(cardId, "missing");
-            // `stale-folder` when something sits at the path: the owner moves it, then retries.
-            const current = Option.getOrElse(yield* Worktrees.get(w.id).pipe(withDb), () => w);
-            yield* engine.reattachWorktree(root, current);
-          } else if (w.state !== "active") {
-            yield* Worktrees.markActive(w.id).pipe(withDb);
-          }
-          engine.setMissing(cardId, null);
-        }).pipe(
+        yield* recreateSteps(w, root, cardId).pipe(
           Effect.tapError(logWorktreeFailure),
           Effect.ensuring(engine.changed(first.projectId)),
         );
         return yield* detail(cardId);
+      });
+
+    /**
+     * Recreate's git half, shared by a card (`cardId`) and a worktree chat (`null`: no card's
+     * missing-state to keep, and a `stale` row is never dropped, since a bound chat row always
+     * reached `active` and dropping it would leave its thread without a worktree).
+     */
+    const recreateSteps = (w: WorktreeRow, root: string, cardId: string | null) =>
+      Effect.gen(function* () {
+        const setMissing = (state: Parameters<typeof engine.setMissing>[1]) => {
+          if (cardId !== null) engine.setMissing(cardId, state);
+        };
+        if (w.state === "removal-failed") {
+          const restored = yield* engine.withGit(w.projectId, restoreWorktree(root, w.path, w.branch));
+          if (restored === "restored") {
+            yield* Worktrees.setState(w.id, "removal-failed", "active").pipe(withDb);
+            setMissing(null);
+            yield* log("worktree restored");
+            return;
+          }
+          // Not a tree any more: re-attach it like a removed one.
+          yield* Worktrees.setState(w.id, "removal-failed", "removed").pipe(withDb);
+        }
+        const status = yield* worktreeStatus(root, w.path, w.branch);
+        if (status === "branch-missing") {
+          if (cardId !== null && w.state === "stale" && !(yield* pathExists(w.path))) {
+            yield* Worktrees.deleteCreating(w.id).pipe(withDb);
+            setMissing(null);
+            return;
+          }
+          setMissing("branch-missing");
+          return yield* Effect.fail(new WorktreeError({ reason: "branch-missing" }));
+        }
+        if (status === "locked-initializing") {
+          // git's own lock from a killed add: only the owner may unlock or prune it.
+          setMissing("missing");
+          return yield* Effect.fail(new WorktreeError({ reason: "git-error" }));
+        }
+        if (status === "missing") {
+          setMissing("missing");
+          // `stale-folder` when something sits at the path: the owner moves it, then retries.
+          const current = Option.getOrElse(yield* Worktrees.get(w.id).pipe(withDb), () => w);
+          yield* engine.reattachWorktree(root, current);
+        } else if (w.state !== "active") {
+          yield* Worktrees.markActive(w.id).pipe(withDb);
+        }
+        setMissing(null);
       });
 
     const listOrphans: BoardServiceShape["listOrphans"] = (projectId) =>
@@ -856,20 +880,31 @@ export const boardServiceLayer = (
       });
 
     /**
-     * `RemoveWorktree` for a deleted card's worktree: the same guards (no turn of its thread in
-     * flight, no terminal open there), the same `removing` mark and the same git step.
+     * `RemoveWorktree` for a row with no card (a deleted card's worktree, or a worktree chat's):
+     * the same guards (no turn of its thread in flight, no terminal open there, no removal
+     * running), the same `removing` mark and the same git step. `accepts` is re-checked under
+     * the project lock; a row it refuses is `notFound`.
      */
-    const removeOrphan: BoardServiceShape["removeOrphan"] = ({ worktreeId, force, deleteBranch }) =>
+    const removeCardless = (
+      worktreeId: string,
+      accepts: (w: WorktreeRow) => boolean,
+      notFound: NotFound,
+      p: { readonly force: boolean; readonly deleteBranch: boolean },
+    ) =>
       Effect.gen(function* () {
-        const notFound = new NotFound({ what: "worktree", id: worktreeId });
+        const { force, deleteBranch } = p;
         const found = yield* Worktrees.get(worktreeId).pipe(withDb);
-        if (Option.isNone(found) || found.value.cardId !== null) return yield* Effect.fail(notFound);
+        if (Option.isNone(found) || found.value.cardId !== null || !accepts(found.value)) {
+          return yield* Effect.fail(notFound);
+        }
         const projectId = found.value.projectId;
         const prepared = yield* engine.withProject(
           projectId,
           Effect.gen(function* () {
             const again = yield* Worktrees.get(worktreeId).pipe(withDb);
-            if (Option.isNone(again) || again.value.cardId !== null) return yield* Effect.fail(notFound);
+            if (Option.isNone(again) || again.value.cardId !== null || !accepts(again.value)) {
+              return yield* Effect.fail(notFound);
+            }
             const w = again.value;
             if (w.state === "removing") return yield* Effect.fail(new WorktreeError({ reason: "removing" }));
             if (w.state === "removed" || w.state === "creating") {
@@ -894,6 +929,63 @@ export const boardServiceLayer = (
         );
       });
 
+    /**
+     * Orphans only (ruling 11.6.20): a card row whose card was deleted, or a chat row no thread
+     * holds. A live chat's worktree is removed from its chat header (`removeForThread`).
+     */
+    const isOrphan = (w: WorktreeRow) =>
+      (w.origin === "card" && w.cardId === null) || (w.origin === "chat" && w.threadId === null);
+
+    const removeOrphan: BoardServiceShape["removeOrphan"] = ({ worktreeId, force, deleteBranch }) =>
+      removeCardless(worktreeId, isOrphan, new NotFound({ what: "worktree", id: worktreeId }), { force, deleteBranch });
+
+    /** The thread's own worktree row when it is a worktree chat's; `notFound` otherwise. */
+    const chatWorktreeOf = (threadId: string) =>
+      Effect.gen(function* () {
+        const notFound = new NotFound({ what: "worktree", id: threadId });
+        const row = yield* Worktrees.byThread(threadId).pipe(withDb);
+        if (Option.isNone(row) || row.value.origin !== "chat" || row.value.cardId !== null) {
+          return yield* Effect.fail(notFound);
+        }
+        return { w: row.value, notFound };
+      });
+
+    const removeForThread: BoardServiceShape["removeForThread"] = ({ threadId, force, deleteBranch }) =>
+      Effect.gen(function* () {
+        const { w, notFound } = yield* chatWorktreeOf(threadId);
+        return yield* removeCardless(
+          w.id,
+          (row) => row.origin === "chat" && row.threadId === threadId,
+          notFound,
+          { force, deleteBranch },
+        );
+      });
+
+    /**
+     * Recreate for a worktree chat: validated under the project lock (no turn of the thread in
+     * flight, no removal or create running, no terminal open on a half-deleted tree), then the
+     * card Recreate's own git steps.
+     */
+    const recreateForThread: BoardServiceShape["recreateForThread"] = (threadId) =>
+      Effect.gen(function* () {
+        const first = yield* chatWorktreeOf(threadId);
+        const prepared = yield* engine.withProject(
+          first.w.projectId,
+          Effect.gen(function* () {
+            const again = yield* chatWorktreeOf(threadId);
+            const w = again.w;
+            if (threadBusy(threadId)) return yield* Effect.fail(new WorktreeError({ reason: "running" }));
+            if (w.state === "removing") return yield* Effect.fail(new WorktreeError({ reason: "removing" }));
+            if (w.state === "creating") return yield* Effect.fail(new WorktreeError({ reason: "running" }));
+            if (w.state === "removal-failed" && (yield* terminalOpen(threadId))) {
+              return yield* Effect.fail(new WorktreeError({ reason: "terminal-open" }));
+            }
+            return { w, root: yield* projectRoot(w.projectId) };
+          }),
+        );
+        yield* recreateSteps(prepared.w, prepared.root, null).pipe(Effect.tapError(logWorktreeFailure));
+      });
+
     return BoardService.of({
       snapshot,
       watch,
@@ -908,6 +1000,8 @@ export const boardServiceLayer = (
       recreateWorktree,
       listOrphans,
       removeOrphan,
+      removeForThread,
+      recreateForThread,
       stats: () => ({ watchers, snapshot: snapshotTiming.timing() }),
     });
   }),

@@ -41,6 +41,11 @@ const pathExists = (path: string) =>
  *   `removal-failed` (the tree may be half-deleted, so no run starts there until the owner
  *   retries the removal or presses Recreate).
  * A git failure leaves the safe state (`stale` / `removal-failed`). Logs carry counts only.
+ *
+ * Phase 10 T12 (ruling 11.6.20): a worktree chat's row (`origin = 'chat'`) settles exactly as a
+ * card's: the query and every step below ignore the origin on purpose. A chat create the quit
+ * cut before its thread bind is left with no thread, so the board lists it as a `chat` orphan
+ * (an adopted `active` one included) and nothing is lost silently.
  */
 export const recoverWorktrees: Effect.Effect<number, never, SqlClient.SqlClient> = Effect.gen(function* () {
   const rows = yield* Worktrees.listUnsettled();

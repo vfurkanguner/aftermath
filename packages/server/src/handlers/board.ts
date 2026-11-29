@@ -2,17 +2,21 @@ import { BoardRpcs } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { BoardService } from "../kanban/board-service.js";
 import { KanbanEngine } from "../kanban/engine.js";
+import { worktreeChatBoardHandlers } from "../worktree-chats/handlers.js";
 import { dbBoundary, dbBoundaryStream } from "./chat.js";
 
 /**
  * The board RPCs: reads and card CRUD go to the board service, every run transition to the
- * engine. Repository defects become a typed `DbError` at this boundary.
+ * engine. Repository defects become a typed `DbError` at this boundary. A worktree chat's
+ * removal and Recreate (phase 10 T12) come from `worktree-chats/handlers.ts`.
  */
 export const boardHandlersLayer = BoardRpcs.toLayer(
   Effect.gen(function* () {
     const board = yield* BoardService;
     const engine = yield* KanbanEngine;
+    const worktreeChats = yield* worktreeChatBoardHandlers;
     return {
+      ...worktreeChats,
       WatchBoard: ({ projectId }) => board.watch(projectId).pipe(dbBoundaryStream("WatchBoard")),
       CreateCard: (payload) => board.create(payload).pipe(dbBoundary("CreateCard")),
       GetCard: ({ cardId }) => board.detail(cardId).pipe(dbBoundary("GetCard")),

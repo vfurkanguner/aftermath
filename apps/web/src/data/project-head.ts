@@ -93,6 +93,13 @@ const subscribe = (projectId: string, worktreeThreadId: string | null, cb: () =>
   };
 };
 
+/**
+ * The last head read for the project's root checkout, without subscribing or reading (phase 10
+ * T12's ⌘K command): `null` while no mounted panel of the project's root holds one.
+ */
+export const peekProjectHead = (projectId: string): ProjectHead | null =>
+  entries.get(keyOf(projectId, null))?.value ?? null;
+
 /** Diagnostics: project heads held (an entry lives while a header shows it). */
 export const projectHeadDiagnostics = (): number => entries.size;
 

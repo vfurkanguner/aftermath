@@ -110,6 +110,8 @@ export function ChatArea({
                 projectId,
                 draft: fallbackDraft,
                 onDraft: setDraft,
+                // The draft panel's "Worktree" toggle lives in its params (phase 10 T12).
+                worktree: params.kind === "draft" && params.worktree === true,
                 onThreadStarted,
                 onThreadCreated,
               }

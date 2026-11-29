@@ -2,7 +2,7 @@ import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { AccountInvalid, AccountNotFound, AccountRpcs } from "./accounts.js";
 import { AppRpcs } from "./app.js";
-import { BoardRpcs } from "./board.js";
+import { BoardRpcs, WorktreeError } from "./board.js";
 import { BookmarkRpcs } from "./bookmarks.js";
 import { AgentId, AgentInfo, PermissionMode, Project, SANDBOX_MODES, Thread, Workspace } from "./domain.js";
 import { DockRpcs } from "./dock.js";
@@ -62,9 +62,16 @@ export const ChatRpcs = RpcGroup.make(
        * settings' default account of that kind (callers from before phase 9 send none).
        */
       accountId: Schema.optionalKey(Schema.String),
+      /**
+       * Phase 10 T12: `true` makes the thread's own worktree first (phase 6's engine, from the
+       * root's HEAD, under the project lock) and binds it in the thread's insert. A git
+       * precondition fails `WorktreeError` (`unsafe-repo`, `not-git`, `no-commits`, …) with
+       * nothing created. Absent or `false`: an ordinary root thread, no git call.
+       */
+      worktree: Schema.optionalKey(Schema.Boolean),
     },
     success: Thread,
-    error: Schema.Union([NotFound, InvalidTitle, AccountNotFound, AccountInvalid, DbError]),
+    error: Schema.Union([NotFound, InvalidTitle, AccountNotFound, AccountInvalid, WorktreeError, DbError]),
   }),
   /** The title is trimmed and must be 1..TITLE_MAX long. */
   Rpc.make("RenameThread", {

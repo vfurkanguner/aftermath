@@ -44,6 +44,11 @@ export const CARD_RUNS_SHOWN = 20;
 /** The prompt of a `continue` run. */
 export const CONTINUE_PROMPT = "Continue the task.";
 
+/** Who made a worktree (defined in `domain.ts` for `Thread`). */
+export { WORKTREE_ORIGINS, type WorktreeOrigin } from "./domain.js";
+/** A worktree chat's slug: `chat-<slugify(title)>`, the whole slug cut to `SLUG_MAX`. */
+export const CHAT_SLUG_PREFIX = "chat-";
+
 /** Every branch the app creates starts with this. */
 export const BRANCH_PREFIX = "aftermath/";
 /** Worktrees live under this, relative to the project root. */
@@ -416,6 +421,24 @@ export const BoardRpcs = RpcGroup.make(
   Rpc.make("RemoveOrphanWorktree", {
     payload: { worktreeId: Schema.String, force: Schema.Boolean, deleteBranch: Schema.Boolean },
     success: RemoveWorktreeResult,
+    error: Schema.Union([NotFound, WorktreeError, DbError]),
+  }),
+  /**
+   * Phase 10 T12: `RemoveWorktree` for a worktree chat's own worktree (origin `chat`), through
+   * the board service's same guard (`running`, `terminal-open`, `removing`) and git step. A
+   * root thread, a card thread or an unknown thread fails `NotFound{ what: "worktree" }`.
+   */
+  Rpc.make("RemoveThreadWorktree", {
+    payload: { threadId: Schema.String, force: Schema.Boolean, deleteBranch: Schema.Boolean },
+    success: RemoveWorktreeResult,
+    error: Schema.Union([NotFound, WorktreeError, DbError]),
+  }),
+  /**
+   * Phase 10 T12: `RecreateWorktree` for a worktree chat (its own branch re-attached, or a
+   * half-deleted tree restored). No payload back: the chat header re-reads its head.
+   */
+  Rpc.make("RecreateThreadWorktree", {
+    payload: { threadId: Schema.String },
     error: Schema.Union([NotFound, WorktreeError, DbError]),
   }),
   /** Refuses with `CardBusy` while starting, queued or running. Never touches the thread or worktree. */

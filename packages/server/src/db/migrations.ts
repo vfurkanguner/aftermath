@@ -258,6 +258,16 @@ const search = Effect.gen(function* () {
   for (const statement of SEARCH_DDL) yield* sql.unsafe(statement);
 });
 
+/**
+ * Worktree chats (phase 10 T12, ruling 11.6.20): who made each worktree. Every existing row is a
+ * card's (`DEFAULT 'card'`), so the orphan list keeps every pre-existing card orphan. SQLite
+ * accepts a CHECK on an added column with a constant default.
+ */
+const worktreeOrigin = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`ALTER TABLE worktrees ADD COLUMN origin TEXT NOT NULL DEFAULT 'card' CHECK (origin IN ('card','chat'))`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -270,4 +280,5 @@ export const migrations = {
   "0009_accounts": accounts,
   "0010_search": search,
   "0011_bookmarks": bookmarksMigration,
+  "0012_worktree_origin": worktreeOrigin,
 };

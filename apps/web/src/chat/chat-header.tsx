@@ -1,5 +1,5 @@
 import type { AgentInfo, PermissionMode, ProjectHead, UsageTotals } from "@aftermath/contracts";
-import { memo, useEffect } from "react";
+import { memo, useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { useAccounts } from "@/data/accounts";
 import { useDiffSummary } from "@/data/diff";
@@ -8,11 +8,15 @@ import { useThreadMeta } from "@/data/store";
 import { cn } from "@/lib/utils";
 import { prefetchReviewPane } from "@/review/load";
 import { SandboxChip, SandboxControl } from "./sandbox-toggle";
+import { WorktreeMenu } from "./worktree-menu";
 import { formatCost, formatCostExact, formatTokens, formatTokensExact } from "@/usage/format";
 
 export const MODE_LABEL: Record<PermissionMode, string> = { auto: "Auto", ask: "Ask" };
 
 const FOLDER_MISSING = "Folder missing";
+const DIRTY_BASE = "Started from the last commit";
+const DIRTY_BASE_HINT =
+  "The project had uncommitted changes; this worktree started from the last commit without them.";
 
 const branchLabel = (head: ProjectHead | null): string | null => {
   if (head === null) return null;
@@ -171,9 +175,17 @@ export const ChatHeader = memo(function ChatHeader({
   // The thread's status is the refresh key: the branch re-reads when each turn ends.
   const meta = useThreadMeta(threadId);
   const isWorktree = meta?.worktree !== undefined;
+  // Phase 10 T12: a worktree chat's own worktree (a card thread's stays in its drawer).
+  const chatWorktree = meta?.worktree?.origin === "chat" ? meta.worktree : null;
+  // Bumped after a worktree chat's removal or Recreate: the head (and `missing`) is read again.
+  const [worktreeRev, setWorktreeRev] = useState(0);
   // A card chat can open before the workspace stream has its record: no root branch until it does.
   const loadingThread = threadId !== null && meta === undefined;
-  const head = useProjectHead(projectId, isWorktree ? threadId : null, `${threadId ?? ""}:${running}`);
+  const head = useProjectHead(
+    projectId,
+    isWorktree ? threadId : null,
+    `${threadId ?? ""}:${running}:${worktreeRev}`,
+  );
   const branch = branchLabel(head);
   const showUsage = usage !== undefined && usage.turns > 0;
   const modelLabel = agent?.models.find((m) => m.id === modelId)?.label ?? modelId;
@@ -206,6 +218,25 @@ export const ChatHeader = memo(function ChatHeader({
         <span data-testid="chat-folder-missing" className="shrink-0 text-danger">
           {FOLDER_MISSING}
         </span>
+      ) : null}
+      {chatWorktree !== null && chatWorktree.baseDirty ? (
+        <span
+          data-testid="chat-worktree-dirty-base"
+          title={DIRTY_BASE_HINT}
+          className="shrink-0 text-[12px] @max-[520px]/panel:hidden"
+        >
+          {DIRTY_BASE}
+        </span>
+      ) : null}
+      {chatWorktree !== null && threadId !== null ? (
+        <WorktreeMenu
+          threadId={threadId}
+          projectId={projectId}
+          branch={chatWorktree.branch}
+          running={running}
+          folderMissing={head?.state === "missing"}
+          onChanged={() => setWorktreeRev((n) => n + 1)}
+        />
       ) : null}
       {/* The composer names the agent and model too; a narrow panel shows them only there. */}
       <span aria-hidden className="@max-[420px]/panel:hidden">

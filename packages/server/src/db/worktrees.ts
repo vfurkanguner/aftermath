@@ -1,5 +1,6 @@
 import { Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
+import { WORKTREE_ORIGINS, type WorktreeOrigin } from "@aftermath/contracts";
 
 /**
  * A card's worktree as stored. `baseDirty`: the root had uncommitted changes when it was made.
@@ -20,6 +21,8 @@ export const WorktreeRow = Schema.Struct({
   state: Schema.Literals(["creating", "active", "removing", "removed", "removal-failed", "stale"]),
   createdAt: Schema.String,
   removedAt: Schema.NullOr(Schema.String),
+  /** Phase 10 T12: a card's run made it, or a worktree chat's first send (`cardId` stays null). */
+  origin: Schema.Literals(WORKTREE_ORIGINS),
 });
 export type WorktreeRow = typeof WorktreeRow.Type;
 
@@ -29,7 +32,14 @@ const toRow = (stored: typeof StoredRow.Type): WorktreeRow => ({ ...stored, base
 
 const COLUMNS = `id, project_id AS projectId, card_id AS cardId, thread_id AS threadId, path, branch,
   base_ref AS baseRef, base_sha AS baseSha, base_dirty AS baseDirty, state,
-  created_at AS createdAt, removed_at AS removedAt`;
+  created_at AS createdAt, removed_at AS removedAt, origin`;
+
+/**
+ * A worktree nobody owns any more (ruling 11.6.20): a card's whose card was deleted, or a chat's
+ * that no thread is bound to (a rolled-back create that could not be undone, or a quit before
+ * the bind). Never a live chat's worktree: its `card_id` is always null.
+ */
+const ORPHANED = `((origin = 'card' AND card_id IS NULL) OR (origin = 'chat' AND thread_id IS NULL))`;
 
 const lookup = (column: "id" | "thread_id" | "card_id") => {
   const find = SqlSchema.findOneOption({
@@ -57,20 +67,26 @@ export const insert = (w: {
   readonly baseSha: string;
   readonly baseDirty: boolean;
   readonly state?: "creating" | "active" | "stale";
+  /** Absent: `card` (every phase-6 caller). */
+  readonly origin?: WorktreeOrigin;
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const now = new Date().toISOString();
-    // A deleted card's row that is gone from disk (removed, or a create that never came to be)
-    // still holds its path, which is UNIQUE. A new card that reuses the slug takes the path: the
+    // An orphaned row that is gone from disk (removed, or a create that never came to be) still
+    // holds its path, which is UNIQUE. A new worktree that reuses the slug takes the path: the
     // old row keeps its thread link but releases the path (a tombstone no git call ever reads;
-    // the state is `removed`, so turns and terminals refuse it anyway).
-    yield* sql`UPDATE worktrees SET path = path || '#released:' || id, state = 'removed',
-        removed_at = COALESCE(removed_at, ${now})
-      WHERE path = ${w.path} AND card_id IS NULL AND state IN ('removed', 'stale')`;
-    yield* sql`INSERT INTO worktrees (id, project_id, card_id, thread_id, path, branch, base_ref, base_sha, base_dirty, state, created_at)
+    // the state is `removed`, so turns and terminals refuse it anyway). A live chat's removed
+    // worktree keeps its path (Recreate re-attaches it there); `heldPaths` keeps slugs off it.
+    yield* sql.unsafe(
+      `UPDATE worktrees SET path = path || '#released:' || id, state = 'removed',
+        removed_at = COALESCE(removed_at, ?)
+      WHERE path = ? AND ${ORPHANED} AND state IN ('removed', 'stale')`,
+      [now, w.path],
+    );
+    yield* sql`INSERT INTO worktrees (id, project_id, card_id, thread_id, path, branch, base_ref, base_sha, base_dirty, state, created_at, origin)
       VALUES (${w.id}, ${w.projectId}, ${w.cardId}, ${w.threadId}, ${w.path}, ${w.branch}, ${w.baseRef}, ${w.baseSha},
-        ${w.baseDirty ? 1 : 0}, ${w.state ?? "active"}, ${now})`;
+        ${w.baseDirty ? 1 : 0}, ${w.state ?? "active"}, ${now}, ${w.origin ?? "card"})`;
     return yield* Effect.fromOption(yield* byId(w.id));
   }).pipe(Effect.orDie);
 
@@ -96,14 +112,17 @@ const orphanRows = SqlSchema.findAll({
   execute: (projectId) =>
     Effect.flatMap(SqlClient.SqlClient, (sql) =>
       sql.unsafe(
-        `SELECT ${COLUMNS} FROM worktrees WHERE project_id = ? AND card_id IS NULL AND state <> 'removed'
+        `SELECT ${COLUMNS} FROM worktrees WHERE project_id = ? AND state <> 'removed' AND ${ORPHANED}
           ORDER BY created_at`,
         [projectId],
       ),
     ),
 });
 
-/** Worktrees of the project whose card was deleted and whose folder may still be on disk. */
+/**
+ * Orphaned worktrees of the project whose folder may still be on disk: a deleted card's, or a
+ * chat's with no thread (`ORPHANED`). Never a live chat's worktree (ruling 11.6.20).
+ */
 export const listOrphans = (projectId: string) =>
   orphanRows(projectId).pipe(
     Effect.map((rows) => rows.map(toRow)),
@@ -133,16 +152,20 @@ const heldRows = SqlSchema.findAll({
   Result: Schema.Struct({ path: Schema.String, state: Schema.String }),
   execute: (projectId) =>
     Effect.flatMap(SqlClient.SqlClient, (sql) =>
-      sql.unsafe(`SELECT path, state FROM worktrees WHERE project_id = ? AND state NOT IN ('removed', 'stale')`, [
-        projectId,
-      ]),
+      sql.unsafe(
+        `SELECT path, state FROM worktrees WHERE project_id = ?
+          AND (state NOT IN ('removed', 'stale') OR (origin = 'chat' AND thread_id IS NOT NULL))`,
+        [projectId],
+      ),
     ),
 });
 
 /**
  * Paths a row still holds (a live, creating, removing or half-removed worktree, a card's or a
- * deleted card's): a new slug never lands on one, even while git no longer shows it (a removal
- * that has deleted the folder and branch but not yet written `removed`).
+ * deleted card's), plus every path of a chat bound to a thread whatever its state (its removed
+ * worktree is re-attached there by Recreate; a card's own slug is kept by `cards.slug`): a new
+ * slug never lands on one, even while git no longer shows it (a removal that has deleted the
+ * folder and branch but not yet written `removed`).
  */
 export const heldPaths = (projectId: string) =>
   heldRows(projectId).pipe(
@@ -170,6 +193,20 @@ export const bindThread = (id: string, threadId: string) =>
     const sql = yield* SqlClient.SqlClient;
     yield* sql`UPDATE worktrees SET thread_id = ${threadId} WHERE id = ${id}`;
   }).pipe(Effect.asVoid, Effect.orDie);
+
+/**
+ * Phase 10 T12: binds a fresh worktree chat's row to its thread. Compare-and-set: only an
+ * `active` chat row that no thread holds yet changes. Called inside the thread's insert
+ * transaction (`Threads.insert`), so the thread never exists unbound. True when it changed.
+ */
+export const bindChatThread = (id: string, threadId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ id: string }>`UPDATE worktrees SET thread_id = ${threadId}
+      WHERE id = ${id} AND origin = 'chat' AND thread_id IS NULL AND card_id IS NULL AND state = 'active'
+      RETURNING id`;
+    return rows.length > 0;
+  });
 
 export type WorktreeRowState = WorktreeRow["state"];
 
