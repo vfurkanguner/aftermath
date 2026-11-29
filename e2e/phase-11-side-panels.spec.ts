@@ -602,8 +602,8 @@ test("side-tabs-worktree-draft", async () => {
   const card = kindCard(e, "terminal");
   await expect(card).toHaveAttribute("aria-disabled", "true");
   await expect(card).toContainText(WORKTREE_PENDING_NOTE);
-  // A disabled card does nothing.
-  await card.click();
+  // A disabled card does nothing (forced: Playwright waits forever to click an aria-disabled control).
+  await card.click({ force: true });
   expect((await sideTabsOf(e.page)).map((x) => x.kind)).toEqual(["new"]);
   await screenshot(e.page, t, "disabled");
 
