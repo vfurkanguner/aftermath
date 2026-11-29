@@ -101,8 +101,15 @@ export const ServerDiagnostics = Schema.Struct({
   /**
    * Worktree chats (phase 10 T12): creates that made a worktree, rollbacks of a fresh worktree
    * whose thread insert failed, and each create's time (checks, git and the thread insert).
+   * `engineGitCalls`: git invocations the worktree engine (`git/worktree.ts`, for chats and
+   * cards) made since start; the per-turn gitlink scan and the diff base are not counted.
    */
-  worktreeChat: Schema.Struct({ creates: NonNegativeInt, rollbacks: NonNegativeInt, createMs: Timing }),
+  worktreeChat: Schema.Struct({
+    creates: NonNegativeInt,
+    rollbacks: NonNegativeInt,
+    createMs: Timing,
+    engineGitCalls: NonNegativeInt,
+  }),
 });
 export type ServerDiagnostics = typeof ServerDiagnostics.Type;
 

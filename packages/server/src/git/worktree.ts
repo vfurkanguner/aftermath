@@ -160,7 +160,21 @@ type GitOpts = {
    * call succeeds with an empty string (only the timeout bounds it).
    */
   readonly onStdout?: (chunk: Buffer) => void;
+  /**
+   * Not a worktree-engine call (the per-turn gitlink scan, the diff base): left out of
+   * `worktreeEngineGitCalls`, so a root chat's turn counts nothing there.
+   */
+  readonly notEngine?: boolean;
 };
+
+/**
+ * Diagnostics (phase 10 T12, `worktreeChat.engineGitCalls`): git invocations the worktree engine
+ * has made since start (create, slug pick, facts, exclude, re-attach, restore, status, removal,
+ * branch delete, and their safety probes). A count only; exposed by `GetDiagnostics`, which is
+ * off outside test runs.
+ */
+let engineGitCalls = 0;
+export const worktreeEngineGitCalls = (): number => engineGitCalls;
 
 type Env = NodeJS.ProcessEnv;
 type Reason = WorktreeError["reason"];
@@ -225,7 +239,10 @@ const runGit = (
   env: Env,
   opts: GitOpts = {},
 ): Effect.Effect<string, GitRunError> =>
-  nextSpawnTurn.pipe(
+  Effect.sync(() => {
+    if (opts.notEngine !== true) engineGitCalls += 1;
+  }).pipe(
+    Effect.andThen(nextSpawnTurn),
     Effect.andThen(gitBinary),
     Effect.flatMap((git) =>
       Effect.callback<string, GitRunError>((resume, signal) => {
@@ -1465,7 +1482,7 @@ export const indexGitlinks = (workdir: string): Effect.Effect<GitlinkScan> =>
       // Only an unfinished record is carried over (one path at most).
       pending = Buffer.from(data);
     };
-    return runGit(workdir, ["ls-files", "-s", "-z"], baseEnv(), { readOnly: true, onStdout }).pipe(
+    return runGit(workdir, ["ls-files", "-s", "-z"], baseEnv(), { readOnly: true, onStdout, notEngine: true }).pipe(
       Effect.map((): GitlinkScan => ({ kind: "ok", paths })),
       // Only a git binary that is not on disk means "nothing to scan" (review R1): any other
       // spawn error (EAGAIN, EMFILE, EACCES, a missing cwd) is a failed scan, so the caller fails
@@ -1494,6 +1511,7 @@ export const branchPoint = (path: string, baseSha: string): Effect.Effect<string
     const env = baseEnv();
     const ancestor = yield* runGit(dir, ["merge-base", "--is-ancestor", sha, "HEAD"], env, {
       readOnly: true,
+      notEngine: true,
     }).pipe(
       Effect.as(true),
       Effect.catchIf(isExit, (e) =>
@@ -1502,7 +1520,7 @@ export const branchPoint = (path: string, baseSha: string): Effect.Effect<string
       Effect.catch(toWorktreeError),
     );
     if (ancestor !== false) return sha;
-    const base = yield* runGit(dir, ["merge-base", sha, "HEAD"], env, { readOnly: true }).pipe(
+    const base = yield* runGit(dir, ["merge-base", sha, "HEAD"], env, { readOnly: true, notEngine: true }).pipe(
       Effect.map((out) => out.trim()),
       Effect.catchIf(isExit, () => Effect.succeed("")),
       Effect.catch(toWorktreeError),
