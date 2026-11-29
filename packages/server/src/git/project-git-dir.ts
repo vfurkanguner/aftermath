@@ -21,8 +21,8 @@ import { fold } from "../sandbox/policy.js";
  *     dir (R9-8c: the working tree itself is allowed; a plain scan; `filter.*` stays allowed);
  *   - a worktree's `.git` is a regular file `gitdir: <path>` with no `.`/`..` segment, naming a
  *     real `<project .git>/worktrees/<name>` directory reached through no symlink (its native
- *     realpath is the plain path); its `commondir`, when present, is git's own `../..` or an
- *     absolute, symlink-free path that is exactly the project `.git`; its `config` and
+ *     realpath is the plain path); its `commondir` exists (review P9-I1) and is git's own `../..`
+ *     or an absolute, symlink-free path that is exactly the project `.git`; its `config` and
  *     `config.worktree` pass the same scan.
  * Only small pointer and config files are read; logs carry the issue tag, never a path.
  */
@@ -555,16 +555,16 @@ export const worktreeGitDir = (root: string, worktree: string): ProjectGitCheck 
     if (!isRealDir(gitdir) || !same(dirname(gitdir), join(project.gitDir, WORKTREES_DIR))) {
       return refused("worktree-gitdir-outside");
     }
-    const commondirFile = join(gitdir, COMMONDIR);
-    if (lstatOrNull(commondirFile) !== null) {
-      const line = pointerLine(commondirFile);
-      if (line === null) return refused("worktree-commondir");
-      // git's own `../..` from a symlink-free `<.git>/worktrees/<name>` is the project `.git`;
-      // anything else must be an absolute, symlink-free spelling of exactly that dir.
-      if (line !== GIT_OWN_COMMONDIR) {
-        const common = isAbsolute(line) ? symlinkFree(line, gitdir) : null;
-        if (common === null || !same(common, project.gitDir)) return refused("worktree-commondir");
-      }
+    // Review P9-I1: `commondir` is REQUIRED. A gitdir without one is its own common dir to git,
+    // so git would read that dir's `config` and run its `hooks` (a new admin dir planted under
+    // `worktrees/` is not covered by the turn's deny snapshot). `git worktree add` always writes it.
+    const line = pointerLine(join(gitdir, COMMONDIR));
+    if (line === null) return refused("worktree-commondir");
+    // git's own `../..` from a symlink-free `<.git>/worktrees/<name>` is the project `.git`;
+    // anything else must be an absolute, symlink-free spelling of exactly that dir.
+    if (line !== GIT_OWN_COMMONDIR) {
+      const common = isAbsolute(line) ? symlinkFree(line, gitdir) : null;
+      if (common === null || !same(common, project.gitDir)) return refused("worktree-commondir");
     }
     if (configRedirects(gitdir, [project.gitDir, gitdir], worktree)) return refused("config-redirect");
     return project;
@@ -593,9 +593,12 @@ export const projectGitDenyPaths = (gitDir: string): ReadonlyArray<string> => {
 
 /**
  * Ruling P10-R16: the deny-write entry for a worktree turn's own `.git` pointer FILE
- * (`<worktree>/.git`), a card's or a worktree chat's. Repointed at a gitdir with planted hooks,
- * it would fail the next turn's `worktreeGitDir` check (closed), but the owner's own `git` in
- * that worktree would run those hooks in between. Added to the turn's `denyWrite` beside
+ * (`<worktree>/.git`), a card's or a worktree chat's. A sandboxed turn can create a new admin dir
+ * under `<project .git>/worktrees/` (the common dir is writable and the per-name denies are a
+ * snapshot), so without this deny it could repoint the worktree at a gitdir of its own, with
+ * planted `config` and `hooks`; the owner's own `git` in that worktree would run them. The next
+ * turn's `worktreeGitDir` refuses such a gitdir only because `commondir` is required (review
+ * P9-I1: a gitdir with no `commondir` is its own common dir to git). Added to the turn's `denyWrite` beside
  * `projectGitDenyPaths` and checked like every entry (a deny that cannot be expressed refuses
  * the turn as `sandbox-unavailable`).
  */
