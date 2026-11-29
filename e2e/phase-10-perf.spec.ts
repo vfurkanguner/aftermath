@@ -307,20 +307,10 @@ test("spotlight-open-close-50", async () => {
   const t = "spotlight-open-close-50";
   const e = await setupP10(tr);
   await createThread(e.page, e.projectId, "abc thread");
-  // Warm with as many full cycles as are measured, then the baseline. T6's probe: the GC'd heap
-  // climbs ~15 MB over the first ~25 open/close cycles (bare or typed alike: the JIT's optimized
-  // code and its caches), then stays flat from 25 to 100. A leak grows past that plateau; a
-  // baseline taken before it counts the warm-up as growth. (Phase 4b's soak warms up the same way.)
-  const spotlightCycle = async (): Promise<void> => {
-    await openSpotlight(e.page);
-    await e.page.keyboard.type("abc");
-    await sleep(SETTLE_MS / 3);
-    await closeSpotlight(e.page);
-  };
-  for (let i = 0; i < SPOTLIGHT_CYCLES; i++) await spotlightCycle();
-  await sleep(SETTLE_MS);
-  const base = await rendererCounters(e.page);
-  const baseSubs = (await p10RendererDiag(e.page)).spotlight.subscriptions;
+  // Warm once (open, close), exactly as before T6: the open-time and first-key rounds below run
+  // on that cold path, never after the leak warm-up.
+  await openSpotlight(e.page);
+  await closeSpotlight(e.page);
   // Open time: ⌘K keydown → first frame with spotlight[data-state=open].
   await e.page.evaluate(() => {
     const w = window as unknown as { __amOpen?: { down: number; samples: number[] } };
@@ -359,6 +349,22 @@ test("spotlight-open-close-50", async () => {
   const opens = await e.page.evaluate(() => (window as unknown as { __amOpen: { samples: number[] } }).__amOpen.samples);
   recordP10Perf(t, "SPOTLIGHT_OPEN_MS", opens.length === 0 ? null : median(opens), SPOTLIGHT_OPEN_MS, { measured: { samples: opens.length } });
   recordP10Perf(t, "SPOTLIGHT_FIRST_KEY_LOST", lost, SPOTLIGHT_FIRST_KEY_LOST, { hard: true, measured: { roundsNotExact: values.filter((v) => v !== typed).length } });
+  // The leak window: warm with as many full cycles as are measured, then the baseline, then the
+  // measured cycles. T6's probe: the GC'd heap climbs ~15 MB over the first ~25 open/close cycles
+  // (bare or typed alike: the JIT's optimized code and its caches), then stays flat from 25 to 100.
+  // A per-cycle leak above LEAK_HEAP_SLACK_BYTES / SPOTLIGHT_CYCLES still fails; only growth that
+  // stops within the warm-up is left out. (Phase 4b's soak warms up for a fixed WARMUP.cycles = 5,
+  // not for the measured count; the longer warm-up here comes from the probe, not from 4b.)
+  const spotlightCycle = async (): Promise<void> => {
+    await openSpotlight(e.page);
+    await e.page.keyboard.type("abc");
+    await sleep(SETTLE_MS / 3);
+    await closeSpotlight(e.page);
+  };
+  for (let i = 0; i < SPOTLIGHT_CYCLES; i++) await spotlightCycle();
+  await sleep(SETTLE_MS);
+  const base = await rendererCounters(e.page);
+  const baseSubs = (await p10RendererDiag(e.page)).spotlight.subscriptions;
   for (let i = 0; i < SPOTLIGHT_CYCLES; i++) await spotlightCycle();
   await sleep(SETTLE_MS);
   const after = await rendererCounters(e.page);
