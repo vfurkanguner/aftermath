@@ -127,3 +127,9 @@
   -webkit-box-orient: vertical;
   overflow-wrap: anywhere;
 }
+
+/* The conversation scroller as the rail's next tab stop (review I2): a visible focus ring. */
+[data-rail-stop]:focus-visible {
+  outline: 2px solid var(--text-muted);
+  outline-offset: -2px;
+}

@@ -63,6 +63,10 @@ const tickOf = (target: EventTarget | null): HTMLElement | null =>
 
 const indexOf = (tick: HTMLElement): number => Number(tick.dataset.index ?? -1);
 
+const CONVERSATION_STOP_LABEL = "Conversation";
+/** Marks the conversation scroller the rail made a tab stop (its focus ring is in turn-rail.css). */
+const RAIL_STOP_ATTR = "data-rail-stop";
+
 type Range = { start: number; end: number };
 
 /**
@@ -251,6 +255,26 @@ function RailNav({ threadId, turns }: { threadId: string; turns: TurnView[] }) {
     },
     [tickAt, moveTabStop, keepInView],
   );
+
+  // Review I2 (m10's mirror): Tab out of the rail must not jump into the turn list's overscan above
+  // the view, where focusing a control scrolls the conversation away. While the rail is mounted the
+  // conversation's scroller is the next tab stop (a named, focusable group; focusing a scroll box
+  // does not scroll it, and the arrow keys then scroll the conversation); Shift+Tab from it is
+  // back on the rail.
+  useLayoutEffect(() => {
+    const el = ctx.scrollRef.current;
+    if (!(el instanceof HTMLElement) || el.hasAttribute("tabindex")) return;
+    el.tabIndex = 0;
+    el.setAttribute("role", "group");
+    el.setAttribute("aria-label", CONVERSATION_STOP_LABEL);
+    el.setAttribute(RAIL_STOP_ATTR, "");
+    return () => {
+      el.removeAttribute("tabindex");
+      el.removeAttribute("role");
+      el.removeAttribute("aria-label");
+      el.removeAttribute(RAIL_STOP_ATTR);
+    };
+  }, [ctx.scrollRef]);
 
   // One active-turn subscription per rail.
   useLayoutEffect(() => {
