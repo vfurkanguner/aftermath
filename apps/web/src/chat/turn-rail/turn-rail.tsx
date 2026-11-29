@@ -28,6 +28,7 @@
  * skin provider, knobs, fisheye CSS and chat-message dependency are not used. Since P10-R23 only
  * the ticks near the rail's view (and the tab stop, focused and previewed ticks) are mounted.
  */
+import { flushSync } from "react-dom";
 import { type FocusEvent, type KeyboardEvent, type MouseEvent, type PointerEvent, type UIEvent, useCallback, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { toggleBookmark, useThreadBookmarks } from "@/data/bookmarks";
@@ -76,8 +77,12 @@ function rangeOf(scrollTop: number, height: number, count: number): Range {
   return { start: Math.max(0, first), end: Math.min(count - 1, last) };
 }
 
-/** Before the rail is measured: the last screenful at most (a thread opens at its end). */
-const INITIAL_TICKS = 120;
+/**
+ * Rows of the very first window, before the rail is measured: about one tall rail's worth. The
+ * first layout effect scrolls the rail and measures it before the first paint, so this only
+ * sizes the first render; the window on screen is exact from the first frame.
+ */
+const FIRST_WINDOW_GUESS = 64;
 
 /**
  * The conversation's turn rail: one tick per turn in the left gutter, the active turn longer and
@@ -122,20 +127,55 @@ function RailNav({ threadId, turns }: { threadId: string; turns: TurnView[] }) {
   // the tab stop (focus is never lost when its tick scrolls off), the focused tick and the tick
   // whose preview is open. A track as tall as every tick keeps the scroll height and each tick's
   // place (`top = index × pitch`) exactly as with every tick mounted.
-  const [range, setRange] = useState<Range>(() => ({ start: Math.max(0, turns.length - INITIAL_TICKS), end: turns.length - 1 }));
+  const [range, setRange] = useState<Range>(() => {
+    // Around where the rail will be scrolled: the active turn, or the end (a thread opens there).
+    const active = getActiveTurn(threadId);
+    const at = active >= 0 && active < turns.length ? active : turns.length - 1;
+    return { start: Math.max(0, at - FIRST_WINDOW_GUESS - TURN_RAIL_OVERSCAN), end: Math.min(turns.length - 1, at + TURN_RAIL_OVERSCAN) };
+  });
   const [, rerender] = useReducer((n: number) => n + 1, 0);
   const tabIndexAt = useRef(-1);
   const pendingFocus = useRef(-1);
   const count = items.length;
 
+  /**
+   * Sets the window from the rail's scroll position, synchronously: from a scroll event, a resize
+   * or a `keepInView`, the new window commits before the next paint, so the ticks on screen are
+   * never missing for a frame (an unchanged range sets nothing). Inside a layout effect the update
+   * is already synchronous.
+   */
   const measure = useCallback((): void => {
     const nav = navRef.current;
     if (nav === null) return;
     const next = rangeOf(nav.scrollTop, nav.clientHeight, turnsRef.current.length);
-    setRange((prev) => (prev.start === next.start && prev.end === next.end ? prev : next));
+    flushSync(() => setRange((prev) => (prev.start === next.start && prev.end === next.end ? prev : next)));
   }, []);
-  // Scroll events come at most once a frame; an unchanged range sets nothing.
+
+  /** Keeps tick `index` inside the rail's own scroll box when the rail overflows (never scrolls ancestors). */
+  const keepInView = useCallback(
+    (index: number): void => {
+      const nav = navRef.current;
+      if (nav === null || nav.scrollHeight <= nav.clientHeight) return;
+      const top = index * TURN_RAIL_PITCH_PX;
+      const bottom = top + TURN_RAIL_HIT_PX;
+      if (top < nav.scrollTop) nav.scrollTop = top;
+      else if (bottom > nav.scrollTop + nav.clientHeight) nav.scrollTop = bottom - nav.clientHeight;
+      else return;
+      // The tick it scrolled to is mounted now, not when the scroll event comes.
+      measure();
+    },
+    [measure],
+  );
+
   const onScroll = (_event: UIEvent<HTMLElement>): void => measure();
+  useLayoutEffect(() => {
+    // Once, before the first paint: the rail scrolled to where it will be (the active turn, else
+    // the end), then measured, so the first frame already shows that window.
+    const active = getActiveTurn(threadId);
+    keepInView(active >= 0 ? active : turnsRef.current.length - 1);
+    measure();
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useLayoutEffect(() => {
     measure();
     const nav = navRef.current;
@@ -178,17 +218,9 @@ function RailNav({ threadId, turns }: { threadId: string; turns: TurnView[] }) {
     }
   }, []);
 
-  /** Keeps tick `index` inside the rail's own scroll box when the rail overflows (never scrolls ancestors). */
-  const keepInView = useCallback((index: number): void => {
-    const nav = navRef.current;
-    if (nav === null || nav.scrollHeight <= nav.clientHeight) return;
-    const top = index * TURN_RAIL_PITCH_PX;
-    const bottom = top + TURN_RAIL_HIT_PX;
-    if (top < nav.scrollTop) nav.scrollTop = top;
-    else if (bottom > nav.scrollTop + nav.clientHeight) nav.scrollTop = bottom - nav.clientHeight;
-  }, []);
 
   const activeIndex = useRef(-1);
+  const mountRecorded = useRef(false);
   /** Flips `data-active` / `aria-current` from the old active tick to the new one. */
   const applyActive = useCallback(
     (index: number): void => {
@@ -222,7 +254,6 @@ function RailNav({ threadId, turns }: { threadId: string; turns: TurnView[] }) {
 
   // One active-turn subscription per rail.
   useLayoutEffect(() => {
-    recordMountMs(performance.now() - renderStart.current);
     countSubscription(1);
     const unsubscribe = subscribeActiveTurn(threadId, applyActive);
     return () => {
@@ -244,7 +275,17 @@ function RailNav({ threadId, turns }: { threadId: string; turns: TurnView[] }) {
         el.focus();
       }
     }
-  }, [items, renderedKey, threadId, applyActive, moveTabStop, tickAt]);
+    // TURN_RAIL_MOUNT_MS: first render → the commit in which the window matches the rail's real
+    // scroll position, so every render the open costs is in it.
+    const nav = navRef.current;
+    if (!mountRecorded.current && nav !== null) {
+      const want = rangeOf(nav.scrollTop, nav.clientHeight, count);
+      if (want.start === range.start && want.end === range.end) {
+        mountRecorded.current = true;
+        recordMountMs(performance.now() - renderStart.current);
+      }
+    }
+  }, [items, renderedKey, range, count, threadId, applyActive, moveTabStop, tickAt]);
 
   /** Focuses tick `index`, mounting it first when it is outside the rail's view. */
   const focusTick = (index: number): void => {

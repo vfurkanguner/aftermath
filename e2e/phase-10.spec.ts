@@ -153,7 +153,7 @@ import {
   spotlightOpen,
   typeQuery,
 } from "./helpers/spotlight";
-import { activeIndex, hoverTick, leaveRail, openPreview, rail, railTurnCount, scrollRailTo, TICK_POINT, tickFacts, tickOf, ticks } from "./helpers/turn-rail";
+import { activeIndex, hoverTick, leaveRail, openPreview, rail, railTurnCount, scrollRailTo, startWindowProbe, stopWindowProbe, TICK_POINT, tickFacts, tickOf, ticks } from "./helpers/turn-rail";
 
 const { screenshot, evidence, record, writeReport, artifactDir } = p10;
 const tr = newTracker();
@@ -1394,16 +1394,30 @@ test("turn-rail-click-far-turn", async () => {
   const t = "turn-rail-click-far-turn";
   const e0 = await setupP10(tr);
   const { e, threadId, turnIds } = await withSeededThread(e0, LONG_THREAD_SEED.turns, "Far rail");
+  const panelSel = `[data-testid="chat-panel"][data-thread-id="${threadId}"]`;
+  // Review I1: from the first frame the rail is on screen, every tick in its visible box is
+  // mounted, the end's tick included (a thread opens at its end).
+  await startWindowProbe(e.page, panelSel);
   const panel = await openById(e.page, threadId);
+  await expect(rail(panel)).toBeVisible({ timeout: UI_MS });
+  await sleep(SETTLE_MS);
+  const openProbe = await stopWindowProbe(e.page);
+  expect(openProbe.railFrames, "the probe saw the rail").toBeGreaterThan(0);
+  expect(openProbe.firstFrameIndices, "the last turn's tick on the rail's first frame").toContain(turnIds.length - 1);
+  expect(openProbe.maxMissing, `ticks missing from the rail's view on ${openProbe.missingFrames} of ${openProbe.railFrames} frames after open`).toBe(0);
   await scrollChatToBottom(panel);
   await expect.poll(() => activeIndex(panel), { timeout: UI_MS }).toBe(turnIds.length - 1);
   // P10-R23: a far tick is mounted once the rail is scrolled to it, as the owner's wheel would.
-  await (await scrollRailTo(panel, 2)).click({ position: TICK_POINT });
+  const tick3 = await scrollRailTo(panel, 2);
+  await startWindowProbe(e.page, panelSel);
+  await tick3.click({ position: TICK_POINT });
   const revealed = panel.getByTestId("turn-revealed");
   await expectRevealed(panel, turnIds[2]!);
   expect(await inPanelViewport(panel, revealed)).toBe(true);
   await expect(tickOf(panel, turnIds[2]!)).toHaveAttribute("data-active", "true", { timeout: UI_MS });
   await sleep(1_500);
+  const jumpProbe = await stopWindowProbe(e.page);
+  expect(jumpProbe.maxMissing, `ticks missing from the rail's view on ${jumpProbe.missingFrames} of ${jumpProbe.railFrames} frames after the jump`).toBe(0);
   const turn3 = panel.locator(`[data-turn-key="${turnIds[2]}"]`);
   expect(await inPanelViewport(panel, turn3), "the bottom pin pulled the view back").toBe(true);
   await shot(e.page, t, "revealed");
@@ -1421,10 +1435,13 @@ test("turn-rail-click-far-turn", async () => {
   expect(mountedAtBottom, "ticks mounted for a 500-turn thread").toBeLessThan(turnIds.length / 2);
   await rail(panel).locator('[data-testid="turn-rail-tick"][tabindex="0"]').focus();
   expect(await focusedTick()).toBe(turnIds[last]!);
+  await startWindowProbe(e.page, panelSel);
   await e.page.keyboard.press("Home");
   await expect.poll(focusedTick, { timeout: UI_MS }).toBe(turnIds[0]!);
   await e.page.keyboard.press("End");
   await expect.poll(focusedTick, { timeout: UI_MS }).toBe(turnIds[last]!);
+  const keyProbe = await stopWindowProbe(e.page);
+  expect(keyProbe.maxMissing, `ticks missing from the rail's view on ${keyProbe.missingFrames} frames across Home/End`).toBe(0);
   await e.page.keyboard.press("Home");
   await expect.poll(focusedTick, { timeout: UI_MS }).toBe(turnIds[0]!);
   // The rail scrolled to its far end (the wheel): the focused first tick stays mounted and focused.
@@ -1448,7 +1465,7 @@ test("turn-rail-click-far-turn", async () => {
   await expect(rail(panel).locator(`[data-testid="turn-rail-tick"][data-index="${last - 3}"]`)).toHaveCount(1);
   await expect(openPreview(e.page)).toBeVisible();
   await leaveRail(e.page);
-  evidence(t, { turns: turnIds.length, revealedTurn: 3, tickActive: true, stayed: true, mountedTicksAtBottom: mountedAtBottom, homeEndReached: true, focusSurvivedRailScroll: true, previewTickKept: true });
+  evidence(t, { turns: turnIds.length, revealedTurn: 3, tickActive: true, stayed: true, openProbe, jumpProbe: { frames: jumpProbe.railFrames, maxMissing: jumpProbe.maxMissing }, keyProbe: { frames: keyProbe.railFrames, maxMissing: keyProbe.maxMissing }, mountedTicksAtBottom: mountedAtBottom, homeEndReached: true, focusSurvivedRailScroll: true, previewTickKept: true });
 });
 
 test("turn-rail-keyboard", async () => {
@@ -1581,8 +1598,13 @@ test("turn-rail-bookmarks", async () => {
   await typeQuery(e.page, "turn 005");
   await expect(bookmarksGroup.getByTestId("spotlight-item")).toHaveCount(1, { timeout: UI_MS });
   await selectByKeyboard(e.page, bookmarksGroup.getByTestId("spotlight-item").first());
+  // Review I1: the jump to turn 5 scrolls the rail there; its view is never missing a tick.
+  await startWindowProbe(e.page, `[data-testid="chat-panel"][data-thread-id="${threadId}"]`);
   await e.page.keyboard.press("Enter");
   await expectRevealed(panel, turnIds[4]!);
+  await expect(tickOf(panel, turnIds[4]!)).toHaveAttribute("data-active", "true", { timeout: UI_MS });
+  const bookmarkJump = await stopWindowProbe(e.page);
+  expect(bookmarkJump.maxMissing, `ticks missing from the rail's view on ${bookmarkJump.missingFrames} frames after the bookmark jump`).toBe(0);
   // Removing a bookmark removes it from both.
   const p = await hoverTick(e.page, tickOf(panel, turnIds[9]!));
   await p.getByTestId("turn-rail-bookmark").click();

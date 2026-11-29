@@ -114,3 +114,53 @@ export const mountSample = (m: Timing | number | null): number | null => (m === 
 
 /** The number of samples behind `turnRail.mountMs` (a `Timing`'s count, or 1 for a plain number). */
 export const mountCount = (m: Timing | number | null): number => (m === null ? 0 : typeof m === "number" ? 1 : m.count);
+
+export type WindowProbe = { frames: number; railFrames: number; maxMissing: number; missingFrames: number; firstFrameIndices: number[] };
+
+/**
+ * Review I1: a per-frame probe of the rail in `panelSelector`. On every animation frame where the
+ * rail exists it counts the ticks inside the rail's visible box that are NOT mounted (the window
+ * must never lag the scroll position by a frame), and it keeps the mounted indices of the first
+ * frame the rail appears in. Start before the open or jump, stop after it settles.
+ */
+export async function startWindowProbe(page: Page, panelSelector: string): Promise<void> {
+  await page.evaluate(
+    ({ sel, pitch }) => {
+      const w = window as unknown as { __amWin?: { stop: boolean; probe: WindowProbe } };
+      type WindowProbe = { frames: number; railFrames: number; maxMissing: number; missingFrames: number; firstFrameIndices: number[] };
+      const probe: WindowProbe = { frames: 0, railFrames: 0, maxMissing: 0, missingFrames: 0, firstFrameIndices: [] };
+      const state = { stop: false, probe };
+      w.__amWin = state;
+      const frame = (): void => {
+        if (state.stop) return;
+        probe.frames++;
+        const nav = document.querySelector<HTMLElement>(`${sel} [data-testid="turn-rail"]`);
+        if (nav !== null && nav.clientHeight > 0) {
+          const count = Number(nav.getAttribute("data-turn-count") ?? 0);
+          const mounted = new Set(Array.from(nav.querySelectorAll('[data-testid="turn-rail-tick"]')).map((t) => Number(t.getAttribute("data-index"))));
+          if (probe.railFrames === 0) probe.firstFrameIndices = [...mounted].sort((a, b) => a - b);
+          probe.railFrames++;
+          const first = Math.floor(nav.scrollTop / pitch);
+          const last = Math.min(count - 1, Math.floor((nav.scrollTop + nav.clientHeight - 1) / pitch));
+          let missing = 0;
+          for (let i = first; i <= last; i++) if (!mounted.has(i)) missing++;
+          if (missing > 0) probe.missingFrames++;
+          probe.maxMissing = Math.max(probe.maxMissing, missing);
+        }
+        requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+    },
+    { sel: panelSelector, pitch: TURN_RAIL_PITCH_PX },
+  );
+}
+
+export async function stopWindowProbe(page: Page): Promise<WindowProbe> {
+  return page.evaluate(() => {
+    const w = window as unknown as { __amWin?: { stop: boolean; probe: WindowProbe } };
+    type WindowProbe = { frames: number; railFrames: number; maxMissing: number; missingFrames: number; firstFrameIndices: number[] };
+    if (w.__amWin === undefined) throw new Error("no window probe running");
+    w.__amWin.stop = true;
+    return w.__amWin.probe;
+  });
+}
