@@ -20,7 +20,7 @@ import {
   serverStats,
 } from "./helpers/perf";
 import { addProject, launchChat, makeGitRepo, send } from "./helpers/project";
-import { createReporter } from "./helpers/report";
+import { createReporter, PERF_TAG } from "./helpers/report";
 import { cspViolations, indexFacts, type IndexFacts, reviewFiles, statText } from "./helpers/review";
 
 /*
@@ -361,7 +361,7 @@ test("review-type-rename-mode-bidi", async () => {
   });
 });
 
-test("review-visible-first-300", async () => {
+test("review-visible-first-300", { tag: PERF_TAG }, async () => {
   const r = manyFilesRepo();
   const { page, panel } = await openThread(r);
   const before = await domNodes(page);
@@ -904,7 +904,7 @@ test("diff-outside-ignored-nested", async () => {
   expect(repoBytes(after)).toEqual(repoBytes(before));
 });
 
-test("diff-large-truncated", async () => {
+test("diff-large-truncated", { tag: PERF_TAG }, async () => {
   const r = repo();
   const { page, panel, threadId } = await openThread(r);
   await turn(panel, "diff-large");
@@ -1127,7 +1127,7 @@ test("diff-omitted-files", async () => {
   expect(totalsText).toContain(`${total} files`);
 });
 
-test("diff-perf-budget", async () => {
+test("diff-perf-budget", { tag: PERF_TAG }, async () => {
   test.setTimeout(STREAM_DONE_TIMEOUT_MS * 4);
   const r = manyFilesRepo();
   writeFileSync(join(r, "big.txt"), "line of text\n".repeat(BIG_TXT_LINES));

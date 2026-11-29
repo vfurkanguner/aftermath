@@ -2,6 +2,7 @@ import { rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, expect, type Page } from "@playwright/test";
+import { PERF_TAG } from "./helpers/report";
 import { sendIn } from "./helpers/dock";
 import { makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
 import { seedMediaRepo } from "./helpers/media";
@@ -245,7 +246,7 @@ const hasBootIndex = (dataDir: string): boolean => {
   }
 };
 
-test("upgrade-path-builds-index", async () => {
+test("upgrade-path-builds-index", { tag: PERF_TAG }, async () => {
   test.setTimeout(TEST_TIMEOUT_MS * 2);
   const { dataDir, threadId, rows, conditions } = await seededDataDir();
   expect(hasBootIndex(dataDir)).toBe(true);
@@ -342,7 +343,7 @@ test("pragmas-applied", async () => {
   expect(idle.sqlite.walCheckpoints).toBeGreaterThanOrEqual(1);
 });
 
-test("boot-recovers-open-turn", async () => {
+test("boot-recovers-open-turn", { tag: PERF_TAG }, async () => {
   test.setTimeout(TEST_TIMEOUT_MS * 2);
   const { dataDir, threadId, rows, conditions } = await seededDataDir();
 

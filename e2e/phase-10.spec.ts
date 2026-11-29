@@ -16,6 +16,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpat
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { PERF_TAG } from "./helpers/report";
 import { axeViolations } from "./helpers/audit";
 import { branches, makeBoardRepo, rpcCard, worktrees } from "./helpers/board";
 import { deleteThreadRow, panelOf } from "./helpers/dock";
@@ -375,7 +376,7 @@ test("markdown-math", async () => {
   evidence(t, { formulas: await formulas.count(), currencyKatex: 0, hrefAnchors: 0, macroBombError: true, hostileTurnMs: tookMs, rendererResponsive: true });
 });
 
-test("markdown-mermaid", async () => {
+test("markdown-mermaid", { tag: PERF_TAG }, async () => {
   test.setTimeout(TEST_MS);
   const t = "markdown-mermaid";
   const e = await setupP10(tr);
@@ -579,7 +580,7 @@ test("markdown-csp-clean", async () => {
   evidence(t, { corpora: [...CORPORA], violations, consoleCsp: errors.consoleCsp().length, consoleErrors: errors.consoleErrors().length, pageErrors: errors.pageErrors().length });
 });
 
-test("markdown-lazy-chunks", async () => {
+test("markdown-lazy-chunks", { tag: PERF_TAG }, async () => {
   test.setTimeout(TEST_MS);
   const t = "markdown-lazy-chunks";
   const e = await setupP10(tr);
@@ -1197,7 +1198,7 @@ test("motion-tokens", async () => {
   evidence(t, { normal, reduced });
 });
 
-test("motion-reduced", async () => {
+test("motion-reduced", { tag: PERF_TAG }, async () => {
   test.setTimeout(LONG_TEST_MS);
   const t = "motion-reduced";
   const e0 = await setupP10(tr);
@@ -1211,7 +1212,7 @@ test("motion-reduced", async () => {
   evidence(t, { animationsWithDuration: started.length });
 });
 
-test("motion-idle", async () => {
+test("motion-idle", { tag: PERF_TAG }, async () => {
   test.setTimeout(LONG_TEST_MS);
   const t = "motion-idle";
   const e0 = await setupP10(tr);
@@ -1231,7 +1232,7 @@ test("motion-idle", async () => {
   evidence(t, { runningMax: running.max, searchFrames, idleMs: IDLE_WINDOW_MS });
 });
 
-test("motion-history-no-enter", async () => {
+test("motion-history-no-enter", { tag: PERF_TAG }, async () => {
   test.setTimeout(LONG_TEST_MS);
   const t = "motion-history-no-enter";
   const e0 = await setupP10(tr);
@@ -1740,7 +1741,7 @@ test("turn-rail-bookmarks", async () => {
   evidence(t, { bookmarked: 2, linkColour: true, survivedRelaunch: true, spotlightGroup: 2, typedFilter: 1, removedFromBoth: true, unknownTurnRefused: true, rolledBackWithToast: true, deletedWithThread: true });
 });
 
-test("turn-rail-reduced-motion", async () => {
+test("turn-rail-reduced-motion", { tag: PERF_TAG }, async () => {
   test.setTimeout(TEST_MS);
   const t = "turn-rail-reduced-motion";
   const e0 = await setupP10(tr);
@@ -1950,7 +1951,7 @@ test("mcp-share-parse-failure", async () => {
   evidence(t, { cases: seen, sdkDropped: 1 });
 });
 
-test("mcp-share-default-untouched", async () => {
+test("mcp-share-default-untouched", { tag: PERF_TAG }, async () => {
   test.setTimeout(LONG_TEST_MS);
   const t = "mcp-share-default-untouched";
   const h = homeOf(tr);
@@ -1969,7 +1970,7 @@ test("mcp-share-default-untouched", async () => {
   evidence(t, { turns: MCP_DEFAULT_TURNS, fileReads: reads, echoesWithMcp: echoes.filter((x) => x !== null).length });
 });
 
-test("mcp-share-no-leak", async () => {
+test("mcp-share-no-leak", { tag: PERF_TAG }, async () => {
   test.setTimeout(LONG_TEST_MS);
   const t = "mcp-share-no-leak";
   const canaries = [`AMCANARYENV${uid()}`, `AMCANARYARG${uid()}`, `AMCANARYHDR${uid()}`, `AMCANARYURL${uid()}`];
@@ -2432,7 +2433,7 @@ test("worktree-chat-not-orphan", async () => {
   evidence(t, { downgradedTo0011: true, oldRowsCard: true, cardOrphanListed: true, liveChatNotListed: true, removeOrphanRefused: true });
 });
 
-test("worktree-chat-root-unchanged", async () => {
+test("worktree-chat-root-unchanged", { tag: PERF_TAG }, async () => {
   test.setTimeout(LONG_TEST_MS);
   const t = "worktree-chat-root-unchanged";
   const e = await setupP10(tr);

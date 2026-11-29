@@ -65,7 +65,7 @@ import { rawRpc } from "./helpers/observe";
 import { asarHeaderHash, PROBE_BOOTSTRAP_NAME, PROBE_BOOTSTRAP_SOURCE, PROBE_HIDER_NAME, UI_ELEMENT_KEY } from "./helpers/probe";
 import { appServerPid, openCdp, startFrameProbe, stopFrameProbe, type FrameReport } from "./helpers/perf";
 import { addProject, FIXTURES_DIR, makeGitRepo, realPath, repoName } from "./helpers/project";
-import { artifactDirOf, createReporter } from "./helpers/report";
+import { artifactDirOf, createReporter, PERF_TAG } from "./helpers/report";
 import {
   APP_PATH,
   HIDE_WINDOW_SOURCE,
@@ -437,7 +437,7 @@ async function spawnPayload(env: Record<string, string>): Promise<Spawned> {
 
 // ---------------------------------------------------------------- tests
 
-test("bundle-layout", async () => {
+test("bundle-layout", { tag: PERF_TAG }, async () => {
   test.setTimeout(TEST_TIMEOUT_MS);
   const t = "bundle-layout";
   // Task 2's post-checks, re-run as they are (signature, fuses, asar contents, unpacked modes,
@@ -1276,7 +1276,7 @@ test("packaged-terminal", async () => {
   });
 });
 
-test("hard-kill-no-orphans", async () => {
+test("hard-kill-no-orphans", { tag: PERF_TAG }, async () => {
   test.setTimeout(TEST_TIMEOUT_MS);
   const t = "hard-kill-no-orphans";
   const home = tempHome();
@@ -1371,7 +1371,7 @@ test("hard-kill-no-orphans", async () => {
   expect(aliveAfterRelaunch).toBe(0);
 });
 
-test("packaged-startup", async () => {
+test("packaged-startup", { tag: PERF_TAG }, async () => {
   test.setTimeout(STARTUP_TEST_TIMEOUT_MS);
   const t = "packaged-startup";
   const loadStart = loadNow();

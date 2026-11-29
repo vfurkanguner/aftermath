@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { PERF_TAG } from "./helpers/report";
 import { downgradeTo0008 } from "./helpers/accounts-migration";
 import { boardPanel, cardDetail, git, makeBoardRepo, openBoardViaKey, rpcCard, rpcMove, type CardDetailView } from "./helpers/board";
 import { panelOf, tabOf } from "./helpers/dock";
@@ -729,7 +730,7 @@ function expectR91Denies(deny: readonly string[], h: ScratchHome, dataDir: strin
   expect(containsEither(deny, ...spell(dataDir)), "the data dir is not denied").toBe(true);
 }
 
-test("sandbox-options-auto-root", async () => {
+test("sandbox-options-auto-root", { tag: PERF_TAG }, async () => {
   test.setTimeout(LONG_TEST_MS);
   const t = "sandbox-options-auto-root";
   const { h, page, dataDir, projectId, repo } = await setup({ ANTHROPIC_API_KEY: SHOULD_NOT_PASS_KEY, ...ROUTING_PROBE_ENV });
@@ -1474,7 +1475,7 @@ async function drainNotifier(launched: Launched): Promise<{ timers: number; targ
   return last;
 }
 
-test("notify-burst-4-chats", async () => {
+test("notify-burst-4-chats", { tag: PERF_TAG }, async () => {
   test.setTimeout(LONG_TEST_MS * 2);
   const t = "notify-burst-4-chats";
   const { page, launched, projectId, dataDir } = await setup();
@@ -1541,7 +1542,7 @@ test("notify-burst-4-chats", async () => {
   evidence(t, { burstMs, shown: got.length, summaries: summaries.length, model, summary, drained, drainedAfter50, variant: { shown: variant.length, model: vModel, summary: summaryCounts(vSummary!) }, mainShownTotal: shownTotal });
 });
 
-test("notify-latency", async () => {
+test("notify-latency", { tag: PERF_TAG }, async () => {
   test.setTimeout(LONG_TEST_MS);
   const t = "notify-latency";
   const { page, launched, projectId, dataDir } = await setup();
@@ -1562,7 +1563,7 @@ test("notify-latency", async () => {
   evidence(t, { turns: latencies.length, p95Ms: percentile(latencies, 95) });
 });
 
-test("presence-idle", async () => {
+test("presence-idle", { tag: PERF_TAG }, async () => {
   test.setTimeout(TEST_MS);
   const t = "presence-idle";
   const { page, projectId } = await setup();
@@ -1690,7 +1691,7 @@ test("usage-per-account", async () => {
   evidence(t, { byAccount: { A: byId[a.id], B: byId[b.id] }, filteredToB: onlyB.tiles.today, rateLimitsFiveHour: { A: 21, B: 87 } });
 });
 
-test("usage-migration-backfill", async () => {
+test("usage-migration-backfill", { tag: PERF_TAG }, async () => {
   test.setTimeout(LONG_TEST_MS);
   const t = "usage-migration-backfill";
   const h = home();
@@ -1739,7 +1740,7 @@ test("usage-migration-backfill", async () => {
   evidence(t, { turns: USAGE_HISTORY.turns, totalsEqual: true, rowsNotOnDefault: 0, rateLimitSurvived: true, migrationMs });
 });
 
-test("perf-usage-10k-accounts", async () => {
+test("perf-usage-10k-accounts", { tag: PERF_TAG }, async () => {
   test.setTimeout(LONG_TEST_MS);
   const t = "perf-usage-10k-accounts";
   const h = home();
@@ -1773,7 +1774,7 @@ test("perf-usage-10k-accounts", async () => {
   evidence(t, { turns: USAGE_HISTORY.turns, accounts: totals.map((x) => ({ turns: x.turns })), unfilteredMaxMs: Math.max(...unfiltered), filteredMaxMs: Math.max(...filtered) });
 });
 
-test("settings-open-close-20", async () => {
+test("settings-open-close-20", { tag: PERF_TAG }, async () => {
   test.setTimeout(LONG_TEST_MS);
   const t = "settings-open-close-20";
   const { page } = await setup();

@@ -1,6 +1,5 @@
 import { readFileSync, rmSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { panelOf, press, sendIn } from "./helpers/dock";
 import { makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
@@ -17,6 +16,7 @@ import {
   type FrameReport,
 } from "./helpers/perf";
 import { FIXTURES_DIR, addProject, makeGitRepo } from "./helpers/project";
+import { PERF_TAG, readBudgetsFile } from "./helpers/report";
 import { onlyProjectId, replyHeading, seedLongThread, turnText } from "./helpers/seed";
 
 /*
@@ -29,8 +29,6 @@ import { onlyProjectId, replyHeading, seedLongThread, turnText } from "./helpers
  */
 
 const { screenshot, record, writeReport, evidence } = perfReporter;
-const here = dirname(fileURLToPath(import.meta.url));
-const BUDGETS_FILE = resolve(here, "perf/budgets.json");
 const LONG_TASKS_BUDGET_KEY = "perf-four-streams.longTasks50";
 
 const UI_TIMEOUT_MS = 10_000;
@@ -188,7 +186,7 @@ async function waitLongReply(panel: Locator, prompt: string): Promise<void> {
 }
 
 function longTasksBudget(): number {
-  const budgets = JSON.parse(readFileSync(BUDGETS_FILE, "utf8")) as Record<string, { max?: number }>;
+  const budgets = readBudgetsFile() as Record<string, { max?: number }>;
   const max = budgets[LONG_TASKS_BUDGET_KEY]?.max;
   if (max === undefined) throw new Error(`budgets.json has no max for ${LONG_TASKS_BUDGET_KEY}`);
   return max;
@@ -231,7 +229,7 @@ test("long-markdown-renders-exactly", async () => {
   });
 });
 
-test("giant-fence-streams-smoothly", async () => {
+test("giant-fence-streams-smoothly", { tag: PERF_TAG }, async () => {
   test.setTimeout(TEST_TIMEOUT_MS);
   const { page } = await appWithProject();
   const cdp = await openCdp(page);

@@ -32,7 +32,7 @@ import {
   repoName,
   serverPid,
 } from "./helpers/project";
-import { createReporter } from "./helpers/report";
+import { createReporter, PERF_TAG } from "./helpers/report";
 
 const { screenshot, evidence, record, writeReport } = createReporter("phase-4");
 
@@ -392,7 +392,7 @@ test("dock-empty-shell", async () => {
   });
 });
 
-test("three-chats-stream-side-by-side", async () => {
+test("three-chats-stream-side-by-side", { tag: PERF_TAG }, async () => {
   test.setTimeout(LONG_TEST_TIMEOUT_MS);
   const { page } = await chatWithProject();
   await onlyDraftId(page);
@@ -1256,7 +1256,7 @@ test("layout-survives-restart", async () => {
   expect(updatedAtUnchanged, "the layout row was rewritten right after the restore").toBe(true);
 });
 
-test("pagehide-save-reaches-server", async () => {
+test("pagehide-save-reaches-server", { tag: PERF_TAG }, async () => {
   test.setTimeout(LONG_TEST_TIMEOUT_MS);
   const dataDir = sharedDataDir();
   const first = await chat({ dataDir });

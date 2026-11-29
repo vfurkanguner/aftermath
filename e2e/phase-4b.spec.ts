@@ -2,6 +2,7 @@ import { readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { test, expect, type Locator, type Page } from "@playwright/test";
+import { PERF_TAG } from "./helpers/report";
 import { panelOf, press, sendIn, tabOf } from "./helpers/dock";
 import { makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
 import { webAssetsDir } from "./helpers/target";
@@ -379,7 +380,7 @@ function armPointerClock(page: Page): Promise<void> {
 
 // ---- tests ----
 
-test("perf-idle", async () => {
+test("perf-idle", { tag: PERF_TAG }, async () => {
   test.setTimeout(IDLE_TEST_TIMEOUT_MS);
   const launched = await perf();
   const { page, app } = launched;
@@ -461,7 +462,7 @@ test("perf-idle", async () => {
   assertBudgets("perf-idle", metrics);
 });
 
-test("perf-startup", async () => {
+test("perf-startup", { tag: PERF_TAG }, async () => {
   test.setTimeout(STARTUP_TEST_TIMEOUT_MS);
   type LaunchTimes = {
     serverReadyMs: number;
@@ -550,7 +551,7 @@ test("perf-startup", async () => {
   assertBudgets("perf-startup", metrics);
 });
 
-test("perf-four-streams", async () => {
+test("perf-four-streams", { tag: PERF_TAG }, async () => {
   test.setTimeout(FOUR_STREAMS_TEST_TIMEOUT_MS);
   const launched = await perfWithProject();
   const { page, app, dataDir } = launched;
@@ -699,7 +700,7 @@ test("perf-four-streams", async () => {
   assertBudgets("perf-four-streams", metrics);
 });
 
-test("perf-long-thread", async () => {
+test("perf-long-thread", { tag: PERF_TAG }, async () => {
   test.setTimeout(LONG_THREAD_TEST_TIMEOUT_MS);
   const dataDir = sharedDataDir();
   const mediaRepo = repo();
@@ -918,7 +919,7 @@ test("perf-long-thread", async () => {
   assertBudgets("perf-long-thread", metrics);
 });
 
-test("perf-soak", async () => {
+test("perf-soak", { tag: PERF_TAG }, async () => {
   test.setTimeout(SOAK_TEST_TIMEOUT_MS);
   // The long-day threads are seeded (the app closed), then the app is launched for the soak.
   const dataDir = sharedDataDir();
@@ -1225,7 +1226,7 @@ test("perf-soak", async () => {
   assertBudgets("perf-soak", metrics);
 });
 
-test("perf-respawn-under-load", async () => {
+test("perf-respawn-under-load", { tag: PERF_TAG }, async () => {
   test.setTimeout(RESPAWN_TEST_TIMEOUT_MS);
   type Round = {
     reconnectMs: number;
@@ -1488,7 +1489,7 @@ test("respawn-inside-window", async () => {
   });
 });
 
-test("stall-and-catch-up", async () => {
+test("stall-and-catch-up", { tag: PERF_TAG }, async () => {
   test.setTimeout(STALL_TEST_TIMEOUT_MS);
   const launched = await perfWithProject();
   const { page } = launched;

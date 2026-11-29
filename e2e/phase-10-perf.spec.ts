@@ -6,6 +6,7 @@ import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { LARGE_REPO_FILES, makeLargeRepo, threadIdsTitled, WORKTREE_CHAT_FIRST_TURN_MS } from "./helpers/worktree-chat";
 import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { PERF_TAG } from "./helpers/report";
 import { rpcCard } from "./helpers/board";
 import { seedSearchCorpus10k } from "./helpers/demo-seed";
 import { panelOf } from "./helpers/dock";
@@ -155,7 +156,7 @@ function recordLeaks(test: string, base: { jsEventListeners: number; nodes: numb
 
 // ---------------------------------------------------------------- search
 
-test("perf-spotlight-10k", async () => {
+test("perf-spotlight-10k", { tag: PERF_TAG }, async () => {
   test.setTimeout(PERF_TEST_MS);
   const t = "perf-spotlight-10k";
   const { e, corpus } = await corpusEnv();
@@ -240,7 +241,7 @@ test("perf-spotlight-10k", async () => {
   evidence(t, { turns: corpus.turns, queries: corpus.queries.length, rounds: rounds.length });
 });
 
-test("search-backfill-10k", async () => {
+test("search-backfill-10k", { tag: PERF_TAG }, async () => {
   test.setTimeout(PERF_TEST_MS);
   const t = "search-backfill-10k";
   const e0 = await setupP10(tr);
@@ -276,7 +277,7 @@ test("search-backfill-10k", async () => {
   evidence(t, { turns: corpus.turns, rounds: rounds.length, migrationMs, chunkP95Ms });
 });
 
-test("search-freshness", async () => {
+test("search-freshness", { tag: PERF_TAG }, async () => {
   test.setTimeout(PERF_TEST_MS);
   const t = "search-freshness";
   const e = await setupP10(tr);
@@ -305,7 +306,7 @@ test("search-freshness", async () => {
 
 // ---------------------------------------------------------------- spotlight
 
-test("spotlight-open-close-50", async () => {
+test("spotlight-open-close-50", { tag: PERF_TAG }, async () => {
   test.setTimeout(PERF_TEST_MS);
   const t = "spotlight-open-close-50";
   const e = await setupP10(tr);
@@ -380,7 +381,7 @@ test("spotlight-open-close-50", async () => {
 
 // ---------------------------------------------------------------- rich markdown
 
-test("rich-thread-open-close-20", async () => {
+test("rich-thread-open-close-20", { tag: PERF_TAG }, async () => {
   test.setTimeout(PERF_TEST_MS);
   const t = "rich-thread-open-close-20";
   const e0 = await setupP10(tr);
@@ -416,7 +417,7 @@ test("rich-thread-open-close-20", async () => {
   evidence(t, { cycles: RICH_CYCLES, turns: RICH_THREAD_TURNS, outside });
 });
 
-test("perf-rich-thread", async () => {
+test("perf-rich-thread", { tag: PERF_TAG }, async () => {
   test.setTimeout(PERF_TEST_MS);
   const t = "perf-rich-thread";
   const e0 = await setupP10(tr);
@@ -458,7 +459,7 @@ test("perf-rich-thread", async () => {
   evidence(t, { rounds: opens.length, openMedianMs: median(opens), mermaidSamples: mermaid.length });
 });
 
-test("perf-rich-four-streams", async () => {
+test("perf-rich-four-streams", { tag: PERF_TAG }, async () => {
   test.setTimeout(PERF_TEST_MS);
   const t = "perf-rich-four-streams";
   const e = await setupP10(tr);
@@ -491,7 +492,7 @@ async function rawSend(page: Page, threadId: string, text: string): Promise<stri
 
 // ---------------------------------------------------------------- motion
 
-test("motion-frames", async () => {
+test("motion-frames", { tag: PERF_TAG }, async () => {
   test.setTimeout(PERF_TEST_MS);
   const t = "motion-frames";
   const e = await setupP10(tr);
@@ -543,7 +544,7 @@ async function longThreadEnv(): Promise<{ e: P10Env; threadId: string; turnIds: 
   return { e: await relaunched(e0), threadId, turnIds };
 }
 
-test("perf-turn-rail-500", async () => {
+test("perf-turn-rail-500", { tag: PERF_TAG }, async () => {
   test.setTimeout(PERF_TEST_MS);
   const t = "perf-turn-rail-500";
   const { e, threadId, turnIds } = await longThreadEnv();
@@ -647,7 +648,7 @@ test("perf-turn-rail-500", async () => {
   evidence(t, { turns: turnIds.length, mounts: mounts.length, tickRendersOnScroll: tickRenders, hovers: hovers.length, reveals: reveals.length });
 });
 
-test("turn-rail-open-close-20", async () => {
+test("turn-rail-open-close-20", { tag: PERF_TAG }, async () => {
   test.setTimeout(PERF_TEST_MS);
   const t = "turn-rail-open-close-20";
   const { e, threadId, turnIds } = await longThreadEnv();
@@ -699,7 +700,7 @@ test("turn-rail-open-close-20", async () => {
 
 // ---------------------------------------------------------------- MCP share (T13)
 
-test("perf-mcp-share", async () => {
+test("perf-mcp-share", { tag: PERF_TAG }, async () => {
   test.setTimeout(PERF_TEST_MS);
   const t = "perf-mcp-share";
   const h = homeOf(tr);
@@ -741,7 +742,7 @@ test("perf-mcp-share", async () => {
 
 // ---------------------------------------------------------------- worktree chat (T12)
 
-test("perf-worktree-chat", async () => {
+test("perf-worktree-chat", { tag: PERF_TAG }, async () => {
   test.setTimeout(PERF_TEST_MS);
   const t = "perf-worktree-chat";
   const h = homeOf(tr);

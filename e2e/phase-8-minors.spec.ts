@@ -11,7 +11,7 @@ import { addProjectRpc, echoTurn, P9_FIXTURES_DIR } from "./helpers/phase9";
 import { seedMediaRepo } from "./helpers/media";
 import { launchPerf } from "./helpers/perf";
 import { addProject, makeGitRepo, serverPid } from "./helpers/project";
-import { createReporter, mergePerf, perfOk } from "./helpers/report";
+import { createReporter, mergePerf, PERF_TAG, perfOk, readBudgetsFile } from "./helpers/report";
 import { LONG_THREAD_SEED, onlyProjectId, replyHeading, seedLongThread } from "./helpers/seed";
 
 /*
@@ -501,7 +501,7 @@ const SWITCH_BUDGET_PREFIX = "virtualize-switch";
 
 /** The switch budgets (`max` and `hard`), read from `e2e/perf/budgets.json`: one place for the numbers. */
 function switchBudgets(metrics: readonly string[]): Record<string, Required<Budget>> {
-  const file = JSON.parse(readFileSync(join(here, "perf/budgets.json"), "utf8")) as Record<string, Record<string, Budget>>;
+  const file = readBudgetsFile() as Record<string, Record<string, Budget>>;
   return Object.fromEntries(
     metrics.map((m) => {
       const entry = file[BUDGETS_SECTION]?.[`${SWITCH_BUDGET_PREFIX}.${m}`];
@@ -618,8 +618,8 @@ async function crossSwitch(t: string, reshow: boolean): Promise<void> {
     expect.soft(value, `${name} = ${value}`).toBeLessThanOrEqual(budgets[name]!.max);
 }
 
-test("minors-virtualize-switch-no-hitch", () => crossSwitch("minors-virtualize-switch-no-hitch", false));
-test("minors-virtualize-switch-after-reshow", () => crossSwitch("minors-virtualize-switch-after-reshow", true));
+test("minors-virtualize-switch-no-hitch", { tag: PERF_TAG }, () => crossSwitch("minors-virtualize-switch-no-hitch", false));
+test("minors-virtualize-switch-after-reshow", { tag: PERF_TAG }, () => crossSwitch("minors-virtualize-switch-after-reshow", true));
 
 /** Merges this test's metrics into `artifacts/phase-8/perf.json` (the shared `mergePerf`). */
 function writePerf(

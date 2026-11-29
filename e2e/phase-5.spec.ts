@@ -21,7 +21,7 @@ import {
   serverStats,
 } from "./helpers/perf";
 import { addProject, makeGitRepo, realPath, send, serverPid } from "./helpers/project";
-import { createReporter } from "./helpers/report";
+import { createReporter, PERF_TAG } from "./helpers/report";
 import { cspViolations } from "./helpers/review";
 import {
   launchTerminalApp,
@@ -397,7 +397,7 @@ test("terminal-survives-reload-and-move", async () => {
   evidence("terminal-survives-reload-and-move", steps);
 });
 
-test("terminal-flood-and-replay", async () => {
+test("terminal-flood-and-replay", { tag: PERF_TAG }, async () => {
   test.setTimeout(MEDIUM_TEST_MS);
   const { page } = await setup();
   await installPerfProbes(page);
@@ -467,7 +467,7 @@ test("terminal-flood-and-replay", async () => {
   });
 });
 
-test("terminal-open-close-50", async () => {
+test("terminal-open-close-50", { tag: PERF_TAG }, async () => {
   test.setTimeout(LONG_TEST_MS);
   const { page } = await setup();
   const cycle = async (i: number): Promise<number> => {

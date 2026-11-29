@@ -16,7 +16,7 @@ import {
   serverDiagnostics,
 } from "./helpers/perf";
 import { FIXTURES_DIR, addProject, makeGitRepo, send } from "./helpers/project";
-import { createReporter } from "./helpers/report";
+import { createReporter, PERF_TAG, readBudgetsFile } from "./helpers/report";
 import { LONG_THREAD_SEED, onlyProjectId, replyHeading, seedLongThread, turnText } from "./helpers/seed";
 
 /*
@@ -29,7 +29,6 @@ import { LONG_THREAD_SEED, onlyProjectId, replyHeading, seedLongThread, turnText
 const { screenshot, evidence, record, writeReport } = createReporter("phase-4b");
 const here = dirname(fileURLToPath(import.meta.url));
 const BASELINE_FILE = resolve(here, "perf/baseline.json");
-const BUDGETS_FILE = resolve(here, "perf/budgets.json");
 const ROWS_BUDGET_KEY = "perf-four-streams.rowsPerTurn";
 const DB_FILE = "aftermath.db";
 
@@ -193,7 +192,7 @@ function fixtureReply(fixture: string, prompt: string): string {
 
 /** `rowsPerTurn` budget: at most this share of the baseline's (`budgets.json`'s factor). */
 function rowsBudgetShare(): number {
-  const budgets = JSON.parse(readFileSync(BUDGETS_FILE, "utf8")) as Record<string, { factor?: number }>;
+  const budgets = readBudgetsFile() as Record<string, { factor?: number }>;
   const factor = budgets[ROWS_BUDGET_KEY]?.factor;
   if (factor === undefined) throw new Error(`budgets.json has no factor for ${ROWS_BUDGET_KEY}`);
   return factor;
@@ -231,7 +230,7 @@ const assistantOf = (page: Page, threadId: string): Locator =>
 
 // ---- tests ----
 
-test("coalesced-text-is-exact", async () => {
+test("coalesced-text-is-exact", { tag: PERF_TAG }, async () => {
   test.setTimeout(LONG_TEST_TIMEOUT_MS);
   const { launched, page, dataDir } = await withProject();
   const prompt = `${LONG_FIXTURE} c`;
@@ -470,7 +469,7 @@ test("stream-failure-keeps-text", async () => {
   });
 });
 
-test("hang-text-shows", async () => {
+test("hang-text-shows", { tag: PERF_TAG }, async () => {
   const { page } = await withProject();
   // Page-side clock: when `turn-running` and the hang step's text first appear.
   await page.evaluate((text) => {

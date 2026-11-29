@@ -8,7 +8,7 @@ import { launchApp, type Launched, makeTempRoot, removeTempRoot } from "./helper
 import { rawRpc } from "./helpers/observe";
 import { openCdp } from "./helpers/perf";
 import { addProject, FIXTURES_DIR, makeGitRepo, serverPid } from "./helpers/project";
-import { createReporter } from "./helpers/report";
+import { createReporter, PERF_TAG } from "./helpers/report";
 import { launchTerminalApp, terminals } from "./helpers/terminal";
 import {
   addDaysTo,
@@ -612,7 +612,7 @@ test("panel-opens-by-shortcut", async () => {
   await screenshot(page2, "panel-opens-by-shortcut", "closed-by-cmd-w");
 });
 
-test("panel-live-update", async () => {
+test("panel-live-update", { tag: PERF_TAG }, async () => {
   test.setTimeout(LONG_TEST_MS);
   const { page } = await chatApp();
   const chatPanelId = (await draftPanels(page).first().getAttribute("data-panel-id"))!;
@@ -664,7 +664,7 @@ test("panel-live-update", async () => {
   });
 });
 
-test("live-update-concurrent-turns", async () => {
+test("live-update-concurrent-turns", { tag: PERF_TAG }, async () => {
   test.setTimeout(LONG_TEST_MS);
   const { page, launched } = await chatApp();
   await press(page, "Meta+Backslash");

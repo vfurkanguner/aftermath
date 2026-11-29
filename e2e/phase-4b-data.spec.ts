@@ -2,6 +2,7 @@ import { readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, expect, type Locator, type Page } from "@playwright/test";
+import { PERF_TAG } from "./helpers/report";
 import { panelOf, press, sendIn, tabOf } from "./helpers/dock";
 import { makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
 import { rawRpc } from "./helpers/observe";
@@ -163,7 +164,7 @@ async function expectLongReply(panel: Locator, prompt: string): Promise<void> {
   await expect(reply.locator("table")).toHaveCount(LONG_TABLES, { timeout: UI_TIMEOUT_MS });
 }
 
-test("notify-without-frames", async () => {
+test("notify-without-frames", { tag: PERF_TAG }, async () => {
   test.setTimeout(TEST_TIMEOUT_MS);
   const { page } = await appWithProject();
   // Frames stop for good: rAF is replaced by one that never calls back (and counts its calls).

@@ -18,7 +18,7 @@ import {
   type FrameReport,
 } from "./helpers/perf";
 import { addProject } from "./helpers/project";
-import { createReporter } from "./helpers/report";
+import { createReporter, PERF_TAG } from "./helpers/report";
 import {
   boardPanel,
   card,
@@ -280,7 +280,7 @@ const columnCentreX = async (page: Page, col: string): Promise<number> => {
 
 // ---- tests ----
 
-test("perf-board-open-200", async () => {
+test("perf-board-open-200", { tag: PERF_TAG }, async () => {
   test.setTimeout(TEST_MS);
   const { page, projectId, worktreesAfterSeed } = await seeded();
   const hostBefore = hostConditions();
@@ -367,7 +367,7 @@ test("perf-board-open-200", async () => {
   recordBoardPerf("perf-board-open-200", "openLongTaskMaxMs", openLongTaskMaxMs, BOARD_OPEN_LONG_TASK_MAX_MS);
 });
 
-test("perf-board-drag-200", async () => {
+test("perf-board-drag-200", { tag: PERF_TAG }, async () => {
   test.setTimeout(TEST_MS);
   const { launched, page, projectId } = await seeded();
   await launched.app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]?.setSize(size.width, size.height), DRAG_WINDOW);
@@ -493,7 +493,7 @@ test("perf-board-drag-200", async () => {
   recordBoardPerf("perf-board-drag-200", "foreignRenders", foreign, BOARD_DRAG_FOREIGN_RENDERS);
 });
 
-test("perf-board-drop-commit", async () => {
+test("perf-board-drop-commit", { tag: PERF_TAG }, async () => {
   test.setTimeout(TEST_MS);
   const { page, projectId } = await seeded();
   await openBoard(page, projectId);
@@ -601,7 +601,7 @@ test("perf-board-drop-commit", async () => {
   recordBoardInfo("perf-board-drop-commit", "rebalanceLongTaskMaxMs", rebalanceLongTaskMaxMs, "ms", "Task 5 M12: the longest task while the rebalanced column re-renders");
 });
 
-test("perf-board-idle", async () => {
+test("perf-board-idle", { tag: PERF_TAG }, async () => {
   test.setTimeout(TEST_MS);
   const { page, projectId } = await seeded();
   await openBoard(page, projectId);
@@ -679,7 +679,7 @@ function recordLeak(test: string, before: Baseline, after: Baseline, counters: A
   recordBoardPerf(test, "rendererDrawerMountedAfter", counters.renderer.drawerMounted, BOARD_COUNTERS_AFTER);
 }
 
-test("board-open-close-50", async () => {
+test("board-open-close-50", { tag: PERF_TAG }, async () => {
   test.setTimeout(LEAK_TEST_MS);
   const { page, projectId } = await seeded();
   const hostBefore = hostConditions();
@@ -712,7 +712,7 @@ test("board-open-close-50", async () => {
   recordLeak("board-open-close-50", before, after, counters);
 });
 
-test("drawer-open-close-50", async () => {
+test("drawer-open-close-50", { tag: PERF_TAG }, async () => {
   test.setTimeout(LEAK_TEST_MS);
   const { launched, page, projectId } = await seeded();
   await openBoard(page, projectId);
@@ -820,7 +820,7 @@ async function rendererCountersGrants(page: Page): Promise<number> {
   });
 }
 
-test("perf-board-starts", async () => {
+test("perf-board-starts", { tag: PERF_TAG }, async () => {
   test.setTimeout(TEST_MS);
   const { page, projectId, repo: r } = await seeded(bigRepo());
   await openBoard(page, projectId);

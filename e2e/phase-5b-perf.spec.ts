@@ -18,7 +18,7 @@ import {
   type ServerDiagnostics,
 } from "./helpers/perf";
 import { addProject, makeGitRepo } from "./helpers/project";
-import { createReporter } from "./helpers/report";
+import { createReporter, PERF_TAG } from "./helpers/report";
 import { LONG_THREAD_SEED, onlyProjectId, replyHeading, seedLongThread, seedOpenTurn } from "./helpers/seed";
 import { SMALL_SEED, seedUsageTurns } from "./helpers/usage";
 import {
@@ -195,7 +195,7 @@ const rendererUsage = (page: Page): Promise<RendererUsage["usage"]> =>
 
 // ---- tests ----
 
-test("perf-usage-10k", async () => {
+test("perf-usage-10k", { tag: PERF_TAG }, async () => {
   test.setTimeout(TEN_K_TEST_MS);
   const dataDir = dataRoot();
   const first = await launch(dataDir);
@@ -315,7 +315,7 @@ test("perf-usage-10k", async () => {
   perfRecord("perf-usage-10k", "openLongTaskMaxMs", openLongTaskMaxMs, USAGE_PANEL_LONG_TASK_MAX_MS);
 });
 
-test("usage-panel-open-close-20", async () => {
+test("usage-panel-open-close-20", { tag: PERF_TAG }, async () => {
   test.setTimeout(LEAK_TEST_MS);
   const dataDir = dataRoot();
   const first = await launch(dataDir);
@@ -367,7 +367,7 @@ test("usage-panel-open-close-20", async () => {
   perfRecord("usage-panel-open-close-20", "rendererTimersAfter", renderer.timers, USAGE_TIMERS_AFTER);
 });
 
-test("perf-usage-does-not-slow-chat", async () => {
+test("perf-usage-does-not-slow-chat", { tag: PERF_TAG }, async () => {
   test.setTimeout(CHAT_TEST_MS);
   const dataDir = dataRoot();
   const mediaRepo = repo();
