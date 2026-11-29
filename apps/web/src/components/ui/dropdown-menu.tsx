@@ -4,7 +4,7 @@ import * as React from "react";
 import { cn } from "@/lib/utils";
 import { CheckIcon, ChevronRightIcon, CircleIcon } from "lucide-react";
 import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui";
-import { overlayRoot } from "./overlay-root";
+import { useOverlayRoot } from "./overlay-root";
 
 /*
  * Not modal by default: a modal menu marks everything behind it `aria-hidden` while that content
@@ -36,8 +36,9 @@ function DropdownMenuContent({
   sideOffset = 4,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.Content>) {
+  const container = useOverlayRoot();
   return (
-    <DropdownMenuPrimitive.Portal container={overlayRoot()}>
+    <DropdownMenuPrimitive.Portal container={container}>
       <DropdownMenuPrimitive.Content
         data-slot="dropdown-menu-content"
         sideOffset={sideOffset}

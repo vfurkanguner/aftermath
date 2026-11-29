@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { startStore } from "@/data/store";
-import { OVERLAY_ROOT_ID } from "@/components/ui/overlay-root";
+import { OverlayRootProvider, OverlayRootSlot } from "@/components/ui/overlay-root";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useAppInfo } from "@/rpc/use-app-info";
 import { ConnectionBanner } from "@/shell/connection-banner";
@@ -28,6 +28,7 @@ export function App() {
   }, []);
   return (
     <MotionRoot>
+      <OverlayRootProvider>
       <TooltipProvider delayDuration={150}>
         <div className="flex h-full w-full bg-bg text-text">
           <Sidebar app={app} />
@@ -37,12 +38,13 @@ export function App() {
             <h1 className="sr-only">Aftermath</h1>
             {app.status === "disconnected" ? <ConnectionBanner /> : null}
             <DockArea />
-            <div id={OVERLAY_ROOT_ID} />
+            <OverlayRootSlot />
           </main>
           <ToastMount />
           <SpotlightHost />
         </div>
       </TooltipProvider>
+      </OverlayRootProvider>
     </MotionRoot>
   );
 }
