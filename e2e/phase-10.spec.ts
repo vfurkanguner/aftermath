@@ -1409,21 +1409,36 @@ test("turn-rail-keyboard", async () => {
   const panel = await openById(e.page, threadId);
   await scrollChatToBottom(panel);
   await expect.poll(() => activeIndex(panel), { timeout: UI_MS }).toBe(59);
-  // The keyboard reaches the rail once, on the active tick: backwards from the composer here, and
-  // forwards from the header at the end of the test (Ruling P10-R18, manual finding m10).
-  await panel.getByTestId("composer-input").click();
+  // The keyboard reaches the rail once, on the active (bottom) tick, by a forward Tab from the
+  // header, without the conversation scrolling (Ruling P10-R18, manual finding m10). Since T7's fix
+  // the rail comes first in DOM order, so this is the path; a Shift+Tab from the composer walks the
+  // rendered turns' controls first, as the DOM order says it should.
   const focusedTick = async () => e.page.evaluate(() => document.activeElement?.getAttribute("data-testid") === "turn-rail-tick" ? document.activeElement.getAttribute("data-turn-id") : null);
-  let entered: string | null = null;
-  for (let i = 0; i < 40 && entered === null; i++) {
-    await e.page.keyboard.press("Shift+Tab");
-    entered = await focusedTick();
-  }
-  const tabFacts = await panel.evaluate((root) => Array.from(root.querySelectorAll<HTMLElement>('[data-testid="turn-rail-tick"]')).flatMap((el, i) => (el.tabIndex === 0 || el.hasAttribute("data-active") ? [`${i}:${el.tabIndex}:${el.getAttribute("data-active")}`] : [])).join(" "));
-  expect(entered, `Shift+Tab from the composer never reached the rail on the active tick (reached index ${entered === null ? "none" : turnIds.indexOf(entered)}; ${tabFacts})`).toBe(turnIds[59]!);
+  const enterForward = async (): Promise<{ entered: string | null; scrolledPx: number; facts: string }> => {
+    await e.page.mouse.move(5, 5);
+    await scrollChatToBottom(panel);
+    await expect.poll(() => activeIndex(panel), { timeout: UI_MS }).toBe(59);
+    await sleep(SETTLE_MS * 3);
+    const topBefore = await scrollerTop(panel);
+    await panel.getByTestId("chat-header").click();
+    let entered: string | null = null;
+    for (let i = 0; i < 40 && entered === null; i++) {
+      await e.page.keyboard.press("Tab");
+      entered = await focusedTick();
+    }
+    const scrolledPx = Math.abs((await scrollerTop(panel)) - topBefore);
+    const facts = await panel.evaluate((root) => Array.from(root.querySelectorAll<HTMLElement>('[data-testid="turn-rail-tick"]')).flatMap((el, i) => (el.tabIndex === 0 || el.hasAttribute("data-active") ? [`${i}:${el.tabIndex}:${el.getAttribute("data-active")}`] : [])).join(" "));
+    return { entered, scrolledPx, facts };
+  };
+  const first = await enterForward();
+  expect(first.entered, `forward Tab from the header never reached the rail on the active tick (reached index ${first.entered === null ? "none" : turnIds.indexOf(first.entered)}; ${first.facts}) (m10)`).toBe(turnIds[59]!);
+  expect(first.scrolledPx, "forward Tab to the rail scrolled the conversation (m10)").toBeLessThanOrEqual(1);
+  // One tab stop: the next Tab leaves the rail (into the turns) instead of walking its ticks.
   await e.page.keyboard.press("Tab");
   expect(await focusedTick(), "the rail has more than one tab stop").toBeNull();
-  await e.page.keyboard.press("Shift+Tab");
-  expect(await focusedTick()).toBe(turnIds[59]!);
+  // Focus leaves the rail, so its tab stop follows the active turn again; the same path re-enters.
+  const again = await enterForward();
+  expect(again.entered, `re-entering the rail missed the active tick (${again.facts})`).toBe(turnIds[59]!);
   // Focus ring.
   const ring = await e.page.evaluate(() => {
     const s = getComputedStyle(document.activeElement!);
@@ -1472,28 +1487,7 @@ test("turn-rail-keyboard", async () => {
   const facts = await tickFacts(panel);
   expect(facts.every((f, i) => new RegExp(`^Turn ${i + 1}(: .+)?$`).test(f.label))).toBe(true);
   expect(facts.filter((f) => f.current).length).toBe(1);
-  // Forward Tab from the header (Ruling P10-R18, m10 → T7): the rail must be reached on the active
-  // (bottom) tick without the conversation scrolling. Today the rail follows the turns in the tab
-  // order, so a forward Tab walks the rendered turns' controls first and scrolls the view, and the
-  // tab stop has moved off the bottom turn by the time it gets there. Soft: expected to fail until
-  // T7's fix; the rest of the test stays meaningful meanwhile.
-  await e.page.mouse.move(5, 5);
-  // Focus leaves the rail first, so the tab stop follows the active turn again.
-  await panel.getByTestId("composer-input").click();
-  await scrollChatToBottom(panel);
-  await expect.poll(() => activeIndex(panel), { timeout: UI_MS }).toBe(59);
-  await sleep(SETTLE_MS * 3);
-  const topBefore = await scrollerTop(panel);
-  await panel.getByTestId("chat-header").click();
-  let forward: string | null = null;
-  for (let i = 0; i < 40 && forward === null; i++) {
-    await e.page.keyboard.press("Tab");
-    forward = await focusedTick();
-  }
-  const topAfter = await scrollerTop(panel);
-  expect.soft(forward, `forward Tab from the header reached the rail on index ${forward === null ? "none" : turnIds.indexOf(forward)}, not the active tick (m10)`).toBe(turnIds[59]!);
-  expect.soft(Math.abs(topAfter - topBefore), "forward Tab to the rail scrolled the conversation (m10)").toBeLessThanOrEqual(1);
-  evidence(t, { oneTabStop: true, focusRing: ring, arrows: true, previewOnFocus: true, axeSerious: violations.length, enterReveals: true, bToggles: true, repeatIgnored: true, names: true, forwardTabTick: forward === null ? null : turnIds.indexOf(forward), forwardTabScrollPx: Math.abs(topAfter - topBefore) });
+  evidence(t, { oneTabStop: true, focusRing: ring, arrows: true, previewOnFocus: true, axeSerious: violations.length, enterReveals: true, bToggles: true, repeatIgnored: true, names: true, forwardTabTick: turnIds.indexOf(first.entered!), forwardTabScrollPx: first.scrolledPx });
 });
 
 test("turn-rail-bookmarks", async () => {
