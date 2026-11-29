@@ -6,8 +6,8 @@
   },
   "matches": 6,
   "held": {
-    "first": 4333,
-    "min": 4333,
+    "first": 4234.5,
+    "min": 4234.5,
     "client": 656,
     "running": true
   }

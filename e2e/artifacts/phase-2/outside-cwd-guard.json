@@ -1,7 +1,7 @@
 {
   "fixturePath": "../outside.txt",
   "mode": "Auto",
-  "reason": "Writes outside the project: <tmp>/aftermath-repo-dZdMYZ/outside.txt",
+  "reason": "Writes outside the project: <tmp>/aftermath-repo-1fczwx/outside.txt",
   "approveOffered": true,
   "approveAlwaysOffered": false
 }

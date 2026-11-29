@@ -1,10 +1,10 @@
 {
-  "serverPid": 41571,
-  "port": 54491,
+  "serverPid": 24267,
+  "port": 52488,
   "listeningBefore": [
-    "Electron  41571  <user>   33u  IPv4 0x962898d486b0ccf      0t0  TCP 127.0.0.1:54491 (LISTEN)"
+    "Electron  24267  <user>   33u  IPv4 0x4e36d092d741171c      0t0  TCP 127.0.0.1:52488 (LISTEN)"
   ],
   "serverAliveAfterQuit": false,
-  "goneWithinMs": 39,
+  "goneWithinMs": 52,
   "listeningAfter": []
 }

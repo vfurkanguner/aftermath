@@ -5,32 +5,52 @@
     {
       "to": "review",
       "index": 0,
-      "confirmMs": 109.89999997615814
+      "confirmMs": 106.5
     },
     {
       "to": "todo",
       "index": 0,
-      "confirmMs": 107.70000004768372
+      "confirmMs": 106.60000002384186
     },
     {
       "to": "review",
       "index": 0,
-      "confirmMs": 109
+      "confirmMs": 105.5
     },
     {
       "to": "todo",
       "index": 0,
-      "confirmMs": 110.29999995231628
+      "confirmMs": 106.59999990463257
     },
     {
       "to": "review",
       "index": 0,
-      "confirmMs": 108
+      "confirmMs": 105.70000004768372
     },
     {
       "to": "todo",
       "index": 0,
-      "confirmMs": 107.10000002384186
+      "confirmMs": 106.09999990463257
+    },
+    {
+      "to": "review",
+      "index": 0,
+      "confirmMs": 107.89999997615814
+    },
+    {
+      "to": "todo",
+      "index": 0,
+      "confirmMs": 105.20000004768372
+    },
+    {
+      "to": "review",
+      "index": 0,
+      "confirmMs": 107.69999992847443
+    },
+    {
+      "to": "todo",
+      "index": 0,
+      "confirmMs": 106.29999995231628
     },
     {
       "to": "review",
@@ -40,75 +60,55 @@
     {
       "to": "todo",
       "index": 0,
+      "confirmMs": 104.30000007152557
+    },
+    {
+      "to": "review",
+      "index": 0,
+      "confirmMs": 104.20000004768372
+    },
+    {
+      "to": "todo",
+      "index": 0,
+      "confirmMs": 105.79999995231628
+    },
+    {
+      "to": "review",
+      "index": 0,
+      "confirmMs": 106.80000007152557
+    },
+    {
+      "to": "todo",
+      "index": 0,
+      "confirmMs": 103.89999997615814
+    },
+    {
+      "to": "review",
+      "index": 0,
+      "confirmMs": 108
+    },
+    {
+      "to": "todo",
+      "index": 0,
+      "confirmMs": 107.19999992847443
+    },
+    {
+      "to": "review",
+      "index": 0,
       "confirmMs": 106.20000004768372
     },
     {
-      "to": "review",
-      "index": 0,
-      "confirmMs": 104.29999995231628
-    },
-    {
       "to": "todo",
       "index": 0,
-      "confirmMs": 108.59999990463257
-    },
-    {
-      "to": "review",
-      "index": 0,
-      "confirmMs": 107.70000004768372
-    },
-    {
-      "to": "todo",
-      "index": 0,
-      "confirmMs": 108.20000004768372
-    },
-    {
-      "to": "review",
-      "index": 0,
-      "confirmMs": 107.70000004768372
-    },
-    {
-      "to": "todo",
-      "index": 0,
-      "confirmMs": 108.29999995231628
-    },
-    {
-      "to": "review",
-      "index": 0,
-      "confirmMs": 107.60000002384186
-    },
-    {
-      "to": "todo",
-      "index": 0,
-      "confirmMs": 104.60000002384186
-    },
-    {
-      "to": "review",
-      "index": 0,
-      "confirmMs": 106.89999997615814
-    },
-    {
-      "to": "todo",
-      "index": 0,
-      "confirmMs": 108.5
-    },
-    {
-      "to": "review",
-      "index": 0,
-      "confirmMs": 105.20000004768372
-    },
-    {
-      "to": "todo",
-      "index": 0,
-      "confirmMs": 104.80000007152557
+      "confirmMs": 106.60000002384186
     }
   ],
-  "dropConfirmP95Ms": 109.91999997496605,
+  "dropConfirmP95Ms": 107.90499997735023,
   "serverSnapshot": {
     "count": 42,
-    "p50Ms": 1.2996249999996508,
-    "p95Ms": 1.8348339999993186,
-    "maxMs": 2.03650000000016
+    "p50Ms": 0.9134579999999914,
+    "p95Ms": 1.353291999999783,
+    "maxMs": 1.5598330000029819
   },
   "rebalance": {
     "movesToRebalance": 277,
@@ -122,7 +122,7 @@
     },
     "longTaskMaxMs": 0,
     "longTasks50": 0,
-    "mainBusyMs": 11.494000000000003
+    "mainBusyMs": 32.182000000000045
   },
   "conditions": {
     "windowMode": "hidden",
@@ -133,32 +133,32 @@
   },
   "host": {
     "before": {
-      "at": "2026-11-29T08:20:17.426Z",
+      "at": "2026-11-29T10:44:50.977Z",
       "loadAvg": [
-        3.78,
-        3.46,
-        3.46
+        4.43,
+        4.69,
+        5.59
       ],
       "top": [
         {
-          "cpuPct": 161.9,
+          "cpuPct": 142.9,
           "owner": "other"
         },
         {
-          "cpuPct": 7.2,
+          "cpuPct": 38.8,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 36.9,
           "owner": "ours"
         },
         {
-          "cpuPct": 5.2,
+          "cpuPct": 36.1,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 29.3,
           "owner": "ours"
-        },
-        {
-          "cpuPct": 3.2,
-          "owner": "other"
-        },
-        {
-          "cpuPct": 1.5,
-          "owner": "other"
         }
       ],
       "power": {
@@ -168,32 +168,32 @@
       }
     },
     "after": {
-      "at": "2026-11-29T08:20:53.633Z",
+      "at": "2026-11-29T10:45:27.440Z",
       "loadAvg": [
-        3.59,
-        3.46,
-        3.46
+        4.26,
+        4.61,
+        5.52
       ],
       "top": [
         {
-          "cpuPct": 56.2,
+          "cpuPct": 94.6,
           "owner": "other"
         },
         {
-          "cpuPct": 12.1,
-          "owner": "ours"
+          "cpuPct": 39.4,
+          "owner": "other"
         },
         {
-          "cpuPct": 7.5,
-          "owner": "ours"
+          "cpuPct": 27.7,
+          "owner": "other"
         },
         {
-          "cpuPct": 6.4,
-          "owner": "ours"
+          "cpuPct": 7.8,
+          "owner": "other"
         },
         {
-          "cpuPct": 6.1,
-          "owner": "ours"
+          "cpuPct": 7.7,
+          "owner": "other"
         }
       ],
       "power": {

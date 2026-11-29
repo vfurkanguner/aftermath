@@ -4,25 +4,25 @@
   "turnOverscan": 4,
   "maxMountedReplies": 30,
   "atBottom": {
-    "replies": 6,
-    "items": 77,
+    "replies": 5,
+    "items": 79,
     "viewportTurns": 28,
     "bound": 30,
-    "domNodes": 601
+    "domNodes": 842
   },
   "atTop": {
     "replies": 6,
-    "items": 78,
+    "items": 86,
     "viewportTurns": 28,
     "bound": 30,
-    "domNodes": 952,
-    "wheels": 153
+    "domNodes": 967,
+    "wheels": 154
   },
   "backAtBottom": {
     "replies": 5,
-    "items": 75,
+    "items": 86,
     "viewportTurns": 28,
     "bound": 30,
-    "domNodes": 843
+    "domNodes": 864
   }
 }

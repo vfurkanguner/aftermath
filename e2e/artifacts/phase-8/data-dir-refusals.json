@@ -33,8 +33,8 @@
       "messagePrefix": "schema-newer",
       "messageStartsWithPrefix": true,
       "hidden": true,
-      "dbSha256Before": "344f2a83d10e8591a8d8ec8864cabd9d4781325b9d12339e5bc1a6511c284ce5",
-      "dbSha256After": "344f2a83d10e8591a8d8ec8864cabd9d4781325b9d12339e5bc1a6511c284ce5",
+      "dbSha256Before": "ac69c2c8ae58c73e3cb74fe8b97a4359ac8fc2fd3569654e71c3d23d9d92ecbd",
+      "dbSha256After": "ac69c2c8ae58c73e3cb74fe8b97a4359ac8fc2fd3569654e71c3d23d9d92ecbd",
       "dbUnchanged": true
     }
   ]

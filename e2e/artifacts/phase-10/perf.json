@@ -1,27 +1,27 @@
 {
   "perf-spotlight-10k": {
-    "recordedAt": "2026-11-29T07:52:26.049Z",
+    "recordedAt": "2026-11-29T10:16:17.274Z",
     "metrics": {
       "FILE_INDEX_REFRESH_MAX_MS": {
-        "value": 53.55766700000095,
+        "value": 85.99766699999964,
         "budget": 400,
         "ok": true,
         "hard": false
       },
       "SPOTLIGHT_TYPING_P95_MS": {
-        "value": 7.999999990465585,
+        "value": 7.99999998093117,
         "budget": 16,
         "ok": true,
         "hard": true
       },
       "SPOTLIGHT_KEY_TO_RESULTS_P95_MS": {
-        "value": 84.78499990820745,
+        "value": 86.52499993203965,
         "budget": 150,
         "ok": true,
         "hard": false
       },
       "SEARCH_SERVER_QUERY_P95_MS": {
-        "value": 14.691424349997032,
+        "value": 19.39119439998321,
         "budget": 30,
         "ok": true,
         "hard": false
@@ -31,40 +31,40 @@
       "paths": 20000,
       "rounds": [
         {
-          "typingP95": 7.9649999368204565,
-          "keyToResultsP95": 84.78499990820745,
-          "tookP95": 14.691424349997032,
+          "typingP95": 7.699999959470733,
+          "keyToResultsP95": 84.58499995350576,
+          "tookP95": 17.91169580000023,
           "samples": 40
         },
         {
-          "typingP95": 8.159999971388602,
-          "keyToResultsP95": 82.29999990701398,
-          "tookP95": 13.96762079999753,
+          "typingP95": 8.159999957086981,
+          "keyToResultsP95": 87.71500002027096,
+          "tookP95": 24.998018449991648,
           "samples": 40
         },
         {
-          "typingP95": 7.999999990465585,
-          "keyToResultsP95": 87.31999997376843,
-          "tookP95": 15.241837500013206,
+          "typingP95": 7.99999998093117,
+          "keyToResultsP95": 86.52499993203965,
+          "tookP95": 19.39119439998321,
           "samples": 40
         }
       ],
-      "diagMaxMs": 103.65795800000001,
+      "diagMaxMs": 106.84854199999995,
       "queries": 40,
-      "cumulativeCounterP95Ms": 20.396458000002895
+      "cumulativeCounterP95Ms": 21.467542000027606
     }
   },
   "search-backfill-10k": {
-    "recordedAt": "2026-11-29T07:52:35.295Z",
+    "recordedAt": "2026-11-29T10:16:27.470Z",
     "metrics": {
       "SEARCH_MIGRATION_10K_MAX_MS": {
-        "value": 21,
+        "value": 11,
         "budget": 1500,
         "ok": true,
         "hard": false
       },
       "SEARCH_INDEX_CHUNK_P95_MS": {
-        "value": 7.309000000000026,
+        "value": 7.669916999999941,
         "budget": 25,
         "ok": true,
         "hard": false
@@ -73,24 +73,24 @@
     "measured": {
       "rounds": [
         {
-          "migrationMs": 22,
-          "upgradeBootMs": 243,
-          "migratedBootMs": 221,
-          "chunkP95Ms": 7.585958000000005,
+          "migrationMs": 11,
+          "upgradeBootMs": 255,
+          "migratedBootMs": 244,
+          "chunkP95Ms": 7.572541000000001,
           "chunks": 313
         },
         {
-          "migrationMs": 3,
-          "upgradeBootMs": 227,
-          "migratedBootMs": 224,
-          "chunkP95Ms": 7.309000000000026,
+          "migrationMs": 17,
+          "upgradeBootMs": 265,
+          "migratedBootMs": 248,
+          "chunkP95Ms": 7.669916999999941,
           "chunks": 313
         },
         {
-          "migrationMs": 21,
-          "upgradeBootMs": 236,
-          "migratedBootMs": 215,
-          "chunkP95Ms": 7.228041999999959,
+          "migrationMs": 0,
+          "upgradeBootMs": 244,
+          "migratedBootMs": 253,
+          "chunkP95Ms": 8.051625000000058,
           "chunks": 313
         }
       ],
@@ -98,10 +98,10 @@
     }
   },
   "search-freshness": {
-    "recordedAt": "2026-11-29T07:52:39.785Z",
+    "recordedAt": "2026-11-29T10:16:32.063Z",
     "metrics": {
       "SEARCH_FRESHNESS_P95_MS": {
-        "value": 46,
+        "value": 43.150000000000006,
         "budget": 500,
         "ok": true,
         "hard": false
@@ -109,14 +109,14 @@
     },
     "measured": {
       "turns": 20,
-      "medianMs": 40
+      "medianMs": 39
     }
   },
   "spotlight-open-close-50": {
-    "recordedAt": "2026-11-29T07:52:54.341Z",
+    "recordedAt": "2026-11-29T10:16:46.822Z",
     "metrics": {
       "SPOTLIGHT_OPEN_MS": {
-        "value": 12.600000023841858,
+        "value": 11.29999997615812,
         "budget": 100,
         "ok": true,
         "hard": false
@@ -140,7 +140,7 @@
         "hard": true
       },
       "LEAK_HEAP_SLACK_BYTES": {
-        "value": 214712,
+        "value": 246768,
         "budget": 4194304,
         "ok": true,
         "hard": true
@@ -165,7 +165,7 @@
     }
   },
   "rich-thread-open-close-20": {
-    "recordedAt": "2026-11-29T07:53:13.347Z",
+    "recordedAt": "2026-11-29T10:17:06.183Z",
     "metrics": {
       "LEAK_LISTENERS_SLACK": {
         "value": 0,
@@ -180,7 +180,7 @@
         "hard": true
       },
       "LEAK_HEAP_SLACK_BYTES": {
-        "value": 566404,
+        "value": 554996,
         "budget": 4194304,
         "ok": true,
         "hard": true
@@ -204,16 +204,16 @@
     }
   },
   "perf-rich-thread": {
-    "recordedAt": "2026-11-29T07:53:18.533Z",
+    "recordedAt": "2026-11-29T10:17:11.601Z",
     "metrics": {
       "RICH_THREAD_OPEN_MS": {
-        "value": 123.20000004768372,
+        "value": 73.29999995231628,
         "budget": 800,
         "ok": true,
         "hard": false
       },
       "MERMAID_RENDER_P95_MS": {
-        "value": 191.5,
+        "value": 222.30000007152557,
         "budget": null,
         "ok": true,
         "hard": false,
@@ -222,15 +222,15 @@
     },
     "measured": {
       "rounds": [
-        197.80000007152557,
-        61.699999928474426,
-        123.20000004768372
+        186.60000002384186,
+        73.29999995231628,
+        47.199999928474426
       ],
       "samples": 1
     }
   },
   "perf-rich-four-streams": {
-    "recordedAt": "2026-11-29T07:53:27.210Z",
+    "recordedAt": "2026-11-29T10:17:20.438Z",
     "metrics": {
       "RICH_FOUR_STREAMS_LONG_TASKS50": {
         "value": 0,
@@ -248,7 +248,7 @@
     }
   },
   "motion-frames": {
-    "recordedAt": "2026-11-29T07:53:56.282Z",
+    "recordedAt": "2026-11-29T10:17:49.702Z",
     "metrics": {
       "TRANSITION_DROPPED_FRAME_PCT": {
         "value": 0,
@@ -266,28 +266,28 @@
     "measured": {
       "windows": [
         {
-          "droppedPct": 0.8874783898921924,
-          "longTasks50": 1,
-          "frames": 1112
+          "droppedPct": 1.420691663732881,
+          "longTasks50": 2,
+          "frames": 1102
         },
         {
           "droppedPct": 0,
           "longTasks50": 0,
-          "frames": 1124
+          "frames": 1148
         },
         {
           "droppedPct": 0,
           "longTasks50": 0,
-          "frames": 1146
+          "frames": 1133
         }
       ]
     }
   },
   "perf-turn-rail-500": {
-    "recordedAt": "2026-11-29T07:54:24.527Z",
+    "recordedAt": "2026-11-29T10:18:18.963Z",
     "metrics": {
       "TURN_RAIL_MOUNT_MS": {
-        "value": 9.800000071525574,
+        "value": 2.899999976158142,
         "budget": 16,
         "ok": true,
         "hard": false
@@ -298,20 +298,26 @@
         "ok": true,
         "hard": true
       },
+      "TURN_RAIL_SCROLL_TICK_MOUNTS": {
+        "value": 858,
+        "budget": 1160,
+        "ok": true,
+        "hard": true
+      },
       "TURN_RAIL_SCROLL_DROPPED_FRAME_PCT": {
-        "value": 0,
+        "value": 0.5643977875606728,
         "budget": 5,
         "ok": true,
         "hard": false
       },
       "TURN_RAIL_HOVER_PREVIEW_MS": {
-        "value": 13.499999988079253,
+        "value": 12.599999952316466,
         "budget": 50,
         "ok": true,
         "hard": false
       },
       "TURN_RAIL_CLICK_REVEAL_MS": {
-        "value": 19.399999976158142,
+        "value": 17.100000023841858,
         "budget": 300,
         "ok": true,
         "hard": false
@@ -320,16 +326,19 @@
     "measured": {
       "samples": 10,
       "rounds": [
-        20.5,
-        22.100000023841858,
-        11.299999952316284,
-        15,
-        19.399999976158142
-      ]
+        17.100000023841858,
+        17.5,
+        14.200000047683716,
+        24.699999928474426,
+        14.300000071525574
+      ],
+      "railRows": 64,
+      "overscan": 8,
+      "turns": 500
     }
   },
   "turn-rail-open-close-20": {
-    "recordedAt": "2026-11-29T07:54:53.962Z",
+    "recordedAt": "2026-11-29T10:18:49.782Z",
     "metrics": {
       "LEAK_LISTENERS_SLACK": {
         "value": 0,
@@ -344,7 +353,7 @@
         "hard": true
       },
       "LEAK_HEAP_SLACK_BYTES": {
-        "value": 466260,
+        "value": -317224,
         "budget": 4194304,
         "ok": true,
         "hard": true
@@ -367,16 +376,16 @@
     }
   },
   "perf-mcp-share": {
-    "recordedAt": "2026-11-29T07:54:57.568Z",
+    "recordedAt": "2026-11-29T10:18:53.693Z",
     "metrics": {
       "MCP_SHARE_RESOLVE_WARM_P95_MS": {
-        "value": 0.06016599999998107,
+        "value": 0.07608400000003712,
         "budget": 2,
         "ok": true,
         "hard": false
       },
       "MCP_SHARE_PARSE_MS": {
-        "value": 6.88108299999999,
+        "value": 8.486874999999998,
         "budget": 120,
         "ok": true,
         "hard": false
@@ -388,18 +397,18 @@
       "fileBytes": 8388608,
       "servers": 40,
       "rounds": [
-        6.137083999999959,
-        7.012666000000024,
-        6.88108299999999
+        7.409999999999968,
+        8.486874999999998,
+        9.581250000000011
       ],
       "note": "resolveMs.maxMs of a fresh server after its first resolve of the big file"
     }
   },
   "perf-worktree-chat": {
-    "recordedAt": "2026-11-29T07:55:01.819Z",
+    "recordedAt": "2026-11-29T10:18:58.286Z",
     "metrics": {
       "WORKTREE_CHAT_FIRST_TURN_MS": {
-        "value": 438,
+        "value": 528,
         "budget": 2000,
         "ok": true,
         "hard": false
@@ -407,15 +416,15 @@
     },
     "measured": {
       "rounds": [
-        438,
-        454,
-        431
+        494,
+        531,
+        528
       ],
       "files": 2000
     }
   },
   "markdown-mermaid": {
-    "recordedAt": "2026-11-29T07:55:12.354Z",
+    "recordedAt": "2026-11-29T10:19:09.377Z",
     "metrics": {
       "MERMAID_RENDERS_WHILE_STREAMING": {
         "value": 0,
@@ -429,7 +438,7 @@
     }
   },
   "markdown-lazy-chunks": {
-    "recordedAt": "2026-11-29T07:55:28.256Z",
+    "recordedAt": "2026-11-29T10:19:25.144Z",
     "metrics": {
       "LAZY_CHUNKS_AT_BOOT": {
         "value": 0,
@@ -444,7 +453,7 @@
     }
   },
   "motion-reduced": {
-    "recordedAt": "2026-11-29T07:56:41.244Z",
+    "recordedAt": "2026-11-29T10:20:41.482Z",
     "metrics": {
       "REDUCED_MOTION_ANIMATIONS": {
         "value": 0,
@@ -458,7 +467,7 @@
     }
   },
   "motion-idle": {
-    "recordedAt": "2026-11-29T07:56:51.995Z",
+    "recordedAt": "2026-11-29T10:20:52.306Z",
     "metrics": {
       "ANIMATIONS_RUNNING_IDLE": {
         "value": 0,
@@ -478,7 +487,7 @@
     }
   },
   "motion-history-no-enter": {
-    "recordedAt": "2026-11-29T07:56:57.557Z",
+    "recordedAt": "2026-11-29T10:20:58.490Z",
     "metrics": {
       "HISTORY_ENTER_ANIMATIONS": {
         "value": 0,
@@ -492,7 +501,7 @@
     }
   },
   "turn-rail-reduced-motion": {
-    "recordedAt": "2026-11-29T07:57:25.140Z",
+    "recordedAt": "2026-11-29T10:21:29.269Z",
     "metrics": {
       "REDUCED_MOTION_ANIMATIONS": {
         "value": 0,
@@ -506,7 +515,7 @@
     }
   },
   "mcp-share-default-untouched": {
-    "recordedAt": "2026-11-29T07:57:34.544Z",
+    "recordedAt": "2026-11-29T10:21:39.582Z",
     "metrics": {
       "MCP_SHARE_DEFAULT_READS": {
         "value": 0,
@@ -520,7 +529,7 @@
     }
   },
   "mcp-share-no-leak": {
-    "recordedAt": "2026-11-29T07:57:36.696Z",
+    "recordedAt": "2026-11-29T10:21:42.075Z",
     "metrics": {
       "MCP_SECRET_CANARY_HITS": {
         "value": 0,
@@ -541,7 +550,7 @@
     }
   },
   "worktree-chat-root-unchanged": {
-    "recordedAt": "2026-11-29T07:58:10.942Z",
+    "recordedAt": "2026-11-29T10:22:16.606Z",
     "metrics": {
       "ROOT_CHAT_WORKTREE_CALLS": {
         "value": 0,

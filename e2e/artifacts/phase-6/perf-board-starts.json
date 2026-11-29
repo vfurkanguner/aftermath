@@ -3,40 +3,40 @@
   "repoFiles": 2000,
   "cards": 204,
   "maxRunning": 4,
-  "runningAfterMs": 5116,
+  "runningAfterMs": 5117,
   "cardWorktrees": 4,
   "serverStats": {
-    "loopDelayMaxMs": 12.877823,
-    "loopDelayP99Ms": 12.107775
+    "loopDelayMaxMs": 14.770175,
+    "loopDelayP99Ms": 12.206079
   },
   "host": {
     "before": {
-      "at": "2026-11-29T08:22:12.483Z",
+      "at": "2026-11-29T10:46:49.195Z",
       "loadAvg": [
-        2.8,
-        3.2,
-        3.35
+        4.44,
+        4.56,
+        5.41
       ],
       "top": [
         {
-          "cpuPct": 224.9,
+          "cpuPct": 118.3,
           "owner": "other"
         },
         {
-          "cpuPct": 9.4,
-          "owner": "ours"
-        },
-        {
-          "cpuPct": 2.1,
-          "owner": "ours"
-        },
-        {
-          "cpuPct": 1.2,
+          "cpuPct": 62.6,
           "owner": "other"
         },
         {
-          "cpuPct": 1,
+          "cpuPct": 48.2,
           "owner": "ours"
+        },
+        {
+          "cpuPct": 39.2,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 37.5,
+          "owner": "other"
         }
       ],
       "power": {
@@ -46,32 +46,32 @@
       }
     },
     "after": {
-      "at": "2026-11-29T08:22:19.551Z",
+      "at": "2026-11-29T10:46:56.614Z",
       "loadAvg": [
-        2.81,
-        3.2,
-        3.35
+        4.24,
+        4.52,
+        5.39
       ],
       "top": [
         {
-          "cpuPct": 140.6,
+          "cpuPct": 80.8,
           "owner": "other"
         },
         {
-          "cpuPct": 13.8,
+          "cpuPct": 44.1,
           "owner": "other"
         },
         {
-          "cpuPct": 11.5,
+          "cpuPct": 40.3,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 18.2,
           "owner": "ours"
         },
         {
-          "cpuPct": 10.9,
+          "cpuPct": 13.4,
           "owner": "ours"
-        },
-        {
-          "cpuPct": 9.8,
-          "owner": "other"
         }
       ],
       "power": {

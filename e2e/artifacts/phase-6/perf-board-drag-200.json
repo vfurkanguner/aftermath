@@ -6,13 +6,13 @@
     "height": 1080
   },
   "idle": {
-    "frameP50Ms": 8.300000000001091,
+    "frameP50Ms": 8.300000000000182,
     "reports": [
       {
-        "durationMs": 2004.2000000476837,
+        "durationMs": 2001.8999999761581,
         "frames": 240,
         "frameP50Ms": 8.300000000000182,
-        "frameP95Ms": 10,
+        "frameP95Ms": 9.900000000000546,
         "droppedFramePct": 0,
         "longTasks50": 0,
         "longTasks100": 0,
@@ -24,18 +24,18 @@
         "keyToFrameP95Ms": null,
         "keystrokes": 0,
         "rafAlive": true,
-        "mainBusyMs": 67.91100000000002,
-        "mainBusyPct": 3.3884342879145937,
+        "mainBusyMs": 110.083,
+        "mainBusyPct": 5.498926020346223,
         "observed": [
           "longtask",
           "long-animation-frame"
         ]
       },
       {
-        "durationMs": 2003.8999999761581,
-        "frames": 241,
-        "frameP50Ms": 8.300000000001091,
-        "frameP95Ms": 10.005000000000017,
+        "durationMs": 2004.2999999523163,
+        "frames": 240,
+        "frameP50Ms": 8.299999999999272,
+        "frameP95Ms": 9.91000000000131,
         "droppedFramePct": 0,
         "longTasks50": 0,
         "longTasks100": 0,
@@ -47,18 +47,18 @@
         "keyToFrameP95Ms": null,
         "keystrokes": 0,
         "rafAlive": true,
-        "mainBusyMs": 24.657999999999998,
-        "mainBusyPct": 1.2305005239928823,
+        "mainBusyMs": 46.99199999999999,
+        "mainBusyPct": 2.34455919778067,
         "observed": [
           "longtask",
           "long-animation-frame"
         ]
       },
       {
-        "durationMs": 2002.2999999523163,
+        "durationMs": 2003.7999999523163,
         "frames": 240,
         "frameP50Ms": 8.300000000001091,
-        "frameP95Ms": 10,
+        "frameP95Ms": 9.899999999999636,
         "droppedFramePct": 0,
         "longTasks50": 0,
         "longTasks100": 0,
@@ -70,8 +70,8 @@
         "keyToFrameP95Ms": null,
         "keystrokes": 0,
         "rafAlive": true,
-        "mainBusyMs": 21.265999999999995,
-        "mainBusyPct": 1.0620786096242538,
+        "mainBusyMs": 44.79,
+        "mainBusyPct": 2.235253019316591,
         "observed": [
           "longtask",
           "long-animation-frame"
@@ -79,18 +79,18 @@
       }
     ]
   },
-  "frameBudgetMs": 10.375000000001364,
+  "frameBudgetMs": 10.375000000000227,
   "rounds": [
     {
       "kind": "pointer",
       "title": "Todo 00",
       "frameP50Ms": 8.299999999999272,
-      "frameP95Ms": 10,
-      "droppedFramePct": 0.5256491450285682,
+      "frameP95Ms": 10.100000000000364,
+      "droppedFramePct": 1.037435160287046,
       "longTasks50": 0,
       "longTaskMaxMs": 0,
       "loafMaxBlockingMs": 0,
-      "mainBusyPct": 23.04515516149462,
+      "mainBusyPct": 22.899131303952284,
       "rendersByColumn": {
         "backlog": 0,
         "todo": 40,
@@ -103,13 +103,13 @@
     {
       "kind": "keyboard",
       "title": "Todo 01",
-      "frameP50Ms": 8.299999999999272,
-      "frameP95Ms": 9.899999999999636,
+      "frameP50Ms": 8.300000000001091,
+      "frameP95Ms": 9.8200000000008,
       "droppedFramePct": 0,
       "longTasks50": 0,
       "longTaskMaxMs": 0,
       "loafMaxBlockingMs": 0,
-      "mainBusyPct": 20.17235808563258,
+      "mainBusyPct": 20.077679502589646,
       "rendersByColumn": {
         "backlog": 0,
         "todo": 39,
@@ -123,12 +123,12 @@
       "kind": "pointer",
       "title": "Todo 02",
       "frameP50Ms": 8.299999999999272,
-      "frameP95Ms": 9.69999999999818,
-      "droppedFramePct": 0,
+      "frameP95Ms": 9.930000000001018,
+      "droppedFramePct": 0.5637438022324931,
       "longTasks50": 0,
       "longTaskMaxMs": 0,
       "loafMaxBlockingMs": 0,
-      "mainBusyPct": 26.023903568932482,
+      "mainBusyPct": 23.795218366592835,
       "rendersByColumn": {
         "backlog": 0,
         "todo": 38,
@@ -142,12 +142,12 @@
       "kind": "keyboard",
       "title": "Todo 03",
       "frameP50Ms": 8.299999999999272,
-      "frameP95Ms": 10,
-      "droppedFramePct": 0.48686062879240155,
+      "frameP95Ms": 9.91000000000131,
+      "droppedFramePct": 0,
       "longTasks50": 0,
       "longTaskMaxMs": 0,
       "loafMaxBlockingMs": 0,
-      "mainBusyPct": 22.562412012192755,
+      "mainBusyPct": 20.259159804849038,
       "rendersByColumn": {
         "backlog": 0,
         "todo": 37,
@@ -161,12 +161,12 @@
       "kind": "pointer",
       "title": "Todo 04",
       "frameP50Ms": 8.299999999999272,
-      "frameP95Ms": 9.900000000001455,
+      "frameP95Ms": 10,
       "droppedFramePct": 0,
       "longTasks50": 0,
       "longTaskMaxMs": 0,
       "loafMaxBlockingMs": 0,
-      "mainBusyPct": 24.190241266290606,
+      "mainBusyPct": 24.43894142300111,
       "rendersByColumn": {
         "backlog": 0,
         "todo": 36,
@@ -180,12 +180,12 @@
       "kind": "keyboard",
       "title": "Todo 05",
       "frameP50Ms": 8.299999999999272,
-      "frameP95Ms": 10,
+      "frameP95Ms": 10.100000000002183,
       "droppedFramePct": 0,
       "longTasks50": 0,
       "longTaskMaxMs": 0,
       "loafMaxBlockingMs": 0,
-      "mainBusyPct": 20.591262647225534,
+      "mainBusyPct": 19.82261231776259,
       "rendersByColumn": {
         "backlog": 0,
         "todo": 35,
@@ -197,10 +197,10 @@
     }
   ],
   "metrics": {
-    "pointerFrameP95Ms": 9.900000000001455,
-    "keyboardFrameP95Ms": 10,
+    "pointerFrameP95Ms": 10,
+    "keyboardFrameP95Ms": 9.91000000000131,
     "longTasks50": 0,
-    "droppedFramePct": 0,
+    "droppedFramePct": 0.5637438022324931,
     "foreignRenders": 0
   },
   "conditions": {
@@ -212,31 +212,31 @@
   },
   "host": {
     "before": {
-      "at": "2026-11-29T08:19:53.042Z",
+      "at": "2026-11-29T10:44:24.662Z",
       "loadAvg": [
-        3.68,
-        3.42,
-        3.45
+        4.26,
+        4.68,
+        5.61
       ],
       "top": [
         {
-          "cpuPct": 185.9,
+          "cpuPct": 50.2,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 44.3,
           "owner": "other"
         },
         {
-          "cpuPct": 40.7,
-          "owner": "ours"
+          "cpuPct": 42,
+          "owner": "other"
         },
         {
-          "cpuPct": 11.5,
-          "owner": "ours"
+          "cpuPct": 36.5,
+          "owner": "other"
         },
         {
-          "cpuPct": 10.4,
-          "owner": "ours"
-        },
-        {
-          "cpuPct": 5.8,
+          "cpuPct": 11.7,
           "owner": "ours"
         }
       ],
@@ -247,32 +247,32 @@
       }
     },
     "after": {
-      "at": "2026-11-29T08:20:10.061Z",
+      "at": "2026-11-29T10:44:41.706Z",
       "loadAvg": [
-        3.53,
-        3.4,
-        3.44
+        4.34,
+        4.68,
+        5.6
       ],
       "top": [
         {
-          "cpuPct": 95.4,
+          "cpuPct": 124.2,
           "owner": "other"
         },
         {
-          "cpuPct": 20.8,
+          "cpuPct": 42.8,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 41.6,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 16.1,
           "owner": "ours"
         },
         {
-          "cpuPct": 11.2,
+          "cpuPct": 15.3,
           "owner": "ours"
-        },
-        {
-          "cpuPct": 5.5,
-          "owner": "other"
-        },
-        {
-          "cpuPct": 4.3,
-          "owner": "other"
         }
       ],
       "power": {

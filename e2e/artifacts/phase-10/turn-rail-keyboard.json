@@ -9,5 +9,8 @@
   "repeatIgnored": true,
   "names": true,
   "forwardTabTick": 59,
-  "forwardTabScrollPx": 0
+  "forwardTabScrollPx": 0,
+  "tabOutScrollPx": 0,
+  "backwardPresses": 177,
+  "backwardTick": 0
 }

@@ -8,43 +8,43 @@
     "models": 3,
     "seed": 5
   },
-  "seededTurns30d": 3219,
+  "seededTurns30d": 3232,
   "queryMs": [
-    13.002291999999954,
-    4.313083000000006,
-    5.797249999999963,
-    4.399583000000007,
-    5.781207999999992,
-    4.187666999999976,
-    5.6057500000000005,
-    4.1641669999999635,
-    5.660124999999994,
-    4.0782500000000255
+    14.144541000000004,
+    4.373999999999967,
+    6.516417000000047,
+    4.485749999999939,
+    5.989625000000046,
+    4.506750000000011,
+    5.833041999999978,
+    4.179750000000013,
+    5.824708999999984,
+    4.416458000000034
   ],
-  "queryMaxMs": 13.002291999999954,
+  "queryMaxMs": 14.144541000000004,
   "opens": [
     {
-      "openMs": 28.899999976158142,
+      "openMs": 33.700000047683716,
       "longTaskMaxMs": 0
     },
     {
-      "openMs": 20,
+      "openMs": 23.59999990463257,
       "longTaskMaxMs": 0
     },
     {
-      "openMs": 17.799999952316284,
+      "openMs": 19.800000071525574,
       "longTaskMaxMs": 0
     },
     {
-      "openMs": 18.399999976158142,
+      "openMs": 19.899999976158142,
       "longTaskMaxMs": 0
     },
     {
-      "openMs": 18.199999928474426,
+      "openMs": 21.200000047683716,
       "longTaskMaxMs": 0
     }
   ],
-  "openMedianMs": 18.399999976158142,
+  "openMedianMs": 21.200000047683716,
   "openLongTaskMaxMs": 0,
   "conditions": {
     "windowMode": "hidden",
@@ -55,92 +55,92 @@
   },
   "machine": {
     "before": {
-      "at": "2026-11-29T08:15:58.438Z",
+      "at": "2026-11-29T10:40:36.068Z",
       "loadAvg": [
-        3.33,
-        3.43,
-        3.48
+        4.6,
+        4.71,
+        5.9
       ],
       "top": [
         {
-          "cpuPct": 100.1,
+          "cpuPct": 99.2,
           "owner": "ours"
         },
         {
-          "cpuPct": 90.1,
+          "cpuPct": 90.9,
           "owner": "other"
         },
         {
-          "cpuPct": 2.4,
+          "cpuPct": 34.8,
           "owner": "other"
         },
         {
-          "cpuPct": 1.2,
+          "cpuPct": 23.1,
           "owner": "other"
         },
         {
-          "cpuPct": 0.8,
-          "owner": "other"
+          "cpuPct": 10.9,
+          "owner": "ours"
         }
       ]
     },
     "afterQueries": {
-      "at": "2026-11-29T08:15:59.108Z",
+      "at": "2026-11-29T10:40:36.858Z",
       "loadAvg": [
-        3.33,
-        3.43,
-        3.48
+        4.79,
+        4.74,
+        5.91
       ],
       "top": [
         {
-          "cpuPct": 115,
+          "cpuPct": 110.1,
           "owner": "other"
         },
         {
-          "cpuPct": 95.3,
+          "cpuPct": 102.7,
           "owner": "ours"
         },
         {
-          "cpuPct": 35.4,
-          "owner": "ours"
-        },
-        {
-          "cpuPct": 15.8,
-          "owner": "ours"
-        },
-        {
-          "cpuPct": 15.4,
+          "cpuPct": 34.4,
           "owner": "other"
+        },
+        {
+          "cpuPct": 32.3,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 31.3,
+          "owner": "ours"
         }
       ]
     },
     "afterOpens": {
-      "at": "2026-11-29T08:16:00.179Z",
+      "at": "2026-11-29T10:40:37.971Z",
       "loadAvg": [
-        3.33,
-        3.43,
-        3.48
+        4.79,
+        4.74,
+        5.91
       ],
       "top": [
         {
-          "cpuPct": 138.9,
+          "cpuPct": 47.4,
           "owner": "other"
         },
         {
-          "cpuPct": 24.1,
-          "owner": "ours"
-        },
-        {
-          "cpuPct": 22.6,
-          "owner": "ours"
-        },
-        {
-          "cpuPct": 22,
-          "owner": "ours"
-        },
-        {
-          "cpuPct": 13.8,
+          "cpuPct": 46.6,
           "owner": "other"
+        },
+        {
+          "cpuPct": 38.5,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 27.6,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 23.2,
+          "owner": "ours"
         }
       ]
     }

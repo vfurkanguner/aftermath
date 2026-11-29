@@ -2,7 +2,7 @@
   {
     "test": "cli-sandbox-blocks-outside-write",
     "status": "passed",
-    "durationMs": 1927,
+    "durationMs": 2378,
     "screenshots": [
       "artifacts/phase-9/cli-sandbox-blocks-outside-write--turn.png"
     ],
@@ -13,7 +13,7 @@
   {
     "test": "cli-sandbox-blocks-config-dir-writes",
     "status": "passed",
-    "durationMs": 1624,
+    "durationMs": 1799,
     "screenshots": [
       "artifacts/phase-9/cli-sandbox-blocks-config-dir-writes--denied.png"
     ],
@@ -24,7 +24,7 @@
   {
     "test": "cli-sandbox-blocks-hard-link",
     "status": "passed",
-    "durationMs": 1607,
+    "durationMs": 1729,
     "screenshots": [
       "artifacts/phase-9/cli-sandbox-blocks-hard-link--denied.png"
     ],
@@ -35,7 +35,7 @@
   {
     "test": "cli-project-settings-cannot-widen",
     "status": "passed",
-    "durationMs": 1541,
+    "durationMs": 1830,
     "screenshots": [
       "artifacts/phase-9/cli-project-settings-cannot-widen--still-denied.png"
     ],
@@ -46,7 +46,7 @@
   {
     "test": "cli-child-env-routing-keys-absent",
     "status": "passed",
-    "durationMs": 1384,
+    "durationMs": 1445,
     "screenshots": [
       "artifacts/phase-9/cli-child-env-routing-keys-absent--env.png"
     ],
@@ -57,7 +57,7 @@
   {
     "test": "cli-sandbox-worktree-commit",
     "status": "passed",
-    "durationMs": 7732,
+    "durationMs": 7949,
     "screenshots": [
       "artifacts/phase-9/cli-sandbox-worktree-commit--committed.png"
     ],
@@ -68,7 +68,7 @@
   {
     "test": "cli-unsandboxed-writes",
     "status": "passed",
-    "durationMs": 2294,
+    "durationMs": 2272,
     "screenshots": [
       "artifacts/phase-9/cli-unsandboxed-writes--approval.png",
       "artifacts/phase-9/cli-unsandboxed-writes--written.png"
@@ -80,7 +80,7 @@
   {
     "test": "cli-network-open",
     "status": "passed",
-    "durationMs": 1600,
+    "durationMs": 1671,
     "screenshots": [
       "artifacts/phase-9/cli-network-open--curl.png"
     ],
@@ -91,7 +91,7 @@
   {
     "test": "cli-account-isolation",
     "status": "passed",
-    "durationMs": 1775,
+    "durationMs": 1884,
     "screenshots": [
       "artifacts/phase-9/cli-account-isolation--isolated.png"
     ],
@@ -102,7 +102,7 @@
   {
     "test": "cli-login-required-no-fallback",
     "status": "passed",
-    "durationMs": 7489,
+    "durationMs": 7641,
     "screenshots": [
       "artifacts/phase-9/cli-login-required-no-fallback--login-required.png"
     ],
@@ -113,7 +113,7 @@
   {
     "test": "cli-default-account-refused",
     "status": "passed",
-    "durationMs": 743,
+    "durationMs": 823,
     "screenshots": [
       "artifacts/phase-9/cli-default-account-refused--refused.png"
     ],
@@ -124,7 +124,7 @@
   {
     "test": "accounts-default-seeded",
     "status": "passed",
-    "durationMs": 1307,
+    "durationMs": 1367,
     "screenshots": [
       "artifacts/phase-9/accounts-default-seeded--booted.png",
       "artifacts/phase-9/accounts-default-seeded--settings-default.png",
@@ -137,7 +137,7 @@
   {
     "test": "accounts-create-share-setup",
     "status": "passed",
-    "durationMs": 709,
+    "durationMs": 785,
     "screenshots": [
       "artifacts/phase-9/accounts-create-share-setup--created.png",
       "artifacts/phase-9/accounts-create-share-setup--settings-links.png"
@@ -149,7 +149,7 @@
   {
     "test": "accounts-relink",
     "status": "passed",
-    "durationMs": 761,
+    "durationMs": 827,
     "screenshots": [
       "artifacts/phase-9/accounts-relink--replaced.png",
       "artifacts/phase-9/accounts-relink--relinked.png"
@@ -161,7 +161,7 @@
   {
     "test": "accounts-composer-lock",
     "status": "passed",
-    "durationMs": 1002,
+    "durationMs": 1085,
     "screenshots": [
       "artifacts/phase-9/accounts-composer-lock--picker-open.png",
       "artifacts/phase-9/accounts-composer-lock--locked.png",
@@ -174,7 +174,7 @@
   {
     "test": "accounts-login-required-no-fallback",
     "status": "passed",
-    "durationMs": 2622,
+    "durationMs": 2647,
     "screenshots": [
       "artifacts/phase-9/accounts-login-required-no-fallback--card.png",
       "artifacts/phase-9/accounts-login-required-no-fallback--terminal-opened.png",
@@ -187,7 +187,7 @@
   {
     "test": "accounts-live-second-account-flow",
     "status": "passed",
-    "durationMs": 783,
+    "durationMs": 891,
     "screenshots": [
       "artifacts/phase-9/accounts-live-second-account-flow--login-required.png"
     ],
@@ -198,7 +198,7 @@
   {
     "test": "accounts-login-terminal",
     "status": "passed",
-    "durationMs": 929,
+    "durationMs": 1113,
     "screenshots": [
       "artifacts/phase-9/accounts-login-terminal--terminal.png",
       "artifacts/phase-9/accounts-login-terminal--logged-in.png",
@@ -211,7 +211,7 @@
   {
     "test": "accounts-remove",
     "status": "passed",
-    "durationMs": 893,
+    "durationMs": 919,
     "screenshots": [
       "artifacts/phase-9/accounts-remove--history-kept.png",
       "artifacts/phase-9/accounts-remove--send-fails.png"
@@ -223,7 +223,7 @@
   {
     "test": "accounts-credential-warning",
     "status": "passed",
-    "durationMs": 822,
+    "durationMs": 904,
     "screenshots": [
       "artifacts/phase-9/accounts-credential-warning--chip.png",
       "artifacts/phase-9/accounts-credential-warning--settings-warning.png"
@@ -235,7 +235,7 @@
   {
     "test": "accounts-rpc-limits",
     "status": "passed",
-    "durationMs": 6448,
+    "durationMs": 6692,
     "screenshots": [
       "artifacts/phase-9/accounts-rpc-limits--refusals.png",
       "artifacts/phase-9/accounts-rpc-limits--other-kind.png"
@@ -247,7 +247,7 @@
   {
     "test": "accounts-config-dir-rules",
     "status": "passed",
-    "durationMs": 631,
+    "durationMs": 645,
     "screenshots": [
       "artifacts/phase-9/accounts-config-dir-rules--rules.png"
     ],
@@ -258,7 +258,7 @@
   {
     "test": "sandbox-options-auto-root",
     "status": "passed",
-    "durationMs": 1964,
+    "durationMs": 2043,
     "screenshots": [
       "artifacts/phase-9/sandbox-options-auto-root--echoed.png",
       "artifacts/phase-9/sandbox-options-auto-root--turns-done.png"
@@ -270,7 +270,7 @@
   {
     "test": "sandbox-options-worktree",
     "status": "passed",
-    "durationMs": 5871,
+    "durationMs": 6044,
     "screenshots": [
       "artifacts/phase-9/sandbox-options-worktree--card-echoed.png"
     ],
@@ -281,7 +281,7 @@
   {
     "test": "sandbox-options-ask-mode",
     "status": "passed",
-    "durationMs": 1745,
+    "durationMs": 1840,
     "screenshots": [
       "artifacts/phase-9/sandbox-options-ask-mode--approval-prompts.png"
     ],
@@ -292,7 +292,7 @@
   {
     "test": "sandbox-toggle-off-warns",
     "status": "passed",
-    "durationMs": 6316,
+    "durationMs": 6493,
     "screenshots": [
       "artifacts/phase-9/sandbox-toggle-off-warns--confirm.png",
       "artifacts/phase-9/sandbox-toggle-off-warns--red-chip.png",
@@ -306,7 +306,7 @@
   {
     "test": "sandbox-extra-paths-validation",
     "status": "passed",
-    "durationMs": 1355,
+    "durationMs": 1218,
     "screenshots": [
       "artifacts/phase-9/sandbox-extra-paths-validation--refused-root.png",
       "artifacts/phase-9/sandbox-extra-paths-validation--refused-home.png",
@@ -321,7 +321,7 @@
   {
     "test": "sandbox-unavailable-visible",
     "status": "passed",
-    "durationMs": 741,
+    "durationMs": 772,
     "screenshots": [
       "artifacts/phase-9/sandbox-unavailable-visible--failed.png"
     ],
@@ -332,7 +332,7 @@
   {
     "test": "sandbox-invalid-entry-at-turn-time",
     "status": "passed",
-    "durationMs": 2982,
+    "durationMs": 3201,
     "screenshots": [
       "artifacts/phase-9/sandbox-invalid-entry-at-turn-time--failed.png"
     ],
@@ -343,7 +343,7 @@
   {
     "test": "sandbox-symlink-swap",
     "status": "passed",
-    "durationMs": 829,
+    "durationMs": 955,
     "screenshots": [
       "artifacts/phase-9/sandbox-symlink-swap--refused.png"
     ],
@@ -354,7 +354,7 @@
   {
     "test": "notify-approval-background",
     "status": "passed",
-    "durationMs": 2629,
+    "durationMs": 2699,
     "screenshots": [
       "artifacts/phase-9/notify-approval-background--approval.png",
       "artifacts/phase-9/notify-approval-background--approved.png"
@@ -366,7 +366,7 @@
   {
     "test": "notify-approval-by-toolcall",
     "status": "passed",
-    "durationMs": 2724,
+    "durationMs": 2870,
     "screenshots": [
       "artifacts/phase-9/notify-approval-by-toolcall--second-open.png",
       "artifacts/phase-9/notify-approval-by-toolcall--both-answered.png"
@@ -378,7 +378,7 @@
   {
     "test": "notify-turn-end-visibility",
     "status": "passed",
-    "durationMs": 28199,
+    "durationMs": 28356,
     "screenshots": [
       "artifacts/phase-9/notify-turn-end-visibility--focused-visible.png",
       "artifacts/phase-9/notify-turn-end-visibility--focused-hidden-tab.png",
@@ -393,7 +393,7 @@
   {
     "test": "notify-click-focuses-thread",
     "status": "passed",
-    "durationMs": 13226,
+    "durationMs": 13397,
     "screenshots": [
       "artifacts/phase-9/notify-click-focuses-thread--chat-focused.png",
       "artifacts/phase-9/notify-click-focuses-thread--card-chat-beside-board.png",
@@ -406,7 +406,7 @@
   {
     "test": "notify-settings-per-kind",
     "status": "passed",
-    "durationMs": 49869,
+    "durationMs": 50097,
     "screenshots": [
       "artifacts/phase-9/notify-settings-per-kind--approval-off.png",
       "artifacts/phase-9/notify-settings-per-kind--turnCompleted-off.png",
@@ -421,7 +421,7 @@
   {
     "test": "notify-privacy",
     "status": "passed",
-    "durationMs": 2527,
+    "durationMs": 2648,
     "screenshots": [
       "artifacts/phase-9/notify-privacy--turn.png"
     ],
@@ -432,7 +432,7 @@
   {
     "test": "notify-burst-4-chats",
     "status": "passed",
-    "durationMs": 38360,
+    "durationMs": 38729,
     "screenshots": [
       "artifacts/phase-9/notify-burst-4-chats--burst.png",
       "artifacts/phase-9/notify-burst-4-chats--variant-summary.png",
@@ -445,7 +445,7 @@
   {
     "test": "notify-latency",
     "status": "passed",
-    "durationMs": 53465,
+    "durationMs": 53934,
     "screenshots": [
       "artifacts/phase-9/notify-latency--done.png"
     ],
@@ -456,7 +456,7 @@
   {
     "test": "presence-idle",
     "status": "passed",
-    "durationMs": 7109,
+    "durationMs": 7200,
     "screenshots": [
       "artifacts/phase-9/presence-idle--idle.png"
     ],
@@ -467,7 +467,7 @@
   {
     "test": "card-account-field",
     "status": "passed",
-    "durationMs": 12936,
+    "durationMs": 13102,
     "screenshots": [
       "artifacts/phase-9/card-account-field--locked.png",
       "artifacts/phase-9/card-account-field--needs-login-badge.png"
@@ -479,7 +479,7 @@
   {
     "test": "usage-per-account",
     "status": "passed",
-    "durationMs": 1015,
+    "durationMs": 1304,
     "screenshots": [
       "artifacts/phase-9/usage-per-account--all-accounts.png",
       "artifacts/phase-9/usage-per-account--filtered-b.png"
@@ -491,7 +491,7 @@
   {
     "test": "usage-migration-backfill",
     "status": "passed",
-    "durationMs": 3525,
+    "durationMs": 4323,
     "screenshots": [
       "artifacts/phase-9/usage-migration-backfill--migrated.png"
     ],
@@ -502,7 +502,7 @@
   {
     "test": "perf-usage-10k-accounts",
     "status": "passed",
-    "durationMs": 3163,
+    "durationMs": 4049,
     "screenshots": [
       "artifacts/phase-9/perf-usage-10k-accounts--panel.png"
     ],
@@ -513,7 +513,7 @@
   {
     "test": "settings-open-close-20",
     "status": "passed",
-    "durationMs": 2281,
+    "durationMs": 2723,
     "screenshots": [
       "artifacts/phase-9/settings-open-close-20--open.png",
       "artifacts/phase-9/settings-open-close-20--after-cycles.png"
