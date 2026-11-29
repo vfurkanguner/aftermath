@@ -33,7 +33,7 @@ import {
   terminalShortcut,
 } from "./dock-store";
 import { GroupActions } from "./group-actions";
-import { type RestoreResult, restoreLayoutDetailed, startAutosave } from "./layout-persistence";
+import { type RestoreResult, restoreLayoutAndSweep, startAutosave } from "./layout-persistence";
 import { type ShortcutId, installShortcuts } from "./shortcuts";
 import { toggleLeft, toggleRightWithFocus } from "@/side/side-layout-store";
 import { sideColumnShortcut } from "@/side/side-keys";
@@ -99,7 +99,7 @@ export function DockArea() {
     if (api === null || ws === null) return;
     if (restoreRef.current?.api !== api) {
       // A restore that throws still leads to autosave, with the dock counted as unsaved.
-      const result = restoreLayoutDetailed(api, ws).catch((e: unknown) => {
+      const result = restoreLayoutAndSweep(api, ws).catch((e: unknown) => {
         console.warn("[aftermath] layout restore failed:", e instanceof Error ? e.name : "unknown");
         return null;
       });

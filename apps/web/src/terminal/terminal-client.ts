@@ -162,6 +162,33 @@ const sweepStrays = (client: ChatClient, projectId: string): Effect.Effect<void>
     Effect.catchCause(() => Effect.void),
   );
 
+/**
+ * Once per renderer, after its first layout restore: a renderer that replaced another (a window
+ * reopened from the Dock, a reload, a crash) starts with an empty side column, so the column
+ * terminals of the one before are held by nothing and nothing can reach them. Every live project
+ * PTY that no provider holds (the restored dock panels, the column's tabs, answered opens) is
+ * closed. Account terminals (no project) are left alone: their panels re-adopt or re-open them.
+ * Runs under the open lock, so an open in flight is either known or not yet spawned.
+ */
+export const closeUnheldTerminals = async (): Promise<void> => {
+  const result = await call((client) =>
+    withOpenLock(
+      client.ListTerminals({}).pipe(
+        Effect.flatMap((list) => {
+          const known = knownTerminalIds();
+          const unheld = list.filter((t) => t.projectId !== null && !known.has(t.terminalId));
+          if (unheld.length > 0)
+            console.info("[aftermath] unheld terminals closed:", unheld.length);
+          return Effect.forEach(unheld, (t) => client.CloseTerminal({ terminalId: t.terminalId }), {
+            discard: true,
+          });
+        }),
+      ),
+    ),
+  );
+  if (!result.ok) console.warn("[aftermath] unheld terminal sweep skipped:", result.error._tag);
+};
+
 export const isOpenError = (v: TerminalInfo | TerminalOpenError): v is TerminalOpenError =>
   "_tag" in v && v._tag === "TerminalOpenError";
 

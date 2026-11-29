@@ -10,7 +10,7 @@ import {
 import type { DockviewApi, IDockviewPanel, SerializedDockview } from "dockview-react";
 import { Cause, Effect } from "effect";
 import { call, causeTag, isTransportError, onConnected } from "@/data/connection";
-import { listTerminalIds } from "@/terminal/terminal-client";
+import { closeUnheldTerminals, listTerminalIds } from "@/terminal/terminal-client";
 import {
   ACCOUNT_TERMINAL_COMPONENT,
   BOARD_COMPONENT,
@@ -271,6 +271,21 @@ export const restoreLayoutDetailed = async (
     return UNSAVED("restored");
   }
   return { outcome: "restored", persistedBody: layoutBody(api) };
+};
+
+/**
+ * `restoreLayoutDetailed`, then (when the dock reflects what the server holds) the sweep of PTYs
+ * this new renderer holds nothing of. A failed read is skipped: its dock panels were never restored,
+ * so their terminals cannot be told from orphans.
+ */
+export const restoreLayoutAndSweep = async (
+  api: DockviewApi,
+  workspace: Workspace,
+): Promise<RestoreResult> => {
+  const result = await restoreLayoutDetailed(api, workspace);
+  // Not awaited: the restore's outcome (and autosave) never waits on the sweep.
+  if (result.outcome !== "failed") void closeUnheldTerminals();
+  return result;
 };
 
 export const restoreLayout = async (
