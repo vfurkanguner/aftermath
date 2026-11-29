@@ -36,3 +36,16 @@
   overflow-y: hidden;
   scrollbar-width: none;
 }
+
+/*
+ * A focused tab: dockview sets `outline: none` on `.dv-tab` and marks focus only with a 1 px
+ * `::after` in the divider colour, too faint to see (audit pass 2, focus-invisible on the active
+ * tab). Keyboard focus draws the app's own ring on the tab instead.
+ */
+.dockview-theme-aftermath .dv-tab:focus-visible {
+  outline: 2px solid var(--text-muted);
+  outline-offset: -2px;
+}
+.dockview-theme-aftermath .dv-tab:focus-visible::after {
+  outline: none !important;
+}
