@@ -99,7 +99,7 @@ export function ChatArea({
               threadId={threadId}
               agentLabel={agents.find((a) => a.id === agentId)?.label ?? "The agent"}
               visible={visible}
-              empty={thread?.usage === undefined ? <ThreadEmpty branch={thread?.worktree?.branch ?? null} /> : null}
+              empty={thread?.lastSeq === 0 ? <ThreadEmpty branch={thread?.worktree?.branch ?? null} /> : null}
             />
           </ConversationContent>
           <ConversationScrollButton />
