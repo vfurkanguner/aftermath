@@ -1,5 +1,6 @@
 import { DEFAULT_PERMISSION_MODE, type DockPanelParams } from "@aftermath/contracts";
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import { ThreadEmpty } from "./thread-empty";
 import {
   Conversation,
@@ -30,6 +31,8 @@ export function ChatArea({
 }) {
   const agents = useAgents();
   const [draft, setDraft] = useState<DraftValues | null>(null);
+  // Where the turn rail is drawn: a slot just BEFORE the conversation's log (see below).
+  const [railSlot, setRailSlot] = useState<HTMLDivElement | null>(null);
   const threadId = params.kind === "thread" ? params.threadId : null;
   // Per-record selectors: a workspace emit that changes neither re-renders nothing here.
   const thread = useThreadMeta(threadId);
@@ -87,10 +90,15 @@ export function ChatArea({
       ) : (
         // A thread opened with its history already in hand (a kept view) starts at the bottom at
         // once: a smooth start would animate through every turn above it.
+        // The rail is portalled into a slot before the log: first in DOM order, so a forward Tab
+        // reaches it before any turn's controls (P10-R18), while the log's first child stays its
+        // scroller (earlier phases read the scroller as `[role="log"] > :first-child`). A portal
+        // keeps the rail inside Conversation's React context (it scrolls through it); it is
+        // absolutely positioned against the wrapper, which is the log's own box.
+        <div className="relative flex w-full min-h-0 flex-1 flex-col">
+        <div ref={setRailSlot} className="contents" />
         <Conversation className="w-full min-h-0 flex-1" initial="instant">
-          {/* First in DOM order, so a forward Tab reaches the rail before any turn's controls (P10-R18);
-              it is absolutely positioned, so its place on screen is unchanged. */}
-          <TurnRail threadId={threadId} visible={visible} />
+          {railSlot !== null ? createPortal(<TurnRail threadId={threadId} visible={visible} />, railSlot) : null}
           <ConversationContent
             scrollClassName={TURN_SCROLL_CLASS}
             className="mx-auto w-full max-w-[768px] gap-8 px-6 @max-[480px]/panel:px-3"
@@ -104,6 +112,7 @@ export function ChatArea({
           </ConversationContent>
           <ConversationScrollButton />
         </Conversation>
+        </div>
       )}
       <Composer
         agents={agents}
