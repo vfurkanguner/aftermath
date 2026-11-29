@@ -73,14 +73,14 @@ export function NewCard({
         data-testid="new-card"
         aria-label={`New card in ${label}`}
         onClick={() => setEditing(true)}
-        className="flex size-6 items-center justify-center rounded text-text-muted hover:bg-surface-2 hover:text-text"
+        className="ml-auto flex size-6 items-center justify-center rounded text-text-muted hover:bg-surface-2 hover:text-text"
       >
         <Plus className="size-4" aria-hidden="true" />
       </button>
     );
   }
   return (
-    <div className="absolute inset-x-2 top-full z-10 mt-1">
+    <div className="-mx-1 basis-full pb-2">
       <input
         data-testid="new-card-input"
         aria-label={`New card title in ${label}`}

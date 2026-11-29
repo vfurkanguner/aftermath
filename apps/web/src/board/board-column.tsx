@@ -47,18 +47,18 @@ export const BoardColumn = memo(function BoardColumn({
       aria-labelledby={headingId}
       className="board-column flex max-h-full min-h-0 flex-1 flex-col rounded-xl bg-sidebar"
     >
-      <header data-testid="board-column-header" className="board-column-header relative z-10 flex h-10 shrink-0 items-center gap-2 px-3">
-        <h3 id={headingId} className="text-[12px] font-medium text-text">
+      {/* The label row is 40 px; an open new-card form wraps onto its own line below it, in flow, so
+          it pushes the cards down instead of covering them (audit m09, axe target-size). */}
+      <header data-testid="board-column-header" className="board-column-header relative z-10 flex shrink-0 flex-wrap items-center gap-x-2 px-3">
+        <h3 id={headingId} className="text-[12px] leading-10 font-medium text-text">
           {label}
         </h3>
-        <span data-testid="board-column-count" className="text-[12px] text-text-muted tabular-nums">
+        <span data-testid="board-column-count" className="text-[12px] leading-10 text-text-muted tabular-nums">
           {ids.length}
         </span>
-        <div className="ml-auto">
-          {column === "backlog" || column === "todo" ? (
-            <NewCard projectId={projectId} column={column} label={label} />
-          ) : null}
-        </div>
+        {column === "backlog" || column === "todo" ? (
+          <NewCard projectId={projectId} column={column} label={label} />
+        ) : null}
       </header>
       <div
         ref={ref}
