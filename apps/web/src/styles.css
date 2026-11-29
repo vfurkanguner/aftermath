@@ -366,8 +366,11 @@
   :root .dockview-theme-aftermath .dv-groupview > .dv-content-container > * {
     animation: none;
   }
+  /* `.dv-scrollbar`: dockview's own tab-strip scrollbar fades its colour in its stylesheet. */
   :root .am-collapse,
-  :root .board-card {
+  :root .board-card,
+  :root .dv-scrollbar,
+  :root .dv-scrollbar.dv-scrollbar-horizontal {
     transition: none;
   }
   :root .board-card:hover:not([data-drag-source="true"]) {
