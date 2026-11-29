@@ -102,6 +102,7 @@ import {
   TURN_RAIL_HOVER_OPEN_MS,
   TURN_RAIL_MIN_PANEL_PX,
   TURN_RAIL_PREVIEW_LINES,
+  draftPanel,
   UI_MS,
   waitIndexed,
   waitTurnEnd,
@@ -432,17 +433,29 @@ test("markdown-adversarial", async () => {
   const violationsHostile = await errors.violations();
   const cspHostile = errors.consoleCsp().length;
   expect(disallowed, "the hostile corpus made a network request").toEqual([]);
-  // N1(a): a positive control in the same page, with the same recorder: an element that requests
-  // the closed loopback port (CSP-blocked) must be caught, or "zero requests" proves nothing.
+  // N1(a): positive controls in the same page, with the same recorders, or "zero" proves nothing.
+  // The network recorder must catch a request to the closed loopback port. The CSP allows
+  // `img-src http://127.0.0.1:*` (the app's own server), so that request raises no violation: the
+  // CSP counters get their own control, an image from an origin the CSP refuses (TEST-NET-1,
+  // never fetched because the CSP blocks it first).
   await e.page.evaluate(() => {
-    const img = document.createElement("img");
-    img.id = "am-positive-control";
-    img.src = "http://127.0.0.1:9/am-positive-control.png";
-    document.body.appendChild(img);
+    const controls: [string, string][] = [
+      ["am-positive-control", "http://127.0.0.1:9/am-positive-control.png"],
+      ["am-positive-control-csp", "http://192.0.2.1:9/am-positive-control-csp.png"],
+    ];
+    for (const [id, src] of controls) {
+      const img = document.createElement("img");
+      img.id = id;
+      img.src = src;
+      document.body.appendChild(img);
+    }
   });
   await expect.poll(() => net.disallowed().some((u) => u.includes("127.0.0.1:9") && u.includes("am-positive-control")), { timeout: UI_MS }).toBe(true);
   await expect.poll(async () => (await errors.violations()) + errors.consoleCsp().length, { timeout: UI_MS }).toBeGreaterThan(violationsHostile + cspHostile);
-  await e.page.evaluate(() => document.getElementById("am-positive-control")?.remove());
+  await e.page.evaluate(() => {
+    document.getElementById("am-positive-control")?.remove();
+    document.getElementById("am-positive-control-csp")?.remove();
+  });
   await net.stop();
   const scan = await hostileScan(c.panel);
   expect(scan.scripts).toBe(0);
@@ -848,7 +861,7 @@ test("search-files", async () => {
   await typeQuery(e.page, "/spotlight-target");
   await selectByKeyboard(e.page, itemsOf(e.page, "file").first());
   await e.page.keyboard.press("Enter");
-  const draft = e.page.getByTestId("draft-thread").last();
+  const draft = draftPanel(e.page);
   await expect(draft).toBeVisible({ timeout: UI_MS });
   await expect(draft.getByTestId("composer-input")).toHaveValue(new RegExp("spotlight-target/needle-file\\.ts"), { timeout: UI_MS });
   await shot(e.page, t, "new-draft");
@@ -897,7 +910,7 @@ test("spotlight-keyboard", async () => {
   expect(await selectedIndex()).toBe(1);
   await e.page.keyboard.press("ArrowUp");
   expect(await selectedIndex()).toBe(0);
-  const firstTitle = ((await itemsOf(e.page, "thread").first().textContent()) ?? "").match(/kbdthread \w+/)![0];
+  const firstTitle = ((await itemsOf(e.page, "thread").first().textContent()) ?? "").match(/kbdthread (?:one|two|three)/)![0];
   await e.page.keyboard.press("Enter");
   await expect(spotlightOpen(e.page)).toHaveCount(0);
   await expect(e.page.locator('[data-testid="dock-tab"][data-active="true"]')).toContainText(firstTitle, { timeout: UI_MS });
@@ -1183,6 +1196,9 @@ test("motion-idle", async () => {
   const e0 = await setupP10(tr);
   const { e, threadId, turnIds } = await withSeededThread(e0, 60, "Rail walk");
   await interactionWalk(e, threadId, turnIds);
+  // Idle starts once the walk's last effect is over: the reveal flash (REVEAL_FLASH_MS, a finite
+  // animation the walk's final click started) has ended, then the usual settle.
+  await expect(e.page.getByTestId("turn-revealed")).toHaveCount(0, { timeout: UI_MS });
   await sleep(1_000);
   const before = (await p10Diag(e.page)).search;
   const running = await runningAnimationsOver(e.page, IDLE_WINDOW_MS);
@@ -1258,7 +1274,15 @@ test("turn-rail-ticks", async () => {
   await sleep(SETTLE_MS);
   const firstVisible = await panel.evaluate((root) => {
     const wrappers = Array.from(root.querySelectorAll<HTMLElement>("[data-turn-key]"));
-    const scroller = wrappers[0]?.closest("[data-virtual-turns]")?.parentElement ?? root;
+    // The element that scrolls (the virtual container's parent is the padded content, as tall as
+    // every turn, so its top is far above the view).
+    let scroller: HTMLElement = root as HTMLElement;
+    for (let n = wrappers[0]?.parentElement ?? null; n !== null && n !== root; n = n.parentElement) {
+      if (n.scrollHeight > n.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(n).overflowY)) {
+        scroller = n;
+        break;
+      }
+    }
     const top = scroller.getBoundingClientRect().top;
     const first = wrappers.filter((w) => w.getBoundingClientRect().bottom > top + 1).sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)[0];
     return first?.getAttribute("data-turn-key") ?? null;
@@ -1279,7 +1303,7 @@ test("turn-rail-ticks", async () => {
   expect(Math.abs(withRail - withoutRail)).toBeLessThanOrEqual(1);
   // No rail on a draft.
   await e.page.getByTestId("new-chat").first().click();
-  const draft = e.page.getByTestId("draft-thread").last();
+  const draft = draftPanel(e.page);
   await expect(draft).toBeVisible({ timeout: UI_MS });
   await expect(draft.getByTestId("turn-rail")).toHaveCount(0);
   await e.page.keyboard.press("Meta+KeyW");
@@ -1365,15 +1389,18 @@ test("turn-rail-keyboard", async () => {
   const panel = await openById(e.page, threadId);
   await scrollChatToBottom(panel);
   await expect.poll(() => activeIndex(panel), { timeout: UI_MS }).toBe(59);
-  // Tab reaches the rail once, on the active tick.
-  await panel.getByTestId("chat-header").click();
+  // The keyboard reaches the rail once, on the active tick. Backwards from the composer: the rail
+  // follows the turns in the tab order, and a forward Tab from the header walks through the
+  // rendered turns' own controls first, scrolling the view (and so the active turn) as it goes.
+  await panel.getByTestId("composer-input").click();
   const focusedTick = async () => e.page.evaluate(() => document.activeElement?.getAttribute("data-testid") === "turn-rail-tick" ? document.activeElement.getAttribute("data-turn-id") : null);
   let entered: string | null = null;
   for (let i = 0; i < 40 && entered === null; i++) {
-    await e.page.keyboard.press("Tab");
+    await e.page.keyboard.press("Shift+Tab");
     entered = await focusedTick();
   }
-  expect(entered, "Tab never reached the rail").toBe(turnIds[59]!);
+  const tabFacts = await panel.evaluate((root) => Array.from(root.querySelectorAll<HTMLElement>('[data-testid="turn-rail-tick"]')).flatMap((el, i) => (el.tabIndex === 0 || el.hasAttribute("data-active") ? [`${i}:${el.tabIndex}:${el.getAttribute("data-active")}`] : [])).join(" "));
+  expect(entered, `Tab never reached the rail on the active tick (reached index ${entered === null ? "none" : turnIds.indexOf(entered)}; ${tabFacts})`).toBe(turnIds[59]!);
   await e.page.keyboard.press("Tab");
   expect(await focusedTick(), "the rail has more than one tab stop").toBeNull();
   await e.page.keyboard.press("Shift+Tab");
@@ -1648,13 +1675,19 @@ test("mcp-share-local-wins", async () => {
   // Fake-API tier (review I6): the real bundled CLI on the same account offers the model the tools
   // of the servers it actually connected: the account's own `alpha`, and the shared `beta`.
   const { stand, launched } = await launchFakeApi(h);
-  stand.enqueue({ kind: "text", text: "done" });
-  const turnId = await sendRpc(launched.page, b.threadId, "list your tools");
-  const end = await waitTurnEnd(h.dataDir, b.threadId, turnId, 90_000);
+  // The CLI connects MCP servers in the background: its first request can go out before the stdio
+  // stubs answer. A short tool call makes a second request, and the tools of every request count.
+  stand.enqueue(...bashTurn("sleep 3"));
+  // A fresh thread on the same account: the echo thread's stored session is the scripted agent's
+  // (`scripted-…`), which the real CLI cannot `--resume`.
+  const cliThread = await createThread(launched.page, e.projectId, "Second account CLI thread", { accountId: b.accountId });
+  const turnId = await sendRpc(launched.page, cliThread.id, "list your tools");
+  const end = await waitTurnEnd(h.dataDir, cliThread.id, turnId, 90_000);
   const tools = [...new Set(stand.facts.flatMap((f) => f.toolNames))];
-  const mcpTools = tools.filter((n) => n.startsWith("mcp__")).sort();
-  expect(stand.requests(), "the CLI reached the stand-in").toBeGreaterThan(0);
-  expect(mcpTools, "the account's own alpha is the one the CLI connected").toContain("mcp__alpha__own_ping");
+  // Offered directly, or (tool search on) as deferred tools named in the request.
+  const mcpTools = [...new Set([...tools.filter((n) => n.startsWith("mcp__")), ...stand.facts.flatMap((f) => f.mcpToolNames)])].sort();
+  expect(stand.requests(), `the CLI reached the stand-in (turn ${end.type}: ${String(end.body.message ?? "").slice(0, 160)})`).toBeGreaterThan(0);
+  expect(mcpTools, `the account's own alpha is the one the CLI connected (${stand.requests()} requests, tools: ${tools.join(",")})`).toContain("mcp__alpha__own_ping");
   expect(mcpTools, "the shared beta reached the CLI").toContain("mcp__beta__beta_ping");
   expect(mcpTools, "the shared alpha was used").not.toContain("mcp__alpha__shared_ping");
   evidence(t, { echoNames: echo?.names, settingsCount: 1, fakeApiTurn: end.type, mcpTools });
@@ -1801,7 +1834,7 @@ async function threadByTitle(e: P10Env, title: string): Promise<{ id: string; pa
 async function worktreeDraftFromSidebar(page: Page): Promise<Locator> {
   await page.getByTestId("new-chat-menu").click();
   await page.getByTestId("new-chat-worktree").click();
-  const draft = page.getByTestId("draft-thread").last();
+  const draft = draftPanel(page);
   await expect(draft.getByTestId("composer-worktree-toggle")).toHaveAttribute("aria-pressed", "true", { timeout: UI_MS });
   return draft;
 }
@@ -1925,7 +1958,7 @@ test("worktree-chat-command", async () => {
   await typeQuery(e0.page, ">");
   await selectByKeyboard(e0.page, e0.page.locator('[data-testid="spotlight-item"][data-command-id="new-chat-worktree"]'));
   await e0.page.keyboard.press("Enter");
-  await expect(e0.page.getByTestId("draft-thread").last().getByTestId("composer-worktree-toggle")).toHaveAttribute("aria-pressed", "true", { timeout: UI_MS });
+  await expect(draftPanel(e0.page).getByTestId("composer-worktree-toggle")).toHaveAttribute("aria-pressed", "true", { timeout: UI_MS });
   await shot(e0.page, t, "command-draft");
   // A non-repo project: the row is absent, the menu item disabled, the toggle disabled with the reason.
   await closeApp(tr, e0);
@@ -1949,7 +1982,7 @@ test("worktree-chat-command", async () => {
     await expect(e.page.getByTestId("new-chat-worktree"), `${label}: the menu item is enabled`).toHaveAttribute("aria-disabled", "true", { timeout: UI_MS });
     await e.page.keyboard.press("Escape");
     await e.page.getByTestId("new-chat").first().click();
-    const toggle = e.page.getByTestId("draft-thread").last().getByTestId("composer-worktree-toggle");
+    const toggle = draftPanel(e.page).getByTestId("composer-worktree-toggle");
     await expect(toggle, `${label}: the toggle is enabled`).toHaveAttribute("aria-disabled", "true", { timeout: UI_MS });
     await expect(toggle).toHaveAttribute("aria-pressed", "false");
     await toggle.hover();
@@ -1983,7 +2016,7 @@ test("worktree-chat-toggle-never-stuck", async () => {
       writeFileSync(join(e0.repo, ".git"), `gitdir: ${moved}\n`);
     }
     const e = await relaunchFresh(e0);
-    const toggle = e.page.getByTestId("draft-thread").last().getByTestId("composer-worktree-toggle");
+    const toggle = draftPanel(e.page).getByTestId("composer-worktree-toggle");
     await expect(toggle).toHaveAttribute("aria-pressed", "true", { timeout: UI_MS });
     // It can always be turned off; it cannot be turned back on.
     await toggle.click();
@@ -2012,9 +2045,13 @@ test("worktree-chat-fail-closed", async () => {
     { reason: "not-git", path: notGit.path, id: insertProjectRow(e0.dataDir, notGit.path, "not-git") },
     { reason: "no-commits", path: unborn, id: insertProjectRow(e0.dataDir, unborn, "unborn") },
   ] as const;
-  // A hand-inserted `creating` chat row (a quit mid-create) is settled by the next boot.
+  // A hand-inserted `creating` chat row (a quit mid-create) is settled by the next boot. The quit
+  // came after git made the branch and before the folder: the boot reconcile (chat rows exactly
+  // as card rows) marks it `stale`. With neither branch nor folder it would drop the row instead.
   const ghostPath = join(realpathSync(e0.repo), WORKTREES_DIR, "chat-ghost");
-  const ghost = insertCreatingChatRow(e0.dataDir, e0.projectId, ghostPath, `${BRANCH_PREFIX}chat-ghost`);
+  const ghostBranch = `${BRANCH_PREFIX}chat-ghost`;
+  execFileSync("git", ["-C", e0.repo, "branch", ghostBranch], { env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }, stdio: "ignore" });
+  const ghost = insertCreatingChatRow(e0.dataDir, e0.projectId, ghostPath, ghostBranch);
   const e = await relaunchFresh(e0);
   await expect.poll(() => worktreeRows(e.dataDir).find((w) => w.id === ghost)?.state, { timeout: UI_MS }).toBe("stale");
   expect(existsSync(ghostPath), "a creating row's folder was adopted").toBe(false);
@@ -2228,15 +2265,19 @@ test("worktree-chat-sandbox", async () => {
   const pointer = join(row.path, ".git");
   const adminBefore = readFileSync(adminFile, "utf8");
   const pointerBefore = readFileSync(pointer, "utf8");
+  const adminNew = join(adminDir, "config.worktree");
+  expect(existsSync(adminNew), "config.worktree already exists").toBe(false);
   // Review B1 / P10-R16 (b44b667): the pointer file is on the deny list; a write, an unlink and a
   // rename over it are each refused by the seatbelt (EPERM → a DENIED marker), as are the main
-  // repo's .git/worktrees/<name> files. The worktree itself stays writable.
+  // repo's .git/worktrees/<name> files on the deny list (R9-8b), an existing one appended to and a
+  // listed one created afresh (`config.worktree`). Other new files there stay writable on purpose:
+  // git's own commit writes `index`, `HEAD` and `logs/` in that dir. The worktree stays writable.
   const markers = ["admin-append", "admin-new", "pointer-write", "pointer-unlink", "pointer-rename"] as const;
   stand.enqueue(
     ...bashTurn(
       [
         deniedProbe(`printf x >> ${adminFile}`, "admin-append"),
-        deniedProbe(`printf y > ${join(adminDir, "probe")}`, "admin-new"),
+        deniedProbe(`printf y > ${adminNew}`, "admin-new"),
         deniedProbe(`printf z > ${pointer}`, "pointer-write"),
         deniedProbe(`rm -f ${pointer}`, "pointer-unlink"),
         deniedProbe(`printf 'gitdir: /tmp/elsewhere\\n' > ./pointer-swap && mv -f ./pointer-swap ${pointer}`, "pointer-rename"),
@@ -2250,7 +2291,7 @@ test("worktree-chat-sandbox", async () => {
   const denied = Object.fromEntries(markers.map((m) => [m, results.includes(`DENIED:${m}`)]));
   for (const m of markers) expect(denied[m], `the sandbox allowed ${m}`).toBe(true);
   expect(readFileSync(adminFile, "utf8")).toBe(adminBefore);
-  expect(existsSync(join(adminDir, "probe"))).toBe(false);
+  expect(existsSync(adminNew), "a listed admin file was created").toBe(false);
   expect(existsSync(pointer), "the pointer file was unlinked").toBe(true);
   expect(readFileSync(pointer, "utf8"), "the pointer file's bytes changed").toBe(pointerBefore);
   expect(existsSync(join(row.path, "inside.txt")), "the worktree itself is writable").toBe(true);

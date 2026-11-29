@@ -66,6 +66,7 @@ import {
   TURN_RAIL_ROUNDS,
   TURN_RAIL_SCROLL_DROPPED_FRAME_PCT,
   TURN_RAIL_SCROLL_TICK_RENDERS,
+  draftPanel,
   UI_MS,
   waitIndexed,
   waitTurnEnd,
@@ -710,7 +711,7 @@ test("perf-worktree-chat", async () => {
     await row.click();
     await launched.page.getByTestId("new-chat-menu").click();
     await launched.page.getByTestId("new-chat-worktree").click();
-    const draft = launched.page.getByTestId("draft-thread").last();
+    const draft = draftPanel(launched.page);
     await expect(draft.getByTestId("composer-worktree-toggle")).toHaveAttribute("aria-pressed", "true", { timeout: UI_MS });
     const title = `quiet perf worktree ${r} ${uid()}`;
     await draft.getByTestId("composer-input").fill(title);

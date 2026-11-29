@@ -319,6 +319,14 @@ export async function rpcTurn(page: Page, dataDir: string, threadId: string, tex
 /** The assistant messages of a panel, in order. */
 export const assistantMessages = (panel: Locator): Locator => panel.getByTestId("message-assistant");
 
+/**
+ * The visible draft's panel, newest last. `draft-thread` is only the draft's heading; the composer
+ * is its sibling inside the same `chat-panel`, so composer controls are found from the panel. A
+ * draft in a background tab stays mounted but hidden, hence the visibility filter.
+ */
+export const draftPanel = (page: Page): Locator =>
+  page.locator('[data-testid="chat-panel"]').filter({ has: page.getByTestId("draft-thread"), visible: true }).last();
+
 
 /** True when the element's box intersects the viewport of its panel. */
 export async function inPanelViewport(panel: Locator, target: Locator): Promise<boolean> {

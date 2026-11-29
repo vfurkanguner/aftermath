@@ -7,7 +7,7 @@ import { expect, type ElectronApplication, type Locator, type Page } from "@play
 import { card, cardDetail, dragCard, readyBoard, rpcMove } from "./board";
 import { SECOND_ACCOUNT, type DemoSeed } from "./demo-seed";
 import { rawRpc } from "./observe";
-import { collectPageErrors, createThread, sendRpc, sleep, startAnimationRecorder, stopAnimationRecorder, UI_MS, waitTurnEnd, type PageErrors } from "./phase10";
+import { collectPageErrors, createThread, draftPanel, sendRpc, sleep, startAnimationRecorder, stopAnimationRecorder, UI_MS, waitTurnEnd, type PageErrors } from "./phase10";
 import { openSpotlight, typeQuery } from "./spotlight";
 import { hoverTick, tickOf } from "./turn-rail";
 import { createWorktreeChatRpc, worktreeOfThread } from "./worktree-chat";
@@ -171,12 +171,12 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
     name: "composer-draft",
     reach: async ({ page }) => {
       await page.getByTestId("new-chat").first().click();
-      const draft = page.getByTestId("draft-thread").last();
+      const draft = draftPanel(page);
       await expect(draft).toBeVisible({ timeout: UI_MS });
       await draft.getByTestId("composer-input").fill("A draft message that is not sent yet, long enough to wrap onto a second line in a compact window.");
     },
     leave: async ({ page }) => {
-      await page.getByTestId("draft-thread").last().getByTestId("composer-input").fill("");
+      await draftPanel(page).getByTestId("composer-input").fill("");
       await page.keyboard.press("Meta+KeyW");
     },
   },

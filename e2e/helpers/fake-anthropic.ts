@@ -46,6 +46,9 @@ export const bashTurn = (command: string, closing = "done"): ScriptedReply[] => 
   { kind: "text", text: closing },
 ];
 
+/** An MCP tool's model-facing name: `mcp__<server>__<tool>`. */
+const MCP_TOOL_NAME = /mcp__[A-Za-z0-9_-]+?__[A-Za-z0-9_-]+/g;
+
 export type RequestFacts = {
   path: string;
   /** `x-api-key` equals the key the test expects (the fake one). */
@@ -56,6 +59,11 @@ export type RequestFacts = {
   toolResults: number;
   /** The names of the tools the request offered the model (phase 10: shared MCP tools show here). */
   toolNames: string[];
+  /**
+   * Every `mcp__<server>__<tool>` name anywhere in the request. With tool search on, the CLI
+   * offers MCP tools as deferred ones (`ToolSearch`), listed by name in its prompt, not in `tools`.
+   */
+  mcpToolNames: string[];
   at: number;
 };
 
@@ -203,6 +211,7 @@ export async function startFakeAnthropic(expectedKey: string): Promise<FakeAnthr
       stream: body.stream === true,
       toolResults: results.length,
       toolNames: Array.isArray(body.tools) ? body.tools.flatMap((tool) => (typeof tool?.name === "string" ? [tool.name] : [])) : [],
+      mcpToolNames: [...new Set(raw.match(MCP_TOOL_NAME) ?? [])].sort(),
       at: Date.now(),
     };
     facts.push(fact);
