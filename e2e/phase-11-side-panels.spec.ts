@@ -747,7 +747,9 @@ test("side-tabs-rekey-while-closed", async () => {
 test("side-tabs-draft-closed-unsent", async () => {
   const t = "side-tabs-draft-closed-unsent";
   const e = await setupP10(tr);
-  const { a } = await twoChats(e);
+  // One chat only: with a second one open, dockview itself may activate that chat when the draft closes.
+  await setWindowSize(e.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
+  const a = await threadOf(e.page, e.projectId, "chat-a");
   await openThreadPanel(e.page, a);
   await openColumn(e.page);
   await e.page.getByTestId("side-new-tab").click();
