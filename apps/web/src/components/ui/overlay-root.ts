@@ -6,21 +6,13 @@
 export const OVERLAY_ROOT_ID = "overlay-root";
 
 /**
- * While a modal dialog hides the app (`aria-hidden` on an ancestor of the root, set by the
- * dialog) this is `undefined` (Radix then portals to `document.body`, after the dialog's own
- * portal), so a menu or select opened from a dialog paints above it and is not aria-hidden with
- * the rest of `<main>`. The dialog's content is no container: its `translate` makes it the
- * containing block of a fixed popper.
- *
- * The test is the root's own hidden state, not "some element says role=dialog, data-state=open":
- * that selector also matched a dialog that no longer hides the app (one still closing after the
- * audit's Escape, right before the New-chat menu opened), which sent the menu to `document.body`,
- * outside every landmark (audit pass 2: axe region, 2 of 4 runs).
+ * Inside an open modal dialog this is `undefined` (Radix then portals to `document.body`, after
+ * the dialog's own portal), so a menu or select opened from a dialog paints above it and is not
+ * aria-hidden with the rest of `<main>`. The dialog's content is no container: its
+ * `translate` makes it the containing block of a fixed popper.
  */
 export const overlayRoot = (): HTMLElement | undefined => {
   if (typeof document === "undefined") return undefined;
-  const root = document.getElementById(OVERLAY_ROOT_ID);
-  if (root === null) return undefined;
-  if (root.closest('[aria-hidden="true"]') !== null) return undefined;
-  return root;
+  if (document.querySelector('[role="dialog"][data-state="open"]') !== null) return undefined;
+  return document.getElementById(OVERLAY_ROOT_ID) ?? undefined;
 };
