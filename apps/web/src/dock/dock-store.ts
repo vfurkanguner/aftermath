@@ -238,7 +238,11 @@ const dropClosedDraft = (panel: IDockviewPanel): void => {
   dropSideTabs(key);
   recentChats = recentChats.filter((c) => c.key !== key);
   // The column falls back to the chat that was active before (open still or not), else nothing.
-  if (activeChat?.key === key) activeChat = recentChats[0] ?? null;
+  if (activeChat?.key === key) {
+    activeChat = recentChats[0] ?? null;
+    // `refresh` compares against the value just assigned and would see no change: tell the column.
+    for (const l of listeners) l();
+  }
 };
 
 /** The restore's prune closes `panel`: its PTY is dead already, so no `CloseTerminal`. */
