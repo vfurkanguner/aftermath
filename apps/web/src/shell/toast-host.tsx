@@ -1,9 +1,15 @@
 import { dismissToast, undoStartToast, useToasts } from "@/board/toast-store";
 import { cn } from "@/lib/utils";
 
+/** The sidebar is 260 px wide (sidebar.tsx): 8 px in from its left edge, 244 px wide, above its 57 px footer. */
+export const TOAST_COLUMN_CLASS = "fixed bottom-16 left-2 z-50 flex w-[244px] flex-col items-stretch gap-2";
+
 /**
- * The board's toasts, bottom-center above the dock: a start toast per run started from this
- * window (with Undo and its countdown) and short notices. Mounted once, in the shell root.
+ * The board's toasts: a start toast per run started from this window (with Undo and its
+ * countdown) and short notices. Mounted once, in the shell root. They stack in the sidebar's
+ * column, above its footer: no board card is ever drawn there, so a toast covers none (the
+ * audit's m08; bottom-center covered the chips of the cards under it). The host owns the place;
+ * the board has no say in it.
  */
 export function ToastHost() {
   const { shown, hidden } = useToasts();
@@ -12,7 +18,7 @@ export function ToastHost() {
       data-testid="toast-host"
       role="status"
       aria-live="polite"
-      className="pointer-events-none fixed inset-x-0 bottom-4 z-50 flex flex-col items-center gap-2"
+      className={cn(TOAST_COLUMN_CLASS, "pointer-events-none")}
     >
       {shown.map((toast) =>
         toast.kind === "start" ? (
@@ -23,7 +29,7 @@ export function ToastHost() {
             data-phase={toast.phase}
             className="pointer-events-auto flex items-center gap-3 rounded-lg border border-border bg-surface-2 px-3 py-2 text-[13px] text-text shadow-lg"
           >
-            <span data-testid="start-toast-text" className="max-w-[360px] truncate">
+            <span data-testid="start-toast-text" title={toast.text} className="line-clamp-2 min-w-0 flex-1 break-words">
               {toast.text}
             </span>
             {toast.undoable && (toast.phase === "pending" || toast.phase === "undoing" || toast.phase === "failed") ? (
@@ -52,14 +58,14 @@ export function ToastHost() {
             data-testid="board-notice"
             title="Dismiss"
             onClick={() => dismissToast(toast.id)}
-            className="pointer-events-auto rounded-lg border border-border bg-surface-2 px-3 py-2 text-[13px] text-text shadow-lg"
+            className="pointer-events-auto rounded-lg border border-border bg-surface-2 px-3 py-2 text-left text-[13px] text-text shadow-lg"
           >
             {toast.text}
           </button>
         ),
       )}
       {hidden > 0 ? (
-        <span data-testid="toast-more" className="rounded-full bg-surface-2 px-2 py-0.5 text-[11px] text-text-muted">
+        <span data-testid="toast-more" className="self-start rounded-full bg-surface-2 px-2 py-0.5 text-[11px] text-text-muted">
           {`+${hidden}`}
         </span>
       ) : null}

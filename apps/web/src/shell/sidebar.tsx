@@ -193,7 +193,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
             <SquarePenIcon className="size-4" />
             New chat
           </Button>
-          <DropdownMenu>
+          <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>
               <Button
                 data-testid="new-chat-menu"
@@ -262,12 +262,21 @@ export function Sidebar({ app }: { app: AppInfoState }) {
           </div>
         ) : null}
         {projects.length === 0 ? (
-          <div
-            data-testid="projects-empty"
-            className="mt-3 flex items-center gap-2 text-sm text-text-muted"
-          >
-            <FolderIcon className="size-4" />
-            No projects yet
+          <div data-testid="projects-empty" className="no-drag mt-3 flex flex-col items-start gap-2">
+            <div className="flex items-center gap-2 text-sm text-text-muted">
+              <FolderIcon className="size-4" />
+              No projects yet
+            </div>
+            {/* The empty state says what to do next (manual finding m01): the same action as the + above. */}
+            <Button
+              data-testid="projects-empty-add"
+              variant="secondary"
+              onClick={() => void addProjectAndOpen()}
+              className="h-8 gap-2 px-3 text-[13px]"
+            >
+              <PlusIcon className="size-4" />
+              Add a project
+            </Button>
           </div>
         ) : (
           <div className="no-drag mt-2 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto">
