@@ -159,10 +159,13 @@ function WorktreeToggle({
           data-testid="composer-worktree-toggle"
           aria-pressed={on}
           aria-disabled={disabled}
-          // Like the model picker, a very narrow panel drops it (the New-chat menu and ⌘K still
-          // start a worktree chat); a narrow one keeps only its icon (phase 4's four-chats-narrow).
+          // Like the model picker, a very narrow panel drops it while it is off (the New-chat menu
+          // and ⌘K still start a worktree chat); while on it always shows, so the next send never
+          // makes a worktree chat unannounced (review M5). A narrow panel keeps only its icon
+          // (phase 4's four-chats-narrow).
           className={cn(
-            "shrink-0 gap-1 @max-[360px]/panel:hidden",
+            "shrink-0 gap-1",
+            !on && "@max-[360px]/panel:hidden",
             on && "bg-surface-2 text-text",
             disabled && "cursor-not-allowed opacity-50",
           )}
