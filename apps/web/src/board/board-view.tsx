@@ -301,11 +301,14 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
   const [drawerCardId, setDrawerCardId] = useState<string | null>(null);
   // The Spotlight's "open this card" (phase 10): taken once, by nonce, when it names this board.
   const drawerRequest = useCardDrawerRequest(projectId);
+  // Taken once the board's snapshot is ready; a card the snapshot no longer holds (deleted while
+  // the Spotlight showed its hit) opens nothing.
+  const boardReady = meta.state === "ready";
   useEffect(() => {
-    if (drawerRequest === null) return;
-    setDrawerCardId(drawerRequest.cardId);
+    if (drawerRequest === null || !boardReady) return;
+    if (getBoardCard(projectId, drawerRequest.cardId) !== undefined) setDrawerCardId(drawerRequest.cardId);
     clearCardDrawerRequest(projectId, drawerRequest.nonce);
-  }, [drawerRequest, projectId]);
+  }, [drawerRequest, projectId, boardReady]);
   const [confirm, setConfirm] = useState<PendingConfirm | null>(null);
   const drag = useRef<DragState | null>(null);
   const lastDragEnd = useRef(-Infinity);
