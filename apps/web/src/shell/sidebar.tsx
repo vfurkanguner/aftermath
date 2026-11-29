@@ -38,6 +38,11 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { cn } from "@/lib/utils";
 import { useToasts } from "@/board/toast-store";
 import { TOAST_RESERVE_CLASS } from "./toast-layout";
+import { SIDEBAR_ID } from "@/side/ids";
+import { useSideLayout } from "@/side/side-layout-store";
+
+/** The open sidebar's width: the CSS variable the content is laid out with. */
+const SIDEBAR_OPEN_WIDTH = "var(--sidebar-width)";
 
 const STATUS_DOT: Record<AppInfoState["status"], string> = {
   connected: "bg-ok",
@@ -176,6 +181,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
   const workspace = useWorkspace();
   const dock = useDockState();
   const error = useSidebarError();
+  const { leftOpen } = useSideLayout();
   const projects = workspace?.projects ?? [];
   /** A draft in the active (else first) project; `worktree` opens it with the toggle on (T12). */
   const newChat = (worktree: boolean) => {
@@ -185,9 +191,15 @@ export function Sidebar({ app }: { app: AppInfoState }) {
   };
   return (
     <aside
+      id={SIDEBAR_ID}
       data-testid="sidebar"
-      className="flex h-full w-(--sidebar-width) shrink-0 flex-col border-r border-border bg-sidebar"
+      data-open={leftOpen ? "true" : "false"}
+      inert={!leftOpen}
+      style={{ width: leftOpen ? SIDEBAR_OPEN_WIDTH : 0 }}
+      className="h-full shrink-0 overflow-hidden transition-[width] duration-(--motion-base) ease-(--motion-easing)"
     >
+      {/* Fixed width, so the content slides under the clipping edge instead of reflowing. */}
+      <div className="flex h-full w-(--sidebar-width) flex-col border-r border-border bg-sidebar">
       <div className="drag-region h-7 shrink-0" />
       <div className="no-drag flex flex-col gap-1 px-2 pt-1">
         <Button
@@ -369,6 +381,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
           </TooltipTrigger>
           <TooltipContent side="top">Settings ⌘,</TooltipContent>
         </Tooltip>
+      </div>
       </div>
     </aside>
   );

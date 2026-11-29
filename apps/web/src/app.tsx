@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { cn } from "@/lib/utils";
 import { startStore } from "@/data/store";
 import { OverlayRootProvider, OverlayRootSlot } from "@/components/ui/overlay-root";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -10,9 +11,13 @@ import { ToastMount } from "@/shell/toast-mount";
 import { Sidebar } from "@/shell/sidebar";
 import { MotionRoot } from "@/motion/motion-root";
 import { SpotlightHost } from "@/spotlight/spotlight-host";
+import { SidePanel } from "@/side/side-panel";
+import { SideToggles } from "@/side/side-toggles";
+import { useSideLayout } from "@/side/side-layout-store";
 
 export function App() {
   const app = useAppInfo();
+  const { rightMaximised } = useSideLayout();
   useEffect(startStore, []);
   // Notification clicks (focus-thread) for the app's life.
   useEffect(startShellEvents, []);
@@ -30,16 +35,27 @@ export function App() {
     <MotionRoot>
       <OverlayRootProvider>
       <TooltipProvider delayDuration={150}>
-        <div className="flex h-full w-full bg-bg text-text">
+        <div className="relative flex h-full w-full bg-bg text-text">
           <Sidebar app={app} />
           <main className="relative flex min-w-0 flex-1 flex-col">
             <div className="drag-region h-7 shrink-0" />
             {/* The one level-one heading: the page names itself for assistive tech (audit G06). */}
             <h1 className="sr-only">Aftermath</h1>
-            {app.status === "disconnected" ? <ConnectionBanner /> : null}
-            <DockArea />
+            <div className="relative flex min-h-0 flex-1">
+              {/* Maximised, the column covers the main area: the dock stays laid out but hidden and inert. */}
+              <div
+                data-testid="main-dock"
+                inert={rightMaximised}
+                className={cn("flex min-w-0 flex-1 flex-col", rightMaximised && "invisible")}
+              >
+                {app.status === "disconnected" ? <ConnectionBanner /> : null}
+                <DockArea />
+              </div>
+              <SidePanel />
+            </div>
             <OverlayRootSlot />
           </main>
+          <SideToggles />
           <ToastMount />
           <SpotlightHost />
         </div>
