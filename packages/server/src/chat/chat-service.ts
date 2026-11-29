@@ -76,7 +76,7 @@ const INTERNAL_FAILURE_MESSAGE = "The turn stopped because of an internal error.
 /** Shown in the turn when the stored agent session no longer exists and a fresh one was used. */
 export const FRESH_SESSION_NOTICE = "Previous Claude session not found; started a fresh session.";
 const projectMissingMessage = (path: string) => `Project folder not found: ${path}`;
-/** A card thread whose worktree folder is gone (removed, or deleted by hand). */
+/** A worktree thread whose folder is gone (deleted by hand), or a worktree chat's removed one. */
 export const WORKTREE_MISSING_MESSAGE = "Worktree folder is missing";
 /** A card thread whose worktree the owner removed: Recreate (or a move back to In Progress) restores it. */
 export const WORKTREE_REMOVED_MESSAGE =
@@ -697,13 +697,13 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         // A removed (or being removed) worktree is gone for the agent, whatever the disk says.
         const removed = workdir.value.kind === "worktree" && workdir.value.state !== "active";
         if (removed || !(yield* folderExists(cwd))) {
-          return failed(
-            removed
-              ? WORKTREE_REMOVED_MESSAGE
-              : workdir.value.kind === "worktree"
-                ? WORKTREE_MISSING_MESSAGE
-                : projectMissingMessage(cwd),
-          );
+          if (workdir.value.kind !== "worktree") return failed(projectMissingMessage(cwd));
+          if (!removed) return failed(WORKTREE_MISSING_MESSAGE);
+          // The card copy names the card's own ways back; a worktree chat has only Recreate, and
+          // its send fails "Worktree folder is missing" (spec §11.8).
+          const row = yield* Worktrees.byThread(threadId).pipe(withDb);
+          const chat = Option.isSome(row) && row.value.origin === "chat";
+          return failed(chat ? WORKTREE_MISSING_MESSAGE : WORKTREE_REMOVED_MESSAGE);
         }
         // A root thread treats `.aftermath/` (the card worktrees) as outside its cwd.
         const excluded = yield* excludedFor(threadId).pipe(withDb);
