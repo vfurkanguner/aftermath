@@ -50,6 +50,7 @@ import {
   projectGitDir,
   worktreeGitDir,
   worktreePointerDenyPath,
+  type ProjectGitIssue,
 } from "../git/project-git-dir.js";
 import { indexGitlinks } from "../git/worktree.js";
 import { AttachmentStore } from "../media/attachment-store.js";
@@ -97,6 +98,27 @@ export const TEST_API_DEFAULT_ACCOUNT_MESSAGE = "The test API mode never runs th
 /** R9-8d: a populated gitlink whose `.git` is not a submodule absorbed into `.git/modules`. */
 export const NESTED_REPO_REFUSED_MESSAGE =
   "A nested git repository in this folder keeps its own config in the working tree. Absorb it (git submodule absorbgitdirs) or remove it.";
+/**
+ * Review P9-M3: a sandboxed turn refused for the shape of the project's `.git` (R9-8) names that
+ * cause, not the sandbox. `unreadable` keeps the generic sandbox copy.
+ */
+export const GIT_LINKED_CHECKOUT_MESSAGE =
+  "This project's .git is a linked checkout or submodule, so the Bash sandbox can't protect it. Turn the sandbox off for this chat, or open the main checkout.";
+export const GIT_CONFIG_REDIRECT_MESSAGE =
+  "This project's git config points git at another folder or runs a program from inside .git, so the Bash sandbox can't protect it. Remove that setting, or turn the sandbox off for this chat.";
+export const GIT_WORKTREE_LINK_MESSAGE =
+  "This worktree's link to the project's .git is not the one git writes, so the Bash sandbox can't protect it. Remove and recreate the worktree, or turn the sandbox off for this chat.";
+const GIT_ISSUE_MESSAGES: Readonly<Record<ProjectGitIssue, string>> = {
+  unreadable: SANDBOX_UNAVAILABLE_MESSAGE,
+  "git-dir-not-a-directory": GIT_LINKED_CHECKOUT_MESSAGE,
+  "git-dir-outside": GIT_LINKED_CHECKOUT_MESSAGE,
+  "commondir-present": GIT_LINKED_CHECKOUT_MESSAGE,
+  "config-redirect": GIT_CONFIG_REDIRECT_MESSAGE,
+  "worktree-pointer": GIT_WORKTREE_LINK_MESSAGE,
+  "worktree-gitdir-outside": GIT_WORKTREE_LINK_MESSAGE,
+  "worktree-commondir": GIT_WORKTREE_LINK_MESSAGE,
+  "nested-repo": NESTED_REPO_REFUSED_MESSAGE,
+};
 /**
  * Review P9-M2: an owner extra write path that was valid when saved and fails the same check now
  * (the login PATH or the R9-7 lists as they stand): the turn names the path and where to fix it;
@@ -520,7 +542,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               yield* log(`turn ${turnId} sandbox refused (git ${check.issue})`);
               return yield* done({
                 ok: false as const,
-                terminal: failedWith("sandbox-unavailable", SANDBOX_UNAVAILABLE_MESSAGE, thread.accountId),
+                terminal: failedWith("sandbox-unavailable", GIT_ISSUE_MESSAGES[check.issue], thread.accountId),
               });
             }
             if (Option.isSome(worktree)) commonDir = check.gitDir;

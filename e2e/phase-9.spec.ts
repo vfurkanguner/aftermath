@@ -9,7 +9,8 @@
 // - notifications go to the main's recording sink, never to Notification Center;
 // - evidence holds booleans, counts, modes, hashes and scratch-relative paths only.
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test, type Locator, type Page } from "@playwright/test";
@@ -1021,6 +1022,13 @@ test("sandbox-symlink-swap", async () => {
   evidence(t, { validBeforeSwap: true, afterSwap: `${end.type}:${String(end.body.reason)}`, optionsEchoed: false });
 });
 
+/** Review P9-M3: the copy of a refusal caused by the project's .git shape (verbatim from chat-service). */
+const GIT_LINKED_CHECKOUT_TEXT =
+  "This project's .git is a linked checkout or submodule, so the Bash sandbox can't protect it. Turn the sandbox off for this chat, or open the main checkout.";
+const GIT_CONFIG_REDIRECT_TEXT =
+  "This project's git config points git at another folder or runs a program from inside .git, so the Bash sandbox can't protect it. Remove that setting, or turn the sandbox off for this chat.";
+const GIT_WORKTREE_LINK_TEXT =
+  "This worktree's link to the project's .git is not the one git writes, so the Bash sandbox can't protect it. Remove and recreate the worktree, or turn the sandbox off for this chat.";
 /** One echo turn that the server refuses: its terminal, with nothing echoed (query() never ran). */
 async function refusedTurn(page: Page, dataDir: string, threadId: string): Promise<{ reason: string; message: string; echoed: boolean }> {
   const turnId = await sendRpc(page, threadId, "echo-options");
@@ -1029,6 +1037,88 @@ async function refusedTurn(page: Page, dataDir: string, threadId: string): Promi
   const text = storedEvents(dataDir, threadId).filter((x) => x.turnId === turnId && x.type === "text-delta").map((x) => String(x.body.text)).join("");
   return { reason: String(end.body.reason ?? ""), message: String(end.body.message ?? ""), echoed: text.includes("OPTIONS ") };
 }
+
+test("sandbox-git-shape-refusals", async () => {
+  // Review P9-I1 / P9-M3 / P9-M1, on the scripted tier (the refusal is the server's, before the
+  // adapter): a .git shape the sandbox cannot protect refuses the turn with copy naming the cause.
+  //  - root: a planted `.git/commondir` (git would follow it to another repository);
+  //  - root: a `.git/config` include into a temp root holding a program setting (temp is
+  //    sandbox-writable, so the include is scanned like a working-tree one, M1);
+  //  - card worktree: a planted `.git/worktrees/evil` with NO `commondir` (git treats it as its own
+  //    common dir: its config and hooks would run), with the worktree's pointer repointed at it,
+  //    is refused at the next turn (I1); restoring the pointer lets the next turn run (control).
+  test.setTimeout(LONG_TEST_MS);
+  const t = "sandbox-git-shape-refusals";
+  const e = await setup();
+  const gitDir = join(real(e.repo), ".git");
+  const outcomes: Record<string, string> = {};
+  const thread = await createThread(e.page, e.projectId, "Git shape chat");
+  expect((await echoTurn(e.page, e.dataDir, thread.id)).sandbox.enabled, "premise: the root thread runs sandboxed").toBe(true);
+
+  // Root: a commondir redirect.
+  writeFileSync(join(gitDir, "commondir"), "/tmp/elsewhere\n");
+  const commondir = await refusedTurn(e.page, e.dataDir, thread.id);
+  rmSync(join(gitDir, "commondir"));
+  expect(commondir.reason).toBe("sandbox-unavailable");
+  expect(commondir.message).toBe(GIT_LINKED_CHECKOUT_TEXT);
+  expect(commondir.echoed).toBe(false);
+  expect(e.launched.output()).toContain("sandbox refused (git commondir-present)");
+  outcomes.commondir = "linked-checkout copy";
+  await openThread(e.page, "Git shape chat");
+  await expect(e.page.getByTestId("turn-error").last()).toContainText(GIT_LINKED_CHECKOUT_TEXT, { timeout: UI_MS });
+  await shot(e.page, t, "linked-checkout-copy");
+
+  // Root: an include into a temp root (sandbox-writable) that sets a program.
+  const tempDir = mkdtempSync(join(tmpdir(), "p9-include-"));
+  cleanups.push(() => rmSync(tempDir, { recursive: true, force: true }));
+  const included = join(tempDir, "included.gitconfig");
+  writeFileSync(included, "[core]\n\tfsmonitor = /bin/true\n");
+  const configFile = join(gitDir, "config");
+  const configBefore = readFileSync(configFile, "utf8");
+  writeFileSync(configFile, `${configBefore}[include]\n\tpath = ${included}\n`);
+  const include = await refusedTurn(e.page, e.dataDir, thread.id);
+  writeFileSync(configFile, configBefore);
+  expect(include.reason).toBe("sandbox-unavailable");
+  expect(include.message).toBe(GIT_CONFIG_REDIRECT_TEXT);
+  expect(include.echoed).toBe(false);
+  expect(e.launched.output()).toContain("sandbox refused (git config-redirect)");
+  outcomes.tempInclude = "config copy";
+  await expect(e.page.getByTestId("turn-error").last()).toContainText(GIT_CONFIG_REDIRECT_TEXT, { timeout: UI_MS });
+  await shot(e.page, t, "config-copy");
+  // Control: the include removed, the root thread runs again.
+  expect((await echoTurn(e.page, e.dataDir, thread.id)).sandbox.enabled).toBe(true);
+
+  // Card worktree: an admin dir with no commondir, the pointer repointed at it.
+  const c = await rpcCard(e.page, e.projectId, "echo-options gitdir");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  const d = await waitCard(e.page, c.id, (x) => x.card.column === "review" && x.card.threadId !== null);
+  const cardThread = d.card.threadId!;
+  const pointer = join(d.worktree!.path, ".git");
+  const pointerBefore = readFileSync(pointer, "utf8");
+  const evil = join(gitDir, "worktrees", "evil");
+  mkdirSync(join(evil, "refs"), { recursive: true });
+  mkdirSync(join(evil, "objects", "info"), { recursive: true });
+  mkdirSync(join(evil, "hooks"), { recursive: true });
+  writeFileSync(join(evil, "HEAD"), readFileSync(join(gitDir, "HEAD"), "utf8"));
+  writeFileSync(join(evil, "objects", "info", "alternates"), `${join(gitDir, "objects")}\n`);
+  writeFileSync(join(evil, "config"), "[core]\n\trepositoryformatversion = 0\n");
+  writeFileSync(join(evil, "hooks", "pre-commit"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  expect(existsSync(join(evil, "commondir")), "premise: the planted admin dir has no commondir").toBe(false);
+  writeFileSync(pointer, `gitdir: ${evil}\n`);
+  const planted = await refusedTurn(e.page, e.dataDir, cardThread);
+  expect(planted.reason).toBe("sandbox-unavailable");
+  expect(planted.message).toBe(GIT_WORKTREE_LINK_TEXT);
+  expect(planted.echoed).toBe(false);
+  expect(e.launched.output()).toContain("sandbox refused (git worktree-commondir)");
+  outcomes.worktreeNoCommondir = "worktree-link copy";
+  // Control: git's own pointer back, the card thread runs.
+  writeFileSync(pointer, pointerBefore);
+  rmSync(evil, { recursive: true, force: true });
+  expect((await echoTurn(e.page, e.dataDir, cardThread)).sandbox.enabled).toBe(true);
+  outcomes.worktreeRestored = "ran";
+  await shot(e.page, t, "card-refused-then-ran");
+  evidence(t, { outcomes, copiesExact: true, controlsRan: true });
+});
 
 test("sandbox-extra-path-stale", async () => {
   // Review P9-M2: an extra write path valid when saved, later swapped for a symlink into a
