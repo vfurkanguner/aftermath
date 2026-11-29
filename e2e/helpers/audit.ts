@@ -7,7 +7,7 @@ import { expect, type ElectronApplication, type Locator, type Page } from "@play
 import { card, cardDetail, dragCard, readyBoard, rpcMove } from "./board";
 import { SECOND_ACCOUNT, type DemoSeed } from "./demo-seed";
 import { rawRpc } from "./observe";
-import { collectPageErrors, createThread, draftPanel, sendRpc, sleep, startAnimationRecorder, stopAnimationRecorder, UI_MS, waitTurnEnd, type PageErrors } from "./phase10";
+import { collectPageErrors, createThread, draftPanel, sendRpc, sleep, startAnimationRecorder, stopAnimationRecorder, TURN_RAIL_MIN_PANEL_PX, UI_MS, waitTurnEnd, type PageErrors } from "./phase10";
 import { openSpotlight, typeQuery } from "./spotlight";
 import { hoverTick, tickOf } from "./turn-rail";
 import { createWorktreeChatRpc, worktreeOfThread } from "./worktree-chat";
@@ -186,12 +186,17 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       appendFileSync(join(ctx.seed.repos.atlas!, "README.md"), `\nAn unstaged change for the review pane (${ctx.viewport}).\n`);
       // The 500-turn thread belongs to atlas-web, the repo just changed.
       const panel = await openThreadById(ctx.page, ctx.seed.longThreadId);
-      await panel.getByTestId("chat-diff-stat").click();
+      // The stat toggles the pane (aria-pressed): open it only if it is closed. T6 round 1 (M5): at
+      // default the pane was still open from compact, so the click closed it and the reach failed.
+      const stat = panel.getByTestId("chat-diff-stat");
+      if ((await stat.getAttribute("aria-pressed")) !== "true") await stat.click();
       await expect(panel.getByTestId("review-pane")).toBeVisible({ timeout: UI_MS });
     },
-    leave: async ({ page }) => {
-      const close = page.getByTestId("review-close").first();
-      if (await close.isVisible().catch(() => false)) await close.click();
+    leave: async (ctx) => {
+      // Closed through the stat's own toggle (the pane's close button was not reachable at compact).
+      const stat = panelOfThread(ctx.page, ctx.seed.longThreadId).getByTestId("chat-diff-stat");
+      if ((await stat.getAttribute("aria-pressed").catch(() => null)) === "true") await stat.click();
+      await expect(stat).toHaveAttribute("aria-pressed", "false", { timeout: UI_MS }).catch(() => undefined);
     },
   },
   {
@@ -235,7 +240,13 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       await todo.getByTestId("new-card-input").fill("A new card title");
     },
     leave: async ({ page }) => {
-      await page.keyboard.press("Escape");
+      // T6 round 1: a page-level Escape missed the input once the audit's focus walk had moved focus,
+      // and a non-empty form stays open on blur, so the next viewport found no "new card" button.
+      const input = page.getByTestId("new-card-input");
+      if (await input.isVisible().catch(() => false)) {
+        await input.fill("");
+        await input.press("Escape");
+      }
     },
   },
   {
@@ -299,6 +310,12 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
     name: "chat-rail-preview",
     reach: async (ctx) => {
       const panel = await openThreadById(ctx.page, ctx.seed.longThreadId);
+      // Under TURN_RAIL_MIN_PANEL_PX (848) the rail is hidden by design (spec §11.7): at compact the
+      // screen is the panel without a rail, never a hover that cannot happen.
+      if ((await panel.boundingBox())!.width < TURN_RAIL_MIN_PANEL_PX) {
+        await expect(panel.getByTestId("turn-rail")).toBeHidden({ timeout: UI_MS });
+        return;
+      }
       const turnId = ctx.seed.bookmarkedTurnIds.at(-1) ?? ctx.seed.longTurnIds.at(-1)!;
       await hoverTick(ctx.page, tickOf(panel, turnId));
     },
