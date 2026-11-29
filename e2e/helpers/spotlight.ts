@@ -32,9 +32,17 @@ export async function openSpotlight(page: Page): Promise<void> {
 }
 
 /** Esc, then the dialog gone (or closed). */
+/**
+ * Escape, then wait until focus has been given back: the dialog is unmounted (data-state goes
+ * "closed" first, a frame or two earlier), and Radix's FocusScope restores focus in a timeout it
+ * starts on unmount, so one more macrotask has to run. Reading document.activeElement any earlier
+ * races the restore (spotlight-keyboard read <body> in 6 of 7 runs).
+ */
 export async function closeSpotlight(page: Page): Promise<void> {
   await page.keyboard.press("Escape");
   await expect(spotlightOpen(page)).toHaveCount(0, { timeout: UI_MS });
+  await expect(page.getByTestId("spotlight")).toHaveCount(0, { timeout: UI_MS });
+  await page.evaluate(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
 }
 
 /** Replaces the query (select-all + type, like a user) and waits past the debounce. */
