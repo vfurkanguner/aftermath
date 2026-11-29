@@ -180,7 +180,8 @@ function RailNav({ threadId, turns }: { threadId: string; turns: TurnView[] }) {
   }, [items, threadId, applyActive]);
 
   const turnAt = useCallback((index: number): TurnView | undefined => turnsRef.current[index], []);
-  const scroller = useCallback((): HTMLElement | null => ctx.scrollRef.current, [ctx.scrollRef]);
+  // `undefined` until the conversation's scroller attaches.
+  const scroller = useCallback((): HTMLElement | null => ctx.scrollRef.current ?? null, [ctx.scrollRef]);
   const onPreviewClosed = useCallback((): void => {
     hovered.current = null;
   }, []);

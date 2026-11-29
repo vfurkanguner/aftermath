@@ -16,8 +16,13 @@ import { countObserver } from "./diagnostics";
 /** The view counts as at the bottom within this many pixels. */
 const AT_BOTTOM_SLACK_PX = 1;
 
-const isAtBottom = (el: HTMLElement | null): boolean =>
-  el !== null && el.scrollHeight - el.scrollTop - el.clientHeight <= AT_BOTTOM_SLACK_PX;
+/**
+ * `use-stick-to-bottom`'s `scrollRef.current` is `undefined` until its scroller's ref attaches
+ * (the list's first layout effects run before that, e.g. on the first send from a draft) and
+ * `null` after it detaches: neither is at the bottom.
+ */
+const isAtBottom = (el: HTMLElement | null | undefined): boolean =>
+  el != null && el.scrollHeight - el.scrollTop - el.clientHeight <= AT_BOTTOM_SLACK_PX;
 
 const indexOf = (el: Element): number => Number(el.getAttribute("data-index") ?? -1);
 
@@ -58,7 +63,8 @@ export function useVisibleRangePublisher<Item extends Element = Element>(
         for (const entry of entries) seen.current.set(entry.target, entry.isIntersecting);
         publishFlowRef.current();
       },
-      { root: ctx.scrollRef.current },
+      // Before the scroller attaches, the viewport stands in.
+      { root: ctx.scrollRef.current ?? null },
     );
     observer.current = io;
     countObserver(1);
@@ -83,7 +89,7 @@ export function useVisibleRangePublisher<Item extends Element = Element>(
     if (virtualizer !== null) {
       const range = virtualizer.range;
       if (range === null) return;
-      const scroller = virtualizer.scrollElement ?? ctx.scrollRef.current;
+      const scroller = virtualizer.scrollElement ?? ctx.scrollRef.current ?? null;
       publishVisibleRange(threadId, range.startIndex, range.endIndex, isAtBottom(scroller));
       return;
     }
