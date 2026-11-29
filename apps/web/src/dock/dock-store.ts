@@ -91,6 +91,9 @@ let apiSubscriptions: { dispose(): void }[] = [];
 let snapshot: DockState = EMPTY_STATE;
 /** The dock's active chat, else the last one that was (open still or not); `null` before any. */
 let activeChat: ActiveChat | null = null;
+/** Chats that were active, most recent first: where the column falls back to when a draft closes unsent. */
+let recentChats: readonly ActiveChat[] = [];
+const RECENT_CHATS_MAX = 8;
 const listeners = new Set<() => void>();
 /**
  * Panels closed by a restore's prune: their PTYs are dead already, so their removal sends no
@@ -171,7 +174,14 @@ const chatOf = (panel: IDockviewPanel | undefined): ActiveChat | null => {
 const refresh = (): void => {
   const next = computeState(dockApi);
   // A non-chat active panel (board, terminal, usage, settings) keeps the last chat.
-  const nextChat = chatOf(dockApi?.activePanel) ?? activeChat;
+  const current = chatOf(dockApi?.activePanel);
+  const nextChat = current ?? activeChat;
+  if (current !== null) {
+    recentChats = [current, ...recentChats.filter((c) => c.key !== current.key)].slice(
+      0,
+      RECENT_CHATS_MAX,
+    );
+  }
   const chatChanged = !sameChat(nextChat, activeChat);
   if (
     !chatChanged &&
@@ -226,7 +236,9 @@ const dropClosedDraft = (panel: IDockviewPanel): void => {
   if (panelParams(panel)?.kind !== "draft") return;
   const key = draftKey(panel.id);
   dropSideTabs(key);
-  if (activeChat?.key === key) activeChat = null;
+  recentChats = recentChats.filter((c) => c.key !== key);
+  // The column falls back to the chat that was active before (open still or not), else nothing.
+  if (activeChat?.key === key) activeChat = recentChats[0] ?? null;
 };
 
 /** The restore's prune closes `panel`: its PTY is dead already, so no `CloseTerminal`. */
@@ -425,9 +437,14 @@ export const addProjectAndOpen = async (focusComposer = false): Promise<void> =>
 const moveDraftChat = (panelId: string, threadId: string): void => {
   const from = draftKey(panelId);
   rekeySideTabs(from, threadId);
-  if (activeChat?.key === from) {
-    activeChat = { ...activeChat, key: threadId, threadId, worktreePending: false };
-  }
+  const moved = (c: ActiveChat): ActiveChat => ({
+    ...c,
+    key: threadId,
+    threadId,
+    worktreePending: false,
+  });
+  if (activeChat?.key === from) activeChat = moved(activeChat);
+  recentChats = recentChats.map((c) => (c.key === from ? moved(c) : c));
 };
 
 /** A no-op when the panel is gone (closed while its first send ran). */
