@@ -780,7 +780,7 @@ export async function checkManual(page: Page, entry: ManualFinding, screen: stri
         return n;
       }, others);
       return hits === 0 ? null : fail(`covers ${hits} × ${others}`);
-    },
+    }
     case "onTop": {
       // T6 round 1: the element painted at the target's centre is the target or inside it.
       const covered = await target.evaluate((el) => {
@@ -790,7 +790,7 @@ export async function checkManual(page: Page, entry: ManualFinding, screen: stri
         return (top.closest("[data-testid]")?.getAttribute("data-testid") ?? top.tagName.toLowerCase()).slice(0, 60);
       });
       return covered === null ? null : fail(`covered by ${covered}`);
-    },
+    }
     case "tabsBefore": {
       // T6 round 1 (m10): in the target's own chat panel, the target comes before the first element
       // matching `value` in DOM order, the order a forward Tab follows (no positive tabindex here).
@@ -801,7 +801,7 @@ export async function checkManual(page: Page, entry: ManualFinding, screen: stri
         return el.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING ? "before" : "after";
       }, String(entry.value));
       return order === "before" ? null : fail(order === "missing" ? `nothing matches ${String(entry.value)}` : `comes after ${String(entry.value)}`);
-    },
+    }
     case "focusVisible": {
       await target.focus();
       const visible = await target.evaluate((el) => {
