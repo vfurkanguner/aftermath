@@ -110,8 +110,6 @@ const DRAG_WINDOW = { width: 1920, height: 1080 } as const;
 const DROPS = 20;
 /** The narrow window the plan checks the drawer at. */
 const NARROW_WINDOW = { width: 1100, height: 800 } as const;
-/** Layout rounding allowed at a window edge: half a device pixel at 2x, above the 0.17–0.19 px seen. */
-const SUBPIXEL_SLACK_PX = 0.25;
 const CONFIRM_TIMEOUT_MS = 5_000;
 const CONFIRM_POLL_MS = 25;
 const IDLE_WINDOW_MS = 5_000;
@@ -759,6 +757,15 @@ test("drawer-open-close-50", async () => {
   await expect.poll(() => page.evaluate(() => window.innerWidth), { timeout: UI_TIMEOUT_MS }).toBe(NARROW_WINDOW.width);
   await open();
   await expect(drawer.getByTestId("drawer-diff-stat")).toHaveText(/\+1\s*−0/, { timeout: UI_TIMEOUT_MS });
+  // Review P10-M1: phase 10's slide-in (`am-drawer-in`, translateX 24px → 0 over 180 ms) must have
+  // finished before the edge is measured: the diff stat's text comes from a server reply and can
+  // land inside the slide's last frames, where the drawer still sits a fraction of a pixel right
+  // of its rest position.
+  const slideIns = await drawer.evaluate(async (el) => {
+    const running = el.getAnimations();
+    await Promise.all(running.map((a) => a.finished.catch(() => undefined)));
+    return running.length;
+  });
   const narrow = await drawer.evaluate((el) => {
     const r = el.getBoundingClientRect();
     return {
@@ -770,11 +777,7 @@ test("drawer-open-close-50", async () => {
     };
   });
   expect(narrow.left).toBeGreaterThanOrEqual(0);
-  // Dockview lays panels out at fractional widths after the resize: the drawer's right edge can sit
-  // a fraction of a CSS pixel past the window (1100.17–1100.19 in 2 of 5 runs, phase 10 T10). A
-  // quarter pixel (half a device pixel at 2x) is allowed; anything more still fails, as does any
-  // page or drawer overflow below.
-  expect(narrow.right).toBeLessThanOrEqual(narrow.viewport + SUBPIXEL_SLACK_PX);
+  expect(narrow.right).toBeLessThanOrEqual(narrow.viewport);
   expect(narrow.overflowX).toBeLessThanOrEqual(0);
   expect(narrow.pageOverflowX).toBeLessThanOrEqual(0);
   await screenshot(page, "drawer-open-close-50", "drawer-1100");
@@ -798,6 +801,7 @@ test("drawer-open-close-50", async () => {
     grantsAfter,
     drawerMountedWithBoardOpen: drawerMountedOpen,
     narrowDrawer: narrow,
+    slideInsAwaited: slideIns,
     countersAfter: counters,
     host: { before: hostBefore, after: hostConditions() },
   });
