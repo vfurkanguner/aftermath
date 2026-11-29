@@ -577,7 +577,8 @@ test("four-chats-narrow", async () => {
       const panelRect = rect(panel);
       const header = panel.querySelector('[data-testid="chat-header"]')!;
       const badge = panel.querySelector('[data-testid="chat-mode-badge"]')!;
-      const h1 = panel.querySelector('[data-testid="draft-thread"] h1');
+      // The draft's heading: an h2 since phase 10's audit (the page's one h1 is the shell's, G06).
+      const h1 = panel.querySelector('[data-testid="draft-thread"] :is(h1, h2)');
       let heading: { lines: number; gapLeft: number; gapRight: number; fontPx: number } | null = null;
       if (h1 !== null) {
         const hr = rect(h1);
