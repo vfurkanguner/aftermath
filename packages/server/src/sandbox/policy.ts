@@ -34,19 +34,16 @@ const CLAUDE_STATE_FILE = ".claude.json";
 const ROOT = "/";
 const SEP = "/";
 /**
- * Review P9-I2: the project-layer Claude Code files a sandboxed command may never write, relative
- * to the turn's cwd and to every worktree root of the project. The CLI reads them on its next
- * turn (`settingSources` holds `project` and `local`), and hooks and MCP servers they name run
- * outside the sandbox, so a planted one would run with the owner's rights: R9-1, one level down.
- * Denied whether or not they exist, so creating one is refused too. `.claude/hooks` is the
- * conventional home of the scripts those hooks run, so it is denied as a whole.
+ * Review P9-I2, Ruling P9-I2b: the project-layer Claude Code paths a sandboxed command may never
+ * write, relative to the turn's cwd and to every worktree root of the project: the WHOLE `.claude`
+ * directory and `.mcp.json`. The CLI reads them on its next launch (`settingSources` holds
+ * `project` and `local`): settings and their hooks, and also agent and skill frontmatter
+ * (`.claude/agents/*.md`, `.claude/skills/*\/SKILL.md`), whose hooks and MCP servers run outside
+ * the sandbox, so a planted one would run with the owner's rights: R9-1, one level down. A list
+ * of files inside `.claude` kept being bypassable through a sibling, so the directory goes as a
+ * whole. Denied whether or not they exist, so creating, renaming or replacing them is refused too.
  */
-export const PROJECT_CLAUDE_DENIED = [
-  ".claude/settings.json",
-  ".claude/settings.local.json",
-  ".claude/hooks",
-  ".mcp.json",
-] as const;
+export const PROJECT_CLAUDE_DENIED = [".claude", ".mcp.json"] as const;
 
 /** Top-level dirs (`/Users`, `/Volumes`, `/private`, …) are never write roots: depth ≤ 1. */
 const TOP_LEVEL_DEPTH = 1;
