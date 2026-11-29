@@ -409,6 +409,9 @@ function RailNav({ threadId, turns }: { threadId: string; turns: TurnView[] }) {
       onTouchMove={closePreview}
       onScroll={onScroll}
       data-turn-count={count}
+      // Review M3: only the ticks near the view are mounted (P10-R23); the description gives a
+      // screen reader the total and the way through it. The nav's name stays "Turns".
+      aria-description={`${count} turns. Use the arrow keys, Home and End to move between them.`}
     >
       <div aria-hidden="true" className="turn-rail-track" style={{ height: count * TURN_RAIL_PITCH_PX }} />
       {indices.map((i) => {

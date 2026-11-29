@@ -1267,6 +1267,8 @@ test("turn-rail-ticks", async () => {
   const panel = await openById(e.page, sixty.threadId);
   await expect(rail(panel)).toBeVisible({ timeout: UI_MS });
   await expect(rail(panel)).toHaveAttribute("aria-label", "Turns");
+  // Review M3: assistive tech is told the total (only ticks near the view are mounted).
+  await expect(rail(panel)).toHaveAttribute("aria-description", /^60 turns\. /);
   // P10-R23: the rail has a tick for every turn, but only those near its view are mounted, in
   // turn order, each at its own index; the track keeps the full height (60 × pitch + padding).
   expect(await railTurnCount(panel)).toBe(60);
