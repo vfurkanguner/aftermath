@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { basename } from "node:path";
+import { lstat } from "node:fs/promises";
+import { basename, join } from "node:path";
 import {
   type AccountInvalid,
   type AccountNotFound,
@@ -42,6 +43,16 @@ import { slugify } from "../kanban/slug.js";
 const log = (line: string) => Effect.sync(() => console.error(`[server] ${line}`));
 
 const EDGE_DASHES = /^-+|-+$/g;
+const GIT_DIR_NAME = ".git";
+
+/** Whether anything (even a dangling symlink) is at `path`. */
+const pathExists = (path: string) =>
+  Effect.promise(() =>
+    lstat(path).then(
+      () => true,
+      () => false,
+    ),
+  );
 
 /** `chat-<slugify(title)>`, the whole base cut to `SLUG_MAX` (collision suffixes as cards). */
 const chatSlugBase = (title: string): string =>
@@ -96,6 +107,10 @@ export const worktreeChatServiceLayer = Layer.effect(
       engine.withGit(
         projectId,
         Effect.gen(function* () {
+          // No `.git` at all: not a repository (§11.8's own copy), before the shape check.
+          if (!(yield* pathExists(join(root, GIT_DIR_NAME)))) {
+            return yield* Effect.fail(new WorktreeError({ reason: "not-git" }));
+          }
           // R9-8: a `.git` file or a `commondir` redirect never reaches git (`unsafe-repo`).
           yield* requireProjectGitDir(root);
           const facts = yield* repoFacts(root);
@@ -151,21 +166,34 @@ export const worktreeChatServiceLayer = Layer.effect(
     /**
      * A thread insert failed after the worktree was made: `git worktree remove` (never `--force`:
      * the tree is fresh, so a refusal means something wrote there) and the branch's merged-only
-     * `-d` (it still points at the commit it was made from). A rollback that cannot finish leaves
-     * the row `active` with no thread: a listed `chat` orphan, never a silent one.
+     * `-d` (it still points at the commit it was made from). Marked `removing` first, as a normal
+     * removal is (a quit mid-rollback is settled by the boot reconcile). A refusal puts the row
+     * back to `active`, an error leaves it `removal-failed`: either way a listed `chat` orphan
+     * (no thread), never a silent one. A row the insert already bound (an interrupt or defect
+     * after its transaction committed) belongs to its thread now and is never touched.
      */
     const rollback = (root: string, w: WorktreeRow) =>
       Effect.gen(function* () {
-        rollbacks += 1;
-        const removed = yield* removeWorktree(root, w.path, w.branch, { force: false, deleteBranch: false }).pipe(
-          Effect.map((r) => r.removed),
-          Effect.catch(() => Effect.succeed(false)),
-        );
-        if (!removed) {
-          yield* log("worktree chat rollback failed:remove");
+        const current = yield* Worktrees.get(w.id).pipe(withDb);
+        if (Option.isNone(current) || current.value.threadId !== null) {
+          yield* log("worktree chat rollback skipped:bound");
           return;
         }
-        yield* Worktrees.setState(w.id, "active", "removed").pipe(withDb);
+        if (!(yield* Worktrees.setState(w.id, "active", "removing").pipe(withDb))) {
+          yield* log("worktree chat rollback skipped:state");
+          return;
+        }
+        rollbacks += 1;
+        const outcome = yield* removeWorktree(root, w.path, w.branch, { force: false, deleteBranch: false }).pipe(
+          Effect.map((r) => (r.removed ? ("removed" as const) : ("refused" as const))),
+          Effect.catch(() => Effect.succeed("error" as const)),
+        );
+        if (outcome !== "removed") {
+          yield* Worktrees.setState(w.id, "removing", outcome === "refused" ? "active" : "removal-failed").pipe(withDb);
+          yield* log(`worktree chat rollback failed:${outcome}`);
+          return;
+        }
+        yield* Worktrees.setState(w.id, "removing", "removed").pipe(withDb);
         const kept = yield* deleteCardBranch(root, w.branch).pipe(Effect.catch(() => Effect.succeed("error" as const)));
         yield* log(kept === null ? "worktree chat rolled-back" : `worktree chat rolled-back:branch-${kept}`);
       }).pipe(Effect.catchCause(() => log("worktree chat rollback failed:internal")), Effect.uninterruptible);

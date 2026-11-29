@@ -82,15 +82,12 @@ export function WorktreeMenu({
   projectId,
   branch,
   running,
-  folderMissing,
   onChanged,
 }: {
   threadId: string;
   projectId: string;
   branch: string;
   running: boolean;
-  /** The worktree's head reads `missing` (removed, or gone from disk): Recreate is offered. */
-  folderMissing: boolean;
   /** The worktree changed on disk: the header re-reads its head. */
   onChanged: () => void;
 }) {
@@ -98,8 +95,6 @@ export function WorktreeMenu({
   const [deleteBranch, setDeleteBranch] = useState(false);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
-  /** A removal stopped part-way in this window: Recreate restores the half-deleted tree. */
-  const [stopped, setStopped] = useState(false);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -121,10 +116,6 @@ export function WorktreeMenu({
     if (!r.ok) {
       setStep("closed");
       const reason = reasonOf(r.error);
-      if (reason === "removal-failed" || (reason !== null && REMOVE_ERROR_COPY[reason] === undefined)) {
-        // An error once git had started deleting leaves the row `removal-failed`.
-        setStopped(true);
-      }
       setNote((reason === null ? undefined : REMOVE_ERROR_COPY[reason]) ?? COPY.failed);
       changed();
       return;
@@ -134,7 +125,6 @@ export function WorktreeMenu({
       return;
     }
     setStep("closed");
-    setStopped(false);
     setNote(resultNote(r.value));
     changed();
   };
@@ -145,7 +135,6 @@ export function WorktreeMenu({
     if (!alive.current) return;
     setBusy(false);
     if (r.ok) {
-      setStopped(false);
       setNote(null);
     } else {
       const reason = reasonOf(r.error);
@@ -154,7 +143,9 @@ export function WorktreeMenu({
     changed();
   };
 
-  const canRecreate = folderMissing || stopped;
+  // Recreate is always offered (ruling 11.6.21): the menu cannot tell a half-deleted tree from a
+  // healthy one (`Thread.worktree` carries no state), and the server's Recreate is a no-op on a
+  // healthy `active` row, so a part-way removal stays recoverable after a reload.
   return (
     <>
       <DropdownMenu>
@@ -183,15 +174,13 @@ export function WorktreeMenu({
           >
             {COPY.remove}
           </DropdownMenuItem>
-          {canRecreate ? (
-            <DropdownMenuItem
-              data-testid="chat-worktree-recreate"
-              disabled={running || busy}
-              onSelect={() => void recreate()}
-            >
-              {COPY.recreate}
-            </DropdownMenuItem>
-          ) : null}
+          <DropdownMenuItem
+            data-testid="chat-worktree-recreate"
+            disabled={running || busy}
+            onSelect={() => void recreate()}
+          >
+            {COPY.recreate}
+          </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
       {note !== null ? (

@@ -234,7 +234,6 @@ export const ChatHeader = memo(function ChatHeader({
           projectId={projectId}
           branch={chatWorktree.branch}
           running={running}
-          folderMissing={head?.state === "missing"}
           onChanged={() => setWorktreeRev((n) => n + 1)}
         />
       ) : null}

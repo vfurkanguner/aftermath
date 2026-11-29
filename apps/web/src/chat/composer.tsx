@@ -145,7 +145,9 @@ function WorktreeToggle({
 }) {
   const head = useProjectHead(projectId, null, DRAFT_HEAD_REFRESH_KEY);
   const reason = head?.state === "no-git" || head?.state === "missing" ? WORKTREE_DISABLED_REASON[head.state] : null;
-  const disabled = reason !== null || locked;
+  // A project that cannot host a worktree blocks turning the toggle ON only: a draft opened with
+  // it on (a restored layout, a project that stopped being a repo) can always turn it off.
+  const disabled = locked || (reason !== null && !on);
   return (
     <Tooltip>
       <TooltipTrigger asChild>

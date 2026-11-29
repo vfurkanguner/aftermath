@@ -23,6 +23,7 @@ import {
   useDockState,
 } from "@/dock/dock-store";
 import { formatShortcut } from "@/dock/shortcuts";
+import { peekProjectHead } from "@/data/project-head";
 import type { AppInfoState } from "@/rpc/use-app-info";
 import { openSpotlight } from "@/spotlight/spotlight-host";
 import { SPOTLIGHT_SHORTCUT_ID } from "@/spotlight/constants";
@@ -137,6 +138,22 @@ function ThreadRow({
   );
 }
 
+/**
+ * "New chat in a worktree" (phase 10 T12), gated exactly like the ⌘K command: disabled with no
+ * project, or when the top bar last read the target project's root as `no-git` / `missing`.
+ * Rendered only while the menu is open, so the head is read at open time.
+ */
+function NewChatWorktreeItem({ projectId, onSelect }: { projectId: string | undefined; onSelect: () => void }) {
+  const head = projectId === undefined ? null : peekProjectHead(projectId);
+  const usable = projectId !== undefined && head?.state !== "no-git" && head?.state !== "missing";
+  return (
+    <DropdownMenuItem data-testid="new-chat-worktree" disabled={!usable} onSelect={onSelect}>
+      <GitBranchIcon />
+      New chat in a worktree
+    </DropdownMenuItem>
+  );
+}
+
 export function Sidebar({ app }: { app: AppInfoState }) {
   const { info } = app;
   const workspace = useWorkspace();
@@ -193,10 +210,10 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                 <SquarePenIcon />
                 New chat
               </DropdownMenuItem>
-              <DropdownMenuItem data-testid="new-chat-worktree" onSelect={() => newChat(true)}>
-                <GitBranchIcon />
-                New chat in a worktree
-              </DropdownMenuItem>
+              <NewChatWorktreeItem
+                projectId={activeProjectId() ?? projects[0]?.project.id}
+                onSelect={() => newChat(true)}
+              />
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
