@@ -29,6 +29,8 @@ import { cn } from "@/lib/utils";
 import { type CommandContext, type SpotlightCommand, matchCommands } from "./commands";
 import {
   COMMANDS_GROUP_LABEL,
+  EMPTY_HINT_TEXT,
+  KEY_HINTS_TEXT,
   FILES_TRUNCATED_TEXT,
   RECENT_GROUP_LABEL,
   SCOPE_PROJECT_LABEL,
@@ -294,13 +296,17 @@ function SpotlightBody({
             ))}
           </CommandGroup>
         ))}
-        {showEmpty ? (
-          <div data-testid="spotlight-empty" className="px-3 py-6 text-center text-sm text-text-muted">
-            {emptyText(parsed.query)}
-          </div>
-        ) : null}
       </CommandList>
-      <div className="flex min-h-9 items-center gap-3 border-t border-border px-3 py-1.5 text-xs text-text-muted">
+      {/* Outside the listbox: an empty listbox with a text child fails `aria-required-children`. */}
+      {showEmpty ? (
+        <div role="status" className="px-3 py-6 text-center text-sm text-text-muted">
+          <div data-testid="spotlight-empty">{emptyText(parsed.query)}</div>
+          <div data-testid="spotlight-empty-hint" className="mt-1 text-xs">
+            {EMPTY_HINT_TEXT}
+          </div>
+        </div>
+      ) : null}
+      <div className="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-1 border-t border-border px-3 py-1.5 text-xs text-text-muted">
         <button
           type="button"
           data-testid="spotlight-scope-project"
@@ -322,6 +328,7 @@ function SpotlightBody({
         >
           {SCOPE_PROJECT_LABEL}
         </button>
+        <span data-testid="spotlight-key-hints">{KEY_HINTS_TEXT}</span>
         {showFilesHint ? <span>{FILES_HINT}</span> : null}
         {failed ? <span className="text-danger">{SEARCH_FAILED_TEXT}</span> : null}
         <span className="ml-auto flex items-center gap-3">

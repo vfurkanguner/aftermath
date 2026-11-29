@@ -38,4 +38,8 @@ export const SCOPE_PROJECT_LABEL = "This project";
 export const FILES_TRUNCATED_TEXT = "File list truncated";
 export const SEARCH_FAILED_TEXT = "Search failed";
 export const indexingText = (left: number): string => `Indexing… ${left} left`;
+/** Under "No results": what to try next (manual finding m02). The prefixes come from `SPOTLIGHT_PREFIXES`. */
+export const EMPTY_HINT_TEXT = `Try fewer words, or start with ${SPOTLIGHT_PREFIXES.commands} for commands, ${SPOTLIGHT_PREFIXES.cards} for cards, ${SPOTLIGHT_PREFIXES.files} for files`;
+/** The footer's key legend (manual finding m03): the keys `SpotlightBody` handles. */
+export const KEY_HINTS_TEXT = "↑↓ move · Enter open · ⌘Enter open to the right";
 export const emptyText = (query: string): string => `No results for “${query}”`;
