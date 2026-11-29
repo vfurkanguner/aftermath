@@ -21,7 +21,23 @@ const UNSAFE_CSS = `:host {
   --diffs-dark-bg: ${DIFF_BG};
   --diffs-light-bg: ${DIFF_BG};
   --diffs-font-family: ${MONO_STACK};
+}
+code:focus-visible {
+  outline: 2px solid var(--text, #ececec);
+  outline-offset: -2px;
 }`;
+
+const SCROLLER_LABEL = "Diff code";
+
+/** Every `code` box of a rendered diff (its sideways scroller) takes keyboard focus and a name. */
+const markDiffScrollers = (host: HTMLElement): void => {
+  for (const code of host.shadowRoot?.querySelectorAll<HTMLElement>("code") ?? []) {
+    if (code.tabIndex === 0) continue;
+    code.tabIndex = 0;
+    code.setAttribute("role", "region");
+    code.setAttribute("aria-label", SCROLLER_LABEL);
+  }
+};
 
 const NOTICE = "px-4 py-3 text-[12px] text-text-muted";
 
@@ -102,9 +118,9 @@ function ParsedDiff({ patch, diffStyle }: { patch: string; diffStyle: DiffStyle 
       unsafeCSS: UNSAFE_CSS,
       // The review row already names the file.
       disableFileHeader: true,
-      // A scrolling code box inside the diff's shadow DOM cannot take focus from outside (G18):
-      // long lines wrap, so nothing in the diff scrolls sideways out of keyboard reach.
-      overflow: "wrap" as const,
+      // The code scrollers live in the diff's open shadow root: each is made focusable and named
+      // after every render (G18), so the keyboard can scroll them. Sideways scrolling is kept.
+      onPostRender: markDiffScrollers,
     }),
     [diffStyle],
   );
