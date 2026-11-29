@@ -2,6 +2,7 @@ import type { SearchHit } from "@aftermath/contracts";
 import { requestCardDrawer } from "@/board/card-drawer-request";
 import { insertIntoComposer } from "@/chat/composer";
 import { requestReveal } from "@/chat/reveal";
+import { countRevealDropped } from "./diagnostics";
 import { getThreadMeta } from "@/data/store";
 import { ensureTurnLoaded } from "@/data/use-thread";
 import {
@@ -10,6 +11,7 @@ import {
   openDraft,
   openThread,
   openThreadBesideBoard,
+  threadPanelOpen,
 } from "@/dock/dock-store";
 
 /*
@@ -41,6 +43,8 @@ export const openThreadTarget = (threadId: string, projectId: string, opts: Open
 /**
  * Opens the thread, waits until its view holds the turn (a far turn of a long thread is replayed
  * first), then asks its turn list to reveal it. A turn the thread no longer has reveals nothing.
+ * Review P10-M3: when the thread's panel was closed meanwhile, the request is dropped; kept, it
+ * would wait in the reveal map and jump a later, unrelated open of that thread to an old turn.
  */
 export const openTurnTarget = (
   threadId: string,
@@ -50,7 +54,10 @@ export const openTurnTarget = (
 ): void => {
   openThreadTarget(threadId, projectId, opts);
   ensureTurnLoaded(threadId, turnId).then(
-    () => requestReveal(threadId, turnId),
+    () => {
+      if (threadPanelOpen(threadId)) requestReveal(threadId, turnId);
+      else countRevealDropped();
+    },
     () => undefined,
   );
 };

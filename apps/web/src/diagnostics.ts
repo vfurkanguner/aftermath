@@ -65,8 +65,8 @@ export interface RendererDiagnostics {
   settings: { subscriptions: number };
   /** The presence reporter's pending debounce timers (0 or 1). */
   presence: { timers: number };
-  /** Phase 10: Spotlight's in-flight `Search` requests and live search subscriptions. */
-  spotlight: { inflight: number; subscriptions: number };
+  /** Phase 10: Spotlight's in-flight `Search` requests, live search subscriptions, dropped reveals. */
+  spotlight: { inflight: number; subscriptions: number; revealsDropped: number };
   /** Phase 10: mermaid renders since start, and those run while their turn streamed (must be 0). */
   markdown: { mermaidRenders: number; mermaidRendersWhileStreaming: number };
   /** Phase 10: turn-rail subscriptions, in-flow observers, tick renders and mount timings. */

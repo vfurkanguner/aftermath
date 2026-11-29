@@ -2517,6 +2517,46 @@ test("worktree-chat-sandbox", async () => {
 
 // ================================================================ Final-review fix wave (phase 10)
 
+/** Review P10-M3: renderer counters read raw (the dropped-reveal count is not in the typed reader). */
+const spotlightRaw = (page: Page): Promise<{ revealsDropped: number }> =>
+  page.evaluate(() => {
+    const read = (window as unknown as { __aftermathDiag?: () => { spotlight?: { revealsDropped?: number } } }).__aftermathDiag;
+    return { revealsDropped: read?.().spotlight?.revealsDropped ?? -1 };
+  });
+
+test("spotlight-reveal-dropped-on-close", async () => {
+  // Review P10-M3: Enter on a far turn hit opens the thread and replays it; the owner closes the
+  // tab before the replay holds the turn. The reveal is dropped (counted), and a later open of the
+  // thread from the sidebar neither jumps to nor flashes that old turn.
+  test.setTimeout(LONG_TEST_MS);
+  const t = "spotlight-reveal-dropped-on-close";
+  const e0 = await setupP10(tr);
+  await closeApp(tr, e0);
+  // The needle in the LAST turn: the replay must reach the end before the hit can be revealed.
+  const far = seedFarTurnThread(e0.dataDir, e0.projectId, { needle: "droppedrevealneedle", needleTurn: LONG_THREAD_SEED.turns, title: "Closed before reveal" });
+  const launched = await launchTracked(tr, e0.h);
+  const e = { ...e0, launched, app: launched.app, page: launched.page };
+  await waitIndexed(e.page, 60_000);
+  const before = (await spotlightRaw(e.page)).revealsDropped;
+  await openSpotlight(e.page);
+  await typeQuery(e.page, "droppedrevealneedle");
+  const row = itemsOf(e.page, "turn").first();
+  await expect(row).toBeVisible({ timeout: UI_MS });
+  await selectByKeyboard(e.page, row);
+  await e.page.keyboard.press("Enter");
+  const panel = panelOf(e.page, far.threadId);
+  await expect(panel).toHaveCount(1, { timeout: UI_MS });
+  await e.page.keyboard.press("Meta+KeyW");
+  await expect(panel).toHaveCount(0, { timeout: UI_MS });
+  // The replay finishes after the close: the request is dropped, not stored.
+  await expect.poll(async () => (await spotlightRaw(e.page)).revealsDropped, { timeout: 30_000 }).toBe(before + 1);
+  const reopened = await openById(e.page, far.threadId);
+  await sleep(SETTLE_MS * 3);
+  await expect(reopened.getByTestId("turn-revealed")).toHaveCount(0);
+  await shot(e.page, t, "reopened-no-reveal");
+  evidence(t, { turns: far.turnIds.length, needleTurn: far.turnIds.length, revealsDropped: 1, flashedOnReopen: false });
+});
+
 test("mcp-share-not-in-argv", async () => {
   // Ruling P10-R27: shared MCP servers never travel in argv. The real bundled CLI (fake-API tier)
   // on a non-default account gets the default account's servers over its stdin; while it runs, no

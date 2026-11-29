@@ -227,6 +227,10 @@ const findThreadPanel = (api: DockviewApi, threadId: string): IDockviewPanel | u
   });
 };
 
+/** Whether a panel shows `threadId` right now (a closed tab's thread has none). */
+export const threadPanelOpen = (threadId: string): boolean =>
+  dockApi !== null && findThreadPanel(dockApi, threadId) !== undefined;
+
 /** A draft panel's first send created `threadId`: opening that thread now focuses this panel. */
 export const claimThread = (threadId: string, panelId: string): void => {
   claimedThreads.set(threadId, panelId);
