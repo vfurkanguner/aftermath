@@ -176,6 +176,17 @@ const chatOf = (panel: IDockviewPanel | undefined): ActiveChat | null => {
   return null;
 };
 
+/**
+ * A remembered chat as it is now: a draft's `worktreePending` is read from its panel's params (a
+ * snapshot in `recentChats` can predate a toggle or the first send), and a draft panel that became
+ * its thread reads as that thread. A chat with no panel any more keeps what was remembered.
+ */
+const liveChat = (c: ActiveChat | null): ActiveChat | null => {
+  if (c === null || c.threadId !== null || !c.key.startsWith(DRAFT_KEY_PREFIX)) return c;
+  const panel = dockApi?.getPanel(c.key.slice(DRAFT_KEY_PREFIX.length));
+  return chatOf(panel) ?? c;
+};
+
 const refresh = (): void => {
   const next = computeState(dockApi);
   // A non-chat active panel (board, terminal, usage, settings) keeps the last chat.
@@ -183,7 +194,7 @@ const refresh = (): void => {
   const live = dockApi?.activePanel;
   const current =
     live !== undefined && dockApi?.getPanel(live.id) !== undefined ? chatOf(live) : null;
-  const nextChat = current ?? activeChat;
+  const nextChat = current ?? liveChat(activeChat);
   if (current !== null) {
     recentChats = [current, ...recentChats.filter((c) => c.key !== current.key)].slice(
       0,
@@ -247,7 +258,7 @@ const dropClosedDraft = (panel: IDockviewPanel): void => {
   recentChats = recentChats.filter((c) => c.key !== key);
   // The column falls back to the chat that was active before (open still or not), else nothing.
   if (activeChat?.key === key) {
-    activeChat = recentChats[0] ?? null;
+    activeChat = liveChat(recentChats[0] ?? null);
     // `refresh` compares against the value just assigned and would see no change: tell the column.
     for (const l of listeners) l();
   }

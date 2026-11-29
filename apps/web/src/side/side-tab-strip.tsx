@@ -23,6 +23,8 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
         aria-label="Side panel tabs"
         className="flex items-center gap-0.5"
         onKeyDown={(e) => {
+          // Only on a tab itself: the keys on a tab's close button move nothing.
+          if ((e.target as HTMLElement).getAttribute("role") !== "tab") return;
           const move = KEY_TARGET[e.key];
           const index = tabs.findIndex((t) => t.id === activeId);
           if (move === undefined || index < 0) return;
