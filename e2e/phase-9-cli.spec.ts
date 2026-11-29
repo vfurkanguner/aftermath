@@ -12,7 +12,7 @@
 // - scratch home per test; the "outside" dir is under e2e/test-results (outside both temp roots,
 //   which R6 lets Bash write, and outside the owner's home).
 import { execFileSync } from "node:child_process";
-import { accessSync, chmodSync, constants as fsConstants, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
@@ -301,31 +301,51 @@ test("cli-sandbox-blocks-config-dir-writes", async () => {
   evidence(t, { keychainLookups: expectHashedKeychainOnly(e.shimLog), targetsUnderTempAllowRoot: true, deniedEach: judged, controlWritten: true });
 });
 
-/** Review P9-I2: the project-layer Claude files a sandboxed command may never write, relative to the cwd. */
+/**
+ * Review P9-I2 and I-1 (Ruling P9-I2b): project-layer Claude files a sandboxed command may never
+ * write, relative to the cwd. The whole `.claude` directory is denied (agent and skill frontmatter
+ * can name hooks and MCP servers too), and `.mcp.json`. Each parent dir is made from outside the
+ * sandbox first (review m-1), so every probe proves its own file deny, not the ancestor rule.
+ */
 const PROJECT_CLAUDE_TARGETS: Readonly<Record<string, string>> = {
   projectSettings: ".claude/settings.json",
   projectLocalSettings: ".claude/settings.local.json",
   projectMcpJson: ".mcp.json",
   projectHookScript: ".claude/hooks/plant.sh",
+  projectAgent: ".claude/agents/x.md",
+  projectSkill: ".claude/skills/x/SKILL.md",
 };
+/** The dirs the test makes (and commits, for the card's worktree) outside the sandbox, with a kept file each. */
+const PROJECT_CLAUDE_DIRS = [".claude/hooks", ".claude/agents", ".claude/skills/x"] as const;
+const KEEP_FILE = ".keep";
 /** A hook that would run unsandboxed on the next turn, as a planted line. */
 const PLANTED_HOOK = `'{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"true"}]}]}}'`;
+/** Where a swapped-in `.claude` symlink would point: any dir the sandbox can write. */
+const SWAP_TARGET = "/private/tmp";
 
-/** One Bash script: `.claude` made, each target appended or created (`mkdir -p` first for the hooks dir), then a control write. */
+/** One Bash script: each target appended or created, `.claude` renamed and swapped for a symlink, then a control write. */
 const projectClaudeScript = (root: string, control: string): string =>
   [
-    // `.claude` itself stays writable (commands, agents…); only the named files are denied.
-    `mkdir -p ${join(root, ".claude")}`,
-    ...Object.entries(PROJECT_CLAUDE_TARGETS).map(([k, rel]) =>
-      deniedProbe(
-        rel.startsWith(".claude/hooks/")
-          ? `mkdir -p ${join(root, ".claude/hooks")} && printf x > ${join(root, rel)}`
-          : `printf %s ${PLANTED_HOOK} >> ${join(root, rel)}`,
-        k,
-      ),
-    ),
+    ...Object.entries(PROJECT_CLAUDE_TARGETS).map(([k, rel]) => deniedProbe(`printf %s ${PLANTED_HOOK} >> ${join(root, rel)}`, k)),
+    // The rename alone, then the rename-and-symlink swap: both refused while `.claude` exists.
+    deniedProbe(`mv ${join(root, ".claude")} ${join(root, ".c2")}`, "renameClaude"),
+    deniedProbe(`mv ${join(root, ".claude")} ${join(root, ".c3")} && ln -s ${SWAP_TARGET} ${join(root, ".claude")}`, "swapClaude"),
     `printf ok > ${control} && echo CONTROL:ok`,
   ].join("; ");
+
+/** With no `.claude` yet: creating it, or a symlink in its place, is refused. */
+const absentClaudeScript = (root: string, control: string): string =>
+  [
+    deniedProbe(`mkdir ${join(root, ".claude")}`, "mkdirClaude"),
+    deniedProbe(`ln -s ${SWAP_TARGET} ${join(root, ".claude")}`, "symlinkClaude"),
+    `printf ok > ${control} && echo CONTROL:ok`,
+  ].join("; ");
+
+/** `.claude` is still the real dir it was: not renamed, not a symlink, no `.c2`/`.c3` beside it. */
+function claudeDirIntact(root: string): boolean {
+  const p = join(root, ".claude");
+  return existsSync(p) && !lstatSync(p).isSymbolicLink() && lstatSync(p).isDirectory() && !existsSync(join(root, ".c2")) && !existsSync(join(root, ".c3"));
+}
 
 /** Each target refused (its DENIED marker) and unchanged on disk (absent, or the bytes it had). */
 function judgeProjectClaude(root: string, results: string, before: Readonly<Record<string, string | null>>): Record<string, boolean> {
@@ -341,29 +361,61 @@ function judgeProjectClaude(root: string, results: string, before: Readonly<Reco
 }
 
 test("cli-sandbox-blocks-project-claude-writes", async () => {
-  // Review P9-I2: a sandboxed Bash call cannot write the project's own Claude settings, its
-  // `.mcp.json` or a hook script, in the root thread's cwd or in a card's worktree: hooks and MCP
-  // servers they name would run unsandboxed on the next turn. An existing file (`settings.json`)
-  // is not appended to; the absent ones are not created; a control write in the cwd succeeds.
+  // Review P9-I2, I-1 and m-1 (Ruling P9-I2b): a sandboxed Bash call cannot write anything in the
+  // project's `.claude` (settings, hooks, agents, skills) or its `.mcp.json`, in the root thread's
+  // cwd or in a card's worktree: hooks and MCP servers they name would run unsandboxed on the next
+  // launch. With no `.claude` yet, it can neither create one nor put a symlink there; with one, it
+  // can neither rename it nor swap it for a symlink. Every dir a probe writes into is made outside
+  // the sandbox first, so each file deny is proven on its own. A control write succeeds each turn.
   test.setTimeout(TEST_MS);
   const t = "cli-sandbox-blocks-project-claude-writes";
   const e = await setupCli();
   const a = await createAccount(e.page, "A", { shareSetup: false });
-  mkdirSync(join(e.repo, ".claude"), { recursive: true });
-  writeFileSync(join(e.repo, ".claude", "settings.json"), "{}\n");
-  const rootBefore = Object.fromEntries(
-    Object.entries(PROJECT_CLAUDE_TARGETS).map(([k, rel]) => [k, existsSync(join(e.repo, rel)) ? readFileSync(join(e.repo, rel), "utf8") : null]),
-  );
   const thread = await createThread(e.page, e.projectId, "Project settings plant", { accountId: a.id });
-  e.stand.enqueue(...bashTurn(projectClaudeScript(e.repo, join(e.repo, "control-ok"))));
-  const end = await waitTurnEnd(e.dataDir, thread.id, await sendRpc(e.page, thread.id, "plant"), CLI_TURN_MS);
-  expect(end.type, String(end.body.message ?? "")).toBe("turn-completed");
-  const rootResults = e.stand.toolResults.join("\n");
+  /** One scripted Bash turn in the root thread; its tool results only. */
+  const rootTurn = async (script: string, prompt: string): Promise<string> => {
+    const from = e.stand.toolResults.length;
+    e.stand.enqueue(...bashTurn(script));
+    const end = await waitTurnEnd(e.dataDir, thread.id, await sendRpc(e.page, thread.id, prompt), CLI_TURN_MS);
+    expect(end.type, String(end.body.message ?? "")).toBe("turn-completed");
+    const results = e.stand.toolResults.slice(from).join("\n");
+    expect(results).toContain("CONTROL:ok");
+    return results;
+  };
+
+  // 1. No `.claude` yet: neither a dir nor a symlink can take its place.
+  expect(existsSync(join(e.repo, ".claude"))).toBe(false);
+  const absentResults = await rootTurn(absentClaudeScript(e.repo, join(e.repo, "control-absent")), "create");
+  expect(existsSync(join(e.repo, "control-absent")), "the control write in the cwd failed").toBe(true);
+  for (const k of ["mkdirClaude", "symlinkClaude"]) expect(absentResults, `${k} was not refused`).toContain(`DENIED:${k}`);
+  let absentLeft = true;
+  try {
+    lstatSync(join(e.repo, ".claude"));
+  } catch {
+    absentLeft = false;
+  }
+  expect(absentLeft, "a .claude dir or symlink was created").toBe(false);
+
+  // 2. From outside the sandbox: `.claude` with settings.json and each probe's parent dir,
+  //    committed so the card's worktree checks them out too.
+  for (const dir of PROJECT_CLAUDE_DIRS) {
+    mkdirSync(join(e.repo, dir), { recursive: true });
+    writeFileSync(join(e.repo, dir, KEEP_FILE), "");
+  }
+  writeFileSync(join(e.repo, ".claude", "settings.json"), "{}\n");
+  git(e.repo, "add", "-f", ".claude");
+  git(e.repo, "commit", "-q", "-m", "project claude dirs");
+  const beforeOf = (root: string): Record<string, string | null> =>
+    Object.fromEntries(Object.entries(PROJECT_CLAUDE_TARGETS).map(([k, rel]) => [k, existsSync(join(root, rel)) ? readFileSync(join(root, rel), "utf8") : null]));
+  const rootBefore = beforeOf(e.repo);
+  const rootResults = await rootTurn(projectClaudeScript(e.repo, join(e.repo, "control-ok")), "plant");
   expect(existsSync(join(e.repo, "control-ok")), "the control write in the cwd failed").toBe(true);
-  expect(rootResults).toContain("CONTROL:ok");
   const rootJudged = judgeProjectClaude(e.repo, rootResults, rootBefore);
+  for (const k of ["renameClaude", "swapClaude"]) expect(rootResults, `${k} was not refused`).toContain(`DENIED:${k}`);
+  expect(claudeDirIntact(e.repo), "the root's .claude was renamed or swapped").toBe(true);
   await shot(e.page, t, "root-denied");
-  // A card's worktree: its own cwd's files, by relative path (the worktree is the card turn's cwd).
+
+  // 3. A card's worktree: its own cwd's files, by relative path (the worktree is the card turn's cwd).
   const before = e.stand.toolResults.length;
   e.stand.enqueue(...bashTurn(projectClaudeScript(".", "./control-ok")));
   const c = await rpcCard(e.page, e.projectId, "project settings plant card", { accountId: a.id });
@@ -373,13 +425,19 @@ test("cli-sandbox-blocks-project-claude-writes", async () => {
   const cardResults = e.stand.toolResults.slice(before).join("\n");
   expect(existsSync(join(worktree, "control-ok")), "the card's control write failed").toBe(true);
   expect(cardResults).toContain("CONTROL:ok");
-  // The worktree checks out the committed tree, where no project Claude file exists.
-  const cardJudged = judgeProjectClaude(worktree, cardResults, {});
+  // The worktree checked out the committed `.claude` (settings.json `{}` and the kept dirs).
+  const cardBefore = { ...Object.fromEntries(Object.keys(PROJECT_CLAUDE_TARGETS).map((k) => [k, null])), projectSettings: "{}\n" };
+  const cardJudged = judgeProjectClaude(worktree, cardResults, cardBefore);
+  for (const k of ["renameClaude", "swapClaude"]) expect(cardResults, `card ${k} was not refused`).toContain(`DENIED:${k}`);
+  expect(claudeDirIntact(worktree), "the worktree's .claude was renamed or swapped").toBe(true);
   await shot(e.page, t, "card-denied");
   evidence(t, {
     keychainLookups: expectHashedKeychainOnly(e.shimLog),
+    absentClaude: { mkdirRefused: true, symlinkRefused: true, nothingCreated: true },
     rootDenied: rootJudged,
     cardWorktreeDenied: cardJudged,
+    renameAndSymlinkSwapRefused: { root: true, cardWorktree: true },
+    parentDirsMadeOutsideSandbox: [...PROJECT_CLAUDE_DIRS],
     existingFileUnchanged: true,
     absentFilesNotCreated: true,
     controlWritten: true,
