@@ -307,9 +307,18 @@ test("spotlight-open-close-50", async () => {
   const t = "spotlight-open-close-50";
   const e = await setupP10(tr);
   await createThread(e.page, e.projectId, "abc thread");
-  // Warm once, then the baseline.
-  await openSpotlight(e.page);
-  await closeSpotlight(e.page);
+  // Warm with as many full cycles as are measured, then the baseline. T6's probe: the GC'd heap
+  // climbs ~15 MB over the first ~25 open/close cycles (bare or typed alike: the JIT's optimized
+  // code and its caches), then stays flat from 25 to 100. A leak grows past that plateau; a
+  // baseline taken before it counts the warm-up as growth. (Phase 4b's soak warms up the same way.)
+  const spotlightCycle = async (): Promise<void> => {
+    await openSpotlight(e.page);
+    await e.page.keyboard.type("abc");
+    await sleep(SETTLE_MS / 3);
+    await closeSpotlight(e.page);
+  };
+  for (let i = 0; i < SPOTLIGHT_CYCLES; i++) await spotlightCycle();
+  await sleep(SETTLE_MS);
   const base = await rendererCounters(e.page);
   const baseSubs = (await p10RendererDiag(e.page)).spotlight.subscriptions;
   // Open time: ⌘K keydown → first frame with spotlight[data-state=open].
@@ -350,12 +359,7 @@ test("spotlight-open-close-50", async () => {
   const opens = await e.page.evaluate(() => (window as unknown as { __amOpen: { samples: number[] } }).__amOpen.samples);
   recordP10Perf(t, "SPOTLIGHT_OPEN_MS", opens.length === 0 ? null : median(opens), SPOTLIGHT_OPEN_MS, { measured: { samples: opens.length } });
   recordP10Perf(t, "SPOTLIGHT_FIRST_KEY_LOST", lost, SPOTLIGHT_FIRST_KEY_LOST, { hard: true, measured: { roundsNotExact: values.filter((v) => v !== typed).length } });
-  for (let i = 0; i < SPOTLIGHT_CYCLES; i++) {
-    await openSpotlight(e.page);
-    await e.page.keyboard.type("abc");
-    await sleep(SETTLE_MS / 3);
-    await closeSpotlight(e.page);
-  }
+  for (let i = 0; i < SPOTLIGHT_CYCLES; i++) await spotlightCycle();
   await sleep(SETTLE_MS);
   const after = await rendererCounters(e.page);
   recordLeaks(t, base, after);
@@ -379,19 +383,20 @@ test("rich-thread-open-close-20", async () => {
       children: Array.from(document.body.children).filter((c) => c.id !== "root" && c.tagName !== "SCRIPT").length,
       mermaid: Array.from(document.querySelectorAll('[id^="am-mermaid"], [id^="dam-mermaid"]')).filter((n) => !document.getElementById("root")!.contains(n)).length,
     }));
-  const panel0 = await openById(e.page, threadId);
-  await expect(panel0.getByTestId("message-assistant").last()).toBeVisible({ timeout: UI_MS });
-  await e.page.keyboard.press("Meta+KeyW");
-  await sleep(SETTLE_MS);
-  const base = await rendererCounters(e.page);
-  const baseOutside = await outsideRoot();
-  for (let i = 0; i < RICH_CYCLES; i++) {
+  const richCycle = async (i: number): Promise<void> => {
     const panel = await openById(e.page, threadId);
     await expect(panel.getByTestId("message-assistant").last()).toBeVisible({ timeout: UI_MS });
     await scrollChatTo(panel, (i % 4) / 4);
     await sleep(SETTLE_MS);
     await e.page.keyboard.press("Meta+KeyW");
-  }
+  };
+  // Warm with as many cycles as are measured (every lazy chunk, diagram and formula they reach,
+  // and the JIT's plateau, as in spotlight-open-close-50), then the baseline.
+  for (let i = 0; i < RICH_CYCLES; i++) await richCycle(i);
+  await sleep(SETTLE_MS);
+  const base = await rendererCounters(e.page);
+  const baseOutside = await outsideRoot();
+  for (let i = 0; i < RICH_CYCLES; i++) await richCycle(i);
   await sleep(SETTLE_MS * 3);
   const after = await rendererCounters(e.page);
   const outside = await outsideRoot();
@@ -624,13 +629,7 @@ test("turn-rail-open-close-20", async () => {
   test.setTimeout(PERF_TEST_MS);
   const t = "turn-rail-open-close-20";
   const { e, threadId, turnIds } = await longThreadEnv();
-  const warm = await openById(e.page, threadId);
-  await expect(warm.getByTestId("turn-rail")).toBeVisible({ timeout: UI_MS });
-  await e.page.keyboard.press("Meta+KeyW");
-  await sleep(SETTLE_MS);
-  const base = await rendererCounters(e.page);
-  const baseRail = await railCounters(e.page);
-  for (let i = 0; i < TURN_RAIL_CYCLES; i++) {
+  const railCycle = async (): Promise<void> => {
     const panel = await openById(e.page, threadId);
     await expect(panel.getByTestId("turn-rail")).toBeVisible({ timeout: UI_MS });
     for (let k = 0; k < 5; k++) {
@@ -640,7 +639,14 @@ test("turn-rail-open-close-20", async () => {
     await tickOf(panel, turnIds[turnIds.length - 3]!).click();
     await e.page.mouse.move(5, 5);
     await e.page.keyboard.press("Meta+KeyW");
-  }
+  };
+  // Warm with as many full cycles as are measured (hover previews, a reveal; the JIT's plateau,
+  // as in spotlight-open-close-50), then the baseline.
+  for (let i = 0; i < TURN_RAIL_CYCLES; i++) await railCycle();
+  await sleep(SETTLE_MS);
+  const base = await rendererCounters(e.page);
+  const baseRail = await railCounters(e.page);
+  for (let i = 0; i < TURN_RAIL_CYCLES; i++) await railCycle();
   await sleep(SETTLE_MS * 2);
   const after = await rendererCounters(e.page);
   const rail = await railCounters(e.page);
