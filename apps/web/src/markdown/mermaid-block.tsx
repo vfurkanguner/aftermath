@@ -226,8 +226,10 @@ function useFollowNewestLine(code: string, streaming: boolean) {
   }, []);
   useEffect(() => {
     if (streaming && !wasStreaming.current) following.current = true;
+    // The end of the stream scrolls once more: the last delta and the final highlight land with it.
+    const settling = wasStreaming.current && !streaming;
     wasStreaming.current = streaming;
-    if (!streaming) return;
+    if (!streaming && !settling) return;
     const frame = requestAnimationFrame(() => {
       const body = wrapper.current?.querySelector<HTMLElement>(CODE_BODY_SELECTOR);
       if (body && following.current) body.scrollTo({ top: body.scrollHeight, behavior: "instant" });
