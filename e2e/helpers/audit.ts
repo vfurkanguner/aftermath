@@ -855,6 +855,78 @@ export async function checkManual(page: Page, entry: ManualFinding, screen: stri
   }
 }
 
+// ---------------------------------------------------------------- self-check (Ruling P10-R19)
+
+const SELF_CHECK_ROOT = "audit-selfcheck";
+const SELF_CHECK_Z = "2147483647";
+type SelfBox = { left: number; top: number; size: number; z: number };
+type SelfFixture = { a?: SelfBox; b?: SelfBox; bFirst?: boolean; title?: string; body?: string };
+type SelfCase = { kind: ManualCheck; fixture: SelfFixture; selector: string; value?: string; expectFail: boolean };
+
+const selfSel = (name: string): string => `[data-testid="${SELF_CHECK_ROOT}-${name}"]`;
+const FAR: SelfBox = { left: 400, top: 400, size: 80, z: 2 };
+const NEAR_A: SelfBox = { left: 20, top: 20, size: 120, z: 1 };
+const NEAR_B: SelfBox = { left: 40, top: 40, size: 120, z: 2 };
+const SELF_TITLE = "Reply 120";
+const SELF_RUN_IN = `${SELF_TITLE} ${SELF_TITLE}. This seeded reply`;
+
+/**
+ * Each manual check kind added in T6 (noOverlap, onTop, tabsBefore, noRunIn) against an inline
+ * fixture that must FAIL and one that must PASS. The app state those kinds were written against is
+ * gone (T7/T8/T9 fixed it), so this is what shows they are not vacuous: a kind that passes its
+ * failing fixture would pass a real defect too.
+ */
+const SELF_CASES: readonly SelfCase[] = [
+  { kind: "noOverlap", fixture: { a: NEAR_A, b: NEAR_B }, selector: selfSel("a"), value: selfSel("b"), expectFail: true },
+  { kind: "noOverlap", fixture: { a: NEAR_A, b: FAR }, selector: selfSel("a"), value: selfSel("b"), expectFail: false },
+  { kind: "onTop", fixture: { a: NEAR_A, b: NEAR_B }, selector: selfSel("a"), expectFail: true },
+  { kind: "onTop", fixture: { a: { ...NEAR_A, z: 3 }, b: NEAR_B }, selector: selfSel("a"), expectFail: false },
+  { kind: "tabsBefore", fixture: { a: NEAR_A, b: FAR, bFirst: true }, selector: selfSel("a"), value: selfSel("b"), expectFail: true },
+  { kind: "tabsBefore", fixture: { a: NEAR_A, b: FAR }, selector: selfSel("a"), value: selfSel("b"), expectFail: false },
+  { kind: "noRunIn", fixture: { title: SELF_TITLE, body: SELF_RUN_IN }, selector: selfSel("body"), value: selfSel("title"), expectFail: true },
+  { kind: "noRunIn", fixture: { body: SELF_RUN_IN }, selector: selfSel("body"), value: selfSel("title"), expectFail: true },
+  { kind: "noRunIn", fixture: { title: SELF_TITLE, body: `${SELF_TITLE}. This seeded reply` }, selector: selfSel("body"), value: selfSel("title"), expectFail: false },
+];
+
+/** Runs SELF_CASES on `page` (fixture nodes are added, then removed); returns every case it misjudged. */
+export async function selfCheckManualKinds(page: Page): Promise<string[]> {
+  const problems: string[] = [];
+  for (const [i, c] of SELF_CASES.entries()) {
+    await page.evaluate(
+      ({ root, z, f }) => {
+        document.querySelector(`[data-testid="${root}"]`)?.remove();
+        const host = document.createElement("div");
+        host.dataset.testid = root;
+        host.style.cssText = `position:fixed;inset:0;z-index:${z};pointer-events:none`;
+        const box = (name: string, b: { left: number; top: number; size: number; z: number }): HTMLElement => {
+          const el = document.createElement("button");
+          el.dataset.testid = `${root}-${name}`;
+          el.textContent = name;
+          el.style.cssText = `position:absolute;left:${b.left}px;top:${b.top}px;width:${b.size}px;height:${b.size}px;z-index:${b.z};background:#333;pointer-events:auto`;
+          return el;
+        };
+        const a = f.a ? box("a", f.a) : null;
+        const b = f.b ? box("b", f.b) : null;
+        for (const el of f.bFirst ? [b, a] : [a, b]) if (el !== null) host.append(el);
+        for (const [name, text] of [["title", f.title], ["body", f.body]] as const) {
+          if (text === undefined) continue;
+          const t = document.createElement("div");
+          t.dataset.testid = `${root}-${name}`;
+          t.textContent = text;
+          host.append(t);
+        }
+        document.body.append(host);
+      },
+      { root: SELF_CHECK_ROOT, z: SELF_CHECK_Z, f: c.fixture },
+    );
+    const entry: ManualFinding = { id: `selfcheck-${i}`, screen: "selfcheck", selector: c.selector, check: c.kind, value: c.value, note: "self-check" };
+    const res = await checkManual(page, entry, "selfcheck", "selfcheck");
+    if ((res !== null) !== c.expectFail) problems.push(`${c.kind} case ${i}: expected ${c.expectFail ? "a finding" : "no finding"}, got ${res === null ? "none" : res.detail}`);
+  }
+  await page.evaluate((root) => document.querySelector(`[data-testid="${root}"]`)?.remove(), SELF_CHECK_ROOT);
+  return problems;
+}
+
 /** Raw console/error text behind a finding's hash (git-ignored `test-results/`, never an artifact). */
 export const AUDIT_CONSOLE_LOG = join(repoRoot, "e2e/test-results/phase-10-audit-console.log");
 

@@ -13,6 +13,7 @@ import { expect, test, type Page } from "@playwright/test";
 import {
   AUDIT_CONSOLE_LOG,
   safeDetail,
+  selfCheckManualKinds,
   AUDIT_SCREENS,
   AUDIT_VIEWPORTS,
   beginScreen,
@@ -69,6 +70,9 @@ test("ui-audit", async () => {
   await prepareWorktreeChat(demo.page, seed, h.dataDir);
   // The empty app: a fresh home with no projects.
   const empty = await launchTracked(tr, homeOf(tr));
+  // Ruling P10-R19: every T6 check kind must fail its failing fixture and pass its passing one.
+  const selfCheck = await selfCheckManualKinds(empty.page);
+  expect(selfCheck, "manual check kinds misjudged their self-check fixtures").toEqual([]);
   const manual = readManualFindings();
   const findings: Finding[] = [];
   const reached: Record<string, boolean> = {};
@@ -143,6 +147,6 @@ test("ui-audit", async () => {
   writeArtifactJson(join(auditDir, "summary.json"), summary);
   const accepted = new Set(readAccepted().map((a) => a.id));
   const open = unique.filter((f) => !accepted.has(f.id));
-  evidence(t, { total: unique.length, open: open.length, accepted: accepted.size, bySeverity: summary.bySeverity, manualEntries: manual.length });
+  evidence(t, { total: unique.length, open: open.length, accepted: accepted.size, bySeverity: summary.bySeverity, manualEntries: manual.length, selfCheckProblems: selfCheck.length });
   expect(open.map((f) => `${f.severity} ${f.rule} ${f.screen}--${f.viewport} ${f.selector}: ${f.detail}`), "audit findings not in accepted.json").toEqual([]);
 });
