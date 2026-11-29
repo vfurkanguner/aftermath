@@ -2,7 +2,7 @@
 .dockview-theme-aftermath {
   --dv-group-view-background-color: var(--bg);
   --dv-tabs-and-actions-container-background-color: var(--sidebar);
-  --dv-tabs-and-actions-container-height: 36px;
+  --dv-tabs-and-actions-container-height: var(--tabs-strip-height);
   --dv-tabs-and-actions-container-font-size: 13px;
   --dv-activegroup-visiblepanel-tab-background-color: var(--bg);
   --dv-activegroup-visiblepanel-tab-color: var(--text);

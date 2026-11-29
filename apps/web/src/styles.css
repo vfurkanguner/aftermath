@@ -7,6 +7,9 @@
 /* Aftermath tokens (spec 7.8). Dark only. */
 :root {
   --sidebar-width: 260px;
+  /* The height of the dock's tab strip and of the side panel's header (one value, two surfaces). */
+  --tabs-strip-height: 36px;
+  --side-overlay-shadow: -8px 0 24px -8px rgb(0 0 0 / 0.5);
   --toast-reserve: 15rem;
   --bg: #0d0d0d;
   --sidebar: #121212;

@@ -3,7 +3,7 @@ import { type KeyboardEvent, type PointerEvent, useEffect, useRef, useState } fr
 import { activeChatPanelId, focusComposerIn } from "@/dock/dock-store";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { SIDE_PANEL_ID } from "./ids";
+import { SIDE_PANEL_ID, Z_SIDE_PANEL_CLASS } from "./ids";
 import {
   DOCK_MIN_PX,
   RIGHT_WIDTH_MIN_PX,
@@ -21,8 +21,6 @@ import {
  * squeezing it (a normal panel, not modal). Closed, it is zero wide and `inert`.
  */
 
-/** The strip's height: the dock's own tab strip (`--dv-tabs-and-actions-container-height`). */
-const HEADER_HEIGHT_PX = 36;
 /** The drag handle's hit width, on the column's left edge. */
 const HANDLE_WIDTH_PX = 6;
 /** One arrow-key step of the handle. */
@@ -37,8 +35,8 @@ export function SidePanel() {
   const { rightOpen, rightWidth, rightMaximised } = useSideLayout();
   const rootRef = useRef<HTMLElement>(null);
   const [mainWidth, setMainWidth] = useState(0);
-  // The window's width re-clamps the stored width; the value itself is only a re-render trigger.
-  const [, setWindowWidth] = useState(window.innerWidth);
+  // The widest the column may be in the current window; the STORED width is never clamped by it.
+  const [cap, setCap] = useState(rightWidthMax);
   const [dragging, setDragging] = useState(false);
   const drag = useRef<Drag | null>(null);
 
@@ -46,15 +44,15 @@ export function SidePanel() {
   useEffect(() => {
     const row = rootRef.current?.parentElement;
     if (!row) return;
-    const observer = new ResizeObserver(() => setMainWidth(row.getBoundingClientRect().width));
-    observer.observe(row);
-    setMainWidth(row.getBoundingClientRect().width);
-    const onResize = (): void => setWindowWidth(window.innerWidth);
-    window.addEventListener("resize", onResize);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", onResize);
+    // The row spans the main area, so it resizes with the window: one observer feeds both values.
+    const measure = (): void => {
+      setMainWidth(row.getBoundingClientRect().width);
+      setCap(rightWidthMax());
     };
+    const observer = new ResizeObserver(measure);
+    observer.observe(row);
+    measure();
+    return () => observer.disconnect();
   }, []);
 
   // Focus follows a key or Spotlight toggle, once the new state has rendered.
@@ -69,11 +67,14 @@ export function SidePanel() {
           : document.querySelector<HTMLElement>(
               `[data-testid="chat-panel"][data-panel-id="${CSS.escape(id)}"]`,
             );
-      if (panel !== null) focusComposerIn(panel);
+      // Not on a chat (Settings, Usage, Board): the toggle keeps focus from dropping to the body.
+      if (panel === null || !focusComposerIn(panel)) {
+        document.querySelector<HTMLElement>('[data-testid="toggle-side-panel"]')?.focus();
+      }
     }
   }, [rightOpen]);
 
-  const width = Math.min(rightWidth, rightWidthMax());
+  const width = Math.max(RIGHT_WIDTH_MIN_PX, Math.min(rightWidth, cap));
   const overlay = rightOpen && !rightMaximised && mainWidth > 0 && mainWidth - width < DOCK_MIN_PX;
   const floating = overlay || (rightOpen && rightMaximised);
   const shownWidth = !rightOpen ? 0 : rightMaximised ? mainWidth : width;
@@ -117,8 +118,8 @@ export function SidePanel() {
       className={cn(
         "no-drag overflow-hidden bg-bg outline-none",
         !dragging && "transition-[width] duration-(--motion-base) ease-(--motion-easing)",
-        floating ? "absolute inset-y-0 right-0 z-20" : "relative shrink-0",
-        overlay && "shadow-[-8px_0_24px_-8px_rgb(0_0_0/0.5)]",
+        floating ? `absolute inset-y-0 right-0 ${Z_SIDE_PANEL_CLASS}` : "relative shrink-0",
+        overlay && "[box-shadow:var(--side-overlay-shadow)]",
       )}
     >
       <div
@@ -132,7 +133,7 @@ export function SidePanel() {
           aria-label="Resize side panel"
           aria-valuenow={width}
           aria-valuemin={RIGHT_WIDTH_MIN_PX}
-          aria-valuemax={rightWidthMax()}
+          aria-valuemax={cap}
           tabIndex={0}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
@@ -142,10 +143,7 @@ export function SidePanel() {
           className="absolute inset-y-0 left-0 z-10 cursor-col-resize touch-none hover:bg-border focus-visible:bg-border"
           style={{ width: HANDLE_WIDTH_PX }}
         />
-        <div
-          className="flex shrink-0 items-center justify-end gap-1 border-b border-border bg-sidebar px-2"
-          style={{ height: HEADER_HEIGHT_PX }}
-        >
+        <div className="flex h-(--tabs-strip-height) shrink-0 items-center justify-end gap-1 border-b border-border bg-sidebar px-2">
           <Button
             data-testid="side-panel-maximise"
             variant="ghost"
