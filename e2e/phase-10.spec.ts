@@ -101,6 +101,7 @@ import {
   TURN_MS,
   TURN_RAIL_HOVER_OPEN_MS,
   TURN_RAIL_MIN_PANEL_PX,
+  TURN_RAIL_PITCH_PX,
   TURN_RAIL_PREVIEW_LINES,
   draftPanel,
   UI_MS,
@@ -152,7 +153,7 @@ import {
   spotlightOpen,
   typeQuery,
 } from "./helpers/spotlight";
-import { activeIndex, hoverTick, leaveRail, openPreview, rail, TICK_POINT, tickFacts, tickOf, ticks } from "./helpers/turn-rail";
+import { activeIndex, hoverTick, leaveRail, openPreview, rail, railTurnCount, scrollRailTo, TICK_POINT, tickFacts, tickOf, ticks } from "./helpers/turn-rail";
 
 const { screenshot, evidence, record, writeReport, artifactDir } = p10;
 const tr = newTracker();
@@ -1262,9 +1263,15 @@ test("turn-rail-ticks", async () => {
   const panel = await openById(e.page, sixty.threadId);
   await expect(rail(panel)).toBeVisible({ timeout: UI_MS });
   await expect(rail(panel)).toHaveAttribute("aria-label", "Turns");
-  await expect(ticks(panel)).toHaveCount(60);
+  // P10-R23: the rail has a tick for every turn, but only those near its view are mounted, in
+  // turn order, each at its own index; the track keeps the full height (60 × pitch + padding).
+  expect(await railTurnCount(panel)).toBe(60);
   const facts = await tickFacts(panel);
-  expect(facts.map((f) => f.turnId)).toEqual(ids(sixty.threadId));
+  const allIds = ids(sixty.threadId);
+  expect(facts.length).toBeGreaterThan(0);
+  expect(facts.map((f) => f.turnId)).toEqual(facts.map((f) => allIds[f.index]));
+  expect(facts.map((f) => f.index)).toEqual(facts.map((_, k) => facts[0]!.index + k));
+  expect(await rail(panel).evaluate((nav, pitch) => nav.scrollHeight === 60 * pitch + 2 * parseFloat(getComputedStyle(nav).paddingTop), TURN_RAIL_PITCH_PX)).toBe(true);
   await scrollChatToBottom(panel);
   await expect.poll(() => activeIndex(panel), { timeout: UI_MS }).toBe(59);
   // Active is wider and in `text`; the others `text-muted`.
@@ -1389,7 +1396,9 @@ test("turn-rail-click-far-turn", async () => {
   const { e, threadId, turnIds } = await withSeededThread(e0, LONG_THREAD_SEED.turns, "Far rail");
   const panel = await openById(e.page, threadId);
   await scrollChatToBottom(panel);
-  await tickOf(panel, turnIds[2]!).click({ position: TICK_POINT });
+  await expect.poll(() => activeIndex(panel), { timeout: UI_MS }).toBe(turnIds.length - 1);
+  // P10-R23: a far tick is mounted once the rail is scrolled to it, as the owner's wheel would.
+  await (await scrollRailTo(panel, 2)).click({ position: TICK_POINT });
   const revealed = panel.getByTestId("turn-revealed");
   await expectRevealed(panel, turnIds[2]!);
   expect(await inPanelViewport(panel, revealed)).toBe(true);
@@ -1398,7 +1407,48 @@ test("turn-rail-click-far-turn", async () => {
   const turn3 = panel.locator(`[data-turn-key="${turnIds[2]}"]`);
   expect(await inPanelViewport(panel, turn3), "the bottom pin pulled the view back").toBe(true);
   await shot(e.page, t, "revealed");
-  evidence(t, { turns: turnIds.length, revealedTurn: 3, tickActive: true, stayed: true });
+  // P10-R23 on 500 turns: only ticks near the rail's view are mounted; the keyboard still reaches
+  // both ends; the focused tick and the previewed tick stay mounted when the rail scrolls away.
+  const last = turnIds.length - 1;
+  expect(await railTurnCount(panel)).toBe(turnIds.length);
+  const focusedTick = async () => e.page.evaluate(() => document.activeElement?.getAttribute("data-testid") === "turn-rail-tick" ? document.activeElement.getAttribute("data-turn-id") : null);
+  // Focus leaves the rail (the click focused tick 3), so its tab stop follows the active turn again.
+  await panel.getByTestId("composer-input").click();
+  await scrollChatToBottom(panel);
+  await expect.poll(() => activeIndex(panel), { timeout: UI_MS }).toBe(last);
+  await expect(rail(panel).locator('[data-testid="turn-rail-tick"][tabindex="0"]')).toHaveAttribute("data-turn-id", turnIds[last]!, { timeout: UI_MS });
+  const mountedAtBottom = await ticks(panel).count();
+  expect(mountedAtBottom, "ticks mounted for a 500-turn thread").toBeLessThan(turnIds.length / 2);
+  await rail(panel).locator('[data-testid="turn-rail-tick"][tabindex="0"]').focus();
+  expect(await focusedTick()).toBe(turnIds[last]!);
+  await e.page.keyboard.press("Home");
+  await expect.poll(focusedTick, { timeout: UI_MS }).toBe(turnIds[0]!);
+  await e.page.keyboard.press("End");
+  await expect.poll(focusedTick, { timeout: UI_MS }).toBe(turnIds[last]!);
+  await e.page.keyboard.press("Home");
+  await expect.poll(focusedTick, { timeout: UI_MS }).toBe(turnIds[0]!);
+  // The rail scrolled to its far end (the wheel): the focused first tick stays mounted and focused.
+  await rail(panel).evaluate((nav) => {
+    nav.scrollTop = nav.scrollHeight;
+  });
+  await expect.poll(() => rail(panel).evaluate((nav) => nav.scrollTop > nav.clientHeight)).toBe(true);
+  await sleep(SETTLE_MS);
+  expect(await focusedTick(), "focus survived the rail scrolling its tick away").toBe(turnIds[0]!);
+  await e.page.keyboard.press("ArrowDown");
+  await expect.poll(focusedTick, { timeout: UI_MS }).toBe(turnIds[1]!);
+  await e.page.keyboard.press("Escape");
+  await panel.getByTestId("composer-input").click();
+  // A hovered tick with its preview open stays mounted while the rail scrolls under it.
+  const near = await scrollRailTo(panel, last - 3);
+  await hoverTick(e.page, near);
+  await rail(panel).evaluate((nav) => {
+    nav.scrollTop = 0;
+  });
+  await sleep(SETTLE_MS);
+  await expect(rail(panel).locator(`[data-testid="turn-rail-tick"][data-index="${last - 3}"]`)).toHaveCount(1);
+  await expect(openPreview(e.page)).toBeVisible();
+  await leaveRail(e.page);
+  evidence(t, { turns: turnIds.length, revealedTurn: 3, tickActive: true, stayed: true, mountedTicksAtBottom: mountedAtBottom, homeEndReached: true, focusSurvivedRailScroll: true, previewTickKept: true });
 });
 
 test("turn-rail-keyboard", async () => {
@@ -1485,7 +1535,7 @@ test("turn-rail-keyboard", async () => {
   await expect.poll(list, { timeout: UI_MS }).toEqual([]);
   // Names and aria-current.
   const facts = await tickFacts(panel);
-  expect(facts.every((f, i) => new RegExp(`^Turn ${i + 1}(: .+)?$`).test(f.label))).toBe(true);
+  expect(facts.every((f) => new RegExp(`^Turn ${f.index + 1}(: .+)?$`).test(f.label))).toBe(true);
   expect(facts.filter((f) => f.current).length).toBe(1);
   evidence(t, { oneTabStop: true, focusRing: ring, arrows: true, previewOnFocus: true, axeSerious: violations.length, enterReveals: true, bToggles: true, repeatIgnored: true, names: true, forwardTabTick: turnIds.indexOf(first.entered!), forwardTabScrollPx: first.scrolledPx });
 });

@@ -78,7 +78,7 @@ import {
 import { loadCorpus, type Corpus } from "./helpers/markdown";
 import { seedLongThread, LONG_THREAD_SEED } from "./helpers/seed";
 import { closeSpotlight, openSpotlight, SPOTLIGHT_KEY, spotlightInput, spotlightOpen } from "./helpers/spotlight";
-import { mountCount, openPreview, railCounters, TICK_POINT, tickOf } from "./helpers/turn-rail";
+import { mountCount, openPreview, railCounters, scrollRailTo, TICK_POINT, tickOf } from "./helpers/turn-rail";
 
 const { screenshot, evidence, record, writeReport } = p10;
 const tr = newTracker();
@@ -612,7 +612,9 @@ test("perf-turn-rail-500", async () => {
   for (let r = 0; r < TURN_RAIL_ROUNDS; r++) {
     await scrollChatToBottom(panel);
     await sleep(SETTLE_MS * 2);
-    const ms = await tickOf(panel, turnIds[2]!).evaluate(
+    // P10-R23: tick 3 is mounted once the rail is scrolled to it (outside the measured click).
+    const far = await scrollRailTo(panel, 2);
+    const ms = await far.evaluate(
       (tick) =>
         new Promise<number>((resolve) => {
           const t0 = performance.now();

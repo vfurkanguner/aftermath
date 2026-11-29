@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test";
-import { p10RendererDiag, TURN_RAIL_DASH_CENTER_PX, TURN_RAIL_DASH_X_PX, TURN_RAIL_HOVER_OPEN_MS, UI_MS, type P10RendererCounters } from "./phase10";
+import { p10RendererDiag, TURN_RAIL_PITCH_PX, TURN_RAIL_DASH_CENTER_PX, TURN_RAIL_DASH_X_PX, TURN_RAIL_HOVER_OPEN_MS, UI_MS, type P10RendererCounters } from "./phase10";
 import type { Timing } from "./perf";
 
 /*
@@ -23,7 +23,7 @@ export const openPreview = (page: Page): Locator => page.locator('[data-testid="
  */
 export const TICK_POINT = { x: TURN_RAIL_DASH_X_PX, y: TURN_RAIL_DASH_CENTER_PX } as const;
 
-export type TickFact = { turnId: string; active: boolean; bookmarked: boolean; width: number; height: number; colour: string; label: string; current: boolean };
+export type TickFact = { turnId: string; index: number; active: boolean; bookmarked: boolean; width: number; height: number; colour: string; label: string; current: boolean };
 
 /** Every tick's facts, in DOM order. Width/colour come from the visible bar (the tick or its first child). */
 export function tickFacts(scope: Page | Locator): Promise<TickFact[]> {
@@ -36,6 +36,7 @@ export function tickFacts(scope: Page | Locator): Promise<TickFact[]> {
       const colour = style.backgroundColor !== "rgba(0, 0, 0, 0)" ? style.backgroundColor : style.color;
       return {
         turnId: el.getAttribute("data-turn-id") ?? "",
+        index: Number(el.getAttribute("data-index") ?? -1),
         active: truthy(el.getAttribute("data-active")),
         bookmarked: truthy(el.getAttribute("data-bookmarked")),
         width: r.width,
@@ -48,12 +49,43 @@ export function tickFacts(scope: Page | Locator): Promise<TickFact[]> {
   );
 }
 
-/** The index of the single active tick (fails unless exactly one is active). */
+/** The rail's turn count (P10-R23: only the ticks near its view are mounted; the rail says how many turns it has). */
+export async function railTurnCount(scope: Locator): Promise<number> {
+  return Number((await rail(scope).getAttribute("data-turn-count")) ?? -1);
+}
+
+/**
+ * Scrolls the rail's own box so tick `index` is in its view (as the owner's wheel would), and
+ * waits for that tick to be mounted (P10-R23). Returns its locator.
+ */
+export async function scrollRailTo(scope: Locator, index: number): Promise<Locator> {
+  const tick = rail(scope).locator(`[data-testid="turn-rail-tick"][data-index="${index}"]`);
+  // Re-applied until it holds: a thread still settling at its end moves the active tick, and the
+  // rail follows the active tick (keepInView), as it should.
+  await expect
+    .poll(
+      () =>
+        rail(scope).evaluate((nav, { i, pitch }) => {
+          const target = Math.max(0, Math.min(nav.scrollHeight - nav.clientHeight, i * pitch - nav.clientHeight / 2));
+          if (Math.abs(nav.scrollTop - target) > pitch) nav.scrollTop = target;
+          return Math.abs(nav.scrollTop - target) <= pitch && nav.querySelector(`[data-testid="turn-rail-tick"][data-index="${i}"]`) !== null;
+        }, { i: index, pitch: TURN_RAIL_PITCH_PX }),
+      { timeout: UI_MS },
+    )
+    .toBe(true);
+  return tick;
+}
+
+/**
+ * The index of the single active tick; -1 while none is mounted (P10-R23: between an active
+ * change and the rail scrolling its tick into view), so `expect.poll` keeps polling. Fails when
+ * more than one is active.
+ */
 export async function activeIndex(scope: Page | Locator): Promise<number> {
   const facts = await tickFacts(scope);
-  const active = facts.flatMap((f, i) => (f.active ? [i] : []));
-  expect(active.length, "exactly one active tick").toBe(1);
-  return active[0]!;
+  const active = facts.flatMap((f) => (f.active ? [f.index] : []));
+  expect(active.length, "at most one active tick").toBeLessThanOrEqual(1);
+  return active[0] ?? -1;
 }
 
 /** Hovers a tick and waits for the open preview (past `TURN_RAIL_HOVER_OPEN_MS`). */
