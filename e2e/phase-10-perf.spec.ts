@@ -81,7 +81,7 @@ import {
 import { loadCorpus, type Corpus } from "./helpers/markdown";
 import { seedLongThread, LONG_THREAD_SEED } from "./helpers/seed";
 import { closeSpotlight, openSpotlight, SPOTLIGHT_KEY, spotlightInput, spotlightOpen } from "./helpers/spotlight";
-import { mountCount, openPreview, rail, railCounters, scrollRailTo, TICK_POINT, tickOf } from "./helpers/turn-rail";
+import { hoverTick, leaveRail, mountCount, openPreview, rail, railCounters, scrollRailTo, TICK_POINT, tickOf } from "./helpers/turn-rail";
 
 const { screenshot, evidence, record, writeReport } = p10;
 const tr = newTracker();
@@ -667,6 +667,17 @@ test("turn-rail-open-close-20", async () => {
   // 31.3 → 32.0 MB from 15 to 60 (~0.015 MB a cycle) with listeners and nodes flat from cycle 5;
   // TURN_RAIL_CYCLES of warm-up is past that plateau.
   for (let i = 0; i < TURN_RAIL_CYCLES; i++) await railCycle();
+  // The hovers above use half the open delay, so the preview card opens only now and then. Its
+  // first open is the app's first portal into <body>, and React then attaches its whole set of
+  // delegated listeners to <body>, once for the life of the page (143, seen in 1 of ~25 runs when
+  // that first open fell after the baseline). The warm-up opens it once, so that one-time set is
+  // counted before the baseline, never as growth.
+  {
+    const panel = await openById(e.page, threadId);
+    await hoverTick(e.page, tickOf(panel, turnIds[turnIds.length - 2]!));
+    await leaveRail(e.page);
+    await e.page.keyboard.press("Meta+KeyW");
+  }
   await sleep(SETTLE_MS);
   const base = await rendererCounters(e.page);
   const baseRail = await railCounters(e.page);
