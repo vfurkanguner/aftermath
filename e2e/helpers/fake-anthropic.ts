@@ -60,8 +60,10 @@ export type RequestFacts = {
   /** The names of the tools the request offered the model (phase 10: shared MCP tools show here). */
   toolNames: string[];
   /**
-   * Every `mcp__<server>__<tool>` name anywhere in the request. With tool search on, the CLI
-   * offers MCP tools as deferred ones (`ToolSearch`), listed by name in its prompt, not in `tools`.
+   * The `mcp__<server>__<tool>` names the CLI offers: in `tools`, in the `system` prompt, or in a
+   * `system`-role message or `<system-reminder>` text block (with tool search on, the CLI lists MCP
+   * tools as deferred ones, by name, not in `tools`). Never from tool results, assistant text or
+   * the owner's own prompt, so an echoed name cannot count as offered (review M2).
    */
   mcpToolNames: string[];
   at: number;
@@ -87,7 +89,7 @@ export type FakeAnthropic = {
 };
 
 type ContentBlock = { type?: string; text?: string; content?: unknown };
-type MessagesBody = { model?: string; stream?: boolean; messages?: { role?: string; content?: unknown }[]; tools?: { name?: unknown }[] };
+type MessagesBody = { model?: string; stream?: boolean; system?: unknown; messages?: { role?: string; content?: unknown }[]; tools?: { name?: unknown }[] };
 
 const readBody = (req: IncomingMessage): Promise<string> =>
   new Promise((resolve, reject) => {
@@ -114,6 +116,20 @@ function toolResultTexts(body: MessagesBody): string[] {
     }
   }
   return out;
+}
+
+/** Review M2: MCP tool names only from where the CLI offers tools (see `RequestFacts.mcpToolNames`). */
+function offeredMcpNames(body: MessagesBody): string[] {
+  const sources: string[] = [JSON.stringify(body.tools ?? []), JSON.stringify(body.system ?? "")];
+  const REMINDER = "<system-reminder>";
+  for (const m of body.messages ?? []) {
+    if (m?.role === "system") sources.push(JSON.stringify(m.content ?? ""));
+    else if (m?.role === "user") {
+      const blocks: ContentBlock[] = typeof m.content === "string" ? [{ type: "text", text: m.content }] : Array.isArray(m.content) ? (m.content as ContentBlock[]) : [];
+      for (const b of blocks) if (b?.type === "text" && typeof b.text === "string" && b.text.trimStart().startsWith(REMINDER)) sources.push(b.text);
+    }
+  }
+  return [...new Set(sources.join("\n").match(MCP_TOOL_NAME) ?? [])].sort();
 }
 
 const sse = (event: string, data: unknown): string => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -211,7 +227,7 @@ export async function startFakeAnthropic(expectedKey: string): Promise<FakeAnthr
       stream: body.stream === true,
       toolResults: results.length,
       toolNames: Array.isArray(body.tools) ? body.tools.flatMap((tool) => (typeof tool?.name === "string" ? [tool.name] : [])) : [],
-      mcpToolNames: [...new Set(raw.match(MCP_TOOL_NAME) ?? [])].sort(),
+      mcpToolNames: offeredMcpNames(body),
       at: Date.now(),
     };
     facts.push(fact);

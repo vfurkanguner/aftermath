@@ -1693,7 +1693,7 @@ test("mcp-share-local-wins", async () => {
   const turnId = await sendRpc(launched.page, cliThread.id, "list your tools");
   const end = await waitTurnEnd(h.dataDir, cliThread.id, turnId, 90_000);
   const tools = [...new Set(stand.facts.flatMap((f) => f.toolNames))];
-  // Offered directly, or (tool search on) as deferred tools named in the request.
+  // Offered directly, or (tool search on) as deferred tools named in the system prompt or a reminder.
   const mcpTools = [...new Set([...tools.filter((n) => n.startsWith("mcp__")), ...stand.facts.flatMap((f) => f.mcpToolNames)])].sort();
   expect(stand.requests(), `the CLI reached the stand-in (turn ${end.type}: ${String(end.body.message ?? "").slice(0, 160)})`).toBeGreaterThan(0);
   expect(mcpTools, `the account's own alpha is the one the CLI connected (${stand.requests()} requests, tools: ${tools.join(",")})`).toContain("mcp__alpha__own_ping");
