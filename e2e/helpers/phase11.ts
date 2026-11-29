@@ -68,26 +68,73 @@ export async function settled(page: Page): Promise<void> {
   await page.evaluate(async () => {
     const MAX_ROUNDS = 10;
     for (let i = 0; i < MAX_ROUNDS; i++) {
-      const running = document.getAnimations().filter((a) => a instanceof CSSTransition && a.playState === "running");
+      const running = document
+        .getAnimations()
+        .filter((a) => a instanceof CSSTransition && a.playState === "running");
       if (running.length === 0) return;
       await Promise.allSettled(running.map((a) => a.finished));
     }
   });
 }
 
-export const setWindowSize = (app: ElectronApplication, width: number, height: number): Promise<void> =>
-  app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]!.setSize(size.width, size.height), { width, height });
+export const setWindowSize = (
+  app: ElectronApplication,
+  width: number,
+  height: number,
+): Promise<void> =>
+  app.evaluate(
+    ({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]!.setSize(size.width, size.height),
+    { width, height },
+  );
 
 /** The window's inner width, as the column's 50% cap reads it. */
 export const innerWidth = (page: Page): Promise<number> => page.evaluate(() => window.innerWidth);
 
 /** Where focus is: the test id of the closest element that has one, plus whether it is inside `side-panel`. */
-export function focusFacts(page: Page): Promise<{ testId: string | null; insideSidePanel: boolean }> {
+export function focusFacts(
+  page: Page,
+): Promise<{ testId: string | null; insideSidePanel: boolean; insideSidebar: boolean }> {
   return page.evaluate(() => {
     const el = document.activeElement;
     return {
       testId: el?.closest("[data-testid]")?.getAttribute("data-testid") ?? null,
       insideSidePanel: el?.closest('[data-testid="side-panel"]') != null,
+      insideSidebar: el?.closest('[data-testid="sidebar"]') != null,
     };
   });
 }
+
+export const KEYS = {
+  leftOpen: "aftermath.side.leftOpen",
+  rightOpen: "aftermath.side.rightOpen",
+  rightWidth: "aftermath.side.rightWidth",
+} as const;
+/** Tab presses of a walk through the page (enough to pass every stop of the shell). */
+export const TAB_WALK_STEPS = 30;
+
+export const setStored = (page: Page, key: string, value: string): Promise<void> =>
+  page.evaluate(([k, v]) => window.localStorage.setItem(k as string, v as string), [key, value]);
+export const getStored = (page: Page, key: string): Promise<string | null> =>
+  page.evaluate((k) => window.localStorage.getItem(k), key);
+
+/** Presses Tab `steps` times and returns where focus was after each press. */
+export async function tabWalk(
+  page: Page,
+  steps: number,
+): Promise<{ insideSidePanel: boolean; insideSidebar: boolean }[]> {
+  const out: { insideSidePanel: boolean; insideSidebar: boolean }[] = [];
+  for (let i = 0; i < steps; i++) {
+    await page.keyboard.press("Tab");
+    const f = await focusFacts(page);
+    out.push({ insideSidePanel: f.insideSidePanel, insideSidebar: f.insideSidebar });
+  }
+  return out;
+}
+
+/** Tries to focus `testId` from script; true when it holds focus afterwards (an inert element refuses). */
+export const canFocus = (page: Page, testId: string): Promise<boolean> =>
+  page.evaluate((id) => {
+    const el = document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    el?.focus();
+    return el !== null && document.activeElement === el;
+  }, testId);

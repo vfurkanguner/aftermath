@@ -6,12 +6,16 @@
 import { expect, test } from "@playwright/test";
 import { itemsOf, openSpotlight, typeQuery } from "./helpers/spotlight";
 import {
+  canFocus,
+  connected,
   disposeTracker,
   DOCK_MIN_PX,
   DRAG_FAR_PX,
   DRAG_LEFT_PX,
   focusFacts,
+  getStored,
   innerWidth,
+  KEYS,
   newTracker,
   openThreadPanel,
   p11,
@@ -21,9 +25,12 @@ import {
   RIGHT_WIDTH_MAX_SHARE,
   RIGHT_WIDTH_MIN_PX,
   setupP10,
+  setStored,
   setWindowSize,
   settled,
   SIDEBAR_WIDTH_PX,
+  TAB_WALK_STEPS,
+  tabWalk,
   threadOf,
   TOGGLE_COMBOS,
   TOOLTIPS,
@@ -84,8 +91,32 @@ test("side-toggles-persist", async () => {
   const sidebarOpenWidth = await expectWidth(e, sidebarOf(e), SIDEBAR_WIDTH_PX);
   const xBefore = await xOf(toggle);
 
+  // Control: open, both sides take focus; the left toggle's x is sampled through the transition.
+  expect(await canFocus(e.page, "open-spotlight")).toBe(true);
+  await e.page.evaluate(() => {
+    const w = window as unknown as { __samples: { x: number; w: number }[]; __sampler: number };
+    w.__samples = [];
+    w.__sampler = window.setInterval(() => {
+      const t = document.querySelector('[data-testid="toggle-sidebar"]')!.getBoundingClientRect().x;
+      w.__samples.push({ x: t, w: document.querySelector('[data-testid="sidebar"]')!.getBoundingClientRect().width });
+    }, 8);
+  });
   await toggle.click();
   await expectWidth(e, sidebarOf(e), 0);
+  const samples = await e.page.evaluate(() => {
+    const w = window as unknown as { __samples: { x: number; w: number }[]; __sampler: number };
+    window.clearInterval(w.__sampler);
+    return w.__samples;
+  });
+  expect(samples.length).toBeGreaterThan(2);
+  expect(samples.some((s) => s.w > 0 && s.w < SIDEBAR_WIDTH_PX), "the transition was observed mid-way").toBe(true);
+  for (const s of samples) expect(Math.abs(s.x - xBefore)).toBeLessThanOrEqual(PX_TOLERANCE);
+  // Closed: inert, refuses focus, and no Tab stop lands inside it.
+  await expect(sidebarOf(e)).toHaveAttribute("inert", "");
+  expect(await canFocus(e.page, "open-spotlight")).toBe(false);
+  await toggle.focus();
+  const sidebarWalk = await tabWalk(e.page, TAB_WALK_STEPS);
+  expect(sidebarWalk.some((f) => f.insideSidebar)).toBe(false);
   const xAfter = await xOf(toggle);
   expect(Math.abs(xAfter - xBefore)).toBeLessThanOrEqual(PX_TOLERANCE);
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
@@ -93,11 +124,19 @@ test("side-toggles-persist", async () => {
 
   await expect(panelOf(e)).toHaveAttribute("data-open", "false");
   expect(await widthOf(panelOf(e))).toBe(0);
+  await expect(panelOf(e)).toHaveAttribute("inert", "");
+  expect(await canFocus(e.page, "side-panel-maximise")).toBe(false);
+  expect(await canFocus(e.page, "side-panel-resize")).toBe(false);
+  await toggle.focus();
+  const columnWalk = await tabWalk(e.page, TAB_WALK_STEPS);
+  expect(columnWalk.some((f) => f.insideSidePanel)).toBe(false);
   await e.page.getByTestId("toggle-side-panel").click();
   const columnOpenWidth = await expectWidth(e, panelOf(e), RIGHT_WIDTH_DEFAULT_PX);
   await expect(e.page.getByTestId("toggle-side-panel")).toHaveAttribute("aria-expanded", "true");
   await expect(panelOf(e)).toHaveAttribute("role", "complementary");
   await expect(panelOf(e)).toHaveAttribute("aria-label", "Side panel");
+  await expect(panelOf(e)).not.toHaveAttribute("inert", /.*/);
+  expect(await canFocus(e.page, "side-panel-maximise")).toBe(true);
   await screenshot(e.page, "side-toggles-persist", "column-open");
 
   e = await relaunchP10(tr, e);
@@ -111,6 +150,10 @@ test("side-toggles-persist", async () => {
     sidebarOpenWidth,
     toggleXBefore: xBefore,
     toggleXAfter: xAfter,
+    toggleXSamples: samples.length,
+    toggleXMaxDrift: Math.max(...samples.map((x) => Math.abs(x.x - xBefore))),
+    closedSidebarTabStopsInside: sidebarWalk.filter((f) => f.insideSidebar).length,
+    closedColumnTabStopsInside: columnWalk.filter((f) => f.insideSidePanel).length,
     columnOpenWidth,
     sidebarAfterRelaunch,
     columnAfterRelaunch,
@@ -193,15 +236,30 @@ test("side-panel-overlay-at-min-width", async () => {
   await e.page.getByTestId("toggle-side-panel").click();
   await expectWidth(e, panelOf(e), RIGHT_WIDTH_DEFAULT_PX);
   await expect(panelOf(e)).toHaveAttribute("data-overlay", "true");
-  const dockWidth = await widthOf(e.page.getByTestId("dock"));
-  expect(dockWidth).toBeGreaterThanOrEqual(DOCK_MIN_PX);
+  // The column overlays, never squeezes: the dock keeps the whole main width and the column covers its right part.
+  const mainWidth = await widthOf(e.page.locator("main"));
+  const dockBox = await e.page.getByTestId("dock").boundingBox();
+  const columnBox = await panelOf(e).boundingBox();
+  if (dockBox === null || columnBox === null) throw new Error("no dock or column box");
+  expect(Math.abs(dockBox.width - mainWidth)).toBeLessThanOrEqual(PX_TOLERANCE);
+  expect(dockBox.width).toBeGreaterThanOrEqual(DOCK_MIN_PX);
+  expect(Math.abs(columnBox.x + columnBox.width - (dockBox.x + dockBox.width))).toBeLessThanOrEqual(PX_TOLERANCE);
+  const uncoveredDock = columnBox.x - dockBox.x;
+  expect(Math.abs(uncoveredDock - (mainWidth - RIGHT_WIDTH_DEFAULT_PX))).toBeLessThanOrEqual(PX_TOLERANCE);
+  // The covered part of the dock really is under the column.
+  const coveredHit = await e.page.evaluate(
+    ([x, y]) => document.elementFromPoint(x as number, y as number)?.closest('[data-testid="side-panel"]') != null,
+    [columnBox.x + columnBox.width / 2, columnBox.y + columnBox.height / 2],
+  );
+  expect(coveredHit).toBe(true);
+  const dockWidth = dockBox.width;
   await screenshot(e.page, "side-panel-overlay-at-min-width", "overlay");
 
   // The dock beside the column stays clickable: a click on the Settings tab activates it.
   const settingsTab = e.page.locator('[data-testid="dock-tab"][data-kind="settings"]');
   await settingsTab.click();
   await expect(settingsTab).toHaveAttribute("data-active", "true");
-  const panelBox = await panelOf(e).boundingBox();
+  const panelBox = columnBox;
   const tabBox = await settingsTab.boundingBox();
   expect(panelBox !== null && tabBox !== null && tabBox.x + tabBox.width <= panelBox.x + PX_TOLERANCE).toBe(true);
 
@@ -215,6 +273,8 @@ test("side-panel-overlay-at-min-width", async () => {
     windowWidth: await innerWidth(e.page),
     overlayWithSidebar: true,
     dockWidth,
+    mainWidth,
+    uncoveredDock,
     dockMin: DOCK_MIN_PX,
     tabClickActivated: true,
     overlayAfterSidebarCollapsed: false,
@@ -283,11 +343,15 @@ test("side-keys-and-spotlight", async () => {
     await row.click();
     await expect(e.page.getByTestId("spotlight")).toHaveCount(0, { timeout: UI_MS });
   };
+  await chat.getByTestId("composer-input").focus();
   await toggleRow("Toggle side panel");
   await expect(panelOf(e)).toHaveAttribute("data-open", "true");
   await expectWidth(e, panelOf(e), RIGHT_WIDTH_DEFAULT_PX);
+  // The Spotlight runs its action after giving focus back, so the move into the column holds.
+  await expect.poll(async () => (await focusFacts(e.page)).insideSidePanel, { timeout: UI_MS }).toBe(true);
   await toggleRow("Toggle side panel");
   await expect(panelOf(e)).toHaveAttribute("data-open", "false");
+  await expect.poll(async () => (await focusFacts(e.page)).testId, { timeout: UI_MS }).toBe("composer-input");
   await toggleRow("Toggle sidebar");
   await expect(sidebarOf(e)).toHaveAttribute("data-open", "false");
   await toggleRow("Toggle sidebar");
@@ -299,11 +363,100 @@ test("side-keys-and-spotlight", async () => {
   await expect(terminals).toHaveCount(1, { timeout: UI_MS });
   await screenshot(e.page, "side-keys-and-spotlight", "dock-terminal");
 
+  // Not on a chat (Settings is active): closing by key leaves focus on the toggle, not the body.
+  await e.page.keyboard.press("Meta+Comma");
+  await expect(e.page.locator('[data-testid="dock-tab"][data-kind="settings"][data-active="true"]')).toBeVisible({ timeout: UI_MS });
+  await e.page.keyboard.press(TOGGLE_COMBOS.sidePanel);
+  await expectWidth(e, panelOf(e), RIGHT_WIDTH_DEFAULT_PX);
+  await e.page.keyboard.press(TOGGLE_COMBOS.sidePanel);
+  await expectWidth(e, panelOf(e), 0);
+  await expect.poll(async () => (await focusFacts(e.page)).testId, { timeout: UI_MS }).toBe("toggle-side-panel");
+  const focusNoChat = await focusFacts(e.page);
+
   evidence("side-keys-and-spotlight", {
+    focusAfterCloseWithoutChat: focusNoChat,
     tooltips: tips,
     focusAfterOpenByKey: focusOpened,
     focusAfterCloseByKey: focusClosed,
     spotlightCommands: ["Toggle side panel", "Toggle sidebar"],
     dockTerminalCount: await terminals.count(),
   });
+});
+
+test("side-panel-window-shrink", async () => {
+  const e = await setupP10(tr);
+  await setWindowSize(e.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
+  await e.page.getByTestId("toggle-side-panel").click();
+  await expectWidth(e, panelOf(e), RIGHT_WIDTH_DEFAULT_PX);
+  await dragHandle(e, -DRAG_LEFT_PX);
+  const chosen = RIGHT_WIDTH_DEFAULT_PX + DRAG_LEFT_PX;
+  await expectWidth(e, panelOf(e), chosen);
+
+  // A smaller window caps the SHOWN width at half of it; the stored width is untouched.
+  await setWindowSize(e.app, WINDOW_MIN_WIDTH_PX, WIDE_WINDOW.height);
+  await expect.poll(() => innerWidth(e.page), { timeout: UI_MS }).toBe(WINDOW_MIN_WIDTH_PX);
+  const smallCap = Math.floor(WINDOW_MIN_WIDTH_PX * RIGHT_WIDTH_MAX_SHARE);
+  const shrunk = await expectWidth(e, panelOf(e), smallCap);
+  const storedWhileSmall = await getStored(e.page, KEYS.rightWidth);
+  expect(storedWhileSmall).toBe(String(chosen));
+  await screenshot(e.page, "side-panel-window-shrink", "shrunk");
+
+  // Back to the big window: the chosen width returns.
+  await setWindowSize(e.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
+  await expect.poll(() => innerWidth(e.page), { timeout: UI_MS }).toBe(WIDE_WINDOW.width);
+  const regrown = await expectWidth(e, panelOf(e), chosen);
+  evidence("side-panel-window-shrink", { chosen, smallCap, shrunk, storedWhileSmall, regrown });
+});
+
+test("side-storage-corrupt", async () => {
+  let e = await setupP10(tr);
+  await setWindowSize(e.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
+  const cap = Math.floor((await innerWidth(e.page)) * RIGHT_WIDTH_MAX_SHARE);
+  // [stored width, the width the column must show]
+  const widthCases: ReadonlyArray<readonly [string, number]> = [
+    ["abc", RIGHT_WIDTH_DEFAULT_PX],
+    ["", RIGHT_WIDTH_DEFAULT_PX],
+    ["NaN", RIGHT_WIDTH_DEFAULT_PX],
+    ["10", RIGHT_WIDTH_MIN_PX],
+    ["99999", cap],
+  ];
+  const shown: Record<string, number> = {};
+  for (const [stored, want] of widthCases) {
+    await setStored(e.page, KEYS.rightOpen, "1");
+    await setStored(e.page, KEYS.rightWidth, stored);
+    e = await relaunchP10(tr, e);
+    await setWindowSize(e.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
+    shown[`width=${JSON.stringify(stored)}`] = await expectWidth(e, panelOf(e), want);
+  }
+  await screenshot(e.page, "side-storage-corrupt", "width-clamped");
+
+  // Non-boolean flags fall back to the defaults: left open, right closed.
+  await setStored(e.page, KEYS.leftOpen, "yes");
+  await setStored(e.page, KEYS.rightOpen, "banana");
+  e = await relaunchP10(tr, e);
+  await expectWidth(e, sidebarOf(e), SIDEBAR_WIDTH_PX);
+  await expect(panelOf(e)).toHaveAttribute("data-open", "false");
+  await expect(e.page.getByTestId("toggle-sidebar")).toHaveAttribute("aria-expanded", "true");
+
+  // A blocked store (every access throws): defaults, no crash, the toggles still work for the session.
+  const errors: string[] = [];
+  e.page.on("pageerror", (err) => errors.push(err.message));
+  await e.page.addInitScript(() => {
+    const blocked = (): never => {
+      throw new DOMException("blocked", "SecurityError");
+    };
+    Storage.prototype.getItem = blocked;
+    Storage.prototype.setItem = blocked;
+  });
+  await e.page.reload();
+  await connected(e.page);
+  await expectWidth(e, sidebarOf(e), SIDEBAR_WIDTH_PX);
+  await expect(panelOf(e)).toHaveAttribute("data-open", "false");
+  await e.page.getByTestId("toggle-side-panel").click();
+  await expectWidth(e, panelOf(e), RIGHT_WIDTH_DEFAULT_PX);
+  await e.page.getByTestId("toggle-sidebar").click();
+  await expectWidth(e, sidebarOf(e), 0);
+  expect(errors).toEqual([]);
+  await screenshot(e.page, "side-storage-corrupt", "blocked-store");
+  evidence("side-storage-corrupt", { cap, shown, pageErrors: errors.length });
 });
