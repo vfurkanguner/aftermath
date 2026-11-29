@@ -115,7 +115,7 @@ export function SandboxSection({ sandbox }: { readonly sandbox: SandboxPrefs }) 
                     p,
                   )
                 }
-                className="flex size-5 shrink-0 items-center justify-center rounded text-text-muted hover:bg-border hover:text-text disabled:opacity-50"
+                className="flex size-6 shrink-0 items-center justify-center rounded text-text-muted hover:bg-border hover:text-text disabled:opacity-50"
               >
                 <XIcon className="size-3.5" />
               </button>

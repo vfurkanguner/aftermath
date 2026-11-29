@@ -14,7 +14,7 @@ export interface DockTabProps {
 }
 
 /**
- * The one dock tab shell every panel kind uses: the active flag, the title, a close button, and
+ * The one dock tab shell every panel kind uses: the active flag, the title, a close mark, and
  * a middle click that closes. The phase-4 helpers find tabs by `dock-tab` and `dock-tab-close`.
  */
 export function DockTab({ api, title, attrs, leading }: DockTabProps) {
@@ -53,7 +53,8 @@ export function DockTab({ api, title, attrs, leading }: DockTabProps) {
         * Not a button: dockview puts role="tab" on the element around this component, and a tab's
         * children are presentational, so a focusable control inside it is nested-interactive (the
         * audit's G02). The close mark is a pointer affordance only; the keyboard closes a tab with
-        * ⌘W (the dock's close-tab shortcut), the tab menu's Close, and the ⌘K "Close tab" command.
+        * Delete or Backspace on the focused tab (dockview's tablist), ⌘W (the dock's close-tab
+        * shortcut) and the ⌘K "Close tab" command. The tab menu's Close is pointer-only.
         * 24 px square (the audit's hit-target floor), no per-tab cost beyond the old button.
         */}
       <span
