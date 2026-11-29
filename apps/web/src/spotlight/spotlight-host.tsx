@@ -11,9 +11,26 @@ import { SpotlightDialog } from "./spotlight-dialog";
  * handler, so a focused xterm never swallows it. Opening commits synchronously (`flushSync`) and
  * the host then focuses the input itself, synchronously, in the same keydown, so the keys typed
  * right after ⌘K land in the input (the input has no `autoFocus`: see spotlight-dialog.tsx).
+ * While another modal dialog is open, ⌘K does nothing (review P10-M5).
  */
 
 let opener: ((initial?: string) => void) | null = null;
+
+/**
+ * Every modal dialog: `components/ui/dialog`'s `DialogContent`, the app's only modal primitive
+ * (Radix sets no `aria-modal`, so its slot is the mark).
+ */
+const MODAL_DIALOG_SELECTOR = '[data-slot="dialog-content"]';
+const SPOTLIGHT_TEST_ID = "spotlight";
+
+/**
+ * Review P10-M5: a modal confirm (remove a worktree, delete a card…) is open. The Spotlight
+ * never stacks over one: a pick would navigate underneath while the confirm stays open.
+ */
+const otherModalOpen = (): boolean =>
+  [...document.querySelectorAll<HTMLElement>(MODAL_DIALOG_SELECTOR)].some(
+    (el) => el.dataset.testid !== SPOTLIGHT_TEST_ID,
+  );
 
 /** Opens the Spotlight, with `initial` in its input when given; a no-op before the app mounted. */
 export const openSpotlight = (initial?: string): void => {
@@ -39,6 +56,7 @@ export function SpotlightHost() {
         return;
       }
       if (!openRef.current) {
+        if (otherModalOpen()) return;
         const active = document.activeElement;
         restoreFocus.current = active instanceof HTMLElement && active !== document.body ? active : null;
       }

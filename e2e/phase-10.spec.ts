@@ -151,6 +151,7 @@ import {
   recentGroup,
   selectByKeyboard,
   SHORTCUT_KEYS,
+  SPOTLIGHT_KEY,
   spotlightInput,
   spotlightOpen,
   typeQuery,
@@ -2555,6 +2556,30 @@ test("spotlight-reveal-dropped-on-close", async () => {
   await expect(reopened.getByTestId("turn-revealed")).toHaveCount(0);
   await shot(e.page, t, "reopened-no-reveal");
   evidence(t, { turns: far.turnIds.length, needleTurn: far.turnIds.length, revealsDropped: 1, flashedOnReopen: false });
+});
+
+test("spotlight-not-over-modal", async () => {
+  // Review P10-M5: with a modal confirm open (the sandbox toggle's), ⌘K does nothing: no Spotlight
+  // stacks over it. After the confirm closes, ⌘K opens the Spotlight (control).
+  test.setTimeout(TEST_MS);
+  const t = "spotlight-not-over-modal";
+  const e = await setupP10(tr);
+  const c = await chat(e, "Modal confirm chat");
+  const toggle = c.panel.getByTestId("sandbox-toggle");
+  if (!(await toggle.isVisible())) await c.panel.getByTestId("chat-header").getByRole("button", { name: /more|menu|options/i }).first().click();
+  await toggle.click();
+  const confirm = e.page.getByTestId("sandbox-confirm");
+  await expect(confirm).toBeVisible({ timeout: UI_MS });
+  await e.page.keyboard.press(SPOTLIGHT_KEY);
+  await sleep(SETTLE_MS);
+  await expect(spotlightOpen(e.page)).toHaveCount(0);
+  await expect(confirm).toBeVisible();
+  await shot(e.page, t, "confirm-only");
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+  await expect(confirm).toBeHidden({ timeout: UI_MS });
+  await openSpotlight(e.page);
+  await closeSpotlight(e.page);
+  evidence(t, { spotlightOverModal: false, confirmStayed: true, opensAfterClose: true });
 });
 
 test("mcp-share-not-in-argv", async () => {
