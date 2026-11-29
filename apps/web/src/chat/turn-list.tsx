@@ -70,11 +70,14 @@ function LiveTurn({
   turn,
   agentLabel,
   flashed,
+  last,
 }: {
   threadId: string;
   turn: TurnView;
   agentLabel: string;
   flashed: boolean;
+  /** The thread's last turn: only its failure offers a Retry. */
+  last: boolean;
 }) {
   const born = useBornLive(turn.turnId);
   return (
@@ -82,7 +85,7 @@ function LiveTurn({
       className={cn(born && "am-enter", flashed && "am-flash")}
       data-testid={flashed ? "turn-revealed" : undefined}
     >
-      <Turn threadId={threadId} turn={turn} agentLabel={agentLabel} />
+      <Turn threadId={threadId} turn={turn} agentLabel={agentLabel} last={last} />
     </div>
   );
 }
@@ -731,7 +734,7 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
               ref={virtualizer.measureElement}
               className={cn("w-full", index < turns.length - 1 && "pb-8")}
             >
-              <LiveTurn threadId={threadId} turn={turn} agentLabel={agentLabel} flashed={flashed === turn.turnId} />
+              <LiveTurn threadId={threadId} turn={turn} agentLabel={agentLabel} flashed={flashed === turn.turnId} last={index === turns.length - 1} />
             </div>
           ))}
         </>
@@ -765,7 +768,7 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
                 className={cn("absolute top-0 left-0 w-full", item.index < count - 1 && "pb-8")}
                 style={{ transform: `translateY(${item.start}px)` }}
               >
-                <LiveTurn threadId={threadId} turn={turn} agentLabel={agentLabel} flashed={flashed === turn.turnId} />
+                <LiveTurn threadId={threadId} turn={turn} agentLabel={agentLabel} flashed={flashed === turn.turnId} last={item.index === count - 1} />
               </div>
             );
           })

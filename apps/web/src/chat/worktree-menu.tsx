@@ -77,9 +77,6 @@ const resultNote = (r: RemoveWorktreeResult): string =>
 
 type Step = "closed" | "confirm" | "dirty";
 
-/** The highlighted item shows an outline, not only a tint (focus-visible rule). */
-const ITEM_FOCUS_CLASS = "data-[highlighted]:outline-2 data-[highlighted]:-outline-offset-2 data-[highlighted]:outline-text";
-
 export function WorktreeMenu({
   threadId,
   projectId,
@@ -169,7 +166,6 @@ export function WorktreeMenu({
         <DropdownMenuContent align="end">
           <DropdownMenuItem
             data-testid="chat-worktree-remove"
-            className={ITEM_FOCUS_CLASS}
             disabled={running || busy}
             onSelect={() => {
               setNote(null);
@@ -181,7 +177,6 @@ export function WorktreeMenu({
           </DropdownMenuItem>
           <DropdownMenuItem
             data-testid="chat-worktree-recreate"
-            className={ITEM_FOCUS_CLASS}
             disabled={running || busy}
             onSelect={() => void recreate()}
           >

@@ -80,9 +80,9 @@ export function ChatArea({
           data-testid="draft-thread"
           className="flex w-full flex-1 items-center justify-center px-6 @max-[480px]/panel:px-4"
         >
-          <h1 className="text-center text-[clamp(18px,6cqi,28px)] font-medium tracking-tight text-balance text-text">
+          <h2 className="text-center text-[clamp(18px,6cqi,28px)] font-medium tracking-tight text-balance text-text">
             What should we build in {project?.name ?? "this project"}?
-          </h1>
+          </h2>
         </div>
       ) : (
         // A thread opened with its history already in hand (a kept view) starts at the bottom at
@@ -99,7 +99,7 @@ export function ChatArea({
               threadId={threadId}
               agentLabel={agents.find((a) => a.id === agentId)?.label ?? "The agent"}
               visible={visible}
-              empty={<ThreadEmpty branch={thread?.worktree?.branch ?? null} />}
+              empty={thread?.usage === undefined ? <ThreadEmpty branch={thread?.worktree?.branch ?? null} /> : null}
             />
           </ConversationContent>
           <ConversationScrollButton />

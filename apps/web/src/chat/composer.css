@@ -1,8 +1,9 @@
 /*
  * Radix renders a hidden 1x1 native <select> beside every Select inside a form, for form
  * submission. It is `aria-hidden` and out of the tab order already; `visibility: hidden` also
- * takes it out of the hit-target audit. Programmatic value changes still reach it.
+ * takes it out of the hit-target audit. Programmatic value changes still reach it. Scoped to the
+ * composer: other forms' selects are not this file's to change.
  */
-select[aria-hidden="true"][tabindex="-1"] {
+[data-testid="composer"] select[aria-hidden="true"][tabindex="-1"] {
   visibility: hidden;
 }

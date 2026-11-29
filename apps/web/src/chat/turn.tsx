@@ -75,6 +75,8 @@ function ReasoningPart({ text, streaming, scopeId, turnOpen }: { text: string; s
 const ACCOUNT_REMOVED_COPY = "This chat's account was removed.";
 const FAILED_COPY = "The turn failed";
 const RETRY_LABEL = "Retry";
+const RETRY_WITHOUT_FILES_LABEL = "Retry without attachments";
+const RETRY_WITHOUT_FILES_HINT = "The attachments cannot be sent again: attach them again if the agent needs them.";
 const AWAITING_APPROVAL_COPY = "Waiting for your approval";
 const SANDBOX_SWITCH_LABEL = "Switch this chat to Unsandboxed";
 const ERROR_BUTTON_CLASS =
@@ -102,8 +104,37 @@ function LoginRequired({ threadId, accountId }: { threadId: string; accountId: s
   );
 }
 
-function TurnError({ threadId, turn }: { threadId: string; turn: TurnView }) {
+/**
+ * Retry resends the prompt through the ordinary send path. Only the thread's last failed turn
+ * offers it (an older one would resend an old prompt at the end), never for a removed account,
+ * and not while a press is still in flight. Stored attachments cannot be re-staged from the
+ * renderer (no byte read: the CSP allows no fetch of a media URL), so a turn that had some says
+ * so on the button instead of dropping them silently.
+ */
+function RetryButton({ threadId, turn }: { threadId: string; turn: TurnView }) {
+  const [pending, setPending] = useState(false);
+  const withFiles = turn.userAttachments.length > 0;
+  return (
+    <button
+      type="button"
+      data-testid="turn-retry"
+      disabled={pending}
+      title={withFiles ? RETRY_WITHOUT_FILES_HINT : undefined}
+      className={ERROR_BUTTON_CLASS}
+      onClick={() => {
+        if (pending) return;
+        setPending(true);
+        void send(threadId, turn.userText).finally(() => setPending(false));
+      }}
+    >
+      {withFiles ? RETRY_WITHOUT_FILES_LABEL : RETRY_LABEL}
+    </button>
+  );
+}
+
+function TurnError({ threadId, turn, last }: { threadId: string; turn: TurnView; last: boolean }) {
   const reason = turn.failureReason;
+  const canRetry = last && turn.userText !== "" && reason !== "account-removed";
   return (
     <div data-testid="turn-error" data-reason={reason ?? undefined} className="text-danger">
       {reason === "account-login-required" ? (
@@ -120,19 +151,11 @@ function TurnError({ threadId, turn }: { threadId: string; turn: TurnView }) {
       ) : (
         (turn.error ?? FAILED_COPY)
       )}
-      {/* Resends this turn's prompt through the ordinary send path; attachments are not re-sent. */}
-      {turn.userText === "" ? null : (
+      {canRetry ? (
         <div>
-          <button
-            type="button"
-            data-testid="turn-retry"
-            className={ERROR_BUTTON_CLASS}
-            onClick={() => void send(threadId, turn.userText)}
-          >
-            {RETRY_LABEL}
-          </button>
+          <RetryButton threadId={threadId} turn={turn} />
         </div>
-      )}
+      ) : null}
     </div>
   );
 }
@@ -208,9 +231,11 @@ interface TurnProps {
   threadId: string;
   turn: TurnView;
   agentLabel: string;
+  /** The thread's last turn. */
+  last: boolean;
 }
 
-function TurnImpl({ threadId, turn, agentLabel }: TurnProps) {
+function TurnImpl({ threadId, turn, agentLabel, last }: TurnProps) {
   if (DIAGNOSTICS_ENABLED) turnRenders.set(turn.turnId, (turnRenders.get(turn.turnId) ?? 0) + 1);
   const running = turn.state === "running";
   const lastIndex = turn.parts.length - 1;
@@ -232,41 +257,41 @@ function TurnImpl({ threadId, turn, agentLabel }: TurnProps) {
         </MessageContent>
       </Message>
       <ReaderJumpContext.Provider value={announceReaderJump}>
-      <Message from="assistant" data-testid="message-assistant" className="max-w-full">
-        <MessageContent className="w-full overflow-visible">
-          {turn.parts.map((part, i) => (
-            <Part
-              key={partKey(part)}
-              threadId={threadId}
-              turnId={turn.turnId}
-              part={part}
-              streaming={running && i === lastIndex}
-              agentLabel={agentLabel}
-              turnState={turn.state}
-            />
-          ))}
-          {running ? (
-            <div data-testid="turn-running" className="flex items-center gap-2 text-text-muted">
-              {awaitingApproval ? (
-                <span data-testid="turn-awaiting-approval">{AWAITING_APPROVAL_COPY}</span>
-              ) : (
-                <>
-                  <Loader size={14} />
-                  <span>Thinking…</span>
-                </>
-              )}
-            </div>
-          ) : null}
-          {turn.state === "failed" ? (
-            <TurnError threadId={threadId} turn={turn} />
-          ) : null}
-          {turn.state === "interrupted" ? (
-            <div data-testid="turn-interrupted" className="text-text-muted">
-              {turn.interruptedBy === "app-restart" ? INTERRUPTED_BY_RESTART : INTERRUPTED_BY_USER}
-            </div>
-          ) : null}
-        </MessageContent>
-      </Message>
+        <Message from="assistant" data-testid="message-assistant" className="max-w-full">
+          <MessageContent className="w-full overflow-visible">
+            {turn.parts.map((part, i) => (
+              <Part
+                key={partKey(part)}
+                threadId={threadId}
+                turnId={turn.turnId}
+                part={part}
+                streaming={running && i === lastIndex}
+                agentLabel={agentLabel}
+                turnState={turn.state}
+              />
+            ))}
+            {running ? (
+              <div data-testid="turn-running" className="flex items-center gap-2 text-text-muted">
+                {awaitingApproval ? (
+                  <span data-testid="turn-awaiting-approval">{AWAITING_APPROVAL_COPY}</span>
+                ) : (
+                  <>
+                    <Loader size={14} />
+                    <span>Thinking…</span>
+                  </>
+                )}
+              </div>
+            ) : null}
+            {turn.state === "failed" ? (
+              <TurnError threadId={threadId} turn={turn} last={last} />
+            ) : null}
+            {turn.state === "interrupted" ? (
+              <div data-testid="turn-interrupted" className="text-text-muted">
+                {turn.interruptedBy === "app-restart" ? INTERRUPTED_BY_RESTART : INTERRUPTED_BY_USER}
+              </div>
+            ) : null}
+          </MessageContent>
+        </Message>
       </ReaderJumpContext.Provider>
       {/* Pulled up from the gap-6 stack so it reads as part of the message (gap-2 = 8px). */}
       {turn.usage === null ? null : (
@@ -281,5 +306,5 @@ function TurnImpl({ threadId, turn, agentLabel }: TurnProps) {
 /** A turn re-renders only when its own view, thread or agent label changed: a delta in the last turn leaves every earlier one alone. */
 export const Turn = memo(
   TurnImpl,
-  (a, b) => a.turn === b.turn && a.threadId === b.threadId && a.agentLabel === b.agentLabel,
+  (a, b) => a.turn === b.turn && a.threadId === b.threadId && a.agentLabel === b.agentLabel && a.last === b.last,
 );
