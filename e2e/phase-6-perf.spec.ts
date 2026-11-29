@@ -110,8 +110,8 @@ const DRAG_WINDOW = { width: 1920, height: 1080 } as const;
 const DROPS = 20;
 /** The narrow window the plan checks the drawer at. */
 const NARROW_WINDOW = { width: 1100, height: 800 } as const;
-/** Layout rounding allowed at a window edge (less than one device pixel at 2x). */
-const SUBPIXEL_SLACK_PX = 0.5;
+/** Layout rounding allowed at a window edge: half a device pixel at 2x, above the 0.17–0.19 px seen. */
+const SUBPIXEL_SLACK_PX = 0.25;
 const CONFIRM_TIMEOUT_MS = 5_000;
 const CONFIRM_POLL_MS = 25;
 const IDLE_WINDOW_MS = 5_000;
@@ -771,9 +771,9 @@ test("drawer-open-close-50", async () => {
   });
   expect(narrow.left).toBeGreaterThanOrEqual(0);
   // Dockview lays panels out at fractional widths after the resize: the drawer's right edge can sit
-  // a fraction of a CSS pixel past the window (1100.17–1100.19 in 2 of 5 runs, phase 10 T10). Under
-  // half a pixel paints nothing outside the window; anything more still fails, as does any page or
-  // drawer overflow below.
+  // a fraction of a CSS pixel past the window (1100.17–1100.19 in 2 of 5 runs, phase 10 T10). A
+  // quarter pixel (half a device pixel at 2x) is allowed; anything more still fails, as does any
+  // page or drawer overflow below.
   expect(narrow.right).toBeLessThanOrEqual(narrow.viewport + SUBPIXEL_SLACK_PX);
   expect(narrow.overflowX).toBeLessThanOrEqual(0);
   expect(narrow.pageOverflowX).toBeLessThanOrEqual(0);
