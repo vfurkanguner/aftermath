@@ -159,8 +159,10 @@ function WorktreeToggle({
           data-testid="composer-worktree-toggle"
           aria-pressed={on}
           aria-disabled={disabled}
+          // Like the model picker, a very narrow panel drops it (the New-chat menu and ⌘K still
+          // start a worktree chat); a narrow one keeps only its icon (phase 4's four-chats-narrow).
           className={cn(
-            "shrink-0 gap-1",
+            "shrink-0 gap-1 @max-[360px]/panel:hidden",
             on && "bg-surface-2 text-text",
             disabled && "cursor-not-allowed opacity-50",
           )}
@@ -169,7 +171,7 @@ function WorktreeToggle({
           }}
         >
           <GitBranchIcon className="size-3.5" aria-hidden="true" />
-          {WORKTREE_LABEL}
+          <span className="@max-[440px]/panel:sr-only">{WORKTREE_LABEL}</span>
         </Button>
       </TooltipTrigger>
       <TooltipContent side="top">{reason ?? WORKTREE_HINT}</TooltipContent>
