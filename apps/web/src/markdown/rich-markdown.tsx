@@ -1,5 +1,5 @@
 import { code } from "@streamdown/code";
-import { memo, useEffect, useMemo, useRef } from "react";
+import { memo, useDeferredValue, useEffect, useMemo, useRef } from "react";
 import { defaultRemarkPlugins } from "streamdown";
 import type { Components, ControlsConfig, PluginConfig, StreamdownProps } from "streamdown";
 import { MessageResponse } from "@/components/ai-elements/message";
@@ -137,12 +137,19 @@ const VARIANT_CLASS: Record<RichMarkdownProps["variant"], string | undefined> = 
 function RichMarkdownImpl({
   text,
   scopeId,
-  streaming,
-  holdDiagrams = streaming,
+  streaming: streamingNow,
+  holdDiagrams: holdDiagramsNow = streamingNow,
   variant,
   components,
   remarkPlugins,
 }: RichMarkdownProps) {
+  // Review P10-M2: the end of a stream flips Streamdown's `isAnimating` and `remend`, which re-runs
+  // the repair over the whole text and re-renders every code block (its copy button). For a long
+  // message that is tens of ms, and it used to land in the same task as the last delta's render:
+  // one long task at the end of a giant fence. Deferred, the flip renders after that task, as an
+  // interruptible background render, so the last delta's frame is not made longer by it.
+  const streaming = useDeferredValue(streamingNow);
+  const holdDiagrams = useDeferredValue(holdDiagramsNow);
   const math = useMathPlugin(needsMath(text));
   const mermaid = useMermaidPlugin(needsMermaid(text));
   const footnotes = useFootnoteScope(scopeId, text);
