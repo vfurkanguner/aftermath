@@ -1,0 +1,42 @@
+import type { ActiveChat } from "@/dock/dock-store";
+import { cn } from "@/lib/utils";
+import { SIDE_KINDS } from "./side-kinds";
+import { chooseKind, type SideTab } from "./side-tabs-store";
+
+/* The launcher a new tab starts as: the "Open" grid, one card per registered kind. */
+
+export function NewTabPage({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
+  return (
+    <div data-testid="side-new-tab-page" className="flex h-full flex-col gap-3 overflow-y-auto p-4">
+      <h2 className="text-sm font-medium text-text">Open</h2>
+      <div className="grid grid-cols-2 gap-2">
+        {SIDE_KINDS.map((kind) => {
+          const enabled = kind.enabled(chat);
+          const Icon = kind.icon;
+          return (
+            <button
+              key={kind.id}
+              type="button"
+              data-testid="side-kind-card"
+              data-kind={kind.id}
+              aria-disabled={!enabled}
+              onClick={() => {
+                if (enabled) chooseKind(chat.key, tab.id, kind.id);
+              }}
+              className={cn(
+                "flex flex-col items-start gap-1 rounded-md border border-border bg-sidebar p-3 text-left text-xs outline-none focus-visible:ring-1 focus-visible:ring-border",
+                enabled ? "text-text hover:bg-bg" : "cursor-not-allowed text-text-muted opacity-70",
+              )}
+            >
+              <Icon className="size-4" aria-hidden />
+              <span className="text-sm">{kind.title}</span>
+              {!enabled && kind.disabledNote !== undefined ? (
+                <span className="text-text-muted">{kind.disabledNote}</span>
+              ) : null}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

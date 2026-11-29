@@ -1,8 +1,17 @@
 import { Maximize2Icon, Minimize2Icon } from "lucide-react";
 import { type KeyboardEvent, type PointerEvent, useEffect, useRef, useState } from "react";
-import { activeChatPanelId, focusComposerIn } from "@/dock/dock-store";
+import {
+  type ActiveChat,
+  activeChatPanelId,
+  focusComposerIn,
+  useActiveChat,
+} from "@/dock/dock-store";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { NewTabPage } from "./new-tab-page";
+import { kindOf } from "./side-kinds";
+import { SideTabStrip } from "./side-tab-strip";
+import { useSideTabs } from "./side-tabs-store";
 import { SIDE_PANEL_ID, Z_SIDE_PANEL_CLASS } from "./ids";
 import {
   DOCK_MIN_PX,
@@ -31,7 +40,20 @@ interface Drag {
   readonly startWidth: number;
 }
 
+/** The empty state's copy, with no chat to follow. */
+const EMPTY_COPY = "Open a chat to use the side panel";
+
+/** The active tab of the chat's set: only this body is ever mounted. */
+function SideBody({ chat }: { chat: ActiveChat }) {
+  const { tabs, activeId } = useSideTabs(chat.key);
+  const tab = tabs.find((t) => t.id === activeId);
+  if (tab === undefined) return null;
+  if (tab.kind === "new") return <NewTabPage chat={chat} tab={tab} />;
+  return <>{kindOf(tab.kind)?.render({ chat, tab })}</>;
+}
+
 export function SidePanel() {
+  const chat = useActiveChat();
   const { rightOpen, rightWidth, rightMaximised } = useSideLayout();
   const rootRef = useRef<HTMLElement>(null);
   const [mainWidth, setMainWidth] = useState(0);
@@ -143,7 +165,13 @@ export function SidePanel() {
           className="absolute inset-y-0 left-0 z-10 cursor-col-resize touch-none hover:bg-border focus-visible:bg-border"
           style={{ width: HANDLE_WIDTH_PX }}
         />
-        <div className="flex h-(--tabs-strip-height) shrink-0 items-center justify-end gap-1 border-b border-border bg-sidebar px-2">
+        <div className="flex h-(--tabs-strip-height) shrink-0 items-center gap-1 border-b border-border bg-sidebar px-2">
+          {/* A closed column mounts no tab strip and no body. */}
+          {rightOpen && chat !== null ? (
+            <SideTabStrip chatKey={chat.key} />
+          ) : (
+            <div className="flex-1" />
+          )}
           <Button
             data-testid="side-panel-maximise"
             variant="ghost"
@@ -160,7 +188,18 @@ export function SidePanel() {
             )}
           </Button>
         </div>
-        <div data-testid="side-panel-body" className="min-h-0 flex-1" />
+        <div data-testid="side-panel-body" className="min-h-0 flex-1">
+          {!rightOpen ? null : chat === null ? (
+            <div
+              data-testid="side-empty"
+              className="flex h-full items-center justify-center p-4 text-center text-xs text-text-muted"
+            >
+              {EMPTY_COPY}
+            </div>
+          ) : (
+            <SideBody chat={chat} />
+          )}
+        </div>
       </div>
     </aside>
   );

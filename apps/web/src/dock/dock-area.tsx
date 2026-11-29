@@ -36,6 +36,7 @@ import { GroupActions } from "./group-actions";
 import { type RestoreResult, restoreLayoutDetailed, startAutosave } from "./layout-persistence";
 import { type ShortcutId, installShortcuts } from "./shortcuts";
 import { toggleLeft, toggleRightWithFocus } from "@/side/side-layout-store";
+import { sideColumnShortcut } from "@/side/side-keys";
 import { TerminalPanel } from "./terminal-panel";
 import { TerminalTab } from "./terminal-tab";
 import { DOCK_THEME } from "./theme";
@@ -137,6 +138,8 @@ export function DockArea() {
           toggleRightWithFocus();
           return;
         }
+        // ⌘T / ⌘W act on the column while focus is inside it, on the dock everywhere else.
+        if ((id === "new-tab" || id === "close-tab") && sideColumnShortcut(id)) return;
         if (id === "close-tab") {
           closeActivePanel();
           return;
