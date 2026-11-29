@@ -29,16 +29,24 @@
   }
 }
 
+/*
+ * Each tick's box is TURN_RAIL_HIT_PX (24 px) tall, as the hit-target rule wants, and boxes overlap
+ * so the pitch stays TURN_RAIL_PITCH_PX (P10-R20: the owner keeps the dense rail). Later ticks
+ * paint over earlier ones, so a tick wins the 10 px band [0, pitch) of its own box, and the dash
+ * sits in the middle of that band (TURN_RAIL_DASH_CENTER_PX): the pointer always resolves to the
+ * nearest dash and a near miss never lands on a neighbour. The box rests on WCAG 2.5.8's
+ * "equivalent" exception: the rail's own keyboard navigation (arrows, Home/End) and the
+ * conversation itself reach every turn another way.
+ */
 .turn-rail-tick {
+  position: relative;
   display: flex;
   flex: none;
-  /* The hit area is TURN_RAIL_HIT_PX tall; the negative margins give back the overhang, so the
-     pitch stays TURN_RAIL_PITCH_PX (P10-R11). Later ticks paint over the overlap. */
   height: 24px;
   margin-block: -7px;
   width: 100%;
-  align-items: center;
-  padding: 0 0 0 4px;
+  align-items: flex-start;
+  padding: 4px 0 0 4px;
   border: 0;
   border-radius: 2px;
   background: none;
@@ -46,9 +54,23 @@
   cursor: pointer;
 }
 
+/* The focus ring is drawn around this tick's dash only (never two dashes). The button's own
+   outline stays transparent: it keeps a focus indicator in forced-colors mode and for the audit. */
 .turn-rail-tick:focus-visible {
-  outline: 2px solid var(--text);
-  outline-offset: -2px;
+  outline: 2px solid transparent;
+}
+
+.turn-rail-tick:focus-visible::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 1px;
+  width: 30px;
+  height: 10px;
+  border: 2px solid var(--text);
+  border-radius: 3px;
+  box-sizing: border-box;
+  pointer-events: none;
 }
 
 .turn-rail-tick[data-active="true"] {

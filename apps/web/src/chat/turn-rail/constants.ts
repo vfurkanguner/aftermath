@@ -11,6 +11,8 @@ export const TURN_RAIL_MIN_PANEL_PX = 848;
 export const TURN_RAIL_PITCH_PX = 10;
 /** A tick's hit area height (the hit-target rule's 24 px); neighbours overlap by the difference to the pitch. */
 export const TURN_RAIL_HIT_PX = 24;
+/** Where a tick's dash is centred within its hit box: the middle of the band that tick actually wins. */
+export const TURN_RAIL_DASH_CENTER_PX = 5;
 /** A tick's length. */
 export const TURN_RAIL_TICK_PX = 12;
 /** The active tick's length. */

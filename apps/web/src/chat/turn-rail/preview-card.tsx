@@ -4,7 +4,7 @@ import { InlineCitationCard, InlineCitationSource } from "@/components/ai-elemen
 import { HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { toggleBookmark, useThreadBookmarks } from "@/data/bookmarks";
 import type { TurnView } from "@/data/thread-view";
-import { TURN_RAIL_HOVER_CLOSE_MS, TURN_RAIL_HOVER_OPEN_MS, TURN_RAIL_PREVIEW_LINES } from "./constants";
+import { TURN_RAIL_DASH_CENTER_PX, TURN_RAIL_HOVER_CLOSE_MS, TURN_RAIL_HOVER_OPEN_MS, TURN_RAIL_PREVIEW_LINES } from "./constants";
 import { turnPreview } from "./preview-text";
 
 /*
@@ -67,7 +67,7 @@ export function PreviewCard({
   };
   const place = (index: number, tick: HTMLElement): Shown | null => {
     const turn = turnAt(index);
-    return turn === undefined ? null : { index, top: tick.offsetTop + tick.offsetHeight / 2, turn };
+    return turn === undefined ? null : { index, top: tick.offsetTop + TURN_RAIL_DASH_CENTER_PX, turn };
   };
 
   useImperativeHandle(
@@ -202,7 +202,7 @@ export function PreviewCard({
               </div>
             ) : null}
             {preview.title !== null ? (
-              <p data-testid="turn-rail-preview-title" className="text-[13px] font-medium leading-snug text-text">
+              <p data-testid="turn-rail-preview-title" title={preview.title} className="truncate text-[13px] font-medium leading-snug text-text">
                 {preview.title}
               </p>
             ) : null}
