@@ -9,7 +9,8 @@ import { SpotlightDialog } from "./spotlight-dialog";
  * there is never a second dialog: ⌘K while open only puts the caret back in the input. ⌘K is
  * caught by the host's own capture-phase listener on `window`, which runs before any element's
  * handler, so a focused xterm never swallows it. Opening commits synchronously (`flushSync`) and
- * the input focuses as it mounts, so the keys typed right after ⌘K land in the input.
+ * the host then focuses the input itself, synchronously, in the same keydown, so the keys typed
+ * right after ⌘K land in the input (the input has no `autoFocus`: see spotlight-dialog.tsx).
  */
 
 let opener: ((initial?: string) => void) | null = null;

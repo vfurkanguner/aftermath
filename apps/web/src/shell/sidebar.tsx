@@ -10,7 +10,7 @@ import {
   SquarePenIcon,
 } from "lucide-react";
 import type { Thread } from "@aftermath/contracts";
-import { useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { rename, useSidebarError, useWorkspace } from "@/data/store";
 import {
   activeProjectId,
@@ -156,13 +156,26 @@ function NewChatWorktreeItem({ projectId, onSelect }: { projectId: string | unde
   );
 }
 
+/**
+ * The thread list's scroller. Toasts stack over the sidebar column, so while one shows the list
+ * keeps a static bottom reserve and its last rows scroll clear of them. The toast subscription
+ * lives here, not in `Sidebar`: its `children` are the same elements every tick, so a countdown
+ * re-renders only this div.
+ */
+function ThreadListScroller({ children }: { children: ReactNode }) {
+  const toastShowing = useToasts().shown.length > 0;
+  return (
+    <div className={cn("no-drag mt-2 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto", toastShowing && TOAST_RESERVE_CLASS)}>
+      {children}
+    </div>
+  );
+}
+
 export function Sidebar({ app }: { app: AppInfoState }) {
   const { info } = app;
   const workspace = useWorkspace();
   const dock = useDockState();
   const error = useSidebarError();
-  // Toasts stack over the sidebar column: keep the last rows scrollable clear of them.
-  const toastShowing = useToasts().shown.length > 0;
   const projects = workspace?.projects ?? [];
   /** A draft in the active (else first) project; `worktree` opens it with the toggle on (T12). */
   const newChat = (worktree: boolean) => {
@@ -284,7 +297,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
             </Button>
           </div>
         ) : (
-          <div className={cn("no-drag mt-2 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto", toastShowing && TOAST_RESERVE_CLASS)}>
+          <ThreadListScroller>
             {projects.map(({ project, threads }) => (
               <div key={project.id} className="flex flex-col gap-0.5">
                 <button
@@ -308,7 +321,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                 ))}
               </div>
             ))}
-          </div>
+          </ThreadListScroller>
         )}
       </div>
 
