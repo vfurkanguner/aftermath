@@ -143,11 +143,11 @@ function RichMarkdownImpl({
   components,
   remarkPlugins,
 }: RichMarkdownProps) {
-  // Review P10-M2: the end of a stream flips Streamdown's `isAnimating` and `remend`, which re-runs
-  // the repair over the whole text and re-renders every code block (its copy button). For a long
-  // message that is tens of ms, and it used to land in the same task as the last delta's render:
-  // one long task at the end of a giant fence. Deferred, the flip renders after that task, as an
-  // interruptible background render, so the last delta's frame is not made longer by it.
+  // Review P10-M2 / m-3: the end of a stream flips Streamdown's `isAnimating` and `remend`. A code
+  // block's highlighted body no longer depends on that flip (mermaid-block.tsx `StableCodeBlock`:
+  // only its copy button re-renders). The flip still re-runs the repair over the whole text and
+  // re-renders every Streamdown block (its block memo compares `isAnimating`), so it stays
+  // deferred: it renders after the last delta's task, never inside it.
   const streaming = useDeferredValue(streamingNow);
   const holdDiagrams = useDeferredValue(holdDiagramsNow);
   const math = useMathPlugin(needsMath(text));

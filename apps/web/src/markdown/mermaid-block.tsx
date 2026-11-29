@@ -1,8 +1,8 @@
 import { CheckIcon, CopyIcon } from "lucide-react";
 import type { ComponentProps, ReactElement, ReactNode } from "react";
 import { createContext, createElement, isValidElement, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { defaultComponents, useIsCodeFenceIncomplete } from "streamdown";
-import type { ExtraProps } from "streamdown";
+import { CodeBlock, CodeBlockCopyButton, defaultComponents, StreamdownContext, useIsCodeFenceIncomplete } from "streamdown";
+import type { ExtraProps, StreamdownContextType } from "streamdown";
 import { MERMAID_SOURCE_MAX_CHARS } from "./constants";
 import type { AftermathDiagramPlugin, MermaidOutcome } from "./mermaid-plugin";
 
@@ -162,8 +162,97 @@ function MermaidCode(props: CodeProps) {
   );
 }
 
-/** Streamdown `components.code`: mermaid fences go to MermaidCode, everything else to Streamdown's own. */
+/**
+ * Review m-3 (P10-M2 root fix): the live Streamdown context, for the one control inside a code
+ * block that must follow the stream (the copy button is disabled while the message streams).
+ */
+const LiveStreamdownContext = createContext<StreamdownContextType | null>(null);
+
+/** The copy control, under the LIVE context: the end of a stream re-renders this button only. */
+function LiveCopyButton() {
+  const live = useContext(LiveStreamdownContext);
+  const button = <CodeBlockCopyButton />;
+  return live === null ? button : <StreamdownContext.Provider value={live}>{button}</StreamdownContext.Provider>;
+}
+
+/** Streamdown's `<code>` metastring switches (its own `startLine=` and `noLineNumbers`). */
+const START_LINE = /startLine=(\d+)/;
+const NO_LINE_NUMBERS = /\bnoLineNumbers\b/;
+
+/**
+ * The live context with `isAnimating` pinned to false, kept as ONE object while nothing else in
+ * it changes. A code block's body reads the Streamdown context (for Streamdown's sticky scroll,
+ * which acts only with a max height, never set here), so the stream-end flip of `isAnimating`
+ * used to re-render the whole highlighted body (2 000 lines of token spans for a giant fence).
+ * Under this value the body does not re-render at all.
+ */
+function usePinnedContext(live: StreamdownContextType): StreamdownContextType {
+  const pinned = useRef<StreamdownContextType | null>(null);
+  const prev = pinned.current;
+  const keys = Object.keys(live) as (keyof StreamdownContextType)[];
+  const same =
+    prev !== null &&
+    keys.length === Object.keys(prev).length &&
+    keys.every((k) => k === "isAnimating" || prev[k] === live[k]);
+  if (!same) pinned.current = { ...live, isAnimating: false };
+  return pinned.current!;
+}
+
+/**
+ * A fenced code block as Streamdown's own `code` component draws it (same DOM, same body, same
+ * copy control), except that its body never depends on `isAnimating` (review m-3): the block
+ * element is memoised on what the body shows and rendered under a pinned context, and only the
+ * copy button reads the live one.
+ */
+function StableCodeBlock(props: CodeProps) {
+  const live = useContext(StreamdownContext);
+  const pinned = usePinnedContext(live);
+  const incomplete = useIsCodeFenceIncomplete();
+  const { node, className, children, ...attrs } = props;
+  const { "data-block": _block, ...rest } = attrs as typeof attrs & { "data-block"?: unknown };
+  const language = className?.match(LANGUAGE_CLASS)?.[1] ?? "";
+  const meta = (node?.properties as { metastring?: string } | undefined)?.metastring;
+  const startMatch = meta?.match(START_LINE);
+  const startValue = startMatch ? Number.parseInt(startMatch[1]!, 10) : undefined;
+  const startLine = startValue !== undefined && startValue >= 1 ? startValue : undefined;
+  const lineNumbers = !(meta !== undefined && NO_LINE_NUMBERS.test(meta)) && live.lineNumbers !== false;
+  const code = codeText(children);
+  const controls = live.controls;
+  const codeControls = typeof controls === "boolean" ? controls : controls.code;
+  const copy =
+    codeControls !== false && (typeof codeControls !== "object" || codeControls === null || codeControls.copy !== false);
+  // Streamdown hands a fresh attribute object every render: the memo keys on its serialised value.
+  const restKey = JSON.stringify(rest);
+  const block = useMemo(
+    () => (
+      <CodeBlock
+        className={className}
+        code={code}
+        isIncomplete={incomplete}
+        language={language}
+        lineNumbers={lineNumbers}
+        startLine={startLine}
+        {...rest}
+      >
+        {copy ? <LiveCopyButton /> : null}
+      </CodeBlock>
+    ),
+    [className, code, incomplete, language, lineNumbers, startLine, copy, restKey],
+  );
+  return (
+    <LiveStreamdownContext.Provider value={live}>
+      <StreamdownContext.Provider value={pinned}>{block}</StreamdownContext.Provider>
+    </LiveStreamdownContext.Provider>
+  );
+}
+
+/** Streamdown `components.code`: mermaid fences go to MermaidCode, other fences to StableCodeBlock. */
 export function MarkdownCode(props: CodeProps) {
-  const language = "data-block" in props ? props.className?.match(LANGUAGE_CLASS)?.[1] : undefined;
-  return language === "mermaid" ? <MermaidCode {...props} /> : createElement(DefaultCode, props);
+  const live = useContext(StreamdownContext);
+  if (!("data-block" in props)) return createElement(DefaultCode, props);
+  const language = props.className?.match(LANGUAGE_CLASS)?.[1] ?? "";
+  if (language === "mermaid") return <MermaidCode {...props} />;
+  // A raw language is drawn by Streamdown's own raw renderer.
+  if (live.codeBlockRawLanguages?.includes(language) === true) return createElement(DefaultCode, props);
+  return <StableCodeBlock {...props} />;
 }
