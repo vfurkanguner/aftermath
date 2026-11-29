@@ -12,7 +12,7 @@ import {
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { foldSearchText, stripMarkers } from "../db/search-schema.js";
-import { plainSegments, toSegments } from "./snippet.js";
+import { hasHit, plainSegments, toSegments } from "./snippet.js";
 
 /** BM25 column weights: a title hit outranks a body hit. Turn entries carry no title (F6). */
 export const TITLE_WEIGHT = 4;
@@ -98,13 +98,18 @@ const textHit = (kind: TextKind, row: Row): SearchHit => {
     case "turn":
       // The title is the thread's current one (joined; turn entries store none, F6).
       return { ...base, threadId, title: stripMarkers(str(row.thread_title)), snippet: toSegments(str(row.snip)) };
-    case "card":
+    case "card": {
+      // The body snippet when the description matched; a title-only match shows the title with
+      // its hit marked instead (the description snippet would carry no mark at all).
+      const snip = str(row.snip);
+      const titleMarked = str(row.title_marked);
       return {
         ...base,
         threadId: strOrNull(row.card_thread_id),
         title: str(row.entry_title),
-        snippet: toSegments(str(row.snip)),
+        snippet: toSegments(!hasHit(snip) && hasHit(titleMarked) ? titleMarked : snip),
       };
+    }
   }
 };
 
