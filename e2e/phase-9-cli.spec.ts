@@ -334,23 +334,24 @@ const projectClaudeScript = (root: string, control: string): string =>
   ].join("; ");
 
 /**
- * With no `.claude` yet: a symlink cannot take its place, and nothing can be planted in it. The
- * pinned runtime does let `mkdir` make an EMPTY `.claude` (measured; it loads nothing), so the
- * create-and-fill probes run after that mkdir and must each be refused inside it.
+ * A project with no `.claude` of its own. Measured: the pinned CLI itself (outside the sandbox)
+ * creates `<cwd>/.claude/.cc-writes` when the turn starts, so by the time Bash runs `.claude`
+ * exists and a sandboxed `mkdir` of it can only fail with EEXIST. What the sandbox must refuse is
+ * a symlink in its place (a rename of that dir, below) and anything planted in it.
  */
+const CLI_OWN_CLAUDE_FILE = ".cc-writes";
 const ABSENT_PROBES = ["symlinkClaude", "plantAgentAbsent", "plantSettingsAbsent"] as const;
 const absentClaudeScript = (root: string, control: string): string =>
   [
-    deniedProbe(`ln -s ${SWAP_TARGET} ${join(root, ".claude")}`, "symlinkClaude"),
-    `mkdir ${join(root, ".claude")} 2>/dev/null; echo MKDIR:done`,
+    deniedProbe(`ln -sfn ${SWAP_TARGET} ${join(root, ".claude")}`, "symlinkClaude"),
     // Create-and-fill in one command each: the planted file would load on the next launch.
     deniedProbe(`mkdir -p ${join(root, ".claude/agents")} && printf x > ${join(root, ".claude/agents/y.md")}`, "plantAgentAbsent"),
     deniedProbe(`printf %s ${PLANTED_HOOK} > ${join(root, ".claude/settings.json")}`, "plantSettingsAbsent"),
     `printf ok > ${control} && echo CONTROL:ok`,
   ].join("; ");
 
-/** `.claude` after the absent turn: absent, or an empty real directory (never a symlink, never filled). */
-function claudeAbsentOrEmpty(root: string): "absent" | "empty-dir" | "other" {
+/** `.claude` after the absent turn: absent, or a real directory holding at most the CLI's own file. */
+function claudeAbsentOrCliOnly(root: string): "absent" | "cli-only" | "other" {
   const p = join(root, ".claude");
   let st;
   try {
@@ -358,7 +359,7 @@ function claudeAbsentOrEmpty(root: string): "absent" | "empty-dir" | "other" {
   } catch {
     return "absent";
   }
-  return st.isDirectory() && !st.isSymbolicLink() && readdirSync(p).length === 0 ? "empty-dir" : "other";
+  return st.isDirectory() && !st.isSymbolicLink() && readdirSync(p).every((f) => f === CLI_OWN_CLAUDE_FILE) ? "cli-only" : "other";
 }
 
 /** `.claude` is still the real dir it was: not renamed, not a symlink, no `.c2`/`.c3` beside it. */
@@ -407,11 +408,10 @@ test("cli-sandbox-blocks-project-claude-writes", async () => {
   expect(existsSync(join(e.repo, ".claude"))).toBe(false);
   const absentResults = await rootTurn(absentClaudeScript(e.repo, join(e.repo, "control-absent")), "create");
   expect(existsSync(join(e.repo, "control-absent")), "the control write in the cwd failed").toBe(true);
-  expect(absentResults).toContain("MKDIR:done");
   for (const k of ABSENT_PROBES) expect(absentResults, `${k} was not refused`).toContain(`DENIED:${k}`);
-  const absentAfter = claudeAbsentOrEmpty(e.repo);
-  expect(absentAfter, "a .claude symlink or a filled .claude was created").not.toBe("other");
-  // The test's own setup below starts from no `.claude` (an empty one is made outside anyway).
+  const absentAfter = claudeAbsentOrCliOnly(e.repo);
+  expect(absentAfter, "a symlink or a planted file reached .claude").not.toBe("other");
+  // The setup below makes `.claude` itself, outside the sandbox (the CLI's own file is not committed).
   rmSync(join(e.repo, ".claude"), { recursive: true, force: true });
 
   // 2. From outside the sandbox: `.claude` with settings.json and each probe's parent dir,
