@@ -174,7 +174,9 @@ const chatOf = (panel: IDockviewPanel | undefined): ActiveChat | null => {
 const refresh = (): void => {
   const next = computeState(dockApi);
   // A non-chat active panel (board, terminal, usage, settings) keeps the last chat.
-  const current = chatOf(dockApi?.activePanel);
+  // dockview still reports a panel that is being removed as active until it picks the next one.
+  const live = dockApi?.activePanel;
+  const current = live !== undefined && dockApi?.getPanel(live.id) !== undefined ? chatOf(live) : null;
   const nextChat = current ?? activeChat;
   if (current !== null) {
     recentChats = [current, ...recentChats.filter((c) => c.key !== current.key)].slice(
