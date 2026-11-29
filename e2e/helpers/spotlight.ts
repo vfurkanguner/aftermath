@@ -31,7 +31,6 @@ export async function openSpotlight(page: Page): Promise<void> {
   await expect(spotlightInput(page)).toBeFocused();
 }
 
-/** Esc, then the dialog gone (or closed). */
 /**
  * Escape, then wait until focus has been given back: the dialog is unmounted (data-state goes
  * "closed" first, a frame or two earlier), and Radix's FocusScope restores focus in a timeout it
