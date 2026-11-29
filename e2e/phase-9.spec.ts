@@ -21,7 +21,7 @@ import { launchApp, type Launched } from "./helpers/launch";
 import { makeLiveHome } from "./helpers/live-home";
 import { clickNotification, liveNotifications, notificationsSince, notifyLog, setWindowState, waitForNotification, type NotifyEntry } from "./helpers/notify-sink";
 import { rawRpc } from "./helpers/observe";
-import { envKeysOf } from "./helpers/packaged";
+import { descendantsOf, envKeysOf, psAll } from "./helpers/packaged";
 import { appServerPid } from "./helpers/perf";
 import { repoName, stubFolderDialog } from "./helpers/project";
 import { termLines } from "./helpers/terminal";
@@ -87,6 +87,7 @@ import {
   rpcValue,
   SANDBOX_UNAVAILABLE_TEXT,
   scratchRel,
+  securityShim,
   SEEDED_ENTRIES,
   seedHome,
   seedUsage10kAccounts,
@@ -1029,6 +1030,11 @@ const GIT_CONFIG_REDIRECT_TEXT =
   "This project's git config points git at another folder or runs a program from inside .git, so the Bash sandbox can't protect it. Remove that setting, or turn the sandbox off for this chat.";
 const GIT_WORKTREE_LINK_TEXT =
   "This worktree's link to the project's .git is not the one git writes, so the Bash sandbox can't protect it. Remove and recreate the worktree, or turn the sandbox off for this chat.";
+/** How often the no-CLI test samples the server's children for a `claude`. */
+const CLI_SPAWN_POLL_MS = 20;
+
+type AccountViewLite = { id: string; status: string };
+
 /** One echo turn that the server refuses: its terminal, with nothing echoed (query() never ran). */
 async function refusedTurn(page: Page, dataDir: string, threadId: string): Promise<{ reason: string; message: string; echoed: boolean }> {
   const turnId = await sendRpc(page, threadId, "echo-options");
@@ -1153,6 +1159,40 @@ test("sandbox-extra-path-stale", async () => {
   await expect(settings.getByTestId("sandbox-path-row")).toHaveCount(0, { timeout: UI_MS });
   expect((await echoTurn(page, dataDir, thread.id)).sandbox.enabled).toBe(true);
   evidence(t, { validBeforeSwap: true, turnNamedPath: true, genericCopy: false, settingsIssue: "protected", rowMarked: true, removedThenRan: true });
+});
+
+test("account-cli-scratch-home-no-switch", async () => {
+  // Review P9-M4: a dev launch on a scratch HOME with NO test switch (no scripted agent, no
+  // diagnostics, no test API, no stand-in CLI) never runs the real `claude auth` for the default
+  // account: a scratch home does not isolate the Keychain. A logging `security` shim sits first
+  // on PATH as a backstop, and its log must stay empty.
+  test.setTimeout(TEST_MS);
+  const t = "account-cli-scratch-home-no-switch";
+  const h = home();
+  const shim = securityShim(h.root);
+  const launched = await launchApp({ PATH: `${shim.dir}:${process.env.PATH ?? ""}` }, { dataDir: h.dataDir, home: h.home });
+  apps.push(launched);
+  await connected(launched.page);
+  const server = await appServerPid(launched.page);
+  const spawned = new Set<string>();
+  const existing = new Set(descendantsOf(server, psAll()).map((r) => r.pid));
+  const timer = setInterval(() => {
+    for (const r of descendantsOf(server, psAll())) if (!existing.has(r.pid) && /(^|\/)claude(\s|$)/.test(r.command)) spawned.add(String(r.pid));
+  }, CLI_SPAWN_POLL_MS);
+  let checked: AccountViewLite;
+  try {
+    checked = await rpcValue<AccountViewLite>(launched.page, "CheckAccountLogin", { accountId: DEFAULT_ACCOUNT_ID });
+    await sleep(QUIET_MS);
+  } finally {
+    clearInterval(timer);
+  }
+  expect(checked.status, "the default account was checked by a CLI").toBe("unknown");
+  await expect.poll(() => launched.output().includes("check skipped (no CLI may run)"), { timeout: UI_MS }).toBe(true);
+  expect([...spawned], "a claude child was spawned").toEqual([]);
+  const shimLines = existsSync(shim.log) ? readFileSync(shim.log, "utf8").split("\n").filter((l) => l !== "") : [];
+  expect(shimLines, "a Keychain lookup ran").toEqual([]);
+  await shot(launched.page, t, "no-cli");
+  evidence(t, { testSwitches: 0, scratchHome: true, checkSkipped: true, claudeChildren: spawned.size, keychainLookups: shimLines.length, status: checked.status });
 });
 
 // ================================================================ Notifications

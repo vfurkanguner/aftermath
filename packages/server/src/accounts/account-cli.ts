@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import { homedir } from "node:os";
+import { realpathSync } from "node:fs";
+import { homedir, userInfo } from "node:os";
 import { claudeExecutablePath } from "@aftermath/agent-claude";
 import type { AccountContext, AccountKind, AccountRecipe } from "@aftermath/contracts";
 import { agentChildHooks } from "../agents/agent-pids.js";
@@ -37,10 +38,44 @@ const testSwitchesActive = (config: CliConfig): boolean =>
     config.testClaudeApi !== undefined ||
     config.testAccountCli !== undefined);
 
-/** The executable for `kind`'s CLI, or `null` when none may run (a test without the stand-in). */
+/** A path's realpath, or the path itself when it cannot be resolved. */
+const realOrSelf = (path: string): string => {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return path;
+  }
+};
+
+/**
+ * Review P9-M4: `HOME` is a scratch home, not the owner's real one. The real home comes from the
+ * OS user database (`userInfo`), never from the env a launch can set. Unknown (no user database
+ * entry) counts as real: fail closed.
+ */
+const homeIsScratch = (): boolean => {
+  let real: string;
+  try {
+    real = userInfo().homedir;
+  } catch {
+    return false;
+  }
+  if (real === "") return false;
+  return realOrSelf(homedir()) !== realOrSelf(real);
+};
+
+/**
+ * The executable for `kind`'s CLI, or `null` when none may run. In `dev` (review P9-M4):
+ * - under a test switch, only the stand-in, and only while `HOME` is a scratch home (a test that
+ *   kept the owner's real home runs nothing, the stand-in included);
+ * - with no switch but a scratch `HOME` (a dev launch made by a test harness), nothing: a scratch
+ *   home does not isolate the Keychain, so the real CLI would read the owner's login.
+ */
 const cliFile = (kind: AccountKind, config: CliConfig): string | null => {
-  if (config.profile === "dev" && config.testAccountCli !== undefined) return config.testAccountCli;
-  if (testSwitchesActive(config)) return null;
+  if (config.profile === "dev") {
+    const scratch = homeIsScratch();
+    if (testSwitchesActive(config)) return scratch ? (config.testAccountCli ?? null) : null;
+    if (scratch) return null;
+  }
   switch (kind) {
     case "claude":
       return claudeExecutablePath() ?? PATH_CLAUDE;
