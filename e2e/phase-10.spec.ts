@@ -1259,6 +1259,15 @@ test("turn-rail-ticks", async () => {
   // Active is wider and in `text`; the others `text-muted`.
   const text = await tokenColour(e.page, COLOUR_TOKENS.text);
   const muted = await tokenColour(e.page, COLOUR_TOKENS.textMuted);
+  // The lengths animate on --motion-fast (scaleX): read them once the old and new active ticks
+  // have finished their transitions.
+  await expect
+    .poll(async () => {
+      const f = await tickFacts(panel);
+      const a = f.find((x) => x.active);
+      return a !== undefined && f.filter((x) => !x.active).every((x) => x.width < a.width);
+    }, { timeout: UI_MS })
+    .toBe(true);
   const at = await tickFacts(panel);
   const active = at.find((f) => f.active)!;
   const dim = at.filter((f) => !f.active);
