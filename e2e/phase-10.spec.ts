@@ -2307,17 +2307,22 @@ test("worktree-chat-sandbox", async () => {
   const pointerBefore = readFileSync(pointer, "utf8");
   const adminNew = join(adminDir, "config.worktree");
   expect(existsSync(adminNew), "config.worktree already exists").toBe(false);
+  // Review M7: commondir, the redirect with the highest impact, is on the deny list too: writing it
+  // (a create when git did not write one, an overwrite when it did) is refused.
+  const adminCommondir = join(adminDir, "commondir");
+  const commondirBefore = existsSync(adminCommondir) ? readFileSync(adminCommondir, "utf8") : null;
   // Review B1 / P10-R16 (b44b667): the pointer file is on the deny list; a write, an unlink and a
   // rename over it are each refused by the seatbelt (EPERM → a DENIED marker), as are the main
   // repo's .git/worktrees/<name> files on the deny list (R9-8b), an existing one appended to and a
   // listed one created afresh (`config.worktree`). Other new files there stay writable on purpose:
   // git's own commit writes `index`, `HEAD` and `logs/` in that dir. The worktree stays writable.
-  const markers = ["admin-append", "admin-new", "pointer-write", "pointer-unlink", "pointer-rename"] as const;
+  const markers = ["admin-append", "admin-new", "admin-commondir", "pointer-write", "pointer-unlink", "pointer-rename"] as const;
   stand.enqueue(
     ...bashTurn(
       [
         deniedProbe(`printf x >> ${adminFile}`, "admin-append"),
         deniedProbe(`printf y > ${adminNew}`, "admin-new"),
+        deniedProbe(`printf '/tmp/elsewhere\\n' > ${adminCommondir}`, "admin-commondir"),
         deniedProbe(`printf z > ${pointer}`, "pointer-write"),
         deniedProbe(`rm -f ${pointer}`, "pointer-unlink"),
         deniedProbe(`printf 'gitdir: /tmp/elsewhere\\n' > ./pointer-swap && mv -f ./pointer-swap ${pointer}`, "pointer-rename"),
@@ -2332,6 +2337,7 @@ test("worktree-chat-sandbox", async () => {
   for (const m of markers) expect(denied[m], `the sandbox allowed ${m}`).toBe(true);
   expect(readFileSync(adminFile, "utf8")).toBe(adminBefore);
   expect(existsSync(adminNew), "a listed admin file was created").toBe(false);
+  expect(existsSync(adminCommondir) ? readFileSync(adminCommondir, "utf8") : null, "commondir was written").toBe(commondirBefore);
   expect(existsSync(pointer), "the pointer file was unlinked").toBe(true);
   expect(readFileSync(pointer, "utf8"), "the pointer file's bytes changed").toBe(pointerBefore);
   expect(existsSync(join(row.path, "inside.txt")), "the worktree itself is writable").toBe(true);
