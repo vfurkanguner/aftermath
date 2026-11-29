@@ -1,6 +1,7 @@
 import { SquareTerminalIcon, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import type { ActiveChat } from "@/dock/dock-store";
+import { SideTerminal } from "./side-terminal";
 import type { SideTab } from "./side-tabs-store";
 
 /*
@@ -30,8 +31,7 @@ export const SIDE_KINDS: readonly SideKind[] = [
     // A worktree draft has no checkout yet: a shell now would run in the wrong one.
     enabled: (chat) => !chat.worktreePending,
     disabledNote: WORKTREE_PENDING_NOTE,
-    // Task 3 replaces this with the live terminal.
-    render: () => <div data-testid="side-terminal-placeholder" className="h-full" />,
+    render: ({ chat, tab }) => <SideTerminal chat={chat} tab={tab} />,
   },
 ];
 

@@ -78,7 +78,8 @@ export const activateTab = (key: string, tabId: string): void => {
 
 export const setTabTerminal = (key: string, tabId: string, terminalId: string): void => {
   const cur = sets.get(key);
-  if (cur === undefined || !cur.tabs.some((t) => t.id === tabId)) return;
+  const tab = cur?.tabs.find((t) => t.id === tabId);
+  if (cur === undefined || tab === undefined || tab.terminalId === terminalId) return;
   put(key, { ...cur, tabs: cur.tabs.map((t) => (t.id === tabId ? { ...t, terminalId } : t)) });
 };
 
@@ -137,6 +138,12 @@ export const allSideTerminalIds = (): ReadonlySet<string> => {
 export const onTabClosed = (listener: (tab: SideTab, key: string) => void): (() => void) => {
   closedListeners.add(listener);
   return () => closedListeners.delete(listener);
+};
+
+/** The chat key whose set holds `tabId` now (a draft's set moves to its thread), `null` for none. */
+export const keyOfTab = (tabId: string): string | null => {
+  for (const [key, set] of sets) if (set.tabs.some((t) => t.id === tabId)) return key;
+  return null;
 };
 
 /** The active tab of a chat's set, `null` for none. */
