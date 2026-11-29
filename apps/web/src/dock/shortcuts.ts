@@ -53,7 +53,7 @@ const PLAIN_IDS = (Object.keys(SHORTCUT_KEYS) as ShortcutId[]).filter(
 );
 /** Space through tilde: a key that types one of these is matched by its character only. */
 const PRINTABLE_ASCII = /^[\x20-\x7e]$/;
-const COMMAND_GLYPH = "⌘";
+export const COMMAND_GLYPH = "⌘";
 const SHIFT_GLYPH = "⇧";
 
 const split = (e: KeyboardEvent): ShortcutId => (e.shiftKey ? "split-down" : "split-right");

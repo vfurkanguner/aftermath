@@ -221,7 +221,6 @@ function SpotlightBody({
     >
       <CommandInput
         ref={inputRef}
-        autoFocus
         data-testid="spotlight-input"
         value={input}
         onValueChange={setInput}
@@ -298,14 +297,17 @@ function SpotlightBody({
         ))}
       </CommandList>
       {/* Outside the listbox: an empty listbox with a text child fails `aria-required-children`. */}
-      {showEmpty ? (
-        <div role="status" className="px-3 py-6 text-center text-sm text-text-muted">
-          <div data-testid="spotlight-empty">{emptyText(parsed.query)}</div>
-          <div data-testid="spotlight-empty-hint" className="mt-1 text-xs">
-            {EMPTY_HINT_TEXT}
-          </div>
-        </div>
-      ) : null}
+      {/* Mounted once, only its text changes, so the empty state is announced. */}
+      <div role="status" className={showEmpty ? "px-3 py-6 text-center text-sm text-text-muted" : undefined}>
+        {showEmpty ? (
+          <>
+            <div data-testid="spotlight-empty">{emptyText(parsed.query)}</div>
+            <div data-testid="spotlight-empty-hint" className="mt-1 text-xs">
+              {EMPTY_HINT_TEXT}
+            </div>
+          </>
+        ) : null}
+      </div>
       <div className="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-1 border-t border-border px-3 py-1.5 text-xs text-text-muted">
         <button
           type="button"
@@ -371,7 +373,8 @@ export function SpotlightDialog({
         data-testid="spotlight"
         showCloseButton={false}
         onOpenAutoFocus={(e) => {
-          // The input took focus as it mounted (autoFocus); keep it there.
+          // The input has no autoFocus: focusing it here, once the dialog's focus trap is
+          // listening, lets the trap return a stray focus on a Radix guard to it (audit G12).
           e.preventDefault();
           inputRef.current?.focus();
         }}
