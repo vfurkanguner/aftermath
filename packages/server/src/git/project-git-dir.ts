@@ -591,6 +591,16 @@ export const projectGitDenyPaths = (gitDir: string): ReadonlyArray<string> => {
   return paths;
 };
 
+/**
+ * Ruling P10-R16: the deny-write entry for a worktree turn's own `.git` pointer FILE
+ * (`<worktree>/.git`), a card's or a worktree chat's. Repointed at a gitdir with planted hooks,
+ * it would fail the next turn's `worktreeGitDir` check (closed), but the owner's own `git` in
+ * that worktree would run those hooks in between. Added to the turn's `denyWrite` beside
+ * `projectGitDenyPaths` and checked like every entry (a deny that cannot be expressed refuses
+ * the turn as `sandbox-unavailable`).
+ */
+export const worktreePointerDenyPath = (worktree: string): string => join(worktree, GIT_DIR);
+
 // ---- nested repositories (R9-8d) ----
 
 const MODULES_DIR = "modules";

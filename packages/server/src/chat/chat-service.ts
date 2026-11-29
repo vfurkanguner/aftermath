@@ -49,6 +49,7 @@ import {
   projectGitDenyPaths,
   projectGitDir,
   worktreeGitDir,
+  worktreePointerDenyPath,
 } from "../git/project-git-dir.js";
 import { indexGitlinks } from "../git/worktree.js";
 import { AttachmentStore } from "../media/attachment-store.js";
@@ -511,6 +512,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             }
             if (Option.isSome(worktree)) commonDir = check.gitDir;
             gitDeny = projectGitDenyPaths(check.gitDir);
+            // P10-R16: a worktree turn (a card's or a worktree chat's) may not rewrite its own
+            // `.git` pointer file; checked with every other deny (inexpressible → refused).
+            if (Option.isSome(worktree)) gitDeny = [...gitDeny, worktreePointerDenyPath(worktree.value.path)];
             // R9-8d: the index's gitlinks, before the adapter runs. A populated one that is not a
             // submodule absorbed into `.git/modules` (a nested repo dir, or a gitfile into the
             // working tree) refuses the turn; the first attempt's state is what the turn's end
