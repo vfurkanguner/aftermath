@@ -90,10 +90,19 @@ export async function createWorktreeChatRpc(
   return { ok: false, tag: exit.tag, reason: typeof exit.error?.reason === "string" ? exit.error.reason : null };
 }
 
-export async function worktreeChatDiag(page: Page): Promise<{ creates: number; rollbacks: number; createMs: { count: number; p50Ms: number; p95Ms: number; maxMs: number } }> {
-  const d = (await p10Diag(page)) as unknown as { worktreeChat?: { creates: number; rollbacks: number; createMs: { count: number; p50Ms: number; p95Ms: number; maxMs: number } } };
+export type WorktreeChatDiag = {
+  creates: number;
+  rollbacks: number;
+  createMs: { count: number; p50Ms: number; p95Ms: number; maxMs: number };
+  /** git invocations of the worktree engine (`git/worktree.ts`) since start (T12, f4c859a). */
+  engineGitCalls: number;
+};
+
+export async function worktreeChatDiag(page: Page): Promise<WorktreeChatDiag> {
+  const d = (await p10Diag(page)) as unknown as { worktreeChat?: Partial<WorktreeChatDiag> };
   if (d.worktreeChat === undefined) throw new Error("GetDiagnostics has no worktreeChat field (T12)");
-  return d.worktreeChat;
+  if (typeof d.worktreeChat.engineGitCalls !== "number") throw new Error("GetDiagnostics has no worktreeChat.engineGitCalls (T12 f4c859a)");
+  return d.worktreeChat as WorktreeChatDiag;
 }
 
 /** A repo whose project folder holds a `.git` FILE (a linked worktree of another scratch repo). */

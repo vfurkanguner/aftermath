@@ -127,6 +127,12 @@ const PHASE10_TABLES = "(name LIKE 'search\\_%' ESCAPE '\\' OR name LIKE 'file\\
  */
 export function undoPhase10Schema(db: DatabaseSync): Phase10Undo {
   const out: Phase10Undo = { droppedTriggers: [], droppedTables: [], droppedOrigin: false };
+  // Review B5 (downgradeTo0011's rule): chat worktree rows have no meaning before 0012; dropping
+  // `origin` under them would silently turn them into card rows. Refuse before touching anything.
+  if (tableExists(db, "worktrees") && columnsOf(db, "worktrees").includes("origin")) {
+    const chats = Number((db.prepare("SELECT COUNT(*) AS n FROM worktrees WHERE origin = 'chat'").get() as { n: number }).n);
+    if (chats > 0) throw new Error(`undoPhase10Schema: ${chats} chat worktree rows exist (no meaning before 0012)`);
+  }
   const triggers = db
     .prepare(
       "SELECT name FROM sqlite_master WHERE type = 'trigger' AND (sql LIKE '%search\\_%' ESCAPE '\\' OR sql LIKE '%file\\_path%' ESCAPE '\\' OR sql LIKE '%file\\_index%' ESCAPE '\\' OR sql LIKE '%bookmarks%')",
