@@ -29,14 +29,37 @@ code:focus-visible {
 
 const SCROLLER_LABEL = "Diff code";
 
+const markCode = (code: HTMLElement): void => {
+  if (code.tabIndex === 0) return;
+  code.tabIndex = 0;
+  code.setAttribute("role", "region");
+  code.setAttribute("aria-label", SCROLLER_LABEL);
+};
+
+/** One observer per diff host: it marks a `code` box pierre recreates on a path that emits no post-render. */
+const observers = new WeakMap<HTMLElement, MutationObserver>();
+
 /** Every `code` box of a rendered diff (its sideways scroller) takes keyboard focus and a name. */
-const markDiffScrollers = (host: HTMLElement): void => {
-  for (const code of host.shadowRoot?.querySelectorAll<HTMLElement>("code") ?? []) {
-    if (code.tabIndex === 0) continue;
-    code.tabIndex = 0;
-    code.setAttribute("role", "region");
-    code.setAttribute("aria-label", SCROLLER_LABEL);
+const markDiffScrollers = (host: HTMLElement, _instance: unknown, phase: string): void => {
+  if (phase === "unmount") {
+    observers.get(host)?.disconnect();
+    observers.delete(host);
+    return;
   }
+  const root = host.shadowRoot;
+  if (root === null) return;
+  for (const code of root.querySelectorAll<HTMLElement>("code")) markCode(code);
+  if (observers.has(host)) return;
+  const observer = new MutationObserver((records) => {
+    for (const record of records)
+      for (const added of record.addedNodes) {
+        if (!(added instanceof HTMLElement)) continue;
+        if (added.localName === "code") markCode(added);
+        else for (const code of added.querySelectorAll<HTMLElement>("code")) markCode(code);
+      }
+  });
+  observer.observe(root, { childList: true, subtree: true });
+  observers.set(host, observer);
 };
 
 const NOTICE = "px-4 py-3 text-[12px] text-text-muted";
