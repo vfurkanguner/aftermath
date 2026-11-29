@@ -9,7 +9,11 @@ import { overlayRoot } from "./overlay-root";
 /*
  * Not modal by default: a modal menu marks everything behind it `aria-hidden` while that content
  * stays focusable, which axe reports as `aria-hidden-focus` (the audit's G07 and G08). A
- * non-modal menu still closes on Escape, on an outside press and on selection.
+ * non-modal menu still closes on Escape, on an outside press and on selection. Its outside press
+ * is not swallowed: it also activates what is under the pointer (a click on "New chat" with the
+ * menu open closes the menu and starts a chat). So a menu must not open over a destructive
+ * control; none does (the sidebar, move and worktree menus sit over cards, rows and a composer).
+ * Such a menu would pass `modal` explicitly.
  */
 function DropdownMenu({ modal = false, ...props }: React.ComponentProps<typeof DropdownMenuPrimitive.Root>) {
   return <DropdownMenuPrimitive.Root data-slot="dropdown-menu" modal={modal} {...props} />;
