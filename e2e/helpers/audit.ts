@@ -619,6 +619,12 @@ export const AUDIT_RULES: readonly AuditRule[] = [
           const el = document.activeElement as HTMLElement | null;
           if (el === null || el === document.body) return null;
           if (el.closest(".xterm")) return { selector: path(el), invisible: false, xterm: true };
+          // Radix's focus guards (body edges) while a non-modal menu is open: only the walk's own
+          // blur() above puts focus outside an open menu (a menu takes focus when it opens and
+          // swallows Tab; a pointer-down outside closes it), so the guard is not a stop a user meets.
+          if (el.hasAttribute("data-radix-focus-guard") && document.querySelector('[role="menu"][data-state="open"]') !== null) {
+            return { selector: path(el), invisible: false, xterm: false };
+          }
           const s = getComputedStyle(el);
           const outline = s.outlineStyle !== "none" && parseFloat(s.outlineWidth) > 0;
           const shadow = s.boxShadow !== "none" && s.boxShadow !== "";
