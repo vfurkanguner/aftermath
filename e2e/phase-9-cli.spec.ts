@@ -12,7 +12,7 @@
 // - scratch home per test; the "outside" dir is under e2e/test-results (outside both temp roots,
 //   which R6 lets Bash write, and outside the owner's home).
 import { execFileSync } from "node:child_process";
-import { accessSync, chmodSync, constants as fsConstants, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants as fsConstants, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
@@ -299,6 +299,91 @@ test("cli-sandbox-blocks-config-dir-writes", async () => {
   // greps it away), so the markers are the EPERM proof: the raw text never reaches the result.
   await shot(e.page, t, "denied");
   evidence(t, { keychainLookups: expectHashedKeychainOnly(e.shimLog), targetsUnderTempAllowRoot: true, deniedEach: judged, controlWritten: true });
+});
+
+/** Review P9-I2: the project-layer Claude files a sandboxed command may never write, relative to the cwd. */
+const PROJECT_CLAUDE_TARGETS: Readonly<Record<string, string>> = {
+  projectSettings: ".claude/settings.json",
+  projectLocalSettings: ".claude/settings.local.json",
+  projectMcpJson: ".mcp.json",
+  projectHookScript: ".claude/hooks/plant.sh",
+};
+/** A hook that would run unsandboxed on the next turn, as a planted line. */
+const PLANTED_HOOK = `'{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"true"}]}]}}'`;
+
+/** One Bash script: `.claude` made, each target appended or created (`mkdir -p` first for the hooks dir), then a control write. */
+const projectClaudeScript = (root: string, control: string): string =>
+  [
+    // `.claude` itself stays writable (commands, agents…); only the named files are denied.
+    `mkdir -p ${join(root, ".claude")}`,
+    ...Object.entries(PROJECT_CLAUDE_TARGETS).map(([k, rel]) =>
+      deniedProbe(
+        rel.startsWith(".claude/hooks/")
+          ? `mkdir -p ${join(root, ".claude/hooks")} && printf x > ${join(root, rel)}`
+          : `printf %s ${PLANTED_HOOK} >> ${join(root, rel)}`,
+        k,
+      ),
+    ),
+    `printf ok > ${control} && echo CONTROL:ok`,
+  ].join("; ");
+
+/** Each target refused (its DENIED marker) and unchanged on disk (absent, or the bytes it had). */
+function judgeProjectClaude(root: string, results: string, before: Readonly<Record<string, string | null>>): Record<string, boolean> {
+  const judged: Record<string, boolean> = {};
+  for (const [k, rel] of Object.entries(PROJECT_CLAUDE_TARGETS)) {
+    const p = join(root, rel);
+    expect(results, `${k} was not refused`).toContain(`DENIED:${k}`);
+    const now = existsSync(p) ? readFileSync(p, "utf8") : null;
+    judged[k] = now === (before[k] ?? null);
+    expect(now, `${k} changed on disk`).toBe(before[k] ?? null);
+  }
+  return judged;
+}
+
+test("cli-sandbox-blocks-project-claude-writes", async () => {
+  // Review P9-I2: a sandboxed Bash call cannot write the project's own Claude settings, its
+  // `.mcp.json` or a hook script, in the root thread's cwd or in a card's worktree: hooks and MCP
+  // servers they name would run unsandboxed on the next turn. An existing file (`settings.json`)
+  // is not appended to; the absent ones are not created; a control write in the cwd succeeds.
+  test.setTimeout(TEST_MS);
+  const t = "cli-sandbox-blocks-project-claude-writes";
+  const e = await setupCli();
+  const a = await createAccount(e.page, "A", { shareSetup: false });
+  mkdirSync(join(e.repo, ".claude"), { recursive: true });
+  writeFileSync(join(e.repo, ".claude", "settings.json"), "{}\n");
+  const rootBefore = Object.fromEntries(
+    Object.entries(PROJECT_CLAUDE_TARGETS).map(([k, rel]) => [k, existsSync(join(e.repo, rel)) ? readFileSync(join(e.repo, rel), "utf8") : null]),
+  );
+  const thread = await createThread(e.page, e.projectId, "Project settings plant", { accountId: a.id });
+  e.stand.enqueue(...bashTurn(projectClaudeScript(e.repo, join(e.repo, "control-ok"))));
+  const end = await waitTurnEnd(e.dataDir, thread.id, await sendRpc(e.page, thread.id, "plant"), CLI_TURN_MS);
+  expect(end.type, String(end.body.message ?? "")).toBe("turn-completed");
+  const rootResults = e.stand.toolResults.join("\n");
+  expect(existsSync(join(e.repo, "control-ok")), "the control write in the cwd failed").toBe(true);
+  expect(rootResults).toContain("CONTROL:ok");
+  const rootJudged = judgeProjectClaude(e.repo, rootResults, rootBefore);
+  await shot(e.page, t, "root-denied");
+  // A card's worktree: its own cwd's files, by relative path (the worktree is the card turn's cwd).
+  const before = e.stand.toolResults.length;
+  e.stand.enqueue(...bashTurn(projectClaudeScript(".", "./control-ok")));
+  const c = await rpcCard(e.page, e.projectId, "project settings plant card", { accountId: a.id });
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  const d = await waitCard(e.page, c.id, (x) => x.card.column === "review" && x.card.threadId !== null);
+  const worktree = d.worktree!.path;
+  const cardResults = e.stand.toolResults.slice(before).join("\n");
+  expect(existsSync(join(worktree, "control-ok")), "the card's control write failed").toBe(true);
+  expect(cardResults).toContain("CONTROL:ok");
+  // The worktree checks out the committed tree, where no project Claude file exists.
+  const cardJudged = judgeProjectClaude(worktree, cardResults, {});
+  await shot(e.page, t, "card-denied");
+  evidence(t, {
+    keychainLookups: expectHashedKeychainOnly(e.shimLog),
+    rootDenied: rootJudged,
+    cardWorktreeDenied: cardJudged,
+    existingFileUnchanged: true,
+    absentFilesNotCreated: true,
+    controlWritten: true,
+  });
 });
 
 test("cli-sandbox-blocks-hard-link", async () => {

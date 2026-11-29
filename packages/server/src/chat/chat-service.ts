@@ -578,6 +578,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               // Removed accounts' dirs included: every config dir is denied.
               accountConfigDirs: accounts.configDirs(),
               dataDir: opts.dataDir,
+              // Review P9-I2: the project's Claude settings, in the root and in every worktree.
+              projectRoots: [project.path, ...(yield* Worktrees.heldPaths(project.id).pipe(withDb))],
             });
             if (!policy.ok) {
               yield* log(`turn ${turnId} sandbox refused (${policy.issue.list} ${policy.issue.issue})`);

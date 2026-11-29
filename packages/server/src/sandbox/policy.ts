@@ -33,6 +33,21 @@ const CLAUDE_DIR = ".claude";
 const CLAUDE_STATE_FILE = ".claude.json";
 const ROOT = "/";
 const SEP = "/";
+/**
+ * Review P9-I2: the project-layer Claude Code files a sandboxed command may never write, relative
+ * to the turn's cwd and to every worktree root of the project. The CLI reads them on its next
+ * turn (`settingSources` holds `project` and `local`), and hooks and MCP servers they name run
+ * outside the sandbox, so a planted one would run with the owner's rights: R9-1, one level down.
+ * Denied whether or not they exist, so creating one is refused too. `.claude/hooks` is the
+ * conventional home of the scripts those hooks run, so it is denied as a whole.
+ */
+export const PROJECT_CLAUDE_DENIED = [
+  ".claude/settings.json",
+  ".claude/settings.local.json",
+  ".claude/hooks",
+  ".mcp.json",
+] as const;
+
 /** Top-level dirs (`/Users`, `/Volumes`, `/private`, …) are never write roots: depth ≤ 1. */
 const TOP_LEVEL_DEPTH = 1;
 
@@ -357,6 +372,11 @@ export interface SandboxPolicyInput {
   readonly accountConfigDirs: ReadonlyArray<string>;
   /** R9-1: the Aftermath data dir, denied likewise. */
   readonly dataDir: string;
+  /**
+   * Review P9-I2: the project roots whose `PROJECT_CLAUDE_DENIED` files are denied (the project
+   * root and every worktree of the project); the cwd is always added.
+   */
+  readonly projectRoots: ReadonlyArray<string>;
 }
 
 /** Which policy entry failed its turn-time check (R9-3), and why. */
@@ -376,7 +396,8 @@ export type SandboxPolicyResult =
  *   under `home`, then the owner's extra paths; de-duplicated, order kept.
  * - `denyWrite`: `excluded`, then `~/.claude`, `~/.claude.json`, every account config dir and the
  *   data dir (R9-1: a writable config lets a command plant hooks or MCP servers that run
- *   unsandboxed next turn), each with its realpath when that differs.
+ *   unsandboxed next turn), then `PROJECT_CLAUDE_DENIED` under the cwd and every project root
+ *   (review P9-I2), each with its realpath when that differs.
  *
  * Every entry is checked again here, every turn, uncached except the cwd (R9-3). A failure is
  * returned, never dropped or passed: the caller ends the turn as `sandbox-unavailable`.
@@ -409,7 +430,10 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
     ...(pnpmStore === null ? [] : [pnpmStore]),
     ...input.prefs.extraWritePaths,
   ]);
-  const denyWrite = dedupe([...withRealpaths(input.excluded), ...roots]);
+  const projectClaude = dedupe([input.cwd, ...input.projectRoots]).flatMap((root) =>
+    PROJECT_CLAUDE_DENIED.map((rel) => join(root, rel)),
+  );
+  const denyWrite = dedupe([...withRealpaths(input.excluded), ...roots, ...withRealpaths(projectClaude)]);
 
   const tempSet = new Set<string>(tempRoots);
   // Resolved once per policy (still every turn, R9-3), only when a temp root is checked.
