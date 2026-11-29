@@ -85,6 +85,7 @@ import {
   recordP9Perf,
   rendererCounters,
   rpcDetailed,
+  makeOutsideDir,
   rpcValue,
   SANDBOX_UNAVAILABLE_TEXT,
   scratchRel,
@@ -1050,7 +1051,7 @@ test("sandbox-git-shape-refusals", async () => {
   // adapter): a .git shape the sandbox cannot protect refuses the turn with copy naming the cause.
   //  - root: a planted `.git/commondir` (git would follow it to another repository);
   //  - root: a `.git/config` include into a temp root holding a program setting (temp is
-  //    sandbox-writable, so the include is scanned like a working-tree one, M1);
+  //    sandbox-writable, so the include is refused, M1 and m-2);
   //  - card worktree: a planted `.git/worktrees/evil` with NO `commondir` (git treats it as its own
   //    common dir: its config and hooks would run), with the worktree's pointer repointed at it,
   //    is refused at the next turn (I1); restoring the pointer lets the next turn run (control).
@@ -1124,6 +1125,67 @@ test("sandbox-git-shape-refusals", async () => {
   expect((await echoTurn(e.page, e.dataDir, cardThread)).sandbox.enabled).toBe(true);
   outcomes.worktreeRestored = "ran";
   await shot(e.page, t, "card-refused-then-ran");
+  evidence(t, { outcomes, copiesExact: true, controlsRan: true });
+});
+
+test("sandbox-git-include-writable-refused", async () => {
+  // Review m-2: a `.git/config` include that points into ANY sandbox-writable root is refused,
+  // not scanned, because the agent could fill it during a turn and nothing it writes there shows
+  // in the review diff before the owner's next git call. Each include below would have passed a
+  // scan (data-only content, or no file yet):
+  //  - a temp root file holding only `user.name`;
+  //  - a temp root path that does not exist yet (git skips a missing include);
+  //  - a file in the owner's extra write path (outside temp and caches) holding only `user.name`.
+  // A working-tree include with the same data-only content still runs (control), and the root
+  // thread runs again once the include is gone.
+  test.setTimeout(LONG_TEST_MS);
+  const t = "sandbox-git-include-writable-refused";
+  const e = await setup();
+  const gitDir = join(real(e.repo), ".git");
+  const configFile = join(gitDir, "config");
+  const configBefore = readFileSync(configFile, "utf8");
+  const thread = await createThread(e.page, e.projectId, "Writable include chat");
+  expect((await echoTurn(e.page, e.dataDir, thread.id)).sandbox.enabled, "premise: the root thread runs sandboxed").toBe(true);
+  const DATA_ONLY = "[user]\n\tname = Include Probe\n";
+  const tempDir = mkdtempSync(join(tmpdir(), "p9-include-data-"));
+  cleanups.push(() => rmSync(tempDir, { recursive: true, force: true }));
+  const extra = makeOutsideDir();
+  cleanups.push(() => rmSync(extra, { recursive: true, force: true }));
+  await rpcValue(e.page, "UpdateSettings", { sandbox: { extraWritePaths: [extra] } });
+  const tempData = join(tempDir, "data.gitconfig");
+  writeFileSync(tempData, DATA_ONLY);
+  const extraData = join(extra, "data.gitconfig");
+  writeFileSync(extraData, DATA_ONLY);
+  const cases: Record<string, string> = {
+    tempDataOnly: tempData,
+    tempMissing: join(tempDir, "not-yet.gitconfig"),
+    extraWritePathDataOnly: extraData,
+  };
+  const outcomes: Record<string, string> = {};
+  for (const [k, includePath] of Object.entries(cases)) {
+    writeFileSync(configFile, `${configBefore}[include]\n\tpath = ${includePath}\n`);
+    const refused = await refusedTurn(e.page, e.dataDir, thread.id);
+    writeFileSync(configFile, configBefore);
+    expect(refused.reason, k).toBe("sandbox-unavailable");
+    expect(refused.message, k).toBe(GIT_CONFIG_REDIRECT_TEXT);
+    expect(refused.echoed, k).toBe(false);
+    outcomes[k] = "refused (config copy)";
+  }
+  await expect.poll(() => e.launched.output().split("sandbox refused (git config-redirect)").length - 1, { timeout: UI_MS }).toBeGreaterThanOrEqual(Object.keys(cases).length);
+  await openThread(e.page, "Writable include chat");
+  await expect(e.page.getByTestId("turn-error").last()).toContainText(GIT_CONFIG_REDIRECT_TEXT, { timeout: UI_MS });
+  await shot(e.page, t, "refused");
+  // Control: the same data-only include inside the working tree is scanned and allowed.
+  const inTree = join(real(e.repo), "data.gitconfig");
+  writeFileSync(inTree, DATA_ONLY);
+  writeFileSync(configFile, `${configBefore}[include]\n\tpath = ${inTree}\n`);
+  expect((await echoTurn(e.page, e.dataDir, thread.id)).sandbox.enabled, "a working-tree data-only include was refused").toBe(true);
+  writeFileSync(configFile, configBefore);
+  rmSync(inTree);
+  outcomes.workingTreeDataOnly = "ran";
+  expect((await echoTurn(e.page, e.dataDir, thread.id)).sandbox.enabled).toBe(true);
+  outcomes.noInclude = "ran";
+  await shot(e.page, t, "controls-ran");
   evidence(t, { outcomes, copiesExact: true, controlsRan: true });
 });
 

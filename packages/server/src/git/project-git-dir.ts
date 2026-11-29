@@ -336,9 +336,21 @@ const isUnder = (path: string, dirs: ReadonlyArray<string>): boolean => {
 type PathVerdict = "refuse" | "allow" | { readonly scan: string };
 
 /**
- * Review P9-M1: the write roots every sandboxed turn gets besides its project (the temp roots and
- * the caches under `$HOME` and the OS account's home). An include that lands in one is
- * agent-writable config exactly like one in the working tree, so it is scanned the same way.
+ * The owner's extra sandbox write paths (Settings), kept current by the settings service: every
+ * sandboxed turn may write them, so an include into one is refused like one into a temp root.
+ */
+let extraWriteRoots: ReadonlyArray<string> = [];
+
+/** Called by the settings service at boot and on every accepted change of the extra write paths. */
+export const setSandboxExtraWriteRoots = (paths: ReadonlyArray<string>): void => {
+  extraWriteRoots = [...paths];
+};
+
+/**
+ * Review P9-M1, m-2: the write roots every sandboxed turn gets besides its project (the temp
+ * roots, the caches under `$HOME` and the OS account's home, and the owner's extra write paths).
+ * An include that lands in one is REFUSED: the agent could fill it during a turn, and unlike the
+ * working tree nothing it writes there shows in the review diff before the owner's next git call.
  */
 const sandboxWritableRoots = (): ReadonlyArray<string> => {
   const homes = new Set<string>([homedir()]);
@@ -348,7 +360,11 @@ const sandboxWritableRoots = (): ReadonlyArray<string> => {
   } catch {
     // No user database entry: `$HOME` only.
   }
-  const roots = [...TEMP_WRITE_DIRS, ...[...homes].flatMap((h) => CACHE_WRITE_DIRS.map((rel) => join(h, rel)))];
+  const roots = [
+    ...TEMP_WRITE_DIRS,
+    ...[...homes].flatMap((h) => CACHE_WRITE_DIRS.map((rel) => join(h, rel))),
+    ...extraWriteRoots,
+  ];
   // Both spellings: `/var/folders/…` and `/private/var/folders/…` name one temp root.
   return roots.flatMap((root) => {
     const real = realpathOrNull(root);
@@ -358,9 +374,10 @@ const sandboxWritableRoots = (): ReadonlyArray<string> => {
 
 /**
  * A path-valued setting: refused when it cannot be expanded or lands in a git dir; with
- * `program`, a bare name (no `/`) is a PATH lookup. An include that lands in the working tree, or
- * in a write root every sandboxed turn has (temp, caches: review P9-M1), is returned to be
- * scanned itself (`scan`).
+ * `program`, a bare name (no `/`) is a PATH lookup. An include that lands in the working tree is
+ * returned to be scanned itself (`scan`); one that lands in any other write root every sandboxed
+ * turn has (temp, caches, extra write paths: review m-2) is refused. The working tree is checked
+ * first: a project that itself lives under a temp root keeps its in-tree includes.
  */
 const classifyPath = (
   raw: string,
@@ -374,7 +391,8 @@ const classifyPath = (
   if (opts.program === true && !expanded.includes("/")) return "allow";
   const path = resolve(base, expanded);
   if (isUnder(path, gitDirs)) return "refuse";
-  if (opts.include === true && isUnder(path, [workTree, ...sandboxWritableRoots()])) return { scan: path };
+  if (opts.include === true && isUnder(path, [workTree])) return { scan: path };
+  if (opts.include === true && isUnder(path, sandboxWritableRoots())) return "refuse";
   return "allow";
 };
 
@@ -508,9 +526,9 @@ const fileRedirects = (
   const entries = parseConfig(text);
   if (entries === null) return true;
   const fileDir = dirname(file);
-  // An included file (depth > 0) is always one in the working tree or a sandbox write root
-  // (review P9-M1): agent-writable, so only allowlisted data settings may appear in it (review
-  // N4, R2, R3).
+  // An included file (depth > 0) is always one in the working tree (an include into any other
+  // sandbox write root is refused, review m-2): agent-writable, so only allowlisted data settings
+  // may appear in it (review N4, R2, R3).
   if (depth > 0 && !entries.every(isAllowedIncludeSetting)) return true;
   for (const { section, key, value } of entries) {
     if (section === "core" && key === "worktree") return true;

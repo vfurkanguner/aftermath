@@ -12,6 +12,7 @@ import {
 import { Context, Effect, Layer, Option, Schema, Semaphore, Stream, SubscriptionRef } from "effect";
 import { SqlClient } from "effect/sql";
 import * as Settings from "../db/settings.js";
+import { setSandboxExtraWriteRoots } from "../git/project-git-dir.js";
 import { loginPathReady } from "../login-path.js";
 
 /*
@@ -102,6 +103,8 @@ export const settingsServiceLayer = (validatePath: ValidatePath) =>
         notify: yield* load(NOTIFY_SETTINGS_KEY, decodeNotify, NOTIFY_DEFAULTS),
         sandbox: yield* load(SANDBOX_SETTINGS_KEY, decodeSandbox, SANDBOX_DEFAULTS),
       };
+      // Review m-2: a git include into an extra write path is refused, so the git check knows them.
+      setSandboxExtraWriteRoots(initial.sandbox.extraWritePaths);
       const ref = yield* SubscriptionRef.make(initial);
       const writes = yield* Semaphore.make(1);
 
@@ -173,6 +176,7 @@ export const settingsServiceLayer = (validatePath: ValidatePath) =>
                 )
                 .pipe(Effect.orDie);
               yield* SubscriptionRef.set(ref, next);
+              setSandboxExtraWriteRoots(next.sandbox.extraWritePaths);
             }).pipe(withDb, Effect.uninterruptible);
             yield* write;
             return next;
