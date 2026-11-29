@@ -368,11 +368,16 @@
   :root .dockview-theme-aftermath .dv-groupview > .dv-content-container > * {
     animation: none;
   }
-  /* `.dv-scrollbar`: dockview's own tab-strip scrollbar fades its colour in its stylesheet. */
+  /*
+   * `.dv-scrollbar`: dockview's own tab-strip scrollbar fades its colour in its stylesheet.
+   * `.xterm-scrollable-element > .scrollbar`: xterm's scrollbar fades in (100 ms) and out (800 ms).
+   */
   :root .am-collapse,
   :root .board-card,
   :root .dv-scrollbar,
-  :root .dv-scrollbar.dv-scrollbar-horizontal {
+  :root .dv-scrollbar.dv-scrollbar-horizontal,
+  :root .xterm .xterm-scrollable-element > .scrollbar,
+  :root .xterm .xterm-scrollable-element > .invisible.fade {
     transition: none;
   }
   :root .board-card:hover:not([data-drag-source="true"]) {
