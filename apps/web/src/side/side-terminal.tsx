@@ -34,6 +34,13 @@ import {
 /** The open's single-flight key: a column tab's PTY never shares one with a dock panel. */
 const openKey = (tabId: string): string => `side:${tabId}`;
 
+/**
+ * A tab whose open failed keeps its failure until it closes, whether its view is mounted or not:
+ * coming back to the chat shows the failure again and never retries on its own (a retry is the
+ * owner's: close the tab, open a new one).
+ */
+const failedOpens = new Map<string, TerminalFailReason>();
+
 let hooked = false;
 /**
  * Once, before the first column PTY is opened: the stray sweep of a retried open spares every
@@ -46,6 +53,7 @@ const hookLifecycle = (): void => {
   hooked = true;
   addKnownTerminalIds(allSideTerminalIds);
   onTabClosed((tab) => {
+    failedOpens.delete(tab.id);
     releasePanel(openKey(tab.id), tab.terminalId);
     if (tab.terminalId !== undefined) closeTerminal(tab.terminalId);
   });
@@ -54,7 +62,9 @@ const hookLifecycle = (): void => {
 export function SideTerminal({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
   const terminalId = tab.terminalId;
   const rootRef = useRef<HTMLDivElement>(null);
-  const [failure, setFailure] = useState<TerminalFailReason | null>(null);
+  const [failure, setFailure] = useState<TerminalFailReason | null>(
+    () => failedOpens.get(tab.id) ?? null,
+  );
   const [exit, setExit] = useState<TerminalExit | "gone" | null>(null);
   const { busy, onInputRefused } = useBusyHint();
   const projectId = chat.projectId;
@@ -64,7 +74,7 @@ export function SideTerminal({ chat, tab }: { chat: ActiveChat; tab: SideTab }) 
   // view is still mounted (a chat switch mid-open unmounts it), wherever its set lives by then (a
   // draft promoted meanwhile); a tab closed meanwhile has its PTY closed by the close hook.
   useEffect(() => {
-    if (terminalId !== undefined) return;
+    if (terminalId !== undefined || failedOpens.has(tab.id)) return;
     hookLifecycle();
     let unmounted = false;
     const key = openKey(tab.id);
@@ -77,6 +87,8 @@ export function SideTerminal({ chat, tab }: { chat: ActiveChat; tab: SideTab }) 
     void openPtyFor(key, params, cols, rows).then((result) => {
       if (isOpenError(result)) {
         forgetOpen(key);
+        // Kept only while the tab exists: a tab closed meanwhile records nothing.
+        if (keyOfTab(tab.id) !== null) failedOpens.set(tab.id, result.reason);
         if (!unmounted) setFailure(result.reason);
         return;
       }
