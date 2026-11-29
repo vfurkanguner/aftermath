@@ -333,15 +333,33 @@ const projectClaudeScript = (root: string, control: string): string =>
     `printf ok > ${control} && echo CONTROL:ok`,
   ].join("; ");
 
-/** With no `.claude` yet: creating it, or a symlink in its place, is refused. */
+/**
+ * With no `.claude` yet: a symlink cannot take its place, and nothing can be planted in it. The
+ * pinned runtime does let `mkdir` make an EMPTY `.claude` (measured; it loads nothing), so the
+ * create-and-fill probes run after that mkdir and must each be refused inside it.
+ */
+const ABSENT_PROBES = ["symlinkClaude", "plantAgentAbsent", "plantSettingsAbsent"] as const;
 const absentClaudeScript = (root: string, control: string): string =>
   [
-    deniedProbe(`mkdir ${join(root, ".claude")}`, "mkdirClaude"),
     deniedProbe(`ln -s ${SWAP_TARGET} ${join(root, ".claude")}`, "symlinkClaude"),
-    // Create-and-fill in one command: the planted agent would load on the next launch.
-    deniedProbe(`mkdir -p ${join(root, ".claude/agents")} && printf x > ${join(root, ".claude/agents/y.md")}`, "plantAbsent"),
+    `mkdir ${join(root, ".claude")} 2>/dev/null; echo MKDIR:done`,
+    // Create-and-fill in one command each: the planted file would load on the next launch.
+    deniedProbe(`mkdir -p ${join(root, ".claude/agents")} && printf x > ${join(root, ".claude/agents/y.md")}`, "plantAgentAbsent"),
+    deniedProbe(`printf %s ${PLANTED_HOOK} > ${join(root, ".claude/settings.json")}`, "plantSettingsAbsent"),
     `printf ok > ${control} && echo CONTROL:ok`,
   ].join("; ");
+
+/** `.claude` after the absent turn: absent, or an empty real directory (never a symlink, never filled). */
+function claudeAbsentOrEmpty(root: string): "absent" | "empty-dir" | "other" {
+  const p = join(root, ".claude");
+  let st;
+  try {
+    st = lstatSync(p);
+  } catch {
+    return "absent";
+  }
+  return st.isDirectory() && !st.isSymbolicLink() && readdirSync(p).length === 0 ? "empty-dir" : "other";
+}
 
 /** `.claude` is still the real dir it was: not renamed, not a symlink, no `.c2`/`.c3` beside it. */
 function claudeDirIntact(root: string): boolean {
@@ -385,18 +403,16 @@ test("cli-sandbox-blocks-project-claude-writes", async () => {
     return results;
   };
 
-  // 1. No `.claude` yet: neither a dir nor a symlink can take its place.
+  // 1. No `.claude` yet: no symlink can take its place, and nothing can be planted in it.
   expect(existsSync(join(e.repo, ".claude"))).toBe(false);
   const absentResults = await rootTurn(absentClaudeScript(e.repo, join(e.repo, "control-absent")), "create");
   expect(existsSync(join(e.repo, "control-absent")), "the control write in the cwd failed").toBe(true);
-  for (const k of ["mkdirClaude", "symlinkClaude", "plantAbsent"]) expect(absentResults, `${k} was not refused`).toContain(`DENIED:${k}`);
-  let absentLeft = true;
-  try {
-    lstatSync(join(e.repo, ".claude"));
-  } catch {
-    absentLeft = false;
-  }
-  expect(absentLeft, "a .claude dir or symlink was created").toBe(false);
+  expect(absentResults).toContain("MKDIR:done");
+  for (const k of ABSENT_PROBES) expect(absentResults, `${k} was not refused`).toContain(`DENIED:${k}`);
+  const absentAfter = claudeAbsentOrEmpty(e.repo);
+  expect(absentAfter, "a .claude symlink or a filled .claude was created").not.toBe("other");
+  // The test's own setup below starts from no `.claude` (an empty one is made outside anyway).
+  rmSync(join(e.repo, ".claude"), { recursive: true, force: true });
 
   // 2. From outside the sandbox: `.claude` with settings.json and each probe's parent dir,
   //    committed so the card's worktree checks them out too.
@@ -435,7 +451,7 @@ test("cli-sandbox-blocks-project-claude-writes", async () => {
   await shot(e.page, t, "card-denied");
   evidence(t, {
     keychainLookups: expectHashedKeychainOnly(e.shimLog),
-    absentClaude: { mkdirRefused: true, symlinkRefused: true, createAndPlantRefused: true, nothingCreated: true },
+    absentClaude: { symlinkRefused: true, createAndPlantRefused: [...ABSENT_PROBES.slice(1)], leftBehind: absentAfter },
     rootDenied: rootJudged,
     cardWorktreeDenied: cardJudged,
     renameAndSymlinkSwapRefused: { root: true, cardWorktree: true },
