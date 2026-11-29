@@ -128,6 +128,10 @@
   "M m10-rail-forward-tab": {
    "task": "T7",
    "files": "chat/turn-rail/turn-rail.tsx, chat/chat-area.tsx; turn-rail-keyboard's forward path checks the behaviour"
+  },
+  "M m07-rail-preview-heading-body": {
+   "task": "T7",
+   "files": "chat/turn-rail/preview-text.ts, preview-card.tsx"
   }
  },
  "findings": {
@@ -2131,6 +2135,7 @@
   "manual:m07-rail-preview-heading": ["T7", "M m07-rail-preview-heading"],
   "manual:m08-toast-covers-cards": ["T9", "M m08-toast-covers-cards"],
   "manual:m09-new-card-form-covered": ["T8", "M m09-new-card-form-covered"],
-  "manual:m10-rail-forward-tab": ["T7", "M m10-rail-forward-tab"]
+  "manual:m10-rail-forward-tab": ["T7", "M m10-rail-forward-tab"],
+  "manual:m07-rail-preview-heading-body": ["T7", "M m07-rail-preview-heading-body"]
  }
 }

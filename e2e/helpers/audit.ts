@@ -34,7 +34,7 @@ export type Severity = "major" | "minor";
 export type Finding = { id: string; rule: string; severity: Severity; screen: string; viewport: string; selector: string; detail: string; screenshot: string };
 
 /** The manual-finding vocabulary (`e2e/fixtures/audit/manual-findings.json`). */
-export const MANUAL_CHECKS = ["visible", "hasAccessibleName", "textEquals", "minSize", "noOverflow", "contrastAtLeast", "focusVisible", "noOverlap", "onTop", "tabsBefore"] as const;
+export const MANUAL_CHECKS = ["visible", "hasAccessibleName", "textEquals", "minSize", "noOverflow", "contrastAtLeast", "focusVisible", "noOverlap", "onTop", "tabsBefore", "noRunIn"] as const;
 export type ManualCheck = (typeof MANUAL_CHECKS)[number];
 export type ManualFinding = { id: string; screen: string; viewport?: string; selector: string; check: ManualCheck; value?: unknown; note: string };
 
@@ -814,6 +814,20 @@ export async function checkManual(page: Page, entry: ManualFinding, screen: stri
         return (top.closest("[data-testid]")?.getAttribute("data-testid") ?? top.tagName.toLowerCase()).slice(0, 60);
       });
       return covered === null ? null : fail(covered === "off-screen" ? "the centre is off-screen" : `covered by ${covered}`);
+    }
+    case "noRunIn": {
+      // T6 round 2 (R1-M1): `value` names the heading element; the target (the body) must not open
+      // with the heading's text run straight into it ("Reply 120 Reply 120. …"). Fails while the
+      // heading element is missing. A body that merely starts with the same words as its own first
+      // sentence ("Reply 120. This …") is not a run-in: the heading is followed by its separator.
+      const res = await target.evaluate((el, sel) => {
+        const heading = (el.closest('[data-testid="turn-rail-preview"]') ?? document).querySelector(sel);
+        if (heading === null) return "missing";
+        const title = (heading.textContent ?? "").trim();
+        const body = (el.textContent ?? "").trim();
+        return title !== "" && body.startsWith(title) && /\s/.test(body.charAt(title.length)) ? "run-in" : "ok";
+      }, String(entry.value));
+      return res === "ok" ? null : fail(res === "missing" ? `no heading element (${String(entry.value)})` : "the body opens with the heading run into it");
     }
     case "tabsBefore": {
       // T6 round 1 (m10): in the target's own chat panel, the target comes before the first element

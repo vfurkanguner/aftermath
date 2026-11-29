@@ -50,6 +50,15 @@
     "note": "The rail preview runs the reply's heading straight into its body ('Reply 120 Reply 120. This seeded…'): the first heading must show on its own line, as turn-rail-preview-title above turn-rail-preview-text (T7, chat/turn-rail/preview-text.ts, preview-card.tsx)"
   },
   {
+    "id": "m07-rail-preview-heading-body",
+    "screen": "chat-rail-preview",
+    "viewport": "default",
+    "selector": "[data-testid=\"turn-rail-preview-text\"]",
+    "check": "noRunIn",
+    "value": "[data-testid=\"turn-rail-preview-title\"]",
+    "note": "m07's second half (re-review R1-M1): with the heading on its own line, the body must no longer open with the heading run into it ('Reply 120 Reply 120. …'); fails while turn-rail-preview-title is missing (T7, chat/turn-rail/preview-text.ts, preview-card.tsx)"
+  },
+  {
     "id": "m08-toast-covers-cards",
     "screen": "toast",
     "selector": "[data-testid=\"start-toast\"]",
