@@ -10,6 +10,7 @@ import { projectHeadDiagnostics } from "./data/project-head";
 import { storeDiagnostics } from "./data/store";
 import { threadDiagnostics } from "./data/use-thread";
 import { dockDiagnostics } from "./dock/dock-store";
+import { terminalClientDiagnostics } from "./terminal/terminal-client";
 import { mediaPathsDiagnostics } from "./media/agent-media";
 import { grantsDiagnostics } from "./media/grants";
 import { usageDiagnostics } from "./data/usage";
@@ -71,6 +72,8 @@ export interface RendererDiagnostics {
   markdown: { mermaidRenders: number; mermaidRendersWhileStreaming: number };
   /** Phase 10: turn-rail subscriptions, in-flow observers, tick renders and mount timings. */
   turnRail: TurnRailDiagnostics;
+  /** Side panels: the terminal client's opens not yet landed in a dock panel or a column tab. */
+  terminal: { opening: number };
 }
 
 /** The global the probe is installed under. */
@@ -102,6 +105,7 @@ const read = (): RendererDiagnostics => {
     spotlight: spotlightDiagnostics(),
     markdown: markdownDiagnostics(),
     turnRail: turnRailDiagnostics(),
+    terminal: { opening: terminalClientDiagnostics().opening },
   };
 };
 
