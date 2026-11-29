@@ -748,7 +748,7 @@ test("externals-resolve", async () => {
   });
 });
 
-test("test-switches-inert", async () => {
+test("test-switches-inert", { tag: PERF_TAG }, async () => {
   test.setTimeout(TEST_TIMEOUT_MS);
   const t = "test-switches-inert";
   const scratch = scratchDir("aftermath-inert-");
