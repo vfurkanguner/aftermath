@@ -15,7 +15,7 @@ import { rename, useSidebarError, useWorkspace } from "@/data/store";
 import {
   activeProjectId,
   addProjectAndOpen,
-  boardShortcut,
+  openBoard,
   openDraft,
   openSettings,
   openThread,
@@ -235,15 +235,6 @@ export function Sidebar({ app }: { app: AppInfoState }) {
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
-        <Button
-          data-testid="open-board"
-          onClick={() => boardShortcut(projects[0]?.project.id)}
-          variant="ghost"
-          className="h-9 justify-start gap-2 px-3 text-text"
-        >
-          <LayoutDashboardIcon className="size-4" />
-          Board
-        </Button>
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
@@ -300,17 +291,36 @@ export function Sidebar({ app }: { app: AppInfoState }) {
           <ThreadListScroller>
             {projects.map(({ project, threads }) => (
               <div key={project.id} className="flex flex-col gap-0.5">
-                <button
-                  type="button"
-                  data-testid="project-row"
-                  data-project-id={project.id}
-                  title={project.path}
-                  onClick={() => openDraft(project.id)}
-                  className="flex h-8 items-center gap-2 rounded-md px-2 text-left text-sm font-medium text-text hover:bg-surface"
-                >
-                  <FolderIcon className="size-4 shrink-0 text-text-muted" />
-                  <span className="truncate">{project.name}</span>
-                </button>
+                {/* Each project opens its own board from its row (the old global Board button is gone). */}
+                <div className="group/project relative flex items-center rounded-md hover:bg-surface">
+                  <button
+                    type="button"
+                    data-testid="project-row"
+                    data-project-id={project.id}
+                    title={project.path}
+                    onClick={() => openDraft(project.id)}
+                    className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 pr-8 text-left text-sm font-medium text-text"
+                  >
+                    <FolderIcon className="size-4 shrink-0 text-text-muted" />
+                    <span className="truncate">{project.name}</span>
+                  </button>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Button
+                        data-testid="project-board"
+                        data-project-id={project.id}
+                        variant="ghost"
+                        size="icon"
+                        aria-label={`Open board for ${project.name}`}
+                        onClick={() => openBoard(project.id)}
+                        className="absolute right-1 size-6 text-text-muted opacity-0 group-hover/project:opacity-100 focus-visible:opacity-100"
+                      >
+                        <LayoutDashboardIcon className="size-4" />
+                      </Button>
+                    </TooltipTrigger>
+                    <TooltipContent side="right">Board</TooltipContent>
+                  </Tooltip>
+                </div>
                 {threads.map((t) => (
                   <ThreadRow
                     key={t.id}

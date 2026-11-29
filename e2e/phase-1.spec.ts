@@ -108,7 +108,6 @@ test("shell-renders", async () => {
   for (const id of [
     "sidebar",
     "new-chat",
-    "open-board",
     "projects-empty",
     "empty-thread",
     "composer",
