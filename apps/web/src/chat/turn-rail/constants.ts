@@ -13,6 +13,8 @@ export const TURN_RAIL_PITCH_PX = 10;
 export const TURN_RAIL_HIT_PX = 24;
 /** Where a tick's dash is centred within its hit box: the middle of the band that tick actually wins. */
 export const TURN_RAIL_DASH_CENTER_PX = 5;
+/** Ticks mounted beyond each edge of the rail's scroll box (P10-R23: only those near view are in the DOM). */
+export const TURN_RAIL_OVERSCAN = 8;
 /** A tick's length. */
 export const TURN_RAIL_TICK_PX = 12;
 /** The active tick's length. */

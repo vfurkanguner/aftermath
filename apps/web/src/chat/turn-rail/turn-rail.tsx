@@ -25,17 +25,18 @@
  * active line and the tab stop are flipped on two elements by ref from one active-turn
  * subscription, ticks are memoised and never re-render on scroll or hover, events are delegated,
  * and the preview is AI Elements' InlineCitation over our hover card (`preview-card.tsx`). Its
- * skin provider, knobs, fisheye CSS and chat-message dependency are not used.
+ * skin provider, knobs, fisheye CSS and chat-message dependency are not used. Since P10-R23 only
+ * the ticks near the rail's view (and the tab stop, focused and previewed ticks) are mounted.
  */
-import { type FocusEvent, type KeyboardEvent, type MouseEvent, type PointerEvent, useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import { type FocusEvent, type KeyboardEvent, type MouseEvent, type PointerEvent, type UIEvent, useCallback, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { toggleBookmark, useThreadBookmarks } from "@/data/bookmarks";
 import type { TurnView } from "@/data/thread-view";
 import { useThread } from "@/data/use-thread";
 import { requestReveal } from "../reveal";
 import { getActiveTurn, subscribeActiveTurn } from "./active-turn";
-import { TURN_RAIL_MIN_TURNS } from "./constants";
-import { countSubscription, recordMountMs } from "./diagnostics";
+import { TURN_RAIL_HIT_PX, TURN_RAIL_MIN_TURNS, TURN_RAIL_OVERSCAN, TURN_RAIL_PITCH_PX } from "./constants";
+import { countObserver, countSubscription, recordMountMs } from "./diagnostics";
 import { PreviewCard, type PreviewHandle } from "./preview-card";
 import { promptWords } from "./preview-text";
 import { RailTick } from "./rail-tick";
@@ -60,6 +61,23 @@ const tickOf = (target: EventTarget | null): HTMLElement | null =>
   target instanceof Element ? target.closest<HTMLElement>(TICK_SELECTOR) : null;
 
 const indexOf = (tick: HTMLElement): number => Number(tick.dataset.index ?? -1);
+
+type Range = { start: number; end: number };
+
+/**
+ * The ticks inside the rail's scroll box, plus `TURN_RAIL_OVERSCAN` on each side (P10-R23). Tick
+ * `i`'s box starts at `i × pitch` in the rail's padding box, so the box's scroll offset maps to
+ * indices without measuring a tick.
+ */
+function rangeOf(scrollTop: number, height: number, count: number): Range {
+  if (count === 0) return { start: 0, end: -1 };
+  const first = Math.floor(scrollTop / TURN_RAIL_PITCH_PX) - TURN_RAIL_OVERSCAN;
+  const last = Math.ceil((scrollTop + height) / TURN_RAIL_PITCH_PX) + TURN_RAIL_OVERSCAN;
+  return { start: Math.max(0, first), end: Math.min(count - 1, last) };
+}
+
+/** Before the rail is measured: the last screenful at most (a thread opens at its end). */
+const INITIAL_TICKS = 120;
 
 /**
  * The conversation's turn rail: one tick per turn in the left gutter, the active turn longer and
@@ -100,45 +118,82 @@ function RailNav({ threadId, turns }: { threadId: string; turns: TurnView[] }) {
     // oxlint-disable-next-line react-hooks/exhaustive-deps
     [turns.length, lastId],
   );
-  const ticks = useMemo(
-    () =>
-      items.map((item) => (
-        <RailTick
-          key={item.turnId}
-          turnId={item.turnId}
-          index={item.index}
-          label={item.label}
-          bookmarked={marks.has(item.turnId)}
-        />
-      )),
-    [items, marks],
-  );
+  // P10-R23: only the ticks the rail shows are in the DOM (phase 4b's openDomNodes budget), plus
+  // the tab stop (focus is never lost when its tick scrolls off), the focused tick and the tick
+  // whose preview is open. A track as tall as every tick keeps the scroll height and each tick's
+  // place (`top = index × pitch`) exactly as with every tick mounted.
+  const [range, setRange] = useState<Range>(() => ({ start: Math.max(0, turns.length - INITIAL_TICKS), end: turns.length - 1 }));
+  const [, rerender] = useReducer((n: number) => n + 1, 0);
+  const tabIndexAt = useRef(-1);
+  const pendingFocus = useRef(-1);
+  const count = items.length;
+
+  const measure = useCallback((): void => {
+    const nav = navRef.current;
+    if (nav === null) return;
+    const next = rangeOf(nav.scrollTop, nav.clientHeight, turnsRef.current.length);
+    setRange((prev) => (prev.start === next.start && prev.end === next.end ? prev : next));
+  }, []);
+  // Scroll events come at most once a frame; an unchanged range sets nothing.
+  const onScroll = (_event: UIEvent<HTMLElement>): void => measure();
+  useLayoutEffect(() => {
+    measure();
+    const nav = navRef.current;
+    if (nav === null) return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(nav);
+    countObserver(1);
+    return () => {
+      observer.disconnect();
+      countObserver(-1);
+    };
+  }, [measure, count]);
+
+  const mountedIndices = (): number[] => {
+    const extra = [tabIndexAt.current, pendingFocus.current, hovered.current === null ? -1 : indexOf(hovered.current)];
+    const out: number[] = [];
+    for (let i = range.start; i <= Math.min(range.end, count - 1); i++) out.push(i);
+    for (const i of extra) if (i >= 0 && i < count && (i < range.start || i > range.end) && !out.includes(i)) out.push(i);
+    // Index order is DOM order: a later tick paints over the one before (P10-R20) and Tab follows it.
+    return out.sort((a, b) => a - b);
+  };
+  const indices = mountedIndices();
+  const renderedKey = indices.length === 0 ? "" : `${indices[0]}-${indices.at(-1)}-${indices.length}`;
 
   const tickAt = useCallback((index: number): HTMLElement | null => {
-    const el = navRef.current?.children[index];
-    return el instanceof HTMLElement && el.dataset.index === String(index) ? el : null;
+    const el = navRef.current?.querySelector<HTMLElement>(`${TICK_SELECTOR}[data-index="${index}"]`);
+    return el ?? null;
   }, []);
 
-  const moveTabStop = useCallback((el: HTMLElement | null): void => {
-    if (el === tabStop.current) return;
-    if (tabStop.current !== null) tabStop.current.tabIndex = -1;
-    if (el !== null) el.tabIndex = 0;
-    tabStop.current = el;
+  const moveTabStop = useCallback((el: HTMLElement | null, index: number = el === null ? -1 : indexOf(el)): void => {
+    if (el !== tabStop.current) {
+      if (tabStop.current !== null) tabStop.current.tabIndex = -1;
+      if (el !== null) el.tabIndex = 0;
+      tabStop.current = el;
+    }
+    if (tabIndexAt.current !== index) {
+      tabIndexAt.current = index;
+      // An unmounted tab stop must be mounted (it is the rail's only way in by keyboard).
+      if (el === null && index >= 0) rerender();
+    }
   }, []);
 
-  /** Keeps `el` inside the rail's own scroll box when the rail overflows (never scrolls ancestors). */
-  const keepInView = useCallback((el: HTMLElement): void => {
+  /** Keeps tick `index` inside the rail's own scroll box when the rail overflows (never scrolls ancestors). */
+  const keepInView = useCallback((index: number): void => {
     const nav = navRef.current;
     if (nav === null || nav.scrollHeight <= nav.clientHeight) return;
-    const top = el.offsetTop;
-    const bottom = top + el.offsetHeight;
+    const top = index * TURN_RAIL_PITCH_PX;
+    const bottom = top + TURN_RAIL_HIT_PX;
     if (top < nav.scrollTop) nav.scrollTop = top;
     else if (bottom > nav.scrollTop + nav.clientHeight) nav.scrollTop = bottom - nav.clientHeight;
   }, []);
 
+  const activeIndex = useRef(-1);
   /** Flips `data-active` / `aria-current` from the old active tick to the new one. */
   const applyActive = useCallback(
     (index: number): void => {
+      const moved = activeIndex.current !== index;
+      activeIndex.current = index;
       const el = index >= 0 ? tickAt(index) : null;
       const previous = activeEl.current;
       if (previous !== el) {
@@ -154,9 +209,13 @@ function RailNav({ threadId, turns }: { threadId: string; turns: TurnView[] }) {
       }
       const nav = navRef.current;
       // The one tab stop follows the active turn unless the owner is moving through the rail.
-      if (nav !== null && !nav.contains(document.activeElement))
-        moveTabStop(el ?? tickAt(turnsRef.current.length - 1));
-      if (el !== null && previous !== el) keepInView(el);
+      if (nav !== null && !nav.contains(document.activeElement)) {
+        const stop = index >= 0 ? index : turnsRef.current.length - 1;
+        moveTabStop(tickAt(stop), stop);
+      }
+      // A new active turn is scrolled into the rail's view, which also mounts its tick (the range
+      // follows the scroll). Only on a change: the owner may scroll the rail away from it.
+      if (index >= 0 && moved) keepInView(index);
     },
     [tickAt, moveTabStop, keepInView],
   );
@@ -172,12 +231,32 @@ function RailNav({ threadId, turns }: { threadId: string; turns: TurnView[] }) {
     };
   }, [threadId, applyActive]);
 
-  // A new tick may be the active one, or the tab stop's place.
+  // A newly mounted tick may be the active one, the tab stop or the one waiting for focus.
   useLayoutEffect(() => {
     if (activeEl.current !== null && !activeEl.current.isConnected) activeEl.current = null;
     if (tabStop.current !== null && !tabStop.current.isConnected) tabStop.current = null;
+    if (tabStop.current === null && tabIndexAt.current >= 0) moveTabStop(tickAt(tabIndexAt.current), tabIndexAt.current);
     applyActive(getActiveTurn(threadId));
-  }, [items, threadId, applyActive]);
+    if (pendingFocus.current >= 0) {
+      const el = tickAt(pendingFocus.current);
+      if (el !== null) {
+        pendingFocus.current = -1;
+        el.focus();
+      }
+    }
+  }, [items, renderedKey, threadId, applyActive, moveTabStop, tickAt]);
+
+  /** Focuses tick `index`, mounting it first when it is outside the rail's view. */
+  const focusTick = (index: number): void => {
+    keepInView(index);
+    const el = tickAt(index);
+    if (el !== null) {
+      el.focus();
+      return;
+    }
+    pendingFocus.current = index;
+    rerender();
+  };
 
   const turnAt = useCallback((index: number): TurnView | undefined => turnsRef.current[index], []);
   // `undefined` until the conversation's scroller attaches.
@@ -245,7 +324,7 @@ function RailNav({ threadId, turns }: { threadId: string; turns: TurnView[] }) {
     const target = rovingTarget(event.key, indexOf(tick), turnsRef.current.length);
     if (target === undefined) return;
     event.preventDefault();
-    tickAt(target)?.focus();
+    focusTick(target);
   };
 
   return (
@@ -263,8 +342,14 @@ function RailNav({ threadId, turns }: { threadId: string; turns: TurnView[] }) {
       // The owner scrolling the rail closes the card; `keepInView` scrolling it does not.
       onWheel={closePreview}
       onTouchMove={closePreview}
+      onScroll={onScroll}
+      data-turn-count={count}
     >
-      {ticks}
+      <div aria-hidden="true" className="turn-rail-track" style={{ height: count * TURN_RAIL_PITCH_PX }} />
+      {indices.map((i) => {
+        const item = items[i]!;
+        return <RailTick key={item.turnId} turnId={item.turnId} index={i} label={item.label} bookmarked={marks.has(item.turnId)} />;
+      })}
       <PreviewCard
         ref={previewRef}
         threadId={threadId}

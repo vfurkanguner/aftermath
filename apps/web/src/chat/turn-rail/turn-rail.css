@@ -30,6 +30,17 @@
 }
 
 /*
+ * P10-R23: only the ticks near the rail's view are mounted. The track is as tall as every tick's
+ * pitch (count × TURN_RAIL_PITCH_PX, set inline), so with the rail's padding the scroll height is
+ * what every mounted tick gave; each tick is placed at `top = index × pitch` (inline), where the
+ * in-flow ticks used to sit.
+ */
+.turn-rail-track {
+  flex: none;
+  pointer-events: none;
+}
+
+/*
  * Each tick's box is TURN_RAIL_HIT_PX (24 px) tall, as the hit-target rule wants, and boxes overlap
  * so the pitch stays TURN_RAIL_PITCH_PX (P10-R20: the owner keeps the dense rail). Later ticks
  * paint over earlier ones, so a tick wins the 10 px band [0, pitch) of its own box, and the dash
@@ -39,11 +50,10 @@
  * conversation itself reach every turn another way.
  */
 .turn-rail-tick {
-  position: relative;
+  position: absolute;
+  left: 0;
   display: flex;
-  flex: none;
   height: 24px;
-  margin-block: -7px;
   width: 100%;
   align-items: flex-start;
   padding: 4px 0 0 4px;

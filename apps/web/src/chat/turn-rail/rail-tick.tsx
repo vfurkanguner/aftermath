@@ -1,5 +1,6 @@
-import { memo } from "react";
-import { countTickRender } from "./diagnostics";
+import { memo, useRef } from "react";
+import { TURN_RAIL_PITCH_PX } from "./constants";
+import { countTickMount, countTickRender } from "./diagnostics";
 
 /**
  * One turn's tick (phase 10, spec §11.7). Memoised on its turn id and bookmark state only: the
@@ -19,7 +20,12 @@ export const RailTick = memo(function RailTick({
   label: string;
   bookmarked: boolean;
 }) {
-  countTickRender();
+  // A tick scrolled into the rail's view mounts (P10-R23); only a second render of a mounted tick
+  // is a re-render, which scrolling must never cause.
+  const mounted = useRef(false);
+  if (mounted.current) countTickRender();
+  else countTickMount();
+  mounted.current = true;
   return (
     <button
       type="button"
@@ -31,6 +37,7 @@ export const RailTick = memo(function RailTick({
       aria-label={label.length > 0 ? `Turn ${index + 1}: ${label}` : `Turn ${index + 1}`}
       aria-description={bookmarked ? "Bookmarked" : undefined}
       className="turn-rail-tick"
+      style={{ top: index * TURN_RAIL_PITCH_PX }}
     >
       <span className="turn-rail-tick-line" aria-hidden="true" />
     </button>
