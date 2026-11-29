@@ -25,3 +25,14 @@
 .dockview-theme-aftermath .dv-groupview > .dv-content-container > * {
   animation: am-fade-in var(--motion-fast) var(--motion-easing);
 }
+
+/*
+ * The tab strip: a strip with more tabs than room scrolls (dockview's own scrollbar and the wheel
+ * drive it). Dockview clips it with `overflow: hidden`, which the audit reads as clipped content
+ * (G04); `overflow-x: auto` with no native bar scrolls the same way and clips nothing silently.
+ */
+.dockview-theme-aftermath .dv-scrollable > .dv-tabs-container {
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}

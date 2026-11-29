@@ -49,17 +49,23 @@ export function DockTab({ api, title, attrs, leading }: DockTabProps) {
     >
       {leading}
       <span className="min-w-0 flex-1 truncate">{title}</span>
-      <button
-        type="button"
+      {/*
+        * Not a button: dockview puts role="tab" on the element around this component, and a tab's
+        * children are presentational, so a focusable control inside it is nested-interactive (the
+        * audit's G02). The close mark is a pointer affordance only; the keyboard closes a tab with
+        * ⌘W (the dock's close-tab shortcut), the tab menu's Close, and the ⌘K "Close tab" command.
+        * 24 px square (the audit's hit-target floor), no per-tab cost beyond the old button.
+        */}
+      <span
         data-testid="dock-tab-close"
-        aria-label="Close tab"
-        className="flex size-5 shrink-0 items-center justify-center rounded text-text-muted hover:bg-surface-2 hover:text-text"
+        aria-hidden="true"
+        className="flex size-6 shrink-0 cursor-default items-center justify-center rounded text-text-muted hover:bg-surface-2 hover:text-text"
         onPointerDown={(e) => e.stopPropagation()}
         onMouseDown={(e) => e.stopPropagation()}
         onClick={close}
       >
         <XIcon className="size-3.5" />
-      </button>
+      </span>
     </div>
   );
 }
