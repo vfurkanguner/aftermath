@@ -21,7 +21,7 @@ export function EmptyThread() {
       className="flex h-full min-h-0 w-full flex-1 flex-col items-center"
     >
       <div className="flex flex-1 items-center justify-center">
-        <h1 className="text-[28px] font-medium tracking-tight text-text">What should we build?</h1>
+        <h2 className="text-[28px] font-medium tracking-tight text-text">What should we build?</h2>
       </div>
       <div className={`w-full ${COLUMN_WIDTH} px-6 pb-6`}>
         <div data-testid="composer">

@@ -1,6 +1,7 @@
 import { type ComponentType, useEffect, useState } from "react";
 import { useToasts } from "@/board/toast-store";
 import { boardLoaded } from "@/data/board-host";
+import { TOAST_COLUMN_CLASS } from "./toast-layout";
 
 type ToastStore = typeof import("@/board/toast-store");
 
@@ -12,7 +13,7 @@ type ToastStore = typeof import("@/board/toast-store");
 function FallbackHost({ store }: { store: ToastStore }) {
   const { shown } = store.useToasts();
   return (
-    <div data-testid="toast-host" data-fallback="true" role="status" className="fixed bottom-16 left-2 z-50 flex w-[244px] flex-col items-stretch gap-2">
+    <div data-testid="toast-host" data-fallback="true" role="status" className={TOAST_COLUMN_CLASS}>
       {shown.map((t) =>
         t.kind === "start" ? (
           <div key={t.id} data-testid="start-toast" data-run-id={t.runId} className="flex items-center gap-3 rounded-lg border border-border bg-surface-2 px-3 py-2 text-[13px]">

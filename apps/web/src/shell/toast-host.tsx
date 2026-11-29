@@ -1,8 +1,6 @@
 import { dismissToast, undoStartToast, useToasts } from "@/board/toast-store";
 import { cn } from "@/lib/utils";
-
-/** The sidebar is 260 px wide (sidebar.tsx): 8 px in from its left edge, 244 px wide, above its 57 px footer. */
-export const TOAST_COLUMN_CLASS = "fixed bottom-16 left-2 z-50 flex w-[244px] flex-col items-stretch gap-2";
+import { TOAST_COLUMN_CLASS } from "./toast-layout";
 
 /**
  * The board's toasts: a start toast per run started from this window (with Undo and its

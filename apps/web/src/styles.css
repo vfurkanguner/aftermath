@@ -6,6 +6,8 @@
 
 /* Aftermath tokens (spec 7.8). Dark only. */
 :root {
+  --sidebar-width: 260px;
+  --toast-reserve: 15rem;
   --bg: #0d0d0d;
   --sidebar: #121212;
   --surface: #1a1a1a;
@@ -382,11 +384,6 @@
     outline: 2px solid var(--text-muted);
     outline-offset: -2px;
   }
-}
-
-/* Radix's focus guards (a modal dialog's two edge spans) can hold focus for a moment: show it. */
-[data-radix-focus-guard]:focus {
-  outline: 2px solid var(--text-muted) !important;
 }
 
 /*

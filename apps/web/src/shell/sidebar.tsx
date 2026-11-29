@@ -36,6 +36,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { useToasts } from "@/board/toast-store";
+import { TOAST_RESERVE_CLASS } from "./toast-layout";
 
 const STATUS_DOT: Record<AppInfoState["status"], string> = {
   connected: "bg-ok",
@@ -159,6 +161,8 @@ export function Sidebar({ app }: { app: AppInfoState }) {
   const workspace = useWorkspace();
   const dock = useDockState();
   const error = useSidebarError();
+  // Toasts stack over the sidebar column: keep the last rows scrollable clear of them.
+  const toastShowing = useToasts().shown.length > 0;
   const projects = workspace?.projects ?? [];
   /** A draft in the active (else first) project; `worktree` opens it with the toggle on (T12). */
   const newChat = (worktree: boolean) => {
@@ -169,7 +173,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
   return (
     <aside
       data-testid="sidebar"
-      className="flex h-full w-[260px] shrink-0 flex-col border-r border-border bg-sidebar"
+      className="flex h-full w-(--sidebar-width) shrink-0 flex-col border-r border-border bg-sidebar"
     >
       <div className="drag-region h-7 shrink-0" />
       <div className="no-drag flex flex-col gap-1 px-2 pt-1">
@@ -193,6 +197,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
             <SquarePenIcon className="size-4" />
             New chat
           </Button>
+          {/* Non-modal on purpose (the primitive default): see dropdown-menu.tsx. */}
           <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>
               <Button
@@ -279,7 +284,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
             </Button>
           </div>
         ) : (
-          <div className="no-drag mt-2 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto">
+          <div className={cn("no-drag mt-2 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto", toastShowing && TOAST_RESERVE_CLASS)}>
             {projects.map(({ project, threads }) => (
               <div key={project.id} className="flex flex-col gap-0.5">
                 <button
