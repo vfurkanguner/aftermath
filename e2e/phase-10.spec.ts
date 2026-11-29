@@ -2584,7 +2584,7 @@ test("spotlight-not-over-modal", async () => {
 
 test("spotlight-focus-fallback-tick", async () => {
   // Review P10-M6: the Spotlight opened from a rail tick that the rail's window unmounts while it
-  // is open (the rail scrolled away). On close, focus goes to the rail's current tab stop (the
+  // is open (an active-turn change moves the tab stop and the rail away). On close, focus goes to the rail's current tab stop (the
   // active tick) or the conversation scroller, never to <body>.
   test.setTimeout(LONG_TEST_MS);
   const t = "spotlight-focus-fallback-tick";
@@ -2593,14 +2593,17 @@ test("spotlight-focus-fallback-tick", async () => {
   const panel = await openById(e.page, threadId);
   await scrollChatToBottom(panel);
   await expect.poll(() => activeIndex(panel), { timeout: UI_MS }).toBe(turnIds.length - 1);
+  // The conversation away from its end, so reaching the end later is an active-turn change.
+  await scrollChatTo(panel, 0.5);
+  await expect.poll(() => activeIndex(panel), { timeout: UI_MS }).not.toBe(turnIds.length - 1);
   const first = await scrollRailTo(panel, 0);
   await first.focus();
   await expect(first).toBeFocused();
   await openSpotlight(e.page);
-  // The rail scrolled back to its end: tick 0 leaves the window (it is no longer focused).
-  await rail(panel).evaluate((nav) => {
-    nav.scrollTop = nav.scrollHeight;
-  });
+  // While the Spotlight is open the active turn changes (the conversation reaches its end): focus
+  // is not in the rail, so its tab stop follows the active tick and the rail scrolls to it; tick 0
+  // leaves the window.
+  await scrollChatToBottom(panel);
   await expect(rail(panel).locator('[data-testid="turn-rail-tick"][data-index="0"]')).toHaveCount(0, { timeout: UI_MS });
   await closeSpotlight(e.page);
   const landed = await e.page.evaluate(() => {
