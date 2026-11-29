@@ -22,6 +22,8 @@ let opener: ((initial?: string) => void) | null = null;
  */
 const MODAL_DIALOG_SELECTOR = '[data-slot="dialog-content"]';
 const SPOTLIGHT_TEST_ID = "spotlight";
+/** The dock panel an element sits in (chat, terminal, board…). */
+const PANEL_SELECTOR = "[data-panel-id]";
 
 /**
  * Review P10-M5: a modal confirm (remove a worktree, delete a card…) is open. The Spotlight
@@ -44,6 +46,8 @@ export function SpotlightHost() {
   const inputRef = useRef<HTMLInputElement | null>(null);
   /** The element focused before the dialog opened; focus returns there on close. */
   const restoreFocus = useRef<HTMLElement | null>(null);
+  /** That element's dock panel: where focus goes when the element itself is gone (review P10-M6). */
+  const restorePanel = useRef<HTMLElement | null>(null);
   const openRef = useRef(false);
   openRef.current = open;
 
@@ -59,6 +63,7 @@ export function SpotlightHost() {
         if (otherModalOpen()) return;
         const active = document.activeElement;
         restoreFocus.current = active instanceof HTMLElement && active !== document.body ? active : null;
+        restorePanel.current = restoreFocus.current?.closest<HTMLElement>(PANEL_SELECTOR) ?? null;
       }
       flushSync(() => {
         setInitialQuery(initial ?? "");
@@ -89,6 +94,7 @@ export function SpotlightHost() {
       bodyKey={bodyKey}
       inputRef={inputRef}
       restoreFocus={restoreFocus}
+      restorePanel={restorePanel}
       onOpenChange={(next) => {
         openRef.current = next;
         setOpen(next);

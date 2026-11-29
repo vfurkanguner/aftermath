@@ -2582,6 +2582,38 @@ test("spotlight-not-over-modal", async () => {
   evidence(t, { spotlightOverModal: false, confirmStayed: true, opensAfterClose: true });
 });
 
+test("spotlight-focus-fallback-tick", async () => {
+  // Review P10-M6: the Spotlight opened from a rail tick that the rail's window unmounts while it
+  // is open (the rail scrolled away). On close, focus goes to the rail's current tab stop (the
+  // active tick) or the conversation scroller, never to <body>.
+  test.setTimeout(LONG_TEST_MS);
+  const t = "spotlight-focus-fallback-tick";
+  const e0 = await setupP10(tr);
+  const { e, threadId, turnIds } = await withSeededThread(e0, LONG_THREAD_SEED.turns, "Focus fallback rail");
+  const panel = await openById(e.page, threadId);
+  await scrollChatToBottom(panel);
+  await expect.poll(() => activeIndex(panel), { timeout: UI_MS }).toBe(turnIds.length - 1);
+  const first = await scrollRailTo(panel, 0);
+  await first.focus();
+  await expect(first).toBeFocused();
+  await openSpotlight(e.page);
+  // The rail scrolled back to its end: tick 0 leaves the window (it is no longer focused).
+  await rail(panel).evaluate((nav) => {
+    nav.scrollTop = nav.scrollHeight;
+  });
+  await expect(rail(panel).locator('[data-testid="turn-rail-tick"][data-index="0"]')).toHaveCount(0, { timeout: UI_MS });
+  await closeSpotlight(e.page);
+  const landed = await e.page.evaluate(() => {
+    const el = document.activeElement as HTMLElement | null;
+    if (el === null || el === document.body) return "body";
+    if (el.getAttribute("data-testid") === "turn-rail-tick") return el.tabIndex === 0 ? "rail-tab-stop" : "other-tick";
+    return el.hasAttribute("data-rail-stop") ? "conversation" : "other";
+  });
+  expect(["rail-tab-stop", "conversation"], `focus landed on ${landed}`).toContain(landed);
+  await shot(e.page, t, "focus-restored");
+  evidence(t, { openerUnmounted: true, landed });
+});
+
 test("mcp-share-not-in-argv", async () => {
   // Ruling P10-R27: shared MCP servers never travel in argv. The real bundled CLI (fake-API tier)
   // on a non-default account gets the default account's servers over its stdin; while it runs, no

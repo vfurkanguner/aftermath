@@ -344,12 +344,31 @@ function SpotlightBody({
   );
 }
 
+/** The rail's one tab stop (the active turn's tick, unless the owner moved through the rail). */
+const RAIL_TAB_STOP_SELECTOR = '[data-testid="turn-rail-tick"][tabindex="0"]';
+/** The conversation scroller the rail made a tab stop. */
+const CONVERSATION_STOP_SELECTOR = "[data-rail-stop]";
+
+/**
+ * Review P10-M6: the opener is gone (a rail tick the rail's window unmounted while the Spotlight
+ * was open). Focus goes to the rail's current tab stop in the opener's panel, else to that
+ * panel's conversation scroller, never to `<body>`.
+ */
+const fallbackFocus = (panel: HTMLElement | null): HTMLElement | null => {
+  if (panel === null || !panel.isConnected) return null;
+  return (
+    panel.querySelector<HTMLElement>(RAIL_TAB_STOP_SELECTOR) ??
+    panel.querySelector<HTMLElement>(CONVERSATION_STOP_SELECTOR)
+  );
+};
+
 export function SpotlightDialog({
   open,
   initialQuery,
   bodyKey,
   inputRef,
   restoreFocus,
+  restorePanel,
   onOpenChange,
 }: {
   open: boolean;
@@ -359,6 +378,8 @@ export function SpotlightDialog({
   inputRef: RefObject<HTMLInputElement | null>;
   /** The element focused before the Spotlight opened: focus returns there on close. */
   restoreFocus: RefObject<HTMLElement | null>;
+  /** The dock panel that element sat in (the fallback when the element is gone). */
+  restorePanel: RefObject<HTMLElement | null>;
   onOpenChange: (open: boolean) => void;
 }) {
   /** The picked row's action, run once the dialog has closed and given focus back. */
@@ -387,8 +408,11 @@ export function SpotlightDialog({
           // focus, and an action that focuses nothing leaves it where it was.
           e.preventDefault();
           const previous = restoreFocus.current;
+          const panel = restorePanel.current;
           restoreFocus.current = null;
+          restorePanel.current = null;
           if (previous?.isConnected === true) previous.focus({ preventScroll: true });
+          else if (previous !== null) fallbackFocus(panel)?.focus({ preventScroll: true });
           if (action !== null) queueMicrotask(action);
         }}
         className="top-[14%] max-w-[calc(100%-2rem)] translate-y-0 gap-0 overflow-hidden rounded-xl border-border bg-surface p-0 text-text shadow-2xl sm:max-w-[640px]"
