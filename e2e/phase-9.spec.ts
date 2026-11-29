@@ -1068,7 +1068,7 @@ test("sandbox-git-shape-refusals", async () => {
   expect(commondir.reason).toBe("sandbox-unavailable");
   expect(commondir.message).toBe(GIT_LINKED_CHECKOUT_TEXT);
   expect(commondir.echoed).toBe(false);
-  expect(e.launched.output()).toContain("sandbox refused (git commondir-present)");
+  await expect.poll(() => e.launched.output().includes("sandbox refused (git commondir-present)"), { timeout: UI_MS }).toBe(true);
   outcomes.commondir = "linked-checkout copy";
   await openThread(e.page, "Git shape chat");
   await expect(e.page.getByTestId("turn-error").last()).toContainText(GIT_LINKED_CHECKOUT_TEXT, { timeout: UI_MS });
@@ -1087,7 +1087,7 @@ test("sandbox-git-shape-refusals", async () => {
   expect(include.reason).toBe("sandbox-unavailable");
   expect(include.message).toBe(GIT_CONFIG_REDIRECT_TEXT);
   expect(include.echoed).toBe(false);
-  expect(e.launched.output()).toContain("sandbox refused (git config-redirect)");
+  await expect.poll(() => e.launched.output().includes("sandbox refused (git config-redirect)"), { timeout: UI_MS }).toBe(true);
   outcomes.tempInclude = "config copy";
   await expect(e.page.getByTestId("turn-error").last()).toContainText(GIT_CONFIG_REDIRECT_TEXT, { timeout: UI_MS });
   await shot(e.page, t, "config-copy");
@@ -1115,7 +1115,7 @@ test("sandbox-git-shape-refusals", async () => {
   expect(planted.reason).toBe("sandbox-unavailable");
   expect(planted.message).toBe(GIT_WORKTREE_LINK_TEXT);
   expect(planted.echoed).toBe(false);
-  expect(e.launched.output()).toContain("sandbox refused (git worktree-commondir)");
+  await expect.poll(() => e.launched.output().includes("sandbox refused (git worktree-commondir)"), { timeout: UI_MS }).toBe(true);
   outcomes.worktreeNoCommondir = "worktree-link copy";
   // Control: git's own pointer back, the card thread runs.
   writeFileSync(pointer, pointerBefore);
