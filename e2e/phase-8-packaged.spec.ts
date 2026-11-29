@@ -318,7 +318,10 @@ function statOf(path: string): Record<string, unknown> {
 }
 
 /** A WAL-mode sqlite file, as every Aftermath database is; `migrationsTop` writes ids 1..top. */
-function writeDb(file: string, migrationsTop?: number): void {
+/** A migration id no build has (ids start at 1): below the newest, so only the set check refuses it. */
+const UNKNOWN_MIGRATION_ID = 0;
+
+function writeDb(file: string, migrationsTop?: number, extraMigrationIds: ReadonlyArray<number> = []): void {
   const db = new DatabaseSync(file);
   try {
     db.exec("PRAGMA journal_mode = WAL");
@@ -330,6 +333,7 @@ function writeDb(file: string, migrationsTop?: number): void {
       );
       const insert = db.prepare(`INSERT INTO ${MIGRATIONS_TABLE} (migration_id, name) VALUES (?, ?)`);
       for (let id = 1; id <= migrationsTop; id++) insert.run(id, `m${id}`);
+      for (const id of extraMigrationIds) insert.run(id, `m${id}`);
     }
     db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
   } finally {
@@ -1118,16 +1122,19 @@ test("data-dir-refusals", async () => {
   const t = "data-dir-refusals";
   const newest = Math.max(...migrationIds());
   const cases = [
-    { name: "unmarked", marker: null, migrationsTop: undefined, prefix: "data-dir-unmarked" },
-    { name: "foreign", marker: "dev", migrationsTop: undefined, prefix: "data-dir-foreign" },
-    { name: "schema-newer", marker: "packaged", migrationsTop: newest + 1, prefix: "schema-newer" },
+    { name: "unmarked", marker: null, migrationsTop: undefined, extraIds: [], prefix: "data-dir-unmarked" },
+    { name: "foreign", marker: "dev", migrationsTop: undefined, extraIds: [], prefix: "data-dir-foreign" },
+    { name: "schema-newer", marker: "packaged", migrationsTop: newest + 1, extraIds: [], prefix: "schema-newer" },
+    // Review P10-M8: any recorded id this build does not know refuses the boot, not only one past
+    // its newest (every known id is there, plus one this build never had).
+    { name: "schema-unknown-id", marker: "packaged", migrationsTop: newest, extraIds: [UNKNOWN_MIGRATION_ID], prefix: "schema-newer" },
   ] as const;
   const results: Record<string, unknown>[] = [];
   for (const c of cases) {
     const home = tempHome();
     mkdirSync(home.dataDir, { recursive: true, mode: DATA_DIR_MODE });
     const db = join(home.dataDir, DB_FILE);
-    writeDb(db, c.migrationsTop);
+    writeDb(db, c.migrationsTop, c.extraIds);
     if (c.marker !== null) writeMarker(home.dataDir, c.marker);
     const shaBefore = sha256Of(db);
     const launched = track(await launchProbe({}, { dataDir: home.dataDir }));
@@ -1142,6 +1149,7 @@ test("data-dir-refusals", async () => {
       case: c.name,
       marker: c.marker,
       seededMigrationTop: c.migrationsTop ?? null,
+      seededExtraMigrationIds: c.extraIds,
       title: shown.title,
       messagePrefix: c.prefix,
       messageStartsWithPrefix: shown.message.startsWith(c.prefix),

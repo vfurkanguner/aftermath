@@ -34,14 +34,17 @@ const MIGRATIONS_TABLE = "effect_sql_migrations";
 const MIGRATION_KEY = /^(\d+)_/;
 const SCHEMA_NEWER = "schema-newer: this data was written by a newer Aftermath";
 
-/** The highest migration id this binary knows. */
-export const KNOWN_MIGRATION_ID = Math.max(
-  ...Object.keys(migrations).map((key) => Number(MIGRATION_KEY.exec(key)?.[1] ?? 0)),
+/** Every migration id this binary knows. */
+const KNOWN_MIGRATION_IDS: ReadonlySet<number> = new Set(
+  Object.keys(migrations).map((key) => Number(MIGRATION_KEY.exec(key)?.[1] ?? 0)),
 );
+/** The highest migration id this binary knows. */
+export const KNOWN_MIGRATION_ID = Math.max(...KNOWN_MIGRATION_IDS);
 
 /**
- * Runs before the migrator: a database whose recorded migrations go past what this binary knows
- * was written by a newer build (a downgrade). It is never migrated or opened further. An empty
+ * Runs before the migrator: a database that records any migration id this binary does not know
+ * (review P10-M8: not only one past the newest, any id outside the known set) was written by a
+ * newer or different build, so a downgrade. It is never migrated or opened further. An empty
  * database (no migrations table yet) passes, and the migrator then runs every migration.
  */
 const schemaGuard = Layer.effectDiscard(
@@ -50,10 +53,9 @@ const schemaGuard = Layer.effectDiscard(
     const tables = yield* sql<{ readonly name: string }>`
       SELECT name FROM sqlite_master WHERE type = 'table' AND name = ${MIGRATIONS_TABLE}`;
     if (tables.length === 0) return;
-    const rows = yield* sql<{ readonly top: number | null }>`
-      SELECT max(migration_id) AS top FROM ${sql(MIGRATIONS_TABLE)}`;
-    const top = rows[0]?.top ?? null;
-    if (top !== null && Number(top) > KNOWN_MIGRATION_ID) {
+    const rows = yield* sql<{ readonly id: number }>`
+      SELECT migration_id AS id FROM ${sql(MIGRATIONS_TABLE)}`;
+    if (rows.some((row) => !KNOWN_MIGRATION_IDS.has(Number(row.id)))) {
       return yield* Effect.fail(new ServerStartError({ message: SCHEMA_NEWER }));
     }
   }),
