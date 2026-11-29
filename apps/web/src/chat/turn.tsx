@@ -132,9 +132,8 @@ function RetryButton({ threadId, turn }: { threadId: string; turn: TurnView }) {
   );
 }
 
-function TurnError({ threadId, turn, last }: { threadId: string; turn: TurnView; last: boolean }) {
+function TurnError({ threadId, turn, retryable }: { threadId: string; turn: TurnView; retryable: boolean }) {
   const reason = turn.failureReason;
-  const canRetry = last && turn.userText !== "" && reason !== "account-removed";
   return (
     <div data-testid="turn-error" data-reason={reason ?? undefined} className="text-danger">
       {reason === "account-login-required" ? (
@@ -151,7 +150,7 @@ function TurnError({ threadId, turn, last }: { threadId: string; turn: TurnView;
       ) : (
         (turn.error ?? FAILED_COPY)
       )}
-      {canRetry ? (
+      {retryable ? (
         <div>
           <RetryButton threadId={threadId} turn={turn} />
         </div>
@@ -231,11 +230,11 @@ interface TurnProps {
   threadId: string;
   turn: TurnView;
   agentLabel: string;
-  /** The thread's last turn. */
-  last: boolean;
+  /** The turn's failure offers a Retry (see `isRetryable` in turn-list.tsx). */
+  retryable: boolean;
 }
 
-function TurnImpl({ threadId, turn, agentLabel, last }: TurnProps) {
+function TurnImpl({ threadId, turn, agentLabel, retryable }: TurnProps) {
   if (DIAGNOSTICS_ENABLED) turnRenders.set(turn.turnId, (turnRenders.get(turn.turnId) ?? 0) + 1);
   const running = turn.state === "running";
   const lastIndex = turn.parts.length - 1;
@@ -283,7 +282,7 @@ function TurnImpl({ threadId, turn, agentLabel, last }: TurnProps) {
               </div>
             ) : null}
             {turn.state === "failed" ? (
-              <TurnError threadId={threadId} turn={turn} last={last} />
+              <TurnError threadId={threadId} turn={turn} retryable={retryable} />
             ) : null}
             {turn.state === "interrupted" ? (
               <div data-testid="turn-interrupted" className="text-text-muted">
@@ -306,5 +305,5 @@ function TurnImpl({ threadId, turn, agentLabel, last }: TurnProps) {
 /** A turn re-renders only when its own view, thread or agent label changed: a delta in the last turn leaves every earlier one alone. */
 export const Turn = memo(
   TurnImpl,
-  (a, b) => a.turn === b.turn && a.threadId === b.threadId && a.agentLabel === b.agentLabel && a.last === b.last,
+  (a, b) => a.turn === b.turn && a.threadId === b.threadId && a.agentLabel === b.agentLabel && a.retryable === b.retryable,
 );

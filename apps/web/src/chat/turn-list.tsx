@@ -59,6 +59,13 @@ const NEAR_BOTTOM_PX = 70;
 /** The guard that keeps the follow after the flip lets go when the view moves up by more than this. */
 const GUARD_RELEASE_UP_PX = 1;
 
+/**
+ * A settled turn that is not failed is never retryable, whatever follows it: its prop does not
+ * change when a new turn is appended, so it does not re-render (phase 4b).
+ */
+const isRetryable = (turn: TurnView, isLast: boolean): boolean =>
+  isLast && turn.state === "failed" && turn.failureReason !== "account-removed" && turn.userText !== "";
+
 type StickContext = ReturnType<typeof useStickToBottomContext>;
 
 /**
@@ -70,14 +77,14 @@ function LiveTurn({
   turn,
   agentLabel,
   flashed,
-  last,
+  retryable,
 }: {
   threadId: string;
   turn: TurnView;
   agentLabel: string;
   flashed: boolean;
-  /** The thread's last turn: only its failure offers a Retry. */
-  last: boolean;
+  /** Only a failed, last turn (whose account is still there) offers a Retry. */
+  retryable: boolean;
 }) {
   const born = useBornLive(turn.turnId);
   return (
@@ -85,7 +92,7 @@ function LiveTurn({
       className={cn(born && "am-enter", flashed && "am-flash")}
       data-testid={flashed ? "turn-revealed" : undefined}
     >
-      <Turn threadId={threadId} turn={turn} agentLabel={agentLabel} last={last} />
+      <Turn threadId={threadId} turn={turn} agentLabel={agentLabel} retryable={retryable} />
     </div>
   );
 }
@@ -734,7 +741,7 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
               ref={virtualizer.measureElement}
               className={cn("w-full", index < turns.length - 1 && "pb-8")}
             >
-              <LiveTurn threadId={threadId} turn={turn} agentLabel={agentLabel} flashed={flashed === turn.turnId} last={index === turns.length - 1} />
+              <LiveTurn threadId={threadId} turn={turn} agentLabel={agentLabel} flashed={flashed === turn.turnId} retryable={isRetryable(turn, index === turns.length - 1)} />
             </div>
           ))}
         </>
@@ -768,7 +775,7 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
                 className={cn("absolute top-0 left-0 w-full", item.index < count - 1 && "pb-8")}
                 style={{ transform: `translateY(${item.start}px)` }}
               >
-                <LiveTurn threadId={threadId} turn={turn} agentLabel={agentLabel} flashed={flashed === turn.turnId} last={item.index === count - 1} />
+                <LiveTurn threadId={threadId} turn={turn} agentLabel={agentLabel} flashed={flashed === turn.turnId} retryable={isRetryable(turn, item.index === count - 1)} />
               </div>
             );
           })
