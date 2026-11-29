@@ -83,6 +83,11 @@ export const Thread = Schema.Struct({
   sandbox: Schema.Literals(SANDBOX_MODES),
   createdAt: Schema.String,
   updatedAt: Schema.String,
+  /**
+   * The thread's head seq (the largest event seq it holds; 0 = no event, so no turn yet). Absent
+   * from an older server or a payload that does not carry it: unknown, never "empty".
+   */
+  lastSeq: Schema.optionalKey(NonNegativeInt),
   /** Absent when the thread has no usage rows. */
   usage: Schema.optionalKey(UsageTotals),
   /**

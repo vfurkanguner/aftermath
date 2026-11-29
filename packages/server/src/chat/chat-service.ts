@@ -219,6 +219,7 @@ const toThread = (row: ThreadRow, status: Thread["status"], withUsage: boolean):
   sandbox: row.sandbox,
   createdAt: row.createdAt,
   updatedAt: row.updatedAt,
+  ...(row.lastSeq === undefined ? {} : { lastSeq: row.lastSeq }),
   ...(row.usage === undefined || !withUsage ? {} : { usage: row.usage }),
   ...(row.worktree === undefined ? {} : { worktree: row.worktree }),
 });
