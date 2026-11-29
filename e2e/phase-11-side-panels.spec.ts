@@ -525,7 +525,9 @@ test("side-tabs-follow-chat", async () => {
   await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual([]);
   await expect(e.page.getByTestId("side-new-tab")).toBeVisible();
   await expect(e.page.getByTestId("side-terminal-placeholder")).toHaveCount(0);
-  await expect(e.page.getByTestId("side-new-tab-page")).toHaveCount(0);
+  // An empty set shows the launcher (never a blank column); its card makes the first tab.
+  await expect(e.page.getByTestId("side-new-tab-page")).toBeVisible();
+  await expect(kindCard(e, "terminal")).toBeVisible();
   await screenshot(e.page, t, "b-empty");
 
   // Back to A: the same two tabs, in order, the second still the open New tab page.
@@ -533,12 +535,24 @@ test("side-tabs-follow-chat", async () => {
   await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual(tabsA);
   await expect(e.page.getByTestId("side-new-tab-page")).toBeVisible();
   await screenshot(e.page, t, "a-back");
-  evidence(t, { tabsA, bTabs: 0, returned: true });
+
+  // B's first tab, made from the empty launcher: its terminal view is B's alone.
+  await openThreadPanel(e.page, b);
+  await kindCard(e, "terminal").click();
+  await expect(e.page.getByTestId("side-terminal-placeholder")).toHaveCount(1);
+  const tabsB = await sideTabsOf(e.page);
+  expect(tabsB.map((x) => x.kind)).toEqual(["terminal"]);
+  await openThreadPanel(e.page, a);
+  await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual(tabsA);
+  await expect(e.page.getByTestId("side-terminal-placeholder")).toHaveCount(0);
+  await openThreadPanel(e.page, b);
+  await expect(e.page.getByTestId("side-terminal-placeholder")).toHaveCount(1);
+  evidence(t, { tabsA, tabsB: tabsB.length, returned: true, otherChatViewUnmounted: true });
 });
 
 test("side-tabs-non-chat-keeps-last", async () => {
   const t = "side-tabs-non-chat-keeps-last";
-  let e = await setupP10(tr);
+  const e = await setupP10(tr);
   await setWindowSize(e.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
   // A fresh launch with no chat ever opened: the empty state, and no "+".
   await openColumn(e.page);
@@ -560,8 +574,6 @@ test("side-tabs-non-chat-keeps-last", async () => {
   expect(await sideTabsOf(e.page)).toEqual(before);
   await screenshot(e.page, t, "board-active");
   evidence(t, { emptyCopy: SIDE_EMPTY_COPY, keptOnBoard: true });
-  void e;
-  e = null as never;
 });
 
 test("side-tabs-draft-to-thread", async () => {
@@ -680,4 +692,105 @@ test("side-tabs-keys", async () => {
   await expect.poll(async () => (await sideTabsOf(e.page)).length, { timeout: UI_MS }).toBe(1);
   await screenshot(e.page, t, "dock-keys");
   evidence(t, { dockBefore, columnRouted: true, dockRouted: true });
+});
+
+test("side-tabs-closed-column-mounts-nothing", async () => {
+  const t = "side-tabs-closed-column-mounts-nothing";
+  const e = await setupP10(tr);
+  const { a } = await twoChats(e);
+  await openThreadPanel(e.page, a);
+  await openColumn(e.page);
+  await e.page.getByTestId("side-new-tab").click();
+  await kindCard(e, "terminal").click();
+  await expect(e.page.getByTestId("side-terminal-placeholder")).toHaveCount(1);
+  const set = await sideTabsOf(e.page);
+
+  await e.page.getByTestId("toggle-side-panel").click();
+  await settled(e.page);
+  await expect(e.page.getByTestId("side-panel")).toHaveAttribute("data-open", "false");
+  for (const id of ["side-tab", "side-terminal-placeholder", "side-new-tab-page", "side-new-tab", "side-empty"]) {
+    await expect(e.page.getByTestId(id), `${id} while closed`).toHaveCount(0);
+  }
+  await screenshot(e.page, t, "closed");
+  await e.page.getByTestId("toggle-side-panel").click();
+  await settled(e.page);
+  expect(await sideTabsOf(e.page)).toEqual(set);
+  await expect(e.page.getByTestId("side-terminal-placeholder")).toHaveCount(1);
+  evidence(t, { mountedWhileClosed: 0, restoredOnOpen: true });
+});
+
+test("side-tabs-rekey-while-closed", async () => {
+  const t = "side-tabs-rekey-while-closed";
+  const e = await setupP10(tr);
+  await setWindowSize(e.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
+  await e.page.keyboard.press("Meta+KeyT");
+  const draft = draftPanel(e.page);
+  await expect(draft).toBeVisible({ timeout: UI_MS });
+  await openColumn(e.page);
+  await e.page.getByTestId("side-new-tab").click();
+  await kindCard(e, "terminal").click();
+  const before = await sideTabsOf(e.page);
+  await e.page.getByTestId("toggle-side-panel").click();
+  await settled(e.page);
+  await expect(e.page.getByTestId("side-tab")).toHaveCount(0);
+
+  await draft.getByTestId("composer-input").fill("echo rekey closed");
+  await draft.getByTestId("composer-send").click();
+  const threadPanel = e.page.locator('[data-testid="chat-panel"][data-panel-kind="thread"]');
+  await expect(threadPanel.getByTestId("message-assistant")).toHaveText("You said: echo rekey closed", { timeout: UI_MS });
+  await openColumn(e.page);
+  await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual(before);
+  await screenshot(e.page, t, "reopened");
+  evidence(t, { tabId: before[0]!.id, keptThroughPromotion: true });
+});
+
+test("side-tabs-draft-closed-unsent", async () => {
+  const t = "side-tabs-draft-closed-unsent";
+  const e = await setupP10(tr);
+  const { a } = await twoChats(e);
+  await openThreadPanel(e.page, a);
+  await openColumn(e.page);
+  await e.page.getByTestId("side-new-tab").click();
+  await kindCard(e, "terminal").click();
+  const setA = await sideTabsOf(e.page);
+
+  // A is open; a board becomes active, then a draft opens and closes unsent: the board is the
+  // active panel again, and the column must still follow A (not fall to the empty state).
+  await e.page.keyboard.press("Meta+KeyB");
+  await expect(e.page.getByTestId("board-panel").first()).toBeVisible({ timeout: UI_MS });
+  await e.page.keyboard.press("Meta+KeyT");
+  const draft = draftPanel(e.page);
+  await expect(draft).toBeVisible({ timeout: UI_MS });
+  await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual([]);
+  await e.page.getByTestId("side-new-tab").click();
+  await expect(e.page.getByTestId("side-tab")).toHaveCount(1);
+  await draft.getByTestId("composer-input").focus();
+  const dockBefore = await tabCount(e.page);
+  await e.page.keyboard.press("Meta+KeyW");
+  await expect.poll(() => tabCount(e.page), { timeout: UI_MS }).toBe(dockBefore - 1);
+  await expect(e.page.getByTestId("side-empty")).toHaveCount(0);
+  await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual(setA);
+  await screenshot(e.page, t, "back-on-a");
+  evidence(t, { followsLastChat: true, setA: setA.length });
+});
+
+test("side-tabs-last-chat-panel-closed", async () => {
+  const t = "side-tabs-last-chat-panel-closed";
+  const e = await setupP10(tr);
+  await setWindowSize(e.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
+  const a = await threadOf(e.page, e.projectId, "chat-a");
+  const panel = await openThreadPanel(e.page, a);
+  await openColumn(e.page);
+  await e.page.getByTestId("side-new-tab").click();
+  await kindCard(e, "terminal").click();
+  const set = await sideTabsOf(e.page);
+  await panel.getByTestId("composer-input").focus();
+  await e.page.keyboard.press("Meta+KeyW");
+  await expect(threadPanelOf(e.page, a.id)).toHaveCount(0);
+  await expect.poll(() => tabCount(e.page), { timeout: UI_MS }).toBe(0);
+  // No chat is open, but A was the last one: its tabs stay (the empty state is for "never").
+  await expect(e.page.getByTestId("side-empty")).toHaveCount(0);
+  expect(await sideTabsOf(e.page)).toEqual(set);
+  await screenshot(e.page, t, "dock-empty");
+  evidence(t, { keptAfterPanelClosed: true });
 });
