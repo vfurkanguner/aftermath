@@ -163,6 +163,8 @@ const LONG_TEST_MS = 300_000;
 const SETTLE_MS = 400;
 /** Shift+Tab presses allowed from the composer to the rail: every rendered turn control on the way. */
 const BACKWARD_TAB_LIMIT = 200;
+/** A window short enough that a 60-turn rail overflows (review M4: the sweep and the resize path). */
+const RAIL_SHORT_WINDOW_PX = 600;
 /** The hostile corpus streams in well under a second; 15 s means KaTeX or mermaid hung. */
 const HOSTILE_TURN_MAX_MS = 15_000;
 /** The benign control fences in `adversarial.md` (each labelled "amcontrol"), which must render. */
@@ -1274,6 +1276,36 @@ test("turn-rail-ticks", async () => {
   expect(facts.map((f) => f.turnId)).toEqual(facts.map((f) => allIds[f.index]));
   expect(facts.map((f) => f.index)).toEqual(facts.map((_, k) => facts[0]!.index + k));
   expect(await rail(panel).evaluate((nav, pitch) => nav.scrollHeight === 60 * pitch + 2 * parseFloat(getComputedStyle(nav).paddingTop), TURN_RAIL_PITCH_PX)).toBe(true);
+  // Review M4: every index gets a tick, and the window follows the rail's height (the
+  // ResizeObserver path). The window is made short enough that the rail overflows, then the rail
+  // is swept top to bottom collecting the mounted indices; then the window grows back and the
+  // taller view is covered.
+  const viewport = await e.page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+  await setContentSize(e.app, e.page, viewport.width, RAIL_SHORT_WINDOW_PX);
+  await expect.poll(() => rail(panel).evaluate((nav) => nav.scrollHeight > nav.clientHeight), { timeout: UI_MS }).toBe(true);
+  const viewCovered = () =>
+    rail(panel).evaluate((nav, pitch) => {
+      const mounted = new Set(Array.from(nav.querySelectorAll('[data-testid="turn-rail-tick"]')).map((t) => Number(t.getAttribute("data-index"))));
+      const count = Number(nav.getAttribute("data-turn-count"));
+      const last = Math.min(count - 1, Math.floor((nav.scrollTop + nav.clientHeight - 1) / pitch));
+      for (let i = Math.floor(nav.scrollTop / pitch); i <= last; i++) if (!mounted.has(i)) return false;
+      return true;
+    }, TURN_RAIL_PITCH_PX);
+  await expect.poll(viewCovered, { timeout: UI_MS }).toBe(true);
+  const seenIndices = new Set<number>();
+  for (let step = 0; ; step++) {
+    const atEnd = await rail(panel).evaluate((nav, { step, pitch }) => {
+      nav.scrollTop = step * Math.max(pitch, nav.clientHeight - pitch);
+      return nav.scrollTop + nav.clientHeight >= nav.scrollHeight - 1;
+    }, { step, pitch: TURN_RAIL_PITCH_PX });
+    await expect.poll(viewCovered, { timeout: UI_MS }).toBe(true);
+    for (const f of await tickFacts(panel)) seenIndices.add(f.index);
+    if (atEnd) break;
+  }
+  expect([...seenIndices].sort((a, b) => a - b), "every turn's tick mounts somewhere in a sweep").toEqual(Array.from({ length: 60 }, (_, i) => i));
+  await setContentSize(e.app, e.page, viewport.width, viewport.height);
+  await expect.poll(() => e.page.evaluate(() => window.innerHeight), { timeout: UI_MS }).toBe(viewport.height);
+  await expect.poll(viewCovered, { timeout: UI_MS }).toBe(true);
   await scrollChatToBottom(panel);
   await expect.poll(() => activeIndex(panel), { timeout: UI_MS }).toBe(59);
   // Active is wider and in `text`; the others `text-muted`.
