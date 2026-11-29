@@ -5,7 +5,11 @@
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 
-const WEB_URL = "http://localhost:5173";
+// AFTERMATH_DEV_PORT moves the dev server off 5173 when another project holds it;
+// vite.config.ts reads the same variable.
+const DEFAULT_DEV_PORT = "5173";
+const DEV_PORT = process.env.AFTERMATH_DEV_PORT || DEFAULT_DEV_PORT;
+const WEB_URL = `http://localhost:${DEV_PORT}`;
 const WAIT_MS = 30_000;
 const POLL_MS = 300;
 const require = createRequire(import.meta.url);

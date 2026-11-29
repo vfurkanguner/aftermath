@@ -3,7 +3,9 @@ import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vite-plus";
 
-const DEV_PORT = 5173;
+const DEFAULT_DEV_PORT = 5173;
+/** apps/desktop/dev.mjs reads the same variable, so both sides agree on the port. */
+const DEV_PORT = Number(process.env.AFTERMATH_DEV_PORT) || DEFAULT_DEV_PORT;
 
 /** Directives both modes share. The renderer only ever talks to the loopback server. */
 const COMMON_CSP = [
