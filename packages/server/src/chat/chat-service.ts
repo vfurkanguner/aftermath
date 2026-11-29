@@ -97,6 +97,18 @@ export const TEST_API_DEFAULT_ACCOUNT_MESSAGE = "The test API mode never runs th
 /** R9-8d: a populated gitlink whose `.git` is not a submodule absorbed into `.git/modules`. */
 export const NESTED_REPO_REFUSED_MESSAGE =
   "A nested git repository in this folder keeps its own config in the working tree. Absorb it (git submodule absorbgitdirs) or remove it.";
+/**
+ * Review P9-M2: an owner extra write path that was valid when saved and fails the same check now
+ * (the login PATH or the R9-7 lists as they stand): the turn names the path and where to fix it;
+ * Settings shows the reason on its row.
+ */
+export const extraPathRefusedMessage = (path: string): string =>
+  `The extra write folder ${shownPath(path)} is no longer allowed (see Settings → Sandbox). Remove it there, or turn the sandbox off for this chat.`;
+/** A path in a message: at most this many characters (a planted entry can be any length). */
+const SHOWN_PATH_MAX = 200;
+const EMPTY_PATH_SHOWN = "(empty)";
+const shownPath = (path: string): string =>
+  path === "" ? EMPTY_PATH_SHOWN : path.length > SHOWN_PATH_MAX ? `${path.slice(0, SHOWN_PATH_MAX)}…` : path;
 /** R9-8d / review N1: the gitlink scan before a turn could not run (fail closed). */
 export const NESTED_SCAN_FAILED_MESSAGE =
   "Aftermath could not check this folder for nested git repositories, so the turn did not run.";
@@ -568,6 +580,17 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           }
           let sandbox: SandboxPolicy | null = null;
           if (thread.sandbox !== "off") {
+            // Review P9-M2: the stored extra paths, re-validated now (and published to Settings).
+            const pathIssues = yield* settings.recheckPaths();
+            const badPath = pathIssues.findIndex((issue) => issue !== null);
+            const badPathValue = badPath === -1 ? undefined : prefs.extraWritePaths[badPath];
+            if (badPathValue !== undefined) {
+              yield* log(`turn ${turnId} sandbox refused (extra path ${pathIssues[badPath]})`);
+              return yield* done({
+                ok: false as const,
+                terminal: failedWith("sandbox-unavailable", extraPathRefusedMessage(badPathValue), account.value.id),
+              });
+            }
             const policy = sandboxPolicyFor({
               cwd: realCwd,
               worktreeGitCommonDir: commonDir,

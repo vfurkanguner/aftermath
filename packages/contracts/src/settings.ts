@@ -35,28 +35,43 @@ export type SandboxPrefs = typeof SandboxPrefs.Type;
 
 export const SANDBOX_DEFAULTS: SandboxPrefs = { extraWritePaths: [] };
 
-export const AppSettings = Schema.Struct({
-  notify: NotifySettings,
-  sandbox: SandboxPrefs,
-});
-export type AppSettings = typeof AppSettings.Type;
-
 /**
  * Why a sandbox write path is refused: `empty`; `relative` (not absolute); `not-normalised`
  * (`.`/`..` segments, doubled or trailing separators); `too-long` (over `SANDBOX_PATH_MAX`);
- * `root` (`/`); `home` (`$HOME` itself); `claude-dir` (inside `~/.claude` or an account config
- * dir); `duplicate`. The same checks re-run on every composed policy entry at turn time.
+ * `root` (`/` or a top-level dir); `home` (`$HOME` itself or above it); `protected` (is, holds or
+ * sits in an R9-7 persistence or credential location: `~/.ssh`, shell startup files,
+ * LaunchAgents…); `on-path` (is, holds or sits in a dir on the PATH children run with, R9-7c);
+ * `claude-dir` (inside `~/.claude` or an account config dir); `duplicate`. The same checks re-run
+ * on every composed policy entry at turn time.
  */
-export const SANDBOX_PATH_ISSUES = [
+const SANDBOX_PATH_ISSUES_LIST = [
   "empty",
   "relative",
   "not-normalised",
   "too-long",
   "root",
   "home",
+  "protected",
+  "on-path",
   "claude-dir",
   "duplicate",
 ] as const;
+
+export const AppSettings = Schema.Struct({
+  notify: NotifySettings,
+  sandbox: SandboxPrefs,
+  /**
+   * Review P9-M2: each stored extra write path's issue as checked NOW (the login PATH and the
+   * R9-7 lists as they stand), `null` when it is still valid; same order as `extraWritePaths`.
+   * A path accepted earlier can stop being valid (a PATH dir appears inside it, it is swapped for
+   * a symlink). Absent means "not checked yet".
+   */
+  sandboxPathIssues: Schema.optionalKey(Schema.Array(Schema.NullOr(Schema.Literals(SANDBOX_PATH_ISSUES_LIST)))),
+});
+export type AppSettings = typeof AppSettings.Type;
+
+/** The `SandboxPathIssue` list (see `SANDBOX_PATH_ISSUES_LIST`). */
+export const SANDBOX_PATH_ISSUES = SANDBOX_PATH_ISSUES_LIST;
 export type SandboxPathIssue = (typeof SANDBOX_PATH_ISSUES)[number];
 
 /** `SettingsInvalid` reasons: a sandbox path issue. */

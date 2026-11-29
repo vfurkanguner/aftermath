@@ -28,8 +28,12 @@ const REASON_COPY: Readonly<Record<SettingsInvalidReason, string>> = {
   relative: "The path must be absolute (start with /).",
   "not-normalised": "The path must not contain ., .., doubled or trailing slashes.",
   "too-long": "The path is too long.",
-  root: "The root folder (/) can never be writable.",
+  root: "The root folder (/) and top-level folders can never be writable.",
   home: "Your home folder itself can never be writable. Pick a folder inside it.",
+  protected:
+    "This folder is, holds or sits inside a protected location (SSH or cloud keys, shell startup files, LaunchAgents).",
+  "on-path":
+    "This folder is, holds or sits inside a folder on your PATH: a program planted there would run outside the sandbox.",
   "claude-dir": "Folders inside ~/.claude or an account's config folder are protected.",
   duplicate: "This folder is already in the list.",
 };
@@ -43,8 +47,21 @@ interface PathError {
 const tagOf = (e: unknown): string | null =>
   typeof e === "object" && e !== null && "_tag" in e ? String((e as { _tag: unknown })._tag) : null;
 
-/** Sandbox: the fixed write roots, and the owner's extra folders (add through the picker, remove). */
-export function SandboxSection({ sandbox }: { readonly sandbox: SandboxPrefs }) {
+/** What a stored path that stopped being valid says on its row (review P9-M2). */
+const STALE_PREFIX = "No longer allowed: ";
+
+/**
+ * Sandbox: the fixed write roots, and the owner's extra folders (add through the picker, remove).
+ * `issues` is the server's check of each stored path as things stand now (review P9-M2): a path
+ * that stopped being valid is marked on its row with its reason, and turns refuse it by name.
+ */
+export function SandboxSection({
+  sandbox,
+  issues,
+}: {
+  readonly sandbox: SandboxPrefs;
+  readonly issues?: ReadonlyArray<SettingsInvalidReason | null> | undefined;
+}) {
   const [error, setError] = useState<PathError | null>(null);
   const [busy, setBusy] = useState(false);
   const paths = sandbox.extraWritePaths;
@@ -91,18 +108,30 @@ export function SandboxSection({ sandbox }: { readonly sandbox: SandboxPrefs }) 
         </div>
         <ul data-testid="sandbox-path-list" className="flex flex-col gap-1">
           {paths.length === 0 ? <li className="text-xs text-text-muted">{EXTRA_EMPTY}</li> : null}
-          {paths.map((p, index) => (
+          {paths.map((p, index) => {
+            const stale = issues?.[index] ?? null;
+            const invalid = error?.index === index || stale !== null;
+            return (
             <li
               key={p}
               data-testid="sandbox-path-row"
-              data-invalid={error?.index === index ? "true" : undefined}
+              data-invalid={invalid ? "true" : undefined}
+              data-issue={stale ?? undefined}
               className={cn(
                 "flex items-center gap-2 rounded-md bg-surface-2 px-2.5 py-1 text-xs text-text",
-                error?.index === index && "ring-1 ring-danger",
+                invalid && "ring-1 ring-danger",
               )}
             >
-              <span className="min-w-0 flex-1 truncate font-mono" title={p}>
-                {p}
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate font-mono" title={p}>
+                  {p}
+                </span>
+                {stale === null ? null : (
+                  <span data-testid="sandbox-path-issue" className="text-danger">
+                    {STALE_PREFIX}
+                    {REASON_COPY[stale]}
+                  </span>
+                )}
               </span>
               <button
                 type="button"
@@ -120,7 +149,8 @@ export function SandboxSection({ sandbox }: { readonly sandbox: SandboxPrefs }) 
                 <XIcon className="size-3.5" />
               </button>
             </li>
-          ))}
+            );
+          })}
         </ul>
         {error === null ? null : (
           <div data-testid="sandbox-path-error" role="alert" className="text-xs text-danger">

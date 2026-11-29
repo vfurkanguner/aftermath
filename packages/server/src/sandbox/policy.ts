@@ -318,9 +318,8 @@ const protectedLocations = (homes: ReadonlyArray<string>): string[] =>
 /**
  * The checks every write root gets, on its own spelling and its realpath: `/` or a top-level dir
  * (`root`); at or above a protected home (`home`: `~/Library/LaunchAgents` and every dotfile would
- * open); at, above or inside an R9-7 persistence/credential location (reported as `home`, the
- * nearest existing reason: those locations are the home's own); at or under a credential root
- * (`claude-dir`).
+ * open); at, above or inside an R9-7 persistence/credential location (`protected`); at, above or
+ * inside an R9-7c PATH dir (`on-path`); at or under a credential root (`claude-dir`).
  */
 const writeRootIssue = (
   path: string,
@@ -332,9 +331,9 @@ const writeRootIssue = (
   const spellings = withRealpaths([path]);
   if (spellings.some(isRootLike)) return "root";
   if (spellings.some((p) => homes.some((h) => atOrAbove(p, h)))) return "home";
-  if (spellings.some((p) => touchesAny(p, guarded))) return "home";
-  // R9-7c, reported as `root` (a system-wide location, like the others under that reason).
-  if (spellings.some((p) => touchesAny(p, binDirs))) return "root";
+  if (spellings.some((p) => touchesAny(p, guarded))) return "protected";
+  // R9-7c (review P9-M2: its own reason, so Settings can say which rule refused the path).
+  if (spellings.some((p) => touchesAny(p, binDirs))) return "on-path";
   if (spellings.some((p) => roots.some((r) => atOrUnder(p, r)))) return "claude-dir";
   return null;
 };
@@ -342,7 +341,8 @@ const writeRootIssue = (
 /**
  * One owner extra write path, refused in this order: a bad shape (`empty`, `not-normalised` for
  * surrounding whitespace or `.`/`..` segments, `relative`); `/` or a top-level dir; the home dir
- * or an ancestor of it; anything at or under `~/.claude`, `~/.claude.json`, an account config dir
+ * or an ancestor of it; an R9-7 location (`protected`) or R9-7c PATH dir (`on-path`) it is,
+ * holds or sits in; anything at or under `~/.claude`, `~/.claude.json`, an account config dir
  * or the data dir (`forbiddenRoots`), by its own spelling or its realpath (`claude-dir`); over
  * `SANDBOX_PATH_MAX` bytes (`too-long`). `duplicate` is the settings service's own check.
  */
@@ -459,10 +459,10 @@ export const sandboxPolicyFor = (input: SandboxPolicyInput): SandboxPolicyResult
         return "home";
       }
       // R9-7 for temp roots too: the system locations and the real home's own.
-      if (spellings.some((p) => touchesAny(p, realGuarded))) return "home";
+      if (spellings.some((p) => touchesAny(p, realGuarded))) return "protected";
       // R9-7c: PATH dirs under a temp root are left out of `binDirs`, so only a temp root that
       // sits in (or holds) a PATH dir elsewhere is refused here.
-      if (spellings.some((p) => touchesAny(p, binDirs))) return "root";
+      if (spellings.some((p) => touchesAny(p, binDirs))) return "on-path";
       return spellings.some((p) => roots.some((r) => atOrUnder(p, r))) ? "claude-dir" : null;
     }
     if (pnpmStore !== null && fold(path) === fold(pnpmStore)) {

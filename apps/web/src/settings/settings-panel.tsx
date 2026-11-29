@@ -28,7 +28,7 @@ export function SettingsPanel(_props: IDockviewPanelProps<DockPanelParams>) {
         ) : (
           <>
             <NotificationsSection notify={settings.notify} />
-            <SandboxSection sandbox={settings.sandbox} />
+            <SandboxSection sandbox={settings.sandbox} issues={settings.sandboxPathIssues} />
           </>
         )}
         <AccountsSection accounts={accounts} />

@@ -12,6 +12,7 @@ import {
 import { Context, Effect, Layer, Option, Schema, Semaphore, Stream, SubscriptionRef } from "effect";
 import { SqlClient } from "effect/sql";
 import * as Settings from "../db/settings.js";
+import { loginPathReady } from "../login-path.js";
 
 /*
  * App settings (phase 9): notifications and the owner's extra sandbox write paths, stored as JSON
@@ -36,6 +37,13 @@ export interface SettingsServiceShape {
   readonly update: (patch: SettingsPatch) => Effect.Effect<AppSettings, SettingsInvalid>;
   /** The current settings on subscribe, then every change. */
   readonly changes: Stream.Stream<AppSettings>;
+  /**
+   * Review P9-M2: re-checks every stored extra write path now (after the login PATH lookup, so
+   * R9-7c sees the PATH the children get) and publishes the result as `sandboxPathIssues` when
+   * it changed. Returns each path's issue, `null` for a valid one. A turn calls it before
+   * composing its policy.
+   */
+  readonly recheckPaths: () => Effect.Effect<ReadonlyArray<SandboxPathIssue | null>>;
 }
 
 /** DB failures surface as defects; the RPC layer maps them. */
@@ -97,8 +105,39 @@ export const settingsServiceLayer = (validatePath: ValidatePath) =>
       const ref = yield* SubscriptionRef.make(initial);
       const writes = yield* Semaphore.make(1);
 
+      /** Each stored path's issue now, `null` when valid (R9-7c reads the merged login PATH). */
+      const issuesOf = (paths: ReadonlyArray<string>): ReadonlyArray<SandboxPathIssue | null> =>
+        paths.map((path) => {
+          const verdict = validatePath(path);
+          return verdict === "ok" ? null : verdict;
+        });
+      const sameIssues = (a: ReadonlyArray<SandboxPathIssue | null> | undefined, b: ReadonlyArray<SandboxPathIssue | null>) =>
+        a !== undefined && a.length === b.length && a.every((x, i) => x === b[i]);
+
+      const recheckPaths: SettingsServiceShape["recheckPaths"] = () =>
+        Effect.promise(loginPathReady).pipe(
+          Effect.andThen(
+            Semaphore.withPermit(
+              writes,
+              Effect.gen(function* () {
+                const current = SubscriptionRef.getUnsafe(ref);
+                const issues = issuesOf(current.sandbox.extraWritePaths);
+                if (!sameIssues(current.sandboxPathIssues, issues)) {
+                  yield* SubscriptionRef.set(ref, { ...current, sandboxPathIssues: issues });
+                  if (issues.some((x) => x !== null)) yield* log("settings: a stored sandbox path is no longer valid");
+                }
+                return issues;
+              }),
+            ),
+          ),
+        );
+      // Once the login PATH is known, the stored paths are checked against it (and published).
+      yield* recheckPaths().pipe(Effect.forkScoped);
+
       const update: SettingsServiceShape["update"] = (patch) =>
-        Semaphore.withPermit(
+        // Review P9-M2: a path is judged against the PATH the children get, so the login PATH
+        // lookup is awaited first (bounded by its own deadline; instant once resolved).
+        Effect.promise(loginPathReady).pipe(Effect.andThen(Semaphore.withPermit(
           writes,
           Effect.gen(function* () {
             if (patch.sandbox !== undefined) {
@@ -109,6 +148,12 @@ export const settingsServiceLayer = (validatePath: ValidatePath) =>
             const next: AppSettings = {
               notify: patch.notify ?? current.notify,
               sandbox: patch.sandbox ?? current.sandbox,
+              // Every accepted path was just validated; untouched paths keep their last check.
+              ...(patch.sandbox !== undefined
+                ? { sandboxPathIssues: patch.sandbox.extraWritePaths.map(() => null) }
+                : current.sandboxPathIssues === undefined
+                  ? {}
+                  : { sandboxPathIssues: current.sandboxPathIssues }),
             };
             // Both rows in one transaction, and memory set only after it committed; the pair is
             // uninterruptible, so a client leaving mid-write never splits memory from disk. A
@@ -132,12 +177,13 @@ export const settingsServiceLayer = (validatePath: ValidatePath) =>
             yield* write;
             return next;
           }),
-        );
+        )));
 
       return {
         get: () => SubscriptionRef.getUnsafe(ref),
         update,
         changes: SubscriptionRef.changes(ref),
+        recheckPaths,
       };
     }),
   );

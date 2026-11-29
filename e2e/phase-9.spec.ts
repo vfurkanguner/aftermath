@@ -1021,6 +1021,50 @@ test("sandbox-symlink-swap", async () => {
   evidence(t, { validBeforeSwap: true, afterSwap: `${end.type}:${String(end.body.reason)}`, optionsEchoed: false });
 });
 
+/** One echo turn that the server refuses: its terminal, with nothing echoed (query() never ran). */
+async function refusedTurn(page: Page, dataDir: string, threadId: string): Promise<{ reason: string; message: string; echoed: boolean }> {
+  const turnId = await sendRpc(page, threadId, "echo-options");
+  const end = await waitTurnEnd(dataDir, threadId, turnId);
+  expect(end.type).toBe("turn-failed");
+  const text = storedEvents(dataDir, threadId).filter((x) => x.turnId === turnId && x.type === "text-delta").map((x) => String(x.body.text)).join("");
+  return { reason: String(end.body.reason ?? ""), message: String(end.body.message ?? ""), echoed: text.includes("OPTIONS ") };
+}
+
+test("sandbox-extra-path-stale", async () => {
+  // Review P9-M2: an extra write path valid when saved, later swapped for a symlink into a
+  // protected location (the scratch home's `.ssh`), is re-validated at turn time: the turn names
+  // the path (not the generic sandbox copy), and Settings marks the row with its reason.
+  test.setTimeout(TEST_MS);
+  const t = "sandbox-extra-path-stale";
+  const { h, page, dataDir, projectId } = await setup();
+  const extra = join(h.root, "extra-stale");
+  mkdirSync(extra, { recursive: true });
+  await rpcValue(page, "UpdateSettings", { sandbox: { extraWritePaths: [extra] } });
+  const thread = await createThread(page, projectId, "Stale path chat");
+  const before = await echoTurn(page, dataDir, thread.id);
+  expect(containsEither(before.sandbox.filesystem?.allowWrite ?? [], ...spell(extra))).toBe(true);
+  const ssh = join(h.home, ".ssh");
+  mkdirSync(ssh, { recursive: true });
+  rmSync(extra, { recursive: true, force: true });
+  symlinkSync(ssh, extra);
+  const refused = await refusedTurn(page, dataDir, thread.id);
+  expect(refused.reason).toBe("sandbox-unavailable");
+  expect(refused.message).toBe(`The extra write folder ${extra} is no longer allowed (see Settings → Sandbox). Remove it there, or turn the sandbox off for this chat.`);
+  expect(refused.echoed).toBe(false);
+  const stored = (await appSettings(page)) as { sandboxPathIssues?: (string | null)[] };
+  expect(stored.sandboxPathIssues).toEqual(["protected"]);
+  const settings = await openSettings(page);
+  const row = settings.getByTestId("sandbox-path-row").filter({ hasText: "extra-stale" });
+  await expect(row).toHaveAttribute("data-issue", "protected", { timeout: UI_MS });
+  await expect(row.getByTestId("sandbox-path-issue")).toContainText("No longer allowed:");
+  await shot(page, t, "row-marked");
+  // Removing it clears the mark, and the next turn runs.
+  await row.getByTestId("sandbox-path-remove").click();
+  await expect(settings.getByTestId("sandbox-path-row")).toHaveCount(0, { timeout: UI_MS });
+  expect((await echoTurn(page, dataDir, thread.id)).sandbox.enabled).toBe(true);
+  evidence(t, { validBeforeSwap: true, turnNamedPath: true, genericCopy: false, settingsIssue: "protected", rowMarked: true, removedThenRan: true });
+});
+
 // ================================================================ Notifications
 
 test("notify-approval-background", async () => {
