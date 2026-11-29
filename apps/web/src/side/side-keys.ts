@@ -20,9 +20,12 @@ export const sideColumnShortcut = (id: "new-tab" | "close-tab"): boolean => {
     const active = activeTabId(chat.key);
     if (active !== null) closeTab(chat.key, active);
   }
-  // A closed tab takes its focused control with it: keep focus in the column so the next key still routes here.
+  // A closed tab takes its focused control with it (focus drops to the body): keep it in the
+  // column so the next key still routes here. Focus the user already moved elsewhere is left alone.
   setTimeout(() => {
-    if (!focusInSideColumn()) document.getElementById(SIDE_PANEL_ID)?.focus();
+    if (document.activeElement === document.body || document.activeElement === null) {
+      document.getElementById(SIDE_PANEL_ID)?.focus();
+    }
   }, 0);
   return true;
 };

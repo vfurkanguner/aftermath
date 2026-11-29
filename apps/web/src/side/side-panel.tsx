@@ -1,5 +1,12 @@
 import { Maximize2Icon, Minimize2Icon } from "lucide-react";
-import { type KeyboardEvent, type PointerEvent, useEffect, useRef, useState } from "react";
+import {
+  Fragment,
+  type KeyboardEvent,
+  type PointerEvent,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   type ActiveChat,
   activeChatPanelId,
@@ -11,8 +18,8 @@ import { cn } from "@/lib/utils";
 import { NewTabPage } from "./new-tab-page";
 import { kindOf } from "./side-kinds";
 import { SideTabStrip } from "./side-tab-strip";
-import { useSideTabs } from "./side-tabs-store";
-import { SIDE_PANEL_ID, Z_SIDE_PANEL_CLASS } from "./ids";
+import { chooseKind, openNewTab, useSideTabs } from "./side-tabs-store";
+import { SIDE_PANEL_ID, SIDE_TABPANEL_ID, Z_SIDE_PANEL_CLASS } from "./ids";
 import {
   DOCK_MIN_PX,
   RIGHT_WIDTH_MIN_PX,
@@ -47,9 +54,17 @@ const EMPTY_COPY = "Open a chat to use the side panel";
 function SideBody({ chat }: { chat: ActiveChat }) {
   const { tabs, activeId } = useSideTabs(chat.key);
   const tab = tabs.find((t) => t.id === activeId);
-  if (tab === undefined) return null;
-  if (tab.kind === "new") return <NewTabPage chat={chat} tab={tab} />;
-  return <>{kindOf(tab.kind)?.render({ chat, tab })}</>;
+  // A chat with no tab shows the launcher; choosing a card there makes its first tab.
+  if (tab === undefined) {
+    return (
+      <NewTabPage chat={chat} onChoose={(kind) => chooseKind(chat, openNewTab(chat.key), kind)} />
+    );
+  }
+  if (tab.kind === "new") {
+    return <NewTabPage chat={chat} onChoose={(kind) => chooseKind(chat, tab.id, kind)} />;
+  }
+  // Keyed by tab: a chat switch must unmount the other chat's view, never reuse its instance.
+  return <Fragment key={tab.id}>{kindOf(tab.kind)?.render({ chat, tab })}</Fragment>;
 }
 
 export function SidePanel() {
@@ -188,7 +203,13 @@ export function SidePanel() {
             )}
           </Button>
         </div>
-        <div data-testid="side-panel-body" className="min-h-0 flex-1">
+        <div
+          data-testid="side-panel-body"
+          id={SIDE_TABPANEL_ID}
+          role={rightOpen && chat !== null ? "tabpanel" : undefined}
+          aria-label={rightOpen && chat !== null ? "Side panel tab" : undefined}
+          className="min-h-0 flex-1"
+        >
           {!rightOpen ? null : chat === null ? (
             <div
               data-testid="side-empty"

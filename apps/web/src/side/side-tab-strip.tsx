@@ -1,15 +1,40 @@
 import { PlusIcon, XIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { SIDE_TABPANEL_ID } from "./ids";
 import { kindOf, tabTitle } from "./side-kinds";
 import { activateTab, closeTab, openNewTab, useSideTabs } from "./side-tabs-store";
 
 /* The column's tab strip: a `tablist` of the chat's tabs (title and close) and the "+" that opens a New tab page. */
 
+/** Arrow/Home/End on a tab move the selection (a roving tablist). */
+const KEY_TARGET: Record<string, (i: number, n: number) => number> = {
+  ArrowRight: (i, n) => (i + 1) % n,
+  ArrowLeft: (i, n) => (i - 1 + n) % n,
+  Home: () => 0,
+  End: (_i, n) => n - 1,
+};
+
 export function SideTabStrip({ chatKey }: { chatKey: string }) {
   const { tabs, activeId } = useSideTabs(chatKey);
   return (
     <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto">
-      <div role="tablist" aria-label="Side panel tabs" className="flex items-center gap-0.5">
+      <div
+        role="tablist"
+        aria-label="Side panel tabs"
+        className="flex items-center gap-0.5"
+        onKeyDown={(e) => {
+          const move = KEY_TARGET[e.key];
+          const index = tabs.findIndex((t) => t.id === activeId);
+          if (move === undefined || index < 0) return;
+          e.preventDefault();
+          const next = tabs[move(index, tabs.length)];
+          if (next === undefined) return;
+          activateTab(chatKey, next.id);
+          e.currentTarget
+            .querySelector<HTMLElement>(`[data-tab-id="${CSS.escape(next.id)}"]`)
+            ?.focus();
+        }}
+      >
         {tabs.map((tab) => {
           const selected = tab.id === activeId;
           const Icon = kindOf(tab.kind)?.icon;
@@ -28,6 +53,7 @@ export function SideTabStrip({ chatKey }: { chatKey: string }) {
                 data-tab-id={tab.id}
                 data-kind={tab.kind}
                 aria-selected={selected}
+                aria-controls={SIDE_TABPANEL_ID}
                 tabIndex={selected ? 0 : -1}
                 onClick={() => activateTab(chatKey, tab.id)}
                 className="flex h-full items-center gap-1 rounded-md pr-0.5 pl-2 outline-none focus-visible:ring-1 focus-visible:ring-border"

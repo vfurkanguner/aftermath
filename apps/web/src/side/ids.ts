@@ -5,3 +5,4 @@ export const SIDE_PANEL_ID = "side-panel";
 /** Stacking of the side surfaces: the overlaid column above the dock, the toggles above both. */
 export const Z_SIDE_PANEL_CLASS = "z-20";
 export const Z_SIDE_TOGGLE_CLASS = "z-30";
+export const SIDE_TABPANEL_ID = "side-panel-tabpanel";
