@@ -1276,6 +1276,47 @@ test("packaged-terminal", async () => {
   });
 });
 
+/** macOS power assertion type `prevent-app-suspension` holds (pmset's name). */
+const IDLE_SLEEP_ASSERTION = "PreventUserIdleSystemSleep";
+
+/** The power assertion lines `pmset -g assertions` lists for `pid`. */
+const powerAssertionsOf = (pid: number): string[] =>
+  execFileSync("/usr/bin/pmset", ["-g", "assertions"], { encoding: "utf8" })
+    .split("\n")
+    .filter((line) => new RegExp(`\\bpid ${pid}\\(`).test(line));
+
+test("closed-window-stays-in-dock", async () => {
+  test.setTimeout(TEST_TIMEOUT_MS);
+  const t = "closed-window-stays-in-dock";
+  const launched = await connectedProbe(await launchProbe());
+  const pid = launched.app.process().pid!;
+  // While the app runs, the Mac does not idle to sleep.
+  const assertions = powerAssertionsOf(pid);
+  expect(assertions.some((line) => line.includes(IDLE_SLEEP_ASSERTION)), assertions.join("\n")).toBe(true);
+  await screenshot(launched.page, t, "open");
+
+  // Closing the only window keeps the app (and its server) alive.
+  await launched.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
+  await expect.poll(() => launched.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(0);
+  const serverAlive = await launched.app.evaluate(() => process.pid);
+  expect(serverAlive).toBe(pid);
+
+  // A Dock click (`activate`) opens a new window on the same, still-running server.
+  const reopened = launched.app.waitForEvent("window", { timeout: UI_TIMEOUT_MS });
+  await launched.app.evaluate(({ app }) => {
+    app.emit("activate");
+  });
+  const page = await reopened;
+  await expectConnected(page);
+  await expectProbeHidden(launched);
+  await screenshot(page, t, "reopened");
+  evidence(t, {
+    idleSleepAssertion: assertions.find((line) => line.includes(IDLE_SLEEP_ASSERTION))?.replace(/named:.*/, "").trim(),
+    windowsAfterClose: 0,
+    reopenedConnected: true,
+  });
+});
+
 test("hard-kill-no-orphans", { tag: PERF_TAG }, async () => {
   test.setTimeout(TEST_TIMEOUT_MS);
   const t = "hard-kill-no-orphans";

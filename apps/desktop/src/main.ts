@@ -1,6 +1,8 @@
 // First import: in E2E hidden mode it installs the crash and dialog guards while it is evaluated,
 // before any module below (bundled dependencies included) runs, so an import-time throw is caught.
 import { installE2eGuards } from "./e2e-guards.js";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { app, type BrowserWindow } from "electron";
 import { superviseServer, type SupervisedServer } from "./server-process.js";
 import { installAppMenu } from "./menu.js";
@@ -21,6 +23,9 @@ declare const __AFTERMATH_VERSION__: string;
 const APP_VERSION = __AFTERMATH_VERSION__;
 // Undocumented but present; keeps app.getVersion() in agreement with the baked-in version.
 (app as unknown as { setVersion?: (v: string) => void }).setVersion?.(APP_VERSION);
+
+/** dist/main.js → apps/desktop/build/icon.png (dev only; never in the packaged payload). */
+const DEV_DOCK_ICON = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "build", "icon.png");
 
 /** How long quitting waits for the server child to finish its graceful close. */
 const SERVER_STOP_GRACE_MS = 2_000;
@@ -63,11 +68,29 @@ if (!app.requestSingleInstanceLock()) {
     void server.stop(SERVER_STOP_GRACE_MS).finally(() => app.quit());
   });
 
-  // The server lives with the window: quitting here avoids an orphaned server.
-  app.on("window-all-closed", () => app.quit());
+  // macOS: closing the window keeps the app (and its server, agents and terminals) in the Dock;
+  // a Dock click opens the window again. Elsewhere, and for hidden E2E apps, closing quits.
+  const stayInDock = (): boolean => process.platform === "darwin" && !e2eHidden();
+  app.on("window-all-closed", () => {
+    if (!stayInDock()) app.quit();
+  });
+  app.on("activate", () => {
+    if (!stayInDock() || server === undefined) return;
+    if (window !== undefined && !window.isDestroyed()) {
+      window.show();
+      return;
+    }
+    void openWindow(server.endpoint).then((opened) => {
+      window = opened;
+      watchWindowState(opened, sendWindowState);
+      sendWindowState();
+    });
+  });
 
   void app.whenReady().then(async () => {
     if (e2eHidden()) app.dock?.hide();
+    // A packaged app carries its icon in the bundle; dev mode sets the Dock icon by hand.
+    else if (!app.isPackaged) app.dock?.setIcon(DEV_DOCK_ICON);
     installAppMenu();
     try {
       // The server learns the window state after every (re)ready, never before: its first

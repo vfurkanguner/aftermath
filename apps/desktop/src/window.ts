@@ -71,10 +71,10 @@ export const openWindow = async (
   const failure = "error" in server ? server.error : undefined;
   const endpoint = "error" in server ? undefined : server;
   const hidden = e2eHidden();
-  // A hidden, unfocused test app is what macOS App Nap throttles (timers coalesced, the process
-  // deprioritised), and `caffeinate` does not stop it: perf runs would measure the nap. E2E
-  // only; the blocker ends with the process.
-  if (hidden && !appSuspensionBlocked) {
+  // While the app runs, the Mac never idle-sleeps (agents and terminals keep working; the display
+  // may still sleep). It also keeps App Nap off a hidden, unfocused test app, which `caffeinate`
+  // does not stop and perf runs would otherwise measure. The blocker ends with the process.
+  if (!appSuspensionBlocked) {
     powerSaveBlocker.start("prevent-app-suspension");
     appSuspensionBlocked = true;
   }
