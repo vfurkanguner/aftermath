@@ -396,8 +396,10 @@ test("rich-thread-open-close-20", async () => {
     await sleep(SETTLE_MS);
     await e.page.keyboard.press("Meta+KeyW");
   };
-  // Warm with as many cycles as are measured (every lazy chunk, diagram and formula they reach,
-  // and the JIT's plateau, as in spotlight-open-close-50), then the baseline.
+  // Warm with as many cycles as are measured, then the baseline. T6 round-1 probe (GC'd heap every
+  // 5 cycles over 60): 15.6 MB at the first close, 34.4 at 5, 41.1 at 10, then 41.3 → 42.2 MB
+  // from 15 to 60 (~0.02 MB a cycle) with listeners and nodes flat from cycle 5. The lazy chunks,
+  // diagrams and formulas the cycles reach load by cycle 10; RICH_CYCLES of warm-up is past that.
   for (let i = 0; i < RICH_CYCLES; i++) await richCycle(i);
   await sleep(SETTLE_MS);
   const base = await rendererCounters(e.page);
@@ -646,8 +648,10 @@ test("turn-rail-open-close-20", async () => {
     await e.page.mouse.move(5, 5);
     await e.page.keyboard.press("Meta+KeyW");
   };
-  // Warm with as many full cycles as are measured (hover previews, a reveal; the JIT's plateau,
-  // as in spotlight-open-close-50), then the baseline.
+  // Warm with as many full cycles as are measured, then the baseline. T6 round-1 probe (GC'd heap
+  // every 5 cycles over 60): 19.2 MB after the first open/close, 30.3 at 5, 31.1 at 10, then
+  // 31.3 → 32.0 MB from 15 to 60 (~0.015 MB a cycle) with listeners and nodes flat from cycle 5;
+  // TURN_RAIL_CYCLES of warm-up is past that plateau.
   for (let i = 0; i < TURN_RAIL_CYCLES; i++) await railCycle();
   await sleep(SETTLE_MS);
   const base = await rendererCounters(e.page);
