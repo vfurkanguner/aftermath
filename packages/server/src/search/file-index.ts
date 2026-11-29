@@ -5,7 +5,7 @@ import { SqlClient } from "effect/sql";
 import type { TimingRing } from "../chat/hub.js";
 import { gitBinary } from "../git/binary.js";
 import { gitBaseEnv } from "../git/env.js";
-import { projectGitDir } from "../git/project-git-dir.js";
+import { projectGitDir, worktreeGitDir, type ProjectGitCheck } from "../git/project-git-dir.js";
 
 /** A project's path list is re-read from git when older than this. */
 export const FILE_INDEX_TTL_MS = 30_000;
@@ -13,6 +13,15 @@ export const FILE_INDEX_TTL_MS = 30_000;
 export const FILE_INDEX_MAX_PATHS = 100_000;
 /** `git ls-files` is killed after this long; the project then gives no file hits. */
 export const GIT_LS_FILES_TIMEOUT_MS = 5_000;
+
+/**
+ * Review P10-M7: a worktree thread's own path list is stored like a project's, under the key
+ * `worktree:<worktree id>` in `file_paths.project_id` (no foreign key there). Never searched by an
+ * all-projects query; the oldest is dropped past `WORKTREE_INDEXES_MAX`, and every one is swept
+ * at boot (the in-memory LRU starts empty).
+ */
+export const WORKTREE_INDEX_PREFIX = "worktree:";
+export const WORKTREE_INDEXES_MAX = 4;
 
 /** Rows per multi-row statement (two parameters each), well under SQLite's variable limit. */
 const WRITE_BATCH = 400;
@@ -173,6 +182,19 @@ export interface FileIndexShape {
    * keystroke), `SearchFailed{db}` on a database error.
    */
   readonly ensureFresh: (projectId: string) => Effect.Effect<{ readonly truncated: boolean }, SearchFailed>;
+  /**
+   * Review P10-M7: the same for the worktree of `threadId` (a worktree chat's or a card's), listed
+   * in the worktree itself and checked with `worktreeGitDir`. `null` when the thread has no active
+   * worktree; otherwise the index key its paths are stored under and the worktree's project.
+   */
+  readonly ensureFreshWorktree: (
+    threadId: string,
+  ) => Effect.Effect<
+    { readonly key: string; readonly projectId: string; readonly truncated: boolean } | null,
+    SearchFailed
+  >;
+  /** Drops every stored worktree listing (at boot: none is in the in-memory LRU yet). */
+  readonly sweepWorktrees: () => Effect.Effect<void, SearchFailed>;
   /** Every project id (for an all-projects file search). */
   readonly projectIds: () => Effect.Effect<ReadonlyArray<string>, SearchFailed>;
 }
@@ -191,10 +213,13 @@ export const makeFileIndex = (
   /** Projects whose last listing failed, and when. */
   const failedAt = new Map<string, number>();
 
-  const refresh = (projectId: string, root: string) =>
+  /** Worktree index keys, least recently searched first (review P10-M7). */
+  const worktreeKeys: Array<string> = [];
+
+  const refresh = (projectId: string, root: string, gitCheck: () => ProjectGitCheck) =>
     Effect.gen(function* () {
       const started = performance.now();
-      const check = projectGitDir(root);
+      const check = gitCheck();
       const listing = check.ok ? yield* Effect.exit(listFiles(root)) : Exit.fail(new SearchFailed({ reason: "git" }));
       if (Exit.isFailure(listing)) {
         failedAt.set(projectId, Date.now());
@@ -208,18 +233,12 @@ export const makeFileIndex = (
       return { truncated: listing.value.truncated };
     });
 
-  const ensureFresh: FileIndexShape["ensureFresh"] = (projectId) =>
+  /**
+   * `projectId` here is the index key (a project id, or a `worktree:` key); `row` holds the
+   * listing root and the key's stored state.
+   */
+  const ensureKey = (projectId: string, row: Row, gitCheck: () => ProjectGitCheck) =>
     Effect.gen(function* () {
-      const running = inflight.get(projectId);
-      if (running !== undefined) return yield* Deferred.await(running);
-      const sql = yield* SqlClient.SqlClient;
-      const rows = yield* sql.unsafe<Row>(
-        `SELECT p.path AS root, s.refreshed_ms, s.truncated
-          FROM projects p LEFT JOIN file_index_state s ON s.project_id = p.id WHERE p.id = ?`,
-        [projectId],
-      );
-      const row = rows[0];
-      if (row === undefined) return { truncated: false };
       const now = Date.now();
       const failed = failedAt.get(projectId);
       if (failed !== undefined && now - failed < FILE_INDEX_TTL_MS) {
@@ -241,7 +260,7 @@ export const makeFileIndex = (
       if (!claim.owner) return yield* Deferred.await(claim.done);
       const done = claim.done;
       // In the service scope: a caller interrupted by a newer query never kills the refresh.
-      yield* refresh(projectId, String(row.root)).pipe(
+      yield* refresh(projectId, String(row.root), gitCheck).pipe(
         Effect.exit,
         Effect.flatMap((exit) =>
           Effect.sync(() => inflight.delete(projectId)).pipe(Effect.andThen(Deferred.done(done, exit))),
@@ -249,6 +268,79 @@ export const makeFileIndex = (
         Effect.forkIn(scope),
       );
       return yield* Deferred.await(done);
+    });
+
+  const ensureFresh: FileIndexShape["ensureFresh"] = (projectId) =>
+    Effect.gen(function* () {
+      const running = inflight.get(projectId);
+      if (running !== undefined) return yield* Deferred.await(running);
+      const sql = yield* SqlClient.SqlClient;
+      const rows = yield* sql.unsafe<Row>(
+        `SELECT p.path AS root, s.refreshed_ms, s.truncated
+          FROM projects p LEFT JOIN file_index_state s ON s.project_id = p.id WHERE p.id = ?`,
+        [projectId],
+      );
+      const row = rows[0];
+      if (row === undefined) return { truncated: false };
+      const root = String(row.root);
+      return yield* ensureKey(projectId, row, () => projectGitDir(root));
+    }).pipe(
+      Effect.catchTag("SqlError", () => Effect.fail(new SearchFailed({ reason: "db" }))),
+      withDb,
+    );
+
+  const ensureFreshWorktree: FileIndexShape["ensureFreshWorktree"] = (threadId) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const found = yield* sql.unsafe<Row>(
+        `SELECT w.id AS worktree_id, w.path AS root, p.path AS project_root, p.id AS project_id
+          FROM worktrees w JOIN projects p ON p.id = w.project_id
+          WHERE w.thread_id = ? AND w.state = 'active'`,
+        [threadId],
+      );
+      const wt = found[0];
+      if (wt === undefined) return null;
+      const key = `${WORKTREE_INDEX_PREFIX}${String(wt.worktree_id)}`;
+      const projectId = String(wt.project_id);
+      const root = String(wt.root);
+      const projectRoot = String(wt.project_root);
+      // Most recent last; the oldest listing past the cap is dropped (rows and state).
+      const at = worktreeKeys.indexOf(key);
+      if (at !== -1) worktreeKeys.splice(at, 1);
+      worktreeKeys.push(key);
+      while (worktreeKeys.length > WORKTREE_INDEXES_MAX) {
+        const evicted = worktreeKeys.shift();
+        if (evicted !== undefined && !inflight.has(evicted)) {
+          failedAt.delete(evicted);
+          yield* clearProject(evicted);
+        }
+      }
+      const state = yield* sql.unsafe<Row>(
+        `SELECT refreshed_ms, truncated FROM file_index_state WHERE project_id = ?`,
+        [key],
+      );
+      const row: Row = { root, refreshed_ms: state[0]?.refreshed_ms ?? null, truncated: state[0]?.truncated ?? 0 };
+      const listed = inflight.get(key);
+      const result =
+        listed !== undefined
+          ? yield* Deferred.await(listed)
+          : yield* ensureKey(key, row, () => worktreeGitDir(projectRoot, root));
+      return { key, projectId, truncated: result.truncated };
+    }).pipe(
+      Effect.catchTag("SqlError", () => Effect.fail(new SearchFailed({ reason: "db" }))),
+      withDb,
+    );
+
+  const sweepWorktrees: FileIndexShape["sweepWorktrees"] = () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const like = `${WORKTREE_INDEX_PREFIX}%`;
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql.unsafe(`DELETE FROM file_paths WHERE project_id LIKE ?`, [like]);
+          yield* sql.unsafe(`DELETE FROM file_index_state WHERE project_id LIKE ?`, [like]);
+        }),
+      );
     }).pipe(
       Effect.catchTag("SqlError", () => Effect.fail(new SearchFailed({ reason: "db" }))),
       withDb,
@@ -264,5 +356,5 @@ export const makeFileIndex = (
       withDb,
     );
 
-  return { ensureFresh, projectIds };
+  return { ensureFresh, ensureFreshWorktree, sweepWorktrees, projectIds };
 };

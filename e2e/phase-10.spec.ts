@@ -2614,6 +2614,42 @@ test("spotlight-focus-fallback-tick", async () => {
   evidence(t, { openerUnmounted: true, landed });
 });
 
+test("spotlight-worktree-file-hits", async () => {
+  // Review P10-M7: with a worktree thread focused, file hits come from that worktree's own file
+  // list: a root-only untracked file is absent, the worktree's own file is present, and Enter
+  // puts that path into the worktree chat's composer. A root chat still sees the root's list.
+  test.setTimeout(LONG_TEST_MS);
+  const t = "spotlight-worktree-file-hits";
+  const e = await setupP10(tr);
+  const created = await createWorktreeChatRpc(e.page, e.projectId, "Worktree file hits");
+  expect(created.ok).toBe(true);
+  const wtThread = (created as { id: string }).id;
+  const wt = worktreeOfThread(e.dataDir, wtThread)!;
+  writeFileSync(join(e.repo, "rootonly-wtneedle.txt"), "root\n");
+  writeFileSync(join(wt.path, "wtonly-wtneedle.txt"), "worktree\n");
+  const wtPanel = await openById(e.page, wtThread);
+  await wtPanel.getByTestId("composer-input").click();
+  await openSpotlight(e.page);
+  await typeQuery(e.page, "/wtneedle");
+  const files = itemsOf(e.page, "file");
+  await expect(files.filter({ hasText: "wtonly-wtneedle.txt" })).toHaveCount(1, { timeout: UI_MS });
+  await expect(files.filter({ hasText: "rootonly-wtneedle.txt" })).toHaveCount(0);
+  await shot(e.page, t, "worktree-hits");
+  await selectByKeyboard(e.page, files.filter({ hasText: "wtonly-wtneedle.txt" }));
+  await e.page.keyboard.press("Enter");
+  await expect(wtPanel.getByTestId("composer-input")).toHaveValue(/`wtonly-wtneedle\.txt`/, { timeout: UI_MS });
+  // A root chat: the root's own list.
+  const root = await chat(e, "Root file hits");
+  await root.panel.getByTestId("composer-input").click();
+  await openSpotlight(e.page);
+  await typeQuery(e.page, "/wtneedle");
+  await expect(files.filter({ hasText: "rootonly-wtneedle.txt" })).toHaveCount(1, { timeout: UI_MS });
+  await expect(files.filter({ hasText: "wtonly-wtneedle.txt" })).toHaveCount(0);
+  await shot(e.page, t, "root-hits");
+  await closeSpotlight(e.page);
+  evidence(t, { worktreeOwnFileFound: true, rootOnlyFileHidden: true, insertedIntoWorktreeComposer: true, rootChatSeesRoot: true });
+});
+
 test("mcp-share-not-in-argv", async () => {
   // Ruling P10-R27: shared MCP servers never travel in argv. The real bundled CLI (fake-API tier)
   // on a non-default account gets the default account's servers over its stdin; while it runs, no

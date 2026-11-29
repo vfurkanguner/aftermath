@@ -58,6 +58,8 @@ export const searchServiceLayer = (options: SearchServiceOptions) =>
       const queryTiming = makeTimingRing();
       const fileTiming = makeTimingRing();
       const files = makeFileIndex(scope, db, fileTiming);
+      // Review P10-M7: worktree listings of an earlier run are not in this run's LRU.
+      yield* files.sweepWorktrees().pipe(Effect.catch(() => log("search: worktree file listings not swept")));
 
       const pending = () =>
         queuePending().pipe(
@@ -137,9 +139,23 @@ export const searchServiceLayer = (options: SearchServiceOptions) =>
         ),
       );
 
-      const filesFor = (raw: string, projectId: string | null, solo: boolean) =>
+      const filesFor = (raw: string, projectId: string | null, solo: boolean, worktreeThreadId: string | undefined) =>
         Effect.gen(function* () {
           if (Array.from(cutQuery(raw)).length < FILE_QUERY_MIN_CHARS) return { hits: [] as ReadonlyArray<SearchHit>, truncated: false };
+          // Review P10-M7: a focused worktree thread searches its own worktree's paths (a path
+          // added in the root after the branch point, or untracked there, is not in it).
+          if (worktreeThreadId !== undefined) {
+            const listed = yield* Effect.exit(files.ensureFreshWorktree(worktreeThreadId));
+            if (Exit.isSuccess(listed) && listed.value !== null) {
+              const { key, projectId: owner, truncated } = listed.value;
+              return { hits: yield* fileHits(raw, key, owner).pipe(withDb), truncated };
+            }
+            if (Exit.isFailure(listed)) {
+              if (solo) return yield* Effect.fail(new SearchFailed({ reason: "git" }));
+              return { hits: [] as ReadonlyArray<SearchHit>, truncated: false };
+            }
+            // No active worktree (removed meanwhile): the project's own list, as for a root thread.
+          }
           const ids = projectId === null ? yield* files.projectIds() : [projectId];
           const outcomes = yield* Effect.forEach(ids, (id) => Effect.exit(files.ensureFresh(id)), {
             concurrency: FILE_REFRESH_CONCURRENCY,
@@ -169,7 +185,7 @@ export const searchServiceLayer = (options: SearchServiceOptions) =>
           for (const kind of SEARCH_KINDS) {
             if (!kinds.has(kind)) continue;
             if (kind === "file") {
-              const found = yield* filesFor(req.query, req.projectId, kinds.size === 1);
+              const found = yield* filesFor(req.query, req.projectId, kinds.size === 1, req.worktreeThreadId);
               hits.push(...found.hits);
               filesTruncated = found.truncated;
             } else if (match !== null && TEXT_KINDS.includes(kind)) {

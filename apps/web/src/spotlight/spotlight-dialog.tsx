@@ -23,7 +23,7 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { useWorkspace } from "@/data/store";
+import { getThreadMeta, useWorkspace } from "@/data/store";
 import { activePanelKind, hasDockPanels, useDockState } from "@/dock/dock-store";
 import { cn } from "@/lib/utils";
 import { type CommandContext, type SpotlightCommand, matchCommands } from "./commands";
@@ -135,7 +135,11 @@ function SpotlightBody({
   const parsed = parseInput(input);
   const scopeProjectId = projectOnly ? dock.activeProjectId : null;
   const kinds = kindsFor(parsed);
-  const { result, loading, failed } = useSearch(parsed.query, kinds, scopeProjectId);
+  // Review P10-M7: with a worktree thread focused, file hits come from its own worktree.
+  const activeThreadId = dock.activeThreadId;
+  const worktreeThreadId =
+    activeThreadId !== null && getThreadMeta(activeThreadId)?.worktree !== undefined ? activeThreadId : null;
+  const { result, loading, failed } = useSearch(parsed.query, kinds, scopeProjectId, worktreeThreadId);
 
   const projectNames = useMemo(
     () => new Map((workspace?.projects ?? []).map((e) => [e.project.id, e.project.name] as const)),

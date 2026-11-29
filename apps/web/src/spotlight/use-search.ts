@@ -27,6 +27,8 @@ export const useSearch = (
   query: string,
   kinds: ReadonlyArray<SearchKind>,
   projectId: string | null,
+  /** The focused worktree thread, whose own worktree gives the file hits (review P10-M7). */
+  worktreeThreadId: string | null = null,
 ): SearchState => {
   const [state, setState] = useState<SearchState>(IDLE);
   const seq = useRef(0);
@@ -51,7 +53,7 @@ export const useSearch = (
     setState((s) => (s.loading ? s : { ...s, loading: true }));
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      void search({ query: text, kinds: requested, projectId }, controller.signal).then((outcome) => {
+      void search({ query: text, kinds: requested, projectId, worktreeThreadId }, controller.signal).then((outcome) => {
         if (mine !== seq.current || outcome.status === "aborted") return;
         setState(
           outcome.status === "ok"
@@ -64,7 +66,7 @@ export const useSearch = (
       clearTimeout(timer);
       controller.abort();
     };
-  }, [query, kindsKey, projectId, refresh]);
+  }, [query, kindsKey, projectId, worktreeThreadId, refresh]);
 
   const indexPending = state.result?.indexPending ?? 0;
   useEffect(() => {

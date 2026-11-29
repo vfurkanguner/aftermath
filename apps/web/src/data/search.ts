@@ -14,6 +14,8 @@ export interface SearchInput {
   readonly query: string;
   readonly kinds: ReadonlyArray<SearchKind>;
   readonly projectId: string | null;
+  /** Review P10-M7: file hits from this worktree thread's own worktree. */
+  readonly worktreeThreadId?: string | null;
 }
 
 export type SearchOutcome =
@@ -41,7 +43,14 @@ export const search = async (input: SearchInput, signal: AbortSignal): Promise<S
   try {
     const reply = await call((client) =>
       Effect.raceFirst(
-        client.Search({ query: input.query, kinds: [...input.kinds], projectId: input.projectId }),
+        client.Search({
+          query: input.query,
+          kinds: [...input.kinds],
+          projectId: input.projectId,
+          ...(input.worktreeThreadId === undefined || input.worktreeThreadId === null
+            ? {}
+            : { worktreeThreadId: input.worktreeThreadId }),
+        }),
         abortOf(signal),
       ),
     );

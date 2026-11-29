@@ -36,6 +36,11 @@ export const SearchRequest = Schema.Struct({
   kinds: Schema.Array(Schema.Literals(SEARCH_KINDS)).check(Schema.isMinLength(1)),
   /** Limits every kind to one project; `null` searches all projects. */
   projectId: Schema.NullOr(Schema.String),
+  /**
+   * Review P10-M7: the focused panel is this worktree thread's (a worktree chat or a card's), so
+   * file hits come from that worktree's own file list (a picked path goes into its composer).
+   */
+  worktreeThreadId: Schema.optionalKey(Schema.String),
 });
 export type SearchRequest = typeof SearchRequest.Type;
 

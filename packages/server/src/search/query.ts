@@ -12,6 +12,7 @@ import {
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { foldSearchText, stripMarkers } from "../db/search-schema.js";
+import { WORKTREE_INDEX_PREFIX } from "./file-index.js";
 import { hasHit, plainSegments, toSegments } from "./snippet.js";
 
 /** BM25 column weights: a title hit outranks a body hit. Turn entries carry no title (F6). */
@@ -134,7 +135,7 @@ export const textHits = (kind: TextKind, match: string, projectId: string | null
 const fileStatement = (scoped: boolean) => `SELECT p.project_id, p.path
   FROM file_paths_fts
   JOIN file_paths p ON p.rowid = file_paths_fts.rowid
-  WHERE file_paths_fts MATCH ?${scoped ? " AND p.project_id = ?" : ""}
+  WHERE file_paths_fts MATCH ?${scoped ? " AND p.project_id = ?" : ` AND p.project_id NOT LIKE '${WORKTREE_INDEX_PREFIX}%'`}
   ORDER BY length(p.path), p.path
   LIMIT ${SEARCH_GROUP_LIMIT}`;
 
@@ -185,12 +186,16 @@ const fileHit = (row: Row, needle: string): SearchHit => {
 };
 
 /** File-path hits: shortest paths first, at most `SEARCH_GROUP_LIMIT`. */
-export const fileHits = (raw: string, projectId: string | null) =>
+/**
+ * File hits of one index key (a project id, or a worktree's key: review P10-M7) or of every
+ * project (`null`). `projectId` names the project a worktree key's hits belong to.
+ */
+export const fileHits = (raw: string, key: string | null, projectId: string | null = key) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const needle = cutQuery(raw);
     const params: Array<string> = [buildFileMatchQuery(raw)];
-    if (projectId !== null) params.push(projectId);
-    const rows = yield* sql.unsafe<Row>(projectId === null ? FILE_STATEMENT_ALL : FILE_STATEMENT_PROJECT, params);
-    return rows.map((row) => fileHit(row, needle));
+    if (key !== null) params.push(key);
+    const rows = yield* sql.unsafe<Row>(key === null ? FILE_STATEMENT_ALL : FILE_STATEMENT_PROJECT, params);
+    return rows.map((row) => fileHit(key === null || projectId === null ? row : { ...row, project_id: projectId }, needle));
   });
