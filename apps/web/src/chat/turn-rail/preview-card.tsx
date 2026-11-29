@@ -16,6 +16,9 @@ import { turnPreview } from "./preview-text";
  * plain div and drop `side`, `align` and `onEscapeKeyDown`, which the rail needs.
  */
 
+/** Keys that scroll the focused conversation: pressed there, they close the card. */
+const SCROLL_KEYS: ReadonlySet<string> = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
+
 export interface PreviewHandle {
   /** Opens (after `TURN_RAIL_HOVER_OPEN_MS`) on the tick at `index`, or moves an open card there. */
   show(index: number, tick: HTMLElement): void;
@@ -109,16 +112,30 @@ export function PreviewCard({
     wasOpen.current = open;
   }, [open]);
 
-  // While open, a scroll of the conversation or the rail closes the card (one listener each).
+  // While open, the owner scrolling the conversation closes the card: a wheel or touch scroll, a
+  // press on its scrollbar, or a scroll key. Not its `scroll` event: the bottom pin and the
+  // virtual list's measuring scroll it on their own while a turn streams or a diagram renders,
+  // and the card would close the moment it opened. (The rail's own scroll closes it in the rail.)
   useEffect(() => {
     if (!open) return;
     const close = (): void => {
       clearTimer();
       setOpen(false);
     };
+    const onKey = (event: KeyboardEvent): void => {
+      if (SCROLL_KEYS.has(event.key)) close();
+    };
     const main = scroller();
-    main?.addEventListener("scroll", close, { passive: true });
-    return () => main?.removeEventListener("scroll", close);
+    main?.addEventListener("wheel", close, { passive: true });
+    main?.addEventListener("touchmove", close, { passive: true });
+    main?.addEventListener("pointerdown", close, { passive: true });
+    main?.addEventListener("keydown", onKey);
+    return () => {
+      main?.removeEventListener("wheel", close);
+      main?.removeEventListener("touchmove", close);
+      main?.removeEventListener("pointerdown", close);
+      main?.removeEventListener("keydown", onKey);
+    };
   }, [open, scroller]);
 
   // Only the shown turn's preview is ever computed.
