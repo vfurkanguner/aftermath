@@ -1276,8 +1276,8 @@ test("packaged-terminal", async () => {
   });
 });
 
-/** macOS power assertion type `prevent-app-suspension` holds (pmset's name). */
-const IDLE_SLEEP_ASSERTION = "PreventUserIdleSystemSleep";
+/** The power assertion `prevent-app-suspension` holds, as `pmset -g assertions` names it. */
+const IDLE_SLEEP_ASSERTION = "NoIdleSleepAssertion";
 
 /** The power assertion lines `pmset -g assertions` lists for `pid`. */
 const powerAssertionsOf = (pid: number): string[] =>
