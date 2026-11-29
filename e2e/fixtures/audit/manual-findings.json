@@ -1,1 +1,44 @@
-[]
+[
+  {
+    "id": "m01-projects-empty-cta",
+    "screen": "empty-app",
+    "selector": "[data-testid=\"projects-empty-add\"]",
+    "check": "visible",
+    "note": "The sidebar's 'No projects yet' says nothing about what to do next: it needs an 'Add a project' action in the empty state itself (T9, shell/sidebar.tsx)"
+  },
+  {
+    "id": "m02-spotlight-empty-next-step",
+    "screen": "spotlight-no-results",
+    "selector": "[data-testid=\"spotlight-empty-hint\"]",
+    "check": "visible",
+    "note": "'No results for …' gives no next step: a hint line under it (try fewer words, > for commands, # for cards, / for files) (T9, spotlight/spotlight-dialog.tsx)"
+  },
+  {
+    "id": "m03-spotlight-key-hints",
+    "screen": "spotlight-results",
+    "selector": "[data-testid=\"spotlight-key-hints\"]",
+    "check": "visible",
+    "note": "The footer shows only the scope chip: Enter (open), ⌘Enter (open to the right) and ↑↓ are undiscoverable; show them in the footer (T9, spotlight/spotlight-dialog.tsx)"
+  },
+  {
+    "id": "m04-failed-turn-retry",
+    "screen": "chat-failed",
+    "selector": "[data-testid=\"turn-retry\"]",
+    "check": "visible",
+    "note": "A failed turn ends in red text ('Simulated agent failure') with no way forward: it needs a Retry action that resends the turn's prompt (T7, chat/turn.tsx)"
+  },
+  {
+    "id": "m05-awaiting-approval-status",
+    "screen": "chat-approval",
+    "selector": "[data-testid=\"turn-awaiting-approval\"]",
+    "check": "visible",
+    "note": "While the turn waits on the owner's approval the status line still says 'Thinking…' with a spinner: it should say it is waiting for approval (T7, chat/turn.tsx)"
+  },
+  {
+    "id": "m06-empty-thread-state",
+    "screen": "chat-worktree",
+    "selector": "[data-testid=\"thread-empty\"]",
+    "check": "visible",
+    "note": "A thread with no turns yet (the worktree chat) shows a blank conversation: it needs an empty state that says to type the first message (and names the worktree branch) (T7, chat/chat-area.tsx)"
+  }
+]
