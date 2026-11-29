@@ -43,21 +43,12 @@ const SEP = "/";
  * of files inside `.claude` kept being bypassable through a sibling, so the directory goes as a
  * whole. Denied whether or not they exist, so creating, renaming or replacing them is refused too.
  *
- * The named paths inside `.claude` stay listed beside the directory on purpose: the sandbox
- * runtime refuses to create, rename or unlink every literal ANCESTOR of a deny entry, and that is
- * what refuses `mkdir .claude` when it does not exist yet (measured: with `.claude` alone in the
- * list, sandboxed Bash could create a missing `.claude`). Keep at least one entry below `.claude`.
+ * Measured with the pinned runtime (cli-sandbox-blocks-project-claude-writes): when `.claude`
+ * does not exist, sandboxed Bash can still `mkdir` an EMPTY `.claude` (listing paths below it
+ * changes nothing), but nothing can be created inside it, and a symlink cannot take its place. An
+ * existing `.claude` cannot be renamed or swapped. An empty `.claude` loads nothing.
  */
-export const PROJECT_CLAUDE_DENIED = [
-  ".claude",
-  ".claude/settings.json",
-  ".claude/settings.local.json",
-  ".claude/hooks",
-  ".claude/agents",
-  ".claude/skills",
-  ".claude/commands",
-  ".mcp.json",
-] as const;
+export const PROJECT_CLAUDE_DENIED = [".claude", ".mcp.json"] as const;
 
 /** Top-level dirs (`/Users`, `/Volumes`, `/private`, …) are never write roots: depth ≤ 1. */
 const TOP_LEVEL_DEPTH = 1;
