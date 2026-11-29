@@ -65,6 +65,8 @@ import {
   TURN_RAIL_MOUNT_MS,
   TURN_RAIL_ROUNDS,
   TURN_RAIL_SCROLL_DROPPED_FRAME_PCT,
+  TURN_RAIL_OVERSCAN,
+  TURN_RAIL_PITCH_PX,
   TURN_RAIL_SCROLL_TICK_RENDERS,
   draftPanel,
   UI_MS,
@@ -78,7 +80,7 @@ import {
 import { loadCorpus, type Corpus } from "./helpers/markdown";
 import { seedLongThread, LONG_THREAD_SEED } from "./helpers/seed";
 import { closeSpotlight, openSpotlight, SPOTLIGHT_KEY, spotlightInput, spotlightOpen } from "./helpers/spotlight";
-import { mountCount, openPreview, railCounters, scrollRailTo, TICK_POINT, tickOf } from "./helpers/turn-rail";
+import { mountCount, openPreview, rail, railCounters, scrollRailTo, TICK_POINT, tickOf } from "./helpers/turn-rail";
 
 const { screenshot, evidence, record, writeReport } = p10;
 const tr = newTracker();
@@ -564,8 +566,15 @@ test("perf-turn-rail-500", async () => {
   await sleep(SETTLE_MS);
   let tickRenders = 0;
   const droppedRounds: (number | null)[] = [];
+  // Review I3: the ticks a round may mount. A round sweeps the rail end to end and back, so every
+  // tick can enter the window once each way, plus the two windows it starts and ends in. Remount
+  // churn (an unstable key, a parent remounting the window per step) mounts far more.
+  const railRows = await rail(panel).evaluate((nav, pitch) => Math.ceil(nav.clientHeight / pitch) + 1, TURN_RAIL_PITCH_PX);
+  const mountsBound = 2 * turnIds.length + 2 * (railRows + 2 * TURN_RAIL_OVERSCAN);
+  const mountRounds: number[] = [];
   for (let r = 0; r < PERF_ROUNDS; r++) {
     const rendersBefore = (await railCounters(e.page)).tickRenders;
+    const mountsBefore = (await railCounters(e.page)).tickMounts;
     const cdp = await openCdp(e.page);
     await startFrameProbe(e.page, cdp);
     for (let i = 40; i >= 0; i--) {
@@ -579,9 +588,11 @@ test("perf-turn-rail-500", async () => {
     const frames = await stopFrameProbe(e.page);
     await cdp.detach().catch(() => undefined);
     tickRenders += (await railCounters(e.page)).tickRenders - rendersBefore;
+    mountRounds.push((await railCounters(e.page)).tickMounts - mountsBefore);
     droppedRounds.push(frames.droppedFramePct);
   }
   recordP10Perf(t, "TURN_RAIL_SCROLL_TICK_RENDERS", tickRenders, TURN_RAIL_SCROLL_TICK_RENDERS, { hard: true, measured: { rounds: PERF_ROUNDS } });
+  recordP10Perf(t, "TURN_RAIL_SCROLL_TICK_MOUNTS", Math.max(...mountRounds), mountsBound, { hard: true, measured: { rounds: mountRounds, railRows, overscan: TURN_RAIL_OVERSCAN, turns: turnIds.length } });
   recordP10Perf(t, "TURN_RAIL_SCROLL_DROPPED_FRAME_PCT", droppedRounds.every((x) => x !== null) ? median(droppedRounds as number[]) : null, TURN_RAIL_SCROLL_DROPPED_FRAME_PCT, { measured: { rounds: droppedRounds } });
   // Hover → preview painted, minus the open delay, median of 10.
   await e.page.evaluate(() => {

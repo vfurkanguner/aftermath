@@ -77,6 +77,8 @@ export const TURN_RAIL_MIN_TURNS = 2;
 export const TURN_RAIL_MIN_PANEL_PX = 848;
 export const TURN_RAIL_TICK_PX = 12;
 export const TURN_RAIL_TICK_ACTIVE_PX = 24;
+/** Ticks mounted beyond each edge of the rail's view (mirrors the app's TURN_RAIL_OVERSCAN, P10-R23). */
+export const TURN_RAIL_OVERSCAN = 8;
 /** Distance between two ticks (P10-R20); tick `i` sits at `i × pitch` in the rail's box. */
 export const TURN_RAIL_PITCH_PX = 10;
 /** The dash's centre inside its tick box (P10-R20): the box is 24 px tall but a later tick paints over all of it past the 10 px band. */
