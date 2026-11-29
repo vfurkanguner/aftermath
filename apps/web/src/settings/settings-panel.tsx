@@ -16,10 +16,9 @@ export function SettingsPanel(_props: IDockviewPanelProps<DockPanelParams>) {
   const accounts = useAccounts();
   const ready = settings !== null && accounts !== null;
   return (
-    <section
+    <div
       data-testid="settings-panel"
       data-state={ready ? "ready" : "loading"}
-      aria-label="Settings"
       className="h-full min-h-0 overflow-y-auto bg-bg"
     >
       <div className="mx-auto flex max-w-[760px] flex-col gap-6 px-6 py-6">
@@ -34,6 +33,6 @@ export function SettingsPanel(_props: IDockviewPanelProps<DockPanelParams>) {
         )}
         <AccountsSection accounts={accounts} />
       </div>
-    </section>
+    </div>
   );
 }

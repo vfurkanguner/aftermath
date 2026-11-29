@@ -18,10 +18,10 @@ export function StatTile({
   return (
     <div {...attrs} className="flex min-w-0 flex-col gap-1 rounded-xl border border-border bg-surface px-4 py-3">
       <div className="text-xs text-text-muted">{label}</div>
-      <div data-value className="truncate text-2xl text-text tabular-nums">
+      <div data-value title={value} className="truncate text-2xl text-text tabular-nums">
         {value}
       </div>
-      {sub !== undefined ? <div className="truncate text-xs text-text-muted tabular-nums">{sub}</div> : null}
+      {sub !== undefined ? <div title={sub} className="truncate text-xs text-text-muted tabular-nums">{sub}</div> : null}
       {children}
     </div>
   );

@@ -135,7 +135,7 @@ export const AccountRow = memo(function AccountRow({ account }: { readonly accou
               call((c) => c.SetDefaultAccount({ kind: account.kind, accountId: account.id })),
             )
           }
-          className="size-3.5 shrink-0 accent-[#ececec]"
+          className="am-radio"
         />
         <div className="flex min-w-0 flex-1 items-center gap-2">
           {mode === "rename" ? (

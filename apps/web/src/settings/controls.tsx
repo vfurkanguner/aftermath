@@ -72,13 +72,13 @@ export function Switch({
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className={cn(
-        "relative h-5 w-9 shrink-0 rounded-full border border-border transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50",
+        "relative h-6 w-10 shrink-0 rounded-full border border-border transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50",
         checked ? "bg-text" : "bg-surface-2",
       )}
     >
       <span
         className={cn(
-          "absolute top-0.5 left-0.5 size-3.5 rounded-full transition-transform",
+          "absolute top-[3px] left-[3px] size-4 rounded-full transition-transform",
           checked ? "translate-x-4 bg-bg" : "translate-x-0 bg-text-muted",
         )}
       />

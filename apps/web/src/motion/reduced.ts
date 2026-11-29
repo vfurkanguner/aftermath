@@ -32,5 +32,8 @@ const subscribe = (listener: () => void): (() => void) => {
 /** True unless the owner asked for reduced motion. Read at call time. */
 export const motionAllowed = (): boolean => !mediaQuery().matches;
 
+/** Calls `listener` whenever the setting changes; returns the unsubscribe. For non-React owners (xterm). */
+export const onMotionAllowedChange = (listener: () => void): (() => void) => subscribe(listener);
+
 /** `motionAllowed()` as React state; re-renders when the setting changes. */
 export const useMotionAllowed = (): boolean => useSyncExternalStore(subscribe, motionAllowed);

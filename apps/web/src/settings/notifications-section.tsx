@@ -84,7 +84,7 @@ export function NotificationsSection({ notify }: { readonly notify: NotifySettin
       ))}
       <Row label="When">
         <Select value={notify.when} onValueChange={(when) => update({ when: when as NotifyWhen })}>
-          <SelectTrigger data-testid="notify-when" size="sm" className="max-w-[320px] text-xs">
+          <SelectTrigger data-testid="notify-when" aria-label="Notify when" size="sm" className="max-w-[320px] text-xs">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

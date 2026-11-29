@@ -209,10 +209,9 @@ export function UsagePanel({ api }: IDockviewPanelProps<DockPanelParams>) {
   const visible = usePanelVisible(api);
   const timeZone = summary?.timeZone ?? currentTimeZone();
   return (
-    <section
+    <div
       data-testid="usage-panel"
       data-state={state}
-      aria-label="Usage"
       className="@container/usage h-full min-h-0 overflow-y-auto bg-bg"
     >
       <div className="mx-auto flex max-w-[960px] flex-col gap-4 px-6 py-6">
@@ -278,6 +277,6 @@ export function UsagePanel({ api }: IDockviewPanelProps<DockPanelParams>) {
           <div className="py-10 text-center text-[13px] text-text-muted">Loading…</div>
         )}
       </div>
-    </section>
+    </div>
   );
 }

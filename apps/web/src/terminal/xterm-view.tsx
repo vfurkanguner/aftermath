@@ -3,6 +3,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal } from "@xterm/xterm";
 import { useEffect, useRef, useState } from "react";
+import { motionAllowed, onMotionAllowedChange } from "@/motion/reduced";
 import { attach, resize, write } from "./terminal-client";
 
 /*
@@ -76,7 +77,8 @@ export function XtermView({ terminalId, onExit, onGone, onInputRefused }: XtermV
       scrollback: XTERM_SCROLLBACK_LINES,
       fontFamily: FONT_FAMILY,
       fontSize: FONT_SIZE_PX,
-      cursorBlink: true,
+      // A blinking cursor is an animation: off under "Reduce motion", live with the setting.
+      cursorBlink: motionAllowed(),
       allowProposedApi: false,
       theme: THEME,
       // OSC 8 links come from program output: the label may lie, so the real target is shown on
@@ -224,8 +226,13 @@ export function XtermView({ terminalId, onExit, onGone, onInputRefused }: XtermV
       return undefined;
     });
 
+    const stopMotionWatch = onMotionAllowedChange(() => {
+      term.options.cursorBlink = motionAllowed();
+    });
+
     return () => {
       disposed = true;
+      stopMotionWatch();
       cancelFrame();
       dropPending();
       document.removeEventListener("visibilitychange", onVisibility);
