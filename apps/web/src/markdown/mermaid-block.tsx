@@ -200,6 +200,7 @@ function usePinnedContext(live: StreamdownContextType): StreamdownContextType {
 }
 
 const FOLLOW_BOTTOM_SLACK_PX = 8;
+const FOLLOW_SETTLE_MS = 3_000;
 const CODE_BODY_SELECTOR = '[data-streamdown="code-block-body"]';
 
 /**
@@ -213,28 +214,42 @@ function useFollowNewestLine(code: string, streaming: boolean) {
   const wrapper = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const wasStreaming = useRef(false);
+  const settleUntil = useRef(0);
+  const scrollDown = useRef<() => void>(() => undefined);
   useEffect(() => {
     const root = wrapper.current;
     if (root === null) return;
+    let frame = 0;
+    scrollDown.current = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const body = root.querySelector<HTMLElement>(CODE_BODY_SELECTOR);
+        if (body && following.current) body.scrollTo({ top: body.scrollHeight, behavior: "instant" });
+      });
+    };
     const onScroll = (event: Event) => {
       const body = event.target;
       if (!(body instanceof HTMLElement) || !body.matches(CODE_BODY_SELECTOR)) return;
       following.current = body.scrollHeight - body.scrollTop - body.clientHeight < FOLLOW_BOTTOM_SLACK_PX;
     };
+    // The highlighted body lands after the last delta (and replaces the plain one): follow it too,
+    // for a short settle window after the stream ends.
+    const observer = new MutationObserver(() => {
+      if (wasStreaming.current || Date.now() < settleUntil.current) scrollDown.current();
+    });
+    observer.observe(root, { childList: true, subtree: true });
     root.addEventListener("scroll", onScroll, { capture: true, passive: true });
-    return () => root.removeEventListener("scroll", onScroll, { capture: true });
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      root.removeEventListener("scroll", onScroll, { capture: true });
+    };
   }, []);
   useEffect(() => {
     if (streaming && !wasStreaming.current) following.current = true;
-    // The end of the stream scrolls once more: the last delta and the final highlight land with it.
-    const settling = wasStreaming.current && !streaming;
+    if (wasStreaming.current && !streaming) settleUntil.current = Date.now() + FOLLOW_SETTLE_MS;
     wasStreaming.current = streaming;
-    if (!streaming && !settling) return;
-    const frame = requestAnimationFrame(() => {
-      const body = wrapper.current?.querySelector<HTMLElement>(CODE_BODY_SELECTOR);
-      if (body && following.current) body.scrollTo({ top: body.scrollHeight, behavior: "instant" });
-    });
-    return () => cancelAnimationFrame(frame);
+    if (streaming || Date.now() < settleUntil.current) scrollDown.current();
   }, [code, streaming]);
   return wrapper;
 }
