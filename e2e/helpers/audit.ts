@@ -798,13 +798,19 @@ export async function checkManual(page: Page, entry: ManualFinding, screen: stri
     }
     case "onTop": {
       // T6 round 1: the element painted at the target's centre is the target or inside it.
+      // Round 2 (R1-M2): a centre outside the window fails ("off-screen"): elementFromPoint returns
+      // null there, and a form pushed out of view is not on top.
       const covered = await target.evaluate((el) => {
         const r = el.getBoundingClientRect();
-        const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-        if (top === null || el === top || el.contains(top)) return null;
+        const x = r.left + r.width / 2;
+        const y = r.top + r.height / 2;
+        if (r.width === 0 || r.height === 0 || x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight) return "off-screen";
+        const top = document.elementFromPoint(x, y);
+        if (top === null) return "off-screen";
+        if (el === top || el.contains(top)) return null;
         return (top.closest("[data-testid]")?.getAttribute("data-testid") ?? top.tagName.toLowerCase()).slice(0, 60);
       });
-      return covered === null ? null : fail(`covered by ${covered}`);
+      return covered === null ? null : fail(covered === "off-screen" ? "the centre is off-screen" : `covered by ${covered}`);
     }
     case "tabsBefore": {
       // T6 round 1 (m10): in the target's own chat panel, the target comes before the first element
