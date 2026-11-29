@@ -1,4 +1,5 @@
 import { type ComponentType, useEffect, useState } from "react";
+import { useToasts } from "@/board/toast-store";
 import { boardLoaded } from "@/data/board-host";
 
 type ToastStore = typeof import("@/board/toast-store");
@@ -33,14 +34,21 @@ function FallbackHost({ store }: { store: ToastStore }) {
 }
 
 /**
- * Mounts the toast host once, in the shell root, after the board chunk has loaded: a toast only
- * ever comes from the board, so the chat-only first paint carries neither the host nor its store.
+ * Mounts the toast host once, in the shell root, after the board chunk has loaded or the first
+ * toast is pushed, whichever comes first. Not only the board pushes: a failed bookmark save and a
+ * worktree chat's create failure are notices too (the store is already loaded by `data/store.ts`
+ * and `data/bookmarks.ts`), so the chat-only first paint carries the store but not the host.
  */
 export function ToastMount() {
   const [Host, setHost] = useState<ComponentType | null>(null);
+  const pending = useToasts().shown.length > 0;
+  const [wanted, setWanted] = useState(false);
+  useEffect(() => {
+    if (pending) setWanted(true);
+  }, [pending]);
   useEffect(() => {
     let alive = true;
-    void boardLoaded
+    void Promise.race([boardLoaded, wanted ? Promise.resolve() : new Promise<void>(() => undefined)])
       .then(() => import("./toast-host"))
       .then((m) => {
         if (alive) setHost(() => m.ToastHost);
@@ -53,6 +61,6 @@ export function ToastMount() {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [wanted]);
   return Host === null ? null : <Host />;
 }
