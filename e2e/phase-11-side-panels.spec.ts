@@ -7,12 +7,12 @@ import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { panelOf as threadPanelOf, tabCount } from "./helpers/dock";
+import { activeTab, panelOf as threadPanelOf, tabCount, tabOf } from "./helpers/dock";
 import { draftPanel } from "./helpers/phase10";
 import { itemsOf, openSpotlight, typeQuery } from "./helpers/spotlight";
 import { serverPid } from "./helpers/project";
 import { run, terminals, waitForLine, waitForPrompt, waitPidsDead } from "./helpers/terminal";
-import { createWorktreeChatRpc, worktreeOfThread } from "./helpers/worktree-chat";
+import { createWorktreeChatRpc, threadIdsTitled, worktreeOfThread } from "./helpers/worktree-chat";
 import {
   armDropOnOpen,
   armSwitchOnOpen,
@@ -890,11 +890,16 @@ test("side-tabs-worktree-fallback-enables", async () => {
   const second = draftPanel(e.page);
   await expect(second).toBeVisible({ timeout: UI_MS });
   await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual([]);
-  await expect(e.page.locator('[data-testid="chat-panel"][data-panel-kind="thread"]')).toHaveCount(1, { timeout: UI_MS });
+  // The hidden worktree panel became its thread (only a visible panel is in the DOM: read its tab).
+  let threadId: string | undefined;
+  await expect.poll(() => (threadId = threadIdsTitled(e.dataDir, "echo worktree fallback").at(-1)) !== undefined, { timeout: UI_MS }).toBe(true);
+  await expect(tabOf(e.page, threadId!)).toHaveCount(1, { timeout: UI_MS });
   const dockBefore = await tabCount(e.page);
   await second.getByTestId("composer-input").focus();
   await e.page.keyboard.press("Meta+KeyW");
   await expect.poll(() => tabCount(e.page), { timeout: UI_MS }).toBe(dockBefore - 1);
+  // The board is active again: the column follows the worktree chat through the fallback alone.
+  await expect(activeTab(e.page)).toHaveAttribute("data-kind", "board");
   await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual(set);
   await expect(kindCard(e, "terminal")).toHaveAttribute("aria-disabled", "false", { timeout: UI_MS });
   await expect(kindCard(e, "terminal")).not.toContainText(WORKTREE_PENDING_NOTE);
