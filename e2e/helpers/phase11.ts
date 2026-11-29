@@ -138,3 +138,29 @@ export const canFocus = (page: Page, testId: string): Promise<boolean> =>
     el?.focus();
     return el !== null && document.activeElement === el;
   }, testId);
+
+// ---------------------------------------------------------------- Task 2: the column's tabs
+
+export const SIDE_EMPTY_COPY = "Open a chat to use the side panel";
+export const WORKTREE_PENDING_NOTE = "Available after the first message";
+export const NEW_TAB_PAGE_HEADING = "Open";
+
+export type SideTabFacts = { id: string | null; kind: string | null; selected: boolean };
+
+/** The column's tab strip, in order. */
+export const sideTabsOf = (page: Page): Promise<SideTabFacts[]> =>
+  page.getByTestId("side-tab").evaluateAll((els) =>
+    els.map((el) => ({
+      id: el.getAttribute("data-tab-id"),
+      kind: el.getAttribute("data-kind"),
+      selected: el.getAttribute("aria-selected") === "true",
+    })),
+  );
+
+/** Opens the column through its toggle when it is closed. */
+export async function openColumn(page: Page): Promise<void> {
+  const panel = page.getByTestId("side-panel");
+  if ((await panel.getAttribute("data-open")) === "true") return;
+  await page.getByTestId("toggle-side-panel").click();
+  await settled(page);
+}

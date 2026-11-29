@@ -4,6 +4,8 @@
 // the scripted agent: no live Claude, no real HOME. Evidence holds widths, positions, flags and
 // focus targets only.
 import { expect, test } from "@playwright/test";
+import { panelOf as threadPanelOf, tabCount } from "./helpers/dock";
+import { draftPanel } from "./helpers/phase10";
 import { itemsOf, openSpotlight, typeQuery } from "./helpers/spotlight";
 import {
   canFocus,
@@ -16,7 +18,9 @@ import {
   getStored,
   innerWidth,
   KEYS,
+  NEW_TAB_PAGE_HEADING,
   newTracker,
+  openColumn,
   openThreadPanel,
   p11,
   PX_TOLERANCE,
@@ -28,6 +32,8 @@ import {
   setStored,
   setWindowSize,
   settled,
+  SIDE_EMPTY_COPY,
+  sideTabsOf,
   SIDEBAR_WIDTH_PX,
   TAB_WALK_STEPS,
   tabWalk,
@@ -36,6 +42,7 @@ import {
   TOOLTIPS,
   UI_MS,
   WIDE_WINDOW,
+  WORKTREE_PENDING_NOTE,
   WINDOW_MIN_WIDTH_PX,
   widthOf,
   xOf,
@@ -43,6 +50,8 @@ import {
 } from "./helpers/phase11";
 
 const { screenshot, evidence, record, writeReport } = p11;
+/** The `window.name` value that arms the blocked-store init script for one navigation. */
+const BLOCK_STORE_FLAG = "aftermath-e2e-block-store-once";
 const tr = newTracker();
 
 // oxlint-disable-next-line no-empty-pattern
@@ -441,13 +450,20 @@ test("side-storage-corrupt", async () => {
   // A blocked store (every access throws): defaults, no crash, the toggles still work for the session.
   const errors: string[] = [];
   e.page.on("pageerror", (err) => errors.push(err.message));
-  await e.page.addInitScript(() => {
+  // The init script runs on every later navigation of the page, so it blocks only the document
+  // that finds the one-shot flag in `window.name` (set here, cleared by the script itself).
+  await e.page.addInitScript((flag) => {
+    if (window.name !== flag) return;
+    window.name = "";
     const blocked = (): never => {
       throw new DOMException("blocked", "SecurityError");
     };
     Storage.prototype.getItem = blocked;
     Storage.prototype.setItem = blocked;
-  });
+  }, BLOCK_STORE_FLAG);
+  await e.page.evaluate((flag) => {
+    window.name = flag;
+  }, BLOCK_STORE_FLAG);
   await e.page.reload();
   await connected(e.page);
   await expectWidth(e, sidebarOf(e), SIDEBAR_WIDTH_PX);
@@ -458,5 +474,210 @@ test("side-storage-corrupt", async () => {
   await expectWidth(e, sidebarOf(e), 0);
   expect(errors).toEqual([]);
   await screenshot(e.page, "side-storage-corrupt", "blocked-store");
+  // The block was for that one navigation: the next load has a working store again.
+  await e.page.reload();
+  await connected(e.page);
+  await setStored(e.page, KEYS.rightWidth, String(RIGHT_WIDTH_DEFAULT_PX));
+  expect(await getStored(e.page, KEYS.rightWidth)).toBe(String(RIGHT_WIDTH_DEFAULT_PX));
   evidence("side-storage-corrupt", { cap, shown, pageErrors: errors.length });
+});
+
+// ------------------------------------------------------------------ Task 2: the column's tabs
+
+const projectRowOf = (e: P10Env) => e.page.locator(`[data-testid="project-row"][data-project-id="${e.projectId}"]`);
+const kindCard = (e: P10Env, kind: string) => e.page.locator(`[data-testid="side-kind-card"][data-kind="${kind}"]`);
+
+/** Two scripted chats A and B, each open as a dock tab (B active), with a wide window. */
+async function twoChats(e: P10Env) {
+  await setWindowSize(e.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
+  const a = await threadOf(e.page, e.projectId, "chat-a");
+  const b = await threadOf(e.page, e.projectId, "chat-b");
+  await openThreadPanel(e.page, a);
+  await openThreadPanel(e.page, b);
+  return { a, b };
+}
+
+test("side-tabs-follow-chat", async () => {
+  const t = "side-tabs-follow-chat";
+  const e = await setupP10(tr);
+  const { a, b } = await twoChats(e);
+  await openThreadPanel(e.page, a);
+  await openColumn(e.page);
+  expect(await sideTabsOf(e.page)).toEqual([]);
+
+  // First tab: New tab page, then the Terminal card turns it into a terminal tab in place.
+  await e.page.getByTestId("side-new-tab").click();
+  await expect(e.page.getByTestId("side-new-tab-page")).toBeVisible({ timeout: UI_MS });
+  await expect(e.page.getByTestId("side-new-tab-page").getByRole("heading")).toHaveText(NEW_TAB_PAGE_HEADING);
+  await screenshot(e.page, t, "a-new-tab-page");
+  await kindCard(e, "terminal").click();
+  await expect(e.page.getByTestId("side-terminal-placeholder")).toHaveCount(1);
+  // Second tab: "+" and leave the page open.
+  await e.page.getByTestId("side-new-tab").click();
+  await expect(e.page.getByTestId("side-new-tab-page")).toBeVisible({ timeout: UI_MS });
+  const tabsA = await sideTabsOf(e.page);
+  expect(tabsA.map((x) => x.kind)).toEqual(["terminal", "new"]);
+  expect(tabsA.map((x) => x.selected)).toEqual([false, true]);
+  await screenshot(e.page, t, "a-two-tabs");
+
+  // Chat B has its own, empty set; A's terminal view is not mounted.
+  await openThreadPanel(e.page, b);
+  await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual([]);
+  await expect(e.page.getByTestId("side-new-tab")).toBeVisible();
+  await expect(e.page.getByTestId("side-terminal-placeholder")).toHaveCount(0);
+  await expect(e.page.getByTestId("side-new-tab-page")).toHaveCount(0);
+  await screenshot(e.page, t, "b-empty");
+
+  // Back to A: the same two tabs, in order, the second still the open New tab page.
+  await openThreadPanel(e.page, a);
+  await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual(tabsA);
+  await expect(e.page.getByTestId("side-new-tab-page")).toBeVisible();
+  await screenshot(e.page, t, "a-back");
+  evidence(t, { tabsA, bTabs: 0, returned: true });
+});
+
+test("side-tabs-non-chat-keeps-last", async () => {
+  const t = "side-tabs-non-chat-keeps-last";
+  let e = await setupP10(tr);
+  await setWindowSize(e.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
+  // A fresh launch with no chat ever opened: the empty state, and no "+".
+  await openColumn(e.page);
+  await expect(e.page.getByTestId("side-empty")).toHaveText(SIDE_EMPTY_COPY);
+  await expect(e.page.getByTestId("side-new-tab")).toHaveCount(0);
+  await screenshot(e.page, t, "no-chat");
+
+  const a = await threadOf(e.page, e.projectId, "chat-a");
+  await openThreadPanel(e.page, a);
+  await expect(e.page.getByTestId("side-empty")).toHaveCount(0);
+  await e.page.getByTestId("side-new-tab").click();
+  await kindCard(e, "terminal").click();
+  const before = await sideTabsOf(e.page);
+  expect(before.map((x) => x.kind)).toEqual(["terminal"]);
+
+  // A board panel is not a chat: the column keeps A's tabs.
+  await e.page.keyboard.press("Meta+KeyB");
+  await expect(e.page.getByTestId("board-panel").first()).toBeVisible({ timeout: UI_MS });
+  expect(await sideTabsOf(e.page)).toEqual(before);
+  await screenshot(e.page, t, "board-active");
+  evidence(t, { emptyCopy: SIDE_EMPTY_COPY, keptOnBoard: true });
+  void e;
+  e = null as never;
+});
+
+test("side-tabs-draft-to-thread", async () => {
+  const t = "side-tabs-draft-to-thread";
+  const e = await setupP10(tr);
+  await setWindowSize(e.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
+  await e.page.keyboard.press("Meta+KeyT");
+  const draft = draftPanel(e.page);
+  await expect(draft).toBeVisible({ timeout: UI_MS });
+  await openColumn(e.page);
+  await e.page.getByTestId("side-new-tab").click();
+  await kindCard(e, "terminal").click();
+  const before = await sideTabsOf(e.page);
+  expect(before.map((x) => x.kind)).toEqual(["terminal"]);
+  await screenshot(e.page, t, "draft-with-terminal");
+
+  await draft.getByTestId("composer-input").fill("echo promote");
+  await draft.getByTestId("composer-send").click();
+  const threadPanel = e.page.locator('[data-testid="chat-panel"][data-panel-kind="thread"]');
+  await expect(threadPanel).toHaveCount(1, { timeout: UI_MS });
+  await expect(threadPanel.getByTestId("message-assistant")).toHaveText("You said: echo promote", { timeout: UI_MS });
+  await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual(before);
+  await screenshot(e.page, t, "promoted");
+  evidence(t, { tabId: before[0]!.id, kept: true });
+});
+
+test("side-tabs-worktree-draft", async () => {
+  const t = "side-tabs-worktree-draft";
+  const e = await setupP10(tr);
+  await setWindowSize(e.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
+  await projectRowOf(e).click();
+  await e.page.getByTestId("new-chat-menu").click();
+  await e.page.getByTestId("new-chat-worktree").click();
+  const draft = draftPanel(e.page);
+  await expect(draft.getByTestId("composer-worktree-toggle")).toHaveAttribute("aria-pressed", "true", { timeout: UI_MS });
+  await openColumn(e.page);
+  await e.page.getByTestId("side-new-tab").click();
+  const card = kindCard(e, "terminal");
+  await expect(card).toHaveAttribute("aria-disabled", "true");
+  await expect(card).toContainText(WORKTREE_PENDING_NOTE);
+  // A disabled card does nothing.
+  await card.click();
+  expect((await sideTabsOf(e.page)).map((x) => x.kind)).toEqual(["new"]);
+  await screenshot(e.page, t, "disabled");
+
+  await draft.getByTestId("composer-input").fill("echo worktree first");
+  await draft.getByTestId("composer-send").click();
+  await expect(e.page.locator('[data-testid="chat-panel"][data-panel-kind="thread"]')).toHaveCount(1, { timeout: UI_MS });
+  await expect(kindCard(e, "terminal")).toHaveAttribute("aria-disabled", "false", { timeout: UI_MS });
+  await expect(kindCard(e, "terminal")).not.toContainText(WORKTREE_PENDING_NOTE);
+  await screenshot(e.page, t, "enabled");
+  evidence(t, { disabledBefore: true, enabledAfter: true });
+});
+
+test("side-tabs-shared-across-panels", async () => {
+  const t = "side-tabs-shared-across-panels";
+  const e = await setupP10(tr);
+  const { a } = await twoChats(e);
+  await openThreadPanel(e.page, a);
+  await openColumn(e.page);
+  await e.page.getByTestId("side-new-tab").click();
+  await kindCard(e, "terminal").click();
+  await e.page.getByTestId("side-new-tab").click();
+  const set = await sideTabsOf(e.page);
+  expect(set.map((x) => x.kind)).toEqual(["terminal", "new"]);
+
+  // The app keeps one dock panel per thread (a restored layout prunes duplicates), so a
+  // cmd-click on A's row focuses its panel: still one panel, one shared set.
+  await e.page.getByTestId("thread-row").filter({ hasText: "chat-a" }).first().click({ modifiers: ["Meta"] });
+  await expect(threadPanelOf(e.page, a.id)).toHaveCount(1);
+  expect(await sideTabsOf(e.page)).toEqual(set);
+
+  // Closing A's dock panel changes nothing in its set: reopening the chat shows the same tabs.
+  const dockTabs = await tabCount(e.page);
+  await e.page.getByTestId("composer-input").first().focus();
+  await e.page.keyboard.press("Meta+KeyW");
+  await expect.poll(() => tabCount(e.page), { timeout: UI_MS }).toBe(dockTabs - 1);
+  await expect(threadPanelOf(e.page, a.id)).toHaveCount(0);
+  await openThreadPanel(e.page, a);
+  await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual(set);
+  await screenshot(e.page, t, "set-kept");
+  evidence(t, { panelsForA: 1, set: set.length, keptAfterClose: true });
+});
+
+test("side-tabs-keys", async () => {
+  const t = "side-tabs-keys";
+  const e = await setupP10(tr);
+  const { a } = await twoChats(e);
+  const panel = await openThreadPanel(e.page, a);
+  await openColumn(e.page);
+  await e.page.getByTestId("side-new-tab").click(); // focus is now inside the column
+  const dockBefore = await tabCount(e.page);
+  expect(await sideTabsOf(e.page)).toHaveLength(1);
+
+  await e.page.keyboard.press("Meta+KeyT");
+  await expect.poll(async () => (await sideTabsOf(e.page)).length, { timeout: UI_MS }).toBe(2);
+  expect(await tabCount(e.page)).toBe(dockBefore);
+  await screenshot(e.page, t, "column-t");
+  await e.page.keyboard.press("Meta+KeyW");
+  await expect.poll(async () => (await sideTabsOf(e.page)).length, { timeout: UI_MS }).toBe(1);
+  expect(await tabCount(e.page)).toBe(dockBefore);
+  // Focus stayed in the column, so a second close still routes there.
+  await e.page.keyboard.press("Meta+KeyW");
+  await expect.poll(async () => (await sideTabsOf(e.page)).length, { timeout: UI_MS }).toBe(0);
+  expect(await tabCount(e.page)).toBe(dockBefore);
+  await e.page.getByTestId("side-new-tab").click();
+  await screenshot(e.page, t, "column-w");
+
+  // Focus in the composer: both keys are the dock's. ⌘T opens a draft (which the column then follows).
+  await panel.getByTestId("composer-input").focus();
+  await e.page.keyboard.press("Meta+KeyT");
+  await expect.poll(() => tabCount(e.page), { timeout: UI_MS }).toBe(dockBefore + 1);
+  expect(await sideTabsOf(e.page)).toEqual([]);
+  await e.page.keyboard.press("Meta+KeyW");
+  await expect.poll(() => tabCount(e.page), { timeout: UI_MS }).toBe(dockBefore);
+  await expect.poll(async () => (await sideTabsOf(e.page)).length, { timeout: UI_MS }).toBe(1);
+  await screenshot(e.page, t, "dock-keys");
+  evidence(t, { dockBefore, columnRouted: true, dockRouted: true });
 });
