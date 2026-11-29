@@ -8,30 +8,14 @@ import {
   openPtyFor,
   setExited,
 } from "@/terminal/terminal-client";
+import {
+  TerminalOverlays,
+  type TerminalState,
+  estimateTerminalSize,
+  useBusyHint,
+} from "@/terminal/terminal-overlays";
 import { type TerminalExit, XtermView } from "@/terminal/xterm-view";
 import { focusTerminalIn } from "./dock-store";
-
-/** The size a PTY opens with is estimated from the panel; the view sends the measured one. */
-const CELL_WIDTH_ESTIMATE_PX = 7.2;
-const CELL_HEIGHT_ESTIMATE_PX = 15;
-const DEFAULT_COLS = 80;
-const DEFAULT_ROWS = 24;
-/** How long the "Terminal busy" hint stays after input was refused. */
-const BUSY_HINT_MS = 2_000;
-
-const FAILURE_COPY: Record<TerminalFailReason, string> = {
-  "cwd-missing": "Project folder is missing",
-  limit: "Too many terminals open",
-  "spawn-failed": "The shell could not be started",
-  "helper-not-executable": "The terminal helper is not executable",
-  "project-missing": "Project not found",
-  error: "The terminal could not be opened",
-};
-
-type TerminalState = "opening" | "live" | "exited" | "failed";
-
-const estimate = (px: number, cell: number, fallback: number): number =>
-  px > 0 ? Math.floor(px / cell) : fallback;
 
 /** One dock panel: one PTY, opened on first mount and attached from then on. */
 export function TerminalPanel(props: IDockviewPanelProps<DockPanelParams>) {
@@ -42,30 +26,13 @@ export function TerminalPanel(props: IDockviewPanelProps<DockPanelParams>) {
   const rootRef = useRef<HTMLDivElement>(null);
   const [failure, setFailure] = useState<TerminalFailReason | null>(null);
   const [exit, setExit] = useState<TerminalExit | "gone" | null>(null);
-  const [busy, setBusy] = useState(false);
-  const busyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(
-    () => () => {
-      if (busyTimer.current !== null) clearTimeout(busyTimer.current);
-    },
-    [],
-  );
-  const onInputRefused = useCallback(() => {
-    setBusy(true);
-    if (busyTimer.current !== null) clearTimeout(busyTimer.current);
-    busyTimer.current = setTimeout(() => {
-      busyTimer.current = null;
-      setBusy(false);
-    }, BUSY_HINT_MS);
-  }, []);
+  const { busy, onInputRefused } = useBusyHint();
 
   // No PTY yet: open one (single-flight, so a StrictMode double mount spawns one shell).
   useEffect(() => {
     if (params === null || terminalId !== undefined) return;
     let cancelled = false;
-    const root = rootRef.current;
-    const cols = estimate(root?.clientWidth ?? 0, CELL_WIDTH_ESTIMATE_PX, DEFAULT_COLS);
-    const rows = estimate(root?.clientHeight ?? 0, CELL_HEIGHT_ESTIMATE_PX, DEFAULT_ROWS);
+    const { cols, rows } = estimateTerminalSize(rootRef.current);
     void openPtyFor(panelId, params, cols, rows).then((result) => {
       if (cancelled) return;
       if (isOpenError(result)) {
@@ -123,7 +90,13 @@ export function TerminalPanel(props: IDockviewPanelProps<DockPanelParams>) {
 
   if (params === null) return null;
   const state: TerminalState =
-    failure !== null ? "failed" : terminalId === undefined ? "opening" : exit !== null ? "exited" : "live";
+    failure !== null
+      ? "failed"
+      : terminalId === undefined
+        ? "opening"
+        : exit !== null
+          ? "exited"
+          : "live";
   const exitCode = exit !== null && exit !== "gone" ? exit.exitCode : null;
 
   return (
@@ -146,29 +119,7 @@ export function TerminalPanel(props: IDockviewPanelProps<DockPanelParams>) {
           />
         </div>
       ) : null}
-      {busy && state === "live" ? (
-        <div
-          data-testid="terminal-busy"
-          className="absolute top-2 right-3 rounded border border-border bg-surface px-2.5 py-1 text-[12px] text-text-muted"
-        >
-          Terminal busy: input not sent
-        </div>
-      ) : null}
-      {state === "exited" ? (
-        <div
-          data-testid="terminal-exited"
-          className="absolute right-3 bottom-3 rounded border border-border bg-surface px-2.5 py-1 text-[12px] text-text-muted"
-        >
-          {`Terminal exited${exitCode !== null ? ` (code ${exitCode})` : ""}`}
-        </div>
-      ) : null}
-      {state === "failed" && failure !== null ? (
-        <div className="flex flex-1 items-center justify-center">
-          <div data-testid="terminal-failed" className="text-[13px] text-text-muted">
-            {FAILURE_COPY[failure]}
-          </div>
-        </div>
-      ) : null}
+      <TerminalOverlays state={state} busy={busy} exitCode={exitCode} failure={failure} />
     </div>
   );
 }
