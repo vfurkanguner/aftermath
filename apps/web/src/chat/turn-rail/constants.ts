@@ -9,6 +9,8 @@ export const TURN_RAIL_MIN_TURNS = 2;
 export const TURN_RAIL_MIN_PANEL_PX = 848;
 /** Distance between two ticks' centres. */
 export const TURN_RAIL_PITCH_PX = 10;
+/** A tick's hit area height (the hit-target rule's 24 px); neighbours overlap by the difference to the pitch. */
+export const TURN_RAIL_HIT_PX = 24;
 /** A tick's length. */
 export const TURN_RAIL_TICK_PX = 12;
 /** The active tick's length. */

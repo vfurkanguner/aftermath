@@ -262,6 +262,7 @@ function RailNav({ threadId, turns }: { threadId: string; turns: TurnView[] }) {
       onKeyDown={onKeyDown}
       // The owner scrolling the rail closes the card; `keepInView` scrolling it does not.
       onWheel={closePreview}
+      onTouchMove={closePreview}
     >
       {ticks}
       <PreviewCard

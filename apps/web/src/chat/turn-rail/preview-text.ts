@@ -77,16 +77,31 @@ const replyText = (turn: TurnView): string => {
   return text;
 };
 
+/** An ATX heading on the first line: its text, and the line's end. */
+const LEADING_HEADING = /^[ \t]{0,3}#{1,6}[ \t]+([^\n]*?)[ \t]*#*[ \t]*(?:\n|$)/;
+
+/** A leading heading split off, so the preview shows it on its own line above the body. */
+const splitHeading = (markdown: string): { title: string | null; body: string } => {
+  const lead = markdown.replace(/^\s+/, "");
+  const match = LEADING_HEADING.exec(lead);
+  if (match === null) return { title: null, body: markdown };
+  const title = plainText(match[1] ?? "");
+  return title.length === 0 ? { title: null, body: markdown } : { title: cut(title, TURN_RAIL_PREVIEW_MAX_CHARS), body: lead.slice(match[0].length) };
+};
+
 /**
  * The preview of one turn: the first URL outside code in the reply (else in the prompt), the
- * reply as plain text (the prompt while there is no reply yet) cut to
- * `TURN_RAIL_PREVIEW_MAX_CHARS`, and the prompt's first words.
+ * reply's leading heading as the title (m07: never run into the body), the rest of the reply as
+ * plain text (the prompt while there is no reply yet) cut to `TURN_RAIL_PREVIEW_MAX_CHARS`, and
+ * the prompt's first words.
  */
-export const turnPreview = (turn: TurnView): { url: string | null; text: string; label: string } => {
+export const turnPreview = (
+  turn: TurnView,
+): { url: string | null; title: string | null; text: string; label: string } => {
   const reply = replyText(turn).slice(0, PREVIEW_SCAN_MAX_CHARS);
   const prompt = turn.userText.slice(0, PREVIEW_SCAN_MAX_CHARS);
   const url = firstUrl(reply) ?? firstUrl(prompt);
-  const replyPlain = plainText(reply);
-  const text = cut(replyPlain.length > 0 ? replyPlain : plainText(prompt), TURN_RAIL_PREVIEW_MAX_CHARS);
-  return { url, text, label: promptWords(prompt) };
+  const fromReply = plainText(reply).length > 0;
+  const { title, body } = splitHeading(fromReply ? reply : prompt);
+  return { url, title, text: cut(plainText(body), TURN_RAIL_PREVIEW_MAX_CHARS), label: promptWords(prompt) };
 };

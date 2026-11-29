@@ -16,6 +16,9 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: none;
+  /* Half of the tick's hit overhang (TURN_RAIL_HIT_PX - TURN_RAIL_PITCH_PX), so the first and
+     last ticks' padded areas are inside the scroll box. */
+  padding-block: 7px;
   transform: translateY(-50%);
 }
 
@@ -29,8 +32,10 @@
 .turn-rail-tick {
   display: flex;
   flex: none;
-  /* TURN_RAIL_PITCH_PX */
-  height: 10px;
+  /* The hit area is TURN_RAIL_HIT_PX tall; the negative margins give back the overhang, so the
+     pitch stays TURN_RAIL_PITCH_PX (P10-R11). Later ticks paint over the overlap. */
+  height: 24px;
+  margin-block: -7px;
   width: 100%;
   align-items: center;
   padding: 0 0 0 4px;

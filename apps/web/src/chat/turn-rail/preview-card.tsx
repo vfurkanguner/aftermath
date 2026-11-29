@@ -19,6 +19,9 @@ import { turnPreview } from "./preview-text";
 /** Keys that scroll the focused conversation: pressed there, they close the card. */
 const SCROLL_KEYS: ReadonlySet<string> = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 
+/** A press inside the rail or its card is not "outside". */
+const INSIDE_SELECTOR = '[data-testid="turn-rail"], [data-testid="turn-rail-preview"]';
+
 export interface PreviewHandle {
   /** Opens (after `TURN_RAIL_HOVER_OPEN_MS`) on the tick at `index`, or moves an open card there. */
   show(index: number, tick: HTMLElement): void;
@@ -112,10 +115,11 @@ export function PreviewCard({
     wasOpen.current = open;
   }, [open]);
 
-  // While open, the owner scrolling the conversation closes the card: a wheel or touch scroll, a
-  // press on its scrollbar, or a scroll key. Not its `scroll` event: the bottom pin and the
-  // virtual list's measuring scroll it on their own while a turn streams or a diagram renders,
-  // and the card would close the moment it opened. (The rail's own scroll closes it in the rail.)
+  // While open, the card closes on: a press anywhere outside the rail and the card (this includes
+  // the conversation's scrollbar), and any scroll the owner starts in the conversation (wheel, touch
+  // or a scroll key). Not its `scroll` event: the bottom pin and the virtual list's measuring
+  // scroll it on their own while a turn streams or a diagram renders, and the card would close the
+  // moment it opened. Escape and pointer-out are Radix's, and the rail closes it on its own wheel.
   useEffect(() => {
     if (!open) return;
     const close = (): void => {
@@ -125,16 +129,21 @@ export function PreviewCard({
     const onKey = (event: KeyboardEvent): void => {
       if (SCROLL_KEYS.has(event.key)) close();
     };
+    const onPress = (event: PointerEvent): void => {
+      const target = event.target;
+      if (target instanceof Element && target.closest(INSIDE_SELECTOR) !== null) return;
+      close();
+    };
     const main = scroller();
     main?.addEventListener("wheel", close, { passive: true });
     main?.addEventListener("touchmove", close, { passive: true });
-    main?.addEventListener("pointerdown", close, { passive: true });
     main?.addEventListener("keydown", onKey);
+    document.addEventListener("pointerdown", onPress, true);
     return () => {
       main?.removeEventListener("wheel", close);
       main?.removeEventListener("touchmove", close);
-      main?.removeEventListener("pointerdown", close);
       main?.removeEventListener("keydown", onKey);
+      document.removeEventListener("pointerdown", onPress, true);
     };
   }, [open, scroller]);
 
@@ -164,6 +173,9 @@ export function PreviewCard({
           // A new tick remounts the card, so it is positioned at its new anchor.
           key={shown.index}
           data-testid="turn-rail-preview"
+          // The card is portaled out of every landmark: it is its own (G16).
+          role="region"
+          aria-label="Turn preview"
           side="right"
           align="center"
           sideOffset={8}
@@ -188,6 +200,11 @@ export function PreviewCard({
                 <GlobeIcon className="size-3.5 shrink-0" aria-hidden="true" />
                 <span className="min-w-0 truncate">{preview.url}</span>
               </div>
+            ) : null}
+            {preview.title !== null ? (
+              <p data-testid="turn-rail-preview-title" className="text-[13px] font-medium leading-snug text-text">
+                {preview.title}
+              </p>
             ) : null}
             {preview.text.length > 0 ? (
               <p

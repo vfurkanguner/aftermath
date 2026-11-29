@@ -1,5 +1,6 @@
 import { DEFAULT_PERMISSION_MODE, type DockPanelParams } from "@aftermath/contracts";
 import { useState } from "react";
+import { ThreadEmpty } from "./thread-empty";
 import {
   Conversation,
   ConversationContent,
@@ -87,6 +88,9 @@ export function ChatArea({
         // A thread opened with its history already in hand (a kept view) starts at the bottom at
         // once: a smooth start would animate through every turn above it.
         <Conversation className="w-full min-h-0 flex-1" initial="instant">
+          {/* First in DOM order, so a forward Tab reaches the rail before any turn's controls (P10-R18);
+              it is absolutely positioned, so its place on screen is unchanged. */}
+          <TurnRail threadId={threadId} visible={visible} />
           <ConversationContent
             scrollClassName={TURN_SCROLL_CLASS}
             className="mx-auto w-full max-w-[768px] gap-8 px-6 @max-[480px]/panel:px-3"
@@ -95,9 +99,9 @@ export function ChatArea({
               threadId={threadId}
               agentLabel={agents.find((a) => a.id === agentId)?.label ?? "The agent"}
               visible={visible}
+              empty={<ThreadEmpty branch={thread?.worktree?.branch ?? null} />}
             />
           </ConversationContent>
-          <TurnRail threadId={threadId} visible={visible} />
           <ConversationScrollButton />
         </Conversation>
       )}
