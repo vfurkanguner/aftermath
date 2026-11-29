@@ -36,7 +36,7 @@ import { useThread } from "@/data/use-thread";
 import { requestReveal } from "../reveal";
 import { getActiveTurn, subscribeActiveTurn } from "./active-turn";
 import { TURN_RAIL_HIT_PX, TURN_RAIL_MIN_TURNS, TURN_RAIL_OVERSCAN, TURN_RAIL_PITCH_PX } from "./constants";
-import { countObserver, countSubscription, recordMountMs } from "./diagnostics";
+import { countNavRender, countObserver, countSubscription, recordMountMs } from "./diagnostics";
 import { PreviewCard, type PreviewHandle } from "./preview-card";
 import { promptWords } from "./preview-text";
 import { RailTick } from "./rail-tick";
@@ -121,6 +121,7 @@ function RailBody({ threadId, scrollRef }: { threadId: string; scrollRef: Scroll
 
 function RailNav({ threadId, turns, scrollRef }: { threadId: string; turns: TurnView[]; scrollRef: ScrollerRef }) {
   const renderStart = useRef(performance.now());
+  countNavRender();
   const marks = useThreadBookmarks(threadId);
   const navRef = useRef<HTMLElement>(null);
   const previewRef = useRef<PreviewHandle>(null);

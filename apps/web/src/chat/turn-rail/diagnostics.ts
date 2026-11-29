@@ -6,7 +6,7 @@
 /** Mount timings kept; older ones are dropped. */
 const MOUNT_SAMPLES_MAX = 256;
 
-const counters = { subscriptions: 0, observers: 0, tickRenders: 0, tickMounts: 0 };
+const counters = { subscriptions: 0, observers: 0, tickRenders: 0, tickMounts: 0, navRenders: 0 };
 const mountSamples: number[] = [];
 
 export const countSubscription = (delta: 1 | -1): void => {
@@ -23,6 +23,10 @@ export const countTickRender = (): void => {
 
 export const countTickMount = (): void => {
   counters.tickMounts += 1;
+};
+
+export const countNavRender = (): void => {
+  counters.navRenders += 1;
 };
 
 export const recordMountMs = (ms: number): void => {
@@ -42,6 +46,8 @@ export interface TurnRailDiagnostics {
   tickRenders: number;
   /** Tick mounts since start: a tick entering the rail's view (P10-R23) mounts once. */
   tickMounts: number;
+  /** Renders of the rail's nav since start (review R1-M2: the log's scroll state must cause none). */
+  navRenders: number;
   /** Rail first render → its layout effect, over the kept samples; `lastMs` is the newest. */
   mountMs: { count: number; p50Ms: number; p95Ms: number; maxMs: number; lastMs: number };
 }
@@ -53,6 +59,7 @@ export const turnRailDiagnostics = (): TurnRailDiagnostics => {
     observers: counters.observers,
     tickRenders: counters.tickRenders,
     tickMounts: counters.tickMounts,
+    navRenders: counters.navRenders,
     mountMs: {
       count: sorted.length,
       p50Ms: percentile(sorted, 50),

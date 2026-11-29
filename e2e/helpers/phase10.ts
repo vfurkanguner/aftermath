@@ -536,7 +536,7 @@ export type P10RendererCounters = {
   spotlight: { inflight: number; subscriptions: number };
   markdown: { mermaidRenders: number; mermaidRendersWhileStreaming: number };
   /** T11's counters; `mountMs` is a `Timing` or the last sample, whichever T11 exposes. */
-  turnRail: { subscriptions: number; observers: number; tickRenders: number; tickMounts: number; mountMs: Timing | number | null };
+  turnRail: { subscriptions: number; observers: number; tickRenders: number; tickMounts: number; navRenders: number; mountMs: Timing | number | null };
 };
 
 /**
@@ -550,7 +550,7 @@ export function p10RendererDiag(page: Page): Promise<P10RendererCounters> {
     const d = probe() as {
       spotlight?: { inflight?: number; subscriptions?: number };
       markdown?: { mermaidRenders?: number; mermaidRendersWhileStreaming?: number };
-      turnRail?: { subscriptions?: number; observers?: number; tickRenders?: number; tickMounts?: number; mountMs?: unknown };
+      turnRail?: { subscriptions?: number; observers?: number; tickRenders?: number; tickMounts?: number; navRenders?: number; mountMs?: unknown };
     };
     const mount = d.turnRail?.mountMs;
     return {
@@ -561,6 +561,7 @@ export function p10RendererDiag(page: Page): Promise<P10RendererCounters> {
         observers: d.turnRail?.observers ?? -1,
         tickRenders: d.turnRail?.tickRenders ?? -1,
         tickMounts: d.turnRail?.tickMounts ?? -1,
+        navRenders: d.turnRail?.navRenders ?? -1,
         mountMs: typeof mount === "number" || (typeof mount === "object" && mount !== null) ? (mount as Timing | number) : null,
       },
     };

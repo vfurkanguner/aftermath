@@ -153,7 +153,7 @@ import {
   spotlightOpen,
   typeQuery,
 } from "./helpers/spotlight";
-import { activeIndex, hoverTick, leaveRail, openPreview, rail, railTurnCount, scrollRailTo, startWindowProbe, stopWindowProbe, TICK_POINT, tickFacts, tickOf, ticks } from "./helpers/turn-rail";
+import { activeIndex, hoverTick, leaveRail, openPreview, rail, railCounters, railTurnCount, scrollRailTo, startWindowProbe, stopWindowProbe, TICK_POINT, tickFacts, tickOf, ticks } from "./helpers/turn-rail";
 
 const { screenshot, evidence, record, writeReport, artifactDir } = p10;
 const tr = newTracker();
@@ -165,6 +165,8 @@ const SETTLE_MS = 400;
 const BACKWARD_TAB_LIMIT = 200;
 /** A window short enough that a 60-turn rail overflows (review M4: the sweep and the resize path). */
 const RAIL_SHORT_WINDOW_PX = 600;
+/** A scroll up from the bottom past stick-to-bottom's 70 px near-bottom threshold, inside the last reply (review R1-M2). */
+const NEAR_BOTTOM_FLIP_PX = 200;
 /** The hostile corpus streams in well under a second; 15 s means KaTeX or mermaid hung. */
 const HOSTILE_TURN_MAX_MS = 15_000;
 /** The benign control fences in `adversarial.md` (each labelled "amcontrol"), which must render. */
@@ -1377,6 +1379,20 @@ test("turn-rail-ticks", async () => {
   await expect(ticks(otherPanel)).toHaveCount(10, { timeout: UI_MS });
   await scrollChatToBottom(otherPanel);
   await expect.poll(() => activeIndex(otherPanel), { timeout: UI_MS }).toBe(9);
+  // Review R1-M2: the log's own scroll state (stick-to-bottom's near-bottom flag, which flips as the
+  // view leaves and returns to the bottom) re-renders neither the rail nor the turn list. A short
+  // scroll up and back inside the last reply: the rail's nav renders 0 times.
+  await sleep(SETTLE_MS);
+  const navBefore = (await railCounters(e.page)).navRenders;
+  await otherPanel.locator('[role="log"]').evaluate((log, px) => {
+    const scroller = log.firstElementChild as HTMLElement;
+    scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight - px;
+  }, NEAR_BOTTOM_FLIP_PX);
+  await sleep(SETTLE_MS);
+  await scrollChatToBottom(otherPanel);
+  await sleep(SETTLE_MS);
+  const navRendersOnFlip = (await railCounters(e.page)).navRenders - navBefore;
+  expect(navRendersOnFlip, "the log's near-bottom flips re-rendered the rail").toBe(0);
   // The column keeps its width with the rail shown (vs the 1-turn thread, which has no rail).
   const withRail = (await otherPanel.getByTestId("chat-column").boundingBox())!.width;
   const singlePanel = await openById(e.page, single.threadId);

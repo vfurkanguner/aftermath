@@ -1,5 +1,5 @@
 import { DEFAULT_PERMISSION_MODE, type DockPanelParams } from "@aftermath/contracts";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { useStickToBottom } from "use-stick-to-bottom";
 import { ThreadEmpty } from "./thread-empty";
 import {
@@ -135,16 +135,26 @@ export function ChatArea({
  */
 function ThreadConversation({ threadId, visible, agentLabel, empty }: { threadId: string; visible: boolean; agentLabel: string; empty: ReactNode }) {
   const stick = useStickToBottom({ initial: "instant", resize: "smooth" });
+  // The instance's state lives here, and its near-bottom flag is not in the log's context: each
+  // flip re-renders this component. The rail and the list are memoised elements, so a flip reaches
+  // neither (review R1-M2); state they need comes through their own props or the log's context.
+  const rail = useMemo(() => <TurnRail threadId={threadId} visible={visible} scrollRef={stick.scrollRef} />, [threadId, visible, stick.scrollRef]);
+  const content = useMemo(
+    () => (
+      <ConversationContent
+        scrollClassName={TURN_SCROLL_CLASS}
+        className="mx-auto w-full max-w-[768px] gap-8 px-6 @max-[480px]/panel:px-3"
+      >
+        <TurnList threadId={threadId} agentLabel={agentLabel} visible={visible} empty={empty} />
+      </ConversationContent>
+    ),
+    [threadId, agentLabel, visible, empty],
+  );
   return (
     <div className="relative flex w-full min-h-0 flex-1 flex-col">
-      <TurnRail threadId={threadId} visible={visible} scrollRef={stick.scrollRef} />
+      {rail}
       <Conversation instance={stick} className="w-full min-h-0 flex-1">
-        <ConversationContent
-          scrollClassName={TURN_SCROLL_CLASS}
-          className="mx-auto w-full max-w-[768px] gap-8 px-6 @max-[480px]/panel:px-3"
-        >
-          <TurnList threadId={threadId} agentLabel={agentLabel} visible={visible} empty={empty} />
-        </ConversationContent>
+        {content}
         <ConversationScrollButton />
       </Conversation>
     </div>
