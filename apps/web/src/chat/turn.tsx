@@ -134,7 +134,10 @@ function RetryButton({ threadId, turn }: { threadId: string; turn: TurnView }) {
 
 function TurnError({ threadId, turn, retryable }: { threadId: string; turn: TurnView; retryable: boolean }) {
   const reason = turn.failureReason;
+  // Retry sits after `turn-error`, never inside it: that element's text is the failure copy
+  // (phase 2's turn-failed and turn-without-result assert it exactly).
   return (
+    <>
     <div data-testid="turn-error" data-reason={reason ?? undefined} className="text-danger">
       {reason === "account-login-required" ? (
         <LoginRequired threadId={threadId} accountId={turn.failureAccountId} />
@@ -150,12 +153,13 @@ function TurnError({ threadId, turn, retryable }: { threadId: string; turn: Turn
       ) : (
         (turn.error ?? FAILED_COPY)
       )}
-      {retryable ? (
-        <div>
-          <RetryButton threadId={threadId} turn={turn} />
-        </div>
-      ) : null}
     </div>
+    {retryable ? (
+      <div>
+        <RetryButton threadId={threadId} turn={turn} />
+      </div>
+    ) : null}
+    </>
   );
 }
 
