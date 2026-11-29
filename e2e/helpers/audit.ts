@@ -65,19 +65,10 @@ export type AuditScreen = {
 const threadRow = (page: Page, threadId: string): Locator => page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`);
 const panelOfThread = (page: Page, threadId: string): Locator => page.locator(`[data-testid="chat-panel"][data-thread-id="${threadId}"]`);
 
-/**
- * Escape a few times: closes Spotlight, menus, dialogs and previews left by the previous screen.
- * Then waits until every Radix dialog has unmounted and one macrotask ran (Radix gives focus back
- * and lifts its aria-hidden in a timeout started on unmount): a menu opened before that portals
- * to <body> outside every landmark (overlay-root.ts sees a dialog still open), which is not the
- * screen a user gets a moment later (flaky axe region on new-chat-menu, right after Spotlight).
- * A dialog that survives three Escapes is left for the next screen's findings to show.
- */
+/** Escape a few times: closes Spotlight, menus, dialogs and previews left by the previous screen. */
 export async function resetScreen(page: Page): Promise<void> {
   for (let i = 0; i < 3; i++) await page.keyboard.press("Escape");
   await page.mouse.move(2, 2);
-  await expect(page.locator('[role="dialog"][data-state]')).toHaveCount(0, { timeout: UI_MS }).catch(() => undefined);
-  await page.evaluate(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
 }
 
 /** Opens a thread by id from the sidebar and waits for its composer. */
