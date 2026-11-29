@@ -61,9 +61,19 @@ const readFlag = (key: string, fallback: boolean): boolean => {
   return fallback;
 };
 
+/**
+ * The stored width at load: a missing, empty or non-numeric value is the default; anything else is
+ * kept above the minimum. The upper bound is NOT applied here: the window may be smaller right now
+ * (restored bounds, a pre-resize moment) than when the width was chosen, so the column clamps what
+ * it shows against the window at render time and the stored value survives.
+ */
 const readWidth = (): number => {
-  const raw = Number(readStored(KEY_RIGHT_WIDTH));
-  return readStored(KEY_RIGHT_WIDTH) === null ? RIGHT_WIDTH_DEFAULT_PX : clampRightWidth(raw);
+  const raw = readStored(KEY_RIGHT_WIDTH);
+  if (raw === null || raw.trim() === "") return RIGHT_WIDTH_DEFAULT_PX;
+  const px = Number(raw);
+  return Number.isFinite(px)
+    ? Math.max(RIGHT_WIDTH_MIN_PX, Math.round(px))
+    : RIGHT_WIDTH_DEFAULT_PX;
 };
 
 let snapshot: SideLayout = {
