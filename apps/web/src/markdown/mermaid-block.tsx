@@ -182,9 +182,10 @@ const NO_LINE_NUMBERS = /\bnoLineNumbers\b/;
 /**
  * The live context with `isAnimating` pinned to false, kept as ONE object while nothing else in
  * it changes. A code block's body reads the Streamdown context (for Streamdown's sticky scroll,
- * which acts only with a max height, never set here), so the stream-end flip of `isAnimating`
- * used to re-render the whole highlighted body (2 000 lines of token spans for a giant fence).
- * Under this value the body does not re-render at all.
+ * which follows the newest line inside the max-height box, 400 px by default), so the stream-end
+ * flip of `isAnimating` used to re-render the whole highlighted body (2 000 lines of token spans
+ * for a giant fence). Under this value the body does not re-render at all, and the follow
+ * behaviour it would have given is restored by `useFollowNewestLine` instead (review R2-m1).
  */
 function usePinnedContext(live: StreamdownContextType): StreamdownContextType {
   const pinned = useRef<StreamdownContextType | null>(null);
@@ -198,6 +199,44 @@ function usePinnedContext(live: StreamdownContextType): StreamdownContextType {
   return pinned.current!;
 }
 
+const FOLLOW_BOTTOM_SLACK_PX = 8;
+const CODE_BODY_SELECTOR = '[data-streamdown="code-block-body"]';
+
+/**
+ * Streamdown's follow-to-newest-line for the code box, kept out of the memoised body: while the
+ * stream is live, each new `code` scrolls the box to its bottom, unless the user scrolled up
+ * inside it (a scroll that ends within a few px of the bottom follows again). A new stream
+ * starts following again. The scroll events are caught on the wrapper, so a body that replaces
+ * itself (plain to highlighted) keeps being tracked.
+ */
+function useFollowNewestLine(code: string, streaming: boolean) {
+  const wrapper = useRef<HTMLDivElement>(null);
+  const following = useRef(true);
+  const wasStreaming = useRef(false);
+  useEffect(() => {
+    const root = wrapper.current;
+    if (root === null) return;
+    const onScroll = (event: Event) => {
+      const body = event.target;
+      if (!(body instanceof HTMLElement) || !body.matches(CODE_BODY_SELECTOR)) return;
+      following.current = body.scrollHeight - body.scrollTop - body.clientHeight < FOLLOW_BOTTOM_SLACK_PX;
+    };
+    root.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    return () => root.removeEventListener("scroll", onScroll, { capture: true });
+  }, []);
+  useEffect(() => {
+    if (streaming && !wasStreaming.current) following.current = true;
+    wasStreaming.current = streaming;
+    if (!streaming) return;
+    const frame = requestAnimationFrame(() => {
+      const body = wrapper.current?.querySelector<HTMLElement>(CODE_BODY_SELECTOR);
+      if (body && following.current) body.scrollTo({ top: body.scrollHeight, behavior: "instant" });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [code, streaming]);
+  return wrapper;
+}
+
 /**
  * A fenced code block as Streamdown's own `code` component draws it (same DOM, same body, same
  * copy control), except that its body never depends on `isAnimating` (review m-3): the block
@@ -207,6 +246,7 @@ function usePinnedContext(live: StreamdownContextType): StreamdownContextType {
 function StableCodeBlock(props: CodeProps) {
   const live = useContext(StreamdownContext);
   const pinned = usePinnedContext(live);
+  const wrapper = useFollowNewestLine(codeText(props.children), live.isAnimating === true);
   const incomplete = useIsCodeFenceIncomplete();
   const { node, className, children, ...attrs } = props;
   const { "data-block": _block, ...rest } = attrs as typeof attrs & { "data-block"?: unknown };
@@ -241,7 +281,9 @@ function StableCodeBlock(props: CodeProps) {
   );
   return (
     <LiveStreamdownContext.Provider value={live}>
-      <StreamdownContext.Provider value={pinned}>{block}</StreamdownContext.Provider>
+      <div ref={wrapper} className="contents">
+        <StreamdownContext.Provider value={pinned}>{block}</StreamdownContext.Provider>
+      </div>
     </LiveStreamdownContext.Provider>
   );
 }

@@ -229,6 +229,8 @@ test("long-markdown-renders-exactly", async () => {
   });
 });
 
+const FOLLOW_REST_SLACK_PX = 8;
+
 test("giant-fence-streams-smoothly", { tag: PERF_TAG }, async () => {
   test.setTimeout(TEST_TIMEOUT_MS);
   const { page } = await appWithProject();
@@ -260,6 +262,19 @@ test("giant-fence-streams-smoothly", { tag: PERF_TAG }, async () => {
   );
   const frame: FrameReport = await stopFrameProbe(page, { since });
   await completedIn(panel);
+  // Review R2-m1: the 400 px code box followed the newest line while the fence streamed (it starts
+  // at scrollTop 0, so resting at its end proves the follow ran; Streamdown's own follow is off
+  // under the pinned context, the block's effect does it).
+  const box = await page.evaluate(() => {
+    const bodies = document.querySelectorAll<HTMLElement>('[data-streamdown="code-block-body"]');
+    const body = bodies[bodies.length - 1];
+    return body === undefined
+      ? null
+      : { top: body.scrollTop, gap: body.scrollHeight - body.scrollTop - body.clientHeight, scrollable: body.scrollHeight > body.clientHeight };
+  });
+  expect(box?.scrollable, "the giant fence overflows its code box").toBe(true);
+  expect(box?.top, "the code box followed the stream").toBeGreaterThan(0);
+  expect(box?.gap, "the code box rests at the newest line").toBeLessThan(FOLLOW_REST_SLACK_PX);
   await screenshot(page, "giant-fence-streams-smoothly", "done");
 
   const pre = assistantIn(panel).locator("pre");
