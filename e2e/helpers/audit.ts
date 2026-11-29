@@ -34,7 +34,7 @@ export type Severity = "major" | "minor";
 export type Finding = { id: string; rule: string; severity: Severity; screen: string; viewport: string; selector: string; detail: string; screenshot: string };
 
 /** The manual-finding vocabulary (`e2e/fixtures/audit/manual-findings.json`). */
-export const MANUAL_CHECKS = ["visible", "hasAccessibleName", "textEquals", "minSize", "noOverflow", "contrastAtLeast", "focusVisible"] as const;
+export const MANUAL_CHECKS = ["visible", "hasAccessibleName", "textEquals", "minSize", "noOverflow", "contrastAtLeast", "focusVisible", "noOverlap", "onTop", "tabsBefore"] as const;
 export type ManualCheck = (typeof MANUAL_CHECKS)[number];
 export type ManualFinding = { id: string; screen: string; viewport?: string; selector: string; check: ManualCheck; value?: unknown; note: string };
 
@@ -765,6 +765,43 @@ export async function checkManual(page: Page, entry: ManualFinding, screen: stri
       });
       return ratio >= Number(entry.value) ? null : fail(`contrast ${ratio.toFixed(2)}`);
     }
+    case "noOverlap": {
+      // T6 round 1: the target's box intersects no visible element matching `value` (a selector).
+      const others = String(entry.value);
+      const hits = await target.evaluate((el, sel) => {
+        const a = el.getBoundingClientRect();
+        let n = 0;
+        for (const o of Array.from(document.querySelectorAll(sel))) {
+          if (o === el || el.contains(o) || o.contains(el)) continue;
+          const b = o.getBoundingClientRect();
+          if (b.width === 0 || b.height === 0) continue;
+          if (a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom) n++;
+        }
+        return n;
+      }, others);
+      return hits === 0 ? null : fail(`covers ${hits} × ${others}`);
+    },
+    case "onTop": {
+      // T6 round 1: the element painted at the target's centre is the target or inside it.
+      const covered = await target.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        if (top === null || el === top || el.contains(top)) return null;
+        return (top.closest("[data-testid]")?.getAttribute("data-testid") ?? top.tagName.toLowerCase()).slice(0, 60);
+      });
+      return covered === null ? null : fail(`covered by ${covered}`);
+    },
+    case "tabsBefore": {
+      // T6 round 1 (m10): in the target's own chat panel, the target comes before the first element
+      // matching `value` in DOM order, the order a forward Tab follows (no positive tabindex here).
+      const order = await target.evaluate((el, sel) => {
+        const scope = el.closest('[data-testid="chat-panel"]') ?? document;
+        const other = scope.querySelector(sel);
+        if (other === null) return "missing";
+        return el.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING ? "before" : "after";
+      }, String(entry.value));
+      return order === "before" ? null : fail(order === "missing" ? `nothing matches ${String(entry.value)}` : `comes after ${String(entry.value)}`);
+    },
     case "focusVisible": {
       await target.focus();
       const visible = await target.evaluate((el) => {

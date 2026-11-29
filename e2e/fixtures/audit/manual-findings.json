@@ -40,5 +40,37 @@
     "selector": "[data-testid=\"thread-empty\"]",
     "check": "visible",
     "note": "A thread with no turns yet (the worktree chat) shows a blank conversation: it needs an empty state that says to type the first message (and names the worktree branch) (T7, chat/chat-area.tsx)"
+  },
+  {
+    "id": "m07-rail-preview-heading",
+    "screen": "chat-rail-preview",
+    "viewport": "default",
+    "selector": "[data-testid=\"turn-rail-preview-title\"]",
+    "check": "visible",
+    "note": "The rail preview runs the reply's heading straight into its body ('Reply 120 Reply 120. This seeded…'): the first heading must show on its own line, as turn-rail-preview-title above turn-rail-preview-text (T7, chat/turn-rail/preview-text.ts, preview-card.tsx)"
+  },
+  {
+    "id": "m08-toast-covers-cards",
+    "screen": "toast",
+    "selector": "[data-testid=\"start-toast\"]",
+    "check": "noOverlap",
+    "value": "[data-testid=\"board-card\"]",
+    "note": "The start toast sits fixed at the bottom centre of the window and covers board cards (their chips) under it: the toast host must place toasts where they cover no board card (T9, shell/toast-host.tsx: the host owns the position; the board has no say in it)"
+  },
+  {
+    "id": "m09-new-card-form-covered",
+    "screen": "new-card",
+    "selector": "[data-testid=\"card-account\"]",
+    "check": "onTop",
+    "note": "The new-card form opens over the column's first cards, but the cards paint over it: its account select is hidden under 'Spotlight zephyrcard checklist' (seen at compact). The form must be on top of the cards, or push them down (T8, board/new-card.tsx, board/board-column.tsx)"
+  },
+  {
+    "id": "m10-rail-forward-tab",
+    "screen": "chat-rail-preview",
+    "viewport": "default",
+    "selector": "[data-testid=\"turn-rail\"]",
+    "check": "tabsBefore",
+    "value": "[data-turn-key] button",
+    "note": "Ruling P10-R18: the rail follows the turns in the tab order, so a forward Tab walks every rendered turn's controls first, scrolling the conversation, and reaches the rail on a tick that is no longer the bottom one. The rail must precede the turns' controls in tab order (T7, chat/turn-rail/turn-rail.tsx, chat/chat-area.tsx; turn-rail-keyboard's forward path checks the behaviour)"
   }
 ]
