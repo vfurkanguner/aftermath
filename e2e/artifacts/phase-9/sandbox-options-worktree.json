@@ -38,7 +38,11 @@
     "<outside scratch>",
     "<outside scratch>",
     "<scratch>/data",
-    "<scratch>/data"
+    "<scratch>/data",
+    "<outside scratch>",
+    "<outside scratch>",
+    "<outside scratch>",
+    "<outside scratch>"
   ],
   "rootDenied": false
 }

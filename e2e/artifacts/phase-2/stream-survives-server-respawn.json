@@ -1,6 +1,6 @@
 {
-  "killedServerPid": 37009,
-  "respawnedServerPid": 37068,
+  "killedServerPid": 73788,
+  "respawnedServerPid": 73901,
   "interruptedText": "Interrupted — the app restarted",
   "firstAssistantText": "Working on it…Interrupted — the app restarted",
   "terminalsPerTurnAfterRecovery": [

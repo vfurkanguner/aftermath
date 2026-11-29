@@ -3,40 +3,40 @@
   "repoFiles": 2000,
   "cards": 204,
   "maxRunning": 4,
-  "runningAfterMs": 5117,
+  "runningAfterMs": 5119,
   "cardWorktrees": 4,
   "serverStats": {
-    "loopDelayMaxMs": 14.770175,
-    "loopDelayP99Ms": 12.206079
+    "loopDelayMaxMs": 15.720447,
+    "loopDelayP99Ms": 12.255231
   },
   "host": {
     "before": {
-      "at": "2026-11-29T10:46:49.195Z",
+      "at": "2026-11-29T16:30:26.759Z",
       "loadAvg": [
-        4.44,
-        4.56,
-        5.41
+        4.08,
+        4.34,
+        5.23
       ],
       "top": [
         {
-          "cpuPct": 118.3,
+          "cpuPct": 194.6,
           "owner": "other"
         },
         {
-          "cpuPct": 62.6,
+          "cpuPct": 47.6,
           "owner": "other"
         },
         {
-          "cpuPct": 48.2,
+          "cpuPct": 42,
           "owner": "ours"
         },
         {
-          "cpuPct": 39.2,
+          "cpuPct": 27.7,
           "owner": "other"
         },
         {
-          "cpuPct": 37.5,
-          "owner": "other"
+          "cpuPct": 10.6,
+          "owner": "ours"
         }
       ],
       "power": {
@@ -46,31 +46,31 @@
       }
     },
     "after": {
-      "at": "2026-11-29T10:46:56.614Z",
+      "at": "2026-11-29T16:30:33.875Z",
       "loadAvg": [
-        4.24,
-        4.52,
-        5.39
+        4.07,
+        4.33,
+        5.23
       ],
       "top": [
         {
-          "cpuPct": 80.8,
+          "cpuPct": 77,
           "owner": "other"
         },
         {
-          "cpuPct": 44.1,
+          "cpuPct": 47.1,
           "owner": "other"
         },
         {
-          "cpuPct": 40.3,
+          "cpuPct": 30,
           "owner": "other"
         },
         {
-          "cpuPct": 18.2,
+          "cpuPct": 16.8,
           "owner": "ours"
         },
         {
-          "cpuPct": 13.4,
+          "cpuPct": 10.1,
           "owner": "ours"
         }
       ],

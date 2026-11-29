@@ -4,11 +4,11 @@
     "videos": 2
   },
   "timings": {
-    "heldAtMs": 177,
-    "bannerShownMs": 178,
-    "releasedAtMs": 8183,
-    "bannerGoneMs": 8260,
-    "regrantedMs": 8266
+    "heldAtMs": 255,
+    "bannerShownMs": 258,
+    "releasedAtMs": 8262,
+    "bannerGoneMs": 8367,
+    "regrantedMs": 8374
   },
   "samples": {
     "samples": 13,

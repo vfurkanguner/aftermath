@@ -35,7 +35,7 @@
   "probeDiffersOnlyIn": [
     "EnableNodeCliInspectArguments"
   ],
-  "asarSha256": "bc278696c0387639eb8adacbb488ddeb526a5bc17bac3c58d330cb23ce089ab7",
+  "asarSha256": "d37b324f497479e1fb6a7ec46746e8174f382fd794a75e70a4dd2d81c1caed38",
   "probeAsar": {
     "sameFiles": 3801,
     "changed": [

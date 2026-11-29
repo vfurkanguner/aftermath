@@ -21,7 +21,7 @@
       "boardFrames": 0,
       "allFrames": 5,
       "rafCalls": 0,
-      "framesRan": 601,
+      "framesRan": 600,
       "rafPerSec": 0
     }
   ],
@@ -36,31 +36,31 @@
   },
   "host": {
     "before": {
-      "at": "2026-11-29T10:45:36.591Z",
+      "at": "2026-11-29T16:29:14.859Z",
       "loadAvg": [
-        4.24,
-        4.6,
-        5.51
+        4.53,
+        4.53,
+        5.38
       ],
       "top": [
         {
-          "cpuPct": 64.4,
+          "cpuPct": 110.4,
           "owner": "other"
         },
         {
-          "cpuPct": 41.1,
+          "cpuPct": 44,
           "owner": "other"
         },
         {
-          "cpuPct": 39,
+          "cpuPct": 30.4,
           "owner": "other"
         },
         {
-          "cpuPct": 10.7,
+          "cpuPct": 7,
           "owner": "other"
         },
         {
-          "cpuPct": 8,
+          "cpuPct": 2.9,
           "owner": "other"
         }
       ],
@@ -71,32 +71,32 @@
       }
     },
     "after": {
-      "at": "2026-11-29T10:45:51.804Z",
+      "at": "2026-11-29T16:29:29.985Z",
       "loadAvg": [
-        4.32,
-        4.58,
-        5.48
+        3.91,
+        4.39,
+        5.31
       ],
       "top": [
         {
-          "cpuPct": 80.8,
+          "cpuPct": 182,
           "owner": "other"
         },
         {
-          "cpuPct": 78.9,
+          "cpuPct": 44.6,
           "owner": "other"
         },
         {
-          "cpuPct": 39.3,
+          "cpuPct": 30.6,
           "owner": "other"
         },
         {
-          "cpuPct": 36.4,
-          "owner": "other"
-        },
-        {
-          "cpuPct": 8.9,
+          "cpuPct": 14.6,
           "owner": "ours"
+        },
+        {
+          "cpuPct": 7,
+          "owner": "other"
         }
       ],
       "power": {

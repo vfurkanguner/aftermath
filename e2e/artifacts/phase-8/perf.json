@@ -1,6 +1,6 @@
 {
   "minors-virtualize-switch-no-hitch": {
-    "recordedAt": "2026-11-29T10:56:07.376Z",
+    "recordedAt": "2026-11-29T16:30:42.534Z",
     "metrics": {
       "VIRTUALIZE_SWITCH_LONG_TASK_MAX_MS": {
         "value": 0,
@@ -41,7 +41,7 @@
     }
   },
   "minors-virtualize-switch-after-reshow": {
-    "recordedAt": "2026-11-29T10:56:17.797Z",
+    "recordedAt": "2026-11-29T16:30:52.832Z",
     "metrics": {
       "VIRTUALIZE_SWITCH_LONG_TASK_MAX_MS": {
         "value": 0,
@@ -82,10 +82,10 @@
     }
   },
   "bundle-layout": {
-    "recordedAt": "2026-11-29T10:57:57.376Z",
+    "recordedAt": "2026-11-29T16:30:53.743Z",
     "metrics": {
       "APP_SIZE_BYTES": {
-        "value": 692621312,
+        "value": 692690944,
         "budget": null,
         "ok": true,
         "hard": false,
@@ -95,10 +95,10 @@
     "measured": {}
   },
   "hard-kill-no-orphans": {
-    "recordedAt": "2026-11-29T10:58:13.166Z",
+    "recordedAt": "2026-11-29T16:30:55.205Z",
     "metrics": {
       "HARD_KILL_REAP_MS": {
-        "value": 120,
+        "value": 114,
         "budget": 5000,
         "ok": true,
         "hard": true
@@ -109,35 +109,35 @@
     }
   },
   "packaged-startup": {
-    "recordedAt": "2026-11-29T10:58:24.297Z",
+    "recordedAt": "2026-11-29T16:31:06.146Z",
     "metrics": {
       "PACKAGED_CONNECTED_MAX_MS": {
-        "value": 477.800048828125,
+        "value": 491,
         "budget": 1500,
         "ok": true,
         "hard": false
       },
       "PACKAGED_FCP_MAX_MS": {
-        "value": 485.199951171875,
+        "value": 505.699951171875,
         "budget": 900,
         "ok": true,
         "hard": false
       },
       "PACKAGED_COLD_CONNECTED_MAX_MS": {
-        "value": 482.7998046875,
+        "value": 487.099853515625,
         "budget": 3000,
         "ok": true,
         "hard": false
       },
       "PACKAGED_VS_PAYLOAD_CONNECTED_RATIO": {
-        "value": 0.973017007061458,
+        "value": 0.980920891226595,
         "budget": 1.5,
         "ok": true,
         "hard": false
       }
     },
     "measured": {
-      "payloadLaunchToConnectedMs": 491.050048828125
+      "payloadLaunchToConnectedMs": 500.550048828125
     }
   }
 }

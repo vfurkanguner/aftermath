@@ -4,8 +4,8 @@
   "tickActive": true,
   "stayed": true,
   "openProbe": {
-    "frames": 138,
-    "railFrames": 44,
+    "frames": 160,
+    "railFrames": 36,
     "maxMissing": 0,
     "missingFrames": 0,
     "firstFrameIndices": [
@@ -86,14 +86,14 @@
     ]
   },
   "jumpProbe": {
-    "frames": 179,
+    "frames": 166,
     "maxMissing": 0
   },
   "keyProbe": {
-    "frames": 1,
+    "frames": 0,
     "maxMissing": 0
   },
-  "mountedTicksAtBottom": 70,
+  "mountedTicksAtBottom": 71,
   "homeEndReached": true,
   "focusSurvivedRailScroll": true,
   "previewTickKept": true

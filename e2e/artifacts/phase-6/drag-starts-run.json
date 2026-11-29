@@ -13,7 +13,7 @@
     "in_progress:running",
     "review:"
   ],
-  "toastMs": 304,
+  "toastMs": 305,
   "stat": "+1 −0",
   "reviewBase": "Changes vs main @<sha7>",
   "indicatorShownBeforeDrop": true,

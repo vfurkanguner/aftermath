@@ -2,7 +2,7 @@
   {
     "test": "notify-without-frames",
     "status": "passed",
-    "durationMs": 17601,
+    "durationMs": 17516,
     "screenshots": [
       "artifacts/phase-4b/notify-without-frames--streaming-without-frames.png",
       "artifacts/phase-4b/notify-without-frames--completed-without-frames.png"
@@ -14,7 +14,7 @@
   {
     "test": "hidden-panel-releases-and-resumes",
     "status": "passed",
-    "durationMs": 17797,
+    "durationMs": 18309,
     "screenshots": [
       "artifacts/phase-4b/hidden-panel-releases-and-resumes--a-streaming.png",
       "artifacts/phase-4b/hidden-panel-releases-and-resumes--a-released.png",
@@ -27,7 +27,7 @@
   {
     "test": "idle-views-evicted",
     "status": "passed",
-    "durationMs": 2986,
+    "durationMs": 5050,
     "screenshots": [
       "artifacts/phase-4b/idle-views-evicted--all-closed.png",
       "artifacts/phase-4b/idle-views-evicted--first-reopened.png"
@@ -39,7 +39,7 @@
   {
     "test": "released-approval-resumes-settled",
     "status": "passed",
-    "durationMs": 13293,
+    "durationMs": 13444,
     "screenshots": [
       "artifacts/phase-4b/released-approval-resumes-settled--card-pending.png",
       "artifacts/phase-4b/released-approval-resumes-settled--shown-denied.png"
@@ -51,7 +51,7 @@
   {
     "test": "approval-follows-its-tool-call",
     "status": "passed",
-    "durationMs": 1277,
+    "durationMs": 1915,
     "screenshots": [
       "artifacts/phase-4b/approval-follows-its-tool-call--card-pending.png",
       "artifacts/phase-4b/approval-follows-its-tool-call--approved.png"
@@ -63,7 +63,7 @@
   {
     "test": "view-caches-capped-by-bytes",
     "status": "passed",
-    "durationMs": 8309,
+    "durationMs": 9542,
     "screenshots": [
       "artifacts/phase-4b/view-caches-capped-by-bytes--all-closed.png",
       "artifacts/phase-4b/view-caches-capped-by-bytes--dropped-tab-reshown.png",
@@ -76,7 +76,7 @@
   {
     "test": "query-plans-use-indexes",
     "status": "passed",
-    "durationMs": 3003,
+    "durationMs": 6720,
     "screenshots": [
       "artifacts/phase-4b/query-plans-use-indexes--connected.png"
     ],
@@ -87,7 +87,7 @@
   {
     "test": "upgrade-path-builds-index",
     "status": "passed",
-    "durationMs": 4809,
+    "durationMs": 4923,
     "screenshots": [],
     "evidence": [
       "artifacts/phase-4b/upgrade-path-builds-index.json"
@@ -96,7 +96,7 @@
   {
     "test": "pragmas-applied",
     "status": "passed",
-    "durationMs": 30868,
+    "durationMs": 30731,
     "screenshots": [
       "artifacts/phase-4b/pragmas-applied--connected.png",
       "artifacts/phase-4b/pragmas-applied--wal-truncated.png"
@@ -108,7 +108,7 @@
   {
     "test": "boot-recovers-open-turn",
     "status": "passed",
-    "durationMs": 6777,
+    "durationMs": 6543,
     "screenshots": [
       "artifacts/phase-4b/boot-recovers-open-turn--interrupted-once.png"
     ],
@@ -119,7 +119,7 @@
   {
     "test": "long-thread-virtualizes",
     "status": "passed",
-    "durationMs": 12595,
+    "durationMs": 15286,
     "screenshots": [
       "artifacts/phase-4b/long-thread-virtualizes--bottom.png",
       "artifacts/phase-4b/long-thread-virtualizes--top.png",
@@ -132,7 +132,7 @@
   {
     "test": "scrolled-up-stays-put-while-streaming",
     "status": "passed",
-    "durationMs": 27810,
+    "durationMs": 29535,
     "screenshots": [
       "artifacts/phase-4b/scrolled-up-stays-put-while-streaming--scrolled-up.png",
       "artifacts/phase-4b/scrolled-up-stays-put-while-streaming--stayed-put.png",
@@ -146,7 +146,7 @@
   {
     "test": "short-thread-not-virtualized",
     "status": "passed",
-    "durationMs": 1478,
+    "durationMs": 1735,
     "screenshots": [
       "artifacts/phase-4b/short-thread-not-virtualized--opened.png"
     ],
@@ -157,7 +157,7 @@
   {
     "test": "scroll-kept-across-tab-switch",
     "status": "passed",
-    "durationMs": 5409,
+    "durationMs": 7740,
     "screenshots": [
       "artifacts/phase-4b/scroll-kept-across-tab-switch--middle.png",
       "artifacts/phase-4b/scroll-kept-across-tab-switch--other-tab.png",
@@ -170,7 +170,7 @@
   {
     "test": "long-markdown-renders-exactly",
     "status": "passed",
-    "durationMs": 17624,
+    "durationMs": 17769,
     "screenshots": [
       "artifacts/phase-4b/long-markdown-renders-exactly--streamed.png",
       "artifacts/phase-4b/long-markdown-renders-exactly--reopened.png"
@@ -182,7 +182,7 @@
   {
     "test": "giant-fence-streams-smoothly",
     "status": "passed",
-    "durationMs": 14438,
+    "durationMs": 14381,
     "screenshots": [
       "artifacts/phase-4b/giant-fence-streams-smoothly--done.png"
     ],
@@ -193,7 +193,7 @@
   {
     "test": "settled-turns-do-not-rerender",
     "status": "passed",
-    "durationMs": 20034,
+    "durationMs": 20417,
     "screenshots": [
       "artifacts/phase-4b/settled-turns-do-not-rerender--streaming.png",
       "artifacts/phase-4b/settled-turns-do-not-rerender--done.png"
@@ -205,7 +205,7 @@
   {
     "test": "coalesced-text-is-exact",
     "status": "passed",
-    "durationMs": 18246,
+    "durationMs": 18657,
     "screenshots": [
       "artifacts/phase-4b/coalesced-text-is-exact--live.png",
       "artifacts/phase-4b/coalesced-text-is-exact--replayed.png",
@@ -218,7 +218,7 @@
   {
     "test": "interleaved-parts-keep-order",
     "status": "passed",
-    "durationMs": 1086,
+    "durationMs": 1974,
     "screenshots": [
       "artifacts/phase-4b/interleaved-parts-keep-order--rendered.png"
     ],
@@ -229,7 +229,7 @@
   {
     "test": "interrupt-inside-window",
     "status": "passed",
-    "durationMs": 3027,
+    "durationMs": 3617,
     "screenshots": [
       "artifacts/phase-4b/interrupt-inside-window--interrupted.png",
       "artifacts/phase-4b/interrupt-inside-window--replayed.png"
@@ -241,7 +241,7 @@
   {
     "test": "stream-failure-keeps-text",
     "status": "passed",
-    "durationMs": 1035,
+    "durationMs": 1399,
     "screenshots": [
       "artifacts/phase-4b/stream-failure-keeps-text--failed.png",
       "artifacts/phase-4b/stream-failure-keeps-text--replayed.png"
@@ -253,7 +253,7 @@
   {
     "test": "hang-text-shows",
     "status": "passed",
-    "durationMs": 1010,
+    "durationMs": 979,
     "screenshots": [
       "artifacts/phase-4b/hang-text-shows--text-visible.png"
     ],
@@ -264,7 +264,7 @@
   {
     "test": "replay-is-compacted",
     "status": "passed",
-    "durationMs": 4116,
+    "durationMs": 6195,
     "screenshots": [
       "artifacts/phase-4b/replay-is-compacted--opened.png"
     ],
@@ -275,7 +275,7 @@
   {
     "test": "perf-idle",
     "status": "passed",
-    "durationMs": 40612,
+    "durationMs": 40417,
     "screenshots": [
       "artifacts/phase-4b/perf-idle--four-panels.png"
     ],
@@ -286,7 +286,7 @@
   {
     "test": "perf-startup",
     "status": "passed",
-    "durationMs": 8761,
+    "durationMs": 8637,
     "screenshots": [],
     "evidence": [
       "artifacts/phase-4b/perf-startup.json"
@@ -295,7 +295,7 @@
   {
     "test": "perf-four-streams",
     "status": "passed",
-    "durationMs": 109881,
+    "durationMs": 109945,
     "screenshots": [
       "artifacts/phase-4b/perf-four-streams--mid-stream.png",
       "artifacts/phase-4b/perf-four-streams--done.png"
@@ -307,7 +307,7 @@
   {
     "test": "perf-long-thread",
     "status": "passed",
-    "durationMs": 60564,
+    "durationMs": 60562,
     "screenshots": [
       "artifacts/phase-4b/perf-long-thread--throttled-open.png",
       "artifacts/phase-4b/perf-long-thread--top.png"
@@ -319,7 +319,7 @@
   {
     "test": "perf-soak",
     "status": "passed",
-    "durationMs": 202038,
+    "durationMs": 200341,
     "screenshots": [
       "artifacts/phase-4b/perf-soak--long-day-reshown.png",
       "artifacts/phase-4b/perf-soak--end.png"
@@ -331,7 +331,7 @@
   {
     "test": "perf-respawn-under-load",
     "status": "passed",
-    "durationMs": 39903,
+    "durationMs": 39700,
     "screenshots": [
       "artifacts/phase-4b/perf-respawn-under-load--streaming.png",
       "artifacts/phase-4b/perf-respawn-under-load--recovered.png",
@@ -344,7 +344,7 @@
   {
     "test": "respawn-inside-window",
     "status": "passed",
-    "durationMs": 6799,
+    "durationMs": 8369,
     "screenshots": [
       "artifacts/phase-4b/respawn-inside-window--reconnected.png",
       "artifacts/phase-4b/respawn-inside-window--relaunched.png"
@@ -356,7 +356,7 @@
   {
     "test": "stall-and-catch-up",
     "status": "passed",
-    "durationMs": 17698,
+    "durationMs": 18170,
     "screenshots": [
       "artifacts/phase-4b/stall-and-catch-up--resumed.png",
       "artifacts/phase-4b/stall-and-catch-up--done.png"

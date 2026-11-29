@@ -1,9 +1,9 @@
 {
   "diff-perf-budget": {
-    "recordedAt": "2026-11-29T10:39:18.130Z",
+    "recordedAt": "2026-11-29T16:26:15.522Z",
     "metrics": {
       "firstPaintMs": {
-        "value": 475,
+        "value": 442,
         "budget": 1000,
         "ok": true,
         "hard": true,
@@ -31,14 +31,14 @@
         "unit": "bytes"
       },
       "serverLoopDelayMaxMs": {
-        "value": 12.763135,
+        "value": 12.640255,
         "budget": 50,
         "ok": true,
         "hard": true,
         "unit": "ms"
       },
       "rendererLongTaskMaxMs": {
-        "value": 72,
+        "value": 61,
         "budget": 200,
         "ok": true,
         "hard": true,
@@ -54,16 +54,16 @@
     },
     "measured": {
       "listedFiles": 302,
-      "listedMs": 147,
+      "listedMs": 140,
       "longTasks": 2,
-      "serverLoopDelayP99Ms": 12.165119
+      "serverLoopDelayP99Ms": 12.132351
     }
   },
   "terminal-flood-and-replay": {
-    "recordedAt": "2026-11-29T10:39:33.274Z",
+    "recordedAt": "2026-11-29T16:26:17.252Z",
     "metrics": {
       "serverLoopDelayMaxMs": {
-        "value": 12.058623,
+        "value": 12.492799,
         "budget": 50,
         "ok": true,
         "hard": true,
@@ -77,21 +77,21 @@
         "unit": "ms"
       },
       "rafIntervalP95Ms": {
-        "value": 10,
+        "value": 10.100000000000023,
         "budget": 50,
         "ok": true,
         "hard": true,
         "unit": "ms"
       },
       "serverHeapGrowthBytes": {
-        "value": 1173068,
+        "value": 5256776,
         "budget": 33554432,
         "ok": true,
         "hard": true,
         "unit": "bytes"
       },
       "replayBytes": {
-        "value": 262071,
+        "value": 262095,
         "budget": 262144,
         "ok": true,
         "hard": true,
@@ -99,16 +99,16 @@
       }
     },
     "measured": {
-      "floodMs": 470,
+      "floodMs": 472,
       "tabOpenMs": 12,
-      "frames": 56,
+      "frames": 55,
       "longTasks": 0,
-      "serverHeapBeforeBytes": 14668216,
-      "serverHeapAfterBytes": 15841284
+      "serverHeapBeforeBytes": 14659924,
+      "serverHeapAfterBytes": 19916700
     }
   },
   "terminal-open-close-50": {
-    "recordedAt": "2026-11-29T10:39:59.588Z",
+    "recordedAt": "2026-11-29T16:26:43.727Z",
     "metrics": {
       "terminalsAfter": {
         "value": 0,
@@ -146,14 +146,14 @@
         "unit": "count"
       },
       "heapUsedGrowthBytes": {
-        "value": 2332324,
+        "value": 2349328,
         "budget": 8388608,
         "ok": true,
         "hard": true,
         "unit": "bytes"
       },
       "serverHeapGrowthBytes": {
-        "value": 401036,
+        "value": 734004,
         "budget": 33554432,
         "ok": true,
         "hard": true,

@@ -5,87 +5,47 @@
     {
       "to": "review",
       "index": 0,
-      "confirmMs": 106.5
+      "confirmMs": 108.79999995231628
     },
     {
       "to": "todo",
-      "index": 0,
-      "confirmMs": 106.60000002384186
-    },
-    {
-      "to": "review",
-      "index": 0,
-      "confirmMs": 105.5
-    },
-    {
-      "to": "todo",
-      "index": 0,
-      "confirmMs": 106.59999990463257
-    },
-    {
-      "to": "review",
       "index": 0,
       "confirmMs": 105.70000004768372
     },
     {
-      "to": "todo",
-      "index": 0,
-      "confirmMs": 106.09999990463257
-    },
-    {
       "to": "review",
       "index": 0,
-      "confirmMs": 107.89999997615814
+      "confirmMs": 109.79999995231628
     },
     {
       "to": "todo",
-      "index": 0,
-      "confirmMs": 105.20000004768372
-    },
-    {
-      "to": "review",
       "index": 0,
       "confirmMs": 107.69999992847443
     },
     {
-      "to": "todo",
-      "index": 0,
-      "confirmMs": 106.29999995231628
-    },
-    {
       "to": "review",
       "index": 0,
-      "confirmMs": 106
+      "confirmMs": 106.30000007152557
     },
     {
       "to": "todo",
       "index": 0,
-      "confirmMs": 104.30000007152557
+      "confirmMs": 105
     },
     {
       "to": "review",
       "index": 0,
-      "confirmMs": 104.20000004768372
+      "confirmMs": 109.10000002384186
     },
     {
       "to": "todo",
       "index": 0,
-      "confirmMs": 105.79999995231628
+      "confirmMs": 104.5
     },
     {
       "to": "review",
       "index": 0,
-      "confirmMs": 106.80000007152557
-    },
-    {
-      "to": "todo",
-      "index": 0,
-      "confirmMs": 103.89999997615814
-    },
-    {
-      "to": "review",
-      "index": 0,
-      "confirmMs": 108
+      "confirmMs": 106.10000002384186
     },
     {
       "to": "todo",
@@ -95,20 +55,60 @@
     {
       "to": "review",
       "index": 0,
-      "confirmMs": 106.20000004768372
+      "confirmMs": 105.39999997615814
     },
     {
       "to": "todo",
       "index": 0,
-      "confirmMs": 106.60000002384186
+      "confirmMs": 107.30000007152557
+    },
+    {
+      "to": "review",
+      "index": 0,
+      "confirmMs": 104.80000007152557
+    },
+    {
+      "to": "todo",
+      "index": 0,
+      "confirmMs": 106.20000004768372
+    },
+    {
+      "to": "review",
+      "index": 0,
+      "confirmMs": 104.19999992847443
+    },
+    {
+      "to": "todo",
+      "index": 0,
+      "confirmMs": 106.79999995231628
+    },
+    {
+      "to": "review",
+      "index": 0,
+      "confirmMs": 109
+    },
+    {
+      "to": "todo",
+      "index": 0,
+      "confirmMs": 106.29999995231628
+    },
+    {
+      "to": "review",
+      "index": 0,
+      "confirmMs": 104.89999997615814
+    },
+    {
+      "to": "todo",
+      "index": 0,
+      "confirmMs": 104.70000004768372
     }
   ],
-  "dropConfirmP95Ms": 107.90499997735023,
+  "dropConfirmP95Ms": 109.13500002026558,
   "serverSnapshot": {
     "count": 42,
-    "p50Ms": 0.9134579999999914,
-    "p95Ms": 1.353291999999783,
-    "maxMs": 1.5598330000029819
+    "p50Ms": 0.888582999999926,
+    "p95Ms": 1.6421250000003056,
+    "maxMs": 1.972750000000815
   },
   "rebalance": {
     "movesToRebalance": 277,
@@ -122,7 +122,7 @@
     },
     "longTaskMaxMs": 0,
     "longTasks50": 0,
-    "mainBusyMs": 32.182000000000045
+    "mainBusyMs": 31.025999999999996
   },
   "conditions": {
     "windowMode": "hidden",
@@ -133,31 +133,31 @@
   },
   "host": {
     "before": {
-      "at": "2026-11-29T10:44:50.977Z",
+      "at": "2026-11-29T16:28:29.404Z",
       "loadAvg": [
-        4.43,
-        4.69,
-        5.59
+        5.1,
+        4.63,
+        5.46
       ],
       "top": [
         {
-          "cpuPct": 142.9,
+          "cpuPct": 135.1,
           "owner": "other"
         },
         {
-          "cpuPct": 38.8,
+          "cpuPct": 45.6,
           "owner": "other"
         },
         {
-          "cpuPct": 36.9,
-          "owner": "ours"
-        },
-        {
-          "cpuPct": 36.1,
+          "cpuPct": 30.5,
           "owner": "other"
         },
         {
-          "cpuPct": 29.3,
+          "cpuPct": 8.5,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 6.3,
           "owner": "ours"
         }
       ],
@@ -168,32 +168,32 @@
       }
     },
     "after": {
-      "at": "2026-11-29T10:45:27.440Z",
+      "at": "2026-11-29T16:29:05.862Z",
       "loadAvg": [
-        4.26,
-        4.61,
-        5.52
+        4.39,
+        4.5,
+        5.38
       ],
       "top": [
         {
-          "cpuPct": 94.6,
+          "cpuPct": 80.1,
           "owner": "other"
         },
         {
-          "cpuPct": 39.4,
+          "cpuPct": 44.8,
           "owner": "other"
         },
         {
-          "cpuPct": 27.7,
+          "cpuPct": 34,
           "owner": "other"
         },
         {
-          "cpuPct": 7.8,
-          "owner": "other"
+          "cpuPct": 15.3,
+          "owner": "ours"
         },
         {
-          "cpuPct": 7.7,
-          "owner": "other"
+          "cpuPct": 8.2,
+          "owner": "ours"
         }
       ],
       "power": {

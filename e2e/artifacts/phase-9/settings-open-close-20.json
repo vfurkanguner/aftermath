@@ -1,22 +1,22 @@
 {
   "opens": [
-    7.299999952316284,
-    16.700000047683716,
-    8.700000047683716,
-    10.899999976158142,
-    7.100000023841858
+    5.899999976158142,
+    6.5,
+    5,
+    9.399999976158142,
+    6.5
   ],
   "cycles": 20,
   "counters": {
     "before": {
       "jsEventListeners": 484,
       "nodes": 167,
-      "heapUsed": 9573168
+      "heapUsed": 9583732
     },
     "after": {
       "jsEventListeners": 484,
       "nodes": 167,
-      "heapUsed": 11128768
+      "heapUsed": 11146576
     }
   },
   "rendererDiag": {

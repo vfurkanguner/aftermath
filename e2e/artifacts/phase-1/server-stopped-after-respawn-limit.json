@@ -1,5 +1,5 @@
 {
-  "port": 52495,
+  "port": 65400,
   "serversKilled": 4,
   "distinctServerPids": 4,
   "respawnLogLines": [

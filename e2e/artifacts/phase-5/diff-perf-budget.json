@@ -1,15 +1,15 @@
 {
-  "firstPaintMs": 475,
+  "firstPaintMs": 442,
   "paneDomNodes": 4940,
   "mountedDiffHosts": 2,
   "patchBytesPeak": 13362,
-  "serverLoopDelayMaxMs": 12.763135,
-  "rendererLongTaskMaxMs": 72,
+  "serverLoopDelayMaxMs": 12.640255,
+  "rendererLongTaskMaxMs": 61,
   "nodesGrowthAfterClose": 231,
   "listedFiles": 302,
-  "listedMs": 147,
+  "listedMs": 140,
   "longTasks": 2,
-  "serverLoopDelayP99Ms": 12.165119,
+  "serverLoopDelayP99Ms": 12.132351,
   "nodesBefore": 372,
   "nodesAfter": 603
 }

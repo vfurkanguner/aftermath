@@ -2,7 +2,7 @@
   {
     "test": "review-type-rename-mode-bidi",
     "status": "passed",
-    "durationMs": 2106,
+    "durationMs": 1903,
     "screenshots": [
       "artifacts/phase-5/review-type-rename-mode-bidi--split.png",
       "artifacts/phase-5/review-type-rename-mode-bidi--unified.png"
@@ -14,7 +14,7 @@
   {
     "test": "review-visible-first-300",
     "status": "passed",
-    "durationMs": 5798,
+    "durationMs": 5716,
     "screenshots": [
       "artifacts/phase-5/review-visible-first-300--opened.png",
       "artifacts/phase-5/review-visible-first-300--scrolled-up.png"
@@ -26,7 +26,7 @@
   {
     "test": "review-hidden-tab-keeps-scroll",
     "status": "passed",
-    "durationMs": 4164,
+    "durationMs": 5552,
     "screenshots": [
       "artifacts/phase-5/review-hidden-tab-keeps-scroll--middle.png",
       "artifacts/phase-5/review-hidden-tab-keeps-scroll--other-tab.png",
@@ -39,7 +39,7 @@
   {
     "test": "review-column-keeps-turn-list",
     "status": "passed",
-    "durationMs": 15271,
+    "durationMs": 15512,
     "screenshots": [
       "artifacts/phase-5/review-column-keeps-turn-list--opened-mid-stream.png",
       "artifacts/phase-5/review-column-keeps-turn-list--stream-done.png",
@@ -53,7 +53,7 @@
   {
     "test": "turn-end-keeps-scroll",
     "status": "passed",
-    "durationMs": 9784,
+    "durationMs": 11438,
     "screenshots": [
       "artifacts/phase-5/turn-end-keeps-scroll--pinned-after-end.png",
       "artifacts/phase-5/turn-end-keeps-scroll--reader-after-end.png"
@@ -65,7 +65,7 @@
   {
     "test": "review-patch-cache-capped",
     "status": "passed",
-    "durationMs": 17733,
+    "durationMs": 20444,
     "screenshots": [
       "artifacts/phase-5/review-patch-cache-capped--at-end.png",
       "artifacts/phase-5/review-patch-cache-capped--back-at-top.png"
@@ -77,7 +77,7 @@
   {
     "test": "diff-stat-after-turn",
     "status": "passed",
-    "durationMs": 1991,
+    "durationMs": 2935,
     "screenshots": [
       "artifacts/phase-5/diff-stat-after-turn--stat.png",
       "artifacts/phase-5/diff-stat-after-turn--split.png",
@@ -91,7 +91,7 @@
   {
     "test": "diff-mixed-changes",
     "status": "passed",
-    "durationMs": 1693,
+    "durationMs": 2008,
     "screenshots": [
       "artifacts/phase-5/diff-mixed-changes--review.png"
     ],
@@ -102,7 +102,7 @@
   {
     "test": "diff-dirty-tree-index-untouched",
     "status": "passed",
-    "durationMs": 1287,
+    "durationMs": 2485,
     "screenshots": [
       "artifacts/phase-5/diff-dirty-tree-index-untouched--review.png"
     ],
@@ -113,7 +113,7 @@
   {
     "test": "diff-outside-ignored-nested",
     "status": "passed",
-    "durationMs": 1563,
+    "durationMs": 2199,
     "screenshots": [
       "artifacts/phase-5/diff-outside-ignored-nested--review.png"
     ],
@@ -124,7 +124,7 @@
   {
     "test": "diff-large-truncated",
     "status": "passed",
-    "durationMs": 2283,
+    "durationMs": 1625,
     "screenshots": [
       "artifacts/phase-5/diff-large-truncated--review.png",
       "artifacts/phase-5/diff-large-truncated--new-tab.png"
@@ -136,7 +136,7 @@
   {
     "test": "diff-refresh-cross-thread-and-manual",
     "status": "passed",
-    "durationMs": 8736,
+    "durationMs": 9320,
     "screenshots": [
       "artifacts/phase-5/diff-refresh-cross-thread-and-manual--cross-thread.png",
       "artifacts/phase-5/diff-refresh-cross-thread-and-manual--manual-refresh.png",
@@ -149,7 +149,7 @@
   {
     "test": "diff-no-git-and-missing",
     "status": "passed",
-    "durationMs": 3065,
+    "durationMs": 3285,
     "screenshots": [
       "artifacts/phase-5/diff-no-git-and-missing--no-git.png",
       "artifacts/phase-5/diff-no-git-and-missing--missing.png"
@@ -161,7 +161,7 @@
   {
     "test": "diff-unborn-head",
     "status": "passed",
-    "durationMs": 1044,
+    "durationMs": 1981,
     "screenshots": [
       "artifacts/phase-5/diff-unborn-head--review.png"
     ],
@@ -172,7 +172,7 @@
   {
     "test": "diff-lfs-filtered",
     "status": "passed",
-    "durationMs": 1012,
+    "durationMs": 1849,
     "screenshots": [
       "artifacts/phase-5/diff-lfs-filtered--review.png"
     ],
@@ -183,7 +183,7 @@
   {
     "test": "diff-unmerged",
     "status": "passed",
-    "durationMs": 1241,
+    "durationMs": 1910,
     "screenshots": [
       "artifacts/phase-5/diff-unmerged--review.png"
     ],
@@ -194,7 +194,7 @@
   {
     "test": "diff-omitted-files",
     "status": "passed",
-    "durationMs": 1532,
+    "durationMs": 2919,
     "screenshots": [
       "artifacts/phase-5/diff-omitted-files--omitted.png"
     ],
@@ -205,7 +205,7 @@
   {
     "test": "diff-perf-budget",
     "status": "passed",
-    "durationMs": 5079,
+    "durationMs": 5053,
     "screenshots": [
       "artifacts/phase-5/diff-perf-budget--opened.png",
       "artifacts/phase-5/diff-perf-budget--bottom.png",
@@ -218,7 +218,7 @@
   {
     "test": "diff-csp-and-workers",
     "status": "passed",
-    "durationMs": 1661,
+    "durationMs": 2834,
     "screenshots": [
       "artifacts/phase-5/diff-csp-and-workers--rendered.png"
     ],
@@ -229,7 +229,7 @@
   {
     "test": "diff-rpc-limits",
     "status": "passed",
-    "durationMs": 829,
+    "durationMs": 1309,
     "screenshots": [
       "artifacts/phase-5/diff-rpc-limits--app.png"
     ],
@@ -240,7 +240,7 @@
   {
     "test": "terminal-echo",
     "status": "passed",
-    "durationMs": 1651,
+    "durationMs": 2322,
     "screenshots": [
       "artifacts/phase-5/terminal-echo--opened.png",
       "artifacts/phase-5/terminal-echo--echoed.png"
@@ -252,7 +252,7 @@
   {
     "test": "terminal-resize",
     "status": "passed",
-    "durationMs": 1682,
+    "durationMs": 1941,
     "screenshots": [
       "artifacts/phase-5/terminal-resize--initial.png",
       "artifacts/phase-5/terminal-resize--split.png",
@@ -265,7 +265,7 @@
   {
     "test": "terminal-close-kills-pty",
     "status": "passed",
-    "durationMs": 1211,
+    "durationMs": 1718,
     "screenshots": [
       "artifacts/phase-5/terminal-close-kills-pty--job-running.png",
       "artifacts/phase-5/terminal-close-kills-pty--closed.png"
@@ -277,7 +277,7 @@
   {
     "test": "terminal-ctrl-w-and-j-in-terminal",
     "status": "passed",
-    "durationMs": 2876,
+    "durationMs": 3229,
     "screenshots": [
       "artifacts/phase-5/terminal-ctrl-w-and-j-in-terminal--two-tabs.png",
       "artifacts/phase-5/terminal-ctrl-w-and-j-in-terminal--closed-one.png",
@@ -290,7 +290,7 @@
   {
     "test": "terminal-quit-no-orphans",
     "status": "passed",
-    "durationMs": 1376,
+    "durationMs": 1771,
     "screenshots": [
       "artifacts/phase-5/terminal-quit-no-orphans--two-terminals.png"
     ],
@@ -301,7 +301,7 @@
   {
     "test": "terminal-survives-reload-and-move",
     "status": "passed",
-    "durationMs": 1566,
+    "durationMs": 2060,
     "screenshots": [
       "artifacts/phase-5/terminal-survives-reload-and-move--moved.png",
       "artifacts/phase-5/terminal-survives-reload-and-move--reloaded.png"
@@ -313,7 +313,7 @@
   {
     "test": "terminal-flood-and-replay",
     "status": "passed",
-    "durationMs": 1689,
+    "durationMs": 1649,
     "screenshots": [
       "artifacts/phase-5/terminal-flood-and-replay--tab-during-flood.png",
       "artifacts/phase-5/terminal-flood-and-replay--flood-done.png",
@@ -326,7 +326,7 @@
   {
     "test": "terminal-open-close-50",
     "status": "passed",
-    "durationMs": 26249,
+    "durationMs": 26418,
     "screenshots": [
       "artifacts/phase-5/terminal-open-close-50--first-cycle-done.png",
       "artifacts/phase-5/terminal-open-close-50--after-cycles.png"
@@ -338,7 +338,7 @@
   {
     "test": "terminal-server-respawn",
     "status": "passed",
-    "durationMs": 5154,
+    "durationMs": 5531,
     "screenshots": [
       "artifacts/phase-5/terminal-server-respawn--exited.png",
       "artifacts/phase-5/terminal-server-respawn--new-terminal.png"
@@ -350,7 +350,7 @@
   {
     "test": "terminal-server-sigkill-no-orphans",
     "status": "passed",
-    "durationMs": 3721,
+    "durationMs": 3837,
     "screenshots": [
       "artifacts/phase-5/terminal-server-sigkill-no-orphans--after-sigkill.png"
     ],
@@ -361,7 +361,7 @@
   {
     "test": "terminal-exit-command",
     "status": "passed",
-    "durationMs": 2092,
+    "durationMs": 2404,
     "screenshots": [
       "artifacts/phase-5/terminal-exit-command--exited.png"
     ],
@@ -370,7 +370,7 @@
   {
     "test": "terminal-exited-reattach-replays",
     "status": "passed",
-    "durationMs": 1212,
+    "durationMs": 4052,
     "screenshots": [
       "artifacts/phase-5/terminal-exited-reattach-replays--exited.png",
       "artifacts/phase-5/terminal-exited-reattach-replays--shown-again.png"
@@ -382,7 +382,7 @@
   {
     "test": "terminal-restart-drops-tab",
     "status": "passed",
-    "durationMs": 2963,
+    "durationMs": 3473,
     "screenshots": [
       "artifacts/phase-5/terminal-restart-drops-tab--before.png",
       "artifacts/phase-5/terminal-restart-drops-tab--after.png"
@@ -394,7 +394,7 @@
   {
     "test": "terminal-web-link",
     "status": "passed",
-    "durationMs": 2394,
+    "durationMs": 2600,
     "screenshots": [
       "artifacts/phase-5/terminal-web-link--clicked.png"
     ],
@@ -405,7 +405,7 @@
   {
     "test": "terminal-no-io-logged",
     "status": "passed",
-    "durationMs": 2039,
+    "durationMs": 2546,
     "screenshots": [
       "artifacts/phase-5/terminal-no-io-logged--echoed.png"
     ],
@@ -416,7 +416,7 @@
   {
     "test": "terminal-shell-fallback",
     "status": "passed",
-    "durationMs": 1187,
+    "durationMs": 1317,
     "screenshots": [
       "artifacts/phase-5/terminal-shell-fallback--zsh.png"
     ],
@@ -427,7 +427,7 @@
   {
     "test": "terminal-input-exactly-once",
     "status": "passed",
-    "durationMs": 2192,
+    "durationMs": 4629,
     "screenshots": [
       "artifacts/phase-5/terminal-input-exactly-once--applied-once.png"
     ],
@@ -438,7 +438,7 @@
   {
     "test": "terminal-paste-order-and-busy",
     "status": "passed",
-    "durationMs": 1670,
+    "durationMs": 2768,
     "screenshots": [
       "artifacts/phase-5/terminal-paste-order-and-busy--done.png"
     ],
@@ -449,7 +449,7 @@
   {
     "test": "terminal-hidden-window-flood-no-stall",
     "status": "passed",
-    "durationMs": 8649,
+    "durationMs": 9646,
     "screenshots": [
       "artifacts/phase-5/terminal-hidden-window-flood-no-stall--finished.png"
     ],

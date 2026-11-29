@@ -6,23 +6,23 @@
     "renderer": {
       "jsEventListeners": 343,
       "nodes": 175,
-      "heapUsed": 25512968
+      "heapUsed": 25611788
     },
-    "serverHeap": 10389420
+    "serverHeap": 10430616
   },
   "after": {
     "renderer": {
       "jsEventListeners": 343,
       "nodes": 175,
-      "heapUsed": 29263068
+      "heapUsed": 29302820
     },
-    "serverHeap": 10970660
+    "serverHeap": 11012344
   },
   "growth": {
     "listeners": 0,
     "nodes": 0,
-    "heapBytes": 3750100,
-    "serverHeapBytes": 581240
+    "heapBytes": 3691032,
+    "serverHeapBytes": 581728
   },
   "countersAfter": {
     "server": {
@@ -33,9 +33,9 @@
       "running": 0,
       "snapshot": {
         "count": 51,
-        "p50Ms": 0.6624169999995502,
-        "p95Ms": 1.2544170000001031,
-        "maxMs": 4.090667000000394
+        "p50Ms": 0.6460420000003069,
+        "p95Ms": 0.7777920000007725,
+        "maxMs": 1.5954579999997804
       }
     },
     "renderer": {
@@ -55,31 +55,31 @@
   },
   "host": {
     "before": {
-      "at": "2026-11-29T10:45:59.279Z",
+      "at": "2026-11-29T16:29:37.452Z",
       "loadAvg": [
-        4.3,
-        4.57,
-        5.47
+        3.84,
+        4.37,
+        5.3
       ],
       "top": [
         {
-          "cpuPct": 144,
+          "cpuPct": 101.4,
           "owner": "other"
         },
         {
-          "cpuPct": 38.1,
+          "cpuPct": 47.1,
           "owner": "other"
         },
         {
-          "cpuPct": 30.6,
+          "cpuPct": 31.3,
           "owner": "other"
         },
         {
-          "cpuPct": 8.4,
-          "owner": "other"
+          "cpuPct": 11.5,
+          "owner": "ours"
         },
         {
-          "cpuPct": 7.3,
+          "cpuPct": 7.5,
           "owner": "other"
         }
       ],
@@ -90,32 +90,32 @@
       }
     },
     "after": {
-      "at": "2026-11-29T10:46:07.782Z",
+      "at": "2026-11-29T16:29:45.807Z",
       "loadAvg": [
-        4.26,
-        4.56,
-        5.46
+        3.84,
+        4.35,
+        5.28
       ],
       "top": [
         {
-          "cpuPct": 62.2,
+          "cpuPct": 153.7,
           "owner": "other"
         },
         {
-          "cpuPct": 44.2,
+          "cpuPct": 45.9,
           "owner": "other"
         },
         {
-          "cpuPct": 41.1,
-          "owner": "other"
-        },
-        {
-          "cpuPct": 34,
+          "cpuPct": 33,
           "owner": "ours"
         },
         {
-          "cpuPct": 8,
+          "cpuPct": 28.3,
           "owner": "other"
+        },
+        {
+          "cpuPct": 9.1,
+          "owner": "ours"
         }
       ],
       "power": {

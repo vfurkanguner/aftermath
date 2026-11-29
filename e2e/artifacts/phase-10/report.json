@@ -2,7 +2,7 @@
   {
     "test": "ui-audit",
     "status": "passed",
-    "durationMs": 82984,
+    "durationMs": 96772,
     "screenshots": [],
     "evidence": [
       "artifacts/phase-10/ui-audit.json"
@@ -11,7 +11,7 @@
   {
     "test": "perf-spotlight-10k",
     "status": "passed",
-    "durationMs": 156990,
+    "durationMs": 156859,
     "screenshots": [
       "artifacts/phase-10/perf-spotlight-10k--results.png"
     ],
@@ -22,7 +22,7 @@
   {
     "test": "search-backfill-10k",
     "status": "passed",
-    "durationMs": 9292,
+    "durationMs": 9138,
     "screenshots": [],
     "evidence": [
       "artifacts/phase-10/search-backfill-10k.json"
@@ -40,7 +40,7 @@
   {
     "test": "spotlight-open-close-50",
     "status": "passed",
-    "durationMs": 14684,
+    "durationMs": 14756,
     "screenshots": [],
     "evidence": [
       "artifacts/phase-10/spotlight-open-close-50.json"
@@ -49,7 +49,7 @@
   {
     "test": "rich-thread-open-close-20",
     "status": "passed",
-    "durationMs": 19288,
+    "durationMs": 19282,
     "screenshots": [],
     "evidence": [
       "artifacts/phase-10/rich-thread-open-close-20.json"
@@ -58,7 +58,7 @@
   {
     "test": "perf-rich-thread",
     "status": "passed",
-    "durationMs": 5347,
+    "durationMs": 5418,
     "screenshots": [],
     "evidence": [
       "artifacts/phase-10/perf-rich-thread.json"
@@ -67,7 +67,7 @@
   {
     "test": "perf-rich-four-streams",
     "status": "passed",
-    "durationMs": 8735,
+    "durationMs": 8791,
     "screenshots": [],
     "evidence": [
       "artifacts/phase-10/perf-rich-four-streams.json"
@@ -76,7 +76,7 @@
   {
     "test": "motion-frames",
     "status": "passed",
-    "durationMs": 29197,
+    "durationMs": 29486,
     "screenshots": [],
     "evidence": [
       "artifacts/phase-10/motion-frames.json"
@@ -85,7 +85,7 @@
   {
     "test": "perf-turn-rail-500",
     "status": "passed",
-    "durationMs": 29197,
+    "durationMs": 28086,
     "screenshots": [],
     "evidence": [
       "artifacts/phase-10/perf-turn-rail-500.json"
@@ -94,7 +94,7 @@
   {
     "test": "turn-rail-open-close-20",
     "status": "passed",
-    "durationMs": 30720,
+    "durationMs": 32405,
     "screenshots": [],
     "evidence": [
       "artifacts/phase-10/turn-rail-open-close-20.json"
@@ -103,7 +103,7 @@
   {
     "test": "perf-mcp-share",
     "status": "passed",
-    "durationMs": 3833,
+    "durationMs": 3736,
     "screenshots": [],
     "evidence": [
       "artifacts/phase-10/perf-mcp-share.json"
@@ -112,7 +112,7 @@
   {
     "test": "perf-worktree-chat",
     "status": "passed",
-    "durationMs": 4615,
+    "durationMs": 4500,
     "screenshots": [
       "artifacts/phase-10/perf-worktree-chat--worktree-chat.png"
     ],
@@ -123,7 +123,7 @@
   {
     "test": "markdown-gfm-complete",
     "status": "passed",
-    "durationMs": 3642,
+    "durationMs": 4837,
     "screenshots": [
       "artifacts/phase-10/markdown-gfm-complete--rendered.png",
       "artifacts/phase-10/markdown-gfm-complete--wide-table.png",
@@ -136,7 +136,7 @@
   {
     "test": "markdown-alerts",
     "status": "passed",
-    "durationMs": 888,
+    "durationMs": 1526,
     "screenshots": [
       "artifacts/phase-10/markdown-alerts--alerts.png"
     ],
@@ -147,7 +147,7 @@
   {
     "test": "markdown-math",
     "status": "passed",
-    "durationMs": 1707,
+    "durationMs": 2191,
     "screenshots": [
       "artifacts/phase-10/markdown-math--math.png",
       "artifacts/phase-10/markdown-math--currency.png",
@@ -160,7 +160,7 @@
   {
     "test": "markdown-mermaid",
     "status": "passed",
-    "durationMs": 5220,
+    "durationMs": 5107,
     "screenshots": [
       "artifacts/phase-10/markdown-mermaid--pending-while-streaming.png",
       "artifacts/phase-10/markdown-mermaid--rendered.png",
@@ -173,7 +173,7 @@
   {
     "test": "markdown-adversarial",
     "status": "passed",
-    "durationMs": 2966,
+    "durationMs": 3348,
     "screenshots": [
       "artifacts/phase-10/markdown-adversarial--inert.png"
     ],
@@ -184,7 +184,7 @@
   {
     "test": "markdown-footnote-navigation",
     "status": "passed",
-    "durationMs": 2849,
+    "durationMs": 4198,
     "screenshots": [
       "artifacts/phase-10/markdown-footnote-navigation--footnote.png",
       "artifacts/phase-10/markdown-footnote-navigation--back-to-ref.png"
@@ -196,7 +196,7 @@
   {
     "test": "markdown-csp-clean",
     "status": "passed",
-    "durationMs": 6708,
+    "durationMs": 7551,
     "screenshots": [
       "artifacts/phase-10/markdown-csp-clean--all-corpora.png"
     ],
@@ -207,7 +207,7 @@
   {
     "test": "markdown-lazy-chunks",
     "status": "passed",
-    "durationMs": 2067,
+    "durationMs": 2021,
     "screenshots": [
       "artifacts/phase-10/markdown-lazy-chunks--plain-thread.png",
       "artifacts/phase-10/markdown-lazy-chunks--math-thread.png"
@@ -219,7 +219,7 @@
   {
     "test": "markdown-card-description",
     "status": "passed",
-    "durationMs": 1081,
+    "durationMs": 1118,
     "screenshots": [
       "artifacts/phase-10/markdown-card-description--drawer-preview.png"
     ],
@@ -230,7 +230,7 @@
   {
     "test": "search-threads-cards-messages",
     "status": "passed",
-    "durationMs": 3098,
+    "durationMs": 3253,
     "screenshots": [
       "artifacts/phase-10/search-threads-cards-messages--hit-0-thread.png",
       "artifacts/phase-10/search-threads-cards-messages--opened-0-thread.png",
@@ -250,7 +250,7 @@
   {
     "test": "search-index-scope",
     "status": "passed",
-    "durationMs": 1154,
+    "durationMs": 2135,
     "screenshots": [
       "artifacts/phase-10/search-index-scope--no-hit.png"
     ],
@@ -261,7 +261,7 @@
   {
     "test": "search-query-literal",
     "status": "passed",
-    "durationMs": 6103,
+    "durationMs": 6373,
     "screenshots": [
       "artifacts/phase-10/search-query-literal--odd-input.png"
     ],
@@ -272,7 +272,7 @@
   {
     "test": "search-diacritics-prefix",
     "status": "passed",
-    "durationMs": 831,
+    "durationMs": 1011,
     "screenshots": [
       "artifacts/phase-10/search-diacritics-prefix--dotless-i.png"
     ],
@@ -283,7 +283,7 @@
   {
     "test": "search-live-updates",
     "status": "passed",
-    "durationMs": 973,
+    "durationMs": 1751,
     "screenshots": [
       "artifacts/phase-10/search-live-updates--renamed.png"
     ],
@@ -294,7 +294,7 @@
   {
     "test": "search-backfill-upgrade",
     "status": "passed",
-    "durationMs": 7949,
+    "durationMs": 12018,
     "screenshots": [
       "artifacts/phase-10/search-backfill-upgrade--indexing.png",
       "artifacts/phase-10/search-backfill-upgrade--indexed.png"
@@ -306,7 +306,7 @@
   {
     "test": "search-files",
     "status": "passed",
-    "durationMs": 32191,
+    "durationMs": 32848,
     "screenshots": [
       "artifacts/phase-10/search-files--nested.png",
       "artifacts/phase-10/search-files--threshold-hint.png",
@@ -320,7 +320,7 @@
   {
     "test": "spotlight-keyboard",
     "status": "passed",
-    "durationMs": 2086,
+    "durationMs": 2974,
     "screenshots": [
       "artifacts/phase-10/spotlight-keyboard--from-composer.png",
       "artifacts/phase-10/spotlight-keyboard--from-terminal.png",
@@ -334,7 +334,7 @@
   {
     "test": "spotlight-commands",
     "status": "passed",
-    "durationMs": 3866,
+    "durationMs": 4745,
     "screenshots": [
       "artifacts/phase-10/spotlight-commands--commands.png",
       "artifacts/phase-10/spotlight-commands--ran-new-chat.png",
@@ -356,7 +356,7 @@
   {
     "test": "spotlight-stale-responses",
     "status": "passed",
-    "durationMs": 2704,
+    "durationMs": 2993,
     "screenshots": [
       "artifacts/phase-10/spotlight-stale-responses--latest-only.png"
     ],
@@ -367,7 +367,7 @@
   {
     "test": "spotlight-reveal-far-turn",
     "status": "passed",
-    "durationMs": 4322,
+    "durationMs": 6313,
     "screenshots": [
       "artifacts/phase-10/spotlight-reveal-far-turn--revealed.png"
     ],
@@ -378,7 +378,7 @@
   {
     "test": "spotlight-empty-and-scope",
     "status": "passed",
-    "durationMs": 1279,
+    "durationMs": 2559,
     "screenshots": [
       "artifacts/phase-10/spotlight-empty-and-scope--empty-query.png",
       "artifacts/phase-10/spotlight-empty-and-scope--this-project.png",
@@ -391,7 +391,7 @@
   {
     "test": "spotlight-deleted-card",
     "status": "passed",
-    "durationMs": 2368,
+    "durationMs": 3311,
     "screenshots": [
       "artifacts/phase-10/spotlight-deleted-card--card-hit.png",
       "artifacts/phase-10/spotlight-deleted-card--after-enter.png",
@@ -404,7 +404,7 @@
   {
     "test": "motion-tokens",
     "status": "passed",
-    "durationMs": 1182,
+    "durationMs": 1865,
     "screenshots": [
       "artifacts/phase-10/motion-tokens--normal.png",
       "artifacts/phase-10/motion-tokens--reduced.png"
@@ -416,7 +416,7 @@
   {
     "test": "motion-reduced",
     "status": "passed",
-    "durationMs": 3055,
+    "durationMs": 3015,
     "screenshots": [
       "artifacts/phase-10/motion-reduced--after-walk.png"
     ],
@@ -427,7 +427,7 @@
   {
     "test": "motion-idle",
     "status": "passed",
-    "durationMs": 10787,
+    "durationMs": 10660,
     "screenshots": [
       "artifacts/phase-10/motion-idle--idle.png"
     ],
@@ -438,7 +438,7 @@
   {
     "test": "motion-history-no-enter",
     "status": "passed",
-    "durationMs": 6122,
+    "durationMs": 6009,
     "screenshots": [
       "artifacts/phase-10/motion-history-no-enter--scrolled.png"
     ],
@@ -449,7 +449,7 @@
   {
     "test": "turn-rail-ticks",
     "status": "passed",
-    "durationMs": 3009,
+    "durationMs": 5642,
     "screenshots": [
       "artifacts/phase-10/turn-rail-ticks--bottom.png",
       "artifacts/phase-10/turn-rail-ticks--middle.png",
@@ -462,7 +462,7 @@
   {
     "test": "turn-rail-preview",
     "status": "passed",
-    "durationMs": 3364,
+    "durationMs": 4265,
     "screenshots": [
       "artifacts/phase-10/turn-rail-preview--link-preview.png",
       "artifacts/phase-10/turn-rail-preview--hostile-preview.png"
@@ -474,7 +474,7 @@
   {
     "test": "turn-rail-click-far-turn",
     "status": "passed",
-    "durationMs": 7492,
+    "durationMs": 10183,
     "screenshots": [
       "artifacts/phase-10/turn-rail-click-far-turn--revealed.png"
     ],
@@ -485,7 +485,7 @@
   {
     "test": "turn-rail-keyboard",
     "status": "passed",
-    "durationMs": 7328,
+    "durationMs": 8518,
     "screenshots": [
       "artifacts/phase-10/turn-rail-keyboard--focused-preview.png"
     ],
@@ -496,7 +496,7 @@
   {
     "test": "turn-rail-bookmarks",
     "status": "passed",
-    "durationMs": 5889,
+    "durationMs": 6789,
     "screenshots": [
       "artifacts/phase-10/turn-rail-bookmarks--bookmarked.png",
       "artifacts/phase-10/turn-rail-bookmarks--spotlight-bookmarks.png",
@@ -509,7 +509,7 @@
   {
     "test": "turn-rail-reduced-motion",
     "status": "passed",
-    "durationMs": 3292,
+    "durationMs": 3298,
     "screenshots": [
       "artifacts/phase-10/turn-rail-reduced-motion--instant.png"
     ],
@@ -520,7 +520,7 @@
   {
     "test": "mcp-share-non-default",
     "status": "passed",
-    "durationMs": 969,
+    "durationMs": 1139,
     "screenshots": [
       "artifacts/phase-10/mcp-share-non-default--settings.png"
     ],
@@ -542,7 +542,7 @@
   {
     "test": "mcp-share-parse-failure",
     "status": "passed",
-    "durationMs": 1591,
+    "durationMs": 1958,
     "screenshots": [
       "artifacts/phase-10/mcp-share-parse-failure--reason-0-missing.png",
       "artifacts/phase-10/mcp-share-parse-failure--reason-1-unreadable.png",
@@ -559,7 +559,7 @@
   {
     "test": "mcp-share-default-untouched",
     "status": "passed",
-    "durationMs": 1309,
+    "durationMs": 1313,
     "screenshots": [
       "artifacts/phase-10/mcp-share-default-untouched--settings-default-only.png"
     ],
@@ -570,7 +570,7 @@
   {
     "test": "mcp-share-no-leak",
     "status": "passed",
-    "durationMs": 2300,
+    "durationMs": 2354,
     "screenshots": [
       "artifacts/phase-10/mcp-share-no-leak--settings.png"
     ],
@@ -581,7 +581,7 @@
   {
     "test": "worktree-chat-create",
     "status": "passed",
-    "durationMs": 2492,
+    "durationMs": 2910,
     "screenshots": [
       "artifacts/phase-10/worktree-chat-create--draft.png",
       "artifacts/phase-10/worktree-chat-create--created.png",
@@ -594,7 +594,7 @@
   {
     "test": "worktree-chat-diff-review",
     "status": "passed",
-    "durationMs": 1743,
+    "durationMs": 1846,
     "screenshots": [
       "artifacts/phase-10/worktree-chat-diff-review--worktree-diff.png",
       "artifacts/phase-10/worktree-chat-diff-review--dirty-base.png"
@@ -606,7 +606,7 @@
   {
     "test": "worktree-chat-command",
     "status": "passed",
-    "durationMs": 2109,
+    "durationMs": 2842,
     "screenshots": [
       "artifacts/phase-10/worktree-chat-command--command-draft.png",
       "artifacts/phase-10/worktree-chat-command--not-git.png",
@@ -619,7 +619,7 @@
   {
     "test": "worktree-chat-toggle-never-stuck",
     "status": "passed",
-    "durationMs": 5741,
+    "durationMs": 6570,
     "screenshots": [
       "artifacts/phase-10/worktree-chat-toggle-never-stuck--turned-off-no-git.png",
       "artifacts/phase-10/worktree-chat-toggle-never-stuck--turned-off-git-file.png"
@@ -631,7 +631,7 @@
   {
     "test": "worktree-chat-fail-closed",
     "status": "passed",
-    "durationMs": 2019,
+    "durationMs": 2394,
     "screenshots": [
       "artifacts/phase-10/worktree-chat-fail-closed--toast.png"
     ],
@@ -642,7 +642,7 @@
   {
     "test": "worktree-chat-remove-dirty",
     "status": "passed",
-    "durationMs": 10071,
+    "durationMs": 11006,
     "screenshots": [
       "artifacts/phase-10/worktree-chat-remove-dirty--dirty-dialog.png",
       "artifacts/phase-10/worktree-chat-remove-dirty--recreated.png"
@@ -654,7 +654,7 @@
   {
     "test": "worktree-chat-not-orphan",
     "status": "passed",
-    "durationMs": 7584,
+    "durationMs": 8525,
     "screenshots": [
       "artifacts/phase-10/worktree-chat-not-orphan--board-orphans.png"
     ],
@@ -665,7 +665,7 @@
   {
     "test": "worktree-chat-root-unchanged",
     "status": "passed",
-    "durationMs": 2309,
+    "durationMs": 2335,
     "screenshots": [],
     "evidence": [
       "artifacts/phase-10/worktree-chat-root-unchanged.json"
@@ -674,12 +674,68 @@
   {
     "test": "worktree-chat-sandbox",
     "status": "passed",
-    "durationMs": 2733,
+    "durationMs": 4094,
     "screenshots": [
       "artifacts/phase-10/worktree-chat-sandbox--probed.png"
     ],
     "evidence": [
       "artifacts/phase-10/worktree-chat-sandbox.json"
+    ]
+  },
+  {
+    "test": "spotlight-reveal-dropped-on-close",
+    "status": "passed",
+    "durationMs": 8812,
+    "screenshots": [
+      "artifacts/phase-10/spotlight-reveal-dropped-on-close--reopened-no-reveal.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/spotlight-reveal-dropped-on-close.json"
+    ]
+  },
+  {
+    "test": "spotlight-not-over-modal",
+    "status": "passed",
+    "durationMs": 2135,
+    "screenshots": [
+      "artifacts/phase-10/spotlight-not-over-modal--confirm-only.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/spotlight-not-over-modal.json"
+    ]
+  },
+  {
+    "test": "spotlight-focus-fallback-tick",
+    "status": "passed",
+    "durationMs": 8096,
+    "screenshots": [
+      "artifacts/phase-10/spotlight-focus-fallback-tick--focus-restored.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/spotlight-focus-fallback-tick.json"
+    ]
+  },
+  {
+    "test": "spotlight-worktree-file-hits",
+    "status": "passed",
+    "durationMs": 2291,
+    "screenshots": [
+      "artifacts/phase-10/spotlight-worktree-file-hits--worktree-hits.png",
+      "artifacts/phase-10/spotlight-worktree-file-hits--root-hits.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/spotlight-worktree-file-hits.json"
+    ]
+  },
+  {
+    "test": "mcp-share-not-in-argv",
+    "status": "passed",
+    "durationMs": 7655,
+    "screenshots": [
+      "artifacts/phase-10/mcp-share-not-in-argv--argv-clean.png"
+    ],
+    "evidence": [
+      "artifacts/phase-10/mcp-share-not-in-argv.json"
     ]
   }
 ]
