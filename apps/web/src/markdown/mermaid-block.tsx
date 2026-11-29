@@ -156,7 +156,7 @@ function MermaidCode(props: CodeProps) {
   return (
     <div data-testid="md-mermaid" data-state="rendered" className="am-mermaid relative my-4">
       {/* mermaid's strict output, then filtered inert in mermaid-plugin.ts (no fetch, no link). */}
-      <div className="am-mermaid-svg" data-am-scroll="" tabIndex={0} role="region" aria-label="Diagram" dangerouslySetInnerHTML={{ __html: svg ?? "" }} />
+      <div className="am-mermaid-svg" data-am-scroll="" tabIndex={0} role="group" aria-label="Diagram" dangerouslySetInnerHTML={{ __html: svg ?? "" }} />
       <CopySource source={source} />
     </div>
   );

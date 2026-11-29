@@ -123,7 +123,7 @@ const focusableScrollers = (root: Element): void => {
     if (el.hasAttribute(SCROLLER_ATTR)) continue;
     el.setAttribute(SCROLLER_ATTR, "");
     el.tabIndex = 0;
-    el.setAttribute("role", "region");
+    el.setAttribute("role", "group");
     el.setAttribute("aria-label", SCROLLER_LABELS.find(([selector]) => el.matches(selector))?.[1] ?? "Content");
   }
 };

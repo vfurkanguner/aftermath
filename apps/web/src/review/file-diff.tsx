@@ -32,7 +32,7 @@ const SCROLLER_LABEL = "Diff code";
 const markCode = (code: HTMLElement): void => {
   if (code.tabIndex === 0) return;
   code.tabIndex = 0;
-  code.setAttribute("role", "region");
+  code.setAttribute("role", "group");
   code.setAttribute("aria-label", SCROLLER_LABEL);
 };
 
