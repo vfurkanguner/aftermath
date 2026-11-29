@@ -778,6 +778,8 @@ test("side-tabs-draft-closed-unsent", async () => {
 
   // A is open; a board becomes active, then a draft opens and closes unsent: the board is the
   // active panel again, and the column must still follow A (not fall to the empty state).
+  // Out of the column first: with A's terminal focused, cmd-T would open a column tab.
+  await threadPanelOf(e.page, a.id).getByTestId("composer-input").focus();
   await e.page.keyboard.press("Meta+KeyB");
   await expect(e.page.getByTestId("board-panel").first()).toBeVisible({ timeout: UI_MS });
   await e.page.keyboard.press("Meta+KeyT");

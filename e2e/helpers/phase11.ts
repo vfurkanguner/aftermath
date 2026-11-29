@@ -203,15 +203,22 @@ export async function installSocketHook(page: Page): Promise<void> {
     const w = window as unknown as {
       __e2eSockets: WebSocket[];
       __e2eOnSend: ((socket: WebSocket, data: string) => void) | null;
+      __e2eOnMessage: ((socket: WebSocket, data: string) => boolean) | null;
       WebSocket: typeof WebSocket;
     };
     w.__e2eSockets = [];
     w.__e2eOnSend = null;
+    w.__e2eOnMessage = null;
     const Native = window.WebSocket;
     class Hooked extends Native {
       constructor(url: string | URL, protocols?: string | string[]) {
         super(url, protocols);
         w.__e2eSockets.push(this);
+        // The first listener: `__e2eOnMessage` returning true swallows a frame before the app sees it.
+        this.addEventListener("message", (ev) => {
+          const hook = w.__e2eOnMessage;
+          if (hook !== null && typeof ev.data === "string" && hook(this, ev.data)) ev.stopImmediatePropagation();
+        });
       }
       override send(data: string | ArrayBufferLike | Blob | ArrayBufferView): void {
         super.send(data);
@@ -256,18 +263,38 @@ export const armSwitchOnOpen = (page: Page, title: string): Promise<void> =>
 export const DROP_CLOSE_CODE = 4001;
 
 /**
- * The next `OpenTerminal` the app sends is sent, then its socket is closed at once: the server
- * opens the PTY, but its answer never reaches the app (a closing socket delivers no messages).
- * One-shot.
+ * The next `OpenTerminal` the app sends reaches the server, which opens the PTY and answers; that
+ * answer is swallowed before the app sees it and the socket is closed: an open whose answer was
+ * lost to a socket drop. One-shot.
  */
 export const armDropOnOpen = (page: Page): Promise<void> =>
   page.evaluate(
     ([frame, code]) => {
-      const w = window as unknown as { __e2eOnSend: ((s: WebSocket, d: string) => void) | null };
-      w.__e2eOnSend = (socket, data) => {
+      type Hooks = {
+        __e2eOnSend: ((s: WebSocket, d: string) => void) | null;
+        __e2eOnMessage: ((s: WebSocket, d: string) => boolean) | null;
+      };
+      const w = window as unknown as Hooks;
+      const items = (data: string): Record<string, unknown>[] => {
+        try {
+          const parsed: unknown = JSON.parse(data);
+          return (Array.isArray(parsed) ? parsed : [parsed]) as Record<string, unknown>[];
+        } catch {
+          return [];
+        }
+      };
+      w.__e2eOnSend = (_socket, data) => {
         if (!data.includes(frame as string)) return;
+        const request = items(data).find((m) => m.tag === "OpenTerminal");
+        if (request === undefined) return;
         w.__e2eOnSend = null;
-        socket.close(code as number);
+        const id = String(request.id);
+        w.__e2eOnMessage = (socket, incoming) => {
+          if (!items(incoming).some((m) => m._tag === "Exit" && String(m.requestId) === id)) return false;
+          w.__e2eOnMessage = null;
+          socket.close(code as number);
+          return true;
+        };
       };
     },
     [OPEN_TERMINAL_FRAME, DROP_CLOSE_CODE] as const,
