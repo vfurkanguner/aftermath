@@ -86,8 +86,9 @@ export function SandboxControl({ threadId }: { threadId: string }) {
             <EllipsisIcon className="size-4" />
           </Button>
         </DropdownMenu.Trigger>
-        {/* Not portaled: the item stays inside this chat's panel, where its own tests look for it. */}
-        <DropdownMenu.Content align="end" sideOffset={4} className={MENU_CLASS}>
+        {/* Not portaled: the item stays inside this chat's panel, where its own tests look for it.
+            The data-slot gives it the menus' motion (styles.css), as `ui/dropdown-menu` does. */}
+        <DropdownMenu.Content data-slot="dropdown-menu-content" align="end" sideOffset={4} className={MENU_CLASS}>
           <DropdownMenu.Item
             data-testid="sandbox-toggle"
             className={ITEM_CLASS}
