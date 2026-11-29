@@ -6,7 +6,7 @@ import { expect, type Page } from "@playwright/test";
 import { rpcSession } from "./observe";
 import { SERVER_LOOP_MAX_MS, rendererDiagnostics, serverDiagnostics, type RendererDiagnostics, type ServerDiagnostics } from "./perf";
 import { machineLoad, type MachineLoad } from "./usage-perf";
-import { writeArtifactJson } from "./report";
+import { assertPerfTagged, readBudgetsFile, writeArtifactJson } from "./report";
 
 /*
  * Phase 6 perf and leak budgets (the plan's Global Constraints, the owner's own numbers).
@@ -18,7 +18,6 @@ import { writeArtifactJson } from "./report";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const PHASE = "phase-6";
-const BUDGETS_FILE = resolve(here, "../perf/budgets.json");
 const PERF_FILE = resolve(here, "../artifacts", PHASE, "perf.json");
 
 /** Seed size of every perf test: 200 cards, 40 per column. */
@@ -79,6 +78,7 @@ export type BoardPerfRow = {
 const readJson = (file: string): unknown => JSON.parse(readFileSync(file, "utf8"));
 
 function writeRow(row: BoardPerfRow): void {
+  assertPerfTagged("recordBoardPerf");
   mkdirSync(dirname(PERF_FILE), { recursive: true });
   const before = existsSync(PERF_FILE) ? (readJson(PERF_FILE) as BoardPerfRow[]) : [];
   const kept = before.filter((r) => !(r.test === row.test && r.metric === row.metric));
@@ -98,7 +98,7 @@ export function recordBoardPerf(
   budget: number,
   opts: { relativeTo?: string; factor?: number } = {},
 ): void {
-  const section = ((readJson(BUDGETS_FILE) as Record<string, unknown>)[PHASE] ?? {}) as Record<string, BudgetEntry>;
+  const section = (readBudgetsFile()[PHASE] ?? {}) as Record<string, BudgetEntry>;
   const entry = section[`${test}.${metric}`];
   expect(entry, `budgets.json "${PHASE}" has no ${test}.${metric}`).toBeDefined();
   if (entry!.relativeTo !== undefined) {

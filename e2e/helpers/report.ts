@@ -38,6 +38,43 @@ export type TestRecord = {
 /** The annotation type of a skip that waits on another phase's task. */
 export const PENDING_DEPENDENCY = "pending-dependency";
 
+/**
+ * The tag of a test that records or asserts a perf budget, or any timing or leak metric
+ * (`test("name", { tag: PERF_TAG }, fn)`). `vp run e2e` runs such tests in the serial perf lane
+ * (one worker, behind the load gate, after the parallel functional lane has exited); every other
+ * test runs in the parallel functional lane, where timings are noise.
+ */
+export const PERF_TAG = "@perf";
+/** `PERF_TAG` as Playwright's grep sees it (the title with its tags). */
+export const PERF_TAG_GREP = /@perf(?![\w-])/;
+const BUDGETS_FILE = resolve(here, "../perf/budgets.json");
+
+/**
+ * The lane guard: every perf helper (a budget read, a perf.json/comparison writer, a frame, long-
+ * task, heap, listener, CPU or process-load sampler) calls this first. Inside a test without the
+ * `@perf` tag it throws, so a perf test can never slip into the parallel lane and measure noise.
+ * Outside a test (global setup, a script) it does nothing.
+ */
+export function assertPerfTagged(helper: string): void {
+  let info: ReturnType<typeof playwrightTest.info>;
+  try {
+    info = playwrightTest.info();
+  } catch {
+    return;
+  }
+  if (!info.tags.includes(PERF_TAG)) {
+    throw new Error(
+      `"${info.title}" calls the perf helper ${helper} but is not tagged ${PERF_TAG}: give it { tag: "${PERF_TAG}" } so it runs in the serial perf lane`,
+    );
+  }
+}
+
+/** `e2e/perf/budgets.json`, parsed. The one reader of the budgets (perf-tagged tests only). */
+export function readBudgetsFile(): Record<string, unknown> {
+  assertPerfTagged("readBudgetsFile");
+  return JSON.parse(readFileSync(BUDGETS_FILE, "utf8")) as Record<string, unknown>;
+}
+
 /** The running test's `pending-dependency` descriptions; empty outside a test. */
 function pendingDependenciesOfCurrentTest(): string[] {
   try {
@@ -162,22 +199,61 @@ export function createReporter(phase: string) {
     };
     const pending = pendingDependenciesOfCurrentTest();
     if (pending.length > 0) rec.pendingDependencies = pending;
-    appendFileSync(recordsFile, JSON.stringify(rec) + "\n");
+    // One line per append: parallel workers append to the same file (O_APPEND keeps lines whole).
+    appendFileSync(recordsFile, JSON.stringify({ ...rec, ...orderOfCurrentTest() }) + "\n");
   }
 
-  function writeReport(): void {
-    mkdirSync(artifactDir, { recursive: true });
-    const records = existsSync(recordsFile)
-      ? readFileSync(recordsFile, "utf8")
-          .trim()
-          .split("\n")
-          .filter(Boolean)
-          .map((l) => JSON.parse(l))
-      : [];
-    writeArtifactJson(join(artifactDir, "report.json"), records);
-  }
+  return { screenshot, evidence, record, hasScreenshot, writeReport: () => writePhaseReport(phase), artifactDir };
+}
 
-  return { screenshot, evidence, record, hasScreenshot, writeReport, artifactDir };
+/** Where a record sorts: its spec file, then its line (the serial run's order). Never in report.json. */
+type RecordOrder = { orderFile?: string; orderLine?: number };
+const ORDER_KEYS = ["orderFile", "orderLine"] as const;
+
+function orderOfCurrentTest(): RecordOrder {
+  try {
+    const info = playwrightTest.info();
+    return { orderFile: info.file.split("/").pop() ?? info.file, orderLine: info.line };
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Writes `artifacts/<phase>/report.json` from the phase's records, in the order the serial run
+ * wrote them (spec file name, then line), whichever lane or worker ran each test. A spec's
+ * `afterAll` calls it, and the global teardown calls it once more for every phase with records,
+ * after every worker has exited, so the last write holds every record of both lanes. The write is
+ * a temp file and a rename: two workers writing at once never leave half a file.
+ */
+export function writePhaseReport(phase: string): void {
+  const recordsFile = recordsFileOf(phase);
+  const artifactDir = artifactDirOf(phase);
+  mkdirSync(artifactDir, { recursive: true });
+  const lines = existsSync(recordsFile) ? readFileSync(recordsFile, "utf8").split("\n").filter(Boolean) : [];
+  const records = lines
+    .map((l) => JSON.parse(l) as TestRecord & RecordOrder)
+    .map((r, i) => ({ r, i }))
+    .sort((a, b) => {
+      const fa = a.r.orderFile ?? "";
+      const fb = b.r.orderFile ?? "";
+      if (fa !== fb) return fa < fb ? -1 : 1;
+      return (a.r.orderLine ?? 0) - (b.r.orderLine ?? 0) || a.i - b.i;
+    })
+    .map(({ r }) => {
+      const out: Record<string, unknown> = { ...r };
+      for (const k of ORDER_KEYS) delete out[k];
+      return out;
+    });
+  const file = join(artifactDir, "report.json");
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeArtifactJson(tmp, records);
+  renameSync(tmp, file);
+}
+
+/** Every phase with a records file this run (the global teardown rewrites their reports). */
+export function phasesWithRecords(phases: readonly string[]): string[] {
+  return phases.filter((p) => existsSync(recordsFileOf(p)));
 }
 
 /** One metric in a phase's `perf.json`: `compare.mjs` normalises it to a `{ test, metric, … }` row. */
@@ -203,6 +279,7 @@ export function perfOk(value: number | null | undefined, budget: number | null, 
  * writes through a temp file + rename so a reader never sees half a file.
  */
 export function mergePerf(phase: string, test: string, metrics: Record<string, PerfMetric>, measured: Record<string, unknown> = {}): void {
+  assertPerfTagged("mergePerf");
   const file = join(artifactDirOf(phase), "perf.json");
   mkdirSync(dirname(file), { recursive: true });
   const before = existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as unknown) : {};

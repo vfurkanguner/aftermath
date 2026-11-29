@@ -249,6 +249,8 @@ const index = {
     exitCode,
     valid: !partial && slept.length === 0 && sleepCheck !== "unavailable" && exitCode === 0 && !missingPhase && compare.status === 0,
     machine: machine(),
+    // run.mjs's two lanes (P10-R28): each lane's outcome, wall clock and load, and the load-gate wait.
+    lanes: run.lanes ?? null,
   },
   app: appInfo(),
   phases,

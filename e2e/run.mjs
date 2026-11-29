@@ -1,17 +1,39 @@
-// `vp run e2e -- --grep x` forwards its args with the literal `--`, and Playwright reads
-// everything after a `--` as file filters. Drop that one separator, then run Playwright.
+// node e2e/run.mjs [--failed] [--all] [playwright args...]
 //
-// On macOS the run holds a no-idle-sleep assertion (`caffeinate`), and afterwards it reads the
-// power log: a host that slept or dark-woke during the run freezes the app mid-test (a turn
-// that "stays running", a click that never gets a frame) and wall-clock timeouts expire on
+// Runs the E2E suite in two lanes (P10-R28), then indexes the artifacts once:
+// 1. functional: every test without the `@perf` tag, fully parallel (playwright.config.ts);
+// 2. perf: every `@perf` test, serially on one worker, after the functional lane has exited and
+//    once the load gate opens. It never overlaps anything.
+// Both lanes write into one e2e/artifacts tree (the first lane's global setup resets it; the
+// second keeps it) and one index.
+//
+// - default: each lane stops at its first failure (`--max-failures=1`); a failed functional lane
+//   skips the perf lane. The failed tests are printed with the command that reruns only them.
+// - `--failed` (`vp run e2e:failed`): reruns, lane by lane, only the last run's failed tests (and
+//   the tests that never ran because the lane stopped early); a lane that never started runs in
+//   full; a lane that passed is skipped. This is a partial run: it resets the artifacts.
+// - `--all` or AFTERMATH_E2E_ALL=1 (`vp run e2e:all`): no stop at the first failure, and the perf
+//   lane runs even after a functional failure (full reports).
+// A partial run wipes e2e/artifacts like before; restore the committed ones with
+//   git checkout -- e2e/artifacts && git clean -fdq e2e/artifacts
+//
+// `vp run e2e -- --grep x` forwards its args with the literal `--`, and Playwright reads
+// everything after a `--` as file filters: that one separator is dropped.
+//
+// On macOS the run holds a no-idle-sleep assertion (`caffeinate -w <this pid>`), and afterwards it
+// reads the power log: a host that slept or dark-woke during the run freezes the app mid-test (a
+// turn that "stays running", a click that never gets a frame) and wall-clock timeouts expire on
 // wake. Such a run is not evidence of anything, so it says so loudly.
-import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { loadavg } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const SEPARATOR = "--";
+const FAILED_FLAG = "--failed";
+const ALL_FLAG = "--all";
+const ALL_ENV = "AFTERMATH_E2E_ALL";
 const CAFFEINATE = "/usr/bin/caffeinate";
 /** -i: no idle sleep, -m: no disk idle sleep, -s: no system sleep on AC. Lid-close on battery still sleeps. */
 const CAFFEINATE_FLAGS = "-ims";
@@ -19,6 +41,18 @@ const PMSET = "/usr/bin/pmset";
 const PMSET_MAX_BUFFER = 256 * 1024 * 1024;
 /** `2026-11-27 11:10:17 +0300 Sleep  ...` / `DarkWake` / `Wake` lines of `pmset -g log`. */
 const POWER_EVENT = /^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}) ([+-]\d{2})(\d{2}) (Sleep|DarkWake|Wake)\s{2,}/;
+
+/** The perf lane's load gate: the 1-minute load under 8 and the 5-minute load under 12. */
+const LOAD_GATE_1MIN = 8;
+const LOAD_GATE_5MIN = 12;
+const LOAD_GATE_POLL_MS = 60_000;
+const MS_PER_MIN = 60_000;
+
+const LANES = ["functional", "perf"];
+const LANE_ENV = "AFTERMATH_E2E_LANE";
+const PASSED = "passed";
+const FAILED = "failed";
+const NOT_RUN = "not-run";
 
 const TARGETS = ["payload", "packaged", "dev"];
 const DEFAULT_TARGET = "payload";
@@ -29,37 +63,162 @@ if (!TARGETS.includes(target)) {
 }
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const args = process.argv.slice(2);
-if (args[0] === SEPARATOR) args.shift();
+const e2e = join(root, "e2e");
+const TEST_RESULTS = join(e2e, "test-results");
+/** The last run's lane outcomes, read by `--failed`. */
+const LANES_FILE = join(TEST_RESULTS, "lanes.json");
+const lastRunFileOf = (lane) => join(TEST_RESULTS, `last-run-${lane}.json`);
+
+const rawArgs = process.argv.slice(2);
+if (rawArgs[0] === SEPARATOR) rawArgs.shift();
+const rerunFailed = rawArgs.includes(FAILED_FLAG);
+const runAll = rawArgs.includes(ALL_FLAG) || process.env[ALL_ENV] === "1";
+/** The caller's Playwright args (filters, reporters): passed to both lanes and recorded in the index. */
+const args = rawArgs.filter((a) => a !== FAILED_FLAG && a !== ALL_FLAG);
+const userSetsMaxFailures = args.some((a) => a.startsWith("--max-failures") || a === "-x");
 
 const playwright = join(root, "node_modules", ".bin", "playwright");
-const playwrightArgs = ["test", "-c", join(root, "e2e", "playwright.config.ts"), ...args];
+const config = join(e2e, "playwright.config.ts");
 const onMac = process.platform === "darwin";
-const [command, commandArgs] =
-  onMac && existsSync(CAFFEINATE)
-    ? [CAFFEINATE, [CAFFEINATE_FLAGS, playwright, ...playwrightArgs]]
-    : [playwright, playwrightArgs];
+
+/** The previous run's lane outcomes, or null. */
+const readLanes = () => {
+  try {
+    return JSON.parse(readFileSync(LANES_FILE, "utf8"));
+  } catch {
+    return null;
+  }
+};
+const previous = readLanes();
+if (rerunFailed && previous === null) {
+  console.error(`${FAILED_FLAG}: no previous lane run is recorded (${LANES_FILE}); run vp run e2e first`);
+  process.exit(1);
+}
+
+// A full run starts from an empty test-results/ (Playwright used to clear it as its one output
+// dir); a rerun keeps it, for the last-run files.
+if (!rerunFailed) rmSync(TEST_RESULTS, { recursive: true, force: true });
+mkdirSync(TEST_RESULTS, { recursive: true });
 
 /**
- * global-setup writes the HEAD its stale guard accepted here. The file is this run's own (named by
- * this process's pid, passed down in the env): a previous run's must never count, and a second run
+ * global-setup writes the HEAD its stale guard accepted into the file this env var names (one per
+ * run and lane, by this process's pid): a previous run's must never count, and a second run
  * started meanwhile must never overwrite or delete it.
  */
 const SETUP_HEAD_FILE_ENV = "AFTERMATH_E2E_SETUP_HEAD_FILE";
-const SETUP_HEAD_FILE = join(root, "e2e", ".packaged", `setup-head-${process.pid}`);
-rmSync(SETUP_HEAD_FILE, { force: true });
+const setupHeadFileOf = (lane) => join(e2e, ".packaged", `setup-head-${process.pid}-${lane}`);
+/** global-setup's reset marker: the first lane of this run resets the artifacts, a later one keeps them. */
+const RESET_MARKER_ENV = "AFTERMATH_E2E_RESET_MARKER";
+const RESET_MARKER = join(TEST_RESULTS, `.reset-${process.pid}`);
+rmSync(RESET_MARKER, { force: true });
+for (const lane of LANES) rmSync(setupHeadFileOf(lane), { force: true });
+
+// One no-sleep assertion for the whole run, both lanes and the load gate between them.
+if (onMac && existsSync(CAFFEINATE)) {
+  spawn(CAFFEINATE, [CAFFEINATE_FLAGS, "-w", String(process.pid)], { stdio: "ignore", detached: true }).unref();
+}
+
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const minutes = (ms) => (ms / MS_PER_MIN).toFixed(1);
+
+/** Blocks until the machine is quiet enough for perf numbers; returns how long it waited. */
+function loadGate() {
+  const started = Date.now();
+  for (;;) {
+    const [one, five] = loadavg();
+    if (one < LOAD_GATE_1MIN && five < LOAD_GATE_5MIN) {
+      console.log(`load gate open: loadavg ${one.toFixed(2)} / ${five.toFixed(2)} (after ${minutes(Date.now() - started)} min)`);
+      return Date.now() - started;
+    }
+    console.log(`load gate closed: loadavg ${one.toFixed(2)} / ${five.toFixed(2)} (needs < ${LOAD_GATE_1MIN} / < ${LOAD_GATE_5MIN}); waiting ${LOAD_GATE_POLL_MS / 1000} s`);
+    sleepSync(LOAD_GATE_POLL_MS);
+  }
+}
+
+/** Reads a lane's setup-head file once and removes it: it belongs to no later run. */
+function readSetupHead(lane) {
+  const file = setupHeadFileOf(lane);
+  if (!existsSync(file)) return null;
+  const head = readFileSync(file, "utf8").trim();
+  rmSync(file, { force: true });
+  return head === "" ? null : head;
+}
+
+/** Runs one lane as its own Playwright invocation. */
+function runLane(lane, laneArgs) {
+  const playwrightArgs = [
+    "test",
+    "-c",
+    config,
+    ...args,
+    ...laneArgs,
+    `--last-failed-file=${lastRunFileOf(lane)}`,
+    "--pass-with-no-tests",
+    ...(runAll || userSetsMaxFailures ? [] : ["--max-failures=1"]),
+  ];
+  console.log(`\n=== ${lane} lane${laneArgs.length > 0 ? ` (${laneArgs.join(" ")})` : ""} ===`);
+  const startedAt = Date.now();
+  const result = spawnSync(playwright, playwrightArgs, {
+    cwd: root,
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      AFTERMATH_E2E_TARGET: target,
+      [LANE_ENV]: lane,
+      [SETUP_HEAD_FILE_ENV]: setupHeadFileOf(lane),
+      [RESET_MARKER_ENV]: RESET_MARKER,
+    },
+  });
+  const finishedAt = Date.now();
+  const exitCode = result.status ?? 1;
+  return {
+    status: exitCode === 0 ? PASSED : FAILED,
+    exitCode,
+    startedAt: new Date(startedAt).toISOString(),
+    finishedAt: new Date(finishedAt).toISOString(),
+    wallMs: finishedAt - startedAt,
+    setupHead: readSetupHead(lane),
+    args: laneArgs,
+  };
+}
+
+/** What each lane does in this invocation: `null` = skip, else its extra args. */
+function planOf(lane) {
+  if (!rerunFailed) return [];
+  const before = previous?.lanes?.[lane]?.status;
+  if (before === FAILED) return ["--last-failed"];
+  if (before === NOT_RUN || before === undefined) return [];
+  return null;
+}
 
 /** Seconds-resolution log: start one second early so an event in the first second counts. */
-const startedAt = Date.now() - 1000;
+const startedAtMs = Date.now() - 1000;
 const startedIso = new Date().toISOString();
 const loadavgStart = loadavg();
-const result = spawnSync(command, commandArgs, {
-  cwd: root,
-  stdio: "inherit",
-  env: { ...process.env, AFTERMATH_E2E_TARGET: target, [SETUP_HEAD_FILE_ENV]: SETUP_HEAD_FILE },
-});
+const lanes = {};
+let loadGateWaitMs = null;
+for (const lane of LANES) {
+  const plan = planOf(lane);
+  if (plan === null) {
+    console.log(`\n=== ${lane} lane: passed last time, skipped ===`);
+    continue;
+  }
+  const earlierFailed = Object.values(lanes).some((l) => l.status !== PASSED);
+  if (earlierFailed && !runAll) {
+    lanes[lane] = { status: NOT_RUN, exitCode: null, reason: "an earlier lane failed (fail-fast)" };
+    console.log(`\n=== ${lane} lane: not run, an earlier lane failed ===`);
+    continue;
+  }
+  if (lane === "perf") loadGateWaitMs = loadGate();
+  lanes[lane] = { ...runLane(lane, plan), loadavgStart: loadavg() };
+}
 const finishedIso = new Date().toISOString();
 const loadavgEnd = loadavg();
+rmSync(RESET_MARKER, { force: true });
+
+// The lane outcomes `--failed` reads next time: a rerun updates only the lanes it ran.
+const laneRecord = { ...(rerunFailed ? (previous?.lanes ?? {}) : {}), ...lanes };
+writeFileSync(LANES_FILE, JSON.stringify({ finishedAt: finishedIso, lanes: laneRecord }, null, 2) + "\n");
 
 /** Set when the power log could not be read on macOS: the run cannot show it did not sleep. */
 let sleepCheck = onMac ? "ok" : "not-mac";
@@ -85,7 +244,7 @@ function powerEventsSince(since) {
   return events;
 }
 
-const slept = powerEventsSince(startedAt);
+const slept = powerEventsSince(startedAtMs);
 if (slept.length > 0) {
   console.error(
     [
@@ -99,32 +258,67 @@ if (slept.length > 0) {
   );
 }
 
-/** Reads this run's setup-head file once and removes it: it belongs to no later run. */
-function readSetupHead() {
-  if (!existsSync(SETUP_HEAD_FILE)) return null;
-  const head = readFileSync(SETUP_HEAD_FILE, "utf8").trim();
-  rmSync(SETUP_HEAD_FILE, { force: true });
-  return head;
-}
+const ran = Object.values(lanes).filter((l) => l.status !== NOT_RUN);
+// Every lane that ran must agree on the HEAD its stale guard accepted, or none stands for the run.
+const heads = [...new Set(ran.map((l) => l.setupHead).filter((h) => h !== null))];
+const setupHead = heads.length === 1 && ran.every((l) => l.setupHead === heads[0]) ? heads[0] : null;
+// A rerun with nothing left to rerun ran no lane and failed nothing.
+const exitCode = Object.values(lanes).every((l) => l.status === PASSED) ? 0 : (ran.find((l) => l.exitCode !== 0)?.exitCode ?? 1);
 
 // Always index what the run left behind, even after a failure: the index says whether it is valid.
 const indexRun = {
   startedAt: startedIso,
   finishedAt: finishedIso,
   target,
-  args,
+  // A rerun of failures is a partial run, whatever filters the caller gave.
+  args: rerunFailed ? [...args, "--last-failed"] : args,
   slept,
   sleepCheck,
-  setupHead: readSetupHead(),
-  exitCode: result.status ?? 1,
+  setupHead,
+  exitCode,
   loadavgStart,
   loadavgEnd,
+  lanes: { ...lanes, loadGateWaitMs },
 };
-const index = spawnSync(process.execPath, [join(root, "e2e", "report-index.mjs"), JSON.stringify(indexRun)], {
+const index = spawnSync(process.execPath, [join(e2e, "report-index.mjs"), JSON.stringify(indexRun)], {
   cwd: root,
   stdio: "inherit",
 });
-const status = result.status ?? 1;
-if (status !== 0) process.exit(status);
+
+// ---- summary ---------------------------------------------------------------------------------
+
+/** This invocation's failed tests, from the records every test writes (`<phase>-records.jsonl`). */
+function failedTests() {
+  if (!existsSync(TEST_RESULTS)) return [];
+  const out = [];
+  for (const f of readdirSync(TEST_RESULTS).filter((n) => n.endsWith("-records.jsonl"))) {
+    const phase = f.slice(0, -"-records.jsonl".length);
+    for (const line of readFileSync(join(TEST_RESULTS, f), "utf8").split("\n").filter(Boolean)) {
+      try {
+        const r = JSON.parse(line);
+        if (r.status !== PASSED && r.status !== "skipped") out.push(`${phase}/${r.test} (${r.status})`);
+      } catch {
+        // a torn line is not a test result
+      }
+    }
+  }
+  return out;
+}
+
+console.log("\n=== lanes ===");
+for (const lane of LANES) {
+  const l = lanes[lane];
+  if (l === undefined) console.log(`${lane}: skipped (passed last time)`);
+  else if (l.status === NOT_RUN) console.log(`${lane}: not run (${l.reason})`);
+  else console.log(`${lane}: ${l.status}, ${minutes(l.wallMs)} min wall clock`);
+}
+if (loadGateWaitMs !== null) console.log(`load gate before the perf lane: ${minutes(loadGateWaitMs)} min`);
+const failures = failedTests();
+if (failures.length > 0 || exitCode !== 0) {
+  for (const f of failures) console.error(`FAILED ${f}`);
+  console.error(`Rerun only the failures: vp run e2e:failed`);
+}
+
+if (exitCode !== 0) process.exit(exitCode);
 if (sleepCheck === "unavailable") console.error("!!! The power log could not be read: this run cannot show the host stayed awake (invalid).");
 process.exit(slept.length > 0 || sleepCheck === "unavailable" || index.status !== 0 ? 1 : 0);

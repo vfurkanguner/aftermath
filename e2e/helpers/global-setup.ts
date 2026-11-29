@@ -83,9 +83,24 @@ function runIncludesProbeSpecs(): boolean {
   return filters.some((a) => specs.some((spec) => spec.includes(a.replace(/^.*\//, "")) || a.includes(spec.replace(/\.ts$/, ""))));
 }
 
+/**
+ * `run.mjs` names one marker file per run here: the first lane's setup resets every phase and
+ * creates it, a later lane of the same run finds it and keeps what the earlier lane wrote, so both
+ * lanes land in one artifact tree. Without the variable (a bare Playwright run) every setup resets.
+ */
+export const RESET_MARKER_ENV = "AFTERMATH_E2E_RESET_MARKER";
+
+export const LIVE_PHASES = (): string[] => (process.env.AFTERMATH_LIVE_CLAUDE === "1" ? [...PHASES, LIVE_PHASE] : [...PHASES]);
+
 export default async function globalSetup(): Promise<void> {
-  const live = process.env.AFTERMATH_LIVE_CLAUDE === "1";
-  for (const phase of live ? [...PHASES, LIVE_PHASE] : PHASES) resetPhase(phase);
+  const marker = process.env[RESET_MARKER_ENV];
+  if (marker === undefined || marker === "" || !existsSync(marker)) {
+    for (const phase of LIVE_PHASES()) resetPhase(phase);
+    if (marker !== undefined && marker !== "") {
+      mkdirSync(dirname(marker), { recursive: true });
+      writeFileSync(marker, `${new Date().toISOString()}\n`);
+    }
+  }
   const probe = runIncludesProbeSpecs();
   if (target() !== "dev" || probe) assertPackageFresh();
   if (probe) {

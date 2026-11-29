@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect } from "@playwright/test";
 import { addDaysTo, localDayOf, localTimeIso, seedUsageTurns, type SeedTurn } from "./usage";
-import { writeArtifactJson } from "./report";
+import { assertPerfTagged, readBudgetsFile, writeArtifactJson } from "./report";
 
 /*
  * Phase 5b perf and leak budgets (the plan's Global Constraints, the owner's own numbers).
@@ -15,7 +15,6 @@ import { writeArtifactJson } from "./report";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const PHASE = "phase-5b";
-const BUDGETS_FILE = resolve(here, "../perf/budgets.json");
 const PERF_FILE = resolve(here, "../artifacts", PHASE, "perf.json");
 
 /** H: the server-measured `UsageSummary.queryMs`, max of 10 calls (the cold one included) on a 10k-turn DB. */
@@ -139,7 +138,7 @@ const readJson = (file: string): unknown => JSON.parse(readFileSync(file, "utf8"
  * `<test>.<metric>`. Soft: one miss still records every row.
  */
 export function perfRecord(test: string, metric: string, value: number, budget: number, reason?: string): void {
-  const section = ((readJson(BUDGETS_FILE) as Record<string, unknown>)[PHASE] ?? {}) as PerfSection;
+  const section = (readBudgetsFile()[PHASE] ?? {}) as PerfSection;
   const entry = section[`${test}.${metric}`];
   expect(entry, `budgets.json "${PHASE}" has no ${test}.${metric}`).toBeDefined();
   expect(entry!.max, `${test}.${metric}: budgets.json and usage-perf.ts disagree`).toBe(budget);
@@ -163,7 +162,7 @@ export function perfRecord(test: string, metric: string, value: number, budget: 
 
 /** A phase-4b budget (`budgets.json` `<test>.<metric>.max`), for the chat-regression comparisons. */
 export function chatBudgetMax(key: string): number {
-  const entry = (readJson(BUDGETS_FILE) as Record<string, { max?: number }>)[key];
+  const entry = (readBudgetsFile() as Record<string, { max?: number }>)[key];
   expect(typeof entry?.max === "number", `budgets.json has no max for ${key}`).toBe(true);
   return entry!.max!;
 }
@@ -188,6 +187,7 @@ const OUR_PROCESS = /^(Aftermath|Electron|node|claude|vp)\b/;
 
 /** Recorded with every measurement: other phases' agents and a VM share this machine. */
 export function machineLoad(): MachineLoad {
+  assertPerfTagged("machineLoad");
   const up = execFileSync("uptime", { encoding: "utf8" });
   const m = /load averages?: ([\d.]+),? ([\d.]+),? ([\d.]+)/.exec(up);
   const loadAvg: [number, number, number] = m ? [Number(m[1]), Number(m[2]), Number(m[3])] : [NaN, NaN, NaN];

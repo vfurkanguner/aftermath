@@ -9,7 +9,7 @@ import type { CDPSession, ElectronApplication, Page } from "@playwright/test";
 import { launchApp, type Launched } from "./launch";
 import { rawRpc } from "./observe";
 import { FIXTURES_DIR } from "./project";
-import { createReporter, writeArtifactJson } from "./report";
+import { assertPerfTagged, createReporter, readBudgetsFile, writeArtifactJson } from "./report";
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -74,6 +74,7 @@ export type TimedLaunch = Launched & {
 
 /** `launchPerf` with `launchApp`'s timing hooks: `launchedAt` and a timestamped log listener. */
 export async function launchTimed(opts: { dataDir?: string } = {}): Promise<TimedLaunch> {
+  assertPerfTagged("launchTimed");
   let lineAt: number | null = null;
   let seen = "";
   const launched = await launchApp(PERF_ENV, opts, {
@@ -134,6 +135,7 @@ export type HeapSample = {
 
 /** Two forced GCs 300 ms apart, then the JS heap and the DOM counters. */
 export async function settleHeap(cdp: CDPSession): Promise<HeapSample> {
+  assertPerfTagged("settleHeap");
   await cdp.send("HeapProfiler.collectGarbage");
   await new Promise((r) => setTimeout(r, GC_GAP_MS));
   await cdp.send("HeapProfiler.collectGarbage");
@@ -215,6 +217,7 @@ export async function startFrameProbe(
   cdp?: CDPSession,
   opts: { buffered?: boolean } = {},
 ): Promise<void> {
+  assertPerfTagged("startFrameProbe");
   if (cdp !== undefined) probeCdp.set(page, { cdp, taskSeconds: await taskSecondsOf(cdp) });
   else probeCdp.delete(page);
   await page.evaluate((buffered) => {
@@ -375,6 +378,7 @@ function frameReportOf(
  * none, rAF is throttled and `calls` says nothing, since a self-rescheduling loop is counted once.
  */
 export function countRaf(page: Page, ms: number): Promise<{ calls: number; framesRan: number }> {
+  assertPerfTagged("countRaf");
   return page.evaluate(async (windowMs) => {
     const original = window.requestAnimationFrame;
     let calls = 0;
@@ -402,6 +406,7 @@ export function countRaf(page: Page, ms: number): Promise<{ calls: number; frame
 
 /** Long tasks (> 50 ms) observed for `ms`; runs alongside `countRaf`. */
 export function countLongTasks(page: Page, ms: number): Promise<number> {
+  assertPerfTagged("countLongTasks");
   return page.evaluate(async (windowMs) => {
     let n = 0;
     const o = new PerformanceObserver((list) => {
@@ -479,6 +484,7 @@ export function sampleProcesses(
   serverPid: number,
   everyMs: number,
 ): { stop(): Promise<ProcessSeries> } {
+  assertPerfTagged("sampleProcesses");
   const cpu: Record<MetricType | "Server", number[]> = { Browser: [], Tab: [], GPU: [], Server: [] };
   const mem: Record<MetricType | "Server", number[]> = { Browser: [], Tab: [], GPU: [], Server: [] };
   const readApp = () =>
@@ -619,6 +625,7 @@ export async function appServerPid(page: Page): Promise<number> {
 
 /** Counts `Network.webSocketFrameReceived` on the page's CDP session; `off()` removes the listener. */
 export function wsFrames(cdp: CDPSession): { count(): number; reset(): void; off(): void } {
+  assertPerfTagged("wsFrames");
   let n = 0;
   const onFrame = (): void => {
     n++;
@@ -637,6 +644,7 @@ export function wsFrames(cdp: CDPSession): { count(): number; reset(): void; off
 
 /** Runs `run` under the CPU profiler; writes `e2e/test-results/phase-4b/<name>.cpuprofile` (never committed). */
 export async function cpuProfile(cdp: CDPSession, name: string, run: () => Promise<void>): Promise<string> {
+  assertPerfTagged("cpuProfile");
   await cdp.send("Profiler.enable");
   await cdp.send("Profiler.start");
   let profile: unknown;
@@ -749,7 +757,6 @@ export function perfEnv(): Record<string, string | number> {
 
 // ---------------------------------------------------------------- budgets
 
-const BUDGETS_FILE = resolve(here, "../perf/budgets.json");
 const BASELINE_FILE = resolve(here, "../perf/baseline.json");
 const COMPARISON_FILE = "comparison.json";
 const BASELINE_REF = "baseline";
@@ -812,7 +819,7 @@ const numberOrNull = (v: unknown): number | null => (typeof v === "number" && Nu
  * informational. Each check is soft, so one failure still records every row.
  */
 export function assertBudgets(test: string, metrics: Record<string, unknown>): ComparisonRow[] {
-  const budgets = readJsonFile(BUDGETS_FILE) as Record<string, Budget>;
+  const budgets = readBudgetsFile() as Record<string, Budget>;
   const baseline = baselineMedians();
   const prefix = `${test}.`;
   const ownMetric = (key: string): number | null =>
@@ -871,6 +878,7 @@ export function perfEvidence(
   metrics: Record<string, unknown>,
   conditions: PerfConditions,
 ): void {
+  assertPerfTagged("perfEvidence");
   perfReporter.evidence(test, { test, env: { ...perfEnv(), ...conditions }, rounds, metrics });
 }
 
@@ -908,6 +916,7 @@ export type PerfWindow = {
  * `window.__perf`. Installed for every later document (`addInitScript`) and in the current one.
  */
 export async function installPerfProbes(page: Page): Promise<void> {
+  assertPerfTagged("installPerfProbes");
   const install = (): void => {
     const w = window as unknown as { __perf?: unknown };
     if (w.__perf !== undefined) return;
@@ -958,6 +967,7 @@ export type RendererCounters = { jsEventListeners: number; nodes: number; heapUs
 
 /** Two forced GCs, then the DOM counters and `JSHeapUsedSize`. */
 export async function rendererCounters(page: Page): Promise<RendererCounters> {
+  assertPerfTagged("rendererCounters");
   const cdp = await page.context().newCDPSession(page);
   try {
     await cdp.send("Performance.enable");
@@ -996,7 +1006,7 @@ type Phase5Budget = { max: number; unit?: string; hard?: boolean };
  * `<test>.<metric>`: the constants above and the file cannot disagree.
  */
 export function recordPerf(test: string, values: Record<string, number>, budgets: Record<string, number>): void {
-  const file = readJsonFile(BUDGETS_FILE) as Record<string, unknown>;
+  const file = readBudgetsFile();
   const section = (file[PHASE_5] ?? {}) as Record<string, Phase5Budget>;
   const rows: Record<string, { value: number; budget: number; ok: boolean; unit?: string; hard: boolean }> = {};
   for (const [metric, budget] of Object.entries(budgets)) {

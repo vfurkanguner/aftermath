@@ -4,7 +4,7 @@ import { expect, type Page } from "@playwright/test";
 import { launchApp, type LaunchHooks, type Launched } from "./launch";
 // Phase 4b's probes and helpers, imported, never copied.
 import { clockOffset, medianOf, perfConditions, perfEnv, POLL_INTERVAL_MS, type PerfConditions } from "./perf";
-import { mergePerf, perfOk } from "./report";
+import { assertPerfTagged, mergePerf, perfOk } from "./report";
 import { probeHidingProof } from "./target";
 import { pidAlive } from "./terminal";
 
@@ -384,6 +384,7 @@ const ELECTRON_MAIN = /\.app\/Contents\/MacOS\/[^/]+$|\.app\/Contents\/MacOS\/\S
  * processes outside this run. Counts only: no command line leaves this function.
  */
 export function machineLoad(): MachineLoad {
+  assertPerfTagged("machineLoad");
   const rows = psAll();
   // This run: the nearest run.mjs above this worker, and everything below it.
   const ancestors = new Set<number>();

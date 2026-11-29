@@ -8,6 +8,8 @@
     "typecheck": "vp run -r typecheck",
     "lint": "vp lint",
     "e2e": "node scripts/package.mjs && node e2e/run.mjs",
+    "e2e:failed": "node scripts/package.mjs && node e2e/run.mjs --failed",
+    "e2e:all": "node scripts/package.mjs && node e2e/run.mjs --all",
     "postinstall": "node scripts/node-pty-helper.mjs",
     "package": "node scripts/package.mjs",
     "e2e:dev": "vp run build && AFTERMATH_E2E_TARGET=dev node e2e/run.mjs"
