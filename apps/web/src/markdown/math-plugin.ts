@@ -46,13 +46,26 @@ const classList = (node: HastNode): readonly unknown[] => {
   return Array.isArray(value) ? value : [];
 };
 
-/** `md-math` on each rendered formula, `md-math-error` on a formula KaTeX could not parse. */
+/** A `md-math` span around one rendered formula, so the testid holds its `.katex`. */
+const mathWrapper = (formula: HastNode): HastNode & { tagName: string } => ({
+  type: "element",
+  tagName: "span",
+  properties: { dataTestid: "md-math" },
+  children: [formula],
+});
+
+/**
+ * `md-math` wraps each rendered formula (it holds the `.katex`; a display formula is wrapped
+ * outside its `.katex-display`, so KaTeX's `.katex-display > .katex` centring rule still applies),
+ * `md-math-error` marks a formula KaTeX could not parse.
+ */
 const markMath = (node: HastNode): void => {
-  for (const child of node.children ?? []) {
+  const children = node.children ?? [];
+  for (const [i, child] of children.entries()) {
     if (child.type !== "element") continue;
     const classes = classList(child);
-    if (classes.includes("katex")) {
-      child.properties = { ...child.properties, dataTestid: "md-math" };
+    if (classes.includes("katex-display") || classes.includes("katex")) {
+      children[i] = mathWrapper(child);
       continue;
     }
     if (classes.includes("katex-error")) {
