@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test";
-import { p10RendererDiag, TURN_RAIL_HOVER_OPEN_MS, UI_MS, type P10RendererCounters } from "./phase10";
+import { p10RendererDiag, TURN_RAIL_DASH_CENTER_PX, TURN_RAIL_DASH_X_PX, TURN_RAIL_HOVER_OPEN_MS, UI_MS, type P10RendererCounters } from "./phase10";
 import type { Timing } from "./perf";
 
 /*
@@ -16,6 +16,12 @@ export const tickOf = (scope: Page | Locator, turnId: string): Locator => scope.
 export const activeTicks = (scope: Page | Locator): Locator => scope.locator('[data-testid="turn-rail-tick"][data-active]:not([data-active="false"])');
 export const preview = (page: Page): Locator => page.getByTestId("turn-rail-preview");
 export const openPreview = (page: Page): Locator => page.locator('[data-testid="turn-rail-preview"][data-state="open"]');
+/**
+ * Where a pointer hovers or clicks a tick: on its dash (P10-R20). Tick boxes overlap and a later
+ * tick paints over everything past the first 10 px of the one before, so the box's centre (where
+ * Playwright points by default) belongs to the next tick and the action waits forever.
+ */
+export const TICK_POINT = { x: TURN_RAIL_DASH_X_PX, y: TURN_RAIL_DASH_CENTER_PX } as const;
 
 export type TickFact = { turnId: string; active: boolean; bookmarked: boolean; width: number; height: number; colour: string; label: string; current: boolean };
 
@@ -52,7 +58,7 @@ export async function activeIndex(scope: Page | Locator): Promise<number> {
 
 /** Hovers a tick and waits for the open preview (past `TURN_RAIL_HOVER_OPEN_MS`). */
 export async function hoverTick(page: Page, tick: Locator): Promise<Locator> {
-  await tick.hover();
+  await tick.hover({ position: TICK_POINT });
   const open = openPreview(page);
   await expect(open).toBeVisible({ timeout: UI_MS + TURN_RAIL_HOVER_OPEN_MS });
   return open;

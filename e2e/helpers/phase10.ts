@@ -77,6 +77,10 @@ export const TURN_RAIL_MIN_TURNS = 2;
 export const TURN_RAIL_MIN_PANEL_PX = 848;
 export const TURN_RAIL_TICK_PX = 12;
 export const TURN_RAIL_TICK_ACTIVE_PX = 24;
+/** The dash's centre inside its tick box (P10-R20): the box is 24 px tall but a later tick paints over all of it past the 10 px band. */
+export const TURN_RAIL_DASH_CENTER_PX = 5;
+/** The dash's horizontal centre: 4 px left padding plus half a resting 12 px dash. */
+export const TURN_RAIL_DASH_X_PX = 10;
 export const TURN_RAIL_HOVER_OPEN_MS = 150;
 export const TURN_RAIL_HOVER_CLOSE_MS = 100;
 export const TURN_RAIL_PREVIEW_LINES = 3;

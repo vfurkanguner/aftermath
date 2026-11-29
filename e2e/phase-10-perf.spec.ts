@@ -78,7 +78,7 @@ import {
 import { loadCorpus, type Corpus } from "./helpers/markdown";
 import { seedLongThread, LONG_THREAD_SEED } from "./helpers/seed";
 import { closeSpotlight, openSpotlight, SPOTLIGHT_KEY, spotlightInput, spotlightOpen } from "./helpers/spotlight";
-import { mountCount, openPreview, railCounters, tickOf } from "./helpers/turn-rail";
+import { mountCount, openPreview, railCounters, TICK_POINT, tickOf } from "./helpers/turn-rail";
 
 const { screenshot, evidence, record, writeReport } = p10;
 const tr = newTracker();
@@ -599,7 +599,7 @@ test("perf-turn-rail-500", async () => {
     }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-state"] });
   });
   for (let i = 0; i < TURN_RAIL_HOVER_ROUNDS; i++) {
-    await tickOf(panel, turnIds[turnIds.length - 2 - (i % 5)]!).hover();
+    await tickOf(panel, turnIds[turnIds.length - 2 - (i % 5)]!).hover({ position: TICK_POINT });
     await expect(openPreview(e.page)).toBeVisible({ timeout: UI_MS });
     await e.page.mouse.move(5, 5);
     await expect(openPreview(e.page)).toHaveCount(0, { timeout: UI_MS });
@@ -641,10 +641,10 @@ test("turn-rail-open-close-20", async () => {
     const panel = await openById(e.page, threadId);
     await expect(panel.getByTestId("turn-rail")).toBeVisible({ timeout: UI_MS });
     for (let k = 0; k < 5; k++) {
-      await tickOf(panel, turnIds[turnIds.length - 2 - k]!).hover();
+      await tickOf(panel, turnIds[turnIds.length - 2 - k]!).hover({ position: TICK_POINT });
       await sleep(TURN_RAIL_HOVER_OPEN_MS / 2);
     }
-    await tickOf(panel, turnIds[turnIds.length - 3]!).click();
+    await tickOf(panel, turnIds[turnIds.length - 3]!).click({ position: TICK_POINT });
     await e.page.mouse.move(5, 5);
     await e.page.keyboard.press("Meta+KeyW");
   };

@@ -152,7 +152,7 @@ import {
   spotlightOpen,
   typeQuery,
 } from "./helpers/spotlight";
-import { activeIndex, hoverTick, leaveRail, openPreview, rail, tickFacts, tickOf, ticks } from "./helpers/turn-rail";
+import { activeIndex, hoverTick, leaveRail, openPreview, rail, TICK_POINT, tickFacts, tickOf, ticks } from "./helpers/turn-rail";
 
 const { screenshot, evidence, record, writeReport, artifactDir } = p10;
 const tr = newTracker();
@@ -1146,11 +1146,11 @@ async function interactionWalk(e: P10Env, railThreadId: string, railTurnIds: str
   await page.locator('[data-testid="dock-tab"]').first().click();
   const panel = await openById(page, railThreadId);
   for (const turnId of railTurnIds.slice(-4, -1)) {
-    await tickOf(panel, turnId).hover();
+    await tickOf(panel, turnId).hover({ position: TICK_POINT });
     await sleep(TURN_RAIL_HOVER_OPEN_MS + 100);
   }
   await expect(openPreview(page)).toBeVisible({ timeout: UI_MS });
-  await tickOf(panel, railTurnIds[0]!).click();
+  await tickOf(panel, railTurnIds[0]!).click({ position: TICK_POINT });
   await expect(panel.getByTestId("turn-revealed")).toBeVisible({ timeout: UI_MS });
   await leaveRail(page);
 }
@@ -1389,7 +1389,7 @@ test("turn-rail-click-far-turn", async () => {
   const { e, threadId, turnIds } = await withSeededThread(e0, LONG_THREAD_SEED.turns, "Far rail");
   const panel = await openById(e.page, threadId);
   await scrollChatToBottom(panel);
-  await tickOf(panel, turnIds[2]!).click();
+  await tickOf(panel, turnIds[2]!).click({ position: TICK_POINT });
   const revealed = panel.getByTestId("turn-revealed");
   await expectRevealed(panel, turnIds[2]!);
   expect(await inPanelViewport(panel, revealed)).toBe(true);
@@ -1579,7 +1579,7 @@ test("turn-rail-reduced-motion", async () => {
   await scrollChatToBottom(panel);
   await startAnimationRecorder(e.page);
   for (const id of turnIds.slice(-4, -1)) {
-    await tickOf(panel, id).hover();
+    await tickOf(panel, id).hover({ position: TICK_POINT });
     await sleep(TURN_RAIL_HOVER_OPEN_MS + 100);
   }
   await tickOf(panel, turnIds[57]!).focus();
@@ -1597,7 +1597,7 @@ test("turn-rail-reduced-motion", async () => {
     };
     requestAnimationFrame(tick);
   });
-  await tickOf(panel, turnIds[0]!).click();
+  await tickOf(panel, turnIds[0]!).click({ position: TICK_POINT });
   await expect(panel.getByTestId("turn-revealed")).toBeVisible({ timeout: UI_MS });
   await sleep(SETTLE_MS * 2);
   const positions = await e.page.evaluate(() => (window as unknown as { __amScroll?: number[] }).__amScroll ?? []);
