@@ -50,12 +50,20 @@ const CONTROLS: ControlsConfig = {
 /** While a message streams: an unclosed `$$` / `$` stays source (no KaTeX error per delta). */
 const REMEND_STREAMING: NonNullable<StreamdownProps["remend"]> = { katex: false, inlineKatex: false };
 
+/**
+ * A raw `<source>` (in `<picture>`, `<video>`, `<audio>`) passes the sanitizer with its `srcset`,
+ * and an image request is the one fetch the sanitizer does not stop. Images go through
+ * Streamdown's own `img` handling; a `<source>` is never drawn.
+ */
+const NoSource = (): null => null;
+
 const BASE_COMPONENTS: Components = {
   a: MarkdownLink,
   code: MarkdownCode,
   div: AlertDiv,
   section: MarkdownSection,
   h2: MarkdownHeading2,
+  source: NoSource,
 };
 
 const DEFAULT_REMARK = Object.values(defaultRemarkPlugins);
