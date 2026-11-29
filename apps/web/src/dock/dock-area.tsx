@@ -35,6 +35,7 @@ import {
 import { GroupActions } from "./group-actions";
 import { type RestoreResult, restoreLayoutDetailed, startAutosave } from "./layout-persistence";
 import { type ShortcutId, installShortcuts } from "./shortcuts";
+import { toggleLeft, toggleRightWithFocus } from "@/side/side-layout-store";
 import { TerminalPanel } from "./terminal-panel";
 import { TerminalTab } from "./terminal-tab";
 import { DOCK_THEME } from "./theme";
@@ -128,6 +129,14 @@ export function DockArea() {
   useEffect(
     () =>
       installShortcuts((id: ShortcutId) => {
+        if (id === "toggle-sidebar") {
+          toggleLeft();
+          return;
+        }
+        if (id === "toggle-side-panel") {
+          toggleRightWithFocus();
+          return;
+        }
         if (id === "close-tab") {
           closeActivePanel();
           return;

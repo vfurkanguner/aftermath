@@ -11,6 +11,7 @@ import {
   toggleActiveReview,
 } from "@/dock/dock-store";
 import type { ShortcutId } from "@/dock/shortcuts";
+import { toggleLeft, toggleRightWithFocus } from "@/side/side-layout-store";
 import { peekProjectHead } from "@/data/project-head";
 
 /*
@@ -149,6 +150,20 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
     keywords: ["diff", "changes"],
     run: () => toggleActiveReview(),
     enabled: (ctx) => ctx.activeKind === "thread",
+  },
+  {
+    id: "toggle-sidebar",
+    title: "Toggle sidebar",
+    shortcut: "toggle-sidebar",
+    keywords: ["hide", "show", "left", "collapse"],
+    run: () => toggleLeft(),
+  },
+  {
+    id: "toggle-side-panel",
+    title: "Toggle side panel",
+    shortcut: "toggle-side-panel",
+    keywords: ["hide", "show", "right", "column", "terminal"],
+    run: () => toggleRightWithFocus(),
   },
   {
     id: "add-project",

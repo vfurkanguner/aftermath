@@ -6,6 +6,8 @@
  * active project's board. ⌘, opens or focuses Settings (the renderer owns it: the app menu has no
  * Settings item). ⌘K opens the Spotlight (phase 10): its host listens for it itself, so the dock's
  * listener leaves that key alone.
+ * ⌘⌥S shows or hides the sidebar and ⌘⌥J the side panel (side panels). On macOS ⌥ changes the
+ * character a key types (⌥S types ß), so these two are matched by the physical `code` only.
  */
 
 export type ShortcutId =
@@ -17,13 +19,19 @@ export type ShortcutId =
   | "usage"
   | "board"
   | "settings"
-  | "spotlight";
+  | "spotlight"
+  | "toggle-sidebar"
+  | "toggle-side-panel";
 
-/** One key of the table: the character it types, its physical code (the fallback), and ⇧. */
+/**
+ * One key of the table: the character it types, its physical code (the fallback), ⇧ and ⌥. A key
+ * with `alt` is matched by `code` alone.
+ */
 interface ShortcutKey {
   readonly key: string;
   readonly code: string;
   readonly shift: boolean;
+  readonly alt?: true;
 }
 
 const BACKSLASH_CODE = "Backslash";
@@ -45,16 +53,26 @@ const SHORTCUT_KEYS: Readonly<Record<ShortcutId, ShortcutKey>> = {
   board: { key: "b", code: "KeyB", shift: false },
   settings: { key: ",", code: "Comma", shift: false },
   spotlight: { key: "k", code: "KeyK", shift: false },
+  "toggle-sidebar": { key: "s", code: "KeyS", shift: false, alt: true },
+  "toggle-side-panel": { key: "j", code: "KeyJ", shift: false, alt: true },
 };
 
-/** The ids matched by their key alone (no ⇧, not a split key), in table order. */
+/** The ids matched by their key alone (no ⇧, no ⌥, not a split key), in table order. */
 const PLAIN_IDS = (Object.keys(SHORTCUT_KEYS) as ShortcutId[]).filter(
-  (id) => !SHORTCUT_KEYS[id].shift && SHORTCUT_KEYS[id].code !== BACKSLASH_CODE,
+  (id) =>
+    !SHORTCUT_KEYS[id].shift &&
+    SHORTCUT_KEYS[id].alt !== true &&
+    SHORTCUT_KEYS[id].code !== BACKSLASH_CODE,
+);
+/** The ⌘⌥ ids, matched by physical code. */
+const ALT_IDS = (Object.keys(SHORTCUT_KEYS) as ShortcutId[]).filter(
+  (id) => SHORTCUT_KEYS[id].alt === true,
 );
 /** Space through tilde: a key that types one of these is matched by its character only. */
 const PRINTABLE_ASCII = /^[\x20-\x7e]$/;
 export const COMMAND_GLYPH = "⌘";
 const SHIFT_GLYPH = "⇧";
+const OPTION_GLYPH = "⌥";
 
 const split = (e: KeyboardEvent): ShortcutId => (e.shiftKey ? "split-down" : "split-right");
 
@@ -65,7 +83,11 @@ const split = (e: KeyboardEvent): ShortcutId => (e.shiftKey ? "split-down" : "sp
  * types no printable ASCII character at all (Cyrillic, Greek).
  */
 export const matchShortcut = (e: KeyboardEvent): ShortcutId | null => {
-  if (!e.metaKey || e.ctrlKey || e.altKey || e.repeat || e.isComposing) return null;
+  if (!e.metaKey || e.ctrlKey || e.repeat || e.isComposing) return null;
+  if (e.altKey) {
+    if (e.shiftKey) return null;
+    return ALT_IDS.find((id) => SHORTCUT_KEYS[id].code === e.code) ?? null;
+  }
   const key = e.key.length === 1 ? e.key.toLowerCase() : "";
   if (key === BACKSLASH_KEY || key === PIPE_KEY) return split(e);
   if (PRINTABLE_ASCII.test(key)) {
@@ -79,8 +101,8 @@ export const matchShortcut = (e: KeyboardEvent): ShortcutId | null => {
 
 /** The keys of `id` as menus and the Spotlight show them: `⌘K`, `⌘⇧\`. */
 export const formatShortcut = (id: ShortcutId): string => {
-  const { key, shift } = SHORTCUT_KEYS[id];
-  return `${COMMAND_GLYPH}${shift ? SHIFT_GLYPH : ""}${key.toUpperCase()}`;
+  const { key, shift, alt } = SHORTCUT_KEYS[id];
+  return `${COMMAND_GLYPH}${alt === true ? OPTION_GLYPH : ""}${shift ? SHIFT_GLYPH : ""}${key.toUpperCase()}`;
 };
 
 /** The dock's ids: every shortcut but the Spotlight's. */

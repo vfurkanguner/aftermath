@@ -184,6 +184,8 @@ const SHORTCUT_GLYPHS: Readonly<Record<string, string>> = {
   usage: "⌘U",
   board: "⌘B",
   settings: "⌘,",
+  "toggle-sidebar": "⌘⌥S",
+  "toggle-side-panel": "⌘⌥J",
 };
 
 // oxlint-disable-next-line no-empty-pattern

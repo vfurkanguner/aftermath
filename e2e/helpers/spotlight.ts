@@ -190,6 +190,15 @@ const spotlightEffect: CommandEffect = {
   undo: async ({ page }) => closeSpotlight(page),
 };
 
+/** The side toggles: the element's `data-open` flips; undo clicks the toggle button back. */
+const sideToggleEffect = (elementTestId: string, toggleTestId: string): CommandEffect => ({
+  prepare: async () => undefined,
+  before: async ({ page }) => ((await page.getByTestId(elementTestId).getAttribute("data-open")) === "true" ? 1 : 0),
+  check: async ({ page }, before) =>
+    expect(page.getByTestId(elementTestId)).toHaveAttribute("data-open", before === 1 ? "false" : "true", { timeout: UI_MS }),
+  undo: async ({ page }) => page.getByTestId(toggleTestId).click(),
+});
+
 /** Effects by `ShortcutId` (a command row's `data-shortcut`). */
 export const SHORTCUT_EFFECTS: Readonly<Record<string, CommandEffect>> = {
   "split-right": splitEffect,
@@ -201,6 +210,8 @@ export const SHORTCUT_EFFECTS: Readonly<Record<string, CommandEffect>> = {
   board: panelEffect("board", "board-panel"),
   settings: panelEffect("settings", "settings-panel"),
   spotlight: spotlightEffect,
+  "toggle-sidebar": sideToggleEffect("sidebar", "toggle-sidebar"),
+  "toggle-side-panel": sideToggleEffect("side-panel", "toggle-side-panel"),
 };
 
 /**
@@ -221,6 +232,8 @@ export const COMMAND_EFFECTS: ReadonlyArray<{ ids: readonly string[]; title: Reg
   { ids: ["new-tab"], title: /new tab/i, effect: newTabEffect },
   { ids: ["toggle-review", "toggle-review-pane", "review"], title: /review pane/i, effect: reviewEffect },
   { ids: ["add-project"], title: /add project/i, effect: addProjectEffect },
+  { ids: ["toggle-sidebar"], title: /toggle sidebar/i, effect: SHORTCUT_EFFECTS["toggle-sidebar"]! },
+  { ids: ["toggle-side-panel"], title: /toggle side panel/i, effect: SHORTCUT_EFFECTS["toggle-side-panel"]! },
 ];
 
 /** The effect of one command row, or `null` when it is unmapped. */
