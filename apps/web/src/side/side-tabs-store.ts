@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
-import type { SideKindId } from "./side-kinds";
+import type { ActiveChat } from "@/dock/dock-store";
+import { kindOf, type SideKindId } from "./side-kinds";
 
 /*
  * The right column's tab sets (side panels, Task 2): one ordered set per chat key (a thread id,
@@ -53,8 +54,17 @@ export const openNewTab = (key: string): string => {
   return tab.id;
 };
 
-/** The New tab page of `tabId` becomes a tab of `kind`, in place (same id, same position). */
-export const chooseKind = (key: string, tabId: string, kind: Exclude<SideKindId, "new">): void => {
+/**
+ * The New tab page of `tabId` becomes a tab of `kind`, in place (same id, same position). A kind
+ * the chat cannot open yet (a worktree draft's terminal) is refused here, whoever asks.
+ */
+export const chooseKind = (
+  chat: ActiveChat,
+  tabId: string,
+  kind: Exclude<SideKindId, "new">,
+): void => {
+  const key = chat.key;
+  if (kindOf(kind)?.enabled(chat) !== true) return;
   const cur = sets.get(key);
   if (cur === undefined || !cur.tabs.some((t) => t.id === tabId && t.kind === "new")) return;
   put(key, { ...cur, tabs: cur.tabs.map((t) => (t.id === tabId ? { id: t.id, kind } : t)) });
