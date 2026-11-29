@@ -53,3 +53,8 @@ export const clearReveal = (threadId: string, nonce: number): void => {
  * the bottom pin's spring never pulls the view back over the jump.
  */
 export const READER_JUMP_EVENT = "am-reader-jump";
+
+/** Announces a reader's own jump from `from` (bubbles to the turn list). Handed to the markdown through its context. */
+export const announceReaderJump = (from: Element): void => {
+  from.dispatchEvent(new CustomEvent(READER_JUMP_EVENT, { bubbles: true }));
+};

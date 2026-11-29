@@ -8,13 +8,15 @@ import { AgentImage, agentTextRemarkPlugins, AgentMediaProvider, AgentMediaStrip
 import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
 import { MediaView } from "@/media/media-view";
 import { useAccounts } from "@/data/accounts";
-import { useThreadMeta } from "@/data/store";
+import { send, useThreadMeta } from "@/data/store";
 import { openAccountTerminal } from "@/dock/panel-openers";
 import { ApprovalCard } from "./approval-card";
 import { requestSandboxToggle } from "./sandbox-toggle";
 import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
 import { schedulePreloadHighlighter } from "./highlighter-preload";
+import { ReaderJumpContext } from "@/markdown/footnotes";
 import { RichMarkdown } from "@/markdown/rich-markdown";
+import { announceReaderJump } from "./reveal";
 import { ToolRow } from "./tool-row";
 import { TurnUsage } from "./turn-usage";
 
@@ -72,6 +74,8 @@ function ReasoningPart({ text, streaming, scopeId, turnOpen }: { text: string; s
 
 const ACCOUNT_REMOVED_COPY = "This chat's account was removed.";
 const FAILED_COPY = "The turn failed";
+const RETRY_LABEL = "Retry";
+const AWAITING_APPROVAL_COPY = "Waiting for your approval";
 const SANDBOX_SWITCH_LABEL = "Switch this chat to Unsandboxed";
 const ERROR_BUTTON_CLASS =
   "mt-2 h-7 rounded-md border border-border px-2.5 text-[12px] text-text hover:bg-surface-2";
@@ -115,6 +119,19 @@ function TurnError({ threadId, turn }: { threadId: string; turn: TurnView }) {
         </>
       ) : (
         (turn.error ?? FAILED_COPY)
+      )}
+      {/* Resends this turn's prompt through the ordinary send path; attachments are not re-sent. */}
+      {turn.userText === "" ? null : (
+        <div>
+          <button
+            type="button"
+            data-testid="turn-retry"
+            className={ERROR_BUTTON_CLASS}
+            onClick={() => void send(threadId, turn.userText)}
+          >
+            {RETRY_LABEL}
+          </button>
+        </div>
       )}
     </div>
   );
@@ -197,6 +214,7 @@ function TurnImpl({ threadId, turn, agentLabel }: TurnProps) {
   if (DIAGNOSTICS_ENABLED) turnRenders.set(turn.turnId, (turnRenders.get(turn.turnId) ?? 0) + 1);
   const running = turn.state === "running";
   const lastIndex = turn.parts.length - 1;
+  const awaitingApproval = running && turn.parts.some((p) => p.kind === "approval" && p.decision === null);
   return (
     <div className="flex flex-col gap-6" data-turn-state={turn.state}>
       <Message from="user" data-testid="message-user">
@@ -213,6 +231,7 @@ function TurnImpl({ threadId, turn, agentLabel }: TurnProps) {
           )}
         </MessageContent>
       </Message>
+      <ReaderJumpContext.Provider value={announceReaderJump}>
       <Message from="assistant" data-testid="message-assistant" className="max-w-full">
         <MessageContent className="w-full overflow-visible">
           {turn.parts.map((part, i) => (
@@ -228,8 +247,14 @@ function TurnImpl({ threadId, turn, agentLabel }: TurnProps) {
           ))}
           {running ? (
             <div data-testid="turn-running" className="flex items-center gap-2 text-text-muted">
-              <Loader size={14} />
-              <span>Thinking…</span>
+              {awaitingApproval ? (
+                <span data-testid="turn-awaiting-approval">{AWAITING_APPROVAL_COPY}</span>
+              ) : (
+                <>
+                  <Loader size={14} />
+                  <span>Thinking…</span>
+                </>
+              )}
             </div>
           ) : null}
           {turn.state === "failed" ? (
@@ -242,6 +267,7 @@ function TurnImpl({ threadId, turn, agentLabel }: TurnProps) {
           ) : null}
         </MessageContent>
       </Message>
+      </ReaderJumpContext.Provider>
       {/* Pulled up from the gap-6 stack so it reads as part of the message (gap-2 = 8px). */}
       {turn.usage === null ? null : (
         <div className="-mt-4">

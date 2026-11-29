@@ -1,3 +1,4 @@
+import "./composer.css";
 import type { Account, AgentInfo, PermissionMode } from "@aftermath/contracts";
 import { GitBranchIcon, PaperclipIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent } from "react";
@@ -453,6 +454,7 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
               >
                 <SelectTrigger
                   data-testid="agent-picker"
+                  aria-label="Agent"
                   size="sm"
                   disabled={!isDraft}
                   className="min-w-0 shrink *:data-[slot=select-value]:block *:data-[slot=select-value]:truncate"
@@ -503,6 +505,7 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
               >
                 <SelectTrigger
                   data-testid="model-picker"
+                  aria-label="Model"
                   size="sm"
                   disabled={!isDraft}
                   // The header names the model too; a very narrow panel drops it here.

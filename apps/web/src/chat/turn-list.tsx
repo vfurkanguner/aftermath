@@ -3,7 +3,7 @@ import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
 import { useThread } from "@/data/use-thread";
 import { cn } from "@/lib/utils";
 import { defaultRangeExtractor, type Range, useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
-import { type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { clearReveal, READER_JUMP_EVENT, useRevealRequest } from "./reveal";
 import { motionAllowed } from "@/motion/reduced";
@@ -782,10 +782,13 @@ export function TurnList({
   threadId,
   agentLabel,
   visible,
+  empty = null,
 }: {
   threadId: string;
   agentLabel: string;
   visible: boolean;
+  /** Shown while the thread has no turn yet (a worktree chat before its first message). */
+  empty?: ReactNode;
 }) {
   const { view, dropped } = useThread(threadId, visible);
   // While hidden the turns shown stay frozen, so no markdown is rendered into a detached tree.
@@ -816,5 +819,10 @@ export function TurnList({
     ctx,
     kept,
   };
-  return <Turns {...props} />;
+  return (
+    <>
+      {turns.length === 0 && view.lastSeq === 0 && !dropped ? empty : null}
+      <Turns {...props} />
+    </>
+  );
 }

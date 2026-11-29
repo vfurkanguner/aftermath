@@ -88,7 +88,7 @@ const DiffStat = memo(function DiffStat({
       onClick={review.onToggle}
       onPointerEnter={() => prefetchReviewPane(true)}
       className={cn(
-        "shrink-0 rounded px-1.5 py-0.5 text-[12px] transition-opacity hover:bg-surface-2",
+        "inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded px-1.5 py-0.5 text-[12px] transition-opacity hover:bg-surface-2",
         review.open && "bg-surface-2",
         stale ? "opacity-50" : refreshing && "opacity-70",
       )}
@@ -134,7 +134,11 @@ const AccountChip = memo(function AccountChip({ accountId }: { accountId: string
     <span
       data-testid="account-chip"
       data-account-id={accountId}
-      title={account?.credentialWarning === true ? "Not this account's login" : undefined}
+      title={
+        account?.credentialWarning === true
+          ? `${account.name}: not this account's login`
+          : (account?.name ?? "Removed account")
+      }
       className="inline-flex min-w-0 max-w-[10rem] shrink items-center @max-[420px]/panel:max-w-[5rem] gap-1 rounded bg-surface-2 px-1.5 py-0.5 text-[11px]"
     >
       <span className="truncate">{account?.name ?? "Removed account"}</span>

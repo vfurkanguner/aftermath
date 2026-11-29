@@ -52,7 +52,8 @@ export const TurnUsage = memo(function TurnUsage({ usage }: { usage: TurnUsageVi
         aria-expanded={open}
         aria-controls={detailId}
         onClick={() => setOpen((o) => !o)}
-        className="text-xs text-text-muted hover:text-text"
+        // min-h-6 meets the hit-target rule; the negative margin keeps the line's 16 px of flow.
+        className="-my-1 inline-flex min-h-6 items-center text-xs text-text-muted hover:text-text"
       >
         {summary(usage)}
       </button>
