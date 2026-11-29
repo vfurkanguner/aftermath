@@ -547,8 +547,12 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         // its own spawn); the resume probe (phase-8-packaged-agent-spawn) covers a resume's behaviour.
         spawnClaudeCodeProcess: child.spawn,
         // Non-default accounts only: the default account's shared user-scope servers, the
-        // account's own same-named ones already dropped (R23). Becomes `--mcp-config` (R24).
-        ...(mcpServers === undefined ? {} : { mcpServers }),
+        // account's own same-named ones already dropped (R23). Ruling P10-R27: never in argv.
+        // `initialize` delivery sends them over the child's stdin in the SDK's initialize
+        // request (the bundled CLI reads it at launch, `--await-initialize`), so their env and
+        // header values are not on a command line `ps` shows, no file holds them, and no
+        // config size can push the spawn past ARG_MAX (E2BIG).
+        ...(mcpServers === undefined ? {} : { mcpServers, mcpServersDelivery: "initialize" as const }),
       };
 
       let markEnded: () => void = () => {};

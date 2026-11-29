@@ -9,8 +9,9 @@ import type { McpServerConfig, Options } from "@anthropic-ai/claude-agent-sdk";
  * one name, the option's server is the one the CLI starts. So the account's own server wins only
  * because its name is dropped here.
  *
- * The SDK passes the option to the child as a `--mcp-config <json>` argument: nothing may record
- * that child's argv (R24). This module never logs.
+ * Ruling P10-R27: the adapter sets `mcpServersDelivery: "initialize"`, so the SDK sends the option
+ * over the child's stdin (its initialize request), never as a `--mcp-config <json>` argument.
+ * This module never logs.
  */
 
 /** The shape `resolveSharedMcp` returns (the server's type, structurally). */

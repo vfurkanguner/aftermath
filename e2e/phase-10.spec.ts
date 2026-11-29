@@ -21,6 +21,8 @@ import { branches, makeBoardRepo, rpcCard, worktrees } from "./helpers/board";
 import { deleteThreadRow, panelOf } from "./helpers/dock";
 import { bashTurn, startBlackhole, startFakeAnthropic, type FakeAnthropic } from "./helpers/fake-anthropic";
 import { launchApp, type Launched } from "./helpers/launch";
+import { descendantsOf, psAll } from "./helpers/packaged";
+import { appServerPid } from "./helpers/perf";
 import { CORPORA, CORPUS_FIXTURE, hostileScan, loadCorpus, mermaidStates, tokenColour } from "./helpers/markdown";
 import {
   canaryHits,
@@ -2511,4 +2513,50 @@ test("worktree-chat-sandbox", async () => {
   expect(existsSync(join(row.path, "inside.txt")), "the worktree itself is writable").toBe(true);
   await shot(launched.page, t, "probed");
   evidence(t, { denied, adminUnchanged: true, pointerUnchanged: true, worktreeWritable: true });
+});
+
+// ================================================================ Final-review fix wave (phase 10)
+
+test("mcp-share-not-in-argv", async () => {
+  // Ruling P10-R27: shared MCP servers never travel in argv. The real bundled CLI (fake-API tier)
+  // on a non-default account gets the default account's servers over its stdin; while it runs, no
+  // process below the server has a canary env value of a shared server, or `--mcp-config`, in its
+  // argv. The shared server still reaches the CLI (its tool is offered).
+  test.setTimeout(LONG_TEST_MS);
+  const t = "mcp-share-not-in-argv";
+  const h = homeOf(tr);
+  const canary = `mcpcanary${randomUUID().replace(/-/g, "")}`;
+  const stub = (tool: string) => ({ command: process.execPath, args: [MCP_STUB_SERVER, tool], env: { MCP_SHARE_CANARY: canary } });
+  writeSharedMcp(h.home, { mcpServers: { beta: stub("beta_ping") } });
+  const e = await setupP10(tr, {}, h);
+  const b = await secondAccount(e);
+  await closeApp(tr, e);
+  const { stand, launched } = await launchFakeApi(h);
+  const server = await appServerPid(launched.page);
+  let sampled = 0;
+  let canaryInArgv = 0;
+  let mcpConfigFlag = 0;
+  let claudeSeen = 0;
+  const sample = (): void => {
+    for (const row of descendantsOf(server, psAll())) {
+      sampled += 1;
+      if (/(^|\/)claude(\s|$)/.test(row.command)) claudeSeen += 1;
+      if (row.command.includes(canary)) canaryInArgv += 1;
+      if (row.command.includes("--mcp-config")) mcpConfigFlag += 1;
+    }
+  };
+  stand.onRequest(sample);
+  stand.enqueue(...bashTurn("sleep 3"));
+  const cliThread = await createThread(launched.page, e.projectId, "Argv probe thread", { accountId: b.accountId });
+  const turnId = await sendRpc(launched.page, cliThread.id, "list your tools");
+  const end = await waitTurnEnd(h.dataDir, cliThread.id, turnId, 90_000);
+  sample();
+  const mcpTools = [...new Set([...stand.facts.flatMap((f) => f.toolNames).filter((n) => n.startsWith("mcp__")), ...stand.facts.flatMap((f) => f.mcpToolNames)])].sort();
+  expect(stand.requests(), `the CLI reached the stand-in (turn ${end.type})`).toBeGreaterThan(0);
+  expect(claudeSeen, "no claude child was sampled while it ran").toBeGreaterThan(0);
+  expect(canaryInArgv, "a shared server's env value was in a process's argv").toBe(0);
+  expect(mcpConfigFlag, "--mcp-config was in a process's argv").toBe(0);
+  expect(mcpTools, "the shared server reached the CLI").toContain("mcp__beta__beta_ping");
+  await shot(launched.page, t, "argv-clean");
+  evidence(t, { delivery: "initialize (stdin)", processesSampled: sampled, claudeSamples: claudeSeen, canaryInArgv, mcpConfigFlag, sharedToolOffered: true, turn: end.type });
 });
