@@ -16,12 +16,18 @@ interface ThreadRange {
 const NONE = -1;
 
 const ranges = new Map<string, ThreadRange>();
-const listeners = new Map<string, Set<(index: number) => void>>();
+/**
+ * `inCommit`: the publish runs inside React's commit (the list's layout effect), where a state
+ * update is already synchronous; outside it (the in-flow observer's callback) a listener that must
+ * update before the next paint flushes on its own.
+ */
+type ActiveListener = (index: number, inCommit: boolean) => void;
+const listeners = new Map<string, Set<ActiveListener>>();
 
 const activeOf = (first: number, last: number, atBottom: boolean): number => (atBottom ? last : first);
 
 /** Called by the turn list on each commit that may have moved its range. */
-export const publishVisibleRange = (threadId: string, first: number, last: number, atBottom: boolean): void => {
+export const publishVisibleRange = (threadId: string, first: number, last: number, atBottom: boolean, inCommit: boolean): void => {
   const active = first < 0 ? NONE : activeOf(first, last, atBottom);
   const previous = ranges.get(threadId);
   if (previous === undefined) ranges.set(threadId, { first, last, atBottom, active });
@@ -34,7 +40,7 @@ export const publishVisibleRange = (threadId: string, first: number, last: numbe
   }
   const set = listeners.get(threadId);
   if (set === undefined) return;
-  for (const fn of set) fn(active);
+  for (const fn of set) fn(active, inCommit);
 };
 
 /** Forgets `threadId`'s range (its list unmounted); subscribers hear "none". */
@@ -42,13 +48,14 @@ export const clearVisibleRange = (threadId: string): void => {
   if (!ranges.delete(threadId)) return;
   const set = listeners.get(threadId);
   if (set === undefined) return;
-  for (const fn of set) fn(NONE);
+  // From the list's effect cleanup: inside React's commit.
+  for (const fn of set) fn(NONE, true);
 };
 
 /** The active turn's index, or -1 before the list published a range. */
 export const getActiveTurn = (threadId: string): number => ranges.get(threadId)?.active ?? NONE;
 
-export const subscribeActiveTurn = (threadId: string, fn: (index: number) => void): (() => void) => {
+export const subscribeActiveTurn = (threadId: string, fn: ActiveListener): (() => void) => {
   let set = listeners.get(threadId);
   if (set === undefined) {
     set = new Set();

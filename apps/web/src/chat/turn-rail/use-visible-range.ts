@@ -40,7 +40,7 @@ export function useVisibleRangePublisher<Item extends Element = Element>(
   const observer = useRef<IntersectionObserver | null>(null);
   const flow = virtualizer === null;
 
-  const publishFlow = (): void => {
+  const publishFlow = (inCommit: boolean): void => {
     let first = -1;
     let last = -1;
     for (const [el, on] of seen.current) {
@@ -50,7 +50,7 @@ export function useVisibleRangePublisher<Item extends Element = Element>(
       if (first < 0 || index < first) first = index;
       if (index > last) last = index;
     }
-    publishVisibleRange(threadId, first, last, isAtBottom(ctx.scrollRef.current));
+    publishVisibleRange(threadId, first, last, isAtBottom(ctx.scrollRef.current), inCommit);
   };
   const publishFlowRef = useRef(publishFlow);
   publishFlowRef.current = publishFlow;
@@ -61,7 +61,7 @@ export function useVisibleRangePublisher<Item extends Element = Element>(
     const io = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) seen.current.set(entry.target, entry.isIntersecting);
-        publishFlowRef.current();
+        publishFlowRef.current(false);
       },
       // Before the scroller attaches, the viewport stands in.
       { root: ctx.scrollRef.current ?? null },
@@ -90,7 +90,7 @@ export function useVisibleRangePublisher<Item extends Element = Element>(
       const range = virtualizer.range;
       if (range === null) return;
       const scroller = virtualizer.scrollElement ?? ctx.scrollRef.current ?? null;
-      publishVisibleRange(threadId, range.startIndex, range.endIndex, isAtBottom(scroller));
+      publishVisibleRange(threadId, range.startIndex, range.endIndex, isAtBottom(scroller), true);
       return;
     }
     const io = observer.current;
@@ -107,7 +107,7 @@ export function useVisibleRangePublisher<Item extends Element = Element>(
         seen.current.delete(el);
       }
     }
-    publishFlowRef.current();
+    publishFlowRef.current(true);
   });
   void stuck;
 }

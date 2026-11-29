@@ -153,22 +153,25 @@ function RailNav({ threadId, turns, scrollRef }: { threadId: string; turns: Turn
   const count = items.length;
 
   /**
-   * Sets the window from the rail's scroll position, synchronously: from a scroll event, a resize
-   * or a `keepInView`, the new window commits before the next paint, so the ticks on screen are
-   * never missing for a frame. A window that still covers the view is kept (nothing renders); one
-   * that does not is replaced by the exact window. Inside a layout effect the update is already
-   * synchronous.
+   * Sets the window from the rail's scroll position so it commits before the next paint and the
+   * ticks on screen are never missing for a frame. A window that still covers the view is kept
+   * (nothing renders); one that does not is replaced by the exact window. `sync` (event and
+   * observer paths: scroll, resize, keys, the in-flow list's observer) flushes; inside React's
+   * commit (layout effects) the update is synchronous already, and flushSync there would only
+   * log React's "flushSync was called from inside a lifecycle method" in development (review R1-M1).
    */
-  const measure = useCallback((): void => {
+  const measure = useCallback((sync: boolean): void => {
     const nav = navRef.current;
     if (nav === null) return;
     const next = rangeOf(nav.scrollTop, nav.clientHeight, turnsRef.current.length);
-    flushSync(() => setRange((prev) => (covers(prev, next) ? prev : next)));
+    const update = (): void => setRange((prev) => (covers(prev, next) ? prev : next));
+    if (sync) flushSync(update);
+    else update();
   }, []);
 
   /** Keeps tick `index` inside the rail's own scroll box when the rail overflows (never scrolls ancestors). */
   const keepInView = useCallback(
-    (index: number): void => {
+    (index: number, sync: boolean): void => {
       const nav = navRef.current;
       if (nav === null || nav.scrollHeight <= nav.clientHeight) return;
       const top = index * TURN_RAIL_PITCH_PX;
@@ -177,25 +180,25 @@ function RailNav({ threadId, turns, scrollRef }: { threadId: string; turns: Turn
       else if (bottom > nav.scrollTop + nav.clientHeight) nav.scrollTop = bottom - nav.clientHeight;
       else return;
       // The tick it scrolled to is mounted now, not when the scroll event comes.
-      measure();
+      measure(sync);
     },
     [measure],
   );
 
-  const onScroll = (_event: UIEvent<HTMLElement>): void => measure();
+  const onScroll = (_event: UIEvent<HTMLElement>): void => measure(true);
   useLayoutEffect(() => {
     // Once, before the first paint: the rail scrolled to where it will be (the active turn, else
     // the end), then measured, so the first frame already shows that window.
     const active = getActiveTurn(threadId);
-    keepInView(active >= 0 ? active : turnsRef.current.length - 1);
-    measure();
+    keepInView(active >= 0 ? active : turnsRef.current.length - 1, false);
+    measure(false);
     // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useLayoutEffect(() => {
-    measure();
+    measure(false);
     const nav = navRef.current;
     if (nav === null) return;
-    const observer = new ResizeObserver(measure);
+    const observer = new ResizeObserver(() => measure(true));
     observer.observe(nav);
     countObserver(1);
     return () => {
@@ -238,7 +241,7 @@ function RailNav({ threadId, turns, scrollRef }: { threadId: string; turns: Turn
   const mountRecorded = useRef(false);
   /** Flips `data-active` / `aria-current` from the old active tick to the new one. */
   const applyActive = useCallback(
-    (index: number): void => {
+    (index: number, inCommit: boolean): void => {
       const moved = activeIndex.current !== index;
       activeIndex.current = index;
       const el = index >= 0 ? tickAt(index) : null;
@@ -262,7 +265,7 @@ function RailNav({ threadId, turns, scrollRef }: { threadId: string; turns: Turn
       }
       // A new active turn is scrolled into the rail's view, which also mounts its tick (the range
       // follows the scroll). Only on a change: the owner may scroll the rail away from it.
-      if (index >= 0 && moved) keepInView(index);
+      if (index >= 0 && moved) keepInView(index, !inCommit);
     },
     [tickAt, moveTabStop, keepInView],
   );
@@ -313,7 +316,7 @@ function RailNav({ threadId, turns, scrollRef }: { threadId: string; turns: Turn
     if (activeEl.current !== null && !activeEl.current.isConnected) activeEl.current = null;
     if (tabStop.current !== null && !tabStop.current.isConnected) tabStop.current = null;
     if (tabStop.current === null && tabIndexAt.current >= 0) moveTabStop(tickAt(tabIndexAt.current), tabIndexAt.current);
-    applyActive(getActiveTurn(threadId));
+    applyActive(getActiveTurn(threadId), true);
     if (pendingFocus.current >= 0) {
       const el = tickAt(pendingFocus.current);
       if (el !== null) {
@@ -335,7 +338,7 @@ function RailNav({ threadId, turns, scrollRef }: { threadId: string; turns: Turn
 
   /** Focuses tick `index`, mounting it first when it is outside the rail's view. */
   const focusTick = (index: number): void => {
-    keepInView(index);
+    keepInView(index, true);
     const el = tickAt(index);
     if (el !== null) {
       el.focus();
