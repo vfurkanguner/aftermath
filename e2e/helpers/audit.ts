@@ -816,18 +816,22 @@ export async function checkManual(page: Page, entry: ManualFinding, screen: stri
       return covered === null ? null : fail(covered === "off-screen" ? "the centre is off-screen" : `covered by ${covered}`);
     }
     case "noRunIn": {
-      // T6 round 2 (R1-M1): `value` names the heading element; the target (the body) must not open
-      // with the heading's text run straight into it ("Reply 120 Reply 120. …"). Fails while the
-      // heading element is missing. A body that merely starts with the same words as its own first
-      // sentence ("Reply 120. This …") is not a run-in: the heading is followed by its separator.
+      // T6 round 2 (R1-M1): `value` names the heading element; the target (the body) must not repeat
+      // the heading run into itself: "title title…" (today's "Reply 120 Reply 120. …"). Fails while
+      // the heading element is missing. Round 3 (R2-M2): only an actual repeat fails; a body that
+      // starts with the heading's words ("Summary of the change…" under "Summary", or the seed's
+      // "Reply 120. This …") is legitimate.
       const res = await target.evaluate((el, sel) => {
         const heading = (el.closest('[data-testid="turn-rail-preview"]') ?? document).querySelector(sel);
         if (heading === null) return "missing";
         const title = (heading.textContent ?? "").trim();
         const body = (el.textContent ?? "").trim();
-        return title !== "" && body.startsWith(title) && /\s/.test(body.charAt(title.length)) ? "run-in" : "ok";
+        if (title === "" || !body.startsWith(title)) return "ok";
+        const rest = body.slice(title.length);
+        const gap = /^\s+/.exec(rest)?.[0] ?? "";
+        return gap !== "" && rest.slice(gap.length).startsWith(title) ? "run-in" : "ok";
       }, String(entry.value));
-      return res === "ok" ? null : fail(res === "missing" ? `no heading element (${String(entry.value)})` : "the body opens with the heading run into it");
+      return res === "ok" ? null : fail(res === "missing" ? `no heading element (${String(entry.value)})` : "the body repeats the heading (title title…)");
     }
     case "tabsBefore": {
       // T6 round 1 (m10): in the target's own chat panel, the target comes before the first element
