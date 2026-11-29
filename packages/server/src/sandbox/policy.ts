@@ -43,10 +43,10 @@ const SEP = "/";
  * of files inside `.claude` kept being bypassable through a sibling, so the directory goes as a
  * whole. Denied whether or not they exist, so creating, renaming or replacing them is refused too.
  *
- * Measured with the pinned runtime (cli-sandbox-blocks-project-claude-writes): when `.claude`
- * does not exist, sandboxed Bash can still `mkdir` an EMPTY `.claude` (listing paths below it
- * changes nothing), but nothing can be created inside it, and a symlink cannot take its place. An
- * existing `.claude` cannot be renamed or swapped. An empty `.claude` loads nothing.
+ * Measured with the pinned CLI (cli-sandbox-blocks-project-claude-writes): the CLI itself, outside
+ * the sandbox, creates `<cwd>/.claude/.cc-writes` when a turn starts, so `.claude` exists by the
+ * time sandboxed Bash runs. Nothing can be created inside it, and it cannot be renamed or swapped
+ * for a symlink.
  */
 export const PROJECT_CLAUDE_DENIED = [".claude", ".mcp.json"] as const;
 
