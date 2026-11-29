@@ -1,0 +1,133 @@
+import { useSyncExternalStore } from "react";
+import type { SideKindId } from "./side-kinds";
+
+/*
+ * The right column's tab sets (side panels, Task 2): one ordered set per chat key (a thread id,
+ * or `draft:<panelId>` for a draft), held in renderer memory only. A set is never tied to a dock
+ * panel, so a chat's tabs survive closing and reopening its dock tab, and a draft's set moves to
+ * the thread id when the first message creates the thread (`rekeySideTabs`).
+ */
+
+export interface SideTab {
+  readonly id: string;
+  readonly kind: SideKindId;
+  /** The PTY a terminal tab runs (Task 3 fills it once the open has landed). */
+  readonly terminalId?: string;
+}
+
+export interface SideTabs {
+  readonly tabs: readonly SideTab[];
+  readonly activeId: string | null;
+}
+
+const TAB_ID_PREFIX = "st-";
+const EMPTY: SideTabs = { tabs: [], activeId: null };
+
+const sets = new Map<string, SideTabs>();
+const listeners = new Set<() => void>();
+const closedListeners = new Set<(tab: SideTab, key: string) => void>();
+
+const emit = (): void => {
+  for (const l of listeners) l();
+};
+
+const put = (key: string, next: SideTabs): void => {
+  if (next.tabs.length === 0) sets.delete(key);
+  else sets.set(key, next);
+  emit();
+};
+
+const subscribe = (cb: () => void): (() => void) => {
+  listeners.add(cb);
+  return () => listeners.delete(cb);
+};
+
+export const useSideTabs = (key: string): SideTabs =>
+  useSyncExternalStore(subscribe, () => sets.get(key) ?? EMPTY);
+
+/** Adds a New tab page to the chat's set and activates it; returns its id. */
+export const openNewTab = (key: string): string => {
+  const cur = sets.get(key) ?? EMPTY;
+  const tab: SideTab = { id: `${TAB_ID_PREFIX}${crypto.randomUUID()}`, kind: "new" };
+  put(key, { tabs: [...cur.tabs, tab], activeId: tab.id });
+  return tab.id;
+};
+
+/** The New tab page of `tabId` becomes a tab of `kind`, in place (same id, same position). */
+export const chooseKind = (key: string, tabId: string, kind: Exclude<SideKindId, "new">): void => {
+  const cur = sets.get(key);
+  if (cur === undefined || !cur.tabs.some((t) => t.id === tabId && t.kind === "new")) return;
+  put(key, { ...cur, tabs: cur.tabs.map((t) => (t.id === tabId ? { id: t.id, kind } : t)) });
+};
+
+export const activateTab = (key: string, tabId: string): void => {
+  const cur = sets.get(key);
+  if (cur === undefined || cur.activeId === tabId || !cur.tabs.some((t) => t.id === tabId)) return;
+  put(key, { ...cur, activeId: tabId });
+};
+
+export const setTabTerminal = (key: string, tabId: string, terminalId: string): void => {
+  const cur = sets.get(key);
+  if (cur === undefined || !cur.tabs.some((t) => t.id === tabId)) return;
+  put(key, { ...cur, tabs: cur.tabs.map((t) => (t.id === tabId ? { ...t, terminalId } : t)) });
+};
+
+const announceClosed = (key: string, tab: SideTab): void => {
+  for (const l of closedListeners) l(tab, key);
+};
+
+/** Closes a tab; the neighbour to its left (else right) becomes active when it was the active one. */
+export const closeTab = (key: string, tabId: string): void => {
+  const cur = sets.get(key);
+  const index = cur?.tabs.findIndex((t) => t.id === tabId) ?? -1;
+  if (cur === undefined || index < 0) return;
+  const closed = cur.tabs[index]!;
+  const tabs = cur.tabs.filter((t) => t.id !== tabId);
+  const activeId =
+    cur.activeId !== tabId ? cur.activeId : (tabs[Math.max(0, index - 1)]?.id ?? null);
+  put(key, { tabs, activeId });
+  announceClosed(key, closed);
+};
+
+/** Closes every tab of a chat that is gone for good (a closed draft): each one is announced. */
+export const dropSideTabs = (key: string): void => {
+  const cur = sets.get(key);
+  if (cur === undefined) return;
+  put(key, EMPTY);
+  for (const tab of cur.tabs) announceClosed(key, tab);
+};
+
+/**
+ * A draft became a thread: its set moves to the thread id (appended to a set that thread already
+ * has, which only happens when another panel already showed it).
+ */
+export const rekeySideTabs = (from: string, to: string): void => {
+  const moved = sets.get(from);
+  if (moved === undefined || from === to) return;
+  const existing = sets.get(to);
+  sets.delete(from);
+  put(
+    to,
+    existing === undefined
+      ? moved
+      : { tabs: [...existing.tabs, ...moved.tabs], activeId: existing.activeId },
+  );
+};
+
+/** Every terminal id a column tab holds (the stray sweep of a terminal open must spare them). */
+export const allSideTerminalIds = (): ReadonlySet<string> => {
+  const ids = new Set<string>();
+  for (const set of sets.values()) {
+    for (const t of set.tabs) if (t.terminalId !== undefined) ids.add(t.terminalId);
+  }
+  return ids;
+};
+
+/** Task 3 ends a terminal tab's PTY from here. */
+export const onTabClosed = (listener: (tab: SideTab, key: string) => void): (() => void) => {
+  closedListeners.add(listener);
+  return () => closedListeners.delete(listener);
+};
+
+/** The active tab of a chat's set, `null` for none. */
+export const activeTabId = (key: string): string | null => sets.get(key)?.activeId ?? null;

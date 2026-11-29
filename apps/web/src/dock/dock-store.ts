@@ -13,6 +13,7 @@ import {
   releasePanel,
   setDockTerminalIds,
 } from "@/terminal/terminal-client";
+import { dropSideTabs, rekeySideTabs } from "@/side/side-tabs-store";
 import {
   ACCOUNT_TERMINAL_TITLE,
   releaseAccountPanel,
@@ -51,6 +52,28 @@ const TERMINAL_FOCUS_MAX_FRAMES = 10;
 
 export type DockSplit = "right" | "below";
 
+/** The chat the side column follows (side panels). */
+export interface ActiveChat {
+  /** The thread id, or `draft:<panelId>` for a draft. */
+  readonly key: string;
+  readonly projectId: string;
+  readonly threadId: string | null;
+  /** A draft with its Worktree toggle on: the checkout does not exist until the first message. */
+  readonly worktreePending: boolean;
+}
+
+const DRAFT_KEY_PREFIX = "draft:";
+export const draftKey = (panelId: string): string => `${DRAFT_KEY_PREFIX}${panelId}`;
+
+const sameChat = (a: ActiveChat | null, b: ActiveChat | null): boolean =>
+  a === b ||
+  (a !== null &&
+    b !== null &&
+    a.key === b.key &&
+    a.projectId === b.projectId &&
+    a.threadId === b.threadId &&
+    a.worktreePending === b.worktreePending);
+
 export interface DockState {
   readonly activeThreadId: string | null;
   readonly activeProjectId: string | null;
@@ -66,6 +89,8 @@ const EMPTY_STATE: DockState = {
 let dockApi: DockviewApi | null = null;
 let apiSubscriptions: { dispose(): void }[] = [];
 let snapshot: DockState = EMPTY_STATE;
+/** The dock's active chat, else the last one that was (open still or not); `null` before any. */
+let activeChat: ActiveChat | null = null;
 const listeners = new Set<() => void>();
 /**
  * Panels closed by a restore's prune: their PTYs are dead already, so their removal sends no
@@ -125,9 +150,31 @@ const computeState = (api: DockviewApi | null): DockState => {
   };
 };
 
+/** The chat `panel` shows, `null` for any other kind of panel. */
+const chatOf = (panel: IDockviewPanel | undefined): ActiveChat | null => {
+  const p = panelParams(panel);
+  if (panel === undefined || p === null) return null;
+  if (p.kind === "thread") {
+    return { key: p.threadId, projectId: p.projectId, threadId: p.threadId, worktreePending: false };
+  }
+  if (p.kind === "draft") {
+    return {
+      key: draftKey(panel.id),
+      projectId: p.projectId,
+      threadId: null,
+      worktreePending: p.worktree === true,
+    };
+  }
+  return null;
+};
+
 const refresh = (): void => {
   const next = computeState(dockApi);
+  // A non-chat active panel (board, terminal, usage, settings) keeps the last chat.
+  const nextChat = chatOf(dockApi?.activePanel) ?? activeChat;
+  const chatChanged = !sameChat(nextChat, activeChat);
   if (
+    !chatChanged &&
     next.activeThreadId === snapshot.activeThreadId &&
     next.activeProjectId === snapshot.activeProjectId &&
     sameIds(next.openThreadIds, snapshot.openThreadIds)
@@ -135,6 +182,7 @@ const refresh = (): void => {
     return;
   }
   snapshot = next;
+  activeChat = nextChat;
   for (const l of listeners) l();
 };
 
@@ -170,6 +218,17 @@ const closeTerminalOnRemove = (panel: IDockviewPanel): void => {
   if (!silent && p.terminalId !== undefined) closeTerminal(p.terminalId);
 };
 
+/**
+ * A draft panel that closes unsent is gone for good: its column tabs end with it (a thread's set
+ * stays, so reopening the chat shows it again).
+ */
+const dropClosedDraft = (panel: IDockviewPanel): void => {
+  if (panelParams(panel)?.kind !== "draft") return;
+  const key = draftKey(panel.id);
+  dropSideTabs(key);
+  if (activeChat?.key === key) activeChat = null;
+};
+
 /** The restore's prune closes `panel`: its PTY is dead already, so no `CloseTerminal`. */
 export const closeSilently = (panel: IDockviewPanel): void => {
   silentRemovals.add(panel.id);
@@ -203,6 +262,7 @@ export const setDockApi = (api: DockviewApi | null): void => {
       api.onDidAddPanel(refresh),
       api.onDidRemovePanel((panel) => {
         closeTerminalOnRemove(panel);
+        dropClosedDraft(panel);
         forgetClaimsOf(panel.id);
         pendingFocus.delete(panel.id);
         refresh();
@@ -358,6 +418,18 @@ export const addProjectAndOpen = async (focusComposer = false): Promise<void> =>
   if (id !== null) openDraft(id, { focusComposer });
 };
 
+/**
+ * The draft's column tabs move to the thread id, and the "last chat" follows when the draft is
+ * not the active panel at that moment.
+ */
+const moveDraftChat = (panelId: string, threadId: string): void => {
+  const from = draftKey(panelId);
+  rekeySideTabs(from, threadId);
+  if (activeChat?.key === from) {
+    activeChat = { ...activeChat, key: threadId, threadId, worktreePending: false };
+  }
+};
+
 /** A no-op when the panel is gone (closed while its first send ran). */
 export const convertDraft = (panelId: string, threadId: string): void => {
   const api = dockApi;
@@ -375,11 +447,13 @@ export const convertDraft = (panelId: string, threadId: string): void => {
   const other = findThreadPanel(api, threadId);
   if (other !== undefined && other.id !== panelId) {
     discardUnsent(threadId);
+    moveDraftChat(panelId, threadId);
     other.api.setActive();
     panel.api.close();
     return;
   }
   const next: DockPanelParams = { kind: "thread", projectId: p.projectId, threadId };
+  moveDraftChat(panelId, threadId);
   // dockview merges params: a draft's `worktree` key is dropped explicitly (`undefined` deletes).
   panel.api.updateParameters({ ...next, worktree: undefined });
   refresh();
@@ -674,4 +748,11 @@ export const dockDiagnostics = (): {
   silentRemovals: silentRemovals.size,
 });
 
+/** The chat the side column follows: the active chat panel, else the last active chat, else `null`. */
+export const useActiveChat = (): ActiveChat | null =>
+  useSyncExternalStore(subscribe, () => activeChat);
+
 export const useDockState = (): DockState => useSyncExternalStore(subscribe, () => snapshot);
+
+/** The non-hook read of `useActiveChat` (the shortcut layer). */
+export const getActiveChat = (): ActiveChat | null => activeChat;
