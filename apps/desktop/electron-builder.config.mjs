@@ -91,6 +91,8 @@ export default {
 
   mac: {
     target: [{ target: "dir", arch: ["arm64"] }],
+    // Made from build/icon.svg by scripts/make-icon.mjs.
+    icon: join(BUILD_RESOURCES, "icon.icns"),
     identity: "-",
     hardenedRuntime: true,
     gatekeeperAssess: false,

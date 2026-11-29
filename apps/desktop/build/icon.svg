@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- Aftermath: the calm after the storm. A sun clearing the horizon, its reflection fading below.
+       macOS icon grid: an 824 px body inset 100 px, so the Dock draws it at the system's size. -->
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1c1c1c"/>
+      <stop offset="1" stop-color="#050505"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#body)"/>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="183.5" fill="none" stroke="#ffffff" stroke-opacity="0.12" stroke-width="3"/>
+  <g fill="none" stroke="#ffffff" stroke-linecap="round">
+    <!-- the sun's ring, broken by the horizon -->
+    <path d="M352 560 A160 160 0 0 1 672 560" stroke-width="36"/>
+    <!-- the horizon -->
+    <path d="M276 560 H748" stroke-width="36"/>
+    <!-- the reflection, fading -->
+    <path d="M372 640 H652" stroke-width="28" stroke-opacity="0.6"/>
+    <path d="M444 708 H580" stroke-width="24" stroke-opacity="0.3"/>
+  </g>
+  <!-- the sun's core -->
+  <path d="M440 560 A72 72 0 0 1 584 560 Z" fill="#ffffff"/>
+</svg>
