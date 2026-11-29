@@ -236,6 +236,8 @@ test("side-keys-and-spotlight", async () => {
     await expect(tip).toBeVisible({ timeout: UI_MS });
     const text = ((await tip.textContent()) ?? "").trim();
     await e.page.mouse.move(WIDE_WINDOW.width / 2, WIDE_WINDOW.height / 2);
+    // Escape closes a tooltip a hidden window's pointer-leave has not.
+    await e.page.keyboard.press("Escape");
     await expect(e.page.getByRole("tooltip")).toHaveCount(0, { timeout: UI_MS });
     return text;
   };
