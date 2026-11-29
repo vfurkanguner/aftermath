@@ -30,7 +30,6 @@
  */
 import { flushSync } from "react-dom";
 import { type FocusEvent, type KeyboardEvent, type MouseEvent, type PointerEvent, type UIEvent, useCallback, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
-import { useStickToBottomContext } from "use-stick-to-bottom";
 import { toggleBookmark, useThreadBookmarks } from "@/data/bookmarks";
 import type { TurnView } from "@/data/thread-view";
 import { useThread } from "@/data/use-thread";
@@ -81,35 +80,47 @@ function rangeOf(scrollTop: number, height: number, count: number): Range {
   return { start: Math.max(0, first), end: Math.min(count - 1, last) };
 }
 
+/** True when `outer` mounts every tick `inner` needs. */
+const covers = (outer: Range, inner: Range): boolean => inner.end < inner.start || (outer.start <= inner.start && outer.end >= inner.end);
+
 /**
- * Rows of the very first window, before the rail is measured: about one tall rail's worth. The
- * first layout effect scrolls the rail and measures it before the first paint, so this only
- * sizes the first render; the window on screen is exact from the first frame.
+ * The very first window, before the rail is measured, computed without a layout read: the rail is
+ * never taller than the window, so `innerHeight / pitch` rows ending at the tick the rail will be
+ * scrolled to (keepInView brings it to the bottom edge), plus overscan, cover its view. The first
+ * layout effect scrolls the rail there and checks; a window that covers the view is kept, so an
+ * open costs one render (review I1).
  */
-const FIRST_WINDOW_GUESS = 64;
+function firstWindow(at: number, count: number): Range {
+  const rows = Math.ceil(window.innerHeight / TURN_RAIL_PITCH_PX);
+  const start = Math.max(0, at - rows - TURN_RAIL_OVERSCAN);
+  return { start, end: Math.min(count - 1, Math.max(at, start + rows) + TURN_RAIL_OVERSCAN) };
+}
 
 /**
  * The conversation's turn rail: one tick per turn in the left gutter, the active turn longer and
- * brighter, a hover preview and bookmarks. Mounted inside `Conversation`, absolutely positioned,
+ * brighter, a hover preview and bookmarks. Mounted just before the conversation's log (its sibling, in
+ * the log's own box), absolutely positioned,
  * so the message column never moves. Nothing while the panel is hidden: its lease on the thread is
  * then let go, so a hidden tab's view is held (and counted against the hidden-tab budget) once,
  * by its turn list.
  */
-export function TurnRail({ threadId, visible }: { threadId: string; visible: boolean }) {
+/** The conversation's scroller, as `use-stick-to-bottom` holds it (undefined/null until it attaches). */
+export type ScrollerRef = { readonly current: HTMLElement | null | undefined };
+
+export function TurnRail({ threadId, visible, scrollRef }: { threadId: string; visible: boolean; scrollRef: ScrollerRef }) {
   if (!visible) return null;
-  return <RailBody threadId={threadId} />;
+  return <RailBody threadId={threadId} scrollRef={scrollRef} />;
 }
 
-function RailBody({ threadId }: { threadId: string }) {
+function RailBody({ threadId, scrollRef }: { threadId: string; scrollRef: ScrollerRef }) {
   // The same held view as the turn list's (one entry per thread, shared): no second replay.
   const { view } = useThread(threadId, true);
   if (view.turns.length < TURN_RAIL_MIN_TURNS) return null;
-  return <RailNav key={threadId} threadId={threadId} turns={view.turns} />;
+  return <RailNav key={threadId} threadId={threadId} turns={view.turns} scrollRef={scrollRef} />;
 }
 
-function RailNav({ threadId, turns }: { threadId: string; turns: TurnView[] }) {
+function RailNav({ threadId, turns, scrollRef }: { threadId: string; turns: TurnView[]; scrollRef: ScrollerRef }) {
   const renderStart = useRef(performance.now());
-  const ctx = useStickToBottomContext();
   const marks = useThreadBookmarks(threadId);
   const navRef = useRef<HTMLElement>(null);
   const previewRef = useRef<PreviewHandle>(null);
@@ -134,8 +145,7 @@ function RailNav({ threadId, turns }: { threadId: string; turns: TurnView[] }) {
   const [range, setRange] = useState<Range>(() => {
     // Around where the rail will be scrolled: the active turn, or the end (a thread opens there).
     const active = getActiveTurn(threadId);
-    const at = active >= 0 && active < turns.length ? active : turns.length - 1;
-    return { start: Math.max(0, at - FIRST_WINDOW_GUESS - TURN_RAIL_OVERSCAN), end: Math.min(turns.length - 1, at + TURN_RAIL_OVERSCAN) };
+    return firstWindow(active >= 0 && active < turns.length ? active : turns.length - 1, turns.length);
   });
   const [, rerender] = useReducer((n: number) => n + 1, 0);
   const tabIndexAt = useRef(-1);
@@ -145,14 +155,15 @@ function RailNav({ threadId, turns }: { threadId: string; turns: TurnView[] }) {
   /**
    * Sets the window from the rail's scroll position, synchronously: from a scroll event, a resize
    * or a `keepInView`, the new window commits before the next paint, so the ticks on screen are
-   * never missing for a frame (an unchanged range sets nothing). Inside a layout effect the update
-   * is already synchronous.
+   * never missing for a frame. A window that still covers the view is kept (nothing renders); one
+   * that does not is replaced by the exact window. Inside a layout effect the update is already
+   * synchronous.
    */
   const measure = useCallback((): void => {
     const nav = navRef.current;
     if (nav === null) return;
     const next = rangeOf(nav.scrollTop, nav.clientHeight, turnsRef.current.length);
-    flushSync(() => setRange((prev) => (prev.start === next.start && prev.end === next.end ? prev : next)));
+    flushSync(() => setRange((prev) => (covers(prev, next) ? prev : next)));
   }, []);
 
   /** Keeps tick `index` inside the rail's own scroll box when the rail overflows (never scrolls ancestors). */
@@ -261,20 +272,31 @@ function RailNav({ threadId, turns }: { threadId: string; turns: TurnView[] }) {
   // conversation's scroller is the next tab stop (a named, focusable group; focusing a scroll box
   // does not scroll it, and the arrow keys then scroll the conversation); Shift+Tab from it is
   // back on the rail.
+  // The rail is the log's earlier sibling, so on mount the scroller's ref may attach after this
+  // effect: then it is marked one frame later (no key press can come in between).
   useLayoutEffect(() => {
-    const el = ctx.scrollRef.current;
-    if (!(el instanceof HTMLElement) || el.hasAttribute("tabindex")) return;
-    el.tabIndex = 0;
-    el.setAttribute("role", "group");
-    el.setAttribute("aria-label", CONVERSATION_STOP_LABEL);
-    el.setAttribute(RAIL_STOP_ATTR, "");
-    return () => {
-      el.removeAttribute("tabindex");
-      el.removeAttribute("role");
-      el.removeAttribute("aria-label");
-      el.removeAttribute(RAIL_STOP_ATTR);
+    let marked: HTMLElement | null = null;
+    const mark = (): boolean => {
+      const el = scrollRef.current;
+      if (!(el instanceof HTMLElement)) return false;
+      if (el.hasAttribute("tabindex")) return true;
+      el.tabIndex = 0;
+      el.setAttribute("role", "group");
+      el.setAttribute("aria-label", CONVERSATION_STOP_LABEL);
+      el.setAttribute(RAIL_STOP_ATTR, "");
+      marked = el;
+      return true;
     };
-  }, [ctx.scrollRef]);
+    const frame = mark() ? null : requestAnimationFrame(() => void mark());
+    return () => {
+      if (frame !== null) cancelAnimationFrame(frame);
+      if (marked === null) return;
+      marked.removeAttribute("tabindex");
+      marked.removeAttribute("role");
+      marked.removeAttribute("aria-label");
+      marked.removeAttribute(RAIL_STOP_ATTR);
+    };
+  }, [scrollRef]);
 
   // One active-turn subscription per rail.
   useLayoutEffect(() => {
@@ -299,12 +321,12 @@ function RailNav({ threadId, turns }: { threadId: string; turns: TurnView[] }) {
         el.focus();
       }
     }
-    // TURN_RAIL_MOUNT_MS: first render → the commit in which the window matches the rail's real
-    // scroll position, so every render the open costs is in it.
+    // TURN_RAIL_MOUNT_MS: first render → the commit whose window covers the rail's real view, so
+    // every render the open costs is in it.
     const nav = navRef.current;
     if (!mountRecorded.current && nav !== null) {
       const want = rangeOf(nav.scrollTop, nav.clientHeight, count);
-      if (want.start === range.start && want.end === range.end) {
+      if (covers(range, want)) {
         mountRecorded.current = true;
         recordMountMs(performance.now() - renderStart.current);
       }
@@ -325,7 +347,7 @@ function RailNav({ threadId, turns }: { threadId: string; turns: TurnView[] }) {
 
   const turnAt = useCallback((index: number): TurnView | undefined => turnsRef.current[index], []);
   // `undefined` until the conversation's scroller attaches.
-  const scroller = useCallback((): HTMLElement | null => ctx.scrollRef.current ?? null, [ctx.scrollRef]);
+  const scroller = useCallback((): HTMLElement | null => scrollRef.current ?? null, [scrollRef]);
   const onPreviewClosed = useCallback((): void => {
     hovered.current = null;
   }, []);
