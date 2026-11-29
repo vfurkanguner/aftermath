@@ -196,7 +196,10 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       // Closed through the stat's own toggle (the pane's close button was not reachable at compact).
       const stat = panelOfThread(ctx.page, ctx.seed.longThreadId).getByTestId("chat-diff-stat");
       if ((await stat.getAttribute("aria-pressed").catch(() => null)) === "true") await stat.click();
-      await expect(stat).toHaveAttribute("aria-pressed", "false", { timeout: UI_MS }).catch(() => undefined);
+      // Round 2 (R1-M3): the close is checked, never swallowed. A pane left open would turn the
+      // next viewport's reach into a close and every screen after it into the wrong picture.
+      await expect(stat, "review-pane leave: the review pane did not close").toHaveAttribute("aria-pressed", "false", { timeout: UI_MS });
+      await expect(panelOfThread(ctx.page, ctx.seed.longThreadId).getByTestId("review-pane"), "review-pane leave: the review pane is still shown").toBeHidden({ timeout: UI_MS });
     },
   },
   {

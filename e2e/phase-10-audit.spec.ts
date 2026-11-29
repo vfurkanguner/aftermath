@@ -116,7 +116,17 @@ test("ui-audit", async () => {
         const f = await checkManual(page, m, screen.name, vp.name);
         if (f !== null) findings.push(f);
       }
-      await screen.leave?.(ctx).catch(() => undefined);
+      // Round 2 (R1-M3): a cleanup that fails is a finding (leave-failed), never swallowed: a screen
+      // left behind would distort every screen after it.
+      try {
+        await screen.leave?.(ctx);
+      } catch (error) {
+        const message = String(error).split("\n")[0] ?? "";
+        const hash = createHash("sha1").update(message).digest("hex").slice(0, 12);
+        mkdirSync(dirname(AUDIT_CONSOLE_LOG), { recursive: true });
+        appendFileSync(AUDIT_CONSOLE_LOG, `leave ${screen.name}--${vp.name}\t${hash}\t${safeDetail(message)}\n`);
+        findings.push({ id: findingId("leave-failed", screen.name, vp.name, "screen"), rule: "leave-failed", severity: "major", screen: screen.name, viewport: vp.name, selector: "screen", detail: `cleanup failed (sha1 ${hash})`, screenshot: screenshotRel(screen.name, vp.name) });
+      }
     }
   }
   const unique = [...new Map(findings.map((f) => [f.id, f])).values()].sort((a, b) => a.id.localeCompare(b.id));
