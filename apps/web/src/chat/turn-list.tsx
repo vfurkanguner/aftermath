@@ -676,7 +676,10 @@ function Turns({ threadId, agentLabel, turns, virtual, visible, ctx, kept }: Lis
     flipGuard.current?.();
     settleUntil.current = 0;
     ctx.stopScroll();
-    const behavior = motionAllowed() ? "smooth" : "auto";
+    // A far turn (not among the rendered rows) jumps: a smooth scroll across hundreds of
+    // estimated rows outlasts the flash, so the turn would arrive after its flash had ended.
+    const near = !virtualRef.current || virtualizer.getVirtualItems().some((item) => item.index === index);
+    const behavior = motionAllowed() && near ? "smooth" : "auto";
     if (virtualRef.current) virtualizer.scrollToIndex(index, { align: "center", behavior });
     else
       listRef.current
