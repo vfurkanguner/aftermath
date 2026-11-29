@@ -225,6 +225,17 @@ async function expectRevealed(panel: Locator, turnId: string): Promise<void> {
     .toBe(turnId);
 }
 
+/** The scrollTop of the panel's tallest scroller (the conversation). */
+async function scrollerTop(panel: Locator): Promise<number> {
+  return panel.evaluate((root) => {
+    let best: HTMLElement | null = null;
+    for (const el of Array.from(root.querySelectorAll<HTMLElement>("*"))) {
+      if (el.scrollHeight > el.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(el).overflowY) && (best === null || el.scrollHeight > best.scrollHeight)) best = el;
+    }
+    return best?.scrollTop ?? 0;
+  });
+}
+
 async function openById(page: Page, threadId: string): Promise<Locator> {
   await page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`).first().click();
   const panel = panelOf(page, threadId);
@@ -1398,9 +1409,8 @@ test("turn-rail-keyboard", async () => {
   const panel = await openById(e.page, threadId);
   await scrollChatToBottom(panel);
   await expect.poll(() => activeIndex(panel), { timeout: UI_MS }).toBe(59);
-  // The keyboard reaches the rail once, on the active tick. Backwards from the composer: the rail
-  // follows the turns in the tab order, and a forward Tab from the header walks through the
-  // rendered turns' own controls first, scrolling the view (and so the active turn) as it goes.
+  // The keyboard reaches the rail once, on the active tick: backwards from the composer here, and
+  // forwards from the header at the end of the test (Ruling P10-R18, manual finding m10).
   await panel.getByTestId("composer-input").click();
   const focusedTick = async () => e.page.evaluate(() => document.activeElement?.getAttribute("data-testid") === "turn-rail-tick" ? document.activeElement.getAttribute("data-turn-id") : null);
   let entered: string | null = null;
@@ -1409,7 +1419,7 @@ test("turn-rail-keyboard", async () => {
     entered = await focusedTick();
   }
   const tabFacts = await panel.evaluate((root) => Array.from(root.querySelectorAll<HTMLElement>('[data-testid="turn-rail-tick"]')).flatMap((el, i) => (el.tabIndex === 0 || el.hasAttribute("data-active") ? [`${i}:${el.tabIndex}:${el.getAttribute("data-active")}`] : [])).join(" "));
-  expect(entered, `Tab never reached the rail on the active tick (reached index ${entered === null ? "none" : turnIds.indexOf(entered)}; ${tabFacts})`).toBe(turnIds[59]!);
+  expect(entered, `Shift+Tab from the composer never reached the rail on the active tick (reached index ${entered === null ? "none" : turnIds.indexOf(entered)}; ${tabFacts})`).toBe(turnIds[59]!);
   await e.page.keyboard.press("Tab");
   expect(await focusedTick(), "the rail has more than one tab stop").toBeNull();
   await e.page.keyboard.press("Shift+Tab");
@@ -1462,7 +1472,28 @@ test("turn-rail-keyboard", async () => {
   const facts = await tickFacts(panel);
   expect(facts.every((f, i) => new RegExp(`^Turn ${i + 1}(: .+)?$`).test(f.label))).toBe(true);
   expect(facts.filter((f) => f.current).length).toBe(1);
-  evidence(t, { oneTabStop: true, focusRing: ring, arrows: true, previewOnFocus: true, axeSerious: violations.length, enterReveals: true, bToggles: true, repeatIgnored: true, names: true });
+  // Forward Tab from the header (Ruling P10-R18, m10 → T7): the rail must be reached on the active
+  // (bottom) tick without the conversation scrolling. Today the rail follows the turns in the tab
+  // order, so a forward Tab walks the rendered turns' controls first and scrolls the view, and the
+  // tab stop has moved off the bottom turn by the time it gets there. Soft: expected to fail until
+  // T7's fix; the rest of the test stays meaningful meanwhile.
+  await e.page.mouse.move(5, 5);
+  // Focus leaves the rail first, so the tab stop follows the active turn again.
+  await panel.getByTestId("composer-input").click();
+  await scrollChatToBottom(panel);
+  await expect.poll(() => activeIndex(panel), { timeout: UI_MS }).toBe(59);
+  await sleep(SETTLE_MS * 3);
+  const topBefore = await scrollerTop(panel);
+  await panel.getByTestId("chat-header").click();
+  let forward: string | null = null;
+  for (let i = 0; i < 40 && forward === null; i++) {
+    await e.page.keyboard.press("Tab");
+    forward = await focusedTick();
+  }
+  const topAfter = await scrollerTop(panel);
+  expect.soft(forward, `forward Tab from the header reached the rail on index ${forward === null ? "none" : turnIds.indexOf(forward)}, not the active tick (m10)`).toBe(turnIds[59]!);
+  expect.soft(Math.abs(topAfter - topBefore), "forward Tab to the rail scrolled the conversation (m10)").toBeLessThanOrEqual(1);
+  evidence(t, { oneTabStop: true, focusRing: ring, arrows: true, previewOnFocus: true, axeSerious: violations.length, enterReveals: true, bToggles: true, repeatIgnored: true, names: true, forwardTabTick: forward === null ? null : turnIds.indexOf(forward), forwardTabScrollPx: Math.abs(topAfter - topBefore) });
 });
 
 test("turn-rail-bookmarks", async () => {
