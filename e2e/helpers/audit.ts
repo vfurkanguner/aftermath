@@ -9,7 +9,7 @@ import { SECOND_ACCOUNT, type DemoSeed } from "./demo-seed";
 import { rawRpc } from "./observe";
 import { collectPageErrors, createThread, draftPanel, sendRpc, sleep, startAnimationRecorder, stopAnimationRecorder, TURN_RAIL_MIN_PANEL_PX, UI_MS, waitTurnEnd, type PageErrors } from "./phase10";
 import { openSpotlight, typeQuery } from "./spotlight";
-import { hoverTick, tickOf } from "./turn-rail";
+import { hoverTick, scrollRailTo, tickOf } from "./turn-rail";
 import { createWorktreeChatRpc, worktreeOfThread } from "./worktree-chat";
 import { repoRoot } from "./target";
 
@@ -320,6 +320,8 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
         return;
       }
       const turnId = ctx.seed.bookmarkedTurnIds.at(-1) ?? ctx.seed.longTurnIds.at(-1)!;
+      // P10-R23: a tick far from the rail's view is mounted once the rail is scrolled to it.
+      await scrollRailTo(panel, ctx.seed.longTurnIds.indexOf(turnId));
       await hoverTick(ctx.page, tickOf(panel, turnId));
     },
     leave: async ({ page }) => resetScreen(page),
