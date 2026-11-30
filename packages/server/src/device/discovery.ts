@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import type { AndroidDevice, IosDevice } from "@aftermath/contracts";
 import { processTable } from "../kanban/suite-pids.js";
+import { audit } from "./audit.js";
 
 /*
  * What devices exist, read only: nothing here boots, stops or writes a device.
@@ -71,6 +72,7 @@ export const run = (
   signal?: AbortSignal,
 ): Promise<{ ok: boolean; stdout: string; stderr: string }> =>
   new Promise((resolve) => {
+    audit("exec", [file, ...args]);
     execFile(file, [...args], { timeout, maxBuffer: MAX_BUFFER, encoding: "utf8", ...(signal === undefined ? {} : { signal }) }, (error, stdout, stderr) =>
       resolve({ ok: error === null, stdout: String(stdout), stderr: String(stderr) }),
     );

@@ -5,6 +5,7 @@ import * as protoLoader from "@grpc/proto-loader";
 import type { DeviceInputEvent, DeviceScreen } from "@aftermath/contracts";
 import protobuf from "protobufjs";
 import { runningEmulators, type AvdInfo, type RunningEmulator } from "./discovery.js";
+import { audit } from "./audit.js";
 import { guardEmulator, type EmulatorGuard, within } from "./guard.js";
 import protoText from "./proto/emulator_controller.proto?raw";
 
@@ -152,6 +153,7 @@ export const bootAndroid = async (opts: AndroidBootOptions): Promise<{ handle: A
     "-no-audio",
     "-no-boot-anim",
   ];
+  audit("emulator-env", [opts.avd.avd, String(opts.env.ANDROID_AVD_HOME ?? ""), opts.avd.dir]);
   const guard = guardEmulator(args, opts.env);
   if (guard.child.pid !== undefined) opts.onProcess(guard.child.pid);
   const fail = async (why: string): Promise<never> => {
@@ -190,6 +192,7 @@ const connect = async (
   md.set("authorization", `Bearer ${emulator.grpcToken}`);
   const unary = <T>(method: "getStatus" | "sendTouch" | "sendKey" | "setPhysicalModel", req: object): Promise<T> =>
     new Promise((resolve, reject) => {
+      audit("grpc", [method, avd.avd]);
       const call = client[method] as (r: object, m: grpc.Metadata, o: grpc.CallOptions, cb: Callback<T>) => void;
       call.call(client, req, md, { deadline: Date.now() + RPC_DEADLINE_MS }, (error, value) => (error === null ? resolve(value as T) : reject(error)));
     });
@@ -252,6 +255,7 @@ const connect = async (
     // `onEnd` runs once when the screenshot stream ends or fails on its own (not after `cancel`).
     const w = Math.max(MIN_PANEL_WIDTH, Math.min(width, Math.round(panelWidth)));
     const h = Math.round((w * height) / width);
+    audit("grpc", ["streamScreenshot", avd.avd]);
     const call = client.streamScreenshot({ format: "PNG", width: w, height: h }, md);
     let ended = false;
     const end = (): void => {

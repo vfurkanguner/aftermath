@@ -1,4 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   DEVICE_CAP_PARAM,
   DEVICE_IMAGE_PNG,
@@ -22,6 +24,7 @@ import {
 import { Context, Effect, Layer, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import * as Threads from "../db/threads.js";
+import { setDeviceAudit } from "./audit.js";
 import type { SuiteProc } from "../kanban/suite-pids.js";
 import { BootCancelled, bootAndroid, emulatorBinaryOf, type AndroidDeviceHandle, type AndroidStream } from "./android-session.js";
 import { devicePaths, iosState, listAvds, listIos, run, runningEmulators, setXcrun, simctlArgs, xcrun, type DevicePaths } from "./discovery.js";
@@ -54,6 +57,11 @@ import { helperPath, probeHelper, spawnHelper, type AvcConfig, type IosHelper, t
  */
 
 const IOS_BOOT_MS = 240_000;
+/** One `simctl boot` call: it returns once the boot has started (≈ 1 s), never after the boot. */
+const SIMCTL_BOOT_CALL_MS = 60_000;
+/** How long the server's stop waits for `simctl boot` calls in flight to answer. */
+const STOP_BOOT_CALL_WAIT_MS = 5_000;
+const BOOT_MARKER_DIR = "device-boots";
 /** A cold boot takes ≈ 25 s on an idle M4, and 163 s was measured under a load average of 50. */
 const ANDROID_BOOT_MS = 600_000;
 const HELLO_MS = 30_000;
@@ -67,6 +75,8 @@ const STREAM_BACKLOG_BYTES = 8 * 1024 * 1024;
 /** The Android stream's width when the socket names none (device pixels). */
 const DEFAULT_PANEL_WIDTH = 432;
 const LIVENESS_MS = 2_000;
+const IDENTIFY_ATTEMPTS = 10;
+const IDENTIFY_RETRY_MS = 500;
 /** A screenshot stream that ended waits this long for its emulator's exit to show. */
 const STREAM_END_SETTLE_MS = 1_000;
 /** How long the server's stop waits for helpers to end on their stdin EOF; the rest are SIGKILLed. */
@@ -170,6 +180,8 @@ export interface DeviceManagerOptions {
   readonly titleOf: (chatKey: string) => Promise<string>;
   /** E2E only: a stand-in helper binary (`AFTERMATH_TEST_DEVICE_HELPER`). */
   readonly helperOverride?: string | undefined;
+  /** Where boot markers are written (`<dataDir>/device-boots`, created by the layer). */
+  readonly markerDir: string;
 }
 
 /** E2E-only switches of the device service (all `undefined` when packaged). */
@@ -188,6 +200,8 @@ export class DeviceManager {
   /** One open at a time per device (a boot may take minutes). */
   private readonly opening = new Map<string, Promise<unknown>>();
   private readonly booting = new Map<string, Booting>();
+  /** `simctl boot` calls in flight (never aborted; the stop waits for them, bounded). */
+  private readonly bootCalls = new Set<Promise<unknown>>();
   /** Every helper still running, sessions ended or not (the stop kills what outlives its EOF). */
   private readonly helpers = new Set<IosHelper>();
   /** A definitive probe answer, kept for the server's life; anything else is asked again. */
@@ -272,6 +286,11 @@ export class DeviceManager {
     this.sessions.set(session.id, session);
     this.byDevice.set(key, session.id);
     return this.grant(session);
+  }
+
+  /** Where the boot marker of a simulator this server booted lives (see `guard.ts` SHUTDOWN_GUARD). */
+  private bootMarker(udid: string): string {
+    return join(this.opts.markerDir, `${udid.replace(/[^A-Za-z0-9-]/g, "_")}.booted`);
   }
 
   private async probe(binary: string): Promise<boolean> {
@@ -367,9 +386,12 @@ export class DeviceManager {
     if (now === "booted") return;
     if (now === "shutdown") {
       const key = deviceKey("ios", udid);
+      const marker = this.bootMarker(udid);
       let entry = this.started.get(key);
       if (entry === undefined) {
-        const guard = guardShutdown([xcrun(), ...simctlArgs(simSet, ["shutdown", udid])], process.env);
+        // A marker left by an earlier boot of this device is not this boot's.
+        rmSync(marker, { force: true });
+        const guard = guardShutdown([xcrun(), ...simctlArgs(simSet, ["shutdown", udid])], process.env, marker);
         entry = { kind: "ios", udid, guard };
         this.started.set(key, entry);
         if (guard.child.pid !== undefined) void this.recordProcess(guard.child.pid);
@@ -377,7 +399,19 @@ export class DeviceManager {
           if (guard.child.pid !== undefined) this.opts.record.remove(guard.child.pid);
         });
       }
-      const booted = await run(xcrun(), simctlArgs(simSet, ["boot", udid]), IOS_BOOT_MS, signal);
+      // Never aborted half-way (a cancel or the server's stop waits for its answer, bounded): a
+      // killed `simctl boot` could not say whether the device was already booted by someone else.
+      const call = run(xcrun(), simctlArgs(simSet, ["boot", udid]), SIMCTL_BOOT_CALL_MS);
+      this.bootCalls.add(call);
+      const booted = await call.finally(() => this.bootCalls.delete(call));
+      // Our boot succeeded: from now on, and only now, the guard's shutdown is ours to run.
+      if (booted.ok) writeFileSync(marker, `${udid}\n`, { mode: 0o600 });
+      if (booted.ok && signal.aborted) {
+        // Abandoned (cancel or the server's stop): the device goes back to shut down.
+        this.started.delete(key);
+        entry.guard.release();
+        throw new DeviceUnavailable({ reason: this.stopping ? "server-stopping" : "cancelled" });
+      }
       if (!booted.ok && /current state: Booted/i.test(booted.stderr)) {
         // Someone else booted it between our state read and our boot (the owner, say): it is
         // not ours. Its guard goes without its job, so the device is never shut down at quit.
@@ -385,13 +419,10 @@ export class DeviceManager {
         entry.guard.cancel();
         log("device: a simulator was booted by someone else first; not adopting it");
       } else if (!booted.ok) {
-        if (signal.aborted) {
-          // Abandoned: the device goes back to shut down (the guard's job), the guard with it.
-          this.started.delete(key);
-          entry.guard.release();
-          throw new DeviceUnavailable({ reason: "cancelled" });
-        }
-        await this.forgetIfShutDown(udid);
+        // No marker: the guard would do nothing; it goes without its job.
+        this.started.delete(key);
+        entry.guard.cancel();
+        if (signal.aborted) throw new DeviceUnavailable({ reason: this.stopping ? "server-stopping" : "cancelled" });
         throw new DeviceUnavailable({ reason: "boot-failed" });
       }
     } else if (now === "booting") {
@@ -451,7 +482,7 @@ export class DeviceManager {
         throw new DeviceUnavailable({ reason: "boot-failed" });
       });
       const emulatorPid = booted.handle.emulatorPid;
-      started = { kind: "android", avd: avdName, guard: booted.guard, handle: booted.handle, proc: await identify(emulatorPid), pid: emulatorPid };
+      started = { kind: "android", avd: avdName, guard: booted.guard, handle: booted.handle, proc: await this.identifyFirmly(emulatorPid), pid: emulatorPid };
       this.started.set(key, started);
       const entry = started;
       const guardPid = booted.guard.child.pid;
@@ -512,6 +543,17 @@ export class DeviceManager {
     } catch (error) {
       return (error as { code?: unknown }).code === "ESRCH";
     }
+  }
+
+  /** The emulator's identity, asked again while `ps` gives no answer (bounded), so pid reuse stays detectable. */
+  private async identifyFirmly(pid: number): Promise<SuiteProc | null> {
+    for (let attempt = 0; attempt < IDENTIFY_ATTEMPTS; attempt += 1) {
+      const now = await identifyChecked(pid);
+      if (now.kind === "proc") return now.proc;
+      if (now.kind === "gone") return null;
+      await sleep(IDENTIFY_RETRY_MS);
+    }
+    return null;
   }
 
   private async recordProcess(pid: number): Promise<void> {
@@ -623,7 +665,7 @@ export class DeviceManager {
               log("android screenshot stream ended; closing the socket");
               this.detachCurrent(session, { type: "ended", reason: "stream-failed" }, DEVICE_STREAM_ENDED_CODE);
             });
-          }, STREAM_END_SETTLE_MS);
+          }, STREAM_END_SETTLE_MS).unref();
         },
       );
     }
@@ -698,14 +740,9 @@ export class DeviceManager {
     clearInterval(this.liveness);
     for (const booting of this.booting.values()) booting.abort.abort();
     for (const session of [...this.sessions.values()]) this.endSession(session, "server-stopping");
-    for (const entry of this.started.values()) {
-      if (entry.kind === "android") entry.handle.close();
-      // The guards finish on their own (a simulator's shutdown takes seconds), server or not.
-      entry.guard.release();
-    }
-    this.started.clear();
-    // Every helper got its stdin EOF above; one that has not exited by now is SIGKILLed before
-    // the stop returns (the server's exit would otherwise lose the kill).
+    // Helpers first (the quickest, and the only processes that need this server to end them): every
+    // helper got its stdin EOF above; one that has not exited soon is SIGKILLed before the stop
+    // returns (the server's exit would otherwise lose the kill).
     const helpers = [...this.helpers];
     for (const helper of helpers) if (!helper.hasExited()) void helper.close();
     await within(Promise.all(helpers.map((h) => h.exited)), STOP_WAIT_MS);
@@ -719,6 +756,16 @@ export class DeviceManager {
       log(`device stop: SIGKILLed ${killed} helper(s) still running after their stdin closed`);
       await within(Promise.all(helpers.map((h) => h.exited)), STOP_WAIT_MS);
     }
+    // A `simctl boot` in flight answers next (bounded): only then does its guard know, from its
+    // marker, whether the boot was ours. A server killed before that leaves the marker unwritten,
+    // and the guard then shuts nothing down (re-review N7).
+    await within(Promise.all([...this.bootCalls]), STOP_BOOT_CALL_WAIT_MS);
+    for (const entry of this.started.values()) {
+      if (entry.kind === "android") entry.handle.close();
+      // The guards finish on their own (a simulator's shutdown takes seconds), server or not.
+      entry.guard.release();
+    }
+    this.started.clear();
     await this.opts.record.flush();
   }
 }
@@ -736,7 +783,7 @@ const titleLookup = (db: Context.Context<SqlClient.SqlClient>) => (chatKey: stri
     ),
   );
 
-export const deviceServiceLayer = (opts: { readonly dataDir: string } & DeviceTestSwitches) =>
+export const deviceServiceLayer = (opts: { readonly dataDir: string; readonly testDeviceAudit: string | undefined } & DeviceTestSwitches) =>
   Layer.effect(
     DeviceService,
     Effect.gen(function* () {
@@ -744,11 +791,17 @@ export const deviceServiceLayer = (opts: { readonly dataDir: string } & DeviceTe
       const record = yield* Effect.promise(() => openDevicePids(opts.dataDir));
       setXcrun(opts.testXcrun);
       setPsFailFile(opts.testPsFailFile);
+      setDeviceAudit(opts.testDeviceAudit);
+      // Markers a previous server left: its guards have run (or died); none of them is ours now.
+      const markerDir = join(opts.dataDir, BOOT_MARKER_DIR);
+      rmSync(markerDir, { recursive: true, force: true });
+      mkdirSync(markerDir, { recursive: true, mode: 0o700 });
       const manager = new DeviceManager({
         paths: devicePaths(process.env, opts.testDeviceSet),
         record,
         titleOf: titleLookup(db),
         helperOverride: opts.testDeviceHelper,
+        markerDir,
       });
       yield* Effect.addFinalizer(() => Effect.promise(() => manager.stop()));
       return manager;

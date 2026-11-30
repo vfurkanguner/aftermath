@@ -18,6 +18,7 @@ import { recoverInterruptedTurns } from "./chat/recover.js";
 import { GRACEFUL_SHUTDOWN_MS, LOOPBACK_HOST, RANDOM_PORT, ServerStartError } from "./config.js";
 import { dbLayer } from "./db/client.js";
 import { deviceHandlersLayer, deviceServiceLayer } from "./device/device-service.js";
+import { deviceAuditPath } from "./device/audit.js";
 import { deviceStreamRoute } from "./device/stream-endpoint.js";
 import { makeAppHandlers } from "./handlers/app.js";
 import { boardHandlersLayer } from "./handlers/board.js";
@@ -349,6 +350,8 @@ export const startServer = (
         testDeviceHelper: opts.testDeviceHelper,
         testXcrun: opts.testXcrun,
         testPsFailFile: opts.testPsFailFile,
+        // E2E only: the device-call audit, never in the packaged profile (see device/audit.ts).
+        testDeviceAudit: deviceAuditPath(opts.profile, process.env),
       }).pipe(
         Layer.provide(Layer.succeedContext(db)),
       ),

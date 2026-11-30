@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { matches, processTable, signalProcs, type SuiteProc } from "../kanban/suite-pids.js";
+import { audit, deviceAuditFile, GUARD_AUDIT_ENV } from "./audit.js";
 
 /*
  * What keeps device processes from outliving the server (plan Review Focus 2).
@@ -40,20 +41,35 @@ const GUARD_ARGV0 = "aftermath-device-guard";
  * guard's first stdout line. Then the guard ignores the polite signals, waits for EOF, and ends
  * the group. `kill -KILL 0` also ends the guard itself.
  */
+/** The shutdown guard reads its boot marker's path from this variable of its own env. */
+export const BOOT_MARKER_ENV = "AFTERMATH_DEVICE_BOOT_MARKER";
+
 const EMULATOR_GUARD = `"$@" </dev/null >/dev/null 2>&1 &
 child=$!
 echo "$child"
 trap '' TERM INT HUP
 cat >/dev/null
+[ -n "$${GUARD_AUDIT_ENV}" ] && printf 'guard-emulator-stop\t%s\n' "$child" >> "$${GUARD_AUDIT_ENV}"
 kill -TERM "$child" 2>/dev/null
 n=0
 while kill -0 "$child" 2>/dev/null && [ "$n" -lt ${EMULATOR_GRACE_TENTHS} ]; do sleep 0.1; n=$((n+1)); done
 kill -KILL 0`;
 
-/** `$@` is the `simctl … shutdown <udid>` command, run once the server's end closes. */
+/**
+ * `$@` is the `simctl … shutdown <udid>` command. Once the server's end closes, it runs only when
+ * the boot marker (`$${BOOT_MARKER_ENV}`) exists: the server writes it only after its own
+ * `simctl boot` succeeded, so a device someone else booted while ours was starting (or one our
+ * boot never reached) is left as it is (re-review N7). The marker is removed before the shutdown.
+ */
 const SHUTDOWN_GUARD = `trap '' TERM INT HUP
 cat >/dev/null
-exec "$@" >/dev/null 2>&1`;
+if [ -n "$${BOOT_MARKER_ENV}" ] && [ -f "$${BOOT_MARKER_ENV}" ]; then
+  /bin/rm -f -- "$${BOOT_MARKER_ENV}"
+  if [ -n "$${GUARD_AUDIT_ENV}" ]; then printf 'guard-shutdown' >> "$${GUARD_AUDIT_ENV}"; for a in "$@"; do printf '\t%s' "$a" >> "$${GUARD_AUDIT_ENV}"; done; printf '\n' >> "$${GUARD_AUDIT_ENV}"; fi
+  exec "$@" >/dev/null 2>&1
+fi
+[ -n "$${GUARD_AUDIT_ENV}" ] && printf 'guard-shutdown-skipped\t%s\n' "$${BOOT_MARKER_ENV}" >> "$${GUARD_AUDIT_ENV}"
+exit 0`;
 
 const log = (line: string): void => console.error(`[server] ${line}`);
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -158,6 +174,7 @@ export const openDevicePids = async (dataDir: string): Promise<DevicePidRecord> 
     const table = await processTable();
     const found = table === null ? [] : recorded.filter((p) => matches(table, p));
     if (found.length > 0) {
+      for (const p of found) audit("sweep-signal", [String(p.pid), String(p.pgid)]);
       signalProcs(found, "SIGTERM");
       await sleep(SWEEP_TERM_GRACE_MS);
       const again = await processTable();
@@ -213,6 +230,7 @@ const makeGuard = (script: string, command: ReadonlyArray<string>, env: NodeJS.P
     },
     cancel: () => {
       if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+      audit("guard-cancel", [String(child.pid)]);
       try {
         // The guard leads its group (`detached`): `-pid` is exactly its group.
         process.kill(-child.pid, "SIGKILL");
@@ -228,8 +246,14 @@ export interface EmulatorGuard extends Guard {
   readonly emulatorPid: Promise<number | null>;
 }
 
+const auditEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+  const file = deviceAuditFile();
+  return file === undefined ? env : { ...env, [GUARD_AUDIT_ENV]: file };
+};
+
 export const guardEmulator = (command: ReadonlyArray<string>, env: NodeJS.ProcessEnv): EmulatorGuard => {
-  const guard = makeGuard(EMULATOR_GUARD, command, env);
+  audit("emulator-spawn", [...command]);
+  const guard = makeGuard(EMULATOR_GUARD, command, auditEnv(env));
   const emulatorPid = new Promise<number | null>((resolve) => {
     let text = "";
     guard.child.stdout?.on("data", (chunk: Buffer) => {
@@ -242,8 +266,9 @@ export const guardEmulator = (command: ReadonlyArray<string>, env: NodeJS.Proces
   return { ...guard, emulatorPid };
 };
 
-export const guardShutdown = (command: ReadonlyArray<string>, env: NodeJS.ProcessEnv): Guard => {
-  const guard = makeGuard(SHUTDOWN_GUARD, command, env);
+export const guardShutdown = (command: ReadonlyArray<string>, env: NodeJS.ProcessEnv, bootMarker: string): Guard => {
+  audit("guard-shutdown-armed", [...command]);
+  const guard = makeGuard(SHUTDOWN_GUARD, command, { ...auditEnv(env), [BOOT_MARKER_ENV]: bootMarker });
   guard.child.stdout?.resume();
   return guard;
 };

@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import type { DeviceInputEvent, DeviceScreen } from "@aftermath/contracts";
+import { audit } from "./audit.js";
 
 /*
  * One `aftermath-device-helper --udid <UDID> [--set <dir>]` (Task 1) per open iOS device: its
@@ -122,6 +123,7 @@ export const spawnHelper = (
   events: HelperEvents,
 ): IosHelper => {
   const args = ["--udid", udid, ...(set === undefined ? [] : ["--set", set])];
+  audit("helper-spawn", args);
   const child: ChildProcessByStdio<Writable, Readable, null> = spawn(binary, args, { stdio: ["pipe", "pipe", "ignore"] });
   child.stdin.on("error", () => undefined);
   let pending: Buffer = Buffer.alloc(0);
@@ -241,7 +243,9 @@ export const spawnHelper = (
       clearTimeout(timer);
     },
     kill: () => {
-      if (!done) child.kill("SIGKILL");
+      if (done) return;
+      audit("helper-kill", [String(child.pid ?? 0), ...args]);
+      child.kill("SIGKILL");
     },
     hasExited: () => done,
     exited,
