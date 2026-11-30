@@ -32,6 +32,7 @@ import {
   type TurnFailureReason,
   type TurnInput,
   type TurnMcpServer,
+  type TurnToolServer,
   type Timing,
   type Workspace,
 } from "@aftermath/contracts";
@@ -281,6 +282,13 @@ const folderExists = (path: string): Effect.Effect<boolean> =>
     ),
   );
 
+/** See `ChatServiceShape.setTurnTools`. Never fails; an empty list gives the turn nothing. */
+export type TurnToolsProvider = (turn: {
+  readonly threadId: string;
+  readonly turnId: string;
+  readonly projectId: string;
+}) => ReadonlyArray<TurnToolServer>;
+
 export interface ChatServiceShape {
   readonly getAgents: () => ReadonlyArray<AgentInfo>;
   readonly watchWorkspace: () => Stream.Stream<Workspace>;
@@ -331,6 +339,12 @@ export interface ChatServiceShape {
   };
   /** Internal (the kanban engine): every turn's start and end, in order. */
   readonly activity: Stream.Stream<ThreadActivity>;
+  /**
+   * Internal (phase 13, agent card tools): the in-process tool servers every turn asks for when
+   * its adapter starts (each attempt), given the turn's thread, turn and project. Set once by
+   * the board layer; until then no turn gets any.
+   */
+  readonly setTurnTools: (provider: TurnToolsProvider) => void;
   /**
    * Internal: `sendMessage` for a card run (origin `board`). `turnMcpServers`: MCP servers for
    * this turn only (a test run's `e2e mcp`).
@@ -397,6 +411,17 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       });
     const callsByAccount = new Map<string, number>();
     const turns = new Map<string, RunningTurn>();
+    let turnToolsProvider: TurnToolsProvider | undefined;
+    /** The turn's in-process tool servers as a `TurnContext` field (none: no field). */
+    const turnToolsFor = (threadId: string, turnId: string, projectId: string): { turnToolServers?: ReadonlyArray<TurnToolServer> } => {
+      let servers: ReadonlyArray<TurnToolServer> = [];
+      try {
+        servers = turnToolsProvider?.({ threadId, turnId, projectId }) ?? [];
+      } catch {
+        servers = [];
+      }
+      return servers.length === 0 ? {} : { turnToolServers: servers };
+    };
     // Unbounded: the engine must see every start and end, in order. Ends with the server.
     const activityHub = yield* PubSub.unbounded<ThreadActivity>();
     yield* Effect.addFinalizer(() => PubSub.shutdown(activityHub));
@@ -810,6 +835,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               account: ready.account,
               sandbox: ready.sandbox,
               ...(turn.turnMcpServers === undefined ? {} : { turnMcpServers: turn.turnMcpServers }),
+              ...turnToolsFor(threadId, turnId, thread.projectId),
             };
 
             const write = (event: AgentEvent) =>
@@ -1189,6 +1215,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         sendMessage(threadId, text, attachmentIds, "board", turnMcpServers),
       createThreadInternal,
       activity: Stream.fromPubSub(activityHub),
+      setTurnTools: (provider) => {
+        turnToolsProvider = provider;
+      },
       interruptTurn,
       respondToApproval: (threadId, requestId, decision) =>
         gate.respond(threadId, requestId, decision),

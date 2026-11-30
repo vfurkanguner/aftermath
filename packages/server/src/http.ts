@@ -23,6 +23,7 @@ import { chatHandlersLayer } from "./handlers/chat.js";
 import { makeDiagnosticsHandlers } from "./handlers/diagnostics.js";
 import { dockHandlersLayer } from "./handlers/dock.js";
 import { mediaHandlersLayer } from "./handlers/media.js";
+import { agentToolsLayer } from "./kanban/agent-tools.js";
 import { boardServiceLayer } from "./kanban/board-service.js";
 import { kanbanEngineLayer, TEST_REPORTS_DIR } from "./kanban/engine.js";
 import { testReportCapsLayer, testReportRoute } from "./kanban/test-report-route.js";
@@ -269,7 +270,9 @@ export const startServer = (
     // The kanban engine, forked into the server scope after the chat engine (it reacts to its
     // turns), and the board service on top of it (it reads open terminals before a removal).
     const kanban = yield* Layer.buildWithScope(
-      boardServiceLayer({ removeTimeoutMs: opts.removeTimeoutMs, removeHoldMs: opts.removeHoldMs }).pipe(
+      // The agent card tools (`aftermath-board`) register with the chat service over both.
+      agentToolsLayer.pipe(
+        Layer.provideMerge(boardServiceLayer({ removeTimeoutMs: opts.removeTimeoutMs, removeHoldMs: opts.removeHoldMs })),
         Layer.provideMerge(kanbanEngineLayer({ suiteTimeoutMs: opts.testSuiteTimeoutMs, dataDir: opts.dataDir })),
         Layer.provideMerge(testReportCapsLayer(join(opts.dataDir, TEST_REPORTS_DIR))),
         Layer.provide(Layer.succeedContext(terminals)),
