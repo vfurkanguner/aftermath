@@ -55,6 +55,8 @@ export const RUN_ENDED = "This card's run has ended; finish your reply now.";
 /** Review M3: "Let agents manage cards" was turned off while this turn ran. */
 const TOOLS_OFF = "The owner turned off Let agents manage cards: the board tools do nothing now.";
 const MOVED_MEANWHILE_PREFIX = "The card moved meanwhile";
+/** Re-review 5: `board_create_card` made the card, but starting its run failed. */
+const NOT_STARTED = "The card was made, but its run could not be started.";
 /** Where a card made by `board_create_card` lands first when it is asked for a run column. */
 const STAGING_COLUMN: BoardColumn = "todo";
 const COLUMN_VALUES: ReadonlyArray<string> = BOARD_COLUMNS;
@@ -263,8 +265,15 @@ export const agentToolsLayer = Layer.effectDiscard(
           saw(turn, row);
           return ok({ card: cardView(row, turn.threadId), start: null });
         }
-        // In progress / Test (e2e): the engine's start path, as a move from where it was made.
-        const moved = yield* agentMove(caller, turn.turnId, row, column, row.column);
+        // In progress / Test (e2e): the engine's start path, as a move from where it was made. The
+        // card exists already: a defect here is "made, not started", never "nothing was changed".
+        const moved = yield* agentMove(caller, turn.turnId, row, column, row.column).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.failCause(cause)
+              : log(`board tool ${name} start failed`).pipe(Effect.as({ refused: NOT_STARTED } as const)),
+          ),
+        );
         const landed = "refused" in moved ? STAGING_COLUMN : column;
         yield* addActivity(name, row.id, `Created in ${BOARD_COLUMN_LABELS[landed]} ${byLine(caller, row)}`);
         const now = yield* readBack(name, row);

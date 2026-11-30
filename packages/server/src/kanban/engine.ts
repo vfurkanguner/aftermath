@@ -310,8 +310,8 @@ export interface KanbanEngineShape {
    */
   readonly cancelWaitingTest: (cardId: string) => Effect.Effect<boolean>;
   readonly setMaxRunning: (n: number) => Effect.Effect<number, CardInvalid>;
-  /** Review I1: the agent-opened undo windows open now, then each new one as it opens. */
-  readonly agentStarts: Stream.Stream<AgentStart>;
+  /** Review I1: `projectIds`' agent-opened undo windows open now, then each new one as it opens. */
+  readonly agentStarts: (projectIds: ReadonlyArray<string>) => Stream.Stream<AgentStart>;
   /** Review M1: true once an agent move from inside `turnId` ended that turn's own run. */
   readonly selfMoveEnded: (turnId: string) => boolean;
   /** "Let agents manage cards" and "Agent-started run depth" (board settings, across every project). */
@@ -1597,7 +1597,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const undo: KanbanEngineShape["undo"] = (cardId, runId) =>
       Effect.gen(function* () {
         const first = yield* getCard(cardId);
-        yield* withProject(
+        const byAgent = yield* withProject(
           first.projectId,
           Effect.gen(function* () {
             const card = yield* getCard(cardId);
@@ -1612,8 +1612,6 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             yield* forget(run);
             if (!cancelled) return yield* Effect.fail(new UndoExpired({ runId }));
             yield* logRun(run.id, "cancelled");
-            // Review M6: the agent's "Moved to …" line is followed by the owner's undo.
-            if (run.byAgent !== null) yield* CardActivity.add(card.id, UNDONE_BY_OWNER_COPY).pipe(withDb);
             // The drop cleared the card's attention: Undo puts it back.
             if (run.clearedAttention !== null) {
               yield* Cards.setAttention(card.id, run.clearedAttention.attention, run.clearedAttention.lastError).pipe(
@@ -1622,7 +1620,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             }
             const fromColumn = Option.isSome(row) ? row.value.fromColumn : null;
             const fromRank = Option.isSome(row) ? row.value.fromRank : null;
-            if (fromColumn === null) return;
+            if (fromColumn === null) return run.byAgent !== null;
             const back =
               fromRank === null
                 ? false
@@ -1633,8 +1631,19 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                     Effect.orDie,
                   );
             if (!back) yield* placeCard(card, fromColumn, 0).pipe(withDb);
+            return run.byAgent !== null;
           }),
         );
+        // Review M6, re-review 4: after the card is back, best effort — the line is a record,
+        // never a reason for the Undo itself to fail.
+        if (byAgent) {
+          yield* CardActivity.add(cardId, UNDONE_BY_OWNER_COPY).pipe(
+            withDb,
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card ${cardId} undo line not recorded`),
+            ),
+          );
+        }
         yield* changed(first.projectId);
         yield* promote;
       });
@@ -2109,17 +2118,26 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       cancelWaitingTest,
       setMaxRunning,
       agentSettings: () => ({ agentsManageCards, agentRunDepth }),
-      agentStarts: Stream.suspend(() => {
-        const nowMs = Date.now();
-        const open: AgentStart[] = [];
-        for (const start of agentWindows.values()) {
-          const run = runs.get(start.runId);
-          if (run === undefined || run.phase !== "window" || run.startsAtMs === null) continue;
-          open.push({ ...start, undoRemainingMs: Math.max(0, Math.round(run.startsAtMs - nowMs)) });
-        }
-        // Doubles (a window opened while subscribing) are harmless: the renderer keeps one toast per run.
-        return Stream.merge(Stream.fromIterable(open), Stream.fromPubSub(agentStartHub));
-      }),
+      agentStarts: (projectIds) =>
+        Stream.unwrap(
+          Effect.gen(function* () {
+            // Subscribed before the snapshot: a window opening in between is in one or both
+            // (a double is harmless: the renderer keeps one toast per run).
+            const subscription = yield* PubSub.subscribe(agentStartHub);
+            const wanted = new Set(projectIds);
+            const nowMs = Date.now();
+            const open: AgentStart[] = [];
+            for (const start of agentWindows.values()) {
+              const run = runs.get(start.runId);
+              if (run === undefined || run.phase !== "window" || run.startsAtMs === null) continue;
+              open.push({ ...start, undoRemainingMs: Math.max(0, Math.round(run.startsAtMs - nowMs)) });
+            }
+            return Stream.fromIterable(open).pipe(
+              Stream.concat(Stream.fromSubscription(subscription)),
+              Stream.filter((start) => wanted.has(start.projectId)),
+            );
+          }),
+        ),
       selfMoveEnded: (turnId) => selfMoved.has(turnId),
       setAgentSettings,
       stats: () => {

@@ -304,7 +304,6 @@ export const boardServiceLayer = (
         testsPassed: card.column === "done" ? (testsPassed.get(card.id) ?? null) : null,
         liveKind: live?.kind ?? null,
         createdBy: card.createdByAgent === null ? null : agentLabel(card.createdByAgent),
-        undoByAgent: inWindow ? live.byAgent : null,
         updatedAt: card.updatedAt,
       };
     };

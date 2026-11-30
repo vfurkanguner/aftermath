@@ -285,11 +285,6 @@ export const BoardCard = Schema.Struct({
   liveKind: Schema.NullOr(CardRunKind),
   /** The label of the agent (e.g. "Claude") that created this card with the board tools; null for the owner's. */
   createdBy: Schema.NullOr(Schema.String),
-  /**
-   * With `undoRunId`: the label of the agent whose board-tool move opened this window (the owner
-   * gets a toast with Undo for it, as for their own move); null when the owner started it.
-   */
-  undoByAgent: Schema.NullOr(Schema.String),
   updatedAt: Schema.String,
 });
 export type BoardCard = typeof BoardCard.Type;
@@ -497,11 +492,11 @@ export const UNDONE_BY_OWNER_COPY = "Undone by the owner";
 
 export const BoardRpcs = RpcGroup.make(
   /**
-   * Every project's agent-opened undo windows: the ones open now, then each new one as it opens.
-   * Always on in the renderer (not tied to a board panel).
+   * The agent-opened undo windows of `projectIds` (the renderer's projects): the ones open now,
+   * then each new one as it opens. Always on in the renderer (not tied to a board panel).
    */
   Rpc.make("WatchAgentStarts", {
-    payload: {},
+    payload: { projectIds: Schema.Array(Schema.String) },
     success: AgentStart,
     error: DbError,
     stream: true,
