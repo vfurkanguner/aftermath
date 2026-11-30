@@ -13,18 +13,18 @@
   "clipboardContainsWord": true,
   "anchor": {
     "turn": 3,
-    "startTop": 1536,
+    "startTop": 1532,
     "maxMovePx": 0,
     "budgetPx": 1,
-    "steps": 164
+    "steps": 163
   },
   "lastTurnAtOpen": {
-    "top": 19240,
-    "height": 829
+    "top": 19226,
+    "height": 811
   },
   "keptHeight": {
-    "beforePx": 829,
-    "afterPx": 829,
+    "beforePx": 811,
+    "afterPx": 811,
     "skippedWhileAway": true
   }
 }

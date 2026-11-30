@@ -2,7 +2,7 @@
   {
     "test": "dock-empty-shell",
     "status": "passed",
-    "durationMs": 3125,
+    "durationMs": 2928,
     "screenshots": [
       "artifacts/phase-4/dock-empty-shell--watermark.png",
       "artifacts/phase-4/dock-empty-shell--draft-open.png"
@@ -14,7 +14,7 @@
   {
     "test": "three-chats-stream-side-by-side",
     "status": "passed",
-    "durationMs": 7277,
+    "durationMs": 7275,
     "screenshots": [
       "artifacts/phase-4/three-chats-stream-side-by-side--three-groups.png",
       "artifacts/phase-4/three-chats-stream-side-by-side--mid-stream.png",
@@ -27,7 +27,7 @@
   {
     "test": "four-chats-narrow",
     "status": "passed",
-    "durationMs": 1225,
+    "durationMs": 1976,
     "screenshots": [
       "artifacts/phase-4/four-chats-narrow--four-side-by-side.png"
     ],
@@ -38,7 +38,7 @@
   {
     "test": "sidebar-opens-and-focuses",
     "status": "passed",
-    "durationMs": 1778,
+    "durationMs": 3469,
     "screenshots": [
       "artifacts/phase-4/sidebar-opens-and-focuses--draft-tab.png",
       "artifacts/phase-4/sidebar-opens-and-focuses--b-converted.png",
@@ -52,7 +52,7 @@
   {
     "test": "cmd-click-opens-split",
     "status": "passed",
-    "durationMs": 1759,
+    "durationMs": 2018,
     "screenshots": [
       "artifacts/phase-4/cmd-click-opens-split--b-closed.png",
       "artifacts/phase-4/cmd-click-opens-split--split.png",
@@ -63,7 +63,7 @@
   {
     "test": "same-thread-never-twice",
     "status": "passed",
-    "durationMs": 7721,
+    "durationMs": 7572,
     "screenshots": [
       "artifacts/phase-4/same-thread-never-twice--click-a-while-claimed.png",
       "artifacts/phase-4/same-thread-never-twice--click-a.png",
@@ -77,7 +77,7 @@
   {
     "test": "composer-state-per-panel",
     "status": "passed",
-    "durationMs": 2971,
+    "durationMs": 3808,
     "screenshots": [
       "artifacts/phase-4/composer-state-per-panel--typed.png",
       "artifacts/phase-4/composer-state-per-panel--b-sent.png",
@@ -92,7 +92,7 @@
   {
     "test": "drag-tab-between-groups",
     "status": "passed",
-    "durationMs": 8287,
+    "durationMs": 9449,
     "screenshots": [
       "artifacts/phase-4/drag-tab-between-groups--before.png",
       "artifacts/phase-4/drag-tab-between-groups--merged.png",
@@ -106,7 +106,7 @@
   {
     "test": "shortcut-split-right-and-down",
     "status": "passed",
-    "durationMs": 1372,
+    "durationMs": 1417,
     "screenshots": [
       "artifacts/phase-4/shortcut-split-right-and-down--right.png",
       "artifacts/phase-4/shortcut-split-right-and-down--down.png",
@@ -119,7 +119,7 @@
   {
     "test": "shortcut-new-tab-and-close",
     "status": "passed",
-    "durationMs": 1693,
+    "durationMs": 1717,
     "screenshots": [
       "artifacts/phase-4/shortcut-new-tab-and-close--start.png",
       "artifacts/phase-4/shortcut-new-tab-and-close--new-tab.png",
@@ -136,7 +136,7 @@
   {
     "test": "shortcuts-while-typing",
     "status": "passed",
-    "durationMs": 2621,
+    "durationMs": 2970,
     "screenshots": [
       "artifacts/phase-4/shortcuts-while-typing--typed.png",
       "artifacts/phase-4/shortcuts-while-typing--select-all-replaced.png",
@@ -155,7 +155,7 @@
   {
     "test": "menu-frees-dock-keys",
     "status": "passed",
-    "durationMs": 942,
+    "durationMs": 877,
     "screenshots": [
       "artifacts/phase-4/menu-frees-dock-keys.png"
     ],
@@ -166,7 +166,7 @@
   {
     "test": "close-running-tab-keeps-turn",
     "status": "passed",
-    "durationMs": 7529,
+    "durationMs": 7554,
     "screenshots": [
       "artifacts/phase-4/close-running-tab-keeps-turn--streaming.png",
       "artifacts/phase-4/close-running-tab-keeps-turn--closed-running.png",
@@ -177,7 +177,7 @@
   {
     "test": "hidden-tab-catches-up",
     "status": "passed",
-    "durationMs": 5046,
+    "durationMs": 5327,
     "screenshots": [
       "artifacts/phase-4/hidden-tab-catches-up--hidden-running.png",
       "artifacts/phase-4/hidden-tab-catches-up--shown.png"
@@ -189,7 +189,7 @@
   {
     "test": "layout-survives-restart",
     "status": "passed",
-    "durationMs": 6693,
+    "durationMs": 6688,
     "screenshots": [
       "artifacts/phase-4/layout-survives-restart--before-close.png",
       "artifacts/phase-4/layout-survives-restart--restored.png"
@@ -201,7 +201,7 @@
   {
     "test": "pagehide-save-reaches-server",
     "status": "passed",
-    "durationMs": 3477,
+    "durationMs": 3490,
     "screenshots": [
       "artifacts/phase-4/pagehide-save-reaches-server--saved-one-tab.png",
       "artifacts/phase-4/pagehide-save-reaches-server--relaunched-two-tabs.png"
@@ -213,7 +213,7 @@
   {
     "test": "layout-restore-prunes-and-flags",
     "status": "passed",
-    "durationMs": 4808,
+    "durationMs": 5660,
     "screenshots": [
       "artifacts/phase-4/layout-restore-prunes-and-flags--before-close.png",
       "artifacts/phase-4/layout-restore-prunes-and-flags--restored.png",
@@ -226,7 +226,7 @@
   {
     "test": "layout-corrupt-falls-back",
     "status": "passed",
-    "durationMs": 2918,
+    "durationMs": 2801,
     "screenshots": [
       "artifacts/phase-4/layout-corrupt-falls-back--discarded.png",
       "artifacts/phase-4/layout-corrupt-falls-back--works.png",
@@ -239,7 +239,7 @@
   {
     "test": "layout-read-failure-keeps-saved-layout",
     "status": "passed",
-    "durationMs": 7871,
+    "durationMs": 8163,
     "screenshots": [
       "artifacts/phase-4/layout-read-failure-keeps-saved-layout--read-failed.png",
       "artifacts/phase-4/layout-read-failure-keeps-saved-layout--owner-change-saves.png"
@@ -251,7 +251,7 @@
   {
     "test": "layout-rpc-limits",
     "status": "passed",
-    "durationMs": 1201,
+    "durationMs": 1336,
     "screenshots": [
       "artifacts/phase-4/layout-rpc-limits.png"
     ],
@@ -262,7 +262,7 @@
   {
     "test": "top-bar-shows-branch",
     "status": "passed",
-    "durationMs": 1356,
+    "durationMs": 1195,
     "screenshots": [
       "artifacts/phase-4/top-bar-shows-branch--initial.png",
       "artifacts/phase-4/top-bar-shows-branch--feature.png",
@@ -275,7 +275,7 @@
   {
     "test": "server-respawn-with-panels",
     "status": "passed",
-    "durationMs": 5074,
+    "durationMs": 4939,
     "screenshots": [
       "artifacts/phase-4/server-respawn-with-panels--streaming.png",
       "artifacts/phase-4/server-respawn-with-panels--disconnected.png",

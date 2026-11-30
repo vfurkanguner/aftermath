@@ -1,0 +1,185 @@
+{
+  "test": "perf-side",
+  "env": {
+    "cpuModel": "Apple M4",
+    "cores": 10,
+    "arch": "arm64",
+    "memoryGb": 24,
+    "macos": "26.5",
+    "windowMode": "hidden",
+    "visibilityState": "visible",
+    "documentHidden": false,
+    "hasFocus": true,
+    "rafAlive": true
+  },
+  "rounds": [
+    {
+      "idle": {
+        "frames": 356,
+        "durationMs": 3002.1999999284744,
+        "frameP50Ms": 8.300000000000182,
+        "frameP95Ms": 9.099999999999454,
+        "droppedFramePct": 0,
+        "longTasks50": 0,
+        "longTaskMaxMs": 0,
+        "mainBusyPct": 8.387082806142127
+      },
+      "counts": {
+        "columnCycles": 20,
+        "sidebarToggles": 20,
+        "chatSwitches": 20,
+        "tabsPerChat": 2,
+        "rounds": 3,
+        "warmup": {
+          "cycles": 3,
+          "toggles": 4,
+          "switches": 4
+        }
+      },
+      "snapshots": {
+        "reference": {
+          "usedBytes": 28945064,
+          "totalBytes": 30785536,
+          "nodes": 571,
+          "documents": 1,
+          "jsEventListeners": 1073,
+          "mountedSideTerminals": 1,
+          "xterms": 1,
+          "sideTabs": 2
+        },
+        "final": {
+          "usedBytes": 30273688,
+          "totalBytes": 31834112,
+          "nodes": 571,
+          "documents": 1,
+          "jsEventListeners": 1073,
+          "mountedSideTerminals": 1,
+          "xterms": 1,
+          "sideTabs": 2
+        }
+      }
+    },
+    {
+      "column": {
+        "frames": 920,
+        "durationMs": 7666.899999976158,
+        "frameP50Ms": 8.300000000001091,
+        "frameP95Ms": 9.199999999998909,
+        "droppedFramePct": 0,
+        "longTasks50": 0,
+        "longTaskMaxMs": 0,
+        "mainBusyPct": 12.102675136011758
+      },
+      "sidebar": {
+        "frames": 460,
+        "durationMs": 3828.399999976158,
+        "frameP50Ms": 8.299999999999272,
+        "frameP95Ms": 9.199999999997454,
+        "droppedFramePct": 0,
+        "longTasks50": 0,
+        "longTaskMaxMs": 0,
+        "mainBusyPct": 12.36448646962041
+      },
+      "switches": {
+        "frames": 100,
+        "durationMs": 831.2000000476837,
+        "frameP50Ms": 8.299999999999272,
+        "frameP95Ms": 9.200000000000728,
+        "droppedFramePct": 0,
+        "longTasks50": 0,
+        "longTaskMaxMs": 0,
+        "mainBusyPct": 26.94465832376706
+      }
+    },
+    {
+      "column": {
+        "frames": 920,
+        "durationMs": 7668.099999904633,
+        "frameP50Ms": 8.299999999999272,
+        "frameP95Ms": 9.100000000002183,
+        "droppedFramePct": 0,
+        "longTasks50": 0,
+        "longTaskMaxMs": 0,
+        "mainBusyPct": 11.585725277592221
+      },
+      "sidebar": {
+        "frames": 461,
+        "durationMs": 3836.2999999523163,
+        "frameP50Ms": 8.30000000000291,
+        "frameP95Ms": 9.10500000000538,
+        "droppedFramePct": 0,
+        "longTasks50": 0,
+        "longTaskMaxMs": 0,
+        "mainBusyPct": 11.973802883135047
+      },
+      "switches": {
+        "frames": 100,
+        "durationMs": 832.1000000238419,
+        "frameP50Ms": 8.30000000000291,
+        "frameP95Ms": 9.109999999998399,
+        "droppedFramePct": 0,
+        "longTasks50": 0,
+        "longTaskMaxMs": 0,
+        "mainBusyPct": 26.31498617879175
+      }
+    },
+    {
+      "column": {
+        "frames": 920,
+        "durationMs": 7668.799999952316,
+        "frameP50Ms": 8.30000000000291,
+        "frameP95Ms": 9.19999999999709,
+        "droppedFramePct": 0,
+        "longTasks50": 0,
+        "longTaskMaxMs": 0,
+        "mainBusyPct": 11.207411850685162
+      },
+      "sidebar": {
+        "frames": 461,
+        "durationMs": 3835.6999999284744,
+        "frameP50Ms": 8.30000000000291,
+        "frameP95Ms": 9.200000000004366,
+        "droppedFramePct": 0,
+        "longTasks50": 0,
+        "longTaskMaxMs": 0,
+        "mainBusyPct": 11.855358865617228
+      },
+      "switches": {
+        "frames": 100,
+        "durationMs": 832.3999999761581,
+        "frameP50Ms": 8.30000000000291,
+        "frameP95Ms": 9.099999999998545,
+        "droppedFramePct": 0,
+        "longTasks50": 0,
+        "longTaskMaxMs": 0,
+        "mainBusyPct": 26.23978856394235
+      }
+    }
+  ],
+  "metrics": {
+    "idleFrameP50Ms": 8.300000000000182,
+    "toggleFrameP95Ms": 9.199999999997454,
+    "columnToggleFrameP95Ms": 9.19999999999709,
+    "sidebarToggleFrameP95Ms": 9.199999999997454,
+    "toggleLongTasks50": 0,
+    "toggleDroppedFramePct": 0,
+    "switchFrameP95Ms": 9.109999999998399,
+    "switchLongTasks50": 0,
+    "switchLongTaskMaxMs": 0,
+    "domNodesGrowthPct": 0,
+    "heapGrowthPct": 4.590157409912792,
+    "heapGrowthMb": 1.2670745849609375,
+    "listenersGrowth": 0,
+    "listenersBaseline": 1073,
+    "mountedSideTerminals": 1,
+    "xterms": 1,
+    "serverTerminalsBaseline": 0,
+    "serverTerminalsAfterSoak": 4,
+    "serverTerminalsAfterCloseGrowth": 0,
+    "terminalOpeningAfterSoak": 0,
+    "sideHoldsAfterSoak": 4,
+    "floodUnitsWhileUnseen": 0,
+    "sideHoldsAfterClose": 0,
+    "unseenTabsMs": 70002
+  }
+}

@@ -1,8 +1,8 @@
 {
   "test": "minors-guard-reattached-twice-then-programmatic-scroll-up-stays",
   "held": {
-    "first": 27231,
-    "min": 27231,
+    "first": 27159,
+    "min": 27159,
     "client": 656,
     "running": true
   }

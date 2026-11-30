@@ -61,6 +61,18 @@
       "glyphOk": null
     },
     {
+      "id": "toggle-sidebar",
+      "viaSpotlight": true,
+      "viaShortcut": null,
+      "glyphOk": null
+    },
+    {
+      "id": "toggle-side-panel",
+      "viaSpotlight": true,
+      "viaShortcut": null,
+      "glyphOk": null
+    },
+    {
       "id": "add-project",
       "viaSpotlight": true,
       "viaShortcut": null,

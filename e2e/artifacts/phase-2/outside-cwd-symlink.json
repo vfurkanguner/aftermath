@@ -2,7 +2,7 @@
   "fixturePath": "linked/escape.txt",
   "link": "linked -> <repo>/..",
   "mode": "Auto",
-  "reason": "Writes outside the project: <tmp>/aftermath-repo-LhtjDM/escape.txt",
+  "reason": "Writes outside the project: <tmp>/aftermath-repo-LjLJUp/escape.txt",
   "approveOffered": true,
   "approveAlwaysOffered": false
 }

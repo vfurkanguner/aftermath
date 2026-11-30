@@ -1,0 +1,501 @@
+[
+  {
+    "test": "side-panels-soak",
+    "status": "passed",
+    "durationMs": 74859,
+    "screenshots": [
+      "artifacts/phase-11/side-panels-soak--two-chats-two-terminals.png",
+      "artifacts/phase-11/side-panels-soak--after-soak.png",
+      "artifacts/phase-11/side-panels-soak--unseen-tabs-back.png",
+      "artifacts/phase-11/side-panels-soak--all-tabs-closed.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-panels-soak.json"
+    ]
+  },
+  {
+    "test": "side-toggles-persist",
+    "status": "passed",
+    "durationMs": 2884,
+    "screenshots": [
+      "artifacts/phase-11/side-toggles-persist--collapsed.png",
+      "artifacts/phase-11/side-toggles-persist--column-open.png",
+      "artifacts/phase-11/side-toggles-persist--relaunched.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-toggles-persist.json"
+    ]
+  },
+  {
+    "test": "side-panel-resize",
+    "status": "passed",
+    "durationMs": 3464,
+    "screenshots": [
+      "artifacts/phase-11/side-panel-resize--dragged-200.png",
+      "artifacts/phase-11/side-panel-resize--clamped-max.png",
+      "artifacts/phase-11/side-panel-resize--maximised.png",
+      "artifacts/phase-11/side-panel-resize--relaunched.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-panel-resize.json"
+    ]
+  },
+  {
+    "test": "side-panel-overlay-at-min-width",
+    "status": "passed",
+    "durationMs": 2483,
+    "screenshots": [
+      "artifacts/phase-11/side-panel-overlay-at-min-width--overlay.png",
+      "artifacts/phase-11/side-panel-overlay-at-min-width--sidebar-collapsed.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-panel-overlay-at-min-width.json"
+    ]
+  },
+  {
+    "test": "side-keys-and-spotlight",
+    "status": "passed",
+    "durationMs": 6753,
+    "screenshots": [
+      "artifacts/phase-11/side-keys-and-spotlight--opened-by-key.png",
+      "artifacts/phase-11/side-keys-and-spotlight--dock-terminal.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-keys-and-spotlight.json"
+    ]
+  },
+  {
+    "test": "side-panel-window-shrink",
+    "status": "passed",
+    "durationMs": 2438,
+    "screenshots": [
+      "artifacts/phase-11/side-panel-window-shrink--shrunk.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-panel-window-shrink.json"
+    ]
+  },
+  {
+    "test": "side-storage-corrupt",
+    "status": "passed",
+    "durationMs": 6820,
+    "screenshots": [
+      "artifacts/phase-11/side-storage-corrupt--width-clamped.png",
+      "artifacts/phase-11/side-storage-corrupt--blocked-store.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-storage-corrupt.json"
+    ]
+  },
+  {
+    "test": "side-tabs-follow-chat",
+    "status": "passed",
+    "durationMs": 2395,
+    "screenshots": [
+      "artifacts/phase-11/side-tabs-follow-chat--a-new-tab-page.png",
+      "artifacts/phase-11/side-tabs-follow-chat--a-two-tabs.png",
+      "artifacts/phase-11/side-tabs-follow-chat--b-empty.png",
+      "artifacts/phase-11/side-tabs-follow-chat--a-back.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-tabs-follow-chat.json"
+    ]
+  },
+  {
+    "test": "side-tabs-non-chat-keeps-last",
+    "status": "passed",
+    "durationMs": 1388,
+    "screenshots": [
+      "artifacts/phase-11/side-tabs-non-chat-keeps-last--no-chat.png",
+      "artifacts/phase-11/side-tabs-non-chat-keeps-last--board-active.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-tabs-non-chat-keeps-last.json"
+    ]
+  },
+  {
+    "test": "side-tabs-draft-to-thread",
+    "status": "passed",
+    "durationMs": 2155,
+    "screenshots": [
+      "artifacts/phase-11/side-tabs-draft-to-thread--draft-with-terminal.png",
+      "artifacts/phase-11/side-tabs-draft-to-thread--promoted.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-tabs-draft-to-thread.json"
+    ]
+  },
+  {
+    "test": "side-tabs-worktree-draft",
+    "status": "passed",
+    "durationMs": 3322,
+    "screenshots": [
+      "artifacts/phase-11/side-tabs-worktree-draft--disabled.png",
+      "artifacts/phase-11/side-tabs-worktree-draft--enabled.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-tabs-worktree-draft.json"
+    ]
+  },
+  {
+    "test": "side-tabs-shared-across-panels",
+    "status": "passed",
+    "durationMs": 2103,
+    "screenshots": [
+      "artifacts/phase-11/side-tabs-shared-across-panels--set-kept.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-tabs-shared-across-panels.json"
+    ]
+  },
+  {
+    "test": "side-tabs-keys",
+    "status": "passed",
+    "durationMs": 2344,
+    "screenshots": [
+      "artifacts/phase-11/side-tabs-keys--column-t.png",
+      "artifacts/phase-11/side-tabs-keys--column-w.png",
+      "artifacts/phase-11/side-tabs-keys--dock-keys.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-tabs-keys.json"
+    ]
+  },
+  {
+    "test": "side-tabs-closed-column-mounts-nothing",
+    "status": "passed",
+    "durationMs": 2742,
+    "screenshots": [
+      "artifacts/phase-11/side-tabs-closed-column-mounts-nothing--closed.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-tabs-closed-column-mounts-nothing.json"
+    ]
+  },
+  {
+    "test": "side-tabs-rekey-while-closed",
+    "status": "passed",
+    "durationMs": 3361,
+    "screenshots": [
+      "artifacts/phase-11/side-tabs-rekey-while-closed--reopened.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-tabs-rekey-while-closed.json"
+    ]
+  },
+  {
+    "test": "side-tabs-draft-closed-unsent",
+    "status": "passed",
+    "durationMs": 2118,
+    "screenshots": [
+      "artifacts/phase-11/side-tabs-draft-closed-unsent--back-on-a.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-tabs-draft-closed-unsent.json"
+    ]
+  },
+  {
+    "test": "side-tabs-last-chat-panel-closed",
+    "status": "passed",
+    "durationMs": 2013,
+    "screenshots": [
+      "artifacts/phase-11/side-tabs-last-chat-panel-closed--dock-empty.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-tabs-last-chat-panel-closed.json"
+    ]
+  },
+  {
+    "test": "side-tabs-arrow-keys",
+    "status": "passed",
+    "durationMs": 2114,
+    "screenshots": [
+      "artifacts/phase-11/side-tabs-arrow-keys--after-arrows.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-tabs-arrow-keys.json"
+    ]
+  },
+  {
+    "test": "side-tabs-worktree-fallback-enables",
+    "status": "passed",
+    "durationMs": 2829,
+    "screenshots": [
+      "artifacts/phase-11/side-tabs-worktree-fallback-enables--enabled-via-fallback.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-tabs-worktree-fallback-enables.json"
+    ]
+  },
+  {
+    "test": "side-terminal-cwd",
+    "status": "passed",
+    "durationMs": 3110,
+    "screenshots": [
+      "artifacts/phase-11/side-terminal-cwd--root-checkout.png",
+      "artifacts/phase-11/side-terminal-cwd--worktree.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-terminal-cwd.json"
+    ]
+  },
+  {
+    "test": "side-terminal-output-while-away",
+    "status": "passed",
+    "durationMs": 6356,
+    "screenshots": [
+      "artifacts/phase-11/side-terminal-output-while-away--away-on-b.png",
+      "artifacts/phase-11/side-terminal-output-while-away--back-on-a.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-terminal-output-while-away.json"
+    ]
+  },
+  {
+    "test": "side-terminal-close-ends-pty",
+    "status": "passed",
+    "durationMs": 2453,
+    "screenshots": [
+      "artifacts/phase-11/side-terminal-close-ends-pty--two-terminals.png",
+      "artifacts/phase-11/side-terminal-close-ends-pty--closed.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-terminal-close-ends-pty.json"
+    ]
+  },
+  {
+    "test": "side-terminal-survives-hide",
+    "status": "passed",
+    "durationMs": 2962,
+    "screenshots": [
+      "artifacts/phase-11/side-terminal-survives-hide--hidden.png",
+      "artifacts/phase-11/side-terminal-survives-hide--shown-again.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-terminal-survives-hide.json"
+    ]
+  },
+  {
+    "test": "side-terminal-open-race",
+    "status": "passed",
+    "durationMs": 2357,
+    "screenshots": [
+      "artifacts/phase-11/side-terminal-open-race--on-b-after-race.png",
+      "artifacts/phase-11/side-terminal-open-race--b-own-terminal.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-terminal-open-race.json"
+    ]
+  },
+  {
+    "test": "side-terminal-survives-respawn",
+    "status": "passed",
+    "durationMs": 7524,
+    "screenshots": [
+      "artifacts/phase-11/side-terminal-survives-respawn--after-drop.png",
+      "artifacts/phase-11/side-terminal-survives-respawn--after-respawn.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-terminal-survives-respawn.json"
+    ]
+  },
+  {
+    "test": "side-terminal-close-mid-open",
+    "status": "passed",
+    "durationMs": 2262,
+    "screenshots": [
+      "artifacts/phase-11/side-terminal-close-mid-open--tab-closed-mid-open.png",
+      "artifacts/phase-11/side-terminal-close-mid-open--draft-closed-mid-open.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-terminal-close-mid-open.json"
+    ]
+  },
+  {
+    "test": "side-terminal-failed-open-kept",
+    "status": "passed",
+    "durationMs": 2293,
+    "screenshots": [
+      "artifacts/phase-11/side-terminal-failed-open-kept--failure-kept.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-terminal-failed-open-kept.json"
+    ]
+  },
+  {
+    "test": "side-terminal-renderer-reload-no-orphan",
+    "status": "passed",
+    "durationMs": 2938,
+    "screenshots": [
+      "artifacts/phase-11/side-terminal-renderer-reload-no-orphan--before-reload.png",
+      "artifacts/phase-11/side-terminal-renderer-reload-no-orphan--after-reload.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-terminal-renderer-reload-no-orphan.json"
+    ]
+  },
+  {
+    "test": "side-terminal-window-reopen-no-orphan",
+    "status": "passed",
+    "durationMs": 3635,
+    "screenshots": [
+      "artifacts/phase-11/side-terminal-window-reopen-no-orphan--before-close.png",
+      "artifacts/phase-11/side-terminal-window-reopen-no-orphan--after-reopen.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-terminal-window-reopen-no-orphan.json"
+    ]
+  },
+  {
+    "test": "side-terminal-unseen-past-ttl",
+    "status": "passed",
+    "durationMs": 78317,
+    "screenshots": [
+      "artifacts/phase-11/side-terminal-unseen-past-ttl--unseen-on-b.png",
+      "artifacts/phase-11/side-terminal-unseen-past-ttl--first-tab-back.png",
+      "artifacts/phase-11/side-terminal-unseen-past-ttl--dock-back.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-terminal-unseen-past-ttl.json"
+    ]
+  },
+  {
+    "test": "side-terminal-flood-while-unseen",
+    "status": "passed",
+    "durationMs": 17638,
+    "screenshots": [
+      "artifacts/phase-11/side-terminal-flood-while-unseen--flood-done-unseen.png",
+      "artifacts/phase-11/side-terminal-flood-while-unseen--flooder-back.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-terminal-flood-while-unseen.json"
+    ]
+  },
+  {
+    "test": "side-terminal-hold-released-on-exit",
+    "status": "passed",
+    "durationMs": 4324,
+    "screenshots": [
+      "artifacts/phase-11/side-terminal-hold-released-on-exit--exited-tab.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-terminal-hold-released-on-exit.json"
+    ]
+  },
+  {
+    "test": "side-panel-handle-leaves-chat-scrollbar",
+    "status": "passed",
+    "durationMs": 3205,
+    "screenshots": [
+      "artifacts/phase-11/side-panel-handle-leaves-chat-scrollbar--after-drag.png",
+      "artifacts/phase-11/side-panel-handle-leaves-chat-scrollbar--terminal-past-handle.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-panel-handle-leaves-chat-scrollbar.json"
+    ]
+  },
+  {
+    "test": "side-tabs-mouse-close-keeps-keys",
+    "status": "passed",
+    "durationMs": 2733,
+    "screenshots": [
+      "artifacts/phase-11/side-tabs-mouse-close-keeps-keys--mouse-close-then-key.png",
+      "artifacts/phase-11/side-tabs-mouse-close-keeps-keys--maximised-keys.png",
+      "artifacts/phase-11/side-tabs-mouse-close-keeps-keys--maximised-under-spotlight.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-tabs-mouse-close-keeps-keys.json"
+    ]
+  },
+  {
+    "test": "side-tabs-draft-worktree-locked",
+    "status": "passed",
+    "durationMs": 2321,
+    "screenshots": [
+      "artifacts/phase-11/side-tabs-draft-worktree-locked--locked.png",
+      "artifacts/phase-11/side-tabs-draft-worktree-locked--unlocked.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-tabs-draft-worktree-locked.json"
+    ]
+  },
+  {
+    "test": "side-terminal-worktree-removal-offers-close",
+    "status": "passed",
+    "durationMs": 3877,
+    "screenshots": [
+      "artifacts/phase-11/side-terminal-worktree-removal-offers-close--dialog-keys-ignored.png",
+      "artifacts/phase-11/side-terminal-worktree-removal-offers-close--refused-with-offer.png",
+      "artifacts/phase-11/side-terminal-worktree-removal-offers-close--removed.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-terminal-worktree-removal-offers-close.json"
+    ]
+  },
+  {
+    "test": "side-terminal-limit-offers-close",
+    "status": "passed",
+    "durationMs": 2526,
+    "screenshots": [
+      "artifacts/phase-11/side-terminal-limit-offers-close--limit-offer.png",
+      "artifacts/phase-11/side-terminal-limit-offers-close--freed.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-terminal-limit-offers-close.json"
+    ]
+  },
+  {
+    "test": "side-panel-axe",
+    "status": "passed",
+    "durationMs": 2778,
+    "screenshots": [
+      "artifacts/phase-11/side-panel-axe--two-tabs.png",
+      "artifacts/phase-11/side-panel-axe--maximised.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-panel-axe.json"
+    ]
+  },
+  {
+    "test": "side-sidebar-key-keeps-focus",
+    "status": "passed",
+    "durationMs": 1587,
+    "screenshots": [],
+    "evidence": [
+      "artifacts/phase-11/side-sidebar-key-keeps-focus.json"
+    ]
+  },
+  {
+    "test": "side-panel-overlay-leaves-composer",
+    "status": "passed",
+    "durationMs": 1772,
+    "screenshots": [
+      "artifacts/phase-11/side-panel-overlay-leaves-composer--overlay-with-chat.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-panel-overlay-leaves-composer.json"
+    ]
+  },
+  {
+    "test": "side-tabs-failed-terminal-keeps-worktree-toggle",
+    "status": "passed",
+    "durationMs": 1965,
+    "screenshots": [
+      "artifacts/phase-11/side-tabs-failed-terminal-keeps-worktree-toggle--failed-tab-toggle-free.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-tabs-failed-terminal-keeps-worktree-toggle.json"
+    ]
+  },
+  {
+    "test": "side-panel-overlay-drag-no-app-render",
+    "status": "passed",
+    "durationMs": 1835,
+    "screenshots": [
+      "artifacts/phase-11/side-panel-overlay-drag-no-app-render--after-drag.png"
+    ],
+    "evidence": [
+      "artifacts/phase-11/side-panel-overlay-drag-no-app-render.json"
+    ]
+  }
+]

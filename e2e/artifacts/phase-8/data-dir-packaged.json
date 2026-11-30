@@ -1,7 +1,7 @@
 {
   "owner": {
     "aftermathExists": true,
-    "aftermathDevExists": false,
+    "aftermathDevExists": true,
     "statsUnchanged": true
   },
   "dataDirMode": "0o700",
@@ -24,7 +24,10 @@
     9,
     10,
     11,
-    12
+    12,
+    13,
+    14,
+    15
   ],
   "migrationsAfterFirst": [
     1,
@@ -38,7 +41,10 @@
     9,
     10,
     11,
-    12
+    12,
+    13,
+    14,
+    15
   ],
   "migrationsAfterSecond": [
     1,
@@ -52,7 +58,10 @@
     9,
     10,
     11,
-    12
+    12,
+    13,
+    14,
+    15
   ],
   "migrationRowsUnchanged": true,
   "migrationLogLinesFirst": 0,

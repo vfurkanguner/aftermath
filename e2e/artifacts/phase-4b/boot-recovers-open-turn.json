@@ -15,33 +15,33 @@
   "rounds": [
     {
       "round": 0,
-      "serverReadyMs": 243,
-      "connectedMs": 815.60009765625
+      "serverReadyMs": 230,
+      "connectedMs": 783.60009765625
     },
     {
       "round": 1,
-      "serverReadyMs": 256,
-      "connectedMs": 509.099853515625
+      "serverReadyMs": 246,
+      "connectedMs": 475.5
     },
     {
       "round": 2,
-      "serverReadyMs": 240,
-      "connectedMs": 486.699951171875
+      "serverReadyMs": 234,
+      "connectedMs": 472.5
     },
     {
       "round": 3,
-      "serverReadyMs": 237,
-      "connectedMs": 489.10009765625
+      "serverReadyMs": 240,
+      "connectedMs": 470.699951171875
     },
     {
       "round": 4,
-      "serverReadyMs": 256,
-      "connectedMs": 505.2001953125
+      "serverReadyMs": 244,
+      "connectedMs": 480
     }
   ],
   "metrics": {
-    "launchToServerReadyMs": 243,
-    "launchToConnectedSeededMs": 505.2001953125,
+    "launchToServerReadyMs": 240,
+    "launchToConnectedSeededMs": 475.5,
     "seededRows": 69491
   }
 }

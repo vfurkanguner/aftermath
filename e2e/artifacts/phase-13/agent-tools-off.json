@@ -1,0 +1,16 @@
+{
+  "on": {
+    "aftermath-board": [
+      "board_list_cards",
+      "board_create_card",
+      "board_move_card",
+      "board_update_card"
+    ]
+  },
+  "chatOn": true,
+  "off": null,
+  "chatOff": [
+    "none",
+    "no aftermath-board server on this turn"
+  ]
+}

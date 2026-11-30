@@ -1,0 +1,17 @@
+{
+  "tabsA": [
+    {
+      "id": "st-26364fc8-51d3-4798-b79c-ad71191cfb8d",
+      "kind": "terminal",
+      "selected": false
+    },
+    {
+      "id": "st-ee587a6d-2709-4540-9526-49110463c387",
+      "kind": "new",
+      "selected": true
+    }
+  ],
+  "tabsB": 1,
+  "returned": true,
+  "otherChatViewUnmounted": true
+}

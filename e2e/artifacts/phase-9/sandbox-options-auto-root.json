@@ -32,10 +32,10 @@
     "<scratch>/home/.claude.json",
     "<outside scratch>",
     "<outside scratch>",
-    "<scratch>/data/accounts/acc-412863de-f452-4ccf-a669-c259f2e4385b/config",
-    "<scratch>/data/accounts/acc-412863de-f452-4ccf-a669-c259f2e4385b/config",
-    "<scratch>/data/accounts/acc-ce8f2359-a927-48bf-aed3-86444fd07d5e/config",
-    "<scratch>/data/accounts/acc-ce8f2359-a927-48bf-aed3-86444fd07d5e/config",
+    "<scratch>/data/accounts/acc-f9a55ac5-054f-479b-b43d-d0f660788a33/config",
+    "<scratch>/data/accounts/acc-f9a55ac5-054f-479b-b43d-d0f660788a33/config",
+    "<scratch>/data/accounts/acc-0639d9b4-a2ce-476e-8307-557560976b24/config",
+    "<scratch>/data/accounts/acc-0639d9b4-a2ce-476e-8307-557560976b24/config",
     "<scratch>/data",
     "<scratch>/data",
     "<outside scratch>",
@@ -59,5 +59,5 @@
     "project",
     "local"
   ],
-  "turnSetupMaxMs": 3.5094159999999874
+  "turnSetupMaxMs": 3.3099169999999845
 }

@@ -1,5 +1,5 @@
 {
-  "newestKnownMigration": 12,
+  "newestKnownMigration": 15,
   "cases": [
     {
       "case": "unmarked",
@@ -30,20 +30,20 @@
     {
       "case": "schema-newer",
       "marker": "packaged",
-      "seededMigrationTop": 13,
+      "seededMigrationTop": 16,
       "seededExtraMigrationIds": [],
       "title": "Server failed to start",
       "messagePrefix": "schema-newer",
       "messageStartsWithPrefix": true,
       "hidden": true,
-      "dbSha256Before": "3227077e36efbc72756ab4dd8954b72f13e2fda9f4bff3c4dec826eceb6078b9",
-      "dbSha256After": "3227077e36efbc72756ab4dd8954b72f13e2fda9f4bff3c4dec826eceb6078b9",
+      "dbSha256Before": "2671c0af7504a94aa0093de369809c8697bd3d197f442230ecfaab9b568d7b48",
+      "dbSha256After": "2671c0af7504a94aa0093de369809c8697bd3d197f442230ecfaab9b568d7b48",
       "dbUnchanged": true
     },
     {
       "case": "schema-unknown-id",
       "marker": "packaged",
-      "seededMigrationTop": 12,
+      "seededMigrationTop": 15,
       "seededExtraMigrationIds": [
         0
       ],
@@ -51,8 +51,8 @@
       "messagePrefix": "schema-newer",
       "messageStartsWithPrefix": true,
       "hidden": true,
-      "dbSha256Before": "bc4e6157f248d0aa492a0d80282a73fee10096e07714ae3e6e27f50520cdd921",
-      "dbSha256After": "bc4e6157f248d0aa492a0d80282a73fee10096e07714ae3e6e27f50520cdd921",
+      "dbSha256Before": "d6d1d9cbfb05a086765d91b5d7285944ae438c2619c8914e577bd2c964e6fbca",
+      "dbSha256After": "d6d1d9cbfb05a086765d91b5d7285944ae438c2619c8914e577bd2c964e6fbca",
       "dbUnchanged": true
     }
   ]

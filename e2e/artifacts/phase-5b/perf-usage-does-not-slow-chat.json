@@ -3,40 +3,40 @@
   "seededRows": 69491,
   "usageHistoryTurns": 10000,
   "colds": [
-    455.59999990463257,
-    406.60000002384186,
-    399.1999999284744
+    448,
+    389.10000002384186,
+    397.89999997615814
   ],
   "warm": [
-    27.700000047683716,
-    27.699999928474426,
-    24.799999952316284,
-    24.299999952316284,
-    24
+    23.799999952316284,
+    24.300000071525574,
+    21.100000023841858,
+    20.899999976158142,
+    21.200000047683716
   ],
   "throttled": [
-    116.20000004768372,
-    116.5,
-    110.79999995231628
+    101.80000007152557,
+    94.79999995231628,
+    106.60000002384186
   ],
   "throttleRate": 4,
   "seeded": [
-    491.10009765625,
+    525.39990234375,
     475.300048828125,
-    536.400146484375
+    485.599853515625
   ],
   "appendP95": [
-    0.3986250000000382,
-    0.5437910000000556,
-    0.5437910000000556
+    0.454291000000012,
+    0.6692919999995866,
+    0.7015419999997903
   ],
-  "summariesRead": 127,
+  "summariesRead": 123,
   "metrics": {
-    "coldOpenMs": 406.60000002384186,
-    "openMs": 24.799999952316284,
-    "throttledOpenMs": 116.20000004768372,
-    "launchToConnectedSeededMs": 491.10009765625,
-    "appendP95Ms": 0.5437910000000556
+    "coldOpenMs": 397.89999997615814,
+    "openMs": 21.200000047683716,
+    "throttledOpenMs": 101.80000007152557,
+    "launchToConnectedSeededMs": 485.599853515625,
+    "appendP95Ms": 0.6692919999995866
   },
   "budgets": {
     "coldOpenMs": 800,
@@ -54,122 +54,122 @@
   },
   "machine": {
     "before": {
-      "at": "2026-11-29T16:26:54.100Z",
+      "at": "2026-11-30T10:18:15.772Z",
       "loadAvg": [
-        3.59,
-        4.41,
-        5.5
+        2.92,
+        3.8,
+        5.11
       ],
       "top": [
         {
-          "cpuPct": 141.2,
+          "cpuPct": 242.6,
           "owner": "other"
         },
         {
-          "cpuPct": 96.8,
+          "cpuPct": 83.4,
           "owner": "ours"
         },
         {
-          "cpuPct": 46,
+          "cpuPct": 2.3,
           "owner": "other"
         },
         {
-          "cpuPct": 25.9,
-          "owner": "other"
+          "cpuPct": 0.9,
+          "owner": "ours"
         },
         {
-          "cpuPct": 6.1,
+          "cpuPct": 0.5,
           "owner": "other"
         }
       ]
     },
     "afterOpens": {
-      "at": "2026-11-29T16:27:02.845Z",
+      "at": "2026-11-30T10:18:24.254Z",
       "loadAvg": [
-        3.5,
-        4.36,
-        5.47
+        2.93,
+        3.77,
+        5.09
       ],
       "top": [
         {
-          "cpuPct": 69.9,
+          "cpuPct": 191,
           "owner": "other"
         },
         {
-          "cpuPct": 45.3,
+          "cpuPct": 6.7,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 2.3,
           "owner": "other"
         },
         {
-          "cpuPct": 34.1,
+          "cpuPct": 1.8,
           "owner": "other"
         },
         {
-          "cpuPct": 26.6,
-          "owner": "other"
-        },
-        {
-          "cpuPct": 7.9,
-          "owner": "other"
+          "cpuPct": 0.7,
+          "owner": "ours"
         }
       ]
     },
     "afterStartup": {
-      "at": "2026-11-29T16:27:04.574Z",
+      "at": "2026-11-30T10:18:25.946Z",
       "loadAvg": [
-        3.5,
-        4.36,
-        5.47
+        2.93,
+        3.77,
+        5.09
       ],
       "top": [
         {
-          "cpuPct": 223.8,
+          "cpuPct": 164.5,
           "owner": "other"
         },
         {
-          "cpuPct": 41.1,
+          "cpuPct": 22.5,
           "owner": "other"
         },
         {
-          "cpuPct": 25.9,
-          "owner": "other"
-        },
-        {
-          "cpuPct": 7.1,
-          "owner": "other"
-        },
-        {
-          "cpuPct": 5.5,
+          "cpuPct": 4.6,
           "owner": "ours"
+        },
+        {
+          "cpuPct": 3.9,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 2.1,
+          "owner": "other"
         }
       ]
     },
     "afterStreams": {
-      "at": "2026-11-29T16:27:39.963Z",
+      "at": "2026-11-30T10:19:00.406Z",
       "loadAvg": [
-        3.79,
-        4.33,
-        5.4
+        2.56,
+        3.59,
+        4.97
       ],
       "top": [
         {
-          "cpuPct": 124.3,
+          "cpuPct": 72.6,
           "owner": "other"
         },
         {
-          "cpuPct": 46.2,
-          "owner": "other"
-        },
-        {
-          "cpuPct": 35.7,
+          "cpuPct": 26.8,
           "owner": "ours"
         },
         {
-          "cpuPct": 24.3,
+          "cpuPct": 19.9,
           "owner": "other"
         },
         {
-          "cpuPct": 17.9,
-          "owner": "other"
+          "cpuPct": 12,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 10.9,
+          "owner": "ours"
         }
       ]
     }

@@ -16,8 +16,8 @@
     "text-delta"
   ],
   "deltaRowsByKind": {
-    "text": 6,
-    "reasoning": 3
+    "text": 5,
+    "reasoning": 2
   },
   "partTextChars": [
     96,

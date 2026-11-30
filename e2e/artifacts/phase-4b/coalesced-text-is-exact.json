@@ -4,10 +4,10 @@
   "textChars": 12063,
   "expectedChars": 12063,
   "exact": true,
-  "deltaRows": 383,
+  "deltaRows": 347,
   "baselineRowsPerTurn": 1006,
   "rowsBudget": 503,
-  "turnRows": 388,
+  "turnRows": 352,
   "threadSeqsGapless": true,
   "liveCounts": {
     "h2": 12,
@@ -23,7 +23,7 @@
   },
   "liveInnerTextChars": 11504,
   "replay": {
-    "lastRows": 388,
+    "lastRows": 352,
     "lastEvents": 8
   }
 }

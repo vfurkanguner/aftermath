@@ -1,0 +1,9 @@
+{
+  "asked": [
+    "board_create_card (denied)",
+    "board_create_card (approved)",
+    "board_move_card (approved)"
+  ],
+  "listAsked": false,
+  "deniedCardExists": false
+}

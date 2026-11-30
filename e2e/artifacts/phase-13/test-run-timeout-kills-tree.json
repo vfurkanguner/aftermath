@@ -1,0 +1,7 @@
+{
+  "timeoutMs": 30000,
+  "processesSeen": 3,
+  "processesAlive": 0,
+  "portFree": true,
+  "badge": "test-error"
+}

@@ -14,14 +14,14 @@
       "boardFrames": 0,
       "allFrames": 4,
       "rafCalls": 0,
-      "framesRan": 600,
+      "framesRan": 601,
       "rafPerSec": 0
     },
     {
       "boardFrames": 0,
       "allFrames": 5,
       "rafCalls": 0,
-      "framesRan": 600,
+      "framesRan": 601,
       "rafPerSec": 0
     }
   ],
@@ -36,73 +36,73 @@
   },
   "host": {
     "before": {
-      "at": "2026-11-29T16:29:14.859Z",
+      "at": "2026-11-30T10:20:34.844Z",
       "loadAvg": [
-        4.53,
-        4.53,
-        5.38
+        6.29,
+        4.37,
+        5.11
       ],
       "top": [
         {
-          "cpuPct": 110.4,
+          "cpuPct": 109.3,
           "owner": "other"
         },
         {
-          "cpuPct": 44,
-          "owner": "other"
-        },
-        {
-          "cpuPct": 30.4,
-          "owner": "other"
-        },
-        {
-          "cpuPct": 7,
-          "owner": "other"
-        },
-        {
-          "cpuPct": 2.9,
-          "owner": "other"
-        }
-      ],
-      "power": {
-        "source": "AC Power",
-        "batteryPct": 100,
-        "charging": "charged"
-      }
-    },
-    "after": {
-      "at": "2026-11-29T16:29:29.985Z",
-      "loadAvg": [
-        3.91,
-        4.39,
-        5.31
-      ],
-      "top": [
-        {
-          "cpuPct": 182,
-          "owner": "other"
-        },
-        {
-          "cpuPct": 44.6,
-          "owner": "other"
-        },
-        {
-          "cpuPct": 30.6,
-          "owner": "other"
-        },
-        {
-          "cpuPct": 14.6,
+          "cpuPct": 7.2,
           "owner": "ours"
         },
         {
-          "cpuPct": 7,
+          "cpuPct": 1,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 1,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 1,
           "owner": "other"
         }
       ],
       "power": {
         "source": "AC Power",
-        "batteryPct": 100,
-        "charging": "charged"
+        "batteryPct": 99,
+        "charging": "finishing charge"
+      }
+    },
+    "after": {
+      "at": "2026-11-30T10:20:49.988Z",
+      "loadAvg": [
+        5.61,
+        4.31,
+        5.08
+      ],
+      "top": [
+        {
+          "cpuPct": 141.7,
+          "owner": "other"
+        },
+        {
+          "cpuPct": 10.4,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 6.1,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 5.3,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 3.8,
+          "owner": "ours"
+        }
+      ],
+      "power": {
+        "source": "AC Power",
+        "batteryPct": 99,
+        "charging": "finishing charge"
       }
     }
   }

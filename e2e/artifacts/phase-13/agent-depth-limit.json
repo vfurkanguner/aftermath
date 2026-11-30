@@ -1,0 +1,19 @@
+{
+  "pingPong": {
+    "refusal": "Aftermath runs the suite after this turn; finish your reply.",
+    "runs": [
+      "test:0:completed"
+    ],
+    "column": "done"
+  },
+  "chain": {
+    "depths": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "fifthCard": "todo, not started",
+    "refusal": "Ask the owner to continue"
+  }
+}

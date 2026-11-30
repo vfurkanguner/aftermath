@@ -1,0 +1,8 @@
+{
+  "perTurnCap": 3,
+  "refusal": "Ask the owner to start more cards",
+  "windowsOpenAtOnce": 5,
+  "toastsWithUndo": 5,
+  "foldedIntoMore": 0,
+  "undone": 5
+}

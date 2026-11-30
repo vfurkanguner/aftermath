@@ -4,6 +4,6 @@
   "persistedChars": 199,
   "expectedChars": 199,
   "exact": true,
-  "deltaRows": 4,
+  "deltaRows": 3,
   "failedRows": 1
 }

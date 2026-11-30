@@ -5,6 +5,7 @@
     "todo",
     "in_progress",
     "review",
+    "test",
     "done"
   ],
   "tabsAfterSecondKey": 2,

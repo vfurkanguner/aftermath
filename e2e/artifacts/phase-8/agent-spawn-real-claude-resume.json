@@ -141,34 +141,34 @@
     ]
   },
   "adapter": "[server] agent claude: sdk",
-  "unknownSession": "71ab6974-f317-49a7-b79a-8e46edca2515",
+  "unknownSession": "1154510c-1c5a-497f-b7cc-26db45daa69a",
   "resumeNotFoundRetryLogged": 1,
   "resumeNotFoundVia": [
     "error result"
   ],
   "notice": "Previous Claude session not found; started a fresh session.",
-  "serverPid": 92387,
+  "serverPid": 96187,
   "expectedBinary": "/Volumes/Development/aftermath/apps/desktop/release/mac-arm64/Aftermath.app/Contents/Resources/app.asar.unpacked/packages/server/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude",
   "retryChild": {
-    "pid": 92497,
-    "ppid": 92387,
+    "pid": 96272,
+    "ppid": 96187,
     "binary": "/Volumes/Development/aftermath/apps/desktop/release/mac-arm64/Aftermath.app/Contents/Resources/app.asar.unpacked/packages/server/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude"
   },
-  "retryChildLeftRecordMsAfterGone": 0,
+  "retryChildLeftRecordMsAfterGone": 1,
   "gracefulQuitChild": {
-    "pid": 92640,
-    "ppid": 92387,
+    "pid": 96397,
+    "ppid": 96187,
     "binary": "/Volumes/Development/aftermath/apps/desktop/release/mac-arm64/Aftermath.app/Contents/Resources/app.asar.unpacked/packages/server/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude"
   },
   "gracefulShutdownLogged": 1,
   "pidsSeenInRecord": [
-    92476,
-    92497,
-    92640
+    96251,
+    96272,
+    96397
   ],
   "pidsAliveAtEnd": [],
   "hardKillChild": {
-    "pid": 92816,
+    "pid": 96572,
     "binary": "/Volumes/Development/aftermath/apps/desktop/release/mac-arm64/Aftermath.app/Contents/Resources/app.asar.unpacked/packages/server/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude",
     "claudeGoneOnItsOwn": false,
     "sweptAtNextBoot": true

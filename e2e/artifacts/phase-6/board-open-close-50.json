@@ -4,25 +4,25 @@
   "cards": 200,
   "before": {
     "renderer": {
-      "jsEventListeners": 343,
-      "nodes": 175,
-      "heapUsed": 25611788
+      "jsEventListeners": 346,
+      "nodes": 203,
+      "heapUsed": 25938788
     },
-    "serverHeap": 10430616
+    "serverHeap": 12993144
   },
   "after": {
     "renderer": {
-      "jsEventListeners": 343,
-      "nodes": 175,
-      "heapUsed": 29302820
+      "jsEventListeners": 346,
+      "nodes": 203,
+      "heapUsed": 29785948
     },
-    "serverHeap": 11012344
+    "serverHeap": 13599588
   },
   "growth": {
     "listeners": 0,
     "nodes": 0,
-    "heapBytes": 3691032,
-    "serverHeapBytes": 581728
+    "heapBytes": 3847160,
+    "serverHeapBytes": 606444
   },
   "countersAfter": {
     "server": {
@@ -33,21 +33,22 @@
       "running": 0,
       "snapshot": {
         "count": 51,
-        "p50Ms": 0.6460420000003069,
-        "p95Ms": 0.7777920000007725,
-        "maxMs": 1.5954579999997804
+        "p50Ms": 0.7664169999989099,
+        "p95Ms": 0.993624999999156,
+        "maxMs": 1.734667000000627
       }
     },
     "renderer": {
       "subscriptions": 0,
       "listeners": 0,
-      "cardRenders": 10200,
+      "cardRenders": 23592,
       "cardRendersByColumn": {
-        "backlog": 2040,
-        "todo": 2040,
-        "in_progress": 2040,
-        "review": 2040,
-        "done": 2040
+        "backlog": 4648,
+        "todo": 4648,
+        "in_progress": 5000,
+        "review": 4648,
+        "test": 0,
+        "done": 4648
       },
       "drawerMounted": 0,
       "toastTimers": 0
@@ -55,73 +56,73 @@
   },
   "host": {
     "before": {
-      "at": "2026-11-29T16:29:37.452Z",
+      "at": "2026-11-30T10:20:57.365Z",
       "loadAvg": [
-        3.84,
-        4.37,
-        5.3
+        5.14,
+        4.25,
+        5.04
       ],
       "top": [
         {
-          "cpuPct": 101.4,
+          "cpuPct": 170.2,
           "owner": "other"
         },
         {
-          "cpuPct": 47.1,
+          "cpuPct": 8.3,
           "owner": "other"
         },
         {
-          "cpuPct": 31.3,
+          "cpuPct": 3.6,
           "owner": "other"
         },
         {
-          "cpuPct": 11.5,
+          "cpuPct": 3.3,
           "owner": "ours"
         },
         {
-          "cpuPct": 7.5,
+          "cpuPct": 2.8,
           "owner": "other"
         }
       ],
       "power": {
         "source": "AC Power",
-        "batteryPct": 100,
-        "charging": "charged"
+        "batteryPct": 99,
+        "charging": "finishing charge"
       }
     },
     "after": {
-      "at": "2026-11-29T16:29:45.807Z",
+      "at": "2026-11-30T10:21:05.006Z",
       "loadAvg": [
-        3.84,
-        4.35,
-        5.28
+        5.13,
+        4.27,
+        5.04
       ],
       "top": [
         {
-          "cpuPct": 153.7,
+          "cpuPct": 138.3,
           "owner": "other"
         },
         {
-          "cpuPct": 45.9,
-          "owner": "other"
-        },
-        {
-          "cpuPct": 33,
+          "cpuPct": 35.2,
           "owner": "ours"
         },
         {
-          "cpuPct": 28.3,
-          "owner": "other"
+          "cpuPct": 6.5,
+          "owner": "ours"
         },
         {
-          "cpuPct": 9.1,
+          "cpuPct": 2.4,
+          "owner": "ours"
+        },
+        {
+          "cpuPct": 2.2,
           "owner": "ours"
         }
       ],
       "power": {
         "source": "AC Power",
-        "batteryPct": 100,
-        "charging": "charged"
+        "batteryPct": 99,
+        "charging": "finishing charge"
       }
     }
   }

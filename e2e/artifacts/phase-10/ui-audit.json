@@ -1,9 +1,21 @@
 {
+  "bootFocus": {
+    "empty": {
+      "onBody": true,
+      "active": "body",
+      "focusVisible": 0
+    },
+    "demo": {
+      "onBody": true,
+      "active": "body",
+      "focusVisible": 0
+    }
+  },
   "total": 0,
   "open": 0,
   "accepted": 0,
   "bySeverity": {},
   "manualEntries": 11,
   "selfCheckProblems": 0,
-  "focusGuardSkips": 4
+  "focusGuardSkips": 0
 }

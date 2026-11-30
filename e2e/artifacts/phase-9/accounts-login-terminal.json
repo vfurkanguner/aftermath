@@ -1,5 +1,5 @@
 {
-  "printedConfigDir": "<scratch>/data/accounts/acc-63421c25-5626-4372-ac51-c34bd91a01f7/config",
+  "printedConfigDir": "<scratch>/data/accounts/acc-6d69aba4-85b3-45c6-bde9-fbf3d4f727ae/config",
   "printedArgs": "auth login",
   "envKeyNames": [
     "CLAUDE_CONFIG_DIR"

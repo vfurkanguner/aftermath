@@ -1,0 +1,11 @@
+{
+  "withFromColumn": {
+    "winner": "creator's agent (→ Backlog)",
+    "loserError": "The card moved meanwhile: it is now in Backlog. Nothing was changed."
+  },
+  "withoutFromColumn": {
+    "winner": "creator's agent (→ Backlog)",
+    "loserError": "The card moved meanwhile: it is now in Backlog. Nothing was changed."
+  },
+  "moveLinesEach": 1
+}

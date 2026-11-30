@@ -1,0 +1,11 @@
+{
+  "runs": [
+    "test:completed",
+    "setup:completed",
+    "test:failed"
+  ],
+  "setupTookSlot": true,
+  "setupPromptHasInitFlags": true,
+  "stayedInTestAfterSetup": true,
+  "runTestsAgainUndoWindow": true
+}

@@ -6,7 +6,7 @@
     "state": "active"
   },
   "quit": {
-    "quitAndRelaunchMs": 651,
+    "quitAndRelaunchMs": 668,
     "worktreeStateAfterBoot": "none",
     "worktreesAfterResume": 2,
     "branchesAfterResume": 2,

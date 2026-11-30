@@ -1,0 +1,29 @@
+{
+  "deleteWaitingTest": "ok",
+  "recreateWaitingTest": {
+    "ok": true,
+    "testStill": "queued"
+  },
+  "afterRestart": {
+    "badge": "interrupted",
+    "resume": 0,
+    "runTestsAgain": 1,
+    "undoRestores": "interrupted",
+    "requeued": [
+      "test:queued",
+      "test:cancelled",
+      "test:interrupted"
+    ]
+  },
+  "refusedRemoval": {
+    "refused": "dirty",
+    "test": "queued"
+  },
+  "holderLeftDuringRemoval": {
+    "test": "test:queued"
+  },
+  "removeWaitingTest": {
+    "removed": true,
+    "test": "cancelled"
+  }
+}

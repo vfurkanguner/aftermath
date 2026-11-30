@@ -1,0 +1,5 @@
+{
+  "accountNeedsLogin": true,
+  "testBadge": "queued",
+  "waitingFor": "test-run"
+}

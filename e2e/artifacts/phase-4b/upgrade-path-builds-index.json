@@ -15,19 +15,19 @@
   "rounds": [
     {
       "steady": {
-        "serverReadyMs": 249,
-        "connectedMs": 800.900146484375
+        "serverReadyMs": 259,
+        "connectedMs": 704.800048828125
       },
       "upgrade": {
-        "serverReadyMs": 289,
-        "connectedMs": 847
+        "serverReadyMs": 299,
+        "connectedMs": 752.800048828125
       }
     }
   ],
   "metrics": {
     "seededRows": 69491,
-    "steadyServerReadyMs": 249,
-    "upgradeServerReadyMs": 289,
+    "steadyServerReadyMs": 259,
+    "upgradeServerReadyMs": 299,
     "oneTimeMigrationCostMs": 40
   }
 }

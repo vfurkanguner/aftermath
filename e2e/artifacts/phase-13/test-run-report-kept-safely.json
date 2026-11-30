@@ -1,0 +1,12 @@
+{
+  "failed": 62,
+  "listed": 50,
+  "omitted": 12,
+  "traversalRefused": true,
+  "symlinkRefused": true,
+  "nonImageRefused": true,
+  "keptInsideDataDir": true,
+  "worktreeCopyRemoved": true,
+  "deletedWithCard": true,
+  "keptFiles": 0
+}

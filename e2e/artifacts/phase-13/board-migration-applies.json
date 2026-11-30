@@ -1,0 +1,36 @@
+{
+  "downgrade": {
+    "cardsRebuilt": true,
+    "cardsKept": 4,
+    "triggersKept": 3,
+    "ledgerRowsRemoved": 3
+  },
+  "before": {
+    "maxMigration": 12,
+    "cardsAllowTest": false,
+    "cardsAllowTestAttention": false,
+    "cardTriggers": [
+      "cards_search_ad",
+      "cards_search_ai",
+      "cards_search_au"
+    ],
+    "foreignKeyViolations": 0,
+    "cards": 4,
+    "cardRuns": 1,
+    "worktreesLinked": 0
+  },
+  "after": {
+    "maxMigration": 15,
+    "cardsAllowTest": true,
+    "cardsAllowTestAttention": true,
+    "cardTriggers": [
+      "cards_search_ad",
+      "cards_search_ai",
+      "cards_search_au"
+    ],
+    "foreignKeyViolations": 0,
+    "cards": 5,
+    "cardRuns": 2,
+    "worktreesLinked": 0
+  }
+}

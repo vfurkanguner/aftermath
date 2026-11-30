@@ -1,17 +1,17 @@
 {
   "cycles": 50,
   "baseline": {
-    "jsEventListeners": 1442,
-    "nodes": 371,
-    "heapUsed": 28540984,
-    "serverHeapUsedBytes": 15713844,
+    "jsEventListeners": 856,
+    "nodes": 314,
+    "heapUsed": 28604636,
+    "serverHeapUsedBytes": 20340312,
     "terminals": 0
   },
   "final": {
-    "jsEventListeners": 1442,
-    "nodes": 371,
-    "heapUsed": 30890312,
-    "serverHeapUsedBytes": 16447848,
+    "jsEventListeners": 856,
+    "nodes": 314,
+    "heapUsed": 31038452,
+    "serverHeapUsedBytes": 19217248,
     "terminals": 0
   },
   "pidsRecorded": 50,

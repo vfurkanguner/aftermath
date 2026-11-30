@@ -1,0 +1,44 @@
+{
+  "columns": [
+    "backlog",
+    "todo",
+    "in_progress",
+    "review",
+    "test",
+    "done"
+  ],
+  "labels": [
+    "Backlog",
+    "To do",
+    "In progress",
+    "Review",
+    "Test (e2e)",
+    "Done"
+  ],
+  "running": "Running 0 of 3",
+  "sizes": {
+    "wide": {
+      "overflow": 0,
+      "widths": [
+        181,
+        181,
+        181,
+        181,
+        181,
+        181
+      ]
+    },
+    "window-min": {
+      "overflow": 472,
+      "widths": [
+        181,
+        181,
+        181,
+        181,
+        181,
+        181
+      ]
+    }
+  },
+  "accessibilityPluginReplaced": true
+}

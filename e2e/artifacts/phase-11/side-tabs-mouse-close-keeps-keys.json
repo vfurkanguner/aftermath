@@ -1,0 +1,7 @@
+{
+  "dockBefore": 2,
+  "focusAfterMouseClose": "side-tab",
+  "columnRoutedAfterMouseClose": true,
+  "maximisedRoutedFromBody": true,
+  "keysIgnoredUnderModal": true
+}

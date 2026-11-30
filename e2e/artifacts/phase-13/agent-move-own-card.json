@@ -1,0 +1,12 @@
+{
+  "moved": "in_progress → test",
+  "toast": "Testing “agent-own card”…",
+  "runs": [
+    "first:0",
+    "test:1"
+  ],
+  "undoRuns": [
+    "first:completed",
+    "test:cancelled"
+  ]
+}

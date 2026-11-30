@@ -4,7 +4,7 @@
     "height": 900
   },
   "boardWidth": 590,
-  "columnWidth": 200,
+  "columnWidth": 180,
   "badge": "1 needs approval",
   "badgeInViewport": true,
   "cardRevealedInStrip": true

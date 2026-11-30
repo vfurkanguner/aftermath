@@ -1,0 +1,10 @@
+{
+  "sandboxedAuto": {
+    "prompts": 0
+  },
+  "sandboxedAsk": {
+    "prompts": 1,
+    "reason": "ask-mode",
+    "allowAlways": true
+  }
+}

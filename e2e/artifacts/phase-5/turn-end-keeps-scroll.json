@@ -1,8 +1,8 @@
 {
-  "pinnedFramesAfterEnd": 56,
+  "pinnedFramesAfterEnd": 55,
   "pinnedWorstFromBottom": 39,
-  "readerTopBeforeEnd": 80,
-  "readerFramesAfterEnd": 145,
+  "readerTopBeforeEnd": 90,
+  "readerFramesAfterEnd": 149,
   "readerWorstMove": 0,
-  "readerEndFromBottom": 1781
+  "readerEndFromBottom": 1771
 }

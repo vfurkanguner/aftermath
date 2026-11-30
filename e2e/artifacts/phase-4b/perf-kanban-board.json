@@ -1,0 +1,186 @@
+{
+  "test": "perf-kanban-board",
+  "env": {
+    "cpuModel": "Apple M4",
+    "cores": 10,
+    "arch": "arm64",
+    "memoryGb": 24,
+    "macos": "26.5",
+    "windowMode": "hidden",
+    "visibilityState": "visible",
+    "documentHidden": false,
+    "hasFocus": true,
+    "rafAlive": true
+  },
+  "rounds": [
+    {
+      "kind": "open",
+      "openMs": 178.29999995231628,
+      "longTaskMaxMs": 0,
+      "longTasks": []
+    },
+    {
+      "kind": "open",
+      "openMs": 132.19999992847443,
+      "longTaskMaxMs": 0,
+      "longTasks": []
+    },
+    {
+      "kind": "open",
+      "openMs": 135.89999997615814,
+      "longTaskMaxMs": 0,
+      "longTasks": []
+    },
+    {
+      "kind": "open",
+      "openMs": 133.39999997615814,
+      "longTaskMaxMs": 0,
+      "longTasks": []
+    },
+    {
+      "kind": "open",
+      "openMs": 126.70000004768372,
+      "longTaskMaxMs": 0,
+      "longTasks": []
+    },
+    {
+      "kind": "pointer",
+      "frameP50Ms": 8.299999999999272,
+      "frameP95Ms": 9.199999999998909,
+      "droppedFramePct": 2.538071065953173,
+      "longTasks50": 0,
+      "longTaskMaxMs": 0,
+      "foreignRenders": 0
+    },
+    {
+      "kind": "keyboard",
+      "frameP50Ms": 8.299999999999272,
+      "frameP95Ms": 9.200000000000728,
+      "droppedFramePct": 1.9323671498659691,
+      "longTasks50": 0,
+      "longTaskMaxMs": 0,
+      "foreignRenders": 0
+    },
+    {
+      "kind": "pointer",
+      "frameP50Ms": 8.299999999999272,
+      "frameP95Ms": 9.11999999999898,
+      "droppedFramePct": 1.098755626106453,
+      "longTasks50": 0,
+      "longTaskMaxMs": 0,
+      "foreignRenders": 0
+    },
+    {
+      "kind": "keyboard",
+      "frameP50Ms": 8.299999999999272,
+      "frameP95Ms": 9.200000000000728,
+      "droppedFramePct": 0.49045677481740585,
+      "longTasks50": 0,
+      "longTaskMaxMs": 0,
+      "foreignRenders": 0
+    },
+    {
+      "kind": "pointer",
+      "frameP50Ms": 8.299999999999272,
+      "frameP95Ms": 9.120000000001163,
+      "droppedFramePct": 1.0997747449492772,
+      "longTasks50": 0,
+      "longTaskMaxMs": 0,
+      "foreignRenders": 0
+    },
+    {
+      "kind": "keyboard",
+      "frameP50Ms": 8.299999999999272,
+      "frameP95Ms": 9.100000000002183,
+      "droppedFramePct": 0.48674642272749463,
+      "longTasks50": 0,
+      "longTaskMaxMs": 0,
+      "foreignRenders": 0
+    },
+    {
+      "kind": "host",
+      "before": {
+        "at": "2026-11-30T10:06:17.336Z",
+        "loadAvg": [
+          3.63,
+          4.25,
+          6.72
+        ],
+        "top": [
+          {
+            "cpuPct": 91.4,
+            "owner": "other"
+          },
+          {
+            "cpuPct": 31.8,
+            "owner": "other"
+          },
+          {
+            "cpuPct": 10.3,
+            "owner": "ours"
+          },
+          {
+            "cpuPct": 3,
+            "owner": "other"
+          },
+          {
+            "cpuPct": 2.3,
+            "owner": "other"
+          }
+        ],
+        "power": {
+          "source": "AC Power",
+          "batteryPct": 94,
+          "charging": "charging"
+        }
+      },
+      "after": {
+        "at": "2026-11-30T10:06:42.256Z",
+        "loadAvg": [
+          3.93,
+          4.27,
+          6.66
+        ],
+        "top": [
+          {
+            "cpuPct": 237.5,
+            "owner": "other"
+          },
+          {
+            "cpuPct": 18.2,
+            "owner": "ours"
+          },
+          {
+            "cpuPct": 15.6,
+            "owner": "ours"
+          },
+          {
+            "cpuPct": 7.8,
+            "owner": "other"
+          },
+          {
+            "cpuPct": 3.9,
+            "owner": "ours"
+          }
+        ],
+        "power": {
+          "source": "AC Power",
+          "batteryPct": 94,
+          "charging": "charging"
+        }
+      }
+    }
+  ],
+  "metrics": {
+    "cards": 1000,
+    "activityLines": 20000,
+    "openMedianMs": 133.39999997615814,
+    "openLongTaskMaxMs": 0,
+    "idleFrameP50Ms": 8.300000000001091,
+    "pointerFrameP95Ms": 9.120000000001163,
+    "keyboardFrameP95Ms": 9.200000000000728,
+    "longTasks50": 0,
+    "droppedFramePct": 1.0997747449492772,
+    "foreignRenders": 0
+  }
+}

@@ -1,22 +1,22 @@
 {
   "test": "scrolled-up-stays-put-while-streaming",
   "scrollUpPx": 3000,
-  "settledTop": 240488,
+  "settledTop": 240464,
   "runningAtSampleStart": true,
   "sampleEveryMs": 250,
   "sampleWindowMs": 5000,
   "samples": 21,
   "totalMovePx": 0,
   "budgetPx": 4,
-  "fromBottomAfterSampling": 4341,
+  "fromBottomAfterSampling": 4319,
   "secondFixture": "stream-perf",
-  "fromBottomBeforeClick": 7593,
+  "fromBottomBeforeClick": 7071,
   "runningAtClick": true,
   "stuckWhileRunning": true,
   "follow": {
-    "samples": 153,
+    "samples": 148,
     "edgeOutOfView": 0,
-    "maxTrailPx": 247,
+    "maxTrailPx": 259,
     "misses": []
   }
 }
