@@ -1,0 +1,15 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-device",
+      "tool": "device_screenshot",
+      "input": {},
+      "imageTo": "device-shot.png"
+    },
+    {
+      "type": "text",
+      "text": "Done."
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-device",
+      "tool": "device_swipe",
+      "input": {
+        "fromX": "{{promptWord.1}}",
+        "fromY": "{{promptWord.2}}",
+        "toX": "{{promptWord.3}}",
+        "toY": "{{promptWord.4}}"
+      }
+    },
+    {
+      "type": "text",
+      "text": "Done."
+    }
+  ]
+}

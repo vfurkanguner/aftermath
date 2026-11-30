@@ -222,7 +222,7 @@ export class DeviceRpc {
   }
 }
 
-export type Opened = { deviceSessionId: string; screen: { width: number; height: number; scale: number }; stream: string };
+export type Opened = { deviceSessionId: string; screen: { width: number; height: number; scale: number }; stream: string; buttons: string[] };
 export type Control = { type: string; [key: string]: unknown };
 export type Unit = { at: number; keyframe: boolean; ptsUs: bigint; bytes: number };
 export type Picture = { at: number; format: number; width: number; height: number; data: Buffer };
