@@ -17,7 +17,7 @@ import {
 } from "@/terminal/terminal-overlays";
 import { type TerminalExit, XtermView } from "@/terminal/xterm-view";
 import { SIDE_PANEL_ID } from "./ids";
-import { startSideTerminalHolds, viewSideTerminal } from "./side-terminal-holds";
+import { startSideTerminalHolds } from "./side-terminal-holds";
 import {
   type SideTab,
   allSideTerminalIds,
@@ -103,14 +103,6 @@ export function SideTerminal({ chat, tab }: { chat: ActiveChat; tab: SideTab }) 
       unmounted = true;
     };
   }, [tab.id, terminalId, projectId, threadId]);
-
-  // While the view is mounted it holds the PTY (its own attach); unmounted, the background hold
-  // does, so a tab left unseen past the server's detached TTL keeps its shell. After the
-  // XtermView's attach: child effects run first, so the view supersedes the hold.
-  useEffect(() => {
-    if (terminalId === undefined) return;
-    return viewSideTerminal(terminalId);
-  }, [terminalId]);
 
   // A new terminal id (never in practice) starts over.
   useEffect(() => {

@@ -7,6 +7,7 @@ import {
   TERMINAL_MIN_COLS,
   TERMINAL_MIN_ROWS,
   type TerminalEvent,
+  type TerminalHoldEvent,
   type TerminalInfo,
 } from "@aftermath/contracts";
 import { Cause, Effect, Stream } from "effect";
@@ -195,6 +196,7 @@ export const isOpenError = (v: TerminalInfo | TerminalOpenError): v is TerminalO
 /** Closes a PTY; idempotent on the server. */
 export const closeTerminal = (terminalId: string): void => {
   dropInput(terminalId);
+  receivedUnits.delete(terminalId);
   void call((client) => client.CloseTerminal({ terminalId }));
 };
 
@@ -312,6 +314,7 @@ export const attach = (
     Stream.runForEachArray(client.AttachTerminal({ terminalId }), (events) => {
       const waits: Promise<void>[] = [];
       for (const e of events) {
+        if (e.type === "data" || e.type === "replay") countReceived(terminalId, e.data.length);
         if (e.type === "exit") sawExit = true;
         if (e.type === "replay") noteReplay(terminalId, e.lastAppliedSeq);
         const w = onEvent(e);
@@ -335,6 +338,47 @@ export const attach = (
     ),
   );
   return dispose;
+};
+
+/** What a hold reports: the shell's `exit` (then the hold is over), or `gone` for an unknown terminal. */
+export type HoldEvent = TerminalHoldEvent | { readonly type: "gone" };
+
+/**
+ * Keeps a PTY from the server's detached-TTL reaper without its output (`HoldTerminal`): for a
+ * terminal whose view is not mounted. Re-established on every reconnect until disposed; reports
+ * `exit` or `gone` once and lets go by itself. Returns the disposer.
+ */
+export const holdTerminal = (terminalId: string, onEvent: (e: HoldEvent) => void): (() => void) => {
+  let over = false;
+  const finish = (e: HoldEvent): void => {
+    if (over) return;
+    over = true;
+    onEvent(e);
+    // After this run returns: the registration must not interrupt its own fiber.
+    queueMicrotask(() => dispose());
+  };
+  const dispose = onConnected((client) =>
+    Stream.runForEach(client.HoldTerminal({ terminalId }), (e) =>
+      Effect.sync(() => finish(e)),
+    ).pipe(
+      Effect.catchTag(TERMINAL_NOT_FOUND_TAG, () =>
+        Effect.sync(() => {
+          markGone(terminalId);
+          finish({ type: "gone" });
+        }),
+      ),
+    ),
+  );
+  return dispose;
+};
+
+/**
+ * Terminal output (replay and live data, in UTF-16 units) this page has received per terminal,
+ * for diagnostics: a held terminal whose view is not mounted must receive none.
+ */
+const receivedUnits = new Map<string, number>();
+const countReceived = (terminalId: string, units: number): void => {
+  receivedUnits.set(terminalId, (receivedUnits.get(terminalId) ?? 0) + units);
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -607,6 +651,7 @@ export const terminalClientDiagnostics = (): {
   inputLost: number;
   exited: number;
   exitedListeners: number;
+  receivedUnits: Readonly<Record<string, number>>;
 } => ({
   opening: opening.size,
   inputStates: inputs.size,
@@ -614,4 +659,5 @@ export const terminalClientDiagnostics = (): {
   inputLost: inputLost.size,
   exited: exitedPanels.size,
   exitedListeners: exitedListeners.size,
+  receivedUnits: Object.fromEntries(receivedUnits),
 });

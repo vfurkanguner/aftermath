@@ -75,9 +75,14 @@ export interface RendererDiagnostics {
   turnRail: TurnRailDiagnostics;
   /**
    * Side panels: the terminal client's opens not yet landed in a dock panel or a column tab, and
-   * the column PTYs held by a background attachment (their tab's view is not mounted).
+   * the column PTYs held (`HoldTerminal`) while their tab exists.
    */
-  terminal: { opening: number; sideHolds: number };
+  terminal: {
+    opening: number;
+    sideHolds: number;
+    /** Terminal output (UTF-16 units) received per terminal id: a held, unseen one gets none. */
+    receivedUnits: Readonly<Record<string, number>>;
+  };
 }
 
 /** The global the probe is installed under. */
@@ -112,6 +117,7 @@ const read = (): RendererDiagnostics => {
     terminal: {
       opening: terminalClientDiagnostics().opening,
       sideHolds: sideTerminalHoldsDiagnostics().holds,
+      receivedUnits: terminalClientDiagnostics().receivedUnits,
     },
   };
 };

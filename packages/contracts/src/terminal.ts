@@ -72,6 +72,14 @@ export const TerminalEvent = Schema.Union([
 ]);
 export type TerminalEvent = typeof TerminalEvent.Type;
 
+/** What a hold emits: nothing while the shell runs, then its `exit` once, then the stream ends. */
+export const TerminalHoldEvent = Schema.Struct({
+  type: Schema.Literal("exit"),
+  exitCode: Schema.NullOr(Schema.Int),
+  signal: Schema.NullOr(Schema.Int),
+});
+export type TerminalHoldEvent = typeof TerminalHoldEvent.Type;
+
 export class TerminalNotFound extends Schema.TaggedError<TerminalNotFound>()("TerminalNotFound", {
   terminalId: Schema.String,
 }) {}
@@ -111,6 +119,19 @@ export const TerminalRpcs = RpcGroup.make(
   Rpc.make("AttachTerminal", {
     payload: { terminalId: Schema.String },
     success: TerminalEvent,
+    error: Schema.Union([TerminalNotFound, DbError]),
+    stream: true,
+  }),
+  /**
+   * Keeps a PTY alive without its output: while the stream is open the detached-TTL reaper skips
+   * the terminal, and no data, no replay and no backpressure flow through it (output goes to the
+   * scrollback ring only). The hold ends with its stream, so a closed or crashed client (its
+   * connection's scope) lets go, and the TTL reaps an orphan as before. Emits `exit` once when the
+   * shell ends, then ends. Any number of holds may coexist with the one attachment.
+   */
+  Rpc.make("HoldTerminal", {
+    payload: { terminalId: Schema.String },
+    success: TerminalHoldEvent,
     error: Schema.Union([TerminalNotFound, DbError]),
     stream: true,
   }),

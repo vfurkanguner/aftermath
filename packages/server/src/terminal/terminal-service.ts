@@ -21,6 +21,7 @@ import {
   TERMINAL_SCROLLBACK_BYTES,
   TerminalBusy,
   type TerminalEvent,
+  type TerminalHoldEvent,
   type TerminalInfo,
   TerminalInputTooLarge,
   TerminalNotFound,
@@ -99,7 +100,12 @@ interface Entry {
   ringBytes: number;
   truncated: boolean;
   attachment: Attachment | null;
-  /** When the last attachment went away (or the open, when none ever came). */
+  /**
+   * Open `HoldTerminal` streams (a view-less keep-alive each): while any is open the reaper
+   * skips the entry. Each queue gets the `exit` and is ended when the shell ends or is dropped.
+   */
+  holds: Set<Queue.Queue<ExitInfo, Cause.Done>>;
+  /** When the last attachment or hold went away (or the open, when none ever came). */
   detachedAt: number;
   /** When the shell ended; 0 while it runs. */
   endedAt: number;
@@ -153,6 +159,11 @@ export interface TerminalServiceShape {
   ) => Effect.Effect<TerminalInfo, TerminalUnavailable>;
   /** One `replay`, then live `data`, then `exit`. The last attach wins. */
   readonly attach: (terminalId: string) => Stream.Stream<TerminalEvent, TerminalNotFound>;
+  /**
+   * Keeps the PTY from the detached-TTL reaper while the stream is open, with no output: emits
+   * `exit` once when the shell ends, then ends. Holds never touch the attachment.
+   */
+  readonly hold: (terminalId: string) => Stream.Stream<TerminalHoldEvent, TerminalNotFound>;
   /**
    * Fails `TerminalBusy` while the shell holds `TERMINAL_INPUT_QUEUE_MAX_BYTES` unread. A `seq` at
    * or below the terminal's last applied one is a duplicate: ignored, success.
@@ -378,6 +389,10 @@ export const terminalServiceLayer = (
           Queue.offerUnsafe(attachment.queue, { _tag: "exit", exit });
           Queue.endUnsafe(attachment.queue);
         }
+        for (const hold of entry.holds) {
+          Queue.offerUnsafe(hold, exit);
+          Queue.endUnsafe(hold);
+        }
         log(`terminal ${entry.info.terminalId} exited (code ${exit.exitCode ?? "none"})`);
       };
 
@@ -388,6 +403,7 @@ export const terminalServiceLayer = (
         entry.ringBytes = 0;
         const attachment = entry.attachment;
         if (attachment !== null) Queue.endUnsafe(attachment.queue);
+        for (const hold of entry.holds) Queue.endUnsafe(hold);
       };
 
       const onExit = (entry: Entry, exitCode: number, signal: number | undefined): void => {
@@ -474,6 +490,7 @@ export const terminalServiceLayer = (
             ringBytes: 0,
             truncated: false,
             attachment: null,
+            holds: new Set(),
             detachedAt: Date.now(),
             endedAt: 0,
             paused: false,
@@ -513,7 +530,8 @@ export const terminalServiceLayer = (
           );
           // A removed (or being removed) card worktree is gone for a terminal too.
           const removed = workdir.kind === "worktree" && workdir.state !== "active";
-          if (!isDirectory || removed) return yield* new TerminalUnavailable({ reason: "cwd-missing" });
+          if (!isDirectory || removed)
+            return yield* new TerminalUnavailable({ reason: "cwd-missing" });
           yield* preflight;
           const env = shellEnv(process.env);
           const shell = yield* Effect.promise(() => resolveShell(env));
@@ -531,7 +549,11 @@ export const terminalServiceLayer = (
       // No project, no shell: the account's CLI action runs directly in the owner's home. The
       // command (file, argv, env) comes from the agent's account recipe, never from the account
       // name; its env already has every credential key removed and the account's own added.
-      const openAccountTerminal: TerminalServiceShape["openAccountTerminal"] = (account, command, size) =>
+      const openAccountTerminal: TerminalServiceShape["openAccountTerminal"] = (
+        account,
+        command,
+        size,
+      ) =>
         Effect.gen(function* () {
           yield* preflight;
           return yield* spawnEntry({
@@ -619,6 +641,42 @@ export const terminalServiceLayer = (
               Queue.endUnsafe(previous.queue);
             }
             return Stream.make(replay).pipe(Stream.concat(live(entry, attachment)));
+          }),
+        );
+
+      const hold: TerminalServiceShape["hold"] = (terminalId) =>
+        Stream.unwrap(
+          Effect.gen(function* () {
+            const queue = yield* Queue.unbounded<ExitInfo, Cause.Done>();
+            yield* Effect.acquireRelease(
+              Effect.suspend(() => {
+                const entry = entries.get(terminalId);
+                if (entry === undefined || entry.closeDone !== null) {
+                  return Effect.fail(new TerminalNotFound({ terminalId }));
+                }
+                if (entry.exit !== null) {
+                  // Ended already: report it and end; nothing is held.
+                  Queue.offerUnsafe(queue, entry.exit);
+                  Queue.endUnsafe(queue);
+                  return Effect.succeed(null);
+                }
+                entry.holds.add(queue);
+                return Effect.succeed(entry);
+              }),
+              (entry) =>
+                Effect.sync(() => {
+                  if (entry !== null && entry.holds.delete(queue)) {
+                    // The TTL counts from the moment nothing holds or views the PTY any more.
+                    if (entry.holds.size === 0 && entry.attachment === null) {
+                      entry.detachedAt = Date.now();
+                    }
+                  }
+                  Queue.shutdownUnsafe(queue);
+                }),
+            );
+            return Stream.fromQueue(queue).pipe(
+              Stream.map((exit): TerminalHoldEvent => ({ type: "exit", ...exit })),
+            );
           }),
         );
 
@@ -746,6 +804,7 @@ export const terminalServiceLayer = (
         for (const [terminalId, entry] of entries) {
           if (
             entry.attachment === null &&
+            entry.holds.size === 0 &&
             entry.closeDone === null &&
             now - Math.max(entry.detachedAt, entry.endedAt) >= TERMINAL_DETACHED_TTL_MS
           ) {
@@ -789,6 +848,7 @@ export const terminalServiceLayer = (
         open,
         openAccountTerminal,
         attach,
+        hold,
         write,
         resize,
         close,
