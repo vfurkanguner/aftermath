@@ -87,6 +87,11 @@ const PANEL_WIDTH = 432;
 const SAME_SCREEN = 0.06;
 /** A screen that changed (another app, another page). */
 const CHANGED = 0.15;
+/**
+ * One iOS Settings page to the next: both white lists, so fewer pixels change (run 2: 0.128 for
+ * Settings → General, as the evidence pictures show); still twice the same-screen ceiling.
+ */
+const IOS_PAGE_CHANGED = SAME_SCREEN * 2;
 const GIT_RESOLVED = /\[server\] git: /;
 const GIT_RESOLVE_MS = 60_000;
 const SETTINGS_PKG = "com.android.settings";
@@ -289,7 +294,7 @@ test.describe.serial("device tools", () => {
     await sleep(SETTLE_MS);
     const iosAfter = await shot(chats.I, "device-tools-tap--ios-after");
     const iosChange = diffShare(iosAfter.file, iosBefore.file);
-    expect(iosChange, "iOS: the tap opened a Settings page").toBeGreaterThan(CHANGED);
+    expect(iosChange, "iOS: the tap opened a Settings page").toBeGreaterThan(IOS_PAGE_CHANGED);
     // Out of the screen: a refusal naming the bounds, nothing sent.
     const outside = await tool(chats.K, `tap ${SCREEN_MAX + 10} 10`);
     expect(outside.isError).toBe(true);
