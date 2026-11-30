@@ -37,9 +37,15 @@ export const TURN_OF: Readonly<Record<Orientation, QuarterTurns>> = {
 export const isOrientation = (value: string): value is Orientation =>
   (ORIENTATIONS as readonly string[]).includes(value);
 
-/** The next orientation of the rotate button: a quarter turn each press. */
+/**
+ * The rotate button's cycle: portrait, landscape left, landscape right. Upside down is left out:
+ * an iPhone's UI does not turn to it, so the press would change nothing.
+ */
+const ROTATE_CYCLE: readonly Orientation[] = ["portrait", "landscape-left", "landscape-right"];
+
+/** The next orientation of the rotate button (from upside down: portrait). */
 export const nextOrientation = (o: Orientation): Orientation =>
-  ORIENTATIONS[(ORIENTATIONS.indexOf(o) + 1) % ORIENTATIONS.length]!;
+  ROTATE_CYCLE[(ROTATE_CYCLE.indexOf(o) + 1) % ROTATE_CYCLE.length]!;
 
 export const isLandscape = (o: Orientation): boolean => o === "landscape-left" || o === "landscape-right";
 
