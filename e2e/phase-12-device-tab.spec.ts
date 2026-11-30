@@ -494,12 +494,22 @@ test("device-input-mapping", async () => {
         await maximise.click();
         await settled(P());
       }
-      const f = await gridShown();
-      // Upright: the page's first cell is drawn top-left of its last, whatever the rotation.
-      const first = f.cells.c0!;
-      const last = f.cells.c5!;
-      expect(first.x, `${orientation}/${width}: c0 left of c5`).toBeLessThan(last.x);
-      expect(first.y, `${orientation}/${width}: c0 above c5`).toBeLessThan(last.y);
+      // Upright: the page's first cell is drawn top-left of its last, whatever the rotation (the
+      // page reflows once the device has turned: until then the old layout shows turned).
+      const upright = (g: CanvasFacts): boolean => g.cells.c0!.x < g.cells.c5!.x && g.cells.c0!.y < g.cells.c5!.y;
+      let f = await gridShown();
+      const uprightBy = Date.now() + PAGE_MS;
+      while (!upright(f)) {
+        if (Date.now() > uprightBy) {
+          await canvasPng(`device-input-mapping--not-upright-${orientation}-${width}`);
+          throw new Error(`${orientation}/${width}: the grid is not upright: ${JSON.stringify(f.cells)}`);
+        }
+        await sleep(500);
+        f = await gridShown();
+      }
+      await sleep(1_000);
+      f = await gridShown();
+      expect(upright(f), `${orientation}/${width}: upright after settling`).toBe(true);
       // Not the device's aspect: the canvas is letterboxed inside the body, never stretched.
       expect(Math.abs(f.rect.width / f.rect.height - f.width / f.height)).toBeLessThan(0.02);
       layouts[`${orientation}/${width}`] = Object.fromEntries(Object.entries(f.cells).map(([k, v]) => [k, v === null ? null : { x: Math.round(v.x), y: Math.round(v.y) }]));
