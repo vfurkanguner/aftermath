@@ -207,6 +207,25 @@ export function downgradeTo0012(dataDir: string): Downgrade {
   }
 }
 
+/**
+ * One finished run row for `cardId` (the app closed), so the rebuild of `cards` must carry its
+ * runs through the drop's cascade. Returns the run id.
+ */
+export function seedFinishedRun(dataDir: string, cardId: string): string {
+  const db = new DatabaseSync(join(dataDir, DB_FILE));
+  try {
+    const id = `seeded-run-${cardId}`;
+    const at = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO card_runs (id, card_id, seq, kind, state, title_snapshot, description_snapshot, content_rev, requested_at, started_at, ended_at)
+       VALUES (?, ?, 1, 'first', 'completed', 'seeded', '', 0, ?, ?, ?)`,
+    ).run(id, cardId, at, at, at);
+    return id;
+  } finally {
+    db.close();
+  }
+}
+
 /** Facts about the stored schema and rows, read with the app closed. */
 export type SchemaFacts = {
   maxMigration: number;

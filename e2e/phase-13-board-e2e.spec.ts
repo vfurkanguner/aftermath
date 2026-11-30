@@ -21,6 +21,7 @@ import {
   PX_TOLERANCE,
   relaunchP13,
   schemaFacts,
+  seedFinishedRun,
   setupP13,
   setWindowSize,
   sleep,
@@ -126,10 +127,12 @@ test("board-migration-applies", async () => {
   await closeP13(tr, e);
 
   const down = downgradeTo0012(e.dataDir);
+  const seededRun = seedFinishedRun(e.dataDir, reviewId);
   const before = schemaFacts(e.dataDir);
   expect(before.maxMigration, "the database is at the previous head").toBe(PREVIOUS_HEAD_MIGRATION_ID);
   expect(before.cardsAllowTest).toBe(false);
   expect(before.cards).toBe(4);
+  expect(before.cardRuns).toBe(1);
 
   // Boots: no refusal, the board shows six columns with every card where it was.
   e = await relaunchP13(tr, e);
@@ -140,6 +143,9 @@ test("board-migration-applies", async () => {
   for (const [col, title] of Object.entries(placed)) expect(await cardsIn(e.page, col)).toEqual([title]);
   expect(await cardsIn(e.page, "test")).toEqual([]);
   await screenshot(e.page, "board-migration-applies", "after-upgrade");
+
+  // The seeded run survived the rebuild (the drop's cascade did not take it).
+  expect((await cardDetail(e.page, reviewId)).runs.map((r) => r.id)).toEqual([seededRun]);
 
   // The rebuilt table takes the new column and keeps working: an insert (search trigger) and a move into Test.
   const fresh = await rpcCard(e.page, e.projectId, "made after upgrade");
@@ -160,6 +166,8 @@ test("board-migration-applies", async () => {
   expect(after.cardTriggers).toEqual(CARD_TRIGGERS);
   expect(after.foreignKeyViolations).toBe(0);
   expect(after.cards).toBe(5);
+  // The seeded run and the move into Test's own `test` run.
+  expect(after.cardRuns).toBe(2);
   evidence("board-migration-applies", { downgrade: down, before, after });
 });
 
