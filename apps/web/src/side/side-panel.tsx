@@ -41,11 +41,17 @@ import {
  * The drag handle's hit zone: the minimum target size (WCAG 2.5.8, the UI audit's 24 px), inside
  * the column from its left border. Never over the dock: the chat's scrollbar sits at the dock's
  * right edge and must keep every pixel of it. The strip and the body start past the zone
- * (`HANDLE_INSET_CLASS`), so it covers no tab and no terminal; only a hairline shows.
+ * (`HANDLE_STRIP_INSET_CLASS`, `HANDLE_BODY_INSET_CLASS`), so it covers no tab and no terminal
+ * text; only a hairline shows.
  */
 const HANDLE_HIT_PX = 24;
-/** The left inset of the column's strip and body: the handle's zone (24 px = Tailwind 6). */
-const HANDLE_INSET_CLASS = "pl-6";
+/** The tab strip's left inset: the handle's whole zone (24 px = Tailwind 6). */
+const HANDLE_STRIP_INSET_CLASS = "pl-6";
+/**
+ * The body's inset: 16 px (Tailwind 4). The handle's last 8 px overlap a body view's own 8 px left
+ * padding (the terminal's `pl-2`), so a terminal's text starts at the zone's edge, 24 px in.
+ */
+const HANDLE_BODY_INSET_CLASS = "pl-4";
 /** One arrow-key step of the handle. */
 const KEY_STEP_PX = 16;
 
@@ -190,7 +196,7 @@ export function SidePanel() {
         <div
           className={cn(
             "flex h-(--tabs-strip-height) shrink-0 items-center gap-1 border-b border-border bg-sidebar pr-2",
-            HANDLE_INSET_CLASS,
+            HANDLE_STRIP_INSET_CLASS,
           )}
         >
           {/* A closed column mounts no tab strip and no body. */}
@@ -220,7 +226,7 @@ export function SidePanel() {
           id={SIDE_TABPANEL_ID}
           role={rightOpen && chat !== null ? "tabpanel" : undefined}
           aria-label={rightOpen && chat !== null ? "Side panel tab" : undefined}
-          className={cn("min-h-0 flex-1", HANDLE_INSET_CLASS)}
+          className={cn("min-h-0 flex-1", HANDLE_BODY_INSET_CLASS)}
         >
           {!rightOpen ? null : chat === null ? (
             <div

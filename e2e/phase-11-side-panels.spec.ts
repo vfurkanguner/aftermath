@@ -1426,6 +1426,12 @@ const WHEEL_DY_PX = 400;
 const SCROLLED_MIN_PX = 50;
 /** The macOS overlay scrollbar's strip: the reach of the old handle over the dock. */
 const DOCK_EDGE_STRIP_PX = 12;
+/** The handle's hit zone (`side-panel.tsx` HANDLE_HIT_PX, the audit's minimum target). */
+const HANDLE_HIT_PX = 24;
+/** How far inside (or past) the zone's right edge a probe presses: inside the terminal's 8 px padding. */
+const HANDLE_OVERLAP_PROBE_PX = 4;
+/** The resize probe's drag. */
+const RESIZE_PROBE_DRAG_PX = 40;
 
 test("side-panel-handle-leaves-chat-scrollbar", async () => {
   const t = "side-panel-handle-leaves-chat-scrollbar";
@@ -1497,5 +1503,42 @@ test("side-panel-handle-leaves-chat-scrollbar", async () => {
   expect(afterWheel - afterDrag, "the scrollbar drag scrolled the chat up").toBeGreaterThan(SCROLLED_MIN_PX);
   expect(Math.abs((await widthOf(panelOf(e))) - columnWidth), "the column kept its width").toBeLessThanOrEqual(PX_TOLERANCE);
   await screenshot(e.page, t, "after-drag");
-  evidence(t, { thumbAt: thumb, columnWidth, chatRightPx: x, columnLeftPx: columnX, room, scrollTop: { bottom: beforeWheel, afterWheel, afterDrag }, hit });
+
+  // The column's side of the handle: a terminal tab's text starts where the 24 px zone ends; a
+  // press in the zone's last 8 px (over the terminal's own padding) resizes, a press past it is xterm's.
+  await openTerminalTab(e);
+  const handleBox = (await e.page.getByTestId("side-panel-resize").boundingBox())!;
+  expect(Math.abs(handleBox.width - HANDLE_HIT_PX)).toBeLessThanOrEqual(PX_TOLERANCE);
+  const handleRight = handleBox.x + handleBox.width;
+  const textX = await sideTerminal(e.page).locator(".xterm-screen").evaluate((el) => el.getBoundingClientRect().x);
+  expect(Math.abs(textX - handleRight), "terminal text starts at the handle's edge").toBeLessThanOrEqual(PX_TOLERANCE);
+  const termBox = (await sideTerminal(e.page).boundingBox())!;
+  const yTerm = termBox.y + termBox.height / 2;
+  const under = (px: number) =>
+    e.page.evaluate(
+      ([qx, qy]) => {
+        const el = document.elementFromPoint(qx as number, qy as number);
+        return { handle: el?.closest('[data-testid="side-panel-resize"]') != null, xterm: el?.closest(".xterm") != null };
+      },
+      [px, yTerm],
+    );
+  const overlapX = handleRight - HANDLE_OVERLAP_PROBE_PX;
+  const pastX = handleRight + HANDLE_OVERLAP_PROBE_PX;
+  expect(await under(overlapX), "the zone's last pixels are the handle's").toEqual({ handle: true, xterm: false });
+  expect(await under(pastX), "past the zone is xterm").toEqual({ handle: false, xterm: true });
+  // A drag from the overlap resizes the column.
+  const widthBefore = await widthOf(panelOf(e));
+  await e.page.mouse.move(overlapX, yTerm);
+  await e.page.mouse.down();
+  await e.page.mouse.move(overlapX - RESIZE_PROBE_DRAG_PX, yTerm, { steps: 6 });
+  await e.page.mouse.up();
+  await settled(e.page);
+  const widthAfter = await widthOf(panelOf(e));
+  expect(widthAfter - widthBefore, "a drag from the overlap widened the column").toBeGreaterThanOrEqual(RESIZE_PROBE_DRAG_PX - PX_TOLERANCE);
+  // A click past the zone lands in xterm: the keyboard goes to the shell.
+  await e.page.getByTestId("side-tab").first().focus();
+  await e.page.mouse.click(pastX, yTerm);
+  await expect.poll(() => e.page.evaluate(() => document.activeElement?.closest(".xterm") != null), { timeout: UI_MS }).toBe(true);
+  await screenshot(e.page, t, "terminal-past-handle");
+  evidence(t, { thumbAt: thumb, columnWidth, chatRightPx: x, columnLeftPx: columnX, room, scrollTop: { bottom: beforeWheel, afterWheel, afterDrag }, hit, terminalTextOffsetPx: textX - columnX, handleRightPx: handleRight, resize: { widthBefore, widthAfter } });
 });
