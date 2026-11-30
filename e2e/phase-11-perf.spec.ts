@@ -213,6 +213,9 @@ test(T, { tag: PERF_TAG }, async () => {
   type Round = { column: FrameReport; sidebar: FrameReport; switches: FrameReport };
   const rounds: Round[] = [];
   for (let r = 0; r < PERF_ROUNDS; r++) {
+    // Off the strip the switches clicked, and the scrollbar's fade-out over before the probe starts.
+    await page.mouse.move(columnBox.x + columnBox.width - NEUTRAL_POINTER_INSET_PX, columnBox.y + columnBox.height / 2);
+    await settled(page);
     await startFrameProbe(page, cdp);
     await columnCycles(page, COLUMN_CYCLES);
     const column = await stopFrameProbe(page, { idleFrameMs });
@@ -222,7 +225,6 @@ test(T, { tag: PERF_TAG }, async () => {
     await startFrameProbe(page, cdp);
     await chatSwitches(page, chats, CHAT_SWITCHES);
     const switches = await stopFrameProbe(page, { idleFrameMs });
-    await page.mouse.move(columnBox.x + columnBox.width - NEUTRAL_POINTER_INSET_PX, columnBox.y + columnBox.height / 2);
     rounds.push({ column, sidebar: side, switches });
   }
   // The unseen tabs outlive the server's detached TTL plus a reaper pass (waits only when the soak was shorter).
