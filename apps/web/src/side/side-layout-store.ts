@@ -155,22 +155,20 @@ export const toggleRightWithFocus = (): void => {
 /*
  * The overlaid column's inset of the dock (final review M3): while the column overlays, the dock
  * is laid out beside it, so nothing of the dock (a chat's scrollbar, its composer's send) is
- * under the column. Set by `SidePanel`, read by the main area; 0 when not overlaying.
+ * under the column. Written as a CSS variable on the root, at most once a frame, never through
+ * React state: a drag in overlay mode must not re-render the app (re-review minor 3). The main
+ * area reads it as `var(--side-dock-inset)`; 0 when not overlaying.
  */
+export const DOCK_INSET_VAR = "--side-dock-inset";
 let dockInset = 0;
-const insetListeners = new Set<() => void>();
+let insetFrame: number | null = null;
 
 export const setDockInset = (px: number): void => {
   if (px === dockInset) return;
   dockInset = px;
-  for (const l of insetListeners) l();
+  if (insetFrame !== null) return;
+  insetFrame = requestAnimationFrame(() => {
+    insetFrame = null;
+    document.documentElement.style.setProperty(DOCK_INSET_VAR, `${dockInset}px`);
+  });
 };
-
-export const useDockInset = (): number =>
-  useSyncExternalStore(
-    (cb) => {
-      insetListeners.add(cb);
-      return () => insetListeners.delete(cb);
-    },
-    () => dockInset,
-  );
