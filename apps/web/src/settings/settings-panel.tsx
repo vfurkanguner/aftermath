@@ -2,13 +2,14 @@ import type { DockPanelParams } from "@aftermath/contracts";
 import type { IDockviewPanelProps } from "dockview-react";
 import { useAccounts, useAppSettings } from "@/data/accounts";
 import { AccountsSection } from "./accounts-section";
+import { DeviceSection } from "./device-section";
 import { NotificationsSection } from "./notifications-section";
 import { SandboxSection } from "./sandbox-section";
 import { SignInSection } from "./sign-in-section";
 
 /**
- * The Settings dock panel (a singleton, ⌘,): notifications, the Bash sandbox's extra folders and
- * the agent accounts. It holds the shared settings and accounts watches while it is mounted;
+ * The Settings dock panel (a singleton, ⌘,): notifications, the Bash sandbox's extra folders,
+ * Claude's device tools and the agent accounts. It holds the shared settings and accounts watches while it is mounted;
  * dockview unmounts it when hidden, so nothing stays subscribed behind another tab. Never shows
  * credential contents: an account is a name, a status and link states.
  */
@@ -30,6 +31,7 @@ export function SettingsPanel(_props: IDockviewPanelProps<DockPanelParams>) {
           <>
             <NotificationsSection notify={settings.notify} />
             <SandboxSection sandbox={settings.sandbox} issues={settings.sandboxPathIssues} />
+            <DeviceSection device={settings.device} />
           </>
         )}
         <AccountsSection accounts={accounts} />

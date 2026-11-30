@@ -6,12 +6,13 @@ import { NotifySettings, PRESENCE_THREADS_MAX, ShellEvent } from "./notify.js";
 
 /*
  * App settings (phase 9): notifications and the Bash sandbox, kept in the phase-6 `settings`
- * table under `NOTIFY_SETTINGS_KEY` and `SANDBOX_SETTINGS_KEY`. Browser-safe: Schema and RPC
- * definitions only.
+ * table under `NOTIFY_SETTINGS_KEY` and `SANDBOX_SETTINGS_KEY`; the device panel's switch under
+ * `DEVICE_SETTINGS_KEY`. Browser-safe: Schema and RPC definitions only.
  */
 
 export const NOTIFY_SETTINGS_KEY = "notify";
 export const SANDBOX_SETTINGS_KEY = "sandbox";
+export const DEVICE_SETTINGS_KEY = "device";
 /** The settings key of the default account of `kind`. */
 export const defaultAccountKey = (kind: AccountKind): string => `accounts.default.${kind}`;
 
@@ -34,6 +35,18 @@ export const SandboxPrefs = Schema.Struct({
 export type SandboxPrefs = typeof SandboxPrefs.Type;
 
 export const SANDBOX_DEFAULTS: SandboxPrefs = { extraWritePaths: [] };
+
+/**
+ * Plan 2026-11-30-device-panel: "Let Claude use the device" (default on). Off, no turn gets the
+ * `aftermath-device` server and its tools refuse in a turn that started before; the Device tab
+ * stays usable by hand.
+ */
+export const DevicePrefs = Schema.Struct({
+  claudeUsesDevice: Schema.Boolean,
+});
+export type DevicePrefs = typeof DevicePrefs.Type;
+
+export const DEVICE_DEFAULTS: DevicePrefs = { claudeUsesDevice: true };
 
 /**
  * Why a sandbox write path is refused: `empty`; `relative` (not absolute); `not-normalised`
@@ -60,6 +73,7 @@ const SANDBOX_PATH_ISSUES_LIST = [
 export const AppSettings = Schema.Struct({
   notify: NotifySettings,
   sandbox: SandboxPrefs,
+  device: DevicePrefs,
   /**
    * Review P9-M2: each stored extra write path's issue as checked NOW (the login PATH and the
    * R9-7 lists as they stand), `null` when it is still valid; same order as `extraWritePaths`.
@@ -92,6 +106,7 @@ export const SettingsRpcs = RpcGroup.make(
     payload: {
       notify: Schema.optionalKey(NotifySettings),
       sandbox: Schema.optionalKey(SandboxPrefs),
+      device: Schema.optionalKey(DevicePrefs),
     },
     success: AppSettings,
     error: Schema.Union([SettingsInvalid, DbError]),

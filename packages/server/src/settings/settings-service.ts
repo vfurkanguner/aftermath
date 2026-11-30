@@ -1,5 +1,8 @@
 import {
   type AppSettings,
+  DEVICE_DEFAULTS,
+  DEVICE_SETTINGS_KEY,
+  DevicePrefs,
   NOTIFY_DEFAULTS,
   NOTIFY_SETTINGS_KEY,
   NotifySettings,
@@ -29,6 +32,7 @@ export type ValidatePath = (path: string) => "ok" | SandboxPathIssue;
 export interface SettingsPatch {
   readonly notify?: NotifySettings;
   readonly sandbox?: SandboxPrefs;
+  readonly device?: DevicePrefs;
 }
 
 export interface SettingsServiceShape {
@@ -56,6 +60,7 @@ const log = (line: string) => Effect.sync(() => console.error(`[server] ${line}`
 
 const decodeNotify = Schema.decodeUnknownOption(Schema.fromJsonString(NotifySettings));
 const decodeSandbox = Schema.decodeUnknownOption(Schema.fromJsonString(SandboxPrefs));
+const decodeDevice = Schema.decodeUnknownOption(Schema.fromJsonString(DevicePrefs));
 const encodeJson = (value: unknown) => JSON.stringify(value);
 
 /**
@@ -102,6 +107,7 @@ export const settingsServiceLayer = (validatePath: ValidatePath) =>
       const initial: AppSettings = {
         notify: yield* load(NOTIFY_SETTINGS_KEY, decodeNotify, NOTIFY_DEFAULTS),
         sandbox: yield* load(SANDBOX_SETTINGS_KEY, decodeSandbox, SANDBOX_DEFAULTS),
+        device: yield* load(DEVICE_SETTINGS_KEY, decodeDevice, DEVICE_DEFAULTS),
       };
       // Review m-2: a git include into an extra write path is refused, so the git check knows them.
       setSandboxExtraWriteRoots(initial.sandbox.extraWritePaths);
@@ -151,6 +157,7 @@ export const settingsServiceLayer = (validatePath: ValidatePath) =>
             const next: AppSettings = {
               notify: patch.notify ?? current.notify,
               sandbox: patch.sandbox ?? current.sandbox,
+              device: patch.device ?? current.device,
               // Every accepted path was just validated; untouched paths keep their last check.
               ...(patch.sandbox !== undefined
                 ? { sandboxPathIssues: patch.sandbox.extraWritePaths.map(() => null) }
@@ -171,6 +178,9 @@ export const settingsServiceLayer = (validatePath: ValidatePath) =>
                     }
                     if (patch.sandbox !== undefined) {
                       yield* Settings.set(SANDBOX_SETTINGS_KEY, encodeJson(next.sandbox));
+                    }
+                    if (patch.device !== undefined) {
+                      yield* Settings.set(DEVICE_SETTINGS_KEY, encodeJson(next.device));
                     }
                   }),
                 )
