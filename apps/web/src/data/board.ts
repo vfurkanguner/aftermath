@@ -595,7 +595,21 @@ const ACTION_ERROR_FALLBACK = "Something went wrong.";
 
 /** The fixed copy for a failed card action (drawer, menu, resume). */
 export const actionErrorCopy = (error: unknown): string =>
-  accountErrorCopy(error) ?? ACTION_ERROR_COPY[tagOf(error) ?? ""] ?? ACTION_ERROR_FALLBACK;
+  accountErrorCopy(error) ??
+  (isTerminalOpen(error) ? TERMINAL_OPEN_COPY : undefined) ??
+  ACTION_ERROR_COPY[tagOf(error) ?? ""] ??
+  ACTION_ERROR_FALLBACK;
+
+/** A worktree removal or recreation refused because the card's chat still has a terminal open. */
+export const TERMINAL_OPEN_COPY = "Close this chat's terminals (side panel) first";
+
+/** `WorktreeError{ reason: "terminal-open" }`: the drawer offers "Close terminals" and a retry. */
+export const isTerminalOpen = (error: unknown): boolean =>
+  tagOf(error) === "WorktreeError" &&
+  typeof error === "object" &&
+  error !== null &&
+  "reason" in error &&
+  error.reason === "terminal-open";
 
 export type MoveOutcome =
   | { readonly ok: true; readonly result: MoveResult }

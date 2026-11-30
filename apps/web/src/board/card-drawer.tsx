@@ -32,6 +32,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Textarea } from "@/components/ui/textarea";
 import {
   actionErrorCopy,
+  isTerminalOpen,
   markDrawerMounted,
   openCardThread,
   resumeCard,
@@ -43,6 +44,7 @@ import { call } from "@/data/connection";
 import { useDiffSummary } from "@/data/diff";
 import { useAgents, useThreadMeta } from "@/data/store";
 import { useMediaGrant } from "@/media/grants";
+import { closeChatTerminals } from "@/side/side-terminal-relief";
 import { cn } from "@/lib/utils";
 import { CardTests } from "./card-tests";
 import { ConfirmDialog } from "./confirm-dialog";
@@ -83,6 +85,7 @@ const COPY = {
   branchKeptCheckedOut: "Branch kept: it is checked out elsewhere.",
   branchDeleted: "Worktree and branch removed.",
   worktreeRemoved: "Worktree removed.",
+  closeTerminals: "Close terminals",
   deleteTitle: "Delete this card?",
   deleteText:
     "The card is deleted. Its thread and worktree are kept; remove the worktree later from the board's Orphaned worktrees list.",
@@ -185,14 +188,26 @@ function WorktreeSection({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** A recreate refused while the card's chat has a terminal open: "Close terminals" retries it. */
+  const [terminalBlocked, setTerminalBlocked] = useState(false);
   const sha = worktree.baseSha.slice(0, SHORT_SHA);
   const recreate = async (): Promise<void> => {
     setBusy(true);
     setError(null);
+    setTerminalBlocked(false);
     const r = await call((c) => c.RecreateWorktree({ cardId: card.id }));
     setBusy(false);
     if (r.ok) onDetail(r.value);
-    else setError(actionErrorCopy(r.error));
+    else {
+      setError(actionErrorCopy(r.error));
+      setTerminalBlocked(isTerminalOpen(r.error) && card.threadId !== null);
+    }
+  };
+  const closeAndRecreate = async (): Promise<void> => {
+    if (card.threadId === null) return;
+    setBusy(true);
+    await closeChatTerminals(card.threadId);
+    await recreate();
   };
   return (
     <section data-testid="drawer-worktree" data-state={worktree.state} className="flex flex-col gap-1.5">
@@ -249,6 +264,20 @@ function WorktreeSection({
         <p role="alert" className="text-[12px] text-danger">
           {error}
         </p>
+      ) : null}
+      {terminalBlocked ? (
+        <span>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            data-testid="drawer-close-terminals"
+            disabled={busy}
+            onClick={() => void closeAndRecreate()}
+          >
+            {COPY.closeTerminals}
+          </Button>
+        </span>
       ) : null}
     </section>
   );
@@ -442,6 +471,8 @@ export function CardDrawer({
   const [removeNote, setRemoveNote] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [busy, setBusy] = useState(false);
+  /** A removal refused while the card's chat has a terminal open (`force` of that try). */
+  const [terminalBlocked, setTerminalBlocked] = useState<{ force: boolean } | null>(null);
   const alive = useRef(true);
   const readSeq = useRef(0);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -635,11 +666,17 @@ export function CardDrawer({
   const removeWorktree = useCallback(
     async (force: boolean) => {
       setBusy(true);
+      setTerminalBlocked(null);
       const r = await call((c) => c.RemoveWorktree({ cardId, force, deleteBranch }));
       if (!alive.current) return;
       setBusy(false);
       if (!r.ok) {
         setRemoveStep("closed");
+        if (isTerminalOpen(r.error)) {
+          setActionError(actionErrorCopy(r.error));
+          setTerminalBlocked({ force });
+          return;
+        }
         // The server's row decides the copy: `removal-failed` only when git had started
         // deleting; a refusal before that left the tree intact (and the row as it was).
         const fresh = await call((c) => c.GetCard({ cardId }));
@@ -883,6 +920,30 @@ export function CardDrawer({
           <p data-testid="drawer-action-error" role="alert" className="text-[12px] text-danger">
             {actionError}
           </p>
+        ) : null}
+        {terminalBlocked !== null && live?.threadId != null ? (
+          <span>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              data-testid="drawer-close-terminals"
+              disabled={busy}
+              onClick={() => {
+                const threadId = live.threadId;
+                const retry = terminalBlocked;
+                if (threadId === null) return;
+                setBusy(true);
+                void closeChatTerminals(threadId).then(() => {
+                  if (!alive.current) return;
+                  setActionError(null);
+                  void removeWorktree(retry.force);
+                });
+              }}
+            >
+              {COPY.closeTerminals}
+            </Button>
+          </span>
         ) : null}
 
         <div data-testid="drawer-actions" className="flex flex-wrap gap-2">
