@@ -1577,6 +1577,7 @@ const BIG_TREE_FILES = 6_000;
 const REMOVE_TIMEOUT_MS = "150";
 const NARROW_BOARD_WINDOW = { width: 1440, height: 900 } as const;
 const NARROW_BOARD_MAX_PX = 1_100;
+/** `.board-column { min-width }` in apps/web/src/board/board.css (phase 13's `COLUMN_MIN_PX`). */
 const NARROW_COLUMN_PX = 180;
 
 /** The contrast of an element's text against the first opaque background behind it. */

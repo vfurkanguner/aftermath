@@ -4,7 +4,9 @@
 // runs the app on a fresh scratch home and data dir with the scripted agent (no live Claude), the
 // window hidden. Evidence holds column ids, labels, widths, counts and run kinds/states only.
 import { expect, test } from "@playwright/test";
+import { rmSync } from "node:fs";
 import { cardDetail, card, cardsIn, column, diag, dragCard, readyBoard, rpcCard, rpcMove, startToast } from "./helpers/board";
+import { rawRpc } from "./helpers/observe";
 import { search } from "./helpers/phase10";
 import {
   closeP13,
@@ -24,7 +26,10 @@ import {
   seedFinishedRun,
   setupP13,
   setWindowSize,
+  RUN_TESTS_AGAIN,
+  setCardWorktreeState,
   sleep,
+  testingToast,
   START_UNDO_MS,
   stripOverflow,
   TEST_COLUMN_MIGRATION_ID,
@@ -91,6 +96,7 @@ test("board-six-columns", async () => {
     expect(facts.map((f) => f.id)).toEqual([...COLUMNS]);
     expect(facts.map((f) => f.label)).toEqual(COLUMNS.map((c) => COLUMN_LABELS[c]));
     for (const f of facts) {
+      expect(f.minWidth, `${f.id}'s min-width is board.css's (COLUMN_MIN_PX)`).toBe(COLUMN_MIN_PX);
       expect(f.width, `${f.id} at ${size.width} px`).toBeGreaterThanOrEqual(COLUMN_MIN_PX - PX_TOLERANCE);
       expect(f.labelClipped, `${f.id}'s label at ${size.width} px`).toBe(false);
     }
@@ -184,6 +190,9 @@ test("board-move-into-test", async () => {
   await waitColumn(e.page, "e2e card", "test");
   const toast = startToast(e.page, "e2e card");
   await expect(toast).toBeVisible({ timeout: UI_MS });
+  // Ruling K-R1: its own copy, never an agent's "Starting"; the card says Testing… in the window.
+  await expect(toast).toContainText(testingToast("e2e card"));
+  await expect(card(e.page, "e2e card").getByTestId("card-badge")).toHaveText("Testing…");
   // The card's state is the run-state lamp with muted text (unslop item 6).
   await expect(card(e.page, "e2e card").getByTestId("card-badge").locator("[data-run-lamp]")).toHaveCount(1);
   await screenshot(e.page, "board-move-into-test", "dragged");
@@ -230,5 +239,138 @@ test("board-move-into-test", async () => {
     menuUndo: "todo",
     pastWindow: { column: "test", runs: kept.runs.map((r) => [r.kind, r.state]), threadId: null },
     movedOut: { column: "review", lastRun: out.runs[0]?.state },
+  });
+});
+
+/** A run's kind and state, newest first, as `GetCard` lists them. */
+const runsOf = async (e: { page: import("@playwright/test").Page }, id: string): Promise<string[]> =>
+  (await cardDetail(e.page, id)).runs.map((r) => `${r.kind}:${r.state}`);
+/** A scripted `hang` turn starts within the undo window plus this. */
+const START_SLACK_MS = 10_000;
+
+test("board-test-card-not-trapped", async () => {
+  test.setTimeout(TEST_MS * 2);
+  let e = await setupP13(tr);
+  await setWindowSize(e, WINDOW_WIDE);
+  // "echo one" gets a worktree from one agent run (it ends in Review); "echo two" never runs.
+  const one = await rpcCard(e.page, e.projectId, "echo one");
+  const two = await rpcCard(e.page, e.projectId, "echo two");
+  await rpcMove(e.page, one.id, "in_progress", 0);
+  await waitColumn(e.page, "echo one", "review", START_UNDO_MS + START_SLACK_MS);
+  const wt = (await cardDetail(e.page, one.id)).worktree;
+  expect(wt?.state).toBe("active");
+  for (const c of [one, two]) await rpcMove(e.page, c.id, "test", 0);
+  await sleep(PAST_WINDOW_MS);
+  expect(await runsOf(e, two.id)).toEqual(["test:queued"]);
+  await expect(card(e.page, "echo one")).toHaveAttribute("data-badge", "queued");
+  // Queued in Test: Resume is offered nowhere (nothing has stopped short).
+  await expect(card(e.page, "echo one").getByTestId("card-resume")).toHaveCount(0);
+  await expect(card(e.page, "echo one").getByTestId("card-run-tests")).toHaveCount(0);
+
+  // 1. Delete a card whose test waits: the test is cancelled first, the card goes.
+  const deleted = await rawRpc(e.page, "DeleteCard", { cardId: two.id });
+  expect(deleted.ok, "delete of a waiting Test card").toBe(true);
+  await expect(card(e.page, "echo two")).toHaveCount(0, { timeout: UI_MS });
+
+  // 2. Recreate the worktree of a card whose test waits: allowed, and the test keeps waiting.
+  rmSync(wt!.path, { recursive: true, force: true });
+  const recreated = await rawRpc(e.page, "RecreateWorktree", { cardId: one.id });
+  expect(recreated.ok, "recreate under a waiting test").toBe(true);
+  expect((await cardDetail(e.page, one.id)).worktree?.state).toBe("active");
+  expect((await runsOf(e, one.id))[0]).toBe("test:queued");
+  await screenshot(e.page, "board-test-card-not-trapped", "queued-after-delete-and-recreate");
+
+  // 3. A restart: the waiting test is interrupted; the card offers "Run tests again", not Resume.
+  await closeP13(tr, e);
+  expect(setCardWorktreeState(e.dataDir, one.id, "removal-failed")).toBe(1);
+  e = await relaunchP13(tr, e);
+  await expect(card(e.page, "echo one")).toHaveAttribute("data-badge", "interrupted", { timeout: UI_MS });
+  await expect(card(e.page, "echo one").getByTestId("card-resume")).toHaveCount(0);
+  const again = card(e.page, "echo one").getByTestId("card-run-tests");
+  await expect(again).toHaveText(RUN_TESTS_AGAIN);
+  await screenshot(e.page, "board-test-card-not-trapped", "interrupted-run-tests-again");
+  await again.click();
+  await expect(startToast(e.page, "echo one")).toContainText(testingToast("echo one"), { timeout: UI_MS });
+  await expect(card(e.page, "echo one")).toHaveAttribute("data-badge", "queued", { timeout: UI_MS });
+  const requeued = await runsOf(e, one.id);
+  expect(requeued[0]).toBe("test:queued");
+  expect(requeued[1]).toBe("test:interrupted");
+
+  // 4. Remove the worktree (a removal-failed retry is allowed from any column) while the test
+  // waits: the test is cancelled first, then the tree goes.
+  const removed = await rawRpc(e.page, "RemoveWorktree", { cardId: one.id, force: true, deleteBranch: false });
+  expect(removed.ok, "worktree removal under a waiting test").toBe(true);
+  expect((removed.ok ? removed.value : {}) as { removed?: boolean }).toMatchObject({ removed: true });
+  expect((await runsOf(e, one.id))[0]).toBe("test:cancelled");
+  const d = await diag(e.page);
+  expect({ pending: d.board.pending, queued: d.board.queued, running: d.board.running }).toEqual({ pending: 0, queued: 0, running: 0 });
+  await screenshot(e.page, "board-test-card-not-trapped", "worktree-removed");
+  evidence("board-test-card-not-trapped", {
+    deleteWaitingTest: "ok",
+    recreateWaitingTest: { ok: true, testStill: "queued" },
+    afterRestart: { badge: "interrupted", resume: 0, runTestsAgain: 1, requeued: requeued.slice(0, 2) },
+    removeWaitingTest: { removed: true, test: "cancelled" },
+  });
+});
+
+test("board-test-column-agent-paths", async () => {
+  test.setTimeout(TEST_MS * 2);
+  const e = await setupP13(tr);
+  await setWindowSize(e, WINDOW_WIDE);
+  expect((await rawRpc(e.page, "SetBoardSettings", { maxRunning: 1 })).ok).toBe(true);
+  const running = e.page.getByTestId("board-running");
+  const alpha = await rpcCard(e.page, e.projectId, "hang alpha");
+  const beta = await rpcCard(e.page, e.projectId, "hang beta");
+  await expect(card(e.page, "hang beta")).toBeVisible({ timeout: UI_MS });
+
+  // 1. An agent runs alpha (the one slot).
+  await rpcMove(e.page, alpha.id, "in_progress", 0);
+  await expect(card(e.page, "hang alpha")).toHaveAttribute("data-badge", "running", { timeout: START_UNDO_MS + START_SLACK_MS });
+  await expect(running).toHaveText("Running 1 of 1");
+
+  // 2. Into Test with the stop confirm: the agent run is stopped, a test run is requested.
+  await dragCard(e.page, "hang alpha", "test", 0);
+  await expect(e.page.getByTestId("confirm-dialog")).toBeVisible({ timeout: UI_MS });
+  await e.page.getByTestId("confirm-dialog-confirm").click();
+  await waitColumn(e.page, "hang alpha", "test");
+  await expect(startToast(e.page, "hang alpha")).toContainText(testingToast("hang alpha"), { timeout: UI_MS });
+  const intoTest = await runsOf(e, alpha.id);
+  expect(intoTest.slice(0, 2)).toEqual(["test:pending", "first:stopped"]);
+  await expect(running).toHaveText("Running 0 of 1", { timeout: UI_MS });
+  await sleep(PAST_WINDOW_MS);
+  expect((await runsOf(e, alpha.id))[0]).toBe("test:queued");
+  await screenshot(e.page, "board-test-column-agent-paths", "alpha-waits-in-test");
+
+  // 3. While alpha's test waits, beta takes the only slot at once: a waiting test holds none.
+  await rpcMove(e.page, beta.id, "in_progress", 0);
+  await expect(card(e.page, "hang beta")).toHaveAttribute("data-badge", "running", { timeout: START_UNDO_MS + START_SLACK_MS });
+  await expect(running).toHaveText("Running 1 of 1");
+  await rpcMove(e.page, beta.id, "review", 0, true);
+  await expect(running).toHaveText("Running 0 of 1", { timeout: UI_MS });
+
+  // 4. Back into In progress: the test is cancelled and a `continue` run starts on alpha. Its
+  // prompt ("Continue the task.") is the scripted agent's echo, so it completes into Review.
+  await dragCard(e.page, "hang alpha", "in_progress", 0);
+  await waitColumn(e.page, "hang alpha", "in_progress");
+  await expect(e.page.getByTestId("start-toast").filter({ hasText: "Starting “hang alpha”" })).toBeVisible({ timeout: UI_MS });
+  await expect.poll(async () => (await runsOf(e, alpha.id))[0], { timeout: START_UNDO_MS + START_SLACK_MS }).toBe("continue:completed");
+  await waitColumn(e.page, "hang alpha", "review");
+  const back = await runsOf(e, alpha.id);
+  expect(back.slice(0, 3)).toEqual(["continue:completed", "test:cancelled", "first:stopped"]);
+  await screenshot(e.page, "board-test-column-agent-paths", "alpha-back-in-progress");
+
+  // Baseline: nothing pending, queued or running.
+  await expect(running).toHaveText("Running 0 of 1", { timeout: UI_MS });
+  await expect
+    .poll(async () => {
+      const d = await diag(e.page);
+      return [d.board.pending, d.board.queued, d.board.running];
+    }, { timeout: UI_MS })
+    .toEqual([0, 0, 0]);
+  evidence("board-test-column-agent-paths", {
+    maxRunning: 1,
+    intoTest: intoTest.slice(0, 2),
+    betaStartedWhileTestWaited: true,
+    backInProgress: back.slice(0, 3),
   });
 });

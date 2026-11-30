@@ -32,7 +32,11 @@ export const COLUMN_LABELS: Readonly<Record<(typeof COLUMNS)[number], string>> =
 /** The window's minimum width (`apps/desktop/src/window.ts`) and the wide check. */
 export const WINDOW_MIN = { width: 960, height: 720 } as const;
 export const WINDOW_WIDE = { width: 1440, height: 900 } as const;
-/** A column's narrowest width (`board.css`): a label and a two-line title still fit. */
+/**
+ * A column's narrowest width: `.board-column { min-width }` in `apps/web/src/board/board.css`
+ * (which names this constant back). `board-six-columns` also reads the computed `min-width` and
+ * fails if the two differ, so they cannot drift apart silently.
+ */
 export const COLUMN_MIN_PX = 180;
 /** `START_UNDO_MS`. */
 export const START_UNDO_MS = 5_000;
@@ -40,6 +44,9 @@ export const START_UNDO_MS = 5_000;
 export const PX_TOLERANCE = 1;
 export const UI_MS = 10_000;
 export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+/** Ruling K-R1: the toast of a move into Test, or of "Run tests again". */
+export const testingToast = (title: string): string => `Testing “${title}”…`;
+export const RUN_TESTS_AGAIN = "Run tests again";
 
 /** The migration that adds `test` (`0013_board_test_column`) and the one before it. */
 export const TEST_COLUMN_MIGRATION_ID = 13;
@@ -114,7 +121,7 @@ export const waitColumn = (page: Page, title: string, col: string, ms = UI_MS): 
   expect(card(page, title)).toHaveAttribute("data-column", col, { timeout: ms });
 
 /** The board's columns as rendered: id, header label, width, and whether the label is clipped. */
-export type ColumnFacts = { id: string | null; label: string; width: number; labelClipped: boolean };
+export type ColumnFacts = { id: string | null; label: string; width: number; minWidth: number; labelClipped: boolean };
 export const columnFacts = (board: Locator): Promise<ColumnFacts[]> =>
   board.locator('[data-testid="board-column"]').evaluateAll((els) =>
     els.map((el) => {
@@ -123,6 +130,7 @@ export const columnFacts = (board: Locator): Promise<ColumnFacts[]> =>
         id: el.getAttribute("data-column"),
         label: (h?.textContent ?? "").trim(),
         width: el.getBoundingClientRect().width,
+        minWidth: Number.parseFloat(getComputedStyle(el).minWidth),
         labelClipped: h === null ? true : h.scrollWidth > h.clientWidth + 1,
       };
     }),
@@ -221,6 +229,16 @@ export function seedFinishedRun(dataDir: string, cardId: string): string {
        VALUES (?, ?, 1, 'first', 'completed', 'seeded', '', 0, ?, ?, ?)`,
     ).run(id, cardId, at, at, at);
     return id;
+  } finally {
+    db.close();
+  }
+}
+
+/** Sets a card's worktree row state directly (the app closed), e.g. `removal-failed`. */
+export function setCardWorktreeState(dataDir: string, cardId: string, state: string): number {
+  const db = new DatabaseSync(join(dataDir, DB_FILE));
+  try {
+    return Number(db.prepare("UPDATE worktrees SET state = ? WHERE card_id = ?").run(state, cardId).changes);
   } finally {
     db.close();
   }

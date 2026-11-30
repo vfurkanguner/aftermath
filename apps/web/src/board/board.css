@@ -75,6 +75,7 @@
 .board-columns {
   container: board / inline-size;
 }
+/* 180 px is `COLUMN_MIN_PX` in e2e/helpers/phase13.ts and `NARROW_COLUMN_PX` in e2e/phase-6.spec.ts. */
 .board-column {
   min-width: 180px;
   max-width: 320px;
