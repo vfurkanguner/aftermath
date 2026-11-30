@@ -1,0 +1,164 @@
+import { Schema } from "effect";
+import { Rpc, RpcGroup } from "effect/rpc";
+import { PositiveInt } from "./domain.js";
+
+/*
+ * The device panel (plan 2026-11-30-device-panel, Task 2): iOS simulators and Android emulators,
+ * one owning chat per device. Browser-safe: Schema and RPC definitions and wire constants only.
+ *
+ * Stream: `DEVICE_PATH?cap=…` is a WebSocket the server writes binary messages to, each
+ * `u8 kind` + body:
+ * - `DEVICE_MSG_JSON` (1): UTF-8 JSON, a `DeviceStreamControl`;
+ * - `DEVICE_MSG_AVC` (2): an H.264 access unit (iOS), `u8 flags` (bit 0 = keyframe), `u64 BE`
+ *   timestamp in µs, then the AVCC bytes that the last `config`'s avcC describes;
+ * - `DEVICE_MSG_IMAGE` (3): an encoded picture (Android), `u8 format` (`DEVICE_IMAGE_PNG`),
+ *   `u16 BE` width, `u16 BE` height (pixels), `u64 BE` timestamp in µs, then the image bytes.
+ * The client sends nothing. A capability is valid while its session lives and its chat owns the
+ * device; one socket per session at a time (a newer one replaces the older). With no socket the
+ * device's stream is paused.
+ */
+
+export const DEVICE_PATH = "/device";
+export const DEVICE_CAP_PARAM = "cap";
+/** Optional: the panel's width in device pixels for an image stream (Android); clamped. */
+export const DEVICE_WIDTH_PARAM = "w";
+export const DEVICE_MSG_JSON = 1;
+export const DEVICE_MSG_AVC = 2;
+export const DEVICE_MSG_IMAGE = 3;
+export const DEVICE_AVC_KEYFRAME_FLAG = 1;
+export const DEVICE_IMAGE_PNG = 1;
+/** Close code of a stream whose session ended or moved to another chat. */
+export const DEVICE_STREAM_ENDED_CODE = 4000;
+/** Close code of a stream a newer socket of the same session replaced. */
+export const DEVICE_STREAM_REPLACED_CODE = 4001;
+
+export const DevicePlatform = Schema.Literals(["ios", "android"]);
+export type DevicePlatform = typeof DevicePlatform.Type;
+
+export const IosDeviceState = Schema.Literals(["booted", "booting", "shutdown", "shutting-down", "unknown"]);
+export const AndroidDeviceState = Schema.Literals(["running", "stopped"]);
+
+export const IosDevice = Schema.Struct({
+  udid: Schema.String,
+  name: Schema.String,
+  /** Display name, e.g. `iOS 26.5`. */
+  runtime: Schema.String,
+  state: IosDeviceState,
+});
+export type IosDevice = typeof IosDevice.Type;
+
+export const AndroidDevice = Schema.Struct({
+  avd: Schema.String,
+  name: Schema.String,
+  /** The system image's API level; 0 when unreadable. */
+  api: Schema.Int,
+  state: AndroidDeviceState,
+  /** The running instance's console (adb serial) port. */
+  port: Schema.optionalKey(PositiveInt),
+});
+export type AndroidDevice = typeof AndroidDevice.Type;
+
+export const DeviceList = Schema.Struct({
+  ios: Schema.Array(IosDevice),
+  android: Schema.Array(AndroidDevice),
+});
+export type DeviceList = typeof DeviceList.Type;
+
+/**
+ * The input surface: `width × height` input units (iOS points, Android pixels, portrait), `scale`
+ * pixels per unit.
+ */
+export const DeviceScreen = Schema.Struct({
+  width: PositiveInt,
+  height: PositiveInt,
+  scale: Schema.Number,
+});
+export type DeviceScreen = typeof DeviceScreen.Type;
+
+export const DeviceOpened = Schema.Struct({
+  deviceSessionId: Schema.String,
+  screen: DeviceScreen,
+  /** `DEVICE_PATH?cap=…`, relative to the server origin. */
+  stream: Schema.String,
+});
+export type DeviceOpened = typeof DeviceOpened.Type;
+
+const Coordinate = Schema.Number.check(Schema.isFinite());
+
+export const DeviceInputEvent = Schema.Union([
+  /** Input units (`DeviceScreen`), portrait. */
+  Schema.Struct({
+    type: Schema.Literal("touch"),
+    phase: Schema.Literals(["down", "move", "up"]),
+    x: Coordinate,
+    y: Coordinate,
+  }),
+  Schema.Struct({ type: Schema.Literal("key"), text: Schema.String.check(Schema.isMaxLength(1024)) }),
+  /** iOS: home, lock, siri. Android: back, home, overview, power. */
+  Schema.Struct({
+    type: Schema.Literal("button"),
+    name: Schema.Literals(["home", "lock", "siri", "back", "overview", "power"]),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("rotate"),
+    to: Schema.Literals(["portrait", "portrait-upside-down", "landscape-left", "landscape-right"]),
+  }),
+]);
+export type DeviceInputEvent = typeof DeviceInputEvent.Type;
+
+/** JSON messages on the stream (`DEVICE_MSG_JSON`). */
+export type DeviceStreamControl =
+  | { readonly type: "config"; readonly codec: "avc"; readonly avcC: string; readonly width: number; readonly height: number }
+  | { readonly type: "screen"; readonly screen: DeviceScreen; readonly orientation: string }
+  | { readonly type: "ended"; readonly reason: "closed" | "taken-over" | "device-gone" | "server-stopping" };
+
+/** Another chat owns the device: `TakeOverDevice` with this `deviceSessionId` moves it. */
+export class DeviceInUse extends Schema.TaggedError<DeviceInUse>()("DeviceInUse", {
+  reason: Schema.Literal("in-use"),
+  chatKey: Schema.String,
+  title: Schema.String,
+  deviceSessionId: Schema.String,
+}) {}
+
+export class DeviceUnavailable extends Schema.TaggedError<DeviceUnavailable>()("DeviceUnavailable", {
+  reason: Schema.Literals([
+    /** The installed Xcode's private frameworks are not the ones the helper knows. */
+    "unsupported-xcode",
+    /** An emulator Aftermath did not start runs this AVD (`Restart with Aftermath to view`). */
+    "foreign-emulator",
+    "not-found",
+    "boot-failed",
+    "helper-missing",
+    "sdk-missing",
+  ]),
+}) {}
+
+export class DeviceSessionNotFound extends Schema.TaggedError<DeviceSessionNotFound>()("DeviceSessionNotFound", {
+  deviceSessionId: Schema.String,
+}) {}
+
+export const DeviceRpcs = RpcGroup.make(
+  Rpc.make("ListDevices", { payload: {}, success: DeviceList }),
+  /**
+   * Boots the device when it is not running (headless), then starts its stream; resolves once the
+   * screen is known (a boot can take a minute). The same chat opening its own device again gets
+   * a fresh capability for the same session.
+   */
+  Rpc.make("OpenDevice", {
+    payload: { platform: DevicePlatform, id: Schema.String, chatKey: Schema.String },
+    success: DeviceOpened,
+    error: Schema.Union([DeviceInUse, DeviceUnavailable]),
+  }),
+  /** Moves the session to `chatKey`: the previous owner's stream ends (`taken-over`). */
+  Rpc.make("TakeOverDevice", {
+    payload: { deviceSessionId: Schema.String, chatKey: Schema.String },
+    success: DeviceOpened,
+    error: DeviceSessionNotFound,
+  }),
+  /** Idempotent. Ends the stream; a device Aftermath booted keeps running until the server stops. */
+  Rpc.make("CloseDevice", { payload: { deviceSessionId: Schema.String } }),
+  Rpc.make("DeviceInput", {
+    payload: { deviceSessionId: Schema.String, event: DeviceInputEvent },
+    error: DeviceSessionNotFound,
+  }),
+);

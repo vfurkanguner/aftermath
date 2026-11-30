@@ -17,3 +17,4 @@ export * from "./accounts.js";
 export * from "./notify.js";
 export * from "./settings.js";
 export * from "./bookmarks.js";
+export * from "./device.js";
