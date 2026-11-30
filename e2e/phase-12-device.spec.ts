@@ -693,6 +693,8 @@ test.describe("device service", () => {
   /** How long a just-booted launcher may take to draw, and the PNG size that means content. */
   const LAUNCHER_MS = 120_000;
   const RICH_PNG_BYTES = 20_000;
+  /** Distinct pictures one 2 s round of swipes must produce for the launcher to count as ready. */
+  const LAUNCHER_READY_DISTINCT = 4;
   /** Panel width asked of the Android stream, in device pixels. */
   const PANEL_WIDTH = 432;
   const STREAM_MS = 3_000;
@@ -894,10 +896,15 @@ test.describe("device service", () => {
     expect(stream.controls[0]).toMatchObject({ type: "screen", screen: opened.screen });
     // A just-booted emulator can draw black frames for a while before its launcher: the timed
     // window starts once a picture with content has arrived (a black 432 px PNG is a few KiB).
+    // It must also answer input: right after a boot the wallpaper can show for a while before the
+    // launcher responds (a swipe then changes nothing). Ready = a round of input changes the picture.
     const launcherBy = Date.now() + LAUNCHER_MS;
-    while (!stream.pictures.some((p) => p.data.length > RICH_PNG_BYTES)) {
-      if (Date.now() > launcherBy) throw new Error(`no picture with content within ${LAUNCHER_MS} ms`);
+    const distinctSince = (from: number) => new Set(stream.pictures.slice(from).map((p) => p.data.toString("base64").slice(-64))).size;
+    for (;;) {
+      if (Date.now() > launcherBy) throw new Error(`the launcher did not answer input within ${LAUNCHER_MS} ms`);
+      const from = stream.pictures.length;
       await animateAndroid(opened, 2_000);
+      if (stream.pictures.some((p) => p.data.length > RICH_PNG_BYTES) && distinctSince(from) >= LAUNCHER_READY_DISTINCT) break;
     }
     // Keep the screen moving: swipe the launcher's drawer open, Home closes it again.
     const started = stream.pictures.length;
