@@ -650,7 +650,12 @@ test("test-reports-kept-newest-5", async () => {
   const e = await setupP13E2e(tr, { FIXTURE_HTML_REPORT: "1" });
   const title = "e2e-pass kept reports";
   const c = await rpcCard(e.page, e.projectId, title);
-  const serverUrl = await e.page.evaluate(() => (window as unknown as { aftermath: { serverUrl: string } }).aftermath.serverUrl);
+  // The app's own origin rule (`serverOrigin` in apps/web/src/data/board.ts): ws → http.
+  const serverUrl = await e.page.evaluate(() => {
+    const url = new URL((window as unknown as { aftermath: { serverUrl: string } }).aftermath.serverUrl);
+    url.protocol = url.protocol === "wss:" || url.protocol === "https:" ? "https:" : "http:";
+    return url.origin;
+  });
   const reportUrl = async (): Promise<string> => {
     const r = await rawRpc(e.page, "OpenTestReport", { cardId: c.id });
     expect(r.ok, JSON.stringify(r)).toBe(true);
