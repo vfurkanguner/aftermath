@@ -4,7 +4,7 @@ import { createInterface } from "node:readline";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
-import { Deferred, Effect, Fiber, Schema, Stream } from "effect";
+import { Deferred, Duration, Effect, Fiber, Schema, Stream } from "effect";
 import {
   AgentError,
   CLAUDE_MODELS,
@@ -218,6 +218,23 @@ const probeMcp = (ctx: TurnContext, server: string, call: string | undefined): P
     });
   });
 
+/** The tool-call name a `turnTools` step emits (not a real tool: the fixture's own probe). */
+const TURN_TOOLS_CALL_NAME = "turn_tools";
+const BARRIER_TIMEOUT_MS = 60_000;
+const SAVED_PLACEHOLDER = /\{\{saved\.([A-Za-z0-9_-]+)((?:\.[A-Za-z0-9_-]+)*)\}\}/g;
+
+/** A `turnTool` step's input string with `{{promptLast}}` and `{{saved.<key>.<path>}}` filled. */
+const fillToolInput = (text: string, prompt: string, saved: ReadonlyMap<string, unknown>): string =>
+  text
+    .replace(/\{\{promptLast\}\}/g, () => prompt.trim().split(/\s+/).pop() ?? "")
+    .replace(SAVED_PLACEHOLDER, (_m, key: string, path: string) => {
+      let value: unknown = saved.get(key);
+      for (const part of path.split(".").filter((p) => p !== "")) {
+        value = typeof value === "object" && value !== null ? (value as Record<string, unknown>)[part] : undefined;
+      }
+      return typeof value === "string" || typeof value === "number" ? String(value) : "";
+    });
+
 const NO_ATTACHMENTS = "none";
 const ATTACHMENT_SEPARATOR = "; ";
 const SHA_PREFIX_HEX = 12;
@@ -393,15 +410,87 @@ const fillFrames = (
 export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOptions = {}): AgentAdapter => {
   const running = new Map<string, Deferred.Deferred<void>>();
 
+  /** Phase 13 `barrier` steps by name: how many turns arrived, and the gate they wait on. */
+  const barriers = new Map<string, { arrived: number; readonly gate: Deferred.Deferred<void> }>();
+  const arriveAt = (name: string, count: number, timeoutMs: number): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      let entry = barriers.get(name);
+      if (entry === undefined) {
+        entry = { arrived: 0, gate: Deferred.makeUnsafe<void>() };
+        barriers.set(name, entry);
+      }
+      entry.arrived += 1;
+      const gate = entry.gate;
+      if (entry.arrived >= count) {
+        barriers.delete(name);
+        return Deferred.succeed(gate, undefined).pipe(Effect.asVoid);
+      }
+      return Deferred.await(gate).pipe(Effect.timeoutOption(Duration.millis(timeoutMs)), Effect.asVoid);
+    });
+
   const stepStream = (
     ctx: TurnContext,
     step: Step,
     index: number,
     vars: Readonly<Record<string, string>>,
+    saved: Map<string, unknown>,
   ): Stream.Stream<AgentEvent, AgentError> => {
     const fill = (text: string): string =>
       text.replace(/\{\{(prompt|sessionId|resumedFrom|cwd|attachments)\}\}/g, (_m, key: string) => vars[key] ?? "");
     switch (step.type) {
+      case "turnTool": {
+        const toolCallId = `${ctx.turnId}-tool-${index}`;
+        const input: Record<string, string> = {};
+        for (const [key, value] of Object.entries(step.input)) input[key] = fillToolInput(value, vars.prompt ?? "", saved);
+        const server = ctx.turnToolServers?.find((s) => s.name === step.server);
+        const tool = server?.tools.find((t) => t.name === step.tool);
+        const result: Effect.Effect<AgentEvent> =
+          tool === undefined
+            ? Effect.succeed({
+                type: "tool-result",
+                toolCallId,
+                output: server === undefined ? `no ${step.server} server on this turn` : `no ${step.tool} tool on ${step.server}`,
+                isError: true,
+              })
+            : // As the SDK's in-process server runs a handler: a Stop does not cut it half-way.
+              Effect.uninterruptible(tool.call(input)).pipe(
+                Effect.map((r): AgentEvent => {
+                  if (step.saveAs !== undefined && !r.isError) {
+                    try {
+                      saved.set(step.saveAs, JSON.parse(r.text) as unknown);
+                    } catch {
+                      saved.set(step.saveAs, r.text);
+                    }
+                  }
+                  return { type: "tool-result", toolCallId, output: r.text, isError: r.isError };
+                }),
+              );
+        return Stream.concat(
+          Stream.make({
+            type: "tool-call",
+            toolCallId,
+            name: `mcp__${step.server}__${step.tool}`,
+            input,
+          } as AgentEvent),
+          Stream.fromEffect(result),
+        );
+      }
+      case "turnTools": {
+        const toolCallId = `${ctx.turnId}-tool-${index}`;
+        const servers = ctx.turnToolServers ?? [];
+        const output =
+          servers.length === 0
+            ? "none"
+            : servers.map((s) => `${s.name}: ${s.tools.map((t) => t.name).join(",")}`).join("; ");
+        return Stream.make(
+          { type: "tool-call", toolCallId, name: TURN_TOOLS_CALL_NAME, input: {} } as AgentEvent,
+          { type: "tool-result", toolCallId, output, isError: false } as AgentEvent,
+        );
+      }
+      case "barrier":
+        return Stream.fromEffect(arriveAt(step.name, step.count, step.timeoutMs ?? BARRIER_TIMEOUT_MS)).pipe(
+          Stream.drain,
+        );
       case "text":
         return deltas(
           "text-delta",
@@ -538,9 +627,10 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
           sessionId,
           resumedFrom: ctx.resumeSessionId ?? NO_RESUME,
         };
+        const saved = new Map<string, unknown>();
         const steps = Stream.fromIterable(fixture.steps).pipe(
           Stream.zipWithIndex,
-          Stream.flatMap(([step, index]) => stepStream(ctx, step, index, vars)),
+          Stream.flatMap(([step, index]) => stepStream(ctx, step, index, vars, saved)),
         );
         const tail = Stream.make<ReadonlyArray<AgentEvent>>(
           usageFor(ctx, fixture, sessionId),

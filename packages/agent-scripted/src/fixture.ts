@@ -87,7 +87,49 @@ const McpProbeStep = Schema.Struct({
   call: Schema.optionalKey(Schema.String),
 });
 
-export const Step = Schema.Union([TextStep, ReasoningStep, ToolStep, FailStep, CrashStep, HangStep, McpProbeStep]);
+/**
+ * Phase 13 (agent card tools): calls `tool` of the turn's in-process server `server`
+ * (`TurnContext.turnToolServers`) the way the Claude adapter's SDK server does: no approval ask
+ * (the adapter allows them), the handler's text as the tool result. Emits the call as
+ * `mcp__<server>__<tool>`. Input strings may hold placeholders, filled before the call:
+ * `{{promptLast}}` (the prompt's last whitespace-separated word) and `{{saved.<key>.<path>}}`
+ * (a dotted path into the JSON result an earlier step of this turn saved with `saveAs`).
+ * Without that server or tool on the turn the result is an error naming what is missing.
+ */
+const TurnToolStep = Schema.Struct({
+  type: Schema.Literal("turnTool"),
+  server: Schema.String,
+  tool: Schema.String,
+  input: Schema.Record(Schema.String, Schema.String),
+  saveAs: Schema.optionalKey(Schema.String),
+});
+/** Phase 13: the names of the turn's in-process tools, as one tool result (`none` without any). */
+const TurnToolsStep = Schema.Struct({
+  type: Schema.Literal("turnTools"),
+});
+/**
+ * Phase 13: waits until `count` turns (of any thread, this server) reached the barrier `name`,
+ * then all of them go on in the same tick. The wait ends anyway after `timeoutMs` (default 60 s).
+ */
+const BarrierStep = Schema.Struct({
+  type: Schema.Literal("barrier"),
+  name: Schema.String,
+  count: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  timeoutMs: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+});
+
+export const Step = Schema.Union([
+  TextStep,
+  ReasoningStep,
+  ToolStep,
+  FailStep,
+  CrashStep,
+  HangStep,
+  McpProbeStep,
+  TurnToolStep,
+  TurnToolsStep,
+  BarrierStep,
+]);
 export type Step = typeof Step.Type;
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));

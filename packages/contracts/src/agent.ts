@@ -73,6 +73,40 @@ export interface TurnContext {
    * absent on every other turn. Values are non-secret (an env flag, paths).
    */
   readonly turnMcpServers?: Readonly<Record<string, TurnMcpServer>>;
+  /**
+   * In-process tool servers for this turn (phase 13: `aftermath-board`, the board's card tools),
+   * built by the server for this turn alone; absent when the turn gets none. Their handlers
+   * already know the calling thread and turn: no tool argument names the caller.
+   */
+  readonly turnToolServers?: ReadonlyArray<TurnToolServer>;
+}
+
+/** One string argument of an in-process turn tool. `values`: the only values it takes. */
+export interface TurnToolParam {
+  readonly name: string;
+  readonly description: string;
+  readonly required: boolean;
+  readonly values?: ReadonlyArray<string>;
+}
+
+/** What an in-process turn tool hands back to the agent (`isError`: a tool error, the text says why). */
+export interface TurnToolResult {
+  readonly text: string;
+  readonly isError: boolean;
+}
+
+/** An in-process tool: string arguments only; `call` never fails (a refusal is an `isError` result). */
+export interface TurnTool {
+  readonly name: string;
+  readonly description: string;
+  readonly params: ReadonlyArray<TurnToolParam>;
+  readonly call: (input: Readonly<Record<string, unknown>>) => Effect.Effect<TurnToolResult>;
+}
+
+/** A named set of in-process tools (the agent sees them as `mcp__<name>__<tool>`). */
+export interface TurnToolServer {
+  readonly name: string;
+  readonly tools: ReadonlyArray<TurnTool>;
 }
 
 /** A stdio MCP server one turn gets; started in the turn's cwd with the agent's env plus `env`. */
