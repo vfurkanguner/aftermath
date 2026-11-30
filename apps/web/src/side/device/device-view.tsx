@@ -27,8 +27,8 @@ import {
   NOTICE_DEVICE_GONE,
   NOTICE_STREAM_LOST,
   closeDevice,
+  reprobe,
   sessionLost,
-  sessionTakenOver,
 } from "./device-store";
 import {
   type Orientation,
@@ -70,6 +70,35 @@ const WHEEL_END_MS = 120;
 const STREAM_RETRIES = 1;
 /** After this many pictures without a failure the retry budget is whole again. */
 const HEALTHY_PICTURES = 30;
+/** Android: a panel width change asks for a new picture size once it has rested this long. */
+const WIDTH_SETTLE_MS = 300;
+/** Android: width changes smaller than this share of the current one keep the stream as it is. */
+const WIDTH_CHANGE_SHARE = 0.1;
+
+/**
+ * Whether the window can be seen. The main process reports minimise/hide/restore/show; the
+ * page's own visibility counts too once it has ever been visible (a hidden E2E window never is,
+ * and would otherwise never stream). Hidden → the Device tab closes its stream like an unmount.
+ */
+const useWindowShown = (): boolean => {
+  const [mainShown, setMainShown] = useState(true);
+  const [pageVisible, setPageVisible] = useState(() => document.visibilityState === "visible");
+  const everVisible = useRef(pageVisible);
+  useEffect(() => {
+    const off = window.aftermathShell?.onWindowShown?.(setMainShown);
+    const onVisibility = (): void => {
+      const visible = document.visibilityState === "visible";
+      if (visible) everVisible.current = true;
+      setPageVisible(visible);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      off?.();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+  return mainShown && (pageVisible || !everVisible.current);
+};
 
 /**
  * The stream's WebSocket URL on the server's own host with the `/device` path, `null` for anything
@@ -138,6 +167,11 @@ export function DeviceView({
   const frames = useRef(0);
   const gesture = useRef<Gesture | null>(null);
   const wheel = useRef<WheelGesture | null>(null);
+  const shown = useWindowShown();
+  /** Android: the picture width asked of the server (device pixels); re-asked after a resize. */
+  const [streamWidth, setStreamWidth] = useState<number | null>(null);
+  /** The last device point of the finger that is down (a drag or a wheel), for a lift on hide. */
+  const lastPoint = useRef<{ x: number; y: number } | null>(null);
   const orientationRef = useRef(orientation);
   orientationRef.current = orientation;
   const pictureRef = useRef(picture);
@@ -149,15 +183,9 @@ export function DeviceView({
    * it is drawn as it comes and only the mapping turns.
    */
   const drawTurns = (o: Orientation): QuarterTurns => (device.platform === "ios" ? TURN_OF[o] : 0);
-  const mapTurns = (o: Orientation, shown: { width: number; height: number } | null): QuarterTurns => {
-    if (device.platform === "ios") return TURN_OF[o];
-    // The emulator's screenshot follows its display: a picture with the surface's aspect is
-    // unturned; a turned one is turned the way the view last rotated (unverified on a device).
-    const portraitScreen = screen.height >= screen.width;
-    const portraitPicture = shown === null || shown.height >= shown.width;
-    if (portraitScreen === portraitPicture) return 0;
-    return TURN_OF[o] % 2 === 1 ? TURN_OF[o] : 3;
-  };
+  // Android is never rotated from here (no Rotate on its row: the emulator acknowledges no
+  // rotation, so a tap after one could not be mapped with proof): its picture is unturned.
+  const mapTurns = (o: Orientation): QuarterTurns => drawTurns(o);
 
   // The body's size: the canvas is the largest box of the picture's aspect inside it.
   useLayoutEffect(() => {
@@ -173,14 +201,27 @@ export function DeviceView({
     return () => observer.disconnect();
   }, []);
 
-  // The socket: open while mounted; the server pauses the device's stream once it closes.
+  // Android: the picture is asked at the panel's width; a lasting resize reconnects at the new one
+  // (the client sends nothing on the stream, so a new socket is how a new size is asked).
   useEffect(() => {
-    const body = bodyRef.current;
-    const width =
-      device.platform === "android" && body !== null
-        ? Math.max(1, Math.round(body.getBoundingClientRect().width * window.devicePixelRatio))
-        : null;
-    const url = streamUrl(stream, width);
+    if (device.platform !== "android" || box.width <= 0) return;
+    const wanted = Math.max(1, Math.round(box.width * window.devicePixelRatio));
+    const timer = setTimeout(
+      () =>
+        setStreamWidth((prev) =>
+          prev !== null && Math.abs(wanted - prev) < prev * WIDTH_CHANGE_SHARE ? prev : wanted,
+        ),
+      streamWidth === null ? 0 : WIDTH_SETTLE_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [device.platform, box.width, streamWidth]);
+
+  // The socket: open while mounted and the window can be seen; the server pauses the device's
+  // stream once it closes.
+  useEffect(() => {
+    if (!shown) return;
+    if (device.platform === "android" && streamWidth === null) return;
+    const url = streamUrl(stream, device.platform === "android" ? streamWidth : null);
     if (url === null) {
       sessionLost(tabId, attempt, NOTICE_STREAM_LOST);
       return;
@@ -231,7 +272,7 @@ export function DeviceView({
             if (!retry()) sessionLost(tabId, attempt, NOTICE_STREAM_LOST);
             return;
           case "taken-over":
-            sessionTakenOver(tabId, attempt, chatKey);
+            reprobe(tabId, attempt, chatKey, NOTICE_STREAM_LOST);
             return;
           case "device-gone":
             sessionLost(tabId, attempt, NOTICE_DEVICE_GONE);
@@ -244,8 +285,9 @@ export function DeviceView({
       },
       onLost: (opened, replaced) => {
         if (replaced) return;
-        // Never opened: the server refused the capability (404): the session is over.
-        if (!opened || !retry()) sessionLost(tabId, attempt, NOTICE_STREAM_LOST);
+        // Never opened: the server refused the capability (404). The session is over or moved
+        // (another chat took it while this tab was hidden): ask what the device is now.
+        if (!opened || !retry()) reprobe(tabId, attempt, chatKey, NOTICE_STREAM_LOST);
       },
       onDecodeError: () => {
         // A new socket starts at a keyframe.
@@ -256,21 +298,23 @@ export function DeviceView({
     return () => current?.close();
     // `drawTurns` reads only the platform and the orientation ref.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tabId, attempt, stream, chatKey, device.platform, connection]);
+  }, [tabId, attempt, stream, chatKey, device.platform, connection, shown, streamWidth]);
 
   // A rotation turns what is already drawn on the next picture; iOS sends one at once.
-  const turnsShown = mapTurns(orientation, picture);
+  const turnsShown = mapTurns(orientation);
 
   const devicePoint = (clientX: number, clientY: number): { x: number; y: number } | null => {
     const canvas = canvasRef.current;
     if (canvas === null) return null;
     const r = canvas.getBoundingClientRect();
-    return toDevicePoint(clientX, clientY, r, mapTurns(orientationRef.current, pictureRef.current), screen);
+    return toDevicePoint(clientX, clientY, r, mapTurns(orientationRef.current), screen);
   };
 
   const touch = (phase: "down" | "move" | "up", clientX: number, clientY: number): void => {
     const p = devicePoint(clientX, clientY);
-    if (p !== null) send(deviceSessionId, { type: "touch", phase, x: p.x, y: p.y });
+    if (p === null) return;
+    lastPoint.current = phase === "up" ? null : p;
+    send(deviceSessionId, { type: "touch", phase, x: p.x, y: p.y });
   };
 
   const onPointerDown = (e: PointerEvent<HTMLCanvasElement>): void => {
@@ -310,14 +354,21 @@ export function DeviceView({
       touch("up", g.startX + g.dx, g.startY + g.dy);
     }, WHEEL_END_MS);
   };
-  useEffect(
-    () => () => {
-      const w = wheel.current;
-      if (w?.timer != null) clearTimeout(w.timer);
-      wheel.current = null;
-    },
-    [],
-  );
+  // A finger still down when the view goes away (an unmount, a hidden window) is lifted where it
+  // last was: the device never keeps a touch held.
+  const lift = useCallback((): void => {
+    const w = wheel.current;
+    if (w?.timer != null) clearTimeout(w.timer);
+    wheel.current = null;
+    gesture.current = null;
+    const p = lastPoint.current;
+    lastPoint.current = null;
+    if (p !== null) send(deviceSessionId, { type: "touch", phase: "up", x: p.x, y: p.y });
+  }, [deviceSessionId]);
+  useEffect(() => {
+    if (!shown) lift();
+  }, [shown, lift]);
+  useEffect(() => lift, [lift]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLCanvasElement>): void => {
     // App shortcuts stay the app's; Tab keeps moving focus.
@@ -330,10 +381,9 @@ export function DeviceView({
 
   const rotate = useCallback(() => {
     const to = nextOrientation(orientationRef.current);
+    // The view turns once the server reports the new orientation (the helper's acknowledgement).
     send(deviceSessionId, { type: "rotate", to });
-    // Android reports no orientation: the view keeps the one it asked for.
-    if (device.platform === "android") setOrientation(to);
-  }, [deviceSessionId, device.platform]);
+  }, [deviceSessionId]);
 
   // Before the first picture the box takes the surface's aspect, turned like the picture will be.
   const odd = drawTurns(orientation) % 2 === 1;
@@ -374,6 +424,7 @@ export function DeviceView({
             </Button>
           );
         })}
+        {device.platform === "ios" ? (
         <Button
           data-testid="device-rotate"
           variant="ghost"
@@ -385,6 +436,7 @@ export function DeviceView({
         >
           <RotateCwIcon aria-hidden />
         </Button>
+        ) : null}
         <Button
           data-testid="device-close"
           variant="ghost"
