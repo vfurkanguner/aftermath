@@ -71,6 +71,10 @@ const panelOfThread = (page: Page, threadId: string): Locator => page.locator(`[
 export async function resetScreen(page: Page): Promise<void> {
   for (let i = 0; i < 3; i++) await page.keyboard.press("Escape");
   await page.mouse.move(2, 2);
+  // The previous screen's focus-invisible walk leaves keyboard focus (and its :focus-visible
+  // ring) on whatever it last reached, often the sidebar's Search; a screen starts unfocused, as
+  // at launch, and the walk itself still checks every ring (unslop audit, item 12).
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
 }
 
 /** Opens a thread by id from the sidebar and waits for its composer. */
