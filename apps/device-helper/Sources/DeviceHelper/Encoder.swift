@@ -39,11 +39,15 @@ final class Encoder: @unchecked Sendable {
         Int64((DispatchTime.now().uptimeNanoseconds - started) / 1000)
     }
 
-    /// Stops output: frames still inside the encoder are dropped when they come out.
+    /// Stops output: frames still inside the encoder are dropped when they come out. They belong to
+    /// the old generation, whose outputs `finished` no longer counts down, so they stop counting
+    /// against `inFlight` here (as on a size change). Left counted, a pause taken with frames in
+    /// flight kept `inFlight` at the cap for good, and every frame after `resume` was dropped.
     func pause() {
         lock.lock()
         paused = true
         generation += 1
+        inFlight = 0
         lock.unlock()
     }
 
