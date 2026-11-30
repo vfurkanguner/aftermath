@@ -1165,9 +1165,14 @@ test.describe("device service", () => {
       // Streaming everything at once: P (booted before the app), S (the app boots it), the AVD.
       const s = await rpc!.ok<Opened>("OpenDevice", { platform: "ios", id: S().udid, chatKey: chat1 }, OPEN_IOS_MS);
       const p = await rpc!.ok<Opened>("OpenDevice", { platform: "ios", id: P().udid, chatKey: chat2 }, OPEN_IOS_MS);
-      const a = androidSession ?? (await rpc!.ok<Opened>("OpenDevice", { platform: "android", id: AVD_A, chatKey: chat1 }, ANDROID_BOOT_MS));
+      // Always opened again: an open by the same chat mints a fresh capability and revokes the one
+      // an earlier test was given (a session that already runs answers at once).
+      const a = await rpc!.ok<Opened>("OpenDevice", { platform: "android", id: AVD_A, chatKey: chat1 }, ANDROID_BOOT_MS);
       const streams = await Promise.all([s, p, a].map((o) => DeviceStream.open(rpc!.serverUrl, o.stream, { w: String(PANEL_WIDTH) })));
-      await until(() => streams[0]!.units.length > 0 && streams[1]!.units.length > 0 && streams[2]!.pictures.length > 0, FIRST_FRAMES_MS, "all three streams");
+      expect(streams.map((st) => st.status), "a stream was refused").toEqual([null, null, null]);
+      await until(() => streams[0]!.units.length > 0 && streams[1]!.units.length > 0 && streams[2]!.pictures.length > 0, FIRST_FRAMES_MS, "all three streams").catch((error: unknown) => {
+        throw new Error(`${String(error)}; units S ${streams[0]!.units.length}, P ${streams[1]!.units.length}, pictures A ${streams[2]!.pictures.length}`);
+      });
       expect(simState(sims!.set, S().udid)).toBe("booted");
       const census = windowCensus();
       expect(simulatorOnscreen(census), "a Simulator.app window appeared").toBeLessThanOrEqual(simulatorOnscreen(baseline));
