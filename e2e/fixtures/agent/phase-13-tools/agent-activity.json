@@ -4,22 +4,56 @@
       "type": "turnTool",
       "server": "aftermath-board",
       "tool": "board_create_card",
-      "input": { "title": "activity child", "column": "todo" },
+      "input": {
+        "title": "activity child",
+        "column": "todo"
+      },
       "saveAs": "child"
     },
     {
       "type": "turnTool",
       "server": "aftermath-board",
       "tool": "board_update_card",
-      "input": { "cardId": "{{saved.child.card.id}}", "title": "activity child renamed", "body": "Now with a body." }
+      "input": {
+        "cardId": "{{saved.child.card.id}}",
+        "title": "activity child renamed",
+        "body": "Now with a body."
+      }
     },
     {
       "type": "turnTool",
       "server": "aftermath-board",
       "tool": "board_move_card",
-      "input": { "cardId": "{{saved.child.card.id}}", "column": "review" }
+      "input": {
+        "cardId": "{{saved.child.card.id}}",
+        "column": "review"
+      }
     },
-    { "type": "turnTool", "server": "aftermath-board", "tool": "board_move_card", "input": { "column": "review" } },
-    { "type": "text", "text": "Done with both." }
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_move_card",
+      "input": {
+        "column": "review"
+      }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_list_cards",
+      "input": {}
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_move_card",
+      "input": {
+        "column": "review"
+      }
+    },
+    {
+      "type": "text",
+      "text": "Done with both."
+    }
   ]
 }

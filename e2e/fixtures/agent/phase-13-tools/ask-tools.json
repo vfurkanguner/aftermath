@@ -1,0 +1,42 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_list_cards",
+      "input": {}
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": {
+        "title": "ask denied card",
+        "column": "backlog"
+      }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": {
+        "title": "ask allowed card",
+        "column": "backlog"
+      },
+      "saveAs": "allowed"
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_move_card",
+      "input": {
+        "cardId": "{{saved.allowed.card.id}}",
+        "column": "review"
+      }
+    },
+    {
+      "type": "text",
+      "text": "Asked."
+    }
+  ]
+}

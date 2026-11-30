@@ -1,24 +1,50 @@
 {
   "steps": [
-    { "type": "turnTool", "server": "aftermath-board", "tool": "board_list_cards", "input": {} },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_list_cards",
+      "input": {}
+    },
     {
       "type": "turnTool",
       "server": "aftermath-board",
       "tool": "board_move_card",
-      "input": { "cardId": "{{promptLast}}", "column": "done" }
+      "input": {
+        "cardId": "{{promptLast}}",
+        "column": "done"
+      }
     },
     {
       "type": "turnTool",
       "server": "aftermath-board",
       "tool": "board_update_card",
-      "input": { "cardId": "{{promptLast}}", "title": "taken over" }
+      "input": {
+        "cardId": "{{promptLast}}",
+        "title": "taken over"
+      }
     },
     {
       "type": "turnTool",
       "server": "aftermath-board",
       "tool": "board_move_card",
-      "input": { "cardId": "{{promptLast}}", "column": "in_progress" }
+      "input": {
+        "cardId": "{{promptLast}}",
+        "column": "in_progress"
+      }
     },
-    { "type": "text", "text": "Tried the owner's card." }
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_move_card",
+      "input": {
+        "cardId": "",
+        "column": "done"
+      }
+    },
+    {
+      "type": "text",
+      "text": "Tried the owner's card."
+    }
   ]
 }

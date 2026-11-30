@@ -55,6 +55,14 @@ const toolName = (tool: string) => `mcp__${BOARD_SERVER}__${tool}`;
 const COPY_ASK_OWNER = "Ask the owner to continue";
 const COPY_CREATED_BY = "Created by Claude";
 const COPY_LET_AGENTS = "Let agents manage cards";
+/** Fix round 1 copy (review I3, M1, M3, M4, M5, M6). */
+const COPY_LIST_FIRST = "List the board first (board_list_cards): this turn has not seen that card yet.";
+const COPY_RUN_ENDED = "This card's run has ended; finish your reply now.";
+const COPY_TOOLS_OFF = "The owner turned off Let agents manage cards: the board tools do nothing now.";
+const COPY_OWNER_START = "The owner started this card's run; only the owner can cancel or undo it.";
+const COPY_NO_CARD = "No card with that id on this project's board.";
+const COPY_UNDONE = "Undone by the owner";
+const COPY_DENIED = "Denied by the user.";
 const PAST_WINDOW_MS = START_UNDO_MS + 1_500;
 const TURN_MS = 30_000;
 const CHAIN_MS = 120_000;
@@ -196,7 +204,10 @@ test("agent-move-own-card", async () => {
   // Its own turn was not cut: the call returned and the turn completed.
   const end = await lastTurnEnded(e, threadId);
   expect(end.type).toBe("turn-completed");
-  expect(boardCalls(e, threadId)[0]).toMatchObject({ name: toolName("board_move_card"), isError: false });
+  const ownMove = boardCalls(e, threadId).find((x) => x.name === toolName("board_move_card"))!;
+  expect(ownMove.isError).toBe(false);
+  // Review M1: the agent is told its run is over.
+  expect(JSON.parse(ownMove.output).runEnded).toBe(COPY_RUN_ENDED);
   // After the window, exactly one test run (depth 1): its test-writing turn, then the suite.
   await waitColumn(e.page, "agent-own card", "done", TEST_RUN_MS);
   const runs = runRows(e, c.id);
@@ -211,7 +222,10 @@ test("agent-move-own-card", async () => {
   await waitColumn(e.page, "agent-own undo", "in_progress");
   await new Promise((r) => setTimeout(r, PAST_WINDOW_MS));
   expect(runRows(e, u.id).map((r) => `${r.kind}:${r.state}`)).toEqual(["first:completed", "test:cancelled"]);
-  expect((await detailOf(e, u.id)).card.column).toBe("in_progress");
+  const undone = await detailOf(e, u.id);
+  expect(undone.card.column).toBe("in_progress");
+  // Review M6: the activity says the owner undid the agent's move.
+  expect(undone.activity.map((a) => a.text)).toEqual(["Moved to Test (e2e) by Claude", COPY_UNDONE]);
   await screenshot(e.page, "agent-move-own-card", "after-undo");
   evidence("agent-move-own-card", {
     moved: "in_progress → test",
@@ -237,10 +251,14 @@ test("agent-move-other-card-refused", async () => {
     [toolName("board_move_card"), true],
     [toolName("board_update_card"), true],
     [toolName("board_move_card"), true],
+    [toolName("board_move_card"), true],
   ]);
-  for (const refused of calls.slice(1)) {
+  for (const refused of calls.slice(1, 4)) {
     expect(refused.output).toContain("not this card and was not created by it");
   }
+  // Review M5: an empty id names no card (never "my own card").
+  expect(calls[4]!.output).toBe(COPY_NO_CARD);
+  expect((await detailOf(e, agent.id)).activity).toEqual([]);
   // The list is read-only and shows the whole board, the owner's card included.
   expect(calls[0]!.output).toContain(owners.id);
   const d = await detailOf(e, owners.id);
@@ -294,12 +312,152 @@ test("agent-move-race", async () => {
   // No run started from either move (neither column runs anything).
   expect(runRows(e, target.id).map((r) => r.kind)).toEqual(["first"]);
   await screenshot(e.page, "agent-move-race", "one-winner");
+
+  // Review I3, the variant without `fromColumn`: both agents list the board (both see To do),
+  // then move at once. The default is the column each turn last saw, so the CAS still decides.
+  const creator2 = await rpcCard(e.page, e.projectId, "race2-creator card");
+  await rpcMove(e.page, creator2.id, "in_progress", 0);
+  const creator2Thread = await threadOf(e, creator2.id);
+  await expect.poll(() => cardByTitle(e, "race2-target card")?.id ?? null, { timeout: TURN_MS, ...POLL }).not.toBeNull();
+  const target2 = cardByTitle(e, "race2-target card")!;
+  const target2Thread = await threadOf(e, target2.id);
+  await lastTurnEnded(e, target2Thread);
+  await waitColumn(e.page, "race2-target card", "review");
+  await rpcMove(e.page, target2.id, "todo", 0);
+  await waitColumn(e.page, "race2-target card", "todo");
+  const self2 = await sendRpc(e.page, target2Thread, "race2-self go");
+  await waitTurnEnd(e.dataDir, target2Thread, self2, TURN_MS * 3);
+  await lastTurnEnded(e, creator2Thread, TURN_MS * 3);
+  const c2 = boardCalls(e, creator2Thread).filter((c) => c.name === toolName("board_move_card"));
+  const s2 = boardCalls(e, target2Thread).filter((c) => c.name === toolName("board_move_card"));
+  expect(c2).toHaveLength(1);
+  expect(s2).toHaveLength(1);
+  expect(c2[0]!.input.fromColumn).toBeUndefined();
+  expect(s2[0]!.input.fromColumn).toBeUndefined();
+  expect([c2[0]!.isError, s2[0]!.isError].sort()).toEqual([false, true]);
+  const creator2Won = !c2[0]!.isError;
+  const won2 = creator2Won ? { column: "done", label: "Done" } : { column: "review", label: "Review" };
+  const loser2 = creator2Won ? s2[0]! : c2[0]!;
+  expect(loser2.output).toBe(`The card moved meanwhile: it is now in ${won2.label}. Nothing was changed.`);
+  const d2 = await detailOf(e, target2.id);
+  expect(d2.card.column).toBe(won2.column);
+  expect(d2.activity.filter((a) => a.text.startsWith("Moved to "))).toHaveLength(1);
   evidence("agent-move-race", {
-    winner: creatorWon ? "creator's agent (→ Done)" : "target's own agent (→ Review)",
-    loserError: loser.output,
-    column: won.column,
-    moveLines: 1,
+    withFromColumn: { winner: creatorWon ? "creator's agent (→ Done)" : "target's own agent (→ Review)", loserError: loser.output },
+    withoutFromColumn: {
+      winner: creator2Won ? "creator's agent (→ Done)" : "target's own agent (→ Review)",
+      loserError: loser2.output,
+    },
+    moveLinesEach: 1,
   });
+});
+
+test("agent-tools-ask-mode", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  const e = await setupTools();
+  await setWindowSize(e, WINDOW_WIDE);
+  // Review I2: an ask-mode thread asks the owner for create, move and update; listing never asks.
+  const chat = await createThread(e.page, e.projectId, "ask chat", { permissionMode: "ask" });
+  const turn = await sendRpc(e.page, chat.id, "ask-tools now");
+  const asks = () => storedEvents(e.dataDir, chat.id).filter((ev) => ev.type === "approval-request");
+  const answer = async (n: number, decision: "approve" | "deny"): Promise<string> => {
+    await expect.poll(() => asks().length, { timeout: TURN_MS, ...POLL }).toBe(n);
+    const ask = asks()[n - 1]!.body;
+    const exit = await rawRpc(e.page, "RespondToApproval", { threadId: chat.id, requestId: String(ask.requestId), decision });
+    expect(exit.ok).toBe(true);
+    return String(ask.toolName);
+  };
+  const asked = [await answer(1, "deny"), await answer(2, "approve"), await answer(3, "approve")];
+  await waitTurnEnd(e.dataDir, chat.id, turn);
+  expect(asked).toEqual([toolName("board_create_card"), toolName("board_create_card"), toolName("board_move_card")]);
+  const calls = boardCalls(e, chat.id);
+  expect(calls.map((c) => [c.name, c.isError])).toEqual([
+    [toolName("board_list_cards"), false],
+    [toolName("board_create_card"), true],
+    [toolName("board_create_card"), false],
+    [toolName("board_move_card"), false],
+  ]);
+  expect(calls[1]!.output).toBe(COPY_DENIED);
+  // Denied: nothing made. Allowed: made and moved.
+  expect(cardByTitle(e, "ask denied card")).toBeUndefined();
+  await waitColumn(e.page, "ask allowed card", "review");
+  evidence("agent-tools-ask-mode", {
+    asked: ["board_create_card (denied)", "board_create_card (approved)", "board_move_card (approved)"],
+    listAsked: false,
+    deniedCardExists: false,
+  });
+});
+
+test("agent-start-toast-board-hidden", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  const e = await setupTools();
+  await setWindowSize(e, WINDOW_WIDE);
+  // Review I1: the board panel is closed; a chat agent creates a card in Test (e2e).
+  await e.page.keyboard.press("Meta+KeyW");
+  await expect(e.page.getByTestId("board-panel")).toHaveCount(0, { timeout: UI_MS });
+  const chat = await createThread(e.page, e.projectId, "toast chat");
+  const turn = await sendRpc(e.page, chat.id, "chat-test please");
+  await waitTurnEnd(e.dataDir, chat.id, turn);
+  const toast = startToast(e.page, "chat test card");
+  await expect(toast).toContainText(testingToast("chat test card"), { timeout: UI_MS });
+  await expect(e.page.getByTestId("board-panel")).toHaveCount(0);
+  await screenshot(e.page, "agent-start-toast-board-hidden", "toast");
+  await toast.getByTestId("start-toast-undo").click();
+  await expect(toast).toHaveCount(0, { timeout: UI_MS });
+  await new Promise((r) => setTimeout(r, PAST_WINDOW_MS));
+  const c = cardByTitle(e, "chat test card")!;
+  expect(c.column).toBe("todo");
+  expect(runRows(e, c.id).map((r) => `${r.kind}:${r.state}:${r.depth}`)).toEqual(["test:cancelled:1"]);
+  expect((await detailOf(e, c.id)).activity.map((a) => a.text)).toEqual([
+    "Created in Test (e2e) by Claude (chat “toast chat”)",
+    COPY_UNDONE,
+  ]);
+  evidence("agent-start-toast-board-hidden", { boardPanels: 0, toast: testingToast("chat test card"), undone: true });
+});
+
+test("agent-self-move-then-fails", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  const e = await setupTools();
+  await setWindowSize(e, WINDOW_WIDE);
+  // Review M1: the agent moves its own card (its run ends), then the rest of its turn fails.
+  const c = await rpcCard(e.page, e.projectId, "agent-tailfail card");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  const threadId = await threadOf(e, c.id);
+  const end = await lastTurnEnded(e, threadId);
+  expect(end.type).toBe("turn-failed");
+  const move = boardCalls(e, threadId).find((x) => x.name === toolName("board_move_card"))!;
+  expect(JSON.parse(move.output).runEnded).toBe(COPY_RUN_ENDED);
+  await waitColumn(e.page, "agent-tailfail card", "review");
+  await expect.poll(() => runRows(e, c.id).map((r) => `${r.kind}:${r.state}`), { timeout: UI_MS, ...POLL }).toEqual([
+    "first:failed",
+  ]);
+  const d = await detailOf(e, c.id);
+  expect(d.card.badge).toBe("failed");
+  expect(d.lastError).toBe("The tail of the turn failed.");
+  evidence("agent-self-move-then-fails", { runEnded: COPY_RUN_ENDED, run: "first:failed", badge: "failed" });
+});
+
+test("agent-cannot-cancel-owner-start", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  const e = await setupTools();
+  await setWindowSize(e, WINDOW_WIDE);
+  // Review M4 (ruling K-R7): the agent made the card, the owner started it; the agent's move out
+  // of In progress during the owner's undo window is refused, and the owner's start goes on.
+  const parent = await rpcCard(e.page, e.projectId, "agent-ownerstart parent");
+  await rpcMove(e.page, parent.id, "in_progress", 0);
+  const parentThread = await threadOf(e, parent.id);
+  await expect.poll(() => cardByTitle(e, "owner-started child")?.id ?? null, { timeout: TURN_MS, intervals: [100] }).not.toBeNull();
+  const child = cardByTitle(e, "owner-started child")!;
+  await rpcMove(e.page, child.id, "in_progress", 0);
+  await lastTurnEnded(e, parentThread);
+  const move = boardCalls(e, parentThread).find((x) => x.name === toolName("board_move_card"))!;
+  expect([move.isError, move.output]).toEqual([true, COPY_OWNER_START]);
+  await expect.poll(() => runRows(e, child.id).map((r) => `${r.kind}:${r.depth}`), { timeout: TURN_MS, ...POLL }).toEqual([
+    "first:0",
+  ]);
+  await expect.poll(async () => (await detailOf(e, child.id)).card.threadId !== null, { timeout: TURN_MS, ...POLL }).toBe(true);
+  expect(runRows(e, child.id)[0]!.state).not.toBe("cancelled");
+  evidence("agent-cannot-cancel-owner-start", { refusal: COPY_OWNER_START, ownerRun: "first:0, not cancelled" });
 });
 
 test("agent-depth-limit", async () => {
@@ -314,10 +472,9 @@ test("agent-depth-limit", async () => {
     .poll(() => runRows(e, c.id).map((r) => `${r.kind}:${r.depth}`), { timeout: CHAIN_MS, ...POLL })
     .toEqual(["test:0", "continue:1", "test:2", "continue:3"]);
   const threadId = await threadOf(e, c.id);
-  await expect
-    .poll(() => boardCalls(e, threadId).filter((x) => x.isError).length, { timeout: CHAIN_MS, ...POLL })
-    .toBe(1);
-  const calls = boardCalls(e, threadId);
+  const moves = () => boardCalls(e, threadId).filter((x) => x.name === toolName("board_move_card"));
+  await expect.poll(() => moves().filter((x) => x.isError).length, { timeout: CHAIN_MS, ...POLL }).toBe(1);
+  const calls = moves();
   expect(calls).toHaveLength(4);
   expect(calls.slice(0, 3).every((x) => !x.isError)).toBe(true);
   expect(calls[3]!.output).toBe(COPY_ASK_OWNER);
@@ -359,6 +516,10 @@ test("agent-tools-off", async () => {
   await waitTurnEnd(e.dataDir, chat.id, listed);
   expect(storedEvents(e.dataDir, chat.id).some((ev) => ev.type === "tool-result" && String(ev.body.output).startsWith(`${BOARD_SERVER}: ${BOARD_TOOLS.join(",")}`))).toBe(true);
 
+  // Review M3: a turn already running when the owner turns it off (it waits 6 s, then lists).
+  const lateChat = await createThread(e.page, e.projectId, "late chat");
+  const lateTurn = await sendRpc(e.page, lateChat.id, "tools-late now");
+
   // The owner turns it off in the board's Agents settings.
   await e.page.getByTestId("board-agent-settings-open").click();
   const toggle = e.page.getByRole("checkbox", { name: COPY_LET_AGENTS });
@@ -369,6 +530,9 @@ test("agent-tools-off", async () => {
   await e.page.keyboard.press("Escape");
   const read = await rawRpc(e.page, "GetBoardSettings", {});
   expect(read.ok && (read.value as { agentsManageCards: boolean }).agentsManageCards).toBe(false);
+  await waitTurnEnd(e.dataDir, lateChat.id, lateTurn);
+  const late = boardCalls(e, lateChat.id);
+  expect(late.map((c) => [c.name, c.isError, c.output])).toEqual([[toolName("board_list_cards"), true, COPY_TOOLS_OFF]]);
 
   const off = await echoOf("echo-options tools off");
   expect(off.sdkMcp).toBeNull();
@@ -392,7 +556,10 @@ test("agent-tools-activity", async () => {
   await rpcMove(e.page, parent.id, "in_progress", 0);
   const threadId = await threadOf(e, parent.id);
   await lastTurnEnded(e, threadId);
-  expect(boardCalls(e, threadId).map((c) => c.isError)).toEqual([false, false, false, false]);
+  const calls = boardCalls(e, threadId);
+  expect(calls.map((c) => c.isError)).toEqual([false, false, false, true, false, false]);
+  // Review I3: its own card was never seen by this turn: a move without fromColumn waits for a list.
+  expect(calls[3]!.output).toBe(COPY_LIST_FIRST);
   await waitColumn(e.page, "activity child renamed", "review");
   await waitColumn(e.page, "agent-activity parent", "review");
   const by = "by Claude (card “agent-activity parent”)";

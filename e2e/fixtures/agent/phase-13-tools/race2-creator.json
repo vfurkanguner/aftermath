@@ -1,0 +1,45 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": {
+        "title": "race2-target card",
+        "column": "in_progress"
+      },
+      "saveAs": "target"
+    },
+    {
+      "type": "barrier",
+      "name": "race2-seen",
+      "count": 2,
+      "timeoutMs": 90000
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_list_cards",
+      "input": {}
+    },
+    {
+      "type": "barrier",
+      "name": "race2-go",
+      "count": 2,
+      "timeoutMs": 30000
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_move_card",
+      "input": {
+        "cardId": "{{saved.target.card.id}}",
+        "column": "done"
+      }
+    },
+    {
+      "type": "text",
+      "text": "Raced."
+    }
+  ]
+}

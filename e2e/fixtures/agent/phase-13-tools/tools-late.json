@@ -1,0 +1,20 @@
+{
+  "steps": [
+    {
+      "type": "barrier",
+      "name": "tools-late-wait",
+      "count": 2,
+      "timeoutMs": 6000
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_list_cards",
+      "input": {}
+    },
+    {
+      "type": "text",
+      "text": "Late."
+    }
+  ]
+}

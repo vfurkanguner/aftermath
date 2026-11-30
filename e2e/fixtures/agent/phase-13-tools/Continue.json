@@ -1,6 +1,22 @@
 {
   "steps": [
-    { "type": "turnTool", "server": "aftermath-board", "tool": "board_move_card", "input": { "column": "test" } },
-    { "type": "text", "text": "To Test (e2e) again." }
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_list_cards",
+      "input": {}
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_move_card",
+      "input": {
+        "column": "test"
+      }
+    },
+    {
+      "type": "text",
+      "text": "To Test (e2e) again."
+    }
   ]
 }
