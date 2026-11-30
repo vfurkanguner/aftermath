@@ -1621,6 +1621,9 @@ test("side-tabs-draft-worktree-locked", async () => {
   await expect(toggle).toHaveAttribute("aria-disabled", "true", { timeout: UI_MS });
   await toggle.click({ force: true });
   await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  // The click closed its tooltip: leave the toggle, then hover it again.
+  await e.page.mouse.move(WIDE_WINDOW.width / 2, WIDE_WINDOW.height / 2);
+  await e.page.keyboard.press("Escape");
   await toggle.hover();
   const tip = e.page.getByRole("tooltip").first();
   await expect(tip).toBeVisible({ timeout: UI_MS });
@@ -1815,6 +1818,8 @@ test("side-panel-overlay-leaves-composer", async () => {
   // The chat ends where the column starts: its scrollbar edge and its composer stay uncovered.
   expect(chatBox.x + chatBox.width - column.x, "the chat's right edge is not under the column").toBeLessThanOrEqual(PX_TOLERANCE);
   expect(chatBox.width, "the dock keeps its floor").toBeGreaterThanOrEqual(OVERLAY_DOCK_FLOOR_PX - PX_TOLERANCE);
+  // A disabled send (empty composer) takes no pointer events: type first, so the probe sees it.
+  await chat.getByTestId("composer-input").fill("reach me");
   const send = chat.getByTestId("composer-send");
   const sendBox = (await send.boundingBox())!;
   const hit = await e.page.evaluate(
