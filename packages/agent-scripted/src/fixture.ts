@@ -94,8 +94,11 @@ const McpProbeStep = Schema.Struct({
  * "Denied by the user."), then the handler's text as the tool result. Emits the call as
  * `mcp__<server>__<tool>`. Input strings may hold placeholders, filled before the call:
  * `{{promptLast}}` (the prompt's last whitespace-separated word) and `{{saved.<key>.<path>}}`
- * (a dotted path into the JSON result an earlier step of this turn saved with `saveAs`).
+ * (a dotted path into the JSON result an earlier step of this turn saved with `saveAs`) and
+ * `{{promptWord.<n>}}` (the prompt's n-th whitespace-separated word, 0 = the first).
  * Without that server or tool on the turn the result is an error naming what is missing.
+ * `imageTo` (phase 12, `device_screenshot`): the result's picture, if any, is written to this
+ * path inside the turn's cwd (what a model would see), and the result text names its size.
  */
 const TurnToolStep = Schema.Struct({
   type: Schema.Literal("turnTool"),
@@ -103,6 +106,7 @@ const TurnToolStep = Schema.Struct({
   tool: Schema.String,
   input: Schema.Record(Schema.String, Schema.String),
   saveAs: Schema.optionalKey(Schema.String),
+  imageTo: Schema.optionalKey(Schema.String),
 });
 /**
  * Final review I2: a `Bash` call the way the agent CLI runs one: a child of the turn (its cwd; the

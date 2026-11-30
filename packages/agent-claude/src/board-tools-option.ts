@@ -5,7 +5,7 @@ import { z } from "zod";
 
 /*
  * Phase 13 (agent card tools): the turn's in-process tool servers (`TurnContext.turnToolServers`,
- * e.g. `aftermath-board`) as SDK servers (`createSdkMcpServer`, `type: "sdk"`), added to the
+ * e.g. `aftermath-board`, and phase 12's `aftermath-device`) as SDK servers (`createSdkMcpServer`, `type: "sdk"`), added to the
  * turn's `mcpServers` option for that turn only. Their handlers run in the server process and
  * already know the calling thread and turn. Their calls go through `canUseTool` like any tool
  * (review I2): an ask-mode thread asks the owner for create/move/update; listing is read-only.
@@ -27,9 +27,11 @@ export const turnToolNamesOf = (config: unknown): ReadonlyArray<string> | undefi
 const paramSchema = (param: TurnToolParam) => {
   const values = param.values;
   const base =
-    values !== undefined && values.length > 0
-      ? z.enum(values as [string, ...string[]]).describe(param.description)
-      : z.string().describe(param.description);
+    param.type === "number"
+      ? z.number().describe(param.description)
+      : values !== undefined && values.length > 0
+        ? z.enum(values as [string, ...string[]]).describe(param.description)
+        : z.string().describe(param.description);
   return param.required ? base : base.optional();
 };
 
@@ -59,7 +61,13 @@ const sdkServer = (server: TurnToolServer, sdk: SdkServerFns): McpServerConfig =
         Object.fromEntries(t.params.map((p) => [p.name, paramSchema(p)])),
         async (args) => {
           const result = await Effect.runPromise(t.call(args as Record<string, unknown>));
-          return { content: [{ type: "text" as const, text: result.text }], isError: result.isError };
+          const text = { type: "text" as const, text: result.text };
+          // Phase 12 (`device_screenshot`): the picture after its text, as an MCP image block.
+          const content =
+            result.image === undefined
+              ? [text]
+              : [text, { type: "image" as const, data: result.image.data, mimeType: result.image.mimeType }];
+          return { content, isError: result.isError };
         },
       ),
     ),

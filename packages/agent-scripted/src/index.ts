@@ -247,6 +247,7 @@ const SAVED_PLACEHOLDER = /\{\{saved\.([A-Za-z0-9_-]+)((?:\.[A-Za-z0-9_-]+)*)\}\
 const fillToolInput = (text: string, prompt: string, saved: ReadonlyMap<string, unknown>): string =>
   text
     .replace(/\{\{promptLast\}\}/g, () => prompt.trim().split(/\s+/).pop() ?? "")
+    .replace(/\{\{promptWord\.(\d+)\}\}/g, (_m, n: string) => prompt.trim().split(/\s+/)[Number(n)] ?? "")
     .replace(SAVED_PLACEHOLDER, (_m, key: string, path: string) => {
       let value: unknown = saved.get(key);
       for (const part of path.split(".").filter((p) => p !== "")) {
@@ -254,6 +255,15 @@ const fillToolInput = (text: string, prompt: string, saved: ReadonlyMap<string, 
       }
       return typeof value === "string" || typeof value === "number" ? String(value) : "";
     });
+
+/** `imageTo`: a relative path inside the turn's cwd (never above it). */
+const writeImage = (cwd: string, rel: string, base64: string): Effect.Effect<void> =>
+  Effect.promise(async () => {
+    const target = resolve(cwd, rel);
+    if (!target.startsWith(`${resolve(cwd)}/`)) return;
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(target, Buffer.from(base64, "base64"));
+  });
 
 const NO_ATTACHMENTS = "none";
 const ATTACHMENT_SEPARATOR = "; ";
@@ -479,6 +489,7 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
                   decision !== "allow"
                     ? Effect.succeed<AgentEvent>({ type: "tool-result", toolCallId, output: DENIED_OUTPUT, isError: true })
                     : Effect.uninterruptible(tool.call(input)).pipe(
+                Effect.tap((r) => (step.imageTo === undefined || r.image === undefined ? Effect.void : writeImage(ctx.cwd, step.imageTo, r.image.data))),
                 Effect.map((r): AgentEvent => {
                   if (step.saveAs !== undefined && !r.isError) {
                     try {

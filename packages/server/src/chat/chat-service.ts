@@ -283,7 +283,7 @@ const folderExists = (path: string): Effect.Effect<boolean> =>
     ),
   );
 
-/** See `ChatServiceShape.setTurnTools`. Never fails; an empty list gives the turn nothing. */
+/** See `ChatServiceShape.addTurnTools`. Never fails; an empty list gives the turn nothing. */
 export type TurnToolsProvider = (turn: {
   readonly threadId: string;
   readonly turnId: string;
@@ -341,11 +341,12 @@ export interface ChatServiceShape {
   /** Internal (the kanban engine): every turn's start and end, in order. */
   readonly activity: Stream.Stream<ThreadActivity>;
   /**
-   * Internal (phase 13, agent card tools): the in-process tool servers every turn asks for when
-   * its adapter starts (each attempt), given the turn's thread, turn and project. Set once by
-   * the board layer; until then no turn gets any.
+   * Internal (phase 13, agent card tools; phase 12 Task 4, device tools): a provider of the
+   * in-process tool servers every turn asks for when its adapter starts (each attempt), given the
+   * turn's thread, turn and project. Added once each by the board layer and the device service;
+   * a turn gets every provider's servers, in the order they were added.
    */
-  readonly setTurnTools: (provider: TurnToolsProvider) => void;
+  readonly addTurnTools: (provider: TurnToolsProvider) => void;
   /**
    * Ruling K-R13: the Bash sandbox policy `turnId` (the thread's newest turn) ran under: null when
    * it ran unsandboxed, undefined when that turn is not the thread's newest or never got that far.
@@ -418,16 +419,18 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       });
     const callsByAccount = new Map<string, number>();
     const turns = new Map<string, RunningTurn>();
-    let turnToolsProvider: TurnToolsProvider | undefined;
+    const turnToolsProviders: TurnToolsProvider[] = [];
     /** Ruling K-R13: each thread's newest turn and the sandbox policy it ran under (one entry per thread). */
     const turnSandboxes = new Map<string, { readonly turnId: string; readonly policy: SandboxPolicy | null }>();
     /** The turn's in-process tool servers as a `TurnContext` field (none: no field). */
     const turnToolsFor = (turn: Parameters<TurnToolsProvider>[0]): { turnToolServers?: ReadonlyArray<TurnToolServer> } => {
-      let servers: ReadonlyArray<TurnToolServer> = [];
-      try {
-        servers = turnToolsProvider?.(turn) ?? [];
-      } catch {
-        servers = [];
+      const servers: TurnToolServer[] = [];
+      for (const provider of turnToolsProviders) {
+        try {
+          servers.push(...provider(turn));
+        } catch {
+          // A provider that throws gives this turn nothing; the others still count.
+        }
       }
       return servers.length === 0 ? {} : { turnToolServers: servers };
     };
@@ -1228,8 +1231,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         sendMessage(threadId, text, attachmentIds, "board", turnMcpServers),
       createThreadInternal,
       activity: Stream.fromPubSub(activityHub),
-      setTurnTools: (provider) => {
-        turnToolsProvider = provider;
+      addTurnTools: (provider) => {
+        turnToolsProviders.push(provider);
       },
       turnSandbox: (threadId, turnId) => {
         const entry = turnSandboxes.get(threadId);

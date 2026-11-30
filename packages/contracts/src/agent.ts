@@ -87,21 +87,36 @@ export interface TurnContext {
   readonly turnToolServers?: ReadonlyArray<TurnToolServer>;
 }
 
-/** One string argument of an in-process turn tool. `values`: the only values it takes. */
+/**
+ * One argument of an in-process turn tool. `values`: the only values it takes. `type`: a string
+ * (the default) or a number (phase 12: device coordinates); a handler still gets a number as a
+ * string from a scripted turn, so it parses either.
+ */
 export interface TurnToolParam {
   readonly name: string;
   readonly description: string;
   readonly required: boolean;
   readonly values?: ReadonlyArray<string>;
+  readonly type?: "string" | "number";
 }
 
-/** What an in-process turn tool hands back to the agent (`isError`: a tool error, the text says why). */
+/** A picture a turn tool hands back with its text (phase 12: `device_screenshot`), base64. */
+export interface TurnToolImage {
+  readonly data: string;
+  readonly mimeType: "image/png";
+}
+
+/**
+ * What an in-process turn tool hands back to the agent (`isError`: a tool error, the text says
+ * why). `image`: a picture after the text, as an MCP image block.
+ */
 export interface TurnToolResult {
   readonly text: string;
   readonly isError: boolean;
+  readonly image?: TurnToolImage;
 }
 
-/** An in-process tool: string arguments only; `call` never fails (a refusal is an `isError` result). */
+/** An in-process tool: string or number arguments; `call` never fails (a refusal is an `isError` result). */
 export interface TurnTool {
   readonly name: string;
   readonly description: string;
