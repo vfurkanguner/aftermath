@@ -787,10 +787,29 @@ test.describe("device service", () => {
     if (psScratch !== "") removeScratch(psScratch);
   });
 
-  const expectOwnerUntouched = (): { sims: number; avdFiles: number } => {
-    expect(ownerSimStates(), "an owner simulator changed state").toEqual(ownerSimsBefore);
+  /**
+   * The owner's devices are untouched by the app. Other sessions on this machine boot and shut
+   * down their own simulators in the default set during a run (one did, run t2r2-2), so a state
+   * change alone proves nothing: every changed owner simulator must be absent from every process
+   * the app started that is still running (its helpers and guards name the UDID they act on), and
+   * the server only ever lists the private fixture set (`device-list`). Owner AVD files must not
+   * change at all.
+   */
+  const expectOwnerUntouched = (): { sims: number; avdFiles: number; changedElsewhere: string[] } => {
+    const now = ownerSimStates();
+    const changed = Object.keys({ ...ownerSimsBefore, ...now }).filter((udid) => ownerSimsBefore[udid] !== now[udid]);
+    const mainPid = app?.app.process().pid;
+    const ours = mainPid === undefined ? [] : descendantsOf(mainPid, psAll());
+    const guards = procsWith("aftermath-device-guard");
+    for (const udid of changed) {
+      expect([...ours, ...guards].filter((r) => r.command.includes(udid)), `an app process acts on owner simulator ${udid}`).toEqual([]);
+    }
     expect(ownerAvdStamps(), "an owner AVD file changed").toEqual(ownerAvdsBefore);
-    return { sims: Object.keys(ownerSimsBefore).length, avdFiles: Object.keys(ownerAvdsBefore).length };
+    return {
+      sims: Object.keys(ownerSimsBefore).length,
+      avdFiles: Object.keys(ownerAvdsBefore).length,
+      changedElsewhere: changed.map((udid) => `${ownerSimsBefore[udid] ?? "absent"} → ${now[udid] ?? "absent"}`),
+    };
   };
 
   test("device-list", async () => {
