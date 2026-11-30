@@ -1,0 +1,11 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": { "title": "{{promptLast}}", "column": "test" }
+    },
+    { "type": "text", "text": "Asked for tests." }
+  ]
+}
