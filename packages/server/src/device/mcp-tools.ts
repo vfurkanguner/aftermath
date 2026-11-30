@@ -84,10 +84,15 @@ const pixelsOf = (t: ToolTarget): { width: number; height: number } =>
     ? { width: Math.round(t.screen.width * t.screen.scale), height: Math.round(t.screen.height * t.screen.scale) }
     : { width: t.screen.width, height: t.screen.height };
 
-/** A size fitted so its longest side is at most `DEVICE_TOOL_SCREEN_MAX`. */
+/**
+ * A size fitted so its longest side is at most `DEVICE_TOOL_SCREEN_MAX`: the width is scaled and
+ * the height follows from it, as the Android emulator derives a screenshot's height (measured:
+ * 1080 × 2340 asked at 738 × 1600 comes back 738 × 1599), so the size asked for is the size given.
+ */
 const fit = (width: number, height: number): { width: number; height: number } => {
   const f = Math.min(1, DEVICE_TOOL_SCREEN_MAX / Math.max(width, height));
-  return { width: Math.max(1, Math.round(width * f)), height: Math.max(1, Math.round(height * f)) };
+  const w = Math.max(1, Math.round(width * f));
+  return { width: w, height: Math.max(1, Math.min(DEVICE_TOOL_SCREEN_MAX, Math.round((w * height) / width))) };
 };
 
 const sideways = (orientation: string): boolean => orientation.startsWith("landscape");

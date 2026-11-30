@@ -97,9 +97,11 @@ const ADB = join(ANDROID_SDK, "platform-tools/adb");
 
 type ToolOutcome = { name: string; input: Record<string, unknown>; output: string; isError: boolean };
 
+/** The server's rule: the width is scaled, the height follows (as the Android emulator does). */
 const fit = (w: number, h: number) => {
   const f = Math.min(1, SCREEN_MAX / Math.max(w, h));
-  return { width: Math.round(w * f), height: Math.round(h * f) };
+  const width = Math.round(w * f);
+  return { width, height: Math.min(SCREEN_MAX, Math.round((width * h) / w)) };
 };
 const pngSize = (file: string) => {
   const b = readFileSync(file);
