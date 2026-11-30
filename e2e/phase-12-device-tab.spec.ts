@@ -768,36 +768,34 @@ test("device-stale-answer", async () => {
   const held = new Set<string>();
   let released = 0;
   let routed = 0;
+  const samples: string[] = [];
   const text = (m: string | Buffer): string => (typeof m === "string" ? m : m.toString("utf8"));
   await P().routeWebSocket(/\/rpc/, (ws) => {
     routed += 1;
     const server = ws.connectToServer();
     ws.onMessage((m) => {
-      if (holdNext) {
-        try {
-          for (const x of [JSON.parse(text(m))].flat() as { _tag?: string; tag?: string; id?: unknown }[]) {
-            if (x._tag === "Request" && x.tag === "OpenDevice") {
-              held.add(String(x.id));
-              holdNext = false;
-            }
-          }
-        } catch {}
+      const t = text(m);
+      if (samples.length < 3) samples.push(t.slice(0, 160));
+      // A request names its tag and its id (the key order is the serializer's).
+      if (holdNext && t.includes('"OpenDevice"')) {
+        const id = /"id":"?(\d+)"?/.exec(t)?.[1];
+        if (id !== undefined) {
+          held.add(id);
+          holdNext = false;
+        }
       }
       server.send(m);
     });
     server.onMessage((m) => {
-      if (held.size > 0) {
-        try {
-          const hit = ([JSON.parse(text(m))].flat() as { _tag?: string; requestId?: unknown }[]).find((x) => x._tag === "Exit" && held.has(String(x.requestId)));
-          if (hit !== undefined) {
-            held.delete(String(hit.requestId));
-            setTimeout(() => {
-              ws.send(m);
-              released += 1;
-            }, HOLD_MS);
-            return;
-          }
-        } catch {}
+      const t = text(m);
+      const id = [...held].find((h) => t.includes('"Exit"') && new RegExp(`"requestId":"?${h}"?[,}]`).test(t));
+      if (id !== undefined) {
+        held.delete(id);
+        setTimeout(() => {
+          ws.send(m);
+          released += 1;
+        }, HOLD_MS);
+        return;
       }
       ws.send(m);
     });
@@ -813,7 +811,7 @@ test("device-stale-answer", async () => {
   holdNext = true;
   await row.click();
   await expect(tabRoot()).toHaveAttribute("data-state", "opening");
-  await until(() => held.size === 1, UI_MS, `the first OpenDevice to be held (routed sockets: ${routed})`);
+  await until(() => held.size === 1, UI_MS, `the first OpenDevice to be held (routed sockets: ${routed}, samples: ${JSON.stringify(samples)})`);
   await P().getByTestId("device-cancel").click();
   await expect(tabRoot()).toHaveAttribute("data-state", "picker");
   await row.click();
