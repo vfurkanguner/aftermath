@@ -351,7 +351,12 @@ test(BOARD_TEST, { tag: PERF_TAG }, async () => {
     return { kind: "keyboard", frame: kFrame, foreign: foreignRenders(rendersDelta(kBefore, await rendererBoard(page)), ["todo", "review"]) };
   };
   for (let round = 0; round < ROUNDS; round++) {
-    rounds.push(await pointerDrag(round));
+    // DEBUG (round 2 of Task 5, reverted): the first drag under the profiler.
+    if (round === 0) {
+      await cpuProfile(profileCdp, `${BOARD_TEST}-first-drag`, async () => {
+        rounds.push(await pointerDrag(round));
+      });
+    } else rounds.push(await pointerDrag(round));
     await sleep(CLICK_GUARD_MS);
 
     rounds.push(await keyboardDrag());
