@@ -112,7 +112,8 @@
  * Code blocks are one container (unslop audit, item 11): Streamdown draws a padded card holding a
  * second bordered box. Here the header row and the code body share the card's one surface and
  * radius; a hairline under the header is the only line inside. The copy action loses its own box
- * and sits centred in the 40 px header (Streamdown places it 8 px from the top and right).
+ * and sits centred in the header (`--code-header-height`; Streamdown places it 8 px from the top
+ * and right, so the header is 8 + 24 + 8).
  */
 .am-md [data-streamdown="code-block"] {
   gap: 0;
@@ -121,8 +122,8 @@
   border-radius: var(--radius);
 }
 .am-md [data-streamdown="code-block-header"] {
-  height: 40px;
-  padding-inline: 12px;
+  height: var(--code-header-height);
+  padding-inline: var(--code-header-pad);
   border-bottom: 1px solid var(--border);
 }
 .am-md [data-streamdown="code-block-body"] {
