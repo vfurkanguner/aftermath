@@ -24,6 +24,8 @@ function useMountedCount(total: number): number {
   const complete = mounted === Number.POSITIVE_INFINITY;
   useEffect(() => {
     if (complete) return;
+    // An empty column (before the board's first snapshot, too) has nothing to catch up with yet.
+    if (total === 0) return;
     if (mounted >= total) {
       setMounted(Number.POSITIVE_INFINITY);
       return;
