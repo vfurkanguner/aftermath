@@ -447,7 +447,7 @@
     "max": 0,
     "unit": "count",
     "hard": true,
-    "note": "Phase 13 Task 5: 10 sequential test runs on the fixture (alternating pass and fail, after one warm-up run of each); after them, everything settled, minus the warm-up baseline (same board state). <dataDir>/test-reports folders beyond one per finished test run (the test also requires the two sets equal)."
+    "note": "Phase 13 Task 5: 10 sequential test runs on the fixture (alternating pass and fail, after one warm-up run of each); after them, everything settled, minus the warm-up baseline (same board state). <dataDir>/test-reports folders beyond the newest 5 finished test runs of each card (K-R10; the test also requires the two sets equal)."
   },
   "perf-kanban-test-runs.reportDirsAfterDelete": {
     "max": 0,

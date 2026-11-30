@@ -417,6 +417,8 @@ const RUNS_TEST_MS = 1_200_000;
 /** After the last run, everything it started is gone within this. */
 const SETTLE_MS = 20_000;
 const SETTLE_QUIET_MS = 2_000;
+/** `TEST_REPORTS_KEPT_PER_CARD` (`packages/server/src/kanban/engine.ts`, ruling K-R10). */
+const TEST_REPORTS_KEPT_PER_CARD = 5;
 
 /** The server's open file descriptors (`lsof -p`, rows minus its header). */
 function openFds(pid: number): number {
@@ -532,10 +534,12 @@ test(RUNS_TEST, { tag: PERF_TAG }, async () => {
   await sleep(SETTLE_QUIET_MS);
   const after = await snapshot(e, pid);
 
-  // Kept reports: exactly one folder per finished test run, named by it; none outlives its card.
-  const runIds = cards.flatMap((c) => testRuns(e.dataDir, c.id).map((r) => r.id)).sort();
+  // Kept reports: one folder per kept test run, named by it; none outlives its card.
+  // K-R10: each card keeps its newest `TEST_REPORTS_KEPT_PER_CARD` reports.
+  const allRuns = cards.map((c) => testRuns(e.dataDir, c.id).map((r) => r.id));
+  expect(allRuns.flat()).toHaveLength(MEASURED_RUNS + cards.length);
+  const runIds = allRuns.flatMap((ids) => ids.slice(-TEST_REPORTS_KEPT_PER_CARD)).sort();
   const dirs = reportDirs(e.dataDir);
-  expect(runIds).toHaveLength(MEASURED_RUNS + cards.length);
   expect(dirs).toEqual(runIds);
   for (const c of cards) {
     const d = await cardDetail(e.page, c.id);

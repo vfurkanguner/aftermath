@@ -640,3 +640,57 @@ test("test-run-server-only-killed", async () => {
   await screenshot(e.page, "test-run-server-only-killed", "after-respawn");
   evidence("test-run-server-only-killed", { respawned: true, alive: pids.filter(alive).length, portFree: !(await listening(port)) });
 });
+
+test("test-reports-kept-newest-5", async () => {
+  test.setTimeout(TEST_RUN_MS * 8);
+  // K-R10: a card keeps the kept reports of its newest 5 test runs; each newer report deletes
+  // the older folders, and a capability of a deleted report serves nothing.
+  const KEPT = 5;
+  const RUNS = KEPT + 2;
+  const e = await setupP13E2e(tr, { FIXTURE_HTML_REPORT: "1" });
+  const title = "e2e-pass kept reports";
+  const c = await rpcCard(e.page, e.projectId, title);
+  const serverUrl = await e.page.evaluate(() => (window as unknown as { aftermath: { serverUrl: string } }).aftermath.serverUrl);
+  const reportUrl = async (): Promise<string> => {
+    const r = await rawRpc(e.page, "OpenTestReport", { cardId: c.id });
+    expect(r.ok, JSON.stringify(r)).toBe(true);
+    return new URL((r.value as { url: string }).url, serverUrl).toString();
+  };
+  const reportsDir = join(e.dataDir, TEST_REPORTS_DIR);
+  const folders = (): string[] => (existsSync(reportsDir) ? readdirSync(reportsDir).sort() : []);
+  const runIds: string[] = [];
+  let firstUrl = "";
+  for (let i = 0; i < RUNS; i++) {
+    await rpcMove(e.page, c.id, "test", 0);
+    await expect
+      .poll(async () => (await detailOf(e, c.id)).runs.filter((r) => r.kind === "test" && r.state === "completed").length, {
+        timeout: TEST_RUN_MS,
+        ...POLL,
+      })
+      .toBe(i + 1);
+    await waitColumn(e.page, title, "done", TEST_RUN_MS);
+    // This run's id: the one test run not seen before.
+    const fresh = (await detailOf(e, c.id)).runs.filter((r) => r.kind === "test" && !runIds.includes(r.id));
+    expect(fresh).toHaveLength(1);
+    runIds.push(fresh[0]!.id);
+    if (i === 0) {
+      firstUrl = await reportUrl();
+      expect((await fetch(firstUrl)).status).toBe(200);
+    }
+    // Never more than KEPT folders, and always the newest ones.
+    expect(folders().length).toBe(Math.min(i + 1, KEPT));
+  }
+  const kept = folders();
+  const newest = (await detailOf(e, c.id)).testReport!;
+  expect(kept).toHaveLength(KEPT);
+  expect(kept).toEqual(runIds.slice(-KEPT).sort());
+  // The newest report's folder is kept and served; the first run's folder is gone, and its URL serves nothing.
+  expect(kept.some((f) => newest.reportPath!.includes(f))).toBe(true);
+  expect(existsSync(newest.reportPath!)).toBe(true);
+  expect((await fetch(firstUrl)).status).toBe(404);
+  const latest = await reportUrl();
+  const served = await fetch(latest);
+  expect(served.status).toBe(200);
+  expect(await served.text()).toBe(readFileSync(newest.reportPath!, "utf8"));
+  evidence("test-reports-kept-newest-5", { runs: RUNS, keptFolders: kept.length, firstUrlAfter: 404, newestServed: 200 });
+});
