@@ -36,7 +36,8 @@ export const DevicePlatform = Schema.Literals(["ios", "android"]);
 export type DevicePlatform = typeof DevicePlatform.Type;
 
 export const IosDeviceState = Schema.Literals(["booted", "booting", "shutdown", "shutting-down", "unknown"]);
-export const AndroidDeviceState = Schema.Literals(["running", "stopped"]);
+/** `booting`: Aftermath is starting this AVD right now (an `OpenDevice` in progress). */
+export const AndroidDeviceState = Schema.Literals(["running", "booting", "stopped"]);
 
 export const IosDevice = Schema.Struct({
   udid: Schema.String,
@@ -110,7 +111,13 @@ export type DeviceInputEvent = typeof DeviceInputEvent.Type;
 export type DeviceStreamControl =
   | { readonly type: "config"; readonly codec: "avc"; readonly avcC: string; readonly width: number; readonly height: number }
   | { readonly type: "screen"; readonly screen: DeviceScreen; readonly orientation: string }
-  | { readonly type: "ended"; readonly reason: "closed" | "taken-over" | "device-gone" | "server-stopping" };
+  /** Frames the server skipped for this socket because it was not reading (sent before the next frame). */
+  | { readonly type: "dropped"; readonly count: number }
+  | {
+      readonly type: "ended";
+      /** `stream-failed`: the device's frame source broke; the capability stays valid, reconnect. */
+      readonly reason: "closed" | "taken-over" | "device-gone" | "server-stopping" | "stream-failed";
+    };
 
 /** Another chat owns the device: `TakeOverDevice` with this `deviceSessionId` moves it. */
 export class DeviceInUse extends Schema.TaggedError<DeviceInUse>()("DeviceInUse", {
@@ -130,6 +137,12 @@ export class DeviceUnavailable extends Schema.TaggedError<DeviceUnavailable>()("
     "boot-failed",
     "helper-missing",
     "sdk-missing",
+    /** The simulator is in a state Aftermath does not boot from (neither booted nor shut down). */
+    "busy",
+    /** `CancelDeviceOpen` stopped the boot. */
+    "cancelled",
+    /** The server is shutting down. */
+    "server-stopping",
   ]),
 }) {}
 
@@ -148,6 +161,15 @@ export const DeviceRpcs = RpcGroup.make(
     payload: { platform: DevicePlatform, id: Schema.String, chatKey: Schema.String },
     success: DeviceOpened,
     error: Schema.Union([DeviceInUse, DeviceUnavailable]),
+  }),
+  /**
+   * Stops an `OpenDevice` of `chatKey` still booting this device: the boot is abandoned (a
+   * device Aftermath started for it is shut down again) and that `OpenDevice` fails `cancelled`.
+   * Idempotent; a no-op when nothing is booting. Boot progress: `ListDevices` shows the device
+   * `booting` meanwhile.
+   */
+  Rpc.make("CancelDeviceOpen", {
+    payload: { platform: DevicePlatform, id: Schema.String, chatKey: Schema.String },
   }),
   /** Moves the session to `chatKey`: the previous owner's stream ends (`taken-over`). */
   Rpc.make("TakeOverDevice", {
