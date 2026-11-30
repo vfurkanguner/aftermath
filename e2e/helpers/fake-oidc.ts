@@ -10,9 +10,10 @@ import Provider from "oidc-provider";
  *   are: its redirect `http://localhost/api/auth/oauth2/callback/google` matches on any port
  *   (RFC 8252 loopback), so every instance's server port works.
  * - Three accounts with fixed `sub`, `name`, `email` and `email_verified`.
- * - The login step waits on its own page until the test calls `setNextLogin`; the page reloads
- *   itself, so a ceremony a test left open finishes as soon as a login is set (or never, when the
- *   test closes the page). Each login is used once. Consent is granted without a page.
+ * - The login step waits on its own page until the test calls `setNextLogin`; the page asks the
+ *   issuer every `WAIT_POLL_MS` and reloads once a login is set, so a ceremony a test left open
+ *   finishes then (or never, when the test closes the page). Each login is used once. Consent is
+ *   granted without a page.
  * - Every ID token the token endpoint issues is kept (`lastIdTokens`), for the secret scans.
  */
 
@@ -34,8 +35,10 @@ export const FAKE_CLIENT = {
 const REDIRECT_URI = "http://localhost/api/auth/oauth2/callback/google";
 const DISCOVERY_PATH = "/.well-known/openid-configuration";
 const INTERACTION_PREFIX = "/interaction/";
-/** How often the waiting login page reloads itself. */
-const WAIT_RELOAD_MS = 250;
+/** How often the waiting login page asks whether a login is set. */
+const WAIT_POLL_MS = 250;
+/** `<interaction>/ready`: "1" once a login is set. */
+const READY_SUFFIX = "/ready";
 const SCOPES = "openid email profile";
 const HTTP_OK = 200;
 const HTTP_SERVER_ERROR = 500;
@@ -55,8 +58,9 @@ export type FakeIssuer = {
 
 const waitingPage = (): string =>
   `<!doctype html><meta charset="utf-8"><title>Fake Google</title>` +
-  `<meta http-equiv="refresh" content="${WAIT_RELOAD_MS / 1000}">` +
-  `<p data-testid="fake-google-waiting">Choose an account</p>`;
+  `<p data-testid="fake-google-waiting">Choose an account</p>` +
+  `<script>setInterval(async () => { const r = await fetch(location.pathname + "${READY_SUFFIX}").catch(() => null);` +
+  ` if (r !== null && (await r.text()) === "1") location.reload(); }, ${WAIT_POLL_MS});</script>`;
 
 export async function startFakeIssuer(): Promise<FakeIssuer> {
   const server = createServer();
@@ -127,6 +131,11 @@ export async function startFakeIssuer(): Promise<FakeIssuer> {
   };
 
   server.on("request", (req: IncomingMessage, res: ServerResponse) => {
+    if ((req.url ?? "").startsWith(INTERACTION_PREFIX) && (req.url ?? "").endsWith(READY_SUFFIX)) {
+      res.writeHead(HTTP_OK, { "content-type": "text/plain", "cache-control": "no-store" });
+      res.end(nextLogin === null ? "0" : "1");
+      return;
+    }
     if ((req.url ?? "").startsWith(INTERACTION_PREFIX)) {
       interaction(req, res).catch(() => {
         if (!res.headersSent) res.writeHead(HTTP_SERVER_ERROR);
