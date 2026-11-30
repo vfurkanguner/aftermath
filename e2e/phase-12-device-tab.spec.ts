@@ -195,6 +195,43 @@ const consoleErrors: { at: number; text: string }[] = [];
 /** Every `/device` socket the renderer opened, with its received frames. */
 const sockets: { url: string; frames: number; media: number; closed: boolean; controls: { type: string; [k: string]: unknown }[]; ws: PwWebSocket }[] = [];
 
+/**
+ * The app's RPC traffic, watched passively (sockets opened after the spec's listener): when each
+ * OpenDevice and CancelDeviceOpen was sent, and each OpenDevice's answer (its session, or none).
+ */
+const rpcLog = {
+  opens: new Map<string, number>(),
+  cancels: [] as number[],
+  answers: [] as { requestId: string; at: number; session: string | null }[],
+};
+type RpcItem = { _tag?: string; id?: unknown; tag?: string; requestId?: unknown; exit?: { _tag?: string; value?: { deviceSessionId?: string } } };
+const rpcItems = (payload: string | Buffer): RpcItem[] => {
+  try {
+    return [JSON.parse(typeof payload === "string" ? payload : payload.toString("utf8"))].flat() as RpcItem[];
+  } catch {
+    return [];
+  }
+};
+function watchRpc(ws: PwWebSocket): void {
+  ws.on("framesent", ({ payload }) => {
+    for (const m of rpcItems(payload)) {
+      if (m._tag !== "Request") continue;
+      if (m.tag === "OpenDevice") rpcLog.opens.set(String(m.id), Date.now());
+      if (m.tag === "CancelDeviceOpen") rpcLog.cancels.push(Date.now());
+    }
+  });
+  ws.on("framereceived", ({ payload }) => {
+    for (const m of rpcItems(payload)) {
+      if (m._tag !== "Exit" || !rpcLog.opens.has(String(m.requestId))) continue;
+      rpcLog.answers.push({
+        requestId: String(m.requestId),
+        at: Date.now(),
+        session: m.exit?._tag === "Success" ? (m.exit.value?.deviceSessionId ?? null) : null,
+      });
+    }
+  });
+}
+
 const SIM = (): { udid: string; name: string } => sims!.devices[0]!;
 const simctl = (...args: string[]): string =>
   execFileSync("/usr/bin/xcrun", ["simctl", "--set", sims!.set, ...args], { encoding: "utf8", timeout: 120_000, stdio: ["ignore", "pipe", "pipe"] });
@@ -215,6 +252,10 @@ test.beforeAll(async () => {
   });
   page.on("pageerror", (e) => consoleErrors.push({ at: Date.now(), text: `pageerror: ${e.message.slice(0, 300)}` }));
   page.on("websocket", (ws) => {
+    if (new URL(ws.url()).pathname.startsWith("/rpc")) {
+      watchRpc(ws);
+      return;
+    }
     if (!new URL(ws.url()).pathname.startsWith("/device")) return;
     const entry = { url: ws.url(), frames: 0, media: 0, closed: false, controls: [] as { type: string; [k: string]: unknown }[], ws };
     sockets.push(entry);
@@ -753,6 +794,20 @@ test("device-hidden-stops-stream", async () => {
     expect(framesOnSockets() - again, `frames again after ${back}: ${await facts()}`).toBeGreaterThan(0);
   }
 
+  // 5. A view that mounts while the window is already minimised (re-review N1): the tab is shown
+  // again under a minimised window (its server probe lands, the view mounts) and must not stream.
+  await emit("minimize");
+  await until(() => liveSockets().length === 0, UI_MS, "the device socket to close (minimise before the remount)");
+  await openChat(CHAT_TWO);
+  await openChat(CHAT_ONE);
+  await expect(tabRoot()).toHaveAttribute("data-state", "live", { timeout: UI_MS });
+  await hiddenWindow("mounted-minimised");
+  await emit("restore");
+  await until(() => liveSockets().length === 1, UI_MS, "the device socket after the restore");
+  const afterMount = framesOnSockets();
+  await animate(2_000);
+  expect(framesOnSockets() - afterMount, "frames after restoring a view that mounted minimised").toBeGreaterThan(0);
+
   for (const [name, w] of Object.entries(windows)) {
     expect(w.frames, `${name}: frames while hidden`).toBe(0);
     expect(w.liveSockets, `${name}: open device sockets while hidden`).toBe(0);
@@ -765,29 +820,55 @@ test("device-stale-answer", async () => {
   test.setTimeout(TEST_MS);
   // Review I3: an OpenDevice answer that lands after its attempt was cancelled can carry the very
   // session the next attempt is granted (the server hands a chat its own session back). It must
-  // not close it. The race, made natural: the device is booted but has no session, so an open
-  // spends a moment on the helper's hello; Cancel lands inside it (the server is past its cancel
-  // checks, so the open still succeeds) and the device is picked again at once.
-  await liveIn(CHAT_ONE);
-  await P().getByTestId("device-close").click();
-  await expect(tabRoot()).toHaveAttribute("data-state", "picker", { timeout: UI_MS });
-  const row = P().locator(`[data-testid="device-row"][data-id="${SIM().udid}"]`);
-  await expect(row).toHaveAttribute("data-state", "booted", { timeout: UI_MS });
-  await sleep(2_000);
-  await row.click();
-  await P().getByTestId("device-cancel").click();
-  await row.click();
-  await expect(tabRoot()).toHaveAttribute("data-state", "live", { timeout: OPEN_IOS_MS });
-  const session = await P().getByTestId("device-view").getAttribute("data-session-id");
-  // The first open's answer has landed by now (opens of one device are served in turn); a stale
-  // close would end the stream within moments.
-  await sleep(5_000);
-  await expect(tabRoot()).toHaveAttribute("data-state", "live");
-  expect(await P().getByTestId("device-view").getAttribute("data-session-id")).toBe(session);
-  const before = framesOnSockets();
-  await animate(2_000);
-  expect(framesOnSockets() - before, "the session still streams after the stale answer").toBeGreaterThan(0);
-  evidence("device-stale-answer", { session, stillLive: true });
+  // not close it. The race: the device is booted but has no session, so an open spends a moment
+  // on the helper's hello; Cancel lands inside it (the server is past its cancel checks, so the
+  // open still succeeds) and the device is picked again at once. The app's RPC traffic is watched
+  // to prove the race happened: two successful opens with the same session, the first answered
+  // after the Cancel was sent. A try that missed it is repeated; never passed.
+  const TRIES = 5;
+  // The RPC socket the spec can watch is one opened after its listener: a reload opens one.
+  await P().reload();
+  await expect(P().getByTestId("thread-row").first()).toBeVisible({ timeout: UI_MS });
+  const tries: { opens: number; answers: { after: boolean; session: string | null }[]; viewSession: string | null; race: boolean }[] = [];
+  for (let i = 0; i < TRIES; i += 1) {
+    await liveIn(CHAT_ONE);
+    await P().getByTestId("device-close").click();
+    await expect(tabRoot()).toHaveAttribute("data-state", "picker", { timeout: UI_MS });
+    const row = P().locator(`[data-testid="device-row"][data-id="${SIM().udid}"]`);
+    await expect(row).toHaveAttribute("data-state", "booted", { timeout: UI_MS });
+    await sleep(2_000);
+    const openIds = new Set(rpcLog.opens.keys());
+    const answersFrom = rpcLog.answers.length;
+    await row.click();
+    await P().getByTestId("device-cancel").click();
+    const cancelAt = rpcLog.cancels.at(-1) ?? Date.now();
+    await row.click();
+    await expect(tabRoot()).toHaveAttribute("data-state", "live", { timeout: OPEN_IOS_MS });
+    const viewSession = await P().getByTestId("device-view").getAttribute("data-session-id");
+    const newOpens = [...rpcLog.opens.keys()].filter((id) => !openIds.has(id));
+    await until(() => rpcLog.answers.slice(answersFrom).length >= newOpens.length, UI_MS, "both opens answered");
+    const answers = rpcLog.answers.slice(answersFrom).filter((x) => newOpens.includes(x.requestId));
+    const first = answers.find((x) => x.requestId === newOpens[0]);
+    const race =
+      newOpens.length === 2 &&
+      answers.length === 2 &&
+      first !== undefined &&
+      first.at > cancelAt &&
+      answers.every((x) => x.session !== null && x.session === viewSession);
+    tries.push({ opens: newOpens.length, answers: answers.map((x) => ({ after: x.at > cancelAt, session: x.session })), viewSession, race });
+    if (!race) continue;
+    // The stale answer has landed: the session must stay live and keep streaming.
+    await sleep(5_000);
+    await expect(tabRoot()).toHaveAttribute("data-state", "live");
+    expect(await P().getByTestId("device-view").getAttribute("data-session-id")).toBe(viewSession);
+    const before = framesOnSockets();
+    await animate(2_000);
+    expect(framesOnSockets() - before, "the session still streams after the stale answer").toBeGreaterThan(0);
+    evidence("device-stale-answer", { tries, stillLive: true });
+    return;
+  }
+  evidence("device-stale-answer", { tries, stillLive: null });
+  throw new Error(`the race was not reached in ${TRIES} tries: ${JSON.stringify(tries)}`);
 });
 
 test("device-in-use-take-over", async () => {
@@ -812,7 +893,24 @@ test("device-in-use-take-over", async () => {
   await P().screenshot({ path: join(artifactDir, "device-in-use-take-over--shown-again.png") });
   await P().getByTestId("device-take-over").click();
   await expect(tabRoot()).toHaveAttribute("data-state", "live", { timeout: UI_MS });
-  evidence("device-in-use-take-over", { shownAgain: `In use by ${CHAT_TWO}` });
+  // Re-review N4: taken over while the window is minimised (as Claude's tools may, for another
+  // chat): shown again, the tab asks first and says who has the device, with no dead socket dialled
+  // (a 404 handshake would be a console error, which afterEach fails on).
+  const emit = (event: "minimize" | "restore") =>
+    app!.app.evaluate(({ BrowserWindow }, e) => {
+      BrowserWindow.getAllWindows()[0]!.emit(e);
+    }, event);
+  const session = await P().getByTestId("device-view").getAttribute("data-session-id");
+  await emit("minimize");
+  await until(() => liveSockets().length === 0, UI_MS, "the device socket to close (minimise)");
+  await rpc!.ok("TakeOverDevice", { deviceSessionId: session, chatKey: threads[CHAT_TWO] });
+  const socketsBefore = deviceSockets().length;
+  await emit("restore");
+  await expect(P().getByTestId("device-in-use")).toContainText(`In use by ${CHAT_TWO}`, { timeout: UI_MS });
+  expect(deviceSockets().length, "no socket dialled to the dead capability").toBe(socketsBefore);
+  await P().getByTestId("device-take-over").click();
+  await expect(tabRoot()).toHaveAttribute("data-state", "live", { timeout: UI_MS });
+  evidence("device-in-use-take-over", { shownAgain: `In use by ${CHAT_TWO}`, takenWhileMinimised: `In use by ${CHAT_TWO}` });
 });
 
 test("device-draft-to-thread", async () => {
@@ -956,6 +1054,7 @@ test("device-tab-android", async () => {
   await settled(P());
   await until(() => liveSockets().length === 1 && widthOf(liveSockets()[0]!.url) === narrow, UI_MS, "the stream back at the column's width");
   evidence("device-tab-android", {
+    swipes: swipes + 1,
     emulatorsAfterCancel,
     canvas: { width: launcher!.width, height: launcher!.height },
     launcherStats: { mean: launcher!.mean, stddev: launcher!.stddev },
@@ -1043,6 +1142,7 @@ test("device-android-buttons", async () => {
     const openDrawer = async (): Promise<CanvasFacts> => {
       const from = await canvasFacts();
       for (let attempt = 0; attempt < 3; attempt += 1) {
+        results[`${tag}-swipes`] = (results[`${tag}-swipes`] ?? 0) + 1;
         await P().mouse.move(x, box.y + box.height * 0.8);
         await P().mouse.down();
         for (let i = 1; i <= 10; i += 1) {
