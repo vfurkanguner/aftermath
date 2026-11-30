@@ -16,9 +16,13 @@ import { OPEN_FLAGS } from "../media/grants.js";
  * capability for the card's newest kept `report.html` (inside `<dataDir>/test-reports`, symlink
  * free, a regular file); `GET /test-report?cap=…` serves exactly that inode. The page was written
  * by the project's e2e reporter from agent-written tests, so it is served as a sandboxed document
- * with an opaque origin and no network (`connect-src 'none'`, nothing loaded from anywhere): it can
- * run its own inline script to draw itself, and reach nothing, the app's server included.
- * Capabilities live in memory and die with the server.
+ * with an opaque origin: its own inline script may run to draw it, but it gets no fetch, XHR or
+ * socket (`connect-src 'none'`), loads nothing from anywhere, has no same-origin access to the
+ * app's server, and opens no popups. It CAN still navigate itself (CSP has no navigate-to), which
+ * could carry the page's own content elsewhere; that content is the test author's, so this is
+ * accepted. Do not put anything else into the page on the strength of "it reaches nothing".
+ * A capability works only while its report is the card's newest kept one (a newer report revokes
+ * it), and capabilities live in memory and die with the server.
  */
 
 /** 256 random bits per capability. */
@@ -60,6 +64,9 @@ const HEADERS = {
 } as const;
 
 interface Entry {
+  readonly cardId: string;
+  /** The report path as stored on the run (the card's newest report while the cap is valid). */
+  readonly stored: string;
   readonly realPath: string;
   readonly dev: number;
   readonly ino: number;
@@ -68,7 +75,8 @@ interface Entry {
 export interface TestReportCapsShape {
   /** The card's newest kept HTML report as `TEST_REPORT_PATH?cap=…`, or `CardInvalid("test-report")`. */
   readonly grant: (cardId: string) => Effect.Effect<string, CardInvalid>;
-  readonly lookup: (cap: string) => Option.Option<Entry>;
+  /** The entry, only while its report is still the card's newest kept one (else revoked). */
+  readonly lookup: (cap: string) => Effect.Effect<Option.Option<Entry>>;
 }
 
 export class TestReportCaps extends Context.Service<TestReportCaps, TestReportCapsShape>()(
@@ -98,7 +106,17 @@ export const testReportCapsLayer = (reportsDir: string) =>
       const byIdentity = new Map<string, string>();
       const refused = () => Effect.fail(new CardInvalid({ reason: "test-report" }));
 
+      /** Drops every capability of `cardId` (a newer report replaced the one they serve). */
+      const revokeCard = (cardId: string, except?: string): void => {
+        for (const [key, entry] of byKey) {
+          if (entry.cardId !== cardId || entry.stored === except) continue;
+          byKey.delete(key);
+          byIdentity.delete(`${entry.dev}:${entry.ino}:${entry.realPath}`);
+        }
+      };
+
       const remember = (entry: Entry): string => {
+        revokeCard(entry.cardId, entry.stored);
         const identity = `${entry.dev}:${entry.ino}:${entry.realPath}`;
         const old = byIdentity.get(identity);
         if (old !== undefined) byKey.delete(keyOf(old));
@@ -138,18 +156,24 @@ export const testReportCapsLayer = (reportsDir: string) =>
             }
           });
           if (stats === null) return yield* refused();
-          const cap = remember({ realPath: real, dev: stats.dev, ino: stats.ino });
+          const cap = remember({ cardId, stored: path, realPath: real, dev: stats.dev, ino: stats.ino });
           return `${TEST_REPORT_PATH}?${TEST_REPORT_CAP_PARAM}=${cap}`;
         });
 
-      const lookup: TestReportCapsShape["lookup"] = (cap) => {
-        const key = keyOf(cap);
-        const entry = byKey.get(key);
-        if (entry === undefined) return Option.none();
-        byKey.delete(key);
-        byKey.set(key, entry);
-        return Option.some(entry);
-      };
+      const lookup: TestReportCapsShape["lookup"] = (cap) =>
+        Effect.gen(function* () {
+          const key = keyOf(cap);
+          const entry = byKey.get(key);
+          if (entry === undefined) return Option.none<Entry>();
+          const newest = yield* CardRuns.latestTestReport(entry.cardId).pipe(withDb);
+          if (Option.isNone(newest) || newest.value.reportPath !== entry.stored) {
+            revokeCard(entry.cardId, Option.isNone(newest) ? undefined : newest.value.reportPath);
+            return Option.none<Entry>();
+          }
+          byKey.delete(key);
+          byKey.set(key, entry);
+          return Option.some(entry);
+        }).pipe(Effect.catchCause(() => Effect.succeed(Option.none<Entry>())));
 
       return TestReportCaps.of({ grant, lookup });
     }),
@@ -165,7 +189,7 @@ const handler = (caps: TestReportCapsShape) => (request: HttpServerRequest.HttpS
     }
     const cap = new URL(request.url, "http://localhost").searchParams.get(TEST_REPORT_CAP_PARAM);
     if (cap === null || cap === "") return empty(HTTP_NOT_FOUND);
-    const granted = caps.lookup(cap);
+    const granted = yield* caps.lookup(cap);
     if (Option.isNone(granted)) return empty(HTTP_NOT_FOUND);
     const entry = granted.value;
     // Closed by the request scope's finalizer, after the body has been written.
