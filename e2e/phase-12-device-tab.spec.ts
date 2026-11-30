@@ -924,15 +924,22 @@ test("device-tab-android", async () => {
   // A drag up on the canvas opens the app drawer.
   const box = (await canvas().boundingBox())!;
   const x = box.x + box.width / 2;
-  await P().mouse.move(x, box.y + box.height * 0.8);
-  await P().mouse.down();
-  for (let i = 1; i <= 10; i += 1) {
-    await P().mouse.move(x, box.y + box.height * (0.8 - i * 0.05));
-    await sleep(16);
-  }
-  await P().mouse.up();
+  // A launcher that has only just drawn can miss the first swipe: up to three, each judged.
   let drawer: CanvasFacts | null = null;
-  await expect.poll(async () => changeShare(launcher!, (drawer = await canvasFacts())), { timeout: 30_000, intervals: [500] }).toBeGreaterThan(MIN_CHANGE);
+  let swipes = 0;
+  for (; swipes < 3; swipes += 1) {
+    await P().mouse.move(x, box.y + box.height * 0.8);
+    await P().mouse.down();
+    for (let i = 1; i <= 10; i += 1) {
+      await P().mouse.move(x, box.y + box.height * (0.8 - i * 0.05));
+      await sleep(16);
+    }
+    await P().mouse.up();
+    const by = Date.now() + 10_000;
+    while (Date.now() < by && changeShare(launcher!, (drawer = await canvasFacts())) <= MIN_CHANGE) await sleep(500);
+    if (changeShare(launcher!, drawer!) > MIN_CHANGE) break;
+  }
+  expect(changeShare(launcher!, drawer!), `a drag opens the drawer (swipes: ${swipes + 1})`).toBeGreaterThan(MIN_CHANGE);
   const drawerPng = await canvasPng("device-tab-android--drawer");
   // The Android row (its buttons are judged in device-android-buttons, after the kill test).
   const names = await P().getByTestId("device-button").evaluateAll((els) => els.map((e) => e.getAttribute("data-name")));
@@ -1035,14 +1042,17 @@ test("device-android-buttons", async () => {
     const x = box.x + box.width / 2;
     const openDrawer = async (): Promise<CanvasFacts> => {
       const from = await canvasFacts();
-      await P().mouse.move(x, box.y + box.height * 0.8);
-      await P().mouse.down();
-      for (let i = 1; i <= 10; i += 1) {
-        await P().mouse.move(x, box.y + box.height * (0.8 - i * 0.05));
-        await sleep(16);
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        await P().mouse.move(x, box.y + box.height * 0.8);
+        await P().mouse.down();
+        for (let i = 1; i <= 10; i += 1) {
+          await P().mouse.move(x, box.y + box.height * (0.8 - i * 0.05));
+          await sleep(16);
+        }
+        await P().mouse.up();
+        if ((await moved(from, 10_000)) > MIN_CHANGE) break;
       }
-      await P().mouse.up();
-      await expect.poll(async () => changeShare(from, await canvasFacts()), { timeout: 30_000, intervals: [500] }).toBeGreaterThan(MIN_CHANGE);
+      expect(changeShare(from, await canvasFacts()), "a drag opens the drawer").toBeGreaterThan(MIN_CHANGE);
       await sleep(2_000);
       return canvasFacts();
     };
