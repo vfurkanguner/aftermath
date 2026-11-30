@@ -185,12 +185,16 @@ function WorktreeToggle({
 const SCRIPTED_LABEL = "Scripted";
 /*
  * The composer's control row has one style (audit 2026-11-30, item 8): a ghost control, 32 px
- * tall, the button radius, the 13 px muted text role, lit on hover. A choice the thread has fixed
- * (its agent and model) reads as text in the same role and padding, never as a disabled control.
+ * tall, the button radius, the 13 px text role in the primary colour, lit on hover. A choice the
+ * thread has fixed (its agent and model) reads as muted text in the same size and padding, never
+ * as a disabled control, so at rest the controls are the bright items of the row (review I2).
  */
 const CONTROL_CLASS =
-  "h-8 rounded-md border-0 bg-transparent px-2.5 text-[13px] font-normal text-text-muted shadow-none hover:bg-surface-2 hover:text-text dark:bg-transparent dark:hover:bg-surface-2";
+  "h-8 rounded-md border-0 bg-transparent px-2.5 text-[13px] font-normal text-text shadow-none hover:bg-surface-2 dark:bg-transparent dark:hover:bg-surface-2";
 const FIXED_CLASS = "block h-8 min-w-0 shrink truncate px-2.5 text-[13px] leading-8 text-text-muted";
+/** The accessible names the disabled pickers carried, kept on the fixed text (review M1). */
+const FIXED_AGENT_PREFIX = "Agent: ";
+const FIXED_MODEL_PREFIX = "Model: ";
 const TRUNCATE_VALUE_CLASS = "min-w-0 shrink *:data-[slot=select-value]:block *:data-[slot=select-value]:truncate";
 const PLACEHOLDER = "Message Claude";
 const ATTACH_ACCEPT = "image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm";
@@ -274,6 +278,7 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
   const running = target.kind === "thread" && target.running;
   const values = isDraft ? target.draft : target;
   const agent = agents.find((a) => a.id === values.agent);
+  const fixedModelLabel = agent?.models.find((m) => m.id === values.model)?.label ?? values.model;
   const noProject = isDraft && target.projectId === null;
 
   const restore = (body: string) => setText((t) => (t === "" ? body : t));
@@ -483,7 +488,13 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
                   </SelectContent>
                 </Select>
               ) : (
-                <span data-testid="agent-picker" data-fixed="true" className={FIXED_CLASS}>
+                <span
+                  data-testid="agent-picker"
+                  data-fixed="true"
+                  title={`${FIXED_AGENT_PREFIX}${agent?.label ?? values.agent}`}
+                  className={FIXED_CLASS}
+                >
+                  <span className="sr-only">{FIXED_AGENT_PREFIX}</span>
                   {agent?.label ?? values.agent}
                 </span>
               )}
@@ -491,7 +502,8 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
                 // A fixture-replay build (E2E switch): never mistakable for real Claude.
                 <span
                   data-testid="agent-scripted-badge"
-                  className={cn(FIXED_CLASS, "shrink-0 px-1 @max-[440px]/panel:hidden")}
+                  // Never read as part of the agent's name: the warning colour sets it apart.
+                  className={cn(FIXED_CLASS, "shrink-0 px-1 text-warn @max-[440px]/panel:hidden")}
                 >
                   {SCRIPTED_LABEL}
                 </span>
@@ -544,9 +556,11 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
                 <span
                   data-testid="model-picker"
                   data-fixed="true"
+                  title={`${FIXED_MODEL_PREFIX}${fixedModelLabel}`}
                   className={cn(FIXED_CLASS, "@max-[360px]/panel:hidden")}
                 >
-                  {agent?.models.find((m) => m.id === values.model)?.label ?? values.model}
+                  <span className="sr-only">{FIXED_MODEL_PREFIX}</span>
+                  {fixedModelLabel}
                 </span>
               )}
               <Button
