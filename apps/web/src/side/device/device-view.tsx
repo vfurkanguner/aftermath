@@ -27,6 +27,7 @@ import {
   NOTICE_DEVICE_GONE,
   NOTICE_STREAM_LOST,
   closeDevice,
+  markShown,
   reprobe,
   sessionLost,
 } from "./device-store";
@@ -186,6 +187,9 @@ export function DeviceView({
   // Android is never rotated from here (no Rotate on its row: the emulator acknowledges no
   // rotation, so a tap after one could not be mapped with proof): its picture is unturned.
   const mapTurns = (o: Orientation): QuarterTurns => drawTurns(o);
+
+  // This grant has been shown: a later showing asks the server first (device-tab).
+  useEffect(() => markShown(attempt), [attempt]);
 
   // The body's size: the canvas is the largest box of the picture's aspect inside it.
   useLayoutEffect(() => {

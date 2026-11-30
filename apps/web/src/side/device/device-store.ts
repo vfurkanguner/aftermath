@@ -74,6 +74,10 @@ const subscribe = (cb: () => void): (() => void) => {
   return () => listeners.delete(cb);
 };
 const set = (tabId: string, next: TabDevice): void => {
+  const previous = states.get(tabId);
+  if (previous?.phase === "live" && (next.phase !== "live" || next.attempt !== previous.attempt)) {
+    shownAttempts.delete(previous.attempt);
+  }
   states.set(tabId, next);
   emit();
   recheckDeferred();
@@ -251,6 +255,17 @@ export const reprobe = (tabId: string, attempt: number, chatKey: string, notice:
   });
 };
 
+/**
+ * Grants whose view has been shown. A view shown again later (the tab or chat comes back) asks
+ * the server first instead of reusing the old capability: another chat may have taken the device
+ * meanwhile, and a socket to a dead capability fails loudly in the console.
+ */
+const shownAttempts = new Set<number>();
+export const wasShown = (attempt: number): boolean => shownAttempts.has(attempt);
+export const markShown = (attempt: number): void => {
+  shownAttempts.add(attempt);
+};
+
 /** The owner closed the device view: the session ends, the picker shows. */
 export const closeDevice = (tabId: string): void => {
   const current = deviceOf(tabId);
@@ -269,6 +284,7 @@ const hookLifecycle = (): void => {
   onTabClosed((tab) => {
     const current = states.get(tab.id);
     states.delete(tab.id);
+    if (current?.phase === "live") shownAttempts.delete(current.attempt);
     if (current === undefined) return;
     if (current.phase === "live") releaseIfOrphan(current.opened.deviceSessionId, current.device);
     else if (current.phase === "opening") {

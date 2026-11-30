@@ -6,11 +6,14 @@ import { DevicePicker } from "./device-picker";
 import {
   type TabDevice,
   type UnavailableReason,
+  NOTICE_STREAM_LOST,
   backToPicker,
   cancelOpen,
   openDevice,
+  reprobe,
   takeOver,
   useTabDevice,
+  wasShown,
 } from "./device-store";
 import { DeviceView } from "./device-view";
 
@@ -84,6 +87,17 @@ export function DeviceTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chat.key, liveChatKey, liveSession, tab.id]);
 
+  // Shown again (the tab or the chat is back): ask the server before reusing the capability.
+  // Judged once, when this tab's view mounts: later renders of the same mount are not a re-show.
+  const [shownBefore] = useState(() => (state.phase === "live" && wasShown(state.attempt) ? state.attempt : null));
+  const stale = state.phase === "live" && state.attempt === shownBefore;
+  const staleAttempt = stale ? state.attempt : null;
+  useEffect(() => {
+    if (staleAttempt !== null) reprobe(tab.id, staleAttempt, chat.key, NOTICE_STREAM_LOST);
+    // Only a stale grant asks; the chat key is the one shown now.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [staleAttempt, tab.id]);
+
   let body: ReactNode;
   switch (state.phase) {
     case "picker":
@@ -125,7 +139,9 @@ export function DeviceTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
       );
       break;
     case "live":
-      body = (
+      body = stale ? (
+        <Opening tabId={tab.id} state={{ phase: "opening", device: state.device, booting: false, since: Date.now(), attempt: state.attempt, chatKey: chat.key }} />
+      ) : (
         <DeviceView
           key={state.attempt}
           tabId={tab.id}
