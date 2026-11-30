@@ -367,7 +367,6 @@
   :root [class*="animate-"],
   :root .am-enter,
   :root .am-collapse,
-  :root .board-running-dot,
   :root [data-testid="start-toast"],
   :root [data-testid="board-notice"],
   :root [data-testid="card-drawer"],
