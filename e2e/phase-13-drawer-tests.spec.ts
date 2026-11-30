@@ -20,7 +20,7 @@
 // Each test runs the app on a fresh scratch home and data dir, the window hidden; the agent is
 // the scripted one (never a paid model). Evidence holds ids, states, counts and booleans only.
 import { expect, test } from "@playwright/test";
-import { readFileSync, existsSync, writeFileSync, mkdirSync } from "node:fs";
+import { readFileSync, existsSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 import { DatabaseSync } from "node:sqlite";
@@ -751,4 +751,53 @@ test("drawer-open-real-html-report", async () => {
       w?.destroy();
     });
   }
+});
+
+test("drawer-recreate-terminal-open", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  // Task 3 carry-over: the worktree section's Recreate on a half-deleted tree (`removal-failed`)
+  // is refused while the card's chat has a terminal open; it says so, "Close terminals" closes
+  // them and retries, and the recreate then succeeds (the tree is active again, files back).
+  const TERMINAL_OPEN = "Close this chat's terminals (side panel) first";
+  let e = await setupP13(tr);
+  await setWindowSize(e, WINDOW_WIDE);
+  const c = await rpcCard(e.page, e.projectId, "echo recreate card");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitColumn(e.page, "echo recreate card", "review", PAST_WINDOW_MS + UI_MS);
+  await rpcMove(e.page, c.id, "done", 0);
+  await waitColumn(e.page, "echo recreate card", "done");
+  const before = await detailOf(e, c.id);
+  const threadId = before.card.threadId!;
+  const wtPath = before.worktree!.path;
+  // A half-deleted tree: the row says removal-failed and a tracked file is gone.
+  await closeP13(tr, e);
+  expect(setCardWorktreeState(e.dataDir, c.id, "removal-failed")).toBe(1);
+  e = await relaunchP13(tr, e);
+  const tracked = git(wtPath, "ls-files").split("\n").filter(Boolean)[0]!;
+  rmSync(join(wtPath, tracked));
+  const opened = await rawRpc(e.page, "OpenTerminal", { projectId: e.projectId, threadId, cols: 80, rows: 24 });
+  expect(opened.ok, JSON.stringify(opened)).toBe(true);
+  const listed = async () => {
+    const r = await rawRpc(e.page, "ListTerminals", {});
+    return r.ok ? (r.value as { threadId?: string | null }[]).filter((t) => t.threadId === threadId).length : -1;
+  };
+  expect(await listed()).toBe(1);
+
+  const d = await openDrawer(e, "echo recreate card");
+  const section = d.getByTestId("drawer-worktree");
+  await expect(section).toHaveAttribute("data-state", "removal-failed", { timeout: UI_MS });
+  await section.getByTestId("drawer-recreate").click();
+  await expect(section.getByRole("alert")).toHaveText(TERMINAL_OPEN, { timeout: UI_MS });
+  expect(existsSync(join(wtPath, tracked))).toBe(false);
+  const close = section.getByTestId("drawer-close-terminals");
+  await expect(close).toHaveText("Close terminals");
+  await screenshot(e.page, "drawer-recreate-terminal-open", "refused");
+  await close.click();
+  await expect(section).toHaveAttribute("data-state", "active", { timeout: UI_MS });
+  await expect.poll(listed, { timeout: UI_MS, ...POLL }).toBe(0);
+  expect(existsSync(join(wtPath, tracked))).toBe(true);
+  await expect(section.getByTestId("drawer-close-terminals")).toHaveCount(0);
+  await expect(section.getByRole("alert")).toHaveCount(0);
+  await screenshot(e.page, "drawer-recreate-terminal-open", "recreated");
+  evidence("drawer-recreate-terminal-open", { copy: TERMINAL_OPEN, terminalsClosed: true, retried: true, state: "active", fileRestored: true });
 });
