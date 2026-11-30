@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import type { TerminalFailReason } from "./terminal-client";
 
 /*
@@ -62,11 +62,14 @@ export function TerminalOverlays({
   busy,
   exitCode,
   failure,
+  failureAction,
 }: {
   state: TerminalState;
   busy: boolean;
   exitCode: number | null;
   failure: TerminalFailReason | null;
+  /** Shown under the failure copy (the limit's offer to close hidden terminals). */
+  failureAction?: ReactNode;
 }) {
   return (
     <>
@@ -87,10 +90,11 @@ export function TerminalOverlays({
         </div>
       ) : null}
       {state === "failed" && failure !== null ? (
-        <div className="flex flex-1 items-center justify-center">
+        <div className="flex flex-1 flex-col items-center justify-center gap-3">
           <div data-testid="terminal-failed" className="text-[13px] text-text-muted">
             {TERMINAL_FAILURE_COPY[failure]}
           </div>
+          {failureAction}
         </div>
       ) : null}
     </>

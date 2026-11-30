@@ -18,6 +18,7 @@ import {
 import { type TerminalExit, XtermView } from "@/terminal/xterm-view";
 import { SIDE_PANEL_ID } from "./ids";
 import { startSideTerminalHolds } from "./side-terminal-holds";
+import { TerminalLimitRelief } from "./side-terminal-relief";
 import {
   type SideTab,
   allSideTerminalIds,
@@ -69,6 +70,8 @@ export function SideTerminal({ chat, tab }: { chat: ActiveChat; tab: SideTab }) 
   );
   const [exit, setExit] = useState<TerminalExit | "gone" | null>(null);
   const { busy, onInputRefused } = useBusyHint();
+  /** Bumped to open again after the limit's offer freed terminals. */
+  const [attempt, setAttempt] = useState(0);
   const projectId = chat.projectId;
   const threadId = chat.threadId;
 
@@ -102,7 +105,13 @@ export function SideTerminal({ chat, tab }: { chat: ActiveChat; tab: SideTab }) 
     return () => {
       unmounted = true;
     };
-  }, [tab.id, terminalId, projectId, threadId]);
+  }, [tab.id, terminalId, projectId, threadId, attempt]);
+
+  const retry = useCallback(() => {
+    failedOpens.delete(tab.id);
+    setFailure(null);
+    setAttempt((n) => n + 1);
+  }, [tab.id]);
 
   // A new terminal id (never in practice) starts over.
   useEffect(() => {
@@ -157,7 +166,13 @@ export function SideTerminal({ chat, tab }: { chat: ActiveChat; tab: SideTab }) 
           />
         </div>
       ) : null}
-      <TerminalOverlays state={state} busy={busy} exitCode={exitCode} failure={failure} />
+      <TerminalOverlays
+        state={state}
+        busy={busy}
+        exitCode={exitCode}
+        failure={failure}
+        failureAction={failure === "limit" ? <TerminalLimitRelief onFreed={retry} /> : null}
+      />
     </div>
   );
 }

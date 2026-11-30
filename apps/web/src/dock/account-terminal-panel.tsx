@@ -2,6 +2,7 @@ import { type DockPanelParams, decodeDockPanelParams } from "@aftermath/contract
 import type { IDockviewPanelProps } from "dockview-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { setExited } from "@/terminal/terminal-client";
+import { TerminalLimitRelief } from "@/side/side-terminal-relief";
 import { type TerminalExit, XtermView } from "@/terminal/xterm-view";
 import {
   type AccountOpenFailure,
@@ -165,6 +166,7 @@ export function AccountTerminalPanel(props: IDockviewPanelProps<DockPanelParams>
           >
             {REOPEN_LABEL}
           </button>
+          {state === "failed" && failure === "limit" ? <TerminalLimitRelief onFreed={reopen} /> : null}
         </div>
       ) : null}
     </div>

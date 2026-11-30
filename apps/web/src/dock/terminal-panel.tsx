@@ -15,6 +15,7 @@ import {
   useBusyHint,
 } from "@/terminal/terminal-overlays";
 import { type TerminalExit, XtermView } from "@/terminal/xterm-view";
+import { TerminalLimitRelief } from "@/side/side-terminal-relief";
 import { focusTerminalIn } from "./dock-store";
 
 /** One dock panel: one PTY, opened on first mount and attached from then on. */
@@ -27,6 +28,8 @@ export function TerminalPanel(props: IDockviewPanelProps<DockPanelParams>) {
   const [failure, setFailure] = useState<TerminalFailReason | null>(null);
   const [exit, setExit] = useState<TerminalExit | "gone" | null>(null);
   const { busy, onInputRefused } = useBusyHint();
+  /** Bumped to open again after the limit's offer freed terminals. */
+  const [attempt, setAttempt] = useState(0);
 
   // No PTY yet: open one (single-flight, so a StrictMode double mount spawns one shell).
   useEffect(() => {
@@ -46,7 +49,12 @@ export function TerminalPanel(props: IDockviewPanelProps<DockPanelParams>) {
     return () => {
       cancelled = true;
     };
-  }, [panelId, params, terminalId, props.api]);
+  }, [panelId, params, terminalId, props.api, attempt]);
+
+  const retry = useCallback(() => {
+    setFailure(null);
+    setAttempt((n) => n + 1);
+  }, []);
 
   // A new terminal id (never in practice) starts over.
   useEffect(() => {
@@ -119,7 +127,13 @@ export function TerminalPanel(props: IDockviewPanelProps<DockPanelParams>) {
           />
         </div>
       ) : null}
-      <TerminalOverlays state={state} busy={busy} exitCode={exitCode} failure={failure} />
+      <TerminalOverlays
+        state={state}
+        busy={busy}
+        exitCode={exitCode}
+        failure={failure}
+        failureAction={failure === "limit" ? <TerminalLimitRelief onFreed={retry} /> : null}
+      />
     </div>
   );
 }
