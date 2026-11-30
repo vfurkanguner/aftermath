@@ -686,6 +686,18 @@ test("device-hidden-stops-stream", async () => {
   await openChat(CHAT_TWO);
   await until(() => liveSockets().length === 0, UI_MS, "the device socket to close (chat switch)");
   await hiddenWindow("other-chat");
+  // The server alone, with the tab's view gone: two sockets in turn on a fresh capability of
+  // chat one's session must each get H.264 units (a re-attach resumes the stream).
+  const reattach: number[] = [];
+  for (let i = 0; i < 2; i += 1) {
+    const granted = await rpc!.ok<{ stream: string }>("OpenDevice", { platform: "ios", id: SIM().udid, chatKey: threads[CHAT_ONE] });
+    const direct = await DeviceStream.open(rpc!.serverUrl, granted.stream);
+    await animate(2_000);
+    reattach.push(direct.units.length);
+    direct.close();
+    await sleep(500);
+  }
+  expect(reattach.every((n) => n > 0), `units on re-attached server sockets: ${JSON.stringify(reattach)}`).toBe(true);
   // Back: a new socket, a picture again.
   await openChat(CHAT_ONE);
   await expect(tabRoot()).toHaveAttribute("data-state", "live", { timeout: UI_MS });
@@ -740,7 +752,7 @@ test("device-hidden-stops-stream", async () => {
     expect(w.liveSockets, `${name}: open device sockets while hidden`).toBe(0);
     expect(w.serverConnections, `${name}: the server's connections while hidden`).toBe(visibleConnections - 1);
   }
-  evidence("device-hidden-stops-stream", { visibleFrames, visibleConnections, visibleCpuS, visibleMs, windows, sockets: deviceSockets().length });
+  evidence("device-hidden-stops-stream", { reattach, visibleFrames, visibleConnections, visibleCpuS, visibleMs, windows, sockets: deviceSockets().length });
 });
 
 test("device-stale-answer", async () => {
