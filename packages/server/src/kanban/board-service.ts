@@ -761,8 +761,6 @@ export const boardServiceLayer = (
               return yield* Effect.fail(new WorktreeError({ reason: "worktree-missing" }));
             }
             const root = yield* projectRoot(card.projectId);
-            // A waiting test of the card would test a tree that is going away: cancelled first.
-            yield* engine.cancelWaitingTest(cardId);
             // Marked `removing` BEFORE git runs: an owner turn racing the removal (SendMessage
             // takes no board lock) then fails "Worktree folder is missing" instead of starting
             // in a folder being deleted.
@@ -772,7 +770,7 @@ export const boardServiceLayer = (
             // Re-checked after the mark, right before git: a turn or a terminal that started in
             // the gap rolls the mark back. From here on both are refused.
             const terminalNow = yield* terminalOpen(card.threadId);
-            if (busy(card) || terminalNow) {
+            if (busyBeyondWaitingTest(card) || terminalNow) {
               yield* Worktrees.setState(w.id, "removing", w.state).pipe(withDb);
               return yield* Effect.fail(new WorktreeError({ reason: terminalNow ? "terminal-open" : "running" }));
             }
@@ -780,10 +778,18 @@ export const boardServiceLayer = (
           }),
         ).pipe(Effect.tapError((e) => (e._tag === "WorktreeError" ? logWorktreeFailure(e) : Effect.void)));
         yield* engine.changed(first.projectId);
-        return yield* finishRemoval(prepared.w, prepared.root, prepared.previous, { force, deleteBranch }).pipe(
+        const result = yield* finishRemoval(prepared.w, prepared.root, prepared.previous, { force, deleteBranch }).pipe(
           Effect.tapError(logWorktreeFailure),
           Effect.ensuring(engine.changed(first.projectId)),
         );
+        // A waiting test of the card would test a tree that is gone: cancelled once the removal
+        // really happened. A refused or failed removal leaves it waiting (the tree is still
+        // there, back in its previous state); while git removes, it only waits (nothing runs).
+        if (result.removed) {
+          const cancelled = yield* engine.withProject(first.projectId, engine.cancelWaitingTest(cardId));
+          if (cancelled) yield* engine.changed(first.projectId);
+        }
+        return result;
       });
 
     /**
