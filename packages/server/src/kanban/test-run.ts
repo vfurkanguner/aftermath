@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import { readFileSync, statSync } from "node:fs";
 import { copyFile, lstat, mkdir, open, readFile, realpath, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
@@ -113,6 +114,57 @@ export const childEnv = (extra: Readonly<Record<string, string>> = {}): Record<s
     env[key] = value;
   }
   return { ...env, ...extra, ...E2E_TELEMETRY_ENV };
+};
+
+/**
+ * K-R13 hardening (security review M2): what a sandboxed suite inherits from the server's env.
+ * Nothing else: a login shell's tokens and cloud credentials never reach agent-written code
+ * that has the network.
+ */
+const SANDBOX_ENV_KEYS = ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "USER", "LOGNAME", "PLAYWRIGHT_BROWSERS_PATH"] as const;
+/** The project's own declared env for a sandboxed suite: `KEY=VALUE` lines beside its e2e config. */
+export const E2E_ENV_FILE = "e2e.env";
+const E2E_ENV_MAX_BYTES = 64 * 1024;
+const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * `dir/e2e.env` as env (blank lines and `#` comments skipped, one pair of surrounding quotes
+ * dropped). It may not set the minimal keys, `AFTERMATH_*` or the telemetry switch. Absent,
+ * unreadable or oversized: none. Its values are the project's (the agent may write the file;
+ * it holds nothing of the server's).
+ */
+export const declaredEnv = (dir: string): Record<string, string> => {
+  let text: string;
+  try {
+    const path = join(dir, E2E_ENV_FILE);
+    if (statSync(path).size > E2E_ENV_MAX_BYTES) return {};
+    text = readFileSync(path, "utf8");
+  } catch {
+    return {};
+  }
+  const reserved = new Set<string>([...SANDBOX_ENV_KEYS, ...Object.keys(E2E_TELEMETRY_ENV), "APP_URL"]);
+  const env: Record<string, string> = {};
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    if (line === "" || line.startsWith("#")) continue;
+    const at = line.indexOf("=");
+    if (at <= 0) continue;
+    const key = line.slice(0, at).trim();
+    if (!ENV_KEY.test(key) || reserved.has(key) || key.startsWith(SERVER_ENV_PREFIX)) continue;
+    const value = line.slice(at + 1).trim();
+    env[key] = /^(["']).*\1$/.test(value) ? value.slice(1, -1) : value;
+  }
+  return env;
+};
+
+/** A sandboxed suite's env: the minimal keys, the project's declared env, `extra`, telemetry off. */
+export const sandboxedChildEnv = (dir: string, extra: Readonly<Record<string, string>> = {}): Record<string, string> => {
+  const env: Record<string, string> = {};
+  for (const key of SANDBOX_ENV_KEYS) {
+    const value = process.env[key];
+    if (value !== undefined) env[key] = value;
+  }
+  return { ...env, ...declaredEnv(dir), ...extra, ...E2E_TELEMETRY_ENV };
 };
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -572,7 +624,9 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
     };
     const deadline = Date.now() + spec.timeoutMs;
     const timer = setTimeout(() => settle({ kind: "error", message: timedOutCopy(spec.timeoutMs) }), spec.timeoutMs);
-    const env = childEnv(spec.app === null ? {} : { APP_URL: spec.app.url });
+    const appEnv: Record<string, string> = spec.app === null ? {} : { APP_URL: spec.app.url };
+    // A sandboxed suite gets the minimal env and the project's declared one (K-R13 hardening M2).
+    const env = spec.sandbox === null ? childEnv(appEnv) : sandboxedChildEnv(spec.cwd, appEnv);
     const sandboxProfile = spec.sandbox === null ? undefined : seatbeltProfile(spec.sandbox.policy);
     const spawnOpts = { cwd: spec.cwd, env, ...(sandboxProfile === undefined ? {} : { sandboxProfile }) };
     let appExited = false;
