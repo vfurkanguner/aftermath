@@ -724,6 +724,12 @@ test.describe("device service", () => {
   /** The server's stop waits 1 s for helpers to exit on EOF, then SIGKILLs them. */
   const STOP_KILL_MS = 10_000;
   let gitRetried = false;
+  /** After a button or a swipe, the screen settles within this (animations ≈ 300 ms). */
+  const BUTTON_SETTLE_MS = 2_000;
+  /** Share of pixels that differ between two different screens (drawer vs home ≈ 0.98 measured). */
+  const MIN_SCREEN_CHANGE = 0.2;
+  /** Share of pixels that may differ between two shots of the same screen (clock, cursor). */
+  const MAX_SAME_SCREEN = 0.05;
   /** Emulators running before this spec started anything (the owner's, other sessions'). */
   let foreignEmulators = new Set<number>();
   /** The first frame of each of three streams opened together, on a machine that may be loaded. */
@@ -759,7 +765,9 @@ test.describe("device service", () => {
     ownerAvdsBefore = ownerAvdStamps();
     foreignEmulators = foreignEmulatorPids();
     sims = createSimSet(3);
-    avds = createAvdFixtures([AVD_A, AVD_F]);
+    // A as Android Studio makes AVDs (a keyboard: Home/Back/Overview/Power are keys); F as
+    // avdmanager does (no keyboard: Home and Back are navigation gestures).
+    avds = createAvdFixtures([AVD_A, AVD_F], [AVD_A]);
     // P stands for a device the owner booted before Aftermath started.
     bootSim(sims.set, P().udid);
     psScratch = scratchDir("ps");
@@ -1008,6 +1016,52 @@ test.describe("device service", () => {
       dropped,
       picturesAfterResume: after.length,
     });
+  });
+
+  test("device-android-buttons", async () => {
+    test.setTimeout(SERVICE_TEST_MS);
+    // Task 3 found Home/Back doing nothing (the fixture AVD had no keyboard, so the emulator
+    // dropped the keys). Home and Back must visibly act: the launcher's drawer is opened by a
+    // swipe, and each button must close it again (the screen returns to the home screen).
+    const opened = await rpc!.ok<Opened>("OpenDevice", { platform: "android", id: AVD_A, chatKey: chat1 });
+    const stream = await DeviceStream.open(rpc!.serverUrl, opened.stream, { w: String(PANEL_WIDTH) });
+    const input = (event: unknown) => rpc!.ok("DeviceInput", { deviceSessionId: opened.deviceSessionId, event });
+    const latest = async (label: string): Promise<string> => {
+      await sleep(BUTTON_SETTLE_MS);
+      const file = join(artifactDir, `device-android-buttons--${label}.png`);
+      writeFileSync(file, stream.pictures.at(-1)!.data);
+      return file;
+    };
+    const openDrawer = async () => {
+      await input({ type: "touch", phase: "down", x: 540, y: 1900 });
+      for (let y = 1800; y >= 700; y -= 220) {
+        await input({ type: "touch", phase: "move", x: 540, y });
+        await sleep(16);
+      }
+      await input({ type: "touch", phase: "up", x: 540, y: 700 });
+    };
+    try {
+      mkdirSync(artifactDir, { recursive: true });
+      await until(() => stream.pictures.length > 0, 20_000, "a first picture");
+      await input({ type: "button", name: "home" });
+      const home = await latest("home");
+      const facts: Record<string, number> = {};
+      for (const button of ["home", "back"] as const) {
+        await openDrawer();
+        const drawer = await latest(`${button}-drawer`);
+        await input({ type: "button", name: button });
+        const after = await latest(`${button}-after`);
+        facts[`${button}DrawerVsHome`] = diffShare(drawer, home);
+        facts[`${button}AfterVsDrawer`] = diffShare(after, drawer);
+        facts[`${button}AfterVsHome`] = diffShare(after, home);
+        expect(facts[`${button}DrawerVsHome`], "the drawer did not open").toBeGreaterThan(MIN_SCREEN_CHANGE);
+        expect(facts[`${button}AfterVsDrawer`], `${button} did not change the screen`).toBeGreaterThan(MIN_SCREEN_CHANGE);
+        expect(facts[`${button}AfterVsHome`], `${button} did not return to the home screen`).toBeLessThan(MAX_SAME_SCREEN);
+      }
+      evidence("device-android-buttons", { avd: "hw.keyboard=yes", ...facts });
+    } finally {
+      stream.close();
+    }
   });
 
   test("device-liveness-survives-ps-failure", async () => {
