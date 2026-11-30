@@ -11,7 +11,6 @@ import {
   PromptInputTextarea,
   PromptInputTools,
 } from "@/components/ai-elements/prompt-input";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -102,7 +101,7 @@ function AccountPicker({
         data-testid="account-picker"
         aria-label="Account"
         size="sm"
-        className="min-w-0 shrink *:data-[slot=select-value]:block *:data-[slot=select-value]:truncate"
+        className={cn(CONTROL_CLASS, TRUNCATE_VALUE_CLASS)}
       >
         <SelectValue />
       </SelectTrigger>
@@ -164,6 +163,7 @@ function WorktreeToggle({
           // makes a worktree chat unannounced (review M5). A narrow panel keeps only its icon
           // (phase 4's four-chats-narrow).
           className={cn(
+            CONTROL_CLASS,
             "shrink-0 gap-1",
             !on && "@max-[360px]/panel:hidden",
             on && "bg-surface-2 text-text",
@@ -183,6 +183,15 @@ function WorktreeToggle({
 }
 
 const SCRIPTED_LABEL = "Scripted";
+/*
+ * The composer's control row has one style (audit 2026-11-30, item 8): a ghost control, 32 px
+ * tall, the button radius, the 13 px muted text role, lit on hover. A choice the thread has fixed
+ * (its agent and model) reads as text in the same role and padding, never as a disabled control.
+ */
+const CONTROL_CLASS =
+  "h-8 rounded-md border-0 bg-transparent px-2.5 text-[13px] font-normal text-text-muted shadow-none hover:bg-surface-2 hover:text-text dark:bg-transparent dark:hover:bg-surface-2";
+const FIXED_CLASS = "block h-8 min-w-0 shrink truncate px-2.5 text-[13px] leading-8 text-text-muted";
+const TRUNCATE_VALUE_CLASS = "min-w-0 shrink *:data-[slot=select-value]:block *:data-[slot=select-value]:truncate";
 const PLACEHOLDER = "Message Claude";
 const ATTACH_ACCEPT = "image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm";
 const nextMode = (m: PermissionMode): PermissionMode => (m === "auto" ? "ask" : "auto");
@@ -444,45 +453,48 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
               >
                 <PaperclipIcon className="size-4" />
               </Button>
-              <Select
-                value={values.agent}
-                disabled={!isDraft}
-                onValueChange={(v) =>
-                  target.kind === "draft" &&
-                  target.onDraft({
-                    ...target.draft,
-                    agent: v as AgentInfo["id"],
-                    accountId: null,
-                    model: agents.find((a) => a.id === v)?.models[0]?.id ?? target.draft.model,
-                  })
-                }
-              >
-                <SelectTrigger
-                  data-testid="agent-picker"
-                  aria-label="Agent"
-                  size="sm"
-                  disabled={!isDraft}
-                  className="min-w-0 shrink *:data-[slot=select-value]:block *:data-[slot=select-value]:truncate"
+              {isDraft ? (
+                <Select
+                  value={values.agent}
+                  onValueChange={(v) =>
+                    target.kind === "draft" &&
+                    target.onDraft({
+                      ...target.draft,
+                      agent: v as AgentInfo["id"],
+                      accountId: null,
+                      model: agents.find((a) => a.id === v)?.models[0]?.id ?? target.draft.model,
+                    })
+                  }
                 >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {agents.map((a) => (
-                    <SelectItem key={a.id} value={a.id}>
-                      {a.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                  <SelectTrigger
+                    data-testid="agent-picker"
+                    aria-label="Agent"
+                    size="sm"
+                    className={cn(CONTROL_CLASS, TRUNCATE_VALUE_CLASS)}
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {agents.map((a) => (
+                      <SelectItem key={a.id} value={a.id}>
+                        {a.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : (
+                <span data-testid="agent-picker" data-fixed="true" className={FIXED_CLASS}>
+                  {agent?.label ?? values.agent}
+                </span>
+              )}
               {agent?.scripted === true ? (
                 // A fixture-replay build (E2E switch): never mistakable for real Claude.
-                <Badge
+                <span
                   data-testid="agent-scripted-badge"
-                  variant="outline"
-                  className="shrink-0 rounded-full @max-[440px]/panel:hidden"
+                  className={cn(FIXED_CLASS, "shrink-0 px-1 @max-[440px]/panel:hidden")}
                 >
                   {SCRIPTED_LABEL}
-                </Badge>
+                </span>
               ) : null}
               {target.kind === "draft" ? (
                 <AccountPicker
@@ -503,38 +515,46 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
                   }}
                 />
               ) : null}
-              <Select
-                value={values.model}
-                disabled={!isDraft}
-                onValueChange={(v) => target.kind === "draft" && target.onDraft({ ...target.draft, model: v })}
-              >
-                <SelectTrigger
-                  data-testid="model-picker"
-                  aria-label="Model"
-                  size="sm"
-                  disabled={!isDraft}
-                  // The header names the model too; a very narrow panel drops it here.
-                  className="min-w-0 shrink *:data-[slot=select-value]:block *:data-[slot=select-value]:truncate @max-[360px]/panel:hidden"
+              {isDraft ? (
+                <Select
+                  value={values.model}
+                  onValueChange={(v) => target.kind === "draft" && target.onDraft({ ...target.draft, model: v })}
                 >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {(agent?.models ?? []).map((m) => (
-                    <SelectItem key={m.id} value={m.id}>
-                      {m.label}
-                    </SelectItem>
-                  ))}
-                  {agent?.models.some((m) => m.id === values.model) ? null : (
-                    <SelectItem value={values.model}>{values.model}</SelectItem>
-                  )}
-                </SelectContent>
-              </Select>
+                  <SelectTrigger
+                    data-testid="model-picker"
+                    aria-label="Model"
+                    size="sm"
+                    // The header names the model too; a very narrow panel drops it here.
+                    className={cn(CONTROL_CLASS, TRUNCATE_VALUE_CLASS, "@max-[360px]/panel:hidden")}
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(agent?.models ?? []).map((m) => (
+                      <SelectItem key={m.id} value={m.id}>
+                        {m.label}
+                      </SelectItem>
+                    ))}
+                    {agent?.models.some((m) => m.id === values.model) ? null : (
+                      <SelectItem value={values.model}>{values.model}</SelectItem>
+                    )}
+                  </SelectContent>
+                </Select>
+              ) : (
+                <span
+                  data-testid="model-picker"
+                  data-fixed="true"
+                  className={cn(FIXED_CLASS, "@max-[360px]/panel:hidden")}
+                >
+                  {agent?.models.find((m) => m.id === values.model)?.label ?? values.model}
+                </span>
+              )}
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
                 data-testid="permission-toggle"
-                className="shrink-0"
+                className={cn(CONTROL_CLASS, "shrink-0")}
                 onClick={toggleMode}
               >
                 {MODE_LABEL[values.mode]}

@@ -197,7 +197,7 @@ async function outsideGuard(
   await expect(page.getByTestId("approval-approve")).toHaveCount(1);
   await expect(page.getByTestId("approval-approve-always")).toHaveCount(0);
   const observed = {
-    mode: (await page.getByTestId("chat-mode-badge").textContent())?.trim(),
+    mode: (await page.getByTestId("permission-toggle").textContent())?.trim(),
     reason: (await reasonLine.textContent())?.trim(),
     approveOffered: (await page.getByTestId("approval-approve").count()) === 1,
     approveAlwaysOffered: (await page.getByTestId("approval-approve-always").count()) > 0,
@@ -342,7 +342,8 @@ test("markdown-streams", async () => {
   // Dark-only app: the dark Shiki palette must apply whatever the OS/emulated colour scheme is.
   expect(keyword!.computed, "code tokens use the dark Shiki palette").toBe(hexToRgb(keyword!.dark));
   await expect(page.getByTestId("thread-row")).toHaveText("markdown");
-  await expect(page.getByTestId("model-picker")).toBeDisabled();
+  // A thread's model is fixed: it reads as text, not as a disabled control (unslop item 8).
+  await expect(page.getByTestId("model-picker")).toHaveAttribute("data-fixed", "true");
   const violations = await page.evaluate(() => (window as unknown as { __csp: string[] }).__csp);
   expect(violations).toEqual([]);
   expect(consoleCsp).toEqual([]);
@@ -550,10 +551,10 @@ test("mode-switch-mid-thread", async () => {
   await expect(page.getByText("Done.")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   await completed(page);
   await expect(page.getByTestId("approval-card")).toHaveCount(0);
-  await expect(page.getByTestId("chat-mode-badge")).toHaveText("Auto");
+  await expect(page.getByTestId("permission-toggle")).toHaveText("Auto");
   await screenshot(page, "mode-switch-mid-thread", "turn-1-auto");
   await askMode(page);
-  await expect(page.getByTestId("chat-mode-badge")).toHaveText("Ask");
+  await expect(page.getByTestId("permission-toggle")).toHaveText("Ask");
   await screenshot(page, "mode-switch-mid-thread", "switched-to-ask");
   await send(page, "edit-inside");
   await expect(lastTurn(page).getByTestId("approval-card")).toBeVisible({ timeout: UI_TIMEOUT_MS });
@@ -1013,7 +1014,7 @@ test("settings-keep-sidebar-order", async () => {
   await page.locator(`[data-testid="thread-row"][data-thread-id="${older}"]`).click();
   await expect(assistant(page)).toHaveText("You said: echo older", { timeout: UI_TIMEOUT_MS });
   await askMode(page);
-  await expect(page.getByTestId("chat-mode-badge")).toHaveText("Ask");
+  await expect(page.getByTestId("permission-toggle")).toHaveText("Ask");
   const olderRow = page.locator(`[data-testid="thread-row"][data-thread-id="${older}"]`);
   await olderRow.dblclick();
   await page.getByTestId("thread-rename-input").fill("Older renamed");

@@ -576,7 +576,6 @@ test("four-chats-narrow", async () => {
       }
       const panelRect = rect(panel);
       const header = panel.querySelector('[data-testid="chat-header"]')!;
-      const badge = panel.querySelector('[data-testid="chat-mode-badge"]')!;
       // The draft's heading: an h2 since phase 10's audit (the page's one h1 is the shell's, G06).
       const h1 = panel.querySelector('[data-testid="draft-thread"] :is(h1, h2)');
       let heading: { lines: number; gapLeft: number; gapRight: number; fontPx: number } | null = null;
@@ -597,7 +596,8 @@ test("four-chats-narrow", async () => {
         overlaps,
         clipped: controls.flatMap((c) => c.clippedBy.map((by) => `${c.id} in ${by}`)),
         contentCut: controls.filter((c) => c.contentCut).map((c) => c.id),
-        badgeInHeader: inside(rect(badge), rect(header)),
+        // No mode badge in the header: the mode lives in the composer (unslop item 7).
+        modeBadges: header.querySelectorAll('[data-testid="chat-mode-badge"]').length,
         heading,
       };
     });
@@ -611,7 +611,7 @@ test("four-chats-narrow", async () => {
     expect(m.overlaps, `overlapping controls in a ${m.width}px panel`).toEqual([]);
     expect(m.clipped, `clipped controls in a ${m.width}px panel`).toEqual([]);
     expect(m.contentCut, `cut-off labels in a ${m.width}px panel`).toEqual([]);
-    expect(m.badgeInHeader).toBe(true);
+    expect(m.modeBadges).toBe(0);
     if (m.kind === "draft") {
       expect(m.heading).not.toBeNull();
       expect(m.heading!.lines).toBeLessThanOrEqual(HEADING_MAX_LINES);

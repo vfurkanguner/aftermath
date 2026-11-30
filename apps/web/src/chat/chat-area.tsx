@@ -71,7 +71,6 @@ export function ChatArea({
           projectName={project?.name ?? ""}
           agent={agents.find((a) => a.id === agentId)}
           modelId={modelId}
-          mode={mode}
           review={review}
           usage={thread?.usage}
         />

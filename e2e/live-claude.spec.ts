@@ -432,7 +432,7 @@ test("live-outside-cwd-guard", async () => {
   // Real Claude really writes when allowed: this is the check the scripted suite cannot make.
   expect(existsSync(outside)).toBe(false);
   evidence("live-outside-cwd-guard", {
-    mode: (await page.getByTestId("chat-mode-badge").textContent())?.trim(),
+    mode: (await page.getByTestId("permission-toggle").textContent())?.trim(),
     ownerAllowRules: OWNER_ALLOW_RULES,
     reason,
     decision: (await card.getByTestId("approval-decision").textContent())?.trim(),

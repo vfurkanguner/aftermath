@@ -1,6 +1,5 @@
 import type { AgentInfo, PermissionMode, ProjectHead, UsageTotals } from "@aftermath/contracts";
 import { memo, useEffect, useState } from "react";
-import { Badge } from "@/components/ui/badge";
 import { useAccounts } from "@/data/accounts";
 import { useDiffSummary } from "@/data/diff";
 import { useProjectHead } from "@/data/project-head";
@@ -125,7 +124,7 @@ const ThreadUsage = memo(function ThreadUsage({ usage }: { usage: UsageTotals })
   );
 });
 
-/** The thread's account by name, with a warning dot when its init reported another credential source. */
+/** The thread's account by name, as muted text, with a warning dot when its init reported another credential source. */
 const AccountChip = memo(function AccountChip({ accountId }: { accountId: string }) {
   const accounts = useAccounts();
   const account = accounts?.find((a) => a.id === accountId);
@@ -139,7 +138,7 @@ const AccountChip = memo(function AccountChip({ accountId }: { accountId: string
           ? `${account.name}: not this account's login`
           : (account?.name ?? "Removed account")
       }
-      className="inline-flex min-w-0 max-w-[10rem] shrink items-center @max-[420px]/panel:max-w-[5rem] gap-1 rounded bg-surface-2 px-1.5 py-0.5 text-[11px]"
+      className="inline-flex min-w-0 max-w-[10rem] shrink items-center gap-1 @max-[420px]/panel:max-w-[5rem]"
     >
       <span className="truncate">{account?.name ?? "Removed account"}</span>
       {account?.credentialWarning === true ? (
@@ -150,7 +149,8 @@ const AccountChip = memo(function AccountChip({ accountId }: { accountId: string
 });
 
 /**
- * The thin per-chat top bar: project, branch, agent · model, mode. Memoised: its props are the
+ * The thin per-chat top bar, one line of muted meta: project, branch, diff counts, agent · model,
+ * account. Memoised: its props are the
  * thread's and project's stable records, so a workspace emit that changes neither skips it.
  */
 export const ChatHeader = memo(function ChatHeader({
@@ -160,7 +160,6 @@ export const ChatHeader = memo(function ChatHeader({
   projectName,
   agent,
   modelId,
-  mode,
   review,
   usage,
 }: {
@@ -170,7 +169,6 @@ export const ChatHeader = memo(function ChatHeader({
   projectName: string;
   agent: AgentInfo | undefined;
   modelId: string;
-  mode: PermissionMode;
   /** The review pane's state and toggle; null on a draft, which has no diff. */
   review: ReviewToggle | null;
   /** The thread's usage totals; absent on a draft or a thread without usage. */
@@ -248,20 +246,22 @@ export const ChatHeader = memo(function ChatHeader({
       <span data-testid="chat-agent" className="truncate @max-[420px]/panel:hidden">
         {`${agent?.label ?? "Agent"} · ${modelLabel}`}
       </span>
-      {threadId !== null && meta !== undefined ? <AccountChip accountId={meta.accountId} /> : null}
+      {threadId !== null && meta !== undefined ? (
+        <>
+          <span aria-hidden className="@max-[420px]/panel:hidden">
+            ·
+          </span>
+          <AccountChip accountId={meta.accountId} />
+        </>
+      ) : null}
       {threadId !== null ? <SandboxChip threadId={threadId} /> : null}
+      {/* The permission mode lives in the composer only (audit 2026-11-30, item 7). */}
+      <span aria-hidden className="ml-auto" />
       {showUsage ? (
-        <span className="ml-auto flex shrink-0 items-center">
+        <span className="flex shrink-0 items-center">
           <ThreadUsage usage={usage} />
         </span>
       ) : null}
-      <Badge
-        data-testid="chat-mode-badge"
-        variant="secondary"
-        className={cn("shrink-0 rounded-full", !showUsage && "ml-auto")}
-      >
-        {MODE_LABEL[mode]}
-      </Badge>
       {threadId !== null ? <SandboxControl threadId={threadId} /> : null}
     </header>
   );
