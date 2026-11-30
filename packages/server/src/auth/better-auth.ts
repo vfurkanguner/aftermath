@@ -7,7 +7,11 @@ import {
   type GoogleClient,
   SESSION_LIFETIME_S,
 } from "@aftermath/contracts";
-import { betterAuth } from "better-auth";
+import { kyselyAdapter } from "@better-auth/kysely-adapter";
+import { NodeSqliteDialect } from "@better-auth/kysely-adapter/node-sqlite-dialect";
+import { type BetterAuthOptions, betterAuth } from "better-auth";
+import type { DBAdapter, DBTransactionAdapter } from "better-auth/adapters";
+import { Kysely } from "kysely";
 import { genericOAuth } from "better-auth/plugins/generic-oauth";
 
 /*
@@ -20,7 +24,8 @@ import { genericOAuth } from "better-auth/plugins/generic-oauth";
  *   the spec's redirect `/api/auth/oauth2/callback/google` (Better Auth 1.7 serves it at
  *   `/api/auth/callback/google`; `auth-route.ts` maps the one onto the other);
  * - nothing it keeps on disk is a usable credential: OAuth tokens are dropped before they are
- *   written, and a session's token is replaced by its sealed (or hashed) form once made;
+ *   written, and a session row holds its token sealed (or hashed), never the token (the adapter
+ *   seals it on the way in);
  * - its log lines carry Better Auth's message only, never its arguments (they can hold tokens).
  *
  * The owner rule and the attempt binding are the caller's (`AuthHooks`).
@@ -77,6 +82,34 @@ const cookieOf = (context: HookContext): string | null =>
 
 const hashToken = (token: string): string => `sha256.${createHash("sha256").update(token).digest("base64url")}`;
 
+/** Better Auth's logical model name for sessions (the adapter maps it to `auth_session`). */
+const SESSION_MODEL = "session";
+
+/**
+ * The adapter, with one change: a session row is written with its token sealed (or hashed), never
+ * the token itself, while Better Auth is handed back the real token (the one-time cookie the
+ * callback sets). So the token never reaches the database, its WAL or a freed page. Aftermath never
+ * looks a session up by its token: the binding is by session id.
+ */
+const sealingSessions = <A extends DBTransactionAdapter>(adapter: A, seal: (token: string) => string): A => ({
+  ...adapter,
+  create: async (args: Parameters<A["create"]>[0]) => {
+    const token = (args.data as Record<string, unknown>).token;
+    if (args.model !== SESSION_MODEL || typeof token !== "string") return adapter.create(args as never);
+    const created = (await adapter.create({ ...args, data: { ...args.data, token: seal(token) } } as never)) as Record<string, unknown>;
+    return { ...created, token };
+  },
+});
+
+const sealingAdapter = (base: DBAdapter, seal: (token: string) => string): DBAdapter => {
+  const wrapped = sealingSessions(base, seal);
+  return {
+    ...wrapped,
+    transaction: (callback) =>
+      base.transaction((trx) => callback(sealingSessions(trx, seal))),
+  };
+};
+
 export const makeBetterAuth = (config: BetterAuthConfig) => {
   const { hooks, db } = config;
   const seal = config.sealToken ?? hashToken;
@@ -105,7 +138,7 @@ export const makeBetterAuth = (config: BetterAuthConfig) => {
     basePath: BETTER_AUTH_BASE_PATH,
     trustedOrigins: [config.origin],
     secret: config.secret,
-    database: db,
+    database: (options: BetterAuthOptions) => sealingAdapter(kyselyAdapter(new Kysely({ dialect: new NodeSqliteDialect({ database: db }) }), { type: "sqlite" })(options), seal),
     telemetry: { enabled: false },
     logger: {
       level: "error",
@@ -141,8 +174,6 @@ export const makeBetterAuth = (config: BetterAuthConfig) => {
         create: {
           before: async (_session, context) => (hooks.mayCreateSession(cookieOf(context as HookContext)) ? undefined : false),
           after: async (session, context) => {
-            // The stored token is never the one the browser held: sealed, or hashed without a key.
-            db.prepare(`UPDATE "${AUTH_TABLES.session}" SET "token" = ? WHERE "id" = ?`).run(seal(session.token), session.id);
             hooks.sessionCreated(
               { id: session.id, token: session.token, userId: session.userId },
               cookieOf(context as HookContext),
