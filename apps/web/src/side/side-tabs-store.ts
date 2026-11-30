@@ -14,6 +14,8 @@ export interface SideTab {
   readonly kind: SideKindId;
   /** The PTY a terminal tab runs (Task 3 fills it once the open has landed). */
   readonly terminalId?: string;
+  /** A terminal tab whose open failed (no PTY ever ran): it holds no shell in any checkout. */
+  readonly failed?: true;
 }
 
 export interface SideTabs {
@@ -167,6 +169,23 @@ export const sideTerminalTabs = (): readonly {
   return out;
 };
 
-/** Whether a chat's set holds a terminal tab (live, opening or failed). */
+/** Marks a terminal tab's open as failed, or clears it for a retry. */
+export const setTabFailed = (key: string, tabId: string, failed: boolean): void => {
+  const cur = sets.get(key);
+  const tab = cur?.tabs.find((t) => t.id === tabId);
+  if (cur === undefined || tab === undefined || (tab.failed === true) === failed) return;
+  put(key, {
+    ...cur,
+    tabs: cur.tabs.map((t) => {
+      if (t.id !== tabId) return t;
+      const { failed: _old, ...rest } = t;
+      return failed ? { ...rest, failed: true as const } : rest;
+    }),
+  });
+};
+
+/** Whether a chat's set holds a terminal tab whose PTY runs or is opening (a failed open is not one). */
 export const useHasSideTerminal = (key: string): boolean =>
-  useSyncExternalStore(subscribe, () => (sets.get(key)?.tabs ?? []).some((t) => t.kind === "terminal"));
+  useSyncExternalStore(subscribe, () =>
+    (sets.get(key)?.tabs ?? []).some((t) => t.kind === "terminal" && t.failed !== true),
+  );

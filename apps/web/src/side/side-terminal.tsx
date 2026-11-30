@@ -24,6 +24,7 @@ import {
   allSideTerminalIds,
   keyOfTab,
   onTabClosed,
+  setTabFailed,
   setTabTerminal,
 } from "./side-tabs-store";
 
@@ -93,7 +94,11 @@ export function SideTerminal({ chat, tab }: { chat: ActiveChat; tab: SideTab }) 
       if (isOpenError(result)) {
         forgetOpen(key);
         // Kept only while the tab exists: a tab closed meanwhile records nothing.
-        if (keyOfTab(tab.id) !== null) failedOpens.set(tab.id, result.reason);
+        const owner = keyOfTab(tab.id);
+        if (owner !== null) {
+          failedOpens.set(tab.id, result.reason);
+          setTabFailed(owner, tab.id, true);
+        }
         if (!unmounted) setFailure(result.reason);
         return;
       }
@@ -109,6 +114,8 @@ export function SideTerminal({ chat, tab }: { chat: ActiveChat; tab: SideTab }) 
 
   const retry = useCallback(() => {
     failedOpens.delete(tab.id);
+    const owner = keyOfTab(tab.id);
+    if (owner !== null) setTabFailed(owner, tab.id, false);
     setFailure(null);
     setAttempt((n) => n + 1);
   }, [tab.id]);
