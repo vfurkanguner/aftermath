@@ -126,8 +126,14 @@ export function emulatorsOf(dir) {
     const pid = Number(m[1]);
     const started = startedAt(pid);
     if (started === null || started + START_TOLERANCE_MS < born) continue;
+    let text;
+    try {
+      text = readFileSync(join(running, entry), "utf8");
+    } catch {
+      continue; // removed by its emulator between the listing and the read: it is gone
+    }
     const ini = Object.fromEntries(
-      readFileSync(join(running, entry), "utf8")
+      text
         .split("\n")
         .filter((l) => l.includes("="))
         .map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]),

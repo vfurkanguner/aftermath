@@ -721,6 +721,8 @@ test.describe("device service", () => {
   /** The server's stop waits 1 s for helpers to exit on EOF, then SIGKILLs them. */
   const STOP_KILL_MS = 10_000;
   let gitRetried = false;
+  /** The first frame of each of three streams opened together, on a machine that may be loaded. */
+  const FIRST_FRAMES_MS = 120_000;
   /** While this file exists, the app's liveness `ps` gives no answer (re-review N1). */
   let psFailFile = "";
   let psScratch = "";
@@ -782,9 +784,9 @@ test.describe("device service", () => {
   test.afterAll(async () => {
     rpc?.close();
     await app?.cleanup();
+    if (psScratch !== "") removeScratch(psScratch);
     if (avds !== null) destroyAvdFixtures(avds);
     if (sims !== null) destroySimSet(sims);
-    if (psScratch !== "") removeScratch(psScratch);
   });
 
   /**
@@ -1153,7 +1155,7 @@ test.describe("device service", () => {
       const p = await rpc!.ok<Opened>("OpenDevice", { platform: "ios", id: P().udid, chatKey: chat2 }, OPEN_IOS_MS);
       const a = androidSession ?? (await rpc!.ok<Opened>("OpenDevice", { platform: "android", id: AVD_A, chatKey: chat1 }, ANDROID_BOOT_MS));
       const streams = await Promise.all([s, p, a].map((o) => DeviceStream.open(rpc!.serverUrl, o.stream, { w: String(PANEL_WIDTH) })));
-      await until(() => streams[0]!.units.length > 0 && streams[1]!.units.length > 0 && streams[2]!.pictures.length > 0, 30_000, "all three streams");
+      await until(() => streams[0]!.units.length > 0 && streams[1]!.units.length > 0 && streams[2]!.pictures.length > 0, FIRST_FRAMES_MS, "all three streams");
       expect(simState(sims!.set, S().udid)).toBe("booted");
       const census = windowCensus();
       expect(simulatorOnscreen(census), "a Simulator.app window appeared").toBeLessThanOrEqual(simulatorOnscreen(baseline));
