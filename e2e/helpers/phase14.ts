@@ -31,7 +31,7 @@ const READY_LINE = /\[desktop\] server ready on port (\d+)/g;
 const PORT_WAIT_MS = 10_000;
 const PORT_POLL_MS = 100;
 const here = dirname(fileURLToPath(import.meta.url));
-/** Test-only main-process probe that counts (and refuses) every real `safeStorage` call. */
+/** Test-only main-process probe (loaded with `preload`, i.e. `-r`) that counts and refuses every real `safeStorage` call. */
 export const SAFE_STORAGE_PROBE = resolve(here, "safe-storage-probe.cjs");
 export const SAFE_STORAGE_CALLS_GLOBAL = "__aftermathSafeStorageCalls";
 export const SAFE_STORAGE_MARK_GLOBAL = "__aftermathSafeStorageProbe";
@@ -50,7 +50,7 @@ export type Instance = Launched & {
 /** Where an instance lives on disk; a relaunch reuses all of it. */
 type Paths = { root: string; home: string; dataDir: string; keychainDir: string; repo: string };
 
-const pathsOf = new WeakMap<Instance, Paths & { env: Record<string, string> }>();
+const pathsOf = new WeakMap<Instance, Paths & { env: Record<string, string>; preload: string[] }>();
 const roots = new Set<string>();
 const repos = new Set<string>();
 
@@ -58,6 +58,7 @@ const launchOn = async (
   name: InstanceName,
   paths: Paths,
   env: Record<string, string>,
+  preload: string[] = [],
 ): Promise<Instance> => {
   const launched = await launchApp(
     {
@@ -66,7 +67,7 @@ const launchOn = async (
       AFTERMATH_TEST_KEYCHAIN: paths.keychainDir,
       ...env,
     },
-    { dataDir: paths.dataDir, home: paths.home },
+    { dataDir: paths.dataDir, home: paths.home, preload },
   );
   const serverPort = async (): Promise<number> => {
     const deadline = Date.now() + PORT_WAIT_MS;
@@ -86,7 +87,7 @@ const launchOn = async (
     repo: paths.repo,
     serverPort,
   };
-  pathsOf.set(instance, { ...paths, env });
+  pathsOf.set(instance, { ...paths, env, preload });
   return instance;
 };
 
@@ -96,7 +97,7 @@ const launchOn = async (
  */
 export async function launchInstance(
   name: InstanceName,
-  opts: { env?: Record<string, string> } = {},
+  opts: { env?: Record<string, string>; preload?: string[] } = {},
 ): Promise<Instance> {
   const { root, home, dataDir: homeDataDir } = makeTempHome();
   roots.add(root);
@@ -106,7 +107,7 @@ export async function launchInstance(
   mkdirSync(keychainDir, { recursive: true, mode: 0o700 });
   const repo = makeBoardRepo();
   repos.add(dirname(repo));
-  const instance = await launchOn(name, { root, home, dataDir, keychainDir, repo }, opts.env ?? {});
+  const instance = await launchOn(name, { root, home, dataDir, keychainDir, repo }, opts.env ?? {}, opts.preload ?? []);
   await addProject(instance, repo);
   return instance;
 }
@@ -116,7 +117,7 @@ export async function relaunchInstance(inst: Instance): Promise<Instance> {
   const paths = pathsOf.get(inst);
   if (paths === undefined) throw new Error(`instance ${inst.name} was not launched by the rig`);
   await inst.app.close();
-  const next = await launchOn(inst.name, paths, paths.env);
+  const next = await launchOn(inst.name, paths, paths.env, paths.preload);
   // The app is up (workspace loaded, shortcuts live) once its project row shows again.
   await expect(next.page.getByTestId("project-row").first()).toBeVisible({ timeout: UI_MS });
   return next;

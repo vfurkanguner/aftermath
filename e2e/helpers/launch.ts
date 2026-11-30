@@ -136,6 +136,13 @@ export const removeTempRoot = (root: string): void => {
   trackedRoots.delete(root);
 };
 
+/** `-r <file>` per preload module; the packaged probe ignores `-r`, so a preload there is refused. */
+function preloadArgs(t: Target, preload: string[] | undefined): string[] {
+  if (preload === undefined || preload.length === 0) return [];
+  if (t === "packaged") throw new Error("a main-process preload needs a stock-Electron target (payload or dev), not the packaged probe");
+  return preload.flatMap((file) => ["-r", file]);
+}
+
 export async function launchApp(
   env: Record<string, string> = {},
   /**
@@ -143,7 +150,18 @@ export async function launchApp(
    * the caller's `env.HOME` when it gives one, the packaged data dir's home, or a fresh one. Only
    * `inheritHome: true` keeps the runner's own `HOME`/`XDG_*`/git config; no test needs it today.
    */
-  opts: { dataDir?: string; target?: Target; home?: string; inheritHome?: boolean } = {},
+  opts: {
+    dataDir?: string;
+    target?: Target;
+    home?: string;
+    inheritHome?: boolean;
+    /**
+     * Phase 14: modules the stock Electron loads in the main before the app (`-r <file>`), for a
+     * main-process probe that must be in place before the app's first line. Stock-Electron targets
+     * only: the packaged probe has no `-r`, so asking for it there throws.
+     */
+    preload?: string[];
+  } = {},
   hooks: LaunchHooks = {},
 ): Promise<Launched> {
   // `opts.target` drives another app than the run's (phase 8 launches the probe from any run).
@@ -184,7 +202,7 @@ export async function launchApp(
   try {
     app = await _electron.launch({
       executablePath: entry.executablePath,
-      args: entry.args,
+      args: [...preloadArgs(launchTarget, opts.preload), ...entry.args],
       // The hidden switch is spread last for the unpackaged targets: no caller env can turn it
       // off (the packaged app ignores it; the probe hides through its preload).
       env: {

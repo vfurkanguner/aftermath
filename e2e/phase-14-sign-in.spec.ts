@@ -161,7 +161,6 @@ test("secrets-google-client-in-keychain-only", async () => {
 
 test("secrets-no-keychain-outside-stand-in", async () => {
   const client = madeUpClient();
-  const env = { NODE_OPTIONS: [process.env.NODE_OPTIONS, `--require ${SAFE_STORAGE_PROBE}`].filter(Boolean).join(" ") };
   const readProbe = (inst: Instance) =>
     inst.app.evaluate(
       (_electron, names) => {
@@ -172,7 +171,7 @@ test("secrets-no-keychain-outside-stand-in", async () => {
       { calls: SAFE_STORAGE_CALLS_GLOBAL, mark: SAFE_STORAGE_MARK_GLOBAL },
     );
 
-  let b = track(await launchInstance("B", { env }));
+  let b = track(await launchInstance("B", { preload: [SAFE_STORAGE_PROBE] }));
   const first = await readProbe(b);
   // The probe is in place: every method that could reach the Keychain is the refusing counter.
   expect(first.mark?.installed).toBe(true);
