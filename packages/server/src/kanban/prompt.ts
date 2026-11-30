@@ -36,6 +36,7 @@ export const testFailurePrompt = (report: TestReport): string => {
     `${TESTS_FAILED_COPY}: ${report.failed} failed, ${report.passed} passed. ${FAILURE_INTRO}`,
     "",
     ...report.failures.map((f) => `- ${f.name}\n  ${f.message.replaceAll("\n", "\n  ")}${f.screenshot === undefined ? "" : `\n  Screenshot: ${f.screenshot}`}`),
+    ...(report.failuresOmitted === undefined ? [] : [`- and ${report.failuresOmitted} more failing tests (see the report)`]),
     ...(report.reportPath === undefined ? [] : ["", `${REPORT_LABEL}${report.reportPath}`]),
     "",
     FAILURE_OUTRO,

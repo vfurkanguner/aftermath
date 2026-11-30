@@ -230,6 +230,14 @@ export const latestFailureReason = (cardId: string, threadId: string) =>
 
 const decodeReport = Schema.decodeUnknownOption(Schema.fromJsonString(TestReport));
 
+/** The ids of the card's test runs (their kept reports live under the data dir). */
+export const testRunIds = (cardId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly id: string }>`SELECT id FROM card_runs WHERE card_id = ${cardId} AND kind = 'test'`;
+    return rows.map((r) => r.id);
+  }).pipe(Effect.orDie);
+
 /** Stores a test run's report (written with the run's end, in the same transaction). */
 export const setTestReport = (id: string, report: TestReport) =>
   Effect.gen(function* () {

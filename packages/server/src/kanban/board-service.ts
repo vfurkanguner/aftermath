@@ -27,6 +27,7 @@ import {
   BOARD_APP_START_COMMAND_KEY_PREFIX,
   BOARD_APP_URL_KEY_PREFIX,
   BOARD_E2E_COMMAND_KEY_PREFIX,
+  BOARD_E2E_FOLDER_KEY_PREFIX,
   BOARD_TEST_TIMEOUT_KEY,
   TEST_SETTING_MAX,
   TEST_TIMEOUT_MIN_MAX,
@@ -39,8 +40,19 @@ import {
   type WorktreeState,
 } from "@aftermath/contracts";
 import * as Settings from "../db/settings.js";
-import { defaultSuiteCommand, detectConfig, projectKey, readTestSettings } from "./e2e-config.js";
+import { defaultSuiteCommand, detectConfig, projectKey, readTestSettings, safeProjectFolder } from "./e2e-config.js";
+
+/** An absolute `http:` or `https:` URL with a host. */
+const isHttpUrl = (raw: string): boolean => {
+  try {
+    const url = new URL(raw);
+    return (url.protocol === "http:" || url.protocol === "https:") && url.hostname !== "";
+  } catch {
+    return false;
+  }
+};
 import { lstat } from "node:fs/promises";
+import { join } from "node:path";
 import { Cause, Context, Duration, Effect, Exit, Layer, Option, PubSub, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { AccountService } from "../accounts/account-service.js";
@@ -143,6 +155,7 @@ export interface BoardServiceShape {
   readonly setTestSettings: (p: {
     readonly projectId: string;
     readonly e2eCommand?: string;
+    readonly projectFolder?: string;
     readonly appStartCommand?: string;
     readonly appUrl?: string;
     readonly timeoutMin?: number;
@@ -596,8 +609,11 @@ export const boardServiceLayer = (
                 }),
               );
             }
-            // The thread and the worktree survive (their card link becomes NULL).
+            // The thread and the worktree survive (their card link becomes NULL); the card's kept
+            // test reports go with it (review I4b).
+            const testRuns = yield* CardRuns.testRunIds(cardId).pipe(withDb);
             yield* Cards.remove(cardId).pipe(withDb);
+            yield* engine.dropReports(testRuns);
             engine.setMissing(cardId, null);
           }),
         );
@@ -663,6 +679,8 @@ export const boardServiceLayer = (
     /** `busy`, where a waiting test intent (nothing runs yet) does not count. */
     const busyBeyondWaitingTest = (card: CardRow) =>
       (engine.liveRunOf(card.id) !== undefined && engine.waitingTestOf(card.id) === undefined) ||
+      // A suite whose run was ended (moved out, stopped) until its process tree is dead (review I4a).
+      engine.suiteRunningOf(card.id) ||
       (card.threadId !== null && hub.status(card.threadId) !== "idle");
 
     /** A terminal of `threadId` is open (in the worktree): a removal would leave a stale folder. */
@@ -1028,10 +1046,12 @@ export const boardServiceLayer = (
         const project = yield* Projects.get(projectId).pipe(withDb);
         const root = Option.isSome(project) ? project.value.path : "";
         const values = yield* readTestSettings(projectId).pipe(withDb);
+        const folder = safeProjectFolder(values.projectFolder) ?? "";
+        const dir = folder === "" ? root : join(root, folder);
         return {
           ...values,
-          detected: yield* detectConfig(root),
-          defaultCommand: yield* defaultSuiteCommand(root),
+          detected: yield* detectConfig(dir),
+          defaultCommand: yield* defaultSuiteCommand(dir),
         };
       });
 
@@ -1040,14 +1060,22 @@ export const boardServiceLayer = (
         yield* requireProject(p.projectId);
         const fields: ReadonlyArray<readonly [string, string | undefined]> = [
           [BOARD_E2E_COMMAND_KEY_PREFIX, p.e2eCommand],
+          [BOARD_E2E_FOLDER_KEY_PREFIX, p.projectFolder],
           [BOARD_APP_START_COMMAND_KEY_PREFIX, p.appStartCommand],
           [BOARD_APP_URL_KEY_PREFIX, p.appUrl],
         ];
+        const invalid = Effect.fail(new CardInvalid({ reason: "test-settings" }));
         for (const [, value] of fields) {
-          if (value !== undefined && value.trim().length > TEST_SETTING_MAX) {
-            return yield* Effect.fail(new CardInvalid({ reason: "test-settings" }));
-          }
+          if (value !== undefined && value.trim().length > TEST_SETTING_MAX) return yield* invalid;
         }
+        // Review M8: checked together with what is stored. Both app fields or neither, an http(s)
+        // URL, and a project folder inside the worktree.
+        const stored = yield* readTestSettings(p.projectId).pipe(withDb);
+        const appCommand = (p.appStartCommand ?? stored.appStartCommand).trim();
+        const appUrl = (p.appUrl ?? stored.appUrl).trim();
+        if ((appCommand === "") !== (appUrl === "")) return yield* invalid;
+        if (appUrl !== "" && !isHttpUrl(appUrl)) return yield* invalid;
+        if (p.projectFolder !== undefined && safeProjectFolder(p.projectFolder) === null) return yield* invalid;
         const timeout = p.timeoutMin;
         if (timeout !== undefined && (!Number.isInteger(timeout) || timeout < TEST_TIMEOUT_MIN_MIN || timeout > TEST_TIMEOUT_MIN_MAX)) {
           return yield* Effect.fail(new CardInvalid({ reason: "test-settings" }));

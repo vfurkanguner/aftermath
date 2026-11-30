@@ -267,7 +267,7 @@ export const startServer = (
     // turns), and the board service on top of it (it reads open terminals before a removal).
     const kanban = yield* Layer.buildWithScope(
       boardServiceLayer({ removeTimeoutMs: opts.removeTimeoutMs, removeHoldMs: opts.removeHoldMs }).pipe(
-        Layer.provideMerge(kanbanEngineLayer({ suiteTimeoutMs: opts.testSuiteTimeoutMs })),
+        Layer.provideMerge(kanbanEngineLayer({ suiteTimeoutMs: opts.testSuiteTimeoutMs, dataDir: opts.dataDir })),
         Layer.provide(Layer.succeedContext(terminals)),
         Layer.provide(Layer.succeedContext(engine)),
         Layer.provide(Layer.succeedContext(db)),

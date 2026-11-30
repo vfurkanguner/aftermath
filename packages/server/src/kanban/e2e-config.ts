@@ -1,9 +1,10 @@
 import { stat } from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, join, normalize, sep } from "node:path";
 import {
   BOARD_APP_START_COMMAND_KEY_PREFIX,
   BOARD_APP_URL_KEY_PREFIX,
   BOARD_E2E_COMMAND_KEY_PREFIX,
+  BOARD_E2E_FOLDER_KEY_PREFIX,
   BOARD_TEST_TIMEOUT_KEY,
   E2E_TELEMETRY_ENV,
   TEST_TIMEOUT_MIN_DEFAULT,
@@ -99,6 +100,7 @@ export const e2eMcpServer = (dir: string, configFile: string | null) =>
 
 export interface TestSettingValues {
   readonly e2eCommand: string;
+  readonly projectFolder: string;
   readonly appStartCommand: string;
   readonly appUrl: string;
   readonly timeoutMin: number;
@@ -121,8 +123,22 @@ export const readTestSettings = (projectId: string) =>
       Effect.map(Settings.get(projectKey(prefix, projectId)), (o) => Option.getOrElse(o, () => "").trim());
     return {
       e2eCommand: yield* text(BOARD_E2E_COMMAND_KEY_PREFIX),
+      projectFolder: yield* text(BOARD_E2E_FOLDER_KEY_PREFIX),
       appStartCommand: yield* text(BOARD_APP_START_COMMAND_KEY_PREFIX),
       appUrl: yield* text(BOARD_APP_URL_KEY_PREFIX),
       timeoutMin: parseTimeoutMin(yield* Settings.get(BOARD_TEST_TIMEOUT_KEY)),
     } satisfies TestSettingValues;
   });
+
+/**
+ * A project folder setting as a safe relative path (`""` for the root), or null when it is
+ * absolute or leaves the worktree (review M5).
+ */
+export const safeProjectFolder = (raw: string): string | null => {
+  const folder = raw.trim();
+  if (folder === "" || folder === ".") return "";
+  if (isAbsolute(folder) || folder.includes("\0")) return null;
+  const normal = normalize(folder).replace(/\/+$/, "");
+  if (normal === ".." || normal.startsWith(`..${sep}`) || normal === ".") return normal === "." ? "" : null;
+  return normal;
+};

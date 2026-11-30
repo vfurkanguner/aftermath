@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { lstat } from "node:fs/promises";
-import { basename } from "node:path";
+import { basename, join } from "node:path";
 import {
   BOARD_MAX_RUNNING_KEY,
   type BoardColumn,
@@ -58,9 +58,10 @@ import {
 } from "../git/worktree.js";
 import { requireProjectGitDir } from "../git/project-git-dir.js";
 import { loginPathReady } from "../login-path.js";
-import { defaultSuiteCommand, detectConfig, e2eMcpServer, readTestSettings } from "./e2e-config.js";
+import { defaultSuiteCommand, detectConfig, e2eMcpServer, readTestSettings, safeProjectFolder } from "./e2e-config.js";
+import { openSuitePids } from "./suite-pids.js";
 import { continuePrompt, firstPrompt, testFailurePrompt, testPrompt } from "./prompt.js";
-import { runSuite, type SuiteOutcome } from "./test-run.js";
+import { deleteKeptReports, runSuite, type SuiteOutcome } from "./test-run.js";
 import { needsRebalance, rankAt, rebalance } from "./ranks.js";
 import { slugify } from "./slug.js";
 
@@ -148,10 +149,13 @@ const NEVER_SENT_REV = -1;
  * the project root). Under `.aftermath/`, which the app's own exclude line keeps out of git.
  */
 const SUITE_OUTPUT_DIR = ".aftermath/e2e";
+/** Without a data dir (never in the app): kept reports stay under the output dir. */
+const KEPT_FALLBACK_DIR = "kept";
 const MS_PER_MINUTE = 60_000;
 
 /** A test run's e2e setup, found when its agent phase claimed the worktree. */
 export interface TestSetup {
+  /** The e2e project folder in the worktree (the worktree itself unless the settings name one). */
   readonly worktree: string;
   readonly mcp: TurnMcpServer;
   readonly command: string;
@@ -162,7 +166,12 @@ export interface TestSetup {
 export interface KanbanEngineOptions {
   /** E2E only (`ServerConfig.testSuiteTimeoutMs`): replaces the settings' test run timeout. */
   readonly suiteTimeoutMs?: number | undefined;
+  /** The data dir: kept test reports (`test-reports/<runId>`) and the suite pid record. */
+  readonly dataDir?: string | undefined;
 }
+
+/** Under the data dir: one folder per test run with its kept report and screenshots. */
+export const TEST_REPORTS_DIR = "test-reports";
 
 /**
  * A live run of this process. `window`: in its undo window (`pending` in the DB); `reserved`
@@ -223,6 +232,10 @@ export interface KanbanEngineShape {
   readonly waitingForOf: (cardId: string) => "account-login" | "test-run" | null;
   /** Starts what can start now (queued runs, waiting tests): after a removal ends, say. */
   readonly promoteQueued: Effect.Effect<void>;
+  /** A suite of the card still runs or is still being killed (its tree is not dead yet). */
+  readonly suiteRunningOf: (cardId: string) => boolean;
+  /** Deletes the kept test reports of these runs (a deleted card's). */
+  readonly dropReports: (runIds: ReadonlyArray<string>) => Effect.Effect<void>;
   /** A run end the DB refused, still being re-written: the card shows `failed`. */
   readonly unsavedEndOf: (cardId: string) => string | undefined;
   readonly usedSlots: () => number;
@@ -339,7 +352,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     /** The test run past waiting, per project: one at a time (dev servers and devices clash). */
     const activeTests = new Map<string, LiveRun>();
     /** The fiber of each test run's suite phase: interrupting it kills the suite's process tree. */
-    const suiteFibers = new Map<string, Fiber.Fiber<void>>();
+    const suiteFibers = new Map<string, { readonly fiber: Fiber.Fiber<void>; readonly cardId: string }>();
+    const reportsRoot = opts.dataDir === undefined ? null : join(opts.dataDir, TEST_REPORTS_DIR);
+    // The suite pid record: sweeps a crashed server's leftovers before any test runs (review I1).
+    if (opts.dataDir !== undefined) {
+      const dataDir = opts.dataDir;
+      yield* Effect.promise(() => openSuitePids(dataDir));
+    }
     const projectLocks = new Map<string, Semaphore.Semaphore>();
     const gitLocks = new Map<string, Semaphore.Semaphore>();
     const promoteLock = yield* Semaphore.make(1);
@@ -423,11 +442,16 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       if (activeTests.get(run.projectId) === run) activeTests.delete(run.projectId);
     };
 
+    /**
+     * A run leaves memory. A test run in its suite phase keeps the project's test slot until its
+     * suite fiber has ended, i.e. until its process tree is dead (review I4a): `forkSuite`'s
+     * `ensuring` releases it.
+     */
     const forget = (run: LiveRun) =>
       Effect.sync(() => {
         if (runs.get(run.id) === run) runs.delete(run.id);
         if (run.turnId !== null && turnIndex.get(run.turnId) === run.id) turnIndex.delete(run.turnId);
-        releaseTest(run);
+        if (run.phase !== "suite") releaseTest(run);
       });
 
     /**
@@ -438,8 +462,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const abandonSuite = (run: LiveRun) =>
       Effect.gen(function* () {
         yield* forget(run);
-        const fiber = suiteFibers.get(run.id);
-        if (fiber !== undefined) yield* Fiber.interrupt(fiber).pipe(Effect.forkIn(scope));
+        const entry = suiteFibers.get(run.id);
+        if (entry !== undefined) yield* Fiber.interrupt(entry.fiber).pipe(Effect.forkIn(scope));
       });
 
     const now = () => new Date().toISOString();
@@ -833,14 +857,18 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const testSetup = (run: LiveRun, worktree: string): Effect.Effect<TestSetup | null> =>
       Effect.gen(function* () {
         const settings = yield* readTestSettings(run.projectId).pipe(withDb);
-        const configFile = yield* detectConfig(worktree);
+        // Review M5: the e2e project may sit in a folder of the worktree (a monorepo package).
+        const folder = safeProjectFolder(settings.projectFolder);
+        if (folder === null) return null;
+        const dir = folder === "" ? worktree : join(worktree, folder);
+        const configFile = yield* detectConfig(dir);
         if (configFile === null && settings.e2eCommand === "") return null;
         // The children get the owner's login PATH (pnpm, node), as every other child does.
         yield* Effect.promise(loginPathReady);
         return {
-          worktree,
-          mcp: yield* e2eMcpServer(worktree, configFile),
-          command: settings.e2eCommand !== "" ? settings.e2eCommand : yield* defaultSuiteCommand(worktree),
+          worktree: dir,
+          mcp: yield* e2eMcpServer(dir, configFile),
+          command: settings.e2eCommand !== "" ? settings.e2eCommand : yield* defaultSuiteCommand(dir),
           app:
             settings.appStartCommand !== "" && settings.appUrl !== ""
               ? { command: settings.appStartCommand, url: settings.appUrl }
@@ -868,6 +896,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               cwd: setup.worktree,
               command: setup.command,
               outputRel: `${SUITE_OUTPUT_DIR}/${run.id}`,
+              reportDir:
+                reportsRoot === null ? join(setup.worktree, SUITE_OUTPUT_DIR, KEPT_FALLBACK_DIR, run.id) : join(reportsRoot, run.id),
               timeoutMs: setup.timeoutMs,
               app: setup.app,
             });
@@ -885,10 +915,20 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             Effect.catchCause((cause) =>
               Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card run ${run.id} suite failed internally`),
             ),
-            Effect.ensuring(Effect.sync(() => suiteFibers.delete(run.id))),
+            // The tree is dead here (runSuite returns only then): the project's test slot, and the
+            // removal guard (`suiteRunningOf`), are released now, not when the run was forgotten.
+            Effect.ensuring(
+              Effect.sync(() => {
+                suiteFibers.delete(run.id);
+                releaseTest(run);
+              }).pipe(
+                Effect.andThen(changed(run.projectId)),
+                Effect.andThen(Effect.forkIn(promote, scope)),
+              ),
+            ),
           ),
         );
-        suiteFibers.set(run.id, fiber);
+        suiteFibers.set(run.id, { fiber, cardId: run.cardId });
         yield* Deferred.succeed(registered, undefined);
       });
 
@@ -1067,7 +1107,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * Fills free slots with queued runs, in queue order: per project the In Progress rank,
      * across projects the earlier request first. A queued run whose thread is busy waits.
      * A waiting test run is a candidate too (its agent phase takes a slot), the earliest request
-     * of its project first, only while no other test run of that project is past waiting.
+     * of its project first, only while no other test run of that project is past waiting. A test
+     * run does not wait for its account's login (review M9): its claim goes ahead and a login
+     * failure ends it as `test-error`, which the owner retries.
      * Claiming is synchronous, so no run is claimed twice.
      */
     const promote: Effect.Effect<void> = Semaphore.withPermit(
@@ -1753,6 +1795,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return accountBlocked(run.accountId) ? "account-login" : null;
       },
       promoteQueued: promote,
+      suiteRunningOf: (cardId) => {
+        for (const entry of suiteFibers.values()) if (entry.cardId === cardId) return true;
+        return false;
+      },
+      dropReports: (runIds) => (reportsRoot === null ? Effect.void : deleteKeptReports(reportsRoot, runIds)),
       unsavedEndOf: (cardId) => unsaved.get(cardId),
       usedSlots,
       maxRunning: () => maxRunning,

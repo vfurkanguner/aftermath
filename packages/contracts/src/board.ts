@@ -64,6 +64,12 @@ export const TEST_TIMEOUT_MIN_MAX = 240;
 export const BOARD_E2E_COMMAND_KEY_PREFIX = "board.e2eCommand";
 export const BOARD_APP_START_COMMAND_KEY_PREFIX = "board.appStartCommand";
 export const BOARD_APP_URL_KEY_PREFIX = "board.appUrl";
+/**
+ * The e2e project folder, relative to the card's worktree (empty: the worktree root). The suite
+ * runs there, its config is looked for there, and `--output` resolves against it (review M5:
+ * monorepos).
+ */
+export const BOARD_E2E_FOLDER_KEY_PREFIX = "board.e2eFolder";
 /** A test settings field's longest value. */
 export const TEST_SETTING_MAX = 2_000;
 /** Every e2e process Aftermath starts (the suite, the turn's `e2e mcp`) gets this, always. */
@@ -85,16 +91,22 @@ export const TestFailure = Schema.Struct({
 });
 export type TestFailure = typeof TestFailure.Type;
 
+/** Failing tests a kept report lists (the rest are counted in `failuresOmitted`). */
+export const TEST_FAILURES_KEPT_MAX = 50;
+
 /**
  * What Aftermath read from the suite's machine-readable report (`<output>/report.json`, e2e's
- * `report-1` schema). `reportPath`: the absolute path of the HTML report when the project writes
- * one, else of `report.json`.
+ * `report-1` schema), kept in `<dataDir>/test-reports/<runId>/`: `reportPath` (the HTML report when
+ * the project writes one, else `report.json`) and every `screenshot` point there. Names and
+ * messages are output of agent-written tests: render them as text only.
  */
 export const TestReport = Schema.Struct({
   passed: NonNegativeInt,
   failed: NonNegativeInt,
   durationMs: NonNegativeInt,
+  /** At most `TEST_FAILURES_KEPT_MAX`; the rest are only counted here. */
   failures: Schema.Array(TestFailure),
+  failuresOmitted: Schema.optionalKey(NonNegativeInt),
   reportPath: Schema.optionalKey(Schema.String),
 });
 export type TestReport = typeof TestReport.Type;
@@ -106,6 +118,7 @@ export type TestReport = typeof TestReport.Type;
  */
 export const TestSettings = Schema.Struct({
   e2eCommand: Schema.String,
+  projectFolder: Schema.String,
   appStartCommand: Schema.String,
   appUrl: Schema.String,
   timeoutMin: PositiveInt,
@@ -560,14 +573,17 @@ export const BoardRpcs = RpcGroup.make(
     error: Schema.Union([NotFound, DbError]),
   }),
   /**
-   * Writes the given fields (strings trimmed; empty clears). `timeoutMin` outside
-   * `TEST_TIMEOUT_MIN_MIN..TEST_TIMEOUT_MIN_MAX`, or a string past `TEST_SETTING_MAX`, fails
-   * `CardInvalid("test-settings")`.
+   * Writes the given fields (strings trimmed; empty clears), checked together with the stored ones.
+   * Fails `CardInvalid("test-settings")` for: `timeoutMin` outside
+   * `TEST_TIMEOUT_MIN_MIN..TEST_TIMEOUT_MIN_MAX`; a string past `TEST_SETTING_MAX`; an App start
+   * command without an App URL or the other way round; an App URL that is not `http(s)`; a
+   * project folder that is absolute or leaves the worktree.
    */
   Rpc.make("SetTestSettings", {
     payload: {
       projectId: Schema.String,
       e2eCommand: Schema.optionalKey(Schema.String),
+      projectFolder: Schema.optionalKey(Schema.String),
       appStartCommand: Schema.optionalKey(Schema.String),
       appUrl: Schema.optionalKey(Schema.String),
       timeoutMin: Schema.optionalKey(Schema.Int),

@@ -1,31 +1,48 @@
-import { type ChildProcess, execFile, spawn } from "node:child_process";
-import { readFile, stat } from "node:fs/promises";
-import { join } from "node:path";
-import { E2E_TELEMETRY_ENV, type TestFailure, type TestReport } from "@aftermath/contracts";
+import { type ChildProcess, spawn } from "node:child_process";
+import { copyFile, lstat, mkdir, readFile, realpath, rm } from "node:fs/promises";
+import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { E2E_TELEMETRY_ENV, NonNegativeInt, TEST_FAILURES_KEPT_MAX, type TestFailure, type TestReport } from "@aftermath/contracts";
 import { Effect, Option, Schema } from "effect";
+import {
+  forgetProcs,
+  matches,
+  type ProcRow,
+  processTable,
+  recordProcs,
+  signalProcs,
+  type SuiteProc,
+} from "./suite-pids.js";
 
 /*
  * The suite runner: Aftermath, not the agent, runs the project's e2e suite in the card's worktree
- * and judges it by the CLI's exit code and its machine-readable report (`<output>/report.json`).
+ * (in the project folder the settings name, M5) and judges it by the CLI's exit code and its
+ * machine-readable report (`<output>/report.json`).
  *
- * Process ownership (Review Focus 1 and 2): the suite (and the app Aftermath starts, when the
- * project's settings name one) runs in its own process group. e2e starts its own `app.command` in
- * ANOTHER group, so the group alone is not the whole tree: every descendant (pid and group) is
- * recorded while the suite runs (`ps`, every `SCAN_MS`), so a dev server whose parent died (and was
- * re-parented to launchd) is still known. On a timeout, a cancel (an interrupted fiber: a move out
- * of Test, Stop, the app quitting) and after a normal exit, every recorded group is sent SIGTERM
- * (e2e's own cleanup then stops its app servers), and after `KILL_GRACE_MS` SIGKILL; the runner
- * returns only once every one of them is gone. A pid is signalled only while it still belongs to
- * the group it was recorded with (no signal to a reused pid).
+ * Process ownership (Review Focus 1 and 2, review I1 and I3): the suite (and the app Aftermath
+ * starts, when the project's settings name one) runs in its own process group. e2e starts its own
+ * `app.command` (and its own CLI) in OTHER groups, so every descendant is recorded while the suite
+ * runs (`ps`, every `SCAN_MS`): pid, group and start time, in memory and in `<dataDir>/suite-pids`
+ * (`suite-pids.ts`: the boot sweep and the shutdown kill). A process is ours only while `ps` shows
+ * it with that group and that start time; descendants are walked only from such live roots, so a
+ * reused pid (or its children) is never taken for ours. On a timeout, a cancel (an interrupted
+ * fiber: a move out of Test, Stop, the app quitting) and after a normal exit, every recorded group
+ * is sent SIGTERM (e2e then stops its app servers), and after `KILL_GRACE_MS` SIGKILL; the runner
+ * returns only once all of them are gone. If `ps` keeps failing, the recorded processes are
+ * signalled without the check (review M3).
+ *
+ * Known limit (review M4): a command that daemonizes (a double fork whose middle process exits
+ * within one `SCAN_MS`, `docker compose up -d`, `adb start-server`) leaves processes the scan never
+ * saw, and macOS has no subreaper; those are not stopped.
  *
  * Every child gets `E2E_TELEMETRY_DISABLED=1` and none of the server's `AFTERMATH_*` variables.
- * Logs carry exit codes and outcome tags only: never a path, a command or test output.
+ * Every child starts at one site (`spawnGroup`), which takes the sandbox profile a later ruling may
+ * add (K-R6, pending). Logs carry exit codes and outcome tags only: never a path, a command or
+ * test output.
  */
 
 const log = (line: string) => Effect.sync(() => console.error(`[server] ${line}`));
 
 const SHELL = "/bin/sh";
-const PS = "/bin/ps";
 /** How often the suite's process tree is recorded. */
 const SCAN_MS = 1_000;
 /** SIGTERM first (e2e interrupts, stops its app servers, writes its report), SIGKILL after this. */
@@ -36,6 +53,7 @@ const POLL_MS = 100;
 /** The tail of the suite's output kept for an error line. */
 const OUTPUT_TAIL_BYTES = 16 * 1024;
 const MESSAGE_MAX = 2_000;
+const NAME_MAX = 500;
 const ERROR_LINE_MAX = 300;
 /** The shell's "command not found". */
 const EXIT_NOT_FOUND = 127;
@@ -43,20 +61,27 @@ const EXIT_NOT_FOUND = 127;
 const EXIT_PASSED = 0;
 const EXIT_TESTS_FAILED = 1;
 const APP_POLL_MS = 250;
+/** One "does the App URL answer" probe gives up after this. */
+const APP_PROBE_TIMEOUT_MS = 1_000;
 const REPORT_FILE = "report.json";
 const HTML_REPORT_FILE = "report.html";
 const RESULTS_DIR = "results";
+const SCREENSHOTS_DIR = "screenshots";
 const FAILED_STATUSES: ReadonlySet<string> = new Set(["failed", "timed-out"]);
+const SCREENSHOT_EXTENSIONS: ReadonlySet<string> = new Set([".png", ".jpg", ".jpeg", ".webp"]);
 const SERVER_ENV_PREFIX = "AFTERMATH_";
 const NAME_SEPARATOR = " › ";
+const LAUNCHD_PID = 1;
 
 export interface SuiteSpec {
-  /** The card's worktree: the suite's cwd and e2e's project root. */
+  /** The e2e project folder in the card's worktree: the suite's cwd and e2e's project root. */
   readonly cwd: string;
   /** A shell command line; `--output <outputRel>` is appended as two arguments. */
   readonly command: string;
   /** Relative to `cwd` (e2e refuses an output outside the project root). */
   readonly outputRel: string;
+  /** Where the kept report and screenshots go: `<dataDir>/test-reports/<runId>` (review I4b). */
+  readonly reportDir: string;
   readonly timeoutMs: number;
   /** The owner's "App start command" and "App URL", when the e2e config does not start the app. */
   readonly app: { readonly command: string; readonly url: string } | null;
@@ -79,65 +104,52 @@ export const childEnv = (extra: Readonly<Record<string, string>> = {}): Record<s
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-/** `pid → pgid` of every process, or an empty map when `ps` fails. */
-const processTable = (): Promise<Map<number, { readonly ppid: number; readonly pgid: number }>> =>
-  new Promise((resolve) => {
-    execFile(PS, ["-axo", "pid=,ppid=,pgid="], { maxBuffer: 8 * 1024 * 1024 }, (error, stdout) => {
-      const table = new Map<number, { readonly ppid: number; readonly pgid: number }>();
-      if (error === null) {
-        for (const line of stdout.split("\n")) {
-          const [pid, ppid, pgid] = line.trim().split(/\s+/).map(Number);
-          if (pid !== undefined && ppid !== undefined && pgid !== undefined && Number.isInteger(pid) && pid > 0) {
-            table.set(pid, { ppid, pgid });
-          }
-        }
-      }
-      resolve(table);
-    });
-  });
-
-const signal = (target: number, sig: NodeJS.Signals) => {
-  try {
-    process.kill(target, sig);
-  } catch {
-    // Gone already.
-  }
-};
-
 /**
- * A process group Aftermath started and every descendant recorded while it ran (pid → pgid). The
- * server's own group and launchd's are never recorded.
+ * A process group Aftermath started and every descendant recorded while it ran. The server's own
+ * group and launchd's are never recorded.
  */
 class ProcessTree {
-  private readonly seen = new Map<number, number>();
+  private readonly seen = new Map<number, SuiteProc>();
   private scanning: Promise<void> | null = null;
-  private timer: NodeJS.Timeout | undefined;
-  constructor(private readonly child: ChildProcess) {
-    if (child.pid !== undefined) this.seen.set(child.pid, child.pid);
+  private readonly timer: NodeJS.Timeout;
+  private readonly rootPid: number | undefined;
+  constructor(child: ChildProcess) {
+    this.rootPid = child.pid;
     this.timer = setInterval(() => void this.scan(), SCAN_MS);
+    void this.scan();
   }
 
-  /** Records every live descendant of the root and of every process seen before (orphans too). */
+  /**
+   * Records the root (on its first sighting, with its start time) and every live descendant of a
+   * live recorded process (orphans re-parented to launchd stay known through their own record).
+   */
   scan(): Promise<void> {
     this.scanning ??= processTable()
       .then((table) => {
-        const own = process.pid;
-        const ownGroup = table.get(own)?.pgid;
-        const roots = new Set(this.seen.keys());
+        if (table === null) return;
+        const ownGroup = table.get(process.pid)?.pgid;
+        const fresh: SuiteProc[] = [];
+        const take = (pid: number, row: ProcRow) => {
+          if (pid === process.pid || row.pgid === ownGroup || row.pgid <= LAUNCHD_PID || this.seen.has(pid)) return;
+          const proc = { pid, pgid: row.pgid, startedAt: row.startedAt };
+          this.seen.set(pid, proc);
+          fresh.push(proc);
+        };
+        const root = this.rootPid === undefined ? undefined : table.get(this.rootPid);
+        if (this.rootPid !== undefined && root !== undefined && !this.seen.has(this.rootPid)) take(this.rootPid, root);
+        // Walk only from roots that are still the recorded process (review I3).
+        const roots = new Set([...this.seen.values()].filter((p) => matches(table, p)).map((p) => p.pid));
         let grew = true;
         while (grew) {
           grew = false;
           for (const [pid, row] of table) {
             if (roots.has(pid) || !roots.has(row.ppid)) continue;
             roots.add(pid);
+            take(pid, row);
             grew = true;
           }
         }
-        for (const pid of roots) {
-          const row = table.get(pid);
-          if (row === undefined || pid === own || row.pgid === ownGroup || row.pgid <= 1) continue;
-          if (!this.seen.has(pid)) this.seen.set(pid, row.pgid);
-        }
+        if (fresh.length > 0) recordProcs(fresh);
       })
       .finally(() => {
         this.scanning = null;
@@ -145,18 +157,18 @@ class ProcessTree {
     return this.scanning;
   }
 
-  /** The recorded pids still alive in the group they were recorded with. */
-  private async living(): Promise<Array<readonly [number, number]>> {
+  /** The recorded processes still alive as themselves; all of them when `ps` fails (M3). */
+  private async living(): Promise<SuiteProc[]> {
     const table = await processTable();
-    return [...this.seen].filter(([pid, pgid]) => table.get(pid)?.pgid === pgid);
-  }
-
-  private async signalAll(sig: NodeJS.Signals): Promise<number> {
-    const live = await this.living();
-    const groups = new Set(live.map(([, pgid]) => pgid));
-    for (const pgid of groups) signal(-pgid, sig);
-    for (const [pid] of live) signal(pid, sig);
-    return live.length;
+    const all = [...this.seen.values()];
+    if (table === null) return all;
+    const alive = all.filter((p) => matches(table, p));
+    const gone = all.filter((p) => !alive.includes(p)).map((p) => p.pid);
+    if (gone.length > 0) {
+      for (const pid of gone) this.seen.delete(pid);
+      forgetProcs(gone);
+    }
+    return alive;
   }
 
   private async waitGone(ms: number): Promise<boolean> {
@@ -172,30 +184,41 @@ class ProcessTree {
   async kill(): Promise<void> {
     clearInterval(this.timer);
     await this.scan();
-    if ((await this.signalAll("SIGTERM")) === 0) return;
+    const first = await this.living();
+    if (first.length === 0) return;
+    signalProcs(first, "SIGTERM");
     if (await this.waitGone(KILL_GRACE_MS)) return;
     await this.scan();
-    await this.signalAll("SIGKILL");
+    signalProcs(await this.living(), "SIGKILL");
     await this.waitGone(KILL_WAIT_MS);
-  }
-
-  /** Stops the periodic scan (the tree is being killed or is gone). */
-  stop(): void {
-    clearInterval(this.timer);
   }
 }
 
-/** Starts `command` in `cwd` under `/bin/sh`, in its own process group. */
-const startGroup = (command: string, cwd: string, env: Record<string, string>, args: ReadonlyArray<string>) =>
-  spawn(SHELL, ["-c", `${command} "$@"`, "sh", ...args], {
-    cwd,
-    env,
+/**
+ * The one place a suite or app child starts: `/bin/sh -c '<command> "$@"' sh …args` in `cwd`, in
+ * its own process group. `sandboxProfile` is the seam for ruling K-R6 (pending): when given, the
+ * shell would run under `sandbox-exec -p <profile>`. Nothing passes one yet.
+ */
+export const spawnGroup = (
+  command: string,
+  args: ReadonlyArray<string>,
+  opts: { readonly cwd: string; readonly env: Record<string, string>; readonly sandboxProfile?: string },
+): ChildProcess => {
+  const shellArgv = ["-c", `${command} "$@"`, "sh", ...args];
+  const [file, argv] =
+    opts.sandboxProfile === undefined
+      ? [SHELL, shellArgv]
+      : ["/usr/bin/sandbox-exec", ["-p", opts.sandboxProfile, SHELL, ...shellArgv]];
+  return spawn(file, argv, {
+    cwd: opts.cwd,
+    env: opts.env,
     detached: true,
     windowsHide: true,
     stdio: ["ignore", "pipe", "pipe"],
   });
+};
 
-/** Keeps the last `OUTPUT_TAIL_BYTES` of a child's stdout and stderr. */
+/** Keeps the last `OUTPUT_TAIL_BYTES` of a child's stdout and stderr (and keeps the pipes drained). */
 const tailOf = (child: ChildProcess) => {
   let tail = "";
   const take = (chunk: Buffer) => {
@@ -209,20 +232,25 @@ const tailOf = (child: ChildProcess) => {
 /** Whether `url` answers at all (any HTTP status). */
 const answers = async (url: string): Promise<boolean> => {
   try {
-    await fetch(url, { signal: AbortSignal.timeout(APP_POLL_MS * 4), redirect: "manual" });
+    await fetch(url, { signal: AbortSignal.timeout(APP_PROBE_TIMEOUT_MS), redirect: "manual" });
     return true;
   } catch {
     return false;
   }
 };
 
+const MS_PER_MINUTE = 60_000;
+const MS_PER_SECOND = 1_000;
 const durationCopy = (ms: number) =>
-  ms % 60_000 === 0 ? `${ms / 60_000} min` : `${Math.max(1, Math.round(ms / 1_000))} s`;
+  ms % MS_PER_MINUTE === 0 ? `${ms / MS_PER_MINUTE} min` : `${Math.max(1, Math.round(ms / MS_PER_SECOND))} s`;
 export const timedOutCopy = (ms: number) => `The test run timed out after ${durationCopy(ms)}.`;
 export const APP_FAILED_COPY = "The app did not start.";
+export const APP_URL_BUSY_COPY = "Something else is already serving the App URL.";
+export const APP_STOPPED_COPY = "The app stopped during the test run.";
 export const COMMAND_MISSING_COPY = "The e2e command was not found.";
 export const COMMAND_FAILED_COPY = "The e2e command could not start.";
 export const NO_TESTS_COPY = "The suite selected no tests.";
+export const REPORT_UNSAVED_COPY = "The test report could not be saved.";
 const exitedCopy = (code: number | null, line: string | null) =>
   `e2e could not run the suite (exit ${code ?? "signal"})${line === null ? "." : `: ${line}`}`;
 
@@ -241,50 +269,93 @@ const ReportResult = Schema.Struct({
   status: Schema.String,
   attempts: Schema.optionalKey(Schema.Array(ReportAttempt)),
 });
+/** Counts are non-negative integers: anything else makes the report unreadable (review M2). */
 const ReportDocument = Schema.Struct({
   schemaVersion: Schema.String,
   run: Schema.Struct({
-    durationMs: Schema.optionalKey(Schema.Number),
+    durationMs: Schema.optionalKey(Schema.Number.check(Schema.isGreaterThanOrEqualTo(0))),
     results: Schema.Array(ReportResult),
     summary: Schema.Struct({
-      selected: Schema.Number,
-      passed: Schema.Number,
-      failed: Schema.Number,
-      flaky: Schema.optionalKey(Schema.Number),
+      selected: NonNegativeInt,
+      passed: NonNegativeInt,
+      failed: NonNegativeInt,
+      flaky: Schema.optionalKey(NonNegativeInt),
     }),
   }),
 });
 type ReportDocument = typeof ReportDocument.Type;
 const decodeReport = Schema.decodeUnknownOption(Schema.fromJsonString(ReportDocument));
 
-const exists = (path: string) =>
-  stat(path).then(
-    () => true,
-    () => false,
-  );
-
 const clip = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
 
-/** The report Aftermath keeps: counts, the failing tests (name, error, screenshot), the report's path. */
-const toTestReport = async (doc: ReportDocument, outputDir: string): Promise<TestReport> => {
+/** Whether `path` is `dir` or inside it (both already resolved). */
+const inside = (dir: string, path: string) => {
+  const rel = relative(dir, path);
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+};
+
+/**
+ * A failure screenshot e2e reported, copied into the kept report dir; null unless the path, once
+ * resolved (symlinks included), is a regular image file inside `<output>/results` (review I4b: the
+ * report is written by code the agent wrote, so `../..` and links are refused).
+ */
+const keepScreenshot = async (outputDir: string, reported: string, keepDir: string, index: number): Promise<string | null> => {
+  const extension = extname(reported).toLowerCase();
+  if (!SCREENSHOT_EXTENSIONS.has(extension)) return null;
+  try {
+    const results = await realpath(join(outputDir, RESULTS_DIR));
+    const candidate = resolve(results, reported);
+    if (!inside(results, candidate)) return null;
+    const stats = await lstat(candidate);
+    if (!stats.isFile()) return null;
+    if ((await realpath(candidate)) !== candidate) return null;
+    const target = join(keepDir, SCREENSHOTS_DIR, `${index}${extension}`);
+    await copyFile(candidate, target);
+    return target;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Keeps the report: `report.json` (and `report.html`, when the project writes one) and the failure
+ * screenshots copied into `reportDir`; every stored path points there. The worktree's copy is
+ * deleted afterwards (by the caller). Capped (review M1); `failed` never reads lower than the
+ * failing tests listed (review M2).
+ */
+const keepReport = async (doc: ReportDocument, outputDir: string, reportDir: string): Promise<TestReport> => {
+  await mkdir(join(reportDir, SCREENSHOTS_DIR), { recursive: true, mode: 0o700 });
+  await copyFile(join(outputDir, REPORT_FILE), join(reportDir, REPORT_FILE));
+  let htmlKept = false;
+  try {
+    const html = join(outputDir, HTML_REPORT_FILE);
+    if ((await lstat(html)).isFile()) {
+      await copyFile(html, join(reportDir, HTML_REPORT_FILE));
+      htmlKept = true;
+    }
+  } catch {
+    // No HTML report.
+  }
+  const failing = doc.run.results.filter((r) => r.selected !== false && FAILED_STATUSES.has(r.status));
   const failures: TestFailure[] = [];
-  for (const result of doc.run.results) {
-    if (result.selected === false || !FAILED_STATUSES.has(result.status)) continue;
+  for (const [index, result] of failing.slice(0, TEST_FAILURES_KEPT_MAX).entries()) {
     const attempt = result.attempts?.at(-1);
     const shot = attempt?.artifacts?.find((a) => a.kind === "screenshot" && a.path !== undefined)?.path;
+    const kept = shot === undefined ? null : await keepScreenshot(outputDir, shot, reportDir, index);
     failures.push({
-      name: [result.file, ...result.titlePath].filter((p): p is string => p !== undefined && p !== "").join(NAME_SEPARATOR),
+      name: clip([result.file, ...result.titlePath].filter((p): p is string => p !== undefined && p !== "").join(NAME_SEPARATOR), NAME_MAX),
       message: clip(attempt?.error?.message ?? result.status, MESSAGE_MAX),
-      ...(shot === undefined ? {} : { screenshot: join(outputDir, RESULTS_DIR, shot) }),
+      ...(kept === null ? {} : { screenshot: kept }),
     });
   }
-  const html = join(outputDir, HTML_REPORT_FILE);
+  const omitted = failing.length - failures.length;
   return {
     passed: doc.run.summary.passed + (doc.run.summary.flaky ?? 0),
-    failed: doc.run.summary.failed,
-    durationMs: Math.max(0, Math.round(doc.run.durationMs ?? 0)),
+    failed: Math.max(doc.run.summary.failed, failing.length),
+    durationMs: Math.round(doc.run.durationMs ?? 0),
     failures,
-    reportPath: (await exists(html)) ? html : join(outputDir, REPORT_FILE),
+    ...(omitted > 0 ? { failuresOmitted: omitted } : {}),
+    reportPath: join(reportDir, htmlKept ? HTML_REPORT_FILE : REPORT_FILE),
   };
 };
 
@@ -308,8 +379,10 @@ const errorLine = (tail: string): string | null => {
 // ---------------------------------------------------------------- run
 
 /**
- * Runs the suite: the owner's app first (when set; waited for until its URL answers), then the
- * e2e command. Interruptible: an interrupted fiber kills every tree and returns once they are gone.
+ * Runs the suite: the owner's app first (when set: refused when its URL already answers, review
+ * I2; waited for until it answers while the app child lives), then the e2e command. Interruptible:
+ * an interrupted fiber kills every tree and returns once they are gone. The worktree's output dir
+ * is deleted in every case once the trees are dead.
  */
 export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
   Effect.callback<SuiteOutcome>((resume, abort) => {
@@ -319,40 +392,52 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
     const done = new Promise<void>((resolve) => {
       finished = resolve;
     });
-    const killAll = () => Promise.all(trees.map((t) => t.kill())).then(() => undefined);
-    const settle = (outcome: SuiteOutcome) => {
+    const outputDir = join(spec.cwd, spec.outputRel);
+    const cleanUp = () =>
+      Promise.all(trees.map((t) => t.kill()))
+        .then(() => rm(outputDir, { recursive: true, force: true }))
+        .catch(() => undefined);
+    const settle = (outcome: SuiteOutcome | Promise<SuiteOutcome>) => {
       if (settled) return;
       settled = true;
-      void killAll().then(() => {
-        finished();
-        resume(Effect.succeed(outcome));
-      });
+      clearTimeout(timer);
+      void Promise.resolve(outcome)
+        .catch((): SuiteOutcome => ({ kind: "error", message: REPORT_UNSAVED_COPY }))
+        .then(async (result) => {
+          await cleanUp();
+          finished();
+          resume(Effect.succeed(result));
+        });
     };
     const deadline = Date.now() + spec.timeoutMs;
     const timer = setTimeout(() => settle({ kind: "error", message: timedOutCopy(spec.timeoutMs) }), spec.timeoutMs);
-    const outputDir = join(spec.cwd, spec.outputRel);
     const env = childEnv(spec.app === null ? {} : { APP_URL: spec.app.url });
+    let appExited = false;
+
+    /** The outcome of a suite that exited with `code`, read (and kept) while the trees still stand. */
+    const judge = async (code: number | null, tail: string): Promise<SuiteOutcome> => {
+      if (code === EXIT_NOT_FOUND) return { kind: "error", message: COMMAND_MISSING_COPY };
+      // The owner's app died under the suite: whatever it reported, it did not test this app.
+      if (spec.app !== null && appExited) return { kind: "error", message: APP_STOPPED_COPY };
+      const doc = await readReport(outputDir);
+      if (Option.isSome(doc) && (code === EXIT_PASSED || code === EXIT_TESTS_FAILED)) {
+        const failing = code === EXIT_TESTS_FAILED || doc.value.run.summary.failed > 0;
+        if (!failing && doc.value.run.summary.selected === 0) return { kind: "error", message: NO_TESTS_COPY };
+        const report = await keepReport(doc.value, outputDir, spec.reportDir);
+        if (failing || report.failed > 0) return { kind: "failed", report };
+        return { kind: "passed", report };
+      }
+      return { kind: "error", message: exitedCopy(code, errorLine(tail)) };
+    };
 
     const startSuite = () => {
       if (settled) return;
-      const child = startGroup(spec.command, spec.cwd, env, ["--output", spec.outputRel]);
+      const child = spawnGroup(spec.command, ["--output", spec.outputRel], { cwd: spec.cwd, env });
       trees.push(new ProcessTree(child));
       const tail = tailOf(child);
       child.on("error", () => settle({ kind: "error", message: COMMAND_FAILED_COPY }));
       child.on("close", (code) => {
-        clearTimeout(timer);
-        if (settled) return;
-        void (async (): Promise<SuiteOutcome> => {
-          if (code === EXIT_NOT_FOUND) return { kind: "error", message: COMMAND_MISSING_COPY };
-          const doc = await readReport(outputDir);
-          if (Option.isSome(doc) && (code === EXIT_PASSED || code === EXIT_TESTS_FAILED)) {
-            const report = await toTestReport(doc.value, outputDir);
-            if (code === EXIT_TESTS_FAILED || report.failed > 0) return { kind: "failed", report };
-            if (doc.value.run.summary.selected === 0) return { kind: "error", message: NO_TESTS_COPY };
-            return { kind: "passed", report };
-          }
-          return { kind: "error", message: exitedCopy(code, errorLine(tail())) };
-        })().then(settle, () => settle({ kind: "error", message: exitedCopy(code, null) }));
+        if (!settled) settle(judge(code, tail()));
       });
     };
 
@@ -360,19 +445,26 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
       startSuite();
     } else {
       const app = spec.app;
-      const appChild = startGroup(app.command, spec.cwd, env, []);
-      trees.push(new ProcessTree(appChild));
-      appChild.stdout?.resume();
-      appChild.stderr?.resume();
-      let appExited = false;
-      appChild.on("error", () => settle({ kind: "error", message: APP_FAILED_COPY }));
-      appChild.on("close", () => {
-        appExited = true;
-      });
       void (async () => {
+        // Review I2: a URL that answers before our app starts is someone else's server; testing it
+        // would judge the wrong code.
+        if (await answers(app.url)) return settle({ kind: "error", message: APP_URL_BUSY_COPY });
+        if (settled) return;
+        const appChild = spawnGroup(app.command, [], { cwd: spec.cwd, env });
+        trees.push(new ProcessTree(appChild));
+        appChild.stdout?.resume();
+        appChild.stderr?.resume();
+        appChild.on("error", () => settle({ kind: "error", message: APP_FAILED_COPY }));
+        appChild.on("close", () => {
+          appExited = true;
+        });
         while (!settled && Date.now() < deadline) {
-          if (await answers(app.url)) return startSuite();
           if (appExited) return settle({ kind: "error", message: APP_FAILED_COPY });
+          if (await answers(app.url)) {
+            // Answering, but from our app only while our app still runs.
+            if (appExited) return settle({ kind: "error", message: APP_FAILED_COPY });
+            return startSuite();
+          }
           await sleep(APP_POLL_MS);
         }
       })();
@@ -384,11 +476,17 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
       clearTimeout(timer);
       if (!settled) {
         settled = true;
-        void killAll().then(finished);
+        void cleanUp().then(finished);
       }
     };
     abort.addEventListener("abort", onAbort, { once: true });
-    return Effect.promise(() => done).pipe(
-      Effect.andThen(log(`test suite stopped`)),
-    );
+    return Effect.promise(() => done).pipe(Effect.andThen(log("test suite stopped")));
   }).pipe(Effect.tap((outcome) => log(`test suite ${outcome.kind}`)));
+
+/** Deletes the kept reports of these runs (a deleted card's). Best effort. */
+export const deleteKeptReports = (reportsRoot: string, runIds: ReadonlyArray<string>) =>
+  Effect.promise(() =>
+    Promise.all(runIds.map((id) => rm(join(reportsRoot, id), { recursive: true, force: true }).catch(() => undefined))).then(
+      () => undefined,
+    ),
+  );
