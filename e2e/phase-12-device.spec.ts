@@ -26,13 +26,19 @@
 // - a command split across two writes, a garbage frame or an unknown command breaks the stream,
 //   or a broken frame length ends the session as if the server had closed it (exit 0);
 // - the helper outlives its stdin (the server's end), also when its stdout is not being read;
-// - a run killed by a signal leaves its booted fixture behind for every later run.
+// - its hard exit cuts a frame in half, or loses the `error` it was sending, while the server is
+//   still reading;
+// - a helper ended by its hard exit leaves the device unable to take the next helper (callbacks
+//   or the HID client still registered to a dead process);
+// - a run killed by a signal leaves its booted fixture behind for every later run, or the sweep
+//   that cleans up after it follows a symlink into someone else's directory.
 //
 // Evidence holds counts, sizes, rates, reasons, window counts and the redacted paths only; PNGs
 // are the stream's last picture as ffmpeg decodes it, and simctl screenshots around the tap.
 import { expect, test } from "@playwright/test";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, symlinkSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
+import { existsSync, lstatSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   annexB,
@@ -48,6 +54,7 @@ import {
   HELPER_BINARY,
   launchApp,
   makeStaleSet,
+  makeSymlinkedSet,
   maxUnitsPerSecond,
   OTHER_BUNDLE,
   p12,
@@ -63,6 +70,7 @@ import {
   sweepStaleSets,
   terminateApp,
   windowCensus,
+  windowsNamingFixture,
   writeBytes,
   BOOT_MS,
   type Fixture,
@@ -108,8 +116,15 @@ const PAUSE_WINDOW_MS = 1_000;
 const PAUSE_DRAIN_MS = 300;
 /** A helper that reports an error, or whose stdin closed, is gone within this. */
 const EXIT_MS = 5_000;
-/** The helper's hard deadline on stdin EOF is 0.5 s; this allows for process teardown. */
-const EOF_UNDER_BACKPRESSURE_MS = 1_500;
+/**
+ * stdin EOF with nobody reading stdout: the helper waits up to 0.5 s for the frame being written,
+ * then up to 0.5 s for its own ending, then a 1.5 s backstop `_exit`s; this allows for teardown.
+ */
+const EOF_UNDER_BACKPRESSURE_MS = 2_500;
+/** How long the reader stays away after closing stdin before it resumes reading. */
+const READER_RETURNS_MS = 300;
+/** A fresh helper after a hard exit: units it must stream while the device animates. */
+const MIN_REATTACH_UNITS = 10;
 /** Long enough to fill the stdout pipe while nobody reads it. */
 const BACKPRESSURE_FILL_MS = 2_000;
 /** The gap between the two halves of a split command. */
@@ -176,11 +191,30 @@ test("fixture-sweep", async () => {
   test.setTimeout(TEST_MS);
   // A killed run's leftover (a dead creator pid) goes; this run's own set (a live pid) stays.
   const stale = makeStaleSet();
-  const swept = sweepStaleSets();
-  expect(existsSync(stale)).toBe(false);
-  expect(existsSync(device().set)).toBe(true);
-  expect(swept.swept).toBeGreaterThanOrEqual(1);
-  evidence("fixture-sweep", { sweptAtStart, sweptNow: swept, staleRemoved: !existsSync(stale), ownSetKept: existsSync(device().set) });
+  // A symlink named like a set, with a dead owner: refused, never followed or removed.
+  const target = scratchDir("symlink-target");
+  const sentinel = join(target, "keep-me");
+  writeFileSync(sentinel, "not a device set\n");
+  const link = makeSymlinkedSet(target);
+  try {
+    const swept = sweepStaleSets();
+    expect(existsSync(stale)).toBe(false);
+    expect(existsSync(device().set)).toBe(true);
+    expect(swept.swept).toBeGreaterThanOrEqual(1);
+    expect(swept.refused).toBeGreaterThanOrEqual(1);
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(existsSync(sentinel)).toBe(true);
+    evidence("fixture-sweep", {
+      sweptAtStart,
+      sweptNow: swept,
+      staleRemoved: !existsSync(stale),
+      ownSetKept: existsSync(device().set),
+      symlinkRefused: { linkKept: lstatSync(link).isSymbolicLink(), targetUntouched: existsSync(sentinel) },
+    });
+  } finally {
+    unlinkSync(link);
+    removeScratch(target);
+  }
 });
 
 test("helper-framework-probe", async () => {
@@ -270,6 +304,8 @@ test("helper-streams-frames", async () => {
   bootHeadless(device());
   const bootMs = Date.now() - bootStarted;
   const afterBoot = expectNoWindow();
+  const namedAfterBoot = windowsNamingFixture(device());
+  expect(namedAfterBoot.matching, "a window names the fixture").toBe(0);
 
   const h = new Helper(streamArgs(device()));
   try {
@@ -292,6 +328,8 @@ test("helper-streams-frames", async () => {
     expect(perSecond).toBeGreaterThanOrEqual(MIN_UNITS_PER_SECOND);
     expect(unitsArePaced(h)).toBe(true);
     const afterStreaming = expectNoWindow(h.child.pid);
+    const namedAfterStreaming = windowsNamingFixture(device());
+    expect(namedAfterStreaming.matching, "a window names the fixture").toBe(0);
 
     // The stream from its last keyframe to the end, decoded with only `config`'s avcC: every unit
     // decodes, and the last picture (the app the animation ended on) has real content.
@@ -323,7 +361,7 @@ test("helper-streams-frames", async () => {
       decodedFromLastKeyframe: { units: tail.length, pictures: decoded, keyframeBytes: tail[0]?.length ?? 0 },
       lastPicture: stats,
       exitOnStdinEnd: exit,
-      windows: { beforeBoot: windowsBefore, afterBoot, afterStreaming },
+      windows: { beforeBoot: windowsBefore, afterBoot, afterStreaming, namingFixture: { afterBoot: namedAfterBoot, afterStreaming: namedAfterStreaming } },
     });
   } finally {
     await h.close();
@@ -495,21 +533,88 @@ test("helper-input-framing", async () => {
 
 test("helper-exits-on-eof-under-backpressure", async () => {
   test.setTimeout(TEST_MS);
+  // 1. The server stops reading (a slow WebSocket, a closed tab) while frames keep coming, so the
+  //    helper blocks writing; then it closes stdin and never reads again. The helper must still go.
+  const gone = new Helper(streamArgs(device()));
+  let neverRead: Record<string, unknown> = {};
+  try {
+    await gone.waitMessage("config", HELLO_MS + CONFIG_MS);
+    gone.child.stdout.pause();
+    await animate(BACKPRESSURE_FILL_MS);
+    const closedAt = performance.now();
+    gone.child.stdin.end();
+    const exit = await gone.waitExit(EOF_UNDER_BACKPRESSURE_MS);
+    expect(exit.signal).toBeNull();
+    neverRead = { exit, exitMs: Math.round(performance.now() - closedAt) };
+  } finally {
+    gone.child.stdout.resume();
+    await gone.close();
+  }
+
+  // 2. The same, but the reader comes back: the frame in flight is finished, never cut.
+  const back = new Helper(streamArgs(device()));
+  let readerReturns: Record<string, unknown> = {};
+  try {
+    await back.waitMessage("config", HELLO_MS + CONFIG_MS);
+    back.child.stdout.pause();
+    await animate(BACKPRESSURE_FILL_MS);
+    const closedAt = performance.now();
+    back.child.stdin.end();
+    await sleep(READER_RETURNS_MS);
+    back.child.stdout.resume();
+    const exit = await back.waitExit(EOF_UNDER_BACKPRESSURE_MS);
+    await sleep(100);
+    expect(exit).toEqual({ code: 0, signal: null });
+    expect(back.parseError).toBeNull();
+    expect(back.trailingBytes).toBe(0);
+    readerReturns = { exit, exitMs: Math.round(performance.now() - closedAt), units: back.units.length, trailingBytes: back.trailingBytes };
+  } finally {
+    await back.close();
+  }
+
+  // 3. After two hard exits the device takes a fresh helper: hello, config, units.
+  const fresh = new Helper(streamArgs(device()));
+  try {
+    const hello = await fresh.waitMessage("hello", HELLO_MS);
+    expect(hello.input).toBe(true);
+    await fresh.waitMessage("config", CONFIG_MS);
+    const start = performance.now();
+    await animate(PAUSE_WINDOW_MS);
+    const units = fresh.unitsSince(start).length;
+    expect(units).toBeGreaterThanOrEqual(MIN_REATTACH_UNITS);
+    expect(fresh.message("error")).toBeUndefined();
+    evidence("helper-exits-on-eof-under-backpressure", {
+      fillMs: BACKPRESSURE_FILL_MS,
+      limitMs: EOF_UNDER_BACKPRESSURE_MS,
+      neverRead,
+      readerReturns,
+      reattach: { input: hello.input, unitsInOneSecond: units, floor: MIN_REATTACH_UNITS },
+    });
+  } finally {
+    await fresh.close();
+  }
+});
+
+test("helper-not-booted-mid-stream", async () => {
+  test.setTimeout(TEST_MS);
+  // Last: it shuts the fixture down. The `error` arrives whole, after whole frames, then exit 2.
   const h = new Helper(streamArgs(device()));
   try {
     await h.waitMessage("config", HELLO_MS + CONFIG_MS);
-    // The server stops reading (a slow WebSocket, a closed tab) while frames keep coming, so the
-    // helper blocks writing; then the server closes stdin. The helper must still go.
-    h.child.stdout.pause();
-    await animate(BACKPRESSURE_FILL_MS);
-    const closedAt = performance.now();
-    h.child.stdin.end();
-    const exit = await h.waitExit(EOF_UNDER_BACKPRESSURE_MS);
-    const exitMs = Math.round(performance.now() - closedAt);
-    expect(exit.signal).toBeNull();
-    evidence("helper-exits-on-eof-under-backpressure", { fillMs: BACKPRESSURE_FILL_MS, exit, exitMs, limitMs: EOF_UNDER_BACKPRESSURE_MS });
+    await animate(PAUSE_WINDOW_MS);
+    // Asynchronously: this process keeps reading the helper's stdout throughout (a synchronous
+    // simctl would stall the reader for seconds, which is the never-reading case, not this one).
+    await promisify(execFile)("/usr/bin/xcrun", ["simctl", "--set", device().set, "shutdown", device().udid], { timeout: TEST_MS });
+    const exit = await h.waitExit(EXIT_MS * 2);
+    await sleep(100);
+    expect(exit).toEqual({ code: 2, signal: null });
+    expect(h.parseError).toBeNull();
+    expect(h.trailingBytes).toBe(0);
+    const last = h.messages.at(-1);
+    expect(last?.type).toBe("error");
+    expect(last?.reason).toBe("not-booted");
+    evidence("helper-not-booted-mid-stream", { exit, units: h.units.length, lastMessage: last, trailingBytes: h.trailingBytes });
   } finally {
-    h.child.stdout.resume();
     await h.close();
   }
 });

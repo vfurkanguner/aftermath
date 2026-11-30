@@ -1,9 +1,10 @@
 import { execFileSync, spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { destroySet, DEVICE_SET_PREFIX, OWNER_FILE, sweepStaleDeviceSets } from "./device-sets.mjs";
 import { onScreenWindowsOf } from "./packaged";
 import { createReporter } from "./report";
 
@@ -39,15 +40,14 @@ export const KIND_UNIT = 2;
 const HEADER_BYTES = 4;
 const UNIT_HEADER_BYTES = 1 + 8;
 const KEYFRAME_FLAG = 1;
+/** After the exit, how long the rest of stdout may take to arrive. */
+const DRAIN_MS = 2_000;
 
 /** The prefix every simulator this phase creates carries (plan Global Constraints). */
 export const FIXTURE_PREFIX = "aftermath-e2e-";
-/** The fixture device sets' temp dirs (other phases' scratch dirs use `aftermath-e2e-…`). */
-const DEVICE_SET_PREFIX = "aftermath-p12-devices-";
-/** The pid of the process that created a device set, written into the set dir. */
-const OWNER_FILE = "owner.pid";
-/** A set dir with no owner file this old is a leftover, not one being created right now. */
-const OWNERLESS_GRACE_MS = 60_000;
+// The fixture device sets (`aftermath-p12-devices-*` under the temp dir, other phases' scratch dirs
+// use `aftermath-e2e-…`), their owner file and the stale-set sweep live in `device-sets.mjs`,
+// which `run.mjs`'s preflight runs too.
 /** The fixture's device type: a current iPhone the newest runtime supports, this one first. */
 const PREFERRED_DEVICE_TYPE = "com.apple.CoreSimulator.SimDeviceType.iPhone-17";
 const IPHONE_TYPE = /SimDeviceType\.iPhone-/;
@@ -104,7 +104,7 @@ export function deleteFixture(fixture: Fixture): void {
   for (const step of ["shutdown", "delete"]) {
     spawnSync("/usr/bin/xcrun", ["simctl", "--set", fixture.set, step, fixture.udid], { stdio: "ignore", timeout: 60_000 });
   }
-  rmSync(fixture.set, { recursive: true, force: true });
+  if (existsSync(fixture.set)) destroySet(fixture.set);
   created.delete(fixture.udid);
 }
 
@@ -115,51 +115,18 @@ export const devicesInSet = (fixture: Fixture): number => {
   return Object.values(out.devices).reduce((n, list) => n + list.length, 0);
 };
 
-/** Shuts down and deletes every device of a set dir, then the dir. Only for fixture sets. */
-function destroySet(set: string): void {
-  if (!set.startsWith(join(tmpdir(), DEVICE_SET_PREFIX))) throw new Error("refusing to touch a device set this phase does not own");
-  for (const step of ["shutdown", "delete"]) {
-    spawnSync("/usr/bin/xcrun", ["simctl", "--set", set, step, "all"], { stdio: "ignore", timeout: 60_000 });
-  }
-  rmSync(set, { recursive: true, force: true });
-}
-
-const pidAlive = (pid: number): boolean => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-};
+/** Sweeps the stale fixture sets earlier runs left behind (see `device-sets.mjs`). */
+export const sweepStaleSets = (): { swept: number; kept: number; refused: number } => sweepStaleDeviceSets();
 
 /**
- * Removes the fixture sets earlier runs left behind (a worker killed by a signal never reaches
- * `afterAll`): every `aftermath-p12-devices-*` whose creating pid is gone, or which has no owner
- * file and is older than a minute. A set whose creator is alive (another session's run) stays.
+ * A symlink named like a set (`aftermath-p12-devices-lnk…`) pointing at `target`: the sweep must
+ * refuse it, never follow it. Returns the link path (the caller removes it).
  */
-export function sweepStaleSets(): { swept: number; kept: number } {
-  let swept = 0;
-  let kept = 0;
-  for (const entry of readdirSync(tmpdir())) {
-    if (!entry.startsWith(DEVICE_SET_PREFIX)) continue;
-    const set = join(tmpdir(), entry);
-    const ownerFile = join(set, OWNER_FILE);
-    let stale: boolean;
-    if (existsSync(ownerFile)) {
-      const pid = Number(readFileSync(ownerFile, "utf8").trim());
-      stale = !(Number.isInteger(pid) && pid > 0 && pidAlive(pid));
-    } else {
-      stale = Date.now() - statSync(set).mtimeMs > OWNERLESS_GRACE_MS;
-    }
-    if (stale) {
-      destroySet(set);
-      swept += 1;
-    } else {
-      kept += 1;
-    }
-  }
-  return { swept, kept };
+export function makeSymlinkedSet(target: string): string {
+  const link = join(tmpdir(), `${DEVICE_SET_PREFIX}${randomBytes(3).toString("hex")}`);
+  writeFileSync(join(target, OWNER_FILE), `${spawnSync("/usr/bin/true").pid ?? 0}\n`);
+  symlinkSync(target, link);
+  return link;
 }
 
 /** Makes a set that looks like a killed run's leftover: one shut-down device, a dead owner pid. */
@@ -200,6 +167,35 @@ export function windowCensus(helperPid?: number): WindowCensus {
     simulatorApp: simulatorAppPids().map((pid) => ({ pid, ...onScreenWindowsOf(pid) })),
     helper: helperPid === undefined ? null : onScreenWindowsOf(helperPid),
   };
+}
+
+const OSASCRIPT = "/usr/bin/osascript";
+/** JXA: every window's title, for windows naming one of the needles; and whether titles are readable. */
+const NAMED_WINDOWS_JXA = `
+ObjC.import("CoreGraphics");
+function run(argv) {
+  const ref = $.CGWindowListCopyWindowInfo($.kCGWindowListOptionAll, $.kCGNullWindowID);
+  const all = ObjC.deepUnwrap(ObjC.castRefToObject(ref)) || [];
+  const named = all.filter((w) => typeof w.kCGWindowName === "string" && w.kCGWindowName.length > 0);
+  const hits = named.filter((w) => argv.some((n) => w.kCGWindowName.toLowerCase().includes(n.toLowerCase())));
+  return JSON.stringify({
+    windows: all.length,
+    titled: named.length,
+    matching: hits.length,
+    onscreenMatching: hits.filter((w) => w.kCGWindowIsOnscreen === true || w.kCGWindowIsOnscreen === 1).length,
+  });
+}`;
+
+export type FixtureWindows = { windows: number; titled: number; matching: number; onscreenMatching: number };
+
+/**
+ * Windows of ANY process whose title names the fixture (its name or UDID). Titles are only
+ * readable with Screen Recording permission; without it `titled` is 0 and the count proves
+ * nothing, which the evidence records.
+ */
+export function windowsNamingFixture(fixture: Fixture): FixtureWindows {
+  const out = execFileSync(OSASCRIPT, ["-l", "JavaScript", "-e", NAMED_WINDOWS_JXA, fixture.name, fixture.udid], { encoding: "utf8" });
+  return JSON.parse(out.trim()) as FixtureWindows;
 }
 
 /** Simulator.app's on-screen windows, summed (the owner's own windows are the baseline). */
@@ -254,7 +250,15 @@ export class Helper {
   stderr = "";
   exit: { code: number | null; signal: NodeJS.Signals | null } | null = null;
   private pending = Buffer.alloc(0);
+  /** A frame the parser could not read (the stream is broken from there on). */
+  parseError: string | null = null;
+  /** Bytes of an unfinished frame: non-zero after the exit means a frame was cut mid-write. */
+  get trailingBytes(): number {
+    return this.pending.length;
+  }
   private readonly exited: Promise<void>;
+  /** stdout reached its end: every byte the helper wrote has been parsed. */
+  private readonly drained: Promise<void>;
 
   constructor(args: string[], env: NodeJS.ProcessEnv = process.env) {
     this.child = spawn(HELPER_BINARY, args, { env, stdio: ["pipe", "pipe", "pipe"] });
@@ -268,6 +272,8 @@ export class Helper {
         r();
       }),
     );
+    // An `error` written just before the exit can still be in the pipe when `exit` fires.
+    this.drained = new Promise((r) => this.child.stdout.on("close", () => r()));
   }
 
   private onData(chunk: Buffer): void {
@@ -290,7 +296,10 @@ export class Helper {
           data: Buffer.from(frame.subarray(1 + UNIT_HEADER_BYTES)),
         });
       } else {
-        throw new Error(`unknown helper frame kind ${kind}`);
+        this.parseError = `unknown frame kind ${kind}`;
+        this.pending = Buffer.alloc(0);
+        this.child.stdout.removeAllListeners("data");
+        return;
       }
     }
   }
@@ -362,6 +371,8 @@ export class Helper {
       await this.exited;
       throw new Error(`the helper did not exit within ${ms} ms (killed); messages ${JSON.stringify(this.messages)}`);
     }
+    // Read what is left in the pipe, unless the test deliberately stopped reading.
+    if (!this.child.stdout.isPaused()) await Promise.race([this.drained, sleep(DRAIN_MS)]);
     return this.exit ?? { code: null, signal: null };
   }
 }
