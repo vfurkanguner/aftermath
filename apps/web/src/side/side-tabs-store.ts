@@ -43,6 +43,9 @@ const subscribe = (cb: () => void): (() => void) => {
   return () => listeners.delete(cb);
 };
 
+/** Every change to any chat's set (the column terminal holds follow the PTYs the tabs hold). */
+export const subscribeSideTabs = subscribe;
+
 export const useSideTabs = (key: string): SideTabs =>
   useSyncExternalStore(subscribe, () => sets.get(key) ?? EMPTY);
 
