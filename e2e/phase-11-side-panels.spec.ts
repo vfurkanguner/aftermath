@@ -8,7 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { activeTab, panelOf as threadPanelOf, tabCount, tabOf, waitForSavedLayout } from "./helpers/dock";
-import { addProjectRpc, draftPanel, homeOf, repoOf, sleep } from "./helpers/phase10";
+import { addProjectRpc, closeApp, draftPanel, homeOf, launchTracked, repoOf, sleep } from "./helpers/phase10";
+import { LONG_THREAD_SEED, seedLongThread } from "./helpers/seed";
 import { launchApp } from "./helpers/launch";
 import { expectProbeHidden } from "./helpers/packaged";
 import { itemsOf, openSpotlight, typeQuery } from "./helpers/spotlight";
@@ -1414,4 +1415,69 @@ test("side-terminal-hold-released-on-exit", async () => {
   await expect(e.page.getByTestId("side-tab")).toHaveCount(0);
   await expect.poll(() => sideHolds(e.page), { timeout: UI_MS }).toBe(0);
   evidence(t, { holdsAfterExit: 1, holdsAfterClose: 0 });
+});
+
+// ---------------------------------------------------------------- Task 4 fix round 2: the handle never covers the dock
+
+/** Enough turns that the chat scrolls several viewports. */
+const SCROLL_CHAT_TURNS = 60;
+/** A wheel notch's travel, and the least the chat must move for it to count as scrolled. */
+const WHEEL_DY_PX = 400;
+const SCROLLED_MIN_PX = 50;
+/** The macOS overlay scrollbar's strip: the reach of the old handle over the dock. */
+const DOCK_EDGE_STRIP_PX = 12;
+
+test("side-panel-handle-leaves-chat-scrollbar", async () => {
+  const t = "side-panel-handle-leaves-chat-scrollbar";
+  const e0 = await setupP10(tr);
+  await closeApp(tr, e0);
+  const { threadId } = seedLongThread(e0.dataDir, { ...LONG_THREAD_SEED, turns: SCROLL_CHAT_TURNS, projectId: e0.projectId });
+  const launched = await launchTracked(tr, e0.h);
+  const e: P10Env = { ...e0, launched, app: launched.app, page: launched.page };
+  await setWindowSize(e.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
+  await e.page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`).first().click();
+  const chat = threadPanelOf(e.page, threadId);
+  const log = chat.locator('[role="log"]');
+  await expect(log).toBeVisible({ timeout: UI_MS });
+  await openColumn(e.page);
+  const columnWidth = await widthOf(panelOf(e));
+  const columnX = await xOf(panelOf(e));
+  const scrollTop = () => log.evaluate((el) => el.scrollTop);
+  const room = await log.evaluate((el) => el.scrollHeight - el.clientHeight);
+  expect(room, "the chat scrolls").toBeGreaterThan(WHEEL_DY_PX * 2);
+  await log.evaluate((el) => (el.scrollTop = el.scrollHeight));
+  await expect.poll(async () => room - (await scrollTop()), { timeout: UI_MS }).toBeLessThan(SCROLLED_MIN_PX);
+
+  // The chat's rightmost pixel column: in the strip the old handle covered, next to the column.
+  const box = (await log.boundingBox())!;
+  const x = box.x + box.width - 1;
+  expect(columnX - x, "the chat's last pixel lies in the dock's edge strip").toBeLessThanOrEqual(DOCK_EDGE_STRIP_PX);
+  const yMid = box.y + box.height / 2;
+  const hit = await e.page.evaluate(
+    ([px, py]) => {
+      const el = document.elementFromPoint(px as number, py as number);
+      return { inLog: el?.closest('[role="log"]') != null, handle: el?.closest('[data-testid="side-panel-resize"]') != null };
+    },
+    [x, yMid],
+  );
+  expect(hit, "the chat, not the handle, is under its rightmost pixel").toEqual({ inLog: true, handle: false });
+
+  // Wheel there: the chat scrolls up.
+  await e.page.mouse.move(x, yMid);
+  const beforeWheel = await scrollTop();
+  await e.page.mouse.wheel(0, -WHEEL_DY_PX);
+  await expect.poll(async () => beforeWheel - (await scrollTop()), { timeout: UI_MS }).toBeGreaterThan(SCROLLED_MIN_PX);
+  const afterWheel = await scrollTop();
+
+  // Drag the scrollbar there from the bottom towards the top: the chat scrolls, the column stays.
+  await e.page.mouse.move(x, box.y + box.height - 4);
+  await e.page.mouse.down();
+  await e.page.mouse.move(x, box.y + 4, { steps: 8 });
+  await e.page.mouse.up();
+  await settled(e.page);
+  const afterDrag = await scrollTop();
+  expect(afterWheel - afterDrag, "the scrollbar drag scrolled the chat up").toBeGreaterThan(SCROLLED_MIN_PX);
+  expect(Math.abs((await widthOf(panelOf(e))) - columnWidth), "the column kept its width").toBeLessThanOrEqual(PX_TOLERANCE);
+  await screenshot(e.page, t, "after-drag");
+  evidence(t, { columnWidth, chatRightPx: x, columnLeftPx: columnX, room, scrollTop: { bottom: beforeWheel, afterWheel, afterDrag }, hit });
 });
