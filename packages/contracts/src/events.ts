@@ -52,7 +52,12 @@ export const ToolResult = Schema.Struct({
   output: Schema.String,
   isError: Schema.Boolean,
 });
-export const ApprovalReason = Schema.Literals(["ask-mode", "outside-cwd"]);
+/**
+ * `e2e-unsandboxed` (ruling K-R12, until the owner decides K-R6): an agent on a sandboxed thread
+ * asked for a run in Test (e2e), whose suite runs the agent-written tests outside the sandbox.
+ * Asked in every mode, auto included; never remembered.
+ */
+export const ApprovalReason = Schema.Literals(["ask-mode", "outside-cwd", "e2e-unsandboxed"]);
 export type ApprovalReason = typeof ApprovalReason.Type;
 export const ApprovalRequest = Schema.Struct({
   type: Schema.Literal("approval-request"),

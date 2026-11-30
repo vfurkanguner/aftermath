@@ -20,7 +20,7 @@ export type PartView =
       requestId: string;
       toolName: string;
       input: unknown;
-      reason: "ask-mode" | "outside-cwd";
+      reason: "ask-mode" | "outside-cwd" | "e2e-unsandboxed";
       path: string | null;
       allowAlways: boolean;
       decision: Decision | null;

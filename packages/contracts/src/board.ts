@@ -79,6 +79,12 @@ export const TEST_TURN_STAYS_COPY = "Aftermath runs the suite after this turn; f
 export const AGENT_STARTS_PER_TURN_MAX = 3;
 /** Final review I1: an agent start past `AGENT_STARTS_PER_TURN_MAX` in one turn. */
 export const ASK_OWNER_TO_START_MORE_COPY = "Ask the owner to start more cards";
+/**
+ * Ruling K-R12 (until the owner decides K-R6): an agent on a sandboxed thread asks the owner before
+ * a move or create into Test (e2e), since the suite runs agent-written tests outside the sandbox.
+ * The approval card says "<agent> wants to run e2e tests outside its sandbox"; a denial is this.
+ */
+export const E2E_UNSANDBOXED_DENIED_COPY = "The owner did not allow e2e tests to run outside the sandbox. Nothing was changed.";
 export const LET_AGENTS_MANAGE_CARDS_COPY = "Let agents manage cards";
 export const AGENT_RUN_DEPTH_COPY = "Agent-started run depth";
 /** "Created by Claude": a card an agent made, with that agent's label. */

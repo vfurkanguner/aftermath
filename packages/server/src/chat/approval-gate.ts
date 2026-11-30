@@ -34,6 +34,7 @@ const UNKNOWN_PATH = "(unknown path)";
 
 export type Decision =
   | { readonly kind: "allow" }
+  | { readonly kind: "ask"; readonly reason: "e2e-unsandboxed"; readonly allowAlways: false }
   | { readonly kind: "ask"; readonly reason: "ask-mode"; readonly allowAlways: true }
   | {
       readonly kind: "ask";
@@ -55,6 +56,8 @@ export interface DecideInput {
   readonly alwaysAllowed: ReadonlyArray<string>;
   /** The agent's own "outside the allowed dirs" flag (e.g. a Bash redirect); always outside-cwd. */
   readonly blockedPath?: string | undefined;
+  /** Ruling K-R12: the server's own forced ask (`ToolAsk.reason`); asked in every mode, never remembered. */
+  readonly forced?: "e2e-unsandboxed" | undefined;
 }
 
 /**
@@ -131,6 +134,7 @@ export const isOutsideCwd = (
 
 /** The single approval policy, rules in order. */
 export const decide = (d: DecideInput): Decision => {
+  if (d.forced === "e2e-unsandboxed") return { kind: "ask", reason: "e2e-unsandboxed", allowAlways: false };
   const outside = outsidePath(d.cwd, d.toolName, d.input, d.blockedPath, d.excluded);
   if (Option.isSome(outside)) {
     return { kind: "ask", reason: "outside-cwd", path: outside.value, allowAlways: false };
@@ -214,6 +218,7 @@ export const approvalGateLayer = Layer.effect(
           excluded,
           alwaysAllowed: thread.value.alwaysAllowedTools,
           blockedPath: ask.blockedPath,
+          forced: ask.reason,
         });
         if (decision.kind === "allow") return "allow" as const;
 

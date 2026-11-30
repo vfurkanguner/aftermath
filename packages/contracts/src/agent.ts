@@ -33,6 +33,11 @@ export interface ToolAsk {
    * (e.g. a Bash redirect to `../x`). The gate treats such an ask as outside-cwd.
    */
   readonly blockedPath?: string;
+  /**
+   * Ruling K-R12: the server's own ask that runs no tool itself (an agent's move into Test (e2e)
+   * from a sandboxed thread). The gate asks the owner in every mode, auto included.
+   */
+  readonly reason?: "e2e-unsandboxed";
 }
 
 /** A sandboxed thread's write policy: absolute paths only. The adapter maps it to its own option. */
