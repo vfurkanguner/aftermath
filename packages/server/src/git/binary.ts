@@ -187,7 +187,11 @@ const resolveOnce = (): Promise<string> => {
             ? "[server] git: none"
             : "[server] git: none (resolution failed or timed out; will retry)",
         );
-        failedAt = Date.now();
+        // A resolution that did not finish (its deadline, a stuck probe) is no answer about git:
+        // the next call resolves again at once. Holding it for `RETRY_AFTER_MS` made every git
+        // call of the next 30 s fail (a valid repo refused as NotGitRepo) after one slow boot.
+        // The login shell keeps its own backoff, so the next resolution does not wait on it again.
+        failedAt = outcome === "failed" ? Date.now() - RETRY_AFTER_MS : Date.now();
         return NO_GIT;
       }
       failedAt = outcome.retry ? Date.now() : undefined;
@@ -204,9 +208,10 @@ const resolveOnce = (): Promise<string> => {
 
 /**
  * Starts the resolution (boot calls it once; later calls share it) and resolves to the absolute
- * git path, or to a path that does not exist when there is no usable git. A resolution that found
- * none, failed or timed out, or that found a git while the login shell failed or timed out, is
- * retried by a call made `RETRY_AFTER_MS` later (a git installed, or a slow login shell at boot).
+ * git path, or to a path that does not exist when there is no usable git. A resolution that failed
+ * or timed out is retried by the next call; one that found none, or that found a git while the
+ * login shell failed or timed out, is retried by a call made `RETRY_AFTER_MS` later (a git
+ * installed, or a slow login shell at boot).
  * Logs the version and worktree support, never the path.
  */
 export const resolveGitBinary = (): Promise<string> => {
