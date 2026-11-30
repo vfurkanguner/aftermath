@@ -1,6 +1,27 @@
+import { readFileSync } from "node:fs";
 import { defineConfig } from "vite-plus";
 
+/**
+ * The vendored `emulator_controller.proto` is inlined into the bundle (`?raw`); its Apache-2.0
+ * LICENSE and NOTICE ship beside the bundle in `dist/licenses/emulator_controller.proto/`, which
+ * the packaged app carries in its asar with the rest of `dist`.
+ */
+const PROTO_NOTICES = ["LICENSE", "NOTICE"] as const;
+const protoNotices = {
+  name: "aftermath-proto-notices",
+  generateBundle(this: { emitFile: (file: { type: "asset"; fileName: string; source: string }) => string }) {
+    for (const name of PROTO_NOTICES) {
+      this.emitFile({
+        type: "asset",
+        fileName: `licenses/emulator_controller.proto/${name}`,
+        source: readFileSync(new URL(`./src/device/proto/${name}`, import.meta.url), "utf8"),
+      });
+    }
+  },
+};
+
 export default defineConfig({
+  plugins: [protoNotices],
   build: {
     ssr: true,
     target: "node22",
