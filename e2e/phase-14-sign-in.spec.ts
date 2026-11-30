@@ -492,7 +492,7 @@ const signInWithGoogle = async (inst: Instance, section: Locator, account: FakeA
   const url = await startGoogle(inst, section, n);
   issuer!.setNextLogin(account);
   const page = await browser!.follow(url);
-  await expect(page.getByTestId("auth-result")).toHaveText(PAGE_SIGNED_IN, { timeout: UI_MS });
+  await expect(page.getByTestId("auth-result"), `browser trail:\n${browser!.trail().join("\n")}\nauth log:\n${inst.output().split("\n").filter((l) => l.includes("[auth]")).join("\n")}`).toHaveText(PAGE_SIGNED_IN, { timeout: UI_MS });
   await screenshot(page, t, `${inst.name}-browser-done`);
   const expected = FAKE_ACCOUNTS[account];
   await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "true", { timeout: UI_MS });

@@ -22,6 +22,11 @@ export type CaptureBrowser = {
   addVirtualAuthenticator(): Promise<string>;
   /** Every session token the app's server set (the token part, before the signature), oldest first. */
   sessionTokens(): string[];
+  /**
+   * Every response the browser got, as `<status> <origin><path>` plus its `error` query value if
+   * any: never a query string otherwise (it can carry codes, states and attempt ids). For failures.
+   */
+  trail(): string[];
   close(): Promise<void>;
 };
 
@@ -29,10 +34,18 @@ export async function captureBrowser(): Promise<CaptureBrowser> {
   const browser: Browser = await chromium.launch({ headless: true });
   const contexts: BrowserContext[] = [];
   const tokens: string[] = [];
+  const responses: string[] = [];
   let latest: Page | undefined;
 
   const watch = (context: BrowserContext): void => {
     context.on("response", (response) => {
+      try {
+        const url = new URL(response.url());
+        const error = url.searchParams.get("error");
+        responses.push(`${response.status()} ${url.origin}${url.pathname}${error === null ? "" : ` error=${error}`}`);
+      } catch {
+        // not a URL we can read
+      }
       void response
         .headersArray()
         .then((headers) => {
@@ -75,6 +88,7 @@ export async function captureBrowser(): Promise<CaptureBrowser> {
       return authenticatorId;
     },
     sessionTokens: () => [...tokens],
+    trail: () => [...responses],
     close: async () => {
       for (const context of contexts) await context.close().catch(() => undefined);
       await browser.close();
