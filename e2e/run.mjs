@@ -29,6 +29,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { loadavg } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { sweepStaleDeviceSets } from "./helpers/device-sets.mjs";
 
 const SEPARATOR = "--";
 const FAILED_FLAG = "--failed";
@@ -112,6 +113,13 @@ const RESET_MARKER_ENV = "AFTERMATH_E2E_RESET_MARKER";
 const RESET_MARKER = join(TEST_RESULTS, `.reset-${process.pid}`);
 rmSync(RESET_MARKER, { force: true });
 for (const lane of LANES) rmSync(setupHeadFileOf(lane), { force: true });
+
+// Phase 12's fixture simulators live in private device sets under the temp dir; a run killed by
+// SIGKILL leaves its set (and a booted simulator) behind. Sweep those whose creator is gone first.
+const deviceSets = sweepStaleDeviceSets();
+if (deviceSets.swept > 0 || deviceSets.refused > 0) {
+  console.log(`device sets: swept ${deviceSets.swept} stale, kept ${deviceSets.kept} live, refused ${deviceSets.refused} (not a set)`);
+}
 
 // One no-sleep assertion for the whole run, both lanes and the load gate between them.
 if (onMac && existsSync(CAFFEINATE)) {
