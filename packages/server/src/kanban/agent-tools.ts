@@ -155,8 +155,9 @@ export const agentToolsLayer = Layer.effectDiscard(
      */
     const e2eAllowed = (turn: TurnState, tool: BoardToolName, input: Readonly<Record<string, unknown>>) =>
       Effect.suspend(() => {
-        // At the turn's start cap nothing will start: no run, nothing to ask.
-        if (!turn.sandboxed || turn.starts >= AGENT_STARTS_PER_TURN_MAX) return Effect.succeed(true);
+        // Asked only with a start slot already reserved (re-review item 1): the owner never
+        // approves a call the cap then refuses.
+        if (!turn.sandboxed) return Effect.succeed(true);
         turn.asks += 1;
         return turn
           .approve({
@@ -171,25 +172,29 @@ export const agentToolsLayer = Layer.effectDiscard(
 
     /**
      * Final review I1: at most `AGENT_STARTS_PER_TURN_MAX` starts per turn, so the owner is never
-     * handed more undo windows at once than the toasts show. Reserved before the engine's move (two
-     * parallel calls of one turn cannot both take the last one), given back when no run started.
+     * handed more undo windows at once than the toasts show. A call reserves its slot synchronously
+     * before anything else (the K-R12 ask included), so two parallel calls of one turn cannot both
+     * take the last one. The slot is kept only once a run started: `releaseUnused` (in the
+     * handler's `ensuring`) gives back a slot still held on any other way out, a deny included.
      */
-    const startCapped = <E, R>(
-      turn: TurnState,
-      move: Effect.Effect<{ readonly start: unknown } | { readonly refused: string }, E, R>,
-    ) =>
-      Effect.suspend(() => {
-        if (turn.starts >= AGENT_STARTS_PER_TURN_MAX) {
-          return Effect.succeed({ refused: ASK_OWNER_TO_START_MORE_COPY } as const);
-        }
-        turn.starts += 1;
-        return move.pipe(
-          Effect.tap((r) =>
-            Effect.sync(() => {
-              if ("refused" in r || r.start === null) turn.starts -= 1;
-            }),
-          ),
-        );
+    interface StartSlot {
+      held: boolean;
+    }
+    const reserveStart = (turn: TurnState, slot: StartSlot): boolean => {
+      if (turn.starts >= AGENT_STARTS_PER_TURN_MAX) return false;
+      turn.starts += 1;
+      slot.held = true;
+      return true;
+    };
+    /** The start happened: the slot stays taken for the rest of the turn. */
+    const keepStart = (slot: StartSlot) => {
+      slot.held = false;
+    };
+    const releaseUnused = (turn: TurnState, slot: StartSlot) =>
+      Effect.sync(() => {
+        if (!slot.held) return;
+        slot.held = false;
+        turn.starts -= 1;
       });
 
     /** The target card: `cardId`, else the caller's own; a tool error text when out of reach. */
@@ -261,7 +266,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         return ok({ cards: cards.map((c) => cardView(c, turn.threadId)) });
       });
 
-    const createCard = (turn: TurnState, input: Readonly<Record<string, unknown>>) =>
+    const createCard = (turn: TurnState, input: Readonly<Record<string, unknown>>, slot: StartSlot = { held: false }) =>
       Effect.gen(function* () {
         const name = "board_create_card";
         const caller = yield* callerOf(turn.threadId);
@@ -272,11 +277,16 @@ export const agentToolsLayer = Layer.effectDiscard(
         if (column === "done") return refused(AGENT_DONE_REFUSED_COPY);
         const title = stringArg(input, "title");
         if (title === undefined) return refused(TITLE_INVALID);
-        if (column === "test" && !(yield* e2eAllowed(turn, "board_create_card", input))) {
+        const runsOn = startsRun(column);
+        // At the cap the card is still made, unstarted: then nothing runs and nothing is asked.
+        const reserved = runsOn && reserveStart(turn, slot);
+        // A sandboxed turn's create into Test is let through in ask mode for its own K-R12 ask
+        // (approval-gate): at the cap that ask is not made, so nothing is made either.
+        if (!reserved && column === "test" && turn.sandboxed) return refused(ASK_OWNER_TO_START_MORE_COPY);
+        if (reserved && column === "test" && !(yield* e2eAllowed(turn, "board_create_card", input))) {
           return refused(E2E_UNSANDBOXED_DENIED_COPY);
         }
         const run = yield* CardRuns.byTurn(turn.turnId).pipe(withDb);
-        const runsOn = startsRun(column);
         const made = yield* board
           .create({
             projectId: caller.thread.projectId,
@@ -330,13 +340,16 @@ export const agentToolsLayer = Layer.effectDiscard(
         }
         // In progress / Test (e2e): the engine's start path, as a move from where it was made. The
         // card exists already: a defect here is "made, not started", never "nothing was changed".
-        const moved = yield* startCapped(turn, agentMove(caller, turn.turnId, row, column, row.column)).pipe(
-          Effect.catchCause((cause) =>
-            Cause.hasInterruptsOnly(cause)
-              ? Effect.failCause(cause)
-              : log(`board tool ${name} start failed`).pipe(Effect.as({ refused: NOT_STARTED } as const)),
-          ),
-        );
+        const moved = !reserved
+          ? ({ refused: ASK_OWNER_TO_START_MORE_COPY } as const)
+          : yield* agentMove(caller, turn.turnId, row, column, row.column).pipe(
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause)
+                  ? Effect.failCause(cause)
+                  : log(`board tool ${name} start failed`).pipe(Effect.as({ refused: NOT_STARTED } as const)),
+              ),
+            );
+        if (!("refused" in moved) && moved.start !== null) keepStart(slot);
         // The line names where the card is now, read back after the move: a start that failed
         // after the engine had moved the card must not say it is still where it was made.
         const now = yield* readBack(name, "refused" in moved ? row : { ...row, column });
@@ -346,9 +359,9 @@ export const agentToolsLayer = Layer.effectDiscard(
           return ok({ card: cardView(now, turn.threadId), start: null, notStarted: moved.refused });
         }
         return ok({ card: cardView(now, turn.threadId), start: moved.start });
-      });
+      }).pipe(Effect.ensuring(releaseUnused(turn, slot)));
 
-    const moveCard = (turn: TurnState, input: Readonly<Record<string, unknown>>) =>
+    const moveCard = (turn: TurnState, input: Readonly<Record<string, unknown>>, slot: StartSlot = { held: false }) =>
       Effect.gen(function* () {
         const name = "board_move_card";
         const caller = yield* callerOf(turn.threadId);
@@ -363,12 +376,12 @@ export const agentToolsLayer = Layer.effectDiscard(
         // What the agent decided on: its `fromColumn`, else what this turn last saw (review I3).
         const expectFrom = fromColumn ?? turn.seen.get(target.id);
         if (expectFrom === undefined) return refused(LIST_FIRST);
+        if (startsRun(column) && !reserveStart(turn, slot)) return refused(ASK_OWNER_TO_START_MORE_COPY);
         if (column === "test" && target.column !== "test" && !(yield* e2eAllowed(turn, "board_move_card", input))) {
           return refused(E2E_UNSANDBOXED_DENIED_COPY);
         }
-        const moved = startsRun(column)
-          ? yield* startCapped(turn, agentMove(caller, turn.turnId, target, column, expectFrom))
-          : yield* agentMove(caller, turn.turnId, target, column, expectFrom);
+        const moved = yield* agentMove(caller, turn.turnId, target, column, expectFrom);
+        if (!("refused" in moved) && moved.start !== null) keepStart(slot);
         if ("refused" in moved) {
           // The refusal says where the card is; the turn now knows it.
           if (moved.refused.startsWith(MOVED_MEANWHILE_PREFIX)) {
@@ -383,7 +396,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         // Review M1: the agent moved its own card from inside its run: that run is over.
         const runEnded = engine.selfMoveEnded(turn.turnId) && caller.own?.id === target.id;
         return ok({ card: cardView(now, turn.threadId), start: moved.start, ...(runEnded ? { runEnded: RUN_ENDED } : {}) });
-      });
+      }).pipe(Effect.ensuring(releaseUnused(turn, slot)));
 
     const updateCard = (turn: TurnState, input: Readonly<Record<string, unknown>>) =>
       Effect.gen(function* () {
