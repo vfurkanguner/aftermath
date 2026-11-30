@@ -1,5 +1,6 @@
 import { type ComponentType, useEffect, useState } from "react";
 import { useToasts } from "@/board/toast-store";
+import { watchAgentStarts } from "@/data/agent-starts";
 import { boardLoaded } from "@/data/board-host";
 import { TOAST_COLUMN_CLASS } from "./toast-layout";
 
@@ -42,6 +43,8 @@ function FallbackHost({ store }: { store: ToastStore }) {
  */
 export function ToastMount() {
   const [Host, setHost] = useState<ComponentType | null>(null);
+  // Agent-opened undo windows reach the owner wherever they are (phase 13 review I1).
+  useEffect(() => watchAgentStarts(), []);
   const pending = useToasts().shown.length > 0;
   const [wanted, setWanted] = useState(false);
   useEffect(() => {

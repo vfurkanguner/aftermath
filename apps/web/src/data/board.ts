@@ -350,38 +350,8 @@ const applySnapshot = (entry: Entry, board: Board): void => {
   syncShown(entry);
   for (const id of changedCards) notifySet(entry.cardListeners.get(id));
   checkPendingOpens(entry);
-  announceAgentStarts(board);
 };
 
-/**
- * An agent's board-tool move opened an undo window (`undoByAgent`): the owner gets the same
- * toast with Undo as for their own move (one per run; a second snapshot pushes nothing).
- */
-const announcedAgentRuns = new Map<string, Set<string>>();
-const announceAgentStarts = (board: Board): void => {
-  const seen = announcedAgentRuns.get(board.projectId) ?? new Set<string>();
-  const windows = new Set<string>();
-  for (const card of board.cards) {
-    if (card.undoByAgent === null || card.undoRunId === null) continue;
-    if (card.undoRemainingMs === null || card.undoRemainingMs <= 0) continue;
-    windows.add(card.undoRunId);
-    // Once per run: a toast dismissed (Undo, or the owner closed it) never comes back.
-    if (seen.has(card.undoRunId)) continue;
-    seen.add(card.undoRunId);
-    pushStartToast({
-      cardId: card.id,
-      runId: card.undoRunId,
-      title: card.title,
-      queued: card.badge === "queued",
-      undoMs: card.undoRemainingMs,
-      test: card.column === "test",
-    });
-  }
-  // Only runs still in their window are remembered.
-  for (const id of seen) if (!windows.has(id)) seen.delete(id);
-  if (seen.size === 0) announcedAgentRuns.delete(board.projectId);
-  else announcedAgentRuns.set(board.projectId, seen);
-};
 
 /** A card the server returned (a create, a move, an undo): stored at once, ahead of the snapshot. */
 const upsertCard = (entry: Entry, card: BoardCard): void => {
