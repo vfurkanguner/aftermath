@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { lstat } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { lstat, realpath } from "node:fs/promises";
+import { basename, join, sep } from "node:path";
 import {
   BOARD_MAX_RUNNING_KEY,
   type BoardColumn,
@@ -320,6 +320,16 @@ export const placeCard = (card: Pick<CardRow, "id" | "projectId" | "column" | "r
       .pipe(Effect.orDie);
     return keys[at] ?? rank;
   });
+
+/** Whether `dir` resolves (symlinks followed) to `root` or a folder inside it. */
+const staysInside = async (root: string, dir: string): Promise<boolean> => {
+  try {
+    const [realRoot, realDir] = await Promise.all([realpath(root), realpath(dir)]);
+    return realDir === realRoot || realDir.startsWith(`${realRoot}${sep}`);
+  } catch {
+    return false;
+  }
+};
 
 /** Whether anything (even a dangling symlink) is at `path`. */
 const pathExists = (path: string) =>
@@ -861,6 +871,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const folder = safeProjectFolder(settings.projectFolder);
         if (folder === null) return null;
         const dir = folder === "" ? worktree : join(worktree, folder);
+        // Review N4: a folder the agent made a symlink must not move the suite out of the worktree.
+        if (!(yield* Effect.promise(() => staysInside(worktree, dir)))) return null;
         const configFile = yield* detectConfig(dir);
         if (configFile === null && settings.e2eCommand === "") return null;
         // The children get the owner's login PATH (pnpm, node), as every other child does.
