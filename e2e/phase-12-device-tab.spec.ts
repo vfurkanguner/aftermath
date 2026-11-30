@@ -484,10 +484,11 @@ test("device-input-mapping", async () => {
   const results: { orientation: string; width: string; cell: string; tapped: string; at: { x: number; y: number }; page: { w: number; h: number } }[] = [];
   const layouts: Record<string, Record<string, { x: number; y: number } | null>> = {};
   const maximise = P().getByTestId("side-panel-maximise");
-  for (const orientation of ["portrait", "landscape"] as const) {
-    if (orientation === "landscape") {
+  // The rotate button's cycle: portrait, landscape-left, landscape-right, portrait.
+  for (const orientation of ["portrait", "landscape-left", "landscape-right"] as const) {
+    if (orientation !== "portrait") {
       await P().getByTestId("device-rotate").click();
-      await expect(P().getByTestId("device-view")).toHaveAttribute("data-orientation", /landscape/, { timeout: UI_MS });
+      await expect(P().getByTestId("device-view")).toHaveAttribute("data-orientation", orientation, { timeout: UI_MS });
     }
     for (const width of ["column", "maximised"] as const) {
       if ((width === "maximised") !== ((await maximise.getAttribute("aria-pressed")) === "true")) {
