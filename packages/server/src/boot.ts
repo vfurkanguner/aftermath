@@ -1,5 +1,5 @@
 import { DATA_KEY_BYTES, type GoogleClient, SERVER_READY } from "@aftermath/contracts";
-import { Cause, Effect, Fiber, Logger, Schema } from "effect";
+import { Cause, Effect, Exit, Logger, Schema, Scope } from "effect";
 import { beginGracefulShutdown, openAgentPids } from "./agents/agent-pids.js";
 import { followGoogleClient, type GoogleClientHolder, makeGoogleClientHolder } from "./auth/google-client.js";
 import { makeSealer, type Sealer } from "./auth/sealed.js";
@@ -86,6 +86,9 @@ export const boot = (
     // Before the first turn: a previous server's orphaned `claude` children (recorded, checked by
     // start time, never found by name) go, and this server's children are recorded from here on.
     yield* Effect.promise(() => openAgentPids(config.dataDir));
+    // The Google-client follower lives in its own scope: closed by `close`, or right away when the
+    // boot fails, so no fiber outlives a boot that did not finish.
+    const followers = yield* Scope.make();
     const { port, close } = yield* startServer({
       token,
       dataDir: config.dataDir,
@@ -105,13 +108,15 @@ export const boot = (
       testPsFailFile: config.testPsFailFile,
       shellPort,
       ...(launch.port === undefined ? {} : { port: launch.port }),
-    });
-    // After the notifier subscribed (inside startServer): the shell port hands its early messages
-    // to its first listener only, and the main sends a Google client only after ready.
-    const following = Effect.runFork(followGoogleClient(secrets.googleClient, shellPort.messages));
+    }).pipe(
+      // After the notifier subscribed (inside startServer): the shell port hands its early messages
+      // to its first listener only, and the main sends a Google client only after ready.
+      Effect.tap(() => followGoogleClient(secrets.googleClient, shellPort.messages).pipe(Effect.forkIn(followers))),
+      Effect.onError(() => Scope.close(followers, Exit.void)),
+    );
     return {
       result: { type: "ready" as const, port },
-      close: Effect.andThen(Fiber.interrupt(following), close),
+      close: Effect.andThen(Scope.close(followers, Exit.void), close),
       secrets,
     };
   }).pipe(
