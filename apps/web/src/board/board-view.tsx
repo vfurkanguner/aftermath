@@ -369,6 +369,12 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
   const [confirm, setConfirm] = useState<PendingConfirm | null>(null);
   const drag = useRef<DragState | null>(null);
   const lastDragEnd = useRef(-Infinity);
+  /**
+   * The drag that just ended, as the board's own end handler saw it: the live region's "Dropped"
+   * line reads it when that handler has already cleared the live drag (the two listen to the same
+   * event, and their order is the library's).
+   */
+  const ended = useRef<{ readonly cardId: string; readonly from: DragState["from"]; readonly to: DropIndicator | null } | null>(null);
   const confirmRef = useRef<PendingConfirm | null>(null);
   confirmRef.current = confirm;
   // The dialog keeps its text while it closes.
@@ -501,6 +507,7 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
       const to = getDropIndicator(projectId);
       setDropIndicator(projectId, null);
       if (d === null) return;
+      ended.current = { cardId: d.cardId, from: d.from, to };
       const moved =
         !event.canceled &&
         to !== null &&
@@ -546,8 +553,11 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
       dragend: (event: DragEndEvent) => {
         const id = sourceId(event);
         if (id === null) return undefined;
-        const from = drag.current?.from ?? null;
-        const to = getDropIndicator(projectId);
+        // Live while the board's end handler has not run yet; else what that handler saw.
+        const live = drag.current;
+        const done = live === null && ended.current?.cardId === id ? ended.current : null;
+        const from = live !== null ? live.from : (done?.from ?? null);
+        const to = live !== null ? getDropIndicator(projectId) : (done?.to ?? null);
         if (event.canceled || to === null) {
           return from === null
             ? `Cancelled. ${titleOf(id)} was not moved.`
