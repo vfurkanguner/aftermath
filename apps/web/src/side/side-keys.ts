@@ -1,5 +1,6 @@
 import { getActiveChat } from "@/dock/dock-store";
-import { SIDE_PANEL_ID } from "./ids";
+import { SIDE_PANEL_ID, sideTabElementId } from "./ids";
+import { getSideLayout } from "./side-layout-store";
 import { activeTabId, closeTab, openNewTab } from "./side-tabs-store";
 
 /** Whether keyboard focus is inside the side column. */
@@ -7,12 +8,30 @@ export const focusInSideColumn = (): boolean =>
   document.activeElement?.closest(`#${SIDE_PANEL_ID}`) != null;
 
 /**
+ * A closed tab takes its focused control with it (focus drops to the body), by key or by mouse
+ * (final review I1): keep the keyboard in the column, on the chat's new active tab, else on the
+ * column itself, so the next ⌘W / ⌘T still route here. Focus the user already moved elsewhere
+ * is left alone.
+ */
+export const refocusColumn = (key: string): void => {
+  setTimeout(() => {
+    const el = document.activeElement;
+    if (el !== null && el !== document.body) return;
+    const active = activeTabId(key);
+    const tab = active === null ? null : document.getElementById(sideTabElementId(active));
+    (tab ?? document.getElementById(SIDE_PANEL_ID))?.focus();
+  }, 0);
+};
+
+/**
  * ⌘T / ⌘W with focus inside the column act on the column (a new tab, close the active tab) and
- * return true; anywhere else they return false and stay the dock's. With no chat to follow the
- * key is still the column's, and does nothing.
+ * return true; anywhere else they return false and stay the dock's. While the column is
+ * maximised the dock is hidden and inert, so the keys are the column's wherever focus is (final
+ * review I1). With no chat to follow the key is still the column's, and does nothing.
  */
 export const sideColumnShortcut = (id: "new-tab" | "close-tab"): boolean => {
-  if (!focusInSideColumn()) return false;
+  const { rightOpen, rightMaximised } = getSideLayout();
+  if (!focusInSideColumn() && !(rightOpen && rightMaximised)) return false;
   const chat = getActiveChat();
   if (chat === null) return true;
   if (id === "new-tab") openNewTab(chat.key);
@@ -20,12 +39,6 @@ export const sideColumnShortcut = (id: "new-tab" | "close-tab"): boolean => {
     const active = activeTabId(chat.key);
     if (active !== null) closeTab(chat.key, active);
   }
-  // A closed tab takes its focused control with it (focus drops to the body): keep it in the
-  // column so the next key still routes here. Focus the user already moved elsewhere is left alone.
-  setTimeout(() => {
-    if (document.activeElement === document.body || document.activeElement === null) {
-      document.getElementById(SIDE_PANEL_ID)?.focus();
-    }
-  }, 0);
+  refocusColumn(chat.key);
   return true;
 };
