@@ -1,0 +1,474 @@
+// Phase 13, Task 3: the test report in the card drawer, the card's test notes, and the drawer's
+// test actions (Resume with the report, Run tests again, Set up e2e for this project, Open report).
+//
+// How this can fail (written before the code):
+// - a Done card says nothing of the suite that put it there (no "Tests passed", counts, duration);
+// - the drawer shows no failures, or shows a screenshot from a raw path (file:, or a path the
+//   report named) instead of a `/files?cap=` grant of Aftermath's kept copy;
+// - a failure message (written by agent-made tests) is rendered as HTML or markdown: a link that
+//   is clickable or an image that loads, a script that runs; or a long message floods the drawer;
+// - "Open report" opens nothing, opens an app window, hands the browser a file: path, or serves
+//   the page from the server origin without a sandbox (it could then talk to the app);
+// - an HTML report the project never wrote is offered;
+// - a tests-failed card's drawer offers no Resume, or Resume does not send the report;
+// - an interrupted or errored Test card's drawer says "Resume" (it must say "Run tests again"),
+//   or Run tests again skips the move's undo window (ruling K-R4);
+// - "Set up e2e for this project" does nothing, starts a test, takes no agent slot, sends a
+//   prompt without e2e's non-interactive init flags, or moves the card out of Test;
+// - the tests-failed / test-error card badges lack the lamp or the words.
+//
+// Each test runs the app on a fresh scratch home and data dir, the window hidden; the agent is
+// the scripted one (never a paid model). Evidence holds ids, states, counts and booleans only.
+import { expect, test } from "@playwright/test";
+import { readFileSync, existsSync, writeFileSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { crc32, deflateSync } from "node:zlib";
+import { DatabaseSync } from "node:sqlite";
+import { card, cardDetail, git, rpcCard, rpcMove, startToast } from "./helpers/board";
+import { rawRpc } from "./helpers/observe";
+import { storedEvents } from "./helpers/phase9";
+import {
+  closeP13,
+  COPY_SET_UP_E2E,
+  COPY_TESTS_FAILED,
+  disposeP13,
+  e2eLaunchEnv,
+  makeE2eRepo,
+  newP13Tracker,
+  p13,
+  relaunchP13,
+  RUN_TESTS_AGAIN,
+  setupP13,
+  setupP13E2e,
+  setWindowSize,
+  sleep,
+  START_UNDO_MS,
+  TEST_REPORTS_DIR,
+  TEST_RUN_MS,
+  testingToast,
+  type P13Env,
+  type TestReportView,
+  UI_MS,
+  waitColumn,
+  WINDOW_WIDE,
+} from "./helpers/phase13";
+
+const { screenshot, evidence, record, writeReport } = p13;
+const tr = newP13Tracker();
+const PAST_WINDOW_MS = START_UNDO_MS + 1_500;
+const POLL = { intervals: [250] };
+/** Spec copy (plan Global Constraints). */
+const COPY_TESTS_PASSED = "Tests passed";
+/** e2e's own setup, non-interactive (flags verified against `e2e init --help`, Task 2). */
+const SET_UP_COMMAND = "e2e init --yes --gateway none --skills none --mcp none --no-install";
+/** The drawer shows at most this many characters of a failure message until "Show all". */
+const MESSAGE_SHOWN_MAX = 600;
+/** The server keeps at most this many characters of a message (Task 2, review M1). */
+const MESSAGE_KEPT_MAX = 2_000;
+/** The stand-in screenshot's size: the drawer's `<img>` must decode it at this size. */
+const SHOT = { width: 48, height: 32 } as const;
+const REPORT_ROUTE = /^http:\/\/127\.0\.0\.1:\d+\/test-report\?cap=[A-Za-z0-9_-]{20,}$/;
+const LINK_TEXT = "[the docs](https://example.invalid/docs)";
+const HTML_TEXT = '<img src="x" onerror="window.__drawerXss=1">';
+
+type Detail = Awaited<ReturnType<typeof cardDetail>> & {
+  testReport: TestReportView | null;
+  card: { waitingFor: string | null; threadId: string | null; badge: string | null };
+};
+const detailOf = async (e: P13Env, id: string): Promise<Detail> => (await cardDetail(e.page, id)) as Detail;
+const runsOf = async (e: P13Env, id: string): Promise<string[]> => (await detailOf(e, id)).runs.map((r) => `${r.kind}:${r.state}`);
+
+/** The user messages of a thread, oldest first (the prompts the board sent). */
+const prompts = (e: P13Env, threadId: string): string[] =>
+  storedEvents(e.dataDir, threadId)
+    .filter((ev) => ev.type === "user-message")
+    .map((ev) => String(ev.body.text ?? ""));
+
+const drawer = (e: P13Env) => e.page.getByTestId("card-drawer");
+const openDrawer = async (e: P13Env, title: string) => {
+  await card(e.page, title).getByTestId("board-card-handle").click();
+  await expect(drawer(e)).toBeVisible({ timeout: UI_MS });
+  return drawer(e);
+};
+
+const setTestSettings = async (e: P13Env, payload: Record<string, unknown>): Promise<void> => {
+  const exit = await rawRpc(e.page, "SetTestSettings", { projectId: e.projectId, ...payload });
+  expect(exit.ok, `SetTestSettings ${JSON.stringify(exit)}`).toBe(true);
+};
+
+/** Records every `shell.openExternal` URL in the main process (E2E's guard turns it into a no-op). */
+async function recordOpened(e: P13Env): Promise<() => Promise<string[]>> {
+  await e.launched.app.evaluate(({ shell }) => {
+    const opened: string[] = [];
+    (globalThis as unknown as { __opened: string[] }).__opened = opened;
+    shell.openExternal = (async (url: string) => {
+      opened.push(url);
+    }) as never;
+  });
+  return () => e.launched.app.evaluate(() => [...(globalThis as unknown as { __opened: string[] }).__opened]);
+}
+
+/** A solid-colour RGB PNG (a real image the drawer's `<img>` must decode). */
+function png(width: number, height: number): Buffer {
+  const chunk = (type: string, data: Buffer): Buffer => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([len, body, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // RGB
+  const row = Buffer.concat([Buffer.from([0]), Buffer.alloc(width * 3, 0x5a)]);
+  const raw = Buffer.concat(Array.from({ length: height }, () => row));
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", ihdr),
+    chunk("IDAT", deflateSync(raw)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+/**
+ * A stand-in "E2E command" (the fixture has no HTML reporter installed): writes an e2e `report-1`
+ * document, an HTML report beside it (with a script that would reach the app if it could), and a
+ * real screenshot, then exits 1. Its failures: one with a screenshot and markup in the message,
+ * one with a message far past the drawer's cap, one plain.
+ */
+const DRAWER_REPORT = `// Phase 13 Task 3 stand-in suite (written by the spec).
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+const at = process.argv.indexOf("--output");
+const output = resolve(process.argv[at + 1] ?? ".e2e");
+mkdirSync(join(output, "results", "shots"), { recursive: true });
+copyFileSync("tools/shot.png", join(output, "results", "shots", "greeting.png"));
+const failure = (title, message, shot) => ({
+  titlePath: [title], file: "tests/drawer.e2e.ts", selected: true, status: "failed",
+  attempts: [{ error: { message }, artifacts: shot === undefined ? [] : [{ kind: "screenshot", path: shot }] }],
+});
+const results = [
+  { titlePath: ["the page opens"], file: "tests/drawer.e2e.ts", selected: true, status: "passed", attempts: [{}] },
+  failure("the greeting renders", ${JSON.stringify(`Expected "Hello" ${HTML_TEXT} see ${LINK_TEXT} **bold**`)}, "shots/greeting.png"),
+  failure("a very long message", "long ".repeat(1000)),
+  failure("the count goes up", "Expected 1, received 0"),
+];
+writeFileSync(join(output, "report.json"), JSON.stringify({
+  schemaVersion: "report-1",
+  run: { durationMs: 4321, results, summary: { selected: 4, passed: 1, failed: 3 } },
+}));
+writeFileSync(join(output, "report.html"), "<!doctype html><title>e2e report</title><h1>drawer report</h1><script>fetch('/').catch(() => {});</script>\\n");
+process.exit(1);
+`;
+
+/** The fixture project plus the stand-in suite above, committed. */
+function makeDrawerReportRepo(): string {
+  const repo = makeE2eRepo();
+  mkdirSync(join(repo, "tools"), { recursive: true });
+  writeFileSync(join(repo, "tools", "drawer-report.mjs"), DRAWER_REPORT);
+  writeFileSync(join(repo, "tools", "shot.png"), png(SHOT.width, SHOT.height));
+  git(repo, "add", ".");
+  git(repo, "commit", "-q", "-m", "drawer report");
+  return repo;
+}
+
+/** The fixture project with no e2e config (dependencies still there): what `e2e init` would add is missing. */
+function makeNoConfigRepo(): string {
+  const repo = makeE2eRepo();
+  git(repo, "rm", "-q", "e2e.config.ts");
+  git(repo, "commit", "-q", "-m", "no e2e config");
+  return repo;
+}
+
+/** Writes a card's column and attention straight into the database (the app is closed). */
+function setCardState(dataDir: string, cardId: string, column: string, attention: string, lastError: string | null): void {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"));
+  try {
+    const changes = db
+      .prepare("UPDATE cards SET column_id = ?, attention = ?, last_error = ? WHERE id = ?")
+      .run(column, attention, lastError, cardId).changes;
+    expect(changes).toBe(1);
+  } finally {
+    db.close();
+  }
+}
+
+// oxlint-disable-next-line no-empty-pattern
+test.afterEach(async ({}, info) => {
+  const last = tr.apps.at(-1);
+  if (last && info.status !== "passed") await screenshot(last.page, info.title, "failure").catch(() => undefined);
+  record(info.title, info.status ?? "unknown", info.duration);
+  await disposeP13(tr);
+});
+test.afterAll(() => writeReport());
+
+test("drawer-tests-pass", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  const e = await setupP13E2e(tr);
+  await setWindowSize(e, WINDOW_WIDE);
+  const c = await rpcCard(e.page, e.projectId, "e2e-pass drawer");
+  await rpcMove(e.page, c.id, "test", 0);
+  await waitColumn(e.page, "e2e-pass drawer", "done", TEST_RUN_MS);
+  const report = (await detailOf(e, c.id)).testReport!;
+  expect(report).toMatchObject({ passed: 2, failed: 0 });
+  // The Done card says why it is there: "Tests passed", the count, the duration.
+  const note = card(e.page, "e2e-pass drawer").getByTestId("card-tests-passed");
+  await expect(note).toBeVisible({ timeout: UI_MS });
+  await expect(note).toContainText(COPY_TESTS_PASSED);
+  await expect(note).toContainText("2 passed");
+  await expect(note).toContainText(/\d+(\.\d)? s|\d+ min/);
+  await screenshot(e.page, "drawer-tests-pass", "done-card");
+
+  const d = await openDrawer(e, "e2e-pass drawer");
+  const tests = d.getByTestId("drawer-tests");
+  await expect(tests).toHaveAttribute("data-result", "passed", { timeout: UI_MS });
+  await expect(tests.getByTestId("drawer-tests-result")).toHaveText(COPY_TESTS_PASSED);
+  await expect(tests.getByTestId("drawer-tests-counts")).toContainText("2 passed");
+  await expect(tests.getByTestId("drawer-tests-counts")).toContainText("0 failed");
+  await expect(tests.getByTestId("drawer-test-failure")).toHaveCount(0);
+  // The fixture project writes no HTML report: nothing to open, and the drawer says so.
+  expect(report.reportPath?.endsWith("report.json")).toBe(true);
+  await expect(tests.getByTestId("drawer-open-report")).toHaveCount(0);
+  await expect(tests.getByTestId("drawer-report-note")).toBeVisible();
+  // Done: neither Resume nor Run tests again.
+  await expect(d.getByTestId("drawer-resume")).toHaveCount(0);
+  await expect(d.getByTestId("drawer-run-tests")).toHaveCount(0);
+  await screenshot(e.page, "drawer-tests-pass", "drawer");
+  evidence("drawer-tests-pass", { column: "done", passed: report.passed, failed: report.failed, cardNote: true, htmlReport: false });
+});
+
+test("drawer-tests-fail", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  const e = await setupP13(tr, e2eLaunchEnv(), makeDrawerReportRepo);
+  await setWindowSize(e, WINDOW_WIDE);
+  await setTestSettings(e, { e2eCommand: "node tools/drawer-report.mjs" });
+  const c = await rpcCard(e.page, e.projectId, "echo drawer report");
+  await rpcMove(e.page, c.id, "test", 0);
+  await waitColumn(e.page, "echo drawer report", "in_progress", TEST_RUN_MS);
+  await expect(card(e.page, "echo drawer report")).toHaveAttribute("data-badge", "tests-failed", { timeout: UI_MS });
+  const detail = await detailOf(e, c.id);
+  const report = detail.testReport!;
+  const runId = detail.runs[0]!.id;
+  const kept = join(e.dataDir, TEST_REPORTS_DIR, runId);
+  expect(report).toMatchObject({ passed: 1, failed: 3 });
+  expect(report.reportPath).toBe(join(kept, "report.html"));
+
+  const d = await openDrawer(e, "echo drawer report");
+  const tests = d.getByTestId("drawer-tests");
+  await expect(tests).toHaveAttribute("data-result", "failed", { timeout: UI_MS });
+  await expect(tests.getByTestId("drawer-tests-result")).toHaveText(COPY_TESTS_FAILED);
+  await expect(tests.getByTestId("drawer-tests-counts")).toContainText("1 passed");
+  await expect(tests.getByTestId("drawer-tests-counts")).toContainText("3 failed");
+  const failures = tests.getByTestId("drawer-test-failure");
+  await expect(failures).toHaveCount(3);
+  await expect(failures.nth(0).getByTestId("drawer-test-name")).toContainText("the greeting renders");
+  await expect(failures.nth(2).getByTestId("drawer-test-name")).toContainText("the count goes up");
+
+  // The screenshot: Aftermath's kept copy, served by a `/files?cap=` grant, decoded at its size.
+  const shot = failures.nth(0).getByTestId("drawer-test-shot");
+  await expect(shot).toBeVisible({ timeout: UI_MS });
+  await expect.poll(() => shot.evaluate((img: HTMLImageElement) => img.naturalWidth), { timeout: UI_MS, ...POLL }).toBe(SHOT.width);
+  const src = new URL((await shot.getAttribute("src"))!);
+  expect(src.protocol).toBe("http:");
+  expect(src.hostname).toBe("127.0.0.1");
+  expect(src.pathname).toBe("/files");
+  expect(src.searchParams.get("cap")?.length ?? 0).toBeGreaterThan(20);
+  expect((await shot.getAttribute("src"))!).not.toContain(kept);
+  await expect(failures.nth(1).getByTestId("drawer-test-shot")).toHaveCount(0);
+  // A screenshot path the card's report does not list is refused by the grant (no raw paths).
+  const foreign = await rawRpc(e.page, "GrantMedia", { source: { kind: "test-screenshot", cardId: c.id, path: join(kept, "report.html") } });
+  expect(foreign.ok).toBe(false);
+
+  // Report text is untrusted: markup and markdown are shown as text, nothing loads or links.
+  const message = failures.nth(0).getByTestId("drawer-test-message");
+  await expect(message).toContainText(HTML_TEXT);
+  await expect(message).toContainText(LINK_TEXT);
+  await expect(message).toContainText("**bold**");
+  expect(await tests.locator("a").count()).toBe(0);
+  expect(await tests.locator("img").count()).toBe(1);
+  expect(await e.page.evaluate(() => (window as unknown as { __drawerXss?: number }).__drawerXss)).toBeUndefined();
+  // A long message is capped in the drawer until the owner asks for all of it.
+  const long = failures.nth(1).getByTestId("drawer-test-message");
+  const shortText = (await long.textContent()) ?? "";
+  expect(shortText.length).toBeLessThanOrEqual(MESSAGE_SHOWN_MAX + 1);
+  await failures.nth(1).getByTestId("drawer-test-message-more").click();
+  await expect.poll(async () => ((await long.textContent()) ?? "").length, { timeout: UI_MS }).toBe(MESSAGE_KEPT_MAX);
+  await screenshot(e.page, "drawer-tests-fail", "drawer");
+
+  // "Open report": the kept HTML report goes to the system browser through the app's external
+  // link path, as a capability URL on the server; the page is sandboxed and opens no app window.
+  const opened = await recordOpened(e);
+  const windowsBefore = e.launched.app.windows().length;
+  const pageUrl = e.page.url();
+  await tests.getByTestId("drawer-open-report").click();
+  await expect.poll(opened, { timeout: UI_MS, ...POLL }).toHaveLength(1);
+  const url = (await opened())[0]!;
+  expect(url).toMatch(REPORT_ROUTE);
+  expect(e.launched.app.windows()).toHaveLength(windowsBefore);
+  expect(e.page.url()).toBe(pageUrl);
+  const served = await fetch(url);
+  expect(served.status).toBe(200);
+  expect(served.headers.get("content-type") ?? "").toContain("text/html");
+  const csp = served.headers.get("content-security-policy") ?? "";
+  expect(csp).toContain("sandbox");
+  expect(csp).toContain("connect-src 'none'");
+  expect(await served.text()).toBe(readFileSync(join(kept, "report.html"), "utf8"));
+  const guessed = new URL(url);
+  guessed.searchParams.set("cap", "A".repeat(43));
+  expect((await fetch(guessed)).status).toBe(404);
+
+  // Resume (In progress, tests failed): the report is the agent's next prompt.
+  const resume = d.getByTestId("drawer-resume");
+  await expect(resume).toHaveText("Resume");
+  await expect(d.getByTestId("drawer-run-tests")).toHaveCount(0);
+  await resume.click();
+  await expect.poll(() => prompts(e, detail.card.threadId!).length, { timeout: UI_MS, ...POLL }).toBe(2);
+  const resumePrompt = prompts(e, detail.card.threadId!)[1]!;
+  expect(resumePrompt).toContain(COPY_TESTS_FAILED);
+  expect(resumePrompt).toContain("the greeting renders");
+  expect(resumePrompt).toContain("the count goes up");
+  await expect.poll(() => runsOf(e, c.id), { timeout: UI_MS, ...POLL }).toEqual(["resume:completed", "test:failed"]);
+  evidence("drawer-tests-fail", {
+    failures: report.failures.length,
+    screenshotGranted: true,
+    screenshotWidth: SHOT.width,
+    markupAsText: true,
+    linksInSection: 0,
+    longMessageCapped: true,
+    reportUrlIsCapability: true,
+    reportSandboxed: true,
+    guessedCap: 404,
+    resumeSendsReport: true,
+  });
+});
+
+test("drawer-test-error-setup", async () => {
+  test.setTimeout(TEST_RUN_MS * 3);
+  const e = await setupP13(tr, e2eLaunchEnv(), makeNoConfigRepo);
+  await setWindowSize(e, WINDOW_WIDE);
+  const c = await rpcCard(e.page, e.projectId, "e2e-setup card");
+  await rpcMove(e.page, c.id, "test", 0);
+  await expect(card(e.page, "e2e-setup card")).toHaveAttribute("data-badge", "test-error", { timeout: PAST_WINDOW_MS + UI_MS });
+  expect((await detailOf(e, c.id)).lastError).toBe(COPY_SET_UP_E2E);
+
+  const d = await openDrawer(e, "e2e-setup card");
+  const tests = d.getByTestId("drawer-tests");
+  await expect(tests).toHaveAttribute("data-result", "error", { timeout: UI_MS });
+  const setUp = tests.getByTestId("drawer-set-up-e2e");
+  await expect(setUp).toHaveText(COPY_SET_UP_E2E);
+  // An errored Test card: "Run tests again", never "Resume".
+  await expect(d.getByTestId("drawer-resume")).toHaveCount(0);
+  await expect(d.getByTestId("drawer-run-tests")).toHaveText(RUN_TESTS_AGAIN);
+  await screenshot(e.page, "drawer-test-error-setup", "test-error");
+
+  // Set up: an agent turn (it takes an agent slot) that runs e2e's own setup; no test starts.
+  await setUp.click();
+  await expect(e.page.getByTestId("board-running")).toHaveText("Running 1 of 3", { timeout: UI_MS });
+  await expect.poll(() => runsOf(e, c.id), { timeout: UI_MS, ...POLL }).toEqual(["setup:running", "test:failed"]);
+  await expect.poll(() => runsOf(e, c.id), { timeout: TEST_RUN_MS, ...POLL }).toEqual(["setup:completed", "test:failed"]);
+  const after = await detailOf(e, c.id);
+  const sent = prompts(e, after.card.threadId!);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]!.startsWith("e2e-setup card")).toBe(true);
+  expect(sent[0]).toContain(SET_UP_COMMAND);
+  expect(existsSync(join(after.worktree!.path, "e2e.config.ts"))).toBe(true);
+  // The card stays in Test, ready to run its tests again; nothing started by itself.
+  await sleep(PAST_WINDOW_MS);
+  expect(await runsOf(e, c.id)).toEqual(["setup:completed", "test:failed"]);
+  expect((await detailOf(e, c.id)).card.column).toBe("test");
+  await expect(card(e.page, "e2e-setup card")).toHaveAttribute("data-badge", "");
+  await expect(tests).toHaveCount(0);
+  const again = d.getByTestId("drawer-run-tests");
+  await expect(again).toHaveText(RUN_TESTS_AGAIN);
+  await screenshot(e.page, "drawer-test-error-setup", "set-up");
+
+  // Run tests again (ruling K-R4): the move's undo window, then the test run; it passes now.
+  await again.click();
+  await expect(startToast(e.page, "e2e-setup card")).toContainText(testingToast("e2e-setup card"), { timeout: UI_MS });
+  expect((await runsOf(e, c.id))[0]).toBe("test:pending");
+  await waitColumn(e.page, "e2e-setup card", "done", TEST_RUN_MS);
+  await expect(card(e.page, "e2e-setup card").getByTestId("card-tests-passed")).toContainText(COPY_TESTS_PASSED, { timeout: UI_MS });
+  expect(await runsOf(e, c.id)).toEqual(["test:completed", "setup:completed", "test:failed"]);
+  await screenshot(e.page, "drawer-test-error-setup", "passed-after-setup");
+  evidence("drawer-test-error-setup", {
+    runs: ["test:completed", "setup:completed", "test:failed"],
+    setupTookSlot: true,
+    setupPromptHasInitFlags: true,
+    stayedInTestAfterSetup: true,
+    runTestsAgainUndoWindow: true,
+  });
+});
+
+test("drawer-run-tests-again-interrupted", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  // An interrupted Test card: the drawer says "Run tests again", through the undo window (K-R4).
+  let e = await setupP13E2e(tr);
+  await setWindowSize(e, WINDOW_WIDE);
+  const c = await rpcCard(e.page, e.projectId, "echo interrupted test");
+  await closeP13(tr, e);
+  setCardState(e.dataDir, c.id, "test", "interrupted", null);
+  e = await relaunchP13(tr, e);
+  await expect(card(e.page, "echo interrupted test")).toHaveAttribute("data-badge", "interrupted", { timeout: UI_MS });
+  const d = await openDrawer(e, "echo interrupted test");
+  await expect(d.getByTestId("drawer-resume")).toHaveCount(0);
+  const again = d.getByTestId("drawer-run-tests");
+  await expect(again).toHaveText(RUN_TESTS_AGAIN);
+  await again.click();
+  const toast = startToast(e.page, "echo interrupted test");
+  await expect(toast).toContainText(testingToast("echo interrupted test"), { timeout: UI_MS });
+  expect((await runsOf(e, c.id))[0]).toBe("test:pending");
+  // Undo cancels it and puts the attention back, in place.
+  await toast.getByTestId("start-toast-undo").click();
+  await expect(card(e.page, "echo interrupted test")).toHaveAttribute("data-badge", "interrupted", { timeout: UI_MS });
+  expect(await runsOf(e, c.id)).toEqual(["test:cancelled"]);
+  await expect(card(e.page, "echo interrupted test")).toHaveAttribute("data-column", "test");
+  await screenshot(e.page, "drawer-run-tests-again-interrupted", "undone");
+  evidence("drawer-run-tests-again-interrupted", { label: RUN_TESTS_AGAIN, undo: true, runs: ["test:cancelled"] });
+});
+
+test("badge-tests-failed", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  let e = await setupP13(tr);
+  await setWindowSize(e, WINDOW_WIDE);
+  const c = await rpcCard(e.page, e.projectId, "echo badge failed");
+  await closeP13(tr, e);
+  setCardState(e.dataDir, c.id, "in_progress", "tests-failed", COPY_TESTS_FAILED);
+  e = await relaunchP13(tr, e);
+  const el = card(e.page, "echo badge failed");
+  await expect(el).toHaveAttribute("data-badge", "tests-failed", { timeout: UI_MS });
+  const badge = el.getByTestId("card-badge");
+  await expect(badge).toHaveText(COPY_TESTS_FAILED);
+  await expect(badge.locator('[data-run-lamp="failed"]')).toHaveCount(1);
+  // In progress: the agent can be resumed with the report.
+  await expect(el.getByTestId("card-resume")).toHaveText("Resume");
+  await expect(el.getByTestId("card-run-tests")).toHaveCount(0);
+  await screenshot(e.page, "badge-tests-failed", "card");
+  evidence("badge-tests-failed", { text: COPY_TESTS_FAILED, lamp: "failed", action: "Resume" });
+});
+
+test("badge-test-error", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  let e = await setupP13(tr);
+  await setWindowSize(e, WINDOW_WIDE);
+  const c = await rpcCard(e.page, e.projectId, "echo badge error");
+  await closeP13(tr, e);
+  setCardState(e.dataDir, c.id, "test", "test-error", COPY_SET_UP_E2E);
+  e = await relaunchP13(tr, e);
+  const el = card(e.page, "echo badge error");
+  await expect(el).toHaveAttribute("data-badge", "test-error", { timeout: UI_MS });
+  const badge = el.getByTestId("card-badge");
+  await expect(badge).toHaveText("Test error");
+  await expect(badge.locator('[data-run-lamp="failed"]')).toHaveCount(1);
+  // In Test: "Run tests again", never "Resume".
+  await expect(el.getByTestId("card-run-tests")).toHaveText(RUN_TESTS_AGAIN);
+  await expect(el.getByTestId("card-resume")).toHaveCount(0);
+  // The reason is in the drawer, with the set-up action.
+  const d = await openDrawer(e, "echo badge error");
+  await expect(d.getByTestId("drawer-last-error")).toHaveText(COPY_SET_UP_E2E);
+  await expect(d.getByTestId("drawer-set-up-e2e")).toBeVisible();
+  await screenshot(e.page, "badge-test-error", "card");
+  evidence("badge-test-error", { text: "Test error", lamp: "failed", action: RUN_TESTS_AGAIN });
+});
