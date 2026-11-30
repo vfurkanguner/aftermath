@@ -104,6 +104,36 @@ const toolSpace = (t: ToolTarget) => {
  * emulator: `landscape-left` shows the portrait top on the picture's left and its left edge at
  * the bottom; touches always take portrait pixels.
  */
+/** Quarter turns counter-clockwise of each orientation (Android's `Surface.ROTATION_*` order). */
+const TURNS: Record<string, number> = { portrait: 0, "landscape-left": 1, "portrait-upside-down": 2, "landscape-right": 3 };
+
+/** A point of a frame turned `k` quarter turns from the natural `w × h` one, in natural coordinates. */
+const toNatural = (k: number, x: number, y: number, w: number, h: number): { x: number; y: number } => {
+  switch (((k % 4) + 4) % 4) {
+    case 1:
+      return { x: w - y, y: x };
+    case 2:
+      return { x: w - x, y: h - y };
+    case 3:
+      return { x: y, y: h - x };
+    default:
+      return { x, y };
+  }
+};
+/** The inverse: a natural point in a frame turned `k` quarter turns. */
+const fromNatural = (k: number, x: number, y: number, w: number, h: number): { x: number; y: number } => {
+  switch (((k % 4) + 4) % 4) {
+    case 1:
+      return { x: y, y: w - x };
+    case 2:
+      return { x: w - x, y: h - y };
+    case 3:
+      return { x: h - y, y: x };
+    default:
+      return { x, y };
+  }
+};
+
 const toPortraitShare = (orientation: string, u: number, v: number): { x: number; y: number } => {
   switch (orientation) {
     case "landscape-left":
@@ -334,7 +364,7 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
       await sleep(UI_DUMP_RETRY_MS);
     }
     if (!xml.includes("<hierarchy")) throw new Refused("uiautomator found no window on the screen. Try again in a moment.");
-    return ok(uiTreeText(xml, t.screen.width, toolSpace(t)));
+    return ok(uiTreeText(xml, { width: t.screen.width, height: t.screen.height }, TURNS[t.orientation] ?? 0, toolSpace(t)));
   };
 
   /** A handler that never fails: a refusal is its text; anything else is logged by tool name only. */
@@ -431,10 +461,27 @@ const unescapeXml = (v: string): string =>
 
 /**
  * One line per element worth naming (text, description, id, or clickable), indented by depth, with
- * its bounds and centre in device_screenshot's pixels. Bounds come in device pixels.
+ * its bounds and centre in device_screenshot's pixels. uiautomator's bounds are in the display's
+ * own frame (turned by `<hierarchy rotation>`, which follows the app in front); the screenshot is
+ * the natural screen turned by the device's orientation (`turns`), which may differ (a launcher
+ * that stays portrait on a turned device).
  */
-export const uiTreeText = (xml: string, screenWidth: number, space: { width: number; height: number }): string => {
-  const f = space.width / screenWidth;
+export const uiTreeText = (
+  xml: string,
+  natural: { width: number; height: number },
+  turns: number,
+  space: { width: number; height: number },
+): string => {
+  const display = Number(/<hierarchy\b[^>]*\brotation="(\d)"/.exec(xml)?.[1] ?? "0");
+  const displayW = display % 2 === 1 ? natural.height : natural.width;
+  const displayH = display % 2 === 1 ? natural.width : natural.height;
+  const shotW = turns % 2 === 1 ? natural.height : natural.width;
+  const f = space.width / shotW;
+  const toShot = (x: number, y: number): { x: number; y: number } => {
+    const n = toNatural(display, Math.min(x, displayW), Math.min(y, displayH), natural.width, natural.height);
+    const p = fromNatural(turns, n.x, n.y, natural.width, natural.height);
+    return { x: Math.round(p.x * f), y: Math.round(p.y * f) };
+  };
   const lines: string[] = [];
   let depth = 0;
   let count = 0;
@@ -454,7 +501,10 @@ export const uiTreeText = (xml: string, screenWidth: number, space: { width: num
     if ((text !== "" || desc !== "" || id !== "" || clickable) && b !== null) {
       count += 1;
       if (lines.length < UI_TREE_MAX_LINES) {
-        const [x1, y1, x2, y2] = [b[1], b[2], b[3], b[4]].map((v) => Math.round(Number(v) * f)) as [number, number, number, number];
+        const a1 = toShot(Number(b[1]), Number(b[2]));
+        const a2 = toShot(Number(b[3]), Number(b[4]));
+        const [x1, x2] = [Math.min(a1.x, a2.x), Math.max(a1.x, a2.x)];
+        const [y1, y2] = [Math.min(a1.y, a2.y), Math.max(a1.y, a2.y)];
         const cls = (attrs.class ?? "").replace(/^.*\./, "");
         const parts = [cls];
         if (text !== "") parts.push(`"${text}"`);
@@ -470,7 +520,8 @@ export const uiTreeText = (xml: string, screenWidth: number, space: { width: num
     }
     if (!selfClosing) depth += 1;
   }
+  const apps = [...new Set([...xml.matchAll(/\bpackage="([^"]+)"/g)].map((x) => x[1]!))];
   const head = `UI elements on screen (${count}), coordinates in device_screenshot's pixels (${space.width}×${space.height}):`;
   const tail = count > UI_TREE_MAX_LINES ? [`… ${count - UI_TREE_MAX_LINES} more not shown.`] : [];
-  return [head, ...lines, ...tail].join("\n");
+  return [head, `Apps: ${apps.join(", ")}`, ...lines, ...tail].join("\n");
 };
