@@ -245,8 +245,9 @@ test(T, { tag: PERF_TAG }, async () => {
   await screenshot(page, T, "unseen-tabs-back");
   for (const chat of chats) {
     await dockTab(page, chat.id).click();
-    // The strip follows the chat a render later: wait for this chat's own tabs before closing them.
-    await expect(sideTerminal(page)).toHaveAttribute("data-terminal-id", chat.terminalIds.at(-1)!, { timeout: UI_MS });
+    // The strip follows the chat a render later: wait for this chat's own tabs before closing them
+    // (the revisit above left each chat's first tab active).
+    await expect(sideTerminal(page)).toHaveAttribute("data-terminal-id", chat.terminalIds[0]!, { timeout: UI_MS });
     await expect(page.getByTestId("side-tab")).toHaveCount(TABS_PER_CHAT, { timeout: UI_MS });
     for (let left = TABS_PER_CHAT - 1; left >= 0; left--) {
       await page.getByTestId("side-tab-close").first().click();
