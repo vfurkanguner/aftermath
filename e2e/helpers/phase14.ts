@@ -1,6 +1,7 @@
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { expect } from "@playwright/test";
 import { makeBoardRepo } from "./board";
 import { launchApp, makeTempHome, removeTempRoot, type Launched } from "./launch";
 import { addProject, FIXTURES_DIR } from "./project";
@@ -115,7 +116,10 @@ export async function relaunchInstance(inst: Instance): Promise<Instance> {
   const paths = pathsOf.get(inst);
   if (paths === undefined) throw new Error(`instance ${inst.name} was not launched by the rig`);
   await inst.app.close();
-  return launchOn(inst.name, paths, paths.env);
+  const next = await launchOn(inst.name, paths, paths.env);
+  // The app is up (workspace loaded, shortcuts live) once its project row shows again.
+  await expect(next.page.getByTestId("project-row").first()).toBeVisible({ timeout: UI_MS });
+  return next;
 }
 
 /** Closes the apps and removes every root and repo the rig made. */
