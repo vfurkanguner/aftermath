@@ -11,6 +11,8 @@ declare global {
       googleClientConfigured: () => Promise<boolean>;
       /** Whether the window can be seen, on every minimise/hide/restore/show; returns the remover. */
       onWindowShown?: (listener: (shown: boolean) => void) => () => void;
+      /** Whether the window can be seen right now. */
+      windowShown?: () => boolean;
     };
   }
 }

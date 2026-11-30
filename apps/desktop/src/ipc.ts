@@ -16,6 +16,9 @@ export interface RendererConfig {
  */
 export const WINDOW_SHOWN_CHANNEL = "aftermath:window-shown";
 
+/** Synchronous preload → main query: whether the window can be seen right now (the same value). */
+export const WINDOW_SHOWN_QUERY_CHANNEL = "aftermath:window-shown-query";
+
 /** Renderer → main request to choose a folder; resolves to its path, or `null` when cancelled. */
 export const PICK_FOLDER_CHANNEL = "aftermath:pick-folder";
 
