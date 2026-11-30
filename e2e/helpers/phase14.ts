@@ -1,3 +1,4 @@
+import { createDecipheriv } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,6 +27,8 @@ export const DATA_KEY_FILE = "data-key.bin";
 export const GOOGLE_CLIENT_FILE = "google-client.bin";
 /** The SQLite database in a data dir (contracts `DB_FILE`). */
 export const DB_FILE = "aftermath.db";
+/** contracts `DATA_KEY_BYTES`: the data key is an AES-256 key. */
+export const DATA_KEY_BYTES = 32;
 /** The main's ready line (`apps/desktop/src/main.ts`). */
 const READY_LINE = /\[desktop\] server ready on port (\d+)/g;
 const PORT_WAIT_MS = 10_000;
@@ -113,14 +116,37 @@ export async function launchInstance(
 }
 
 /** Closes the app and starts it again on the same HOME, data dir, stand-in and env. */
-export async function relaunchInstance(inst: Instance): Promise<Instance> {
+export async function relaunchInstance(inst: Instance, opts: { ready?: boolean } = {}): Promise<Instance> {
   const paths = pathsOf.get(inst);
   if (paths === undefined) throw new Error(`instance ${inst.name} was not launched by the rig`);
   await inst.app.close();
   const next = await launchOn(inst.name, paths, paths.env, paths.preload);
-  // The app is up (workspace loaded, shortcuts live) once its project row shows again.
-  await expect(next.page.getByTestId("project-row").first()).toBeVisible({ timeout: UI_MS });
+  // The app is up (workspace loaded, shortcuts live) once its project row shows again. `ready:
+  // false` is for a launch expected to stop at the boot-failure page.
+  if (opts.ready !== false) await expect(next.page.getByTestId("project-row").first()).toBeVisible({ timeout: UI_MS });
   return next;
+}
+
+/** `apps/desktop/src/keychain.ts`: while this file is in the stand-in dir, the stand-in refuses every call (a Keychain Deny). */
+export const STAND_IN_REFUSE_FILE = "refuse";
+/** The stand-in's own key file (the rig's stand-in dir; `.aftermath-probe-keychain/` in a probe's HOME). */
+export const STAND_IN_KEY_FILE = "stand-in.key";
+/** `e2e/helpers/hide-window.cjs`: the packaged probe's stand-in dir below its scratch HOME. */
+export const PROBE_KEYCHAIN_DIR = ".aftermath-probe-keychain";
+/** The boot-failure page (`apps/desktop/src/window.ts` `BOOT_FAILED_TITLE`) and the Keychain refusal's code. */
+export const BOOT_FAILED_TITLE = "Server failed to start";
+export const KEYCHAIN_UNAVAILABLE = "keychain-unavailable";
+/** The stand-ins' layout (AES-256-GCM): iv | tag | ciphertext. */
+const STAND_IN_IV_BYTES = 12;
+const STAND_IN_TAG_BYTES = 16;
+
+/** Opens a stand-in ciphertext with its key file, as the test's own check of what the app wrote. */
+export function openStandIn(keyFile: string, sealedFile: string): string {
+  const key = readFileSync(keyFile);
+  const sealed = readFileSync(sealedFile);
+  const decipher = createDecipheriv("aes-256-gcm", key, sealed.subarray(0, STAND_IN_IV_BYTES));
+  decipher.setAuthTag(sealed.subarray(STAND_IN_IV_BYTES, STAND_IN_IV_BYTES + STAND_IN_TAG_BYTES));
+  return Buffer.concat([decipher.update(sealed.subarray(STAND_IN_IV_BYTES + STAND_IN_TAG_BYTES)), decipher.final()]).toString("utf8");
 }
 
 /** Closes the apps and removes every root and repo the rig made. */

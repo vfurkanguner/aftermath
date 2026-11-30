@@ -14,30 +14,44 @@
 // - `window.aftermath` gains a key (the renderer's surface widens beyond `serverUrl` and `token`);
 // - Clear leaves the ciphertext behind, or the app still says it is configured;
 // - with the stand-in set, some path still calls the real `safeStorage` (the owner's Keychain is
-//   touched, and an unsigned build may even raise a Keychain prompt).
+//   touched, and an unsigned build may even raise a Keychain prompt);
+// - a Keychain Deny or a locked Keychain makes the app give the data key up (moved aside, a new one
+//   made), so everything it sealed is lost for good; or a corrupt key file bricks every launch;
+// - the packaged probe (every phase-8/9 probe launch) reaches the real Keychain because its shim's
+//   `safeStorage` is not the one the app's main resolves.
 //
 // Each test runs its instance on a fresh scratch HOME, data dir and stand-in dir, window hidden.
 // Evidence holds file names, sizes, counts and booleans only: never the secret or the token.
 import { randomBytes } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { openSettings } from "./helpers/phase9";
 import {
+  BOOT_FAILED_TITLE,
+  DATA_KEY_BYTES,
   DATA_KEY_FILE,
+  DB_FILE,
   disposeInstances,
   GOOGLE_CLIENT_FILE,
   type Instance,
   KEYCHAIN_DIR,
+  KEYCHAIN_UNAVAILABLE,
   launchInstance,
+  openStandIn,
+  PROBE_KEYCHAIN_DIR,
   p14,
   relaunchInstance,
   SAFE_STORAGE_CALLS_GLOBAL,
   SAFE_STORAGE_MARK_GLOBAL,
   SAFE_STORAGE_PROBE,
   scanForSecrets,
+  STAND_IN_KEY_FILE,
+  STAND_IN_REFUSE_FILE,
   UI_MS,
 } from "./helpers/phase14";
+import { launchApp, makeTempHome, removeTempRoot } from "./helpers/launch";
+import { target } from "./helpers/target";
 
 const { screenshot, evidence, record, writeReport } = p14;
 const SECTION_TITLE = "Sign-in";
@@ -52,7 +66,8 @@ const track = (inst: Instance): Instance => {
 
 test.describe.configure({ mode: "serial" });
 
-test.afterEach(async ({}, info) => {
+test.afterEach(async () => {
+  const info = test.info();
   record(info.title, info.status ?? "unknown", info.duration);
   await disposeInstances(live);
   live = [];
@@ -122,7 +137,7 @@ test("secrets-google-client-in-keychain-only", async () => {
   const hitsAfterSave = scanForSecrets(a, [client.clientSecret, client.clientId]);
   expect(hitsAfterSave).toEqual([]);
   // Explicitly: the database file was looked at (it exists) and holds neither.
-  expect(existsSync(join(a.dataDir, "aftermath.db"))).toBe(true);
+  expect(existsSync(join(a.dataDir, DB_FILE))).toBe(true);
   const surface = await rendererSurface(a.page);
   expect(surface.aftermath).toEqual(["serverUrl", "token"]);
   expect(surface.shell).toEqual(expect.arrayContaining(["googleClientConfigured", "pickFolder", "setGoogleClient"]));
@@ -160,6 +175,9 @@ test("secrets-google-client-in-keychain-only", async () => {
 });
 
 test("secrets-no-keychain-outside-stand-in", async () => {
+  // `-r` exists only on a stock Electron; the probe target's isolation is proven by
+  // secrets-probe-keychain-is-stand-in instead.
+  test.skip(target() === "packaged", "the packaged probe has no -r preload (see secrets-probe-keychain-is-stand-in)");
   const client = madeUpClient();
   const readProbe = (inst: Instance) =>
     inst.app.evaluate(
@@ -212,4 +230,90 @@ test("secrets-no-keychain-outside-stand-in", async () => {
     controlCallsCounted: controlCount,
     standInUsed: readdirSync(b.keychainDir).length > 0,
   });
+});
+
+const keychainNames = (inst: Instance): string[] => keychainFiles(inst).map((f) => f.name);
+const dataKeyPath = (inst: Instance): string => join(inst.dataDir, KEYCHAIN_DIR, DATA_KEY_FILE);
+
+test("secrets-keychain-refusal-keeps-data-key", async () => {
+  const t = "secrets-keychain-refusal-keeps-data-key";
+  let a = track(await launchInstance("A"));
+  const original = readFileSync(dataKeyPath(a));
+  const refuse = join(a.keychainDir, STAND_IN_REFUSE_FILE);
+
+  // A Keychain Deny (the stand-in refuses every call): the boot stops with the typed code and the
+  // data key file is left exactly as it was, nothing moved aside, nothing made.
+  writeFileSync(refuse, "");
+  a = track(await relaunchInstance(a, { ready: false }));
+  await expect(a.page.locator("h1")).toHaveText(BOOT_FAILED_TITLE, { timeout: UI_MS });
+  const refusedMessage = (await a.page.locator("pre").textContent()) ?? "";
+  expect(refusedMessage.startsWith(`${KEYCHAIN_UNAVAILABLE}:`), refusedMessage).toBe(true);
+  await screenshot(a.page, t, "refused");
+  const namesWhileRefused = keychainNames(a);
+  expect(namesWhileRefused).toEqual([DATA_KEY_FILE]);
+  const keptWhileRefused = readFileSync(dataKeyPath(a)).equals(original);
+  expect(keptWhileRefused).toBe(true);
+
+  // Access allowed again: the same key opens, the app boots, still nothing aside.
+  rmSync(refuse);
+  a = track(await relaunchInstance(a));
+  await screenshot(a.page, t, "allowed-again");
+  const namesAfterAllow = keychainNames(a);
+  expect(namesAfterAllow).toEqual([DATA_KEY_FILE]);
+  const sameKeyAfterAllow = readFileSync(dataKeyPath(a)).equals(original);
+  expect(sameKeyAfterAllow).toBe(true);
+
+  // A key file a working Keychain cannot open (corrupt): kept aside, never deleted, a new key made.
+  await a.app.close();
+  const corrupt = randomBytes(original.length);
+  writeFileSync(dataKeyPath(a), corrupt);
+  a = track(await relaunchInstance(a));
+  await screenshot(a.page, t, "corrupt-replaced");
+  const namesAfterCorrupt = keychainNames(a);
+  const aside = namesAfterCorrupt.filter((n) => n.startsWith(`${DATA_KEY_FILE}.unreadable-`));
+  expect(aside.length).toBe(1);
+  expect(namesAfterCorrupt).toEqual([DATA_KEY_FILE, aside[0]]);
+  const asideKeepsCorrupt = readFileSync(join(a.dataDir, KEYCHAIN_DIR, aside[0]!)).equals(corrupt);
+  expect(asideKeepsCorrupt).toBe(true);
+  const newKeyDiffers = !readFileSync(dataKeyPath(a)).equals(corrupt);
+  expect(newKeyDiffers).toBe(true);
+
+  evidence(t, {
+    refused: { messageCode: refusedMessage.split(":")[0], keychainFiles: namesWhileRefused, dataKeyUnchanged: keptWhileRefused },
+    allowedAgain: { keychainFiles: namesAfterAllow, sameDataKey: sameKeyAfterAllow },
+    corrupt: { keychainFiles: namesAfterCorrupt.map((n) => n.replace(/unreadable-\d+$/, "unreadable-<ms>")), asideKeepsCorruptBytes: asideKeepsCorrupt, newKeyMade: newKeyDiffers },
+  });
+});
+
+test("secrets-probe-keychain-is-stand-in", async () => {
+  const t = "secrets-probe-keychain-is-stand-in";
+  // The packaged probe (target: "packaged") whatever the run's target: test switches are inert
+  // there, so only hide-window.cjs's shim keeps it off the owner's Keychain.
+  const { root, home, dataDir } = makeTempHome();
+  try {
+    const probe = await launchApp({}, { target: "packaged", home });
+    try {
+      await expect(probe.page.getByTestId("server-status")).toContainText("Connected", { timeout: UI_MS * 2 });
+      await screenshot(probe.page, t);
+      const keyFile = join(home, PROBE_KEYCHAIN_DIR, STAND_IN_KEY_FILE);
+      const sealedFile = join(dataDir, KEYCHAIN_DIR, DATA_KEY_FILE);
+      const standInKeyExists = existsSync(keyFile);
+      expect(standInKeyExists).toBe(true);
+      expect(existsSync(sealedFile)).toBe(true);
+      // The data key the app wrote opens with the stand-in's key: the shim's safeStorage sealed it.
+      const opened = Buffer.from(openStandIn(keyFile, sealedFile), "base64");
+      expect(opened.length).toBe(DATA_KEY_BYTES);
+      evidence(t, {
+        standInKeyFile: `<home>/${PROBE_KEYCHAIN_DIR}/${STAND_IN_KEY_FILE}`,
+        standInKeyExists,
+        standInKeyBytes: statSync(keyFile).size,
+        dataKeyOpensWithStandIn: true,
+        dataKeyBytes: opened.length,
+      });
+    } finally {
+      await probe.cleanup();
+    }
+  } finally {
+    removeTempRoot(root);
+  }
 });
