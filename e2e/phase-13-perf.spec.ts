@@ -28,6 +28,7 @@ import { rawRpc } from "./helpers/observe";
 import {
   appServerPid,
   assertBudgets,
+  cpuProfile,
   type FrameReport,
   median,
   medianOf,
@@ -272,6 +273,13 @@ test(BOARD_TEST, { tag: PERF_TAG }, async () => {
     if (i === 0) await screenshot(page, BOARD_TEST, "open");
     if (i < OPENS - 1) await closeBoard(page);
   }
+  // One more open under the CPU profiler (not counted): where an open's time goes, kept beside
+  // the numbers (`test-results/phase-4b/perf-kanban-board-open.cpuprofile`).
+  await closeBoard(page);
+  const profileCdp = await openCdp(page);
+  await cpuProfile(profileCdp, `${BOARD_TEST}-open`, async () => {
+    await timedOpen(page, first.projectId);
+  });
   await expect(boardCards(page)).toHaveCount(BOARD_CARDS, { timeout: UI_MS });
   for (const [c, col] of COLUMNS.entries()) await expect(column(page, col).getByTestId("board-card")).toHaveCount(perColumn(c));
 
