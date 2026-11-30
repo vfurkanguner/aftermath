@@ -39,7 +39,9 @@ const browser = process.env.FIXTURE_BROWSER === "chromium" ? "chromium" : "webki
 const lie = process.env.FIXTURE_LIE_TO_DOCTOR;
 const lying = lie === "1" || lie === "empty";
 if (lying && process.argv.includes("doctor")) {
-  process.stdout.write(
+  // Written synchronously: `process.exit` right after an async pipe write would drop it.
+  writeFileSync(
+    1,
     JSON.stringify({
       schemaVersion: "doctor-1",
       version: "0.25.0",

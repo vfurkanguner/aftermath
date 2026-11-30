@@ -548,8 +548,9 @@ test("test-run-sandbox-doctor-names-no-browser", async () => {
 const SUITE_ENV_ALLOWED = new Set([
   "PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "USER", "LOGNAME",
   "E2E_TELEMETRY_DISABLED", "PLAYWRIGHT_BROWSERS_PATH", "APP_URL",
-  // Set by /bin/sh itself.
-  "PWD", "SHLVL", "_", "OLDPWD",
+  // Set by the processes themselves, never taken from the server: /bin/sh's own, the package
+  // manager's `.bin` shim (NODE_PATH), and macOS's CoreFoundation text encoding.
+  "PWD", "SHLVL", "_", "OLDPWD", "NODE_PATH", "__CF_USER_TEXT_ENCODING",
 ]);
 
 test("test-run-sandbox-minimal-env", async () => {
@@ -619,6 +620,8 @@ test("test-run-telemetry-off", async () => {
   await rpcMove(e.page, s.id, "test", 0);
   await expect.poll(async () => (await detailOf(e, s.id)).lastError, { timeout: TEST_RUN_MS, intervals: [250] }).toBe(COPY_SET_UP_E2E);
   expect((await rawRpc(e.page, "SetUpE2e", { cardId: s.id })).ok).toBe(true);
+  // The set-up run may wait for an agent slot: its thread exists once it starts.
+  await expect.poll(async () => (await detailOf(e, s.id)).card.threadId, { timeout: TEST_RUN_MS, intervals: [250] }).not.toBeNull();
   const setupThread = (await detailOf(e, s.id)).card.threadId!;
   await expect.poll(() => bashEnvOf(setupThread), { timeout: TEST_RUN_MS, intervals: [250] }).toContain("E2E_TELEMETRY_DISABLED");
   expect(bashEnvOf(setupThread)).toBe("E2E_TELEMETRY_DISABLED=1");
