@@ -306,6 +306,11 @@ const stagePayload = (stage) => {
     mkdirSync(dirname(join(serverDist, chunk)), { recursive: true });
     cpSync(abs(`packages/server/dist/${chunk}`), join(serverDist, chunk));
   }
+  // Licences of code the server bundle inlines (the device panel's vendored
+  // emulator_controller.proto, Apache-2.0): the bundle's own build emits them here, and they ship.
+  const serverLicenses = abs("packages/server/dist/licenses");
+  if (!existsSync(serverLicenses)) fail("server dist has no licenses/ (the server build emits the inlined code's licences)");
+  cpSync(serverLicenses, join(serverDist, "licenses"), { recursive: true });
 
   for (const file of listFiles(stage)) {
     if (file.endsWith(".map")) fail(`a source map was staged: ${file}`);
