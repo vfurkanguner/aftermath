@@ -622,3 +622,45 @@ test("run-tests-again-after-removal", async () => {
   await screenshot(e.page, "run-tests-again-after-removal", "done");
   evidence("run-tests-again-after-removal", { cancelledByRemoval: true, idleRunTestsAgain: true, worktreeRecreated: true, column: "done" });
 });
+
+test("drawer-remove-terminal-open", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  // Side-panel fix wave: a removal refused because the card's chat has a terminal open says so
+  // (not "Could not prepare the card's worktree."), and "Close terminals" closes them and retries.
+  const TERMINAL_OPEN = "Close this chat's terminals (side panel) first";
+  const e = await setupP13(tr);
+  await setWindowSize(e, WINDOW_WIDE);
+  const c = await rpcCard(e.page, e.projectId, "echo terminal card");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitColumn(e.page, "echo terminal card", "review", PAST_WINDOW_MS + UI_MS);
+  await rpcMove(e.page, c.id, "done", 0);
+  await waitColumn(e.page, "echo terminal card", "done");
+  const detail = await detailOf(e, c.id);
+  const threadId = detail.card.threadId!;
+  const wtPath = detail.worktree!.path;
+  // A shell of the card's chat, in its worktree (a detached PTY lives for the TTL).
+  const opened = await rawRpc(e.page, "OpenTerminal", { projectId: e.projectId, threadId, cols: 80, rows: 24 });
+  expect(opened.ok, JSON.stringify(opened)).toBe(true);
+  const listed = async () => {
+    const r = await rawRpc(e.page, "ListTerminals", {});
+    return r.ok ? (r.value as { threadId?: string | null }[]).filter((t) => t.threadId === threadId).length : -1;
+  };
+  expect(await listed()).toBe(1);
+
+  const d = await openDrawer(e, "echo terminal card");
+  await d.getByTestId("drawer-remove-worktree").click();
+  await e.page.getByTestId("drawer-remove-dialog-confirm").click();
+  await expect(d.getByTestId("drawer-action-error")).toHaveText(TERMINAL_OPEN, { timeout: UI_MS });
+  expect(existsSync(wtPath)).toBe(true);
+  const close = d.getByTestId("drawer-close-terminals");
+  await expect(close).toHaveText("Close terminals");
+  await screenshot(e.page, "drawer-remove-terminal-open", "refused");
+  await close.click();
+  await expect(d.getByTestId("drawer-remove-note")).toHaveText("Worktree removed.", { timeout: UI_MS });
+  await expect.poll(listed, { timeout: UI_MS, ...POLL }).toBe(0);
+  expect(existsSync(wtPath)).toBe(false);
+  await expect(d.getByTestId("drawer-close-terminals")).toHaveCount(0);
+  await expect(d.getByTestId("drawer-action-error")).toHaveCount(0);
+  await screenshot(e.page, "drawer-remove-terminal-open", "removed");
+  evidence("drawer-remove-terminal-open", { copy: TERMINAL_OPEN, terminalsClosed: true, retried: true, removed: true });
+});
