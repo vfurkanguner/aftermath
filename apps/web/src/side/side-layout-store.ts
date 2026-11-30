@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { SIDEBAR_ID } from "./ids";
 
 /*
  * The side panels' layout: the left sidebar open or closed, the right column open or closed, its
@@ -97,8 +98,16 @@ const subscribe = (listener: () => void): (() => void) => {
 export const getSideLayout = (): SideLayout => snapshot;
 export const useSideLayout = (): SideLayout => useSyncExternalStore(subscribe, getSideLayout);
 
+/** The sidebar's toggle: where focus goes when the sidebar collapses around it. */
+const SIDEBAR_TOGGLE_SELECTOR = '[data-testid="toggle-sidebar"]';
+
 export const toggleLeft = (): void => {
   const leftOpen = !snapshot.leftOpen;
+  // Collapsing makes the sidebar inert: focus inside it would drop to the body, and the next ⌘T /
+  // ⌘W would go wherever the dock decides (final review M2). The toggle takes it instead.
+  if (!leftOpen && document.getElementById(SIDEBAR_ID)?.contains(document.activeElement) === true) {
+    document.querySelector<HTMLElement>(SIDEBAR_TOGGLE_SELECTOR)?.focus();
+  }
   writeStored(KEY_LEFT_OPEN, leftOpen ? STORED_TRUE : STORED_FALSE);
   set({ ...snapshot, leftOpen });
 };
