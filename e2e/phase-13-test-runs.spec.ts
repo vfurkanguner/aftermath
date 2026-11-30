@@ -398,7 +398,7 @@ test("test-run-settings-rows", async () => {
   for (const payload of refused) {
     const exit = await rawRpc(e.page, "SetTestSettings", { projectId: e.projectId, ...payload });
     expect(exit.ok, JSON.stringify(payload)).toBe(false);
-    expect(JSON.stringify(exit), JSON.stringify(payload)).toContain("test-settings");
+    expect(JSON.stringify(exit), JSON.stringify(payload)).toContain("CardInvalid");
   }
   expect(await read()).toMatchObject({ appStartCommand: "", appUrl: "", projectFolder: "", timeoutMin: 20 });
   const both = await rawRpc(e.page, "SetTestSettings", {
