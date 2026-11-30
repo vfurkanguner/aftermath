@@ -1152,7 +1152,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             tests.set(row.projectId, list);
             continue;
           }
-          if (row.column !== "in_progress") continue;
+          // An e2e set-up run waits in Test (its card never leaves it); every other agent run in
+          // In Progress. Both go through the agent queue (a set-up is no test: one-per-project
+          // does not apply).
+          if (row.column !== (run.kind === "setup" ? "test" : "in_progress")) continue;
           const list = queues.get(row.projectId) ?? [];
           list.push(run);
           queues.set(row.projectId, list);
