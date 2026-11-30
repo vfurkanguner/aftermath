@@ -1,6 +1,7 @@
-import { SquareTerminalIcon, type LucideIcon } from "lucide-react";
+import { SmartphoneIcon, SquareTerminalIcon, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import type { ActiveChat } from "@/dock/dock-store";
+import { DEVICE_KIND_TITLE, DeviceTab } from "./device/device-tab";
 import { SideTerminal } from "./side-terminal";
 import type { SideTab } from "./side-tabs-store";
 
@@ -9,7 +10,7 @@ import type { SideTab } from "./side-tabs-store";
  * registry the launcher lists: a future kind (Side chat, Changes, ...) is one more entry here.
  */
 
-export type SideKindId = "new" | "terminal";
+export type SideKindId = "new" | "terminal" | "device";
 
 export const NEW_TAB_TITLE = "New tab";
 export const WORKTREE_PENDING_NOTE = "Available after the first message";
@@ -32,6 +33,14 @@ export const SIDE_KINDS: readonly SideKind[] = [
     enabled: (chat) => !chat.worktreePending,
     disabledNote: WORKTREE_PENDING_NOTE,
     render: ({ chat, tab }) => <SideTerminal chat={chat} tab={tab} />,
+  },
+  {
+    id: "device",
+    title: DEVICE_KIND_TITLE,
+    icon: SmartphoneIcon,
+    // A simulator or emulator needs no checkout: any chat, a worktree draft too.
+    enabled: () => true,
+    render: ({ chat, tab }) => <DeviceTab chat={chat} tab={tab} />,
   },
 ];
 
