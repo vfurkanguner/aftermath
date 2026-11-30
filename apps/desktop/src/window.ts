@@ -2,7 +2,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { RPC_PATH } from "@aftermath/contracts";
 import { app, BrowserWindow, dialog, powerSaveBlocker, shell } from "electron";
-import { CONFIG_CHANNEL, PICK_FOLDER_CHANNEL, type RendererConfig } from "./ipc.js";
+import { CONFIG_CHANNEL, PICK_FOLDER_CHANNEL, type RendererConfig, WINDOW_SHOWN_CHANNEL } from "./ipc.js";
 import { diagnosticsEnabled, type ServerEndpoint } from "./server-process.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -160,6 +160,15 @@ export const openWindow = async (
   });
   win.webContents.on("will-navigate", (event) => guard(event, event.url));
   win.webContents.on("will-redirect", (event) => guard(event, event.url));
+  // The renderer learns when the window cannot be seen (a minimise or hide), so the Device tab
+  // stops its stream; a hidden E2E window counts as shown until one of these events fires.
+  const tellShown = (shown: boolean) => (): void => {
+    if (!win.isDestroyed()) win.webContents.send(WINDOW_SHOWN_CHANNEL, shown);
+  };
+  win.on("minimize", tellShown(false));
+  win.on("hide", tellShown(false));
+  win.on("restore", tellShown(true));
+  win.on("show", tellShown(true));
   if (failure !== undefined) {
     await showError(win, BOOT_FAILED_TITLE, failure);
     return win;

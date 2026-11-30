@@ -10,6 +10,12 @@ export interface RendererConfig {
   readonly diagnostics: boolean;
 }
 
+/**
+ * Main → renderer: whether the window can be seen (`false` on minimise and hide, `true` on
+ * restore and show). The Device tab closes its stream while it is `false`.
+ */
+export const WINDOW_SHOWN_CHANNEL = "aftermath:window-shown";
+
 /** Renderer → main request to choose a folder; resolves to its path, or `null` when cancelled. */
 export const PICK_FOLDER_CHANNEL = "aftermath:pick-folder";
 

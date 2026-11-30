@@ -5,6 +5,7 @@ import {
   PICK_FOLDER_CHANNEL,
   type RendererConfig,
   SET_GOOGLE_CLIENT_CHANNEL,
+  WINDOW_SHOWN_CHANNEL,
 } from "./ipc.js";
 
 // Asked over IPC, not argv: a renderer's argv is visible to every local account via `ps`.
@@ -34,4 +35,12 @@ contextBridge.exposeInMainWorld("aftermathShell", {
   setGoogleClient: (v: { clientId: string; clientSecret: string } | null): Promise<void> =>
     ipcRenderer.invoke(SET_GOOGLE_CLIENT_CHANNEL, v),
   googleClientConfigured: (): Promise<boolean> => ipcRenderer.invoke(GOOGLE_CLIENT_CONFIGURED_CHANNEL),
+  /** Calls `listener` with whether the window can be seen, on every minimise/hide/restore/show; returns its remover. */
+  onWindowShown: (listener: (shown: boolean) => void): (() => void) => {
+    const handler = (_event: unknown, shown: unknown): void => listener(shown === true);
+    ipcRenderer.on(WINDOW_SHOWN_CHANNEL, handler);
+    return () => {
+      ipcRenderer.removeListener(WINDOW_SHOWN_CHANNEL, handler);
+    };
+  },
 });
