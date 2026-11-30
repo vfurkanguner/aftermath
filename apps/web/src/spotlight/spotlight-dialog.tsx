@@ -230,7 +230,11 @@ function SpotlightBody({
         onValueChange={setInput}
         maxLength={SEARCH_QUERY_MAX_CHARS + 1}
         placeholder={SPOTLIGHT_PLACEHOLDER}
-        className="h-12 text-[15px] text-text placeholder:text-text-muted focus-visible:shadow-[inset_0_-2px_0_0_var(--ring)]"
+        // One surface: the input spans the dialog's width (the icon sits in its padding) and its
+        // bottom hairline is the only divider, brightening while the input holds focus.
+        wrapperClassName="relative h-12 border-b-0 px-0"
+        iconClassName="pointer-events-none absolute left-3 text-text-muted opacity-100"
+        className="h-12 rounded-none pr-3 pl-9 text-[15px] text-text shadow-[inset_0_-1px_0_0_var(--border)] placeholder:text-text-muted focus-visible:shadow-[inset_0_-1px_0_0_var(--ring)]"
       />
       <CommandList ref={listRef} className="max-h-[min(60vh,480px)] px-1.5 py-1.5">
         {emptyQuery && recent.length > 0 ? (
