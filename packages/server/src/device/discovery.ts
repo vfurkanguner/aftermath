@@ -19,7 +19,18 @@ import { processTable } from "../kanban/suite-pids.js";
  *   (a SIGKILLed emulator leaves its file behind; a reused pid started later).
  */
 
-const XCRUN = "/usr/bin/xcrun";
+const SYSTEM_XCRUN = "/usr/bin/xcrun";
+let xcrunPath = SYSTEM_XCRUN;
+/**
+ * The `xcrun` every simctl call runs. E2E only (`AFTERMATH_TEST_XCRUN`, dev profile): a wrapper
+ * that passes through to the real one, except that it can report a fixture simulator in a state
+ * the test holds (`Shutting Down`, `Booting`, `Shutdown`), so the transitional branches are
+ * driven, not raced.
+ */
+export const xcrun = (): string => xcrunPath;
+export const setXcrun = (path: string | undefined): void => {
+  xcrunPath = path ?? SYSTEM_XCRUN;
+};
 const SIMCTL_TIMEOUT_MS = 30_000;
 const MAX_BUFFER = 16 * 1024 * 1024;
 /** `ps lstart` has one-second resolution. */
@@ -86,7 +97,7 @@ interface SimctlDevice {
 }
 
 export const listIos = async (set: string | undefined): Promise<IosDevice[]> => {
-  const out = await run(XCRUN, simctlArgs(set, ["list", "-j", "devices"]));
+  const out = await run(xcrun(), simctlArgs(set, ["list", "-j", "devices"]));
   if (!out.ok) return [];
   let parsed: { devices?: Record<string, SimctlDevice[]> };
   try {

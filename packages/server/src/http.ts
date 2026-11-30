@@ -74,6 +74,10 @@ export interface StartServerOptions {
   readonly testDeviceSet?: string | undefined;
   /** E2E only: a stand-in iOS device helper. */
   readonly testDeviceHelper?: string | undefined;
+  /** E2E only: a pass-through xcrun wrapper (see `discovery.ts`). */
+  readonly testXcrun?: string | undefined;
+  /** E2E only: the device liveness check's forced `ps` failure file. */
+  readonly testPsFailFile?: string | undefined;
   /** Fixed port to bind; a random free one when absent. */
   readonly port?: number;
   /** The server config the account service reads (profile and the test switches). */
@@ -339,7 +343,13 @@ export const startServer = (
     // Devices (plan 2026-11-30-device-panel): after the database (chat titles), before the
     // listener; on close every helper, emulator and simulator it started is ended.
     const devices = yield* Layer.buildWithScope(
-      deviceServiceLayer({ dataDir: opts.dataDir, testDeviceSet: opts.testDeviceSet, testDeviceHelper: opts.testDeviceHelper }).pipe(
+      deviceServiceLayer({
+        dataDir: opts.dataDir,
+        testDeviceSet: opts.testDeviceSet,
+        testDeviceHelper: opts.testDeviceHelper,
+        testXcrun: opts.testXcrun,
+        testPsFailFile: opts.testPsFailFile,
+      }).pipe(
         Layer.provide(Layer.succeedContext(db)),
       ),
       scope,

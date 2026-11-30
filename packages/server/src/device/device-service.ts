@@ -24,8 +24,8 @@ import { SqlClient } from "effect/sql";
 import * as Threads from "../db/threads.js";
 import type { SuiteProc } from "../kanban/suite-pids.js";
 import { BootCancelled, bootAndroid, emulatorBinaryOf, type AndroidDeviceHandle, type AndroidStream } from "./android-session.js";
-import { devicePaths, iosState, listAvds, listIos, run, runningEmulators, simctlArgs, type DevicePaths } from "./discovery.js";
-import { guardShutdown, identify, openDevicePids, type DevicePidRecord, type EmulatorGuard, type Guard, within } from "./guard.js";
+import { devicePaths, iosState, listAvds, listIos, run, runningEmulators, setXcrun, simctlArgs, xcrun, type DevicePaths } from "./discovery.js";
+import { guardShutdown, identify, identifyChecked, openDevicePids, setPsFailFile, type DevicePidRecord, type EmulatorGuard, type Guard, within } from "./guard.js";
 import { helperPath, probeHelper, spawnHelper, type AvcConfig, type IosHelper, type ProbeResult } from "./ios-session.js";
 
 /*
@@ -67,10 +67,11 @@ const STREAM_BACKLOG_BYTES = 8 * 1024 * 1024;
 /** The Android stream's width when the socket names none (device pixels). */
 const DEFAULT_PANEL_WIDTH = 432;
 const LIVENESS_MS = 2_000;
+/** A screenshot stream that ended waits this long for its emulator's exit to show. */
+const STREAM_END_SETTLE_MS = 1_000;
 /** How long the server's stop waits for helpers to end on their stdin EOF; the rest are SIGKILLed. */
 const STOP_WAIT_MS = 1_000;
 const IOS_BUTTONS = new Set(["home", "lock", "siri"]);
-const XCRUN = "/usr/bin/xcrun";
 
 const log = (line: string): void => console.error(`[server] ${line}`);
 const keyOf = (cap: string): string => createHash("sha256").update(cap).digest("hex");
@@ -171,6 +172,14 @@ export interface DeviceManagerOptions {
   readonly helperOverride?: string | undefined;
 }
 
+/** E2E-only switches of the device service (all `undefined` when packaged). */
+export interface DeviceTestSwitches {
+  readonly testDeviceSet: string | undefined;
+  readonly testDeviceHelper: string | undefined;
+  readonly testXcrun: string | undefined;
+  readonly testPsFailFile: string | undefined;
+}
+
 export class DeviceManager {
   private readonly sessions = new Map<string, Session>();
   private readonly byDevice = new Map<string, string>();
@@ -184,6 +193,8 @@ export class DeviceManager {
   /** A definitive probe answer, kept for the server's life; anything else is asked again. */
   private probeAnswer: ProbeResult | null = null;
   private stopping = false;
+  /** A liveness tick is running (ticks never overlap). */
+  private checking = false;
   private readonly liveness: NodeJS.Timeout;
 
   constructor(private readonly opts: DeviceManagerOptions) {
@@ -295,6 +306,9 @@ export class DeviceManager {
       paused: false,
       android: null,
     };
+    // The stop snapshots the live helpers: one spawned after it would escape its kill.
+    if (this.stopping) throw new DeviceUnavailable({ reason: "server-stopping" });
+    if (signal.aborted) throw new DeviceUnavailable({ reason: "cancelled" });
     const helper = spawnHelper(binary, udid, simSet, {
       onConfig: (config) => {
         session.config = config;
@@ -343,6 +357,7 @@ export class DeviceManager {
     const { simSet } = this.opts.paths;
     let now = state;
     const settleBy = Date.now() + SETTLE_MS;
+    if (now === "shutting-down") log("device: waiting out a simulator that is shutting down before booting it");
     while (now === "shutting-down") {
       if (signal.aborted) throw new DeviceUnavailable({ reason: "cancelled" });
       if (Date.now() > settleBy) throw new DeviceUnavailable({ reason: "busy" });
@@ -354,7 +369,7 @@ export class DeviceManager {
       const key = deviceKey("ios", udid);
       let entry = this.started.get(key);
       if (entry === undefined) {
-        const guard = guardShutdown([XCRUN, ...simctlArgs(simSet, ["shutdown", udid])], process.env);
+        const guard = guardShutdown([xcrun(), ...simctlArgs(simSet, ["shutdown", udid])], process.env);
         entry = { kind: "ios", udid, guard };
         this.started.set(key, entry);
         if (guard.child.pid !== undefined) void this.recordProcess(guard.child.pid);
@@ -362,8 +377,14 @@ export class DeviceManager {
           if (guard.child.pid !== undefined) this.opts.record.remove(guard.child.pid);
         });
       }
-      const booted = await run(XCRUN, simctlArgs(simSet, ["boot", udid]), IOS_BOOT_MS, signal);
-      if (!booted.ok && !/current state: Booted/i.test(booted.stderr)) {
+      const booted = await run(xcrun(), simctlArgs(simSet, ["boot", udid]), IOS_BOOT_MS, signal);
+      if (!booted.ok && /current state: Booted/i.test(booted.stderr)) {
+        // Someone else booted it between our state read and our boot (the owner, say): it is
+        // not ours. Its guard goes without its job, so the device is never shut down at quit.
+        this.started.delete(key);
+        entry.guard.cancel();
+        log("device: a simulator was booted by someone else first; not adopting it");
+      } else if (!booted.ok) {
         if (signal.aborted) {
           // Abandoned: the device goes back to shut down (the guard's job), the guard with it.
           this.started.delete(key);
@@ -373,11 +394,13 @@ export class DeviceManager {
         await this.forgetIfShutDown(udid);
         throw new DeviceUnavailable({ reason: "boot-failed" });
       }
-    } else if (now !== "booting") {
+    } else if (now === "booting") {
+      log("device: waiting for a simulator boot Aftermath did not start (not adopting it)");
+    } else {
       throw new DeviceUnavailable({ reason: now === "missing" ? "not-found" : "busy" });
     }
     // Waits for the boot (ours or someone else's) to finish; never `-b`, which would boot it.
-    const ready = await run(XCRUN, simctlArgs(simSet, ["bootstatus", udid]), IOS_BOOT_MS, signal);
+    const ready = await run(xcrun(), simctlArgs(simSet, ["bootstatus", udid]), IOS_BOOT_MS, signal);
     if (ready.ok) return;
     if (signal.aborted) {
       const entry = this.started.get(deviceKey("ios", udid));
@@ -459,13 +482,35 @@ export class DeviceManager {
     };
   }
 
-  /** An emulator Aftermath started that is no longer the recorded process: its guard is released. */
+  /**
+   * An emulator Aftermath started that is positively no longer the recorded process (gone, or
+   * its pid now another process): its guard is released. A `ps` that gives no answer (timed out
+   * under load, could not spawn) proves nothing: `kill(pid, 0)` decides, and when even that cannot
+   * tell, the emulator counts as alive until the next tick. One tick at a time.
+   */
   private async checkEmulators(): Promise<void> {
-    for (const entry of [...this.started.values()]) {
-      if (entry.kind !== "android" || entry.pid === 0) continue;
-      const now = await identify(entry.pid);
-      const same = now !== null && (entry.proc === null || (now.startedAt === entry.proc.startedAt && now.pgid === entry.proc.pgid));
-      if (!same) entry.guard.release();
+    if (this.checking) return;
+    this.checking = true;
+    try {
+      for (const entry of [...this.started.values()]) {
+        if (entry.kind !== "android" || entry.pid === 0) continue;
+        if (this.emulatorGone(entry, await identifyChecked(entry.pid))) entry.guard.release();
+      }
+    } finally {
+      this.checking = false;
+    }
+  }
+
+  private emulatorGone(entry: Extract<Started, { kind: "android" }>, now: Awaited<ReturnType<typeof identifyChecked>>): boolean {
+    if (now.kind === "proc") {
+      return entry.proc !== null && (now.proc.startedAt !== entry.proc.startedAt || now.proc.pgid !== entry.proc.pgid);
+    }
+    if (now.kind === "gone") return true;
+    try {
+      process.kill(entry.pid, 0);
+      return false;
+    } catch (error) {
+      return (error as { code?: unknown }).code === "ESRCH";
     }
   }
 
@@ -559,11 +604,26 @@ export class DeviceManager {
           sub.sink.push(imageMessage(image, width, height, ts));
         },
         () => {
-          // The frame source broke (the emulator's gRPC restarted, say): this socket ends and the
-          // capability stays, so the client can reconnect.
-          if (session.subscriber !== sub || session.ended) return;
-          log("android screenshot stream ended; closing the socket");
-          this.detachCurrent(session, { type: "ended", reason: "stream-failed" }, DEVICE_STREAM_ENDED_CODE);
+          // The frame source broke. When the emulator itself died (its gRPC usually fails first),
+          // the session ends `device-gone`; otherwise (its gRPC restarted, say) only this socket
+          // ends `stream-failed` and the capability stays, so the client can reconnect.
+          setTimeout(() => {
+            if (session.subscriber !== sub || session.ended) return;
+            const entry = this.started.get(deviceKey("android", session.deviceId));
+            void (entry === undefined || entry.kind !== "android"
+              ? Promise.resolve(true)
+              : identifyChecked(entry.pid).then((now) => this.emulatorGone(entry, now))
+            ).then((gone) => {
+              if (session.subscriber !== sub || session.ended) return;
+              if (gone) {
+                if (entry !== undefined) entry.guard.release();
+                this.endSession(session, "device-gone");
+                return;
+              }
+              log("android screenshot stream ended; closing the socket");
+              this.detachCurrent(session, { type: "ended", reason: "stream-failed" }, DEVICE_STREAM_ENDED_CODE);
+            });
+          }, STREAM_END_SETTLE_MS);
         },
       );
     }
@@ -676,16 +736,14 @@ const titleLookup = (db: Context.Context<SqlClient.SqlClient>) => (chatKey: stri
     ),
   );
 
-export const deviceServiceLayer = (opts: {
-  readonly dataDir: string;
-  readonly testDeviceSet: string | undefined;
-  readonly testDeviceHelper: string | undefined;
-}) =>
+export const deviceServiceLayer = (opts: { readonly dataDir: string } & DeviceTestSwitches) =>
   Layer.effect(
     DeviceService,
     Effect.gen(function* () {
       const db = yield* Effect.context<SqlClient.SqlClient>();
       const record = yield* Effect.promise(() => openDevicePids(opts.dataDir));
+      setXcrun(opts.testXcrun);
+      setPsFailFile(opts.testPsFailFile);
       const manager = new DeviceManager({
         paths: devicePaths(process.env, opts.testDeviceSet),
         record,

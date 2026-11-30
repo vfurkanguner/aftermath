@@ -118,6 +118,10 @@ export interface ServerConfig {
    * packaged.
    */
   readonly testDeviceHelper: string | undefined;
+  /** E2E only (`AFTERMATH_TEST_XCRUN`): a pass-through xcrun wrapper that can hold a simulator's reported state. */
+  readonly testXcrun: string | undefined;
+  /** E2E only (`AFTERMATH_TEST_PS_FAIL_FILE`): while this file exists, the device liveness check's `ps` gives no answer. */
+  readonly testPsFailFile: string | undefined;
 }
 
 /** Per-launch values handed over by the entry point, never left in `process.env`. */
@@ -157,6 +161,8 @@ export const readConfig = (
       testSuiteTimeoutMs: undefined,
       testDeviceSet: undefined,
       testDeviceHelper: undefined,
+      testXcrun: undefined,
+      testPsFailFile: undefined,
     };
   }
   return {
@@ -174,6 +180,8 @@ export const readConfig = (
     testSuiteTimeoutMs: testPositiveMs(env, env.AFTERMATH_TEST_SUITE_TIMEOUT_MS),
     testDeviceSet: testAbsolutePath(env.AFTERMATH_TEST_DEVICE_SET),
     testDeviceHelper: testAbsolutePath(env.AFTERMATH_TEST_DEVICE_HELPER),
+    testXcrun: testAbsolutePath(env.AFTERMATH_TEST_XCRUN),
+    testPsFailFile: testAbsolutePath(env.AFTERMATH_TEST_PS_FAIL_FILE),
   };
 };
 

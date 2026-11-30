@@ -1,4 +1,5 @@
 import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { existsSync } from "node:fs";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { matches, processTable, signalProcs, type SuiteProc } from "../kanban/suite-pids.js";
@@ -68,6 +69,44 @@ export const identify = (pid: number): Promise<SuiteProc | null> =>
         const m = /^\s*(\d+)\s+(.+?)\s*$/.exec(String(stdout).trim());
         const startedAt = m === null ? Number.NaN : Date.parse(m[2] ?? "");
         resolve(m === null || !Number.isFinite(startedAt) ? null : { pid, pgid: Number(m[1]), startedAt });
+      },
+    );
+  });
+
+/** What `ps` says about a pid: the process, positively gone, or no answer (`ps` failed or timed out). */
+export type Identity =
+  | { readonly kind: "proc"; readonly proc: SuiteProc }
+  | { readonly kind: "gone" }
+  | { readonly kind: "unknown" };
+
+/**
+ * E2E only (`AFTERMATH_TEST_PS_FAIL_FILE`, dev profile): while this file exists, every
+ * `identifyChecked` answers `unknown`, as a `ps` that times out under load does.
+ */
+let psFailFile: string | undefined;
+export const setPsFailFile = (path: string | undefined): void => {
+  psFailFile = path;
+};
+
+/**
+ * Like `identify`, but tells "gone" (`ps -p` ran and printed nothing for the pid) from "no
+ * answer" (`ps` could not run, was killed by its timeout, or printed something unreadable).
+ */
+export const identifyChecked = (pid: number): Promise<Identity> =>
+  new Promise((resolve) => {
+    if (psFailFile !== undefined && existsSync(psFailFile)) return resolve({ kind: "unknown" });
+    execFile(
+      PS,
+      ["-o", "pgid=,lstart=", "-p", String(pid)],
+      { timeout: PS_TIMEOUT_MS, env: { ...process.env, LC_ALL: "C" } },
+      (error, stdout) => {
+        const text = String(stdout).trim();
+        const m = /^\s*(\d+)\s+(.+?)\s*$/.exec(text);
+        const startedAt = m === null ? Number.NaN : Date.parse(m[2] ?? "");
+        if (m !== null && Number.isFinite(startedAt)) return resolve({ kind: "proc", proc: { pid, pgid: Number(m[1]), startedAt } });
+        // `ps -p` exits 1 with no output when the pid does not exist; anything else is no answer.
+        const exitedOne = error !== null && (error as { code?: unknown }).code === 1 && !(error as { killed?: boolean }).killed;
+        resolve(exitedOne && text === "" ? { kind: "gone" } : { kind: "unknown" });
       },
     );
   });

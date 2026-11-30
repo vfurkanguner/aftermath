@@ -64,6 +64,8 @@ export const boot = (
       testAccountCli: config.testAccountCli,
       testDeviceSet: config.testDeviceSet,
       testDeviceHelper: config.testDeviceHelper,
+      testXcrun: config.testXcrun,
+      testPsFailFile: config.testPsFailFile,
       shellPort,
       ...(launch.port === undefined ? {} : { port: launch.port }),
     });
