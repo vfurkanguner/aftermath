@@ -72,7 +72,14 @@ import {
 } from "../git/worktree.js";
 import { requireProjectGitDir } from "../git/project-git-dir.js";
 import { loginPathReady } from "../login-path.js";
-import { defaultSuiteCommand, detectConfig, e2eMcpServer, readTestSettings, safeProjectFolder } from "./e2e-config.js";
+import {
+  defaultSuiteCommand,
+  detectConfig,
+  doctorCommand,
+  e2eMcpServer,
+  readTestSettings,
+  safeProjectFolder,
+} from "./e2e-config.js";
 import { openSuitePids } from "./suite-pids.js";
 import { continuePrompt, firstPrompt, setupPrompt, testFailurePrompt, testPrompt } from "./prompt.js";
 import { deleteKeptReports, runSuite, type SuiteOutcome } from "./test-run.js";
@@ -166,6 +173,8 @@ const SUITE_OUTPUT_DIR = ".aftermath/e2e";
 /** Without a data dir (never in the app): kept reports stay under the output dir. */
 const KEPT_FALLBACK_DIR = "kept";
 const MS_PER_MINUTE = 60_000;
+/** Ruling K-R13: the test-writing turn's sandbox policy is not known, so the suite does not run. */
+const SUITE_SANDBOX_UNKNOWN_COPY = "The test run's sandbox could not be set up.";
 
 /** A test run's e2e setup, found when its agent phase claimed the worktree. */
 export interface TestSetup {
@@ -1009,7 +1018,15 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           starts,
           Effect.gen(function* () {
             yield* Deferred.await(registered);
-            const outcome = yield* runSuite({
+            // Ruling K-R13: the suite runs under the test-writing turn's own sandbox policy (null:
+            // that turn ran unsandboxed). Unknown (never expected: the turn just ended on this
+            // thread) runs nothing: a sandboxed card must never get an unsandboxed suite.
+            const policy =
+              run.threadId === null || run.turnId === null ? undefined : chat.turnSandbox(run.threadId, run.turnId);
+            const outcome: SuiteOutcome =
+              policy === undefined
+                ? { kind: "error", message: SUITE_SANDBOX_UNKNOWN_COPY }
+                : yield* runSuite({
               cwd: setup.worktree,
               command: setup.command,
               outputRel: `${SUITE_OUTPUT_DIR}/${run.id}`,
@@ -1017,6 +1034,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 reportsRoot === null ? join(setup.worktree, SUITE_OUTPUT_DIR, KEPT_FALLBACK_DIR, run.id) : join(reportsRoot, run.id),
               timeoutMs: setup.timeoutMs,
               app: setup.app,
+              sandbox: policy === null ? null : { policy, doctorCommand: yield* doctorCommand(setup.worktree) },
             });
             yield* withProject(
               run.projectId,

@@ -354,6 +354,12 @@ export interface ChatServiceShape {
    */
   readonly setTurnTools: (provider: TurnToolsProvider) => void;
   /**
+   * Ruling K-R13: the Bash sandbox policy `turnId` (the thread's newest turn) ran under: null when
+   * it ran unsandboxed, undefined when that turn is not the thread's newest or never got that far.
+   * A test run's suite runs under its test-writing turn's policy, built and checked moments before.
+   */
+  readonly turnSandbox: (threadId: string, turnId: string) => SandboxPolicy | null | undefined;
+  /**
    * Internal: `sendMessage` for a card run (origin `board`). `turnMcpServers`: MCP servers for
    * this turn only (a test run's `e2e mcp`).
    */
@@ -420,6 +426,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const callsByAccount = new Map<string, number>();
     const turns = new Map<string, RunningTurn>();
     let turnToolsProvider: TurnToolsProvider | undefined;
+    /** Ruling K-R13: each thread's newest turn and the sandbox policy it ran under (one entry per thread). */
+    const turnSandboxes = new Map<string, { readonly turnId: string; readonly policy: SandboxPolicy | null }>();
     /** The turn's in-process tool servers as a `TurnContext` field (none: no field). */
     const turnToolsFor = (turn: Parameters<TurnToolsProvider>[0]): { turnToolServers?: ReadonlyArray<TurnToolServer> } => {
       let servers: ReadonlyArray<TurnToolServer> = [];
@@ -822,6 +830,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
             // the resumed session's previous turn stored; a fresh session has none.
             const usageBaseline =
               resumeSessionId === null ? null : yield* usage.baselineFor(threadId, resumeSessionId);
+            // Ruling K-R13 (read back by a test run's suite): the policy this turn runs under.
+            turnSandboxes.set(threadId, { turnId, policy: ready.sandbox });
             const ctx: TurnContext = {
               threadId,
               turnId,
@@ -1239,6 +1249,10 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       activity: Stream.fromPubSub(activityHub),
       setTurnTools: (provider) => {
         turnToolsProvider = provider;
+      },
+      turnSandbox: (threadId, turnId) => {
+        const entry = turnSandboxes.get(threadId);
+        return entry !== undefined && entry.turnId === turnId ? entry.policy : undefined;
       },
       interruptTurn,
       respondToApproval: (threadId, requestId, decision) =>

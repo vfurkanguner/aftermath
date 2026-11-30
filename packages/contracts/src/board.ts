@@ -80,6 +80,13 @@ export const AGENT_STARTS_PER_TURN_MAX = 3;
 /** Final review I1: an agent start past `AGENT_STARTS_PER_TURN_MAX` in one turn. */
 export const ASK_OWNER_TO_START_MORE_COPY = "Ask the owner to start more cards";
 /**
+ * Ruling K-R13: a card thread with its Bash sandbox on runs its suite (and the app it starts)
+ * inside that sandbox, where only WebKit's browser can run without turning a sandbox of its own
+ * off. A project whose e2e config uses another browser ends the run as `test-error` with this.
+ */
+export const SANDBOXED_TESTS_NEED_WEBKIT_COPY =
+  "Sandboxed test runs use WebKit; set the e2e browser to webkit (or turn the sandbox off for this card)";
+/**
  * Ruling K-R12 (until the owner decides K-R6): an agent on a sandboxed thread asks the owner before
  * a move or create into Test (e2e), since the suite runs agent-written tests outside the sandbox.
  * The approval card says "<agent> wants to run e2e tests outside its sandbox"; a denial is this.

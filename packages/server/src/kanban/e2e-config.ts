@@ -37,6 +37,8 @@ export const LOCAL_E2E_BIN = join("node_modules", ".bin", "e2e");
 /** The run subcommand (`e2e run --help`). */
 export const E2E_RUN_SUBCOMMAND = "run";
 export const E2E_MCP_SUBCOMMAND = "mcp";
+/** Ruling K-R13: `e2e doctor --json` names each web target's browser (doctor-1 schema). */
+export const E2E_DOCTOR_ARGS = ["doctor", "--json"] as const;
 
 /** Lockfile → the package manager's exec of a bin, in lookup order; npm (no lockfile) last. */
 const PACKAGE_MANAGERS: ReadonlyArray<{ readonly lockfiles: ReadonlyArray<string>; readonly exec: ReadonlyArray<string> }> = [
@@ -79,6 +81,10 @@ export const shellQuote = (word: string): string =>
 /** The default suite command in `dir` (a shell command line; Aftermath appends `--output`). */
 export const defaultSuiteCommand = (dir: string) =>
   Effect.map(e2eArgv(dir), (argv) => [...argv, E2E_RUN_SUBCOMMAND].map(shellQuote).join(" "));
+
+/** Ruling K-R13: the browser check before a sandboxed suite, as a shell command line in `dir`. */
+export const doctorCommand = (dir: string) =>
+  Effect.map(e2eArgv(dir), (argv) => [...argv, ...E2E_DOCTOR_ARGS].map(shellQuote).join(" "));
 
 /**
  * The turn MCP server of a test-writing turn: `e2e mcp` in the worktree, with telemetry off. The

@@ -1,7 +1,15 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { copyFile, lstat, mkdir, open, readFile, realpath, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { E2E_TELEMETRY_ENV, NonNegativeInt, TEST_FAILURES_KEPT_MAX, type TestFailure, type TestReport } from "@aftermath/contracts";
+import {
+  E2E_TELEMETRY_ENV,
+  NonNegativeInt,
+  SANDBOXED_TESTS_NEED_WEBKIT_COPY,
+  type SandboxPolicy,
+  TEST_FAILURES_KEPT_MAX,
+  type TestFailure,
+  type TestReport,
+} from "@aftermath/contracts";
 import { Effect, Option, Schema } from "effect";
 import {
   forgetProcs,
@@ -84,6 +92,12 @@ export interface SuiteSpec {
   readonly timeoutMs: number;
   /** The owner's "App start command" and "App URL", when the e2e config does not start the app. */
   readonly app: { readonly command: string; readonly url: string } | null;
+  /**
+   * Ruling K-R13: the card thread's Bash sandbox, when on. The app, the suite and the browser
+   * check before them then run under `sandbox-exec` with `seatbeltProfile(policy)`; null: as the
+   * owner's own shell would (the thread's sandbox is off).
+   */
+  readonly sandbox: { readonly policy: SandboxPolicy; readonly doctorCommand: string } | null;
 }
 
 export type SuiteOutcome =
@@ -200,10 +214,59 @@ class ProcessTree {
   }
 }
 
+// ---------------------------------------------------------------- sandbox (ruling K-R13)
+
+/** An SBPL string literal. */
+const sbplString = (path: string): string => `"${path.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+/** Writes every process needs whatever the policy: `/dev/null`, terminals, descriptors. */
+const DEVICE_WRITE_DIR = "/dev";
+
+/**
+ * The seatbelt profile of a sandboxed card thread's suite: everything as the owner's shell may,
+ * but file writes only inside the policy's `allowWrite`, and never inside its `denyWrite` (the
+ * later rule wins in SBPL, so the denials come last). The same write policy the thread's agent
+ * runs under; ports, the network and the browser's launch stay open (Fix round 1's experiments).
+ */
+export const seatbeltProfile = (policy: SandboxPolicy): string => {
+  const subpaths = (paths: ReadonlyArray<string>) => paths.map((p) => `(subpath ${sbplString(p)})`).join(" ");
+  return [
+    "(version 1)",
+    "(allow default)",
+    "(deny file-write*)",
+    `(allow file-write* ${subpaths([...policy.allowWrite, DEVICE_WRITE_DIR])})`,
+    ...(policy.denyWrite.length === 0 ? [] : [`(deny file-write* ${subpaths(policy.denyWrite)})`]),
+  ].join("\n");
+};
+
+/** The browser check before a sandboxed suite gives up after this. */
+const DOCTOR_TIMEOUT_MS = 60_000;
+/** The most of `e2e doctor --json`'s output read. */
+const DOCTOR_OUTPUT_MAX_BYTES = 256 * 1024;
+/** The only browser that runs inside a seatbelt sandbox without turning its own sandbox off. */
+const SANDBOX_BROWSER = "webkit";
+export const DOCTOR_FAILED_COPY = "The e2e setup could not be checked inside the sandbox.";
+
+/**
+ * The browsers of the project's web targets, from `e2e doctor --json` (e2e 0.25.0: one `browser`
+ * check per web target, whose message starts with the browser's name, e.g. "webkit is installed").
+ * Null when the output is not a doctor report.
+ */
+export const doctorBrowsers = (stdout: string): ReadonlyArray<string> | null => {
+  try {
+    const doc = JSON.parse(stdout) as { schemaVersion?: unknown; checks?: unknown };
+    if (typeof doc.schemaVersion !== "string" || !doc.schemaVersion.startsWith("doctor-") || !Array.isArray(doc.checks)) return null;
+    return doc.checks
+      .filter((c): c is { id: string; message?: unknown } => typeof c === "object" && c !== null && (c as { id?: unknown }).id === "browser")
+      .map((c) => (typeof c.message === "string" ? (c.message.trim().split(/\s+/)[0] ?? "").toLowerCase() : ""));
+  } catch {
+    return null;
+  }
+};
+
 /**
  * The one place a suite or app child starts: `/bin/sh -c '<command> "$@"' sh …args` in `cwd`, in
- * its own process group. `sandboxProfile` is the seam for ruling K-R6 (pending): when given, the
- * shell would run under `sandbox-exec -p <profile>`. Nothing passes one yet.
+ * its own process group. With `sandboxProfile` (ruling K-R13: a card thread whose Bash sandbox is
+ * on), the shell runs under `sandbox-exec -p <profile>`, and so does everything it starts.
  */
 export const spawnGroup = (
   command: string,
@@ -454,6 +517,8 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
     const deadline = Date.now() + spec.timeoutMs;
     const timer = setTimeout(() => settle({ kind: "error", message: timedOutCopy(spec.timeoutMs) }), spec.timeoutMs);
     const env = childEnv(spec.app === null ? {} : { APP_URL: spec.app.url });
+    const sandboxProfile = spec.sandbox === null ? undefined : seatbeltProfile(spec.sandbox.policy);
+    const spawnOpts = { cwd: spec.cwd, env, ...(sandboxProfile === undefined ? {} : { sandboxProfile }) };
     let appExited = false;
 
     /** The outcome of a suite that exited with `code`, read (and kept) while the trees still stand. */
@@ -474,7 +539,7 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
 
     const startSuite = () => {
       if (settled) return;
-      const child = spawnGroup(spec.command, ["--output", spec.outputRel], { cwd: spec.cwd, env });
+      const child = spawnGroup(spec.command, ["--output", spec.outputRel], spawnOpts);
       trees.push(new ProcessTree(child));
       const tail = tailOf(child);
       child.on("error", () => settle({ kind: "error", message: COMMAND_FAILED_COPY }));
@@ -483,16 +548,44 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
       });
     };
 
-    if (spec.app === null) {
-      startSuite();
-    } else {
+    /**
+     * Ruling K-R13: before a sandboxed run, `e2e doctor --json` (inside the same sandbox: it loads
+     * the project's config, which is agent-written code) names the browsers of its web targets.
+     * Any but WebKit ends the run with the copy; a doctor that says nothing readable ends it too.
+     */
+    const checkBrowsers = (next: () => void) => {
+      if (spec.sandbox === null) return next();
+      const doctor = spawnGroup(spec.sandbox.doctorCommand, [], spawnOpts);
+      trees.push(new ProcessTree(doctor));
+      let out = "";
+      doctor.stdout?.on("data", (chunk: Buffer) => {
+        if (out.length < DOCTOR_OUTPUT_MAX_BYTES) out += chunk.toString("utf8");
+      });
+      doctor.stderr?.resume();
+      const timer = setTimeout(() => settle({ kind: "error", message: DOCTOR_FAILED_COPY }), DOCTOR_TIMEOUT_MS);
+      doctor.on("error", () => {
+        clearTimeout(timer);
+        settle({ kind: "error", message: DOCTOR_FAILED_COPY });
+      });
+      doctor.on("close", () => {
+        clearTimeout(timer);
+        if (settled) return;
+        const browsers = doctorBrowsers(out);
+        if (browsers === null) return settle({ kind: "error", message: DOCTOR_FAILED_COPY });
+        if (browsers.some((b) => b !== SANDBOX_BROWSER)) return settle({ kind: "error", message: SANDBOXED_TESTS_NEED_WEBKIT_COPY });
+        next();
+      });
+    };
+
+    const startApp = () => {
+      if (spec.app === null) return startSuite();
       const app = spec.app;
       void (async () => {
         // Review I2: a URL that answers before our app starts is someone else's server; testing it
         // would judge the wrong code.
         if (await answers(app.url)) return settle({ kind: "error", message: APP_URL_BUSY_COPY });
         if (settled) return;
-        const appChild = spawnGroup(app.command, [], { cwd: spec.cwd, env });
+        const appChild = spawnGroup(app.command, [], spawnOpts);
         trees.push(new ProcessTree(appChild));
         appChild.stdout?.resume();
         appChild.stderr?.resume();
@@ -510,7 +603,8 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
           await sleep(APP_POLL_MS);
         }
       })();
-    }
+    };
+    checkBrowsers(startApp);
 
     // An interrupted run (a move out of Test, Stop, the app quitting): every tree is killed, and
     // the fiber ends only once they are gone.
