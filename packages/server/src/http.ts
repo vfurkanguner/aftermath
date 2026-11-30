@@ -80,6 +80,8 @@ export interface StartServerOptions {
   readonly testXcrun?: string | undefined;
   /** E2E only: the device liveness check's forced `ps` failure file. */
   readonly testPsFailFile?: string | undefined;
+  /** E2E only: while this file exists, the device service has no adb. */
+  readonly testNoAdbFile?: string | undefined;
   /** Fixed port to bind; a random free one when absent. */
   readonly port?: number;
   /** The server config the account service reads (profile and the test switches). */
@@ -351,6 +353,7 @@ export const startServer = (
         testDeviceHelper: opts.testDeviceHelper,
         testXcrun: opts.testXcrun,
         testPsFailFile: opts.testPsFailFile,
+        testNoAdbFile: opts.testNoAdbFile,
         // E2E only: the device-call audit, never in the packaged profile (see device/audit.ts).
         testDeviceAudit: deviceAuditPath(opts.profile, process.env),
       }).pipe(

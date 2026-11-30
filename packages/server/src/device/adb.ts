@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { connect as tcpConnect, createServer, type Socket } from "node:net";
 import { audit } from "./audit.js";
 import { guardProcess, type EmulatorGuard } from "./guard.js";
@@ -8,10 +10,19 @@ import { guardProcess, type EmulatorGuard } from "./guard.js";
  *
  * Aftermath runs its OWN adb server, never the owner's: `adb -P <free loopback port> nodaemon
  * server` under a guard (`guard.ts`, the emulator's guard script), so it ends with the server even
- * after a SIGKILL. It runs with `ADB_EMU=0`, so it does not scan for emulators: it knows only the
- * ones it is told to `connect` to (`127.0.0.1:<the emulator's adb port>`), never the owner's.
- * Measured on adb 36.0.0 with emulator 36.2.11: the owner's server on 5037 keeps its own
- * connections, and an emulator launched with the server's `HOME` authorizes its key.
+ * after a SIGKILL. It knows only the emulators it is told to `connect` to (`127.0.0.1:<the
+ * emulator's adb port>`), never the owner's devices (review I3). Its env is minimal (`HOME` for its
+ * key, `PATH`, `TMPDIR`, the `ANDROID_*` homes) plus three switches, each measured on adb 36.0.0
+ * with `ADB_TRACE=all` (the trace's "initializing libusb" and "mdns discovery enabled" lines go away):
+ * - `ADB_EMU=0`: no scan of the local emulator ports;
+ * - `ADB_USB=0`: no USB at all (libusb is never initialised), so a phone on the Mac stays the
+ *   owner's server's;
+ * - `ADB_MDNS=0`: no mDNS discovery, so no wireless-debugging auto-connect (`ADB_MDNS_AUTO_CONNECT`
+ *   is emptied as well).
+ * The E2E observes the result, not the switches: the server's `host:devices-l` lists only fixture
+ * serials, and its live environment (`ps -E`) carries them. Measured on emulator 36.2.11: the
+ * owner's server on 5037 keeps its own connections, and an emulator launched with the server's
+ * `HOME` authorizes its key.
  *
  * The server is spoken to over its socket protocol (`<hex4 length><request>`, then `OKAY` /
  * `FAIL<hex4><message>`), never through the `adb` client: a client finding no server would start
@@ -19,8 +30,28 @@ import { guardProcess, type EmulatorGuard } from "./guard.js";
  */
 
 const LOOPBACK = "127.0.0.1";
-/** `ADB_EMU=0`: the adb server does not scan for local emulators. */
-const ADB_EMU_OFF = "0";
+/** The switches that keep the server to the emulators it is told about (see the header). */
+const SCOPE_ENV: Readonly<Record<string, string>> = { ADB_EMU: "0", ADB_USB: "0", ADB_MDNS: "0", ADB_MDNS_AUTO_CONNECT: "" };
+/** What the server takes from the server's own env: its key's home and what a process needs. */
+const PASSED_ENV = ["HOME", "PATH", "TMPDIR", "USER", "LOGNAME", "ANDROID_USER_HOME", "ANDROID_SDK_HOME", "ANDROID_EMULATOR_HOME", "ADB_VENDOR_KEYS"] as const;
+const LSOF = "/usr/sbin/lsof";
+const LSOF_MS = 5_000;
+
+/** The adb server's env: the passed names only, plus `SCOPE_ENV`. */
+export const adbServerEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+  const out: NodeJS.ProcessEnv = {};
+  for (const name of PASSED_ENV) if (env[name] !== undefined) out[name] = env[name];
+  return { ...out, ...SCOPE_ENV };
+};
+
+/** The pid listening on loopback `port`, or null (review M6: whose server answered). */
+const listenerPid = (port: number): Promise<number | null> =>
+  new Promise((resolve) => {
+    execFile(LSOF, ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"], { timeout: LSOF_MS }, (_error, stdout) => {
+      const pid = Number(String(stdout).trim().split("\n")[0]);
+      resolve(Number.isInteger(pid) && pid > 0 ? pid : null);
+    });
+  });
 const SERVER_READY_MS = 10_000;
 const READY_POLL_MS = 100;
 /** A fresh connection's device may be offline or unauthorized for a moment. */
@@ -134,6 +165,8 @@ export interface AdbOptions {
   /** Each process started (the guard, the adb server), for the pid record. */
   readonly onProcess: (pid: number) => void;
   readonly onExit: (pid: number) => void;
+  /** E2E only (`AFTERMATH_TEST_NO_ADB_FILE`): while this file exists, adb counts as not installed. */
+  readonly testNoAdbFile?: string | undefined;
 }
 
 interface Running {
@@ -151,6 +184,7 @@ export class AdbBridge {
   constructor(private readonly opts: AdbOptions) {}
 
   get available(): boolean {
+    if (this.opts.testNoAdbFile !== undefined && existsSync(this.opts.testNoAdbFile)) return false;
     return this.opts.binary !== null;
   }
 
@@ -192,9 +226,7 @@ export class AdbBridge {
     const start = async (): Promise<number> => {
       const port = await freePort();
       if (this.stopped) throw new AdbError("adb: the device service is stopping");
-      // `ADB_EMU=0`: no emulator scan; only the devices this bridge connects to.
-      audit("adb-env", [`ADB_EMU=${ADB_EMU_OFF}`, String(port)]);
-      const guard = guardProcess([binary, "-P", String(port), "nodaemon", "server"], { ...this.opts.env, ADB_EMU: ADB_EMU_OFF }, "adb-spawn");
+      const guard = guardProcess([binary, "-P", String(port), "nodaemon", "server"], adbServerEnv(this.opts.env), "adb-spawn");
       holder.guard = guard;
       const guardPid = guard.child.pid;
       if (guardPid !== undefined) this.opts.onProcess(guardPid);
@@ -206,10 +238,13 @@ export class AdbBridge {
         });
       });
       const until = Date.now() + SERVER_READY_MS;
+      const adbPid = await guard.emulatorPid;
       for (;;) {
         try {
           const s = await request(port, "host:version");
           await readReply(s, SERVER_READY_MS);
+          // Review M6: the port was free a moment ago, not reserved; the answer must come from ours.
+          if (adbPid === null || (await listenerPid(port)) !== adbPid) throw new AdbError("adb: the port is not our server's");
           return port;
         } catch {
           if (exited(guard) || this.stopped || Date.now() > until) {

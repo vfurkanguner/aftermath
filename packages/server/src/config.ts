@@ -124,6 +124,8 @@ export interface ServerConfig {
   readonly testXcrun: string | undefined;
   /** E2E only (`AFTERMATH_TEST_PS_FAIL_FILE`): while this file exists, the device liveness check's `ps` gives no answer. */
   readonly testPsFailFile: string | undefined;
+  /** E2E only (`AFTERMATH_TEST_NO_ADB_FILE`): while this file exists, the device service has no adb. */
+  readonly testNoAdbFile: string | undefined;
 }
 
 /** Per-launch values handed over by the entry point, never left in `process.env`. */
@@ -165,6 +167,7 @@ export const readConfig = (
       testDeviceHelper: undefined,
       testXcrun: undefined,
       testPsFailFile: undefined,
+      testNoAdbFile: undefined,
     };
   }
   return {
@@ -184,6 +187,7 @@ export const readConfig = (
     testDeviceHelper: testAbsolutePath(env.AFTERMATH_TEST_DEVICE_HELPER),
     testXcrun: testAbsolutePath(env.AFTERMATH_TEST_XCRUN),
     testPsFailFile: testAbsolutePath(env.AFTERMATH_TEST_PS_FAIL_FILE),
+    testNoAdbFile: testAbsolutePath(env.AFTERMATH_TEST_NO_ADB_FILE),
   };
 };
 

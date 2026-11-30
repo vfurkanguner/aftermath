@@ -209,6 +209,8 @@ export interface DeviceManagerOptions {
   readonly helperOverride?: string | undefined;
   /** Where boot markers are written (`<dataDir>/device-boots`, created by the layer). */
   readonly markerDir: string;
+  /** E2E only: while this file exists, adb counts as not installed. */
+  readonly testNoAdbFile?: string | undefined;
 }
 
 /** E2E-only switches of the device service (all `undefined` when packaged). */
@@ -217,6 +219,7 @@ export interface DeviceTestSwitches {
   readonly testDeviceHelper: string | undefined;
   readonly testXcrun: string | undefined;
   readonly testPsFailFile: string | undefined;
+  readonly testNoAdbFile: string | undefined;
 }
 
 export class DeviceManager {
@@ -251,6 +254,7 @@ export class DeviceManager {
       env: process.env,
       onProcess: (pid) => void this.recordProcess(pid),
       onExit: (pid) => this.opts.record.remove(pid),
+      testNoAdbFile: opts.testNoAdbFile,
     });
     // An emulator Aftermath started that died on its own: its guard is released, its session ends.
     this.liveness = setInterval(() => void this.checkEmulators(), LIVENESS_MS);
@@ -626,8 +630,7 @@ export class DeviceManager {
   /**
    * The device `chatKey`'s tools act on: the one last opened (or taken over) in this chat, while
    * the chat still owns it. Never another device: one taken by another chat is `taken` (with that
-   * chat's title), one that is gone is `ended`. Only closing a tab hands the tools to the chat's
-   * newest other open device (`endSession`).
+   * chat's title), one closed or gone is `ended`, even while the chat has another device open.
    */
   async toolTarget(chatKey: string): Promise<ToolTarget | NoToolTarget> {
     const last = this.lastDeviceOf.get(chatKey);
@@ -707,16 +710,9 @@ export class DeviceManager {
 
   private endSession(session: Session, reason: "closed" | "device-gone" | "server-stopping"): void {
     session.ended = true;
+    // Review I5: a closed tab is never handed over to the chat's other open device; its tools say
+    // it is closed until the chat opens (or takes over) a device again.
     const key = deviceKey(session.platform, session.deviceId);
-    if (reason === "closed" && this.lastDeviceOf.get(session.chatKey) === key) {
-      // The owner closed this tab: the chat's tools move to its newest other open device, if any.
-      let next: Session | undefined;
-      for (const other of this.sessions.values()) {
-        if (other === session || other.ended || other.chatKey !== session.chatKey) continue;
-        if (next === undefined || other.grantedSeq > next.grantedSeq) next = other;
-      }
-      if (next !== undefined) this.lastDeviceOf.set(session.chatKey, deviceKey(next.platform, next.deviceId));
-    }
     if (session.capKey !== null) this.caps.delete(session.capKey);
     session.capKey = null;
     this.detachCurrent(session, { type: "ended", reason }, DEVICE_STREAM_ENDED_CODE);
@@ -919,6 +915,7 @@ export const deviceServiceLayer = (opts: { readonly dataDir: string; readonly te
         titleOf: titleLookup(db),
         helperOverride: opts.testDeviceHelper,
         markerDir,
+        testNoAdbFile: opts.testNoAdbFile,
       });
       yield* Effect.addFinalizer(() => Effect.promise(() => manager.stop()));
       return manager;

@@ -45,10 +45,6 @@ const SWIPE_STEP_MS = 16;
 const KEY_TEXT_MAX = 1024;
 const TYPE_TEXT_MAX = 4096;
 const SHELL_MS = 20_000;
-/** How long device_type waits for a focused field to show up in the UI tree. */
-const FOCUS_WAIT_MS = 5_000;
-const FOCUS_POLL_MS = 500;
-const TYPE_REPAIR_ROUNDS = 2;
 const UI_DUMP_MS = 20_000;
 const UI_DUMP_ATTEMPTS = 4;
 const UI_DUMP_RETRY_MS = 1_000;
@@ -71,7 +67,6 @@ export const DEVICE_TOOL_COPY = {
   off: "The owner turned off Let Claude use the device: the device tools do nothing now.",
   iosTree: "device_ui_tree works on Android only. On iOS, use device_screenshot.",
   failed: "The device did not answer. Try again.",
-  noField: "No text field has focus on the device. Tap the field first (device_tap), then type.",
 } as const;
 
 const log = (line: string): void => console.error(`[server] ${line}`);
@@ -110,14 +105,21 @@ const toolSpace = (t: ToolTarget) => {
 };
 
 /**
- * A point of the (turned) screenshot as a share of the portrait screen. Measured on the Android
- * emulator: `landscape-left` shows the portrait top on the picture's left and its left edge at
- * the bottom; touches always take portrait pixels.
+ * The one rotation mapper (review M3). Screenshots are the natural (portrait) screen turned some
+ * quarter turns counter-clockwise; touches always take the natural frame.
+ * - Android, measured on the emulator: `landscape-left` shows the portrait top along the picture's
+ *   left edge, so its picture is turned `TURNS[o]` counter-clockwise.
+ * - iOS: the framebuffer never turns; the tool turns it clockwise by `TURNS[o]` to show the UI
+ *   upright (Task 3's `TURN_OF`), which is `4 - TURNS[o]` counter-clockwise.
  */
-/** Quarter turns counter-clockwise of each orientation (Android's `Surface.ROTATION_*` order). */
 const TURNS: Record<string, number> = { portrait: 0, "landscape-left": 1, "portrait-upside-down": 2, "landscape-right": 3 };
+const QUARTER_DEGREES = 90;
+const pictureTurns = (platform: "ios" | "android", orientation: string): number => {
+  const turns = TURNS[orientation] ?? 0;
+  return platform === "ios" ? (4 - turns) % 4 : turns;
+};
 
-/** A point of a frame turned `k` quarter turns from the natural `w × h` one, in natural coordinates. */
+/** A point of a frame turned `k` quarter turns (counter-clockwise) from the natural `w × h` one, in natural coordinates. */
 const toNatural = (k: number, x: number, y: number, w: number, h: number): { x: number; y: number } => {
   switch (((k % 4) + 4) % 4) {
     case 1:
@@ -141,37 +143,6 @@ const fromNatural = (k: number, x: number, y: number, w: number, h: number): { x
       return { x: h - y, y: x };
     default:
       return { x, y };
-  }
-};
-
-/** iOS: the clockwise quarter turns that show the portrait framebuffer upright (Task 3's `TURN_OF`). */
-const IOS_TURNS: Record<string, number> = { portrait: 0, "landscape-left": 1, "portrait-upside-down": 2, "landscape-right": 3 };
-const QUARTER_DEGREES = 90;
-
-/** iOS: a share of the upright (turned) screenshot → a share of the portrait framebuffer. */
-const iosPortraitShare = (orientation: string, u: number, v: number): { x: number; y: number } => {
-  switch (IOS_TURNS[orientation] ?? 0) {
-    case 1:
-      return { x: v, y: 1 - u };
-    case 2:
-      return { x: 1 - u, y: 1 - v };
-    case 3:
-      return { x: 1 - v, y: u };
-    default:
-      return { x: u, y: v };
-  }
-};
-
-const toPortraitShare = (orientation: string, u: number, v: number): { x: number; y: number } => {
-  switch (orientation) {
-    case "landscape-left":
-      return { x: 1 - v, y: u };
-    case "landscape-right":
-      return { x: v, y: 1 - u };
-    case "portrait-upside-down":
-      return { x: 1 - u, y: 1 - v };
-    default:
-      return { x: u, y: v };
   }
 };
 
@@ -201,6 +172,8 @@ const str = (input: Readonly<Record<string, unknown>>, name: string): string => 
   if (typeof raw !== "string" || raw === "") throw new Refused(`${name} is required.`);
   return raw;
 };
+
+const typed = (text: string): string => `Typed ${text.length} character${text.length === 1 ? "" : "s"}`;
 
 const whyNot = (t: NoToolTarget): string =>
   t.kind === "none" ? DEVICE_TOOL_COPY.none : t.kind === "taken" ? DEVICE_TOOL_COPY.taken(t.title) : DEVICE_TOOL_COPY.ended;
@@ -235,22 +208,23 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
     if (!devices.ownedBy(t.sessionId, chatKey)) throw new Refused(DEVICE_TOOL_COPY.ended);
   };
 
-  const send = async (t: ToolTarget, event: DeviceInputEvent): Promise<void> => {
-    stillOwned(t);
+  /** Sends one event, unchecked (a gesture checks ownership once, before it starts). */
+  const push = async (t: ToolTarget, event: DeviceInputEvent): Promise<void> => {
     if (t.android !== null) {
       await t.android.apply(event);
       return;
     }
     await devices.input(t.sessionId, event);
   };
+  const send = async (t: ToolTarget, event: DeviceInputEvent): Promise<void> => {
+    stillOwned(t);
+    await push(t, event);
+  };
 
   /** Tool space → input units (portrait), clamped to the screen. */
   const toInput = (t: ToolTarget, x: number, y: number): { x: number; y: number } => {
     const space = toolSpace(t);
-    const share =
-      t.platform === "ios"
-        ? iosPortraitShare(t.orientation, x / space.width, y / space.height)
-        : toPortraitShare(t.orientation, x / space.width, y / space.height);
+    const share = toNatural(pictureTurns(t.platform, t.orientation), x / space.width, y / space.height, 1, 1);
     const clamp = (v: number, max: number) => Math.max(0, Math.min(max, v));
     return { x: clamp(share.x * t.screen.width, t.screen.width - 1), y: clamp(share.y * t.screen.height, t.screen.height - 1) };
   };
@@ -279,7 +253,7 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
         // The simulator's framebuffer never turns (a turned UI is drawn sideways into it): it is
         // turned clockwise by the orientation's quarter turns to show the UI upright, as the
         // Device tab draws it (Task 3, measured by device-input-mapping).
-        const turns = IOS_TURNS[t.orientation] ?? 0;
+        const turns = TURNS[t.orientation] ?? 0;
         if (raw !== null && turns !== 0 && raw.width < raw.height) {
           await execFileOk(SIPS, ["-r", String(turns * QUARTER_DEGREES), file], SIPS_MS);
           raw = pngSize(await readFile(file));
@@ -308,9 +282,15 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
     const y = num(input, "y")!;
     checkPoint(t, x, y);
     const p = toInput(t, x, y);
-    await send(t, { type: "touch", phase: "down", x: p.x, y: p.y });
-    await sleep(TAP_HOLD_MS);
-    await send(t, { type: "touch", phase: "up", x: p.x, y: p.y });
+    // Review M2: ownership is checked once; a gesture that started always lifts its finger, even
+    // if another chat takes the device over meanwhile.
+    stillOwned(t);
+    await push(t, { type: "touch", phase: "down", x: p.x, y: p.y });
+    try {
+      await sleep(TAP_HOLD_MS);
+    } finally {
+      await push(t, { type: "touch", phase: "up", x: p.x, y: p.y });
+    }
     return ok(`Tapped (${x}, ${y}).`);
   };
 
@@ -326,12 +306,18 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
     const steps = Math.max(2, Math.round(duration / SWIPE_STEP_MS));
     const a = toInput(t, fromX, fromY);
     const b = toInput(t, toX, toY);
-    await send(t, { type: "touch", phase: "down", x: a.x, y: a.y });
-    for (let i = 1; i <= steps; i += 1) {
-      await sleep(duration / steps);
-      await send(t, { type: "touch", phase: "move", x: a.x + ((b.x - a.x) * i) / steps, y: a.y + ((b.y - a.y) * i) / steps });
+    stillOwned(t);
+    await push(t, { type: "touch", phase: "down", x: a.x, y: a.y });
+    let last = a;
+    try {
+      for (let i = 1; i <= steps; i += 1) {
+        await sleep(duration / steps);
+        last = { x: a.x + ((b.x - a.x) * i) / steps, y: a.y + ((b.y - a.y) * i) / steps };
+        await push(t, { type: "touch", phase: "move", x: last.x, y: last.y });
+      }
+    } finally {
+      await push(t, { type: "touch", phase: "up", x: last.x, y: last.y });
     }
-    await send(t, { type: "touch", phase: "up", x: b.x, y: b.y });
     return ok(`Swiped from (${fromX}, ${fromY}) to (${toX}, ${toY}).`);
   };
 
@@ -347,64 +333,60 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
         await t.android.typeText(part);
       } else await send(t, { type: "key", text: part });
     }
-    return ok(`Typed ${text.length} character${text.length === 1 ? "" : "s"} into the focused field.`);
+    return ok(`${typed(text)}; ${t.android === null ? "an iOS field" : "the field"} cannot be read back to check them.`);
   };
 
-  /** One uiautomator dump (retried while no window is found). */
-  const dump = async (android: AndroidHandle): Promise<string> => {
-    for (let attempt = 0; attempt < UI_DUMP_ATTEMPTS; attempt += 1) {
+  /** One uiautomator dump (retried while no window is found); refused when none comes. */
+  const dump = async (android: AndroidHandle, attempts = UI_DUMP_ATTEMPTS): Promise<string> => {
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
       const xml = (await android.shell("uiautomator dump /dev/tty", UI_DUMP_MS)).toString("utf8");
       if (xml.includes("<hierarchy")) return xml;
-      await sleep(UI_DUMP_RETRY_MS);
+      if (attempt < attempts - 1) await sleep(UI_DUMP_RETRY_MS);
     }
     throw new Refused("uiautomator found no window on the screen. Try again in a moment.");
   };
+  /** The focused field after typing, or null when uiautomator cannot tell (a screen that never idles). */
+  const readBack = async (android: AndroidHandle): Promise<FocusedField | null> => {
+    const xml = await dump(android, 1).catch(() => null);
+    return xml === null ? null : focusedField(xml);
+  };
 
   /**
-   * Android typing that is checked, not hoped for: the focused field is found first (none: a
-   * refusal saying to tap one), the text goes in, and the field is read back. A field that took
-   * only the tail of the text (an app still settling its field drops the first keys: measured on
-   * Settings' search, "allpaper" for "wallpaper") gets the lost head typed in front of what
-   * arrived (cursor moved left over it), and is read back again. Anything else is an error naming
-   * what the field shows. A password field cannot be read back and is not checked.
+   * Android typing, checked where it can be (review I4, M1): the text goes in, then ONE uiautomator
+   * dump reads the focused field back.
+   * - No focused field uiautomator can see (custom views, WebViews, games, a screen that never
+   *   idles): the text was typed and the result says it could not be checked.
+   * - The field ends with the text: done.
+   * - The field holds exactly a tail of the text, or nothing: an app still settling its field
+   *   dropped the first keys (measured on Settings' search: "allpaper"). The field then holds only
+   *   what arrived (it was empty, a placeholder, or a selection the typing replaced), so the cursor
+   *   at its end is moved to its start (never past it), the lost head is typed there, and the field
+   *   is read back once more.
+   * - Anything else is an error naming what the field shows; nothing is typed again.
+   * A password field cannot be read back and is not checked.
    */
   const typeVerified = async (t: ToolTarget, android: AndroidHandle, text: string): Promise<TurnToolResult> => {
-    let before: FocusedField | null = null;
-    const focusBy = Date.now() + FOCUS_WAIT_MS;
-    for (;;) {
-      before = focusedField(await dump(android));
-      if (before !== null || Date.now() > focusBy) break;
-      await sleep(FOCUS_POLL_MS);
-    }
-    if (before === null) throw new Refused(DEVICE_TOOL_COPY.noField);
     stillOwned(t);
     await android.typeText(text);
-    if (before.password) return ok(`Typed ${text.length} characters into the focused password field (not read back).`);
-    // What was in the field may have been a placeholder that typing replaces (uiautomator reports
-    // an empty field's hint as its text, with no hint attribute on API 33: run 7 read "Search
-    // settings"), so the text may sit after it or alone.
-    const bases = before.text === "" ? [""] : [before.text, ""];
-    let repaired = 0;
-    for (let round = 0; ; round += 1) {
-      const now = focusedField(await dump(android));
-      const shown = now?.text ?? "";
-      if (bases.some((b) => shown === b + text)) {
-        if (repaired > 0) log(`device_type: the field dropped ${repaired} leading character(s); typed them again`);
-        return ok(`Typed ${text.length} character${text.length === 1 ? "" : "s"}; the field now shows "${shown}".`);
-      }
-      const expected = bases[0] + text;
-      const base = bases.find((b) => shown.startsWith(b) && text.endsWith(shown.slice(b.length)));
-      const got = base === undefined ? null : shown.slice(base.length);
-      if (round >= TYPE_REPAIR_ROUNDS || got === null || got.length >= text.length || !text.endsWith(got)) {
-        throw new Refused(`After typing, the focused field shows "${shown}", not "${expected}".`);
-      }
-      const missing = text.slice(0, text.length - got.length);
-      repaired += missing.length;
-      stillOwned(t);
-      if (got.length > 0) await android.shell(`input keyevent ${Array(got.length).fill("KEYCODE_DPAD_LEFT").join(" ")}`, SHELL_MS);
-      await android.typeText(missing);
-      if (got.length > 0) await android.shell("input keyevent KEYCODE_MOVE_END", SHELL_MS);
+    let field = await readBack(android);
+    if (field === null) return ok(`${typed(text)}; no text field could be read back to check them.`);
+    if (field.password) return ok(`${typed(text)} into a password field (not read back).`);
+    if (field.text.endsWith(text)) return ok(`${typed(text)}; the field now shows "${field.text}".`);
+    const got = field.text;
+    if (got.length >= text.length || !text.endsWith(got)) {
+      throw new Refused(`After typing, the focused field shows "${got}"; it should end with "${text}".`);
     }
+    const missing = text.slice(0, text.length - got.length);
+    stillOwned(t);
+    if (got.length > 0) await android.shell(`input keyevent ${Array(got.length).fill("KEYCODE_DPAD_LEFT").join(" ")}`, SHELL_MS);
+    await android.typeText(missing);
+    if (got.length > 0) await android.shell("input keyevent KEYCODE_MOVE_END", SHELL_MS);
+    field = await readBack(android);
+    if (field !== null && field.text === text) {
+      log(`device_type: the field dropped ${missing.length} leading character(s); typed them again`);
+      return ok(`${typed(text)}; the field now shows "${field.text}".`);
+    }
+    throw new Refused(`After typing, the focused field shows "${field?.text ?? "(unreadable)"}", not "${text}".`);
   };
 
   const press = async (input: Readonly<Record<string, unknown>>): Promise<TurnToolResult> => {
@@ -463,15 +445,8 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
     const t = await target();
     if (t.android === null) throw new Refused(DEVICE_TOOL_COPY.iosTree);
     stillOwned(t);
-    let xml = "";
-    for (let attempt = 0; attempt < UI_DUMP_ATTEMPTS; attempt += 1) {
-      xml = (await t.android.shell("uiautomator dump /dev/tty", UI_DUMP_MS)).toString("utf8");
-      if (xml.includes("<hierarchy")) break;
-      // Right after a boot or a screen change uiautomator may find no window yet.
-      await sleep(UI_DUMP_RETRY_MS);
-    }
-    if (!xml.includes("<hierarchy")) throw new Refused("uiautomator found no window on the screen. Try again in a moment.");
-    return ok(uiTreeText(xml, { width: t.screen.width, height: t.screen.height }, TURNS[t.orientation] ?? 0, toolSpace(t)));
+    const xml = await dump(t.android);
+    return ok(uiTreeText(xml, { width: t.screen.width, height: t.screen.height }, pictureTurns(t.platform, t.orientation), toolSpace(t)));
   };
 
   /** A handler that never fails: a refusal is its text; anything else is logged by tool name only. */

@@ -90,9 +90,29 @@ const SCREENSHOT_DEADLINE_MS = 15_000;
 /** How long a fresh boot may take to reach `sys.boot_completed` after gRPC says booted. */
 const ANDROID_READY_MS = 180_000;
 const ANDROID_READY_POLL_MS = 1_000;
+/** What a shell command prints instead of running while Android has not finished starting. */
+const NOT_READY = "__AFTERMATH_ANDROID_NOT_READY__";
 
 /** `input text` takes `%s` for a space; the rest is quoted for the device's shell. */
 const inputTextArg = (text: string): string => shellQuote(text.replace(/ /g, "%s"));
+/** What `input text` types as given: printable ASCII (it has no path for other characters). */
+const INPUT_TEXT_OK = /^[\x20-\x7e]*$/;
+/**
+ * `input text` reads `%s` as a space, so a literal `%s` is cut between its two characters into
+ * separate calls; each piece is then typed as given (review M1).
+ */
+export const inputTextPieces = (line: string): string[] => {
+  const pieces: string[] = [];
+  let start = 0;
+  for (let i = 0; i < line.length - 1; i += 1) {
+    if (line[i] === "%" && line[i + 1] === "s") {
+      pieces.push(line.slice(start, i + 1));
+      start = i + 1;
+    }
+  }
+  pieces.push(line.slice(start));
+  return pieces.filter((p) => p !== "");
+};
 
 /** A device action that cannot run on this device; the message says why. */
 export class DeviceActionUnsupported extends Error {}
@@ -169,9 +189,8 @@ export interface AndroidDeviceHandle {
   /** The same, in order with `input`, resolved once sent; rejects `DeviceActionUnsupported` or with the failure. */
   readonly apply: (event: DeviceInputEvent) => Promise<void>;
   /**
-   * Claude's typing: a whole string through adb `input text` when adb is there (measured: the
-   * emulator's gRPC text key event dropped the first character into a field that had just taken
-   * focus), else as `apply` sends a key event.
+   * Claude's typing: plain ASCII through adb `input text` when adb is there (one call per line,
+   * so the device has it before the read-back), else the gRPC text key event (needs a keyboard).
    */
   readonly typeText: (text: string) => Promise<void>;
   /** One PNG of the screen at exactly `width × height` pixels (the emulator scales). */
@@ -298,29 +317,19 @@ const connect = async (
       ? Promise.reject(new DeviceActionUnsupported("adb is not available (Android SDK platform-tools)"))
       : adb.exec(avd.avd, adbPort, command, timeoutMs);
   /**
-   * The emulator's gRPC says `booted` before Android has finished starting its services (seen:
-   * a launch through the package manager refused right after a cold boot). Every shell command
-   * waits once for `sys.boot_completed`, bounded; a device that never gets there is an error.
+   * The emulator's gRPC says `booted` before Android has finished starting its services (seen: a
+   * launch through the package manager refused right after a cold boot). Every shell command asks
+   * `sys.boot_completed` in the same call, so a reboot or a runtime restart mid-session is seen too
+   * (review M7); while it is not set the command waits, bounded, and is run once it is.
    */
-  let ready: Promise<void> | null = null;
-  const androidReady = (): Promise<void> => {
-    ready ??= (async () => {
-      const until = Date.now() + ANDROID_READY_MS;
-      for (;;) {
-        const done = (await rawShell("getprop sys.boot_completed", ADB_INPUT_MS)).toString("utf8").trim() === "1";
-        if (done) return;
-        if (Date.now() > until) throw new Error("Android did not finish starting");
-        await sleep(ANDROID_READY_POLL_MS);
-      }
-    })().catch((error: unknown) => {
-      ready = null;
-      throw error;
-    });
-    return ready;
-  };
   const shell = async (command: string, timeoutMs: number): Promise<Buffer> => {
-    await androidReady();
-    return rawShell(command, timeoutMs);
+    const until = Date.now() + ANDROID_READY_MS;
+    for (;;) {
+      const out = await rawShell(`if [ "$(getprop sys.boot_completed)" = 1 ]; then ${command}; else echo ${NOT_READY}; fi`, timeoutMs);
+      if (out.toString("latin1").trim() !== NOT_READY) return out;
+      if (Date.now() > until) throw new Error("Android did not finish starting");
+      await sleep(ANDROID_READY_POLL_MS);
+    }
   };
   const viaAdb = (): boolean => adb.available && adbPort !== undefined;
 
@@ -342,14 +351,24 @@ const connect = async (
   };
 
   /** Text as `input text`, a line break as Enter, in order with the other inputs. */
-  const adbText = (text: string): Promise<void> =>
-    enqueue(async () => {
+  const adbText = (text: string): Promise<void> => {
+    // Refused before anything is typed, so nothing is ever typed twice.
+    if (!INPUT_TEXT_OK.test(text.replace(/\n/g, ""))) {
+      return Promise.reject(new DeviceActionUnsupported("Only plain ASCII text can be typed on this emulator through adb (no keyboard input for other characters)."));
+    }
+    return enqueue(async () => {
       for (const [i, line] of text.split("\n").entries()) {
         if (i > 0) await shell(`input keyevent ${KEYCODE_ENTER}`, ADB_INPUT_MS);
-        if (line !== "") await shell(`input text ${inputTextArg(line)}`, ADB_INPUT_MS);
+        for (const piece of inputTextPieces(line)) await shell(`input text ${inputTextArg(piece)}`, ADB_INPUT_MS);
       }
     });
-  const typeText = (text: string): Promise<void> => (viaAdb() ? adbText(text) : apply({ type: "key", text }));
+  };
+  /**
+   * Claude's typing: plain ASCII through adb `input text` when adb is there; anything else (and
+   * every text without adb) as the emulator's gRPC text key event, which needs a keyboard.
+   */
+  const typeText = (text: string): Promise<void> =>
+    viaAdb() && (INPUT_TEXT_OK.test(text.replace(/\n/g, "")) || !avd.keyboard) ? adbText(text) : apply({ type: "key", text });
 
   const apply = (event: DeviceInputEvent): Promise<void> => {
     switch (event.type) {

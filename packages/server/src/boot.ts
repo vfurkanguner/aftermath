@@ -106,6 +106,7 @@ export const boot = (
       testDeviceHelper: config.testDeviceHelper,
       testXcrun: config.testXcrun,
       testPsFailFile: config.testPsFailFile,
+      testNoAdbFile: config.testNoAdbFile,
       shellPort,
       ...(launch.port === undefined ? {} : { port: launch.port }),
     }).pipe(
