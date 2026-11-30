@@ -51,7 +51,7 @@ function Segmented<T extends string>({
       data-value={value}
       role="group"
       aria-label={label}
-      className="flex shrink-0 rounded-lg border border-border bg-surface p-0.5 text-xs"
+      className="flex shrink-0 rounded-lg border border-border bg-surface p-0.5 text-xs tabular-nums"
     >
       {options.map((o) => (
         <button
