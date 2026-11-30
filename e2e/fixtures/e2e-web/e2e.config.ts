@@ -5,7 +5,7 @@ import { web } from "@e2e-dev/web";
 
 /*
  * Phase 13's fixture suite: locator assertions only, never a model. The runner starts the page
- * with Vite (`app.command`). `FIXTURE_APP_PORT` pins the port (a test that checks the port is
+ * with Vite (`app.command`), unless `APP_URL` is set (Aftermath started the app itself). `FIXTURE_APP_PORT` pins the port (a test that checks the port is
  * free afterwards); otherwise the runner picks one (`{port}`), so parallel tests never clash.
  *
  * `FIXTURE_PROBE_DIR` (tests only): every process that loads this config (`e2e run`, its
@@ -28,18 +28,23 @@ if (probeDir !== undefined && probeDir !== "") {
 
 const fixedPort = process.env.FIXTURE_APP_PORT;
 const port = fixedPort !== undefined && fixedPort !== "" ? fixedPort : "0";
+/** Aftermath's App URL (its "App start command" started the app): the runner starts nothing. */
+const appUrl = process.env.APP_URL;
 
 export default {
   targets: [
     {
       engine: web(),
-      app: {
-        url: `http://127.0.0.1:${port}`,
-        command: {
-          executable: "node",
-          args: ["node_modules/vite/bin/vite.js", "--port", port === "0" ? "{port}" : port, "--strictPort", "--host", "127.0.0.1"],
-        },
-      },
+      app:
+        appUrl !== undefined && appUrl !== ""
+          ? { url: appUrl }
+          : {
+              url: `http://127.0.0.1:${port}`,
+              command: {
+                executable: "node",
+                args: ["node_modules/vite/bin/vite.js", "--port", port === "0" ? "{port}" : port, "--strictPort", "--host", "127.0.0.1"],
+              },
+            },
     },
   ],
   tests: ["tests/**/*.e2e.ts"],

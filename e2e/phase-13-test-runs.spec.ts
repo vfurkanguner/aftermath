@@ -17,7 +17,9 @@
 // Each test runs the app on a fresh scratch home and data dir, the window hidden. Evidence holds
 // ids, states, counts, pids and env flags only.
 import { expect, test } from "@playwright/test";
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { card, cardDetail, diag, dragCard, rpcCard, rpcMove, startToast } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
@@ -27,6 +29,11 @@ import {
   COPY_SET_UP_E2E,
   COPY_TESTS_FAILED,
   COPY_WAITING_TEST,
+  COPY_APP_URL_BUSY,
+  makeE2eRepo,
+  relaunchP13,
+  SUITE_PIDS_FILE,
+  TEST_REPORTS_DIR,
   disposeP13,
   freePort,
   listenerPids,
@@ -58,6 +65,8 @@ const SUITE_TIMEOUT_MS = 30_000;
 /** After a kill, every process of the suite is gone within this. */
 const KILL_MS = 10_000;
 const POLL = { intervals: [250] };
+/** After the crash: long enough for anything that would die by itself (a closed pipe) to do so. */
+const CRASH_SETTLE_MS = 2_000;
 
 type Detail = Awaited<ReturnType<typeof cardDetail>> & {
   testReport: TestReportView | null;
@@ -267,12 +276,28 @@ test("test-run-one-per-project", async () => {
   expect((await detailOf(e, second.id)).card.waitingFor).toBe("test-run");
   expect(await runsOf(e, second.id)).toEqual(["test:queued"]);
   await screenshot(e.page, "test-run-one-per-project", "second-waits");
+  // Review M6: a test that waits past its window is cancelled when its card leaves Test, never runs.
+  await rpcMove(e.page, second.id, "review", 0);
+  await waitColumn(e.page, "e2e-pass second", "review");
+  expect(await runsOf(e, second.id)).toEqual(["test:cancelled"]);
+  expect((await detailOf(e, second.id)).card.waitingFor).toBeNull();
+  await sleep(PAST_WINDOW_MS);
+  expect(await runsOf(e, second.id), "a cancelled waiting test never runs").toEqual(["test:cancelled"]);
+  // Back into Test: it waits again.
+  await rpcMove(e.page, second.id, "test", 0);
+  await sleep(PAST_WINDOW_MS);
+  expect((await detailOf(e, second.id)).card.waitingFor).toBe("test-run");
   // The holder leaves Test: the second one runs now, and passes.
   await rpcMove(e.page, holder.id, "review", 0, true);
   await waitColumn(e.page, "e2e-pass second", "done", TEST_RUN_MS);
-  expect(await runsOf(e, second.id)).toEqual(["test:completed"]);
+  expect(await runsOf(e, second.id)).toEqual(["test:completed", "test:cancelled"]);
   expect(await runsOf(e, holder.id)).toEqual(["test:stopped"]);
-  evidence("test-run-one-per-project", { secondWaited: true, waitingFor: "test-run", secondAfter: "test:completed" });
+  evidence("test-run-one-per-project", {
+    secondWaited: true,
+    waitingFor: "test-run",
+    movedOutWhileWaiting: "test:cancelled",
+    secondAfter: "test:completed",
+  });
 });
 
 test("test-run-telemetry-off", async () => {
@@ -313,15 +338,31 @@ test("test-run-mcp-only-this-turn", async () => {
   await waitColumn(e.page, "echo-options mcp check", "done", TEST_RUN_MS);
   const threadId = (await detailOf(e, c.id)).card.threadId!;
   const testTurn = storedEvents(e.dataDir, threadId).find((ev) => ev.type === "user-message")!.turnId;
-  const during = echoedOptions(e.dataDir, threadId, testTurn) as { mcp: { names: string[] } | null };
-  expect(during.mcp?.names).toContain("e2e");
+  const during = echoedOptions(e.dataDir, threadId, testTurn) as { mcp: { names: string[]; digest: string } | null };
+  expect(during.mcp?.names).toEqual(["e2e"]);
+  // Review M7: what the real adapter handed `query()` is exactly Aftermath's server, telemetry
+  // env included (the default account shares no servers): its canonical digest matches.
+  const wt = (await detailOf(e, c.id)).worktree!.path;
+  const expected = {
+    e2e: {
+      type: "stdio",
+      command: join(wt, "node_modules", ".bin", "e2e"),
+      args: ["mcp", "--config", join(wt, "e2e.config.ts")],
+      env: { E2E_TELEMETRY_DISABLED: "1" },
+    },
+  };
+  expect(during.mcp?.digest).toBe(createHash("sha256").update(canonicalJson(expected)).digest("hex"));
   // The next ordinary turn on the same thread has no e2e server.
   const next = await sendRpc(e.page, threadId, "echo-options again");
   const end = await waitTurnEnd(e.dataDir, threadId, next);
   expect(end.type).toBe("turn-completed");
   const after = echoedOptions(e.dataDir, threadId, next) as { mcp: { names: string[] } | null };
   expect(after.mcp?.names ?? []).not.toContain("e2e");
-  evidence("test-run-mcp-only-this-turn", { testTurn: during.mcp?.names ?? [], nextTurn: after.mcp?.names ?? [] });
+  evidence("test-run-mcp-only-this-turn", {
+    testTurn: during.mcp?.names ?? [],
+    testTurnDigestMatchesTelemetryOffConfig: true,
+    nextTurn: after.mcp?.names ?? [],
+  });
 });
 
 test("test-run-settings-rows", async () => {
@@ -343,5 +384,187 @@ test("test-run-settings-rows", async () => {
   await expect.poll(async () => (await read()).timeoutMin, { timeout: UI_MS }).toBe(20);
   expect((await read()).e2eCommand).toBe("pnpm exec e2e run --tag smoke");
   await screenshot(e.page, "test-run-settings-rows", "settings");
-  evidence("test-run-settings-rows", { detected: before.detected, timeoutMin: 20 });
+  // Review M8: checked together. One app field without the other, a non-http URL, a folder that
+  // leaves the worktree and an out-of-range timeout are all refused; nothing is written.
+  const refused: Record<string, unknown>[] = [
+    { appStartCommand: "pnpm dev" },
+    { appUrl: "http://127.0.0.1:3000" },
+    { appStartCommand: "pnpm dev", appUrl: "ftp://127.0.0.1" },
+    { appStartCommand: "pnpm dev", appUrl: "not a url" },
+    { projectFolder: "../elsewhere" },
+    { projectFolder: "/abs" },
+    { timeoutMin: 0 },
+  ];
+  for (const payload of refused) {
+    const exit = await rawRpc(e.page, "SetTestSettings", { projectId: e.projectId, ...payload });
+    expect(exit.ok, JSON.stringify(payload)).toBe(false);
+    expect(JSON.stringify(exit), JSON.stringify(payload)).toContain("test-settings");
+  }
+  expect(await read()).toMatchObject({ appStartCommand: "", appUrl: "", projectFolder: "", timeoutMin: 20 });
+  const both = await rawRpc(e.page, "SetTestSettings", {
+    projectId: e.projectId,
+    appStartCommand: "pnpm dev",
+    appUrl: "http://127.0.0.1:3000",
+  });
+  expect(both.ok).toBe(true);
+  evidence("test-run-settings-rows", { detected: before.detected, timeoutMin: 20, refused: refused.length, bothAccepted: true });
+});
+
+/** The scripted agent's echo digest: canonical JSON, keys sorted recursively (`sdk-frames.ts`). */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (typeof value === "object" && value !== null) {
+    const obj = value as Record<string, unknown>;
+    return `{${Object.keys(obj)
+      .filter((k) => obj[k] !== undefined)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
+const setTestSettings = async (e: P13Env, payload: Record<string, unknown>): Promise<void> => {
+  const exit = await rawRpc(e.page, "SetTestSettings", { projectId: e.projectId, ...payload });
+  expect(exit.ok, `SetTestSettings ${JSON.stringify(exit)}`).toBe(true);
+};
+
+/** The Vite app of the fixture as an "App start command" on `port`. */
+const appCommand = (port: number) => `node node_modules/vite/bin/vite.js --port ${port} --strictPort --host 127.0.0.1`;
+
+const isInside = (dir: string, path: string): boolean => {
+  const real = realpathSync(dir);
+  return realpathSync(path).startsWith(`${real}/`);
+};
+
+test("test-run-server-killed-mid-suite", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  // Review I1: the app Aftermath starts (App start command) never exits by itself, and the hang
+  // test keeps e2e alive: after a hard kill of the app, only the next boot's sweep ends them.
+  const port = await freePort();
+  const probeDir = makeProbeDir(tr);
+  let e = await setupP13E2e(tr, { FIXTURE_PROBE_DIR: probeDir });
+  await setWindowSize(e, WINDOW_WIDE);
+  await setTestSettings(e, { appStartCommand: appCommand(port), appUrl: `http://127.0.0.1:${port}` });
+  const c = await rpcCard(e.page, e.projectId, "e2e-hang crash");
+  await rpcMove(e.page, c.id, "test", 0);
+  const running = await suiteRunning(port, probeDir);
+  // The record holds the suite's processes (pids, groups, start times only).
+  await expect
+    .poll(() => (JSON.parse(readFileSync(join(e.dataDir, SUITE_PIDS_FILE), "utf8")) as { procs: unknown[] }).procs.length, {
+      timeout: UI_MS,
+      ...POLL,
+    })
+    .toBeGreaterThanOrEqual(3);
+  // The whole app dies at once (the server with it): no JS runs anywhere.
+  const mainPid = e.launched.app.process().pid!;
+  process.kill(mainPid, "SIGKILL");
+  tr.apps = tr.apps.filter((a) => a !== e.launched);
+  await expect.poll(() => alive(mainPid), { timeout: KILL_MS, ...POLL }).toBe(false);
+  await sleep(CRASH_SETTLE_MS);
+  const survivors = [...running.e2e, ...running.server].filter(alive);
+  const portHeld = await listening(port);
+  // Without the floor these would live on: the app server still holds its port.
+  expect(portHeld, "the app server outlived the crash (the sweep has work to do)").toBe(true);
+  // Relaunch on the same data dir: the boot sweep ends them.
+  e = await relaunchP13(tr, e);
+  const pids = [...running.e2e, ...running.server];
+  await allGone(port, pids);
+  await expect(card(e.page, "e2e-hang crash")).toHaveAttribute("data-badge", "interrupted", { timeout: UI_MS });
+  await screenshot(e.page, "test-run-server-killed-mid-suite", "after-relaunch");
+  evidence("test-run-server-killed-mid-suite", {
+    recorded: true,
+    survivorsAfterCrash: survivors.length,
+    portHeldAfterCrash: portHeld,
+    afterRelaunch: { alive: pids.filter(alive).length, portFree: !(await listening(port)) },
+  });
+});
+
+test("test-run-app-url-busy", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  // Review I2: something already serves the App URL (the owner's own dev server, say).
+  const port = await freePort();
+  const squatter: Server = createServer((_req, res) => res.end("someone else"));
+  await new Promise<void>((ok) => squatter.listen(port, "127.0.0.1", ok));
+  const e = await setupP13E2e(tr);
+  await setWindowSize(e, WINDOW_WIDE);
+  await setTestSettings(e, { appStartCommand: appCommand(port), appUrl: `http://127.0.0.1:${port}` });
+  const c = await rpcCard(e.page, e.projectId, "echo busy url");
+  await rpcMove(e.page, c.id, "test", 0);
+  await expect(card(e.page, "echo busy url")).toHaveAttribute("data-badge", "test-error", { timeout: TEST_RUN_MS });
+  const d = await detailOf(e, c.id);
+  expect(d.card.column).toBe("test");
+  expect(d.lastError).toBe(COPY_APP_URL_BUSY);
+  expect(d.testReport).toBeNull();
+  await screenshot(e.page, "test-run-app-url-busy", "test-error");
+  // The squatter goes: "Run tests again" starts our app, the suite passes against it, and the
+  // app is stopped afterwards.
+  await new Promise<void>((ok) => squatter.close(() => ok()));
+  await card(e.page, "echo busy url").getByTestId("card-run-tests").click();
+  await waitColumn(e.page, "echo busy url", "done", TEST_RUN_MS);
+  expect((await detailOf(e, c.id)).testReport).toMatchObject({ passed: 1, failed: 0 });
+  await expect.poll(() => listening(port), { timeout: KILL_MS, ...POLL }).toBe(false);
+  evidence("test-run-app-url-busy", { busy: "test-error", lastError: COPY_APP_URL_BUSY, afterFree: "done", appStoppedAfter: true });
+});
+
+test("test-run-report-kept-safely", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  // Review I4b, M1, M2: a report written by code the agent controls.
+  const e = await setupP13E2e(tr);
+  await setWindowSize(e, WINDOW_WIDE);
+  await setTestSettings(e, { e2eCommand: "node tools/fake-report.mjs" });
+  const c = await rpcCard(e.page, e.projectId, "echo hostile report");
+  await rpcMove(e.page, c.id, "test", 0);
+  await waitColumn(e.page, "echo hostile report", "in_progress", TEST_RUN_MS);
+  const d = await detailOf(e, c.id);
+  const runId = d.runs[0]!.id;
+  const kept = join(e.dataDir, TEST_REPORTS_DIR, runId);
+  const report = d.testReport!;
+  // M2: the summary said 0 failed; the listed failures win.
+  expect(report.failed).toBe(62);
+  // M1: capped, the rest counted.
+  expect(report.failures).toHaveLength(50);
+  expect(report.failuresOmitted).toBe(12);
+  const byName = (n: string) => report.failures.find((f) => f.name.endsWith(n))!;
+  // I4b: `../..` and a symlink out of results are refused; the real screenshot is kept in the data dir.
+  expect(byName("climbs out").screenshot).toBeUndefined();
+  expect(byName("linked shot").screenshot).toBeUndefined();
+  const shot = byName("kept shot").screenshot!;
+  expect(isInside(kept, shot)).toBe(true);
+  expect(isInside(kept, report.reportPath!)).toBe(true);
+  for (const f of report.failures) if (f.screenshot !== undefined) expect(isInside(kept, f.screenshot)).toBe(true);
+  // The worktree's copy is gone once the report is kept.
+  expect(existsSync(join(d.worktree!.path, ".aftermath", "e2e", runId))).toBe(false);
+  // Deleting the card deletes its kept reports.
+  await rpcMove(e.page, c.id, "backlog", 0);
+  expect((await rawRpc(e.page, "DeleteCard", { cardId: c.id })).ok).toBe(true);
+  await expect.poll(() => existsSync(kept), { timeout: UI_MS }).toBe(false);
+  evidence("test-run-report-kept-safely", {
+    failed: report.failed,
+    listed: report.failures.length,
+    omitted: report.failuresOmitted,
+    traversalRefused: true,
+    symlinkRefused: true,
+    keptInsideDataDir: true,
+    worktreeCopyRemoved: true,
+    deletedWithCard: true,
+    keptFiles: readdirSync(join(e.dataDir, TEST_REPORTS_DIR)).length,
+  });
+});
+
+test("test-run-project-folder", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  // Review M5: the e2e project is a package of a monorepo.
+  const e = await setupP13(tr, e2eLaunchEnv(), () => makeE2eRepo({ folder: "apps/web" }));
+  await setWindowSize(e, WINDOW_WIDE);
+  const before = (await rawRpc(e.page, "GetTestSettings", { projectId: e.projectId })).value as { detected: string | null };
+  expect(before.detected).toBeNull();
+  await setTestSettings(e, { projectFolder: "apps/web" });
+  const after = (await rawRpc(e.page, "GetTestSettings", { projectId: e.projectId })).value as { detected: string | null };
+  expect(after.detected).toBe("e2e.config.ts");
+  const c = await rpcCard(e.page, e.projectId, "echo monorepo");
+  await rpcMove(e.page, c.id, "test", 0);
+  await waitColumn(e.page, "echo monorepo", "done", TEST_RUN_MS);
+  expect((await detailOf(e, c.id)).testReport).toMatchObject({ passed: 1, failed: 0 });
+  evidence("test-run-project-folder", { folder: "apps/web", detectedBefore: null, detectedAfter: "e2e.config.ts", outcome: "done" });
 });

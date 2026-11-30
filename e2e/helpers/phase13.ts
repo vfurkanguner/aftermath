@@ -281,12 +281,24 @@ export const P13_FIXTURES_DIR = resolve(here, "../fixtures/agent/phase-13");
 export const E2E_PROJECT_DIR = resolve(here, "../fixtures/e2e-web");
 /** The engine's browsers live beside the fixture (gitignored), never under any HOME. */
 export const E2E_BROWSERS_DIR = join(E2E_PROJECT_DIR, ".browsers");
-const E2E_PROJECT_FILES = ["package.json", "pnpm-lock.yaml", "index.html", "e2e.config.ts", "tests/home.e2e.ts"] as const;
+const E2E_PROJECT_FILES = [
+  "package.json",
+  "pnpm-lock.yaml",
+  "index.html",
+  "e2e.config.ts",
+  "tests/home.e2e.ts",
+  "tools/fake-report.mjs",
+] as const;
 const INSTALL_LOCK = "/tmp/aftermath-install.lock";
 /** Spec copy (plan Global Constraints). */
 export const COPY_TESTS_FAILED = "Tests failed";
 export const COPY_WAITING_TEST = "Waiting for another test run";
 export const COPY_SET_UP_E2E = "Set up e2e for this project";
+/** `test-run.ts` copy (review I2). */
+export const COPY_APP_URL_BUSY = "Something else is already serving the App URL.";
+/** Under the data dir: one folder per test run with its kept report (review I4b). */
+export const TEST_REPORTS_DIR = "test-reports";
+export const SUITE_PIDS_FILE = "suite-pids";
 /** A test run (agent turn plus the suite: browser start, a dev server, two tests) ends within this. */
 export const TEST_RUN_MS = 120_000;
 
@@ -307,16 +319,18 @@ export function ensureE2eProjectInstalled(): void {
  * fixture's installed one, so a card worktree (a fresh checkout) can run the suite without an
  * install. `.e2e/` is ignored like `e2e init` would.
  */
-export function makeE2eRepo(): string {
+export function makeE2eRepo(opts: { folder?: string } = {}): string {
   ensureE2eProjectInstalled();
   const parent = mkdtempSync(join(tmpdir(), "aftermath-repo-"));
   const repo = mkdtempSync(join(parent, "proj-"));
   git(repo, "init", "-q");
+  // `folder`: the project sits in a package folder of the repo (review M5, a monorepo).
+  const root = opts.folder === undefined ? repo : join(repo, opts.folder);
   for (const file of E2E_PROJECT_FILES) {
-    mkdirSync(dirname(join(repo, file)), { recursive: true });
-    copyFileSync(join(E2E_PROJECT_DIR, file), join(repo, file));
+    mkdirSync(dirname(join(root, file)), { recursive: true });
+    copyFileSync(join(E2E_PROJECT_DIR, file), join(root, file));
   }
-  symlinkSync(join(E2E_PROJECT_DIR, "node_modules"), join(repo, "node_modules"));
+  symlinkSync(join(E2E_PROJECT_DIR, "node_modules"), join(root, "node_modules"));
   writeFileSync(join(repo, ".gitignore"), ".e2e/\n");
   git(repo, "add", ".");
   git(repo, "commit", "-q", "-m", "init");
@@ -352,6 +366,7 @@ export type TestReportView = {
   failed: number;
   durationMs: number;
   failures: { name: string; message: string; screenshot?: string }[];
+  failuresOmitted?: number;
   reportPath?: string;
 };
 
