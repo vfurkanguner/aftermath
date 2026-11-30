@@ -69,6 +69,12 @@ export interface TurnContext {
   /** `null`: the thread is unsandboxed (the adapter disables the sandbox explicitly). */
   readonly sandbox: SandboxPolicy | null;
   /**
+   * Env every child the agent starts this turn gets, on top of the adapter's own (final review
+   * I2): `E2E_TELEMETRY_ENV` on every turn, so e2e's telemetry is off for anything an agent runs
+   * (a set-up turn's `e2e init` included). Values are non-secret flags.
+   */
+  readonly agentEnv: Readonly<Record<string, string>>;
+  /**
    * MCP servers for this turn only (a Test card's test-writing turn gets `e2e mcp`), by name;
    * absent on every other turn. Values are non-secret (an env flag, paths).
    */

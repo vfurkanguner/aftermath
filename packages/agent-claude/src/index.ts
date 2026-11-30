@@ -548,7 +548,8 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         // The server env minus every AFTERMATH_* variable (the token is never in it) and every
         // credential key, plus the account's own CLAUDE_CONFIG_DIR (none for the default account).
         // Rebuilt from `ctx` on every attempt, the stale-resume retry included.
-        env: childEnvFor(ctx.account, opts.testApi),
+        // Plus the turn's agent env (final review I2: e2e's telemetry off for all it runs).
+        env: { ...childEnvFor(ctx.account, opts.testApi), ...ctx.agentEnv },
         // Always explicit: `{ enabled: false }` when unsandboxed, so settings.json cannot decide.
         sandbox: sandboxOption(ctx.sandbox),
         // Packaged: the unpacked binary, never the asar's copy. Dev: the file the SDK would find.

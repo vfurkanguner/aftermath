@@ -10,6 +10,7 @@ import {
   type AccountNotFound,
   type AgentError,
   type AttachmentRejected,
+  E2E_TELEMETRY_ENV,
   InvalidTitle,
   NotFound,
   NotGitRepo,
@@ -834,6 +835,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               // The thread's own account, never another; `null`: the thread is unsandboxed.
               account: ready.account,
               sandbox: ready.sandbox,
+              // Final review I2: e2e's telemetry is off for everything every agent turn runs.
+              agentEnv: E2E_TELEMETRY_ENV,
               ...(turn.turnMcpServers === undefined ? {} : { turnMcpServers: turn.turnMcpServers }),
               ...turnToolsFor(threadId, turnId, thread.projectId),
             };
