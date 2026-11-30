@@ -1,8 +1,22 @@
-import { rmSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { execFileSync } from "node:child_process";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { type AddressInfo, connect, createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 import { expect, type Locator, type Page } from "@playwright/test";
-import { card, launchBoard, makeBoardRepo, openBoardViaKey, readyBoard, workspace } from "./board";
+import { card, git, launchBoard, makeBoardRepo, openBoardViaKey, readyBoard, workspace } from "./board";
 import { type Launched, makeTempRoot, removeTempRoot } from "./launch";
 import { addProject } from "./project";
 import { createReporter } from "./report";
@@ -73,10 +87,14 @@ export async function disposeP13(t: P13Tracker): Promise<void> {
 export type P13Env = { launched: Launched; page: Page; repo: string; projectId: string; dataDir: string };
 
 /** A fresh data dir, a committed repo added as a project, its board opened with ⌘B. `env` adds to the board launch's (e.g. another fixtures dir). */
-export async function setupP13(t: P13Tracker, env: Record<string, string> = {}): Promise<P13Env> {
+export async function setupP13(
+  t: P13Tracker,
+  env: Record<string, string> = {},
+  makeRepo: () => string = makeBoardRepo,
+): Promise<P13Env> {
   const { root, dataDir } = makeTempRoot();
   t.roots.push(root);
-  const repo = makeBoardRepo();
+  const repo = makeRepo();
   t.dirs.push(dirname(repo));
   const launched = await launchBoard({ dataDir, env });
   t.apps.push(launched);
@@ -241,6 +259,136 @@ export function setCardWorktreeState(dataDir: string, cardId: string, state: str
     return Number(db.prepare("UPDATE worktrees SET state = ? WHERE card_id = ?").run(state, cardId).changes);
   } finally {
     db.close();
+  }
+}
+
+// ---------------------------------------------------------------- test runs (Task 2)
+
+const here = dirname(fileURLToPath(import.meta.url));
+/** Phase 13's scripted-agent fixtures: `e2e-pass`/`e2e-fail`/`e2e-hang` write a test file, `e2e-probe` drives the turn's e2e MCP server. */
+export const P13_FIXTURES_DIR = resolve(here, "../fixtures/agent/phase-13");
+/** The fixture web project: a Vite page, `e2e` + `@e2e-dev/web` installed, a locator-only suite. */
+export const E2E_PROJECT_DIR = resolve(here, "../fixtures/e2e-web");
+/** The engine's browsers live beside the fixture (gitignored), never under any HOME. */
+export const E2E_BROWSERS_DIR = join(E2E_PROJECT_DIR, ".browsers");
+const E2E_PROJECT_FILES = ["package.json", "pnpm-lock.yaml", "index.html", "e2e.config.ts", "tests/home.e2e.ts"] as const;
+const INSTALL_LOCK = "/tmp/aftermath-install.lock";
+/** Spec copy (plan Global Constraints). */
+export const COPY_TESTS_FAILED = "Tests failed";
+export const COPY_WAITING_TEST = "Waiting for another test run";
+export const COPY_SET_UP_E2E = "Set up e2e for this project";
+/** A test run (agent turn plus the suite: browser start, a dev server, two tests) ends within this. */
+export const TEST_RUN_MS = 120_000;
+
+/**
+ * The fixture's dependencies, installed once into `e2e/fixtures/e2e-web/node_modules` (frozen
+ * lockfile, pnpm, under the shared install lock). No-op when already there.
+ */
+export function ensureE2eProjectInstalled(): void {
+  if (existsSync(join(E2E_PROJECT_DIR, "node_modules", ".bin", "e2e"))) return;
+  execFileSync("/usr/bin/lockf", ["-k", INSTALL_LOCK, "pnpm", "install", "--ignore-workspace", "--frozen-lockfile"], {
+    cwd: E2E_PROJECT_DIR,
+    stdio: "ignore",
+  });
+}
+
+/**
+ * A committed repo holding the fixture project. `node_modules` is a committed symlink to the
+ * fixture's installed one, so a card worktree (a fresh checkout) can run the suite without an
+ * install. `.e2e/` is ignored like `e2e init` would.
+ */
+export function makeE2eRepo(): string {
+  ensureE2eProjectInstalled();
+  const parent = mkdtempSync(join(tmpdir(), "aftermath-repo-"));
+  const repo = mkdtempSync(join(parent, "proj-"));
+  git(repo, "init", "-q");
+  for (const file of E2E_PROJECT_FILES) {
+    mkdirSync(dirname(join(repo, file)), { recursive: true });
+    copyFileSync(join(E2E_PROJECT_DIR, file), join(repo, file));
+  }
+  symlinkSync(join(E2E_PROJECT_DIR, "node_modules"), join(repo, "node_modules"));
+  writeFileSync(join(repo, ".gitignore"), ".e2e/\n");
+  git(repo, "add", ".");
+  git(repo, "commit", "-q", "-m", "init");
+  return repo;
+}
+
+/** A scratch dir every e2e process loading the fixture config writes its env snapshot into. */
+export function makeProbeDir(t: P13Tracker): string {
+  const dir = mkdtempSync(join(tmpdir(), "aftermath-e2e-probe-"));
+  t.dirs.push(dir);
+  return dir;
+}
+
+export type E2eProbe = { pid: number; ppid: number; argv: string[]; E2E_TELEMETRY_DISABLED: string | null; DO_NOT_TRACK: string | null };
+export const readProbes = (dir: string): E2eProbe[] =>
+  readdirSync(dir)
+    .filter((f) => f.startsWith("e2e-") && f.endsWith(".json"))
+    .map((f) => JSON.parse(readFileSync(join(dir, f), "utf8")) as E2eProbe);
+
+/** The launch env of a test-run test: phase 13's fixtures, the fixture's browsers. */
+export const e2eLaunchEnv = (extra: Record<string, string> = {}): Record<string, string> => ({
+  AFTERMATH_TEST_SCRIPTED_AGENT: P13_FIXTURES_DIR,
+  PLAYWRIGHT_BROWSERS_PATH: E2E_BROWSERS_DIR,
+  ...extra,
+});
+
+/** `setupP13` on the fixture web project. */
+export const setupP13E2e = (t: P13Tracker, env: Record<string, string> = {}): Promise<P13Env> =>
+  setupP13(t, e2eLaunchEnv(env), makeE2eRepo);
+
+export type TestReportView = {
+  passed: number;
+  failed: number;
+  durationMs: number;
+  failures: { name: string; message: string; screenshot?: string }[];
+  reportPath?: string;
+};
+
+/** Whether a process is alive (signal 0). */
+export function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** A free loopback port (bound, then released). */
+export function freePort(): Promise<number> {
+  return new Promise((ok, fail) => {
+    const server = createServer();
+    server.once("error", fail);
+    server.listen(0, "127.0.0.1", () => {
+      const port = (server.address() as AddressInfo).port;
+      server.close(() => ok(port));
+    });
+  });
+}
+
+/** Whether something accepts connections on `127.0.0.1:port`. */
+export function listening(port: number): Promise<boolean> {
+  return new Promise((ok) => {
+    const socket = connect({ host: "127.0.0.1", port });
+    socket.once("connect", () => {
+      socket.destroy();
+      ok(true);
+    });
+    socket.once("error", () => ok(false));
+  });
+}
+
+/** The pids listening on `port` (lsof), possibly none. */
+export function listenerPids(port: number): number[] {
+  try {
+    return execFileSync("lsof", ["-nP", "-t", `-iTCP:${port}`, "-sTCP:LISTEN"], { stdio: ["ignore", "pipe", "ignore"] })
+      .toString()
+      .split("\n")
+      .filter(Boolean)
+      .map(Number);
+  } catch {
+    return [];
   }
 }
 

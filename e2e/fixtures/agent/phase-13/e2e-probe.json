@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "type": "mcpProbe", "server": "e2e", "call": "open_session" },
+    { "type": "text", "text": "Probed the e2e server." }
+  ]
+}

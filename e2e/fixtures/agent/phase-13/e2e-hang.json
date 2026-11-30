@@ -1,0 +1,18 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "tests/card.e2e.ts" },
+      "output": "Wrote tests/card.e2e.ts",
+      "apply": [
+        {
+          "op": "write",
+          "path": "tests/card.e2e.ts",
+          "text": "import { test } from \"@e2e-dev/web\";\n\ntest(\"the card waits\", async ({ app }) => {\n  await app.open(\"/\");\n  await new Promise((resolve) => setTimeout(resolve, 600_000));\n});\n"
+        }
+      ]
+    },
+    { "type": "text", "text": "Added tests/card.e2e.ts." }
+  ]
+}
