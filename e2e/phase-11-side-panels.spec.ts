@@ -1486,8 +1486,9 @@ test("side-panel-handle-leaves-chat-scrollbar", async () => {
   await expect.poll(async () => beforeWheel - (await scrollTop()), { timeout: UI_MS }).toBeGreaterThan(SCROLLED_MIN_PX);
   const afterWheel = await scrollTop();
 
-  // Drag the scrollbar there from the bottom towards the top: the chat scrolls, the column stays.
-  await e.page.mouse.move(x, box.y + box.height - 4);
+  // Drag the scrollbar's thumb there towards the top: the chat scrolls up, the column stays.
+  const thumb = await log.evaluate((el) => (el.scrollTop + el.clientHeight / 2) / el.scrollHeight);
+  await e.page.mouse.move(x, box.y + box.height * thumb);
   await e.page.mouse.down();
   await e.page.mouse.move(x, box.y + 4, { steps: 8 });
   await e.page.mouse.up();
@@ -1496,5 +1497,5 @@ test("side-panel-handle-leaves-chat-scrollbar", async () => {
   expect(afterWheel - afterDrag, "the scrollbar drag scrolled the chat up").toBeGreaterThan(SCROLLED_MIN_PX);
   expect(Math.abs((await widthOf(panelOf(e))) - columnWidth), "the column kept its width").toBeLessThanOrEqual(PX_TOLERANCE);
   await screenshot(e.page, t, "after-drag");
-  evidence(t, { columnWidth, chatRightPx: x, columnLeftPx: columnX, room, scrollTop: { bottom: beforeWheel, afterWheel, afterDrag }, hit });
+  evidence(t, { thumbAt: thumb, columnWidth, chatRightPx: x, columnLeftPx: columnX, room, scrollTop: { bottom: beforeWheel, afterWheel, afterDrag }, hit });
 });
