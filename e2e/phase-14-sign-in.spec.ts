@@ -322,13 +322,13 @@ test("secrets-probe-keychain-is-stand-in", async () => {
   }
 });
 
-test("secrets-data-key-read-error-or-transient-keeps-key", async () => {
-  const t = "secrets-data-key-read-error-or-transient-keeps-key";
+test("secrets-data-key-read-error-keeps-key", async () => {
+  const t = "secrets-data-key-read-error-keeps-key";
   let a = track(await launchInstance("A"));
   const original = readFileSync(dataKeyPath(a));
   await a.app.close();
 
-  // (a) The key file cannot be read (EACCES): the boot stops with its own code, the file stays.
+  // The key file cannot be read (EACCES): the boot stops with its own code, the file stays.
   chmodSync(dataKeyPath(a), 0o000);
   let readErrorMessage = "";
   try {
@@ -345,10 +345,27 @@ test("secrets-data-key-read-error-or-transient-keeps-key", async () => {
   const keptAfterReadError = readFileSync(dataKeyPath(a)).equals(original);
   expect(keptAfterReadError).toBe(true);
 
-  // (b) The Keychain fails once (the first decrypt) and then works: the same key, nothing aside.
+  // Readable again: the same key opens and the app boots.
+  a = track(await relaunchInstance(a));
+  await screenshot(a.page, t, "readable-again");
+  const sameKeyAfter = readFileSync(dataKeyPath(a)).equals(original) && keychainNames(a).length === 1;
+  expect(sameKeyAfter).toBe(true);
+
+  evidence(t, {
+    readError: { messageCode: readErrorMessage.split(":")[0], keychainFiles: namesAfterReadError, dataKeyUnchanged: keptAfterReadError },
+    readableAgain: { sameDataKey: sameKeyAfter },
+  });
+});
+
+test("secrets-data-key-transient-keychain-keeps-key", async () => {
+  const t = "secrets-data-key-transient-keychain-keeps-key";
+  let a = track(await launchInstance("A"));
+  const original = readFileSync(dataKeyPath(a));
+
+  // The Keychain fails once (the first decrypt) and then works: the same key, nothing aside.
   writeFileSync(join(a.keychainDir, STAND_IN_REFUSE_ONCE_FILE), "");
   a = track(await relaunchInstance(a));
-  await screenshot(a.page, t, "transient");
+  await screenshot(a.page, t);
   const refuseOnceConsumed = !existsSync(join(a.keychainDir, STAND_IN_REFUSE_ONCE_FILE));
   expect(refuseOnceConsumed).toBe(true);
   const namesAfterTransient = keychainNames(a);
@@ -356,8 +373,5 @@ test("secrets-data-key-read-error-or-transient-keeps-key", async () => {
   const keptAfterTransient = readFileSync(dataKeyPath(a)).equals(original);
   expect(keptAfterTransient).toBe(true);
 
-  evidence(t, {
-    readError: { messageCode: readErrorMessage.split(":")[0], keychainFiles: namesAfterReadError, dataKeyUnchanged: keptAfterReadError },
-    transient: { refuseOnceConsumed, keychainFiles: namesAfterTransient, dataKeyUnchanged: keptAfterTransient },
-  });
+  evidence(t, { refuseOnceConsumed, keychainFiles: namesAfterTransient, dataKeyUnchanged: keptAfterTransient });
 });
