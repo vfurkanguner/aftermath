@@ -66,8 +66,8 @@ export {
   type TestApi,
 } from "./account-env.js";
 import { withTurnMcp } from "./mcp-option.js";
-import { isTurnTool, turnToolNamesOf, withTurnTools } from "./board-tools-option.js";
-export { isTurnTool, turnToolNamesOf, withTurnTools } from "./board-tools-option.js";
+import { turnToolNamesOf, withTurnTools } from "./board-tools-option.js";
+export { turnToolNamesOf, withTurnTools } from "./board-tools-option.js";
 export { buildMcpOption, type SharedMcpServers, withTurnMcp } from "./mcp-option.js";
 export {
   SANDBOX_NETWORK,
@@ -269,8 +269,6 @@ async function* promptFor(
 const makeCanUseTool =
   (ctx: TurnContext): CanUseTool =>
   async (name, input, { toolUseID, signal, blockedPath }) => {
-    // The turn's own in-process tools (the board's card tools) carry their own guards.
-    if (isTurnTool(ctx.turnToolServers, name)) return { behavior: "allow", updatedInput: input };
     let decision: "allow" | "deny";
     try {
       decision = await Effect.runPromise(

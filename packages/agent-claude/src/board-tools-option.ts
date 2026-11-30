@@ -7,9 +7,9 @@ import { z } from "zod";
  * Phase 13 (agent card tools): the turn's in-process tool servers (`TurnContext.turnToolServers`,
  * e.g. `aftermath-board`) as SDK servers (`createSdkMcpServer`, `type: "sdk"`), added to the
  * turn's `mcpServers` option for that turn only. Their handlers run in the server process and
- * already know the calling thread and turn. They are allowed without an approval ask
- * (`isTurnTool`): their own scope and depth checks are the guard, and the owner sees every
- * action on the card. Nothing here is remembered between turns.
+ * already know the calling thread and turn. Their calls go through `canUseTool` like any tool
+ * (review I2): an ask-mode thread asks the owner for create/move/update; listing is read-only.
+ * Nothing here is remembered between turns.
  */
 
 /** The SDK functions this module needs (loaded with `query`, on the first turn). */
@@ -67,7 +67,3 @@ const sdkServer = (server: TurnToolServer, sdk: SdkServerFns): McpServerConfig =
   builtTools.set(config, server.tools.map((t) => t.name));
   return config;
 };
-
-/** True for `mcp__<server>__<tool>` of one of the turn's own tool servers. */
-export const isTurnTool = (servers: TurnContext["turnToolServers"], toolName: string): boolean =>
-  servers?.some((s) => s.tools.some((t) => toolName === `mcp__${s.name}__${t.name}`)) ?? false;

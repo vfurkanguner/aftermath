@@ -452,8 +452,13 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
                 output: server === undefined ? `no ${step.server} server on this turn` : `no ${step.tool} tool on ${step.server}`,
                 isError: true,
               })
-            : // As the SDK's in-process server runs a handler: a Stop does not cut it half-way.
-              Effect.uninterruptible(tool.call(input)).pipe(
+            : // The SDK asks `canUseTool` (the approval gate) first, as for any tool (review I2);
+              // then its in-process server runs the handler: a Stop does not cut it half-way.
+              ctx.approve({ toolCallId, toolName: `mcp__${step.server}__${step.tool}`, input }).pipe(
+                Effect.flatMap((decision) =>
+                  decision !== "allow"
+                    ? Effect.succeed<AgentEvent>({ type: "tool-result", toolCallId, output: DENIED_OUTPUT, isError: true })
+                    : Effect.uninterruptible(tool.call(input)).pipe(
                 Effect.map((r): AgentEvent => {
                   if (step.saveAs !== undefined && !r.isError) {
                     try {
@@ -464,6 +469,8 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
                   }
                   return { type: "tool-result", toolCallId, output: r.text, isError: r.isError };
                 }),
+                      ),
+                ),
               );
         return Stream.concat(
           Stream.make({

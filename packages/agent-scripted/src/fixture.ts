@@ -89,8 +89,9 @@ const McpProbeStep = Schema.Struct({
 
 /**
  * Phase 13 (agent card tools): calls `tool` of the turn's in-process server `server`
- * (`TurnContext.turnToolServers`) the way the Claude adapter's SDK server does: no approval ask
- * (the adapter allows them), the handler's text as the tool result. Emits the call as
+ * (`TurnContext.turnToolServers`) the way the Claude adapter's SDK server does: the approval
+ * gate first (`ctx.approve`, as the adapter's `canUseTool`; a denial is the tool error
+ * "Denied by the user."), then the handler's text as the tool result. Emits the call as
  * `mcp__<server>__<tool>`. Input strings may hold placeholders, filled before the call:
  * `{{promptLast}}` (the prompt's last whitespace-separated word) and `{{saved.<key>.<path>}}`
  * (a dotted path into the JSON result an earlier step of this turn saved with `saveAs`).
