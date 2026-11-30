@@ -35,6 +35,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Page, test, type WebSocket as PwWebSocket } from "@playwright/test";
 import { type Launched } from "./helpers/launch";
+import { descendantsOf, psAll } from "./helpers/packaged";
+import { avdEnv } from "./helpers/avd-fixtures.mjs";
 import { makeGitRepo } from "./helpers/project";
 import { openColumn, settled } from "./helpers/phase11";
 import { p12, sleep } from "./helpers/phase12";
@@ -46,6 +48,7 @@ import {
   destroyAvdFixtures,
   destroySimSet,
   DeviceRpc,
+  DeviceStream,
   launchDeviceApp,
   ownerSimStates,
   procsWith,
@@ -180,7 +183,7 @@ const threads: Record<string, string> = {};
 /** The renderer's console errors and page errors, with when they happened. */
 const consoleErrors: { at: number; text: string }[] = [];
 /** Every `/device` socket the renderer opened, with its received frames. */
-const sockets: { url: string; frames: number; closed: boolean; ws: PwWebSocket }[] = [];
+const sockets: { url: string; frames: number; closed: boolean; controls: { type: string; [k: string]: unknown }[]; ws: PwWebSocket }[] = [];
 
 const SIM = (): { udid: string; name: string } => sims!.devices[0]!;
 const simctl = (...args: string[]): string =>
@@ -201,10 +204,16 @@ test.beforeAll(async () => {
   page.on("pageerror", (e) => consoleErrors.push({ at: Date.now(), text: `pageerror: ${e.message.slice(0, 300)}` }));
   page.on("websocket", (ws) => {
     if (!new URL(ws.url()).pathname.startsWith("/device")) return;
-    const entry = { url: ws.url(), frames: 0, closed: false, ws };
+    const entry = { url: ws.url(), frames: 0, closed: false, controls: [] as { type: string; [k: string]: unknown }[], ws };
     sockets.push(entry);
-    ws.on("framereceived", () => {
+    ws.on("framereceived", ({ payload }) => {
       entry.frames += 1;
+      // `DEVICE_MSG_JSON` (1): a control message.
+      if (typeof payload !== "string" && payload[0] === 1) {
+        try {
+          entry.controls.push(JSON.parse(payload.subarray(1).toString("utf8")) as { type: string });
+        } catch {}
+      }
     });
     ws.on("close", () => {
       entry.closed = true;
@@ -727,4 +736,52 @@ test("device-tab-android", async () => {
     frames: await framesDrawn(),
     pngs: [launcherPng, drawerPng, homePng],
   });
+});
+
+test("device-emulator-killed", async () => {
+  test.setTimeout(ANDROID_TEST_MS);
+  // The fixture emulator dies under the open tab (SIGKILL): the server ends the socket
+  // `device-gone`, the capability is dead (404), the tab is back at the picker, no console errors.
+  await expect(tabRoot()).toHaveAttribute("data-state", "live");
+  await expect(P().getByTestId("device-view")).toHaveAttribute("data-platform", "android");
+  const socket = liveSockets().at(-1);
+  expect(socket, "an open device socket").toBeDefined();
+  const streamPath = new URL(socket!.url);
+  const before = socket!.frames;
+  await until(() => socket!.frames > before, 30_000, "pictures before the kill");
+
+  // Only the fixture's emulator: its unique AVD name, started by this app (a descendant of its
+  // main process), with the fixture's private AVD home in its environment. Anything else is refused.
+  const appPid = app!.app.process().pid!;
+  const ours = new Set(descendantsOf(appPid, psAll()).map((r) => r.pid));
+  const emulators = procsWith(`-avd ${AVD}`).filter((p) => /qemu-system/.test(p.command));
+  expect(emulators, "exactly one fixture emulator").toHaveLength(1);
+  const emu = emulators[0]!;
+  expect(ours.has(emu.pid), "the fixture emulator is the app's own").toBe(true);
+  const env = execFileSync("/bin/ps", ["-E", "-ww", "-o", "command=", "-p", String(emu.pid)], { encoding: "utf8" });
+  const avdHome = avdEnv(avds!.dir).ANDROID_AVD_HOME!;
+  expect(env.includes(`ANDROID_AVD_HOME=${avdHome}`), "the emulator runs on the private AVD home").toBe(true);
+
+  const errorsBefore = consoleErrors.length;
+  process.kill(emu.pid, "SIGKILL");
+  const t0 = Date.now();
+  await until(() => socket!.controls.some((c) => c.type === "ended"), 60_000, "the socket's ended message");
+  const ended = socket!.controls.find((c) => c.type === "ended")!;
+  expect(ended).toEqual({ type: "ended", reason: "device-gone" });
+  await until(() => socket!.closed, UI_MS, "the socket to close");
+  await expect(tabRoot()).toHaveAttribute("data-state", "picker", { timeout: UI_MS });
+  const backInMs = Date.now() - t0;
+
+  // The capability is dead: the same stream URL now answers 404 before any upgrade.
+  const again = await DeviceStream.open(rpc!.serverUrl, `${streamPath.pathname}${streamPath.search}`);
+  const status = again.status;
+  again.close();
+  expect(status).toBe(404);
+
+  await until(() => liveSockets().length === 0, UI_MS, "no device socket open");
+  await sleep(2_000);
+  const errors = consoleErrors.slice(errorsBefore);
+  expect(errors, "console errors after the kill").toEqual([]);
+  await P().screenshot({ path: join(artifactDir, "device-emulator-killed.png") });
+  evidence("device-emulator-killed", { ended, backInMs, capabilityStatus: status, errors, notice: await P().getByTestId("device-notice").textContent().catch(() => null) });
 });
