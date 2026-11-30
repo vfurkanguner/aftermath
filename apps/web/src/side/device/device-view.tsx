@@ -1,4 +1,4 @@
-import { DEVICE_PATH, DEVICE_WIDTH_PARAM, type DeviceInputEvent, type DeviceScreen } from "@aftermath/contracts";
+import { DEVICE_PATH, DEVICE_WIDTH_PARAM, type DeviceButton, type DeviceInputEvent, type DeviceScreen } from "@aftermath/contracts";
 import {
   ArrowLeftIcon,
   CircleIcon,
@@ -32,6 +32,7 @@ import {
   sessionLost,
 } from "./device-store";
 import {
+  ANDROID_TURN_OF,
   type Orientation,
   type QuarterTurns,
   TURN_OF,
@@ -153,6 +154,7 @@ export function DeviceView({
   deviceSessionId,
   stream,
   screen: initialScreen,
+  buttons,
   attempt,
   chatKey,
 }: {
@@ -161,6 +163,8 @@ export function DeviceView({
   deviceSessionId: string;
   stream: string;
   screen: DeviceScreen;
+  /** The buttons the server says work on this device now (`DeviceOpened.buttons`); others are hidden. */
+  buttons: ReadonlyArray<DeviceButton>;
   attempt: number;
   chatKey: string;
 }) {
@@ -168,7 +172,7 @@ export function DeviceView({
   const bodyRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [screen, setScreen] = useState<DeviceScreen>(initialScreen);
-  /** iOS: the server's orientation. Android: the last rotation this view asked for. */
+  /** The server's orientation (iOS: the helper's acknowledgement; Android: the emulator's, confirmed). */
   const [orientation, setOrientation] = useState<Orientation>("portrait");
   /** The shown picture's size in pixels after the turn (the canvas's backing size). */
   const [picture, setPicture] = useState<{ width: number; height: number } | null>(null);
@@ -197,9 +201,11 @@ export function DeviceView({
    * it is drawn as it comes and only the mapping turns.
    */
   const drawTurns = (o: Orientation): QuarterTurns => (device.platform === "ios" ? TURN_OF[o] : 0);
-  // Android is never rotated from here (no Rotate on its row: the emulator acknowledges no
-  // rotation, so a tap after one could not be mapped with proof): its picture is unturned.
-  const mapTurns = (o: Orientation): QuarterTurns => drawTurns(o);
+  /**
+   * Quarter turns from the portrait touch surface to what the canvas shows. Android: the
+   * emulator's picture is already turned (`ANDROID_TURN_OF`), the canvas draws it as it comes.
+   */
+  const mapTurns = (o: Orientation): QuarterTurns => (device.platform === "ios" ? TURN_OF[o] : ANDROID_TURN_OF[o]);
 
   // This grant has been shown: a later showing asks the server first (device-tab).
   useEffect(() => markShown(attempt), [attempt]);
@@ -263,8 +269,9 @@ export function DeviceView({
     current = openDeviceStream(url, {
       onScreen: (next, o) => {
         setScreen((prev) => (prev.width === next.width && prev.height === next.height && prev.scale === next.scale ? prev : next));
-        // Android's server-side orientation is always the boot's: the view's own rotation wins.
-        if (device.platform === "ios" && isOrientation(o)) setOrientation(o);
+        // Both platforms report the orientation once the device has turned (Android: confirmed by
+        // the server from the emulator's own rotation).
+        if (isOrientation(o)) setOrientation(o);
       },
       onPicture: (source, w, h) => {
         const canvas = canvasRef.current;
@@ -433,7 +440,7 @@ export function DeviceView({
         <span data-testid="device-name" className="min-w-0 flex-1 truncate text-text">
           {device.name}
         </span>
-        {BUTTONS[device.platform].map((b) => {
+        {BUTTONS[device.platform].filter((b) => buttons.includes(b.name)).map((b) => {
           const Icon = b.icon;
           return (
             <Button
@@ -451,7 +458,6 @@ export function DeviceView({
             </Button>
           );
         })}
-        {device.platform === "ios" ? (
         <Button
           data-testid="device-rotate"
           variant="ghost"
@@ -463,7 +469,6 @@ export function DeviceView({
         >
           <RotateCwIcon aria-hidden />
         </Button>
-        ) : null}
         <Button
           data-testid="device-close"
           variant="ghost"

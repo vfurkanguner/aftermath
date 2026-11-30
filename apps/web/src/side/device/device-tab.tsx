@@ -149,6 +149,7 @@ export function DeviceTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
           deviceSessionId={state.opened.deviceSessionId}
           stream={state.opened.stream}
           screen={state.opened.screen}
+          buttons={state.opened.buttons}
           attempt={state.attempt}
           chatKey={chat.key}
         />

@@ -34,6 +34,19 @@ export const TURN_OF: Readonly<Record<Orientation, QuarterTurns>> = {
   "landscape-right": 3,
 };
 
+/**
+ * Android: the quarter turns (clockwise) from the portrait touch surface to the picture the
+ * emulator sends, which comes already turned. Measured (Task 4, device-android-rotate-ack): in
+ * `landscape-left` the portrait top lies along the picture's left edge, so the picture is the
+ * surface turned a quarter counter-clockwise; touches stay in portrait pixels.
+ */
+export const ANDROID_TURN_OF: Readonly<Record<Orientation, QuarterTurns>> = {
+  portrait: 0,
+  "landscape-left": 3,
+  "portrait-upside-down": 2,
+  "landscape-right": 1,
+};
+
 export const isOrientation = (value: string): value is Orientation =>
   (ORIENTATIONS as readonly string[]).includes(value);
 
