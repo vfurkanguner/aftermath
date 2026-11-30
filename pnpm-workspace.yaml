@@ -15,3 +15,4 @@ allowBuilds:
   electron: true
   electron-winstaller: false
   node-pty: false
+  protobufjs: false
