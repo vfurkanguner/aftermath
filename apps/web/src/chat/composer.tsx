@@ -22,7 +22,8 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAccounts } from "@/data/accounts";
 import { useProjectHead } from "@/data/project-head";
-import { setDraftWorktree } from "@/dock/dock-store";
+import { draftKey, setDraftWorktree } from "@/dock/dock-store";
+import { useHasSideTerminal } from "@/side/side-tabs-store";
 import { cn } from "@/lib/utils";
 import {
   interrupt,
@@ -123,6 +124,11 @@ const WORKTREE_DISABLED_REASON = {
   "no-git": "Not a git repository",
   missing: "The project folder is missing",
 } as const;
+/**
+ * Final review I2: a column terminal of the draft runs in the project root; turning the toggle on
+ * under it would make the chat a worktree chat whose terminal stays in the wrong checkout.
+ */
+const WORKTREE_SIDE_TERMINAL_REASON = "Close this chat's side panel terminals first: they run in the project folder";
 /** The draft header reads the root head under this same project key; this reuses its entry. */
 const DRAFT_HEAD_REFRESH_KEY = "draft";
 
@@ -136,15 +142,23 @@ function WorktreeToggle({
   projectId,
   on,
   locked,
+  sideTerminal,
   onToggle,
 }: {
   projectId: string;
   on: boolean;
   locked: boolean;
+  /** The draft's column holds a terminal tab. */
+  sideTerminal: boolean;
   onToggle: () => void;
 }) {
   const head = useProjectHead(projectId, null, DRAFT_HEAD_REFRESH_KEY);
-  const reason = head?.state === "no-git" || head?.state === "missing" ? WORKTREE_DISABLED_REASON[head.state] : null;
+  const reason =
+    head?.state === "no-git" || head?.state === "missing"
+      ? WORKTREE_DISABLED_REASON[head.state]
+      : sideTerminal
+        ? WORKTREE_SIDE_TERMINAL_REASON
+        : null;
   // A project that cannot host a worktree blocks turning the toggle ON only: a draft opened with
   // it on (a restored layout, a project that stopped being a repo) can always turn it off.
   const disabled = locked || (reason !== null && !on);
@@ -267,6 +281,10 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
    * added now would be dropped with the draft. Attaching waits until the send ends.
    */
   const [starting, setStarting] = useState(false);
+  /** The dock panel this composer sits in (read from the DOM once mounted). */
+  const [panelId, setPanelId] = useState<string | null>(null);
+  // Unused key "" for a composer outside a panel: no set, no terminal.
+  const draftHasSideTerminal = useHasSideTerminal(panelId === null ? "" : draftKey(panelId));
   const startingRef = useRef(false);
   const addFiles = (files: File[]): void => {
     if (!startingRef.current) tray.add(files);
@@ -303,6 +321,7 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
   useEffect(() => {
     const panelId = composerRef.current?.closest<HTMLElement>(PANEL_ID_SELECTOR)?.dataset.panelId;
     if (panelId === undefined) return;
+    setPanelId(panelId);
     const insert = (snippet: string): void => {
       setText((t) => {
         const at = caret.current;
@@ -522,6 +541,7 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
                   projectId={target.projectId}
                   on={target.worktree}
                   locked={starting}
+                  sideTerminal={draftHasSideTerminal}
                   onToggle={() => {
                     const panelId = composerRef.current?.closest<HTMLElement>(PANEL_ID_SELECTOR)?.dataset.panelId;
                     if (panelId !== undefined) setDraftWorktree(panelId, !target.worktree);

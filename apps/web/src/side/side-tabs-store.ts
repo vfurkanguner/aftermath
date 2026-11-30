@@ -151,3 +151,22 @@ export const keyOfTab = (tabId: string): string | null => {
 
 /** The active tab of a chat's set, `null` for none. */
 export const activeTabId = (key: string): string | null => sets.get(key)?.activeId ?? null;
+
+/** Every terminal tab of every chat's set, with its chat key. */
+export const sideTerminalTabs = (): readonly {
+  readonly key: string;
+  readonly tabId: string;
+  readonly terminalId: string | undefined;
+}[] => {
+  const out: { key: string; tabId: string; terminalId: string | undefined }[] = [];
+  for (const [key, set] of sets) {
+    for (const t of set.tabs) {
+      if (t.kind === "terminal") out.push({ key, tabId: t.id, terminalId: t.terminalId });
+    }
+  }
+  return out;
+};
+
+/** Whether a chat's set holds a terminal tab (live, opening or failed). */
+export const useHasSideTerminal = (key: string): boolean =>
+  useSyncExternalStore(subscribe, () => (sets.get(key)?.tabs ?? []).some((t) => t.kind === "terminal"));
