@@ -502,8 +502,9 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
                 // A fixture-replay build (E2E switch): never mistakable for real Claude.
                 <span
                   data-testid="agent-scripted-badge"
-                  // Never read as part of the agent's name: the warning colour sets it apart.
-                  className={cn(FIXED_CLASS, "shrink-0 px-1 text-warn @max-[440px]/panel:hidden")}
+                  // Never read as part of the agent's name, never louder than the controls: a quiet
+                  // mono tag with a hairline (only E2E builds show it).
+                  className="shrink-0 rounded-sm border border-border px-1.5 font-mono text-[11px] leading-5 text-text-muted @max-[440px]/panel:hidden"
                 >
                   {SCRIPTED_LABEL}
                 </span>
