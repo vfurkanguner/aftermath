@@ -217,18 +217,26 @@ export type Picture = { at: number; format: number; width: number; height: numbe
 /** The `/device` stream as a client sees it: every message, parsed by kind. */
 export class DeviceStream {
   readonly controls: Control[] = [];
+  /** For each control, how many pictures had arrived before it. */
+  readonly picturesBefore: number[] = [];
   readonly units: Unit[] = [];
   readonly pictures: Picture[] = [];
   /** The newest avcC and every AVCC unit since the first keyframe (for decoding). */
   readonly avc: Buffer[] = [];
   closed: { code: number; reason: string } | null = null;
   status: number | null = null;
+  /** Every byte received, and when the last message arrived. */
+  bytes = 0;
   private constructor(readonly ws: WebSocket) {
     ws.on("message", (data: Buffer, isBinary: boolean) => {
       if (!isBinary || data.length < 1) return;
+      this.bytes += data.length;
       const kind = data[0];
       const at = Date.now();
-      if (kind === 1) this.controls.push(JSON.parse(data.subarray(1).toString("utf8")) as Control);
+      if (kind === 1) {
+        this.controls.push(JSON.parse(data.subarray(1).toString("utf8")) as Control);
+        this.picturesBefore.push(this.pictures.length);
+      }
       else if (kind === 2) {
         const keyframe = (data[1]! & 1) === 1;
         this.units.push({ at, keyframe, ptsUs: data.readBigUInt64BE(2), bytes: data.length - 10 });
@@ -258,6 +266,14 @@ export class DeviceStream {
       ws.once("error", () => resolve());
     });
     return stream;
+  }
+
+  /** Stops reading the socket (the peer's sends back up into the TCP buffers), or resumes. */
+  setReading(on: boolean): void {
+    const raw = (this.ws as unknown as { _socket?: { pause(): void; resume(): void } })._socket;
+    if (raw === undefined) throw new Error("no underlying socket");
+    if (on) raw.resume();
+    else raw.pause();
   }
 
   get open(): boolean {
@@ -292,4 +308,31 @@ export function procsWith(needle: string): { pid: number; ppid: number; command:
 export function listenersOf(pid: number): string[] {
   const r = spawnSync("/usr/sbin/lsof", ["-nP", "-a", "-p", String(pid), "-iTCP", "-sTCP:LISTEN", "-Fn"], { encoding: "utf8" });
   return r.stdout.split("\n").filter((l) => l.startsWith("n")).map((l) => l.slice(1));
+}
+
+/**
+ * A stand-in for the iOS helper that ignores its stdin EOF (and SIGTERM): `--probe` answers ok,
+ * a stream sends `hello` and then nothing, and the process only ends by SIGKILL. Run under this
+ * runner's own node. Returns its path; the caller removes `dir`.
+ */
+export function writeStubbornHelper(dir: string): string {
+  const path = join(dir, "stubborn-device-helper");
+  const source = `#!${process.execPath}
+// Phase 12 stand-in: a device helper that never ends on its own.
+if (process.argv.includes("--probe")) {
+  process.stdout.write(JSON.stringify({ ok: true, xcodePath: "stub", simulatorKitPath: "stub" }) + "\\n");
+  process.exit(0);
+}
+process.on("SIGTERM", () => {});
+process.stdin.on("data", () => {});
+process.stdin.on("end", () => {});
+const body = Buffer.from(JSON.stringify({ type: "hello", xcode: "stub", screen: { w: 402, h: 874, scale: 3 }, input: false, orientation: "portrait" }));
+const head = Buffer.alloc(5);
+head.writeUInt32BE(body.length + 1, 0);
+head[4] = 1;
+process.stdout.write(Buffer.concat([head, body]));
+setInterval(() => {}, 60_000);
+`;
+  writeFileSync(path, source, { mode: 0o755 });
+  return path;
 }

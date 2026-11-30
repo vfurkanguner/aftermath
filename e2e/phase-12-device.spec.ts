@@ -97,6 +97,7 @@ import {
   procsWith,
   type SimSet,
   simState,
+  writeStubbornHelper,
   sweepStaleAvdHomes,
   until,
 } from "./helpers/phase12-app";
@@ -693,6 +694,20 @@ test.describe("device service", () => {
   const REAP_MS = 30_000;
   const OWNER_AVDS = ["a32_api33", "hk_test"];
   const CHAT_TITLE = "Device chat one";
+  /** The server's log line once its boot-time git resolution has settled (either way). */
+  const GIT_RESOLVED = /\[server\] git: /;
+  const GIT_RESOLVE_FAILED = /\[server\] git: none \(resolution failed or timed out/;
+  /** The resolution's own deadline is 10 s; this allows for a slow boot before it starts. */
+  const GIT_RESOLVE_MS = 60_000;
+  /** A stalled reader: long enough for an unread stream to pass the 8 MiB backlog many times over. */
+  const STALL_MS = 15_000;
+  const STREAM_BACKLOG_BYTES = 8 * 1024 * 1024;
+  /** What can sit in the loopback socket buffers on top of the server's backlog when it starts dropping. */
+  const SOCKET_BUFFER_SLACK_BYTES = 8 * 1024 * 1024;
+  const CANCEL_MS = 30_000;
+  /** The server's stop waits 1 s for helpers to exit on EOF, then SIGKILLs them. */
+  const STOP_KILL_MS = 10_000;
+  let gitRetried = false;
 
   let sims: SimSet | null = null;
   let avds: AvdHome | null = null;
@@ -722,15 +737,18 @@ test.describe("device service", () => {
     app = await launchDeviceApp(sims, avds);
     rpc = await DeviceRpc.open(app.page);
     const repo = makeGitRepo();
-    // Setup, not the subject: the server's first git lookup (a login shell) can outlast
-    // AddProject's 10 s budget on a loaded machine, so it is asked again until it answers.
-    let project: { id: string } | null = null;
-    for (let attempt = 0; project === null; attempt += 1) {
-      const added = await rpc.call("AddProject", { path: repo }, 30_000);
-      if (added.ok) project = added.value as { id: string };
-      else if (attempt >= 5) throw new Error(`AddProject failed: ${added.tag}`);
-      else await sleep(5_000);
+    // Setup, not the subject. The server resolves git once at boot; AddProject is sent after that
+    // resolution has reported. A boot resolution that overran its deadline (a loaded machine) is
+    // no answer, and the server resolves again on the next git call (git/binary.ts), so exactly
+    // that case is asked once more; anything else fails here.
+    await until(() => GIT_RESOLVED.test(app!.output()), GIT_RESOLVE_MS, "the server's git resolution");
+    let added = await rpc.call("AddProject", { path: repo }, 30_000);
+    if (!added.ok && added.tag === "NotGitRepo" && GIT_RESOLVE_FAILED.test(app.output())) {
+      gitRetried = true;
+      added = await rpc.call("AddProject", { path: repo }, 30_000);
     }
+    if (!added.ok) throw new Error(`AddProject failed: ${added.tag}`);
+    const project = added.value as { id: string };
     const thread = await rpc.ok<{ id: string }>("CreateThread", {
       projectId: project.id,
       agent: "claude",
@@ -770,7 +788,7 @@ test.describe("device service", () => {
     }
     for (const owner of OWNER_AVDS) expect(list.android.some((d) => d.avd === owner)).toBe(false);
     const owner = expectOwnerUntouched();
-    evidence("device-list", { list, owner, avdSwept, ownerAvdsNamed: OWNER_AVDS.filter((n) => `${n}.ini` in ownerAvdsBefore) });
+    evidence("device-list", { list, owner, avdSwept, gitRetried, ownerAvdsNamed: OWNER_AVDS.filter((n) => `${n}.ini` in ownerAvdsBefore) });
   });
 
   test("device-open-android", async () => {
@@ -861,6 +879,71 @@ test.describe("device service", () => {
     });
   });
 
+
+  /** Swipes the launcher's drawer open and presses Home, for `ms`: the screen keeps changing. */
+  const animateAndroid = async (session: Opened, ms: number): Promise<number> => {
+    const input = (event: unknown) => rpc!.ok("DeviceInput", { deviceSessionId: session.deviceSessionId, event });
+    const t0 = Date.now();
+    let swipes = 0;
+    while (Date.now() - t0 < ms) {
+      await input({ type: "touch", phase: "down", x: 540, y: 1900 });
+      for (let y = 1800; y >= 700; y -= 220) {
+        await input({ type: "touch", phase: "move", x: 540, y });
+        await sleep(16);
+      }
+      await input({ type: "touch", phase: "up", x: 540, y: 700 });
+      await sleep(400);
+      await input({ type: "button", name: "home" });
+      await sleep(400);
+      swipes += 1;
+    }
+    return swipes;
+  };
+
+  test("device-stream-backpressure", async () => {
+    test.setTimeout(SERVICE_TEST_MS);
+    // A renderer that stops reading: the server must skip pictures past its 8 MiB backlog (the
+    // socket's own buffer counted), say how many, and carry on once the reader is back.
+    const session = androidSession!;
+    const opened = await rpc!.ok<Opened>("OpenDevice", { platform: "android", id: AVD_A, chatKey: chat1 });
+    expect(opened.deviceSessionId).toBe(session.deviceSessionId);
+    // Full-size pictures: an unread stream outgrows the backlog in seconds.
+    const stream = await DeviceStream.open(rpc!.serverUrl, opened.stream, { w: "1080" });
+    await until(() => stream.pictures.length > 0, 20_000, "a first picture");
+    stream.setReading(false);
+    const stalledAt = Date.now();
+    const swipes = await animateAndroid(opened, STALL_MS);
+    const bytesWhileStalled = stream.bytes;
+    stream.setReading(true);
+    const resumedAt = Date.now();
+    // What was queued before the drops drains, then the `dropped` report and fresh pictures.
+    await until(() => stream.controls.some((c) => c.type === "dropped"), 30_000, "a dropped report");
+    await animateAndroid(opened, 3_000);
+    const drained = stream.bytes;
+    const dropped = stream.controls.filter((c) => c.type === "dropped").reduce((n, c) => n + Number(c.count), 0);
+    // Pictures before the first `dropped` report: what the server sent before it began skipping.
+    const reportAt = stream.picturesBefore[stream.controls.findIndex((c) => c.type === "dropped")]!;
+    const after = stream.pictures.slice(reportAt);
+    expect(dropped).toBeGreaterThan(0);
+    expect(after.length).toBeGreaterThan(0);
+    // Everything in flight when the reader stopped is bounded: the server's backlog limit, plus
+    // what the two loopback socket buffers held, plus a few pictures.
+    const firstPictureBytes = stream.pictures[0]!.data.length;
+    const delivered = stream.pictures.slice(0, reportAt).reduce((n, p) => n + p.data.length, 0);
+    expect(delivered).toBeLessThan(STREAM_BACKLOG_BYTES + SOCKET_BUFFER_SLACK_BYTES + 4 * firstPictureBytes);
+    stream.close();
+    evidence("device-stream-backpressure", {
+      stalledMs: resumedAt - stalledAt,
+      swipes,
+      bytesWhileStalled,
+      deliveredAroundStall: delivered,
+      bytesTotal: drained,
+      pictureBytes: firstPictureBytes,
+      dropped,
+      picturesAfterResume: after.length,
+    });
+  });
+
   test("device-ownership", async () => {
     test.setTimeout(SERVICE_TEST_MS);
     const { serverUrl } = rpc!;
@@ -944,6 +1027,39 @@ test.describe("device service", () => {
     }
   });
 
+
+  test("device-open-cancel", async () => {
+    test.setTimeout(SERVICE_TEST_MS);
+    // A boot in progress shows as `booting`, and `CancelDeviceOpen` abandons it: the open fails
+    // `cancelled` and the emulator it started is gone.
+    expect(emulatorsOf(avds!.dir).filter((e) => e.avd === AVD_F)).toEqual([]);
+    const opening = rpc!.call("OpenDevice", { platform: "android", id: AVD_F, chatKey: chat1 }, ANDROID_BOOT_MS);
+    const seen: string[] = [];
+    const deadline = Date.now() + 60_000;
+    for (;;) {
+      const list = await rpc!.ok<{ android: { avd: string; state: string }[] }>("ListDevices", {});
+      const state = list.android.find((d) => d.avd === AVD_F)?.state ?? "missing";
+      if (seen.at(-1) !== state) seen.push(state);
+      if (state === "booting" && emulatorsOf(avds!.dir).some((e) => e.avd === AVD_F)) break;
+      if (Date.now() > deadline) throw new Error(`never saw the emulator booting: ${seen.join(" → ")}`);
+      await sleep(250);
+    }
+    // Another chat cannot cancel it.
+    await rpc!.ok("CancelDeviceOpen", { platform: "android", id: AVD_F, chatKey: chat2 });
+    await sleep(1_000);
+    expect(emulatorsOf(avds!.dir).some((e) => e.avd === AVD_F)).toBe(true);
+    const cancelledAt = Date.now();
+    await rpc!.ok("CancelDeviceOpen", { platform: "android", id: AVD_F, chatKey: chat1 });
+    const result = await opening;
+    const answeredMs = Date.now() - cancelledAt;
+    expect(result.ok ? null : result.error).toMatchObject({ _tag: "DeviceUnavailable", reason: "cancelled" });
+    expect(answeredMs).toBeLessThan(CANCEL_MS);
+    await until(() => !emulatorsOf(avds!.dir).some((e) => e.avd === AVD_F) && procsWith(`-avd ${AVD_F}`).length === 0, CANCEL_MS, "the cancelled emulator to end");
+    const listed = await rpc!.ok<{ android: { avd: string; state: string }[] }>("ListDevices", {});
+    expect(listed.android.find((d) => d.avd === AVD_F)?.state).toBe("stopped");
+    evidence("device-open-cancel", { states: seen, cancelledAnswerMs: answeredMs, goneMs: Date.now() - cancelledAt });
+  });
+
   test("device-no-orphans", async () => {
     test.setTimeout(NO_ORPHANS_TEST_MS);
     const baseline = windowCensus();
@@ -974,7 +1090,12 @@ test.describe("device service", () => {
       // The emulator's own children (netsimd) and the crash handlers it spawned around its start.
       const emuChildren = descendantsOf(emulator[0]!.pid, rows);
       const crashpad = rows.filter((r) => r.ppid === 1 && r.command.includes("emulator/crashpad_handler") && Math.abs(r.startedAt - emulator[0]!.startedAt) <= 2_000);
-      const watched = [...helpers, ...emulator, ...emuChildren, ...crashpad];
+      // The guards (an emulator's, and the shutdown guard of S) and their `cat`: they finish their
+      // job once the server is gone, then end; none may stay.
+      const guards = tree.filter((r) => r.command.includes("aftermath-device-guard"));
+      const guardChildren = guards.flatMap((g) => descendantsOf(g.pid, rows)).filter((r) => !emulator.some((e) => e.pid === r.pid) && !emuChildren.some((c) => c.pid === r.pid));
+      expect(guards).toHaveLength(2);
+      const watched = [...helpers, ...emulator, ...emuChildren, ...crashpad, ...guards, ...guardChildren];
       const serverRow = tree.find((r) => r.command.includes("packages/server/dist/main.js") || r.command.includes("--type=utility"));
       const endedAt = Date.now();
       if (ending === "quit") await app!.app.close();
@@ -991,7 +1112,19 @@ test.describe("device service", () => {
       expect(emulatorsOf(avds!.dir).filter((e) => e.avd === AVD_A)).toEqual([]);
       if (serverRow !== undefined) expect(stillAlive(serverRow)).toBe(false);
       facts[ending] = {
-        watched: watched.map((r) => (r.command.includes("aftermath-device-helper") ? "helper" : r.command.includes("qemu-system") ? "emulator" : r.command.includes("netsimd") ? "netsimd" : r.command.includes("crashpad") ? "crashpad" : "other")),
+        watched: watched.map((r) =>
+          r.command.includes("aftermath-device-helper")
+            ? "helper"
+            : r.command.includes("aftermath-device-guard")
+              ? "guard"
+              : r.command.includes("qemu-system")
+                ? "emulator"
+                : r.command.includes("netsimd")
+                  ? "netsimd"
+                  : r.command.includes("crashpad")
+                    ? "crashpad"
+                    : r.command.split(/\s+/)[0]!.split("/").at(-1)!,
+        ),
         reapMs: reap.ms,
         simulatorShutdownMs: shutdownMs,
         preBootedState: simState(sims!.set, P().udid),
@@ -1005,6 +1138,56 @@ test.describe("device service", () => {
     }
     const owner = expectOwnerUntouched();
     evidence("device-no-orphans", { ...facts, owner });
+  });
+
+  test("device-boot-states-and-stop-kill", async () => {
+    test.setTimeout(SERVICE_TEST_MS);
+    // A stand-in helper that ignores its stdin EOF: only the server's own SIGKILL at its stop ends
+    // it (Review I1). Two simulators in states Aftermath did not set: S being booted by this spec
+    // (the app must wait for it and never adopt it), and P being shut down by this spec (the app
+    // must wait for the shutdown, then boot it under its guard). Review I3.
+    const dir = scratchDir("stub");
+    const stub = writeStubbornHelper(dir);
+    expect(simState(sims!.set, P().udid)).toBe("booted");
+    expect(simState(sims!.set, S().udid)).toBe("shutdown");
+    const stubApp = await launchDeviceApp(sims!, avds!, { AFTERMATH_TEST_DEVICE_HELPER: stub });
+    const stubRpc = await DeviceRpc.open(stubApp.page);
+    try {
+      // S: booted by the spec, opened while that boot runs.
+      const boot = spawn("/usr/bin/xcrun", ["simctl", "--set", sims!.set, "boot", S().udid], { stdio: "ignore" });
+      await until(() => simState(sims!.set, S().udid) !== "shutdown", 30_000, "S to start booting");
+      const sSeen = simState(sims!.set, S().udid);
+      const sOpened = await stubRpc.ok<Opened>("OpenDevice", { platform: "ios", id: S().udid, chatKey: chat1 }, OPEN_IOS_MS);
+      await until(() => boot.exitCode !== null, 60_000, "simctl boot to return");
+      expect(simState(sims!.set, S().udid)).toBe("booted");
+      // P: shut down by the spec, opened while it shuts down.
+      const shut = spawn("/usr/bin/xcrun", ["simctl", "--set", sims!.set, "shutdown", P().udid], { stdio: "ignore" });
+      await until(() => simState(sims!.set, P().udid) !== "booted", 30_000, "P to start shutting down");
+      const pSeen = simState(sims!.set, P().udid);
+      const pOpened = await stubRpc.ok<Opened>("OpenDevice", { platform: "ios", id: P().udid, chatKey: chat2 }, OPEN_IOS_MS);
+      await until(() => shut.exitCode !== null, 60_000, "simctl shutdown to return");
+      expect(simState(sims!.set, P().udid)).toBe("booted");
+      expect([sOpened.screen, pOpened.screen]).toEqual([{ width: 402, height: 874, scale: 3 }, { width: 402, height: 874, scale: 3 }]);
+      const stubs = procsWith(stub);
+      expect(stubs).toHaveLength(2);
+      // Graceful quit: the stubs ignore their EOF, so only the server's kill ends them.
+      const quitAt = Date.now();
+      stubRpc.close();
+      await stubApp.app.close();
+      await until(() => procsWith(stub).length === 0, STOP_KILL_MS, "the stand-in helpers to be killed");
+      const stubsGoneMs = Date.now() - quitAt;
+      expect(stubApp.output()).toMatch(/device stop: SIGKILLed 2 helper\(s\) still running after their stdin closed/);
+      // S was booted by the spec: still booted. P was booted by the app: shut down by its guard.
+      await until(() => simState(sims!.set, P().udid) === "shutdown", REAP_MS, "P (app-booted) to shut down");
+      expect(simState(sims!.set, S().udid)).toBe("booted");
+      expect(procsWith("aftermath-device-guard").filter((r) => r.command.includes(sims!.set))).toEqual([]);
+      evidence("device-boot-states-and-stop-kill", { sStateSeen: sSeen, pStateSeen: pSeen, stubsGoneMs, after: { S: simState(sims!.set, S().udid), P: simState(sims!.set, P().udid) } });
+    } finally {
+      stubRpc.close();
+      await stubApp.cleanup();
+      for (const p of procsWith(stub)) process.kill(p.pid, "SIGKILL");
+      removeScratch(dir);
+    }
   });
 });
 
