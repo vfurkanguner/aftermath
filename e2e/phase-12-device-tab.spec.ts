@@ -725,7 +725,14 @@ test("device-hidden-stops-stream", async () => {
     await until(() => liveSockets().length === 1, UI_MS, `the device socket after ${back}`);
     const again = framesOnSockets();
     await animate(2_000);
-    expect(framesOnSockets() - again, `frames again after ${back}`).toBeGreaterThan(0);
+    const facts = async (): Promise<string> =>
+      JSON.stringify({
+        sockets: deviceSockets().slice(-3).map((x) => ({ frames: x.frames, closed: x.closed, controls: x.controls.slice(-3) })),
+        state: await tabRoot().getAttribute("data-state"),
+        drawn: await framesDrawn(),
+        visibility: await P().evaluate(() => document.visibilityState),
+      });
+    expect(framesOnSockets() - again, `frames again after ${back}: ${await facts()}`).toBeGreaterThan(0);
   }
 
   for (const [name, w] of Object.entries(windows)) {
