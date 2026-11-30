@@ -1,8 +1,10 @@
 # Third party notices
 
 `aftermath-device-helper` talks to Xcode's private CoreSimulator and SimulatorKit frameworks. The
-facts it relies on, and the code ported from the projects below, keep their notices here. Both
-projects are MIT licensed; each LICENSE file was read before anything was ported (2026-11-30).
+facts it relies on, and the code ported from the projects below, keep their notices here. All four
+projects are MIT licensed. Each one's LICENSE file was read (idb and OpenSimulator before anything
+was ported, 2026-11-30; OpenDeviceHub and Siniulator through `gh api repos/<repo>/license` in fix
+round 1), and the copyright lines below are copied from those files verbatim.
 
 ## facebook/idb (FBSimulatorControl)
 
@@ -46,7 +48,8 @@ also relies on:
 - **OpenDeviceHub**, Copyright (c) 2026 Samuel Abada, MIT license,
   https://github.com/Mastersam07/OpenDeviceHub — the CoreSimulator selectors and protocols, the
   display port selection and the frame callback approach, verified on Xcode 26.5 and Xcode 27.
-- **Siniulator**, Copyright (c) Krzysztof Magiera, MIT license, https://github.com/kmagiera/Siniulator
+- **Siniulator**, Copyright (c) 2026 Siniulator contributors, MIT license,
+  https://github.com/kmagiera/Siniulator
   — the `PurpleWorkspacePort` orientation message: the 112-byte buffer, the 108-byte message, the
   offsets `0`, `4`, `8`, `0x14`, `0x18`, `0x48` and `0x4c`, and the values `0x13`, `0x7b`,
   `50 | 0x20000` and `4`; the orientation values portrait `1`, upside down `2`, landscape right
