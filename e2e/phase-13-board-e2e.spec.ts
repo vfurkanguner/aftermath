@@ -4,9 +4,11 @@
 // runs the app on a fresh scratch home and data dir with the scripted agent (no live Claude), the
 // window hidden. Evidence holds column ids, labels, widths, counts and run kinds/states only.
 import { expect, test } from "@playwright/test";
-import { rmSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { cardDetail, card, cardsIn, column, diag, dragCard, readyBoard, rpcCard, rpcMove, startToast } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
+import { P9_FIXTURES_DIR as P9_FIXTURES } from "./helpers/phase9";
 import { search } from "./helpers/phase10";
 import {
   closeP13,
@@ -289,15 +291,33 @@ test("board-test-card-not-trapped", async () => {
   const again = card(e.page, "echo one").getByTestId("card-run-tests");
   await expect(again).toHaveText(RUN_TESTS_AGAIN);
   await screenshot(e.page, "board-test-card-not-trapped", "interrupted-run-tests-again");
+  // Ruling K-R4: the same undo window as a move into Test. Undo cancels it and the card is
+  // interrupted again, in place.
   await again.click();
-  await expect(startToast(e.page, "echo one")).toContainText(testingToast("echo one"), { timeout: UI_MS });
+  const againToast = startToast(e.page, "echo one");
+  await expect(againToast).toContainText(testingToast("echo one"), { timeout: UI_MS });
+  await expect(card(e.page, "echo one").getByTestId("card-badge")).toHaveText("Testing…");
+  expect((await runsOf(e, one.id))[0]).toBe("test:pending");
+  await againToast.getByTestId("start-toast-undo").click();
+  await expect(card(e.page, "echo one")).toHaveAttribute("data-badge", "interrupted", { timeout: UI_MS });
+  expect((await runsOf(e, one.id)).slice(0, 2)).toEqual(["test:cancelled", "test:interrupted"]);
+  await expect(card(e.page, "echo one")).toHaveAttribute("data-column", "test");
+  // Again, past the window: the test waits.
+  await card(e.page, "echo one").getByTestId("card-run-tests").click();
+  await sleep(PAST_WINDOW_MS);
   await expect(card(e.page, "echo one")).toHaveAttribute("data-badge", "queued", { timeout: UI_MS });
   const requeued = await runsOf(e, one.id);
-  expect(requeued[0]).toBe("test:queued");
-  expect(requeued[1]).toBe("test:interrupted");
+  expect(requeued.slice(0, 3)).toEqual(["test:queued", "test:cancelled", "test:interrupted"]);
 
-  // 4. Remove the worktree (a removal-failed retry is allowed from any column) while the test
-  // waits: the test is cancelled first, then the tree goes.
+  // 4. A removal that fails (git refuses a dirty tree without force) leaves the test waiting.
+  writeFileSync(join(wt!.path, "scratch.txt"), "untracked\n");
+  const refused = await rawRpc(e.page, "RemoveWorktree", { cardId: one.id, force: false, deleteBranch: false });
+  expect(refused.ok, "a refused removal is a result, not an error").toBe(true);
+  expect((refused.ok ? refused.value : {}) as { removed?: boolean; refused?: string | null }).toMatchObject({ removed: false, refused: "dirty" });
+  expect((await runsOf(e, one.id))[0], "a refused removal keeps the test").toBe("test:queued");
+
+  // 5. The removal (a removal-failed retry is allowed from any column) that happens: then the
+  // waiting test is cancelled, since its tree is gone.
   const removed = await rawRpc(e.page, "RemoveWorktree", { cardId: one.id, force: true, deleteBranch: false });
   expect(removed.ok, "worktree removal under a waiting test").toBe(true);
   expect((removed.ok ? removed.value : {}) as { removed?: boolean }).toMatchObject({ removed: true });
@@ -308,7 +328,8 @@ test("board-test-card-not-trapped", async () => {
   evidence("board-test-card-not-trapped", {
     deleteWaitingTest: "ok",
     recreateWaitingTest: { ok: true, testStill: "queued" },
-    afterRestart: { badge: "interrupted", resume: 0, runTestsAgain: 1, requeued: requeued.slice(0, 2) },
+    afterRestart: { badge: "interrupted", resume: 0, runTestsAgain: 1, undoRestores: "interrupted", requeued: requeued.slice(0, 3) },
+    refusedRemoval: { refused: "dirty", test: "queued" },
     removeWaitingTest: { removed: true, test: "cancelled" },
   });
 });
@@ -373,4 +394,26 @@ test("board-test-column-agent-paths", async () => {
     betaStartedWhileTestWaited: true,
     backInProgress: back.slice(0, 3),
   });
+});
+
+test("board-test-waits-without-login-badge", async () => {
+  test.setTimeout(TEST_MS);
+  // Phase 9's fixtures: `auth-failed` fails its turn with account-login-required.
+  const e = await setupP13(tr, { AFTERMATH_TEST_SCRIPTED_AGENT: P9_FIXTURES });
+  await setWindowSize(e, WINDOW_WIDE);
+  const failing = await rpcCard(e.page, e.projectId, "auth-failed probe");
+  const waiting = await rpcCard(e.page, e.projectId, "echo waits");
+  // The card's account (the default one) now needs login.
+  await rpcMove(e.page, failing.id, "in_progress", 0);
+  await expect(card(e.page, "auth-failed probe").getByTestId("card-account-badge")).toBeVisible({
+    timeout: START_UNDO_MS + START_SLACK_MS,
+  });
+  // A test of a card on that account waits for the suite, not for a login (review M1).
+  await rpcMove(e.page, waiting.id, "test", 0);
+  await sleep(PAST_WINDOW_MS);
+  await expect(card(e.page, "echo waits")).toHaveAttribute("data-badge", "queued", { timeout: UI_MS });
+  await expect(card(e.page, "echo waits").getByTestId("card-waiting-for")).toHaveCount(0);
+  expect((await cardDetail(e.page, waiting.id)).card).toMatchObject({ waitingFor: null });
+  await screenshot(e.page, "board-test-waits-without-login-badge", "test-waits");
+  evidence("board-test-waits-without-login-badge", { accountNeedsLogin: true, testBadge: "queued", waitingFor: null });
 });

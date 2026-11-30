@@ -72,13 +72,13 @@ export async function disposeP13(t: P13Tracker): Promise<void> {
 
 export type P13Env = { launched: Launched; page: Page; repo: string; projectId: string; dataDir: string };
 
-/** A fresh data dir, a committed repo added as a project, its board opened with ⌘B. */
-export async function setupP13(t: P13Tracker): Promise<P13Env> {
+/** A fresh data dir, a committed repo added as a project, its board opened with ⌘B. `env` adds to the board launch's (e.g. another fixtures dir). */
+export async function setupP13(t: P13Tracker, env: Record<string, string> = {}): Promise<P13Env> {
   const { root, dataDir } = makeTempRoot();
   t.roots.push(root);
   const repo = makeBoardRepo();
   t.dirs.push(dirname(repo));
-  const launched = await launchBoard({ dataDir });
+  const launched = await launchBoard({ dataDir, env });
   t.apps.push(launched);
   await addProject(launched, repo);
   const page = launched.page;
