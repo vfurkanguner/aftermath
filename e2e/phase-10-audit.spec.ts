@@ -71,6 +71,18 @@ test("ui-audit", async () => {
   await prepareWorktreeChat(demo.page, seed, h.dataDir);
   // The empty app: a fresh home with no projects.
   const empty = await launchTracked(tr, homeOf(tr));
+  // Review M4: `resetScreen` blurs before every screen, so the walk below can no longer see boot
+  // focus. Check it here, before anything presses Tab: nothing holds focus at launch, so no
+  // keyboard ring shows (activeElement, since a hidden window may not match :focus-visible).
+  const bootFocus = await empty.page.evaluate(() => {
+    const el = document.activeElement;
+    return {
+      onBody: el === null || el === document.body,
+      active: el === null ? null : `${el.tagName.toLowerCase()}${el.getAttribute("data-testid") ? `[data-testid=${el.getAttribute("data-testid")}]` : ""}`,
+      focusVisible: document.querySelectorAll(":focus-visible").length,
+    };
+  });
+  expect(bootFocus, "nothing is focused at launch").toMatchObject({ onBody: true, focusVisible: 0 });
   // Ruling P10-R19: every T6 check kind must fail its failing fixture and pass its passing one.
   const selfCheck = await selfCheckManualKinds(empty.page);
   expect(selfCheck, "manual check kinds misjudged their self-check fixtures").toEqual([]);
@@ -148,6 +160,6 @@ test("ui-audit", async () => {
   writeArtifactJson(join(auditDir, "summary.json"), summary);
   const accepted = new Set(readAccepted().map((a) => a.id));
   const open = unique.filter((f) => !accepted.has(f.id));
-  evidence(t, { total: unique.length, open: open.length, accepted: accepted.size, bySeverity: summary.bySeverity, manualEntries: manual.length, selfCheckProblems: selfCheck.length, focusGuardSkips: focusGuardSkips.count });
+  evidence(t, { bootFocus, total: unique.length, open: open.length, accepted: accepted.size, bySeverity: summary.bySeverity, manualEntries: manual.length, selfCheckProblems: selfCheck.length, focusGuardSkips: focusGuardSkips.count });
   expect(open.map((f) => `${f.severity} ${f.rule} ${f.screen}--${f.viewport} ${f.selector}: ${f.detail}`), "audit findings not in accepted.json").toEqual([]);
 });
