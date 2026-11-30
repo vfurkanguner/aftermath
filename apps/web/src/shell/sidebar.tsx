@@ -95,7 +95,7 @@ function ThreadRow({
           else stop();
         }}
         className={cn(
-          "ml-3 h-8 w-[calc(100%-0.75rem)] rounded-md border bg-surface px-2 text-sm text-text outline-none",
+          "ml-3 h-9 w-[calc(100%-0.75rem)] rounded-md border bg-surface px-2 text-sm text-text outline-none",
           invalid ? "border-danger" : "border-border",
         )}
       />
@@ -114,7 +114,7 @@ function ThreadRow({
       }
       onDoubleClick={() => setEditing(true)}
       className={cn(
-        "ml-3 flex h-8 w-[calc(100%-0.75rem)] items-center gap-2 truncate rounded-md px-2 text-left text-sm text-text hover:bg-surface",
+        "ml-3 flex h-9 w-[calc(100%-0.75rem)] items-center gap-2 truncate rounded-md px-2 text-left text-sm text-text hover:bg-surface",
         active ? "bg-surface" : open && "bg-surface/50",
       )}
     >
@@ -257,7 +257,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
         </Tooltip>
       </div>
 
-      <div className="mt-5 flex min-h-0 flex-1 flex-col px-4">
+      <div className="mt-6 flex min-h-0 flex-1 flex-col px-4">
         <div className="flex items-center justify-between">
           <div className="text-xs font-medium text-text-muted">Projects</div>
           <Button
@@ -305,7 +305,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
                     data-project-id={project.id}
                     title={project.path}
                     onClick={() => openDraft(project.id)}
-                    className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 pr-8 text-left text-sm font-medium text-text"
+                    className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-md px-2 pr-8 text-left text-sm font-medium text-text"
                   >
                     <FolderIcon className="size-4 shrink-0 text-text-muted" />
                     <span className="truncate">{project.name}</span>
