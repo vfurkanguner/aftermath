@@ -835,7 +835,12 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                   Effect.raceFirst(Deferred.await(turn.interruptRequested)),
                   Effect.andThen(barrier.drained),
                   Effect.andThen(
-                    Effect.suspend(() => (turn.interrupted ? Effect.succeed("deny" as const) : approve(ask))),
+                    Effect.suspend(() =>
+                      turn.interrupted
+                        ? Effect.succeed("deny" as const)
+                        : // The turn's own sandbox (its policy at the start), never an adapter's claim.
+                          approve({ ...ask, turnSandboxed: ready.sandbox !== null }),
+                    ),
                   ),
                 ),
               isOutsideCwd: (toolName, input) => isOutsideCwd(cwd, toolName, input, excluded),

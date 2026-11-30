@@ -58,7 +58,26 @@ export interface DecideInput {
   readonly blockedPath?: string | undefined;
   /** Ruling K-R12: the server's own forced ask (`ToolAsk.reason`); asked in every mode, never remembered. */
   readonly forced?: "e2e-unsandboxed" | undefined;
+  /** The asking turn runs sandboxed (`ToolAsk.turnSandboxed`). */
+  readonly turnSandboxed?: boolean | undefined;
 }
+
+/**
+ * Re-review item 1: the board tools whose call into Test (e2e) from a sandboxed turn asks the
+ * owner itself (K-R12, never remembered). In ask mode the tool's own ask is the one prompt: the
+ * gate lets the call through rather than ask twice. Never the other way round: an "always" given
+ * in ask mode must never cover K-R12.
+ */
+const K_R12_TOOLS: ReadonlyArray<string> = [
+  `mcp__${AGENT_BOARD_SERVER_NAME}__board_move_card`,
+  `mcp__${AGENT_BOARD_SERVER_NAME}__board_create_card`,
+];
+const asksForE2eItself = (d: DecideInput): boolean =>
+  d.turnSandboxed === true &&
+  K_R12_TOOLS.includes(d.toolName) &&
+  typeof d.input === "object" &&
+  d.input !== null &&
+  (d.input as Record<string, unknown>).column === "test";
 
 /**
  * The resolved target when it is outside `cwd` (or inside one of `excluded`), else None. Two
@@ -141,6 +160,7 @@ export const decide = (d: DecideInput): Decision => {
   }
   if (d.mode === "auto") return { kind: "allow" };
   if (READ_ONLY_TOOLS.includes(d.toolName)) return { kind: "allow" };
+  if (asksForE2eItself(d)) return { kind: "allow" };
   if (d.alwaysAllowed.includes(d.toolName)) return { kind: "allow" };
   return { kind: "ask", reason: "ask-mode", allowAlways: true };
 };
@@ -219,6 +239,7 @@ export const approvalGateLayer = Layer.effect(
           alwaysAllowed: thread.value.alwaysAllowedTools,
           blockedPath: ask.blockedPath,
           forced: ask.reason,
+          turnSandboxed: ask.turnSandboxed,
         });
         if (decision.kind === "allow") return "allow" as const;
 
