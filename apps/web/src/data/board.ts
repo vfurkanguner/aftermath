@@ -378,7 +378,7 @@ const announceAgentStarts = (board: Board): void => {
     });
   }
   // Only runs still in their window are remembered.
-  for (const id of [...seen]) if (!windows.has(id)) seen.delete(id);
+  for (const id of seen) if (!windows.has(id)) seen.delete(id);
   if (seen.size === 0) announcedAgentRuns.delete(board.projectId);
   else announcedAgentRuns.set(board.projectId, seen);
 };
