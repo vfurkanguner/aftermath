@@ -23,15 +23,15 @@ export const ORIENTATIONS: readonly Orientation[] = [
 export type QuarterTurns = 0 | 1 | 2 | 3;
 
 /**
- * The turn that shows a portrait framebuffer upright: `landscape-left` (UIKit: the device's top
- * edge to the left, home on the right) shows the panel's top on the viewer's left, so the
- * picture turns a quarter counter-clockwise; `landscape-right` the other way.
+ * The turn that shows a portrait framebuffer upright, as the simulator draws it: in
+ * `landscape-left` the UI's top lies along the framebuffer's right edge, so the picture turns a
+ * quarter clockwise; `landscape-right` the other way (measured: E2E `device-input-mapping`).
  */
 export const TURN_OF: Readonly<Record<Orientation, QuarterTurns>> = {
   portrait: 0,
-  "landscape-left": 3,
+  "landscape-left": 1,
   "portrait-upside-down": 2,
-  "landscape-right": 1,
+  "landscape-right": 3,
 };
 
 export const isOrientation = (value: string): value is Orientation =>
