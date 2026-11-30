@@ -1,9 +1,10 @@
 import { execFileSync, spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { onScreenWindowsOf } from "./packaged";
 import { createReporter } from "./report";
 
 /*
@@ -43,6 +44,10 @@ const KEYFRAME_FLAG = 1;
 export const FIXTURE_PREFIX = "aftermath-e2e-";
 /** The fixture device sets' temp dirs (other phases' scratch dirs use `aftermath-e2e-…`). */
 const DEVICE_SET_PREFIX = "aftermath-p12-devices-";
+/** The pid of the process that created a device set, written into the set dir. */
+const OWNER_FILE = "owner.pid";
+/** A set dir with no owner file this old is a leftover, not one being created right now. */
+const OWNERLESS_GRACE_MS = 60_000;
 /** The fixture's device type: a current iPhone the newest runtime supports, this one first. */
 const PREFERRED_DEVICE_TYPE = "com.apple.CoreSimulator.SimDeviceType.iPhone-17";
 const IPHONE_TYPE = /SimDeviceType\.iPhone-/;
@@ -85,6 +90,7 @@ export function createFixture(): Fixture {
   const { runtime, deviceType } = fixtureChoice();
   const name = `${FIXTURE_PREFIX}${randomBytes(4).toString("hex")}`;
   const set = mkdtempSync(join(tmpdir(), DEVICE_SET_PREFIX));
+  writeFileSync(join(set, OWNER_FILE), `${process.pid}\n`);
   const udid = simctl(set, ["create", name, deviceType, runtime]).trim();
   if (!/^[0-9A-F-]{36}$/i.test(udid)) throw new Error(`simctl create printed no UDID: ${udid}`);
   const fixture = { udid, name, runtime, deviceType, set };
@@ -109,10 +115,105 @@ export const devicesInSet = (fixture: Fixture): number => {
   return Object.values(out.devices).reduce((n, list) => n + list.length, 0);
 };
 
-// A worker that dies mid-test still deletes what it created.
-process.on("exit", () => {
+/** Shuts down and deletes every device of a set dir, then the dir. Only for fixture sets. */
+function destroySet(set: string): void {
+  if (!set.startsWith(join(tmpdir(), DEVICE_SET_PREFIX))) throw new Error("refusing to touch a device set this phase does not own");
+  for (const step of ["shutdown", "delete"]) {
+    spawnSync("/usr/bin/xcrun", ["simctl", "--set", set, step, "all"], { stdio: "ignore", timeout: 60_000 });
+  }
+  rmSync(set, { recursive: true, force: true });
+}
+
+const pidAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+
+/**
+ * Removes the fixture sets earlier runs left behind (a worker killed by a signal never reaches
+ * `afterAll`): every `aftermath-p12-devices-*` whose creating pid is gone, or which has no owner
+ * file and is older than a minute. A set whose creator is alive (another session's run) stays.
+ */
+export function sweepStaleSets(): { swept: number; kept: number } {
+  let swept = 0;
+  let kept = 0;
+  for (const entry of readdirSync(tmpdir())) {
+    if (!entry.startsWith(DEVICE_SET_PREFIX)) continue;
+    const set = join(tmpdir(), entry);
+    const ownerFile = join(set, OWNER_FILE);
+    let stale: boolean;
+    if (existsSync(ownerFile)) {
+      const pid = Number(readFileSync(ownerFile, "utf8").trim());
+      stale = !(Number.isInteger(pid) && pid > 0 && pidAlive(pid));
+    } else {
+      stale = Date.now() - statSync(set).mtimeMs > OWNERLESS_GRACE_MS;
+    }
+    if (stale) {
+      destroySet(set);
+      swept += 1;
+    } else {
+      kept += 1;
+    }
+  }
+  return { swept, kept };
+}
+
+/** Makes a set that looks like a killed run's leftover: one shut-down device, a dead owner pid. */
+export function makeStaleSet(): string {
+  const set = mkdtempSync(join(tmpdir(), DEVICE_SET_PREFIX));
+  const dead = spawnSync("/usr/bin/true").pid ?? 0;
+  writeFileSync(join(set, OWNER_FILE), `${dead}\n`);
+  const { runtime, deviceType } = fixtureChoice();
+  simctl(set, ["create", `${FIXTURE_PREFIX}stale`, deviceType, runtime]);
+  return set;
+}
+
+const cleanUpCreated = (): void => {
   for (const fixture of [...created.values()]) deleteFixture(fixture);
-});
+};
+// A worker that dies mid-test still deletes what it created: on a normal exit, and on the
+// signals a killed run sends (then the signal is raised again, so the worker still dies of it).
+// SIGKILL cannot be caught; `sweepStaleSets` at the next run's start removes what it leaves.
+process.on("exit", cleanUpCreated);
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+  process.once(signal, () => {
+    cleanUpCreated();
+    process.kill(process.pid, signal);
+  });
+}
+
+/** Simulator.app's pids (it may be running for the owner; it is never started or touched here). */
+const simulatorAppPids = (): number[] => {
+  const r = spawnSync("/usr/bin/pgrep", ["-x", "Simulator"], { encoding: "utf8" });
+  return r.stdout.split("\n").map((l) => Number(l.trim())).filter((n) => Number.isInteger(n) && n > 0);
+};
+
+export type WindowCensus = { simulatorApp: { pid: number; windows: number; onscreen: number }[]; helper: { windows: number; onscreen: number } | null };
+
+/** On-screen windows of Simulator.app and of a helper pid (CGWindowList, phase 8's JXA probe). */
+export function windowCensus(helperPid?: number): WindowCensus {
+  return {
+    simulatorApp: simulatorAppPids().map((pid) => ({ pid, ...onScreenWindowsOf(pid) })),
+    helper: helperPid === undefined ? null : onScreenWindowsOf(helperPid),
+  };
+}
+
+/** Simulator.app's on-screen windows, summed (the owner's own windows are the baseline). */
+export const simulatorOnscreen = (c: WindowCensus): number => c.simulatorApp.reduce((n, w) => n + w.onscreen, 0);
+
+const REFERENCE_DIR = join(repoRoot, "e2e/fixtures/phase-12");
+/** The reference screenshot of a page for the fixture's device type and runtime, if one is recorded. */
+export function referenceShot(fixture: Fixture, page: string): string {
+  const device = fixture.deviceType.replace(/^.*SimDeviceType\./, "");
+  const runtime = fixture.runtime.replace(/^.*SimRuntime\./, "");
+  const file = join(REFERENCE_DIR, `${page}--${device}--${runtime}.png`);
+  if (!existsSync(file)) throw new Error(`no reference ${page} screenshot for ${device} on ${runtime}: record e2e/fixtures/phase-12/${page}--${device}--${runtime}.png`);
+  return file;
+}
 
 /** Boots headless (no Simulator.app) and waits until the device has finished booting. */
 export function bootHeadless(fixture: Fixture): void {
@@ -206,6 +307,24 @@ export class Helper {
     return this.messages.find((m) => m.type === type);
   }
 
+  /** Writes raw bytes to the helper's stdin (framing tests). */
+  writeRaw(bytes: Buffer): void {
+    this.child.stdin.write(bytes);
+  }
+
+  /** The first message of `type` at or after index `from` that `matches`, within `timeoutMs`. */
+  async waitMessageAfter(from: number, type: string, timeoutMs: number, matches: (m: HelperMessage) => boolean = () => true): Promise<HelperMessage> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const m = this.messages.slice(from).find((x) => x.type === type && matches(x));
+      if (m !== undefined) return m;
+      if (this.exit !== null || Date.now() > deadline) {
+        throw new Error(`no matching "${type}" after message ${from} (exit ${JSON.stringify(this.exit)}); messages ${JSON.stringify(this.messages.slice(from))}`);
+      }
+      await sleep(25);
+    }
+  }
+
   async waitMessage(type: string, timeoutMs: number): Promise<HelperMessage> {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
@@ -230,8 +349,20 @@ export class Helper {
     return this.exit ?? { code: null, signal: null };
   }
 
-  waitExit(): Promise<void> {
-    return this.exited;
+  /** Waits for the helper to exit by itself within `ms`; past that it is killed and this throws. */
+  async waitExit(ms: number): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<"late">((r) => {
+      timer = setTimeout(() => r("late"), ms);
+    });
+    const outcome = await Promise.race([this.exited.then(() => "exited" as const), late]);
+    clearTimeout(timer);
+    if (outcome === "late") {
+      this.child.kill("SIGKILL");
+      await this.exited;
+      throw new Error(`the helper did not exit within ${ms} ms (killed); messages ${JSON.stringify(this.messages)}`);
+    }
+    return this.exit ?? { code: null, signal: null };
   }
 }
 
@@ -351,6 +482,15 @@ export function diffShare(a: string, b: string, band: Band = WHOLE): number {
 }
 
 /** A scratch dir under the OS temp dir, removed by the caller. */
+/** A JSON command frame, for writing in pieces. */
+export function frameOf(message: Record<string, unknown>): Buffer {
+  const body = Buffer.from(JSON.stringify(message), "utf8");
+  const header = Buffer.alloc(HEADER_BYTES + 1);
+  header.writeUInt32BE(body.length + 1, 0);
+  header[HEADER_BYTES] = KIND_JSON;
+  return Buffer.concat([header, body]);
+}
+
 export const scratchDir = (label: string): string => mkdtempSync(join(tmpdir(), `aftermath-p12-${label}-`));
 export const removeScratch = (dir: string): void => rmSync(dir, { recursive: true, force: true });
 export const writeBytes = (file: string, data: Buffer): void => {

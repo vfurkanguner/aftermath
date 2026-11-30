@@ -2,27 +2,36 @@
 // straight from Node over its stdio protocol against a fixture simulator this spec creates
 // (`aftermath-e2e-<random>`, in a device set of its own, booted headless with simctl, deleted
 // after, also on failure). No app window and no Simulator.app: the private device set keeps the
-// fixture out of the owner's devices and out of a running Simulator.app's sight.
+// fixture out of the owner's devices and out of a running Simulator.app's sight, and the window
+// census below proves it after the boot and after streaming.
 //
 // How this can fail (written before the code):
 // - Xcode moved SimulatorKit (Xcode 27: `Contents/SharedFrameworks`): the helper finds only one
-//   location, or crashes (a dlopen/dlsym of nothing, a nil class messaged) instead of reporting
-//   `unsupported-xcode` (plan Review Focus 1);
-// - `DEVELOPER_DIR` is ignored, so a broken Xcode passes for the installed one;
+//   location, or crashes (a dlopen/dlsym of nothing, a nil class messaged, an unrecognised
+//   selector) instead of reporting `unsupported-xcode` (plan Review Focus 1);
+// - a SimulatorKit that loads but lacks the Indigo symbols or the HID client passes the probe;
+// - `DEVELOPER_DIR` is ignored, or only its exact `…/Contents/Developer` spelling works (a trailing
+//   slash or the `.app` path that xcode-select accepts skips the Xcode 27 location);
 // - a shut-down or unknown device is streamed anyway, or the helper hangs instead of `not-booted`;
 // - the stream starts with no `hello` / `config`, or `config`'s avcC does not describe the units
 //   (a decoder given it decodes nothing, or a blank picture);
 // - frames arrive only on damage at a few per second (the callback is wrong) or never (callbacks
 //   registered on the wrong port), so an animating screen gives fewer than 30 units a second;
-// - a touch is sent in the wrong units (pixels for points, or not normalised), lands nowhere and
-//   the screen stays the same, or the down never gets its up (the row stays highlighted only);
-// - `pause` keeps encoding (units still arrive), or `resume` waits for the next damage instead of
-//   sending a keyframe at once (a client attaching to a still screen sees nothing);
-// - the helper outlives its stdin (the server's end), leaving an orphan.
+// - booting or streaming the fixture opens a window (Simulator.app picks the device up);
+// - a touch is sent in the wrong units (pixels for points, or not normalised), lands nowhere or on
+//   another row (a different page opens), or the down never gets its up;
+// - `pause` keeps encoding (units still arrive) or keeps the frame callbacks running, or `resume`
+//   waits for the next damage instead of sending a keyframe at once;
+// - a rotation fails silently, so the server's input mapping turns while the device does not;
+// - a command split across two writes, a garbage frame or an unknown command breaks the stream,
+//   or a broken frame length ends the session as if the server had closed it (exit 0);
+// - the helper outlives its stdin (the server's end), also when its stdout is not being read;
+// - a run killed by a signal leaves its booted fixture behind for every later run.
 //
-// Evidence holds counts, sizes, rates, reasons and the redacted paths only; PNGs are the stream's
-// last picture as ffmpeg decodes it, and simctl screenshots before and after the tap.
+// Evidence holds counts, sizes, rates, reasons, window counts and the redacted paths only; PNGs
+// are the stream's last picture as ffmpeg decodes it, and simctl screenshots around the tap.
 import { expect, test } from "@playwright/test";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -34,23 +43,30 @@ import {
   deviceScreenshot,
   deviceState,
   diffShare,
+  frameOf,
   Helper,
   HELPER_BINARY,
   launchApp,
+  makeStaleSet,
   maxUnitsPerSecond,
   OTHER_BUNDLE,
   p12,
   pictureStats,
   probe,
+  referenceShot,
   removeScratch,
   scratchDir,
   SETTINGS_BUNDLE,
+  simulatorOnscreen,
   sleep,
   streamArgs,
-  type Fixture,
+  sweepStaleSets,
   terminateApp,
+  windowCensus,
   writeBytes,
   BOOT_MS,
+  type Fixture,
+  type WindowCensus,
 } from "./helpers/phase12";
 
 const { evidence, record, writeReport, artifactDir } = p12;
@@ -81,22 +97,40 @@ const SETTLE_LIMIT_MS = 30_000;
  * it animates on its own (the dotted Apple Account ring), so it is left out.
  */
 const LIST_BAND = { top: 0.42, bottom: 0.9 };
-/** Pixels of the band that change when the tap navigates to General. */
+/** Pixels of the band that change when the tap navigates. */
 const MIN_TAP_DIFF = 0.05;
 /** Pixels of the band that change with no input at all. */
 const MAX_IDLE_DIFF = 0.005;
+/** The after-tap band against the recorded General page: the same page, give or take. */
+const MAX_REFERENCE_DIFF = 0.01;
 const PAUSE_WINDOW_MS = 1_000;
 /** Frames already encoded when `pause` lands may still arrive. */
 const PAUSE_DRAIN_MS = 300;
+/** A helper that reports an error, or whose stdin closed, is gone within this. */
+const EXIT_MS = 5_000;
+/** The helper's hard deadline on stdin EOF is 0.5 s; this allows for process teardown. */
+const EOF_UNDER_BACKPRESSURE_MS = 1_500;
+/** Long enough to fill the stdout pipe while nobody reads it. */
+const BACKPRESSURE_FILL_MS = 2_000;
+/** The gap between the two halves of a split command. */
+const SPLIT_GAP_MS = 50;
+/** The helper's exit code for a broken inbound frame (distinct from a clean end, 0). */
+const PROTOCOL_EXIT = 65;
+const STATE_MS = 3_000;
 const TEST_MS = 120_000;
 
 test.describe.configure({ mode: "serial" });
 
 let fixture: Fixture | null = null;
 let scratch = "";
+let sweptAtStart = { swept: 0, kept: 0 };
+/** The window census before this spec booted anything (Simulator.app may hold the owner's windows). */
+let windowsBefore: WindowCensus | null = null;
 
 test.beforeAll(() => {
   if (!existsSync(HELPER_BINARY)) throw new Error(`no helper at apps/device-helper/.build/release: run vp run build`);
+  sweptAtStart = sweepStaleSets();
+  windowsBefore = windowCensus();
   scratch = scratchDir("device");
   fixture = createFixture();
 });
@@ -128,15 +162,43 @@ async function animate(ms: number): Promise<void> {
   }
 }
 
+/** No new on-screen window: Simulator.app has no more than before, the helper has none. */
+function expectNoWindow(helperPid?: number): WindowCensus {
+  const now = windowCensus(helperPid);
+  expect(simulatorOnscreen(now), "a Simulator.app window appeared").toBeLessThanOrEqual(simulatorOnscreen(windowsBefore ?? now));
+  if (now.helper !== null) expect(now.helper.windows, "the helper owns a window").toBe(0);
+  return now;
+}
+
 const unitsArePaced = (h: Helper): boolean => h.units.every((u, i) => i === 0 || u.ptsUs > (h.units[i - 1]?.ptsUs ?? -1n));
+
+test("fixture-sweep", async () => {
+  test.setTimeout(TEST_MS);
+  // A killed run's leftover (a dead creator pid) goes; this run's own set (a live pid) stays.
+  const stale = makeStaleSet();
+  const swept = sweepStaleSets();
+  expect(existsSync(stale)).toBe(false);
+  expect(existsSync(device().set)).toBe(true);
+  expect(swept.swept).toBeGreaterThanOrEqual(1);
+  evidence("fixture-sweep", { sweptAtStart, sweptNow: swept, staleRemoved: !existsSync(stale), ownSetKept: existsSync(device().set) });
+});
 
 test("helper-framework-probe", async () => {
   test.setTimeout(TEST_MS);
   const real = probe();
   expect(real.status).toBe(0);
   expect(real.json.ok).toBe(true);
-  expect(String(real.json.xcodePath)).toMatch(/\.app$/);
+  const xcodeApp = String(real.json.xcodePath);
+  expect(xcodeApp).toMatch(/\.app$/);
   expect(existsSync(String(real.json.simulatorKitPath))).toBe(true);
+
+  // DEVELOPER_DIR as people write it: a trailing slash, or the `.app` that xcode-select accepts.
+  const slashed = probe({ ...process.env, DEVELOPER_DIR: `${xcodeApp}/Contents/Developer/` });
+  expect(slashed.json.ok).toBe(true);
+  expect(slashed.json.xcodePath).toBe(xcodeApp);
+  const appOnly = probe({ ...process.env, DEVELOPER_DIR: xcodeApp });
+  expect(appOnly.json.ok).toBe(true);
+  expect(appOnly.json.xcodePath).toBe(xcodeApp);
 
   // A DEVELOPER_DIR with no Xcode in it: reported, never a crash.
   const fake = join(scratch, "Fake.app", "Contents", "Developer");
@@ -148,7 +210,8 @@ test("helper-framework-probe", async () => {
   expect(broken.json.ok).toBe(false);
   expect(broken.json.reason).toBe("unsupported-xcode");
 
-  // Xcode 27's layout: SimulatorKit only in `Contents/SharedFrameworks`, none in the developer dir.
+  // Xcode 27's layout: SimulatorKit only in `Contents/SharedFrameworks`, none in the developer dir,
+  // reached both through `…/Contents/Developer` and through the `.app` path.
   const x27 = join(scratch, "Xcode27.app", "Contents");
   mkdirSync(join(x27, "Developer"), { recursive: true });
   mkdirSync(join(x27, "SharedFrameworks"), { recursive: true });
@@ -158,27 +221,46 @@ test("helper-framework-probe", async () => {
   expect(moved.signal).toBeNull();
   expect(moved.json.ok).toBe(true);
   expect(String(moved.json.simulatorKitPath)).toContain("/Contents/SharedFrameworks/SimulatorKit.framework/");
+  const movedApp = probe({ ...process.env, DEVELOPER_DIR: join(scratch, "Xcode27.app") });
+  expect(movedApp.json.ok).toBe(true);
+
+  // A SimulatorKit that loads but is not one (no Indigo builders, no HID client): reported.
+  const hollow = join(scratch, "Hollow.app", "Contents");
+  mkdirSync(join(hollow, "Developer"), { recursive: true });
+  const hollowKit = join(hollow, "SharedFrameworks", "SimulatorKit.framework");
+  mkdirSync(hollowKit, { recursive: true });
+  execFileSync("/usr/bin/xcrun", ["clang", "-dynamiclib", "-x", "c", "-o", join(hollowKit, "SimulatorKit"), "/dev/null"]);
+  const missing = probe({ ...process.env, DEVELOPER_DIR: join(hollow, "Developer") });
+  expect(missing.signal).toBeNull();
+  expect(missing.status).toBe(0);
+  expect(missing.json.ok).toBe(false);
+  expect(missing.json.reason).toBe("unsupported-xcode");
+  expect(String(missing.json.detail)).toContain("IndigoHIDMessageForMouseNSEvent");
+  expect(String(missing.json.detail)).toContain("SimDeviceLegacyHIDClient");
 
   // The stream entry point reports the same, as a protocol error, and exits without a signal.
   const streamBroken = new Helper(streamArgs(device()), fakeEnv);
-  await streamBroken.waitExit();
-  const brokenError = streamBroken.message("error");
-  expect(streamBroken.exit?.signal).toBeNull();
-  expect(brokenError?.reason).toBe("unsupported-xcode");
+  const brokenExit = await streamBroken.waitExit(EXIT_MS);
+  expect(brokenExit.signal).toBeNull();
+  expect(streamBroken.message("error")?.reason).toBe("unsupported-xcode");
 
   // A shut-down device: `not-booted`, then exit.
   expect(deviceState(device())).toBe("Shutdown");
   const notBooted = new Helper(streamArgs(device()));
-  await notBooted.waitExit();
-  expect(notBooted.exit?.signal).toBeNull();
+  const notBootedExit = await notBooted.waitExit(EXIT_MS);
+  expect(notBootedExit.signal).toBeNull();
   expect(notBooted.message("error")?.reason).toBe("not-booted");
 
   evidence("helper-framework-probe", {
     installed: real,
+    trailingSlash: slashed,
+    appPath: appOnly,
     fakeDeveloperDir: broken,
     xcode27Layout: moved,
-    streamWithFakeDeveloperDir: { exit: streamBroken.exit, messages: streamBroken.messages },
-    streamShutDownDevice: { exit: notBooted.exit, messages: notBooted.messages },
+    xcode27AppPath: movedApp,
+    simulatorKitWithoutSymbols: missing,
+    streamWithFakeDeveloperDir: { exit: brokenExit, messages: streamBroken.messages },
+    streamShutDownDevice: { exit: notBootedExit, messages: notBooted.messages },
   });
 });
 
@@ -187,11 +269,15 @@ test("helper-streams-frames", async () => {
   const bootStarted = Date.now();
   bootHeadless(device());
   const bootMs = Date.now() - bootStarted;
+  const afterBoot = expectNoWindow();
 
   const h = new Helper(streamArgs(device()));
   try {
     const hello = await h.waitMessage("hello", HELLO_MS);
     const screen = hello.screen as { w: number; h: number; scale: number };
+    expect(hello.input).toBe(true);
+    expect(hello.orientation).toBe("portrait");
+    expect(["screen", "legacy"]).toContain(hello.callbacks);
     expect(screen.w).toBeGreaterThan(0);
     expect(screen.h).toBeGreaterThan(screen.w);
     expect(screen.scale).toBeGreaterThanOrEqual(2);
@@ -205,6 +291,7 @@ test("helper-streams-frames", async () => {
     const perSecond = maxUnitsPerSecond(during);
     expect(perSecond).toBeGreaterThanOrEqual(MIN_UNITS_PER_SECOND);
     expect(unitsArePaced(h)).toBe(true);
+    const afterStreaming = expectNoWindow(h.child.pid);
 
     // The stream from its last keyframe to the end, decoded with only `config`'s avcC: every unit
     // decodes, and the last picture (the app the animation ended on) has real content.
@@ -236,6 +323,7 @@ test("helper-streams-frames", async () => {
       decodedFromLastKeyframe: { units: tail.length, pictures: decoded, keyframeBytes: tail[0]?.length ?? 0 },
       lastPicture: stats,
       exitOnStdinEnd: exit,
+      windows: { beforeBoot: windowsBefore, afterBoot, afterStreaming },
     });
   } finally {
     await h.close();
@@ -244,9 +332,11 @@ test("helper-streams-frames", async () => {
 
 test("helper-touch", async () => {
   test.setTimeout(TEST_MS);
+  const reference = referenceShot(device(), "settings-general");
   const h = new Helper(streamArgs(device()));
   try {
     const hello = await h.waitMessage("hello", HELLO_MS);
+    expect(hello.input).toBe(true);
     const screen = hello.screen as { w: number; h: number; scale: number };
     terminateApp(device(), OTHER_BUNDLE);
     terminateApp(device(), SETTINGS_BUNDLE);
@@ -280,9 +370,24 @@ test("helper-touch", async () => {
     deviceScreenshot(device(), after);
     const tapDiff = diffShare(before, after, LIST_BAND);
     expect(tapDiff).toBeGreaterThanOrEqual(MIN_TAP_DIFF);
+    // Not just "something changed": the page that opened is General (a row off opens another).
+    const referenceDiff = diffShare(reference, after, LIST_BAND);
+    expect(referenceDiff).toBeLessThanOrEqual(MAX_REFERENCE_DIFF);
     expect(h.message("error")).toBeUndefined();
 
-    evidence("helper-touch", { screen, tapPoints: point, band: LIST_BAND, settleRounds, idleDiff, maxIdleDiff: MAX_IDLE_DIFF, tapDiff, minTapDiff: MIN_TAP_DIFF });
+    evidence("helper-touch", {
+      screen,
+      tapPoints: point,
+      band: LIST_BAND,
+      settleRounds,
+      idleDiff,
+      maxIdleDiff: MAX_IDLE_DIFF,
+      tapDiff,
+      minTapDiff: MIN_TAP_DIFF,
+      reference: reference.replace(/^.*\/e2e\//, "e2e/"),
+      referenceDiff,
+      maxReferenceDiff: MAX_REFERENCE_DIFF,
+    });
   } finally {
     await h.close();
   }
@@ -293,15 +398,22 @@ test("helper-pause", async () => {
   const h = new Helper(streamArgs(device()));
   try {
     await h.waitMessage("config", HELLO_MS + CONFIG_MS);
+    const mark = h.messages.length;
     h.send({ type: "pause" });
+    // Paused means the frame callbacks are unregistered too, not only that encoding stops.
+    const paused = await h.waitMessageAfter(mark, "state", STATE_MS, (m) => m.paused === true);
+    expect(paused.callbacksRegistered).toBe(false);
     await sleep(PAUSE_DRAIN_MS);
     const pausedAt = performance.now();
     await animate(PAUSE_WINDOW_MS);
     const whilePaused = h.unitsSince(pausedAt).length;
     expect(whilePaused).toBe(0);
 
+    const resumeMark = h.messages.length;
     h.send({ type: "resume" });
     const resumedAt = performance.now();
+    const resumed = await h.waitMessageAfter(resumeMark, "state", STATE_MS, (m) => m.paused === false);
+    expect(resumed.callbacksRegistered).toBe(true);
     await animate(PAUSE_WINDOW_MS);
     const afterResume = h.unitsSince(resumedAt);
     expect(afterResume.length).toBeGreaterThan(0);
@@ -311,11 +423,93 @@ test("helper-pause", async () => {
 
     evidence("helper-pause", {
       pauseWindowMs: PAUSE_WINDOW_MS,
+      statePaused: paused,
       unitsWhilePaused: whilePaused,
+      stateResumed: resumed,
       unitsInSecondAfterResume: afterResume.length,
       firstAfterResumeIsKeyframe: afterResume[0]?.keyframe ?? null,
     });
   } finally {
+    await h.close();
+  }
+});
+
+test("helper-rotate", async () => {
+  test.setTimeout(TEST_MS);
+  const h = new Helper(streamArgs(device()));
+  try {
+    await h.waitMessage("hello", HELLO_MS);
+    launchApp(device(), SETTINGS_BUNDLE);
+    const results: Record<string, unknown>[] = [];
+    for (const to of ["landscape-left", "portrait", "sideways"]) {
+      const mark = h.messages.length;
+      h.send({ type: "rotate", to });
+      const ack = await h.waitMessageAfter(mark, "rotated", STATE_MS, (m) => m.to === to);
+      const state = await h.waitMessageAfter(mark, "state", STATE_MS);
+      results.push({ to, ack, state });
+      if (to === "sideways") {
+        expect(ack.ok).toBe(false);
+        expect(state.orientation).toBe("portrait");
+      } else {
+        expect(ack.ok).toBe(true);
+        expect(state.orientation).toBe(to);
+      }
+    }
+    expect(h.message("error")).toBeUndefined();
+    evidence("helper-rotate", { results });
+  } finally {
+    await h.close();
+  }
+});
+
+test("helper-input-framing", async () => {
+  test.setTimeout(TEST_MS);
+  const h = new Helper(streamArgs(device()));
+  try {
+    await h.waitMessage("config", HELLO_MS + CONFIG_MS);
+    // Garbage JSON, an unknown command and a command split across two writes: skipped, skipped,
+    // then the split `pause` takes effect.
+    const garbage = Buffer.concat([Buffer.from([0, 0, 0, 5, 1]), Buffer.from("{oops", "utf8")]);
+    garbage.writeUInt32BE(garbage.length - 4, 0);
+    h.writeRaw(garbage);
+    h.writeRaw(frameOf({ type: "dance" }));
+    const mark = h.messages.length;
+    const pause = frameOf({ type: "pause" });
+    h.writeRaw(pause.subarray(0, 7));
+    await sleep(SPLIT_GAP_MS);
+    h.writeRaw(pause.subarray(7));
+    const paused = await h.waitMessageAfter(mark, "state", STATE_MS, (m) => m.paused === true);
+    expect(h.exit).toBeNull();
+    expect(h.message("error")).toBeUndefined();
+
+    // A zero-length frame is a broken stream: `error protocol` and a distinct exit code.
+    h.writeRaw(Buffer.from([0, 0, 0, 0]));
+    const exit = await h.waitExit(EXIT_MS);
+    expect(exit).toEqual({ code: PROTOCOL_EXIT, signal: null });
+    expect(h.message("error")?.reason).toBe("protocol");
+    evidence("helper-input-framing", { pausedAfterSplit: paused, brokenFrameExit: exit, error: h.message("error") });
+  } finally {
+    await h.close();
+  }
+});
+
+test("helper-exits-on-eof-under-backpressure", async () => {
+  test.setTimeout(TEST_MS);
+  const h = new Helper(streamArgs(device()));
+  try {
+    await h.waitMessage("config", HELLO_MS + CONFIG_MS);
+    // The server stops reading (a slow WebSocket, a closed tab) while frames keep coming, so the
+    // helper blocks writing; then the server closes stdin. The helper must still go.
+    h.child.stdout.pause();
+    await animate(BACKPRESSURE_FILL_MS);
+    const closedAt = performance.now();
+    h.child.stdin.end();
+    const exit = await h.waitExit(EOF_UNDER_BACKPRESSURE_MS);
+    const exitMs = Math.round(performance.now() - closedAt);
+    expect(exit.signal).toBeNull();
+    evidence("helper-exits-on-eof-under-backpressure", { fillMs: BACKPRESSURE_FILL_MS, exit, exitMs, limitMs: EOF_UNDER_BACKPRESSURE_MS });
+  } finally {
+    h.child.stdout.resume();
     await h.close();
   }
 });
