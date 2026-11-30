@@ -348,7 +348,28 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
     name: "toast",
     reach: async (ctx) => {
       await openDemoBoard(ctx);
-      await dragCard(ctx.page, "Write the onboarding guide", "in_progress", 0);
+      const dbg = (label: string, v: unknown): void => {
+        mkdirSync(join(repoRoot, "e2e/test-results"), { recursive: true });
+        appendFileSync(join(repoRoot, "e2e/test-results/DEBUG-toast.log"), `${ctx.viewport} ${label} ${JSON.stringify(v)}\n`);
+      };
+      const probe = async (label: string): Promise<void> =>
+        dbg(label, await ctx.page.evaluate(() => ({
+          toasts: [...document.querySelectorAll('[data-testid="toast-host"]')].map((e) => (e as HTMLElement).innerText),
+          live: [...document.querySelectorAll("[aria-live]")].map((e) => (e as HTMLElement).innerText).filter((x) => x !== ""),
+          overlay: document.querySelectorAll('[data-testid="board-card-overlay"]').length,
+          dialog: document.querySelectorAll('[data-testid="confirm-dialog"]').length,
+          cols: [...document.querySelectorAll('[data-testid="board-column"]')].map((c) => (c as HTMLElement).innerText.split("\n").slice(0, 2).join("|")),
+          card: [...document.querySelectorAll('[data-testid="board-card"]')].filter((c) => (c as HTMLElement).innerText.includes("onboarding")).map((c) => ({ col: c.closest('[data-testid="board-column"]')?.getAttribute("data-column"), text: (c as HTMLElement).innerText })),
+        })));
+      const onConsole = (m: { text: () => string }): void => dbg("console", m.text());
+      ctx.page.on("console", onConsole);
+      await probe("before");
+      await dragCard(ctx.page, "Write the onboarding guide", "in_progress", 0, { beforeDrop: () => probe("beforeDrop") });
+      for (let i = 0; i < 6; i++) {
+        await probe(`after${i}`);
+        await sleep(150);
+      }
+      ctx.page.off("console", onConsole);
       await expect(ctx.page.getByTestId("start-toast").first()).toBeVisible({ timeout: UI_MS });
     },
     leave: async ({ page }) => {
