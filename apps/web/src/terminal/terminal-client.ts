@@ -315,7 +315,10 @@ export const attach = (
       const waits: Promise<void>[] = [];
       for (const e of events) {
         if (e.type === "data" || e.type === "replay") countReceived(terminalId, e.data.length);
-        if (e.type === "exit") sawExit = true;
+        if (e.type === "exit") {
+          sawExit = true;
+          receivedUnits.delete(terminalId);
+        }
         if (e.type === "replay") noteReplay(terminalId, e.lastAppliedSeq);
         const w = onEvent(e);
         if (w !== undefined) waits.push(w);
@@ -353,6 +356,7 @@ export const holdTerminal = (terminalId: string, onEvent: (e: HoldEvent) => void
   const finish = (e: HoldEvent): void => {
     if (over) return;
     over = true;
+    receivedUnits.delete(terminalId);
     onEvent(e);
     // After this run returns: the registration must not interrupt its own fiber.
     queueMicrotask(() => dispose());
@@ -374,7 +378,8 @@ export const holdTerminal = (terminalId: string, onEvent: (e: HoldEvent) => void
 
 /**
  * Terminal output (replay and live data, in UTF-16 units) this page has received per terminal,
- * for diagnostics: a held terminal whose view is not mounted must receive none.
+ * for diagnostics: a held terminal whose view is not mounted must receive none. An entry goes
+ * when its terminal ends (exit, gone, closed).
  */
 const receivedUnits = new Map<string, number>();
 const countReceived = (terminalId: string, units: number): void => {
@@ -577,6 +582,7 @@ const goneTerminals = new Set<string>();
 
 const markGone = (terminalId: string): void => {
   goneTerminals.add(terminalId);
+  receivedUnits.delete(terminalId);
   dropInput(terminalId);
 };
 
