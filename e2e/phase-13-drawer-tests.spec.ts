@@ -759,7 +759,7 @@ test("drawer-recreate-terminal-open", async () => {
   // is refused while the card's chat has a terminal open; it says so, "Close terminals" closes
   // them and retries, and the recreate then succeeds (the tree is active again, files back).
   const TERMINAL_OPEN = "Close this chat's terminals (side panel) first";
-  let e = await setupP13(tr);
+  const e = await setupP13(tr);
   await setWindowSize(e, WINDOW_WIDE);
   const c = await rpcCard(e.page, e.projectId, "echo recreate card");
   await rpcMove(e.page, c.id, "in_progress", 0);
@@ -769,12 +769,11 @@ test("drawer-recreate-terminal-open", async () => {
   const before = await detailOf(e, c.id);
   const threadId = before.card.threadId!;
   const wtPath = before.worktree!.path;
-  // A half-deleted tree: the row says removal-failed and a tracked file is gone.
-  await closeP13(tr, e);
-  expect(setCardWorktreeState(e.dataDir, c.id, "removal-failed")).toBe(1);
-  e = await relaunchP13(tr, e);
-  const tracked = git(wtPath, "ls-files").split("\n").filter(Boolean)[0]!;
-  rmSync(join(wtPath, tracked));
+  // The chat's terminal opens while the tree is active (a terminal never opens on a tree that is
+  // not). Then the tree turns half-deleted under it: the row says removal-failed (written with
+  // the app running; the board reads it per call) and a tracked file is gone. The app's own flows
+  // reach this only in a narrow race (see the report); the guard and the drawer's answer are
+  // what this test proves.
   const opened = await rawRpc(e.page, "OpenTerminal", { projectId: e.projectId, threadId, cols: 80, rows: 24 });
   expect(opened.ok, JSON.stringify(opened)).toBe(true);
   const listed = async () => {
@@ -782,6 +781,9 @@ test("drawer-recreate-terminal-open", async () => {
     return r.ok ? (r.value as { threadId?: string | null }[]).filter((t) => t.threadId === threadId).length : -1;
   };
   expect(await listed()).toBe(1);
+  expect(setCardWorktreeState(e.dataDir, c.id, "removal-failed")).toBe(1);
+  const tracked = git(wtPath, "ls-files").split("\n").filter(Boolean)[0]!;
+  rmSync(join(wtPath, tracked));
 
   const d = await openDrawer(e, "echo recreate card");
   const section = d.getByTestId("drawer-worktree");
