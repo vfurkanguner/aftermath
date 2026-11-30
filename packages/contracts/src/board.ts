@@ -86,12 +86,6 @@ export const ASK_OWNER_TO_START_MORE_COPY = "Ask the owner to start more cards";
  */
 export const SANDBOXED_TESTS_NEED_WEBKIT_COPY =
   "Sandboxed test runs use WebKit; set the e2e browser to webkit (or turn the sandbox off for this card)";
-/**
- * Ruling K-R12 (until the owner decides K-R6): an agent on a sandboxed thread asks the owner before
- * a move or create into Test (e2e), since the suite runs agent-written tests outside the sandbox.
- * The approval card says "<agent> wants to run e2e tests outside its sandbox"; a denial is this.
- */
-export const E2E_UNSANDBOXED_DENIED_COPY = "The owner did not allow e2e tests to run outside the sandbox. Nothing was changed.";
 export const LET_AGENTS_MANAGE_CARDS_COPY = "Let agents manage cards";
 export const AGENT_RUN_DEPTH_COPY = "Agent-started run depth";
 /** "Created by Claude": a card an agent made, with that agent's label. */

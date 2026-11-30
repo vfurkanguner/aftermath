@@ -2,13 +2,11 @@ import {
   AGENT_BOARD_SERVER_NAME,
   AGENT_DONE_REFUSED_COPY,
   AGENT_STARTS_PER_TURN_MAX,
-  E2E_UNSANDBOXED_DENIED_COPY,
   ASK_OWNER_TO_START_MORE_COPY,
   BOARD_COLUMN_LABELS,
   BOARD_COLUMNS,
   type BoardColumn,
   type BoardToolName,
-  type TurnContext,
   type TurnTool,
   type TurnToolResult,
   type TurnToolServer,
@@ -136,46 +134,19 @@ export const agentToolsLayer = Layer.effectDiscard(
       readonly threadId: string;
       readonly turnId: string;
       readonly seen: Map<string, BoardColumn>;
-      /** The turn's Bash sandbox is on (ruling K-R12). */
-      readonly sandboxed: boolean;
-      /** Asks the owner in this turn (the chat's own approval gate). */
-      readonly approve: TurnContext["approve"];
-      /** Numbers this turn's own asks (their synthetic tool call ids). */
-      asks: number;
       /** Final review I1: runs this turn's moves and creates started (or are starting). */
       starts: number;
     }
     const saw = (turn: TurnState, card: CardRow) => turn.seen.set(card.id, card.column);
 
-    /**
-     * Ruling K-R12 (stop-gap until the owner decides K-R6, which leaves the suite unsandboxed): an
-     * agent on a sandboxed thread asks the owner before any move or create into Test (e2e), in
-     * every mode, auto included, since the suite would run the tests an agent wrote outside the
-     * sandbox. True: go on; false: the owner denied (or the turn stopped). Owner moves never ask.
-     */
-    const e2eAllowed = (turn: TurnState, tool: BoardToolName, input: Readonly<Record<string, unknown>>) =>
-      Effect.suspend(() => {
-        // Asked only with a start slot already reserved (re-review item 1): the owner never
-        // approves a call the cap then refuses.
-        if (!turn.sandboxed) return Effect.succeed(true);
-        turn.asks += 1;
-        return turn
-          .approve({
-            toolCallId: `${turn.turnId}-e2e-${turn.asks}`,
-            toolName: `mcp__${AGENT_BOARD_SERVER_NAME}__${tool}`,
-            input: Object.fromEntries(Object.entries(input).filter(([, v]) => typeof v === "string")) as Record<string, string>,
-            reason: "e2e-unsandboxed",
-          })
-          .pipe(Effect.map((decision) => decision === "allow"));
-      });
     const startsRun = (column: BoardColumn) => column === "in_progress" || column === "test";
 
     /**
      * Final review I1: at most `AGENT_STARTS_PER_TURN_MAX` starts per turn, so the owner is never
      * handed more undo windows at once than the toasts show. A call reserves its slot synchronously
-     * before anything else (the K-R12 ask included), so two parallel calls of one turn cannot both
+     * before anything else, so two parallel calls of one turn cannot both
      * take the last one. The slot is kept only once a run started: `releaseUnused` (in the
-     * handler's `ensuring`) gives back a slot still held on any other way out, a deny included.
+     * handler's `ensuring`) gives back a slot still held on any other way out.
      */
     interface StartSlot {
       held: boolean;
@@ -280,12 +251,6 @@ export const agentToolsLayer = Layer.effectDiscard(
         const runsOn = startsRun(column);
         // At the cap the card is still made, unstarted: then nothing runs and nothing is asked.
         const reserved = runsOn && reserveStart(turn, slot);
-        // A sandboxed turn's create into Test is let through in ask mode for its own K-R12 ask
-        // (approval-gate): at the cap that ask is not made, so nothing is made either.
-        if (!reserved && column === "test" && turn.sandboxed) return refused(ASK_OWNER_TO_START_MORE_COPY);
-        if (reserved && column === "test" && !(yield* e2eAllowed(turn, "board_create_card", input))) {
-          return refused(E2E_UNSANDBOXED_DENIED_COPY);
-        }
         const run = yield* CardRuns.byTurn(turn.turnId).pipe(withDb);
         const made = yield* board
           .create({
@@ -377,9 +342,6 @@ export const agentToolsLayer = Layer.effectDiscard(
         const expectFrom = fromColumn ?? turn.seen.get(target.id);
         if (expectFrom === undefined) return refused(LIST_FIRST);
         if (startsRun(column) && !reserveStart(turn, slot)) return refused(ASK_OWNER_TO_START_MORE_COPY);
-        if (column === "test" && target.column !== "test" && !(yield* e2eAllowed(turn, "board_move_card", input))) {
-          return refused(E2E_UNSANDBOXED_DENIED_COPY);
-        }
         const moved = yield* agentMove(caller, turn.turnId, target, column, expectFrom);
         if (!("refused" in moved) && moved.start !== null) keepStart(slot);
         if ("refused" in moved) {
@@ -461,13 +423,8 @@ export const agentToolsLayer = Layer.effectDiscard(
       required: false,
     } as const;
 
-    const serverFor = (
-      threadId: string,
-      turnId: string,
-      sandboxed: boolean,
-      approve: TurnContext["approve"],
-    ): TurnToolServer => {
-      const turn: TurnState = { threadId, turnId, seen: new Map(), starts: 0, sandboxed, approve, asks: 0 };
+    const serverFor = (threadId: string, turnId: string): TurnToolServer => {
+      const turn: TurnState = { threadId, turnId, seen: new Map(), starts: 0 };
       const tools: TurnTool[] = [
         {
           name: "board_list_cards",
@@ -520,10 +477,8 @@ export const agentToolsLayer = Layer.effectDiscard(
 
     // Asked when each turn starts: the setting off, and no turn gets the server at all.
     // Only turns in a project with a board get them (final review B-M1).
-    chat.setTurnTools(({ threadId, turnId, projectId, sandboxed, approve }) =>
-      engine.agentSettings().agentsManageCards && board.hasBoard(projectId)
-        ? [serverFor(threadId, turnId, sandboxed, approve)]
-        : [],
+    chat.setTurnTools(({ threadId, turnId, projectId }) =>
+      engine.agentSettings().agentsManageCards && board.hasBoard(projectId) ? [serverFor(threadId, turnId)] : [],
     );
   }),
 );

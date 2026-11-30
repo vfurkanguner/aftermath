@@ -288,13 +288,6 @@ export type TurnToolsProvider = (turn: {
   readonly threadId: string;
   readonly turnId: string;
   readonly projectId: string;
-  /** The turn runs with the Bash sandbox on (its policy at the turn's start). */
-  readonly sandboxed: boolean;
-  /**
-   * Asks the owner in this turn, through the same gate and notifications as a tool's approval
-   * (ruling K-R12: a forced `e2e-unsandboxed` ask). Denied once the turn is stopped.
-   */
-  readonly approve: TurnContext["approve"];
 }) => ReadonlyArray<TurnToolServer>;
 
 export interface ChatServiceShape {
@@ -845,12 +838,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                   Effect.raceFirst(Deferred.await(turn.interruptRequested)),
                   Effect.andThen(barrier.drained),
                   Effect.andThen(
-                    Effect.suspend(() =>
-                      turn.interrupted
-                        ? Effect.succeed("deny" as const)
-                        : // The turn's own sandbox (its policy at the start), never an adapter's claim.
-                          approve({ ...ask, turnSandboxed: ready.sandbox !== null }),
-                    ),
+                    Effect.suspend(() => (turn.interrupted ? Effect.succeed("deny" as const) : approve(ask))),
                   ),
                 ),
               isOutsideCwd: (toolName, input) => isOutsideCwd(cwd, toolName, input, excluded),
@@ -860,14 +848,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               // Final review I2: e2e's telemetry is off for everything every agent turn runs.
               agentEnv: E2E_TELEMETRY_ENV,
               ...(turn.turnMcpServers === undefined ? {} : { turnMcpServers: turn.turnMcpServers }),
-              ...turnToolsFor({
-                threadId,
-                turnId,
-                projectId: thread.projectId,
-                sandboxed: ready.sandbox !== null,
-                // No tool call of the agent's own to wait for: the ask is the server's.
-                approve: (ask) => Effect.suspend(() => (turn.interrupted ? Effect.succeed("deny" as const) : approve(ask))),
-              }),
+              ...turnToolsFor({ threadId, turnId, projectId: thread.projectId }),
             };
 
             const write = (event: AgentEvent) =>

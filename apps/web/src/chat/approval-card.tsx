@@ -13,17 +13,7 @@ const DECISION_LABEL: Record<Decision, string> = {
 };
 
 const reasonLine = (part: ApprovalPart): string | null =>
-  part.reason === "outside-cwd"
-    ? `Writes outside the project: ${part.path ?? "unknown path"}`
-    : part.reason === "e2e-unsandboxed"
-      ? "This chat's Bash is sandboxed, but the e2e suite runs the tests it wrote without the sandbox."
-      : null;
-
-/** Ruling K-R12: what the owner is asked, by reason (the tool's own name otherwise). */
-const askLine = (part: ApprovalPart, agentLabel: string): string =>
-  part.reason === "e2e-unsandboxed"
-    ? `${agentLabel} wants to run e2e tests outside its sandbox`
-    : `${agentLabel} wants to run \`${part.toolName}\``;
+  part.reason === "outside-cwd" ? `Writes outside the project: ${part.path ?? "unknown path"}` : null;
 
 export function ApprovalCard({
   threadId,
@@ -39,8 +29,7 @@ export function ApprovalCard({
   // A request still pending in a turn that ended can never be answered.
   const decision: Decision | null =
     part.decision ?? (turnState === "running" ? null : "cancelled");
-  // Never remembered: an outside-cwd write, or e2e tests outside the sandbox (K-R12).
-  const outsideCwd = part.reason === "outside-cwd" || part.reason === "e2e-unsandboxed";
+  const outsideCwd = part.reason === "outside-cwd";
   const reason = reasonLine(part);
   const decide = (decision: "approve" | "approve-always" | "deny") =>
     void respond(threadId, part.requestId, decision);
@@ -50,7 +39,7 @@ export function ApprovalCard({
       className="mb-4 flex flex-col gap-2 rounded-xl border border-border bg-surface p-4 text-sm"
     >
       <div data-testid="approval-title" className="font-medium text-text">
-        {askLine(part, agentLabel)}
+        {agentLabel} wants to run `{part.toolName}`
       </div>
       <div className="break-all text-text-muted">{toolSummary(part.toolName, part.input, false)}</div>
       {reason === null ? null : <div className="text-text-muted">{reason}</div>}

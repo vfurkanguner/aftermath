@@ -74,10 +74,6 @@ const COPY_START_MORE = "Ask the owner to start more cards";
 const UNDO_REPLY_HOLD_MS = 1_500;
 /** The window's title strip (the side toggles' row): a toast starts below it. */
 const TITLE_STRIP_PX = 28;
-/** Ruling K-R12. */
-const E2E_UNSANDBOXED = "e2e-unsandboxed";
-const COPY_E2E_ASK = "Claude wants to run e2e tests outside its sandbox";
-const COPY_E2E_DENIED = "The owner did not allow e2e tests to run outside the sandbox. Nothing was changed.";
 const PAST_WINDOW_MS = START_UNDO_MS + 1_500;
 const TURN_MS = 30_000;
 const CHAIN_MS = 120_000;
@@ -162,17 +158,6 @@ const approvalAsks = (e: P13Env, threadId: string) =>
     .filter((ev) => ev.type === "approval-request")
     .map((ev) => ({ requestId: String(ev.body.requestId), reason: String(ev.body.reason) }));
 
-/**
- * Ruling K-R12: an agent on a sandboxed thread asks the owner before a move or create into Test
- * (e2e), even in auto mode. Waits for the `n`th such ask on the thread and answers it.
- */
-async function answerE2eAsk(e: P13Env, threadId: string, n: number, decision: "approve" | "deny"): Promise<void> {
-  const asks = () => approvalAsks(e, threadId).filter((a) => a.reason === E2E_UNSANDBOXED);
-  await expect.poll(() => asks().length, { timeout: TURN_MS, ...POLL }).toBeGreaterThanOrEqual(n);
-  const exit = await rawRpc(e.page, "RespondToApproval", { threadId, requestId: asks()[n - 1]!.requestId, decision });
-  expect(exit.ok).toBe(true);
-}
-
 /** Opens a thread from the sidebar; its chat panel. */
 async function openThreadById(page: P13Env["page"], threadId: string) {
   const row = page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`);
@@ -183,7 +168,7 @@ async function openThreadById(page: P13Env["page"], threadId: string) {
   return panel;
 }
 
-/** Tests not about K-R12 run their chat agents unsandboxed (auto mode): no ask in the way. */
+/** A chat whose Bash sandbox is off (the toast and watch tests' agents). */
 async function unsandboxedChat(e: P13Env, projectId: string, title: string) {
   const chat = await createThread(e.page, projectId, title);
   expect((await rawRpc(e.page, "SetThreadSandbox", { threadId: chat.id, sandbox: "off" })).ok).toBe(true);
@@ -246,8 +231,6 @@ test("agent-move-own-card", async () => {
   const c = await rpcCard(e.page, e.projectId, "agent-own card");
   await rpcMove(e.page, c.id, "in_progress", 0);
   const threadId = await threadOf(e, c.id);
-  // Its thread is sandboxed (the default): the owner approves running its tests outside (K-R12).
-  await answerE2eAsk(e, threadId, 1, "approve");
   // The agent's move: the owner sees the Test toast with Undo, like their own move.
   await expect(startToast(e.page, "agent-own card")).toContainText(testingToast("agent-own card"), { timeout: TURN_MS });
   await expect(startToast(e.page, "agent-own card").getByTestId("start-toast-undo")).toBeVisible();
@@ -268,7 +251,6 @@ test("agent-move-own-card", async () => {
   // The owner can Undo an agent's move from its toast: the card goes back, no test runs.
   const u = await rpcCard(e.page, e.projectId, "agent-own undo");
   await rpcMove(e.page, u.id, "in_progress", 0);
-  await answerE2eAsk(e, await threadOf(e, u.id), 1, "approve");
   await expect(startToast(e.page, "agent-own undo")).toContainText(testingToast("agent-own undo"), { timeout: TURN_MS });
   await startToast(e.page, "agent-own undo").getByTestId("start-toast-undo").click();
   await waitColumn(e.page, "agent-own undo", "in_progress");
@@ -637,115 +619,39 @@ test("agent-fan-out-undo", async () => {
   });
 });
 
-test("agent-test-move-sandboxed-asks", async () => {
+test("agent-test-move-no-ask", async () => {
   test.setTimeout(TEST_RUN_MS);
-  // Ruling K-R12 (until the owner decides K-R6, the suite runs outside the sandbox): an agent on a
-  // sandboxed thread asks the owner before a create or move into Test (e2e), even in auto mode.
-  // Denied: nothing is made and no run starts. Approved: the start goes on (with its undo window).
-  // An unsandboxed thread in auto mode is never asked.
+  // Ruling K-R13 (K-R12's prompt removed): every sandboxed card's suite now runs in its sandbox,
+  // so an agent on a sandboxed thread puts a card in Test (e2e) like any start: no extra ask in
+  // auto mode, and in ask mode only the tool's own ask-mode prompt (once, "always" offered).
   const e = await setupTools();
   await setWindowSize(e, WINDOW_WIDE);
-  // 1. Sandboxed (the default), auto mode: the approval card names the risk; the owner denies.
-  const sandboxed = await createThread(e.page, e.projectId, "sandboxed chat");
-  expect(sandboxed.sandbox).toBe("on");
-  expect(sandboxed.permissionMode).toBe("auto");
-  const denyTurn = await sendRpc(e.page, sandboxed.id, "sandbox-test sbx-denied");
-  await expect.poll(() => approvalAsks(e, sandboxed.id).map((a) => a.reason), { timeout: TURN_MS, ...POLL }).toEqual([E2E_UNSANDBOXED]);
-  const panel = await openThreadById(e.page, sandboxed.id);
-  const ask = panel.getByTestId("approval-card");
-  await expect(ask.getByTestId("approval-title")).toHaveText(COPY_E2E_ASK, { timeout: UI_MS });
-  await expect(ask.getByTestId("approval-approve-always")).toHaveCount(0);
-  await screenshot(e.page, "agent-test-move-sandboxed-asks", "asked");
-  await ask.getByTestId("approval-deny").click();
-  await waitTurnEnd(e.dataDir, sandboxed.id, denyTurn);
-  const denied = boardCalls(e, sandboxed.id);
-  expect(denied.map((c) => [c.isError, c.output])).toEqual([[true, COPY_E2E_DENIED]]);
-  expect(cardByTitle(e, "sbx-denied")).toBeUndefined();
-  await expect(startToast(e.page, "sbx-denied")).toHaveCount(0);
+  const auto = await createThread(e.page, e.projectId, "sandboxed auto chat");
+  expect([auto.sandbox, auto.permissionMode]).toEqual(["on", "auto"]);
+  const autoTurn = await sendRpc(e.page, auto.id, "sandbox-test sbx-auto");
+  await waitTurnEnd(e.dataDir, auto.id, autoTurn);
+  expect(approvalAsks(e, auto.id)).toEqual([]);
+  await expect(startToast(e.page, "sbx-auto")).toContainText(testingToast("sbx-auto"), { timeout: UI_MS });
+  await startToast(e.page, "sbx-auto").getByTestId("start-toast-undo").click();
 
-  // 2. Same thread, approved: the card is made in Test (e2e) and its start waits out the window.
-  const approveTurn = await sendRpc(e.page, sandboxed.id, "sandbox-test sbx-approved");
-  await answerE2eAsk(e, sandboxed.id, 2, "approve");
-  await waitTurnEnd(e.dataDir, sandboxed.id, approveTurn);
-  await expect(startToast(e.page, "sbx-approved")).toContainText(testingToast("sbx-approved"), { timeout: UI_MS });
-  await startToast(e.page, "sbx-approved").getByTestId("start-toast-undo").click();
-  const approved = cardByTitle(e, "sbx-approved")!;
-  await expect.poll(() => runRows(e, approved.id).map((r) => `${r.kind}:${r.state}`), { timeout: UI_MS, ...POLL }).toEqual([
-    "test:cancelled",
-  ]);
-
-  // 3. Unsandboxed, auto mode: no ask; the start's own undo window is the owner's only say.
-  const open = await unsandboxedChat(e, e.projectId, "unsandboxed chat");
-  const openTurn = await sendRpc(e.page, open.id, "sandbox-test sbx-unsandboxed");
-  await waitTurnEnd(e.dataDir, open.id, openTurn);
-  expect(approvalAsks(e, open.id)).toEqual([]);
-  await expect(startToast(e.page, "sbx-unsandboxed")).toContainText(testingToast("sbx-unsandboxed"), { timeout: UI_MS });
-  await startToast(e.page, "sbx-unsandboxed").getByTestId("start-toast-undo").click();
-  const unsandboxed = cardByTitle(e, "sbx-unsandboxed")!;
-  await expect.poll(() => runRows(e, unsandboxed.id).map((r) => `${r.kind}:${r.state}`), { timeout: UI_MS, ...POLL }).toEqual([
-    "test:cancelled",
-  ]);
-  evidence("agent-test-move-sandboxed-asks", {
-    sandboxedAuto: { asked: COPY_E2E_ASK, approveAlwaysOffered: false, denied: COPY_E2E_DENIED, cardMade: false },
-    sandboxedApproved: { cardMade: true, toast: testingToast("sbx-approved") },
-    unsandboxedAuto: { asked: false, toast: testingToast("sbx-unsandboxed") },
-  });
-});
-
-test("agent-e2e-ask-once-in-ask-mode", async () => {
-  test.setTimeout(TEST_RUN_MS);
-  // Re-review item 1: in ask mode a sandboxed chat's create into Test (e2e) prompts once (the K-R12
-  // ask, no "always"), not the tool's ask-mode prompt and then the K-R12 one.
-  const e = await setupTools();
-  await setWindowSize(e, WINDOW_WIDE);
-  const chat = await createThread(e.page, e.projectId, "ask-mode sandboxed chat", { permissionMode: "ask" });
-  expect(chat.sandbox).toBe("on");
-  const turn = await sendRpc(e.page, chat.id, "sandbox-test sbx-ask");
-  await answerE2eAsk(e, chat.id, 1, "approve");
-  await waitTurnEnd(e.dataDir, chat.id, turn);
-  const asks = approvalAsks(e, chat.id);
-  expect(asks.map((a) => a.reason)).toEqual([E2E_UNSANDBOXED]);
-  const allowAlways = storedEvents(e.dataDir, chat.id)
-    .filter((ev) => ev.type === "approval-request")
-    .map((ev) => ev.body.allowAlways);
-  expect(allowAlways).toEqual([false]);
+  const ask = await createThread(e.page, e.projectId, "sandboxed ask chat", { permissionMode: "ask" });
+  expect(ask.sandbox).toBe("on");
+  const askTurn = await sendRpc(e.page, ask.id, "sandbox-test sbx-ask");
+  await expect.poll(() => approvalAsks(e, ask.id).length, { timeout: TURN_MS, ...POLL }).toBe(1);
+  const request = storedEvents(e.dataDir, ask.id).find((ev) => ev.type === "approval-request")!.body;
+  expect([request.reason, request.toolName, request.allowAlways]).toEqual(["ask-mode", toolName("board_create_card"), true]);
+  expect((await rawRpc(e.page, "RespondToApproval", { threadId: ask.id, requestId: String(request.requestId), decision: "approve" })).ok).toBe(true);
+  await waitTurnEnd(e.dataDir, ask.id, askTurn);
+  expect(approvalAsks(e, ask.id)).toHaveLength(1);
   await expect(startToast(e.page, "sbx-ask")).toContainText(testingToast("sbx-ask"), { timeout: UI_MS });
   await startToast(e.page, "sbx-ask").getByTestId("start-toast-undo").click();
-  const made = cardByTitle(e, "sbx-ask")!;
-  await expect.poll(() => runRows(e, made.id).map((r) => `${r.kind}:${r.state}`), { timeout: UI_MS, ...POLL }).toEqual([
-    "test:cancelled",
-  ]);
-  evidence("agent-e2e-ask-once-in-ask-mode", { prompts: 1, reason: E2E_UNSANDBOXED, allowAlways: false });
-});
-
-test("agent-e2e-ask-holds-a-start-slot", async () => {
-  test.setTimeout(TEST_RUN_MS);
-  // Re-review item 3: the K-R12 ask is made only with one of the turn's 3 start slots already
-  // reserved, and a denial gives it back. A sandboxed auto-mode chat: its create into Test is
-  // denied; its 3 creates in In progress then all start; its 5th call, into Test at the cap, is
-  // refused without asking and makes nothing.
-  const e = await setupTools();
-  await setWindowSize(e, WINDOW_WIDE);
-  const chat = await createThread(e.page, e.projectId, "cap chat");
-  const turn = await sendRpc(e.page, chat.id, "cap-ask now");
-  await answerE2eAsk(e, chat.id, 1, "deny");
-  await waitTurnEnd(e.dataDir, chat.id, turn);
-  expect(approvalAsks(e, chat.id).map((a) => a.reason)).toEqual([E2E_UNSANDBOXED]);
-  const calls = boardCalls(e, chat.id);
-  expect(calls.map((c) => c.isError)).toEqual([true, false, false, false, true]);
-  expect(calls[0]!.output).toBe(COPY_E2E_DENIED);
-  for (const c of calls.slice(1, 4)) expect((JSON.parse(c.output) as { notStarted?: string }).notStarted).toBeUndefined();
-  expect(calls[4]!.output).toBe(COPY_START_MORE);
-  expect(cardByTitle(e, "cap denied")).toBeUndefined();
-  expect(cardByTitle(e, "cap four")).toBeUndefined();
-  for (const title of ["cap one", "cap two", "cap three"]) {
-    await expect.poll(() => runRows(e, cardByTitle(e, title)!.id).length, { timeout: UI_MS, ...POLL }).toBe(1);
+  for (const title of ["sbx-auto", "sbx-ask"]) {
+    const made = cardByTitle(e, title)!;
+    await expect.poll(() => runRows(e, made.id).map((r) => `${r.kind}:${r.state}`), { timeout: UI_MS, ...POLL }).toEqual([
+      "test:cancelled",
+    ]);
   }
-  evidence("agent-e2e-ask-holds-a-start-slot", {
-    asks: 1,
-    deniedSlotGivenBack: "3 later starts all started",
-    atCapIntoTest: { asked: false, refusal: COPY_START_MORE, made: false },
-  });
+  evidence("agent-test-move-no-ask", { sandboxedAuto: { prompts: 0 }, sandboxedAsk: { prompts: 1, reason: "ask-mode", allowAlways: true } });
 });
 
 test("agent-self-move-then-fails", async () => {
