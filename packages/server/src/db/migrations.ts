@@ -280,6 +280,10 @@ const CARD_SEARCH_TRIGGERS = SEARCH_DDL.filter((statement) => statement.startsWi
  * row keeps its id, so nothing else changes). The rename keeps the other tables' `REFERENCES
  * cards` pointing at the new table; the search triggers go with the dropped table and are
  * re-created; the search entries themselves are untouched (a drop fires no trigger).
+ *
+ * This is the pattern a later `cards` rebuild copies, with one more child to save (final review
+ * B-M5): 0015's `card_activity` also `REFERENCES cards ON DELETE CASCADE`, so a rebuild after
+ * 0015 must save and restore `card_activity` too, or dropping `cards` wipes every card's activity.
  */
 const boardTestColumn = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
