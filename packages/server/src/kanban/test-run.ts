@@ -222,10 +222,50 @@ const sbplString = (path: string): string => `"${path.replaceAll("\\", "\\\\").r
 const DEVICE_WRITE_DIR = "/dev";
 
 /**
+ * K-R13 hardening (security review C1): no way out of the sandbox but the network.
+ * - No launchd jobs (`launchctl submit`/`bootstrap` with a plist from a temp root): launchd would
+ *   run them unsandboxed. (launchd already refuses a seatbelted caller; this says so explicitly.)
+ * - No app launches or Apple Events: an app LaunchServices opens runs outside the sandbox.
+ *   `lsopen` alone does not stop `open -a` (measured): LaunchServices launches on the caller's
+ *   behalf over `com.apple.coreservices.launchservicesd`, which WebKit's own app needs (denying
+ *   that lookup aborts WebKit, measured), so the tools that ask it to open an app may not run.
+ * - No unix-socket connects (`docker.sock` and the like); WebKit and Vite need none (measured).
+ * - No compiler or interpreter that reaches AppKit/LaunchServices from fresh code (swift, clang,
+ *   xcrun and the developer tools).
+ */
+const ESCAPE_RULES: ReadonlyArray<string> = [
+  "(deny job-creation)",
+  "(deny lsopen)",
+  "(deny appleevent-send)",
+  '(deny mach-lookup (global-name "com.apple.coreservices.quarantine-resolver") (global-name "com.apple.lsd.open") (global-name "com.apple.lsd.openurl") (global-name "com.apple.lsd.modifydb") (global-name "com.apple.coreservices.appleevents"))',
+  "(deny network-outbound (remote unix-socket))",
+  `(deny process-exec ${[
+    "/bin/launchctl",
+    "/usr/bin/open",
+    "/usr/bin/osascript",
+    "/usr/bin/osacompile",
+    "/usr/bin/shortcuts",
+    "/usr/bin/automator",
+    "/usr/bin/swift",
+    "/usr/bin/swiftc",
+    "/usr/bin/xcrun",
+    "/usr/bin/clang",
+    "/usr/bin/clang++",
+    "/usr/bin/cc",
+    "/usr/bin/c++",
+    "/usr/bin/gcc",
+    "/usr/bin/g++",
+  ]
+    .map((p) => `(literal ${sbplString(p)})`)
+    .join(" ")} (subpath "/Library/Developer") (regex #"^/Applications/Xcode[^/]*\\.app/"))`,
+];
+
+/**
  * The seatbelt profile of a sandboxed card thread's suite: everything as the owner's shell may,
  * but file writes only inside the policy's `allowWrite`, and never inside its `denyWrite` (the
- * later rule wins in SBPL, so the denials come last). The same write policy the thread's agent
- * runs under; ports, the network and the browser's launch stay open (Fix round 1's experiments).
+ * later rule wins in SBPL, so the denials come last), and none of `ESCAPE_RULES`' ways out. The
+ * same write policy the thread's agent runs under; ports, the network and WebKit's launch stay
+ * open (Fix round 1's experiments).
  */
 export const seatbeltProfile = (policy: SandboxPolicy): string => {
   const subpaths = (paths: ReadonlyArray<string>) => paths.map((p) => `(subpath ${sbplString(p)})`).join(" ");
@@ -235,6 +275,7 @@ export const seatbeltProfile = (policy: SandboxPolicy): string => {
     "(deny file-write*)",
     `(allow file-write* ${subpaths([...policy.allowWrite, DEVICE_WRITE_DIR])})`,
     ...(policy.denyWrite.length === 0 ? [] : [`(deny file-write* ${subpaths(policy.denyWrite)})`]),
+    ...ESCAPE_RULES,
   ].join("\n");
 };
 
