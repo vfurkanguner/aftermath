@@ -37,6 +37,7 @@ import { type RestoreResult, restoreLayoutAndSweep, startAutosave } from "./layo
 import { type ShortcutId, installShortcuts } from "./shortcuts";
 import { toggleLeft, toggleRightWithFocus } from "@/side/side-layout-store";
 import { sideColumnShortcut } from "@/side/side-keys";
+import { modalDialogOpen } from "@/lib/modal-open";
 import { TerminalPanel } from "./terminal-panel";
 import { TerminalTab } from "./terminal-tab";
 import { DOCK_THEME } from "./theme";
@@ -130,6 +131,9 @@ export function DockArea() {
   useEffect(
     () =>
       installShortcuts((id: ShortcutId) => {
+        // ⌘⌥S / ⌘⌥J under a modal dialog would move layout and focus behind it (final review
+        // M7): they do nothing until it closes, as ⌘K does.
+        if ((id === "toggle-sidebar" || id === "toggle-side-panel") && modalDialogOpen()) return;
         if (id === "toggle-sidebar") {
           toggleLeft();
           return;
