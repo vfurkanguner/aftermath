@@ -36,6 +36,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { RunLamp, threadLampState } from "@/components/run-lamp";
 import { useToasts } from "@/board/toast-store";
 import { TOAST_RESERVE_CLASS } from "./toast-layout";
 import { SIDEBAR_ID } from "@/side/ids";
@@ -117,14 +118,7 @@ function ThreadRow({
         active ? "bg-surface" : open && "bg-surface/50",
       )}
     >
-      {thread.status !== "idle" ? (
-        <span
-          className={cn(
-            "size-1.5 shrink-0 rounded-full",
-            thread.status === "running" ? "bg-ok" : "bg-accent",
-          )}
-        />
-      ) : null}
+      <RunLamp state={threadLampState(thread.status)} />
       {thread.worktree !== undefined ? (
         <span
           data-testid="thread-worktree-glyph"

@@ -1,7 +1,7 @@
 import { type DockPanelParams, decodeDockPanelParams } from "@aftermath/contracts";
 import type { IDockviewPanelHeaderProps } from "dockview-react";
 import { useThreadMeta } from "@/data/store";
-import { cn } from "@/lib/utils";
+import { RunLamp, threadLampState } from "@/components/run-lamp";
 import { DockTab } from "./dock-tab";
 
 const DRAFT_TITLE = "New chat";
@@ -23,13 +23,10 @@ export function ChatTab({ api, params }: IDockviewPanelHeaderProps<DockPanelPara
       attrs={{ "data-thread-id": threadId }}
       leading={
         thread !== undefined && thread.status !== "idle" ? (
-          <span
+          <RunLamp
             data-testid="dock-tab-status"
             data-status={thread.status}
-            className={cn(
-              "size-1.5 shrink-0 rounded-full",
-              thread.status === "running" ? "bg-ok" : "bg-accent",
-            )}
+            state={threadLampState(thread.status)}
           />
         ) : null
       }
