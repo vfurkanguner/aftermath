@@ -31,6 +31,7 @@ import {
   type TurnContext,
   type TurnFailureReason,
   type TurnInput,
+  type TurnMcpServer,
   type Timing,
   type Workspace,
 } from "@aftermath/contracts";
@@ -238,6 +239,8 @@ interface RunningTurn {
   /** Set once the turn is writing its terminal event; a late interrupt then does nothing. */
   ending: boolean;
   readonly interruptRequested: Deferred.Deferred<void>;
+  /** This turn's own MCP servers (a Test card's test-writing turn: `e2e mcp`); never another turn's. */
+  readonly turnMcpServers: Readonly<Record<string, TurnMcpServer>> | undefined;
 }
 
 /** `withUsage` false while the usage back-fill runs: a partial total is never shown as final. */
@@ -328,11 +331,15 @@ export interface ChatServiceShape {
   };
   /** Internal (the kanban engine): every turn's start and end, in order. */
   readonly activity: Stream.Stream<ThreadActivity>;
-  /** Internal: `sendMessage` for a card run (origin `board`). */
+  /**
+   * Internal: `sendMessage` for a card run (origin `board`). `turnMcpServers`: MCP servers for
+   * this turn only (a test run's `e2e mcp`).
+   */
   readonly sendFromBoard: (
     threadId: string,
     text: string,
     attachmentIds: ReadonlyArray<string>,
+    turnMcpServers?: Readonly<Record<string, TurnMcpServer>>,
   ) => Effect.Effect<{ readonly turnId: string }, NotFound | ThreadBusy | AttachmentRejected>;
   /**
    * Internal: a card's thread, on the card's account (checked like `createThread`'s), or a
@@ -802,6 +809,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               // The thread's own account, never another; `null`: the thread is unsandboxed.
               account: ready.account,
               sandbox: ready.sandbox,
+              ...(turn.turnMcpServers === undefined ? {} : { turnMcpServers: turn.turnMcpServers }),
             };
 
             const write = (event: AgentEvent) =>
@@ -949,6 +957,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       text: string,
       attachmentIds: ReadonlyArray<string>,
       origin: TurnOrigin,
+      turnMcpServers?: Readonly<Record<string, TurnMcpServer>>,
     ) =>
       Effect.gen(function* () {
         const thread = yield* getThread(threadId);
@@ -963,6 +972,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           interrupted: false,
           ending: false,
           interruptRequested: Deferred.makeUnsafe<void>(),
+          turnMcpServers,
         };
         // Check-and-claim in one synchronous step: two sends cannot both pass.
         yield* Effect.suspend(() => {
@@ -1175,7 +1185,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       setPermissionMode,
       setSandbox,
       sendMessage: (threadId, text, attachmentIds) => sendMessage(threadId, text, attachmentIds, "owner"),
-      sendFromBoard: (threadId, text, attachmentIds) => sendMessage(threadId, text, attachmentIds, "board"),
+      sendFromBoard: (threadId, text, attachmentIds, turnMcpServers) =>
+        sendMessage(threadId, text, attachmentIds, "board", turnMcpServers),
       createThreadInternal,
       activity: Stream.fromPubSub(activityHub),
       interruptTurn,

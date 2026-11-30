@@ -75,8 +75,19 @@ const CrashStep = Schema.Struct({
 const HangStep = Schema.Struct({
   type: Schema.Literal("hang"),
 });
+/**
+ * Phase 13: starts the turn's own MCP server `server` (`TurnContext.turnMcpServers`) the way the
+ * agent CLI does (stdio, the turn's cwd, the server's env without `AFTERMATH_*` plus the server's
+ * `env`), runs the MCP handshake, lists its tools and calls `call` (no arguments) when given,
+ * then closes its stdin and waits for it to exit. Emits a tool call and a result naming the tools.
+ */
+const McpProbeStep = Schema.Struct({
+  type: Schema.Literal("mcpProbe"),
+  server: Schema.String,
+  call: Schema.optionalKey(Schema.String),
+});
 
-export const Step = Schema.Union([TextStep, ReasoningStep, ToolStep, FailStep, CrashStep, HangStep]);
+export const Step = Schema.Union([TextStep, ReasoningStep, ToolStep, FailStep, CrashStep, HangStep, McpProbeStep]);
 export type Step = typeof Step.Type;
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));

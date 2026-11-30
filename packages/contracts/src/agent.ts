@@ -68,6 +68,19 @@ export interface TurnContext {
   readonly account: AccountContext;
   /** `null`: the thread is unsandboxed (the adapter disables the sandbox explicitly). */
   readonly sandbox: SandboxPolicy | null;
+  /**
+   * MCP servers for this turn only (a Test card's test-writing turn gets `e2e mcp`), by name;
+   * absent on every other turn. Values are non-secret (an env flag, paths).
+   */
+  readonly turnMcpServers?: Readonly<Record<string, TurnMcpServer>>;
+}
+
+/** A stdio MCP server one turn gets; started in the turn's cwd with the agent's env plus `env`. */
+export interface TurnMcpServer {
+  readonly type: "stdio";
+  readonly command: string;
+  readonly args: ReadonlyArray<string>;
+  readonly env: Readonly<Record<string, string>>;
 }
 
 export class AgentError extends Schema.TaggedError<AgentError>()("AgentError", {

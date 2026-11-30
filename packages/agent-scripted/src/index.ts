@@ -1,4 +1,6 @@
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
+import { createInterface } from "node:readline";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
@@ -137,6 +139,83 @@ const applyOps = (
       }
     }
     return null;
+  });
+
+const MCP_PROTOCOL_VERSION = "2025-06-18";
+/** A probe that does not finish (handshake, list, call, exit) within this ends with what it has. */
+const MCP_PROBE_TIMEOUT_MS = 90_000;
+const MCP_EXIT_WAIT_MS = 15_000;
+const SERVER_ENV_PREFIX = "AFTERMATH_";
+
+/**
+ * The `mcpProbe` step: the turn's own MCP server, started as the agent CLI starts a stdio server,
+ * through the handshake, `tools/list` and an optional call; closed by ending its stdin (its own
+ * clean shutdown), killed only if it outlives `MCP_EXIT_WAIT_MS`. Resolves with a summary line.
+ */
+const probeMcp = (ctx: TurnContext, server: string, call: string | undefined): Promise<string> =>
+  new Promise((resolveProbe) => {
+    const config = ctx.turnMcpServers?.[server];
+    if (config === undefined) return resolveProbe(`no ${server} server on this turn`);
+    const env: Record<string, string> = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (value !== undefined && !key.startsWith(SERVER_ENV_PREFIX)) env[key] = value;
+    }
+    const child = spawn(config.command, [...config.args], {
+      cwd: ctx.cwd,
+      env: { ...env, ...config.env },
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    let tools: string[] = [];
+    let called = "not called";
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      child.stdin?.end();
+      const killer = setTimeout(() => child.kill("SIGKILL"), MCP_EXIT_WAIT_MS);
+      const summary = `tools: ${tools.join(",")}${call === undefined ? "" : `; ${call}: ${called}`}`;
+      if (child.exitCode !== null || child.signalCode !== null) {
+        clearTimeout(killer);
+        return resolveProbe(summary);
+      }
+      child.once("close", () => {
+        clearTimeout(killer);
+        resolveProbe(summary);
+      });
+    };
+    const timer = setTimeout(finish, MCP_PROBE_TIMEOUT_MS);
+    const send = (msg: Record<string, unknown>) => child.stdin?.write(`${JSON.stringify({ jsonrpc: "2.0", ...msg })}\n`);
+    child.on("error", () => {
+      called = "spawn failed";
+      finish();
+    });
+    child.stdin?.on("error", () => {});
+    createInterface({ input: child.stdout! }).on("line", (line) => {
+      let msg: { id?: number; result?: { tools?: Array<{ name: string }>; isError?: boolean }; error?: unknown };
+      try {
+        msg = JSON.parse(line) as typeof msg;
+      } catch {
+        return;
+      }
+      if (msg.id === 1) {
+        send({ method: "notifications/initialized" });
+        send({ id: 2, method: "tools/list" });
+      } else if (msg.id === 2) {
+        tools = (msg.result?.tools ?? []).map((t) => t.name);
+        if (call === undefined) return finish();
+        send({ id: 3, method: "tools/call", params: { name: call, arguments: {} } });
+      } else if (msg.id === 3) {
+        called = msg.error !== undefined || msg.result?.isError === true ? "error" : "ok";
+        finish();
+      }
+    });
+    child.on("close", () => finish());
+    send({
+      id: 1,
+      method: "initialize",
+      params: { protocolVersion: MCP_PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: "aftermath-scripted", version: "0" } },
+    });
   });
 
 const NO_ATTACHMENTS = "none";
@@ -375,6 +454,18 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
         return Stream.unwrap(
           Effect.map(Effect.forkChild(result, { startImmediately: true }), (asked) =>
             Stream.concat(Stream.make(call), Stream.fromEffect(Fiber.join(asked))),
+          ),
+        );
+      }
+      case "mcpProbe": {
+        const toolCallId = `${ctx.turnId}-tool-${index}`;
+        const name = `mcp__${step.server}__${step.call ?? "tools_list"}`;
+        return Stream.concat(
+          Stream.make({ type: "tool-call", toolCallId, name, input: {} } as AgentEvent),
+          Stream.fromEffect(
+            Effect.promise(() => probeMcp(ctx, step.server, step.call)).pipe(
+              Effect.map((output): AgentEvent => ({ type: "tool-result", toolCallId, output, isError: false })),
+            ),
           ),
         );
       }

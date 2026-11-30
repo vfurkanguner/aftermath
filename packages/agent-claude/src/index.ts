@@ -64,7 +64,8 @@ export {
   isLoopbackTestApi,
   type TestApi,
 } from "./account-env.js";
-export { buildMcpOption, type SharedMcpServers } from "./mcp-option.js";
+import { withTurnMcp } from "./mcp-option.js";
+export { buildMcpOption, type SharedMcpServers, withTurnMcp } from "./mcp-option.js";
 export {
   SANDBOX_NETWORK,
   SANDBOX_UNAVAILABLE_MESSAGE,
@@ -482,7 +483,8 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         const images = yield* loadImages(ctx.input);
         // Asked on every attempt (the stale-resume retry is a new `startTurn`): an edit to
         // `~/.claude.json` reaches the next attempt.
-        const mcpServers = yield* sharedMcpFor(opts, ctx.account);
+        // Plus this turn's own servers (a Test card's `e2e mcp`), for this turn only.
+        const mcpServers = withTurnMcp(yield* sharedMcpFor(opts, ctx.account), ctx.turnMcpServers);
         return runTurn(query, ctx, images, mcpServers);
       }),
     );

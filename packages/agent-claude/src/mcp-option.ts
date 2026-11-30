@@ -1,3 +1,4 @@
+import type { TurnContext } from "@aftermath/contracts";
 import type { McpServerConfig, Options } from "@anthropic-ai/claude-agent-sdk";
 
 /*
@@ -36,4 +37,26 @@ export const buildMcpOption = (
     kept += 1;
   }
   return kept === 0 ? undefined : option;
+};
+
+/**
+ * The turn's own MCP servers (a Test card's test-writing turn: `e2e mcp`) added to the option, a
+ * same-named shared server replaced; the option unchanged when the turn has none. Only the turn
+ * that carries them gets them: nothing here is remembered.
+ */
+export const withTurnMcp = (
+  option: Options["mcpServers"] | undefined,
+  turn: TurnContext["turnMcpServers"],
+): Options["mcpServers"] | undefined => {
+  if (turn === undefined) return option;
+  const names = Object.keys(turn);
+  if (names.length === 0) return option;
+  const merged = Object.create(null) as Record<string, McpServerConfig>;
+  if (option !== undefined) for (const name of Object.keys(option)) merged[name] = option[name] as McpServerConfig;
+  for (const name of names) {
+    const server = turn[name];
+    if (server === undefined) continue;
+    merged[name] = { type: "stdio", command: server.command, args: [...server.args], env: { ...server.env } };
+  }
+  return merged;
 };
