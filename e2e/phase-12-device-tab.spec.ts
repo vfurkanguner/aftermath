@@ -90,8 +90,8 @@ const SETTINGS = "com.apple.Preferences";
 const CONTACTS = "com.apple.MobileAddressBook";
 /** A picture with real content: luma spread well above a flat fill. */
 const MIN_STDDEV = 8;
-/** Mean luma of a screen that is off (the lock button). */
-const DARK_MEAN = 24;
+/** A locked screen's mean luma is at most this share of the home screen's. */
+const LOCKED_SHARE = 0.5;
 /** Share of sampled pixels that differ by more than 24 levels: a page changed, or not. */
 const MIN_CHANGE = 0.1;
 
@@ -569,11 +569,14 @@ test("device-buttons", async () => {
   // Lock turns the screen off; Home wakes it again.
   await P().locator('[data-testid="device-button"][data-name="lock"]').click();
   let locked: CanvasFacts | null = null;
-  await expect.poll(async () => (locked = await canvasFacts()).mean, { timeout: PAGE_MS, intervals: [500] }).toBeLessThan(DARK_MEAN);
+  // The simulator dims to its lock screen rather than going black: judged against the home screen.
+  await expect
+    .poll(async () => (locked = await canvasFacts()).mean, { timeout: PAGE_MS, intervals: [500] })
+    .toBeLessThan(home!.mean * LOCKED_SHARE);
   await canvasPng("device-buttons--lock");
   await P().locator('[data-testid="device-button"][data-name="home"]').click();
   let woken: CanvasFacts | null = null;
-  await expect.poll(async () => (woken = await canvasFacts()).mean, { timeout: PAGE_MS, intervals: [500] }).toBeGreaterThan(DARK_MEAN);
+  await expect.poll(async () => changeShare(locked!, (woken = await canvasFacts())), { timeout: PAGE_MS, intervals: [500] }).toBeGreaterThan(MIN_CHANGE);
   // The iOS row names only iOS buttons.
   const names = await P().getByTestId("device-button").evaluateAll((els) => els.map((e) => e.getAttribute("data-name")));
   expect(names.sort()).toEqual(["home", "lock"]);
@@ -583,7 +586,7 @@ test("device-buttons", async () => {
   await P().mouse.down();
   for (let i = 1; i <= 10; i += 1) await P().mouse.move(box.x + box.width / 2, box.y + box.height * (0.97 - i * 0.06));
   await P().mouse.up();
-  evidence("device-buttons", { names, homeChange: changeShare(grid, home!), lockedMean: locked!.mean, wokenMean: woken!.mean });
+  evidence("device-buttons", { names, homeChange: changeShare(grid, home!), homeMean: home!.mean, lockedMean: locked!.mean, wokenChange: changeShare(locked!, woken!) });
 });
 
 test("device-hidden-stops-stream", async () => {
