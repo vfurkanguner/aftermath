@@ -127,6 +127,8 @@ let resolving: Promise<string> | undefined;
  * found while the login shell failed (A-I4). Undefined while the result is final.
  */
 let failedAt: number | undefined;
+/** The last failure (a timed-out one) was followed by an immediate retry: the next waits the backoff. */
+let immediateRetried = false;
 
 const withDeadline = <A>(promise: Promise<A>, ms: number, onTimeout: A): Promise<A> =>
   new Promise((done) => {
@@ -159,6 +161,7 @@ const logOnChange = (key: string, line: string): void => {
  * the login shell or probe still running (and skips the rest), and the outcome is `failed`.
  */
 const resolveOnce = (): Promise<string> => {
+  let timedOut = false;
   const deadline = new AbortController();
   const timer = setTimeout(() => deadline.abort(), RESOLVE_DEADLINE_MS);
   timer.unref();
@@ -179,6 +182,7 @@ const resolveOnce = (): Promise<string> => {
     )
     .then((outcome) => {
       clearTimeout(timer);
+      timedOut = deadline.signal.aborted;
       if (outcome === "none" || outcome === "failed") {
         // No path and no output: only whether the search found nothing or did not finish.
         logOnChange(
@@ -187,13 +191,18 @@ const resolveOnce = (): Promise<string> => {
             ? "[server] git: none"
             : "[server] git: none (resolution failed or timed out; will retry)",
         );
-        // A resolution that did not finish (its deadline, a stuck probe) is no answer about git:
-        // the next call resolves again at once. Holding it for `RETRY_AFTER_MS` made every git
-        // call of the next 30 s fail (a valid repo refused as NotGitRepo) after one slow boot.
-        // The login shell keeps its own backoff, so the next resolution does not wait on it again.
-        failedAt = outcome === "failed" ? Date.now() - RETRY_AFTER_MS : Date.now();
+        // A resolution that overran its deadline (a slow boot, a loaded machine) is no answer
+        // about git: the next call resolves again at once, but only once in a row. Holding it for
+        // `RETRY_AFTER_MS` made every git call of the next 30 s fail (a valid repo refused as
+        // NotGitRepo) after one slow boot; retrying every time would make each call of a lasting
+        // failure wait the whole deadline. A failure that finished (no git found, or the search
+        // failed without timing out) is an answer and keeps the 30 s backoff.
+        const immediate = timedOut && !immediateRetried;
+        immediateRetried = immediate;
+        failedAt = immediate ? Date.now() - RETRY_AFTER_MS : Date.now();
         return NO_GIT;
       }
+      immediateRetried = false;
       failedAt = outcome.retry ? Date.now() : undefined;
       const [major, minor] = outcome.found.version;
       const worktrees = versionAtLeast(outcome.found.version, WORKTREE_MIN) ? "yes" : "no";
