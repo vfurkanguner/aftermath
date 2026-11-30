@@ -367,3 +367,27 @@ export const armDropOnOpen = (page: Page): Promise<void> =>
     },
     [OPEN_TERMINAL_FRAME, DROP_CLOSE_CODE] as const,
   );
+
+// ---------------------------------------------------------------- Task 4: holds
+
+/** `TERMINAL_DETACHED_TTL_MS` (contracts) and the reaper's period (`terminal-service.ts`). */
+export const TERMINAL_DETACHED_TTL_MS = 60_000;
+export const REAPER_EVERY_MS = 10_000;
+/** Past the TTL plus one full reaper pass, with a margin: an unheld idle PTY is gone by then. */
+export const UNSEEN_PAST_TTL_MS = TERMINAL_DETACHED_TTL_MS + REAPER_EVERY_MS + 5_000;
+
+type TerminalDiag = { sideHolds?: number; receivedUnits?: Record<string, number> };
+const terminalDiag = (page: Page): Promise<TerminalDiag | null> =>
+  page.evaluate(() => {
+    const probe = (window as unknown as { __aftermathDiag?: () => { terminal?: TerminalDiag } }).__aftermathDiag;
+    return typeof probe === "function" ? (probe().terminal ?? null) : null;
+  });
+
+/** The column PTYs held now (`__aftermathDiag().terminal.sideHolds`; -1 when missing). */
+export const sideHolds = async (page: Page): Promise<number> => (await terminalDiag(page))?.sideHolds ?? -1;
+
+/** Terminal output units this page received for `terminalId` (-1 when the counter is missing). */
+export const receivedUnits = async (page: Page, terminalId: string): Promise<number> => {
+  const units = (await terminalDiag(page))?.receivedUnits;
+  return units === undefined ? -1 : (units[terminalId] ?? 0);
+};

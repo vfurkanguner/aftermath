@@ -8,12 +8,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { activeTab, panelOf as threadPanelOf, tabCount, tabOf, waitForSavedLayout } from "./helpers/dock";
-import { addProjectRpc, draftPanel, homeOf, repoOf } from "./helpers/phase10";
+import { addProjectRpc, draftPanel, homeOf, repoOf, sleep } from "./helpers/phase10";
 import { launchApp } from "./helpers/launch";
 import { expectProbeHidden } from "./helpers/packaged";
 import { itemsOf, openSpotlight, typeQuery } from "./helpers/spotlight";
 import { serverPid } from "./helpers/project";
-import { openTerminalViaKey, pidAlive, run, terminalPanel, terminals, waitForLine, waitForPrompt, waitPidsDead } from "./helpers/terminal";
+import { openTerminalViaKey, pidAlive, run, terminalPanel, terminals, terminalTab, waitForLine, waitForPrompt, waitPidsDead } from "./helpers/terminal";
 import { createWorktreeChatRpc, threadIdsTitled, worktreeOfThread } from "./helpers/worktree-chat";
 import {
   answerFacts,
@@ -42,6 +42,9 @@ import {
   openColumn,
   openThreadPanel,
   p11,
+  receivedUnits,
+  sideHolds,
+  UNSEEN_PAST_TTL_MS,
   PX_TOLERANCE,
   relaunchP10,
   RIGHT_WIDTH_DEFAULT_PX,
@@ -1297,4 +1300,114 @@ test("side-terminal-window-reopen-no-orphan", async () => {
   await expectOnlyDockTerminal(page, ids);
   await screenshot(page, t, "after-reopen");
   evidence(t, { path: "window close + activate (packaged probe)", dockKept: true, sideShellDead: true, serverTerminals: 1 });
+});
+
+// ---------------------------------------------------------------- Task 4: holds (fix round 1)
+
+/** The two unseen-past-TTL tests wait out the server's detached TTL once: setup plus the wait. */
+const PAST_TTL_TEST_MS = UNSEEN_PAST_TTL_MS + 90_000;
+/** The hidden flood: 50 MB of `y` lines, far more than every ring and socket buffer on the way. */
+const FLOOD_BYTES = 50_000_000;
+
+test("side-terminal-unseen-past-ttl", async () => {
+  test.setTimeout(PAST_TTL_TEST_MS);
+  const t = "side-terminal-unseen-past-ttl";
+  const e = await setupP10(tr);
+  const { a, b } = await twoChats(e);
+  await openThreadPanel(e.page, a);
+  await openColumn(e.page);
+  const first = await openTerminalTab(e);
+  await run(sideTerminal(e.page), "echo unseen-first");
+  await waitForLine(sideTerminal(e.page), "unseen-first");
+  const second = await openTerminalTab(e);
+  // A dock terminal too: shown, then left in the background behind chat B's tab.
+  await threadPanelOf(e.page, a.id).getByTestId("composer-input").focus();
+  const dockPanel = await openTerminalViaKey(e.page);
+  const dockId = (await dockPanel.getAttribute("data-terminal-id"))!;
+  await waitForPrompt(dockPanel);
+  await run(dockPanel, "echo dock-before");
+  await waitForLine(dockPanel, "dock-before");
+  await openThreadPanel(e.page, b);
+  // B has no column tab: A's two column views are unmounted, the dock terminal is not shown.
+  await expect(sideTerminal(e.page)).toHaveCount(0);
+  await expect(dockPanel).not.toBeVisible();
+  expect(await sideHolds(e.page), "both column PTYs held while unseen").toBe(2);
+  await screenshot(e.page, t, "unseen-on-b");
+
+  await sleep(UNSEEN_PAST_TTL_MS);
+  const alive = (await terminals(e.page)).map((x) => x.terminalId).sort();
+  expect(alive, "every PTY outlived the detached TTL").toEqual([first, second, dockId].sort());
+
+  // Back on A: the first (never shown since) column tab replays and its shell still answers.
+  await openThreadPanel(e.page, a);
+  await e.page.getByTestId("side-tab").first().click();
+  expect(await liveSideTerminal(e.page)).toBe(first);
+  await waitForLine(sideTerminal(e.page), "unseen-first");
+  await run(sideTerminal(e.page), "echo unseen-back");
+  await waitForLine(sideTerminal(e.page), "unseen-back");
+  await screenshot(e.page, t, "first-tab-back");
+  // And the dock terminal.
+  await terminalTab(e.page, dockId).click();
+  await expect(dockPanel).toHaveAttribute("data-state", "live", { timeout: UI_MS });
+  await waitForLine(dockPanel, "dock-before");
+  await run(dockPanel, "echo dock-back");
+  await waitForLine(dockPanel, "dock-back");
+  await screenshot(e.page, t, "dock-back");
+  evidence(t, { unseenMs: UNSEEN_PAST_TTL_MS, columnTabsAlive: 2, dockTerminalAlive: true, holdsWhileUnseen: 2 });
+});
+
+test("side-terminal-flood-while-unseen", async () => {
+  const t = "side-terminal-flood-while-unseen";
+  const e = await setupP10(tr);
+  const { a } = await twoChats(e);
+  await openThreadPanel(e.page, a);
+  await openColumn(e.page);
+  const flooder = await openTerminalTab(e);
+  const doneDir = mkdtempSync(join(tmpdir(), "aftermath-p11-"));
+  tr.cleanups.push(() => rmSync(doneDir, { recursive: true, force: true }));
+  const done = join(doneDir, "flood-done");
+  // The flood starts a moment after the command, once the tab is no longer shown.
+  await run(sideTerminal(e.page), `sleep 2; yes | head -c ${FLOOD_BYTES}; : > '${done}'`);
+  const quiet = await openTerminalTab(e);
+  await expect(sideTerminal(e.page)).toHaveAttribute("data-terminal-id", quiet);
+  const before = await receivedUnits(e.page, flooder);
+  expect(before, "the received-output counter exists").toBeGreaterThanOrEqual(0);
+  await expect.poll(() => existsSync(done), { timeout: UI_MS * 3 }).toBe(true);
+  const after = await receivedUnits(e.page, flooder);
+  expect(after - before, "no byte of the unseen flood reached the renderer").toBe(0);
+  expect(await sideHolds(e.page)).toBe(2);
+  await screenshot(e.page, t, "flood-done-unseen");
+
+  // Back to the flooder: its view replays the ring's tail and the shell answers.
+  await e.page.getByTestId("side-tab").first().click();
+  expect(await liveSideTerminal(e.page)).toBe(flooder);
+  await run(sideTerminal(e.page), "echo after-flood");
+  await waitForLine(sideTerminal(e.page), "after-flood");
+  const pid = (await terminals(e.page)).find((x) => x.terminalId === flooder)?.pid;
+  expect(pid !== undefined && pidAlive(pid), "the flooding shell is alive").toBe(true);
+  await screenshot(e.page, t, "flooder-back");
+  evidence(t, { floodBytes: FLOOD_BYTES, receivedWhileUnseen: after - before, receivedBefore: before, shellAnswered: true });
+});
+
+test("side-terminal-hold-released-on-exit", async () => {
+  const t = "side-terminal-hold-released-on-exit";
+  const e = await setupP10(tr);
+  const { a } = await twoChats(e);
+  await openThreadPanel(e.page, a);
+  await openColumn(e.page);
+  const exiting = await openTerminalTab(e);
+  await run(sideTerminal(e.page), "sleep 2; exit");
+  await openTerminalTab(e);
+  // The unseen shell exits: its hold reports the exit and lets go by itself; the live tab stays held.
+  await expect.poll(async () => (await terminals(e.page)).some((x) => x.terminalId === exiting), { timeout: UI_MS }).toBe(false);
+  await expect.poll(() => sideHolds(e.page), { timeout: UI_MS }).toBe(1);
+  await e.page.getByTestId("side-tab").first().click();
+  await expect(sideTerminal(e.page)).toHaveAttribute("data-state", "exited", { timeout: UI_MS });
+  await screenshot(e.page, t, "exited-tab");
+  // Closing both tabs drops every hold.
+  await e.page.getByTestId("side-tab-close").first().click();
+  await e.page.getByTestId("side-tab-close").first().click();
+  await expect(e.page.getByTestId("side-tab")).toHaveCount(0);
+  await expect.poll(() => sideHolds(e.page), { timeout: UI_MS }).toBe(0);
+  evidence(t, { holdsAfterExit: 1, holdsAfterClose: 0 });
 });
