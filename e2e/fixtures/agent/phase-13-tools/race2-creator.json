@@ -34,7 +34,7 @@
       "tool": "board_move_card",
       "input": {
         "cardId": "{{saved.target.card.id}}",
-        "column": "done"
+        "column": "backlog"
       }
     },
     {

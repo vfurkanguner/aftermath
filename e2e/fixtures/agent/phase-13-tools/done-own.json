@@ -1,0 +1,26 @@
+{
+  "steps": [
+    { "type": "turnTool", "server": "aftermath-board", "tool": "board_list_cards", "input": {} },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": { "title": "done-child card", "column": "review" },
+      "saveAs": "child"
+    },
+    { "type": "turnTool", "server": "aftermath-board", "tool": "board_move_card", "input": { "column": "done" } },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_move_card",
+      "input": { "cardId": "{{saved.child.card.id}}", "column": "done" }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": { "title": "done-direct card", "column": "done" }
+    },
+    { "type": "text", "text": "Tried to finish the cards." }
+  ]
+}

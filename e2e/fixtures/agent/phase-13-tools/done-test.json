@@ -1,0 +1,8 @@
+{
+  "steps": [
+    { "type": "turnTool", "server": "aftermath-board", "tool": "board_list_cards", "input": {} },
+    { "type": "turnTool", "server": "aftermath-board", "tool": "board_move_card", "input": { "column": "done" } },
+    { "type": "turnTool", "server": "aftermath-board", "tool": "board_move_card", "input": { "column": "in_progress" } },
+    { "type": "text", "text": "Wrote the tests." }
+  ]
+}

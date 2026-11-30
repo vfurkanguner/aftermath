@@ -48,7 +48,7 @@ import {
 const { screenshot, evidence, record, writeReport } = p13;
 const tr = newP13Tracker();
 const here = dirname(fileURLToPath(import.meta.url));
-/** Task 4's own fixtures: `Continue` here is the ping-pong's In progress turn, so it lives apart. */
+/** Task 4's own fixtures: `Continue` here moves its own card to Test (e2e), so it lives apart. */
 const TOOLS_FIXTURES_DIR = resolve(here, "fixtures/agent/phase-13-tools");
 const BOARD_SERVER = "aftermath-board";
 const BOARD_TOOLS = ["board_list_cards", "board_create_card", "board_move_card", "board_update_card"];
@@ -65,6 +65,9 @@ const COPY_OWNER_START = "The owner started this card's run; only the owner can 
 const COPY_NO_CARD = "No card with that id on this project's board.";
 const COPY_UNDONE = "Undone by the owner";
 const COPY_DENIED = "Denied by the user.";
+/** Final review C1. */
+const COPY_DONE_REFUSED = "Only a passing test run or the owner can put a card in Done.";
+const COPY_TEST_STAYS = "Aftermath runs the suite after this turn; finish your reply.";
 const PAST_WINDOW_MS = START_UNDO_MS + 1_500;
 const TURN_MS = 30_000;
 const CHAIN_MS = 120_000;
@@ -281,9 +284,10 @@ test("agent-move-race", async () => {
   // The creator's agent makes "race-target card" (In progress, so it runs once and gets a
   // thread) and then waits at the barrier. The owner puts the target in To do (no run there) and
   // writes on its thread, so the target's own agent reaches the same barrier. Both saw the card
-  // in To do and pass that as `fromColumn`; the creator moves it to Done, the target's agent to
-  // Review. Applied one after the other both would succeed: only the engine's compare-and-set
-  // (the card must still be in To do) lets exactly one through.
+  // in To do and pass that as `fromColumn`; the creator moves it to Backlog (agents never reach
+  // Done: final review C1), the target's agent to Review. Applied one after the other both would
+  // succeed: only the engine's compare-and-set (the card must still be in To do) lets exactly one
+  // through.
   const creator = await rpcCard(e.page, e.projectId, "race-creator card");
   await rpcMove(e.page, creator.id, "in_progress", 0);
   const creatorThread = await threadOf(e, creator.id);
@@ -306,7 +310,7 @@ test("agent-move-race", async () => {
   expect(outcomes).toEqual([false, true]);
   const creatorWon = !creatorMove[0]!.isError;
   const loser = creatorWon ? selfMove[0]! : creatorMove[0]!;
-  const won = creatorWon ? { column: "done", label: "Done" } : { column: "review", label: "Review" };
+  const won = creatorWon ? { column: "backlog", label: "Backlog" } : { column: "review", label: "Review" };
   expect(loser.output).toBe(`The card moved meanwhile: it is now in ${won.label}. Nothing was changed.`);
   const d = await detailOf(e, target.id);
   expect(d.card.column).toBe(won.column);
@@ -338,16 +342,16 @@ test("agent-move-race", async () => {
   expect(s2[0]!.input.fromColumn).toBeUndefined();
   expect([c2[0]!.isError, s2[0]!.isError].sort()).toEqual([false, true]);
   const creator2Won = !c2[0]!.isError;
-  const won2 = creator2Won ? { column: "done", label: "Done" } : { column: "review", label: "Review" };
+  const won2 = creator2Won ? { column: "backlog", label: "Backlog" } : { column: "review", label: "Review" };
   const loser2 = creator2Won ? s2[0]! : c2[0]!;
   expect(loser2.output).toBe(`The card moved meanwhile: it is now in ${won2.label}. Nothing was changed.`);
   const d2 = await detailOf(e, target2.id);
   expect(d2.card.column).toBe(won2.column);
   expect(d2.activity.filter((a) => a.text.startsWith("Moved to "))).toHaveLength(1);
   evidence("agent-move-race", {
-    withFromColumn: { winner: creatorWon ? "creator's agent (→ Done)" : "target's own agent (→ Review)", loserError: loser.output },
+    withFromColumn: { winner: creatorWon ? "creator's agent (→ Backlog)" : "target's own agent (→ Review)", loserError: loser.output },
     withoutFromColumn: {
-      winner: creator2Won ? "creator's agent (→ Done)" : "target's own agent (→ Review)",
+      winner: creator2Won ? "creator's agent (→ Backlog)" : "target's own agent (→ Review)",
       loserError: loser2.output,
     },
     moveLinesEach: 1,
@@ -470,34 +474,90 @@ test("agent-depth-limit", async () => {
   test.setTimeout(TEST_RUN_MS * 3);
   const e = await setupTools({ e2e: true });
   await setWindowSize(e, WINDOW_WIDE);
-  // The owner starts it (depth 0); the agents then ping-pong the card between Test (e2e) and
-  // In progress: test 0 → in_progress 1 → test 2 → in_progress 3 → test 4 refused.
+  // 1. A ping-pong between Test (e2e) and In progress is cut at its first step (final review C1):
+  // the test-writing turn cannot move its own card out of Test, so the suite decides (it passes).
   const c = await rpcCard(e.page, e.projectId, "pingpong card");
   await rpcMove(e.page, c.id, "test", 0);
-  await expect
-    .poll(() => runRows(e, c.id).map((r) => `${r.kind}:${r.depth}`), { timeout: CHAIN_MS, ...POLL })
-    .toEqual(["test:0", "continue:1", "test:2", "continue:3"]);
+  await waitColumn(e.page, "pingpong card", "done", CHAIN_MS);
   const threadId = await threadOf(e, c.id);
-  const moves = () => boardCalls(e, threadId).filter((x) => x.name === toolName("board_move_card"));
-  await expect.poll(() => moves().filter((x) => x.isError).length, { timeout: CHAIN_MS, ...POLL }).toBe(1);
-  const calls = moves();
-  expect(calls).toHaveLength(4);
-  expect(calls.slice(0, 3).every((x) => !x.isError)).toBe(true);
-  expect(calls[3]!.output).toBe(COPY_ASK_OWNER);
-  // Refused: nothing more starts; the depth-3 run simply ends (completed → Review).
-  await waitColumn(e.page, "pingpong card", "review", CHAIN_MS);
-  await new Promise((r) => setTimeout(r, PAST_WINDOW_MS));
-  expect(runRows(e, c.id).map((r) => `${r.kind}:${r.state}`)).toEqual([
-    "test:cancelled",
-    "continue:completed",
-    "test:cancelled",
-    "continue:completed",
-  ]);
+  const moves = boardCalls(e, threadId).filter((x) => x.name === toolName("board_move_card"));
+  expect(moves.map((x) => [x.isError, x.output])).toEqual([[true, COPY_TEST_STAYS]]);
+  expect(runRows(e, c.id).map((r) => `${r.kind}:${r.depth}:${r.state}`)).toEqual(["test:0:completed"]);
+
+  // 2. The depth limit holds on the chains agents can still build: each "chain card" run creates
+  // the next "chain card" in In progress. Owner 0 → 1 → 2 → 3; the depth-3 run's create is made
+  // but not started (default limit 3), with the exact copy.
+  const chain = await rpcCard(e.page, e.projectId, "chain card");
+  await rpcMove(e.page, chain.id, "in_progress", 0);
+  const chainCards = () =>
+    readDb<{ id: string; column: string }>(
+      e,
+      `SELECT id, column_id AS "column" FROM cards WHERE project_id = ? AND title = 'chain card' ORDER BY rowid`,
+      e.projectId,
+    );
+  await expect.poll(() => chainCards().length, { timeout: CHAIN_MS, ...POLL }).toBe(5);
+  const last = chainCards()[4]!;
+  await expect.poll(() => chainCards().filter((x) => x.column === "review").length, { timeout: CHAIN_MS, ...POLL }).toBe(4);
+  const depths = chainCards()
+    .slice(0, 4)
+    .map((x) => runRows(e, x.id).map((r) => r.depth));
+  expect(depths).toEqual([[0], [1], [2], [3]]);
+  expect(last.column).toBe("todo");
+  expect(runRows(e, last.id)).toEqual([]);
+  const deepest = await threadOf(e, chainCards()[3]!.id);
+  const [refusedCreate] = boardCalls(e, deepest);
+  expect(JSON.parse(refusedCreate!.output).notStarted).toBe(COPY_ASK_OWNER);
   await screenshot(e.page, "agent-depth-limit", "refused");
   evidence("agent-depth-limit", {
-    runs: ["test:0", "continue:1", "test:2", "continue:3"],
-    refusal: COPY_ASK_OWNER,
-    column: "review",
+    pingPong: { refusal: COPY_TEST_STAYS, runs: ["test:0:completed"], column: "done" },
+    chain: { depths: [0, 1, 2, 3], fifthCard: "todo, not started", refusal: COPY_ASK_OWNER },
+  });
+});
+
+test("agent-cannot-move-to-done", async () => {
+  test.setTimeout(TEST_RUN_MS * 3);
+  // Final review C1: a card reaches Done only through a passing suite or the owner. Refused: an
+  // agent moving its own card from In progress, moving a card it created, creating a card in
+  // Done, and the test-writing turn moving its own card (to Done, or anywhere out of Test).
+  const e = await setupTools({ e2e: true });
+  await setWindowSize(e, WINDOW_WIDE);
+  const own = await rpcCard(e.page, e.projectId, "done-own card");
+  await rpcMove(e.page, own.id, "in_progress", 0);
+  const ownThread = await threadOf(e, own.id);
+  await lastTurnEnded(e, ownThread);
+  const calls = boardCalls(e, ownThread);
+  expect(calls.map((x) => [x.name, x.isError])).toEqual([
+    [toolName("board_list_cards"), false],
+    [toolName("board_create_card"), false],
+    [toolName("board_move_card"), true],
+    [toolName("board_move_card"), true],
+    [toolName("board_create_card"), true],
+  ]);
+  for (const refused of calls.slice(2)) expect(refused.output).toBe(COPY_DONE_REFUSED);
+  await waitColumn(e.page, "done-own card", "review");
+  await waitColumn(e.page, "done-child card", "review");
+  expect(cardByTitle(e, "done-direct card")).toBeUndefined();
+  expect(readDb<{ n: number }>(e, "SELECT count(*) AS n FROM cards WHERE column_id = 'done'")[0]!.n).toBe(0);
+
+  // The test-writing turn: both of its moves are refused, its run stays live, the suite runs and
+  // its pass (only that) puts the card in Done.
+  const t = await rpcCard(e.page, e.projectId, "done-test card");
+  await rpcMove(e.page, t.id, "test", 0);
+  await waitColumn(e.page, "done-test card", "done", TEST_RUN_MS);
+  const testThread = await threadOf(e, t.id);
+  const testMoves = boardCalls(e, testThread).filter((x) => x.name === toolName("board_move_card"));
+  expect(testMoves.map((x) => [x.input.column, x.isError, x.output])).toEqual([
+    ["done", true, COPY_DONE_REFUSED],
+    ["in_progress", true, COPY_TEST_STAYS],
+  ]);
+  expect(runRows(e, t.id).map((r) => `${r.kind}:${r.state}`)).toEqual(["test:completed"]);
+  expect((await detailOf(e, t.id)).activity).toEqual([]);
+  await screenshot(e.page, "agent-cannot-move-to-done", "suite-decided");
+  evidence("agent-cannot-move-to-done", {
+    refusedFromInProgress: ["own card → done", "created card → done", "create in done"],
+    refusedInTestTurn: ["own card → done", "own card → in_progress"],
+    refusals: [COPY_DONE_REFUSED, COPY_TEST_STAYS],
+    doneOnlyBy: "the passing suite",
   });
 });
 
