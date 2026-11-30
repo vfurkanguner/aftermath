@@ -79,9 +79,9 @@ export const FRESH_SESSION_NOTICE = "Previous Claude session not found; started 
 const projectMissingMessage = (path: string) => `Project folder not found: ${path}`;
 /** A worktree thread whose folder is gone (deleted by hand), or a worktree chat's removed one. */
 export const WORKTREE_MISSING_MESSAGE = "Worktree folder is missing";
-/** A card thread whose worktree the owner removed: Recreate (or a move back to In Progress) restores it. */
+/** A card thread whose worktree the owner removed: Recreate (or a move back to In progress) restores it. */
 export const WORKTREE_REMOVED_MESSAGE =
-  "This card's worktree was removed. Press Recreate, or move the card back to In Progress.";
+  "This card's worktree was removed. Press Recreate, or move the card back to In progress.";
 
 /** A thread whose account was removed: its history stays, a send fails `account-removed`. */
 export const ACCOUNT_REMOVED_MESSAGE = "This thread's account was removed.";
