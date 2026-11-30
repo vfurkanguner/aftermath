@@ -14,6 +14,8 @@ import { launchApp } from "./helpers/launch";
 import { expectProbeHidden } from "./helpers/packaged";
 import { itemsOf, openSpotlight, typeQuery } from "./helpers/spotlight";
 import { serverPid } from "./helpers/project";
+import { rawRpc } from "./helpers/observe";
+import { axeViolations } from "./helpers/audit";
 import { openTerminalViaKey, pidAlive, run, terminalPanel, terminals, terminalTab, waitForLine, waitForPrompt, waitPidsDead } from "./helpers/terminal";
 import { createWorktreeChatRpc, threadIdsTitled, worktreeOfThread } from "./helpers/worktree-chat";
 import {
@@ -84,6 +86,8 @@ const RESPAWN_TEST_MS = 90_000;
 const RELOAD_MS = 20_000;
 /** `TERMINAL_FAILURE_COPY["cwd-missing"]` (apps/web/src/terminal/terminal-overlays.tsx). */
 const FOLDER_MISSING_COPY = "Project folder is missing";
+/** The overlay keeps at least this much dock beside it (`OVERLAY_DOCK_FLOOR_PX`, side-panel.tsx). */
+const OVERLAY_DOCK_FLOOR_PX = 360;
 
 // oxlint-disable-next-line no-empty-pattern
 test.afterEach(async ({}, info) => {
@@ -274,19 +278,19 @@ test("side-panel-overlay-at-min-width", async () => {
 
   await expect(sidebarOf(e)).toHaveAttribute("data-open", "true");
   await e.page.getByTestId("toggle-side-panel").click();
-  await expectWidth(e, panelOf(e), RIGHT_WIDTH_DEFAULT_PX);
   await expect(panelOf(e)).toHaveAttribute("data-overlay", "true");
-  // The column overlays, never squeezes: the dock keeps the whole main width and the column covers its right part.
+  // The overlay floats over the main area's right part, capped so the dock keeps its floor, and
+  // the dock is inset by it: nothing of the dock (its scrollbar, a composer's send) is under it.
   const mainWidth = await widthOf(e.page.locator("main"));
+  const shownColumn = Math.max(RIGHT_WIDTH_MIN_PX, Math.min(RIGHT_WIDTH_DEFAULT_PX, mainWidth - OVERLAY_DOCK_FLOOR_PX));
+  await expectWidth(e, panelOf(e), shownColumn);
   const dockBox = await e.page.getByTestId("dock").boundingBox();
   const columnBox = await panelOf(e).boundingBox();
   if (dockBox === null || columnBox === null) throw new Error("no dock or column box");
-  expect(Math.abs(dockBox.width - mainWidth)).toBeLessThanOrEqual(PX_TOLERANCE);
-  expect(dockBox.width).toBeGreaterThanOrEqual(DOCK_MIN_PX);
-  expect(Math.abs(columnBox.x + columnBox.width - (dockBox.x + dockBox.width))).toBeLessThanOrEqual(PX_TOLERANCE);
+  expect(Math.abs(columnBox.x + columnBox.width - mainWidth - (await xOf(e.page.locator("main"))))).toBeLessThanOrEqual(PX_TOLERANCE);
+  expect(Math.abs(dockBox.x + dockBox.width - columnBox.x)).toBeLessThanOrEqual(PX_TOLERANCE);
   const uncoveredDock = columnBox.x - dockBox.x;
-  expect(Math.abs(uncoveredDock - (mainWidth - RIGHT_WIDTH_DEFAULT_PX))).toBeLessThanOrEqual(PX_TOLERANCE);
-  // The covered part of the dock really is under the column.
+  expect(Math.abs(uncoveredDock - (mainWidth - shownColumn))).toBeLessThanOrEqual(PX_TOLERANCE);
   const coveredHit = await e.page.evaluate(
     ([x, y]) => document.elementFromPoint(x as number, y as number)?.closest('[data-testid="side-panel"]') != null,
     [columnBox.x + columnBox.width / 2, columnBox.y + columnBox.height / 2],
@@ -435,7 +439,9 @@ test("side-panel-window-shrink", async () => {
   // A smaller window caps the SHOWN width at half of it; the stored width is untouched.
   await setWindowSize(e.app, WINDOW_MIN_WIDTH_PX, WIDE_WINDOW.height);
   await expect.poll(() => innerWidth(e.page), { timeout: UI_MS }).toBe(WINDOW_MIN_WIDTH_PX);
-  const smallCap = Math.floor(WINDOW_MIN_WIDTH_PX * RIGHT_WIDTH_MAX_SHARE);
+  // The sidebar is open, so the column overlays there: the overlay's cap (the dock keeps its floor) wins.
+  const mainSmall = await widthOf(e.page.locator("main"));
+  const smallCap = Math.max(RIGHT_WIDTH_MIN_PX, Math.min(Math.floor(WINDOW_MIN_WIDTH_PX * RIGHT_WIDTH_MAX_SHARE), mainSmall - OVERLAY_DOCK_FLOOR_PX));
   const shrunk = await expectWidth(e, panelOf(e), smallCap);
   const storedWhileSmall = await getStored(e.page, KEYS.rightWidth);
   expect(storedWhileSmall).toBe(String(chosen));
@@ -834,11 +840,21 @@ test("side-tabs-last-chat-panel-closed", async () => {
   await e.page.keyboard.press("Meta+KeyW");
   await expect(threadPanelOf(e.page, a.id)).toHaveCount(0);
   await expect.poll(() => tabCount(e.page), { timeout: UI_MS }).toBe(0);
-  // No chat is open, but A was the last one: its tabs stay (the empty state is for "never").
-  await expect(e.page.getByTestId("side-empty")).toHaveCount(0);
-  expect(await sideTabsOf(e.page)).toEqual(set);
+  // No chat is open: the empty state, and no tab of the closed chat (nothing to add PTYs to).
+  await expect(e.page.getByTestId("side-empty")).toHaveText(SIDE_EMPTY_COPY, { timeout: UI_MS });
+  expect(await sideTabsOf(e.page)).toEqual([]);
+  await expect(e.page.getByTestId("side-new-tab")).toHaveCount(0);
+  await e.page.getByTestId("side-panel").focus();
+  const ptysBefore = (await terminals(e.page)).length;
+  await e.page.keyboard.press("Meta+KeyT");
+  await settled(e.page);
+  expect(await sideTabsOf(e.page)).toEqual([]);
+  expect((await terminals(e.page)).length).toBe(ptysBefore);
   await screenshot(e.page, t, "dock-empty");
-  evidence(t, { keptAfterPanelClosed: true });
+  // The set was kept in memory: reopening the chat shows its tabs again.
+  await openThreadPanel(e.page, a);
+  await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual(set);
+  evidence(t, { emptyWhenNoChatOpen: true, keptForReopen: true });
 });
 
 // ---------------------------------------------------------------- Task 2 carry-overs
@@ -1541,4 +1557,276 @@ test("side-panel-handle-leaves-chat-scrollbar", async () => {
   await expect.poll(() => e.page.evaluate(() => document.activeElement?.closest(".xterm") != null), { timeout: UI_MS }).toBe(true);
   await screenshot(e.page, t, "terminal-past-handle");
   evidence(t, { thumbAt: thumb, columnWidth, chatRightPx: x, columnLeftPx: columnX, room, scrollTop: { bottom: beforeWheel, afterWheel, afterDrag }, hit, terminalTextOffsetPx: textX - columnX, handleRightPx: handleRight, resize: { widthBefore, widthAfter } });
+});
+
+// ---------------------------------------------------------------- final review fix wave
+
+/** `TERMINAL_MAX_OPEN` (`packages/contracts/src/terminal.ts`). */
+const TERMINAL_MAX_OPEN = 16;
+/** The size a filler PTY opens with. */
+const FILLER_SIZE = { cols: 80, rows: 24 } as const;
+const focusedTestId = (page: Page) => page.evaluate(() => document.activeElement?.getAttribute("data-testid") ?? (document.activeElement === document.body ? "body" : null));
+
+test("side-tabs-mouse-close-keeps-keys", async () => {
+  const t = "side-tabs-mouse-close-keeps-keys";
+  const e = await setupP10(tr);
+  const { a } = await twoChats(e);
+  await openThreadPanel(e.page, a);
+  await openColumn(e.page);
+  for (let i = 0; i < 3; i++) await e.page.getByTestId("side-new-tab").click();
+  const dockBefore = await tabCount(e.page);
+  expect(await sideTabsOf(e.page)).toHaveLength(3);
+
+  // A mouse close keeps the keyboard in the column: focus never drops to the body.
+  await e.page.getByTestId("side-tab-close").nth(2).click();
+  await expect.poll(async () => (await sideTabsOf(e.page)).length, { timeout: UI_MS }).toBe(2);
+  await expect.poll(async () => (await focusFacts(e.page)).insideSidePanel, { timeout: UI_MS }).toBe(true);
+  const focusAfterMouseClose = await focusedTestId(e.page);
+  // So ⌘W closes the next column tab, never the chat's dock tab.
+  await e.page.keyboard.press("Meta+KeyW");
+  await expect.poll(async () => (await sideTabsOf(e.page)).length, { timeout: UI_MS }).toBe(1);
+  expect(await tabCount(e.page)).toBe(dockBefore);
+  await screenshot(e.page, t, "mouse-close-then-key");
+
+  // Maximised, the dock is hidden and inert: ⌘T / ⌘W are the column's wherever focus is.
+  await e.page.getByTestId("side-panel-maximise").click();
+  await expect(panelOf(e)).toHaveAttribute("data-maximised", "true");
+  await e.page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  expect(await focusedTestId(e.page)).toBe("body");
+  await e.page.keyboard.press("Meta+KeyT");
+  await expect.poll(async () => (await sideTabsOf(e.page)).length, { timeout: UI_MS }).toBe(2);
+  expect(await tabCount(e.page)).toBe(dockBefore);
+  await e.page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await e.page.keyboard.press("Meta+KeyW");
+  await expect.poll(async () => (await sideTabsOf(e.page)).length, { timeout: UI_MS }).toBe(1);
+  expect(await tabCount(e.page)).toBe(dockBefore);
+  await screenshot(e.page, t, "maximised-keys");
+  evidence(t, { dockBefore, focusAfterMouseClose, columnRoutedAfterMouseClose: true, maximisedRoutedFromBody: true });
+});
+
+test("side-tabs-draft-worktree-locked", async () => {
+  const t = "side-tabs-draft-worktree-locked";
+  const e = await setupP10(tr);
+  await setWindowSize(e.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
+  await projectRowOf(e).click();
+  await e.page.getByTestId("new-chat").click();
+  const draft = draftPanel(e.page);
+  const toggle = draft.getByTestId("composer-worktree-toggle");
+  await expect(toggle).toHaveAttribute("aria-pressed", "false", { timeout: UI_MS });
+  await expect(toggle).toHaveAttribute("aria-disabled", "false");
+  await openColumn(e.page);
+  await openTerminalTab(e);
+
+  // A root-checkout shell runs in the column: the draft cannot turn into a worktree chat under it.
+  await expect(toggle).toHaveAttribute("aria-disabled", "true", { timeout: UI_MS });
+  await toggle.click({ force: true });
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await toggle.hover();
+  const tip = e.page.getByRole("tooltip").first();
+  await expect(tip).toBeVisible({ timeout: UI_MS });
+  const tipText = ((await tip.textContent()) ?? "").trim();
+  expect(tipText).toContain("side panel");
+  await screenshot(e.page, t, "locked");
+  await e.page.keyboard.press("Escape");
+
+  // Its terminal closed, the toggle works again.
+  await e.page.getByTestId("side-tab-close").first().click();
+  await expect(e.page.getByTestId("side-tab")).toHaveCount(0);
+  await expect(toggle).toHaveAttribute("aria-disabled", "false", { timeout: UI_MS });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await screenshot(e.page, t, "unlocked");
+  evidence(t, { lockedWhileTerminal: true, tooltip: tipText, unlockedAfterClose: true });
+});
+
+test("side-terminal-worktree-removal-offers-close", async () => {
+  const t = "side-terminal-worktree-removal-offers-close";
+  const e = await setupP10(tr);
+  await setWindowSize(e.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
+  const created = await createWorktreeChatRpc(e.page, e.projectId, "wt-held");
+  if (!created.ok) throw new Error(`worktree chat not created: ${created.tag}`);
+  const thread = { id: created.id, title: "wt-held" };
+  const row = worktreeOfThread(e.dataDir, created.id)!;
+  let panel = await openThreadPanel(e.page, thread);
+  await openColumn(e.page);
+  const held = await openTerminalTab(e);
+  // The chat's dock tab closes: the column terminal stays held, out of sight.
+  await panel.getByTestId("composer-input").focus();
+  await e.page.keyboard.press("Meta+KeyW");
+  await expect(threadPanelOf(e.page, created.id)).toHaveCount(0);
+  expect((await terminals(e.page)).map((x) => x.terminalId)).toContain(held);
+
+  panel = await openThreadPanel(e.page, thread);
+  await panel.getByTestId("chat-worktree-menu").click();
+  await e.page.getByTestId("chat-worktree-remove").click();
+  const dialog = e.page.getByTestId("chat-remove-confirm-dialog");
+  await expect(dialog).toBeVisible({ timeout: UI_MS });
+
+  // Under a modal dialog the side keys do nothing.
+  const sidebarOpen = await sidebarOf(e).getAttribute("data-open");
+  const columnOpen = await panelOf(e).getAttribute("data-open");
+  await e.page.keyboard.press(TOGGLE_COMBOS.sidePanel);
+  await e.page.keyboard.press(TOGGLE_COMBOS.sidebar);
+  await settled(e.page);
+  expect(await sidebarOf(e).getAttribute("data-open")).toBe(sidebarOpen);
+  expect(await panelOf(e).getAttribute("data-open")).toBe(columnOpen);
+  await expect(dialog).toBeVisible();
+  await screenshot(e.page, t, "dialog-keys-ignored");
+
+  await e.page.getByTestId("chat-remove-confirm-dialog-confirm").click();
+  const note = panel.getByTestId("chat-worktree-note");
+  await expect(note).toContainText("side panel", { timeout: UI_MS });
+  const noteText = ((await note.textContent()) ?? "").trim();
+  expect(existsSync(row.path), "refused: the folder stays").toBe(true);
+  const offer = panel.getByTestId("chat-worktree-close-terminals");
+  await expect(offer).toBeVisible();
+  await screenshot(e.page, t, "refused-with-offer");
+  await offer.click();
+  await expect.poll(() => existsSync(row.path), { timeout: UI_MS }).toBe(false);
+  await expect.poll(async () => (await terminals(e.page)).filter((x) => x.threadId === created.id).length, { timeout: UI_MS }).toBe(0);
+  expect((await sideTabsOf(e.page)).map((x) => x.kind)).not.toContain("terminal");
+  await screenshot(e.page, t, "removed");
+  evidence(t, { held, refusal: noteText, folderRemoved: true, columnTerminalsClosed: true, sideKeysIgnoredUnderDialog: true });
+});
+
+test("side-terminal-limit-offers-close", async () => {
+  const t = "side-terminal-limit-offers-close";
+  const e = await setupP10(tr);
+  const { a, b } = await twoChats(e);
+  const panelA = await openThreadPanel(e.page, a);
+  await openColumn(e.page);
+  const heldA = [await openTerminalTab(e), await openTerminalTab(e)];
+  // A's dock tab closes: its two column shells stay held, out of sight.
+  await panelA.getByTestId("composer-input").focus();
+  await e.page.keyboard.press("Meta+KeyW");
+  await expect(threadPanelOf(e.page, a.id)).toHaveCount(0);
+  // Every remaining slot is taken by shells nobody shows.
+  const fill = TERMINAL_MAX_OPEN - (await terminals(e.page)).length;
+  for (let i = 0; i < fill; i++) {
+    const opened = await rawRpc(e.page, "OpenTerminal", { projectId: e.projectId, ...FILLER_SIZE });
+    if (!opened.ok) throw new Error(`filler terminal ${i} failed: ${opened.tag}`);
+  }
+  expect(await terminals(e.page)).toHaveLength(TERMINAL_MAX_OPEN);
+
+  await openThreadPanel(e.page, b);
+  if ((await e.page.getByTestId("side-new-tab-page").count()) === 0) await e.page.getByTestId("side-new-tab").click();
+  await kindCard(e, "terminal").click();
+  await expect(sideTerminal(e.page)).toHaveAttribute("data-state", "failed", { timeout: UI_MS });
+  await expect(e.page.getByTestId("terminal-failed")).toHaveText("Too many terminals open");
+  const relief = e.page.getByTestId("terminal-limit-relief");
+  await expect(relief).toBeVisible();
+  const reliefText = ((await relief.textContent()) ?? "").trim();
+  expect(reliefText).toContain(String(heldA.length));
+  await screenshot(e.page, t, "limit-offer");
+  await relief.click();
+  // A's held shells end, and B's tab opens its terminal.
+  const liveB = await liveSideTerminal(e.page);
+  const ids = (await terminals(e.page)).map((x) => x.terminalId);
+  for (const id of heldA) expect(ids).not.toContain(id);
+  expect(ids).toContain(liveB);
+  await screenshot(e.page, t, "freed");
+  await openThreadPanel(e.page, a);
+  expect((await sideTabsOf(e.page)).map((x) => x.kind)).not.toContain("terminal");
+  evidence(t, { heldA, fill, relief: reliefText, liveB, closedChatTerminalsEnded: true });
+});
+
+test("side-panel-axe", async () => {
+  const t = "side-panel-axe";
+  const e = await setupP10(tr);
+  const { a } = await twoChats(e);
+  await openThreadPanel(e.page, a);
+  await openColumn(e.page);
+  const scan = async (state: string) => {
+    const all = await axeViolations(e.page, ['[data-testid="side-panel"]']);
+    const blocking = all.filter((v) => v.impact === "serious" || v.impact === "critical");
+    expect(blocking, `axe on the column (${state})`).toEqual([]);
+    return all;
+  };
+  const results: Record<string, unknown> = {};
+  // The launcher (no tab yet): no tablist and no tabpanel role.
+  await expect(e.page.getByTestId("side-new-tab-page")).toBeVisible({ timeout: UI_MS });
+  await expect(panelOf(e).locator('[role="tablist"]')).toHaveCount(0);
+  await expect(panelOf(e).locator('[role="tabpanel"]')).toHaveCount(0);
+  results.launcher = await scan("launcher");
+
+  // Two tabs, one a live terminal: only tabs inside the tablist; the panel is named by its tab.
+  await openTerminalTab(e);
+  await e.page.getByTestId("side-new-tab").click();
+  await openTerminalTab(e);
+  await expect(panelOf(e).locator('[role="tablist"] [data-testid="side-tab-close"]')).toHaveCount(0);
+  const owned = await panelOf(e).locator('[role="tablist"]').evaluate((list) => Array.from(list.querySelectorAll("*")).filter((el) => el.matches("button, [role]") && el.getAttribute("role") !== "tab").length);
+  expect(owned, "the tablist holds tabs only").toBe(0);
+  const named = await panelOf(e).locator('[role="tabpanel"]').evaluate((p) => {
+    const by = p.getAttribute("aria-labelledby");
+    const tab = by === null ? null : document.getElementById(by);
+    return { by, selected: tab?.getAttribute("aria-selected") ?? null, label: p.getAttribute("aria-label") };
+  });
+  expect(named.selected).toBe("true");
+  expect(named.label).toBeNull();
+  results.twoTabs = await scan("two tabs");
+  await screenshot(e.page, t, "two-tabs");
+
+  results.maximised = await (async () => {
+    await e.page.getByTestId("side-panel-maximise").click();
+    await expect(panelOf(e)).toHaveAttribute("data-maximised", "true");
+    await settled(e.page);
+    return scan("maximised");
+  })();
+  await screenshot(e.page, t, "maximised");
+  await e.page.getByTestId("side-panel-maximise").click();
+
+  // Delete on a focused tab closes it; the next tab takes the focus.
+  const before = await sideTabsOf(e.page);
+  await e.page.getByTestId("side-tab").first().focus();
+  await e.page.keyboard.press("Delete");
+  await expect.poll(async () => (await sideTabsOf(e.page)).length, { timeout: UI_MS }).toBe(before.length - 1);
+  await expect.poll(async () => (await focusFacts(e.page)).insideSidePanel, { timeout: UI_MS }).toBe(true);
+  await e.page.getByTestId("side-tab").first().focus();
+  await e.page.keyboard.press("Backspace");
+  await expect(e.page.getByTestId("side-tab")).toHaveCount(0, { timeout: UI_MS });
+  evidence(t, { violations: results, tabsOnlyInTablist: true, tabpanelNamedBy: named.by, deleteCloses: true });
+});
+
+test("side-sidebar-key-keeps-focus", async () => {
+  const t = "side-sidebar-key-keeps-focus";
+  const e = await setupP10(tr);
+  await setWindowSize(e.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
+  await e.page.getByTestId("new-chat").focus();
+  await e.page.keyboard.press(TOGGLE_COMBOS.sidebar);
+  await expectWidth(e, sidebarOf(e), 0);
+  await expect.poll(() => focusedTestId(e.page), { timeout: UI_MS }).toBe("toggle-sidebar");
+  await e.page.keyboard.press(TOGGLE_COMBOS.sidebar);
+  await expectWidth(e, sidebarOf(e), SIDEBAR_WIDTH_PX);
+  evidence(t, { focusAfterCollapse: "toggle-sidebar" });
+});
+
+test("side-panel-overlay-leaves-composer", async () => {
+  const t = "side-panel-overlay-leaves-composer";
+  const e = await setupP10(tr);
+  await setWindowSize(e.app, WINDOW_MIN_WIDTH_PX, WIDE_WINDOW.height);
+  await expect.poll(() => innerWidth(e.page), { timeout: UI_MS }).toBe(WINDOW_MIN_WIDTH_PX);
+  const a = await threadOf(e.page, e.projectId, "overlay chat");
+  const chat = await openThreadPanel(e.page, a);
+  await expect(sidebarOf(e)).toHaveAttribute("data-open", "true");
+  await openColumn(e.page);
+  await expect(panelOf(e)).toHaveAttribute("data-overlay", "true");
+  const column = (await panelOf(e).boundingBox())!;
+  const chatBox = (await chat.boundingBox())!;
+  // The chat ends where the column starts: its scrollbar edge and its composer stay uncovered.
+  expect(chatBox.x + chatBox.width - column.x, "the chat's right edge is not under the column").toBeLessThanOrEqual(PX_TOLERANCE);
+  expect(chatBox.width, "the dock keeps its floor").toBeGreaterThanOrEqual(OVERLAY_DOCK_FLOOR_PX - PX_TOLERANCE);
+  const send = chat.getByTestId("composer-send");
+  const sendBox = (await send.boundingBox())!;
+  const hit = await e.page.evaluate(
+    ([x, y]) => document.elementFromPoint(x as number, y as number)?.closest('[data-testid="composer-send"]') != null,
+    [sendBox.x + sendBox.width / 2, sendBox.y + sendBox.height / 2],
+  );
+  expect(hit, "the send button is reachable").toBe(true);
+  const edgeHit = await e.page.evaluate(
+    ([x, y]) => document.elementFromPoint(x as number, y as number)?.closest('[data-testid="chat-panel"]') != null,
+    [chatBox.x + chatBox.width - 2, chatBox.y + chatBox.height / 2],
+  );
+  expect(edgeHit, "the chat's right edge (its scrollbar) is reachable").toBe(true);
+  await screenshot(e.page, t, "overlay-with-chat");
+  evidence(t, { windowWidth: WINDOW_MIN_WIDTH_PX, columnWidth: column.width, chatWidth: chatBox.width, sendReachable: hit, edgeReachable: edgeHit });
 });
