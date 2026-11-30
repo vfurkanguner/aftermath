@@ -1,4 +1,4 @@
-import { dismissToast, undoStartToast, useToasts } from "@/board/toast-store";
+import { dismissToast, TOASTS_SHOWN_MAX, undoStartToast, useToasts } from "@/board/toast-store";
 import { cn } from "@/lib/utils";
 import { TOAST_COLUMN_CLASS } from "./toast-layout";
 
@@ -7,16 +7,20 @@ import { TOAST_COLUMN_CLASS } from "./toast-layout";
  * countdown) and short notices. Mounted once, in the shell root. They stack in the sidebar's
  * column, above its footer: no board card is ever drawn there, so a toast covers none (the
  * audit's m08; bottom-center covered the chips of the cards under it). The host owns the place;
- * the board has no say in it.
+ * the board has no say in it. A toast whose undo window is open never folds into "+n" (final
+ * review I1): with more of them than TOASTS_SHOWN_MAX the stack scrolls, and then takes the
+ * pointer itself so a wheel over its gaps scrolls it too.
  */
 export function ToastHost() {
   const { shown, hidden } = useToasts();
+  const scrolls = shown.length > TOASTS_SHOWN_MAX;
   return (
     <div
       data-testid="toast-host"
+      data-scrolls={scrolls ? "true" : "false"}
       role="status"
       aria-live="polite"
-      className={cn(TOAST_COLUMN_CLASS, "pointer-events-none")}
+      className={cn(TOAST_COLUMN_CLASS, scrolls ? "pointer-events-auto" : "pointer-events-none")}
     >
       {shown.map((toast) =>
         toast.kind === "start" ? (
@@ -25,7 +29,7 @@ export function ToastHost() {
             data-testid="start-toast"
             data-run-id={toast.runId}
             data-phase={toast.phase}
-            className="pointer-events-auto flex items-center gap-3 rounded-lg border border-border bg-surface-2 px-3 py-2 text-[13px] text-text shadow-lg"
+            className="pointer-events-auto flex shrink-0 items-center gap-3 rounded-lg border border-border bg-surface-2 px-3 py-2 text-[13px] text-text shadow-lg"
           >
             <span data-testid="start-toast-text" title={toast.text} className="line-clamp-2 min-w-0 flex-1 break-words">
               {toast.text}
@@ -56,7 +60,7 @@ export function ToastHost() {
             data-testid="board-notice"
             title="Dismiss"
             onClick={() => dismissToast(toast.id)}
-            className="pointer-events-auto rounded-lg border border-border bg-surface-2 px-3 py-2 text-left text-[13px] text-text shadow-lg"
+            className="pointer-events-auto shrink-0 rounded-lg border border-border bg-surface-2 px-3 py-2 text-left text-[13px] text-text shadow-lg"
           >
             {toast.text}
           </button>

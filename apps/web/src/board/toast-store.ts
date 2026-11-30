@@ -9,7 +9,10 @@ import { call } from "@/data/connection";
  * every toast is dropped when the last host unmounts. No animation frame, no interval.
  */
 
-/** At most this many toasts are shown; older ones collapse into "+n". */
+/**
+ * At most this many toasts are shown; older ones collapse into "+n". A start toast whose undo
+ * window is still open never collapses (final review I1): past this many, the stack scrolls.
+ */
 export const TOASTS_SHOWN_MAX = 3;
 /** A start toast stays this long after its undo window. */
 const START_LINGER_MS = 1_500;
@@ -55,9 +58,12 @@ export interface NoticeToast {
 export type Toast = StartToast | NoticeToast;
 
 export interface ToastsView {
-  /** Newest last, at most `TOASTS_SHOWN_MAX`. */
+  /**
+   * Newest last: every start toast whose undo window is open, plus the newest others while fewer
+   * than `TOASTS_SHOWN_MAX` show. More than that only while that many windows are open.
+   */
   readonly shown: readonly Toast[];
-  /** Older toasts not shown ("+n"). */
+  /** Older toasts not shown ("+n"): expired starts and notices only, never an open window. */
   readonly hidden: number;
 }
 
@@ -76,12 +82,25 @@ let noticeCounter = 0;
 const EMPTY_VIEW: ToastsView = Object.freeze({ shown: Object.freeze([]), hidden: 0 });
 let view: ToastsView = EMPTY_VIEW;
 
+/** A start toast whose Undo can still be pressed: it must stay reachable (final review I1). */
+const windowOpen = (t: Toast): boolean =>
+  t.kind === "start" &&
+  t.undoable &&
+  t.secondsLeft > 0 &&
+  (t.phase === "pending" || t.phase === "undoing" || t.phase === "failed");
+
 const publish = (): void => {
   const all = [...slots.values()].map((s) => s.toast);
-  view =
-    all.length === 0
-      ? EMPTY_VIEW
-      : { shown: all.slice(-TOASTS_SHOWN_MAX), hidden: Math.max(0, all.length - TOASTS_SHOWN_MAX) };
+  if (all.length === 0) view = EMPTY_VIEW;
+  else {
+    const open = all.filter(windowOpen).length;
+    const rest = all.filter((t) => !windowOpen(t));
+    const restShown = new Set(rest.slice(Math.max(0, rest.length - Math.max(0, TOASTS_SHOWN_MAX - open))));
+    view = {
+      shown: all.filter((t) => windowOpen(t) || restShown.has(t)),
+      hidden: rest.length - restShown.size,
+    };
+  }
   for (const l of [...listeners]) l();
 };
 
