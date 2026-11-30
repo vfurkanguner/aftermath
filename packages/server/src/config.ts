@@ -106,6 +106,12 @@ export interface ServerConfig {
    * Always `undefined` when packaged.
    */
   readonly testSuiteTimeoutMs: number | undefined;
+  /**
+   * E2E only (`AFTERMATH_TEST_DEVICE_SET`, an absolute path): the simctl device set the device
+   * service lists, boots and streams instead of the default one, so fixtures never sit among the
+   * owner's simulators (ruling D-R1). Always `undefined` when packaged.
+   */
+  readonly testDeviceSet: string | undefined;
 }
 
 /** Per-launch values handed over by the entry point, never left in `process.env`. */
@@ -143,6 +149,7 @@ export const readConfig = (
       testAccountCli: undefined,
       testSearchDelayMs: undefined,
       testSuiteTimeoutMs: undefined,
+      testDeviceSet: undefined,
     };
   }
   return {
@@ -158,6 +165,7 @@ export const readConfig = (
     testAccountCli: testAbsolutePath(env.AFTERMATH_TEST_ACCOUNT_CLI),
     testSearchDelayMs: testSearchDelay(env.AFTERMATH_TEST_SEARCH_DELAY_MS),
     testSuiteTimeoutMs: testPositiveMs(env, env.AFTERMATH_TEST_SUITE_TIMEOUT_MS),
+    testDeviceSet: testAbsolutePath(env.AFTERMATH_TEST_DEVICE_SET),
   };
 };
 

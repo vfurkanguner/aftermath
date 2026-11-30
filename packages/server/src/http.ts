@@ -2,7 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { type Server, createServer } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { AftermathRpcs, FILES_PATH, RPC_PATH, TEST_REPORT_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
+import { AftermathRpcs, DEVICE_PATH, FILES_PATH, RPC_PATH, TEST_REPORT_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { NodeHttpServer } from "@effect/platform-node";
 import { Context, Duration, Effect, Exit, Layer, Option, Scope, Stream } from "effect";
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -17,6 +17,8 @@ import { threadHubLayer } from "./chat/hub.js";
 import { recoverInterruptedTurns } from "./chat/recover.js";
 import { GRACEFUL_SHUTDOWN_MS, LOOPBACK_HOST, RANDOM_PORT, ServerStartError } from "./config.js";
 import { dbLayer } from "./db/client.js";
+import { deviceHandlersLayer, deviceServiceLayer } from "./device/device-service.js";
+import { deviceStreamRoute } from "./device/stream-endpoint.js";
 import { makeAppHandlers } from "./handlers/app.js";
 import { boardHandlersLayer } from "./handlers/board.js";
 import { chatHandlersLayer } from "./handlers/chat.js";
@@ -68,6 +70,8 @@ export interface StartServerOptions {
   readonly testSearchDelayMs?: number | undefined;
   /** E2E only: replaces the test run timeout (see `ServerConfig.testSuiteTimeoutMs`). */
   readonly testSuiteTimeoutMs?: number | undefined;
+  /** E2E only: the simctl device set the device service lists instead of the default one. */
+  readonly testDeviceSet?: string | undefined;
   /** Fixed port to bind; a random free one when absent. */
   readonly port?: number;
   /** The server config the account service reads (profile and the test switches). */
@@ -149,14 +153,15 @@ const rawPathname = (url: string): string => {
 
 // Runs for every request including the WebSocket upgrade; a refusal is written
 // straight to the socket, so the upgrade never completes. Exactly `FILES_PATH` and
-// `TEST_REPORT_PATH` pass without the token: those routes check their own capability.
+// `TEST_REPORT_PATH` and `DEVICE_PATH` pass without the token: those routes check their own
+// capability.
 const tokenGuard = (token: string) =>
   HttpRouter.middleware(
     (effect) =>
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
         const path = rawPathname(request.url);
-        if (path === FILES_PATH || path === TEST_REPORT_PATH) return yield* effect;
+        if (path === FILES_PATH || path === TEST_REPORT_PATH || path === DEVICE_PATH) return yield* effect;
         const given = new URL(request.url, "http://localhost").searchParams.get(TOKEN_QUERY_PARAM);
         if (!tokensMatch(given, token)) {
           return HttpServerResponse.empty({ status: HTTP_UNAUTHORIZED });
@@ -329,6 +334,15 @@ export const startServer = (
       scope,
     ).pipe(Effect.onError(() => close));
 
+    // Devices (plan 2026-11-30-device-panel): after the database (chat titles), before the
+    // listener; on close every helper, emulator and simulator it started is ended.
+    const devices = yield* Layer.buildWithScope(
+      deviceServiceLayer({ dataDir: opts.dataDir, testDeviceSet: opts.testDeviceSet }).pipe(
+        Layer.provide(Layer.succeedContext(db)),
+      ),
+      scope,
+    ).pipe(Effect.onError(() => close));
+
     const handlers = Layer.mergeAll(
       makeAppHandlers({
         version: opts.version,
@@ -347,6 +361,7 @@ export const startServer = (
       boardHandlersLayer.pipe(Layer.provide(Layer.succeedContext(kanban))),
       searchHandlersLayer.pipe(Layer.provide(Layer.succeedContext(search))),
       bookmarksHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
+      deviceHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices))),
       accountHandlersLayer.pipe(
         Layer.provide(Layer.succeedContext(terminals)),
         Layer.provide(Layer.succeedContext(engine)),
@@ -378,7 +393,8 @@ export const startServer = (
     }).pipe(Layer.provide(handlers), Layer.provide(RpcSerialization.layerJson));
     const files = filesRoute.pipe(Layer.provide(Layer.succeedContext(media)));
     const reports = testReportRoute.pipe(Layer.provide(Layer.succeedContext(kanban)));
-    const app = Layer.mergeAll(rpc, files, reports).pipe(Layer.provide(tokenGuard(opts.token)));
+    const deviceStream = deviceStreamRoute.pipe(Layer.provide(Layer.succeedContext(devices)));
+    const app = Layer.mergeAll(rpc, files, reports, deviceStream).pipe(Layer.provide(tokenGuard(opts.token)));
     // No per-request access log: the token-free `/files` route would let any local page or
     // process flood stderr. The server's own state lines are logged where they happen.
     const serverLayer = HttpRouter.serve(app, { disableListenLog: true, disableLogger: true }).pipe(

@@ -62,6 +62,7 @@ export const boot = (
       profile: config.profile,
       testClaudeApi: config.testClaudeApi,
       testAccountCli: config.testAccountCli,
+      testDeviceSet: config.testDeviceSet,
       shellPort,
       ...(launch.port === undefined ? {} : { port: launch.port }),
     });

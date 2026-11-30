@@ -1,0 +1,276 @@
+import { createServer } from "node:net";
+import { join } from "node:path";
+import * as grpc from "@grpc/grpc-js";
+import * as protoLoader from "@grpc/proto-loader";
+import type { DeviceInputEvent, DeviceScreen } from "@aftermath/contracts";
+import protobuf from "protobufjs";
+import { runningEmulators, type AvdInfo, type RunningEmulator } from "./discovery.js";
+import { guardEmulator, type EmulatorGuard, within } from "./guard.js";
+import protoText from "./proto/emulator_controller.proto?raw";
+
+/*
+ * Android emulators over the emulator's own gRPC service (`emulator_controller.proto`, vendored
+ * unchanged with its Apache-2.0 notice).
+ *
+ * Aftermath starts an AVD only as `emulator -avd <name> -no-window -grpc <port> -grpc-use-token
+ * -no-snapshot-save -no-audio -no-boot-anim` under a guard (`guard.ts`): no window ever; gRPC on a
+ * loopback port with the emulator's token auth (verified on emulator 36.2.11: `-grpc-use-token`
+ * exists, the port binds 127.0.0.1, and a call without the token fails UNAUTHENTICATED); the
+ * default allow-list, never an allow-all access file. The token is read from the emulator's own
+ * discovery file and kept in memory only. `-no-snapshot-save`: the guard may SIGKILL an emulator
+ * that is slow to stop, which must never be in the middle of writing a snapshot.
+ *
+ * Frames: `streamScreenshot` as PNG at the panel's pixel width (the emulator encodes, the server
+ * relays bytes; the emulator offers no JPEG, and encoding in Node would cost a core). Measured
+ * here: 35 pictures/s at 432 × 936 while the launcher animates.
+ */
+
+const BOOT_POLL_MS = 500;
+const DISCOVERY_POLL_MS = 200;
+/** How long a fresh emulator may take to write its discovery file. */
+const DISCOVERY_MS = 60_000;
+const RPC_DEADLINE_MS = 5_000;
+const MAX_MESSAGE_BYTES = 64 * 1024 * 1024;
+const LOOPBACK = "127.0.0.1";
+/** The touch's pressure while down; 0 lifts it. */
+const TOUCH_PRESSURE = 1;
+/** Android's baseline density: `scale` = dpi / 160. */
+const BASE_DPI = 160;
+const MIN_PANEL_WIDTH = 64;
+
+const ROTATION_DEGREES: Record<string, number> = {
+  portrait: 0,
+  "landscape-left": 90,
+  "portrait-upside-down": 180,
+  "landscape-right": -90,
+};
+/** The W3C key values the emulator maps to Android's buttons (see `KeyboardEvent.key`). */
+const BUTTON_KEYS: Record<string, string> = {
+  back: "GoBack",
+  home: "GoHome",
+  overview: "AppSwitch",
+  power: "Power",
+};
+
+const log = (line: string): void => console.error(`[server] ${line}`);
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+type Callback<T> = (error: grpc.ServiceError | null, value?: T) => void;
+interface ControllerClient extends grpc.Client {
+  getStatus(req: object, md: grpc.Metadata, opts: grpc.CallOptions, cb: Callback<EmulatorStatus>): void;
+  sendTouch(req: object, md: grpc.Metadata, opts: grpc.CallOptions, cb: Callback<object>): void;
+  sendKey(req: object, md: grpc.Metadata, opts: grpc.CallOptions, cb: Callback<object>): void;
+  setPhysicalModel(req: object, md: grpc.Metadata, opts: grpc.CallOptions, cb: Callback<object>): void;
+  streamScreenshot(req: object, md: grpc.Metadata): grpc.ClientReadableStream<ScreenshotImage>;
+}
+interface EmulatorStatus {
+  readonly booted?: boolean;
+  readonly hardwareConfig?: { readonly entry?: ReadonlyArray<{ readonly key: string; readonly value: string }> };
+}
+interface ScreenshotImage {
+  readonly format?: { readonly width?: number; readonly height?: number };
+  readonly image?: Buffer;
+  readonly timestampUs?: number;
+}
+type ControllerCtor = new (address: string, credentials: grpc.ChannelCredentials, options?: grpc.ClientOptions) => ControllerClient;
+
+let controllerCtor: ControllerCtor | null = null;
+/** Parsed once: the vendored proto (+ protobufjs's bundled `google/protobuf/empty.proto`). */
+const controller = (): ControllerCtor => {
+  if (controllerCtor !== null) return controllerCtor;
+  const root = protobuf.parse(protoText, { keepCase: true }).root;
+  const empty = protobuf.common.get("google/protobuf/empty.proto");
+  if (empty !== null) root.addJSON(empty.nested ?? {});
+  root.resolveAll();
+  const definition = protoLoader.fromJSON(root.toJSON(), { keepCase: true, longs: Number, enums: String, defaults: true });
+  const pkg = grpc.loadPackageDefinition(definition) as unknown as {
+    android: { emulation: { control: { EmulatorController: ControllerCtor } } };
+  };
+  controllerCtor = pkg.android.emulation.control.EmulatorController;
+  return controllerCtor;
+};
+
+/** A free loopback port, as the OS hands one out (released at once; the emulator binds it next). */
+const freePort = (): Promise<number> =>
+  new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once("error", reject);
+    server.listen(0, LOOPBACK, () => {
+      const address = server.address();
+      const port = typeof address === "object" && address !== null ? address.port : 0;
+      server.close(() => resolve(port));
+    });
+  });
+
+export interface AndroidStream {
+  readonly cancel: () => void;
+}
+
+export interface AndroidDeviceHandle {
+  readonly screen: DeviceScreen;
+  /** The emulator process (for the pid record). */
+  readonly emulatorPid: number;
+  readonly stream: (width: number, onImage: (image: Buffer, width: number, height: number, timestampUs: number) => void, onEnd: () => void) => AndroidStream;
+  readonly input: (event: DeviceInputEvent) => void;
+  /** Resolves when the emulator is gone (its gRPC stops answering and the process ended). */
+  readonly gone: Promise<void>;
+  /** Stops the emulator (the guard's end) and waits, bounded. */
+  readonly stop: () => Promise<void>;
+  readonly close: () => void;
+}
+
+export interface AndroidBootOptions {
+  readonly emulatorBinary: string;
+  readonly avd: AvdInfo;
+  readonly discoveryDir: string;
+  readonly bootMs: number;
+  readonly env: NodeJS.ProcessEnv;
+  /** Called with each process the guard started, for the pid record. */
+  readonly onProcess: (pid: number) => void;
+}
+
+const hardware = (status: EmulatorStatus): Map<string, string> =>
+  new Map((status.hardwareConfig?.entry ?? []).map((e) => [e.key, e.value]));
+
+/** Starts the AVD headless under a guard and connects once it has booted. */
+export const bootAndroid = async (opts: AndroidBootOptions): Promise<{ handle: AndroidDeviceHandle; guard: EmulatorGuard }> => {
+  const grpcPort = await freePort();
+  const args = [
+    opts.emulatorBinary,
+    "-avd",
+    opts.avd.avd,
+    "-no-window",
+    "-grpc",
+    String(grpcPort),
+    "-grpc-use-token",
+    "-no-snapshot-save",
+    "-no-audio",
+    "-no-boot-anim",
+  ];
+  const guard = guardEmulator(args, opts.env);
+  if (guard.child.pid !== undefined) opts.onProcess(guard.child.pid);
+  const fail = async (why: string): Promise<never> => {
+    guard.release();
+    await within(guard.exited, 10_000);
+    throw new Error(why);
+  };
+  const pid = await guard.emulatorPid;
+  if (pid === null) return fail("the emulator did not start");
+  opts.onProcess(pid);
+  const deadline = Date.now() + DISCOVERY_MS;
+  let found: RunningEmulator | undefined;
+  while (found === undefined) {
+    if (Date.now() > deadline) return fail("no discovery file");
+    found = (await runningEmulators(opts.discoveryDir)).find((e) => e.pid === pid);
+    if (found === undefined) await sleep(DISCOVERY_POLL_MS);
+  }
+  if (found.grpcPort !== grpcPort || found.grpcToken === undefined) return fail("the emulator's gRPC is not the one asked for");
+  const handle = await connect(found, opts.avd, opts.bootMs, guard).catch((error: unknown) => fail(error instanceof Error ? error.message : String(error)));
+  return { handle, guard };
+};
+
+const connect = async (emulator: RunningEmulator, avd: AvdInfo, bootMs: number, guard: EmulatorGuard): Promise<AndroidDeviceHandle> => {
+  const Ctor = controller();
+  const client = new Ctor(`${LOOPBACK}:${emulator.grpcPort}`, grpc.credentials.createInsecure(), {
+    "grpc.max_receive_message_length": MAX_MESSAGE_BYTES,
+  });
+  const md = new grpc.Metadata();
+  md.set("authorization", `Bearer ${emulator.grpcToken}`);
+  const unary = <T>(method: "getStatus" | "sendTouch" | "sendKey" | "setPhysicalModel", req: object): Promise<T> =>
+    new Promise((resolve, reject) => {
+      const call = client[method] as (r: object, m: grpc.Metadata, o: grpc.CallOptions, cb: Callback<T>) => void;
+      call.call(client, req, md, { deadline: Date.now() + RPC_DEADLINE_MS }, (error, value) => (error === null ? resolve(value as T) : reject(error)));
+    });
+
+  const deadline = Date.now() + bootMs;
+  let status: EmulatorStatus | null = null;
+  for (;;) {
+    if (guard.child.exitCode !== null || guard.child.signalCode !== null) throw new Error("the emulator exited while booting");
+    status = await unary<EmulatorStatus>("getStatus", {}).catch(() => null);
+    if (status?.booted === true) break;
+    if (Date.now() > deadline) {
+      client.close();
+      throw new Error("boot timed out");
+    }
+    await sleep(BOOT_POLL_MS);
+  }
+  const hw = hardware(status);
+  const width = Number(hw.get("hw.lcd.width")) || avd.lcd?.width || 0;
+  const height = Number(hw.get("hw.lcd.height")) || avd.lcd?.height || 0;
+  const density = Number(hw.get("hw.lcd.density")) || avd.lcd?.density || BASE_DPI;
+  if (!(width > 0 && height > 0)) {
+    client.close();
+    throw new Error("no screen size");
+  }
+  const screen: DeviceScreen = { width, height, scale: density / BASE_DPI };
+
+  // Inputs are sent in order, one at a time: a move must never overtake its down.
+  let chain: Promise<unknown> = Promise.resolve();
+  const enqueue = (method: "sendTouch" | "sendKey" | "setPhysicalModel", req: object): void => {
+    chain = chain.then(() => unary(method, req)).catch(() => undefined);
+  };
+  const clamp = (v: number, max: number): number => Math.max(0, Math.min(max - 1, Math.round(v)));
+
+  const input = (event: DeviceInputEvent): void => {
+    switch (event.type) {
+      case "touch":
+        enqueue("sendTouch", {
+          touches: [{ x: clamp(event.x, width), y: clamp(event.y, height), identifier: 0, pressure: event.phase === "up" ? 0 : TOUCH_PRESSURE }],
+        });
+        return;
+      case "key":
+        enqueue("sendKey", { text: event.text });
+        return;
+      case "button": {
+        const key = BUTTON_KEYS[event.name];
+        if (key !== undefined) enqueue("sendKey", { eventType: "keypress", key });
+        return;
+      }
+      case "rotate":
+        enqueue("setPhysicalModel", { target: "ROTATION", value: { data: [0, 0, ROTATION_DEGREES[event.to] ?? 0] } });
+        return;
+    }
+  };
+
+  const stream: AndroidDeviceHandle["stream"] = (panelWidth, onImage, onEnd) => {
+    const w = Math.max(MIN_PANEL_WIDTH, Math.min(width, Math.round(panelWidth)));
+    const h = Math.round((w * height) / width);
+    const call = client.streamScreenshot({ format: "PNG", width: w, height: h }, md);
+    let ended = false;
+    const end = (): void => {
+      if (ended) return;
+      ended = true;
+      onEnd();
+    };
+    call.on("data", (image: ScreenshotImage) => {
+      if (image.image === undefined || image.image.length === 0) return;
+      onImage(image.image, image.format?.width ?? w, image.format?.height ?? h, Number(image.timestampUs ?? 0));
+    });
+    call.on("error", end);
+    call.on("end", end);
+    return {
+      cancel: () => {
+        ended = true;
+        call.cancel();
+      },
+    };
+  };
+
+  const gone = guard.exited;
+  return {
+    screen,
+    emulatorPid: emulator.pid,
+    stream,
+    input,
+    gone,
+    stop: async () => {
+      client.close();
+      guard.release();
+      if (!(await within(guard.exited, 15_000))) log("an emulator guard did not end in time");
+    },
+    close: () => client.close(),
+  };
+};
+
+/** The emulator binary of an SDK root. */
+export const emulatorBinaryOf = (sdk: string): string => join(sdk, "emulator/emulator");

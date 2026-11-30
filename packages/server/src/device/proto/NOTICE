@@ -1,0 +1,18 @@
+emulator_controller.proto
+
+Copied unchanged from the Android Emulator 36.2.11 (build 14212360) as installed by the Android
+SDK (`emulator/lib/emulator_controller.proto`).
+
+Copyright (C) 2018 The Android Open Source Project
+
+Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except
+in compliance with the License. A copy of the License is in the file LICENSE beside this one, and
+at http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software distributed under the License
+is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+implied. See the License for the specific language governing permissions and limitations under the
+License.
+
+Aftermath reads it at run time to call the emulator's gRPC service (`@grpc/grpc-js`,
+`@grpc/proto-loader`); the file's own copyright header is kept as it is.
