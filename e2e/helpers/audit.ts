@@ -257,6 +257,8 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
         await expect(drawer.getByTestId("drawer-tests")).toHaveAttribute("data-result", result, { timeout: UI_MS });
         if (result === "failed") await expect(drawer.getByTestId("drawer-test-shot")).toBeVisible({ timeout: UI_MS });
         if (result === "error") await expect(drawer.getByTestId("drawer-set-up-e2e")).toBeVisible({ timeout: UI_MS });
+        // The screenshot shows the section itself (it sits below the card's fields).
+        await drawer.getByTestId("drawer-tests").scrollIntoViewIfNeeded();
       },
       leave: async ({ page }) => {
         const close = page.getByTestId("drawer-close");
