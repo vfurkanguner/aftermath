@@ -156,6 +156,8 @@ export interface AndroidDeviceHandle {
   readonly emulatorPid: number;
   /** `hw.keyboard=yes`: buttons and text are key events. */
   readonly keyboard: boolean;
+  /** Aftermath's adb reaches this emulator (`shell` works). */
+  readonly hasAdb: () => boolean;
   /** The buttons that work now (all four with a keyboard or adb; none without either). */
   readonly buttons: () => ReadonlyArray<(typeof ANDROID_BUTTONS)[number]>;
   readonly stream: (width: number, onImage: (image: Buffer, width: number, height: number, timestampUs: number) => void, onEnd: () => void) => AndroidStream;
@@ -402,6 +404,7 @@ const connect = async (
     screen,
     emulatorPid: emulator.pid,
     keyboard: avd.keyboard,
+    hasAdb: viaAdb,
     buttons,
     stream,
     input,
