@@ -72,6 +72,8 @@ const TEST_MS = 900_000;
 const ANDROID_TEST_MS = 1_500_000;
 /** How long Safari may take to load a page served here and paint it into the stream. */
 const PAGE_MS = 90_000;
+/** How long a tap's finger rests (Task 1's helper-touch holds 80 ms). */
+const TAP_HOLD_MS = 100;
 /** How long the page's report of a tap or a keystroke may take to arrive. */
 const REPORT_MS = 15_000;
 /** A colour matches a cell when every channel is within this of it (H.264 shifts colours a bit). */
@@ -109,9 +111,9 @@ ${Object.entries(CELLS)
   .map(([id, [r, g, b]]) => `<div id="${id}" style="background:rgb(${r},${g},${b})"></div>`)
   .join("\n")}
 <script>
-for (const d of document.querySelectorAll("div")) d.addEventListener("pointerdown", () => {
+for (const d of document.querySelectorAll("div")) d.addEventListener("touchstart", () => {
   fetch("/tap?cell=" + d.id + "&w=" + innerWidth + "&h=" + innerHeight, { cache: "no-store" });
-});
+}, { passive: true });
 </script></body></html>`;
 
 const TYPE_PAGE = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
@@ -385,8 +387,15 @@ async function tapCell(cell: string): Promise<{ tapped: string; at: { x: number;
   const f = await gridShown();
   const at = clientPoint(f, f.cells[cell]!);
   const before = pages!.taps.length;
-  await P().mouse.click(at.x, at.y);
-  await until(() => pages!.taps.length > before, REPORT_MS, `the page's report of the tap on ${cell}`);
+  // A finger rests a moment: a zero-length touch is not a tap to iOS.
+  await P().mouse.move(at.x, at.y);
+  await P().mouse.down();
+  await sleep(TAP_HOLD_MS);
+  await P().mouse.up();
+  await until(() => pages!.taps.length > before, REPORT_MS, `the page's report of the tap on ${cell}`).catch(async (error: unknown) => {
+    await canvasPng(`tap-failed-${cell}`);
+    throw error;
+  });
   const tap = pages!.taps[pages!.taps.length - 1]!;
   return { tapped: tap.cell, at, page: { w: tap.w, h: tap.h } };
 }
@@ -442,6 +451,12 @@ test("device-tab-ios", async () => {
   await expect
     .poll(async () => (facts = await canvasFacts()).stddev, { timeout: PAGE_MS, intervals: [500] })
     .toBeGreaterThan(MIN_STDDEV);
+  // Settings has drawn its list (a launching app shows a blank page first): its rows are text.
+  await expect
+    .poll(async () => (facts = await canvasFacts()).luma.filter((l) => l < 128).length / facts.luma.length, { timeout: PAGE_MS, intervals: [500] })
+    .toBeGreaterThan(0.03);
+  await sleep(2_000);
+  facts = await canvasFacts();
   // Letterboxed to the device's aspect: the canvas's CSS box has the picture's aspect.
   const f = facts!;
   expect(Math.abs(f.rect.width / f.rect.height - f.width / f.height)).toBeLessThan(0.02);
