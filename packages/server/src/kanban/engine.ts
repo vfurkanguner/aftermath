@@ -59,8 +59,9 @@ import { slugify } from "./slug.js";
 /*
  * The kanban engine: the only thing that starts a card run. A run starts only from an owner
  * move into In Progress (after its server-side undo window), a move into Test (e2e) (a `test`
- * run, same window; until the suite runner exists it records the intent only, holds no agent
- * slot and is never promoted as an agent start), the owner's Resume, the owner's
+ * run, same window; until the suite runner exists it records the intent only. While it only
+ * waits it holds no agent slot and is never promoted as an agent start; ruling K-R2: Task 2's
+ * test-writing agent turn takes an agent slot like any run, the suite run after it does not), the owner's Resume, the owner's
  * own chat reply, or a queue promotion of a run requested in THIS process. Boot interrupts
  * every unfinished run (`recoverCardRuns`) and this engine starts with no live run, so nothing
  * a previous process requested can ever start.
@@ -198,6 +199,13 @@ export interface KanbanEngineShape {
   readonly undo: (cardId: string, runId: string) => Effect.Effect<void, CardNotFound | UndoExpired>;
   readonly resume: (cardId: string) => Effect.Effect<StartInfo, CardNotFound | CardBusy>;
   readonly stop: (cardId: string) => Effect.Effect<void, CardNotFound>;
+  /** The card's live `test` run while it only waits (window or queued), else undefined. */
+  readonly waitingTestOf: (cardId: string) => LiveRun | undefined;
+  /**
+   * Cancels the card's waiting test run (an owner's delete or worktree removal goes first).
+   * The caller holds the project lock. True when one was cancelled.
+   */
+  readonly cancelWaitingTest: (cardId: string) => Effect.Effect<boolean>;
   readonly setMaxRunning: (n: number) => Effect.Effect<number, CardInvalid>;
   /** Diagnostics: live undo fibers and runs by phase. */
   readonly stats: () => {
@@ -818,7 +826,7 @@ export const kanbanEngineLayer = Layer.effect(
       Effect.gen(function* () {
         if (usedSlots() >= maxRunning) return;
         let anyQueued = false;
-        for (const run of runs.values()) if (run.phase === "queued") anyQueued = true;
+        for (const run of runs.values()) if (run.phase === "queued" && run.kind !== "test") anyQueued = true;
         if (!anyQueued) return;
         const order = yield* CardRuns.live().pipe(withDb);
         const queues = new Map<string, LiveRun[]>();
@@ -1005,6 +1013,28 @@ export const kanbanEngineLayer = Layer.effect(
         return { runId: run.id, queued: false, undoMs: START_UNDO_MS };
       });
 
+    /** A test intent still waiting (its window, or queued for the suite runner): nothing runs yet. */
+    const waitingTestOf: KanbanEngineShape["waitingTestOf"] = (cardId) => {
+      const live = liveRunOf(cardId);
+      return live !== undefined && live.kind === "test" && (live.phase === "window" || live.phase === "queued")
+        ? live
+        : undefined;
+    };
+
+    const cancelWaitingTest: KanbanEngineShape["cancelWaitingTest"] = (cardId) =>
+      Effect.gen(function* () {
+        const live = waitingTestOf(cardId);
+        if (live === undefined) return false;
+        const fiber = live.phase === "window" ? undoFibers.get(live.id) : undefined;
+        if (fiber !== undefined) yield* Fiber.interrupt(fiber);
+        const cancelled = yield* CardRuns.setState(live.id, ["pending", "queued"], "cancelled", { endedAt: now() }).pipe(
+          withDb,
+        );
+        yield* forget(live);
+        if (cancelled) yield* logRun(live.id, "cancelled");
+        return true;
+      });
+
     const move: KanbanEngineShape["move"] = ({ cardId, toColumn, toIndex, confirmInterrupt }) =>
       Effect.gen(function* () {
         const first = yield* getCard(cardId);
@@ -1131,7 +1161,9 @@ export const kanbanEngineLayer = Layer.effect(
           first.projectId,
           Effect.gen(function* () {
             const card = yield* getCard(cardId);
-            if (card.column !== "in_progress") return yield* Effect.fail(new CardBusy({ reason: "not-in-progress" }));
+            if (card.column !== "in_progress" && card.column !== "test") {
+              return yield* Effect.fail(new CardBusy({ reason: "not-in-progress" }));
+            }
             const live = liveRunOf(card.id);
             if (live !== undefined) {
               return yield* Effect.fail(
@@ -1142,6 +1174,18 @@ export const kanbanEngineLayer = Layer.effect(
             }
             if (card.attention === null && !unsaved.has(card.id)) {
               return yield* Effect.fail(new CardBusy({ reason: "not-interrupted" }));
+            }
+            if (card.column === "test") {
+              // "Run tests again" (an interrupted or errored Test card): the test is requested
+              // again, no window (the owner pressed a button). It waits like any test intent.
+              const test = yield* insertLive(card, "test", "queued", {
+                reserved: false,
+                fromColumn: null,
+                fromRank: null,
+                startsAtMs: null,
+              });
+              yield* logRun(test.id, "queued");
+              return { runId: test.id, queued: true, undoMs: 0 };
             }
             // No undo window: the owner pressed a button. Admitted at once when a slot is free
             // and no queued run that could start is ahead of it.
@@ -1407,7 +1451,9 @@ export const kanbanEngineLayer = Layer.effect(
       liveRunOf,
       waitingForOf: (cardId) => {
         const run = liveRunOf(cardId);
-        return run !== undefined && run.phase === "queued" && accountBlocked(run.accountId) ? "account-login" : null;
+        return run !== undefined && run.kind !== "test" && run.phase === "queued" && accountBlocked(run.accountId)
+          ? "account-login"
+          : null;
       },
       unsavedEndOf: (cardId) => unsaved.get(cardId),
       usedSlots,
@@ -1422,6 +1468,8 @@ export const kanbanEngineLayer = Layer.effect(
       undo,
       resume,
       stop,
+      waitingTestOf,
+      cancelWaitingTest,
       setMaxRunning,
       stats: () => {
         let pending = 0;

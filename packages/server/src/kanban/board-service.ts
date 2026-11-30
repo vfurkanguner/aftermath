@@ -565,6 +565,8 @@ export const boardServiceLayer = (
           first.projectId,
           Effect.gen(function* () {
             yield* getCard(cardId);
+            // A test that only waits (Test column) is the owner's intent, not work: it goes first.
+            yield* engine.cancelWaitingTest(cardId);
             const live = engine.liveRunOf(cardId);
             if (live !== undefined) {
               return yield* Effect.fail(
@@ -638,6 +640,10 @@ export const boardServiceLayer = (
     /** A card's worktree is never removed while its agent runs (a run, or the owner's turn). */
     const busy = (card: CardRow) =>
       engine.liveRunOf(card.id) !== undefined || (card.threadId !== null && hub.status(card.threadId) !== "idle");
+    /** `busy`, where a waiting test intent (nothing runs yet) does not count. */
+    const busyBeyondWaitingTest = (card: CardRow) =>
+      (engine.liveRunOf(card.id) !== undefined && engine.waitingTestOf(card.id) === undefined) ||
+      (card.threadId !== null && hub.status(card.threadId) !== "idle");
 
     /** A terminal of `threadId` is open (in the worktree): a removal would leave a stale folder. */
     const terminalOpen = (threadId: string | null) =>
@@ -745,7 +751,7 @@ export const boardServiceLayer = (
             // A retry of a removal that stopped part-way is allowed from any column.
             const retry = w.state === "removal-failed";
             if (card.column !== "done" && !retry) return yield* Effect.fail(new WorktreeError({ reason: "not-in-done" }));
-            if (busy(card)) return yield* Effect.fail(new WorktreeError({ reason: "running" }));
+            if (busyBeyondWaitingTest(card)) return yield* Effect.fail(new WorktreeError({ reason: "running" }));
             // A shell in the folder would survive the removal and could recreate files there,
             // leaving a stale folder that blocks every later re-attach.
             if (yield* terminalOpen(card.threadId)) {
@@ -755,6 +761,8 @@ export const boardServiceLayer = (
               return yield* Effect.fail(new WorktreeError({ reason: "worktree-missing" }));
             }
             const root = yield* projectRoot(card.projectId);
+            // A waiting test of the card would test a tree that is going away: cancelled first.
+            yield* engine.cancelWaitingTest(cardId);
             // Marked `removing` BEFORE git runs: an owner turn racing the removal (SendMessage
             // takes no board lock) then fails "Worktree folder is missing" instead of starting
             // in a folder being deleted.
@@ -794,9 +802,8 @@ export const boardServiceLayer = (
           first.projectId,
           Effect.gen(function* () {
             const card = yield* getCard(cardId);
-            if (engine.liveRunOf(cardId) !== undefined || busy(card)) {
-              return yield* Effect.fail(new WorktreeError({ reason: "running" }));
-            }
+            // A waiting test keeps waiting: recreating brings back the tree it will test.
+            if (busyBeyondWaitingTest(card)) return yield* Effect.fail(new WorktreeError({ reason: "running" }));
             const worktree = yield* Worktrees.byCard(cardId).pipe(withDb);
             if (Option.isNone(worktree)) return yield* Effect.fail(new WorktreeError({ reason: "worktree-missing" }));
             if (worktree.value.state === "removing") return yield* Effect.fail(new WorktreeError({ reason: "removing" }));

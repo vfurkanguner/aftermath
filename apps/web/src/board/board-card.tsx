@@ -61,6 +61,15 @@ const CONTEXT_MENU_KEY = "ContextMenu";
 export const cardElement = (root: ParentNode | null, cardId: string): HTMLElement | null =>
   root?.querySelector<HTMLElement>(`[data-testid="board-card-handle"][data-card-id="${CSS.escape(cardId)}"]`) ?? null;
 
+/**
+ * Resume is offered only where the server can act on it: In progress (the agent resumes) and
+ * Test (e2e) ("Run tests again"), on a card whose last run stopped short. Nowhere else.
+ */
+const resumable = (card: BoardCardData): boolean =>
+  (card.column === "in_progress" &&
+    (card.badge === "interrupted" || card.badge === "failed" || card.badge === "tests-failed" || card.badge === "test-error")) ||
+  (card.column === "test" && (card.badge === "interrupted" || card.badge === "failed" || card.badge === "test-error"));
+
 /** What a card shows inside its handle; shared by the sortable card and the drag overlay. */
 export function CardFace({ card }: { card: BoardCardData }) {
   return (
@@ -80,6 +89,7 @@ export function CardFace({ card }: { card: BoardCardData }) {
         imageCount={card.imageCount}
         failureReason={card.failureReason}
         waitingFor={card.waitingFor}
+        testing={card.column === "test"}
       />
     </>
   );
@@ -182,9 +192,9 @@ export const BoardCard = memo(function BoardCard({
           onClosed={onMenuClosed}
         />
       </div>
-      {card.badge === "interrupted" || card.badge === "failed" ? (
+      {resumable(card) ? (
         <div className="px-3 pb-3">
-          <CardResume cardId={id} />
+          <CardResume cardId={id} test={card.column === "test"} />
         </div>
       ) : null}
       {card.undoRunId !== null && card.undoRemainingMs !== null && card.undoRemainingMs > 0 ? (

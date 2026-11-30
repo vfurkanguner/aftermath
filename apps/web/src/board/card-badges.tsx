@@ -5,8 +5,13 @@ import { resumeCard } from "@/data/board";
 import { cn } from "@/lib/utils";
 
 
-/** Resume of an interrupted or failed card (`card-resume`); a sibling of the card's handle. */
-export function CardResume({ cardId }: { cardId: string }) {
+const RUN_TESTS_AGAIN = "Run tests again";
+
+/**
+ * Resume of an interrupted or failed card (`card-resume`); a sibling of the card's handle. In
+ * Test (e2e) it is "Run tests again" (`card-run-tests`): the test is requested again.
+ */
+export function CardResume({ cardId, test = false }: { cardId: string; test?: boolean }) {
   const [busy, setBusy] = useState(false);
   const onClick = useCallback(() => {
     if (busy) return;
@@ -16,12 +21,12 @@ export function CardResume({ cardId }: { cardId: string }) {
   return (
     <button
       type="button"
-      data-testid="card-resume"
+      data-testid={test ? "card-run-tests" : "card-resume"}
       disabled={busy}
       onClick={onClick}
       className="h-6 min-w-6 rounded border border-border px-2 text-[11px] text-text hover:bg-surface-2 disabled:opacity-50"
     >
-      Resume
+      {test ? RUN_TESTS_AGAIN : "Resume"}
     </button>
   );
 }
@@ -47,6 +52,7 @@ const BADGE_LAMP: Readonly<Record<Badge, RunLampState>> = {
   "tests-failed": "failed",
   "test-error": "failed",
 };
+const TESTING = "Testing…";
 const BADGE_TEXT: Readonly<Record<Exclude<Badge, "queued">, string>> = {
   starting: "Starting…",
   running: "Running",
@@ -65,6 +71,7 @@ export const CardBadges = memo(function CardBadges({
   imageCount,
   failureReason,
   waitingFor,
+  testing = false,
 }: {
   badge: BoardCard["badge"];
   queuePosition: number | null;
@@ -72,6 +79,8 @@ export const CardBadges = memo(function CardBadges({
   imageCount: number;
   failureReason: BoardCard["failureReason"];
   waitingFor: BoardCard["waitingFor"];
+  /** The card is in Test (e2e): a start there is a test request (`Testing…`), not an agent's. */
+  testing?: boolean;
 }) {
   if (badge === null && permissionMode === "auto" && imageCount === 0) return null;
   const failedTone = badge === "failed" || badge === "tests-failed" || badge === "test-error";
@@ -80,7 +89,13 @@ export const CardBadges = memo(function CardBadges({
       {badge !== null ? (
         <span data-testid="card-badge" data-kind={badge} className={cn(STATE_CLASS, failedTone && "text-danger")}>
           <RunLamp state={BADGE_LAMP[badge]} aria-hidden="true" />
-          {badge === "queued" ? (queuePosition === null ? "Queued" : `Queued #${queuePosition}`) : BADGE_TEXT[badge]}
+          {badge === "queued"
+            ? queuePosition === null
+              ? "Queued"
+              : `Queued #${queuePosition}`
+            : badge === "starting" && testing
+              ? TESTING
+              : BADGE_TEXT[badge]}
         </span>
       ) : null}
       {badge === "queued" && waitingFor === "account-login" ? (

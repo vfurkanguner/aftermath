@@ -401,6 +401,10 @@ export const BoardRpcs = RpcGroup.make(
     success: BoardCard,
     error: Schema.Union([CardNotFound, UndoExpired, DbError]),
   }),
+  /**
+   * In progress: resumes an interrupted or failed card's agent. Test (e2e): "Run tests again",
+   * the test requested again (no undo window). Elsewhere `CardBusy("not-in-progress")`.
+   */
   Rpc.make("ResumeCard", {
     payload: { cardId: Schema.String },
     success: MoveResult,
@@ -466,7 +470,10 @@ export const BoardRpcs = RpcGroup.make(
     payload: { threadId: Schema.String },
     error: Schema.Union([NotFound, WorktreeError, DbError]),
   }),
-  /** Refuses with `CardBusy` while starting, queued or running. Never touches the thread or worktree. */
+  /**
+   * Refuses with `CardBusy` while starting, queued or running. A Test card's waiting test (its
+   * window, or queued for the suite) is cancelled first instead. Never touches the thread or worktree.
+   */
   Rpc.make("DeleteCard", {
     payload: { cardId: Schema.String },
     error: Schema.Union([CardNotFound, CardBusy, DbError]),
