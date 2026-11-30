@@ -463,6 +463,14 @@ export function auditOfApp(
       case "grpc":
         if (!avdNames.has(f[1] ?? "")) bad(l, "gRPC to a non-fixture AVD");
         break;
+      case "adb-spawn":
+        // Aftermath's own adb server (Task 4): the SDK's adb, on its own port, never the default 5037.
+        if (!(f[0] ?? "").endsWith("/platform-tools/adb") || f[1] !== "-P" || f[2] === "5037" || f[3] !== "nodaemon") bad(l, "an adb server that is not Aftermath's own");
+        break;
+      case "adb":
+        if (!avdNames.has(f[0] ?? "")) bad(l, "adb to a non-fixture AVD");
+        if (!/^127\.0\.0\.1:\d+$/.test(f[1] ?? "")) bad(l, "adb to a device that is not a loopback emulator");
+        break;
       case "guard-emulator-stop":
       case "guard-cancel":
       case "sweep-signal":
