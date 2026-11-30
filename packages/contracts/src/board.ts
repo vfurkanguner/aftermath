@@ -12,25 +12,47 @@ import { AttachmentRef, AttachmentRejected, MAX_ATTACHMENTS_PER_MESSAGE } from "
  */
 
 /** The columns, in board order. */
-export const BOARD_COLUMNS = ["backlog", "todo", "in_progress", "review", "done"] as const;
+export const BOARD_COLUMNS = ["backlog", "todo", "in_progress", "review", "test", "done"] as const;
 export const BoardColumn = Schema.Literals(BOARD_COLUMNS);
 export type BoardColumn = typeof BoardColumn.Type;
-/** The UI label of each column. */
+/** The UI label of each column, in sentence case. */
 export const BOARD_COLUMN_LABELS: Readonly<Record<BoardColumn, string>> = {
   backlog: "Backlog",
-  todo: "To Do",
-  in_progress: "In Progress",
+  todo: "To do",
+  in_progress: "In progress",
   review: "Review",
+  test: "Test (e2e)",
   done: "Done",
 };
 
-/** The server-side window after a move into In Progress in which `UndoStart` starts nothing. */
+/**
+ * A card's stored attention flag. `interrupted` / `failed`: boot recovery and a failed run.
+ * `tests-failed`: the project's e2e suite failed on the card (it is back in In progress with the
+ * report). `test-error`: the suite could not run (no config, timeout, the app did not start).
+ */
+export const CARD_ATTENTIONS = ["interrupted", "failed", "tests-failed", "test-error"] as const;
+export const CardAttention = Schema.Literals(CARD_ATTENTIONS);
+export type CardAttention = typeof CardAttention.Type;
+
+/**
+ * The server-side window after a move into In progress or Test (e2e) in which `UndoStart`
+ * starts nothing.
+ */
 export const START_UNDO_MS = 5_000;
 /** Runs allowed at once across every project; the settings key is `BOARD_MAX_RUNNING_KEY`. */
 export const MAX_RUNNING_DEFAULT = 3;
 export const MAX_RUNNING_MIN = 1;
 export const MAX_RUNNING_MAX = 8;
 export const BOARD_MAX_RUNNING_KEY = "board.maxRunning";
+/** A test run's timeout in minutes (`board.testTimeoutMin`). */
+export const BOARD_TEST_TIMEOUT_KEY = "board.testTimeoutMin";
+export const TEST_TIMEOUT_MIN_DEFAULT = 15;
+/** The deepest chain of agent-started runs (`board.agentRunDepth`); an owner-started run is 0. */
+export const BOARD_AGENT_RUN_DEPTH_KEY = "board.agentRunDepth";
+export const AGENT_RUN_DEPTH_DEFAULT = 3;
+/** Setting "Let agents manage cards" (`board.agentsManageCards`), default on. */
+export const BOARD_AGENTS_MANAGE_CARDS_KEY = "board.agentsManageCards";
+export const AGENTS_MANAGE_CARDS_DEFAULT = true;
 
 export const CARD_TITLE_MAX = TITLE_MAX;
 export const CARD_DESCRIPTION_MAX_BYTES = 65_536;
@@ -86,6 +108,8 @@ export const CardBadge = Schema.Literals([
   "needs-approval",
   "interrupted",
   "failed",
+  "tests-failed",
+  "test-error",
 ]);
 export type CardBadge = typeof CardBadge.Type;
 
@@ -166,7 +190,8 @@ export const CardRunState = Schema.Literals([
 ]);
 export type CardRunState = typeof CardRunState.Type;
 
-export const CardRunKind = Schema.Literals(["first", "continue", "resume", "reply"]);
+/** `test`: a move into Test (e2e) (Task 1 records the intent; the suite runner claims it). */
+export const CardRunKind = Schema.Literals(["first", "continue", "resume", "reply", "test"]);
 export type CardRunKind = typeof CardRunKind.Type;
 
 export const CardRunSummary = Schema.Struct({

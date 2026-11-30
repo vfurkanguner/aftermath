@@ -6,12 +6,12 @@ import {
   AttachmentRef,
   BOARD_COLUMNS,
   BoardColumn,
+  CardAttention,
   PermissionMode,
 } from "@aftermath/contracts";
 
-/** The card's stored `attention` flag: set by boot recovery and by a failed run. */
-export const CardAttention = Schema.Literals(["interrupted", "failed"]);
-export type CardAttention = typeof CardAttention.Type;
+/** The card's stored `attention` flag (`CARD_ATTENTIONS`): set by boot recovery, a failed run and a test run. */
+export { CardAttention };
 
 /** A card as stored. `contentRev` counts title/description edits; a run snapshots it. */
 export const CardRow = Schema.Struct({

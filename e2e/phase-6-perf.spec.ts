@@ -105,7 +105,7 @@ const KEY_MOVES = ["ArrowRight", "ArrowRight", "ArrowDown", "ArrowDown", "ArrowD
 const KEY_GAP_MS = 100;
 /** The board's drag-click guard (250 ms) after a drop. */
 const CLICK_GUARD_MS = 300;
-/** Wide enough for five columns side by side (5 × 260 px minimum plus the sidebar). */
+/** Wide enough for six columns side by side (6 × 180..320 px plus the sidebar). */
 const DRAG_WINDOW = { width: 1920, height: 1080 } as const;
 const DROPS = 20;
 /** The narrow window the plan checks the drawer at. */
@@ -372,9 +372,9 @@ test("perf-board-drag-200", { tag: PERF_TAG }, async () => {
   const { launched, page, projectId } = await seeded();
   await launched.app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0]?.setSize(size.width, size.height), DRAG_WINDOW);
   await openBoard(page, projectId);
-  // Every column's centre must be on screen: the drag crosses all five without auto-scroll.
+  // Every column's centre must be on screen: the drag crosses all six without auto-scroll.
   const cols = (await page.getByTestId("board-columns").boundingBox())!;
-  for (const col of ["backlog", "todo", "in_progress", "review", "done"]) {
+  for (const col of ["backlog", "todo", "in_progress", "review", "test", "done"]) {
     const x = await columnCentreX(page, col);
     expect(x > cols.x && x < cols.x + cols.width, `${col} is on screen`).toBe(true);
   }

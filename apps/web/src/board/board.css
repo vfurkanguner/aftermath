@@ -51,20 +51,6 @@
   will-change: transform;
 }
 
-/* `Running`: a dot that pulses only while the badge is shown, and never with reduced motion. */
-@keyframes board-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.3;
-  }
-}
-.board-running-dot {
-  animation: board-pulse 1.6s ease-in-out infinite;
-}
-
 /* Two-line title clamp. */
 .board-card-title {
   display: -webkit-box;
@@ -75,9 +61,11 @@
 }
 
 /*
- * Narrow boards (a card chat docked beside the board): below 1100 px of column strip, its columns narrow to 200 px; the column strip then scrolls sideways while each
- * column's header stays put above its own scrolling cards. "Needs approval" is never only in a
- * column scrolled out of view: the header carries a board-level count that jumps to the card.
+ * Six columns share the strip, each 180..320 px: at a 1440 px window all six fit beside the
+ * sidebar. A narrower board (the window minimum, a card chat docked beside it) keeps them at
+ * 180 px and the strip scrolls sideways while each column's header stays put above its own
+ * scrolling cards. "Needs approval" is never only in a column scrolled out of view: the header
+ * carries a board-level count that jumps to the card.
  */
 /*
  * The column strip is the size container, never the board root: containment makes an element
@@ -88,17 +76,12 @@
   container: board / inline-size;
 }
 .board-column {
-  min-width: 260px;
+  min-width: 180px;
   max-width: 320px;
 }
 .board-column-header {
   position: sticky;
   top: 0;
-}
-@container board (max-width: 1100px) {
-  .board-column {
-    min-width: 200px;
-  }
 }
 
 /* The card drawer slides in from the right; closing is immediate (it unmounts). */

@@ -188,7 +188,8 @@ export const boardServiceLayer = (
 
     const badgeOf = (card: CardRow, live: LiveRun | undefined): CardBadge | null => {
       if (live !== undefined) {
-        if (live.phase === "window") return live.reserved ? "starting" : "queued";
+        // A move into Test reserves no agent slot, but its window is a start all the same.
+        if (live.phase === "window") return live.reserved || live.kind === "test" ? "starting" : "queued";
         if (live.phase === "queued") return "queued";
         if (live.phase === "starting" || live.turnId === null) return "starting";
       }

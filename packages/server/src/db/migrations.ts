@@ -268,6 +268,61 @@ const worktreeOrigin = Effect.gen(function* () {
   yield* sql`ALTER TABLE worktrees ADD COLUMN origin TEXT NOT NULL DEFAULT 'card' CHECK (origin IN ('card','chat'))`;
 });
 
+/** 0010's search triggers on `cards`: a rebuild of the table drops them, so they are re-created. */
+const CARD_SEARCH_TRIGGERS = SEARCH_DDL.filter((statement) => statement.startsWith("CREATE TRIGGER cards_search_"));
+
+/**
+ * The Test (e2e) column (kanban e2e plan, Task 1): `cards` gains `test` in its column CHECK and
+ * `tests-failed` / `test-error` in its attention CHECK. SQLite cannot change a CHECK in place, so
+ * the table is rebuilt (0008's pattern). Foreign keys are on inside the migrator's transaction,
+ * so dropping `cards` cascades into `card_runs` and `card_attachments` and clears
+ * `worktrees.card_id`: those are saved to temp tables first and put back after the rename (every
+ * row keeps its id, so nothing else changes). The rename keeps the other tables' `REFERENCES
+ * cards` pointing at the new table; the search triggers go with the dropped table and are
+ * re-created; the search entries themselves are untouched (a drop fires no trigger).
+ */
+const boardTestColumn = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`CREATE TABLE cards_next (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    column_id TEXT NOT NULL CHECK (column_id IN ('backlog','todo','in_progress','review','test','done')),
+    rank TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    content_rev INTEGER NOT NULL DEFAULT 0,
+    agent TEXT NOT NULL,
+    model TEXT NOT NULL,
+    permission_mode TEXT NOT NULL,
+    thread_id TEXT UNIQUE REFERENCES threads(id) ON DELETE SET NULL,
+    slug TEXT,
+    attention TEXT CHECK (attention IN ('interrupted','failed','tests-failed','test-error')),
+    last_error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    account_id TEXT NOT NULL DEFAULT 'claude-default',
+    UNIQUE (project_id, column_id, rank),
+    UNIQUE (project_id, slug)
+  )`;
+  yield* sql`INSERT INTO cards_next (id, project_id, column_id, rank, title, description, content_rev, agent, model,
+      permission_mode, thread_id, slug, attention, last_error, created_at, updated_at, account_id)
+    SELECT id, project_id, column_id, rank, title, description, content_rev, agent, model,
+      permission_mode, thread_id, slug, attention, last_error, created_at, updated_at, account_id FROM cards`;
+  yield* sql`CREATE TEMP TABLE m13_card_runs AS SELECT * FROM card_runs`;
+  yield* sql`CREATE TEMP TABLE m13_card_attachments AS SELECT * FROM card_attachments`;
+  yield* sql`CREATE TEMP TABLE m13_worktree_cards AS SELECT id, card_id FROM worktrees WHERE card_id IS NOT NULL`;
+  yield* sql`DROP TABLE cards`;
+  yield* sql`ALTER TABLE cards_next RENAME TO cards`;
+  yield* sql`INSERT INTO card_runs SELECT * FROM m13_card_runs`;
+  yield* sql`INSERT INTO card_attachments SELECT * FROM m13_card_attachments`;
+  yield* sql`UPDATE worktrees SET card_id = (SELECT card_id FROM m13_worktree_cards m WHERE m.id = worktrees.id)
+    WHERE id IN (SELECT id FROM m13_worktree_cards)`;
+  yield* sql`DROP TABLE m13_card_runs`;
+  yield* sql`DROP TABLE m13_card_attachments`;
+  yield* sql`DROP TABLE m13_worktree_cards`;
+  for (const statement of CARD_SEARCH_TRIGGERS) yield* sql.unsafe(statement);
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -281,4 +336,5 @@ export const migrations = {
   "0010_search": search,
   "0011_bookmarks": bookmarksMigration,
   "0012_worktree_origin": worktreeOrigin,
+  "0013_board_test_column": boardTestColumn,
 };

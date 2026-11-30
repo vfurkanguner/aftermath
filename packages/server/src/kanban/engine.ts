@@ -58,7 +58,9 @@ import { slugify } from "./slug.js";
 
 /*
  * The kanban engine: the only thing that starts a card run. A run starts only from an owner
- * move into In Progress (after its server-side undo window), the owner's Resume, the owner's
+ * move into In Progress (after its server-side undo window), a move into Test (e2e) (a `test`
+ * run, same window; until the suite runner exists it records the intent only, holds no agent
+ * slot and is never promoted as an agent start), the owner's Resume, the owner's
  * own chat reply, or a queue promotion of a run requested in THIS process. Boot interrupts
  * every unfinished run (`recoverCardRuns`) and this engine starts with no live run, so nothing
  * a previous process requested can ever start.
@@ -324,11 +326,20 @@ export const kanbanEngineLayer = Layer.effect(
       return used;
     };
 
-    /** Queued runs that could start right now: a new request must not overtake them. */
+    /**
+     * Queued runs that could start right now: a new request must not overtake them. A `test` run
+     * is not an agent start (it never takes an agent slot from the queue).
+     */
     const queuedIdle = (except?: LiveRun) => {
       let n = 0;
       for (const run of runs.values()) {
-        if (run !== except && run.phase === "queued" && threadIdle(run.threadId) && !accountBlocked(run.accountId)) {
+        if (
+          run !== except &&
+          run.kind !== "test" &&
+          run.phase === "queued" &&
+          threadIdle(run.threadId) &&
+          !accountBlocked(run.accountId)
+        ) {
           n += 1;
         }
       }
@@ -813,7 +824,7 @@ export const kanbanEngineLayer = Layer.effect(
         const queues = new Map<string, LiveRun[]>();
         for (const row of order) {
           const run = runs.get(row.id);
-          if (run === undefined || row.column !== "in_progress") continue;
+          if (run === undefined || run.kind === "test" || row.column !== "in_progress") continue;
           const list = queues.get(row.projectId) ?? [];
           list.push(run);
           queues.set(row.projectId, list);
@@ -844,6 +855,18 @@ export const kanbanEngineLayer = Layer.effect(
       Effect.gen(function* () {
         const run = runs.get(runId);
         if (run === undefined || run.phase !== "window") return;
+        if (run.kind === "test") {
+          // A move into Test records the intent only: the run waits, queued, for the suite runner
+          // (Task 2). It holds no agent slot and is never promoted as an agent start.
+          const ok = yield* CardRuns.setState(run.id, "pending", "queued").pipe(withDb);
+          if (!ok) {
+            yield* forget(run);
+            return;
+          }
+          run.phase = "queued";
+          yield* logRun(run.id, "queued");
+          return;
+        }
         if (run.reserved && threadIdle(run.threadId)) {
           run.phase = "starting";
           yield* logRun(run.id, "starting");
@@ -963,16 +986,38 @@ export const kanbanEngineLayer = Layer.effect(
         return run;
       });
 
+    /**
+     * A move into Test (e2e): the card is placed and a `test` run records the intent behind the
+     * same undo window as a move into In progress. It reserves no agent slot; Undo puts the card
+     * back where it was (`fromColumn`/`fromRank`). Called under the project lock.
+     */
+    const requestTest = (card: CardRow, toIndex: number) =>
+      Effect.gen(function* () {
+        yield* placeCard(card, "test", toIndex).pipe(withDb);
+        const run = yield* insertLive(card, "test", "window", {
+          reserved: false,
+          fromColumn: card.column,
+          fromRank: card.rank,
+          startsAtMs: Date.now() + START_UNDO_MS,
+        });
+        yield* forkUndo(run);
+        yield* logRun(run.id, "pending");
+        return { runId: run.id, queued: false, undoMs: START_UNDO_MS };
+      });
+
     const move: KanbanEngineShape["move"] = ({ cardId, toColumn, toIndex, confirmInterrupt }) =>
       Effect.gen(function* () {
         const first = yield* getCard(cardId);
         const outcome = yield* withProject(
           first.projectId,
           Effect.gen(function* () {
-            const card = yield* getCard(cardId);
+            let card = yield* getCard(cardId);
             const live = liveRunOf(card.id);
             const from = card.column;
-            if (from === "in_progress" && toColumn !== "in_progress") {
+            const freed = live !== undefined;
+            // Out of a column a run belongs to (In progress, or Test (e2e)): its live run ends. A
+            // move on into the other run column then starts that column's own run below.
+            if ((from === "in_progress" || from === "test") && toColumn !== from) {
               if (live !== undefined) {
                 if (live.phase === "running") {
                   if (!confirmInterrupt) return yield* Effect.fail(new CardBusy({ reason: "running" }));
@@ -998,13 +1043,20 @@ export const kanbanEngineLayer = Layer.effect(
                 yield* chat.interruptTurn(card.threadId);
                 yield* log(`card ${card.id} owner turn stopped`);
               }
-              yield* placeCard(card, toColumn, toIndex).pipe(withDb);
-              if (card.attention !== null) yield* Cards.setAttention(card.id, null, null).pipe(withDb);
-              unsaved.delete(card.id);
-              return { start: null, freed: live !== undefined };
+              if (toColumn !== "in_progress" && toColumn !== "test") {
+                yield* placeCard(card, toColumn, toIndex).pipe(withDb);
+                if (card.attention !== null) yield* Cards.setAttention(card.id, null, null).pipe(withDb);
+                unsaved.delete(card.id);
+                return { start: null, freed };
+              }
+              card = yield* getCard(cardId);
+            }
+            if (toColumn === "test" && from !== "test") {
+              if (liveRunOf(card.id) !== undefined) return yield* Effect.fail(new CardInvalid({ reason: "column" }));
+              return { start: yield* requestTest(card, toIndex), freed };
             }
             if (toColumn === "in_progress" && from !== "in_progress") {
-              if (live !== undefined) return yield* Effect.fail(new CardInvalid({ reason: "column" }));
+              if (liveRunOf(card.id) !== undefined) return yield* Effect.fail(new CardInvalid({ reason: "column" }));
               yield* placeCard(card, toColumn, toIndex).pipe(withDb);
               // Queued runs that could start now go first: board order stays strict.
               const reserved = slotFree();
@@ -1016,7 +1068,7 @@ export const kanbanEngineLayer = Layer.effect(
               });
               yield* forkUndo(run);
               yield* logRun(run.id, "pending");
-              return { start: { runId: run.id, queued: !reserved, undoMs: START_UNDO_MS }, freed: false };
+              return { start: { runId: run.id, queued: !reserved, undoMs: START_UNDO_MS }, freed };
             }
             // Within a column, or between two columns that are not In Progress. Within In
             // Progress this changes the queue order.

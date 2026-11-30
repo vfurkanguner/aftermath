@@ -102,15 +102,12 @@ interface Entry {
 const entries = new Map<string, Entry>();
 let cardRenders = 0;
 /** `BoardCard` renders by the column the card rendered in (diagnostics runs only). */
-const cardRendersByColumn: Record<BoardColumn, number> = { backlog: 0, todo: 0, in_progress: 0, review: 0, done: 0 };
+/** One value per column, in board order. */
+const perColumn = <T>(value: () => T): Record<BoardColumn, T> =>
+  Object.fromEntries(BOARD_COLUMNS.map((c) => [c, value()])) as Record<BoardColumn, T>;
+const cardRendersByColumn: Record<BoardColumn, number> = perColumn(() => 0);
 
-const emptyLists = (): Record<BoardColumn, readonly string[]> => ({
-  backlog: EMPTY_IDS,
-  todo: EMPTY_IDS,
-  in_progress: EMPTY_IDS,
-  review: EMPTY_IDS,
-  done: EMPTY_IDS,
-});
+const emptyLists = (): Record<BoardColumn, readonly string[]> => perColumn(() => EMPTY_IDS);
 
 const entryFor = (projectId: string): Entry => {
   let entry = entries.get(projectId);
@@ -308,7 +305,7 @@ const setMeta = (entry: Entry, next: BoardMeta): void => {
 };
 
 const applySnapshot = (entry: Entry, board: Board): void => {
-  const lists: Record<BoardColumn, string[]> = { backlog: [], todo: [], in_progress: [], review: [], done: [] };
+  const lists: Record<BoardColumn, string[]> = perColumn((): string[] => []);
   const changedCards: string[] = [];
   const seen = new Set<string>();
   let needsApproval = 0;
