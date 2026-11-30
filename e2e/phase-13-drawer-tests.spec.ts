@@ -739,6 +739,12 @@ test("drawer-open-real-html-report", async () => {
         { timeout: UI_MS, ...POLL },
       )
       .toBeGreaterThan(0);
+    // Every console line so far is the page's own: it loaded and ran with no CSP refusal.
+    const readConsole = () => e.launched.app.evaluate(() => [...(globalThis as unknown as { __reportConsole: string[] }).__reportConsole]);
+    const isRefusal = (l: string) => /Refused to|Content Security Policy/i.test(l);
+    const pageLines = await readConsole();
+    const refused = pageLines.filter(isRefusal);
+    expect(refused, pageLines.join("\n")).toEqual([]);
     const facts = await report.evaluate(async () => {
       let network = "allowed";
       try {
@@ -751,11 +757,11 @@ test("drawer-open-real-html-report", async () => {
     expect(facts.origin).toBe("null");
     expect(facts.network).toBe("blocked");
     expect(facts.text).toBeGreaterThan(0);
+    // Our own network probe is the one refusal, and it is connect-src's.
+    const probeRefusals = async () => (await readConsole()).slice(pageLines.length).filter(isRefusal);
+    await expect.poll(async () => (await probeRefusals()).length, { timeout: UI_MS, ...POLL }).toBe(1);
+    expect((await probeRefusals())[0]).toContain("connect-src 'none'");
     await screenshot(report, "drawer-open-real-html-report", "report-page");
-    const consoleLines = await e.launched.app.evaluate(() => [...(globalThis as unknown as { __reportConsole: string[] }).__reportConsole]);
-    // Only our own fetch probe may be refused; the page itself loaded and ran everything it needs.
-    const refused = consoleLines.filter((l) => /Refused to|Content Security Policy/i.test(l) && !/connect to/i.test(l));
-    expect(refused, consoleLines.join("\n")).toEqual([]);
     evidence("drawer-open-real-html-report", {
       reporter: "@e2e-dev/html-reporter",
       inlineModuleScript: true,
