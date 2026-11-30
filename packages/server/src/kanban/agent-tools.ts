@@ -123,15 +123,19 @@ export const agentToolsLayer = Layer.effectDiscard(
         return card.value;
       });
 
-    /** The engine's move for an agent, its refusals as tool error texts. */
-    const agentMove = (caller: Caller, turnId: string, card: CardRow, toColumn: BoardColumn) =>
+    /**
+     * The engine's move for an agent, its refusals as tool error texts. `expectFrom`: the column
+     * the agent believes the card is in (its `fromColumn`, else the column read now); the engine
+     * refuses the move when the card is no longer there (the compare-and-set).
+     */
+    const agentMove = (caller: Caller, turnId: string, card: CardRow, toColumn: BoardColumn, expectFrom: BoardColumn = card.column) =>
       engine
         .move({
           cardId: card.id,
           toColumn,
           toIndex: 0,
           confirmInterrupt: false,
-          agent: { callerTurnId: turnId, expectFrom: card.column, label: caller.label },
+          agent: { callerTurnId: turnId, expectFrom, label: caller.label },
         })
         .pipe(
           Effect.map((start) => ({ start }) as const),
@@ -214,9 +218,12 @@ export const agentToolsLayer = Layer.effectDiscard(
         if (caller === null) return refused(TOOL_FAILED);
         const column = columnArg(input);
         if (column === null || column === undefined) return refused(UNKNOWN_COLUMN);
+        const fromRaw = stringArg(input, "fromColumn");
+        const fromColumn = fromRaw === undefined ? undefined : columnArg({ column: fromRaw });
+        if (fromColumn === null) return refused(UNKNOWN_COLUMN);
         const target = yield* targetOf(caller, input);
         if (typeof target === "string") return refused(target);
-        const moved = yield* agentMove(caller, turnId, target, column);
+        const moved = yield* agentMove(caller, turnId, target, column, fromColumn);
         if ("refused" in moved) return refused(moved.refused);
         yield* CardActivity.add(target.id, `Moved to ${BOARD_COLUMN_LABELS[column]} ${byLine(caller, target)}`).pipe(withDb);
         const now = Option.getOrElse(yield* Cards.get(target.id).pipe(withDb), () => target);
@@ -302,7 +309,17 @@ export const agentToolsLayer = Layer.effectDiscard(
           name: "board_move_card",
           description:
             "Moves this turn's own card, or a card this agent created, to a column. A move into in_progress or test starts that run after the owner's undo window (the owner can Undo it).",
-          params: [CARD_ID_PARAM, { ...COLUMN_PARAM, required: true }],
+          params: [
+            CARD_ID_PARAM,
+            { ...COLUMN_PARAM, required: true },
+            {
+              ...COLUMN_PARAM,
+              name: "fromColumn",
+              description:
+                "The column you saw the card in (board_list_cards). If it has moved since, nothing is changed and you are told where it is now.",
+              required: false,
+            },
+          ],
           call: guarded("board_move_card", (input) => moveCard(threadId, turnId, input)),
         },
         {
