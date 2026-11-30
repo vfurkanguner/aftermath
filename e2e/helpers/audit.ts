@@ -355,7 +355,18 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       const probe = async (label: string): Promise<void> =>
         dbg(label, await ctx.page.evaluate(() => ({
           toasts: [...document.querySelectorAll('[data-testid="toast-host"]')].map((e) => (e as HTMLElement).innerText),
-          live: [...document.querySelectorAll("[aria-live]")].map((e) => (e as HTMLElement).innerText).filter((x) => x !== ""),
+          ip: (() => {
+            const col = document.querySelector('[data-testid="board-column"][data-column="in_progress"]');
+            const body = col?.querySelector('[data-testid="board-column-body"]') as HTMLElement | null;
+            const r = (e: Element | null | undefined) => (e ? (({ y, height }) => ({ y: Math.round(y), h: Math.round(height) }))(e.getBoundingClientRect()) : null);
+            return {
+              scrollTop: body?.scrollTop,
+              body: r(body),
+              indicator: r(col?.querySelector('[data-testid="board-drop-indicator"]')),
+              anyIndicator: [...document.querySelectorAll('[data-testid="board-drop-indicator"]')].map((i) => i.closest('[data-testid="board-column"]')?.getAttribute("data-column")),
+              cards: [...(col?.querySelectorAll('[data-testid="board-card"]') ?? [])].slice(0, 4).map((c) => ({ t: (c as HTMLElement).innerText.split("\n")[0], ...r(c) })),
+            };
+          })(),
           overlay: document.querySelectorAll('[data-testid="board-card-overlay"]').length,
           dialog: document.querySelectorAll('[data-testid="confirm-dialog"]').length,
           cols: [...document.querySelectorAll('[data-testid="board-column"]')].map((c) => (c as HTMLElement).innerText.split("\n").slice(0, 2).join("|")),
