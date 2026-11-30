@@ -23,6 +23,7 @@
     "@effect/sql-sqlite-node": "4.1.6",
     "@grpc/grpc-js": "1.14.7",
     "@grpc/proto-loader": "0.8.1",
+    "better-auth": "1.7.29",
     "effect": "4.1.6",
     "fractional-indexing": "^4.0.0",
     "protobufjs": "7.6.6"
