@@ -624,34 +624,29 @@ export class DeviceManager {
   // ------------------------------------------------------------ Claude's tools (Task 4)
 
   /**
-   * The device `chatKey`'s tools act on: the newest session this chat owns now. Never another
-   * chat's: a device it no longer owns is `taken` (with the owner's title) or `ended`.
+   * The device `chatKey`'s tools act on: the one last opened (or taken over) in this chat, while
+   * the chat still owns it. Never another device: one taken by another chat is `taken` (with that
+   * chat's title), one that is gone is `ended`. Only closing a tab hands the tools to the chat's
+   * newest other open device (`endSession`).
    */
   async toolTarget(chatKey: string): Promise<ToolTarget | NoToolTarget> {
-    let newest: Session | undefined;
-    for (const session of this.sessions.values()) {
-      if (session.ended || session.chatKey !== chatKey) continue;
-      if (newest === undefined || session.grantedSeq > newest.grantedSeq) newest = session;
-    }
-    if (newest !== undefined) {
-      return {
-        sessionId: newest.id,
-        platform: newest.platform,
-        deviceId: newest.deviceId,
-        screen: newest.screen,
-        orientation: newest.orientation,
-        buttons: this.buttonsOf(newest),
-        simSet: this.opts.paths.simSet,
-        android: newest.android,
-        helper: newest.helper,
-      };
-    }
     const last = this.lastDeviceOf.get(chatKey);
     if (last === undefined) return { kind: "none" };
     const id = this.byDevice.get(last);
-    const other = id === undefined ? undefined : this.sessions.get(id);
-    if (other !== undefined && !other.ended) return { kind: "taken", title: await this.opts.titleOf(other.chatKey) };
-    return { kind: "ended" };
+    const session = id === undefined ? undefined : this.sessions.get(id);
+    if (session === undefined || session.ended) return { kind: "ended" };
+    if (session.chatKey !== chatKey) return { kind: "taken", title: await this.opts.titleOf(session.chatKey) };
+    return {
+      sessionId: session.id,
+      platform: session.platform,
+      deviceId: session.deviceId,
+      screen: session.screen,
+      orientation: session.orientation,
+      buttons: this.buttonsOf(session),
+      simSet: this.opts.paths.simSet,
+      android: session.android,
+      helper: session.helper,
+    };
   }
 
   /** True while `sessionId` is live and owned by `chatKey` (checked again right before each action). */
@@ -712,11 +707,20 @@ export class DeviceManager {
 
   private endSession(session: Session, reason: "closed" | "device-gone" | "server-stopping"): void {
     session.ended = true;
+    const key = deviceKey(session.platform, session.deviceId);
+    if (reason === "closed" && this.lastDeviceOf.get(session.chatKey) === key) {
+      // The owner closed this tab: the chat's tools move to its newest other open device, if any.
+      let next: Session | undefined;
+      for (const other of this.sessions.values()) {
+        if (other === session || other.ended || other.chatKey !== session.chatKey) continue;
+        if (next === undefined || other.grantedSeq > next.grantedSeq) next = other;
+      }
+      if (next !== undefined) this.lastDeviceOf.set(session.chatKey, deviceKey(next.platform, next.deviceId));
+    }
     if (session.capKey !== null) this.caps.delete(session.capKey);
     session.capKey = null;
     this.detachCurrent(session, { type: "ended", reason }, DEVICE_STREAM_ENDED_CODE);
     this.sessions.delete(session.id);
-    const key = deviceKey(session.platform, session.deviceId);
     if (this.byDevice.get(key) === session.id) this.byDevice.delete(key);
     if (session.helper !== null) void session.helper.close();
   }
