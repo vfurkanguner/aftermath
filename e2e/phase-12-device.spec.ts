@@ -38,7 +38,7 @@
 import { expect, test } from "@playwright/test";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { promisify } from "node:util";
-import { existsSync, lstatSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   annexB,
@@ -1261,6 +1261,8 @@ test.describe("device service", () => {
     expect(simState(sims!.set, S().udid)).toBe("shutdown");
     const stubApp = await launchDeviceApp(sims!, avds!, { AFTERMATH_TEST_DEVICE_HELPER: stub, AFTERMATH_TEST_XCRUN: states.path });
     const stubRpc = await DeviceRpc.open(stubApp.page);
+    /** The test body's own failure, kept when the cleanup also finds a stuck guard (re-review NB1). */
+    let failure: unknown = null;
     try {
       // Booting: S booted by the spec, reported `Booting` until the app has logged that it waits.
       execFileSync("/usr/bin/xcrun", ["simctl", "--set", sims!.set, "boot", S().udid], { timeout: 60_000 });
@@ -1302,6 +1304,11 @@ test.describe("device service", () => {
       const rOpening = stubRpc.call("OpenDevice", { platform: "ios", id: R().udid, chatKey: chat1 }, OPEN_IOS_MS).catch(() => null);
       await until(() => existsSync(states.bootWaiting), BRANCH_LOG_MS, "the app's boot of R to be held");
       execFileSync("/usr/bin/xcrun", ["simctl", "--set", sims!.set, "boot", R().udid], { timeout: 60_000 });
+      // The quit must land while the app's boot of R is still held (re-review NB2): the wrapper
+      // that holds it is still running at the quit, and the stop logs that it waits for it.
+      const heldPid = Number(readFileSync(states.bootWaiting, "utf8"));
+      const heldAtQuit = procsWith("state-holding-xcrun").some((p) => p.pid === heldPid);
+      expect(heldAtQuit, "the app's simctl boot of R was no longer held at the quit").toBe(true);
       const quitAt = Date.now();
       stubRpc.close();
       await stubApp.app.close();
@@ -1310,6 +1317,7 @@ test.describe("device service", () => {
       await until(() => procsWith(stub).length === 0, STOP_KILL_MS, "the stand-in helpers to be killed");
       const stubsGoneMs = Date.now() - quitAt;
       expect(stubApp.output()).toMatch(/device stop: SIGKILLed 2 helper\(s\) still running after their stdin closed/);
+      expect(stubApp.output(), "the stop did not wait for the held simctl boot").toMatch(/device stop: waiting for 1 simctl boot call\(s\)/);
       // P was booted by the app: shut down by its guard. S was never the app's: still booted.
       await until(() => simState(sims!.set, P().udid) === "shutdown", REAP_MS, "P (app-booted) to shut down");
       await sleep(5_000);
@@ -1326,8 +1334,11 @@ test.describe("device service", () => {
           bootRace: /booted by someone else first/.test(stubApp.output()),
         },
         stubsGoneMs,
-        after: { S: simState(sims!.set, S().udid), P: simState(sims!.set, P().udid) },
+        after: { S: simState(sims!.set, S().udid), P: simState(sims!.set, P().udid), R: simState(sims!.set, R().udid) },
       });
+    } catch (error) {
+      failure = error;
+      throw error;
     } finally {
       states.hold({});
       stubRpc.close();
@@ -1340,7 +1351,12 @@ test.describe("device service", () => {
         (error: unknown) => error,
       );
       removeScratch(dir);
-      if (stuck !== null) throw new Error(`a device guard outlived the app: ${String(stuck)}`);
+      if (stuck !== null) {
+        const guardFailure = `a device guard outlived the app: ${String(stuck)}`;
+        // The body's own failure stays the one reported, with this one attached; alone, it fails the test.
+        if (failure instanceof Error) failure.message = `${failure.message}\n(also: ${guardFailure})`;
+        else if (failure === null) throw new Error(guardFailure);
+      }
     }
   });
 });
