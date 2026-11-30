@@ -23,7 +23,9 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { card, cardDetail, rpcCard, rpcMove, startToast } from "./helpers/board";
+import { card, cardDetail, makeBoardRepo, rpcCard, rpcMove, startToast, workspace } from "./helpers/board";
+import { addProject } from "./helpers/project";
+import { DROP_CLOSE_CODE, installSocketHook } from "./helpers/phase11";
 import { rawRpc } from "./helpers/observe";
 import { createThread, echoedOptions, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import {
@@ -613,4 +615,180 @@ test("agent-create-activity-column", async () => {
   expect(bLines[0]).toBe("Created in In progress by Claude (card “nest-a parent”)");
   expect(cLines).toEqual(["Created in To do by Claude (card “nest-b child”)"]);
   evidence("agent-create-activity-column", { started: bLines[0], notStarted: cLines[0], refusal: COPY_ASK_OWNER });
+});
+
+// ---------------------------------------------------------------- WatchAgentStarts (Task 4 re-review 1–3)
+
+type SeenStart = { at: number; projectId: string; runId: string; title: string; undoRemainingMs: number };
+
+/**
+ * An in-page `WatchAgentStarts` session on its own socket (the token never leaves the page): each
+ * value it receives is kept on `window.__agentWatches[name]`.
+ */
+async function startAgentWatch(e: P13Env, name: string, projectIds: string[]): Promise<void> {
+  await e.page.evaluate(
+    async ({ key, ids }) => {
+      const w = window as unknown as {
+        aftermath: { serverUrl: string; token: string };
+        __agentWatches?: Record<string, { seen: unknown[]; close: () => void }>;
+      };
+      w.__agentWatches ??= {};
+      const url = new URL("/rpc", w.aftermath.serverUrl);
+      url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+      url.searchParams.set("token", w.aftermath.token);
+      const ws = new WebSocket(url.toString());
+      await new Promise<void>((res, rej) => {
+        ws.onopen = () => res();
+        ws.onerror = () => rej(new Error("the page's WatchAgentStarts socket failed"));
+      });
+      const seen: unknown[] = [];
+      ws.onmessage = (ev) => {
+        const parsed = JSON.parse(String(ev.data)) as unknown;
+        for (const msg of Array.isArray(parsed) ? parsed : [parsed]) {
+          const m = msg as { _tag?: string; requestId?: string; values?: Record<string, unknown>[] };
+          if (m._tag === "Ping") ws.send(JSON.stringify({ _tag: "Pong" }));
+          if (m._tag !== "Chunk") continue;
+          for (const v of m.values ?? []) seen.push({ at: performance.now(), ...v });
+          ws.send(JSON.stringify({ _tag: "Ack", requestId: m.requestId }));
+        }
+      };
+      ws.send(JSON.stringify({ _tag: "Request", id: "1", tag: "WatchAgentStarts", payload: { projectIds: ids }, headers: [] }));
+      w.__agentWatches[key] = { seen, close: () => ws.close() };
+    },
+    { key: name, ids: projectIds },
+  );
+}
+
+const agentWatchSeen = (e: P13Env, name: string): Promise<SeenStart[]> =>
+  e.page.evaluate((key) => {
+    const w = window as unknown as { __agentWatches?: Record<string, { seen: unknown[] }> };
+    return [...(w.__agentWatches?.[key]?.seen ?? [])] as SeenStart[];
+  }, name);
+
+const closeAgentWatches = (e: P13Env): Promise<void> =>
+  e.page.evaluate(() => {
+    const w = window as unknown as { __agentWatches?: Record<string, { close: () => void }> };
+    for (const v of Object.values(w.__agentWatches ?? {})) v.close();
+    delete w.__agentWatches;
+  });
+
+/** A chat agent in `projectId` creates "chat test card" in Test (e2e): an agent-opened undo window. */
+async function chatAgentStart(e: P13Env, projectId: string, chatTitle: string): Promise<void> {
+  const chat = await createThread(e.page, projectId, chatTitle);
+  const turn = await sendRpc(e.page, chat.id, "chat-test please");
+  await waitTurnEnd(e.dataDir, chat.id, turn);
+}
+
+test("agent-starts-project-scoped", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  // Re-review 2: WatchAgentStarts delivers only the windows of the projects it was asked for,
+  // both live and in the snapshot of open windows a new watch starts with.
+  const e = await setupTools();
+  await setWindowSize(e, WINDOW_WIDE);
+  const repoB = makeBoardRepo();
+  tr.dirs.push(dirname(repoB));
+  await addProject(e.launched, repoB);
+  const projectB = (await workspace(e.page)).projects.map((p) => p.project.id).find((id) => id !== e.projectId)!;
+  expect(projectB).toBeDefined();
+  await startAgentWatch(e, "a", [e.projectId]);
+  await startAgentWatch(e, "b", [projectB]);
+  await startAgentWatch(e, "none", []);
+  try {
+    // A window in A: A's watch has it, B's and the empty one do not.
+    await chatAgentStart(e, e.projectId, "chat in A");
+    await expect.poll(async () => (await agentWatchSeen(e, "a")).length, { timeout: UI_MS, ...POLL }).toBe(1);
+    const inA = (await agentWatchSeen(e, "a"))[0]!;
+    expect(inA.projectId).toBe(e.projectId);
+    // While A's window is open, a new watch of B alone starts with an empty snapshot; one of A
+    // and B starts with A's open window.
+    await startAgentWatch(e, "b-late", [projectB]);
+    await startAgentWatch(e, "ab-late", [e.projectId, projectB]);
+    await expect.poll(async () => (await agentWatchSeen(e, "ab-late")).map((s) => s.runId), { timeout: UI_MS, ...POLL }).toEqual([inA.runId]);
+    expect((await agentWatchSeen(e, "ab-late"))[0]!.undoRemainingMs).toBeLessThan(START_UNDO_MS);
+    // A window in B: B's watches have it, A's does not.
+    await chatAgentStart(e, projectB, "chat in B");
+    await expect.poll(async () => (await agentWatchSeen(e, "b")).length, { timeout: UI_MS, ...POLL }).toBe(1);
+    const inB = (await agentWatchSeen(e, "b"))[0]!;
+    expect(inB.projectId).toBe(projectB);
+    await expect.poll(async () => (await agentWatchSeen(e, "ab-late")).map((s) => s.runId), { timeout: UI_MS, ...POLL }).toEqual([inA.runId, inB.runId]);
+    await expect.poll(async () => (await agentWatchSeen(e, "b-late")).map((s) => s.runId), { timeout: UI_MS, ...POLL }).toEqual([inB.runId]);
+    // Settle past both windows, then the final tallies: nothing crossed over.
+    await new Promise((r) => setTimeout(r, PAST_WINDOW_MS));
+    expect((await agentWatchSeen(e, "a")).map((s) => s.runId)).toEqual([inA.runId]);
+    expect((await agentWatchSeen(e, "b")).map((s) => s.runId)).toEqual([inB.runId]);
+    expect(await agentWatchSeen(e, "none")).toEqual([]);
+    evidence("agent-starts-project-scoped", {
+      watchA: [e.projectId === inA.projectId ? "A" : "?"],
+      watchB: [projectB === inB.projectId ? "B" : "?"],
+      watchEmpty: 0,
+      lateBOnlySnapshot: "B's window only",
+      lateBothSnapshot: "A's open window first, then B's",
+    });
+  } finally {
+    await closeAgentWatches(e);
+  }
+});
+
+test("agent-start-toast-no-replay-after-reconnect", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  // Re-review 3: a socket drop makes the renderer's watch start again, and the server replays the
+  // open windows. The toast of a window still open is not doubled;
+  // a toast the owner undid does not come back.
+  const e = await setupTools();
+  await setWindowSize(e, WINDOW_WIDE);
+  await installSocketHook(e.page);
+  await expect(e.page.getByTestId("server-status")).toHaveText(/^Connected/, { timeout: UI_MS });
+  const dropAndReconnect = async (): Promise<void> => {
+    const before = await e.page.evaluate((code) => {
+      const w = window as unknown as { __e2eSockets: WebSocket[] };
+      for (const s of w.__e2eSockets) if (s.readyState === WebSocket.OPEN) s.close(code);
+      return w.__e2eSockets.length;
+    }, DROP_CLOSE_CODE);
+    await expect
+      .poll(
+        () =>
+          e.page.evaluate((n) => {
+            const w = window as unknown as { __e2eSockets: WebSocket[] };
+            return w.__e2eSockets.slice(n).some((s) => s.readyState === WebSocket.OPEN);
+          }, before),
+        { timeout: UI_MS, intervals: [50] },
+      )
+      .toBe(true);
+  };
+  // Every frame the renderer receives that names a run id is counted (never swallowed).
+  await e.page.evaluate(() => {
+    const w = window as unknown as { __e2eOnMessage: ((s: WebSocket, d: string) => boolean) | null; __frames: string[] };
+    w.__frames = [];
+    w.__e2eOnMessage = (_s, data) => {
+      if (data.includes('"runId"')) w.__frames.push(data);
+      return false;
+    };
+  });
+  const framesNaming = (runId: string) =>
+    e.page.evaluate((id) => (window as unknown as { __frames: string[] }).__frames.filter((f) => f.includes(id)).length, runId);
+
+  // 1. An open window: the drop and the replay (seen arriving) leave one toast.
+  await chatAgentStart(e, e.projectId, "replay chat");
+  const toast = startToast(e.page, "chat test card");
+  await expect(toast).toContainText(testingToast("chat test card"), { timeout: UI_MS });
+  const runId = (await toast.getAttribute("data-run-id"))!;
+  const framesBefore = await framesNaming(runId);
+  await dropAndReconnect();
+  await expect.poll(() => framesNaming(runId), { timeout: UI_MS, intervals: [50] }).toBeGreaterThan(framesBefore);
+  await expect(e.page.locator(`[data-testid="start-toast"][data-run-id="${runId}"]`)).toHaveCount(1);
+  await screenshot(e.page, "agent-start-toast-no-replay-after-reconnect", "after-replay");
+
+  // 2. The owner undoes it; another drop: it never comes back.
+  await toast.getByTestId("start-toast-undo").click();
+  await expect(e.page.locator(`[data-testid="start-toast"][data-run-id="${runId}"]`)).toHaveCount(0, { timeout: UI_MS });
+  await dropAndReconnect();
+  const settleUntil = Date.now() + PAST_WINDOW_MS;
+  while (Date.now() < settleUntil) {
+    expect(await e.page.locator(`[data-testid="start-toast"][data-run-id="${runId}"]`).count()).toBe(0);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  const c = cardByTitle(e, "chat test card")!;
+  expect(c.column).toBe("todo");
+  expect(runRows(e, c.id).map((r) => `${r.kind}:${r.state}`)).toEqual(["test:cancelled"]);
+  evidence("agent-start-toast-no-replay-after-reconnect", { replayFramesSeen: true, toastsAfterReplay: 1, toastAfterUndoAndDrop: 0 });
 });
