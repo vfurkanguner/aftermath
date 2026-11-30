@@ -323,6 +323,16 @@ const boardTestColumn = Effect.gen(function* () {
   for (const statement of CARD_SEARCH_TRIGGERS) yield* sql.unsafe(statement);
 });
 
+/**
+ * 0014: a test run's report (the JSON of contracts' `TestReport`) on its own run row. Idempotent:
+ * a database a test moved back below 13 keeps the column, and the re-run adds nothing.
+ */
+const cardRunTestReport = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('card_runs')`;
+  if (!columns.some((c) => c.name === "test_report")) yield* sql`ALTER TABLE card_runs ADD COLUMN test_report TEXT`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -337,4 +347,5 @@ export const migrations = {
   "0011_bookmarks": bookmarksMigration,
   "0012_worktree_origin": worktreeOrigin,
   "0013_board_test_column": boardTestColumn,
+  "0014_card_run_test_report": cardRunTestReport,
 };

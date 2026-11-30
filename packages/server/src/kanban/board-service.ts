@@ -24,12 +24,22 @@ import {
   type PermissionMode,
   type RemoveWorktreeResult,
   type OrphanWorktree,
+  BOARD_APP_START_COMMAND_KEY_PREFIX,
+  BOARD_APP_URL_KEY_PREFIX,
+  BOARD_E2E_COMMAND_KEY_PREFIX,
+  BOARD_TEST_TIMEOUT_KEY,
+  TEST_SETTING_MAX,
+  TEST_TIMEOUT_MIN_MAX,
+  TEST_TIMEOUT_MIN_MIN,
+  type TestSettings,
   type Timing,
   TURN_FAILURE_REASONS,
   type TurnFailureReason,
   WorktreeError,
   type WorktreeState,
 } from "@aftermath/contracts";
+import * as Settings from "../db/settings.js";
+import { defaultSuiteCommand, detectConfig, projectKey, readTestSettings } from "./e2e-config.js";
 import { lstat } from "node:fs/promises";
 import { Cause, Context, Duration, Effect, Exit, Layer, Option, PubSub, Stream } from "effect";
 import { SqlClient } from "effect/sql";
@@ -128,6 +138,15 @@ export interface BoardServiceShape {
   }) => Effect.Effect<RemoveWorktreeResult, NotFound | WorktreeError>;
   /** Phase 10 T12: a worktree chat's "Recreate worktree", the card Recreate's own steps. */
   readonly recreateForThread: (threadId: string) => Effect.Effect<void, NotFound | WorktreeError>;
+  /** A project's test settings and what Aftermath found at its root (config file, default command). */
+  readonly testSettings: (projectId: string) => Effect.Effect<TestSettings, NotFound>;
+  readonly setTestSettings: (p: {
+    readonly projectId: string;
+    readonly e2eCommand?: string;
+    readonly appStartCommand?: string;
+    readonly appUrl?: string;
+    readonly timeoutMin?: number;
+  }) => Effect.Effect<TestSettings, NotFound | CardInvalid>;
   /** Diagnostics: open `watch` streams and the snapshot build-and-encode time. */
   readonly stats: () => { readonly watchers: number; readonly snapshot: Timing };
 }
@@ -457,6 +476,7 @@ export const boardServiceLayer = (
           })),
           lastError: card.lastError,
           editedSinceLastRun: Option.isSome(lastStarted) && lastStarted.value.contentRev !== card.contentRev,
+          testReport: Option.getOrNull(yield* CardRuns.latestTestReport(cardId).pipe(withDb)),
         };
         return result;
       });
@@ -789,6 +809,8 @@ export const boardServiceLayer = (
           const cancelled = yield* engine.withProject(first.projectId, engine.cancelWaitingTest(cardId));
           if (cancelled) yield* engine.changed(first.projectId);
         }
+        // A test that waited while the tree was `removing` (ruling K-R5) may go now.
+        yield* engine.promoteQueued;
         return result;
       });
 
@@ -1000,6 +1022,43 @@ export const boardServiceLayer = (
         yield* recreateSteps(prepared.w, prepared.root, null).pipe(Effect.tapError(logWorktreeFailure));
       });
 
+    const testSettings: BoardServiceShape["testSettings"] = (projectId) =>
+      Effect.gen(function* () {
+        yield* requireProject(projectId);
+        const project = yield* Projects.get(projectId).pipe(withDb);
+        const root = Option.isSome(project) ? project.value.path : "";
+        const values = yield* readTestSettings(projectId).pipe(withDb);
+        return {
+          ...values,
+          detected: yield* detectConfig(root),
+          defaultCommand: yield* defaultSuiteCommand(root),
+        };
+      });
+
+    const setTestSettings: BoardServiceShape["setTestSettings"] = (p) =>
+      Effect.gen(function* () {
+        yield* requireProject(p.projectId);
+        const fields: ReadonlyArray<readonly [string, string | undefined]> = [
+          [BOARD_E2E_COMMAND_KEY_PREFIX, p.e2eCommand],
+          [BOARD_APP_START_COMMAND_KEY_PREFIX, p.appStartCommand],
+          [BOARD_APP_URL_KEY_PREFIX, p.appUrl],
+        ];
+        for (const [, value] of fields) {
+          if (value !== undefined && value.trim().length > TEST_SETTING_MAX) {
+            return yield* Effect.fail(new CardInvalid({ reason: "test-settings" }));
+          }
+        }
+        const timeout = p.timeoutMin;
+        if (timeout !== undefined && (!Number.isInteger(timeout) || timeout < TEST_TIMEOUT_MIN_MIN || timeout > TEST_TIMEOUT_MIN_MAX)) {
+          return yield* Effect.fail(new CardInvalid({ reason: "test-settings" }));
+        }
+        for (const [prefix, value] of fields) {
+          if (value !== undefined) yield* Settings.set(projectKey(prefix, p.projectId), value.trim()).pipe(withDb);
+        }
+        if (timeout !== undefined) yield* Settings.set(BOARD_TEST_TIMEOUT_KEY, String(timeout)).pipe(withDb);
+        return yield* testSettings(p.projectId);
+      });
+
     return BoardService.of({
       snapshot,
       watch,
@@ -1016,6 +1075,8 @@ export const boardServiceLayer = (
       removeOrphan,
       removeForThread,
       recreateForThread,
+      testSettings,
+      setTestSettings,
       stats: () => ({ watchers, snapshot: snapshotTiming.timing() }),
     });
   }),

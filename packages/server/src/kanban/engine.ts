@@ -8,10 +8,14 @@ import {
   CardInvalid,
   CardNotFound,
   type CardRunKind,
+  E2E_MCP_SERVER_NAME,
   MAX_RUNNING_DEFAULT,
   MAX_RUNNING_MAX,
   MAX_RUNNING_MIN,
+  SET_UP_E2E_COPY,
   START_UNDO_MS,
+  TESTS_FAILED_COPY,
+  type TurnMcpServer,
   UndoExpired,
   WorktreeError,
 } from "@aftermath/contracts";
@@ -52,17 +56,18 @@ import {
   worktreeStatus,
 } from "../git/worktree.js";
 import { requireProjectGitDir } from "../git/project-git-dir.js";
-import { continuePrompt, firstPrompt } from "./prompt.js";
+import { loginPathReady } from "../login-path.js";
+import { defaultSuiteCommand, detectConfig, e2eMcpServer, readTestSettings } from "./e2e-config.js";
+import { continuePrompt, firstPrompt, testFailurePrompt, testPrompt } from "./prompt.js";
+import { runSuite, type SuiteOutcome } from "./test-run.js";
 import { needsRebalance, rankAt, rebalance } from "./ranks.js";
 import { slugify } from "./slug.js";
 
 /*
  * The kanban engine: the only thing that starts a card run. A run starts only from an owner
  * move into In Progress (after its server-side undo window), a move into Test (e2e) (a `test`
- * run, same window; until the suite runner exists it records the intent only. While it only
- * waits it holds no agent slot and is never promoted as an agent start; ruling K-R2: Task 2's
- * test-writing agent turn takes an agent slot like any run, the suite run after it does not), the owner's Resume, the owner's
- * own chat reply, or a queue promotion of a run requested in THIS process. Boot interrupts
+ * run, same window), the owner's Resume, the owner's own chat reply, or a queue promotion of a
+ * run requested in THIS process. A test outcome never starts one. Boot interrupts
  * every unfinished run (`recoverCardRuns`) and this engine starts with no live run, so nothing
  * a previous process requested can ever start.
  *
@@ -75,6 +80,18 @@ import { slugify } from "./slug.js";
  * still left `running` is closed by the next boot (`recoverCardRuns`).
  *
  * Logs carry ids, states and reason tags only: never a title, a path, a prompt or git output.
+ *
+ * A `test` run has two phases. While it waits (window, queued) it holds nothing. Then, one per
+ * project at a time (`activeTests`; the others show "Waiting for another test run"):
+ * 1. the agent phase (`starting`/`running`): the card's thread gets `testPrompt` with the turn's
+ *    own `e2e mcp` server; it takes an agent slot like any run (ruling K-R2);
+ * 2. the suite phase (`suite`, the DB row stays `running`): Aftermath runs the project's suite
+ *    (`test-run.ts`); it takes NO agent slot. Its exit code and report decide: pass → Done,
+ *    fail → In progress with `tests-failed` (nothing starts), error → stays in Test, `test-error`.
+ * A claim checks the card's worktree under the project lock: a tree being removed is never
+ * tested, and a removal refuses a card whose test is past waiting (ruling K-R5). A move out of
+ * Test, Stop or the app quitting interrupts the suite's fiber, which kills its process tree; the
+ * run is forgotten first, so its outcome is never written and nothing moves the card afterwards.
  */
 
 const log = (line: string) => Effect.sync(() => console.error(`[server] ${line}`));
@@ -125,19 +142,42 @@ const SETTLE_ATTEMPTS = 3;
 const SETTLE_RETRY_MS = 1_000;
 /** A reply on a thread no run ever started on: every card field counts as unsent. */
 const NEVER_SENT_REV = -1;
+/**
+ * Where a suite run writes e2e's output, relative to the worktree (e2e refuses an output outside
+ * the project root). Under `.aftermath/`, which the app's own exclude line keeps out of git.
+ */
+const SUITE_OUTPUT_DIR = ".aftermath/e2e";
+const MS_PER_MINUTE = 60_000;
+
+/** A test run's e2e setup, found when its agent phase claimed the worktree. */
+export interface TestSetup {
+  readonly worktree: string;
+  readonly mcp: TurnMcpServer;
+  readonly command: string;
+  readonly app: { readonly command: string; readonly url: string } | null;
+  readonly timeoutMs: number;
+}
+
+export interface KanbanEngineOptions {
+  /** E2E only (`ServerConfig.testSuiteTimeoutMs`): replaces the settings' test run timeout. */
+  readonly suiteTimeoutMs?: number | undefined;
+}
 
 /**
  * A live run of this process. `window`: in its undo window (`pending` in the DB); `reserved`
  * says whether it holds a slot (decided at drop time, so the toast never changes underneath
  * the owner). `starting`: claimed, the worktree/thread/turn are being made (`pending` or
- * `queued` in the DB). `running`: a turn is in flight (`running` in the DB).
+ * `queued` in the DB). `running`: a turn is in flight (`running` in the DB). `suite`: a `test`
+ * run's suite runs (`running` in the DB; no agent slot).
  */
 export interface LiveRun {
   readonly id: string;
   readonly cardId: string;
   readonly projectId: string;
   readonly kind: CardRunKind;
-  phase: "window" | "queued" | "starting" | "running";
+  phase: "window" | "queued" | "starting" | "running" | "suite";
+  /** A `test` run past its claim: what its suite runs. */
+  test: TestSetup | null;
   reserved: boolean;
   readonly startsAtMs: number | null;
   readonly requestedAt: string;
@@ -176,9 +216,12 @@ export interface KanbanEngineShape {
   readonly liveRunOf: (cardId: string) => LiveRun | undefined;
   /**
    * Why a queued run of the card is not being started, or null: `account-login` while its
-   * account needs login (T9 M1; the board shows it as `BoardCard.waitingFor`).
+   * account needs login (T9 M1; the board shows it as `BoardCard.waitingFor`); `test-run` for a
+   * test run while another test run of its project runs.
    */
-  readonly waitingForOf: (cardId: string) => "account-login" | null;
+  readonly waitingForOf: (cardId: string) => "account-login" | "test-run" | null;
+  /** Starts what can start now (queued runs, waiting tests): after a removal ends, say. */
+  readonly promoteQueued: Effect.Effect<void>;
   /** A run end the DB refused, still being re-written: the card shows `failed`. */
   readonly unsavedEndOf: (cardId: string) => string | undefined;
   readonly usedSlots: () => number;
@@ -273,7 +316,7 @@ const pathExists = (path: string) =>
     ),
   );
 
-export const kanbanEngineLayer = Layer.effect(
+export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effect(
   KanbanEngine,
   Effect.gen(function* () {
     const db = yield* Effect.context<SqlClient.SqlClient>();
@@ -292,6 +335,10 @@ export const kanbanEngineLayer = Layer.effect(
     const unsaved = new Map<string, string>();
     const undoFibers = new Map<string, Fiber.Fiber<void>>();
     const missing = new Map<string, MissingState>();
+    /** The test run past waiting, per project: one at a time (dev servers and devices clash). */
+    const activeTests = new Map<string, LiveRun>();
+    /** The fiber of each test run's suite phase: interrupting it kills the suite's process tree. */
+    const suiteFibers = new Map<string, Fiber.Fiber<void>>();
     const projectLocks = new Map<string, Semaphore.Semaphore>();
     const gitLocks = new Map<string, Semaphore.Semaphore>();
     const promoteLock = yield* Semaphore.make(1);
@@ -370,10 +417,28 @@ export const kanbanEngineLayer = Layer.effect(
       return undefined;
     };
 
+    /** The project's test run lets the next one go (it ended, or went back to waiting). */
+    const releaseTest = (run: LiveRun) => {
+      if (activeTests.get(run.projectId) === run) activeTests.delete(run.projectId);
+    };
+
     const forget = (run: LiveRun) =>
       Effect.sync(() => {
         if (runs.get(run.id) === run) runs.delete(run.id);
         if (run.turnId !== null && turnIndex.get(run.turnId) === run.id) turnIndex.delete(run.turnId);
+        releaseTest(run);
+      });
+
+    /**
+     * A test run whose suite runs, ended by the owner (a move out of Test, Stop): it is forgotten
+     * at once (its outcome is never written), and its suite's fiber is interrupted in the
+     * background, which kills the suite's whole process tree.
+     */
+    const abandonSuite = (run: LiveRun) =>
+      Effect.gen(function* () {
+        yield* forget(run);
+        const fiber = suiteFibers.get(run.id);
+        if (fiber !== undefined) yield* Fiber.interrupt(fiber).pipe(Effect.forkIn(scope));
       });
 
     const now = () => new Date().toISOString();
@@ -440,7 +505,9 @@ export const kanbanEngineLayer = Layer.effect(
               ...(run.turnId === null ? { startedAt: null } : {}),
             }).pipe(withDb);
             if (ok) {
-              yield* Cards.setAttention(run.cardId, "failed", message).pipe(withDb);
+              // A test run that could not start its agent or find its e2e setup: `test-error`,
+              // the card stays in Test.
+              yield* Cards.setAttention(run.cardId, run.kind === "test" ? "test-error" : "failed", message).pipe(withDb);
               yield* logRun(run.id, "failed");
             }
           }),
@@ -692,18 +759,30 @@ export const kanbanEngineLayer = Layer.effect(
           if (!threadIdle(threadId)) {
             yield* CardRuns.setState(run.id, ["pending", "queued"], "queued").pipe(withDb);
             run.phase = "queued";
+            releaseTest(run);
             yield* logRun(run.id, "queued");
             return "requeue" as const;
           }
           const card = yield* Cards.get(run.cardId).pipe(withDb);
           if (Option.isNone(card)) return "gone" as const;
           const lastStarted = yield* CardRuns.latestStarted(run.cardId).pipe(withDb);
+          // Resume of a card whose suite failed: the failure report is the prompt.
+          const failedReport =
+            run.kind === "resume" && run.clearedAttention?.attention === "tests-failed"
+              ? yield* CardRuns.latestTestReport(run.cardId).pipe(withDb)
+              : Option.none();
           // Never told the task (no started run, or only a reply on a never-told thread): the
           // task itself, not an "edited" notice.
           const text =
-            Option.isNone(lastStarted) || lastStarted.value.contentRev === NEVER_SENT_REV
-            ? firstPrompt(card.value)
-            : continuePrompt(card.value, lastStarted.value);
+            run.kind === "test"
+              ? testPrompt(card.value)
+              : Option.isSome(failedReport)
+                ? testFailurePrompt(failedReport.value)
+                : Option.isNone(lastStarted) || lastStarted.value.contentRev === NEVER_SENT_REV
+                  ? firstPrompt(card.value)
+                  : continuePrompt(card.value, lastStarted.value);
+          // A test-writing turn gets the e2e MCP server; no other turn ever does.
+          const mcp = run.kind === "test" && run.test !== null ? { [E2E_MCP_SERVER_NAME]: run.test.mcp } : undefined;
           const images = (yield* Cards.unsentImages(run.cardId).pipe(withDb)).map((i) => i.id);
           // The claim: only a run still pending or queued becomes running. The snapshots are
           // what this run actually sends, so the next continue compares against them.
@@ -717,12 +796,13 @@ export const kanbanEngineLayer = Layer.effect(
             yield* forget(run);
             return "gone" as const;
           }
-          const sent = yield* chat.sendFromBoard(threadId, text, images).pipe(Effect.result);
+          const sent = yield* chat.sendFromBoard(threadId, text, images, mcp).pipe(Effect.result);
           if (sent._tag === "Failure") {
             const error = sent.failure;
             if (error._tag === "ThreadBusy") {
               yield* CardRuns.setState(run.id, "running", "queued", { startedAt: null }).pipe(withDb);
               run.phase = "queued";
+              releaseTest(run);
               yield* logRun(run.id, "queued");
               return "requeue" as const;
             }
@@ -744,6 +824,145 @@ export const kanbanEngineLayer = Layer.effect(
         }),
       );
 
+    /**
+     * A test run's e2e setup in its worktree: the project's own e2e config (or the owner's E2E
+     * command), the turn's `e2e mcp` server, the suite command, the owner's app and the timeout.
+     * Null when the project has no e2e setup at all.
+     */
+    const testSetup = (run: LiveRun, worktree: string): Effect.Effect<TestSetup | null> =>
+      Effect.gen(function* () {
+        const settings = yield* readTestSettings(run.projectId).pipe(withDb);
+        const configFile = yield* detectConfig(worktree);
+        if (configFile === null && settings.e2eCommand === "") return null;
+        // The children get the owner's login PATH (pnpm, node), as every other child does.
+        yield* Effect.promise(loginPathReady);
+        return {
+          worktree,
+          mcp: yield* e2eMcpServer(worktree, configFile),
+          command: settings.e2eCommand !== "" ? settings.e2eCommand : yield* defaultSuiteCommand(worktree),
+          app:
+            settings.appStartCommand !== "" && settings.appUrl !== ""
+              ? { command: settings.appStartCommand, url: settings.appUrl }
+              : null,
+          timeoutMs: opts.suiteTimeoutMs ?? settings.timeoutMin * MS_PER_MINUTE,
+        };
+      });
+
+    /**
+     * The suite phase of a test run whose agent turn completed: runs the suite (no agent slot)
+     * and writes the outcome. Forked into the engine's fiber set; interrupting it (a move out of
+     * Test, Stop, the app quitting) kills the suite's process tree.
+     */
+    const forkSuite = (run: LiveRun) =>
+      Effect.gen(function* () {
+        const setup = run.test;
+        if (setup === null) return;
+        const fiber = yield* FiberSet.run(
+          starts,
+          Effect.gen(function* () {
+            const outcome = yield* runSuite({
+              cwd: setup.worktree,
+              command: setup.command,
+              outputRel: `${SUITE_OUTPUT_DIR}/${run.id}`,
+              timeoutMs: setup.timeoutMs,
+              app: setup.app,
+            });
+            yield* withProject(
+              run.projectId,
+              Effect.suspend(() =>
+                runs.get(run.id) === run && run.phase === "suite"
+                  ? settle(run, testEndWrite(run, outcome, false), testEndWrite(run, outcome, true))
+                  : Effect.void,
+              ),
+            );
+            yield* changed(run.projectId);
+            yield* promote;
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`card run ${run.id} suite failed internally`),
+            ),
+            Effect.ensuring(Effect.sync(() => suiteFibers.delete(run.id))),
+          ),
+        );
+        suiteFibers.set(run.id, fiber);
+      });
+
+    /**
+     * A suite's outcome, in one transaction. Pass: `completed`, the card to Done. Fail: `failed`
+     * ("Tests failed"), the card back to In progress with `tests-failed` (no run starts). Error:
+     * `failed` with the reason, the card stays in Test with `test-error`. The report is stored with
+     * the run. The card is touched only while it is still in Test (a background retry never moves
+     * a card the owner moved since).
+     */
+    const testEndWrite = (run: LiveRun, outcome: SuiteOutcome, retry: boolean) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const endedAt = now();
+              const error = outcome.kind === "passed" ? null : outcome.kind === "failed" ? TESTS_FAILED_COPY : outcome.message;
+              const ok = yield* CardRuns.setState(run.id, "running", outcome.kind === "passed" ? "completed" : "failed", {
+                endedAt,
+                ...(error === null ? {} : { error }),
+              });
+              if (!ok) return;
+              if (outcome.kind !== "error") yield* CardRuns.setTestReport(run.id, outcome.report);
+              const current = yield* Cards.get(run.cardId);
+              const card =
+                Option.isSome(current) && current.value.column === "test" && (!retry || liveRunOf(run.cardId) === undefined)
+                  ? current.value
+                  : null;
+              if (card !== null) {
+                if (outcome.kind === "passed") {
+                  yield* placeCard(card, "done", 0);
+                  if (card.attention !== null) yield* Cards.setAttention(card.id, null, null);
+                } else if (outcome.kind === "failed") {
+                  yield* placeCard(card, "in_progress", 0);
+                  yield* Cards.setAttention(card.id, "tests-failed", TESTS_FAILED_COPY);
+                } else {
+                  yield* Cards.setAttention(card.id, "test-error", outcome.message);
+                }
+              }
+              yield* logRun(run.id, outcome.kind === "passed" ? "completed" : `failed:${outcome.kind}`);
+            }),
+          )
+          .pipe(Effect.orDie);
+      }).pipe(withDb);
+
+    /**
+     * A test run's agent turn ended (under the project lock). Completed: the suite phase starts
+     * (the agent slot is free from here). Failed: `test-error` with the turn's message. Stopped:
+     * `interrupted` (the card offers "Run tests again").
+     */
+    const testTurnEnded = (run: LiveRun, activity: TurnEnded) =>
+      Effect.gen(function* () {
+        if (activity.outcome === "completed") {
+          run.phase = "suite";
+          if (run.turnId !== null && turnIndex.get(run.turnId) === run.id) turnIndex.delete(run.turnId);
+          yield* logRun(run.id, "suite");
+          yield* forkSuite(run);
+          return;
+        }
+        yield* settle(
+          run,
+          Effect.gen(function* () {
+            const failed = activity.outcome === "failed";
+            const message = failed ? (activity.message ?? GENERIC_START_FAILURE) : null;
+            const ok = yield* CardRuns.setState(run.id, "running", failed ? "failed" : "interrupted", {
+              endedAt: now(),
+              error: message ?? USER_INTERRUPT_REASON,
+            }).pipe(withDb);
+            if (!ok) return;
+            const card = yield* Cards.get(run.cardId).pipe(withDb);
+            if (Option.isSome(card) && card.value.column === "test") {
+              yield* Cards.setAttention(run.cardId, failed ? "test-error" : "interrupted", message).pipe(withDb);
+            }
+            yield* logRun(run.id, failed ? "failed" : "interrupted");
+          }),
+        );
+      });
+
     /** A claimed run: worktree, thread, then the turn. Forked; never awaited by an RPC. */
     const start = (run: LiveRun): Effect.Effect<void> =>
       Effect.gen(function* () {
@@ -758,11 +977,34 @@ export const kanbanEngineLayer = Layer.effect(
           yield* forget(run);
           return;
         }
+        if (run.kind === "test") {
+          // Ruling K-R5: never a test on a tree being removed. Checked under the project lock,
+          // where a removal marks the row `removing`; from here on that removal is refused
+          // (the run is past waiting), so the two never overlap.
+          const removing = yield* withProject(
+            run.projectId,
+            Effect.gen(function* () {
+              if (!stillStarting(run)) return true;
+              const row = yield* Worktrees.byCard(run.cardId).pipe(withDb);
+              if (Option.isNone(row) || row.value.state !== "removing") return false;
+              run.phase = "queued";
+              releaseTest(run);
+              yield* logRun(run.id, "queued");
+              return true;
+            }),
+          );
+          if (removing) return;
+        }
         const worktree = yield* ensureWorktree(card.value, project.value.path, run).pipe(
           Effect.mapError((e) => START_FAILURE_COPY[e.reason] ?? GENERIC_START_FAILURE),
         );
         // Cancelled during git: no thread is made.
         if (!stillStarting(run)) return;
+        if (run.kind === "test") {
+          // No e2e setup: `test-error` with the set-up copy, before any agent turn is spent.
+          run.test = yield* testSetup(run, worktree.path);
+          if (run.test === null) return yield* Effect.fail(SET_UP_E2E_COPY);
+        }
         let threadId = card.value.threadId;
         if (threadId === null) {
           const thread = yield* chat
@@ -819,6 +1061,8 @@ export const kanbanEngineLayer = Layer.effect(
     /**
      * Fills free slots with queued runs, in queue order: per project the In Progress rank,
      * across projects the earlier request first. A queued run whose thread is busy waits.
+     * A waiting test run is a candidate too (its agent phase takes a slot), the earliest request
+     * of its project first, only while no other test run of that project is past waiting.
      * Claiming is synchronous, so no run is claimed twice.
      */
     const promote: Effect.Effect<void> = Semaphore.withPermit(
@@ -826,17 +1070,27 @@ export const kanbanEngineLayer = Layer.effect(
       Effect.gen(function* () {
         if (usedSlots() >= maxRunning) return;
         let anyQueued = false;
-        for (const run of runs.values()) if (run.phase === "queued" && run.kind !== "test") anyQueued = true;
+        for (const run of runs.values()) if (run.phase === "queued") anyQueued = true;
         if (!anyQueued) return;
         const order = yield* CardRuns.live().pipe(withDb);
         const queues = new Map<string, LiveRun[]>();
+        const tests = new Map<string, LiveRun[]>();
         for (const row of order) {
           const run = runs.get(row.id);
-          if (run === undefined || run.kind === "test" || row.column !== "in_progress") continue;
+          if (run === undefined) continue;
+          if (run.kind === "test") {
+            if (row.column !== "test") continue;
+            const list = tests.get(row.projectId) ?? [];
+            list.push(run);
+            tests.set(row.projectId, list);
+            continue;
+          }
+          if (row.column !== "in_progress") continue;
           const list = queues.get(row.projectId) ?? [];
           list.push(run);
           queues.set(row.projectId, list);
         }
+        for (const list of tests.values()) list.sort((a, b) => (a.requestedAt < b.requestedAt ? -1 : a.requestedAt > b.requestedAt ? 1 : 0));
         const claimed: LiveRun[] = [];
         while (usedSlots() < maxRunning) {
           let best: LiveRun | undefined;
@@ -846,8 +1100,14 @@ export const kanbanEngineLayer = Layer.effect(
             );
             if (head !== undefined && (best === undefined || head.requestedAt < best.requestedAt)) best = head;
           }
+          for (const [projectId, list] of tests) {
+            if (activeTests.has(projectId)) continue;
+            const head = list.find((r) => r.phase === "queued" && runs.get(r.id) === r && threadIdle(r.threadId));
+            if (head !== undefined && (best === undefined || head.requestedAt < best.requestedAt)) best = head;
+          }
           if (best === undefined) break;
           best.phase = "starting";
+          if (best.kind === "test") activeTests.set(best.projectId, best);
           claimed.push(best);
         }
         for (const run of claimed) {
@@ -864,8 +1124,8 @@ export const kanbanEngineLayer = Layer.effect(
         const run = runs.get(runId);
         if (run === undefined || run.phase !== "window") return;
         if (run.kind === "test") {
-          // A move into Test records the intent only: the run waits, queued, for the suite runner
-          // (Task 2). It holds no agent slot and is never promoted as an agent start.
+          // A test always queues: the promotion that follows claims it when its project has no
+          // other test run past waiting and an agent slot is free.
           const ok = yield* CardRuns.setState(run.id, "pending", "queued").pipe(withDb);
           if (!ok) {
             yield* forget(run);
@@ -982,6 +1242,7 @@ export const kanbanEngineLayer = Layer.effect(
           projectId: card.projectId,
           kind,
           phase,
+          test: null,
           reserved: opts.reserved,
           startsAtMs: opts.startsAtMs,
           requestedAt,
@@ -1049,7 +1310,14 @@ export const kanbanEngineLayer = Layer.effect(
             // move on into the other run column then starts that column's own run below.
             if ((from === "in_progress" || from === "test") && toColumn !== from) {
               if (live !== undefined) {
-                if (live.phase === "running") {
+                if (live.phase === "suite") {
+                  // The suite runs (Review Focus 1): stopped, forgotten (its outcome is never
+                  // written), and its process tree killed in the background.
+                  if (!confirmInterrupt) return yield* Effect.fail(new CardBusy({ reason: "running" }));
+                  const stopped = yield* CardRuns.setState(live.id, "running", "stopped", { endedAt: now() }).pipe(withDb);
+                  yield* abandonSuite(live);
+                  if (stopped) yield* logRun(live.id, "stopped");
+                } else if (live.phase === "running") {
                   if (!confirmInterrupt) return yield* Effect.fail(new CardBusy({ reason: "running" }));
                   const stopped = yield* CardRuns.setState(live.id, "running", "stopped", { endedAt: now() }).pipe(withDb);
                   // The slot is held until the interrupted turn really ends.
@@ -1221,12 +1489,29 @@ export const kanbanEngineLayer = Layer.effect(
           first.projectId,
           Effect.suspend(() => {
             const live = liveRunOf(cardId);
+            if (live !== undefined && live.phase === "suite") {
+              // A suite stopped in place: `interrupted`, the card stays in Test ("Run tests again").
+              return Effect.gen(function* () {
+                const ok = yield* CardRuns.setState(live.id, "running", "interrupted", {
+                  endedAt: now(),
+                  error: USER_INTERRUPT_REASON,
+                }).pipe(withDb);
+                yield* abandonSuite(live);
+                if (ok) {
+                  yield* Cards.setAttention(cardId, "interrupted", null).pipe(withDb);
+                  yield* logRun(live.id, "interrupted");
+                }
+                yield* changed(live.projectId);
+              });
+            }
             // It ends as `interrupted` through the turn's own end.
             return live !== undefined && live.phase === "running" && live.threadId !== null
               ? chat.interruptTurn(live.threadId)
               : Effect.void;
           }),
         );
+        // A stopped suite lets the project's next test run go.
+        yield* promote;
       });
 
     const setMaxRunning: KanbanEngineShape["setMaxRunning"] = (n) =>
@@ -1386,6 +1671,7 @@ export const kanbanEngineLayer = Layer.effect(
             if (stopping.delete(activity.turnId)) return;
             const run = runs.get(turnIndex.get(activity.turnId) ?? "");
             if (run === undefined || run.turnId !== activity.turnId || run.phase !== "running") return;
+            if (run.kind === "test") return yield* testTurnEnded(run, activity);
             yield* settle(run, endWrite(run, activity, false), endWrite(run, activity, true));
           }),
         );
@@ -1454,10 +1740,14 @@ export const kanbanEngineLayer = Layer.effect(
       liveRunOf,
       waitingForOf: (cardId) => {
         const run = liveRunOf(cardId);
-        return run !== undefined && run.kind !== "test" && run.phase === "queued" && accountBlocked(run.accountId)
-          ? "account-login"
-          : null;
+        if (run === undefined || run.phase !== "queued") return null;
+        if (run.kind === "test") {
+          const active = activeTests.get(run.projectId);
+          return active !== undefined && active !== run ? "test-run" : null;
+        }
+        return accountBlocked(run.accountId) ? "account-login" : null;
       },
+      promoteQueued: promote,
       unsavedEndOf: (cardId) => unsaved.get(cardId),
       usedSlots,
       maxRunning: () => maxRunning,

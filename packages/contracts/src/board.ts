@@ -53,6 +53,66 @@ export const AGENT_RUN_DEPTH_DEFAULT = 3;
 /** Setting "Let agents manage cards" (`board.agentsManageCards`), default on. */
 export const BOARD_AGENTS_MANAGE_CARDS_KEY = "board.agentsManageCards";
 export const AGENTS_MANAGE_CARDS_DEFAULT = true;
+/** The test run timeout's bounds, in minutes. */
+export const TEST_TIMEOUT_MIN_MIN = 1;
+export const TEST_TIMEOUT_MIN_MAX = 240;
+/**
+ * A project's test settings (board settings), one settings row each, keyed by project:
+ * `<prefix>.<projectId>`. Empty means "not set": the e2e command then defaults to the project's
+ * own `e2e` (its installed bin, else its package manager's exec), and no app is started by Aftermath.
+ */
+export const BOARD_E2E_COMMAND_KEY_PREFIX = "board.e2eCommand";
+export const BOARD_APP_START_COMMAND_KEY_PREFIX = "board.appStartCommand";
+export const BOARD_APP_URL_KEY_PREFIX = "board.appUrl";
+/** A test settings field's longest value. */
+export const TEST_SETTING_MAX = 2_000;
+/** Every e2e process Aftermath starts (the suite, the turn's `e2e mcp`) gets this, always. */
+export const E2E_TELEMETRY_ENV = { E2E_TELEMETRY_DISABLED: "1" } as const;
+/** The name of the turn MCP server a test-writing turn gets (`e2e mcp`). */
+export const E2E_MCP_SERVER_NAME = "e2e";
+
+/** Copy (plan Global Constraints). */
+export const TESTS_PASSED_COPY = "Tests passed";
+export const TESTS_FAILED_COPY = "Tests failed";
+export const WAITING_FOR_TEST_RUN_COPY = "Waiting for another test run";
+export const SET_UP_E2E_COPY = "Set up e2e for this project";
+
+/** One failing test of a suite run, as e2e reported it. `screenshot`: an absolute path. */
+export const TestFailure = Schema.Struct({
+  name: Schema.String,
+  message: Schema.String,
+  screenshot: Schema.optionalKey(Schema.String),
+});
+export type TestFailure = typeof TestFailure.Type;
+
+/**
+ * What Aftermath read from the suite's machine-readable report (`<output>/report.json`, e2e's
+ * `report-1` schema). `reportPath`: the absolute path of the HTML report when the project writes
+ * one, else of `report.json`.
+ */
+export const TestReport = Schema.Struct({
+  passed: NonNegativeInt,
+  failed: NonNegativeInt,
+  durationMs: NonNegativeInt,
+  failures: Schema.Array(TestFailure),
+  reportPath: Schema.optionalKey(Schema.String),
+});
+export type TestReport = typeof TestReport.Type;
+
+/**
+ * A project's test settings as stored (empty = not set) plus what Aftermath found: `detected`,
+ * the e2e config file at the project root (`e2e.config.ts`, …) or null, and `defaultCommand`, the
+ * command used while `e2eCommand` is empty.
+ */
+export const TestSettings = Schema.Struct({
+  e2eCommand: Schema.String,
+  appStartCommand: Schema.String,
+  appUrl: Schema.String,
+  timeoutMin: PositiveInt,
+  detected: Schema.NullOr(Schema.String),
+  defaultCommand: Schema.String,
+});
+export type TestSettings = typeof TestSettings.Type;
 
 export const CARD_TITLE_MAX = TITLE_MAX;
 export const CARD_DESCRIPTION_MAX_BYTES = 65_536;
@@ -155,9 +215,10 @@ export const BoardCard = Schema.Struct({
   /**
    * With the `queued` badge only: why the run is not being started. `account-login`: the card's
    * account needs login, so its queued runs wait until the account's status changes (shown as
-   * "Waiting for account login"). Null otherwise.
+   * "Waiting for account login"). `test-run`: a Test card's run waits because another test run
+   * of the project is running (one per project; `WAITING_FOR_TEST_RUN_COPY`). Null otherwise.
    */
-  waitingFor: Schema.NullOr(Schema.Literals(["account-login"])),
+  waitingFor: Schema.NullOr(Schema.Literals(["account-login", "test-run"])),
   /** 1-based; only with the `queued` badge. */
   queuePosition: Schema.NullOr(PositiveInt),
   /** Only while `starting`, or `queued` within its undo window. */
@@ -190,7 +251,10 @@ export const CardRunState = Schema.Literals([
 ]);
 export type CardRunState = typeof CardRunState.Type;
 
-/** `test`: a move into Test (e2e) (Task 1 records the intent; the suite runner claims it). */
+/**
+ * `test`: a move into Test (e2e). Two phases: the card's agent writes or updates tests (a turn,
+ * one agent slot), then Aftermath runs the project's e2e suite (no slot; one per project).
+ */
 export const CardRunKind = Schema.Literals(["first", "continue", "resume", "reply", "test"]);
 export type CardRunKind = typeof CardRunKind.Type;
 
@@ -227,6 +291,8 @@ export const CardDetail = Schema.Struct({
   runs: Schema.Array(CardRunSummary),
   lastError: Schema.NullOr(Schema.String),
   editedSinceLastRun: Schema.Boolean,
+  /** The report of the card's newest test run that got one (pass or fail), else null. */
+  testReport: Schema.NullOr(TestReport),
 });
 export type CardDetail = typeof CardDetail.Type;
 
@@ -293,6 +359,8 @@ export class CardInvalid extends Schema.TaggedError<CardInvalid>()("CardInvalid"
     "too-many-cards",
     "max-running",
     "column",
+    /** A test setting out of range (timeout) or too long. */
+    "test-settings",
   ]),
 }) {}
 
@@ -484,5 +552,27 @@ export const BoardRpcs = RpcGroup.make(
     payload: { maxRunning: Schema.Int },
     success: BoardSettings,
     error: Schema.Union([CardInvalid, DbError]),
+  }),
+  /** A project's test settings (E2E command, App start command, App URL) and the global timeout. */
+  Rpc.make("GetTestSettings", {
+    payload: { projectId: Schema.String },
+    success: TestSettings,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /**
+   * Writes the given fields (strings trimmed; empty clears). `timeoutMin` outside
+   * `TEST_TIMEOUT_MIN_MIN..TEST_TIMEOUT_MIN_MAX`, or a string past `TEST_SETTING_MAX`, fails
+   * `CardInvalid("test-settings")`.
+   */
+  Rpc.make("SetTestSettings", {
+    payload: {
+      projectId: Schema.String,
+      e2eCommand: Schema.optionalKey(Schema.String),
+      appStartCommand: Schema.optionalKey(Schema.String),
+      appUrl: Schema.optionalKey(Schema.String),
+      timeoutMin: Schema.optionalKey(Schema.Int),
+    },
+    success: TestSettings,
+    error: Schema.Union([NotFound, CardInvalid, DbError]),
   }),
 );

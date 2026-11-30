@@ -100,6 +100,12 @@ export interface ServerConfig {
    * Always `undefined` when packaged.
    */
   readonly testSearchDelayMs: number | undefined;
+  /**
+   * E2E only (`AFTERMATH_TEST_SUITE_TIMEOUT_MS`, honoured only with the scripted agent): replaces
+   * the test run timeout (a setting in minutes), so a test can time a suite out in seconds.
+   * Always `undefined` when packaged.
+   */
+  readonly testSuiteTimeoutMs: number | undefined;
 }
 
 /** Per-launch values handed over by the entry point, never left in `process.env`. */
@@ -136,6 +142,7 @@ export const readConfig = (
       testClaudeApi: undefined,
       testAccountCli: undefined,
       testSearchDelayMs: undefined,
+      testSuiteTimeoutMs: undefined,
     };
   }
   return {
@@ -150,6 +157,7 @@ export const readConfig = (
     testClaudeApi: testLoopbackUrl(env.AFTERMATH_TEST_CLAUDE_API),
     testAccountCli: testAbsolutePath(env.AFTERMATH_TEST_ACCOUNT_CLI),
     testSearchDelayMs: testSearchDelay(env.AFTERMATH_TEST_SEARCH_DELAY_MS),
+    testSuiteTimeoutMs: testPositiveMs(env, env.AFTERMATH_TEST_SUITE_TIMEOUT_MS),
   };
 };
 

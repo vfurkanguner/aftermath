@@ -1,0 +1,128 @@
+import { stat } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  BOARD_APP_START_COMMAND_KEY_PREFIX,
+  BOARD_APP_URL_KEY_PREFIX,
+  BOARD_E2E_COMMAND_KEY_PREFIX,
+  BOARD_TEST_TIMEOUT_KEY,
+  E2E_TELEMETRY_ENV,
+  TEST_TIMEOUT_MIN_DEFAULT,
+  TEST_TIMEOUT_MIN_MAX,
+  TEST_TIMEOUT_MIN_MIN,
+  type TurnMcpServer,
+} from "@aftermath/contracts";
+import { Effect, Option } from "effect";
+import * as Settings from "../db/settings.js";
+
+/*
+ * Where a project's e2e setup is and how Aftermath runs it (verified against e2e 0.25.0, the
+ * newest stable on npm on 2026-11-30):
+ * - config: `e2e run` and `e2e mcp` load "the nearest e2e.config.ts, .mts, .js, or .mjs"; a
+ *   project root holding none of them has no e2e setup (unless the owner set an E2E command);
+ * - suite: `e2e run` (subcommand from `e2e --help`), always writing the machine-readable
+ *   `<output>/report.json` (`report-1` schema, "whatever the reporters are"); `--output` must
+ *   name a directory inside the project root, so it is relative to the worktree;
+ * - MCP: `e2e mcp [--config <path>]`, stdio;
+ * - telemetry: `E2E_TELEMETRY_DISABLED=1` (also stops the update check) on every child.
+ *
+ * Default command: the project's own installed `e2e` (`node_modules/.bin/e2e`, what any package
+ * manager's exec runs), else the package manager's exec picked by lockfile. Logs never name a
+ * path or a command.
+ */
+
+export const E2E_CONFIG_FILES = ["e2e.config.ts", "e2e.config.mts", "e2e.config.js", "e2e.config.mjs"] as const;
+/** The project's installed CLI, relative to its root. */
+export const LOCAL_E2E_BIN = join("node_modules", ".bin", "e2e");
+/** The run subcommand (`e2e run --help`). */
+export const E2E_RUN_SUBCOMMAND = "run";
+export const E2E_MCP_SUBCOMMAND = "mcp";
+
+/** Lockfile → the package manager's exec of a bin, in lookup order; npm (no lockfile) last. */
+const PACKAGE_MANAGERS: ReadonlyArray<{ readonly lockfiles: ReadonlyArray<string>; readonly exec: ReadonlyArray<string> }> = [
+  { lockfiles: ["pnpm-lock.yaml"], exec: ["pnpm", "exec", "e2e"] },
+  { lockfiles: ["yarn.lock"], exec: ["yarn", "e2e"] },
+  { lockfiles: ["bun.lock", "bun.lockb"], exec: ["bun", "x", "e2e"] },
+];
+/** npm's exec; `--no` never installs a package that is not there. */
+const NPM_EXEC: ReadonlyArray<string> = ["npm", "exec", "--no", "--", "e2e"];
+
+const isFile = (path: string) =>
+  Effect.promise(() =>
+    stat(path).then(
+      (s) => s.isFile(),
+      () => false,
+    ),
+  );
+
+/** The e2e config file at `dir`'s root (its file name), or null. */
+export const detectConfig = (dir: string) =>
+  Effect.gen(function* () {
+    for (const name of E2E_CONFIG_FILES) if (yield* isFile(join(dir, name))) return name;
+    return null;
+  });
+
+/** The argv (no subcommand) that runs the project's `e2e` in `dir`. */
+export const e2eArgv = (dir: string) =>
+  Effect.gen(function* () {
+    if (yield* isFile(join(dir, LOCAL_E2E_BIN))) return [join(dir, LOCAL_E2E_BIN)];
+    for (const pm of PACKAGE_MANAGERS) {
+      for (const lockfile of pm.lockfiles) if (yield* isFile(join(dir, lockfile))) return [...pm.exec];
+    }
+    return [...NPM_EXEC];
+  });
+
+/** POSIX single-quoting for one shell word. */
+export const shellQuote = (word: string): string =>
+  /^[A-Za-z0-9_./:=@%+-]+$/.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`;
+
+/** The default suite command in `dir` (a shell command line; Aftermath appends `--output`). */
+export const defaultSuiteCommand = (dir: string) =>
+  Effect.map(e2eArgv(dir), (argv) => [...argv, E2E_RUN_SUBCOMMAND].map(shellQuote).join(" "));
+
+/**
+ * The turn MCP server of a test-writing turn: `e2e mcp` in the worktree, with telemetry off. The
+ * agent CLI starts it in its own cwd (the worktree) with its env plus this `env`; `--config`
+ * pins the worktree's config whatever that cwd is.
+ */
+export const e2eMcpServer = (dir: string, configFile: string | null) =>
+  Effect.map(e2eArgv(dir), (argv): TurnMcpServer => {
+    const [command, ...rest] = argv;
+    return {
+      type: "stdio",
+      command: command ?? "e2e",
+      args: [...rest, E2E_MCP_SUBCOMMAND, ...(configFile === null ? [] : ["--config", join(dir, configFile)])],
+      env: { ...E2E_TELEMETRY_ENV },
+    };
+  });
+
+// ---------------------------------------------------------------- settings
+
+export interface TestSettingValues {
+  readonly e2eCommand: string;
+  readonly appStartCommand: string;
+  readonly appUrl: string;
+  readonly timeoutMin: number;
+}
+
+export const projectKey = (prefix: string, projectId: string) => `${prefix}.${projectId}`;
+
+/** A stored timeout, clamped; the default when unset or unreadable. */
+export const parseTimeoutMin = (raw: Option.Option<string>): number => {
+  if (Option.isNone(raw)) return TEST_TIMEOUT_MIN_DEFAULT;
+  const n = Number.parseInt(raw.value, 10);
+  if (!Number.isInteger(n)) return TEST_TIMEOUT_MIN_DEFAULT;
+  return Math.min(TEST_TIMEOUT_MIN_MAX, Math.max(TEST_TIMEOUT_MIN_MIN, n));
+};
+
+/** The project's test settings (empty strings when unset). Needs the SQL client. */
+export const readTestSettings = (projectId: string) =>
+  Effect.gen(function* () {
+    const text = (prefix: string) =>
+      Effect.map(Settings.get(projectKey(prefix, projectId)), (o) => Option.getOrElse(o, () => "").trim());
+    return {
+      e2eCommand: yield* text(BOARD_E2E_COMMAND_KEY_PREFIX),
+      appStartCommand: yield* text(BOARD_APP_START_COMMAND_KEY_PREFIX),
+      appUrl: yield* text(BOARD_APP_URL_KEY_PREFIX),
+      timeoutMin: parseTimeoutMin(yield* Settings.get(BOARD_TEST_TIMEOUT_KEY)),
+    } satisfies TestSettingValues;
+  });

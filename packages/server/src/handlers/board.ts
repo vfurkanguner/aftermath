@@ -53,6 +53,8 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           Effect.map((n) => ({ maxRunning: n })),
           dbBoundary("SetBoardSettings"),
         ),
+      GetTestSettings: ({ projectId }) => board.testSettings(projectId).pipe(dbBoundary("GetTestSettings")),
+      SetTestSettings: (payload) => board.setTestSettings(payload).pipe(dbBoundary("SetTestSettings")),
     };
   }),
 );

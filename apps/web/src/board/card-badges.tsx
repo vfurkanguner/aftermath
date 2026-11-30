@@ -1,4 +1,4 @@
-import type { BoardCard } from "@aftermath/contracts";
+import { type BoardCard, WAITING_FOR_TEST_RUN_COPY } from "@aftermath/contracts";
 import { memo, useCallback, useState } from "react";
 import { RunLamp, type RunLampState } from "@/components/run-lamp";
 import { resumeCard } from "@/data/board";
@@ -101,6 +101,11 @@ export const CardBadges = memo(function CardBadges({
       {badge === "queued" && waitingFor === "account-login" ? (
         <span data-testid="card-waiting-for" data-kind="account-login" className={cn(STATE_CLASS, "text-warn")}>
           {WAITING_FOR_LOGIN}
+        </span>
+      ) : null}
+      {badge === "queued" && waitingFor === "test-run" ? (
+        <span data-testid="card-waiting-for" data-kind="test-run" className={STATE_CLASS}>
+          {WAITING_FOR_TEST_RUN_COPY}
         </span>
       ) : null}
       {badge === "failed" && failureReason === "account-login-required" ? (

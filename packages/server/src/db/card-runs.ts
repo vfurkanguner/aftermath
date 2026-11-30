@@ -1,6 +1,6 @@
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
-import { BOARD_COLUMNS, BoardColumn, CardRunKind, CardRunState } from "@aftermath/contracts";
+import { BOARD_COLUMNS, BoardColumn, CardRunKind, CardRunState, TestReport } from "@aftermath/contracts";
 
 /** A run as stored. The snapshots are what the run sent; `fromColumn`/`fromRank` is where Undo returns the card. */
 export const CardRunRow = Schema.Struct({
@@ -226,4 +226,28 @@ export const latestFailureReason = (cardId: string, threadId: string) =>
       LIMIT 1`;
     const reason = rows[0]?.reason;
     return typeof reason === "string" ? reason : null;
+  }).pipe(Effect.orDie);
+
+const decodeReport = Schema.decodeUnknownOption(Schema.fromJsonString(TestReport));
+
+/** Stores a test run's report (written with the run's end, in the same transaction). */
+export const setTestReport = (id: string, report: TestReport) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`UPDATE card_runs SET test_report = ${JSON.stringify(report)} WHERE id = ${id}`;
+  }).pipe(Effect.asVoid, Effect.orDie);
+
+/**
+ * The report of the card's newest test run that has one (a passed or failed suite), or none. A
+ * row that does not decode (written by a newer build) reads as none.
+ */
+export const latestTestReport = (cardId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly report: string }>`
+      SELECT test_report AS report FROM card_runs
+      WHERE card_id = ${cardId} AND kind = 'test' AND test_report IS NOT NULL
+      ORDER BY seq DESC LIMIT 1`;
+    const raw = rows[0]?.report;
+    return raw === undefined ? Option.none<TestReport>() : decodeReport(raw);
   }).pipe(Effect.orDie);

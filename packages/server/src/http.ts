@@ -63,6 +63,8 @@ export interface StartServerOptions {
   readonly removeHoldMs?: number | undefined;
   /** E2E only: delays every `Search` reply (see `ServerConfig.testSearchDelayMs`). */
   readonly testSearchDelayMs?: number | undefined;
+  /** E2E only: replaces the test run timeout (see `ServerConfig.testSuiteTimeoutMs`). */
+  readonly testSuiteTimeoutMs?: number | undefined;
   /** Fixed port to bind; a random free one when absent. */
   readonly port?: number;
   /** The server config the account service reads (profile and the test switches). */
@@ -265,7 +267,7 @@ export const startServer = (
     // turns), and the board service on top of it (it reads open terminals before a removal).
     const kanban = yield* Layer.buildWithScope(
       boardServiceLayer({ removeTimeoutMs: opts.removeTimeoutMs, removeHoldMs: opts.removeHoldMs }).pipe(
-        Layer.provideMerge(kanbanEngineLayer),
+        Layer.provideMerge(kanbanEngineLayer({ suiteTimeoutMs: opts.testSuiteTimeoutMs })),
         Layer.provide(Layer.succeedContext(terminals)),
         Layer.provide(Layer.succeedContext(engine)),
         Layer.provide(Layer.succeedContext(db)),
