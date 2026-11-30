@@ -246,9 +246,17 @@ export interface EmulatorGuard extends Guard {
   readonly emulatorPid: Promise<number | null>;
 }
 
+/**
+ * The guards' env: the audit file only when the server's own audit is on (dev/test profile and
+ * the switch set). Off, the variable is removed whatever the server inherited, so a guard never
+ * writes an audit the server did not ask for (re-review NB3).
+ */
 const auditEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
   const file = deviceAuditFile();
-  return file === undefined ? env : { ...env, [GUARD_AUDIT_ENV]: file };
+  const out = { ...env };
+  if (file === undefined) delete out[GUARD_AUDIT_ENV];
+  else out[GUARD_AUDIT_ENV] = file;
+  return out;
 };
 
 export const guardEmulator = (command: ReadonlyArray<string>, env: NodeJS.ProcessEnv): EmulatorGuard => {

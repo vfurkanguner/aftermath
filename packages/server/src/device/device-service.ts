@@ -759,6 +759,7 @@ export class DeviceManager {
     // A `simctl boot` in flight answers next (bounded): only then does its guard know, from its
     // marker, whether the boot was ours. A server killed before that leaves the marker unwritten,
     // and the guard then shuts nothing down (re-review N7).
+    if (this.bootCalls.size > 0) log(`device stop: waiting for ${this.bootCalls.size} simctl boot call(s)`);
     await within(Promise.all([...this.bootCalls]), STOP_BOOT_CALL_WAIT_MS);
     for (const entry of this.started.values()) {
       if (entry.kind === "android") entry.handle.close();
