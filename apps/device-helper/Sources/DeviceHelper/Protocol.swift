@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 // The stdio protocol between the helper and Aftermath's server.
 //
@@ -45,10 +46,14 @@ enum Wire {
     static let maxInboundFrame = 1 << 20
 }
 
-/// The one writer of stdout. Frames are written whole, in order, from any thread.
+/// The one writer of stdout. Frames are written whole, in order, from any thread: each frame is
+/// one buffer written under the lock, so frames never interleave, and the ending (`finish`) waits
+/// for the frame in flight instead of cutting it.
 final class Output: @unchecked Sendable {
     static let shared = Output()
     private let lock = NSLock()
+    /// Set by `finish`: no new frame starts once the stream is ending.
+    private let closing = OSAllocatedUnfairLock(initialState: false)
 
     private init() {
         // A closed pipe (the server went away) must end the helper, not kill it with SIGPIPE.
@@ -57,36 +62,59 @@ final class Output: @unchecked Sendable {
 
     func json(_ object: [String: Any]) {
         guard let body = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { return }
-        write(kind: Wire.kindJSON, prefix: Data(), body: body)
+        write(Output.frame(kind: Wire.kindJSON, prefix: Data(), body: body))
     }
 
     func unit(keyframe: Bool, timestampUs: UInt64, data: Data) {
         var prefix = Data(capacity: 9)
         prefix.append(keyframe ? Wire.keyframeFlag : 0)
         withUnsafeBytes(of: timestampUs.bigEndian) { prefix.append(contentsOf: $0) }
-        write(kind: Wire.kindUnit, prefix: prefix, body: data)
+        write(Output.frame(kind: Wire.kindUnit, prefix: prefix, body: data))
     }
 
-    func error(_ failure: HelperFailure) {
-        json(["type": "error", "reason": failure.reason.rawValue, "detail": failure.detail])
+    static func errorObject(_ failure: HelperFailure) -> [String: Any] {
+        ["type": "error", "reason": failure.reason.rawValue, "detail": failure.detail]
     }
 
-    private func write(kind: UInt8, prefix: Data, body: Data) {
+    private static func frame(kind: UInt8, prefix: Data, body: Data) -> Data {
         let length = UInt32(1 + prefix.count + body.count)
-        var header = Data(capacity: Wire.headerBytes + 1)
-        withUnsafeBytes(of: length.bigEndian) { header.append(contentsOf: $0) }
-        header.append(kind)
+        var frame = Data(capacity: Wire.headerBytes + Int(length))
+        withUnsafeBytes(of: length.bigEndian) { frame.append(contentsOf: $0) }
+        frame.append(kind)
+        frame.append(prefix)
+        frame.append(body)
+        return frame
+    }
+
+    private func write(_ frame: Data) {
+        if closing.withLock({ $0 }) { return }
         lock.lock()
         defer { lock.unlock() }
-        for part in [header, prefix, body] where !part.isEmpty {
-            if !writeAll(part) {
-                // The server closed our stdout: nobody is listening any more.
-                exit(0)
-            }
+        if closing.withLock({ $0 }) { return }
+        if !writeAll(frame, until: nil) {
+            // The server closed our stdout: nobody is listening any more.
+            _exit(ExitCode.ok)
         }
     }
 
-    private func writeAll(_ data: Data) -> Bool {
+    /// Ends the stream: no frame starts after this call; the frame being written (if any) is
+    /// finished, waiting up to `wait`; then `last` (the `error`) is written within `wait` more.
+    /// Returns false when the stream could not end on a frame boundary (the server stopped
+    /// reading mid-frame for longer than `wait`: the tail of that frame is lost with the helper).
+    /// The lock is kept: nothing writes again before the process exits.
+    @discardableResult
+    func finish(last: [String: Any]?, wait: TimeInterval) -> Bool {
+        closing.withLock { $0 = true }
+        guard lock.lock(before: Date().addingTimeInterval(wait)) else { return false }
+        guard let last, let body = try? JSONSerialization.data(withJSONObject: last, options: [.sortedKeys]) else { return true }
+        // Non-blocking from here, so a reader that never comes back cannot hold the ending.
+        let flags = fcntl(STDOUT_FILENO, F_GETFL)
+        if flags >= 0 { _ = fcntl(STDOUT_FILENO, F_SETFL, flags | O_NONBLOCK) }
+        return writeAll(Output.frame(kind: Wire.kindJSON, prefix: Data(), body: body), until: Date().addingTimeInterval(wait))
+    }
+
+    /// Writes all of `data`; with a deadline, waits for room with poll and gives up at it.
+    private func writeAll(_ data: Data, until deadline: Date?) -> Bool {
         data.withUnsafeBytes { raw -> Bool in
             guard var at = raw.baseAddress else { return true }
             var left = raw.count
@@ -94,6 +122,13 @@ final class Output: @unchecked Sendable {
                 let n = Darwin.write(STDOUT_FILENO, at, left)
                 if n < 0 {
                     if errno == EINTR { continue }
+                    if errno == EAGAIN, let deadline {
+                        let ms = Int32(max(0, deadline.timeIntervalSinceNow * 1000))
+                        if ms == 0 { return false }
+                        var fd = pollfd(fd: STDOUT_FILENO, events: Int16(POLLOUT), revents: 0)
+                        _ = poll(&fd, 1, ms)
+                        continue
+                    }
                     return false
                 }
                 left -= n

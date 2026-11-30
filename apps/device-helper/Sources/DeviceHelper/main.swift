@@ -21,18 +21,19 @@ enum ExitCode {
     static let protocolError: Int32 = 65
 }
 
-/// How long an ending may take before the process is ended regardless.
-private let hardExitSeconds = 0.5
+/// How long an ending waits for the frame in flight, and then for its own `error` frame.
+private let endingWaitSeconds = 0.5
+/// Past this, the process ends whatever is blocked (a backstop: `finish` is bounded already).
+private let backstopSeconds = 1.5
 
-/// Ends the process with `code` within `hardExitSeconds`: arms `_exit` on its own thread first,
-/// then sends the error (which may block on a full pipe) and stops the session.
-func terminate(_ code: Int32, failure: HelperFailure? = nil, session: Session? = nil) -> Never {
-    DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + hardExitSeconds) { _exit(code) }
-    if let failure {
-        log("\(failure.reason.rawValue): \(failure.detail)")
-        Output.shared.error(failure)
-    }
-    session?.stop()
+/// Ends the process with `code`. The stream ends on a frame boundary (the frame in flight is
+/// finished, no new one starts), the `error` goes last, then `_exit`. Nothing is drained or
+/// unregistered: process exit releases the display callbacks, the HID client and the encoder, and
+/// the next helper attaches to the device as usual (phase 12 proves it).
+func terminate(_ code: Int32, failure: HelperFailure? = nil) -> Never {
+    DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + backstopSeconds) { _exit(code) }
+    if let failure { log("\(failure.reason.rawValue): \(failure.detail)") }
+    Output.shared.finish(last: failure.map(Output.errorObject), wait: endingWaitSeconds)
     _exit(code)
 }
 
@@ -135,15 +136,10 @@ final class Session: @unchecked Sendable {
             display.queue.async { self.encodeNow() }
             emitState()
         case let .protocolError(detail):
-            terminate(ExitCode.protocolError, failure: HelperFailure(reason: .protocol, detail: detail), session: self)
+            terminate(ExitCode.protocolError, failure: HelperFailure(reason: .protocol, detail: detail))
         case .end:
-            terminate(ExitCode.ok, session: self)
+            terminate(ExitCode.ok)
         }
-    }
-
-    func stop() {
-        display.stop()
-        encoder.invalidate()
     }
 
     /// Ends the session with `not-booted` once the device is no longer booted.
@@ -152,7 +148,7 @@ final class Session: @unchecked Sendable {
         timer.schedule(deadline: .now() + bootCheckSeconds, repeating: bootCheckSeconds)
         timer.setEventHandler { [self] in
             guard !simulator.isBooted else { return }
-            terminate(ExitCode.failed, failure: HelperFailure(reason: .notBooted, detail: "the device shut down"), session: self)
+            terminate(ExitCode.failed, failure: HelperFailure(reason: .notBooted, detail: "the device shut down"))
         }
         timer.resume()
         bootTimer = timer

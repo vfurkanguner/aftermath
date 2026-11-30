@@ -61,18 +61,6 @@ final class Encoder: @unchecked Sendable {
         lock.unlock()
     }
 
-    /// Ends the session without draining it: pending outputs are dropped (they may be blocked on
-    /// a full stdout, and draining would wait for them).
-    func invalidate() {
-        lock.lock()
-        let old = session
-        session = nil
-        generation += 1
-        inFlight = 0
-        lock.unlock()
-        if let old { VTCompressionSessionInvalidate(old) }
-    }
-
     private func makeSession(width: Int32, height: Int32) -> VTCompressionSession? {
         let specification: [CFString: Any] = [
             kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true,
