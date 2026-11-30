@@ -1,7 +1,15 @@
-import { MAX_RUNNING_MAX, MAX_RUNNING_MIN, type OrphanWorktree } from "@aftermath/contracts";
+import {
+  MAX_RUNNING_MAX,
+  MAX_RUNNING_MIN,
+  type OrphanWorktree,
+  TEST_TIMEOUT_MIN_MAX,
+  TEST_TIMEOUT_MIN_MIN,
+  type TestSettings,
+} from "@aftermath/contracts";
 import { Minus, Plus } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { actionErrorCopy, setMaxRunning } from "@/data/board";
 import { call } from "@/data/connection";
@@ -22,6 +30,7 @@ export function BoardSettings({ projectId, maxRunning }: { projectId: string; ma
     void setMaxRunning(projectId, next).finally(() => setBusy(false));
   };
   return (
+    <>
     <div
       data-testid="board-settings"
       role="group"
@@ -58,6 +67,155 @@ export function BoardSettings({ projectId, maxRunning }: { projectId: string; ma
         <Plus className="size-3.5" aria-hidden="true" />
       </button>
     </div>
+    <TestSettingsButton projectId={projectId} />
+    </>
+  );
+}
+
+const TEST_COPY = {
+  open: "Tests",
+  title: "Test (e2e) settings",
+  intro:
+    "A card moved into Test (e2e) has its agent write tests, then Aftermath runs the project's e2e suite and decides.",
+  e2eCommand: "E2E command",
+  appStartCommand: "App start command",
+  appStartHint: "Only when the e2e config does not start the app itself.",
+  appUrl: "App URL",
+  timeout: "Test run timeout (min)",
+  timeoutHint: "Across every project.",
+  found: "Found",
+  missing: "No e2e config found. Set up e2e for this project, or set an E2E command.",
+  loadFailed: "Could not load the test settings.",
+  save: "Save",
+  cancel: "Cancel",
+} as const;
+
+const FIELD_CLASS = "h-8 font-mono text-[12px] md:text-[12px]";
+
+type TestForm = { e2eCommand: string; appStartCommand: string; appUrl: string; timeoutMin: string };
+
+/** "Tests": the project's test settings (E2E command, App start command, App URL, Test run timeout). */
+function TestSettingsButton({ projectId }: { projectId: string }) {
+  const [open, setOpen] = useState(false);
+  const [settings, setSettings] = useState<TestSettings | null>(null);
+  const [form, setForm] = useState<TestForm | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    void call((c) => c.GetTestSettings({ projectId })).then((r) => {
+      if (!live) return;
+      if (!r.ok) {
+        setError(TEST_COPY.loadFailed);
+        return;
+      }
+      setError(null);
+      setSettings(r.value);
+      setForm({
+        e2eCommand: r.value.e2eCommand,
+        appStartCommand: r.value.appStartCommand,
+        appUrl: r.value.appUrl,
+        timeoutMin: String(r.value.timeoutMin),
+      });
+    });
+    return () => {
+      live = false;
+    };
+  }, [open, projectId]);
+
+  const save = async (): Promise<void> => {
+    if (form === null) return;
+    const timeoutMin = Number.parseInt(form.timeoutMin, 10);
+    if (!Number.isInteger(timeoutMin) || timeoutMin < TEST_TIMEOUT_MIN_MIN || timeoutMin > TEST_TIMEOUT_MIN_MAX) {
+      setError(`The timeout must be ${TEST_TIMEOUT_MIN_MIN} to ${TEST_TIMEOUT_MIN_MAX} minutes.`);
+      return;
+    }
+    setBusy(true);
+    const r = await call((c) =>
+      c.SetTestSettings({
+        projectId,
+        e2eCommand: form.e2eCommand,
+        appStartCommand: form.appStartCommand,
+        appUrl: form.appUrl,
+        timeoutMin,
+      }),
+    );
+    setBusy(false);
+    if (!r.ok) {
+      setError(actionErrorCopy(r.error));
+      return;
+    }
+    setSettings(r.value);
+    setOpen(false);
+  };
+
+  const field = (key: keyof TestForm, label: string, testId: string, hint?: string, placeholder?: string) => (
+    <label className="flex flex-col gap-1">
+      <span className="text-[12px] text-text">{label}</span>
+      <Input
+        data-testid={testId}
+        className={FIELD_CLASS}
+        value={form?.[key] ?? ""}
+        placeholder={placeholder}
+        inputMode={key === "timeoutMin" ? "numeric" : undefined}
+        disabled={form === null || busy}
+        onChange={(e) => setForm((f) => (f === null ? f : { ...f, [key]: e.target.value }))}
+      />
+      {hint === undefined ? null : <span className="text-[11px] text-text-muted">{hint}</span>}
+    </label>
+  );
+
+  return (
+    <>
+      <button
+        type="button"
+        data-testid="board-test-settings-open"
+        onClick={() => setOpen(true)}
+        className="h-6 rounded px-1 text-[12px] text-text-muted hover:text-text"
+      >
+        {TEST_COPY.open}
+      </button>
+      <Dialog open={open} onOpenChange={(next) => (next ? undefined : setOpen(false))}>
+        <DialogContent data-testid="board-test-settings" className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{TEST_COPY.title}</DialogTitle>
+            <DialogDescription>{TEST_COPY.intro}</DialogDescription>
+          </DialogHeader>
+          {settings === null ? null : (
+            <p data-testid="test-settings-detected" className="text-[12px] text-text-muted">
+              {settings.detected === null ? TEST_COPY.missing : `${TEST_COPY.found} ${settings.detected}`}
+            </p>
+          )}
+          <div className="flex flex-col gap-3">
+            {field("e2eCommand", TEST_COPY.e2eCommand, "test-settings-e2e-command", undefined, settings?.defaultCommand)}
+            {field("appStartCommand", TEST_COPY.appStartCommand, "test-settings-app-command", TEST_COPY.appStartHint)}
+            {field("appUrl", TEST_COPY.appUrl, "test-settings-app-url", undefined, "http://127.0.0.1:3000")}
+            {field("timeoutMin", TEST_COPY.timeout, "test-settings-timeout", TEST_COPY.timeoutHint)}
+          </div>
+          {error === null ? null : (
+            <p role="alert" className="text-[12px] text-danger">
+              {error}
+            </p>
+          )}
+          <div className="flex justify-end gap-2">
+            <Button type="button" size="sm" variant="ghost" onClick={() => setOpen(false)}>
+              {TEST_COPY.cancel}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              data-testid="test-settings-save"
+              disabled={form === null || busy}
+              onClick={() => void save()}
+            >
+              {TEST_COPY.save}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
   );
 }
 
