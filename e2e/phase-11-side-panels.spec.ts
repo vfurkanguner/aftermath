@@ -1437,9 +1437,26 @@ test("side-panel-handle-leaves-chat-scrollbar", async () => {
   await setWindowSize(e.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
   await e.page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`).first().click();
   const chat = threadPanelOf(e.page, threadId);
-  const log = chat.locator('[role="log"]');
-  await expect(log).toBeVisible({ timeout: UI_MS });
+  await expect(chat.getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
   await openColumn(e.page);
+  // The chat's scroller: its tallest scrollable element, marked for the locator.
+  await expect
+    .poll(
+      () =>
+        chat.evaluate((root) => {
+          let best: HTMLElement | null = null;
+          for (const el of Array.from(root.querySelectorAll<HTMLElement>("*"))) {
+            if (el.scrollHeight > el.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(el).overflowY)) {
+              if (best === null || el.scrollHeight > best.scrollHeight) best = el;
+            }
+          }
+          best?.setAttribute("data-e2e-scroller", "");
+          return best !== null;
+        }),
+      { timeout: UI_MS },
+    )
+    .toBe(true);
+  const log = chat.locator("[data-e2e-scroller]");
   const columnWidth = await widthOf(panelOf(e));
   const columnX = await xOf(panelOf(e));
   const scrollTop = () => log.evaluate((el) => el.scrollTop);
@@ -1456,7 +1473,7 @@ test("side-panel-handle-leaves-chat-scrollbar", async () => {
   const hit = await e.page.evaluate(
     ([px, py]) => {
       const el = document.elementFromPoint(px as number, py as number);
-      return { inLog: el?.closest('[role="log"]') != null, handle: el?.closest('[data-testid="side-panel-resize"]') != null };
+      return { inLog: el?.closest("[data-e2e-scroller]") != null, handle: el?.closest('[data-testid="side-panel-resize"]') != null };
     },
     [x, yMid],
   );
