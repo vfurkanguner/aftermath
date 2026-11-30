@@ -80,7 +80,7 @@ export const isAppPage = (url: string): boolean => {
   try {
     return new URL(url).origin === new URL(devUrl).origin;
   } catch {
-    return false;
+    return false; // fail closed on anything unparseable
   }
 };
 
@@ -121,15 +121,8 @@ export const openWindow = async (
   // Nothing the renderer does may open a window or leave the app's own page, and
   // denied URLs are never handed to the external browser.
   const devUrl = rendererUrl();
-  const builtUrl = pathToFileURL(WEB_INDEX).href;
-  const isAllowed = (url: string): boolean => {
-    if (!devUrl) return url === builtUrl;
-    try {
-      return new URL(url).origin === new URL(devUrl).origin;
-    } catch {
-      return false; // fail closed on anything unparseable
-    }
-  };
+  // One rule for the navigation guard and every IPC handler (`isAppPage`).
+  const isAllowed = isAppPage;
   // The preload asks for the endpoint synchronously; only this window's main frame,
   // showing the app's own page, gets it (never the error page or any other URL;
   // webContents.ipc never sees other windows' messages).
