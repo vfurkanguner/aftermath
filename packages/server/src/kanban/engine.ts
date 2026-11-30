@@ -22,6 +22,7 @@ import {
 import {
   Cause,
   Context,
+  Deferred,
   Duration,
   Effect,
   Exit,
@@ -857,9 +858,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       Effect.gen(function* () {
         const setup = run.test;
         if (setup === null) return;
+        // The fiber is registered before its body runs, so its own `ensuring` always removes it.
+        const registered = yield* Deferred.make<void>();
         const fiber = yield* FiberSet.run(
           starts,
           Effect.gen(function* () {
+            yield* Deferred.await(registered);
             const outcome = yield* runSuite({
               cwd: setup.worktree,
               command: setup.command,
@@ -885,6 +889,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           ),
         );
         suiteFibers.set(run.id, fiber);
+        yield* Deferred.succeed(registered, undefined);
       });
 
     /**
@@ -1436,7 +1441,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             if (live !== undefined) {
               return yield* Effect.fail(
                 new CardBusy({
-                  reason: live.phase === "running" ? "running" : live.phase === "queued" ? "queued" : "starting",
+                  reason: live.phase === "running" || live.phase === "suite" ? "running" : live.phase === "queued" ? "queued" : "starting",
                 }),
               );
             }

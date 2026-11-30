@@ -592,7 +592,7 @@ export const boardServiceLayer = (
               return yield* Effect.fail(
                 new CardBusy({
                   reason:
-                    live.phase === "running" ? "running" : live.phase === "queued" ? "queued" : "starting",
+                    live.phase === "running" || live.phase === "suite" ? "running" : live.phase === "queued" ? "queued" : "starting",
                 }),
               );
             }
