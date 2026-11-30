@@ -87,7 +87,7 @@ export function CardFace({ card }: { card: BoardCardData }) {
 
 export const CARD_CLASS =
   "board-card relative rounded-lg border border-border bg-surface text-left select-none hover:border-text-muted/40";
-export const HANDLE_CLASS = "block cursor-grab rounded-lg py-2.5 pr-9 pl-3 outline-none";
+export const HANDLE_CLASS = "block cursor-grab rounded-lg py-3 pr-9 pl-3 outline-none";
 
 /**
  * One card. Its props are ids only: it reads its card and its index through per-key selectors,
@@ -183,12 +183,12 @@ export const BoardCard = memo(function BoardCard({
         />
       </div>
       {card.badge === "interrupted" || card.badge === "failed" ? (
-        <div className="px-3 pb-2.5">
+        <div className="px-3 pb-3">
           <CardResume cardId={id} />
         </div>
       ) : null}
       {card.undoRunId !== null && card.undoRemainingMs !== null && card.undoRemainingMs > 0 ? (
-        <div className="px-3 pb-2.5">
+        <div className="px-3 pb-3">
           <CardUndo cardId={id} runId={card.undoRunId} remainingMs={card.undoRemainingMs} />
         </div>
       ) : null}
