@@ -2,6 +2,7 @@ import { type ComponentType, useEffect, useState } from "react";
 import { useToasts } from "@/board/toast-store";
 import { watchAgentStarts } from "@/data/agent-starts";
 import { boardLoaded } from "@/data/board-host";
+import { useWorkspace } from "@/data/store";
 import { TOAST_COLUMN_CLASS } from "./toast-layout";
 
 type ToastStore = typeof import("@/board/toast-store");
@@ -43,8 +44,10 @@ function FallbackHost({ store }: { store: ToastStore }) {
  */
 export function ToastMount() {
   const [Host, setHost] = useState<ComponentType | null>(null);
-  // Agent-opened undo windows reach the owner wherever they are (phase 13 review I1).
-  useEffect(() => watchAgentStarts(), []);
+  // Agent-opened undo windows of this renderer's projects reach the owner wherever they are
+  // (phase 13 review I1); the watch restarts only when the set of projects changes.
+  const projectKey = useWorkspace()?.projects.map((p) => p.project.id).sort().join("\n") ?? "";
+  useEffect(() => (projectKey === "" ? undefined : watchAgentStarts(projectKey.split("\n"))), [projectKey]);
   const pending = useToasts().shown.length > 0;
   const [wanted, setWanted] = useState(false);
   useEffect(() => {
