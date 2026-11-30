@@ -692,6 +692,62 @@ test("agent-test-move-sandboxed-asks", async () => {
   });
 });
 
+test("agent-e2e-ask-once-in-ask-mode", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  // Re-review item 1: in ask mode a sandboxed chat's create into Test (e2e) prompts once (the K-R12
+  // ask, no "always"), not the tool's ask-mode prompt and then the K-R12 one.
+  const e = await setupTools();
+  await setWindowSize(e, WINDOW_WIDE);
+  const chat = await createThread(e.page, e.projectId, "ask-mode sandboxed chat", { permissionMode: "ask" });
+  expect(chat.sandbox).toBe("on");
+  const turn = await sendRpc(e.page, chat.id, "sandbox-test sbx-ask");
+  await answerE2eAsk(e, chat.id, 1, "approve");
+  await waitTurnEnd(e.dataDir, chat.id, turn);
+  const asks = approvalAsks(e, chat.id);
+  expect(asks.map((a) => a.reason)).toEqual([E2E_UNSANDBOXED]);
+  const allowAlways = storedEvents(e.dataDir, chat.id)
+    .filter((ev) => ev.type === "approval-request")
+    .map((ev) => ev.body.allowAlways);
+  expect(allowAlways).toEqual([false]);
+  await expect(startToast(e.page, "sbx-ask")).toContainText(testingToast("sbx-ask"), { timeout: UI_MS });
+  await startToast(e.page, "sbx-ask").getByTestId("start-toast-undo").click();
+  const made = cardByTitle(e, "sbx-ask")!;
+  await expect.poll(() => runRows(e, made.id).map((r) => `${r.kind}:${r.state}`), { timeout: UI_MS, ...POLL }).toEqual([
+    "test:cancelled",
+  ]);
+  evidence("agent-e2e-ask-once-in-ask-mode", { prompts: 1, reason: E2E_UNSANDBOXED, allowAlways: false });
+});
+
+test("agent-e2e-ask-holds-a-start-slot", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  // Re-review item 3: the K-R12 ask is made only with one of the turn's 3 start slots already
+  // reserved, and a denial gives it back. A sandboxed auto-mode chat: its create into Test is
+  // denied; its 3 creates in In progress then all start; its 5th call, into Test at the cap, is
+  // refused without asking and makes nothing.
+  const e = await setupTools();
+  await setWindowSize(e, WINDOW_WIDE);
+  const chat = await createThread(e.page, e.projectId, "cap chat");
+  const turn = await sendRpc(e.page, chat.id, "cap-ask now");
+  await answerE2eAsk(e, chat.id, 1, "deny");
+  await waitTurnEnd(e.dataDir, chat.id, turn);
+  expect(approvalAsks(e, chat.id).map((a) => a.reason)).toEqual([E2E_UNSANDBOXED]);
+  const calls = boardCalls(e, chat.id);
+  expect(calls.map((c) => c.isError)).toEqual([true, false, false, false, true]);
+  expect(calls[0]!.output).toBe(COPY_E2E_DENIED);
+  for (const c of calls.slice(1, 4)) expect((JSON.parse(c.output) as { notStarted?: string }).notStarted).toBeUndefined();
+  expect(calls[4]!.output).toBe(COPY_START_MORE);
+  expect(cardByTitle(e, "cap denied")).toBeUndefined();
+  expect(cardByTitle(e, "cap four")).toBeUndefined();
+  for (const title of ["cap one", "cap two", "cap three"]) {
+    await expect.poll(() => runRows(e, cardByTitle(e, title)!.id).length, { timeout: UI_MS, ...POLL }).toBe(1);
+  }
+  evidence("agent-e2e-ask-holds-a-start-slot", {
+    asks: 1,
+    deniedSlotGivenBack: "3 later starts all started",
+    atCapIntoTest: { asked: false, refusal: COPY_START_MORE, made: false },
+  });
+});
+
 test("agent-self-move-then-fails", async () => {
   test.setTimeout(TEST_RUN_MS);
   const e = await setupTools();
