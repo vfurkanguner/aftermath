@@ -800,7 +800,13 @@ test.describe("device service", () => {
   const expectOwnerUntouched = (): { sims: number; avdFiles: number; changedElsewhere: string[] } => {
     const now = ownerSimStates();
     const changed = Object.keys({ ...ownerSimsBefore, ...now }).filter((udid) => ownerSimsBefore[udid] !== now[udid]);
-    const mainPid = app?.app.process().pid;
+    // After a quit or a SIGKILL the app is gone: nothing of it can act on anything.
+    let mainPid: number | undefined;
+    try {
+      mainPid = app?.app.process().pid;
+    } catch {
+      mainPid = undefined;
+    }
     const ours = mainPid === undefined ? [] : descendantsOf(mainPid, psAll());
     const guards = procsWith("aftermath-device-guard");
     for (const udid of changed) {
