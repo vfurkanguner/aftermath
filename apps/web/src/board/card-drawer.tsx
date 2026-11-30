@@ -7,6 +7,7 @@ import {
   CARD_RUNS_SHOWN,
   CARD_TITLE_MAX,
   type CardDetail,
+  type CardActivity,
   type CardRunSummary,
   type CardWorktree,
   type PermissionMode,
@@ -279,6 +280,27 @@ function WorktreeSection({
           </Button>
         </span>
       ) : null}
+    </section>
+  );
+}
+
+/** What agents did to the card with the board tools, oldest first; each line names the agent. */
+function ActivitySection({ activity }: { activity: readonly CardActivity[] }) {
+  const now = useMemo(() => Date.now(), [activity]);
+  if (activity.length === 0) return null;
+  return (
+    <section data-testid="drawer-activity" className="flex flex-col gap-1">
+      <h4 className="text-xs font-medium text-text-muted">Activity</h4>
+      <ol className="flex flex-col gap-0.5">
+        {activity.map((line, i) => (
+          <li key={`${line.at}-${i}`} className="flex gap-2 text-[12px] text-text-muted">
+            <span data-testid="drawer-activity-line" className="min-w-0 flex-1 break-words text-text">
+              {line.text}
+            </span>
+            <span className="shrink-0 tabular-nums">{relativeTime(line.at, now)}</span>
+          </li>
+        ))}
+      </ol>
     </section>
   );
 }
@@ -910,6 +932,8 @@ export function CardDrawer({
         ) : null}
 
         {detail !== null ? <RunsSection runs={detail.runs} lastError={detail.lastError} /> : null}
+
+        {detail !== null ? <ActivitySection activity={detail.activity} /> : null}
 
         {removeNote !== null ? (
           <p data-testid="drawer-remove-note" className="text-[12px] text-text-muted">

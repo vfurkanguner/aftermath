@@ -1,4 +1,9 @@
 import {
+  AGENT_RUN_DEPTH_COPY,
+  AGENT_RUN_DEPTH_MAX,
+  AGENT_RUN_DEPTH_MIN,
+  type BoardSettings as BoardSettingsData,
+  LET_AGENTS_MANAGE_CARDS_COPY,
   MAX_RUNNING_MAX,
   MAX_RUNNING_MIN,
   type OrphanWorktree,
@@ -68,6 +73,7 @@ export function BoardSettings({ projectId, maxRunning }: { projectId: string; ma
       </button>
     </div>
     <TestSettingsButton projectId={projectId} />
+    <AgentSettingsButton />
     </>
   );
 }
@@ -227,6 +233,131 @@ function TestSettingsButton({ projectId }: { projectId: string }) {
               {TEST_COPY.save}
             </Button>
           </div>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+const AGENT_COPY = {
+  open: "Agents",
+  title: "Agents on the board",
+  intro:
+    "Card runs and chats get board tools: an agent can make cards and move or edit its own card and the cards it made. Its moves into In progress or Test (e2e) start runs after the usual undo window.",
+  manageHint: "Off: no agent gets the board tools.",
+  depthHint: "Runs started by agents, one after another, before the owner must continue.",
+  loadFailed: "Could not load the agent settings.",
+  fewer: "Shallower chains",
+  more: "Deeper chains",
+} as const;
+
+/** "Agents": "Let agents manage cards" and "Agent-started run depth" (across every project; saved at once). */
+function AgentSettingsButton() {
+  const [open, setOpen] = useState(false);
+  const [settings, setSettings] = useState<BoardSettingsData | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
+    void call((c) => c.GetBoardSettings({})).then((r) => {
+      if (!live) return;
+      if (!r.ok) {
+        setError(AGENT_COPY.loadFailed);
+        return;
+      }
+      setError(null);
+      setSettings(r.value);
+    });
+    return () => {
+      live = false;
+    };
+  }, [open]);
+
+  const save = async (patch: { agentsManageCards?: boolean; agentRunDepth?: number }): Promise<void> => {
+    setBusy(true);
+    const r = await call((c) => c.SetBoardSettings(patch));
+    setBusy(false);
+    if (!r.ok) {
+      setError(actionErrorCopy(r.error));
+      return;
+    }
+    setError(null);
+    setSettings(r.value);
+  };
+  const depth = settings?.agentRunDepth ?? null;
+
+  return (
+    <>
+      <button
+        type="button"
+        data-testid="board-agent-settings-open"
+        onClick={() => setOpen(true)}
+        className="h-6 rounded px-1 text-[12px] text-text-muted hover:text-text focus-visible:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+      >
+        {AGENT_COPY.open}
+      </button>
+      <Dialog open={open} onOpenChange={(next) => (next ? undefined : setOpen(false))}>
+        <DialogContent data-testid="board-agent-settings" className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{AGENT_COPY.title}</DialogTitle>
+            <DialogDescription>{AGENT_COPY.intro}</DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-3">
+            <label className="flex items-start gap-2">
+              <input
+                type="checkbox"
+                data-testid="agent-settings-manage"
+                className="mt-0.5 size-4 accent-primary"
+                checked={settings?.agentsManageCards ?? false}
+                disabled={settings === null || busy}
+                onChange={(e) => void save({ agentsManageCards: e.target.checked })}
+              />
+              <span className="flex flex-col gap-0.5">
+                <span className="text-[12px] text-text">{LET_AGENTS_MANAGE_CARDS_COPY}</span>
+                <span className="text-[11px] text-text-muted">{AGENT_COPY.manageHint}</span>
+              </span>
+            </label>
+            <div className="flex flex-col gap-1">
+              <div role="group" aria-label={AGENT_RUN_DEPTH_COPY} className="flex items-center gap-1">
+                <span className="flex-1 text-[12px] text-text">{AGENT_RUN_DEPTH_COPY}</span>
+                <button
+                  type="button"
+                  data-testid="agent-settings-depth-dec"
+                  aria-label={AGENT_COPY.fewer}
+                  disabled={depth === null || busy || depth <= AGENT_RUN_DEPTH_MIN}
+                  onClick={() => depth !== null && void save({ agentRunDepth: depth - 1 })}
+                  className={STEP_CLASS}
+                >
+                  <Minus className="size-3.5" aria-hidden="true" />
+                </button>
+                <span
+                  data-testid="agent-settings-depth"
+                  aria-live="polite"
+                  className="min-w-4 text-center text-[12px] text-text tabular-nums"
+                >
+                  {depth ?? ""}
+                </span>
+                <button
+                  type="button"
+                  data-testid="agent-settings-depth-inc"
+                  aria-label={AGENT_COPY.more}
+                  disabled={depth === null || busy || depth >= AGENT_RUN_DEPTH_MAX}
+                  onClick={() => depth !== null && void save({ agentRunDepth: depth + 1 })}
+                  className={STEP_CLASS}
+                >
+                  <Plus className="size-3.5" aria-hidden="true" />
+                </button>
+              </div>
+              <span className="text-[11px] text-text-muted">{AGENT_COPY.depthHint}</span>
+            </div>
+          </div>
+          {error === null ? null : (
+            <p role="alert" className="text-[12px] text-danger">
+              {error}
+            </p>
+          )}
         </DialogContent>
       </Dialog>
     </>

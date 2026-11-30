@@ -1,4 +1,4 @@
-import type { BoardCard as BoardCardData, BoardColumn } from "@aftermath/contracts";
+import { type BoardCard as BoardCardData, type BoardColumn, createdByCopy } from "@aftermath/contracts";
 import { useSortable } from "@dnd-kit/react/sortable";
 import { type KeyboardEvent, type MouseEvent, memo, useCallback, useEffect, useRef, useState } from "react";
 import { countCardRender, useBoardCard, useCardIndex } from "@/data/board";
@@ -82,6 +82,11 @@ export function CardFace({ card }: { card: BoardCardData }) {
       {card.branch !== null ? (
         <div data-testid="card-branch" className="mt-1 truncate font-mono text-[11px] text-text-muted">
           {card.branch}
+        </div>
+      ) : null}
+      {card.createdBy !== null ? (
+        <div data-testid="card-created-by" className="mt-1 text-[11px] text-text-muted">
+          {createdByCopy(card.createdBy)}
         </div>
       ) : null}
       <CardBadges
