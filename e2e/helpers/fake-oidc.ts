@@ -1,0 +1,142 @@
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import Provider from "oidc-provider";
+
+/*
+ * The fake Google (phase 14, Task 2): an `oidc-provider` issuer on loopback that every sign-in
+ * test points the app at (`AFTERMATH_TEST_OIDC_DISCOVERY`). No real Google account is ever used.
+ *
+ * - One client, registered as a Desktop-app ("native") client the way Google's Desktop clients
+ *   are: its redirect `http://localhost/api/auth/oauth2/callback/google` matches on any port
+ *   (RFC 8252 loopback), so every instance's server port works.
+ * - Three accounts with fixed `sub`, `name`, `email` and `email_verified`.
+ * - The login step waits on its own page until the test calls `setNextLogin`; the page reloads
+ *   itself, so a ceremony a test left open finishes as soon as a login is set (or never, when the
+ *   test closes the page). Each login is used once. Consent is granted without a page.
+ * - Every ID token the token endpoint issues is kept (`lastIdTokens`), for the secret scans.
+ */
+
+export type FakeAccountName = "owner" | "ayse" | "stranger";
+export type FakeAccount = { sub: string; name: string; email: string; email_verified: boolean };
+
+export const FAKE_ACCOUNTS: Record<FakeAccountName, FakeAccount> = {
+  owner: { sub: "e2e-sub-owner-0001", name: "Deniz Owner", email: "owner@e2e.aftermath.test", email_verified: true },
+  ayse: { sub: "e2e-sub-ayse-0002", name: "Ayşe Yılmaz", email: "ayse@e2e.aftermath.test", email_verified: true },
+  stranger: { sub: "e2e-sub-stranger-0003", name: "Sam Stranger", email: "stranger@e2e.aftermath.test", email_verified: true },
+};
+
+/** The client the tests save in Settings → Sign-in (made up; it exists only in this issuer). */
+export const FAKE_CLIENT = {
+  clientId: "e2e-fake-google-client.apps.googleusercontent.com",
+  clientSecret: "GOCSPX-e2e-fake-issuer-client-secret-0000",
+} as const;
+
+const REDIRECT_URI = "http://localhost/api/auth/oauth2/callback/google";
+const DISCOVERY_PATH = "/.well-known/openid-configuration";
+const INTERACTION_PREFIX = "/interaction/";
+/** How often the waiting login page reloads itself. */
+const WAIT_RELOAD_MS = 250;
+const SCOPES = "openid email profile";
+const HTTP_OK = 200;
+const HTTP_SERVER_ERROR = 500;
+const LOOPBACK = "127.0.0.1";
+
+export type FakeIssuer = {
+  /** `http://127.0.0.1:<port>/.well-known/openid-configuration`. */
+  discoveryUrl: string;
+  /** The account the next login step signs in as (used once). */
+  setNextLogin(account: FakeAccountName): void;
+  /** Every ID token issued so far, oldest first. */
+  lastIdTokens(): string[];
+  close(): Promise<void>;
+};
+
+const waitingPage = (): string =>
+  `<!doctype html><meta charset="utf-8"><title>Fake Google</title>` +
+  `<meta http-equiv="refresh" content="${WAIT_RELOAD_MS / 1000}">` +
+  `<p data-testid="fake-google-waiting">Choose an account</p>`;
+
+export async function startFakeIssuer(): Promise<FakeIssuer> {
+  const server = createServer();
+  await new Promise<void>((resolve) => server.listen(0, LOOPBACK, resolve));
+  const { port } = server.address() as AddressInfo;
+  const issuer = `http://${LOOPBACK}:${port}`;
+  let nextLogin: FakeAccountName | null = null;
+  const idTokens: string[] = [];
+  const bySub = new Map(Object.values(FAKE_ACCOUNTS).map((a) => [a.sub, a]));
+
+  const provider = new Provider(issuer, {
+    clients: [
+      {
+        client_id: FAKE_CLIENT.clientId,
+        client_secret: FAKE_CLIENT.clientSecret,
+        application_type: "native",
+        redirect_uris: [REDIRECT_URI],
+        grant_types: ["authorization_code"],
+        response_types: ["code"],
+        token_endpoint_auth_method: "client_secret_post",
+      },
+    ],
+    claims: { openid: ["sub"], email: ["email", "email_verified"], profile: ["name"] },
+    // The ID token carries the profile claims too (as Google's does).
+    conformIdTokenClaims: false,
+    features: { devInteractions: { enabled: false } },
+    interactions: { url: (_ctx, interaction) => `${INTERACTION_PREFIX}${interaction.uid}` },
+    findAccount: (_ctx, sub) => {
+      const account = bySub.get(sub);
+      if (account === undefined) return undefined;
+      return { accountId: sub, claims: () => ({ ...account }) };
+    },
+    // Consent is implied: the grant is made on the spot.
+    loadExistingGrant: async (ctx) => {
+      const accountId = ctx.oidc.session?.accountId;
+      const clientId = ctx.oidc.client?.clientId;
+      if (accountId === undefined || clientId === undefined) return undefined;
+      const grant = new ctx.oidc.provider.Grant({ accountId, clientId });
+      grant.addOIDCScope(SCOPES);
+      await grant.save();
+      return grant;
+    },
+  });
+  provider.on("grant.success", (ctx: { body?: { id_token?: unknown } }) => {
+    const token = ctx.body?.id_token;
+    if (typeof token === "string") idTokens.push(token);
+  });
+  const callback = provider.callback();
+
+  const interaction = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const details = await provider.interactionDetails(req, res);
+    if (details.prompt.name === "login" && nextLogin !== null) {
+      const accountId = FAKE_ACCOUNTS[nextLogin].sub;
+      nextLogin = null;
+      await provider.interactionFinished(req, res, { login: { accountId } }, { mergeWithLastSubmission: false });
+      return;
+    }
+    res.writeHead(HTTP_OK, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+    res.end(waitingPage());
+  };
+
+  server.on("request", (req: IncomingMessage, res: ServerResponse) => {
+    if ((req.url ?? "").startsWith(INTERACTION_PREFIX)) {
+      interaction(req, res).catch(() => {
+        if (!res.headersSent) res.writeHead(HTTP_SERVER_ERROR);
+        res.end();
+      });
+      return;
+    }
+    callback(req, res);
+  });
+
+  return {
+    discoveryUrl: `${issuer}${DISCOVERY_PATH}`,
+    setNextLogin: (account) => {
+      nextLogin = account;
+    },
+    lastIdTokens: () => [...idTokens],
+    close: () =>
+      new Promise<void>((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  };
+}
