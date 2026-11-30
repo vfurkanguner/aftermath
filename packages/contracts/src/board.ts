@@ -403,7 +403,7 @@ export const BoardRpcs = RpcGroup.make(
   }),
   /**
    * In progress: resumes an interrupted or failed card's agent. Test (e2e): "Run tests again",
-   * the test requested again (no undo window). Elsewhere `CardBusy("not-in-progress")`.
+   * the test requested again behind `START_UNDO_MS` (Undo, like a move into Test). Elsewhere `CardBusy("not-in-progress")`.
    */
   Rpc.make("ResumeCard", {
     payload: { cardId: Schema.String },

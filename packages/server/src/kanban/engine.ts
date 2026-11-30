@@ -1176,16 +1176,19 @@ export const kanbanEngineLayer = Layer.effect(
               return yield* Effect.fail(new CardBusy({ reason: "not-interrupted" }));
             }
             if (card.column === "test") {
-              // "Run tests again" (an interrupted or errored Test card): the test is requested
-              // again, no window (the owner pressed a button). It waits like any test intent.
-              const test = yield* insertLive(card, "test", "queued", {
+              // "Run tests again" (an interrupted or errored Test card), ruling K-R4: the test is
+              // requested again behind the same undo window as a move into Test. The card stays
+              // where it is (no `fromColumn`), so Undo only cancels the run and puts back the
+              // attention it cleared.
+              const test = yield* insertLive(card, "test", "window", {
                 reserved: false,
                 fromColumn: null,
                 fromRank: null,
-                startsAtMs: null,
+                startsAtMs: Date.now() + START_UNDO_MS,
               });
-              yield* logRun(test.id, "queued");
-              return { runId: test.id, queued: true, undoMs: 0 };
+              yield* forkUndo(test);
+              yield* logRun(test.id, "pending");
+              return { runId: test.id, queued: false, undoMs: START_UNDO_MS };
             }
             // No undo window: the owner pressed a button. Admitted at once when a slot is free
             // and no queued run that could start is ahead of it.
