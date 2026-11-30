@@ -722,10 +722,30 @@ test("device-tab-android", async () => {
   // The Android row, and its Home closes the drawer again.
   const names = await P().getByTestId("device-button").evaluateAll((els) => els.map((e) => e.getAttribute("data-name")));
   expect(names.sort()).toEqual(["back", "home", "overview", "power"]);
+  // Settled drawer, then Home. Whether Home moved the picture is judged softly so that Back is
+  // tried as well, and the evidence says which button reached the emulator.
+  await sleep(2_000);
+  drawer = await canvasFacts();
   await P().locator('[data-testid="device-button"][data-name="home"]').click();
   let back: CanvasFacts | null = null;
-  await expect.poll(async () => changeShare(drawer!, (back = await canvasFacts())), { timeout: 30_000, intervals: [500] }).toBeGreaterThan(MIN_CHANGE);
+  const moved = async (from: CanvasFacts, ms: number): Promise<boolean> => {
+    const by = Date.now() + ms;
+    for (;;) {
+      back = await canvasFacts();
+      if (changeShare(from, back) > MIN_CHANGE) return true;
+      if (Date.now() > by) return false;
+      await sleep(500);
+    }
+  };
+  const homeWorked = await moved(drawer!, 20_000);
   const homePng = await canvasPng("device-tab-android--home");
+  let backWorked: boolean | null = null;
+  if (!homeWorked) {
+    await P().locator('[data-testid="device-button"][data-name="back"]').click();
+    backWorked = await moved(drawer!, 20_000);
+    await canvasPng("device-tab-android--back");
+  }
+  expect.soft(homeWorked, `Home closes the drawer (Back worked: ${backWorked})`).toBe(true);
   evidence("device-tab-android", {
     emulatorsAfterCancel,
     canvas: { width: launcher!.width, height: launcher!.height },
@@ -733,6 +753,8 @@ test("device-tab-android", async () => {
     drawerChange: changeShare(launcher!, drawer!),
     homeChange: changeShare(drawer!, back!),
     names,
+    homeWorked,
+    backWorked,
     frames: await framesDrawn(),
     pngs: [launcherPng, drawerPng, homePng],
   });
