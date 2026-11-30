@@ -525,7 +525,19 @@ test(RUNS_TEST, { tag: PERF_TAG }, async () => {
   expect(base.suitePids, "no suite process is recorded between runs").toBe(0);
 
   const durations: number[] = [];
-  for (let i = 0; i < MEASURED_RUNS; i++) durations.push(await oneRun(e, cards[i % cards.length]!));
+  // Final review A-M3: the renderer's listener and node growth is also read halfway. The same
+  // growth at half the runs as at all of them is a fixed cost (round 2 added one
+  // IntersectionObserver per board column and the stepped column mount), not per-run growth.
+  let half: { listenersGrowth: number; nodesGrowth: number } | null = null;
+  for (let i = 0; i < MEASURED_RUNS; i++) {
+    durations.push(await oneRun(e, cards[i % cards.length]!));
+    if (i + 1 === MEASURED_RUNS / 2) {
+      await waitIdlePreload(e.page);
+      await sleep(SETTLE_QUIET_MS);
+      const mid = await snapshot(e, pid);
+      half = { listenersGrowth: mid.listeners - base.listeners, nodesGrowth: mid.nodes - base.nodes };
+    }
+  }
   await screenshot(e.page, RUNS_TEST, "after-runs");
 
   // Everything the runs started is gone: poll until the server's handles and children are back.
@@ -567,6 +579,11 @@ test(RUNS_TEST, { tag: PERF_TAG }, async () => {
     heapGrowthBytes: after.heapUsed - base.heapUsed,
     serverHeapGrowthBytes: after.serverHeapUsed - base.serverHeapUsed,
   };
-  perfEvidence(RUNS_TEST, [{ durations }, { base, after }, { kind: "host", before: hostBefore, after: hostConditions() }], metrics, conditions);
+  perfEvidence(
+    RUNS_TEST,
+    [{ durations }, { base, after }, { kind: "half-way", runs: MEASURED_RUNS / 2, ...half }, { kind: "host", before: hostBefore, after: hostConditions() }],
+    metrics,
+    conditions,
+  );
   assertBudgets(RUNS_TEST, metrics);
 });
