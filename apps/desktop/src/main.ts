@@ -9,6 +9,7 @@ import { installAppMenu } from "./menu.js";
 import { resolveProfile } from "./profile.js";
 import { announceWindowState, installNotifier } from "./notify.js";
 import { e2eHidden, openWindow, showError, STOPPED_TITLE, watchWindowState } from "./window.js";
+import { initKeychain, installSecretsIpc, launchSecrets } from "./keychain.js";
 
 // E2E hidden mode: no native alert, dialog or OS hand-off may reach the screen, even on a failure
 // path. Already installed by the first import; kept as the explicit, idempotent statement of it.
@@ -18,6 +19,8 @@ if (e2eHidden()) installE2eGuards();
 // lock, session data and crash dumps) moves inside it before anything else runs: no Electron
 // default may create `~/Library/Application Support/Aftermath` behind it. Must precede the lock.
 const profile = resolveProfile();
+// Remote access: the Keychain ciphertexts live in the data dir (`keychain/`).
+initKeychain(profile.dataDir);
 
 declare const __AFTERMATH_VERSION__: string;
 const APP_VERSION = __AFTERMATH_VERSION__;
@@ -82,6 +85,7 @@ if (!app.requestSingleInstanceLock()) {
     }
     void openWindow(server.endpoint).then((opened) => {
       window = opened;
+      installSecretsIpc(opened, (m) => server?.post(m));
       watchWindowState(opened, sendWindowState);
       sendWindowState();
     });
@@ -95,7 +99,7 @@ if (!app.requestSingleInstanceLock()) {
     try {
       // The server learns the window state after every (re)ready, never before: its first
       // parentPort message must stay the config. A respawn starts blind, so it is told again.
-      server = await superviseServer(APP_VERSION, profile, onServerStopped, {
+      server = await superviseServer(APP_VERSION, { ...profile, secrets: launchSecrets }, onServerStopped, {
         onShellMessage: notifier.handle,
         onReady: () => queueMicrotask(sendWindowState),
       });
@@ -103,6 +107,7 @@ if (!app.requestSingleInstanceLock()) {
         `[desktop] server ready on port ${server.endpoint.port} (version ${APP_VERSION})`,
       );
       window = await openWindow(server.endpoint);
+      installSecretsIpc(window, (m) => server?.post(m));
       watchWindowState(window, sendWindowState);
       sendWindowState();
       if (stoppedWith !== undefined) await showError(window, STOPPED_TITLE, stoppedWith);

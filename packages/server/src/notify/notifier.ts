@@ -480,6 +480,10 @@ export const notifierLayer = (params: NotifierParams) =>
                 };
                 return PubSub.publish(shellHub, event).pipe(Effect.andThen(syncPruner()));
               }
+              // Remote access's Google client messages are for the sign-in holder, not the notifier.
+              case "google-client":
+              case "google-client-cleared":
+                return Effect.void;
             }
           }),
         );

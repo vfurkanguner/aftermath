@@ -15,6 +15,7 @@ import {
   DEV_DATA_DIR_NAME,
   DIAGNOSTICS_ENV,
   ELECTRON_PROFILE_DIR,
+  KEYCHAIN_DIR,
   PROFILE_MARKER,
   PROFILES,
   type Profile,
@@ -42,9 +43,10 @@ export const MARKER_MODE = 0o600;
 export const DATA_DIR_MODE = 0o700;
 /**
  * Entries that do not make a data dir "non-empty": the desktop's Electron profile (contracts'
- * `ELECTRON_PROFILE_DIR`, created by Electron before the server boots) and Finder's metadata.
+ * `ELECTRON_PROFILE_DIR`, created by Electron before the server boots), Finder's metadata and the
+ * desktop's Keychain ciphertexts (`KEYCHAIN_DIR`, made before the server's first boot).
  */
-const NOT_DATA_ENTRIES: ReadonlySet<string> = new Set([ELECTRON_PROFILE_DIR, ".DS_Store"]);
+const NOT_DATA_ENTRIES: ReadonlySet<string> = new Set([ELECTRON_PROFILE_DIR, ".DS_Store", KEYCHAIN_DIR]);
 const ERRNO_NOT_FOUND = "ENOENT";
 const ERRNO_EXISTS = "EEXIST";
 

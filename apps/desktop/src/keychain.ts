@@ -1,0 +1,237 @@
+import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import {
+  DATA_KEY_BYTES,
+  GOOGLE_CLIENT_FIELD_MAX,
+  GoogleClient,
+  KEYCHAIN_DIR,
+  type SERVER_CONFIG,
+  type SHELL_TO_SERVER,
+} from "@aftermath/contracts";
+import { Schema } from "effect";
+import { app, type BrowserWindow, type IpcMainInvokeEvent, safeStorage } from "electron";
+import { GOOGLE_CLIENT_CONFIGURED_CHANNEL, SET_GOOGLE_CLIENT_CHANNEL } from "./ipc.js";
+import { e2eHidden, isAppPage } from "./window.js";
+
+/*
+ * Secrets at rest (remote-access spec): the main holds the 32-byte data key the server seals with
+ * and the owner's Google OAuth client. Both live only as Keychain-encrypted ciphertext under
+ * `<dataDir>/keychain/` (Electron `safeStorage`: the key that opens them sits in the login
+ * Keychain); the plain values exist in this process's memory and in the server's config message,
+ * never on disk or in a log line.
+ *
+ * Tests never reach the real Keychain. `AFTERMATH_TEST_KEYCHAIN=<dir>` (unpackaged builds only)
+ * swaps `safeStorage` for a file-backed stand-in whose key file lives in that dir; a hidden E2E
+ * launch that names no dir gets one beside its data dir, so no test run of any phase touches the
+ * owner's Keychain. The packaged probe gets its stand-in from the harness's `hide-window.cjs`.
+ */
+
+const STAND_IN_ENV = "AFTERMATH_TEST_KEYCHAIN";
+/** A hidden E2E launch without `AFTERMATH_TEST_KEYCHAIN`: the stand-in's dir inside the data dir. */
+const HIDDEN_STAND_IN_DIR = "keychain-test-stand-in";
+export const DATA_KEY_FILE = "data-key.bin";
+export const GOOGLE_CLIENT_FILE = "google-client.bin";
+/** The stand-in's own AES key, in the stand-in dir (never in the data dir it protects). */
+const STAND_IN_KEY_FILE = "stand-in.key";
+const STAND_IN_CIPHER = "aes-256-gcm";
+const STAND_IN_KEY_BYTES = 32;
+const STAND_IN_IV_BYTES = 12;
+const STAND_IN_TAG_BYTES = 16;
+/** A data key that no longer opens is kept beside the new one under this suffix, never deleted. */
+const UNREADABLE_SUFFIX = ".unreadable-";
+const DIR_MODE = 0o700;
+const FILE_MODE = 0o600;
+const TMP_SUFFIX = ".tmp";
+const DATA_KEY_ENCODING = "base64";
+
+interface Cipher {
+  readonly encrypt: (plain: string) => Buffer;
+  readonly decrypt: (sealed: Buffer) => string;
+}
+
+/** Electron's `safeStorage`, looked up at call time. */
+const keychainCipher: Cipher = {
+  encrypt: (plain) => {
+    if (!safeStorage.isEncryptionAvailable()) throw new Error("keychain: encryption is not available");
+    return safeStorage.encryptString(plain);
+  },
+  decrypt: (sealed) => safeStorage.decryptString(sealed),
+};
+
+const writePrivate = (file: string, bytes: Buffer): void => {
+  const tmp = `${file}${TMP_SUFFIX}`;
+  writeFileSync(tmp, bytes, { mode: FILE_MODE });
+  renameSync(tmp, file);
+};
+
+const ensureDir = (dir: string): void => {
+  mkdirSync(dir, { recursive: true, mode: DIR_MODE });
+  try {
+    chmodSync(dir, DIR_MODE);
+  } catch {
+    // Best effort: a folder the owner cannot chmod still works.
+  }
+};
+
+/** The test stand-in: AES-256-GCM under a key file in `dir`, made once. Layout: iv | tag | ciphertext. */
+const standInCipher = (dir: string): Cipher => {
+  const keyOf = (): Buffer => {
+    ensureDir(dir);
+    const file = path.join(dir, STAND_IN_KEY_FILE);
+    if (!existsSync(file)) writePrivate(file, randomBytes(STAND_IN_KEY_BYTES));
+    const key = readFileSync(file);
+    if (key.length !== STAND_IN_KEY_BYTES) throw new Error("keychain stand-in: bad key file");
+    return key;
+  };
+  return {
+    encrypt: (plain) => {
+      const iv = randomBytes(STAND_IN_IV_BYTES);
+      const cipher = createCipheriv(STAND_IN_CIPHER, keyOf(), iv);
+      const ct = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
+      return Buffer.concat([iv, cipher.getAuthTag(), ct]);
+    },
+    decrypt: (sealed) => {
+      const iv = sealed.subarray(0, STAND_IN_IV_BYTES);
+      const tag = sealed.subarray(STAND_IN_IV_BYTES, STAND_IN_IV_BYTES + STAND_IN_TAG_BYTES);
+      const ct = sealed.subarray(STAND_IN_IV_BYTES + STAND_IN_TAG_BYTES);
+      const decipher = createDecipheriv(STAND_IN_CIPHER, keyOf(), iv);
+      decipher.setAuthTag(tag);
+      return Buffer.concat([decipher.update(ct), decipher.final()]).toString("utf8");
+    },
+  };
+};
+
+/** Which cipher this launch uses: the stand-in for any unpackaged test launch, else the Keychain. */
+const cipherFor = (dataDir: string): Cipher => {
+  if (app.isPackaged) return keychainCipher;
+  const named = process.env[STAND_IN_ENV];
+  if (named !== undefined && named !== "") return standInCipher(path.resolve(named));
+  if (e2eHidden()) return standInCipher(path.join(dataDir, HIDDEN_STAND_IN_DIR));
+  return keychainCipher;
+};
+
+let state: { readonly dir: string; readonly cipher: Cipher; dataKey?: Buffer } | undefined;
+
+const current = () => {
+  if (state === undefined) throw new Error("keychain: initKeychain was not called");
+  return state;
+};
+
+/** Binds the module to the launch's data dir. Call once, before the server starts. */
+export const initKeychain = (dataDir: string): void => {
+  state = { dir: path.join(dataDir, KEYCHAIN_DIR), cipher: cipherFor(dataDir) };
+};
+
+const makeDataKey = (s: ReturnType<typeof current>, file: string): Buffer => {
+  const key = randomBytes(DATA_KEY_BYTES);
+  writePrivate(file, s.cipher.encrypt(key.toString(DATA_KEY_ENCODING)));
+  return key;
+};
+
+/**
+ * The data key: made once (random, `DATA_KEY_BYTES`), Keychain-encrypted at
+ * `<dataDir>/keychain/data-key.bin`, then read back on every launch. A file that no longer opens
+ * (another build's Keychain entry, a reset Keychain) is moved aside, never deleted, and a new key
+ * is made: what the old one sealed reads as signed out.
+ */
+export const dataKey = (): Buffer => {
+  const s = current();
+  if (s.dataKey !== undefined) return s.dataKey;
+  ensureDir(s.dir);
+  const file = path.join(s.dir, DATA_KEY_FILE);
+  let key: Buffer | undefined;
+  if (existsSync(file)) {
+    try {
+      const opened = Buffer.from(s.cipher.decrypt(readFileSync(file)), DATA_KEY_ENCODING);
+      if (opened.length === DATA_KEY_BYTES) key = opened;
+    } catch {
+      // Handled below: the file does not open with this Keychain.
+    }
+    if (key === undefined) {
+      console.error("[desktop] keychain: the data key does not open; keeping it aside and making a new one");
+      renameSync(file, `${file}${UNREADABLE_SUFFIX}${Date.now()}`);
+    }
+  }
+  s.dataKey = key ?? makeDataKey(s, file);
+  return s.dataKey;
+};
+
+const isGoogleClient = Schema.is(GoogleClient);
+
+/** The saved Google OAuth client, or `null` (none saved, or the file no longer opens). */
+export const readGoogleClient = (): GoogleClient | null => {
+  const s = current();
+  const file = path.join(s.dir, GOOGLE_CLIENT_FILE);
+  if (!existsSync(file)) return null;
+  try {
+    const parsed: unknown = JSON.parse(s.cipher.decrypt(readFileSync(file)));
+    if (isGoogleClient(parsed)) return { clientId: parsed.clientId, clientSecret: parsed.clientSecret };
+  } catch {
+    // Reported below without the content.
+  }
+  console.error("[desktop] keychain: the Google client does not open");
+  return null;
+};
+
+/** Saves (encrypted) or, with `null`, removes the Google OAuth client. */
+export const writeGoogleClient = (v: GoogleClient | null): void => {
+  const s = current();
+  ensureDir(s.dir);
+  const file = path.join(s.dir, GOOGLE_CLIENT_FILE);
+  if (v === null) {
+    rmSync(file, { force: true });
+    return;
+  }
+  writePrivate(file, s.cipher.encrypt(JSON.stringify({ clientId: v.clientId, clientSecret: v.clientSecret })));
+};
+
+/** What every server child is told at start: the data key and, when saved, the Google client. */
+export const launchSecrets = (): Pick<SERVER_CONFIG, "dataKey" | "googleClient"> => {
+  const googleClient = readGoogleClient();
+  return {
+    dataKey: dataKey().toString(DATA_KEY_ENCODING),
+    ...(googleClient === null ? {} : { googleClient }),
+  };
+};
+
+/** A saved field: trimmed, non-empty, at most `GOOGLE_CLIENT_FIELD_MAX` characters. */
+const field = (raw: unknown): string | null => {
+  if (typeof raw !== "string") return null;
+  const value = raw.trim();
+  return value.length > 0 && value.length <= GOOGLE_CLIENT_FIELD_MAX ? value : null;
+};
+
+/** The renderer's Settings → Sign-in input, or `undefined` when malformed. `null` clears. */
+const decodeInput = (raw: unknown): GoogleClient | null | undefined => {
+  if (raw === null) return null;
+  if (typeof raw !== "object") return undefined;
+  const { clientId, clientSecret } = raw as Record<string, unknown>;
+  const id = field(clientId);
+  const secret = field(clientSecret);
+  return id === null || secret === null ? undefined : { clientId: id, clientSecret: secret };
+};
+
+/** Only the window's own main frame, showing the app's page, may reach the Keychain handlers. */
+const fromAppPage = (event: IpcMainInvokeEvent): boolean => {
+  const frame = event.senderFrame;
+  return frame !== null && frame.parent === null && isAppPage(frame.url);
+};
+
+/**
+ * Settings → Sign-in over IPC for `win`: save or clear the Google client (Keychain first, then the
+ * server through `post`), and say whether one is saved. Errors never carry the input.
+ */
+export const installSecretsIpc = (win: BrowserWindow, post: (m: SHELL_TO_SERVER) => void): void => {
+  win.webContents.ipc.handle(SET_GOOGLE_CLIENT_CHANNEL, (event, raw: unknown): void => {
+    if (!fromAppPage(event)) throw new Error("refused");
+    const next = decodeInput(raw);
+    if (next === undefined) throw new Error("invalid Google client");
+    writeGoogleClient(next);
+    post(next === null ? { type: "google-client-cleared" } : { type: "google-client", ...next });
+  });
+  win.webContents.ipc.handle(GOOGLE_CLIENT_CONFIGURED_CHANNEL, (event): boolean => {
+    if (!fromAppPage(event)) return false;
+    return readGoogleClient() !== null;
+  });
+};

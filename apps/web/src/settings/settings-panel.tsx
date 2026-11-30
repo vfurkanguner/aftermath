@@ -4,6 +4,7 @@ import { useAccounts, useAppSettings } from "@/data/accounts";
 import { AccountsSection } from "./accounts-section";
 import { NotificationsSection } from "./notifications-section";
 import { SandboxSection } from "./sandbox-section";
+import { SignInSection } from "./sign-in-section";
 
 /**
  * The Settings dock panel (a singleton, ⌘,): notifications, the Bash sandbox's extra folders and
@@ -32,6 +33,7 @@ export function SettingsPanel(_props: IDockviewPanelProps<DockPanelParams>) {
           </>
         )}
         <AccountsSection accounts={accounts} />
+        <SignInSection />
       </div>
     </div>
   );

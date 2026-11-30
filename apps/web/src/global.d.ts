@@ -3,7 +3,13 @@ declare global {
   interface Window {
     aftermath?: { serverUrl: string; token: string };
     /** Native shell helpers; a separate global so `aftermath` keeps its two keys. */
-    aftermathShell?: { pickFolder: () => Promise<string | null> };
+    aftermathShell?: {
+      pickFolder: () => Promise<string | null>;
+      /** Settings → Sign-in: saves (Keychain) or, with `null`, clears the Google OAuth client. */
+      setGoogleClient: (v: { clientId: string; clientSecret: string } | null) => Promise<void>;
+      /** Whether a Google OAuth client is saved; the client itself never comes back. */
+      googleClientConfigured: () => Promise<boolean>;
+    };
   }
 }
 export {};

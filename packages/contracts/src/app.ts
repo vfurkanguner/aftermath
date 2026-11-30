@@ -97,6 +97,16 @@ export const canonicalDir = (
   }
 };
 
+/** In a data dir: the desktop's Keychain ciphertexts (the data key, the Google client); never data the server reads. */
+export const KEYCHAIN_DIR = "keychain";
+/** The data key's length: an AES-256 key. */
+export const DATA_KEY_BYTES = 32;
+/** The owner's Google OAuth client (a Desktop-type client: id and secret). */
+export const GoogleClient = Schema.Struct({ clientId: Schema.String, clientSecret: Schema.String });
+/** The longest client id or secret Settings → Sign-in accepts (Google's are far shorter). */
+export const GOOGLE_CLIENT_FIELD_MAX = 512;
+export type GoogleClient = typeof GoogleClient.Type;
+
 /**
  * First message the desktop main sends a utilityProcess server over `parentPort`.
  * The token never travels through env or argv; `port`, when set, is bound instead
@@ -109,6 +119,10 @@ export const SERVER_CONFIG = Schema.Struct({
   port: Schema.optionalKey(Schema.Int),
   dataDir: Schema.optionalKey(Schema.String),
   profile: Schema.optionalKey(Schema.Literals(PROFILES)),
+  /** Remote access: the Keychain-held data key (`DATA_KEY_BYTES` bytes, base64) that seals secrets at rest. */
+  dataKey: Schema.optionalKey(Schema.String),
+  /** Remote access: the owner's Google OAuth client, from the Keychain; the server keeps it in memory only. */
+  googleClient: Schema.optionalKey(GoogleClient),
 });
 export type SERVER_CONFIG = typeof SERVER_CONFIG.Type;
 
@@ -138,5 +152,13 @@ export const SHELL_TO_SERVER = Schema.Union([
   Schema.Struct({ type: Schema.Literal("notification-click"), notificationId: NotificationId }),
   /** The notification is gone (dismissed, closed, evicted or refused by the OS): its click target is released. */
   Schema.Struct({ type: Schema.Literal("notification-closed"), notificationId: NotificationId }),
+  /** The owner saved a Google OAuth client in Settings → Sign-in (held in memory only). */
+  Schema.Struct({
+    type: Schema.Literal("google-client"),
+    clientId: Schema.String,
+    clientSecret: Schema.String,
+  }),
+  /** The owner cleared it. */
+  Schema.Struct({ type: Schema.Literal("google-client-cleared") }),
 ]);
 export type SHELL_TO_SERVER = typeof SHELL_TO_SERVER.Type;

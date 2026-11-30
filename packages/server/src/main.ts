@@ -78,7 +78,7 @@ parentPort.once("message", ({ data }) => {
   }
   // `dataDir` and `profile` come from the desktop; a parent that names no profile gets the
   // packaged rules (every test switch inert), see `readConfig`.
-  const { token, port, dataDir, profile } = config.value;
+  const { token, port, dataDir, profile, dataKey, googleClient } = config.value;
   // From here on the port also carries the main's SHELL_TO_SERVER messages (window state,
   // notification clicks and closes) and the notifier's SERVER_TO_SHELL ones.
   const shellPort = makeParentShellPort(bufferedPort(parentPort));
@@ -88,6 +88,9 @@ parentPort.once("message", ({ data }) => {
       ...(port === undefined ? {} : { port }),
       ...(dataDir === undefined ? {} : { dataDir }),
       ...(profile === undefined ? {} : { profile }),
+      // Remote access: the Keychain's data key and Google client (never logged, never on disk).
+      ...(dataKey === undefined ? {} : { dataKey }),
+      ...(googleClient === undefined ? {} : { googleClient }),
     },
     report,
     shellPort,

@@ -1,6 +1,8 @@
-import { SERVER_READY } from "@aftermath/contracts";
-import { Cause, Effect, Logger, Schema } from "effect";
+import { DATA_KEY_BYTES, type GoogleClient, SERVER_READY } from "@aftermath/contracts";
+import { Cause, Effect, Fiber, Logger, Schema } from "effect";
 import { beginGracefulShutdown, openAgentPids } from "./agents/agent-pids.js";
+import { followGoogleClient, type GoogleClientHolder, makeGoogleClientHolder } from "./auth/google-client.js";
+import { makeSealer, type Sealer } from "./auth/sealed.js";
 import { checkDataDir, type Launch, readConfig, ServerStartError } from "./config.js";
 import { resolveGitBinary } from "./git/binary.js";
 import { startServer } from "./http.js";
@@ -20,7 +22,38 @@ export const SHUTDOWN_BOOT_WAIT_MS = 10_000;
 interface Booted {
   readonly result: SERVER_READY;
   readonly close: Effect.Effect<void>;
+  /** Present once booted. */
+  readonly secrets?: BootSecrets;
 }
+
+/**
+ * Remote access: what the desktop main read from the Keychain, beside the `Launch`. Absent for the
+ * standalone server (no Keychain): nothing is sealed and no Google client is known.
+ */
+export interface LaunchSecrets {
+  /** `DATA_KEY_BYTES` bytes, base64. */
+  readonly dataKey?: string;
+  readonly googleClient?: GoogleClient;
+}
+
+/** The boot's secrets, for the sign-in and pairing services: the sealer and the in-memory Google client. */
+export interface BootSecrets {
+  readonly sealer: Sealer | undefined;
+  readonly googleClient: GoogleClientHolder;
+}
+
+const DATA_KEY_INVALID = "data-key-invalid: the Keychain data key is not a valid key";
+
+/** The data key's sealer, or a typed refusal that never carries the key. */
+const sealerOf = (dataKey: string | undefined): Effect.Effect<Sealer | undefined, ServerStartError> => {
+  if (dataKey === undefined) return Effect.succeed(undefined);
+  const bytes = Buffer.from(dataKey, "base64");
+  if (bytes.length !== DATA_KEY_BYTES) return Effect.fail(new ServerStartError({ message: DATA_KEY_INVALID }));
+  return Effect.try({
+    try: () => makeSealer(bytes),
+    catch: () => new ServerStartError({ message: DATA_KEY_INVALID }),
+  });
+};
 
 const failed = (message: string): Booted => ({
   result: { type: "failed", message },
@@ -29,7 +62,7 @@ const failed = (message: string): Booted => ({
 
 export const boot = (
   env: NodeJS.ProcessEnv,
-  launch: Launch,
+  launch: Launch & LaunchSecrets,
   shellPort: ShellPortShape,
 ): Effect.Effect<Booted> =>
   Effect.gen(function* () {
@@ -41,6 +74,10 @@ export const boot = (
       return yield* Effect.fail(new ServerStartError({ message: "no auth token was provided" }));
     }
     const token = launch.token;
+    const secrets: BootSecrets = {
+      sealer: yield* sealerOf(launch.dataKey),
+      googleClient: makeGoogleClientHolder(launch.googleClient ?? null),
+    };
     // Before the SQL layer: a packaged server never opens another build's data.
     yield* checkDataDir(config.dataDir, config.profile);
     // One absolute git for every git child, found off the critical path (a login shell may be
@@ -69,7 +106,14 @@ export const boot = (
       shellPort,
       ...(launch.port === undefined ? {} : { port: launch.port }),
     });
-    return { result: { type: "ready" as const, port }, close };
+    // After the notifier subscribed (inside startServer): the shell port hands its early messages
+    // to its first listener only, and the main sends a Google client only after ready.
+    const following = Effect.runFork(followGoogleClient(secrets.googleClient, shellPort.messages));
+    return {
+      result: { type: "ready" as const, port },
+      close: Effect.andThen(Fiber.interrupt(following), close),
+      secrets,
+    };
   }).pipe(
     // A typed start failure reports its own message (the `data-dir-*:` and `schema-newer:`
     // refusals begin with their code); any other failure or defect becomes a `failed` message.
@@ -94,7 +138,7 @@ export type Report = (message: SERVER_READY) => Promise<void> | void;
  * running, and nothing is closed twice), for at most `SHUTDOWN_BOOT_WAIT_MS`: a hung boot then
  * exits 1. A server told to stop during its boot never reports `ready`.
  */
-export const runEntry = (launch: Launch, report: Report, shellPort: ShellPortShape): void => {
+export const runEntry = (launch: Launch & LaunchSecrets, report: Report, shellPort: ShellPortShape): void => {
   const exitAfterReport = (message: SERVER_READY): void => {
     Promise.resolve()
       .then(() => report(message))

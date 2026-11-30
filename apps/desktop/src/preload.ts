@@ -1,5 +1,11 @@
 import { contextBridge, ipcRenderer } from "electron";
-import { CONFIG_CHANNEL, PICK_FOLDER_CHANNEL, type RendererConfig } from "./ipc.js";
+import {
+  CONFIG_CHANNEL,
+  GOOGLE_CLIENT_CONFIGURED_CHANNEL,
+  PICK_FOLDER_CHANNEL,
+  type RendererConfig,
+  SET_GOOGLE_CLIENT_CHANNEL,
+} from "./ipc.js";
 
 // Asked over IPC, not argv: a renderer's argv is visible to every local account via `ps`.
 const raw: unknown = ipcRenderer.sendSync(CONFIG_CHANNEL);
@@ -24,4 +30,8 @@ if (typeof raw === "object" && raw !== null && (raw as RendererConfig).diagnosti
 // A separate global so `window.aftermath` keeps exactly `serverUrl` and `token`.
 contextBridge.exposeInMainWorld("aftermathShell", {
   pickFolder: (): Promise<string | null> => ipcRenderer.invoke(PICK_FOLDER_CHANNEL),
+  /** Settings → Sign-in: the main keeps the client in the Keychain; the renderer never reads it back. */
+  setGoogleClient: (v: { clientId: string; clientSecret: string } | null): Promise<void> =>
+    ipcRenderer.invoke(SET_GOOGLE_CLIENT_CHANNEL, v),
+  googleClientConfigured: (): Promise<boolean> => ipcRenderer.invoke(GOOGLE_CLIENT_CONFIGURED_CHANNEL),
 });

@@ -64,6 +64,20 @@ let appSuspensionBlocked = false;
 const rendererUrl = (): string | undefined =>
   app.isPackaged ? undefined : process.env.AFTERMATH_RENDERER_URL || undefined;
 
+/**
+ * Whether `url` is the app's own page (the dev renderer's origin, or the built index): the same
+ * rule as the window's navigation guard, for IPC handlers installed outside this module.
+ */
+export const isAppPage = (url: string): boolean => {
+  const devUrl = rendererUrl();
+  if (!devUrl) return url === pathToFileURL(WEB_INDEX).href;
+  try {
+    return new URL(url).origin === new URL(devUrl).origin;
+  } catch {
+    return false;
+  }
+};
+
 /** Opens the window. On `{ error }` the server failed to boot: the error page is shown instead. */
 export const openWindow = async (
   server: ServerEndpoint | { error: string },

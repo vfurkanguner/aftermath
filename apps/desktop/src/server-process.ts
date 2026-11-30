@@ -51,6 +51,11 @@ export const newToken = (): string => randomBytes(TOKEN_BYTES).toString("hex");
 export interface ServerLaunch {
   readonly profile: Profile;
   readonly dataDir: string;
+  /**
+   * Remote access: the Keychain's data key and Google client, read for every child (a respawn
+   * gets the client as it is now). Throwing fails that start.
+   */
+  readonly secrets?: () => Pick<SERVER_CONFIG, "dataKey" | "googleClient">;
 }
 
 /** Resolves the server entry: the monorepo build output next to the desktop app. */
@@ -91,6 +96,8 @@ export const startServerProcess = (
   onShellMessage?: (m: SERVER_TO_SHELL) => void,
 ): Promise<RunningServer> =>
   new Promise((resolve, reject) => {
+    // Before the fork: a Keychain failure rejects with no child left waiting for its config.
+    const secrets = launch.secrets?.() ?? {};
     const child = utilityProcess.fork(serverMainPath(), [], {
       env: childEnv(version),
       stdio: "inherit",
@@ -102,6 +109,7 @@ export const startServerProcess = (
       ...(port === undefined ? {} : { port }),
       dataDir: launch.dataDir,
       profile: launch.profile,
+      ...secrets,
     };
     child.postMessage(config);
     let settled = false;
