@@ -38,9 +38,11 @@ import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 /** The only bare imports the server bundle may keep. */
-export const RUNTIME_EXTERNALS = ["@anthropic-ai/claude-agent-sdk", "node-pty", "file-type", "ws"];
+// `zod` (also the SDK's peer): the agent card tools' input schemas (phase 13) are built with the
+// same zod the SDK's `tool()` converts, so it stays external, one copy for both.
+export const RUNTIME_EXTERNALS = ["@anthropic-ai/claude-agent-sdk", "node-pty", "file-type", "ws", "zod"];
 /** `@anthropic-ai/claude-agent-sdk`'s peer dependencies: declared, never imported by the bundle. */
-export const RUNTIME_PEERS = ["zod", "@anthropic-ai/sdk", "@modelcontextprotocol/sdk"];
+export const RUNTIME_PEERS = ["@anthropic-ai/sdk", "@modelcontextprotocol/sdk"];
 /** The server entry the packaged app loads; every chunk it ships is what this file reaches. */
 export const SERVER_ENTRY = "main.js";
 /** The desktop files the packaged app loads. */
