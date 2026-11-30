@@ -422,6 +422,8 @@ export function auditOfApp(
   sims: SimSet,
   avds: AvdHome,
   foreignPids: ReadonlySet<number>,
+  /** Task 4: the adb serials (`127.0.0.1:<adb port>`) of this run's fixture emulators; every adb call must name one. */
+  adbSerials?: ReadonlySet<string>,
 ): { violations: string[]; counts: Record<string, number>; lines: AuditLine[] } {
   const text = existsSync(file) ? readFileSync(file, "utf8") : "";
   const lines = text.split("\n").filter((l) => l !== "").map((l) => {
@@ -473,6 +475,11 @@ export function auditOfApp(
       case "adb":
         if (!avdNames.has(f[0] ?? "")) bad(l, "adb to a non-fixture AVD");
         if (!/^127\.0\.0\.1:\d+$/.test(f[1] ?? "")) bad(l, "adb to a device that is not a loopback emulator");
+        if (adbSerials !== undefined && !adbSerials.has(f[1] ?? "")) bad(l, "adb to a serial outside the fixture emulators");
+        break;
+      case "adb-env":
+        // The adb server never scans for emulators: it reaches only what it is told to connect to.
+        if (f[0] !== "ADB_EMU=0") bad(l, "an adb server that scans for emulators");
         break;
       case "guard-emulator-stop":
       case "guard-cancel":

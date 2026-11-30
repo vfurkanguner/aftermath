@@ -19,6 +19,8 @@ import { guardProcess, type EmulatorGuard } from "./guard.js";
  */
 
 const LOOPBACK = "127.0.0.1";
+/** `ADB_EMU=0`: the adb server does not scan for local emulators. */
+const ADB_EMU_OFF = "0";
 const SERVER_READY_MS = 10_000;
 const READY_POLL_MS = 100;
 /** A fresh connection's device may be offline or unauthorized for a moment. */
@@ -191,7 +193,8 @@ export class AdbBridge {
       const port = await freePort();
       if (this.stopped) throw new AdbError("adb: the device service is stopping");
       // `ADB_EMU=0`: no emulator scan; only the devices this bridge connects to.
-      const guard = guardProcess([binary, "-P", String(port), "nodaemon", "server"], { ...this.opts.env, ADB_EMU: "0" }, "adb-spawn");
+      audit("adb-env", [`ADB_EMU=${ADB_EMU_OFF}`, String(port)]);
+      const guard = guardProcess([binary, "-P", String(port), "nodaemon", "server"], { ...this.opts.env, ADB_EMU: ADB_EMU_OFF }, "adb-spawn");
       holder.guard = guard;
       const guardPid = guard.child.pid;
       if (guardPid !== undefined) this.opts.onProcess(guardPid);
