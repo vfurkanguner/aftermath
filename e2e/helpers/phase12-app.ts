@@ -71,14 +71,19 @@ export function ownerSimStates(): Record<string, string> {
   return states;
 }
 
-/** The owner's AVD files and their modification times (read only; nothing is created when absent). */
+/**
+ * The owner's AVD definitions (`<name>.ini` and `<name>.avd/config.ini`) and their modification
+ * times (read only). The `.avd` dirs themselves are left out: an emulator the owner (or another
+ * session) runs writes its runtime state into them, so their times change without anything of
+ * ours touching them.
+ */
 export function ownerAvdStamps(): Record<string, number> {
   const dir = join(homedir(), ".android/avd");
   const stamps: Record<string, number> = {};
   if (!existsSync(dir)) return stamps;
   for (const entry of readdirSync(dir)) {
     const path = join(dir, entry);
-    stamps[entry] = statSync(path).mtimeMs;
+    if (entry.endsWith(".ini")) stamps[entry] = statSync(path).mtimeMs;
     const config = join(path, "config.ini");
     if (entry.endsWith(".avd") && existsSync(config)) stamps[`${entry}/config.ini`] = statSync(config).mtimeMs;
   }

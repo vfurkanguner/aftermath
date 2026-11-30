@@ -804,7 +804,9 @@ test.describe("device service", () => {
     for (const udid of changed) {
       expect([...ours, ...guards].filter((r) => r.command.includes(udid)), `an app process acts on owner simulator ${udid}`).toEqual([]);
     }
-    expect(ownerAvdStamps(), "an owner AVD file changed").toEqual(ownerAvdsBefore);
+    expect(ownerAvdStamps(), "an owner AVD definition changed").toEqual(ownerAvdsBefore);
+    // No emulator of the app runs an owner AVD.
+    for (const name of OWNER_AVDS) expect(ours.filter((r) => r.command.includes(`-avd ${name}`)), `an app process runs owner AVD ${name}`).toEqual([]);
     return {
       sims: Object.keys(ownerSimsBefore).length,
       avdFiles: Object.keys(ownerAvdsBefore).length,
