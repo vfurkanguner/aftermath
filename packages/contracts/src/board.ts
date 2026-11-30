@@ -72,6 +72,13 @@ export const AGENT_DONE_REFUSED_COPY = "Only a passing test run or the owner can
  * stays live, the suite decides, and the project's test slot is not freed under it).
  */
 export const TEST_TURN_STAYS_COPY = "Aftermath runs the suite after this turn; finish your reply.";
+/**
+ * Final review I1: the runs one agent turn may start with the board tools (moves and creates into
+ * In progress or Test), so its undo windows stay few enough for the owner to see and undo.
+ */
+export const AGENT_STARTS_PER_TURN_MAX = 3;
+/** Final review I1: an agent start past `AGENT_STARTS_PER_TURN_MAX` in one turn. */
+export const ASK_OWNER_TO_START_MORE_COPY = "Ask the owner to start more cards";
 export const LET_AGENTS_MANAGE_CARDS_COPY = "Let agents manage cards";
 export const AGENT_RUN_DEPTH_COPY = "Agent-started run depth";
 /** "Created by Claude": a card an agent made, with that agent's label. */

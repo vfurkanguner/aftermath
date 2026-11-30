@@ -1,6 +1,8 @@
 import {
   AGENT_BOARD_SERVER_NAME,
   AGENT_DONE_REFUSED_COPY,
+  AGENT_STARTS_PER_TURN_MAX,
+  ASK_OWNER_TO_START_MORE_COPY,
   BOARD_COLUMN_LABELS,
   BOARD_COLUMNS,
   type BoardColumn,
@@ -132,8 +134,34 @@ export const agentToolsLayer = Layer.effectDiscard(
       readonly threadId: string;
       readonly turnId: string;
       readonly seen: Map<string, BoardColumn>;
+      /** Final review I1: runs this turn's moves and creates started (or are starting). */
+      starts: number;
     }
     const saw = (turn: TurnState, card: CardRow) => turn.seen.set(card.id, card.column);
+    const startsRun = (column: BoardColumn) => column === "in_progress" || column === "test";
+
+    /**
+     * Final review I1: at most `AGENT_STARTS_PER_TURN_MAX` starts per turn, so the owner is never
+     * handed more undo windows at once than the toasts show. Reserved before the engine's move (two
+     * parallel calls of one turn cannot both take the last one), given back when no run started.
+     */
+    const startCapped = <E, R>(
+      turn: TurnState,
+      move: Effect.Effect<{ readonly start: unknown } | { readonly refused: string }, E, R>,
+    ) =>
+      Effect.suspend(() => {
+        if (turn.starts >= AGENT_STARTS_PER_TURN_MAX) {
+          return Effect.succeed({ refused: ASK_OWNER_TO_START_MORE_COPY } as const);
+        }
+        turn.starts += 1;
+        return move.pipe(
+          Effect.tap((r) =>
+            Effect.sync(() => {
+              if ("refused" in r || r.start === null) turn.starts -= 1;
+            }),
+          ),
+        );
+      });
 
     /** The target card: `cardId`, else the caller's own; a tool error text when out of reach. */
     const targetOf = (caller: Caller, input: Readonly<Record<string, unknown>>) =>
@@ -216,7 +244,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         const title = stringArg(input, "title");
         if (title === undefined) return refused(TITLE_INVALID);
         const run = yield* CardRuns.byTurn(turn.turnId).pipe(withDb);
-        const runsOn = column === "in_progress" || column === "test";
+        const runsOn = startsRun(column);
         const made = yield* board
           .create({
             projectId: caller.thread.projectId,
@@ -270,7 +298,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         }
         // In progress / Test (e2e): the engine's start path, as a move from where it was made. The
         // card exists already: a defect here is "made, not started", never "nothing was changed".
-        const moved = yield* agentMove(caller, turn.turnId, row, column, row.column).pipe(
+        const moved = yield* startCapped(turn, agentMove(caller, turn.turnId, row, column, row.column)).pipe(
           Effect.catchCause((cause) =>
             Cause.hasInterruptsOnly(cause)
               ? Effect.failCause(cause)
@@ -303,7 +331,9 @@ export const agentToolsLayer = Layer.effectDiscard(
         // What the agent decided on: its `fromColumn`, else what this turn last saw (review I3).
         const expectFrom = fromColumn ?? turn.seen.get(target.id);
         if (expectFrom === undefined) return refused(LIST_FIRST);
-        const moved = yield* agentMove(caller, turn.turnId, target, column, expectFrom);
+        const moved = startsRun(column)
+          ? yield* startCapped(turn, agentMove(caller, turn.turnId, target, column, expectFrom))
+          : yield* agentMove(caller, turn.turnId, target, column, expectFrom);
         if ("refused" in moved) {
           // The refusal says where the card is; the turn now knows it.
           if (moved.refused.startsWith(MOVED_MEANWHILE_PREFIX)) {
@@ -384,7 +414,7 @@ export const agentToolsLayer = Layer.effectDiscard(
     } as const;
 
     const serverFor = (threadId: string, turnId: string): TurnToolServer => {
-      const turn: TurnState = { threadId, turnId, seen: new Map() };
+      const turn: TurnState = { threadId, turnId, seen: new Map(), starts: 0 };
       const tools: TurnTool[] = [
         {
           name: "board_list_cards",
@@ -396,7 +426,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         {
           name: "board_create_card",
           description:
-            "Creates a card in any column but done (only a passing test run or the owner puts a card in Done); it shows \"Created by\" this agent, and this agent may move and edit it later. It uses this agent's account and model; its own runs are sandboxed by default. Created in in_progress or test, it starts that run after the owner's undo window.",
+            `Creates a card in any column but done (only a passing test run or the owner puts a card in Done); it shows \"Created by\" this agent, and this agent may move and edit it later. It uses this agent's account and model; its own runs are sandboxed by default. Created in in_progress or test, it starts that run after the owner's undo window; one turn starts at most ${AGENT_STARTS_PER_TURN_MAX} runs.`,
           params: [
             { name: "title", description: "The card's title.", required: true },
             { name: "body", description: "The card's description (its task).", required: false },
@@ -407,7 +437,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         {
           name: "board_move_card",
           description:
-            "Moves this turn's own card, or a card this agent created, to a column other than done (only a passing test run or the owner puts a card in Done). A test-writing turn never moves its own card out of test. List the board first: the move is refused if the card is no longer where this turn last saw it. A move into in_progress or test starts that run after the owner's undo window (the owner can Undo it). Moving this turn's own card ends this turn's run: finish your reply after it.",
+            `Moves this turn's own card, or a card this agent created, to a column other than done (only a passing test run or the owner puts a card in Done). A test-writing turn never moves its own card out of test. List the board first: the move is refused if the card is no longer where this turn last saw it. A move into in_progress or test starts that run after the owner's undo window (the owner can Undo it); one turn starts at most ${AGENT_STARTS_PER_TURN_MAX} runs. Moving this turn's own card ends this turn's run: finish your reply after it.`,
           params: [
             CARD_ID_PARAM,
             { ...COLUMN_PARAM, required: true },
