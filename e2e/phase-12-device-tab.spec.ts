@@ -767,12 +767,15 @@ test("device-stale-answer", async () => {
   let holdNext = false;
   const held = new Set<string>();
   let released = 0;
+  let routed = 0;
+  const text = (m: string | Buffer): string => (typeof m === "string" ? m : m.toString("utf8"));
   await P().routeWebSocket(/\/rpc/, (ws) => {
+    routed += 1;
     const server = ws.connectToServer();
     ws.onMessage((m) => {
-      if (holdNext && typeof m === "string") {
+      if (holdNext) {
         try {
-          for (const x of [JSON.parse(m)].flat() as { _tag?: string; tag?: string; id?: unknown }[]) {
+          for (const x of [JSON.parse(text(m))].flat() as { _tag?: string; tag?: string; id?: unknown }[]) {
             if (x._tag === "Request" && x.tag === "OpenDevice") {
               held.add(String(x.id));
               holdNext = false;
@@ -783,9 +786,9 @@ test("device-stale-answer", async () => {
       server.send(m);
     });
     server.onMessage((m) => {
-      if (typeof m === "string" && held.size > 0) {
+      if (held.size > 0) {
         try {
-          const hit = ([JSON.parse(m)].flat() as { _tag?: string; requestId?: unknown }[]).find((x) => x._tag === "Exit" && held.has(String(x.requestId)));
+          const hit = ([JSON.parse(text(m))].flat() as { _tag?: string; requestId?: unknown }[]).find((x) => x._tag === "Exit" && held.has(String(x.requestId)));
           if (hit !== undefined) {
             held.delete(String(hit.requestId));
             setTimeout(() => {
@@ -810,7 +813,7 @@ test("device-stale-answer", async () => {
   holdNext = true;
   await row.click();
   await expect(tabRoot()).toHaveAttribute("data-state", "opening");
-  await until(() => held.size === 1, UI_MS, "the first OpenDevice to be held");
+  await until(() => held.size === 1, UI_MS, `the first OpenDevice to be held (routed sockets: ${routed})`);
   await P().getByTestId("device-cancel").click();
   await expect(tabRoot()).toHaveAttribute("data-state", "picker");
   await row.click();
