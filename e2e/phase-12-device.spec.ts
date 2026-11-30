@@ -682,7 +682,8 @@ test("helper-not-booted-mid-stream", async () => {
 test.describe("device service", () => {
   /** A cold boot of the fixture AVD: ≈ 25 s on an idle machine, 163 s measured at load 50. */
   const ANDROID_BOOT_MS = 600_000;
-  const OPEN_IOS_MS = 120_000;
+  /** A cold simulator boot measured 55 s idle here (bootstatus), longer under load; the server allows 240 s. */
+  const OPEN_IOS_MS = 300_000;
   const SERVICE_TEST_MS = 900_000;
   const NO_ORPHANS_TEST_MS = 2_400_000;
   /** Panel width asked of the Android stream, in device pixels. */
