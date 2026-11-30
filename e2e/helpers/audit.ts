@@ -240,6 +240,30 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
       if (await close.isVisible().catch(() => false)) await close.click();
     },
   },
+  // Phase 13 Task 3: the drawer's Tests section in each state the seed gives it.
+  ...(
+    [
+      ["card-drawer-tests-failed", "Fix the checkout total", "failed"],
+      ["card-drawer-test-error", "Add the cart smoke test", "error"],
+      ["card-drawer-tests-passed", "Check the empty cart", "passed"],
+    ] as const
+  ).map(
+    ([name, title, result]): AuditScreen => ({
+      name,
+      reach: async (ctx) => {
+        await openDemoBoard(ctx);
+        await card(ctx.page, title).getByTestId("board-card-handle").click();
+        const drawer = ctx.page.getByTestId("card-drawer");
+        await expect(drawer.getByTestId("drawer-tests")).toHaveAttribute("data-result", result, { timeout: UI_MS });
+        if (result === "failed") await expect(drawer.getByTestId("drawer-test-shot")).toBeVisible({ timeout: UI_MS });
+        if (result === "error") await expect(drawer.getByTestId("drawer-set-up-e2e")).toBeVisible({ timeout: UI_MS });
+      },
+      leave: async ({ page }) => {
+        const close = page.getByTestId("drawer-close");
+        if (await close.isVisible().catch(() => false)) await close.click();
+      },
+    }),
+  ),
   {
     // Phase 13 review M8: the board header's "Tests" button and its settings dialog.
     name: "test-settings",

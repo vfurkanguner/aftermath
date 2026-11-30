@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { crc32, deflateSync } from "node:zlib";
 import { loadCorpus, type Corpus } from "./markdown";
 import { LONG_THREAD_SEED, seedLongThread } from "./seed";
 
@@ -92,6 +93,94 @@ function gitIn(home: string, repo: string, ...args: string[]): void {
     stdio: "ignore",
     env: { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, ".config"), GIT_CONFIG_GLOBAL: join(home, ".gitconfig"), GIT_CONFIG_NOSYSTEM: "1" },
   });
+}
+
+/** A solid-colour RGB PNG (the demo's kept failure screenshot). */
+function demoPng(width: number, height: number, rgb: readonly [number, number, number]): Buffer {
+  const chunk = (type: string, data: Buffer): Buffer => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(body));
+    return Buffer.concat([len, body, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const pixel = Buffer.from(rgb);
+  const row = Buffer.concat([Buffer.from([0]), ...Array.from({ length: width }, () => pixel)]);
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", ihdr),
+    chunk("IDAT", deflateSync(Buffer.concat(Array.from({ length: height }, () => row)))),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+/** Spec copy (plan Global Constraints). */
+const DEMO_TEST_COPY = { failed: "Tests failed", setUp: "Set up e2e for this project" } as const;
+const TEST_REPORTS_DIR = "test-reports";
+
+/**
+ * Three phase-13 cards: "Fix the checkout total" (In progress, tests failed, a kept report with a
+ * screenshot and an HTML page), "Add the cart smoke test" (Test, no e2e setup) and "Check the
+ * empty cart" (Done, tests passed). Reports are written where the server keeps them.
+ */
+function seedTestCards(
+  db: DatabaseSync,
+  dataDir: string,
+  now: number,
+  card: (key: string, col: string, title: string, extra?: { threadId?: string | null; attention?: string | null; lastError?: string | null }) => string,
+  cardThread: (title: string) => string,
+): void {
+  const at = new Date(now - 60 * 60 * 1000).toISOString();
+  const insertRun = db.prepare(
+    `INSERT INTO card_runs (id, card_id, seq, kind, state, title_snapshot, description_snapshot, content_rev, error, requested_at, started_at, ended_at, test_report)
+     VALUES (?, ?, 1, 'test', ?, ?, '', 0, ?, ?, ?, ?, ?)`,
+  );
+  const keep = (runId: string): string => {
+    const dir = join(dataDir, TEST_REPORTS_DIR, runId);
+    mkdirSync(join(dir, "screenshots"), { recursive: true, mode: 0o700 });
+    return dir;
+  };
+  {
+    const title = "Fix the checkout total";
+    const id = card("testsFailed", "in_progress", title, { threadId: cardThread(title), attention: "tests-failed", lastError: DEMO_TEST_COPY.failed });
+    const runId = randomUUID();
+    const dir = keep(runId);
+    const shot = join(dir, "screenshots", "0.png");
+    writeFileSync(shot, demoPng(320, 200, [0x3a, 0x42, 0x4e]));
+    writeFileSync(join(dir, "report.json"), "{}\n");
+    writeFileSync(join(dir, "report.html"), "<!doctype html><title>e2e report</title><h1>Checkout</h1>\n");
+    const report = {
+      passed: 4,
+      failed: 2,
+      durationMs: 12_400,
+      failures: [
+        {
+          name: "tests/checkout.e2e.ts › the total updates with the quantity",
+          message: 'expect(locator).toHaveText(expected)\n\nExpected: "$24.00"\nReceived: "$12.00"\n\n  at tests/checkout.e2e.ts:18:41',
+          screenshot: shot,
+        },
+        { name: "tests/checkout.e2e.ts › a coupon lowers the total", message: "Timed out after 5000 ms waiting for getByRole('button', { name: 'Apply' })" },
+      ],
+      reportPath: join(dir, "report.html"),
+    };
+    insertRun.run(runId, id, "failed", title, DEMO_TEST_COPY.failed, at, at, at, JSON.stringify(report));
+  }
+  card("testError", "test", "Add the cart smoke test", { attention: "test-error", lastError: DEMO_TEST_COPY.setUp });
+  {
+    const title = "Check the empty cart";
+    const id = card("testsPassed", "done", title, { threadId: cardThread(title) });
+    const runId = randomUUID();
+    const dir = keep(runId);
+    writeFileSync(join(dir, "report.json"), "{}\n");
+    const report = { passed: 6, failed: 0, durationMs: 8_200, failures: [], reportPath: join(dir, "report.json") };
+    insertRun.run(runId, id, "completed", title, null, at, at, at, JSON.stringify(report));
+  }
 }
 
 function writeFile(path: string, text: string): void {
@@ -325,6 +414,8 @@ export function seedDemoWorkspace(dataDir: string, home: string, opts: { turns?:
         card(`review${i + 1}`, "review", t),
       );
       ["Bootstrap the repo", "Pick the colour tokens", "Set up the CI", "Write the spec"].forEach((t, i) => card(`done${i + 1}`, "done", t));
+      // Phase 13 Task 3: the test states the drawer shows (a kept report, a test error, a pass).
+      seedTestCards(db, dataDir, now, card, cardThread);
       db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");
