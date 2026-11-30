@@ -8,7 +8,7 @@
 import { expect, test } from "@playwright/test";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cardDetail, card, cardsIn, column, diag, dragCard, readyBoard, rpcCard, rpcMove, startToast } from "./helpers/board";
+import { announcements, cardDetail, card, cardsIn, column, diag, dragCard, handleOf, readyBoard, recordAnnouncements, rpcCard, rpcMove, startToast } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
 import { P9_FIXTURES_DIR as P9_FIXTURES } from "./helpers/phase9";
 import { search } from "./helpers/phase10";
@@ -466,4 +466,60 @@ test("board-test-waits-without-login-badge", async () => {
   expect((await cardDetail(e.page, waiting.id)).card).toMatchObject({ waitingFor: "test-run" });
   await screenshot(e.page, "board-test-waits-without-login-badge", "test-waits");
   evidence("board-test-waits-without-login-badge", { accountNeedsLogin: true, testBadge: "queued", waitingFor: "test-run" });
+});
+
+test("board-keyboard-drag-long-column", async () => {
+  // Task 5 round 2, concern 3: only cards near their column's view accept a dragged card. A
+  // keyboard drag 60 steps down a 200-card column (far past that margin) must still land exactly
+  // 60 places down, with the live region announcing every step, and come back up 60.
+  const CARDS = 200;
+  const STEPS = 60;
+  /** Above the live region's 500 ms debounce of move announcements: every step is said. */
+  const STEP_GAP_MS = 650;
+  test.setTimeout(TEST_MS * 3);
+  const e = await setupP13(tr);
+  await setWindowSize(e, WINDOW_WIDE);
+  const title = (i: number) => `Long ${String(i).padStart(3, "0")}`;
+  // CreateCard puts a card on top: bottom-up, so the column reads Long 000 … Long 199.
+  for (let i = CARDS - 1; i >= 0; i--) await rpcCard(e.page, e.projectId, title(i));
+  await expect(column(e.page, "todo").getByTestId("board-card")).toHaveCount(CARDS, { timeout: UI_MS });
+  expect((await cardsIn(e.page, "todo")).slice(0, 3)).toEqual([title(0), title(1), title(2)]);
+  await recordAnnouncements(e.page);
+  const moving = title(0);
+  const id = await idOf(e.page, moving);
+
+  const drag = async (key: "ArrowDown" | "ArrowUp"): Promise<number[]> => {
+    const before = (await announcements(e.page)).length;
+    await handleOf(e.page, moving).focus();
+    await e.page.keyboard.press("Space");
+    for (let i = 0; i < STEPS; i++) {
+      await sleep(STEP_GAP_MS);
+      await e.page.keyboard.press(key);
+    }
+    await sleep(STEP_GAP_MS);
+    await e.page.keyboard.press("Space");
+    const said = (await announcements(e.page)).slice(before);
+    return said.flatMap((s) => {
+      const m = /“Long 000” will go to To do, position (\d+) of 200\./.exec(s);
+      return m === null ? [] : [Number(m[1])];
+    });
+  };
+
+  // Down 60: positions 2…61 announced in order, the card lands at index 60.
+  const down = await drag("ArrowDown");
+  expect(down).toEqual(Array.from({ length: STEPS }, (_, i) => i + 2));
+  await expect.poll(async () => (await cardsIn(e.page, "todo")).indexOf(moving), { timeout: UI_MS }).toBe(STEPS);
+  const said = await announcements(e.page);
+  expect(said.some((s) => s.startsWith(`Dropped “${moving}” in To do, position ${STEPS + 1} of ${CARDS}`)), JSON.stringify(said.slice(-3))).toBe(true);
+  expect((await cardDetail(e.page, id)).card.column).toBe("todo");
+  await screenshot(e.page, "board-keyboard-drag-long-column", "down-60");
+
+  // Up 60: positions 60…1 announced in order, back on top.
+  await sleep(STEP_GAP_MS);
+  const up = await drag("ArrowUp");
+  expect(up).toEqual(Array.from({ length: STEPS }, (_, i) => STEPS - i));
+  await expect.poll(async () => (await cardsIn(e.page, "todo")).indexOf(moving), { timeout: UI_MS }).toBe(0);
+  expect((await cardsIn(e.page, "todo")).slice(0, 3)).toEqual([title(0), title(1), title(2)]);
+  await screenshot(e.page, "board-keyboard-drag-long-column", "up-60");
+  evidence("board-keyboard-drag-long-column", { cards: CARDS, steps: STEPS, downAnnounced: down.length, upAnnounced: up.length, landedDown: STEPS, landedUp: 0 });
 });
