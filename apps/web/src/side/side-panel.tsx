@@ -19,7 +19,7 @@ import { NewTabPage } from "./new-tab-page";
 import { kindOf } from "./side-kinds";
 import { SideTabStrip } from "./side-tab-strip";
 import { chooseKind, openNewTab, useSideTabs } from "./side-tabs-store";
-import { SIDE_PANEL_ID, SIDE_TABPANEL_ID, Z_SIDE_PANEL_CLASS } from "./ids";
+import { SIDE_PANEL_ID, SIDE_TABPANEL_ID, Z_SIDE_PANEL_CLASS, sideTabElementId } from "./ids";
 import {
   DOCK_MIN_PX,
   RIGHT_WIDTH_MIN_PX,
@@ -139,6 +139,9 @@ export function SidePanel() {
     : fitted;
   const inset = overlay ? width : 0;
   useEffect(() => setDockInset(inset), [inset]);
+  // The tabpanel is named by the selected tab; an empty set (the launcher) has no tab, so no role.
+  const { tabs: chatTabs, activeId } = useSideTabs(chat?.key ?? "");
+  const tabpanel = rightOpen && chat !== null && chatTabs.length > 0 && activeId !== null;
   const floating = overlay || (rightOpen && rightMaximised);
   const shownWidth = !rightOpen ? 0 : rightMaximised ? mainWidth : width;
 
@@ -237,8 +240,8 @@ export function SidePanel() {
         <div
           data-testid="side-panel-body"
           id={SIDE_TABPANEL_ID}
-          role={rightOpen && chat !== null ? "tabpanel" : undefined}
-          aria-label={rightOpen && chat !== null ? "Side panel tab" : undefined}
+          role={tabpanel ? "tabpanel" : undefined}
+          aria-labelledby={tabpanel && activeId !== null ? sideTabElementId(activeId) : undefined}
           className={cn("min-h-0 flex-1", HANDLE_BODY_INSET_CLASS)}
         >
           {!rightOpen ? null : chat === null ? (
