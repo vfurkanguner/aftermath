@@ -30,7 +30,8 @@
 //
 // Fix round 1 (review): a minimised or hidden window keeps streaming (I1); a stale open answer
 // closes the session a newer attempt holds (I3); Android shows a Rotate whose taps cannot be
-// mapped (I2); a resized column keeps the old Android picture size (M1); a tab hidden during a
+// mapped (I2; Task 4 confirms the emulator's rotation, so Rotate is back and its taps are proven
+// by device-input-mapping-android); a resized column keeps the old Android picture size (M1); a tab hidden during a
 // take-over comes back on a dead picture instead of `In use by …` (M5); a draft's device is lost
 // when the draft becomes a thread; any test logs a console error (M2).
 //
@@ -46,6 +47,7 @@ import { DIAGNOSTICS_ENV, FAKE_CLAUDE_AUTH, P9_FIXTURES_DIR } from "./helpers/ph
 import { draftPanel } from "./helpers/phase10";
 import { avdEnv, createAvd } from "./helpers/avd-fixtures.mjs";
 import { makeGitRepo } from "./helpers/project";
+import { FixtureAdb, nodeShare } from "./helpers/fixture-adb";
 import { openColumn, settled } from "./helpers/phase11";
 import { p12, sleep } from "./helpers/phase12";
 import {
@@ -204,7 +206,8 @@ test.beforeAll(async () => {
   sweepStaleAvdHomes();
   ownerSimsBefore = ownerSimStates();
   sims = createSimSet(1);
-  avds = createAvdFixtures([AVD]);
+  // AVD without a keyboard (its buttons go through Aftermath's adb); AVD_K with one.
+  avds = createAvdFixtures([AVD], [AVD]);
   createAvd(avds.dir, AVD_K, { keyboard: true });
   pages = await PageServer.start();
   // The scripted agent (phase 9's fixtures): the draft → thread test sends a first message.
@@ -971,8 +974,8 @@ test("device-tab-android", async () => {
   }
   const view = P().getByTestId("device-view");
   await expect(view).toHaveAttribute("data-platform", "android");
-  // Review I2: no Rotate on Android (the emulator acknowledges no rotation).
-  await expect(P().getByTestId("device-rotate")).toHaveCount(0);
+  // Task 4: Rotate is back on Android (the server confirms the turn; device-input-mapping-android).
+  await expect(P().getByTestId("device-rotate")).toHaveCount(1);
   // A just-booted emulator draws black for a while before its launcher.
   let launcher: CanvasFacts | null = null;
   await expect.poll(async () => (launcher = await canvasFacts()).stddev, { timeout: 180_000, intervals: [1_000] }).toBeGreaterThan(MIN_STDDEV);
@@ -1024,6 +1027,65 @@ test("device-tab-android", async () => {
     frames: await framesDrawn(),
     pngs: [launcherPng, drawerPng],
   });
+});
+
+test("device-input-mapping-android", async () => {
+  test.setTimeout(ANDROID_TEST_MS);
+  // Task 4: Android rotated from the tab. The emulator's picture comes turned (the server sends
+  // the orientation once the emulator reports it), touches stay portrait pixels: a click on what
+  // the canvas shows must land there in every orientation of the Rotate cycle. The target is
+  // Settings' search bar, found by the spec's own adb (scoped to this fixture's serial).
+  await expect(P().getByTestId("device-view")).toHaveAttribute("data-platform", "android");
+  const list = await rpc!.ok<{ android: { avd: string; port?: number }[] }>("ListDevices", {});
+  const port = list.android.find((d) => d.avd === AVD)?.port;
+  expect(port, "the fixture emulator's console port").toBeDefined();
+  const serial = `127.0.0.1:${port! + 1}`;
+  const adb = await FixtureAdb.start(avds!.dir);
+  const results: { orientation: string; turns: string | null; share: { u: number; v: number }; opened: boolean }[] = [];
+  try {
+    await adb.connect(serial);
+    const size = /(\d+)x(\d+)/.exec(adb.shell(serial, "wm", "size"))!;
+    const natural = { width: Number(size[1]), height: Number(size[2]) };
+    const ANDROID_TURNS: Record<string, number> = { portrait: 0, "landscape-left": 1, "landscape-right": 3 };
+    for (const orientation of ["portrait", "landscape-left", "landscape-right"] as const) {
+      if (orientation !== "portrait") {
+        await P().getByTestId("device-rotate").click();
+        await expect(P().getByTestId("device-view")).toHaveAttribute("data-orientation", orientation, { timeout: UI_MS });
+      }
+      adb.shell(serial, "am", "start", "-W", "-n", "com.android.settings/.Settings");
+      await sleep(3_000);
+      let share: { u: number; v: number } | null = null;
+      const by = Date.now() + 30_000;
+      while (share === null && Date.now() < by) {
+        share = nodeShare(adb.shell(serial, "uiautomator", "dump", "/dev/tty"), /text="Search settings"|search_action_bar/, natural, ANDROID_TURNS[orientation]!);
+        if (share === null) await sleep(1_000);
+      }
+      expect(share, `${orientation}: Settings' search bar`).not.toBeNull();
+      // The canvas shows the picture as it comes: a share of the canvas is a share of the picture.
+      const box = (await canvas().boundingBox())!;
+      await P().mouse.move(box.x + share!.u * box.width, box.y + share!.v * box.height);
+      await P().mouse.down();
+      await sleep(TAP_HOLD_MS);
+      await P().mouse.up();
+      let opened = false;
+      const openBy = Date.now() + 15_000;
+      while (!opened && Date.now() < openBy) {
+        await sleep(1_000);
+        opened = /settings\.intelligence|open_search_view/.test(adb.shell(serial, "uiautomator", "dump", "/dev/tty"));
+      }
+      await canvasPng(`device-input-mapping-android--${orientation}`);
+      results.push({ orientation, turns: await P().getByTestId("device-view").getAttribute("data-turns"), share: share!, opened });
+      expect(opened, `${orientation}: the click opened Settings' search`).toBe(true);
+      adb.shell(serial, "input", "keyevent", "KEYCODE_BACK");
+      adb.shell(serial, "input", "keyevent", "KEYCODE_HOME");
+    }
+    // Back to portrait for the next tests.
+    await P().getByTestId("device-rotate").click();
+    await expect(P().getByTestId("device-view")).toHaveAttribute("data-orientation", "portrait", { timeout: UI_MS });
+  } finally {
+    adb.stop();
+  }
+  evidence("device-input-mapping-android", { serial, results });
 });
 
 test("device-emulator-killed", async () => {

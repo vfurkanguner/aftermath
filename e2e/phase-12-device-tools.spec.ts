@@ -20,12 +20,11 @@
 // - an Android rotation is assumed instead of confirmed: the stream says "landscape" while the
 //   emulator never turned (or never says so), so taps after it cannot be mapped.
 import { expect, test } from "@playwright/test";
-import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ANDROID_SDK, avdEnv } from "./helpers/avd-fixtures.mjs";
+import { FixtureAdb } from "./helpers/fixture-adb";
 import { type Launched } from "./helpers/launch";
 import { annexB, decodeToPng, diffShare, FFMPEG, p12, pictureStats, removeScratch, scratchDir, sleep, writeBytes } from "./helpers/phase12";
 import {
@@ -99,7 +98,6 @@ const SETTINGS_PKG = "com.android.settings";
 const IOS_SETTINGS = "com.apple.Preferences";
 const THREE_BUTTON_OVERLAY = "com.android.internal.systemui.navbar.threebutton";
 const NAV_THREE_BUTTON = "0";
-const ADB = join(ANDROID_SDK, "platform-tools/adb");
 
 type ToolOutcome = { name: string; input: Record<string, unknown>; output: string; isError: boolean };
 
@@ -119,15 +117,6 @@ const centerOf = (tree: string, pattern: RegExp): { x: number; y: number } | nul
   const m = line === undefined ? null : /center=\((\d+),(\d+)\)/.exec(line);
   return m === null ? null : { x: Number(m[1]), y: Number(m[2]) };
 };
-const freePort = (): Promise<number> =>
-  new Promise((r) => {
-    const s = createServer();
-    s.listen(0, "127.0.0.1", () => {
-      const port = (s.address() as { port: number }).port;
-      s.close(() => r(port));
-    });
-  });
-
 test.describe.serial("device tools", () => {
   let sims: SimSet | null = null;
   let avds: AvdHome | null = null;
@@ -411,21 +400,16 @@ test.describe.serial("device tools", () => {
     // Three-button navigation, set by the test's own adb server (ADB_EMU=0, this AVD only).
     const nPort = (await rpc!.ok<{ android: { avd: string; port?: number }[] }>("ListDevices", {})).android.find((d) => d.avd === AVD_N)?.port;
     expect(nPort, "N's console port").toBeDefined();
-    const port = await freePort();
-    const env = { ...avdEnv(avds!.dir), ADB_EMU: "0" };
-    const server: ChildProcess = spawn(ADB, ["-P", String(port), "nodaemon", "server"], { env, stdio: "ignore" });
-    const adb = (...args: string[]) => spawnSync(ADB, ["-P", String(port), ...args], { env, encoding: "utf8", timeout: 30_000 }).stdout ?? "";
+    const adb = await FixtureAdb.start(avds!.dir);
     let navMode = "";
     try {
-      await sleep(1_500);
       const serial = `127.0.0.1:${nPort! + 1}`;
-      adb("connect", serial);
-      await sleep(1_000);
-      adb("-s", serial, "shell", "cmd", "overlay", "enable-exclusive", "--category", THREE_BUTTON_OVERLAY);
+      await adb.connect(serial);
+      adb.shell(serial, "cmd", "overlay", "enable-exclusive", "--category", THREE_BUTTON_OVERLAY);
       await sleep(SETTLE_MS);
-      navMode = adb("-s", serial, "shell", "settings", "get", "secure", "navigation_mode").trim();
+      navMode = adb.shell(serial, "settings", "get", "secure", "navigation_mode").trim();
     } finally {
-      server.kill("SIGTERM");
+      adb.stop();
     }
     expect(navMode, "three-button navigation is on").toBe(NAV_THREE_BUTTON);
     Object.assign(facts, await round("three-button"));
