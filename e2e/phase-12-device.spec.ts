@@ -36,7 +36,7 @@
 // Evidence holds counts, sizes, rates, reasons, window counts and the redacted paths only; PNGs
 // are the stream's last picture as ffmpeg decodes it, and simctl screenshots around the tap.
 import { expect, test } from "@playwright/test";
-import { execFile, execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -726,6 +726,10 @@ test.describe("device service", () => {
   /** The server's stop waits 1 s for helpers to exit on EOF, then SIGKILLs them. */
   const STOP_KILL_MS = 10_000;
   let gitRetried = false;
+  /** Sockets attached one after another (6 rounds reproduced the loss within 3, at 2 s each). */
+  const REATTACH_ROUNDS = 6;
+  const REATTACH_ANIMATE_MS = 2_000;
+  const REATTACH_GAP_MS = 500;
   /** After a button or a swipe, the screen settles within this (animations ≈ 300 ms). */
   const BUTTON_SETTLE_MS = 2_000;
   /** Share of pixels that differ between two different screens (drawer vs home ≈ 0.98 measured). */
@@ -1153,6 +1157,37 @@ test.describe("device service", () => {
       after: back.ok ? null : back.error,
     });
     expect(perSecond).toBeGreaterThan(0);
+  });
+
+  test("device-ios-reattach", async () => {
+    test.setTimeout(SERVICE_TEST_MS);
+    // Task 3 found a re-attached socket getting no H.264 at all: the helper's encoder kept the frames
+    // that were in flight at a `pause` counted against its in-flight cap for good, so after the
+    // `resume` every frame was dropped. Socket after socket on fresh capabilities, each closed
+    // while the screen animates, must each get units again, starting with a keyframe.
+    const counts: number[] = [];
+    const firstIsKeyframe: boolean[] = [];
+    for (let round = 0; round < REATTACH_ROUNDS; round += 1) {
+      const opened = await rpc!.ok<Opened>("OpenDevice", { platform: "ios", id: P().udid, chatKey: chat1 }, OPEN_IOS_MS);
+      const stream = await DeviceStream.open(rpc!.serverUrl, opened.stream);
+      const end = Date.now() + REATTACH_ANIMATE_MS;
+      let settings = false;
+      while (Date.now() < end) {
+        spawnSync("/usr/bin/xcrun", ["simctl", "--set", sims!.set, "launch", P().udid, settings ? SETTINGS_BUNDLE : OTHER_BUNDLE], { stdio: "ignore", timeout: 20_000 });
+        settings = !settings;
+        await sleep(SWITCH_EVERY_MS);
+      }
+      counts.push(stream.units.length);
+      firstIsKeyframe.push(stream.units[0]?.keyframe === true);
+      // Closed while frames are still in flight: the pause that follows is the one that broke it.
+      stream.close();
+      await sleep(REATTACH_GAP_MS);
+    }
+    const last = await rpc!.ok<Opened>("OpenDevice", { platform: "ios", id: P().udid, chatKey: chat1 }, OPEN_IOS_MS);
+    await rpc!.ok("CloseDevice", { deviceSessionId: last.deviceSessionId });
+    evidence("device-ios-reattach", { counts, firstIsKeyframe });
+    expect(counts.every((n) => n > 0), `units per re-attached socket: ${JSON.stringify(counts)}`).toBe(true);
+    expect(firstIsKeyframe.every(Boolean)).toBe(true);
   });
 
   test("device-foreign-emulator", async () => {
