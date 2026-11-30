@@ -104,43 +104,6 @@ export function CardFace({ card }: { card: BoardCardData }) {
   );
 }
 
-/**
- * Cards within this margin of their column's visible area take part in a drag as drop targets;
- * the others are skipped (phase 13 perf). At a drag's start `@dnd-kit` measures and observes
- * every enabled droppable: on a full board (1 000 cards) that was one 50-80 ms task. A card that
- * scrolls near the view (auto-scroll during a drag included) is enabled again at once.
- */
-const NEAR_VIEW_MARGIN = "50% 0px";
-const COLUMN_BODY_SELECTOR = '[data-testid="board-column-body"]';
-/** One observer per column body; each card's own callback. */
-const nearObservers = new WeakMap<Element, IntersectionObserver>();
-const nearCallbacks = new WeakMap<Element, (near: boolean) => void>();
-
-function observeNear(el: Element, onChange: (near: boolean) => void): () => void {
-  const root = el.closest(COLUMN_BODY_SELECTOR);
-  if (root === null || typeof IntersectionObserver === "undefined") {
-    onChange(true);
-    return () => undefined;
-  }
-  let observer = nearObservers.get(root);
-  if (observer === undefined) {
-    observer = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) nearCallbacks.get(entry.target)?.(entry.isIntersecting);
-      },
-      { root, rootMargin: NEAR_VIEW_MARGIN },
-    );
-    nearObservers.set(root, observer);
-  }
-  nearCallbacks.set(el, onChange);
-  observer.observe(el);
-  const o = observer;
-  return () => {
-    o.unobserve(el);
-    nearCallbacks.delete(el);
-  };
-}
-
 export const CARD_CLASS =
   "board-card relative rounded-lg border border-border bg-surface text-left select-none hover:border-text-muted/40";
 export const HANDLE_CLASS = "block cursor-grab rounded-lg py-3 pr-9 pl-3 outline-none";
@@ -167,9 +130,6 @@ export const BoardCard = memo(function BoardCard({
   const card = useBoardCard(projectId, id);
   const index = useCardIndex(projectId, column, id);
   const actions = useBoardActions();
-  const [element, setElement] = useState<Element | null>(null);
-  const [nearView, setNearView] = useState(false);
-  useEffect(() => (element === null ? undefined : observeNear(element, setNearView)), [element]);
   const { ref, handleRef, isDragSource } = useSortable({
     id,
     index,
@@ -178,16 +138,7 @@ export const BoardCard = memo(function BoardCard({
     accept: "card",
     // No list changes during a drag, so there is nothing to animate between slots.
     transition: null,
-    // Always draggable; a drop target only near its column's view (see `NEAR_VIEW_MARGIN`).
-    disabled: { draggable: false, droppable: !nearView },
   });
-  const cardRef = useCallback(
-    (el: HTMLDivElement | null) => {
-      ref(el);
-      setElement(el);
-    },
-    [ref],
-  );
   const [menuOpen, setMenuOpen] = useState(false);
 
   const onClick = useCallback(
@@ -216,7 +167,7 @@ export const BoardCard = memo(function BoardCard({
   if (card === undefined) return null;
   return (
     <div
-      ref={cardRef}
+      ref={ref}
       data-testid="board-card"
       data-card-id={id}
       data-column={column}
