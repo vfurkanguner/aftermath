@@ -76,7 +76,6 @@ export const openDeviceStream = (url: string, handlers: StreamHandlers): DeviceS
 
   // ---- H.264
   let decoder: VideoDecoder | null = null;
-  let config: VideoDecoderConfig | null = null;
   let needKey = true;
 
   const closeDecoder = (): void => {
@@ -102,7 +101,8 @@ export const openDeviceStream = (url: string, handlers: StreamHandlers): DeviceS
         }
       },
       error: () => {
-        // The decoder closed itself. Only the current one matters; a closed stream reports nothing.
+        // The decoder closed itself: the view opens a new socket, which starts at a keyframe.
+        // Only the current one matters; a closed stream reports nothing.
         if (closed || decoder !== d) return;
         decoder = null;
         needKey = true;
@@ -117,7 +117,7 @@ export const openDeviceStream = (url: string, handlers: StreamHandlers): DeviceS
   const onConfig = (control: Extract<DeviceStreamControl, { type: "config" }>): void => {
     codec = "avc";
     const description = base64Bytes(control.avcC);
-    config = {
+    const config: VideoDecoderConfig = {
       codec: codecOf(description),
       description,
       codedWidth: control.width,
@@ -132,7 +132,6 @@ export const openDeviceStream = (url: string, handlers: StreamHandlers): DeviceS
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const key = (bytes[1]! & DEVICE_AVC_KEYFRAME_FLAG) !== 0;
     const timestamp = Number(view.getBigUint64(2));
-    if (decoder === null && config !== null && key) makeDecoder(config);
     const d = decoder;
     if (d === null || d.state !== "configured") return;
     if (needKey && !key) return;
