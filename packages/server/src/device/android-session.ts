@@ -163,6 +163,12 @@ export interface AndroidDeviceHandle {
   readonly input: (event: DeviceInputEvent) => void;
   /** The same, in order with `input`, resolved once sent; rejects `DeviceActionUnsupported` or with the failure. */
   readonly apply: (event: DeviceInputEvent) => Promise<void>;
+  /**
+   * Claude's typing: a whole string through adb `input text` when adb is there (measured: the
+   * emulator's gRPC text key event dropped the first character into a field that had just taken
+   * focus), else as `apply` sends a key event.
+   */
+  readonly typeText: (text: string) => Promise<void>;
   /** One PNG of the screen at exactly `width × height` pixels (the emulator scales). */
   readonly screenshot: (width: number, height: number) => Promise<Buffer>;
   /** A device shell line through Aftermath's adb; its stdout. Rejects `DeviceActionUnsupported` without adb. */
@@ -305,6 +311,16 @@ const connect = async (
     return Promise.reject(new DeviceActionUnsupported(why));
   };
 
+  /** Text as `input text`, a line break as Enter, in order with the other inputs. */
+  const adbText = (text: string): Promise<void> =>
+    enqueue(async () => {
+      for (const [i, line] of text.split("\n").entries()) {
+        if (i > 0) await shell(`input keyevent ${KEYCODE_ENTER}`, ADB_INPUT_MS);
+        if (line !== "") await shell(`input text ${inputTextArg(line)}`, ADB_INPUT_MS);
+      }
+    });
+  const typeText = (text: string): Promise<void> => (viaAdb() ? adbText(text) : apply({ type: "key", text }));
+
   const apply = (event: DeviceInputEvent): Promise<void> => {
     switch (event.type) {
       case "touch":
@@ -316,14 +332,7 @@ const connect = async (
       case "key": {
         if (avd.keyboard) return enqueue(() => unary("sendKey", { text: event.text }));
         if (!viaAdb()) return unsupported("typing");
-        // Without a keyboard the text goes in as `input text`, a line break as Enter.
-        const lines = event.text.split("\n");
-        return enqueue(async () => {
-          for (const [i, line] of lines.entries()) {
-            if (i > 0) await shell(`input keyevent ${KEYCODE_ENTER}`, ADB_INPUT_MS);
-            if (line !== "") await shell(`input text ${inputTextArg(line)}`, ADB_INPUT_MS);
-          }
-        });
+        return adbText(event.text);
       }
       case "button": {
         const key = BUTTON_KEYS[event.name];
@@ -397,6 +406,7 @@ const connect = async (
     stream,
     input,
     apply,
+    typeText,
     screenshot,
     shell,
     close: () => client.close(),

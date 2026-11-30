@@ -308,7 +308,13 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
     const t = await target();
     const text = str(input, "text");
     if (text.length > TYPE_TEXT_MAX) throw new Refused(`text is longer than ${TYPE_TEXT_MAX} characters.`);
-    for (let i = 0; i < text.length; i += KEY_TEXT_MAX) await send(t, { type: "key", text: text.slice(i, i + KEY_TEXT_MAX) });
+    for (let i = 0; i < text.length; i += KEY_TEXT_MAX) {
+      const part = text.slice(i, i + KEY_TEXT_MAX);
+      if (t.android !== null) {
+        stillOwned(t);
+        await t.android.typeText(part);
+      } else await send(t, { type: "key", text: part });
+    }
     return ok(`Typed ${text.length} character${text.length === 1 ? "" : "s"} into the focused field.`);
   };
 
