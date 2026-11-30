@@ -241,6 +241,21 @@ export const AUDIT_SCREENS: readonly AuditScreen[] = [
     },
   },
   {
+    // Phase 13 review M8: the board header's "Tests" button and its settings dialog.
+    name: "test-settings",
+    reach: async (ctx) => {
+      await openDemoBoard(ctx);
+      await ctx.page.getByTestId("board-test-settings-open").click();
+      await expect(ctx.page.getByTestId("board-test-settings")).toBeVisible({ timeout: UI_MS });
+      await expect(ctx.page.getByTestId("test-settings-detected")).toBeVisible({ timeout: UI_MS });
+    },
+    leave: async ({ page }) => {
+      const dialog = page.getByTestId("board-test-settings");
+      if (await dialog.isVisible().catch(() => false)) await page.keyboard.press("Escape");
+      await expect(dialog).toBeHidden({ timeout: UI_MS });
+    },
+  },
+  {
     name: "new-card",
     reach: async (ctx) => {
       const board = await openDemoBoard(ctx);
