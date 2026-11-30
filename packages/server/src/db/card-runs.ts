@@ -234,6 +234,19 @@ export const latestFailureReason = (cardId: string, threadId: string) =>
 
 const decodeReport = Schema.decodeUnknownOption(Schema.fromJsonString(TestReport));
 
+/**
+ * The card's test runs past its newest `keep` that kept a report (newest first by `seq`): their
+ * kept report folders are the ones to delete (K-R10).
+ */
+export const testRunIdsPastNewest = (cardId: string, keep: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly id: string }>`
+      SELECT id FROM card_runs WHERE card_id = ${cardId} AND kind = 'test' AND test_report IS NOT NULL
+      ORDER BY seq DESC LIMIT -1 OFFSET ${keep}`;
+    return rows.map((r) => r.id);
+  }).pipe(Effect.orDie);
+
 /** The ids of the card's test runs (their kept reports live under the data dir). */
 export const testRunIds = (cardId: string) =>
   Effect.gen(function* () {

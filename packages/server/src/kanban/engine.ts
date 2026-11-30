@@ -184,6 +184,13 @@ export interface KanbanEngineOptions {
 
 /** Under the data dir: one folder per test run with its kept report and screenshots. */
 export const TEST_REPORTS_DIR = "test-reports";
+/**
+ * K-R10: a card keeps the reports of its newest this-many test runs; an older run's folder is
+ * deleted when a newer report is kept. Only the newest is ever served (Open report and its
+ * screenshots), so a deleted folder never had a capability that still worked: `TestReportCaps`
+ * refuses and revokes any capability whose report is no longer the card's newest.
+ */
+export const TEST_REPORTS_KEPT_PER_CARD = 5;
 
 /**
  * A live run of this process. `window`: in its undo window (`pending` in the DB); `reserved`
@@ -1070,6 +1077,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             }),
           )
           .pipe(Effect.orDie);
+        // K-R10: the card's older kept reports go once this one is stored (best effort).
+        if (outcome.kind !== "error" && reportsRoot !== null) {
+          const past = yield* CardRuns.testRunIdsPastNewest(run.cardId, TEST_REPORTS_KEPT_PER_CARD);
+          if (past.length > 0) yield* deleteKeptReports(reportsRoot, past);
+        }
       }).pipe(withDb);
 
     /**
