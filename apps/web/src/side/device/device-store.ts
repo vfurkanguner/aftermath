@@ -1,6 +1,7 @@
 import type { DeviceOpened, DevicePlatform } from "@aftermath/contracts";
 import { useSyncExternalStore } from "react";
 import { call } from "@/data/connection";
+import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
 import { onTabClosed } from "../side-tabs-store";
 
 /*
@@ -185,12 +186,40 @@ const land = (
 const openCall = (device: DeviceRef, chatKey: string) =>
   call((c) => c.OpenDevice({ platform: device.platform, id: device.id, chatKey }));
 
+/**
+ * Test-only, in an unpackaged diagnostics run (never in a shipped app): E2E can hold the next
+ * `OpenDevice` answer back before it lands (`__aftermathHoldNextOpenMs`) to make the stale-answer
+ * race (review I3) on purpose, and reads when each open landed (`__aftermathLandedOpens`).
+ */
+interface OpenProbe {
+  __aftermathHoldNextOpenMs?: number;
+  __aftermathLandedOpens?: { at: number; session: string | null }[];
+}
+const probe = (): OpenProbe | null => (DIAGNOSTICS_ENABLED ? (window as unknown as OpenProbe) : null);
+const takeHold = (): number => {
+  const p = probe();
+  const ms = p?.__aftermathHoldNextOpenMs ?? 0;
+  if (p !== null) p.__aftermathHoldNextOpenMs = 0;
+  return ms;
+};
+const noteLanded = (session: string | null): void => {
+  const p = probe();
+  if (p === null) return;
+  (p.__aftermathLandedOpens ??= []).push({ at: Date.now(), session });
+};
+
 /** Opens (booting when needed) `device` for the tab's chat. */
 export const openDevice = (tabId: string, chatKey: string, device: DeviceRef, booting: boolean): void => {
   hookLifecycle();
   const attempt = ++attempts;
   set(tabId, { phase: "opening", device, booting, since: Date.now(), attempt, chatKey });
-  void openCall(device, chatKey).then((result) => land(tabId, attempt, device, chatKey, result));
+  const hold = takeHold();
+  void openCall(device, chatKey)
+    .then((result) => (hold > 0 ? new Promise<typeof result>((r) => setTimeout(() => r(result), hold)) : result))
+    .then((result) => {
+      noteLanded(result.ok ? result.value.deviceSessionId : null);
+      land(tabId, attempt, device, chatKey, result);
+    });
 };
 
 /** Stops the tab's boot: the picker shows at once; a session that lands anyway is closed. */
