@@ -29,6 +29,8 @@ export const MERMAID_THEME_VARIABLES = {
   lineColor: "#9b9b9b",
   secondaryColor: "#1a1a1a",
   tertiaryColor: "#121212",
+  // Nodes are a surface step plus a hairline: no drop shadow (mermaid 12 draws one by default).
+  dropShadow: "none",
 } as const;
 
 /**
