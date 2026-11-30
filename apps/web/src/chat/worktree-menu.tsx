@@ -11,6 +11,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { call } from "@/data/connection";
 import { invalidateWorkdir } from "@/data/diff";
+import { closeChatTerminals } from "@/side/side-terminal-relief";
 
 /*
  * A worktree chat's header menu (phase 10 T12, ruling 11.6.21): "Remove worktree…" through the
@@ -31,7 +32,9 @@ const COPY = {
   dirty: "This worktree has uncommitted changes. Remove it anyway? They will be lost.",
   dirtyConfirm: "Remove anyway",
   locked: "The worktree is locked, so it was not removed.",
-  terminalOpen: "Close this chat's terminals first, then remove the worktree.",
+  terminalOpen: "Close this chat's terminals (in the dock or the side panel) first.",
+  closeAndRemove: "Close terminals and remove",
+  closeAndRecreate: "Close terminals and recreate",
   running: "Wait for the turn to finish, then remove the worktree.",
   removing: "The worktree is already being removed. Wait for it to finish.",
   removalFailed: "The removal did not finish. The worktree may be half-deleted: retry the removal or recreate it.",
@@ -95,6 +98,11 @@ export function WorktreeMenu({
   const [deleteBranch, setDeleteBranch] = useState(false);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  /**
+   * The operation a `terminal-open` refusal stopped (final review I3): the note offers to close
+   * the chat's terminals, dock and side panel alike, and run it again.
+   */
+  const [blocked, setBlocked] = useState<"remove" | "recreate" | null>(null);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -110,6 +118,7 @@ export function WorktreeMenu({
 
   const remove = async (force: boolean) => {
     setBusy(true);
+    setBlocked(null);
     const r = await call((c) => c.RemoveThreadWorktree({ threadId, force, deleteBranch }));
     if (!alive.current) return;
     setBusy(false);
@@ -117,6 +126,7 @@ export function WorktreeMenu({
       setStep("closed");
       const reason = reasonOf(r.error);
       setNote((reason === null ? undefined : REMOVE_ERROR_COPY[reason]) ?? COPY.failed);
+      if (reason === "terminal-open") setBlocked("remove");
       changed();
       return;
     }
@@ -131,6 +141,7 @@ export function WorktreeMenu({
 
   const recreate = async () => {
     setBusy(true);
+    setBlocked(null);
     const r = await call((c) => c.RecreateThreadWorktree({ threadId }));
     if (!alive.current) return;
     setBusy(false);
@@ -139,6 +150,7 @@ export function WorktreeMenu({
     } else {
       const reason = reasonOf(r.error);
       setNote((reason === null ? undefined : RECREATE_ERROR_COPY[reason]) ?? COPY.recreateFailed);
+      if (reason === "terminal-open") setBlocked("recreate");
     }
     changed();
   };
@@ -169,6 +181,7 @@ export function WorktreeMenu({
             disabled={running || busy}
             onSelect={() => {
               setNote(null);
+              setBlocked(null);
               setDeleteBranch(false);
               setStep("confirm");
             }}
@@ -188,6 +201,28 @@ export function WorktreeMenu({
         <span data-testid="chat-worktree-note" role="status" title={note} className="min-w-0 truncate text-[12px]">
           {note}
         </span>
+      ) : null}
+      {blocked !== null ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          data-testid="chat-worktree-close-terminals"
+          disabled={busy}
+          className="h-6 shrink-0 px-2 text-[12px]"
+          onClick={() => {
+            const retry = blocked;
+            setBusy(true);
+            void closeChatTerminals(threadId).then(() => {
+              if (!alive.current) return;
+              setNote(null);
+              if (retry === "remove") void remove(false);
+              else void recreate();
+            });
+          }}
+        >
+          {blocked === "remove" ? COPY.closeAndRemove : COPY.closeAndRecreate}
+        </Button>
       ) : null}
       <ConfirmDialog
         open={step === "confirm"}
