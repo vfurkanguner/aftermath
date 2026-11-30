@@ -664,3 +664,91 @@ test("drawer-remove-terminal-open", async () => {
   await screenshot(e.page, "drawer-remove-terminal-open", "removed");
   evidence("drawer-remove-terminal-open", { copy: TERMINAL_OPEN, terminalsClosed: true, retried: true, removed: true });
 });
+
+test("drawer-open-real-html-report", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  // Task 3 carry-over: e2e's REAL HTML reporter (`@e2e-dev/html-reporter`, installed in the
+  // fixture project; `FIXTURE_HTML_REPORT=1` turns it on, media embedded) writes the page; the
+  // card's "Open report" URL must render it under the /test-report route's own headers (CSP and
+  // sandbox: inline script and style, data: media, an opaque origin, no network). The page is
+  // loaded in a hidden window of a throwaway in-memory session, as the system browser would.
+  const e = await setupP13E2e(tr, { FIXTURE_HTML_REPORT: "1" });
+  await setWindowSize(e, WINDOW_WIDE);
+  const title = "e2e-fail real report";
+  const c = await rpcCard(e.page, e.projectId, title);
+  await rpcMove(e.page, c.id, "test", 0);
+  await waitColumn(e.page, title, "in_progress", TEST_RUN_MS);
+  const detail = await detailOf(e, c.id);
+  expect(detail.testReport).toMatchObject({ passed: 1, failed: 1 });
+  expect(detail.testReport!.reportPath!.endsWith("report.html")).toBe(true);
+  const keptHtml = readFileSync(detail.testReport!.reportPath!, "utf8");
+  // The real reporter's page: inline module script, the report as embedded JSON, no external file.
+  expect(keptHtml).toContain('<script type="module"');
+  expect(keptHtml).toContain('id="e2e-report"');
+
+  const d = await openDrawer(e, title);
+  const opened = await recordOpened(e);
+  await d.getByTestId("drawer-tests").getByTestId("drawer-open-report").click();
+  await expect.poll(opened, { timeout: UI_MS, ...POLL }).toHaveLength(1);
+  const url = (await opened())[0]!;
+  expect(url).toMatch(REPORT_ROUTE);
+  const served = await fetch(url);
+  const csp = served.headers.get("content-security-policy") ?? "";
+  expect(csp).toContain("sandbox allow-scripts");
+  expect(csp).not.toContain("allow-same-origin");
+  expect(csp).toContain("connect-src 'none'");
+  expect(await served.text()).toBe(keptHtml);
+
+  // A hidden window (never shown), its own in-memory session; every console line is kept, so a
+  // CSP refusal ("Refused to …") is caught whatever the page then shows.
+  const windowEvent = e.launched.app.waitForEvent("window");
+  await e.launched.app.evaluate(({ BrowserWindow }, reportUrl) => {
+    const win = new BrowserWindow({ show: false, width: 1280, height: 900, webPreferences: { partition: "aftermath-e2e-report-view" } });
+    const lines: string[] = [];
+    (globalThis as unknown as { __reportConsole: string[]; __reportWin: unknown }).__reportConsole = lines;
+    (globalThis as unknown as { __reportWin: unknown }).__reportWin = win;
+    win.webContents.on("console-message", (...args: unknown[]) => {
+      const first = args[0] as { message?: string } | undefined;
+      lines.push(typeof first?.message === "string" ? first.message : String(args[2] ?? ""));
+    });
+    void win.loadURL(reportUrl);
+  }, url);
+  const report = await windowEvent;
+  try {
+    await report.waitForLoadState("load");
+    // The page rendered the run: the failing test (the one the agent wrote) and the passing one.
+    await expect(report.getByText("the card says goodbye").first()).toBeVisible({ timeout: UI_MS });
+    await expect(report.getByText("the home page greets").first()).toBeVisible({ timeout: UI_MS });
+    await expect(report.getByText("Goodbye fixture").first()).toBeAttached({ timeout: UI_MS });
+    const facts = await report.evaluate(async () => {
+      let network = "allowed";
+      try {
+        await fetch(location.href);
+      } catch {
+        network = "blocked";
+      }
+      return { origin: self.origin, network, text: document.body.innerText.length };
+    });
+    expect(facts.origin).toBe("null");
+    expect(facts.network).toBe("blocked");
+    expect(facts.text).toBeGreaterThan(0);
+    await screenshot(report, "drawer-open-real-html-report", "report-page");
+    const consoleLines = await e.launched.app.evaluate(() => [...(globalThis as unknown as { __reportConsole: string[] }).__reportConsole]);
+    // Only our own fetch probe may be refused; the page itself loaded and ran everything it needs.
+    const refused = consoleLines.filter((l) => /Refused to|Content Security Policy/i.test(l) && !/connect to/i.test(l));
+    expect(refused, consoleLines.join("\n")).toEqual([]);
+    evidence("drawer-open-real-html-report", {
+      reporter: "@e2e-dev/html-reporter",
+      inlineModuleScript: true,
+      rendered: ["the card says goodbye", "the home page greets"],
+      origin: facts.origin,
+      network: facts.network,
+      cspRefusals: refused.length,
+    });
+  } finally {
+    await e.launched.app.evaluate(() => {
+      const w = (globalThis as unknown as { __reportWin?: { destroy: () => void } }).__reportWin;
+      w?.destroy();
+    });
+  }
+});

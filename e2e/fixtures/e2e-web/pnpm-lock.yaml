@@ -166,6 +166,9 @@ importers:
 
   .:
     devDependencies:
+      '@e2e-dev/html-reporter':
+        specifier: 0.0.3
+        version: 0.0.3(e2e@0.25.0)
       '@e2e-dev/web':
         specifier: 0.17.0
         version: 0.17.0(@e2e-dev/core@0.25.0)(e2e@0.25.0)
@@ -198,6 +201,12 @@ packages:
     peerDependenciesMeta:
       ai:
         optional: true
+
+  '@e2e-dev/html-reporter@0.0.3':
+    resolution: {integrity: sha512-JW+1imyW6FdAqPAX6YzfxIyOc1g7X7jN5ygYqleWI3syGZfxgO/+QrWoRLOePqBPVcidlPRVnY4mcCW/JP+PIw==}
+    engines: {node: ^22.22.3 || >=24.8.0}
+    peerDependencies:
+      e2e: '>=0.24.1 <1'
 
   '@e2e-dev/web@0.17.0':
     resolution: {integrity: sha512-Y/KFh3yI5o4F9lZYBGTPq6gryAnqifl22/jvszInxKk5RwqQSXq1KH5Xq1OLgs6V/2BMnZ8QVZykmgE3evuciw==}
@@ -990,6 +999,10 @@ snapshots:
       '@napi-rs/image': 1.16.0
       pixelmatch: 8.0.0
       zod: 4.6.7
+
+  '@e2e-dev/html-reporter@0.0.3(e2e@0.25.0)':
+    dependencies:
+      e2e: 0.25.0
 
   '@e2e-dev/web@0.17.0(@e2e-dev/core@0.25.0)(e2e@0.25.0)':
     dependencies:

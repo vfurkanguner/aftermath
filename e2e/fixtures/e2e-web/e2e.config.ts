@@ -2,6 +2,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { E2EConfig } from "e2e";
 import { web } from "@e2e-dev/web";
+import { htmlReporter } from "@e2e-dev/html-reporter";
 
 /*
  * Phase 13's fixture suite: locator assertions only, never a model. The runner starts the page
@@ -30,6 +31,11 @@ const fixedPort = process.env.FIXTURE_APP_PORT;
 const port = fixedPort !== undefined && fixedPort !== "" ? fixedPort : "0";
 /** Aftermath's App URL (its "App start command" started the app): the runner starts nothing. */
 const appUrl = process.env.APP_URL;
+/**
+ * `FIXTURE_HTML_REPORT=1` (tests only): the run also writes e2e's real HTML report
+ * (`@e2e-dev/html-reporter`, media embedded), the page the card drawer's "Open report" serves.
+ */
+const htmlReport = process.env.FIXTURE_HTML_REPORT === "1";
 
 export default {
   targets: [
@@ -47,6 +53,7 @@ export default {
             },
     },
   ],
+  ...(htmlReport ? { reporters: ["list", htmlReporter({ media: "embed" })] } : {}),
   tests: ["tests/**/*.e2e.ts"],
   timeout: 600_000,
   workers: 1,
