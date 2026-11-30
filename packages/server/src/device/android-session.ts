@@ -87,6 +87,9 @@ export const ANDROID_BUTTONS = ["back", "home", "overview", "power"] as const;
 const KEYCODE_ENTER = "KEYCODE_ENTER";
 const ADB_INPUT_MS = 10_000;
 const SCREENSHOT_DEADLINE_MS = 15_000;
+/** How long a fresh boot may take to reach `sys.boot_completed` after gRPC says booted. */
+const ANDROID_READY_MS = 180_000;
+const ANDROID_READY_POLL_MS = 1_000;
 
 /** `input text` takes `%s` for a space; the rest is quoted for the device's shell. */
 const inputTextArg = (text: string): string => shellQuote(text.replace(/ /g, "%s"));
@@ -290,10 +293,35 @@ const connect = async (
   const screen: DeviceScreen = { width, height, scale: density / BASE_DPI };
 
   const adbPort = emulator.adbPort;
-  const shell = (command: string, timeoutMs: number): Promise<Buffer> =>
+  const rawShell = (command: string, timeoutMs: number): Promise<Buffer> =>
     !adb.available || adbPort === undefined
       ? Promise.reject(new DeviceActionUnsupported("adb is not available (Android SDK platform-tools)"))
       : adb.exec(avd.avd, adbPort, command, timeoutMs);
+  /**
+   * The emulator's gRPC says `booted` before Android has finished starting its services (seen:
+   * a launch through the package manager refused right after a cold boot). Every shell command
+   * waits once for `sys.boot_completed`, bounded; a device that never gets there is an error.
+   */
+  let ready: Promise<void> | null = null;
+  const androidReady = (): Promise<void> => {
+    ready ??= (async () => {
+      const until = Date.now() + ANDROID_READY_MS;
+      for (;;) {
+        const done = (await rawShell("getprop sys.boot_completed", ADB_INPUT_MS)).toString("utf8").trim() === "1";
+        if (done) return;
+        if (Date.now() > until) throw new Error("Android did not finish starting");
+        await sleep(ANDROID_READY_POLL_MS);
+      }
+    })().catch((error: unknown) => {
+      ready = null;
+      throw error;
+    });
+    return ready;
+  };
+  const shell = async (command: string, timeoutMs: number): Promise<Buffer> => {
+    await androidReady();
+    return rawShell(command, timeoutMs);
+  };
   const viaAdb = (): boolean => adb.available && adbPort !== undefined;
 
   // Inputs are sent in order, one at a time: a move must never overtake its down.
