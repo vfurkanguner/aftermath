@@ -682,7 +682,11 @@ export const runSuite = (spec: SuiteSpec): Effect.Effect<SuiteOutcome> =>
         if (settled) return;
         const browsers = doctorBrowsers(out);
         if (browsers === null) return settle({ kind: "error", message: DOCTOR_FAILED_COPY });
-        if (browsers.some((b) => b !== SANDBOX_BROWSER)) return settle({ kind: "error", message: SANDBOXED_TESTS_NEED_WEBKIT_COPY });
+        // Security review M3: no browser named at all fails closed too (the profile still refuses
+        // every other browser; this keeps the copy honest).
+        if (browsers.length === 0 || browsers.some((b) => b !== SANDBOX_BROWSER)) {
+          return settle({ kind: "error", message: SANDBOXED_TESTS_NEED_WEBKIT_COPY });
+        }
         next();
       });
     };
