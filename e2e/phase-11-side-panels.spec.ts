@@ -1601,7 +1601,19 @@ test("side-tabs-mouse-close-keeps-keys", async () => {
   await expect.poll(async () => (await sideTabsOf(e.page)).length, { timeout: UI_MS }).toBe(1);
   expect(await tabCount(e.page)).toBe(dockBefore);
   await screenshot(e.page, t, "maximised-keys");
-  evidence(t, { dockBefore, focusAfterMouseClose, columnRoutedAfterMouseClose: true, maximisedRoutedFromBody: true });
+
+  // Under a modal (the Spotlight) the maximised column takes no ⌘T / ⌘W, and the hidden dock neither.
+  const columnBefore = (await sideTabsOf(e.page)).length;
+  await openSpotlight(e.page);
+  await e.page.keyboard.press("Meta+KeyT");
+  await e.page.keyboard.press("Meta+KeyW");
+  await settled(e.page);
+  expect((await sideTabsOf(e.page)).length, "column tabs under the Spotlight").toBe(columnBefore);
+  expect(await tabCount(e.page), "dock tabs under the Spotlight").toBe(dockBefore);
+  await expect(e.page.getByTestId("spotlight")).toBeVisible();
+  await screenshot(e.page, t, "maximised-under-spotlight");
+  await e.page.keyboard.press("Escape");
+  evidence(t, { dockBefore, focusAfterMouseClose, columnRoutedAfterMouseClose: true, maximisedRoutedFromBody: true, keysIgnoredUnderModal: true });
 });
 
 test("side-tabs-draft-worktree-locked", async () => {
@@ -1834,4 +1846,63 @@ test("side-panel-overlay-leaves-composer", async () => {
   expect(edgeHit, "the chat's right edge (its scrollbar) is reachable").toBe(true);
   await screenshot(e.page, t, "overlay-with-chat");
   evidence(t, { windowWidth: WINDOW_MIN_WIDTH_PX, columnWidth: column.width, chatWidth: chatBox.width, sendReachable: hit, edgeReachable: edgeHit });
+});
+
+test("side-tabs-failed-terminal-keeps-worktree-toggle", async () => {
+  const t = "side-tabs-failed-terminal-keeps-worktree-toggle";
+  const e = await setupP10(tr);
+  await setWindowSize(e.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
+  // Every terminal slot is taken: the draft's column terminal cannot open.
+  const fill = TERMINAL_MAX_OPEN - (await terminals(e.page)).length;
+  for (let i = 0; i < fill; i++) {
+    const opened = await rawRpc(e.page, "OpenTerminal", { projectId: e.projectId, ...FILLER_SIZE });
+    if (!opened.ok) throw new Error(`filler terminal ${i} failed: ${opened.tag}`);
+  }
+  await projectRowOf(e).click();
+  await e.page.getByTestId("new-chat").click();
+  const draft = draftPanel(e.page);
+  const toggle = draft.getByTestId("composer-worktree-toggle");
+  await expect(toggle).toHaveAttribute("aria-pressed", "false", { timeout: UI_MS });
+  await openColumn(e.page);
+  if ((await e.page.getByTestId("side-new-tab-page").count()) === 0) await e.page.getByTestId("side-new-tab").click();
+  await kindCard(e, "terminal").click();
+  await expect(sideTerminal(e.page)).toHaveAttribute("data-state", "failed", { timeout: UI_MS });
+  // A failed open ran no shell anywhere: the toggle stays free.
+  await expect(toggle).toHaveAttribute("aria-disabled", "false");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+  await screenshot(e.page, t, "failed-tab-toggle-free");
+  evidence(t, { fill, tabFailed: true, toggleLocked: false });
+});
+
+test("side-panel-overlay-drag-no-app-render", async () => {
+  const t = "side-panel-overlay-drag-no-app-render";
+  const e = await setupP10(tr);
+  await setWindowSize(e.app, WINDOW_MIN_WIDTH_PX, WIDE_WINDOW.height);
+  await expect.poll(() => innerWidth(e.page), { timeout: UI_MS }).toBe(WINDOW_MIN_WIDTH_PX);
+  const a = await threadOf(e.page, e.projectId, "drag chat");
+  await openThreadPanel(e.page, a);
+  await openColumn(e.page);
+  await expect(panelOf(e)).toHaveAttribute("data-overlay", "true");
+  const insetVar = () => e.page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--side-dock-inset").trim());
+  const before = await insetVar();
+  // No app render: the main area's own attributes never change during the drag (React state
+  // would rewrite its inline style); only the root's CSS variable moves.
+  await e.page.evaluate(() => {
+    const el = document.querySelector('[data-testid="main-dock"]')!;
+    const w = window as unknown as { __e2eDockMutations: number };
+    w.__e2eDockMutations = 0;
+    new MutationObserver((records) => (w.__e2eDockMutations += records.length)).observe(el, { attributes: true });
+  });
+  const styleBefore = await e.page.getByTestId("main-dock").getAttribute("style");
+  await dragHandle(e, DRAG_LEFT_PX / 5);
+  await expect.poll(insetVar, { timeout: UI_MS }).toBe(`${RIGHT_WIDTH_MIN_PX}px`);
+  const mutations = await e.page.evaluate(() => (window as unknown as { __e2eDockMutations: number }).__e2eDockMutations);
+  expect(mutations, "main-dock attribute writes during the drag").toBe(0);
+  expect(await e.page.getByTestId("main-dock").getAttribute("style")).toBe(styleBefore);
+  const column = (await panelOf(e).boundingBox())!;
+  const dock = (await e.page.getByTestId("dock").boundingBox())!;
+  expect(Math.abs(dock.x + dock.width - column.x)).toBeLessThanOrEqual(PX_TOLERANCE);
+  await screenshot(e.page, t, "after-drag");
+  evidence(t, { insetBefore: before, insetAfter: `${RIGHT_WIDTH_MIN_PX}px`, mainDockMutations: mutations });
 });
