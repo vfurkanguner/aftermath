@@ -38,12 +38,14 @@ import {
  */
 
 /**
- * The drag handle's hit zone: the minimum target size (WCAG 2.5.8, the UI audit's 24 px), centred
- * on the column's 1 px left border, so half of it lies over the dock. Only a hairline shows.
+ * The drag handle's hit zone: the minimum target size (WCAG 2.5.8, the UI audit's 24 px), inside
+ * the column from its left border. Never over the dock: the chat's scrollbar sits at the dock's
+ * right edge and must keep every pixel of it. The strip and the body start past the zone
+ * (`HANDLE_INSET_CLASS`), so it covers no tab and no terminal; only a hairline shows.
  */
 const HANDLE_HIT_PX = 24;
-/** How far the hit zone reaches past the column's left edge: the column's clip lets it show there. */
-const HANDLE_OUTSIDE_PX = HANDLE_HIT_PX / 2;
+/** The left inset of the column's strip and body: the handle's zone (24 px = Tailwind 6). */
+const HANDLE_INSET_CLASS = "pl-6";
 /** One arrow-key step of the handle. */
 const KEY_STEP_PX = 16;
 
@@ -156,10 +158,9 @@ export function SidePanel() {
       data-maximised={rightMaximised ? "true" : "false"}
       tabIndex={-1}
       inert={!rightOpen}
-      // Closed, the clip is exact: the zero-wide column puts nothing over the dock.
-      style={{ width: shownWidth, overflowClipMargin: rightOpen ? HANDLE_OUTSIDE_PX : 0 }}
+      style={{ width: shownWidth }}
       className={cn(
-        "no-drag overflow-clip bg-bg outline-none",
+        "no-drag overflow-hidden bg-bg outline-none",
         !dragging && "transition-[width] duration-(--motion-base) ease-(--motion-easing)",
         floating ? `absolute inset-y-0 right-0 ${Z_SIDE_PANEL_CLASS}` : "relative shrink-0",
         overlay && "[box-shadow:var(--side-overlay-shadow)]",
@@ -183,10 +184,15 @@ export function SidePanel() {
           onPointerUp={endDrag}
           onPointerCancel={endDrag}
           onKeyDown={onHandleKey}
-          className="absolute inset-y-0 z-10 cursor-col-resize touch-none after:absolute after:inset-y-0 after:left-1/2 after:w-0.5 after:-translate-x-1/2 hover:after:bg-border focus-visible:after:bg-ring"
-          style={{ width: HANDLE_HIT_PX, left: -HANDLE_OUTSIDE_PX }}
+          className="absolute inset-y-0 z-10 cursor-col-resize touch-none after:absolute after:inset-y-0 after:left-0 after:w-0.5 hover:after:bg-border focus-visible:after:bg-ring"
+          style={{ width: HANDLE_HIT_PX, left: 0 }}
         />
-        <div className="flex h-(--tabs-strip-height) shrink-0 items-center gap-1 border-b border-border bg-sidebar px-2">
+        <div
+          className={cn(
+            "flex h-(--tabs-strip-height) shrink-0 items-center gap-1 border-b border-border bg-sidebar pr-2",
+            HANDLE_INSET_CLASS,
+          )}
+        >
           {/* A closed column mounts no tab strip and no body. */}
           {rightOpen && chat !== null ? (
             <SideTabStrip chatKey={chat.key} />
@@ -214,7 +220,7 @@ export function SidePanel() {
           id={SIDE_TABPANEL_ID}
           role={rightOpen && chat !== null ? "tabpanel" : undefined}
           aria-label={rightOpen && chat !== null ? "Side panel tab" : undefined}
-          className="min-h-0 flex-1"
+          className={cn("min-h-0 flex-1", HANDLE_INSET_CLASS)}
         >
           {!rightOpen ? null : chat === null ? (
             <div
