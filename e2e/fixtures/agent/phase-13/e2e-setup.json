@@ -9,7 +9,7 @@
         {
           "op": "write",
           "path": "e2e.config.ts",
-          "text": "import type { E2EConfig } from \"e2e\";\nimport { web } from \"@e2e-dev/web\";\n\nexport default {\n  targets: [\n    {\n      engine: web(),\n      app: {\n        url: \"http://127.0.0.1:0\",\n        command: { executable: \"node\", args: [\"node_modules/vite/bin/vite.js\", \"--port\", \"{port}\", \"--strictPort\", \"--host\", \"127.0.0.1\"] },\n      },\n    },\n  ],\n  tests: [\"tests/**/*.e2e.ts\"],\n  timeout: 600_000,\n  workers: 1,\n} satisfies E2EConfig;\n"
+          "text": "import type { E2EConfig } from \"e2e\";\nimport { web } from \"@e2e-dev/web\";\n\nexport default {\n  targets: [\n    {\n      engine: web({ browser: \"webkit\" }),\n      app: {\n        url: \"http://127.0.0.1:0\",\n        command: { executable: \"node\", args: [\"node_modules/vite/bin/vite.js\", \"--configLoader\", \"native\", \"--port\", \"{port}\", \"--strictPort\", \"--host\", \"127.0.0.1\"] },\n      },\n    },\n  ],\n  tests: [\"tests/**/*.e2e.ts\"],\n  timeout: 600_000,\n  workers: 1,\n} satisfies E2EConfig;\n"
         },
         {
           "op": "write",

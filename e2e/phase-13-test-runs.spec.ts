@@ -18,9 +18,11 @@
 // ids, states, counts, pids and env flags only.
 import { expect, test } from "@playwright/test";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 import { card, cardDetail, diag, dragCard, makeBoardRepo, rpcCard, rpcMove, startToast, workspace } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
 import { addProject, serverPid } from "./helpers/project";
@@ -59,6 +61,7 @@ import {
 } from "./helpers/phase13";
 
 const { screenshot, evidence, record, writeReport } = p13;
+const here = dirname(fileURLToPath(import.meta.url));
 const tr = newP13Tracker();
 const PAST_WINDOW_MS = START_UNDO_MS + 1_500;
 /** The suite timeout of the timeout test (E2E knob; the setting's unit is minutes). */
@@ -309,6 +312,106 @@ test("test-run-one-per-project", async () => {
   });
 });
 
+// ---------------------------------------------------------------- K-R13: the sandboxed suite
+
+/** A card thread's Bash sandbox mode, read from the database. */
+const threadSandbox = (e: P13Env, threadId: string): string => {
+  const db = new DatabaseSync(join(e.dataDir, "aftermath.db"), { readOnly: true });
+  try {
+    return String((db.prepare("SELECT sandbox FROM threads WHERE id = ?").get(threadId) as { sandbox: string }).sandbox);
+  } finally {
+    db.close();
+  }
+};
+/**
+ * A scratch dir outside every write root a sandboxed card gets (not under a temp root, a cache dir
+ * or the worktree): `e2e/test-results` (gitignored).
+ */
+const scratchOutsideSandbox = (prefix: string): string => {
+  const parent = join(here, "test-results");
+  mkdirSync(parent, { recursive: true });
+  return mkdtempSync(join(parent, prefix));
+};
+const COPY_NEEDS_WEBKIT =
+  "Sandboxed test runs use WebKit; set the e2e browser to webkit (or turn the sandbox off for this card)";
+
+test("test-run-sandboxed-webkit-pass", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  // Ruling K-R13: a card thread's sandbox is on by default, so its suite (and the app the config
+  // starts) runs under that sandbox's write policy. The fixture's WebKit suite passes there.
+  const probeDir = makeProbeDir(tr);
+  const e = await setupP13E2e(tr, { FIXTURE_PROBE_DIR: probeDir });
+  await setWindowSize(e, WINDOW_WIDE);
+  const c = await rpcCard(e.page, e.projectId, "e2e-pass sandboxed");
+  await rpcMove(e.page, c.id, "test", 0);
+  await waitColumn(e.page, "e2e-pass sandboxed", "done", TEST_RUN_MS);
+  const d = await detailOf(e, c.id);
+  expect(threadSandbox(e, d.card.threadId!)).toBe("on");
+  expect([d.testReport!.passed, d.testReport!.failed]).toEqual([2, 0]);
+  // The browser check ran first, inside the sandbox (it loads the agent-written config).
+  expect(readProbes(probeDir).map((p) => p.argv[0]).sort()).toEqual(expect.arrayContaining(["doctor", "run"]));
+  evidence("test-run-sandboxed-webkit-pass", { sandbox: "on", browser: "webkit", passed: 2, browserCheckFirst: true });
+});
+
+test("test-run-sandboxed-write-denied", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  // Ruling K-R13: an agent-written test that writes outside the thread's write policy fails with
+  // the sandbox's denial, and nothing is written there.
+  const escapeDir = scratchOutsideSandbox("k-r13-escape-");
+  tr.dirs.push(escapeDir);
+  const e = await setupP13E2e(tr, { FIXTURE_ESCAPE_DIR: escapeDir });
+  await setWindowSize(e, WINDOW_WIDE);
+  const c = await rpcCard(e.page, e.projectId, "e2e-escape sandboxed");
+  await rpcMove(e.page, c.id, "test", 0);
+  await waitColumn(e.page, "e2e-escape sandboxed", "in_progress", TEST_RUN_MS);
+  const d = await detailOf(e, c.id);
+  expect(threadSandbox(e, d.card.threadId!)).toBe("on");
+  expect(d.card.badge).toBe("tests-failed");
+  const failure = d.testReport!.failures.find((f) => f.name.includes("writes outside the worktree"))!;
+  expect(failure.message).toMatch(/EPERM|operation not permitted/);
+  expect(existsSync(join(escapeDir, "escaped.txt"))).toBe(false);
+  evidence("test-run-sandboxed-write-denied", { denial: "EPERM", fileWritten: false, home: "the fixture's own test passed" });
+});
+
+test("test-run-sandboxed-chromium-refused", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  // Ruling K-R13: a sandboxed thread's project whose e2e browser is not WebKit (Chromium's own
+  // sandbox cannot start inside it, and is never turned off) ends as test-error with the copy.
+  const e = await setupP13E2e(tr, { FIXTURE_BROWSER: "chromium" });
+  await setWindowSize(e, WINDOW_WIDE);
+  const c = await rpcCard(e.page, e.projectId, "e2e-pass chromium");
+  await rpcMove(e.page, c.id, "test", 0);
+  await expect(card(e.page, "e2e-pass chromium")).toHaveAttribute("data-badge", "test-error", { timeout: TEST_RUN_MS });
+  const d = await detailOf(e, c.id);
+  expect(d.card.column).toBe("test");
+  expect(d.lastError).toBe(COPY_NEEDS_WEBKIT);
+  expect(d.testReport).toBeNull();
+  await screenshot(e.page, "test-run-sandboxed-chromium-refused", "test-error");
+  evidence("test-run-sandboxed-chromium-refused", { browser: "chromium", outcome: "test-error", copy: COPY_NEEDS_WEBKIT });
+});
+
+test("test-run-unsandboxed-unchanged", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  // Ruling K-R13: a card thread with its sandbox off runs the suite as before, any browser.
+  const escapeDir = scratchOutsideSandbox("k-r13-open-");
+  tr.dirs.push(escapeDir);
+  const e = await setupP13E2e(tr, { FIXTURE_BROWSER: "chromium", FIXTURE_ESCAPE_DIR: escapeDir });
+  await setWindowSize(e, WINDOW_WIDE);
+  const c = await rpcCard(e.page, e.projectId, "e2e-escape unsandboxed");
+  await rpcMove(e.page, c.id, "in_progress", 0);
+  await waitColumn(e.page, "e2e-escape unsandboxed", "review", TEST_RUN_MS);
+  const threadId = (await detailOf(e, c.id)).card.threadId!;
+  expect((await rawRpc(e.page, "SetThreadSandbox", { threadId, sandbox: "off" })).ok).toBe(true);
+  await rpcMove(e.page, c.id, "test", 0);
+  await waitColumn(e.page, "e2e-escape unsandboxed", "done", TEST_RUN_MS);
+  const d = await detailOf(e, c.id);
+  expect(threadSandbox(e, threadId)).toBe("off");
+  expect(d.testReport!.failed).toBe(0);
+  // Unsandboxed, the suite's write lands: exactly what the sandboxed run above refuses.
+  expect(existsSync(join(escapeDir, "escaped.txt"))).toBe(true);
+  evidence("test-run-unsandboxed-unchanged", { sandbox: "off", browser: "chromium", outcome: "done", writeLanded: true });
+});
+
 test("test-run-telemetry-off", async () => {
   test.setTimeout(TEST_RUN_MS * 2);
   // Nothing in the runner's env turns telemetry off: only Aftermath's spawn can.
@@ -329,6 +432,9 @@ test("test-run-telemetry-off", async () => {
   expect(run.length).toBe(1);
   expect(probes.length).toBeGreaterThanOrEqual(3);
   for (const p of probes) expect(p.E2E_TELEMETRY_DISABLED, `pid ${p.pid} argv ${p.argv.join(" ")}`).toBe("1");
+  // Ruling K-R13: this card's thread is sandboxed, so these ran inside it, the browser check too.
+  expect(threadSandbox(e, (await detailOf(e, c.id)).card.threadId!)).toBe("on");
+  expect(probes.some((p) => p.argv[0] === "doctor")).toBe(true);
   // The turn's tool result names the server's tools (the MCP handshake really ran).
   const threadId = (await detailOf(e, c.id)).card.threadId!;
   const results = storedEvents(e.dataDir, threadId).filter((ev) => ev.type === "tool-result").map((ev) => String(ev.body.output ?? ""));
@@ -471,7 +577,8 @@ const setTestSettings = async (e: P13Env, payload: Record<string, unknown>): Pro
 };
 
 /** The Vite app of the fixture as an "App start command" on `port`. */
-const appCommand = (port: number) => `node node_modules/vite/bin/vite.js --port ${port} --strictPort --host 127.0.0.1`;
+/** Vite as the fixture config starts it (`--configLoader native`: no bundled config in `node_modules`, K-R13). */
+const appCommand = (port: number) => `node node_modules/vite/bin/vite.js --configLoader native --port ${port} --strictPort --host 127.0.0.1`;
 
 const isInside = (dir: string, path: string): boolean => {
   const real = realpathSync(dir);

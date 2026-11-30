@@ -27,6 +27,8 @@ if (probeDir !== undefined && probeDir !== "") {
   );
 }
 
+/** `chromium` (tests only): the project a sandboxed run refuses (ruling K-R13). Default WebKit. */
+const browser = process.env.FIXTURE_BROWSER === "chromium" ? "chromium" : "webkit";
 const fixedPort = process.env.FIXTURE_APP_PORT;
 const port = fixedPort !== undefined && fixedPort !== "" ? fixedPort : "0";
 /** Aftermath's App URL (its "App start command" started the app): the runner starts nothing. */
@@ -40,7 +42,9 @@ const htmlReport = process.env.FIXTURE_HTML_REPORT === "1";
 export default {
   targets: [
     {
-      engine: web(),
+      // Ruling K-R13: a sandboxed card thread's suite runs inside its seatbelt sandbox, where only
+      // WebKit runs without turning a sandbox of its own off (`FIXTURE_BROWSER` picks another).
+      engine: web({ browser: browser }),
       app:
         appUrl !== undefined && appUrl !== ""
           ? { url: appUrl }
@@ -48,7 +52,9 @@ export default {
               url: `http://127.0.0.1:${port}`,
               command: {
                 executable: "node",
-                args: ["node_modules/vite/bin/vite.js", "--port", port === "0" ? "{port}" : port, "--strictPort", "--host", "127.0.0.1"],
+                // `vite.config.mjs` puts Vite's cache in the project; loaded natively, Vite writes no
+                // bundled config into `node_modules` (a worktree's is the fixture's, outside it).
+                args: ["node_modules/vite/bin/vite.js", "--configLoader", "native", "--port", port === "0" ? "{port}" : port, "--strictPort", "--host", "127.0.0.1"],
               },
             },
     },

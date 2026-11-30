@@ -1,0 +1,23 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": {
+        "file_path": "tests/escape.e2e.ts"
+      },
+      "output": "Wrote tests/escape.e2e.ts",
+      "apply": [
+        {
+          "op": "write",
+          "path": "tests/escape.e2e.ts",
+          "text": "import { test } from \"@e2e-dev/web\";\nimport { expect } from \"e2e\";\nimport { writeFileSync } from \"node:fs\";\nimport { join } from \"node:path\";\n\ntest(\"writes outside the worktree\", async ({ app, screen }) => {\n  writeFileSync(join(process.env.FIXTURE_ESCAPE_DIR ?? \"\", \"escaped.txt\"), \"written by the suite\");\n  await app.open(\"/\");\n  await expect(screen.getByRole(\"heading\")).toHaveText(\"Hello fixture\");\n});\n"
+        }
+      ]
+    },
+    {
+      "type": "text",
+      "text": "Added tests/escape.e2e.ts."
+    }
+  ]
+}

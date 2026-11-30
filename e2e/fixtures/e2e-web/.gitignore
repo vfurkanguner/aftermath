@@ -1,3 +1,5 @@
 # The engine's browsers (PLAYWRIGHT_BROWSERS_PATH of phase 13's launches) and e2e's own output.
 .browsers/
 .e2e/
+# Vite's dependency cache (vite.config.mjs).
+.vite-cache/

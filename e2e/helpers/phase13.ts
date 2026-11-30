@@ -286,6 +286,7 @@ const E2E_PROJECT_FILES = [
   "pnpm-lock.yaml",
   "index.html",
   "e2e.config.ts",
+  "vite.config.mjs",
   "tests/home.e2e.ts",
   "tools/fake-report.mjs",
 ] as const;
@@ -307,12 +308,26 @@ export const TEST_RUN_MS = 120_000;
  * lockfile, pnpm, under the shared install lock). No-op when already there.
  */
 export function ensureE2eProjectInstalled(): void {
-  if (existsSync(join(E2E_PROJECT_DIR, "node_modules", ".bin", "e2e"))) return;
-  execFileSync("/usr/bin/lockf", ["-k", INSTALL_LOCK, "pnpm", "install", "--ignore-workspace", "--frozen-lockfile"], {
-    cwd: E2E_PROJECT_DIR,
-    stdio: "ignore",
-  });
+  if (!existsSync(join(E2E_PROJECT_DIR, "node_modules", ".bin", "e2e"))) {
+    execFileSync("/usr/bin/lockf", ["-k", INSTALL_LOCK, "pnpm", "install", "--ignore-workspace", "--frozen-lockfile"], {
+      cwd: E2E_PROJECT_DIR,
+      stdio: "ignore",
+    });
+  }
+  // Ruling K-R13: the fixture's suite runs WebKit (a sandboxed card thread's only browser), into
+  // the fixture's own browsers dir, never under any HOME.
+  const browsers = existsSync(E2E_BROWSERS_DIR) ? readdirSync(E2E_BROWSERS_DIR) : [];
+  if (!browsers.some((name) => name.startsWith(WEBKIT_DIR_PREFIX))) {
+    execFileSync("/usr/bin/lockf", ["-k", INSTALL_LOCK, "node", PLAYWRIGHT_CLI, "install", "webkit"], {
+      cwd: E2E_PROJECT_DIR,
+      env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: E2E_BROWSERS_DIR },
+      stdio: "ignore",
+    });
+  }
 }
+/** `@e2e-dev/web`'s Playwright, its CLI (the version its engine launches). */
+const PLAYWRIGHT_CLI = join("node_modules", ".pnpm", "playwright-core@1.65.1", "node_modules", "playwright-core", "cli.js");
+const WEBKIT_DIR_PREFIX = "webkit-";
 
 /**
  * A committed repo holding the fixture project. `node_modules` is a committed symlink to the
