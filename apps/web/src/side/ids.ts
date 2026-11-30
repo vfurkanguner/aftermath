@@ -6,3 +6,5 @@ export const SIDE_PANEL_ID = "side-panel";
 export const Z_SIDE_PANEL_CLASS = "z-20";
 export const Z_SIDE_TOGGLE_CLASS = "z-30";
 export const SIDE_TABPANEL_ID = "side-panel-tabpanel";
+/** A column tab's element id: the tabpanel is labelled by the selected one. */
+export const sideTabElementId = (tabId: string): string => `side-tab-${tabId}`;
