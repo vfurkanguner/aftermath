@@ -128,7 +128,63 @@ const boardSensors = (): DndSensors => {
   return sensors;
 };
 
-const label = (column: BoardColumnId): string => BOARD_COLUMN_LABELS[column];
+type Announcer = (event: never, manager: unknown) => string | undefined;
+type Monitor = { addEventListener(name: string, listener: (event: never, manager: unknown) => void): () => void };
+type PluginBase = new (manager: { monitor: Monitor }) => { destroy(): void };
+/** `@dnd-kit`'s own debounce of the announcements of events that fire on every move. */
+const MOVE_ANNOUNCE_DEBOUNCE_MS = 500;
+const MOVE_EVENTS: ReadonlySet<string> = new Set(["dragover", "dragmove"]);
+/** The live region's id prefix: `@dnd-kit`'s own, which the board's drag tests read. */
+const ANNOUNCEMENT_ID_PREFIX = "dnd-kit-announcement";
+
+/**
+ * The board's live region, in place of `@dnd-kit`'s Accessibility plugin (phase 13 perf). That
+ * plugin's one effect walks every registered draggable and reads each one's drag state, so it
+ * reruns over the whole board each time a card registers: mounting 1 000 cards cost a quadratic
+ * 140 ms of attribute reads in one task. The attributes it set are the card handle's own
+ * (`role`, `tabIndex`, `aria-roledescription`, `aria-describedby`, `aria-pressed`); this keeps
+ * the rest, the polite live region with the board's announcements. `Base` is the plugin base
+ * class, taken from the Accessibility plugin itself (`@dnd-kit/react` exports neither).
+ */
+const boardAnnouncer = (Base: PluginBase, id: string, announcements: Record<string, Announcer>) =>
+  class BoardAnnouncer extends Base {
+    constructor(manager: { monitor: Monitor }) {
+      super(manager);
+      const region = document.createElement("div");
+      region.id = `${ANNOUNCEMENT_ID_PREFIX}-${id}`;
+      region.setAttribute("role", "status");
+      region.setAttribute("aria-live", "polite");
+      region.setAttribute("aria-atomic", "true");
+      region.className = "sr-only";
+      const text = document.createTextNode("");
+      region.appendChild(text);
+      document.body.append(region);
+      let latest: string | null = null;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const say = (): void => {
+        if (latest !== null && text.nodeValue !== latest) text.nodeValue = latest;
+      };
+      const offs = Object.entries(announcements).map(([name, announce]) =>
+        manager.monitor.addEventListener(name, (event, m) => {
+          const said = announce(event, m);
+          if (said === undefined || said === text.nodeValue) return;
+          latest = said;
+          clearTimeout(timer);
+          if (MOVE_EVENTS.has(name)) timer = setTimeout(say, MOVE_ANNOUNCE_DEBOUNCE_MS);
+          else say();
+        }),
+      );
+      const destroy = this.destroy.bind(this);
+      this.destroy = () => {
+        destroy();
+        clearTimeout(timer);
+        for (const off of offs) off();
+        region.remove();
+      };
+    }
+  };
+
+const label =(column: BoardColumnId): string => BOARD_COLUMN_LABELS[column];
 const quoted = (title: string): string => `“${title}”`;
 const isColumnId = (id: string): id is BoardColumnId => (BOARD_COLUMNS as readonly string[]).includes(id);
 
@@ -505,15 +561,27 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
       announcements,
       screenReaderInstructions: { draggable: INSTRUCTIONS },
     };
-    // `@dnd-kit/react` does not export the Accessibility plugin; it is the default plugin that
-    // has no `configure` of its own. Configuring those (Cursor and PreventSelection take no
-    // such options) sets the announcements without depending on the defaults' order.
-    return ((defaults: PluginList): PluginList =>
-      defaults.map((plugin) =>
+    // `@dnd-kit/react` does not export the Accessibility plugin. It is the default plugin whose
+    // code sets `aria-roledescription` (a string no minifier renames); it is replaced by the
+    // board's own announcer (above). Should it not be found, the old way stands: configuring the
+    // defaults without a `configure` of their own (Cursor and PreventSelection take no such
+    // options) sets the announcements without depending on the defaults' order.
+    const isAccessibility = (plugin: unknown): plugin is PluginBase =>
+      typeof plugin === "function" &&
+      !Object.prototype.hasOwnProperty.call(plugin, "configure") &&
+      Function.prototype.toString.call(plugin).includes("aria-roledescription");
+    return ((defaults: PluginList): PluginList => {
+      const found = defaults.find(isAccessibility);
+      if (found !== undefined) {
+        const announcer = boardAnnouncer(Object.getPrototypeOf(found) as PluginBase, options.id, announcements as unknown as Record<string, Announcer>);
+        return defaults.map((plugin) => (plugin === found ? (announcer as unknown as typeof plugin) : plugin));
+      }
+      return defaults.map((plugin) =>
         typeof plugin === "function" && !Object.prototype.hasOwnProperty.call(plugin, "configure")
           ? (plugin as unknown as { configure(o: object): typeof plugin }).configure(options)
           : plugin,
-      )) as DndPlugins;
+      );
+    }) as DndPlugins;
   }, [projectId, instructionsId]);
 
   const boardSensorList = boardSensors();

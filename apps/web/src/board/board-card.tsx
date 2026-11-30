@@ -182,6 +182,7 @@ export const BoardCard = memo(function BoardCard({
         tabIndex={0}
         aria-roledescription="card"
         aria-describedby={actions.instructionsId}
+        aria-pressed={isDragSource}
         data-testid="board-card-handle"
         data-card-id={id}
         onClick={onClick}
