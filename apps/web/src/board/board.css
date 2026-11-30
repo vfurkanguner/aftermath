@@ -6,6 +6,13 @@
 
 .board-card {
   contain: layout paint style;
+  /*
+   * A card scrolled out of its column's view is not laid out or painted (a full board holds
+   * 1 000 cards; phase 13's perf). Its last measured height stands in for it, so the column's
+   * scroll height and the cards around it never move.
+   */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 72px;
   /* `translate`, not `transform`: the drag library owns the card's transform. */
   transition:
     translate var(--motion-fast) var(--motion-easing),
