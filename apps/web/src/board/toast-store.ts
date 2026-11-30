@@ -69,6 +69,8 @@ export interface ToastsView {
 
 interface Slot {
   toast: Toast;
+  /** The server closed the window while this window's own Undo was in flight: its reply ends the toast. */
+  closedWhileUndoing?: boolean;
   dismissTimer: ReturnType<typeof setTimeout> | null;
   tickTimer: ReturnType<typeof setTimeout> | null;
   /** `performance.now()` at which the undo window ends (start toasts). */
@@ -217,6 +219,21 @@ export const pushNoticeToast = (text: string): void => {
 };
 
 /**
+ * The server says the window closed early (an agent-opened window the owner moved the card out
+ * of, or undid; final review B-M2): the toast goes. Never while its own Undo is in flight (the
+ * owner's Undo itself closes the window): that reply ends the toast, whatever it says.
+ */
+export const closeStartToast = (runId: string): void => {
+  const slot = slots.get(runId);
+  if (slot === undefined || slot.toast.kind !== "start") return;
+  if (slot.toast.phase === "undoing") {
+    slot.closedWhileUndoing = true;
+    return;
+  }
+  dismissToast(runId);
+};
+
+/**
  * Undo of a start toast: `UndoStart`. Success dismisses the toast; `UndoExpired` (the window
  * passed on the server, which is the judge) swaps the text to `Already started`.
  */
@@ -231,7 +248,7 @@ export const undoStartToast = async (runId: string): Promise<void> => {
   patchStart(slot, { phase: "undoing" });
   const r = await call((c) => c.UndoStart({ cardId, runId }));
   const current = slots.get(runId);
-  if (r.ok) {
+  if (r.ok || current?.closedWhileUndoing === true) {
     dismissToast(runId);
     return;
   }

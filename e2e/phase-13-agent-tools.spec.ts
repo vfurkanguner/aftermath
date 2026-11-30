@@ -70,6 +70,8 @@ const COPY_DONE_REFUSED = "Only a passing test run or the owner can put a card i
 const COPY_TEST_STAYS = "Aftermath runs the suite after this turn; finish your reply.";
 /** Final review I1. */
 const COPY_START_MORE = "Ask the owner to start more cards";
+/** Re-review item 2: how long the owner's UndoStart reply is held back. */
+const UNDO_REPLY_HOLD_MS = 1_500;
 /** The window's title strip (the side toggles' row): a toast starts below it. */
 const TITLE_STRIP_PX = 28;
 /** Ruling K-R12. */
@@ -485,6 +487,73 @@ test("agent-start-toast-closes-on-owner-move", async () => {
   expect(runRows(e, c.id).map((r) => `${r.kind}:${r.state}`)).toEqual(["test:cancelled"]);
   await expect(e.page.getByTestId("board-notice")).toHaveCount(0);
   evidence("agent-start-toast-closes-on-owner-move", { ownerMove: "test → backlog", toastAfter: 0, notices: 0 });
+});
+
+test("agent-start-toast-own-undo-kept", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  // Re-review item 2: the owner's own Undo closes the window too, so the server announces it closed
+  // while that Undo's reply is still on its way. The toast stays ("undoing") until the reply,
+  // which then ends it; no "Could not undo" or "Already started" follows. The reply is held here
+  // until the closed announcement has been seen.
+  const e = await setupTools();
+  await setWindowSize(e, WINDOW_WIDE);
+  await installSocketHook(e.page);
+  await expect(e.page.getByTestId("server-status")).toHaveText(/^Connected/, { timeout: UI_MS });
+  await e.page.evaluate((holdMs) => {
+    const w = window as unknown as {
+      __e2eOnSend: ((s: WebSocket, d: string) => void) | null;
+      __e2eOnMessage: ((s: WebSocket, d: string) => boolean) | null;
+      __undo: { closedSeen: number; held: number; released: number; phaseAtClosed: string | null };
+    };
+    w.__undo = { closedSeen: 0, held: 0, released: 0, phaseAtClosed: null };
+    const items = (data: string): Record<string, unknown>[] => {
+      try {
+        const parsed: unknown = JSON.parse(data);
+        return (Array.isArray(parsed) ? parsed : [parsed]) as Record<string, unknown>[];
+      } catch {
+        return [];
+      }
+    };
+    let undoId: string | null = null;
+    w.__e2eOnSend = (_s, data) => {
+      const request = items(data).find((m) => m.tag === "UndoStart");
+      if (request !== undefined) undoId = String(request.id);
+    };
+    let passing = false;
+    w.__e2eOnMessage = (socket, data) => {
+      if (data.includes('"closed":true')) {
+        w.__undo.closedSeen += 1;
+        w.__undo.phaseAtClosed = document.querySelector('[data-testid="start-toast"]')?.getAttribute("data-phase") ?? "gone";
+      }
+      if (passing || undoId === null) return false;
+      if (!items(data).some((m) => m._tag === "Exit" && String(m.requestId) === undoId)) return false;
+      w.__undo.held += 1;
+      setTimeout(() => {
+        passing = true;
+        w.__undo.released += 1;
+        socket.dispatchEvent(new MessageEvent("message", { data }));
+        passing = false;
+      }, holdMs);
+      return true;
+    };
+  }, UNDO_REPLY_HOLD_MS);
+  await chatAgentStart(e, e.projectId, "own undo chat");
+  const toast = startToast(e.page, "chat test card");
+  await expect(toast).toContainText(testingToast("chat test card"), { timeout: UI_MS });
+  await toast.getByTestId("start-toast-undo").click();
+  const undo = () => e.page.evaluate(() => (window as unknown as { __undo: { closedSeen: number; held: number; released: number } }).__undo);
+  await expect.poll(async () => (await undo()).closedSeen, { timeout: UI_MS, intervals: [50] }).toBeGreaterThan(0);
+  // The closed announcement came while the reply was held: the toast is still there, undoing.
+  expect((await undo()).released).toBe(0);
+  await expect(toast).toHaveAttribute("data-phase", "undoing");
+  await expect.poll(async () => (await undo()).released, { timeout: UI_MS, intervals: [50] }).toBe(1);
+  await expect(toast).toHaveCount(0, { timeout: UI_MS });
+  await new Promise((r) => setTimeout(r, PAST_WINDOW_MS));
+  await expect(e.page.getByTestId("board-notice")).toHaveCount(0);
+  await expect(e.page.getByTestId("start-toast")).toHaveCount(0);
+  const c = cardByTitle(e, "chat test card")!;
+  expect(runRows(e, c.id).map((r) => `${r.kind}:${r.state}`)).toEqual(["test:cancelled"]);
+  evidence("agent-start-toast-own-undo-kept", { closedBeforeReply: true, phaseWhileHeld: "undoing", notices: 0 });
 });
 
 test("agent-start-toast-sidebar-closed", async () => {
