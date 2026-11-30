@@ -20,14 +20,14 @@
 // - an Android rotation is assumed instead of confirmed: the stream says "landscape" while the
 //   emulator never turned (or never says so), so taps after it cannot be mapped.
 import { expect, test } from "@playwright/test";
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ANDROID_SDK, avdEnv } from "./helpers/avd-fixtures.mjs";
 import { type Launched } from "./helpers/launch";
-import { annexB, decodeToPng, diffShare, p12, pictureStats, removeScratch, scratchDir, sleep, writeBytes } from "./helpers/phase12";
+import { annexB, decodeToPng, diffShare, FFMPEG, p12, pictureStats, removeScratch, scratchDir, sleep, writeBytes } from "./helpers/phase12";
 import {
   auditFileOf,
   auditOfApp,
@@ -76,13 +76,13 @@ const COPY_TAKEN = (title: string) =>
 const COPY_ENDED = "This chat's device is no longer open (it was closed or shut down). The owner can open it again in this chat's Device tab.";
 const COPY_IOS_TREE = "device_ui_tree works on Android only. On iOS, use device_screenshot.";
 const COPY_SETTING = "Let Claude use the device";
+const COPY_NO_FIELD = "No text field has focus on the device. Tap the field first (device_tap), then type.";
 
 const TEST_MS = 900_000;
 const OPEN_ANDROID_MS = 660_000;
 const OPEN_IOS_MS = 120_000;
 const TURN_MS = 90_000;
 const SETTLE_MS = 2_500;
-const SEARCH_READY_MS = 30_000;
 const PANEL_WIDTH = 432;
 /** The same screen, seen twice: at most this share of pixels differ (a clock, a cursor). */
 const SAME_SCREEN = 0.06;
@@ -144,6 +144,12 @@ test.describe.serial("device tools", () => {
   const TITLES = { I: "Device tools iOS", K: "Device tools Android", N: "Device tools no keyboard", B: "Device tools other chat" };
   const opened: { I: Opened | null; K: Opened | null; N: Opened | null } = { I: null, K: null, N: null };
   const SIM = (): { udid: string; name: string } => sims!.devices[0]!;
+  /** The adb serials of this run's fixture emulators (`127.0.0.1:<console port + 1>`), from the listing. */
+  const adbSerials = new Set<string>();
+  const noteSerials = async (): Promise<void> => {
+    const list = await rpc!.ok<{ android: { avd: string; port?: number }[] }>("ListDevices", {});
+    for (const d of list.android) if ((d.avd === AVD_K || d.avd === AVD_N) && d.port !== undefined) adbSerials.add(`127.0.0.1:${d.port + 1}`);
+  };
 
   /** One scripted turn in `chat`; its device tool calls with their results. */
   const turn = async (chat: string, prompt: string): Promise<ToolOutcome[]> => {
@@ -181,22 +187,6 @@ test.describe.serial("device tools", () => {
     return { file, outcome };
   };
   const tree = async (chat: string): Promise<string> => (await ok(chat, "tree")).output;
-  /**
-   * Settings' search view takes keys only once it has settled: it opens with an animation and
-   * loads its suggestions, and keys typed meanwhile are lost (runs 4 and 5: "allpaper",
-   * "llpaper", through gRPC and adb alike). Waits for its focused field and two equal dumps.
-   */
-  const searchReady = async (chat: string): Promise<void> => {
-    let previous = "";
-    const until = Date.now() + SEARCH_READY_MS;
-    for (;;) {
-      await sleep(SETTLE_MS);
-      const now = await tree(chat);
-      if (/EditText .*focused/.test(now) && now === previous) return;
-      if (Date.now() > until) throw new Error("Settings' search view did not settle");
-      previous = now;
-    }
-  };
 
   test.beforeAll(async () => {
     test.setTimeout(TEST_MS);
@@ -265,6 +255,7 @@ test.describe.serial("device tools", () => {
 
     // Android (keyboard): the tool's picture is the stream's newest PNG.
     opened.K = await rpc!.ok<Opened>("OpenDevice", { platform: "android", id: AVD_K, chatKey: chats.K }, OPEN_ANDROID_MS);
+    await noteSerials();
     const k = await DeviceStream.open(rpc!.serverUrl, opened.K.stream, { w: String(PANEL_WIDTH) });
     await until(() => k.pictures.length > 0, 30_000, "an Android picture");
     await rpc!.ok("DeviceInput", { deviceSessionId: opened.K.deviceSessionId, event: { type: "button", name: "home" } });
@@ -329,8 +320,11 @@ test.describe.serial("device tools", () => {
     const search = centerOf(settings, /Search settings|search_action_bar/);
     expect(search, "Settings' search bar").not.toBeNull();
     await ok(chats.K, `tap ${search!.x} ${search!.y}`);
-    await searchReady(chats.K);
-    await ok(chats.K, "type wallpaper");
+    await sleep(SETTLE_MS);
+    // Typed right after the search view opened (it drops keys while it settles): the tool reads
+    // the field back and puts in what was lost.
+    const typed = await ok(chats.K, "type wallpaper");
+    expect(typed.output).toBe(`Typed 9 characters; the field now shows "wallpaper".`);
     await sleep(SETTLE_MS);
     settings = await tree(chats.K);
     expect(settings, "the typed text is in the search field").toMatch(/EditText "wallpaper"/);
@@ -379,6 +373,9 @@ test.describe.serial("device tools", () => {
       expect(c.x).toBeLessThanOrEqual(space.width);
       expect(c.y).toBeLessThanOrEqual(space.height);
     }
+    // No focused field on the launcher: typing is refused, not sent into nowhere.
+    const nowhere = await tool(chats.K, "type hello");
+    expect([nowhere.isError, nowhere.output]).toEqual([true, COPY_NO_FIELD]);
     const ios = await tool(chats.I, "tree");
     expect(ios.isError).toBe(true);
     expect(ios.output).toBe(COPY_IOS_TREE);
@@ -393,6 +390,7 @@ test.describe.serial("device tools", () => {
     expect(list.android.find((d) => d.avd === AVD_K)?.keyboard).toBe(true);
     expect(list.android.find((d) => d.avd === AVD_N)?.keyboard).toBe(false);
     opened.N = await rpc!.ok<Opened>("OpenDevice", { platform: "android", id: AVD_N, chatKey: chats.N }, OPEN_ANDROID_MS);
+    await noteSerials();
     expect([...opened.N.buttons].sort()).toEqual(["back", "home", "overview", "power"]);
     expect([...opened.I!.buttons].sort()).toEqual(["home", "lock", "siri"]);
     const onLauncher = (t: string) => /desc="Chrome"|"Chrome"/.test(t) && !/Network & internet/.test(t);
@@ -436,8 +434,9 @@ test.describe.serial("device tools", () => {
     await sleep(SETTLE_MS);
     const search = centerOf(await tree(chats.N), /Search settings|search_action_bar/);
     await ok(chats.N, `tap ${search!.x} ${search!.y}`);
-    await searchReady(chats.N);
-    await ok(chats.N, "type display");
+    await sleep(SETTLE_MS);
+    const typedN = await ok(chats.N, "type display");
+    expect(typedN.output).toBe(`Typed 7 characters; the field now shows "display".`);
     await sleep(SETTLE_MS);
     expect(await tree(chats.N), "typed without a keyboard").toMatch(/EditText "display"/);
     // A button the platform does not have: a refusal naming the ones it has.
@@ -485,6 +484,43 @@ test.describe.serial("device tools", () => {
     expect(tall.height).toBeGreaterThan(tall.width);
     k.close();
     evidence("device-android-rotate-ack", { ackMs, screens: screens().map((c) => c.orientation), landscapePicture: [wide.width, wide.height], toolLandscape: ls, chrome, portraitPicture: [tall.width, tall.height] });
+  });
+
+  test("device-tools-ios-rotated", async () => {
+    test.setTimeout(TEST_MS);
+    // iOS turned: the tool's picture is upright (the framebuffer never turns, so it is the tab's
+    // frame turned clockwise), and a tap on it lands where the picture shows (Task 3's mapping).
+    spawnSync("/usr/bin/xcrun", ["simctl", "--set", sims!.set, "terminate", SIM().udid, IOS_SETTINGS], { timeout: 30_000 });
+    spawnSync("/usr/bin/xcrun", ["simctl", "--set", sims!.set, "launch", SIM().udid, IOS_SETTINGS], { timeout: 60_000 });
+    const ios = await DeviceStream.open(rpc!.serverUrl, opened.I!.stream);
+    try {
+      await until(() => ios.units.some((u) => u.keyframe), 20_000, "an iOS keyframe");
+      await rpc!.ok("DeviceInput", { deviceSessionId: opened.I!.deviceSessionId, event: { type: "rotate", to: "landscape-left" } }, 30_000);
+      await until(() => ios.controls.some((c) => c.type === "screen" && c.orientation === "landscape-left"), 10_000, "the helper's landscape-left");
+      await sleep(SETTLE_MS * 2);
+      const before = await shot(chats.I, "device-tools-ios-rotated--before");
+      const size = pngSize(before.file);
+      expect(size.width, "the tool's picture is landscape").toBeGreaterThan(size.height);
+      const config = ios.controls.filter((c) => c.type === "config").at(-1) as unknown as { avcC: string };
+      const h264 = join(scratch, "ios-rotated.h264");
+      writeBytes(h264, annexB(Buffer.from(config.avcC, "base64"), ios.avc));
+      const frame = join(scratch, "ios-rotated-frame.png");
+      decodeToPng(h264, frame);
+      const upright = join(artifactDir, "device-tools-ios-rotated--tab-frame-turned.png");
+      execFileSync(FFMPEG!, ["-loglevel", "error", "-y", "-i", frame, "-vf", "transpose=1", upright]);
+      const vsTab = diffShare(before.file, upright);
+      expect(vsTab, "the tool's picture is the tab's frame turned upright").toBeLessThan(SAME_SCREEN);
+      const row = { x: Math.round(size.width / 2), y: Math.round(size.height * 0.6) };
+      await ok(chats.I, `tap ${row.x} ${row.y}`);
+      await sleep(SETTLE_MS);
+      const after = await shot(chats.I, "device-tools-ios-rotated--after");
+      const change = diffShare(after.file, before.file);
+      expect(change, "the turned tap opened a Settings page").toBeGreaterThan(IOS_PAGE_CHANGED);
+      evidence("device-tools-ios-rotated", { size, vsTab, row, change });
+    } finally {
+      await rpc!.call("DeviceInput", { deviceSessionId: opened.I!.deviceSessionId, event: { type: "rotate", to: "portrait" } }, 30_000);
+      ios.close();
+    }
   });
 
   test("device-tools-off", async () => {
@@ -541,7 +577,8 @@ test.describe.serial("device tools", () => {
     const gone = await tool(chats.I, "shot");
     expect([gone.isError, gone.output]).toEqual([true, COPY_ENDED]);
     // Every device call the app made named only the fixtures; owner AVD files are unchanged.
-    const audited = auditOfApp(auditFileOf(avds!), sims!, avds!, foreign);
+    const audited = auditOfApp(auditFileOf(avds!), sims!, avds!, foreign, adbSerials);
+    expect(audited.counts["adb-env"] ?? 0, "every adb server is audited with ADB_EMU=0").toBe(audited.counts["adb-spawn"] ?? 0);
     expect(audited.violations, "a device call outside the fixtures").toEqual([]);
     expect(audited.counts.adb ?? 0, "adb calls were audited").toBeGreaterThan(0);
     expect(ownerAvdStamps()).toEqual(ownerAvdsBefore);
