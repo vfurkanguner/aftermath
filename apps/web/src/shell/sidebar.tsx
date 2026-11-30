@@ -277,7 +277,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
           </div>
         ) : null}
         {projects.length === 0 ? (
-          <div data-testid="projects-empty" className="no-drag mt-3 flex flex-col items-start gap-2">
+          <div data-testid="projects-empty" className="no-drag mt-2 flex flex-col items-start gap-2">
             <div className="flex items-center gap-2 text-sm text-text-muted">
               <FolderIcon className="size-4" />
               No projects yet
