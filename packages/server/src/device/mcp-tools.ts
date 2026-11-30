@@ -45,6 +45,8 @@ const SWIPE_STEP_MS = 16;
 const KEY_TEXT_MAX = 1024;
 const TYPE_TEXT_MAX = 4096;
 const SHELL_MS = 20_000;
+const LAUNCH_RETRY_MS = 30_000;
+const LAUNCH_RETRY_POLL_MS = 2_000;
 const UI_DUMP_MS = 20_000;
 const UI_DUMP_ATTEMPTS = 4;
 const UI_DUMP_RETRY_MS = 1_000;
@@ -337,9 +339,18 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
     }
     if (!ANDROID_PACKAGE.test(app)) throw new Refused(`"${app}" is not a package name (like com.example.app).`);
     stillOwned(t);
-    const out = (await t.android.shell(`monkey -p ${app} -c android.intent.category.LAUNCHER 1`, SHELL_MS)).toString("utf8");
-    if (!/Events injected: 1/.test(out)) throw new Refused(`Could not launch ${app}: is it installed on this emulator?`);
-    return ok(`Launched ${app}.`);
+    const android = t.android;
+    const installed = async () => /^package:/m.test((await android.shell(`pm path ${app}`, SHELL_MS)).toString("utf8"));
+    // A device that has only just booted may refuse a launch for a moment (its package manager or
+    // activity manager is still starting): an installed app is asked again, bounded.
+    const until = Date.now() + LAUNCH_RETRY_MS;
+    for (;;) {
+      const out = (await android.shell(`monkey -p ${app} -c android.intent.category.LAUNCHER 1`, SHELL_MS)).toString("utf8");
+      if (/Events injected: 1/.test(out)) return ok(`Launched ${app}.`);
+      if (Date.now() > until || !(await installed())) throw new Refused(`Could not launch ${app}: is it installed on this emulator?`);
+      stillOwned(t);
+      await sleep(LAUNCH_RETRY_POLL_MS);
+    }
   };
 
   const openUrl = async (input: Readonly<Record<string, unknown>>): Promise<TurnToolResult> => {
