@@ -2,6 +2,10 @@
 
 Personal Electron desktop app (pnpm monorepo on the Vite+ toolchain).
 
+- Requirements: macOS on Apple silicon, and Xcode (not only the Command Line Tools). `vp run build`
+  also builds the iOS device helper (`apps/device-helper`, Swift) with Xcode's `swift`, so a machine
+  without Xcode fails the build with a message saying so. Phase 12's E2E also needs an installed iOS
+  simulator runtime and `ffmpeg` (`brew install ffmpeg`).
 - Install: `vp install`
 - Develop: `vp run dev`
 - End-to-end tests: `vp run e2e`

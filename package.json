@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "vp run --filter @aftermath/desktop dev",
     "build": "vp run -r build && vp run build:device-helper",
-    "build:device-helper": "swift build -c release --arch arm64 --package-path apps/device-helper",
+    "build:device-helper": "command -v swift >/dev/null 2>&1 || { echo 'build:device-helper needs Xcode (swift not found): install Xcode, then sudo xcode-select -s /Applications/Xcode.app' >&2; exit 1; } && swift build -c release --arch arm64 --package-path apps/device-helper",
     "typecheck": "vp run -r typecheck",
     "lint": "vp lint",
     "e2e": "node scripts/package.mjs && node e2e/run.mjs",
