@@ -1,8 +1,9 @@
-import { type BoardCard, WAITING_FOR_TEST_RUN_COPY } from "@aftermath/contracts";
+import { type BoardCard, TESTS_PASSED_COPY, WAITING_FOR_TEST_RUN_COPY } from "@aftermath/contracts";
 import { memo, useCallback, useState } from "react";
 import { RunLamp, type RunLampState } from "@/components/run-lamp";
 import { resumeCard } from "@/data/board";
 import { cn } from "@/lib/utils";
+import { passedMeta } from "./card-tests";
 
 
 const RUN_TESTS_AGAIN = "Run tests again";
@@ -71,6 +72,7 @@ export const CardBadges = memo(function CardBadges({
   imageCount,
   failureReason,
   waitingFor,
+  testsPassed = null,
   testing = false,
 }: {
   badge: BoardCard["badge"];
@@ -79,10 +81,12 @@ export const CardBadges = memo(function CardBadges({
   imageCount: number;
   failureReason: BoardCard["failureReason"];
   waitingFor: BoardCard["waitingFor"];
+  /** A Done card's passing suite run: "Tests passed", the count and the duration. */
+  testsPassed?: BoardCard["testsPassed"];
   /** The card is in Test (e2e): a start there is a test request (`Testing…`), not an agent's. */
   testing?: boolean;
 }) {
-  if (badge === null && permissionMode === "auto" && imageCount === 0) return null;
+  if (badge === null && permissionMode === "auto" && imageCount === 0 && testsPassed === null) return null;
   const failedTone = badge === "failed" || badge === "tests-failed" || badge === "test-error";
   return (
     <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -111,6 +115,12 @@ export const CardBadges = memo(function CardBadges({
       {badge === "failed" && failureReason === "account-login-required" ? (
         <span data-testid="card-account-badge" className={cn(STATE_CLASS, "text-danger")}>
           {ACCOUNT_NEEDS_LOGIN}
+        </span>
+      ) : null}
+      {testsPassed !== null ? (
+        <span data-testid="card-tests-passed" className={STATE_CLASS}>
+          {TESTS_PASSED_COPY}
+          <span className="font-mono">{passedMeta(testsPassed.passed, testsPassed.durationMs)}</span>
         </span>
       ) : null}
       {permissionMode !== "auto" ? (

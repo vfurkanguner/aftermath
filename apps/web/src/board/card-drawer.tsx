@@ -44,6 +44,7 @@ import { useDiffSummary } from "@/data/diff";
 import { useAgents, useThreadMeta } from "@/data/store";
 import { useMediaGrant } from "@/media/grants";
 import { cn } from "@/lib/utils";
+import { CardTests } from "./card-tests";
 import { ConfirmDialog } from "./confirm-dialog";
 
 /** Title and description edits are saved this long after the last keystroke (and on blur and close). */
@@ -52,6 +53,8 @@ const SHORT_SHA = 7;
 const LOCKED = "Locked after the first run";
 const ACCOUNT_LOCKED = "Locked: the card's chat has started";
 const REMOVED_ACCOUNT = "Removed account";
+/** A Test card's Resume: the test is requested again (ruling K-R4: behind the move's undo window). */
+const RUN_TESTS_AGAIN = "Run tests again";
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 const MODES: readonly PermissionMode[] = ["auto", "ask"];
@@ -709,7 +712,14 @@ export function CardDrawer({
   const live = card ?? detail?.card;
   const badge = live?.badge ?? null;
   const worktree = detail?.worktree ?? null;
-  const canResume = badge === "interrupted" || badge === "failed";
+  // In progress: the agent resumes (a tests-failed card's Resume sends the failure report). Test:
+  // "Run tests again" on a card whose test stopped short, errored, or was never run since its
+  // e2e set-up. Nowhere else.
+  const canResume =
+    live?.column === "in_progress" &&
+    (badge === "interrupted" || badge === "failed" || badge === "tests-failed" || badge === "test-error");
+  const canRunTests =
+    live?.column === "test" && (badge === null || badge === "interrupted" || badge === "failed" || badge === "test-error");
   const canStop = badge === "running" || badge === "needs-approval";
   const retryRemoval = worktree?.state === "removal-failed";
   const canRemoveWorktree = (live?.column === "done" && worktree?.state === "active") || retryRemoval;
@@ -858,6 +868,10 @@ export function CardDrawer({
           <WorktreeSection card={live} worktree={worktree} projectId={projectId} onDetail={takeDetail} />
         ) : null}
 
+        {detail !== null && live !== undefined ? (
+          <CardTests card={live} report={detail.testReport} lastError={detail.lastError} onError={setActionError} />
+        ) : null}
+
         {detail !== null ? <RunsSection runs={detail.runs} lastError={detail.lastError} /> : null}
 
         {removeNote !== null ? (
@@ -895,6 +909,18 @@ export function CardDrawer({
               onClick={() => void runAction(() => resumeCard(cardId))}
             >
               Resume
+            </Button>
+          ) : null}
+          {canRunTests ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="drawer-run-tests"
+              disabled={busy}
+              onClick={() => void runAction(() => resumeCard(cardId))}
+            >
+              {RUN_TESTS_AGAIN}
             </Button>
           ) : null}
           {canStop ? (

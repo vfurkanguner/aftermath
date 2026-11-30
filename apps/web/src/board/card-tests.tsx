@@ -1,0 +1,193 @@
+import {
+  type BoardCard,
+  SET_UP_E2E_COPY,
+  TESTS_FAILED_COPY,
+  TESTS_PASSED_COPY,
+  type TestFailure,
+  type TestReport,
+} from "@aftermath/contracts";
+import { memo, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { RunLamp } from "@/components/run-lamp";
+import { openTestReport, setUpE2e } from "@/data/board";
+import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
+
+/*
+ * The card drawer's "Tests" section (phase 13): the newest test report Aftermath kept (counts,
+ * duration, the failing tests with their messages and screenshots), the test error of a card that
+ * could not run its suite, and the report's actions. Every name and message is the output of
+ * agent-written tests: it is shown as plain text (no markdown, no HTML, nothing that links or
+ * loads), capped until the owner asks for all of it. Screenshots come only from a `/files?cap=`
+ * grant of Aftermath's kept copy, which the server checks against the card's own report.
+ */
+
+/** A failure message longer than this shows its first part until "Show all". */
+const MESSAGE_SHOWN_MAX = 600;
+const MS_PER_S = 1_000;
+const S_PER_MIN = 60;
+/** The kept HTML report's file name (`<dataDir>/test-reports/<runId>/report.html`). */
+const HTML_REPORT_SUFFIX = ".html";
+const COPY = {
+  title: "Tests",
+  testError: "Test error",
+  openReport: "Open report",
+  noHtmlReport: "This project writes no HTML report. Add e2e's htmlReporter() to its config to get one.",
+  showAll: "Show all",
+  showLess: "Show less",
+  setUpBusy: "Asking the agent…",
+} as const;
+
+/** `0.4 s`, `12.3 s`, `2 min 5 s`. */
+export const formatDuration = (ms: number): string => {
+  const seconds = ms / MS_PER_S;
+  if (seconds < S_PER_MIN) return `${seconds.toFixed(1)} s`;
+  const whole = Math.round(seconds);
+  return `${Math.floor(whole / S_PER_MIN)} min ${whole % S_PER_MIN} s`;
+};
+
+/** `2 passed · 3.4 s` (the passed count and duration of a Done card's suite run). */
+export const passedMeta = (passed: number, durationMs: number): string => `${passed} passed · ${formatDuration(durationMs)}`;
+
+const clipped = (text: string): string => (text.length <= MESSAGE_SHOWN_MAX ? text : `${text.slice(0, MESSAGE_SHOWN_MAX)}…`);
+
+const FailureShot = memo(function FailureShot({ cardId, path, name }: { cardId: string; path: string; name: string }) {
+  const source = { kind: "test-screenshot", cardId, path } as const;
+  const grant = useMediaGrant(source);
+  if (grant.state !== "ready" || grant.grant.kind !== "image") return null;
+  return (
+    <img
+      src={grant.src}
+      alt={`Screenshot: ${name}`}
+      data-testid="drawer-test-shot"
+      onError={() => mediaLoadFailed(source, grant.src)}
+      className="mt-1 max-h-60 w-auto max-w-full rounded-md border border-border object-contain"
+    />
+  );
+});
+
+function FailureItem({ cardId, failure }: { cardId: string; failure: TestFailure }) {
+  const [all, setAll] = useState(false);
+  const long = failure.message.length > MESSAGE_SHOWN_MAX;
+  return (
+    <li data-testid="drawer-test-failure" className="flex flex-col gap-1">
+      <span data-testid="drawer-test-name" className="text-[12px] break-words text-text">
+        {failure.name}
+      </span>
+      <pre
+        data-testid="drawer-test-message"
+        className="max-h-80 overflow-auto rounded-md bg-surface-2 px-2 py-1.5 font-mono text-[11px] leading-relaxed break-words whitespace-pre-wrap text-text-muted"
+      >
+        {all ? failure.message : clipped(failure.message)}
+      </pre>
+      {long ? (
+        <span>
+          <button
+            type="button"
+            data-testid="drawer-test-message-more"
+            aria-expanded={all}
+            onClick={() => setAll((v) => !v)}
+            className="h-6 min-w-6 rounded px-1.5 text-[11px] text-text-muted hover:bg-surface-2 hover:text-text"
+          >
+            {all ? COPY.showLess : COPY.showAll}
+          </button>
+        </span>
+      ) : null}
+      {failure.screenshot !== undefined ? <FailureShot cardId={cardId} path={failure.screenshot} name={failure.name} /> : null}
+    </li>
+  );
+}
+
+type Result = "passed" | "failed" | "error";
+
+/**
+ * Shown when the card has a kept report or a test error. `card`: the live card (its badge and
+ * last error decide the error line and the set-up action).
+ */
+export function CardTests({
+  card,
+  report,
+  lastError,
+  onError,
+}: {
+  card: BoardCard;
+  report: TestReport | null;
+  lastError: string | null;
+  onError: (message: string) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const errored = card.badge === "test-error";
+  if (report === null && !errored) return null;
+  const result: Result = errored ? "error" : report !== null && report.failed > 0 ? "failed" : "passed";
+  const html = report?.reportPath?.endsWith(HTML_REPORT_SUFFIX) === true;
+  const setUp = errored && lastError === SET_UP_E2E_COPY;
+  const act = async (fn: () => Promise<string | null>) => {
+    setBusy(true);
+    const error = await fn();
+    setBusy(false);
+    if (error !== null) onError(error);
+  };
+  return (
+    <section data-testid="drawer-tests" data-result={result} className="flex flex-col gap-1.5">
+      <h4 className="text-xs font-medium text-text-muted">{COPY.title}</h4>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="inline-flex items-center gap-1.5 text-[12px] text-text">
+          {result === "passed" ? null : <RunLamp state="failed" aria-hidden="true" />}
+          <span data-testid="drawer-tests-result">
+            {result === "error" ? COPY.testError : result === "failed" ? TESTS_FAILED_COPY : TESTS_PASSED_COPY}
+          </span>
+        </span>
+        {report !== null && !errored ? (
+          <span data-testid="drawer-tests-counts" className="font-mono text-[11px] text-text-muted">
+            {`${report.passed} passed · ${report.failed} failed · ${formatDuration(report.durationMs)}`}
+          </span>
+        ) : null}
+      </div>
+      {setUp ? (
+        <span>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            data-testid="drawer-set-up-e2e"
+            disabled={busy}
+            onClick={() => void act(() => setUpE2e(card.id))}
+          >
+            {busy ? COPY.setUpBusy : SET_UP_E2E_COPY}
+          </Button>
+        </span>
+      ) : null}
+      {report !== null && !errored && report.failures.length > 0 ? (
+        <ol data-testid="drawer-test-failures" className="flex flex-col gap-3">
+          {report.failures.map((failure, i) => (
+            <FailureItem key={i} cardId={card.id} failure={failure} />
+          ))}
+        </ol>
+      ) : null}
+      {report !== null && !errored && report.failuresOmitted !== undefined ? (
+        <p data-testid="drawer-test-omitted" className="text-[12px] text-text-muted">
+          {`And ${report.failuresOmitted} more failing ${report.failuresOmitted === 1 ? "test" : "tests"} in the report.`}
+        </p>
+      ) : null}
+      {report !== null && !errored ? (
+        html ? (
+          <span>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              data-testid="drawer-open-report"
+              disabled={busy}
+              onClick={() => void act(() => openTestReport(card.id))}
+            >
+              {COPY.openReport}
+            </Button>
+          </span>
+        ) : (
+          <p data-testid="drawer-report-note" className="text-[12px] text-text-muted">
+            {COPY.noHtmlReport}
+          </p>
+        )
+      ) : null}
+    </section>
+  );
+}

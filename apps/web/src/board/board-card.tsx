@@ -63,12 +63,14 @@ export const cardElement = (root: ParentNode | null, cardId: string): HTMLElemen
 
 /**
  * Resume is offered only where the server can act on it: In progress (the agent resumes) and
- * Test (e2e) ("Run tests again"), on a card whose last run stopped short. Nowhere else.
+ * Test (e2e) ("Run tests again"), on a card whose last run stopped short, or an idle Test card
+ * (its e2e was just set up). Nowhere else.
  */
 const resumable = (card: BoardCardData): boolean =>
   (card.column === "in_progress" &&
     (card.badge === "interrupted" || card.badge === "failed" || card.badge === "tests-failed" || card.badge === "test-error")) ||
-  (card.column === "test" && (card.badge === "interrupted" || card.badge === "failed" || card.badge === "test-error"));
+  (card.column === "test" &&
+    (card.badge === null || card.badge === "interrupted" || card.badge === "failed" || card.badge === "test-error"));
 
 /** What a card shows inside its handle; shared by the sortable card and the drag overlay. */
 export function CardFace({ card }: { card: BoardCardData }) {
@@ -89,6 +91,7 @@ export function CardFace({ card }: { card: BoardCardData }) {
         imageCount={card.imageCount}
         failureReason={card.failureReason}
         waitingFor={card.waitingFor}
+        testsPassed={card.testsPassed}
         testing={card.column === "test"}
       />
     </>

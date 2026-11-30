@@ -5,6 +5,7 @@ import {
   type BoardCard,
   type BoardColumn,
   type MoveResult,
+  TEST_REPORT_PATH,
 } from "@aftermath/contracts";
 import { Cause, Effect, Exit, Stream } from "effect";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
@@ -783,6 +784,56 @@ export const resumeCard = async (cardId: string): Promise<boolean> => {
     announceStart(entry, before, r.value);
   }
   return true;
+};
+
+/**
+ * `SetUpE2e`: asks the card's agent to set e2e up (an agent turn; no undo window, no test start).
+ * The error copy, or null.
+ */
+export const setUpE2e = async (cardId: string): Promise<string | null> => {
+  const r = await call((c) => c.SetUpE2e({ cardId }));
+  if (!r.ok) return actionErrorCopy(r.error);
+  const entry = entryOfCard(cardId);
+  if (entry !== undefined) upsertCard(entry, r.value.card);
+  return null;
+};
+
+const NO_REPORT_COPY = "The report is gone. Run the tests again to get a new one.";
+const NOT_CONNECTED_COPY = "Not connected to the server.";
+
+/** The server's http origin from the renderer's config (`ws:` → `http:`), or null. */
+const serverOrigin = (): string | null => {
+  try {
+    const config = window.aftermath;
+    if (!config) return null;
+    const url = new URL(config.serverUrl);
+    url.protocol = url.protocol === "wss:" || url.protocol === "https:" ? "https:" : "http:";
+    return url.origin;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * `OpenTestReport`: the card's kept HTML report goes to the system browser through the app's one
+ * external-link path (`window.open` → the desktop's window-open handler → the OS browser), as the
+ * server's capability URL. Only a URL on the server's own origin with path `TEST_REPORT_PATH` is
+ * ever opened. The error copy, or null.
+ */
+export const openTestReport = async (cardId: string): Promise<string | null> => {
+  const r = await call((c) => c.OpenTestReport({ cardId }));
+  if (!r.ok) return tagOf(r.error) === "CardInvalid" ? NO_REPORT_COPY : actionErrorCopy(r.error);
+  const origin = serverOrigin();
+  if (origin === null) return NOT_CONNECTED_COPY;
+  let url: URL;
+  try {
+    url = new URL(r.value.url, origin);
+  } catch {
+    return NO_REPORT_COPY;
+  }
+  if (url.origin !== origin || url.pathname !== TEST_REPORT_PATH) return NO_REPORT_COPY;
+  window.open(url.toString(), "_blank", "noopener");
+  return null;
 };
 
 /** `StopCard`; a fixed-copy toast on failure. */
