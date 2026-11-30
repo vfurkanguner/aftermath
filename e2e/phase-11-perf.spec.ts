@@ -5,6 +5,9 @@
 // Frames are budgeted through `budgets.json`'s `perf-side.*` rows (`assertBudgets`, phase-4b's
 // evidence shape so `compare.mjs` lists them); leaks are DOM nodes, JS heap and listeners after
 // forced GCs, in the same state before and after the soak. The PTYs are counted on the server.
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { PERF_TAG } from "./helpers/report";
 import {
@@ -70,7 +73,8 @@ const PERCENT = 100;
  * A sustained output flood in chat A's first tab, which is never shown during the soak: about
  * 10 MB/s of `y` lines until the tab closes. Its output must reach the server's ring only.
  */
-const FLOOD_COMMAND = "sleep 2; while :; do yes | head -c 1000000; sleep 0.1; done";
+const floodCommand = (stopFile: string, stoppedFile: string): string =>
+  `sleep 2; while [ ! -e '${stopFile}' ]; do yes | head -c 1000000; sleep 0.1; done; : > '${stoppedFile}'`;
 /** Where the pointer rests during the toggles: the column's body, which never moves under it. */
 const NEUTRAL_POINTER_INSET_PX = 40;
 
@@ -143,6 +147,12 @@ test(T, { tag: PERF_TAG }, async () => {
   await openThreadPanel(page, b);
   const serverBaseline = (await terminals(page)).length;
 
+  // The flood stops when the test asks (a file), and says so (another file): the shell, not the view, ends it.
+  const floodDir = mkdtempSync(join(tmpdir(), "aftermath-p11-perf-"));
+  tr.cleanups.push(() => rmSync(floodDir, { recursive: true, force: true }));
+  const stopFile = join(floodDir, "stop");
+  const stoppedFile = join(floodDir, "stopped");
+
   // Two terminal tabs per chat; the second stays active.
   const chats: [Chat, Chat] = [
     { ...a, terminalIds: [] },
@@ -154,7 +164,7 @@ test(T, { tag: PERF_TAG }, async () => {
     if (i > 0) await dockTab(page, chat.id).click();
     for (let t = 0; t < TABS_PER_CHAT; t++) {
       chat.terminalIds.push(await openTerminalTab(page));
-      if (i === 0 && t === 0) await run(sideTerminal(page), FLOOD_COMMAND);
+      if (i === 0 && t === 0) await run(sideTerminal(page), floodCommand(stopFile, stoppedFile));
     }
   }
   const flooder = chats[0].terminalIds[0]!;
@@ -231,14 +241,17 @@ test(T, { tag: PERF_TAG }, async () => {
   const openingAfterSoak = await terminalOpening(page);
   const holdsAfterSoak = await sideHolds(page);
 
-  // Every unseen first tab comes back: its view replays and its shell answers (the flooder after a ^C).
+  // The unseen flood ran all soak long (its shell, unseen, still runs the loop): stop it from outside.
+  expect(existsSync(stoppedFile), "the flood was still running at the end of the soak").toBe(false);
+  writeFileSync(stopFile, "");
+  await expect.poll(() => existsSync(stoppedFile), { timeout: UI_MS }).toBe(true);
+  // Every unseen first tab comes back: its view replays and its shell answers.
   for (const [i, chat] of chats.entries()) {
     await dockTab(page, chat.id).click();
     await expect(sideTerminal(page)).toHaveAttribute("data-terminal-id", chat.terminalIds.at(-1)!, { timeout: UI_MS });
     await page.getByTestId("side-tab").first().click();
     await expect(sideTerminal(page)).toHaveAttribute("data-terminal-id", chat.terminalIds[0]!, { timeout: UI_MS });
     await expect(sideTerminal(page)).toHaveAttribute("data-state", "live", { timeout: UI_MS });
-    if (i === 0) await page.keyboard.press("Control+KeyC");
     await run(sideTerminal(page), `echo back-${i}`);
     await waitForLine(sideTerminal(page), `back-${i}`);
   }
