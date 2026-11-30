@@ -858,9 +858,12 @@ test.describe("device service", () => {
     }
     mkdirSync(artifactDir, { recursive: true });
     const first = join(artifactDir, "device-open-android--first.png");
-    const last = join(artifactDir, "device-open-android--last.png");
+    const last = join(artifactDir, "device-open-android--richest.png");
     writeFileSync(first, stream.pictures[0]!.data);
-    writeFileSync(last, counted.at(-1)!.data);
+    // The richest picture (largest PNG): a launcher that has just booted may still draw black
+    // frames for a while, and the last one received can be one of them.
+    const richest = counted.reduce((best, p) => (p.data.length > best.data.length ? p : best), counted[0]!);
+    writeFileSync(last, richest.data);
     const stats = pictureStats(last);
     expect(stats.stddev).toBeGreaterThan(MIN_STDDEV);
     const distinct = new Set(counted.map((p) => p.data.toString("base64").slice(-64))).size;
