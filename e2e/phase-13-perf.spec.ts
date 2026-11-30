@@ -294,7 +294,8 @@ test(BOARD_TEST, { tag: PERF_TAG }, async () => {
   const idleFrameP50Ms = await calibrate(page, cdp);
   type DragRound = { kind: "pointer" | "keyboard"; frame: FrameReport; foreign: number };
   const rounds: DragRound[] = [];
-  for (let round = 0; round < ROUNDS; round++) {
+  /** Phase 6's pointer drag of the top To do card, dropped in Review; `round` 0 takes a screenshot. */
+  const pointerDrag = async (round: number): Promise<DragRound> => {
     await dragIdle(page);
     const pTitle = (await cardsIn(page, "todo"))[0]!;
     const hb = (await handleOf(page, pTitle).boundingBox())!;
@@ -320,7 +321,10 @@ test(BOARD_TEST, { tag: PERF_TAG }, async () => {
     await sleep(DROP_SETTLE_MS);
     const pFrame = await stopFrameProbe(page, { idleFrameMs: idleFrameP50Ms });
     await expect(card(page, pTitle)).toHaveAttribute("data-column", "review", { timeout: UI_MS });
-    rounds.push({ kind: "pointer", frame: pFrame, foreign: foreignRenders(rendersDelta(before, await rendererBoard(page)), ["todo", "review"]) });
+    return { kind: "pointer", frame: pFrame, foreign: foreignRenders(rendersDelta(before, await rendererBoard(page)), ["todo", "review"]) };
+  };
+  for (let round = 0; round < ROUNDS; round++) {
+    rounds.push(await pointerDrag(round));
     await sleep(CLICK_GUARD_MS);
 
     await dragIdle(page);
@@ -341,6 +345,11 @@ test(BOARD_TEST, { tag: PERF_TAG }, async () => {
     rounds.push({ kind: "keyboard", frame: kFrame, foreign: foreignRenders(rendersDelta(kBefore, await rendererBoard(page)), ["todo", "review"]) });
     await sleep(CLICK_GUARD_MS);
   }
+  // One more pointer drag under the CPU profiler (not counted).
+  await cpuProfile(profileCdp, `${BOARD_TEST}-drag`, async () => {
+    await pointerDrag(-1);
+  });
+  await sleep(CLICK_GUARD_MS);
   await screenshot(page, BOARD_TEST, "after-drags");
   for (const r of rounds) expect(r.frame.rafAlive, `rAF ran during the ${r.kind} drag`).toBe(true);
   const pointer = rounds.filter((r) => r.kind === "pointer");
