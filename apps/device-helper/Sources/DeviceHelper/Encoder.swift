@@ -1,0 +1,207 @@
+import CoreMedia
+import CoreVideo
+import Foundation
+import IOSurface
+import VideoToolbox
+
+// Framebuffer IOSurface → H.264 with VideoToolbox, tuned for latency: real-time, no frame
+// reordering (no B-frames), low-latency rate control, a keyframe at least every two seconds and on
+// request. Output units go straight to stdout in AVCC form; `config` (the avcC record) goes first
+// and again whenever the encoder's parameter sets change.
+
+final class Encoder: @unchecked Sendable {
+    /// The pacing ceiling and the rate the encoder is told to expect.
+    static let framesPerSecond = 60
+    /// A keyframe at least this often, so a decoder that lost its place recovers.
+    static let keyframeIntervalSeconds = 2
+    /// Bits per pixel per frame for the average bit rate, with a floor and a ceiling.
+    private static let bitsPerPixelFrame = 0.06
+    private static let minBitRate = 2_000_000.0
+    private static let maxBitRate = 24_000_000.0
+    /// Frames handed to VideoToolbox and not yet output: past this, new frames are dropped
+    /// instead of queueing latency.
+    private static let maxInFlight = 3
+    private static let microsecondsPerSecond: Int32 = 1_000_000
+
+    private let lock = NSLock()
+    private var session: VTCompressionSession?
+    private var width: Int32 = 0
+    private var height: Int32 = 0
+    private var forceKeyframe = true
+    private var inFlight = 0
+    /// Outputs of frames encoded before a pause are dropped; resume starts a new generation.
+    private var generation = 0
+    private var paused = false
+    private var lastAvcC: Data?
+    private let started = DispatchTime.now().uptimeNanoseconds
+
+    private func nowMicroseconds() -> Int64 {
+        Int64((DispatchTime.now().uptimeNanoseconds - started) / 1000)
+    }
+
+    /// Stops output: frames still inside the encoder are dropped when they come out.
+    func pause() {
+        lock.lock()
+        paused = true
+        generation += 1
+        lock.unlock()
+    }
+
+    /// Output resumes, starting with a keyframe.
+    func resume() {
+        lock.lock()
+        paused = false
+        forceKeyframe = true
+        lock.unlock()
+    }
+
+    func requestKeyframe() {
+        lock.lock()
+        forceKeyframe = true
+        lock.unlock()
+    }
+
+    func invalidate() {
+        lock.lock()
+        let old = session
+        session = nil
+        lock.unlock()
+        if let old {
+            VTCompressionSessionCompleteFrames(old, untilPresentationTimeStamp: .invalid)
+            VTCompressionSessionInvalidate(old)
+        }
+    }
+
+    private func makeSession(width: Int32, height: Int32) -> VTCompressionSession? {
+        let specification: [CFString: Any] = [
+            kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true,
+        ]
+        var created: VTCompressionSession?
+        let status = VTCompressionSessionCreate(
+            allocator: kCFAllocatorDefault,
+            width: width,
+            height: height,
+            codecType: kCMVideoCodecType_H264,
+            encoderSpecification: specification as CFDictionary,
+            imageBufferAttributes: nil,
+            compressedDataAllocator: nil,
+            outputCallback: nil,
+            refcon: nil,
+            compressionSessionOut: &created
+        )
+        guard status == noErr, let session = created else {
+            FileHandle.standardError.write(Data("device-helper: VTCompressionSessionCreate \(width)x\(height) failed: \(status)\n".utf8))
+            return nil
+        }
+        let bitRate = min(Encoder.maxBitRate, max(Encoder.minBitRate, Double(width) * Double(height) * Double(Encoder.framesPerSecond) * Encoder.bitsPerPixelFrame))
+        let properties: [CFString: Any] = [
+            kVTCompressionPropertyKey_RealTime: true,
+            kVTCompressionPropertyKey_AllowFrameReordering: false,
+            kVTCompressionPropertyKey_ProfileLevel: kVTProfileLevel_H264_High_AutoLevel,
+            kVTCompressionPropertyKey_ExpectedFrameRate: Encoder.framesPerSecond,
+            kVTCompressionPropertyKey_MaxKeyFrameInterval: Encoder.framesPerSecond * Encoder.keyframeIntervalSeconds,
+            kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration: Encoder.keyframeIntervalSeconds,
+            kVTCompressionPropertyKey_AverageBitRate: Int(bitRate),
+        ]
+        for (key, value) in properties {
+            let set = VTSessionSetProperty(session, key: key, value: value as CFTypeRef)
+            if set != noErr {
+                FileHandle.standardError.write(Data("device-helper: encoder property \(key) not set: \(set)\n".utf8))
+            }
+        }
+        VTCompressionSessionPrepareToEncodeFrames(session)
+        return session
+    }
+
+    /// Encodes the surface's current pixels. Called on the display queue.
+    func encode(_ surface: IOSurfaceRef) {
+        let w = Int32(IOSurfaceGetWidth(surface))
+        let h = Int32(IOSurfaceGetHeight(surface))
+        guard w > 0, h > 0 else { return }
+
+        lock.lock()
+        if paused || inFlight >= Encoder.maxInFlight {
+            lock.unlock()
+            return
+        }
+        if session == nil || w != width || h != height {
+            if let old = session { VTCompressionSessionInvalidate(old) }
+            session = makeSession(width: w, height: h)
+            width = w
+            height = h
+            forceKeyframe = true
+        }
+        guard let session else {
+            lock.unlock()
+            return
+        }
+        let keyframe = forceKeyframe
+        forceKeyframe = false
+        inFlight += 1
+        let frameGeneration = generation
+        lock.unlock()
+
+        var unmanaged: Unmanaged<CVPixelBuffer>?
+        let created = CVPixelBufferCreateWithIOSurface(kCFAllocatorDefault, surface, nil, &unmanaged)
+        guard created == kCVReturnSuccess, let pixelBuffer = unmanaged?.takeRetainedValue() else {
+            finished()
+            return
+        }
+        let pts = CMTime(value: nowMicroseconds(), timescale: Encoder.microsecondsPerSecond)
+        let frameProperties: CFDictionary? = keyframe ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
+        let status = VTCompressionSessionEncodeFrame(
+            session,
+            imageBuffer: pixelBuffer,
+            presentationTimeStamp: pts,
+            duration: .invalid,
+            frameProperties: frameProperties,
+            infoFlagsOut: nil
+        ) { [weak self] status, _, sample in
+            self?.output(status: status, sample: sample, generation: frameGeneration)
+        }
+        if status != noErr {
+            FileHandle.standardError.write(Data("device-helper: encode failed: \(status)\n".utf8))
+            if keyframe { requestKeyframe() }
+            finished()
+        }
+    }
+
+    private func finished() {
+        lock.lock()
+        inFlight = max(0, inFlight - 1)
+        lock.unlock()
+    }
+
+    private func output(status: OSStatus, sample: CMSampleBuffer?, generation frameGeneration: Int) {
+        defer { finished() }
+        lock.lock()
+        let drop = paused || frameGeneration != generation
+        let (encodedWidth, encodedHeight) = (Int(width), Int(height))
+        lock.unlock()
+        guard !drop, status == noErr, let sample, let data = CMSampleBufferGetDataBuffer(sample) else { return }
+
+        var keyframe = true
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[CFString: Any]],
+           let first = attachments.first, let notSync = first[kCMSampleAttachmentKey_NotSync] as? Bool {
+            keyframe = !notSync
+        }
+        if let format = CMSampleBufferGetFormatDescription(sample),
+           let atoms = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms) as? [String: Any],
+           let avcC = atoms["avcC"] as? Data, avcC != lastAvcC {
+            // Only the encoder's serial output path touches lastAvcC.
+            lastAvcC = avcC
+            Output.shared.json(["type": "config", "avcC": avcC.base64EncodedString(), "width": encodedWidth, "height": encodedHeight])
+        }
+        guard lastAvcC != nil else { return }
+
+        let length = CMBlockBufferGetDataLength(data)
+        var bytes = Data(count: length)
+        let copied = bytes.withUnsafeMutableBytes { raw in
+            CMBlockBufferCopyDataBytes(data, atOffset: 0, dataLength: length, destination: raw.baseAddress!)
+        }
+        guard copied == kCMBlockBufferNoErr else { return }
+        let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+        let micros = pts.isValid ? UInt64(max(0, CMTimeConvertScale(pts, timescale: Encoder.microsecondsPerSecond, method: .default).value)) : UInt64(nowMicroseconds())
+        Output.shared.unit(keyframe: keyframe, timestampUs: micros, data: bytes)
+    }
+}

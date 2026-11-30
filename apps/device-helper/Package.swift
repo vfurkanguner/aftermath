@@ -1,0 +1,26 @@
+// swift-tools-version: 6.0
+// aftermath-device-helper: streams one booted iOS simulator's screen as H.264 and injects touch,
+// keys and hardware buttons, over stdio. CoreSimulator and SimulatorKit are private frameworks
+// loaded at runtime with dlopen (never linked), so a missing or moved framework is a reported
+// state, not a launch failure. The wire format is documented in Sources/DeviceHelper/Protocol.swift.
+import PackageDescription
+
+let package = Package(
+    name: "aftermath-device-helper",
+    platforms: [.macOS(.v14)],
+    products: [
+        .executable(name: "aftermath-device-helper", targets: ["DeviceHelper"]),
+    ],
+    targets: [
+        .executableTarget(
+            name: "DeviceHelper",
+            path: "Sources/DeviceHelper",
+            linkerSettings: [
+                .linkedFramework("CoreMedia"),
+                .linkedFramework("CoreVideo"),
+                .linkedFramework("IOSurface"),
+                .linkedFramework("VideoToolbox"),
+            ]
+        ),
+    ]
+)
