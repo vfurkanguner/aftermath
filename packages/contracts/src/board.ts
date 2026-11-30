@@ -215,6 +215,15 @@ export const WorktreeState = Schema.Literals([
 ]);
 export type WorktreeState = typeof WorktreeState.Type;
 
+/**
+ * `test`: a move into Test (e2e). Two phases: the card's agent writes or updates tests (a turn,
+ * one agent slot), then Aftermath runs the project's e2e suite (no slot; one per project).
+ * `setup`: "Set up e2e for this project" on a Test card with no e2e setup: one agent turn (one
+ * slot) asking the card's agent to run `SET_UP_E2E_COMMAND`; the card stays in Test.
+ */
+export const CardRunKind = Schema.Literals(["first", "continue", "resume", "reply", "test", "setup"]);
+export type CardRunKind = typeof CardRunKind.Type;
+
 export const BoardCard = Schema.Struct({
   id: Schema.String,
   projectId: Schema.String,
@@ -254,6 +263,11 @@ export const BoardCard = Schema.Struct({
    * count and duration ("Tests passed" on the card). Null otherwise.
    */
   testsPassed: Schema.NullOr(Schema.Struct({ passed: NonNegativeInt, durationMs: NonNegativeInt })),
+  /**
+   * The kind of the card's live run (window, queued, starting or running), else null: a starting
+   * `setup` run reads "Setting up e2e…", a test request "Testing…".
+   */
+  liveKind: Schema.NullOr(CardRunKind),
   updatedAt: Schema.String,
 });
 export type BoardCard = typeof BoardCard.Type;
@@ -280,14 +294,6 @@ export const CardRunState = Schema.Literals([
 ]);
 export type CardRunState = typeof CardRunState.Type;
 
-/**
- * `test`: a move into Test (e2e). Two phases: the card's agent writes or updates tests (a turn,
- * one agent slot), then Aftermath runs the project's e2e suite (no slot; one per project).
- * `setup`: "Set up e2e for this project" on a Test card with no e2e setup: one agent turn (one
- * slot) asking the card's agent to run `SET_UP_E2E_COMMAND`; the card stays in Test.
- */
-export const CardRunKind = Schema.Literals(["first", "continue", "resume", "reply", "test", "setup"]);
-export type CardRunKind = typeof CardRunKind.Type;
 
 export const CardRunSummary = Schema.Struct({
   id: Schema.String,

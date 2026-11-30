@@ -54,6 +54,8 @@ const BADGE_LAMP: Readonly<Record<Badge, RunLampState>> = {
   "test-error": "failed",
 };
 const TESTING = "Testing…";
+/** A starting "Set up e2e for this project" run (an agent turn, not a test). */
+const SETTING_UP = "Setting up e2e…";
 const BADGE_TEXT: Readonly<Record<Exclude<Badge, "queued">, string>> = {
   starting: "Starting…",
   running: "Running",
@@ -73,6 +75,7 @@ export const CardBadges = memo(function CardBadges({
   failureReason,
   waitingFor,
   testsPassed = null,
+  liveKind = null,
   testing = false,
 }: {
   badge: BoardCard["badge"];
@@ -83,6 +86,8 @@ export const CardBadges = memo(function CardBadges({
   waitingFor: BoardCard["waitingFor"];
   /** A Done card's passing suite run: "Tests passed", the count and the duration. */
   testsPassed?: BoardCard["testsPassed"];
+  /** The live run's kind: a starting `setup` run is not a test. */
+  liveKind?: BoardCard["liveKind"];
   /** The card is in Test (e2e): a start there is a test request (`Testing…`), not an agent's. */
   testing?: boolean;
 }) {
@@ -97,9 +102,11 @@ export const CardBadges = memo(function CardBadges({
             ? queuePosition === null
               ? "Queued"
               : `Queued #${queuePosition}`
-            : badge === "starting" && testing
-              ? TESTING
-              : BADGE_TEXT[badge]}
+            : badge === "starting" && liveKind === "setup"
+              ? SETTING_UP
+              : badge === "starting" && testing
+                ? TESTING
+                : BADGE_TEXT[badge]}
         </span>
       ) : null}
       {badge === "queued" && waitingFor === "account-login" ? (
