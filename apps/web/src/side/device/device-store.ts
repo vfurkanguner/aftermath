@@ -76,6 +76,7 @@ const subscribe = (cb: () => void): (() => void) => {
 const set = (tabId: string, next: TabDevice): void => {
   states.set(tabId, next);
   emit();
+  recheckDeferred();
 };
 export const deviceOf = (tabId: string): TabDevice => states.get(tabId) ?? PICKER;
 /** Whether the tab's state is still held: a closed tab's is dropped, so an answer for it is stale. */
@@ -102,6 +103,40 @@ const closeSession = (deviceSessionId: string): void => {
   void call((c) => c.CloseDevice({ deviceSessionId }));
 };
 
+/*
+ * A session is released only when nothing holds it. The server hands a chat's own session back
+ * on every open and take-over, so a stale answer (a boot cancelled after it had finished, a
+ * re-key effect run twice) can carry the very session a newer attempt holds, or is about to.
+ * Such an answer's session is closed only once no tab shows it live and no tab is still opening
+ * the same device; until then it waits here, and every state change looks again.
+ */
+const deferred = new Map<string, DeviceRef>();
+
+const holds = (s: TabDevice, deviceSessionId: string): boolean =>
+  s.phase === "live" && s.opened.deviceSessionId === deviceSessionId;
+const awaits = (s: TabDevice, device: DeviceRef): boolean =>
+  s.phase === "opening" && s.device.platform === device.platform && s.device.id === device.id;
+
+const releaseIfOrphan = (deviceSessionId: string, device: DeviceRef): void => {
+  const all = [...states.values()];
+  if (all.some((s) => holds(s, deviceSessionId))) {
+    deferred.delete(deviceSessionId);
+    return;
+  }
+  if (all.some((s) => awaits(s, device))) {
+    deferred.set(deviceSessionId, device);
+    return;
+  }
+  deferred.delete(deviceSessionId);
+  closeSession(deviceSessionId);
+};
+
+function recheckDeferred(): void {
+  if (deferred.size === 0) return;
+  // Deleting the entry being visited is safe in a Map iteration.
+  for (const [id, device] of deferred) releaseIfOrphan(id, device);
+}
+
 /** The answer of an `OpenDevice` or `TakeOverDevice` for `tabId`'s attempt `attempt`. */
 const land = (
   tabId: string,
@@ -113,8 +148,9 @@ const land = (
   const current = deviceOf(tabId);
   const stale = !alive(tabId) || current.phase !== "opening" || current.attempt !== attempt;
   if (result.ok) {
-    // A boot cancelled (or a tab closed) after the device came up anyway: let it go again.
-    if (stale) closeSession(result.value.deviceSessionId);
+    // A boot cancelled (or a tab closed) after the device came up anyway: let it go again,
+    // unless a newer attempt holds (or may get) that same session.
+    if (stale) releaseIfOrphan(result.value.deviceSessionId, device);
     else set(tabId, { phase: "live", device, opened: result.value, chatKey, attempt });
     return;
   }
@@ -171,7 +207,7 @@ export const takeOver = (tabId: string, chatKey: string, deviceSessionId: string
     const current = deviceOf(tabId);
     const stale = !alive(tabId) || current.phase !== "opening" || current.attempt !== attempt;
     if (stale) {
-      if (result.ok) closeSession(result.value.deviceSessionId);
+      if (result.ok) releaseIfOrphan(result.value.deviceSessionId, device);
       return;
     }
     if (result.ok) set(tabId, { phase: "live", device, opened: result.value, chatKey, attempt });
@@ -187,21 +223,40 @@ export const sessionLost = (tabId: string, attempt: number, notice?: string): vo
   set(tabId, notice === undefined ? PICKER : { phase: "picker", notice });
 };
 
-/** Another chat took the device over: show who has it now (asking the server, which boots nothing for a running session). */
-export const sessionTakenOver = (tabId: string, attempt: number, chatKey: string): void => {
+/**
+ * The tab's stream was refused (its capability is dead) or another chat took the device over:
+ * ask again what the device is now. A device still running gets an `OpenDevice` (it boots
+ * nothing: the answer is this chat's session, or `In use by …` with the other chat's title); a
+ * stopped one shows the picker with `notice`. Never boots a device the owner shut down.
+ */
+export const reprobe = (tabId: string, attempt: number, chatKey: string, notice: string): void => {
   const current = deviceOf(tabId);
   if (current.phase !== "live" || current.attempt !== attempt) return;
   const device = current.device;
   const next = ++attempts;
   set(tabId, { phase: "opening", device, booting: false, since: Date.now(), attempt: next, chatKey });
-  void openCall(device, chatKey).then((result) => land(tabId, next, device, chatKey, result));
+  void call((c) => c.ListDevices({})).then((r) => {
+    const now = deviceOf(tabId);
+    if (now.phase !== "opening" || now.attempt !== next) return;
+    const running =
+      r.ok &&
+      (device.platform === "ios"
+        ? r.value.ios.some((d) => d.udid === device.id && d.state === "booted")
+        : r.value.android.some((d) => d.avd === device.id && d.state === "running"));
+    if (!running) {
+      set(tabId, { phase: "picker", notice });
+      return;
+    }
+    void openCall(device, chatKey).then((result) => land(tabId, next, device, chatKey, result));
+  });
 };
 
 /** The owner closed the device view: the session ends, the picker shows. */
 export const closeDevice = (tabId: string): void => {
   const current = deviceOf(tabId);
-  if (current.phase === "live") closeSession(current.opened.deviceSessionId);
   set(tabId, PICKER);
+  // Another Device tab of the same chat may show the same session: it stays.
+  if (current.phase === "live") releaseIfOrphan(current.opened.deviceSessionId, current.device);
 };
 
 export const backToPicker = (tabId: string): void => set(tabId, PICKER);
@@ -215,7 +270,7 @@ const hookLifecycle = (): void => {
     const current = states.get(tab.id);
     states.delete(tab.id);
     if (current === undefined) return;
-    if (current.phase === "live") closeSession(current.opened.deviceSessionId);
+    if (current.phase === "live") releaseIfOrphan(current.opened.deviceSessionId, current.device);
     else if (current.phase === "opening") {
       const { device, chatKey } = current;
       void call((c) => c.CancelDeviceOpen({ platform: device.platform, id: device.id, chatKey }));
