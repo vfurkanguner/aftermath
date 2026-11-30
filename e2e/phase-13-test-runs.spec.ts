@@ -20,11 +20,11 @@ import { expect, test } from "@playwright/test";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import { join } from "node:path";
-import { card, cardDetail, diag, dragCard, rpcCard, rpcMove, startToast } from "./helpers/board";
+import { dirname, join } from "node:path";
+import { card, cardDetail, diag, dragCard, makeBoardRepo, rpcCard, rpcMove, startToast, workspace } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
-import { serverPid } from "./helpers/project";
-import { echoedOptions, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
+import { addProject, serverPid } from "./helpers/project";
+import { createThread, echoedOptions, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import {
   alive,
   COPY_SET_UP_E2E,
@@ -327,8 +327,40 @@ test("test-run-telemetry-off", async () => {
   const threadId = (await detailOf(e, c.id)).card.threadId!;
   const results = storedEvents(e.dataDir, threadId).filter((ev) => ev.type === "tool-result").map((ev) => String(ev.body.output ?? ""));
   expect(results.join("\n")).toContain("open_session");
+
+  // Final review I2: every agent turn Aftermath starts has telemetry off, not only the suite and
+  // the MCP child. The "Set up e2e" run's turn (in a project with no e2e config) runs a Bash child,
+  // as an agent running `e2e init` would; an ordinary chat turn's Bash child too; and the env the
+  // real Claude adapter hands `query()` carries it.
+  const bashEnvOf = (threadId: string, turnId?: string): string =>
+    storedEvents(e.dataDir, threadId)
+      .filter((ev) => ev.type === "tool-result" && (turnId === undefined || ev.turnId === turnId))
+      .map((ev) => String(ev.body.output ?? ""))
+      .join("\n");
+  const repoB = makeBoardRepo();
+  tr.dirs.push(dirname(repoB));
+  await addProject(e.launched, repoB);
+  const projectB = (await workspace(e.page)).projects.map((p) => p.project.id).find((id) => id !== e.projectId)!;
+  const s = await rpcCard(e.page, projectB, "setup-env telemetry");
+  await rpcMove(e.page, s.id, "test", 0);
+  await expect.poll(async () => (await detailOf(e, s.id)).lastError, { timeout: TEST_RUN_MS, intervals: [250] }).toBe(COPY_SET_UP_E2E);
+  expect((await rawRpc(e.page, "SetUpE2e", { cardId: s.id })).ok).toBe(true);
+  const setupThread = (await detailOf(e, s.id)).card.threadId!;
+  await expect.poll(() => bashEnvOf(setupThread), { timeout: TEST_RUN_MS, intervals: [250] }).toContain("E2E_TELEMETRY_DISABLED");
+  expect(bashEnvOf(setupThread)).toBe("E2E_TELEMETRY_DISABLED=1");
+  const chat = await createThread(e.page, e.projectId, "telemetry chat");
+  const chatTurn = await sendRpc(e.page, chat.id, "setup-env chat");
+  await waitTurnEnd(e.dataDir, chat.id, chatTurn);
+  expect(bashEnvOf(chat.id, chatTurn)).toBe("E2E_TELEMETRY_DISABLED=1");
+  const echoTurn = await sendRpc(e.page, chat.id, "echo-options telemetry");
+  await waitTurnEnd(e.dataDir, chat.id, echoTurn);
+  const echoed = echoedOptions(e.dataDir, chat.id, echoTurn) as { e2eTelemetryDisabled?: string | null };
+  expect(echoed.e2eTelemetryDisabled).toBe("1");
   evidence("test-run-telemetry-off", {
     processes: probes.map((p) => ({ argv0: p.argv[0] ?? "(worker)", telemetryDisabled: p.E2E_TELEMETRY_DISABLED })),
+    setupTurnBash: "E2E_TELEMETRY_DISABLED=1",
+    chatTurnBash: "E2E_TELEMETRY_DISABLED=1",
+    claudeAdapterEnv: echoed.e2eTelemetryDisabled,
   });
 });
 

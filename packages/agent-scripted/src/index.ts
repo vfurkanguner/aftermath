@@ -152,6 +152,26 @@ const SERVER_ENV_PREFIX = "AFTERMATH_";
  * through the handshake, `tools/list` and an optional call; closed by ending its stdin (its own
  * clean shutdown), killed only if it outlives `MCP_EXIT_WAIT_MS`. Resolves with a summary line.
  */
+/** Final review I2: `/usr/bin/env` run as the CLI's Bash would run it; only `keys` are reported. */
+const ENV_BINARY = "/usr/bin/env";
+const bashEnv = (ctx: TurnContext, keys: ReadonlyArray<string>): Promise<string> =>
+  new Promise((resolveEnv) => {
+    const env: Record<string, string> = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (value !== undefined && !key.startsWith(SERVER_ENV_PREFIX)) env[key] = value;
+    }
+    const child = spawn(ENV_BINARY, [], { cwd: ctx.cwd, env: { ...env, ...ctx.agentEnv }, stdio: ["ignore", "pipe", "ignore"] });
+    const seen = new Map<string, string>();
+    createInterface({ input: child.stdout! }).on("line", (line) => {
+      const at = line.indexOf("=");
+      if (at > 0) seen.set(line.slice(0, at), line.slice(at + 1));
+    });
+    child.on("error", () => resolveEnv("spawn failed"));
+    child.on("close", () =>
+      resolveEnv(keys.map((key) => (seen.has(key) ? `${key}=${seen.get(key)}` : `${key} unset`)).join("\n")),
+    );
+  });
+
 const probeMcp = (ctx: TurnContext, server: string, call: string | undefined): Promise<string> =>
   new Promise((resolveProbe) => {
     const config = ctx.turnMcpServers?.[server];
@@ -550,6 +570,18 @@ export const makeScriptedAdapter = (fixturesDir: string, opts: ScriptedAdapterOp
         return Stream.unwrap(
           Effect.map(Effect.forkChild(result, { startImmediately: true }), (asked) =>
             Stream.concat(Stream.make(call), Stream.fromEffect(Fiber.join(asked))),
+          ),
+        );
+      }
+      case "bashEnv": {
+        const toolCallId = `${ctx.turnId}-tool-${index}`;
+        const command = `${ENV_BINARY} # ${step.keys.join(" ")}`;
+        return Stream.concat(
+          Stream.make({ type: "tool-call", toolCallId, name: "Bash", input: { command } } as AgentEvent),
+          Stream.fromEffect(
+            Effect.promise(() => bashEnv(ctx, step.keys)).pipe(
+              Effect.map((output): AgentEvent => ({ type: "tool-result", toolCallId, output, isError: false })),
+            ),
           ),
         );
       }

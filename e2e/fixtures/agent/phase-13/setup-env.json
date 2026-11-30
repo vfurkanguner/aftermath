@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "type": "bashEnv", "keys": ["E2E_TELEMETRY_DISABLED"] },
+    { "type": "text", "text": "Checked the environment." }
+  ]
+}

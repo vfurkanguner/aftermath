@@ -104,6 +104,15 @@ const TurnToolStep = Schema.Struct({
   input: Schema.Record(Schema.String, Schema.String),
   saveAs: Schema.optionalKey(Schema.String),
 });
+/**
+ * Final review I2: a `Bash` call the way the agent CLI runs one: a child of the turn (its cwd; the
+ * server's env without `AFTERMATH_*` plus the turn's `agentEnv`, as the CLI's own env is) running
+ * `/usr/bin/env`. The result lists `keys` as `KEY=value` (or `KEY unset`), nothing else.
+ */
+const BashEnvStep = Schema.Struct({
+  type: Schema.Literal("bashEnv"),
+  keys: Schema.Array(Schema.String),
+});
 /** Phase 13: the names of the turn's in-process tools, as one tool result (`none` without any). */
 const TurnToolsStep = Schema.Struct({
   type: Schema.Literal("turnTools"),
@@ -127,6 +136,7 @@ export const Step = Schema.Union([
   CrashStep,
   HangStep,
   McpProbeStep,
+  BashEnvStep,
   TurnToolStep,
   TurnToolsStep,
   BarrierStep,

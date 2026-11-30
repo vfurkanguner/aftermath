@@ -169,6 +169,8 @@ export const echoOptionsText = (options: EchoOptionsView): string => {
     pathDirs: (env.PATH ?? "").split(":").filter((dir) => dir !== ""),
     mcp: mcpView(options.mcpServers),
     sdkMcp: options.sdkMcp,
+    // Final review I2: the turn's agent env reached the child env (a non-secret flag).
+    e2eTelemetryDisabled: env.E2E_TELEMETRY_DISABLED ?? null,
   })}`;
 };
 
