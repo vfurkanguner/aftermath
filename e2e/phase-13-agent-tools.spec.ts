@@ -260,8 +260,10 @@ test("agent-move-race", async () => {
   await setWindowSize(e, WINDOW_WIDE);
   // The creator's agent makes "race-target card" (In progress, so it runs once and gets a
   // thread) and then waits at the barrier. The owner puts the target in To do (no run there) and
-  // writes on its thread, so the target's own agent reaches the same barrier. Both then move the
-  // same card from To do to Done at once: the engine's compare-and-set lets exactly one through.
+  // writes on its thread, so the target's own agent reaches the same barrier. Both saw the card
+  // in To do and pass that as `fromColumn`; the creator moves it to Done, the target's agent to
+  // Review. Applied one after the other both would succeed: only the engine's compare-and-set
+  // (the card must still be in To do) lets exactly one through.
   const creator = await rpcCard(e.page, e.projectId, "race-creator card");
   await rpcMove(e.page, creator.id, "in_progress", 0);
   const creatorThread = await threadOf(e, creator.id);
@@ -279,19 +281,23 @@ test("agent-move-race", async () => {
   const selfMove = boardCalls(e, targetThread).filter((c) => c.name === toolName("board_move_card"));
   expect(creatorMove).toHaveLength(1);
   expect(selfMove).toHaveLength(1);
-  // Exactly one wins; the other gets a tool error.
+  // Exactly one wins; the other gets a tool error saying where the card is now.
   const outcomes = [creatorMove[0]!.isError, selfMove[0]!.isError].sort();
   expect(outcomes).toEqual([false, true]);
-  const loser = creatorMove[0]!.isError ? creatorMove[0]! : selfMove[0]!;
-  expect(loser.output).toMatch(/moved meanwhile|already in Done/);
+  const creatorWon = !creatorMove[0]!.isError;
+  const loser = creatorWon ? selfMove[0]! : creatorMove[0]!;
+  const won = creatorWon ? { column: "done", label: "Done" } : { column: "review", label: "Review" };
+  expect(loser.output).toBe(`The card moved meanwhile: it is now in ${won.label}. Nothing was changed.`);
   const d = await detailOf(e, target.id);
-  expect(d.card.column).toBe("done");
-  expect(d.activity.filter((a) => a.text.startsWith("Moved to Done")).length).toBe(1);
+  expect(d.card.column).toBe(won.column);
+  expect(d.activity.filter((a) => a.text.startsWith("Moved to "))).toHaveLength(1);
+  // No run started from either move (neither column runs anything).
+  expect(runRows(e, target.id).map((r) => r.kind)).toEqual(["first"]);
   await screenshot(e.page, "agent-move-race", "one-winner");
   evidence("agent-move-race", {
-    winner: creatorMove[0]!.isError ? "target's own agent" : "creator's agent",
-    loserError: loser.output.includes("meanwhile") ? "moved meanwhile" : "already in Done",
-    column: "done",
+    winner: creatorWon ? "creator's agent (→ Done)" : "target's own agent (→ Review)",
+    loserError: loser.output,
+    column: won.column,
     moveLines: 1,
   });
 });
