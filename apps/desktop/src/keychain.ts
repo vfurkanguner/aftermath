@@ -23,16 +23,26 @@ import { e2eHidden, isAppPage } from "./window.js";
  *
  * Tests never reach the real Keychain. `AFTERMATH_TEST_KEYCHAIN=<dir>` (unpackaged builds only)
  * swaps `safeStorage` for a file-backed stand-in whose key file lives in that dir; a hidden E2E
- * launch that names no dir gets one beside its data dir, so no test run of any phase touches the
+ * launch that names no dir gets one inside `keychain/`, so no test run of any phase touches the
  * owner's Keychain. The packaged probe gets its stand-in from the harness's `hide-window.cjs`.
  */
 
 const STAND_IN_ENV = "AFTERMATH_TEST_KEYCHAIN";
-/** A hidden E2E launch without `AFTERMATH_TEST_KEYCHAIN`: the stand-in's dir inside the data dir. */
-const HIDDEN_STAND_IN_DIR = "keychain-test-stand-in";
+/**
+ * A hidden E2E launch without `AFTERMATH_TEST_KEYCHAIN`: the stand-in's dir, inside `keychain/`
+ * (which the server already skips). Test-only, so its key may sit beside the ciphertexts it opens.
+ */
+const HIDDEN_STAND_IN_DIR = "test-stand-in";
+/** In the stand-in dir: while this file exists, the stand-in refuses every call (a Keychain Deny). */
+const STAND_IN_REFUSE_FILE = "refuse";
+/** The boot-failure code when the Keychain cannot be used; the data key is left untouched. */
+export const KEYCHAIN_UNAVAILABLE = "keychain-unavailable";
+const KEYCHAIN_UNAVAILABLE_MESSAGE = `${KEYCHAIN_UNAVAILABLE}: the macOS Keychain did not let Aftermath read its data key. Nothing was changed; allow access and open Aftermath again.`;
+/** The throwaway value's length in the Keychain round-trip check. */
+const PROBE_BYTES = 16;
 export const DATA_KEY_FILE = "data-key.bin";
 export const GOOGLE_CLIENT_FILE = "google-client.bin";
-/** The stand-in's own AES key, in the stand-in dir (never in the data dir it protects). */
+/** The stand-in's own AES key, in the stand-in dir (a named dir keeps it out of the data dir; the hidden fallback does not). */
 const STAND_IN_KEY_FILE = "stand-in.key";
 const STAND_IN_CIPHER = "aes-256-gcm";
 const STAND_IN_KEY_BYTES = 32;
@@ -74,10 +84,14 @@ const ensureDir = (dir: string): void => {
   }
 };
 
-/** The test stand-in: AES-256-GCM under a key file in `dir`, made once. Layout: iv | tag | ciphertext. */
+/**
+ * The test stand-in: AES-256-GCM under a key file in `dir`, made once. Layout: iv | tag | ciphertext.
+ * A `refuse` file in `dir` makes every call throw, as the real Keychain does on Deny or when locked.
+ */
 const standInCipher = (dir: string): Cipher => {
   const keyOf = (): Buffer => {
     ensureDir(dir);
+    if (existsSync(path.join(dir, STAND_IN_REFUSE_FILE))) throw new Error("keychain stand-in: access refused");
     const file = path.join(dir, STAND_IN_KEY_FILE);
     if (!existsSync(file)) writePrivate(file, randomBytes(STAND_IN_KEY_BYTES));
     const key = readFileSync(file);
@@ -107,13 +121,33 @@ const cipherFor = (dataDir: string): Cipher => {
   if (app.isPackaged) return keychainCipher;
   const named = process.env[STAND_IN_ENV];
   if (named !== undefined && named !== "") return standInCipher(path.resolve(named));
-  if (e2eHidden()) return standInCipher(path.join(dataDir, HIDDEN_STAND_IN_DIR));
+  if (e2eHidden()) return standInCipher(path.join(dataDir, KEYCHAIN_DIR, HIDDEN_STAND_IN_DIR));
   return keychainCipher;
 };
 
-let state: { readonly dir: string; readonly cipher: Cipher; dataKey?: Buffer } | undefined;
+/**
+ * The Keychain could not be used this launch (Deny, locked, not reachable). Its message starts with
+ * the code, like the server's `data-dir-*:` refusals, and never names a value or a path.
+ */
+export class KeychainUnavailableError extends Error {
+  readonly code = KEYCHAIN_UNAVAILABLE;
+  constructor() {
+    super(KEYCHAIN_UNAVAILABLE_MESSAGE);
+    this.name = "KeychainUnavailableError";
+  }
+}
 
-const current = () => {
+interface KeychainState {
+  readonly dir: string;
+  readonly cipher: Cipher;
+  dataKey?: Buffer;
+  /** `undefined`: not read yet (or the last read could not reach the Keychain). */
+  googleClient?: GoogleClient | null;
+}
+
+let state: KeychainState | undefined;
+
+const current = (): KeychainState => {
   if (state === undefined) throw new Error("keychain: initKeychain was not called");
   return state;
 };
@@ -123,17 +157,38 @@ export const initKeychain = (dataDir: string): void => {
   state = { dir: path.join(dataDir, KEYCHAIN_DIR), cipher: cipherFor(dataDir) };
 };
 
-const makeDataKey = (s: ReturnType<typeof current>, file: string): Buffer => {
+/** Whether the cipher works right now: a throwaway value survives an encrypt-then-decrypt round trip. */
+const cipherWorks = (cipher: Cipher): boolean => {
+  const probe = randomBytes(PROBE_BYTES).toString(DATA_KEY_ENCODING);
+  try {
+    return cipher.decrypt(cipher.encrypt(probe)) === probe;
+  } catch {
+    return false;
+  }
+};
+
+const makeDataKey = (s: KeychainState, file: string): Buffer => {
   const key = randomBytes(DATA_KEY_BYTES);
-  writePrivate(file, s.cipher.encrypt(key.toString(DATA_KEY_ENCODING)));
+  let sealed: Buffer;
+  try {
+    sealed = s.cipher.encrypt(key.toString(DATA_KEY_ENCODING));
+  } catch {
+    throw new KeychainUnavailableError();
+  }
+  writePrivate(file, sealed);
   return key;
 };
 
 /**
  * The data key: made once (random, `DATA_KEY_BYTES`), Keychain-encrypted at
- * `<dataDir>/keychain/data-key.bin`, then read back on every launch. A file that no longer opens
- * (another build's Keychain entry, a reset Keychain) is moved aside, never deleted, and a new key
- * is made: what the old one sealed reads as signed out.
+ * `<dataDir>/keychain/data-key.bin`, then read back on every launch.
+ *
+ * A file that does not open is never given up on a Keychain failure: when the Keychain itself
+ * fails a round trip (Deny, locked, unreachable), this throws `KeychainUnavailableError` and leaves
+ * the file exactly as it is, so the next launch with a working Keychain opens it again. Only when
+ * a working Keychain still cannot open it (the file is corrupt, truncated, or sealed by another
+ * Keychain entry) is it proven unreadable: it is then kept aside under `.unreadable-<ms>` (never
+ * deleted) and a new key is made, and what the old one sealed reads as signed out.
  */
 export const dataKey = (): Buffer => {
   const s = current();
@@ -146,10 +201,14 @@ export const dataKey = (): Buffer => {
       const opened = Buffer.from(s.cipher.decrypt(readFileSync(file)), DATA_KEY_ENCODING);
       if (opened.length === DATA_KEY_BYTES) key = opened;
     } catch {
-      // Handled below: the file does not open with this Keychain.
+      // Judged below: a Keychain failure or a file that does not open.
     }
     if (key === undefined) {
-      console.error("[desktop] keychain: the data key does not open; keeping it aside and making a new one");
+      if (!cipherWorks(s.cipher)) {
+        console.error(`[desktop] keychain: ${KEYCHAIN_UNAVAILABLE}; the data key is left as it is`);
+        throw new KeychainUnavailableError();
+      }
+      console.error("[desktop] keychain: the data key does not open with a working Keychain; keeping it aside and making a new one");
       renameSync(file, `${file}${UNREADABLE_SUFFIX}${Date.now()}`);
     }
   }
@@ -159,14 +218,25 @@ export const dataKey = (): Buffer => {
 
 const isGoogleClient = Schema.is(GoogleClient);
 
-/** The saved Google OAuth client, or `null` (none saved, or the file no longer opens). */
+/**
+ * The saved Google OAuth client, or `null` (none saved, or the file no longer opens). Read from the
+ * Keychain once and then kept in memory, so asking again (Settings opening) decrypts nothing; a
+ * read that could not reach the Keychain is not kept and is tried again next time.
+ */
 export const readGoogleClient = (): GoogleClient | null => {
   const s = current();
+  if (s.googleClient !== undefined) return s.googleClient;
   const file = path.join(s.dir, GOOGLE_CLIENT_FILE);
-  if (!existsSync(file)) return null;
+  if (!existsSync(file)) {
+    s.googleClient = null;
+    return null;
+  }
   try {
     const parsed: unknown = JSON.parse(s.cipher.decrypt(readFileSync(file)));
-    if (isGoogleClient(parsed)) return { clientId: parsed.clientId, clientSecret: parsed.clientSecret };
+    if (isGoogleClient(parsed)) {
+      s.googleClient = { clientId: parsed.clientId, clientSecret: parsed.clientSecret };
+      return s.googleClient;
+    }
   } catch {
     // Reported below without the content.
   }
@@ -181,9 +251,12 @@ export const writeGoogleClient = (v: GoogleClient | null): void => {
   const file = path.join(s.dir, GOOGLE_CLIENT_FILE);
   if (v === null) {
     rmSync(file, { force: true });
+    s.googleClient = null;
     return;
   }
-  writePrivate(file, s.cipher.encrypt(JSON.stringify({ clientId: v.clientId, clientSecret: v.clientSecret })));
+  const next = { clientId: v.clientId, clientSecret: v.clientSecret };
+  writePrivate(file, s.cipher.encrypt(JSON.stringify(next)));
+  s.googleClient = next;
 };
 
 /** What every server child is told at start: the data key and, when saved, the Google client. */
