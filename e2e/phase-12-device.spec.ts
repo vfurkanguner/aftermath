@@ -36,7 +36,7 @@
 // Evidence holds counts, sizes, rates, reasons, window counts and the redacted paths only; PNGs
 // are the stream's last picture as ffmpeg decodes it, and simctl screenshots around the tap.
 import { expect, test } from "@playwright/test";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { existsSync, lstatSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -76,6 +76,31 @@ import {
   type Fixture,
   type WindowCensus,
 } from "./helpers/phase12";
+import { avdEnv, EMULATOR, emulatorsOf } from "./helpers/avd-fixtures.mjs";
+import { type Launched } from "./helpers/launch";
+import { descendantsOf, killSurvivors, onScreenWindowsOf, psAll, REAP_POLL_MS, stillAlive, waitGone } from "./helpers/packaged";
+import {
+  avdName,
+  type AvdHome,
+  bootSim,
+  createAvdFixtures,
+  createSimSet,
+  destroyAvdFixtures,
+  destroySimSet,
+  DeviceRpc,
+  DeviceStream,
+  launchDeviceApp,
+  listenersOf,
+  type Opened,
+  ownerAvdStamps,
+  ownerSimStates,
+  procsWith,
+  type SimSet,
+  simState,
+  sweepStaleAvdHomes,
+  until,
+} from "./helpers/phase12-app";
+import { makeGitRepo } from "./helpers/project";
 
 const { evidence, record, writeReport, artifactDir } = p12;
 
@@ -618,3 +643,363 @@ test("helper-not-booted-mid-stream", async () => {
     await h.close();
   }
 });
+
+// ================================================================ Task 2: the server device service
+//
+// The app's device service, driven through its RPCs (`ListDevices`, `OpenDevice`, `TakeOverDevice`,
+// `CloseDevice`, `DeviceInput`) and its `/device?cap=…` stream, against fixtures only: two
+// simulators in one private device set (handed to the app with the dev-profile switch
+// `AFTERMATH_TEST_DEVICE_SET`), one booted by this spec before the app starts (the stand-in for a
+// device the owner booted) and one left shut down for the app to boot; and two AVDs in a private
+// `ANDROID_AVD_HOME`, whose `home/` is the app's `HOME` too (so every emulator's discovery file,
+// console token and `.android` state stay inside the fixture dir).
+//
+// How this can fail (written before the code):
+// - the server lists the owner's simulators or AVDs instead of (or beside) the fixtures, or boots,
+//   shuts down or writes one of them;
+// - an AVD is booted with a window, without `-grpc`, with gRPC on every interface, or without
+//   the emulator's token auth (any local process could drive it), or with an allow-all access file;
+// - the stream endpoint accepts a missing, guessed or revoked capability, or needs the server
+//   token (so it would have to travel in a URL a page can see);
+// - frames never arrive, arrive at the device's full size instead of the panel's, or stop after
+//   the first (the screenshot stream is not kept open);
+// - a second chat gets the device (two owners), or gets no way to take it over; a take-over
+//   leaves the old owner's stream running, or its capability still valid; the new owner's stream
+//   starts on a delta frame it cannot decode (no config, no keyframe first);
+// - a chat title is taken from the request instead of the database (a stale or forged title);
+// - an emulator the server did not start (the owner's) is driven, stopped or restarted instead of
+//   being reported `foreign-emulator`;
+// - quitting the app, or SIGKILLing it, leaves a helper, an emulator the app started (or its
+//   netsimd/crashpad children) or a simulator the app booted running; or it shuts down a device
+//   that was booted before the app started (plan Review Focus 2);
+// - a helper's last frame is cut at its exit and the server's parser hangs or throws on the
+//   partial frame instead of dropping it;
+// - a boot shows a window (Simulator.app picks the device up, or the emulator's own window).
+//
+// Evidence: counts, rates, states, ports (never a token), command flags, PNGs of the Android
+// stream as received.
+test.describe("device service", () => {
+  /** A cold boot of the fixture AVD (≈ 25 s here) with room for a loaded machine. */
+  const ANDROID_BOOT_MS = 240_000;
+  const OPEN_IOS_MS = 120_000;
+  const SERVICE_TEST_MS = 420_000;
+  const NO_ORPHANS_TEST_MS = 900_000;
+  /** Panel width asked of the Android stream, in device pixels. */
+  const PANEL_WIDTH = 432;
+  const STREAM_MS = 3_000;
+  /** Floor for the functional check; the perf budget (≥ 30 fps p50) is Task 5's. */
+  const MIN_PICTURES_PER_SECOND = 10;
+  /** After quit or SIGKILL: helpers end at once (0.5 s hard exit), emulators within their grace. */
+  const REAP_MS = 30_000;
+  const OWNER_AVDS = ["a32_api33", "hk_test"];
+  const CHAT_TITLE = "Device chat one";
+
+  let sims: SimSet | null = null;
+  let avds: AvdHome | null = null;
+  let app: Launched | null = null;
+  let rpc: DeviceRpc | null = null;
+  let chat1 = "";
+  const chat2 = "draft:device-chat-two";
+  let ownerSimsBefore: Record<string, string> = {};
+  let ownerAvdsBefore: Record<string, number> = {};
+  let avdSwept = { swept: 0, kept: 0, refused: 0 };
+  let androidSession: Opened | null = null;
+  const AVD_A = avdName();
+  const AVD_F = avdName();
+
+  const P = (): { udid: string; name: string } => sims!.devices[0]!;
+  const S = (): { udid: string; name: string } => sims!.devices[1]!;
+
+  test.beforeAll(async () => {
+    test.setTimeout(SERVICE_TEST_MS);
+    avdSwept = sweepStaleAvdHomes();
+    ownerSimsBefore = ownerSimStates();
+    ownerAvdsBefore = ownerAvdStamps();
+    sims = createSimSet(2);
+    avds = createAvdFixtures([AVD_A, AVD_F]);
+    // P stands for a device the owner booted before Aftermath started.
+    bootSim(sims.set, P().udid);
+    app = await launchDeviceApp(sims, avds);
+    rpc = await DeviceRpc.open(app.page);
+    const repo = makeGitRepo();
+    const project = await rpc.ok<{ id: string }>("AddProject", { path: repo });
+    const thread = await rpc.ok<{ id: string }>("CreateThread", {
+      projectId: project.id,
+      agent: "claude",
+      model: "haiku",
+      permissionMode: "auto",
+      title: CHAT_TITLE,
+    });
+    chat1 = thread.id;
+  });
+
+  test.afterAll(async () => {
+    rpc?.close();
+    await app?.cleanup();
+    if (avds !== null) destroyAvdFixtures(avds);
+    if (sims !== null) destroySimSet(sims);
+  });
+
+  const expectOwnerUntouched = (): { sims: number; avdFiles: number } => {
+    expect(ownerSimStates(), "an owner simulator changed state").toEqual(ownerSimsBefore);
+    expect(ownerAvdStamps(), "an owner AVD file changed").toEqual(ownerAvdsBefore);
+    return { sims: Object.keys(ownerSimsBefore).length, avdFiles: Object.keys(ownerAvdsBefore).length };
+  };
+
+  test("device-list", async () => {
+    test.setTimeout(SERVICE_TEST_MS);
+    const list = await rpc!.ok<{ ios: { udid: string; name: string; runtime: string; state: string }[]; android: { avd: string; name: string; api: number; state: string; port?: number }[] }>("ListDevices", {});
+    // Exactly the fixture set: the owner's default-set devices are not listed.
+    expect(list.ios.map((d) => d.udid).sort()).toEqual([P().udid, S().udid].sort());
+    expect(list.ios.find((d) => d.udid === P().udid)).toMatchObject({ name: P().name, state: "booted" });
+    expect(list.ios.find((d) => d.udid === S().udid)).toMatchObject({ name: S().name, state: "shutdown" });
+    for (const d of list.ios) expect(d.runtime).toMatch(/^iOS \d+(\.\d+)*$/);
+    expect(list.android.map((d) => d.avd).sort()).toEqual([AVD_A, AVD_F].sort());
+    for (const d of list.android) {
+      expect(d.state).toBe("stopped");
+      expect(d.api).toBe(avds!.avds[0]!.api);
+      expect(d.port).toBeUndefined();
+    }
+    for (const owner of OWNER_AVDS) expect(list.android.some((d) => d.avd === owner)).toBe(false);
+    const owner = expectOwnerUntouched();
+    evidence("device-list", { list, owner, avdSwept, ownerAvdsNamed: OWNER_AVDS.filter((n) => `${n}.ini` in ownerAvdsBefore) });
+  });
+
+  test("device-open-android", async () => {
+    test.setTimeout(SERVICE_TEST_MS);
+    const opened = await rpc!.ok<Opened>("OpenDevice", { platform: "android", id: AVD_A, chatKey: chat1 }, ANDROID_BOOT_MS);
+    androidSession = opened;
+    // pixel_5: 1080 × 2340 pixels at 440 dpi.
+    expect(opened.screen).toEqual({ width: 1080, height: 2340, scale: 2.75 });
+    expect(opened.stream).toMatch(/^\/device\?cap=[A-Za-z0-9_-]{43}$/);
+
+    // The emulator: headless, gRPC on loopback with token auth, never an allow-all access file.
+    const emulators = procsWith(`-avd ${AVD_A}`).filter((p) => /qemu-system/.test(p.command));
+    expect(emulators).toHaveLength(1);
+    const emu = emulators[0]!;
+    const argv = emu.command.split(/\s+/);
+    expect(argv).toContain("-no-window");
+    expect(argv).toContain("-grpc-use-token");
+    expect(argv).not.toContain("-grpc-allowlist");
+    const grpcPort = Number(argv[argv.indexOf("-grpc") + 1]);
+    expect(Number.isInteger(grpcPort) && grpcPort > 0).toBe(true);
+    const listeners = listenersOf(emu.pid);
+    const grpcListeners = listeners.filter((l) => l.endsWith(`:${grpcPort}`));
+    expect(grpcListeners.length).toBeGreaterThan(0);
+    for (const l of grpcListeners) expect(l).toMatch(/^(127\.0\.0\.1|\[::1\]):\d+$/);
+    // No window: none owned by the emulator, none titled with the AVD's name.
+    const windows = onScreenWindowsOf(emu.pid);
+    expect(windows.windows).toBe(0);
+    const named = windowsNamingFixture({ name: AVD_A, udid: AVD_A } as Fixture);
+    expect(named.matching).toBe(0);
+
+    // The stream: refused without, or with a wrong, capability; never asks for the server token.
+    const { serverUrl } = rpc!;
+    const none = await DeviceStream.open(serverUrl, "/device");
+    const wrong = await DeviceStream.open(serverUrl, `/device?cap=${"A".repeat(43)}`);
+    expect([none.status, wrong.status]).toEqual([404, 404]);
+    const stream = await DeviceStream.open(serverUrl, opened.stream, { w: String(PANEL_WIDTH) });
+    expect(stream.open).toBe(true);
+    await until(() => stream.pictures.length > 0, 20_000, "a first picture");
+    expect(stream.controls[0]).toMatchObject({ type: "screen", screen: opened.screen });
+    // Keep the screen moving: swipe the launcher's drawer open, Home closes it again.
+    const started = stream.pictures.length;
+    const t0 = Date.now();
+    while (Date.now() - t0 < STREAM_MS) {
+      const input = (event: unknown) => rpc!.ok("DeviceInput", { deviceSessionId: opened.deviceSessionId, event });
+      await input({ type: "touch", phase: "down", x: 540, y: 1900 });
+      for (let y = 1800; y >= 700; y -= 220) {
+        await input({ type: "touch", phase: "move", x: 540, y });
+        await sleep(16);
+      }
+      await input({ type: "touch", phase: "up", x: 540, y: 700 });
+      await sleep(400);
+      await input({ type: "button", name: "home" });
+      await sleep(400);
+    }
+    const counted = stream.pictures.slice(started);
+    const perSecond = Math.max(...counted.map((p) => counted.filter((q) => q.at >= p.at && q.at < p.at + 1000).length));
+    expect(perSecond).toBeGreaterThanOrEqual(MIN_PICTURES_PER_SECOND);
+    for (const p of counted) {
+      expect(p.format).toBe(1);
+      expect(p.width).toBe(PANEL_WIDTH);
+      expect(p.height).toBe(Math.round((PANEL_WIDTH * 2340) / 1080));
+      expect(p.data.subarray(1, 4).toString("latin1")).toBe("PNG");
+    }
+    mkdirSync(artifactDir, { recursive: true });
+    const first = join(artifactDir, "device-open-android--first.png");
+    const last = join(artifactDir, "device-open-android--last.png");
+    writeFileSync(first, stream.pictures[0]!.data);
+    writeFileSync(last, counted.at(-1)!.data);
+    const stats = pictureStats(last);
+    expect(stats.stddev).toBeGreaterThan(MIN_STDDEV);
+    const distinct = new Set(counted.map((p) => p.data.toString("base64").slice(-64))).size;
+    expect(distinct).toBeGreaterThan(5);
+    const listed = await rpc!.ok<{ android: { avd: string; state: string; port?: number }[] }>("ListDevices", {});
+    expect(listed.android.find((d) => d.avd === AVD_A)).toMatchObject({ state: "running" });
+    expect(listed.android.find((d) => d.avd === AVD_A)?.port).toBeGreaterThan(0);
+    stream.close();
+    evidence("device-open-android", {
+      screen: opened.screen,
+      flags: argv.filter((a) => a.startsWith("-")),
+      grpcListeners,
+      windows,
+      named,
+      refusedStatus: { none: none.status, wrong: wrong.status },
+      pictures: counted.length,
+      bestSecond: perSecond,
+      distinct,
+      lastStats: stats,
+    });
+  });
+
+  test("device-ownership", async () => {
+    test.setTimeout(SERVICE_TEST_MS);
+    const { serverUrl } = rpc!;
+    const opened = await rpc!.ok<Opened>("OpenDevice", { platform: "ios", id: P().udid, chatKey: chat1 }, OPEN_IOS_MS);
+    expect(opened.screen.width).toBeGreaterThan(0);
+    const first = await DeviceStream.open(serverUrl, opened.stream);
+    await until(() => first.units.length > 0, 20_000, "the first owner's first unit");
+    expect(first.controls.find((c) => c.type === "config")).toBeDefined();
+    expect(first.units[0]!.keyframe).toBe(true);
+
+    // A second chat: in use, named by the first chat's stored title.
+    const refused = await rpc!.call("OpenDevice", { platform: "ios", id: P().udid, chatKey: chat2 }, OPEN_IOS_MS);
+    expect(refused.ok).toBe(false);
+    expect(refused.ok ? null : refused.error).toMatchObject({ _tag: "DeviceInUse", reason: "in-use", chatKey: chat1, title: CHAT_TITLE, deviceSessionId: opened.deviceSessionId });
+    // The Android device opened by chat 1 is in use for chat 2 as well.
+    const androidRefused = await rpc!.call("OpenDevice", { platform: "android", id: AVD_A, chatKey: chat2 }, OPEN_IOS_MS);
+    expect(androidRefused.ok ? null : androidRefused.error).toMatchObject({ _tag: "DeviceInUse", chatKey: chat1 });
+
+    // Take over: the old stream ends (taken-over, 4000), its capability dies, the new one starts on a keyframe.
+    const moved = await rpc!.ok<Opened>("TakeOverDevice", { deviceSessionId: opened.deviceSessionId, chatKey: chat2 });
+    expect(moved.deviceSessionId).toBe(opened.deviceSessionId);
+    expect(moved.stream).not.toBe(opened.stream);
+    await until(() => first.closed !== null, 5_000, "the old owner's stream to close");
+    expect(first.closed?.code).toBe(4000);
+    expect(first.controls.at(-1)).toEqual({ type: "ended", reason: "taken-over" });
+    const stale = await DeviceStream.open(serverUrl, opened.stream);
+    expect(stale.status).toBe(404);
+    const second = await DeviceStream.open(serverUrl, moved.stream);
+    await until(() => second.units.length > 0, 20_000, "the new owner's first unit");
+    expect(second.controls[0]?.type).toBe("screen");
+    expect(second.controls.find((c) => c.type === "config")).toBeDefined();
+    expect(second.units[0]!.keyframe).toBe(true);
+    // Chat 1 now sees chat 2 as the owner (a draft: "New chat").
+    const back = await rpc!.call("OpenDevice", { platform: "ios", id: P().udid, chatKey: chat1 }, OPEN_IOS_MS);
+    expect(back.ok ? null : back.error).toMatchObject({ _tag: "DeviceInUse", chatKey: chat2, title: "New chat" });
+    // Input reaches the device; the stream keeps flowing while it is watched.
+    await rpc!.ok("DeviceInput", { deviceSessionId: moved.deviceSessionId, event: { type: "button", name: "home" } });
+    const before = second.units.length;
+    await sleep(1_500);
+    const perSecond = maxUnitsPerSecondOf(second.units);
+    // Close: the stream ends (closed), the device booted before the app stays booted.
+    await rpc!.ok("CloseDevice", { deviceSessionId: moved.deviceSessionId });
+    await until(() => second.closed !== null, 5_000, "the stream to close on CloseDevice");
+    expect(second.controls.at(-1)).toEqual({ type: "ended", reason: "closed" });
+    expect(simState(sims!.set, P().udid)).toBe("booted");
+    await rpc!.ok("CloseDevice", { deviceSessionId: moved.deviceSessionId });
+    evidence("device-ownership", {
+      inUse: refused.ok ? null : refused.error,
+      androidInUse: androidRefused.ok ? null : androidRefused.tag,
+      takenOver: first.closed,
+      staleCapStatus: stale.status,
+      secondUnits: second.units.length,
+      unitsAfterHome: second.units.length - before,
+      bestSecond: perSecond,
+      after: back.ok ? null : back.error,
+    });
+    expect(perSecond).toBeGreaterThan(0);
+  });
+
+  test("device-foreign-emulator", async () => {
+    test.setTimeout(SERVICE_TEST_MS);
+    // Started by this spec, not by the app: no `-grpc` (the emulator's own default auth).
+    const child = spawn(EMULATOR, ["-avd", AVD_F, "-no-window", "-no-audio", "-no-snapshot-save", "-no-boot-anim"], {
+      env: avdEnv(avds!.dir),
+      stdio: "ignore",
+    });
+    try {
+      await until(() => emulatorsOf(avds!.dir).some((e) => e.avd === AVD_F), 60_000, "the foreign emulator's discovery file");
+      const foreign = emulatorsOf(avds!.dir).find((e) => e.avd === AVD_F)!;
+      const list = await rpc!.ok<{ android: { avd: string; state: string }[] }>("ListDevices", {});
+      expect(list.android.find((d) => d.avd === AVD_F)?.state).toBe("running");
+      const refused = await rpc!.call("OpenDevice", { platform: "android", id: AVD_F, chatKey: chat1 }, 30_000);
+      expect(refused.ok ? null : refused.error).toMatchObject({ _tag: "DeviceUnavailable", reason: "foreign-emulator" });
+      // Untouched: the same process still runs.
+      expect(emulatorsOf(avds!.dir).find((e) => e.avd === AVD_F)).toEqual(foreign);
+      expect(procsWith(`-avd ${AVD_F}`).filter((p) => /qemu-system/.test(p.command)).map((p) => p.pid)).toEqual([foreign.pid]);
+      evidence("device-foreign-emulator", { refused: refused.ok ? null : refused.error, foreignPid: "recorded", listed: list.android.find((d) => d.avd === AVD_F) });
+    } finally {
+      child.kill("SIGTERM");
+      await until(() => child.exitCode !== null || child.signalCode !== null, 15_000, "the foreign emulator to exit").catch(() => child.kill("SIGKILL"));
+    }
+  });
+
+  test("device-no-orphans", async () => {
+    test.setTimeout(NO_ORPHANS_TEST_MS);
+    const baseline = windowCensus();
+    const facts: Record<string, unknown> = {};
+    for (const ending of ["quit", "sigkill"] as const) {
+      if (ending === "sigkill") {
+        // A fresh app on the same fixtures; P is still booted from before the first launch.
+        app = await launchDeviceApp(sims!, avds!);
+        rpc = await DeviceRpc.open(app.page);
+        androidSession = null;
+      }
+      // Streaming everything at once: P (booted before the app), S (the app boots it), the AVD.
+      const s = await rpc!.ok<Opened>("OpenDevice", { platform: "ios", id: S().udid, chatKey: chat1 }, OPEN_IOS_MS);
+      const p = await rpc!.ok<Opened>("OpenDevice", { platform: "ios", id: P().udid, chatKey: chat2 }, OPEN_IOS_MS);
+      const a = androidSession ?? (await rpc!.ok<Opened>("OpenDevice", { platform: "android", id: AVD_A, chatKey: chat1 }, ANDROID_BOOT_MS));
+      const streams = await Promise.all([s, p, a].map((o) => DeviceStream.open(rpc!.serverUrl, o.stream, { w: String(PANEL_WIDTH) })));
+      await until(() => streams[0]!.units.length > 0 && streams[1]!.units.length > 0 && streams[2]!.pictures.length > 0, 30_000, "all three streams");
+      expect(simState(sims!.set, S().udid)).toBe("booted");
+      const census = windowCensus();
+      expect(simulatorOnscreen(census), "a Simulator.app window appeared").toBeLessThanOrEqual(simulatorOnscreen(baseline));
+      const rows = psAll();
+      const mainPid = app!.app.process().pid!;
+      const tree = descendantsOf(mainPid, rows);
+      const helpers = tree.filter((r) => r.command.includes("aftermath-device-helper"));
+      const emulator = rows.filter((r) => r.command.includes(`-avd ${AVD_A}`) && /qemu-system/.test(r.command));
+      expect(helpers).toHaveLength(2);
+      expect(emulator).toHaveLength(1);
+      // The emulator's own children (netsimd) and the crash handlers it spawned around its start.
+      const emuChildren = descendantsOf(emulator[0]!.pid, rows);
+      const crashpad = rows.filter((r) => r.ppid === 1 && r.command.includes("emulator/crashpad_handler") && Math.abs(r.startedAt - emulator[0]!.startedAt) <= 2_000);
+      const watched = [...helpers, ...emulator, ...emuChildren, ...crashpad];
+      const serverRow = tree.find((r) => r.command.includes("packages/server/dist/main.js") || r.command.includes("--type=utility"));
+      const endedAt = Date.now();
+      if (ending === "quit") await app!.app.close();
+      else process.kill(mainPid, "SIGKILL");
+      rpc!.close();
+      const reap = await waitGone(watched, REAP_MS, REAP_POLL_MS);
+      const survivors = reap.survivors.map((r) => r.command.slice(0, 80));
+      killSurvivors(reap.survivors);
+      await until(() => simState(sims!.set, S().udid) === "shutdown", REAP_MS, "the app-booted simulator to shut down");
+      const shutdownMs = Date.now() - endedAt;
+      expect(survivors, `${ending}: processes the app started outlived it`).toEqual([]);
+      expect(simState(sims!.set, P().udid), "the device booted before the app was shut down").toBe("booted");
+      expect(procsWith(`--set ${sims!.set}`).filter((r) => r.command.includes("aftermath-device-helper"))).toEqual([]);
+      expect(emulatorsOf(avds!.dir).filter((e) => e.avd === AVD_A)).toEqual([]);
+      if (serverRow !== undefined) expect(stillAlive(serverRow)).toBe(false);
+      facts[ending] = {
+        watched: watched.map((r) => (r.command.includes("aftermath-device-helper") ? "helper" : r.command.includes("qemu-system") ? "emulator" : r.command.includes("netsimd") ? "netsimd" : r.command.includes("crashpad") ? "crashpad" : "other")),
+        reapMs: reap.ms,
+        simulatorShutdownMs: shutdownMs,
+        preBootedState: simState(sims!.set, P().udid),
+        simulatorOnscreen: simulatorOnscreen(census),
+      };
+      for (const st of streams) st.close();
+      if (ending === "quit") {
+        await app!.cleanup();
+        app = null;
+      }
+    }
+    const owner = expectOwnerUntouched();
+    evidence("device-no-orphans", { ...facts, owner });
+  });
+});
+
+function maxUnitsPerSecondOf(units: { at: number }[]): number {
+  return units.length === 0 ? 0 : Math.max(...units.map((u) => units.filter((v) => v.at >= u.at && v.at < u.at + 1000).length));
+}
