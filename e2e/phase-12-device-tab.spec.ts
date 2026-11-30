@@ -42,7 +42,7 @@ import { join } from "node:path";
 import { expect, type Page, test, type WebSocket as PwWebSocket } from "@playwright/test";
 import { type Launched } from "./helpers/launch";
 import { descendantsOf, psAll } from "./helpers/packaged";
-import { FAKE_CLAUDE_AUTH, P9_FIXTURES_DIR } from "./helpers/phase9";
+import { DIAGNOSTICS_ENV, FAKE_CLAUDE_AUTH, P9_FIXTURES_DIR } from "./helpers/phase9";
 import { draftPanel } from "./helpers/phase10";
 import { avdEnv, createAvd } from "./helpers/avd-fixtures.mjs";
 import { makeGitRepo } from "./helpers/project";
@@ -195,43 +195,6 @@ const consoleErrors: { at: number; text: string }[] = [];
 /** Every `/device` socket the renderer opened, with its received frames. */
 const sockets: { url: string; frames: number; media: number; closed: boolean; controls: { type: string; [k: string]: unknown }[]; ws: PwWebSocket }[] = [];
 
-/**
- * The app's RPC traffic, watched passively (sockets opened after the spec's listener): when each
- * OpenDevice and CancelDeviceOpen was sent, and each OpenDevice's answer (its session, or none).
- */
-const rpcLog = {
-  opens: new Map<string, number>(),
-  cancels: [] as number[],
-  answers: [] as { requestId: string; at: number; session: string | null }[],
-};
-type RpcItem = { _tag?: string; id?: unknown; tag?: string; requestId?: unknown; exit?: { _tag?: string; value?: { deviceSessionId?: string } } };
-const rpcItems = (payload: string | Buffer): RpcItem[] => {
-  try {
-    return [JSON.parse(typeof payload === "string" ? payload : payload.toString("utf8"))].flat() as RpcItem[];
-  } catch {
-    return [];
-  }
-};
-function watchRpc(ws: PwWebSocket): void {
-  ws.on("framesent", ({ payload }) => {
-    for (const m of rpcItems(payload)) {
-      if (m._tag !== "Request") continue;
-      if (m.tag === "OpenDevice") rpcLog.opens.set(String(m.id), Date.now());
-      if (m.tag === "CancelDeviceOpen") rpcLog.cancels.push(Date.now());
-    }
-  });
-  ws.on("framereceived", ({ payload }) => {
-    for (const m of rpcItems(payload)) {
-      if (m._tag !== "Exit" || !rpcLog.opens.has(String(m.requestId))) continue;
-      rpcLog.answers.push({
-        requestId: String(m.requestId),
-        at: Date.now(),
-        session: m.exit?._tag === "Success" ? (m.exit.value?.deviceSessionId ?? null) : null,
-      });
-    }
-  });
-}
-
 const SIM = (): { udid: string; name: string } => sims!.devices[0]!;
 const simctl = (...args: string[]): string =>
   execFileSync("/usr/bin/xcrun", ["simctl", "--set", sims!.set, ...args], { encoding: "utf8", timeout: 120_000, stdio: ["ignore", "pipe", "pipe"] });
@@ -245,17 +208,13 @@ test.beforeAll(async () => {
   createAvd(avds.dir, AVD_K, { keyboard: true });
   pages = await PageServer.start();
   // The scripted agent (phase 9's fixtures): the draft → thread test sends a first message.
-  app = await launchDeviceApp(sims, avds, { AFTERMATH_TEST_SCRIPTED_AGENT: P9_FIXTURES_DIR, AFTERMATH_TEST_ACCOUNT_CLI: FAKE_CLAUDE_AUTH });
+  app = await launchDeviceApp(sims, avds, { AFTERMATH_TEST_SCRIPTED_AGENT: P9_FIXTURES_DIR, AFTERMATH_TEST_ACCOUNT_CLI: FAKE_CLAUDE_AUTH, ...DIAGNOSTICS_ENV });
   page = app.page;
   page.on("console", (m) => {
     if (m.type() === "error") consoleErrors.push({ at: Date.now(), text: m.text().slice(0, 300) });
   });
   page.on("pageerror", (e) => consoleErrors.push({ at: Date.now(), text: `pageerror: ${e.message.slice(0, 300)}` }));
   page.on("websocket", (ws) => {
-    if (new URL(ws.url()).pathname.startsWith("/rpc")) {
-      watchRpc(ws);
-      return;
-    }
     if (!new URL(ws.url()).pathname.startsWith("/device")) return;
     const entry = { url: ws.url(), frames: 0, media: 0, closed: false, controls: [] as { type: string; [k: string]: unknown }[], ws };
     sockets.push(entry);
@@ -819,55 +778,47 @@ test("device-hidden-stops-stream", async () => {
 test("device-stale-answer", async () => {
   test.setTimeout(TEST_MS);
   // Review I3: an OpenDevice answer that lands after its attempt was cancelled can carry the very
-  // session the next attempt is granted (the server hands a chat its own session back). It must
-  // not close it. The race: the device is booted but has no session, so an open spends a moment
-  // on the helper's hello; Cancel lands inside it (the server is past its cancel checks, so the
-  // open still succeeds) and the device is picked again at once. The app's RPC traffic is watched
-  // to prove the race happened: two successful opens with the same session, the first answered
-  // after the Cancel was sent. A try that missed it is repeated; never passed.
-  /**
-   * How long after the pick each try cancels: the open must be past the server's last cancel check
-   * (the helper spawned) and not yet answered (the helper's hello), a window that moves with load.
-   */
-  const CANCEL_DELAYS_MS = [150, 300, 450, 600, 800, 1_000, 1_300, 1_600, 2_000, 2_500];
-  const TRIES = CANCEL_DELAYS_MS.length;
-  // The RPC socket the spec can watch is one opened after its listener: a reload opens one.
-  await P().reload();
-  await expect(P().getByTestId("thread-row").first()).toBeVisible({ timeout: UI_MS });
-  const tries: { delayMs: number; cancelled: boolean; opens: number; answers: { after: boolean; session: string | null }[]; viewSession: string | null; race: boolean }[] = [];
-  for (let i = 0; i < TRIES; i += 1) {
+  // session the next attempt is granted (the server hands a chat its own session back), and must
+  // not close it. Cancelling a real boot never gets there: the server ends the session of a
+  // cancelled open (measured: the next open gets a new one). So the first answer is held back in
+  // the renderer (the diagnostics-only `__aftermathHoldNextOpenMs`): the server has answered it,
+  // so Cancel finds nothing booting; the device is picked again and granted the same session; the
+  // held answer then lands, stale, carrying it. The precondition is asserted from the store's own
+  // landing log: two answers with the session the view shows, both landed after Cancel.
+  const WAIT_BEFORE_CANCEL_MS = [2_500, 5_000, 8_000];
+  const HOLD_PAST_CANCEL_MS = 6_000;
+  type Landed = { at: number; session: string | null };
+  const tries: { waitMs: number; landed: Landed[]; cancelAt: number; viewSession: string | null; race: boolean }[] = [];
+  for (const waitMs of WAIT_BEFORE_CANCEL_MS) {
     await liveIn(CHAT_ONE);
     await P().getByTestId("device-close").click();
     await expect(tabRoot()).toHaveAttribute("data-state", "picker", { timeout: UI_MS });
     const row = P().locator(`[data-testid="device-row"][data-id="${SIM().udid}"]`);
     await expect(row).toHaveAttribute("data-state", "booted", { timeout: UI_MS });
     await sleep(2_000);
-    const openIds = new Set(rpcLog.opens.keys());
-    const answersFrom = rpcLog.answers.length;
-    const delayMs = CANCEL_DELAYS_MS[i]!;
+    await P().evaluate((ms) => {
+      const w = window as unknown as { __aftermathHoldNextOpenMs?: number; __aftermathLandedOpens?: unknown[] };
+      w.__aftermathHoldNextOpenMs = ms;
+      w.__aftermathLandedOpens = [];
+    }, waitMs + HOLD_PAST_CANCEL_MS);
     await row.click();
-    await sleep(delayMs);
-    // Too late (the open already answered): no Cancel to press; the try records it and moves on.
-    const cancelled = (await tabRoot().getAttribute("data-state")) === "opening";
-    if (cancelled) await P().getByTestId("device-cancel").click().catch(() => undefined);
-    const cancelAt = cancelled ? (rpcLog.cancels.at(-1) ?? Date.now()) : Number.POSITIVE_INFINITY;
-    if ((await tabRoot().getAttribute("data-state")) === "picker") await row.click();
+    await expect(tabRoot()).toHaveAttribute("data-state", "opening");
+    await sleep(waitMs);
+    const cancelAt = Date.now();
+    await P().getByTestId("device-cancel").click();
+    await expect(tabRoot()).toHaveAttribute("data-state", "picker");
+    await row.click();
     await expect(tabRoot()).toHaveAttribute("data-state", "live", { timeout: OPEN_IOS_MS });
     const viewSession = await P().getByTestId("device-view").getAttribute("data-session-id");
-    const newOpens = [...rpcLog.opens.keys()].filter((id) => !openIds.has(id));
-    await until(() => rpcLog.answers.slice(answersFrom).length >= newOpens.length, UI_MS, "both opens answered");
-    const answers = rpcLog.answers.slice(answersFrom).filter((x) => newOpens.includes(x.requestId));
-    const first = answers.find((x) => x.requestId === newOpens[0]);
-    const race =
-      newOpens.length === 2 &&
-      answers.length === 2 &&
-      first !== undefined &&
-      first.at > cancelAt &&
-      answers.every((x) => x.session !== null && x.session === viewSession);
-    tries.push({ delayMs, cancelled, opens: newOpens.length, answers: answers.map((x) => ({ after: x.at > cancelAt, session: x.session })), viewSession, race });
+    const landedNow = (): Promise<Landed[]> =>
+      P().evaluate(() => ((window as unknown as { __aftermathLandedOpens?: { at: number; session: string | null }[] }).__aftermathLandedOpens ?? []).slice());
+    await expect.poll(async () => (await landedNow()).length, { timeout: HOLD_PAST_CANCEL_MS + waitMs + UI_MS }).toBe(2);
+    const landed = await landedNow();
+    const race = landed.length === 2 && landed.every((x) => x.session !== null && x.session === viewSession && x.at > cancelAt);
+    tries.push({ waitMs, landed, cancelAt, viewSession, race });
     if (!race) continue;
     // The stale answer has landed: the session must stay live and keep streaming.
-    await sleep(5_000);
+    await sleep(4_000);
     await expect(tabRoot()).toHaveAttribute("data-state", "live");
     expect(await P().getByTestId("device-view").getAttribute("data-session-id")).toBe(viewSession);
     const before = framesOnSockets();
@@ -877,7 +828,7 @@ test("device-stale-answer", async () => {
     return;
   }
   evidence("device-stale-answer", { tries, stillLive: null });
-  throw new Error(`the race was not reached in ${TRIES} tries: ${JSON.stringify(tries)}`);
+  throw new Error(`the race was not reached in ${tries.length} tries: ${JSON.stringify(tries)}`);
 });
 
 test("device-in-use-take-over", async () => {
