@@ -218,8 +218,12 @@ class ProcessTree {
 
 /** An SBPL string literal. */
 const sbplString = (path: string): string => `"${path.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
-/** Writes every process needs whatever the policy: `/dev/null`, terminals, descriptors. */
-const DEVICE_WRITE_DIR = "/dev";
+/**
+ * The device writes every process needs whatever the policy (security review M1): null, zero,
+ * the controlling terminal, dtrace's helper and its own descriptors. Never another terminal.
+ */
+const DEVICE_WRITES =
+  '(literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/dtracehelper") (regex #"^/dev/fd/[0-9]+$")';
 
 /**
  * K-R13 hardening (security review C1): no way out of the sandbox but the network.
@@ -283,7 +287,7 @@ export const seatbeltProfile = (policy: SandboxPolicy): string => {
     "(version 1)",
     "(allow default)",
     "(deny file-write*)",
-    `(allow file-write* ${subpaths([...policy.allowWrite, DEVICE_WRITE_DIR])})`,
+    `(allow file-write* ${subpaths(policy.allowWrite)} ${DEVICE_WRITES})`,
     ...(policy.denyWrite.length === 0 ? [] : [`(deny file-write* ${subpaths(policy.denyWrite)})`]),
     ...ESCAPE_RULES,
     OTHER_BROWSER_RULE,
