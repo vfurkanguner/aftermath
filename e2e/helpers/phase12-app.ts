@@ -5,7 +5,7 @@
 // devices are read (states, file stamps) and never booted, shut down or written.
 import { execFileSync, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
@@ -128,11 +128,15 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
 // ---------------------------------------------------------------- the app
 
 /** The app on the fixtures: the private device set and AVD home, `HOME` = the AVD dir's `home/`. */
+/** The device-call audit of every app this spec launches on these fixtures (one file per run). */
+export const auditFileOf = (avds: AvdHome): string => join(avds.dir, "device-audit.tsv");
+
 export function launchDeviceApp(sims: SimSet, avds: AvdHome, extraEnv: Record<string, string> = {}): Promise<Launched> {
   const android = avdEnv(avds.dir);
   return launchApp(
     {
       AFTERMATH_TEST_DEVICE_SET: sims.set,
+      AFTERMATH_TEST_DEVICE_AUDIT: auditFileOf(avds),
       ANDROID_AVD_HOME: android.ANDROID_AVD_HOME!,
       ANDROID_USER_HOME: android.ANDROID_USER_HOME!,
       ANDROID_EMULATOR_HOME: android.ANDROID_EMULATOR_HOME!,
@@ -348,15 +352,32 @@ setInterval(() => {}, 60_000);
  * for those devices while the file says so. The spec holds a fixture in a transitional state this
  * way, so the server's branch for that state runs every time instead of being raced.
  */
-export function writeStateHoldingXcrun(dir: string): { path: string; hold: (states: Record<string, string>) => void } {
+export function writeStateHoldingXcrun(dir: string): {
+  path: string;
+  hold: (states: Record<string, string>) => void;
+  /** Delays every `simctl … boot` by `ms` (0: none); the wrapper touches `bootWaiting` meanwhile. */
+  delayBoot: (ms: number) => void;
+  bootWaiting: string;
+} {
   const path = join(dir, "state-holding-xcrun");
   const control = join(dir, "held-states.json");
+  const bootDelay = join(dir, "boot-delay-ms");
+  const bootWaiting = join(dir, "boot-waiting");
   writeFileSync(control, "{}");
+  writeFileSync(bootDelay, "0");
   const source = `#!${process.execPath}
 // Phase 12 stand-in: the real xcrun, with held simulator states in simctl's JSON listing.
 const { spawnSync } = require("node:child_process");
 const { readFileSync } = require("node:fs");
+const { writeFileSync } = require("node:fs");
 const args = process.argv.slice(2);
+if (args.includes("simctl") && args.includes("boot")) {
+  const ms = Number(readFileSync(${JSON.stringify(bootDelay)}, "utf8")) || 0;
+  if (ms > 0) {
+    writeFileSync(${JSON.stringify(bootWaiting)}, String(process.pid));
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  }
+}
 const real = spawnSync("/usr/bin/xcrun", args, { stdio: ["inherit", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
 let out = real.stdout ?? Buffer.alloc(0);
 if (real.status === 0 && args.includes("list") && args.includes("-j")) {
@@ -372,5 +393,90 @@ process.stderr.write(real.stderr ?? Buffer.alloc(0));
 process.exitCode = real.status ?? 1;
 `;
   writeFileSync(path, source, { mode: 0o755 });
-  return { path, hold: (states) => writeFileSync(control, JSON.stringify(states)) };
+  return {
+    path,
+    hold: (states) => writeFileSync(control, JSON.stringify(states)),
+    delayBoot: (ms) => writeFileSync(bootDelay, String(ms)),
+    bootWaiting,
+  };
+}
+
+export type AuditLine = { who: string; fields: string[] };
+
+const UDID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i;
+const AVD_PREFIX = "aftermath-e2e-";
+
+/**
+ * Re-review N6: what the app (and its guards, after it was gone) actually did, judged line by
+ * line. Every simctl call, helper and guard must name the private set and only its devices; every
+ * emulator spawn, its env and every gRPC call only this run's fixture AVDs under the private AVD
+ * home; no signal may reach one of `foreignPids` (the owner's or another session's emulators).
+ * Returns the lines that break a rule (empty: clean) and a count per kind.
+ */
+export function auditOfApp(
+  file: string,
+  sims: SimSet,
+  avds: AvdHome,
+  foreignPids: ReadonlySet<number>,
+): { violations: string[]; counts: Record<string, number>; lines: AuditLine[] } {
+  const text = existsSync(file) ? readFileSync(file, "utf8") : "";
+  const lines = text.split("\n").filter((l) => l !== "").map((l) => {
+    const [who, ...fields] = l.split("\t");
+    return { who: who ?? "", fields };
+  });
+  const udids = new Set(sims.devices.map((d) => d.udid));
+  const avdNames = new Set(avds.avds.map((a) => a.name));
+  const counts: Record<string, number> = {};
+  const violations: string[] = [];
+  const bad = (l: AuditLine, why: string) => violations.push(`${why}: ${l.who} ${l.fields.join(" ")}`);
+  const setOk = (f: string[]) => {
+    const at = f.indexOf("--set");
+    return at !== -1 && f[at + 1] === sims.set;
+  };
+  const udidsOk = (f: string[]) => f.filter((x) => UDID.test(x)).every((x) => udids.has(x));
+  for (const l of lines) {
+    counts[l.who] = (counts[l.who] ?? 0) + 1;
+    const f = l.fields;
+    switch (l.who) {
+      case "exec":
+      case "guard-shutdown":
+      case "guard-shutdown-armed":
+      case "helper-spawn":
+        if (!setOk(f)) bad(l, "not the private device set");
+        if (!udidsOk(f)) bad(l, "a device outside the fixture set");
+        break;
+      case "helper-kill":
+        if (foreignPids.has(Number(f[0]))) bad(l, "a signal to a foreign process");
+        if (!setOk(f.slice(1)) || !udidsOk(f.slice(1))) bad(l, "a helper outside the fixture set");
+        break;
+      case "emulator-spawn": {
+        const avd = f[f.indexOf("-avd") + 1] ?? "";
+        if (!avd.startsWith(AVD_PREFIX) || !avdNames.has(avd)) bad(l, "an emulator of a non-fixture AVD");
+        break;
+      }
+      case "emulator-env":
+        if (!avdNames.has(f[0] ?? "")) bad(l, "a non-fixture AVD");
+        if (f[1] !== avds.avd) bad(l, "not the private ANDROID_AVD_HOME");
+        if (!(f[2] ?? "").startsWith(avds.avd)) bad(l, "an AVD dir outside the private AVD home");
+        break;
+      case "grpc":
+        if (!avdNames.has(f[1] ?? "")) bad(l, "gRPC to a non-fixture AVD");
+        break;
+      case "guard-emulator-stop":
+      case "guard-cancel":
+      case "sweep-signal":
+        if (foreignPids.has(Number(f[0]))) bad(l, "a signal to a foreign process");
+        break;
+      case "guard-shutdown-skipped":
+        break;
+      default:
+        bad(l, "an unknown audit entry");
+    }
+  }
+  return { violations, counts, lines };
+}
+
+/** Running emulators this spec did not start (pids): the owner's, another session's. */
+export function foreignEmulatorPids(): Set<number> {
+  return new Set(procsWith("qemu-system").filter((p) => !p.command.includes(`-avd ${AVD_PREFIX}`)).map((p) => p.pid));
 }

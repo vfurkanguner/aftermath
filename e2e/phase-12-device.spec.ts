@@ -97,6 +97,9 @@ import {
   procsWith,
   type SimSet,
   simState,
+  auditFileOf,
+  auditOfApp,
+  foreignEmulatorPids,
   writeStateHoldingXcrun,
   writeStubbornHelper,
   sweepStaleAvdHomes,
@@ -721,6 +724,8 @@ test.describe("device service", () => {
   /** The server's stop waits 1 s for helpers to exit on EOF, then SIGKILLs them. */
   const STOP_KILL_MS = 10_000;
   let gitRetried = false;
+  /** Emulators running before this spec started anything (the owner's, other sessions'). */
+  let foreignEmulators = new Set<number>();
   /** The first frame of each of three streams opened together, on a machine that may be loaded. */
   const FIRST_FRAMES_MS = 120_000;
   /** While this file exists, the app's liveness `ps` gives no answer (re-review N1). */
@@ -744,13 +749,16 @@ test.describe("device service", () => {
 
   const P = (): { udid: string; name: string } => sims!.devices[0]!;
   const S = (): { udid: string; name: string } => sims!.devices[1]!;
+  /** A third fixture, shut down, for the quit-during-boot leg (re-review N7). */
+  const R = (): { udid: string; name: string } => sims!.devices[2]!;
 
   test.beforeAll(async () => {
     test.setTimeout(SERVICE_TEST_MS);
     avdSwept = sweepStaleAvdHomes();
     ownerSimsBefore = ownerSimStates();
     ownerAvdsBefore = ownerAvdStamps();
-    sims = createSimSet(2);
+    foreignEmulators = foreignEmulatorPids();
+    sims = createSimSet(3);
     avds = createAvdFixtures([AVD_A, AVD_F]);
     // P stands for a device the owner booted before Aftermath started.
     bootSim(sims.set, P().udid);
@@ -797,28 +805,26 @@ test.describe("device service", () => {
    * the server only ever lists the private fixture set (`device-list`). Owner AVD files must not
    * change at all.
    */
-  const expectOwnerUntouched = (): { sims: number; avdFiles: number; changedElsewhere: string[] } => {
+  /**
+   * The owner's devices are untouched (re-review N6). The proof is what the app DID: every device
+   * call it and its guards made is in the audit file (`AFTERMATH_TEST_DEVICE_AUDIT`, written by the
+   * server and by the guards themselves, so it survives a quit and a SIGKILL), and every line must
+   * name only the private set and its devices, or this run's fixture AVDs under the private AVD
+   * home, and signal no foreign emulator. Owner AVD definitions must not change. Default-set state
+   * changes are recorded as evidence only: other sessions boot their own simulators meanwhile.
+   */
+  const expectOwnerUntouched = (): { sims: number; avdFiles: number; changedElsewhere: string[]; audit: Record<string, number> } => {
     const now = ownerSimStates();
     const changed = Object.keys({ ...ownerSimsBefore, ...now }).filter((udid) => ownerSimsBefore[udid] !== now[udid]);
-    // After a quit or a SIGKILL the app is gone: nothing of it can act on anything.
-    let mainPid: number | undefined;
-    try {
-      mainPid = app?.app.process().pid;
-    } catch {
-      mainPid = undefined;
-    }
-    const ours = mainPid === undefined ? [] : descendantsOf(mainPid, psAll());
-    const guards = procsWith("aftermath-device-guard");
-    for (const udid of changed) {
-      expect([...ours, ...guards].filter((r) => r.command.includes(udid)), `an app process acts on owner simulator ${udid}`).toEqual([]);
-    }
+    const audited = auditOfApp(auditFileOf(avds!), sims!, avds!, foreignEmulators);
+    expect(audited.violations, "the app made a device call outside the fixtures").toEqual([]);
+    expect(audited.lines.length, "the device-call audit is empty (switch not working)").toBeGreaterThan(0);
     expect(ownerAvdStamps(), "an owner AVD definition changed").toEqual(ownerAvdsBefore);
-    // No emulator of the app runs an owner AVD.
-    for (const name of OWNER_AVDS) expect(ours.filter((r) => r.command.includes(`-avd ${name}`)), `an app process runs owner AVD ${name}`).toEqual([]);
     return {
       sims: Object.keys(ownerSimsBefore).length,
       avdFiles: Object.keys(ownerAvdsBefore).length,
       changedElsewhere: changed.map((udid) => `${ownerSimsBefore[udid] ?? "absent"} → ${now[udid] ?? "absent"}`),
+      audit: audited.counts,
     };
   };
 
@@ -826,7 +832,7 @@ test.describe("device service", () => {
     test.setTimeout(SERVICE_TEST_MS);
     const list = await rpc!.ok<{ ios: { udid: string; name: string; runtime: string; state: string }[]; android: { avd: string; name: string; api: number; state: string; port?: number }[] }>("ListDevices", {});
     // Exactly the fixture set: the owner's default-set devices are not listed.
-    expect(list.ios.map((d) => d.udid).sort()).toEqual([P().udid, S().udid].sort());
+    expect(list.ios.map((d) => d.udid).sort()).toEqual([P().udid, S().udid, R().udid].sort());
     expect(list.ios.find((d) => d.udid === P().udid)).toMatchObject({ name: P().name, state: "booted" });
     expect(list.ios.find((d) => d.udid === S().udid)).toMatchObject({ name: S().name, state: "shutdown" });
     for (const d of list.ios) expect(d.runtime).toMatch(/^iOS \d+(\.\d+)*$/);
@@ -1222,7 +1228,10 @@ test.describe("device service", () => {
       }
     }
     const owner = expectOwnerUntouched();
-    evidence("device-no-orphans", { ...facts, owner });
+    // The guards' own calls are in the audit (written after the app was gone): S's shutdown, twice.
+    const shutdowns = auditOfApp(auditFileOf(avds!), sims!, avds!, foreignEmulators).lines.filter((l) => l.who === "guard-shutdown" && l.fields.includes(S().udid));
+    expect(shutdowns.length).toBeGreaterThanOrEqual(2);
+    evidence("device-no-orphans", { ...facts, owner, guardShutdownsOfS: shutdowns.length });
   });
 
   test("device-boot-states-and-stop-kill", async () => {
@@ -1240,6 +1249,8 @@ test.describe("device service", () => {
     const stub = writeStubbornHelper(dir);
     const states = writeStateHoldingXcrun(dir);
     const BRANCH_LOG_MS = 30_000;
+    /** How long the wrapper holds the app's `simctl boot` of R (the server's stop waits ≤ 5 s for it). */
+    const BOOT_HOLD_MS = 3_000;
     const logged = (re: RegExp) => () => re.test(stubApp.output());
     expect(simState(sims!.set, P().udid)).toBe("booted");
     expect(simState(sims!.set, S().udid)).toBe("shutdown");
@@ -1279,9 +1290,18 @@ test.describe("device service", () => {
       // Graceful quit: the open stubs (P's and S's second session) ignore their EOF, so only the
       // server's kill ends them (S's first one was ended by CloseDevice's own kill timer).
       await until(() => procsWith(stub).length === 2, 10_000, "exactly the two open stand-in helpers");
+      // Quit during `simctl boot` (re-review N7): the app's boot of R is held in the wrapper; the
+      // spec boots R itself meanwhile (the owner, in the same window), then quits the app. The
+      // app's boot then answers "current state: Booted": not ours, its guard must not shut R down.
+      states.delayBoot(BOOT_HOLD_MS);
+      const rOpening = stubRpc.call("OpenDevice", { platform: "ios", id: R().udid, chatKey: chat1 }, OPEN_IOS_MS).catch(() => null);
+      await until(() => existsSync(states.bootWaiting), BRANCH_LOG_MS, "the app's boot of R to be held");
+      execFileSync("/usr/bin/xcrun", ["simctl", "--set", sims!.set, "boot", R().udid], { timeout: 60_000 });
       const quitAt = Date.now();
       stubRpc.close();
       await stubApp.app.close();
+      void rOpening;
+      states.delayBoot(0);
       await until(() => procsWith(stub).length === 0, STOP_KILL_MS, "the stand-in helpers to be killed");
       const stubsGoneMs = Date.now() - quitAt;
       expect(stubApp.output()).toMatch(/device stop: SIGKILLed 2 helper\(s\) still running after their stdin closed/);
@@ -1289,6 +1309,10 @@ test.describe("device service", () => {
       await until(() => simState(sims!.set, P().udid) === "shutdown", REAP_MS, "P (app-booted) to shut down");
       await sleep(5_000);
       expect(simState(sims!.set, S().udid)).toBe("booted");
+      expect(simState(sims!.set, R().udid), "R (booted by the spec during the app's boot) was shut down").toBe("booted");
+      const audited = auditOfApp(auditFileOf(avds!), sims!, avds!, foreignEmulators);
+      expect(audited.lines.filter((l) => l.who === "guard-shutdown" && l.fields.includes(R().udid))).toEqual([]);
+      expect(audited.lines.filter((l) => l.who === "guard-shutdown" && l.fields.includes(P().udid)).length).toBeGreaterThanOrEqual(1);
       expect(procsWith("aftermath-device-guard").filter((r) => r.command.includes(sims!.set))).toEqual([]);
       evidence("device-boot-states-and-stop-kill", {
         branchesLogged: {
@@ -1305,8 +1329,13 @@ test.describe("device service", () => {
       await stubApp.cleanup();
       for (const p of procsWith(stub)) process.kill(p.pid, "SIGKILL");
       // P's shutdown guard runs the wrapper after the app is gone: the dir stays until it is done.
-      await until(() => procsWith("aftermath-device-guard").filter((r) => r.command.includes(sims!.set)).length === 0, REAP_MS, "the guards").catch(() => undefined);
+      // A guard that never ends is an orphan (re-review N8): the test fails, after the cleanup.
+      const stuck = await until(() => procsWith("aftermath-device-guard").filter((r) => r.command.includes(sims!.set)).length === 0, REAP_MS, "the guards").then(
+        () => null,
+        (error: unknown) => error,
+      );
       removeScratch(dir);
+      if (stuck !== null) throw new Error(`a device guard outlived the app: ${String(stuck)}`);
     }
   });
 });
