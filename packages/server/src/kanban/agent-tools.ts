@@ -27,8 +27,8 @@ import { KanbanEngine } from "./engine.js";
 
 /*
  * Agent card tools (spec "Agent card tools", owner 2026-11-30: "Ajana kendi yönetimini verelim").
- * The in-process server `aftermath-board` every turn in a project gets while "Let agents manage
- * cards" is on: `board_list_cards`, `board_create_card`, `board_move_card`, `board_update_card`.
+ * The in-process server `aftermath-board` every turn in a project with a board gets while "Let
+ * agents manage cards" is on: `board_list_cards`, `board_create_card`, `board_move_card`, `board_update_card`.
  *
  * The caller is the turn the server was built for (its thread and turn id, closed over here);
  * no tool argument can name another caller. Scope: the caller's own card (the card whose thread
@@ -506,8 +506,11 @@ export const agentToolsLayer = Layer.effectDiscard(
     };
 
     // Asked when each turn starts: the setting off, and no turn gets the server at all.
-    chat.setTurnTools(({ threadId, turnId, sandboxed, approve }) =>
-      engine.agentSettings().agentsManageCards ? [serverFor(threadId, turnId, sandboxed, approve)] : [],
+    // Only turns in a project with a board get them (final review B-M1).
+    chat.setTurnTools(({ threadId, turnId, projectId, sandboxed, approve }) =>
+      engine.agentSettings().agentsManageCards && board.hasBoard(projectId)
+        ? [serverFor(threadId, turnId, sandboxed, approve)]
+        : [],
     );
   }),
 );

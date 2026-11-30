@@ -93,6 +93,12 @@ const isTurnFailureReason = (value: string): value is TurnFailureReason =>
   (TURN_FAILURE_REASONS as ReadonlyArray<string>).includes(value);
 
 export interface BoardServiceShape {
+  /**
+   * Final review B-M1: whether `projectId` has a board, so its turns get the agent card tools.
+   * Every project in the workspace has one today; a project kind without a board answers false
+   * here, and its turns then get no `aftermath-board` server.
+   */
+  readonly hasBoard: (projectId: string) => boolean;
   readonly snapshot: (projectId: string) => Effect.Effect<Board, NotFound>;
   readonly watch: (projectId: string) => Stream.Stream<Board, NotFound>;
   readonly cardView: (cardId: string) => Effect.Effect<BoardCard, CardNotFound>;
@@ -1117,6 +1123,7 @@ export const boardServiceLayer = (
       });
 
     return BoardService.of({
+      hasBoard: () => true,
       snapshot,
       watch,
       cardView,
