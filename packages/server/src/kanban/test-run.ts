@@ -1,6 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { copyFile, lstat, mkdir, readFile, realpath, rm } from "node:fs/promises";
-import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { copyFile, lstat, mkdir, open, readFile, realpath, rm } from "node:fs/promises";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { E2E_TELEMETRY_ENV, NonNegativeInt, TEST_FAILURES_KEPT_MAX, type TestFailure, type TestReport } from "@aftermath/contracts";
 import { Effect, Option, Schema } from "effect";
 import {
@@ -68,7 +68,6 @@ const HTML_REPORT_FILE = "report.html";
 const RESULTS_DIR = "results";
 const SCREENSHOTS_DIR = "screenshots";
 const FAILED_STATUSES: ReadonlySet<string> = new Set(["failed", "timed-out"]);
-const SCREENSHOT_EXTENSIONS: ReadonlySet<string> = new Set([".png", ".jpg", ".jpeg", ".webp"]);
 const SERVER_ENV_PREFIX = "AFTERMATH_";
 const NAME_SEPARATOR = " › ";
 const LAUNCHD_PID = 1;
@@ -138,7 +137,14 @@ class ProcessTree {
         const root = this.rootPid === undefined ? undefined : table.get(this.rootPid);
         if (this.rootPid !== undefined && root !== undefined && !this.seen.has(this.rootPid)) take(this.rootPid, root);
         // Walk only from roots that are still the recorded process (review I3).
-        const roots = new Set([...this.seen.values()].filter((p) => matches(table, p)).map((p) => p.pid));
+        // Review N1: a recorded process that ended (or is no longer the recorded one) is forgotten
+        // here, every scan, so the record (and the shutdown kill) holds only verified matches.
+        const gone = [...this.seen.values()].filter((p) => !matches(table, p)).map((p) => p.pid);
+        if (gone.length > 0) {
+          for (const pid of gone) this.seen.delete(pid);
+          forgetProcs(gone);
+        }
+        const roots = new Set([...this.seen.values()].map((p) => p.pid));
         let grew = true;
         while (grew) {
           grew = false;
@@ -288,6 +294,35 @@ const decodeReport = Schema.decodeUnknownOption(Schema.fromJsonString(ReportDocu
 
 const clip = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
 
+const MAGIC_BYTES = 12;
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const JPEG_MAGIC = Buffer.from([0xff, 0xd8, 0xff]);
+const RIFF = Buffer.from("RIFF", "latin1");
+const WEBP = Buffer.from("WEBP", "latin1");
+const WEBP_TAG_AT = 8;
+
+/** The first bytes of a file. */
+const headOf = async (path: string): Promise<Buffer> => {
+  const handle = await open(path, "r");
+  try {
+    const buffer = Buffer.alloc(MAGIC_BYTES);
+    const { bytesRead } = await handle.read(buffer, 0, MAGIC_BYTES, 0);
+    return buffer.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
+  }
+};
+
+/** `.png`, `.jpg` or `.webp` by magic bytes; null for anything else. */
+const imageExtension = (head: Buffer): string | null => {
+  if (head.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)) return ".png";
+  if (head.subarray(0, JPEG_MAGIC.length).equals(JPEG_MAGIC)) return ".jpg";
+  if (head.subarray(0, RIFF.length).equals(RIFF) && head.subarray(WEBP_TAG_AT, WEBP_TAG_AT + WEBP.length).equals(WEBP)) {
+    return ".webp";
+  }
+  return null;
+};
+
 /** Whether `path` is `dir` or inside it (both already resolved). */
 const inside = (dir: string, path: string) => {
   const rel = relative(dir, path);
@@ -297,18 +332,23 @@ const inside = (dir: string, path: string) => {
 /**
  * A failure screenshot e2e reported, copied into the kept report dir; null unless the path, once
  * resolved (symlinks included), is a regular image file inside `<output>/results` (review I4b: the
- * report is written by code the agent wrote, so `../..` and links are refused).
+ * report is written by code the agent wrote, so `../..` and links are refused; review N4: the
+ * results folder must be the output dir's own, and the type comes from the file's magic bytes).
  */
 const keepScreenshot = async (outputDir: string, reported: string, keepDir: string, index: number): Promise<string | null> => {
-  const extension = extname(reported).toLowerCase();
-  if (!SCREENSHOT_EXTENSIONS.has(extension)) return null;
   try {
+    // Review N4: `results` itself must be the output dir's own folder (not a link elsewhere).
+    const output = await realpath(outputDir);
     const results = await realpath(join(outputDir, RESULTS_DIR));
+    if (results !== join(output, RESULTS_DIR)) return null;
     const candidate = resolve(results, reported);
     if (!inside(results, candidate)) return null;
     const stats = await lstat(candidate);
     if (!stats.isFile()) return null;
     if ((await realpath(candidate)) !== candidate) return null;
+    // The file's own bytes say what it is (PNG, JPEG or WebP), never its name.
+    const extension = imageExtension(await headOf(candidate));
+    if (extension === null) return null;
     const target = join(keepDir, SCREENSHOTS_DIR, `${index}${extension}`);
     await copyFile(candidate, target);
     return target;
@@ -325,6 +365,8 @@ const keepScreenshot = async (outputDir: string, reported: string, keepDir: stri
  */
 const keepReport = async (doc: ReportDocument, outputDir: string, reportDir: string): Promise<TestReport> => {
   await mkdir(join(reportDir, SCREENSHOTS_DIR), { recursive: true, mode: 0o700 });
+  // The report itself is a regular file of the output dir (not a link).
+  if (!(await lstat(join(outputDir, REPORT_FILE))).isFile()) throw new Error("report is not a file");
   await copyFile(join(outputDir, REPORT_FILE), join(reportDir, REPORT_FILE));
   let htmlKept = false;
   try {
