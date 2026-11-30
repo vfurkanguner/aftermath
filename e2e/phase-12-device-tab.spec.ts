@@ -28,6 +28,12 @@
 // - an Android boot shows no progress, its Cancel leaves the emulator booting, PNG pictures never
 //   draw, or a drag never reaches the emulator.
 //
+// Fix round 1 (review): a minimised or hidden window keeps streaming (I1); a stale open answer
+// closes the session a newer attempt holds (I3); Android shows a Rotate whose taps cannot be
+// mapped (I2); a resized column keeps the old Android picture size (M1); a tab hidden during a
+// take-over comes back on a dead picture instead of `In use by …` (M5); a draft's device is lost
+// when the draft becomes a thread; any test logs a console error (M2).
+//
 // Evidence holds states, counts, coordinates, reports from the pages and canvas PNGs only.
 import { createServer, type Server } from "node:http";
 import { execFileSync } from "node:child_process";
@@ -36,6 +42,8 @@ import { join } from "node:path";
 import { expect, type Page, test, type WebSocket as PwWebSocket } from "@playwright/test";
 import { type Launched } from "./helpers/launch";
 import { descendantsOf, psAll } from "./helpers/packaged";
+import { FAKE_CLAUDE_AUTH, P9_FIXTURES_DIR } from "./helpers/phase9";
+import { draftPanel } from "./helpers/phase10";
 import { avdEnv } from "./helpers/avd-fixtures.mjs";
 import { makeGitRepo } from "./helpers/project";
 import { openColumn, settled } from "./helpers/phase11";
@@ -196,7 +204,8 @@ test.beforeAll(async () => {
   sims = createSimSet(1);
   avds = createAvdFixtures([AVD]);
   pages = await PageServer.start();
-  app = await launchDeviceApp(sims, avds);
+  // The scripted agent (phase 9's fixtures): the draft → thread test sends a first message.
+  app = await launchDeviceApp(sims, avds, { AFTERMATH_TEST_SCRIPTED_AGENT: P9_FIXTURES_DIR, AFTERMATH_TEST_ACCOUNT_CLI: FAKE_CLAUDE_AUTH });
   page = app.page;
   page.on("console", (m) => {
     if (m.type() === "error") consoleErrors.push({ at: Date.now(), text: m.text().slice(0, 300) });
@@ -243,8 +252,19 @@ test.afterAll(async () => {
   writeReport();
 });
 
+/** Review M2: every test also fails on a renderer console error or page error during it. */
+let errorsAtStart = 0;
+test.beforeEach(() => {
+  errorsAtStart = consoleErrors.length;
+});
+
 test.afterEach(async ({}, info) => {
-  record(info.title, info.status ?? "unknown", info.duration);
+  const errors = consoleErrors.slice(errorsAtStart);
+  try {
+    expect(errors, `${info.title}: console errors`).toEqual([]);
+  } finally {
+    record(info.title, errors.length > 0 ? "failed" : (info.status ?? "unknown"), info.duration);
+  }
 });
 
 // ---------------------------------------------------------------- driving the UI
@@ -438,6 +458,42 @@ function expectOwnerSimsUntouched(): void {
 
 // ---------------------------------------------------------------- tests
 
+/** The server's established TCP connections on its own port (the renderer's sockets and ours). */
+function serverConnections(): number {
+  const port = new URL(rpc!.serverUrl).port;
+  const pid = execFileSync("/usr/sbin/lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"], { encoding: "utf8" }).trim().split("\n")[0]!;
+  let out = "";
+  try {
+    out = execFileSync("/usr/sbin/lsof", ["-nP", "-a", "-p", pid, "-iTCP", "-sTCP:ESTABLISHED"], { encoding: "utf8" });
+  } catch {
+    return 0;
+  }
+  return out.split("\n").filter((l) => l.includes(`:${port}->`)).length;
+}
+
+/** CPU seconds the fixture's helper has used (ps cputime), or null without one. */
+function helperCpu(): number | null {
+  const h = helpersFor(SIM().udid)[0];
+  if (h === undefined) return null;
+  const t = execFileSync("/bin/ps", ["-o", "time=", "-p", String(h.pid)], { encoding: "utf8" }).trim();
+  const parts = t.split(":").map(Number);
+  return parts.reduce((acc, n) => acc * 60 + n, 0);
+}
+
+/** The chat's Device tab live on the fixture simulator (taking it over when another chat has it). */
+async function liveIn(title: string): Promise<void> {
+  await deviceTabIn(title);
+  const deadline = Date.now() + OPEN_IOS_MS;
+  for (;;) {
+    const state = await tabRoot().getAttribute("data-state");
+    if (state === "live") return;
+    if (state === "in-use") await P().getByTestId("device-take-over").click();
+    else if (state === "picker") await P().locator(`[data-testid="device-row"][data-id="${SIM().udid}"]`).click();
+    if (Date.now() > deadline) throw new Error(`no live device in ${title}`);
+    await sleep(500);
+  }
+}
+
 test("device-tab-ios", async () => {
   test.setTimeout(TEST_MS);
   await deviceTabIn(CHAT_ONE);
@@ -606,13 +662,30 @@ test("device-hidden-stops-stream", async () => {
   const visibleFrames = framesOnSockets() - visibleBefore;
   expect(visibleFrames, "frames arrive while the tab shows").toBeGreaterThan(0);
 
-  const windows: Record<string, { frames: number; liveSockets: number }> = {};
+  const windows: Record<string, { frames: number; liveSockets: number; serverConnections: number; helperCpuS: number | null }> = {};
+  // The server's side: its established connections drop by the stream's one while hidden, and
+  // the helper (paused once no socket is attached) spends next to no CPU.
+  const visibleConnections = serverConnections();
+  const cpu0 = helperCpu();
+  const tc0 = Date.now();
+  await animate(HIDDEN_WINDOW_MS);
+  const visibleCpuS = cpu0 === null ? null : (helperCpu() ?? cpu0) - cpu0;
+  const visibleMs = Date.now() - tc0;
+  const hiddenWindow = async (name: string): Promise<void> => {
+    const start = framesOnSockets();
+    const cpu = helperCpu();
+    await animate(HIDDEN_WINDOW_MS);
+    windows[name] = {
+      frames: framesOnSockets() - start,
+      liveSockets: liveSockets().length,
+      serverConnections: serverConnections(),
+      helperCpuS: cpu === null ? null : (helperCpu() ?? cpu) - cpu,
+    };
+  };
   // 1. Another chat: the tab's view unmounts, its socket closes, no frame arrives.
   await openChat(CHAT_TWO);
   await until(() => liveSockets().length === 0, UI_MS, "the device socket to close (chat switch)");
-  let start = framesOnSockets();
-  await animate(HIDDEN_WINDOW_MS);
-  windows["other-chat"] = { frames: framesOnSockets() - start, liveSockets: liveSockets().length };
+  await hiddenWindow("other-chat");
   // Back: a new socket, a picture again.
   await openChat(CHAT_ONE);
   await expect(tabRoot()).toHaveAttribute("data-state", "live", { timeout: UI_MS });
@@ -624,34 +697,190 @@ test("device-hidden-stops-stream", async () => {
   await P().getByTestId("toggle-side-panel").click();
   await settled(P());
   await until(() => liveSockets().length === 0, UI_MS, "the device socket to close (column closed)");
-  start = framesOnSockets();
-  await animate(HIDDEN_WINDOW_MS);
-  windows["column-closed"] = { frames: framesOnSockets() - start, liveSockets: liveSockets().length };
+  await hiddenWindow("column-closed");
   await openColumn(P());
   await expect(tabRoot()).toHaveAttribute("data-state", "live", { timeout: UI_MS });
 
   // 3. Another tab of the same chat.
   await P().getByTestId("side-new-tab").click();
   await until(() => liveSockets().length === 0, UI_MS, "the device socket to close (another tab)");
-  start = framesOnSockets();
-  await animate(HIDDEN_WINDOW_MS);
-  windows["other-tab"] = { frames: framesOnSockets() - start, liveSockets: liveSockets().length };
+  await hiddenWindow("other-tab");
   // Close the launcher tab again: the device tab is active and live once more.
   const launcherTab = await P().locator('[data-testid="side-tab"][aria-selected="true"]').getAttribute("data-tab-id");
   await P().locator(`[data-testid="side-tab-close"][data-tab-id="${launcherTab}"]`).click();
   await expect(tabRoot()).toHaveAttribute("data-state", "live", { timeout: UI_MS });
 
+  // 4. The window minimised, then hidden (Cmd+H): the main process's own events, emitted on the
+  // hidden test window (a real minimise would put a window on the owner's screen).
+  const emit = (event: "minimize" | "restore" | "hide" | "show") =>
+    app!.app.evaluate(({ BrowserWindow }, e) => {
+      BrowserWindow.getAllWindows()[0]!.emit(e);
+    }, event);
+  for (const [away, back] of [["minimize", "restore"], ["hide", "show"]] as const) {
+    await until(() => liveSockets().length === 1, UI_MS, `the device socket before ${away}`);
+    await emit(away);
+    await until(() => liveSockets().length === 0, UI_MS, `the device socket to close (${away})`);
+    await hiddenWindow(away === "minimize" ? "window-minimised" : "window-hidden");
+    await emit(back);
+    await until(() => liveSockets().length === 1, UI_MS, `the device socket after ${back}`);
+    const again = framesOnSockets();
+    await animate(2_000);
+    expect(framesOnSockets() - again, `frames again after ${back}`).toBeGreaterThan(0);
+  }
+
   for (const [name, w] of Object.entries(windows)) {
     expect(w.frames, `${name}: frames while hidden`).toBe(0);
     expect(w.liveSockets, `${name}: open device sockets while hidden`).toBe(0);
+    expect(w.serverConnections, `${name}: the server's connections while hidden`).toBe(visibleConnections - 1);
   }
-  evidence("device-hidden-stops-stream", { visibleFrames, windows, sockets: deviceSockets().length });
+  evidence("device-hidden-stops-stream", { visibleFrames, visibleConnections, visibleCpuS, visibleMs, windows, sockets: deviceSockets().length });
+});
+
+test("device-stale-answer", async () => {
+  test.setTimeout(TEST_MS);
+  // Review I3: an OpenDevice answer that lands after its attempt was cancelled carries the same
+  // session the next attempt holds (the server hands a chat its own session back). It must not
+  // close it. The RPC socket is routed so that one OpenDevice answer is held back.
+  const HOLD_MS = 6_000;
+  let holdNext = false;
+  const held = new Set<string>();
+  let released = 0;
+  await P().routeWebSocket(/\/rpc/, (ws) => {
+    const server = ws.connectToServer();
+    ws.onMessage((m) => {
+      if (holdNext && typeof m === "string") {
+        try {
+          for (const x of [JSON.parse(m)].flat() as { _tag?: string; tag?: string; id?: unknown }[]) {
+            if (x._tag === "Request" && x.tag === "OpenDevice") {
+              held.add(String(x.id));
+              holdNext = false;
+            }
+          }
+        } catch {}
+      }
+      server.send(m);
+    });
+    server.onMessage((m) => {
+      if (typeof m === "string" && held.size > 0) {
+        try {
+          const hit = ([JSON.parse(m)].flat() as { _tag?: string; requestId?: unknown }[]).find((x) => x._tag === "Exit" && held.has(String(x.requestId)));
+          if (hit !== undefined) {
+            held.delete(String(hit.requestId));
+            setTimeout(() => {
+              ws.send(m);
+              released += 1;
+            }, HOLD_MS);
+            return;
+          }
+        } catch {}
+      }
+      ws.send(m);
+    });
+  });
+  // The app's RPC socket goes through the route from the next load on.
+  await P().reload();
+  await expect(P().getByTestId("thread-row").first()).toBeVisible({ timeout: UI_MS });
+  await deviceTabIn(CHAT_ONE);
+  await expect(tabRoot()).toHaveAttribute("data-state", "picker", { timeout: UI_MS });
+  const row = P().locator(`[data-testid="device-row"][data-id="${SIM().udid}"]`);
+  await expect(row).toHaveAttribute("data-state", "booted", { timeout: UI_MS });
+  // A: held. Cancel at once, then B: answered.
+  holdNext = true;
+  await row.click();
+  await expect(tabRoot()).toHaveAttribute("data-state", "opening");
+  await until(() => held.size === 1, UI_MS, "the first OpenDevice to be held");
+  await P().getByTestId("device-cancel").click();
+  await expect(tabRoot()).toHaveAttribute("data-state", "picker");
+  await row.click();
+  await expect(tabRoot()).toHaveAttribute("data-state", "live", { timeout: OPEN_IOS_MS });
+  const session = await P().getByTestId("device-view").getAttribute("data-session-id");
+  // A lands now, stale, carrying B's session.
+  await until(() => released === 1, HOLD_MS * 3, "the held answer to land");
+  await sleep(4_000);
+  await expect(tabRoot()).toHaveAttribute("data-state", "live");
+  expect(await P().getByTestId("device-view").getAttribute("data-session-id")).toBe(session);
+  const before = framesOnSockets();
+  await animate(2_000);
+  expect(framesOnSockets() - before, "the session still streams after the stale answer").toBeGreaterThan(0);
+  await P().unrouteAll({ behavior: "ignoreErrors" });
+  evidence("device-stale-answer", { session, released, stillLive: true });
+});
+
+test("device-in-use-take-over", async () => {
+  test.setTimeout(TEST_MS);
+  // One device, one owner: chat two sees chat one's device as in use and takes it over; chat
+  // one, shown again, says chat two has it (its tab was hidden during the take-over).
+  await liveIn(CHAT_ONE);
+  await deviceTabIn(CHAT_TWO);
+  await expect(tabRoot()).toHaveAttribute("data-state", "picker", { timeout: UI_MS });
+  await P().locator(`[data-testid="device-row"][data-id="${SIM().udid}"]`).click();
+  await expect(P().getByTestId("device-in-use")).toContainText(`In use by ${CHAT_ONE}`, { timeout: UI_MS });
+  await expect(P().getByTestId("device-take-over")).toHaveText("Take over");
+  await P().screenshot({ path: join(artifactDir, "device-in-use-take-over--in-use.png") });
+  await P().getByTestId("device-take-over").click();
+  await expect(tabRoot()).toHaveAttribute("data-state", "live", { timeout: UI_MS });
+  const before = framesOnSockets();
+  await animate(2_000);
+  expect(framesOnSockets() - before, "chat two streams after taking over").toBeGreaterThan(0);
+  // Chat one again: its tab asks the server and shows who has the device now.
+  await openChat(CHAT_ONE);
+  await expect(P().getByTestId("device-in-use")).toContainText(`In use by ${CHAT_TWO}`, { timeout: UI_MS });
+  await P().screenshot({ path: join(artifactDir, "device-in-use-take-over--shown-again.png") });
+  await P().getByTestId("device-take-over").click();
+  await expect(tabRoot()).toHaveAttribute("data-state", "live", { timeout: UI_MS });
+  evidence("device-in-use-take-over", { shownAgain: `In use by ${CHAT_TWO}` });
+});
+
+test("device-draft-to-thread", async () => {
+  test.setTimeout(TEST_MS);
+  // A draft's Device tab keeps its device when the first message makes the draft a thread: the
+  // server's owner moves from the draft's key to the thread's.
+  await openChat(CHAT_ONE);
+  await P().keyboard.press("Meta+KeyT");
+  const draft = draftPanel(P());
+  await expect(draft).toBeVisible({ timeout: UI_MS });
+  const draftKey = `draft:${await draft.getAttribute("data-panel-id")}`;
+  await openColumn(P());
+  const card = P().locator('[data-testid="side-kind-card"][data-kind="device"]');
+  if ((await card.count()) === 0) await P().getByTestId("side-new-tab").click();
+  await card.click();
+  await expect(tabRoot()).toHaveAttribute("data-state", "picker", { timeout: UI_MS });
+  await P().locator(`[data-testid="device-row"][data-id="${SIM().udid}"]`).click();
+  await expect(P().getByTestId("device-in-use")).toContainText(`In use by ${CHAT_ONE}`, { timeout: UI_MS });
+  await P().getByTestId("device-take-over").click();
+  await expect(tabRoot()).toHaveAttribute("data-state", "live", { timeout: UI_MS });
+  const session = await P().getByTestId("device-view").getAttribute("data-session-id");
+  const tabId = await tabRoot().getAttribute("data-tab-id");
+  // The first message.
+  await draft.getByTestId("composer-input").fill("echo device");
+  await draft.getByTestId("composer-send").click();
+  // The server now names a thread, not the draft, as the owner (asked as the draft: in use).
+  let owner = "";
+  await expect
+    .poll(
+      async () => {
+        const r = await rpc!.call("OpenDevice", { platform: "ios", id: SIM().udid, chatKey: draftKey });
+        owner = !r.ok && r.tag === "DeviceInUse" ? String(r.error?.["chatKey"] ?? "") : `answer: ${r.ok ? "ok" : r.tag}`;
+        return owner !== "" && owner !== draftKey && !owner.startsWith("answer:") && !owner.startsWith("draft:");
+      },
+      { timeout: 30_000, intervals: [500] },
+    )
+    .toBe(true);
+  // The same tab, still live on the same session, its stream flowing.
+  await expect(tabRoot()).toHaveAttribute("data-state", "live", { timeout: UI_MS });
+  expect(await tabRoot().getAttribute("data-tab-id")).toBe(tabId);
+  expect(await P().getByTestId("device-view").getAttribute("data-session-id")).toBe(session);
+  const before = framesOnSockets();
+  await animate(2_000);
+  expect(framesOnSockets() - before, "the moved session streams").toBeGreaterThan(0);
+  evidence("device-draft-to-thread", { draftKey, owner, session, sameTab: true });
 });
 
 test("device-shutdown-mid-stream", async () => {
   test.setTimeout(TEST_MS);
   // Review Focus 3: the device shut down from Terminal while it streams.
-  await expect(tabRoot()).toHaveAttribute("data-state", "live");
+  await openChat(CHAT_ONE);
+  await liveIn(CHAT_ONE);
   await animate(1_000);
   const errorsBefore = consoleErrors.length;
   const t0 = Date.now();
@@ -700,6 +929,8 @@ test("device-tab-android", async () => {
   }
   const view = P().getByTestId("device-view");
   await expect(view).toHaveAttribute("data-platform", "android");
+  // Review I2: no Rotate on Android (the emulator acknowledges no rotation).
+  await expect(P().getByTestId("device-rotate")).toHaveCount(0);
   // A just-booted emulator draws black for a while before its launcher.
   let launcher: CanvasFacts | null = null;
   await expect.poll(async () => (launcher = await canvasFacts()).stddev, { timeout: 180_000, intervals: [1_000] }).toBeGreaterThan(MIN_STDDEV);
@@ -722,12 +953,24 @@ test("device-tab-android", async () => {
   // The Android row (its buttons are judged in device-android-buttons, after the kill test).
   const names = await P().getByTestId("device-button").evaluateAll((els) => els.map((e) => e.getAttribute("data-name")));
   expect(names.sort()).toEqual(["back", "home", "overview", "power"]);
+  // Review M1: a maximised column asks the stream at its new width (a new socket, a larger w).
+  const widthOf = (url: string): number => Number(new URL(url).searchParams.get("w"));
+  const narrow = widthOf(liveSockets().at(-1)!.url);
+  await P().getByTestId("side-panel-maximise").click();
+  await settled(P());
+  await until(() => liveSockets().length === 1 && widthOf(liveSockets()[0]!.url) > narrow, UI_MS, "a stream at the wider width");
+  const wide = widthOf(liveSockets()[0]!.url);
+  await expect.poll(async () => (await canvasFacts()).width, { timeout: UI_MS }).toBeGreaterThan(narrow);
+  await P().getByTestId("side-panel-maximise").click();
+  await settled(P());
+  await until(() => liveSockets().length === 1 && widthOf(liveSockets()[0]!.url) === narrow, UI_MS, "the stream back at the column's width");
   evidence("device-tab-android", {
     emulatorsAfterCancel,
     canvas: { width: launcher!.width, height: launcher!.height },
     launcherStats: { mean: launcher!.mean, stddev: launcher!.stddev },
     drawerChange: changeShare(launcher!, drawer!),
     names,
+    widths: { narrow, wide },
     frames: await framesDrawn(),
     pngs: [launcherPng, drawerPng],
   });
@@ -831,7 +1074,27 @@ test("device-android-buttons", async () => {
       results[`rpc-${name}-ok`] = sent.ok ? 1 : 0;
     }
   }
+  // Overview: the launcher gives way to the recents screen. Power: the screen goes dark, and
+  // again: it wakes.
+  const home = await canvasFacts();
+  await P().locator('[data-testid="device-button"][data-name="overview"]').click();
+  results["ui-overview"] = await moved(home, 20_000);
+  await canvasPng("device-android-buttons--ui-overview");
+  await P().locator('[data-testid="device-button"][data-name="home"]').click();
+  await sleep(2_000);
+  const lit = await canvasFacts();
+  await P().locator('[data-testid="device-button"][data-name="power"]').click();
+  let dark: CanvasFacts = lit;
+  const darkBy = Date.now() + 20_000;
+  while (Date.now() < darkBy && (dark = await canvasFacts()).mean >= lit.mean * LOCKED_SHARE) await sleep(500);
+  results["ui-power-mean-share"] = dark.mean / Math.max(1, lit.mean);
+  await canvasPng("device-android-buttons--ui-power");
+  await P().locator('[data-testid="device-button"][data-name="power"]').click();
+  results["ui-power-wake"] = await moved(dark, 20_000);
   evidence("device-android-buttons", { results });
   expect(results["ui-home"], "Home closes the drawer").toBeGreaterThan(MIN_CHANGE);
   expect(results["ui-back"], "Back closes the drawer").toBeGreaterThan(MIN_CHANGE);
+  expect(results["ui-overview"], "Overview shows the recents").toBeGreaterThan(MIN_CHANGE);
+  expect(results["ui-power-mean-share"], "Power darkens the screen").toBeLessThan(LOCKED_SHARE);
+  expect(results["ui-power-wake"], "Power wakes it").toBeGreaterThan(MIN_CHANGE);
 });
