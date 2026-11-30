@@ -417,6 +417,12 @@ const RUNS_TEST_MS = 1_200_000;
 /** After the last run, everything it started is gone within this. */
 const SETTLE_MS = 20_000;
 const SETTLE_QUIET_MS = 2_000;
+/**
+ * Re-review A-M3: from half the runs to all of them the renderer gains no listener, and at most
+ * this many DOM nodes (a toast or a status line may still be in the tree): the growth is a fixed
+ * cost, not per run.
+ */
+const LATE_NODES_GROWTH_MAX = 30;
 /** `TEST_REPORTS_KEPT_PER_CARD` (`packages/server/src/kanban/engine.ts`, ruling K-R10). */
 const TEST_REPORTS_KEPT_PER_CARD = 5;
 
@@ -586,4 +592,7 @@ test(RUNS_TEST, { tag: PERF_TAG }, async () => {
     conditions,
   );
   assertBudgets(RUNS_TEST, metrics);
+  expect(half, "the half-way reading was taken").not.toBeNull();
+  expect(after.listeners - base.listeners - half!.listenersGrowth, "listeners gained in the second half").toBeLessThanOrEqual(0);
+  expect(after.nodes - base.nodes - half!.nodesGrowth, "DOM nodes gained in the second half").toBeLessThanOrEqual(LATE_NODES_GROWTH_MAX);
 });
