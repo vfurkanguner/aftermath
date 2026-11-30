@@ -50,6 +50,19 @@ const TOUCH_PRESSURE = 1;
 const BASE_DPI = 160;
 const MIN_PANEL_WIDTH = 64;
 
+/** The emulator's `Rotation.SkinRotation` each orientation shows once it has turned. */
+const SKIN_ROTATION: Record<string, string> = {
+  portrait: "PORTRAIT",
+  "landscape-left": "LANDSCAPE",
+  "portrait-upside-down": "REVERSE_PORTRAIT",
+  "landscape-right": "REVERSE_LANDSCAPE",
+};
+/** How long a rotation may take to show in the emulator's own screenshot rotation. */
+const ROTATION_CONFIRM_MS = 5_000;
+const ROTATION_POLL_MS = 200;
+/** A small picture is enough to read the rotation back. */
+const ROTATION_PROBE_WIDTH = 64;
+
 const ROTATION_DEGREES: Record<string, number> = {
   portrait: 0,
   "landscape-left": 90,
@@ -80,6 +93,8 @@ const inputTextArg = (text: string): string => shellQuote(text.replace(/ /g, "%s
 
 /** A device action that cannot run on this device; the message says why. */
 export class DeviceActionUnsupported extends Error {}
+/** The emulator did not report the asked-for orientation in time. */
+export class RotationUnconfirmed extends Error {}
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -97,7 +112,7 @@ interface EmulatorStatus {
   readonly hardwareConfig?: { readonly entry?: ReadonlyArray<{ readonly key: string; readonly value: string }> };
 }
 interface ScreenshotImage {
-  readonly format?: { readonly width?: number; readonly height?: number };
+  readonly format?: { readonly width?: number; readonly height?: number; readonly rotation?: { readonly rotation?: string } };
   readonly image?: Buffer;
   readonly timestampUs?: number;
 }
@@ -320,8 +335,21 @@ const connect = async (
         if (!viaAdb()) return unsupported(event.name);
         return enqueue(() => shell(`input keyevent ${code}`, ADB_INPUT_MS));
       }
-      case "rotate":
-        return enqueue(() => unary("setPhysicalModel", { target: "ROTATION", value: { data: [0, 0, ROTATION_DEGREES[event.to] ?? 0] } }));
+      case "rotate": {
+        // Confirmed, never assumed: the emulator's own screenshot says how it is turned (measured
+        // on 36.2.11: within 200 ms; touches stay in portrait pixels whatever the rotation).
+        const expected = SKIN_ROTATION[event.to];
+        return enqueue(async () => {
+          await unary("setPhysicalModel", { target: "ROTATION", value: { data: [0, 0, ROTATION_DEGREES[event.to] ?? 0] } });
+          const until = Date.now() + ROTATION_CONFIRM_MS;
+          for (;;) {
+            const shot = await unary<ScreenshotImage>("getScreenshot", { format: "PNG", width: ROTATION_PROBE_WIDTH }, SCREENSHOT_DEADLINE_MS).catch(() => null);
+            if (shot?.format?.rotation?.rotation === expected) return;
+            if (Date.now() > until) throw new RotationUnconfirmed(`the emulator did not turn to ${event.to}`);
+            await sleep(ROTATION_POLL_MS);
+          }
+        });
+      }
     }
   };
   const input = (event: DeviceInputEvent): void => {

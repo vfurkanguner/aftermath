@@ -171,6 +171,14 @@ export class DeviceUnavailable extends Schema.TaggedError<DeviceUnavailable>()("
   ]),
 }) {}
 
+/**
+ * `DeviceInput` could not be confirmed. `rotation-unconfirmed`: the Android emulator did not
+ * report the new orientation in time (the stream's `screen` message is not sent; nothing is guessed).
+ */
+export class DeviceInputFailed extends Schema.TaggedError<DeviceInputFailed>()("DeviceInputFailed", {
+  reason: Schema.Literals(["rotation-unconfirmed"]),
+}) {}
+
 export class DeviceSessionNotFound extends Schema.TaggedError<DeviceSessionNotFound>()("DeviceSessionNotFound", {
   deviceSessionId: Schema.String,
 }) {}
@@ -204,8 +212,13 @@ export const DeviceRpcs = RpcGroup.make(
   }),
   /** Idempotent. Ends the stream; a device Aftermath booted keeps running until the server stops. */
   Rpc.make("CloseDevice", { payload: { deviceSessionId: Schema.String } }),
+  /**
+   * A rotation resolves once the device reports the new orientation; the stream then gets a
+   * `screen` message with it (iOS: the helper's acknowledgement; Android: the emulator's own
+   * screenshot rotation, else `DeviceInputFailed`).
+   */
   Rpc.make("DeviceInput", {
     payload: { deviceSessionId: Schema.String, event: DeviceInputEvent },
-    error: DeviceSessionNotFound,
+    error: Schema.Union([DeviceSessionNotFound, DeviceInputFailed]),
   }),
 );

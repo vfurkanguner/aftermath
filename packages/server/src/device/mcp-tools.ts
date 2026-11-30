@@ -90,10 +90,31 @@ const fit = (width: number, height: number): { width: number; height: number } =
   return { width: Math.max(1, Math.round(width * f)), height: Math.max(1, Math.round(height * f)) };
 };
 
-/** The tools' coordinate space (the screenshot's pixels). */
+const sideways = (orientation: string): boolean => orientation.startsWith("landscape");
+
+/** The tools' coordinate space (the screenshot's pixels), turned with the device. */
 const toolSpace = (t: ToolTarget) => {
   const px = pixelsOf(t);
-  return fit(px.width, px.height);
+  const portrait = fit(px.width, px.height);
+  return sideways(t.orientation) ? { width: portrait.height, height: portrait.width } : portrait;
+};
+
+/**
+ * A point of the (turned) screenshot as a share of the portrait screen. Measured on the Android
+ * emulator: `landscape-left` shows the portrait top on the picture's left and its left edge at
+ * the bottom; touches always take portrait pixels.
+ */
+const toPortraitShare = (orientation: string, u: number, v: number): { x: number; y: number } => {
+  switch (orientation) {
+    case "landscape-left":
+      return { x: 1 - v, y: u };
+    case "landscape-right":
+      return { x: v, y: 1 - u };
+    case "portrait-upside-down":
+      return { x: 1 - u, y: 1 - v };
+    default:
+      return { x: u, y: v };
+  }
 };
 
 const pngSize = (png: Buffer): { width: number; height: number } | null =>
@@ -162,17 +183,15 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
       await t.android.apply(event);
       return;
     }
-    devices.input(t.sessionId, event);
+    await devices.input(t.sessionId, event);
   };
 
-  /** Tool space → input units, clamped to the screen. */
+  /** Tool space → input units (portrait), clamped to the screen. */
   const toInput = (t: ToolTarget, x: number, y: number): { x: number; y: number } => {
     const space = toolSpace(t);
+    const share = toPortraitShare(t.orientation, x / space.width, y / space.height);
     const clamp = (v: number, max: number) => Math.max(0, Math.min(max, v));
-    return {
-      x: clamp((x * t.screen.width) / space.width, t.screen.width - 1),
-      y: clamp((y * t.screen.height) / space.height, t.screen.height - 1),
-    };
+    return { x: clamp(share.x * t.screen.width, t.screen.width - 1), y: clamp(share.y * t.screen.height, t.screen.height - 1) };
   };
   const checkPoint = (t: ToolTarget, x: number, y: number): void => {
     const space = toolSpace(t);

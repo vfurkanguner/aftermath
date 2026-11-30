@@ -16,6 +16,7 @@ import {
   type DeviceOpened,
   DeviceRpcs,
   type DeviceScreen,
+  DeviceInputFailed,
   DeviceSessionNotFound,
   type DeviceStreamControl,
   DeviceUnavailable,
@@ -679,13 +680,34 @@ export class DeviceManager {
     this.endSession(session, "closed");
   }
 
-  input(sessionId: string, event: DeviceInputEvent): void {
+  /**
+   * Sends one input event. An Android rotation resolves once the emulator reports it (then the
+   * stream gets `screen` with the new orientation, as the iOS helper's acknowledgement does), and
+   * fails `DeviceInputFailed` when it does not; every other event is sent in order, not awaited.
+   */
+  async input(sessionId: string, event: DeviceInputEvent): Promise<void> {
     const session = this.sessions.get(sessionId);
     if (session === undefined || session.ended) throw new DeviceSessionNotFound({ deviceSessionId: sessionId });
     if (session.helper !== null) {
       if (event.type === "button" && !IOS_BUTTONS.has(event.name)) return;
       session.helper.input(event);
-    } else session.android?.input(event);
+      return;
+    }
+    const android = session.android;
+    if (android === null) return;
+    if (event.type !== "rotate") {
+      android.input(event);
+      return;
+    }
+    try {
+      await android.apply(event);
+    } catch {
+      log(`android: a rotation to ${event.to} was not confirmed`);
+      throw new DeviceInputFailed({ reason: "rotation-unconfirmed" });
+    }
+    if (session.ended) return;
+    session.orientation = event.to;
+    session.subscriber?.sink.push(jsonMessage({ type: "screen", screen: session.screen, orientation: event.to }));
   }
 
   private endSession(session: Session, reason: "closed" | "device-gone" | "server-stopping"): void {
@@ -916,9 +938,9 @@ export const deviceHandlersLayer = DeviceRpcs.toLayer(
         }),
       CloseDevice: ({ deviceSessionId }) => Effect.sync(() => devices.close(deviceSessionId)),
       DeviceInput: ({ deviceSessionId, event }) =>
-        Effect.try({
+        Effect.tryPromise({
           try: () => devices.input(deviceSessionId, event),
-          catch: () => new DeviceSessionNotFound({ deviceSessionId }),
+          catch: (error) => (error instanceof DeviceInputFailed ? error : new DeviceSessionNotFound({ deviceSessionId })),
         }),
     };
   }),
