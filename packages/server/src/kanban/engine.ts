@@ -6,6 +6,7 @@ import {
   AGENT_RUN_DEPTH_MAX,
   AGENT_RUN_DEPTH_MIN,
   AGENTS_MANAGE_CARDS_DEFAULT,
+  AGENT_DONE_REFUSED_COPY,
   ASK_OWNER_TO_CONTINUE_COPY,
   type AgentStart,
   UNDONE_BY_OWNER_COPY,
@@ -25,6 +26,7 @@ import {
   SET_UP_E2E_COPY,
   START_UNDO_MS,
   TESTS_FAILED_COPY,
+  TEST_TURN_STAYS_COPY,
   type TurnMcpServer,
   UndoExpired,
   WorktreeError,
@@ -1475,6 +1477,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             // An agent's move (Review Focus 3, 4): checked before anything changes.
             let agentStart: { readonly depth: number; readonly label: string } | undefined;
             if (agent !== undefined) {
+              // Final review C1 (anti-goal 1): Done is reached only through a passing suite or
+              // the owner, never by an agent's move.
+              if (toColumn === "done") return yield* Effect.fail(new AgentMoveRefused({ message: AGENT_DONE_REFUSED_COPY }));
               // The compare-and-set: the card must still be where the agent saw it. Of two agents
               // racing for one card, the second finds it moved (both take this lock in turn).
               if (from !== agent.expectFrom) {
@@ -1493,6 +1498,12 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               // requested (any phase, its undo window included) is never cancelled by one (K-R7).
               // The caller's own run is the exception: it ends below without cutting the turn.
               const self = live !== undefined && live.turnId !== null && live.turnId === agent.callerTurnId;
+              // Final review C1: a test-writing turn never moves its own card out of Test. Its run
+              // stays live (the suite runs after the turn and decides), and the project's one test
+              // slot is not freed while that turn, with its `e2e mcp`, still runs.
+              if (self && live.kind === "test" && from === "test") {
+                return yield* Effect.fail(new AgentMoveRefused({ message: TEST_TURN_STAYS_COPY }));
+              }
               if (live !== undefined && !self) {
                 if (live.byAgent === null) return yield* Effect.fail(new AgentMoveRefused({ message: OWNER_START_COPY }));
                 if (live.phase === "running" || live.phase === "suite" || live.phase === "starting") {

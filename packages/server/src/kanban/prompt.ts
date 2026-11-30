@@ -18,6 +18,7 @@ const TEST_INSTRUCTIONS = [
   "This card is in Test (e2e). Add or update end-to-end tests that cover this card's change, using the project's e2e setup (e2e.config.ts and its test files).",
   "The e2e MCP server is attached to this turn: open a session to drive the app and record the steps and locator assertions you then write into a test file.",
   "Prefer locator assertions over agent steps. Do not run the suite yourself: Aftermath runs it after this turn, and its result decides whether the card is done.",
+  "Leave this card in Test (e2e): do not move it with the board tools. A passing suite moves it to Done, a failing one back to In progress.",
 ].join("\n");
 const SETUP_INSTRUCTIONS = [
   "This card is in Test (e2e), but the project has no e2e setup, so its tests cannot run. Set e2e up for this project:",

@@ -1,5 +1,6 @@
 import {
   AGENT_BOARD_SERVER_NAME,
+  AGENT_DONE_REFUSED_COPY,
   BOARD_COLUMN_LABELS,
   BOARD_COLUMNS,
   type BoardColumn,
@@ -210,6 +211,8 @@ export const agentToolsLayer = Layer.effectDiscard(
         if (caller === null) return refused(TOOL_FAILED);
         const column = columnArg(input);
         if (column === null || column === undefined) return refused(UNKNOWN_COLUMN);
+        // Final review C1: Done only through a passing suite or the owner.
+        if (column === "done") return refused(AGENT_DONE_REFUSED_COPY);
         const title = stringArg(input, "title");
         if (title === undefined) return refused(TITLE_INVALID);
         const run = yield* CardRuns.byTurn(turn.turnId).pipe(withDb);
@@ -393,7 +396,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         {
           name: "board_create_card",
           description:
-            "Creates a card in any column; it shows \"Created by\" this agent, and this agent may move and edit it later. It uses this agent's account and model; its own runs are sandboxed by default. Created in in_progress or test, it starts that run after the owner's undo window.",
+            "Creates a card in any column but done (only a passing test run or the owner puts a card in Done); it shows \"Created by\" this agent, and this agent may move and edit it later. It uses this agent's account and model; its own runs are sandboxed by default. Created in in_progress or test, it starts that run after the owner's undo window.",
           params: [
             { name: "title", description: "The card's title.", required: true },
             { name: "body", description: "The card's description (its task).", required: false },
@@ -404,7 +407,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         {
           name: "board_move_card",
           description:
-            "Moves this turn's own card, or a card this agent created, to a column. List the board first: the move is refused if the card is no longer where this turn last saw it. A move into in_progress or test starts that run after the owner's undo window (the owner can Undo it). Moving this turn's own card ends this turn's run: finish your reply after it.",
+            "Moves this turn's own card, or a card this agent created, to a column other than done (only a passing test run or the owner puts a card in Done). A test-writing turn never moves its own card out of test. List the board first: the move is refused if the card is no longer where this turn last saw it. A move into in_progress or test starts that run after the owner's undo window (the owner can Undo it). Moving this turn's own card ends this turn's run: finish your reply after it.",
           params: [
             CARD_ID_PARAM,
             { ...COLUMN_PARAM, required: true },

@@ -62,6 +62,16 @@ export const BOARD_TOOL_NAMES = ["board_list_cards", "board_create_card", "board
 export type BoardToolName = (typeof BOARD_TOOL_NAMES)[number];
 /** Spec copy: an agent move that would start a run deeper than `board.agentRunDepth`. */
 export const ASK_OWNER_TO_CONTINUE_COPY = "Ask the owner to continue";
+/**
+ * Final review C1: a card reaches Done only through a passing suite or the owner. An agent's move
+ * or create into Done is refused with this.
+ */
+export const AGENT_DONE_REFUSED_COPY = "Only a passing test run or the owner can put a card in Done.";
+/**
+ * Final review C1: a test-writing turn moving its own card out of Test (e2e) is refused (its run
+ * stays live, the suite decides, and the project's test slot is not freed under it).
+ */
+export const TEST_TURN_STAYS_COPY = "Aftermath runs the suite after this turn; finish your reply.";
 export const LET_AGENTS_MANAGE_CARDS_COPY = "Let agents manage cards";
 export const AGENT_RUN_DEPTH_COPY = "Agent-started run depth";
 /** "Created by Claude": a card an agent made, with that agent's label. */
