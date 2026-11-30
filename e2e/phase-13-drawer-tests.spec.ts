@@ -719,7 +719,20 @@ test("drawer-open-real-html-report", async () => {
     // The page rendered the run: the failing test (the one the agent wrote) and the passing one.
     await expect(report.getByText("the card says goodbye").first()).toBeVisible({ timeout: UI_MS });
     await expect(report.getByText("the home page greets").first()).toBeVisible({ timeout: UI_MS });
-    await expect(report.getByText("Goodbye fixture").first()).toBeAttached({ timeout: UI_MS });
+    await expect(report.getByRole("heading", { name: "tests failed" })).toBeVisible({ timeout: UI_MS });
+    // The page's own navigation (its hash router) works in the sandbox: the failed test opens
+    // with its error and its embedded failure screenshot, decoded from a data: URL.
+    await report.getByRole("link", { name: /the card says goodbye/ }).click();
+    await expect(report.getByText("Goodbye fixture").first()).toBeVisible({ timeout: UI_MS });
+    await expect
+      .poll(
+        () =>
+          report.evaluate(
+            () => [...document.images].filter((img) => img.src.startsWith("data:image/") && img.complete && img.naturalWidth > 0).length,
+          ),
+        { timeout: UI_MS, ...POLL },
+      )
+      .toBeGreaterThan(0);
     const facts = await report.evaluate(async () => {
       let network = "allowed";
       try {
@@ -740,7 +753,9 @@ test("drawer-open-real-html-report", async () => {
     evidence("drawer-open-real-html-report", {
       reporter: "@e2e-dev/html-reporter",
       inlineModuleScript: true,
-      rendered: ["the card says goodbye", "the home page greets"],
+      rendered: ["the card says goodbye", "the home page greets", "tests failed"],
+      failedTestOpened: true,
+      embeddedScreenshotDecoded: true,
       origin: facts.origin,
       network: facts.network,
       cspRefusals: refused.length,
