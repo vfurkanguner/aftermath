@@ -531,6 +531,19 @@ test("test-run-sandbox-forged-doctor", async () => {
   evidence("test-run-sandbox-forged-doctor", { doctorSaid: "webkit", ran: "chromium", outcome: d.runs[0]!.state, column: d.card.column });
 });
 
+test("test-run-sandbox-doctor-names-no-browser", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  // Security review M3: a browser check that names no browser fails closed with the WebKit copy.
+  const e = await setupP13E2e(tr, { FIXTURE_LIE_TO_DOCTOR: "empty" });
+  await setWindowSize(e, WINDOW_WIDE);
+  const c = await rpcCard(e.page, e.projectId, "e2e-pass silent");
+  await rpcMove(e.page, c.id, "test", 0);
+  await expect(card(e.page, "e2e-pass silent")).toHaveAttribute("data-badge", "test-error", { timeout: TEST_RUN_MS });
+  const d = await detailOf(e, c.id);
+  expect([d.card.column, d.lastError, d.testReport]).toEqual(["test", COPY_NEEDS_WEBKIT, null]);
+  evidence("test-run-sandbox-doctor-names-no-browser", { browsers: [], outcome: "test-error", copy: COPY_NEEDS_WEBKIT });
+});
+
 /** What the sandboxed suite's root process may see (K-R13 hardening), besides the project's declared env. */
 const SUITE_ENV_ALLOWED = new Set([
   "PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "USER", "LOGNAME",

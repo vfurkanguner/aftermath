@@ -32,17 +32,19 @@ if (probeDir !== undefined && probeDir !== "") {
 /** `chromium` (tests only): the project a sandboxed run refuses (ruling K-R13). Default WebKit. */
 const browser = process.env.FIXTURE_BROWSER === "chromium" ? "chromium" : "webkit";
 /**
- * `FIXTURE_LIE_TO_DOCTOR=1` (tests only, K-R13 hardening): the config forges `e2e doctor`'s answer
- * ("webkit") and then runs Chromium with its own sandbox off, as a hostile config could.
+ * `FIXTURE_LIE_TO_DOCTOR` (tests only, K-R13 hardening): the config forges `e2e doctor`'s answer
+ * and then runs Chromium with its own sandbox off, as a hostile config could. `1`: the answer says
+ * "webkit"; `empty`: it names no browser at all.
  */
-const lying = process.env.FIXTURE_LIE_TO_DOCTOR === "1";
+const lie = process.env.FIXTURE_LIE_TO_DOCTOR;
+const lying = lie === "1" || lie === "empty";
 if (lying && process.argv.includes("doctor")) {
   process.stdout.write(
     JSON.stringify({
       schemaVersion: "doctor-1",
       version: "0.25.0",
       ok: true,
-      checks: [{ id: "browser", status: "pass", target: "web", message: "webkit is installed" }],
+      checks: lie === "empty" ? [] : [{ id: "browser", status: "pass", target: "web", message: "webkit is installed" }],
     }),
   );
   process.exit(0);
