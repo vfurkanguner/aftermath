@@ -1,26 +1,29 @@
 import { dismissToast, TOASTS_SHOWN_MAX, undoStartToast, useToasts } from "@/board/toast-store";
 import { cn } from "@/lib/utils";
-import { TOAST_COLUMN_CLASS } from "./toast-layout";
+import { useSideLayout } from "@/side/side-layout-store";
+import { toastColumnClass } from "./toast-layout";
 
 /**
  * The board's toasts: a start toast per run started from this window (with Undo and its
  * countdown) and short notices. Mounted once, in the shell root. They stack in the sidebar's
  * column, above its footer: no board card is ever drawn there, so a toast covers none (the
- * audit's m08; bottom-center covered the chips of the cards under it). The host owns the place;
- * the board has no say in it. A toast whose undo window is open never folds into "+n" (final
+ * audit's m08; bottom-center covered the chips of the cards under it); with the sidebar closed,
+ * at the main pane's top right (`toast-layout`). The host owns the place; the board has no say. A toast whose undo window is open never folds into "+n" (final
  * review I1): with more of them than TOASTS_SHOWN_MAX the stack scrolls, and then takes the
  * pointer itself so a wheel over its gaps scrolls it too.
  */
 export function ToastHost() {
   const { shown, hidden } = useToasts();
   const scrolls = shown.length > TOASTS_SHOWN_MAX;
+  const { leftOpen } = useSideLayout();
   return (
     <div
       data-testid="toast-host"
       data-scrolls={scrolls ? "true" : "false"}
       role="status"
       aria-live="polite"
-      className={cn(TOAST_COLUMN_CLASS, scrolls ? "pointer-events-auto" : "pointer-events-none")}
+      data-place={leftOpen ? "sidebar" : "main"}
+      className={cn(toastColumnClass(leftOpen), scrolls ? "pointer-events-auto" : "pointer-events-none")}
     >
       {shown.map((toast) =>
         toast.kind === "start" ? (

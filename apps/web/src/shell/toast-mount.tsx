@@ -3,7 +3,8 @@ import { useToasts } from "@/board/toast-store";
 import { watchAgentStarts } from "@/data/agent-starts";
 import { boardLoaded } from "@/data/board-host";
 import { useWorkspace } from "@/data/store";
-import { TOAST_COLUMN_CLASS } from "./toast-layout";
+import { useSideLayout } from "@/side/side-layout-store";
+import { toastColumnClass } from "./toast-layout";
 
 type ToastStore = typeof import("@/board/toast-store");
 
@@ -14,8 +15,9 @@ type ToastStore = typeof import("@/board/toast-store");
  */
 function FallbackHost({ store }: { store: ToastStore }) {
   const { shown } = store.useToasts();
+  const { leftOpen } = useSideLayout();
   return (
-    <div data-testid="toast-host" data-fallback="true" role="status" className={TOAST_COLUMN_CLASS}>
+    <div data-testid="toast-host" data-fallback="true" role="status" className={toastColumnClass(leftOpen)}>
       {shown.map((t) =>
         t.kind === "start" ? (
           <div key={t.id} data-testid="start-toast" data-run-id={t.runId} className="flex items-center gap-3 rounded-lg border border-border bg-surface-2 px-3 py-2 text-[13px]">
