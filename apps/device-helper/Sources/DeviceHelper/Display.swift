@@ -156,6 +156,12 @@ final class Simulator: @unchecked Sendable {
             guard responds(device, "UDID"), responds(device, "state") else { continue }
             let uuid = view(device, as: PSimDevice.self).simUDID?.uuidString.uppercased()
             if uuid == wanted {
+                // Every selector the session sends later is checked here, so a renamed one is an
+                // unsupported Xcode, never an unrecognised-selector crash mid-stream.
+                let required = ["io", "deviceType", "name"]
+                if let missing = required.first(where: { !responds(device, $0) }) {
+                    return .failure(HelperFailure(reason: .unsupportedXcode, detail: "SimDevice has no -\(missing)"))
+                }
                 let simulator = Simulator(device: device, context: context)
                 guard simulator.isBooted else {
                     return .failure(HelperFailure(reason: .notBooted, detail: "the device is not booted"))
@@ -172,13 +178,13 @@ final class Simulator: @unchecked Sendable {
 
     /// Pixels per point of the main screen (2 or 3 on an iPhone).
     var screenScale: Double {
-        guard let type = sim.simDeviceType, responds(type, "mainScreenScale") else { return 1 }
+        guard responds(device, "deviceType"), let type = sim.simDeviceType, responds(type, "mainScreenScale") else { return 1 }
         let scale = Double(view(type, as: PSimDeviceType.self).simMainScreenScale)
         return scale > 0 ? scale : 1
     }
 
     private var mainScreenPixels: CGSize {
-        guard let type = sim.simDeviceType, responds(type, "mainScreenSize") else { return .zero }
+        guard responds(device, "deviceType"), let type = sim.simDeviceType, responds(type, "mainScreenSize") else { return .zero }
         return view(type, as: PSimDeviceType.self).simMainScreenSize
     }
 
@@ -190,7 +196,7 @@ final class Simulator: @unchecked Sendable {
 
     /// The device's main built-in panel: the one whose size matches the main screen, else the first.
     func openDisplay() -> Result<Display, HelperFailure> {
-        guard let io = sim.simIO, responds(io, "ioPorts") else {
+        guard responds(device, "io"), let io = sim.simIO, responds(io, "ioPorts") else {
             return .failure(HelperFailure(reason: .noDisplay, detail: "the device has no IO ports"))
         }
         let main = mainScreenPixels
@@ -227,6 +233,10 @@ final class Display: @unchecked Sendable {
 
     private let descriptor: AnyObject
     private let usesScreenCallbacks: Bool
+    /// `screen` (Xcode 27's grouped callbacks) or `legacy` (damage + surface change).
+    var callbacksKind: String { usesScreenCallbacks ? "screen" : "legacy" }
+    /// Whether frame callbacks are registered now. Read on any thread.
+    var isRegistered: Bool { queue.sync { token != nil } }
     private var token: NSUUID?
     /// Guarded by `queue`.
     private var surface: IOSurfaceRef?
@@ -267,12 +277,16 @@ final class Display: @unchecked Sendable {
         return surface
     }
 
+    /// Registers the frame callbacks (a no-op while registered). Not on `queue`.
     func start(onFrame: @escaping (IOSurfaceRef) -> Void) {
         let uuid = NSUUID()
-        queue.sync {
+        let registered = queue.sync { () -> Bool in
+            guard token == nil else { return false }
             self.onFrame = onFrame
             self.token = uuid
+            return true
         }
+        guard registered else { return }
         if usesScreenCallbacks {
             view(descriptor, as: PSimScreen.self).simRegisterScreen(
                 uuid: uuid,
@@ -304,6 +318,7 @@ final class Display: @unchecked Sendable {
         }
     }
 
+    /// Unregisters the frame callbacks: CoreSimulator stops calling. Not on `queue`.
     func stop() {
         var uuid: NSUUID?
         queue.sync {

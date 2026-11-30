@@ -14,16 +14,27 @@ import Foundation
 //   {type:"hello", xcode, screen:{w, h, scale}}   w/h in points of the portrait screen
 //   {type:"config", avcC}                         base64 AVCDecoderConfigurationRecord; sent
 //                                                 before the first unit and whenever it changes
+//   {type:"hello", …, input, orientation, callbacks}   input: HID connected; orientation: as
+//                                                 below; callbacks: "screen" | "legacy" (which
+//                                                 CoreSimulator frame callback path runs)
 //   {type:"error", reason, detail}                reason: unsupported-xcode | not-booted |
-//                                                 no-display; the helper exits after it
+//                                                 no-display | protocol; the helper exits after it
+//   {type:"rotated", to, ok}                      the answer to every `rotate`
+//   {type:"state", paused, callbacksRegistered, orientation}
+//                                                 after every pause, resume and rotate. orientation
+//                                                 is the one this helper last set (portrait at
+//                                                 start; the guest's own is not readable)
 // In (JSON):
-//   {type:"touch", phase:"down"|"move"|"up", x, y}   device points of the portrait screen
+//   {type:"touch", phase:"down"|"move"|"up", x, y}   points of the HARDWARE portrait screen,
+//                                                    whatever the UI orientation (the framebuffer
+//                                                    never rotates; the server maps a rotated view)
 //   {type:"key", text}                               typed through the hardware keyboard path
 //   {type:"button", name:"home"|"lock"|"siri"}
 //   {type:"rotate", to:"portrait"|"portrait-upside-down"|"landscape-left"|"landscape-right"}
-//   {type:"pause"}                                   no units until resume
-//   {type:"resume"}                                  a keyframe of the current screen at once
-// End of stdin ends the session: the helper exits 0.
+//   {type:"pause"}                                   frame callbacks unregistered, no units
+//   {type:"resume"}                                  callbacks again, a keyframe at once
+// Garbage JSON and unknown commands are skipped (stderr). A zero or oversized frame length ends
+// the session with `error protocol`, exit 65. End of stdin ends the session: exit 0.
 
 enum Wire {
     static let kindJSON: UInt8 = 1
@@ -104,6 +115,8 @@ enum Command {
     case rotate(String)
     case pause
     case resume
+    /// A frame that cannot be read: the stream is broken, the session ends with `error protocol`.
+    case protocolError(String)
     /// stdin closed: the session is over.
     case end
 
@@ -156,8 +169,7 @@ final class Input: @unchecked Sendable {
             while buffer.count >= Wire.headerBytes {
                 let length = buffer.prefix(Wire.headerBytes).reduce(0) { ($0 << 8) | Int($1) }
                 guard length > 0, length <= Wire.maxInboundFrame else {
-                    FileHandle.standardError.write(Data("device-helper: bad inbound frame length \(length)\n".utf8))
-                    handler(.end)
+                    handler(.protocolError("inbound frame length \(length)"))
                     return
                 }
                 guard buffer.count >= Wire.headerBytes + length else { break }

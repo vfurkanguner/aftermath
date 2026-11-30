@@ -61,15 +61,16 @@ final class Encoder: @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Ends the session without draining it: pending outputs are dropped (they may be blocked on
+    /// a full stdout, and draining would wait for them).
     func invalidate() {
         lock.lock()
         let old = session
         session = nil
+        generation += 1
+        inFlight = 0
         lock.unlock()
-        if let old {
-            VTCompressionSessionCompleteFrames(old, untilPresentationTimeStamp: .invalid)
-            VTCompressionSessionInvalidate(old)
-        }
+        if let old { VTCompressionSessionInvalidate(old) }
     }
 
     private func makeSession(width: Int32, height: Int32) -> VTCompressionSession? {
@@ -124,12 +125,23 @@ final class Encoder: @unchecked Sendable {
             lock.unlock()
             return
         }
+        var replaced: VTCompressionSession?
         if session == nil || w != width || h != height {
-            if let old = session { VTCompressionSessionInvalidate(old) }
+            // A new size is a new session: the old one's outputs (a new generation drops them) no
+            // longer count against `inFlight`, and the next `config` describes the new stream.
+            replaced = session
+            generation += 1
+            inFlight = 0
+            lastAvcC = nil
             session = makeSession(width: w, height: h)
             width = w
             height = h
             forceKeyframe = true
+        }
+        if let replaced {
+            lock.unlock()
+            VTCompressionSessionInvalidate(replaced)
+            lock.lock()
         }
         guard let session else {
             lock.unlock()
@@ -139,12 +151,13 @@ final class Encoder: @unchecked Sendable {
         forceKeyframe = false
         inFlight += 1
         let frameGeneration = generation
+        let dimensions = (width: Int(w), height: Int(h))
         lock.unlock()
 
         var unmanaged: Unmanaged<CVPixelBuffer>?
         let created = CVPixelBufferCreateWithIOSurface(kCFAllocatorDefault, surface, nil, &unmanaged)
         guard created == kCVReturnSuccess, let pixelBuffer = unmanaged?.takeRetainedValue() else {
-            finished()
+            finished(generation: frameGeneration)
             return
         }
         let pts = CMTime(value: nowMicroseconds(), timescale: Encoder.microsecondsPerSecond)
@@ -157,42 +170,35 @@ final class Encoder: @unchecked Sendable {
             frameProperties: frameProperties,
             infoFlagsOut: nil
         ) { [weak self] status, _, sample in
-            self?.output(status: status, sample: sample, generation: frameGeneration)
+            self?.output(status: status, sample: sample, generation: frameGeneration, dimensions: dimensions)
         }
         if status != noErr {
             FileHandle.standardError.write(Data("device-helper: encode failed: \(status)\n".utf8))
             if keyframe { requestKeyframe() }
-            finished()
+            finished(generation: frameGeneration)
         }
     }
 
-    private func finished() {
+    /// A frame of `frameGeneration` left the encoder; frames of an older generation were already
+    /// written off when the generation changed.
+    private func finished(generation frameGeneration: Int) {
         lock.lock()
-        inFlight = max(0, inFlight - 1)
+        if frameGeneration == generation { inFlight = max(0, inFlight - 1) }
         lock.unlock()
     }
 
-    private func output(status: OSStatus, sample: CMSampleBuffer?, generation frameGeneration: Int) {
-        defer { finished() }
-        lock.lock()
-        let drop = paused || frameGeneration != generation
-        let (encodedWidth, encodedHeight) = (Int(width), Int(height))
-        lock.unlock()
-        guard !drop, status == noErr, let sample, let data = CMSampleBufferGetDataBuffer(sample) else { return }
+    private func output(status: OSStatus, sample: CMSampleBuffer?, generation frameGeneration: Int, dimensions: (width: Int, height: Int)) {
+        defer { finished(generation: frameGeneration) }
+        guard status == noErr, let sample, let data = CMSampleBufferGetDataBuffer(sample) else { return }
 
         var keyframe = true
         if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[CFString: Any]],
            let first = attachments.first, let notSync = first[kCMSampleAttachmentKey_NotSync] as? Bool {
             keyframe = !notSync
         }
-        if let format = CMSampleBufferGetFormatDescription(sample),
-           let atoms = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms) as? [String: Any],
-           let avcC = atoms["avcC"] as? Data, avcC != lastAvcC {
-            // Only the encoder's serial output path touches lastAvcC.
-            lastAvcC = avcC
-            Output.shared.json(["type": "config", "avcC": avcC.base64EncodedString(), "width": encodedWidth, "height": encodedHeight])
+        let avcC: Data? = CMSampleBufferGetFormatDescription(sample).flatMap { format in
+            (CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms) as? [String: Any])?["avcC"] as? Data
         }
-        guard lastAvcC != nil else { return }
 
         let length = CMBlockBufferGetDataLength(data)
         var bytes = Data(count: length)
@@ -202,6 +208,19 @@ final class Encoder: @unchecked Sendable {
         guard copied == kCMBlockBufferNoErr else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sample)
         let micros = pts.isValid ? UInt64(max(0, CMTimeConvertScale(pts, timescale: Encoder.microsecondsPerSecond, method: .default).value)) : UInt64(nowMicroseconds())
+
+        // Decided under the lock, written outside it: only the current generation's outputs, and
+        // only while not paused, reach stdout; `lastAvcC` is touched under the lock only.
+        lock.lock()
+        let current = !paused && frameGeneration == generation
+        let newConfig = current && avcC != nil && avcC != lastAvcC
+        if newConfig { lastAvcC = avcC }
+        let haveConfig = lastAvcC != nil
+        lock.unlock()
+        guard current, haveConfig || newConfig else { return }
+        if newConfig, let avcC {
+            Output.shared.json(["type": "config", "avcC": avcC.base64EncodedString(), "width": dimensions.width, "height": dimensions.height])
+        }
         Output.shared.unit(keyframe: keyframe, timestampUs: micros, data: bytes)
     }
 }

@@ -17,6 +17,8 @@ enum FailureReason: String {
     case unsupportedXcode = "unsupported-xcode"
     case notBooted = "not-booted"
     case noDisplay = "no-display"
+    /// The server sent a frame that cannot be read (a zero or oversized length).
+    case `protocol` = "protocol"
 }
 
 struct HelperFailure: Error {
@@ -61,12 +63,14 @@ enum Frameworks {
     private static let simulatorKitBinary = "SimulatorKit.framework/SimulatorKit"
 
     /// `$DEVELOPER_DIR` when set (taken as given: a broken one is reported, never skipped), then
-    /// `xcode-select -p` unless it names the Command Line Tools, then the default install.
+    /// `xcode-select -p` unless it names the Command Line Tools, then the default install. Each is
+    /// normalised the way xcode-select reads it: no trailing slash, and an `.app` means its
+    /// `Contents/Developer`.
     static func developerDirectory() -> String? {
         if let override = ProcessInfo.processInfo.environment["DEVELOPER_DIR"], !override.isEmpty {
-            return override
+            return normalised(override)
         }
-        if let selected = xcodeSelectPath(), !selected.hasPrefix(commandLineTools),
+        if let selected = xcodeSelectPath().map(normalised), !selected.hasPrefix(commandLineTools),
            FileManager.default.fileExists(atPath: selected) {
             return selected
         }
@@ -86,6 +90,12 @@ enum Frameworks {
         guard process.terminationStatus == 0 else { return nil }
         let path = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         return path.isEmpty ? nil : path
+    }
+
+    static func normalised(_ path: String) -> String {
+        var standard = (path as NSString).standardizingPath
+        while standard.count > 1, standard.hasSuffix("/") { standard.removeLast() }
+        return standard.hasSuffix(".app") ? standard + developerSuffix : standard
     }
 
     /// The `.app` a developer directory belongs to, when it has the usual layout.

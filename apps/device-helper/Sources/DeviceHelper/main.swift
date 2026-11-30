@@ -10,12 +10,30 @@ import IOSurface
 //                                           --set names a non-default device set (simctl --set)
 //
 // Exit codes of a stream: 0 when stdin closes (the server ended the session), 2 after an `error`
-// message, 64 for a usage error.
+// message, 65 after `error protocol` (a frame from the server that cannot be read), 64 for a usage
+// error. Every ending has a hard deadline: nothing (a full stdout pipe, an encoder flush) keeps
+// the helper alive past it.
 
 enum ExitCode {
     static let ok: Int32 = 0
     static let failed: Int32 = 2
     static let usage: Int32 = 64
+    static let protocolError: Int32 = 65
+}
+
+/// How long an ending may take before the process is ended regardless.
+private let hardExitSeconds = 0.5
+
+/// Ends the process with `code` within `hardExitSeconds`: arms `_exit` on its own thread first,
+/// then sends the error (which may block on a full pipe) and stops the session.
+func terminate(_ code: Int32, failure: HelperFailure? = nil, session: Session? = nil) -> Never {
+    DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + hardExitSeconds) { _exit(code) }
+    if let failure {
+        log("\(failure.reason.rawValue): \(failure.detail)")
+        Output.shared.error(failure)
+    }
+    session?.stop()
+    _exit(code)
 }
 
 /// How long a just-booted device may take to publish its display port.
@@ -34,6 +52,9 @@ final class Session: @unchecked Sendable {
     private let hid: HID?
     /// Points of the portrait screen.
     private let screenPoints: CGSize
+    /// The orientation this helper last set (`portrait` at start: the guest's own orientation is
+    /// not readable). Only the stdin thread touches it.
+    private var orientation = "portrait"
     // Guarded by display.queue.
     private var paused = false
     private var lastEncode: UInt64 = 0
@@ -48,6 +69,17 @@ final class Session: @unchecked Sendable {
 
     func start() {
         display.start { [weak self] _ in self?.frameArrived() }
+    }
+
+    /// `{type:"state"}`: paused, whether frame callbacks are registered, the orientation.
+    private func emitState() {
+        let paused = display.queue.sync { self.paused }
+        Output.shared.json([
+            "type": "state",
+            "paused": paused,
+            "callbacksRegistered": display.isRegistered,
+            "orientation": orientation,
+        ])
     }
 
     /// On display.queue: encode now, or at the next 60 Hz slot if one was just encoded.
@@ -82,21 +114,30 @@ final class Session: @unchecked Sendable {
         case let .button(name):
             if hid?.press(name) != true { log("unknown or unavailable button \(name)") }
         case let .rotate(name):
-            if !Rotation.rotate(simulator, to: name) { log("rotation to \(name) failed") }
+            let ok = Rotation.rotate(simulator, to: name)
+            if ok { orientation = name } else { log("rotation to \(name) failed") }
+            Output.shared.json(["type": "rotated", "to": name, "ok": ok])
+            emitState()
         case .pause:
-            display.queue.async {
+            // CoreSimulator stops calling us, not only the encoder.
+            display.stop()
+            display.queue.sync {
                 self.paused = true
                 self.encoder.pause()
             }
+            emitState()
         case .resume:
-            display.queue.async {
+            display.queue.sync {
                 self.paused = false
                 self.encoder.resume()
-                self.encodeNow()
             }
+            start()
+            display.queue.async { self.encodeNow() }
+            emitState()
+        case let .protocolError(detail):
+            terminate(ExitCode.protocolError, failure: HelperFailure(reason: .protocol, detail: detail), session: self)
         case .end:
-            stop()
-            exit(ExitCode.ok)
+            terminate(ExitCode.ok, session: self)
         }
     }
 
@@ -111,9 +152,7 @@ final class Session: @unchecked Sendable {
         timer.schedule(deadline: .now() + bootCheckSeconds, repeating: bootCheckSeconds)
         timer.setEventHandler { [self] in
             guard !simulator.isBooted else { return }
-            Output.shared.error(HelperFailure(reason: .notBooted, detail: "the device shut down"))
-            stop()
-            exit(ExitCode.failed)
+            terminate(ExitCode.failed, failure: HelperFailure(reason: .notBooted, detail: "the device shut down"), session: self)
         }
         timer.resume()
         bootTimer = timer
@@ -127,9 +166,7 @@ func log(_ line: String) {
 }
 
 func fail(_ failure: HelperFailure) -> Never {
-    Output.shared.error(failure)
-    log("\(failure.reason.rawValue): \(failure.detail)")
-    exit(ExitCode.failed)
+    terminate(ExitCode.failed, failure: failure)
 }
 
 func runProbe() -> Never {
@@ -183,6 +220,8 @@ func runStream(udid: String, deviceSetPath: String?) -> Never {
         "xcode": frameworks.xcodeVersion ?? "unknown",
         "screen": ["w": Double(points.width), "h": Double(points.height), "scale": scale],
         "input": hid != nil,
+        "orientation": "portrait",
+        "callbacks": display.callbacksKind,
     ])
 
     let session = Session(simulator: simulator, display: display, hid: hid, screenPoints: points)
