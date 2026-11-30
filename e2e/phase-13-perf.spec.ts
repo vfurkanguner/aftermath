@@ -509,9 +509,7 @@ test(RUNS_TEST, { tag: PERF_TAG }, async () => {
     expect(d.card.column).toBe(c.ends);
   }
   for (const c of cards) {
-    // A Done card and a tests-failed card: their worktrees go first, then the card.
-    const removed = await rawRpc(e.page, "RemoveWorktree", { cardId: c.id, force: true, deleteBranch: true });
-    expect(removed.ok, `RemoveWorktree ${JSON.stringify(removed)}`).toBe(true);
+    // A Done card and a tests-failed card (no live run on either): the owner deletes each.
     const deleted = await rawRpc(e.page, "DeleteCard", { cardId: c.id });
     expect(deleted.ok, `DeleteCard ${JSON.stringify(deleted)}`).toBe(true);
   }
