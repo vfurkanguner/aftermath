@@ -9,6 +9,8 @@ declare global {
       setGoogleClient: (v: { clientId: string; clientSecret: string } | null) => Promise<void>;
       /** Whether a Google OAuth client is saved; the client itself never comes back. */
       googleClientConfigured: () => Promise<boolean>;
+      /** Sign-in: opens the server's own `http://localhost:<port>/auth/…` URL in the system browser; `false` when refused. */
+      openAuthUrl?: (url: string) => Promise<boolean>;
       /** Whether the window can be seen, on every minimise/hide/restore/show; returns the remover. */
       onWindowShown?: (listener: (shown: boolean) => void) => () => void;
       /** Whether the window can be seen right now. */

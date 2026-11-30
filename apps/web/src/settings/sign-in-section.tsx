@@ -1,5 +1,7 @@
-import { GOOGLE_CLIENT_FIELD_MAX } from "@aftermath/contracts";
+import { type AuthAttemptState, type AuthState, GOOGLE_CLIENT_FIELD_MAX } from "@aftermath/contracts";
+import { Effect, Stream } from "effect";
 import { useEffect, useState } from "react";
+import { call, onConnected } from "@/data/connection";
 import { Input } from "@/components/ui/input";
 import { ActionButton, Row, Section } from "./controls";
 
@@ -11,6 +13,106 @@ const COPY_NOT_CONFIGURED = "Google sign-in is not set up";
 const COPY_SAVE_FAILED = "Could not save the client. Try again.";
 const COPY_UNAVAILABLE = "Available in the Aftermath app only.";
 const LABEL_ID = "Client ID";
+const COPY_NOT_SIGNED_IN = "Not signed in";
+const COPY_SIGN_IN_GOOGLE = "Sign in with Google";
+const COPY_SIGN_OUT = "Sign out";
+const COPY_CANCEL = "Cancel";
+const COPY_PENDING = "Signing in in your browser…";
+const COPY_DIDNT_FINISH = "Sign-in didn't finish";
+const COPY_REFUSED = "Only this Mac's owner can sign in here";
+const COPY_START_FAILED = "Could not start sign-in. Try again.";
+const ACCOUNT_LABEL = "Account";
+const SIGNED_OUT: AuthState = { signedIn: false, name: null, email: null, method: null };
+
+/**
+ * Who is signed in (`AuthState`) and the newest attempt (`AuthAttempt`): both pushed by the server,
+ * re-subscribed on every reconnect. Neither ever carries a token.
+ */
+function useSignIn(): { state: AuthState; attempt: AuthAttemptState["status"] } {
+  const [state, setState] = useState<AuthState>(SIGNED_OUT);
+  const [attempt, setAttempt] = useState<AuthAttemptState["status"]>("idle");
+  useEffect(
+    () =>
+      onConnected((client) =>
+        Effect.all(
+          [
+            Stream.runForEach(client.AuthState({}), (next) => Effect.sync(() => setState(next))),
+            Stream.runForEach(client.AuthAttempt({}), (next) => Effect.sync(() => setAttempt(next.status))),
+          ],
+          { concurrency: "unbounded", discard: true },
+        ),
+      ),
+    [],
+  );
+  return { state, attempt };
+}
+
+/** The account line and its actions: `Sign in with Google` (signed out), Cancel (pending), `Sign out`. */
+function AccountRows({ googleReady }: { readonly googleReady: boolean }) {
+  const shell = window.aftermathShell;
+  const { state, attempt } = useSignIn();
+  const [startFailed, setStartFailed] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const signIn = () => {
+    setBusy(true);
+    setStartFailed(false);
+    void call((c) => c.AuthStart({ method: "google" }))
+      .then(async (r) => {
+        if (!r.ok || shell?.openAuthUrl === undefined) {
+          setStartFailed(true);
+          return;
+        }
+        const opened = await shell.openAuthUrl(r.value.url).catch(() => false);
+        if (!opened) {
+          setStartFailed(true);
+          void call((c) => c.AuthCancel({}));
+        }
+      })
+      .finally(() => setBusy(false));
+  };
+  const cancel = () => void call((c) => c.AuthCancel({}));
+  const signOut = () => void call((c) => c.SignOut({}));
+
+  const who = state.signedIn ? `${state.name ?? ""} · ${state.email ?? ""}` : COPY_NOT_SIGNED_IN;
+  const pending = attempt === "pending";
+  const failedCopy = attempt === "expired" ? COPY_DIDNT_FINISH : attempt === "refused" ? COPY_REFUSED : null;
+  return (
+    <>
+      <Row label={ACCOUNT_LABEL}>
+        <span data-testid="sign-in-account" data-signed-in={state.signedIn ? "true" : "false"} className="truncate text-xs text-text-muted">
+          {who}
+        </span>
+      </Row>
+      <div className="flex items-center justify-end gap-2 px-4 pb-3">
+        {pending ? (
+          <span data-testid="sign-in-pending" className="mr-auto text-xs text-text-muted">
+            {COPY_PENDING}
+          </span>
+        ) : failedCopy !== null && !state.signedIn ? (
+          <span data-testid="sign-in-failed" className="mr-auto text-xs text-danger">
+            {failedCopy}
+          </span>
+        ) : startFailed ? (
+          <span className="mr-auto text-xs text-danger">{COPY_START_FAILED}</span>
+        ) : null}
+        {pending ? (
+          <ActionButton testId="sign-in-cancel" onClick={cancel}>
+            {COPY_CANCEL}
+          </ActionButton>
+        ) : state.signedIn ? (
+          <ActionButton testId="sign-out" danger onClick={signOut}>
+            {COPY_SIGN_OUT}
+          </ActionButton>
+        ) : googleReady ? (
+          <ActionButton testId="sign-in-google" disabled={busy} onClick={signIn}>
+            {COPY_SIGN_IN_GOOGLE}
+          </ActionButton>
+        ) : null}
+      </div>
+    </>
+  );
+}
 const LABEL_SECRET = "Client secret";
 
 /**
@@ -62,6 +164,7 @@ export function SignInSection() {
         <Row label={COPY_UNAVAILABLE} />
       ) : (
         <>
+          <AccountRows googleReady={configured === true} />
           <Row label="Google">
             <span
               data-testid="google-client-status"
