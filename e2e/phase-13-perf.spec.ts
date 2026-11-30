@@ -196,11 +196,12 @@ async function dragIdle(page: Page): Promise<void> {
 }
 
 /** ⌘B keydown → the first frame of the ready board with every card painted; the longest task meanwhile. */
-async function timedOpen(page: Page, projectId: string): Promise<{ openMs: number; longTaskMaxMs: number }> {
+async function timedOpen(page: Page, projectId: string): Promise<{ openMs: number; longTaskMaxMs: number; longTasks: number[][] }> {
   await page.evaluate(() => {
-    const w = window as unknown as { __bKeyAt?: number; __bLongMax?: number; __bArmed?: boolean };
+    const w = window as unknown as { __bKeyAt?: number; __bLongMax?: number; __bLong?: number[][]; __bArmed?: boolean };
     w.__bKeyAt = undefined;
     w.__bLongMax = 0;
+    w.__bLong = [];
     if (w.__bArmed === true) return;
     window.addEventListener(
       "keydown",
@@ -210,7 +211,11 @@ async function timedOpen(page: Page, projectId: string): Promise<{ openMs: numbe
       { capture: true },
     );
     new PerformanceObserver((list) => {
-      for (const entry of list.getEntries()) w.__bLongMax = Math.max(w.__bLongMax ?? 0, entry.duration);
+      for (const entry of list.getEntries()) {
+        w.__bLongMax = Math.max(w.__bLongMax ?? 0, entry.duration);
+        // Each long task as [start after the keydown, duration] (evidence: where an open's time goes).
+        w.__bLong?.push([Math.round(entry.startTime - (w.__bKeyAt ?? 0)), Math.round(entry.duration)]);
+      }
     }).observe({ type: "longtask" });
     w.__bArmed = true;
   });
@@ -247,8 +252,11 @@ async function timedOpen(page: Page, projectId: string): Promise<{ openMs: numbe
   await page.keyboard.press("Meta+KeyB");
   const openMs = await ready;
   await sleep(LONG_TASK_SETTLE_MS);
-  const longTaskMaxMs = await page.evaluate(() => (window as unknown as { __bLongMax?: number }).__bLongMax ?? 0);
-  return { openMs, longTaskMaxMs };
+  const { longTaskMaxMs, longTasks } = await page.evaluate(() => {
+    const w = window as unknown as { __bLongMax?: number; __bLong?: number[][] };
+    return { longTaskMaxMs: w.__bLongMax ?? 0, longTasks: w.__bLong ?? [] };
+  });
+  return { openMs, longTaskMaxMs, longTasks };
 }
 
 test(BOARD_TEST, { tag: PERF_TAG }, async () => {
@@ -267,7 +275,7 @@ test(BOARD_TEST, { tag: PERF_TAG }, async () => {
   const conditions = await perfConditions(page);
 
   // Open: five ⌘B opens of the full board (median), the longest task of any.
-  const opens: { openMs: number; longTaskMaxMs: number }[] = [];
+  const opens: { openMs: number; longTaskMaxMs: number; longTasks: number[][] }[] = [];
   for (let i = 0; i < OPENS; i++) {
     opens.push(await timedOpen(page, first.projectId));
     if (i === 0) await screenshot(page, BOARD_TEST, "open");
