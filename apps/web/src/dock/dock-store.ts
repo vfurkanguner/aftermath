@@ -89,7 +89,11 @@ const EMPTY_STATE: DockState = {
 let dockApi: DockviewApi | null = null;
 let apiSubscriptions: { dispose(): void }[] = [];
 let snapshot: DockState = EMPTY_STATE;
-/** The dock's active chat, else the last one that was (open still or not); `null` before any. */
+/**
+ * The dock's active chat, else the last one that was and still has a dock panel; `null` when no
+ * chat panel is open (the column then shows its empty state, while the chats' sets stay in memory
+ * for when they reopen: final review M1).
+ */
 let activeChat: ActiveChat | null = null;
 /** Chats that were active, most recent first: where the column falls back to when a draft closes unsent. */
 let recentChats: readonly ActiveChat[] = [];
@@ -187,6 +191,35 @@ const liveChat = (c: ActiveChat | null): ActiveChat | null => {
   return chatOf(panel) ?? c;
 };
 
+/** Whether a chat still has a dock panel: its thread's, or its draft's. */
+const panelOfChat = (c: ActiveChat): boolean => {
+  const api = dockApi;
+  if (api === null) return false;
+  if (c.threadId !== null) return findThreadPanel(api, c.threadId) !== undefined;
+  return api.getPanel(c.key.slice(DRAFT_KEY_PREFIX.length)) !== undefined;
+};
+
+/** `c` as it is now, or `null` when it has no dock panel any more. */
+const openChat = (c: ActiveChat | null): ActiveChat | null => {
+  const live = liveChat(c);
+  return live !== null && panelOfChat(live) ? live : null;
+};
+
+/** The most recent remembered chat that still has a dock panel. */
+const firstOpenChat = (): ActiveChat | null => {
+  for (const c of recentChats) {
+    const open = openChat(c);
+    if (open !== null) return open;
+  }
+  return null;
+};
+
+/** Whether the chat with this key (a thread id or a draft key) has a dock panel now. */
+export const chatHasPanel = (key: string): boolean =>
+  key.startsWith(DRAFT_KEY_PREFIX)
+    ? dockApi?.getPanel(key.slice(DRAFT_KEY_PREFIX.length)) !== undefined
+    : dockApi !== null && findThreadPanel(dockApi, key) !== undefined;
+
 const refresh = (): void => {
   const next = computeState(dockApi);
   // A non-chat active panel (board, terminal, usage, settings) keeps the last chat.
@@ -194,7 +227,7 @@ const refresh = (): void => {
   const live = dockApi?.activePanel;
   const current =
     live !== undefined && dockApi?.getPanel(live.id) !== undefined ? chatOf(live) : null;
-  const nextChat = current ?? liveChat(activeChat);
+  const nextChat = current ?? openChat(activeChat) ?? firstOpenChat();
   if (current !== null) {
     recentChats = [current, ...recentChats.filter((c) => c.key !== current.key)].slice(
       0,
@@ -256,9 +289,9 @@ const dropClosedDraft = (panel: IDockviewPanel): void => {
   const key = draftKey(panel.id);
   dropSideTabs(key);
   recentChats = recentChats.filter((c) => c.key !== key);
-  // The column falls back to the chat that was active before (open still or not), else nothing.
+  // The column falls back to the most recent chat that is still open, else nothing.
   if (activeChat?.key === key) {
-    activeChat = liveChat(recentChats[0] ?? null);
+    activeChat = firstOpenChat();
     // `refresh` compares against the value just assigned and would see no change: tell the column.
     for (const l of listeners) l();
   }
@@ -523,6 +556,14 @@ const focusTerminalPanel = (panelId: string): void => {
     if (tries < TERMINAL_FOCUS_MAX_FRAMES) requestAnimationFrame(attempt);
   };
   attempt();
+};
+
+/** Closes the dock terminal panels of `threadId` (each removal ends its PTY). */
+export const closeDockTerminalsOf = (threadId: string): void => {
+  for (const panel of [...(dockApi?.panels ?? [])]) {
+    const p = panelParams(panel);
+    if (p?.kind === "terminal" && p.threadId === threadId) panel.api.close();
+  }
 };
 
 export const openTerminal = (opts: {
