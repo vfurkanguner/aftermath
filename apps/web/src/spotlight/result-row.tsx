@@ -1,6 +1,5 @@
 import type { SearchKind, SnippetSegment } from "@aftermath/contracts";
 import {
-  CommandIcon,
   FileIcon,
   HistoryIcon,
   MessageSquareIcon,
@@ -20,12 +19,12 @@ import { type ShortcutId, formatShortcut } from "@/dock/shortcuts";
 
 export type RowKind = SearchKind | "command" | "recent";
 
-const ICONS: Readonly<Record<RowKind, LucideIcon>> = {
+/** A command row passes its own icon (`icon`); this is the fallback by kind. */
+const ICONS: Readonly<Record<Exclude<RowKind, "command">, LucideIcon>> = {
   thread: MessageSquareIcon,
   turn: TextQuoteIcon,
   card: SquareKanbanIcon,
   file: FileIcon,
-  command: CommandIcon,
   recent: HistoryIcon,
 };
 
@@ -37,6 +36,7 @@ export function ResultRow({
   snippet,
   shortcut,
   commandId,
+  icon,
   onSelect,
   onPointerDown,
 }: {
@@ -48,10 +48,12 @@ export function ResultRow({
   snippet?: ReadonlyArray<SnippetSegment> | undefined;
   shortcut?: ShortcutId | null | undefined;
   commandId?: string | undefined;
+  /** A command's own icon. */
+  icon?: LucideIcon | undefined;
   onSelect: () => void;
   onPointerDown?: ((e: PointerEvent<HTMLDivElement>) => void) | undefined;
 }) {
-  const Icon = ICONS[kind];
+  const Icon = icon ?? (kind === "command" ? undefined : ICONS[kind]);
   return (
     <CommandItem
       value={value}
@@ -64,7 +66,7 @@ export function ResultRow({
       onPointerDown={onPointerDown}
       className="items-start gap-2.5 rounded-md px-2.5 py-2 text-text data-[selected=true]:bg-surface-2 data-[selected=true]:text-text"
     >
-      <Icon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-text-muted" />
+      {Icon !== undefined ? <Icon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-text-muted" /> : null}
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <div className="flex min-w-0 items-baseline gap-2">
           <span className="truncate text-sm">{title}</span>

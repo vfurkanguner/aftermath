@@ -262,6 +262,7 @@ function SpotlightBody({
                 title={command.title}
                 shortcut={command.shortcut}
                 commandId={command.id}
+                icon={command.icon}
                 onPointerDown={onRowPointerDown}
                 onSelect={() => {
                   const at: CommandContext = {

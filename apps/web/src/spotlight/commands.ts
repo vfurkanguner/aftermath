@@ -12,6 +12,22 @@ import {
 } from "@/dock/dock-store";
 import type { ShortcutId } from "@/dock/shortcuts";
 import { toggleLeft, toggleRightWithFocus } from "@/side/side-layout-store";
+import {
+  ChartColumnIcon,
+  Columns2Icon,
+  FileDiffIcon,
+  FolderPlusIcon,
+  GitBranchIcon,
+  LayoutDashboardIcon,
+  PanelLeftIcon,
+  PanelRightIcon,
+  Rows2Icon,
+  SettingsIcon,
+  SquarePenIcon,
+  SquareTerminalIcon,
+  XIcon,
+  type LucideIcon,
+} from "lucide-react";
 import { peekProjectHead } from "@/data/project-head";
 
 /*
@@ -42,6 +58,8 @@ export interface SpotlightCommand {
   readonly id: string;
   readonly title: string;
   readonly shortcut: ShortcutId | null;
+  /** The same lucide icon the sidebar or menus show for this action. */
+  readonly icon: LucideIcon;
   readonly keywords: ReadonlyArray<string>;
   run(ctx: CommandContext): void;
   enabled?(ctx: CommandContext): boolean;
@@ -75,6 +93,7 @@ const worktreeProject = (ctx: CommandContext): string | null => {
 export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   {
     id: "new-chat",
+    icon: SquarePenIcon,
     title: "New chat",
     shortcut: "new-tab",
     keywords: ["new tab", "draft", "conversation"],
@@ -82,6 +101,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   },
   {
     id: "new-chat-worktree",
+    icon: GitBranchIcon,
     title: "New chat in a worktree",
     shortcut: null,
     keywords: ["branch", "git", "isolated"],
@@ -93,6 +113,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   },
   {
     id: "split-right",
+    icon: Columns2Icon,
     title: "Split right",
     shortcut: "split-right",
     keywords: ["new chat", "pane", "side"],
@@ -100,6 +121,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   },
   {
     id: "split-down",
+    icon: Rows2Icon,
     title: "Split down",
     shortcut: "split-down",
     keywords: ["new chat", "pane", "below"],
@@ -107,6 +129,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   },
   {
     id: "new-terminal",
+    icon: SquareTerminalIcon,
     title: "New terminal",
     shortcut: "terminal",
     keywords: ["shell", "console"],
@@ -115,6 +138,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   },
   {
     id: "open-board",
+    icon: LayoutDashboardIcon,
     title: "Open board",
     shortcut: "board",
     keywords: ["cards", "kanban"],
@@ -123,6 +147,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   },
   {
     id: "open-usage",
+    icon: ChartColumnIcon,
     title: "Open usage",
     shortcut: "usage",
     keywords: ["tokens", "cost", "limits"],
@@ -130,6 +155,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   },
   {
     id: "open-settings",
+    icon: SettingsIcon,
     title: "Open settings",
     shortcut: "settings",
     keywords: ["preferences", "accounts"],
@@ -137,6 +163,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   },
   {
     id: "close-tab",
+    icon: XIcon,
     title: "Close tab",
     shortcut: "close-tab",
     keywords: ["close panel"],
@@ -145,6 +172,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   },
   {
     id: "toggle-review",
+    icon: FileDiffIcon,
     title: "Toggle review pane",
     shortcut: null,
     keywords: ["diff", "changes"],
@@ -153,6 +181,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   },
   {
     id: "toggle-sidebar",
+    icon: PanelLeftIcon,
     title: "Toggle sidebar",
     shortcut: "toggle-sidebar",
     keywords: ["hide", "show", "left", "collapse"],
@@ -160,6 +189,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   },
   {
     id: "toggle-side-panel",
+    icon: PanelRightIcon,
     title: "Toggle side panel",
     shortcut: "toggle-side-panel",
     keywords: ["hide", "show", "right", "column", "terminal"],
@@ -167,6 +197,7 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
   },
   {
     id: "add-project",
+    icon: FolderPlusIcon,
     title: "Add project",
     shortcut: null,
     keywords: ["folder", "open", "repository"],
