@@ -27,7 +27,7 @@ export function BoardSettings({ projectId, maxRunning }: { projectId: string; ma
       role="group"
       aria-label="Agents running at once"
       title="Agents running at once, across every project"
-      className="flex items-center gap-1 rounded-md border border-border px-1"
+      className="flex items-center gap-1 px-1"
     >
       <span className="pl-1 text-[12px] text-text-muted">Max</span>
       <button
@@ -164,7 +164,7 @@ export function OrphanWorktrees({ projectId }: { projectId: string }) {
           setNote(null);
           setOpen(true);
         }}
-        className="h-6 rounded-md border border-border px-2 text-[12px] text-text-muted hover:bg-surface-2 hover:text-text"
+        className="h-6 rounded px-1 text-[12px] text-text-muted hover:text-text"
       >
         {ORPHAN_COPY.open}
       </button>

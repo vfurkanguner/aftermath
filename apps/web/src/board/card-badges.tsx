@@ -1,10 +1,9 @@
 import type { BoardCard } from "@aftermath/contracts";
 import { memo, useCallback, useState } from "react";
+import { RunLamp, type RunLampState } from "@/components/run-lamp";
 import { resumeCard } from "@/data/board";
 import { cn } from "@/lib/utils";
 
-const BADGE_BASE = "inline-flex h-5 items-center gap-1 rounded px-1.5 text-[11px] leading-none";
-const MUTED = "bg-surface-2 text-text-muted";
 
 /** Resume of an interrupted or failed card (`card-resume`); a sibling of the card's handle. */
 export function CardResume({ cardId }: { cardId: string }) {
@@ -30,7 +29,35 @@ export function CardResume({ cardId }: { cardId: string }) {
 const ACCOUNT_NEEDS_LOGIN = "Account needs login";
 const WAITING_FOR_LOGIN = "Waiting for account login";
 
-/** The card's run badge, its mode chip and its image count: text only, nothing interactive. */
+/** Quiet text beside a lamp: no box, no fill (unslop audit item 6). */
+const STATE_CLASS = "inline-flex h-5 items-center gap-1.5 text-[11px] leading-none text-text-muted";
+/** The mode tag: quiet mono text. */
+const MODE_CLASS = "inline-flex h-5 items-center font-mono text-[11px] leading-none text-text-muted";
+
+type Badge = NonNullable<BoardCard["badge"]>;
+
+/** Each badge's lamp (the run-state signature) and its text. */
+const BADGE_LAMP: Readonly<Record<Badge, RunLampState>> = {
+  starting: "queued",
+  queued: "queued",
+  running: "running",
+  "needs-approval": "needs-you",
+  interrupted: "needs-you",
+  failed: "failed",
+  "tests-failed": "failed",
+  "test-error": "failed",
+};
+const BADGE_TEXT: Readonly<Record<Exclude<Badge, "queued">, string>> = {
+  starting: "Starting…",
+  running: "Running",
+  "needs-approval": "Needs approval",
+  interrupted: "Interrupted",
+  failed: "Failed",
+  "tests-failed": "Tests failed",
+  "test-error": "Test error",
+};
+
+/** The card's run state (a lamp and muted text), its mode tag and its image count: text only, nothing interactive. */
 export const CardBadges = memo(function CardBadges({
   badge,
   queuePosition,
@@ -47,63 +74,32 @@ export const CardBadges = memo(function CardBadges({
   waitingFor: BoardCard["waitingFor"];
 }) {
   if (badge === null && permissionMode === "auto" && imageCount === 0) return null;
+  const failedTone = badge === "failed" || badge === "tests-failed" || badge === "test-error";
   return (
-    <div className="mt-2 flex flex-wrap items-center gap-1.5">
-      {badge === "starting" ? (
-        <span data-testid="card-badge" data-kind="starting" className={cn(BADGE_BASE, MUTED)}>
-          Starting…
-        </span>
-      ) : badge === "queued" ? (
-        <span data-testid="card-badge" data-kind="queued" className={cn(BADGE_BASE, MUTED)}>
-          {queuePosition === null ? "Queued" : `Queued #${queuePosition}`}
-        </span>
-      ) : badge === "running" ? (
-        <span data-testid="card-badge" data-kind="running" className={cn(BADGE_BASE, MUTED, "text-text")}>
-          <span aria-hidden="true" className="board-running-dot size-1.5 rounded-full bg-ok" />
-          Running
-        </span>
-      ) : badge === "needs-approval" ? (
-        <span
-          data-testid="card-badge"
-          data-kind="needs-approval"
-          className={cn(BADGE_BASE, "bg-accent text-accent-foreground ring-1 ring-text-muted/40")}
-        >
-          Needs approval
-        </span>
-      ) : badge === "interrupted" ? (
-        <span data-testid="card-badge" data-kind="interrupted" className={cn(BADGE_BASE, MUTED)}>
-          Interrupted
-        </span>
-      ) : badge === "failed" ? (
-        <span data-testid="card-badge" data-kind="failed" className={cn(BADGE_BASE, "bg-danger/15 text-danger")}>
-          Failed
+    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+      {badge !== null ? (
+        <span data-testid="card-badge" data-kind={badge} className={cn(STATE_CLASS, failedTone && "text-danger")}>
+          <RunLamp state={BADGE_LAMP[badge]} aria-hidden="true" />
+          {badge === "queued" ? (queuePosition === null ? "Queued" : `Queued #${queuePosition}`) : BADGE_TEXT[badge]}
         </span>
       ) : null}
       {badge === "queued" && waitingFor === "account-login" ? (
-        <span
-          data-testid="card-waiting-for"
-          data-kind="account-login"
-          className={cn(BADGE_BASE, "border border-warn/50 text-warn")}
-        >
+        <span data-testid="card-waiting-for" data-kind="account-login" className={cn(STATE_CLASS, "text-warn")}>
           {WAITING_FOR_LOGIN}
         </span>
       ) : null}
       {badge === "failed" && failureReason === "account-login-required" ? (
-        <span data-testid="card-account-badge" className={cn(BADGE_BASE, "bg-danger/15 text-danger")}>
+        <span data-testid="card-account-badge" className={cn(STATE_CLASS, "text-danger")}>
           {ACCOUNT_NEEDS_LOGIN}
         </span>
       ) : null}
       {permissionMode !== "auto" ? (
-        <span data-testid="card-mode-chip" className={cn(BADGE_BASE, "border border-border text-text-muted")}>
+        <span data-testid="card-mode-chip" className={MODE_CLASS}>
           {permissionMode}
         </span>
       ) : null}
       {imageCount > 0 ? (
-        <span
-          data-testid="card-image-count"
-          data-count={imageCount}
-          className={cn(BADGE_BASE, "text-text-muted")}
-        >
+        <span data-testid="card-image-count" data-count={imageCount} className={STATE_CLASS}>
           {`${imageCount} ${imageCount === 1 ? "image" : "images"}`}
         </span>
       ) : null}

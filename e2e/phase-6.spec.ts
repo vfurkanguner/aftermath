@@ -81,7 +81,7 @@ const DANGER_RGB = "rgb(239, 68, 68)";
 /** M6: one copy for every `unsupported` cause (git version, attributes, object format, size). */
 const UNSUPPORTED_COPY = "This repository or git version can't host card worktrees safely; create the worktree with your own git.";
 const CONTINUE = "Continue the task.";
-const COLUMNS = ["backlog", "todo", "in_progress", "review", "done"];
+const COLUMNS = ["backlog", "todo", "in_progress", "review", "test", "done"];
 const DESCRIPTION_LIMIT = 65_536;
 const LFS_POINTER =
   "version https://git-lfs.github.com/spec/v1\noid sha256:4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393\nsize 12345\n";
@@ -575,7 +575,7 @@ test("concurrency-queues-fourth", async () => {
   await expect(card(page, "hang d")).toHaveAttribute("data-queue-position", "1");
   await expect(card(page, "hang e")).toHaveAttribute("data-queue-position", "2");
   await expect(card(page, "hang e").getByTestId("card-badge")).toHaveText("Queued #2");
-  await expect(page.getByTestId("board-running")).toHaveText("Running 3/3");
+  await expect(page.getByTestId("board-running")).toHaveText("Running 3 of 3");
   expect((await diag(page)).board.running).toBe(3);
   await screenshot(page, "concurrency-queues-fourth", "three-running");
 
@@ -641,7 +641,7 @@ test("approval-holds-slot", async () => {
   const holdStart = Date.now();
   while (Date.now() - holdStart < HOLD_MS) {
     expect(await badgeOf(page, "hang y")).toBe("queued");
-    await expect(page.getByTestId("board-running")).toHaveText("Running 1/1");
+    await expect(page.getByTestId("board-running")).toHaveText("Running 1 of 1");
     await sleep(HOLD_POLL_MS);
   }
   const heldMs = Date.now() - holdStart;
@@ -1577,7 +1577,7 @@ const BIG_TREE_FILES = 6_000;
 const REMOVE_TIMEOUT_MS = "150";
 const NARROW_BOARD_WINDOW = { width: 1440, height: 900 } as const;
 const NARROW_BOARD_MAX_PX = 1_100;
-const NARROW_COLUMN_PX = 200;
+const NARROW_COLUMN_PX = 180;
 
 /** The contrast of an element's text against the first opaque background behind it. */
 async function textContrast(el: Locator): Promise<{ fg: string; bg: string; ratio: number }> {

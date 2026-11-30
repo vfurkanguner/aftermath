@@ -31,6 +31,7 @@ import {
   shownPosition,
   useBoardCard,
 } from "@/data/board";
+import { RunLamp } from "@/components/run-lamp";
 import { useProject } from "@/data/store";
 import { type BoardActions, BoardActionsContext } from "./board-context";
 import { CARD_CLASS, CardFace, HANDLE_CLASS, cardElement } from "./board-card";
@@ -44,7 +45,7 @@ import { ConfirmDialog } from "./confirm-dialog";
 const DRAG_CLICK_GUARD_MS = 250;
 /** A pointer drag starts after this many pixels, so a click opens the drawer instead. */
 const POINTER_ACTIVATION_PX = 4;
-const HINT = "Drag a card to In Progress to start an agent on it.";
+const HINT = "Drag a card to In progress to start an agent on it.";
 const INSTRUCTIONS =
   "To pick up a card, press Space or Enter. While dragging, use the arrow keys to move it within " +
   "a column and across columns. Press Space again to drop it, or Escape to cancel. Press Shift+F10 " +
@@ -77,7 +78,7 @@ const revealInBoard = (root: HTMLElement | null, el: HTMLElement | null): void =
   }
 };
 const stopText = (title: string): string =>
-  `“${title}” is running. Moving it out of In Progress stops the agent.`;
+  `“${title}” is running. Moving it out of In progress stops the agent.`;
 
 type DndPlugins = NonNullable<Parameters<typeof DragDropProvider>[0]["plugins"]>;
 type PluginList = Exclude<DndPlugins, (...args: never[]) => unknown>;
@@ -250,8 +251,8 @@ function BoardHeader({
         <h2 data-testid="board-title" className="min-w-0 truncate text-[14px] font-medium text-text">
           {project?.name ?? "Board"}
         </h2>
-        <span data-testid="board-running" className="shrink-0 text-[12px] text-text-muted tabular-nums">
-          {`Running ${meta.runningAll}/${meta.maxRunning}`}
+        <span data-testid="board-running" className="shrink-0 font-mono text-[12px] text-text-muted tabular-nums">
+          {`Running ${meta.runningAll} of ${meta.maxRunning}`}
         </span>
         {meta.needsApproval > 0 && meta.firstNeedsApproval !== null ? (
           <button
@@ -259,9 +260,9 @@ function BoardHeader({
             data-testid="board-needs-approval"
             data-count={meta.needsApproval}
             onClick={() => onReveal(meta.firstNeedsApproval as string, true)}
-            className="flex h-6 shrink-0 items-center gap-1.5 rounded-full border border-warn/60 px-2 text-[12px] text-text hover:bg-surface-2"
+            className="flex h-6 shrink-0 items-center gap-1.5 rounded px-1 text-[12px] text-text hover:bg-surface-2"
           >
-            <span aria-hidden="true" className="size-1.5 rounded-full bg-warn" />
+            <RunLamp state="needs-you" aria-hidden="true" />
             {needsApprovalText(meta.needsApproval)}
           </button>
         ) : null}
@@ -294,7 +295,7 @@ function BoardHeader({
   );
 }
 
-/** The board: header, five columns in a drag-and-drop context, the drawer and the stop confirm. */
+/** The board: header, six columns in a drag-and-drop context, the drawer and the stop confirm. */
 export function BoardView({ projectId, meta }: { projectId: string; meta: BoardMeta }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const instructionsId = useId();
