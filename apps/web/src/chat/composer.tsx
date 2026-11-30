@@ -183,7 +183,7 @@ function WorktreeToggle({
 }
 
 const SCRIPTED_LABEL = "Scripted";
-const PLACEHOLDER = "Ask Aftermath to build something…";
+const PLACEHOLDER = "Message Claude";
 const ATTACH_ACCEPT = "image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm";
 const nextMode = (m: PermissionMode): PermissionMode => (m === "auto" ? "ask" : "auto");
 /** The `DataTransfer` type of a drag that carries files (a dock tab's drag does not). */

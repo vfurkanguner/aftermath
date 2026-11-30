@@ -30,7 +30,7 @@ export function EmptyThread() {
             className="rounded-2xl border border-border bg-surface shadow-none [&_[data-slot=input-group]]:rounded-2xl [&_[data-slot=input-group]]:border-0 [&_[data-slot=input-group]]:bg-transparent"
           >
             <PromptInputBody>
-              <PromptInputTextarea placeholder="Ask Aftermath to build something…" />
+              <PromptInputTextarea placeholder="Message Claude" />
             </PromptInputBody>
             <PromptInputFooter>
               <PromptInputTools />

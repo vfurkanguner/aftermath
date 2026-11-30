@@ -259,7 +259,7 @@ export function Sidebar({ app }: { app: AppInfoState }) {
 
       <div className="mt-5 flex min-h-0 flex-1 flex-col px-4">
         <div className="flex items-center justify-between">
-          <div className="text-xs font-medium tracking-wide text-text-muted">Projects</div>
+          <div className="text-xs font-medium text-text-muted">Projects</div>
           <Button
             data-testid="add-project"
             variant="ghost"

@@ -193,7 +193,7 @@ function WorktreeSection({
   };
   return (
     <section data-testid="drawer-worktree" data-state={worktree.state} className="flex flex-col gap-1.5">
-      <h4 className="text-[11px] font-medium tracking-wide text-text-muted uppercase">Worktree</h4>
+      <h4 className="text-xs font-medium text-text-muted">Worktree</h4>
       <div className="flex items-center gap-2 text-[12px]">
         <span data-testid="drawer-branch" className="truncate font-mono text-text">
           {worktree.branch}
@@ -257,7 +257,7 @@ function RunsSection({ runs, lastError }: { runs: readonly CardRunSummary[]; las
   if (runs.length === 0 && lastError === null) return null;
   return (
     <section data-testid="drawer-runs" className="flex flex-col gap-1">
-      <h4 className="text-[11px] font-medium tracking-wide text-text-muted uppercase">Runs</h4>
+      <h4 className="text-xs font-medium text-text-muted">Runs</h4>
       {lastError !== null ? (
         <p data-testid="drawer-last-error" className="text-[12px] whitespace-pre-wrap text-danger">
           {lastError}
@@ -755,7 +755,7 @@ export function CardDrawer({
         />
         <section className="flex flex-col gap-1.5">
           <div className="flex items-center">
-            <h4 className="text-[11px] font-medium tracking-wide text-text-muted uppercase">Description</h4>
+            <h4 className="text-xs font-medium text-text-muted">Description</h4>
             <button
               type="button"
               data-testid="drawer-description-preview"
@@ -807,7 +807,7 @@ export function CardDrawer({
         </section>
 
         <section data-testid="drawer-images" className="flex flex-col gap-1.5">
-          <h4 className="text-[11px] font-medium tracking-wide text-text-muted uppercase">Images</h4>
+          <h4 className="text-xs font-medium text-text-muted">Images</h4>
           <div className="flex flex-wrap gap-2">
             {images.map((image) => (
               <Thumbnail key={image.id} image={image} onRemove={removeImage} disabled={busy} />
@@ -849,7 +849,7 @@ export function CardDrawer({
 
         {shown !== undefined ? (
           <section className="flex flex-col gap-1.5">
-            <h4 className="text-[11px] font-medium tracking-wide text-text-muted uppercase">Agent</h4>
+            <h4 className="text-xs font-medium text-text-muted">Agent</h4>
             <AgentFields card={live ?? shown} agents={agents} onChange={(p) => void update(p)} />
           </section>
         ) : null}
