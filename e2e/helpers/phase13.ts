@@ -65,6 +65,8 @@ export const RUN_TESTS_AGAIN = "Run tests again";
 /** The migration that adds `test` (`0013_board_test_column`) and the one before it. */
 export const TEST_COLUMN_MIGRATION_ID = 13;
 export const PREVIOUS_HEAD_MIGRATION_ID = 12;
+/** The head today: `0014_card_run_test_report` (Task 2) stores a test run's report on its row. */
+export const HEAD_MIGRATION_ID = 14;
 const DB_FILE = "aftermath.db";
 
 // ---------------------------------------------------------------- tracker
@@ -84,7 +86,15 @@ export async function disposeP13(t: P13Tracker): Promise<void> {
   }
 }
 
-export type P13Env = { launched: Launched; page: Page; repo: string; projectId: string; dataDir: string };
+/** `env`: what the launch added to the board launch's, kept for a relaunch. */
+export type P13Env = {
+  launched: Launched;
+  page: Page;
+  repo: string;
+  projectId: string;
+  dataDir: string;
+  env?: Record<string, string>;
+};
 
 /** A fresh data dir, a committed repo added as a project, its board opened with ⌘B. `env` adds to the board launch's (e.g. another fixtures dir). */
 export async function setupP13(
@@ -102,7 +112,7 @@ export async function setupP13(
   const page = launched.page;
   const projectId = (await workspace(page)).projects[0]!.project.id;
   await openBoardViaKey(page, projectId);
-  return { launched, page, repo, projectId, dataDir };
+  return { launched, page, repo, projectId, dataDir, env };
 }
 
 /** Closes the app (the database is then free for a direct write). */
@@ -114,7 +124,7 @@ export async function closeP13(t: P13Tracker, e: P13Env): Promise<void> {
 /** Launches again on the same data dir and waits for the project's board (reopened by ⌘B if the layout did not restore it). */
 export async function relaunchP13(t: P13Tracker, e: P13Env): Promise<P13Env> {
   if (t.apps.includes(e.launched)) await closeP13(t, e);
-  const launched = await launchBoard({ dataDir: e.dataDir });
+  const launched = await launchBoard({ dataDir: e.dataDir, env: e.env ?? {} });
   t.apps.push(launched);
   const page = launched.page;
   const restored = await readyBoard(page, e.projectId)

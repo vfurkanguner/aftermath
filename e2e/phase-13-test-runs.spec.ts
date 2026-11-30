@@ -192,6 +192,9 @@ test("test-run-timeout-kills-tree", async () => {
   // The agent wrote a test that never ends; the suite started the dev server and runs it.
   const running = await suiteRunning(port, probeDir);
   expect(running.server.length).toBeGreaterThan(0);
+  // Ruling K-R2: the suite takes no agent slot (the test-writing turn did, and it has ended).
+  await expect(e.page.getByTestId("board-running")).toHaveText("Running 0 of 3", { timeout: UI_MS });
+  await expect(card(e.page, "e2e-hang waits")).toHaveAttribute("data-badge", "running");
   await screenshot(e.page, "test-run-timeout-kills-tree", "suite-running");
   await expect(card(e.page, "e2e-hang waits")).toHaveAttribute("data-badge", "test-error", { timeout: SUITE_TIMEOUT_MS + UI_MS });
   const d = await detailOf(e, c.id);
@@ -255,6 +258,8 @@ test("test-run-one-per-project", async () => {
   // The holder's test-writing turn never ends: its test run holds the project.
   await rpcMove(e.page, holder.id, "test", 0);
   await expect(card(e.page, "hang holder")).toHaveAttribute("data-badge", "running", { timeout: PAST_WINDOW_MS + UI_MS });
+  // Ruling K-R2: the test-writing turn takes an agent slot.
+  await expect(e.page.getByTestId("board-running")).toHaveText("Running 1 of 3", { timeout: UI_MS });
   await rpcMove(e.page, second.id, "test", 0);
   await sleep(PAST_WINDOW_MS);
   await expect(card(e.page, "e2e-pass second")).toHaveAttribute("data-badge", "queued", { timeout: UI_MS });

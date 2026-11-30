@@ -1,6 +1,8 @@
 // Phase 13 (kanban Test (e2e) column), Task 1: the sixth column, the migration that adds it, and
-// the owner's move into it (drag, move menu, Undo). No test run exists yet (Task 2): a move into
-// Test records the intent only, behind the same undo window as a move into In progress. Each test
+// the owner's move into it (drag, move menu, Undo), behind the same undo window as a move into In
+// progress. Since Task 2 the test then runs (phase-13-test-runs.spec.ts): here a project without
+// an e2e setup ends at `test-error` before any agent turn, and a test waits ("Waiting for another
+// test run") only behind another test run of its project (a `hang` holder). Each test
 // runs the app on a fresh scratch home and data dir with the scripted agent (no live Claude), the
 // window hidden. Evidence holds column ids, labels, widths, counts and run kinds/states only.
 import { expect, test } from "@playwright/test";
@@ -12,6 +14,10 @@ import { P9_FIXTURES_DIR as P9_FIXTURES } from "./helpers/phase9";
 import { search } from "./helpers/phase10";
 import {
   closeP13,
+  COPY_SET_UP_E2E,
+  COPY_WAITING_TEST,
+  HEAD_MIGRATION_ID,
+  setupP13E2e,
   COLUMN_LABELS,
   COLUMN_MIN_PX,
   COLUMNS,
@@ -168,7 +174,8 @@ test("board-migration-applies", async () => {
   await closeP13(tr, e);
 
   const after = schemaFacts(e.dataDir);
-  expect(after.maxMigration).toBe(TEST_COLUMN_MIGRATION_ID);
+  expect(after.maxMigration).toBeGreaterThanOrEqual(TEST_COLUMN_MIGRATION_ID);
+  expect(after.maxMigration).toBe(HEAD_MIGRATION_ID);
   expect(after.cardsAllowTest).toBe(true);
   expect(after.cardsAllowTestAttention).toBe(true);
   expect(after.cardTriggers).toEqual(CARD_TRIGGERS);
@@ -214,18 +221,21 @@ test("board-move-into-test", async () => {
   await waitColumn(e.page, "e2e card", "todo");
   await screenshot(e.page, "board-move-into-test", "menu-undone");
 
-  // 3. Past the window: the card stays in Test, its intent recorded as one `test` run, and no agent
-  // turn starts (no thread). Moving it out cancels that intent.
+  // 3. Past the window the test runs: this project has no e2e setup, so it ends `test-error` with
+  // the set-up copy, the card stays in Test, and no agent turn starts (no thread). Moving it out
+  // clears the error.
   await card(e.page, "e2e card").getByTestId("card-menu-button").click();
   await e.page.getByTestId("card-move-to").click();
   await e.page.locator('[data-testid="card-move-target"][data-column="test"]').click();
   await waitColumn(e.page, "e2e card", "test");
   await sleep(PAST_WINDOW_MS);
   await waitColumn(e.page, "e2e card", "test");
+  await expect(card(e.page, "e2e card")).toHaveAttribute("data-badge", "test-error", { timeout: UI_MS });
   const kept = await cardDetail(e.page, id);
   expect(kept.card.threadId, "no agent run started").toBeNull();
+  expect(kept.lastError).toBe(COPY_SET_UP_E2E);
   expect(kept.runs.map((r) => [r.kind, r.state])).toEqual([
-    ["test", "queued"],
+    ["test", "failed"],
     ["test", "cancelled"],
     ["test", "cancelled"],
   ]);
@@ -233,13 +243,14 @@ test("board-move-into-test", async () => {
   await rpcMove(e.page, id, "review", 0);
   await waitColumn(e.page, "e2e card", "review");
   const out = await cardDetail(e.page, id);
-  expect(out.runs[0]?.state, "moving out of Test cancels its intent").toBe("cancelled");
+  expect(out.runs[0]?.state, "nothing was left to cancel").toBe("failed");
+  expect(out.card.badge, "moving out clears the test error").toBeNull();
   const d = await diag(e.page);
   expect({ pending: d.board.pending, queued: d.board.queued, running: d.board.running }).toEqual({ pending: 0, queued: 0, running: 0 });
   evidence("board-move-into-test", {
     dragUndo: "todo",
     menuUndo: "todo",
-    pastWindow: { column: "test", runs: kept.runs.map((r) => [r.kind, r.state]), threadId: null },
+    pastWindow: { column: "test", runs: kept.runs.map((r) => [r.kind, r.state]), threadId: null, lastError: kept.lastError },
     movedOut: { column: "review", lastRun: out.runs[0]?.state },
   });
 });
@@ -249,22 +260,32 @@ const runsOf = async (e: { page: import("@playwright/test").Page }, id: string):
   (await cardDetail(e.page, id)).runs.map((r) => `${r.kind}:${r.state}`);
 /** A scripted `hang` turn starts within the undo window plus this. */
 const START_SLACK_MS = 10_000;
+/** How long the server holds a removal `removing` before its delete (AFTERMATH_TEST_REMOVE_HOLD_MS). */
+const REMOVE_HOLD_MS = 8_000;
+/** After the holder leaves Test, a promotion would have claimed the waiting test within this. */
+const SLOT_FREED_MS = 2_000;
 
 test("board-test-card-not-trapped", async () => {
-  test.setTimeout(TEST_MS * 2);
-  let e = await setupP13(tr);
+  test.setTimeout(TEST_MS * 3);
+  // The fixture e2e project; a removal is held open `REMOVE_HOLD_MS` before its delete (step 5).
+  let e = await setupP13E2e(tr, { AFTERMATH_TEST_REMOVE_HOLD_MS: String(REMOVE_HOLD_MS) });
   await setWindowSize(e, WINDOW_WIDE);
   // "echo one" gets a worktree from one agent run (it ends in Review); "echo two" never runs.
   const one = await rpcCard(e.page, e.projectId, "echo one");
   const two = await rpcCard(e.page, e.projectId, "echo two");
+  const holder = await rpcCard(e.page, e.projectId, "hang holder");
   await rpcMove(e.page, one.id, "in_progress", 0);
   await waitColumn(e.page, "echo one", "review", START_UNDO_MS + START_SLACK_MS);
   const wt = (await cardDetail(e.page, one.id)).worktree;
   expect(wt?.state).toBe("active");
+  // The holder's test-writing turn never ends: its test run holds the project, so the others wait.
+  await rpcMove(e.page, holder.id, "test", 0);
+  await expect(card(e.page, "hang holder")).toHaveAttribute("data-badge", "running", { timeout: PAST_WINDOW_MS + UI_MS });
   for (const c of [one, two]) await rpcMove(e.page, c.id, "test", 0);
   await sleep(PAST_WINDOW_MS);
   expect(await runsOf(e, two.id)).toEqual(["test:queued"]);
   await expect(card(e.page, "echo one")).toHaveAttribute("data-badge", "queued");
+  await expect(card(e.page, "echo one").getByTestId("card-waiting-for")).toHaveText(COPY_WAITING_TEST);
   // Queued in Test: Resume is offered nowhere (nothing has stopped short).
   await expect(card(e.page, "echo one").getByTestId("card-resume")).toHaveCount(0);
   await expect(card(e.page, "echo one").getByTestId("card-run-tests")).toHaveCount(0);
@@ -288,6 +309,10 @@ test("board-test-card-not-trapped", async () => {
   e = await relaunchP13(tr, e);
   await expect(card(e.page, "echo one")).toHaveAttribute("data-badge", "interrupted", { timeout: UI_MS });
   await expect(card(e.page, "echo one").getByTestId("card-resume")).toHaveCount(0);
+  // The holder was interrupted too: it runs its tests again and holds the project once more.
+  await expect(card(e.page, "hang holder")).toHaveAttribute("data-badge", "interrupted", { timeout: UI_MS });
+  await card(e.page, "hang holder").getByTestId("card-run-tests").click();
+  await expect(card(e.page, "hang holder")).toHaveAttribute("data-badge", "running", { timeout: PAST_WINDOW_MS + UI_MS });
   const again = card(e.page, "echo one").getByTestId("card-run-tests");
   await expect(again).toHaveText(RUN_TESTS_AGAIN);
   await screenshot(e.page, "board-test-card-not-trapped", "interrupted-run-tests-again");
@@ -316,20 +341,36 @@ test("board-test-card-not-trapped", async () => {
   expect((refused.ok ? refused.value : {}) as { removed?: boolean; refused?: string | null }).toMatchObject({ removed: false, refused: "dirty" });
   expect((await runsOf(e, one.id))[0], "a refused removal keeps the test").toBe("test:queued");
 
-  // 5. The removal (a removal-failed retry is allowed from any column) that happens: then the
-  // waiting test is cancelled, since its tree is gone.
-  const removed = await rawRpc(e.page, "RemoveWorktree", { cardId: one.id, force: true, deleteBranch: false });
+  // 5. The removal (a removal-failed retry is allowed from any column) that happens. Ruling K-R5:
+  // while git holds the tree `removing`, the holder leaves Test, so the project's test slot is
+  // free: the waiting test must still not start on a tree being removed. Once the tree is gone
+  // the waiting test is cancelled.
+  const removing = rawRpc(e.page, "RemoveWorktree", { cardId: one.id, force: true, deleteBranch: false });
+  await expect.poll(async () => (await cardDetail(e.page, one.id)).worktree?.state, { timeout: UI_MS }).toBe("removing");
+  await rpcMove(e.page, holder.id, "review", 0, true);
+  await waitColumn(e.page, "hang holder", "review");
+  await sleep(SLOT_FREED_MS);
+  const duringRemoval = await runsOf(e, one.id);
+  expect(duringRemoval[0], "no test starts on a tree being removed").toBe("test:queued");
+  const removed = await removing;
   expect(removed.ok, "worktree removal under a waiting test").toBe(true);
   expect((removed.ok ? removed.value : {}) as { removed?: boolean }).toMatchObject({ removed: true });
-  expect((await runsOf(e, one.id))[0]).toBe("test:cancelled");
-  const d = await diag(e.page);
-  expect({ pending: d.board.pending, queued: d.board.queued, running: d.board.running }).toEqual({ pending: 0, queued: 0, running: 0 });
+  const afterRemoval = await runsOf(e, one.id);
+  expect(afterRemoval[0]).toBe("test:cancelled");
+  expect(afterRemoval.filter((r) => r === "test:failed" || r === "test:running"), "the test never ran").toEqual([]);
+  await expect
+    .poll(async () => {
+      const d = await diag(e.page);
+      return [d.board.pending, d.board.queued, d.board.running];
+    }, { timeout: UI_MS })
+    .toEqual([0, 0, 0]);
   await screenshot(e.page, "board-test-card-not-trapped", "worktree-removed");
   evidence("board-test-card-not-trapped", {
     deleteWaitingTest: "ok",
     recreateWaitingTest: { ok: true, testStill: "queued" },
     afterRestart: { badge: "interrupted", resume: 0, runTestsAgain: 1, undoRestores: "interrupted", requeued: requeued.slice(0, 3) },
     refusedRemoval: { refused: "dirty", test: "queued" },
+    holderLeftDuringRemoval: { test: duringRemoval[0] },
     removeWaitingTest: { removed: true, test: "cancelled" },
   });
 });
@@ -358,26 +399,28 @@ test("board-test-column-agent-paths", async () => {
   const intoTest = await runsOf(e, alpha.id);
   expect(intoTest.slice(0, 2)).toEqual(["test:pending", "first:stopped"]);
   await expect(running).toHaveText("Running 0 of 1", { timeout: UI_MS });
+  // Past the window the test runs: no e2e setup here, so `test-error` before any agent turn.
   await sleep(PAST_WINDOW_MS);
-  expect((await runsOf(e, alpha.id))[0]).toBe("test:queued");
-  await screenshot(e.page, "board-test-column-agent-paths", "alpha-waits-in-test");
+  await expect(card(e.page, "hang alpha")).toHaveAttribute("data-badge", "test-error", { timeout: UI_MS });
+  expect((await runsOf(e, alpha.id))[0]).toBe("test:failed");
+  await screenshot(e.page, "board-test-column-agent-paths", "alpha-test-error");
 
-  // 3. While alpha's test waits, beta takes the only slot at once: a waiting test holds none.
+  // 3. Beta takes the only slot at once: a test that ended before its agent phase holds none.
   await rpcMove(e.page, beta.id, "in_progress", 0);
   await expect(card(e.page, "hang beta")).toHaveAttribute("data-badge", "running", { timeout: START_UNDO_MS + START_SLACK_MS });
   await expect(running).toHaveText("Running 1 of 1");
   await rpcMove(e.page, beta.id, "review", 0, true);
   await expect(running).toHaveText("Running 0 of 1", { timeout: UI_MS });
 
-  // 4. Back into In progress: the test is cancelled and a `continue` run starts on alpha. Its
-  // prompt ("Continue the task.") is the scripted agent's echo, so it completes into Review.
+  // 4. Back into In progress: a `continue` run starts on alpha. Its prompt ("Continue the
+  // task.") is the scripted agent's echo, so it completes into Review.
   await dragCard(e.page, "hang alpha", "in_progress", 0);
   await waitColumn(e.page, "hang alpha", "in_progress");
   await expect(e.page.getByTestId("start-toast").filter({ hasText: "Starting “hang alpha”" })).toBeVisible({ timeout: UI_MS });
   await expect.poll(async () => (await runsOf(e, alpha.id))[0], { timeout: START_UNDO_MS + START_SLACK_MS }).toBe("continue:completed");
   await waitColumn(e.page, "hang alpha", "review");
   const back = await runsOf(e, alpha.id);
-  expect(back.slice(0, 3)).toEqual(["continue:completed", "test:cancelled", "first:stopped"]);
+  expect(back.slice(0, 3)).toEqual(["continue:completed", "test:failed", "first:stopped"]);
   await screenshot(e.page, "board-test-column-agent-paths", "alpha-back-in-progress");
 
   // Baseline: nothing pending, queued or running.
@@ -391,29 +434,36 @@ test("board-test-column-agent-paths", async () => {
   evidence("board-test-column-agent-paths", {
     maxRunning: 1,
     intoTest: intoTest.slice(0, 2),
-    betaStartedWhileTestWaited: true,
+    alphaTest: "test:failed (no e2e setup)",
+    betaStartedAfterTestError: true,
     backInProgress: back.slice(0, 3),
   });
 });
 
 test("board-test-waits-without-login-badge", async () => {
   test.setTimeout(TEST_MS);
-  // Phase 9's fixtures: `auth-failed` fails its turn with account-login-required.
-  const e = await setupP13(tr, { AFTERMATH_TEST_SCRIPTED_AGENT: P9_FIXTURES });
+  // Phase 9's fixtures (`auth-failed` fails its turn with account-login-required, `hang` never
+  // ends), on the fixture e2e project.
+  const e = await setupP13E2e(tr, { AFTERMATH_TEST_SCRIPTED_AGENT: P9_FIXTURES });
   await setWindowSize(e, WINDOW_WIDE);
+  const holder = await rpcCard(e.page, e.projectId, "hang holder");
   const failing = await rpcCard(e.page, e.projectId, "auth-failed probe");
   const waiting = await rpcCard(e.page, e.projectId, "echo waits");
+  // A test run holds the project.
+  await rpcMove(e.page, holder.id, "test", 0);
+  await expect(card(e.page, "hang holder")).toHaveAttribute("data-badge", "running", { timeout: PAST_WINDOW_MS + UI_MS });
   // The card's account (the default one) now needs login.
   await rpcMove(e.page, failing.id, "in_progress", 0);
   await expect(card(e.page, "auth-failed probe").getByTestId("card-account-badge")).toBeVisible({
     timeout: START_UNDO_MS + START_SLACK_MS,
   });
-  // A test of a card on that account waits for the suite, not for a login (review M1).
+  // A test of a card on that account waits for the other test run, never for a login (review M1).
   await rpcMove(e.page, waiting.id, "test", 0);
   await sleep(PAST_WINDOW_MS);
   await expect(card(e.page, "echo waits")).toHaveAttribute("data-badge", "queued", { timeout: UI_MS });
-  await expect(card(e.page, "echo waits").getByTestId("card-waiting-for")).toHaveCount(0);
-  expect((await cardDetail(e.page, waiting.id)).card).toMatchObject({ waitingFor: null });
+  await expect(card(e.page, "echo waits").locator('[data-testid="card-waiting-for"][data-kind="account-login"]')).toHaveCount(0);
+  await expect(card(e.page, "echo waits").getByTestId("card-waiting-for")).toHaveText(COPY_WAITING_TEST);
+  expect((await cardDetail(e.page, waiting.id)).card).toMatchObject({ waitingFor: "test-run" });
   await screenshot(e.page, "board-test-waits-without-login-badge", "test-waits");
-  evidence("board-test-waits-without-login-badge", { accountNeedsLogin: true, testBadge: "queued", waitingFor: null });
+  evidence("board-test-waits-without-login-badge", { accountNeedsLogin: true, testBadge: "queued", waitingFor: "test-run" });
 });
