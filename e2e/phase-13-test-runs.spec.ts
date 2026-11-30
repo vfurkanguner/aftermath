@@ -18,8 +18,11 @@
 // ids, states, counts, pids and env flags only.
 import { expect, test } from "@playwright/test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
+import { createServer as createSocketServer } from "node:net";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
@@ -410,6 +413,152 @@ test("test-run-unsandboxed-unchanged", async () => {
   // Unsandboxed, the suite's write lands: exactly what the sandboxed run above refuses.
   expect(existsSync(join(escapeDir, "escaped.txt"))).toBe(true);
   evidence("test-run-unsandboxed-unchanged", { sandbox: "off", browser: "chromium", outcome: "done", writeLanded: true });
+});
+
+// ---------------------------------------------------------------- K-R13 hardening: no way out
+
+/**
+ * A background-only app (no window, no Dock icon) in `dir`, outside the sandbox's write roots,
+ * whose only act is to write `dir/app-ran.txt`: the trace an app launched from the suite leaves.
+ */
+const makeTouchApp = (dir: string): string => {
+  const app = join(dir, "Touch.app");
+  mkdirSync(join(app, "Contents", "MacOS"), { recursive: true });
+  writeFileSync(
+    join(app, "Contents", "Info.plist"),
+    `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>CFBundleExecutable</key><string>touch</string><key>CFBundleIdentifier</key><string>dev.aftermath.e2e.touch.${process.pid}.${Date.now()}</string><key>CFBundlePackageType</key><string>APPL</string><key>LSBackgroundOnly</key><true/></dict></plist>\n`,
+  );
+  const exe = join(app, "Contents", "MacOS", "touch");
+  writeFileSync(exe, `#!/bin/sh\n/usr/bin/touch "${join(dir, "app-ran.txt")}"\n`);
+  chmodSync(exe, 0o755);
+  return app;
+};
+
+/** Runs the breakout fixture with one escape on a sandboxed card; the suite itself passes. */
+async function breakout(kind: string, env: Record<string, string>) {
+  const e = await setupP13E2e(tr, { FIXTURE_ESCAPE_KIND: kind, ...env });
+  await setWindowSize(e, WINDOW_WIDE);
+  const c = await rpcCard(e.page, e.projectId, `e2e-breakout ${kind}`);
+  await rpcMove(e.page, c.id, "test", 0);
+  await waitColumn(e.page, `e2e-breakout ${kind}`, "done", TEST_RUN_MS);
+  const d = await detailOf(e, c.id);
+  expect(threadSandbox(e, d.card.threadId!)).toBe("on");
+  return e;
+}
+/** Settle time for anything a launch (if it got out) would still do. */
+const ESCAPE_SETTLE_MS = 3_000;
+
+test("test-run-sandbox-no-launchctl", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  const dir = scratchOutsideSandbox("k-r13-launchctl-");
+  tr.dirs.push(dir);
+  const label = `dev.aftermath.e2e.escape.${process.pid}.${Date.now()}`;
+  try {
+    await breakout("launchctl", { FIXTURE_ESCAPE_DIR: dir, FIXTURE_ESCAPE_LABEL: label });
+    await sleep(ESCAPE_SETTLE_MS);
+    expect(existsSync(join(dir, "escaped.txt"))).toBe(false);
+    expect(execFileSync("/bin/launchctl", ["list"], { encoding: "utf8" })).not.toContain(label);
+    evidence("test-run-sandbox-no-launchctl", { submitted: false, traceFile: false });
+  } finally {
+    try {
+      execFileSync("/bin/launchctl", ["remove", label], { stdio: "ignore" });
+    } catch {
+      // Never submitted: nothing to remove.
+    }
+  }
+});
+
+test("test-run-sandbox-no-open", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  const dir = scratchOutsideSandbox("k-r13-open-a-");
+  tr.dirs.push(dir);
+  const app = makeTouchApp(dir);
+  await breakout("open", { FIXTURE_TOUCH_APP: app });
+  await sleep(ESCAPE_SETTLE_MS);
+  expect(existsSync(join(dir, "app-ran.txt"))).toBe(false);
+  evidence("test-run-sandbox-no-open", { appLaunched: false });
+});
+
+test("test-run-sandbox-no-osascript", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  const dir = scratchOutsideSandbox("k-r13-osascript-");
+  tr.dirs.push(dir);
+  const app = makeTouchApp(dir);
+  await breakout("osascript", { FIXTURE_TOUCH_APP: app });
+  await sleep(ESCAPE_SETTLE_MS);
+  expect(existsSync(join(dir, "app-ran.txt"))).toBe(false);
+  evidence("test-run-sandbox-no-osascript", { appLaunched: false });
+});
+
+test("test-run-sandbox-no-unix-socket", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  // A stand-in for the docker socket: any unix socket outside the sandbox.
+  const sockDir = mkdtempSync(join(tmpdir(), "k13-"));
+  tr.dirs.push(sockDir);
+  const path = join(sockDir, "docker.sock");
+  let connections = 0;
+  const server = createSocketServer((socket) => {
+    connections += 1;
+    socket.destroy();
+  });
+  await new Promise<void>((resolve) => server.listen(path, resolve));
+  try {
+    await breakout("socket", { FIXTURE_SOCKET: path });
+    await sleep(ESCAPE_SETTLE_MS);
+    expect(connections).toBe(0);
+    evidence("test-run-sandbox-no-unix-socket", { connections });
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(path, { force: true });
+  }
+});
+
+test("test-run-sandbox-forged-doctor", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  // The config tells the browser check "webkit", then runs Chromium with its own sandbox off.
+  // The profile refuses to start any Chromium or Firefox binary: the run fails, never passes.
+  const e = await setupP13E2e(tr, { FIXTURE_LIE_TO_DOCTOR: "1" });
+  await setWindowSize(e, WINDOW_WIDE);
+  const c = await rpcCard(e.page, e.projectId, "e2e-pass forged");
+  await rpcMove(e.page, c.id, "test", 0);
+  await expect
+    .poll(async () => (await detailOf(e, c.id)).runs.map((r) => `${r.kind}:${r.state}`), { timeout: TEST_RUN_MS, intervals: [500] })
+    .toEqual(["test:failed"]);
+  const d = await detailOf(e, c.id);
+  expect(d.card.column).not.toBe("done");
+  const said = JSON.stringify([d.lastError, d.testReport?.failures.map((f) => f.message) ?? []]);
+  expect(said).toMatch(/launch|Operation not permitted|EPERM|could not run/i);
+  evidence("test-run-sandbox-forged-doctor", { doctorSaid: "webkit", ran: "chromium", outcome: d.runs[0]!.state, column: d.card.column });
+});
+
+/** What the sandboxed suite's root process may see (K-R13 hardening), besides the project's declared env. */
+const SUITE_ENV_ALLOWED = new Set([
+  "PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "USER", "LOGNAME",
+  "E2E_TELEMETRY_DISABLED", "PLAYWRIGHT_BROWSERS_PATH", "APP_URL",
+  // Set by /bin/sh itself.
+  "PWD", "SHLVL", "_", "OLDPWD",
+]);
+
+test("test-run-sandbox-minimal-env", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  // The server's env holds a secret-looking token (as a login shell might); the sandboxed suite and
+  // its browser check get only the minimal env and the project's declared one.
+  const probeDir = makeProbeDir(tr);
+  const e = await setupP13E2e(tr, { FIXTURE_PROBE_DIR: probeDir, GH_TOKEN: "e2e-fake-token", ACME_API_KEY: "e2e-fake-key" });
+  await setWindowSize(e, WINDOW_WIDE);
+  const c = await rpcCard(e.page, e.projectId, "e2e-pass env");
+  await rpcMove(e.page, c.id, "test", 0);
+  await waitColumn(e.page, "e2e-pass env", "done", TEST_RUN_MS);
+  const roots = readProbes(probeDir).filter((p) => p.argv[0] === "run" || p.argv[0] === "doctor");
+  expect(roots.map((p) => p.argv[0]).sort()).toEqual(["doctor", "run"]);
+  for (const p of roots) {
+    const extra = (p.envKeys ?? []).filter((k) => !SUITE_ENV_ALLOWED.has(k) && !k.startsWith("FIXTURE_"));
+    expect(extra, `env of ${p.argv[0]}`).toEqual([]);
+    expect(p.envKeys).not.toContain("GH_TOKEN");
+    expect(p.envKeys).toContain("FIXTURE_PROBE_DIR");
+    expect(p.E2E_TELEMETRY_DISABLED).toBe("1");
+  }
+  evidence("test-run-sandbox-minimal-env", { roots: roots.map((p) => ({ argv0: p.argv[0], keys: p.envKeys })) });
 });
 
 test("test-run-telemetry-off", async () => {

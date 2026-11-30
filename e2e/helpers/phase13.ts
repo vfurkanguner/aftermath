@@ -334,7 +334,7 @@ const WEBKIT_DIR_PREFIX = "webkit-";
  * fixture's installed one, so a card worktree (a fresh checkout) can run the suite without an
  * install. `.e2e/` is ignored like `e2e init` would.
  */
-export function makeE2eRepo(opts: { folder?: string } = {}): string {
+export function makeE2eRepo(opts: { folder?: string; env?: Record<string, string> } = {}): string {
   ensureE2eProjectInstalled();
   const parent = mkdtempSync(join(tmpdir(), "aftermath-repo-"));
   const repo = mkdtempSync(join(parent, "proj-"));
@@ -347,6 +347,11 @@ export function makeE2eRepo(opts: { folder?: string } = {}): string {
   }
   symlinkSync(join(E2E_PROJECT_DIR, "node_modules"), join(root, "node_modules"));
   writeFileSync(join(repo, ".gitignore"), ".e2e/\n");
+  // K-R13 hardening: a sandboxed suite gets a minimal env plus the project's own declared env
+  // (`e2e.env` beside the config), never the server's: the fixture's switches are declared there.
+  if (opts.env !== undefined && Object.keys(opts.env).length > 0) {
+    writeFileSync(join(root, E2E_ENV_FILE), Object.entries(opts.env).map(([k, v]) => `${k}=${v}`).join("\n") + "\n");
+  }
   git(repo, "add", ".");
   git(repo, "commit", "-q", "-m", "init");
   return repo;
@@ -359,7 +364,15 @@ export function makeProbeDir(t: P13Tracker): string {
   return dir;
 }
 
-export type E2eProbe = { pid: number; ppid: number; argv: string[]; E2E_TELEMETRY_DISABLED: string | null; DO_NOT_TRACK: string | null };
+export type E2eProbe = {
+  pid: number;
+  ppid: number;
+  argv: string[];
+  E2E_TELEMETRY_DISABLED: string | null;
+  DO_NOT_TRACK: string | null;
+  /** K-R13 hardening: the env names (never values) the process got. */
+  envKeys?: string[];
+};
 export const readProbes = (dir: string): E2eProbe[] =>
   readdirSync(dir)
     .filter((f) => f.startsWith("e2e-") && f.endsWith(".json"))
@@ -374,7 +387,14 @@ export const e2eLaunchEnv = (extra: Record<string, string> = {}): Record<string,
 
 /** `setupP13` on the fixture web project. */
 export const setupP13E2e = (t: P13Tracker, env: Record<string, string> = {}): Promise<P13Env> =>
-  setupP13(t, e2eLaunchEnv(env), makeE2eRepo);
+  setupP13(t, e2eLaunchEnv(env), () => makeE2eRepo({ env: fixtureEnv(env) }));
+
+/** The project's declared env file (K-R13 hardening): `KEY=VALUE` lines the suite gets. */
+export const E2E_ENV_FILE = "e2e.env";
+const FIXTURE_ENV_PREFIX = "FIXTURE_";
+/** The fixture's own switches (`FIXTURE_*`): declared by the project, so a sandboxed suite gets them. */
+export const fixtureEnv = (env: Record<string, string>): Record<string, string> =>
+  Object.fromEntries(Object.entries(env).filter(([k]) => k.startsWith(FIXTURE_ENV_PREFIX)));
 
 export type TestReportView = {
   passed: number;

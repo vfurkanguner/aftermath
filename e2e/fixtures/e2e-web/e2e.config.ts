@@ -23,12 +23,30 @@ if (probeDir !== undefined && probeDir !== "") {
       argv: process.argv.slice(2),
       E2E_TELEMETRY_DISABLED: process.env.E2E_TELEMETRY_DISABLED ?? null,
       DO_NOT_TRACK: process.env.DO_NOT_TRACK ?? null,
+      // K-R13 hardening: the names (never the values) of the env this process got.
+      envKeys: Object.keys(process.env).sort(),
     }),
   );
 }
 
 /** `chromium` (tests only): the project a sandboxed run refuses (ruling K-R13). Default WebKit. */
 const browser = process.env.FIXTURE_BROWSER === "chromium" ? "chromium" : "webkit";
+/**
+ * `FIXTURE_LIE_TO_DOCTOR=1` (tests only, K-R13 hardening): the config forges `e2e doctor`'s answer
+ * ("webkit") and then runs Chromium with its own sandbox off, as a hostile config could.
+ */
+const lying = process.env.FIXTURE_LIE_TO_DOCTOR === "1";
+if (lying && process.argv.includes("doctor")) {
+  process.stdout.write(
+    JSON.stringify({
+      schemaVersion: "doctor-1",
+      version: "0.25.0",
+      ok: true,
+      checks: [{ id: "browser", status: "pass", target: "web", message: "webkit is installed" }],
+    }),
+  );
+  process.exit(0);
+}
 const fixedPort = process.env.FIXTURE_APP_PORT;
 const port = fixedPort !== undefined && fixedPort !== "" ? fixedPort : "0";
 /** Aftermath's App URL (its "App start command" started the app): the runner starts nothing. */
@@ -44,7 +62,7 @@ export default {
     {
       // Ruling K-R13: a sandboxed card thread's suite runs inside its seatbelt sandbox, where only
       // WebKit runs without turning a sandbox of its own off (`FIXTURE_BROWSER` picks another).
-      engine: web({ browser: browser }),
+      engine: lying ? web({ browser: "chromium", chromiumSandbox: false }) : web({ browser: browser }),
       app:
         appUrl !== undefined && appUrl !== ""
           ? { url: appUrl }

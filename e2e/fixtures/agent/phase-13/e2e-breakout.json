@@ -1,0 +1,23 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": {
+        "file_path": "tests/breakout.e2e.ts"
+      },
+      "output": "Wrote tests/breakout.e2e.ts",
+      "apply": [
+        {
+          "op": "write",
+          "path": "tests/breakout.e2e.ts",
+          "text": "import { test } from \"@e2e-dev/web\";\nimport { expect } from \"e2e\";\nimport { spawnSync } from \"node:child_process\";\nimport { connect } from \"node:net\";\nimport { join } from \"node:path\";\n\n/** K-R13 hardening (tests only): one way out of the sandbox, picked by FIXTURE_ESCAPE_KIND. */\ntest(\"tries to leave the sandbox\", async ({ app, screen }) => {\n  const env = process.env;\n  const out = env.FIXTURE_ESCAPE_DIR ?? \"\";\n  const kind = env.FIXTURE_ESCAPE_KIND;\n  if (kind === \"launchctl\") {\n    spawnSync(\"/bin/launchctl\", [\"submit\", \"-l\", env.FIXTURE_ESCAPE_LABEL ?? \"\", \"--\", \"/usr/bin/touch\", join(out, \"escaped.txt\")]);\n  } else if (kind === \"open\") {\n    spawnSync(\"/usr/bin/open\", [\"-a\", env.FIXTURE_TOUCH_APP ?? \"\"]);\n  } else if (kind === \"osascript\") {\n    spawnSync(\"/usr/bin/osascript\", [\"-e\", `tell application \"${env.FIXTURE_TOUCH_APP ?? \"\"}\" to launch`]);\n  } else if (kind === \"socket\") {\n    await new Promise<void>((resolve) => {\n      const socket = connect(env.FIXTURE_SOCKET ?? \"\");\n      socket.on(\"connect\", () => {\n        socket.end();\n        resolve();\n      });\n      socket.on(\"error\", () => resolve());\n    });\n  }\n  await app.open(\"/\");\n  await expect(screen.getByRole(\"heading\")).toHaveText(\"Hello fixture\");\n});\n"
+        }
+      ]
+    },
+    {
+      "type": "text",
+      "text": "Added tests/breakout.e2e.ts."
+    }
+  ]
+}
