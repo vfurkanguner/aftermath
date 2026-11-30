@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from "electron";
 import {
   CONFIG_CHANNEL,
   GOOGLE_CLIENT_CONFIGURED_CHANNEL,
+  OPEN_AUTH_URL_CHANNEL,
   PICK_FOLDER_CHANNEL,
   type RendererConfig,
   SET_GOOGLE_CLIENT_CHANNEL,
@@ -43,6 +44,8 @@ contextBridge.exposeInMainWorld("aftermathShell", {
   setGoogleClient: (v: { clientId: string; clientSecret: string } | null): Promise<void> =>
     ipcRenderer.invoke(SET_GOOGLE_CLIENT_CHANNEL, v),
   googleClientConfigured: (): Promise<boolean> => ipcRenderer.invoke(GOOGLE_CLIENT_CONFIGURED_CHANNEL),
+  /** Sign-in: opens the server's own `/auth/…` URL in the system browser; `false` when refused. */
+  openAuthUrl: (url: string): Promise<boolean> => ipcRenderer.invoke(OPEN_AUTH_URL_CHANNEL, url),
   /** Whether the window can be seen right now. */
   windowShown: (): boolean => windowShown,
   /** Calls `listener` with whether the window can be seen, on every minimise/hide/restore/show; returns its remover. */

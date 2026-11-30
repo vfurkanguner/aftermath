@@ -1,14 +1,15 @@
 // First import: in E2E hidden mode it installs the crash and dialog guards while it is evaluated,
 // before any module below (bundled dependencies included) runs, so an import-time throw is caught.
-import { installE2eGuards } from "./e2e-guards.js";
+import { captureAuthUrl, installE2eGuards } from "./e2e-guards.js";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { app, type BrowserWindow } from "electron";
+import { app, type BrowserWindow, shell } from "electron";
 import { superviseServer, type SupervisedServer } from "./server-process.js";
 import { installAppMenu } from "./menu.js";
 import { resolveProfile } from "./profile.js";
 import { announceWindowState, installNotifier } from "./notify.js";
-import { e2eHidden, openWindow, showError, STOPPED_TITLE, watchWindowState } from "./window.js";
+import { e2eHidden, isAppPage, openWindow, showError, STOPPED_TITLE, watchWindowState } from "./window.js";
+import { OPEN_AUTH_URL_CHANNEL } from "./ipc.js";
 import { initKeychain, installSecretsIpc, launchSecrets } from "./keychain.js";
 
 // E2E hidden mode: no native alert, dialog or OS hand-off may reach the screen, even on a failure
@@ -42,6 +43,43 @@ const getWindow = (): BrowserWindow | undefined => window;
 const notifier = installNotifier(getWindow, (m) => server?.post(m));
 /** Tells the CURRENT server child whether the window is focused / visible. */
 const sendWindowState = (): void => announceWindowState(getWindow, (m) => server?.post(m));
+
+/**
+ * Sign-in: whether `raw` is exactly a URL under the app's own server's ceremony prefix,
+ * `http://localhost:<port>/auth/…` (no other host spelling, port, scheme, credentials or path).
+ */
+const AUTH_URL_PREFIX = "/auth/";
+const isOwnAuthUrl = (raw: string, port: number): boolean => {
+  const prefix = `http://localhost:${port}${AUTH_URL_PREFIX}`;
+  if (!raw.startsWith(prefix)) return false;
+  try {
+    const url = new URL(raw);
+    return (
+      url.protocol === "http:" &&
+      url.hostname === "localhost" &&
+      url.port === String(port) &&
+      url.username === "" &&
+      url.password === "" &&
+      url.pathname.startsWith(AUTH_URL_PREFIX) &&
+      url.href.startsWith(prefix)
+    );
+  } catch {
+    return false;
+  }
+};
+
+/** Settings → Sign-in for `win`: open the server's own sign-in URL in the system browser. Never logs the URL. */
+const installAuthUrlIpc = (win: BrowserWindow): void => {
+  win.webContents.ipc.handle(OPEN_AUTH_URL_CHANNEL, async (event, raw: unknown): Promise<boolean> => {
+    const frame = event.senderFrame;
+    if (frame === null || frame.parent !== null || !isAppPage(frame.url)) return false;
+    const port = server?.endpoint.port;
+    if (typeof raw !== "string" || port === undefined || !isOwnAuthUrl(raw, port)) return false;
+    if (captureAuthUrl(raw)) return true;
+    await shell.openExternal(raw);
+    return true;
+  });
+};
 
 /** The server is gone for good: replace the shell with the "Server stopped" page. */
 const onServerStopped = (lastError: string): void => {
@@ -86,6 +124,7 @@ if (!app.requestSingleInstanceLock()) {
     void openWindow(server.endpoint).then((opened) => {
       window = opened;
       installSecretsIpc(opened, (m) => server?.post(m));
+      installAuthUrlIpc(opened);
       watchWindowState(opened, sendWindowState);
       sendWindowState();
     });
@@ -108,6 +147,7 @@ if (!app.requestSingleInstanceLock()) {
       );
       window = await openWindow(server.endpoint);
       installSecretsIpc(window, (m) => server?.post(m));
+      installAuthUrlIpc(window);
       watchWindowState(window, sendWindowState);
       sendWindowState();
       if (stoppedWith !== undefined) await showError(window, STOPPED_TITLE, stoppedWith);

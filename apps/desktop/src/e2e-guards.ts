@@ -74,3 +74,21 @@ export function installE2eGuards(): void {
  * module imports nothing of the app.
  */
 if (!app.isPackaged && process.env.AFTERMATH_E2E_HIDDEN === "1") installE2eGuards();
+
+/** `AFTERMATH_TEST_OPEN_EXTERNAL=capture`: sign-in URLs the main would open, for a test to follow. */
+export const AUTH_URLS_GLOBAL = "__aftermathAuthUrls";
+const OPEN_EXTERNAL_ENV = "AFTERMATH_TEST_OPEN_EXTERNAL";
+const CAPTURE = "capture";
+
+/**
+ * Unpackaged test runs with `AFTERMATH_TEST_OPEN_EXTERNAL=capture` only: records `url` on
+ * `globalThis.__aftermathAuthUrls` instead of handing it to the OS, and says so. Inert otherwise.
+ */
+export function captureAuthUrl(url: string): boolean {
+  if (app.isPackaged || process.env[OPEN_EXTERNAL_ENV] !== CAPTURE) return false;
+  const store = globalThis as Record<string, unknown>;
+  const urls = Array.isArray(store[AUTH_URLS_GLOBAL]) ? (store[AUTH_URLS_GLOBAL] as string[]) : [];
+  urls.push(url);
+  store[AUTH_URLS_GLOBAL] = urls;
+  return true;
+}

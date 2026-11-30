@@ -30,3 +30,9 @@ export const SET_GOOGLE_CLIENT_CHANNEL = "aftermath:set-google-client";
 
 /** Renderer → main: whether a Google OAuth client is saved (a boolean, never the client). */
 export const GOOGLE_CLIENT_CONFIGURED_CHANNEL = "aftermath:google-client-configured";
+
+/**
+ * Renderer → main (Settings → Sign-in): open a sign-in URL in the system browser. Only the app's
+ * own server's `http://localhost:<port>/auth/…` is accepted; resolves `false` for anything else.
+ */
+export const OPEN_AUTH_URL_CHANNEL = "aftermath:open-auth-url";
