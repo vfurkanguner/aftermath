@@ -757,10 +757,10 @@ test("drawer-open-real-html-report", async () => {
     expect(facts.origin).toBe("null");
     expect(facts.network).toBe("blocked");
     expect(facts.text).toBeGreaterThan(0);
-    // Our own network probe is the one refusal, and it is connect-src's.
+    // Our own network probe is refused, by connect-src alone (Chromium may log it more than once).
     const probeRefusals = async () => (await readConsole()).slice(pageLines.length).filter(isRefusal);
-    await expect.poll(async () => (await probeRefusals()).length, { timeout: UI_MS, ...POLL }).toBe(1);
-    expect((await probeRefusals())[0]).toContain("connect-src 'none'");
+    await expect.poll(async () => (await probeRefusals()).length, { timeout: UI_MS, ...POLL }).toBeGreaterThan(0);
+    expect((await probeRefusals()).filter((l) => !l.includes("connect-src"))).toEqual([]);
     await screenshot(report, "drawer-open-real-html-report", "report-page");
     evidence("drawer-open-real-html-report", {
       reporter: "@e2e-dev/html-reporter",
