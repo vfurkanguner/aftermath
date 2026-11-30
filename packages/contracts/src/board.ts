@@ -53,6 +53,21 @@ export const AGENT_RUN_DEPTH_DEFAULT = 3;
 /** Setting "Let agents manage cards" (`board.agentsManageCards`), default on. */
 export const BOARD_AGENTS_MANAGE_CARDS_KEY = "board.agentsManageCards";
 export const AGENTS_MANAGE_CARDS_DEFAULT = true;
+/** "Agent-started run depth"'s bounds. */
+export const AGENT_RUN_DEPTH_MIN = 1;
+export const AGENT_RUN_DEPTH_MAX = 10;
+/** The in-process MCP server of the agent card tools, and its tools (spec "Agent card tools"). */
+export const AGENT_BOARD_SERVER_NAME = "aftermath-board";
+export const BOARD_TOOL_NAMES = ["board_list_cards", "board_create_card", "board_move_card", "board_update_card"] as const;
+export type BoardToolName = (typeof BOARD_TOOL_NAMES)[number];
+/** Spec copy: an agent move that would start a run deeper than `board.agentRunDepth`. */
+export const ASK_OWNER_TO_CONTINUE_COPY = "Ask the owner to continue";
+export const LET_AGENTS_MANAGE_CARDS_COPY = "Let agents manage cards";
+export const AGENT_RUN_DEPTH_COPY = "Agent-started run depth";
+/** "Created by Claude": a card an agent made, with that agent's label. */
+export const createdByCopy = (agentLabel: string): string => `Created by ${agentLabel}`;
+/** A card's activity shows at most this many lines (newest kept). */
+export const CARD_ACTIVITY_SHOWN = 50;
 /** The test run timeout's bounds, in minutes. */
 export const TEST_TIMEOUT_MIN_MIN = 1;
 export const TEST_TIMEOUT_MIN_MAX = 240;
@@ -268,6 +283,13 @@ export const BoardCard = Schema.Struct({
    * `setup` run reads "Setting up e2e…", a test request "Testing…".
    */
   liveKind: Schema.NullOr(CardRunKind),
+  /** The label of the agent (e.g. "Claude") that created this card with the board tools; null for the owner's. */
+  createdBy: Schema.NullOr(Schema.String),
+  /**
+   * With `undoRunId`: the label of the agent whose board-tool move opened this window (the owner
+   * gets a toast with Undo for it, as for their own move); null when the owner started it.
+   */
+  undoByAgent: Schema.NullOr(Schema.String),
   updatedAt: Schema.String,
 });
 export type BoardCard = typeof BoardCard.Type;
@@ -319,6 +341,10 @@ export const CardWorktree = Schema.Struct({
 });
 export type CardWorktree = typeof CardWorktree.Type;
 
+/** One line of a card's activity, e.g. "Moved to Test (e2e) by Claude (card “Fix login”)". */
+export const CardActivity = Schema.Struct({ at: Schema.String, text: Schema.String });
+export type CardActivity = typeof CardActivity.Type;
+
 export const CardDetail = Schema.Struct({
   card: BoardCard,
   description: Schema.String,
@@ -330,6 +356,8 @@ export const CardDetail = Schema.Struct({
   editedSinceLastRun: Schema.Boolean,
   /** The report of the card's newest test run that got one (pass or fail), else null. */
   testReport: Schema.NullOr(TestReport),
+  /** What agents did to the card with the board tools, oldest first (at most `CARD_ACTIVITY_SHOWN`). */
+  activity: Schema.Array(CardActivity),
 });
 export type CardDetail = typeof CardDetail.Type;
 
@@ -364,7 +392,13 @@ export const OrphanWorktree = Schema.Struct({
 });
 export type OrphanWorktree = typeof OrphanWorktree.Type;
 
-export const BoardSettings = Schema.Struct({ maxRunning: Schema.Int });
+export const BoardSettings = Schema.Struct({
+  maxRunning: Schema.Int,
+  /** "Let agents manage cards": off → no turn gets the `aftermath-board` server. */
+  agentsManageCards: Schema.Boolean,
+  /** "Agent-started run depth": an agent move that would start a deeper run is refused. */
+  agentRunDepth: Schema.Int,
+});
 export type BoardSettings = typeof BoardSettings.Type;
 
 export class CardNotFound extends Schema.TaggedError<CardNotFound>()("CardNotFound", {
@@ -400,6 +434,8 @@ export class CardInvalid extends Schema.TaggedError<CardInvalid>()("CardInvalid"
     "test-settings",
     /** `OpenTestReport`: the card's newest report has no HTML page Aftermath kept. */
     "test-report",
+    /** `SetBoardSettings`: an agent-started run depth out of range. */
+    "agent-run-depth",
   ]),
 }) {}
 
@@ -586,9 +622,17 @@ export const BoardRpcs = RpcGroup.make(
     error: Schema.Union([CardNotFound, CardBusy, DbError]),
   }),
   Rpc.make("GetBoardSettings", { payload: {}, success: BoardSettings, error: DbError }),
-  /** Out of `MAX_RUNNING_MIN..MAX_RUNNING_MAX` fails `CardInvalid("max-running")`. */
+  /**
+   * Writes the given fields. Out of `MAX_RUNNING_MIN..MAX_RUNNING_MAX` fails
+   * `CardInvalid("max-running")`; `agentRunDepth` out of `AGENT_RUN_DEPTH_MIN..AGENT_RUN_DEPTH_MAX`
+   * fails `CardInvalid("agent-run-depth")`.
+   */
   Rpc.make("SetBoardSettings", {
-    payload: { maxRunning: Schema.Int },
+    payload: {
+      maxRunning: Schema.optionalKey(Schema.Int),
+      agentsManageCards: Schema.optionalKey(Schema.Boolean),
+      agentRunDepth: Schema.optionalKey(Schema.Int),
+    },
     success: BoardSettings,
     error: Schema.Union([CardInvalid, DbError]),
   }),

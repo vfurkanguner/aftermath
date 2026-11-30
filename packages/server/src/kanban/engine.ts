@@ -2,6 +2,14 @@ import { randomUUID } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import { basename, join, sep } from "node:path";
 import {
+  AGENT_RUN_DEPTH_DEFAULT,
+  AGENT_RUN_DEPTH_MAX,
+  AGENT_RUN_DEPTH_MIN,
+  AGENTS_MANAGE_CARDS_DEFAULT,
+  ASK_OWNER_TO_CONTINUE_COPY,
+  BOARD_AGENT_RUN_DEPTH_KEY,
+  BOARD_AGENTS_MANAGE_CARDS_KEY,
+  BOARD_COLUMN_LABELS,
   BOARD_MAX_RUNNING_KEY,
   type BoardColumn,
   CardBusy,
@@ -22,6 +30,7 @@ import {
 import {
   Cause,
   Context,
+  Data,
   Deferred,
   Duration,
   Effect,
@@ -200,7 +209,24 @@ export interface LiveRun {
   readonly accountId: string;
   /** The card's attention the drop cleared; Undo puts it back. */
   readonly clearedAttention: { readonly attention: CardAttention; readonly lastError: string | null } | null;
+  /** 0 when the owner started it; an agent's board-tool move starts it at its caller's depth + 1. */
+  readonly depth: number;
+  /** The label of the agent whose board-tool move requested it (its toast names no one else); null: the owner. */
+  readonly byAgent: string | null;
 }
+
+/**
+ * An agent's board-tool move (`agent-tools.ts`): who calls (the turn; its run's depth is the
+ * parent depth), the column it saw the card in (the compare-and-set), and the agent's label.
+ */
+export interface AgentMove {
+  readonly callerTurnId: string;
+  readonly expectFrom: BoardColumn;
+  readonly label: string;
+}
+
+/** An agent move the engine refuses; `message` is the tool error the agent gets. */
+export class AgentMoveRefused extends Data.TaggedError("AgentMoveRefused")<{ readonly message: string }> {}
 
 export type MissingState = "missing" | "branch-missing";
 
@@ -252,7 +278,15 @@ export interface KanbanEngineShape {
     readonly toColumn: BoardColumn;
     readonly toIndex: number;
     readonly confirmInterrupt: boolean;
-  }) => Effect.Effect<StartInfo | null, CardNotFound | CardBusy | CardInvalid>;
+    /**
+     * Set for an agent's board-tool move: the same path as the owner's (undo window, max running,
+     * one test per project), plus: refused (`AgentMoveRefused`) when the card left `expectFrom`
+     * meanwhile, is already in `toColumn`, has another turn's run going, or the run it would start
+     * is deeper than `board.agentRunDepth`. Its caller's own run ends as done (never interrupted:
+     * its turn goes on to its end).
+     */
+    readonly agent?: AgentMove;
+  }) => Effect.Effect<StartInfo | null, CardNotFound | CardBusy | CardInvalid | AgentMoveRefused>;
   readonly undo: (cardId: string, runId: string) => Effect.Effect<void, CardNotFound | UndoExpired>;
   readonly resume: (cardId: string) => Effect.Effect<StartInfo, CardNotFound | CardBusy>;
   /**
@@ -269,6 +303,13 @@ export interface KanbanEngineShape {
    */
   readonly cancelWaitingTest: (cardId: string) => Effect.Effect<boolean>;
   readonly setMaxRunning: (n: number) => Effect.Effect<number, CardInvalid>;
+  /** "Let agents manage cards" and "Agent-started run depth" (board settings, across every project). */
+  readonly agentSettings: () => { readonly agentsManageCards: boolean; readonly agentRunDepth: number };
+  /** Out of `AGENT_RUN_DEPTH_MIN..AGENT_RUN_DEPTH_MAX` fails `CardInvalid("agent-run-depth")`. */
+  readonly setAgentSettings: (p: {
+    readonly agentsManageCards?: boolean;
+    readonly agentRunDepth?: number;
+  }) => Effect.Effect<void, CardInvalid>;
   /** Diagnostics: live undo fibers and runs by phase. */
   readonly stats: () => {
     readonly timers: number;
@@ -283,6 +324,14 @@ export class KanbanEngine extends Context.Service<KanbanEngine, KanbanEngineShap
 ) {}
 
 /** A stored limit, clamped; the default when unset or unreadable. */
+export const parseAgentRunDepth = (raw: Option.Option<string>): number => {
+  if (Option.isNone(raw)) return AGENT_RUN_DEPTH_DEFAULT;
+  const n = Number.parseInt(raw.value, 10);
+  return Number.isInteger(n) && n >= AGENT_RUN_DEPTH_MIN && n <= AGENT_RUN_DEPTH_MAX ? n : AGENT_RUN_DEPTH_DEFAULT;
+};
+const parseFlag = (raw: Option.Option<string>, fallback: boolean): boolean =>
+  Option.isNone(raw) ? fallback : raw.value === "true" ? true : raw.value === "false" ? false : fallback;
+
 export const parseMaxRunning = (raw: Option.Option<string>): number => {
   if (Option.isNone(raw)) return MAX_RUNNING_DEFAULT;
   const n = Number.parseInt(raw.value, 10);
@@ -356,9 +405,19 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const scope = yield* Effect.scope;
 
     let maxRunning = parseMaxRunning(yield* Settings.get(BOARD_MAX_RUNNING_KEY).pipe(withDb));
+    let agentRunDepth = parseAgentRunDepth(yield* Settings.get(BOARD_AGENT_RUN_DEPTH_KEY).pipe(withDb));
+    let agentsManageCards = parseFlag(
+      yield* Settings.get(BOARD_AGENTS_MANAGE_CARDS_KEY).pipe(withDb),
+      AGENTS_MANAGE_CARDS_DEFAULT,
+    );
 
     const runs = new Map<string, LiveRun>();
     const turnIndex = new Map<string, string>();
+    /**
+     * A card run's turn → its run's depth, kept until the turn ends (also after an agent move
+     * ended its run): every board-tool move of that turn starts at depth + 1.
+     */
+    const turnDepth = new Map<string, number>();
     /** Turns of runs stopped by a confirmed move-out: they hold a slot until the turn ends. */
     const stopping = new Map<string, string>();
     const unsaved = new Map<string, string>();
@@ -858,6 +917,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           run.turnId = turnId;
           run.phase = "running";
           turnIndex.set(turnId, run.id);
+          turnDepth.set(turnId, run.depth);
           yield* Effect.all([
             CardRuns.setState(run.id, "running", "running", { turnId }).pipe(withDb),
             Cards.markSent(images, run.id).pipe(withDb),
@@ -1282,6 +1342,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         startsAtMs: number | null;
         /** Default: the card now (a board run re-writes it when it actually starts). */
         snapshot?: Snapshot;
+        /** An agent's board-tool move: the run's depth and the agent's label. Default: the owner's (0). */
+        agent?: { readonly depth: number; readonly label: string };
       },
     ) =>
       Effect.gen(function* () {
@@ -1303,6 +1365,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           contentRev: snapshot.contentRev,
           requestedAt,
           startsAt: opts.startsAtMs === null ? null : new Date(opts.startsAtMs).toISOString(),
+          depth: opts.agent?.depth ?? 0,
         }).pipe(withDb);
         if (card.attention !== null) yield* Cards.setAttention(card.id, null, null).pipe(withDb);
         unsaved.delete(card.id);
@@ -1320,6 +1383,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           turnId: null,
           accountId: card.accountId,
           clearedAttention: card.attention === null ? null : { attention: card.attention, lastError: card.lastError },
+          depth: opts.agent?.depth ?? 0,
+          byAgent: opts.agent?.label ?? null,
         };
         runs.set(run.id, run);
         return run;
@@ -1330,7 +1395,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * same undo window as a move into In progress. It reserves no agent slot; Undo puts the card
      * back where it was (`fromColumn`/`fromRank`). Called under the project lock.
      */
-    const requestTest = (card: CardRow, toIndex: number) =>
+    const requestTest = (card: CardRow, toIndex: number, agent?: { readonly depth: number; readonly label: string }) =>
       Effect.gen(function* () {
         yield* placeCard(card, "test", toIndex).pipe(withDb);
         const run = yield* insertLive(card, "test", "window", {
@@ -1338,6 +1403,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           fromColumn: card.column,
           fromRank: card.rank,
           startsAtMs: Date.now() + START_UNDO_MS,
+          ...(agent === undefined ? {} : { agent }),
         });
         yield* forkUndo(run);
         yield* logRun(run.id, "pending");
@@ -1366,7 +1432,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return true;
       });
 
-    const move: KanbanEngineShape["move"] = ({ cardId, toColumn, toIndex, confirmInterrupt }) =>
+    const move: KanbanEngineShape["move"] = ({ cardId, toColumn, toIndex, confirmInterrupt, agent }) =>
       Effect.gen(function* () {
         const first = yield* getCard(cardId);
         const outcome = yield* withProject(
@@ -1376,11 +1442,57 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             const live = liveRunOf(card.id);
             const from = card.column;
             const freed = live !== undefined;
+            // An agent's move (Review Focus 3, 4): checked before anything changes.
+            let agentStart: { readonly depth: number; readonly label: string } | undefined;
+            if (agent !== undefined) {
+              // The compare-and-set: the card must still be where the agent saw it. Of two agents
+              // racing for one card, the second finds it moved (both take this lock in turn).
+              if (from !== agent.expectFrom) {
+                return yield* Effect.fail(
+                  new AgentMoveRefused({
+                    message: `The card moved meanwhile: it is now in ${BOARD_COLUMN_LABELS[from]}. Nothing was changed.`,
+                  }),
+                );
+              }
+              if (toColumn === from) {
+                return yield* Effect.fail(
+                  new AgentMoveRefused({ message: `The card is already in ${BOARD_COLUMN_LABELS[from]}.` }),
+                );
+              }
+              // Another turn's run on the card (its own agent, or the owner's reply) is never cut by
+              // an agent: only the owner may stop a running agent.
+              if (live !== undefined && (live.phase === "running" || live.phase === "suite" || live.phase === "starting")) {
+                if (live.turnId === null || live.turnId !== agent.callerTurnId) {
+                  return yield* Effect.fail(
+                    new AgentMoveRefused({
+                      message: "The card's agent is running; it can be moved once its turn ends (or by the owner).",
+                    }),
+                  );
+                }
+              }
+              if (toColumn === "in_progress" || toColumn === "test") {
+                const depth = (turnDepth.get(agent.callerTurnId) ?? 0) + 1;
+                if (depth > agentRunDepth) {
+                  return yield* Effect.fail(new AgentMoveRefused({ message: ASK_OWNER_TO_CONTINUE_COPY }));
+                }
+                agentStart = { depth, label: agent.label };
+              }
+            }
             // Out of a column a run belongs to (In progress, or Test (e2e)): its live run ends. A
             // move on into the other run column then starts that column's own run below.
             if ((from === "in_progress" || from === "test") && toColumn !== from) {
               if (live !== undefined) {
-                if (live.phase === "suite") {
+                if (agent !== undefined && live.turnId !== null && live.turnId === agent.callerTurnId) {
+                  // The agent moves its own card from inside its run's turn: the run is done (a test
+                  // run's suite never runs), the turn is NOT interrupted (the tool call returns), and
+                  // its slot is held until that turn really ends.
+                  const ended = yield* CardRuns.setState(live.id, "running", live.kind === "test" ? "cancelled" : "completed", {
+                    endedAt: now(),
+                  }).pipe(withDb);
+                  stopping.set(live.turnId, live.projectId);
+                  yield* forget(live);
+                  if (ended) yield* logRun(live.id, live.kind === "test" ? "cancelled" : "completed");
+                } else if (live.phase === "suite") {
                   // The suite runs (Review Focus 1): stopped, forgotten (its outcome is never
                   // written), and its process tree killed in the background.
                   if (!confirmInterrupt) return yield* Effect.fail(new CardBusy({ reason: "running" }));
@@ -1421,7 +1533,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             }
             if (toColumn === "test" && from !== "test") {
               if (liveRunOf(card.id) !== undefined) return yield* Effect.fail(new CardInvalid({ reason: "column" }));
-              return { start: yield* requestTest(card, toIndex), freed };
+              return { start: yield* requestTest(card, toIndex, agentStart), freed };
             }
             if (toColumn === "in_progress" && from !== "in_progress") {
               if (liveRunOf(card.id) !== undefined) return yield* Effect.fail(new CardInvalid({ reason: "column" }));
@@ -1433,6 +1545,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 fromColumn: from,
                 fromRank: card.rank,
                 startsAtMs: Date.now() + START_UNDO_MS,
+                ...(agentStart === undefined ? {} : { agent: agentStart }),
               });
               yield* forkUndo(run);
               yield* logRun(run.id, "pending");
@@ -1628,6 +1741,22 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         );
         // A stopped suite lets the project's next test run go.
         yield* promote;
+      });
+
+    const setAgentSettings: KanbanEngineShape["setAgentSettings"] = (p) =>
+      Effect.gen(function* () {
+        const depth = p.agentRunDepth;
+        if (depth !== undefined && (!Number.isInteger(depth) || depth < AGENT_RUN_DEPTH_MIN || depth > AGENT_RUN_DEPTH_MAX)) {
+          return yield* Effect.fail(new CardInvalid({ reason: "agent-run-depth" }));
+        }
+        if (depth !== undefined) {
+          yield* Settings.set(BOARD_AGENT_RUN_DEPTH_KEY, String(depth)).pipe(withDb);
+          agentRunDepth = depth;
+        }
+        if (p.agentsManageCards !== undefined) {
+          yield* Settings.set(BOARD_AGENTS_MANAGE_CARDS_KEY, String(p.agentsManageCards)).pipe(withDb);
+          agentsManageCards = p.agentsManageCards;
+        }
       });
 
     const setMaxRunning: KanbanEngineShape["setMaxRunning"] = (n) =>
@@ -1828,6 +1957,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         yield* withProject(
           projectId,
           Effect.gen(function* () {
+            turnDepth.delete(activity.turnId);
             if (stopping.delete(activity.turnId)) return;
             const run = runs.get(turnIndex.get(activity.turnId) ?? "");
             if (run === undefined || run.turnId !== activity.turnId || run.phase !== "running") return;
@@ -1930,6 +2060,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       waitingTestOf,
       cancelWaitingTest,
       setMaxRunning,
+      agentSettings: () => ({ agentsManageCards, agentRunDepth }),
+      setAgentSettings,
       stats: () => {
         let pending = 0;
         let queued = 0;

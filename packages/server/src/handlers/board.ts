@@ -27,6 +27,8 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
         engine
           .move({ cardId, toColumn, toIndex, confirmInterrupt: confirmInterrupt === true })
           .pipe(
+            // Only an agent's move (board tools) is ever refused this way, never the owner's.
+            Effect.catchTag("AgentMoveRefused", (e) => Effect.die(e)),
             Effect.flatMap((start) => Effect.map(board.cardView(cardId), (card) => ({ card, start }))),
             dbBoundary("MoveCard"),
           ),
@@ -60,12 +62,16 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
       ListOrphanWorktrees: ({ projectId }) =>
         board.listOrphans(projectId).pipe(dbBoundary("ListOrphanWorktrees")),
       RemoveOrphanWorktree: (payload) => board.removeOrphan(payload).pipe(dbBoundary("RemoveOrphanWorktree")),
-      GetBoardSettings: () => Effect.sync(() => ({ maxRunning: engine.maxRunning() })),
-      SetBoardSettings: ({ maxRunning }) =>
-        engine.setMaxRunning(maxRunning).pipe(
-          Effect.map((n) => ({ maxRunning: n })),
-          dbBoundary("SetBoardSettings"),
-        ),
+      GetBoardSettings: () => Effect.sync(() => ({ maxRunning: engine.maxRunning(), ...engine.agentSettings() })),
+      SetBoardSettings: ({ maxRunning, agentsManageCards, agentRunDepth }) =>
+        Effect.gen(function* () {
+          if (maxRunning !== undefined) yield* engine.setMaxRunning(maxRunning);
+          yield* engine.setAgentSettings({
+            ...(agentsManageCards === undefined ? {} : { agentsManageCards }),
+            ...(agentRunDepth === undefined ? {} : { agentRunDepth }),
+          });
+          return { maxRunning: engine.maxRunning(), ...engine.agentSettings() };
+        }).pipe(dbBoundary("SetBoardSettings")),
       GetTestSettings: ({ projectId }) => board.testSettings(projectId).pipe(dbBoundary("GetTestSettings")),
       SetTestSettings: (payload) => board.setTestSettings(payload).pipe(dbBoundary("SetTestSettings")),
     };

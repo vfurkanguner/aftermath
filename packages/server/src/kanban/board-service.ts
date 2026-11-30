@@ -10,6 +10,7 @@ import {
   type BoardCard,
   type BoardColumn,
   type CardBadge,
+  CARD_ACTIVITY_SHOWN,
   CARD_DESCRIPTION_MAX_BYTES,
   CARD_IMAGES_MAX,
   CARD_RUNS_SHOWN,
@@ -39,6 +40,7 @@ import {
   WorktreeError,
   type WorktreeState,
 } from "@aftermath/contracts";
+import * as CardActivity from "../db/card-activity.js";
 import * as Settings from "../db/settings.js";
 import { defaultSuiteCommand, detectConfig, projectKey, readTestSettings, safeProjectFolder } from "./e2e-config.js";
 
@@ -97,7 +99,14 @@ export interface BoardServiceShape {
   readonly detail: (cardId: string) => Effect.Effect<CardDetail, CardNotFound>;
   readonly create: (p: {
     readonly projectId: string;
-    readonly column: "backlog" | "todo";
+    /**
+     * The owner's `CreateCard`: backlog or todo. An agent's `board_create_card` (with
+     * `createdBy`) may place it in any column but In progress and Test (e2e), which it reaches
+     * by a move afterwards (the engine's start path).
+     */
+    readonly column: BoardColumn;
+    /** Set for a card an agent makes with the board tools. */
+    readonly createdBy?: { readonly runId: string | null; readonly threadId: string; readonly agent: AgentId };
     readonly title: string;
     readonly description?: string;
     readonly agent?: AgentId;
@@ -204,6 +213,14 @@ export const boardServiceLayer = (
     const cardAccount = (agent: AgentId, accountId: string | undefined) =>
       resolveAccountFor(accounts, agent, accountId);
     const snapshotTiming = makeTimingRing();
+    /** An agent's display label ("Claude"); the id itself when the agent is not registered. */
+    const agentLabel = (agent: AgentId): string => {
+      try {
+        return registry.get(agent).info.label;
+      } catch {
+        return agent;
+      }
+    };
     const removeHoldMs = opts.removeHoldMs;
     let watchers = 0;
 
@@ -286,6 +303,8 @@ export const boardServiceLayer = (
         imageCount,
         testsPassed: card.column === "done" ? (testsPassed.get(card.id) ?? null) : null,
         liveKind: live?.kind ?? null,
+        createdBy: card.createdByAgent === null ? null : agentLabel(card.createdByAgent),
+        undoByAgent: inWindow ? live.byAgent : null,
         updatedAt: card.updatedAt,
       };
     };
@@ -495,6 +514,7 @@ export const boardServiceLayer = (
           lastError: card.lastError,
           editedSinceLastRun: Option.isSome(lastStarted) && lastStarted.value.contentRev !== card.contentRev,
           testReport: Option.getOrNull(yield* CardRuns.latestTestReport(cardId).pipe(withDb)),
+          activity: yield* CardActivity.list(cardId, CARD_ACTIVITY_SHOWN).pipe(withDb),
         };
         return result;
       });
@@ -527,6 +547,10 @@ export const boardServiceLayer = (
           }
           const accountId = yield* cardAccount(agent, p.accountId);
           const column: BoardColumn = p.column;
+          // Runs start from a move only (the engine), never from a create.
+          if (column === "in_progress" || column === "test") {
+            return yield* Effect.fail(new CardInvalid({ reason: "column" }));
+          }
           const ranks = yield* Cards.neighbours(p.projectId, column).pipe(withDb);
           const rank = rankAt(ranks, 0);
           const card = yield* Cards.insert({
@@ -540,6 +564,7 @@ export const boardServiceLayer = (
             model,
             permissionMode: p.permissionMode ?? DEFAULT_PERMISSION_MODE,
             accountId,
+            ...(p.createdBy === undefined ? {} : { createdBy: p.createdBy }),
           }).pipe(withDb, Effect.orDie);
           if (needsRebalance(rank)) yield* placeCard(card, column, 0).pipe(withDb);
           return card.id;
