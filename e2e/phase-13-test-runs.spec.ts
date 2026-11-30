@@ -23,6 +23,7 @@ import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { card, cardDetail, diag, dragCard, rpcCard, rpcMove, startToast } from "./helpers/board";
 import { rawRpc } from "./helpers/observe";
+import { serverPid } from "./helpers/project";
 import { echoedOptions, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import {
   alive,
@@ -67,6 +68,8 @@ const KILL_MS = 10_000;
 const POLL = { intervals: [250] };
 /** After the crash: long enough for anything that would die by itself (a closed pipe) to do so. */
 const CRASH_SETTLE_MS = 2_000;
+/** How long the suite command's short-lived children live (review N1). */
+const CHILD_LIFE_S = 4;
 
 type Detail = Awaited<ReturnType<typeof cardDetail>> & {
   testReport: TestReportView | null;
@@ -458,9 +461,12 @@ test("test-run-server-killed-mid-suite", async () => {
     .toBeGreaterThanOrEqual(3);
   // The whole app dies at once (the server with it): no JS runs anywhere.
   const mainPid = e.launched.app.process().pid!;
+  const crashed = e.launched;
   process.kill(mainPid, "SIGKILL");
-  tr.apps = tr.apps.filter((a) => a !== e.launched);
+  tr.apps = tr.apps.filter((a) => a !== crashed);
   await expect.poll(() => alive(mainPid), { timeout: KILL_MS, ...POLL }).toBe(false);
+  // Review N3: the crashed launch's own scratch dirs go too (its close is a no-op on a dead app).
+  await Promise.race([crashed.cleanup().catch(() => undefined), sleep(KILL_MS)]);
   await sleep(CRASH_SETTLE_MS);
   const survivors = [...running.e2e, ...running.server].filter(alive);
   const portHeld = await listening(port);
@@ -529,6 +535,7 @@ test("test-run-report-kept-safely", async () => {
   // I4b: `../..` and a symlink out of results are refused; the real screenshot is kept in the data dir.
   expect(byName("climbs out").screenshot).toBeUndefined();
   expect(byName("linked shot").screenshot).toBeUndefined();
+  expect(byName("not an image").screenshot, "a .png name with text bytes").toBeUndefined();
   const shot = byName("kept shot").screenshot!;
   expect(isInside(kept, shot)).toBe(true);
   expect(isInside(kept, report.reportPath!)).toBe(true);
@@ -545,6 +552,7 @@ test("test-run-report-kept-safely", async () => {
     omitted: report.failuresOmitted,
     traversalRefused: true,
     symlinkRefused: true,
+    nonImageRefused: true,
     keptInsideDataDir: true,
     worktreeCopyRemoved: true,
     deletedWithCard: true,
@@ -567,4 +575,68 @@ test("test-run-project-folder", async () => {
   await waitColumn(e.page, "echo monorepo", "done", TEST_RUN_MS);
   expect((await detailOf(e, c.id)).testReport).toMatchObject({ passed: 1, failed: 0 });
   evidence("test-run-project-folder", { folder: "apps/web", detectedBefore: null, detectedAfter: "e2e.config.ts", outcome: "done" });
+});
+
+/** The suite pid record's pids, or none before the first write. */
+const recordedPids = (e: P13Env): number[] => {
+  try {
+    return (JSON.parse(readFileSync(join(e.dataDir, SUITE_PIDS_FILE), "utf8")) as { procs: { pid: number }[] }).procs.map((p) => p.pid);
+  } catch {
+    return [];
+  }
+};
+
+test("test-run-record-prunes-ended-children", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  // Review N1: short-lived children of the suite (three `sleep`s) are recorded while they live
+  // and forgotten within a scan once they end, so the shutdown kill only ever hits live matches.
+  const e = await setupP13E2e(tr);
+  await setWindowSize(e, WINDOW_WIDE);
+  await setTestSettings(e, { e2eCommand: `sleep ${CHILD_LIFE_S} & sleep ${CHILD_LIFE_S} & sleep ${CHILD_LIFE_S} & wait; ./node_modules/.bin/e2e run` });
+  const c = await rpcCard(e.page, e.projectId, "e2e-hang prune");
+  await rpcMove(e.page, c.id, "test", 0);
+  // The shell and its three sleeps are on record.
+  await expect.poll(() => recordedPids(e).length, { timeout: TEST_RUN_MS, ...POLL }).toBeGreaterThanOrEqual(4);
+  const early = recordedPids(e);
+  // The sleeps end; e2e (a hang test) keeps the suite running.
+  await expect.poll(() => early.filter((pid) => !alive(pid)).length, { timeout: CHILD_LIFE_S * 1_000 + UI_MS, ...POLL }).toBeGreaterThanOrEqual(3);
+  const ended = early.filter((pid) => !alive(pid));
+  await expect
+    .poll(
+      () => {
+        const now = recordedPids(e);
+        return { stale: now.filter((pid) => ended.includes(pid) || !alive(pid)).length, live: now.length > 0 };
+      },
+      { timeout: UI_MS, ...POLL },
+    )
+    .toEqual({ stale: 0, live: true });
+  await rpcMove(e.page, c.id, "review", 0, true);
+  await expect.poll(() => recordedPids(e).length, { timeout: KILL_MS * 2, ...POLL }).toBe(0);
+  evidence("test-run-record-prunes-ended-children", { recordedEarly: early.length, endedChildren: ended.length, staleAfterScan: 0, emptyAfterMoveOut: true });
+});
+
+test("test-run-server-only-killed", async () => {
+  test.setTimeout(TEST_RUN_MS * 2);
+  // Review N5: the server alone is SIGKILLed (Electron lives): the desktop respawns it on the same
+  // data dir, and the respawned server's boot sweep ends the orphaned suite and app.
+  const port = await freePort();
+  const probeDir = makeProbeDir(tr);
+  const e = await setupP13E2e(tr, { FIXTURE_PROBE_DIR: probeDir });
+  await setWindowSize(e, WINDOW_WIDE);
+  await setTestSettings(e, { appStartCommand: appCommand(port), appUrl: `http://127.0.0.1:${port}` });
+  const c = await rpcCard(e.page, e.projectId, "e2e-hang server crash");
+  await rpcMove(e.page, c.id, "test", 0);
+  const running = await suiteRunning(port, probeDir);
+  await expect.poll(() => recordedPids(e).length, { timeout: UI_MS, ...POLL }).toBeGreaterThanOrEqual(3);
+  const before = await serverPid(e.page);
+  process.kill(before, "SIGKILL");
+  await expect.poll(() => alive(before), { timeout: KILL_MS, ...POLL }).toBe(false);
+  // The respawned server (another pid) sweeps: every recorded process dies, the port is free.
+  const pids = [...running.e2e, ...running.server];
+  await allGone(port, pids);
+  await expect(card(e.page, "e2e-hang server crash")).toHaveAttribute("data-badge", "interrupted", { timeout: TEST_RUN_MS });
+  const after = await serverPid(e.page);
+  expect(after).not.toBe(before);
+  await screenshot(e.page, "test-run-server-only-killed", "after-respawn");
+  evidence("test-run-server-only-killed", { respawned: true, alive: pids.filter(alive).length, portFree: !(await listening(port)) });
 });

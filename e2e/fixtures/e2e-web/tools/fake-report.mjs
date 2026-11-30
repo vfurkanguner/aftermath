@@ -4,7 +4,8 @@
 //   exists, at the worktree root);
 // - a real screenshot inside `results` (must be kept);
 // - a symlink inside `results` pointing outside (must be refused);
-// - 59 more failures with no screenshot (only `TEST_FAILURES_KEPT_MAX` are kept);
+// - a `.png` that is not an image (review N4: the bytes decide, not the name);
+// - 58 more failures with no screenshot (only `TEST_FAILURES_KEPT_MAX` are kept);
 // and a summary that under-counts its failures (`failed: 0`).
 // Usage: node tools/fake-report.mjs --output <dir>
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
@@ -20,6 +21,7 @@ const PNG = Buffer.from(
   "base64",
 );
 writeFileSync(join(results, "ok", "shot.png"), PNG);
+writeFileSync(join(results, "ok", "text.png"), "not an image\n");
 writeFileSync(resolve("outside.png"), PNG);
 symlinkSync(resolve("outside.png"), join(results, "link.png"));
 
@@ -34,7 +36,8 @@ const results_ = [
   failure("climbs out", "../../../../outside.png"),
   failure("kept shot", "ok/shot.png"),
   failure("linked shot", "link.png"),
-  ...Array.from({ length: 59 }, (_, i) => failure(`plain ${i + 1}`)),
+  failure("not an image", "ok/text.png"),
+  ...Array.from({ length: 58 }, (_, i) => failure(`plain ${i + 1}`)),
 ];
 writeFileSync(
   join(output, "report.json"),
