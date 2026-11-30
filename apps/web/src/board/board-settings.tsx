@@ -78,11 +78,18 @@ const TEST_COPY = {
   intro:
     "A card moved into Test (e2e) has its agent write tests, then Aftermath runs the project's e2e suite and decides.",
   e2eCommand: "E2E command",
+  e2eCommandHint: "Commands that daemonize (start a background service and exit) are not stopped after the run.",
+  projectFolder: "E2E project folder",
+  projectFolderHint: "Relative to the card's worktree, for a monorepo package. Empty: the worktree root.",
+  projectFolderPlaceholder: "apps/web",
   appStartCommand: "App start command",
   appStartHint: "Only when the e2e config does not start the app itself.",
   appUrl: "App URL",
+  appUrlPlaceholder: "http://127.0.0.1:3000",
+  appBoth: "Set both the App start command and the App URL, or neither.",
   timeout: "Test run timeout (min)",
   timeoutHint: "Across every project.",
+  timeoutRange: `The timeout must be ${TEST_TIMEOUT_MIN_MIN} to ${TEST_TIMEOUT_MIN_MAX} minutes.`,
   found: "Found",
   missing: "No e2e config found. Set up e2e for this project, or set an E2E command.",
   loadFailed: "Could not load the test settings.",
@@ -92,7 +99,7 @@ const TEST_COPY = {
 
 const FIELD_CLASS = "h-8 font-mono text-[12px] md:text-[12px]";
 
-type TestForm = { e2eCommand: string; appStartCommand: string; appUrl: string; timeoutMin: string };
+type TestForm = { e2eCommand: string; projectFolder: string; appStartCommand: string; appUrl: string; timeoutMin: string };
 
 /** "Tests": the project's test settings (E2E command, App start command, App URL, Test run timeout). */
 function TestSettingsButton({ projectId }: { projectId: string }) {
@@ -115,6 +122,7 @@ function TestSettingsButton({ projectId }: { projectId: string }) {
       setSettings(r.value);
       setForm({
         e2eCommand: r.value.e2eCommand,
+        projectFolder: r.value.projectFolder,
         appStartCommand: r.value.appStartCommand,
         appUrl: r.value.appUrl,
         timeoutMin: String(r.value.timeoutMin),
@@ -129,7 +137,11 @@ function TestSettingsButton({ projectId }: { projectId: string }) {
     if (form === null) return;
     const timeoutMin = Number.parseInt(form.timeoutMin, 10);
     if (!Number.isInteger(timeoutMin) || timeoutMin < TEST_TIMEOUT_MIN_MIN || timeoutMin > TEST_TIMEOUT_MIN_MAX) {
-      setError(`The timeout must be ${TEST_TIMEOUT_MIN_MIN} to ${TEST_TIMEOUT_MIN_MAX} minutes.`);
+      setError(TEST_COPY.timeoutRange);
+      return;
+    }
+    if ((form.appStartCommand.trim() === "") !== (form.appUrl.trim() === "")) {
+      setError(TEST_COPY.appBoth);
       return;
     }
     setBusy(true);
@@ -137,6 +149,7 @@ function TestSettingsButton({ projectId }: { projectId: string }) {
       c.SetTestSettings({
         projectId,
         e2eCommand: form.e2eCommand,
+        projectFolder: form.projectFolder,
         appStartCommand: form.appStartCommand,
         appUrl: form.appUrl,
         timeoutMin,
@@ -173,7 +186,7 @@ function TestSettingsButton({ projectId }: { projectId: string }) {
         type="button"
         data-testid="board-test-settings-open"
         onClick={() => setOpen(true)}
-        className="h-6 rounded px-1 text-[12px] text-text-muted hover:text-text"
+        className="h-6 rounded px-1 text-[12px] text-text-muted hover:text-text focus-visible:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
       >
         {TEST_COPY.open}
       </button>
@@ -189,9 +202,10 @@ function TestSettingsButton({ projectId }: { projectId: string }) {
             </p>
           )}
           <div className="flex flex-col gap-3">
-            {field("e2eCommand", TEST_COPY.e2eCommand, "test-settings-e2e-command", undefined, settings?.defaultCommand)}
+            {field("e2eCommand", TEST_COPY.e2eCommand, "test-settings-e2e-command", TEST_COPY.e2eCommandHint, settings?.defaultCommand)}
+            {field("projectFolder", TEST_COPY.projectFolder, "test-settings-project-folder", TEST_COPY.projectFolderHint, TEST_COPY.projectFolderPlaceholder)}
             {field("appStartCommand", TEST_COPY.appStartCommand, "test-settings-app-command", TEST_COPY.appStartHint)}
-            {field("appUrl", TEST_COPY.appUrl, "test-settings-app-url", undefined, "http://127.0.0.1:3000")}
+            {field("appUrl", TEST_COPY.appUrl, "test-settings-app-url", undefined, TEST_COPY.appUrlPlaceholder)}
             {field("timeoutMin", TEST_COPY.timeout, "test-settings-timeout", TEST_COPY.timeoutHint)}
           </div>
           {error === null ? null : (
