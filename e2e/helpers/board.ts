@@ -31,6 +31,8 @@ const REAIM_TRIES = 6;
 const DRAG_CLICK_GUARD_MS = 300;
 const KEY_GAP_MS = 150;
 const BELOW_LAST_PX = 24;
+/** `slotPoint` aims this far down the card now at the slot. */
+const SLOT_AIM_FRACTION = 0.25;
 const EMPTY_BODY_PX = 30;
 
 // ---------------------------------------------------------------- scratch git
@@ -433,11 +435,34 @@ async function slotPoint(page: Page, title: string, toColumn: string, toIndex: n
   if (toIndex < n) {
     const b = await boxOf(others.nth(toIndex));
     if (b === null) return null;
-    return { x, y: b.y + b.height * 0.25 };
+    return { x, y: b.y + b.height * SLOT_AIM_FRACTION };
   }
   const last = await boxOf(others.nth(n - 1));
   if (last === null) return null;
   return { x, y: Math.min(last.y + last.height + BELOW_LAST_PX, body.y + body.height - 4) };
+}
+
+/**
+ * Scrolls `toColumn`'s body (vertically only) so the card now at `toIndex` (the dragged card left
+ * out) starts at the body's top when the point `slotPoint` aims at is out of the body's view, as
+ * an owner scrolls a column before dropping into a slot of it. An earlier drag can leave the
+ * column scrolled past its first cards (a handle's `scrollIntoViewIfNeeded`): `slotPoint` would
+ * then aim above the body, over the column's header, where no owner can drop, and whether the
+ * drop lands is luck.
+ */
+async function revealSlot(page: Page, title: string, toColumn: string, toIndex: number): Promise<void> {
+  const others = column(page, toColumn)
+    .locator('[data-testid="board-card"]')
+    .filter({ hasNot: page.locator('[data-testid="card-title"]').getByText(title, { exact: true }) });
+  if (toIndex >= (await others.count())) return;
+  await others.nth(toIndex).evaluate((card, fraction) => {
+    const body = card.closest('[data-testid="board-column-body"]');
+    if (body === null) return;
+    const c = card.getBoundingClientRect();
+    const b = body.getBoundingClientRect();
+    const aim = c.top + c.height * fraction;
+    if (aim < b.top || aim > b.bottom) body.scrollTop += c.top - b.top;
+  }, SLOT_AIM_FRACTION);
 }
 
 /**
@@ -456,6 +481,7 @@ export async function dragCard(
   await expect(page.getByTestId("board-card-overlay")).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
   await expect(page.locator('[data-testid="board-card"][data-drag-source="true"]')).toHaveCount(0, { timeout: UI_TIMEOUT_MS });
   const handle = handleOf(page, title);
+  await revealSlot(page, title, toColumn, toIndex);
   await handle.scrollIntoViewIfNeeded();
   const hb = await handle.boundingBox();
   if (hb === null) throw new Error(`dragCard: ${title} has no box`);
