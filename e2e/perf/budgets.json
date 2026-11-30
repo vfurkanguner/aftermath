@@ -381,6 +381,104 @@
     "hard": true,
     "note": "Server PTYs after every column tab is closed, minus the baseline. Copies phase-5 terminal-open-close-50.terminalsAfter."
   },
+  "perf-kanban-board.openMedianMs": {
+    "max": 400,
+    "unit": "ms",
+    "hard": true,
+    "note": "Phase 13 Task 5: the six-column board seeded with BOARD_CARDS_MAX (1 000) cards and 20 activity lines each. Cmd+B keydown until board-panel[data-state=ready] with every card painted, median of 5. Copies phase-6 perf-board-open-200.openMedianMs (BOARD_OPEN_MAX_MS)."
+  },
+  "perf-kanban-board.openLongTaskMaxMs": {
+    "max": 100,
+    "unit": "ms",
+    "hard": false,
+    "note": "Phase 13 Task 5: the six-column board seeded with BOARD_CARDS_MAX (1 000) cards and 20 activity lines each. The longest renderer long task during the 5 opens. Copies phase-6 perf-board-open-200.openLongTaskMaxMs (BOARD_OPEN_LONG_TASK_MAX_MS)."
+  },
+  "perf-kanban-board.pointerFrameP95Ms": {
+    "relativeTo": "perf-kanban-board.idleFrameP50Ms",
+    "factor": 1.25,
+    "unit": "ms",
+    "hard": true,
+    "note": "Phase 13 Task 5: the six-column board seeded with BOARD_CARDS_MAX (1 000) cards and 20 activity lines each. rAF interval p95 during the pointer drag (phase 6's path, Test (e2e) crossed but never dropped on), median of 3 rounds. Copies phase-6 perf-board-drag-200.pointerFrameP95Ms (1.25 x the idle p50 of the same test)."
+  },
+  "perf-kanban-board.keyboardFrameP95Ms": {
+    "relativeTo": "perf-kanban-board.idleFrameP50Ms",
+    "factor": 1.25,
+    "unit": "ms",
+    "hard": true,
+    "note": "Phase 13 Task 5: the six-column board seeded with BOARD_CARDS_MAX (1 000) cards and 20 activity lines each. The keyboard drag (10 arrow moves at 100 ms). Copies phase-6 perf-board-drag-200.keyboardFrameP95Ms."
+  },
+  "perf-kanban-board.longTasks50": {
+    "max": 0,
+    "unit": "count",
+    "hard": true,
+    "note": "Phase 13 Task 5: the six-column board seeded with BOARD_CARDS_MAX (1 000) cards and 20 activity lines each. Tasks over 50 ms during either drag, max over rounds. Copies phase-6 perf-board-drag-200.longTasks50."
+  },
+  "perf-kanban-board.droppedFramePct": {
+    "max": 5,
+    "unit": "%",
+    "hard": false,
+    "note": "Phase 13 Task 5: the six-column board seeded with BOARD_CARDS_MAX (1 000) cards and 20 activity lines each. Median of rounds, worse of pointer and keyboard. Copies phase-6 perf-board-drag-200.droppedFramePct."
+  },
+  "perf-kanban-board.foreignRenders": {
+    "max": 0,
+    "unit": "count",
+    "hard": true,
+    "note": "Phase 13 Task 5: the six-column board seeded with BOARD_CARDS_MAX (1 000) cards and 20 activity lines each. BoardCard renders outside the source and target columns during one drag-and-drop. Copies phase-6 perf-board-drag-200.foreignRenders."
+  },
+  "perf-kanban-test-runs.fdsGrowth": {
+    "max": 0,
+    "unit": "count",
+    "hard": true,
+    "note": "Phase 13 Task 5: 10 sequential test runs on the fixture (alternating pass and fail, after one warm-up run of each); after them, everything settled, minus the warm-up baseline (same board state). The server's open file descriptors (lsof -p). Back to baseline, as perf-side.serverTerminalsAfterCloseGrowth."
+  },
+  "perf-kanban-test-runs.childrenGrowth": {
+    "max": 0,
+    "unit": "count",
+    "hard": true,
+    "note": "Phase 13 Task 5: 10 sequential test runs on the fixture (alternating pass and fail, after one warm-up run of each); after them, everything settled, minus the warm-up baseline (same board state). Live descendants of the server process (the suite's group, its dev server, its browser). Back to baseline, as perf-side.serverTerminalsAfterCloseGrowth."
+  },
+  "perf-kanban-test-runs.suitePidsAfter": {
+    "max": 0,
+    "unit": "count",
+    "hard": true,
+    "note": "Phase 13 Task 5: 10 sequential test runs on the fixture (alternating pass and fail, after one warm-up run of each); after them, everything settled, minus the warm-up baseline (same board state). Rows left in <dataDir>/suite-pids. Copies phase-6 board-open-close-50.serverTimersAfter (0 after)."
+  },
+  "perf-kanban-test-runs.reportDirsExtra": {
+    "max": 0,
+    "unit": "count",
+    "hard": true,
+    "note": "Phase 13 Task 5: 10 sequential test runs on the fixture (alternating pass and fail, after one warm-up run of each); after them, everything settled, minus the warm-up baseline (same board state). <dataDir>/test-reports folders beyond one per finished test run (the test also requires the two sets equal)."
+  },
+  "perf-kanban-test-runs.reportDirsAfterDelete": {
+    "max": 0,
+    "unit": "count",
+    "hard": true,
+    "note": "Phase 13 Task 5: 10 sequential test runs on the fixture (alternating pass and fail, after one warm-up run of each); after them, everything settled, minus the warm-up baseline (same board state). Kept report folders once both cards are deleted (deleteKeptReports)."
+  },
+  "perf-kanban-test-runs.listenersGrowth": {
+    "max": 10,
+    "unit": "count",
+    "hard": true,
+    "note": "Phase 13 Task 5: 10 sequential test runs on the fixture (alternating pass and fail, after one warm-up run of each); after them, everything settled, minus the warm-up baseline (same board state). Renderer JS event listeners after forced GCs. Copies phase-6 board-open-close-50.listenersGrowth (LEAK_LISTENERS_SLACK)."
+  },
+  "perf-kanban-test-runs.nodesGrowth": {
+    "max": 500,
+    "unit": "count",
+    "hard": true,
+    "note": "Phase 13 Task 5: 10 sequential test runs on the fixture (alternating pass and fail, after one warm-up run of each); after them, everything settled, minus the warm-up baseline (same board state). Renderer DOM nodes after forced GCs. Copies phase-6 board-open-close-50.nodesGrowth (LEAK_NODES_SLACK)."
+  },
+  "perf-kanban-test-runs.heapGrowthBytes": {
+    "max": 4194304,
+    "unit": "bytes",
+    "hard": true,
+    "note": "Phase 13 Task 5: 10 sequential test runs on the fixture (alternating pass and fail, after one warm-up run of each); after them, everything settled, minus the warm-up baseline (same board state). Renderer JS heap after forced GCs. Copies phase-6 board-open-close-50.heapGrowthBytes (LEAK_HEAP_SLACK_BYTES)."
+  },
+  "perf-kanban-test-runs.serverHeapGrowthBytes": {
+    "max": 8388608,
+    "unit": "bytes",
+    "hard": true,
+    "note": "Phase 13 Task 5: 10 sequential test runs on the fixture (alternating pass and fail, after one warm-up run of each); after them, everything settled, minus the warm-up baseline (same board state). Server heap after a forced GC. Copies phase-6 board-open-close-50.serverHeapGrowthBytes (SERVER_HEAP_SLACK_BYTES)."
+  },
   "phase-5": {
     "$comment": "Phase 5 budgets (plan 2026-11-27-phase-5-terminal-diff, Global Constraints: the owner's own numbers, so every entry is hard). Keyed <test>.<metric>; e2e/helpers/perf.ts holds the same numbers as constants and recordPerf fails when the two disagree. Measured values land in e2e/artifacts/phase-5/perf.json.",
     "terminal-flood-and-replay.serverLoopDelayMaxMs": {
