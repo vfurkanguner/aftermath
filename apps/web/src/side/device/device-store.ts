@@ -285,6 +285,8 @@ const hookLifecycle = (): void => {
     const current = states.get(tab.id);
     states.delete(tab.id);
     if (current?.phase === "live") shownAttempts.delete(current.attempt);
+    // A session deferred while this tab was opening the same device may be free to close now.
+    recheckDeferred();
     if (current === undefined) return;
     if (current.phase === "live") releaseIfOrphan(current.opened.deviceSessionId, current.device);
     else if (current.phase === "opening") {
