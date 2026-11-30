@@ -147,6 +147,8 @@ export interface Guard {
   readonly exited: Promise<void>;
   /** Closes the guard's stdin: it does its job (stop the emulator, shut the simulator down) and exits. */
   readonly release: () => void;
+  /** Cancels the guard without its job: SIGKILL to its whole group (the `sh` and its `cat`). */
+  readonly cancel: () => void;
 }
 
 const makeGuard = (script: string, command: ReadonlyArray<string>, env: NodeJS.ProcessEnv): Guard => {
@@ -169,6 +171,15 @@ const makeGuard = (script: string, command: ReadonlyArray<string>, env: NodeJS.P
     exited,
     release: () => {
       if (child.stdin !== null && !child.stdin.destroyed) child.stdin.end();
+    },
+    cancel: () => {
+      if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+      try {
+        // The guard leads its group (`detached`): `-pid` is exactly its group.
+        process.kill(-child.pid, "SIGKILL");
+      } catch {
+        // Gone already.
+      }
     },
   };
 };

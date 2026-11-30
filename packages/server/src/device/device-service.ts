@@ -22,10 +22,11 @@ import {
 import { Context, Effect, Layer, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import * as Threads from "../db/threads.js";
-import { bootAndroid, emulatorBinaryOf, type AndroidDeviceHandle, type AndroidStream } from "./android-session.js";
+import type { SuiteProc } from "../kanban/suite-pids.js";
+import { BootCancelled, bootAndroid, emulatorBinaryOf, type AndroidDeviceHandle, type AndroidStream } from "./android-session.js";
 import { devicePaths, iosState, listAvds, listIos, run, runningEmulators, simctlArgs, type DevicePaths } from "./discovery.js";
 import { guardShutdown, identify, openDevicePids, type DevicePidRecord, type EmulatorGuard, type Guard, within } from "./guard.js";
-import { helperPath, probeHelper, spawnHelper, type AvcConfig, type IosHelper } from "./ios-session.js";
+import { helperPath, probeHelper, spawnHelper, type AvcConfig, type IosHelper, type ProbeResult } from "./ios-session.js";
 
 /*
  * The device service (plan 2026-11-30-device-panel, Task 2): discovery, lifecycle, per-chat
@@ -38,11 +39,16 @@ import { helperPath, probeHelper, spawnHelper, type AvcConfig, type IosHelper } 
  * - The stream (`DEVICE_PATH?cap=…`): 256 random bits per capability, stored hashed, valid while its
  *   session lives and its chat owns it; one socket per session (a newer one replaces the older).
  *   With no socket the device's stream is paused (the helper unregisters its callbacks; the
- *   emulator's screenshot stream is cancelled).
+ *   emulator's screenshot stream is cancelled). A socket that does not read is not queued for: past
+ *   `STREAM_BACKLOG_BYTES` unsent (the socket's own buffer included) frames are skipped (H.264 until
+ *   the next keyframe), and the client is told how many with a `dropped` message.
  * - Devices Aftermath started (a simulator it booted, an emulator it launched) are tracked and end
- *   with the server (`guard.ts`), or sooner when their process dies; a device that was running
- *   before is never booted, shut down or restarted by Aftermath. An emulator Aftermath did not
- *   start is `foreign-emulator`, never driven.
+ *   with the server (`guard.ts`), or sooner when their process dies. Aftermath boots a simulator
+ *   only from `shutdown` (waiting out a `shutting-down`), always under a guard; it waits for one
+ *   that is `booting` without adopting it; any other state is `busy`. A device that was running
+ *   before is never booted, shut down or restarted by Aftermath. An emulator Aftermath did not start
+ *   is `foreign-emulator`, never driven.
+ * - A boot can take minutes: `ListDevices` shows it (`booting`) and `CancelDeviceOpen` abandons it.
  * - `CloseDevice` ends the session's stream; a device Aftermath started stays up until the server
  *   stops, so reopening it is instant.
  */
@@ -51,6 +57,9 @@ const IOS_BOOT_MS = 240_000;
 /** A cold boot takes ≈ 25 s on an idle M4, and 163 s was measured under a load average of 50. */
 const ANDROID_BOOT_MS = 600_000;
 const HELLO_MS = 30_000;
+/** How long a simulator may take to finish shutting down before Aftermath boots it. */
+const SETTLE_MS = 60_000;
+const SETTLE_POLL_MS = 500;
 const CAP_BYTES = 32;
 const DRAFT_TITLE = "New chat";
 /** Unsent stream bytes past which a slow socket drops frames (H.264: until the next keyframe). */
@@ -58,20 +67,23 @@ const STREAM_BACKLOG_BYTES = 8 * 1024 * 1024;
 /** The Android stream's width when the socket names none (device pixels). */
 const DEFAULT_PANEL_WIDTH = 432;
 const LIVENESS_MS = 2_000;
-/** How long the server's stop waits for helpers and guards before it lets them finish alone. */
-const STOP_WAIT_MS = 1_500;
+/** How long the server's stop waits for helpers to end on their stdin EOF; the rest are SIGKILLed. */
+const STOP_WAIT_MS = 1_000;
+const IOS_BUTTONS = new Set(["home", "lock", "siri"]);
+const XCRUN = "/usr/bin/xcrun";
 
 const log = (line: string): void => console.error(`[server] ${line}`);
 const keyOf = (cap: string): string => createHash("sha256").update(cap).digest("hex");
 const deviceKey = (platform: DevicePlatform, id: string): string => `${platform}:${id}`;
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** What the stream endpoint hands the service for one socket. */
 export interface StreamSink {
   /** The panel's width in device pixels (an image stream), or null. */
   readonly width: number | null;
-  /** Queues one binary message; returns the bytes still unsent. */
-  readonly push: (message: Uint8Array) => number;
-  /** The bytes queued and not yet written. */
+  /** Queues one binary message. */
+  readonly push: (message: Uint8Array) => void;
+  /** The bytes queued and not yet sent to the peer (the socket's own buffer included). */
   readonly backlog: () => number;
   /** Sends `control` and closes with `code` (no-op once ended). */
   readonly end: (control: DeviceStreamControl | null, code: number) => void;
@@ -81,6 +93,10 @@ interface Subscriber {
   readonly sink: StreamSink;
   /** H.264: drop units until a keyframe (a new socket, or frames dropped for backpressure). */
   awaitKeyframe: boolean;
+  /** Frames skipped since the last one sent (reported before the next). */
+  dropped: number;
+  /** H.264: a keyframe was asked for after drops and has not come yet. */
+  keyframeAsked: boolean;
   androidStream: AndroidStream | null;
 }
 
@@ -103,9 +119,24 @@ interface Session {
 /** A device Aftermath started: ended with the server. */
 type Started =
   | { readonly kind: "ios"; readonly udid: string; readonly guard: Guard }
-  | { readonly kind: "android"; readonly avd: string; readonly guard: EmulatorGuard; readonly handle: AndroidDeviceHandle; readonly pid: number };
+  | {
+      readonly kind: "android";
+      readonly avd: string;
+      readonly guard: EmulatorGuard;
+      readonly handle: AndroidDeviceHandle;
+      /** The emulator's identity (pid, group, start time), or null when `ps` could not tell. */
+      readonly proc: SuiteProc | null;
+      readonly pid: number;
+    };
 
-const jsonMessage = (control: DeviceStreamControl): Uint8Array => {
+/** An open that is booting its device right now. */
+interface Booting {
+  readonly chatKey: string;
+  readonly abort: AbortController;
+}
+
+/** A `DEVICE_MSG_JSON` message. */
+export const jsonMessage = (control: DeviceStreamControl): Uint8Array => {
   const body = Buffer.from(JSON.stringify(control), "utf8");
   const out = Buffer.allocUnsafe(1 + body.length);
   out[0] = DEVICE_MSG_JSON;
@@ -113,14 +144,15 @@ const jsonMessage = (control: DeviceStreamControl): Uint8Array => {
   return out;
 };
 
+const IMAGE_HEADER_BYTES = 14;
 const imageMessage = (image: Buffer, width: number, height: number, timestampUs: number): Uint8Array => {
-  const out = Buffer.allocUnsafe(14 + image.length);
+  const out = Buffer.allocUnsafe(IMAGE_HEADER_BYTES + image.length);
   out[0] = DEVICE_MSG_IMAGE;
   out[1] = DEVICE_IMAGE_PNG;
   out.writeUInt16BE(width, 2);
   out.writeUInt16BE(height, 4);
   out.writeBigUInt64BE(BigInt(Math.max(0, Math.floor(timestampUs))), 6);
-  image.copy(out, 14);
+  image.copy(out, IMAGE_HEADER_BYTES);
   return out;
 };
 
@@ -135,6 +167,8 @@ export interface DeviceManagerOptions {
   readonly paths: DevicePaths;
   readonly record: DevicePidRecord;
   readonly titleOf: (chatKey: string) => Promise<string>;
+  /** E2E only: a stand-in helper binary (`AFTERMATH_TEST_DEVICE_HELPER`). */
+  readonly helperOverride?: string | undefined;
 }
 
 export class DeviceManager {
@@ -142,15 +176,19 @@ export class DeviceManager {
   private readonly byDevice = new Map<string, string>();
   private readonly caps = new Map<string, string>();
   private readonly started = new Map<string, Started>();
-  /** One open at a time per device (a boot may take a minute). */
+  /** One open at a time per device (a boot may take minutes). */
   private readonly opening = new Map<string, Promise<unknown>>();
-  private probe: Promise<{ ok: boolean }> | null = null;
+  private readonly booting = new Map<string, Booting>();
+  /** Every helper still running, sessions ended or not (the stop kills what outlives its EOF). */
+  private readonly helpers = new Set<IosHelper>();
+  /** A definitive probe answer, kept for the server's life; anything else is asked again. */
+  private probeAnswer: ProbeResult | null = null;
   private stopping = false;
   private readonly liveness: NodeJS.Timeout;
 
   constructor(private readonly opts: DeviceManagerOptions) {
     // An emulator Aftermath started that died on its own: its guard is released, its session ends.
-    this.liveness = setInterval(() => this.checkEmulators(), LIVENESS_MS);
+    this.liveness = setInterval(() => void this.checkEmulators(), LIVENESS_MS);
     this.liveness.unref();
   }
 
@@ -165,11 +203,12 @@ export class DeviceManager {
     ]);
     const android = avds.map((a) => {
       const instance = running.find((r) => r.avd === a.avd);
+      const booting = this.booting.has(deviceKey("android", a.avd));
       return {
         avd: a.avd,
         name: a.name,
         api: a.api,
-        state: instance === undefined ? ("stopped" as const) : ("running" as const),
+        state: booting ? ("booting" as const) : instance === undefined ? ("stopped" as const) : ("running" as const),
         ...(instance?.serialPort === undefined ? {} : { port: instance.serialPort }),
       };
     });
@@ -179,7 +218,7 @@ export class DeviceManager {
   // ------------------------------------------------------------ opening
 
   async open(platform: DevicePlatform, id: string, chatKey: string): Promise<DeviceOpened> {
-    if (this.stopping) throw new DeviceUnavailable({ reason: "not-found" });
+    if (this.stopping) throw new DeviceUnavailable({ reason: "server-stopping" });
     const key = deviceKey(platform, id);
     // Serialised per device: a second chat waits for a boot in progress, then sees its owner.
     const previous = this.opening.get(key) ?? Promise.resolve();
@@ -192,7 +231,14 @@ export class DeviceManager {
     }
   }
 
+  /** Abandons `chatKey`'s boot of this device, if one is running. */
+  cancelOpen(platform: DevicePlatform, id: string, chatKey: string): void {
+    const booting = this.booting.get(deviceKey(platform, id));
+    if (booting !== undefined && booting.chatKey === chatKey) booting.abort.abort();
+  }
+
   private async openNow(platform: DevicePlatform, id: string, chatKey: string): Promise<DeviceOpened> {
+    if (this.stopping) throw new DeviceUnavailable({ reason: "server-stopping" });
     const key = deviceKey(platform, id);
     const existingId = this.byDevice.get(key);
     const existing = existingId === undefined ? undefined : this.sessions.get(existingId);
@@ -200,21 +246,39 @@ export class DeviceManager {
       if (existing.chatKey === chatKey) return this.grant(existing);
       throw new DeviceInUse({ reason: "in-use", chatKey: existing.chatKey, title: await this.opts.titleOf(existing.chatKey), deviceSessionId: existing.id });
     }
-    const session = platform === "ios" ? await this.openIos(id, chatKey) : await this.openAndroid(id, chatKey);
+    const booting: Booting = { chatKey, abort: new AbortController() };
+    this.booting.set(key, booting);
+    let session: Session;
+    try {
+      session = platform === "ios" ? await this.openIos(id, chatKey, booting.abort.signal) : await this.openAndroid(id, chatKey, booting.abort.signal);
+    } finally {
+      if (this.booting.get(key) === booting) this.booting.delete(key);
+    }
+    if (this.stopping) {
+      session.helper?.kill();
+      throw new DeviceUnavailable({ reason: "server-stopping" });
+    }
     this.sessions.set(session.id, session);
     this.byDevice.set(key, session.id);
     return this.grant(session);
   }
 
-  private async openIos(udid: string, chatKey: string): Promise<Session> {
+  private async probe(binary: string): Promise<boolean> {
+    if (this.probeAnswer !== null) return this.probeAnswer.ok;
+    const answer = await probeHelper(binary);
+    if (answer.definitive) this.probeAnswer = answer;
+    else log(`device helper probe gave no answer (${answer.reason ?? "unknown"}); asked again next time`);
+    return answer.ok;
+  }
+
+  private async openIos(udid: string, chatKey: string, signal: AbortSignal): Promise<Session> {
     const { simSet } = this.opts.paths;
     const state = await iosState(simSet, udid);
     if (state === "missing") throw new DeviceUnavailable({ reason: "not-found" });
-    const binary = helperPath();
+    const binary = helperPath(this.opts.helperOverride);
     if (binary === null) throw new DeviceUnavailable({ reason: "helper-missing" });
-    this.probe ??= probeHelper(binary);
-    if (!(await this.probe).ok) throw new DeviceUnavailable({ reason: "unsupported-xcode" });
-    if (state !== "booted") await this.bootIos(udid, state);
+    if (!(await this.probe(binary))) throw new DeviceUnavailable({ reason: "unsupported-xcode" });
+    if (state !== "booted") await this.bootIos(udid, state, signal);
 
     const session: Session = {
       id: randomUUID(),
@@ -243,11 +307,13 @@ export class DeviceManager {
         session.subscriber?.sink.push(jsonMessage({ type: "screen", screen: session.screen, orientation }));
       },
       onExit: () => {
+        this.helpers.delete(helper);
         this.opts.record.remove(helper.pid);
         if (!session.ended) this.endSession(session, "device-gone");
         void this.forgetIfShutDown(udid);
       },
     });
+    this.helpers.add(helper);
     session.helper = helper;
     void this.recordProcess(helper.pid);
     const hello = await Promise.race([
@@ -267,25 +333,61 @@ export class DeviceManager {
     return session;
   }
 
-  /** Boots a shut-down simulator headless; its guard shuts it down when the server ends. */
-  private async bootIos(udid: string, state: string): Promise<void> {
+  /**
+   * Gets a simulator that is not booted to `booted`. Only a `shutdown` one is booted by
+   * Aftermath, always under its shutdown guard (made before `simctl boot`, so a server that dies
+   * mid-boot still shuts it down); a `shutting-down` one is waited out first. A `booting` one was
+   * booted by someone else: it is waited for, never adopted. Anything else is `busy`.
+   */
+  private async bootIos(udid: string, state: string, signal: AbortSignal): Promise<void> {
     const { simSet } = this.opts.paths;
-    if (state === "shutdown" && !this.started.has(deviceKey("ios", udid))) {
-      // The guard first: a server that dies mid-boot still shuts the device down.
-      const guard = guardShutdown(["/usr/bin/xcrun", ...simctlArgs(simSet, ["shutdown", udid])], process.env);
-      this.started.set(deviceKey("ios", udid), { kind: "ios", udid, guard });
-      if (guard.child.pid !== undefined) void this.recordProcess(guard.child.pid);
-      void guard.exited.then(() => {
-        if (guard.child.pid !== undefined) this.opts.record.remove(guard.child.pid);
-      });
-      const booted = await run("/usr/bin/xcrun", simctlArgs(simSet, ["boot", udid]), IOS_BOOT_MS);
+    let now = state;
+    const settleBy = Date.now() + SETTLE_MS;
+    while (now === "shutting-down") {
+      if (signal.aborted) throw new DeviceUnavailable({ reason: "cancelled" });
+      if (Date.now() > settleBy) throw new DeviceUnavailable({ reason: "busy" });
+      await sleep(SETTLE_POLL_MS);
+      now = await iosState(simSet, udid);
+    }
+    if (now === "booted") return;
+    if (now === "shutdown") {
+      const key = deviceKey("ios", udid);
+      let entry = this.started.get(key);
+      if (entry === undefined) {
+        const guard = guardShutdown([XCRUN, ...simctlArgs(simSet, ["shutdown", udid])], process.env);
+        entry = { kind: "ios", udid, guard };
+        this.started.set(key, entry);
+        if (guard.child.pid !== undefined) void this.recordProcess(guard.child.pid);
+        void guard.exited.then(() => {
+          if (guard.child.pid !== undefined) this.opts.record.remove(guard.child.pid);
+        });
+      }
+      const booted = await run(XCRUN, simctlArgs(simSet, ["boot", udid]), IOS_BOOT_MS, signal);
       if (!booted.ok && !/current state: Booted/i.test(booted.stderr)) {
+        if (signal.aborted) {
+          // Abandoned: the device goes back to shut down (the guard's job), the guard with it.
+          this.started.delete(key);
+          entry.guard.release();
+          throw new DeviceUnavailable({ reason: "cancelled" });
+        }
         await this.forgetIfShutDown(udid);
         throw new DeviceUnavailable({ reason: "boot-failed" });
       }
+    } else if (now !== "booting") {
+      throw new DeviceUnavailable({ reason: now === "missing" ? "not-found" : "busy" });
     }
-    const ready = await run("/usr/bin/xcrun", simctlArgs(simSet, ["bootstatus", udid, "-b"]), IOS_BOOT_MS);
-    if (!ready.ok) throw new DeviceUnavailable({ reason: "boot-failed" });
+    // Waits for the boot (ours or someone else's) to finish; never `-b`, which would boot it.
+    const ready = await run(XCRUN, simctlArgs(simSet, ["bootstatus", udid]), IOS_BOOT_MS, signal);
+    if (ready.ok) return;
+    if (signal.aborted) {
+      const entry = this.started.get(deviceKey("ios", udid));
+      if (entry !== undefined) {
+        this.started.delete(deviceKey("ios", udid));
+        entry.guard.release();
+      }
+      throw new DeviceUnavailable({ reason: "cancelled" });
+    }
+    throw new DeviceUnavailable({ reason: "boot-failed" });
   }
 
   /** A simulator Aftermath booted that is no longer booted (shut down elsewhere): its guard is cancelled. */
@@ -295,10 +397,10 @@ export class DeviceManager {
     const state = await iosState(this.opts.paths.simSet, udid);
     if (state === "booted" || state === "booting") return;
     this.started.delete(deviceKey("ios", udid));
-    entry.guard.child.kill("SIGKILL");
+    entry.guard.cancel();
   }
 
-  private async openAndroid(avdName: string, chatKey: string): Promise<Session> {
+  private async openAndroid(avdName: string, chatKey: string, signal: AbortSignal): Promise<Session> {
     const { paths } = this.opts;
     if (paths.sdk === null) throw new DeviceUnavailable({ reason: "sdk-missing" });
     const avd = (await listAvds(paths.avdHome)).find((a) => a.avd === avdName);
@@ -317,18 +419,23 @@ export class DeviceManager {
         bootMs: ANDROID_BOOT_MS,
         env: process.env,
         onProcess: (pid) => void this.recordProcess(pid),
+        // A boot in progress ends through its signal (the server's stop aborts it too), and a
+        // server that dies mid-boot closes the guard's stdin like any other.
+        signal,
       }).catch((error: unknown) => {
+        if (error instanceof BootCancelled) throw new DeviceUnavailable({ reason: "cancelled" });
         log(`android boot failed: ${error instanceof Error ? error.message : "unknown"}`);
         throw new DeviceUnavailable({ reason: "boot-failed" });
       });
-      started = { kind: "android", avd: avdName, guard: booted.guard, handle: booted.handle, pid: booted.handle.emulatorPid };
-      this.started.set(key, started);
-      const guardPid = booted.guard.child.pid;
       const emulatorPid = booted.handle.emulatorPid;
+      started = { kind: "android", avd: avdName, guard: booted.guard, handle: booted.handle, proc: await identify(emulatorPid), pid: emulatorPid };
+      this.started.set(key, started);
+      const entry = started;
+      const guardPid = booted.guard.child.pid;
       void booted.guard.exited.then(() => {
         if (guardPid !== undefined) this.opts.record.remove(guardPid);
         this.opts.record.remove(emulatorPid);
-        if (this.started.get(key) === started) this.started.delete(key);
+        if (this.started.get(key) === entry) this.started.delete(key);
         const id = this.byDevice.get(key);
         const session = id === undefined ? undefined : this.sessions.get(id);
         if (session !== undefined && !session.ended) this.endSession(session, "device-gone");
@@ -352,14 +459,13 @@ export class DeviceManager {
     };
   }
 
-  private checkEmulators(): void {
-    for (const entry of this.started.values()) {
-      if (entry.kind !== "android") continue;
-      try {
-        process.kill(entry.pid, 0);
-      } catch {
-        entry.guard.release();
-      }
+  /** An emulator Aftermath started that is no longer the recorded process: its guard is released. */
+  private async checkEmulators(): Promise<void> {
+    for (const entry of [...this.started.values()]) {
+      if (entry.kind !== "android" || entry.pid === 0) continue;
+      const now = await identify(entry.pid);
+      const same = now !== null && (entry.proc === null || (now.startedAt === entry.proc.startedAt && now.pgid === entry.proc.pgid));
+      if (!same) entry.guard.release();
     }
   }
 
@@ -401,7 +507,7 @@ export class DeviceManager {
     const session = this.sessions.get(sessionId);
     if (session === undefined || session.ended) throw new DeviceSessionNotFound({ deviceSessionId: sessionId });
     if (session.helper !== null) {
-      if (event.type === "button" && !["home", "lock", "siri"].includes(event.name)) return;
+      if (event.type === "button" && !IOS_BUTTONS.has(event.name)) return;
       session.helper.input(event);
     } else session.android?.input(event);
   }
@@ -433,7 +539,7 @@ export class DeviceManager {
     const session = id === null ? undefined : this.sessions.get(id);
     if (session === undefined) return null;
     this.detachCurrent(session, null, DEVICE_STREAM_REPLACED_CODE);
-    const sub: Subscriber = { sink, awaitKeyframe: true, androidStream: null };
+    const sub: Subscriber = { sink, awaitKeyframe: true, dropped: 0, keyframeAsked: true, androidStream: null };
     session.subscriber = sub;
     sink.push(jsonMessage({ type: "screen", screen: session.screen, orientation: session.orientation }));
     if (session.helper !== null) {
@@ -444,11 +550,21 @@ export class DeviceManager {
         sink.width ?? DEFAULT_PANEL_WIDTH,
         (image, width, height, ts) => {
           if (session.subscriber !== sub) return;
-          // A slow socket skips pictures; each one stands alone.
-          if (sub.sink.backlog() > STREAM_BACKLOG_BYTES) return;
+          // A socket that is not reading skips pictures; each one stands alone.
+          if (sub.sink.backlog() > STREAM_BACKLOG_BYTES) {
+            sub.dropped += 1;
+            return;
+          }
+          this.reportDropped(sub);
           sub.sink.push(imageMessage(image, width, height, ts));
         },
-        () => undefined,
+        () => {
+          // The frame source broke (the emulator's gRPC restarted, say): this socket ends and the
+          // capability stays, so the client can reconnect.
+          if (session.subscriber !== sub || session.ended) return;
+          log("android screenshot stream ended; closing the socket");
+          this.detachCurrent(session, { type: "ended", reason: "stream-failed" }, DEVICE_STREAM_ENDED_CODE);
+        },
       );
     }
     return () => {
@@ -460,6 +576,12 @@ export class DeviceManager {
         session.paused = true;
       }
     };
+  }
+
+  private reportDropped(sub: Subscriber): void {
+    if (sub.dropped === 0) return;
+    sub.sink.push(jsonMessage({ type: "dropped", count: sub.dropped }));
+    sub.dropped = 0;
   }
 
   /** Ends the current socket of a session, if any (`control` first when given). */
@@ -486,14 +608,26 @@ export class DeviceManager {
   private forwardUnit(session: Session, frame: Buffer, keyframe: boolean): void {
     const sub = session.subscriber;
     if (sub === null) return;
-    if (sub.awaitKeyframe && !keyframe) return;
-    sub.awaitKeyframe = false;
-    const backlog = sub.sink.push(avcMessage(frame));
-    if (backlog > STREAM_BACKLOG_BYTES) {
-      // Behind: drop until the next keyframe, and ask for one.
+    if (sub.sink.backlog() > STREAM_BACKLOG_BYTES) {
+      // Behind: drop until the next keyframe (asked for once the socket has caught up).
+      sub.dropped += 1;
+      if (!sub.awaitKeyframe) sub.keyframeAsked = false;
       sub.awaitKeyframe = true;
-      this.requestKeyframe(session);
+      return;
     }
+    if (sub.awaitKeyframe && !keyframe) {
+      if (sub.dropped > 0) sub.dropped += 1;
+      if (!sub.keyframeAsked) {
+        // Caught up after drops: ask once for the keyframe that resumes the picture.
+        sub.keyframeAsked = true;
+        this.requestKeyframe(session);
+      }
+      return;
+    }
+    sub.awaitKeyframe = false;
+    sub.keyframeAsked = false;
+    this.reportDropped(sub);
+    sub.sink.push(avcMessage(frame));
   }
 
   // ------------------------------------------------------------ the server's end
@@ -502,21 +636,29 @@ export class DeviceManager {
   async stop(): Promise<void> {
     this.stopping = true;
     clearInterval(this.liveness);
-    const helpers: Promise<void>[] = [];
-    for (const session of [...this.sessions.values()]) {
-      const helper = session.helper;
-      this.endSession(session, "server-stopping");
-      if (helper !== null) helpers.push(helper.exited);
-    }
-    const guards: Promise<void>[] = [];
+    for (const booting of this.booting.values()) booting.abort.abort();
+    for (const session of [...this.sessions.values()]) this.endSession(session, "server-stopping");
     for (const entry of this.started.values()) {
       if (entry.kind === "android") entry.handle.close();
+      // The guards finish on their own (a simulator's shutdown takes seconds), server or not.
       entry.guard.release();
-      guards.push(entry.guard.exited);
     }
     this.started.clear();
-    // Bounded: the guards finish on their own (a simulator's shutdown takes seconds).
-    await within(Promise.all([...helpers, ...guards]), STOP_WAIT_MS);
+    // Every helper got its stdin EOF above; one that has not exited by now is SIGKILLed before
+    // the stop returns (the server's exit would otherwise lose the kill).
+    const helpers = [...this.helpers];
+    for (const helper of helpers) if (!helper.hasExited()) void helper.close();
+    await within(Promise.all(helpers.map((h) => h.exited)), STOP_WAIT_MS);
+    let killed = 0;
+    for (const helper of helpers) {
+      if (helper.hasExited()) continue;
+      helper.kill();
+      killed += 1;
+    }
+    if (killed > 0) {
+      log(`device stop: SIGKILLed ${killed} helper(s) still running after their stdin closed`);
+      await within(Promise.all(helpers.map((h) => h.exited)), STOP_WAIT_MS);
+    }
     await this.opts.record.flush();
   }
 }
@@ -534,7 +676,11 @@ const titleLookup = (db: Context.Context<SqlClient.SqlClient>) => (chatKey: stri
     ),
   );
 
-export const deviceServiceLayer = (opts: { readonly dataDir: string; readonly testDeviceSet: string | undefined }) =>
+export const deviceServiceLayer = (opts: {
+  readonly dataDir: string;
+  readonly testDeviceSet: string | undefined;
+  readonly testDeviceHelper: string | undefined;
+}) =>
   Layer.effect(
     DeviceService,
     Effect.gen(function* () {
@@ -544,6 +690,7 @@ export const deviceServiceLayer = (opts: { readonly dataDir: string; readonly te
         paths: devicePaths(process.env, opts.testDeviceSet),
         record,
         titleOf: titleLookup(db),
+        helperOverride: opts.testDeviceHelper,
       });
       yield* Effect.addFinalizer(() => Effect.promise(() => manager.stop()));
       return manager;
@@ -559,6 +706,7 @@ export const deviceHandlersLayer = DeviceRpcs.toLayer(
     return {
       ListDevices: () => Effect.promise(() => devices.list()),
       OpenDevice: ({ platform, id, chatKey }) => Effect.tryPromise({ try: () => devices.open(platform, id, chatKey), catch: typed }),
+      CancelDeviceOpen: ({ platform, id, chatKey }) => Effect.sync(() => devices.cancelOpen(platform, id, chatKey)),
       TakeOverDevice: ({ deviceSessionId, chatKey }) =>
         Effect.tryPromise({
           try: () => devices.takeOver(deviceSessionId, chatKey),

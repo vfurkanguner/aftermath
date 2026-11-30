@@ -52,7 +52,6 @@ const BUTTON_KEYS: Record<string, string> = {
   power: "Power",
 };
 
-const log = (line: string): void => console.error(`[server] ${line}`);
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 type Callback<T> = (error: grpc.ServiceError | null, value?: T) => void;
@@ -112,10 +111,7 @@ export interface AndroidDeviceHandle {
   readonly emulatorPid: number;
   readonly stream: (width: number, onImage: (image: Buffer, width: number, height: number, timestampUs: number) => void, onEnd: () => void) => AndroidStream;
   readonly input: (event: DeviceInputEvent) => void;
-  /** Resolves when the emulator is gone (its gRPC stops answering and the process ended). */
-  readonly gone: Promise<void>;
-  /** Stops the emulator (the guard's end) and waits, bounded. */
-  readonly stop: () => Promise<void>;
+  /** Closes the gRPC channel (the emulator itself is the guard's to end). */
   readonly close: () => void;
 }
 
@@ -127,6 +123,15 @@ export interface AndroidBootOptions {
   readonly env: NodeJS.ProcessEnv;
   /** Called with each process the guard started, for the pid record. */
   readonly onProcess: (pid: number) => void;
+  /** Aborted by `CancelDeviceOpen` (or the server's stop): the boot fails `cancelled`. */
+  readonly signal: AbortSignal;
+}
+
+/** The boot was abandoned through its signal. */
+export class BootCancelled extends Error {
+  constructor() {
+    super("cancelled");
+  }
 }
 
 const hardware = (status: EmulatorStatus): Map<string, string> =>
@@ -152,7 +157,7 @@ export const bootAndroid = async (opts: AndroidBootOptions): Promise<{ handle: A
   const fail = async (why: string): Promise<never> => {
     guard.release();
     await within(guard.exited, 10_000);
-    throw new Error(why);
+    throw opts.signal.aborted ? new BootCancelled() : new Error(why);
   };
   const pid = await guard.emulatorPid;
   if (pid === null) return fail("the emulator did not start");
@@ -160,16 +165,23 @@ export const bootAndroid = async (opts: AndroidBootOptions): Promise<{ handle: A
   const deadline = Date.now() + DISCOVERY_MS;
   let found: RunningEmulator | undefined;
   while (found === undefined) {
+    if (opts.signal.aborted) return fail("cancelled");
     if (Date.now() > deadline) return fail("no discovery file");
     found = (await runningEmulators(opts.discoveryDir)).find((e) => e.pid === pid);
     if (found === undefined) await sleep(DISCOVERY_POLL_MS);
   }
   if (found.grpcPort !== grpcPort || found.grpcToken === undefined) return fail("the emulator's gRPC is not the one asked for");
-  const handle = await connect(found, opts.avd, opts.bootMs, guard).catch((error: unknown) => fail(error instanceof Error ? error.message : String(error)));
+  const handle = await connect(found, opts.avd, opts.bootMs, guard, opts.signal).catch((error: unknown) => fail(error instanceof Error ? error.message : String(error)));
   return { handle, guard };
 };
 
-const connect = async (emulator: RunningEmulator, avd: AvdInfo, bootMs: number, guard: EmulatorGuard): Promise<AndroidDeviceHandle> => {
+const connect = async (
+  emulator: RunningEmulator,
+  avd: AvdInfo,
+  bootMs: number,
+  guard: EmulatorGuard,
+  signal: AbortSignal,
+): Promise<AndroidDeviceHandle> => {
   const Ctor = controller();
   const client = new Ctor(`${LOOPBACK}:${emulator.grpcPort}`, grpc.credentials.createInsecure(), {
     "grpc.max_receive_message_length": MAX_MESSAGE_BYTES,
@@ -185,6 +197,10 @@ const connect = async (emulator: RunningEmulator, avd: AvdInfo, bootMs: number, 
   const deadline = Date.now() + bootMs;
   let status: EmulatorStatus | null = null;
   for (;;) {
+    if (signal.aborted) {
+      client.close();
+      throw new Error("cancelled");
+    }
     if (guard.child.exitCode !== null || guard.child.signalCode !== null) throw new Error("the emulator exited while booting");
     status = await unary<EmulatorStatus>("getStatus", {}).catch(() => null);
     if (status?.booted === true) break;
@@ -233,6 +249,7 @@ const connect = async (emulator: RunningEmulator, avd: AvdInfo, bootMs: number, 
   };
 
   const stream: AndroidDeviceHandle["stream"] = (panelWidth, onImage, onEnd) => {
+    // `onEnd` runs once when the screenshot stream ends or fails on its own (not after `cancel`).
     const w = Math.max(MIN_PANEL_WIDTH, Math.min(width, Math.round(panelWidth)));
     const h = Math.round((w * height) / width);
     const call = client.streamScreenshot({ format: "PNG", width: w, height: h }, md);
@@ -256,18 +273,11 @@ const connect = async (emulator: RunningEmulator, avd: AvdInfo, bootMs: number, 
     };
   };
 
-  const gone = guard.exited;
   return {
     screen,
     emulatorPid: emulator.pid,
     stream,
     input,
-    gone,
-    stop: async () => {
-      client.close();
-      guard.release();
-      if (!(await within(guard.exited, 15_000))) log("an emulator guard did not end in time");
-    },
     close: () => client.close(),
   };
 };

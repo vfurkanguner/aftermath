@@ -32,7 +32,10 @@ const log = (line: string): void => console.error(`[server] ${line}`);
  * The helper binary: next to the packaged app's resources (Task 5 ships it unpacked there), else
  * the workspace build (`apps/device-helper/.build/release`) relative to this bundle.
  */
-export const helperPath = (): string | null => {
+export const helperPath = (override?: string): string | null => {
+  // E2E only (`AFTERMATH_TEST_DEVICE_HELPER`, dev profile): a stand-in helper, e.g. one that
+  // ignores its stdin EOF, so the server's own kill path can be proven.
+  if (override !== undefined) return existsSync(override) ? override : null;
   const candidates: string[] = [];
   const resources = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
   if (typeof resources === "string" && resources !== "") candidates.push(join(resources, HELPER_NAME));
@@ -44,17 +47,29 @@ export const helperPath = (): string | null => {
 export interface ProbeResult {
   readonly ok: boolean;
   readonly reason?: string;
+  /**
+   * The helper answered with its JSON: the result holds for this server's life. A timeout, a
+   * crash or unreadable output is not an answer and is asked again next time.
+   */
+  readonly definitive: boolean;
 }
 
 /** `--probe`: whether this Xcode's private frameworks are the ones the helper knows. */
 export const probeHelper = (binary: string): Promise<ProbeResult> =>
   new Promise((resolve) => {
-    execFile(binary, ["--probe"], { timeout: PROBE_TIMEOUT_MS, encoding: "utf8" }, (_error, stdout) => {
+    execFile(binary, ["--probe"], { timeout: PROBE_TIMEOUT_MS, encoding: "utf8" }, (error, stdout) => {
+      // The probe exits 0 whatever it finds; a kill (the timeout) or another exit is no answer.
+      const answered = error === null;
       try {
         const json = JSON.parse(String(stdout).trim().split("\n").at(-1) ?? "") as { ok?: unknown; reason?: unknown };
-        resolve(json.ok === true ? { ok: true } : { ok: false, reason: typeof json.reason === "string" ? json.reason : "unsupported-xcode" });
+        if (typeof json.ok !== "boolean") throw new Error("no ok");
+        resolve(
+          json.ok
+            ? { ok: true, definitive: answered }
+            : { ok: false, reason: typeof json.reason === "string" ? json.reason : "unsupported-xcode", definitive: answered },
+        );
       } catch {
-        resolve({ ok: false, reason: "unsupported-xcode" });
+        resolve({ ok: false, reason: "unsupported-xcode", definitive: false });
       }
     });
   });
@@ -87,6 +102,9 @@ export interface IosHelper {
   readonly input: (event: DeviceInputEvent) => void;
   /** Closes stdin (the helper's end), waits for its exit, SIGKILLs it past `CLOSE_KILL_MS`. */
   readonly close: () => Promise<void>;
+  /** SIGKILL now, unless it has exited (the server's stop, when the EOF exit is late). */
+  readonly kill: () => void;
+  readonly hasExited: () => boolean;
   readonly exited: Promise<void>;
 }
 
@@ -187,8 +205,8 @@ export const spawnHelper = (
     pending = offset === pending.length ? Buffer.alloc(0) : Buffer.from(pending.subarray(offset));
   });
 
+  let done = false;
   const exited = new Promise<void>((resolveExit) => {
-    let done = false;
     const finish = (): void => {
       if (done) return;
       done = true;
@@ -222,6 +240,10 @@ export const spawnHelper = (
       await exited;
       clearTimeout(timer);
     },
+    kill: () => {
+      if (!done) child.kill("SIGKILL");
+    },
+    hasExited: () => done,
     exited,
   };
 };

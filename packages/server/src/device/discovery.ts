@@ -53,9 +53,14 @@ export const devicePaths = (env: NodeJS.ProcessEnv, testDeviceSet: string | unde
 export const simctlArgs = (set: string | undefined, args: ReadonlyArray<string>): string[] =>
   set === undefined ? ["simctl", ...args] : ["simctl", "--set", set, ...args];
 
-export const run = (file: string, args: ReadonlyArray<string>, timeout = SIMCTL_TIMEOUT_MS): Promise<{ ok: boolean; stdout: string; stderr: string }> =>
+export const run = (
+  file: string,
+  args: ReadonlyArray<string>,
+  timeout = SIMCTL_TIMEOUT_MS,
+  signal?: AbortSignal,
+): Promise<{ ok: boolean; stdout: string; stderr: string }> =>
   new Promise((resolve) => {
-    execFile(file, [...args], { timeout, maxBuffer: MAX_BUFFER, encoding: "utf8" }, (error, stdout, stderr) =>
+    execFile(file, [...args], { timeout, maxBuffer: MAX_BUFFER, encoding: "utf8", ...(signal === undefined ? {} : { signal }) }, (error, stdout, stderr) =>
       resolve({ ok: error === null, stdout: String(stdout), stderr: String(stderr) }),
     );
   });

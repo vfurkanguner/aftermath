@@ -1,8 +1,9 @@
-import { DEVICE_CAP_PARAM, DEVICE_PATH, DEVICE_WIDTH_PARAM, type DeviceStreamControl } from "@aftermath/contracts";
+import { DEVICE_CAP_PARAM, DEVICE_PATH, DEVICE_STREAM_ENDED_CODE, DEVICE_WIDTH_PARAM } from "@aftermath/contracts";
+import { NodeHttpServerRequest } from "@effect/platform-node";
 import { type Cause, Effect, Queue } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { Socket } from "effect/socket";
-import { DeviceService, type DeviceManager } from "./device-service.js";
+import { DeviceService, jsonMessage, type DeviceManager } from "./device-service.js";
 
 /*
  * `GET DEVICE_PATH?cap=…` (WebSocket): a device session's live stream. Token-free like `/files`:
@@ -10,22 +11,27 @@ import { DeviceService, type DeviceManager } from "./device-service.js";
  * revoked when the session ends or moves). A missing, unknown or revoked capability, or a request
  * that is not a WebSocket upgrade, gets a bare 404 before any upgrade.
  *
- * Messages are queued per socket and written in order by one fiber; the device service drops
- * frames when the queue's unsent bytes grow (a slow or hidden renderer never builds a backlog).
+ * Messages are queued per socket and written in order by one fiber. A socket write does not wait
+ * for the peer (`ws.send` buffers), so the backlog the device service judges is the queue plus
+ * the connection's own unsent bytes (`writableLength` of the upgraded TCP socket, which is what
+ * `ws` writes to): a renderer that stops reading makes it grow, and frames are then skipped.
  * The client sends nothing; whatever it sends is read and discarded until it closes.
  */
 
 const HTTP_NOT_FOUND = 404;
 const HEADERS = { "cache-control": "no-store", "x-content-type-options": "nosniff" } as const;
+const REPLACED_REASON = "replaced";
 
 type Item = Uint8Array | Socket.CloseEvent;
 
-const jsonBytes = (control: DeviceStreamControl): Uint8Array => {
-  const body = Buffer.from(JSON.stringify(control), "utf8");
-  const out = Buffer.allocUnsafe(1 + body.length);
-  out[0] = 1;
-  body.copy(out, 1);
-  return out;
+/** The upgraded connection's unsent bytes, or 0 when the request is not a Node one. */
+const unsentOf = (request: HttpServerRequest.HttpServerRequest): (() => number) => {
+  try {
+    const incoming = NodeHttpServerRequest.toIncomingMessage(request) as { socket?: { writableLength?: number } | null };
+    return () => incoming.socket?.writableLength ?? 0;
+  } catch {
+    return () => 0;
+  }
 };
 
 const handler = (devices: DeviceManager) => (request: HttpServerRequest.HttpServerRequest) =>
@@ -37,6 +43,7 @@ const handler = (devices: DeviceManager) => (request: HttpServerRequest.HttpServ
       return HttpServerResponse.empty({ status: HTTP_NOT_FOUND, headers: HEADERS });
     }
     const width = Number(url.searchParams.get(DEVICE_WIDTH_PARAM));
+    const unsent = unsentOf(request);
     const socket = yield* Effect.orDie(request.upgrade);
     const writer = yield* socket.writer;
     const queue = yield* Queue.unbounded<Item, Cause.Done>();
@@ -45,22 +52,21 @@ const handler = (devices: DeviceManager) => (request: HttpServerRequest.HttpServ
     const detach = devices.attach(cap, {
       width: Number.isFinite(width) && width > 0 ? width : null,
       push: (message) => {
-        if (ended) return queued;
+        if (ended) return;
         queued += message.byteLength;
         Queue.offerUnsafe(queue, message);
-        return queued;
       },
-      backlog: () => queued,
+      backlog: () => queued + unsent(),
       end: (control, code) => {
         if (ended) return;
         ended = true;
-        if (control !== null) Queue.offerUnsafe(queue, jsonBytes(control));
-        Queue.offerUnsafe(queue, new Socket.CloseEvent(code, control?.type === "ended" ? control.reason : "replaced"));
+        if (control !== null) Queue.offerUnsafe(queue, jsonMessage(control));
+        Queue.offerUnsafe(queue, new Socket.CloseEvent(code, control?.type === "ended" ? control.reason : REPLACED_REASON));
         Queue.endUnsafe(queue);
       },
     });
     if (detach === null) {
-      yield* writer.write(new Socket.CloseEvent(4000, "ended")).pipe(Effect.ignore);
+      yield* writer.write(new Socket.CloseEvent(DEVICE_STREAM_ENDED_CODE, "ended")).pipe(Effect.ignore);
       return HttpServerResponse.empty();
     }
     yield* Effect.addFinalizer(() =>
