@@ -380,16 +380,21 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
     stillOwned(t);
     await android.typeText(text);
     if (before.password) return ok(`Typed ${text.length} characters into the focused password field (not read back).`);
-    const expected = before.text + text;
+    // What was in the field may have been a placeholder that typing replaces (uiautomator reports
+    // an empty field's hint as its text, with no hint attribute on API 33: run 7 read "Search
+    // settings"), so the text may sit after it or alone.
+    const bases = before.text === "" ? [""] : [before.text, ""];
     let repaired = 0;
     for (let round = 0; ; round += 1) {
       const now = focusedField(await dump(android));
       const shown = now?.text ?? "";
-      if (shown === expected) {
+      if (bases.some((b) => shown === b + text)) {
         if (repaired > 0) log(`device_type: the field dropped ${repaired} leading character(s); typed them again`);
         return ok(`Typed ${text.length} character${text.length === 1 ? "" : "s"}; the field now shows "${shown}".`);
       }
-      const got = shown.startsWith(before.text) ? shown.slice(before.text.length) : null;
+      const expected = bases[0] + text;
+      const base = bases.find((b) => shown.startsWith(b) && text.endsWith(shown.slice(b.length)));
+      const got = base === undefined ? null : shown.slice(base.length);
       if (round >= TYPE_REPAIR_ROUNDS || got === null || got.length >= text.length || !text.endsWith(got)) {
         throw new Refused(`After typing, the focused field shows "${shown}", not "${expected}".`);
       }
