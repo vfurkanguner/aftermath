@@ -474,7 +474,38 @@ export class WorktreeError extends Schema.TaggedError<WorktreeError>()("Worktree
   ]),
 }) {}
 
+/**
+ * An undo window an agent's board-tool move opened (review I1): the owner gets the toast with
+ * Undo wherever they are, board panel open or not.
+ */
+export const AgentStart = Schema.Struct({
+  cardId: Schema.String,
+  projectId: Schema.String,
+  runId: Schema.String,
+  title: Schema.String,
+  /** A test request (`Testing “…”…`). */
+  test: Schema.Boolean,
+  queued: Schema.Boolean,
+  undoRemainingMs: NonNegativeInt,
+  /** The agent's label, e.g. "Claude". */
+  agent: Schema.String,
+});
+export type AgentStart = typeof AgentStart.Type;
+
+/** Review M6: the activity line when the owner undoes an agent's start. */
+export const UNDONE_BY_OWNER_COPY = "Undone by the owner";
+
 export const BoardRpcs = RpcGroup.make(
+  /**
+   * Every project's agent-opened undo windows: the ones open now, then each new one as it opens.
+   * Always on in the renderer (not tied to a board panel).
+   */
+  Rpc.make("WatchAgentStarts", {
+    payload: {},
+    success: AgentStart,
+    error: DbError,
+    stream: true,
+  }),
   /** Emits at once, then after each change, coalesced by `BOARD_EMIT_COALESCE_MS`. */
   Rpc.make("WatchBoard", {
     payload: { projectId: Schema.String },

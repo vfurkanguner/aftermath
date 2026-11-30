@@ -1,6 +1,7 @@
 import { isAbsolute, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
+  AGENT_BOARD_SERVER_NAME,
   ApprovalNotPending,
   type ApprovalDecision,
   type ApprovalResolution,
@@ -24,6 +25,8 @@ export const READ_ONLY_TOOLS: ReadonlyArray<string> = [
   "TodoWrite",
   "Task",
   "Agent",
+  // Phase 13 (agent card tools): the board's read-only listing; its create/move/update ask in ask mode.
+  `mcp__${AGENT_BOARD_SERVER_NAME}__board_list_cards`,
 ];
 
 /** Shown as the path of an outside-cwd write whose target could not be read. */

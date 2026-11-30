@@ -7,6 +7,8 @@ import {
   AGENT_RUN_DEPTH_MIN,
   AGENTS_MANAGE_CARDS_DEFAULT,
   ASK_OWNER_TO_CONTINUE_COPY,
+  type AgentStart,
+  UNDONE_BY_OWNER_COPY,
   BOARD_AGENT_RUN_DEPTH_KEY,
   BOARD_AGENTS_MANAGE_CARDS_KEY,
   BOARD_COLUMN_LABELS,
@@ -48,6 +50,7 @@ import { SqlClient } from "effect/sql";
 import { AccountService } from "../accounts/account-service.js";
 import { ChatService, WORKTREE_MISSING_MESSAGE } from "../chat/chat-service.js";
 import { ThreadHub } from "../chat/hub.js";
+import * as CardActivity from "../db/card-activity.js";
 import * as CardRuns from "../db/card-runs.js";
 import * as Cards from "../db/cards.js";
 import type { CardAttention, CardRow } from "../db/cards.js";
@@ -225,6 +228,10 @@ export interface AgentMove {
   readonly label: string;
 }
 
+/** Review M4 (ruling K-R7): a start the owner requested is the owner's to cancel or undo. */
+export const OWNER_START_COPY = "The owner started this card's run; only the owner can cancel or undo it.";
+const AGENT_RUNNING_COPY = "The card's agent is running; it can be moved once its turn ends (or by the owner).";
+
 /** An agent move the engine refuses; `message` is the tool error the agent gets. */
 export class AgentMoveRefused extends Data.TaggedError("AgentMoveRefused")<{ readonly message: string }> {}
 
@@ -303,6 +310,10 @@ export interface KanbanEngineShape {
    */
   readonly cancelWaitingTest: (cardId: string) => Effect.Effect<boolean>;
   readonly setMaxRunning: (n: number) => Effect.Effect<number, CardInvalid>;
+  /** Review I1: the agent-opened undo windows open now, then each new one as it opens. */
+  readonly agentStarts: Stream.Stream<AgentStart>;
+  /** Review M1: true once an agent move from inside `turnId` ended that turn's own run. */
+  readonly selfMoveEnded: (turnId: string) => boolean;
   /** "Let agents manage cards" and "Agent-started run depth" (board settings, across every project). */
   readonly agentSettings: () => { readonly agentsManageCards: boolean; readonly agentRunDepth: number };
   /** Out of `AGENT_RUN_DEPTH_MIN..AGENT_RUN_DEPTH_MAX` fails `CardInvalid("agent-run-depth")`. */
@@ -418,6 +429,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * ended its run): every board-tool move of that turn starts at depth + 1.
      */
     const turnDepth = new Map<string, number>();
+    /** Review M1: turns whose own run an agent move ended → that run, until the turn ends. */
+    const selfMoved = new Map<string, { readonly runId: string; readonly cardId: string }>();
+    /** Review I1: agent-opened windows by run id (forgotten with the run). */
+    const agentWindows = new Map<string, AgentStart>();
+    const agentStartHub = yield* PubSub.unbounded<AgentStart>();
     /** Turns of runs stopped by a confirmed move-out: they hold a slot until the turn ends. */
     const stopping = new Map<string, string>();
     const unsaved = new Map<string, string>();
@@ -523,6 +539,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      */
     const forget = (run: LiveRun) =>
       Effect.sync(() => {
+        agentWindows.delete(run.id);
         if (runs.get(run.id) === run) runs.delete(run.id);
         if (run.turnId !== null && turnIndex.get(run.turnId) === run.id) turnIndex.delete(run.turnId);
         if (run.phase !== "suite") releaseTest(run);
@@ -1253,6 +1270,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       Effect.gen(function* () {
         const run = runs.get(runId);
         if (run === undefined || run.phase !== "window") return;
+        agentWindows.delete(run.id);
         if (run.kind === "test") {
           // A test always queues: the promotion that follows claims it when its project has no
           // other test run past waiting and an agent slot is free.
@@ -1459,15 +1477,14 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   new AgentMoveRefused({ message: `The card is already in ${BOARD_COLUMN_LABELS[from]}.` }),
                 );
               }
-              // Another turn's run on the card (its own agent, or the owner's reply) is never cut by
-              // an agent: only the owner may stop a running agent.
-              if (live !== undefined && (live.phase === "running" || live.phase === "suite" || live.phase === "starting")) {
-                if (live.turnId === null || live.turnId !== agent.callerTurnId) {
-                  return yield* Effect.fail(
-                    new AgentMoveRefused({
-                      message: "The card's agent is running; it can be moved once its turn ends (or by the owner).",
-                    }),
-                  );
+              // Another turn's run on the card is never cut by an agent, and a start the owner
+              // requested (any phase, its undo window included) is never cancelled by one (K-R7).
+              // The caller's own run is the exception: it ends below without cutting the turn.
+              const self = live !== undefined && live.turnId !== null && live.turnId === agent.callerTurnId;
+              if (live !== undefined && !self) {
+                if (live.byAgent === null) return yield* Effect.fail(new AgentMoveRefused({ message: OWNER_START_COPY }));
+                if (live.phase === "running" || live.phase === "suite" || live.phase === "starting") {
+                  return yield* Effect.fail(new AgentMoveRefused({ message: AGENT_RUNNING_COPY }));
                 }
               }
               if (toColumn === "in_progress" || toColumn === "test") {
@@ -1490,6 +1507,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                     endedAt: now(),
                   }).pipe(withDb);
                   stopping.set(live.turnId, live.projectId);
+                  selfMoved.set(live.turnId, { runId: live.id, cardId: live.cardId });
                   yield* forget(live);
                   if (ended) yield* logRun(live.id, live.kind === "test" ? "cancelled" : "completed");
                 } else if (live.phase === "suite") {
@@ -1558,6 +1576,20 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           }),
         );
         yield* changed(first.projectId);
+        if (agent !== undefined && outcome.start !== null) {
+          const opened: AgentStart = {
+            cardId,
+            projectId: first.projectId,
+            runId: outcome.start.runId,
+            title: first.title,
+            test: toColumn === "test",
+            queued: outcome.start.queued,
+            undoRemainingMs: outcome.start.undoMs,
+            agent: agent.label,
+          };
+          if (runs.has(opened.runId)) agentWindows.set(opened.runId, opened);
+          yield* PubSub.publish(agentStartHub, opened);
+        }
         if (outcome.freed) yield* promote;
         return outcome.start;
       });
@@ -1580,6 +1612,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             yield* forget(run);
             if (!cancelled) return yield* Effect.fail(new UndoExpired({ runId }));
             yield* logRun(run.id, "cancelled");
+            // Review M6: the agent's "Moved to …" line is followed by the owner's undo.
+            if (run.byAgent !== null) yield* CardActivity.add(card.id, UNDONE_BY_OWNER_COPY).pipe(withDb);
             // The drop cleared the card's attention: Undo puts it back.
             if (run.clearedAttention !== null) {
               yield* Cards.setAttention(card.id, run.clearedAttention.attention, run.clearedAttention.lastError).pipe(
@@ -1958,7 +1992,21 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           projectId,
           Effect.gen(function* () {
             turnDepth.delete(activity.turnId);
-            if (stopping.delete(activity.turnId)) return;
+            const moved = selfMoved.get(activity.turnId);
+            selfMoved.delete(activity.turnId);
+            if (stopping.delete(activity.turnId)) {
+              // Review M1: the run ended at the agent's own move, but the rest of its turn failed:
+              // recorded on that run, and on the card when nothing else runs there now.
+              if (moved !== undefined && activity.outcome === "failed") {
+                const message = activity.message ?? GENERIC_START_FAILURE;
+                yield* CardRuns.setState(moved.runId, ["completed", "cancelled"], "failed", { error: message }).pipe(withDb);
+                if (liveRunOf(moved.cardId) === undefined) {
+                  yield* Cards.setAttention(moved.cardId, "failed", message).pipe(withDb);
+                }
+                yield* logRun(moved.runId, "failed after the agent's move");
+              }
+              return;
+            }
             const run = runs.get(turnIndex.get(activity.turnId) ?? "");
             if (run === undefined || run.turnId !== activity.turnId || run.phase !== "running") return;
             if (run.kind === "test") return yield* testTurnEnded(run, activity);
@@ -2061,6 +2109,18 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       cancelWaitingTest,
       setMaxRunning,
       agentSettings: () => ({ agentsManageCards, agentRunDepth }),
+      agentStarts: Stream.suspend(() => {
+        const nowMs = Date.now();
+        const open: AgentStart[] = [];
+        for (const start of agentWindows.values()) {
+          const run = runs.get(start.runId);
+          if (run === undefined || run.phase !== "window" || run.startsAtMs === null) continue;
+          open.push({ ...start, undoRemainingMs: Math.max(0, Math.round(run.startsAtMs - nowMs)) });
+        }
+        // Doubles (a window opened while subscribing) are harmless: the renderer keeps one toast per run.
+        return Stream.merge(Stream.fromIterable(open), Stream.fromPubSub(agentStartHub));
+      }),
+      selfMoveEnded: (turnId) => selfMoved.has(turnId),
       setAgentSettings,
       stats: () => {
         let pending = 0;

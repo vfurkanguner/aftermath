@@ -48,6 +48,13 @@ const NOTHING_TO_EDIT = "Give a title or a body to change.";
 const TITLE_INVALID = "The title must be 1 to 200 characters.";
 const BODY_TOO_LARGE = "The body is too large.";
 const TOO_MANY_CARDS = "The board is full.";
+/** Review I3: a move of a card this turn has not seen (no list, no earlier result) and no `fromColumn`. */
+export const LIST_FIRST = "List the board first (board_list_cards): this turn has not seen that card yet.";
+/** Review M1: the result of a move of the turn's own card from inside its run. */
+export const RUN_ENDED = "This card's run has ended; finish your reply now.";
+/** Review M3: "Let agents manage cards" was turned off while this turn ran. */
+const TOOLS_OFF = "The owner turned off Let agents manage cards: the board tools do nothing now.";
+const MOVED_MEANWHILE_PREFIX = "The card moved meanwhile";
 /** Where a card made by `board_create_card` lands first when it is asked for a run column. */
 const STAGING_COLUMN: BoardColumn = "todo";
 const COLUMN_VALUES: ReadonlyArray<string> = BOARD_COLUMNS;
@@ -112,9 +119,25 @@ export const agentToolsLayer = Layer.effectDiscard(
       card.projectId === caller.thread.projectId &&
       (card.threadId === caller.thread.id || card.createdByThreadId === caller.thread.id);
 
+    /**
+     * What one turn's tools know: the thread and turn they were built for, and the column this
+     * turn last saw each card in (its list, create, move and update results). A move without
+     * `fromColumn` compares against that (review I3), so two agents acting on what they saw never
+     * both win, and a card the turn never saw is refused until it lists the board.
+     */
+    interface TurnState {
+      readonly threadId: string;
+      readonly turnId: string;
+      readonly seen: Map<string, BoardColumn>;
+    }
+    const saw = (turn: TurnState, card: CardRow) => turn.seen.set(card.id, card.column);
+
     /** The target card: `cardId`, else the caller's own; a tool error text when out of reach. */
     const targetOf = (caller: Caller, input: Readonly<Record<string, unknown>>) =>
       Effect.gen(function* () {
+        // Review M5: an empty id names no card (it never falls back to the caller's own).
+        if (input.cardId !== undefined && typeof input.cardId !== "string") return NO_CARD;
+        if (input.cardId === "") return NO_CARD;
         const id = stringArg(input, "cardId") ?? caller.own?.id;
         if (id === undefined) return NO_OWN_CARD;
         const card = yield* Cards.get(id).pipe(withDb);
@@ -124,11 +147,29 @@ export const agentToolsLayer = Layer.effectDiscard(
       });
 
     /**
-     * The engine's move for an agent, its refusals as tool error texts. `expectFrom`: the column
-     * the agent believes the card is in (its `fromColumn`, else the column read now); the engine
-     * refuses the move when the card is no longer there (the compare-and-set).
+     * After a change the agent's call succeeded (review M2): the activity line and the read-back
+     * are best effort. Their failure is logged and never turns the result into "nothing was
+     * changed".
      */
-    const agentMove = (caller: Caller, turnId: string, card: CardRow, toColumn: BoardColumn, expectFrom: BoardColumn = card.column) =>
+    const afterChange = <A>(name: string, effect: Effect.Effect<A, unknown>, fallback: A): Effect.Effect<A> =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.failCause(cause)
+            : log(`board tool ${name} activity not recorded`).pipe(Effect.as(fallback)),
+        ),
+      ) as Effect.Effect<A>;
+    const addActivity = (name: string, cardId: string, text: string) =>
+      afterChange(name, CardActivity.add(cardId, text).pipe(withDb), undefined);
+    const readBack = (name: string, card: CardRow) =>
+      afterChange(name, Cards.get(card.id).pipe(withDb, Effect.map(Option.getOrElse(() => card))), card);
+
+    /**
+     * The engine's move for an agent, its refusals as tool error texts. `expectFrom`: the column
+     * the agent believes the card is in; the engine refuses the move when the card is no longer
+     * there (the compare-and-set).
+     */
+    const agentMove = (caller: Caller, turnId: string, card: CardRow, toColumn: BoardColumn, expectFrom: BoardColumn) =>
       engine
         .move({
           cardId: card.id,
@@ -147,27 +188,29 @@ export const agentToolsLayer = Layer.effectDiscard(
           }),
         );
 
-    const listCards = (threadId: string, input: Readonly<Record<string, unknown>>) =>
+    const listCards = (turn: TurnState, input: Readonly<Record<string, unknown>>) =>
       Effect.gen(function* () {
-        const caller = yield* callerOf(threadId);
+        const caller = yield* callerOf(turn.threadId);
         if (caller === null) return refused(TOOL_FAILED);
         const column = columnArg(input);
         if (column === null) return refused(UNKNOWN_COLUMN);
-        const cards = yield* Cards.listByProject(caller.thread.projectId).pipe(withDb);
-        return ok({
-          cards: cards.filter((c) => column === undefined || c.column === column).map((c) => cardView(c, threadId)),
-        });
+        const cards = (yield* Cards.listByProject(caller.thread.projectId).pipe(withDb)).filter(
+          (c) => column === undefined || c.column === column,
+        );
+        for (const c of cards) saw(turn, c);
+        return ok({ cards: cards.map((c) => cardView(c, turn.threadId)) });
       });
 
-    const createCard = (threadId: string, turnId: string, input: Readonly<Record<string, unknown>>) =>
+    const createCard = (turn: TurnState, input: Readonly<Record<string, unknown>>) =>
       Effect.gen(function* () {
-        const caller = yield* callerOf(threadId);
+        const name = "board_create_card";
+        const caller = yield* callerOf(turn.threadId);
         if (caller === null) return refused(TOOL_FAILED);
         const column = columnArg(input);
         if (column === null || column === undefined) return refused(UNKNOWN_COLUMN);
         const title = stringArg(input, "title");
         if (title === undefined) return refused(TITLE_INVALID);
-        const run = yield* CardRuns.byTurn(turnId).pipe(withDb);
+        const run = yield* CardRuns.byTurn(turn.turnId).pipe(withDb);
         const runsOn = column === "in_progress" || column === "test";
         const made = yield* board
           .create({
@@ -175,12 +218,13 @@ export const agentToolsLayer = Layer.effectDiscard(
             column: runsOn ? STAGING_COLUMN : column,
             title,
             description: stringArg(input, "body") ?? "",
-            // The caller's own agent, model, account and mode.
+            // The caller's own agent, model, account and mode. Not its sandbox: the new card's
+            // thread gets the default (on), so a child never runs less confined than allowed.
             agent: caller.thread.agent,
             model: caller.thread.model,
             permissionMode: caller.thread.permissionMode,
             accountId: caller.thread.accountId,
-            createdBy: { runId: Option.isSome(run) ? run.value.id : null, threadId, agent: caller.thread.agent },
+            createdBy: { runId: Option.isSome(run) ? run.value.id : null, threadId: turn.threadId, agent: caller.thread.agent },
           })
           .pipe(
             Effect.map((card) => ({ card }) as const),
@@ -195,26 +239,46 @@ export const agentToolsLayer = Layer.effectDiscard(
             }),
           );
         if ("refused" in made) return refused(made.refused);
-        const row = Option.getOrNull(yield* Cards.get(made.card.id).pipe(withDb));
-        if (row === null) return refused(TOOL_FAILED);
+        // From here the card exists: nothing below may report "nothing was changed".
+        const row: CardRow = yield* afterChange(
+          name,
+          Cards.get(made.card.id).pipe(withDb, Effect.map(Option.getOrNull)),
+          null,
+        ).pipe(
+          Effect.map(
+            (r) =>
+              r ??
+              ({
+                id: made.card.id,
+                projectId: made.card.projectId,
+                column: made.card.column,
+                title: made.card.title,
+                threadId: null,
+                createdByThreadId: turn.threadId,
+              } as CardRow),
+          ),
+        );
         if (!runsOn) {
-          yield* CardActivity.add(row.id, `Created in ${BOARD_COLUMN_LABELS[column]} ${byLine(caller, row)}`).pipe(withDb);
-          return ok({ card: cardView(row, threadId), start: null });
+          yield* addActivity(name, row.id, `Created in ${BOARD_COLUMN_LABELS[column]} ${byLine(caller, row)}`);
+          saw(turn, row);
+          return ok({ card: cardView(row, turn.threadId), start: null });
         }
         // In progress / Test (e2e): the engine's start path, as a move from where it was made.
-        const moved = yield* agentMove(caller, turnId, row, column);
+        const moved = yield* agentMove(caller, turn.turnId, row, column, row.column);
         const landed = "refused" in moved ? STAGING_COLUMN : column;
-        yield* CardActivity.add(row.id, `Created in ${BOARD_COLUMN_LABELS[landed]} ${byLine(caller, row)}`).pipe(withDb);
-        const now = Option.getOrElse(yield* Cards.get(row.id).pipe(withDb), () => row);
+        yield* addActivity(name, row.id, `Created in ${BOARD_COLUMN_LABELS[landed]} ${byLine(caller, row)}`);
+        const now = yield* readBack(name, row);
+        saw(turn, now);
         if ("refused" in moved) {
-          return ok({ card: cardView(now, threadId), start: null, notStarted: moved.refused });
+          return ok({ card: cardView(now, turn.threadId), start: null, notStarted: moved.refused });
         }
-        return ok({ card: cardView(now, threadId), start: moved.start });
+        return ok({ card: cardView(now, turn.threadId), start: moved.start });
       });
 
-    const moveCard = (threadId: string, turnId: string, input: Readonly<Record<string, unknown>>) =>
+    const moveCard = (turn: TurnState, input: Readonly<Record<string, unknown>>) =>
       Effect.gen(function* () {
-        const caller = yield* callerOf(threadId);
+        const name = "board_move_card";
+        const caller = yield* callerOf(turn.threadId);
         if (caller === null) return refused(TOOL_FAILED);
         const column = columnArg(input);
         if (column === null || column === undefined) return refused(UNKNOWN_COLUMN);
@@ -223,16 +287,30 @@ export const agentToolsLayer = Layer.effectDiscard(
         if (fromColumn === null) return refused(UNKNOWN_COLUMN);
         const target = yield* targetOf(caller, input);
         if (typeof target === "string") return refused(target);
-        const moved = yield* agentMove(caller, turnId, target, column, fromColumn);
-        if ("refused" in moved) return refused(moved.refused);
-        yield* CardActivity.add(target.id, `Moved to ${BOARD_COLUMN_LABELS[column]} ${byLine(caller, target)}`).pipe(withDb);
-        const now = Option.getOrElse(yield* Cards.get(target.id).pipe(withDb), () => target);
-        return ok({ card: cardView(now, threadId), start: moved.start });
+        // What the agent decided on: its `fromColumn`, else what this turn last saw (review I3).
+        const expectFrom = fromColumn ?? turn.seen.get(target.id);
+        if (expectFrom === undefined) return refused(LIST_FIRST);
+        const moved = yield* agentMove(caller, turn.turnId, target, column, expectFrom);
+        if ("refused" in moved) {
+          // The refusal says where the card is; the turn now knows it.
+          if (moved.refused.startsWith(MOVED_MEANWHILE_PREFIX)) {
+            const now = yield* readBack(name, target);
+            saw(turn, now);
+          }
+          return refused(moved.refused);
+        }
+        yield* addActivity(name, target.id, `Moved to ${BOARD_COLUMN_LABELS[column]} ${byLine(caller, target)}`);
+        const now = yield* readBack(name, target);
+        saw(turn, now);
+        // Review M1: the agent moved its own card from inside its run: that run is over.
+        const runEnded = engine.selfMoveEnded(turn.turnId) && caller.own?.id === target.id;
+        return ok({ card: cardView(now, turn.threadId), start: moved.start, ...(runEnded ? { runEnded: RUN_ENDED } : {}) });
       });
 
-    const updateCard = (threadId: string, input: Readonly<Record<string, unknown>>) =>
+    const updateCard = (turn: TurnState, input: Readonly<Record<string, unknown>>) =>
       Effect.gen(function* () {
-        const caller = yield* callerOf(threadId);
+        const name = "board_update_card";
+        const caller = yield* callerOf(turn.threadId);
         if (caller === null) return refused(TOOL_FAILED);
         const target = yield* targetOf(caller, input);
         if (typeof target === "string") return refused(target);
@@ -256,16 +334,23 @@ export const agentToolsLayer = Layer.effectDiscard(
             }),
           );
         if ("refused" in updated) return refused(updated.refused);
-        yield* CardActivity.add(target.id, `Edited ${byLine(caller, target)}`).pipe(withDb);
-        const now = Option.getOrElse(yield* Cards.get(target.id).pipe(withDb), () => target);
-        return ok({ card: cardView(now, threadId) });
+        yield* addActivity(name, target.id, `Edited ${byLine(caller, target)}`);
+        const now = yield* readBack(name, target);
+        saw(turn, now);
+        return ok({ card: cardView(now, turn.threadId) });
       });
 
-    /** A handler that never fails: a defect is a tool error, logged by tool name only. */
+    /**
+     * A handler that never fails: a defect before any change is a tool error, logged by tool name
+     * only. The setting is checked on every call (review M3): turning it off reaches turns that
+     * started before.
+     */
     const guarded =
       (name: BoardToolName, run: (input: Readonly<Record<string, unknown>>) => Effect.Effect<TurnToolResult, unknown>) =>
       (input: Readonly<Record<string, unknown>>): Effect.Effect<TurnToolResult> =>
-        run(input).pipe(
+        Effect.suspend(() =>
+          engine.agentSettings().agentsManageCards ? run(input) : Effect.succeed(refused(TOOLS_OFF)),
+        ).pipe(
           Effect.tap((r) => log(`board tool ${name} ${r.isError ? "refused" : "ok"}`)),
           Effect.catchCause((cause) =>
             Cause.hasInterruptsOnly(cause)
@@ -286,29 +371,30 @@ export const agentToolsLayer = Layer.effectDiscard(
     } as const;
 
     const serverFor = (threadId: string, turnId: string): TurnToolServer => {
+      const turn: TurnState = { threadId, turnId, seen: new Map() };
       const tools: TurnTool[] = [
         {
           name: "board_list_cards",
           description:
             "Lists the cards of this project's board (read-only): id, title, column, and whether it is this turn's own card or one it created.",
           params: [{ ...COLUMN_PARAM, description: `Only this column (${BOARD_COLUMNS.join(", ")}).`, required: false }],
-          call: guarded("board_list_cards", (input) => listCards(threadId, input)),
+          call: guarded("board_list_cards", (input) => listCards(turn, input)),
         },
         {
           name: "board_create_card",
           description:
-            "Creates a card in any column; it shows \"Created by\" this agent, and this agent may move and edit it later. Created in in_progress or test, it starts that run after the owner's undo window.",
+            "Creates a card in any column; it shows \"Created by\" this agent, and this agent may move and edit it later. It uses this agent's account and model; its own runs are sandboxed by default. Created in in_progress or test, it starts that run after the owner's undo window.",
           params: [
             { name: "title", description: "The card's title.", required: true },
             { name: "body", description: "The card's description (its task).", required: false },
             { ...COLUMN_PARAM, required: true },
           ],
-          call: guarded("board_create_card", (input) => createCard(threadId, turnId, input)),
+          call: guarded("board_create_card", (input) => createCard(turn, input)),
         },
         {
           name: "board_move_card",
           description:
-            "Moves this turn's own card, or a card this agent created, to a column. A move into in_progress or test starts that run after the owner's undo window (the owner can Undo it).",
+            "Moves this turn's own card, or a card this agent created, to a column. List the board first: the move is refused if the card is no longer where this turn last saw it. A move into in_progress or test starts that run after the owner's undo window (the owner can Undo it). Moving this turn's own card ends this turn's run: finish your reply after it.",
           params: [
             CARD_ID_PARAM,
             { ...COLUMN_PARAM, required: true },
@@ -316,11 +402,11 @@ export const agentToolsLayer = Layer.effectDiscard(
               ...COLUMN_PARAM,
               name: "fromColumn",
               description:
-                "The column you saw the card in (board_list_cards). If it has moved since, nothing is changed and you are told where it is now.",
+                "The column you saw the card in. Default: where this turn last saw it (board_list_cards or a previous result). If it has moved since, nothing is changed and you are told where it is now.",
               required: false,
             },
           ],
-          call: guarded("board_move_card", (input) => moveCard(threadId, turnId, input)),
+          call: guarded("board_move_card", (input) => moveCard(turn, input)),
         },
         {
           name: "board_update_card",
@@ -330,7 +416,7 @@ export const agentToolsLayer = Layer.effectDiscard(
             { name: "title", description: "The new title.", required: false },
             { name: "body", description: "The new description.", required: false },
           ],
-          call: guarded("board_update_card", (input) => updateCard(threadId, input)),
+          call: guarded("board_update_card", (input) => updateCard(turn, input)),
         },
       ];
       return { name: AGENT_BOARD_SERVER_NAME, tools };

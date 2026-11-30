@@ -20,6 +20,7 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
     return {
       ...worktreeChats,
       WatchBoard: ({ projectId }) => board.watch(projectId).pipe(dbBoundaryStream("WatchBoard")),
+      WatchAgentStarts: () => engine.agentStarts,
       CreateCard: (payload) => board.create(payload).pipe(dbBoundary("CreateCard")),
       GetCard: ({ cardId }) => board.detail(cardId).pipe(dbBoundary("GetCard")),
       UpdateCard: (payload) => board.update(payload).pipe(dbBoundary("UpdateCard")),
