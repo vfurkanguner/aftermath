@@ -259,8 +259,9 @@ test("agent-move-race", async () => {
   const e = await setupTools();
   await setWindowSize(e, WINDOW_WIDE);
   // The creator's agent makes "race-target card" (In progress, so it runs once and gets a
-  // thread) and then waits at the barrier; the owner's message on the target's thread makes the
-  // target's own agent reach the same barrier. Both then move the same card at once.
+  // thread) and then waits at the barrier. The owner puts the target in To do (no run there) and
+  // writes on its thread, so the target's own agent reaches the same barrier. Both then move the
+  // same card from To do to Done at once: the engine's compare-and-set lets exactly one through.
   const creator = await rpcCard(e.page, e.projectId, "race-creator card");
   await rpcMove(e.page, creator.id, "in_progress", 0);
   const creatorThread = await threadOf(e, creator.id);
@@ -268,6 +269,9 @@ test("agent-move-race", async () => {
   const target = cardByTitle(e, "race-target card")!;
   const targetThread = await threadOf(e, target.id);
   await lastTurnEnded(e, targetThread);
+  await waitColumn(e.page, "race-target card", "review");
+  await rpcMove(e.page, target.id, "todo", 0);
+  await waitColumn(e.page, "race-target card", "todo");
   const selfTurn = await sendRpc(e.page, targetThread, "race-self go");
   await waitTurnEnd(e.dataDir, targetThread, selfTurn, TURN_MS * 3);
   await lastTurnEnded(e, creatorThread, TURN_MS * 3);
@@ -279,15 +283,15 @@ test("agent-move-race", async () => {
   const outcomes = [creatorMove[0]!.isError, selfMove[0]!.isError].sort();
   expect(outcomes).toEqual([false, true]);
   const loser = creatorMove[0]!.isError ? creatorMove[0]! : selfMove[0]!;
-  expect(loser.output).toMatch(/moved meanwhile|already in Review/);
+  expect(loser.output).toMatch(/moved meanwhile|already in Done/);
   const d = await detailOf(e, target.id);
-  expect(d.card.column).toBe("review");
-  expect(d.activity.filter((a) => a.text.startsWith("Moved to Review")).length).toBe(1);
+  expect(d.card.column).toBe("done");
+  expect(d.activity.filter((a) => a.text.startsWith("Moved to Done")).length).toBe(1);
   await screenshot(e.page, "agent-move-race", "one-winner");
   evidence("agent-move-race", {
     winner: creatorMove[0]!.isError ? "target's own agent" : "creator's agent",
-    loserError: loser.output.includes("meanwhile") ? "moved meanwhile" : "already in Review",
-    column: "review",
+    loserError: loser.output.includes("meanwhile") ? "moved meanwhile" : "already in Done",
+    column: "done",
     moveLines: 1,
   });
 });
@@ -311,15 +315,20 @@ test("agent-depth-limit", async () => {
   expect(calls).toHaveLength(4);
   expect(calls.slice(0, 3).every((x) => !x.isError)).toBe(true);
   expect(calls[3]!.output).toBe(COPY_ASK_OWNER);
-  // Refused: nothing more starts, the card stays where the last allowed move put it.
+  // Refused: nothing more starts; the depth-3 run simply ends (completed → Review).
+  await waitColumn(e.page, "pingpong card", "review", CHAIN_MS);
   await new Promise((r) => setTimeout(r, PAST_WINDOW_MS));
-  expect(runRows(e, c.id)).toHaveLength(4);
-  expect((await detailOf(e, c.id)).card.column).toBe("in_progress");
+  expect(runRows(e, c.id).map((r) => `${r.kind}:${r.state}`)).toEqual([
+    "test:cancelled",
+    "continue:completed",
+    "test:cancelled",
+    "continue:completed",
+  ]);
   await screenshot(e.page, "agent-depth-limit", "refused");
   evidence("agent-depth-limit", {
     runs: ["test:0", "continue:1", "test:2", "continue:3"],
     refusal: COPY_ASK_OWNER,
-    column: "in_progress",
+    column: "review",
   });
 });
 

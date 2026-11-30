@@ -12,7 +12,7 @@
       "type": "turnTool",
       "server": "aftermath-board",
       "tool": "board_move_card",
-      "input": { "cardId": "{{saved.target.card.id}}", "column": "review" }
+      "input": { "cardId": "{{saved.target.card.id}}", "column": "done" }
     },
     { "type": "text", "text": "Raced." }
   ]

@@ -1,7 +1,7 @@
 {
   "steps": [
     { "type": "barrier", "name": "race", "count": 2, "timeoutMs": 90000 },
-    { "type": "turnTool", "server": "aftermath-board", "tool": "board_move_card", "input": { "column": "review" } },
+    { "type": "turnTool", "server": "aftermath-board", "tool": "board_move_card", "input": { "column": "done" } },
     { "type": "text", "text": "Raced." }
   ]
 }
