@@ -1327,16 +1327,20 @@ test("side-terminal-unseen-past-ttl", async () => {
   await waitForPrompt(dockPanel);
   await run(dockPanel, "echo dock-before");
   await waitForLine(dockPanel, "dock-before");
-  await openThreadPanel(e.page, b);
-  // B has no column tab: A's two column views are unmounted, the dock terminal is not shown.
-  await expect(sideTerminal(e.page)).toHaveCount(0);
+  // ⌘J again from inside it: a second dock terminal opens as a tab of the same group, so the
+  // first one is a background dock tab from here on.
+  const coverPanel = await openTerminalViaKey(e.page);
+  const coverId = (await coverPanel.getAttribute("data-terminal-id"))!;
   await expect(dockPanel).not.toBeVisible();
+  await openThreadPanel(e.page, b);
+  // B has no column tab: A's two column views are unmounted.
+  await expect(sideTerminal(e.page)).toHaveCount(0);
   expect(await sideHolds(e.page), "both column PTYs held while unseen").toBe(2);
   await screenshot(e.page, t, "unseen-on-b");
 
   await sleep(UNSEEN_PAST_TTL_MS);
   const alive = (await terminals(e.page)).map((x) => x.terminalId).sort();
-  expect(alive, "every PTY outlived the detached TTL").toEqual([first, second, dockId].sort());
+  expect(alive, "every PTY outlived the detached TTL").toEqual([first, second, dockId, coverId].sort());
 
   // Back on A: the first (never shown since) column tab replays and its shell still answers.
   await openThreadPanel(e.page, a);
