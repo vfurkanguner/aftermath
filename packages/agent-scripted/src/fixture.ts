@@ -232,7 +232,9 @@ export const Fixture = Schema.Struct({
    * `{ sandbox, envKeys, configDir, settingSources, pathDirs, mcp }` as the adapter built them
    * (`envKeys`: the sorted `CLAUDE_*`/`ANTHROPIC_*` env key names only, never a value; `mcp`:
    * `null` without an `mcpServers` option, else `{ names, digest }`, the sorted server names and
-   * the SHA-256 hex of the option's canonical JSON, keys sorted recursively, never a value, R24).
+   * the SHA-256 hex of the option's canonical JSON, keys sorted recursively, never a value, R24;
+   * in-process SDK servers are left out of it), and `sdkMcp` (phase 13: `null`, or each in-process
+   * server's name with its tool names).
    * Wins over `steps`.
    */
   echoOptions: Schema.optionalKey(Schema.Boolean),

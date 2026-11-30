@@ -12,6 +12,7 @@ import {
 import type {
   CanUseTool,
   HookCallback,
+  McpServerConfig,
   Options,
   Query,
   SDKMessage,
@@ -65,6 +66,8 @@ export {
   type TestApi,
 } from "./account-env.js";
 import { withTurnMcp } from "./mcp-option.js";
+import { isTurnTool, turnToolNamesOf, withTurnTools } from "./board-tools-option.js";
+export { isTurnTool, turnToolNamesOf, withTurnTools } from "./board-tools-option.js";
 export { buildMcpOption, type SharedMcpServers, withTurnMcp } from "./mcp-option.js";
 export {
   SANDBOX_NETWORK,
@@ -122,7 +125,7 @@ const UNPACKED_SEGMENT = `${sep}app.asar.unpacked${sep}`;
  * bundle's externals, and the realpath is what the SDK's `require.resolve` would return.
  *
  * On any other host (another platform or arch) it is `undefined`: the SDK picks its own package.
- * The first path found is kept; a miss is retried on the next turn, like `loadQuery`.
+ * The first path found is kept; a miss is retried on the next turn, like `loadSdk`.
  */
 let claudePath: string | undefined;
 export const claudeExecutablePath = (): string | undefined => {
@@ -162,21 +165,22 @@ const STDERR_TAIL_MAX_CHARS = 4_096;
 const STDERR_SETTLE_MS = 500;
 
 type QueryFn = typeof import("@anthropic-ai/claude-agent-sdk").query;
-let sdkQuery: Promise<QueryFn> | undefined;
+type SdkModule = typeof import("@anthropic-ai/claude-agent-sdk");
+let sdkModule: Promise<SdkModule> | undefined;
 
 /**
  * The SDK is loaded on the first turn, not at module load: a packaging that drops it
  * fails Claude turns only, and the server (projects, history) keeps running.
  * A failed load is not cached, so a later turn tries again.
  */
-const loadQuery = (): Effect.Effect<QueryFn, AgentError> =>
+const loadSdk = (): Effect.Effect<SdkModule, AgentError> =>
   Effect.tryPromise({
     try: () => {
-      sdkQuery ??= import("@anthropic-ai/claude-agent-sdk").then((sdk) => sdk.query);
-      return sdkQuery;
+      sdkModule ??= import("@anthropic-ai/claude-agent-sdk");
+      return sdkModule;
     },
     catch: (cause) => {
-      sdkQuery = undefined;
+      sdkModule = undefined;
       // Name and code only: an import error's message carries filesystem paths.
       const name = cause instanceof Error ? cause.name : typeof cause;
       const code = (cause as { code?: unknown } | null)?.code;
@@ -265,6 +269,8 @@ async function* promptFor(
 const makeCanUseTool =
   (ctx: TurnContext): CanUseTool =>
   async (name, input, { toolUseID, signal, blockedPath }) => {
+    // The turn's own in-process tools (the board's card tools) carry their own guards.
+    if (isTurnTool(ctx.turnToolServers, name)) return { behavior: "allow", updatedInput: input };
     let decision: "allow" | "deny";
     try {
       decision = await Effect.runPromise(
@@ -476,7 +482,11 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
   const startTurn = (ctx: TurnContext): Stream.Stream<AgentEvent, AgentError> =>
     Stream.unwrap(
       Effect.gen(function* () {
-        const query = opts.query ?? (yield* loadQuery());
+        // The SDK module: `query`, and the in-process servers of the turn's own tools. A replay
+        // (`opts.query`) loads it only when the turn has such tools.
+        const hasTurnTools = (ctx.turnToolServers?.length ?? 0) > 0;
+        const sdk = opts.query === undefined || hasTurnTools ? yield* loadSdk() : undefined;
+        const query = opts.query ?? (sdk as SdkModule).query;
         if (ctx.input.text === "" && ctx.input.attachments.length === 0) {
           return yield* Effect.fail(new AgentError({ message: "Nothing to send" }));
         }
@@ -484,7 +494,9 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         // Asked on every attempt (the stale-resume retry is a new `startTurn`): an edit to
         // `~/.claude.json` reaches the next attempt.
         // Plus this turn's own servers (a Test card's `e2e mcp`), for this turn only.
-        const mcpServers = withTurnMcp(yield* sharedMcpFor(opts, ctx.account), ctx.turnMcpServers);
+        // Plus the turn's in-process tool servers (phase 13: `aftermath-board`), this turn only.
+        const withMcp = withTurnMcp(yield* sharedMcpFor(opts, ctx.account), ctx.turnMcpServers);
+        const mcpServers = sdk === undefined ? withMcp : withTurnTools(withMcp, ctx.turnToolServers, sdk);
         return runTurn(query, ctx, images, mcpServers);
       }),
     );
@@ -695,6 +707,8 @@ export interface ReplayedOptions {
   readonly env: Options["env"] | undefined;
   readonly settingSources: Options["settingSources"] | undefined;
   readonly mcpServers: Options["mcpServers"] | undefined;
+  /** The option's in-process (SDK) servers by name, with their tool names; null without any. */
+  readonly sdkMcp: Readonly<Record<string, ReadonlyArray<string>>> | null;
 }
 
 export interface ReplayOptions {
@@ -703,6 +717,34 @@ export interface ReplayOptions {
   /** Forwarded to the replay adapter (`ClaudeAdapterOptions.sharedMcpServers`). */
   readonly sharedMcpServers?: ClaudeAdapterOptions["sharedMcpServers"];
 }
+
+/**
+ * The echo view of the adapter's real options: the serializable `mcpServers` entries as they
+ * are (an SDK entry holds a live server instance, so it is reported as its tool names instead).
+ */
+const replayedOptions = (options: Options | undefined): ReplayedOptions => {
+  const all = options?.mcpServers;
+  let plain: Record<string, McpServerConfig> | undefined;
+  let sdkMcp: Record<string, ReadonlyArray<string>> | null = null;
+  for (const name of Object.keys(all ?? {})) {
+    const config = (all as Record<string, McpServerConfig>)[name] as McpServerConfig;
+    const tools = turnToolNamesOf(config);
+    if (config.type === "sdk") {
+      sdkMcp ??= {};
+      sdkMcp[name] = tools ?? [];
+    } else {
+      plain ??= {};
+      plain[name] = config;
+    }
+  }
+  return {
+    sandbox: options?.sandbox,
+    env: options?.env,
+    settingSources: options?.settingSources,
+    mcpServers: plain,
+    sdkMcp,
+  };
+};
 
 /** Yields between replayed frames, so a Stop can land mid-turn as it would on a live stream. */
 const nextTick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
@@ -727,12 +769,7 @@ export const replaySdkFrames = (
     const signal = options?.abortController?.signal;
     const played =
       typeof frames === "function"
-        ? frames({
-            sandbox: options?.sandbox,
-            env: options?.env,
-            settingSources: options?.settingSources,
-            mcpServers: options?.mcpServers,
-          })
+        ? frames(replayedOptions(options))
         : frames;
     async function* replay(): AsyncGenerator<SDKMessage, void> {
       for (const frame of played) {

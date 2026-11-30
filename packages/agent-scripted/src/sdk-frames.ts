@@ -14,6 +14,8 @@ export interface EchoOptionsView {
   readonly settingSources: unknown;
   /** The SDK `mcpServers` option (shared MCP servers, spec §11.9); echoed as names + digest only. */
   readonly mcpServers: Readonly<Record<string, unknown>> | undefined;
+  /** Phase 13: the option's in-process (SDK) servers and their tool names; null without any. */
+  readonly sdkMcp: Readonly<Record<string, ReadonlyArray<string>>> | null;
 }
 
 /** The prefix of an echo turn's one reply. */
@@ -166,6 +168,7 @@ export const echoOptionsText = (options: EchoOptionsView): string => {
     // The child's PATH dirs (not a credential): proves the login-shell PATH reaches the child.
     pathDirs: (env.PATH ?? "").split(":").filter((dir) => dir !== ""),
     mcp: mcpView(options.mcpServers),
+    sdkMcp: options.sdkMcp,
   })}`;
 };
 
