@@ -39,7 +39,10 @@ const STAND_IN_REFUSE_FILE = "refuse";
 const STAND_IN_REFUSE_ONCE_FILE = "refuse-once";
 /** The boot-failure code when the Keychain cannot be used; the data key is left untouched. */
 export const KEYCHAIN_UNAVAILABLE = "keychain-unavailable";
-const KEYCHAIN_UNAVAILABLE_MESSAGE = `${KEYCHAIN_UNAVAILABLE}: the macOS Keychain did not let Aftermath read its data key. Nothing was changed; allow access and open Aftermath again.`;
+const KEYCHAIN_UNAVAILABLE_MESSAGE = `${KEYCHAIN_UNAVAILABLE}: the macOS Keychain did not let Aftermath read or create its data key. Nothing was changed; allow access and open Aftermath again.`;
+/** The boot-failure code when the data key file exists but cannot be read (an I/O error). */
+export const KEYCHAIN_READ_FAILED = "keychain-read-failed";
+const KEYCHAIN_READ_FAILED_MESSAGE = `${KEYCHAIN_READ_FAILED}: Aftermath could not read its data key file. Nothing was changed; check the folder's permissions and open Aftermath again.`;
 /** The throwaway value's length in the Keychain round-trip check. */
 const PROBE_BYTES = 16;
 export const DATA_KEY_FILE = "data-key.bin";
@@ -134,8 +137,9 @@ const cipherFor = (dataDir: string): Cipher => {
 };
 
 /**
- * The Keychain could not be used this launch (Deny, locked, not reachable). Its message starts with
- * the code, like the server's `data-dir-*:` refusals, and never names a value or a path.
+ * The Keychain could not be used this launch (Deny, locked, not reachable) to read or to create the
+ * data key. Its message starts with the code, like the server's `data-dir-*:` refusals, and never
+ * names a value or a path.
  */
 export class KeychainUnavailableError extends Error {
   readonly code = KEYCHAIN_UNAVAILABLE;
@@ -145,11 +149,23 @@ export class KeychainUnavailableError extends Error {
   }
 }
 
+/** The data key file exists but could not be read (an I/O error: EACCES, EIO, EMFILE). Names no path. */
+export class KeychainReadError extends Error {
+  readonly code = KEYCHAIN_READ_FAILED;
+  constructor() {
+    super(KEYCHAIN_READ_FAILED_MESSAGE);
+    this.name = "KeychainReadError";
+  }
+}
+
 interface KeychainState {
   readonly dir: string;
   readonly cipher: Cipher;
   dataKey?: Buffer;
-  /** `undefined`: not read yet (or the last read could not reach the Keychain). */
+  /**
+   * `undefined`: not read yet, or the last read hit a Keychain that did not work (tried again next
+   * time). `null`: none saved, or a file a working Keychain cannot open (kept, logged once).
+   */
   googleClient?: GoogleClient | null;
 }
 
@@ -175,61 +191,85 @@ const cipherWorks = (cipher: Cipher): boolean => {
   }
 };
 
-const makeDataKey = (s: KeychainState, file: string): Buffer => {
+/** A fresh key and its Keychain ciphertext; nothing is written. A refusing Keychain throws the typed error. */
+const sealNewKey = (s: KeychainState): { key: Buffer; sealed: Buffer } => {
   const key = randomBytes(DATA_KEY_BYTES);
-  let sealed: Buffer;
   try {
-    sealed = s.cipher.encrypt(key.toString(DATA_KEY_ENCODING));
+    return { key, sealed: s.cipher.encrypt(key.toString(DATA_KEY_ENCODING)) };
   } catch {
     throw new KeychainUnavailableError();
   }
-  writePrivate(file, sealed);
-  return key;
+};
+
+/** The data key inside `sealed`, or `undefined` when it does not open (or opens to the wrong length). */
+const openDataKey = (s: KeychainState, sealed: Buffer): Buffer | undefined => {
+  try {
+    const opened = Buffer.from(s.cipher.decrypt(sealed), DATA_KEY_ENCODING);
+    return opened.length === DATA_KEY_BYTES ? opened : undefined;
+  } catch {
+    return undefined;
+  }
 };
 
 /**
  * The data key: made once (random, `DATA_KEY_BYTES`), Keychain-encrypted at
- * `<dataDir>/keychain/data-key.bin`, then read back on every launch.
- *
- * A file that does not open is never given up on a Keychain failure: when the Keychain itself
- * fails a round trip (Deny, locked, unreachable), this throws `KeychainUnavailableError` and leaves
- * the file exactly as it is, so the next launch with a working Keychain opens it again. Only when
- * a working Keychain still cannot open it (the file is corrupt, truncated, or sealed by another
- * Keychain entry) is it proven unreadable: it is then kept aside under `.unreadable-<ms>` (never
- * deleted) and a new key is made, and what the old one sealed reads as signed out.
+ * `<dataDir>/keychain/data-key.bin`, then read back on every launch. The key is given up only
+ * when it is proven unreadable; every other failure stops the boot and leaves the file as it is:
+ * - the file cannot be read (an I/O error): `KeychainReadError`;
+ * - it does not open and the Keychain fails a round trip on a throwaway value (Deny, locked,
+ *   unreachable): `KeychainUnavailableError`;
+ * - it does not open, the round trip passes, and a second decrypt of the same bytes opens it (a
+ *   transient failure): that key is used.
+ * Proven unreadable means a working Keychain (round trip passed) failed to open the same bytes
+ * twice: the file is corrupt, truncated, or sealed by another Keychain entry. Then a new key is
+ * sealed first (a refusal throws before anything moves), the old file is kept aside under
+ * `.unreadable-<ms>` (never deleted), and the new one is written; what the old key sealed reads
+ * as signed out.
  */
 export const dataKey = (): Buffer => {
   const s = current();
   if (s.dataKey !== undefined) return s.dataKey;
   ensureDir(s.dir);
   const file = path.join(s.dir, DATA_KEY_FILE);
-  let key: Buffer | undefined;
-  if (existsSync(file)) {
-    try {
-      const opened = Buffer.from(s.cipher.decrypt(readFileSync(file)), DATA_KEY_ENCODING);
-      if (opened.length === DATA_KEY_BYTES) key = opened;
-    } catch {
-      // Judged below: a Keychain failure or a file that does not open.
-    }
-    if (key === undefined) {
-      if (!cipherWorks(s.cipher)) {
-        console.error(`[desktop] keychain: ${KEYCHAIN_UNAVAILABLE}; the data key is left as it is`);
-        throw new KeychainUnavailableError();
-      }
-      console.error("[desktop] keychain: the data key does not open with a working Keychain; keeping it aside and making a new one");
-      renameSync(file, `${file}${UNREADABLE_SUFFIX}${Date.now()}`);
-    }
+  if (!existsSync(file)) {
+    const fresh = sealNewKey(s);
+    writePrivate(file, fresh.sealed);
+    s.dataKey = fresh.key;
+    return s.dataKey;
   }
-  s.dataKey = key ?? makeDataKey(s, file);
+  let sealed: Buffer;
+  try {
+    sealed = readFileSync(file);
+  } catch {
+    console.error(`[desktop] keychain: ${KEYCHAIN_READ_FAILED}; the data key is left as it is`);
+    throw new KeychainReadError();
+  }
+  let key = openDataKey(s, sealed);
+  if (key === undefined) {
+    if (!cipherWorks(s.cipher)) {
+      console.error(`[desktop] keychain: ${KEYCHAIN_UNAVAILABLE}; the data key is left as it is`);
+      throw new KeychainUnavailableError();
+    }
+    key = openDataKey(s, sealed);
+  }
+  if (key === undefined) {
+    const fresh = sealNewKey(s);
+    console.error("[desktop] keychain: the data key does not open with a working Keychain; keeping it aside and making a new one");
+    renameSync(file, `${file}${UNREADABLE_SUFFIX}${Date.now()}`);
+    writePrivate(file, fresh.sealed);
+    key = fresh.key;
+  }
+  s.dataKey = key;
   return s.dataKey;
 };
 
 const isGoogleClient = Schema.is(GoogleClient);
 
 /**
- * The saved Google OAuth client, or `null` (none saved, or the file no longer opens). Read from the
- * Keychain once and then kept in memory, so asking again (Settings opening) decrypts nothing; a
- * read that could not reach the Keychain is not kept and is tried again next time.
+ * The saved Google OAuth client, or `null` (none saved, or the file does not open). Read from the
+ * Keychain once and then kept in memory, so asking again (Settings opening) decrypts nothing. A
+ * file a working Keychain cannot open (corrupt, schema-invalid) is kept as `null` and logged once;
+ * only a read error or a Keychain that fails its round trip is left uncached and tried again.
  */
 export const readGoogleClient = (): GoogleClient | null => {
   const s = current();
@@ -239,16 +279,28 @@ export const readGoogleClient = (): GoogleClient | null => {
     s.googleClient = null;
     return null;
   }
+  let sealed: Buffer;
   try {
-    const parsed: unknown = JSON.parse(s.cipher.decrypt(readFileSync(file)));
+    sealed = readFileSync(file);
+  } catch {
+    console.error("[desktop] keychain: the Google client could not be read");
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(s.cipher.decrypt(sealed));
     if (isGoogleClient(parsed)) {
       s.googleClient = { clientId: parsed.clientId, clientSecret: parsed.clientSecret };
       return s.googleClient;
     }
   } catch {
-    // Reported below without the content.
+    // Judged below without the content.
+  }
+  if (!cipherWorks(s.cipher)) {
+    console.error(`[desktop] keychain: ${KEYCHAIN_UNAVAILABLE}; the Google client is not read this time`);
+    return null;
   }
   console.error("[desktop] keychain: the Google client does not open");
+  s.googleClient = null;
   return null;
 };
 
