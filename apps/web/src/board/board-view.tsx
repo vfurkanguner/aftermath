@@ -184,7 +184,13 @@ const boardAnnouncer = (Base: PluginBase, id: string, announcements: Record<stri
     }
   };
 
-const label =(column: BoardColumnId): string => BOARD_COLUMN_LABELS[column];
+const label = (column: BoardColumnId): string => BOARD_COLUMN_LABELS[column];
+/**
+ * Final review A-M1: logged when @dnd-kit's Accessibility plugin is not found among its defaults
+ * (a release moved the string it is found by). Its quadratic default is then back (~140 ms at 1 000
+ * cards); this line makes that loud instead of leaving it to the perf lane.
+ */
+const A11Y_PLUGIN_MISSING_LOG = "[board] @dnd-kit's Accessibility plugin was not found; its default announcer is back";
 const quoted = (title: string): string => `“${title}”`;
 const isColumnId = (id: string): id is BoardColumnId => (BOARD_COLUMNS as readonly string[]).includes(id);
 
@@ -586,6 +592,7 @@ export function BoardView({ projectId, meta }: { projectId: string; meta: BoardM
         const announcer = boardAnnouncer(Object.getPrototypeOf(found) as PluginBase, options.id, announcements as unknown as Record<string, Announcer>);
         return defaults.map((plugin) => (plugin === found ? (announcer as unknown as typeof plugin) : plugin));
       }
+      console.error(A11Y_PLUGIN_MISSING_LOG);
       return defaults.map((plugin) =>
         typeof plugin === "function" && !Object.prototype.hasOwnProperty.call(plugin, "configure")
           ? (plugin as unknown as { configure(o: object): typeof plugin }).configure(options)

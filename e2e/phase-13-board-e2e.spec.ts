@@ -56,6 +56,8 @@ const PAST_WINDOW_MS = START_UNDO_MS + 1_500;
 const CARD_TRIGGERS = ["cards_search_ad", "cards_search_ai", "cards_search_au"];
 /** The board header's quiet meta (unslop audit item 5). */
 const RUNNING_META = "Running 0 of 3";
+/** Final review A-M1: the board's log when @dnd-kit's Accessibility plugin is not found. */
+const A11Y_PLUGIN_MISSING = "Accessibility plugin was not found";
 
 // oxlint-disable-next-line no-empty-pattern
 test.afterEach(async ({}, info) => {
@@ -119,11 +121,27 @@ test("board-six-columns", async () => {
       await screenshot(e.page, "board-six-columns", "window-min-scrolled");
     }
   }
+
+  // Final review A-M1: the board's own announcer replaced @dnd-kit's Accessibility plugin (found
+  // by its source); were it not found, the board logs it. A board mounted afresh logs nothing.
+  const logged: string[] = [];
+  e.page.on("console", (msg) => {
+    if (msg.type() === "error" && msg.text().includes(A11Y_PLUGIN_MISSING)) logged.push(msg.text());
+  });
+  await setWindowSize(e, WINDOW_WIDE);
+  await e.page.keyboard.press("Meta+KeyW");
+  await expect(e.page.getByTestId("board-panel")).toHaveCount(0, { timeout: UI_MS });
+  await e.page.keyboard.press("Meta+KeyB");
+  await expect(card(e.page, "ask card")).toBeVisible({ timeout: UI_MS });
+  await dragCard(e.page, "ask card", "review", 0);
+  await waitColumn(e.page, "ask card", "review");
+  expect(logged).toEqual([]);
   evidence("board-six-columns", {
     columns: [...COLUMNS],
     labels: COLUMNS.map((c) => COLUMN_LABELS[c]),
     running: RUNNING_META,
     sizes,
+    accessibilityPluginReplaced: true,
   });
 });
 
