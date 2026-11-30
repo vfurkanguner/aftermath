@@ -547,11 +547,18 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * `ensuring` releases it.
      */
     const forget = (run: LiveRun) =>
-      Effect.sync(() => {
+      Effect.suspend(() => {
+        // Still listed: an agent-opened window that ends before its time (a passing window was
+        // unlisted by `windowClosed`). Its toasts are told, so none offers an Undo that can only
+        // fail (final review B-M2).
+        const window = agentWindows.get(run.id);
         agentWindows.delete(run.id);
         if (runs.get(run.id) === run) runs.delete(run.id);
         if (run.turnId !== null && turnIndex.get(run.turnId) === run.id) turnIndex.delete(run.turnId);
         if (run.phase !== "suite") releaseTest(run);
+        return window === undefined
+          ? Effect.void
+          : PubSub.publish(agentStartHub, { ...window, undoRemainingMs: 0, closed: true }).pipe(Effect.asVoid);
       });
 
     /**

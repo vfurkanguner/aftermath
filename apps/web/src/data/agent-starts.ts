@@ -1,5 +1,5 @@
 import { Effect, Stream } from "effect";
-import { pushStartToast } from "@/board/toast-store";
+import { dismissToast, pushStartToast } from "@/board/toast-store";
 import { onConnected } from "./connection";
 
 /*
@@ -25,6 +25,12 @@ export const watchAgentStarts = (projectIds: ReadonlyArray<string>): (() => void
       Effect.sync(() => {
         const now = performance.now();
         forgetPassed(now);
+        // Final review B-M2: the window closed early (the owner moved the card or undid it):
+        // its toast goes, rather than offer an Undo that could only say "Could not undo".
+        if (start.closed === true) {
+          dismissToast(start.runId);
+          return;
+        }
         if (start.undoRemainingMs <= 0 || announced.has(start.runId)) return;
         announced.set(start.runId, now + start.undoRemainingMs);
         pushStartToast({

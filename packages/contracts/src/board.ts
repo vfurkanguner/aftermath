@@ -507,6 +507,11 @@ export const AgentStart = Schema.Struct({
   undoRemainingMs: NonNegativeInt,
   /** The agent's label, e.g. "Claude". */
   agent: Schema.String,
+  /**
+   * Final review B-M2: the window closed before its time (the owner moved the card, or undid it):
+   * the renderer drops its toast, whose Undo could only fail now. Absent on an opening.
+   */
+  closed: Schema.optionalKey(Schema.Boolean),
 });
 export type AgentStart = typeof AgentStart.Type;
 
