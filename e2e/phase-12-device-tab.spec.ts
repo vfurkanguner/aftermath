@@ -825,11 +825,16 @@ test("device-stale-answer", async () => {
   // open still succeeds) and the device is picked again at once. The app's RPC traffic is watched
   // to prove the race happened: two successful opens with the same session, the first answered
   // after the Cancel was sent. A try that missed it is repeated; never passed.
-  const TRIES = 5;
+  /**
+   * How long after the pick each try cancels: the open must be past the server's last cancel check
+   * (the helper spawned) and not yet answered (the helper's hello), a window that moves with load.
+   */
+  const CANCEL_DELAYS_MS = [150, 300, 450, 600, 800, 1_000, 1_300, 1_600, 2_000, 2_500];
+  const TRIES = CANCEL_DELAYS_MS.length;
   // The RPC socket the spec can watch is one opened after its listener: a reload opens one.
   await P().reload();
   await expect(P().getByTestId("thread-row").first()).toBeVisible({ timeout: UI_MS });
-  const tries: { opens: number; answers: { after: boolean; session: string | null }[]; viewSession: string | null; race: boolean }[] = [];
+  const tries: { delayMs: number; cancelled: boolean; opens: number; answers: { after: boolean; session: string | null }[]; viewSession: string | null; race: boolean }[] = [];
   for (let i = 0; i < TRIES; i += 1) {
     await liveIn(CHAT_ONE);
     await P().getByTestId("device-close").click();
@@ -839,10 +844,14 @@ test("device-stale-answer", async () => {
     await sleep(2_000);
     const openIds = new Set(rpcLog.opens.keys());
     const answersFrom = rpcLog.answers.length;
+    const delayMs = CANCEL_DELAYS_MS[i]!;
     await row.click();
-    await P().getByTestId("device-cancel").click();
-    const cancelAt = rpcLog.cancels.at(-1) ?? Date.now();
-    await row.click();
+    await sleep(delayMs);
+    // Too late (the open already answered): no Cancel to press; the try records it and moves on.
+    const cancelled = (await tabRoot().getAttribute("data-state")) === "opening";
+    if (cancelled) await P().getByTestId("device-cancel").click().catch(() => undefined);
+    const cancelAt = cancelled ? (rpcLog.cancels.at(-1) ?? Date.now()) : Number.POSITIVE_INFINITY;
+    if ((await tabRoot().getAttribute("data-state")) === "picker") await row.click();
     await expect(tabRoot()).toHaveAttribute("data-state", "live", { timeout: OPEN_IOS_MS });
     const viewSession = await P().getByTestId("device-view").getAttribute("data-session-id");
     const newOpens = [...rpcLog.opens.keys()].filter((id) => !openIds.has(id));
@@ -855,7 +864,7 @@ test("device-stale-answer", async () => {
       first !== undefined &&
       first.at > cancelAt &&
       answers.every((x) => x.session !== null && x.session === viewSession);
-    tries.push({ opens: newOpens.length, answers: answers.map((x) => ({ after: x.at > cancelAt, session: x.session })), viewSession, race });
+    tries.push({ delayMs, cancelled, opens: newOpens.length, answers: answers.map((x) => ({ after: x.at > cancelAt, session: x.session })), viewSession, race });
     if (!race) continue;
     // The stale answer has landed: the session must stay live and keep streaming.
     await sleep(5_000);
