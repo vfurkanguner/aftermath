@@ -35,6 +35,8 @@ const STAND_IN_ENV = "AFTERMATH_TEST_KEYCHAIN";
 const HIDDEN_STAND_IN_DIR = "test-stand-in";
 /** In the stand-in dir: while this file exists, the stand-in refuses every call (a Keychain Deny). */
 const STAND_IN_REFUSE_FILE = "refuse";
+/** In the stand-in dir: the next call is refused and the file removed (a transient Keychain failure). */
+const STAND_IN_REFUSE_ONCE_FILE = "refuse-once";
 /** The boot-failure code when the Keychain cannot be used; the data key is left untouched. */
 export const KEYCHAIN_UNAVAILABLE = "keychain-unavailable";
 const KEYCHAIN_UNAVAILABLE_MESSAGE = `${KEYCHAIN_UNAVAILABLE}: the macOS Keychain did not let Aftermath read its data key. Nothing was changed; allow access and open Aftermath again.`;
@@ -86,12 +88,18 @@ const ensureDir = (dir: string): void => {
 
 /**
  * The test stand-in: AES-256-GCM under a key file in `dir`, made once. Layout: iv | tag | ciphertext.
- * A `refuse` file in `dir` makes every call throw, as the real Keychain does on Deny or when locked.
+ * A `refuse` file in `dir` makes every call throw, as the real Keychain does on Deny or when locked;
+ * a `refuse-once` file makes only the next call throw (and is removed), a transient failure.
  */
 const standInCipher = (dir: string): Cipher => {
   const keyOf = (): Buffer => {
     ensureDir(dir);
     if (existsSync(path.join(dir, STAND_IN_REFUSE_FILE))) throw new Error("keychain stand-in: access refused");
+    const once = path.join(dir, STAND_IN_REFUSE_ONCE_FILE);
+    if (existsSync(once)) {
+      rmSync(once, { force: true });
+      throw new Error("keychain stand-in: access refused once");
+    }
     const file = path.join(dir, STAND_IN_KEY_FILE);
     if (!existsSync(file)) writePrivate(file, randomBytes(STAND_IN_KEY_BYTES));
     const key = readFileSync(file);

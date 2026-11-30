@@ -129,6 +129,10 @@ export async function relaunchInstance(inst: Instance, opts: { ready?: boolean }
 
 /** `apps/desktop/src/keychain.ts`: while this file is in the stand-in dir, the stand-in refuses every call (a Keychain Deny). */
 export const STAND_IN_REFUSE_FILE = "refuse";
+/** The stand-in refuses only its next call, then removes this file (a transient Keychain failure). */
+export const STAND_IN_REFUSE_ONCE_FILE = "refuse-once";
+/** `keychain.ts`: the boot-failure code when the data key file cannot be read (an I/O error). */
+export const KEYCHAIN_READ_FAILED = "keychain-read-failed";
 /** The stand-in's own key file (the rig's stand-in dir; `.aftermath-probe-keychain/` in a probe's HOME). */
 export const STAND_IN_KEY_FILE = "stand-in.key";
 /** `e2e/helpers/hide-window.cjs`: the packaged probe's stand-in dir below its scratch HOME. */

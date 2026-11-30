@@ -17,13 +17,15 @@
 //   touched, and an unsigned build may even raise a Keychain prompt);
 // - a Keychain Deny or a locked Keychain makes the app give the data key up (moved aside, a new one
 //   made), so everything it sealed is lost for good; or a corrupt key file bricks every launch;
+// - a file read error (EACCES, EIO) or a Keychain that fails once and then works is taken as a
+//   corrupt key, and the key is replaced;
 // - the packaged probe (every phase-8/9 probe launch) reaches the real Keychain because its shim's
 //   `safeStorage` is not the one the app's main resolves.
 //
 // Each test runs its instance on a fresh scratch HOME, data dir and stand-in dir, window hidden.
 // Evidence holds file names, sizes, counts and booleans only: never the secret or the token.
 import { randomBytes } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { openSettings } from "./helpers/phase9";
@@ -48,6 +50,8 @@ import {
   scanForSecrets,
   STAND_IN_KEY_FILE,
   STAND_IN_REFUSE_FILE,
+  STAND_IN_REFUSE_ONCE_FILE,
+  KEYCHAIN_READ_FAILED,
   UI_MS,
 } from "./helpers/phase14";
 import { launchApp, makeTempHome, removeTempRoot } from "./helpers/launch";
@@ -316,4 +320,44 @@ test("secrets-probe-keychain-is-stand-in", async () => {
   } finally {
     removeTempRoot(root);
   }
+});
+
+test("secrets-data-key-read-error-or-transient-keeps-key", async () => {
+  const t = "secrets-data-key-read-error-or-transient-keeps-key";
+  let a = track(await launchInstance("A"));
+  const original = readFileSync(dataKeyPath(a));
+  await a.app.close();
+
+  // (a) The key file cannot be read (EACCES): the boot stops with its own code, the file stays.
+  chmodSync(dataKeyPath(a), 0o000);
+  let readErrorMessage = "";
+  try {
+    a = track(await relaunchInstance(a, { ready: false }));
+    await expect(a.page.locator("h1")).toHaveText(BOOT_FAILED_TITLE, { timeout: UI_MS });
+    readErrorMessage = (await a.page.locator("pre").textContent()) ?? "";
+    await screenshot(a.page, t, "read-error");
+  } finally {
+    chmodSync(dataKeyPath(a), 0o600);
+  }
+  expect(readErrorMessage.startsWith(`${KEYCHAIN_READ_FAILED}:`), readErrorMessage).toBe(true);
+  const namesAfterReadError = keychainNames(a);
+  expect(namesAfterReadError).toEqual([DATA_KEY_FILE]);
+  const keptAfterReadError = readFileSync(dataKeyPath(a)).equals(original);
+  expect(keptAfterReadError).toBe(true);
+
+  // (b) The Keychain fails once (the first decrypt) and then works: the same key, nothing aside.
+  writeFileSync(join(a.keychainDir, STAND_IN_REFUSE_ONCE_FILE), "");
+  a = track(await relaunchInstance(a));
+  await screenshot(a.page, t, "transient");
+  const refuseOnceConsumed = !existsSync(join(a.keychainDir, STAND_IN_REFUSE_ONCE_FILE));
+  expect(refuseOnceConsumed).toBe(true);
+  const namesAfterTransient = keychainNames(a);
+  expect(namesAfterTransient).toEqual([DATA_KEY_FILE]);
+  const keptAfterTransient = readFileSync(dataKeyPath(a)).equals(original);
+  expect(keptAfterTransient).toBe(true);
+
+  evidence(t, {
+    readError: { messageCode: readErrorMessage.split(":")[0], keychainFiles: namesAfterReadError, dataKeyUnchanged: keptAfterReadError },
+    transient: { refuseOnceConsumed, keychainFiles: namesAfterTransient, dataKeyUnchanged: keptAfterTransient },
+  });
 });
