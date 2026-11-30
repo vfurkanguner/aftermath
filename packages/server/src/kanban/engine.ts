@@ -60,7 +60,7 @@ import { requireProjectGitDir } from "../git/project-git-dir.js";
 import { loginPathReady } from "../login-path.js";
 import { defaultSuiteCommand, detectConfig, e2eMcpServer, readTestSettings, safeProjectFolder } from "./e2e-config.js";
 import { openSuitePids } from "./suite-pids.js";
-import { continuePrompt, firstPrompt, testFailurePrompt, testPrompt } from "./prompt.js";
+import { continuePrompt, firstPrompt, setupPrompt, testFailurePrompt, testPrompt } from "./prompt.js";
 import { deleteKeptReports, runSuite, type SuiteOutcome } from "./test-run.js";
 import { needsRebalance, rankAt, rebalance } from "./ranks.js";
 import { slugify } from "./slug.js";
@@ -255,6 +255,11 @@ export interface KanbanEngineShape {
   }) => Effect.Effect<StartInfo | null, CardNotFound | CardBusy | CardInvalid>;
   readonly undo: (cardId: string, runId: string) => Effect.Effect<void, CardNotFound | UndoExpired>;
   readonly resume: (cardId: string) => Effect.Effect<StartInfo, CardNotFound | CardBusy>;
+  /**
+   * "Set up e2e for this project": a `setup` run (one agent turn, one slot) on a Test card whose
+   * test errored for want of an e2e setup. The card stays in Test; no test starts afterwards.
+   */
+  readonly setUpE2e: (cardId: string) => Effect.Effect<StartInfo, CardNotFound | CardBusy>;
   readonly stop: (cardId: string) => Effect.Effect<void, CardNotFound>;
   /** The card's live `test` run while it only waits (window or queued), else undefined. */
   readonly waitingTestOf: (cardId: string) => LiveRun | undefined;
@@ -540,9 +545,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               ...(run.turnId === null ? { startedAt: null } : {}),
             }).pipe(withDb);
             if (ok) {
-              // A test run that could not start its agent or find its e2e setup: `test-error`,
-              // the card stays in Test.
-              yield* Cards.setAttention(run.cardId, run.kind === "test" ? "test-error" : "failed", message).pipe(withDb);
+              // A test (or e2e set-up) run that could not start its agent or find its e2e setup:
+              // `test-error`, the card stays in Test.
+              const inTest = run.kind === "test" || run.kind === "setup";
+              yield* Cards.setAttention(run.cardId, inTest ? "test-error" : "failed", message).pipe(withDb);
               yield* logRun(run.id, "failed");
             }
           }),
@@ -811,11 +817,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           const text =
             run.kind === "test"
               ? testPrompt(card.value)
-              : Option.isSome(failedReport)
-                ? testFailurePrompt(failedReport.value)
-                : Option.isNone(lastStarted) || lastStarted.value.contentRev === NEVER_SENT_REV
-                  ? firstPrompt(card.value)
-                  : continuePrompt(card.value, lastStarted.value);
+              : run.kind === "setup"
+                ? setupPrompt(card.value)
+                : Option.isSome(failedReport)
+                  ? testFailurePrompt(failedReport.value)
+                  : Option.isNone(lastStarted) || lastStarted.value.contentRev === NEVER_SENT_REV
+                    ? firstPrompt(card.value)
+                    : continuePrompt(card.value, lastStarted.value);
           // A test-writing turn gets the e2e MCP server; no other turn ever does.
           const mcp = run.kind === "test" && run.test !== null ? { [E2E_MCP_SERVER_NAME]: run.test.mcp } : undefined;
           const images = (yield* Cards.unsentImages(run.cardId).pipe(withDb)).map((i) => i.id);
@@ -1499,7 +1507,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 }),
               );
             }
-            if (card.attention === null && !unsaved.has(card.id)) {
+            // A Test card with no live run may always run its tests again (after "Set up e2e for
+            // this project", say, it has no attention and nothing else would start them).
+            if (card.attention === null && !unsaved.has(card.id) && card.column !== "test") {
               return yield* Effect.fail(new CardBusy({ reason: "not-interrupted" }));
             }
             if (card.column === "test") {
@@ -1520,6 +1530,50 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             // No undo window: the owner pressed a button. Admitted at once when a slot is free
             // and no queued run that could start is ahead of it.
             const run = yield* insertLive(card, "resume", "queued", {
+              reserved: false,
+              fromColumn: null,
+              fromRank: null,
+              startsAtMs: null,
+            });
+            const admitted = slotFree(run) && threadIdle(run.threadId);
+            if (admitted) {
+              run.phase = "starting";
+              yield* logRun(run.id, "starting");
+              yield* forkStart(run);
+            } else {
+              yield* logRun(run.id, "queued");
+            }
+            return { runId: run.id, queued: !admitted, undoMs: 0 };
+          }),
+        );
+        yield* changed(first.projectId);
+        if (start.queued) yield* promote;
+        return start;
+      });
+
+    const setUpE2e: KanbanEngineShape["setUpE2e"] = (cardId) =>
+      Effect.gen(function* () {
+        const first = yield* getCard(cardId);
+        const start = yield* withProject(
+          first.projectId,
+          Effect.gen(function* () {
+            const card = yield* getCard(cardId);
+            const live = liveRunOf(card.id);
+            if (live !== undefined) {
+              return yield* Effect.fail(
+                new CardBusy({
+                  reason: live.phase === "running" || live.phase === "suite" ? "running" : live.phase === "queued" ? "queued" : "starting",
+                }),
+              );
+            }
+            // Only where the drawer offers it: a Test card whose test found no e2e setup.
+            if (card.column !== "test") return yield* Effect.fail(new CardBusy({ reason: "not-in-progress" }));
+            if (card.attention !== "test-error" || card.lastError !== SET_UP_E2E_COPY) {
+              return yield* Effect.fail(new CardBusy({ reason: "not-interrupted" }));
+            }
+            // The owner pressed a button: no undo window. An agent turn, so it takes an agent
+            // slot like any run (ruling K-R2), queued when none is free.
+            const run = yield* insertLive(card, "setup", "queued", {
               reserved: false,
               fromColumn: null,
               fromRank: null,
@@ -1652,10 +1706,54 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         yield* sql.withTransaction(endSteps(run, activity, retry)).pipe(Effect.orDie);
       }).pipe(withDb);
 
+    /**
+     * A `setup` turn's end: the card stays in Test whatever the outcome (no test starts: the owner
+     * runs the tests again). Completed clears the attention; failed is `test-error` with the
+     * turn's message; interrupted is `interrupted` ("Run tests again"). The card is touched only
+     * while it is still in Test (and, for a background retry, has no newer live run).
+     */
+    const setupEndSteps = (
+      run: LiveRun,
+      activity: TurnEnded,
+      retry: boolean,
+      current: Option.Option<CardRow>,
+      endedAt: string,
+    ) =>
+      Effect.gen(function* () {
+        const mayTouchCard =
+          Option.isSome(current) &&
+          current.value.column === "test" &&
+          (!retry || liveRunOf(run.cardId) === undefined);
+        if (activity.outcome === "completed") {
+          const ok = yield* CardRuns.setState(run.id, "running", "completed", { endedAt });
+          if (!ok) return;
+          if (mayTouchCard && current.value.attention !== null) yield* Cards.setAttention(run.cardId, null, null);
+          yield* logRun(run.id, "completed");
+        } else if (activity.outcome === "failed") {
+          const message =
+            activity.reason === "account-login-required"
+              ? ACCOUNT_LOGIN_LAST_ERROR
+              : (activity.message ?? GENERIC_START_FAILURE);
+          const ok = yield* CardRuns.setState(run.id, "running", "failed", { error: message, endedAt });
+          if (!ok) return;
+          if (mayTouchCard) yield* Cards.setAttention(run.cardId, "test-error", message);
+          yield* logRun(run.id, "failed");
+        } else {
+          const ok = yield* CardRuns.setState(run.id, "running", "interrupted", {
+            error: USER_INTERRUPT_REASON,
+            endedAt,
+          });
+          if (!ok) return;
+          if (mayTouchCard) yield* Cards.setAttention(run.cardId, "interrupted", null);
+          yield* logRun(run.id, "interrupted");
+        }
+      });
+
     const endSteps = (run: LiveRun, activity: TurnEnded, retry: boolean) =>
       Effect.gen(function* () {
         const endedAt = now();
         const current = yield* Cards.get(run.cardId);
+        if (run.kind === "setup") return yield* setupEndSteps(run, activity, retry, current, endedAt);
         const mayTouchCard =
           Option.isSome(current) &&
           (!retry || (current.value.column === "in_progress" && liveRunOf(run.cardId) === undefined));
@@ -1824,6 +1922,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
       move,
       undo,
       resume,
+      setUpE2e,
       stop,
       waitingTestOf,
       cancelWaitingTest,

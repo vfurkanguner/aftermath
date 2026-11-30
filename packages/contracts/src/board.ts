@@ -82,6 +82,17 @@ export const TESTS_PASSED_COPY = "Tests passed";
 export const TESTS_FAILED_COPY = "Tests failed";
 export const WAITING_FOR_TEST_RUN_COPY = "Waiting for another test run";
 export const SET_UP_E2E_COPY = "Set up e2e for this project";
+/**
+ * e2e's own setup, non-interactive (`e2e init --help`, e2e 0.25.0): no model gateway, no agent
+ * skill, no MCP registration, no install. The set-up turn asks the card's agent to run it.
+ */
+export const SET_UP_E2E_COMMAND = "e2e init --yes --gateway none --skills none --mcp none --no-install";
+/**
+ * The token-free route serving a card's kept HTML report to the system browser (`?cap=`), as a
+ * sandboxed page with no network: `OpenTestReport` hands out the capability.
+ */
+export const TEST_REPORT_PATH = "/test-report";
+export const TEST_REPORT_CAP_PARAM = "cap";
 
 /** One failing test of a suite run, as e2e reported it. `screenshot`: an absolute path. */
 export const TestFailure = Schema.Struct({
@@ -238,6 +249,11 @@ export const BoardCard = Schema.Struct({
   undoRunId: Schema.NullOr(Schema.String),
   undoRemainingMs: Schema.NullOr(NonNegativeInt),
   imageCount: NonNegativeInt,
+  /**
+   * In Done only: the card's newest test run passed (it is why the card is there): its passed
+   * count and duration ("Tests passed" on the card). Null otherwise.
+   */
+  testsPassed: Schema.NullOr(Schema.Struct({ passed: NonNegativeInt, durationMs: NonNegativeInt })),
   updatedAt: Schema.String,
 });
 export type BoardCard = typeof BoardCard.Type;
@@ -267,8 +283,10 @@ export type CardRunState = typeof CardRunState.Type;
 /**
  * `test`: a move into Test (e2e). Two phases: the card's agent writes or updates tests (a turn,
  * one agent slot), then Aftermath runs the project's e2e suite (no slot; one per project).
+ * `setup`: "Set up e2e for this project" on a Test card with no e2e setup: one agent turn (one
+ * slot) asking the card's agent to run `SET_UP_E2E_COMMAND`; the card stays in Test.
  */
-export const CardRunKind = Schema.Literals(["first", "continue", "resume", "reply", "test"]);
+export const CardRunKind = Schema.Literals(["first", "continue", "resume", "reply", "test", "setup"]);
 export type CardRunKind = typeof CardRunKind.Type;
 
 export const CardRunSummary = Schema.Struct({
@@ -374,6 +392,8 @@ export class CardInvalid extends Schema.TaggedError<CardInvalid>()("CardInvalid"
     "column",
     /** A test setting out of range (timeout) or too long. */
     "test-settings",
+    /** `OpenTestReport`: the card's newest report has no HTML page Aftermath kept. */
+    "test-report",
   ]),
 }) {}
 
@@ -579,6 +599,27 @@ export const BoardRpcs = RpcGroup.make(
    * command without an App URL or the other way round; an App URL that is not `http(s)`; a
    * project folder that is absolute or leaves the worktree.
    */
+  /**
+   * "Set up e2e for this project": only on a Test card whose test errored for want of an e2e
+   * setup (else `CardBusy("not-interrupted")`, or the live run's phase). Starts a `setup` run (an
+   * agent turn, one agent slot; queued when none is free) that asks the card's agent to run
+   * `SET_UP_E2E_COMMAND`. No test starts afterwards: the owner runs the tests again.
+   */
+  Rpc.make("SetUpE2e", {
+    payload: { cardId: Schema.String },
+    success: MoveResult,
+    error: Schema.Union([CardNotFound, CardBusy, WorktreeError, DbError]),
+  }),
+  /**
+   * A capability URL (`TEST_REPORT_PATH?cap=…`, relative to the server origin) for the card's
+   * newest kept HTML report, for the system browser; it dies with the server. Fails
+   * `CardInvalid("test-report")` when there is none.
+   */
+  Rpc.make("OpenTestReport", {
+    payload: { cardId: Schema.String },
+    success: Schema.Struct({ url: Schema.String }),
+    error: Schema.Union([CardNotFound, CardInvalid, DbError]),
+  }),
   Rpc.make("SetTestSettings", {
     payload: {
       projectId: Schema.String,

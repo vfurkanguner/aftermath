@@ -93,6 +93,11 @@ export type MediaGrant = typeof MediaGrant.Type;
 export const MediaSource = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("attachment"), attachmentId: Schema.String }),
   Schema.Struct({ kind: Schema.Literal("path"), threadId: Schema.String, path: Schema.String }),
+  /**
+   * A failure screenshot of a card's newest kept test report: granted only when `path` is one the
+   * report lists, inside the data dir's kept reports (never a path the suite's report.json named).
+   */
+  Schema.Struct({ kind: Schema.Literal("test-screenshot"), cardId: Schema.String, path: Schema.String }),
 ]);
 export type MediaSource = typeof MediaSource.Type;
 

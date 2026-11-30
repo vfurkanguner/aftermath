@@ -1,7 +1,8 @@
 import { timingSafeEqual } from "node:crypto";
 import { type Server, createServer } from "node:http";
 import { homedir } from "node:os";
-import { AftermathRpcs, FILES_PATH, RPC_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
+import { join } from "node:path";
+import { AftermathRpcs, FILES_PATH, RPC_PATH, TEST_REPORT_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { NodeHttpServer } from "@effect/platform-node";
 import { Context, Duration, Effect, Exit, Layer, Option, Scope, Stream } from "effect";
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -23,7 +24,8 @@ import { makeDiagnosticsHandlers } from "./handlers/diagnostics.js";
 import { dockHandlersLayer } from "./handlers/dock.js";
 import { mediaHandlersLayer } from "./handlers/media.js";
 import { boardServiceLayer } from "./kanban/board-service.js";
-import { kanbanEngineLayer } from "./kanban/engine.js";
+import { kanbanEngineLayer, TEST_REPORTS_DIR } from "./kanban/engine.js";
+import { testReportCapsLayer, testReportRoute } from "./kanban/test-report-route.js";
 import { recoverCardRuns, recoverWorktrees } from "./kanban/recover.js";
 import { reviewHandlersLayer } from "./handlers/review.js";
 import { terminalHandlersLayer } from "./handlers/terminal.js";
@@ -145,14 +147,15 @@ const rawPathname = (url: string): string => {
 };
 
 // Runs for every request including the WebSocket upgrade; a refusal is written
-// straight to the socket, so the upgrade never completes. Exactly `FILES_PATH` passes
-// without the token: that route checks its own capability.
+// straight to the socket, so the upgrade never completes. Exactly `FILES_PATH` and
+// `TEST_REPORT_PATH` pass without the token: those routes check their own capability.
 const tokenGuard = (token: string) =>
   HttpRouter.middleware(
     (effect) =>
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
-        if (rawPathname(request.url) === FILES_PATH) return yield* effect;
+        const path = rawPathname(request.url);
+        if (path === FILES_PATH || path === TEST_REPORT_PATH) return yield* effect;
         const given = new URL(request.url, "http://localhost").searchParams.get(TOKEN_QUERY_PARAM);
         if (!tokensMatch(given, token)) {
           return HttpServerResponse.empty({ status: HTTP_UNAUTHORIZED });
@@ -226,7 +229,7 @@ export const startServer = (
       Layer.provide(Layer.succeedContext(db)),
     );
     const media = yield* Layer.buildWithScope(
-      mediaGrantsLayer.pipe(
+      mediaGrantsLayer({ testReportsDir: join(opts.dataDir, TEST_REPORTS_DIR) }).pipe(
         Layer.provideMerge(attachmentStoreLayer(opts.dataDir)),
         Layer.provide(Layer.succeedContext(db)),
       ),
@@ -268,6 +271,7 @@ export const startServer = (
     const kanban = yield* Layer.buildWithScope(
       boardServiceLayer({ removeTimeoutMs: opts.removeTimeoutMs, removeHoldMs: opts.removeHoldMs }).pipe(
         Layer.provideMerge(kanbanEngineLayer({ suiteTimeoutMs: opts.testSuiteTimeoutMs, dataDir: opts.dataDir })),
+        Layer.provideMerge(testReportCapsLayer(join(opts.dataDir, TEST_REPORTS_DIR))),
         Layer.provide(Layer.succeedContext(terminals)),
         Layer.provide(Layer.succeedContext(engine)),
         Layer.provide(Layer.succeedContext(db)),
@@ -370,7 +374,8 @@ export const startServer = (
           .pipe(Effect.andThen(presence.drop(clientId))),
     }).pipe(Layer.provide(handlers), Layer.provide(RpcSerialization.layerJson));
     const files = filesRoute.pipe(Layer.provide(Layer.succeedContext(media)));
-    const app = Layer.mergeAll(rpc, files).pipe(Layer.provide(tokenGuard(opts.token)));
+    const reports = testReportRoute.pipe(Layer.provide(Layer.succeedContext(kanban)));
+    const app = Layer.mergeAll(rpc, files, reports).pipe(Layer.provide(tokenGuard(opts.token)));
     // No per-request access log: the token-free `/files` route would let any local page or
     // process flood stderr. The server's own state lines are logged where they happen.
     const serverLayer = HttpRouter.serve(app, { disableListenLog: true, disableLogger: true }).pipe(

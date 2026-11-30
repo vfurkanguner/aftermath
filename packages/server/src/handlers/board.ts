@@ -2,6 +2,7 @@ import { BoardRpcs } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { BoardService } from "../kanban/board-service.js";
 import { KanbanEngine } from "../kanban/engine.js";
+import { TestReportCaps } from "../kanban/test-report-route.js";
 import { worktreeChatBoardHandlers } from "../worktree-chats/handlers.js";
 import { dbBoundary, dbBoundaryStream } from "./chat.js";
 
@@ -14,6 +15,7 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
   Effect.gen(function* () {
     const board = yield* BoardService;
     const engine = yield* KanbanEngine;
+    const reports = yield* TestReportCaps;
     const worktreeChats = yield* worktreeChatBoardHandlers;
     return {
       ...worktreeChats,
@@ -34,6 +36,17 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
         engine.resume(cardId).pipe(
           Effect.flatMap((start) => Effect.map(board.cardView(cardId), (card) => ({ card, start }))),
           dbBoundary("ResumeCard"),
+        ),
+      SetUpE2e: ({ cardId }) =>
+        engine.setUpE2e(cardId).pipe(
+          Effect.flatMap((start) => Effect.map(board.cardView(cardId), (card) => ({ card, start }))),
+          dbBoundary("SetUpE2e"),
+        ),
+      OpenTestReport: ({ cardId }) =>
+        board.cardView(cardId).pipe(
+          Effect.andThen(reports.grant(cardId)),
+          Effect.map((url) => ({ url })),
+          dbBoundary("OpenTestReport"),
         ),
       StopCard: ({ cardId }) =>
         engine.stop(cardId).pipe(Effect.andThen(board.cardView(cardId)), dbBoundary("StopCard")),

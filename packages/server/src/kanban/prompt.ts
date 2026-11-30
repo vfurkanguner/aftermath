@@ -1,4 +1,4 @@
-import { CONTINUE_PROMPT, TESTS_FAILED_COPY, type TestReport } from "@aftermath/contracts";
+import { CONTINUE_PROMPT, SET_UP_E2E_COMMAND, TESTS_FAILED_COPY, type TestReport } from "@aftermath/contracts";
 import type { CardRunRow } from "../db/card-runs.js";
 import type { CardRow } from "../db/cards.js";
 
@@ -19,6 +19,11 @@ const TEST_INSTRUCTIONS = [
   "The e2e MCP server is attached to this turn: open a session to drive the app and record the steps and locator assertions you then write into a test file.",
   "Prefer locator assertions over agent steps. Do not run the suite yourself: Aftermath runs it after this turn, and its result decides whether the card is done.",
 ].join("\n");
+const SETUP_INSTRUCTIONS = [
+  "This card is in Test (e2e), but the project has no e2e setup, so its tests cannot run. Set e2e up for this project:",
+  `run e2e's own setup in the project folder with the project's package manager (for example \`pnpm dlx ${SET_UP_E2E_COMMAND}\`, \`npx ${SET_UP_E2E_COMMAND}\` or \`bunx ${SET_UP_E2E_COMMAND}\`), then install the dependencies it added with the project's package manager.`,
+  "Make the generated e2e.config.ts start or reach this project's app. Do not write tests for the card yet and do not run the suite: the owner runs the tests next.",
+].join("\n");
 const FAILURE_INTRO = "The e2e suite failed on this card.";
 const FAILURE_OUTRO = "Fix the code (or a test that is wrong) so the suite passes.";
 const REPORT_LABEL = "Report: ";
@@ -29,6 +34,13 @@ const REPORT_LABEL = "Report: ";
  */
 export const testPrompt = (card: Pick<CardRow, "title" | "description">): string =>
   `${firstPrompt(card)}${TITLE_DESCRIPTION_SEPARATOR}${TEST_INSTRUCTIONS}`;
+
+/**
+ * "Set up e2e for this project" (a `setup` run): the card itself, then the set-up instructions with
+ * e2e's non-interactive init. Starts with the card's title.
+ */
+export const setupPrompt = (card: Pick<CardRow, "title" | "description">): string =>
+  `${firstPrompt(card)}${TITLE_DESCRIPTION_SEPARATOR}${SETUP_INSTRUCTIONS}`;
 
 /** Resume of a `tests-failed` card: the report of the suite run that failed. */
 export const testFailurePrompt = (report: TestReport): string => {

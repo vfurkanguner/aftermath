@@ -259,6 +259,7 @@ export const boardServiceLayer = (
       queuePosition: number | null,
       nowMs: number,
       failureReasons: ReadonlyMap<string, TurnFailureReason>,
+      testsPassed: ReadonlyMap<string, BoardCard["testsPassed"]>,
     ): BoardCard => {
       const live = engine.liveRunOf(card.id);
       const badge = badgeOf(card, live);
@@ -283,6 +284,7 @@ export const boardServiceLayer = (
         undoRunId: inWindow ? live.id : null,
         undoRemainingMs: inWindow ? Math.max(0, Math.round((live.startsAtMs ?? nowMs) - nowMs)) : null,
         imageCount,
+        testsPassed: card.column === "done" ? (testsPassed.get(card.id) ?? null) : null,
         updatedAt: card.updatedAt,
       };
     };
@@ -332,13 +334,14 @@ export const boardServiceLayer = (
         for (const w of worktrees) if (w.cardId !== null) byCard.set(w.cardId, w);
         const positions = queuePositions(cards);
         const reasons = yield* failureReasonsOf(cards);
+        const passed = yield* CardRuns.passedTestSummaries(projectId).pipe(withDb);
         const nowMs = Date.now();
         const board: Board = {
           projectId,
           maxRunning: engine.maxRunning(),
           runningAll: engine.usedSlots(),
           cards: cards.map((c) =>
-            toBoardCard(c, byCard.get(c.id), counts.get(c.id) ?? 0, positions.get(c.id) ?? null, nowMs, reasons),
+            toBoardCard(c, byCard.get(c.id), counts.get(c.id) ?? 0, positions.get(c.id) ?? null, nowMs, reasons, passed),
           ),
         };
         return board;
@@ -418,7 +421,8 @@ export const boardServiceLayer = (
         const cards = yield* Cards.listByProject(card.projectId).pipe(withDb);
         const position = queuePositions(cards).get(cardId) ?? null;
         const reasons = yield* failureReasonsOf([card]);
-        return toBoardCard(card, Option.getOrUndefined(worktree), images.length, position, Date.now(), reasons);
+        const passed = card.column === "done" ? yield* CardRuns.passedTestSummaries(card.projectId).pipe(withDb) : new Map();
+        return toBoardCard(card, Option.getOrUndefined(worktree), images.length, position, Date.now(), reasons, passed);
       });
 
     /**

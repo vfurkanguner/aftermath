@@ -18,6 +18,7 @@ import { Context, Effect, Layer, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import { MAX_GRANTS, PARTIAL_DIR } from "../config.js";
 import * as Attachments from "../db/attachments.js";
+import * as CardRuns from "../db/card-runs.js";
 import * as Threads from "../db/threads.js";
 import { isInsideDir, isInsideExcluded, physicalPath } from "../fs/physical-path.js";
 import { excludedFor, workdirFor } from "../workdir.js";
@@ -178,7 +179,11 @@ const inspect = (realPath: string, confinement: Confinement) =>
 
 const log = (line: string) => Effect.sync(() => console.error(`[server] ${line}`));
 
-export const mediaGrantsLayer = Layer.effect(
+/**
+ * `testReportsDir`: the data dir's kept test reports (`<dataDir>/test-reports`), the one root a
+ * `test-screenshot` source may be granted from. Without it such a source is always refused.
+ */
+export const mediaGrantsLayer = (opts: { readonly testReportsDir?: string } = {}) => Layer.effect(
   MediaGrants,
   Effect.gen(function* () {
     const db = yield* Effect.context<SqlClient.SqlClient>();
@@ -333,6 +338,14 @@ export const mediaGrantsLayer = Layer.effect(
             return yield* Effect.fail(new NotFound({ what: "attachment", id: source.attachmentId }));
           }
           return yield* judge(join(store.dir, row.value.fileName), [store.dir]);
+        }
+        if (source.kind === "test-screenshot") {
+          // Only a screenshot the card's newest kept report lists, and only from the kept copies.
+          const report = yield* CardRuns.latestTestReport(source.cardId).pipe(withDb);
+          const listed = Option.isSome(report) && report.value.failures.some((f) => f.screenshot === source.path);
+          const root = opts.testReportsDir === undefined ? null : realRoot(opts.testReportsDir);
+          if (!listed || root === null) return yield* unavailable("outside-roots");
+          return yield* judge(source.path, [root]);
         }
         const thread = yield* Threads.get(source.threadId).pipe(withDb);
         if (Option.isNone(thread)) {
