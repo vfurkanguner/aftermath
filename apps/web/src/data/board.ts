@@ -641,6 +641,7 @@ const recheckLostMove = (entry: Entry, cardId: string, toColumn: BoardColumn, pl
                 title: card.title,
                 queued: card.badge === "queued",
                 undoMs: card.undoRemainingMs,
+                test: card.column === "test",
               });
             }
             settle(MOVE_LOST_SAVED);
@@ -665,14 +666,17 @@ const recheckLostMove = (entry: Entry, cardId: string, toColumn: BoardColumn, pl
 const announceStart = (entry: Entry, before: BoardCard | undefined, result: MoveResult): void => {
   const { start, card } = result;
   if (start === null) return;
+  // A start in Test (e2e) is a test request: its own copy, and no chat to open (no agent turn yet).
+  const test = card.column === "test";
   pushStartToast({
     cardId: card.id,
     runId: start.runId,
     title: card.title,
     queued: start.queued,
     undoMs: start.undoMs,
+    test,
   });
-  if ((before?.threadId ?? card.threadId) === null) {
+  if (!test && (before?.threadId ?? card.threadId) === null) {
     entry.pendingOpens.set(card.id, start.runId);
   }
 };

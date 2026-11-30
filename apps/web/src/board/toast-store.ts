@@ -25,6 +25,8 @@ export interface StartToastInput {
   readonly title: string;
   readonly queued: boolean;
   readonly undoMs: number;
+  /** A move into Test (e2e), or "Run tests again": `Testing “<title>”…` (ruling K-R1). */
+  readonly test?: boolean;
 }
 
 export type StartToastPhase = "pending" | "undoing" | "expired" | "failed";
@@ -35,7 +37,7 @@ export interface StartToast {
   readonly id: string;
   readonly cardId: string;
   readonly runId: string;
-  /** `Starting “<title>”…`, `Queued “<title>”…`, or `Already started` once Undo lost. */
+  /** `Starting “<title>”…`, `Queued “<title>”…`, `Testing “<title>”…`, or `Already started` once Undo lost. */
   readonly text: string;
   /** Whole seconds left in the undo window (0 once it passed). */
   readonly secondsLeft: number;
@@ -141,8 +143,8 @@ const scheduleTick = (id: string): void => {
   }, delay);
 };
 
-const startText = (queued: boolean, title: string): string =>
-  `${queued ? "Queued" : "Starting"} “${title}”…`;
+const startText = (queued: boolean, title: string, test: boolean): string =>
+  test ? `Testing “${title}”…` : `${queued ? "Queued" : "Starting"} “${title}”…`;
 
 /** One toast per run; a second push of the same run is ignored. */
 export const pushStartToast = (input: StartToastInput): void => {
@@ -154,7 +156,7 @@ export const pushStartToast = (input: StartToastInput): void => {
       id: input.runId,
       cardId: input.cardId,
       runId: input.runId,
-      text: startText(input.queued, input.title),
+      text: startText(input.queued, input.title, input.test === true),
       secondsLeft: Math.ceil(input.undoMs / TICK_MS),
       phase: "pending",
       undoable: input.undoMs > 0,
