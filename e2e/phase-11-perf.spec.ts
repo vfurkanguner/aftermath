@@ -21,9 +21,13 @@ import {
   toMb,
 } from "./helpers/perf";
 import { PERF_ROUNDS, sleep } from "./helpers/phase10";
-import { terminals, waitForPrompt } from "./helpers/terminal";
+import { run, terminals, waitForLine, waitForPrompt } from "./helpers/terminal";
 import {
   disposeTracker,
+  receivedUnits,
+  REAPER_EVERY_MS,
+  sideHolds,
+  TERMINAL_DETACHED_TTL_MS,
   liveSideTerminal,
   newTracker,
   openColumn,
@@ -62,16 +66,13 @@ const IDLE_CALIBRATION_MS = 3_000;
 /** Quiet time before each leak snapshot (late timers, xterm's deferred work). */
 const SNAPSHOT_SETTLE_MS = 1_000;
 const PERCENT = 100;
-/** `TERMINAL_DETACHED_TTL_MS` and the reaper's period (`packages/server/src/terminal`): a PTY nobody holds that long is closed. */
-const TERMINAL_DETACHED_TTL_MS = 60_000;
-const REAPER_EVERY_MS = 10_000;
-
-/** The column PTYs held in the background (`__aftermathDiag().terminal.sideHolds`; -1 when missing). */
-const sideHolds = (page: Page): Promise<number> =>
-  page.evaluate(() => {
-    const probe = (window as unknown as { __aftermathDiag?: () => { terminal?: { sideHolds?: number } } }).__aftermathDiag;
-    return typeof probe === "function" ? (probe().terminal?.sideHolds ?? -1) : -1;
-  });
+/**
+ * A sustained output flood in chat A's first tab, which is never shown during the soak: about
+ * 10 MB/s of `y` lines until the tab closes. Its output must reach the server's ring only.
+ */
+const FLOOD_COMMAND = "sleep 2; while :; do yes | head -c 1000000; sleep 0.1; done";
+/** Where the pointer rests during the toggles: the column's body, which never moves under it. */
+const NEUTRAL_POINTER_INSET_PX = 40;
 
 // oxlint-disable-next-line no-empty-pattern
 test.afterEach(async ({}, info) => {
@@ -151,8 +152,12 @@ test(T, { tag: PERF_TAG }, async () => {
   await openColumn(page);
   for (const [i, chat] of chats.entries()) {
     if (i > 0) await dockTab(page, chat.id).click();
-    for (let t = 0; t < TABS_PER_CHAT; t++) chat.terminalIds.push(await openTerminalTab(page));
+    for (let t = 0; t < TABS_PER_CHAT; t++) {
+      chat.terminalIds.push(await openTerminalTab(page));
+      if (i === 0 && t === 0) await run(sideTerminal(page), FLOOD_COMMAND);
+    }
   }
+  const flooder = chats[0].terminalIds[0]!;
   await dockTab(page, a.id).click();
   await expect(sideTerminal(page)).toHaveAttribute("data-terminal-id", chats[0].terminalIds.at(-1)!, { timeout: UI_MS });
   expect((await terminals(page)).length).toBe(serverBaseline + CHATS * TABS_PER_CHAT);
@@ -180,10 +185,20 @@ test(T, { tag: PERF_TAG }, async () => {
     };
   };
 
+  // The pointer rests on the column's body. Left on the dock's tab strip (the last dock-tab click),
+  // the sidebar's width transition slides the strip under it and dockview's horizontal tab-strip
+  // scrollbar (`.dv-scrollbar-horizontal`) runs its 1 s hover background-color fade, which kept
+  // `settled()` waiting ~1 s per sidebar toggle (fix round 1, M2: confirmed by listing the running
+  // CSS transitions; with the pointer here only the sidebar's 180 ms width transition runs).
+  const columnBox = await sidePanel(page).boundingBox();
+  if (columnBox === null) throw new Error("the column has no box");
+  await page.mouse.move(columnBox.x + columnBox.width - NEUTRAL_POINTER_INSET_PX, columnBox.y + columnBox.height / 2);
+
   await columnCycles(page, WARMUP.cycles);
   await sidebarToggles(page, WARMUP.toggles);
   await chatSwitches(page, chats, WARMUP.switches);
   const reference = await snapshot();
+  const floodUnitsAtReference = await receivedUnits(page, flooder);
 
   type Round = { column: FrameReport; sidebar: FrameReport; switches: FrameReport };
   const rounds: Round[] = [];
@@ -197,6 +212,7 @@ test(T, { tag: PERF_TAG }, async () => {
     await startFrameProbe(page, cdp);
     await chatSwitches(page, chats, CHAT_SWITCHES);
     const switches = await stopFrameProbe(page, { idleFrameMs });
+    await page.mouse.move(columnBox.x + columnBox.width - NEUTRAL_POINTER_INSET_PX, columnBox.y + columnBox.height / 2);
     rounds.push({ column, sidebar: side, switches });
   }
   // The unseen tabs outlive the server's detached TTL plus a reaper pass (waits only when the soak was shorter).
@@ -205,6 +221,7 @@ test(T, { tag: PERF_TAG }, async () => {
   if (unseenSoFar < unseenMinMs) await sleep(unseenMinMs - unseenSoFar);
   const unseenMs = Date.now() - unseenSince;
   const final = await snapshot();
+  const floodUnitsAtEnd = await receivedUnits(page, flooder);
   await screenshot(page, T, "after-soak");
   await cdp.detach().catch(() => undefined);
 
@@ -213,6 +230,19 @@ test(T, { tag: PERF_TAG }, async () => {
   const serverAfterSoak = idsAfterSoak.length;
   const openingAfterSoak = await terminalOpening(page);
   const holdsAfterSoak = await sideHolds(page);
+
+  // Every unseen first tab comes back: its view replays and its shell answers (the flooder after a ^C).
+  for (const [i, chat] of chats.entries()) {
+    await dockTab(page, chat.id).click();
+    await expect(sideTerminal(page)).toHaveAttribute("data-terminal-id", chat.terminalIds.at(-1)!, { timeout: UI_MS });
+    await page.getByTestId("side-tab").first().click();
+    await expect(sideTerminal(page)).toHaveAttribute("data-terminal-id", chat.terminalIds[0]!, { timeout: UI_MS });
+    await expect(sideTerminal(page)).toHaveAttribute("data-state", "live", { timeout: UI_MS });
+    if (i === 0) await page.keyboard.press("Control+KeyC");
+    await run(sideTerminal(page), `echo back-${i}`);
+    await waitForLine(sideTerminal(page), `back-${i}`);
+  }
+  await screenshot(page, T, "unseen-tabs-back");
   for (const chat of chats) {
     await dockTab(page, chat.id).click();
     // The strip follows the chat a render later: wait for this chat's own tabs before closing them.
@@ -255,6 +285,7 @@ test(T, { tag: PERF_TAG }, async () => {
     serverTerminalsAfterCloseGrowth: serverAfterClose - serverBaseline,
     terminalOpeningAfterSoak: openingAfterSoak,
     sideHoldsAfterSoak: holdsAfterSoak,
+    floodUnitsWhileUnseen: floodUnitsAtEnd - floodUnitsAtReference,
     sideHoldsAfterClose: holdsAfterClose,
     unseenTabsMs: unseenMs,
   };
@@ -286,7 +317,9 @@ test(T, { tag: PERF_TAG }, async () => {
   expect(idsAfterSoak, "the same PTYs the tabs opened").toEqual(chats.flatMap((c) => c.terminalIds).sort());
   expect(openingAfterSoak, "no terminal open left in flight").toBe(0);
   expect(unseenMs, "the unseen tabs outlived the detached TTL and a reaper pass").toBeGreaterThanOrEqual(unseenMinMs);
-  expect(holdsAfterSoak, "every column PTY but the shown one is held in the background").toBe(CHATS * TABS_PER_CHAT - 1);
+  expect(holdsAfterSoak, "every column PTY is held while its tab exists").toBe(CHATS * TABS_PER_CHAT);
+  expect(floodUnitsAtReference, "the received-output counter exists").toBeGreaterThanOrEqual(0);
+  expect(floodUnitsAtEnd - floodUnitsAtReference, "no byte of the unseen flood reached the renderer").toBe(0);
   expect(holdsAfterClose, "closed tabs hold nothing").toBe(0);
   expect(serverAfterClose, "closing every tab ends every PTY").toBe(serverBaseline);
   assertBudgets(BUDGET_TEST, metrics);
