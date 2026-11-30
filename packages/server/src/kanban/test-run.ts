@@ -261,6 +261,16 @@ const ESCAPE_RULES: ReadonlyArray<string> = [
 ];
 
 /**
+ * K-R13 hardening (security review I1): WebKit is enforced by the profile, not only by the
+ * doctor's answer, which the agent-written config can forge. No Chromium, Chrome, Edge or Firefox
+ * binary may start (Playwright's browser folders, any `chrom*`/`firefox*`/`msedge*` folder or file,
+ * the installed apps), so a config that lies to the browser check fails instead of running a
+ * browser with its own sandbox off.
+ */
+const OTHER_BROWSER_RULE =
+  '(deny process-exec (regex #"/([Cc]hrom|[Ff]irefox|msedge)[^/]*(/|$)") (regex #"/(Google Chrome|Chromium|Firefox|Microsoft Edge)[^/]*\\.app/"))';
+
+/**
  * The seatbelt profile of a sandboxed card thread's suite: everything as the owner's shell may,
  * but file writes only inside the policy's `allowWrite`, and never inside its `denyWrite` (the
  * later rule wins in SBPL, so the denials come last), and none of `ESCAPE_RULES`' ways out. The
@@ -276,6 +286,7 @@ export const seatbeltProfile = (policy: SandboxPolicy): string => {
     `(allow file-write* ${subpaths([...policy.allowWrite, DEVICE_WRITE_DIR])})`,
     ...(policy.denyWrite.length === 0 ? [] : [`(deny file-write* ${subpaths(policy.denyWrite)})`]),
     ...ESCAPE_RULES,
+    OTHER_BROWSER_RULE,
   ].join("\n");
 };
 
