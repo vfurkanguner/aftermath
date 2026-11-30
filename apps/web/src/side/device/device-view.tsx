@@ -346,6 +346,7 @@ export function DeviceView({
       ref={rootRef}
       data-testid="device-view"
       data-platform={device.platform}
+      data-session-id={deviceSessionId}
       data-orientation={orientation}
       data-turns={turnsShown}
       data-frames="0"
