@@ -82,6 +82,7 @@ const OPEN_ANDROID_MS = 660_000;
 const OPEN_IOS_MS = 120_000;
 const TURN_MS = 90_000;
 const SETTLE_MS = 2_500;
+const SEARCH_READY_MS = 30_000;
 const PANEL_WIDTH = 432;
 /** The same screen, seen twice: at most this share of pixels differ (a clock, a cursor). */
 const SAME_SCREEN = 0.06;
@@ -180,6 +181,22 @@ test.describe.serial("device tools", () => {
     return { file, outcome };
   };
   const tree = async (chat: string): Promise<string> => (await ok(chat, "tree")).output;
+  /**
+   * Settings' search view takes keys only once it has settled: it opens with an animation and
+   * loads its suggestions, and keys typed meanwhile are lost (runs 4 and 5: "allpaper",
+   * "llpaper", through gRPC and adb alike). Waits for its focused field and two equal dumps.
+   */
+  const searchReady = async (chat: string): Promise<void> => {
+    let previous = "";
+    const until = Date.now() + SEARCH_READY_MS;
+    for (;;) {
+      await sleep(SETTLE_MS);
+      const now = await tree(chat);
+      if (/EditText .*focused/.test(now) && now === previous) return;
+      if (Date.now() > until) throw new Error("Settings' search view did not settle");
+      previous = now;
+    }
+  };
 
   test.beforeAll(async () => {
     test.setTimeout(TEST_MS);
@@ -312,7 +329,7 @@ test.describe.serial("device tools", () => {
     const search = centerOf(settings, /Search settings|search_action_bar/);
     expect(search, "Settings' search bar").not.toBeNull();
     await ok(chats.K, `tap ${search!.x} ${search!.y}`);
-    await sleep(SETTLE_MS);
+    await searchReady(chats.K);
     await ok(chats.K, "type wallpaper");
     await sleep(SETTLE_MS);
     settings = await tree(chats.K);
@@ -419,7 +436,7 @@ test.describe.serial("device tools", () => {
     await sleep(SETTLE_MS);
     const search = centerOf(await tree(chats.N), /Search settings|search_action_bar/);
     await ok(chats.N, `tap ${search!.x} ${search!.y}`);
-    await sleep(SETTLE_MS);
+    await searchReady(chats.N);
     await ok(chats.N, "type display");
     await sleep(SETTLE_MS);
     expect(await tree(chats.N), "typed without a keyboard").toMatch(/EditText "display"/);
