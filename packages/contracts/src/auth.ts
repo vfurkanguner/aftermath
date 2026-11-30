@@ -13,6 +13,8 @@ import { DbError } from "./errors.js";
 
 /** A sign-in attempt lives this long; an attempt not finished by then binds nothing. */
 export const AUTH_ATTEMPT_TTL_MS = 10 * 60 * 1000;
+/** A session lasts until sign-out (owner): Better Auth is given ten years, i.e. no expiry in practice. */
+export const SESSION_LIFETIME_S = 10 * 365 * 24 * 60 * 60;
 /** The ceremony routes on the loopback listener (`/auth/begin`, `/auth/done`). */
 export const AUTH_CEREMONY_PREFIX = "/auth/";
 export const AUTH_BEGIN_PATH = "/auth/begin";

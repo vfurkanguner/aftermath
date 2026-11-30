@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
+import { authMigration } from "./auth-schema.js";
 import { bookmarksMigration } from "./bookmarks-schema.js";
 import { SEARCH_DDL } from "./search-schema.js";
 import { USAGE_ACCOUNTS_DDL, USAGE_DDL, USAGE_TURNS_DDL } from "./usage-schema.js";
@@ -383,4 +384,5 @@ export const migrations = {
   "0013_board_test_column": boardTestColumn,
   "0014_card_run_test_report": cardRunTestReport,
   "0015_agent_card_tools": agentCardTools,
+  "0016_auth": authMigration,
 };

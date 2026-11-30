@@ -18,3 +18,4 @@ export * from "./notify.js";
 export * from "./settings.js";
 export * from "./bookmarks.js";
 export * from "./device.js";
+export * from "./auth.js";
