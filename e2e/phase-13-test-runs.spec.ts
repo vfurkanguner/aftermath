@@ -253,6 +253,8 @@ test("test-run-cancelled-by-move", async () => {
   expect(d.card.column).toBe("review");
   expect(d.card.badge).toBeNull();
   expect(d.testReport).toBeNull();
+  // Final review A-M2: a run whose outcome is never stored leaves no report folder behind.
+  expect(existsSync(join(e.dataDir, TEST_REPORTS_DIR, d.runs[0]!.id))).toBe(false);
   const stats = (await diag(e.page)).board;
   expect([stats.pending, stats.queued, stats.running]).toEqual([0, 0, 0]);
   await screenshot(e.page, "test-run-cancelled-by-move", "moved-out");

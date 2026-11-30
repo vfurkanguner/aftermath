@@ -1001,6 +1001,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         if (setup === null) return;
         // The fiber is registered before its body runs, so its own `ensuring` always removes it.
         const registered = yield* Deferred.make<void>();
+        // Final review A-M2: set once this run's end write is under way. Until then the suite's
+        // report folder is nobody's: an abandoned or moved-out run's folder is deleted below
+        // (K-R10's pruning only sees reports that were stored).
+        let handedOver = false;
         const fiber = yield* FiberSet.run(
           starts,
           Effect.gen(function* () {
@@ -1016,11 +1020,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             });
             yield* withProject(
               run.projectId,
-              Effect.suspend(() =>
-                runs.get(run.id) === run && run.phase === "suite"
-                  ? settle(run, testEndWrite(run, outcome, false), testEndWrite(run, outcome, true))
-                  : Effect.void,
-              ),
+              Effect.suspend(() => {
+                if (runs.get(run.id) !== run || run.phase !== "suite") return Effect.void;
+                handedOver = true;
+                return settle(run, testEndWrite(run, outcome, false), testEndWrite(run, outcome, true));
+              }),
             );
             yield* changed(run.projectId);
             yield* promote;
@@ -1035,6 +1039,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 suiteFibers.delete(run.id);
                 releaseTest(run);
               }).pipe(
+                Effect.andThen(
+                  Effect.suspend(() =>
+                    handedOver || reportsRoot === null ? Effect.void : deleteKeptReports(reportsRoot, [run.id]),
+                  ),
+                ),
                 Effect.andThen(changed(run.projectId)),
                 Effect.andThen(Effect.forkIn(promote, scope)),
               ),
@@ -1055,7 +1064,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
     const testEndWrite = (run: LiveRun, outcome: SuiteOutcome, retry: boolean) =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        yield* sql
+        const stored = yield* sql
           .withTransaction(
             Effect.gen(function* () {
               const endedAt = now();
@@ -1064,7 +1073,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 endedAt,
                 ...(error === null ? {} : { error }),
               });
-              if (!ok) return;
+              if (!ok) return false;
               if (outcome.kind !== "error") yield* CardRuns.setTestReport(run.id, outcome.report);
               const current = yield* Cards.get(run.cardId);
               const card =
@@ -1083,9 +1092,13 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 }
               }
               yield* logRun(run.id, outcome.kind === "passed" ? "completed" : `failed:${outcome.kind}`);
+              return outcome.kind !== "error";
             }),
           )
           .pipe(Effect.orDie);
+        // Final review A-M2: a report this run will never store (the run had already ended, or the
+        // outcome is an error) leaves no folder behind.
+        if (!stored && reportsRoot !== null) yield* deleteKeptReports(reportsRoot, [run.id]);
         // K-R10: the card's older kept reports go once this one is stored (best effort).
         if (outcome.kind !== "error" && reportsRoot !== null) {
           const past = yield* CardRuns.testRunIdsPastNewest(run.cardId, TEST_REPORTS_KEPT_PER_CARD);
