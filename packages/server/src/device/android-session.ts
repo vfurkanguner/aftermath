@@ -6,6 +6,8 @@ import type { DeviceInputEvent, DeviceScreen } from "@aftermath/contracts";
 import protobuf from "protobufjs";
 import { runningEmulators, type AvdInfo, type RunningEmulator } from "./discovery.js";
 import { audit } from "./audit.js";
+
+const log = (line: string): void => console.error(`[server] ${line}`);
 import { guardEmulator, type EmulatorGuard, within } from "./guard.js";
 import protoText from "./proto/emulator_controller.proto?raw";
 
@@ -45,6 +47,26 @@ const ROTATION_DEGREES: Record<string, number> = {
   "portrait-upside-down": 180,
   "landscape-right": -90,
 };
+/** Steps of a navigation gesture: one touch point per step, the last lifts. */
+const GESTURE_STEPS = 8;
+/** Where a gesture starts and ends, as shares of the screen (portrait). */
+const HOME_SWIPE = { x: 0.5, fromY: 0.998, toY: 0.68 };
+const BACK_SWIPE = { y: 0.5, fromX: 0.001, toX: 0.46 };
+type GesturePoint = readonly [x: number, y: number, down: boolean];
+const swipe = (x0: number, y0: number, x1: number, y1: number): GesturePoint[] => {
+  const points: GesturePoint[] = [];
+  for (let i = 0; i <= GESTURE_STEPS; i += 1) {
+    points.push([Math.round(x0 + ((x1 - x0) * i) / GESTURE_STEPS), Math.round(y0 + ((y1 - y0) * i) / GESTURE_STEPS), true]);
+  }
+  points.push([Math.round(x1), Math.round(y1), false]);
+  return points;
+};
+/** Gesture navigation (Android 10+): a swipe up from the bottom edge is Home, in from the left edge Back. */
+const NAV_GESTURES: Record<string, (w: number, h: number) => GesturePoint[]> = {
+  home: (w, h) => swipe(w * HOME_SWIPE.x, (h - 1) * HOME_SWIPE.fromY, w * HOME_SWIPE.x, h * HOME_SWIPE.toY),
+  back: (w, h) => swipe(w * BACK_SWIPE.fromX, h * BACK_SWIPE.y, w * BACK_SWIPE.toX, h * BACK_SWIPE.y),
+};
+
 /** The W3C key values the emulator maps to Android's buttons (see `KeyboardEvent.key`). */
 const BUTTON_KEYS: Record<string, string> = {
   back: "GoBack",
@@ -229,6 +251,7 @@ const connect = async (
     chain = chain.then(() => unary(method, req)).catch(() => undefined);
   };
   const clamp = (v: number, max: number): number => Math.max(0, Math.min(max - 1, Math.round(v)));
+  let warnedNoKeyboard = false;
 
   const input = (event: DeviceInputEvent): void => {
     switch (event.type) {
@@ -242,7 +265,21 @@ const connect = async (
         return;
       case "button": {
         const key = BUTTON_KEYS[event.name];
-        if (key !== undefined) enqueue("sendKey", { eventType: "keypress", key });
+        if (key === undefined) return;
+        if (avd.keyboard) {
+          enqueue("sendKey", { eventType: "keypress", key });
+          return;
+        }
+        // An AVD without a keyboard drops every key event (measured on emulator 36.2.11: gRPC
+        // keypress, keydown/keyup and evdev codes, and the console's `event send`, all ignored).
+        // Home and Back are then the system's navigation gestures; Overview and Power have none.
+        const gesture = NAV_GESTURES[event.name];
+        if (gesture === undefined) {
+          if (!warnedNoKeyboard) log(`android: ${avd.avd} has no keyboard (hw.keyboard=no): "${event.name}" is not available`);
+          warnedNoKeyboard = true;
+          return;
+        }
+        for (const [x, y, down] of gesture(width, height)) enqueue("sendTouch", { touches: [{ x, y, identifier: 0, pressure: down ? TOUCH_PRESSURE : 0 }] });
         return;
       }
       case "rotate":

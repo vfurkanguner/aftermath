@@ -151,6 +151,11 @@ export interface AvdInfo {
   readonly dir: string;
   /** From config.ini: the portrait LCD size in pixels and its density (dpi). */
   readonly lcd: { readonly width: number; readonly height: number; readonly density: number } | null;
+  /**
+   * `hw.keyboard=yes` (Android Studio's default): the emulator has a key input device. Without it
+   * every key event (gRPC `sendKey`, the console's `event send`) is dropped by the emulator.
+   */
+  readonly keyboard: boolean;
 }
 
 export const listAvds = async (avdHome: string): Promise<AvdInfo[]> => {
@@ -178,6 +183,7 @@ export const listAvds = async (avdHome: string): Promise<AvdInfo[]> => {
       api: apiMatch === null ? 0 : Number(apiMatch[1]),
       dir,
       lcd: width > 0 && height > 0 && density > 0 ? { width, height, density } : null,
+      keyboard: (config["hw.keyboard"] ?? "").toLowerCase() === "yes",
     });
   }
   return avds;
