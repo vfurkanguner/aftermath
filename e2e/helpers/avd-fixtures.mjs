@@ -101,8 +101,9 @@ export const avdEnv = (dir) => ({
 
 /** Creates the AVD `name` (prefix `aftermath-e2e-`) inside the fixture dir. */
 /**
- * `opts.keyboard`: give the AVD a key input device (`hw.keyboard=yes`, Android Studio's default,
- * as on the owner's AVDs); avdmanager's own default is none, and such an AVD drops every key event.
+ * `opts.keyboard` (default true): give the AVD a key input device (`hw.keyboard=yes`, Android
+ * Studio's default, as on the owner's AVDs). `false` keeps avdmanager's own default, none: such an
+ * AVD drops every key event, and only a test of the adb fallback should ask for one.
  */
 export function createAvd(dir, name, opts = {}) {
   if (!isOwnedAvdHome(dir)) throw new Error(`refusing ${basename(dir)}: not a phase 12 AVD dir`);
@@ -115,7 +116,7 @@ export function createAvd(dir, name, opts = {}) {
     stdio: ["pipe", "ignore", "pipe"],
     timeout: 120_000,
   });
-  if (opts.keyboard === true) {
+  if (opts.keyboard !== false) {
     const config = join(dir, "avd", `${name}.avd`, "config.ini");
     const text = readFileSync(config, "utf8").replace(/^hw\.keyboard=.*$/m, "hw.keyboard=yes");
     writeFileSync(config, /^hw\.keyboard=/m.test(text) ? text : `${text}\nhw.keyboard=yes\n`);

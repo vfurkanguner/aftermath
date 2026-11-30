@@ -772,8 +772,8 @@ test.describe("device service", () => {
     foreignEmulators = foreignEmulatorPids();
     sims = createSimSet(3);
     // A as Android Studio makes AVDs (a keyboard: Home/Back/Overview/Power are keys); F as
-    // avdmanager does (no keyboard: Home and Back are navigation gestures).
-    avds = createAvdFixtures([AVD_A, AVD_F], [AVD_A]);
+    // avdmanager does (no keyboard; only the foreign-emulator test starts it).
+    avds = createAvdFixtures([AVD_A, AVD_F], [AVD_F]);
     // P stands for a device the owner booted before Aftermath started.
     bootSim(sims.set, P().udid);
     psScratch = scratchDir("ps");

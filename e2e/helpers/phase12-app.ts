@@ -91,11 +91,14 @@ export function ownerAvdStamps(): Record<string, number> {
 }
 
 /** A private AVD home with the named fixture AVDs (`aftermath-e2e-…`). */
-/** `keyboard`: the fixture AVDs that get a key input device (`hw.keyboard=yes`). */
-export function createAvdFixtures(names: string[], keyboard: ReadonlyArray<string> = []): AvdHome {
+/**
+ * Every fixture AVD gets a key input device (`hw.keyboard=yes`, as Android Studio makes them)
+ * except those named in `keyboardless` (only for a test of the adb fallback).
+ */
+export function createAvdFixtures(names: string[], keyboardless: ReadonlyArray<string> = []): AvdHome {
   const home = createAvdHome();
   avdHomes.add(home.dir);
-  return { ...home, avds: names.map((name) => createAvd(home.dir, name, { keyboard: keyboard.includes(name) })) };
+  return { ...home, avds: names.map((name) => createAvd(home.dir, name, { keyboard: !keyboardless.includes(name) })) };
 }
 
 export function destroyAvdFixtures(h: AvdHome): void {
