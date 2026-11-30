@@ -40,6 +40,8 @@ const SCOPES = "openid email profile";
 const HTTP_OK = 200;
 const HTTP_SERVER_ERROR = 500;
 const LOOPBACK = "127.0.0.1";
+/** Interactions, grants and issuer sessions outlive any one test. */
+const ARTIFACT_TTL_S = 600;
 
 export type FakeIssuer = {
   /** `http://127.0.0.1:<port>/.well-known/openid-configuration`. */
@@ -81,6 +83,7 @@ export async function startFakeIssuer(): Promise<FakeIssuer> {
     // The ID token carries the profile claims too (as Google's does).
     conformIdTokenClaims: false,
     features: { devInteractions: { enabled: false } },
+    ttl: { Interaction: ARTIFACT_TTL_S, Grant: ARTIFACT_TTL_S, Session: ARTIFACT_TTL_S },
     interactions: { url: (_ctx, interaction) => `${INTERACTION_PREFIX}${interaction.uid}` },
     findAccount: (_ctx, sub) => {
       const account = bySub.get(sub);
@@ -110,6 +113,13 @@ export async function startFakeIssuer(): Promise<FakeIssuer> {
       const accountId = FAKE_ACCOUNTS[nextLogin].sub;
       nextLogin = null;
       await provider.interactionFinished(req, res, { login: { accountId } }, { mergeWithLastSubmission: false });
+      return;
+    }
+    if (details.prompt.name === "consent" && details.session?.accountId !== undefined) {
+      const grant = new provider.Grant({ accountId: details.session.accountId, clientId: String(details.params.client_id) });
+      grant.addOIDCScope(SCOPES);
+      const grantId = await grant.save();
+      await provider.interactionFinished(req, res, { consent: { grantId } }, { mergeWithLastSubmission: true });
       return;
     }
     res.writeHead(HTTP_OK, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
