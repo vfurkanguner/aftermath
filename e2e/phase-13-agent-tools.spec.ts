@@ -70,6 +70,8 @@ const COPY_DONE_REFUSED = "Only a passing test run or the owner can put a card i
 const COPY_TEST_STAYS = "Aftermath runs the suite after this turn; finish your reply.";
 /** Final review I1. */
 const COPY_START_MORE = "Ask the owner to start more cards";
+/** The window's title strip (the side toggles' row): a toast starts below it. */
+const TITLE_STRIP_PX = 28;
 /** Ruling K-R12. */
 const E2E_UNSANDBOXED = "e2e-unsandboxed";
 const COPY_E2E_ASK = "Claude wants to run e2e tests outside its sandbox";
@@ -462,6 +464,57 @@ test("agent-start-toast-board-hidden", async () => {
     COPY_UNDONE,
   ]);
   evidence("agent-start-toast-board-hidden", { boardPanels: 0, toast: testingToast("chat test card"), undone: true });
+});
+
+test("agent-start-toast-closes-on-owner-move", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  // Final review B-M2: the owner moves a card whose agent-opened window is still open (here by
+  // RPC, as a drop held over a snapshot lands). The owner's move wins and the window is gone, so
+  // its toast goes too: no Undo is left that could only say "Could not undo".
+  const e = await setupTools();
+  await setWindowSize(e, WINDOW_WIDE);
+  await chatAgentStart(e, e.projectId, "closing chat");
+  const toast = startToast(e.page, "chat test card");
+  await expect(toast).toContainText(testingToast("chat test card"), { timeout: UI_MS });
+  const c = cardByTitle(e, "chat test card")!;
+  await rpcMove(e.page, c.id, "backlog", 0);
+  await expect(toast).toHaveCount(0, { timeout: UI_MS });
+  await expect(e.page.getByTestId("board-notice")).toHaveCount(0);
+  await new Promise((r) => setTimeout(r, PAST_WINDOW_MS));
+  expect(cardByTitle(e, "chat test card")!.column).toBe("backlog");
+  expect(runRows(e, c.id).map((r) => `${r.kind}:${r.state}`)).toEqual(["test:cancelled"]);
+  await expect(e.page.getByTestId("board-notice")).toHaveCount(0);
+  evidence("agent-start-toast-closes-on-owner-move", { ownerMove: "test → backlog", toastAfter: 0, notices: 0 });
+});
+
+test("agent-start-toast-sidebar-closed", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  // Final review B-M3: with the sidebar closed its column is not on screen; an agent's toast then
+  // sits at the main pane's top right, under the title strip, and covers neither the composer nor
+  // the pane's left edge.
+  const e = await setupTools();
+  await setWindowSize(e, WINDOW_WIDE);
+  const chat = await unsandboxedChat(e, e.projectId, "placement chat");
+  const panel = await openThreadById(e.page, chat.id);
+  await e.page.getByRole("button", { name: "Sidebar" }).click();
+  await expect(e.page.getByTestId("sidebar")).toHaveAttribute("data-open", "false");
+  const turn = await sendRpc(e.page, chat.id, "chat-test please");
+  await waitTurnEnd(e.dataDir, chat.id, turn);
+  const toast = startToast(e.page, "chat test card");
+  await expect(toast).toContainText(testingToast("chat test card"), { timeout: UI_MS });
+  const box = (await toast.boundingBox())!;
+  const composer = (await panel.getByTestId("composer").boundingBox())!;
+  const viewport = await e.page.evaluate(() => ({ width: window.innerWidth }));
+  const overlaps = (a: typeof box, b: typeof box) =>
+    a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+  expect(overlaps(box, composer)).toBe(false);
+  expect(box.x).toBeGreaterThan(viewport.width / 2);
+  expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+  expect(box.y).toBeGreaterThanOrEqual(TITLE_STRIP_PX);
+  await screenshot(e.page, "agent-start-toast-sidebar-closed", "toast");
+  await toast.getByTestId("start-toast-undo").click();
+  await expect(toast).toHaveCount(0, { timeout: UI_MS });
+  evidence("agent-start-toast-sidebar-closed", { place: "main pane, top right", overlapsComposer: false });
 });
 
 test("agent-fan-out-undo", async () => {
