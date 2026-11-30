@@ -56,6 +56,14 @@ import {
 } from "./helpers/phase14";
 import { launchApp, makeTempHome, removeTempRoot } from "./helpers/launch";
 import { target } from "./helpers/target";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { DatabaseSync } from "node:sqlite";
+import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
+import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeAccountName, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
+import { openBoardViaKey } from "./helpers/board";
+import { send } from "./helpers/project";
+import { openTerminalViaKey, run, waitForLine } from "./helpers/terminal";
 
 const { screenshot, evidence, record, writeReport } = p14;
 const SECTION_TITLE = "Sign-in";
@@ -374,4 +382,378 @@ test("secrets-data-key-transient-keychain-keeps-key", async () => {
   expect(keptAfterTransient).toBe(true);
 
   evidence(t, { refuseOnceConsumed, keychainFiles: namesAfterTransient, dataKeyUnchanged: keptAfterTransient });
+});
+
+// ---------------------------------------------------------------- Task 2: Google sign-in
+//
+// Better Auth on each instance's loopback listener, Google through the fake issuer
+// (`AFTERMATH_TEST_OIDC_DISCOVERY`), the system browser stood in for by the capture browser
+// (`AFTERMATH_TEST_OPEN_EXTERNAL=capture`: `openAuthUrl` records the URL, the test follows it).
+//
+// How this can fail (written before the code):
+// - the callback signs a stranger in on a Mac that already has an owner (no owner rule), or makes
+//   a session row for them;
+// - a session is made without a live attempt (a replayed URL, an expired or cancelled attempt, a
+//   ceremony that finishes after the renderer gave up) and the app reads it as signed in;
+// - the renderer never leaves `Signing in in your browser…` when the tab is closed (no Cancel, no
+//   expiry), or says signed in when it is not;
+// - the browser keeps a Better Auth cookie after `/auth/done` (the session would be usable from
+//   the browser), or the renderer holds the session token;
+// - the session token, an ID token or the attempt id lands in the database, a log or the output;
+// - signing in locks local use (chat, board, terminal) behind sign-in;
+// - `openAuthUrl` opens anything but the app's own `http://localhost:<port>/auth/…` (another port,
+//   another path, another host spelling, https), handing an arbitrary URL to the OS;
+// - the token guard's exemption for `/api/auth/*` and `/auth/*` lets a crafted path reach `/rpc`.
+
+const AUTH_URLS_GLOBAL = "__aftermathAuthUrls";
+const COPY_SIGN_IN_GOOGLE = "Sign in with Google";
+const COPY_PENDING = "Signing in in your browser…";
+const COPY_DIDNT_FINISH = "Sign-in didn't finish";
+const COPY_NOT_SIGNED_IN = "Not signed in";
+/** The ceremony pages (`packages/server/src/auth/ceremony-page.ts`). */
+const PAGE_SIGNED_IN = "You're signed in to Aftermath";
+const PAGE_REFUSED = "This Mac belongs to another account";
+const PAGE_DIDNT_FINISH = "This sign-in didn't finish";
+/** A short attempt TTL for the expiry case (`AFTERMATH_TEST_AUTH_ATTEMPT_TTL_MS`). */
+const SHORT_ATTEMPT_TTL_MS = 3_000;
+const BEGIN_URL = /^http:\/\/localhost:(\d+)\/auth\/begin\?attempt=([A-Za-z0-9_-]+)$/;
+const SESSION_COOKIE_NAME = /better-auth|aftermath/i;
+
+let issuer: FakeIssuer | undefined;
+let browser: CaptureBrowser | undefined;
+
+const authEnv = (extra: Record<string, string> = {}): Record<string, string> => {
+  if (issuer === undefined) throw new Error("no fake issuer");
+  return { AFTERMATH_TEST_OIDC_DISCOVERY: issuer.discoveryUrl, AFTERMATH_TEST_OPEN_EXTERNAL: "capture", ...extra };
+};
+
+const startAuthRig = async (): Promise<{ issuer: FakeIssuer; browser: CaptureBrowser }> => {
+  issuer = await startFakeIssuer();
+  browser = await captureBrowser();
+  return { issuer, browser };
+};
+
+test.afterEach(async () => {
+  await browser?.close().catch(() => undefined);
+  await issuer?.close().catch(() => undefined);
+  browser = undefined;
+  issuer = undefined;
+});
+
+/** The URLs the main recorded instead of opening the browser. */
+const capturedUrls = (inst: Instance): Promise<string[]> =>
+  inst.app.evaluate((_electron, key) => [...(((globalThis as Record<string, unknown>)[key] as string[] | undefined) ?? [])], AUTH_URLS_GLOBAL);
+
+/** Waits for the `n`th captured URL (1-based) and returns it. */
+const nthCapturedUrl = async (inst: Instance, n: number): Promise<string> => {
+  await expect.poll(async () => (await capturedUrls(inst)).length, { timeout: UI_MS }).toBeGreaterThanOrEqual(n);
+  return (await capturedUrls(inst))[n - 1]!;
+};
+
+const attemptOf = (url: string): string => BEGIN_URL.exec(url)?.[2] ?? "";
+
+/** Rows of the auth tables, read from the instance's database (read-only, beside the running app). */
+const authRows = (inst: Instance): { users: { name: string; email: string }[]; sessions: number; accounts: { accountId: string; idToken: string | null }[] } => {
+  const db = new DatabaseSync(join(inst.dataDir, DB_FILE), { readOnly: true });
+  try {
+    const users = db.prepare(`SELECT name, email FROM auth_user ORDER BY createdAt`).all() as { name: string; email: string }[];
+    const sessions = Number((db.prepare(`SELECT count(*) AS n FROM auth_session`).get() as { n: number }).n);
+    const accounts = db.prepare(`SELECT accountId, idToken FROM auth_account`).all() as { accountId: string; idToken: string | null }[];
+    return { users: users.map((u) => ({ name: u.name, email: u.email })), sessions, accounts: accounts.map((a) => ({ accountId: a.accountId, idToken: a.idToken })) };
+  } finally {
+    db.close();
+  }
+};
+
+/** Settings → Sign-in with the fake issuer's client saved. */
+const readySignIn = async (inst: Instance): Promise<Locator> => {
+  const section = await signInSection(inst.page);
+  await saveClient(section, FAKE_CLIENT);
+  await expect(section.getByTestId("sign-in-google")).toHaveText(COPY_SIGN_IN_GOOGLE, { timeout: UI_MS });
+  await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false");
+  await expect(section.getByTestId("sign-in-account")).toHaveText(COPY_NOT_SIGNED_IN);
+  return section;
+};
+
+/** Clicks `Sign in with Google`, checks the pending copy and returns the captured begin URL. */
+const startGoogle = async (inst: Instance, section: Locator, n: number): Promise<string> => {
+  await section.getByTestId("sign-in-google").click();
+  await expect(section.getByTestId("sign-in-pending")).toHaveText(COPY_PENDING, { timeout: UI_MS });
+  await expect(section.getByTestId("sign-in-cancel")).toBeVisible();
+  const url = await nthCapturedUrl(inst, n);
+  const match = BEGIN_URL.exec(url);
+  expect(match).not.toBeNull();
+  expect(Number(match![1])).toBe(await inst.serverPort());
+  return url;
+};
+
+/** A full Google sign-in as `account`; returns the begin URL. */
+const signInWithGoogle = async (inst: Instance, section: Locator, account: FakeAccountName, n: number, t: string): Promise<string> => {
+  const url = await startGoogle(inst, section, n);
+  issuer!.setNextLogin(account);
+  const page = await browser!.follow(url);
+  await expect(page.getByTestId("auth-result")).toHaveText(PAGE_SIGNED_IN, { timeout: UI_MS });
+  await screenshot(page, t, `${inst.name}-browser-done`);
+  const expected = FAKE_ACCOUNTS[account];
+  await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "true", { timeout: UI_MS });
+  await expect(section.getByTestId("sign-in-account")).toHaveText(`${expected.name} · ${expected.email}`);
+  await expect(section.getByTestId("sign-in-pending")).toHaveCount(0);
+  await expect(section.getByTestId("sign-out")).toBeVisible();
+  return url;
+};
+
+/** The renderer's own view of everything a page script can read: globals and both storages. */
+const rendererState = (page: Page) =>
+  page.evaluate(() => {
+    const w = window as unknown as Record<string, unknown>;
+    const storages: string[] = [];
+    for (const store of [window.localStorage, window.sessionStorage]) {
+      for (let i = 0; i < store.length; i++) {
+        const key = store.key(i) ?? "";
+        storages.push(`${key}=${store.getItem(key) ?? ""}`);
+      }
+    }
+    return {
+      aftermathKeys: Object.keys((w.aftermath as object | undefined) ?? {}).sort(),
+      text: JSON.stringify({ aftermath: w.aftermath, storages, cookie: document.cookie }),
+    };
+  });
+
+/** "Secrets never logged": none of `secrets` in the data dir (DB, WAL, logs, profile), the stand-in or the output. */
+const noSecretsLeft = (inst: Instance, secrets: string[]): string[] => {
+  const hits = scanForSecrets(inst, secrets);
+  expect(hits).toEqual([]);
+  return hits;
+};
+
+const idTokensSoFar = (): string[] => issuer?.lastIdTokens() ?? [];
+
+test("signin-google-owner", async () => {
+  const t = "signin-google-owner";
+  await startAuthRig();
+  const a = track(await launchInstance("A", { env: authEnv() }));
+  const b = track(await launchInstance("B", { env: authEnv() }));
+  const c = track(await launchInstance("C", { env: authEnv() }));
+
+  const results: Record<string, unknown> = {};
+  for (const [inst, account] of [[a, "owner"], [b, "owner"], [c, "ayse"]] as const) {
+    const section = await readySignIn(inst);
+    await screenshot(inst.page, t, `${inst.name}-signed-out`);
+    const url = await signInWithGoogle(inst, section, account, 1, t);
+    await screenshot(inst.page, t, `${inst.name}-signed-in`);
+    const rows = authRows(inst);
+    expect(rows.users).toEqual([{ name: FAKE_ACCOUNTS[account].name, email: FAKE_ACCOUNTS[account].email }]);
+    expect(rows.sessions).toBe(1);
+    expect(rows.accounts.map((r) => r.accountId)).toEqual([FAKE_ACCOUNTS[account].sub]);
+    // The ID token is not kept: Aftermath has no use for it.
+    expect(rows.accounts.every((r) => r.idToken === null)).toBe(true);
+    results[inst.name] = { account, users: rows.users.length, sessions: rows.sessions, idTokenStored: false, attemptIdLength: attemptOf(url).length };
+  }
+  const tokens = browser!.sessionTokens();
+  expect(tokens.length).toBe(3);
+  const idTokens = idTokensSoFar();
+  expect(idTokens.length).toBe(3);
+  const hits: Record<string, string[]> = {};
+  for (const inst of [a, b, c]) {
+    const attempts = (await capturedUrls(inst)).map(attemptOf);
+    hits[inst.name] = noSecretsLeft(inst, [...tokens, ...idTokens, ...attempts]);
+  }
+  evidence(t, { instances: results, sessionTokensSeen: tokens.length, idTokensIssued: idTokens.length, secretHits: hits });
+});
+
+test("signin-stranger-refused", async () => {
+  const t = "signin-stranger-refused";
+  await startAuthRig();
+  const a = track(await launchInstance("A", { env: authEnv() }));
+  const section = await readySignIn(a);
+  await signInWithGoogle(a, section, "owner", 1, t);
+  await section.getByTestId("sign-out").click();
+  await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false", { timeout: UI_MS });
+  await expect(section.getByTestId("sign-in-account")).toHaveText(COPY_NOT_SIGNED_IN);
+  expect(authRows(a).sessions).toBe(0);
+  await screenshot(a.page, t, "owner-signed-out");
+
+  const url = await startGoogle(a, section, 2);
+  issuer!.setNextLogin("stranger");
+  const page = await browser!.follow(url);
+  await expect(page.getByTestId("auth-result")).toHaveText(PAGE_REFUSED, { timeout: UI_MS });
+  await screenshot(page, t, "browser-refused");
+  await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false");
+  await expect(section.getByTestId("sign-in-pending")).toHaveCount(0, { timeout: UI_MS });
+  await expect(section.getByTestId("sign-in-google")).toBeVisible();
+  await screenshot(a.page, t, "app-still-signed-out");
+  const rows = authRows(a);
+  expect(rows.sessions).toBe(0);
+  expect(rows.users).toEqual([{ name: FAKE_ACCOUNTS.owner.name, email: FAKE_ACCOUNTS.owner.email }]);
+  expect(rows.accounts.map((r) => r.accountId)).toEqual([FAKE_ACCOUNTS.owner.sub]);
+  // The renderer still says signed out after a while (no late bind).
+  await a.page.waitForTimeout(UI_MS / 10);
+  await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false");
+
+  const hits = noSecretsLeft(a, [...browser!.sessionTokens(), ...idTokensSoFar(), ...(await capturedUrls(a)).map(attemptOf)]);
+  evidence(t, { users: rows.users.length, sessions: rows.sessions, strangerUser: false, pageShowed: PAGE_REFUSED, secretHits: hits });
+});
+
+test("signin-local-use-unlocked", async () => {
+  const t = "signin-local-use-unlocked";
+  await startAuthRig();
+  const zdotdir = mkdtempSync(join(tmpdir(), "aftermath-zdot-"));
+  writeFileSync(join(zdotdir, ".zshrc"), "PROMPT='%% '\n");
+  const a = track(await launchInstance("A", { env: authEnv({ SHELL: "/bin/zsh", ZDOTDIR: zdotdir }) }));
+  const section = await readySignIn(a);
+  await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false");
+  await a.page.keyboard.press("Escape");
+
+  // Chat: a scripted turn answers.
+  await send(a.page, "echo signed out");
+  await expect(a.page.getByTestId("message-assistant").last()).toHaveText("You said: echo signed out", { timeout: UI_MS });
+  await screenshot(a.page, t, "chat");
+  // Board.
+  const board = await openBoardViaKey(a.page);
+  await expect(board).toBeVisible();
+  await screenshot(a.page, t, "board");
+  // Terminal.
+  const terminal = await openTerminalViaKey(a.page);
+  await run(terminal, "echo terminal-$((40+2))");
+  await waitForLine(terminal, "terminal-42");
+  await screenshot(a.page, t, "terminal");
+  rmSync(zdotdir, { recursive: true, force: true });
+
+  const rows = authRows(a);
+  expect(rows.sessions).toBe(0);
+  const hits = noSecretsLeft(a, [...(await capturedUrls(a)).map(attemptOf)]);
+  evidence(t, { signedIn: false, chat: true, board: true, terminal: true, sessions: rows.sessions, secretHits: hits });
+});
+
+test("signin-session-server-side", async () => {
+  const t = "signin-session-server-side";
+  await startAuthRig();
+  const a = track(await launchInstance("A", { env: authEnv() }));
+  const section = await readySignIn(a);
+  const url = await startGoogle(a, section, 1);
+  issuer!.setNextLogin("owner");
+  const page = await browser!.follow(url);
+  await expect(page.getByTestId("auth-result")).toHaveText(PAGE_SIGNED_IN, { timeout: UI_MS });
+  await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "true", { timeout: UI_MS });
+  // The browser was handed the session cookie by the callback, and /auth/done took it back.
+  const tokens = browser!.sessionTokens();
+  expect(tokens.length).toBe(1);
+  const jar = await page.context().cookies();
+  // The app is `localhost`; the fake issuer (127.0.0.1) keeps its own cookies, which are not ours.
+  const appCookies = jar.filter((c) => c.domain === "localhost");
+  expect(appCookies.filter((c) => SESSION_COOKIE_NAME.test(c.name))).toEqual([]);
+  expect(appCookies).toEqual([]);
+  // A second visit to /auth/done: with the attempt cookie gone the page never says signed in.
+  const done = new URL("/auth/done", url).toString();
+  await page.goto(done);
+  await expect(page.getByTestId("auth-result")).toHaveText(PAGE_DIDNT_FINISH, { timeout: UI_MS });
+  // The renderer holds no token: not in its globals, its storages or document.cookie.
+  const state = await rendererState(a.page);
+  expect(state.aftermathKeys).toEqual(["serverUrl", "token"]);
+  for (const token of tokens) expect(state.text.includes(token)).toBe(false);
+  await screenshot(a.page, t, "app-signed-in");
+
+  const hits = noSecretsLeft(a, [...tokens, ...idTokensSoFar(), attemptOf(url)]);
+  evidence(t, {
+    appCookiesAfterDone: appCookies.map((c) => c.name),
+    rendererAftermathKeys: state.aftermathKeys,
+    rendererHoldsToken: false,
+    sessionRows: authRows(a).sessions,
+    secretHits: hits,
+  });
+});
+
+test("signin-abandoned", async () => {
+  const t = "signin-abandoned";
+  await startAuthRig();
+  const a = track(await launchInstance("A", { env: authEnv({ AFTERMATH_TEST_AUTH_ATTEMPT_TTL_MS: String(SHORT_ATTEMPT_TTL_MS) }) }));
+  const section = await readySignIn(a);
+
+  // 1. The tab is closed mid-ceremony (at the issuer's account step); Cancel returns to signed out.
+  const first = await startGoogle(a, section, 1);
+  const tab = await browser!.follow(first);
+  await expect(tab.getByTestId("fake-google-waiting")).toBeVisible({ timeout: UI_MS });
+  await tab.close();
+  await screenshot(a.page, t, "pending");
+  await section.getByTestId("sign-in-cancel").click();
+  await expect(section.getByTestId("sign-in-pending")).toHaveCount(0, { timeout: UI_MS });
+  await expect(section.getByTestId("sign-in-google")).toBeVisible();
+  await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false");
+  await screenshot(a.page, t, "cancelled");
+
+  // 2. A tab left open at the account step: the attempt expires and the renderer says so.
+  const second = await startGoogle(a, section, 2);
+  const open = await browser!.follow(second);
+  await expect(open.getByTestId("fake-google-waiting")).toBeVisible({ timeout: UI_MS });
+  const pendingSince = Date.now();
+  await expect(section.getByTestId("sign-in-failed")).toHaveText(COPY_DIDNT_FINISH, { timeout: SHORT_ATTEMPT_TTL_MS + UI_MS });
+  const expiredAfterMs = Date.now() - pendingSince;
+  await expect(section.getByTestId("sign-in-pending")).toHaveCount(0);
+  await screenshot(a.page, t, "expired");
+  // The ceremony finishes at the issuer after the attempt died: it binds nothing.
+  issuer!.setNextLogin("owner");
+  await expect(open.getByTestId("auth-result")).toHaveText(PAGE_DIDNT_FINISH, { timeout: UI_MS });
+  await screenshot(open, t, "late-finish-browser");
+
+  // 3. Replaying either URL later binds nothing either.
+  const replays: Record<string, string> = {};
+  for (const [label, url] of [["cancelled", first], ["expired", second]] as const) {
+    issuer!.setNextLogin("owner");
+    const replay = await browser!.follow(url);
+    await expect(replay.getByTestId("auth-result")).toHaveText(PAGE_DIDNT_FINISH, { timeout: UI_MS });
+    replays[label] = PAGE_DIDNT_FINISH;
+  }
+  await a.page.waitForTimeout(UI_MS / 10);
+  await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false");
+  const rows = authRows(a);
+  expect(rows.sessions).toBe(0);
+  await screenshot(a.page, t, "after-replays");
+
+  const hits = noSecretsLeft(a, [...browser!.sessionTokens(), ...idTokensSoFar(), attemptOf(first), attemptOf(second)]);
+  evidence(t, { cancelReturnedToSignedOut: true, expiredAfterMs, ttlMs: SHORT_ATTEMPT_TTL_MS, lateFinish: PAGE_DIDNT_FINISH, replays, sessions: rows.sessions, users: rows.users.length, secretHits: hits });
+});
+
+test("signin-auth-url-guard", async () => {
+  const t = "signin-auth-url-guard";
+  await startAuthRig();
+  const a = track(await launchInstance("A", { env: authEnv() }));
+  const port = await a.serverPort();
+  const other = port === 65_535 ? port - 1 : port + 1;
+  const open = (url: string): Promise<boolean> =>
+    a.page.evaluate((u) => (window as unknown as { aftermathShell: { openAuthUrl: (x: string) => Promise<boolean> } }).aftermathShell.openAuthUrl(u), url);
+  const refused = [
+    `http://localhost:${other}/auth/begin?attempt=x`,
+    `http://localhost:${port}/rpc`,
+    `http://localhost:${port}/api/auth/sign-in/oauth2`,
+    `http://localhost:${port}/authx/begin`,
+    `http://localhost:${port}/auth`,
+    `http://127.0.0.1:${port}/auth/begin?attempt=x`,
+    `https://localhost:${port}/auth/begin?attempt=x`,
+    `http://user@localhost:${port}/auth/begin?attempt=x`,
+    `http://localhost:${port}/auth/../rpc`,
+    `file:///etc/passwd`,
+    `javascript:alert(1)`,
+  ];
+  const outcomes: Record<string, boolean> = {};
+  for (const url of refused) outcomes[url] = await open(url);
+  expect(Object.values(outcomes).every((v) => v === false)).toBe(true);
+  expect(await capturedUrls(a)).toEqual([]);
+  const good = `http://localhost:${port}/auth/begin?attempt=guard-probe`;
+  const accepted = await open(good);
+  expect(accepted).toBe(true);
+  expect(await capturedUrls(a)).toEqual([good]);
+  // Nothing reached the OS hand-off either.
+  const blocked = await a.app.evaluate(() => ((globalThis as Record<string, unknown>).__aftermathBlocked as { api: string }[] | undefined) ?? []);
+  expect(blocked.filter((b) => b.api === "shell.openExternal")).toEqual([]);
+
+  // The token guard's exemption is exactly /api/auth/* and /auth/*: a crafted path never reaches /rpc.
+  const statuses: Record<string, number> = {};
+  for (const path of ["/auth/../rpc", "/auth/%2e%2e/rpc", "/api/auth/../../rpc", "/rpc"]) {
+    const res = await fetch(`http://127.0.0.1:${port}${path}`).catch(() => undefined);
+    statuses[path] = res?.status ?? 0;
+    expect(statuses[path]).toBe(401);
+  }
+  await screenshot(a.page, t);
+  const hits = noSecretsLeft(a, ["guard-probe"]);
+  evidence(t, { refused: outcomes, accepted, captured: 1, tokenGuardStatuses: statuses, secretHits: hits });
 });
