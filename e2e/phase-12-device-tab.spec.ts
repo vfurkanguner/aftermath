@@ -1055,10 +1055,17 @@ test("device-input-mapping-android", async () => {
       adb.shell(serial, "am", "start", "-W", "-n", "com.android.settings/.Settings");
       await sleep(3_000);
       let share: { u: number; v: number } | null = null;
+      let lastDump = "";
       const by = Date.now() + 30_000;
       while (share === null && Date.now() < by) {
-        share = nodeShare(adb.shell(serial, "uiautomator", "dump", "/dev/tty"), /text="Search settings"|search_action_bar/, natural, ANDROID_TURNS[orientation]!);
+        lastDump = adb.shell(serial, "uiautomator", "dump", "/dev/tty");
+        share = nodeShare(lastDump, /text="Search settings"|search_action_bar/, natural, ANDROID_TURNS[orientation]!);
         if (share === null) await sleep(1_000);
+      }
+      if (share === null) {
+        mkdirSync(artifactDir, { recursive: true });
+        writeFileSync(join(artifactDir, `device-input-mapping-android--${orientation}-dump.txt`), `${adb.shell(serial, "wm", "size")}\n${lastDump}`);
+        await canvasPng(`device-input-mapping-android--${orientation}-no-search`);
       }
       expect(share, `${orientation}: Settings' search bar`).not.toBeNull();
       // The canvas shows the picture as it comes: a share of the canvas is a share of the picture.
