@@ -6,10 +6,11 @@ import type { DeviceInputEvent, DeviceScreen } from "@aftermath/contracts";
 import protobuf from "protobufjs";
 import { runningEmulators, type AvdInfo, type RunningEmulator } from "./discovery.js";
 import { audit } from "./audit.js";
-
-const log = (line: string): void => console.error(`[server] ${line}`);
+import { type AdbBridge, shellQuote } from "./adb.js";
 import { guardEmulator, type EmulatorGuard, within } from "./guard.js";
 import protoText from "./proto/emulator_controller.proto?raw";
+
+const log = (line: string): void => console.error(`[server] ${line}`);
 
 /*
  * Android emulators over the emulator's own gRPC service (`emulator_controller.proto`, vendored
@@ -26,6 +27,14 @@ import protoText from "./proto/emulator_controller.proto?raw";
  * Frames: `streamScreenshot` as PNG at the panel's pixel width (the emulator encodes, the server
  * relays bytes; the emulator offers no JPEG, and encoding in Node would cost a core). Measured
  * here: 35 pictures/s at 432 × 936 while the launcher animates.
+ *
+ * Keys: an AVD with `hw.keyboard=yes` (Android Studio's default) takes buttons and text as gRPC
+ * `sendKey`. One without a keyboard drops every key event (measured on emulator 36.2.11: gRPC
+ * keypress, keydown/keyup and evdev codes, and the console's `event send`, all ignored), so its
+ * buttons and text go through Aftermath's own adb (`adb.ts`) as `input keyevent` / `input text`,
+ * which reach the system in every navigation mode (gestures, two or three buttons). Without adb
+ * such an AVD has no buttons and no typing: the handle says so (`buttons`, `typing`) and a tool
+ * call is refused with the reason.
  */
 
 const BOOT_POLL_MS = 500;
@@ -47,26 +56,6 @@ const ROTATION_DEGREES: Record<string, number> = {
   "portrait-upside-down": 180,
   "landscape-right": -90,
 };
-/** Steps of a navigation gesture: one touch point per step, the last lifts. */
-const GESTURE_STEPS = 8;
-/** Where a gesture starts and ends, as shares of the screen (portrait). */
-const HOME_SWIPE = { x: 0.5, fromY: 0.998, toY: 0.68 };
-const BACK_SWIPE = { y: 0.5, fromX: 0.001, toX: 0.46 };
-type GesturePoint = readonly [x: number, y: number, down: boolean];
-const swipe = (x0: number, y0: number, x1: number, y1: number): GesturePoint[] => {
-  const points: GesturePoint[] = [];
-  for (let i = 0; i <= GESTURE_STEPS; i += 1) {
-    points.push([Math.round(x0 + ((x1 - x0) * i) / GESTURE_STEPS), Math.round(y0 + ((y1 - y0) * i) / GESTURE_STEPS), true]);
-  }
-  points.push([Math.round(x1), Math.round(y1), false]);
-  return points;
-};
-/** Gesture navigation (Android 10+): a swipe up from the bottom edge is Home, in from the left edge Back. */
-const NAV_GESTURES: Record<string, (w: number, h: number) => GesturePoint[]> = {
-  home: (w, h) => swipe(w * HOME_SWIPE.x, (h - 1) * HOME_SWIPE.fromY, w * HOME_SWIPE.x, h * HOME_SWIPE.toY),
-  back: (w, h) => swipe(w * BACK_SWIPE.fromX, h * BACK_SWIPE.y, w * BACK_SWIPE.toX, h * BACK_SWIPE.y),
-};
-
 /** The W3C key values the emulator maps to Android's buttons (see `KeyboardEvent.key`). */
 const BUTTON_KEYS: Record<string, string> = {
   back: "GoBack",
@@ -74,6 +63,23 @@ const BUTTON_KEYS: Record<string, string> = {
   overview: "AppSwitch",
   power: "Power",
 };
+/** The same buttons as Android key codes, for `input keyevent` (an AVD without a keyboard). */
+const BUTTON_KEYCODES: Record<string, string> = {
+  back: "KEYCODE_BACK",
+  home: "KEYCODE_HOME",
+  overview: "KEYCODE_APP_SWITCH",
+  power: "KEYCODE_POWER",
+};
+export const ANDROID_BUTTONS = ["back", "home", "overview", "power"] as const;
+const KEYCODE_ENTER = "KEYCODE_ENTER";
+const ADB_INPUT_MS = 10_000;
+const SCREENSHOT_DEADLINE_MS = 15_000;
+
+/** `input text` takes `%s` for a space; the rest is quoted for the device's shell. */
+const inputTextArg = (text: string): string => shellQuote(text.replace(/ /g, "%s"));
+
+/** A device action that cannot run on this device; the message says why. */
+export class DeviceActionUnsupported extends Error {}
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -84,6 +90,7 @@ interface ControllerClient extends grpc.Client {
   sendKey(req: object, md: grpc.Metadata, opts: grpc.CallOptions, cb: Callback<object>): void;
   setPhysicalModel(req: object, md: grpc.Metadata, opts: grpc.CallOptions, cb: Callback<object>): void;
   streamScreenshot(req: object, md: grpc.Metadata): grpc.ClientReadableStream<ScreenshotImage>;
+  getScreenshot(req: object, md: grpc.Metadata, opts: grpc.CallOptions, cb: Callback<ScreenshotImage>): void;
 }
 interface EmulatorStatus {
   readonly booted?: boolean;
@@ -132,8 +139,19 @@ export interface AndroidDeviceHandle {
   readonly screen: DeviceScreen;
   /** The emulator process (for the pid record). */
   readonly emulatorPid: number;
+  /** `hw.keyboard=yes`: buttons and text are key events. */
+  readonly keyboard: boolean;
+  /** The buttons that work now (all four with a keyboard or adb; none without either). */
+  readonly buttons: () => ReadonlyArray<(typeof ANDROID_BUTTONS)[number]>;
   readonly stream: (width: number, onImage: (image: Buffer, width: number, height: number, timestampUs: number) => void, onEnd: () => void) => AndroidStream;
+  /** Fire and forget (the panel): an event that cannot run is logged once per kind and dropped. */
   readonly input: (event: DeviceInputEvent) => void;
+  /** The same, in order with `input`, resolved once sent; rejects `DeviceActionUnsupported` or with the failure. */
+  readonly apply: (event: DeviceInputEvent) => Promise<void>;
+  /** One PNG of the screen at exactly `width × height` pixels (the emulator scales). */
+  readonly screenshot: (width: number, height: number) => Promise<Buffer>;
+  /** A device shell line through Aftermath's adb; its stdout. Rejects `DeviceActionUnsupported` without adb. */
+  readonly shell: (command: string, timeoutMs: number) => Promise<Buffer>;
   /** Closes the gRPC channel (the emulator itself is the guard's to end). */
   readonly close: () => void;
 }
@@ -148,6 +166,8 @@ export interface AndroidBootOptions {
   readonly onProcess: (pid: number) => void;
   /** Aborted by `CancelDeviceOpen` (or the server's stop): the boot fails `cancelled`. */
   readonly signal: AbortSignal;
+  /** Aftermath's own adb (buttons and text without a keyboard, apps, URLs, the UI tree). */
+  readonly adb: AdbBridge;
 }
 
 /** The boot was abandoned through its signal. */
@@ -195,7 +215,7 @@ export const bootAndroid = async (opts: AndroidBootOptions): Promise<{ handle: A
     if (found === undefined) await sleep(DISCOVERY_POLL_MS);
   }
   if (found.grpcPort !== grpcPort || found.grpcToken === undefined) return fail("the emulator's gRPC is not the one asked for");
-  const handle = await connect(found, opts.avd, opts.bootMs, guard, opts.signal).catch((error: unknown) => fail(error instanceof Error ? error.message : String(error)));
+  const handle = await connect(found, opts.avd, opts.bootMs, guard, opts.signal, opts.adb).catch((error: unknown) => fail(error instanceof Error ? error.message : String(error)));
   return { handle, guard };
 };
 
@@ -205,6 +225,7 @@ const connect = async (
   bootMs: number,
   guard: EmulatorGuard,
   signal: AbortSignal,
+  adb: AdbBridge,
 ): Promise<AndroidDeviceHandle> => {
   const Ctor = controller();
   const client = new Ctor(`${LOOPBACK}:${emulator.grpcPort}`, grpc.credentials.createInsecure(), {
@@ -212,11 +233,11 @@ const connect = async (
   });
   const md = new grpc.Metadata();
   md.set("authorization", `Bearer ${emulator.grpcToken}`);
-  const unary = <T>(method: "getStatus" | "sendTouch" | "sendKey" | "setPhysicalModel", req: object): Promise<T> =>
+  const unary = <T>(method: "getStatus" | "sendTouch" | "sendKey" | "setPhysicalModel" | "getScreenshot", req: object, deadlineMs = RPC_DEADLINE_MS): Promise<T> =>
     new Promise((resolve, reject) => {
       audit("grpc", [method, avd.avd]);
       const call = client[method] as (r: object, m: grpc.Metadata, o: grpc.CallOptions, cb: Callback<T>) => void;
-      call.call(client, req, md, { deadline: Date.now() + RPC_DEADLINE_MS }, (error, value) => (error === null ? resolve(value as T) : reject(error)));
+      call.call(client, req, md, { deadline: Date.now() + deadlineMs }, (error, value) => (error === null ? resolve(value as T) : reject(error)));
     });
 
   const deadline = Date.now() + bootMs;
@@ -245,47 +266,73 @@ const connect = async (
   }
   const screen: DeviceScreen = { width, height, scale: density / BASE_DPI };
 
+  const adbPort = emulator.adbPort;
+  const shell = (command: string, timeoutMs: number): Promise<Buffer> =>
+    !adb.available || adbPort === undefined
+      ? Promise.reject(new DeviceActionUnsupported("adb is not available (Android SDK platform-tools)"))
+      : adb.exec(avd.avd, adbPort, command, timeoutMs);
+  const viaAdb = (): boolean => adb.available && adbPort !== undefined;
+
   // Inputs are sent in order, one at a time: a move must never overtake its down.
   let chain: Promise<unknown> = Promise.resolve();
-  const enqueue = (method: "sendTouch" | "sendKey" | "setPhysicalModel", req: object): void => {
-    chain = chain.then(() => unary(method, req)).catch(() => undefined);
+  const enqueue = (step: () => Promise<unknown>): Promise<void> => {
+    const done = chain.then(step).then(() => undefined);
+    chain = done.catch(() => undefined);
+    return done;
   };
   const clamp = (v: number, max: number): number => Math.max(0, Math.min(max - 1, Math.round(v)));
-  let warnedNoKeyboard = false;
+  /** Review NB6: each unavailable action is logged once, per action. */
+  const warned = new Set<string>();
+  const unsupported = (what: string): Promise<void> => {
+    const why = `${avd.avd} has no keyboard (hw.keyboard=no) and adb is not available: "${what}" does not work`;
+    if (!warned.has(what)) log(`android: ${why}`);
+    warned.add(what);
+    return Promise.reject(new DeviceActionUnsupported(why));
+  };
 
-  const input = (event: DeviceInputEvent): void => {
+  const apply = (event: DeviceInputEvent): Promise<void> => {
     switch (event.type) {
       case "touch":
-        enqueue("sendTouch", {
-          touches: [{ x: clamp(event.x, width), y: clamp(event.y, height), identifier: 0, pressure: event.phase === "up" ? 0 : TOUCH_PRESSURE }],
+        return enqueue(() =>
+          unary("sendTouch", {
+            touches: [{ x: clamp(event.x, width), y: clamp(event.y, height), identifier: 0, pressure: event.phase === "up" ? 0 : TOUCH_PRESSURE }],
+          }),
+        );
+      case "key": {
+        if (avd.keyboard) return enqueue(() => unary("sendKey", { text: event.text }));
+        if (!viaAdb()) return unsupported("typing");
+        // Without a keyboard the text goes in as `input text`, a line break as Enter.
+        const lines = event.text.split("\n");
+        return enqueue(async () => {
+          for (const [i, line] of lines.entries()) {
+            if (i > 0) await shell(`input keyevent ${KEYCODE_ENTER}`, ADB_INPUT_MS);
+            if (line !== "") await shell(`input text ${inputTextArg(line)}`, ADB_INPUT_MS);
+          }
         });
-        return;
-      case "key":
-        enqueue("sendKey", { text: event.text });
-        return;
+      }
       case "button": {
         const key = BUTTON_KEYS[event.name];
-        if (key === undefined) return;
-        if (avd.keyboard) {
-          enqueue("sendKey", { eventType: "keypress", key });
-          return;
-        }
-        // An AVD without a keyboard drops every key event (measured on emulator 36.2.11: gRPC
-        // keypress, keydown/keyup and evdev codes, and the console's `event send`, all ignored).
-        // Home and Back are then the system's navigation gestures; Overview and Power have none.
-        const gesture = NAV_GESTURES[event.name];
-        if (gesture === undefined) {
-          if (!warnedNoKeyboard) log(`android: ${avd.avd} has no keyboard (hw.keyboard=no): "${event.name}" is not available`);
-          warnedNoKeyboard = true;
-          return;
-        }
-        for (const [x, y, down] of gesture(width, height)) enqueue("sendTouch", { touches: [{ x, y, identifier: 0, pressure: down ? TOUCH_PRESSURE : 0 }] });
-        return;
+        const code = BUTTON_KEYCODES[event.name];
+        if (key === undefined || code === undefined) return Promise.reject(new DeviceActionUnsupported(`Android has no "${event.name}" button`));
+        if (avd.keyboard) return enqueue(() => unary("sendKey", { eventType: "keypress", key }));
+        // Review NB4: no gesture guesses (they did nothing under three-button navigation). A key
+        // event injected through adb works in every navigation mode.
+        if (!viaAdb()) return unsupported(event.name);
+        return enqueue(() => shell(`input keyevent ${code}`, ADB_INPUT_MS));
       }
       case "rotate":
-        enqueue("setPhysicalModel", { target: "ROTATION", value: { data: [0, 0, ROTATION_DEGREES[event.to] ?? 0] } });
-        return;
+        return enqueue(() => unary("setPhysicalModel", { target: "ROTATION", value: { data: [0, 0, ROTATION_DEGREES[event.to] ?? 0] } }));
     }
+  };
+  const input = (event: DeviceInputEvent): void => {
+    apply(event).catch(() => undefined);
+  };
+  const buttons = (): ReadonlyArray<(typeof ANDROID_BUTTONS)[number]> => (avd.keyboard || viaAdb() ? ANDROID_BUTTONS : []);
+
+  const screenshot = async (w: number, h: number): Promise<Buffer> => {
+    const image = await unary<ScreenshotImage>("getScreenshot", { format: "PNG", width: w, height: h }, SCREENSHOT_DEADLINE_MS);
+    if (image.image === undefined || image.image.length === 0) throw new Error("the emulator sent no picture");
+    return image.image;
   };
 
   const stream: AndroidDeviceHandle["stream"] = (panelWidth, onImage, onEnd) => {
@@ -317,8 +364,13 @@ const connect = async (
   return {
     screen,
     emulatorPid: emulator.pid,
+    keyboard: avd.keyboard,
+    buttons,
     stream,
     input,
+    apply,
+    screenshot,
+    shell,
     close: () => client.close(),
   };
 };

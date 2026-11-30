@@ -17,7 +17,8 @@ import { threadHubLayer } from "./chat/hub.js";
 import { recoverInterruptedTurns } from "./chat/recover.js";
 import { GRACEFUL_SHUTDOWN_MS, LOOPBACK_HOST, RANDOM_PORT, ServerStartError } from "./config.js";
 import { dbLayer } from "./db/client.js";
-import { deviceHandlersLayer, deviceServiceLayer } from "./device/device-service.js";
+import { DeviceService, deviceHandlersLayer, deviceServiceLayer } from "./device/device-service.js";
+import { deviceToolsProvider } from "./device/mcp-tools.js";
 import { deviceAuditPath } from "./device/audit.js";
 import { deviceStreamRoute } from "./device/stream-endpoint.js";
 import { makeAppHandlers } from "./handlers/app.js";
@@ -46,7 +47,7 @@ import { bookmarksHandlersLayer } from "./bookmarks/handlers.js";
 import { searchHandlersLayer } from "./search/handlers.js";
 import { SearchService, searchServiceLayer } from "./search/search-service.js";
 import { validateExtraWritePath } from "./sandbox/policy.js";
-import { settingsServiceLayer } from "./settings/settings-service.js";
+import { SettingsService, settingsServiceLayer } from "./settings/settings-service.js";
 import { terminalServiceLayer } from "./terminal/terminal-service.js";
 import { usageServiceLayer } from "./usage/usage-service.js";
 import { worktreeChatServiceLayer } from "./worktree-chats/service.js";
@@ -357,6 +358,15 @@ export const startServer = (
       ),
       scope,
     ).pipe(Effect.onError(() => close));
+    // Claude's device tools (Task 4): `aftermath-device` on each turn while "Let Claude use the
+    // device" is on; each call acts on the calling chat's own device only.
+    const appSettings = Context.get(engine, SettingsService);
+    chatService.addTurnTools(
+      deviceToolsProvider({
+        devices: Context.get(devices, DeviceService),
+        enabled: () => appSettings.get().device.claudeUsesDevice,
+      }),
+    );
 
     const handlers = Layer.mergeAll(
       makeAppHandlers({

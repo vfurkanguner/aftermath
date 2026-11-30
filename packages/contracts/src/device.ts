@@ -32,6 +32,21 @@ export const DEVICE_STREAM_ENDED_CODE = 4000;
 /** Close code of a stream a newer socket of the same session replaced. */
 export const DEVICE_STREAM_REPLACED_CODE = 4001;
 
+/** Task 4: Claude's device tools, an in-process MCP server attached while the setting is on. */
+export const DEVICE_SERVER_NAME = "aftermath-device";
+export const DEVICE_TOOL_NAMES = [
+  "device_screenshot",
+  "device_tap",
+  "device_swipe",
+  "device_type",
+  "device_press",
+  "device_launch_app",
+  "device_open_url",
+  "device_ui_tree",
+] as const;
+/** `device_screenshot`'s longest side, in pixels (also the tools' coordinate space). */
+export const DEVICE_TOOL_SCREEN_MAX = 1600;
+
 export const DevicePlatform = Schema.Literals(["ios", "android"]);
 export type DevicePlatform = typeof DevicePlatform.Type;
 
@@ -56,6 +71,11 @@ export const AndroidDevice = Schema.Struct({
   state: AndroidDeviceState,
   /** The running instance's console (adb serial) port. */
   port: Schema.optionalKey(PositiveInt),
+  /**
+   * `hw.keyboard=yes` (Android Studio's default): buttons and text are key events. Without one
+   * Aftermath sends them through its own adb, when the SDK has adb (`DeviceOpened.buttons`).
+   */
+  keyboard: Schema.Boolean,
 });
 export type AndroidDevice = typeof AndroidDevice.Type;
 
@@ -76,11 +96,20 @@ export const DeviceScreen = Schema.Struct({
 });
 export type DeviceScreen = typeof DeviceScreen.Type;
 
+/** iOS: home, lock, siri. Android: back, home, overview, power. */
+export const DeviceButton = Schema.Literals(["home", "lock", "siri", "back", "overview", "power"]);
+export type DeviceButton = typeof DeviceButton.Type;
+
 export const DeviceOpened = Schema.Struct({
   deviceSessionId: Schema.String,
   screen: DeviceScreen,
   /** `DEVICE_PATH?cap=…`, relative to the server origin. */
   stream: Schema.String,
+  /**
+   * Task 4: the buttons that work on this device now. iOS: home, lock, siri. Android: all four
+   * with a keyboard or with adb; none on an AVD without a keyboard when the SDK has no adb.
+   */
+  buttons: Schema.Array(DeviceButton),
 });
 export type DeviceOpened = typeof DeviceOpened.Type;
 
@@ -95,11 +124,7 @@ export const DeviceInputEvent = Schema.Union([
     y: Coordinate,
   }),
   Schema.Struct({ type: Schema.Literal("key"), text: Schema.String.check(Schema.isMaxLength(1024)) }),
-  /** iOS: home, lock, siri. Android: back, home, overview, power. */
-  Schema.Struct({
-    type: Schema.Literal("button"),
-    name: Schema.Literals(["home", "lock", "siri", "back", "overview", "power"]),
-  }),
+  Schema.Struct({ type: Schema.Literal("button"), name: DeviceButton }),
   Schema.Struct({
     type: Schema.Literal("rotate"),
     to: Schema.Literals(["portrait", "portrait-upside-down", "landscape-left", "landscape-right"]),

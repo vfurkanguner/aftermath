@@ -194,6 +194,8 @@ export interface RunningEmulator {
   readonly startedAt: number;
   readonly avd: string;
   readonly serialPort: number | undefined;
+  /** The emulator's adb port (`port.adb`, else the console port + 1, as the emulator assigns it). */
+  readonly adbPort: number | undefined;
   readonly grpcPort: number | undefined;
   /** The emulator's gRPC token when it runs with `-grpc-use-token`; never logged. */
   readonly grpcToken: string | undefined;
@@ -230,6 +232,7 @@ export const runningEmulators = async (discoveryDir: string): Promise<RunningEmu
       startedAt: row.startedAt,
       avd: ini["avd.name"],
       serialPort: positive(ini["port.serial"]),
+      adbPort: positive(ini["port.adb"]) ?? (positive(ini["port.serial"]) === undefined ? undefined : Number(ini["port.serial"]) + 1),
       grpcPort: positive(ini["grpc.port"]),
       grpcToken: ini["grpc.token"] || undefined,
     });

@@ -259,8 +259,15 @@ const auditEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
   return out;
 };
 
-export const guardEmulator = (command: ReadonlyArray<string>, env: NodeJS.ProcessEnv): EmulatorGuard => {
-  audit("emulator-spawn", [...command]);
+export const guardEmulator = (command: ReadonlyArray<string>, env: NodeJS.ProcessEnv): EmulatorGuard =>
+  guardProcess(command, env, "emulator-spawn");
+
+/**
+ * Any long-running process under the emulator's guard (Task 4: Aftermath's own adb server): ended
+ * at the guard's stdin EOF, its group SIGKILLed after the grace. `emulatorPid` is its pid.
+ */
+export const guardProcess = (command: ReadonlyArray<string>, env: NodeJS.ProcessEnv, auditTag: string): EmulatorGuard => {
+  audit(auditTag, [...command]);
   const guard = makeGuard(EMULATOR_GUARD, command, auditEnv(env));
   const emulatorPid = new Promise<number | null>((resolve) => {
     let text = "";

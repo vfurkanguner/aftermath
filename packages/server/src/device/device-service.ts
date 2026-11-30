@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   DEVICE_CAP_PARAM,
@@ -19,6 +19,7 @@ import {
   DeviceSessionNotFound,
   type DeviceStreamControl,
   DeviceUnavailable,
+  type DeviceButton,
   type DevicePlatform,
 } from "@aftermath/contracts";
 import { Context, Effect, Layer, Option } from "effect";
@@ -26,6 +27,7 @@ import { SqlClient } from "effect/sql";
 import * as Threads from "../db/threads.js";
 import { setDeviceAudit } from "./audit.js";
 import type { SuiteProc } from "../kanban/suite-pids.js";
+import { AdbBridge } from "./adb.js";
 import { BootCancelled, bootAndroid, emulatorBinaryOf, type AndroidDeviceHandle, type AndroidStream } from "./android-session.js";
 import { devicePaths, iosState, listAvds, listIos, run, runningEmulators, setXcrun, simctlArgs, xcrun, type DevicePaths } from "./discovery.js";
 import { guardShutdown, identify, identifyChecked, openDevicePids, setPsFailFile, type DevicePidRecord, type EmulatorGuard, type Guard, within } from "./guard.js";
@@ -81,7 +83,9 @@ const IDENTIFY_RETRY_MS = 500;
 const STREAM_END_SETTLE_MS = 1_000;
 /** How long the server's stop waits for helpers to end on their stdin EOF; the rest are SIGKILLed. */
 const STOP_WAIT_MS = 1_000;
-const IOS_BUTTONS = new Set(["home", "lock", "siri"]);
+const IOS_BUTTON_LIST: ReadonlyArray<DeviceButton> = ["home", "lock", "siri"];
+const IOS_BUTTONS = new Set<string>(IOS_BUTTON_LIST);
+const ADB_SUBPATH = "platform-tools/adb";
 
 const log = (line: string): void => console.error(`[server] ${line}`);
 const keyOf = (cap: string): string => createHash("sha256").update(cap).digest("hex");
@@ -125,7 +129,29 @@ interface Session {
   config: AvcConfig | null;
   paused: boolean;
   android: AndroidDeviceHandle | null;
+  /** Task 4: when it was last granted to its chat (the newest one is the chat's tool device). */
+  grantedSeq: number;
 }
+
+/** Task 4: the device a chat's tools act on (see `DeviceManager.toolTarget`). */
+export interface ToolTarget {
+  readonly sessionId: string;
+  readonly platform: DevicePlatform;
+  readonly deviceId: string;
+  readonly screen: DeviceScreen;
+  readonly orientation: string;
+  readonly buttons: ReadonlyArray<DeviceButton>;
+  /** The simctl device set (iOS), undefined for the default set. */
+  readonly simSet: string | undefined;
+  readonly android: AndroidDeviceHandle | null;
+  readonly helper: IosHelper | null;
+}
+
+/** Why a chat's tools have no device: none was ever open here, another chat took it, or it ended. */
+export type NoToolTarget =
+  | { readonly kind: "none" }
+  | { readonly kind: "taken"; readonly title: string }
+  | { readonly kind: "ended" };
 
 /** A device Aftermath started: ended with the server. */
 type Started =
@@ -210,8 +236,21 @@ export class DeviceManager {
   /** A liveness tick is running (ticks never overlap). */
   private checking = false;
   private readonly liveness: NodeJS.Timeout;
+  /** Aftermath's own adb server (started on first use, ended with the server). */
+  private readonly adb: AdbBridge;
+  private grantSeq = 0;
+  /** Task 4: each chat's newest device (its key), kept after the session ends or moves, to say why. */
+  private readonly lastDeviceOf = new Map<string, string>();
 
   constructor(private readonly opts: DeviceManagerOptions) {
+    const sdk = opts.paths.sdk;
+    const adbBinary = sdk === null ? null : join(sdk, ADB_SUBPATH);
+    this.adb = new AdbBridge({
+      binary: adbBinary !== null && existsSync(adbBinary) ? adbBinary : null,
+      env: process.env,
+      onProcess: (pid) => void this.recordProcess(pid),
+      onExit: (pid) => this.opts.record.remove(pid),
+    });
     // An emulator Aftermath started that died on its own: its guard is released, its session ends.
     this.liveness = setInterval(() => void this.checkEmulators(), LIVENESS_MS);
     this.liveness.unref();
@@ -235,6 +274,7 @@ export class DeviceManager {
         api: a.api,
         state: booting ? ("booting" as const) : instance === undefined ? ("stopped" as const) : ("running" as const),
         ...(instance?.serialPort === undefined ? {} : { port: instance.serialPort }),
+        keyboard: a.keyboard,
       };
     });
     return { ios, android };
@@ -324,6 +364,7 @@ export class DeviceManager {
       config: null,
       paused: false,
       android: null,
+      grantedSeq: 0,
     };
     // The stop snapshots the live helpers: one spawned after it would escape its kill.
     if (this.stopping) throw new DeviceUnavailable({ reason: "server-stopping" });
@@ -473,6 +514,7 @@ export class DeviceManager {
         bootMs: ANDROID_BOOT_MS,
         env: process.env,
         onProcess: (pid) => void this.recordProcess(pid),
+        adb: this.adb,
         // A boot in progress ends through its signal (the server's stop aborts it too), and a
         // server that dies mid-boot closes the guard's stdin like any other.
         signal,
@@ -510,6 +552,7 @@ export class DeviceManager {
       config: null,
       paused: true,
       android: started.handle,
+      grantedSeq: 0,
     };
   }
 
@@ -567,7 +610,53 @@ export class DeviceManager {
     const cap = randomBytes(CAP_BYTES).toString("base64url");
     session.capKey = keyOf(cap);
     this.caps.set(session.capKey, session.id);
-    return { deviceSessionId: session.id, screen: session.screen, stream: `${DEVICE_PATH}?${DEVICE_CAP_PARAM}=${cap}` };
+    this.grantSeq += 1;
+    session.grantedSeq = this.grantSeq;
+    this.lastDeviceOf.set(session.chatKey, deviceKey(session.platform, session.deviceId));
+    return { deviceSessionId: session.id, screen: session.screen, stream: `${DEVICE_PATH}?${DEVICE_CAP_PARAM}=${cap}`, buttons: this.buttonsOf(session) };
+  }
+
+  private buttonsOf(session: Session): ReadonlyArray<DeviceButton> {
+    return session.platform === "ios" ? IOS_BUTTON_LIST : (session.android?.buttons() ?? []);
+  }
+
+  // ------------------------------------------------------------ Claude's tools (Task 4)
+
+  /**
+   * The device `chatKey`'s tools act on: the newest session this chat owns now. Never another
+   * chat's: a device it no longer owns is `taken` (with the owner's title) or `ended`.
+   */
+  async toolTarget(chatKey: string): Promise<ToolTarget | NoToolTarget> {
+    let newest: Session | undefined;
+    for (const session of this.sessions.values()) {
+      if (session.ended || session.chatKey !== chatKey) continue;
+      if (newest === undefined || session.grantedSeq > newest.grantedSeq) newest = session;
+    }
+    if (newest !== undefined) {
+      return {
+        sessionId: newest.id,
+        platform: newest.platform,
+        deviceId: newest.deviceId,
+        screen: newest.screen,
+        orientation: newest.orientation,
+        buttons: this.buttonsOf(newest),
+        simSet: this.opts.paths.simSet,
+        android: newest.android,
+        helper: newest.helper,
+      };
+    }
+    const last = this.lastDeviceOf.get(chatKey);
+    if (last === undefined) return { kind: "none" };
+    const id = this.byDevice.get(last);
+    const other = id === undefined ? undefined : this.sessions.get(id);
+    if (other !== undefined && !other.ended) return { kind: "taken", title: await this.opts.titleOf(other.chatKey) };
+    return { kind: "ended" };
+  }
+
+  /** True while `sessionId` is live and owned by `chatKey` (checked again right before each action). */
+  ownedBy(sessionId: string, chatKey: string): boolean {
+    const session = this.sessions.get(sessionId);
+    return session !== undefined && !session.ended && session.chatKey === chatKey;
   }
 
   // ------------------------------------------------------------ ownership
@@ -740,6 +829,7 @@ export class DeviceManager {
     clearInterval(this.liveness);
     for (const booting of this.booting.values()) booting.abort.abort();
     for (const session of [...this.sessions.values()]) this.endSession(session, "server-stopping");
+    this.adb.stop();
     // Helpers first (the quickest, and the only processes that need this server to end them): every
     // helper got its stdin EOF above; one that has not exited soon is SIGKILLed before the stop
     // returns (the server's exit would otherwise lose the kill).

@@ -1,0 +1,457 @@
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  DEVICE_SERVER_NAME,
+  DEVICE_TOOL_SCREEN_MAX,
+  type DeviceButton,
+  type DeviceInputEvent,
+  type TurnTool,
+  type TurnToolParam,
+  type TurnToolResult,
+  type TurnToolServer,
+} from "@aftermath/contracts";
+import { Cause, Effect } from "effect";
+import { shellQuote } from "./adb.js";
+import { DeviceActionUnsupported } from "./android-session.js";
+import type { DeviceManager, NoToolTarget, ToolTarget } from "./device-service.js";
+import { run, simctlArgs, xcrun } from "./discovery.js";
+
+/*
+ * Claude's device tools (plan 2026-11-30-device-panel, Task 4): the in-process MCP server
+ * `aftermath-device`, attached to a turn only while "Let Claude use the device" is on.
+ *
+ * Every call resolves its device from the calling turn's chat (`chatKey` = the turn's thread id),
+ * never from an argument: the newest device session that chat owns right now. A chat whose device
+ * was closed, shut down or taken over by another chat gets a tool error saying so (Review Focus 4),
+ * never another device. Ownership is checked again right before the action.
+ *
+ * Coordinates are the pixels of `device_screenshot`'s picture: the device's screen in pixels,
+ * scaled so its longest side is at most `DEVICE_TOOL_SCREEN_MAX` (portrait). The tools convert them
+ * to the device's input units (iOS points, Android pixels).
+ */
+
+const SIPS = "/usr/bin/sips";
+const SIPS_MS = 15_000;
+const SIMCTL_MS = 30_000;
+/** How long a finger stays down for a tap. */
+const TAP_HOLD_MS = 60;
+const SWIPE_DEFAULT_MS = 300;
+const SWIPE_MIN_MS = 50;
+const SWIPE_MAX_MS = 5_000;
+const SWIPE_STEP_MS = 16;
+/** The device service takes at most this much text per key event. */
+const KEY_TEXT_MAX = 1024;
+const TYPE_TEXT_MAX = 4096;
+const SHELL_MS = 20_000;
+const UI_DUMP_MS = 20_000;
+const UI_DUMP_ATTEMPTS = 4;
+const UI_DUMP_RETRY_MS = 1_000;
+const UI_TREE_MAX_LINES = 600;
+const URL_MAX = 4096;
+const PNG_SIGNATURE_BYTES = 8;
+const PNG_WIDTH_OFFSET = 16;
+const PNG_HEIGHT_OFFSET = 20;
+
+const IOS_BUNDLE = /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
+const ANDROID_PACKAGE = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;
+const URL_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+
+/** Tool copy (fixed text; the E2E checks it). */
+export const DEVICE_TOOL_COPY = {
+  none: "This chat has no device open. The owner opens one in this chat's Device tab (side panel).",
+  taken: (title: string) =>
+    `This chat's device is now in use by "${title}". Only that chat's tools reach it; the owner can take it back with Take over in this chat's Device tab.`,
+  ended: "This chat's device is no longer open (it was closed or shut down). The owner can open it again in this chat's Device tab.",
+  off: "The owner turned off Let Claude use the device: the device tools do nothing now.",
+  iosTree: "device_ui_tree works on Android only. On iOS, use device_screenshot.",
+  failed: "The device did not answer. Try again.",
+} as const;
+
+const log = (line: string): void => console.error(`[server] ${line}`);
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** A refusal: the text is the tool error the agent sees. */
+class Refused extends Error {}
+
+const ok = (text: string): TurnToolResult => ({ text, isError: false });
+const refused = (text: string): TurnToolResult => ({ text, isError: true });
+
+/** The device's screen in pixels, portrait. */
+const pixelsOf = (t: ToolTarget): { width: number; height: number } =>
+  t.platform === "ios"
+    ? { width: Math.round(t.screen.width * t.screen.scale), height: Math.round(t.screen.height * t.screen.scale) }
+    : { width: t.screen.width, height: t.screen.height };
+
+/** A size fitted so its longest side is at most `DEVICE_TOOL_SCREEN_MAX`. */
+const fit = (width: number, height: number): { width: number; height: number } => {
+  const f = Math.min(1, DEVICE_TOOL_SCREEN_MAX / Math.max(width, height));
+  return { width: Math.max(1, Math.round(width * f)), height: Math.max(1, Math.round(height * f)) };
+};
+
+/** The tools' coordinate space (the screenshot's pixels). */
+const toolSpace = (t: ToolTarget) => {
+  const px = pixelsOf(t);
+  return fit(px.width, px.height);
+};
+
+const pngSize = (png: Buffer): { width: number; height: number } | null =>
+  png.length > PNG_HEIGHT_OFFSET + 4 && png.readUInt32BE(0) === 0x89504e47
+    ? { width: png.readUInt32BE(PNG_WIDTH_OFFSET), height: png.readUInt32BE(PNG_HEIGHT_OFFSET) }
+    : null;
+
+const execFileOk = (file: string, args: ReadonlyArray<string>, timeout: number): Promise<void> =>
+  new Promise((resolve, reject) => {
+    execFile(file, [...args], { timeout }, (error) => (error === null ? resolve() : reject(error)));
+  });
+
+const num = (input: Readonly<Record<string, unknown>>, name: string, required = true): number | undefined => {
+  const raw = input[name];
+  if (raw === undefined || raw === "") {
+    if (required) throw new Refused(`${name} is required.`);
+    return undefined;
+  }
+  const n = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isFinite(n)) throw new Refused(`${name} must be a number.`);
+  return n;
+};
+
+const str = (input: Readonly<Record<string, unknown>>, name: string): string => {
+  const raw = input[name];
+  if (typeof raw !== "string" || raw === "") throw new Refused(`${name} is required.`);
+  return raw;
+};
+
+const whyNot = (t: NoToolTarget): string =>
+  t.kind === "none" ? DEVICE_TOOL_COPY.none : t.kind === "taken" ? DEVICE_TOOL_COPY.taken(t.title) : DEVICE_TOOL_COPY.ended;
+
+export interface DeviceToolsOptions {
+  readonly devices: DeviceManager;
+  /** "Let Claude use the device", read on every turn start and every call. */
+  readonly enabled: () => boolean;
+}
+
+/**
+ * The provider the chat service asks at each turn start: `aftermath-device` while the setting is
+ * on, nothing otherwise. The tools are listed whether or not the chat has a device yet (the owner
+ * may open one mid-turn); a call without one is a tool error saying so.
+ */
+export const deviceToolsProvider =
+  (opts: DeviceToolsOptions) =>
+  (turn: { readonly threadId: string }): ReadonlyArray<TurnToolServer> =>
+    opts.enabled() ? [deviceToolServer(opts, turn.threadId)] : [];
+
+const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolServer => {
+  const { devices } = opts;
+
+  /** The chat's device now, or a refusal. */
+  const target = async (): Promise<ToolTarget> => {
+    const t = await devices.toolTarget(chatKey);
+    if ("kind" in t) throw new Refused(whyNot(t));
+    return t;
+  };
+  /** Right before acting: the device is still this chat's. */
+  const stillOwned = (t: ToolTarget): void => {
+    if (!devices.ownedBy(t.sessionId, chatKey)) throw new Refused(DEVICE_TOOL_COPY.ended);
+  };
+
+  const send = async (t: ToolTarget, event: DeviceInputEvent): Promise<void> => {
+    stillOwned(t);
+    if (t.android !== null) {
+      await t.android.apply(event);
+      return;
+    }
+    devices.input(t.sessionId, event);
+  };
+
+  /** Tool space → input units, clamped to the screen. */
+  const toInput = (t: ToolTarget, x: number, y: number): { x: number; y: number } => {
+    const space = toolSpace(t);
+    const clamp = (v: number, max: number) => Math.max(0, Math.min(max, v));
+    return {
+      x: clamp((x * t.screen.width) / space.width, t.screen.width - 1),
+      y: clamp((y * t.screen.height) / space.height, t.screen.height - 1),
+    };
+  };
+  const checkPoint = (t: ToolTarget, x: number, y: number): void => {
+    const space = toolSpace(t);
+    if (x < 0 || y < 0 || x >= space.width || y >= space.height) {
+      throw new Refused(`(${x}, ${y}) is outside the screen: x 0–${space.width - 1}, y 0–${space.height - 1} (device_screenshot's pixels).`);
+    }
+  };
+
+  const screenshot = async (): Promise<TurnToolResult> => {
+    const t = await target();
+    const space = toolSpace(t);
+    stillOwned(t);
+    let png: Buffer;
+    if (t.android !== null) {
+      png = await t.android.screenshot(space.width, space.height);
+    } else {
+      // iOS: simctl's own screenshot (a still PNG of the framebuffer), scaled by sips.
+      const dir = await mkdtemp(join(tmpdir(), "aftermath-device-shot-"));
+      try {
+        const file = join(dir, "screen.png");
+        const shot = await run(xcrun(), simctlArgs(t.simSet, ["io", t.deviceId, "screenshot", "--type=png", file]), SIMCTL_MS);
+        if (!shot.ok) throw new Error("simctl screenshot failed");
+        const raw = pngSize(await readFile(file));
+        // Fitted from the picture's own size (a rotated device gives a landscape one).
+        const size = raw === null ? space : fit(raw.width, raw.height);
+        if (raw === null || raw.width !== size.width || raw.height !== size.height) {
+          await execFileOk(SIPS, ["-z", String(size.height), String(size.width), file], SIPS_MS);
+        }
+        png = await readFile(file);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+    const size = pngSize(png) ?? space;
+    if (png.length < PNG_SIGNATURE_BYTES) throw new Error("no picture");
+    return {
+      text: `The ${t.platform === "ios" ? "iOS simulator" : "Android emulator"}'s screen, ${size.width}×${size.height} pixels. device_tap and device_swipe take coordinates in these pixels.`,
+      isError: false,
+      image: { data: png.toString("base64"), mimeType: "image/png" },
+    };
+  };
+
+  const tap = async (input: Readonly<Record<string, unknown>>): Promise<TurnToolResult> => {
+    const t = await target();
+    const x = num(input, "x")!;
+    const y = num(input, "y")!;
+    checkPoint(t, x, y);
+    const p = toInput(t, x, y);
+    await send(t, { type: "touch", phase: "down", x: p.x, y: p.y });
+    await sleep(TAP_HOLD_MS);
+    await send(t, { type: "touch", phase: "up", x: p.x, y: p.y });
+    return ok(`Tapped (${x}, ${y}).`);
+  };
+
+  const swipe = async (input: Readonly<Record<string, unknown>>): Promise<TurnToolResult> => {
+    const t = await target();
+    const fromX = num(input, "fromX")!;
+    const fromY = num(input, "fromY")!;
+    const toX = num(input, "toX")!;
+    const toY = num(input, "toY")!;
+    checkPoint(t, fromX, fromY);
+    checkPoint(t, toX, toY);
+    const duration = Math.max(SWIPE_MIN_MS, Math.min(SWIPE_MAX_MS, num(input, "durationMs", false) ?? SWIPE_DEFAULT_MS));
+    const steps = Math.max(2, Math.round(duration / SWIPE_STEP_MS));
+    const a = toInput(t, fromX, fromY);
+    const b = toInput(t, toX, toY);
+    await send(t, { type: "touch", phase: "down", x: a.x, y: a.y });
+    for (let i = 1; i <= steps; i += 1) {
+      await sleep(duration / steps);
+      await send(t, { type: "touch", phase: "move", x: a.x + ((b.x - a.x) * i) / steps, y: a.y + ((b.y - a.y) * i) / steps });
+    }
+    await send(t, { type: "touch", phase: "up", x: b.x, y: b.y });
+    return ok(`Swiped from (${fromX}, ${fromY}) to (${toX}, ${toY}).`);
+  };
+
+  const type = async (input: Readonly<Record<string, unknown>>): Promise<TurnToolResult> => {
+    const t = await target();
+    const text = str(input, "text");
+    if (text.length > TYPE_TEXT_MAX) throw new Refused(`text is longer than ${TYPE_TEXT_MAX} characters.`);
+    for (let i = 0; i < text.length; i += KEY_TEXT_MAX) await send(t, { type: "key", text: text.slice(i, i + KEY_TEXT_MAX) });
+    return ok(`Typed ${text.length} character${text.length === 1 ? "" : "s"} into the focused field.`);
+  };
+
+  const press = async (input: Readonly<Record<string, unknown>>): Promise<TurnToolResult> => {
+    const t = await target();
+    const button = str(input, "button");
+    if (!t.buttons.includes(button as DeviceButton)) {
+      const platform = t.platform === "ios" ? "This iOS simulator" : "This Android emulator";
+      throw new Refused(
+        t.buttons.length === 0
+          ? `${platform} has no buttons Aftermath can press (no keyboard, hw.keyboard=no, and no adb).`
+          : `${platform} has no "${button}" button. Buttons here: ${t.buttons.join(", ")}.`,
+      );
+    }
+    await send(t, { type: "button", name: button as DeviceButton });
+    return ok(`Pressed ${button}.`);
+  };
+
+  const launchApp = async (input: Readonly<Record<string, unknown>>): Promise<TurnToolResult> => {
+    const t = await target();
+    const app = str(input, "app").trim();
+    if (t.android === null) {
+      if (!IOS_BUNDLE.test(app)) throw new Refused(`"${app}" is not a bundle id (like com.example.App).`);
+      stillOwned(t);
+      const r = await run(xcrun(), simctlArgs(t.simSet, ["launch", t.deviceId, app]), SIMCTL_MS);
+      if (!r.ok) throw new Refused(`Could not launch ${app}: is it installed on this simulator? (${r.stderr.trim().split("\n").pop() ?? ""})`);
+      return ok(`Launched ${app}.`);
+    }
+    if (!ANDROID_PACKAGE.test(app)) throw new Refused(`"${app}" is not a package name (like com.example.app).`);
+    stillOwned(t);
+    const out = (await t.android.shell(`monkey -p ${app} -c android.intent.category.LAUNCHER 1`, SHELL_MS)).toString("utf8");
+    if (!/Events injected: 1/.test(out)) throw new Refused(`Could not launch ${app}: is it installed on this emulator?`);
+    return ok(`Launched ${app}.`);
+  };
+
+  const openUrl = async (input: Readonly<Record<string, unknown>>): Promise<TurnToolResult> => {
+    const t = await target();
+    const url = str(input, "url").trim();
+    if (url.length > URL_MAX || !URL_SCHEME.test(url) || /[\s]/.test(url)) throw new Refused(`"${url.slice(0, 200)}" is not a URL (scheme://…, no spaces).`);
+    stillOwned(t);
+    if (t.android === null) {
+      const r = await run(xcrun(), simctlArgs(t.simSet, ["openurl", t.deviceId, url]), SIMCTL_MS);
+      if (!r.ok) throw new Refused(`The simulator could not open ${url}: no app handles it.`);
+      return ok(`Opened ${url}.`);
+    }
+    const out = (await t.android.shell(`am start -W -a android.intent.action.VIEW -d ${shellQuote(url)}`, SHELL_MS)).toString("utf8");
+    if (/Error|unable to resolve/i.test(out)) throw new Refused(`The emulator could not open ${url}: no app handles it.`);
+    return ok(`Opened ${url}.`);
+  };
+
+  const uiTree = async (): Promise<TurnToolResult> => {
+    const t = await target();
+    if (t.android === null) throw new Refused(DEVICE_TOOL_COPY.iosTree);
+    stillOwned(t);
+    let xml = "";
+    for (let attempt = 0; attempt < UI_DUMP_ATTEMPTS; attempt += 1) {
+      xml = (await t.android.shell("uiautomator dump /dev/tty", UI_DUMP_MS)).toString("utf8");
+      if (xml.includes("<hierarchy")) break;
+      // Right after a boot or a screen change uiautomator may find no window yet.
+      await sleep(UI_DUMP_RETRY_MS);
+    }
+    if (!xml.includes("<hierarchy")) throw new Refused("uiautomator found no window on the screen. Try again in a moment.");
+    return ok(uiTreeText(xml, t.screen.width, toolSpace(t)));
+  };
+
+  /** A handler that never fails: a refusal is its text; anything else is logged by tool name only. */
+  const guarded =
+    (name: string, call: (input: Readonly<Record<string, unknown>>) => Promise<TurnToolResult>) =>
+    (input: Readonly<Record<string, unknown>>): Effect.Effect<TurnToolResult> =>
+      Effect.suspend(() =>
+        opts.enabled()
+          ? Effect.tryPromise({ try: () => call(input), catch: (error) => error })
+          : Effect.succeed(refused(DEVICE_TOOL_COPY.off)),
+      ).pipe(
+        Effect.catchCause((cause) => {
+          if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
+          const error = Cause.squash(cause);
+          if (error instanceof Refused || error instanceof DeviceActionUnsupported) return Effect.succeed(refused(error.message));
+          return Effect.sync(() => log(`device tool ${name} failed`)).pipe(Effect.as(refused(DEVICE_TOOL_COPY.failed)));
+        }),
+        Effect.tap((r) => Effect.sync(() => log(`device tool ${name} ${r.isError ? "refused" : "ok"}`))),
+      ) as Effect.Effect<TurnToolResult>;
+
+  const n = (name: string, description: string, required = true): TurnToolParam => ({ name, description, required, type: "number" });
+  const s = (name: string, description: string, values?: ReadonlyArray<string>): TurnToolParam => ({
+    name,
+    description,
+    required: true,
+    ...(values === undefined ? {} : { values }),
+  });
+  const COORDS = "in device_screenshot's pixels";
+  const tools: TurnTool[] = [
+    {
+      name: "device_screenshot",
+      description: `A PNG of this chat's device screen (the iOS simulator or Android emulator in its Device tab), longest side at most ${DEVICE_TOOL_SCREEN_MAX} pixels. Other device tools take coordinates in its pixels.`,
+      params: [],
+      call: guarded("device_screenshot", () => screenshot()),
+    },
+    {
+      name: "device_tap",
+      description: "Taps this chat's device screen at (x, y), in device_screenshot's pixels.",
+      params: [n("x", `x ${COORDS}`), n("y", `y ${COORDS}`)],
+      call: guarded("device_tap", tap),
+    },
+    {
+      name: "device_swipe",
+      description: "Swipes on this chat's device screen from (fromX, fromY) to (toX, toY), in device_screenshot's pixels.",
+      params: [
+        n("fromX", `start x ${COORDS}`),
+        n("fromY", `start y ${COORDS}`),
+        n("toX", `end x ${COORDS}`),
+        n("toY", `end y ${COORDS}`),
+        n("durationMs", `how long the swipe takes (default ${SWIPE_DEFAULT_MS} ms)`, false),
+      ],
+      call: guarded("device_swipe", swipe),
+    },
+    {
+      name: "device_type",
+      description: "Types text into the focused field of this chat's device (tap the field first).",
+      params: [s("text", "the text to type")],
+      call: guarded("device_type", type),
+    },
+    {
+      name: "device_press",
+      description: "Presses a button of this chat's device. iOS: home, lock, siri. Android: back, home, overview, power.",
+      params: [s("button", "the button", ["home", "lock", "siri", "back", "overview", "power"])],
+      call: guarded("device_press", press),
+    },
+    {
+      name: "device_launch_app",
+      description: "Launches an installed app on this chat's device by its iOS bundle id or Android package name. Install builds with your own Bash (xcrun simctl install, adb install).",
+      params: [s("app", "the bundle id (iOS) or package name (Android)")],
+      call: guarded("device_launch_app", launchApp),
+    },
+    {
+      name: "device_open_url",
+      description: "Opens a URL (https://…, or an app's own scheme) on this chat's device.",
+      params: [s("url", "the URL")],
+      call: guarded("device_open_url", openUrl),
+    },
+    {
+      name: "device_ui_tree",
+      description: "Android only: the screen's UI elements (uiautomator), each with its text, id, description and bounds in device_screenshot's pixels.",
+      params: [],
+      call: guarded("device_ui_tree", () => uiTree()),
+    },
+  ];
+  return { name: DEVICE_SERVER_NAME, tools };
+};
+
+// ---------------------------------------------------------------- the UI tree as text
+
+const ATTR = /([A-Za-z-]+)="([^"]*)"/g;
+const BOUNDS = /^\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]$/;
+const unescapeXml = (v: string): string =>
+  v.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#10;/g, " ").replace(/&amp;/g, "&");
+
+/**
+ * One line per element worth naming (text, description, id, or clickable), indented by depth, with
+ * its bounds and centre in device_screenshot's pixels. Bounds come in device pixels.
+ */
+export const uiTreeText = (xml: string, screenWidth: number, space: { width: number; height: number }): string => {
+  const f = space.width / screenWidth;
+  const lines: string[] = [];
+  let depth = 0;
+  let count = 0;
+  for (const m of xml.matchAll(/<(\/?)node\b([^>]*?)(\/?)>/g)) {
+    if (m[1] === "/") {
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+    const attrs: Record<string, string> = {};
+    for (const a of (m[2] ?? "").matchAll(ATTR)) attrs[a[1]!] = unescapeXml(a[2]!);
+    const selfClosing = m[3] === "/";
+    const text = attrs.text ?? "";
+    const desc = attrs["content-desc"] ?? "";
+    const id = (attrs["resource-id"] ?? "").replace(/^[^:]+:id\//, "");
+    const clickable = attrs.clickable === "true";
+    const b = BOUNDS.exec(attrs.bounds ?? "");
+    if ((text !== "" || desc !== "" || id !== "" || clickable) && b !== null) {
+      count += 1;
+      if (lines.length < UI_TREE_MAX_LINES) {
+        const [x1, y1, x2, y2] = [b[1], b[2], b[3], b[4]].map((v) => Math.round(Number(v) * f)) as [number, number, number, number];
+        const cls = (attrs.class ?? "").replace(/^.*\./, "");
+        const parts = [cls];
+        if (text !== "") parts.push(`"${text}"`);
+        if (desc !== "") parts.push(`desc="${desc}"`);
+        if (id !== "") parts.push(`id=${id}`);
+        if (clickable) parts.push("clickable");
+        if (attrs.checked === "true") parts.push("checked");
+        if (attrs.focused === "true") parts.push("focused");
+        if (attrs.enabled === "false") parts.push("disabled");
+        parts.push(`[${x1},${y1}][${x2},${y2}] center=(${Math.round((x1 + x2) / 2)},${Math.round((y1 + y2) / 2)})`);
+        lines.push(`${"  ".repeat(Math.min(depth, 20))}${parts.join(" ")}`);
+      }
+    }
+    if (!selfClosing) depth += 1;
+  }
+  const head = `UI elements on screen (${count}), coordinates in device_screenshot's pixels (${space.width}×${space.height}):`;
+  const tail = count > UI_TREE_MAX_LINES ? [`… ${count - UI_TREE_MAX_LINES} more not shown.`] : [];
+  return [head, ...lines, ...tail].join("\n");
+};
