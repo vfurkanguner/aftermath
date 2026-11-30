@@ -109,8 +109,11 @@ export const makeBetterAuth = (config: BetterAuthConfig) => {
     telemetry: { enabled: false },
     logger: {
       level: "error",
-      log: (level, message) => {
-        console.error(`[auth] ${level}: ${String(message).slice(0, LOG_MESSAGE_MAX)}`);
+      log: (level, message, ...args) => {
+        // An Error argument adds its name and message (never its stack or other fields).
+        const error = args.find((a): a is Error => a instanceof Error);
+        const why = error === undefined ? "" : ` (${error.name}: ${error.message})`;
+        console.error(`[auth] ${level}: ${`${String(message)}${why}`.slice(0, LOG_MESSAGE_MAX)}`);
       },
     },
     emailAndPassword: { enabled: false },

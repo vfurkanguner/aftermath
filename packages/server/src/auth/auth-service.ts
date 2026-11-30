@@ -96,6 +96,22 @@ const attemptIdOf = (cookie: string | null): string | undefined => parseCookies(
 
 const expiredCookie = (name: string): string => `${name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`;
 
+/**
+ * Runs `work` atomically on `db`, inside or outside a transaction: a Better Auth hook runs while its
+ * adapter may hold one open on the same connection, where `BEGIN` would fail.
+ */
+const SAVEPOINT = "aftermath_auth";
+const inSavepoint = (db: DatabaseSync, work: () => void): void => {
+  db.exec(`SAVEPOINT ${SAVEPOINT}`);
+  try {
+    work();
+    db.exec(`RELEASE ${SAVEPOINT}`);
+  } catch (error) {
+    db.exec(`ROLLBACK TO ${SAVEPOINT}; RELEASE ${SAVEPOINT}`);
+    throw error;
+  }
+};
+
 const page = (status: number, html: string, extra: [string, string][] = []): Response => {
   const headers = new Headers(CEREMONY_HEADERS);
   headers.set("content-type", "text/html; charset=utf-8");
@@ -198,19 +214,14 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
             return;
           }
           // One signed-in session per Mac: this one replaces any earlier.
-          db.exec("BEGIN IMMEDIATE");
-          try {
+          inSavepoint(db, () => {
             db.prepare(`DELETE FROM ${AUTH_TABLES.session} WHERE id <> ?`).run(session.id);
             db.prepare(`INSERT INTO auth_binding (session_id, method, bound_at) VALUES (?, ?, ?)`).run(
               session.id,
               attempt.method,
               new Date().toISOString(),
             );
-            db.exec("COMMIT");
-          } catch (error) {
-            db.exec("ROLLBACK");
-            throw error;
-          }
+          });
           attempts.bind(attempt.id);
           publishState();
         },
@@ -304,14 +315,7 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         options: Effect.sync(() => ({ google: (googleClient?.get() ?? null) !== null, ownerExists: readOwner() !== undefined })),
         signOut: Effect.gen(function* () {
           yield* Effect.sync(() => {
-            db.exec("BEGIN IMMEDIATE");
-            try {
-              db.exec(`DELETE FROM auth_binding; DELETE FROM ${AUTH_TABLES.session};`);
-              db.exec("COMMIT");
-            } catch (error) {
-              db.exec("ROLLBACK");
-              throw error;
-            }
+            inSavepoint(db, () => db.exec(`DELETE FROM auth_binding; DELETE FROM ${AUTH_TABLES.session};`));
             publishState();
           });
           yield* PubSub.publish(signOuts, undefined);
