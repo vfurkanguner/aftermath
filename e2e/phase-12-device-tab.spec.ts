@@ -44,7 +44,7 @@ import { type Launched } from "./helpers/launch";
 import { descendantsOf, psAll } from "./helpers/packaged";
 import { FAKE_CLAUDE_AUTH, P9_FIXTURES_DIR } from "./helpers/phase9";
 import { draftPanel } from "./helpers/phase10";
-import { avdEnv } from "./helpers/avd-fixtures.mjs";
+import { avdEnv, createAvd } from "./helpers/avd-fixtures.mjs";
 import { makeGitRepo } from "./helpers/project";
 import { openColumn, settled } from "./helpers/phase11";
 import { p12, sleep } from "./helpers/phase12";
@@ -185,6 +185,8 @@ let rpc: DeviceRpc | null = null;
 let pages: PageServer | null = null;
 let ownerSimsBefore: Record<string, string> = {};
 const AVD = avdName();
+/** A second fixture AVD with a key input device (hw.keyboard=yes): Overview and Power need keys. */
+const AVD_K = avdName();
 const CHAT_ONE = "Device tab one";
 const CHAT_TWO = "Device tab two";
 const threads: Record<string, string> = {};
@@ -203,6 +205,7 @@ test.beforeAll(async () => {
   ownerSimsBefore = ownerSimStates();
   sims = createSimSet(1);
   avds = createAvdFixtures([AVD]);
+  createAvd(avds.dir, AVD_K, { keyboard: true });
   pages = await PageServer.start();
   // The scripted agent (phase 9's fixtures): the draft → thread test sends a first message.
   app = await launchDeviceApp(sims, avds, { AFTERMATH_TEST_SCRIPTED_AGENT: P9_FIXTURES_DIR, AFTERMATH_TEST_ACCOUNT_CLI: FAKE_CLAUDE_AUTH });
@@ -507,7 +510,7 @@ test("device-tab-ios", async () => {
     els.map((e) => ({ platform: e.getAttribute("data-platform"), id: e.getAttribute("data-id"), state: e.getAttribute("data-state") })),
   );
   expect(rows.filter((r) => r.platform === "ios").map((r) => r.id)).toEqual([SIM().udid]);
-  expect(rows.filter((r) => r.platform === "android").map((r) => r.id)).toEqual([AVD]);
+  expect(rows.filter((r) => r.platform === "android").map((r) => r.id).sort()).toEqual([AVD, AVD_K].sort());
   await P().screenshot({ path: join(artifactDir, "device-tab-ios--picker.png") });
 
   const { sawBooting } = await openSim();
@@ -1007,29 +1010,9 @@ test("device-emulator-killed", async () => {
 
 test("device-android-buttons", async () => {
   test.setTimeout(ANDROID_TEST_MS);
-  // The emulator is open again from the picker (device-emulator-killed ended the last one).
-  await expect(tabRoot()).toHaveAttribute("data-state", "picker");
-  await P().locator(`[data-testid="device-row"][data-id="${AVD}"]`).click();
-  await expect(tabRoot()).toHaveAttribute("data-state", "live", { timeout: OPEN_ANDROID_MS });
-  let launcher: CanvasFacts | null = null;
-  await expect.poll(async () => (launcher = await canvasFacts()).stddev, { timeout: 180_000, intervals: [1_000] }).toBeGreaterThan(MIN_STDDEV);
-  await sleep(3_000);
-  launcher = await canvasFacts();
-  const box = (await canvas().boundingBox())!;
-  const x = box.x + box.width / 2;
-  const openDrawer = async (): Promise<CanvasFacts> => {
-    const from = await canvasFacts();
-    await P().mouse.move(x, box.y + box.height * 0.8);
-    await P().mouse.down();
-    for (let i = 1; i <= 10; i += 1) {
-      await P().mouse.move(x, box.y + box.height * (0.8 - i * 0.05));
-      await sleep(16);
-    }
-    await P().mouse.up();
-    await expect.poll(async () => changeShare(from, await canvasFacts()), { timeout: 30_000, intervals: [500] }).toBeGreaterThan(MIN_CHANGE);
-    await sleep(2_000);
-    return canvasFacts();
-  };
+  // Home and Back on both fixture AVDs (without a keyboard the server sends them as navigation
+  // gestures, with one as keys); Overview and Power on the one with a keyboard (the emulator drops
+  // key events on an AVD without a key input device, so the server logs them as unavailable there).
   const moved = async (from: CanvasFacts, ms: number): Promise<number> => {
     const by = Date.now() + ms;
     for (;;) {
@@ -1038,44 +1021,68 @@ test("device-android-buttons", async () => {
       await sleep(500);
     }
   };
-  // Through the UI's button row.
   const results: Record<string, number> = {};
-  for (const name of ["home", "back"] as const) {
-    // A drawer a failed button left open is used as it is.
-    const now = await canvasFacts();
-    const drawer = changeShare(launcher!, now) < MIN_CHANGE ? await openDrawer() : now;
-    await P().locator(`[data-testid="device-button"][data-name="${name}"]`).click();
-    results[`ui-${name}`] = await moved(drawer, 20_000);
-    await canvasPng(`device-android-buttons--ui-${name}`);
-    if (results[`ui-${name}`]! <= MIN_CHANGE) {
-      // Same event straight through the RPC: tells a UI fault from a server/emulator one.
-      const sessionId = await P().getByTestId("device-view").getAttribute("data-session-id");
-      const sent = await rpc!.call("DeviceInput", { deviceSessionId: sessionId, event: { type: "button", name } });
-      results[`rpc-${name}`] = await moved(drawer, 20_000);
-      results[`rpc-${name}-ok`] = sent.ok ? 1 : 0;
+  for (const avd of [AVD, AVD_K]) {
+    const tag = avd === AVD ? "no-keyboard" : "keyboard";
+    await expect(tabRoot()).toHaveAttribute("data-state", "picker", { timeout: UI_MS });
+    await P().locator(`[data-testid="device-row"][data-id="${avd}"]`).click();
+    await expect(tabRoot()).toHaveAttribute("data-state", "live", { timeout: OPEN_ANDROID_MS });
+    let launcher: CanvasFacts | null = null;
+    await expect.poll(async () => (launcher = await canvasFacts()).stddev, { timeout: 180_000, intervals: [1_000] }).toBeGreaterThan(MIN_STDDEV);
+    await sleep(3_000);
+    launcher = await canvasFacts();
+    const box = (await canvas().boundingBox())!;
+    const x = box.x + box.width / 2;
+    const openDrawer = async (): Promise<CanvasFacts> => {
+      const from = await canvasFacts();
+      await P().mouse.move(x, box.y + box.height * 0.8);
+      await P().mouse.down();
+      for (let i = 1; i <= 10; i += 1) {
+        await P().mouse.move(x, box.y + box.height * (0.8 - i * 0.05));
+        await sleep(16);
+      }
+      await P().mouse.up();
+      await expect.poll(async () => changeShare(from, await canvasFacts()), { timeout: 30_000, intervals: [500] }).toBeGreaterThan(MIN_CHANGE);
+      await sleep(2_000);
+      return canvasFacts();
+    };
+    for (const name of ["home", "back"] as const) {
+      // A drawer a failed button left open is used as it is.
+      const now = await canvasFacts();
+      const drawer = changeShare(launcher!, now) < MIN_CHANGE ? await openDrawer() : now;
+      await P().locator(`[data-testid="device-button"][data-name="${name}"]`).click();
+      results[`${tag}-${name}`] = await moved(drawer, 20_000);
+      await canvasPng(`device-android-buttons--${tag}-${name}`);
+      await sleep(1_500);
     }
+    if (avd === AVD_K) {
+      // Overview: the launcher gives way to the recents screen; Home again.
+      const home = await canvasFacts();
+      await P().locator('[data-testid="device-button"][data-name="overview"]').click();
+      results[`${tag}-overview`] = await moved(home, 20_000);
+      await canvasPng(`device-android-buttons--${tag}-overview`);
+      await P().locator('[data-testid="device-button"][data-name="home"]').click();
+      await sleep(2_000);
+      // Power: the screen goes dark; again: it wakes.
+      const lit = await canvasFacts();
+      await P().locator('[data-testid="device-button"][data-name="power"]').click();
+      let dark: CanvasFacts = lit;
+      const darkBy = Date.now() + 20_000;
+      while (Date.now() < darkBy && (dark = await canvasFacts()).mean >= lit.mean * LOCKED_SHARE) await sleep(500);
+      results[`${tag}-power-mean-share`] = dark.mean / Math.max(1, lit.mean);
+      await canvasPng(`device-android-buttons--${tag}-power`);
+      await P().locator('[data-testid="device-button"][data-name="power"]').click();
+      results[`${tag}-power-wake`] = await moved(dark, 20_000);
+    }
+    // Done with this AVD: its session ends, the picker shows.
+    await P().getByTestId("device-close").click();
   }
-  // Overview: the launcher gives way to the recents screen. Power: the screen goes dark, and
-  // again: it wakes.
-  const home = await canvasFacts();
-  await P().locator('[data-testid="device-button"][data-name="overview"]').click();
-  results["ui-overview"] = await moved(home, 20_000);
-  await canvasPng("device-android-buttons--ui-overview");
-  await P().locator('[data-testid="device-button"][data-name="home"]').click();
-  await sleep(2_000);
-  const lit = await canvasFacts();
-  await P().locator('[data-testid="device-button"][data-name="power"]').click();
-  let dark: CanvasFacts = lit;
-  const darkBy = Date.now() + 20_000;
-  while (Date.now() < darkBy && (dark = await canvasFacts()).mean >= lit.mean * LOCKED_SHARE) await sleep(500);
-  results["ui-power-mean-share"] = dark.mean / Math.max(1, lit.mean);
-  await canvasPng("device-android-buttons--ui-power");
-  await P().locator('[data-testid="device-button"][data-name="power"]').click();
-  results["ui-power-wake"] = await moved(dark, 20_000);
   evidence("device-android-buttons", { results });
-  expect(results["ui-home"], "Home closes the drawer").toBeGreaterThan(MIN_CHANGE);
-  expect(results["ui-back"], "Back closes the drawer").toBeGreaterThan(MIN_CHANGE);
-  expect(results["ui-overview"], "Overview shows the recents").toBeGreaterThan(MIN_CHANGE);
-  expect(results["ui-power-mean-share"], "Power darkens the screen").toBeLessThan(LOCKED_SHARE);
-  expect(results["ui-power-wake"], "Power wakes it").toBeGreaterThan(MIN_CHANGE);
+  for (const tag of ["no-keyboard", "keyboard"]) {
+    expect(results[`${tag}-home`], `${tag}: Home closes the drawer`).toBeGreaterThan(MIN_CHANGE);
+    expect(results[`${tag}-back`], `${tag}: Back closes the drawer`).toBeGreaterThan(MIN_CHANGE);
+  }
+  expect(results["keyboard-overview"], "Overview shows the recents").toBeGreaterThan(MIN_CHANGE);
+  expect(results["keyboard-power-mean-share"], "Power darkens the screen").toBeLessThan(LOCKED_SHARE);
+  expect(results["keyboard-power-wake"], "Power wakes it").toBeGreaterThan(MIN_CHANGE);
 });
