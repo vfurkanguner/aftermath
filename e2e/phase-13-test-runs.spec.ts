@@ -162,6 +162,10 @@ test("test-run-fail", async () => {
   expect(resumePrompt).toContain(COPY_TESTS_FAILED);
   expect(resumePrompt).toContain("the card says goodbye");
   expect(resumePrompt).toContain("Goodbye fixture");
+  // Final review B-M4: no data-dir path (report or screenshot) a sandboxed agent may not read.
+  expect(resumePrompt).not.toContain(e.dataDir);
+  expect(resumePrompt).not.toContain("test-reports");
+  expect(resumePrompt).toContain("the report in the card's Tests section");
   await expect.poll(() => runsOf(e, c.id), { timeout: UI_MS, ...POLL }).toEqual(["resume:completed", "test:failed"]);
   evidence("test-run-fail", {
     runs: ["test:failed"],

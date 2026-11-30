@@ -27,7 +27,12 @@ const SETUP_INSTRUCTIONS = [
 ].join("\n");
 const FAILURE_INTRO = "The e2e suite failed on this card.";
 const FAILURE_OUTRO = "Fix the code (or a test that is wrong) so the suite passes.";
-const REPORT_LABEL = "Report: ";
+/**
+ * Final review B-M4: the report and its screenshots live in Aftermath's data dir, which a
+ * sandboxed agent may not read. The prompt names where the owner sees them, never a path.
+ */
+const REPORT_NOTE = "The full output and any screenshots are in the report in the card's Tests section in Aftermath (not in this worktree).";
+const SCREENSHOT_NOTE = "Screenshot: kept with the report in the card's Tests section.";
 /**
  * Test names and messages come from agent-written tests and the app under test (an assertion can
  * quote page text): each is fenced, and the prompt says the fenced text is data.
@@ -37,7 +42,6 @@ const DATA_NOTICE =
 const MIN_FENCE = 3;
 const FAILING_LABEL = "Failing test";
 const MESSAGE_LABEL = "Message:";
-const SCREENSHOT_LABEL = "Screenshot: ";
 /** `text` in a fenced block whose fence is longer than any backtick run inside it. */
 const fenced = (text: string): string => {
   const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((m) => m[0].length));
@@ -68,10 +72,11 @@ export const testFailurePrompt = (report: TestReport): string => {
     "",
     ...report.failures.map(
       (f, i) =>
-        `${FAILING_LABEL} ${i + 1}:\n${fenced(f.name)}\n${MESSAGE_LABEL}\n${fenced(f.message)}${f.screenshot === undefined ? "" : `\n${SCREENSHOT_LABEL}${f.screenshot}`}\n`,
+        `${FAILING_LABEL} ${i + 1}:\n${fenced(f.name)}\n${MESSAGE_LABEL}\n${fenced(f.message)}${f.screenshot === undefined ? "" : `\n${SCREENSHOT_NOTE}`}\n`,
     ),
     ...(report.failuresOmitted === undefined ? [] : [`- and ${report.failuresOmitted} more failing tests (see the report)`]),
-    ...(report.reportPath === undefined ? [] : ["", `${REPORT_LABEL}${report.reportPath}`]),
+    "",
+    REPORT_NOTE,
     "",
     FAILURE_OUTRO,
   ];
