@@ -191,7 +191,7 @@ const threads: Record<string, string> = {};
 /** The renderer's console errors and page errors, with when they happened. */
 const consoleErrors: { at: number; text: string }[] = [];
 /** Every `/device` socket the renderer opened, with its received frames. */
-const sockets: { url: string; frames: number; closed: boolean; controls: { type: string; [k: string]: unknown }[]; ws: PwWebSocket }[] = [];
+const sockets: { url: string; frames: number; media: number; closed: boolean; controls: { type: string; [k: string]: unknown }[]; ws: PwWebSocket }[] = [];
 
 const SIM = (): { udid: string; name: string } => sims!.devices[0]!;
 const simctl = (...args: string[]): string =>
@@ -213,11 +213,13 @@ test.beforeAll(async () => {
   page.on("pageerror", (e) => consoleErrors.push({ at: Date.now(), text: `pageerror: ${e.message.slice(0, 300)}` }));
   page.on("websocket", (ws) => {
     if (!new URL(ws.url()).pathname.startsWith("/device")) return;
-    const entry = { url: ws.url(), frames: 0, closed: false, controls: [] as { type: string; [k: string]: unknown }[], ws };
+    const entry = { url: ws.url(), frames: 0, media: 0, closed: false, controls: [] as { type: string; [k: string]: unknown }[], ws };
     sockets.push(entry);
     ws.on("framereceived", ({ payload }) => {
       entry.frames += 1;
       // `DEVICE_MSG_JSON` (1): a control message.
+      // `DEVICE_MSG_AVC` (2) and `DEVICE_MSG_IMAGE` (3): pictures.
+      if (typeof payload !== "string" && (payload[0] === 2 || payload[0] === 3)) entry.media += 1;
       if (typeof payload !== "string" && payload[0] === 1) {
         try {
           entry.controls.push(JSON.parse(payload.subarray(1).toString("utf8")) as { type: string });
@@ -442,7 +444,8 @@ async function animate(ms: number): Promise<void> {
 
 const deviceSockets = () => sockets.filter((s) => s.url.includes("/device"));
 const liveSockets = () => deviceSockets().filter((s) => !s.closed);
-const framesOnSockets = () => deviceSockets().reduce((n, s) => n + s.frames, 0);
+/** Pictures (H.264 units, PNGs) the renderer's device sockets received; control messages are not counted. */
+const framesOnSockets = () => deviceSockets().reduce((n, s) => n + s.media, 0);
 
 const helpersFor = (udid: string) => procsWith("aftermath-device-helper").filter((p) => p.command.includes(udid));
 
