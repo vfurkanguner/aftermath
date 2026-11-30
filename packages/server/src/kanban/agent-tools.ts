@@ -274,9 +274,10 @@ export const agentToolsLayer = Layer.effectDiscard(
               : log(`board tool ${name} start failed`).pipe(Effect.as({ refused: NOT_STARTED } as const)),
           ),
         );
-        const landed = "refused" in moved ? STAGING_COLUMN : column;
-        yield* addActivity(name, row.id, `Created in ${BOARD_COLUMN_LABELS[landed]} ${byLine(caller, row)}`);
-        const now = yield* readBack(name, row);
+        // The line names where the card is now, read back after the move: a start that failed
+        // after the engine had moved the card must not say it is still where it was made.
+        const now = yield* readBack(name, "refused" in moved ? row : { ...row, column });
+        yield* addActivity(name, row.id, `Created in ${BOARD_COLUMN_LABELS[now.column]} ${byLine(caller, row)}`);
         saw(turn, now);
         if ("refused" in moved) {
           return ok({ card: cardView(now, turn.threadId), start: null, notStarted: moved.refused });

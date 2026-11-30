@@ -579,3 +579,38 @@ test("agent-tools-activity", async () => {
   await screenshot(e.page, "agent-tools-activity", "drawer");
   evidence("agent-tools-activity", { child: childLines, parent: parentLines });
 });
+
+test("agent-create-activity-column", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  // Task 4 re-review leftover: a created card's "Created in …" line names the column the card is
+  // in once the start was tried, read back after the move, never the staging column by default.
+  // Depth limit 1: the owner starts A (depth 0); A's agent creates B in In progress (started,
+  // depth 1); B's agent creates C in In progress, whose start is refused (depth 2), so C is made
+  // but stays in To do and the result says why (`notStarted`).
+  const e = await setupTools();
+  await setWindowSize(e, WINDOW_WIDE);
+  expect((await rawRpc(e.page, "SetBoardSettings", { agentRunDepth: 1 })).ok).toBe(true);
+  const a = await rpcCard(e.page, e.projectId, "nest-a parent");
+  await rpcMove(e.page, a.id, "in_progress", 0);
+  const aThread = await threadOf(e, a.id);
+  await lastTurnEnded(e, aThread);
+  const [made] = boardCalls(e, aThread);
+  expect(made!.isError).toBe(false);
+  expect(JSON.parse(made!.output).notStarted).toBeUndefined();
+  await expect.poll(() => cardByTitle(e, "nest-b child")?.id ?? null, { timeout: TURN_MS, ...POLL }).not.toBeNull();
+  const b = cardByTitle(e, "nest-b child")!;
+  const bThread = await threadOf(e, b.id);
+  await lastTurnEnded(e, bThread);
+  const [refusedCreate] = boardCalls(e, bThread);
+  expect(refusedCreate!.isError).toBe(false);
+  const result = JSON.parse(refusedCreate!.output) as { card: { column: string }; start: unknown; notStarted?: string };
+  expect([result.notStarted, result.card.column, result.start]).toEqual([COPY_ASK_OWNER, "todo", null]);
+  const c = cardByTitle(e, "nest-c grandchild")!;
+  expect(c.column).toBe("todo");
+  expect(runRows(e, c.id)).toEqual([]);
+  const bLines = (await detailOf(e, b.id)).activity.map((x) => x.text);
+  const cLines = (await detailOf(e, c.id)).activity.map((x) => x.text);
+  expect(bLines[0]).toBe("Created in In progress by Claude (card “nest-a parent”)");
+  expect(cLines).toEqual(["Created in To do by Claude (card “nest-b child”)"]);
+  evidence("agent-create-activity-column", { started: bLines[0], notStarted: cLines[0], refusal: COPY_ASK_OWNER });
+});

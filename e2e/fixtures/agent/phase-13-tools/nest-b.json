@@ -1,0 +1,11 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": { "title": "nest-c grandchild", "column": "in_progress" }
+    },
+    { "type": "text", "text": "Tried to make a grandchild card in In progress." }
+  ]
+}
