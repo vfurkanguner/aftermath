@@ -1058,7 +1058,7 @@ test("device-input-mapping-android", async () => {
       let lastDump = "";
       const by = Date.now() + 30_000;
       while (share === null && Date.now() < by) {
-        lastDump = adb.shell(serial, "uiautomator", "dump", "/dev/tty");
+        lastDump = adb.execOut(serial, "uiautomator", "dump", "/dev/tty");
         share = nodeShare(lastDump, /text="Search settings"|search_action_bar/, natural, ANDROID_TURNS[orientation]!);
         if (share === null) await sleep(1_000);
       }
@@ -1078,7 +1078,7 @@ test("device-input-mapping-android", async () => {
       const openBy = Date.now() + 15_000;
       while (!opened && Date.now() < openBy) {
         await sleep(1_000);
-        opened = /settings\.intelligence|open_search_view/.test(adb.shell(serial, "uiautomator", "dump", "/dev/tty"));
+        opened = /settings\.intelligence|open_search_view/.test(adb.execOut(serial, "uiautomator", "dump", "/dev/tty"));
       }
       await canvasPng(`device-input-mapping-android--${orientation}`);
       results.push({ orientation, turns: await P().getByTestId("device-view").getAttribute("data-turns"), share: share!, opened });

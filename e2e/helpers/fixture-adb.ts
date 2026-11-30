@@ -71,6 +71,15 @@ export class FixtureAdb {
     return this.run(["-s", serial, "shell", ...args]).stdout;
   }
 
+  /**
+   * `exec-out` (no pty): a command whose output must arrive whole, like `uiautomator dump
+   * /dev/tty` (under `shell` its XML never reaches stdout, only "UI hierchary dumped to").
+   */
+  execOut(serial: string, ...args: string[]): string {
+    if (!this.serials.has(serial)) throw new Error(`refusing ${serial}: not a fixture serial this spec connected`);
+    return this.run(["-s", serial, "exec-out", ...args]).stdout;
+  }
+
   stop(): void {
     this.server.kill("SIGTERM");
   }
