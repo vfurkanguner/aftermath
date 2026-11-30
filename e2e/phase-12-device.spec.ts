@@ -97,6 +97,7 @@ import {
   procsWith,
   type SimSet,
   simState,
+  writeStateHoldingXcrun,
   writeStubbornHelper,
   sweepStaleAvdHomes,
   until,
@@ -717,6 +718,11 @@ test.describe("device service", () => {
   /** The server's stop waits 1 s for helpers to exit on EOF, then SIGKILLs them. */
   const STOP_KILL_MS = 10_000;
   let gitRetried = false;
+  /** While this file exists, the app's liveness `ps` gives no answer (re-review N1). */
+  let psFailFile = "";
+  let psScratch = "";
+  /** Liveness ticks every 2 s: this many seconds of `ps` failures is several ticks. */
+  const PS_FAIL_MS = 8_000;
 
   let sims: SimSet | null = null;
   let avds: AvdHome | null = null;
@@ -743,7 +749,9 @@ test.describe("device service", () => {
     avds = createAvdFixtures([AVD_A, AVD_F]);
     // P stands for a device the owner booted before Aftermath started.
     bootSim(sims.set, P().udid);
-    app = await launchDeviceApp(sims, avds);
+    psScratch = scratchDir("ps");
+    psFailFile = join(psScratch, "ps-fails");
+    app = await launchDeviceApp(sims, avds, { AFTERMATH_TEST_PS_FAIL_FILE: psFailFile });
     rpc = await DeviceRpc.open(app.page);
     const repo = makeGitRepo();
     // Setup, not the subject. The server resolves git once at boot; AddProject is sent after that
@@ -773,6 +781,7 @@ test.describe("device service", () => {
     await app?.cleanup();
     if (avds !== null) destroyAvdFixtures(avds);
     if (sims !== null) destroySimSet(sims);
+    if (psScratch !== "") removeScratch(psScratch);
   });
 
   const expectOwnerUntouched = (): { sims: number; avdFiles: number } => {
@@ -954,6 +963,31 @@ test.describe("device service", () => {
       dropped,
       picturesAfterResume: after.length,
     });
+  });
+
+  test("device-liveness-survives-ps-failure", async () => {
+    test.setTimeout(SERVICE_TEST_MS);
+    // A `ps` that gives no answer (timed out under load) proves nothing about the emulator: the
+    // app must not stop a healthy emulator it started, nor end its session (re-review N1).
+    const opened = await rpc!.ok<Opened>("OpenDevice", { platform: "android", id: AVD_A, chatKey: chat1 });
+    const emulator = emulatorsOf(avds!.dir).find((e) => e.avd === AVD_A);
+    expect(emulator).toBeDefined();
+    const stream = await DeviceStream.open(rpc!.serverUrl, opened.stream, { w: String(PANEL_WIDTH) });
+    await until(() => stream.pictures.length > 0, 20_000, "a first picture");
+    writeFileSync(psFailFile, "");
+    try {
+      await animateAndroid(opened, PS_FAIL_MS);
+    } finally {
+      unlinkSync(psFailFile);
+    }
+    const before = stream.pictures.length;
+    await animateAndroid(opened, 2_000);
+    expect(stream.closed).toBeNull();
+    expect(stream.controls.some((c) => c.type === "ended")).toBe(false);
+    expect(stream.pictures.length).toBeGreaterThan(before);
+    expect(emulatorsOf(avds!.dir).find((e) => e.avd === AVD_A)).toEqual(emulator);
+    stream.close();
+    evidence("device-liveness-survives-ps-failure", { psFailedMs: PS_FAIL_MS, picturesAfter: stream.pictures.length - before, emulatorStill: "the same pid and start time" });
   });
 
   test("device-ownership", async () => {
@@ -1155,49 +1189,84 @@ test.describe("device service", () => {
   test("device-boot-states-and-stop-kill", async () => {
     test.setTimeout(SERVICE_TEST_MS);
     // A stand-in helper that ignores its stdin EOF: only the server's own SIGKILL at its stop ends
-    // it (Review I1). Two simulators in states Aftermath did not set: S being booted by this spec
-    // (the app must wait for it and never adopt it), and P being shut down by this spec (the app
-    // must wait for the shutdown, then boot it under its guard). Review I3.
+    // it (Review I1). The server's simctl runs through a pass-through xcrun that holds a fixture's
+    // reported state, so each branch of the boot is driven, never raced (re-review N3), and each
+    // branch must log that it ran:
+    // - booting: S is booted by this spec and held at `Booting` → the app waits, never adopts it;
+    // - shutting-down: P is shut down by this spec and held at `Shutting Down` → the app waits it
+    //   out, then boots it under its guard;
+    // - the boot race: S (booted by this spec) is reported `Shutdown` → the app's `simctl boot`
+    //   answers "current state: Booted" → the app drops its guard and does not adopt it.
     const dir = scratchDir("stub");
     const stub = writeStubbornHelper(dir);
+    const states = writeStateHoldingXcrun(dir);
+    const BRANCH_LOG_MS = 30_000;
+    const logged = (re: RegExp) => () => re.test(stubApp.output());
     expect(simState(sims!.set, P().udid)).toBe("booted");
     expect(simState(sims!.set, S().udid)).toBe("shutdown");
-    const stubApp = await launchDeviceApp(sims!, avds!, { AFTERMATH_TEST_DEVICE_HELPER: stub });
+    const stubApp = await launchDeviceApp(sims!, avds!, { AFTERMATH_TEST_DEVICE_HELPER: stub, AFTERMATH_TEST_XCRUN: states.path });
     const stubRpc = await DeviceRpc.open(stubApp.page);
     try {
-      // S: booted by the spec, opened while that boot runs.
-      const boot = spawn("/usr/bin/xcrun", ["simctl", "--set", sims!.set, "boot", S().udid], { stdio: "ignore" });
-      await until(() => simState(sims!.set, S().udid) !== "shutdown", 30_000, "S to start booting");
-      const sSeen = simState(sims!.set, S().udid);
-      const sOpened = await stubRpc.ok<Opened>("OpenDevice", { platform: "ios", id: S().udid, chatKey: chat1 }, OPEN_IOS_MS);
-      await until(() => boot.exitCode !== null, 60_000, "simctl boot to return");
+      // Booting: S booted by the spec, reported `Booting` until the app has logged that it waits.
+      execFileSync("/usr/bin/xcrun", ["simctl", "--set", sims!.set, "boot", S().udid], { timeout: 60_000 });
+      states.hold({ [S().udid]: "Booting" });
+      const sOpening = stubRpc.call("OpenDevice", { platform: "ios", id: S().udid, chatKey: chat1 }, OPEN_IOS_MS);
+      await until(logged(/waiting for a simulator boot Aftermath did not start/), BRANCH_LOG_MS, "the app's not-adopting wait");
+      states.hold({});
+      const sOpened = await sOpening;
+      expect(sOpened.ok).toBe(true);
       expect(simState(sims!.set, S().udid)).toBe("booted");
-      // P: shut down by the spec, opened while it shuts down.
-      const shut = spawn("/usr/bin/xcrun", ["simctl", "--set", sims!.set, "shutdown", P().udid], { stdio: "ignore" });
-      await until(() => simState(sims!.set, P().udid) !== "booted", 30_000, "P to start shutting down");
-      const pSeen = simState(sims!.set, P().udid);
-      const pOpened = await stubRpc.ok<Opened>("OpenDevice", { platform: "ios", id: P().udid, chatKey: chat2 }, OPEN_IOS_MS);
-      await until(() => shut.exitCode !== null, 60_000, "simctl shutdown to return");
+
+      // Shutting down: P held at `Shutting Down` through its real shutdown, until the app has
+      // logged its wait; then reported as it is (shut down), and the app boots it under its guard.
+      states.hold({ [P().udid]: "Shutting Down" });
+      execFileSync("/usr/bin/xcrun", ["simctl", "--set", sims!.set, "shutdown", P().udid], { timeout: 60_000 });
+      const pOpening = stubRpc.call("OpenDevice", { platform: "ios", id: P().udid, chatKey: chat2 }, OPEN_IOS_MS);
+      await until(logged(/waiting out a simulator that is shutting down/), BRANCH_LOG_MS, "the app's shutting-down wait");
+      expect(simState(sims!.set, P().udid)).toBe("shutdown");
+      states.hold({});
+      const pOpened = await pOpening;
+      expect(pOpened.ok).toBe(true);
       expect(simState(sims!.set, P().udid)).toBe("booted");
-      expect([sOpened.screen, pOpened.screen]).toEqual([{ width: 402, height: 874, scale: 3 }, { width: 402, height: 874, scale: 3 }]);
-      const stubs = procsWith(stub);
-      expect(stubs).toHaveLength(2);
-      // Graceful quit: the stubs ignore their EOF, so only the server's kill ends them.
+
+      // The boot race: S (booted by the spec, its session closed) reported `Shutdown`.
+      await stubRpc.ok("CloseDevice", { deviceSessionId: (sOpened as { value: Opened }).value.deviceSessionId });
+      states.hold({ [S().udid]: "Shutdown" });
+      const raced = await stubRpc.call("OpenDevice", { platform: "ios", id: S().udid, chatKey: chat1 }, OPEN_IOS_MS);
+      states.hold({});
+      expect(raced.ok).toBe(true);
+      expect(stubApp.output()).toMatch(/a simulator was booted by someone else first; not adopting it/);
+
+      // Graceful quit: the open stubs (P's and S's second session) ignore their EOF, so only the
+      // server's kill ends them (S's first one was ended by CloseDevice's own kill timer).
+      await until(() => procsWith(stub).length === 2, 10_000, "exactly the two open stand-in helpers");
       const quitAt = Date.now();
       stubRpc.close();
       await stubApp.app.close();
       await until(() => procsWith(stub).length === 0, STOP_KILL_MS, "the stand-in helpers to be killed");
       const stubsGoneMs = Date.now() - quitAt;
       expect(stubApp.output()).toMatch(/device stop: SIGKILLed 2 helper\(s\) still running after their stdin closed/);
-      // S was booted by the spec: still booted. P was booted by the app: shut down by its guard.
+      // P was booted by the app: shut down by its guard. S was never the app's: still booted.
       await until(() => simState(sims!.set, P().udid) === "shutdown", REAP_MS, "P (app-booted) to shut down");
+      await sleep(5_000);
       expect(simState(sims!.set, S().udid)).toBe("booted");
       expect(procsWith("aftermath-device-guard").filter((r) => r.command.includes(sims!.set))).toEqual([]);
-      evidence("device-boot-states-and-stop-kill", { sStateSeen: sSeen, pStateSeen: pSeen, stubsGoneMs, after: { S: simState(sims!.set, S().udid), P: simState(sims!.set, P().udid) } });
+      evidence("device-boot-states-and-stop-kill", {
+        branchesLogged: {
+          booting: /waiting for a simulator boot Aftermath did not start/.test(stubApp.output()),
+          shuttingDown: /waiting out a simulator that is shutting down/.test(stubApp.output()),
+          bootRace: /booted by someone else first/.test(stubApp.output()),
+        },
+        stubsGoneMs,
+        after: { S: simState(sims!.set, S().udid), P: simState(sims!.set, P().udid) },
+      });
     } finally {
+      states.hold({});
       stubRpc.close();
       await stubApp.cleanup();
       for (const p of procsWith(stub)) process.kill(p.pid, "SIGKILL");
+      // P's shutdown guard runs the wrapper after the app is gone: the dir stays until it is done.
+      await until(() => procsWith("aftermath-device-guard").filter((r) => r.command.includes(sims!.set)).length === 0, REAP_MS, "the guards").catch(() => undefined);
       removeScratch(dir);
     }
   });

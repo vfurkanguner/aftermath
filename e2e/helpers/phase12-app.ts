@@ -336,3 +336,36 @@ setInterval(() => {}, 60_000);
   writeFileSync(path, source, { mode: 0o755 });
   return path;
 }
+
+/**
+ * A pass-through `xcrun` for `AFTERMATH_TEST_XCRUN`: every call runs the real one, except that a
+ * `simctl … list -j …` reports the state named in `control` (JSON `{ udid: "Shutting Down" }`)
+ * for those devices while the file says so. The spec holds a fixture in a transitional state this
+ * way, so the server's branch for that state runs every time instead of being raced.
+ */
+export function writeStateHoldingXcrun(dir: string): { path: string; hold: (states: Record<string, string>) => void } {
+  const path = join(dir, "state-holding-xcrun");
+  const control = join(dir, "held-states.json");
+  writeFileSync(control, "{}");
+  const source = `#!${process.execPath}
+// Phase 12 stand-in: the real xcrun, with held simulator states in simctl's JSON listing.
+const { spawnSync } = require("node:child_process");
+const { readFileSync } = require("node:fs");
+const args = process.argv.slice(2);
+const real = spawnSync("/usr/bin/xcrun", args, { stdio: ["inherit", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
+let out = real.stdout ?? Buffer.alloc(0);
+if (real.status === 0 && args.includes("list") && args.includes("-j")) {
+  try {
+    const held = JSON.parse(readFileSync(${JSON.stringify(control)}, "utf8"));
+    const listing = JSON.parse(out.toString("utf8"));
+    for (const devices of Object.values(listing.devices ?? {})) for (const d of devices) if (held[d.udid]) d.state = held[d.udid];
+    out = Buffer.from(JSON.stringify(listing));
+  } catch {}
+}
+process.stdout.write(out);
+process.stderr.write(real.stderr ?? Buffer.alloc(0));
+process.exitCode = real.status ?? 1;
+`;
+  writeFileSync(path, source, { mode: 0o755 });
+  return { path, hold: (states) => writeFileSync(control, JSON.stringify(states)) };
+}
