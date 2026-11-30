@@ -104,6 +104,7 @@ const TYPE_PAGE = `<!doctype html><html><head><meta name="viewport" content="wid
 <textarea id="t" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
 <script>
 const t = document.getElementById("t");
+fetch("/loaded", { cache: "no-store" });
 t.addEventListener("input", () => fetch("/typed?v=" + encodeURIComponent(t.value), { cache: "no-store" }));
 </script></body></html>`;
 
@@ -145,6 +146,7 @@ test.describe.serial("device tools", () => {
   let pages: Server | null = null;
   let pagesPort = 0;
   const typedOnPage: string[] = [];
+  let pageLoads = 0;
   let foreign = new Set<number>();
   let ownerAvdsBefore: Record<string, number> = {};
   const AVD_K = avdName();
@@ -241,6 +243,7 @@ test.describe.serial("device tools", () => {
         return;
       }
       if (url.pathname === "/typed") typedOnPage.push(url.searchParams.get("v") ?? "");
+      if (url.pathname === "/loaded") pageLoads += 1;
       res.statusCode = 204;
       res.end();
     });
@@ -339,8 +342,11 @@ test.describe.serial("device tools", () => {
     await sleep(SETTLE_MS);
     const settings = await shot(chats.I, "device-tools-type-launch-url-ios--settings");
     expect(diffShare(settings.file, home.file), "Settings came up").toBeGreaterThan(CHANGED);
+    const loadsBefore = pageLoads;
     await ok(chats.I, `url http://127.0.0.1:${pagesPort}/type?r=${Date.now()}`);
-    await sleep(SETTLE_MS * 2);
+    // Safari shows its Start Page until the page has loaded (seen: run f1ios); the page says when.
+    await until(() => pageLoads > loadsBefore, 60_000, "Safari to load the typing page");
+    await sleep(SETTLE_MS);
     const page = await shot(chats.I, "device-tools-type-launch-url-ios--page");
     const size = pngSize(page.file);
     await ok(chats.I, `tap ${Math.round(size.width / 2)} ${Math.round(size.height / 2)}`);
