@@ -1,38 +1,43 @@
 // Phase 12, Task 4: Claude's device tools. Every chat turn gets the in-process `aftermath-device`
 // server while "Let Claude use the device" is on; each tool acts on the calling chat's own device.
 // The scripted agent issues the tool calls (never a model). Fixtures only: one simulator in a
-// private device set, two AVDs in a private ANDROID_AVD_HOME (one with a keyboard, as Android
-// Studio makes them; one without, for the adb fallback). The app's window stays hidden.
+// private device set, two AVDs in a private ANDROID_AVD_HOME (K with a keyboard, as Android Studio
+// makes them; N without, for the adb fallback). The app's window stays hidden. Nothing is booted
+// up front: the iOS tests (`-ios`) open the simulator, the Android tests (`-android`) the AVDs, and
+// the owner's rule runs them apart, iOS first (`--grep -- -ios`, then `--grep -- -android`).
 //
-// How this can fail (written before the code):
+// How this can fail (listed with the first version of this spec, which was written after the code
+// it tests: a process deviation recorded in the Task 4 report; no red run exists):
 // - a tool names its device from an argument, or falls back to another device (another chat's, or
 //   this chat's other one) when its own was taken over, closed or shut down;
 // - a refusal is silent (isError false, or an empty text), or names nothing the agent can act on;
 // - device_screenshot returns no image, a picture of another device, a stale picture, or one larger
 //   than 1600 px on its longest side; or a size that is not the one taps are measured in;
-// - taps land elsewhere (points vs pixels, iOS scale, the 1600 px fit), so nothing changes;
+// - taps land elsewhere (points vs pixels, iOS scale, the 1600 px fit, a turned device);
 // - typing, launching and opening URLs are accepted but do nothing (an Android without a keyboard
-//   drops every key event; a three-button navigation bar ignores navigation gestures);
+//   drops every key event; a three-button navigation bar ignores navigation gestures); typing
+//   claims text the field does not hold, types a lost head twice, or refuses where it could type;
 // - device_ui_tree returns raw XML, nothing, or bounds in device pixels (not the screenshot's);
 // - the setting off only hides the switch: the server is still attached, or a turn that started
 //   before still drives the device;
-// - Aftermath's adb reaches the owner's emulators (a scanning server), or outlives the app;
-// - an Android rotation is assumed instead of confirmed: the stream says "landscape" while the
-//   emulator never turned (or never says so), so taps after it cannot be mapped.
+// - Aftermath's adb reaches the owner's emulators, USB phones or wireless devices, or outlives the
+//   app (a quit or a SIGKILL);
+// - an Android rotation is assumed instead of confirmed.
 import { expect, test } from "@playwright/test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { FixtureAdb } from "./helpers/fixture-adb";
+import { FixtureAdb, hostQuery } from "./helpers/fixture-adb";
 import { type Launched } from "./helpers/launch";
+import { psAll } from "./helpers/packaged";
 import { annexB, decodeToPng, diffShare, FFMPEG, p12, pictureStats, removeScratch, scratchDir, sleep, writeBytes } from "./helpers/phase12";
 import {
   auditFileOf,
   auditOfApp,
   avdName,
   type AvdHome,
-  bootSim,
   createAvdFixtures,
   createSimSet,
   destroyAvdFixtures,
@@ -43,8 +48,8 @@ import {
   launchDeviceApp,
   type Opened,
   ownerAvdStamps,
-  procsWith,
   type SimSet,
+  simState,
   sweepStaleAvdHomes,
   until,
 } from "./helpers/phase12-app";
@@ -56,16 +61,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const TOOLS_FIXTURES_DIR = resolve(here, "fixtures/agent/phase-12-tools");
 
 const SERVER = "aftermath-device";
-const TOOL_NAMES = [
-  "device_screenshot",
-  "device_tap",
-  "device_swipe",
-  "device_type",
-  "device_press",
-  "device_launch_app",
-  "device_open_url",
-  "device_ui_tree",
-];
+const TOOL_NAMES = ["device_screenshot", "device_tap", "device_swipe", "device_type", "device_press", "device_launch_app", "device_open_url", "device_ui_tree"];
 /** Spec value: the screenshot's longest side. */
 const SCREEN_MAX = 1600;
 /** Tool copy (server `DEVICE_TOOL_COPY`). */
@@ -74,23 +70,26 @@ const COPY_TAKEN = (title: string) =>
   `This chat's device is now in use by "${title}". Only that chat's tools reach it; the owner can take it back with Take over in this chat's Device tab.`;
 const COPY_ENDED = "This chat's device is no longer open (it was closed or shut down). The owner can open it again in this chat's Device tab.";
 const COPY_IOS_TREE = "device_ui_tree works on Android only. On iOS, use device_screenshot.";
+const COPY_OFF = "The owner turned off Let Claude use the device: the device tools do nothing now.";
 const COPY_SETTING = "Let Claude use the device";
-const COPY_NO_FIELD = "No text field has focus on the device. Tap the field first (device_tap), then type.";
+const COPY_NOT_READ = (n: number) => `Typed ${n} characters; no text field could be read back to check them.`;
+const COPY_IOS_TYPED = (n: number) => `Typed ${n} characters; an iOS field cannot be read back to check them.`;
+const COPY_GRPC_TYPED = (n: number) => `Typed ${n} characters; the field cannot be read back to check them.`;
+const COPY_SHOWS = (n: number, shown: string) => `Typed ${n} characters; the field now shows "${shown}".`;
+const COPY_ASCII_ONLY = "Only plain ASCII text can be typed on this emulator through adb (no keyboard input for other characters).";
 
 const TEST_MS = 900_000;
 const OPEN_ANDROID_MS = 660_000;
-const OPEN_IOS_MS = 120_000;
+const OPEN_IOS_MS = 300_000;
 const TURN_MS = 90_000;
 const SETTLE_MS = 2_500;
 const PANEL_WIDTH = 432;
+const REAP_MS = 30_000;
 /** The same screen, seen twice: at most this share of pixels differ (a clock, a cursor). */
 const SAME_SCREEN = 0.06;
 /** A screen that changed (another app, another page). */
 const CHANGED = 0.15;
-/**
- * One iOS Settings page to the next: both white lists, so fewer pixels change (run 2: 0.128 for
- * Settings → General, as the evidence pictures show); still twice the same-screen ceiling.
- */
+/** One iOS Settings page to the next: both white lists (measured 0.128); twice the same-screen ceiling. */
 const IOS_PAGE_CHANGED = SAME_SCREEN * 2;
 const GIT_RESOLVED = /\[server\] git: /;
 const GIT_RESOLVE_MS = 60_000;
@@ -98,6 +97,15 @@ const SETTINGS_PKG = "com.android.settings";
 const IOS_SETTINGS = "com.apple.Preferences";
 const THREE_BUTTON_OVERLAY = "com.android.internal.systemui.navbar.threebutton";
 const NAV_THREE_BUTTON = "0";
+const SEARCH_BAR = /Search settings|search_action_bar/;
+
+const TYPE_PAGE = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<style>html,body{margin:0;height:100%}textarea{box-sizing:border-box;width:100%;height:100vh;font:48px -apple-system;border:0;background:#fff;color:#000}</style></head><body>
+<textarea id="t" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
+<script>
+const t = document.getElementById("t");
+t.addEventListener("input", () => fetch("/typed?v=" + encodeURIComponent(t.value), { cache: "no-store" }));
+</script></body></html>`;
 
 type ToolOutcome = { name: string; input: Record<string, unknown>; output: string; isError: boolean };
 
@@ -117,6 +125,15 @@ const centerOf = (tree: string, pattern: RegExp): { x: number; y: number } | nul
   const m = line === undefined ? null : /center=\((\d+),(\d+)\)/.exec(line);
   return m === null ? null : { x: Number(m[1]), y: Number(m[2]) };
 };
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 test.describe.serial("device tools", () => {
   let sims: SimSet | null = null;
   let avds: AvdHome | null = null;
@@ -124,6 +141,10 @@ test.describe.serial("device tools", () => {
   let rpc: DeviceRpc | null = null;
   let repo = "";
   let scratch = "";
+  let noAdbFile = "";
+  let pages: Server | null = null;
+  let pagesPort = 0;
+  const typedOnPage: string[] = [];
   let foreign = new Set<number>();
   let ownerAvdsBefore: Record<string, number> = {};
   const AVD_K = avdName();
@@ -135,16 +156,19 @@ test.describe.serial("device tools", () => {
   const SIM = (): { udid: string; name: string } => sims!.devices[0]!;
   /** The adb serials of this run's fixture emulators (`127.0.0.1:<console port + 1>`), from the listing. */
   const adbSerials = new Set<string>();
-  const noteSerials = async (): Promise<void> => {
+  const serialOf = async (avd: string): Promise<string> => {
     const list = await rpc!.ok<{ android: { avd: string; port?: number }[] }>("ListDevices", {});
-    for (const d of list.android) if ((d.avd === AVD_K || d.avd === AVD_N) && d.port !== undefined) adbSerials.add(`127.0.0.1:${d.port + 1}`);
+    const port = list.android.find((d) => d.avd === avd)?.port;
+    if (port === undefined) throw new Error(`${avd} has no console port`);
+    const serial = `127.0.0.1:${port + 1}`;
+    adbSerials.add(serial);
+    return serial;
   };
 
-  /** One scripted turn in `chat`; its device tool calls with their results. */
-  const turn = async (chat: string, prompt: string): Promise<ToolOutcome[]> => {
-    const sent = await rpc!.ok<{ turnId: string }>("SendMessage", { threadId: chat, text: prompt }, 30_000);
-    await waitTurnEnd(app!.dataDir, chat, sent.turnId, TURN_MS);
-    const events = storedEvents(app!.dataDir, chat).filter((e) => e.turnId === sent.turnId);
+  const send = (chat: string, prompt: string): Promise<{ turnId: string }> =>
+    rpc!.ok<{ turnId: string }>("SendMessage", { threadId: chat, text: prompt }, 30_000);
+  const callsOf = (chat: string, turnId: string): ToolOutcome[] => {
+    const events = storedEvents(app!.dataDir, chat).filter((e) => e.turnId === turnId);
     const results = new Map(events.filter((e) => e.type === "tool-result").map((e) => [String(e.body.toolCallId), e.body] as const));
     return events
       .filter((e) => e.type === "tool-call")
@@ -153,7 +177,12 @@ test.describe.serial("device tools", () => {
         return { name: String(e.body.name), input: (e.body.input ?? {}) as Record<string, unknown>, output: String(r?.output ?? ""), isError: r?.isError === true };
       });
   };
-  /** A tool turn that must succeed; its one device call. */
+  /** One scripted turn in `chat`; its device tool calls with their results. */
+  const turn = async (chat: string, prompt: string): Promise<ToolOutcome[]> => {
+    const sent = await send(chat, prompt);
+    await waitTurnEnd(app!.dataDir, chat, sent.turnId, TURN_MS);
+    return callsOf(chat, sent.turnId);
+  };
   const tool = async (chat: string, prompt: string): Promise<ToolOutcome> => {
     const calls = await turn(chat, prompt);
     expect(calls.length, `${prompt}: one tool call`).toBe(1);
@@ -168,6 +197,7 @@ test.describe.serial("device tools", () => {
   /** device_screenshot in `chat`, copied to the artifacts as `<label>.png`. */
   const shot = async (chat: string, label: string): Promise<{ file: string; outcome: ToolOutcome }> => {
     const target = join(repo, "device-shot.png");
+    rmSync(target, { force: true });
     const outcome = await ok(chat, "shot");
     expect(existsSync(target), "the screenshot reached the agent as an image").toBe(true);
     const file = join(artifactDir, `${label}.png`);
@@ -176,6 +206,21 @@ test.describe.serial("device tools", () => {
     return { file, outcome };
   };
   const tree = async (chat: string): Promise<string> => (await ok(chat, "tree")).output;
+  const simctl = (...args: string[]) => spawnSync("/usr/bin/xcrun", ["simctl", "--set", sims!.set, ...args], { timeout: 120_000 });
+  const homeK = () => rpc!.ok("DeviceInput", { deviceSessionId: opened.K!.deviceSessionId, event: { type: "button", name: "home" } });
+
+  /** Aftermath's adb server of the app now running: from its own audit line, then its live process. */
+  const appAdbServer = (): { port: number; pid: number; guardPid: number; env: string } => {
+    const lines = readFileSync(auditFileOf(avds!), "utf8").split("\n").filter((l) => l.startsWith("adb-spawn\t"));
+    const fields = lines.at(-1)?.split("\t") ?? [];
+    const port = Number(fields[fields.indexOf("-P") + 1]);
+    expect(port, "an adb-spawn line names the server's port").toBeGreaterThan(0);
+    const rows = psAll();
+    const server = rows.find((r) => r.command.includes(`platform-tools/adb -P ${port} nodaemon server`));
+    expect(server, "the app's adb server process").toBeDefined();
+    const env = execFileSync("/bin/ps", ["-E", "-ww", "-o", "command=", "-p", String(server!.pid)], { encoding: "utf8" });
+    return { port, pid: server!.pid, guardPid: server!.ppid, env };
+  };
 
   test.beforeAll(async () => {
     test.setTimeout(TEST_MS);
@@ -185,9 +230,23 @@ test.describe.serial("device tools", () => {
     sims = createSimSet(1);
     // K as Android Studio makes AVDs (a keyboard); N as avdmanager does (none): the adb fallback.
     avds = createAvdFixtures([AVD_K, AVD_N], [AVD_N]);
-    bootSim(sims.set, SIM().udid);
     scratch = scratchDir("tools");
-    app = await launchDeviceApp(sims, avds, { AFTERMATH_TEST_SCRIPTED_AGENT: TOOLS_FIXTURES_DIR });
+    noAdbFile = join(scratch, "no-adb");
+    pages = createServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      res.setHeader("cache-control", "no-store");
+      if (url.pathname === "/type") {
+        res.setHeader("content-type", "text/html; charset=utf-8");
+        res.end(TYPE_PAGE);
+        return;
+      }
+      if (url.pathname === "/typed") typedOnPage.push(url.searchParams.get("v") ?? "");
+      res.statusCode = 204;
+      res.end();
+    });
+    await new Promise<void>((r) => pages!.listen(0, "127.0.0.1", r));
+    pagesPort = (pages.address() as { port: number }).port;
+    app = await launchDeviceApp(sims, avds, { AFTERMATH_TEST_SCRIPTED_AGENT: TOOLS_FIXTURES_DIR, AFTERMATH_TEST_NO_ADB_FILE: noAdbFile });
     rpc = await DeviceRpc.open(app.page);
     repo = makeGitRepo();
     await until(() => GIT_RESOLVED.test(app!.output()), GIT_RESOLVE_MS, "the server's git resolution");
@@ -206,6 +265,7 @@ test.describe.serial("device tools", () => {
   test.afterAll(async () => {
     rpc?.close();
     await app?.cleanup();
+    await new Promise<void>((r) => (pages === null ? r() : pages.close(() => r())));
     if (scratch !== "") removeScratch(scratch);
     if (avds !== null) destroyAvdFixtures(avds);
     if (sims !== null) destroySimSet(sims);
@@ -216,266 +276,90 @@ test.describe.serial("device tools", () => {
     record(info.title, info.status ?? "unknown", info.duration);
   });
 
-  test("device-tools-screenshot", async () => {
+  // ------------------------------------------------------------------ iOS
+
+  test("device-tools-screenshot-ios", async () => {
     test.setTimeout(TEST_MS);
-    // iOS: the tool's picture is the tab's picture (the stream's newest H.264 frame, decoded).
+    // The tool's picture is the tab's picture (the stream's newest H.264 frame, decoded).
     opened.I = await rpc!.ok<Opened>("OpenDevice", { platform: "ios", id: SIM().udid, chatKey: chats.I }, OPEN_IOS_MS);
-    spawnSync("/usr/bin/xcrun", ["simctl", "--set", sims!.set, "launch", SIM().udid, IOS_SETTINGS], { timeout: 60_000 });
+    expect([...opened.I.buttons].sort()).toEqual(["home", "lock", "siri"]);
+    simctl("launch", SIM().udid, IOS_SETTINGS);
     await sleep(SETTLE_MS);
     const ios = await DeviceStream.open(rpc!.serverUrl, opened.I.stream);
     await until(() => ios.units.some((u) => u.keyframe), 20_000, "an iOS keyframe");
     await sleep(SETTLE_MS);
-    const config = ios.controls.find((c) => c.type === "config") as { avcC: string } | undefined;
+    const config = ios.controls.find((c) => c.type === "config") as unknown as { avcC: string } | undefined;
     expect(config, "the stream's codec config").toBeDefined();
     const h264 = join(scratch, "ios.h264");
     writeBytes(h264, annexB(Buffer.from(config!.avcC, "base64"), ios.avc));
-    const tabFrame = join(artifactDir, "device-tools-screenshot--ios-tab-frame.png");
+    const tabFrame = join(artifactDir, "device-tools-screenshot-ios--tab-frame.png");
     mkdirSync(artifactDir, { recursive: true });
     decodeToPng(h264, tabFrame);
-    const iosShot = await shot(chats.I, "device-tools-screenshot--ios-tool");
+    const iosShot = await shot(chats.I, "device-tools-screenshot-ios--tool");
     ios.close();
     const iosSize = pngSize(iosShot.file);
-    const iosExpected = fit(Math.round(opened.I.screen.width * opened.I.screen.scale), Math.round(opened.I.screen.height * opened.I.screen.scale));
-    expect(iosSize, "iOS: the device's pixels, fitted to 1600").toEqual(iosExpected);
+    expect(iosSize, "the device's pixels, fitted to 1600").toEqual(fit(Math.round(opened.I.screen.width * opened.I.screen.scale), Math.round(opened.I.screen.height * opened.I.screen.scale)));
     expect(iosShot.outcome.output).toContain(`${iosSize.width}×${iosSize.height} pixels`);
     const iosDiff = diffShare(iosShot.file, tabFrame);
-    expect(iosDiff, "iOS: the tool's picture is the tab's").toBeLessThan(SAME_SCREEN);
-    expect(pictureStats(iosShot.file).stddev, "iOS: not blank").toBeGreaterThan(10);
-
-    // Android (keyboard): the tool's picture is the stream's newest PNG.
-    opened.K = await rpc!.ok<Opened>("OpenDevice", { platform: "android", id: AVD_K, chatKey: chats.K }, OPEN_ANDROID_MS);
-    await noteSerials();
-    const k = await DeviceStream.open(rpc!.serverUrl, opened.K.stream, { w: String(PANEL_WIDTH) });
-    await until(() => k.pictures.length > 0, 30_000, "an Android picture");
-    await rpc!.ok("DeviceInput", { deviceSessionId: opened.K.deviceSessionId, event: { type: "button", name: "home" } });
-    await sleep(SETTLE_MS * 2);
-    const androidShot = await shot(chats.K, "device-tools-screenshot--android-tool");
-    const tabPicture = join(artifactDir, "device-tools-screenshot--android-tab-frame.png");
-    writeBytes(tabPicture, k.pictures.at(-1)!.data);
-    k.close();
-    const androidSize = pngSize(androidShot.file);
-    expect(Math.max(androidSize.width, androidSize.height)).toBeLessThanOrEqual(SCREEN_MAX);
-    expect(androidSize, "Android: the device's pixels, fitted to 1600").toEqual(fit(opened.K.screen.width, opened.K.screen.height));
-    const androidDiff = diffShare(androidShot.file, tabPicture);
-    expect(androidDiff, "Android: the tool's picture is the tab's").toBeLessThan(SAME_SCREEN);
-    evidence("device-tools-screenshot", {
-      ios: { size: iosSize, screen: opened.I.screen, diffVsTab: iosDiff, text: iosShot.outcome.output },
-      android: { size: androidSize, screen: opened.K.screen, diffVsTab: androidDiff, text: androidShot.outcome.output },
-    });
+    expect(iosDiff, "the tool's picture is the tab's").toBeLessThan(SAME_SCREEN);
+    expect(pictureStats(iosShot.file).stddev, "not blank").toBeGreaterThan(10);
+    const iosTree = await tool(chats.I, "tree");
+    expect([iosTree.isError, iosTree.output]).toEqual([true, COPY_IOS_TREE]);
+    evidence("device-tools-screenshot-ios", { size: iosSize, screen: opened.I.screen, diffVsTab: iosDiff, text: iosShot.outcome.output, tree: iosTree.output });
   });
 
-  test("device-tools-tap", async () => {
+  test("device-tools-tap-ios", async () => {
     test.setTimeout(TEST_MS);
-    // Android: the launcher's Chrome icon, found by the UI tree, opens Chrome when tapped there.
-    await rpc!.ok("DeviceInput", { deviceSessionId: opened.K!.deviceSessionId, event: { type: "button", name: "home" } });
+    // A row of Settings (a list from top to bottom) opens its page.
+    simctl("terminate", SIM().udid, IOS_SETTINGS);
+    simctl("launch", SIM().udid, IOS_SETTINGS);
     await sleep(SETTLE_MS);
-    const before = await shot(chats.K, "device-tools-tap--android-before");
-    const launcher = await tree(chats.K);
-    const chrome = centerOf(launcher, /desc="Chrome"|"Chrome"/);
-    expect(chrome, "the launcher shows Chrome").not.toBeNull();
-    const tapped = await ok(chats.K, `tap ${chrome!.x} ${chrome!.y}`);
-    await sleep(SETTLE_MS * 2);
-    const after = await shot(chats.K, "device-tools-tap--android-after");
-    const androidChange = diffShare(after.file, before.file);
-    expect(androidChange, "Android: the tap changed the screen").toBeGreaterThan(CHANGED);
-    expect(await tree(chats.K), "Android: Chrome is in front").toMatch(/com\.android\.chrome|Chrome/);
-
-    // iOS: a row of Settings (a list from top to bottom) opens its page.
-    spawnSync("/usr/bin/xcrun", ["simctl", "--set", sims!.set, "terminate", SIM().udid, IOS_SETTINGS], { timeout: 30_000 });
-    spawnSync("/usr/bin/xcrun", ["simctl", "--set", sims!.set, "launch", SIM().udid, IOS_SETTINGS], { timeout: 60_000 });
-    await sleep(SETTLE_MS);
-    const iosBefore = await shot(chats.I, "device-tools-tap--ios-before");
-    const size = pngSize(iosBefore.file);
+    const before = await shot(chats.I, "device-tools-tap-ios--before");
+    const size = pngSize(before.file);
     const row = { x: Math.round(size.width / 2), y: Math.round(size.height * 0.45) };
     await ok(chats.I, `tap ${row.x} ${row.y}`);
     await sleep(SETTLE_MS);
-    const iosAfter = await shot(chats.I, "device-tools-tap--ios-after");
-    const iosChange = diffShare(iosAfter.file, iosBefore.file);
-    expect(iosChange, "iOS: the tap opened a Settings page").toBeGreaterThan(IOS_PAGE_CHANGED);
-    // Out of the screen: a refusal naming the bounds, nothing sent.
-    const outside = await tool(chats.K, `tap ${SCREEN_MAX + 10} 10`);
+    const after = await shot(chats.I, "device-tools-tap-ios--after");
+    const change = diffShare(after.file, before.file);
+    expect(change, "the tap opened a Settings page").toBeGreaterThan(IOS_PAGE_CHANGED);
+    const outside = await tool(chats.I, `tap ${SCREEN_MAX + 10} 10`);
     expect(outside.isError).toBe(true);
     expect(outside.output).toMatch(/outside the screen/);
-    evidence("device-tools-tap", { android: { chrome, change: androidChange, result: tapped.output }, ios: { row, change: iosChange }, outside: outside.output });
+    evidence("device-tools-tap-ios", { row, change, outside: outside.output });
   });
 
-  test("device-tools-type-launch-url", async () => {
+  test("device-tools-type-launch-url-ios", async () => {
     test.setTimeout(TEST_MS);
-    // Android: launch Settings by package, search in it by typing, open a URL.
-    const launched = await ok(chats.K, `launch ${SETTINGS_PKG}`);
-    await sleep(SETTLE_MS);
-    let settings = await tree(chats.K);
-    expect(settings, "Settings is in front").toMatch(/Network & internet|Search settings/);
-    const search = centerOf(settings, /Search settings|search_action_bar/);
-    expect(search, "Settings' search bar").not.toBeNull();
-    await ok(chats.K, `tap ${search!.x} ${search!.y}`);
-    await sleep(SETTLE_MS);
-    // Typed right after the search view opened (it drops keys while it settles): the tool reads
-    // the field back and puts in what was lost.
-    const typed = await ok(chats.K, "type wallpaper");
-    expect(typed.output).toBe(`Typed 9 characters; the field now shows "wallpaper".`);
-    await sleep(SETTLE_MS);
-    settings = await tree(chats.K);
-    expect(settings, "the typed text is in the search field").toMatch(/EditText "wallpaper"/);
-    const notInstalled = await tool(chats.K, "launch com.example.notinstalled");
-    expect(notInstalled.isError).toBe(true);
-    expect(notInstalled.output).toMatch(/Could not launch com\.example\.notinstalled/);
-    await ok(chats.K, "url tel:5550142");
-    await sleep(SETTLE_MS * 2);
-    const dialer = await tree(chats.K);
-    expect(dialer, "the dialer shows the number").toMatch(/555.?0142/);
-    const androidUrl = await shot(chats.K, "device-tools-type-launch-url--android-dialer");
-
-    // iOS: launch Settings by bundle id, open a URL in Safari, type into a focused field.
+    // Launch by bundle id; open a URL; type into a page's field (review M5: iOS typing via the tool,
+    // judged by what the page itself reports).
     await ok(chats.I, "press home");
     await sleep(SETTLE_MS);
-    const home = await shot(chats.I, "device-tools-type-launch-url--ios-home");
+    const home = await shot(chats.I, "device-tools-type-launch-url-ios--home");
     await ok(chats.I, `launch ${IOS_SETTINGS}`);
     await sleep(SETTLE_MS);
-    const iosSettings = await shot(chats.I, "device-tools-type-launch-url--ios-settings");
-    expect(diffShare(iosSettings.file, home.file), "iOS: Settings came up").toBeGreaterThan(CHANGED);
-    await ok(chats.I, "url https://example.com");
+    const settings = await shot(chats.I, "device-tools-type-launch-url-ios--settings");
+    expect(diffShare(settings.file, home.file), "Settings came up").toBeGreaterThan(CHANGED);
+    await ok(chats.I, `url http://127.0.0.1:${pagesPort}/type?r=${Date.now()}`);
     await sleep(SETTLE_MS * 2);
-    const safari = await shot(chats.I, "device-tools-type-launch-url--ios-url");
-    expect(diffShare(safari.file, iosSettings.file), "iOS: the URL opened an app").toBeGreaterThan(CHANGED);
+    const page = await shot(chats.I, "device-tools-type-launch-url-ios--page");
+    const size = pngSize(page.file);
+    await ok(chats.I, `tap ${Math.round(size.width / 2)} ${Math.round(size.height / 2)}`);
+    await sleep(SETTLE_MS);
+    const typed = await ok(chats.I, "type hello");
+    expect(typed.output).toBe(COPY_IOS_TYPED(5));
+    await until(() => typedOnPage.at(-1) === "hello", 15_000, `the page to report "hello" (it reported ${JSON.stringify(typedOnPage.slice(-3))})`);
+    await shot(chats.I, "device-tools-type-launch-url-ios--typed");
     const badUrl = await tool(chats.I, "url not-a-url");
     expect(badUrl.isError).toBe(true);
-    evidence("device-tools-type-launch-url", {
-      android: { launched: launched.output, typed: /EditText "wallpaper"/.exec(settings)?.[0], dialer: /555.?0142/.exec(dialer)?.[0], shot: androidUrl.file.replace(artifactDir, "") },
-      ios: { badUrl: badUrl.output },
-      notInstalled: notInstalled.output,
-    });
-  });
-
-  test("device-tools-ui-tree-android", async () => {
-    test.setTimeout(TEST_MS);
-    await ok(chats.K, "press home");
-    await sleep(SETTLE_MS);
-    const text = await tree(chats.K);
-    const space = fit(opened.K!.screen.width, opened.K!.screen.height);
-    const head = text.split("\n")[0]!;
-    expect(head).toBe(`${head.replace(/\(\d+×\d+\):$/, "")}(${space.width}×${space.height}):`);
-    expect(text, "lines, not XML").not.toContain("<node");
-    const centers = [...text.matchAll(/center=\((\d+),(\d+)\)/g)].map((m) => ({ x: Number(m[1]), y: Number(m[2]) }));
-    expect(centers.length).toBeGreaterThan(3);
-    for (const c of centers) {
-      expect(c.x).toBeLessThanOrEqual(space.width);
-      expect(c.y).toBeLessThanOrEqual(space.height);
-    }
-    // No focused field on the launcher: typing is refused, not sent into nowhere.
-    const nowhere = await tool(chats.K, "type hello");
-    expect([nowhere.isError, nowhere.output]).toEqual([true, COPY_NO_FIELD]);
-    const ios = await tool(chats.I, "tree");
-    expect(ios.isError).toBe(true);
-    expect(ios.output).toBe(COPY_IOS_TREE);
-    evidence("device-tools-ui-tree-android", { space, elements: centers.length, head, sample: text.split("\n").slice(0, 12), ios: ios.output });
-  });
-
-  test("device-tools-press-no-keyboard", async () => {
-    test.setTimeout(TEST_MS);
-    // Review NB4/NB6: an AVD without a keyboard drops every key event; its buttons and text go
-    // through Aftermath's own adb, in gesture AND three-button navigation.
-    const list = await rpc!.ok<{ android: { avd: string; keyboard: boolean; port?: number }[] }>("ListDevices", {});
-    expect(list.android.find((d) => d.avd === AVD_K)?.keyboard).toBe(true);
-    expect(list.android.find((d) => d.avd === AVD_N)?.keyboard).toBe(false);
-    opened.N = await rpc!.ok<Opened>("OpenDevice", { platform: "android", id: AVD_N, chatKey: chats.N }, OPEN_ANDROID_MS);
-    await noteSerials();
-    expect([...opened.N.buttons].sort()).toEqual(["back", "home", "overview", "power"]);
-    expect([...opened.I!.buttons].sort()).toEqual(["home", "lock", "siri"]);
-    const onLauncher = (t: string) => /desc="Chrome"|"Chrome"/.test(t) && !/Network & internet/.test(t);
-    const round = async (mode: string): Promise<Record<string, boolean>> => {
-      const out: Record<string, boolean> = {};
-      for (const button of ["home", "back"] as const) {
-        await ok(chats.N, `launch ${SETTINGS_PKG}`);
-        await sleep(SETTLE_MS);
-        expect(await tree(chats.N), `${mode}: Settings is in front`).toMatch(/Network & internet/);
-        await ok(chats.N, `press ${button}`);
-        await sleep(SETTLE_MS);
-        out[`${mode}-${button}`] = onLauncher(await tree(chats.N));
-        expect(out[`${mode}-${button}`], `${mode}: ${button} returned to the launcher`).toBe(true);
-      }
-      return out;
-    };
-    const facts = await round("gestures");
-    // Three-button navigation, set by the test's own adb server (ADB_EMU=0, this AVD only).
-    const nPort = (await rpc!.ok<{ android: { avd: string; port?: number }[] }>("ListDevices", {})).android.find((d) => d.avd === AVD_N)?.port;
-    expect(nPort, "N's console port").toBeDefined();
-    const adb = await FixtureAdb.start(avds!.dir);
-    let navMode = "";
-    try {
-      const serial = `127.0.0.1:${nPort! + 1}`;
-      await adb.connect(serial);
-      adb.shell(serial, "cmd", "overlay", "enable-exclusive", "--category", THREE_BUTTON_OVERLAY);
-      await sleep(SETTLE_MS);
-      navMode = adb.shell(serial, "settings", "get", "secure", "navigation_mode").trim();
-    } finally {
-      adb.stop();
-    }
-    expect(navMode, "three-button navigation is on").toBe(NAV_THREE_BUTTON);
-    Object.assign(facts, await round("three-button"));
-    // Typing without a keyboard (adb `input text`).
-    await ok(chats.N, `launch ${SETTINGS_PKG}`);
-    await sleep(SETTLE_MS);
-    const search = centerOf(await tree(chats.N), /Search settings|search_action_bar/);
-    await ok(chats.N, `tap ${search!.x} ${search!.y}`);
-    await sleep(SETTLE_MS);
-    const typedN = await ok(chats.N, "type display");
-    expect(typedN.output).toBe(`Typed 7 characters; the field now shows "display".`);
-    await sleep(SETTLE_MS);
-    expect(await tree(chats.N), "typed without a keyboard").toMatch(/EditText "display"/);
-    // A button the platform does not have: a refusal naming the ones it has.
-    const siri = await tool(chats.N, "press siri");
-    expect(siri.isError).toBe(true);
-    expect(siri.output).toBe(`This Android emulator has no "siri" button. Buttons here: back, home, overview, power.`);
-    // Aftermath's adb server knows only the emulators it connected to, never by scanning.
-    const adbServers = procsWith("nodaemon server").filter((p) => /platform-tools\/adb/.test(p.command));
-    expect(adbServers.every((p) => !/ -P 5037 /.test(p.command)), "never the owner's adb port").toBe(true);
-    await screenshot(app!.page, "device-tools-press-no-keyboard");
-    evidence("device-tools-press-no-keyboard", { buttons: { N: opened.N.buttons, I: opened.I!.buttons }, navModeAfterSwitch: navMode, ...facts, siri: siri.output, aftermathAdbServers: adbServers.length });
-  });
-
-  test("device-android-rotate-ack", async () => {
-    test.setTimeout(TEST_MS);
-    // The coordinator's follow-up: a rotation is confirmed by the emulator itself before the
-    // stream says so; taps in the turned picture still land (the tools turn them back).
-    const k = await DeviceStream.open(rpc!.serverUrl, opened.K!.stream, { w: String(PANEL_WIDTH) });
-    await until(() => k.pictures.length > 0, 30_000, "an Android picture");
-    await rpc!.ok("DeviceInput", { deviceSessionId: opened.K!.deviceSessionId, event: { type: "button", name: "home" } });
-    const started = Date.now();
-    await rpc!.ok("DeviceInput", { deviceSessionId: opened.K!.deviceSessionId, event: { type: "rotate", to: "landscape-left" } }, 30_000);
-    const ackMs = Date.now() - started;
-    const screens = () => k.controls.filter((c) => c.type === "screen");
-    await until(() => screens().some((c) => c.orientation === "landscape-left"), 5_000, "screen landscape-left");
-    await sleep(SETTLE_MS);
-    const wide = k.pictures.at(-1)!;
-    expect(wide.width, "the stream's pictures turned").toBeGreaterThan(wide.height);
-    writeBytes(join(artifactDir, "device-android-rotate-ack--landscape.png"), wide.data);
-    const landscapeShot = await shot(chats.K, "device-android-rotate-ack--tool-landscape");
-    const ls = pngSize(landscapeShot.file);
-    expect(ls.width, "the tool's picture turned too").toBeGreaterThan(ls.height);
-    // A tap on Chrome as the turned picture shows it.
-    const chrome = centerOf(await tree(chats.K), /desc="Chrome"|"Chrome"/);
-    expect(chrome).not.toBeNull();
-    const turnedTree = await tree(chats.K);
-    expect(turnedTree.split("\n")[0]).toContain(`(${ls.width}×${ls.height})`);
-    await ok(chats.K, `tap ${chrome!.x} ${chrome!.y}`);
-    await sleep(SETTLE_MS * 2);
-    expect(await tree(chats.K), "the turned tap opened Chrome").toMatch(/com\.android\.chrome|Welcome to Chrome|Chrome/);
-    await rpc!.ok("DeviceInput", { deviceSessionId: opened.K!.deviceSessionId, event: { type: "rotate", to: "portrait" } }, 30_000);
-    await until(() => screens().at(-1)?.orientation === "portrait", 5_000, "screen portrait");
-    await sleep(SETTLE_MS);
-    const tall = k.pictures.at(-1)!;
-    expect(tall.height).toBeGreaterThan(tall.width);
-    k.close();
-    evidence("device-android-rotate-ack", { ackMs, screens: screens().map((c) => c.orientation), landscapePicture: [wide.width, wide.height], toolLandscape: ls, chrome, portraitPicture: [tall.width, tall.height] });
+    evidence("device-tools-type-launch-url-ios", { typed: typed.output, pageReported: typedOnPage.at(-1), badUrl: badUrl.output });
   });
 
   test("device-tools-ios-rotated", async () => {
     test.setTimeout(TEST_MS);
-    // iOS turned: the tool's picture is upright (the framebuffer never turns, so it is the tab's
-    // frame turned clockwise), and a tap on it lands where the picture shows (Task 3's mapping).
-    spawnSync("/usr/bin/xcrun", ["simctl", "--set", sims!.set, "terminate", SIM().udid, IOS_SETTINGS], { timeout: 30_000 });
-    spawnSync("/usr/bin/xcrun", ["simctl", "--set", sims!.set, "launch", SIM().udid, IOS_SETTINGS], { timeout: 60_000 });
+    // Turned: the tool's picture is upright (the framebuffer never turns, so it is the tab's frame
+    // turned clockwise), and a tap on it lands where the picture shows (Task 3's mapping).
+    simctl("terminate", SIM().udid, IOS_SETTINGS);
+    simctl("launch", SIM().udid, IOS_SETTINGS);
     const ios = await DeviceStream.open(rpc!.serverUrl, opened.I!.stream);
     try {
       await until(() => ios.units.some((u) => u.keyframe), 20_000, "an iOS keyframe");
@@ -507,7 +391,241 @@ test.describe.serial("device tools", () => {
     }
   });
 
-  test("device-tools-off", async () => {
+  test("device-tools-scoped-ios", async () => {
+    test.setTimeout(TEST_MS);
+    // Review Focus 4: B never opened a device; the owner shuts I's simulator down from Terminal.
+    const none = await tool(chats.B, "shot");
+    expect([none.isError, none.output]).toEqual([true, COPY_NONE]);
+    simctl("shutdown", SIM().udid);
+    await sleep(SETTLE_MS * 2);
+    const gone = await tool(chats.I, "shot");
+    expect([gone.isError, gone.output]).toEqual([true, COPY_ENDED]);
+    expect(simState(sims!.set, SIM().udid), "no fixture simulator left booted").toBe("shutdown");
+    evidence("device-tools-scoped-ios", { none: none.output, gone: gone.output });
+  });
+
+  // ------------------------------------------------------------------ Android
+
+  test("device-tools-screenshot-android", async () => {
+    test.setTimeout(TEST_MS);
+    // The tool's picture is the stream's newest PNG.
+    opened.K = await rpc!.ok<Opened>("OpenDevice", { platform: "android", id: AVD_K, chatKey: chats.K }, OPEN_ANDROID_MS);
+    await serialOf(AVD_K);
+    const k = await DeviceStream.open(rpc!.serverUrl, opened.K.stream, { w: String(PANEL_WIDTH) });
+    await until(() => k.pictures.length > 0, 30_000, "an Android picture");
+    await homeK();
+    await sleep(SETTLE_MS * 2);
+    const androidShot = await shot(chats.K, "device-tools-screenshot-android--tool");
+    const tabPicture = join(artifactDir, "device-tools-screenshot-android--tab-frame.png");
+    writeBytes(tabPicture, k.pictures.at(-1)!.data);
+    k.close();
+    const size = pngSize(androidShot.file);
+    expect(Math.max(size.width, size.height)).toBeLessThanOrEqual(SCREEN_MAX);
+    expect(size, "the device's pixels, fitted to 1600").toEqual(fit(opened.K.screen.width, opened.K.screen.height));
+    const diff = diffShare(androidShot.file, tabPicture);
+    expect(diff, "the tool's picture is the tab's").toBeLessThan(SAME_SCREEN);
+    evidence("device-tools-screenshot-android", { size, screen: opened.K.screen, diffVsTab: diff, text: androidShot.outcome.output });
+  });
+
+  test("device-tools-tap-android", async () => {
+    test.setTimeout(TEST_MS);
+    // The launcher's Chrome icon, found by the UI tree, opens Chrome when tapped there.
+    await homeK();
+    await sleep(SETTLE_MS);
+    const before = await shot(chats.K, "device-tools-tap-android--before");
+    const chrome = centerOf(await tree(chats.K), /desc="Chrome"|"Chrome"/);
+    expect(chrome, "the launcher shows Chrome").not.toBeNull();
+    const tapped = await ok(chats.K, `tap ${chrome!.x} ${chrome!.y}`);
+    await sleep(SETTLE_MS * 2);
+    const after = await shot(chats.K, "device-tools-tap-android--after");
+    const change = diffShare(after.file, before.file);
+    expect(change, "the tap changed the screen").toBeGreaterThan(CHANGED);
+    expect(await tree(chats.K), "Chrome is in front").toMatch(/com\.android\.chrome/);
+    evidence("device-tools-tap-android", { chrome, change, result: tapped.output });
+  });
+
+  test("device-tools-type-launch-url-android", async () => {
+    test.setTimeout(TEST_MS);
+    // Launch Settings by package; type straight into its search as it opens (it drops the first
+    // keys while it settles: the tool reads the field back and puts in what was lost); a literal
+    // `%s` is typed as given; a URL opens the dialer.
+    const launched = await ok(chats.K, `launch ${SETTINGS_PKG}`);
+    await sleep(SETTLE_MS);
+    let settings = await tree(chats.K);
+    const search = centerOf(settings, SEARCH_BAR);
+    expect(search, "Settings' search bar").not.toBeNull();
+    await ok(chats.K, `tap ${search!.x} ${search!.y}`);
+    await sleep(SETTLE_MS);
+    const typed = await ok(chats.K, "type wallpaper");
+    expect(typed.output).toBe(COPY_SHOWS(9, "wallpaper"));
+    settings = await tree(chats.K);
+    expect(settings, "the typed text is in the search field").toMatch(/EditText "wallpaper"/);
+    const literal = await ok(chats.K, "type x%sy");
+    expect(literal.output, "a literal %s stays %s").toBe(COPY_SHOWS(4, "wallpaperx%sy"));
+    const notInstalled = await tool(chats.K, "launch com.example.notinstalled");
+    expect(notInstalled.isError).toBe(true);
+    expect(notInstalled.output).toBe("Could not launch com.example.notinstalled: it is not installed on this emulator.");
+    await ok(chats.K, "url tel:5550142");
+    await sleep(SETTLE_MS * 2);
+    const dialer = await tree(chats.K);
+    expect(dialer, "the dialer shows the number").toMatch(/555.?0142/);
+    await shot(chats.K, "device-tools-type-launch-url-android--dialer");
+    // No field uiautomator can see (the launcher): typed anyway, and said so (review I4).
+    await homeK();
+    await sleep(SETTLE_MS);
+    const blind = await ok(chats.K, "type hello");
+    expect(blind.output).toBe(COPY_NOT_READ(5));
+    evidence("device-tools-type-launch-url-android", { launched: launched.output, typed: typed.output, literal: literal.output, dialer: /555.?0142/.exec(dialer)?.[0], notInstalled: notInstalled.output, blind: blind.output });
+  });
+
+  test("device-tools-ui-tree-android", async () => {
+    test.setTimeout(TEST_MS);
+    await homeK();
+    await sleep(SETTLE_MS);
+    const text = await tree(chats.K);
+    const space = fit(opened.K!.screen.width, opened.K!.screen.height);
+    const head = text.split("\n")[0]!;
+    expect(head).toMatch(new RegExp(`\\(${space.width}×${space.height}\\):$`));
+    expect(text, "lines, not XML").not.toContain("<node");
+    const centers = [...text.matchAll(/center=\((\d+),(\d+)\)/g)].map((m) => ({ x: Number(m[1]), y: Number(m[2]) }));
+    expect(centers.length).toBeGreaterThan(3);
+    for (const c of centers) {
+      expect(c.x).toBeLessThanOrEqual(space.width);
+      expect(c.y).toBeLessThanOrEqual(space.height);
+    }
+    evidence("device-tools-ui-tree-android", { space, elements: centers.length, head, sample: text.split("\n").slice(0, 12) });
+  });
+
+  test("device-tools-grpc-typing-android", async () => {
+    test.setTimeout(TEST_MS);
+    // Review M5: typing on an AVD with a keyboard when there is no adb goes as the emulator's gRPC
+    // text key event (unverified, and said so). adb is switched off for the app with the dev-only
+    // file switch, then on again to read the field.
+    await ok(chats.K, `launch ${SETTINGS_PKG}`);
+    await sleep(SETTLE_MS);
+    const search = centerOf(await tree(chats.K), SEARCH_BAR);
+    await ok(chats.K, `tap ${search!.x} ${search!.y}`);
+    await sleep(SETTLE_MS * 2);
+    writeFileSync(noAdbFile, "");
+    let typed: ToolOutcome;
+    try {
+      typed = await ok(chats.K, "type battery");
+    } finally {
+      rmSync(noAdbFile, { force: true });
+    }
+    expect(typed.output).toBe(COPY_GRPC_TYPED(7));
+    await sleep(SETTLE_MS);
+    expect(await tree(chats.K), "gRPC typing reached the field").toMatch(/EditText "[^"]*attery"/);
+    evidence("device-tools-grpc-typing-android", { typed: typed.output });
+  });
+
+  test("device-tools-press-no-keyboard-android", async () => {
+    test.setTimeout(TEST_MS);
+    // Review NB4/NB6: an AVD without a keyboard drops every key event; its buttons and text go
+    // through Aftermath's own adb, in gesture AND three-button navigation.
+    const list = await rpc!.ok<{ android: { avd: string; keyboard: boolean }[] }>("ListDevices", {});
+    expect(list.android.find((d) => d.avd === AVD_K)?.keyboard).toBe(true);
+    expect(list.android.find((d) => d.avd === AVD_N)?.keyboard).toBe(false);
+    opened.N = await rpc!.ok<Opened>("OpenDevice", { platform: "android", id: AVD_N, chatKey: chats.N }, OPEN_ANDROID_MS);
+    const serial = await serialOf(AVD_N);
+    expect([...opened.N.buttons].sort()).toEqual(["back", "home", "overview", "power"]);
+    const onLauncher = (t: string) => /desc="Chrome"|"Chrome"/.test(t) && !/Network & internet/.test(t);
+    const round = async (mode: string): Promise<Record<string, boolean>> => {
+      const out: Record<string, boolean> = {};
+      for (const button of ["home", "back"] as const) {
+        await ok(chats.N, `launch ${SETTINGS_PKG}`);
+        await sleep(SETTLE_MS);
+        expect(await tree(chats.N), `${mode}: Settings is in front`).toMatch(/Network & internet/);
+        await ok(chats.N, `press ${button}`);
+        await sleep(SETTLE_MS);
+        out[`${mode}-${button}`] = onLauncher(await tree(chats.N));
+        expect(out[`${mode}-${button}`], `${mode}: ${button} returned to the launcher`).toBe(true);
+      }
+      return out;
+    };
+    const facts = await round("gestures");
+    // Three-button navigation, set by the spec's own scoped adb (this AVD's serial only).
+    const adb = await FixtureAdb.start(avds!.dir);
+    let navMode = "";
+    try {
+      await adb.connect(serial);
+      await adb.shell(serial, "cmd", "overlay", "enable-exclusive", "--category", THREE_BUTTON_OVERLAY);
+      await sleep(SETTLE_MS);
+      navMode = (await adb.shell(serial, "settings", "get", "secure", "navigation_mode")).trim();
+    } finally {
+      adb.stop();
+    }
+    expect(navMode, "three-button navigation is on").toBe(NAV_THREE_BUTTON);
+    Object.assign(facts, await round("three-button"));
+    // Typing without a keyboard (adb `input text`), read back.
+    await ok(chats.N, `launch ${SETTINGS_PKG}`);
+    await sleep(SETTLE_MS);
+    const search = centerOf(await tree(chats.N), SEARCH_BAR);
+    await ok(chats.N, `tap ${search!.x} ${search!.y}`);
+    await sleep(SETTLE_MS);
+    const typedN = await ok(chats.N, "type display");
+    expect(typedN.output).toBe(COPY_SHOWS(7, "display"));
+    // Non-ASCII has no adb path: refused before anything is typed (review M1).
+    const accented = await tool(chats.N, "type café");
+    expect([accented.isError, accented.output]).toEqual([true, COPY_ASCII_ONLY]);
+    expect(await tree(chats.N), "nothing more was typed").toMatch(/EditText "display"/);
+    const siri = await tool(chats.N, "press siri");
+    expect([siri.isError, siri.output]).toEqual([true, `This Android emulator has no "siri" button. Buttons here: back, home, overview, power.`]);
+    await screenshot(app!.page, "device-tools-press-no-keyboard-android");
+    evidence("device-tools-press-no-keyboard-android", { buttons: opened.N.buttons, navModeAfterSwitch: navMode, ...facts, typed: typedN.output, accented: accented.output, siri: siri.output });
+  });
+
+  test("device-tools-adb-scope-android", async () => {
+    test.setTimeout(TEST_MS);
+    // Review I3, observed rather than declared: the app's adb server lists only this run's fixture
+    // serials, and its live environment carries no USB, no mDNS and no emulator scan.
+    const server = appAdbServer();
+    const devices = await hostQuery(server.port, "host:devices-l");
+    const listed = devices.split("\n").map((l) => l.trim().split(/\s+/)[0]!).filter((s) => s !== "");
+    expect(listed.length, "the server is connected to the fixture emulators").toBeGreaterThan(0);
+    expect(listed.filter((s) => !adbSerials.has(s)), "a device outside the fixture emulators").toEqual([]);
+    for (const switchOn of ["ADB_USB=0", "ADB_MDNS=0", "ADB_EMU=0"]) expect(server.env, `the server runs with ${switchOn}`).toContain(` ${switchOn}`);
+    expect(server.env, "no wireless auto-connect").toMatch(/ ADB_MDNS_AUTO_CONNECT=( |$)/);
+    expect(server.env.includes(" ANDROID_SERIAL="), "no inherited ANDROID_SERIAL").toBe(false);
+    evidence("device-tools-adb-scope-android", { port: server.port, devices: listed, fixtureSerials: [...adbSerials], switches: ["ADB_USB=0", "ADB_MDNS=0", "ADB_EMU=0", "ADB_MDNS_AUTO_CONNECT="] });
+  });
+
+  test("device-android-rotate-ack", async () => {
+    test.setTimeout(TEST_MS);
+    // A rotation is confirmed by the emulator itself before the stream says so; taps in the turned
+    // picture still land (the tools turn them back).
+    const k = await DeviceStream.open(rpc!.serverUrl, opened.K!.stream, { w: String(PANEL_WIDTH) });
+    await until(() => k.pictures.length > 0, 30_000, "an Android picture");
+    await homeK();
+    const started = Date.now();
+    await rpc!.ok("DeviceInput", { deviceSessionId: opened.K!.deviceSessionId, event: { type: "rotate", to: "landscape-left" } }, 30_000);
+    const ackMs = Date.now() - started;
+    const screens = () => k.controls.filter((c) => c.type === "screen");
+    await until(() => screens().some((c) => c.orientation === "landscape-left"), 5_000, "screen landscape-left");
+    await sleep(SETTLE_MS);
+    const wide = k.pictures.at(-1)!;
+    expect(wide.width, "the stream's pictures turned").toBeGreaterThan(wide.height);
+    writeBytes(join(artifactDir, "device-android-rotate-ack--landscape.png"), wide.data);
+    const landscapeShot = await shot(chats.K, "device-android-rotate-ack--tool-landscape");
+    const ls = pngSize(landscapeShot.file);
+    expect(ls.width, "the tool's picture turned too").toBeGreaterThan(ls.height);
+    const turnedTree = await tree(chats.K);
+    expect(turnedTree.split("\n")[0]).toContain(`(${ls.width}×${ls.height})`);
+    const chrome = centerOf(turnedTree, /desc="Chrome"|"Chrome"/);
+    expect(chrome).not.toBeNull();
+    await ok(chats.K, `tap ${chrome!.x} ${chrome!.y}`);
+    await sleep(SETTLE_MS * 2);
+    expect(await tree(chats.K), "the turned tap opened Chrome").toMatch(/com\.android\.chrome/);
+    await rpc!.ok("DeviceInput", { deviceSessionId: opened.K!.deviceSessionId, event: { type: "rotate", to: "portrait" } }, 30_000);
+    await until(() => screens().at(-1)?.orientation === "portrait", 5_000, "screen portrait");
+    await sleep(SETTLE_MS);
+    const tall = k.pictures.at(-1)!;
+    expect(tall.height).toBeGreaterThan(tall.width);
+    k.close();
+    evidence("device-android-rotate-ack", { ackMs, screens: screens().map((c) => c.orientation), landscapePicture: [wide.width, wide.height], toolLandscape: ls, chrome, portraitPicture: [tall.width, tall.height] });
+  });
+
+  test("device-tools-off-android", async () => {
     test.setTimeout(TEST_MS);
     const listed = await turn(chats.K, "tools");
     expect(listed[0]!.output).toContain(`${SERVER}: ${TOOL_NAMES.join(",")}`);
@@ -516,68 +634,98 @@ test.describe.serial("device tools", () => {
     const toggle = panel.getByTestId("device-toggle-claude");
     await expect(panel.getByText(COPY_SETTING, { exact: true }).first()).toBeVisible();
     await expect(toggle).toBeChecked();
-    await screenshot(app!.page, "device-tools-off", "on");
+    await screenshot(app!.page, "device-tools-off-android", "on");
     await toggle.click();
     await expect(toggle).not.toBeChecked();
-    await screenshot(app!.page, "device-tools-off", "off");
+    await screenshot(app!.page, "device-tools-off-android", "off");
     const off = await turn(chats.K, "tools");
     expect(off[0]!.output, "no aftermath-device on the turn").not.toContain(SERVER);
     const shotOff = await turn(chats.K, "shot");
-    expect(shotOff[0]!.isError).toBe(true);
-    expect(shotOff[0]!.output).toBe(`no ${SERVER} server on this turn`);
+    expect([shotOff[0]!.isError, shotOff[0]!.output]).toEqual([true, `no ${SERVER} server on this turn`]);
+    await toggle.click();
+    await expect(toggle).toBeChecked();
+    // Review M5: turned off in the middle of a turn: its next call is refused.
+    const mid = await send(chats.K, "midtoggle");
+    await until(() => callsOf(chats.K, mid.turnId).some((c) => c.output !== ""), TURN_MS, "the turn's first screenshot");
+    await toggle.click();
+    await expect(toggle).not.toBeChecked();
+    await send(chats.B, "release");
+    await waitTurnEnd(app!.dataDir, chats.K, mid.turnId, TURN_MS);
+    const midCalls = callsOf(chats.K, mid.turnId);
+    expect(midCalls.map((c) => c.isError), "first allowed, second refused").toEqual([false, true]);
+    expect(midCalls[1]!.output).toBe(COPY_OFF);
     await toggle.click();
     await expect(toggle).toBeChecked();
     const back = await turn(chats.K, "tools");
     expect(back[0]!.output).toContain(SERVER);
     await app!.page.keyboard.press("Meta+KeyW");
-    evidence("device-tools-off", { on: listed[0]!.output, off: off[0]!.output, shotOff: shotOff[0]!.output, onAgain: back[0]!.output });
+    evidence("device-tools-off-android", { on: listed[0]!.output, off: off[0]!.output, shotOff: shotOff[0]!.output, midTurn: midCalls.map((c) => c.output.slice(0, 80)), onAgain: back[0]!.output });
   });
 
-  test("device-tools-scoped", async () => {
+  test("device-tools-scoped-android", async () => {
     test.setTimeout(TEST_MS);
-    // Review Focus 4: a chat's tools reach its own device only. B never opened one.
+    // Review Focus 4: a chat's tools reach its own device only.
     const none = await tool(chats.B, "shot");
     expect([none.isError, none.output]).toEqual([true, COPY_NONE]);
-    // B takes K's device over: K's tools now refuse, naming B; B's reach it.
-    const taken = await rpc!.ok<Opened>("TakeOverDevice", { deviceSessionId: opened.K!.deviceSessionId, chatKey: chats.B });
+    // B takes K's device over: K's tools refuse, naming B; B's reach it.
+    const takenK = await rpc!.ok<Opened>("TakeOverDevice", { deviceSessionId: opened.K!.deviceSessionId, chatKey: chats.B });
     const fromK = await turn(chats.K, "press home");
     expect([fromK[0]!.isError, fromK[0]!.output]).toEqual([true, COPY_TAKEN(TITLES.B)]);
-    const fromKShot = await tool(chats.K, "shot");
-    expect([fromKShot.isError, fromKShot.output]).toEqual([true, COPY_TAKEN(TITLES.B)]);
-    const fromB = await shot(chats.B, "device-tools-scoped--b-owns-k");
+    const fromB = await shot(chats.B, "device-tools-scoped-android--b-owns-k");
     expect(pngSize(fromB.file)).toEqual(fit(opened.K!.screen.width, opened.K!.screen.height));
-    // Chat I's tools still reach only the simulator (iOS sized), never K's.
-    const fromI = await shot(chats.I, "device-tools-scoped--i-still-ios");
-    expect(pngSize(fromI.file)).toEqual(fit(Math.round(opened.I!.screen.width * opened.I!.screen.scale), Math.round(opened.I!.screen.height * opened.I!.screen.scale)));
-    // B closes its tab: B's tools say so; K's still name nobody else's device.
-    await rpc!.ok("CloseDevice", { deviceSessionId: taken.deviceSessionId });
+    // Review I5: B also takes N, then closes N's tab while K stays open in B: B's tools say N is
+    // closed; they never move to K on their own.
+    const takenN = await rpc!.ok<Opened>("TakeOverDevice", { deviceSessionId: opened.N!.deviceSessionId, chatKey: chats.B });
+    await rpc!.ok("CloseDevice", { deviceSessionId: takenN.deviceSessionId });
+    const afterClose = await tool(chats.B, "shot");
+    expect([afterClose.isError, afterClose.output], "closed: no hand-over to the chat's other device").toEqual([true, COPY_ENDED]);
+    const tapAfterClose = await tool(chats.B, "tap 10 10");
+    expect([tapAfterClose.isError, tapAfterClose.output]).toEqual([true, COPY_ENDED]);
+    // B opens K again in its tab: the tools reach K again.
+    const reopened = await rpc!.ok<Opened>("OpenDevice", { platform: "android", id: AVD_K, chatKey: chats.B }, 60_000);
+    expect(reopened.deviceSessionId).toBe(takenK.deviceSessionId);
+    await shot(chats.B, "device-tools-scoped-android--b-reopened-k");
+    // B closes K too: ended; K's chat still names nobody else's device.
+    await rpc!.ok("CloseDevice", { deviceSessionId: takenK.deviceSessionId });
     const closed = await tool(chats.B, "tap 10 10");
     expect([closed.isError, closed.output]).toEqual([true, COPY_ENDED]);
     const fromKAfter = await tool(chats.K, "shot");
     expect([fromKAfter.isError, fromKAfter.output]).toEqual([true, COPY_ENDED]);
-    // The owner shuts the simulator down from Terminal: I's tools say it is gone.
-    spawnSync("/usr/bin/xcrun", ["simctl", "--set", sims!.set, "shutdown", SIM().udid], { timeout: 120_000 });
-    await sleep(SETTLE_MS * 2);
-    const gone = await tool(chats.I, "shot");
-    expect([gone.isError, gone.output]).toEqual([true, COPY_ENDED]);
     // Every device call the app made named only the fixtures; owner AVD files are unchanged.
     const audited = auditOfApp(auditFileOf(avds!), sims!, avds!, foreign, adbSerials);
-    expect(audited.counts["adb-env"] ?? 0, "every adb server is audited with ADB_EMU=0").toBe(audited.counts["adb-spawn"] ?? 0);
     expect(audited.violations, "a device call outside the fixtures").toEqual([]);
     expect(audited.counts.adb ?? 0, "adb calls were audited").toBeGreaterThan(0);
     expect(ownerAvdStamps()).toEqual(ownerAvdsBefore);
-    evidence("device-tools-scoped", { none: none.output, taken: fromK[0]!.output, closed: closed.output, gone: gone.output, audit: audited.counts });
+    evidence("device-tools-scoped-android", { none: none.output, taken: fromK[0]!.output, closedNoHandOver: afterClose.output, closed: closed.output, audit: audited.counts });
   });
 
-  test("device-tools-adb-ends-with-app", async () => {
+  test("device-tools-adb-ends-with-app-android", async () => {
     test.setTimeout(TEST_MS);
-    const adbBefore = procsWith("nodaemon server").filter((p) => /platform-tools\/adb/.test(p.command) && !/ -P 5037 /.test(p.command));
-    const ours = adbBefore.filter((p) => p.command.includes("-P "));
-    expect(ours.length, "Aftermath's adb server ran").toBeGreaterThan(0);
-    const pids = ours.map((p) => p.pid);
+    // Review I2: Aftermath's own adb server (found by its port in the app's own audit, never by a
+    // machine-wide search) ends with the app, on a quit and on a SIGKILL of the main process.
+    const quit = appAdbServer();
+    expect(alive(quit.pid) && alive(quit.guardPid)).toBe(true);
+    rpc!.close();
     await app!.cleanup();
     app = null;
-    await until(() => pids.every((pid) => { try { process.kill(pid, 0); return false; } catch { return true; } }), 20_000, "Aftermath's adb server ends with the app");
-    evidence("device-tools-adb-ends-with-app", { adbServers: pids.length, gone: true });
+    await until(() => !alive(quit.pid) && !alive(quit.guardPid), REAP_MS, "the adb server and its guard to end after a quit");
+    // SIGKILL: a new app on the same fixtures; N opened again, a button through adb starts the server.
+    app = await launchDeviceApp(sims!, avds!, { AFTERMATH_TEST_SCRIPTED_AGENT: TOOLS_FIXTURES_DIR });
+    rpc = await DeviceRpc.open(app.page);
+    const n = await rpc.ok<Opened>("OpenDevice", { platform: "android", id: AVD_N, chatKey: "sigkill-check" }, OPEN_ANDROID_MS);
+    await rpc.ok("DeviceInput", { deviceSessionId: n.deviceSessionId, event: { type: "button", name: "home" } });
+    await until(() => readFileSync(auditFileOf(avds!), "utf8").split("\n").filter((l) => l.startsWith("adb-spawn\t")).length >= 2, 20_000, "the second app's adb server");
+    const killed = appAdbServer();
+    expect(killed.port).not.toBe(quit.port);
+    const killedApp = app;
+    const mainPid = app.app.process().pid!;
+    rpc.close();
+    process.kill(mainPid, "SIGKILL");
+    await until(() => !alive(killed.pid) && !alive(killed.guardPid), REAP_MS, "the adb server and its guard to end after a SIGKILL");
+    await until(() => psAll().every((r) => !(r.command.includes(`-avd ${AVD_N}`) && /qemu-system/.test(r.command))), REAP_MS * 2, "the emulator to end after the SIGKILL");
+    app = null;
+    rpc = null;
+    await killedApp.cleanup().catch(() => undefined);
+    evidence("device-tools-adb-ends-with-app-android", { quit: { port: quit.port, gone: true }, sigkill: { port: killed.port, gone: true } });
   });
 });

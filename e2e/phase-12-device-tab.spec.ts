@@ -1044,7 +1044,7 @@ test("device-input-mapping-android", async () => {
   const results: { orientation: string; turns: string | null; share: { u: number; v: number }; opened: boolean }[] = [];
   try {
     await adb.connect(serial);
-    const size = /(\d+)x(\d+)/.exec(adb.shell(serial, "wm", "size"))!;
+    const size = /(\d+)x(\d+)/.exec((await adb.shell(serial, "wm", "size")))!;
     const natural = { width: Number(size[1]), height: Number(size[2]) };
     const ANDROID_TURNS: Record<string, number> = { portrait: 0, "landscape-left": 1, "landscape-right": 3 };
     for (const orientation of ["portrait", "landscape-left", "landscape-right"] as const) {
@@ -1052,19 +1052,19 @@ test("device-input-mapping-android", async () => {
         await P().getByTestId("device-rotate").click();
         await expect(P().getByTestId("device-view")).toHaveAttribute("data-orientation", orientation, { timeout: UI_MS });
       }
-      adb.shell(serial, "am", "start", "-W", "-n", "com.android.settings/.Settings");
+      await adb.shell(serial, "am", "start", "-W", "-n", "com.android.settings/.Settings");
       await sleep(3_000);
       let share: { u: number; v: number } | null = null;
       let lastDump = "";
       const by = Date.now() + 30_000;
       while (share === null && Date.now() < by) {
-        lastDump = adb.execOut(serial, "uiautomator", "dump", "/dev/tty");
+        lastDump = await adb.shell(serial, "uiautomator", "dump", "/dev/tty");
         share = nodeShare(lastDump, /text="Search settings"|search_action_bar/, natural, ANDROID_TURNS[orientation]!);
         if (share === null) await sleep(1_000);
       }
       if (share === null) {
         mkdirSync(artifactDir, { recursive: true });
-        writeFileSync(join(artifactDir, `device-input-mapping-android--${orientation}-dump.txt`), `${adb.shell(serial, "wm", "size")}\n${lastDump}`);
+        writeFileSync(join(artifactDir, `device-input-mapping-android--${orientation}-dump.txt`), `${(await adb.shell(serial, "wm", "size"))}\n${lastDump}`);
         await canvasPng(`device-input-mapping-android--${orientation}-no-search`);
       }
       expect(share, `${orientation}: Settings' search bar`).not.toBeNull();
@@ -1078,13 +1078,13 @@ test("device-input-mapping-android", async () => {
       const openBy = Date.now() + 15_000;
       while (!opened && Date.now() < openBy) {
         await sleep(1_000);
-        opened = /settings\.intelligence|open_search_view/.test(adb.execOut(serial, "uiautomator", "dump", "/dev/tty"));
+        opened = /settings\.intelligence|open_search_view/.test(await adb.shell(serial, "uiautomator", "dump", "/dev/tty"));
       }
       await canvasPng(`device-input-mapping-android--${orientation}`);
       results.push({ orientation, turns: await P().getByTestId("device-view").getAttribute("data-turns"), share: share!, opened });
       expect(opened, `${orientation}: the click opened Settings' search`).toBe(true);
-      adb.shell(serial, "input", "keyevent", "KEYCODE_BACK");
-      adb.shell(serial, "input", "keyevent", "KEYCODE_HOME");
+      await adb.shell(serial, "input", "keyevent", "KEYCODE_BACK");
+      await adb.shell(serial, "input", "keyevent", "KEYCODE_HOME");
     }
     // Back to portrait for the next tests.
     await P().getByTestId("device-rotate").click();

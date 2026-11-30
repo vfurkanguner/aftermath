@@ -1,0 +1,26 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-device",
+      "tool": "device_screenshot",
+      "input": {}
+    },
+    {
+      "type": "barrier",
+      "name": "device-mid-toggle",
+      "count": 2,
+      "timeoutMs": 120000
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-device",
+      "tool": "device_screenshot",
+      "input": {}
+    },
+    {
+      "type": "text",
+      "text": "Done."
+    }
+  ]
+}

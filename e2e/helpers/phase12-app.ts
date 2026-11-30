@@ -477,10 +477,6 @@ export function auditOfApp(
         if (!/^127\.0\.0\.1:\d+$/.test(f[1] ?? "")) bad(l, "adb to a device that is not a loopback emulator");
         if (adbSerials !== undefined && !adbSerials.has(f[1] ?? "")) bad(l, "adb to a serial outside the fixture emulators");
         break;
-      case "adb-env":
-        // The adb server never scans for emulators: it reaches only what it is told to connect to.
-        if (f[0] !== "ADB_EMU=0") bad(l, "an adb server that scans for emulators");
-        break;
       case "guard-emulator-stop":
       case "guard-cancel":
       case "sweep-signal":
