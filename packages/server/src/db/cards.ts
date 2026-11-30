@@ -30,6 +30,14 @@ export const CardRow = Schema.Struct({
   slug: Schema.NullOr(Schema.String),
   attention: Schema.NullOr(CardAttention),
   lastError: Schema.NullOr(Schema.String),
+  /**
+   * Agent card tools (0015): the run (null for a chat or an owner turn) and the thread of the
+   * agent that made this card with `board_create_card`, and that agent's id; all null for the
+   * owner's cards. The thread decides which agent may manage it.
+   */
+  createdByRunId: Schema.NullOr(Schema.String),
+  createdByThreadId: Schema.NullOr(Schema.String),
+  createdByAgent: Schema.NullOr(AgentId),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
@@ -56,6 +64,7 @@ const typedUnique = <A, E, R>(self: Effect.Effect<A, E | SqlError, R>) =>
 const COLUMNS = `id, project_id AS projectId, column_id AS "column", rank, title, description,
   content_rev AS contentRev, agent, model, permission_mode AS permissionMode, account_id AS accountId,
   thread_id AS threadId, slug, attention, last_error AS lastError,
+  created_by_run_id AS createdByRunId, created_by_thread_id AS createdByThreadId, created_by_agent AS createdByAgent,
   created_at AS createdAt, updated_at AS updatedAt`;
 
 const query = (text: string, params: ReadonlyArray<string | number | null> = []) =>
@@ -130,12 +139,17 @@ export const insert = (c: {
   readonly permissionMode: PermissionMode;
   /** The card's account; the caller has resolved and checked it. */
   readonly accountId: string;
+  /** Set for a card an agent makes with the board tools (see `CardRow.createdBy*`). */
+  readonly createdBy?: { readonly runId: string | null; readonly threadId: string; readonly agent: AgentId };
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const now = new Date().toISOString();
-    yield* sql`INSERT INTO cards (id, project_id, column_id, rank, title, description, agent, model, permission_mode, account_id, created_at, updated_at)
-      VALUES (${c.id}, ${c.projectId}, ${c.column}, ${c.rank}, ${c.title}, ${c.description}, ${c.agent}, ${c.model}, ${c.permissionMode}, ${c.accountId}, ${now}, ${now})`;
+    const by = c.createdBy;
+    yield* sql`INSERT INTO cards (id, project_id, column_id, rank, title, description, agent, model, permission_mode, account_id,
+        created_by_run_id, created_by_thread_id, created_by_agent, created_at, updated_at)
+      VALUES (${c.id}, ${c.projectId}, ${c.column}, ${c.rank}, ${c.title}, ${c.description}, ${c.agent}, ${c.model}, ${c.permissionMode}, ${c.accountId},
+        ${by?.runId ?? null}, ${by?.threadId ?? null}, ${by?.agent ?? null}, ${now}, ${now})`;
     return yield* Effect.fromOption(yield* byId(c.id));
   }).pipe(typedUnique, Effect.orDie);
 

@@ -20,6 +20,8 @@ export const CardRunRow = Schema.Struct({
   startsAt: Schema.NullOr(Schema.String),
   startedAt: Schema.NullOr(Schema.String),
   endedAt: Schema.NullOr(Schema.String),
+  /** 0015: 0 for an owner-started run; an agent-started run is its parent's depth + 1. */
+  depth: Schema.Int,
 });
 export type CardRunRow = typeof CardRunRow.Type;
 
@@ -36,7 +38,7 @@ const COLUMNS = `r.id AS id, r.card_id AS cardId, r.seq AS seq, r.kind AS kind, 
   r.from_column AS fromColumn, r.from_rank AS fromRank, r.title_snapshot AS titleSnapshot,
   r.description_snapshot AS descriptionSnapshot, r.content_rev AS contentRev, r.turn_id AS turnId,
   r.error AS error, r.requested_at AS requestedAt, r.starts_at AS startsAt,
-  r.started_at AS startedAt, r.ended_at AS endedAt`;
+  r.started_at AS startedAt, r.ended_at AS endedAt, r.depth AS depth`;
 
 /** The states `card_runs_live` covers. The literal list must match that index's predicate. */
 const LIVE_STATES = "('pending','queued','running')";
@@ -101,14 +103,16 @@ export const insert = (r: {
   readonly contentRev: number;
   readonly requestedAt?: string;
   readonly startsAt?: string | null;
+  /** Default 0 (an owner-started run). */
+  readonly depth?: number;
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const requestedAt = r.requestedAt ?? new Date().toISOString();
     yield* sql`INSERT INTO card_runs (id, card_id, seq, kind, state, from_column, from_rank, title_snapshot,
-        description_snapshot, content_rev, requested_at, starts_at)
+        description_snapshot, content_rev, requested_at, starts_at, depth)
       SELECT ${r.id}, ${r.cardId}, COALESCE(MAX(seq), 0) + 1, ${r.kind}, ${r.state}, ${r.fromColumn}, ${r.fromRank},
-        ${r.titleSnapshot}, ${r.descriptionSnapshot}, ${r.contentRev}, ${requestedAt}, ${r.startsAt ?? null}
+        ${r.titleSnapshot}, ${r.descriptionSnapshot}, ${r.contentRev}, ${requestedAt}, ${r.startsAt ?? null}, ${r.depth ?? 0}
       FROM card_runs WHERE card_id = ${r.cardId}`;
     return yield* Effect.fromOption(yield* byId(r.id));
   }).pipe(Effect.orDie);
@@ -279,3 +283,12 @@ export const latestTestReport = (cardId: string) =>
     const raw = rows[0]?.report;
     return raw === undefined ? Option.none<TestReport>() : decodeReport(raw);
   }).pipe(Effect.orDie);
+
+const byTurnOf = SqlSchema.findOneOption({
+  Request: Schema.String,
+  Result: CardRunRow,
+  execute: (turnId) => query(`SELECT ${COLUMNS} FROM card_runs r WHERE r.turn_id = ? LIMIT 1`, [turnId]),
+});
+
+/** The run whose turn this is (a card run's, or a tracked owner reply's); none for any other turn. */
+export const byTurn = (turnId: string) => byTurnOf(turnId).pipe(Effect.orDie);

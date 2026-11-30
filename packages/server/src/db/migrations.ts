@@ -333,6 +333,36 @@ const cardRunTestReport = Effect.gen(function* () {
   if (!columns.some((c) => c.name === "test_report")) yield* sql`ALTER TABLE card_runs ADD COLUMN test_report TEXT`;
 });
 
+/**
+ * 0015 (agent card tools): a card's provenance (the agent run and thread that made it with the
+ * board tools; null for the owner's), a run's depth (owner-started 0, an agent-started run its
+ * parent's + 1) and the card's activity (what agents did to it). Idempotent like 0014.
+ */
+const agentCardTools = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const cardColumns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('cards')`;
+  if (!cardColumns.some((c) => c.name === "created_by_run_id")) {
+    yield* sql`ALTER TABLE cards ADD COLUMN created_by_run_id TEXT`;
+  }
+  if (!cardColumns.some((c) => c.name === "created_by_thread_id")) {
+    yield* sql`ALTER TABLE cards ADD COLUMN created_by_thread_id TEXT`;
+  }
+  if (!cardColumns.some((c) => c.name === "created_by_agent")) {
+    yield* sql`ALTER TABLE cards ADD COLUMN created_by_agent TEXT`;
+  }
+  const runColumns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('card_runs')`;
+  if (!runColumns.some((c) => c.name === "depth")) {
+    yield* sql`ALTER TABLE card_runs ADD COLUMN depth INTEGER NOT NULL DEFAULT 0 CHECK (depth >= 0)`;
+  }
+  yield* sql`CREATE TABLE IF NOT EXISTS card_activity (
+    id TEXT PRIMARY KEY,
+    card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    at TEXT NOT NULL,
+    text TEXT NOT NULL
+  )`;
+  yield* sql`CREATE INDEX IF NOT EXISTS card_activity_by_card ON card_activity (card_id, at)`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -348,4 +378,5 @@ export const migrations = {
   "0012_worktree_origin": worktreeOrigin,
   "0013_board_test_column": boardTestColumn,
   "0014_card_run_test_report": cardRunTestReport,
+  "0015_agent_card_tools": agentCardTools,
 };
