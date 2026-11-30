@@ -687,6 +687,9 @@ test.describe("device service", () => {
   const OPEN_IOS_MS = 300_000;
   const SERVICE_TEST_MS = 900_000;
   const NO_ORPHANS_TEST_MS = 2_400_000;
+  /** How long a just-booted launcher may take to draw, and the PNG size that means content. */
+  const LAUNCHER_MS = 120_000;
+  const RICH_PNG_BYTES = 20_000;
   /** Panel width asked of the Android stream, in device pixels. */
   const PANEL_WIDTH = 432;
   const STREAM_MS = 3_000;
@@ -846,6 +849,13 @@ test.describe("device service", () => {
     expect(stream.open).toBe(true);
     await until(() => stream.pictures.length > 0, 20_000, "a first picture");
     expect(stream.controls[0]).toMatchObject({ type: "screen", screen: opened.screen });
+    // A just-booted emulator can draw black frames for a while before its launcher: the timed
+    // window starts once a picture with content has arrived (a black 432 px PNG is a few KiB).
+    const launcherBy = Date.now() + LAUNCHER_MS;
+    while (!stream.pictures.some((p) => p.data.length > RICH_PNG_BYTES)) {
+      if (Date.now() > launcherBy) throw new Error(`no picture with content within ${LAUNCHER_MS} ms`);
+      await animateAndroid(opened, 2_000);
+    }
     // Keep the screen moving: swipe the launcher's drawer open, Home closes it again.
     const started = stream.pictures.length;
     const t0 = Date.now();
