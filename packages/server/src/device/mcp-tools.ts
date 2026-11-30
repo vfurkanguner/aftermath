@@ -434,7 +434,9 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
     }
     if (!ANDROID_PACKAGE.test(app)) throw new Refused(`"${app}" is not a package name (like com.example.app).`);
     stillOwned(t);
-    const out = (await t.android.shell(`monkey -p ${app} -c android.intent.category.LAUNCHER 1`, SHELL_MS)).toString("utf8");
+    // `--pct-syskeys 0`: monkey refuses outright on an AVD without hardware keys otherwise
+    // ("SYS_KEYS has no physical keys but with factor 2.0%", run 8); one launch event, no keys.
+    const out = (await t.android.shell(`monkey --pct-syskeys 0 -p ${app} -c android.intent.category.LAUNCHER 1`, SHELL_MS)).toString("utf8");
     if (/Events injected: 1/.test(out)) return ok(`Launched ${app}.`);
     const installed = /^package:/m.test((await t.android.shell(`pm path ${app}`, SHELL_MS)).toString("utf8"));
     if (!installed) throw new Refused(`Could not launch ${app}: it is not installed on this emulator.`);
