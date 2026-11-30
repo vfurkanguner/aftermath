@@ -602,7 +602,9 @@ test("signin-local-use-unlocked", async () => {
   const a = track(await launchInstance("A", { env: authEnv({ SHELL: "/bin/zsh", ZDOTDIR: zdotdir }) }));
   const section = await readySignIn(a);
   await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false");
-  await a.page.keyboard.press("Escape");
+  // Close Settings (its tab), back to the project's draft chat.
+  await a.page.keyboard.press("Meta+KeyW");
+  await expect(a.page.getByTestId("settings-panel")).toHaveCount(0, { timeout: UI_MS });
 
   // Chat: a scripted turn answers.
   await send(a.page, "echo signed out");
