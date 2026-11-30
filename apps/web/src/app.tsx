@@ -13,11 +13,12 @@ import { MotionRoot } from "@/motion/motion-root";
 import { SpotlightHost } from "@/spotlight/spotlight-host";
 import { SidePanel } from "@/side/side-panel";
 import { SideToggles } from "@/side/side-toggles";
-import { useSideLayout } from "@/side/side-layout-store";
+import { useDockInset, useSideLayout } from "@/side/side-layout-store";
 
 export function App() {
   const app = useAppInfo();
   const { rightMaximised } = useSideLayout();
+  const dockInset = useDockInset();
   useEffect(startStore, []);
   // Notification clicks (focus-thread) for the app's life.
   useEffect(startShellEvents, []);
@@ -46,6 +47,8 @@ export function App() {
               <div
                 data-testid="main-dock"
                 inert={rightMaximised}
+                // The overlaid column insets the dock: nothing of it sits under the column.
+                style={{ paddingRight: dockInset }}
                 className={cn("flex min-w-0 flex-1 flex-col", rightMaximised && "invisible")}
               >
                 {app.status === "disconnected" ? <ConnectionBanner /> : null}

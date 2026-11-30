@@ -151,3 +151,26 @@ export const toggleRightWithFocus = (): void => {
   focusRequest = opening ? "into-panel" : "to-composer";
   toggleRight();
 };
+
+/*
+ * The overlaid column's inset of the dock (final review M3): while the column overlays, the dock
+ * is laid out beside it, so nothing of the dock (a chat's scrollbar, its composer's send) is
+ * under the column. Set by `SidePanel`, read by the main area; 0 when not overlaying.
+ */
+let dockInset = 0;
+const insetListeners = new Set<() => void>();
+
+export const setDockInset = (px: number): void => {
+  if (px === dockInset) return;
+  dockInset = px;
+  for (const l of insetListeners) l();
+};
+
+export const useDockInset = (): number =>
+  useSyncExternalStore(
+    (cb) => {
+      insetListeners.add(cb);
+      return () => insetListeners.delete(cb);
+    },
+    () => dockInset,
+  );

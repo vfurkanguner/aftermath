@@ -24,6 +24,7 @@ import {
   DOCK_MIN_PX,
   RIGHT_WIDTH_MIN_PX,
   rightWidthMax,
+  setDockInset,
   setRightWidth,
   takeSideFocusRequest,
   toggleRightMaximised,
@@ -52,6 +53,13 @@ const HANDLE_STRIP_INSET_CLASS = "pl-6";
  * padding (the terminal's `pl-2`), so a terminal's text starts at the zone's edge, 24 px in.
  */
 const HANDLE_BODY_INSET_CLASS = "pl-4";
+/**
+ * While the column overlays, the dock keeps at least this much width beside it: the column is
+ * capped to what is left (never below its minimum) and the dock is inset by it, so the chat's
+ * scrollbar and the composer's controls stay reachable (final review M3). The composer's narrow
+ * layout starts at this width (`@max-[360px]/panel`).
+ */
+const OVERLAY_DOCK_FLOOR_PX = 360;
 /** One arrow-key step of the handle. */
 const KEY_STEP_PX = 16;
 
@@ -124,8 +132,13 @@ export function SidePanel() {
     }
   }, [rightOpen]);
 
-  const width = Math.max(RIGHT_WIDTH_MIN_PX, Math.min(rightWidth, cap));
-  const overlay = rightOpen && !rightMaximised && mainWidth > 0 && mainWidth - width < DOCK_MIN_PX;
+  const fitted = Math.max(RIGHT_WIDTH_MIN_PX, Math.min(rightWidth, cap));
+  const overlay = rightOpen && !rightMaximised && mainWidth > 0 && mainWidth - fitted < DOCK_MIN_PX;
+  const width = overlay
+    ? Math.max(RIGHT_WIDTH_MIN_PX, Math.min(fitted, mainWidth - OVERLAY_DOCK_FLOOR_PX))
+    : fitted;
+  const inset = overlay ? width : 0;
+  useEffect(() => setDockInset(inset), [inset]);
   const floating = overlay || (rightOpen && rightMaximised);
   const shownWidth = !rightOpen ? 0 : rightMaximised ? mainWidth : width;
 
