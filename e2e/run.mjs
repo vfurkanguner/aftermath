@@ -29,6 +29,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { loadavg } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { sweepStaleAvdHomes } from "./helpers/avd-fixtures.mjs";
 import { sweepStaleDeviceSets } from "./helpers/device-sets.mjs";
 
 const SEPARATOR = "--";
@@ -119,6 +120,11 @@ for (const lane of LANES) rmSync(setupHeadFileOf(lane), { force: true });
 const deviceSets = sweepStaleDeviceSets();
 if (deviceSets.swept > 0 || deviceSets.refused > 0) {
   console.log(`device sets: swept ${deviceSets.swept} stale, kept ${deviceSets.kept} live, refused ${deviceSets.refused} (not a set)`);
+}
+// Its fixture AVDs likewise (a private AVD home and HOME each, with any emulator started there).
+const avdHomes = sweepStaleAvdHomes();
+if (avdHomes.swept > 0 || avdHomes.refused > 0) {
+  console.log(`AVD homes: swept ${avdHomes.swept} stale, kept ${avdHomes.kept} live, refused ${avdHomes.refused} (not ours)`);
 }
 
 // One no-sleep assertion for the whole run, both lanes and the load gate between them.

@@ -679,11 +679,11 @@ test("helper-not-booted-mid-stream", async () => {
 // Evidence: counts, rates, states, ports (never a token), command flags, PNGs of the Android
 // stream as received.
 test.describe("device service", () => {
-  /** A cold boot of the fixture AVD (≈ 25 s here) with room for a loaded machine. */
-  const ANDROID_BOOT_MS = 240_000;
+  /** A cold boot of the fixture AVD: ≈ 25 s on an idle machine, 163 s measured at load 50. */
+  const ANDROID_BOOT_MS = 600_000;
   const OPEN_IOS_MS = 120_000;
-  const SERVICE_TEST_MS = 420_000;
-  const NO_ORPHANS_TEST_MS = 900_000;
+  const SERVICE_TEST_MS = 900_000;
+  const NO_ORPHANS_TEST_MS = 2_400_000;
   /** Panel width asked of the Android stream, in device pixels. */
   const PANEL_WIDTH = 432;
   const STREAM_MS = 3_000;
@@ -722,7 +722,15 @@ test.describe("device service", () => {
     app = await launchDeviceApp(sims, avds);
     rpc = await DeviceRpc.open(app.page);
     const repo = makeGitRepo();
-    const project = await rpc.ok<{ id: string }>("AddProject", { path: repo });
+    // Setup, not the subject: the server's first git lookup (a login shell) can outlast
+    // AddProject's 10 s budget on a loaded machine, so it is asked again until it answers.
+    let project: { id: string } | null = null;
+    for (let attempt = 0; project === null; attempt += 1) {
+      const added = await rpc.call("AddProject", { path: repo }, 30_000);
+      if (added.ok) project = added.value as { id: string };
+      else if (attempt >= 5) throw new Error(`AddProject failed: ${added.tag}`);
+      else await sleep(5_000);
+    }
     const thread = await rpc.ok<{ id: string }>("CreateThread", {
       projectId: project.id,
       agent: "claude",
