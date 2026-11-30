@@ -331,6 +331,56 @@
     "unit": "count",
     "hard": true
   },
+  "perf-side.toggleFrameP95Ms": {
+    "relativeTo": "perf-side.idleFrameP50Ms",
+    "factor": 1.25,
+    "unit": "ms",
+    "hard": false,
+    "note": "Side panels Task 4: the worse of the column (20 open/close cycles by key) and the sidebar (20 toggles by key) rAF interval p95, median of 3 rounds. Copies perf-long-thread.scrollFrameP95Ms (1.25 x the idle frame p50), the idle p50 measured in the same test as perf-board-drag-200 does."
+  },
+  "perf-side.toggleLongTasks50": {
+    "max": 0,
+    "unit": "count",
+    "hard": false,
+    "note": "Side panels Task 4: tasks over 50 ms during the column and sidebar toggles, median of 3 rounds. Copies perf-long-thread.scrollLongTasks50."
+  },
+  "perf-side.switchFrameP95Ms": {
+    "relativeTo": "perf-side.idleFrameP50Ms",
+    "factor": 1.25,
+    "unit": "ms",
+    "hard": false,
+    "note": "Side panels Task 4: rAF interval p95 over 20 A<->B chat switches, each chat with two column terminal tabs (the active tab's terminal unmounts and mounts), median of 3 rounds. Copies perf-long-thread.scrollFrameP95Ms."
+  },
+  "perf-side.heapGrowthPct": {
+    "max": 10,
+    "unit": "%",
+    "hard": true,
+    "alt": {
+      "metric": "perf-side.heapGrowthMb",
+      "max": 4
+    },
+    "note": "Side panels Task 4: JS heap after the soak vs before it (same state, forced GCs). Copies perf-soak.heapGrowthPct."
+  },
+  "perf-side.domNodesGrowthPct": {
+    "max": 5,
+    "unit": "%",
+    "hard": true,
+    "note": "Copies perf-soak.domNodesGrowthPct."
+  },
+  "perf-side.listenersGrowth": {
+    "relativeTo": "perf-side.listenersBaseline",
+    "factor": 0.02,
+    "floor": 10,
+    "unit": "count",
+    "hard": true,
+    "note": "Copies perf-soak.listenersGrowth."
+  },
+  "perf-side.serverTerminalsAfterCloseGrowth": {
+    "max": 0,
+    "unit": "count",
+    "hard": true,
+    "note": "Server PTYs after every column tab is closed, minus the baseline. Copies phase-5 terminal-open-close-50.terminalsAfter."
+  },
   "phase-5": {
     "$comment": "Phase 5 budgets (plan 2026-11-27-phase-5-terminal-diff, Global Constraints: the owner's own numbers, so every entry is hard). Keyed <test>.<metric>; e2e/helpers/perf.ts holds the same numbers as constants and recordPerf fails when the two disagree. Measured values land in e2e/artifacts/phase-5/perf.json.",
     "terminal-flood-and-replay.serverLoopDelayMaxMs": {

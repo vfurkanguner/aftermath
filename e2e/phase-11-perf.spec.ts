@@ -1,0 +1,293 @@
+// Phase 11 (side panels), Task 4: the perf and leak proof of the two toggles and the column's
+// terminal tabs. One soak on a fresh scratch home (phase 10's `setupP10`, scripted agent, no live
+// Claude, hidden window): 20 open/close cycles of the column by key, 20 sidebar toggles by key,
+// then 20 A↔B chat switches with two terminal tabs per chat, three rounds (medians judged).
+// Frames are budgeted through `budgets.json`'s `perf-side.*` rows (`assertBudgets`, phase-4b's
+// evidence shape so `compare.mjs` lists them); leaks are DOM nodes, JS heap and listeners after
+// forced GCs, in the same state before and after the soak. The PTYs are counted on the server.
+import { expect, type Page, test } from "@playwright/test";
+import { PERF_TAG } from "./helpers/report";
+import {
+  assertBudgets,
+  type FrameReport,
+  type HeapSample,
+  medianOf,
+  openCdp,
+  perfConditions,
+  perfEvidence,
+  settleHeap,
+  startFrameProbe,
+  stopFrameProbe,
+  toMb,
+} from "./helpers/perf";
+import { PERF_ROUNDS, sleep } from "./helpers/phase10";
+import { terminals, waitForPrompt } from "./helpers/terminal";
+import {
+  disposeTracker,
+  liveSideTerminal,
+  newTracker,
+  openColumn,
+  openThreadPanel,
+  p11,
+  setupP10,
+  setWindowSize,
+  settled,
+  sideTerminal,
+  terminalOpening,
+  threadOf,
+  TOGGLE_COMBOS,
+  UI_MS,
+  WIDE_WINDOW,
+  type P10Env,
+} from "./helpers/phase11";
+
+const { screenshot, evidence, record, writeReport } = p11;
+const tr = newTracker();
+
+/** The `budgets.json` test key of every row this soak is judged by (`perf-side.<metric>`). */
+const BUDGET_TEST = "perf-side";
+const T = "side-panels-soak";
+const SOAK_TEST_MS = 600_000;
+/** The brief's counts: open/close cycles of the column, sidebar toggles, A↔B switches. */
+const COLUMN_CYCLES = 20;
+const SIDEBAR_TOGGLES = 20;
+const CHAT_SWITCHES = 20;
+/** Terminal tabs per chat. */
+const TABS_PER_CHAT = 2;
+const CHATS = 2;
+/** Warm-up before the reference snapshot (JIT, first mounts, xterm's lazy pieces), as perf-soak does. */
+const WARMUP = { cycles: 3, toggles: 4, switches: 4 } as const;
+/** Phase 4b's idle calibration window. */
+const IDLE_CALIBRATION_MS = 3_000;
+/** Quiet time before each leak snapshot (late timers, xterm's deferred work). */
+const SNAPSHOT_SETTLE_MS = 1_000;
+const PERCENT = 100;
+/** `TERMINAL_DETACHED_TTL_MS` and the reaper's period (`packages/server/src/terminal`): a PTY nobody holds that long is closed. */
+const TERMINAL_DETACHED_TTL_MS = 60_000;
+const REAPER_EVERY_MS = 10_000;
+
+/** The column PTYs held in the background (`__aftermathDiag().terminal.sideHolds`; -1 when missing). */
+const sideHolds = (page: Page): Promise<number> =>
+  page.evaluate(() => {
+    const probe = (window as unknown as { __aftermathDiag?: () => { terminal?: { sideHolds?: number } } }).__aftermathDiag;
+    return typeof probe === "function" ? (probe().terminal?.sideHolds ?? -1) : -1;
+  });
+
+// oxlint-disable-next-line no-empty-pattern
+test.afterEach(async ({}, info) => {
+  const last = tr.apps.at(-1);
+  if (last && info.status !== "passed") await screenshot(last.page, info.title, "failure").catch(() => undefined);
+  record(info.title, info.status ?? "unknown", info.duration);
+  await disposeTracker(tr);
+});
+test.afterAll(() => writeReport());
+
+const sidePanel = (page: Page) => page.getByTestId("side-panel");
+const sidebar = (page: Page) => page.getByTestId("sidebar");
+const dockTab = (page: Page, threadId: string) => page.locator(`[data-testid="dock-tab"][data-thread-id="${threadId}"]`);
+
+/** Presses a side key and waits until its side reads `open` and no width transition runs. */
+async function toggleBy(page: Page, combo: string, side: ReturnType<typeof sidePanel>, open: boolean): Promise<void> {
+  await page.keyboard.press(combo);
+  await expect(side).toHaveAttribute("data-open", String(open), { timeout: UI_MS });
+  await settled(page);
+}
+
+/** `n` open/close cycles of the column by ⌘⌥J (it starts and ends open). */
+async function columnCycles(page: Page, n: number): Promise<void> {
+  for (let i = 0; i < n; i++) {
+    await toggleBy(page, TOGGLE_COMBOS.sidePanel, sidePanel(page), false);
+    await toggleBy(page, TOGGLE_COMBOS.sidePanel, sidePanel(page), true);
+    // Open again on a chat with a terminal tab: its view mounts and goes live.
+    await expect(sideTerminal(page)).toHaveAttribute("data-state", "live", { timeout: UI_MS });
+  }
+}
+
+/** `n` sidebar toggles by ⌘⌥S (`n` even: it starts and ends open). */
+async function sidebarToggles(page: Page, n: number): Promise<void> {
+  for (let i = 0; i < n; i++) await toggleBy(page, TOGGLE_COMBOS.sidebar, sidebar(page), i % 2 === 1);
+}
+
+type Chat = { id: string; title: string; terminalIds: string[] };
+
+/** `n` switches between the two chats' dock tabs (`n` even: it ends on `chats[0]`); each waits for that chat's active terminal to be live. */
+async function chatSwitches(page: Page, chats: readonly [Chat, Chat], n: number): Promise<void> {
+  for (let i = 0; i < n; i++) {
+    const to = chats[(i + 1) % CHATS]!;
+    await dockTab(page, to.id).click();
+    await expect(sideTerminal(page)).toHaveAttribute("data-terminal-id", to.terminalIds.at(-1)!, { timeout: UI_MS });
+    await expect(sideTerminal(page)).toHaveAttribute("data-state", "live", { timeout: UI_MS });
+  }
+}
+
+/** Opens a terminal tab in the column (through the New tab page) and returns its live terminal id. */
+async function openTerminalTab(page: Page): Promise<string> {
+  await page.getByTestId("side-new-tab").click();
+  await page.locator('[data-testid="side-kind-card"][data-kind="terminal"]').click();
+  const id = await liveSideTerminal(page);
+  await waitForPrompt(sideTerminal(page));
+  return id;
+}
+
+type Snapshot = { heap: HeapSample; mountedSideTerminals: number; xterms: number; sideTabs: number };
+
+test(T, { tag: PERF_TAG }, async () => {
+  test.setTimeout(SOAK_TEST_MS);
+  const e: P10Env = await setupP10(tr);
+  const { page } = e;
+  await setWindowSize(e.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
+  const a = await threadOf(page, e.projectId, "soak-a");
+  const b = await threadOf(page, e.projectId, "soak-b");
+  await openThreadPanel(page, a);
+  await openThreadPanel(page, b);
+  const serverBaseline = (await terminals(page)).length;
+
+  // Two terminal tabs per chat; the second stays active.
+  const chats: [Chat, Chat] = [
+    { ...a, terminalIds: [] },
+    { ...b, terminalIds: [] },
+  ];
+  await dockTab(page, a.id).click();
+  await openColumn(page);
+  for (const [i, chat] of chats.entries()) {
+    if (i > 0) await dockTab(page, chat.id).click();
+    for (let t = 0; t < TABS_PER_CHAT; t++) chat.terminalIds.push(await openTerminalTab(page));
+  }
+  await dockTab(page, a.id).click();
+  await expect(sideTerminal(page)).toHaveAttribute("data-terminal-id", chats[0].terminalIds.at(-1)!, { timeout: UI_MS });
+  expect((await terminals(page)).length).toBe(serverBaseline + CHATS * TABS_PER_CHAT);
+  await screenshot(page, T, "two-chats-two-terminals");
+  // From here on the first tab of each chat is never shown again: only its background hold keeps it past the TTL.
+  const unseenSince = Date.now();
+
+  const cdp = await openCdp(page);
+  const conditions = await perfConditions(page);
+
+  // The idle frame interval this window paints at, measured here: the frame budgets are factors of it.
+  await startFrameProbe(page, cdp);
+  await sleep(IDLE_CALIBRATION_MS);
+  const idle = await stopFrameProbe(page);
+  const idleFrameMs = idle.frameP50Ms ?? undefined;
+
+  const snapshot = async (): Promise<Snapshot> => {
+    await sleep(SNAPSHOT_SETTLE_MS);
+    const heap = await settleHeap(cdp);
+    return {
+      heap,
+      mountedSideTerminals: await sideTerminal(page).count(),
+      xterms: await page.evaluate(() => document.querySelectorAll(".xterm").length),
+      sideTabs: await page.getByTestId("side-tab").count(),
+    };
+  };
+
+  await columnCycles(page, WARMUP.cycles);
+  await sidebarToggles(page, WARMUP.toggles);
+  await chatSwitches(page, chats, WARMUP.switches);
+  const reference = await snapshot();
+
+  type Round = { column: FrameReport; sidebar: FrameReport; switches: FrameReport };
+  const rounds: Round[] = [];
+  for (let r = 0; r < PERF_ROUNDS; r++) {
+    await startFrameProbe(page, cdp);
+    await columnCycles(page, COLUMN_CYCLES);
+    const column = await stopFrameProbe(page, { idleFrameMs });
+    await startFrameProbe(page, cdp);
+    await sidebarToggles(page, SIDEBAR_TOGGLES);
+    const side = await stopFrameProbe(page, { idleFrameMs });
+    await startFrameProbe(page, cdp);
+    await chatSwitches(page, chats, CHAT_SWITCHES);
+    const switches = await stopFrameProbe(page, { idleFrameMs });
+    rounds.push({ column, sidebar: side, switches });
+  }
+  // The unseen tabs outlive the server's detached TTL plus a reaper pass (waits only when the soak was shorter).
+  const unseenMinMs = TERMINAL_DETACHED_TTL_MS + REAPER_EVERY_MS;
+  const unseenSoFar = Date.now() - unseenSince;
+  if (unseenSoFar < unseenMinMs) await sleep(unseenMinMs - unseenSoFar);
+  const unseenMs = Date.now() - unseenSince;
+  const final = await snapshot();
+  await screenshot(page, T, "after-soak");
+  await cdp.detach().catch(() => undefined);
+
+  // The PTYs: two per chat while the tabs exist, back to the baseline once every tab is closed.
+  const idsAfterSoak = (await terminals(page)).map((x) => x.terminalId).sort();
+  const serverAfterSoak = idsAfterSoak.length;
+  const openingAfterSoak = await terminalOpening(page);
+  const holdsAfterSoak = await sideHolds(page);
+  for (const chat of chats) {
+    await dockTab(page, chat.id).click();
+    // The strip follows the chat a render later: wait for this chat's own tabs before closing them.
+    await expect(sideTerminal(page)).toHaveAttribute("data-terminal-id", chat.terminalIds.at(-1)!, { timeout: UI_MS });
+    await expect(page.getByTestId("side-tab")).toHaveCount(TABS_PER_CHAT, { timeout: UI_MS });
+    for (let left = TABS_PER_CHAT - 1; left >= 0; left--) {
+      await page.getByTestId("side-tab-close").first().click();
+      await expect(page.getByTestId("side-tab")).toHaveCount(left, { timeout: UI_MS });
+    }
+  }
+  await expect.poll(async () => (await terminals(page)).length, { timeout: UI_MS }).toBe(serverBaseline);
+  const serverAfterClose = (await terminals(page)).length;
+  const holdsAfterClose = await sideHolds(page);
+  await expect(sideTerminal(page)).toHaveCount(0);
+  await screenshot(page, T, "all-tabs-closed");
+
+  const growthPct = (now: number, was: number) => (was === 0 ? 0 : ((now - was) / was) * PERCENT);
+  const columnP95 = medianOf(rounds, (x) => x.column.frameP95Ms);
+  const sidebarP95 = medianOf(rounds, (x) => x.sidebar.frameP95Ms);
+  const metrics = {
+    idleFrameP50Ms: idle.frameP50Ms,
+    // The worse of the two toggles' medians.
+    toggleFrameP95Ms: columnP95 === null || sidebarP95 === null ? null : Math.max(columnP95, sidebarP95),
+    columnToggleFrameP95Ms: columnP95,
+    sidebarToggleFrameP95Ms: sidebarP95,
+    toggleLongTasks50: medianOf(rounds, (x) => x.column.longTasks50 + x.sidebar.longTasks50),
+    toggleDroppedFramePct: medianOf(rounds, (x) => (x.column.droppedFramePct === null || x.sidebar.droppedFramePct === null ? null : Math.max(x.column.droppedFramePct, x.sidebar.droppedFramePct))),
+    switchFrameP95Ms: medianOf(rounds, (x) => x.switches.frameP95Ms),
+    switchLongTasks50: medianOf(rounds, (x) => x.switches.longTasks50),
+    switchLongTaskMaxMs: medianOf(rounds, (x) => x.switches.longTaskMaxMs),
+    domNodesGrowthPct: growthPct(final.heap.nodes, reference.heap.nodes),
+    heapGrowthPct: growthPct(final.heap.usedBytes, reference.heap.usedBytes),
+    heapGrowthMb: toMb(final.heap.usedBytes - reference.heap.usedBytes),
+    listenersGrowth: final.heap.jsEventListeners - reference.heap.jsEventListeners,
+    listenersBaseline: reference.heap.jsEventListeners,
+    mountedSideTerminals: final.mountedSideTerminals,
+    xterms: final.xterms,
+    serverTerminalsBaseline: serverBaseline,
+    serverTerminalsAfterSoak: serverAfterSoak,
+    serverTerminalsAfterCloseGrowth: serverAfterClose - serverBaseline,
+    terminalOpeningAfterSoak: openingAfterSoak,
+    sideHoldsAfterSoak: holdsAfterSoak,
+    sideHoldsAfterClose: holdsAfterClose,
+    unseenTabsMs: unseenMs,
+  };
+  const summary = (f: FrameReport) => ({
+    frames: f.frames,
+    durationMs: f.durationMs,
+    frameP50Ms: f.frameP50Ms,
+    frameP95Ms: f.frameP95Ms,
+    droppedFramePct: f.droppedFramePct,
+    longTasks50: f.longTasks50,
+    longTaskMaxMs: f.longTaskMaxMs,
+    mainBusyPct: f.mainBusyPct,
+  });
+  const roundsOut = rounds.map((x) => ({ column: summary(x.column), sidebar: summary(x.sidebar), switches: summary(x.switches) }));
+  const counts = { columnCycles: COLUMN_CYCLES, sidebarToggles: SIDEBAR_TOGGLES, chatSwitches: CHAT_SWITCHES, tabsPerChat: TABS_PER_CHAT, rounds: PERF_ROUNDS, warmup: WARMUP };
+  const snapshots = {
+    reference: { ...reference.heap, mountedSideTerminals: reference.mountedSideTerminals, xterms: reference.xterms, sideTabs: reference.sideTabs },
+    final: { ...final.heap, mountedSideTerminals: final.mountedSideTerminals, xterms: final.xterms, sideTabs: final.sideTabs },
+  };
+  perfEvidence(BUDGET_TEST, [{ idle: summary(idle), counts, snapshots }, ...roundsOut], metrics, conditions);
+  evidence(T, { counts, metrics, snapshots, rounds: roundsOut });
+
+  // Exact facts (not budgets): the column mounts the active tab's body only, and every tab holds its own PTY.
+  expect(reference.mountedSideTerminals, "one side terminal mounted before the soak").toBe(1);
+  expect(final.mountedSideTerminals, "one side terminal mounted after the soak").toBe(1);
+  expect(final.xterms, "one xterm in the page after the soak (no dock terminal is open)").toBe(1);
+  expect(final.sideTabs, "the active chat still shows its two tabs").toBe(TABS_PER_CHAT);
+  expect(serverAfterSoak, "two PTYs per chat after the soak").toBe(serverBaseline + CHATS * TABS_PER_CHAT);
+  expect(idsAfterSoak, "the same PTYs the tabs opened").toEqual(chats.flatMap((c) => c.terminalIds).sort());
+  expect(openingAfterSoak, "no terminal open left in flight").toBe(0);
+  expect(unseenMs, "the unseen tabs outlived the detached TTL and a reaper pass").toBeGreaterThanOrEqual(unseenMinMs);
+  expect(holdsAfterSoak, "every column PTY but the shown one is held in the background").toBe(CHATS * TABS_PER_CHAT - 1);
+  expect(holdsAfterClose, "closed tabs hold nothing").toBe(0);
+  expect(serverAfterClose, "closing every tab ends every PTY").toBe(serverBaseline);
+  assertBudgets(BUDGET_TEST, metrics);
+});
