@@ -1,6 +1,6 @@
 import { BOARD_COLUMN_LABELS, type BoardColumn as BoardColumnId } from "@aftermath/contracts";
 import { useDroppable } from "@dnd-kit/react";
-import { Fragment, memo } from "react";
+import { Fragment, memo, useEffect, useState } from "react";
 import { useColumnIds, useDropIndicator } from "@/data/board";
 import { BoardCard } from "./board-card";
 import { NewCard } from "./new-card";
@@ -8,6 +8,31 @@ import { NewCard } from "./new-card";
 /** Below a card's own priority, so a card under the pointer wins over its column. */
 const COLUMN_COLLISION_PRIORITY = 1;
 const COLUMN_ACCEPT = "card";
+
+/**
+ * A column mounts its first cards with the board and the rest in steps, one task each (phase 13
+ * perf): mounting a full board (1 000 cards) at once was one long task of 90-110 ms. The first
+ * step covers a column's tallest view; a step is small enough to stay well under 50 ms with all
+ * six columns stepping together.
+ */
+const FIRST_MOUNT = 24;
+const MOUNT_STEP = 32;
+
+/** How many of a column's cards are mounted: all of them, for good, once the steps caught up. */
+function useMountedCount(total: number): number {
+  const [mounted, setMounted] = useState(FIRST_MOUNT);
+  const complete = mounted === Number.POSITIVE_INFINITY;
+  useEffect(() => {
+    if (complete) return;
+    if (mounted >= total) {
+      setMounted(Number.POSITIVE_INFINITY);
+      return;
+    }
+    const timer = setTimeout(() => setMounted((n) => n + MOUNT_STEP), 0);
+    return () => clearTimeout(timer);
+  }, [complete, mounted, total]);
+  return Math.min(mounted, total);
+}
 
 /** Where a dragged card would land: a line that takes no space (its margins cancel the gap). */
 function DropLine() {
@@ -27,6 +52,7 @@ export const BoardColumn = memo(function BoardColumn({
   column: BoardColumnId;
 }) {
   const ids = useColumnIds(projectId, column);
+  const mounted = useMountedCount(ids.length);
   const indicator = useDropIndicator(projectId, column);
   const { ref } = useDroppable({
     id: column,
@@ -70,7 +96,7 @@ export const BoardColumn = memo(function BoardColumn({
             No cards
           </div>
         ) : null}
-        {ids.map((id) => {
+        {(mounted < ids.length ? ids.slice(0, mounted) : ids).map((id) => {
           const isSource = indicator !== null && id === indicator.cardId;
           const line = indicator !== null && !lineShown && !isSource && others === indicator.index;
           if (line) lineShown = true;
