@@ -719,44 +719,17 @@ test("device-tab-android", async () => {
   let drawer: CanvasFacts | null = null;
   await expect.poll(async () => changeShare(launcher!, (drawer = await canvasFacts())), { timeout: 30_000, intervals: [500] }).toBeGreaterThan(MIN_CHANGE);
   const drawerPng = await canvasPng("device-tab-android--drawer");
-  // The Android row, and its Home closes the drawer again.
+  // The Android row (its buttons are judged in device-android-buttons, after the kill test).
   const names = await P().getByTestId("device-button").evaluateAll((els) => els.map((e) => e.getAttribute("data-name")));
   expect(names.sort()).toEqual(["back", "home", "overview", "power"]);
-  // Settled drawer, then Home. Whether Home moved the picture is judged softly so that Back is
-  // tried as well, and the evidence says which button reached the emulator.
-  await sleep(2_000);
-  drawer = await canvasFacts();
-  await P().locator('[data-testid="device-button"][data-name="home"]').click();
-  let back: CanvasFacts | null = null;
-  const moved = async (from: CanvasFacts, ms: number): Promise<boolean> => {
-    const by = Date.now() + ms;
-    for (;;) {
-      back = await canvasFacts();
-      if (changeShare(from, back) > MIN_CHANGE) return true;
-      if (Date.now() > by) return false;
-      await sleep(500);
-    }
-  };
-  const homeWorked = await moved(drawer!, 20_000);
-  const homePng = await canvasPng("device-tab-android--home");
-  let backWorked: boolean | null = null;
-  if (!homeWorked) {
-    await P().locator('[data-testid="device-button"][data-name="back"]').click();
-    backWorked = await moved(drawer!, 20_000);
-    await canvasPng("device-tab-android--back");
-  }
-  expect.soft(homeWorked, `Home closes the drawer (Back worked: ${backWorked})`).toBe(true);
   evidence("device-tab-android", {
     emulatorsAfterCancel,
     canvas: { width: launcher!.width, height: launcher!.height },
     launcherStats: { mean: launcher!.mean, stddev: launcher!.stddev },
     drawerChange: changeShare(launcher!, drawer!),
-    homeChange: changeShare(drawer!, back!),
     names,
-    homeWorked,
-    backWorked,
     frames: await framesDrawn(),
-    pngs: [launcherPng, drawerPng, homePng],
+    pngs: [launcherPng, drawerPng],
   });
 });
 
@@ -806,4 +779,59 @@ test("device-emulator-killed", async () => {
   expect(errors, "console errors after the kill").toEqual([]);
   await P().screenshot({ path: join(artifactDir, "device-emulator-killed.png") });
   evidence("device-emulator-killed", { ended, backInMs, capabilityStatus: status, errors, notice: await P().getByTestId("device-notice").textContent().catch(() => null) });
+});
+
+test("device-android-buttons", async () => {
+  test.setTimeout(ANDROID_TEST_MS);
+  // The emulator is open again from the picker (device-emulator-killed ended the last one).
+  await expect(tabRoot()).toHaveAttribute("data-state", "picker");
+  await P().locator(`[data-testid="device-row"][data-id="${AVD}"]`).click();
+  await expect(tabRoot()).toHaveAttribute("data-state", "live", { timeout: OPEN_ANDROID_MS });
+  let launcher: CanvasFacts | null = null;
+  await expect.poll(async () => (launcher = await canvasFacts()).stddev, { timeout: 180_000, intervals: [1_000] }).toBeGreaterThan(MIN_STDDEV);
+  await sleep(3_000);
+  launcher = await canvasFacts();
+  const box = (await canvas().boundingBox())!;
+  const x = box.x + box.width / 2;
+  const openDrawer = async (): Promise<CanvasFacts> => {
+    const from = await canvasFacts();
+    await P().mouse.move(x, box.y + box.height * 0.8);
+    await P().mouse.down();
+    for (let i = 1; i <= 10; i += 1) {
+      await P().mouse.move(x, box.y + box.height * (0.8 - i * 0.05));
+      await sleep(16);
+    }
+    await P().mouse.up();
+    await expect.poll(async () => changeShare(from, await canvasFacts()), { timeout: 30_000, intervals: [500] }).toBeGreaterThan(MIN_CHANGE);
+    await sleep(2_000);
+    return canvasFacts();
+  };
+  const moved = async (from: CanvasFacts, ms: number): Promise<number> => {
+    const by = Date.now() + ms;
+    for (;;) {
+      const change = changeShare(from, await canvasFacts());
+      if (change > MIN_CHANGE || Date.now() > by) return change;
+      await sleep(500);
+    }
+  };
+  // Through the UI's button row.
+  const results: Record<string, number> = {};
+  for (const name of ["home", "back"] as const) {
+    // A drawer a failed button left open is used as it is.
+    const now = await canvasFacts();
+    const drawer = changeShare(launcher!, now) < MIN_CHANGE ? await openDrawer() : now;
+    await P().locator(`[data-testid="device-button"][data-name="${name}"]`).click();
+    results[`ui-${name}`] = await moved(drawer, 20_000);
+    await canvasPng(`device-android-buttons--ui-${name}`);
+    if (results[`ui-${name}`]! <= MIN_CHANGE) {
+      // Same event straight through the RPC: tells a UI fault from a server/emulator one.
+      const sessionId = await P().getByTestId("device-view").getAttribute("data-session-id");
+      const sent = await rpc!.call("DeviceInput", { deviceSessionId: sessionId, event: { type: "button", name } });
+      results[`rpc-${name}`] = await moved(drawer, 20_000);
+      results[`rpc-${name}-ok`] = sent.ok ? 1 : 0;
+    }
+  }
+  evidence("device-android-buttons", { results });
+  expect(results["ui-home"], "Home closes the drawer").toBeGreaterThan(MIN_CHANGE);
+  expect(results["ui-back"], "Back closes the drawer").toBeGreaterThan(MIN_CHANGE);
 });
