@@ -65,6 +65,9 @@ export const boot = (
   launch: Launch & LaunchSecrets,
   shellPort: ShellPortShape,
 ): Effect.Effect<Booted> =>
+  // The Google-client follower lives in its own scope, made before anything else: closed by
+  // `close`, or by the whole boot's error path, so no fiber outlives a boot that did not finish.
+  Effect.flatMap(Scope.make(), (followers) =>
   Effect.gen(function* () {
     const config = readConfig(env, launch);
     if (config.failBoot) {
@@ -86,9 +89,6 @@ export const boot = (
     // Before the first turn: a previous server's orphaned `claude` children (recorded, checked by
     // start time, never found by name) go, and this server's children are recorded from here on.
     yield* Effect.promise(() => openAgentPids(config.dataDir));
-    // The Google-client follower lives in its own scope: closed by `close`, or right away when the
-    // boot fails, so no fiber outlives a boot that did not finish.
-    const followers = yield* Scope.make();
     const { port, close } = yield* startServer({
       token,
       dataDir: config.dataDir,
@@ -112,14 +112,14 @@ export const boot = (
       // After the notifier subscribed (inside startServer): the shell port hands its early messages
       // to its first listener only, and the main sends a Google client only after ready.
       Effect.tap(() => followGoogleClient(secrets.googleClient, shellPort.messages).pipe(Effect.forkIn(followers))),
-      Effect.onError(() => Scope.close(followers, Exit.void)),
     );
     return {
       result: { type: "ready" as const, port },
       close: Effect.andThen(Scope.close(followers, Exit.void), close),
       secrets,
     };
-  }).pipe(
+  }).pipe(Effect.onError(() => Scope.close(followers, Exit.void))),
+  ).pipe(
     // A typed start failure reports its own message (the `data-dir-*:` and `schema-newer:`
     // refusals begin with their code); any other failure or defect becomes a `failed` message.
     Effect.catchTag("ServerStartError", (error) => Effect.succeed(failed(error.message))),
