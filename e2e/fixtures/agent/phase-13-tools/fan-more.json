@@ -1,0 +1,26 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": {
+        "title": "fan card 6",
+        "column": "in_progress"
+      }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": {
+        "title": "fan card 7",
+        "column": "in_progress"
+      }
+    },
+    {
+      "type": "text",
+      "text": "Made two more."
+    }
+  ]
+}

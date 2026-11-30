@@ -1,0 +1,53 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": {
+        "title": "fan card 1",
+        "column": "in_progress"
+      }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": {
+        "title": "fan card 2",
+        "column": "in_progress"
+      }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": {
+        "title": "fan card 3",
+        "column": "in_progress"
+      }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": {
+        "title": "fan card 4",
+        "column": "in_progress"
+      }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": {
+        "title": "fan card 5",
+        "column": "in_progress"
+      }
+    },
+    {
+      "type": "text",
+      "text": "Made five cards."
+    }
+  ]
+}

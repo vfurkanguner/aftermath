@@ -68,6 +68,8 @@ const COPY_DENIED = "Denied by the user.";
 /** Final review C1. */
 const COPY_DONE_REFUSED = "Only a passing test run or the owner can put a card in Done.";
 const COPY_TEST_STAYS = "Aftermath runs the suite after this turn; finish your reply.";
+/** Final review I1. */
+const COPY_START_MORE = "Ask the owner to start more cards";
 const PAST_WINDOW_MS = START_UNDO_MS + 1_500;
 const TURN_MS = 30_000;
 const CHAIN_MS = 120_000;
@@ -419,6 +421,57 @@ test("agent-start-toast-board-hidden", async () => {
     COPY_UNDONE,
   ]);
   evidence("agent-start-toast-board-hidden", { boardPanels: 0, toast: testingToast("chat test card"), undone: true });
+});
+
+test("agent-fan-out-undo", async () => {
+  test.setTimeout(TEST_RUN_MS);
+  // Final review I1. One turn starts at most 3 runs: a chat agent creating 5 cards in In progress
+  // starts 3 and makes the other 2 in To do, unstarted, with the copy. A second chat starts 2 more:
+  // 5 undo windows are open at once with the board hidden, and every one shows its toast with
+  // Undo (none folds into "+n"); the owner undoes all 5 from the toasts.
+  const e = await setupTools();
+  await setWindowSize(e, WINDOW_WIDE);
+  await e.page.keyboard.press("Meta+KeyW");
+  await expect(e.page.getByTestId("board-panel")).toHaveCount(0, { timeout: UI_MS });
+  const a = await createThread(e.page, e.projectId, "fan chat a");
+  const b = await createThread(e.page, e.projectId, "fan chat b");
+  const turnA = await sendRpc(e.page, a.id, "fan-out now");
+  const turnB = await sendRpc(e.page, b.id, "fan-more now");
+  await waitTurnEnd(e.dataDir, a.id, turnA);
+  await waitTurnEnd(e.dataDir, b.id, turnB);
+  const started = ["fan card 1", "fan card 2", "fan card 3", "fan card 6", "fan card 7"];
+  for (const title of started) {
+    await expect(startToast(e.page, title).getByTestId("start-toast-undo")).toBeVisible({ timeout: UI_MS });
+  }
+  await expect(e.page.getByTestId("start-toast")).toHaveCount(5);
+  await expect(e.page.getByTestId("toast-more")).toHaveCount(0);
+  await expect(e.page.getByTestId("toast-host")).toHaveAttribute("data-scrolls", "true");
+  await screenshot(e.page, "agent-fan-out-undo", "five-windows");
+  const createsA = boardCalls(e, a.id);
+  expect(createsA.map((c) => c.isError)).toEqual([false, false, false, false, false]);
+  const notStarted = createsA.map((c) => (JSON.parse(c.output) as { notStarted?: string }).notStarted ?? null);
+  expect(notStarted).toEqual([null, null, null, COPY_START_MORE, COPY_START_MORE]);
+  for (const title of started) await startToast(e.page, title).getByTestId("start-toast-undo").click();
+  await expect(e.page.getByTestId("start-toast")).toHaveCount(0, { timeout: UI_MS });
+  await new Promise((r) => setTimeout(r, PAST_WINDOW_MS));
+  for (const title of started) {
+    const c = cardByTitle(e, title)!;
+    expect([title, c.column]).toEqual([title, "todo"]);
+    expect(runRows(e, c.id).map((r) => `${r.kind}:${r.state}`)).toEqual(["first:cancelled"]);
+  }
+  for (const title of ["fan card 4", "fan card 5"]) {
+    const c = cardByTitle(e, title)!;
+    expect([title, c.column]).toEqual([title, "todo"]);
+    expect(runRows(e, c.id)).toEqual([]);
+  }
+  evidence("agent-fan-out-undo", {
+    perTurnCap: 3,
+    refusal: COPY_START_MORE,
+    windowsOpenAtOnce: 5,
+    toastsWithUndo: 5,
+    foldedIntoMore: 0,
+    undone: 5,
+  });
 });
 
 test("agent-self-move-then-fails", async () => {
