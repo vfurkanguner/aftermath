@@ -39,6 +39,7 @@ const { evidence, record, writeReport, artifactDir, screenshot } = p10;
 const tr = newTracker();
 const AUDIT_TEST_MS = 3_600_000;
 const SETTLE_MS = 400;
+const BOOT_READY_MS = 15_000;
 
 // oxlint-disable-next-line no-empty-pattern
 test.afterEach(async ({}, info) => {
@@ -48,6 +49,27 @@ test.afterEach(async ({}, info) => {
   await disposeTracker(tr);
 });
 test.afterAll(() => writeReport());
+
+/**
+ * Review M4: `resetScreen` blurs before every screen, so the walk can no longer see boot focus;
+ * this checks it once per app, before anything presses Tab. `launchTracked` has already waited for
+ * `connected()`; this then waits for the workspace to render (`readyTestId`) and a settle, so focus
+ * that lands after the connection or the first workspace emit is caught too. `activeElement`,
+ * since a hidden window may never match `:focus-visible`.
+ */
+async function bootFocusOf(page: Page, readyTestId: string) {
+  await expect(page.getByTestId(readyTestId).first()).toBeVisible({ timeout: BOOT_READY_MS });
+  await sleep(SETTLE_MS);
+  return page.evaluate(() => {
+    const el = document.activeElement;
+    const id = el?.getAttribute("data-testid");
+    return {
+      onBody: el === null || el === document.body,
+      active: el === null ? null : `${el.tagName.toLowerCase()}${id ? `[data-testid=${id}]` : ""}`,
+      focusVisible: document.querySelectorAll(":focus-visible").length,
+    };
+  });
+}
 
 function count<T>(items: readonly T[], key: (x: T) => string): Record<string, number> {
   const out: Record<string, number> = {};
@@ -66,23 +88,19 @@ test("ui-audit", async () => {
   await closeApp(tr, { launched: first } as P10Env);
   const seed = seedDemoWorkspace(h.dataDir, h.home);
   const demo = await launchTracked(tr, h);
+  // Boot focus on the seeded workspace, before the live badges or anything else touches the app.
+  const demoBootFocus = await bootFocusOf(demo.page, "project-row");
   await startDemoLiveBadges(demo.page, seed);
   await prepareMcpAccounts(demo.page, seed, h.home, h.dataDir);
   await prepareWorktreeChat(demo.page, seed, h.dataDir);
   // The empty app: a fresh home with no projects.
   const empty = await launchTracked(tr, homeOf(tr));
-  // Review M4: `resetScreen` blurs before every screen, so the walk below can no longer see boot
-  // focus. Check it here, before anything presses Tab: nothing holds focus at launch, so no
-  // keyboard ring shows (activeElement, since a hidden window may not match :focus-visible).
-  const bootFocus = await empty.page.evaluate(() => {
-    const el = document.activeElement;
-    return {
-      onBody: el === null || el === document.body,
-      active: el === null ? null : `${el.tagName.toLowerCase()}${el.getAttribute("data-testid") ? `[data-testid=${el.getAttribute("data-testid")}]` : ""}`,
-      focusVisible: document.querySelectorAll(":focus-visible").length,
-    };
+  const emptyBootFocus = await bootFocusOf(empty.page, "projects-empty");
+  const bootFocus = { empty: emptyBootFocus, demo: demoBootFocus };
+  expect(bootFocus, "nothing is focused at launch").toEqual({
+    empty: expect.objectContaining({ onBody: true, focusVisible: 0 }),
+    demo: expect.objectContaining({ onBody: true, focusVisible: 0 }),
   });
-  expect(bootFocus, "nothing is focused at launch").toMatchObject({ onBody: true, focusVisible: 0 });
   // Ruling P10-R19: every T6 check kind must fail its failing fixture and pass its passing one.
   const selfCheck = await selfCheckManualKinds(empty.page);
   expect(selfCheck, "manual check kinds misjudged their self-check fixtures").toEqual([]);
