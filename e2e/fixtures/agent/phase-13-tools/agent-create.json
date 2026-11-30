@@ -1,0 +1,23 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": { "title": "child in review", "body": "Made by the parent card's agent.", "column": "review" }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": { "title": "child in backlog", "column": "backlog" }
+    },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": { "title": "child in progress", "column": "in_progress" }
+    },
+    { "type": "text", "text": "Made three cards." }
+  ]
+}

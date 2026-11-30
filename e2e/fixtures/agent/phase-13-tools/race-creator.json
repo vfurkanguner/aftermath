@@ -1,0 +1,19 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": { "title": "race-target card", "column": "in_progress" },
+      "saveAs": "target"
+    },
+    { "type": "barrier", "name": "race", "count": 2, "timeoutMs": 90000 },
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_move_card",
+      "input": { "cardId": "{{saved.target.card.id}}", "column": "review" }
+    },
+    { "type": "text", "text": "Raced." }
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "type": "turnTool", "server": "aftermath-board", "tool": "board_move_card", "input": { "column": "test" } },
+    { "type": "text", "text": "Moved this card to Test (e2e)." }
+  ]
+}

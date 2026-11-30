@@ -1,0 +1,6 @@
+{
+  "steps": [
+    { "type": "turnTool", "server": "aftermath-board", "tool": "board_move_card", "input": { "column": "in_progress" } },
+    { "type": "text", "text": "Back to In progress." }
+  ]
+}

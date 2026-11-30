@@ -1,0 +1,7 @@
+{
+  "steps": [
+    { "type": "turnTools" },
+    { "type": "turnTool", "server": "aftermath-board", "tool": "board_list_cards", "input": {} },
+    { "type": "text", "text": "Listed." }
+  ]
+}
