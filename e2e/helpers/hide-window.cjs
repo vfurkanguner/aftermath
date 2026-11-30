@@ -205,6 +205,55 @@ const exportsForShim = {};
 for (const key of Object.keys(electron)) exportsForShim[key] = electron[key];
 exportsForShim.BrowserWindow = HiddenBrowserWindow;
 exportsForShim.Notification = RecordingNotification;
+
+// Phase 14 (remote access): the packaged app keeps its data key and Google client through
+// `safeStorage`, which on a packaged build is the real login Keychain (test switches are inert
+// there). The probe's `safeStorage` is a file-backed stand-in instead: AES-256-GCM under a key file
+// in the scratch HOME. A HOME that is the owner's real one refuses to start (fail closed).
+const PROBE_KEYCHAIN_DIR = ".aftermath-probe-keychain";
+const PROBE_KEYCHAIN_KEY = "stand-in.key";
+const probeSafeStorage = (() => {
+  const crypto = require("node:crypto");
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const home = process.env.HOME ?? "";
+  const realHome = os.userInfo().homedir;
+  const same = (a, b) => {
+    try {
+      return fs.realpathSync(a) === fs.realpathSync(b);
+    } catch {
+      return a === b;
+    }
+  };
+  if (home === "" || same(home, realHome)) {
+    throw new Error("hide-window: the probe's HOME is not a scratch home; refusing the Keychain stand-in");
+  }
+  const IV = 12;
+  const TAG = 16;
+  const keyOf = () => {
+    const dir = path.join(home, PROBE_KEYCHAIN_DIR);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const file = path.join(dir, PROBE_KEYCHAIN_KEY);
+    if (!fs.existsSync(file)) fs.writeFileSync(file, crypto.randomBytes(32), { mode: 0o600 });
+    return fs.readFileSync(file);
+  };
+  return {
+    isEncryptionAvailable: () => true,
+    encryptString: (plain) => {
+      const iv = crypto.randomBytes(IV);
+      const cipher = crypto.createCipheriv("aes-256-gcm", keyOf(), iv);
+      const ct = Buffer.concat([cipher.update(String(plain), "utf8"), cipher.final()]);
+      return Buffer.concat([iv, cipher.getAuthTag(), ct]);
+    },
+    decryptString: (sealed) => {
+      const decipher = crypto.createDecipheriv("aes-256-gcm", keyOf(), sealed.subarray(0, IV));
+      decipher.setAuthTag(sealed.subarray(IV, IV + TAG));
+      return Buffer.concat([decipher.update(sealed.subarray(IV + TAG)), decipher.final()]).toString("utf8");
+    },
+  };
+})();
+exportsForShim.safeStorage = probeSafeStorage;
 notificationShimmed = true;
 globalThis[SHIM_GLOBAL] = exportsForShim;
 
