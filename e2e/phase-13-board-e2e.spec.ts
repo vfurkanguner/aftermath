@@ -260,10 +260,10 @@ const runsOf = async (e: { page: import("@playwright/test").Page }, id: string):
   (await cardDetail(e.page, id)).runs.map((r) => `${r.kind}:${r.state}`);
 /** A scripted `hang` turn starts within the undo window plus this. */
 const START_SLACK_MS = 10_000;
-/** How long the server holds a removal `removing` before its delete (AFTERMATH_TEST_REMOVE_HOLD_MS). */
-const REMOVE_HOLD_MS = 8_000;
+/** How long the server holds a removal `removing` before its delete (AFTERMATH_TEST_REMOVE_HOLD_MS); under rawRpc's 5 s reply limit. */
+const REMOVE_HOLD_MS = 3_000;
 /** After the holder leaves Test, a promotion would have claimed the waiting test within this. */
-const SLOT_FREED_MS = 2_000;
+const SLOT_FREED_MS = 1_000;
 
 test("board-test-card-not-trapped", async () => {
   test.setTimeout(TEST_MS * 3);
