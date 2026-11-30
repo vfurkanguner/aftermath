@@ -14,7 +14,7 @@
       "type": "barrier",
       "name": "owner-start-wait",
       "count": 2,
-      "timeoutMs": 4000
+      "timeoutMs": 60000
     },
     {
       "type": "turnTool",

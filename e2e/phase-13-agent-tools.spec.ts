@@ -446,9 +446,13 @@ test("agent-cannot-cancel-owner-start", async () => {
   const parent = await rpcCard(e.page, e.projectId, "agent-ownerstart parent");
   await rpcMove(e.page, parent.id, "in_progress", 0);
   const parentThread = await threadOf(e, parent.id);
-  await expect.poll(() => cardByTitle(e, "owner-started child")?.id ?? null, { timeout: TURN_MS, intervals: [100] }).not.toBeNull();
+  await expect.poll(() => cardByTitle(e, "owner-started child")?.id ?? null, { timeout: TURN_MS, ...POLL }).not.toBeNull();
   const child = cardByTitle(e, "owner-started child")!;
   await rpcMove(e.page, child.id, "in_progress", 0);
+  // The parent's agent waits at a barrier; the owner's start is in place, so the test fills it
+  // (a chat turn reaching the same barrier) and the agent tries its move inside the window.
+  const filler = await createThread(e.page, e.projectId, "barrier filler");
+  await sendRpc(e.page, filler.id, "owner-start-fill now");
   await lastTurnEnded(e, parentThread);
   const move = boardCalls(e, parentThread).find((x) => x.name === toolName("board_move_card"))!;
   expect([move.isError, move.output]).toEqual([true, COPY_OWNER_START]);
