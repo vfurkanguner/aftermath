@@ -3,6 +3,7 @@ import { type Server, createServer } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { AftermathRpcs, DEVICE_PATH, FILES_PATH, RPC_PATH, TEST_REPORT_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
+import { GOOGLE_DISCOVERY_URL } from "@aftermath/contracts";
 import { NodeHttpServer } from "@effect/platform-node";
 import { Context, Duration, Effect, Exit, Layer, Option, Scope, Stream } from "effect";
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -11,6 +12,10 @@ import { SqlClient } from "effect/sql";
 import { AccountService, type AccountServiceConfig, accountServiceLayer } from "./accounts/account-service.js";
 import { accountHandlersLayer } from "./accounts/handlers.js";
 import { agentRegistryLayer } from "./agents/registry.js";
+import { authRoute, isAuthPath } from "./auth/auth-route.js";
+import { AuthService, authServiceLayer } from "./auth/auth-service.js";
+import type { BootSecrets } from "./boot.js";
+import { authHandlersLayer } from "./handlers/auth.js";
 import { approvalGateLayer } from "./chat/approval-gate.js";
 import { ChatService, type ThreadActivity, chatServiceLayer } from "./chat/chat-service.js";
 import { threadHubLayer } from "./chat/hub.js";
@@ -82,6 +87,12 @@ export interface StartServerOptions {
   readonly testPsFailFile?: string | undefined;
   /** E2E only: while this file exists, the device service has no adb. */
   readonly testNoAdbFile?: string | undefined;
+  /** E2E only: the fake issuer's discovery URL Google sign-in uses instead of Google's. */
+  readonly testOidcDiscovery?: string | undefined;
+  /** E2E only: a shorter sign-in attempt life. */
+  readonly testAuthAttemptTtlMs?: number | undefined;
+  /** The data key's sealer and the in-memory Google client (absent: nothing sealed, no Google). */
+  readonly secrets?: BootSecrets | undefined;
   /** Fixed port to bind; a random free one when absent. */
   readonly port?: number;
   /** The server config the account service reads (profile and the test switches). */
@@ -172,6 +183,8 @@ const tokenGuard = (token: string) =>
         const request = yield* HttpServerRequest.HttpServerRequest;
         const path = rawPathname(request.url);
         if (path === FILES_PATH || path === TEST_REPORT_PATH || path === DEVICE_PATH) return yield* effect;
+        // Sign-in (`/api/auth/*`, `/auth/*`): the attempt and Better Auth's origin/CSRF checks guard them.
+        if (isAuthPath(path)) return yield* effect;
         const given = new URL(request.url, "http://localhost").searchParams.get(TOKEN_QUERY_PARAM);
         if (!tokensMatch(given, token)) {
           return HttpServerResponse.empty({ status: HTTP_UNAUTHORIZED });
@@ -180,6 +193,26 @@ const tokenGuard = (token: string) =>
       }),
     { global: true },
   );
+
+/** The IPv6 loopback the sign-in mirror listens on. */
+const IPV6_LOOPBACK = "::1";
+
+/**
+ * A listener on `::1:<port>` whose requests and upgrades the primary (`127.0.0.1`) server handles;
+ * undefined when `::1` cannot be bound (no IPv6, or the port taken there): `localhost` then still
+ * reaches `127.0.0.1`.
+ */
+const mirrorOnIpv6Loopback = (primary: Server, port: number): Promise<Server | undefined> =>
+  new Promise((resolve) => {
+    const mirror = createServer();
+    mirror.on("request", (req, res) => primary.emit("request", req, res));
+    mirror.on("upgrade", (req, socket, head) => primary.emit("upgrade", req, socket, head));
+    mirror.once("error", (error: NodeJS.ErrnoException) => {
+      console.error(`[server] ::1 listener unavailable (${error.code ?? "error"}); localhost uses 127.0.0.1`);
+      resolve(undefined);
+    });
+    mirror.listen(port, IPV6_LOOPBACK, () => resolve(mirror));
+  });
 
 export const startServer = (
   opts: StartServerOptions,
@@ -211,6 +244,16 @@ export const startServer = (
     const migrationMs = yield* accountMigrationMs(dbStartedAt, Date.now() - dbStartedAt).pipe(
       Effect.provideContext(db),
     );
+    // Sign-in (remote access): after the migrations (its own connection reads the auth tables).
+    const auth = yield* Layer.buildWithScope(
+      authServiceLayer({
+        dataDir: opts.dataDir,
+        secrets: opts.secrets,
+        discoveryUrl: opts.testOidcDiscovery ?? GOOGLE_DISCOVERY_URL,
+        attemptTtlMs: opts.testAuthAttemptTtlMs,
+      }),
+      scope,
+    ).pipe(Effect.onError(() => close));
     // Accounts (in memory, loaded at boot) and settings; an owner extra write path is refused
     // when it touches `~/.claude`, any account's config dir (removed ones too) or the data dir.
     const accounts = accountServiceLayer({
@@ -390,6 +433,7 @@ export const startServer = (
       searchHandlersLayer.pipe(Layer.provide(Layer.succeedContext(search))),
       bookmarksHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       deviceHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices))),
+      authHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth))),
       accountHandlersLayer.pipe(
         Layer.provide(Layer.succeedContext(terminals)),
         Layer.provide(Layer.succeedContext(engine)),
@@ -422,7 +466,8 @@ export const startServer = (
     const files = filesRoute.pipe(Layer.provide(Layer.succeedContext(media)));
     const reports = testReportRoute.pipe(Layer.provide(Layer.succeedContext(kanban)));
     const deviceStream = deviceStreamRoute.pipe(Layer.provide(Layer.succeedContext(devices)));
-    const app = Layer.mergeAll(rpc, files, reports, deviceStream).pipe(Layer.provide(tokenGuard(opts.token)));
+    const signIn = authRoute.pipe(Layer.provide(Layer.succeedContext(auth)));
+    const app = Layer.mergeAll(rpc, files, reports, deviceStream, signIn).pipe(Layer.provide(tokenGuard(opts.token)));
     // No per-request access log: the token-free `/files` route would let any local page or
     // process flood stderr. The server's own state lines are logged where they happen.
     const serverLayer = HttpRouter.serve(app, { disableListenLog: true, disableLogger: true }).pipe(
@@ -451,7 +496,20 @@ export const startServer = (
         new ServerStartError({ message: "server is not listening on a TCP port" }),
       );
     }
-    return { port: server.address.port, close };
+    const port = server.address.port;
+    // Sign-in runs on `http://localhost:<port>`: a browser may try `::1` before `127.0.0.1`, so
+    // the same port on `::1` hands its requests to the same server.
+    if (nodeServer !== null) {
+      const mirror = yield* Effect.promise(() => mirrorOnIpv6Loopback(nodeServer as Server, port));
+      if (mirror !== undefined) {
+        yield* Scope.addFinalizer(scope, Effect.sync(() => {
+          mirror.closeAllConnections();
+          mirror.close();
+        }));
+      }
+    }
+    Context.get(auth, AuthService).setPort(port);
+    return { port, close };
   }).pipe(
     Effect.mapError((cause) =>
       cause instanceof ServerStartError

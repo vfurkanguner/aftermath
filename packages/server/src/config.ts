@@ -10,6 +10,7 @@ import {
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import {
+  AUTH_ATTEMPT_TTL_MS,
   canonicalDir,
   DATA_DIR_NAME,
   DEV_DATA_DIR_NAME,
@@ -126,6 +127,13 @@ export interface ServerConfig {
   readonly testPsFailFile: string | undefined;
   /** E2E only (`AFTERMATH_TEST_NO_ADB_FILE`): while this file exists, the device service has no adb. */
   readonly testNoAdbFile: string | undefined;
+  /**
+   * E2E only (`AFTERMATH_TEST_OIDC_DISCOVERY`, a loopback `http://127.0.0.1:<port>/…` or
+   * `http://localhost:<port>/…` URL): the fake issuer's discovery document Google sign-in uses.
+   */
+  readonly testOidcDiscovery: string | undefined;
+  /** E2E only (`AFTERMATH_TEST_AUTH_ATTEMPT_TTL_MS`, 1..`AUTH_ATTEMPT_TTL_MS`): a shorter sign-in attempt life. */
+  readonly testAuthAttemptTtlMs: number | undefined;
 }
 
 /** Per-launch values handed over by the entry point, never left in `process.env`. */
@@ -168,6 +176,8 @@ export const readConfig = (
       testXcrun: undefined,
       testPsFailFile: undefined,
       testNoAdbFile: undefined,
+      testOidcDiscovery: undefined,
+      testAuthAttemptTtlMs: undefined,
     };
   }
   return {
@@ -188,7 +198,24 @@ export const readConfig = (
     testXcrun: testAbsolutePath(env.AFTERMATH_TEST_XCRUN),
     testPsFailFile: testAbsolutePath(env.AFTERMATH_TEST_PS_FAIL_FILE),
     testNoAdbFile: testAbsolutePath(env.AFTERMATH_TEST_NO_ADB_FILE),
+    testOidcDiscovery: testDiscoveryUrl(env.AFTERMATH_TEST_OIDC_DISCOVERY),
+    testAuthAttemptTtlMs: testAttemptTtl(env.AFTERMATH_TEST_AUTH_ATTEMPT_TTL_MS),
   };
+};
+
+/** A loopback http URL with a port and a path (the fake issuer's discovery document); else `undefined`. */
+const DISCOVERY_URL = /^http:\/\/(?:127\.0\.0\.1|localhost):([1-9][0-9]{0,4})\/[A-Za-z0-9._~\/-]*$/;
+const testDiscoveryUrl = (raw: string | undefined): string | undefined => {
+  const match = DISCOVERY_URL.exec(raw ?? "");
+  if (match === null || Number(match[1]) > PORT_MAX) return undefined;
+  return raw;
+};
+
+/** An integer 1..`AUTH_ATTEMPT_TTL_MS`; anything else is ignored. */
+const testAttemptTtl = (raw: string | undefined): number | undefined => {
+  if (raw === undefined || !INTEGER.test(raw)) return undefined;
+  const n = Number(raw);
+  return n >= 1 && n <= AUTH_ATTEMPT_TTL_MS ? n : undefined;
 };
 
 /** `AFTERMATH_TEST_SEARCH_DELAY_MS`'s accepted range, in milliseconds. */

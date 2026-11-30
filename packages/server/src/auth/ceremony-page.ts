@@ -17,6 +17,8 @@ export const PAGE_COPY = {
 export const HTTP_OK = 200;
 export const HTTP_FOUND = 302;
 export const HTTP_GONE = 410;
+export const HTTP_NOT_FOUND = 404;
+export const HTTP_METHOD_NOT_ALLOWED = 405;
 
 /** Every ceremony response: never cached, never sends a Referer (the begin URL names the attempt). */
 export const CEREMONY_HEADERS: Readonly<Record<string, string>> = {

@@ -20,8 +20,24 @@ const protoNotices = {
   },
 };
 
+/**
+ * Better Auth's Kysely adapter loads `node:sqlite` through a variable (so bundlers skip it), which
+ * the externals check rightly refuses: a module load it cannot read. This rewrites that one load to
+ * the literal `import("node:sqlite")` (a builtin), and fails the build if the source changed shape.
+ */
+const KYSELY_ADAPTER = /@better-auth\/kysely-adapter\/dist\/index\.mjs$/;
+const NODE_SQLITE_LOAD = /await import\(\s*\/\* @vite-ignore \*\/\s*\/\* webpackIgnore: true \*\/\s*nodeSqlite\s*\)/;
+const literalNodeSqlite = {
+  name: "aftermath-literal-node-sqlite",
+  transform(code: string, id: string) {
+    if (!KYSELY_ADAPTER.test(id)) return null;
+    if (!NODE_SQLITE_LOAD.test(code)) throw new Error("aftermath-literal-node-sqlite: the adapter's node:sqlite load changed; review it");
+    return code.replace(NODE_SQLITE_LOAD, 'await import("node:sqlite")');
+  },
+};
+
 export default defineConfig({
-  plugins: [protoNotices],
+  plugins: [protoNotices, literalNodeSqlite],
   build: {
     ssr: true,
     target: "node22",
@@ -65,6 +81,19 @@ export default defineConfig({
       "@protobufjs/utf8",
       "long",
       "lodash.camelcase",
+      // Sign-in (remote access): Better Auth and its pure-JS tree, bundled.
+      /^better-auth(\/|$)/,
+      /^@better-auth\//,
+      /^@better-fetch\//,
+      /^@noble\//,
+      "better-call",
+      "kysely",
+      "jose",
+      "defu",
+      "nanostores",
+      "rou3",
+      "set-cookie-parser",
+      "uncrypto",
     ],
   },
 });
