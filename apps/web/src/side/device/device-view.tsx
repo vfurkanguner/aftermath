@@ -81,24 +81,35 @@ const WIDTH_CHANGE_SHARE = 0.1;
  * page's own visibility counts too once it has ever been visible (a hidden E2E window never is,
  * and would otherwise never stream). Hidden → the Device tab closes its stream like an unmount.
  */
+/**
+ * Whether the page has ever been visible: module-wide, so a view that mounts while the window is
+ * hidden knows a real window from a hidden E2E one (whose page is never visible).
+ */
+let pageEverVisible = document.visibilityState === "visible";
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") pageEverVisible = true;
+});
+
+const shownNow = (): { main: boolean; page: boolean } => ({
+  main: window.aftermathShell?.windowShown?.() ?? true,
+  page: document.visibilityState === "visible",
+});
+
 const useWindowShown = (): boolean => {
-  const [mainShown, setMainShown] = useState(true);
-  const [pageVisible, setPageVisible] = useState(() => document.visibilityState === "visible");
-  const everVisible = useRef(pageVisible);
+  // Read now, not defaulted: a view mounting under a minimised window must start hidden.
+  const [state, setState] = useState(shownNow);
   useEffect(() => {
-    const off = window.aftermathShell?.onWindowShown?.(setMainShown);
-    const onVisibility = (): void => {
-      const visible = document.visibilityState === "visible";
-      if (visible) everVisible.current = true;
-      setPageVisible(visible);
-    };
-    document.addEventListener("visibilitychange", onVisibility);
+    const update = (): void => setState(shownNow());
+    // Anything that changed between the first render and this effect.
+    update();
+    const off = window.aftermathShell?.onWindowShown?.(update);
+    document.addEventListener("visibilitychange", update);
     return () => {
       off?.();
-      document.removeEventListener("visibilitychange", onVisibility);
+      document.removeEventListener("visibilitychange", update);
     };
   }, []);
-  return mainShown && (pageVisible || !everVisible.current);
+  return state.main && (state.page || !pageEverVisible);
 };
 
 /**
@@ -169,6 +180,8 @@ export function DeviceView({
   const gesture = useRef<Gesture | null>(null);
   const wheel = useRef<WheelGesture | null>(null);
   const shown = useWindowShown();
+  /** The window was hidden since this view last streamed (or since it mounted hidden). */
+  const hiddenSince = useRef(false);
   /** Android: the picture width asked of the server (device pixels); re-asked after a resize. */
   const [streamWidth, setStreamWidth] = useState<number | null>(null);
   /** The last device point of the finger that is down (a drag or a wheel), for a lift on hide. */
@@ -223,7 +236,17 @@ export function DeviceView({
   // The socket: open while mounted and the window can be seen; the server pauses the device's
   // stream once it closes.
   useEffect(() => {
-    if (!shown) return;
+    if (!shown) {
+      hiddenSince.current = true;
+      return;
+    }
+    // Shown again after a hidden spell: the capability may have died meanwhile (another chat
+    // took the device over), so the server is asked first, as when a tab is shown again.
+    if (hiddenSince.current) {
+      hiddenSince.current = false;
+      reprobe(tabId, attempt, chatKey, NOTICE_STREAM_LOST);
+      return;
+    }
     if (device.platform === "android" && streamWidth === null) return;
     const url = streamUrl(stream, device.platform === "android" ? streamWidth : null);
     if (url === null) {
