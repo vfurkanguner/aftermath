@@ -1,4 +1,5 @@
 import { getActiveChat } from "@/dock/dock-store";
+import { modalDialogOpen } from "@/lib/modal-open";
 import { SIDE_PANEL_ID, sideTabElementId } from "./ids";
 import { getSideLayout } from "./side-layout-store";
 import { activeTabId, closeTab, openNewTab } from "./side-tabs-store";
@@ -31,7 +32,11 @@ export const refocusColumn = (key: string): void => {
  */
 export const sideColumnShortcut = (id: "new-tab" | "close-tab"): boolean => {
   const { rightOpen, rightMaximised } = getSideLayout();
-  if (!focusInSideColumn() && !(rightOpen && rightMaximised)) return false;
+  const maximised = rightOpen && rightMaximised;
+  // Under a modal (a dialog, the Spotlight) the column is behind it: nothing happens to it. While
+  // maximised the hidden dock must not act either, so the key is swallowed (re-review minor 1).
+  if (modalDialogOpen()) return maximised;
+  if (!focusInSideColumn() && !maximised) return false;
   const chat = getActiveChat();
   if (chat === null) return true;
   if (id === "new-tab") openNewTab(chat.key);
