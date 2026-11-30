@@ -703,8 +703,12 @@ test.describe("device service", () => {
   const GIT_RESOLVE_FAILED = /\[server\] git: none \(resolution failed or timed out/;
   /** The resolution's own deadline is 10 s; this allows for a slow boot before it starts. */
   const GIT_RESOLVE_MS = 60_000;
-  /** A stalled reader: long enough for an unread stream to pass the 8 MiB backlog many times over. */
-  const STALL_MS = 15_000;
+  /**
+   * A stalled reader: long enough for an unread stream to pass the 8 MiB backlog many times over,
+   * even when a loaded machine renders only a few full-size pictures a second (15 s was not
+   * enough at load ≈ 100; a standalone run dropped 26 pictures in 12 swipes).
+   */
+  const STALL_MS = 40_000;
   const STREAM_BACKLOG_BYTES = 8 * 1024 * 1024;
   /** What can sit in the loopback socket buffers on top of the server's backlog when it starts dropping. */
   const SOCKET_BUFFER_SLACK_BYTES = 8 * 1024 * 1024;
