@@ -164,6 +164,11 @@ export interface ServerConfig {
   readonly testDropAccessTag: string | undefined;
   /** E2E only (`AFTERMATH_TEST_ACCESS_CHECK_DELAY_MS`, 1..10000): a remote call, registered and past its grant check, waits this long before its handler. */
   readonly testAccessCheckDelayMs: number | undefined;
+  /**
+   * E2E only (`AFTERMATH_TEST_CLOCK_OFFSET_FILE`, an absolute path): while this file exists, its
+   * integer milliseconds are added to the remote link's and the LAN verifier's wall clock.
+   */
+  readonly testClockOffsetFile: string | undefined;
 }
 
 /** Per-launch values handed over by the entry point, never left in `process.env`. */
@@ -220,6 +225,7 @@ export const readConfig = (
       testDeviceName: undefined,
       testDropAccessTag: undefined,
       testAccessCheckDelayMs: undefined,
+      testClockOffsetFile: undefined,
     };
   }
   return {
@@ -255,6 +261,27 @@ export const readConfig = (
     testDeviceName: testDeviceName(env.AFTERMATH_TEST_DEVICE_NAME),
     testDropAccessTag: RPC_TAG.test(env.AFTERMATH_TEST_DROP_ACCESS_TAG ?? "") ? env.AFTERMATH_TEST_DROP_ACCESS_TAG : undefined,
     testAccessCheckDelayMs: testAccessCheckDelay(env.AFTERMATH_TEST_ACCESS_CHECK_DELAY_MS),
+    testClockOffsetFile: testAbsolutePath(env.AFTERMATH_TEST_CLOCK_OFFSET_FILE),
+  };
+};
+
+/** An integer, optionally signed: what `AFTERMATH_TEST_CLOCK_OFFSET_FILE` holds. */
+const CLOCK_OFFSET = /^-?[0-9]{1,13}$/;
+/**
+ * The wall clock the remote link and the LAN verifier read: `Date.now`, or (E2E) plus the offset in
+ * `offsetFile` while that file exists (read on every call; an unreadable or malformed file is 0).
+ */
+export const remoteWallClock = (offsetFile: string | undefined): (() => number) => {
+  if (offsetFile === undefined) return Date.now;
+  return () => {
+    let offset = 0;
+    try {
+      const text = readFileSync(offsetFile, "utf8").trim();
+      if (CLOCK_OFFSET.test(text)) offset = Number(text);
+    } catch {
+      // absent: no offset
+    }
+    return Date.now() + offset;
   };
 };
 

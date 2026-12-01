@@ -117,6 +117,7 @@ export const boot = (
       testLanTap: config.testLanTap,
       testDropAccessTag: config.testDropAccessTag,
       testAccessCheckDelayMs: config.testAccessCheckDelayMs,
+      testClockOffsetFile: config.testClockOffsetFile,
       testDnsSd: config.testDnsSd,
       testRemoteVerifyDelayMs: config.testRemoteVerifyDelayMs,
       testPairingWindowMs: config.testPairingWindowMs,

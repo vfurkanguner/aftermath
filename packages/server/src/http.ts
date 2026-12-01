@@ -32,7 +32,7 @@ import { approvalGateLayer } from "./chat/approval-gate.js";
 import { ChatService, type ThreadActivity, chatServiceLayer } from "./chat/chat-service.js";
 import { threadHubLayer } from "./chat/hub.js";
 import { recoverInterruptedTurns } from "./chat/recover.js";
-import { GRACEFUL_SHUTDOWN_MS, LOOPBACK_HOST, RANDOM_PORT, ServerStartError } from "./config.js";
+import { GRACEFUL_SHUTDOWN_MS, LOOPBACK_HOST, RANDOM_PORT, remoteWallClock, ServerStartError } from "./config.js";
 import { dbLayer } from "./db/client.js";
 import { DeviceService, deviceHandlersLayer, deviceServiceLayer } from "./device/device-service.js";
 import { deviceToolsProvider } from "./device/mcp-tools.js";
@@ -119,6 +119,8 @@ export interface StartServerOptions {
   readonly testDropAccessTag?: string | undefined;
   /** E2E only: a remote call, registered and past its grant check, waits this long before its handler. */
   readonly testAccessCheckDelayMs?: number | undefined;
+  /** E2E (`AFTERMATH_TEST_CLOCK_OFFSET_FILE`): an offset added to the remote wall clock while the file exists. */
+  readonly testClockOffsetFile?: string | undefined;
   /** E2E only: a stand-in for `/usr/bin/dns-sd`. */
   readonly testDnsSd?: string | undefined;
   /** E2E only: each LAN device lookup waits this long. */
@@ -495,6 +497,7 @@ export const startServer = (
         sealer: opts.secrets?.sealer,
         bindHost: opts.testRemoteBind ?? LAN_BIND_HOST,
         bonjourType: opts.testBonjourType ?? BONJOUR_SERVICE_TYPE,
+        now: remoteWallClock(opts.testClockOffsetFile),
         dataDir: opts.dataDir,
         lanTap: opts.testLanTap,
         rpc: rpcProtocol.httpEffect,
@@ -529,6 +532,7 @@ export const startServer = (
         dialer: LanTcpDialer,
         appVersion: opts.version,
         discover: discoverRoutes(Context.get(pairingClient, PairingClient).discovered),
+        now: remoteWallClock(opts.testClockOffsetFile),
       }).pipe(Layer.provide(Layer.succeedContext(db))),
       scope,
     ).pipe(Effect.onError(() => close));

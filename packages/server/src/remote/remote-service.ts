@@ -53,6 +53,8 @@ export interface RemoteServiceConfig {
   readonly dataDir: string;
   /** E2E (`AFTERMATH_TEST_LAN_TAP`): the raw LAN bytes, appended to this file. */
   readonly lanTap: string | undefined;
+  /** The wall clock the signature check reads (E2E: `AFTERMATH_TEST_CLOCK_OFFSET_FILE`); `Date.now` when absent. */
+  readonly now?: () => number;
   /** The RPC server's WebSocket route (shared with the loopback app); the LAN app serves it at `/rpc`. */
   readonly rpc?: LanRpcRoute | undefined;
   /** The capability routes (`/files`, `/device`, `/test-report`), served on the LAN to signed devices (Task 7). */
@@ -281,7 +283,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
             findDevice: delay === undefined ? lookup : (deviceId) => Effect.sleep(delay).pipe(Effect.andThen(lookup(deviceId))),
             findEnded: (deviceId) => withSql(findEndedDevice(deviceId)),
             nonces,
-            now: Date.now,
+            now: config.now ?? Date.now,
             notBefore: bootedAt,
           });
           yield* serveLan({ rpc: config.rpc, capRoutes: config.capRoutes, pair: pairing.route, acceptor, host: config.bindHost, identity: id, verifier, pairingOpen: pairing.isOpen }).pipe(
