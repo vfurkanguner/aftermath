@@ -87,9 +87,10 @@ export const loadIdentity = (sealer: Sealer) =>
     return identityOf(row, privateKey);
   });
 
-const newKeys = (sealer: Sealer) => {
+/** A new key pair, sealed; a new `hostId` unless `keepHostId` names the one to keep. */
+const newKeys = (sealer: Sealer, keepHostId?: string) => {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
-  const hostId = base32(randomBytes(HOST_ID_BITS / BITS_PER_BYTE));
+  const hostId = keepHostId ?? base32(randomBytes(HOST_ID_BITS / BITS_PER_BYTE));
   const der = privateKey.export(PRIVATE_KEY_FORMAT);
   const privateKeySealed = sealer.seal(der);
   der.fill(0);
@@ -107,14 +108,21 @@ export const ensureIdentity = (sealer: Sealer) =>
   });
 
 /**
- * The stored host key no longer opens with this data key (the Keychain item was reset): a new
- * identity replaces it, on the same port, and every pairing ends (paired Macs pinned the old key, so
+ * The stored host key no longer opens with this data key (the Keychain item was reset): a new key
+ * pair replaces it, on the same port, and every pairing ends (paired Macs pinned the old key, so
  * they must pair again). The owner is told through `RemoteHostState.problem`.
+ *
+ * The **host id stays** (Task 8): a paired Mac that dials the address it last reached then gets an
+ * answer naming its host's id and failing its pin, which it shows as "identity changed" and never
+ * signs toward. With a new id the answer would read as a stale address held by another Mac, and the
+ * paired Mac would redial forever without telling its user. The id is a name, not the credential:
+ * the pin is the key.
  */
 export const resetIdentity = (sealer: Sealer, port: number) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const { privateKey, row } = newKeys(sealer);
+    const current = yield* readHost;
+    const { privateKey, row } = newKeys(sealer, current?.hostId);
     // One transaction: a new key never stands beside pairings made with the old one.
     yield* sql.withTransaction(Effect.andThen(replaceHostIdentity(row), endAllPairings(IDENTITY_RESET_REASON))).pipe(Effect.orDie);
     return identityOf({ ...row, port }, privateKey);
