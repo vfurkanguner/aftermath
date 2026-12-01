@@ -90,10 +90,11 @@ export async function launchPackaged(env: Record<string, string>, home: string, 
 
 export type ProbeAccount = { id: string; configDir: string; port: number };
 
-/** The scratch account's own settings: the dummy credential and the fake API, nothing else. */
+/** The scratch account's own settings: the dummy credential and the fake API (and tool search off), nothing else. */
 export const accountSettings = (port: number) => ({
   apiKeyHelper: `printf ${DUMMY_API_KEY}`,
-  env: { ANTHROPIC_BASE_URL: `http://${LOOPBACK}:${port}` },
+  // Tool search off: the scripted turns call the device tools directly, never through ToolSearch.
+  env: { ANTHROPIC_BASE_URL: `http://${LOOPBACK}:${port}`, ENABLE_TOOL_SEARCH: "false" },
 });
 
 /** A managed non-default account (config dir below the data dir) with the dummy helper; fails the test otherwise. */
