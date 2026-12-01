@@ -528,6 +528,11 @@ test.describe.serial("device secure image", () => {
     record(info.title, info.status ?? "unknown", info.duration);
   });
 
+  /** Opt-in for the Play-image test (see the measurement in the test). */
+  const PLAY_IMAGE_OPT_IN = "AFTERMATH_E2E_PLAY_IMAGE";
+  const PLAY_IMAGE_SKIP =
+    "the installed Google Play image never boots headless on this host (GPU auto crashed, GPU off no boot in 10 min, swiftshader_indirect SIGSEGV at 185 s): the Play-image measurement stays open; set AFTERMATH_E2E_PLAY_IMAGE=1 where it boots";
+
   test("device-android-secure-image", async () => {
     test.setTimeout(TEST_MS * 2);
     // Task 4's carried Important: real AVDs use Google Play images (ro.adb.secure=1), and Android
@@ -539,6 +544,16 @@ test.describe.serial("device secure image", () => {
     if (image === null) {
       evidence("device-android-secure-image", { skipped: "no Google Play system image is installed: the Play-image measurement stays open" });
       test.skip(true, "no Google Play system image is installed");
+      return;
+    }
+    // Task 5, measured 2026-12-01 on this Mac with the installed android-36.1 Play image, booted
+    // headless with the product's flags: GPU on (auto, Android Studio's settings) crashed while
+    // booting; GPU off never reached boot_completed in 10 min; swiftshader_indirect ended in a
+    // SIGSEGV at 185 s before gRPC said booted. So the fixture cannot boot here, and the test
+    // runs only when asked (AFTERMATH_E2E_PLAY_IMAGE=1, on a host where that image boots headless).
+    if (process.env[PLAY_IMAGE_OPT_IN] !== "1") {
+      evidence("device-android-secure-image", { skipped: PLAY_IMAGE_SKIP, image: image.pkg });
+      test.skip(true, PLAY_IMAGE_SKIP);
       return;
     }
     sims = createSimSet(0);
@@ -866,6 +881,7 @@ test.describe.serial("device perf", () => {
 
   test("device-soak", { tag: PERF_TAG }, async () => {
     test.setTimeout(TEST_MS * 2);
+    const flipApp = buildFlipApp();
     sims = createSimSet(1);
     avds = createAvdFixtures([]);
     const udid = sims.devices[0]!.udid;
@@ -880,7 +896,18 @@ test.describe.serial("device perf", () => {
       await expect(tabRoot(page)).toHaveAttribute("data-state", "picker", { timeout: UI_MS });
       await until(() => helpersOfServer() === 0, REAP_MS, "the helper to end with its session");
     };
-    // Warm-up (boots the simulator, loads the decoder), then the reference in the same state.
+    // Every cycle streams a screen that changes on every refresh (the flip app animating), so each
+    // one decodes a real stream; an idle home screen sends only a few pictures (measured: 3 in 15 s).
+    // The first open boots the simulator; the app is installed and keeps animating while the tab
+    // closes and reopens (the simulator stays booted between cycles).
+    await pickDevice(page, udid, OPEN_IOS_MS);
+    const simctl = (...args: string[]) => execFileSync("/usr/bin/xcrun", ["simctl", "--set", sims!.set, ...args], { encoding: "utf8", timeout: 120_000, stdio: ["ignore", "pipe", "pipe"] });
+    simctl("install", udid, flipApp);
+    simctl("launch", "--terminate-running-process", udid, FLIP_BUNDLE, "--animate");
+    await page.getByTestId("device-close").click();
+    await expect(tabRoot(page)).toHaveAttribute("data-state", "picker", { timeout: UI_MS });
+    await until(() => helpersOfServer() === 0, REAP_MS, "the helper to end with its session");
+    // Warm-up (loads the decoder), then the reference in the same state.
     await cycle();
     await sleep(1_000);
     const snapshot = async () => ({
