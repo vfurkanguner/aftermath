@@ -295,6 +295,12 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   ListPairedHosts: HOST_ONLY,
   ForgetHost: HOST_ONLY,
   WatchRemoteLink: HOST_ONLY,
+  // accounts, revocation, identity reset, the access log (Task 10)
+  WatchRemoteAccounts: HOST_ONLY,
+  RevokeDevice: HOST_ONLY,
+  RevokeAccount: HOST_ONLY,
+  ResetIdentity: HOST_ONLY,
+  ListRemoteAudit: HOST_ONLY,
   // the caller's own account, the host directory picker
   WatchRemoteSelf: OPEN,
   ListHostDirectory: OWNER_REMOTE,

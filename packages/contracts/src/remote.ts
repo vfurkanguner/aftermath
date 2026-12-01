@@ -298,6 +298,8 @@ export const RemoteConnected = Schema.Struct({
   accountId: Schema.String,
   name: Schema.String,
   deviceName: Schema.String,
+  /** The host owner's own Mac (the chip names it "you"). */
+  owner: Schema.Boolean,
 });
 export type RemoteConnected = typeof RemoteConnected.Type;
 
@@ -464,6 +466,103 @@ export const LINK_COPY = {
   forgetCancel: "Cancel",
 } as const;
 
+// ---------------------------------------------------------------- accounts, revocation, audit (Task 10)
+
+/** A client's signed `POST /unpair` (its sign-out): the host ends that device (`signed-out`). */
+export const UNPAIR_PATH = "/unpair";
+/** A signing-out client waits at most this long for each host's `/unpair` answer, then deletes its pins anyway. */
+export const UNPAIR_TIMEOUT_MS = 2 * 1000;
+/**
+ * A device whose last socket closed counts as connected for this long more: a link redialing, or a
+ * window replacing its socket, is not a new connection (no second "connected" notification).
+ */
+export const REMOTE_PRESENCE_GRACE_MS = 3 * 1000;
+/**
+ * Retention: `remote_audit` and `remote_activity` each keep their newest this many rows (pruned on
+ * every write and at boot). A count, not an age: pairings never expire, so how a long-lived pairing
+ * began must stay readable however old it is.
+ */
+export const REMOTE_AUDIT_ROWS_MAX = 5000;
+/** `ListRemoteAudit` returns at most this many entries. */
+export const REMOTE_AUDIT_LIST_MAX = 500;
+
+export const RemoteAccountDevice = Schema.Struct({
+  deviceId: Schema.String,
+  name: Schema.String,
+  pairedAt: Schema.String,
+  lastSeenAt: Schema.NullOr(Schema.String),
+  /** The address of its current connection; null while offline. */
+  address: Schema.NullOr(Schema.String),
+  online: Schema.Boolean,
+});
+export type RemoteAccountDevice = typeof RemoteAccountDevice.Type;
+
+export const RemoteAccountView = Schema.Struct({
+  accountId: Schema.String,
+  kind: Schema.Literals(["owner", "person"]),
+  name: Schema.String,
+  email: Schema.String,
+  verified: Schema.Boolean,
+  /** A person's granted project ids (sorted); the owner's own Macs see everything (empty here). */
+  grants: Schema.Array(Schema.String),
+  devices: Schema.Array(RemoteAccountDevice),
+});
+export type RemoteAccountView = typeof RemoteAccountView.Type;
+
+/** `activity`: a `remote_activity` line (an attributed action without a card line, Task 11). */
+export const REMOTE_AUDIT_KINDS = ["pair", "deny", "grant", "ungrant", "connect", "disconnect", "revoke", "signed-out", "reset", "activity"] as const;
+export const RemoteAuditKind = Schema.Literals(REMOTE_AUDIT_KINDS);
+export type RemoteAuditKind = typeof RemoteAuditKind.Type;
+export const RemoteAuditEntry = Schema.Struct({
+  at: Schema.String,
+  kind: RemoteAuditKind,
+  accountId: Schema.NullOr(Schema.String),
+  deviceId: Schema.NullOr(Schema.String),
+  /** JSON for the access log's own rows; the line itself for `activity`. */
+  detail: Schema.String,
+});
+export type RemoteAuditEntry = typeof RemoteAuditEntry.Type;
+
+/** Spec-exact copy first, then plan-chosen copy (owner may reword). */
+export const ACCOUNTS_COPY = {
+  // spec, exact
+  accounts: "Accounts",
+  revokeDevice: "Revoke device",
+  revokeAccount: "Revoke account",
+  resetIdentity: "Reset identity",
+  chip: "{n} connected: {names}",
+  connected: "{deviceName} connected",
+  // plan-chosen
+  you: "you",
+  owner: "owner",
+  online: "online",
+  offline: "offline",
+  pairedOn: "Paired {date}",
+  lastSeen: "Last seen {date}",
+  never: "never",
+  noAccounts: "No Mac is paired with this one yet",
+  revokeDeviceConfirm: "Revoke {name}? It must pair again to connect.",
+  revokeAccountConfirm: "Revoke {name} and all of their Macs? They must pair again to connect.",
+  resetIdentityHint: "Replaces this Mac's key. Every paired Mac must pair again.",
+  resetIdentityConfirm: "Reset this Mac's identity? Every paired Mac must pair again.",
+  confirm: "Confirm",
+  cancel: "Cancel",
+  auditTitle: "Access log",
+  auditEmpty: "Nothing yet",
+  auditKinds: {
+    pair: "Paired",
+    deny: "Refused",
+    grant: "Granted",
+    ungrant: "Ungranted",
+    connect: "Connected",
+    disconnect: "Disconnected",
+    revoke: "Revoked",
+    "signed-out": "Signed out",
+    reset: "Identity reset",
+    activity: "Action",
+  },
+} as const;
+
 /** Host-only (access management): served on the loopback app, never to a remote caller. */
 export const RemoteRpcs = RpcGroup.make(
   /** Turns the LAN listener and the advert on or off; On needs the owner signed in. */
@@ -515,6 +614,17 @@ export const RemoteRpcs = RpcGroup.make(
   Rpc.make("ForgetHost", { payload: { hostId: Schema.String }, error: DbError }),
   /** Client (this Mac only): the link to a paired host, at once and on every change; `NotFound` for an unpaired host. */
   Rpc.make("WatchRemoteLink", { payload: { hostId: Schema.String }, success: RemoteLink, error: Schema.Union([NotFound, DbError]), stream: true }),
+  // Task 10: the owner's accounts view, revocation, identity reset and the access log.
+  /** Host: the accounts paired with this Mac (live ones), at once and on every change. */
+  Rpc.make("WatchRemoteAccounts", { payload: {}, success: Schema.Array(RemoteAccountView), error: DbError, stream: true }),
+  /** Host: ends one device's pairing; its sockets close (`REMOTE_CLOSE.revoked`) within `REMOTE_REVOKE_REACH_MS`. */
+  Rpc.make("RevokeDevice", { payload: { deviceId: Schema.String }, error: Schema.Union([NotFound, DbError]) }),
+  /** Host: ends an account and every device of it. A later pairing of that person makes a new account. */
+  Rpc.make("RevokeAccount", { payload: { accountId: Schema.String }, error: Schema.Union([NotFound, DbError]) }),
+  /** Host: keeps the host id, replaces the key, ends every pairing (`REMOTE_CLOSE.identityReset`). */
+  Rpc.make("ResetIdentity", { payload: {}, error: Schema.Union([RemoteUnavailable, DbError]) }),
+  /** Host: the access log (`remote_audit`) and the attributed actions (`remote_activity`), newest first. */
+  Rpc.make("ListRemoteAudit", { payload: { limit: Schema.Number }, success: Schema.Array(RemoteAuditEntry), error: DbError }),
 );
 
 /**
