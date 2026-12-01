@@ -1160,6 +1160,7 @@ test("passkey-first-refused-after-owner", async () => {
   evidence(t, { secondSignUpFromPage: fromPage, secondSignUpFromProcess: fromProcess, users: userIds(c).length, passkeys: passkeyRows(c).length, secretHits: hits });
 });
 
+const HTTP_BAD_REQUEST = 400;
 const b64urlToText = (value: string): string => Buffer.from(value, "base64url").toString("utf8");
 
 test("passkey-other-port-refused", async () => {
@@ -1216,7 +1217,10 @@ test("passkey-other-port-refused", async () => {
       maxRedirects: 0,
     });
     const status = res.status();
-    expect(status).toBeGreaterThanOrEqual(400);
+    expect(status).toBe(HTTP_BAD_REQUEST);
+    // Refused by the origin check (Better Auth's, pinned to this server's origin), not by anything else.
+    const originRefusal = `Unexpected authentication response origin "${evilOrigin}"`;
+    await expect.poll(() => a.output().includes(originRefusal), { timeout: UI_MS }).toBe(true);
     await a.page.waitForTimeout(UI_MS / 10);
     await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false");
     expect(authRows(a).sessions).toBe(0);
@@ -1231,7 +1235,7 @@ test("passkey-other-port-refused", async () => {
     await expectSignedInAs(section, FAKE_ACCOUNTS.owner);
 
     const hits = noSecretsLeft(a, [...browser!.sessionTokens(), ...browser!.attemptCookies(), ...idTokensSoFar(), ...(await capturedUrls(a)).map(attemptOf)]);
-    evidence(t, { assertionOrigin: "other localhost port", expectedOrigin: "this server's port", otherPortStatus: status, sessionsAfterRefusal: 0, controlSignedIn: true, secretHits: hits });
+    evidence(t, { assertionOrigin: "other localhost port", expectedOrigin: "this server's port", otherPortStatus: status, refusedBy: "origin check", sessionsAfterRefusal: 0, controlSignedIn: true, secretHits: hits });
   } finally {
     await new Promise<void>((done) => evil.close(() => done()));
   }
