@@ -63,6 +63,7 @@ const HOST_ID = /^[a-z2-7]{26}$/;
 const HTTP_OK = 200;
 const HTTP_UNAUTHORIZED = 401;
 const HTTP_NOT_FOUND = 404;
+const HTTP_SWITCHING_PROTOCOLS = 101;
 /** A path no LAN route serves: a signed request there reaches the router and gets 404. */
 const SIGNED_PROBE_PATH = "/no-such-route";
 /** The churner: this many connections every tick, each dropped after `CHURN_HOLD_MS` (≈ 2 000/s). */
@@ -452,10 +453,18 @@ test("remote-no-auth-routes-on-lan", async () => {
     expect(answer.status, `${path} answered as if mounted`).toBe(HTTP_NOT_FOUND);
     absent.push({ path, status: answer.status });
   }
-  const rpcPath = `/rpc?token=${encodeURIComponent(token)}`;
-  const rpcSigned = await lanUpgrade(port, rpcPath, signedFor("GET", rpcPath));
-  expect(rpcSigned.status, "/rpc upgraded on the LAN app").toBe(HTTP_NOT_FOUND);
-  absent.push({ path: "/rpc?token=<loopback token>", status: rpcSigned.status });
+  // `/rpc` is the LAN app's own route since Task 9: a paired device's signed upgrade is served
+  // (its access is then the access table's), an unknown device's is a bare 401 like an unsigned
+  // one, and the loopback token is never what admits it (unsigned with the token: 401 above).
+  const rpcSigned = await lanUpgrade(port, "/rpc", signedFor("GET", "/rpc"));
+  expect(rpcSigned.status, "a paired device's signed /rpc upgrade").toBe(HTTP_SWITCHING_PROTOCOLS);
+  const stranger = makeDevice();
+  answers.push(
+    expectBare401(
+      "/rpc signed by an unknown device",
+      await lanUpgrade(port, "/rpc", signedHeaders({ deviceKey: stranger.deviceKey, deviceId: stranger.deviceId, hostId: host.hostId!, method: "GET", path: "/rpc" })),
+    ),
+  );
   // Control: the same token upgrades on the loopback app, so the LAN refusal is the LAN's own.
   const loopback = await rawRpc(inst.page, "GetSignInOptions", {});
   expect(loopback.ok).toBe(true);
@@ -463,7 +472,7 @@ test("remote-no-auth-routes-on-lan", async () => {
   const loopbackPort = await inst.serverPort();
   const helloOnLoopback = await lanRequest(loopbackPort, `/hello?c=probe&token=${encodeURIComponent(token)}`);
   expect(helloOnLoopback.status).toBe(HTTP_NOT_FOUND);
-  evidence(t, { port, answers, signedAbsent: absent, helloOnLoopbackStatus: helloOnLoopback.status });
+  evidence(t, { port, answers, signedAbsent: absent, signedRpcStatus: rpcSigned.status, helloOnLoopbackStatus: helloOnLoopback.status });
 });
 
 test("remote-caps", async () => {
