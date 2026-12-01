@@ -75,6 +75,8 @@ const APP_INFO_REQUEST_ID = "1";
 const NORMAL_CLOSE = 1000;
 
 interface PairingRow {
+  /** Stored addresses that answered for another host (`routesOf`). */
+  readonly untrusted: ReadonlySet<string>;
   readonly hostId: string;
   readonly name: string;
   readonly hostPub: string;
@@ -83,17 +85,27 @@ interface PairingRow {
   readonly routes: readonly LanRoute[];
 }
 
-/** `last_addresses`: `[{address, port}]` (a pairing stores where it reached the host). */
-const routesOf = (text: string): LanRoute[] => {
+/**
+ * `last_addresses`: `[{address, port, untrusted?: true}]` (a pairing stores where it reached the
+ * host). `untrusted` marks an address that answered for another host (Task 8 fix round 2, N1): it
+ * is still dialed, but a failing proof there is never final, across link re-creation and restarts,
+ * until this host proves itself there again.
+ */
+const routesOf = (text: string): { routes: LanRoute[]; untrusted: Set<string> } => {
+  const untrusted = new Set<string>();
   try {
     const parsed = JSON.parse(text) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    return parsed.flatMap((x): LanRoute[] => {
-      const r = x as { address?: unknown; port?: unknown };
-      return typeof r.address === "string" && typeof r.port === "number" && Number.isInteger(r.port) ? [{ kind: "lan", address: r.address, port: r.port }] : [];
+    if (!Array.isArray(parsed)) return { routes: [], untrusted };
+    const routes = parsed.flatMap((x): LanRoute[] => {
+      const r = x as { address?: unknown; port?: unknown; untrusted?: unknown };
+      if (typeof r.address !== "string" || typeof r.port !== "number" || !Number.isInteger(r.port)) return [];
+      const route: LanRoute = { kind: "lan", address: r.address, port: r.port };
+      if (r.untrusted === true) untrusted.add(routeKey(route));
+      return [route];
     });
+    return { routes, untrusted };
   } catch {
-    return [];
+    return { routes: [], untrusted };
   }
 };
 
@@ -156,7 +168,12 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 /** `ms` spread by up to `RECONNECT_JITTER` either way. */
 const jittered = (ms: number): number => Math.round(ms * (1 + (Math.random() * 2 - 1) * RECONNECT_JITTER));
 
-const makeLink = (row: PairingRow, config: LinkManagerConfig, persistRoute: (hostId: string, routes: readonly LanRoute[]) => void, onStop: () => void): ManagedLink => {
+const makeLink = (
+  row: PairingRow,
+  config: LinkManagerConfig,
+  persistRoute: (hostId: string, routes: readonly LanRoute[], trusted: (r: LanRoute) => boolean) => void,
+  onStop: () => void,
+): ManagedLink => {
   const now = config.now ?? Date.now;
   const sealer = config.sealer;
   if (sealer === undefined) throw new Error("no data key");
@@ -169,7 +186,8 @@ const makeLink = (row: PairingRow, config: LinkManagerConfig, persistRoute: (hos
    * Addresses this host proved before: a failing proof there is final; anywhere else it is skipped.
    * An address leaves it when it answers for another host or falls off the last good list (M3).
    */
-  const trusted = new Set<string>(routes.map(routeKey));
+  const trusted = new Set<string>(routes.map(routeKey).filter((k) => !row.untrusted.has(k)));
+  const save = () => persistRoute(row.hostId, routes, (r) => trusted.has(routeKey(r)));
   let discovered: LanRoute[] = [];
   /** The Bonjour lookup in flight, if any (one at a time; its answer lands in `discovered`). */
   let discovering: Promise<void> | undefined;
@@ -236,7 +254,9 @@ const makeLink = (row: PairingRow, config: LinkManagerConfig, persistRoute: (hos
    * come back to it (a transient foreign answer must not strand a link with one address).
    */
   const forgetRoute = (route: LanRoute) => {
-    trusted.delete(routeKey(route));
+    if (!trusted.delete(routeKey(route))) return;
+    // Durable: a re-created link (or a restart) must not trust it again (fix round 2, N1).
+    if (routes.some((r) => sameRoute(r, route))) save();
   };
 
   const dial = async (control: boolean) => {
@@ -249,6 +269,7 @@ const makeLink = (row: PairingRow, config: LinkManagerConfig, persistRoute: (hos
       trusted: (r) => trusted.has(routeKey(r)),
       onForeign: forgetRoute,
     });
+    const regained = !trusted.has(routeKey(route));
     trusted.add(routeKey(route));
     trusted.add(routeKey(proven));
     if (routes[0] === undefined || !sameRoute(routes[0], route)) {
@@ -256,8 +277,8 @@ const makeLink = (row: PairingRow, config: LinkManagerConfig, persistRoute: (hos
       const next = [route, ...routes.filter((r) => !sameRoute(r, route))];
       routes = next.slice(0, LINK_LAST_ADDRESSES_MAX);
       for (const dropped of next.slice(LINK_LAST_ADDRESSES_MAX)) if (!sameRoute(dropped, proven)) trusted.delete(routeKey(dropped));
-      persistRoute(row.hostId, routes);
-    }
+      save();
+    } else if (regained) save();
     return { socket, route: proven };
   };
   const verifiedSocket: HostLink["verifiedSocket"] = () => dial(false);
@@ -390,7 +411,8 @@ const makeLink = (row: PairingRow, config: LinkManagerConfig, persistRoute: (hos
         failed = 0;
         setHint(undefined);
       }
-      failed += 1;
+      // A clock difference is not a host that went away: it never counts toward the reset hint.
+      if (outcome.skew !== true) failed += 1;
       if (outcome.skew === true) setState("clock-skew");
       else if (state !== "connecting" || outcome.wasOnline) setState("reconnecting");
       if (outcome.skew !== true && failed >= LINK_RESET_HINT_AFTER_DIALS) setHint("maybe-reset");
@@ -503,8 +525,8 @@ export const linkManagerLayer = (config: LinkManagerConfig) =>
           SELECT host_id AS hostId, name, host_pub AS hostPub, device_id AS deviceId, device_key_sealed AS sealed, last_addresses AS lastAddresses
           FROM paired_hosts WHERE host_id = ${hostId}`.pipe(Effect.orDie);
 
-      const persistRoute = (hostId: string, routes: readonly LanRoute[]) => {
-        const text = JSON.stringify(routes.map((r) => ({ address: r.address, port: r.port })));
+      const persistRoute = (hostId: string, routes: readonly LanRoute[], trusted: (r: LanRoute) => boolean) => {
+        const text = JSON.stringify(routes.map((r) => ({ address: r.address, port: r.port, ...(trusted(r) ? {} : { untrusted: true }) })));
         Effect.runFork(sql`UPDATE paired_hosts SET last_addresses = ${text} WHERE host_id = ${hostId}`.pipe(Effect.ignore));
       };
 
@@ -525,7 +547,7 @@ export const linkManagerLayer = (config: LinkManagerConfig) =>
           }
           const made: ManagedLink = yield* Effect.try({
             try: () =>
-              makeLink({ hostId: row.hostId, name: row.name, hostPub: row.hostPub, deviceId: row.deviceId, sealed: row.sealed, routes: routesOf(row.lastAddresses) }, config, persistRoute, () => {
+              makeLink({ hostId: row.hostId, name: row.name, hostPub: row.hostPub, deviceId: row.deviceId, sealed: row.sealed, ...(({ routes, untrusted }) => ({ routes, untrusted }))(routesOf(row.lastAddresses)) }, config, persistRoute, () => {
                 if (links.get(hostId) === made) links.delete(hostId);
               }),
             // A device key the data key cannot open: as good as no pairing.
