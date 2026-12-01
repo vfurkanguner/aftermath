@@ -1,7 +1,7 @@
 import { Loader } from "@/components/ai-elements/loader";
 import { Message, MessageContent } from "@/components/ai-elements/message";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
-import type { MediaSource, StoredAttachmentRef } from "@aftermath/contracts";
+import { actorLine, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
 import type { PartView, TurnState, TurnView } from "@/data/thread-view";
 import { memo, useMemo, useState } from "react";
 import { AgentImage, agentTextRemarkPlugins, AgentMediaProvider, AgentMediaStrip } from "@/media/agent-media";
@@ -257,6 +257,12 @@ function TurnImpl({ threadId, turn, agentLabel, retryable }: TurnProps) {
           {turn.userText === "" ? null : (
             <span className="whitespace-pre-wrap break-words">{turn.userText}</span>
           )}
+          {/* Attribution (remote-access Task 11): a message another Mac sent, named as this Mac stored it. */}
+          {turn.userActor === null ? null : (
+            <span data-testid="message-actor" className="mt-1 block text-xs text-text-muted">
+              {actorLine(turn.userActor)}
+            </span>
+          )}
         </MessageContent>
       </Message>
       <ReaderJumpContext.Provider value={announceReaderJump}>
@@ -291,6 +297,12 @@ function TurnImpl({ threadId, turn, agentLabel, retryable }: TurnProps) {
             {turn.state === "interrupted" ? (
               <div data-testid="turn-interrupted" className="text-text-muted">
                 {turn.interruptedBy === "app-restart" ? INTERRUPTED_BY_RESTART : INTERRUPTED_BY_USER}
+                {turn.interruptActor === null ? null : (
+                  <>
+                    {" "}
+                    <span data-testid="interrupt-actor">{actorLine(turn.interruptActor)}</span>
+                  </>
+                )}
               </div>
             ) : null}
           </MessageContent>

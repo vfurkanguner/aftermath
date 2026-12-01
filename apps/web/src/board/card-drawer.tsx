@@ -284,7 +284,10 @@ function WorktreeSection({
   );
 }
 
-/** What agents did to the card with the board tools, oldest first; each line names the agent. */
+/**
+ * What agents did to the card with the board tools, and what remote accounts did to it (remote-access
+ * Task 11), oldest first; each line names who, as the server wrote it.
+ */
 function ActivitySection({ activity }: { activity: readonly CardActivity[] }) {
   const now = useMemo(() => Date.now(), [activity]);
   if (activity.length === 0) return null;
@@ -294,7 +297,11 @@ function ActivitySection({ activity }: { activity: readonly CardActivity[] }) {
       <ol className="flex flex-col gap-0.5">
         {activity.map((line, i) => (
           <li key={`${line.at}-${i}`} className="flex gap-2 text-[12px] text-text-muted">
-            <span data-testid="drawer-activity-line" className="min-w-0 flex-1 break-words text-text">
+            <span
+              data-testid="drawer-activity-line"
+              data-actor-account={line.actor?.accountId}
+              className="min-w-0 flex-1 break-words text-text"
+            >
               {line.text}
             </span>
             <span className="shrink-0 tabular-nums">{relativeTime(line.at, now)}</span>

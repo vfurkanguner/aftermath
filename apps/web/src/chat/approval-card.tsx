@@ -1,3 +1,4 @@
+import { actorLine } from "@aftermath/contracts";
 import { Button } from "@/components/ui/button";
 import { respond } from "@/data/store";
 import type { Decision, PartView, TurnState } from "@/data/thread-view";
@@ -65,6 +66,13 @@ export function ApprovalCard({
       ) : (
         <div data-testid="approval-decision" className="pt-1 text-text-muted">
           {DECISION_LABEL[decision]}
+          {/* Attribution (remote-access Task 11): an answer another Mac gave. */}
+          {part.decidedBy === null ? null : (
+            <>
+              {" "}
+              <span data-testid="approval-actor">{actorLine(part.decidedBy)}</span>
+            </>
+          )}
         </div>
       )}
     </div>

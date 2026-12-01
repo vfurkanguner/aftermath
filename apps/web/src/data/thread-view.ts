@@ -1,4 +1,4 @@
-import type { StoredAttachmentRef, ThreadEvent, TurnFailureReason } from "@aftermath/contracts";
+import type { Actor, StoredAttachmentRef, ThreadEvent, TurnFailureReason } from "@aftermath/contracts";
 
 export type TurnState = "running" | "completed" | "failed" | "interrupted";
 export type Decision = "approve" | "approve-always" | "deny" | "cancelled";
@@ -24,11 +24,15 @@ export type PartView =
       path: string | null;
       allowAlways: boolean;
       decision: Decision | null;
+      /** The remote account that answered (remote-access Task 11); null for this Mac. */
+      decidedBy: Actor | null;
     };
 
 export interface TurnView {
   turnId: string;
   userText: string;
+  /** The remote account that sent the message (remote-access Task 11); null for this Mac. */
+  userActor: Actor | null;
   /** Attachments of the user message; `mime` is the stored (sniffed) type as a plain string. */
   userAttachments: StoredAttachmentRef[];
   state: TurnState;
@@ -38,6 +42,8 @@ export interface TurnView {
   /** The account an account failure ran on. */
   failureAccountId: string | null;
   interruptedBy: "user" | "app-restart" | null;
+  /** The remote account that stopped the turn; null for this Mac (or a restart). */
+  interruptActor: Actor | null;
   parts: PartView[];
   usage: TurnUsageView | null;
 }
@@ -67,12 +73,14 @@ export const emptyThreadView: ThreadView = { lastSeq: 0, turns: [], sessionId: n
 const newTurn = (turnId: string): TurnView => ({
   turnId,
   userText: "",
+  userActor: null,
   userAttachments: [],
   state: "running",
   error: null,
   failureReason: null,
   failureAccountId: null,
   interruptedBy: null,
+  interruptActor: null,
   parts: [],
   usage: null,
 });
@@ -222,6 +230,7 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
     switch (body.type) {
       case "user-message":
         turn.userText = body.text;
+        turn.userActor = e.actor ?? null;
         turn.userAttachments = [...(body.attachments ?? [])];
         break;
       case "turn-started":
@@ -263,6 +272,7 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
           path: body.path,
           allowAlways: body.allowAlways,
           decision: null,
+          decidedBy: null,
         });
         break;
       case "approval-resolved":
@@ -272,6 +282,7 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
             p.kind === "approval" && p.requestId === body.requestId,
           (p) => {
             p.decision = body.decision;
+            p.decidedBy = e.actor ?? null;
           },
         );
         break;
@@ -290,6 +301,7 @@ export const foldEvents = (view: ThreadView, events: ReadonlyArray<ThreadEvent>)
       case "turn-interrupted":
         turn.state = "interrupted";
         turn.interruptedBy = body.reason;
+        turn.interruptActor = e.actor ?? null;
         break;
       case "notice":
         pushPart(turn, { kind: "notice", seq: e.seq, text: body.text });
