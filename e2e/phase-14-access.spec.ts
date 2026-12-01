@@ -109,6 +109,10 @@ const OWNER_REMOTE: Record<string, unknown> = {
   TakeOverDevice: { deviceSessionId: NO_ID, chatKey: NO_ID },
   CloseDevice: { deviceSessionId: NO_ID },
   DeviceInput: { deviceSessionId: NO_ID, event: { type: "touch", phase: "up", x: 0, y: 0 } },
+  // Task 5b: Aftermath's own simulators (B gets the handler's own answer: invalid, not-found).
+  ListSimulatorOptions: {},
+  CreateSimulator: { runtime: NO_ID, deviceType: NO_ID, name: "x" },
+  DeleteSimulator: { udid: NO_ID },
 };
 /** `AddProject` is owner-remote too; it is judged in `access-add-project-host-picker` (it adds). */
 
