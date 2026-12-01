@@ -507,7 +507,8 @@ test("owner-only-device", async () => {
     unsandboxedAskModeInstall: { reason: askModeRequest!.reason, cApprove: "ApprovalOwnerOnly", cApproveAlways: "ApprovalOwnerOnly", b: "approved" },
     nonOwnerAlways: { recorded: resolutionOf(r, thread.id, writeAsk!.requestId), remembered: alwaysAllowed(r, thread.id).includes("Write"), ownerAskedAgain: true },
     autoThread: { ownerWriteAsked: false, personWriteAsked: personAsk!.reason, allowAlways: personAsk!.allowAlways },
-    redaction: { isError: brokenResult!.isError, hostPathMarks: leaked.length, redactedMarker: brokenResult!.output.includes("<path>") },
+    // The tool error as the agent saw it (already redacted; checked above to hold no host path).
+    redaction: { isError: brokenResult!.isError, hostPathMarks: leaked.length, redactedMarker: brokenResult!.output.includes("<path>"), output: leaked.length === 0 ? brokenResult!.output.slice(0, 400) : "<withheld>" },
     cardRunByC: { deviceTools: cardTools.includes(`${DEVICE_SERVER}:`) },
     cardRunByOwnerAfterTakeover: { deviceTools: ownerCardTools.includes(`${DEVICE_SERVER}:`) },
   });
