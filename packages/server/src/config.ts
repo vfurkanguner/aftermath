@@ -159,7 +159,7 @@ export interface ServerConfig {
   readonly testPairingWindowMs: number | undefined;
   /** E2E only (`AFTERMATH_TEST_DROP_ACCESS_TAG`, an RPC tag): removed from the access table before the boot check. */
   readonly testDropAccessTag: string | undefined;
-  /** E2E only (`AFTERMATH_TEST_ACCESS_CHECK_DELAY_MS`, 1..10000): a remote stream's grant check waits this long after it registered. */
+  /** E2E only (`AFTERMATH_TEST_ACCESS_CHECK_DELAY_MS`, 1..10000): a remote call, registered and past its grant check, waits this long before its handler. */
   readonly testAccessCheckDelayMs: number | undefined;
 }
 

@@ -44,8 +44,8 @@ const refuse = (tag: string) => Effect.fail(new NotFound({ what: RPC_WHAT, id: t
 
 export interface AccessGuardOptions {
   /**
-   * E2E only (`AFTERMATH_TEST_ACCESS_CHECK_DELAY_MS`): a stream's grant check waits this long after
-   * the stream is registered, so a test can ungrant inside that window.
+   * E2E only (`AFTERMATH_TEST_ACCESS_CHECK_DELAY_MS`): every remote call, once registered and past
+   * its grant check, waits this long before its handler runs, so a test can ungrant meanwhile.
    */
   readonly checkDelayMs?: number | undefined;
 }
@@ -76,25 +76,31 @@ export const accessGuardLayer = (options: AccessGuardOptions = {}) =>
         const isStream = RpcSchema.isStreamSchema(rpc.successSchema);
 
         /**
-         * Runs `check` then the handler. A stream is registered under `scope` FIRST and checked after,
-         * so an ungrant can never land between the check and the registration unseen: either the
-         * check already reads it, or its interrupt finds the entry (the registry writes the database
-         * before it interrupts). The registry's interrupt ends it with `AccessRemoved`.
+         * Registers the call under `scope`, then runs `check` and the handler raced against the
+         * registry's interrupt (`AccessRemoved`). Registered FIRST: an ungrant either lands before
+         * the check (which then reads the deleted row) or finds the entry (the registry writes the
+         * database before it interrupts). Unary calls too: one past the check when an ungrant lands
+         * is cut, so neither its result nor a cap it would mint reaches the ungranted account; and a
+         * unary result is returned only if the grant still holds after it was computed.
          */
-        const run = (scope: string, check: Effect.Effect<void, NotFound> = Effect.void) =>
-          isStream
-            ? Effect.scoped(
-                Effect.gen(function* () {
-                  const removed = yield* Deferred.make<void>();
-                  yield* registry.register(remote.accountId, scope, Deferred.succeed(removed, undefined).pipe(Effect.asVoid), remote.deviceId);
-                  const delay = options.checkDelayMs === undefined ? Effect.void : Effect.sleep(Duration.millis(options.checkDelayMs));
-                  return yield* Effect.raceFirst(
-                    delay.pipe(Effect.andThen(check), Effect.andThen(effect)),
-                    Deferred.await(removed).pipe(Effect.andThen(Effect.fail(new AccessRemoved({ projectId: scope })))),
+        const run = (scope: string, check: Effect.Effect<void, NotFound> = Effect.void, stillGranted: Effect.Effect<boolean> = Effect.succeed(true)) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const removed = yield* Deferred.make<void>();
+              yield* registry.register(remote.accountId, scope, Deferred.succeed(removed, undefined).pipe(Effect.asVoid), remote.deviceId);
+              const accessRemoved = new AccessRemoved({ projectId: scope });
+              // E2E only: holds every remote call past its check, so a test can ungrant meanwhile.
+              const hold = options.checkDelayMs === undefined ? Effect.void : Effect.sleep(Duration.millis(options.checkDelayMs));
+              const guarded = isStream
+                ? check.pipe(Effect.andThen(hold), Effect.andThen(effect))
+                : check.pipe(
+                    Effect.andThen(hold),
+                    Effect.andThen(effect),
+                    Effect.tap(() => Effect.flatMap(stillGranted, (granted) => (granted ? Effect.void : Effect.fail(accessRemoved)))),
                   );
-                }),
-              )
-            : check.pipe(Effect.andThen(effect));
+              return yield* Effect.raceFirst(guarded, Deferred.await(removed).pipe(Effect.andThen(Effect.fail(accessRemoved))));
+            }),
+          );
 
         if (cls === undefined) return yield* refuse(tag);
         switch (cls.kind) {
@@ -118,10 +124,9 @@ export const accessGuardLayer = (options: AccessGuardOptions = {}) =>
             const projectId = resolution.projectId;
             // The grant first, then the payload's other ids: an ungranted project answers exactly as
             // a missing one, whatever else the payload names.
-            const check = registry
-              .isGranted(remote.accountId, false, projectId)
-              .pipe(Effect.flatMap((granted) => (granted ? resolution.secondary : Effect.fail(resolution.denial))));
-            return yield* run(projectId, check);
+            const granted = registry.isGranted(remote.accountId, false, projectId);
+            const check = granted.pipe(Effect.flatMap((ok) => (ok ? resolution.secondary : Effect.fail(resolution.denial))));
+            return yield* run(projectId, check, granted);
           }
         }
       }),

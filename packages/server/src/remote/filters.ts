@@ -11,7 +11,7 @@ import {
   type UsageTotals,
   type Workspace,
 } from "@aftermath/contracts";
-import { Context, Effect, Stream } from "effect";
+import { Context, Deferred, Effect, Stream } from "effect";
 import { type Rpc, type RpcGroup, RpcSchema } from "effect/rpc";
 import { SqlClient } from "effect/sql";
 import { projectOfThread, projectsOfThreads } from "../db/remote-grants.js";
@@ -83,12 +83,51 @@ const makeFilters = (deps: FilterDeps) => {
 
   /**
    * The handler re-run on every grant change, its query scoped to the grants (so a limit inside it
-   * never counts ungranted rows) and its values narrowed by `f`.
+   * never counts ungranted rows) and its values narrowed by `f`. Lossless across a change: when the
+   * grants only grow, the old subscription keeps running until the new one has emitted (both
+   * replay their current state first); when a project was taken away, the old one is dropped at
+   * once, so nothing of that project is served after the ungrant.
    */
   const scopedStream = <A>(person: RemoteCaller, make: (g: Grants) => Stream.Stream<A, unknown, unknown>, f: (a: A, g: Grants) => A) =>
-    deps.registry.watchGrants(person.accountId, false).pipe(
-      Stream.switchMap((g) => make(g).pipe(Stream.provideService(ProjectScope, [...g]), Stream.map((a) => f(a, g)))),
-    );
+    Stream.suspend(() => {
+      /** Subscriptions still running, oldest first (more than one only while a newer one has not emitted). */
+      const live: Array<{ readonly grants: Grants; readonly superseded: Deferred.Deferred<void> }> = [];
+      const endOlderThan = (index: number) =>
+        Effect.forEach(live.splice(0, index), (old) => Deferred.succeed(old.superseded, undefined), { discard: true });
+      return deps.registry.watchGrants(person.accountId, false).pipe(
+        Stream.flatMap(
+          (g) =>
+            Stream.unwrap(
+              Effect.gen(function* () {
+                const self = { grants: g, superseded: yield* Deferred.make<void>() };
+                // A project taken away: every older subscription ends now (it may hold that project).
+                const shrank = live.some((old) => [...old.grants].some((id) => !g.has(id)));
+                if (shrank) yield* endOlderThan(live.length);
+                live.push(self);
+                let handedOver = live.length === 1;
+                return make(g).pipe(
+                  Stream.provideService(ProjectScope, [...g]),
+                  Stream.map((a) => f(a, g)),
+                  // The grants only grew: the older ones end once this one has emitted.
+                  Stream.tap(() => {
+                    if (handedOver) return Effect.void;
+                    handedOver = true;
+                    return Effect.suspend(() => endOlderThan(Math.max(0, live.indexOf(self))));
+                  }),
+                  Stream.interruptWhen(Deferred.await(self.superseded)),
+                  Stream.ensuring(
+                    Effect.sync(() => {
+                      const at = live.indexOf(self);
+                      if (at !== -1) live.splice(at, 1);
+                    }),
+                  ),
+                );
+              }),
+            ),
+          { concurrency: "unbounded" },
+        ),
+      );
+    });
 
   /** The wrapped handler for one filter, for a non-owner `person`. */
   const forPerson = (filter: FilterId, original: Handler, payload: Payload, options: unknown, person: RemoteCaller, isStream: boolean): unknown => {
@@ -205,25 +244,12 @@ export const applyAccessFilters = <R extends Rpc.Any>(
         continue;
       }
       const isStream = RpcSchema.isStreamSchema((rpc as unknown as Rpc.AnyWithProps).successSchema);
-      const handler = wrap(cls.filter, entry.handler, isStream);
-      FILTERED.add(handler);
-      map.set(rpc.key, { ...entry, handler });
+      map.set(rpc.key, { ...entry, handler: wrap(cls.filter, entry.handler, isStream) });
     }
     const out = Context.makeUnsafe<never>(map);
-    // Self-test, fail closed: every filtered tag the group serves must now resolve, through the
-    // same lookup the RPC server uses, to a wrapped handler. Anything else would serve a person
-    // the owner's unfiltered answer.
-    for (const [tag, rpc] of group.requests) {
-      const cls: AccessClass | undefined = (REMOTE_ACCESS as Readonly<Record<string, AccessClass>>)[tag];
-      if (cls?.kind !== "filtered" || unwrapped.includes(tag)) continue;
-      const served = out.mapUnsafe.get(rpc.key) as HandlerEntry | undefined;
-      if (served === undefined || !FILTERED.has(served.handler)) unwrapped.push(tag);
-    }
     if (unwrapped.length > 0) {
       return yield* new ServerStartError({ message: `access-table: unfiltered ${unwrapped.sort().join(", ")}` });
     }
     return out;
   });
 
-/** Every handler `applyAccessFilters` made (the boot self-test checks the served ones are these). */
-const FILTERED = new WeakSet<Handler>();

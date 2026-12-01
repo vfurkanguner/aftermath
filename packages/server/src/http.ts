@@ -110,7 +110,7 @@ export interface StartServerOptions {
   readonly testLanTap?: string | undefined;
   /** E2E only: this tag is removed from the access table before the boot check. */
   readonly testDropAccessTag?: string | undefined;
-  /** E2E only: a remote stream's grant check waits this long after it registered. */
+  /** E2E only: a remote call, registered and past its grant check, waits this long before its handler. */
   readonly testAccessCheckDelayMs?: number | undefined;
   /** E2E only: a stand-in for `/usr/bin/dns-sd`. */
   readonly testDnsSd?: string | undefined;
