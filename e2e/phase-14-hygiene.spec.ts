@@ -409,7 +409,8 @@ test("hygiene-quit-clean", async () => {
   expect(before.dnsSd.length, "A's advert runs").toBeGreaterThan(0);
   // A's advert guard, plus any discovery browse guard a client runs for the same type.
   expect(before.guards.length).toBeGreaterThanOrEqual(1);
-  expect(before.pidsAlive.length).toBe(pids.length);
+  // Every main and server is up (a short-lived helper child may already have exited).
+  for (const inst of instances) expect(before.pidsAlive).toContain(inst.app.process().pid!);
   await screenshot(r.a.page, t, "a-before-quit");
   bProxy.close();
 
