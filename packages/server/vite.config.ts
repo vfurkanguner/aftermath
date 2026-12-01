@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
-import { defineConfig } from "vite-plus";
+import { fileURLToPath } from "node:url";
+import { build, defineConfig } from "vite-plus";
 
 /**
  * The vendored `emulator_controller.proto` is inlined into the bundle (`?raw`); its Apache-2.0
@@ -36,8 +37,45 @@ const literalNodeSqlite = {
   },
 };
 
+/**
+ * The passkey ceremony page's script (remote access, Task 3): a second entry, built for the
+ * browser (no Node, no SSR externals) and handed to the server bundle as one string
+ * (`import ceremonyScript from "virtual:aftermath-ceremony-bundle"`), which `/auth/assets/ceremony.js`
+ * serves. Inlined rather than emitted beside `main.js`: the packaged app ships only `main.js` and
+ * the chunks it imports.
+ */
+const CEREMONY_MODULE = "virtual:aftermath-ceremony-bundle";
+const CEREMONY_RESOLVED = `\0${CEREMONY_MODULE}`;
+const CEREMONY_ENTRY = fileURLToPath(new URL("./src/auth/ceremony-client.ts", import.meta.url));
+const CEREMONY_TARGET = "es2022";
+const ceremonyBundle = {
+  name: "aftermath-ceremony-bundle",
+  resolveId(id: string) {
+    return id === CEREMONY_MODULE ? CEREMONY_RESOLVED : null;
+  },
+  async load(this: { addWatchFile: (file: string) => void }, id: string) {
+    if (id !== CEREMONY_RESOLVED) return null;
+    this.addWatchFile(CEREMONY_ENTRY);
+    const result = await build({
+      configFile: false,
+      logLevel: "warn",
+      build: {
+        write: false,
+        target: CEREMONY_TARGET,
+        minify: true,
+        sourcemap: false,
+        lib: { entry: CEREMONY_ENTRY, formats: ["es"], fileName: "ceremony" },
+      },
+    });
+    const outputs = Array.isArray(result) ? result : [result];
+    const chunks = outputs.flatMap((o) => ("output" in o ? o.output : [])).filter((c) => c.type === "chunk");
+    if (chunks.length !== 1 || chunks[0]?.type !== "chunk") throw new Error(`aftermath-ceremony-bundle: expected one chunk, got ${chunks.length}`);
+    return `export default ${JSON.stringify(chunks[0].code)};`;
+  },
+};
+
 export default defineConfig({
-  plugins: [protoNotices, literalNodeSqlite],
+  plugins: [protoNotices, literalNodeSqlite, ceremonyBundle],
   build: {
     ssr: true,
     target: "node22",

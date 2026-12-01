@@ -6,9 +6,10 @@ import { AUTH_ATTEMPT_TTL_MS, type AuthAttemptState, type AuthMethod, type AuthP
  * to live (a test can shorten it). An attempt id is a secret: it never reaches a log line, an
  * error or the database. Only the newest attempt can be pending; opening one ends the one before.
  *
- * Life of an attempt: `open` (pending) → `begin` (the browser opened `/auth/begin`, once; the
- * OAuth `state` of the flow it started is recorded) → the Better Auth hooks ask `liveFor` with the
- * callback's attempt cookie AND its `state` (a callback of any other flow, a stolen cookie with
+ * Life of an attempt: `open` (pending) → `begin` (the browser opened `/auth/begin`, once; it gets
+ * its ceremony key, the attempt cookie's value, and the flow it started is recorded: an OAuth
+ * `state`, or a passkey's WebAuthn challenge) → the Better Auth hooks ask `liveFor` with the
+ * request's attempt cookie AND its flow (a callback of any other flow, a stolen cookie with
  * someone else's flow, never matches) → `bind` (a session is bound) or `refuse` / `cancel` /
  * expiry (it binds nothing, ever).
  *
@@ -17,6 +18,13 @@ import { AUTH_ATTEMPT_TTL_MS, type AuthAttemptState, type AuthMethod, type AuthP
 
 /** 256 random bits, base64url: never guessed, safe in a URL and a cookie. */
 const ATTEMPT_ID_BYTES = 32;
+/**
+ * Task 3: the attempt cookie carries a key minted at `/auth/begin`, never the attempt id. The id
+ * travels in the begin URL (the renderer, the main, the browser's history); the key exists only in
+ * this map and in the browser's HttpOnly cookie, so a process that read the URL holds nothing a
+ * route accepts once the browser has begun the ceremony.
+ */
+const CEREMONY_KEY_BYTES = 32;
 
 type Status = "pending" | "bound" | "dead";
 
@@ -27,7 +35,13 @@ export interface Attempt {
   readonly expiresAt: number;
   status: Status;
   begun: boolean;
-  /** The OAuth `state` of the flow `/auth/begin` started; the callback must carry exactly it. */
+  /** The ceremony key `/auth/begin` minted (the attempt cookie's value); undefined before begin. */
+  key: string | undefined;
+  /**
+   * The flow this attempt began: for Google the OAuth `state` of the authorization URL, for a passkey
+   * the WebAuthn challenge of the options it was last handed. The callback or the verify request
+   * must carry exactly it.
+   */
   state: string | undefined;
   timer: ReturnType<typeof setTimeout> | undefined;
 }
@@ -37,16 +51,19 @@ export interface AttemptMap {
   readonly open: (method: AuthMethod, purpose: AuthPurpose) => Attempt;
   /** Ends the newest attempt if it is pending; the view goes back to `idle`. */
   readonly cancel: () => void;
-  /** The first `/auth/begin` visit: the attempt, while pending and unexpired and not begun before. */
+  /**
+   * The first `/auth/begin` visit: the attempt, while pending and unexpired and not begun before;
+   * it now has its ceremony `key` (the cookie value).
+   */
   readonly begin: (id: string) => Attempt | undefined;
-  /** The attempt, while it can still bind (pending, begun, unexpired). */
-  readonly live: (id: string) => Attempt | undefined;
-  /** `live`, and only for a callback carrying the attempt's own recorded `state`. */
-  readonly liveFor: (id: string | undefined, state: string | undefined) => Attempt | undefined;
-  /** Records the flow `/auth/begin` started for this attempt. */
+  /** The attempt whose ceremony key this is, while it can still bind (pending, begun, unexpired). */
+  readonly live: (key: string | undefined) => Attempt | undefined;
+  /** `live`, and only for a request carrying the attempt's own recorded flow `state`. */
+  readonly liveFor: (key: string | undefined, state: string | undefined) => Attempt | undefined;
+  /** Records the flow this attempt runs (again for a passkey retry: the newest challenge counts). */
   readonly setState: (id: string, state: string) => void;
-  /** Any attempt by id (settled ones too), for the `/auth/done` page. */
-  readonly peek: (id: string) => Attempt | undefined;
+  /** Any attempt by its ceremony key (settled ones too), for the `/auth/done` page. */
+  readonly peek: (key: string) => Attempt | undefined;
   readonly bind: (id: string) => void;
   readonly refuse: (id: string) => void;
   /** The ceremony ended some other way (an error at the issuer): it binds nothing. */
@@ -69,6 +86,13 @@ export const makeAttemptMap = (
     if (wasPending && view !== null && attempt === newest) publish({ status: view });
   };
 
+  // The map holds at most one attempt (`open` clears it), so a scan is a lookup.
+  const byKey = (key: string | undefined): Attempt | undefined => {
+    if (key === undefined || key === "") return undefined;
+    for (const attempt of attempts.values()) if (attempt.key === key) return attempt;
+    return undefined;
+  };
+
   const usable = (attempt: Attempt | undefined): attempt is Attempt =>
     attempt !== undefined && attempt.status === "pending" && now() < attempt.expiresAt;
 
@@ -84,6 +108,7 @@ export const makeAttemptMap = (
         expiresAt: now() + ttlMs,
         status: "pending",
         begun: false,
+        key: undefined,
         state: undefined,
         timer: undefined,
       };
@@ -102,15 +127,16 @@ export const makeAttemptMap = (
       const attempt = attempts.get(id);
       if (!usable(attempt) || attempt.begun) return undefined;
       attempt.begun = true;
+      attempt.key = randomBytes(CEREMONY_KEY_BYTES).toString("base64url");
       return attempt;
     },
-    live: (id) => {
-      const attempt = attempts.get(id);
+    live: (key) => {
+      const attempt = byKey(key);
       return usable(attempt) && attempt.begun ? attempt : undefined;
     },
-    liveFor: (id, state) => {
-      if (id === undefined || state === undefined) return undefined;
-      const attempt = attempts.get(id);
+    liveFor: (key, state) => {
+      if (state === undefined) return undefined;
+      const attempt = byKey(key);
       if (!usable(attempt) || !attempt.begun || attempt.state === undefined) return undefined;
       return attempt.state === state ? attempt : undefined;
     },
@@ -118,7 +144,7 @@ export const makeAttemptMap = (
       const attempt = attempts.get(id);
       if (attempt !== undefined) attempt.state = state;
     },
-    peek: (id) => attempts.get(id),
+    peek: (key) => byKey(key),
     bind: (id) => {
       const attempt = attempts.get(id);
       if (attempt !== undefined) settle(attempt, "bound", "idle");

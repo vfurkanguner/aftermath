@@ -1,13 +1,19 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { randomBytes } from "node:crypto";
 import {
   AUTH_DONE_PATH,
   BETTER_AUTH_BASE_PATH,
   GOOGLE_PROVIDER_ID,
   type GoogleClient,
+  PASSKEY_EMAIL_MAX,
+  PASSKEY_NAME_MAX,
+  PASSKEY_RP_ID,
   SESSION_LIFETIME_S,
 } from "@aftermath/contracts";
 import { kyselyAdapter } from "@better-auth/kysely-adapter";
+import { passkey } from "@better-auth/passkey";
+import { APIError } from "better-auth/api";
 import { NodeSqliteDialect } from "@better-auth/kysely-adapter/node-sqlite-dialect";
 import { type BetterAuthOptions, betterAuth } from "better-auth";
 import type { DBAdapter, DBTransactionAdapter } from "better-auth/adapters";
@@ -26,6 +32,10 @@ import { genericOAuth } from "better-auth/plugins/generic-oauth";
  * - nothing it keeps on disk is a usable credential: OAuth tokens are dropped before they are
  *   written, and a session row holds its token's SHA-256 hash, never the token (the adapter hashes
  *   it on the way in and on every lookup);
+ * - passkeys through the passkey plugin (Task 3): `rpID` `localhost`, the expected origin exactly
+ *   this server's (`origin`, never the request's), a resident key and user verification required.
+ *   Registration has no Better Auth session to lean on (the browser never keeps one): who a passkey
+ *   is for comes from the live attempt (`AuthHooks.passkeyTarget`), never from the request;
  * - its log lines carry Better Auth's message only, never its arguments (they can hold tokens).
  *
  * The owner rule and the attempt binding are the caller's (`AuthHooks`).
@@ -63,7 +73,22 @@ export interface ValidateInput {
   readonly proof: FlowProof;
 }
 
+/**
+ * Who a passkey registration is for, decided by the live attempt the request belongs to: the
+ * signed-in account (adding a passkey), or a new account (passkey-first sign-up while this Mac has
+ * no owner). Undefined: no registration at all.
+ */
+export type PasskeyTarget = { readonly kind: "existing"; readonly userId: string; readonly name: string; readonly email: string } | { readonly kind: "new" };
+
+/**
+ * The request header that carries a passkey flow's challenge to the hooks. `handleApi` drops any
+ * value a request brings and sets it only after checking the challenge against the live attempt.
+ */
+export const FLOW_HEADER = "x-aftermath-auth-flow";
+
 export interface AuthHooks {
+  /** The account a passkey registration is for, from the request's attempt cookie. */
+  readonly passkeyTarget: (cookie: string | null) => PasskeyTarget | undefined;
   /** Refusal code (the `/auth/done?error=` value), or undefined to allow. */
   readonly validate: (input: ValidateInput) => string | undefined;
   /** Whether a session may be made for this request (it proves a live attempt's own flow). */
@@ -90,10 +115,12 @@ type HookContext =
 const cookieOf = (context: HookContext): string | null =>
   context?.headers?.get("cookie") ?? context?.request?.headers.get("cookie") ?? null;
 
-/** The callback's OAuth `state` (its query), when the hook runs inside the callback. */
+/** The flow: the callback's OAuth `state` (its query), or a passkey verify's checked challenge. */
 const stateOf = (context: HookContext): string | undefined => {
   const fromQuery = context?.query?.state;
   if (typeof fromQuery === "string") return fromQuery;
+  const fromHeader = context?.headers?.get(FLOW_HEADER) ?? context?.request?.headers.get(FLOW_HEADER) ?? null;
+  if (fromHeader !== null && fromHeader !== "") return fromHeader;
   if (context?.request === undefined) return undefined;
   try {
     return new URL(context.request.url).searchParams.get("state") ?? undefined;
@@ -172,10 +199,67 @@ const hashingAdapter = (base: DBAdapter): DBAdapter => ({
   transaction: (callback) => base.transaction((trx) => callback(hashingSessions(trx))),
 });
 
+/** A passkey-first sign-up's self-asserted name and email (the page sends them as `context`). */
+const newAccountOf = (context: string | null | undefined): { name: string; email: string } | undefined => {
+  if (typeof context !== "string") return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(context);
+  } catch {
+    return undefined;
+  }
+  const { name, email } = (parsed ?? {}) as { name?: unknown; email?: unknown };
+  if (typeof name !== "string" || typeof email !== "string") return undefined;
+  const cleanName = name.trim();
+  const cleanEmail = email.trim();
+  if (cleanName === "" || cleanName.length > PASSKEY_NAME_MAX) return undefined;
+  if (cleanEmail.length > PASSKEY_EMAIL_MAX || !/^[^\s@]+@[^\s@]+$/.test(cleanEmail)) return undefined;
+  return { name: cleanName, email: cleanEmail };
+};
+
+/** The WebAuthn user handle placeholder of a passkey-first registration (its account is made after). */
+const NEW_ACCOUNT_ID_BYTES = 16;
+
+const passkeyPlugin = (config: BetterAuthConfig) => {
+  const { hooks } = config;
+  const targetOf = (ctx: unknown): PasskeyTarget => {
+    const target = hooks.passkeyTarget(cookieOf(ctx as HookContext));
+    if (target === undefined) throw new APIError("UNAUTHORIZED", { message: "No passkey registration for this request" });
+    return target;
+  };
+  return passkey({
+    rpID: PASSKEY_RP_ID,
+    rpName: "Aftermath",
+    origin: config.origin,
+    authenticatorSelection: { residentKey: "required", userVerification: "required" },
+    schema: { passkey: { modelName: AUTH_TABLES.passkey } },
+    registration: {
+      requireSession: false,
+      resolveUser: ({ ctx, context }) => {
+        const target = targetOf(ctx);
+        if (target.kind === "existing") return { id: target.userId, name: target.email, displayName: target.name };
+        const account = newAccountOf(context);
+        if (account === undefined) throw new APIError("BAD_REQUEST", { message: "A name and an email are needed" });
+        return { id: randomBytes(NEW_ACCOUNT_ID_BYTES).toString("base64url"), name: account.email, displayName: account.name };
+      },
+      afterVerification: async ({ ctx, context }) => {
+        const target = targetOf(ctx);
+        if (target.kind === "existing") return { userId: target.userId };
+        const account = newAccountOf(context);
+        if (account === undefined) throw new APIError("BAD_REQUEST", { message: "A name and an email are needed" });
+        // The owner rule runs here too: `validateUserInfo` refuses it once this Mac has an owner.
+        const user = await ctx.context.internalAdapter.createUser({ ...account, emailVerified: false }, { method: "passkey" });
+        return { userId: user.id };
+      },
+    },
+  });
+};
+
 export const makeBetterAuth = (config: BetterAuthConfig) => {
   const { hooks, db } = config;
-  const plugins =
-    config.googleClient === null
+  const plugins = [
+    passkeyPlugin(config),
+    ...(config.googleClient === null
       ? []
       : [
           genericOAuth({
@@ -192,7 +276,8 @@ export const makeBetterAuth = (config: BetterAuthConfig) => {
               },
             ],
           }),
-        ];
+        ]),
+  ];
   return betterAuth({
     appName: "Aftermath",
     baseURL: config.origin,

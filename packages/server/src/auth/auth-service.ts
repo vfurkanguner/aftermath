@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import {
   AUTH_ATTEMPT_PARAM,
   AUTH_BEGIN_PATH,
+  AUTH_CEREMONY_SCRIPT_PATH,
   AUTH_DONE_PATH,
   type AuthAttemptState,
   type AuthMethod,
@@ -12,13 +13,40 @@ import {
   AuthUnavailable,
   DB_FILE,
   GOOGLE_PROVIDER_ID,
+  PASSKEY_API_PREFIX,
+  PASSKEY_EMAIL_MAX,
+  PASSKEY_NAME_MAX,
   type SignInOptions,
 } from "@aftermath/contracts";
+import ceremonyScript from "virtual:aftermath-ceremony-bundle";
 import { Context, Effect, Layer, Option, PubSub, Stream, SubscriptionRef } from "effect";
 import type { BootSecrets } from "../boot.js";
-import { AUTH_TABLES, type AuthHooks, type BetterAuthInstance, type FlowProof, CORE_CALLBACK_PATH, GOOGLE_CALLBACK_PATH, makeBetterAuth } from "./better-auth.js";
-import { makeAttemptMap } from "./attempts.js";
-import { CEREMONY_HEADERS, ceremonyPage, HTTP_FOUND, HTTP_GONE, HTTP_METHOD_NOT_ALLOWED, HTTP_NOT_FOUND, HTTP_OK, PAGE_COPY } from "./ceremony-page.js";
+import {
+  AUTH_TABLES,
+  type AuthHooks,
+  type BetterAuthInstance,
+  CORE_CALLBACK_PATH,
+  FLOW_HEADER,
+  type FlowProof,
+  GOOGLE_CALLBACK_PATH,
+  makeBetterAuth,
+  type PasskeyTarget,
+} from "./better-auth.js";
+import { type Attempt, makeAttemptMap } from "./attempts.js";
+import {
+  CEREMONY_HEADERS,
+  ceremonyPage,
+  HTTP_FOUND,
+  HTTP_GONE,
+  HTTP_METHOD_NOT_ALLOWED,
+  HTTP_NOT_FOUND,
+  HTTP_OK,
+  PAGE_COPY,
+  PASSKEY_PAGE_CSP,
+  type PasskeyMode,
+  passkeyPage,
+  SCRIPT_HEADERS,
+} from "./ceremony-page.js";
 
 /*
  * Sign-in on this Mac (remote-access spec, "Sign-in (each Mac)"). Owns Better Auth, the attempt
@@ -31,10 +59,42 @@ import { CEREMONY_HEADERS, ceremonyPage, HTTP_FOUND, HTTP_GONE, HTTP_METHOD_NOT_
  * (set by `/auth/begin`) AND the OAuth `state` of the flow that attempt began, and is bound to it;
  * a session made any other way is deleted at once. Over HTTP only that callback reaches Better Auth.
  * The browser keeps nothing: `/auth/done` clears every cookie this flow set.
+ *
+ * Passkeys (Task 3): the four passkey routes are opened in `handleApi` on purpose, each behind the
+ * same rule: the request carries the cookie of a live passkey attempt the app started (the cookie's
+ * value is a key minted at `/auth/begin`, never the attempt id), it comes from this origin when a
+ * browser says where it comes from, and the attempt's mode allows the route. A registration is for
+ * the account signed in here (`add-passkey`), or for a new account only while this Mac has no owner
+ * (passkey-first sign-up); a sign-in only while there is an owner. A verify request must carry the
+ * challenge of the options this attempt was last handed, and the hooks see that challenge as the
+ * flow. Origin checking of the WebAuthn response is Better Auth's, pinned to this server's origin.
  */
 
 /** HttpOnly cookie `/auth/begin` sets: the attempt the browser's ceremony belongs to. */
 export const ATTEMPT_COOKIE = "aftermath_auth_attempt";
+/**
+ * The paths the attempt cookie is sent to (RFC 8252: cookies ignore the port, so every other
+ * `localhost` app would get a `Path=/` cookie): the Google callback, `/auth/done` and the passkey
+ * routes. `/auth/done` expires it on all of them.
+ */
+const ATTEMPT_COOKIE_PATHS = {
+  google: [GOOGLE_CALLBACK_PATH, AUTH_DONE_PATH],
+  passkey: [PASSKEY_API_PREFIX, AUTH_DONE_PATH],
+} as const;
+const ALL_ATTEMPT_COOKIE_PATHS = [GOOGLE_CALLBACK_PATH, AUTH_DONE_PATH, PASSKEY_API_PREFIX, "/"];
+/** The passkey routes this server answers, and what each is for. */
+const PASSKEY_ROUTES: Readonly<Record<string, { method: "GET" | "POST"; kind: "register" | "authenticate"; step: "options" | "verify" }>> = {
+  [`${PASSKEY_API_PREFIX}/generate-register-options`]: { method: "GET", kind: "register", step: "options" },
+  [`${PASSKEY_API_PREFIX}/verify-registration`]: { method: "POST", kind: "register", step: "verify" },
+  [`${PASSKEY_API_PREFIX}/generate-authenticate-options`]: { method: "GET", kind: "authenticate", step: "options" },
+  [`${PASSKEY_API_PREFIX}/verify-authentication`]: { method: "POST", kind: "authenticate", step: "verify" },
+};
+/** A passkey verify body is a WebAuthn response (a few KiB); anything larger is refused unread. */
+const PASSKEY_BODY_MAX_BYTES = 64 * 1024;
+const HTTP_BAD_REQUEST = 400;
+const HTTP_PAYLOAD_TOO_LARGE = 413;
+/** The passkey page's script failed or the ceremony was cancelled (`/auth/done?error=`). */
+const PASSKEY_FAILED = "passkey_failed";
 /** Cookies `/auth/done` clears: ours and every Better Auth cookie (any prefix spelling). */
 const CLEARED_COOKIE = /^(?:__Secure-|__Host-)?better-auth\.|^aftermath_auth_attempt$/;
 const SECRET_BYTES = 32;
@@ -106,7 +166,20 @@ const parseCookies = (header: string | null): Map<string, string> => {
   return out;
 };
 
-const attemptIdOf = (cookie: string | null): string | undefined => parseCookies(cookie).get(ATTEMPT_COOKIE);
+/** The attempt cookie's value: the ceremony key `/auth/begin` minted. */
+const attemptKeyOf = (cookie: string | null): string | undefined => parseCookies(cookie).get(ATTEMPT_COOKIE);
+
+/** The WebAuthn challenge a passkey response signed (its `clientDataJSON`), if it parses. */
+const challengeOf = (body: unknown): string | undefined => {
+  const clientDataJSON = (body as { response?: { response?: { clientDataJSON?: unknown } } } | null)?.response?.response?.clientDataJSON;
+  if (typeof clientDataJSON !== "string") return undefined;
+  try {
+    const parsed = JSON.parse(Buffer.from(clientDataJSON, "base64url").toString("utf8")) as { challenge?: unknown };
+    return typeof parsed.challenge === "string" && parsed.challenge !== "" ? parsed.challenge : undefined;
+  } catch {
+    return undefined;
+  }
+};
 
 /** The OAuth `state` of the authorization URL Better Auth built. */
 const stateOfUrl = (raw: string): string | undefined => {
@@ -117,7 +190,7 @@ const stateOfUrl = (raw: string): string | undefined => {
   }
 };
 
-const expiredCookie = (name: string): string => `${name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`;
+const expiredCookie = (name: string, path = "/"): string => `${name}=; Path=${path}; Max-Age=0; HttpOnly; SameSite=Lax`;
 
 /**
  * Runs `work` atomically on `db`, inside or outside a transaction: a Better Auth hook runs while its
@@ -134,6 +207,15 @@ const inSavepoint = (db: DatabaseSync, work: () => void): void => {
     throw error;
   }
 };
+
+/** A request's headers without any flow value it brought (only `handleApi` sets one, after checking it). */
+const withoutFlow = (headers: Headers): Headers => {
+  const out = new Headers(headers);
+  out.delete(FLOW_HEADER);
+  return out;
+};
+
+const notFound = (): Response => new Response(null, { status: HTTP_NOT_FOUND });
 
 const page = (status: number, html: string, extra: [string, string][] = []): Response => {
   const headers = new Headers(CEREMONY_HEADERS);
@@ -203,6 +285,30 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         return row === undefined ? SIGNED_OUT : { signedIn: true, name: row.name, email: row.email, method: row.method };
       };
 
+      /** The account signed in on this Mac (its binding), if any. */
+      const readSignedInUser = (): { userId: string; name: string; email: string } | undefined => {
+        const row = db
+          .prepare(
+            `SELECT u.id AS userId, u.name AS name, u.email AS email
+             FROM auth_binding b
+             JOIN ${AUTH_TABLES.session} s ON s.id = b.session_id
+             JOIN ${AUTH_TABLES.user} u ON u.id = s.userId
+             ORDER BY b.bound_at DESC LIMIT 1`,
+          )
+          .get() as { userId: string; name: string; email: string } | undefined;
+        return row === undefined ? undefined : { ...row };
+      };
+
+      /**
+       * What a live passkey attempt may do now: add a passkey to the signed-in account, sign up
+       * passkey-first (no owner yet), or sign in (an owner exists). Undefined: nothing.
+       */
+      const modeOf = (attempt: Attempt): PasskeyMode | undefined => {
+        if (attempt.method !== "passkey") return undefined;
+        if (attempt.purpose === "add-passkey") return readSignedInUser() === undefined ? undefined : "add";
+        return readOwner() === undefined ? "register" : "authenticate";
+      };
+
       const stateRef = yield* SubscriptionRef.make<AuthState>(readState());
       const attemptRef = yield* SubscriptionRef.make<AuthAttemptState>({ status: "idle" });
       const signOuts = yield* PubSub.unbounded<void>();
@@ -216,8 +322,17 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
 
       // Review I1: a callback counts only with the attempt's cookie AND that attempt's own flow
       // `state`; a stolen cookie with another flow, or a flow with no live attempt, never binds.
-      const liveFor = (proof: FlowProof) => attempts.liveFor(attemptIdOf(proof.cookie), proof.state);
+      const liveFor = (proof: FlowProof) => attempts.liveFor(attemptKeyOf(proof.cookie), proof.state);
       const hooks: AuthHooks = {
+        passkeyTarget: (cookie): PasskeyTarget | undefined => {
+          const attempt = attempts.live(attemptKeyOf(cookie));
+          if (attempt === undefined) return undefined;
+          const mode = modeOf(attempt);
+          if (mode === "register") return { kind: "new" };
+          if (mode !== "add") return undefined;
+          const user = readSignedInUser();
+          return user === undefined ? undefined : { kind: "existing", ...user };
+        },
         validate: ({ action, providerId, sub, userId, proof }) => {
           if (liveFor(proof) === undefined) return ATTEMPT_DEAD;
           const owner = readOwner();
@@ -227,10 +342,11 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
           // A passkey-only owner may add their Google account; nobody else may.
           return action === "link-account" && userId === owner.userId ? undefined : NOT_OWNER;
         },
-        mayCreateSession: (proof) => liveFor(proof) !== undefined,
+        // Adding a passkey never signs anyone in: only a sign-in attempt makes a session.
+        mayCreateSession: (proof) => liveFor(proof)?.purpose === "sign-in",
         sessionCreated: (session, proof) => {
           const attempt = liveFor(proof);
-          if (attempt === undefined) {
+          if (attempt === undefined || attempt.purpose !== "sign-in") {
             db.prepare(`DELETE FROM ${AUTH_TABLES.session} WHERE id = ?`).run(session.id);
             return;
           }
@@ -272,9 +388,45 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         return built.auth;
       };
 
+      const attemptCookies = (attempt: Attempt, sameSite: "Lax" | "Strict"): [string, string][] => {
+        const ttlS = Math.max(1, Math.ceil((attempt.expiresAt - Date.now()) / MS_PER_SECOND));
+        return ATTEMPT_COOKIE_PATHS[attempt.method].map((path) => [
+          "set-cookie",
+          `${ATTEMPT_COOKIE}=${attempt.key ?? ""}; Path=${path}; Max-Age=${ttlS}; HttpOnly; SameSite=${sameSite}`,
+        ]);
+      };
+
+      /** `/auth/begin` for a passkey attempt: the ceremony page, in the mode the attempt allows now. */
+      const beginPasskey = (attempt: Attempt): Response => {
+        const mode = modeOf(attempt);
+        if (mode === undefined || authInstance() === undefined) {
+          attempts.fail(attempt.id);
+          return page(HTTP_GONE, ceremonyPage(PAGE_COPY.didntFinish, PAGE_COPY.didntFinishNote));
+        }
+        const user = mode === "add" ? readSignedInUser() : undefined;
+        const html = passkeyPage(
+          mode,
+          {
+            script: AUTH_CEREMONY_SCRIPT_PATH,
+            done: AUTH_DONE_PATH,
+            registerOptions: `${PASSKEY_API_PREFIX}/generate-register-options`,
+            verifyRegistration: `${PASSKEY_API_PREFIX}/verify-registration`,
+            authenticateOptions: `${PASSKEY_API_PREFIX}/generate-authenticate-options`,
+            verifyAuthentication: `${PASSKEY_API_PREFIX}/verify-authentication`,
+          },
+          { name: PASSKEY_NAME_MAX, email: PASSKEY_EMAIL_MAX },
+          user === undefined ? undefined : `${user.name} · ${user.email}`,
+        );
+        // Same-site fetches only (the page's own): `Strict` is enough and narrower.
+        const response = page(HTTP_OK, html, attemptCookies(attempt, "Strict"));
+        response.headers.set("content-security-policy", PASSKEY_PAGE_CSP);
+        return response;
+      };
+
       const begin = async (url: URL): Promise<Response> => {
         const attempt = attempts.begin(url.searchParams.get(AUTH_ATTEMPT_PARAM) ?? "");
         if (attempt === undefined) return page(HTTP_GONE, ceremonyPage(PAGE_COPY.didntFinish, PAGE_COPY.didntFinishNote));
+        if (attempt.method === "passkey") return beginPasskey(attempt);
         const auth = authInstance();
         if (attempt.method !== "google" || auth === undefined || (googleClient?.get() ?? null) === null) {
           attempts.fail(attempt.id);
@@ -296,21 +448,26 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         }
         // The flow this attempt began: its callback must carry exactly this state.
         attempts.setState(attempt.id, state);
-        const ttlS = Math.max(1, Math.ceil((attempt.expiresAt - Date.now()) / MS_PER_SECOND));
         const headers = new Headers(CEREMONY_HEADERS);
         headers.set("location", body.url);
         for (const cookie of started.headers.getSetCookie()) headers.append("set-cookie", cookie);
-        headers.append("set-cookie", `${ATTEMPT_COOKIE}=${attempt.id}; Path=/; Max-Age=${ttlS}; HttpOnly; SameSite=Lax`);
+        // The issuer's redirect back is a cross-site top-level navigation: `Lax` lets it carry the cookie.
+        for (const [name, value] of attemptCookies(attempt, "Lax")) headers.append(name, value);
         return new Response(null, { status: HTTP_FOUND, headers });
       };
 
       const done = (request: Request, url: URL): Response => {
         const cookies = parseCookies(request.headers.get("cookie"));
-        const clear: [string, string][] = [...cookies.keys()]
-          .filter((name) => CLEARED_COOKIE.test(name))
-          .map((name) => ["set-cookie", expiredCookie(name)]);
-        const id = cookies.get(ATTEMPT_COOKIE);
-        const attempt = id === undefined ? undefined : attempts.peek(id);
+        const clear: [string, string][] = [
+          ...[...cookies.keys()].filter((name) => CLEARED_COOKIE.test(name) && name !== ATTEMPT_COOKIE).map((name): [string, string] => ["set-cookie", expiredCookie(name)]),
+          // On every path it may have been set for, whether or not this request carried it there.
+          ...ALL_ATTEMPT_COOKIE_PATHS.map((path): [string, string] => ["set-cookie", expiredCookie(ATTEMPT_COOKIE, path)]),
+        ];
+        const key = cookies.get(ATTEMPT_COOKIE);
+        const attempt = key === undefined ? undefined : attempts.peek(key);
+        if (attempt?.status === "bound" && attempt.purpose === "add-passkey") {
+          return page(HTTP_OK, ceremonyPage(PAGE_COPY.passkeyAdded, PAGE_COPY.passkeyAddedNote), clear);
+        }
         if (attempt?.status === "bound") {
           const state = SubscriptionRef.getUnsafe(stateRef);
           const who = state.signedIn ? `${state.name ?? ""} · ${state.email ?? ""}` : undefined;
@@ -324,6 +481,74 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         return page(HTTP_GONE, ceremonyPage(PAGE_COPY.didntFinish, PAGE_COPY.didntFinishNote), clear);
       };
 
+      /**
+       * The passkey routes (opened on purpose; see the header). Every refusal is a bare 404, the
+       * same as a closed route: a caller learns nothing about attempts.
+       */
+      const passkeyApi = async (request: Request, url: URL): Promise<Response> => {
+        const route = PASSKEY_ROUTES[url.pathname];
+        if (route === undefined || request.method !== route.method || port === undefined) return notFound();
+        // A browser says where a request comes from: only this origin's own page may call these.
+        const origin = `http://localhost:${port}`;
+        const fetchSite = request.headers.get("sec-fetch-site");
+        const from = request.headers.get("origin");
+        if ((fetchSite !== null && fetchSite !== "same-origin") || (from !== null && from !== origin)) return notFound();
+        const key = attemptKeyOf(request.headers.get("cookie"));
+        const attempt = attempts.live(key);
+        const mode = attempt === undefined ? undefined : modeOf(attempt);
+        if (attempt === undefined || mode === undefined) return notFound();
+        if ((route.kind === "authenticate") !== (mode === "authenticate")) return notFound();
+        const auth = authInstance();
+        if (auth === undefined) return new Response(null, { status: HTTP_GONE });
+        const headers = withoutFlow(request.headers);
+
+        if (route.step === "options") {
+          const response = await auth.handler(new Request(url, { method: "GET", headers })).catch(() => null);
+          if (response === null) return new Response(null, { status: HTTP_GONE });
+          const text = await response.text();
+          if (!response.ok) return new Response(text, { status: response.status, headers: response.headers });
+          let challenge: unknown;
+          try {
+            challenge = (JSON.parse(text) as { challenge?: unknown }).challenge;
+          } catch {
+            challenge = undefined;
+          }
+          if (typeof challenge !== "string" || challenge === "") return new Response(null, { status: HTTP_GONE });
+          // This attempt's flow is now this challenge (a retry hands out a new one, which replaces it).
+          attempts.setState(attempt.id, challenge);
+          return new Response(text, { status: response.status, headers: response.headers });
+        }
+
+        if (Number(request.headers.get("content-length") ?? "0") > PASSKEY_BODY_MAX_BYTES) return new Response(null, { status: HTTP_PAYLOAD_TOO_LARGE });
+        const text = await request.text();
+        if (Buffer.byteLength(text) > PASSKEY_BODY_MAX_BYTES) return new Response(null, { status: HTTP_PAYLOAD_TOO_LARGE });
+        let body: unknown;
+        try {
+          body = JSON.parse(text);
+        } catch {
+          return new Response(null, { status: HTTP_BAD_REQUEST });
+        }
+        // The response must sign the challenge this attempt was last handed, nothing else.
+        const challenge = challengeOf(body);
+        if (challenge === undefined || attempts.liveFor(key, challenge) !== attempt) return notFound();
+        headers.set(FLOW_HEADER, challenge);
+        headers.set("content-type", "application/json");
+        headers.delete("content-length");
+        // Only what the ceremony needs goes on: a registration makes a session only for a new account.
+        const response = (body as { response?: unknown }).response;
+        const forwarded = route.kind === "register" ? { response, createSession: mode === "register" } : { response };
+        const answer = await auth.handler(new Request(url, { method: "POST", headers, body: JSON.stringify(forwarded) })).catch(() => null);
+        if (answer === null) return new Response(null, { status: HTTP_GONE });
+        if (!answer.ok) return new Response(await answer.text(), { status: answer.status, headers: answer.headers });
+        // A new session binds in the session hook; an added passkey ends its attempt here.
+        if (mode === "add") attempts.bind(attempt.id);
+        // The answer names the session (its token too): the page gets `{ ok: true }` and the cookies,
+        // which `/auth/done` takes back.
+        const out = new Headers({ "content-type": "application/json", "cache-control": "no-store" });
+        for (const cookie of answer.headers.getSetCookie()) out.append("set-cookie", cookie);
+        return new Response(JSON.stringify({ ok: true }), { status: HTTP_OK, headers: out });
+      };
+
       return {
         state: SubscriptionRef.changes(stateRef),
         attempt: SubscriptionRef.changes(attemptRef),
@@ -332,8 +557,12 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         onSignOut: Stream.fromPubSub(signOuts),
         start: (method, purpose) =>
           Effect.suspend(() => {
-            if (method !== "google") return Effect.fail(new AuthUnavailable({ reason: "method-unavailable" }));
-            if ((googleClient?.get() ?? null) === null) return Effect.fail(new AuthUnavailable({ reason: "google-not-set-up" }));
+            if (method === "google" && purpose !== "sign-in") return Effect.fail(new AuthUnavailable({ reason: "method-unavailable" }));
+            if (method === "google" && (googleClient?.get() ?? null) === null) return Effect.fail(new AuthUnavailable({ reason: "google-not-set-up" }));
+            // A passkey is added only to the account signed in here (`/auth/begin` checks again).
+            if (method === "passkey" && purpose === "add-passkey" && readSignedInUser() === undefined) {
+              return Effect.fail(new AuthUnavailable({ reason: "not-signed-in" }));
+            }
             if (port === undefined) return Effect.fail(new AuthUnavailable({ reason: "method-unavailable" }));
             if (localhostTaken) return Effect.fail(new AuthUnavailable({ reason: "localhost-taken" }));
             const attempt = attempts.open(method, purpose);
@@ -358,11 +587,12 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         // route here only on purpose, behind its own guard.
         handleApi: async (request) => {
           const url = new URL(request.url);
+          if (PASSKEY_ROUTES[url.pathname] !== undefined) return passkeyApi(request, url);
           if (request.method !== "GET" || url.pathname !== GOOGLE_CALLBACK_PATH) return new Response(null, { status: HTTP_NOT_FOUND });
           const auth = authInstance();
           if (auth === undefined) return new Response(null, { status: HTTP_GONE });
           url.pathname = CORE_CALLBACK_PATH;
-          const response = await auth.handler(new Request(url, request)).catch(() => null);
+          const response = await auth.handler(new Request(url, { method: "GET", headers: withoutFlow(request.headers) })).catch(() => null);
           // Success and the errors Better Auth knows to send back land on `/auth/done`; anything
           // else (its own error page, a 5xx, a thrown SQLITE_BUSY) is sent there too, where the
           // attempt ends as "Sign-in didn't finish" and every cookie is cleared.
@@ -379,6 +609,7 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
           if (request.method !== "GET") return new Response(null, { status: HTTP_METHOD_NOT_ALLOWED });
           if (url.pathname === AUTH_BEGIN_PATH) return begin(url);
           if (url.pathname === AUTH_DONE_PATH) return done(request, url);
+          if (url.pathname === AUTH_CEREMONY_SCRIPT_PATH) return new Response(ceremonyScript, { status: HTTP_OK, headers: SCRIPT_HEADERS });
           return new Response(null, { status: HTTP_NOT_FOUND });
         },
       } satisfies AuthServiceShape;
