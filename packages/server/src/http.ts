@@ -91,6 +91,8 @@ export interface StartServerOptions {
   readonly testOidcDiscovery?: string | undefined;
   /** E2E only: a shorter sign-in attempt life. */
   readonly testAuthAttemptTtlMs?: number | undefined;
+  /** E2E only: while this file exists, storing a passkey fails. */
+  readonly testFailPasskeyInsertFile?: string | undefined;
   /** The data key's sealer and the in-memory Google client (absent: nothing sealed, no Google). */
   readonly secrets?: BootSecrets | undefined;
   /** Fixed port to bind; a random free one when absent. */
@@ -275,6 +277,7 @@ export const startServer = (
         secrets: opts.secrets,
         discoveryUrl: opts.testOidcDiscovery ?? GOOGLE_DISCOVERY_URL,
         attemptTtlMs: opts.testAuthAttemptTtlMs,
+        failPasskeyInsertFile: opts.testFailPasskeyInsertFile,
       }),
       scope,
     ).pipe(Effect.onError(() => close));

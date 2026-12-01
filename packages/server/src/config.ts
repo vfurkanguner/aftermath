@@ -134,6 +134,8 @@ export interface ServerConfig {
   readonly testOidcDiscovery: string | undefined;
   /** E2E only (`AFTERMATH_TEST_AUTH_ATTEMPT_TTL_MS`, 1..`AUTH_ATTEMPT_TTL_MS`): a shorter sign-in attempt life. */
   readonly testAuthAttemptTtlMs: number | undefined;
+  /** E2E only (`AFTERMATH_TEST_FAIL_PASSKEY_INSERT_FILE`): while this file exists, storing a passkey fails. */
+  readonly testFailPasskeyInsertFile: string | undefined;
 }
 
 /** Per-launch values handed over by the entry point, never left in `process.env`. */
@@ -178,6 +180,7 @@ export const readConfig = (
       testNoAdbFile: undefined,
       testOidcDiscovery: undefined,
       testAuthAttemptTtlMs: undefined,
+      testFailPasskeyInsertFile: undefined,
     };
   }
   return {
@@ -200,6 +203,7 @@ export const readConfig = (
     testNoAdbFile: testAbsolutePath(env.AFTERMATH_TEST_NO_ADB_FILE),
     testOidcDiscovery: testDiscoveryUrl(env.AFTERMATH_TEST_OIDC_DISCOVERY),
     testAuthAttemptTtlMs: testAttemptTtl(env.AFTERMATH_TEST_AUTH_ATTEMPT_TTL_MS),
+    testFailPasskeyInsertFile: testAbsolutePath(env.AFTERMATH_TEST_FAIL_PASSKEY_INSERT_FILE),
   };
 };
 
