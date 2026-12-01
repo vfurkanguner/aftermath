@@ -830,7 +830,8 @@ test("signin-state-bound-to-attempt", async () => {
   const flow1 = await browser!.follow(first);
   await expect(flow1.getByTestId("fake-google-waiting")).toBeVisible({ timeout: UI_MS });
   expect(browser!.states().length).toBe(1);
-  // Attempt 2 begins (attempt 1 dies) and its tab is closed: it is live, with its own state.
+  // Attempt 1 is cancelled; attempt 2 begins and its tab is closed: it is live, with its own state.
+  await section.getByTestId("sign-in-cancel").click();
   const second = await startGoogle(a, section, 2);
   const flow2 = await browser!.follow(second);
   await expect(flow2.getByTestId("fake-google-waiting")).toBeVisible({ timeout: UI_MS });
@@ -870,7 +871,7 @@ test("signin-callback-replay-refused", async () => {
   const page = await browser!.follow(second);
   await expect(page.getByTestId("fake-google-waiting")).toBeVisible({ timeout: UI_MS });
   await page.goto(recorded[0]!);
-  await expect(page.getByTestId("auth-result")).toHaveText(PAGE_DIDNT_FINISH, { timeout: UI_MS });
+  await expect(page.getByTestId("auth-result"), `browser trail:\n${browser!.trail().join("\n")}`).toHaveText(PAGE_DIDNT_FINISH, { timeout: UI_MS });
   await screenshot(page, t, "replay-browser");
   await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false");
   const rows = authRows(a);
