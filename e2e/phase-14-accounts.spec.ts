@@ -581,3 +581,23 @@ test("audit-retention", async () => {
   expect(list.value.map((x) => x.kind)).toContain("activity");
   evidence("audit-retention", { max: AUDIT_ROWS_MAX, port: host.port });
 });
+
+test("forget-ends-host-device", async () => {
+  test.setTimeout(RIG_MS);
+  const r = await rig();
+  const c1 = await live(r, r.cDevice);
+  const panel = await openSettings(r.c.page);
+  const row = panel.getByTestId("settings-paired-hosts").locator(`[data-testid="paired-host-row"][data-host-id="${r.host.hostId}"]`);
+  const t0 = Date.now();
+  await row.getByTestId("paired-host-forget").click();
+  const x = await c1.closedAt;
+  expect(x.code).toBe(CLOSE.unpaired);
+  expect(x.at - t0).toBeLessThanOrEqual(REVOKE_REACH_MS);
+  await expect(row).toHaveCount(0, { timeout: UI_MS });
+  expect(pairedHostRows(r.c)).toHaveLength(0);
+  expect(query(r.a, `SELECT revoked_at AS at FROM paired_devices WHERE id = ?`, r.cDevice.deviceId)[0]!.at).not.toBeNull();
+  expect((await signedGet(r, r.cDevice)).status).toBe(401);
+  // B unaffected.
+  expect(await (await live(r, r.bDevice)).session.call("GetAppInfo", {})).toMatchObject({ ok: true });
+  evidence("forget-ends-host-device", { reachMs: x.at - t0 });
+});
