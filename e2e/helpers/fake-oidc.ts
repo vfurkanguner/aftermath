@@ -22,7 +22,7 @@ export type FakeAccount = { sub: string; name: string; email: string; email_veri
 
 export const FAKE_ACCOUNTS: Record<FakeAccountName, FakeAccount> = {
   owner: { sub: "e2e-sub-owner-0001", name: "Deniz Owner", email: "owner@e2e.aftermath.test", email_verified: true },
-  ayse: { sub: "e2e-sub-ayse-0002", name: "Ayşe Yılmaz", email: "ayse@e2e.aftermath.test", email_verified: true },
+  ayse: { sub: "e2e-sub-ayse-0002", name: "Ayşe", email: "ayse@e2e.aftermath.test", email_verified: true },
   stranger: { sub: "e2e-sub-stranger-0003", name: "Sam Stranger", email: "stranger@e2e.aftermath.test", email_verified: true },
 };
 

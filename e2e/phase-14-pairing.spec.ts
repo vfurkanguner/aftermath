@@ -20,20 +20,39 @@
 //   rows prove nothing about pairing if they differ);
 // - an ID token lands in a data dir, a log or the output.
 //
+//
+// Task 6: another person, and the refusals. How this can fail (written before the code):
+// - another person's prompt does not say `Ayşe · verified by Google · Ayşe's MacBook Air · Another
+//   person`, ticks a project by itself, or an approval grants more (or other) projects than ticked;
+// - a passkey-only account shows as verified, or as the owner; the "Same person as …" / "New account"
+//   choice is missing when no verified `sub` matched, or offered when one did (a verified match must
+//   land on its own account); "Same person as" puts the device on another account than chosen;
+// - a Google ID token sniffed off the LAN (another pairing's) is accepted in a new pairing: the
+//   nonce binds it to that pairing's device key and host nonce, so it must fail;
+// - a Deny or a timeout leaves anything behind (a pin on the client, a device or account on the
+//   host), or the denied device's signed requests are answered;
+// - "Codes don't match" cancels only one side, or leaves no `deny` audit row;
+// - a second requester while one is pending is not told `busy` (or evicts the first);
+// - three refusals do not close the window; `/pair` or `/rpc` answers an unsigned request outside it;
+// - the client stores a pin without its user's "Codes match" (a rogue host advertising under the
+//   real Mac's name answers `paired` at once), or the host approves before the client confirmed.
+//
 // Each instance runs on its own scratch HOME, data dir and Keychain stand-in, window hidden, signed
 // in through the fake issuer and a headless capture browser; hosts bind loopback and advertise a
 // per-test `_aftermath-e2e-<id>._tcp` type.
-import { createDecipheriv, createPrivateKey, generateKeyPairSync, randomBytes, type KeyObject } from "node:crypto";
+import { createDecipheriv, createHash, createPrivateKey, generateKeyPairSync, randomBytes, type KeyObject } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import WebSocket, { WebSocketServer } from "ws";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
-import { streamValues } from "./helpers/board";
+import { makeBoardRepo, streamValues } from "./helpers/board";
 import { macNames, stopAll as stopDnsSd } from "./helpers/dns-sd";
-import { FAKE_ACCOUNTS, FAKE_CLIENT, FAKE_CLIENT_2, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
+import { FAKE_ACCOUNTS, FAKE_CLIENT, FAKE_CLIENT_2, type FakeAccountName, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
+import { tapPairMessages } from "./helpers/lan-tap";
 import { rawRpc } from "./helpers/observe";
 import {
   DATA_KEY_FILE,
@@ -48,7 +67,7 @@ import {
   STAND_IN_KEY_FILE,
   UI_MS,
 } from "./helpers/phase14";
-import { openSettings } from "./helpers/phase9";
+import { addProjectRpc, openSettings } from "./helpers/phase9";
 import { remoteSession } from "./helpers/remote-rpc";
 import { lanRequest, lanUpgrade, makeDevice, type RawAnswer, seedPairedDevice, signedHeaders } from "./helpers/remote-signer";
 import { target } from "./helpers/target";
@@ -73,14 +92,38 @@ const NAMES_SETTLE_MS = 5_000;
 
 /** Copy (spec, exact). */
 const COPY_PAIR_A_DEVICE = "Pair a device";
-const COPY_YOU_VERIFIED = "You (another Mac) · verified by Google";
 const COPY_SIGN_IN_GOOGLE = "Sign in with Google";
 const PAGE_SIGNED_IN = "You're signed in to Aftermath";
 /** Plan-chosen: the ceremony page after the pairing's Google round. */
 const PAGE_PAIR_VERIFIED = "Google confirmed your account";
 const AUTH_URLS_GLOBAL = "__aftermathAuthUrls";
 const COPY_DEVICE_CONNECTING = "A device is trying to pair…";
-const COPY_PERSON_NOT_VERIFIED = "Another person · not verified";
+const COPY_YOU = "You (another Mac)";
+const COPY_ANOTHER_PERSON = "Another person";
+const COPY_VERIFIED = "verified by Google";
+const COPY_NOT_VERIFIED = "not verified";
+const COPY_NEW_ACCOUNT = "New account";
+const COPY_SAME_AS = (name: string): string => `Same person as ${name}`;
+const COPY_CODES_MATCH = "Codes match";
+const COPY_CODES_DONT_MATCH = "Codes don't match";
+const COPY_SIGN_IN_PASSKEY = "Sign in with a passkey";
+/** The prompt's first line: `{name} · {verification} · {device} · {class}` (spec proof 6). */
+const whoLine = (name: string, verification: string, device: string, kind: string): string => `${name} · ${verification} · ${device} · ${kind}`;
+
+/** Task 6's rig: C's device name (`AFTERMATH_TEST_DEVICE_NAME`), and the passkey-only account. */
+const AYSE_DEVICE = "Ayşe's MacBook Air";
+const DENIZ_DEVICE = "Deniz's MacBook Pro";
+const DENIZ = { name: "Deniz Kaya", email: "deniz@e2e.aftermath.test" } as const;
+/** The wire (spec, exact): what a raw peer speaks on `/pair`. */
+const PAIR_CONTEXT = "aftermath-pair-v1";
+const PAIR_NONCE_BYTES = 32;
+const CODE_MODULUS = 1_000_000n;
+const CODE_DIGITS = 6;
+const RAW_APP_VERSION = "0.0.0-e2e";
+/** `deny`: the audit event of every refusal (spec: "Every pair, deny, … is appended"). */
+const AUDIT_DENY = "deny";
+/** Deny-and-timeout: long enough for a Google round, short enough to wait out. */
+const DENY_TIMEOUT_WINDOW_MS = 20_000;
 
 test.describe.configure({ mode: "serial" });
 test.skip(target() === "packaged", "the packaged app ignores test switches: it would bind 0.0.0.0 and advertise the real service type");
@@ -162,7 +205,10 @@ const capturedUrls = (inst: Instance): Promise<string[]> =>
   inst.app.evaluate((_electron, key) => [...(((globalThis as Record<string, unknown>)[key] as string[] | undefined) ?? [])], AUTH_URLS_GLOBAL);
 
 /** Settings → Sign-in, a fake client saved (the first by default), then a full Google sign-in as the owner. */
-const signInOwner = async (inst: Instance, client: { clientId: string; clientSecret: string } = FAKE_CLIENT): Promise<void> => {
+const signInOwner = (inst: Instance, client: { clientId: string; clientSecret: string } = FAKE_CLIENT): Promise<void> => signInGoogle(inst, "owner", client);
+
+/** Settings → Sign-in, a fake client saved, then a full Google sign-in as `who`. */
+const signInGoogle = async (inst: Instance, who: FakeAccountName, client: { clientId: string; clientSecret: string } = FAKE_CLIENT): Promise<void> => {
   const panel = await openSettings(inst.page);
   const section = panel.getByTestId("settings-sign-in");
   await section.getByTestId("google-client-id").fill(client.clientId);
@@ -172,12 +218,32 @@ const signInOwner = async (inst: Instance, client: { clientId: string; clientSec
   const before = (await capturedUrls(inst)).length;
   await section.getByTestId("sign-in-google").click();
   await expect.poll(() => capturedUrls(inst).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(before);
-  issuer!.setNextLogin("owner");
+  issuer!.setNextLogin(who);
   const page = await browser!.follow((await capturedUrls(inst)).at(-1)!);
   await expect(page.getByTestId("auth-result")).toHaveText(PAGE_SIGNED_IN, { timeout: UI_MS });
   await page.close();
-  const owner = FAKE_ACCOUNTS.owner;
-  await expect(section.getByTestId("sign-in-account")).toHaveText(`${owner.name} · ${owner.email}`, { timeout: UI_MS });
+  const account = FAKE_ACCOUNTS[who];
+  await expect(section.getByTestId("sign-in-account")).toHaveText(`${account.name} · ${account.email}`, { timeout: UI_MS });
+};
+
+/** `deniz` signs up passkey-first on `inst` (no Google client saved there): a passkey-only account. */
+const signUpDeniz = async (inst: Instance): Promise<void> => {
+  const panel = await openSettings(inst.page);
+  const section = panel.getByTestId("settings-sign-in");
+  await expect(section.getByTestId("sign-in-passkey")).toHaveText(COPY_SIGN_IN_PASSKEY, { timeout: UI_MS });
+  const before = (await capturedUrls(inst)).length;
+  await section.getByTestId("sign-in-passkey").click();
+  await expect.poll(() => capturedUrls(inst).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(before);
+  const page = await browser!.follow((await capturedUrls(inst)).at(-1)!);
+  await browser!.addVirtualAuthenticator();
+  await expect(page.getByTestId("passkey-ceremony")).toHaveAttribute("data-mode", "register", { timeout: UI_MS });
+  await expect(page.getByTestId("passkey-go")).toBeEnabled({ timeout: UI_MS });
+  await page.getByTestId("passkey-name").fill(DENIZ.name);
+  await page.getByTestId("passkey-email").fill(DENIZ.email);
+  await page.getByTestId("passkey-go").click();
+  await expect(page.getByTestId("auth-result")).toHaveText(PAGE_SIGNED_IN, { timeout: UI_MS });
+  await page.close();
+  await expect(section.getByTestId("sign-in-account")).toHaveText(`${DENIZ.name} · ${DENIZ.email}`, { timeout: UI_MS });
 };
 
 const remoteHost = async (page: Page, until: (h: RemoteHost) => boolean = () => true, ms = UI_MS): Promise<RemoteHost> => {
@@ -229,6 +295,96 @@ const connectDialog = async (inst: Instance): Promise<Locator> => {
 };
 
 /**
+ * The client's side up to the code: the Connect dialog, A picked (`pick`: the discovered row or the
+ * typed address), the Google round when `login` names an account (none for a passkey-only client),
+ * then the code. Returns the screen and the code it shows.
+ */
+const reachCode = async (
+  t: string,
+  client: Instance,
+  host: RemoteHost & { hostId: string; port: number },
+  pick: "discovered" | "address",
+  login: FakeAccountName | null,
+): Promise<{ screen: Locator; code: string }> => {
+  const dialog = await connectDialog(client);
+  const urlsBefore = (await capturedUrls(client)).length;
+  if (pick === "discovered") {
+    const row = dialog.locator(`[data-testid="discovered-host"][data-host-id="${host.hostId}"]`);
+    await expect(row).toBeVisible({ timeout: DISCOVERY_MS + UI_MS });
+    await screenshot(client.page, t, `${client.name.toLowerCase()}-discovered`);
+    await row.click();
+  } else {
+    await dialog.getByTestId("connect-address").fill(`127.0.0.1:${host.port}`);
+    await screenshot(client.page, t, `${client.name.toLowerCase()}-address-typed`);
+    await dialog.getByTestId("connect-address-go").click();
+  }
+  const screen = client.page.getByTestId("pairing-screen");
+  if (login !== null) {
+    // The client's fresh, nonce-bound ID token: a browser round through the capture browser.
+    await expect.poll(() => capturedUrls(client).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(urlsBefore);
+    await expect(screen).toHaveAttribute("data-phase", "browser", { timeout: UI_MS });
+    await screenshot(client.page, t, `${client.name.toLowerCase()}-signing-in`);
+    issuer!.setNextLogin(login);
+    const round = await browser!.follow((await capturedUrls(client)).at(-1)!);
+    await expect(round.getByTestId("auth-result")).toHaveText(PAGE_PAIR_VERIFIED, { timeout: UI_MS });
+    await round.close();
+  }
+  await expect(screen).toHaveAttribute("data-phase", "code", { timeout: UI_MS });
+  await expect(screen.getByTestId("pairing-confirm-on")).toHaveText(`Confirm on ${host.hostName}`);
+  await expect(screen.getByTestId("pairing-mismatch")).toHaveText(COPY_CODES_DONT_MATCH);
+  await expect(screen.getByTestId("pairing-match")).toHaveText(COPY_CODES_MATCH);
+  const code = (await screen.getByTestId("pairing-code").textContent())?.replace(/\s/g, "") ?? "";
+  expect(code).toMatch(CODE);
+  await screenshot(client.page, t, `${client.name.toLowerCase()}-code`);
+  return { screen, code };
+};
+
+type PromptView = { who: string; email: string | null; device: string; code: string; projects: { id: string; checked: boolean; disabled: boolean }[] };
+
+/** A's prompt as the owner sees it. */
+const readPrompt = async (a: Instance): Promise<{ prompt: Locator; view: PromptView }> => {
+  const prompt = a.page.getByTestId("pairing-prompt");
+  await expect(prompt).toBeVisible({ timeout: UI_MS });
+  const email = prompt.getByTestId("pairing-prompt-email");
+  const rows = prompt.getByTestId("pairing-prompt-project");
+  const projects: PromptView["projects"] = [];
+  for (let i = 0; i < (await rows.count()); i++) {
+    const row = rows.nth(i);
+    projects.push({ id: (await row.getAttribute("data-project-id")) ?? "", checked: await row.isChecked(), disabled: await row.isDisabled() });
+  }
+  return {
+    prompt,
+    view: {
+      who: (await prompt.getByTestId("pairing-prompt-who").textContent()) ?? "",
+      email: (await email.count()) === 0 ? null : ((await email.textContent()) ?? ""),
+      device: (await prompt.getByTestId("pairing-prompt-device").textContent()) ?? "",
+      code: (await prompt.getByTestId("pairing-prompt-code").textContent())?.replace(/\s/g, "") ?? "",
+      projects,
+    },
+  };
+};
+
+/**
+ * Both sides confirm: the client's "Codes match" (A's Approve is disabled until it arrives), then
+ * A's Approve; the client ends paired and the window closes.
+ */
+const confirmAndApprove = async (t: string, a: Instance, client: Instance, screen: Locator, prompt: Locator): Promise<Pairing> => {
+  const approve = prompt.getByTestId("pairing-prompt-approve");
+  await expect(approve).toBeDisabled();
+  await expect(prompt.getByTestId("pairing-prompt-waiting")).toBeVisible();
+  await screen.getByTestId("pairing-match").click();
+  await expect(screen).toHaveAttribute("data-phase", "confirmed", { timeout: UI_MS });
+  await expect(approve).toBeEnabled({ timeout: UI_MS });
+  await expect(prompt.getByTestId("pairing-prompt-waiting")).toHaveCount(0);
+  await screenshot(a.page, t, "a-prompt-confirmed");
+  await approve.click();
+  await expect(screen).toHaveAttribute("data-phase", "paired", { timeout: UI_MS });
+  await expect(prompt).toBeHidden({ timeout: UI_MS });
+  await screenshot(client.page, t, `${client.name.toLowerCase()}-paired`);
+  return (await remoteHost(a.page, (h) => h.pairing === null)).pairing;
+};
+
+/**
  * The whole owner pairing, from A's open window to Approve. `pick` chooses A in B's Connect dialog
  * (the discovered row or the typed address). Returns both codes and what each side showed.
  */
@@ -239,62 +395,22 @@ const pairOwnerMac = async (
   host: RemoteHost & { hostId: string; port: number },
   pick: "discovered" | "address",
   opts: { expectRevoked?: boolean } = {},
-): Promise<{ codeA: string; codeB: string; who: string; account: string; device: string; projects: number; windowAfter: Pairing }> => {
+): Promise<{ codeA: string; codeB: string; who: string; email: string | null; device: string; projects: number; windowAfter: Pairing }> => {
   await openWindow(a);
   await screenshot(a.page, t, "a-window-open");
-  const dialog = await connectDialog(b);
-  const urlsBefore = (await capturedUrls(b)).length;
-  if (pick === "discovered") {
-    const row = dialog.locator(`[data-testid="discovered-host"][data-host-id="${host.hostId}"]`);
-    await expect(row).toBeVisible({ timeout: DISCOVERY_MS + UI_MS });
-    await screenshot(b.page, t, "b-discovered");
-    await row.click();
-  } else {
-    await dialog.getByTestId("connect-address").fill(`127.0.0.1:${host.port}`);
-    await screenshot(b.page, t, "b-address-typed");
-    await dialog.getByTestId("connect-address-go").click();
-  }
-  // B's fresh, nonce-bound ID token: a browser round through the capture browser.
-  await expect.poll(() => capturedUrls(b).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(urlsBefore);
-  const screen = b.page.getByTestId("pairing-screen");
-  await expect(screen).toHaveAttribute("data-phase", "browser", { timeout: UI_MS });
-  await screenshot(b.page, t, "b-signing-in");
-  issuer!.setNextLogin("owner");
-  const round = await browser!.follow((await capturedUrls(b)).at(-1)!);
-  await expect(round.getByTestId("auth-result")).toHaveText(PAGE_PAIR_VERIFIED, { timeout: UI_MS });
-  await round.close();
-
-  // Both screens show the same 6 digits.
-  await expect(screen).toHaveAttribute("data-phase", "code", { timeout: UI_MS });
-  await expect(screen.getByTestId("pairing-confirm-on")).toHaveText(`Confirm on ${host.hostName}`);
-  const codeB = (await screen.getByTestId("pairing-code").textContent())?.replace(/\s/g, "") ?? "";
-  expect(codeB).toMatch(CODE);
-  await expect(screen.getByTestId("pairing-mismatch")).toHaveText("Codes don't match");
-  await screenshot(b.page, t, "b-code");
-
-  const prompt = a.page.getByTestId("pairing-prompt");
-  await expect(prompt).toBeVisible({ timeout: UI_MS });
-  const codeA = (await prompt.getByTestId("pairing-prompt-code").textContent())?.replace(/\s/g, "") ?? "";
-  expect(codeA).toBe(codeB);
-  const who = (await prompt.getByTestId("pairing-prompt-who").textContent()) ?? "";
-  const account = (await prompt.getByTestId("pairing-prompt-account").textContent()) ?? "";
-  const device = (await prompt.getByTestId("pairing-prompt-device").textContent()) ?? "";
-  const projects = await prompt.getByTestId("pairing-prompt-project").count();
-  expect(who).toBe(COPY_YOU_VERIFIED);
-  expect(account).toBe(`${FAKE_ACCOUNTS.owner.name} · ${FAKE_ACCOUNTS.owner.email}`);
-  expect(device).toBe(macNames().computerName);
-  expect(projects).toBe(0);
+  const { screen, code: codeB } = await reachCode(t, b, host, pick, "owner");
+  const { prompt, view } = await readPrompt(a);
+  expect(view.code).toBe(codeB);
+  expect(view.who).toBe(whoLine(FAKE_ACCOUNTS.owner.name, COPY_VERIFIED, macNames().computerName, COPY_YOU));
+  expect(view.email).toBe(FAKE_ACCOUNTS.owner.email);
+  expect(view.device).toBe(macNames().computerName);
+  expect(view.projects).toHaveLength(0);
   await expect(prompt.getByTestId("pairing-prompt-projects")).toHaveCount(0);
+  await expect(prompt.getByTestId("pairing-prompt-account-choice")).toHaveCount(0);
   await expect(prompt.getByTestId("pairing-prompt-revoked")).toHaveCount(opts.expectRevoked === true ? 1 : 0);
   await screenshot(a.page, t, "a-prompt");
-
-  await prompt.getByTestId("pairing-prompt-approve").click();
-  await expect(screen).toHaveAttribute("data-phase", "paired", { timeout: UI_MS });
-  await expect(prompt).toBeHidden({ timeout: UI_MS });
-  await screenshot(b.page, t, "b-paired");
-  // The window closed after one approval.
-  const after = await remoteHost(a.page, (h) => h.pairing === null);
-  return { codeA, codeB, who, account, device, projects, windowAfter: after.pairing };
+  const windowAfter = await confirmAndApprove(t, a, b, screen, prompt);
+  return { codeA: view.code, codeB, who: view.who, email: view.email, device: view.device, projects: view.projects.length, windowAfter };
 };
 
 type Row = Record<string, unknown>;
@@ -448,7 +564,7 @@ test("pairing-owner-mac", async () => {
   const hits = { A: scanForSecrets(a, idTokens), B: scanForSecrets(b, idTokens) };
   evidence(t, {
     codes: { A: result.codeA, B: result.codeB, equal: result.codeA === result.codeB },
-    prompt: { who: result.who, account: result.account, device: result.device, projects: result.projects },
+    prompt: { who: result.who, email: result.email, device: result.device, projects: result.projects },
     windowAfterApprove: result.windowAfter,
     devices: devices.map((d) => ({ ...d, devicePub: "<pub>" })),
     hosts: hosts.map((h) => ({ ...h, hostPub: "<pub>" })),
@@ -586,7 +702,7 @@ test("pairing-other-client-not-owner", async () => {
   expect(claims.aud).toBe(FAKE_CLIENT_2.clientId);
   const prompt = a.page.getByTestId("pairing-prompt");
   await expect(prompt).toBeVisible({ timeout: UI_MS });
-  await expect(prompt.getByTestId("pairing-prompt-who")).toHaveText(COPY_PERSON_NOT_VERIFIED);
+  await expect(prompt.getByTestId("pairing-prompt-who")).toHaveText(whoLine(FAKE_ACCOUNTS.owner.name, COPY_NOT_VERIFIED, macNames().computerName, COPY_ANOTHER_PERSON));
   await expect(prompt.getByTestId("pairing-prompt-projects")).toBeVisible();
   const pending = (await remoteHost(a.page, (h) => (h.pairing?.pending ?? null) !== null)).pairing!.pending as { kind: string; verification: string };
   await screenshot(a.page, t, "a-prompt-not-verified");
@@ -701,6 +817,586 @@ test("pairing-identity-changed-refused", async () => {
     expect(browserRounds).toBe(0);
     expect(pinAfter).toEqual(pinBefore);
     expect(pinAfter).toHaveLength(1);
+  } finally {
+    await new Promise<void>((resolve) => rogue.close(() => resolve()));
+  }
+});
+
+// ---------------------------------------------------------------- Task 6: another person and the refusals
+
+/** Scratch dirs (tap files, extra repos), removed after each test. */
+const scratch: string[] = [];
+test.afterEach(() => {
+  for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+const scratchDir = (): string => {
+  const dir = mkdtempSync(join(tmpdir(), "aftermath-e2e-pair-"));
+  scratch.push(dir);
+  return dir;
+};
+
+type PendingRequest = {
+  requestId: string;
+  kind: string;
+  verification: string;
+  matchedAccountId: string | null;
+  account: { name: string; email: string | null };
+  deviceName: string;
+  code: string;
+  clientConfirmed: boolean;
+};
+const pendingIn = (h: RemoteHost): PendingRequest | null => (h.pairing?.pending ?? null) as PendingRequest | null;
+const pendingOf = async (a: Instance, until: (p: PendingRequest) => boolean = () => true): Promise<PendingRequest> =>
+  pendingIn(
+    await remoteHost(a.page, (h) => {
+      const p = pendingIn(h);
+      return p !== null && until(p);
+    }),
+  )!;
+
+/** A's fixture project (alpha) and a second one (beta). */
+const twoProjects = async (a: Instance): Promise<{ alpha: string; beta: string }> => {
+  const workspace = (await streamValues(a.page, "WatchWorkspace", {}, { until: (v) => v.length > 0, ms: UI_MS }))[0] as { projects: { project: { id: string } }[] };
+  const alpha = workspace.projects[0]!.project.id;
+  const repo = makeBoardRepo();
+  scratch.push(join(repo, ".."));
+  const beta = await addProjectRpc(a.page, repo);
+  return { alpha, beta };
+};
+
+/** A person account the host already has (paired from another Mac earlier), with its grants. */
+const seedAccount = (a: Instance, o: { name: string; email: string; googleSub?: string; grants?: string[] }): string => {
+  const db = new DatabaseSync(join(a.dataDir, DB_FILE));
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    const id = `acct-${randomBytes(8).toString("hex")}`;
+    const now = new Date().toISOString();
+    db.prepare(`INSERT INTO remote_accounts (id, kind, name, email, google_sub, verified, created_at) VALUES (?, 'person', ?, ?, ?, ?, ?)`).run(
+      id,
+      o.name,
+      o.email,
+      o.googleSub ?? null,
+      o.googleSub === undefined ? 0 : 1,
+      now,
+    );
+    for (const projectId of o.grants ?? []) db.prepare(`INSERT INTO remote_grants (account_id, project_id, granted_at) VALUES (?, ?, ?)`).run(id, projectId, now);
+    return id;
+  } finally {
+    db.close();
+  }
+};
+
+const grantsOf = (a: Instance, accountId: string): string[] =>
+  query(join(a.dataDir, DB_FILE), `SELECT project_id AS p FROM remote_grants WHERE account_id = ? ORDER BY project_id`, accountId).map((r) => String(r.p));
+const auditOf = (a: Instance): { event: string; reason: unknown }[] =>
+  query(join(a.dataDir, DB_FILE), `SELECT event, detail FROM remote_audit ORDER BY id`).map((r) => ({
+    event: String(r.event),
+    reason: (JSON.parse(String(r.detail ?? "{}")) as { reason?: unknown }).reason ?? null,
+  }));
+const pinsOf = (inst: Instance): Row[] => query(join(inst.dataDir, DB_FILE), `SELECT host_id AS hostId, paired_as AS pairedAs FROM paired_hosts`);
+
+const sha256 = (text: string): Buffer => createHash("sha256").update(text, "utf8").digest();
+/** The code, computed by the test from the wire values (contracts `sas`, restated). */
+const codeOf = (hostPub: string, devicePub: string, hostNonce: string, clientNonce: string): string =>
+  (BigInt(`0x${sha256([PAIR_CONTEXT, hostPub, devicePub, hostNonce, clientNonce].join("\n")).toString("hex")}`) % CODE_MODULUS)
+    .toString()
+    .padStart(CODE_DIGITS, "0");
+
+type RawMessage = Record<string, unknown>;
+type RawPeer = {
+  send(message: unknown): void;
+  /** The next message, or undefined once closed (or after `ms`). */
+  next(ms?: number): Promise<RawMessage | undefined>;
+  close(): void;
+  devicePub: string;
+  deviceKey: KeyObject;
+};
+
+/** A requester speaking `/pair` itself (no app): what an unpaired peer on the LAN can do. */
+const rawPeer = async (port: number): Promise<RawPeer> => {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}${PAIR_PATH}`);
+  const inbox: RawMessage[] = [];
+  const waiters: ((m: RawMessage | undefined) => void)[] = [];
+  let closed = false;
+  ws.on("message", (data) => {
+    const m = JSON.parse(data.toString()) as RawMessage;
+    const waiter = waiters.shift();
+    if (waiter !== undefined) waiter(m);
+    else inbox.push(m);
+  });
+  ws.on("close", () => {
+    closed = true;
+    for (const waiter of waiters.splice(0)) waiter(undefined);
+  });
+  await new Promise<void>((resolve, reject) => {
+    ws.once("open", () => resolve());
+    ws.once("error", reject);
+  });
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  return {
+    send: (message) => ws.send(JSON.stringify(message)),
+    next: (ms = UI_MS) => {
+      if (inbox.length > 0) return Promise.resolve(inbox.shift());
+      if (closed) return Promise.resolve(undefined);
+      return new Promise((resolve) => {
+        const done = (m: RawMessage | undefined) => {
+          clearTimeout(timer);
+          resolve(m);
+        };
+        const timer = setTimeout(() => {
+          const i = waiters.indexOf(done);
+          if (i >= 0) waiters.splice(i, 1);
+          resolve(undefined);
+        }, ms);
+        waiters.push(done);
+      });
+    },
+    close: () => ws.close(),
+    devicePub: (publicKey.export({ format: "jwk" }) as { x: string }).x,
+    deviceKey: privateKey,
+  };
+};
+
+/**
+ * A raw requester up to its code: `hello` (with `token` too, as the spec's step 1 has it), the host's
+ * answer, then `token` as step 3 when given, then the reveal. `refused` when the host said no at once.
+ */
+const rawToCode = async (
+  port: number,
+  o: { deviceName: string; name: string; email?: string | null; token?: string },
+): Promise<{ peer: RawPeer; refused?: unknown; code?: string; hostNonce?: string }> => {
+  const peer = await rawPeer(port);
+  const clientNonce = randomBytes(PAIR_NONCE_BYTES).toString("base64url");
+  peer.send({
+    v: 1,
+    deviceName: o.deviceName,
+    appVersion: RAW_APP_VERSION,
+    account: { name: o.name, email: o.email ?? null, clientAccountId: `raw-${randomBytes(4).toString("hex")}` },
+    devicePub: peer.devicePub,
+    ...(o.token === undefined ? {} : { googleIdToken: o.token }),
+    commit: sha256(clientNonce).toString("base64url"),
+  });
+  const host = await peer.next();
+  if (host === undefined || host.refused !== undefined) return { peer, refused: host?.refused ?? "closed" };
+  if (o.token !== undefined) peer.send({ googleIdToken: o.token });
+  peer.send({ clientNonce });
+  return { peer, code: codeOf(String(host.hostPub), peer.devicePub, String(host.hostNonce), clientNonce), hostNonce: String(host.hostNonce) };
+};
+
+const decide = (a: Instance, requestId: string, decision: "approve" | "deny", grants: string[] = []) =>
+  rawRpc(a.page, "DecidePairing", { requestId, decision, grants });
+
+/** A signed request from a key the host never paired (or no longer does): its answer. */
+const signedProbe = (port: number, hostId: string, deviceKey: KeyObject, deviceId: string) =>
+  lanRequest(port, SIGNED_PROBE_PATH, { headers: signedHeaders({ deviceKey, deviceId, hostId, method: "GET", path: SIGNED_PROBE_PATH }) });
+
+test("pairing-person-ayse", async () => {
+  const t = "pairing-person-ayse";
+  await startAuth();
+  const a = await launch("A", testType());
+  const c = await launch("C", testType(), { AFTERMATH_TEST_DEVICE_NAME: AYSE_DEVICE });
+  await signInOwner(a);
+  await signInGoogle(c, "ayse");
+  const host = await turnOn(a);
+  const { alpha, beta } = await twoProjects(a);
+  // A person the host already knows (no Google `sub`): Ayşe is not them, so the choice is offered.
+  const earlier = seedAccount(a, { name: DENIZ.name, email: DENIZ.email });
+  await openWindow(a);
+  const { screen, code } = await reachCode(t, c, host, "address", "ayse");
+  const { prompt, view } = await readPrompt(a);
+  const pending = await pendingOf(a);
+  expect(view.code).toBe(code);
+  expect(view.who).toBe(whoLine(FAKE_ACCOUNTS.ayse.name, COPY_VERIFIED, AYSE_DEVICE, COPY_ANOTHER_PERSON));
+  expect(view.who).toBe("Ayşe · verified by Google · Ayşe's MacBook Air · Another person");
+  expect(view.email).toBe(FAKE_ACCOUNTS.ayse.email);
+  expect(view.device).toBe(AYSE_DEVICE);
+  expect(pending).toMatchObject({ kind: "person", verification: "google", matchedAccountId: null, clientConfirmed: false });
+  // The project checklist: every project, none ticked.
+  expect(view.projects.map((p) => p.id).sort()).toEqual([alpha, beta].sort());
+  expect(view.projects.every((p) => !p.checked && !p.disabled)).toBe(true);
+  // No verified match: "New account" (chosen) or "Same person as …" the known person.
+  const choice = prompt.getByTestId("pairing-prompt-account-choice");
+  await expect(choice.getByTestId("pairing-prompt-new-account")).toHaveText(COPY_NEW_ACCOUNT);
+  await expect(choice.getByTestId("pairing-prompt-new-account").locator("input")).toBeChecked();
+  await expect(choice.locator(`[data-testid="pairing-prompt-same-as"][data-account-id="${earlier}"]`)).toHaveText(COPY_SAME_AS(DENIZ.name));
+  await screenshot(a.page, t, "a-prompt");
+  await prompt.locator(`[data-testid="pairing-prompt-project"][data-project-id="${alpha}"]`).check();
+  await screenshot(a.page, t, "a-prompt-alpha-ticked");
+  await confirmAndApprove(t, a, c, screen, prompt);
+
+  const accounts = query(join(a.dataDir, DB_FILE), `SELECT id, kind, name, email, google_sub AS googleSub, verified FROM remote_accounts ORDER BY created_at, rowid`);
+  const ayse = accounts.find((r) => r.googleSub === FAKE_ACCOUNTS.ayse.sub);
+  expect(accounts).toHaveLength(2);
+  expect(ayse).toMatchObject({ kind: "person", name: FAKE_ACCOUNTS.ayse.name, email: FAKE_ACCOUNTS.ayse.email, verified: 1 });
+  const grantsFirst = grantsOf(a, String(ayse!.id));
+  expect(grantsFirst).toEqual([alpha]);
+  expect(grantsOf(a, earlier)).toEqual([]);
+  expect(pinsOf(c)).toEqual([{ hostId: host.hostId, pairedAs: "person" }]);
+
+  // Ayşe pairs a second time: the verified `sub` matches her account, so no choice; her grant shows
+  // ticked (already granted) and the new device lands on the same account.
+  await c.page.getByTestId("connect-close").click();
+  await openWindow(a);
+  const again = await reachCode(`${t}-again`, c, host, "address", "ayse");
+  const second = await readPrompt(a);
+  const pendingAgain = await pendingOf(a);
+  expect(pendingAgain.matchedAccountId).toBe(ayse!.id);
+  await expect(second.prompt.getByTestId("pairing-prompt-account-choice")).toHaveCount(0);
+  expect(second.view.projects.find((p) => p.id === alpha)).toMatchObject({ checked: true, disabled: true });
+  expect(second.view.projects.find((p) => p.id === beta)).toMatchObject({ checked: false, disabled: false });
+  await screenshot(a.page, t, "a-prompt-matched");
+  await confirmAndApprove(`${t}-again`, a, c, again.screen, second.prompt);
+  const devices = query(join(a.dataDir, DB_FILE), `SELECT account_id AS accountId, name FROM paired_devices ORDER BY paired_at, rowid`);
+  const accountsAfter = query(join(a.dataDir, DB_FILE), `SELECT id FROM remote_accounts`);
+  const audit = auditOf(a);
+  evidence(t, {
+    prompt: view,
+    pending: { ...pending, code: "<code>" },
+    codes: { A: view.code, C: code },
+    accounts: accounts.map((r) => ({ ...r, googleSub: r.googleSub === null ? null : "<ayse sub>" })),
+    grantsAfterFirst: grantsFirst,
+    secondPrompt: second.view,
+    devices,
+    grantsAfterSecond: grantsOf(a, String(ayse!.id)),
+    audit,
+  });
+  expect(accountsAfter).toHaveLength(2);
+  expect(devices).toEqual([
+    { accountId: ayse!.id, name: AYSE_DEVICE },
+    { accountId: ayse!.id, name: AYSE_DEVICE },
+  ]);
+  expect(grantsOf(a, String(ayse!.id))).toEqual([alpha]);
+  expect(audit.filter((r) => r.event === "pair")).toHaveLength(2);
+});
+
+test("pairing-deniz-not-verified", async () => {
+  const t = "pairing-deniz-not-verified";
+  await startAuth();
+  const a = await launch("A", testType());
+  const c = await launch("C", testType(), { AFTERMATH_TEST_DEVICE_NAME: DENIZ_DEVICE });
+  await signInOwner(a);
+  await signUpDeniz(c);
+  const host = await turnOn(a);
+  const { alpha, beta } = await twoProjects(a);
+  const ayse = seedAccount(a, { name: FAKE_ACCOUNTS.ayse.name, email: FAKE_ACCOUNTS.ayse.email, googleSub: FAKE_ACCOUNTS.ayse.sub, grants: [alpha] });
+  const deniz = seedAccount(a, { name: DENIZ.name, email: DENIZ.email, grants: [beta] });
+  await openWindow(a);
+  const urlsBefore = (await capturedUrls(c)).length;
+  const { screen, code } = await reachCode(t, c, host, "address", null);
+  // A passkey-only account has no Google round.
+  expect((await capturedUrls(c)).length).toBe(urlsBefore);
+  const { prompt, view } = await readPrompt(a);
+  const pending = await pendingOf(a);
+  expect(view.code).toBe(code);
+  expect(view.who).toBe(whoLine(DENIZ.name, COPY_NOT_VERIFIED, DENIZ_DEVICE, COPY_ANOTHER_PERSON));
+  expect(view.email).toBe(DENIZ.email);
+  expect(pending).toMatchObject({ kind: "person", verification: "none", matchedAccountId: null });
+  expect(view.projects.every((p) => !p.checked && !p.disabled)).toBe(true);
+  const choice = prompt.getByTestId("pairing-prompt-account-choice");
+  await expect(choice).toBeVisible();
+  await expect(choice.getByTestId("pairing-prompt-new-account").locator("input")).toBeChecked();
+  const sameAs = choice.getByTestId("pairing-prompt-same-as");
+  const labels = (await sameAs.allTextContents()).sort();
+  expect(labels).toEqual([COPY_SAME_AS(FAKE_ACCOUNTS.ayse.name), COPY_SAME_AS(DENIZ.name)].sort());
+  await screenshot(a.page, t, "a-prompt-choice");
+  // "Same person as Deniz Kaya": that account's grant (beta) shows ticked; the owner adds alpha.
+  await choice.locator(`[data-testid="pairing-prompt-same-as"][data-account-id="${deniz}"] input`).check();
+  const projectBox = (id: string) => prompt.locator(`[data-testid="pairing-prompt-project"][data-project-id="${id}"]`);
+  await expect(projectBox(beta)).toBeChecked();
+  await expect(projectBox(beta)).toBeDisabled();
+  await expect(projectBox(alpha)).not.toBeChecked();
+  await projectBox(alpha).check();
+  await screenshot(a.page, t, "a-prompt-same-as-deniz");
+  await confirmAndApprove(t, a, c, screen, prompt);
+
+  const accounts = query(join(a.dataDir, DB_FILE), `SELECT id, name, google_sub AS googleSub, verified FROM remote_accounts ORDER BY created_at, rowid`);
+  const devices = query(join(a.dataDir, DB_FILE), `SELECT account_id AS accountId, name FROM paired_devices`);
+  evidence(t, {
+    prompt: view,
+    sameAsLabels: labels,
+    pending: { ...pending, code: "<code>" },
+    accounts: accounts.map((r) => ({ ...r, googleSub: r.googleSub === null ? null : "<sub>" })),
+    devices,
+    grants: { deniz: grantsOf(a, deniz), ayse: grantsOf(a, ayse) },
+    pins: pinsOf(c),
+  });
+  expect(accounts).toHaveLength(2);
+  expect(devices).toEqual([{ accountId: deniz, name: DENIZ_DEVICE }]);
+  expect(grantsOf(a, deniz)).toEqual([alpha, beta].sort());
+  expect(grantsOf(a, ayse)).toEqual([alpha]);
+  expect(accounts.find((r) => r.id === deniz)).toMatchObject({ googleSub: null, verified: 0 });
+  expect(pinsOf(c)).toEqual([{ hostId: host.hostId, pairedAs: "person" }]);
+});
+
+test("pairing-sniffed-token-replay", async () => {
+  const t = "pairing-sniffed-token-replay";
+  await startAuth();
+  const tap = join(scratchDir(), "lan-tap.jsonl");
+  const a = await launch("A", testType(), { AFTERMATH_TEST_LAN_TAP: tap });
+  const b = await launch("B", testType());
+  await signInOwner(a);
+  await signInOwner(b);
+  const host = await turnOn(a);
+  await pairOwnerMac(t, a, b, host, "address");
+  // The sniffer's view of B's pairing: B's fresh ID token travelled in the clear.
+  const sent = tapPairMessages(tap, PAIR_PATH)
+    .flat()
+    .map((m) => JSON.parse(m) as RawMessage);
+  const sniffed = sent.find((m) => typeof m.googleIdToken === "string")?.googleIdToken as string | undefined;
+  expect(sniffed, "B's ID token on the tap").toBeDefined();
+  const claims = JSON.parse(Buffer.from(sniffed!.split(".")[1]!, "base64url").toString("utf8")) as { sub: string; aud: string };
+  expect(claims.sub).toBe(FAKE_ACCOUNTS.owner.sub);
+  expect(claims.aud).toBe(FAKE_CLIENT.clientId);
+
+  // C replays it in its own pairing (in hello and as its step 3), naming itself as the owner.
+  await openWindow(a);
+  const raw = await rawToCode(host.port, { deviceName: "C's MacBook", name: FAKE_ACCOUNTS.owner.name, email: FAKE_ACCOUNTS.owner.email, token: sniffed });
+  expect(raw.refused).toBeUndefined();
+  const pending = await pendingOf(a);
+  const { prompt, view } = await readPrompt(a);
+  await screenshot(a.page, t, "a-prompt-replay");
+  expect(pending).toMatchObject({ kind: "person", verification: "none", matchedAccountId: null });
+  expect(pending.code).toBe(raw.code);
+  expect(view.who).toBe(whoLine(FAKE_ACCOUNTS.owner.name, COPY_NOT_VERIFIED, "C's MacBook", COPY_ANOTHER_PERSON));
+  await prompt.getByTestId("pairing-prompt-deny").click();
+  const answer = await raw.peer.next();
+  const accounts = query(join(a.dataDir, DB_FILE), `SELECT kind FROM remote_accounts`);
+  evidence(t, {
+    tapPairConnections: tapPairMessages(tap, PAIR_PATH).length,
+    sniffedClaims: { sub: "<owner sub>", aud: claims.aud },
+    replayPending: { ...pending, code: "<code>" },
+    replayAnswer: answer,
+    accountsOnA: accounts,
+  });
+  expect(answer).toEqual({ refused: "denied" });
+  expect(accounts).toEqual([{ kind: "owner" }]);
+});
+
+test("pairing-deny-and-timeout", async () => {
+  const t = "pairing-deny-and-timeout";
+  await startAuth();
+  const a = await launch("A", testType(), { AFTERMATH_TEST_PAIRING_WINDOW_MS: String(DENY_TIMEOUT_WINDOW_MS) });
+  const c = await launch("C", testType(), { AFTERMATH_TEST_DEVICE_NAME: AYSE_DEVICE });
+  await signInOwner(a);
+  await signInGoogle(c, "ayse");
+  const host = await turnOn(a);
+
+  // Deny: C is told, and nothing stays on either side.
+  await openWindow(a);
+  const { screen } = await reachCode(t, c, host, "address", "ayse");
+  const { prompt } = await readPrompt(a);
+  await prompt.getByTestId("pairing-prompt-deny").click();
+  await expect(screen).toHaveAttribute("data-phase", "refused", { timeout: UI_MS });
+  await expect(c.page.getByTestId("pairing-result")).toHaveAttribute("data-reason", "denied");
+  await expect(prompt).toBeHidden({ timeout: UI_MS });
+  await screenshot(c.page, t, "c-denied");
+  const afterDeny = { pinsOnC: pinsOf(c), devicesOnA: query(join(a.dataDir, DB_FILE), `SELECT id FROM paired_devices`), accountsOnA: query(join(a.dataDir, DB_FILE), `SELECT id FROM remote_accounts`) };
+  await c.page.getByTestId("connect-close").click();
+  await rawRpc(a.page, "ClosePairingWindow", {});
+  await remoteHost(a.page, (h) => h.pairing === null);
+
+  // Timeout: a requester waits at its code until the window closes.
+  const { openedAt } = await openWindow(a);
+  const raw = await rawToCode(host.port, { deviceName: AYSE_DEVICE, name: FAKE_ACCOUNTS.ayse.name });
+  const pending = await pendingOf(a);
+  expect(pending.code).toBe(raw.code);
+  raw.peer.send({ confirm: "match" });
+  await screenshot(a.page, t, "a-pending-before-timeout");
+  const answer = await raw.peer.next(DENY_TIMEOUT_WINDOW_MS + WINDOW_CLOSE_SLACK_MS + UI_MS);
+  const answeredAfterMs = Date.now() - openedAt;
+  await remoteHost(a.page, (h) => h.pairing === null);
+  await screenshot(a.page, t, "a-window-closed");
+  // Later signed requests from the timed-out device key get the bare 401.
+  const probes = [
+    await signedProbe(host.port, host.hostId, raw.peer.deviceKey, `dev-${randomBytes(8).toString("hex")}`),
+    await lanUpgrade(host.port, "/rpc", signedHeaders({ deviceKey: raw.peer.deviceKey, deviceId: `dev-${randomBytes(8).toString("hex")}`, hostId: host.hostId, method: "GET", path: "/rpc" })),
+  ];
+  const devices = query(join(a.dataDir, DB_FILE), `SELECT id FROM paired_devices WHERE device_pub = ?`, raw.peer.devicePub);
+  const audit = auditOf(a);
+  evidence(t, { afterDeny, timeoutAnswer: answer, answeredAfterMs, windowMs: DENY_TIMEOUT_WINDOW_MS, probeStatuses: probes.map((p) => p.status), devicesForRawKey: devices.length, audit });
+  expect(afterDeny).toEqual({ pinsOnC: [], devicesOnA: [], accountsOnA: [] });
+  expect(answer).toEqual({ refused: "timeout" });
+  probes.forEach((p, i) => expectBare401(`signed probe ${i}`, p));
+  expect(devices).toEqual([]);
+  expect(query(join(a.dataDir, DB_FILE), `SELECT id FROM remote_accounts`)).toEqual([]);
+  expect(audit.filter((r) => r.event === AUDIT_DENY).map((r) => r.reason)).toEqual(["denied", "timeout"]);
+});
+
+test("pairing-codes-dont-match", async () => {
+  const t = "pairing-codes-dont-match";
+  await startAuth();
+  const a = await launch("A", testType());
+  const c = await launch("C", testType(), { AFTERMATH_TEST_DEVICE_NAME: AYSE_DEVICE });
+  await signInOwner(a);
+  await signInGoogle(c, "ayse");
+  const host = await turnOn(a);
+  await openWindow(a);
+  const { screen } = await reachCode(t, c, host, "address", "ayse");
+  const { prompt } = await readPrompt(a);
+  await screen.getByTestId("pairing-mismatch").click();
+  await expect(screen).toHaveAttribute("data-phase", "refused", { timeout: UI_MS });
+  const result = c.page.getByTestId("pairing-result");
+  await expect(result).toHaveAttribute("data-reason", "mismatch");
+  await expect(result).toHaveText("Pairing cancelled: the codes didn't match");
+  await expect(prompt).toBeHidden({ timeout: UI_MS });
+  await screenshot(c.page, t, "c-cancelled");
+  await screenshot(a.page, t, "a-cancelled");
+  // The window stays open (one refusal of three), with nothing pending.
+  const state = await remoteHost(a.page, (h) => h.pairing !== null && h.pairing.pending === null && !h.pairing.connecting);
+  const audit = auditOf(a);
+  evidence(t, { pairing: state.pairing, audit, pinsOnC: pinsOf(c), devicesOnA: query(join(a.dataDir, DB_FILE), `SELECT id FROM paired_devices`) });
+  expect(audit).toEqual([{ event: AUDIT_DENY, reason: "mismatch" }]);
+  expect(pinsOf(c)).toEqual([]);
+  expect(query(join(a.dataDir, DB_FILE), `SELECT id FROM paired_devices`)).toEqual([]);
+  expect(query(join(a.dataDir, DB_FILE), `SELECT id FROM remote_accounts`)).toEqual([]);
+});
+
+test("pairing-one-pending", async () => {
+  const t = "pairing-one-pending";
+  await startAuth();
+  const a = await launch("A", testType());
+  await signInOwner(a);
+  const host = await turnOn(a);
+  await openWindow(a);
+  const first = await rawToCode(host.port, { deviceName: "First Mac", name: "First" });
+  const pending = await pendingOf(a);
+  expect(pending.code).toBe(first.code);
+  // A second requester while one is pending: `busy`, and the first is untouched.
+  const second = await rawToCode(host.port, { deviceName: "Second Mac", name: "Second" });
+  const stillPending = await pendingOf(a);
+  // The host's Approve needs the client's "Codes match" first: before it, nothing is stored.
+  const early = await decide(a, pending.requestId, "approve");
+  const devicesEarly = query(join(a.dataDir, DB_FILE), `SELECT id FROM paired_devices`);
+  const { prompt } = await readPrompt(a);
+  await expect(prompt.getByTestId("pairing-prompt-approve")).toBeDisabled();
+  await screenshot(a.page, t, "a-pending-unconfirmed");
+  first.peer.send({ confirm: "match" });
+  await pendingOf(a, (p) => p.clientConfirmed);
+  await expect(prompt.getByTestId("pairing-prompt-approve")).toBeEnabled({ timeout: UI_MS });
+  // A confirmed client still waits for the owner: no answer without Approve.
+  const unanswered = await first.peer.next(1_000);
+  await prompt.getByTestId("pairing-prompt-deny").click();
+  const firstAnswer = await first.peer.next();
+  const audit = auditOf(a);
+  evidence(t, { secondAnswer: second.refused, firstStillPending: stillPending.requestId === pending.requestId, earlyApprove: early, devicesEarly, unanswered: unanswered ?? null, firstAnswer, audit });
+  expect(second.refused).toBe("busy");
+  expect(stillPending.requestId).toBe(pending.requestId);
+  expect(early).toMatchObject({ ok: false, tag: "NotFound" });
+  expect(devicesEarly).toEqual([]);
+  expect(unanswered).toBeUndefined();
+  expect(firstAnswer).toEqual({ refused: "denied" });
+  expect(audit).toEqual([
+    { event: AUDIT_DENY, reason: "busy" },
+    { event: AUDIT_DENY, reason: "denied" },
+  ]);
+});
+
+test("pairing-three-refusals-close", async () => {
+  const t = "pairing-three-refusals-close";
+  await startAuth();
+  const a = await launch("A", testType());
+  await signInOwner(a);
+  const host = await turnOn(a);
+  await openWindow(a);
+  const windows: (Pairing | undefined)[] = [];
+  const answers: unknown[] = [];
+  for (let i = 0; i < 3; i++) {
+    const raw = await rawToCode(host.port, { deviceName: `Requester ${i + 1}`, name: `Requester ${i + 1}` });
+    const pending = await pendingOf(a, (p) => p.code === raw.code);
+    // Two Denies, then the requester's own "Codes don't match": each counts.
+    if (i < 2) await decide(a, pending.requestId, "deny");
+    else raw.peer.send({ reject: "mismatch" });
+    answers.push(await raw.peer.next());
+    windows.push((await remoteHost(a.page, (h) => i < 2 ? h.pairing !== null && h.pairing.pending === null && !h.pairing.connecting : h.pairing === null)).pairing);
+  }
+  await screenshot(a.page, t, "a-window-closed");
+  const after = await lanUpgrade(host.port, PAIR_PATH);
+  const audit = auditOf(a);
+  evidence(t, { answers, windowsAfterEach: windows.map((w) => (w === null ? "closed" : "open")), afterStatus: after.status, audit });
+  expect(answers).toEqual([{ refused: "denied" }, { refused: "denied" }, { refused: "mismatch" }]);
+  expect(windows.map((w) => w === null)).toEqual([false, false, true]);
+  expectBare401("after three refusals", after);
+  expect(audit).toEqual([
+    { event: AUDIT_DENY, reason: "denied" },
+    { event: AUDIT_DENY, reason: "denied" },
+    { event: AUDIT_DENY, reason: "mismatch" },
+  ]);
+});
+
+test("pairing-unsigned-outside-window", async () => {
+  const t = "pairing-unsigned-outside-window";
+  await startAuth();
+  const a = await launch("A", testType());
+  await signInOwner(a);
+  const host = await turnOn(a);
+  const stranger = makeDevice();
+  const unsigned = async () => ({
+    pairUpgrade: await lanUpgrade(host.port, PAIR_PATH),
+    pairGet: await lanRequest(host.port, PAIR_PATH),
+    rpcUpgrade: await lanUpgrade(host.port, "/rpc"),
+    unknownKey: await signedProbe(host.port, host.hostId, stranger.deviceKey, stranger.deviceId),
+  });
+  const before = await unsigned();
+  await openWindow(a);
+  const during = await lanUpgrade(host.port, PAIR_PATH);
+  const section = await remoteSection(a.page);
+  await section.getByTestId("remote-pair-close").click();
+  await remoteHost(a.page, (h) => h.pairing === null);
+  await screenshot(a.page, t, "a-window-stopped");
+  const after = await unsigned();
+  evidence(t, {
+    before: Object.fromEntries(Object.entries(before).map(([k, v]) => [k, v.status])),
+    duringPairUpgrade: during.status,
+    after: Object.fromEntries(Object.entries(after).map(([k, v]) => [k, v.status])),
+  });
+  for (const [k, v] of Object.entries(before)) expectBare401(`before: ${k}`, v);
+  expect(during.status).toBe(HTTP_SWITCHING);
+  for (const [k, v] of Object.entries(after)) expectBare401(`after: ${k}`, v);
+});
+
+test("pairing-rogue-host-unconfirmed", async () => {
+  // A rogue host advertises a fresh host id under the real Mac's name and answers `paired` the moment
+  // the code is revealed, before B's user said "Codes match". B must never store a pin for it.
+  const t = "pairing-rogue-host-unconfirmed";
+  await startAuth();
+  const b = await launch("B", testType());
+  await signInOwner(b);
+  const rogueKey = (generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }) as { x: string }).x;
+  const rogueId = `R${randomBytes(15).toString("hex").toUpperCase()}`;
+  const seen: string[] = [];
+  const rogue = new WebSocketServer({ host: "127.0.0.1", port: 0, path: PAIR_PATH });
+  await new Promise<void>((resolve) => rogue.once("listening", () => resolve()));
+  rogue.on("connection", (ws) => {
+    ws.on("message", (data) => {
+      const m = JSON.parse(data.toString()) as Record<string, unknown>;
+      seen.push(Object.keys(m).sort().join(","));
+      if (m.v !== undefined) {
+        ws.send(JSON.stringify({ hostId: rogueId, hostPub: rogueKey, hostNonce: randomBytes(32).toString("base64url"), hostName: macNames().computerName }));
+      } else if (m.clientNonce !== undefined) {
+        ws.send(JSON.stringify({ paired: true, deviceId: "rogue-device-0001", pairedAs: "owner" }));
+      }
+    });
+  });
+  try {
+    const roguePort = (rogue.address() as AddressInfo).port;
+    const dialog = await connectDialog(b);
+    const urlsBefore = (await capturedUrls(b)).length;
+    await dialog.getByTestId("connect-address").fill(`127.0.0.1:${roguePort}`);
+    await dialog.getByTestId("connect-address-go").click();
+    const screen = b.page.getByTestId("pairing-screen");
+    // B has Google, so its round runs (the rogue's nonce); then the reveal, then the rogue's `paired`.
+    await expect.poll(() => capturedUrls(b).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(urlsBefore);
+    issuer!.setNextLogin("owner");
+    const round = await browser!.follow((await capturedUrls(b)).at(-1)!);
+    await expect(round.getByTestId("auth-result")).toHaveText(PAGE_PAIR_VERIFIED, { timeout: UI_MS });
+    await round.close();
+    await expect(screen).toHaveAttribute("data-phase", "refused", { timeout: UI_MS });
+    await screenshot(b.page, t, "b-refused");
+    const listed = await rawRpc(b.page, "ListPairedHosts", {});
+    evidence(t, { rogueSaw: seen, phase: await screen.getAttribute("data-phase"), reason: await b.page.getByTestId("pairing-result").getAttribute("data-reason"), pins: pinsOf(b), listed });
+    expect(pinsOf(b)).toEqual([]);
+    expect(listed).toEqual({ ok: true, value: [] });
+    expect(seen.some((s) => s.includes("confirm"))).toBe(false);
   } finally {
     await new Promise<void>((resolve) => rogue.close(() => resolve()));
   }

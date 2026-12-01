@@ -48,3 +48,71 @@ export function tapConnectionFor(file: string, requestLine: string): { in: Buffe
   for (const conn of tapConnections(file).values()) if (conn.in.toString("latin1").startsWith(requestLine)) return conn;
   return undefined;
 }
+
+const HTTP_HEAD_END = "\r\n\r\n";
+const WS_FIN = 0x80;
+const WS_RSV1 = 0x40;
+const WS_OPCODE = 0x0f;
+const WS_MASKED = 0x80;
+const WS_LEN = 0x7f;
+const WS_LEN_16 = 126;
+const WS_LEN_64 = 127;
+const WS_MASK_BYTES = 4;
+const WS_OP_CONTINUATION = 0;
+const WS_OP_TEXT = 1;
+
+/**
+ * The text messages of one direction of a WebSocket connection, as a sniffer decodes them: the HTTP
+ * upgrade head is skipped, client frames are unmasked (the mask travels in the clear), fragments
+ * joined. A compressed frame (RSV1) throws: the sniffer's view would then need inflating.
+ */
+export function wsTextMessages(bytes: Buffer): string[] {
+  const head = bytes.indexOf(HTTP_HEAD_END);
+  let at = head < 0 ? 0 : head + HTTP_HEAD_END.length;
+  const out: string[] = [];
+  let parts: Buffer[] = [];
+  while (at + 2 <= bytes.length) {
+    const b0 = bytes[at]!;
+    const b1 = bytes[at + 1]!;
+    if ((b0 & WS_RSV1) !== 0) throw new Error("a compressed WebSocket frame on the tap");
+    let len = b1 & WS_LEN;
+    let p = at + 2;
+    if (len === WS_LEN_16) {
+      if (p + 2 > bytes.length) break;
+      len = bytes.readUInt16BE(p);
+      p += 2;
+    } else if (len === WS_LEN_64) {
+      if (p + 8 > bytes.length) break;
+      len = Number(bytes.readBigUInt64BE(p));
+      p += 8;
+    }
+    let mask: Buffer | undefined;
+    if ((b1 & WS_MASKED) !== 0) {
+      if (p + WS_MASK_BYTES > bytes.length) break;
+      mask = bytes.subarray(p, p + WS_MASK_BYTES);
+      p += WS_MASK_BYTES;
+    }
+    if (p + len > bytes.length) break;
+    const payload = Buffer.from(bytes.subarray(p, p + len));
+    if (mask !== undefined) for (let i = 0; i < payload.length; i++) payload[i] = payload[i]! ^ mask[i % WS_MASK_BYTES]!;
+    const op = b0 & WS_OPCODE;
+    if (op === WS_OP_TEXT || op === WS_OP_CONTINUATION) {
+      parts.push(payload);
+      if ((b0 & WS_FIN) !== 0) {
+        out.push(Buffer.concat(parts).toString("utf8"));
+        parts = [];
+      }
+    }
+    at = p + len;
+  }
+  return out;
+}
+
+/** What each `/pair` connection's peer sent (its inbound text messages), one array per connection. */
+export function tapPairMessages(file: string, pairPath: string): string[][] {
+  const out: string[][] = [];
+  for (const conn of tapConnections(file).values()) {
+    if (conn.in.toString("latin1").startsWith(`GET ${pairPath} `)) out.push(wsTextMessages(conn.in));
+  }
+  return out;
+}
