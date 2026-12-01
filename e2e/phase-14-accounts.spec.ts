@@ -500,7 +500,7 @@ test("remote-never-manages-access", async () => {
     ListRemoteAudit: { limit: 10 },
     OpenPairingWindow: {},
     ClosePairingWindow: {},
-    DecidePairing: { requestId: NO_ID, decision: "approve", grants: [], sameAs: null },
+    DecidePairing: { requestId: NO_ID, decision: "approve", grants: [] },
     SetRemoteAccess: { on: false },
     SignOut: {},
     CreateAccount: { kind: "claude", name: "x", shareSetup: false },
