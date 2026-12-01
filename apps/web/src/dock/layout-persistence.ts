@@ -9,7 +9,8 @@ import {
 } from "@aftermath/contracts";
 import type { DockviewApi, IDockviewPanel, SerializedDockview } from "dockview-react";
 import { Cause, Effect } from "effect";
-import { call, causeTag, isTransportError, onConnected } from "@/data/connection";
+import { type CallResult, type ChatClient, call, causeTag, isTransportError, onConnected } from "@/data/connection";
+import { localCall, remoteHost } from "@/remote/remote-config";
 import { closeUnheldTerminals, listTerminalIds } from "@/terminal/terminal-client";
 import {
   ACCOUNT_TERMINAL_COMPONENT,
@@ -67,6 +68,24 @@ const envelope = (api: DockviewApi): DockLayout => ({
 /** The JSON string `startAutosave` compares against; pass it as `restoredBody`. */
 export const layoutBody = (api: DockviewApi): string => JSON.stringify(envelope(api));
 
+/**
+ * A paired host's window keeps its layout on this Mac (keyed by the host id), never on the host: its
+ * `GetLayout`/`SaveLayout` go to this Mac's own server with `hostId`. This Mac's own window asks the
+ * connection it runs on.
+ */
+const getLayoutOf = (client: ChatClient): Effect.Effect<DockLayout | null, unknown> => {
+  const host = remoteHost();
+  if (host === undefined) return client.GetLayout({});
+  return Effect.promise(() => localCall((c) => c.GetLayout({ hostId: host.hostId }))).pipe(
+    Effect.flatMap((r) => (r.ok ? Effect.succeed(r.value) : Effect.fail(r.error))),
+  );
+};
+
+const saveLayout = (layout: DockLayout): Promise<CallResult<void, unknown>> => {
+  const host = remoteHost();
+  return host === undefined ? call((client) => client.SaveLayout({ layout })) : localCall((c) => c.SaveLayout({ layout, hostId: host.hostId }));
+};
+
 /** How many times a `GetLayout` the server answered with an error is asked again. */
 const GET_LAYOUT_RETRIES = 1;
 
@@ -104,7 +123,7 @@ const fetchLayout = (): Promise<Fetched> =>
         queueMicrotask(() => dispose());
       });
     const dispose = onConnected((client) =>
-      client.GetLayout({}).pipe(
+      getLayoutOf(client).pipe(
         Effect.retry({ times: GET_LAYOUT_RETRIES, while: (e) => !isTransportError(e) }),
         Effect.flatMap((layout): Effect.Effect<Answer, unknown> =>
           layout === null
@@ -321,14 +340,14 @@ export const startAutosave = (api: DockviewApi, restoredBody: string | null): ((
       dirty = false;
       return;
     }
-    const result = await call((client) => client.SaveLayout({ layout }));
+    const result = await saveLayout(layout);
     if (result.ok) {
       lastSaved = body;
       dirty = false;
-    } else if (result.error._tag === "Disconnected") {
+    } else if ((result.error as { _tag?: string })._tag === "Disconnected") {
       dirty = true;
     } else {
-      console.warn("[aftermath] layout save failed:", result.error._tag);
+      console.warn("[aftermath] layout save failed:", (result.error as { _tag?: string })._tag);
     }
   };
 

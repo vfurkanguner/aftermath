@@ -1,0 +1,68 @@
+import { LINK_COPY, pairingCopy, REMOTE_COPY, type RemoteLinkState } from "@aftermath/contracts";
+import { ConnectionChip } from "./connection-chip";
+import { isRemoteWindow, remoteHost, useAccessRemoved, useRemoteLink } from "./remote-config";
+
+/** What the window says while its link is not online. */
+const COPY_OF: Readonly<Record<Exclude<RemoteLinkState, "online">, string>> = {
+  connecting: LINK_COPY.connecting,
+  reconnecting: LINK_COPY.reconnecting,
+  removed: LINK_COPY.removed,
+  "host-signed-out": LINK_COPY.hostSignedOut,
+  "identity-changed": LINK_COPY.identityChanged,
+  "version-mismatch": LINK_COPY.versionMismatch,
+  "clock-skew": LINK_COPY.clockSkew,
+};
+/** States where the window cannot work until someone acts: they cover the window. */
+const BLOCKING: ReadonlySet<RemoteLinkState> = new Set(["removed", "host-signed-out", "identity-changed", "version-mismatch", "clock-skew"]);
+
+/**
+ * A paired host's window: the link overlay (connecting, reconnecting, or what the user must do), and
+ * the `Access to {project} was removed` banner. Nothing at all in this Mac's own window.
+ */
+export function LinkOverlay({ state, hostName }: { readonly state: RemoteLinkState; readonly hostName: string }) {
+  if (state === "online") return null;
+  const text = pairingCopy(COPY_OF[state], { hostName });
+  const blocking = BLOCKING.has(state);
+  return (
+    <div
+      data-testid="link-overlay"
+      data-state={state}
+      role={blocking ? "alertdialog" : "status"}
+      className={
+        blocking
+          ? "absolute inset-0 z-40 flex items-center justify-center bg-bg/90 px-8 text-center text-sm text-text"
+          : "absolute inset-x-0 top-7 z-40 bg-surface-2 px-4 py-2 text-center text-sm text-text-muted"
+      }
+    >
+      {text}
+    </div>
+  );
+}
+
+/** Mounted once in `App`: renders only in a paired host's window. */
+export function RemoteChrome() {
+  if (!isRemoteWindow()) return null;
+  return <RemoteChromeInner />;
+}
+
+function RemoteChromeInner() {
+  const link = useRemoteLink();
+  const removed = useAccessRemoved();
+  const host = remoteHost();
+  const state = link?.state ?? "connecting";
+  const hostName = link?.hostName ?? host?.hostName ?? "";
+  return (
+    <>
+      <ConnectionChip state={state} />
+      <LinkOverlay state={state} hostName={hostName} />
+      {removed.message === null ? null : (
+        <div data-testid="access-removed-banner" role="alert" className="absolute inset-x-0 top-7 z-30 flex items-center justify-center gap-3 bg-surface-2 px-4 py-2 text-sm text-text">
+          <span>{removed.message}</span>
+          <button type="button" className="text-text-muted underline" onClick={removed.dismiss}>
+            {REMOTE_COPY.dismiss}
+          </button>
+        </div>
+      )}
+    </>
+  );
+}

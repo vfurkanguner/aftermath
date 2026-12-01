@@ -1,4 +1,4 @@
-import { AppRpcs, RPC_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
+import { AppRpcs, remoteBasePath, RPC_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { Duration, Effect, Layer } from "effect";
 import { type Rpc, RpcClient, type RpcGroup, RpcSerialization } from "effect/rpc";
 import { Socket } from "effect/socket";
@@ -6,11 +6,25 @@ import { Socket } from "effect/socket";
 export interface AftermathConfig {
   readonly serverUrl: string;
   readonly token: string;
+  /** The path the RPC and cap routes sit under: `""` for this Mac's own server; absent: `remoteBase()`. */
+  readonly base?: string;
 }
 
-/** `ws://127.0.0.1:port/rpc?token=...` from the preload's `serverUrl` (already `ws://…/rpc`). */
-export const rpcUrl = ({ serverUrl, token }: AftermathConfig): string => {
-  const url = new URL(RPC_PATH, serverUrl);
+/**
+ * Where this window's routes sit on its own server: `/remote/<hostId>` in a paired host's window
+ * (the server proxies them to the host, signed), `""` in this Mac's own window.
+ */
+export const remoteBase = (): string => {
+  const remote = typeof window === "undefined" ? undefined : window.aftermathRemote;
+  return remote === undefined ? "" : remoteBasePath(remote.hostId);
+};
+
+/**
+ * `ws://127.0.0.1:port/rpc?token=...` from the preload's `serverUrl` (already `ws://…/rpc`); in a
+ * paired host's window `ws://127.0.0.1:port/remote/<hostId>/rpc?token=...` (`base` overrides).
+ */
+export const rpcUrl = ({ serverUrl, token, base: configBase }: AftermathConfig, base: string = configBase ?? remoteBase()): string => {
+  const url = new URL(`${base}${RPC_PATH}`, serverUrl);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   url.searchParams.set(TOKEN_QUERY_PARAM, token);
   return url.toString();

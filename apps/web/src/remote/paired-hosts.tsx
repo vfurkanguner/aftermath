@@ -7,7 +7,7 @@ import { ConnectDialog } from "./connect-dialog";
 /**
  * Settings → Other Macs (the client side): the hosts this Mac is paired with, each with Forget, and
  * `Pair with a Mac…`, which opens the Connect dialog (discovered hosts or a typed address).
- * Connecting to a paired host (its own window) is Task 7.
+ * Connect opens the host's own window (Task 7).
  */
 export function PairedHostsSection() {
   const [hosts, setHosts] = useState<readonly PairedHost[]>([]);
@@ -32,9 +32,14 @@ export function PairedHostsSection() {
             <span data-testid="paired-host-name" className="truncate text-[13px] text-text">
               {h.name}
             </span>
-            <ActionButton testId="paired-host-forget" danger onClick={() => forget(h.hostId)}>
-              {PAIRING_COPY.forget}
-            </ActionButton>
+            <div className="flex shrink-0 items-center gap-2">
+              <ActionButton testId="paired-host-connect" onClick={() => void window.aftermathShell?.openRemoteWindow?.(h.hostId)}>
+                {PAIRING_COPY.connect}
+              </ActionButton>
+              <ActionButton testId="paired-host-forget" danger onClick={() => forget(h.hostId)}>
+                {PAIRING_COPY.forget}
+              </ActionButton>
+            </div>
           </div>
         ))
       )}

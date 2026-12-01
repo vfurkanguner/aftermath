@@ -12,6 +12,7 @@ import { Sidebar } from "@/shell/sidebar";
 import { MotionRoot } from "@/motion/motion-root";
 import { SpotlightHost } from "@/spotlight/spotlight-host";
 import { PairingPrompt } from "@/settings/pairing-prompt";
+import { RemoteChrome } from "@/remote/link-overlay";
 import { SidePanel } from "@/side/side-panel";
 import { SideToggles } from "@/side/side-toggles";
 import { DOCK_INSET_VAR, useSideLayout } from "@/side/side-layout-store";
@@ -43,6 +44,8 @@ export function App() {
           <Sidebar app={app} />
           <main className="relative flex min-w-0 flex-1 flex-col">
             <div className="drag-region h-7 shrink-0" />
+            {/* A paired host's window: its chip, link overlay and `Access to {project} was removed` (remote access). */}
+            <RemoteChrome />
             {/* The one level-one heading: the page names itself for assistive tech (audit G06). */}
             <h1 className="sr-only">Aftermath</h1>
             <div className="relative flex min-h-0 flex-1">

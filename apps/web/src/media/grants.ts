@@ -2,6 +2,7 @@ import { FILES_PATH, type MediaGrant, type MediaSource } from "@aftermath/contra
 import { Effect } from "effect";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { call, onConnected } from "@/data/connection";
+import { remoteBase } from "@/rpc/client";
 
 export type GrantState =
   | { state: "loading" }
@@ -178,13 +179,20 @@ const reasonOf = (error: unknown): string => {
   return "error";
 };
 
-/** Only a URL on the server's own origin with path `/files` is ever handed to the DOM. */
+/**
+ * Only a URL on the server's own origin with path `/files` is ever handed to the DOM. In a paired
+ * host's window the host's cap URL resolves against `/remote/<hostId>` (this Mac's proxy, which signs
+ * it toward the host): `/remote/<hostId>/files?cap=…`.
+ */
 const grantSrc = (grant: MediaGrant): string | null => {
   const origin = httpOrigin();
   if (origin === null) return null;
+  const base = remoteBase();
   try {
-    const url = new URL(grant.url, origin);
-    return url.origin === origin && url.pathname === FILES_PATH ? url.toString() : null;
+    const own = new URL(grant.url, origin);
+    if (own.origin !== origin || own.pathname !== FILES_PATH) return null;
+    const url = new URL(`${base}${own.pathname}${own.search}`, origin);
+    return url.origin === origin && url.pathname === `${base}${FILES_PATH}` ? url.toString() : null;
   } catch {
     return null;
   }

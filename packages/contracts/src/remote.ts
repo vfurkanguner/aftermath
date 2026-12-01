@@ -403,7 +403,6 @@ export const LINK_COPY = {
   windowTitle: "Aftermath — {hostName}",
   chip: "LAN · not encrypted",
   reconnecting: "Reconnecting to {hostName}…",
-  accessRemoved: "Access to {project} was removed",
   versionMismatch: "Update Aftermath on both Macs",
   // plan-chosen
   connecting: "Connecting to {hostName}…",

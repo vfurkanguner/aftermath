@@ -2,6 +2,8 @@
 declare global {
   interface Window {
     aftermath?: { serverUrl: string; token: string };
+    /** A paired host's window (remote access): which host. Absent in this Mac's own window. */
+    aftermathRemote?: { hostId: string; hostName: string };
     /** Native shell helpers; a separate global so `aftermath` keeps its two keys. */
     aftermathShell?: {
       pickFolder: () => Promise<string | null>;
@@ -15,6 +17,8 @@ declare global {
       onWindowShown?: (listener: (shown: boolean) => void) => () => void;
       /** Whether the window can be seen right now. */
       windowShown?: () => boolean;
+      /** Settings → Other Macs → Connect: opens (or focuses) that paired host's window. */
+      openRemoteWindow?: (hostId: string) => Promise<boolean>;
     };
   }
 }
