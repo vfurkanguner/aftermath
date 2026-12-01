@@ -751,6 +751,12 @@ test.describe.serial("device tools", () => {
     const n = await rpc.ok<Opened>("OpenDevice", { platform: "android", id: AVD_N, chatKey: "sigkill-check" }, OPEN_ANDROID_MS);
     await rpc.ok("DeviceInput", { deviceSessionId: n.deviceSessionId, event: { type: "button", name: "home" } });
     await until(() => readFileSync(auditFileOf(avds!), "utf8").split("\n").filter((l) => l.startsWith("adb-spawn\t")).length >= 2, 20_000, "the second app's adb server");
+    // The audit line is written as the server is spawned: wait for its process.
+    await until(() => {
+      const fields = readFileSync(auditFileOf(avds!), "utf8").split("\n").filter((l) => l.startsWith("adb-spawn\t")).at(-1)?.split("\t") ?? [];
+      const port = fields[fields.indexOf("-P") + 1];
+      return psAll().some((r) => new RegExp(`^\\S*platform-tools/adb -P ${port} nodaemon server`).test(r.command));
+    }, 20_000, "the second app's adb server process");
     const killed = appAdbServer();
     expect(killed.port).not.toBe(quit.port);
     const killedApp = app;
