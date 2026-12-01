@@ -1287,10 +1287,14 @@ test.describe("device service", () => {
       const emuChildren = descendantsOf(emulator[0]!.pid, rows);
       const crashpad = rows.filter((r) => r.ppid === 1 && r.command.includes("emulator/crashpad_handler") && Math.abs(r.startedAt - emulator[0]!.startedAt) <= 2_000);
       // The guards (an emulator's, and the shutdown guard of S) and their `cat`: they finish their
-      // job once the server is gone, then end; none may stay.
+      // job once the server is gone, then end; none may stay. Aftermath's own adb server has a
+      // guard too once a test before this one used adb (Task 4's keyboardless buttons): at most
+      // one, watched like the rest (its adb server is among the guard's children).
       const guards = tree.filter((r) => r.command.includes("aftermath-device-guard"));
       const guardChildren = guards.flatMap((g) => descendantsOf(g.pid, rows)).filter((r) => !emulator.some((e) => e.pid === r.pid) && !emuChildren.some((c) => c.pid === r.pid));
-      expect(guards).toHaveLength(2);
+      const isAdbGuard = (r: { command: string }) => / nodaemon server$/.test(r.command) && r.command.includes("platform-tools/adb");
+      expect(guards.filter((r) => !isAdbGuard(r))).toHaveLength(2);
+      expect(guards.filter(isAdbGuard).length).toBeLessThanOrEqual(1);
       const watched = [...helpers, ...emulator, ...emuChildren, ...crashpad, ...guards, ...guardChildren];
       const serverRow = tree.find((r) => r.command.includes("packages/server/dist/main.js") || r.command.includes("--type=utility"));
       const endedAt = Date.now();
