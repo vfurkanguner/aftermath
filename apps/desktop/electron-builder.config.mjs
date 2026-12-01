@@ -114,6 +114,9 @@ export default {
     notarize: false,
     entitlements: ENTITLEMENTS,
     entitlementsInherit: ENTITLEMENTS,
+    // The device helper is signed while staging, with its own entitlements (none: review I1);
+    // electron-builder must not re-sign it with the app's (V8's JIT and W^X exemptions).
+    signIgnore: [`/Contents/Resources/${DEVICE_HELPER_NAME}$`],
     extendInfo: {
       NSDocumentsFolderUsageDescription: FOLDER_USAGE,
       NSDesktopFolderUsageDescription: FOLDER_USAGE,

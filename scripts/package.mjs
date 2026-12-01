@@ -139,6 +139,14 @@ export const ENTITLEMENTS = [
   "com.apple.security.cs.allow-unsigned-executable-memory",
   "com.apple.security.cs.disable-library-validation",
 ];
+/**
+ * Task 5 review I1: the iOS device helper's own entitlements: none. It does no JIT and maps no
+ * writable-executable memory (the app's first two keys are V8's), and the Xcode frameworks it
+ * dlopens are Apple-signed, which library validation admits without `disable-library-validation`
+ * (measured: `--probe` and a packaged stream, `sim-set-packaged-ios`, with none). It is signed here,
+ * before electron-builder runs, which then leaves it alone (`signIgnore`) and seals it as a resource.
+ */
+export const DEVICE_HELPER_ENTITLEMENTS = [];
 /** asar entries that must ship, and patterns that must never ship. */
 const ASAR_REQUIRED = [
   "/package.json",
@@ -344,8 +352,9 @@ const stagePayload = (stage) => {
 
 /**
  * The iOS device helper into the builder's extra-resources dir (inside the stage, kept out of the
- * asar by the config's `files`), mode 0755. electron-builder copies it to Contents/Resources and
- * signs it with the app. Returns the staged binary's path.
+ * asar by the config's `files`), mode 0755, signed ad hoc with the hardened runtime and its own
+ * entitlements (`DEVICE_HELPER_ENTITLEMENTS`: none). electron-builder copies it to
+ * Contents/Resources without signing it again (`signIgnore`). Returns the staged binary's path.
  */
 const stageDeviceHelper = async () => {
   const { EXTRA_RESOURCES_DIR, DEVICE_HELPER_NAME } = await import(pathToFileURL(BUILDER_CONFIG).href);
@@ -358,6 +367,8 @@ const stageDeviceHelper = async () => {
   const to = join(EXTRA_RESOURCES_DIR, DEVICE_HELPER);
   cpSync(from, to);
   chmodSync(to, EXEC_MODE);
+  if (DEVICE_HELPER_ENTITLEMENTS.length > 0) fail("the helper's entitlements need a plist (none are expected)");
+  run("codesign", ["--force", "--sign", "-", "--options", "runtime", "--timestamp=none", to]);
   ok("stage device helper", `${DEVICE_HELPER_BUILD} → ${relative(ROOT, to)} (0755, arm64), notices → app.asar${DEVICE_HELPER_NOTICES_ASAR}`);
   return to;
 };
@@ -372,8 +383,8 @@ const writeStageManifest = (stage, chunks, helper) => {
       preload: sha256File(join(stage, "apps/desktop/dist/preload.cjs")),
       server: hashTree(join(stage, "packages/server/dist"), chunks),
       web: hashTree(join(stage, "apps/web/dist")),
-      // Before signing: the workspace build's bytes (the E2E stale guard compares the same file).
-      deviceHelper: sha256File(helper),
+      // The workspace build's bytes (the E2E stale guard compares the same file), not the signed copy.
+      deviceHelper: sha256File(abs(DEVICE_HELPER_BUILD)),
     },
   };
   const manifest = {
@@ -607,9 +618,9 @@ export const postChecks = async (stamp, expectedFuses) => {
   }
 
   // 7. The iOS device helper (device panel Task 5): in Contents/Resources, executable, arm64,
-  // signed with the app (ad hoc, hardened runtime, the app's entitlements: it loads Xcode's
-  // private frameworks with dlopen), and it runs signed: `--probe` loads those frameworks and
-  // answers ok. The notices ship in the asar, byte-identical.
+  // signed ad hoc with the hardened runtime and its own entitlements (none: review I1), and it runs
+  // signed: `--probe` loads Xcode's private frameworks and answers ok. The notices ship in the
+  // asar, byte-identical.
   const helper = join(resources, DEVICE_HELPER);
   if (!existsSync(helper)) fail(`Contents/Resources lacks ${DEVICE_HELPER}`);
   const helperMode = statSync(helper).mode & PERMISSION_BITS;
@@ -622,10 +633,10 @@ export const postChecks = async (stamp, expectedFuses) => {
   const helperFlags = /flags=0x[0-9a-f]+\(([^)]*)\)/.exec(helperText)?.[1]?.split(",") ?? [];
   if (!helperText.includes("Signature=adhoc")) fail(`codesign -dv ${DEVICE_HELPER}: not Signature=adhoc`);
   if (!helperFlags.includes("runtime")) fail(`codesign -dv ${DEVICE_HELPER}: no runtime flag (flags ${helperFlags.join(",")})`);
-  if (helperFlags.includes("linker-signed")) fail(`${DEVICE_HELPER} still carries only the linker's signature (electron-builder did not sign it)`);
+  if (helperFlags.includes("linker-signed")) fail(`${DEVICE_HELPER} still carries only the linker's signature (the staging step did not sign it)`);
   const helperEnts = capture("codesign", ["-d", "--entitlements", "-", "--xml", helper]);
   const helperEntKeys = [...`${helperEnts.stdout}`.matchAll(/<key>([^<]+)<\/key>/g)].map((m) => m[1]).sort();
-  if (!isDeepStrictEqual(helperEntKeys, [...ENTITLEMENTS].sort())) fail(`${DEVICE_HELPER} entitlements are ${helperEntKeys.join(", ")}`);
+  if (!isDeepStrictEqual(helperEntKeys, [...DEVICE_HELPER_ENTITLEMENTS].sort())) fail(`${DEVICE_HELPER} entitlements are ${helperEntKeys.join(", ") || "(none)"}, want ${DEVICE_HELPER_ENTITLEMENTS.join(", ") || "none"}`);
   const probe = spawnSync(helper, ["--probe"], { encoding: "utf8", timeout: HELPER_PROBE_TIMEOUT_MS, env: { PATH: process.env.PATH ?? "" } });
   if (probe.error) fail(`${DEVICE_HELPER} --probe: ${probe.error.message}`);
   if (probe.status !== 0) fail(`${DEVICE_HELPER} --probe exited ${probe.status ?? probe.signal}: ${probe.stderr.trim()}`);
@@ -640,7 +651,7 @@ export const postChecks = async (stamp, expectedFuses) => {
   if (!notices.equals(readFileSync(abs(DEVICE_HELPER_NOTICES)))) fail(`app.asar${DEVICE_HELPER_NOTICES_ASAR} differs from ${DEVICE_HELPER_NOTICES}`);
   ok(
     "7 device helper",
-    `Contents/Resources/${DEVICE_HELPER} 0o755 arm64; Signature=adhoc, flags ${helperFlags.join(",")}, entitlements ${helperEntKeys.join(", ")}; --probe ok (${probeJson.simulatorKitPath ?? "?"}); notices in app.asar`,
+    `Contents/Resources/${DEVICE_HELPER} 0o755 arm64; Signature=adhoc, flags ${helperFlags.join(",")}, entitlements ${helperEntKeys.join(", ") || "none"}; --probe ok (${probeJson.simulatorKitPath ?? "?"}); notices in app.asar`,
   );
 
   // 6. The stamp in the shipped asar is the stage's.
