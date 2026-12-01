@@ -609,7 +609,9 @@ export const startServer = (
     const windowTokens = makeWindowTokens();
     const windowProtocol = yield* RpcServer.makeProtocolWithHttpEffectWebsocket.pipe(Effect.provide(RpcSerialization.layerJson));
     const windowRpc = RpcServer.layer(RemoteWindowRpcs).pipe(
-      Layer.provide(remoteWindowHandlersLayer.pipe(Layer.provide(Layer.succeedContext(links)), Layer.provide(Layer.succeedContext(db)))),
+      Layer.provide(
+        remoteWindowHandlersLayer.pipe(Layer.provide(Layer.succeedContext(links)), Layer.provide(Layer.succeedContext(pairingClient)), Layer.provide(Layer.succeedContext(db))),
+      ),
       Layer.provide(Layer.succeed(RpcServer.Protocol, windowProtocol.protocol)),
     );
     const proxy = proxyRoute(windowProtocol.httpEffect).pipe(

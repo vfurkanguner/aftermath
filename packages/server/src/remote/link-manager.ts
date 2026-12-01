@@ -9,9 +9,12 @@ import {
   HEADER_TS,
   LINK_BONJOUR_WAIT_MS,
   LINK_DEAD_AFTER_MS,
+  LINK_LAST_ADDRESSES_MAX,
+  LINK_RESET_HINT_AFTER_DIALS,
   LINK_PING_MS,
   NotFound,
   RECONNECT_BACKOFF_MS,
+  RECONNECT_JITTER,
   REFUSAL_UNPAIRED,
   REMOTE_CLOSE,
   REMOTE_DIAL_TIMEOUT_MS,
@@ -23,6 +26,7 @@ import {
   REMOTE_NONCE_BITS,
   REMOTE_WS_MAX_PAYLOAD_BYTES,
   type RemoteLink,
+  type RemoteLinkHint,
   type RemoteLinkState,
   RPC_PATH,
 } from "@aftermath/contracts";
@@ -149,6 +153,8 @@ export interface LinkManagerConfig {
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+/** `ms` spread by up to `RECONNECT_JITTER` either way. */
+const jittered = (ms: number): number => Math.round(ms * (1 + (Math.random() * 2 - 1) * RECONNECT_JITTER));
 
 const makeLink = (row: PairingRow, config: LinkManagerConfig, persistRoute: (hostId: string, routes: readonly LanRoute[]) => void, onStop: () => void): ManagedLink => {
   const now = config.now ?? Date.now;
@@ -158,9 +164,12 @@ const makeLink = (row: PairingRow, config: LinkManagerConfig, persistRoute: (hos
   const deviceKey: KeyObject = createPrivateKey({ key: der, format: "der", type: "pkcs8" });
   der.fill(0);
   const pin = pinKeyOf(row.hostPub);
-  let routes: LanRoute[] = [...row.routes];
-  /** Addresses this host proved before: a failing proof there is final; anywhere else it is skipped. */
-  const trusted = new Set<string>(row.routes.map(routeKey));
+  let routes: LanRoute[] = row.routes.slice(0, LINK_LAST_ADDRESSES_MAX);
+  /**
+   * Addresses this host proved before: a failing proof there is final; anywhere else it is skipped.
+   * An address leaves it when it answers for another host or falls off the last good list (M3).
+   */
+  const trusted = new Set<string>(routes.map(routeKey));
   let discovered: LanRoute[] = [];
   /** The Bonjour lookup in flight, if any (one at a time; its answer lands in `discovered`). */
   let discovering: Promise<void> | undefined;
@@ -180,15 +189,26 @@ const makeLink = (row: PairingRow, config: LinkManagerConfig, persistRoute: (hos
   };
 
   let state: RemoteLinkState = "connecting";
+  let hint: RemoteLinkHint | undefined;
   const listeners = new Set<(l: RemoteLink) => void>();
   const enders = new Set<() => void>();
   const downs = new Set<() => void>();
-  const view = (): RemoteLink => ({ hostId: row.hostId, hostName: row.name, state });
+  const view = (): RemoteLink => ({ hostId: row.hostId, hostName: row.name, state, ...(hint === undefined ? {} : { hint }) });
+  const publish = () => {
+    const v = view();
+    for (const l of listeners) l(v);
+  };
   const setState = (next: RemoteLinkState) => {
     if (next === state) return;
     state = next;
-    const v = view();
-    for (const l of listeners) l(v);
+    // The reset hint belongs to a link that keeps failing; any other state clears it.
+    if (next !== "connecting" && next !== "reconnecting") hint = undefined;
+    publish();
+  };
+  const setHint = (next: RemoteLinkHint | undefined) => {
+    if (next === hint) return;
+    hint = next;
+    publish();
   };
 
   let stopped = false;
@@ -203,8 +223,20 @@ const makeLink = (row: PairingRow, config: LinkManagerConfig, persistRoute: (hos
    */
   const candidates = async (control: boolean): Promise<LanRoute[]> => {
     if (routes.length === 0) await discover();
-    else if (control) await Promise.race([discover(), sleep(LINK_BONJOUR_WAIT_MS)]);
+    else if (control) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([discover(), new Promise<void>((r) => (timer = setTimeout(r, LINK_BONJOUR_WAIT_MS)))]);
+      clearTimeout(timer);
+    }
     return control ? mergeRoutes(discovered, routes) : mergeRoutes(routes, discovered);
+  };
+  /** An address that now answers for another host was reassigned: no longer trusted, no longer dialed first. */
+  const forgetRoute = (route: LanRoute) => {
+    trusted.delete(routeKey(route));
+    const kept = routes.filter((r) => !sameRoute(r, route));
+    if (kept.length === routes.length) return;
+    routes = kept;
+    persistRoute(row.hostId, routes);
   };
 
   const dial = async (control: boolean) => {
@@ -215,11 +247,15 @@ const makeLink = (row: PairingRow, config: LinkManagerConfig, persistRoute: (hos
       pin,
       now,
       trusted: (r) => trusted.has(routeKey(r)),
+      onForeign: forgetRoute,
     });
     trusted.add(routeKey(route));
     trusted.add(routeKey(proven));
     if (routes[0] === undefined || !sameRoute(routes[0], route)) {
-      routes = [route, ...routes.filter((r) => !sameRoute(r, route))];
+      // Newest first, at most `LINK_LAST_ADDRESSES_MAX`: an address that falls off is no longer trusted.
+      const next = [route, ...routes.filter((r) => !sameRoute(r, route))];
+      routes = next.slice(0, LINK_LAST_ADDRESSES_MAX);
+      for (const dropped of next.slice(LINK_LAST_ADDRESSES_MAX)) if (!sameRoute(dropped, proven)) trusted.delete(routeKey(dropped));
       persistRoute(row.hostId, routes);
     }
     return { socket, route: proven };
@@ -276,6 +312,8 @@ const makeLink = (row: PairingRow, config: LinkManagerConfig, persistRoute: (hos
       let pinger: ReturnType<typeof setInterval> | undefined;
       let dead: ReturnType<typeof setTimeout> | undefined;
       const alive = () => {
+        // A late pong after the socket finished re-arms nothing.
+        if (settled) return;
         if (dead !== undefined) clearTimeout(dead);
         dead = setTimeout(() => ws.terminate(), LINK_DEAD_AFTER_MS);
       };
@@ -338,6 +376,8 @@ const makeLink = (row: PairingRow, config: LinkManagerConfig, persistRoute: (hos
   const loop = async () => {
     running = true;
     let attempt = 0;
+    /** Dials in a row that never came online (the reset hint after `LINK_RESET_HINT_AFTER_DIALS`). */
+    let failed = 0;
     while (!stopped) {
       const outcome = await controlOnce();
       if (stopped) break;
@@ -345,10 +385,16 @@ const makeLink = (row: PairingRow, config: LinkManagerConfig, persistRoute: (hos
         setState(outcome.state);
         break;
       }
-      if (outcome.wasOnline) attempt = 0;
+      if (outcome.wasOnline) {
+        attempt = 0;
+        failed = 0;
+        setHint(undefined);
+      }
+      failed += 1;
       if (outcome.skew === true) setState("clock-skew");
       else if (state !== "connecting" || outcome.wasOnline) setState("reconnecting");
-      await sleep(RECONNECT_BACKOFF_MS[Math.min(attempt, RECONNECT_BACKOFF_MS.length - 1)]!);
+      if (outcome.skew !== true && failed >= LINK_RESET_HINT_AFTER_DIALS) setHint("maybe-reset");
+      await sleep(jittered(RECONNECT_BACKOFF_MS[Math.min(attempt, RECONNECT_BACKOFF_MS.length - 1)]!));
       attempt += 1;
     }
     running = false;

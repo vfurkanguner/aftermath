@@ -377,11 +377,24 @@ export type RemoteLinkState = typeof RemoteLinkState.Type;
 /** The states the link stays in until the user acts (no redial). */
 export const REMOTE_LINK_FINAL_STATES: ReadonlySet<RemoteLinkState> = new Set(["removed", "host-signed-out", "identity-changed", "version-mismatch"]);
 
-export const RemoteLink = Schema.Struct({ hostId: Schema.String, hostName: Schema.String, state: RemoteLinkState });
+/**
+ * A non-final hint beside `connecting`/`reconnecting` (Task 8 fix round 1, M4): after
+ * `LINK_RESET_HINT_AFTER_DIALS` failed dials in a row the host may have reset its identity and moved
+ * address, which this Mac cannot tell from a host that is off; the window suggests Forget.
+ */
+export const RemoteLinkHint = Schema.Literal("maybe-reset");
+export type RemoteLinkHint = typeof RemoteLinkHint.Type;
+export const RemoteLink = Schema.Struct({ hostId: Schema.String, hostName: Schema.String, state: RemoteLinkState, hint: Schema.optionalKey(RemoteLinkHint) });
 export type RemoteLink = typeof RemoteLink.Type;
 
 /** Dial again after each of these in turn (then the last, steadily) while the link is down. */
 export const RECONNECT_BACKOFF_MS = [250, 500, 1000, 2000, 5000] as const;
+/** Each backoff step is spread by up to this fraction either way, so clients that lost the same host do not redial in lockstep. */
+export const RECONNECT_JITTER = 0.2;
+/** Failed dials in a row before the window suggests the host may have been reset (`RemoteLinkHint`). */
+export const LINK_RESET_HINT_AFTER_DIALS = 6;
+/** The last good addresses a link keeps (`paired_hosts.last_addresses`), newest first. */
+export const LINK_LAST_ADDRESSES_MAX = 4;
 /** The link pings its host this often on the control socket (Task 8). */
 export const LINK_PING_MS = 5 * 1000;
 /**
@@ -445,6 +458,8 @@ export const LINK_COPY = {
   identityChanged: "{hostName}'s identity changed — pair again",
   clockSkew: "This Mac's clock differs from {hostName}'s by more than 30 s",
   removed: "This Mac's access to {hostName} was removed — pair again",
+  maybeReset: "If {hostName} was reset, forget it and pair again",
+  forget: "Forget",
 } as const;
 
 /** Host-only (access management): served on the loopback app, never to a remote caller. */
@@ -507,6 +522,8 @@ export const RemoteRpcs = RpcGroup.make(
 export const RemoteWindowRpcs = RpcGroup.make(
   Rpc.make("WatchLink", { payload: {}, success: RemoteLink, error: Schema.Union([NotFound, DbError]), stream: true }),
   Rpc.make("GetWindowLayout", { payload: {}, success: Schema.NullOr(DockLayout), error: Schema.Union([NotFound, DbError]) }),
+  /** The window's own host only (from the path): its pairing goes, its link ends `removed` (Task 8 fix round 1, M4). */
+  Rpc.make("ForgetWindowHost", { payload: {}, error: Schema.Union([NotFound, DbError]) }),
   Rpc.make("SaveWindowLayout", {
     payload: { layout: SaveLayoutEnvelope },
     error: Schema.Union([NotFound, LayoutTooLarge, LayoutVersionUnsupported, DbError]),

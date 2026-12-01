@@ -39,6 +39,8 @@ export type ProofResult =
   | { readonly kind: "ok"; readonly address: string }
   | { readonly kind: "mismatch" }
   | { readonly kind: "unreachable" }
+  /** Another host id answered: this address now belongs to another Mac (no longer trusted, Task 8 fix round 1 M3). */
+  | { readonly kind: "foreign" }
   | { readonly kind: "clock-skew"; readonly address: string };
 
 export const pinKeyOf = (hostPub: string): KeyObject => createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: hostPub }, format: "jwk" });
@@ -91,7 +93,7 @@ export const proveHost = async (o: {
     if (answer.status !== HTTP_OK) return { kind: "unreachable" };
     const json = JSON.parse(answer.body) as { hostId?: unknown; sig?: unknown };
     // Another host id at this address: a stale address, not this host's identity.
-    if (json.hostId !== o.hostId) return { kind: "unreachable" };
+    if (json.hostId !== o.hostId) return { kind: "foreign" };
     if (typeof json.sig !== "string" || !verify(null, hostProofPayload(o.hostId, c), o.pin, Buffer.from(json.sig, B64URL))) return { kind: "mismatch" };
     const hostNow = answer.date === undefined ? Number.NaN : Date.parse(answer.date);
     if (Number.isFinite(hostNow) && Math.abs(hostNow - o.now()) > REMOTE_TS_SKEW_MS) return { kind: "clock-skew", address };
@@ -120,6 +122,8 @@ export const provenConnection = async (o: {
   readonly now: () => number;
   /** The addresses this host proved before: a failing proof there is final (see the rule above). */
   readonly trusted: (route: LanRoute) => boolean;
+  /** An address that answered with another host id (it was reassigned): the caller stops trusting it. */
+  readonly onForeign?: (route: LanRoute) => void;
 }): Promise<{ readonly socket: Duplex; readonly route: LanRoute; readonly proven: LanRoute }> => {
   let mismatched = false;
   let skewed = false;
@@ -131,6 +135,10 @@ export const provenConnection = async (o: {
     }
     if (proof.kind === "clock-skew") {
       skewed = true;
+      continue;
+    }
+    if (proof.kind === "foreign") {
+      o.onForeign?.(route);
       continue;
     }
     if (proof.kind === "unreachable") continue;

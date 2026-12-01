@@ -2,6 +2,7 @@ import { NotFound, RemoteWindowRpcs } from "@aftermath/contracts";
 import { Effect, Option, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { LinkManager } from "../remote/link-manager.js";
+import { PairingClient } from "../remote/pairing-client.js";
 import { WindowHost } from "../remote/window-scope.js";
 import { dbBoundary, dbBoundaryStream } from "./chat.js";
 import { getLayoutFor, saveLayoutFor } from "./dock.js";
@@ -20,10 +21,16 @@ const windowHost = Effect.serviceOption(WindowHost).pipe(
 export const remoteWindowHandlersLayer = RemoteWindowRpcs.toLayer(
   Effect.gen(function* () {
     const links = yield* LinkManager;
+    const pairing = yield* PairingClient;
     const sql = yield* SqlClient.SqlClient;
     const withSql = Effect.provideService(SqlClient.SqlClient, sql);
     return {
       WatchLink: () => Stream.unwrap(Effect.map(windowHost, (hostId) => links.watch(hostId))).pipe(dbBoundaryStream("WatchLink")),
+      ForgetWindowHost: () =>
+        windowHost.pipe(
+          Effect.flatMap((hostId) => links.forget(hostId).pipe(Effect.andThen(pairing.forget(hostId)))),
+          dbBoundary("ForgetWindowHost"),
+        ),
       GetWindowLayout: () => windowHost.pipe(Effect.flatMap(getLayoutFor), withSql, dbBoundary("GetWindowLayout")),
       SaveWindowLayout: ({ layout }) =>
         windowHost.pipe(
