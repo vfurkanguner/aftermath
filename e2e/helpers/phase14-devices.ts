@@ -9,8 +9,9 @@ import { DatabaseSync } from "node:sqlite";
  *
  * Nothing real is ever touched: a fake `xcrun` lists `count` booted simulators in a scratch set (it
  * runs nothing and logs every call), and a stand-in device helper answers the probe, says hello,
- * streams tiny "keyframes" while resumed and logs the input it is sent. No simulator or emulator is
- * booted, listed or driven; the app reaches them through its dev-only test switches
+ * streams tiny "keyframes" while resumed (no config) and logs the input it is sent. No simulator or emulator is
+ * booted, listed or driven. The helper sends no H.264 config, so a renderer never builds a decoder
+ * for the fake units (they count on the wire, and draw nothing). The app reaches them through its dev-only test switches
  * (`AFTERMATH_TEST_DEVICE_SET`, `AFTERMATH_TEST_XCRUN`, `AFTERMATH_TEST_DEVICE_HELPER`).
  */
 
@@ -61,7 +62,7 @@ process.exit(0);
   writeFileSync(
     helper,
     `#!${process.execPath}
-// Phase 14 stand-in device helper: hello, a config, a tiny keyframe every ${STAND_IN_FRAME_MS} ms while resumed; input is logged.
+// Phase 14 stand-in device helper: hello, then a tiny keyframe every ${STAND_IN_FRAME_MS} ms while resumed; input is logged.
 const { appendFileSync } = require("node:fs");
 if (process.argv.includes("--probe")) {
   process.stdout.write(JSON.stringify({ ok: true, xcodePath: "stand-in", simulatorKitPath: "stand-in" }) + "\\n");
@@ -71,7 +72,6 @@ const udid = process.argv[process.argv.indexOf("--udid") + 1];
 const frame = (kind, body) => { const h = Buffer.alloc(5); h.writeUInt32BE(body.length + 1, 0); h[4] = kind; return Buffer.concat([h, body]); };
 const json = (o) => process.stdout.write(frame(1, Buffer.from(JSON.stringify(o))));
 json({ type: "hello", xcode: "stand-in", screen: ${JSON.stringify(STAND_IN_SCREEN)}, input: true, orientation: "portrait" });
-json({ type: "config", avcC: "AQIDBA==", width: 2, height: 2 });
 let paused = true;
 let ts = 0n;
 setInterval(() => {
