@@ -104,6 +104,32 @@ export function lookup(name: string, type: string, ms: number): Promise<{ target
   });
 }
 
+/**
+ * Phase 14 Task 8 (`spoofed-advert`): a harness advert, `dns-sd -R <name> <type> local <port> k=v…`,
+ * as a LAN peer would publish one (a service instance only: it never names this Mac). Resolves once
+ * `dns-sd` reports it registered; `stopAll` (or `stop`) withdraws it.
+ */
+export async function register(name: string, type: string, port: number, txt: Record<string, string>, ms: number): Promise<{ stop(): void }> {
+  const child = start(["-R", name, type, DOMAIN, String(port), ...Object.entries(txt).map(([k, v]) => `${k}=${v}`)]);
+  const stop = () => {
+    child.kill("SIGKILL");
+    running.delete(child);
+  };
+  const registered = await new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms);
+    createInterface({ input: child.stdout! }).on("line", (line) => {
+      if (!/Name now registered and active/.test(line)) return;
+      clearTimeout(timer);
+      resolve(true);
+    });
+  });
+  if (!registered) {
+    stop();
+    throw new Error(`dns-sd -R ${name} ${type}: not registered within ${ms} ms`);
+  }
+  return { stop };
+}
+
 /** This Mac's names (System Settings → Sharing): a run must leave them as it found them. */
 export function macNames(): { computerName: string; localHostName: string } {
   const get = (key: string) => spawnSync("/usr/sbin/scutil", ["--get", key], { encoding: "utf8" }).stdout.trim();

@@ -116,11 +116,17 @@ export async function launchInstance(
 }
 
 /** Closes the app and starts it again on the same HOME, data dir, stand-in and env. */
-export async function relaunchInstance(inst: Instance, opts: { ready?: boolean } = {}): Promise<Instance> {
+export async function relaunchInstance(
+  inst: Instance,
+  opts: { ready?: boolean; env?: Record<string, string>; beforeLaunch?: () => Promise<void> | void } = {},
+): Promise<Instance> {
   const paths = pathsOf.get(inst);
   if (paths === undefined) throw new Error(`instance ${inst.name} was not launched by the rig`);
   await inst.app.close();
-  const next = await launchOn(inst.name, paths, paths.env, paths.preload);
+  // Phase 14 Task 8: work done while the app is down (take its LAN port, edit its database), and
+  // switches for the next launch only (a fresh LAN tap file).
+  await opts.beforeLaunch?.();
+  const next = await launchOn(inst.name, paths, { ...paths.env, ...(opts.env ?? {}) }, paths.preload);
   // The app is up (workspace loaded, shortcuts live) once its project row shows again. `ready:
   // false` is for a launch expected to stop at the boot-failure page.
   if (opts.ready !== false) await expect(next.page.getByTestId("project-row").first()).toBeVisible({ timeout: UI_MS });

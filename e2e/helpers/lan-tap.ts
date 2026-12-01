@@ -108,6 +108,23 @@ export function wsTextMessages(bytes: Buffer): string[] {
   return out;
 }
 
+/**
+ * Phase 14 Task 8 (replay): each connection's first request head as the sniffer captured it, byte
+ * for byte up to and including the blank line, with whether it carried a device signature. A
+ * replay writes exactly these bytes to the host again.
+ */
+export function tapRequestHeads(file: string): { conn: number; head: Buffer; requestLine: string; signed: boolean }[] {
+  const out: { conn: number; head: Buffer; requestLine: string; signed: boolean }[] = [];
+  for (const [conn, bytes] of [...tapConnections(file).entries()].sort((x, y) => x[0] - y[0])) {
+    const end = bytes.in.indexOf(HTTP_HEAD_END);
+    if (end < 0) continue;
+    const head = Buffer.from(bytes.in.subarray(0, end + HTTP_HEAD_END.length));
+    const text = head.toString("latin1");
+    out.push({ conn, head, requestLine: text.slice(0, text.indexOf("\r\n")), signed: /\r\naftermath-sig:/i.test(text) });
+  }
+  return out;
+}
+
 /** What each `/pair` connection's peer sent (its inbound text messages), one array per connection. */
 export function tapPairMessages(file: string, pairPath: string): string[][] {
   const out: string[][] = [];

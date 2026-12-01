@@ -24,22 +24,23 @@
 // as `paired_hosts` exactly as a pairing stores it (the key sealed with B's own data key) while A
 // holds the matching `paired_devices` row (Task 5's `pairing-seeded-equals-paired` proves seeded
 // rows answer as paired ones). Windows hidden; the Mac-name guard runs after every test.
+import { execFileSync } from "node:child_process";
 import { createPrivateKey, randomBytes, createCipheriv, type KeyObject } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, mkdtempSync, openSync, closeSync, ftruncateSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { request as httpRequest } from "node:http";
-import { createServer as createNetServer } from "node:net";
+import { connect as netConnect, createServer as createNetServer, type Server as NetServer } from "node:net";
 import WebSocket from "ws";
 import { expect, type ElectronApplication, type Page, test } from "@playwright/test";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
 import { boardTabs, createCard, dragCard, makeBoardRepo, openBoardViaKey, streamValues } from "./helpers/board";
 import { closeSpotlight, itemsOf, openSpotlight, typeQuery } from "./helpers/spotlight";
 import { type FakeHost, startFakeHost } from "./helpers/fake-host";
-import { macNames, stopAll as stopDnsSd } from "./helpers/dns-sd";
+import { macNames, register as registerAdvert, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
-import { tapConnections, wsTextMessages } from "./helpers/lan-tap";
+import { tapConnections, tapRequestHeads, wsTextMessages } from "./helpers/lan-tap";
 import { rawRpc } from "./helpers/observe";
 import {
   DATA_KEY_FILE,
@@ -50,12 +51,15 @@ import {
   launchInstance,
   openStandIn,
   p14,
+  relaunchInstance,
   STAND_IN_KEY_FILE,
   UI_MS,
 } from "./helpers/phase14";
 import { addProjectRpc, openSettings } from "./helpers/phase9";
 import { send } from "./helpers/project";
-import { makeDevice, seedPairedDevice } from "./helpers/remote-signer";
+import { media } from "./helpers/media";
+import { deviceOf } from "./helpers/phase14-pairing";
+import { HEADER_NONCE, lanRequest, makeDevice, seedPairedDevice, signedHeaders } from "./helpers/remote-signer";
 import { openTerminalViaKey, run, waitForLine } from "./helpers/terminal";
 import { target } from "./helpers/target";
 
@@ -216,6 +220,8 @@ type Rig = {
   tap: string;
   /** B's account on A. */
   accountId: string;
+  /** The switches every instance of this rig shares (Task 8 launches C with them). */
+  env: Record<string, string>;
 };
 
 const rig = async (bEnv: Record<string, string> = {}, opts: { as?: "owner" | "person" } = {}): Promise<Rig> => {
@@ -258,6 +264,7 @@ const rig = async (bEnv: Record<string, string> = {}, opts: { as?: "owner" | "pe
     device: { ...keys, devicePrivD: jwk.d, pkcs8B64, sealed },
     tap,
     accountId,
+    env: base,
   };
 };
 
@@ -422,11 +429,12 @@ test.afterEach(async () => {
 });
 
 /** B alone (no host of ours): signed out, its own data key, for scripted hosts. */
-const clientOnly = async (): Promise<{ b: Instance; version: string }> => {
-  const b = await launchInstance("B" as InstanceName, { env: { AFTERMATH_TEST_REMOTE_BIND: "127.0.0.1", AFTERMATH_TEST_BONJOUR_TYPE: `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp` } });
+const clientOnly = async (): Promise<{ b: Instance; version: string; type: string }> => {
+  const type = `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp`;
+  const b = await launchInstance("B" as InstanceName, { env: { AFTERMATH_TEST_REMOTE_BIND: "127.0.0.1", AFTERMATH_TEST_BONJOUR_TYPE: type } });
   live.push(b);
   const info = await localValue<{ version: string }>(b.page, "GetAppInfo", {});
-  return { b, version: info.version };
+  return { b, version: info.version, type };
 };
 
 /** A scripted host B is paired with (its rows seeded as a pairing writes them). */
@@ -838,4 +846,682 @@ test("link-proxy-guard", async () => {
   // A saw nothing: no link was started.
   expect(tapConnections(r.tap).size).toBe(0);
   evidence(t, { ...answers, hostConnections: tapConnections(r.tap).size });
+});
+
+// ---------------------------------------------------------------- Task 8: link resilience and the replay proofs
+//
+// How this can fail (written before the code):
+// - a sniffed upgrade, HTTP request or `?cap=` URL replayed from A's tap is served (anything but a bare 401);
+// - a forged request (ts +31 s, a nonce already seen, an altered path, a signature for another host
+//   id) is served, or a fresh one with the same key is not (the key never worked);
+// - a ninth socket from one device is accepted, or refusing it disturbs the other eight;
+// - a restarted host (its listener, or the app) leaves B and C needing a re-pair, moves port, or
+//   never shows `Reconnecting to …`; an agent run on A stops with the drop;
+// - a host whose persisted port is taken binds nothing, or B never finds the new port by Bonjour;
+// - a frozen host (no FIN) is never noticed (no ping), noticed later than `LINK_DEAD_AFTER_MS`, or
+//   after it thaws the thread's events arrive with a gap or twice;
+// - with B's clock 45 s ahead B signs anyway (bare 401s), shows no clock copy, or dials A faster
+//   than the backoff;
+// - a 500 MB video through the proxy is buffered (B's server RSS grows with it), or closing the
+//   window leaves the proxy's sockets open;
+// - after A's identity reset B keeps signing toward A, or shows anything but identity-changed;
+// - a spoofed advert carrying A's id gets a signed request, or stops B reaching A at its last
+//   address; a spoof plus a drained `/hello` makes B final `identity-changed`;
+// - a host window open across a re-pair stays on the old link's final state (Task 7 M5);
+// - a window's token still works after its window closed.
+
+/** contracts `RECONNECT_BACKOFF_MS`, `LINK_DEAD_AFTER_MS`, `REMOTE_LINK_LINGER_MS` (restated). */
+const BACKOFF_MS = [250, 500, 1000, 2000, 5000] as const;
+const LINK_DEAD_AFTER_MS = 15_000;
+const LINK_LINGER_MS = 5_000;
+/** The UI shows a link state this long after the server's stream at most (render + poll). */
+const UI_SLACK_MS = 1_000;
+const STALE_TS_MS = 31_000;
+const CLOCK_OFFSET_MS = 45_000;
+const SOCKETS_PER_DEVICE = 8;
+const FREEZE_MS = 20_000;
+const FILES_ROUTE = "/files";
+const HELLO_ROUTE = "/hello";
+const COPY_RECONNECTING = (host: string): string => `Reconnecting to ${host}…`;
+const COPY_CLOCK = (host: string): string => `This Mac's clock differs from ${host}'s by more than 30 s`;
+const COPY_IDENTITY = (host: string): string => `${host}'s identity changed — pair again`;
+const IMAGE_NAME = "replay.png";
+const LARGE_NAME = "large.mp4";
+const LARGE_BYTES = 500 * 1024 * 1024;
+const RSS_GROWTH_MAX_BYTES = 64 * 1024 * 1024;
+const LARGE_READ_MS = 8_000;
+const READ_THROTTLE_MS = 50;
+const RSS_SAMPLE_MS = 200;
+const TAP_POLL_MS = 50;
+const SKEW_WATCH_MS = 12_000;
+const SPOOF_WATCH_MS = 8_000;
+/** The scripted run that streams for ~30 s (`e2e/fixtures/agent/stream-freeze.json`) and its last words. */
+const STREAM_FIXTURE = "stream-freeze";
+const STREAM_START = "Freeze run";
+const STREAM_END = "FREEZE-END.";
+const STREAM_RUN_MS = 60_000;
+const KB = 1024;
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/** C (or another client) paired with A as B is: seeded rows on both sides. */
+const addClient = async (r: Rig, name: InstanceName): Promise<{ inst: Instance; deviceId: string }> => {
+  const inst = await launchInstance(name, { env: r.env });
+  live.push(inst);
+  const keys = makeDevice();
+  seedPairedDevice(join(r.a.dataDir, DB_FILE), keys, { name: FAKE_ACCOUNTS.owner.name, kind: "owner" });
+  seedPairedHost(inst, { hostId: r.host.hostId, name: r.host.hostName, hostPub: r.host.hostPub, deviceId: keys.deviceId, deviceKey: keys.deviceKey, address: "127.0.0.1", port: r.host.port });
+  return { inst, deviceId: keys.deviceId };
+};
+
+/** `inst`: Settings → Other Macs → the host's row → Connect; the new window. */
+const connectOn = async (inst: Instance, hostId: string): Promise<Page> => {
+  const panel = await openSettings(inst.page);
+  const row = panel.getByTestId("settings-paired-hosts").locator(`[data-testid="paired-host-row"][data-host-id="${hostId}"]`);
+  await expect(row).toBeVisible({ timeout: UI_MS });
+  const opened = inst.app.waitForEvent("window", { timeout: UI_MS });
+  await row.getByTestId("paired-host-connect").click();
+  const remote = await opened;
+  await remote.waitForLoadState("domcontentloaded");
+  return remote;
+};
+
+/** Replaces B's pairing with A in place (a re-pair): a new device id and key, sealed as `store` seals it. */
+const resealPairedHost = (b: Instance, hostId: string, deviceId: string, deviceKey: KeyObject): void => {
+  const dataKey = Buffer.from(openStandIn(join(b.keychainDir, STAND_IN_KEY_FILE), join(b.dataDir, KEYCHAIN_DIR, DATA_KEY_FILE)), "base64");
+  const der = deviceKey.export({ format: "der", type: "pkcs8" });
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", dataKey, iv);
+  const ct = Buffer.concat([cipher.update(der), cipher.final()]);
+  const sealed = ["v1", iv.toString("base64url"), ct.toString("base64url"), cipher.getAuthTag().toString("base64url")].join(".");
+  const db = new DatabaseSync(join(b.dataDir, DB_FILE));
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    db.prepare("UPDATE paired_hosts SET device_id = ?, device_key_sealed = ? WHERE host_id = ?").run(deviceId, sealed, hostId);
+  } finally {
+    db.close();
+  }
+};
+
+/** A cap URL (`/files?cap=…`) for `relPath` in alpha, granted by A through B's proxy (a thread made for it). */
+const grantPath = async (r: Rig, remote: Page, relPath: string): Promise<{ url: string; size: number }> => {
+  const s = await proxySession(r, remote);
+  try {
+    const view = okValue<{ id?: string; thread?: { id: string } }>(
+      await s.call("CreateThread", { projectId: r.alpha.id, agent: "claude", model: "haiku", permissionMode: "auto", title: "media" }),
+      "CreateThread",
+    );
+    const threadId = view.id ?? view.thread!.id;
+    return okValue<{ url: string; size: number }>(await s.call("GrantMedia", { source: { kind: "path", threadId, path: relPath } }), "GrantMedia");
+  } finally {
+    s.close();
+  }
+};
+
+/** A fetch of a cap URL from B's remote window (its own token, through the proxy): the status. */
+const windowFetch = (remote: Page, hostId: string, cap: string): Promise<number> =>
+  remote.evaluate(
+    async ({ prefix, hostId, cap }) => {
+      const a = (window as unknown as { aftermath: { serverUrl: string; token: string } }).aftermath;
+      const u = new URL(`${prefix}/${hostId}${cap}`, a.serverUrl);
+      u.searchParams.set("token", a.token);
+      const res = await fetch(u);
+      await res.arrayBuffer();
+      return res.status;
+    },
+    { prefix: PROXY_PREFIX, hostId, cap },
+  );
+
+/** Writes `bytes` to A's LAN port as a sniffer replaying them would: the answer's status and refusal header. */
+const replayRaw = (port: number, bytes: Buffer): Promise<{ status: number; refusal: string | undefined }> =>
+  new Promise((resolve, reject) => {
+    const socket = netConnect(port, "127.0.0.1");
+    let got = Buffer.alloc(0);
+    const timer = setTimeout(() => {
+      socket.destroy();
+      reject(new Error("no answer to the replay"));
+    }, RPC_TIMEOUT_MS);
+    socket.once("connect", () => socket.write(bytes));
+    socket.on("data", (c: Buffer) => {
+      got = Buffer.concat([got, c]);
+      const end = got.indexOf("\r\n\r\n");
+      if (end < 0) return;
+      clearTimeout(timer);
+      const head = got.subarray(0, end).toString("latin1");
+      socket.destroy();
+      resolve({ status: Number(/^HTTP\/1\.1 (\d{3})/.exec(head)?.[1] ?? 0), refusal: /\r\naftermath-refusal: *([^\r]*)/i.exec(head)?.[1] });
+    });
+    socket.once("error", reject);
+  });
+
+/** A raw signed `/rpc` socket to A from this process, with `headers`; open, or the refusal's status. */
+const rawUpgrade = (port: number, headers: Record<string, string>): Promise<{ ws?: WebSocket; status: number }> =>
+  new Promise((resolve) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}${RPC_PATH}`, { headers, perMessageDeflate: false });
+    ws.once("open", () => resolve({ ws, status: HTTP_SWITCHING }));
+    ws.once("unexpected-response", (_req, res) => {
+      res.resume();
+      resolve({ status: res.statusCode ?? 0 });
+    });
+    ws.once("error", () => resolve({ status: 0 }));
+  });
+
+/** One `GetAppInfo` on a raw RPC socket: the version, or a throw. */
+const rawAppInfo = (ws: WebSocket, id: string): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("no GetAppInfo answer")), RPC_TIMEOUT_MS);
+    ws.on("message", (data) => {
+      const parsed = JSON.parse(String(data)) as unknown;
+      for (const raw of Array.isArray(parsed) ? parsed : [parsed]) {
+        const m = raw as { _tag?: string; requestId?: string; exit?: { _tag?: string; value?: { version?: string } } };
+        if (m._tag === "Ping") ws.send(JSON.stringify({ _tag: "Pong" }));
+        if (m._tag === "Exit" && m.requestId === id) {
+          clearTimeout(timer);
+          if (m.exit?._tag === "Success") resolve(String(m.exit.value?.version));
+          else reject(new Error(JSON.stringify(m.exit).slice(0, 200)));
+        }
+      }
+    });
+    ws.send(JSON.stringify({ _tag: "Request", id, tag: "GetAppInfo", payload: {}, headers: [] }));
+  });
+
+const serverPidOf = async (inst: Instance): Promise<number> => (await localValue<{ pid: number }>(inst.page, "GetAppInfo", {})).pid;
+
+/** Established TCP connections of `pid` with `port` at either end (lsof). */
+const tcpWith = (pid: number, port: number): string[] => {
+  try {
+    const out = execFileSync("/usr/sbin/lsof", ["-a", "-p", String(pid), `-iTCP:${port}`, "-sTCP:ESTABLISHED", "-n", "-P", "-Fn"], { encoding: "utf8" });
+    return out.split("\n").filter((l) => l.startsWith("n")).map((l) => l.slice(1));
+  } catch {
+    return [];
+  }
+};
+
+const rssBytes = (pid: number): number => Number(execFileSync("/bin/ps", ["-o", "rss=", "-p", String(pid)], { encoding: "utf8" }).trim()) * KB;
+
+const hellosOnTap = (tap: string): number => tapRequestHeads(tap).filter((h) => h.requestLine.startsWith(`GET ${HELLO_ROUTE}`)).length;
+
+/**
+ * A thread's events through B's proxy, as the renderer reads them: `SubscribeThread` from the last
+ * seq seen, again after every drop. Runs until `stop()`; every seq received, in order.
+ */
+const collectThread = (r: Rig, remote: Page, threadId: string): { seqs: number[]; sessions: () => number; stop: () => Promise<void> } => {
+  const seqs: number[] = [];
+  let sessions = 0;
+  let stopped = false;
+  let current: WebSocket | undefined;
+  const loop = (async () => {
+    const { serverUrl, token } = await remote.evaluate(() => (window as unknown as { aftermath: { serverUrl: string; token: string } }).aftermath);
+    const url = new URL(`${PROXY_PREFIX}/${r.host.hostId}${RPC_PATH}`, serverUrl);
+    url.protocol = "ws:";
+    url.searchParams.set("token", token);
+    while (!stopped) {
+      await new Promise<void>((done) => {
+        const ws = new WebSocket(url.toString(), { perMessageDeflate: false });
+        current = ws;
+        ws.once("open", () => {
+          sessions += 1;
+          ws.send(JSON.stringify({ _tag: "Request", id: "1", tag: "SubscribeThread", payload: { threadId, afterSeq: seqs.at(-1) ?? 0 }, headers: [] }));
+        });
+        ws.on("message", (data) => {
+          const parsed = JSON.parse(String(data)) as unknown;
+          for (const raw of Array.isArray(parsed) ? parsed : [parsed]) {
+            const m = raw as { _tag?: string; requestId?: string; values?: { seq: number }[] };
+            if (m._tag === "Ping") ws.send(JSON.stringify({ _tag: "Pong" }));
+            if (m._tag === "Chunk") {
+              for (const v of m.values ?? []) seqs.push(v.seq);
+              ws.send(JSON.stringify({ _tag: "Ack", requestId: m.requestId }));
+            }
+          }
+        });
+        ws.once("close", () => done());
+        ws.once("error", () => done());
+      });
+      if (!stopped) await sleep(ONE_RUN_SETTLE_MS / 2);
+    }
+  })();
+  return {
+    seqs,
+    sessions: () => sessions,
+    stop: async () => {
+      stopped = true;
+      current?.close();
+      await loop.catch(() => undefined);
+    },
+  };
+};
+
+/** The newest seq A stored for a thread. */
+const dbMaxSeq = (dataDir: string, threadId: string): number => sqlite<{ n: number | null }>(dataDir, "SELECT MAX(seq) AS n FROM messages WHERE thread_id = ?", threadId)[0]?.n ?? 0;
+
+/** A host window: alpha opened, the long scripted run sent; its thread id once it streams. */
+const startLongRun = async (r: Rig, remote: Page): Promise<string> => {
+  await remote.getByTestId("project-row").filter({ hasText: r.alpha.name }).click();
+  await send(remote, STREAM_FIXTURE);
+  await expect(remote.getByText(STREAM_START).first()).toBeVisible({ timeout: UI_MS });
+  const threadId = await remote.getByTestId("chat-panel").first().getAttribute("data-thread-id");
+  expect(threadId).toBeTruthy();
+  return threadId!;
+};
+
+const expectGapless = (seqs: number[], max: number): void => {
+  expect(new Set(seqs).size, "a thread event arrived twice").toBe(seqs.length);
+  expect(seqs, "thread events with a gap or out of order").toEqual(Array.from({ length: max }, (_, i) => i + 1));
+};
+
+test("replay-captured", async () => {
+  const t = "replay-captured";
+  const r = await rig();
+  copyFileSync(media("red.png"), join(r.a.repo, IMAGE_NAME));
+  const { remote } = await connect(r);
+  await expectOnline(r, remote);
+  const cap = await grantPath(r, remote, IMAGE_NAME);
+  expect(await windowFetch(remote, r.host.hostId, cap.url)).toBe(200);
+  const heads = tapRequestHeads(r.tap).filter((h) => h.signed);
+  const upgrade = heads.find((h) => h.requestLine.startsWith(`GET ${RPC_PATH} `));
+  const files = heads.find((h) => h.requestLine.startsWith(`GET ${FILES_ROUTE}?`));
+  expect(upgrade, "no signed upgrade on A's tap").toBeDefined();
+  expect(files, "no signed cap request on A's tap").toBeDefined();
+  const capPath = files!.requestLine.split(" ")[1]!;
+  // The sniffer has the URL and the old signature, never the key: fresh ts and nonce, the old signature.
+  const resent = files!.head
+    .toString("latin1")
+    .replace(/\r\naftermath-ts: *[^\r]*/i, `\r\nAftermath-Ts: ${Date.now()}`)
+    .replace(/\r\naftermath-nonce: *[^\r]*/i, `\r\nAftermath-Nonce: ${randomBytes(16).toString("base64url")}`);
+  const attempts = [
+    { what: "captured upgrade, byte for byte", answer: await replayRaw(r.host.port, upgrade!.head) },
+    { what: "captured HTTP request, byte for byte", answer: await replayRaw(r.host.port, files!.head) },
+    { what: "captured ?cap= request, fresh ts and nonce, its old signature", answer: await replayRaw(r.host.port, Buffer.from(resent, "latin1")) },
+    { what: "captured ?cap= URL, unsigned", answer: await replayRaw(r.host.port, Buffer.from(`GET ${capPath} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n`, "latin1")) },
+  ];
+  for (const a of attempts) {
+    expect(a.answer.status, a.what).toBe(HTTP_UNAUTHORIZED);
+    expect(a.answer.refusal, a.what).toBeUndefined();
+  }
+  evidence(t, { replayAttempts: attempts.map((a) => ({ what: a.what, status: a.answer.status })), capturedFrom: [upgrade!.requestLine.split("?")[0], `${FILES_ROUTE}?cap=<cap>`] });
+});
+
+test("replay-forged", async () => {
+  const t = "replay-forged";
+  const r = await rig();
+  copyFileSync(media("red.png"), join(r.a.repo, IMAGE_NAME));
+  const { remote } = await connect(r);
+  await expectOnline(r, remote);
+  const cap = await grantPath(r, remote, IMAGE_NAME);
+  // B's own device key, out of B's sealed store with B's data key (the Keychain stand-in).
+  const device = deviceOf(r.a, r.b, r.host.hostId);
+  const sign = (o: { path: string; ts?: number; nonce?: string; hostId?: string }) =>
+    signedHeaders({ deviceKey: device.deviceKey, deviceId: device.deviceId, hostId: o.hostId ?? r.host.hostId, method: "GET", path: o.path, ...(o.ts === undefined ? {} : { ts: o.ts }), ...(o.nonce === undefined ? {} : { nonce: o.nonce }) });
+  const get = async (path: string, headers: Record<string, string>) => (await lanRequest(r.host.port, path, { headers })).status;
+  const used = sign({ path: cap.url });
+  const altered = cap.url.replace(/.$/, (c) => (c === "A" ? "B" : "A"));
+  const attempts = [
+    { what: "fresh (the key works)", status: await get(cap.url, used), want: 200 },
+    { what: "ts +31 s", status: await get(cap.url, sign({ path: cap.url, ts: Date.now() + STALE_TS_MS })), want: HTTP_UNAUTHORIZED },
+    { what: "reused nonce, signed afresh", status: await get(cap.url, sign({ path: cap.url, nonce: used[HEADER_NONCE]! })), want: HTTP_UNAUTHORIZED },
+    { what: "altered path", status: await get(altered, sign({ path: cap.url })), want: HTTP_UNAUTHORIZED },
+    { what: "valid signature for another hostId", status: await get(cap.url, sign({ path: cap.url, hostId: randomHostId() })), want: HTTP_UNAUTHORIZED },
+    { what: "fresh again", status: await get(cap.url, sign({ path: cap.url })), want: 200 },
+  ];
+  for (const a of attempts) expect(a.status, a.what).toBe(a.want);
+  evidence(t, { replayAttempts: attempts });
+});
+
+test("link-socket-cap", async () => {
+  const t = "link-socket-cap";
+  const r = await rig();
+  const device = deviceOf(r.a, r.b, r.host.hostId);
+  const headers = () => signedHeaders({ deviceKey: device.deviceKey, deviceId: device.deviceId, hostId: r.host.hostId, method: "GET", path: RPC_PATH });
+  const held: WebSocket[] = [];
+  try {
+    for (let i = 0; i < SOCKETS_PER_DEVICE; i++) {
+      const s = await rawUpgrade(r.host.port, headers());
+      expect(s.status, `socket ${i + 1}`).toBe(HTTP_SWITCHING);
+      held.push(s.ws!);
+    }
+    const ninth = await rawUpgrade(r.host.port, headers());
+    expect(ninth.status).toBe(HTTP_UNAUTHORIZED);
+    // The eight stay up and answer.
+    const versions = await Promise.all(held.map((ws, i) => rawAppInfo(ws, String(i + 1))));
+    expect(versions).toHaveLength(SOCKETS_PER_DEVICE);
+    evidence(t, { held: held.length, ninth: ninth.status, answered: versions.length });
+  } finally {
+    for (const ws of held) ws.terminate();
+  }
+});
+
+test("link-reconnect-restart", async () => {
+  test.setTimeout(240_000);
+  const t = "link-reconnect-restart";
+  const r = await rig();
+  const c = await addClient(r, "C");
+  const bWin = await connectOn(r.b, r.host.hostId);
+  const cWin = await connectOn(c.inst, r.host.hostId);
+  for (const w of [bWin, cWin]) await expectOnline(r, w);
+  const threadId = await startLongRun(r, bWin);
+  const devicesBefore = sqlite<{ id: string }>(r.a.dataDir, "SELECT id FROM paired_devices WHERE revoked_at IS NULL ORDER BY id");
+
+  // Drop 1, mid-run: A's listener restarts (Remote access Off → On).
+  await localValue(r.a.page, "SetRemoteAccess", { on: false });
+  for (const w of [bWin, cWin]) await expect(w.getByTestId("link-overlay")).toHaveText(COPY_RECONNECTING(r.host.hostName), { timeout: LINK_MS });
+  await screenshot(bWin, t, "b-reconnecting");
+  await screenshot(cWin, t, "c-reconnecting");
+  await localValue(r.a.page, "SetRemoteAccess", { on: true });
+  const again = await remoteHostOn(r.a.page);
+  expect(again.port).toBe(r.host.port);
+  for (const w of [bWin, cWin]) await expect(w.getByTestId("connection-chip")).toHaveAttribute("data-state", "online", { timeout: LINK_MS });
+  // The run on A went on regardless, and B's window shows its end.
+  await expect(bWin.getByText(STREAM_END, { exact: false })).toBeVisible({ timeout: STREAM_RUN_MS });
+  const runSeq = dbMaxSeq(r.a.dataDir, threadId);
+
+  // Drop 2: A's app restarts. B and C come back by themselves, on the same port, with no re-pair.
+  const comeBack = (s: string[]) => s.includes("reconnecting") && s.lastIndexOf("online") > s.indexOf("reconnecting");
+  const watchB = linkStates(r.b, r.host.hostId, comeBack, STREAM_RUN_MS);
+  const watchC = linkStates(c.inst, r.host.hostId, comeBack, STREAM_RUN_MS);
+  await sleep(ONE_RUN_SETTLE_MS);
+  const a2 = await relaunchInstance(r.a, { env: { AFTERMATH_TEST_LAN_TAP: join(dirname(r.tap), "lan-2.tap") } });
+  live = live.filter((i) => i !== r.a);
+  live.push(a2);
+  const relaunched = await remoteHostOn(a2.page);
+  expect(relaunched.port).toBe(r.host.port);
+  const [statesB, statesC] = await Promise.all([watchB, watchC]);
+  for (const s of [statesB, statesC]) {
+    expect(s).toContain("reconnecting");
+    expect(s.at(-1)).toBe("online");
+  }
+  for (const w of [bWin, cWin]) await expect(w.getByTestId("connection-chip")).toHaveAttribute("data-state", "online", { timeout: LINK_MS });
+  expect(sqlite<{ id: string }>(a2.dataDir, "SELECT id FROM paired_devices WHERE revoked_at IS NULL ORDER BY id")).toEqual(devicesBefore);
+  await screenshot(bWin, t, "b-online-after-restart");
+  await screenshot(cWin, t, "c-online-after-restart");
+  evidence(t, { port: r.host.port, portAfterOffOn: again.port, portAfterRestart: relaunched.port, statesB, statesC, threadId, runLastSeq: runSeq, devices: devicesBefore.length });
+});
+
+test("remote-port-taken-on-restart", async () => {
+  test.setTimeout(180_000);
+  const t = "remote-port-taken-on-restart";
+  const r = await rig();
+  const { remote } = await connect(r);
+  await expectOnline(r, remote);
+  const deviceBefore = sqlite<{ deviceId: string }>(r.b.dataDir, "SELECT device_id AS deviceId FROM paired_hosts WHERE host_id = ?", r.host.hostId);
+  let squatter: NetServer | undefined;
+  try {
+    const a2 = await relaunchInstance(r.a, {
+      env: { AFTERMATH_TEST_LAN_TAP: join(dirname(r.tap), "lan-2.tap") },
+      // Another process takes A's persisted port while A is down.
+      beforeLaunch: () =>
+        new Promise<void>((resolve, reject) => {
+          squatter = createNetServer((s) => s.destroy());
+          squatter.once("error", reject);
+          squatter.listen(r.host.port, "127.0.0.1", () => resolve());
+        }),
+    });
+    live = live.filter((i) => i !== r.a);
+    live.push(a2);
+    const moved = await remoteHostOn(a2.page);
+    expect(moved.hostId).toBe(r.host.hostId);
+    expect(moved.port).not.toBe(r.host.port);
+    expect(sqlite<{ port: number }>(a2.dataDir, "SELECT port FROM remote_host")[0]!.port).toBe(moved.port);
+    // B finds the new port by Bonjour and comes back without a re-pair.
+    await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "online", { timeout: LINK_MS * 2 });
+    await expect(remote.getByTestId("project-row")).toHaveCount(2, { timeout: UI_MS });
+    const lastAddresses = sqlite<{ a: string }>(r.b.dataDir, "SELECT last_addresses AS a FROM paired_hosts WHERE host_id = ?", r.host.hostId)[0]!.a;
+    expect((JSON.parse(lastAddresses) as { port: number }[])[0]!.port).toBe(moved.port);
+    expect(sqlite<{ deviceId: string }>(r.b.dataDir, "SELECT device_id AS deviceId FROM paired_hosts WHERE host_id = ?", r.host.hostId)).toEqual(deviceBefore);
+    await screenshot(remote, t, "b-online-new-port");
+    evidence(t, { oldPort: r.host.port, newPort: moved.port, bLastAddresses: JSON.parse(lastAddresses) });
+  } finally {
+    await new Promise<void>((res) => (squatter === undefined ? res() : squatter.close(() => res())));
+  }
+});
+
+test("remote-host-frozen", async () => {
+  test.setTimeout(180_000);
+  const t = "remote-host-frozen";
+  const r = await rig();
+  const { remote } = await connect(r);
+  await expectOnline(r, remote);
+  const threadId = await startLongRun(r, remote);
+  const pid = await serverPidOf(r.a);
+  const collector = collectThread(r, remote, threadId);
+  await sleep(ONE_RUN_SETTLE_MS);
+  process.kill(pid, "SIGSTOP");
+  const frozenAt = Date.now();
+  let noticedMs = -1;
+  try {
+    await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "reconnecting", { timeout: LINK_DEAD_AFTER_MS + UI_SLACK_MS });
+    noticedMs = Date.now() - frozenAt;
+    await expect(remote.getByTestId("link-overlay")).toHaveText(COPY_RECONNECTING(r.host.hostName));
+    await screenshot(remote, t, "b-reconnecting");
+    await sleep(Math.max(0, FREEZE_MS - (Date.now() - frozenAt)));
+  } finally {
+    process.kill(pid, "SIGCONT");
+  }
+  await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "online", { timeout: LINK_MS });
+  await expect(remote.getByText(STREAM_END, { exact: false })).toBeVisible({ timeout: STREAM_RUN_MS });
+  await expect.poll(() => collector.seqs.at(-1) ?? 0, { timeout: UI_MS }).toBe(dbMaxSeq(r.a.dataDir, threadId));
+  await collector.stop();
+  const max = dbMaxSeq(r.a.dataDir, threadId);
+  expectGapless(collector.seqs, max);
+  await expect(remote.getByText(STREAM_END, { exact: false })).toHaveCount(1);
+  await screenshot(remote, t, "b-online-after-thaw");
+  evidence(t, { frozenMs: FREEZE_MS, noticedMs, deadAfterMs: LINK_DEAD_AFTER_MS, events: collector.seqs.length, lastSeq: max, subscribeSessions: collector.sessions() });
+});
+
+test("remote-clock-skew", async () => {
+  const t = "remote-clock-skew";
+  const dir = mkdtempSync(join(tmpdir(), "aftermath-e2e-clock-"));
+  scratch.push(dir);
+  const offsetFile = join(dir, "clock-offset");
+  writeFileSync(offsetFile, String(CLOCK_OFFSET_MS));
+  const r = await rig({ AFTERMATH_TEST_CLOCK_OFFSET_FILE: offsetFile });
+  const { remote, clickedAt } = await connect(r);
+  await expect(remote.getByTestId("link-overlay")).toContainText(COPY_CLOCK(r.host.hostName), { timeout: UI_MS });
+  await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "clock-skew");
+  await screenshot(remote, t, "b-clock-skew");
+  // Every `/hello` A sees, timed as it shows on the tap.
+  const arrivals: number[] = [];
+  while (Date.now() - clickedAt < SKEW_WATCH_MS) {
+    const n = hellosOnTap(r.tap);
+    while (arrivals.length < n) arrivals.push(Date.now());
+    await sleep(TAP_POLL_MS);
+  }
+  const gaps = arrivals.slice(1).map((at, i) => at - arrivals[i]!);
+  gaps.forEach((gap, i) => expect(gap, `gap ${i + 1}`).toBeGreaterThanOrEqual(BACKOFF_MS[Math.min(i, BACKOFF_MS.length - 1)]! - 2 * TAP_POLL_MS));
+  // Nothing signed ever left B: the proof's `Date` stopped it.
+  expect(tapRequestHeads(r.tap).filter((h) => h.signed)).toEqual([]);
+  // The clocks agree again: B comes online by itself.
+  unlinkSync(offsetFile);
+  await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "online", { timeout: LINK_MS });
+  evidence(t, { offsetMs: CLOCK_OFFSET_MS, hellos: arrivals.length, gapsMs: gaps, signedToA: 0 });
+});
+
+test("remote-proxy-large-media", async () => {
+  test.setTimeout(180_000);
+  const t = "remote-proxy-large-media";
+  const r = await rig();
+  // A real mp4 head, then sparse zeros to 500 MB.
+  const path = join(r.a.repo, LARGE_NAME);
+  copyFileSync(media("clip.mp4"), path);
+  const fd = openSync(path, "r+");
+  ftruncateSync(fd, LARGE_BYTES);
+  closeSync(fd);
+  const { remote } = await connect(r);
+  await expectOnline(r, remote);
+  const cap = await grantPath(r, remote, LARGE_NAME);
+  expect(cap.size).toBe(LARGE_BYTES);
+  const bPid = await serverPidOf(r.b);
+  const aPid = await serverPidOf(r.a);
+  const rss0 = rssBytes(bPid);
+  // B's window reads the video slowly, through the proxy, with a range.
+  void remote
+    .evaluate(
+      async ({ prefix, hostId, cap, throttle }) => {
+        const a = (window as unknown as { aftermath: { serverUrl: string; token: string } }).aftermath;
+        const u = new URL(`${prefix}/${hostId}${cap}`, a.serverUrl);
+        u.searchParams.set("token", a.token);
+        const progress = { status: 0, read: 0 };
+        (window as unknown as { __large: typeof progress }).__large = progress;
+        const res = await fetch(u, { headers: { range: "bytes=0-" } });
+        progress.status = res.status;
+        const reader = res.body!.getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          progress.read += value.length;
+          await new Promise((res) => setTimeout(res, throttle));
+        }
+      },
+      { prefix: PROXY_PREFIX, hostId: r.host.hostId, cap: cap.url, throttle: READ_THROTTLE_MS },
+    )
+    .catch(() => undefined);
+  let rssMax = rss0;
+  const started = Date.now();
+  while (Date.now() - started < LARGE_READ_MS) {
+    rssMax = Math.max(rssMax, rssBytes(bPid));
+    await sleep(RSS_SAMPLE_MS);
+  }
+  const progress = await remote.evaluate(() => (window as unknown as { __large: { status: number; read: number } }).__large);
+  expect(progress.status).toBe(206);
+  expect(progress.read).toBeGreaterThan(0);
+  expect(progress.read).toBeLessThan(LARGE_BYTES);
+  expect(rssMax - rss0).toBeLessThanOrEqual(RSS_GROWTH_MAX_BYTES);
+  const bToA = tcpWith(bPid, r.host.port);
+  const aFromB = tcpWith(aPid, r.host.port);
+  expect(bToA.length).toBeGreaterThan(0);
+  // Closing the window mid-stream ends both of the proxy's sockets (and, after the linger, the link).
+  await remote.close();
+  const closedAt = Date.now();
+  await expect.poll(() => tcpWith(bPid, r.host.port).length, { timeout: LINK_LINGER_MS + UI_MS }).toBe(0);
+  await expect.poll(() => tcpWith(aPid, r.host.port).length, { timeout: UI_MS }).toBe(0);
+  evidence(t, {
+    fileBytes: LARGE_BYTES,
+    readBytes: progress.read,
+    rssBeforeBytes: rss0,
+    rssMaxBytes: rssMax,
+    rssGrowthBytes: rssMax - rss0,
+    rssGrowthMaxBytes: RSS_GROWTH_MAX_BYTES,
+    socketsWhileStreaming: { bToA: bToA.length, aFromB: aFromB.length },
+    allClosedAfterMs: Date.now() - closedAt,
+  });
+});
+
+test("identity-reset-stops-signing", async () => {
+  test.setTimeout(180_000);
+  const t = "identity-reset-stops-signing";
+  const r = await rig();
+  const { remote } = await connect(r);
+  await expectOnline(r, remote);
+  const tap2 = join(dirname(r.tap), "lan-after-reset.tap");
+  // A's host key no longer opens (its Keychain item was reset): A makes a new identity on boot.
+  const a2 = await relaunchInstance(r.a, {
+    env: { AFTERMATH_TEST_LAN_TAP: tap2 },
+    beforeLaunch: () => {
+      const db = new DatabaseSync(join(r.a.dataDir, DB_FILE));
+      try {
+        db.exec("PRAGMA busy_timeout = 5000");
+        const { sealed } = db.prepare("SELECT private_key_sealed AS sealed FROM remote_host").get() as { sealed: string };
+        const parts = sealed.split(".");
+        parts[3] = randomBytes(Buffer.from(parts[3]!, "base64url").length).toString("base64url");
+        db.prepare("UPDATE remote_host SET private_key_sealed = ?").run(parts.join("."));
+      } finally {
+        db.close();
+      }
+    },
+  });
+  live = live.filter((i) => i !== r.a);
+  live.push(a2);
+  const after = await remoteHostOn(a2.page);
+  expect(after.hostId).toBe(r.host.hostId);
+  expect(after.hostPub).not.toBe(r.host.hostPub);
+  await expect(remote.getByTestId("link-overlay")).toContainText(COPY_IDENTITY(r.host.hostName), { timeout: LINK_MS });
+  await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "identity-changed");
+  await sleep(QUIET_WATCH_MS);
+  const heads = tapRequestHeads(tap2);
+  expect(heads.some((h) => h.requestLine.startsWith(`GET ${HELLO_ROUTE}`))).toBe(true);
+  expect(heads.filter((h) => h.signed)).toEqual([]);
+  await screenshot(remote, t, "b-identity-changed");
+  evidence(t, { hostId: after.hostId, pinChanged: true, requestsAfterReset: heads.map((h) => h.requestLine.split("?")[0]), signedAfterReset: 0 });
+});
+
+test("spoofed-advert", async () => {
+  const t = "spoofed-advert";
+  // B browses a type of its own, where only the spoof advertises: Bonjour gives B only the spoof.
+  const spoofType = `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp`;
+  const r = await rig({ AFTERMATH_TEST_BONJOUR_TYPE: spoofType });
+  const { version } = await localValue<{ version: string }>(r.b.page, "GetAppInfo", {});
+  // It names A's id and proves its own key.
+  const spoof = await startFakeHost({ hostId: r.host.hostId, hello: () => "ok", upgrade: "ok", version });
+  fakes.push(spoof);
+  await registerAdvert(`spoof-${randomBytes(3).toString("hex")}`, spoofType, spoof.port, { v: "1", id: r.host.hostId }, UI_MS);
+  const { remote } = await connect(r);
+  await expectOnline(r, remote);
+  // The Bonjour address was tried first, failed the proof, and got nothing signed; A, at its last address, did.
+  expect(spoof.log.filter((x) => x.kind === "hello").length).toBeGreaterThan(0);
+  expect(spoof.log.filter((x) => x.signed || x.kind === "upgrade")).toEqual([]);
+  expect(proofOrder(r.tap).signed).toBeGreaterThan(0);
+  await screenshot(remote, t, "b-online-despite-spoof");
+  evidence(t, { spoofLog: spoof.log, signedToA: proofOrder(r.tap).signed });
+});
+
+test("link-spoof-drain-not-final", async () => {
+  const t = "link-spoof-drain-not-final";
+  const { b, version, type } = await clientOnly();
+  // The real host at B's pinned address, its `/hello` drained (rate-limited); a spoof of its id on Bonjour.
+  let drained = true;
+  const real = await pairFake(b, { hostId: randomHostId(), hello: () => (drained ? "unauthorized" : "ok"), upgrade: "ok", version });
+  const spoof = await startFakeHost({ hostId: real.hostId, hello: () => "ok", upgrade: "ok", version });
+  fakes.push(spoof);
+  await registerAdvert(`spoof-${randomBytes(3).toString("hex")}`, type, spoof.port, { v: "1", id: real.hostId }, UI_MS);
+  const states = await linkStates(b, real.hostId, () => false, SPOOF_WATCH_MS);
+  expect(states.filter((x) => x !== "connecting" && x !== "reconnecting")).toEqual([]);
+  expect(spoof.log.filter((x) => x.kind === "hello").length).toBeGreaterThan(0);
+  expect(spoof.log.filter((x) => x.signed || x.kind === "upgrade")).toEqual([]);
+  // The host recovers: online.
+  drained = false;
+  const after = await linkStates(b, real.hostId, (s) => s.includes("online"));
+  expect(after.at(-1)).toBe("online");
+  evidence(t, { rule: "a failing proof is final only at an address this host proved before (its last good addresses)", statesWhileDrained: states, statesAfter: after, spoofHellos: spoof.log.filter((x) => x.kind === "hello").length });
+});
+
+test("link-repair-unwedges-window", async () => {
+  const t = "link-repair-unwedges-window";
+  const r = await rig();
+  const { remote } = await connect(r);
+  await expectOnline(r, remote);
+  // A ends B's device and B's sockets drop: B's link is removed.
+  const db = new DatabaseSync(join(r.a.dataDir, DB_FILE));
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    db.prepare("UPDATE paired_devices SET revoked_at = ? WHERE id = ?").run(new Date().toISOString(), r.device.deviceId);
+  } finally {
+    db.close();
+  }
+  await localValue(r.a.page, "SetRemoteAccess", { on: false });
+  await localValue(r.a.page, "SetRemoteAccess", { on: true });
+  await remoteHostOn(r.a.page);
+  await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "removed", { timeout: LINK_MS });
+  await screenshot(remote, t, "b-removed");
+  // A re-pair, with the window still open: a new device on A, B's row replaced in place.
+  const keys = makeDevice();
+  seedPairedDevice(join(r.a.dataDir, DB_FILE), keys, { name: FAKE_ACCOUNTS.owner.name, kind: "owner" });
+  resealPairedHost(r.b, r.host.hostId, keys.deviceId, keys.deviceKey);
+  await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "online", { timeout: LINK_MS });
+  await expect(remote.getByTestId("project-row")).toHaveCount(2, { timeout: UI_MS });
+  await screenshot(remote, t, "b-online-after-repair");
+  evidence(t, { before: "removed", after: "online", sameWindow: true });
+});
+
+test("link-window-token-revoked-on-close", async () => {
+  const t = "link-window-token-revoked-on-close";
+  const r = await rig();
+  const { remote } = await connect(r);
+  await expectOnline(r, remote);
+  const token = await remote.evaluate(() => (window as unknown as { aftermath: { token: string } }).aftermath.token);
+  const port = await r.b.serverPort();
+  const route = `${PROXY_PREFIX}/${r.host.hostId}${WINDOW_RPC_PATH}?token=${encodeURIComponent(token)}`;
+  const open = await rawLocal(port, route, {}, true);
+  expect(open).toBe(HTTP_SWITCHING);
+  await remote.close();
+  await expect.poll(() => rawLocal(port, route, {}, true), { timeout: UI_MS }).toBe(HTTP_UNAUTHORIZED);
+  evidence(t, { whileOpen: open, afterClose: HTTP_UNAUTHORIZED });
 });
