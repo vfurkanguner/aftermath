@@ -410,6 +410,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
             pairingOpen: pairing.isOpen,
             presence,
             unpair: unpairDevice,
+            now: config.now,
           }).pipe(Scope.provide(scope));
           control = lan;
           const advert = yield* advertOf(id, acceptor.port).pipe(Scope.provide(scope));

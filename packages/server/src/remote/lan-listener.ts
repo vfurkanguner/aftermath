@@ -310,7 +310,12 @@ const acceptorServer = (address: { readonly host: string; readonly port: number 
   return server;
 };
 
-const helloRoute = (identity: HostIdentity) =>
+/**
+ * `/hello`: the host proof. Its `Date` header is the clock the signature check reads (`now`), so a
+ * client compares its own clock with the one that will judge its timestamps (the same as Node's own
+ * `Date` in production; an E2E clock offset moves both).
+ */
+const helloRoute = (identity: HostIdentity, now: () => number) =>
   HttpRouter.use((router) =>
     router.add(
       "GET",
@@ -320,7 +325,7 @@ const helloRoute = (identity: HostIdentity) =>
         const c = new URL(request.url, "http://lan").searchParams.get(HELLO_CHALLENGE_PARAM);
         if (c === null || c.length === 0 || c.length > HELLO_CHALLENGE_MAX || !CHALLENGE.test(c)) return unauthorized();
         const sig = identity.sign(hostProofPayload(identity.hostId, c)).toString("base64url");
-        return HttpServerResponse.jsonUnsafe({ hostId: identity.hostId, sig }, { status: HTTP_OK, headers: NO_STORE_CLOSE });
+        return HttpServerResponse.jsonUnsafe({ hostId: identity.hostId, sig }, { status: HTTP_OK, headers: { ...NO_STORE_CLOSE, date: new Date(now()).toUTCString() } });
       }),
     ),
   );
@@ -367,6 +372,8 @@ export interface LanListenerConfig {
   readonly capRoutes?: LanCapRoutes | undefined;
   /** The pairing WebSocket (Task 5), served at `/pair`; the guard lets it through only while `pairingOpen()`. */
   readonly pair?: LanRpcRoute | undefined;
+  /** The clock the signature check reads; `/hello`'s `Date` header follows it. `Date.now` when absent. */
+  readonly now?: (() => number) | undefined;
   /** A device's first socket opened, its last one closed (Task 10). */
   readonly presence?: LanPresence | undefined;
   /**
@@ -420,8 +427,8 @@ export const serveLan = (config: LanListenerConfig): Effect.Effect<LanControl, n
     const pair = config.pair;
     const withRpc =
       rpc === undefined
-        ? helloRoute(config.identity)
-        : Layer.merge(helloRoute(config.identity), HttpRouter.use((router) => router.add("GET", RPC_PATH, rpc)));
+        ? helloRoute(config.identity, config.now ?? Date.now)
+        : Layer.merge(helloRoute(config.identity, config.now ?? Date.now), HttpRouter.use((router) => router.add("GET", RPC_PATH, rpc)));
     const withPair = pair === undefined ? withRpc : Layer.merge(withRpc, HttpRouter.use((router) => router.add("GET", PAIR_PATH, pair)));
     const withCaps = config.capRoutes === undefined ? withPair : Layer.merge(withPair, config.capRoutes);
     const unpair = config.unpair;
