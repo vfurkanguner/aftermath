@@ -72,12 +72,13 @@ export function isolationEnv(root: string): Record<string, string> {
  * The probe on `home` with the test env cut to the allowlist for exactly the launch call (launchApp
  * reads `process.env` synchronously before its first await), then restored.
  */
-export async function launchPackaged(env: Record<string, string>, home: string): Promise<Launched> {
+export async function launchPackaged(env: Record<string, string>, home: string, opts: { target: "packaged" }): Promise<Launched> {
   const saved = { ...process.env };
   for (const key of Object.keys(process.env)) if (!ALLOWED_ENV.includes(key)) delete process.env[key];
   let pending: Promise<Launched>;
   try {
-    pending = launchApp(env, { target: "packaged", home });
+    // The spec names the target itself, so global-setup sees it launches the probe.
+    pending = launchApp(env, { target: opts.target, home });
   } finally {
     for (const key of Object.keys(process.env)) delete process.env[key];
     Object.assign(process.env, saved);

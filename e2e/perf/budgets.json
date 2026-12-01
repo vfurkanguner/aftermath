@@ -479,6 +479,74 @@
     "hard": true,
     "note": "Phase 13 Task 5: 10 sequential test runs on the fixture (alternating pass and fail, after one warm-up run of each); after them, everything settled, minus the warm-up baseline (same board state). Server heap after a forced GC. Copies phase-6 board-open-close-50.serverHeapGrowthBytes (SERVER_HEAP_SLACK_BYTES)."
   },
+  "perf-device.iosFpsP50": {
+    "min": 55,
+    "unit": "fps",
+    "hard": true,
+    "note": "Device panel Task 5 (phase-12-perf.spec.ts): frames drawn on the Device tab's canvas per second (its data-frames counter, 1 s buckets over 10 s) while the iOS flip app animates every display refresh; p50. The spec's own line (iOS >= 55 fps p50): a floor, never lowered."
+  },
+  "perf-device.iosInputP95Ms": {
+    "max": 80,
+    "unit": "ms",
+    "hard": true,
+    "note": "Device panel Task 5 (phase-12-perf.spec.ts): input-to-photon on iOS: a canvas pointerdown (the renderer's own timestamp) to the first drawn canvas frame of the other colour in the flip app (a full-screen colour flip on every touch-down); p95 of 20 taps. The spec's own line (<= 80 ms p95)."
+  },
+  "perf-device.androidFpsP50": {
+    "min": 30,
+    "unit": "fps",
+    "hard": true,
+    "note": "Device panel Task 5 (phase-12-perf.spec.ts): as iosFpsP50, for the Android flip activity animating every frame (Choreographer). The spec's own line (Android >= 30 fps p50): a floor, never lowered."
+  },
+  "perf-device.androidInputP95Ms": {
+    "max": 120,
+    "unit": "ms",
+    "hard": true,
+    "note": "Device panel Task 5 (phase-12-perf.spec.ts): as iosInputP95Ms, for the Android flip activity. The spec's own line (<= 120 ms p95)."
+  },
+  "perf-device-soak.heapGrowthPct": {
+    "max": 10,
+    "unit": "%",
+    "hard": true,
+    "alt": {
+      "metric": "perf-device-soak.heapGrowthMb",
+      "max": 4
+    },
+    "note": "Device panel Task 5 (phase-12-perf.spec.ts): renderer JS heap after 20 Device-tab open/close cycles (the fixture simulator, picker -> live -> close) vs after one warm-up cycle, forced GCs. Copies perf-soak.heapGrowthPct."
+  },
+  "perf-device-soak.domNodesGrowthPct": {
+    "max": 5,
+    "unit": "%",
+    "hard": true,
+    "note": "Copies perf-soak.domNodesGrowthPct."
+  },
+  "perf-device-soak.listenersGrowth": {
+    "relativeTo": "perf-device-soak.listenersBaseline",
+    "factor": 0.02,
+    "floor": 10,
+    "unit": "count",
+    "hard": true,
+    "note": "Copies perf-soak.listenersGrowth."
+  },
+  "perf-device-soak.serverHeapGrowthMb": {
+    "relativeTo": "perf-device-soak.serverHeapBaselineMb",
+    "factor": 0.1,
+    "floor": 4,
+    "unit": "MB",
+    "hard": true,
+    "note": "Server heap (GetDiagnostics with a GC) after the cycles vs the warm-up. Copies perf-soak.serverHeapGrowthMb."
+  },
+  "perf-device-soak.serverFdsGrowth": {
+    "max": 0,
+    "unit": "count",
+    "hard": true,
+    "note": "The server's open file descriptors (lsof -p) after the cycles minus after the warm-up: every helper pipe and stream socket is closed. Copies perf-kanban-test-runs.fdsGrowth (back to baseline)."
+  },
+  "perf-device-soak.helpersAfter": {
+    "max": 0,
+    "unit": "count",
+    "hard": true,
+    "note": "aftermath-device-helper processes below the server once the last cycle closed its device. Back to baseline (0), as perf-side.serverTerminalsAfterCloseGrowth."
+  },
   "phase-5": {
     "$comment": "Phase 5 budgets (plan 2026-11-27-phase-5-terminal-diff, Global Constraints: the owner's own numbers, so every entry is hard). Keyed <test>.<metric>; e2e/helpers/perf.ts holds the same numbers as constants and recordPerf fails when the two disagree. Measured values land in e2e/artifacts/phase-5/perf.json.",
     "terminal-flood-and-replay.serverLoopDelayMaxMs": {

@@ -1,0 +1,770 @@
+// Phase 12, Task 5: the device panel packaged, its perf budgets and its leaks.
+//
+// 1. `device packaged` (functional lane): the PACKAGED app (the probe copy of the shipped `.app`)
+//    with the real bundled `claude` against the fake Anthropic API (harness: phase12-packaged.ts).
+//    Its fixtures are a simulator in the DEFAULT set (the packaged app has no test set; named
+//    `aftermath-e2e-pkg-…`, created and deleted here) and a keyboardless AVD in a private AVD home.
+//    Every dev-only test switch is set to a trap that would leave a trace if it were honoured.
+// 2. `device perf` (`@perf`, behind the load gate, one worker): input-to-photon latency and frame
+//    rate on each platform through the Device tab (a fixture app that flips a full-screen colour on
+//    every touch-down; the first drawn canvas frame of the new colour ends the measurement), the
+//    helper's CPU while it streams, and a soak of 20 open/close cycles.
+//
+// How this can fail (written before the code):
+// - the packaged app has no helper (`helper-missing`), or one that is unsigned, not executable, or
+//   killed by the hardened runtime when it loads Xcode's private frameworks; the server looks for
+//   it inside the asar, or next to Electron's own resources (the payload target);
+// - a dev-only switch survives packaging: the private device set or its audit file is used, a
+//   stand-in xcrun, helper, `dns-sd` or adb gate file is honoured, the scripted agent replaces the
+//   real CLI, a test API base URL takes the CLI's requests, a boot is made to fail;
+// - the packaged app shows a window (or Simulator.app does) during the run;
+// - with the setting off the packaged CLI is still offered `aftermath-device`, or a chat whose
+//   device was taken over mid-turn still reaches it; a chat without a device is offered the tools;
+// - Aftermath's adb server, its guard or the emulator outlives a SIGKILL of the packaged app;
+// - frames: the iOS stream runs below 55 fps while the screen animates (a pacing or encoder
+//   setting), Android below 30; a tap takes longer than 80 ms (iOS) / 120 ms (Android) p95 to come
+//   back as a drawn frame; the helper spends its CPU on copies;
+// - leaks: every open/close cycle leaves a decoder, a canvas, listeners, a socket, an fd or a
+//   helper process behind, so heap, DOM, listeners, server fds or helpers grow.
+//
+// Evidence holds counts, states, timings and canvas PNGs only (never a token, never a key).
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, type Page, test } from "@playwright/test";
+import { BUNDLE_ID as FLIP_BUNDLE, buildFlipApp } from "./fixtures/phase-12/flip-app-ios/build.mjs";
+import { buildTypingApk, FLIP_ACTIVITY } from "./fixtures/phase-12/typing-app/build.mjs";
+import { startFakeAnthropic, type FakeAnthropic, type RequestFacts } from "./helpers/fake-anthropic";
+import { ANDROID_SDK } from "./helpers/avd-fixtures.mjs";
+import { appKeyHome, FixtureAdb } from "./helpers/fixture-adb";
+import { type Launched } from "./helpers/launch";
+import { descendantsOf, envKeysOf, expectProbeHidden, psAll } from "./helpers/packaged";
+import { assertBudgets, perfConditions, perfEvidence, perfReporter, rendererCounters, serverDiagnostics, toMb } from "./helpers/perf";
+import { openSettings, storedEvents, waitTurnEnd } from "./helpers/phase9";
+import { openColumn } from "./helpers/phase11";
+import { p12, scratchDir, removeScratch, simulatorOnscreen, sleep, windowCensus } from "./helpers/phase12";
+import {
+  avdName,
+  type AvdHome,
+  createAvdFixtures,
+  createSimSet,
+  destroyAvdFixtures,
+  destroySimSet,
+  DeviceRpc,
+  launchDeviceApp,
+  type Opened,
+  ownerSimStates,
+  procsWith,
+  type SimSet,
+  simState,
+  sweepStaleAvdHomes,
+  until,
+} from "./helpers/phase12-app";
+import {
+  assertNoManagedSettings,
+  assertSafeToSpawn,
+  createDefaultSetFixture,
+  createProbeAccount,
+  defaultSetState,
+  deleteDefaultSetFixture,
+  DUMMY_API_KEY,
+  isolationEnv,
+  launchPackaged,
+  type ProbeAccount,
+} from "./helpers/phase12-packaged";
+import { makeGitRepo } from "./helpers/project";
+import { PERF_TAG } from "./helpers/report";
+import { PROBE_APP } from "./helpers/target";
+
+const { evidence, record, writeReport, artifactDir } = p12;
+
+const SERVER = "aftermath-device";
+const DEVICE_TOOL = (name: string) => `mcp__${SERVER}__${name}`;
+const TOOL_NAMES = ["device_screenshot", "device_tap", "device_swipe", "device_type", "device_press", "device_launch_app", "device_open_url", "device_ui_tree"];
+const HELPER = "aftermath-device-helper";
+/** Tool copy (server `DEVICE_TOOL_COPY`), as Task 4's spec has it. */
+const COPY_TAKEN = (title: string) =>
+  `This chat's device is now in use by "${title}". Only that chat's tools reach it; the owner can take it back with Take over in this chat's Device tab.`;
+const COPY_SETTING = "Let Claude use the device";
+const UI_MS = 15_000;
+const OPEN_IOS_MS = 300_000;
+const OPEN_ANDROID_MS = 600_000;
+const TEST_MS = 900_000;
+const TURN_MS = 120_000;
+const REAP_MS = 30_000;
+const GIT_RESOLVED = /\[server\] git: /;
+const GIT_RESOLVE_MS = 60_000;
+/** A drawn picture with real content has frames counted by the view (`data-frames`). */
+const MIN_FRAMES = 30;
+
+// ---------------------------------------------------------------- the Device tab, driven as the owner does
+
+const tabRoot = (page: Page) => page.getByTestId("device-tab");
+const framesDrawn = async (page: Page): Promise<number> => Number((await page.getByTestId("device-view").getAttribute("data-frames").catch(() => "0")) ?? "0");
+
+async function openChat(page: Page, title: string, threadId: string): Promise<void> {
+  await page.getByTestId("thread-row").filter({ hasText: title }).first().click();
+  await expect(page.locator(`[data-testid="chat-panel"][data-thread-id="${threadId}"]`).getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
+}
+
+/** The chat's column shows a Device tab (through the launcher when it has none). */
+async function deviceTab(page: Page): Promise<void> {
+  await openColumn(page);
+  if ((await tabRoot(page).count()) > 0) return;
+  const card = page.locator('[data-testid="side-kind-card"][data-kind="device"]');
+  if ((await card.count()) === 0) await page.getByTestId("side-new-tab").click();
+  await card.click();
+  await expect(tabRoot(page)).toBeVisible({ timeout: UI_MS });
+}
+
+/** Picks `id` in the picker and waits for its live picture. */
+async function pickDevice(page: Page, id: string, ms: number): Promise<void> {
+  await expect(tabRoot(page)).toHaveAttribute("data-state", "picker", { timeout: UI_MS });
+  await page.locator(`[data-testid="device-row"][data-id="${id}"]`).click();
+  await expect(tabRoot(page)).toHaveAttribute("data-state", "live", { timeout: ms });
+  await expect.poll(() => framesDrawn(page), { timeout: UI_MS }).toBeGreaterThan(0);
+}
+
+/** The canvas as a PNG artifact (its own pixels, `toDataURL`). */
+async function canvasPng(page: Page, name: string): Promise<string> {
+  const url = await page.getByTestId("device-canvas").evaluate((c) => (c as HTMLCanvasElement).toDataURL("image/png"));
+  mkdirSync(artifactDir, { recursive: true });
+  const file = join(artifactDir, `${name}.png`);
+  writeFileSync(file, Buffer.from(url.slice(url.indexOf(",") + 1), "base64"));
+  return file;
+}
+
+const alive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** CPU seconds a process has used so far (`ps -o time`, `[[dd-]hh:]mm:ss.ss`). */
+function cpuSeconds(pid: number): number | null {
+  const r = spawnSync("/bin/ps", ["-o", "time=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } });
+  const t = r.stdout.trim();
+  if (t === "") return null;
+  const [days, rest] = t.includes("-") ? [Number(t.split("-")[0]), t.split("-")[1]!] : [0, t];
+  const parts = rest.split(":").map(Number);
+  let s = 0;
+  for (const p of parts) s = s * 60 + p;
+  return days * 86_400 + s;
+}
+
+/** Open file descriptors of a process (`lsof -p`, header excluded). */
+function fdCount(pid: number): number {
+  const r = spawnSync("/usr/sbin/lsof", ["-n", "-P", "-p", String(pid)], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  return Math.max(0, r.stdout.split("\n").filter((l) => l.trim() !== "").length - 1);
+}
+
+const percentile = (xs: readonly number[], p: number): number => {
+  const s = [...xs].sort((a, b) => a - b);
+  return s[Math.min(s.length - 1, Math.max(0, Math.ceil((p / 100) * s.length) - 1))]!;
+};
+
+// ================================================================ 1. the packaged app
+
+test.describe.serial("device packaged", () => {
+  let decoy: SimSet | null = null;
+  let sim: { udid: string; name: string } | null = null;
+  let avds: AvdHome | null = null;
+  let app: Launched | null = null;
+  let rpc: DeviceRpc | null = null;
+  let api: FakeAnthropic | null = null;
+  let trapApi: FakeAnthropic | null = null;
+  let scratch = "";
+  let account: ProbeAccount | null = null;
+  let serverPid = 0;
+  let ownerSimsBefore: Record<string, string> = {};
+  let simulatorOnscreenBefore = 0;
+  let simSession = "";
+  const AVD_N = avdName();
+  const TITLES = { A: "Packaged device A", B: "Packaged device B" };
+  const chats = { A: "", B: "" };
+  /** Trap files: each would be written (or read) only if its switch were honoured. */
+  const trap = (name: string) => join(scratch, "traps", name);
+  /** What the fake API is to answer now. */
+  let responder: (facts: RequestFacts, results: string[]) => ReturnType<Parameters<FakeAnthropic["respond"]>[0]> = () => ({ kind: "text", text: "ok" });
+
+  const deviceNamesOffered = (facts: readonly RequestFacts[]): string[] =>
+    [...new Set(facts.flatMap((f) => [...f.toolNames, ...f.mcpToolNames]).filter((n) => n.startsWith(`mcp__${SERVER}__`)))].sort();
+
+  /** One turn in `chat` on the scratch account (fail closed first); its requests and its tool calls. */
+  const turn = async (chat: string, text: string): Promise<{ facts: RequestFacts[]; calls: { name: string; output: string; isError: boolean }[] }> => {
+    assertSafeToSpawn(scratch, app!.dataDir, account!, chat, serverPid);
+    const from = api!.facts.length;
+    const sent = await rpc!.ok<{ turnId: string }>("SendMessage", { threadId: chat, text }, 30_000);
+    await waitTurnEnd(app!.dataDir, chat, sent.turnId, TURN_MS);
+    const events = storedEvents(app!.dataDir, chat).filter((e) => e.turnId === sent.turnId);
+    const results = new Map(events.filter((e) => e.type === "tool-result").map((e) => [String(e.body.toolCallId), e.body] as const));
+    const calls = events
+      .filter((e) => e.type === "tool-call")
+      .map((e) => {
+        const r = results.get(String(e.body.toolCallId));
+        return { name: String(e.body.name), output: String(r?.output ?? ""), isError: r?.isError === true };
+      });
+    return { facts: api!.facts.slice(from), calls };
+  };
+
+  test.beforeAll(async () => {
+    test.setTimeout(TEST_MS);
+    assertNoManagedSettings();
+    sweepStaleAvdHomes();
+    ownerSimsBefore = ownerSimStates();
+    simulatorOnscreenBefore = simulatorOnscreen(windowCensus());
+    decoy = createSimSet(1);
+    sim = createDefaultSetFixture();
+    avds = createAvdFixtures([AVD_N], [AVD_N]);
+    scratch = scratchDir("packaged");
+    mkdirSync(join(scratch, "traps"), { recursive: true });
+    // Traps. A stand-in xcrun / helper / dns-sd that leaves a mark, files that switch things off
+    // while they exist, a version file too old for adb, an audit file and a LAN tap that would be written.
+    const marker = (name: string) => `#!/bin/sh\necho "$@" >> ${JSON.stringify(trap(`${name}.ran`))}\nexit 1\n`;
+    for (const name of ["xcrun", "helper", "dns-sd", "account-cli"]) writeFileSync(trap(name), marker(name), { mode: 0o755 });
+    for (const name of ["ps-fail", "no-adb", "fail-passkey"]) writeFileSync(trap(name), "");
+    writeFileSync(trap("source.properties"), "Pkg.UserSrc=false\nPkg.Revision=35.0.2\n");
+    api = await startFakeAnthropic(DUMMY_API_KEY);
+    api.respond((facts, results) => responder(facts, results));
+    trapApi = await startFakeAnthropic("never");
+    const env: Record<string, string> = {
+      ANDROID_AVD_HOME: avds.avd,
+      ANDROID_USER_HOME: join(avds.home, ".android"),
+      ANDROID_EMULATOR_HOME: join(avds.home, ".android"),
+      ANDROID_HOME: ANDROID_SDK,
+      ANDROID_SDK_ROOT: ANDROID_SDK,
+      ...isolationEnv(scratch),
+      // Every dev-only switch of the server's config.ts and the desktop, each set to a trap.
+      AFTERMATH_TEST_FAIL_BOOT: "1",
+      AFTERMATH_TEST_SCRIPTED_AGENT: join(scratch, "traps"),
+      AFTERMATH_TEST_DIAGNOSTICS: "1",
+      AFTERMATH_TEST_REMOVE_TIMEOUT_MS: "1",
+      AFTERMATH_TEST_REMOVE_HOLD_MS: "1",
+      AFTERMATH_TEST_CLAUDE_API: trapApi.url,
+      AFTERMATH_TEST_ACCOUNT_CLI: trap("account-cli"),
+      AFTERMATH_TEST_SEARCH_DELAY_MS: "5000",
+      AFTERMATH_TEST_SUITE_TIMEOUT_MS: "1",
+      AFTERMATH_TEST_DEVICE_SET: decoy.set,
+      AFTERMATH_TEST_DEVICE_AUDIT: trap("device-audit.tsv"),
+      AFTERMATH_TEST_DEVICE_HELPER: trap("helper"),
+      AFTERMATH_TEST_XCRUN: trap("xcrun"),
+      AFTERMATH_TEST_PS_FAIL_FILE: trap("ps-fail"),
+      AFTERMATH_TEST_NO_ADB_FILE: trap("no-adb"),
+      AFTERMATH_TEST_ADB_SOURCE_PROPERTIES: trap("source.properties"),
+      AFTERMATH_TEST_ADB_EMU_SCAN: "1",
+      AFTERMATH_TEST_OIDC_DISCOVERY: `${trapApi.url}/.well-known/openid-configuration`,
+      AFTERMATH_TEST_AUTH_ATTEMPT_TTL_MS: "1",
+      AFTERMATH_TEST_FAIL_PASSKEY_INSERT_FILE: trap("fail-passkey"),
+      AFTERMATH_TEST_REMOTE_BIND: "127.0.0.1",
+      AFTERMATH_TEST_BONJOUR_TYPE: "_aftermath-e2e-trap._tcp",
+      AFTERMATH_TEST_LAN_TAP: trap("lan-tap"),
+      AFTERMATH_TEST_DNS_SD: trap("dns-sd"),
+      AFTERMATH_TEST_REMOTE_VERIFY_DELAY_MS: "1",
+      AFTERMATH_TEST_PAIRING_WINDOW_MS: "1",
+      AFTERMATH_TEST_DEVICE_NAME: "trap",
+      AFTERMATH_TEST_DROP_ACCESS_TAG: "ListDevices",
+      AFTERMATH_TEST_ACCESS_CHECK_DELAY_MS: "1",
+      AFTERMATH_TEST_OPEN_EXTERNAL: "capture",
+    };
+    app = await launchPackaged(env, avds.home, { target: "packaged" });
+    rpc = await DeviceRpc.open(app.page);
+    serverPid = (await rpc.ok<{ pid: number }>("GetAppInfo", {})).pid;
+    await until(() => GIT_RESOLVED.test(app!.output()), GIT_RESOLVE_MS, "the server's git resolution");
+    const repo = makeGitRepo();
+    let added = await rpc.call("AddProject", { path: repo }, 60_000);
+    if (!added.ok && added.tag === "NotGitRepo") added = await rpc.call("AddProject", { path: repo }, 60_000);
+    if (!added.ok) throw new Error(`AddProject failed: ${added.tag}`);
+    account = await createProbeAccount(app.page, app.dataDir, api.port);
+    for (const k of ["A", "B"] as const) {
+      const t = await rpc.ok<{ id: string; accountId: string }>("CreateThread", {
+        projectId: (added.value as { id: string }).id,
+        agent: "claude",
+        model: "haiku",
+        permissionMode: "auto",
+        title: TITLES[k],
+        accountId: account.id,
+      });
+      expect(t.accountId).toBe(account.id);
+      chats[k] = t.id;
+      await expect(app.page.getByTestId("thread-row").filter({ hasText: TITLES[k] }).first()).toBeVisible({ timeout: UI_MS });
+    }
+  });
+
+  test.afterAll(async () => {
+    rpc?.close();
+    await app?.cleanup();
+    await api?.close();
+    await trapApi?.close();
+    if (sim !== null) {
+      // The app booted it: the app's guard shuts it down when the app ends; this waits for that,
+      // then deletes it (no fixture device is left booted).
+      await until(() => defaultSetState(sim!.udid) === "shutdown", REAP_MS * 4, "the packaged fixture simulator to shut down").catch(() => undefined);
+      deleteDefaultSetFixture(sim.udid);
+    }
+    if (avds !== null) destroyAvdFixtures(avds);
+    if (decoy !== null) destroySimSet(decoy);
+    if (scratch !== "") removeScratch(scratch);
+    writeReport();
+  });
+
+  test.afterEach(async ({}, info) => {
+    record(info.title, info.status ?? "unknown", info.duration);
+  });
+
+  test("device-packaged", async () => {
+    test.setTimeout(TEST_MS);
+    // The probe's windows stay hidden (and nothing of Simulator.app comes up).
+    const hidden = await expectProbeHidden(app!);
+    // The packaged picker lists the default-set fixture (the dev-only test set is ignored).
+    const list = await rpc!.ok<{ ios: { udid: string }[] }>("ListDevices", {});
+    const udids = list.ios.map((d) => d.udid);
+    expect(udids, "the default-set fixture is listed").toContain(sim!.udid);
+    expect(udids, "the private test set (AFTERMATH_TEST_DEVICE_SET) is not used").not.toContain(decoy!.devices[0]!.udid);
+    // Picked in chat A's Device tab, as the owner does: it boots headless and streams.
+    const page = app!.page;
+    await openChat(page, TITLES.A, chats.A);
+    await deviceTab(page);
+    await pickDevice(page, sim!.udid, OPEN_IOS_MS);
+    await expect.poll(() => framesDrawn(page), { timeout: UI_MS * 2 }).toBeGreaterThanOrEqual(MIN_FRAMES);
+    simSession = (await page.getByTestId("device-view").getAttribute("data-session-id")) ?? "";
+    expect(simSession).not.toBe("");
+    const png = await canvasPng(page, "device-packaged--canvas");
+    // The helper that streams is the one the package ships, signed, from Contents/Resources, a
+    // child of the packaged server, on the default set (no `--set`).
+    const helperPath = join(PROBE_APP, "Contents/Resources", HELPER);
+    const helpers = descendantsOf(serverPid).filter((r) => r.command.includes(HELPER));
+    expect(helpers.map((r) => r.command), "one helper streams the fixture").toEqual([`${helperPath} --udid ${sim!.udid}`]);
+    const signature = spawnSync("/usr/bin/codesign", ["-dv", helperPath], { encoding: "utf8" });
+    expect(`${signature.stdout}${signature.stderr}`, "the shipped helper is signed with the hardened runtime").toMatch(/flags=0x[0-9a-f]+\([^)]*runtime[^)]*\)/);
+    const census = windowCensus(helpers[0]!.pid);
+    expect(census.helper?.onscreen ?? 0, "the helper has no on-screen window").toBe(0);
+    expect(simulatorOnscreen(census), "no Simulator.app window came up").toBe(simulatorOnscreenBefore);
+    expect(await expectProbeHidden(app!)).toMatchObject({ visible: false, onscreen: 0 });
+    expect(defaultSetState(sim!.udid)).toBe("booted");
+    for (const [udid, state] of Object.entries(ownerSimsBefore)) expect(ownerSimStates()[udid], `owner simulator ${udid}`).toBe(state);
+    evidence("device-packaged", {
+      hidden,
+      listed: { fixture: true, decoy: false },
+      frames: await framesDrawn(page),
+      canvas: png.split("/").pop(),
+      helper: { path: "<probe>/Contents/Resources/aftermath-device-helper", args: ["--udid", "<fixture>"], hardenedRuntime: true },
+      simulatorAppOnscreen: simulatorOnscreen(census) - simulatorOnscreenBefore,
+    });
+  });
+
+  test("device-packaged-switches-inert", async () => {
+    test.setTimeout(TEST_MS);
+    // No AFTERMATH_* test variable reaches the packaged server (the desktop strips them all), and
+    // none of the traps left a trace: each switch is inert, proven by what did NOT happen.
+    const serverKeys = envKeysOf(serverPid).filter((k) => k.startsWith("AFTERMATH_"));
+    expect(serverKeys, "the packaged server's env").toEqual(["AFTERMATH_VERSION"]);
+    const traces = ["xcrun.ran", "helper.ran", "dns-sd.ran", "account-cli.ran", "device-audit.tsv", "lan-tap"].filter((f) => existsSync(trap(f)));
+    expect(traces, "a dev-only switch was honoured").toEqual([]);
+    expect(trapApi!.requests(), "AFTERMATH_TEST_CLAUDE_API took a request").toBe(0);
+    // AFTERMATH_TEST_FAIL_BOOT did not fail the boot; AFTERMATH_TEST_DROP_ACCESS_TAG did not drop ListDevices.
+    expect((await rpc!.call("ListDevices", {})).ok).toBe(true);
+    // AFTERMATH_TEST_SCRIPTED_AGENT did not replace the real CLI: a turn reaches the fake API.
+    responder = () => ({ kind: "text", text: "ok" });
+    const before = api!.requests();
+    const t = await turn(chats.B, "hello");
+    expect(api!.requests(), "the real CLI asked the fake API").toBeGreaterThan(before);
+    expect(t.facts.every((f) => f.expectedKey), "only the dummy key was used").toBe(true);
+    evidence("device-packaged-switches-inert", {
+      serverAftermathKeys: serverKeys,
+      traps: ["AFTERMATH_TEST_DEVICE_SET", "AFTERMATH_TEST_DEVICE_AUDIT", "AFTERMATH_TEST_XCRUN", "AFTERMATH_TEST_DEVICE_HELPER", "AFTERMATH_TEST_PS_FAIL_FILE", "AFTERMATH_TEST_NO_ADB_FILE", "AFTERMATH_TEST_ADB_SOURCE_PROPERTIES", "AFTERMATH_TEST_ADB_EMU_SCAN", "AFTERMATH_TEST_SCRIPTED_AGENT", "AFTERMATH_TEST_CLAUDE_API", "AFTERMATH_TEST_FAIL_BOOT", "AFTERMATH_TEST_DNS_SD", "AFTERMATH_TEST_LAN_TAP", "AFTERMATH_TEST_ACCOUNT_CLI", "AFTERMATH_TEST_DROP_ACCESS_TAG", "and every other AFTERMATH_TEST_* of config.ts"],
+      tracesLeft: traces,
+      trapApiRequests: trapApi!.requests(),
+      realCliRequests: api!.requests() - before,
+    });
+  });
+
+  test("device-packaged-tools-off", async () => {
+    test.setTimeout(TEST_MS);
+    responder = () => ({ kind: "text", text: "ok" });
+    // A owns the fixture (the first test): its turns are offered every device tool.
+    const on = deviceNamesOffered((await turn(chats.A, "tools?")).facts);
+    expect(on, "the packaged CLI is offered aftermath-device").toEqual(TOOL_NAMES.map(DEVICE_TOOL).sort());
+    // The owner turns the setting off in Settings: the next turn is offered none.
+    const page = app!.page;
+    const panel = await openSettings(page);
+    const toggle = panel.getByTestId("device-toggle-claude");
+    await expect(panel.getByText(COPY_SETTING, { exact: true }).first()).toBeVisible();
+    await expect(toggle).toBeChecked();
+    await toggle.click();
+    await expect(toggle).not.toBeChecked();
+    const off = deviceNamesOffered((await turn(chats.A, "tools?")).facts);
+    expect(off, "setting off: no aftermath-device").toEqual([]);
+    await toggle.click();
+    await expect(toggle).toBeChecked();
+    await page.keyboard.press("Meta+KeyW");
+    const back = deviceNamesOffered((await turn(chats.A, "tools?")).facts);
+    expect(back).toEqual(on);
+    evidence("device-packaged-tools-off", { on, off, onAgain: back });
+  });
+
+  test("device-packaged-tools-scoped", async () => {
+    test.setTimeout(TEST_MS);
+    // B has no device: it is not offered the tools.
+    responder = () => ({ kind: "text", text: "ok" });
+    const none = deviceNamesOffered((await turn(chats.B, "tools?")).facts);
+    expect(none, "a chat without a device gets no device server").toEqual([]);
+    // A's turn: a screenshot; then, held until B has taken the device over, a second one.
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((r) => (release = r));
+    let firstResultSeen = false;
+    let calls = 0;
+    responder = (facts) => {
+      const offered = facts.mcpToolNames.includes(DEVICE_TOOL("device_screenshot")) || facts.toolNames.includes(DEVICE_TOOL("device_screenshot"));
+      if (!offered) return { kind: "text", text: "ok" };
+      if (calls === 0 && facts.toolResults === 0) {
+        calls += 1;
+        return { kind: "tool", name: DEVICE_TOOL("device_screenshot"), input: {} };
+      }
+      if (calls === 1 && facts.toolResults > 0) {
+        calls += 1;
+        firstResultSeen = true;
+        return gate.then(() => ({ kind: "tool", name: DEVICE_TOOL("device_screenshot"), input: {} }));
+      }
+      return { kind: "text", text: "done" };
+    };
+    assertSafeToSpawn(scratch, app!.dataDir, account!, chats.A, serverPid);
+    const sent = await rpc!.ok<{ turnId: string }>("SendMessage", { threadId: chats.A, text: "two screenshots" }, 30_000);
+    await until(() => firstResultSeen, TURN_MS, "A's first screenshot to come back");
+    const taken = await rpc!.ok<Opened>("TakeOverDevice", { deviceSessionId: simSession, chatKey: chats.B });
+    release();
+    await waitTurnEnd(app!.dataDir, chats.A, sent.turnId, TURN_MS);
+    const events = storedEvents(app!.dataDir, chats.A).filter((e) => e.turnId === sent.turnId);
+    const results = events.filter((e) => e.type === "tool-result").map((e) => ({ isError: e.body.isError === true, output: String(e.body.output ?? "") }));
+    expect(results.map((r) => r.isError), "the first screenshot works, the one after the take-over is refused").toEqual([false, true]);
+    expect(results[1]!.output).toBe(COPY_TAKEN(TITLES.B));
+    // A owns nothing now: no server; B owns the fixture now: offered the tools.
+    responder = () => ({ kind: "text", text: "ok" });
+    const aAfter = deviceNamesOffered((await turn(chats.A, "tools?")).facts);
+    const bAfter = deviceNamesOffered((await turn(chats.B, "tools?")).facts);
+    expect(aAfter).toEqual([]);
+    expect(bAfter).toEqual(TOOL_NAMES.map(DEVICE_TOOL).sort());
+    simSession = taken.deviceSessionId;
+    evidence("device-packaged-tools-scoped", { noDevice: none, midTurn: results.map((r) => (r.isError ? r.output : "image")), aAfter: aAfter.length, bAfter: bAfter.length });
+  });
+
+  test("device-packaged-adb-ends-with-app", async () => {
+    test.setTimeout(TEST_MS);
+    // A keyboardless AVD: Home goes through Aftermath's adb, which works in the packaged app (the
+    // no-adb file and the too-old source.properties traps are inert).
+    const n = await rpc!.ok<Opened>("OpenDevice", { platform: "android", id: AVD_N, chatKey: chats.B }, OPEN_ANDROID_MS);
+    expect(n.buttons, "adb gives a keyboardless AVD its buttons").toEqual(expect.arrayContaining(["home", "back"]));
+    await rpc!.ok("DeviceInput", { deviceSessionId: n.deviceSessionId, event: { type: "button", name: "home" } }, 60_000);
+    // Aftermath's adb server, found among the packaged server's own descendants (never machine-wide).
+    const adbRow = () => descendantsOf(serverPid).find((r) => /^\S*platform-tools\/adb -P \d+ nodaemon server/.test(r.command));
+    await until(() => adbRow() !== undefined, 30_000, "the packaged app's adb server");
+    const adb = adbRow()!;
+    const port = Number(/-P (\d+)/.exec(adb.command)![1]);
+    expect(port, "never the default adb port").not.toBe(5037);
+    const emulators = () => psAll().filter((r) => r.command.includes(`-avd ${AVD_N}`) && /qemu-system/.test(r.command));
+    expect(emulators().length, "the fixture emulator runs").toBe(1);
+    const helpers = () => descendantsOf(serverPid).filter((r) => r.command.includes(HELPER));
+    const helperPids = helpers().map((r) => r.pid);
+    // SIGKILL the packaged main process: its adb server, the adb guard, the emulator and the helper end.
+    const mainPid = app!.app.process().pid!;
+    rpc!.close();
+    rpc = null;
+    process.kill(mainPid, "SIGKILL");
+    await until(() => !alive(adb.pid) && !alive(adb.ppid), REAP_MS, "the adb server and its guard to end after a SIGKILL");
+    await until(() => emulators().length === 0, REAP_MS * 2, "the emulator to end after the SIGKILL");
+    await until(() => helperPids.every((p) => !alive(p)), REAP_MS, "the helper to end after the SIGKILL");
+    await until(() => defaultSetState(sim!.udid) === "shutdown", REAP_MS * 4, "the simulator the app booted to shut down");
+    const killed = app!;
+    app = null;
+    await killed.cleanup().catch(() => undefined);
+    evidence("device-packaged-adb-ends-with-app", { adbPort: port, buttons: n.buttons, sigkill: { adbServer: "gone", guard: "gone", emulator: "gone", helper: "gone", simulator: "shutdown" } });
+  });
+});
+
+// ================================================================ 2. perf (dev-profile fixtures)
+
+/** `budgets.json`'s test keys. */
+const BUDGET_DEVICE = "perf-device";
+const BUDGET_SOAK = "perf-device-soak";
+/** Frame-rate window while the screen animates, and its one-second buckets. */
+const FPS_WINDOW_S = 10;
+/** Taps per latency measurement, and the pause between them (the colour must settle). */
+const TAPS = 20;
+const TAP_GAP_MS = 400;
+/** How long one tap's new colour may take to show before the tap counts as lost (a failure). */
+const TAP_TIMEOUT_MS = 3_000;
+const SOAK_CYCLES = 20;
+const PERCENT = 100;
+
+/**
+ * `perf-device` is one evidence file for both platforms (`compare.mjs` reads `<test>.json` by its
+ * budget key): a platform's test keeps what the other one wrote earlier in this run.
+ */
+const deviceEvidenceFile = (): string => join(perfReporter.artifactDir, `${BUDGET_DEVICE}.json`);
+const earlierDevice = (): { rounds: unknown[]; metrics: Record<string, unknown> } => {
+  try {
+    const j = JSON.parse(readFileSync(deviceEvidenceFile(), "utf8")) as { rounds?: unknown[]; metrics?: Record<string, unknown> };
+    return { rounds: j.rounds ?? [], metrics: j.metrics ?? {} };
+  } catch {
+    return { rounds: [], metrics: {} };
+  }
+};
+const earlierDeviceRounds = (): unknown[] => earlierDevice().rounds;
+const earlierDeviceMetrics = (): Record<string, unknown> => earlierDevice().metrics;
+
+/** Installs the in-page probe: every drawn frame's centre colour, and every pointerdown on the canvas. */
+async function installFlipProbe(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const root = document.querySelector('[data-testid="device-view"]') as HTMLElement;
+    const canvas = document.querySelector('[data-testid="device-canvas"]') as HTMLCanvasElement;
+    const ctx = canvas.getContext("2d")!;
+    type Probe = { downs: number[]; frames: { at: number; colour: string }[]; stop: () => void };
+    const probe: Probe = { downs: [], frames: [], stop: () => undefined };
+    const colourAt = (): string => {
+      // A point a quarter in from the top-left (away from the tap at the centre: no touch overlay there).
+      const [r, g, b] = ctx.getImageData(Math.floor(canvas.width / 4), Math.floor(canvas.height / 4), 1, 1).data as unknown as number[];
+      if (r! > 150 && g! < 100 && b! < 100) return "red";
+      if (b! > 150 && r! < 100 && g! < 100) return "blue";
+      return "other";
+    };
+    const onDown = () => probe.downs.push(performance.now());
+    canvas.addEventListener("pointerdown", onDown, { capture: true });
+    // `data-frames` is set right after each picture is drawn: the observer runs in the same task.
+    const observer = new MutationObserver(() => probe.frames.push({ at: performance.now(), colour: colourAt() }));
+    observer.observe(root, { attributes: true, attributeFilter: ["data-frames"] });
+    probe.stop = () => {
+      observer.disconnect();
+      canvas.removeEventListener("pointerdown", onDown, { capture: true });
+    };
+    (window as unknown as { __flip: Probe }).__flip = probe;
+  });
+}
+
+type FlipRead = { downs: number[]; frames: { at: number; colour: string }[] };
+const readFlip = (page: Page): Promise<FlipRead> =>
+  page.evaluate(() => {
+    const p = (window as unknown as { __flip: FlipRead }).__flip;
+    return { downs: [...p.downs], frames: [...p.frames] };
+  });
+const stopFlip = (page: Page): Promise<void> => page.evaluate(() => (window as unknown as { __flip: { stop: () => void } }).__flip.stop());
+
+/** The current colour at the probe point (from the newest drawn frame). */
+const lastColour = async (page: Page): Promise<string> => (await readFlip(page)).frames.at(-1)?.colour ?? "none";
+
+/**
+ * `TAPS` taps at the canvas centre; each one's latency is its pointerdown to the first drawn frame
+ * of the other colour. Returns the latencies (ms).
+ */
+async function tapLatencies(page: Page): Promise<number[]> {
+  const box = (await page.getByTestId("device-canvas").boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  const out: number[] = [];
+  for (let i = 0; i < TAPS; i += 1) {
+    const before = await readFlip(page);
+    const was = before.frames.at(-1)?.colour;
+    expect(["red", "blue"], `before tap ${i}: the flip app is in front`).toContain(was);
+    const want = was === "red" ? "blue" : "red";
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.up();
+    const by = Date.now() + TAP_TIMEOUT_MS;
+    let latency: number | null = null;
+    while (latency === null && Date.now() < by) {
+      await sleep(20);
+      const now = await readFlip(page);
+      const down = now.downs[before.downs.length];
+      if (down === undefined) continue;
+      const frame = now.frames.slice(before.frames.length).find((f) => f.at >= down && f.colour === want);
+      if (frame !== undefined) latency = frame.at - down;
+    }
+    expect(latency, `tap ${i}: the ${want} frame within ${TAP_TIMEOUT_MS} ms`).not.toBeNull();
+    out.push(latency!);
+    await sleep(TAP_GAP_MS);
+  }
+  return out;
+}
+
+/** `data-frames` sampled each second for `FPS_WINDOW_S` seconds: frames drawn per second. */
+async function framesPerSecond(page: Page): Promise<number[]> {
+  const out: number[] = [];
+  let last = await framesDrawn(page);
+  let at = Date.now();
+  for (let i = 0; i < FPS_WINDOW_S; i += 1) {
+    await sleep(1_000);
+    const now = await framesDrawn(page);
+    const t = Date.now();
+    out.push(((now - last) * 1000) / (t - at));
+    last = now;
+    at = t;
+  }
+  return out;
+}
+
+test.describe.serial("device perf", () => {
+  let sims: SimSet | null = null;
+  let avds: AvdHome | null = null;
+  let app: Launched | null = null;
+  let rpc: DeviceRpc | null = null;
+  const TITLE = "Device perf";
+  let chat = "";
+  const AVD_P = avdName();
+
+  const launch = async (): Promise<void> => {
+    app = await launchDeviceApp(sims!, avds!, { AFTERMATH_TEST_DIAGNOSTICS: "1" });
+    rpc = await DeviceRpc.open(app.page);
+    const repo = makeGitRepo();
+    let added = await rpc.call("AddProject", { path: repo }, 60_000);
+    if (!added.ok && added.tag === "NotGitRepo") added = await rpc.call("AddProject", { path: repo }, 60_000);
+    if (!added.ok) throw new Error(`AddProject failed: ${added.tag}`);
+    chat = (await rpc.ok<{ id: string }>("CreateThread", { projectId: (added.value as { id: string }).id, agent: "claude", model: "haiku", permissionMode: "auto", title: TITLE })).id;
+    await openChat(app.page, TITLE, chat);
+    await deviceTab(app.page);
+  };
+
+  test.beforeAll(() => {
+    sweepStaleAvdHomes();
+  });
+
+  test.afterEach(async ({}, info) => {
+    rpc?.close();
+    rpc = null;
+    await app?.cleanup();
+    app = null;
+    // The app booted the fixtures: its guards end them; nothing of ours stays booted.
+    if (sims !== null) {
+      for (const d of sims.devices) await until(() => simState(sims!.set, d.udid) === "shutdown", REAP_MS * 4, "the fixture simulator to shut down").catch(() => undefined);
+      destroySimSet(sims);
+      sims = null;
+    }
+    if (avds !== null) {
+      await until(() => procsWith(`-avd ${AVD_P}`).filter((p) => /qemu-system/.test(p.command)).length === 0, REAP_MS * 2, "the fixture emulator to end").catch(() => undefined);
+      destroyAvdFixtures(avds);
+      avds = null;
+    }
+    record(info.title, info.status ?? "unknown", info.duration);
+  });
+
+  test.afterAll(() => writeReport());
+
+  test("device-perf-ios", { tag: PERF_TAG }, async () => {
+    test.setTimeout(TEST_MS);
+    const flipApp = buildFlipApp();
+    sims = createSimSet(1);
+    avds = createAvdFixtures([]);
+    const udid = sims.devices[0]!.udid;
+    await launch();
+    const page = app!.page;
+    await pickDevice(page, udid, OPEN_IOS_MS);
+    const simctl = (...args: string[]) => execFileSync("/usr/bin/xcrun", ["simctl", "--set", sims!.set, ...args], { encoding: "utf8", timeout: 120_000, stdio: ["ignore", "pipe", "pipe"] });
+    simctl("install", udid, flipApp);
+    await installFlipProbe(page);
+    // Frame rate and helper CPU while the whole screen animates.
+    simctl("launch", "--terminate-running-process", udid, FLIP_BUNDLE, "--animate");
+    await expect.poll(async () => (await readFlip(page)).frames.length, { timeout: UI_MS }).toBeGreaterThan(MIN_FRAMES);
+    const helper = procsWith(`${HELPER} --udid ${udid}`).find((p) => !p.command.startsWith("/bin/sh"));
+    expect(helper, "the app's helper streams the fixture").toBeDefined();
+    const cpu0 = cpuSeconds(helper!.pid);
+    const t0 = Date.now();
+    const fps = await framesPerSecond(page);
+    const cpu1 = cpuSeconds(helper!.pid);
+    const helperCpuPct = cpu0 === null || cpu1 === null ? null : ((cpu1 - cpu0) * 1000 * PERCENT) / (Date.now() - t0);
+    const animated = await canvasPng(page, "device-perf-ios--animating");
+    // Latency: the flip app still (no animation), red first.
+    simctl("launch", "--terminate-running-process", udid, FLIP_BUNDLE);
+    await expect.poll(() => lastColour(page), { timeout: UI_MS }).toBe("red");
+    const latencies = await tapLatencies(page);
+    await stopFlip(page);
+    const after = await canvasPng(page, "device-perf-ios--after-taps");
+    const conditions = await perfConditions(page);
+    const metrics = { iosFpsP50: percentile(fps, 50), iosInputP95Ms: percentile(latencies, 95), helperCpuPct };
+    perfEvidence(BUDGET_DEVICE, [...earlierDeviceRounds(), { platform: "ios", fps, latencies, helperCpuPct }], { ...earlierDeviceMetrics(), ...metrics }, conditions);
+    evidence("device-perf-ios", { metrics, fps, latencies, pictures: [animated, after].map((f) => f.split("/").pop()) });
+    assertBudgets(BUDGET_DEVICE, metrics, ["iosFpsP50", "iosInputP95Ms", "helperCpuPct"]);
+  });
+
+  test("device-perf-android", { tag: PERF_TAG }, async () => {
+    test.setTimeout(TEST_MS);
+    const apk = buildTypingApk();
+    sims = createSimSet(0);
+    avds = createAvdFixtures([AVD_P]);
+    await launch();
+    const page = app!.page;
+    await pickDevice(page, AVD_P, OPEN_ANDROID_MS);
+    const list = await rpc!.ok<{ android: { avd: string; port?: number }[] }>("ListDevices", {});
+    const port = list.android.find((d) => d.avd === AVD_P)?.port;
+    expect(port, "the fixture emulator's console port").toBeDefined();
+    const serial = `127.0.0.1:${port! + 1}`;
+    const adb = await FixtureAdb.start(appKeyHome(app!.dataDir));
+    try {
+      await adb.connect(serial);
+      await adb.install(serial, apk);
+      await installFlipProbe(page);
+      await adb.shell(serial, "am", "start", "-W", "-S", "-n", FLIP_ACTIVITY, "--ez", "animate", "true");
+      await expect.poll(async () => (await readFlip(page)).frames.length, { timeout: UI_MS }).toBeGreaterThan(MIN_FRAMES);
+      const fps = await framesPerSecond(page);
+      const animated = await canvasPng(page, "device-perf-android--animating");
+      await adb.shell(serial, "am", "start", "-W", "-S", "-n", FLIP_ACTIVITY);
+      await expect.poll(() => lastColour(page), { timeout: UI_MS }).toBe("red");
+      const latencies = await tapLatencies(page);
+      await stopFlip(page);
+      const after = await canvasPng(page, "device-perf-android--after-taps");
+      const conditions = await perfConditions(page);
+      const metrics = { androidFpsP50: percentile(fps, 50), androidInputP95Ms: percentile(latencies, 95) };
+      perfEvidence(BUDGET_DEVICE, [...earlierDeviceRounds(), { platform: "android", fps, latencies }], { ...earlierDeviceMetrics(), ...metrics }, conditions);
+      evidence("device-perf-android", { metrics, fps, latencies, pictures: [animated, after].map((f) => f.split("/").pop()) });
+      assertBudgets(BUDGET_DEVICE, metrics, ["androidFpsP50", "androidInputP95Ms"]);
+    } finally {
+      adb.stop();
+    }
+  });
+
+  test("device-soak", { tag: PERF_TAG }, async () => {
+    test.setTimeout(TEST_MS * 2);
+    sims = createSimSet(1);
+    avds = createAvdFixtures([]);
+    const udid = sims.devices[0]!.udid;
+    await launch();
+    const page = app!.page;
+    const serverPid = (await rpc!.ok<{ pid: number }>("GetAppInfo", {})).pid;
+    const helpersOfServer = () => descendantsOf(serverPid).filter((r) => r.command.includes(HELPER)).length;
+    const cycle = async (): Promise<void> => {
+      await pickDevice(page, udid, OPEN_IOS_MS);
+      await expect.poll(() => framesDrawn(page), { timeout: UI_MS }).toBeGreaterThanOrEqual(MIN_FRAMES / 3);
+      await page.getByTestId("device-close").click();
+      await expect(tabRoot(page)).toHaveAttribute("data-state", "picker", { timeout: UI_MS });
+      await until(() => helpersOfServer() === 0, REAP_MS, "the helper to end with its session");
+    };
+    // Warm-up (boots the simulator, loads the decoder), then the reference in the same state.
+    await cycle();
+    await sleep(1_000);
+    const snapshot = async () => ({
+      renderer: await rendererCounters(page),
+      server: (await serverDiagnostics(page, true)).memory,
+      fds: fdCount(serverPid),
+      helpers: helpersOfServer(),
+    });
+    const reference = await snapshot();
+    for (let i = 0; i < SOAK_CYCLES; i += 1) await cycle();
+    await sleep(1_000);
+    const final = await snapshot();
+    const growthPct = (now: number, was: number) => (was === 0 ? 0 : ((now - was) / was) * PERCENT);
+    const metrics = {
+      heapGrowthPct: growthPct(final.renderer.heapUsed, reference.renderer.heapUsed),
+      heapGrowthMb: toMb(final.renderer.heapUsed - reference.renderer.heapUsed),
+      domNodesGrowthPct: growthPct(final.renderer.nodes, reference.renderer.nodes),
+      listenersGrowth: final.renderer.jsEventListeners - reference.renderer.jsEventListeners,
+      listenersBaseline: reference.renderer.jsEventListeners,
+      serverHeapGrowthMb: toMb(final.server.heapUsed - reference.server.heapUsed),
+      serverHeapBaselineMb: toMb(reference.server.heapUsed),
+      serverFdsGrowth: final.fds - reference.fds,
+      helpersAfter: final.helpers,
+    };
+    const conditions = await perfConditions(page);
+    perfEvidence(BUDGET_SOAK, [{ cycles: SOAK_CYCLES, reference, final }], metrics, conditions);
+    evidence("device-soak", { cycles: SOAK_CYCLES, metrics, reference, final });
+    assertBudgets(BUDGET_SOAK, metrics);
+  });
+});
