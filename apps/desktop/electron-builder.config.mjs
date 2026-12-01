@@ -37,6 +37,15 @@ export const ELECTRON_DIST = join(
 
 const FOLDER_USAGE = "Aftermath's agents, terminals and diffs work in the project folders you add.";
 
+/**
+ * Remote access (Task 13): macOS asks before an app talks to the local network, and refuses a
+ * Bonjour advert of a type the app's Info.plist does not list. `BONJOUR_SERVICES` is contracts'
+ * `BONJOUR_SERVICE_TYPE`; package.mjs checks both keys in the built Info.plist against these values
+ * and the contract.
+ */
+export const LOCAL_NETWORK_USAGE = "Aftermath lets your other Macs connect to this one over your local network when you turn on remote access.";
+export const BONJOUR_SERVICES = ["_aftermath._tcp"];
+
 /** Ruling 4. package.mjs checks the built binary against this exact table. */
 export const ELECTRON_FUSES = {
   runAsNode: false,
@@ -123,6 +132,8 @@ export default {
       NSDownloadsFolderUsageDescription: FOLDER_USAGE,
       NSRemovableVolumesUsageDescription: FOLDER_USAGE,
       NSNetworkVolumesUsageDescription: FOLDER_USAGE,
+      NSLocalNetworkUsageDescription: LOCAL_NETWORK_USAGE,
+      NSBonjourServices: BONJOUR_SERVICES,
       LSMinimumSystemVersion: "14.0",
     },
   },

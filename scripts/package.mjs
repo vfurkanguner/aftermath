@@ -46,6 +46,10 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DESKTOP_DIR = join(ROOT, "apps/desktop");
 const DESKTOP_MANIFEST = join(DESKTOP_DIR, "package.json");
 const BUILDER_CONFIG = join(DESKTOP_DIR, "electron-builder.config.mjs");
+/** Post-check 8: the built Info.plist, and the contract that names the Bonjour service type. */
+const INFO_PLIST = "Contents/Info.plist";
+const CONTRACTS_REMOTE = "packages/contracts/src/remote.ts";
+const CONTRACT_BONJOUR_TYPE = /export const BONJOUR_SERVICE_TYPE = "([^"]+)";/;
 const SERVER_PACKAGE = "@aftermath/server";
 const SDK_PLATFORM_PACKAGE = "@anthropic-ai/claude-agent-sdk-darwin-arm64";
 const SDK_PLATFORM_PREFIX = "claude-agent-sdk-";
@@ -658,6 +662,20 @@ export const postChecks = async (stamp, expectedFuses) => {
   const shipped = JSON.parse(asar.extractFile(asarPath, "package.json").toString("utf8"));
   if (!isDeepStrictEqual(shipped.aftermathBuild, stamp)) fail("the asar package.json stamp differs from the stage's");
   ok("6 stamp", `asar aftermathBuild equals the stage's (commit ${stamp.commit})`);
+
+  // 8. Remote access (Task 13): the local network keys in the built Info.plist, exactly as the
+  // builder config sets them, and the Bonjour type is the contract's own service type.
+  const { LOCAL_NETWORK_USAGE, BONJOUR_SERVICES } = await import(pathToFileURL(BUILDER_CONFIG).href);
+  const contractType = CONTRACT_BONJOUR_TYPE.exec(readFileSync(abs(CONTRACTS_REMOTE), "utf8"))?.[1];
+  if (contractType === undefined) fail(`${CONTRACTS_REMOTE} has no BONJOUR_SERVICE_TYPE`);
+  if (!isDeepStrictEqual(BONJOUR_SERVICES, [contractType])) fail(`electron-builder config's NSBonjourServices ${JSON.stringify(BONJOUR_SERVICES)} is not [${contractType}]`);
+  const plistJson = capture("plutil", ["-convert", "json", "-o", "-", join(appPath, INFO_PLIST)]);
+  if (plistJson.status !== 0) fail(`plutil ${INFO_PLIST}: ${plistJson.stderr.trim()}`);
+  const plist = JSON.parse(plistJson.stdout);
+  if (typeof LOCAL_NETWORK_USAGE !== "string" || LOCAL_NETWORK_USAGE === "") fail("electron-builder config has no LOCAL_NETWORK_USAGE");
+  if (plist.NSLocalNetworkUsageDescription !== LOCAL_NETWORK_USAGE) fail(`${INFO_PLIST} NSLocalNetworkUsageDescription is ${JSON.stringify(plist.NSLocalNetworkUsageDescription)}`);
+  if (!isDeepStrictEqual(plist.NSBonjourServices, BONJOUR_SERVICES)) fail(`${INFO_PLIST} NSBonjourServices is ${JSON.stringify(plist.NSBonjourServices)}`);
+  ok("8 local network", `${INFO_PLIST} NSLocalNetworkUsageDescription set; NSBonjourServices ${JSON.stringify(plist.NSBonjourServices)} (contracts BONJOUR_SERVICE_TYPE)`);
 };
 
 const main = async () => {
