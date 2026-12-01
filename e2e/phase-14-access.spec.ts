@@ -466,11 +466,18 @@ test("access-c-does-everything-in-alpha", async () => {
   const foreign = await c.call("SendMessage", { threadId: thread.id, text: "echo foreign", attachmentIds: [ownersUpload] });
   const foreignDenied = expectNotFound(foreign, "C sends B's upload");
 
-  // A terminal in alpha: C types, the shell answers.
-  const term = ok<{ terminalId: string }>(await c.call("OpenTerminal", { projectId: r.alpha, cols: 80, rows: 24 }), "OpenTerminal");
+  // A terminal in alpha (Task 5b round 5, owner ruling): C opens none and types into none; a shell
+  // the owner opened there is C's to watch (attach is grant-scoped), never to type into.
+  const openRefused = await c.call("OpenTerminal", { projectId: r.alpha, cols: 80, rows: 24 });
+  expect(openRefused.ok ? "opened" : openRefused.tag, "C opens no terminal").toBe("OwnerOnlySetting");
+  const term = await localValue<{ terminalId: string }>(r.a.page, "OpenTerminal", { projectId: r.alpha, cols: 80, rows: 24 });
   const output = c.stream("AttachTerminal", { terminalId: term.terminalId });
-  ok(await c.call("WriteTerminal", { terminalId: term.terminalId, data: "echo hi-from-c\n" }), "WriteTerminal");
-  await output.waitFor((v) => v.some((e) => /hi-from-c\r?\n/.test(String((e as { data?: string }).data ?? ""))), UI_MS);
+  const writeRefused = await c.call("WriteTerminal", { terminalId: term.terminalId, data: "echo hi-from-c\n" });
+  expect(writeRefused.ok ? "written" : writeRefused.tag, "C types into no terminal").toBe("OwnerOnlySetting");
+  await localValue(r.a.page, "WriteTerminal", { terminalId: term.terminalId, data: "echo hi-from-owner\n" });
+  await output.waitFor((v) => v.some((e) => /hi-from-owner\r?\n/.test(String((e as { data?: string }).data ?? ""))), UI_MS);
+  const typedByC = output.values.some((e) => String((e as { data?: string }).data ?? "").includes("hi-from-c"));
+  expect(typedByC, "nothing C typed reached the shell").toBe(false);
 
   // A board move: exactly one run on A.
   const card = ok<{ id: string }>(await c.call("CreateCard", { projectId: r.alpha, column: "todo", title: "echo card from C" }), "CreateCard");
@@ -488,6 +495,7 @@ test("access-c-does-everything-in-alpha", async () => {
     attachmentBoundTo: bound,
     foreignUploadDenied: foreignDenied,
     terminal: term.terminalId,
+    terminalRefusals: { open: openRefused.ok ? "opened" : openRefused.tag, write: writeRefused.ok ? "written" : writeRefused.tag },
     terminalEcho: output.values.length,
     card: card.id,
     cardRuns: runs,

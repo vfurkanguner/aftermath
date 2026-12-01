@@ -417,9 +417,15 @@ test("attribution-terminal", async () => {
   test.setTimeout(RIG_MS + TEST_MS);
   const t = "attribution-terminal";
   const r = await rig();
+  // Task 5b round 5 (owner ruling): a remote non-owner opens no terminal; the owner's own remote
+  // Mac (B) does, and its terminal is the attributed one.
   const ayse = actorOf(r, r.cDevice);
+  const owner = actorOf(r, r.bDevice);
   const c = await connect(r, r.cDevice);
-  const term = ok<{ terminalId: string }>(await c.call("OpenTerminal", { projectId: r.alpha, cols: 80, rows: 24 }), "OpenTerminal");
+  const refused = await c.call("OpenTerminal", { projectId: r.alpha, cols: 80, rows: 24 });
+  expect(refused.ok ? "opened" : refused.tag, "C opens no terminal").toBe("OwnerOnlySetting");
+  const b = await connect(r, r.bDevice);
+  const term = ok<{ terminalId: string }>(await b.call("OpenTerminal", { projectId: r.alpha, cols: 80, rows: 24 }), "B OpenTerminal");
   const local = await rawRpc(r.a.page, "OpenTerminal", { projectId: r.alpha, cols: 80, rows: 24 });
   expect(local.ok).toBe(true);
   const localId = (local.value as { terminalId: string }).terminalId;
@@ -427,18 +433,20 @@ test("attribution-terminal", async () => {
   const listed = await rawRpc(r.a.page, "ListTerminals", {});
   expect(listed.ok).toBe(true);
   const infos = listed.value as { terminalId: string; actor?: Actor }[];
-  expect(infos.find((i) => i.terminalId === term.terminalId)?.actor).toEqual(ayse);
+  expect(infos.find((i) => i.terminalId === term.terminalId)?.actor).toEqual(owner);
+  expect(infos.some((i) => i.actor?.accountId === ayse.accountId), "nothing of C's").toBe(false);
   expect(infos.find((i) => i.terminalId === localId)?.actor).toBeUndefined();
   const rows = query(r.a, `SELECT terminal_id AS terminalId, project_id AS projectId, actor FROM terminal_opens ORDER BY opened_at, rowid`).map((x) => ({
     terminalId: String(x.terminalId),
     projectId: String(x.projectId),
     actor: parseActor(x.actor),
   }));
-  expect(rows.find((x) => x.terminalId === term.terminalId)).toEqual({ terminalId: term.terminalId, projectId: r.alpha, actor: ayse });
+  expect(rows.find((x) => x.terminalId === term.terminalId)).toEqual({ terminalId: term.terminalId, projectId: r.alpha, actor: owner });
+  expect(rows.some((x) => x.actor?.accountId === ayse.accountId), "no terminal row for C").toBe(false);
   expect(rows.find((x) => x.terminalId === localId)).toBeUndefined();
-  ok(await c.call("CloseTerminal", { terminalId: term.terminalId }), "CloseTerminal");
+  ok(await b.call("CloseTerminal", { terminalId: term.terminalId }), "CloseTerminal");
   expect((await rawRpc(r.a.page, "CloseTerminal", { terminalId: localId })).ok).toBe(true);
-  evidence(t, { terminal: term.terminalId, listed: infos, rows });
+  evidence(t, { cOpenTerminal: refused.ok ? "opened" : refused.tag, terminal: term.terminalId, listed: infos, rows });
 });
 
 test("attribution-name-fixed", async () => {
@@ -580,6 +588,9 @@ test("attribution-other-actions", async () => {
   expect(removedOrphan.removed).toBe(true);
 
   // Test settings, then "Set up e2e" on a Test card whose test found no e2e setup.
+  // Task 5b round 5 (owner ruling): what a suite runs, and where, is the owner's; C may still save the rest.
+  const commandRefused = await c.call("SetTestSettings", { projectId: r.alpha, e2eCommand: "echo hi" });
+  expect(commandRefused.ok ? "saved" : commandRefused.tag, "C sets no test command").toBe("OwnerOnlySetting");
   ok(await c.call("SetTestSettings", { projectId: r.alpha }), "SetTestSettings");
   const setup = ok<{ id: string }>(await c.call("CreateCard", { projectId: r.alpha, column: "todo", title: "echo attribution setup" }), "CreateCard setup");
   ok(await c.call("MoveCard", { cardId: setup.id, toColumn: "test", toIndex: 0 }), "MoveCard test");
