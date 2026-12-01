@@ -1,6 +1,6 @@
 import {
   DEVICE_AVC_KEYFRAME_FLAG,
-  DEVICE_IMAGE_PNG,
+  DEVICE_IMAGE_RGB888,
   DEVICE_MSG_AVC,
   DEVICE_MSG_IMAGE,
   DEVICE_MSG_JSON,
@@ -12,9 +12,9 @@ import {
 /*
  * One `/device?cap=` socket and the pictures it carries (contracts `device.ts`): iOS sends an
  * H.264 `config` (its avcC) and access units, decoded by WebCodecs' `VideoDecoder`; Android sends
- * PNG pictures at the panel's size, decoded by `createImageBitmap`. Each decoded picture goes to
- * `onPicture` once, in stream order, and is released right after. Nothing here draws: the view
- * owns the canvas.
+ * raw RGB888 pictures at the panel's size, unpacked into one reused `ImageData` and put on a
+ * scratch canvas in the message's own task (no decode queue: the newest picture is always the one
+ * shown). Each picture goes to `onPicture` once, in stream order. The view owns the visible canvas.
  *
  * A decoder never sees a delta it cannot use: after a (re)configure, a `dropped` report or a
  * decode error it waits for a keyframe (the server resumes a dropped H.264 stream with one).
@@ -44,15 +44,15 @@ export interface StreamHandlers {
 }
 
 export interface DeviceStream {
-  readonly codec: () => "avc" | "png" | null;
+  readonly codec: () => "avc" | "rgb" | null;
   close(): void;
 }
 
 const AVC_HEADER_BYTES = 1 + 1 + 8;
 const IMAGE_HEADER_BYTES = 1 + 1 + 2 + 2 + 8;
-/** At most this many PNG decodes in flight; a newer picture replaces a waiting one. */
-const IMAGE_DECODES_IN_FLIGHT = 2;
-const PNG_TYPE = "image/png";
+const RGB888_BYTES = 3;
+/** An opaque pixel's alpha in a little-endian RGBA word. */
+const OPAQUE = 0xff000000;
 
 const hex2 = (n: number): string => n.toString(16).padStart(2, "0");
 
@@ -74,7 +74,7 @@ export const openDeviceStream = (url: string, handlers: StreamHandlers): DeviceS
   let closed = false;
   let opened = false;
   let ended = false;
-  let codec: "avc" | "png" | null = null;
+  let codec: "avc" | "rgb" | null = null;
 
   // ---- H.264
   let decoder: VideoDecoder | null = null;
@@ -145,44 +145,41 @@ export const openDeviceStream = (url: string, handlers: StreamHandlers): DeviceS
     }
   };
 
-  // ---- PNG
-  let imageSeq = 0;
-  let drawnSeq = 0;
-  let inFlight = 0;
-  let waiting: { seq: number; blob: Blob } | null = null;
-
-  const decodeImage = (seq: number, blob: Blob): void => {
-    inFlight += 1;
-    void createImageBitmap(blob)
-      .then(
-        (bitmap) => {
-          try {
-            // A picture older than one already drawn is skipped: pictures stand alone.
-            if (!closed && seq > drawnSeq) {
-              drawnSeq = seq;
-              handlers.onPicture(bitmap, bitmap.width, bitmap.height);
-            }
-          } finally {
-            bitmap.close();
-          }
-        },
-        () => undefined,
-      )
-      .finally(() => {
-        inFlight -= 1;
-        const next = waiting;
-        waiting = null;
-        if (next !== null && !closed) decodeImage(next.seq, next.blob);
-      });
-  };
+  // ---- raw RGB888
+  let scratch: HTMLCanvasElement | null = null;
+  let scratchCtx: CanvasRenderingContext2D | null = null;
+  let pixels: ImageData | null = null;
+  let words: Uint32Array | null = null;
 
   const onImage = (bytes: Uint8Array<ArrayBuffer>): void => {
-    if (bytes.byteLength <= IMAGE_HEADER_BYTES || bytes[1] !== DEVICE_IMAGE_PNG) return;
-    codec = "png";
-    imageSeq += 1;
-    const blob = new Blob([bytes.subarray(IMAGE_HEADER_BYTES)], { type: PNG_TYPE });
-    if (inFlight >= IMAGE_DECODES_IN_FLIGHT) waiting = { seq: imageSeq, blob };
-    else decodeImage(imageSeq, blob);
+    if (bytes.byteLength <= IMAGE_HEADER_BYTES || bytes[1] !== DEVICE_IMAGE_RGB888) return;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const width = view.getUint16(2);
+    const height = view.getUint16(4);
+    const count = width * height;
+    if (count === 0 || bytes.byteLength - IMAGE_HEADER_BYTES !== count * RGB888_BYTES) return;
+    codec = "rgb";
+    if (pixels === null || pixels.width !== width || pixels.height !== height) {
+      pixels = new ImageData(width, height);
+      words = new Uint32Array(pixels.data.buffer);
+    }
+    if (scratch === null) {
+      scratch = document.createElement("canvas");
+      scratchCtx = scratch.getContext("2d");
+    }
+    if (scratchCtx === null || words === null) return;
+    if (scratch.width !== width || scratch.height !== height) {
+      scratch.width = width;
+      scratch.height = height;
+    }
+    // RGB → RGBA words (ImageData is little-endian RGBA: 0xAABBGGRR).
+    const out = words;
+    let i = IMAGE_HEADER_BYTES;
+    for (let p = 0; p < count; p += 1, i += RGB888_BYTES) {
+      out[p] = OPAQUE | (bytes[i + 2]! << 16) | (bytes[i + 1]! << 8) | bytes[i]!;
+    }
+    scratchCtx.putImageData(pixels, 0, 0);
+    handlers.onPicture(scratch, width, height);
   };
 
   // ---- the socket
@@ -248,7 +245,15 @@ export const openDeviceStream = (url: string, handlers: StreamHandlers): DeviceS
     close: () => {
       if (closed) return;
       closed = true;
-      waiting = null;
+      pixels = null;
+      words = null;
+      if (scratch !== null) {
+        // Releases the backing store now rather than at the next GC.
+        scratch.width = 0;
+        scratch.height = 0;
+      }
+      scratch = null;
+      scratchCtx = null;
       closeDecoder();
       ws.onmessage = null;
       ws.onclose = null;

@@ -25,9 +25,10 @@ const log = (line: string): void => console.error(`[server] ${line}`);
  * discovery file and kept in memory only. `-no-snapshot-save`: the guard may SIGKILL an emulator
  * that is slow to stop, which must never be in the middle of writing a snapshot.
  *
- * Frames: `streamScreenshot` as PNG at the panel's pixel width (the emulator encodes, the server
- * relays bytes; the emulator offers no JPEG, and encoding in Node would cost a core). Measured
- * here: 35 pictures/s at 432 × 936 while the launcher animates.
+ * Frames: `streamScreenshot` as raw RGB888 at the panel's pixel width (the server relays the bytes;
+ * the emulator offers no JPEG, and encoding in Node would cost a core). Measured (Task 5, fixture
+ * AVD, 804 × 1744, the screen changing every frame): PNG 22 pictures/s (the emulator's PNG encode
+ * skipped the rest), RGB888 36/s, RGBA8888 27/s; gRPC carried at most ~155 MB/s in every format.
  *
  * Keys: an AVD with `hw.keyboard=yes` (Android Studio's default) takes buttons and text as gRPC
  * `sendKey`. One without a keyboard drops every key event (measured on emulator 36.2.11: gRPC
@@ -50,6 +51,8 @@ const TOUCH_PRESSURE = 1;
 /** Android's baseline density: `scale` = dpi / 160. */
 const BASE_DPI = 160;
 const MIN_PANEL_WIDTH = 64;
+/** Bytes a pixel in the stream's raw RGB888 pictures. */
+const RGB888_BYTES = 3;
 
 /** The emulator's `Rotation.SkinRotation` each orientation shows once it has turned. */
 const SKIN_ROTATION: Record<string, string> = {
@@ -461,7 +464,7 @@ const connect = async (
     const w = Math.max(MIN_PANEL_WIDTH, Math.min(width, Math.round(panelWidth)));
     const h = Math.round((w * height) / width);
     audit("grpc", ["streamScreenshot", avd.avd]);
-    const call = client.streamScreenshot({ format: "PNG", width: w, height: h }, md);
+    const call = client.streamScreenshot({ format: "RGB888", width: w, height: h }, md);
     let ended = false;
     const end = (): void => {
       if (ended) return;
@@ -470,7 +473,11 @@ const connect = async (
     };
     call.on("data", (image: ScreenshotImage) => {
       if (image.image === undefined || image.image.length === 0) return;
-      onImage(image.image, image.format?.width ?? w, image.format?.height ?? h, Number(image.timestampUs ?? 0));
+      const iw = image.format?.width ?? w;
+      const ih = image.format?.height ?? h;
+      // Whole raw pictures only (3 bytes a pixel); anything else is not drawable.
+      if (image.image.length !== iw * ih * RGB888_BYTES) return;
+      onImage(image.image, iw, ih, Number(image.timestampUs ?? 0));
     });
     call.on("error", end);
     call.on("end", end);

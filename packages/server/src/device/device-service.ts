@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   DEVICE_CAP_PARAM,
-  DEVICE_IMAGE_PNG,
+  DEVICE_IMAGE_RGB888,
   DEVICE_MSG_AVC,
   DEVICE_MSG_IMAGE,
   DEVICE_MSG_JSON,
@@ -80,6 +80,12 @@ const CAP_BYTES = 32;
 const DRAFT_TITLE = "New chat";
 /** Unsent stream bytes past which a slow socket drops frames (H.264: until the next keyframe). */
 const STREAM_BACKLOG_BYTES = 8 * 1024 * 1024;
+/**
+ * Task 5 (Android pacing): a new picture is sent only while fewer than this many pictures' bytes
+ * are still unsent; otherwise it is skipped. Pictures stand alone, so the renderer is never handed
+ * a queue of stale ones behind the newest (measured: a queue of PNGs added ~80 ms to a tap).
+ */
+const IMAGE_PICTURES_UNSENT = 1;
 /** The Android stream's width when the socket names none (device pixels). */
 const DEFAULT_PANEL_WIDTH = 432;
 const LIVENESS_MS = 2_000;
@@ -199,7 +205,7 @@ const IMAGE_HEADER_BYTES = 14;
 const imageMessage = (image: Buffer, width: number, height: number, timestampUs: number): Uint8Array => {
   const out = Buffer.allocUnsafe(IMAGE_HEADER_BYTES + image.length);
   out[0] = DEVICE_MSG_IMAGE;
-  out[1] = DEVICE_IMAGE_PNG;
+  out[1] = DEVICE_IMAGE_RGB888;
   out.writeUInt16BE(width, 2);
   out.writeUInt16BE(height, 4);
   out.writeBigUInt64BE(BigInt(Math.max(0, Math.floor(timestampUs))), 6);
@@ -828,8 +834,8 @@ export class DeviceManager {
         sink.width ?? DEFAULT_PANEL_WIDTH,
         (image, width, height, ts) => {
           if (session.subscriber !== sub) return;
-          // A socket that is not reading skips pictures; each one stands alone.
-          if (sub.sink.backlog() > STREAM_BACKLOG_BYTES) {
+          // A socket that is behind skips pictures (each one stands alone): at most one unsent.
+          if (sub.sink.backlog() >= IMAGE_PICTURES_UNSENT * image.length) {
             sub.dropped += 1;
             return;
           }
