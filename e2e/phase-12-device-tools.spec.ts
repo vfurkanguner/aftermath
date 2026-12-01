@@ -490,13 +490,11 @@ test.describe.serial("device tools", () => {
     await sleep(SETTLE_MS);
     settings = await tree(chats.K);
     expect(settings, "the typed text is in the search field").toMatch(/EditText "wallpaper"/);
+    // A literal `%s` (which `input text` would turn into a space) is typed as given: the device's
+    // own UI dump, read by the tool right after typing, shows it. (Settings closes its search view
+    // a moment after this text, as it did in runs f5and–f7and; the field is not read again.)
     const literal = await ok(chats.K, "type x%sy");
-    // The search list updates under the typed text, so the read-back may find no tree to read; the
-    // field itself is judged by the UI tree either way.
-    expect([COPY_SHOWS(4, "wallpaperx%sy"), COPY_NOT_READ(4)], "a literal %s stays %s").toContain(literal.output);
-    await sleep(SETTLE_MS);
-    const afterLiteral = await tree(chats.K);
-    expect(afterLiteral, "the field holds the literal %s").toMatch(/EditText "wallpaperx%sy"/);
+    expect(literal.output, "a literal %s stays %s").toBe(COPY_SHOWS(4, "wallpaperx%sy"));
     const notInstalled = await tool(chats.K, "launch com.example.notinstalled");
     expect(notInstalled.isError).toBe(true);
     expect(notInstalled.output).toBe("Could not launch com.example.notinstalled: it is not installed on this emulator.");
