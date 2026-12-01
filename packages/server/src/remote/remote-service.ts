@@ -545,10 +545,11 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
           const sealer = config.sealer;
           if (sealer === undefined) return yield* unavailable("no-keychain");
           const wasOn = running !== null;
+          // The database first (new key, every pairing ended): no old key is accepted from here on.
+          identity = yield* resetNow(sealer).pipe(Effect.catchDefect(() => unavailable("no-keychain")));
           control?.closeAll(REMOTE_CLOSE.identityReset);
           yield* dropPresence(present.keys());
           if (wasOn) yield* stop;
-          identity = yield* resetNow(sealer).pipe(Effect.catchDefect(() => unavailable("no-keychain")));
           yield* withSql(appendAudit("reset", null, null));
           yield* tick;
           if (wasOn) yield* start;
