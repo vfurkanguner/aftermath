@@ -709,6 +709,9 @@ test("signin-abandoned", async () => {
   await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false");
   const rows = authRows(a);
   expect(rows.sessions).toBe(0);
+  // Not even the account: a dead attempt makes no owner.
+  expect(rows.users).toEqual([]);
+  expect(rows.accounts).toEqual([]);
   await screenshot(a.page, t, "after-replays");
 
   const hits = noSecretsLeft(a, [...browser!.sessionTokens(), ...idTokensSoFar(), attemptOf(first), attemptOf(second)]);
