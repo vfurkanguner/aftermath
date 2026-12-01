@@ -343,6 +343,76 @@ export class PairingNotConfirmed extends Schema.TaggedError<PairingNotConfirmed>
 /** The pairing window can open only while remote access is on. */
 export class RemoteOff extends Schema.TaggedError<RemoteOff>()("RemoteOff", {}) {}
 
+// ---------------------------------------------------------------- the client link (Task 7)
+
+/**
+ * Close codes a host gives a remote socket when access ends (the client's link maps each to a
+ * state): the device or account was revoked, the host signed out, its identity was reset, or the
+ * client unpaired itself.
+ */
+export const REMOTE_CLOSE = { revoked: 4001, hostSignedOut: 4002, identityReset: 4003, unpaired: 4004 } as const;
+/** The proxy's own close codes toward the renderer: the link is not online, or the host refused the upgrade. */
+export const REMOTE_PROXY_CLOSE = { linkDown: 4010, hostRefused: 4011 } as const;
+
+/**
+ * The client's link to one paired host. `connecting` (first dial), `online`, `reconnecting` (the
+ * link dropped; dialing again with backoff), and the states that need the user: `removed` (this
+ * Mac's pairing was revoked), `host-signed-out`, `identity-changed` (the host proved another key
+ * than the pin), `version-mismatch` (`GetAppInfo` differs), `clock-skew` (more than
+ * `REMOTE_TS_SKEW_MS` apart).
+ */
+export const REMOTE_LINK_STATES = [
+  "connecting",
+  "online",
+  "reconnecting",
+  "removed",
+  "host-signed-out",
+  "identity-changed",
+  "version-mismatch",
+  "clock-skew",
+] as const;
+export const RemoteLinkState = Schema.Literals(REMOTE_LINK_STATES);
+export type RemoteLinkState = typeof RemoteLinkState.Type;
+/** The states the link stays in until the user acts (no redial). */
+export const REMOTE_LINK_FINAL_STATES: ReadonlySet<RemoteLinkState> = new Set(["removed", "host-signed-out", "identity-changed", "version-mismatch"]);
+
+export const RemoteLink = Schema.Struct({ hostId: Schema.String, hostName: Schema.String, state: RemoteLinkState });
+export type RemoteLink = typeof RemoteLink.Type;
+
+/** Dial again after each of these in turn (then the last, steadily) while the link is down. */
+export const RECONNECT_BACKOFF_MS = [250, 500, 1000, 2000, 5000] as const;
+/** One dial (TCP connect, the host proof, the signed upgrade) gives up after this long. */
+export const REMOTE_DIAL_TIMEOUT_MS = 5 * 1000;
+/** A proxied socket waits at most this long for its host's link to come online. */
+export const REMOTE_PROXY_WAIT_MS = 10 * 1000;
+/** A link nobody uses (no window, no proxied socket) closes after this long. */
+export const REMOTE_LINK_LINGER_MS = 5 * 1000;
+/** Pooled HTTP connections a link keeps to its host (cap URLs); the device cap is `LAN_SOCKETS_PER_DEVICE`. */
+export const REMOTE_HTTP_SOCKETS_MAX = 3;
+
+/** The client's proxy: `/remote/<hostId>/{rpc,files,device,test-report}` on its own loopback server. */
+export const REMOTE_PROXY_PREFIX = "/remote";
+/** A host id as the client sees it in a path (base32, lower case; bounded). */
+export const REMOTE_HOST_ID_PATTERN = /^[a-z2-7]{1,64}$/;
+export const remoteBasePath = (hostId: string): string => `${REMOTE_PROXY_PREFIX}/${hostId}`;
+/** The client's own layout row for a host's window (the layout lives on the client, keyed by host id). */
+export const REMOTE_LAYOUT_PREFIX = "remote:";
+
+/** Spec-exact copy, then plan-chosen copy (owner may reword). */
+export const LINK_COPY = {
+  windowTitle: "Aftermath — {hostName}",
+  chip: "LAN · not encrypted",
+  reconnecting: "Reconnecting to {hostName}…",
+  accessRemoved: "Access to {project} was removed",
+  versionMismatch: "Update Aftermath on both Macs",
+  // plan-chosen
+  connecting: "Connecting to {hostName}…",
+  hostSignedOut: "{hostName} signed out — pair again",
+  identityChanged: "{hostName}'s identity changed — pair again",
+  clockSkew: "This Mac's clock differs from {hostName}'s by more than 30 s",
+  removed: "This Mac's access to {hostName} was removed — pair again",
+} as const;
+
 /** Host-only (access management): served on the loopback app, never to a remote caller. */
 export const RemoteRpcs = RpcGroup.make(
   /** Turns the LAN listener and the advert on or off; On needs the owner signed in. */
@@ -392,4 +462,6 @@ export const RemoteRpcs = RpcGroup.make(
   Rpc.make("ListPairedHosts", { payload: {}, success: Schema.Array(PairedHost), error: DbError }),
   /** Client: drops a paired host (its pin and device key). */
   Rpc.make("ForgetHost", { payload: { hostId: Schema.String }, error: DbError }),
+  /** Client (this Mac only): the link to a paired host, at once and on every change; `NotFound` for an unpaired host. */
+  Rpc.make("WatchRemoteLink", { payload: { hostId: Schema.String }, success: RemoteLink, error: Schema.Union([NotFound, DbError]), stream: true }),
 );

@@ -290,6 +290,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   ConfirmCode: HOST_ONLY,
   ListPairedHosts: HOST_ONLY,
   ForgetHost: HOST_ONLY,
+  WatchRemoteLink: HOST_ONLY,
   // the caller's own account, the host directory picker
   WatchRemoteSelf: OPEN,
   ListHostDirectory: OWNER_REMOTE,

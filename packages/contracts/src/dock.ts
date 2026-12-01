@@ -120,10 +120,15 @@ export const DockRpcs = RpcGroup.make(
    * version is not `LAYOUT_VERSION`, is also returned as `null`; the next `SaveLayout`
    * overwrites it.
    */
-  Rpc.make("GetLayout", { payload: {}, success: Schema.NullOr(DockLayout), error: DbError }),
+  Rpc.make("GetLayout", {
+    /** `hostId`: the layout of that paired host's window (kept on this Mac); absent: this Mac's own window. */
+    payload: { hostId: Schema.optionalKey(Schema.String) },
+    success: Schema.NullOr(DockLayout),
+    error: DbError,
+  }),
   /** Replaces the `LAYOUT_ID` row. Another envelope version fails with `LayoutVersionUnsupported`. */
   Rpc.make("SaveLayout", {
-    payload: { layout: SaveLayoutEnvelope },
+    payload: { layout: SaveLayoutEnvelope, hostId: Schema.optionalKey(Schema.String) },
     error: Schema.Union([LayoutTooLarge, LayoutVersionUnsupported, DbError]),
   }),
   /**
