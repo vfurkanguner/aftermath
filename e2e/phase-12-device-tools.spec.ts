@@ -752,10 +752,17 @@ test.describe.serial("device tools", () => {
     mkdirSync(otherKeyHome, { recursive: true });
     const other = await FixtureAdb.start(otherKeyHome);
     const states: string[] = [];
+    let secure = "";
     try {
       for (let i = 0; i < 4; i += 1) {
         states.push(await other.attach(serial));
         await sleep(1_000);
+      }
+      // Whether the image checks keys at all (measured: the fixture's google_apis image does not).
+      for (let i = 0; i < 5 && states.includes("device") && secure === ""; i += 1) {
+        await other.attach(serial);
+        secure = (await other.shell(serial, "getprop", "ro.adb.secure").catch(() => "")).trim();
+        if (secure === "") await sleep(1_000);
       }
     } finally {
       other.stop();
@@ -767,8 +774,13 @@ test.describe.serial("device tools", () => {
     if (dialog) await ok(chats.K, "press back");
     // The app's own server reaches K again on its next call (it reconnects), and the field is intact.
     expect(mirrorOf(await tree(chats.K)), "the app in front is untouched").toBe("field=|field2=|clicks=0");
-    expect(states.some((st) => st !== "device"), `another key is never authorized (states ${states.join(",")})`).toBe(true);
-    evidence("device-tools-foreign-adb-android", { otherServerStates: states, dialogShown: dialog, picture: picture.file.split("/").pop(), treeHead: seen.split("\n").slice(0, 3) });
+    // A server with another key is authorized only by an image that checks no keys (ro.adb.secure=0):
+    // then no prompt can appear either. On a secure image it stays unauthorized.
+    if (states.includes("device")) {
+      expect(secure, `another key was authorized (states ${states.join(",")}): only an image without key checks may do that`).toBe("0");
+      expect(dialog, "no prompt on an image without key checks").toBe(false);
+    }
+    evidence("device-tools-foreign-adb-android", { otherServerStates: states, roAdbSecure: secure || "(not read: never authorized)", dialogShown: dialog, picture: picture.file.split("/").pop(), treeHead: seen.split("\n").slice(0, 3) });
   });
 
   test("device-android-rotate-ack", async () => {
