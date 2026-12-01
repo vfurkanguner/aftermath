@@ -256,7 +256,7 @@ async function rpcSocket(url: string, headers: Record<string, string> = {}): Pro
           } else if (isEnded) {
             clearTimeout(timer);
             waiters.delete(check);
-            reject(new Error(`${tag} ended before the condition held`));
+            void ended.then((e) => reject(new Error(`${tag} ended (${e.ok ? "success" : e.tag}) before the condition held, after ${values.length} values`)));
           }
         };
         waiters.add(check);
