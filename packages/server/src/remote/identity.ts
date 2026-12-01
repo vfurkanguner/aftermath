@@ -2,7 +2,7 @@ import { createPrivateKey, createPublicKey, generateKeyPairSync, type KeyObject,
 import { HOST_ID_BITS } from "@aftermath/contracts";
 import { Effect } from "effect";
 import type { Sealer } from "../auth/sealed.js";
-import { insertHost, readHost } from "../db/remote.js";
+import { endAllPairings, insertHost, readHost, replaceHostIdentity } from "../db/remote.js";
 
 /*
  * The host identity (remote-access spec, "Host identity and the LAN listener"), made on the first
@@ -26,6 +26,8 @@ const BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
 const BASE32_BITS = 5;
 const BASE32_MASK = 0b11111;
 const PRIVATE_KEY_FORMAT = { format: "der", type: "pkcs8" } as const;
+/** `paired_devices.ended_reason` when the host identity is replaced. */
+export const IDENTITY_RESET_REASON = "identity-reset";
 
 /** RFC 4648 base32, lower case, unpadded. */
 export const base32 = (bytes: Uint8Array): string => {
@@ -70,17 +72,34 @@ export const loadIdentity = (sealer: Sealer) =>
     return identityOf(row, privateKey);
   });
 
+const newKeys = (sealer: Sealer) => {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const hostId = base32(randomBytes(HOST_ID_BITS / BITS_PER_BYTE));
+  const der = privateKey.export(PRIVATE_KEY_FORMAT);
+  const privateKeySealed = sealer.seal(der);
+  der.fill(0);
+  return { privateKey, row: { hostId, publicKey: rawPublicKey(publicKey), privateKeySealed } };
+};
+
 /** The stored identity, or a new one written now (port 0: chosen by the first listen). */
 export const ensureIdentity = (sealer: Sealer) =>
   Effect.gen(function* () {
     const existing = yield* loadIdentity(sealer);
     if (existing !== undefined) return existing;
-    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
-    const hostId = base32(randomBytes(HOST_ID_BITS / BITS_PER_BYTE));
-    const der = privateKey.export(PRIVATE_KEY_FORMAT);
-    const privateKeySealed = sealer.seal(der);
-    der.fill(0);
-    const row = { hostId, publicKey: rawPublicKey(publicKey), privateKeySealed, port: 0 };
-    yield* insertHost(row);
-    return identityOf(row, privateKey);
+    const { privateKey, row } = newKeys(sealer);
+    yield* insertHost({ ...row, port: 0 });
+    return identityOf({ ...row, port: 0 }, privateKey);
+  });
+
+/**
+ * The stored host key no longer opens with this data key (the Keychain item was reset): a new
+ * identity replaces it, on the same port, and every pairing ends (paired Macs pinned the old key, so
+ * they must pair again). The owner is told through `RemoteHostState.problem`.
+ */
+export const resetIdentity = (sealer: Sealer, port: number) =>
+  Effect.gen(function* () {
+    const { privateKey, row } = newKeys(sealer);
+    yield* replaceHostIdentity(row);
+    yield* endAllPairings(IDENTITY_RESET_REASON);
+    return identityOf({ ...row, port }, privateKey);
   });

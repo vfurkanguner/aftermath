@@ -1,6 +1,6 @@
 import { createInterface } from "node:readline";
-import { BONJOUR_TXT_VERSION } from "@aftermath/contracts";
-import { Effect, Queue, type Scope, Stream } from "effect";
+import { BONJOUR_NAME_MAX_BYTES, BONJOUR_TXT_VERSION, REMOTE_DISCOVERY_MS } from "@aftermath/contracts";
+import { Data, Effect, Queue, type Scope, Stream } from "effect";
 import { startDnsSd } from "./dns-sd.js";
 
 /*
@@ -22,54 +22,88 @@ export interface DiscoveredHost {
 
 const SERVICE_TYPE = /^_[A-Za-z0-9-]{1,63}\._(tcp|udp)$/;
 const DOMAIN = "local";
-/** How long On waits for the daemon's "registered" line before going on regardless. */
-const REGISTER_WAIT_MS = 3_000;
 const REGISTERED = /Name now registered and active/;
 /** `-B`: `<time>  Add|Rmv  <flags> <if> <domain> <type> <instance name>`. */
 const BROWSE_LINE = /^\S+\s+(Add|Rmv)\s+\d+\s+(\d+)\s+(\S+)\s+(\S+)\s+(.+)$/;
 /** `-L`: `<time>  <name> can be reached at <target>:<port> (interface n)`. */
 const REACHED = /can be reached at (\S+):(\d+) /;
-const LOOKUP_WAIT_MS = 3_000;
+const log = (line: string) => console.error(`[remote] ${line}`);
 
 const assertType = (type: string): void => {
   if (!SERVICE_TYPE.test(type)) throw new Error("not a DNS-SD service type");
 };
 
-/** Advertises until the scope closes; the daemon withdraws it when the registering `dns-sd` ends. */
+export class AdvertFailed extends Data.TaggedError("AdvertFailed")<{ readonly reason: "exited" | "timeout" }> {}
+
+/** A live advert: `lost` resolves if its `dns-sd` ends while the scope is still open. */
+export interface Advert {
+  readonly lost: Promise<void>;
+}
+
+/**
+ * An instance name is one DNS label: at most 63 UTF-8 bytes. Longer names (a long localized
+ * Computer Name) are cut at a code-point boundary, so registration never fails on length.
+ */
+export const instanceName = (name: string): string => {
+  let out = "";
+  let bytes = 0;
+  for (const ch of name) {
+    const n = Buffer.byteLength(ch, "utf8");
+    if (bytes + n > BONJOUR_NAME_MAX_BYTES) break;
+    out += ch;
+    bytes += n;
+  }
+  return out;
+};
+
+/**
+ * Advertises until the scope closes; the daemon withdraws it when the registering `dns-sd` ends.
+ * Fails (`AdvertFailed`) when `dns-sd` ends before the daemon says the name is live, or the daemon
+ * has not said so within `REMOTE_DISCOVERY_MS`: a host that is not discoverable never reports On.
+ */
 export const advertise = (opts: {
   readonly type: string;
   readonly name: string;
   readonly port: number;
   readonly txt: { readonly v: string; readonly id: string };
-}): Effect.Effect<void, never, Scope.Scope> =>
+}): Effect.Effect<Advert, AdvertFailed, Scope.Scope> =>
   Effect.gen(function* () {
     assertType(opts.type);
+    let released = false;
     const proc = yield* Effect.acquireRelease(
       Effect.sync(() =>
-        startDnsSd(["-R", opts.name, opts.type, DOMAIN, String(opts.port), `v=${opts.txt.v}`, `id=${opts.txt.id}`]),
+        startDnsSd(["-R", instanceName(opts.name), opts.type, DOMAIN, String(opts.port), `v=${opts.txt.v}`, `id=${opts.txt.id}`]),
       ),
-      (p) => Effect.promise(() => p.release()),
-    );
-    // Discovery takes ≤ 3 s: On returns once the daemon says the name is live (or after the wait).
-    yield* Effect.promise(
-      () =>
-        new Promise<void>((resolve) => {
-          const out = proc.child.stdout;
-          if (out === null) return resolve();
-          const lines = createInterface({ input: out });
-          const done = () => {
-            clearTimeout(timer);
-            lines.off("line", onLine);
-            resolve();
-          };
-          const onLine = (line: string) => {
-            if (REGISTERED.test(line)) done();
-          };
-          const timer = setTimeout(done, REGISTER_WAIT_MS);
-          lines.on("line", onLine);
-          proc.child.once("exit", done);
+      (p) =>
+        Effect.promise(() => {
+          released = true;
+          return p.release();
         }),
     );
+    const outcome = yield* Effect.promise(
+      () =>
+        new Promise<"registered" | "exited" | "timeout">((resolve) => {
+          const out = proc.child.stdout;
+          if (out === null) return resolve("exited");
+          const lines = createInterface({ input: out });
+          const done = (result: "registered" | "exited" | "timeout") => {
+            clearTimeout(timer);
+            lines.off("line", onLine);
+            resolve(result);
+          };
+          const onLine = (line: string) => {
+            if (REGISTERED.test(line)) done("registered");
+          };
+          const timer = setTimeout(() => done("timeout"), REMOTE_DISCOVERY_MS);
+          lines.on("line", onLine);
+          void proc.exited.then(() => done("exited"));
+        }),
+    );
+    if (outcome !== "registered") {
+      log(`the advert could not be registered (${outcome})`);
+      return yield* new AdvertFailed({ reason: outcome });
+    }
+    return { lost: proc.exited.then(() => (released ? new Promise<void>(() => undefined) : undefined)) };
   });
 
 /** Resolves one instance (`-L`): its target, port and TXT, or undefined. */
@@ -86,7 +120,7 @@ const lookup = (name: string, type: string): Promise<DiscoveredHost | undefined>
       void proc.release();
       resolve(host);
     };
-    const timer = setTimeout(() => finish(undefined), LOOKUP_WAIT_MS);
+    const timer = setTimeout(() => finish(undefined), REMOTE_DISCOVERY_MS);
     if (out === null) return finish(undefined);
     createInterface({ input: out }).on("line", (line) => {
       const at = REACHED.exec(line);

@@ -96,6 +96,22 @@ export const insertHost = (row: Omit<HostRow, "enabled">) =>
       VALUES (1, ${row.hostId}, ${row.publicKey}, ${row.privateKeySealed}, ${row.port}, 0, ${new Date().toISOString()})`;
   }).pipe(Effect.asVoid, Effect.orDie);
 
+/** A new key pair and host id in place of the old ones (port and enabled kept). */
+export const replaceHostIdentity = (row: { readonly hostId: string; readonly publicKey: string; readonly privateKeySealed: string }) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`UPDATE remote_host SET host_id = ${row.hostId}, public_key = ${row.publicKey},
+      private_key_sealed = ${row.privateKeySealed} WHERE id = 1`;
+  }).pipe(Effect.asVoid, Effect.orDie);
+
+/** Ends every live pairing (a host identity reset): revoked now, with `reason`. */
+export const endAllPairings = (reason: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`UPDATE paired_devices SET revoked_at = ${new Date().toISOString()}, ended_reason = ${reason}
+      WHERE revoked_at IS NULL`;
+  }).pipe(Effect.asVoid, Effect.orDie);
+
 export const setHostPort = (port: number) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
