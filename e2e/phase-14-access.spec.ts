@@ -35,7 +35,7 @@ import { makeBoardRepo, streamValues } from "./helpers/board";
 import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { launchApp, makeTempHome, type Launched } from "./helpers/launch";
 import { media } from "./helpers/media";
-import { rawRpc } from "./helpers/observe";
+import { rawRpc, rpcSession } from "./helpers/observe";
 import { disposeInstances, type Instance, launchInstance, p14, UI_MS, BOOT_FAILED_TITLE } from "./helpers/phase14";
 import { addProjectRpc, createThread, openSettings, sendRpc, waitTurnEnd } from "./helpers/phase9";
 import { FIXTURES_DIR } from "./helpers/project";
@@ -55,6 +55,11 @@ const REVOKE_REACH_MS = 1_000;
 const DB_FILE = "aftermath.db";
 const PERSON_NAME = "Ayşe";
 const DROPPED_TAG = "SendMessage";
+/** `AFTERMATH_TEST_ACCESS_CHECK_DELAY_MS` for the race test, and when inside it the ungrant lands. */
+const CHECK_DELAY_MS = 2_000;
+const UNGRANT_INSIDE_WINDOW_MS = 300;
+/** `SEARCH_GROUP_LIMIT` (`packages/contracts/src/search.ts`). */
+const SEARCH_GROUP_LIMIT = 8;
 const ACCESS_TABLE_PREFIX = "access-table:";
 const UPLOAD_CHUNK_BYTES = 256 * 1024;
 
@@ -192,7 +197,7 @@ const localValue = async <T>(page: Page, tag: string, payload: unknown): Promise
 
 const setGrants = (page: Page, accountId: string, projectIds: string[]) => localValue(page, "SetGrants", { accountId, projectIds });
 
-const rig = async (): Promise<Rig> => {
+const rig = async (extraEnv: Record<string, string> = {}): Promise<Rig> => {
   const dir = mkdtempSync(join(tmpdir(), "aftermath-e2e-access-"));
   scratch.push(dir);
   issuer = await startFakeIssuer();
@@ -203,6 +208,7 @@ const rig = async (): Promise<Rig> => {
       AFTERMATH_TEST_BONJOUR_TYPE: `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp`,
       AFTERMATH_TEST_OIDC_DISCOVERY: issuer.discoveryUrl,
       AFTERMATH_TEST_OPEN_EXTERNAL: "capture",
+      ...extraEnv,
     },
   });
   live.push(a);
@@ -258,7 +264,10 @@ const echoTurn = async (r: Rig, threadId: string, text: string): Promise<string>
   return turnId;
 };
 
-const uploadBytes = async (s: RemoteSession, file: string, mime: string): Promise<string> => {
+/** Any RPC socket (a device's, or this Mac's own through `rpcSession`). */
+type Caller = { call: (tag: string, payload: unknown) => Promise<RemoteExit> };
+
+const uploadBytes = async (s: Caller, file: string, mime: string): Promise<string> => {
   const bytes = readFileSync(file);
   const { attachmentId } = ok<{ attachmentId: string }>(await s.call("BeginAttachment", { name: basename(file), mime, size: bytes.byteLength }), "BeginAttachment");
   for (let offset = 0; offset < bytes.byteLength; offset += UPLOAD_CHUNK_BYTES) {
@@ -362,9 +371,20 @@ test("access-same-notfound", async () => {
   const betaThread = await createThread(r.a.page, r.beta, "beta chat");
   const betaCard = await localValue<{ id: string }>(r.a.page, "CreateCard", { projectId: r.beta, column: "backlog", title: "beta card" });
   const betaTerminal = await localValue<{ terminalId: string }>(r.a.page, "OpenTerminal", { projectId: r.beta, cols: 80, rows: 24 });
+  // A worktree chat in beta (its worktree row), and an image the owner sent in another beta chat.
+  await localValue(r.a.page, "CreateThread", { projectId: r.beta, agent: "claude", model: "haiku", permissionMode: "auto", title: "beta worktree chat", worktree: true });
+  const betaWorktree = sqlite<{ id: string }>(r, "SELECT id FROM worktrees WHERE project_id = ?", r.beta)[0]!.id;
+  const mediaThread = await createThread(r.a.page, r.beta, "beta media chat");
+  const local = await rpcSession(r.a.page);
+  const betaImage = await uploadBytes(local, media("red.png"), "image/png");
+  local.close();
+  const imageTurn = await localValue<{ turnId: string }>(r.a.page, "SendMessage", { threadId: mediaThread.id, text: "echo image", attachmentIds: [betaImage] });
+  await waitTurnEnd(r.a.dataDir, mediaThread.id, imageTurn.turnId);
+  const alphaThread = await createThread(r.a.page, r.alpha, "alpha chat");
   const c = await connect(r, r.c);
   const random = () => `${randomBytes(12).toString("hex")}`;
-  const missing = { project: random(), thread: random(), card: random(), terminal: random() };
+  const missing = { project: random(), thread: random(), card: random(), terminal: random(), worktree: random(), attachment: random() };
+  const noUpload = random();
   // Per id kind: one RPC naming beta's id, and the same RPC naming an id that does not exist.
   const probes: { kind: string; tag: string; payload: (id: string) => unknown; betaId: string; missingId: string }[] = [
     { kind: "project", tag: "CreateThread", payload: (id) => ({ projectId: id, agent: "claude", model: "haiku", permissionMode: "auto", title: "x" }), betaId: r.beta, missingId: missing.project },
@@ -380,6 +400,17 @@ test("access-same-notfound", async () => {
     { kind: "card", tag: "MoveCard", payload: (id) => ({ cardId: id, toColumn: "todo", toIndex: 0 }), betaId: betaCard.id, missingId: missing.card },
     { kind: "terminal", tag: "WriteTerminal", payload: (id) => ({ terminalId: id, data: "x" }), betaId: betaTerminal.terminalId, missingId: missing.terminal },
     { kind: "terminal", tag: "AttachTerminal", payload: (id) => ({ terminalId: id }), betaId: betaTerminal.terminalId, missingId: missing.terminal },
+    { kind: "worktree", tag: "RemoveOrphanWorktree", payload: (id) => ({ worktreeId: id, force: false, deleteBranch: false }), betaId: betaWorktree, missingId: missing.worktree },
+    { kind: "approval", tag: "RespondToApproval", payload: (id) => ({ threadId: id, requestId: noUpload, decision: "approve" }), betaId: betaThread.id, missingId: missing.thread },
+    // Compound payloads: the project's grant is judged before anything else the payload names.
+    { kind: "project + a granted thread", tag: "GetProjectHead", payload: (id) => ({ projectId: id, threadId: alphaThread.id }), betaId: r.beta, missingId: missing.project },
+    { kind: "project + a granted thread", tag: "OpenTerminal", payload: (id) => ({ projectId: id, threadId: alphaThread.id, cols: 80, rows: 24 }), betaId: r.beta, missingId: missing.project },
+    { kind: "thread + an upload", tag: "SendMessage", payload: (id) => ({ threadId: id, text: "x", attachmentIds: [noUpload] }), betaId: betaThread.id, missingId: missing.thread },
+    { kind: "card + an upload", tag: "AddCardImage", payload: (id) => ({ cardId: id, attachmentId: noUpload }), betaId: betaCard.id, missingId: missing.card },
+    // Media sources: an image sent in a beta chat, a beta chat's path, a beta card's report.
+    { kind: "media: attachment", tag: "GrantMedia", payload: (id) => ({ source: { kind: "attachment", attachmentId: id } }), betaId: betaImage, missingId: missing.attachment },
+    { kind: "media: path", tag: "GrantMedia", payload: (id) => ({ source: { kind: "path", threadId: id, path: "src/app.ts" } }), betaId: betaThread.id, missingId: missing.thread },
+    { kind: "media: test report", tag: "GrantMedia", payload: (id) => ({ source: { kind: "test-screenshot", cardId: id, path: "shot.png" } }), betaId: betaCard.id, missingId: missing.card },
   ];
   const rows: unknown[] = [];
   for (const p of probes) {
@@ -606,4 +637,54 @@ test("access-live-grant", async () => {
   const board = ok<{ projectId: string }>(await c.call("WatchBoard", { projectId: r.beta }), "C board of beta after the grant");
   expect(board.projectId).toBe(r.beta);
   evidence(t, { grantAt, shownMs, workspace: (workspace.values as WorkspaceView[]).map(projectIdsOf), selfEvents: self.values });
+});
+
+test("access-ungrant-during-check", async () => {
+  // Review I1: an ungrant landing between a stream's grant check and its registration must still
+  // end it. The dev-only delay holds every remote stream between its registration and its check.
+  const t = "access-ungrant-during-check";
+  const r = await rig({ AFTERMATH_TEST_ACCESS_CHECK_DELAY_MS: String(CHECK_DELAY_MS) });
+  const thread = await createThread(r.a.page, r.alpha, "alpha chat");
+  const c = await connect(r, r.c);
+  const opened = Date.now();
+  const chat = c.stream("SubscribeThread", { threadId: thread.id, afterSeq: 0 });
+  await new Promise((res) => setTimeout(res, UNGRANT_INSIDE_WINDOW_MS));
+  const ungrantAt = Date.now();
+  await setGrants(r.a.page, r.c.accountId, []);
+  const end = await chat.ended;
+  const endedMs = end.at - ungrantAt;
+  // Still inside the window when the ungrant landed: no value had been served yet.
+  expect(ungrantAt - opened).toBeLessThan(CHECK_DELAY_MS);
+  expect(chat.values).toEqual([]);
+  expect(end.ok).toBe(false);
+  if (!end.ok) expect(end.tag).toBe("AccessRemoved");
+  expect(endedMs).toBeLessThanOrEqual(REVOKE_REACH_MS);
+  evidence(t, { checkDelayMs: CHECK_DELAY_MS, ungrantAfterOpenMs: ungrantAt - opened, end, endedMs, budgetMs: REVOKE_REACH_MS });
+});
+
+test("access-search-scoped-before-limit", async () => {
+  // Review I3: a person's search is scoped before the per-kind limit, so beta's better or newer
+  // hits never crowd alpha's out (nor reveal, by alpha's absence, that beta holds the term).
+  const t = "access-search-scoped-before-limit";
+  const r = await rig();
+  const term = `quokka${randomBytes(3).toString("hex")}`;
+  // A longer title ranks lower (bm25 weighs by length): beta's shorter ones win the owner's slots.
+  const alphaThread = await createThread(r.a.page, r.alpha, `${term} alpha chat with a much longer title`);
+  for (let i = 0; i < SEARCH_GROUP_LIMIT + 1; i += 1) await createThread(r.a.page, r.beta, `${term} beta ${i}`);
+  const b = await connect(r, r.b);
+  const c = await connect(r, r.c);
+  const search = { query: term, kinds: ["thread"], projectId: null };
+  let ownerHits: { projectId: string }[] = [];
+  await expect
+    .poll(async () => {
+      ownerHits = ok<{ hits: { projectId: string }[] }>(await b.call("Search", search), "B Search").hits;
+      return ownerHits.length;
+    }, { timeout: UI_MS })
+    .toBe(SEARCH_GROUP_LIMIT);
+  // The owner's eight are all beta's (newest first): alpha's would be cut by the limit.
+  expect(ownerHits.every((h) => h.projectId === r.beta)).toBe(true);
+  const person = ok<{ hits: { projectId: string; id: string }[]; indexPending: number }>(await c.call("Search", search), "C Search");
+  expect(person.hits.map((h) => h.id)).toEqual([alphaThread.id]);
+  expect(person.indexPending).toBe(0);
+  evidence(t, { term, ownerHits: ownerHits.length, personHits: person.hits, personIndexPending: person.indexPending });
 });
