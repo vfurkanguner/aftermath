@@ -123,7 +123,7 @@ const RAW_APP_VERSION = "0.0.0-e2e";
 /** `deny`: the audit event of every refusal (spec: "Every pair, deny, … is appended"). */
 const AUDIT_DENY = "deny";
 /** Deny-and-timeout: long enough for a Google round, short enough to wait out. */
-const DENY_TIMEOUT_WINDOW_MS = 20_000;
+const DENY_TIMEOUT_WINDOW_MS = 12_000;
 
 test.describe.configure({ mode: "serial" });
 test.skip(target() === "packaged", "the packaged app ignores test switches: it would bind 0.0.0.0 and advertise the real service type");
