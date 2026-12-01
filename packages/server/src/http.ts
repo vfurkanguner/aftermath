@@ -89,6 +89,10 @@ export interface StartServerOptions {
   readonly testPsFailFile?: string | undefined;
   /** E2E only: while this file exists, the device service has no adb. */
   readonly testNoAdbFile?: string | undefined;
+  /** E2E only: a stand-in `platform-tools/source.properties` for the adb version gate. */
+  readonly testAdbSourceProperties?: string | undefined;
+  /** E2E only: Aftermath's adb server scans for emulators (the scope gate's proof). */
+  readonly testAdbEmuScan?: boolean | undefined;
   /** E2E only: the fake issuer's discovery URL Google sign-in uses instead of Google's. */
   readonly testOidcDiscovery?: string | undefined;
   /** E2E only: a shorter sign-in attempt life. */
@@ -101,6 +105,10 @@ export interface StartServerOptions {
   readonly testBonjourType?: string | undefined;
   /** E2E only: the raw LAN bytes are appended to this file. */
   readonly testLanTap?: string | undefined;
+  /** E2E only: a stand-in for `/usr/bin/dns-sd`. */
+  readonly testDnsSd?: string | undefined;
+  /** E2E only: each LAN device lookup waits this long. */
+  readonly testRemoteVerifyDelayMs?: number | undefined;
   /** The data key's sealer and the in-memory Google client (absent: nothing sealed, no Google). */
   readonly secrets?: BootSecrets | undefined;
   /** Fixed port to bind; a random free one when absent. */
@@ -432,6 +440,8 @@ export const startServer = (
         testXcrun: opts.testXcrun,
         testPsFailFile: opts.testPsFailFile,
         testNoAdbFile: opts.testNoAdbFile,
+        testAdbSourceProperties: opts.testAdbSourceProperties,
+        testAdbEmuScan: opts.testAdbEmuScan,
         // E2E only: the device-call audit, never in the packaged profile (see device/audit.ts).
         testDeviceAudit: deviceAuditPath(opts.profile, process.env),
       }).pipe(
@@ -457,6 +467,8 @@ export const startServer = (
         bonjourType: opts.testBonjourType ?? BONJOUR_SERVICE_TYPE,
         dataDir: opts.dataDir,
         lanTap: opts.testLanTap,
+        testDnsSd: opts.testDnsSd,
+        testVerifyDelayMs: opts.testRemoteVerifyDelayMs,
       }).pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(db))),
       scope,
     ).pipe(Effect.onError(() => close));

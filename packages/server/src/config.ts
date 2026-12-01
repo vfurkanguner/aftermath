@@ -127,6 +127,10 @@ export interface ServerConfig {
   readonly testPsFailFile: string | undefined;
   /** E2E only (`AFTERMATH_TEST_NO_ADB_FILE`): while this file exists, the device service has no adb. */
   readonly testNoAdbFile: string | undefined;
+  /** E2E only (`AFTERMATH_TEST_ADB_SOURCE_PROPERTIES`, an absolute path): read for the adb version gate instead of the SDK's. */
+  readonly testAdbSourceProperties: string | undefined;
+  /** E2E only (`AFTERMATH_TEST_ADB_EMU_SCAN=1`): Aftermath's adb server scans for emulators, to prove its scope gate. */
+  readonly testAdbEmuScan: boolean | undefined;
   /**
    * E2E only (`AFTERMATH_TEST_OIDC_DISCOVERY`, a loopback `http://127.0.0.1:<port>/…` or
    * `http://localhost:<port>/…` URL): the fake issuer's discovery document Google sign-in uses.
@@ -146,6 +150,10 @@ export interface ServerConfig {
   readonly testBonjourType: string | undefined;
   /** E2E only (`AFTERMATH_TEST_LAN_TAP`, an absolute path): the raw LAN bytes are appended there. */
   readonly testLanTap: string | undefined;
+  /** E2E only (`AFTERMATH_TEST_DNS_SD`, an absolute path): a stand-in for `/usr/bin/dns-sd`. */
+  readonly testDnsSd: string | undefined;
+  /** E2E only (`AFTERMATH_TEST_REMOTE_VERIFY_DELAY_MS`, 1..`TEST_VERIFY_DELAY_MAX_MS`): each device lookup waits this long. */
+  readonly testRemoteVerifyDelayMs: number | undefined;
   /** E2E only (`AFTERMATH_TEST_DROP_ACCESS_TAG`, an RPC tag): removed from the access table before the boot check. */
   readonly testDropAccessTag: string | undefined;
 }
@@ -190,12 +198,16 @@ export const readConfig = (
       testXcrun: undefined,
       testPsFailFile: undefined,
       testNoAdbFile: undefined,
+      testAdbSourceProperties: undefined,
+      testAdbEmuScan: undefined,
       testOidcDiscovery: undefined,
       testAuthAttemptTtlMs: undefined,
       testFailPasskeyInsertFile: undefined,
       testRemoteBind: undefined,
       testBonjourType: undefined,
       testLanTap: undefined,
+      testDnsSd: undefined,
+      testRemoteVerifyDelayMs: undefined,
       testDropAccessTag: undefined,
     };
   }
@@ -217,18 +229,30 @@ export const readConfig = (
     testXcrun: testAbsolutePath(env.AFTERMATH_TEST_XCRUN),
     testPsFailFile: testAbsolutePath(env.AFTERMATH_TEST_PS_FAIL_FILE),
     testNoAdbFile: testAbsolutePath(env.AFTERMATH_TEST_NO_ADB_FILE),
+    testAdbSourceProperties: testAbsolutePath(env.AFTERMATH_TEST_ADB_SOURCE_PROPERTIES),
+    testAdbEmuScan: env.AFTERMATH_TEST_ADB_EMU_SCAN === "1" ? true : undefined,
     testOidcDiscovery: testDiscoveryUrl(env.AFTERMATH_TEST_OIDC_DISCOVERY),
     testAuthAttemptTtlMs: testAttemptTtl(env.AFTERMATH_TEST_AUTH_ATTEMPT_TTL_MS),
     testFailPasskeyInsertFile: testAbsolutePath(env.AFTERMATH_TEST_FAIL_PASSKEY_INSERT_FILE),
     testRemoteBind: env.AFTERMATH_TEST_REMOTE_BIND === LOOPBACK_HOST ? LOOPBACK_HOST : undefined,
     testBonjourType: TEST_BONJOUR_TYPE.test(env.AFTERMATH_TEST_BONJOUR_TYPE ?? "") ? env.AFTERMATH_TEST_BONJOUR_TYPE : undefined,
     testLanTap: testAbsolutePath(env.AFTERMATH_TEST_LAN_TAP),
+    testDnsSd: testAbsolutePath(env.AFTERMATH_TEST_DNS_SD),
+    testRemoteVerifyDelayMs: testVerifyDelay(env.AFTERMATH_TEST_REMOTE_VERIFY_DELAY_MS),
     testDropAccessTag: RPC_TAG.test(env.AFTERMATH_TEST_DROP_ACCESS_TAG ?? "") ? env.AFTERMATH_TEST_DROP_ACCESS_TAG : undefined,
   };
 };
 
 /** An RPC tag (`SendMessage`): what `AFTERMATH_TEST_DROP_ACCESS_TAG` may name. */
 const RPC_TAG = /^[A-Za-z]{1,64}$/;
+
+/** `AFTERMATH_TEST_REMOTE_VERIFY_DELAY_MS`'s accepted range, in milliseconds. */
+export const TEST_VERIFY_DELAY_MAX_MS = 5_000;
+const testVerifyDelay = (raw: string | undefined): number | undefined => {
+  if (raw === undefined || !/^[1-9][0-9]*$/.test(raw)) return undefined;
+  const n = Number(raw);
+  return n <= TEST_VERIFY_DELAY_MAX_MS ? n : undefined;
+};
 
 /** A test service type: never `_aftermath._tcp`, one id per test. */
 const TEST_BONJOUR_TYPE = /^_aftermath-e2e-[a-z0-9-]{1,40}\._tcp$/;

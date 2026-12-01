@@ -27,6 +27,11 @@ import { matches, processTable, signalProcs, type SuiteProc } from "../kanban/su
 
 export const REMOTE_PIDS_FILE = "remote-pids";
 export const DNS_SD = "/usr/bin/dns-sd";
+/** E2E only (`AFTERMATH_TEST_DNS_SD`, dev profile): a stand-in for `dns-sd`, read at every start. */
+let dnsSdBinary = DNS_SD;
+export const setDnsSdBinary = (path: string | undefined): void => {
+  dnsSdBinary = path ?? DNS_SD;
+};
 const SH = "/bin/sh";
 const GUARD_ARGV0 = "aftermath-dns-sd-guard";
 const FILE_MODE = 0o600;
@@ -138,7 +143,7 @@ export interface DnsSd {
 export const startDnsSd = (args: ReadonlyArray<string>): DnsSd => {
   // `detached`: a session and process group of its own, so `kill 0` reaches only the guard and
   // `dns-sd`, and nothing that signals the server's group reaches them.
-  const child = spawn(SH, ["-c", GUARD, GUARD_ARGV0, DNS_SD, ...args], {
+  const child = spawn(SH, ["-c", GUARD, GUARD_ARGV0, dnsSdBinary, ...args], {
     detached: true,
     stdio: ["pipe", "pipe", "ignore", "pipe"],
     env: { PATH: "/usr/bin:/bin", LC_ALL: "C" },

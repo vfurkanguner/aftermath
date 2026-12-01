@@ -13,6 +13,7 @@ export const remoteHandlersLayer = RemoteRpcs.toLayer(
     return {
       SetRemoteAccess: ({ on }) => remote.setOn(on).pipe(dbBoundary("SetRemoteAccess")),
       WatchRemoteHost: () => remote.watch.pipe(dbBoundaryStream("WatchRemoteHost")),
+      DismissRemoteNotice: () => remote.dismissNotice.pipe(dbBoundary("DismissRemoteNotice")),
     };
   }),
 );

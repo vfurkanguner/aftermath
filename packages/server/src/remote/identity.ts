@@ -1,6 +1,7 @@
 import { createPrivateKey, createPublicKey, generateKeyPairSync, type KeyObject, randomBytes, sign } from "node:crypto";
 import { HOST_ID_BITS } from "@aftermath/contracts";
-import { Effect } from "effect";
+import { Data, Effect } from "effect";
+import { SqlClient } from "effect/sql";
 import type { Sealer } from "../auth/sealed.js";
 import { endAllPairings, insertHost, readHost, replaceHostIdentity } from "../db/remote.js";
 
@@ -61,14 +62,28 @@ const identityOf = (row: { hostId: string; port: number }, privateKey: KeyObject
   };
 };
 
-/** The stored identity, opened with the data key; undefined before the first On. */
+/** The stored host key does not open with this data key (or is not a key): the one cause for a reset. */
+export class KeyUnopenable extends Data.TaggedError("KeyUnopenable")<{}> {}
+
+/**
+ * The stored identity, opened with the data key; undefined before the first On. Only the key's own
+ * opening fails `KeyUnopenable`; a database failure stays a defect (never a reason to reset).
+ */
 export const loadIdentity = (sealer: Sealer) =>
   Effect.gen(function* () {
     const row = yield* readHost;
     if (row === undefined) return undefined;
-    const der = Buffer.from(sealer.open(row.privateKeySealed));
-    const privateKey = createPrivateKey({ key: der, ...PRIVATE_KEY_FORMAT });
-    der.fill(0);
+    const privateKey = yield* Effect.try({
+      try: () => {
+        const der = Buffer.from(sealer.open(row.privateKeySealed));
+        try {
+          return createPrivateKey({ key: der, ...PRIVATE_KEY_FORMAT });
+        } finally {
+          der.fill(0);
+        }
+      },
+      catch: () => new KeyUnopenable(),
+    });
     return identityOf(row, privateKey);
   });
 
@@ -98,8 +113,9 @@ export const ensureIdentity = (sealer: Sealer) =>
  */
 export const resetIdentity = (sealer: Sealer, port: number) =>
   Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
     const { privateKey, row } = newKeys(sealer);
-    yield* replaceHostIdentity(row);
-    yield* endAllPairings(IDENTITY_RESET_REASON);
+    // One transaction: a new key never stands beside pairings made with the old one.
+    yield* sql.withTransaction(Effect.andThen(replaceHostIdentity(row), endAllPairings(IDENTITY_RESET_REASON))).pipe(Effect.orDie);
     return identityOf({ ...row, port }, privateKey);
   });

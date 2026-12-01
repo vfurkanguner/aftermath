@@ -1,14 +1,15 @@
 import { execFile } from "node:child_process";
 import { hostname } from "node:os";
-import { BONJOUR_TXT_VERSION, NotSignedIn, RemoteUnavailable, type RemoteHostState, type RemoteProblem } from "@aftermath/contracts";
-import { Cause, Context, Effect, Exit, Layer, Option, Scope, Semaphore, Stream, SubscriptionRef } from "effect";
+import { ADVERT_RETRY_DELAYS_MS, BONJOUR_TXT_VERSION, NotSignedIn, RemoteUnavailable, type RemoteHostState, type RemoteNotice, type RemoteProblem } from "@aftermath/contracts";
+import { Cause, Context, Effect, Exit, Fiber, Layer, Option, Scope, Semaphore, Stream, SubscriptionRef } from "effect";
 import { SqlClient } from "effect/sql";
 import { AuthService } from "../auth/auth-service.js";
 import type { Sealer } from "../auth/sealed.js";
 import { findLiveDevice, readHost, setHostEnabled, setHostPort } from "../db/remote.js";
+import * as settingsDb from "../db/settings.js";
 import { ADDRESS_IN_USE, LanTcpAcceptor, type ListenFailed } from "./acceptor.js";
-import { advertise } from "./bonjour.js";
-import { openRemotePids } from "./dns-sd.js";
+import { type Advert, advertise } from "./bonjour.js";
+import { openRemotePids, setDnsSdBinary } from "./dns-sd.js";
 import { ensureIdentity, type HostIdentity, loadIdentity, resetIdentity } from "./identity.js";
 import { serveLan } from "./lan-listener.js";
 import { makeNonceCache } from "./nonce-cache.js";
@@ -18,8 +19,14 @@ import { makeVerifier } from "./signing.js";
  * Remote access on the host (remote-access spec, "Host identity and the LAN listener"). Off by
  * default. On needs this Mac's owner signed in; it makes the identity the first time (sealed with
  * the Keychain data key), binds the LAN listener on the persisted port and advertises it. A sign-out
- * turns it off: listener, connections and advert gone within `REMOTE_REVOKE_REACH_MS`. The choice
- * persists, so a relaunch while signed in comes back on, on the same port. One change at a time.
+ * turns it off: listener, connections and advert gone within `REMOTE_REVOKE_REACH_MS`; it also
+ * cancels an On still in progress. The choice persists, so a relaunch while signed in comes back on,
+ * on the same port. One change at a time.
+ *
+ * A lost advert (its `dns-sd` ended while On: the daemon restarted, say) never turns remote access
+ * off: the listener and its connections stay, and the advert is registered again after each of
+ * `ADVERT_RETRY_DELAYS_MS` (`advert-retrying`); if every retry fails, the host stays On but not
+ * discoverable (`advert-failed`), and the saved choice is untouched.
  */
 
 export interface RemoteServiceConfig {
@@ -33,10 +40,16 @@ export interface RemoteServiceConfig {
   readonly dataDir: string;
   /** E2E (`AFTERMATH_TEST_LAN_TAP`): the raw LAN bytes, appended to this file. */
   readonly lanTap: string | undefined;
+  /** E2E (`AFTERMATH_TEST_DNS_SD`): a stand-in for `/usr/bin/dns-sd`. */
+  readonly testDnsSd?: string | undefined;
+  /** E2E (`AFTERMATH_TEST_REMOTE_VERIFY_DELAY_MS`): each device lookup waits this long. */
+  readonly testVerifyDelayMs?: number | undefined;
 }
 
 export interface RemoteServiceShape {
   readonly setOn: (on: boolean) => Effect.Effect<void, NotSignedIn | RemoteUnavailable>;
+  /** The owner saw the notice (`identity-reset`): it goes. */
+  readonly dismissNotice: Effect.Effect<void>;
   /** Emits at once, then on every change. */
   readonly watch: Stream.Stream<RemoteHostState>;
 }
@@ -44,6 +57,8 @@ export interface RemoteServiceShape {
 export class RemoteService extends Context.Service<RemoteService, RemoteServiceShape>()("aftermath/RemoteService") {}
 
 const COMPUTER_NAME_TIMEOUT_MS = 2_000;
+/** The settings row that keeps the owner's notice (`identity-reset`) until dismissed. */
+const NOTICE_KEY = "remote.notice";
 const LOCAL_SUFFIX = /\.local\.?$/;
 const log = (line: string) => console.error(`[remote] ${line}`);
 
@@ -64,6 +79,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
       const sql = yield* SqlClient.SqlClient;
       const withSql = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) => Effect.provideService(effect, SqlClient.SqlClient, sql);
       const lock = yield* Semaphore.make(1);
+      setDnsSdBinary(config.testDnsSd);
       // Before any advert: a previous server's `dns-sd` guards and children (identity checked) end.
       yield* Effect.promise(() => openRemotePids(config.dataDir));
       const nonces = makeNonceCache();
@@ -77,13 +93,16 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
       let port: number | null = null;
       let running: Scope.Closeable | null = null;
       let problem: RemoteProblem | null = null;
+      const storedNotice = yield* withSql(settingsDb.get(NOTICE_KEY));
+      let notice: RemoteNotice | null = Option.getOrUndefined(storedNotice) === "identity-reset" ? "identity-reset" : null;
+      /** The On in progress, so a sign-out can cancel it instead of waiting behind it. */
+      let starting: Fiber.Fiber<void, NotSignedIn | RemoteUnavailable> | null = null;
 
       const stored = yield* withSql(readHost);
       if (stored !== undefined) port = stored.port;
       if (stored !== undefined && config.sealer !== undefined) {
-        const sealer = config.sealer;
-        identity = yield* withSql(loadIdentity(sealer)).pipe(
-          Effect.catchDefect(() =>
+        identity = yield* withSql(loadIdentity(config.sealer)).pipe(
+          Effect.catchTag("KeyUnopenable", () =>
             Effect.sync(() => {
               identityUnopenable = true;
               log("the host key does not open with this data key; the next On makes a new identity");
@@ -102,6 +121,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         pairing: null,
         connected: [],
         problem,
+        notice,
       });
       const stateRef = yield* SubscriptionRef.make<RemoteHostState>(snapshot());
       const publish = Effect.suspend(() => SubscriptionRef.set(stateRef, snapshot()));
@@ -128,19 +148,69 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
           Scope.provide(scope),
         );
 
+      const resetNow = (sealer: Sealer) =>
+        Effect.gen(function* () {
+          const fresh = yield* withSql(resetIdentity(sealer, port ?? 0));
+          identityUnopenable = false;
+          // Sticky (persisted) until the owner dismisses it: no later problem or On clears it.
+          notice = "identity-reset";
+          yield* withSql(settingsDb.set(NOTICE_KEY, notice));
+          log("a new remote identity was made; every pairing ended");
+          return fresh;
+        });
+
       /** The identity to serve with: the stored one, a first one, or a new one when the key will not open. */
       const identityFor = (sealer: Sealer) =>
         Effect.gen(function* () {
           if (identity !== undefined) return identity;
-          if (identityUnopenable) {
-            const fresh = yield* withSql(resetIdentity(sealer, port ?? 0));
-            identityUnopenable = false;
-            problem = "identity-reset";
-            log("a new remote identity was made; every pairing ended");
-            return fresh;
-          }
-          return yield* withSql(ensureIdentity(sealer));
+          if (identityUnopenable) return yield* resetNow(sealer);
+          return yield* withSql(ensureIdentity(sealer)).pipe(Effect.catchTag("KeyUnopenable", () => resetNow(sealer)));
         }).pipe(Effect.catchDefect(() => unavailable("no-keychain")));
+
+      const advertOf = (id: HostIdentity, listenPort: number) =>
+        advertise({ type: config.bonjourType, name: hostName, port: listenPort, txt: { v: BONJOUR_TXT_VERSION, id: id.hostId } });
+
+      /**
+       * While `scope` is the running one: when its advert is lost, register it again after each retry
+       * delay, into a scope of its own that the running scope closes. The listener is never touched.
+       */
+      const watchAdvert = (scope: Scope.Closeable, advert: Advert, id: HostIdentity, listenPort: number): void => {
+        void advert.lost.then(() => Effect.runFork(retryAdvert(scope, id, listenPort)));
+      };
+      const retryAdvert = (scope: Scope.Closeable, id: HostIdentity, listenPort: number): Effect.Effect<void> =>
+        Effect.gen(function* () {
+          if (running !== scope) return;
+          log("the advert stopped; registering it again");
+          problem = "advert-retrying";
+          yield* publish;
+          for (const delay of ADVERT_RETRY_DELAYS_MS) {
+            yield* Effect.sleep(delay);
+            const outcome = yield* Semaphore.withPermit(
+              lock,
+              Effect.gen(function* () {
+                if (running !== scope) return "stopped" as const;
+                const attempt = yield* Scope.fork(scope, "sequential");
+                const advert = yield* advertOf(id, listenPort).pipe(Scope.provide(attempt), Effect.option);
+                if (Option.isNone(advert)) {
+                  yield* Scope.close(attempt, Exit.void);
+                  return "failed" as const;
+                }
+                problem = null;
+                watchAdvert(scope, advert.value, id, listenPort);
+                return "registered" as const;
+              }),
+            );
+            if (outcome === "stopped") return;
+            if (outcome === "registered") {
+              log("the advert is back");
+              return yield* publish;
+            }
+          }
+          if (running !== scope) return;
+          log("the advert could not be registered again; remote access stays on, not discoverable");
+          problem = "advert-failed";
+          yield* publish;
+        });
 
       const start = Effect.gen(function* () {
         const sealer = config.sealer;
@@ -156,18 +226,23 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
             port = acceptor.port;
             yield* withSql(setHostPort(acceptor.port));
           }
+          const lookup = (deviceId: string) => withSql(findLiveDevice(deviceId));
+          const delay = config.testVerifyDelayMs;
           const verifier = makeVerifier({
             hostId: id.hostId,
-            findDevice: (deviceId) => withSql(findLiveDevice(deviceId)),
+            findDevice: delay === undefined ? lookup : (deviceId) => Effect.sleep(delay).pipe(Effect.andThen(lookup(deviceId))),
             nonces,
             now: Date.now,
             notBefore: bootedAt,
           });
           yield* serveLan({ acceptor, host: config.bindHost, identity: id, verifier, pairingOpen: () => false }).pipe(Scope.provide(scope));
-          return yield* advertise({ type: config.bonjourType, name: hostName, port: acceptor.port, txt: { v: BONJOUR_TXT_VERSION, id: id.hostId } }).pipe(
-            Scope.provide(scope),
-          );
-        }).pipe(Effect.exit);
+          const advert = yield* advertOf(id, acceptor.port).pipe(Scope.provide(scope));
+          return { advert, listenPort: acceptor.port };
+        }).pipe(
+          Effect.exit,
+          // Cancelled (a sign-out during this On): nothing it opened stays open.
+          Effect.onInterrupt(() => Scope.close(scope, Exit.void)),
+        );
         if (Exit.isFailure(opened)) {
           yield* Scope.close(scope, Exit.void);
           const advertFailed = Cause.findErrorOption(opened.cause).pipe(Option.exists((e) => (e as { _tag?: string })._tag === "AdvertFailed"));
@@ -176,49 +251,56 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
           return yield* unavailable(advertFailed ? "advert-failed" : "listen-failed");
         }
         running = scope;
-        if (problem === "advert-failed") problem = null;
+        problem = null;
         log(`remote access on, port ${port}`);
-        // The advert's `dns-sd` ending while on (the daemon restarted, say): not discoverable, so off.
-        void opened.value.lost.then(() =>
-          Effect.runFork(
-            Semaphore.withPermit(
-              lock,
-              Effect.suspend(() => {
-                if (running !== scope) return Effect.void;
-                log("the advert stopped; remote access is off");
-                problem = "advert-failed";
-                return stop.pipe(Effect.andThen(withSql(setHostEnabled(false))));
-              }),
-            ).pipe(Effect.ensuring(publish)),
-          ),
-        );
+        watchAdvert(scope, opened.value.advert, id, opened.value.listenPort);
       });
 
+      /** Off: the state flips at once; the scope's finalizers (listener, advert guard) run after. */
       const stop = Effect.suspend(() => {
         const scope = running;
         if (scope === null) return Effect.void;
         running = null;
-        return Scope.close(scope, Exit.void).pipe(Effect.tap(() => Effect.sync(() => log("remote access off"))));
+        if (problem !== null) problem = null;
+        return publish.pipe(
+          Effect.andThen(Scope.close(scope, Exit.void)),
+          Effect.tap(() => Effect.sync(() => log("remote access off"))),
+        );
+      });
+
+      const turnOn = Effect.gen(function* () {
+        if (!(yield* auth.signedIn)) return yield* new NotSignedIn();
+        if (running === null) yield* start;
+        yield* withSql(setHostEnabled(true));
       });
 
       const setOn: RemoteServiceShape["setOn"] = (on) =>
         Semaphore.withPermit(
           lock,
-          Effect.gen(function* () {
-            if (on) {
-              if (!(yield* auth.signedIn)) return yield* new NotSignedIn();
-              if (running === null) yield* start;
-              yield* withSql(setHostEnabled(true));
-            } else {
-              yield* stop;
-              if (problem === "advert-failed") problem = null;
-              if (identity !== undefined) yield* withSql(setHostEnabled(false));
-            }
-          }).pipe(Effect.ensuring(publish)),
-        );
+          on
+            ? Effect.gen(function* () {
+                const fiber = yield* Effect.forkChild(turnOn);
+                starting = fiber;
+                const exit = yield* Fiber.await(fiber);
+                starting = null;
+                // Cancelled by a sign-out: this On did not happen because the owner signed out.
+                if (Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)) return yield* new NotSignedIn();
+                return yield* exit;
+              })
+            : Effect.gen(function* () {
+                yield* stop;
+                if (identity !== undefined) yield* withSql(setHostEnabled(false));
+              }),
+        ).pipe(Effect.ensuring(publish));
 
-      // Sign-out ends remote access (spec): off, and it stays off until the owner turns it on again.
-      yield* Stream.runForEach(auth.onSignOut, () => setOn(false).pipe(Effect.ignore)).pipe(Effect.forkScoped);
+      // Sign-out ends remote access (spec): an On in progress is cancelled (never waited for), then
+      // off, and it stays off until the owner turns it on again.
+      yield* Stream.runForEach(auth.onSignOut, () =>
+        Effect.suspend(() => (starting === null ? Effect.void : Fiber.interrupt(starting))).pipe(
+          Effect.andThen(setOn(false)),
+          Effect.ignore,
+        ),
+      ).pipe(Effect.forkScoped);
       yield* Effect.addFinalizer(() => Semaphore.withPermit(lock, stop));
 
       // A relaunch while signed in, with remote access left on: back on, on the same port.
@@ -226,6 +308,12 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         yield* setOn(true).pipe(Effect.catch(() => Effect.sync(() => log("remote access could not resume"))));
       }
 
-      return { setOn, watch: SubscriptionRef.changes(stateRef) };
+      const dismissNotice = Effect.gen(function* () {
+        notice = null;
+        yield* withSql(settingsDb.set(NOTICE_KEY, ""));
+        yield* publish;
+      });
+
+      return { setOn, dismissNotice, watch: SubscriptionRef.changes(stateRef) };
     }),
   );
