@@ -14,6 +14,8 @@ import { RemoteAccessRegistry } from "./registry.js";
  */
 
 const GIT_DIR = ".git";
+/** `.git` probes in flight at once while listing a directory. */
+const GIT_PROBE_CONCURRENCY = 16;
 const DIRECTORY_WHAT = "directory";
 const REMOTE_CALLER_WHAT = "remote-caller";
 
@@ -24,15 +26,22 @@ const listDirectories = async (requested: string | undefined) => {
   const path = await realpath(base);
   const dirents = await readdir(path, { withFileTypes: true });
   const names = dirents.filter((d) => d.isDirectory()).map((d) => d.name).sort((a, b) => a.localeCompare(b));
-  const entries: HostDirectoryEntry[] = [];
-  for (const name of names.slice(0, HOST_DIRECTORY_MAX_ENTRIES)) {
-    const child = join(path, name);
-    const git = await lstat(join(child, GIT_DIR)).then(
-      () => true,
-      () => false,
-    );
-    entries.push({ name, path: child, git });
-  }
+  const kept = names.slice(0, HOST_DIRECTORY_MAX_ENTRIES);
+  const entries: HostDirectoryEntry[] = new Array(kept.length);
+  // A few `.git` probes at a time: a large home directory never opens thousands of calls at once.
+  let next = 0;
+  const worker = async () => {
+    for (let i = next++; i < kept.length; i = next++) {
+      const name = kept[i]!;
+      const child = join(path, name);
+      const git = await lstat(join(child, GIT_DIR)).then(
+        () => true,
+        () => false,
+      );
+      entries[i] = { name, path: child, git };
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(GIT_PROBE_CONCURRENCY, kept.length) }, worker));
   const parent = dirname(path);
   return { path, parent: parent === path ? null : parent, entries, truncated: names.length > HOST_DIRECTORY_MAX_ENTRIES };
 };
@@ -46,12 +55,15 @@ export const accessHandlersLayer = AccessRpcs.toLayer(
           Effect.gen(function* () {
             const remote = yield* currentRemote;
             if (remote === undefined) return Stream.fail(new NotFound({ what: REMOTE_CALLER_WHAT, id: "" }));
-            const changes = registry.changes(remote.accountId).pipe(
-              Stream.map((c): RemoteSelfEvent => ({ type: "access-changed", granted: c.granted, removed: c.removed })),
+            // Subscribed before the grants are read: a change in between is never lost.
+            return registry.grantsThenChanges(remote.accountId, remote.isOwner).pipe(
+              Stream.map(
+                (e): RemoteSelfEvent =>
+                  e._tag === "initial"
+                    ? { type: "self", accountId: remote.accountId, name: remote.name, isOwner: remote.isOwner, grants: [...e.grants].sort() }
+                    : { type: "access-changed", granted: e.change.granted, removed: e.change.removed },
+              ),
             );
-            const grants = yield* registry.grants(remote.accountId, remote.isOwner);
-            const self: RemoteSelfEvent = { type: "self", accountId: remote.accountId, name: remote.name, isOwner: remote.isOwner, grants: [...grants].sort() };
-            return Stream.concat(Stream.succeed(self), changes);
           }),
         ),
       ListHostDirectory: ({ path }) =>

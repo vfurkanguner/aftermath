@@ -110,6 +110,8 @@ export interface StartServerOptions {
   readonly testLanTap?: string | undefined;
   /** E2E only: this tag is removed from the access table before the boot check. */
   readonly testDropAccessTag?: string | undefined;
+  /** E2E only: a remote stream's grant check waits this long after it registered. */
+  readonly testAccessCheckDelayMs?: number | undefined;
   /** E2E only: a stand-in for `/usr/bin/dns-sd`. */
   readonly testDnsSd?: string | undefined;
   /** E2E only: each LAN device lookup waits this long. */
@@ -473,7 +475,7 @@ export const startServer = (
     const access = yield* Layer.buildWithScope(accessRegistryLayer.pipe(Layer.provide(Layer.succeedContext(db))), scope).pipe(
       Effect.onError(() => close),
     );
-    const accessParts = accessLayers(access);
+    const accessParts = accessLayers(access, { checkDelayMs: opts.testAccessCheckDelayMs });
     const rpcProtocol = yield* RpcServer.makeProtocolWithHttpEffectWebsocket.pipe(Effect.provide(RpcSerialization.layerJson));
 
     // Remote access (host side): off by default; on needs the owner signed in, and a sign-out ends it.

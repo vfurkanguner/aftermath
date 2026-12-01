@@ -116,6 +116,7 @@ export const boot = (
       testBonjourType: config.testBonjourType,
       testLanTap: config.testLanTap,
       testDropAccessTag: config.testDropAccessTag,
+      testAccessCheckDelayMs: config.testAccessCheckDelayMs,
       testDnsSd: config.testDnsSd,
       testRemoteVerifyDelayMs: config.testRemoteVerifyDelayMs,
       testPairingWindowMs: config.testPairingWindowMs,

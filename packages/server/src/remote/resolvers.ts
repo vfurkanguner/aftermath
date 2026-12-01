@@ -17,6 +17,12 @@ export interface Resolution {
   readonly projectId: string | null;
   /** What an ungranted project answers: exactly what a missing id answers. */
   readonly denial: NotFound;
+  /**
+   * The payload's other ids (a thread beside its project, uploads beside a thread or card): checked
+   * only once the project is granted, so a hidden project and a missing one answer alike whatever
+   * else the payload names.
+   */
+  readonly secondary: Effect.Effect<void, NotFound>;
 }
 
 export interface ResolverDeps {
@@ -38,7 +44,7 @@ const field = (payload: Payload, key: string): string => {
 };
 
 const at = (what: string, id: string, projectId: string | undefined): Effect.Effect<Resolution, NotFound> =>
-  projectId === undefined ? Effect.fail(notFound(what, id)) : Effect.succeed({ projectId, denial: notFound(what, id) });
+  projectId === undefined ? Effect.fail(notFound(what, id)) : Effect.succeed({ projectId, denial: notFound(what, id), secondary: Effect.void });
 
 /** A non-owner may only use its own account's uploads; anything else is a missing attachment. */
 export const ownUpload = (deps: ResolverDeps, caller: RemoteCaller, attachmentId: string): Effect.Effect<void, NotFound> =>
@@ -64,11 +70,13 @@ export const resolveProject = (
         if (!(yield* withSql(projectExists(projectId)))) return yield* notFound("project", projectId);
         // A thread named beside the project must be that project's: the project id alone never decides.
         const threadId = payload.threadId;
-        if (typeof threadId === "string") {
-          const ofThread = yield* withSql(projectOfThread(threadId));
-          if (ofThread !== projectId) return yield* notFound("thread", threadId);
-        }
-        return { projectId, denial: notFound("project", projectId) };
+        const secondary =
+          typeof threadId === "string"
+            ? withSql(projectOfThread(threadId)).pipe(
+                Effect.flatMap((ofThread) => (ofThread === projectId ? Effect.void : Effect.fail(notFound("thread", threadId)))),
+              )
+            : Effect.void;
+        return { projectId, denial: notFound("project", projectId), secondary };
       });
     case "thread":
     case "approval":
@@ -77,16 +85,14 @@ export const resolveProject = (
       return Effect.gen(function* () {
         const resolution = yield* thread(field(payload, "threadId"));
         const ids = Array.isArray(payload.attachmentIds) ? (payload.attachmentIds as ReadonlyArray<string>) : [];
-        yield* Effect.forEach(ids, (id) => ownUpload(deps, caller, id), { discard: true });
-        return resolution;
+        return { ...resolution, secondary: Effect.forEach(ids, (id) => ownUpload(deps, caller, id), { discard: true }) };
       });
     case "card":
       return card(field(payload, "cardId"));
     case "card-attachment":
       return Effect.gen(function* () {
         const resolution = yield* card(field(payload, "cardId"));
-        yield* ownUpload(deps, caller, field(payload, "attachmentId"));
-        return resolution;
+        return { ...resolution, secondary: ownUpload(deps, caller, field(payload, "attachmentId")) };
       });
     case "terminal": {
       const id = field(payload, "terminalId");
@@ -110,10 +116,10 @@ export const resolveProject = (
             if (row === undefined) return yield* notFound("attachment", id);
             // Sent in a chat, or an image of a card: that chat's (card's) project decides.
             const missing = () => notFound("attachment", id);
-            if (row.threadId !== null) return { projectId: (yield* Effect.mapError(thread(row.threadId), missing)).projectId, denial: missing() };
-            if (row.cardId !== null) return { projectId: (yield* Effect.mapError(card(row.cardId), missing)).projectId, denial: missing() };
+            if (row.threadId !== null) return { ...(yield* Effect.mapError(thread(row.threadId), missing)), denial: missing() };
+            if (row.cardId !== null) return { ...(yield* Effect.mapError(card(row.cardId), missing)), denial: missing() };
             // Still pending and no card's: only its uploader may see it.
-            if (row.accountId === caller.accountId) return { projectId: null, denial: notFound("attachment", id) };
+            if (row.accountId === caller.accountId) return { projectId: null, denial: missing(), secondary: Effect.void };
             return yield* notFound("attachment", id);
           }
         }

@@ -5,7 +5,7 @@ import type { SqlClient } from "effect/sql";
 import { ServerStartError } from "../config.js";
 import type { AttachmentStore } from "../media/attachment-store.js";
 import type { TerminalService } from "../terminal/terminal-service.js";
-import { accessGuardLayer } from "./access-guard.js";
+import { type AccessGuardOptions, accessGuardLayer } from "./access-guard.js";
 import { accessHandlersLayer } from "./access-handlers.js";
 import { applyAccessFilters } from "./filters.js";
 import { RemoteAccessRegistry, remoteAccessRegistryLayer } from "./registry.js";
@@ -39,9 +39,9 @@ type AccessDeps = SqlClient.SqlClient | TerminalService | AttachmentStore;
 export const accessRegistryLayer = remoteAccessRegistryLayer;
 
 /** The guard and the access handlers, over a built registry and the services they read. */
-export const accessLayers = (registry: Context.Context<RemoteAccessRegistry>) => ({
-  guard: accessGuardLayer.pipe(Layer.provide(Layer.succeedContext(registry))) as Layer.Layer<
-    Layer.Success<typeof accessGuardLayer>,
+export const accessLayers = (registry: Context.Context<RemoteAccessRegistry>, options: AccessGuardOptions = {}) => ({
+  guard: accessGuardLayer(options).pipe(Layer.provide(Layer.succeedContext(registry))) as Layer.Layer<
+    Layer.Success<ReturnType<typeof accessGuardLayer>>,
     never,
     AccessDeps
   >,

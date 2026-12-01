@@ -34,8 +34,14 @@ export interface RemoteAccessRegistryShape {
   readonly isGranted: (accountId: string, isOwner: boolean, projectId: string) => Effect.Effect<boolean>;
   /** The account's grants now, then again after each change of them. */
   readonly watchGrants: (accountId: string, isOwner: boolean) => Stream.Stream<ReadonlySet<string>>;
-  /** The account's grant changes from now on. */
-  readonly changes: (accountId: string) => Stream.Stream<GrantChange>;
+  /**
+   * The account's grants now (`initial`), then each change of them. Subscribed before the first
+   * read, so a change in between is never lost.
+   */
+  readonly grantsThenChanges: (
+    accountId: string,
+    isOwner: boolean,
+  ) => Stream.Stream<{ readonly _tag: "initial"; readonly grants: ReadonlySet<string> } | { readonly _tag: "change"; readonly change: GrantChange }>;
   /**
    * The owner sets a non-owner account's grants: the database first, then every stream in a
    * removed project ends and the change is published.
@@ -111,10 +117,19 @@ export const remoteAccessRegistryLayer = Layer.effect(
         }),
       );
 
-    const changes: RemoteAccessRegistryShape["changes"] = (accountId) =>
-      Stream.fromPubSub(published).pipe(
-        Stream.filter(forAccount(accountId)),
-        Stream.map((p) => p.change),
+    const grantsThenChanges: RemoteAccessRegistryShape["grantsThenChanges"] = (accountId, isOwner) =>
+      Stream.unwrap(
+        Effect.gen(function* () {
+          const subscription = yield* PubSub.subscribe(published);
+          const first = yield* grants(accountId, isOwner);
+          return Stream.concat(
+            Stream.succeed({ _tag: "initial" as const, grants: first }),
+            Stream.fromSubscription(subscription).pipe(
+              Stream.filter(forAccount(accountId)),
+              Stream.map((p) => ({ _tag: "change" as const, change: p.change })),
+            ),
+          );
+        }),
       );
 
     const setGrants: RemoteAccessRegistryShape["setGrants"] = (accountId, projectIds) =>
@@ -138,7 +153,7 @@ export const remoteAccessRegistryLayer = Layer.effect(
       grants,
       isGranted,
       watchGrants,
-      changes,
+      grantsThenChanges,
       setGrants,
     } satisfies RemoteAccessRegistryShape;
   }),

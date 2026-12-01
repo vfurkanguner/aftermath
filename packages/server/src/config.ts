@@ -159,6 +159,8 @@ export interface ServerConfig {
   readonly testPairingWindowMs: number | undefined;
   /** E2E only (`AFTERMATH_TEST_DROP_ACCESS_TAG`, an RPC tag): removed from the access table before the boot check. */
   readonly testDropAccessTag: string | undefined;
+  /** E2E only (`AFTERMATH_TEST_ACCESS_CHECK_DELAY_MS`, 1..10000): a remote stream's grant check waits this long after it registered. */
+  readonly testAccessCheckDelayMs: number | undefined;
 }
 
 /** Per-launch values handed over by the entry point, never left in `process.env`. */
@@ -213,6 +215,7 @@ export const readConfig = (
       testRemoteVerifyDelayMs: undefined,
       testPairingWindowMs: undefined,
       testDropAccessTag: undefined,
+      testAccessCheckDelayMs: undefined,
     };
   }
   return {
@@ -245,6 +248,7 @@ export const readConfig = (
     testRemoteVerifyDelayMs: testVerifyDelay(env.AFTERMATH_TEST_REMOTE_VERIFY_DELAY_MS),
     testPairingWindowMs: testPairingWindow(env.AFTERMATH_TEST_PAIRING_WINDOW_MS),
     testDropAccessTag: RPC_TAG.test(env.AFTERMATH_TEST_DROP_ACCESS_TAG ?? "") ? env.AFTERMATH_TEST_DROP_ACCESS_TAG : undefined,
+    testAccessCheckDelayMs: testAccessCheckDelay(env.AFTERMATH_TEST_ACCESS_CHECK_DELAY_MS),
   };
 };
 
@@ -253,6 +257,14 @@ const RPC_TAG = /^[A-Za-z]{1,64}$/;
 
 /** `AFTERMATH_TEST_REMOTE_VERIFY_DELAY_MS`'s accepted range, in milliseconds. */
 export const TEST_VERIFY_DELAY_MAX_MS = 5_000;
+/** `AFTERMATH_TEST_ACCESS_CHECK_DELAY_MS`: 1..`TEST_ACCESS_CHECK_DELAY_MAX_MS`. */
+const TEST_ACCESS_CHECK_DELAY_MAX_MS = 10_000;
+const testAccessCheckDelay = (raw: string | undefined): number | undefined => {
+  if (raw === undefined || !/^[1-9][0-9]*$/.test(raw)) return undefined;
+  const n = Number(raw);
+  return n <= TEST_ACCESS_CHECK_DELAY_MAX_MS ? n : undefined;
+};
+
 const testVerifyDelay = (raw: string | undefined): number | undefined => {
   if (raw === undefined || !/^[1-9][0-9]*$/.test(raw)) return undefined;
   const n = Number(raw);

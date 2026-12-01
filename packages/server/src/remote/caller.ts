@@ -25,3 +25,15 @@ export const currentRemote: Effect.Effect<RemoteCaller | undefined> = Effect.map
 
 /** The loopback app's routes run as `Local` (its token guard already admitted them). */
 export const localCallerMiddleware = HttpRouter.middleware((effect) => Effect.provideService(effect, Caller, LOCAL_CALLER), { global: true });
+
+/**
+ * The projects a non-owner's request may see (remote access, Task 9): provided by the access
+ * filters around a handler, read by queries that apply a limit (search, usage's top threads) so
+ * ungranted rows never take a slot. Absent: every project (this Mac's window, the owner's Macs).
+ */
+export class ProjectScope extends Context.Service<ProjectScope, ReadonlyArray<string>>()("aftermath/ProjectScope") {}
+
+/** The current request's project scope, or undefined (no scope: every project). */
+export const currentProjectScope: Effect.Effect<ReadonlyArray<string> | undefined> = Effect.map(Effect.serviceOption(ProjectScope), (s) =>
+  Option.isSome(s) ? s.value : undefined,
+);

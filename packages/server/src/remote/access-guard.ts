@@ -7,7 +7,7 @@ import {
   OWN_UPLOAD_TAGS,
   REMOTE_ACCESS,
 } from "@aftermath/contracts";
-import { Deferred, Effect, Layer, Option } from "effect";
+import { Deferred, Duration, Effect, Layer, Option } from "effect";
 import { RpcSchema } from "effect/rpc";
 import { SqlClient } from "effect/sql";
 import { AttachmentStore } from "../media/attachment-store.js";
@@ -42,7 +42,16 @@ const NO_CALLER = "access guard: a request reached the RPC server with no caller
 
 const refuse = (tag: string) => Effect.fail(new NotFound({ what: RPC_WHAT, id: tag }));
 
-export const accessGuardLayer = Layer.effect(
+export interface AccessGuardOptions {
+  /**
+   * E2E only (`AFTERMATH_TEST_ACCESS_CHECK_DELAY_MS`): a stream's grant check waits this long after
+   * the stream is registered, so a test can ungrant inside that window.
+   */
+  readonly checkDelayMs?: number | undefined;
+}
+
+export const accessGuardLayer = (options: AccessGuardOptions = {}) =>
+  Layer.effect(
   AccessGuard,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -66,20 +75,26 @@ export const accessGuardLayer = Layer.effect(
         const cls: AccessClass | undefined = (REMOTE_ACCESS as Readonly<Record<string, AccessClass>>)[tag];
         const isStream = RpcSchema.isStreamSchema(rpc.successSchema);
 
-        /** Runs the handler; a stream is registered under `scope` and ends when the registry says so. */
-        const run = (scope: string) =>
+        /**
+         * Runs `check` then the handler. A stream is registered under `scope` FIRST and checked after,
+         * so an ungrant can never land between the check and the registration unseen: either the
+         * check already reads it, or its interrupt finds the entry (the registry writes the database
+         * before it interrupts). The registry's interrupt ends it with `AccessRemoved`.
+         */
+        const run = (scope: string, check: Effect.Effect<void, NotFound> = Effect.void) =>
           isStream
             ? Effect.scoped(
                 Effect.gen(function* () {
                   const removed = yield* Deferred.make<void>();
                   yield* registry.register(remote.accountId, scope, Deferred.succeed(removed, undefined).pipe(Effect.asVoid), remote.deviceId);
+                  const delay = options.checkDelayMs === undefined ? Effect.void : Effect.sleep(Duration.millis(options.checkDelayMs));
                   return yield* Effect.raceFirst(
-                    effect,
+                    delay.pipe(Effect.andThen(check), Effect.andThen(effect)),
                     Deferred.await(removed).pipe(Effect.andThen(Effect.fail(new AccessRemoved({ projectId: scope })))),
                   );
                 }),
               )
-            : effect;
+            : check.pipe(Effect.andThen(effect));
 
         if (cls === undefined) return yield* refuse(tag);
         switch (cls.kind) {
@@ -99,12 +114,17 @@ export const accessGuardLayer = Layer.effect(
           case "project": {
             if (remote.isOwner) return yield* run(APP_SCOPE);
             const resolution = yield* resolveProject(cls.resolve, payload as Readonly<Record<string, unknown>>, remote, deps);
-            if (resolution.projectId === null) return yield* run(APP_SCOPE);
-            if (!(yield* registry.isGranted(remote.accountId, false, resolution.projectId))) return yield* Effect.fail(resolution.denial);
-            return yield* run(resolution.projectId);
+            if (resolution.projectId === null) return yield* run(APP_SCOPE, resolution.secondary);
+            const projectId = resolution.projectId;
+            // The grant first, then the payload's other ids: an ungranted project answers exactly as
+            // a missing one, whatever else the payload names.
+            const check = registry
+              .isGranted(remote.accountId, false, projectId)
+              .pipe(Effect.flatMap((granted) => (granted ? resolution.secondary : Effect.fail(resolution.denial))));
+            return yield* run(projectId, check);
           }
         }
       }),
     );
   }),
-);
+  );
