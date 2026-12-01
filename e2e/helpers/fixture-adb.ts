@@ -76,6 +76,8 @@ const request = (port: number, payload: string, socket?: Socket): Promise<Socket
     s.on("data", onData);
     s.on("error", onError);
     s.on("close", onClose);
+    // A socket handed on from an earlier request was paused there: this reader takes it up.
+    s.resume();
     const body = Buffer.from(payload, "utf8");
     s.write(Buffer.concat([Buffer.from(body.length.toString(16).padStart(4, "0"), "latin1"), body]));
   });
