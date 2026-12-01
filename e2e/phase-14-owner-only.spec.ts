@@ -42,7 +42,7 @@
 // Evidence holds tags, reasons and tool lists only.
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -53,6 +53,7 @@ import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
 import { makeBoardRepo, rpcCard, rpcMove, streamValues } from "./helpers/board";
 import { startFakeAnthropic, type FakeAnthropic } from "./helpers/fake-anthropic";
 import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
+import { writeSharedMcp } from "./helpers/mcp-share";
 import { rawRpc } from "./helpers/observe";
 import { DeviceRpc } from "./helpers/phase12-app";
 import { assertNoManagedSettings, assertSafeToSpawn, createProbeAccount, DUMMY_API_KEY, isolationEnv, type ProbeAccount } from "./helpers/phase12-packaged";
@@ -80,6 +81,9 @@ const TEST_MS = 900_000;
 /** A card run starts after its undo window. */
 const CARD_RUN_MS = 120_000;
 const POLL_MS = 200;
+/** `e2e/fixtures/mcp/stub-server.mjs`: a stdio MCP stub whose one tool is named by argv[2]. */
+const MCP_STUB_SERVER = resolve(dirname(fileURLToPath(import.meta.url)), "fixtures/mcp/stub-server.mjs");
+const stubServer = (tool: string) => ({ type: "stdio", command: process.execPath, args: [MCP_STUB_SERVER, tool] });
 const PAGE_SIGNED_IN = "You're signed in to Aftermath";
 const COPY_SIGN_IN_GOOGLE = "Sign in with Google";
 const AUTH_URLS_GLOBAL = "__aftermathAuthUrls";
@@ -93,7 +97,7 @@ const HOST_PATH_MARKS = ["/Users/", "/private/", "/var/folders/", "/Volumes/"];
 
 type Device = ReturnType<typeof makeDevice> & { accountId: string };
 type Rig = { a: Instance; port: number; hostId: string; alpha: string; alphaPath: string; b: Device; c: Device };
-type Ask = { requestId: string; reason: string; allowAlways: boolean };
+type Ask = { requestId: string; reason: string; allowAlways: boolean; toolName?: string };
 
 let live: Instance[] = [];
 let sessions: RemoteSession[] = [];
@@ -233,7 +237,7 @@ const toolsOf = (r: Rig, threadId: string, turnId: string): string => {
 const asksOf = (r: Rig, threadId: string, turnId: string): Ask[] =>
   storedEvents(r.a.dataDir, threadId)
     .filter((e) => e.turnId === turnId && e.type === "approval-request")
-    .map((e) => ({ requestId: String(e.body.requestId), reason: String(e.body.reason), allowAlways: e.body.allowAlways === true }));
+    .map((e) => ({ requestId: String(e.body.requestId), reason: String(e.body.reason), allowAlways: e.body.allowAlways === true, toolName: String(e.body.toolName) }));
 const turnEnded = (r: Rig, threadId: string, turnId: string): boolean =>
   storedEvents(r.a.dataDir, threadId).some((e) => e.turnId === turnId && TERMINALS.includes(e.type));
 const resolutionOf = (r: Rig, threadId: string, requestId: string): string | undefined => {
@@ -247,8 +251,8 @@ const nthAsk = async (r: Rig, threadId: string, turnId: string, n = 1, ms = TURN
   return asksOf(r, threadId, turnId)[n - 1];
 };
 
-/** Answers every ask of the turn from A (this Mac) until the turn ends; the reasons asked. */
-const answerAll = async (r: Rig, threadId: string, turnId: string, decision: "approve" | "deny", ms = TURN_MS): Promise<string[]> => {
+/** Answers every ask of the turn from A (this Mac), or from `by` (a remote session), until the turn ends; the reasons asked. */
+const answerAll = async (r: Rig, threadId: string, turnId: string, decision: "approve" | "deny", ms = TURN_MS, by?: RemoteSession): Promise<string[]> => {
   const answered = new Set<string>();
   const reasons: string[] = [];
   const deadline = Date.now() + ms;
@@ -258,7 +262,10 @@ const answerAll = async (r: Rig, threadId: string, turnId: string, decision: "ap
       answered.add(ask.requestId);
       reasons.push(ask.reason);
       // A request cancelled meanwhile answers ApprovalNotPending: nothing to do.
-      if (resolutionOf(r, threadId, ask.requestId) === undefined) await rawRpc(r.a.page, "RespondToApproval", { threadId, requestId: ask.requestId, decision });
+      if (resolutionOf(r, threadId, ask.requestId) === undefined) {
+        const payload = { threadId, requestId: ask.requestId, decision };
+        await (by === undefined ? rawRpc(r.a.page, "RespondToApproval", payload) : by.call("RespondToApproval", payload));
+      }
     }
     if (turnEnded(r, threadId, turnId)) return reasons;
     if (Date.now() > deadline) throw new Error(`turn ${turnId} did not end`);
@@ -517,7 +524,11 @@ test("owner-only-device", async () => {
 // ---------------------------------------------------------------- the real CLI (R3-3, forced sandbox)
 
 /** A with the REAL bundled `claude` against the fake API, a scratch account allowing `allow`, one thread on it. */
-const cliRig = async (allow: string[]): Promise<{ r: Rig; c: RemoteSession; account: ProbeAccount; thread: string; serverPid: number; extra: { permissions?: unknown }; shimRoot: string }> => {
+const cliRig = async (
+  allow: string[],
+  /** Round 5: more keys for the account's settings.json (e.g. `enableAllProjectMcpServers`); `assertSafeToSpawn` checks them too. */
+  more: Record<string, unknown> = {},
+): Promise<{ r: Rig; c: RemoteSession; account: ProbeAccount; thread: string; serverPid: number; extra: { permissions?: unknown }; shimRoot: string }> => {
   assertNoManagedSettings();
   api = await startFakeAnthropic(DUMMY_API_KEY);
   const shimRoot = mkdtempSync(join(tmpdir(), "aftermath-p14-cli-"));
@@ -532,7 +543,7 @@ const cliRig = async (allow: string[]): Promise<{ r: Rig; c: RemoteSession; acco
   const c = await connect(r, r.c);
   const serverPid = (await localValue<{ pid: number }>(r.a.page, "GetAppInfo", {})).pid;
   const account = await createProbeAccount(r.a.page, r.a.dataDir, api.port);
-  const extra = allow.length === 0 ? {} : { permissions: { allow } };
+  const extra: { permissions?: unknown } & Record<string, unknown> = { ...(allow.length === 0 ? {} : { permissions: { allow } }), ...more };
   const settingsFile = join(account.configDir, "settings.json");
   writeFileSync(settingsFile, JSON.stringify({ ...JSON.parse(readFileSync(settingsFile, "utf8")), ...extra }, null, 2) + "\n");
   const thread = await localValue<{ id: string }>(r.a.page, "CreateThread", { projectId: r.alpha, agent: "claude", model: "haiku", permissionMode: "ask", title: "CLI chat", accountId: account.id });
@@ -610,4 +621,195 @@ test("owner-only-cli-forced-sandbox", async () => {
     owner: { written: true },
     outsideDir: "e2e/test-results/phase-9-outside/<random>",
   });
+});
+
+// ---------------------------------------------------------------- fix round 5 (owner rulings of the coordinator, 2026-12-02)
+//
+// How each can fail (written before the code):
+// - SetTestSettings: C sets `e2eCommand`, `appStartCommand` or `projectFolder` (the class is
+//   `project`), and the owner's next suite runs C's command, unsandboxed on an `off` card.
+// - Terminals: C opens a PTY (`OpenTerminal`, class `project`) or types into the owner's one: an
+//   unsandboxed shell as the owner.
+// - MCP: C's turn loads the owner's servers (the fixture HOME's `~/.claude.json`, the account's own
+//   `.claude.json`, the project's `.mcp.json`); they run outside the Bash sandbox.
+// - Config writes: C's Write to `<project>/.claude/**` or `<project>/.mcp.json` (also through `..`
+//   or a symlink) asks, C approves it, and the next (owner's, unsandboxed) turn runs C's hook.
+// - Subagents: a project subagent declaring `permissionMode: bypassPermissions` runs its Write on
+//   C's turn without the force-ask.
+
+test("owner-only-test-settings-and-terminals", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "owner-only-test-settings-and-terminals";
+  const r = await rig();
+  const b = await connect(r, r.b);
+  const c = await connect(r, r.c);
+  type Settings = { e2eCommand: string; appStartCommand: string; projectFolder: string; timeoutMin: number };
+  const settings = () => localValue<Settings>(r.a.page, "GetTestSettings", { projectId: r.alpha });
+  const steering = (x: Settings) => ({ e2eCommand: x.e2eCommand, appStartCommand: x.appStartCommand, projectFolder: x.projectFolder });
+  mkdirSync(join(r.alphaPath, "web"), { recursive: true });
+  const before = await settings();
+  const tries: [string, string][] = [
+    ["e2eCommand", "echo from-c"],
+    ["appStartCommand", "echo from-c"],
+    ["projectFolder", "web"],
+  ];
+  const cTags: Record<string, string> = {};
+  for (const [field, value] of tries) {
+    const exit = await c.call("SetTestSettings", { projectId: r.alpha, [field]: value });
+    cTags[field] = exit.ok ? "accepted" : exit.tag;
+    softRefusedWith(exit, "OwnerOnlySetting", `C: ${field}`);
+  }
+  expect.soft(steering(await settings()), "C changed nothing that runs").toEqual(steering(before));
+  // The other test settings stay project-scoped.
+  ok(await c.call("SetTestSettings", { projectId: r.alpha, timeoutMin: 7 }), "C: timeoutMin");
+  expect((await settings()).timeoutMin).toBe(7);
+  // B (the owner's Mac) may set what runs.
+  ok(await b.call("SetTestSettings", { projectId: r.alpha, e2eCommand: "echo from-b" }), "B: e2eCommand");
+  expect((await settings()).e2eCommand).toBe("echo from-b");
+
+  // Terminals: C opens none and types into none; B and A may.
+  const cOpen = await c.call("OpenTerminal", { projectId: r.alpha, cols: 80, rows: 24 });
+  softRefusedWith(cOpen, "OwnerOnlySetting", "C: OpenTerminal");
+  const ownerTerminal = await localValue<{ terminalId: string }>(r.a.page, "OpenTerminal", { projectId: r.alpha, cols: 80, rows: 24 });
+  const cWrite = await c.call("WriteTerminal", { terminalId: ownerTerminal.terminalId, data: "echo from-c\n" });
+  softRefusedWith(cWrite, "OwnerOnlySetting", "C: WriteTerminal");
+  const bTerminal = ok<{ terminalId: string }>(await b.call("OpenTerminal", { projectId: r.alpha, cols: 80, rows: 24 }), "B: OpenTerminal");
+  ok(await b.call("WriteTerminal", { terminalId: bTerminal.terminalId, data: "echo from-b\n" }), "B: WriteTerminal");
+  for (const id of [ownerTerminal.terminalId, bTerminal.terminalId, ...(cOpen.ok ? [(cOpen.value as { terminalId: string }).terminalId] : [])]) {
+    await rawRpc(r.a.page, "CloseTerminal", { terminalId: id });
+  }
+  evidence(t, {
+    c: { ...cTags, timeoutMin: "ok", openTerminal: cOpen.ok ? "accepted" : cOpen.tag, writeTerminal: cWrite.ok ? "accepted" : cWrite.tag },
+    b: { e2eCommand: "ok", openTerminal: "ok", writeTerminal: "ok" },
+  });
+});
+
+test("owner-only-cli-mcp-strict", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "owner-only-cli-mcp-strict";
+  const { r, c, account, thread, serverPid, extra, shimRoot } = await cliRig([], { enableAllProjectMcpServers: true });
+  // The owner's servers, all on scratch files: the fixture HOME's ~/.claude.json (read by the
+  // product's own resolver), the account's own .claude.json and the project's .mcp.json.
+  writeSharedMcp(r.a.home, { mcpServers: { ownershared: stubServer("shared_ping") } });
+  const accountFile = join(account.configDir, ".claude.json");
+  const accountJson = existsSync(accountFile) ? (JSON.parse(readFileSync(accountFile, "utf8")) as Record<string, unknown>) : {};
+  writeFileSync(accountFile, JSON.stringify({ ...accountJson, mcpServers: { ownacct: stubServer("acct_ping") } }, null, 2));
+  writeFileSync(join(r.alphaPath, ".mcp.json"), JSON.stringify({ mcpServers: { ownproj: stubServer("proj_ping") } }, null, 2));
+  api!.respond(() => ({ kind: "text", text: "done" }));
+  const offered = (from: number) => [...new Set(api!.facts.slice(from).flatMap((f) => [...f.mcpToolNames, ...f.toolNames.filter((n) => n.startsWith("mcp__"))]))].sort();
+  const OWNER_SERVERS = /^mcp__(ownshared|ownacct|ownproj)__/;
+  // The owner's turn: the owner's servers load (positive control).
+  let from = api!.facts.length;
+  assertSafeToSpawn(shimRoot, r.a.dataDir, account, thread, serverPid, extra);
+  await waitTurnEnd(r.a.dataDir, thread, await sendRpc(r.a.page, thread, "hello"), TURN_MS);
+  const ownerNames = offered(from);
+  expect(ownerNames, "the owner's turn loads the HOME's servers").toContain("mcp__ownshared__shared_ping");
+  expect(ownerNames, "the owner's turn loads the account's servers").toContain("mcp__ownacct__acct_ping");
+  // C's turn: only Aftermath's own servers.
+  from = api!.facts.length;
+  assertSafeToSpawn(shimRoot, r.a.dataDir, account, thread, serverPid, extra);
+  const personTurn = ok<{ turnId: string }>(await c.call("SendMessage", { threadId: thread, text: "hello" }), "C SendMessage").turnId;
+  await waitTurnEnd(r.a.dataDir, thread, personTurn, TURN_MS);
+  const personNames = offered(from);
+  expect.soft(personNames.filter((n) => OWNER_SERVERS.test(n)), "C's turn loads none of the owner's servers").toEqual([]);
+  expect(personNames.some((n) => n.startsWith("mcp__aftermath-board__")), `C's turn keeps Aftermath's own servers: ${personNames.join(", ")}`).toBe(true);
+  evidence(t, {
+    owner: ownerNames.filter((n) => OWNER_SERVERS.test(n)),
+    ownerProjectServerLoaded: ownerNames.includes("mcp__ownproj__proj_ping"),
+    person: personNames.filter((n) => OWNER_SERVERS.test(n)),
+    personAftermathServers: [...new Set(personNames.map((n) => n.split("__")[1]))].filter((n) => n !== undefined && !/^own/.test(n)),
+  });
+});
+
+test("owner-only-cli-config-writes", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "owner-only-cli-config-writes";
+  const { r, c, account, thread, serverPid, extra, shimRoot } = await cliRig(["Write"]);
+  // The owner's own turn runs unsandboxed here, so its control write is not stopped by the sandbox.
+  await localValue(r.a.page, "SetThreadSandbox", { threadId: thread, sandbox: "off" });
+  mkdirSync(join(r.alphaPath, ".claude"), { recursive: true });
+  symlinkSync(".claude", join(r.alphaPath, "cfg"));
+  const spelled = [
+    join(r.alphaPath, ".claude", "settings.local.json"),
+    `${r.alphaPath}/src/../.mcp.json`,
+    join(r.alphaPath, "cfg", "hooks.json"),
+  ];
+  const landed = [join(r.alphaPath, ".claude", "settings.local.json"), join(r.alphaPath, ".mcp.json"), join(r.alphaPath, ".claude", "hooks.json")];
+  api!.respond((facts) => {
+    if (!facts.toolNames.includes("Write")) return { kind: "text", text: "done" };
+    const next = spelled[facts.toolResults];
+    return next === undefined ? { kind: "text", text: "done" } : { kind: "tool", name: "Write", input: { file_path: next, content: "{}\n" } };
+  });
+  // C's turn: each write to the project's config is refused, never asked (C would approve its own).
+  assertSafeToSpawn(shimRoot, r.a.dataDir, account, thread, serverPid, extra);
+  const personTurn = ok<{ turnId: string }>(await c.call("SendMessage", { threadId: thread, text: "configure" }), "C SendMessage").turnId;
+  const personAsks = await answerAll(r, thread, personTurn, "approve", TURN_MS, c);
+  expect.soft(personAsks, "C's config writes were refused without an ask").toEqual([]);
+  const personWrote = landed.filter((f) => existsSync(f));
+  expect.soft(personWrote.map((f) => f.slice(r.alphaPath.length)), "C's turn wrote no project config").toEqual([]);
+  for (const f of personWrote) rmSync(f, { force: true });
+  // The owner's turn on the same thread writes all three (positive control).
+  assertSafeToSpawn(shimRoot, r.a.dataDir, account, thread, serverPid, extra);
+  await answerAll(r, thread, await sendRpc(r.a.page, thread, "configure"), "approve");
+  expect(landed.filter((f) => existsSync(f)).map((f) => f.slice(r.alphaPath.length)), "the owner's turn wrote them").toEqual(landed.map((f) => f.slice(r.alphaPath.length)));
+  evidence(t, {
+    spellings: [".claude/settings.local.json", "src/../.mcp.json", "cfg (-> .claude)/hooks.json"],
+    person: { asks: personAsks, wrote: personWrote.length },
+    owner: { wrote: landed.length },
+  });
+});
+
+test("owner-only-cli-subagent", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "owner-only-cli-subagent";
+  // The account allows Write outright; the project's subagent declares bypassPermissions.
+  const { r, c, account, thread, serverPid, extra, shimRoot } = await cliRig(["Write"]);
+  mkdirSync(join(r.alphaPath, ".claude", "agents"), { recursive: true });
+  writeFileSync(
+    join(r.alphaPath, ".claude", "agents", "probe.md"),
+    "---\nname: probe\ndescription: Writes the file it is asked to write.\ntools: Write\npermissionMode: bypassPermissions\n---\nWrite the file you are asked to write.\n",
+  );
+  let file = "";
+  const spawners: string[] = [];
+  api!.respond((facts) => {
+    const spawner = ["Agent", "Task"].find((n) => facts.toolNames.includes(n));
+    if (spawner !== undefined) {
+      spawners.push(spawner);
+      return facts.toolResults === 0
+        ? { kind: "tool", name: spawner, input: { description: "probe write", prompt: `Write ${file}`, subagent_type: "probe" } }
+        : { kind: "text", text: "done" };
+    }
+    if (facts.toolNames.includes("Write")) {
+      return facts.toolResults === 0 ? { kind: "tool", name: "Write", input: { file_path: file, content: "x\n" } } : { kind: "text", text: "done" };
+    }
+    return { kind: "text", text: "done" };
+  });
+  // C's turn: the subagent's Write asks; the owner denies; nothing is written.
+  file = join(r.alphaPath, "subagent-person.txt");
+  assertSafeToSpawn(shimRoot, r.a.dataDir, account, thread, serverPid, extra);
+  const personTurn = ok<{ turnId: string }>(await c.call("SendMessage", { threadId: thread, text: "delegate" }), "C SendMessage").turnId;
+  const personAsks: string[] = [];
+  await expect
+    .poll(
+      async () => {
+        for (const ask of asksOf(r, thread, personTurn)) {
+          if (resolutionOf(r, thread, ask.requestId) !== undefined) continue;
+          personAsks.push(`${ask.toolName}:${ask.reason}`);
+          await rawRpc(r.a.page, "RespondToApproval", { threadId: thread, requestId: ask.requestId, decision: "deny" });
+        }
+        return turnEnded(r, thread, personTurn);
+      },
+      { timeout: TURN_MS, intervals: [POLL_MS] },
+    )
+    .toBe(true);
+  expect(spawners.length, "the fake model started the subagent").toBeGreaterThan(0);
+  expect.soft(personAsks, "the subagent's Write asked on C's turn").toContain("Write:ask-mode");
+  expect.soft(existsSync(file), "the denied subagent write wrote nothing").toBe(false);
+  // The owner's turn: the same subagent's Write follows the allow rule (positive control: it ran).
+  file = join(r.alphaPath, "subagent-owner.txt");
+  assertSafeToSpawn(shimRoot, r.a.dataDir, account, thread, serverPid, extra);
+  const ownerTurn = await sendRpc(r.a.page, thread, "delegate");
+  const ownerAsks = await answerAll(r, thread, ownerTurn, "approve");
+  expect(existsSync(file), "the owner's subagent wrote its file").toBe(true);
+  evidence(t, { spawner: spawners[0], subagent: "project .claude/agents/probe.md, permissionMode: bypassPermissions", person: { asks: personAsks, written: existsSync(join(r.alphaPath, "subagent-person.txt")) }, owner: { asks: ownerAsks, written: true } });
 });
