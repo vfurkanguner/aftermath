@@ -842,10 +842,11 @@ test("signin-state-bound-to-attempt", async () => {
   await expect(flow2.getByTestId("fake-google-waiting")).toBeVisible({ timeout: UI_MS });
   await flow2.close();
   expect(browser!.states().length).toBe(2);
-  // Flow 1's browser now carries attempt 2's cookie (a stolen cookie) and finishes its own flow.
-  await flow1.context().addCookies([
-    { name: ATTEMPT_COOKIE, value: attemptOf(second), domain: "localhost", path: "/", httpOnly: true, sameSite: "Lax" },
-  ]);
+  // Flow 1's browser now carries attempt 2's cookies (stolen: since Task 3 their value is a key
+  // minted at /auth/begin, not the attempt id, one cookie per path) and finishes its own flow.
+  const stolen = (await flow2.context().cookies()).filter((c) => /^aftermath_auth_/.test(c.name));
+  expect(stolen.map((c) => c.path).sort()).toEqual(["/api/auth/oauth2/callback/google", "/auth/done"]);
+  await flow1.context().addCookies(stolen);
   issuer!.setNextLogin("owner");
   await expect(flow1.getByTestId("auth-result"), `browser trail:\n${browser!.trail().join("\n")}`).toHaveText(PAGE_DIDNT_FINISH, {
     timeout: UI_MS,
