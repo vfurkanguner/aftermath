@@ -106,6 +106,8 @@ const THIRTY_DAYS_MS = 30 * DAY_MS;
 /** Three apps, three sign-ins, two Google rounds, two approvals. */
 const RIG_MS = 300_000;
 const ADVERT_GONE_MS = 2_000;
+/** A live socket's close is awaited at most this long (far past the 1 s budget, so a miss fails fast). */
+const CLOSE_WAIT_MS = 15_000;
 
 // ---------------------------------------------------------------- the rig
 
@@ -117,9 +119,18 @@ let current: Rig | undefined;
 let auth: PairingAuth | undefined;
 let sessions: { close: () => void }[] = [];
 
+/** A failed test prints the end of each app's own output (its server's log lines), for the run log. */
+const OUTPUT_TAIL_CHARS = 6_000;
+
 test.afterEach(async () => {
   const info = test.info();
   record(info.title, info.status ?? "unknown", info.duration);
+  if (info.status !== info.expectedStatus && current !== undefined) {
+    for (const inst of [current.a, current.b, current.c]) {
+      if (inst === undefined) continue;
+      console.error(`---- ${inst.name} output (tail) ----\n${inst.output().slice(-OUTPUT_TAIL_CHARS)}`);
+    }
+  }
   for (const s of sessions) s.close();
   sessions = [];
   if (current !== undefined) await disposeInstances([current.a, current.b, current.c]);
@@ -176,7 +187,11 @@ const rig = async (env: { a?: Record<string, string>; b?: Record<string, string>
 const live = async (r: Rig, d: PairedDevice): Promise<Live> => {
   const session = await remoteSession({ port: r.host.port, hostId: r.host.hostId, device: d });
   sessions.push(session);
-  const closedAt = session.closed.then((code) => ({ code, at: Date.now() }));
+  // Bounded: a close that never comes fails the test within seconds (code 0), never at its timeout.
+  const closedAt = Promise.race([
+    session.closed.then((code) => ({ code, at: Date.now() })),
+    new Promise<{ code: number; at: number }>((resolve) => setTimeout(() => resolve({ code: 0, at: Date.now() }), CLOSE_WAIT_MS).unref()),
+  ]);
   const stream = session.stream("WatchRemoteSelf", {});
   await stream.waitFor((v) => v.length > 0);
   return { session, closedAt, streamEnded: stream.ended.then((e) => ({ at: e.at })) };
