@@ -225,7 +225,7 @@ type Rig = {
   env: Record<string, string>;
 };
 
-const rig = async (bEnv: Record<string, string> = {}, opts: { as?: "owner" | "person" } = {}): Promise<Rig> => {
+const rig = async (bEnv: Record<string, string> = {}, opts: { as?: "owner" | "person"; aEnv?: Record<string, string> } = {}): Promise<Rig> => {
   const dir = mkdtempSync(join(tmpdir(), "aftermath-e2e-link-"));
   scratch.push(dir);
   const tap = join(dir, "lan.tap");
@@ -233,7 +233,7 @@ const rig = async (bEnv: Record<string, string> = {}, opts: { as?: "owner" | "pe
   browser = await captureBrowser();
   const type = `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp`;
   const base = { AFTERMATH_TEST_REMOTE_BIND: "127.0.0.1", AFTERMATH_TEST_BONJOUR_TYPE: type, AFTERMATH_TEST_OIDC_DISCOVERY: issuer.discoveryUrl, AFTERMATH_TEST_OPEN_EXTERNAL: "capture" };
-  const a = await launchInstance("A", { env: { ...base, AFTERMATH_TEST_LAN_TAP: tap } });
+  const a = await launchInstance("A", { env: { ...base, AFTERMATH_TEST_LAN_TAP: tap, ...(opts.aEnv ?? {}) } });
   live.push(a);
   await signInOwner(a);
   await localValue(a.page, "SetRemoteAccess", { on: true });
@@ -875,6 +875,17 @@ test("link-proxy-guard", async () => {
 const BACKOFF_MS = [250, 500, 1000, 2000, 5000] as const;
 const LINK_DEAD_AFTER_MS = 15_000;
 const LINK_LINGER_MS = 5_000;
+/** contracts `RECONNECT_JITTER`, `LINK_RESET_HINT_AFTER_DIALS`, `REMOTE_TS_SKEW_MS`, `REMOTE_NONCE_TTL_MS` (restated). */
+const BACKOFF_JITTER = 0.2;
+const RESET_HINT_AFTER_DIALS = 6;
+const TS_SKEW_MS = 30_000;
+const NONCE_TTL_MS = 60_000;
+/** A captured request aged past both the ±30 s window and the 60 s nonce memory, on A's clock. */
+const AGED_OFFSET_MS = NONCE_TTL_MS + 1_000;
+/** With Bonjour asked on every control dial, a moved host is found within a few backoff steps (the old fallback re-asked every 30 s). */
+const PORT_RECOVER_MS = 10_000;
+const COPY_RESET_HINT = (host: string): string => `If ${host} was reset, forget it and pair again`;
+const COPY_RESET_NOTICE = "This Mac's remote identity was reset. Pair your other Macs again.";
 /** The UI shows a link state this long after the server's stream at most (render + poll). */
 const UI_SLACK_MS = 1_000;
 const STALE_TS_MS = 31_000;
@@ -1052,6 +1063,9 @@ const tcpWith = (pid: number, port: number): string[] => {
 
 const rssBytes = (pid: number): number => Number(execFileSync("/bin/ps", ["-o", "rss=", "-p", String(pid)], { encoding: "utf8" }).trim()) * KB;
 
+/** The `Aftermath-Ts` a captured request head carries. */
+const capturedTs = (head: Buffer): number => Number(/\r\naftermath-ts: *(\d+)/i.exec(head.toString("latin1"))?.[1] ?? Number.NaN);
+
 const hellosOnTap = (tap: string): number => tapRequestHeads(tap).filter((h) => h.requestLine.startsWith(`GET ${HELLO_ROUTE}`)).length;
 
 /**
@@ -1166,6 +1180,9 @@ test("replay-captured", async () => {
   expect(upgrade, "no signed upgrade on A's tap").toBeDefined();
   expect(files, "no signed cap request on A's tap").toBeDefined();
   const capPath = files!.requestLine.split(" ")[1]!;
+  // Still inside ±30 s of their own timestamps: the 401s below come from the nonce, not the clock.
+  const ages = [upgrade!, files!].map((h) => Date.now() - capturedTs(h.head));
+  for (const age of ages) expect(age).toBeLessThan(TS_SKEW_MS);
   // The sniffer has the URL and the old signature, never the key: fresh ts and nonce, the old signature.
   const resent = files!.head
     .toString("latin1")
@@ -1181,7 +1198,7 @@ test("replay-captured", async () => {
     expect(a.answer.status, a.what).toBe(HTTP_UNAUTHORIZED);
     expect(a.answer.refusal, a.what).toBeUndefined();
   }
-  evidence(t, { replayAttempts: attempts.map((a) => ({ what: a.what, status: a.answer.status })), capturedFrom: [upgrade!.requestLine.split("?")[0], `${FILES_ROUTE}?cap=<cap>`] });
+  evidence(t, { replayAttempts: attempts.map((a) => ({ what: a.what, status: a.answer.status })), capturedAgesMs: ages, capturedFrom: [upgrade!.requestLine.split("?")[0], `${FILES_ROUTE}?cap=<cap>`] });
 });
 
 test("replay-forged", async () => {
@@ -1301,17 +1318,19 @@ test("remote-port-taken-on-restart", async () => {
     live = live.filter((i) => i !== r.a);
     live.push(a2);
     const moved = await remoteHostOn(a2.page);
+    const movedAt = Date.now();
     expect(moved.hostId).toBe(r.host.hostId);
     expect(moved.port).not.toBe(r.host.port);
     expect(sqlite<{ port: number }>(a2.dataDir, "SELECT port FROM remote_host")[0]!.port).toBe(moved.port);
     // B finds the new port by Bonjour and comes back without a re-pair.
-    await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "online", { timeout: LINK_MS * 2 });
+    await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "online", { timeout: PORT_RECOVER_MS });
+    const recoveredMs = Date.now() - movedAt;
     await expect(remote.getByTestId("project-row")).toHaveCount(2, { timeout: UI_MS });
     const lastAddresses = sqlite<{ a: string }>(r.b.dataDir, "SELECT last_addresses AS a FROM paired_hosts WHERE host_id = ?", r.host.hostId)[0]!.a;
     expect((JSON.parse(lastAddresses) as { port: number }[])[0]!.port).toBe(moved.port);
     expect(sqlite<{ deviceId: string }>(r.b.dataDir, "SELECT device_id AS deviceId FROM paired_hosts WHERE host_id = ?", r.host.hostId)).toEqual(deviceBefore);
     await screenshot(remote, t, "b-online-new-port");
-    evidence(t, { oldPort: r.host.port, newPort: moved.port, bLastAddresses: JSON.parse(lastAddresses) });
+    evidence(t, { oldPort: r.host.port, newPort: moved.port, recoveredMs, recoverBudgetMs: PORT_RECOVER_MS, bLastAddresses: JSON.parse(lastAddresses) });
   } finally {
     await new Promise<void>((res) => (squatter === undefined ? res() : squatter.close(() => res())));
   }
@@ -1370,7 +1389,7 @@ test("remote-clock-skew", async () => {
     await sleep(TAP_POLL_MS);
   }
   const gaps = arrivals.slice(1).map((at, i) => at - arrivals[i]!);
-  gaps.forEach((gap, i) => expect(gap, `gap ${i + 1}`).toBeGreaterThanOrEqual(BACKOFF_MS[Math.min(i, BACKOFF_MS.length - 1)]! - 2 * TAP_POLL_MS));
+  gaps.forEach((gap, i) => expect(gap, `gap ${i + 1}`).toBeGreaterThanOrEqual(BACKOFF_MS[Math.min(i, BACKOFF_MS.length - 1)]! * (1 - BACKOFF_JITTER) - 2 * TAP_POLL_MS));
   // Nothing signed ever left B: the proof's `Date` stopped it.
   expect(tapRequestHeads(r.tap).filter((h) => h.signed)).toEqual([]);
   // The clocks agree again: B comes online by itself.
@@ -1428,6 +1447,10 @@ test("remote-proxy-large-media", async () => {
   // The window's leg (its token ends with it) and the host's leg end; after the linger, the link too.
   await expect.poll(() => progress.readerClosedAt, { timeout: UI_MS }).toBeGreaterThan(0);
   const readerEndedMs = progress.readerClosedAt - closedAt;
+  // The host leg ended with the window, not with the linger: well inside it, only the link's control socket is left.
+  await expect.poll(() => tcpWith(bPid, r.host.port).length, { timeout: LINK_LINGER_MS / 2 }).toBe(1);
+  const hostLegEndedMs = Date.now() - closedAt;
+  expect(hostLegEndedMs).toBeLessThan(LINK_LINGER_MS);
   await expect.poll(() => tcpWith(bPid, r.host.port).length, { timeout: LINK_LINGER_MS + UI_MS }).toBe(0);
   await expect.poll(() => tcpWith(aPid, r.host.port).length, { timeout: UI_MS }).toBe(0);
   evidence(t, {
@@ -1439,6 +1462,8 @@ test("remote-proxy-large-media", async () => {
     rssGrowthMaxBytes: RSS_GROWTH_MAX_BYTES,
     socketsWhileStreaming: { bToA: bToA.length, aFromB: aFromB.length },
     windowLegEndedAfterMs: readerEndedMs,
+    hostLegEndedAfterMs: hostLegEndedMs,
+    lingerMs: LINK_LINGER_MS,
     allClosedAfterMs: Date.now() - closedAt,
   });
 });
@@ -1473,6 +1498,11 @@ test("identity-reset-stops-signing", async () => {
   expect(after.hostPub).not.toBe(r.host.hostPub);
   await expect(remote.getByTestId("link-overlay")).toContainText(COPY_IDENTITY(r.host.hostName), { timeout: LINK_MS });
   await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "identity-changed");
+  // A's owner is told in Settings.
+  await openSettings(a2.page);
+  await expect(a2.page.getByTestId("remote-access-notice")).toHaveText(COPY_RESET_NOTICE, { timeout: UI_MS });
+  await screenshot(a2.page, t, "a-reset-notice");
+  await a2.page.keyboard.press("Escape");
   await sleep(QUIET_WATCH_MS);
   const heads = tapRequestHeads(tap2);
   expect(heads.some((h) => h.requestLine.startsWith(`GET ${HELLO_ROUTE}`))).toBe(true);
@@ -1559,7 +1589,121 @@ test("link-window-token-revoked-on-close", async () => {
   const route = `${PROXY_PREFIX}/${r.host.hostId}${WINDOW_RPC_PATH}?token=${encodeURIComponent(token)}`;
   const open = await rawLocal(port, route, {}, true);
   expect(open).toBe(HTTP_SWITCHING);
+  // A socket the window already holds, on its own RPCs and on its host's proxy.
+  const held = await Promise.all(
+    [route, `${PROXY_PREFIX}/${r.host.hostId}${RPC_PATH}?token=${encodeURIComponent(token)}`].map(
+      (path) =>
+        new Promise<{ ws: WebSocket; closed: Promise<number> }>((resolve, reject) => {
+          const ws = new WebSocket(`ws://127.0.0.1:${port}${path}`, { perMessageDeflate: false });
+          const closed = new Promise<number>((done) => ws.once("close", () => done(Date.now())));
+          ws.once("open", () => resolve({ ws, closed }));
+          ws.once("error", reject);
+        }),
+    ),
+  );
   await remote.close();
+  const closedAt = Date.now();
+  const endedMs = await Promise.all(held.map(async (h) => (await Promise.race([h.closed, sleep(UI_MS).then(() => 0)])) - closedAt));
+  for (const ms of endedMs) expect(ms, "a socket the window held outlived it").toBeGreaterThanOrEqual(0);
   await expect.poll(() => rawLocal(port, route, {}, true), { timeout: UI_MS }).toBe(HTTP_UNAUTHORIZED);
-  evidence(t, { whileOpen: open, afterClose: HTTP_UNAUTHORIZED });
+  evidence(t, { whileOpen: open, afterClose: HTTP_UNAUTHORIZED, heldSocketsEndedAfterMs: { local: endedMs[0], proxy: endedMs[1] } });
+});
+
+// ---------------------------------------------------------------- Task 8 fix round 1
+//
+// How this can fail (written before the code):
+// - a relay the window opened while its link was down (waiting in the proxy) outlives the window:
+//   it is upgraded once the host is back, or holds the link, so B keeps sockets to A;
+// - a captured request replayed after A's clock moved past it (both the ±30 s window and the 60 s
+//   nonce memory) is served; one replayed into a restarted A (empty nonce memory) within 30 s of
+//   capture is served;
+// - a link that never comes back never says what the user can do (Forget), or says it on a final state.
+
+test("link-window-close-mid-wait", async () => {
+  const t = "link-window-close-mid-wait";
+  const r = await rig();
+  const { remote } = await connect(r);
+  await expectOnline(r, remote);
+  const bPid = await serverPidOf(r.b);
+  const token = await remote.evaluate(() => (window as unknown as { aftermath: { token: string } }).aftermath.token);
+  const port = await r.b.serverPort();
+  // A's listener goes away: a socket the window opens now waits in the proxy for the link.
+  await localValue(r.a.page, "SetRemoteAccess", { on: false });
+  await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "reconnecting", { timeout: LINK_MS });
+  const waiting = rawLocal(port, `${PROXY_PREFIX}/${r.host.hostId}${RPC_PATH}?token=${encodeURIComponent(token)}`, {}, true);
+  await sleep(ONE_RUN_SETTLE_MS);
+  await remote.close();
+  const closedAt = Date.now();
+  const answer = await waiting;
+  const answeredMs = Date.now() - closedAt;
+  // Refused at once (never upgraded), well before the proxy's own wait for the link would end.
+  expect(answer).toBe(HTTP_UNAVAILABLE);
+  expect(answeredMs).toBeLessThan(UI_SLACK_MS * 2);
+  // A comes back: nothing of the closed window holds the link, so after the linger B keeps no socket to A.
+  await localValue(r.a.page, "SetRemoteAccess", { on: true });
+  await remoteHostOn(r.a.page);
+  await sleep(LINK_LINGER_MS + UI_SLACK_MS);
+  await expect.poll(() => tcpWith(bPid, r.host.port).length, { timeout: UI_MS }).toBe(0);
+  evidence(t, { waitingAnswer: answer, answeredAfterCloseMs: answeredMs, socketsToAAfterLinger: 0 });
+});
+
+test("replay-after-window-and-restart", async () => {
+  test.setTimeout(180_000);
+  const t = "replay-after-window-and-restart";
+  const dir = mkdtempSync(join(tmpdir(), "aftermath-e2e-clock-"));
+  scratch.push(dir);
+  const offsetFile = join(dir, "a-clock-offset");
+  const r = await rig({}, { aEnv: { AFTERMATH_TEST_CLOCK_OFFSET_FILE: offsetFile } });
+  copyFileSync(media("red.png"), join(r.a.repo, IMAGE_NAME));
+  const { remote } = await connect(r);
+  await expectOnline(r, remote);
+  const cap = await grantPath(r, remote, IMAGE_NAME);
+  expect(await windowFetch(remote, r.host.hostId, cap.url)).toBe(200);
+  const heads = tapRequestHeads(r.tap).filter((h) => h.signed);
+  const captured = [heads.find((h) => h.requestLine.startsWith(`GET ${RPC_PATH} `))!, heads.find((h) => h.requestLine.startsWith(`GET ${FILES_ROUTE}?`))!];
+  expect(captured.every((h) => h !== undefined)).toBe(true);
+  const replayAll = async (label: string) =>
+    Promise.all(
+      captured.map(async (h) => {
+        const age = Date.now() - capturedTs(h.head);
+        const answer = await replayRaw(r.host.port, h.head);
+        return { what: `${label}: ${h.requestLine.split(" ")[1]!.split("?")[0]}`, ageMs: age, status: answer.status, refusal: answer.refusal };
+      }),
+    );
+  // 1. Past the window: A's clock 61 s on (the timestamp is 61 s old to A, its nonce out of A's memory).
+  writeFileSync(offsetFile, String(AGED_OFFSET_MS));
+  const aged = await replayAll("captured, aged past ±30 s and the nonce memory");
+  unlinkSync(offsetFile);
+  // 2. Into a restarted A (an empty nonce memory) while still inside ±30 s of capture: the boot-time guard.
+  const a2 = await relaunchInstance(r.a, { env: { AFTERMATH_TEST_LAN_TAP: join(dirname(r.tap), "lan-2.tap") } });
+  live = live.filter((i) => i !== r.a);
+  live.push(a2);
+  await remoteHostOn(a2.page);
+  const restarted = await replayAll("captured, replayed into a restarted A");
+  for (const a of restarted) expect(a.ageMs, `${a.what} is no longer inside ±30 s`).toBeLessThan(TS_SKEW_MS);
+  for (const a of [...aged, ...restarted]) {
+    expect(a.status, a.what).toBe(HTTP_UNAUTHORIZED);
+    expect(a.refusal, a.what).toBeUndefined();
+  }
+  evidence(t, { replayAttempts: [...aged, ...restarted], agedOffsetMs: AGED_OFFSET_MS });
+});
+
+test("link-reset-hint", async () => {
+  const t = "link-reset-hint";
+  const { b, version } = await clientOnly();
+  // A host that never proves itself at its address again (it reset and moved, or it is off).
+  const fake = await pairFake(b, { hostId: randomHostId(), hello: () => "unauthorized", upgrade: "ok", version });
+  const remote = await connectOn(b, fake.hostId);
+  const name = `Fake ${fake.hostId.slice(0, 4)}`;
+  await expect(remote.getByTestId("link-reset-hint")).toContainText(COPY_RESET_HINT(name), { timeout: LINK_MS * 2 });
+  const hellos = fake.log.filter((x) => x.kind === "hello").length;
+  expect(hellos).toBeGreaterThanOrEqual(RESET_HINT_AFTER_DIALS);
+  // Not final: still dialing.
+  expect(["connecting", "reconnecting"]).toContain(await remote.getByTestId("connection-chip").getAttribute("data-state"));
+  await screenshot(remote, t, "b-reset-hint");
+  await remote.getByTestId("link-forget").click();
+  await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "removed", { timeout: UI_MS });
+  expect(sqlite<{ n: number }>(b.dataDir, "SELECT COUNT(*) AS n FROM paired_hosts WHERE host_id = ?", fake.hostId)[0]!.n).toBe(0);
+  expect(fake.log.filter((x) => x.signed || x.kind === "upgrade")).toEqual([]);
+  evidence(t, { hellosBeforeHint: hellos, hintAfterDials: RESET_HINT_AFTER_DIALS, forgotten: true });
 });
