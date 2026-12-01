@@ -173,6 +173,8 @@ export const openDevicePids = async (dataDir: string): Promise<DevicePidRecord> 
   if (recorded.length > 0) {
     const table = await processTable();
     const found = table === null ? [] : recorded.filter((p) => matches(table, p));
+    // What the sweep read and how many it found alive (E2E: proof that it ran, not only that it was quiet).
+    audit("sweep-checked", [String(recorded.length), String(found.length), table === null ? "no-ps" : "ps"]);
     if (found.length > 0) {
       for (const p of found) audit("sweep-signal", [String(p.pid), String(p.pgid)]);
       signalProcs(found, "SIGTERM");

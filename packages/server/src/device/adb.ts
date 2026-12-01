@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { createPrivateKey, generateKeyPairSync } from "node:crypto";
+import { createPrivateKey, generateKeyPairSync, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { connect as tcpConnect, createServer, type Socket } from "node:net";
 import { join } from "node:path";
@@ -53,9 +53,13 @@ export const ADB_MIN_REVISION: readonly [number, number, number] = [36, 0, 0];
 const REVISION = /^Pkg\.Revision\s*=\s*(\d+)(?:\.(\d+))?(?:\.(\d+))?/m;
 /** How often the scope is checked while the server runs. */
 const SCOPE_CHECK_MS = 2_000;
-/** Every command's last line: `RC_MARK<exit status>` (see the header). */
-const RC_MARK = "__AFTERMATH_RC=";
-const RC_TAIL = /\n__AFTERMATH_RC=(\d+)\r?\n?$/;
+/** A fresh server is checked more often at first: whatever it finds on its own shows up then. */
+const SCOPE_CHECK_EARLY_MS = 250;
+const SCOPE_EARLY_FOR_MS = 5_000;
+/** Every command's last line: `RC_MARK<nonce>=<exit status>`, the nonce new for each call (see the header). */
+const RC_MARK = "__AFTERMATH_RC_";
+const NONCE_BYTES = 8;
+const rcTail = (nonce: string): RegExp => new RegExp(`\\n${RC_MARK}${nonce}=(\\d+)\\r?\\n?$`);
 
 /** Why adb is off (fixed copy: the tools and the Device tab show it as is). */
 export const ADB_COPY = {
@@ -163,7 +167,7 @@ const atLeast = (a: readonly number[], b: readonly number[]): boolean => {
 };
 
 /** A command wrapped so its exit status is its output's last line. */
-const withStatus = (command: string): string => `{ ${command} ; }; printf '\\n${RC_MARK}%d\\n' "$?"`;
+const withStatus = (command: string, nonce: string): string => `{ ${command} ; }; printf '\\n${RC_MARK}${nonce}=%d\\n' "$?"`;
 
 /** The pid listening on loopback `port`, or null (review M6: whose server answered). */
 const listenerPid = (port: number): Promise<number | null> =>
@@ -354,6 +358,7 @@ export class AdbBridge {
   private readonly connected = new Set<string>();
   /** Set once the server listed a serial it was not told about: adb stays off (fail closed). */
   private scopeBroken: ReadonlyArray<string> | null = null;
+  private warnedNewer = false;
 
   constructor(private readonly opts: AdbOptions) {}
 
@@ -366,6 +371,12 @@ export class AdbBridge {
     const revision = file === null ? null : revisionOf(file);
     if (revision === null) return ADB_COPY.unreadable;
     if (!atLeast(revision.parts, ADB_MIN_REVISION)) return ADB_COPY.old(revision.text);
+    // Newer majors are used (an update must not switch adb off), but said loudly: the switches were
+    // measured on 36 only, and the scope gate is then the only proof (fix round 3 ruling).
+    if (revision.parts[0] > ADB_MIN_REVISION[0] && !this.warnedNewer) {
+      this.warnedNewer = true;
+      log(`WARNING adb: platform-tools ${revision.text} is newer than the measured ${ADB_MIN_REVISION[0]}.x; its scope switches are unverified there, and Aftermath relies on its scope gate (devices-l before every command and every 2 s)`);
+    }
     return null;
   }
 
@@ -388,9 +399,11 @@ export class AdbBridge {
       try {
         await this.checkScope(port);
         socket = await request(port, `host:transport:${serial}`);
-        await request(port, `exec:${withStatus(command)}`, socket);
+        // A new nonce per call: output that happens to end like a marker cannot pass for this one.
+        const nonce = randomBytes(NONCE_BYTES).toString("hex");
+        await request(port, `exec:${withStatus(command, nonce)}`, socket);
         const out = await readAll(socket, timeoutMs);
-        const tail = RC_TAIL.exec(out.toString("latin1"));
+        const tail = rcTail(nonce).exec(out.toString("latin1"));
         if (tail === null) {
           log(`adb: a command ended without its exit status (${out.length} bytes came back)`);
           throw new AdbError("adb: the command ended without its exit status (the connection closed before it finished)");
@@ -438,7 +451,7 @@ export class AdbBridge {
     const current = this.server;
     this.server = null;
     if (current !== null) {
-      if (current.timer !== null) clearInterval(current.timer);
+      if (current.timer !== null) clearTimeout(current.timer);
       current.guard?.cancel();
       current.guard?.release();
     }
@@ -455,7 +468,7 @@ export class AdbBridge {
     if (current !== null && (current.guard === null || (!exited(current.guard) && (current.adbPid === null || running(current.adbPid))))) return current.port;
     if (current !== null) {
       // It ended on its own (a crash, a kill): its guard is ended too, and a new server starts.
-      if (current.timer !== null) clearInterval(current.timer);
+      if (current.timer !== null) clearTimeout(current.timer);
       log("adb: the server ended on its own; starting a new one");
       current.guard?.cancel();
     }
@@ -500,17 +513,27 @@ export class AdbBridge {
       // Fail closed: a fresh server knows nothing; anything it lists, it found on its own.
       if (this.server === holder) {
         await this.checkScope(port);
-        holder.timer = setInterval(() => {
-          if (this.server !== holder) return;
-          this.checkScope(port).catch(() => undefined);
-        }, SCOPE_CHECK_MS);
-        holder.timer.unref();
+        // One check at a time (each waits for the last), every 250 ms for the first 5 s, then 2 s.
+        const startedAt = Date.now();
+        const next = (): void => {
+          const wait = Date.now() - startedAt < SCOPE_EARLY_FOR_MS ? SCOPE_CHECK_EARLY_MS : SCOPE_CHECK_MS;
+          holder.timer = setTimeout(() => {
+            if (this.server !== holder) return;
+            void this.checkScope(port)
+              .catch(() => undefined)
+              .then(() => {
+                if (this.server === holder) next();
+              });
+          }, wait);
+          holder.timer.unref();
+        };
+        next();
       }
       return port;
     };
     const port = start().catch((error: unknown) => {
       if (this.server === holder) this.server = null;
-      if (holder.timer !== null) clearInterval(holder.timer);
+      if (holder.timer !== null) clearTimeout(holder.timer);
       if (holder.guard !== null && !exited(holder.guard) && this.scopeBroken === null) holder.guard.release();
       throw this.scopeBroken !== null ? new AdbUnavailable(ADB_COPY.scope) : error;
     });
@@ -525,7 +548,7 @@ export class AdbBridge {
     const current = this.server;
     this.server = null;
     if (current === null) return;
-    if (current.timer !== null) clearInterval(current.timer);
+    if (current.timer !== null) clearTimeout(current.timer);
     if (current.guard !== null) current.guard.release();
     // Still starting: released once it has a guard (the start sees `stopped` and gives up).
     else void current.port.catch(() => undefined).then(() => current.guard?.release());

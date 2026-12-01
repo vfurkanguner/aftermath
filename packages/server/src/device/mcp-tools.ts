@@ -48,6 +48,8 @@ const SHELL_MS = 20_000;
 const UI_DUMP_MS = 20_000;
 const UI_DUMP_ATTEMPTS = 4;
 const READ_BACK_ATTEMPTS = 3;
+/** The read before typing: one dump (fix round 3). */
+const PRE_READ_ATTEMPTS = 1;
 const UI_DUMP_RETRY_MS = 1_000;
 const UI_TREE_MAX_LINES = 600;
 const URL_MAX = 4096;
@@ -363,8 +365,8 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
    * when that dump itself failed (uiautomator gives no tree while the screen is still changing, as
    * a search list updating under the typed text: run f1and), up to `READ_BACK_ATTEMPTS`.
    */
-  const readBack = async (android: AndroidHandle): Promise<FocusedField | null> => {
-    const xml = await dump(android, READ_BACK_ATTEMPTS).catch(() => null);
+  const readBack = async (android: AndroidHandle, attempts = READ_BACK_ATTEMPTS): Promise<FocusedField | null> => {
+    const xml = await dump(android, attempts).catch(() => null);
     return xml === null ? null : focusedField(xml);
   };
 
@@ -386,7 +388,8 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
    */
   const typeVerified = async (t: ToolTarget, android: AndroidHandle, text: string): Promise<TurnToolResult> => {
     stillOwned(t);
-    const before = await readBack(android);
+    // One dump only (fix round 3): a screen that never idles must not hold the keys back for long.
+    const before = await readBack(android, PRE_READ_ATTEMPTS);
     stillOwned(t);
     await android.typeText(text);
     let field = await readBack(android);
@@ -399,7 +402,11 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
     if (sameField && before.text === field.text) {
       throw new Refused(`The focused field shows "${field.text}" before and after typing: the keys did not arrive. Check device_screenshot before typing again.`);
     }
-    if (field.text.endsWith(text)) return ok(`${typed(text)}; the field now shows "${field.text}".`);
+    if (field.text.endsWith(text)) {
+      // Unread before typing, the field may have held the text already: no "Typed" claim then.
+      if (before === null) return ok(`${sent(text)}; the field now shows "${field.text}" (it could not be read before typing, so it may have held that already).`);
+      return ok(`${typed(text)}; the field now shows "${field.text}".`);
+    }
     const got = field.text;
     if (got.length >= text.length || !text.endsWith(got)) {
       throw new Refused(`After typing, the focused field shows "${got}"; it should end with "${text}".`);
