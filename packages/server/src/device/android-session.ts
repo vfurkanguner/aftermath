@@ -1,6 +1,9 @@
+import { randomBytes } from "node:crypto";
+import { closeSync, ftruncateSync, mkdirSync, openSync, readdirSync, readSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import * as grpc from "@grpc/grpc-js";
 import * as protoLoader from "@grpc/proto-loader";
 import type { DeviceInputEvent, DeviceScreen } from "@aftermath/contracts";
@@ -29,6 +32,12 @@ const log = (line: string): void => console.error(`[server] ${line}`);
  * the emulator offers no JPEG, and encoding in Node would cost a core). Measured (Task 5, fixture
  * AVD, 804 × 1744, the screen changing every frame): PNG 22 pictures/s (the emulator's PNG encode
  * skipped the rest), RGB888 36/s, RGBA8888 27/s; gRPC carried at most ~155 MB/s in every format.
+ * So the pictures travel by the emulator's MMAP transport: it writes each one into a file this
+ * server owns (`<keyHome>/frames`, 0700, one 0600 file per stream, removed when the stream ends)
+ * and gRPC carries only the notice; the server reads the picture back (~0.5 ms). Measured: RGB888
+ * over gRPC 38 pictures/s at 40-56 % of the server's CPU, over MMAP 46-47/s at 3 %. The emulator
+ * may be writing the next picture during a read (the proto warns of tearing): one picture can show
+ * a seam, the next one replaces it. Should the emulator send the bytes anyway, they are used.
  *
  * Keys: an AVD with `hw.keyboard=yes` (Android Studio's default) takes buttons and text as gRPC
  * `sendKey`. One without a keyboard drops every key event (measured on emulator 36.2.11: gRPC
@@ -53,6 +62,11 @@ const BASE_DPI = 160;
 const MIN_PANEL_WIDTH = 64;
 /** Bytes a pixel in the stream's raw RGB888 pictures. */
 const RGB888_BYTES = 3;
+/** The MMAP transport's picture files, under the private key home. */
+const FRAMES_DIR = "frames";
+const FRAMES_DIR_MODE = 0o700;
+const FRAME_FILE_MODE = 0o600;
+const FRAME_FILE_ID_BYTES = 6;
 
 /** The emulator's `Rotation.SkinRotation` each orientation shows once it has turned. */
 const SKIN_ROTATION: Record<string, string> = {
@@ -287,7 +301,7 @@ export const bootAndroid = async (opts: AndroidBootOptions): Promise<{ handle: A
     if (found === undefined) await sleep(DISCOVERY_POLL_MS);
   }
   if (found.grpcPort !== grpcPort || found.grpcToken === undefined) return fail("the emulator's gRPC is not the one asked for");
-  const handle = await connect(found, opts.avd, opts.bootMs, guard, opts.signal, opts.adb).catch((error: unknown) => fail(error instanceof Error ? error.message : String(error)));
+  const handle = await connect(found, opts.avd, opts.bootMs, guard, opts.signal, opts.adb, join(opts.keyHome, FRAMES_DIR)).catch((error: unknown) => fail(error instanceof Error ? error.message : String(error)));
   return { handle, guard };
 };
 
@@ -298,6 +312,7 @@ const connect = async (
   guard: EmulatorGuard,
   signal: AbortSignal,
   adb: AdbBridge,
+  framesDir: string,
 ): Promise<AndroidDeviceHandle> => {
   const Ctor = controller();
   const client = new Ctor(`${LOOPBACK}:${emulator.grpcPort}`, grpc.credentials.createInsecure(), {
@@ -459,25 +474,61 @@ const connect = async (
     return image.image;
   };
 
+  /** A picture file for one stream, or null (then the bytes come over gRPC). */
+  const frameFile = (bytes: number): { path: string; fd: number } | null => {
+    let path: string | null = null;
+    try {
+      mkdirSync(framesDir, { recursive: true, mode: FRAMES_DIR_MODE });
+      // Files a server that died left behind (this process's own are removed when they end).
+      for (const name of readdirSync(framesDir)) if (!name.startsWith(`${process.pid}-`)) rmSync(join(framesDir, name), { force: true });
+      path = join(framesDir, `${process.pid}-${randomBytes(FRAME_FILE_ID_BYTES).toString("hex")}.rgb`);
+      const fd = openSync(path, "w+", FRAME_FILE_MODE);
+      ftruncateSync(fd, bytes);
+      return { path, fd };
+    } catch {
+      if (path !== null) rmSync(path, { force: true });
+      log("android: no picture file; pictures come over gRPC");
+      return null;
+    }
+  };
+
   const stream: AndroidDeviceHandle["stream"] = (panelWidth, onImage, onEnd) => {
     // `onEnd` runs once when the screenshot stream ends or fails on its own (not after `cancel`).
     const w = Math.max(MIN_PANEL_WIDTH, Math.min(width, Math.round(panelWidth)));
     const h = Math.round((w * height) / width);
+    // A turned device gives h × w: the same bytes.
+    const bytes = w * h * RGB888_BYTES;
+    const file = frameFile(bytes);
+    let released = false;
+    const release = (): void => {
+      if (released || file === null) return;
+      released = true;
+      closeSync(file.fd);
+      rmSync(file.path, { force: true });
+    };
     audit("grpc", ["streamScreenshot", avd.avd]);
-    const call = client.streamScreenshot({ format: "RGB888", width: w, height: h }, md);
+    const transport = file === null ? {} : { transport: { channel: "MMAP", handle: pathToFileURL(file.path).href } };
+    const call = client.streamScreenshot({ format: "RGB888", width: w, height: h, ...transport }, md);
     let ended = false;
     const end = (): void => {
+      release();
       if (ended) return;
       ended = true;
       onEnd();
     };
     call.on("data", (image: ScreenshotImage) => {
-      if (image.image === undefined || image.image.length === 0) return;
       const iw = image.format?.width ?? w;
       const ih = image.format?.height ?? h;
+      const size = iw * ih * RGB888_BYTES;
       // Whole raw pictures only (3 bytes a pixel); anything else is not drawable.
-      if (image.image.length !== iw * ih * RGB888_BYTES) return;
-      onImage(image.image, iw, ih, Number(image.timestampUs ?? 0));
+      if (image.image !== undefined && image.image.length > 0) {
+        if (image.image.length === size) onImage(image.image, iw, ih, Number(image.timestampUs ?? 0));
+        return;
+      }
+      if (file === null || released || size === 0 || size > bytes) return;
+      const picture = Buffer.allocUnsafe(size);
+      if (readSync(file.fd, picture, 0, size, 0) !== size) return;
+      onImage(picture, iw, ih, Number(image.timestampUs ?? 0));
     });
     call.on("error", end);
     call.on("end", end);
@@ -485,6 +536,7 @@ const connect = async (
       cancel: () => {
         ended = true;
         call.cancel();
+        release();
       },
     };
   };
