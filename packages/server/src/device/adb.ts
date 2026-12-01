@@ -325,9 +325,20 @@ interface Running {
   guard: EmulatorGuard | null;
   port: Promise<number>;
   timer: NodeJS.Timeout | null;
+  /** The adb server's pid once it is known. */
+  adbPid: number | null;
 }
 
 const exited = (guard: EmulatorGuard): boolean => guard.child.exitCode !== null || guard.child.signalCode !== null;
+/** Whether `pid` still runs (its guard waits on its stdin, not on the server, so it outlives a server that died). */
+const running = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
 
 /** The serials of a `host:devices-l` reply. */
 const serialsOf = (listing: string): string[] =>
@@ -441,11 +452,16 @@ export class AdbBridge {
     if (why !== null) return Promise.reject(new AdbUnavailable(why));
     const binary = this.opts.binary!;
     const current = this.server;
-    if (current !== null && (current.guard === null || !exited(current.guard))) return current.port;
-    if (current?.timer != null) clearInterval(current.timer);
+    if (current !== null && (current.guard === null || (!exited(current.guard) && (current.adbPid === null || running(current.adbPid))))) return current.port;
+    if (current !== null) {
+      // It ended on its own (a crash, a kill): its guard is ended too, and a new server starts.
+      if (current.timer !== null) clearInterval(current.timer);
+      log("adb: the server ended on its own; starting a new one");
+      current.guard?.cancel();
+    }
     // A server that ended on its own starts afresh: it knows no connection any more.
     this.connected.clear();
-    const holder: Running = { guard: null, port: Promise.resolve(0), timer: null };
+    const holder: Running = { guard: null, port: Promise.resolve(0), timer: null, adbPid: null };
     const start = async (): Promise<number> => {
       const port = await freePort();
       if (this.stopped) throw new AdbError("adb: the device service is stopping");
@@ -465,6 +481,7 @@ export class AdbBridge {
       });
       const until = Date.now() + SERVER_READY_MS;
       const adbPid = await guard.emulatorPid;
+      holder.adbPid = adbPid;
       for (;;) {
         try {
           const s = await request(port, "host:version");
