@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { realpathSync } from "node:fs";
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { basename, isAbsolute, join, sep } from "node:path";
 import {
   DEVICE_SERVER_NAME,
   DEVICE_TOOL_SCREEN_MAX,
@@ -17,6 +18,8 @@ import { ADB_COPY, AdbCommandFailed, AdbUnavailable, shellQuote } from "./adb.js
 import { type AndroidDeviceHandle as AndroidHandle, DeviceActionUnsupported } from "./android-session.js";
 import type { DeviceManager, NoToolTarget, ToolTarget } from "./device-service.js";
 import { run, simctlArgs, xcrun } from "./discovery.js";
+import type { TurnCaller } from "../chat/chat-service.js";
+import { TEMP_WRITE_DIRS } from "../sandbox/policy.js";
 
 /*
  * Claude's device tools (plan 2026-11-30-device-panel, Task 4): the in-process MCP server
@@ -64,6 +67,13 @@ const URL_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
 const INSTALL_MS = 180_000;
 const PLUTIL = "/usr/bin/plutil";
 const PATH_MAX_CHARS = 4096;
+/** Every project's Xcode builds: never an install source (fix round 2), whatever the roots say. */
+const OUTSIDE_ROOTS =
+  "That build is outside this chat's folders (its folder, its project and worktrees, or a temp dir). Build into this chat's folder (xcodebuild -derivedDataPath ./build) and install from there.";
+const DERIVED_DATA = "Library/Developer/Xcode/DerivedData";
+/** Absolute paths in a tool's stderr, replaced before the agent sees it (fix round 2). */
+const HOST_PATH = /\/[^\s:'"()]+/g;
+const redact = (text: string): string => text.replace(HOST_PATH, "<path>");
 
 /** Tool copy (fixed text; the E2E checks it). */
 export const DEVICE_TOOL_COPY = {
@@ -193,7 +203,27 @@ export interface DeviceToolsOptions {
   readonly devices: DeviceManager;
   /** "Let Claude use the device", read on every turn start and every call. */
   readonly enabled: () => boolean;
+  /**
+   * Fix round 2: where a build is copied before it is installed, so the install reads exactly what
+   * was checked. Under the data dir, which a sandboxed turn cannot write (R9-1).
+   */
+  readonly stagingDir: string;
 }
+
+/** The turn the tools are made for (`TurnToolsProvider`'s input). */
+export interface DeviceToolsTurn {
+  readonly threadId: string;
+  /** The chat's folders: its cwd, its project root and that project's worktrees. */
+  readonly roots: ReadonlyArray<string>;
+  readonly caller: TurnCaller;
+}
+
+/**
+ * Who gets `aftermath-device` (fix round 2, ruling c): the owner's own turns, from this Mac or the
+ * owner's remote Mac; never a turn another paired account started. Task 12 widens this hook
+ * (a non-owner's turn on a device session opened from its own chats).
+ */
+export const deviceToolsAllowedFor = (caller: TurnCaller): boolean => caller !== "remote-non-owner";
 
 /**
  * The provider the chat service asks at each turn start: `aftermath-device` only while the setting
@@ -203,10 +233,24 @@ export interface DeviceToolsOptions {
  */
 export const deviceToolsProvider =
   (opts: DeviceToolsOptions) =>
-  (turn: { readonly threadId: string }): ReadonlyArray<TurnToolServer> =>
-    opts.enabled() && opts.devices.hasDevice(turn.threadId) ? [deviceToolServer(opts, turn.threadId)] : [];
+  (turn: DeviceToolsTurn): ReadonlyArray<TurnToolServer> =>
+    opts.enabled() && deviceToolsAllowedFor(turn.caller) && opts.devices.hasDevice(turn.threadId) ? [deviceToolServer(opts, turn)] : [];
 
-const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolServer => {
+/** `path` is at or under `root` (both real paths). */
+const under = (root: string, path: string): boolean => path === root || path.startsWith(root.endsWith(sep) ? root : `${root}${sep}`);
+
+/** Real paths of the roots that resolve (one that does not exist allows nothing). */
+const realRoots = (roots: ReadonlyArray<string>): string[] =>
+  roots.flatMap((r) => {
+    try {
+      return [realpathSync(r)];
+    } catch {
+      return [];
+    }
+  });
+
+const deviceToolServer = (opts: DeviceToolsOptions, turn: DeviceToolsTurn): TurnToolServer => {
+  const chatKey = turn.threadId;
   const { devices } = opts;
 
   /** The chat's device now, or a refusal. */
@@ -520,25 +564,43 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
     const path = await realpath(raw).catch(() => null);
     const info = path === null ? null : await stat(path).catch(() => null);
     if (path === null || info === null) throw new Refused(`There is no build at ${raw.slice(0, 200)}.`);
+    // Fix round 2 (a): only from the chat's own folders or the temp dirs, by real path (a symlink
+    // in the cwd that leads out is outside), never the shared DerivedData.
+    const roots = realRoots([...turn.roots, ...TEMP_WRITE_DIRS]);
+    const derived = realRoots([join(homedir(), DERIVED_DATA)]);
+    if (!roots.some((root) => under(root, path)) || derived.some((d) => under(d, path))) throw new Refused(OUTSIDE_ROOTS);
+    // The install reads a private copy (under the data dir), so what was checked is what installs.
+    await mkdir(opts.stagingDir, { recursive: true, mode: 0o700 });
+    const staging = await mkdtemp(join(opts.stagingDir, "install-"));
+    try {
+      const copy = join(staging, basename(path));
+      await cp(path, copy, { recursive: true, verbatimSymlinks: true, errorOnExist: true });
+      return await installCopy(t, raw, copy, info.isDirectory());
+    } finally {
+      await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+    }
+  };
+
+  const installCopy = async (t: ToolTarget, raw: string, path: string, isDirectory: boolean): Promise<TurnToolResult> => {
     if (t.android === null) {
-      if (!path.endsWith(".app") || !info.isDirectory()) throw new Refused("This chat's device is an iOS simulator: give the path of a simulator build's .app folder.");
+      if (!path.endsWith(".app") || !isDirectory) throw new Refused("This chat's device is an iOS simulator: give the path of a simulator build's .app folder.");
       const bundle = await new Promise<string>((resolve) =>
         execFile(PLUTIL, ["-extract", "CFBundleIdentifier", "raw", "-o", "-", join(path, "Info.plist")], { timeout: SIMCTL_MS, encoding: "utf8" }, (error, stdout) =>
           resolve(error === null ? String(stdout).trim() : ""),
         ),
       );
-      if (!IOS_BUNDLE.test(bundle)) throw new Refused(`${raw.slice(0, 200)} is not an app bundle (its Info.plist names no bundle id).`);
+      if (!IOS_BUNDLE.test(bundle)) throw new Refused("That folder is not an app bundle (its Info.plist names no bundle id).");
       stillOwned(t);
       const r = await run(xcrun(), simctlArgs(t.simSet, ["install", t.deviceId, path]), INSTALL_MS);
-      if (!r.ok) throw new Refused(`The simulator did not install it: ${r.stderr.trim().split("\n").pop()?.slice(0, 300) ?? ""}`);
+      if (!r.ok) throw new Refused(`The simulator did not install it: ${redact(r.stderr.trim().split("\n").pop() ?? "").slice(0, 300)}`);
       return ok(`Installed ${bundle} on this chat's simulator. Launch it with device_launch_app ${bundle}.`);
     }
-    if (!path.endsWith(".apk") || !info.isFile()) throw new Refused("This chat's device is an Android emulator: give the path of an .apk file.");
+    if (!path.endsWith(".apk") || isDirectory) throw new Refused("This chat's device is an Android emulator: give the path of an .apk file.");
     stillOwned(t);
     await devices.installApk(t.deviceId, path, INSTALL_MS).catch((error: unknown) => {
       if (error instanceof AdbCommandFailed) {
         const why = error.stdout.toString("utf8").trim().split("\n").filter((l) => l.trim() !== "").pop() ?? "";
-        throw new Refused(`The emulator did not install it${why === "" ? "." : `: ${why.slice(0, 300)}`}`);
+        throw new Refused(`The emulator did not install it${why === "" ? "." : `: ${redact(why).slice(0, 300)}`}`);
       }
       throw error;
     });
@@ -637,7 +699,7 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
     {
       name: "device_install_app",
       description:
-        "Installs a build on this chat's device (only this one): a simulator build's .app folder on iOS, an .apk on Android. Give its absolute path on this Mac. This is the only way to reach this device: it is not in the default simulator list or adb's devices.",
+        "Installs a build on this chat's device (only this one): a simulator build's .app folder on iOS, an .apk on Android. Give its absolute path; it must be inside this chat's folder (or its project, a worktree, or a temp dir). For iOS, build into this folder with xcodebuild -derivedDataPath ./build, then pass the .app under build/Build/Products. This is the only way to reach this device: it is not in the default simulator list or adb's devices.",
       params: [s("path", "the absolute path of the .app (iOS) or .apk (Android)")],
       call: guarded("device_install_app", installApp),
     },

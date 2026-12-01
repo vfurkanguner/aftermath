@@ -246,6 +246,8 @@ interface RunningTurn {
   readonly turnMcpServers: Readonly<Record<string, TurnMcpServer>> | undefined;
   /** Who asked to stop it, when a remote account did (remote-access Task 11): on its `turn-interrupted`. */
   interruptActor: Actor | undefined;
+  /** Who started it (Task 5b fix round 2): the device tools are attached by this. */
+  readonly caller: TurnCaller;
 }
 
 /** `withUsage` false while the usage back-fill runs: a partial total is never shown as final. */
@@ -286,11 +288,24 @@ const folderExists = (path: string): Effect.Effect<boolean> =>
     ),
   );
 
+/**
+ * Who started a turn (Task 5b fix round 2, from remote-access Task 11's actor): this Mac's own
+ * window or an agent (`local`), the owner's own remote Mac (`remote-owner`), or another paired
+ * account (`remote-non-owner`). A remote actor whose owner flag was not passed counts as a non-owner.
+ */
+export type TurnCaller = "local" | "remote-owner" | "remote-non-owner";
+
 /** See `ChatServiceShape.addTurnTools`. Never fails; an empty list gives the turn nothing. */
 export type TurnToolsProvider = (turn: {
   readonly threadId: string;
   readonly turnId: string;
   readonly projectId: string;
+  /** Task 5b fix round 2: the turn's cwd, and the chat's folders (cwd, project root, its worktrees). */
+  readonly cwd: string;
+  readonly roots: ReadonlyArray<string>;
+  /** The thread runs sandboxed (`sandbox` not `off`). */
+  readonly sandboxed: boolean;
+  readonly caller: TurnCaller;
 }) => ReadonlyArray<TurnToolServer>;
 
 export interface ChatServiceShape {
@@ -322,6 +337,8 @@ export interface ChatServiceShape {
     text: string,
     attachmentIds: ReadonlyArray<string>,
     actor?: Actor,
+    /** With an `actor`: whether that account is the host's owner (absent: not the owner). */
+    actorIsOwner?: boolean,
   ) => Effect.Effect<{ readonly turnId: string }, NotFound | ThreadBusy | AttachmentRejected>;
   /**
    * `actor`: the remote account stopping the turn, stored on its `turn-interrupted`. True when this
@@ -818,6 +835,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         }
         // A root thread treats `.aftermath/` (the card worktrees) as outside its cwd.
         const excluded = yield* excludedFor(threadId).pipe(withDb);
+        // Task 5b fix round 2: the chat's folders, the roots a device install may read from.
+        const toolRoots = [cwd, project.path, ...(yield* Worktrees.heldPaths(project.id).pipe(withDb))];
 
         const adapter = registry.get(thread.agent);
 
@@ -863,14 +882,14 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                     Effect.suspend(() => (turn.interrupted ? Effect.succeed("deny" as const) : approve(ask))),
                   ),
                 ),
-              isOutsideCwd: (toolName, input) => isOutsideCwd(cwd, toolName, input, excluded),
+              isOutsideCwd: (toolName, input) => isOutsideCwd(cwd, toolName, input, excluded, thread.sandbox !== "off"),
               // The thread's own account, never another; `null`: the thread is unsandboxed.
               account: ready.account,
               sandbox: ready.sandbox,
               // Final review I2: e2e's telemetry is off for everything every agent turn runs.
               agentEnv: E2E_TELEMETRY_ENV,
               ...(turn.turnMcpServers === undefined ? {} : { turnMcpServers: turn.turnMcpServers }),
-              ...turnToolsFor({ threadId, turnId, projectId: thread.projectId }),
+              ...turnToolsFor({ threadId, turnId, projectId: thread.projectId, cwd, roots: toolRoots, sandboxed: thread.sandbox !== "off", caller: turn.caller }),
             };
 
             const write = (event: AgentEvent) =>
@@ -1020,6 +1039,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       origin: TurnOrigin,
       turnMcpServers?: Readonly<Record<string, TurnMcpServer>>,
       actor?: Actor,
+      actorIsOwner?: boolean,
     ) =>
       Effect.gen(function* () {
         const thread = yield* getThread(threadId);
@@ -1036,6 +1056,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           interruptRequested: Deferred.makeUnsafe<void>(),
           turnMcpServers,
           interruptActor: undefined,
+          caller: actor === undefined ? "local" : actorIsOwner === true ? "remote-owner" : "remote-non-owner",
         };
         // Check-and-claim in one synchronous step: two sends cannot both pass.
         yield* Effect.suspend(() => {
@@ -1248,8 +1269,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       renameThread,
       setPermissionMode,
       setSandbox,
-      sendMessage: (threadId, text, attachmentIds, actor) =>
-        sendMessage(threadId, text, attachmentIds, "owner", undefined, actor),
+      sendMessage: (threadId, text, attachmentIds, actor, actorIsOwner) =>
+        sendMessage(threadId, text, attachmentIds, "owner", undefined, actor, actorIsOwner),
       sendFromBoard: (threadId, text, attachmentIds, turnMcpServers) =>
         sendMessage(threadId, text, attachmentIds, "board", turnMcpServers),
       createThreadInternal,

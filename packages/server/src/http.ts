@@ -480,6 +480,8 @@ export const startServer = (
       deviceToolsProvider({
         devices: Context.get(devices, DeviceService),
         enabled: () => appSettings.get().device.claudeUsesDevice,
+        // Task 5b fix round 2: builds are copied here before an install (a sandboxed turn cannot write it).
+        stagingDir: join(opts.dataDir, "device-installs"),
       }),
     );
 

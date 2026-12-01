@@ -82,8 +82,9 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
       // Attribution (remote-access Task 11): a paired account's message, stop and answer carry it as
       // the actor, named as this host stored it; this Mac's own window carries none.
       SendMessage: ({ threadId, text, attachmentIds }) =>
-        currentActor.pipe(
-          Effect.flatMap((actor) => chat.sendMessage(threadId, text, attachmentIds ?? [], actor)),
+        Effect.all([currentActor, currentRemote]).pipe(
+          // Task 5b fix round 2: whether the sender is the host's owner (the device tools follow it).
+          Effect.flatMap(([actor, remote]) => chat.sendMessage(threadId, text, attachmentIds ?? [], actor, remote?.isOwner === true)),
           dbBoundary("SendMessage"),
         ),
       InterruptTurn: ({ threadId }) =>
