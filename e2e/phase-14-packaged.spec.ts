@@ -1,0 +1,243 @@
+// Phase 14 (remote access), Task 13: `remote-packaged`. The PACKAGED app (the probe copy of the
+// shipped `.app`) turns remote access on and pairs a client; its Info.plist carries the local
+// network keys macOS needs before it lets the app bind on the LAN and advertise over Bonjour.
+//
+// Its own file (not phase-14-hygiene): any spec that launches the probe makes global-setup demand a
+// fresh package (`assertPackageFresh`), and the hygiene tests run on the dev target.
+//
+// How this can fail (written before the code):
+// - the shipped Info.plist lacks `NSLocalNetworkUsageDescription` or `NSBonjourServices`
+//   (`["_aftermath._tcp"]`): macOS then refuses the advert, and the local-network prompt has no text;
+//   the probe copy loses them;
+// - a dependency the remote code needs (Better Auth, jose, the passkey ceremony's bundle) is not in
+//   the asar or fails to load there: sign-in, turning remote on or pairing fails only when packaged;
+// - the packaged build binds somewhere other than `0.0.0.0`, or advertises another type than the
+//   production `_aftermath._tcp`, or with other TXT than `v=1` and `id=<hostId>`;
+// - the packaged app honours a test switch (`AFTERMATH_TEST_*` is stripped there; this test sets
+//   none on A).
+//
+// Safety: the packaged app ignores every test switch, so on its own it would bind `0.0.0.0` and
+// advertise the production type on the owner's LAN. The test wraps the probe's
+// `utilityProcess.fork` (from `app.evaluate`, after the first boot, before remote access is ever
+// on) and SIGKILLs the first server, so the respawned server loads `helpers/probe-remote-shim.cjs`
+// with `--require`: it records what the shipped code asked for and redirects the bind to loopback
+// and the advert to this run's `_aftermath-e2e-<id>._tcp` (still macOS's `/usr/bin/dns-sd`). The
+// record is the proof that the packaged build asks for `0.0.0.0` and `_aftermath._tcp`. No
+// Google: A's owner and B's account are passkeys on the capture browser's virtual authenticator.
+import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, type Locator, type Page, test } from "@playwright/test";
+import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
+import { firstInstance, macNames, stopAll as stopDnsSd } from "./helpers/dns-sd";
+import { type Launched, launchApp, makeTempHome, removeTempRoot } from "./helpers/launch";
+import { rawRpc } from "./helpers/observe";
+import { descendantsOf, psAll } from "./helpers/packaged";
+import { disposeInstances, type Instance, launchInstance, p14, UI_MS } from "./helpers/phase14";
+import { AUTH_URLS_GLOBAL, capturedUrls, openRemoteWindow, proxySession, remoteHost, turnOn } from "./helpers/phase14-pairing";
+import { openSettings } from "./helpers/phase9";
+import { APP_PATH, PROBE_APP, repoRoot } from "./helpers/target";
+
+const { screenshot, evidence, record, writeReport } = p14;
+
+// ---------------------------------------------------------------- values
+
+/** The production service type and LAN bind (contracts `BONJOUR_SERVICE_TYPE`, `LAN_BIND_HOST`). */
+const PRODUCTION_TYPE = "_aftermath._tcp";
+const PRODUCTION_BIND = "0.0.0.0";
+const LOOPBACK = "127.0.0.1";
+const BUILDER_CONFIG = join(repoRoot, "apps/desktop/electron-builder.config.mjs");
+const INFO_PLIST = "Contents/Info.plist";
+const SHIM = join(repoRoot, "e2e/helpers/probe-remote-shim.cjs");
+const SHIM_LOADED_MS = 30_000;
+const TEST_MS = 240_000;
+const DISCOVERY_MS = 5_000;
+const COPY_SIGN_IN_PASSKEY = "Sign in with a passkey";
+const PAGE_SIGNED_IN = "You're signed in to Aftermath";
+const OWNER = { name: "Packaged Owner", email: "owner-packaged@e2e.aftermath.test" } as const;
+const PERSON = { name: "Deniz Kaya", email: "deniz@e2e.aftermath.test" } as const;
+
+type ShimRecord = { kind: string; asked?: unknown; used?: unknown; command?: string; port?: number | null; pid?: number };
+
+let browser: CaptureBrowser | undefined;
+let probe: Launched | undefined;
+let probeRoot: string | undefined;
+let b: Instance | undefined;
+
+test.afterEach(async () => {
+  const info = test.info();
+  record(info.title, info.status ?? "unknown", info.duration);
+  await probe?.app.close().catch(() => undefined);
+  probe = undefined;
+  if (probeRoot !== undefined) removeTempRoot(probeRoot);
+  probeRoot = undefined;
+  await disposeInstances([b]);
+  b = undefined;
+  await browser?.close().catch(() => undefined);
+  browser = undefined;
+  stopDnsSd();
+});
+test.afterAll(() => writeReport());
+
+const plistOf = (app: string): Record<string, unknown> =>
+  JSON.parse(execFileSync("/usr/bin/plutil", ["-convert", "json", "-o", "-", join(app, INFO_PLIST)], { encoding: "utf8" })) as Record<string, unknown>;
+
+const shimRecords = (file: string): ShimRecord[] => {
+  let text = "";
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {
+    return [];
+  }
+  return text
+    .split("\n")
+    .filter((l) => l.trim() !== "")
+    .map((l) => JSON.parse(l) as ShimRecord);
+};
+
+/** A passkey sign-up on `page` (Settings → Sign-in, no Google client: passkey first) through the capture browser. */
+async function passkeySignUp(page: Page, urls: () => Promise<string[]>, who: { name: string; email: string }): Promise<Locator> {
+  const panel = await openSettings(page);
+  const section = panel.getByTestId("settings-sign-in");
+  await expect(section.getByTestId("sign-in-passkey")).toHaveText(COPY_SIGN_IN_PASSKEY, { timeout: UI_MS });
+  const before = (await urls()).length;
+  await section.getByTestId("sign-in-passkey").click();
+  await expect.poll(() => urls().then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(before);
+  const ceremony = await browser!.follow((await urls()).at(-1)!);
+  await browser!.addVirtualAuthenticator();
+  await expect(ceremony.getByTestId("passkey-ceremony")).toHaveAttribute("data-mode", "register", { timeout: UI_MS });
+  await expect(ceremony.getByTestId("passkey-go")).toBeEnabled({ timeout: UI_MS });
+  await ceremony.getByTestId("passkey-name").fill(who.name);
+  await ceremony.getByTestId("passkey-email").fill(who.email);
+  await ceremony.getByTestId("passkey-go").click();
+  await expect(ceremony.getByTestId("auth-result")).toHaveText(PAGE_SIGNED_IN, { timeout: UI_MS });
+  await ceremony.close();
+  await expect(section.getByTestId("sign-in-account")).toHaveText(`${who.name} · ${who.email}`, { timeout: UI_MS });
+  await page.keyboard.press("Escape");
+  return section;
+}
+
+test("remote-packaged", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "remote-packaged";
+  const namesBefore = macNames();
+
+  // 1. Info.plist: the shipped `.app` and the probe copy carry both keys, exactly as configured.
+  const config = (await import(BUILDER_CONFIG)) as { LOCAL_NETWORK_USAGE?: string; BONJOUR_SERVICES?: string[] };
+  expect(config.BONJOUR_SERVICES).toEqual([PRODUCTION_TYPE]);
+  expect(typeof config.LOCAL_NETWORK_USAGE === "string" && config.LOCAL_NETWORK_USAGE.length > 0).toBe(true);
+  const plists: Record<string, { usage: unknown; services: unknown }> = {};
+  for (const [label, app] of [["shipped", APP_PATH], ["probe", PROBE_APP]] as const) {
+    const plist = plistOf(app);
+    plists[label] = { usage: plist.NSLocalNetworkUsageDescription, services: plist.NSBonjourServices };
+    expect(plist.NSLocalNetworkUsageDescription, `${label} NSLocalNetworkUsageDescription`).toBe(config.LOCAL_NETWORK_USAGE);
+    expect(plist.NSBonjourServices, `${label} NSBonjourServices`).toEqual([PRODUCTION_TYPE]);
+  }
+
+  // 2. The probe on a scratch HOME; its first server is replaced by one that loads the shim.
+  browser = await captureBrowser();
+  const runType = `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp`;
+  const { root, home } = makeTempHome();
+  probeRoot = root;
+  const recordFile = join(root, "probe-remote.jsonl");
+  probe = await launchApp({ PROBE_REMOTE_RECORD: recordFile, PROBE_REMOTE_TYPE: runType }, { target: "packaged", home });
+  const a = probe;
+  await expect(a.page.getByTestId("server-status")).toHaveText(/^Connected/, { timeout: UI_MS });
+  // The probe's shell hand-off is a recording no-op; this test follows the sign-in URLs itself.
+  await a.app.evaluate(({ shell, utilityProcess }, { key, shim }) => {
+    const urls: string[] = [];
+    (globalThis as Record<string, unknown>)[key] = urls;
+    (shell as unknown as { openExternal: (url: string) => Promise<void> }).openExternal = async (url: string) => {
+      urls.push(url);
+    };
+    type Fork = (modulePath: string, args?: string[], options?: { execArgv?: string[] } & Record<string, unknown>) => unknown;
+    const target = utilityProcess as unknown as { fork: Fork };
+    const fork = target.fork.bind(utilityProcess);
+    target.fork = (modulePath, args, options) => fork(modulePath, args, { ...(options ?? {}), execArgv: [...(options?.execArgv ?? []), "--require", shim] });
+  }, { key: AUTH_URLS_GLOBAL, shim: SHIM });
+  const firstServer = await rawRpc(a.page, "GetAppInfo", {});
+  expect(firstServer.ok).toBe(true);
+  const firstPid = (firstServer as { ok: true; value: { pid: number } }).value.pid;
+  process.kill(firstPid, "SIGKILL");
+  await expect.poll(() => shimRecords(recordFile).some((r) => r.kind === "loaded"), { timeout: SHIM_LOADED_MS, message: "the respawned packaged server loaded the shim (--require)" }).toBe(true);
+  await expect(a.page.getByTestId("server-status")).toHaveText(/^Connected/, { timeout: SHIM_LOADED_MS });
+  const respawned = await rawRpc(a.page, "GetAppInfo", {});
+  expect(respawned.ok).toBe(true);
+  const serverPid = (respawned as { ok: true; value: { pid: number; version: string } }).value.pid;
+  expect(serverPid).not.toBe(firstPid);
+  expect(shimRecords(recordFile).find((r) => r.kind === "loaded")?.pid).toBe(serverPid);
+  const aUrls = () => capturedUrls(a as unknown as Instance);
+
+  // 3. A: the owner signs up with a passkey; remote access on.
+  await passkeySignUp(a.page, aUrls, OWNER);
+  const aInst = a as unknown as Instance;
+  const host = await turnOn(aInst);
+  await screenshot(a.page, t, "a-remote-on");
+  const records = shimRecords(recordFile);
+  const listen = records.find((r) => r.kind === "listen");
+  const advert = records.find((r) => r.kind === "advert" && Array.isArray(r.asked) && (r.asked as string[]).includes("-R"));
+  expect(listen, "the packaged LAN listener asked for the production bind").toMatchObject({ asked: PRODUCTION_BIND, used: LOOPBACK });
+  expect(advert, "the packaged advert asked for the production type").toBeDefined();
+  const asked = advert!.asked as string[];
+  expect(asked).toContain(PRODUCTION_TYPE);
+  expect(asked).toContain("/usr/bin/dns-sd");
+  expect(asked).toContain(String(host.port));
+  expect(asked.filter((x) => /^(v|id)=/.test(x)).sort()).toEqual([`id=${host.hostId}`, "v=1"]);
+  expect(advert!.used as string[]).toContain(runType);
+  expect(advert!.used as string[]).not.toContain(PRODUCTION_TYPE);
+  // The redirected advert is live under this run's type; nothing of A's runs with the production type.
+  const found = await firstInstance(runType, DISCOVERY_MS);
+  expect(found, "this run's advert is visible to dns-sd -B").not.toBeNull();
+  const tree = descendantsOf(serverPid, psAll());
+  expect(tree.filter((p) => p.command.includes(PRODUCTION_TYPE))).toEqual([]);
+
+  // 4. B (dev target): a passkey-only person pairs with the packaged host by address.
+  b = await launchInstance("B", {
+    env: { AFTERMATH_TEST_REMOTE_BIND: LOOPBACK, AFTERMATH_TEST_BONJOUR_TYPE: runType, AFTERMATH_TEST_OPEN_EXTERNAL: "capture" },
+  });
+  await passkeySignUp(b.page, () => capturedUrls(b!), PERSON);
+  const hostSection = await openSettings(a.page).then((p) => p.getByTestId("settings-remote"));
+  await hostSection.getByTestId("remote-pair-open").click();
+  await expect(hostSection.getByTestId("remote-pairing-window")).toBeVisible({ timeout: UI_MS });
+  await remoteHost(a.page, (h) => h.pairing !== null);
+  const panel = await openSettings(b.page);
+  await panel.getByTestId("settings-paired-hosts").getByTestId("remote-add-mac").click();
+  const dialog = b.page.getByTestId("connect-dialog");
+  await expect(dialog).toBeVisible({ timeout: UI_MS });
+  await dialog.getByTestId("connect-address").fill(`${LOOPBACK}:${host.port}`);
+  await dialog.getByTestId("connect-address-go").click();
+  const screen = b.page.getByTestId("pairing-screen");
+  await expect(screen).toHaveAttribute("data-phase", "code", { timeout: UI_MS });
+  const code = (await screen.getByTestId("pairing-code").textContent())?.replace(/\s/g, "") ?? "";
+  const prompt = a.page.getByTestId("pairing-prompt");
+  await expect(prompt).toBeVisible({ timeout: UI_MS });
+  expect((await prompt.textContent()) ?? "").toContain(code.slice(0, 3));
+  await screenshot(a.page, t, "a-prompt");
+  await screen.getByTestId("pairing-match").click();
+  await expect(screen).toHaveAttribute("data-phase", "confirmed", { timeout: UI_MS });
+  await prompt.getByTestId("pairing-prompt-approve").click();
+  await expect(screen).toHaveAttribute("data-phase", "paired", { timeout: UI_MS });
+  await b.page.getByTestId("connect-close").click();
+  await b.page.keyboard.press("Escape");
+  await a.page.keyboard.press("Escape");
+
+  // 5. B opens A's window; a signed call goes B's server → the packaged host and back.
+  const remote = await openRemoteWindow(b, host.hostId);
+  const proxied = await proxySession(remote, host.hostId);
+  const info = await proxied.call("GetAppInfo", {});
+  proxied.close();
+  expect(info.ok, "a proxied call reaches the packaged host").toBe(true);
+  expect((info as { ok: true; value: { pid: number } }).value.pid).toBe(serverPid);
+  await screenshot(remote, t, "b-remote-window");
+
+  expect(macNames(), "ComputerName and LocalHostName unchanged").toEqual(namesBefore);
+  evidence(t, {
+    infoPlist: plists,
+    runType,
+    shim: shimRecords(recordFile).map((r) => ({ kind: r.kind, asked: r.asked, used: r.used })),
+    host: { port: host.port, hostIdLength: host.hostId.length },
+    pairedCodeDigits: code.length,
+    proxiedGetAppInfo: info.ok,
+  });
+});
