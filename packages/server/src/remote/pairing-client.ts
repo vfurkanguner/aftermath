@@ -163,15 +163,28 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
         }),
       ).pipe(Effect.orDie);
 
+      const pinnedKeyOf = (hostId: string) =>
+        run(
+          Effect.gen(function* () {
+            const s = yield* SqlClient.SqlClient;
+            const rows = yield* s<{ hostPub: string }>`SELECT host_pub AS hostPub FROM paired_hosts WHERE host_id = ${hostId}`;
+            return rows[0]?.hostPub;
+          }),
+        ).pipe(Effect.orDie);
+
+      /** Stores the pairing; false when the host id is pinned to another key (never overwritten). */
       const store = (row: { hostId: string; name: string; hostPub: string; deviceId: string; sealedKey: string; address: string; pairedAs: PairedAs }) =>
         run(
           Effect.gen(function* () {
             const s = yield* SqlClient.SqlClient;
             yield* s`INSERT INTO paired_hosts (host_id, name, host_pub, device_id, device_key_sealed, last_addresses, paired_as, paired_at)
               VALUES (${row.hostId}, ${row.name}, ${row.hostPub}, ${row.deviceId}, ${row.sealedKey}, ${JSON.stringify([row.address])}, ${row.pairedAs}, ${new Date().toISOString()})
-              ON CONFLICT(host_id) DO UPDATE SET name = excluded.name, host_pub = excluded.host_pub, device_id = excluded.device_id,
+              ON CONFLICT(host_id) DO UPDATE SET name = excluded.name, device_id = excluded.device_id,
                 device_key_sealed = excluded.device_key_sealed, last_addresses = excluded.last_addresses, paired_as = excluded.paired_as,
-                paired_at = excluded.paired_at`;
+                paired_at = excluded.paired_at
+              WHERE paired_hosts.host_pub = excluded.host_pub`;
+            const rows = yield* s<{ hostPub: string; deviceId: string }>`SELECT host_pub AS hostPub, device_id AS deviceId FROM paired_hosts WHERE host_id = ${row.hostId}`;
+            return rows[0]?.hostPub === row.hostPub && rows[0]?.deviceId === row.deviceId;
           }),
         ).pipe(Effect.orDie);
 
@@ -197,7 +210,6 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
             account: { name: account.name.slice(0, PAIR_NAME_MAX), email: account.email, clientAccountId: account.userId },
             devicePub,
             commit: commit(clientNonce),
-            ...(hasGoogle ? { googleClientId: google.clientId } : {}),
           });
           const host = await withTimeout(conn.next(), PAIR_STEP_TIMEOUT_MS, undefined);
           if (host === undefined) return emit({ phase: "refused", reason: "closed" });
@@ -206,6 +218,10 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
           if (!text(hostId, PAIR_ID_MAX) || !isB64url(hostPub, ED25519_KEY_BYTES) || !isB64url(hostNonce, NONCE_BYTES) || !text(hostName, PAIR_NAME_MAX * 2)) {
             return emit({ phase: "refused", reason: "closed" });
           }
+          // Review I3: a host id this Mac already pinned must answer with the pinned key. Another key
+          // is refused before anything else is sent; the pin is never replaced (Forget it first).
+          const pinned = await Effect.runPromise(pinnedKeyOf(hostId));
+          if (pinned !== undefined && pinned !== hostPub) return emit({ phase: "refused", reason: "identity-changed" });
 
           // Step 3: a fresh ID token bound to this device key and this host nonce.
           if (hasGoogle) {
@@ -253,9 +269,10 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
             const der = privateKey.export(PKCS8_DER);
             const sealedKey = sealer.seal(der);
             der.fill(0);
-            await Effect.runPromise(
+            const kept = await Effect.runPromise(
               store({ hostId: hostId as string, name: hostName as string, hostPub: hostPub as string, deviceId, sealedKey, address, pairedAs }),
             );
+            if (!kept) return emit({ phase: "refused", reason: "identity-changed" });
             emit({ phase: "paired", hostId: hostId as string });
           }
         } finally {
