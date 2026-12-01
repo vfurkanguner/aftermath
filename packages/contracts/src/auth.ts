@@ -50,7 +50,8 @@ export const AUTH_METHODS = ["google", "passkey"] as const;
 export const AuthMethod = Schema.Literals(AUTH_METHODS);
 export type AuthMethod = typeof AuthMethod.Type;
 
-export const AUTH_PURPOSES = ["sign-in", "add-passkey"] as const;
+/** `link-google`: a signed-in passkey-first owner links their Google account (recovery, spec Goal 1). */
+export const AUTH_PURPOSES = ["sign-in", "add-passkey", "link-google"] as const;
 export const AuthPurpose = Schema.Literals(AUTH_PURPOSES);
 export type AuthPurpose = typeof AuthPurpose.Type;
 
@@ -77,6 +78,8 @@ export const SignInOptions = Schema.Struct({
   google: Schema.Boolean,
   /** This Mac has an owner account: only that account can sign in now. */
   ownerExists: Schema.Boolean,
+  /** The account signed in here has a Google account linked (false when signed out). */
+  accountHasGoogle: Schema.Boolean,
 });
 export type SignInOptions = typeof SignInOptions.Type;
 
@@ -88,6 +91,23 @@ export type SignInOptions = typeof SignInOptions.Type;
 export const AUTH_UNAVAILABLE_REASONS = ["google-not-set-up", "method-unavailable", "localhost-taken", "not-signed-in"] as const;
 export class AuthUnavailable extends Schema.TaggedError<AuthUnavailable>()("AuthUnavailable", {
   reason: Schema.Literals(AUTH_UNAVAILABLE_REASONS),
+}) {}
+
+/** One passkey of the signed-in account (Settings → Sign-in). Its credential id is public. */
+export const PasskeyInfo = Schema.Struct({
+  id: Schema.String,
+  credentialId: Schema.String,
+  createdAt: Schema.NullOr(Schema.String),
+});
+export type PasskeyInfo = typeof PasskeyInfo.Type;
+
+/**
+ * Why a passkey was not deleted: nobody is signed in, it is not one of the signed-in account's, or
+ * it is the account's last way to sign in (its only passkey, with no Google account linked).
+ */
+export const PASSKEY_DELETE_REFUSALS = ["not-signed-in", "not-found", "last-credential"] as const;
+export class PasskeyDeleteRefused extends Schema.TaggedError<PasskeyDeleteRefused>()("PasskeyDeleteRefused", {
+  reason: Schema.Literals(PASSKEY_DELETE_REFUSALS),
 }) {}
 
 export const AuthRpcs = RpcGroup.make(
@@ -106,4 +126,8 @@ export const AuthRpcs = RpcGroup.make(
   Rpc.make("GetSignInOptions", { payload: {}, success: SignInOptions, error: DbError }),
   /** Ends this Mac's session (every Better Auth session row goes). */
   Rpc.make("SignOut", { payload: {}, error: DbError }),
+  /** The signed-in account's passkeys (empty when signed out). */
+  Rpc.make("ListPasskeys", { payload: {}, success: Schema.Array(PasskeyInfo), error: DbError }),
+  /** Deletes one of the signed-in account's passkeys, never its last way to sign in. */
+  Rpc.make("DeletePasskey", { payload: { id: Schema.String }, error: Schema.Union([PasskeyDeleteRefused, DbError]) }),
 );
