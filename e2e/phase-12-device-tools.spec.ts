@@ -745,10 +745,13 @@ test.describe.serial("device tools", () => {
 
   test("device-tools-foreign-adb-android", async () => {
     test.setTimeout(TEST_MS);
-    // Fix round 3, measured: the emulators Aftermath starts trust only Aftermath's own key. Another
-    // adb server with a key of its own (the spec's, standing in for the owner's 5037 server, which
-    // is never touched) connects to K: what does it see, and does the guest show its "Allow USB
-    // debugging?" prompt over the app on screen? Recorded either way; a prompt is dismissed.
+    // Fix round 3: another adb server with a key of its own (the spec's, standing in for the owner's
+    // 5037 server, which is never touched) connects to K: what does it see, and does the guest show
+    // its "Allow USB debugging?" prompt over the app on screen? Recorded either way; a prompt is
+    // dismissed. Measured: the fixture's google_apis image has ro.adb.secure=0 and authorizes ANY
+    // key, so this proves nothing about key checks. A key-checking (Google Play) image, which trusts
+    // Aftermath's key and the owner's public key and refuses a stranger's, is measured by
+    // phase-12-perf's device-android-secure-image (Task 5).
     const serial = await serialOf(AVD_K);
     await typingApp(chats.K, serial, "plain");
     const otherKeyHome = join(scratch, "other-adb-key");
