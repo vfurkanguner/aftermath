@@ -669,6 +669,17 @@ export class DeviceManager {
     };
   }
 
+  /**
+   * The chat owns an open device now: its newest device's session is live and still its own. The
+   * device tools are attached to a turn only then (plan Task 4: "the chat has a device").
+   */
+  hasDevice(chatKey: string): boolean {
+    const last = this.lastDeviceOf.get(chatKey);
+    const id = last === undefined ? undefined : this.byDevice.get(last);
+    const session = id === undefined ? undefined : this.sessions.get(id);
+    return session !== undefined && !session.ended && session.chatKey === chatKey;
+  }
+
   /** True while `sessionId` is live and owned by `chatKey` (checked again right before each action). */
   ownedBy(sessionId: string, chatKey: string): boolean {
     const session = this.sessions.get(sessionId);

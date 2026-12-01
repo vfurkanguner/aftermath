@@ -192,14 +192,15 @@ export interface DeviceToolsOptions {
 }
 
 /**
- * The provider the chat service asks at each turn start: `aftermath-device` while the setting is
- * on, nothing otherwise. The tools are listed whether or not the chat has a device yet (the owner
- * may open one mid-turn); a call without one is a tool error saying so.
+ * The provider the chat service asks at each turn start: `aftermath-device` only while the setting
+ * is on AND the chat owns an open device (plan Task 4; fix round 3: a chat without one, every
+ * kanban turn included, gets no device server at all). A device closed, shut down or taken over
+ * during the turn is refused per call with copy saying so; never another device.
  */
 export const deviceToolsProvider =
   (opts: DeviceToolsOptions) =>
   (turn: { readonly threadId: string }): ReadonlyArray<TurnToolServer> =>
-    opts.enabled() ? [deviceToolServer(opts, turn.threadId)] : [];
+    opts.enabled() && opts.devices.hasDevice(turn.threadId) ? [deviceToolServer(opts, turn.threadId)] : [];
 
 const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolServer => {
   const { devices } = opts;
