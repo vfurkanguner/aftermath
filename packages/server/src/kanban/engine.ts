@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import { basename, join, sep } from "node:path";
 import {
+  type Actor,
+  actorActivityLine,
   AGENT_RUN_DEPTH_DEFAULT,
   AGENT_RUN_DEPTH_MAX,
   AGENT_RUN_DEPTH_MIN,
@@ -311,6 +313,11 @@ export interface KanbanEngineShape {
      * its turn goes on to its end).
      */
     readonly agent?: AgentMove;
+    /**
+     * A remote account's move (remote-access Task 11): the owner's path, plus a "Moved to {column}
+     * by {name} (remote)" line on the card's activity when the column changed.
+     */
+    readonly actor?: Actor | undefined;
   }) => Effect.Effect<StartInfo | null, CardNotFound | CardBusy | CardInvalid | AgentMoveRefused>;
   readonly undo: (cardId: string, runId: string) => Effect.Effect<void, CardNotFound | UndoExpired>;
   readonly resume: (cardId: string) => Effect.Effect<StartInfo, CardNotFound | CardBusy>;
@@ -1502,15 +1509,18 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return true;
       });
 
-    const move: KanbanEngineShape["move"] = ({ cardId, toColumn, toIndex, confirmInterrupt, agent }) =>
+    const move: KanbanEngineShape["move"] = ({ cardId, toColumn, toIndex, confirmInterrupt, agent, actor }) =>
       Effect.gen(function* () {
         const first = yield* getCard(cardId);
+        /** The column the card left, as read under the project lock. */
+        let movedFrom: BoardColumn | undefined;
         const outcome = yield* withProject(
           first.projectId,
           Effect.gen(function* () {
             let card = yield* getCard(cardId);
             const live = liveRunOf(card.id);
             const from = card.column;
+            movedFrom = from;
             const freed = live !== undefined;
             // An agent's move (Review Focus 3, 4): checked before anything changes.
             let agentStart: { readonly depth: number; readonly label: string } | undefined;
@@ -1636,6 +1646,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             return { start: null, freed: false };
           }),
         );
+        if (actor !== undefined && movedFrom !== undefined && movedFrom !== toColumn) {
+          yield* CardActivity.add(cardId, actorActivityLine(CardActivity.movedLine(toColumn), actor), actor).pipe(withDb);
+        }
         yield* changed(first.projectId);
         if (agent !== undefined && outcome.start !== null) {
           const opened: AgentStart = {

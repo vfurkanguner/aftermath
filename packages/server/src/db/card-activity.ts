@@ -1,34 +1,56 @@
 import { randomUUID } from "node:crypto";
 import { Effect, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
-import { CardActivity } from "@aftermath/contracts";
+import { Actor, BOARD_COLUMN_LABELS, type BoardColumn, CardActivity } from "@aftermath/contracts";
 
 /*
  * A card's activity (0015): one line per action an agent took on the card with the board tools,
  * e.g. "Moved to Test (e2e) by Claude (card “Fix login”)". The text is built by the server from
- * fixed copy, the agent's label and card titles; it goes with the card (`ON DELETE CASCADE`).
+ * fixed copy, the agent's label and card titles; it goes with the card (`ON DELETE CASCADE`). A
+ * remote account's move or edit (remote-access Task 11, 0019) also stores its actor (JSON).
  */
+
+/** The line of an edit, before its `by …` (the board tools' copy: "Edited by Claude …"). */
+export const EDITED_LINE = "Edited";
+/** The line of a move into `column`, before its `by …`, e.g. "Moved to In progress". */
+export const movedLine = (column: BoardColumn): string => `Moved to ${BOARD_COLUMN_LABELS[column]}`;
+
+/** A row as read: `actor` is the stored JSON, or null. */
+const ActivityRow = Schema.Struct({
+  at: Schema.String,
+  text: Schema.String,
+  actor: Schema.NullOr(Schema.String),
+});
+const decodeActor = Schema.decodeUnknownSync(Schema.fromJsonString(Actor));
 
 const listOf = SqlSchema.findAll({
   Request: Schema.Struct({ cardId: Schema.String, limit: Schema.Int }),
-  Result: CardActivity,
+  Result: ActivityRow,
   execute: ({ cardId, limit }) =>
     Effect.flatMap(SqlClient.SqlClient, (sql) =>
       sql.unsafe(
         // Newest `limit` lines, then oldest first; `rowid` keeps lines written in one tick in order.
-        `SELECT at, text FROM (
-           SELECT at, text, rowid AS n FROM card_activity WHERE card_id = ? ORDER BY at DESC, rowid DESC LIMIT ?
+        `SELECT at, text, actor FROM (
+           SELECT at, text, actor, rowid AS n FROM card_activity WHERE card_id = ? ORDER BY at DESC, rowid DESC LIMIT ?
          ) ORDER BY at, n`,
         [cardId, limit],
       ),
     ),
 });
 
-export const add = (cardId: string, text: string) =>
+export const add = (cardId: string, text: string, actor?: Actor) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    yield* sql`INSERT INTO card_activity (id, card_id, at, text) VALUES (${randomUUID()}, ${cardId}, ${new Date().toISOString()}, ${text})`;
+    const actorJson = actor === undefined ? null : JSON.stringify(actor);
+    yield* sql`INSERT INTO card_activity (id, card_id, at, text, actor)
+      VALUES (${randomUUID()}, ${cardId}, ${new Date().toISOString()}, ${text}, ${actorJson})`;
   }).pipe(Effect.orDie);
 
 /** The card's newest `limit` lines, oldest first. */
-export const list = (cardId: string, limit: number) => listOf({ cardId, limit }).pipe(Effect.orDie);
+export const list = (cardId: string, limit: number) =>
+  listOf({ cardId, limit }).pipe(
+    Effect.map((rows) =>
+      rows.map((row): CardActivity => (row.actor === null ? { at: row.at, text: row.text } : { at: row.at, text: row.text, actor: decodeActor(row.actor) })),
+    ),
+    Effect.orDie,
+  );

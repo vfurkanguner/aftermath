@@ -2,6 +2,7 @@ import { BoardRpcs } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { BoardService } from "../kanban/board-service.js";
 import { KanbanEngine } from "../kanban/engine.js";
+import { currentActor } from "../remote/caller.js";
 import { TestReportCaps } from "../kanban/test-report-route.js";
 import { worktreeChatBoardHandlers } from "../worktree-chats/handlers.js";
 import { dbBoundary, dbBoundaryStream } from "./chat.js";
@@ -23,10 +24,15 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
       WatchAgentStarts: ({ projectIds }) => engine.agentStarts(projectIds),
       CreateCard: (payload) => board.create(payload).pipe(dbBoundary("CreateCard")),
       GetCard: ({ cardId }) => board.detail(cardId).pipe(dbBoundary("GetCard")),
-      UpdateCard: (payload) => board.update(payload).pipe(dbBoundary("UpdateCard")),
+      // Attribution (remote-access Task 11): a paired account's edit and move carry its actor.
+      UpdateCard: (payload) =>
+        currentActor.pipe(
+          Effect.flatMap((actor) => board.update({ ...payload, actor })),
+          dbBoundary("UpdateCard"),
+        ),
       MoveCard: ({ cardId, toColumn, toIndex, confirmInterrupt }) =>
-        engine
-          .move({ cardId, toColumn, toIndex, confirmInterrupt: confirmInterrupt === true })
+        currentActor
+          .pipe(Effect.flatMap((actor) => engine.move({ cardId, toColumn, toIndex, confirmInterrupt: confirmInterrupt === true, actor })))
           .pipe(
             // Only an agent's move (board tools) is ever refused this way, never the owner's.
             Effect.catchTag("AgentMoveRefused", (e) => Effect.die(e)),

@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import {
   AccountInvalid,
   type AccountNotFound,
+  type Actor,
+  actorActivityLine,
   AttachmentRejected,
   type AgentId,
   BOARD_CARDS_MAX,
@@ -130,6 +132,8 @@ export interface BoardServiceShape {
     readonly model?: string;
     /** Refused `AccountInvalid{ in-use }` once the card has a thread (or a live run). */
     readonly accountId?: string | undefined;
+    /** A remote account's edit (remote-access Task 11): an "Edited by {name} (remote)" line. */
+    readonly actor?: Actor | undefined;
   }) => Effect.Effect<CardDetail, CardNotFound | CardLocked | CardInvalid | AccountNotFound | AccountInvalid>;
   readonly remove: (cardId: string) => Effect.Effect<void, CardNotFound | CardBusy>;
   readonly addImage: (
@@ -619,6 +623,9 @@ export const boardServiceLayer = (
             }).pipe(withDb);
             if (p.permissionMode !== undefined && card.threadId !== null) {
               yield* chat.setPermissionMode(card.threadId, p.permissionMode).pipe(Effect.catch(() => Effect.void));
+            }
+            if (p.actor !== undefined) {
+              yield* CardActivity.add(card.id, actorActivityLine(CardActivity.EDITED_LINE, p.actor), p.actor).pipe(withDb);
             }
           }),
         );
