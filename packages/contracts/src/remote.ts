@@ -30,6 +30,12 @@ export const LAN_PREAUTH_CONNECTIONS_MAX = 16;
 export const LAN_REQUEST_TIMEOUT_MS = 60 * 1000;
 /** `/hello` costs one signature: at most this many answered per second, across all peers. */
 export const HELLO_RATE_PER_SECOND = 20;
+/**
+ * A lost advert (its `dns-sd` ended while On: the daemon restarted, say) is registered again after
+ * each of these delays in turn. The listener stays up throughout; after the last, the host stays On
+ * but not discoverable (`advert-failed`).
+ */
+export const ADVERT_RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 16000] as const;
 /** The longest Bonjour instance name (one DNS label), in UTF-8 bytes. */
 export const BONJOUR_NAME_MAX_BYTES = 63;
 /** A revoke, an ungrant or a sign-out reaches live sockets and the advert within this long. */
@@ -83,17 +89,29 @@ export const REMOTE_COPY = {
   turnOnFailed: "Could not turn on remote access. Try again.",
   turnOffFailed: "Could not turn off remote access. Try again.",
   advertFailed: "Other Macs could not be told about this Mac on the network, so remote access is off. Try again.",
+  advertRetrying: "Other Macs can't find this Mac on the network right now. Trying again…",
+  advertLost: "Other Macs can't find this Mac on the network. Macs that connected before can still reach it.",
   identityReset: "This Mac's remote identity was reset. Pair your other Macs again.",
+  dismiss: "Dismiss",
 } as const;
 
 /**
- * Why remote access is not what the owner last chose: the advert could not be registered (or
- * stopped), so the listener was closed too; or the host key no longer opened with the Keychain data
- * key, so a new identity was made and every pairing ended. Cleared by the next successful change.
+ * The advert's trouble, cleared by the next successful registration or by Off:
+ * - `advert-retrying`: On, the advert was lost and is being registered again;
+ * - `advert-failed`: Off, because On could not register it; or On after every retry failed (the
+ *   listener stays up: Macs that know the address still connect, new ones cannot discover it).
  */
-export const REMOTE_PROBLEMS = ["advert-failed", "identity-reset"] as const;
+export const REMOTE_PROBLEMS = ["advert-retrying", "advert-failed"] as const;
 export const RemoteProblem = Schema.Literals(REMOTE_PROBLEMS);
 export type RemoteProblem = typeof RemoteProblem.Type;
+
+/**
+ * A notice the owner must see, kept (across relaunches) until dismissed: `identity-reset`, the host
+ * key no longer opened with the Keychain data key, so a new identity was made and every pairing ended.
+ */
+export const REMOTE_NOTICES = ["identity-reset"] as const;
+export const RemoteNotice = Schema.Literals(REMOTE_NOTICES);
+export type RemoteNotice = typeof RemoteNotice.Type;
 
 // ---------------------------------------------------------------- schemas
 
@@ -133,6 +151,7 @@ export const RemoteHostState = Schema.Struct({
   pairing: Schema.NullOr(Schema.Struct({ closesAt: Schema.Number, pending: Schema.NullOr(PairingRequest) })),
   connected: Schema.Array(RemoteConnected),
   problem: Schema.NullOr(RemoteProblem),
+  notice: Schema.NullOr(RemoteNotice),
 });
 export type RemoteHostState = typeof RemoteHostState.Type;
 
@@ -157,4 +176,6 @@ export const RemoteRpcs = RpcGroup.make(
   }),
   /** Emits at once, then on every change. */
   Rpc.make("WatchRemoteHost", { payload: {}, success: RemoteHostState, error: DbError, stream: true }),
+  /** The owner saw the notice: it goes. */
+  Rpc.make("DismissRemoteNotice", { payload: {}, error: DbError }),
 );

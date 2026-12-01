@@ -278,6 +278,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   // remote access management
   SetRemoteAccess: HOST_ONLY,
   WatchRemoteHost: HOST_ONLY,
+  DismissRemoteNotice: HOST_ONLY,
   SetGrants: HOST_ONLY,
   // the caller's own account, the host directory picker
   WatchRemoteSelf: OPEN,
