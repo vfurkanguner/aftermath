@@ -27,6 +27,7 @@
     "@grpc/proto-loader": "0.8.1",
     "@simplewebauthn/browser": "14.0.0",
     "better-auth": "1.7.29",
+    "bonjour-service": "1.4.4",
     "effect": "4.1.6",
     "fractional-indexing": "^4.0.0",
     "kysely": "0.29.9",
