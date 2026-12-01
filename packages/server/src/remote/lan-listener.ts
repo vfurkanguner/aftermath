@@ -18,6 +18,8 @@ import {
   REFUSAL_UNPAIRED,
   RPC_PATH,
   TEST_REPORT_PATH,
+  REMOTE_CLOSE,
+  UNPAIR_PATH,
 } from "@aftermath/contracts";
 import { NodeHttpServer, NodeHttpServerRequest } from "@effect/platform-node";
 import { Context, Duration, Effect, Layer, type Scope, Stream } from "effect";
@@ -75,8 +77,36 @@ const rawPathname = (url: string): string => {
 
 const unauthorized = () => HttpServerResponse.empty({ status: HTTP_UNAUTHORIZED, headers: CLOSE });
 
+/**
+ * Presence (Task 10): a device's first authenticated socket opening (`up`, with its address) and its
+ * last one closing (`down`). The caller debounces.
+ */
+export interface LanPresence {
+  readonly up: (deviceId: string, address: string) => void;
+  readonly down: (deviceId: string) => void;
+}
+
+/**
+ * The listener's live sockets, by device (Task 10): a revoke, a sign-out or an identity reset ends
+ * them at once. An upgraded socket (a WebSocket) gets a close frame with `code` first, so the client
+ * can tell why (`REMOTE_CLOSE`); a plain HTTP socket is destroyed.
+ */
+export interface LanControl {
+  readonly closeDevice: (deviceId: string, code: number, except?: Duplex) => void;
+  readonly closeAll: (code: number) => void;
+}
+
+/** A closed WebSocket gets this long to flush its close frame before the socket is destroyed. */
+const CLOSE_FLUSH_MS = 250;
+/** A server-sent WebSocket close frame: FIN + opcode 8, unmasked, a 2-byte payload (the code). */
+const WS_CLOSE_OPCODE = 0x88;
+const WS_CLOSE_PAYLOAD_BYTES = 2;
+const IPV4_MAPPED = /^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/;
+
 /** Which connections and requests are authenticated, and the caps on the ones that are not. */
-interface ConnectionTracker {
+interface ConnectionTracker extends LanControl {
+  /** The caller an authenticated request was verified as (`/unpair` reads it). */
+  readonly callerOf: WeakMap<IncomingMessage, RemoteCaller>;
   readonly onConnection: (socket: Duplex) => void;
   readonly onRequest: (req: IncomingMessage, res: ServerResponse) => void;
   /** The request arrived with 16 unauthenticated requests already in flight. */
@@ -107,7 +137,7 @@ const victimOf = (idle: ReadonlyArray<Duplex>, addressOf: (s: Duplex) => string)
   return worst?.[0];
 };
 
-const makeTracker = (): ConnectionTracker => {
+const makeTracker = (presence: LanPresence | undefined): ConnectionTracker => {
   /** Connections with no authenticated request yet, oldest first. */
   const preAuth = new Set<Duplex>();
   /** Unauthenticated requests in flight on each connection. */
@@ -116,10 +146,17 @@ const makeTracker = (): ConnectionTracker => {
   const perDevice = new Map<string, number>();
   const all = new Set<Duplex>();
   const authed = new WeakSet<IncomingMessage>();
+  /** Each device's authenticated sockets. */
+  const socketsOf = new Map<string, Set<Duplex>>();
+  /** Sockets that carried an authenticated WebSocket upgrade (they get a close frame). */
+  const upgraded = new WeakSet<Duplex>();
+  /** Sockets being closed with a code: left to flush, never destroyed early by `destroyAll`. */
+  const closing = new Set<Duplex>();
   const refused = new WeakSet<IncomingMessage>();
   let inFlight = 0;
   const addressOf = (socket: Duplex): string => (socket as Socket).remoteAddress ?? "";
   return {
+    callerOf: new WeakMap<IncomingMessage, RemoteCaller>(),
     onConnection: (socket) => {
       const idle = [...preAuth].filter((s) => (busy.get(s) ?? 0) === 0);
       if (idle.length >= LAN_PREAUTH_CONNECTIONS_MAX) {
@@ -135,9 +172,20 @@ const makeTracker = (): ConnectionTracker => {
         all.delete(socket);
         preAuth.delete(socket);
         busy.delete(socket);
+        closing.delete(socket);
         const device = deviceOf.get(socket);
         deviceOf.delete(socket);
-        if (device !== undefined) perDevice.set(device, (perDevice.get(device) ?? 1) - 1);
+        if (device !== undefined) {
+          const left = (perDevice.get(device) ?? 1) - 1;
+          perDevice.set(device, left);
+          const set = socketsOf.get(device);
+          set?.delete(socket);
+          if (left <= 0) {
+            perDevice.delete(device);
+            socketsOf.delete(device);
+            presence?.down(device);
+          }
+        }
       });
     },
     onRequest: (req, res) => {
@@ -176,16 +224,41 @@ const makeTracker = (): ConnectionTracker => {
         perDevice.set(deviceId, held + 1);
         deviceOf.set(socket, deviceId);
         preAuth.delete(socket);
+        const set = socketsOf.get(deviceId) ?? new Set<Duplex>();
+        set.add(socket);
+        socketsOf.set(deviceId, set);
+        if (held === 0) presence?.up(deviceId, ((socket as Socket).remoteAddress ?? "").replace(IPV4_MAPPED, ""));
         // A socket is one device's for its life: another device's request on it is refused.
       } else if (current !== deviceId) return false;
       authed.add(req);
+      if (String(req.headers.upgrade ?? "").toLowerCase() === "websocket") upgraded.add(socket);
       req.emit("aftermath-authenticated");
       return true;
     },
     destroyAll: () => {
-      for (const socket of all) socket.destroy();
+      for (const socket of all) if (!closing.has(socket)) socket.destroy();
+    },
+    closeDevice: (deviceId, code, except) => {
+      for (const socket of [...(socketsOf.get(deviceId) ?? [])]) if (socket !== except) closeWith(socket, code);
+    },
+    closeAll: (code) => {
+      for (const socket of [...deviceOf.keys()]) closeWith(socket, code);
     },
   };
+
+  /** A WebSocket gets a close frame with `code`, then its FIN; a plain socket goes at once. */
+  function closeWith(socket: Duplex, code: number): void {
+    if (closing.has(socket) || socket.destroyed) return;
+    if (!upgraded.has(socket)) {
+      socket.destroy();
+      return;
+    }
+    closing.add(socket);
+    // A close frame written behind whatever frame the server is sending (one write each).
+    socket.write(Buffer.from([WS_CLOSE_OPCODE, WS_CLOSE_PAYLOAD_BYTES, (code >> 8) & 0xff, code & 0xff]));
+    socket.end();
+    setTimeout(() => socket.destroy(), CLOSE_FLUSH_MS).unref();
+  }
 };
 
 /** A token bucket: `/hello` answers at most `HELLO_RATE_PER_SECOND`, across all peers. */
@@ -272,6 +345,7 @@ const lanGuard = (verifier: Verifier, tracker: ConnectionTracker, pairingOpen: (
         if (caller === "unpaired") return HttpServerResponse.empty({ status: HTTP_UNAUTHORIZED, headers: { ...CLOSE, [HEADER_REFUSAL.toLowerCase()]: REFUSAL_UNPAIRED } });
         if (caller === null) return unauthorized();
         if (!tracker.authenticate(incoming, caller.deviceId)) return unauthorized();
+        tracker.callerOf.set(incoming, caller);
         if (CAP_PATHS.has(path) && !caller.isOwner) return HttpServerResponse.empty({ status: HTTP_NOT_FOUND });
         // `Caller` is what the RPC access guard reads (Task 9): this device's account, never `Local`.
         return yield* effect.pipe(Effect.provideService(CurrentRemoteCaller, caller), Effect.provideService(Caller, remoteCallerOf(caller)));
@@ -293,6 +367,13 @@ export interface LanListenerConfig {
   readonly capRoutes?: LanCapRoutes | undefined;
   /** The pairing WebSocket (Task 5), served at `/pair`; the guard lets it through only while `pairingOpen()`. */
   readonly pair?: LanRpcRoute | undefined;
+  /** A device's first socket opened, its last one closed (Task 10). */
+  readonly presence?: LanPresence | undefined;
+  /**
+   * A signed `POST /unpair` (the client signed out, Task 10): ends that device. The listener answers
+   * `204`, then closes the device's other sockets with `REMOTE_CLOSE.unpaired`.
+   */
+  readonly unpair?: ((caller: RemoteCaller) => Effect.Effect<void>) | undefined;
 }
 
 /** The RPC server's WebSocket upgrade, as `RpcServer.makeProtocolWithHttpEffectWebsocket` makes it. */
@@ -301,10 +382,34 @@ export type LanCapRoutes = Layer.Layer<never, never, HttpRouter.HttpRouter>;
 
 export type LanRpcRoute = Effect.Effect<HttpServerResponse.HttpServerResponse, never, Scope.Scope | HttpServerRequest.HttpServerRequest>;
 
-/** Serves the LAN app on the acceptor's connections until the scope closes; then every connection ends. */
-export const serveLan = (config: LanListenerConfig): Effect.Effect<void, never, Scope.Scope> =>
+const HTTP_NO_CONTENT = 204;
+
+/** `POST /unpair`: the device ends (`config.unpair`), its other sockets close after the answer. */
+const unpairRoute = (unpair: (caller: RemoteCaller) => Effect.Effect<void>, tracker: ConnectionTracker, code: number) =>
+  HttpRouter.use((router) =>
+    router.add(
+      "POST",
+      UNPAIR_PATH,
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const incoming = NodeHttpServerRequest.toIncomingMessage(request) as IncomingMessage;
+        const caller = tracker.callerOf.get(incoming);
+        if (caller === undefined) return unauthorized();
+        yield* unpair(caller);
+        // Every other socket of the device ends now; this one ends with its answer (`connection: close`).
+        tracker.closeDevice(caller.deviceId, code, incoming.socket);
+        return HttpServerResponse.empty({ status: HTTP_NO_CONTENT, headers: CLOSE });
+      }),
+    ),
+  );
+
+/**
+ * Serves the LAN app on the acceptor's connections until the scope closes; then every connection
+ * ends. Returns the live sockets' control (revoke, sign-out, reset).
+ */
+export const serveLan = (config: LanListenerConfig): Effect.Effect<LanControl, never, Scope.Scope> =>
   Effect.gen(function* () {
-    const tracker = makeTracker();
+    const tracker = makeTracker(config.presence);
     const server = acceptorServer({ host: config.host, port: config.acceptor.port });
     server.on("connection", (socket: Socket) => tracker.onConnection(socket));
     // Before the Effect adapter's own listener: every request is counted from its first moment.
@@ -318,7 +423,9 @@ export const serveLan = (config: LanListenerConfig): Effect.Effect<void, never, 
         ? helloRoute(config.identity)
         : Layer.merge(helloRoute(config.identity), HttpRouter.use((router) => router.add("GET", RPC_PATH, rpc)));
     const withPair = pair === undefined ? withRpc : Layer.merge(withRpc, HttpRouter.use((router) => router.add("GET", PAIR_PATH, pair)));
-    const routes = config.capRoutes === undefined ? withPair : Layer.merge(withPair, config.capRoutes);
+    const withCaps = config.capRoutes === undefined ? withPair : Layer.merge(withPair, config.capRoutes);
+    const unpair = config.unpair;
+    const routes = unpair === undefined ? withCaps : Layer.merge(withCaps, unpairRoute(unpair, tracker, REMOTE_CLOSE.unpaired));
     const app = routes.pipe(Layer.provide(lanGuard(config.verifier, tracker, config.pairingOpen, helloAllowed)));
     const serverLayer = HttpRouter.serve(app, { disableListenLog: true, disableLogger: true }).pipe(
       Layer.provideMerge(
@@ -334,4 +441,5 @@ export const serveLan = (config: LanListenerConfig): Effect.Effect<void, never, 
     yield* Layer.buildWithMemoMap(serverLayer, Layer.makeMemoMapUnsafe(), yield* Effect.scope).pipe(Effect.orDie);
     // Each accepted connection goes to the HTTP server, as a listening server's would.
     yield* Stream.runForEach(config.acceptor.accept, (socket) => Effect.sync(() => server.emit("connection", socket))).pipe(Effect.forkScoped);
+    return { closeDevice: tracker.closeDevice, closeAll: tracker.closeAll } satisfies LanControl;
   });

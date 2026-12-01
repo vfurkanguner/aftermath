@@ -1,4 +1,4 @@
-import { NOTIFY_BODY_MAX, NOTIFY_TITLE_MAX } from "@aftermath/contracts";
+import { ACCOUNTS_COPY, NOTIFY_BODY_MAX, NOTIFY_TITLE_MAX } from "@aftermath/contracts";
 
 /*
  * The only place notification text is built (spec §10.6 ruling 5). Titles are fixed phrases;
@@ -125,3 +125,12 @@ export const summaryText = (updates: number, approvals: number): NotificationTex
 
 /** `SendTestNotification`'s fixed text. */
 export const testText = (): NotificationText => ({ title: APP_TITLE, body: TEST_BODY });
+
+/**
+ * Remote access (Task 10): the host tells its owner a paired device connected. The title is the
+ * spec's `{deviceName} connected`; the body is the account the host stored for it.
+ */
+export const remoteConnectedText = (deviceName: string, accountName: string): NotificationText => ({
+  title: cut(ACCOUNTS_COPY.connected.replace("{deviceName}", cleanName(deviceName)), NOTIFY_TITLE_MAX),
+  body: cut(cleanName(accountName, UNKNOWN_ACCOUNT), NOTIFY_BODY_MAX),
+});

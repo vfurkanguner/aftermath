@@ -3,30 +3,46 @@ import { hostname } from "node:os";
 import {
   ADVERT_RETRY_DELAYS_MS,
   BONJOUR_TXT_VERSION,
-  type NotFound,
+  NotFound,
   type PairingNotConfirmed,
   NotSignedIn,
   PAIRING_WINDOW_MS,
+  REMOTE_CLOSE,
+  REMOTE_PRESENCE_GRACE_MS,
   RemoteOff,
   RemoteUnavailable,
+  type RemoteAccountView,
+  type RemoteAuditEntry,
   type RemoteHostState,
   type RemoteNotice,
   type RemoteProblem,
 } from "@aftermath/contracts";
-import { Cause, Context, Effect, Exit, Fiber, Layer, Option, Scope, Semaphore, Stream, SubscriptionRef } from "effect";
+import { Cause, Context, Effect, Exit, Fiber, Layer, Option, PubSub, Scope, Semaphore, Stream, SubscriptionRef } from "effect";
 import { SqlClient } from "effect/sql";
 import { AuthService } from "../auth/auth-service.js";
 import type { Sealer } from "../auth/sealed.js";
-import { findEndedDevice, findLiveDevice, readHost, setHostEnabled, setHostPort } from "../db/remote.js";
+import { endAllPairings, findEndedDevice, findLiveDevice, readHost, setHostEnabled, setHostPort } from "../db/remote.js";
+import {
+  deviceInfo,
+  ENDED_HOST_SIGNED_OUT,
+  ENDED_REVOKED,
+  ENDED_SIGNED_OUT,
+  readAccounts,
+  revokeAccountRow,
+  revokeDeviceRow,
+  touchLastSeen,
+} from "../db/remote-accounts.js";
+import { appendAudit, listAudit, pruneAll } from "./audit.js";
+import type { RemoteAccessRegistryShape } from "./registry.js";
 import * as settingsDb from "../db/settings.js";
 import { ADDRESS_IN_USE, LanTcpAcceptor, type ListenFailed } from "./acceptor.js";
 import { type Advert, advertise } from "./bonjour.js";
 import { openRemotePids, setDnsSdBinary } from "./dns-sd.js";
 import { ensureIdentity, type HostIdentity, loadIdentity, resetIdentity } from "./identity.js";
-import { type LanCapRoutes, type LanRpcRoute, serveLan } from "./lan-listener.js";
+import { type LanCapRoutes, type LanControl, type LanPresence, type LanRpcRoute, serveLan } from "./lan-listener.js";
 import { makeNonceCache } from "./nonce-cache.js";
 import { makePairingHost, type PairingHost } from "./pairing-host.js";
-import { makeVerifier } from "./signing.js";
+import { makeVerifier, type RemoteCaller } from "./signing.js";
 
 /*
  * Remote access on the host (remote-access spec, "Host identity and the LAN listener"). Off by
@@ -70,6 +86,10 @@ export interface RemoteServiceConfig {
    * person account announces them, so its live streams hear of them. Absent: nobody to tell.
    */
   readonly announceGranted?: ((accountId: string, projectIds: readonly string[]) => Effect.Effect<void>) | undefined;
+  /** The access registry (Task 10): a revoke ends the device's or account's registered streams too. */
+  readonly registry?: Pick<RemoteAccessRegistryShape, "revokeDevice" | "revokeAccount" | "allChanges"> | undefined;
+  /** Task 10: the host tells its present owner `{deviceName} connected`. */
+  readonly notifyConnected?: ((deviceName: string, accountName: string) => Effect.Effect<void>) | undefined;
 }
 
 export interface RemoteServiceShape {
@@ -88,6 +108,15 @@ export interface RemoteServiceShape {
     grants: readonly string[],
     sameAs: string | undefined,
   ) => Effect.Effect<void, NotFound | PairingNotConfirmed>;
+  /** Task 10: the live accounts, their grants and devices (online, address), at once and on every change. */
+  readonly watchAccounts: Stream.Stream<readonly RemoteAccountView[]>;
+  /** Ends one device; its sockets close with `REMOTE_CLOSE.revoked`. */
+  readonly revokeDevice: (deviceId: string) => Effect.Effect<void, NotFound>;
+  /** Ends an account and all its devices; their sockets close with `REMOTE_CLOSE.revoked`. */
+  readonly revokeAccount: (accountId: string) => Effect.Effect<void, NotFound>;
+  /** Keeps the host id, replaces the key, ends every pairing (`REMOTE_CLOSE.identityReset`); stays on if it was. */
+  readonly resetIdentity: Effect.Effect<void, RemoteUnavailable>;
+  readonly listAudit: (limit: number) => Effect.Effect<readonly RemoteAuditEntry[]>;
 }
 
 export class RemoteService extends Context.Service<RemoteService, RemoteServiceShape>()("aftermath/RemoteService") {}
@@ -133,6 +162,22 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
       let notice: RemoteNotice | null = Option.getOrUndefined(storedNotice) === "identity-reset" ? "identity-reset" : null;
       /** The On in progress, so a sign-out can cancel it instead of waiting behind it. */
       let starting: Fiber.Fiber<void, NotSignedIn | RemoteUnavailable> | null = null;
+      /** The running listener's live sockets (Task 10): a revoke, a sign-out or a reset closes them with a code. */
+      let control: LanControl | null = null;
+      /**
+       * Presence (Task 10): devices with a socket open (or closed less than `REMOTE_PRESENCE_GRACE_MS`
+       * ago). `info` is filled once the device's names are read; until then it is not shown.
+       */
+      interface Present {
+        address: string;
+        info: { readonly accountId: string; readonly accountName: string; readonly owner: boolean; readonly deviceName: string } | undefined;
+        gone: ReturnType<typeof setTimeout> | undefined;
+      }
+      const present = new Map<string, Present>();
+      /** Anything the accounts view shows changed (a revoke, a sign-out, presence). */
+      const ticks = yield* PubSub.unbounded<void>();
+      const tick = PubSub.publish(ticks, undefined).pipe(Effect.asVoid);
+      yield* withSql(pruneAll);
 
       const stored = yield* withSql(readHost);
       if (stored !== undefined) port = stored.port;
@@ -157,12 +202,69 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         port: identity === undefined ? null : port,
         hostName,
         pairing: pairingHost?.state() ?? null,
-        connected: [],
+        connected: [...present.values()].flatMap((p) =>
+          p.info === undefined ? [] : [{ accountId: p.info.accountId, name: p.info.accountName, deviceName: p.info.deviceName, owner: p.info.owner }],
+        ),
         problem,
         notice,
       });
       const stateRef = yield* SubscriptionRef.make<RemoteHostState>(snapshot());
       const publish = Effect.suspend(() => SubscriptionRef.set(stateRef, snapshot()));
+
+      /** A device is no longer present: the access log, its last seen, the views. */
+      const presenceEnded = (deviceId: string, entry: Present) =>
+        Effect.gen(function* () {
+          if (present.get(deviceId) !== entry) return;
+          present.delete(deviceId);
+          if (entry.gone !== undefined) clearTimeout(entry.gone);
+          if (entry.info === undefined) return;
+          yield* withSql(appendAudit("disconnect", entry.info.accountId, deviceId, { address: entry.address }));
+          yield* withSql(touchLastSeen(deviceId)).pipe(Effect.ignore);
+          yield* publish;
+          yield* tick;
+        });
+      /** Ended devices leave presence at once (no grace): their sockets were closed on purpose. */
+      const dropPresence = (deviceIds: Iterable<string>) =>
+        Effect.forEach([...deviceIds], (id) => {
+          const entry = present.get(id);
+          return entry === undefined ? Effect.void : presenceEnded(id, entry);
+        }, { discard: true });
+      const presenceStarted = (deviceId: string, entry: Present) =>
+        Effect.gen(function* () {
+          const info = yield* withSql(deviceInfo(deviceId)).pipe(Effect.orElseSucceed(() => undefined));
+          if (present.get(deviceId) !== entry) return;
+          if (info === undefined) {
+            present.delete(deviceId);
+            return;
+          }
+          entry.info = info;
+          yield* withSql(appendAudit("connect", info.accountId, deviceId, { address: entry.address }));
+          yield* withSql(touchLastSeen(deviceId)).pipe(Effect.ignore);
+          yield* publish;
+          yield* tick;
+          if (config.notifyConnected !== undefined) yield* config.notifyConnected(info.deviceName, info.accountName).pipe(Effect.ignore);
+        });
+      const presence: LanPresence = {
+        up: (deviceId, address) => {
+          const entry = present.get(deviceId);
+          if (entry !== undefined) {
+            // Back within the grace: the same connection, as far as anyone is told.
+            if (entry.gone !== undefined) clearTimeout(entry.gone);
+            entry.gone = undefined;
+            entry.address = address;
+            return;
+          }
+          const fresh: Present = { address, info: undefined, gone: undefined };
+          present.set(deviceId, fresh);
+          Effect.runFork(presenceStarted(deviceId, fresh));
+        },
+        down: (deviceId) => {
+          const entry = present.get(deviceId);
+          if (entry === undefined) return;
+          if (entry.gone !== undefined) clearTimeout(entry.gone);
+          entry.gone = setTimeout(() => Effect.runFork(presenceEnded(deviceId, entry)), REMOTE_PRESENCE_GRACE_MS);
+        },
+      };
       // Pairing (Task 5): the window lives only while remote access is on.
       const pairing = makePairingHost({
         identity: () => (running === null ? undefined : identity),
@@ -262,6 +364,17 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
           yield* publish;
         });
 
+      /** A client signed out (its signed `/unpair`): that device ends (`signed-out`). */
+      const unpairDevice = (caller: RemoteCaller) =>
+        Effect.gen(function* () {
+          const accountId = yield* withSql(revokeDeviceRow(caller.deviceId, ENDED_SIGNED_OUT));
+          if (accountId === undefined) return;
+          yield* withSql(appendAudit("signed-out", accountId, caller.deviceId, { side: "client" }));
+          if (config.registry !== undefined) yield* config.registry.revokeDevice(caller.deviceId);
+          yield* dropPresence([caller.deviceId]);
+          yield* tick;
+        }).pipe(Effect.catchDefect(() => Effect.sync(() => log("an unpair could not be recorded"))));
+
       const start = Effect.gen(function* () {
         const sealer = config.sealer;
         if (sealer === undefined) return yield* unavailable("no-keychain");
@@ -286,9 +399,19 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
             now: config.now ?? Date.now,
             notBefore: bootedAt,
           });
-          yield* serveLan({ rpc: config.rpc, capRoutes: config.capRoutes, pair: pairing.route, acceptor, host: config.bindHost, identity: id, verifier, pairingOpen: pairing.isOpen }).pipe(
-            Scope.provide(scope),
-          );
+          const lan = yield* serveLan({
+            rpc: config.rpc,
+            capRoutes: config.capRoutes,
+            pair: pairing.route,
+            acceptor,
+            host: config.bindHost,
+            identity: id,
+            verifier,
+            pairingOpen: pairing.isOpen,
+            presence,
+            unpair: unpairDevice,
+          }).pipe(Scope.provide(scope));
+          control = lan;
           const advert = yield* advertOf(id, acceptor.port).pipe(Scope.provide(scope));
           return { advert, listenPort: acceptor.port };
         }).pipe(
@@ -314,6 +437,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         const scope = running;
         if (scope === null) return Effect.void;
         running = null;
+        control = null;
         if (problem !== null) problem = null;
         // Off (or a sign-out) closes the pairing window: `/pair` is gone with the listener.
         return pairing.close.pipe(
@@ -348,10 +472,21 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
               }),
         ).pipe(Effect.ensuring(publish));
 
+      const endPairingsOnSignOut = Effect.gen(function* () {
+        yield* withSql(endAllPairings(ENDED_HOST_SIGNED_OUT));
+        control?.closeAll(REMOTE_CLOSE.hostSignedOut);
+        yield* dropPresence(present.keys());
+        yield* withSql(appendAudit("signed-out", null, null, { side: "host" }));
+        yield* tick;
+      });
+
       // Sign-out ends remote access (spec): an On in progress is cancelled (never waited for), then
       // off, and it stays off until the owner turns it on again.
+      // Task 10: the owner's sign-out also ends every pairing (database first), and every remote
+      // socket hears why (`REMOTE_CLOSE.hostSignedOut`) before the listener goes.
       yield* Stream.runForEach(auth.onSignOut, () =>
         Effect.suspend(() => (starting === null ? Effect.void : Fiber.interrupt(starting))).pipe(
+          Effect.andThen(endPairingsOnSignOut),
           Effect.andThen(setOn(false)),
           Effect.ignore,
         ),
@@ -375,7 +510,82 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         yield* pairing.open;
       });
 
+      const revokeDevice: RemoteServiceShape["revokeDevice"] = (deviceId) =>
+        Effect.gen(function* () {
+          // The database first: from here on every new request with the key is refused.
+          const accountId = yield* withSql(revokeDeviceRow(deviceId, ENDED_REVOKED));
+          if (accountId === undefined) return yield* new NotFound({ what: "device", id: deviceId });
+          if (config.registry !== undefined) yield* config.registry.revokeDevice(deviceId);
+          control?.closeDevice(deviceId, REMOTE_CLOSE.revoked);
+          yield* withSql(appendAudit("revoke", accountId, deviceId));
+          yield* dropPresence([deviceId]);
+          yield* tick;
+        });
+
+      const revokeAccount: RemoteServiceShape["revokeAccount"] = (accountId) =>
+        Effect.gen(function* () {
+          const devices = yield* withSql(revokeAccountRow(accountId));
+          if (devices === undefined) return yield* new NotFound({ what: "account", id: accountId });
+          if (config.registry !== undefined) yield* config.registry.revokeAccount(accountId);
+          for (const deviceId of devices) control?.closeDevice(deviceId, REMOTE_CLOSE.revoked);
+          yield* withSql(appendAudit("revoke", accountId, null, { devices: devices.length }));
+          yield* dropPresence(devices);
+          yield* tick;
+        });
+
+      /**
+       * The owner's "Reset identity" (Task 10, through Task 4/8's reset path): the host id stays, the
+       * key is replaced and every pairing ends. Every remote socket hears `identityReset` first; a host
+       * that was on comes back on, on the same port, with the new key.
+       */
+      const resetIdentityNow: RemoteServiceShape["resetIdentity"] = Semaphore.withPermit(
+        lock,
+        Effect.gen(function* () {
+          const sealer = config.sealer;
+          if (sealer === undefined) return yield* unavailable("no-keychain");
+          const wasOn = running !== null;
+          control?.closeAll(REMOTE_CLOSE.identityReset);
+          yield* dropPresence(present.keys());
+          if (wasOn) yield* stop;
+          identity = yield* resetNow(sealer).pipe(Effect.catchDefect(() => unavailable("no-keychain")));
+          yield* withSql(appendAudit("reset", null, null));
+          yield* tick;
+          if (wasOn) yield* start;
+        }),
+      ).pipe(Effect.ensuring(publish));
+
+      const watchAccounts: RemoteServiceShape["watchAccounts"] = Stream.merge(
+        Stream.merge(SubscriptionRef.changes(stateRef).pipe(Stream.map(() => undefined)), Stream.fromPubSub(ticks)),
+        (config.registry?.allChanges ?? Stream.empty).pipe(Stream.map(() => undefined)),
+      ).pipe(
+        Stream.mapEffect(() =>
+          withSql(readAccounts).pipe(
+            Effect.map(({ accounts, devices, grants }) =>
+              accounts.map(
+                (a): RemoteAccountView => ({
+                  ...a,
+                  grants: a.kind === "owner" ? [] : grants.filter((g) => g.accountId === a.accountId).map((g) => g.projectId),
+                  devices: devices
+                    .filter((d) => d.accountId === a.accountId)
+                    .map((d) => {
+                      const p = present.get(d.deviceId);
+                      const online = p?.info !== undefined;
+                      return { deviceId: d.deviceId, name: d.name, pairedAt: d.pairedAt, lastSeenAt: d.lastSeenAt, address: online ? p!.address : null, online };
+                    }),
+                }),
+              ),
+            ),
+          ),
+        ),
+        Stream.changesWith((a, b) => JSON.stringify(a) === JSON.stringify(b)),
+      );
+
       return {
+        revokeDevice,
+        revokeAccount,
+        resetIdentity: resetIdentityNow,
+        watchAccounts,
+        listAudit: (limit) => withSql(listAudit(limit)),
         setOn,
         dismissNotice,
         watch: SubscriptionRef.changes(stateRef),

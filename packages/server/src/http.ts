@@ -56,7 +56,7 @@ import { AttachmentStore, attachmentStoreLayer } from "./media/attachment-store.
 import { filesRoute } from "./media/files-route.js";
 import { mediaGrantsLayer } from "./media/grants.js";
 import { notifyHandlersLayer } from "./notify/handlers.js";
-import { type NotifyInput, notifierLayer } from "./notify/notifier.js";
+import { Notifier, type NotifyInput, notifierLayer } from "./notify/notifier.js";
 import { Presence, presenceLayer } from "./notify/presence.js";
 import { type ShellPortShape, shellPortLayer } from "./notify/shell-port.js";
 import { perfMonitorLayer } from "./perf.js";
@@ -511,6 +511,9 @@ export const startServer = (
         testVerifyDelayMs: opts.testRemoteVerifyDelayMs,
         testPairingWindowMs: opts.testPairingWindowMs,
         announceGranted: (accountId, projectIds) => Context.get(access, RemoteAccessRegistry).announceGranted(accountId, projectIds),
+        // Task 10: a revoke ends registered streams too; the owner hears of each new connection.
+        registry: Context.get(access, RemoteAccessRegistry),
+        notifyConnected: (deviceName, accountName) => Context.get(notify, Notifier).remoteConnected(deviceName, accountName),
       }).pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(db))),
       scope,
     ).pipe(Effect.onError(() => close));
@@ -533,6 +536,8 @@ export const startServer = (
         appVersion: opts.version,
         discover: discoverRoutes(Context.get(pairingClient, PairingClient).discovered),
         now: remoteWallClock(opts.testClockOffsetFile),
+        // Task 10: this Mac's sign-out ends its pairings (a signed `/unpair` to each host, then its pins go).
+        signOuts: Context.get(auth, AuthService).onSignOut,
       }).pipe(Layer.provide(Layer.succeedContext(db))),
       scope,
     ).pipe(Effect.onError(() => close));

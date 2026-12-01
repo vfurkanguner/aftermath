@@ -30,6 +30,12 @@ export const remoteHandlersLayer = RemoteRpcs.toLayer(
       ListPairedHosts: () => client.list.pipe(dbBoundary("ListPairedHosts")),
       ForgetHost: ({ hostId }) => links.forget(hostId).pipe(Effect.andThen(client.forget(hostId)), dbBoundary("ForgetHost")),
       WatchRemoteLink: ({ hostId }) => links.watch(hostId).pipe(dbBoundaryStream("WatchRemoteLink")),
+      // Task 10: the owner's accounts view, revocation, identity reset, the access log.
+      WatchRemoteAccounts: () => remote.watchAccounts.pipe(dbBoundaryStream("WatchRemoteAccounts")),
+      RevokeDevice: ({ deviceId }) => remote.revokeDevice(deviceId).pipe(dbBoundary("RevokeDevice")),
+      RevokeAccount: ({ accountId }) => remote.revokeAccount(accountId).pipe(dbBoundary("RevokeAccount")),
+      ResetIdentity: () => remote.resetIdentity.pipe(dbBoundary("ResetIdentity")),
+      ListRemoteAudit: ({ limit }) => remote.listAudit(limit).pipe(dbBoundary("ListRemoteAudit")),
     };
   }),
 );
