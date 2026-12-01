@@ -230,13 +230,13 @@ const makeLink = (row: PairingRow, config: LinkManagerConfig, persistRoute: (hos
     }
     return control ? mergeRoutes(discovered, routes) : mergeRoutes(routes, discovered);
   };
-  /** An address that now answers for another host was reassigned: no longer trusted, no longer dialed first. */
+  /**
+   * An address that now answers for another host was reassigned: no longer trusted (a failing proof
+   * there is never final again until this host proves itself there). It is still dialed: the host may
+   * come back to it (a transient foreign answer must not strand a link with one address).
+   */
   const forgetRoute = (route: LanRoute) => {
     trusted.delete(routeKey(route));
-    const kept = routes.filter((r) => !sameRoute(r, route));
-    if (kept.length === routes.length) return;
-    routes = kept;
-    persistRoute(row.hostId, routes);
   };
 
   const dial = async (control: boolean) => {
