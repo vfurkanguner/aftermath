@@ -29,13 +29,14 @@
 //
 // Evidence holds counts, states, timings and canvas PNGs only (never a token, never a key).
 import { execFileSync, spawnSync } from "node:child_process";
+import { createServer as createNetServer } from "node:net";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { BUNDLE_ID as FLIP_BUNDLE, buildFlipApp } from "./fixtures/phase-12/flip-app-ios/build.mjs";
 import { buildTypingApk, FLIP_ACTIVITY } from "./fixtures/phase-12/typing-app/build.mjs";
 import { startFakeAnthropic, type FakeAnthropic, type RequestFacts } from "./helpers/fake-anthropic";
-import { ANDROID_SDK } from "./helpers/avd-fixtures.mjs";
+import { ANDROID_SDK, createAvd, secureImage } from "./helpers/avd-fixtures.mjs";
 import { appKeyHome, FixtureAdb } from "./helpers/fixture-adb";
 import { type Launched } from "./helpers/launch";
 import { descendantsOf, envKeysOf, expectProbeHidden, psAll } from "./helpers/packaged";
@@ -44,6 +45,7 @@ import { openSettings, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import { openColumn } from "./helpers/phase11";
 import { p12, scratchDir, removeScratch, simulatorOnscreen, sleep, windowCensus } from "./helpers/phase12";
 import {
+  auditFileOf,
   avdName,
   type AvdHome,
   createAvdFixtures,
@@ -74,7 +76,7 @@ import {
 } from "./helpers/phase12-packaged";
 import { makeGitRepo } from "./helpers/project";
 import { PERF_TAG } from "./helpers/report";
-import { PROBE_APP } from "./helpers/target";
+import { PROBE_APP, repoRoot } from "./helpers/target";
 
 const { evidence, record, writeReport, artifactDir } = p12;
 
@@ -480,6 +482,148 @@ test.describe.serial("device packaged", () => {
     app = null;
     await killed.cleanup().catch(() => undefined);
     evidence("device-packaged-adb-ends-with-app", { adbPort: port, buttons: n.buttons, sigkill: { adbServer: "gone", guard: "gone", emulator: "gone", helper: "gone", simulator: "shutdown" } });
+  });
+});
+
+// ================================================================ 1b. a secure (Google Play) image
+
+/** The tool and tab copy while Android asks about another adb (server `ADB_COPY.otherPrompt`). */
+const COPY_OTHER_PROMPT =
+  "Android is asking whether to allow USB debugging from another adb (probably Android Studio's). Answer it on the device's screen first; Aftermath does not tap it.";
+const TOOLS_FIXTURES_DIR = join(repoRoot, "e2e/fixtures/agent/phase-12-tools");
+/** A free loopback port nothing listens on (bound, then closed). */
+const freePort = (): Promise<number> =>
+  new Promise((r) => {
+    const srv = createNetServer();
+    srv.listen(0, "127.0.0.1", () => {
+      const port = (srv.address() as { port: number }).port;
+      srv.close(() => r(port));
+    });
+  });
+
+test.describe.serial("device secure image", () => {
+  let avds: AvdHome | null = null;
+  let sims: SimSet | null = null;
+  let app: Launched | null = null;
+  let rpc: DeviceRpc | null = null;
+  let scratch = "";
+  const AVD_S = avdName();
+  const TITLE = "Secure image";
+
+  test.afterAll(async () => {
+    rpc?.close();
+    await app?.cleanup();
+    if (avds !== null) {
+      await until(() => procsWith(`-avd ${AVD_S}`).filter((p) => /qemu-system/.test(p.command)).length === 0, REAP_MS * 2, "the fixture emulator to end").catch(() => undefined);
+      destroyAvdFixtures(avds);
+    }
+    if (sims !== null) destroySimSet(sims);
+    if (scratch !== "") removeScratch(scratch);
+    writeReport();
+  });
+
+  test.afterEach(async ({}, info) => {
+    record(info.title, info.status ?? "unknown", info.duration);
+  });
+
+  test("device-android-secure-image", async () => {
+    test.setTimeout(TEST_MS * 2);
+    // Task 4's carried Important: real AVDs use Google Play images (ro.adb.secure=1), and Android
+    // writes an AVD's trusted adb keys ONCE, on its first boot, from the key the emulator is given.
+    // An AVD Aftermath boots first must trust the owner's own adb (Android Studio's) too, or Studio
+    // sees it unauthorized and the guest asks "Allow USB debugging?" over the app. Measured on the
+    // installed Play image only (nothing is ever downloaded); the owner's key here is a fixture's.
+    const image = secureImage();
+    if (image === null) {
+      evidence("device-android-secure-image", { skipped: "no Google Play system image is installed: the Play-image measurement stays open" });
+      test.skip(true, "no Google Play system image is installed");
+      return;
+    }
+    sims = createSimSet(0);
+    avds = createAvdFixtures([]);
+    avds.avds.push(createAvd(avds.dir, AVD_S, { secure: true }));
+    scratch = scratchDir("secure");
+    // The fixture owner's adb key, made by adb itself in the fixture HOME (ANDROID_USER_HOME).
+    const adbBinary = join(ANDROID_SDK, "platform-tools/adb");
+    execFileSync(adbBinary, ["keygen", join(avds.home, ".android/adbkey")], { env: { PATH: process.env.PATH ?? "", HOME: avds.home }, stdio: "ignore" });
+    // The emulator tells the adb server of `ANDROID_ADB_SERVER_PORT` about itself (default 5037: the
+    // owner's own server, which then knocks with the owner's REAL key): here, a port nothing serves.
+    const quietPort = await freePort();
+    app = await launchDeviceApp(sims, avds, { AFTERMATH_TEST_SCRIPTED_AGENT: TOOLS_FIXTURES_DIR, ANDROID_ADB_SERVER_PORT: String(quietPort) });
+    rpc = await DeviceRpc.open(app.page);
+    await until(() => GIT_RESOLVED.test(app!.output()), GIT_RESOLVE_MS, "the server's git resolution");
+    const repo = makeGitRepo();
+    let added = await rpc.call("AddProject", { path: repo }, 60_000);
+    if (!added.ok && added.tag === "NotGitRepo") added = await rpc.call("AddProject", { path: repo }, 60_000);
+    if (!added.ok) throw new Error(`AddProject failed: ${added.tag}`);
+    const chat = (await rpc.ok<{ id: string }>("CreateThread", { projectId: (added.value as { id: string }).id, agent: "claude", model: "haiku", permissionMode: "auto", title: TITLE })).id;
+    const page = app.page;
+    await openChat(page, TITLE, chat);
+    await deviceTab(page);
+    await pickDevice(page, AVD_S, OPEN_ANDROID_MS);
+    const port = (await rpc.ok<{ android: { avd: string; port?: number }[] }>("ListDevices", {})).android.find((d) => d.avd === AVD_S)?.port;
+    expect(port, "the fixture emulator's console port").toBeDefined();
+    const serial = `127.0.0.1:${port! + 1}`;
+    const fixtures = new Set([serial]);
+    const keys = readFileSync(auditFileOf(avds), "utf8").split("\n").filter((l) => l.startsWith(`emulator-keys\t${AVD_S}\t`));
+    expect(keys, "the emulator was given Aftermath's key and the owner's").toEqual([`emulator-keys\t${AVD_S}\taftermath+owner`]);
+    // Aftermath's own adb is trusted, and the image checks keys.
+    const ours = await FixtureAdb.start(appKeyHome(app.dataDir));
+    const owner = await FixtureAdb.start(avds.home);
+    const strangerHome = join(scratch, "stranger");
+    mkdirSync(strangerHome, { recursive: true });
+    const stranger = await FixtureAdb.start(strangerHome);
+    const states = { owner: [] as string[], stranger: [] as string[] };
+    try {
+      await ours.connect(serial);
+      const secure = (await ours.shell(serial, "getprop", "ro.adb.secure")).trim();
+      expect(secure, "a Google Play image checks adb keys").toBe("1");
+      // The owner's adb (its own key) is trusted: no prompt.
+      for (let i = 0; i < 5 && !states.owner.includes("device"); i += 1) {
+        states.owner.push(await owner.attach(serial, fixtures));
+        await sleep(1_000);
+      }
+      expect(states.owner, "the owner's adb is authorized").toContain("device");
+      await page.getByTestId("device-canvas").click({ position: { x: 5, y: 5 } });
+      await sleep(2_500);
+      expect(await page.getByTestId("device-input-notice").count(), "no prompt for the owner's adb").toBe(0);
+      const noPrompt = await canvasPng(page, "device-android-secure-image--owner-trusted");
+      // A stranger's adb (another key) is not: Android asks, and the tab and the tools say so.
+      for (let i = 0; i < 6 && !states.stranger.includes("unauthorized"); i += 1) {
+        states.stranger.push(await stranger.attach(serial, fixtures));
+        await sleep(1_000);
+      }
+      expect(states.stranger, "a stranger's adb is unauthorized").toContain("unauthorized");
+      await sleep(2_500);
+      await page.getByTestId("device-canvas").click({ position: { x: 5, y: 5 } });
+      await expect(page.getByTestId("device-input-notice")).toHaveText(COPY_OTHER_PROMPT, { timeout: UI_MS * 2 });
+      const prompt = await canvasPng(page, "device-android-secure-image--prompt");
+      const sent = await rpc.ok<{ turnId: string }>("SendMessage", { threadId: chat, text: "tap 10 10" }, 30_000);
+      await waitTurnEnd(app.dataDir, chat, sent.turnId, TURN_MS);
+      const tapResult = storedEvents(app.dataDir, chat).filter((e) => e.turnId === sent.turnId && e.type === "tool-result").map((e) => ({ isError: e.body.isError === true, output: String(e.body.output ?? "") }));
+      expect(tapResult, "a tap under the prompt is refused, never sent").toEqual([{ isError: true, output: COPY_OTHER_PROMPT }]);
+      // Dismissed (by the spec's own adb, Aftermath's key): the next input clears the notice.
+      stranger.stop();
+      await ours.shell(serial, "input", "keyevent", "KEYCODE_BACK");
+      await sleep(2_500);
+      await page.getByTestId("device-canvas").click({ position: { x: 5, y: 5 } });
+      await expect(page.getByTestId("device-input-notice")).toHaveCount(0, { timeout: UI_MS * 2 });
+      evidence("device-android-secure-image", {
+        image: image.pkg,
+        roAdbSecure: secure,
+        emulatorKeys: "aftermath+owner",
+        ownerAdbStates: states.owner,
+        strangerAdbStates: states.stranger,
+        tabNotice: COPY_OTHER_PROMPT,
+        toolTap: tapResult[0]!.output,
+        pictures: [noPrompt, prompt].map((f) => f.split("/").pop()),
+        ownerAdbServerNotified: `ANDROID_ADB_SERVER_PORT=<a free port>: the owner's real adb (5037) was never told about this emulator`,
+      });
+    } finally {
+      ours.stop();
+      owner.stop();
+      stranger.stop();
+    }
   });
 });
 

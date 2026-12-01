@@ -79,6 +79,20 @@ export function fixtureImage() {
   return null;
 }
 
+/**
+ * Task 5: an installed Google Play image (`google_apis_playstore`, `ro.adb.secure=1`, Android
+ * Studio's default), newest first; null when none is installed (nothing is ever downloaded).
+ */
+export function secureImage() {
+  const root = join(ANDROID_SDK, "system-images");
+  if (!existsSync(root)) return null;
+  const apis = readdirSync(root).filter((d) => /^android-\d/.test(d)).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+  for (const api of apis) {
+    if (existsSync(join(root, api, "google_apis_playstore", "arm64-v8a", "system.img"))) return { pkg: `system-images;${api};google_apis_playstore;arm64-v8a`, api };
+  }
+  return null;
+}
+
 /** A fresh fixture dir (`avd/`, `home/`, `owner.pid`). */
 export function createAvdHome() {
   const dir = mkdtempSync(join(tmpdir(), AVD_HOME_PREFIX));
@@ -108,8 +122,8 @@ export const avdEnv = (dir) => ({
 export function createAvd(dir, name, opts = {}) {
   if (!isOwnedAvdHome(dir)) throw new Error(`refusing ${basename(dir)}: not a phase 12 AVD dir`);
   if (!name.startsWith(AVD_NAME_PREFIX)) throw new Error(`fixture AVD names start with ${AVD_NAME_PREFIX}`);
-  const image = fixtureImage();
-  if (image === null) throw new Error("phase 12 needs an installed arm64 Android system image (android-33 google_apis preferred)");
+  const image = opts.secure === true ? secureImage() : fixtureImage();
+  if (image === null) throw new Error(opts.secure === true ? "no Google Play system image is installed" : "phase 12 needs an installed arm64 Android system image (android-33 google_apis preferred)");
   execFileSync(AVDMANAGER, ["create", "avd", "-n", name, "-k", image.pkg, "-d", "pixel_5"], {
     input: "no\n",
     env: avdEnv(dir),
