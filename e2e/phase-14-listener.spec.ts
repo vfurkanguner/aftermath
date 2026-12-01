@@ -17,9 +17,14 @@
 //   is made again;
 // - signing out leaves the listener or the advert up (a signed-out Mac stays reachable);
 // - a test ever binds a non-loopback address or advertises the real `_aftermath._tcp` type: every
-//   instance gets `AFTERMATH_TEST_REMOTE_BIND=127.0.0.1` and its own `_aftermath-e2e-<id>._tcp`, and
-//   the multicast stays on the loopback interface. The packaged target ignores test switches, so
-//   this spec never runs there.
+//   instance gets `AFTERMATH_TEST_REMOTE_BIND=127.0.0.1` and its own `_aftermath-e2e-<id>._tcp` (the
+//   owner accepted that type showing on the LAN while a test runs). The packaged target ignores test
+//   switches, so this spec never runs there;
+// - the advert publishes host records of its own and the Mac renames itself (it happened once, with
+//   a self-run mDNS responder): adverts go through macOS's mDNSResponder (`dns-sd -R`), and every
+//   test fails if ComputerName or LocalHostName changed;
+// - the advert outlives the app: after a quit or a SIGKILL, `dns-sd -B` must no longer see it and no
+//   `dns-sd` of ours may be left.
 //
 // Each test runs its instance on a fresh scratch HOME, data dir and Keychain stand-in, window hidden,
 // signed in (when it needs to be) through the fake issuer and a headless capture browser.
@@ -30,7 +35,7 @@ import { connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { Bonjour, type Service } from "bonjour-service";
+import { browse as dnsSdBrowse, dnsSdProcessesFor, firstInstance, lookup, macNames, presentAfter, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
 import { streamValues } from "./helpers/board";
 import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
@@ -83,7 +88,6 @@ let live: Instance[] = [];
 let issuer: FakeIssuer | undefined;
 let browser: CaptureBrowser | undefined;
 let scratch: string[] = [];
-let mdns: Bonjour | undefined;
 
 const track = (inst: Instance): Instance => {
   live.push(inst);
@@ -91,6 +95,7 @@ const track = (inst: Instance): Instance => {
 };
 
 test.afterEach(async () => {
+  const names = macNames();
   const info = test.info();
   record(info.title, info.status ?? "unknown", info.duration);
   await disposeInstances(live);
@@ -99,58 +104,34 @@ test.afterEach(async () => {
   await issuer?.close().catch(() => undefined);
   browser = undefined;
   issuer = undefined;
-  await new Promise<void>((resolve) => (mdns === undefined ? resolve() : mdns.destroy(() => resolve())));
-  mdns = undefined;
+  stopDnsSd();
+  expect(names, "this Mac's ComputerName / LocalHostName changed during the test").toEqual(namesBefore);
   for (const dir of scratch) rmSync(dir, { recursive: true, force: true });
   scratch = [];
 });
 
 test.afterAll(() => writeReport());
 
+// The owner's Mac must keep its names (2026-12-01: a self-run mDNS responder once made it rename
+// itself). Read before the first test; every test fails if they changed.
+let namesBefore: ReturnType<typeof macNames> | undefined;
+test.beforeAll(() => {
+  namesBefore = macNames();
+});
+
+
 // ---------------------------------------------------------------- the rig
 
 /** One service type per test: parallel or stale runs and a real Aftermath never see each other. */
-const testType = (): { env: string; bonjour: string } => {
-  const id = randomBytes(5).toString("hex");
-  return { env: `_aftermath-e2e-${id}._tcp`, bonjour: `aftermath-e2e-${id}` };
+const testType = (): { env: string } => ({ env: `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp` });
+
+/** The advert of `type` as the LAN resolves it (≤ `ms` to appear), with the ms it took to show. */
+const firstAdvert = async (type: string, ms: number): Promise<{ name: string; port: number; txt: Record<string, string>; afterMs: number } | null> => {
+  const found = await firstInstance(type, ms);
+  if (found === null) return null;
+  const resolved = await lookup(found.name, type, UI_MS);
+  return resolved === null ? null : { name: found.name, port: resolved.port, txt: resolved.txt, afterMs: found.afterMs };
 };
-
-/** The test's own mDNS socket, on the loopback interface only (like the instances'). */
-const loopbackMdns = (): Bonjour => {
-  mdns ??= new Bonjour({ interface: "127.0.0.1", bind: "0.0.0.0" });
-  return mdns;
-};
-
-/** Every advert of `type` seen within `ms`, with the ms it took to see the first. */
-const browseFor = (type: string, ms: number): Promise<{ services: Service[]; firstMs: number | null }> =>
-  new Promise((resolve) => {
-    const started = Date.now();
-    const services: Service[] = [];
-    let firstMs: number | null = null;
-    const b = loopbackMdns().find({ type }, (s) => {
-      firstMs ??= Date.now() - started;
-      services.push(s);
-    });
-    setTimeout(() => {
-      b.stop();
-      resolve({ services, firstMs });
-    }, ms);
-  });
-
-/** Waits until an advert of `type` shows (≤ `ms`), resolving with it and the time it took. */
-const firstAdvert = (type: string, ms: number): Promise<{ service: Service; afterMs: number } | null> =>
-  new Promise((resolve) => {
-    const started = Date.now();
-    const b = loopbackMdns().find({ type }, (s) => {
-      clearTimeout(timer);
-      b.stop();
-      resolve({ service: s, afterMs: Date.now() - started });
-    });
-    const timer = setTimeout(() => {
-      b.stop();
-      resolve(null);
-    }, ms);
-  });
 
 /** TCP listeners of a pid as `host:port` (lsof). */
 const listenersOf = (pid: number): string[] => {
@@ -288,9 +269,9 @@ test("remote-off-by-default", async () => {
   const section = await remoteSection(inst.page);
   await expect(section.getByTestId("remote-access-switch")).toHaveAttribute("data-checked", "false");
   await screenshot(inst.page, t, "off");
-  const seen = await browseFor(type.bonjour, ABSENT_WAIT_MS);
-  expect(seen.services).toEqual([]);
-  evidence(t, { listeners, loopbackPort: port, watch: host, advertsSeen: seen.services.length, browsedMs: ABSENT_WAIT_MS });
+  const seen = await presentAfter(type.env, ABSENT_WAIT_MS);
+  expect(seen).toEqual([]);
+  evidence(t, { listeners, loopbackPort: port, watch: host, advertsSeen: seen.length, browsedMs: ABSENT_WAIT_MS });
 });
 
 test("remote-on-needs-sign-in", async () => {
@@ -317,7 +298,7 @@ test("remote-on-listener-and-advert", async () => {
   const t = "remote-on-listener-and-advert";
   const { inst, type } = await launchHost();
   await signInOwner(inst);
-  const browsing = firstAdvert(type.bonjour, DISCOVERY_MS);
+  const browsing = firstAdvert(type.env, DISCOVERY_MS);
   const host = await turnOn(inst, t);
   expect(host.hostId).toMatch(HOST_ID);
   expect(host.hostPub).toMatch(/^[A-Za-z0-9_-]{43}$/);
@@ -329,15 +310,17 @@ test("remote-on-listener-and-advert", async () => {
   expect(listeners.every((l) => l.startsWith("127.0.0.1:") || l.startsWith("[::1]:"))).toBe(true);
   const found = await browsing;
   expect(found, `no advert of ${type.env} within ${DISCOVERY_MS} ms`).not.toBeNull();
-  expect(found!.service.port).toBe(host.port);
-  expect(found!.service.txt).toEqual({ v: "1", id: host.hostId });
+  expect(found!.port).toBe(host.port);
+  expect(found!.txt).toEqual({ v: "1", id: host.hostId });
+  // The system daemon advertises under the Mac's own name: we publish no host record.
+  expect(found!.name).toBe(host.hostName);
   expect(found!.afterMs).toBeLessThanOrEqual(DISCOVERY_MS);
   evidence(t, {
     hostId: host.hostId,
     port: host.port,
     hostName: host.hostName,
     listeners,
-    advert: { name: found!.service.name, type: type.env, port: found!.service.port, txt: found!.service.txt, discoveredMs: found!.afterMs },
+    advert: { name: found!.name, type: type.env, port: found!.port, txt: found!.txt, discoveredMs: found!.afterMs },
   });
 });
 
@@ -494,7 +477,7 @@ test("remote-port-persisted", async () => {
   const next = await relaunchInstance(inst);
   live = live.filter((i) => i !== inst);
   track(next);
-  const browsing = firstAdvert(type.bonjour, DISCOVERY_MS + UI_MS);
+  const browsing = firstAdvert(type.env, DISCOVERY_MS + UI_MS);
   const relaunched = await remoteHost(next.page, (h) => h.on);
   expect(relaunched.port).toBe(first.port);
   expect(relaunched.hostId).toBe(first.hostId);
@@ -502,11 +485,11 @@ test("remote-port-persisted", async () => {
   expect(listenersOf(await serverPid(next.page))).toContain(`127.0.0.1:${first.port}`);
   const found = await browsing;
   expect(found).not.toBeNull();
-  expect(found!.service.txt).toEqual({ v: "1", id: first.hostId });
+  expect(found!.txt).toEqual({ v: "1", id: first.hostId });
   const proof = await hello(first.port!, "relaunch");
   expect(hostProofVerifies(first.hostPub!, first.hostId!, "relaunch", proof.json?.sig ?? "")).toBe(true);
   await screenshot(next.page, t, "relaunched");
-  evidence(t, { port: first.port, hostId: first.hostId, afterOffOn: again.port, afterRelaunch: relaunched.port, advertAfterRelaunch: found!.service.txt });
+  evidence(t, { port: first.port, hostId: first.hostId, afterOffOn: again.port, afterRelaunch: relaunched.port, advertAfterRelaunch: found!.txt });
 });
 
 test("remote-sign-out-closes", async () => {
@@ -515,28 +498,20 @@ test("remote-sign-out-closes", async () => {
   await signInOwner(inst);
   const host = await turnOn(inst, t);
   const pid = await serverPid(inst.page);
-  // Watch the advert: its goodbye (`down`) is the "advert gone" moment.
-  const up = await firstAdvert(type.bonjour, DISCOVERY_MS);
-  expect(up).not.toBeNull();
-  let downAt: number | null = null;
-  let seenUp = false;
-  const watcher = loopbackMdns().find({ type: type.bonjour }, () => {
-    seenUp = true;
-  });
-  watcher.on("down", () => {
-    downAt ??= Date.now();
-  });
-  expect(await waitFor(() => seenUp, DISCOVERY_MS)).not.toBeNull();
+  // Watch the advert: its removal (`Rmv`, after the daemon's goodbye) is the "advert gone" moment.
+  const watcher = dnsSdBrowse(type.env);
+  expect(await waitFor(() => watcher.present().length > 0, DISCOVERY_MS)).not.toBeNull();
   const panel = await openSettings(inst.page);
   const started = Date.now();
   await panel.getByTestId("settings-sign-in").getByTestId("sign-out").click();
   const listenerGoneMs = await waitFor(() => !listenersOf(pid).includes(`127.0.0.1:${host.port}`), SIGN_OUT_REACH_MS + UI_MS);
-  await waitFor(() => downAt !== null, SIGN_OUT_REACH_MS + 2_000);
+  await waitFor(() => watcher.present().length === 0, SIGN_OUT_REACH_MS + 2_000);
   watcher.stop();
   expect(listenerGoneMs).not.toBeNull();
   expect(listenerGoneMs!).toBeLessThanOrEqual(SIGN_OUT_REACH_MS);
-  expect(downAt).not.toBeNull();
-  const advertGoneMs = downAt! - started;
+  const removed = watcher.events.find((e) => e.op === "Rmv");
+  expect(removed).toBeDefined();
+  const advertGoneMs = removed!.at - started;
   expect(advertGoneMs).toBeLessThanOrEqual(SIGN_OUT_REACH_MS);
   const section = await remoteSection(inst.page);
   await expect(section.getByTestId("remote-access-switch")).toHaveAttribute("data-checked", "false", { timeout: UI_MS });
@@ -544,7 +519,46 @@ test("remote-sign-out-closes", async () => {
   await expect(section.getByTestId("remote-access-note")).toHaveText(COPY_SIGN_IN_FIRST);
   const after = await remoteHost(inst.page, (h) => !h.on);
   await screenshot(inst.page, t, "signed-out");
-  const seen = await browseFor(type.bonjour, ABSENT_WAIT_MS);
-  expect(seen.services).toEqual([]);
-  evidence(t, { port: host.port, listenerGoneMs, advertGoneMs, watchAfter: { on: after.on }, advertsAfter: seen.services.length });
+  const seen = await presentAfter(type.env, ABSENT_WAIT_MS);
+  expect(seen).toEqual([]);
+  expect(dnsSdProcessesFor(type.env)).toEqual([]);
+  evidence(t, { port: host.port, listenerGoneMs, advertGoneMs, watchAfter: { on: after.on }, advertsAfter: seen.length });
+});
+
+test("remote-advert-gone-after-quit-and-sigkill", async () => {
+  const t = "remote-advert-gone-after-quit-and-sigkill";
+  const { inst, type } = await launchHost();
+  await signInOwner(inst);
+  const host = await turnOn(inst, t);
+  expect(await firstAdvert(type.env, DISCOVERY_MS)).not.toBeNull();
+  // Quit: the advert and its dns-sd are gone.
+  const quitWatch = dnsSdBrowse(type.env);
+  expect(await waitFor(() => quitWatch.present().length > 0, DISCOVERY_MS)).not.toBeNull();
+  await inst.app.close();
+  const quitGoneMs = await waitFor(() => quitWatch.present().length === 0, UI_MS);
+  quitWatch.stop();
+  expect(quitGoneMs, "the advert outlived a quit app").not.toBeNull();
+  expect(await waitFor(() => dnsSdProcessesFor(type.env).length === 0, UI_MS)).not.toBeNull();
+  // Relaunch (same HOME and data): remote access resumes, advertised again.
+  const next = await relaunchInstance(inst);
+  live = live.filter((i) => i !== inst);
+  track(next);
+  const resumed = await remoteHost(next.page, (h) => h.on);
+  expect(resumed.port).toBe(host.port);
+  expect(await firstAdvert(type.env, DISCOVERY_MS + UI_MS)).not.toBeNull();
+  // SIGKILL: the whole app (main and server) dies with no JS run; the guard's stdin closes.
+  const serverPidNow = await serverPid(next.page);
+  const mainPid = next.app.process().pid!;
+  const watcher = dnsSdBrowse(type.env);
+  expect(await waitFor(() => watcher.present().length > 0, DISCOVERY_MS)).not.toBeNull();
+  const killedAt = Date.now();
+  process.kill(serverPidNow, "SIGKILL");
+  process.kill(mainPid, "SIGKILL");
+  const goneMs = await waitFor(() => watcher.present().length === 0, UI_MS);
+  watcher.stop();
+  expect(goneMs, "the advert outlived a SIGKILLed app").not.toBeNull();
+  expect(await waitFor(() => dnsSdProcessesFor(type.env).length === 0, UI_MS)).not.toBeNull();
+  const seen = await presentAfter(type.env, ABSENT_WAIT_MS);
+  expect(seen).toEqual([]);
+  evidence(t, { port: host.port, advertGoneAfterQuitMs: quitGoneMs, advertGoneAfterSigkillMs: goneMs, killedAt, dnsSdLeft: dnsSdProcessesFor(type.env).length, advertsAfter: seen.length });
 });

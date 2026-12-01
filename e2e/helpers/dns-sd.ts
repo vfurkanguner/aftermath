@@ -1,0 +1,115 @@
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { createInterface } from "node:readline";
+
+/*
+ * Phase 14 harness: the LAN's view of the advert, through macOS's own mDNSResponder, query-only
+ * (`dns-sd -B` browses, `dns-sd -L` resolves; neither registers anything). Every process started
+ * here is killed by `stopAll` (the spec's afterEach), so nothing outlives a test.
+ */
+
+const DNS_SD = "/usr/bin/dns-sd";
+const DOMAIN = "local";
+const BROWSE_LINE = /^\S+\s+(Add|Rmv)\s+\d+\s+\d+\s+\S+\s+\S+\s+(.+)$/;
+const REACHED = /can be reached at (\S+):(\d+) /;
+
+const running = new Set<ChildProcess>();
+const start = (args: string[]): ChildProcess => {
+  const child = spawn(DNS_SD, args, { stdio: ["ignore", "pipe", "ignore"], env: { PATH: "/usr/bin:/bin", LC_ALL: "C" } });
+  running.add(child);
+  child.once("exit", () => running.delete(child));
+  return child;
+};
+
+export function stopAll(): void {
+  for (const child of running) child.kill("SIGKILL");
+  running.clear();
+}
+
+export type BrowseEvent = { at: number; op: "Add" | "Rmv"; name: string };
+
+/** A running `dns-sd -B <type>`: its events (epoch ms) and the instances up now. */
+export type Browser = { events: BrowseEvent[]; present(): string[]; stop(): void };
+
+export function browse(type: string): Browser {
+  const child = start(["-B", type, DOMAIN]);
+  const events: BrowseEvent[] = [];
+  const count = new Map<string, number>();
+  createInterface({ input: child.stdout! }).on("line", (line) => {
+    const m = BROWSE_LINE.exec(line);
+    if (m === null) return;
+    const op = m[1] as "Add" | "Rmv";
+    const name = m[2]!;
+    events.push({ at: Date.now(), op, name });
+    count.set(name, (count.get(name) ?? 0) + (op === "Add" ? 1 : -1));
+  });
+  return {
+    events,
+    present: () => [...count].filter(([, n]) => n > 0).map(([name]) => name),
+    stop: () => {
+      child.kill("SIGKILL");
+      running.delete(child);
+    },
+  };
+}
+
+/** The instances of `type` seen up after browsing for `ms`. */
+export async function presentAfter(type: string, ms: number): Promise<string[]> {
+  const b = browse(type);
+  await new Promise((r) => setTimeout(r, ms));
+  const names = b.present();
+  b.stop();
+  return names;
+}
+
+/** Waits (≤ `ms`) for the first instance of `type`; its name and how long it took, or null. */
+export async function firstInstance(type: string, ms: number): Promise<{ name: string; afterMs: number } | null> {
+  const started = Date.now();
+  const b = browse(type);
+  try {
+    while (Date.now() - started <= ms) {
+      const name = b.present()[0];
+      if (name !== undefined) return { name, afterMs: Date.now() - started };
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    return null;
+  } finally {
+    b.stop();
+  }
+}
+
+/** Resolves an instance: target, port and the TXT record as key/value pairs; null after `ms`. */
+export function lookup(name: string, type: string, ms: number): Promise<{ target: string; port: number; txt: Record<string, string> } | null> {
+  return new Promise((resolve) => {
+    const child = start(["-L", name, type, DOMAIN]);
+    let reached: { target: string; port: number } | undefined;
+    const finish = (v: { target: string; port: number; txt: Record<string, string> } | null) => {
+      clearTimeout(timer);
+      child.kill("SIGKILL");
+      resolve(v);
+    };
+    const timer = setTimeout(() => finish(null), ms);
+    createInterface({ input: child.stdout! }).on("line", (line) => {
+      const at = REACHED.exec(line);
+      if (at !== null) {
+        reached = { target: at[1]!, port: Number(at[2]) };
+        return;
+      }
+      if (reached === undefined) return;
+      const txt: Record<string, string> = {};
+      for (const kv of line.trim().split(/\s+/)) txt[kv.slice(0, kv.indexOf("="))] = kv.slice(kv.indexOf("=") + 1);
+      finish({ ...reached, txt });
+    });
+  });
+}
+
+/** This Mac's names (System Settings → Sharing): a run must leave them as it found them. */
+export function macNames(): { computerName: string; localHostName: string } {
+  const get = (key: string) => spawnSync("/usr/sbin/scutil", ["--get", key], { encoding: "utf8" }).stdout.trim();
+  return { computerName: get("ComputerName"), localHostName: get("LocalHostName") };
+}
+
+/** Our `dns-sd` processes (by service type in their argv) still alive anywhere on the machine. */
+export function dnsSdProcessesFor(type: string): string[] {
+  const out = spawnSync("/bin/ps", ["-axo", "pid=,command="], { encoding: "utf8" }).stdout;
+  return out.split("\n").filter((l) => l.includes(DNS_SD) && l.includes(type) && !l.includes(" -B ") && !l.includes(" -L "));
+}
