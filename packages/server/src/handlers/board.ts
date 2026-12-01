@@ -1,4 +1,4 @@
-import { type Actor, actorActivityLine, BoardRpcs } from "@aftermath/contracts";
+import { type Actor, actorActivityLine, BoardRpcs, OwnerOnlySetting } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import * as CardActivity from "../db/card-activity.js";
@@ -9,7 +9,7 @@ import { attributed } from "../remote/attribution.js";
 import { currentActor, currentRemote } from "../remote/caller.js";
 import { TestReportCaps } from "../kanban/test-report-route.js";
 import { worktreeChatBoardHandlers } from "../worktree-chats/handlers.js";
-import { dbBoundary, dbBoundaryStream } from "./chat.js";
+import { dbBoundary, dbBoundaryStream, isRemoteNonOwner } from "./chat.js";
 
 /**
  * The board RPCs: reads and card CRUD go to the board service, every run transition to the
@@ -43,16 +43,25 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
         remote(worktreeChats.RecreateThreadWorktree(payload), threadLine(payload.threadId, RemoteActivity.THREAD_WORKTREE_RECREATED_LINE)),
       WatchBoard: ({ projectId }) => board.watch(projectId).pipe(dbBoundaryStream("WatchBoard")),
       WatchAgentStarts: ({ projectIds }) => engine.agentStarts(projectIds),
+      // Round 4 (R3-2, owner ruling 2026-12-01): a remote non-owner's card is made asking (the
+      // default would be `auto`); its thread, made when a run starts, carries the card's mode.
       CreateCard: (payload) =>
-        currentActor.pipe(
-          Effect.flatMap((actor) => board.create({ ...payload, actor })),
+        Effect.all([currentActor, isRemoteNonOwner]).pipe(
+          Effect.flatMap(([actor, nonOwner]) => board.create({ ...payload, ...(nonOwner ? { permissionMode: "ask" as const } : {}), actor })),
           dbBoundary("CreateCard"),
         ),
       GetCard: ({ cardId }) => board.detail(cardId).pipe(dbBoundary("GetCard")),
       // Attribution (remote-access Task 11): a paired account's edit and move carry its actor.
+      // Round 4 (R3-2): a remote non-owner moves a card toward asking only (`auto` also sets the
+      // card's thread's mode, and a later thread's): refused before anything is written.
       UpdateCard: (payload) =>
-        currentActor.pipe(
-          Effect.flatMap((actor) => board.update({ ...payload, actor })),
+        Effect.all([currentActor, isRemoteNonOwner]).pipe(
+          Effect.flatMap(([actor, nonOwner]) =>
+            (nonOwner && payload.permissionMode !== undefined && payload.permissionMode !== "ask"
+              ? Effect.fail(new OwnerOnlySetting({ cardId: payload.cardId }))
+              : Effect.void
+            ).pipe(Effect.andThen(board.update({ ...payload, actor }))),
+          ),
           dbBoundary("UpdateCard"),
         ),
       MoveCard: ({ cardId, toColumn, toIndex, confirmInterrupt }) =>

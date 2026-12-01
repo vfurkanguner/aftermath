@@ -35,6 +35,9 @@ export const dbBoundaryStream =
   <A, E>(stream: Stream.Stream<A, E>): Stream.Stream<A, E | DbError> =>
     stream.pipe(Stream.catchDefect((defect) => Stream.fromEffect(toDbError(rpc, defect))));
 
+/** A remote caller that is not the host's owner (fail closed: a remote caller without the flag is one). */
+export const isRemoteNonOwner: Effect.Effect<boolean> = Effect.map(currentRemote, (caller) => caller !== undefined && caller.isOwner !== true);
+
 export const chatHandlersLayer = ChatRpcs.toLayer(
   Effect.gen(function* () {
     const chat = yield* ChatService;
@@ -44,9 +47,7 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
     const remote = attributed(yield* Effect.context<SqlClient.SqlClient>());
     /** Passes unless `allowed` is false and the caller is a remote non-owner (owner ruling 2026-12-01). */
     const ownerOnlyUnless = (threadId: string, allowed: boolean): Effect.Effect<void, OwnerOnlySetting> =>
-      allowed
-        ? Effect.void
-        : Effect.flatMap(currentRemote, (caller) => (caller === undefined || caller.isOwner ? Effect.void : Effect.fail(new OwnerOnlySetting({ threadId }))));
+      allowed ? Effect.void : Effect.flatMap(isRemoteNonOwner, (nonOwner) => (nonOwner ? Effect.fail(new OwnerOnlySetting({ threadId })) : Effect.void));
     const threadLine =
       (line: (thread: { readonly title: string; readonly permissionMode: string; readonly sandbox: string }) => string) =>
       (actor: Actor, thread: { readonly id: string; readonly projectId: string; readonly title: string; readonly permissionMode: string; readonly sandbox: string }) =>
@@ -66,16 +67,23 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
       // Phase 10 T12: only `worktree: true` reaches the worktree-chat service; a root chat's
       // create is today's path untouched (no git call, no lock, no extra query).
       // A remote create records the mode it starts in and whether it made a worktree.
-      CreateThread: ({ worktree, ...payload }) =>
-        remote(worktree === true ? worktreeChats.create(payload) : chat.createThread(payload), (actor, thread) =>
-          RemoteActivity.addAfter({
-            projectId: thread.projectId,
-            threadId: thread.id,
-            subject: thread.title,
-            line: RemoteActivity.createdThreadLine(thread.permissionMode, worktree === true),
-            actor,
-          }),
-        ).pipe(dbBoundary("CreateThread")),
+      // Round 4 (R3-2, owner ruling 2026-12-01): a remote non-owner's chat is made asking, whatever
+      // mode it asked for (made, not refused: the client's default is `auto`).
+      CreateThread: ({ worktree, ...asked }) =>
+        Effect.map(isRemoteNonOwner, (nonOwner) => (nonOwner ? { ...asked, permissionMode: "ask" as const } : asked)).pipe(
+          Effect.flatMap((payload) =>
+            remote(worktree === true ? worktreeChats.create(payload) : chat.createThread(payload), (actor, thread) =>
+              RemoteActivity.addAfter({
+                projectId: thread.projectId,
+                threadId: thread.id,
+                subject: thread.title,
+                line: RemoteActivity.createdThreadLine(thread.permissionMode, worktree === true),
+                actor,
+              }),
+            ),
+          ),
+          dbBoundary("CreateThread"),
+        ),
       RenameThread: ({ threadId, title }) =>
         remote(chat.renameThread(threadId, title), threadLine((t) => RemoteActivity.renamedLine(t.title))).pipe(dbBoundary("RenameThread")),
       // Owner ruling 2026-12-01 (Task 5b fix round 3): a remote non-owner never puts a thread in a

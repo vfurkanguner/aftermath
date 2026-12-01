@@ -262,9 +262,10 @@ export const agentToolsLayer = Layer.effectDiscard(
             description: stringArg(input, "body") ?? "",
             // The caller's own agent, model, account and mode. Not its sandbox: the new card's
             // thread gets the default (on), so a child never runs less confined than allowed.
+            // Round 4 (R3-2): a remote non-owner's turn makes it asking, whatever the thread's mode.
             agent: caller.thread.agent,
             model: caller.thread.model,
-            permissionMode: caller.thread.permissionMode,
+            permissionMode: turn.caller === "remote-non-owner" ? "ask" : caller.thread.permissionMode,
             accountId: caller.thread.accountId,
             createdBy: { runId: Option.isSome(run) ? run.value.id : null, threadId: turn.threadId, agent: caller.thread.agent },
           })
