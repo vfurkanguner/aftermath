@@ -774,6 +774,9 @@ test("signin-auth-url-guard", async () => {
 //   because the attempt cookie alone is taken as proof;
 // - a recorded callback URL (code and state) replayed later, inside a new live attempt, binds;
 // - the core `/api/auth/callback/google` path is a second way in beside the spec's redirect.
+//
+// The OAuth `state` is not scanned for: Better Auth keeps it (single-use) in `auth_verification`
+// until the callback, and it is not one of the spec's never-on-disk secrets.
 
 const ATTEMPT_COOKIE = "aftermath_auth_attempt";
 const HTTP_NOT_FOUND = 404;
@@ -816,7 +819,7 @@ test("signin-better-auth-routes-closed", async () => {
   expect(rows.sessions).toBe(0);
   await section.getByTestId("sign-in-cancel").click();
   await screenshot(a.page, t);
-  const hits = noSecretsLeft(a, [attemptOf(url), ...browser!.states()]);
+  const hits = noSecretsLeft(a, [attemptOf(url)]);
   evidence(t, { statuses, users: rows.users.length, sessions: rows.sessions, secretHits: hits });
 });
 
@@ -852,7 +855,7 @@ test("signin-state-bound-to-attempt", async () => {
   expect(rows.users).toEqual([]);
   expect(rows.sessions).toBe(0);
   await screenshot(a.page, t, "app");
-  const hits = noSecretsLeft(a, [attemptOf(first), attemptOf(second), ...browser!.states(), ...browser!.sessionTokens(), ...idTokensSoFar()]);
+  const hits = noSecretsLeft(a, [attemptOf(first), attemptOf(second), ...browser!.sessionTokens(), ...idTokensSoFar()]);
   evidence(t, { forgedCallback: PAGE_DIDNT_FINISH, users: rows.users.length, sessions: rows.sessions, secretHits: hits });
 });
 
@@ -877,6 +880,6 @@ test("signin-callback-replay-refused", async () => {
   const rows = authRows(a);
   expect(rows.sessions).toBe(0);
   await screenshot(a.page, t, "app");
-  const hits = noSecretsLeft(a, [attemptOf(first), attemptOf(second), ...browser!.states(), ...browser!.sessionTokens(), ...idTokensSoFar()]);
+  const hits = noSecretsLeft(a, [attemptOf(first), attemptOf(second), ...browser!.sessionTokens(), ...idTokensSoFar()]);
   evidence(t, { replayed: PAGE_DIDNT_FINISH, sessions: rows.sessions, secretHits: hits });
 });
