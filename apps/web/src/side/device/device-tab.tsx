@@ -44,7 +44,7 @@ const UNAVAILABLE_COPY: Record<UnavailableReason, string> = {
   busy: "The device is starting or stopping. Try again in a moment.",
   "server-stopping": "Aftermath is quitting",
   disconnected: "Lost the connection to Aftermath",
-  "no-chat": "Send a message in this chat first, then open a device",
+  "no-chat": "Open a device from a saved chat in a project you can use",
   error: "Couldn't open the device",
 };
 

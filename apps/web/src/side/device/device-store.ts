@@ -59,7 +59,8 @@ export type UnavailableReason =
   | "disconnected"
   /**
    * Remote access, Task 12 fix round 1 (M8): in a host's window a person opened a device from a chat
-   * the host does not know as theirs (a draft has no project yet): the chat must exist first.
+   * the host does not count as theirs: a draft (no project yet), or a chat of a project no longer
+   * granted to them (the host answers both alike).
    */
   | "no-chat"
   | "error";
