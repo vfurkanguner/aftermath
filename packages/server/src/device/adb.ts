@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { createPrivateKey, generateKeyPairSync } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { connect as tcpConnect, createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { audit } from "./audit.js";
@@ -78,6 +79,67 @@ export const adbServerEnv = (env: NodeJS.ProcessEnv, keyHome: string): NodeJS.Pr
 export const androidKeyEnv = (keyHome: string): Record<string, string> => {
   const dir = join(keyHome, ".android");
   return { ANDROID_USER_HOME: dir, ANDROID_EMULATOR_HOME: dir };
+};
+
+const KEY_FILE = "adbkey";
+const PUB_FILE = "adbkey.pub";
+const RSA_BITS = 2048;
+const RSA_EXPONENT = 65537;
+const WORD_BITS = 32n;
+const KEY_COMMENT = " aftermath@localhost\n";
+
+/** A non-negative integer as `bytes` little-endian bytes. */
+const littleEndian = (n: bigint, bytes: number): Buffer => {
+  const out = Buffer.alloc(bytes);
+  for (let i = 0; i < bytes; i += 1) {
+    out[i] = Number(n & 0xffn);
+    n >>= 8n;
+  }
+  return out;
+};
+
+/**
+ * Android's public key format (`android_pubkey_encode`: the modulus length in words, -1/n mod 2^32,
+ * n and R^2 mod n little-endian, the exponent), base64, then a comment: what the emulator puts in
+ * the guest's `adb_keys` and what adb itself writes beside `adbkey`.
+ */
+const androidPublicKey = (modulus: bigint): string => {
+  const words = RSA_BITS / 32;
+  const bytes = RSA_BITS / 8;
+  const mod32 = 1n << WORD_BITS;
+  // n0inv = -(n^-1) mod 2^32, by Newton's iteration on the low word.
+  const n0 = modulus % mod32;
+  let inv = 1n;
+  for (let i = 0; i < 5; i += 1) inv = (inv * (2n - n0 * inv)) % mod32;
+  const n0inv = (mod32 - inv) % mod32;
+  const rr = (1n << BigInt(RSA_BITS * 2)) % modulus;
+  const head = Buffer.alloc(8);
+  head.writeUInt32LE(words, 0);
+  head.writeUInt32LE(Number(n0inv), 4);
+  const tail = Buffer.alloc(4);
+  tail.writeUInt32LE(RSA_EXPONENT, 0);
+  return Buffer.concat([head, littleEndian(modulus, bytes), littleEndian(rr, bytes), tail]).toString("base64") + KEY_COMMENT;
+};
+
+/**
+ * Aftermath's own adb key in `<keyHome>/.android` (`adbkey`, PKCS#8 PEM as adb writes it, and
+ * `adbkey.pub`), made before the first emulator boots: the emulator puts the public key in the
+ * guest at boot, so the key must exist before it, not only once the adb server starts later.
+ */
+export const ensureAdbKey = (keyHome: string): void => {
+  const dir = join(keyHome, ".android");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const keyFile = join(dir, KEY_FILE);
+  const pubFile = join(dir, PUB_FILE);
+  if (!existsSync(keyFile)) {
+    const { privateKey } = generateKeyPairSync("rsa", { modulusLength: RSA_BITS, publicExponent: RSA_EXPONENT });
+    writeFileSync(keyFile, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+  }
+  if (!existsSync(pubFile)) {
+    const jwk = createPrivateKey(readFileSync(keyFile)).export({ format: "jwk" });
+    const modulus = BigInt(`0x${Buffer.from(String(jwk.n), "base64url").toString("hex")}`);
+    writeFileSync(pubFile, androidPublicKey(modulus), { mode: 0o644 });
+  }
 };
 
 /** `Pkg.Revision` of a platform-tools `source.properties`: null when the file cannot be read or has none. */
@@ -387,7 +449,7 @@ export class AdbBridge {
     const start = async (): Promise<number> => {
       const port = await freePort();
       if (this.stopped) throw new AdbError("adb: the device service is stopping");
-      mkdirSync(join(this.opts.keyHome, ".android"), { recursive: true, mode: 0o700 });
+      ensureAdbKey(this.opts.keyHome);
       const env = adbServerEnv(this.opts.env, this.opts.keyHome);
       if (this.opts.testEmulatorScan === true) delete env.ADB_EMU;
       const guard = guardProcess([binary, "-P", String(port), "nodaemon", "server"], env, "adb-spawn");

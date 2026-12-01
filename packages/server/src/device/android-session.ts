@@ -6,7 +6,7 @@ import type { DeviceInputEvent, DeviceScreen } from "@aftermath/contracts";
 import protobuf from "protobufjs";
 import { runningEmulators, type AvdInfo, type RunningEmulator } from "./discovery.js";
 import { audit } from "./audit.js";
-import { type AdbBridge, AdbUnavailable, androidKeyEnv, shellQuote } from "./adb.js";
+import { type AdbBridge, AdbUnavailable, androidKeyEnv, ensureAdbKey, shellQuote } from "./adb.js";
 import { guardEmulator, type EmulatorGuard, within } from "./guard.js";
 import protoText from "./proto/emulator_controller.proto?raw";
 
@@ -248,6 +248,7 @@ export const bootAndroid = async (opts: AndroidBootOptions): Promise<{ handle: A
   ];
   // The emulator authorizes the key in its user dir: Aftermath's private one, never the owner's
   // `~/.android/adbkey` (fix round 2). The AVD home stays where the AVDs are.
+  ensureAdbKey(opts.keyHome);
   const env: NodeJS.ProcessEnv = { ...opts.env, ...androidKeyEnv(opts.keyHome), ANDROID_AVD_HOME: opts.avdHome };
   delete env.ANDROID_SDK_HOME;
   audit("emulator-env", [opts.avd.avd, String(env.ANDROID_AVD_HOME ?? ""), opts.avd.dir, String(env.ANDROID_EMULATOR_HOME ?? "")]);
