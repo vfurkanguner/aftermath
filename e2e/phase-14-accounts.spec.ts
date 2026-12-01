@@ -1,0 +1,578 @@
+// Phase 14 (remote access), Task 10: accounts, revocation, sign-out ends pairings, presence.
+//
+// How this can fail (written before the code):
+// - a revoke (device or account) updates the database but leaves live sockets open: a stream the
+//   revoked device holds keeps flowing past 1 s, or the socket closes with a code the client reads
+//   as a network drop (it would redial forever instead of showing "removed");
+// - revoking Ayşe's account leaves one of her devices working, or ends B's (the owner's) sockets;
+// - a re-pair after a revoke revives the revoked account or device (pairing clears `revoked_at`,
+//   or reuses the account row), so a stolen key works again;
+// - a client's sign-out deletes its pins but never tells the host (the host keeps the device), or
+//   tells the host but keeps its pin and key (a sign-in later reconnects without pairing);
+// - the host's sign-out leaves the listener or the advert up, leaves remote sockets open, or keeps
+//   pairings alive so B reconnects after the owner signs back in;
+// - an identity reset (the owner's button) keeps old sockets on the old key, or changes the host id;
+// - a pairing expires with time (a 30-day clock jump asks for anything);
+// - the chip counts sockets instead of devices, names the owner by name instead of "you", or the
+//   "{deviceName} connected" notification never fires (or fires for every socket);
+// - any access-management tag answers a remote caller (the owner's own Mac included);
+// - the audit view misses the pairing events or the attributed actions, or either table grows
+//   without bound.
+//
+// The rig (per test: most tests end pairings): host A signed in as the owner (fake issuer), remote
+// access on (loopback bind, a per-test service type); B (the owner's own Mac) and C ("Ayşe's
+// MacBook Air", granted alpha only) really paired through `helpers/phase14-pairing`. Raw signed
+// sockets from this process use the device keys B's and C's servers sealed.
+import { randomBytes, randomUUID } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import { connect } from "node:net";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { expect, type Page, test } from "@playwright/test";
+import { captureBrowser } from "./helpers/auth-browser";
+import { streamValues } from "./helpers/board";
+import { presentAfter, stopAll as stopDnsSd } from "./helpers/dns-sd";
+import { FAKE_ACCOUNTS, startFakeIssuer } from "./helpers/fake-oidc";
+import { notifyLog } from "./helpers/notify-sink";
+import { rawRpc } from "./helpers/observe";
+import { disposeInstances, type Instance, type InstanceName, launchInstance, p14, relaunchInstance, UI_MS } from "./helpers/phase14";
+import {
+  deviceOf,
+  type HostAddress,
+  openRemoteWindow,
+  type PairedDevice,
+  type PairingAuth,
+  pair,
+  proxySession,
+  remoteSection,
+  signInGoogle,
+  turnOn,
+} from "./helpers/phase14-pairing";
+import { openSettings } from "./helpers/phase9";
+import { type RemoteSession, remoteSession } from "./helpers/remote-rpc";
+import { lanRequest, makeDevice, seedPairedDevice, signedHeaders } from "./helpers/remote-signer";
+import { target } from "./helpers/target";
+
+const { screenshot, evidence, record, writeReport } = p14;
+
+test.skip(target() === "packaged", "the packaged app ignores test switches: it would bind 0.0.0.0 and advertise the real service type");
+
+// ---------------------------------------------------------------- spec values
+
+/** A revoke, an ungrant or a sign-out reaches live sockets within this (spec). */
+const REVOKE_REACH_MS = 1_000;
+/** Close codes (`REMOTE_CLOSE`, contracts). */
+const CLOSE = { revoked: 4001, hostSignedOut: 4002, identityReset: 4003, unpaired: 4004 } as const;
+/** Copy (spec, exact). */
+const COPY = {
+  accounts: "Accounts",
+  revokeDevice: "Revoke device",
+  revokeAccount: "Revoke account",
+  resetIdentity: "Reset identity",
+  verifiedByGoogle: "verified by Google",
+  anotherPerson: "Another person",
+  chip: (n: number, names: string[]) => `${n} connected: ${names.join(", ")}`,
+  connected: (deviceName: string) => `${deviceName} connected`,
+} as const;
+/** The chip names the host's own owner "you" (spec example: `2 connected: you, Ayşe`). */
+const YOU = "you";
+const AYSE_DEVICE = "Ayşe's MacBook Air";
+const OWNER_DEVICE = "Deniz's MacBook Pro";
+/** `REMOTE_AUDIT_ROWS_MAX` (contracts): each of `remote_audit` and `remote_activity` keeps this many rows. */
+const AUDIT_ROWS_MAX = 5_000;
+const AUDIT_OVERFILL = 300;
+const UNPAIR_PATH = "/unpair";
+const DB_FILE = "aftermath.db";
+const REFUSAL_HEADER = "aftermath-refusal";
+const RPC_PATH = "/rpc";
+const DAY_MS = 24 * 60 * 60 * 1000;
+const THIRTY_DAYS_MS = 30 * DAY_MS;
+/** Three apps, three sign-ins, two Google rounds, two approvals. */
+const RIG_MS = 300_000;
+const ADVERT_GONE_MS = 2_000;
+
+// ---------------------------------------------------------------- the rig
+
+type Row = Record<string, unknown>;
+type Rig = { a: Instance; b: Instance; c: Instance; host: HostAddress; alpha: string; beta: string | undefined; bDevice: PairedDevice; cDevice: PairedDevice };
+type Live = { session: RemoteSession; closedAt: Promise<{ code: number; at: number }>; streamEnded: Promise<{ at: number }> };
+
+let current: Rig | undefined;
+let auth: PairingAuth | undefined;
+let sessions: { close: () => void }[] = [];
+
+test.afterEach(async () => {
+  const info = test.info();
+  record(info.title, info.status ?? "unknown", info.duration);
+  for (const s of sessions) s.close();
+  sessions = [];
+  if (current !== undefined) await disposeInstances([current.a, current.b, current.c]);
+  current = undefined;
+  await auth?.browser.close().catch(() => undefined);
+  await auth?.issuer.close().catch(() => undefined);
+  auth = undefined;
+  stopDnsSd();
+});
+test.afterAll(() => writeReport());
+
+const query = (inst: Instance, sql: string, ...params: (string | number)[]): Row[] => {
+  const db = new DatabaseSync(join(inst.dataDir, DB_FILE), { readOnly: true });
+  try {
+    return db.prepare(sql).all(...params) as Row[];
+  } finally {
+    db.close();
+  }
+};
+
+const launch = (name: InstanceName, type: string, extra: Record<string, string> = {}): Promise<Instance> =>
+  launchInstance(name, {
+    env: {
+      AFTERMATH_TEST_REMOTE_BIND: "127.0.0.1",
+      AFTERMATH_TEST_BONJOUR_TYPE: type,
+      AFTERMATH_TEST_OIDC_DISCOVERY: auth!.issuer.discoveryUrl,
+      AFTERMATH_TEST_OPEN_EXTERNAL: "capture",
+      ...extra,
+    },
+  });
+
+/** A fresh rig: A on, B paired as the owner, C paired as Ayşe with alpha granted. */
+const rig = async (env: { a?: Record<string, string>; b?: Record<string, string> } = {}): Promise<Rig & { type: string }> => {
+  auth = { issuer: await startFakeIssuer(), browser: await captureBrowser() };
+  const type = `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp`;
+  const a = await launch("A", type, env.a);
+  const b = await launch("B", type, { AFTERMATH_TEST_DEVICE_NAME: OWNER_DEVICE, ...env.b });
+  const c = await launch("C", type, { AFTERMATH_TEST_DEVICE_NAME: AYSE_DEVICE });
+  current = { a, b, c } as Rig;
+  await signInGoogle(auth, a, "owner");
+  await signInGoogle(auth, b, "owner");
+  await signInGoogle(auth, c, "ayse");
+  const host = await turnOn(a);
+  const projects = query(a, `SELECT id FROM projects ORDER BY rowid`).map((r) => String(r.id));
+  const alpha = projects[0]!;
+  await pair(auth, a, b, host, "owner", []);
+  await pair(auth, a, c, host, "ayse", [alpha]);
+  const r: Rig = { a, b, c, host, alpha, beta: projects[1], bDevice: deviceOf(a, b, host.hostId), cDevice: deviceOf(a, c, host.hostId) };
+  current = r;
+  return { ...r, type };
+};
+
+/** A raw signed socket from this process with `d`'s key, holding one stream (`WatchRemoteSelf`). */
+const live = async (r: Rig, d: PairedDevice): Promise<Live> => {
+  const session = await remoteSession({ port: r.host.port, hostId: r.host.hostId, device: d });
+  sessions.push(session);
+  const closedAt = session.closed.then((code) => ({ code, at: Date.now() }));
+  const stream = session.stream("WatchRemoteSelf", {});
+  await stream.waitFor((v) => v.length > 0);
+  return { session, closedAt, streamEnded: stream.ended.then((e) => ({ at: e.at })) };
+};
+
+/** One signed request with `d`'s key: its status and the refusal header. */
+const signedGet = async (r: Rig, d: PairedDevice): Promise<{ status: number; refusal: string | undefined }> => {
+  const headers = signedHeaders({ deviceKey: d.deviceKey, deviceId: d.deviceId, hostId: r.host.hostId, method: "GET", path: RPC_PATH });
+  const res = await lanRequest(r.host.port, RPC_PATH, { headers });
+  const refusal = res.headers[REFUSAL_HEADER];
+  return { status: res.status, refusal: typeof refusal === "string" ? refusal : undefined };
+};
+
+const accountsSection = async (page: Page) => {
+  const section = await remoteSection(page);
+  const accounts = section.getByTestId("remote-accounts");
+  await expect(accounts).toBeVisible({ timeout: UI_MS });
+  return { section, accounts };
+};
+const accountRow = (accounts: ReturnType<Page["locator"]>, accountId: string) => accounts.locator(`[data-testid="remote-account"][data-account-id="${accountId}"]`);
+const deviceRow = (accounts: ReturnType<Page["locator"]>, deviceId: string) => accounts.locator(`[data-testid="remote-device"][data-device-id="${deviceId}"]`);
+
+const auditRows = (inst: Instance): Row[] => query(inst, `SELECT event, account_id AS accountId, device_id AS deviceId, detail FROM remote_audit ORDER BY id`);
+
+/** The TCP port answers at all. */
+const listening = (port: number): Promise<boolean> =>
+  new Promise((resolve) => {
+    const s = connect({ host: "127.0.0.1", port });
+    s.once("connect", () => {
+      s.destroy();
+      resolve(true);
+    });
+    s.once("error", () => resolve(false));
+  });
+
+const signOut = async (inst: Instance): Promise<void> => {
+  const panel = await openSettings(inst.page);
+  const section = panel.getByTestId("settings-sign-in");
+  await section.getByTestId("sign-out").click();
+  await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false", { timeout: UI_MS });
+  await inst.page.keyboard.press("Escape");
+};
+
+const pairedHostRows = (inst: Instance): Row[] => query(inst, `SELECT host_id AS hostId, device_id AS deviceId, device_key_sealed AS sealed FROM paired_hosts`);
+
+// ---------------------------------------------------------------- tests
+
+test("accounts-view", async () => {
+  test.setTimeout(RIG_MS);
+  const r = await rig();
+  // C is online (a signed socket), B is not.
+  await live(r, r.cDevice);
+  const { accounts } = await accountsSection(r.a.page);
+  await expect(accounts).toContainText(COPY.accounts);
+  const owner = accountRow(accounts, r.bDevice.accountId);
+  const ayse = accountRow(accounts, r.cDevice.accountId);
+  await expect(owner).toHaveAttribute("data-kind", "owner", { timeout: UI_MS });
+  await expect(ayse).toHaveAttribute("data-kind", "person");
+  await expect(ayse.getByTestId("remote-account-name")).toHaveText(FAKE_ACCOUNTS.ayse.name);
+  await expect(ayse.getByTestId("remote-account-email")).toHaveText(FAKE_ACCOUNTS.ayse.email);
+  await expect(ayse.getByTestId("remote-account-verified")).toHaveText(COPY.verifiedByGoogle);
+  await expect(ayse.getByTestId("remote-account-kind")).toHaveText(COPY.anotherPerson);
+  // Grants: alpha ticked, beta not; the owner has no grant boxes (sees everything).
+  await expect(ayse.locator(`[data-testid="remote-account-grant"][data-project-id="${r.alpha}"]`)).toBeChecked();
+  if (r.beta !== undefined) await expect(ayse.locator(`[data-testid="remote-account-grant"][data-project-id="${r.beta}"]`)).not.toBeChecked();
+  await expect(owner.getByTestId("remote-account-grant")).toHaveCount(0);
+  // C's device: name, paired date, last seen, address, online.
+  const cRow = deviceRow(accounts, r.cDevice.deviceId);
+  await expect(cRow.getByTestId("remote-device-name")).toHaveText(AYSE_DEVICE);
+  await expect(cRow).toHaveAttribute("data-online", "true", { timeout: UI_MS });
+  await expect(cRow.getByTestId("remote-device-address")).toHaveText("127.0.0.1");
+  await expect(cRow.getByTestId("remote-device-paired")).not.toBeEmpty();
+  await expect(cRow.getByTestId("remote-device-last-seen")).not.toBeEmpty();
+  await expect(deviceRow(accounts, r.bDevice.deviceId)).toHaveAttribute("data-online", "false");
+  await expect(deviceRow(accounts, r.bDevice.deviceId).getByTestId("remote-device-name")).toHaveText(OWNER_DEVICE);
+  await screenshot(r.a.page, "accounts-view");
+
+  // The wire shape (`WatchRemoteAccounts`).
+  const [view] = (await streamValues(r.a.page, "WatchRemoteAccounts", {}, { until: (v) => v.length > 0, ms: UI_MS })) as {
+    accountId: string;
+    kind: string;
+    name: string;
+    email: string;
+    verified: boolean;
+    grants: string[];
+    devices: { deviceId: string; name: string; pairedAt: string; lastSeenAt: string | null; address: string | null; online: boolean }[];
+  }[][];
+  const ayseView = view!.find((x) => x.accountId === r.cDevice.accountId)!;
+  expect(ayseView).toMatchObject({ kind: "person", name: FAKE_ACCOUNTS.ayse.name, email: FAKE_ACCOUNTS.ayse.email, verified: true, grants: [r.alpha] });
+  expect(ayseView.devices[0]).toMatchObject({ deviceId: r.cDevice.deviceId, name: AYSE_DEVICE, address: "127.0.0.1", online: true });
+
+  // Granting beta from the view: the audit gets a `grant` row; the audit list shows pair + grant.
+  if (r.beta !== undefined) {
+    await ayse.locator(`[data-testid="remote-account-grant"][data-project-id="${r.beta}"]`).check();
+    await expect.poll(() => auditRows(r.a).filter((x) => x.event === "grant").length, { timeout: UI_MS }).toBe(1);
+  }
+  const list = (await rawRpc(r.a.page, "ListRemoteAudit", { limit: 50 })) as { ok: boolean; value: { kind: string; accountId: string | null }[] };
+  expect(list.ok).toBe(true);
+  const kinds = list.value.map((x) => x.kind);
+  expect(kinds.filter((k) => k === "pair")).toHaveLength(2);
+  if (r.beta !== undefined) expect(kinds).toContain("grant");
+  expect(kinds).toContain("connect");
+  await expect(accounts.getByTestId("remote-audit-row").first()).toBeVisible({ timeout: UI_MS });
+  await screenshot(r.a.page, "accounts-audit");
+  evidence("accounts-view", { view, audit: list.value });
+});
+
+test("revoke-device", async () => {
+  test.setTimeout(RIG_MS);
+  const r = await rig();
+  const remote = await openRemoteWindow(r.c, r.host.hostId);
+  const c1 = await live(r, r.cDevice);
+  const c2 = await live(r, r.cDevice);
+  const b1 = await live(r, r.bDevice);
+  const { accounts } = await accountsSection(r.a.page);
+  const cRow = deviceRow(accounts, r.cDevice.deviceId);
+  await expect(cRow.getByTestId("remote-device-revoke")).toHaveText(COPY.revokeDevice);
+  await cRow.getByTestId("remote-device-revoke").click();
+  const t0 = Date.now();
+  await cRow.getByTestId("remote-device-revoke-confirm").click();
+  const [x1, x2] = await Promise.all([c1.closedAt, c2.closedAt]);
+  const s1 = await c1.streamEnded;
+  expect(x1.code).toBe(CLOSE.revoked);
+  expect(x2.code).toBe(CLOSE.revoked);
+  expect(Math.max(x1.at, x2.at, s1.at) - t0).toBeLessThanOrEqual(REVOKE_REACH_MS);
+  // Later requests: 401 (the key holder is told it is unpaired).
+  expect(await signedGet(r, r.cDevice)).toEqual({ status: 401, refusal: "unpaired" });
+  await expect(remoteSession({ port: r.host.port, hostId: r.host.hostId, device: r.cDevice })).rejects.toThrow(/401/);
+  // B unaffected.
+  expect(await b1.session.call("GetAppInfo", {})).toMatchObject({ ok: true });
+  // C's window shows the pairing was removed.
+  await expect(remote.getByTestId("link-overlay")).toHaveAttribute("data-state", "removed", { timeout: UI_MS });
+  await screenshot(remote, "revoke-device-client");
+  await expect(cRow).toHaveCount(0, { timeout: UI_MS });
+  await screenshot(r.a.page, "revoke-device-host");
+  const revokes = auditRows(r.a).filter((x) => x.event === "revoke");
+  expect(revokes).toEqual([expect.objectContaining({ deviceId: r.cDevice.deviceId, accountId: r.cDevice.accountId })]);
+  expect(query(r.a, `SELECT ended_reason AS reason, revoked_at AS at FROM paired_devices WHERE id = ?`, r.cDevice.deviceId)[0]).toMatchObject({ reason: "revoked" });
+  evidence("revoke-device", { reachMs: Math.max(x1.at, x2.at, s1.at) - t0, codes: [x1.code, x2.code], revokes });
+});
+
+test("revoke-account", async () => {
+  test.setTimeout(RIG_MS * 2);
+  const r = await rig();
+  // A second device of Ayşe's account (a row as pairing writes it).
+  const extra = makeDevice();
+  const db = new DatabaseSync(join(r.a.dataDir, DB_FILE));
+  try {
+    db.prepare(`INSERT INTO paired_devices (id, account_id, name, device_pub, paired_at) VALUES (?, ?, ?, ?, ?)`).run(
+      extra.deviceId,
+      r.cDevice.accountId,
+      "Ayşe's iMac",
+      extra.devicePub,
+      new Date().toISOString(),
+    );
+  } finally {
+    db.close();
+  }
+  const second: PairedDevice = { deviceId: extra.deviceId, deviceKey: extra.deviceKey, accountId: r.cDevice.accountId };
+  const c1 = await live(r, r.cDevice);
+  const c2 = await live(r, second);
+  const b1 = await live(r, r.bDevice);
+  const { accounts } = await accountsSection(r.a.page);
+  const ayse = accountRow(accounts, r.cDevice.accountId);
+  await expect(ayse.getByTestId("remote-account-revoke")).toHaveText(COPY.revokeAccount);
+  await ayse.getByTestId("remote-account-revoke").click();
+  const t0 = Date.now();
+  await ayse.getByTestId("remote-account-revoke-confirm").click();
+  const [x1, x2] = await Promise.all([c1.closedAt, c2.closedAt]);
+  expect([x1.code, x2.code]).toEqual([CLOSE.revoked, CLOSE.revoked]);
+  expect(Math.max(x1.at, x2.at) - t0).toBeLessThanOrEqual(REVOKE_REACH_MS);
+  expect((await signedGet(r, r.cDevice)).status).toBe(401);
+  expect((await signedGet(r, second)).status).toBe(401);
+  expect(await b1.session.call("GetAppInfo", {})).toMatchObject({ ok: true });
+  await expect(ayse).toHaveCount(0, { timeout: UI_MS });
+  await screenshot(r.a.page, "revoke-account");
+  const audit = auditRows(r.a).filter((x) => x.event === "revoke");
+  expect(audit).toEqual([expect.objectContaining({ accountId: r.cDevice.accountId, deviceId: null })]);
+
+  // A re-pair after the revoke never revives what was revoked: a new account row, the old account
+  // and both old devices stay revoked and keep failing.
+  const revokedAt = query(r.a, `SELECT revoked_at AS at FROM remote_accounts WHERE id = ?`, r.cDevice.accountId)[0]!.at;
+  await pair(auth!, r.a, r.c, r.host, "ayse", [r.alpha]);
+  const again = deviceOf(r.a, r.c, r.host.hostId);
+  expect(again.accountId).not.toBe(r.cDevice.accountId);
+  expect(again.deviceId).not.toBe(r.cDevice.deviceId);
+  expect(query(r.a, `SELECT revoked_at AS at FROM remote_accounts WHERE id = ?`, r.cDevice.accountId)[0]!.at).toBe(revokedAt);
+  const oldDevices = query(r.a, `SELECT id, revoked_at AS at FROM paired_devices WHERE account_id = ?`, r.cDevice.accountId);
+  expect(oldDevices.every((d) => d.at !== null)).toBe(true);
+  expect((await signedGet(r, r.cDevice)).status).toBe(401);
+  expect((await signedGet(r, second)).status).toBe(401);
+  const fresh = await live(r, again);
+  expect(await fresh.session.call("GetAppInfo", {})).toMatchObject({ ok: true });
+  evidence("revoke-account", { reachMs: Math.max(x1.at, x2.at) - t0, audit, repaired: { accountId: again.accountId, oldDevices } });
+});
+
+test("signout-client-ends-pairing", async () => {
+  test.setTimeout(RIG_MS);
+  const r = await rig();
+  const c1 = await live(r, r.cDevice);
+  expect(pairedHostRows(r.c)).toHaveLength(1);
+  const t0 = Date.now();
+  await signOut(r.c);
+  const x = await c1.closedAt;
+  expect(x.code).toBe(CLOSE.unpaired);
+  expect(x.at - t0).toBeLessThanOrEqual(REVOKE_REACH_MS);
+  await expect.poll(() => auditRows(r.a).filter((e) => e.event === "signed-out" && e.deviceId === r.cDevice.deviceId).length, { timeout: UI_MS }).toBe(1);
+  expect(query(r.a, `SELECT ended_reason AS reason FROM paired_devices WHERE id = ?`, r.cDevice.deviceId)[0]).toMatchObject({ reason: "signed-out" });
+  // C's pin and sealed key are gone.
+  await expect.poll(() => pairedHostRows(r.c).length, { timeout: UI_MS }).toBe(0);
+  expect((await signedGet(r, r.cDevice)).status).toBe(401);
+  // Signing back in brings nothing back: no paired host, so reconnecting needs a new pairing.
+  await signInGoogle(auth!, r.c, "ayse");
+  const panel = await openSettings(r.c.page);
+  await expect(panel.getByTestId("settings-paired-hosts").getByTestId("paired-host-row")).toHaveCount(0);
+  await screenshot(r.c.page, "signout-client-no-hosts");
+  await r.c.page.keyboard.press("Escape");
+  // B unaffected.
+  expect(await (await live(r, r.bDevice)).session.call("GetAppInfo", {})).toMatchObject({ ok: true });
+  evidence("signout-client-ends-pairing", { reachMs: x.at - t0, audit: auditRows(r.a) });
+});
+
+test("signout-host-ends-all", async () => {
+  test.setTimeout(RIG_MS * 2);
+  const r = await rig();
+  const remote = await openRemoteWindow(r.b, r.host.hostId);
+  const b1 = await live(r, r.bDevice);
+  const c1 = await live(r, r.cDevice);
+  expect(await presentAfter(r.type, ADVERT_GONE_MS)).toHaveLength(1);
+  const t0 = Date.now();
+  await signOut(r.a);
+  const [xb, xc] = await Promise.all([b1.closedAt, c1.closedAt]);
+  expect([xb.code, xc.code]).toEqual([CLOSE.hostSignedOut, CLOSE.hostSignedOut]);
+  expect(Math.max(xb.at, xc.at) - t0).toBeLessThanOrEqual(REVOKE_REACH_MS);
+  expect(await listening(r.host.port)).toBe(false);
+  expect(await presentAfter(r.type, ADVERT_GONE_MS)).toHaveLength(0);
+  await expect(remote.getByTestId("link-overlay")).toHaveAttribute("data-state", "host-signed-out", { timeout: UI_MS });
+  await screenshot(remote, "signout-host-client");
+  expect(auditRows(r.a).filter((e) => e.event === "signed-out")).toHaveLength(1);
+  // A signs back in and turns remote access on: B and C must pair again.
+  await signInGoogle(auth!, r.a, "owner");
+  const back = await turnOn(r.a);
+  expect(back.port).toBe(r.host.port);
+  expect((await signedGet(r, r.bDevice)).status).toBe(401);
+  expect((await signedGet(r, r.cDevice)).status).toBe(401);
+  await expect(remote.getByTestId("link-overlay")).toHaveAttribute("data-state", "host-signed-out");
+  await pair(auth!, r.a, r.b, r.host, "owner", []);
+  const again = deviceOf(r.a, r.b, r.host.hostId);
+  expect(again.deviceId).not.toBe(r.bDevice.deviceId);
+  expect(await (await live(r, again)).session.call("GetAppInfo", {})).toMatchObject({ ok: true });
+  evidence("signout-host-ends-all", { reachMs: Math.max(xb.at, xc.at) - t0, audit: auditRows(r.a) });
+});
+
+test("reset-identity", async () => {
+  test.setTimeout(RIG_MS);
+  const r = await rig();
+  const remote = await openRemoteWindow(r.b, r.host.hostId);
+  const b1 = await live(r, r.bDevice);
+  const pubBefore = String(query(r.a, `SELECT public_key AS k FROM remote_host`)[0]!.k);
+  const { section } = await accountsSection(r.a.page);
+  await expect(section.getByTestId("remote-reset-identity")).toHaveText(COPY.resetIdentity);
+  await section.getByTestId("remote-reset-identity").click();
+  await screenshot(r.a.page, "reset-identity-confirm");
+  const t0 = Date.now();
+  await section.getByTestId("remote-reset-identity-confirm").click();
+  const x = await b1.closedAt;
+  expect(x.code).toBe(CLOSE.identityReset);
+  expect(x.at - t0).toBeLessThanOrEqual(REVOKE_REACH_MS);
+  const [row] = query(r.a, `SELECT host_id AS id, public_key AS k FROM remote_host`);
+  expect(row!.id).toBe(r.host.hostId);
+  expect(row!.k).not.toBe(pubBefore);
+  expect(query(r.a, `SELECT count(*) AS n FROM paired_devices WHERE revoked_at IS NULL`)[0]!.n).toBe(0);
+  expect(auditRows(r.a).filter((e) => e.event === "reset")).toHaveLength(1);
+  await expect(remote.getByTestId("link-overlay")).toHaveAttribute("data-state", "identity-changed", { timeout: UI_MS });
+  await screenshot(remote, "reset-identity-client");
+  // Still on, same port, answering with the new key.
+  expect(await listening(r.host.port)).toBe(true);
+  evidence("reset-identity", { reachMs: x.at - t0 });
+});
+
+test("no-time-limit", async () => {
+  test.setTimeout(RIG_MS);
+  const offsetDir = join(test.info().outputDir);
+  const aOffset = join(offsetDir, `a-offset-${randomUUID()}`);
+  const bOffset = join(offsetDir, `b-offset-${randomUUID()}`);
+  const r = await rig({ a: { AFTERMATH_TEST_CLOCK_OFFSET_FILE: aOffset }, b: { AFTERMATH_TEST_CLOCK_OFFSET_FILE: bOffset } });
+  const remote = await openRemoteWindow(r.b, r.host.hostId);
+  writeFileSync(aOffset, String(THIRTY_DAYS_MS));
+  writeFileSync(bOffset, String(THIRTY_DAYS_MS));
+  // New signed connections after the jump: a fresh session from B's own server (its proxy) works.
+  const proxied = await proxySession(remote, r.host.hostId);
+  sessions.push(proxied);
+  expect(await proxied.call("GetAppInfo", {})).toMatchObject({ ok: true });
+  await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "online");
+  // No prompt anywhere: both still signed in, no pairing asked for.
+  for (const inst of [r.a, r.b]) {
+    const state = (await rawRpc(inst.page, "AuthState", {})) as { ok: boolean; value: { signedIn: boolean } };
+    expect(state.value.signedIn).toBe(true);
+  }
+  await expect(r.b.page.getByTestId("pairing-screen")).toHaveCount(0);
+  await screenshot(remote, "no-time-limit");
+  evidence("no-time-limit", { offsetMs: THIRTY_DAYS_MS });
+});
+
+test("host-chip-and-notify", async () => {
+  test.setTimeout(RIG_MS);
+  const r = await rig();
+  const before = (await notifyLog(r.a.app)).length;
+  await live(r, r.bDevice);
+  await live(r, r.cDevice);
+  // Two sockets of one device count once.
+  await live(r, r.cDevice);
+  const chip = r.a.page.getByTestId("remote-chip");
+  await expect(chip).toHaveText(COPY.chip(2, [YOU, FAKE_ACCOUNTS.ayse.name]), { timeout: UI_MS });
+  await screenshot(r.a.page, "host-chip");
+  await expect
+    .poll(async () => (await notifyLog(r.a.app)).slice(before).filter((e) => e.title === COPY.connected(AYSE_DEVICE)).length, { timeout: UI_MS })
+    .toBe(1);
+  const log = (await notifyLog(r.a.app)).slice(before);
+  expect(log.filter((e) => e.title === COPY.connected(OWNER_DEVICE))).toHaveLength(1);
+  // The chip opens the accounts list.
+  await chip.click();
+  await expect(r.a.page.getByTestId("remote-accounts")).toBeVisible({ timeout: UI_MS });
+  evidence("host-chip-and-notify", { notifications: log.map((e) => ({ title: e.title, body: e.body })) });
+});
+
+test("remote-never-manages-access", async () => {
+  test.setTimeout(RIG_MS);
+  const r = await rig();
+  const NO_ID = "no-such-id";
+  const tags: Record<string, unknown> = {
+    SetGrants: { accountId: r.cDevice.accountId, projectIds: [r.alpha, ...(r.beta === undefined ? [] : [r.beta])] },
+    RevokeDevice: { deviceId: r.cDevice.deviceId },
+    RevokeAccount: { accountId: r.cDevice.accountId },
+    ResetIdentity: {},
+    WatchRemoteAccounts: {},
+    ListRemoteAudit: { limit: 10 },
+    OpenPairingWindow: {},
+    ClosePairingWindow: {},
+    DecidePairing: { requestId: NO_ID, decision: "approve", grants: [], sameAs: null },
+    SetRemoteAccess: { on: false },
+    SignOut: {},
+    CreateAccount: { kind: "claude", name: "x", shareSetup: false },
+    RemoveAccount: { accountId: NO_ID },
+    CheckAccountLogin: { accountId: NO_ID },
+    ForgetHost: { hostId: NO_ID },
+  };
+  const snapshot = () => ({
+    accounts: query(r.a, `SELECT * FROM remote_accounts ORDER BY id`),
+    devices: query(r.a, `SELECT * FROM paired_devices ORDER BY id`),
+    grants: query(r.a, `SELECT account_id, project_id FROM remote_grants ORDER BY account_id, project_id`),
+    host: query(r.a, `SELECT host_id, public_key, enabled FROM remote_host`),
+  });
+  const before = snapshot();
+  const answers: Record<string, string> = {};
+  for (const [who, d] of [["B", r.bDevice], ["C", r.cDevice]] as const) {
+    const s = await live(r, d);
+    for (const [tag, payload] of Object.entries(tags)) {
+      const exit = await s.session.call(tag, payload);
+      answers[`${who}:${tag}`] = exit.ok ? "ok" : exit.tag;
+      expect(exit.ok, `${who} ${tag}`).toBe(false);
+      if (!exit.ok) expect(exit.tag, `${who} ${tag}`).toBe("NotFound");
+    }
+  }
+  expect(snapshot()).toEqual(before);
+  const state = (await rawRpc(r.a.page, "AuthState", {})) as { value: { signedIn: boolean } };
+  expect(state.value.signedIn).toBe(true);
+  expect(await listening(r.host.port)).toBe(true);
+  evidence("remote-never-manages-access", answers);
+});
+
+test("audit-retention", async () => {
+  test.setTimeout(RIG_MS);
+  auth = { issuer: await startFakeIssuer(), browser: await captureBrowser() };
+  const type = `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp`;
+  const a = await launch("A", type);
+  current = { a } as Rig;
+  await signInGoogle(auth, a, "owner");
+  const host = await turnOn(a);
+  // Overfill both tables, then a new event: each keeps exactly the newest `AUDIT_ROWS_MAX` rows.
+  const device = makeDevice();
+  const { accountId } = seedPairedDevice(join(a.dataDir, DB_FILE), device, { name: "Seed", kind: "person" });
+  const project = String(query(a, `SELECT id FROM projects LIMIT 1`)[0]!.id);
+  const db = new DatabaseSync(join(a.dataDir, DB_FILE));
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    db.exec("BEGIN");
+    const old = new Date(Date.now() - DAY_MS).toISOString();
+    // Activity a second newer than the seeded audit rows: the merged list shows it right after the revoke.
+    const newer = new Date(Date.now() - DAY_MS + 1_000).toISOString();
+    const audit = db.prepare(`INSERT INTO remote_audit (at, event, account_id, device_id, detail) VALUES (?, 'connect', ?, ?, '{}')`);
+    const activity = db.prepare(`INSERT INTO remote_activity (id, project_id, at, text, actor) VALUES (?, ?, ?, 'Deleted by Seed (remote)', ?)`);
+    for (let i = 0; i < AUDIT_ROWS_MAX + AUDIT_OVERFILL; i++) {
+      audit.run(old, accountId, device.deviceId);
+      activity.run(randomUUID(), project, newer, JSON.stringify({ accountId, name: "Seed", remote: true }));
+    }
+    db.exec("COMMIT");
+  } finally {
+    db.close();
+  }
+  // A new audit row (a revoke) and a new activity row (through the normal write) prune the tables.
+  expect(await rawRpc(a.page, "RevokeDevice", { deviceId: device.deviceId })).toMatchObject({ ok: true });
+  const count = (table: string) => Number(query(a, `SELECT count(*) AS n FROM ${table}`)[0]!.n);
+  await expect.poll(() => count("remote_audit"), { timeout: UI_MS }).toBe(AUDIT_ROWS_MAX);
+  expect(query(a, `SELECT event FROM remote_audit ORDER BY id DESC LIMIT 1`)[0]!.event).toBe("revoke");
+  expect(count("remote_activity")).toBeGreaterThan(AUDIT_ROWS_MAX);
+  // A relaunch prunes remote_activity too (and the list merges both, newest first).
+  const again = await relaunchInstance(a);
+  current = { a: again } as Rig;
+  await expect.poll(() => count("remote_activity"), { timeout: UI_MS }).toBe(AUDIT_ROWS_MAX);
+  const list = (await rawRpc(again.page, "ListRemoteAudit", { limit: 5 })) as { ok: boolean; value: { kind: string }[] };
+  expect(list.value[0]!.kind).toBe("revoke");
+  expect(list.value.map((x) => x.kind)).toContain("activity");
+  evidence("audit-retention", { max: AUDIT_ROWS_MAX, port: host.port });
+});
