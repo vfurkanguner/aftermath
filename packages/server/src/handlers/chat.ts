@@ -1,6 +1,8 @@
-import { ChatRpcs, DbError } from "@aftermath/contracts";
+import { isAbsolute } from "node:path";
+import { ChatRpcs, DbError, NotGitRepo } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { ChatService } from "../chat/chat-service.js";
+import { currentRemote } from "../remote/caller.js";
 import { WorktreeChatService } from "../worktree-chats/service.js";
 
 /** Fixed text: the raw error (SQL, paths, payloads) never reaches the client or the log. */
@@ -37,7 +39,15 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
     return {
       GetAgents: () => Effect.sync(() => chat.getAgents()),
       WatchWorkspace: () => chat.watchWorkspace().pipe(dbBoundaryStream("WatchWorkspace")),
-      AddProject: ({ path }) => chat.addProject(path).pipe(dbBoundary("AddProject")),
+      // A remote Mac picks the path with `ListHostDirectory` (absolute, on this Mac); a relative
+      // one would resolve against this server's working directory, so it is refused.
+      AddProject: ({ path }) =>
+        currentRemote.pipe(
+          Effect.flatMap((remote) =>
+            remote !== undefined && !isAbsolute(path) ? Effect.fail(new NotGitRepo({ path })) : chat.addProject(path),
+          ),
+          dbBoundary("AddProject"),
+        ),
       // Phase 10 T12: only `worktree: true` reaches the worktree-chat service; a root chat's
       // create is today's path untouched (no git call, no lock, no extra query).
       CreateThread: ({ worktree, ...payload }) =>

@@ -15,7 +15,7 @@ import { Context, Effect, Stream } from "effect";
 import { type Rpc, type RpcGroup, RpcSchema } from "effect/rpc";
 import { SqlClient } from "effect/sql";
 import { projectOfThread, projectsOfThreads } from "../db/remote-grants.js";
-import { currentRemote } from "./access-guard.js";
+import { currentRemote } from "./caller.js";
 import { RemoteAccessRegistry, type RemoteAccessRegistryShape } from "./registry.js";
 import type { RemoteCaller } from "./signing.js";
 

@@ -7,15 +7,16 @@ import {
   OWN_UPLOAD_TAGS,
   REMOTE_ACCESS,
 } from "@aftermath/contracts";
-import { Context, Deferred, Effect, Layer, Option } from "effect";
-import { HttpRouter } from "effect/http";
+import { Deferred, Effect, Layer, Option } from "effect";
 import { RpcSchema } from "effect/rpc";
 import { SqlClient } from "effect/sql";
 import { AttachmentStore } from "../media/attachment-store.js";
 import { TerminalService } from "../terminal/terminal-service.js";
 import { RemoteAccessRegistry } from "./registry.js";
 import { ownUpload, type ResolverDeps, resolveProject } from "./resolvers.js";
-import type { RemoteCaller } from "./signing.js";
+
+export { Caller, type CallerValue, currentRemote, LOCAL_CALLER, localCallerMiddleware, remoteCallerOf } from "./caller.js";
+import { Caller } from "./caller.js";
 
 /*
  * The access guard (remote-access spec, "Access table, project grants and attribution"): one RPC
@@ -35,22 +36,6 @@ import type { RemoteCaller } from "./signing.js";
  * with `AccessRemoved { projectId }`. No caller at all (a route mounted without one) is a defect:
  * the guard fails closed, never open.
  */
-
-export type CallerValue = { readonly _tag: "Local" } | { readonly _tag: "Remote"; readonly remote: RemoteCaller };
-
-/** Who is calling: this Mac's own window (the loopback app), or a paired device (the LAN app). */
-export class Caller extends Context.Service<Caller, CallerValue>()("aftermath/Caller") {}
-
-export const LOCAL_CALLER: CallerValue = { _tag: "Local" };
-export const remoteCallerOf = (remote: RemoteCaller): CallerValue => ({ _tag: "Remote", remote });
-
-/** The remote caller of the current request, if any (handlers: uploads, `AddProject`, filters). */
-export const currentRemote: Effect.Effect<RemoteCaller | undefined> = Effect.map(Effect.serviceOption(Caller), (c) =>
-  Option.isSome(c) && c.value._tag === "Remote" ? c.value.remote : undefined,
-);
-
-/** The loopback app's routes run as `Local` (its token guard already admitted them). */
-export const localCallerMiddleware = HttpRouter.middleware((effect) => Effect.provideService(effect, Caller, LOCAL_CALLER), { global: true });
 
 const RPC_WHAT = "rpc";
 const NO_CALLER = "access guard: a request reached the RPC server with no caller";
