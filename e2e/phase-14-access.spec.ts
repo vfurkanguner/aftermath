@@ -1239,6 +1239,12 @@ test("device-session-not-another-chats", async () => {
     expect({ ...h, id: "<id>" }, `${tag} reads like a missing session`).toEqual({ ...m, id: "<id>" });
     refusals[tag] = h;
   }
+  // Fix round 2 (N1): opening the device from the holder's own chat (its key is in `DeviceInUse`)
+  // re-grants nothing: C gets `DeviceInUse` again, and its input stays refused.
+  const viaHolder = await c.call("OpenDevice", { platform: "ios", id: udid, chatKey: ownerChat.id });
+  expect(viaHolder.ok ? "opened" : viaHolder.tag, "C opening from the holder's chat").toBe("DeviceInUse");
+  expectNotFound(await c.call("DeviceInput", { deviceSessionId: sessionId, event: touch }), "C input after opening from the holder's chat");
+  refusals.openFromHolderChat = viaHolder.ok ? "opened" : viaHolder.tag;
   // The take-over's target chat is checked too: never into a beta chat.
   const betaThread = await ownerThread(r, r.beta, "beta chat");
   const intoBeta = expectNotFound(await c.call("TakeOverDevice", { deviceSessionId: sessionId, chatKey: betaThread.id }), "C takes it into beta");
