@@ -12,7 +12,7 @@ import * as Cards from "../db/cards.js";
 import * as Projects from "../db/projects.js";
 import * as Threads from "../db/threads.js";
 import { SettingsService } from "../settings/settings-service.js";
-import { type NotificationText, type NotificationTextKind, notificationText, remoteConnectedText, summaryText, testText } from "./copy.js";
+import { type NotificationText, type NotificationTextKind, notificationText, remoteConnectedText, remoteThreadText, summaryText, testText } from "./copy.js";
 import { Presence } from "./presence.js";
 import { ShellPort } from "./shell-port.js";
 
@@ -94,6 +94,12 @@ export interface NotifierShape {
   readonly sendTest: Effect.Effect<void>;
   /** Remote access (Task 10): `{deviceName} connected`, to the host's present owner (the master switch applies). */
   readonly remoteConnected: (deviceName: string, accountName: string) => Effect.Effect<void>;
+  /**
+   * Remote access (fix round 1, I1): a thread on an open remote host asks for an approval or ended
+   * its turn. The kind switches apply; it shows while this app is in the background (or always, when
+   * the owner chose "always").
+   */
+  readonly remoteThread: (activity: { readonly kind: "approval" | "turn-finished"; readonly hostName: string; readonly title: string; readonly projectName: string }) => Effect.Effect<void>;
   /** Diagnostics `notify.timers` (summary + target prune fibers) / `notify.targets`. */
   readonly stats: () => { readonly timers: number; readonly targets: number };
 }
@@ -533,10 +539,18 @@ export const notifierLayer = (params: NotifierParams) =>
           post({ type: "notify", notificationId: crypto.randomUUID(), ...remoteConnectedText(deviceName, accountName), silent: silent() });
         });
 
+      const remoteThread: NotifierShape["remoteThread"] = (a) =>
+        Effect.sync(() => {
+          if (!port.connected || !kindEnabled(a.kind === "approval" ? "approval" : "turn-completed")) return;
+          if (settings.get().notify.when === "background" && focusedVisible()) return;
+          post({ type: "notify", notificationId: crypto.randomUUID(), ...remoteThreadText(a.kind, a), silent: silent() });
+        });
+
       return {
         shellEvents: Stream.fromPubSub(shellHub),
         sendTest,
         remoteConnected,
+        remoteThread,
         stats: () => ({
           timers: (summary.fiber === undefined ? 0 : 1) + (pruner.fiber === undefined ? 0 : 1),
           targets: targets.size,

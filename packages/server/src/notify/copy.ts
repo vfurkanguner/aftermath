@@ -134,3 +134,16 @@ export const remoteConnectedText = (deviceName: string, accountName: string): No
   title: cut(ACCOUNTS_COPY.connected.replace("{deviceName}", cleanName(deviceName)), NOTIFY_TITLE_MAX),
   body: cut(cleanName(accountName, UNKNOWN_ACCOUNT), NOTIFY_BODY_MAX),
 });
+
+/** Plan-chosen: a remote host's project in a body ("alpha on Mac Studio"). */
+const REMOTE_PROJECT = "{project} on {hostName}";
+
+/**
+ * Remote access (fix round 1, I1): a thread on an open remote host. The same titles as this Mac's
+ * own ("Needs approval", "Turn finished"); the body names the thread and the project on that host.
+ */
+export const remoteThreadText = (kind: "approval" | "turn-finished", names: { title: string; projectName: string; hostName: string }): NotificationText =>
+  notificationText(kind, {
+    title: names.title,
+    projectName: REMOTE_PROJECT.replace("{project}", cleanName(names.projectName)).replace("{hostName}", cleanName(names.hostName)),
+  });

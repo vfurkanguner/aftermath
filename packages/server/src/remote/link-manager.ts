@@ -74,6 +74,25 @@ const B64URL = "base64url";
 const NONCE_BYTES = REMOTE_NONCE_BITS / 8;
 const HTTP_UNAUTHORIZED = 401;
 const APP_INFO_REQUEST_ID = "1";
+/** The control socket's workspace subscription (fix round 1, I1): the host's threads, as this account may see them. */
+const WORKSPACE_REQUEST_ID = "2";
+
+/**
+ * A thread on an open host that needs this Mac's user (fix round 1, I1; spec: "The client notifies
+ * for its open remote host's threads"): it asks for an approval, or its turn finished.
+ */
+export interface HostActivity {
+  readonly hostId: string;
+  readonly hostName: string;
+  readonly kind: "approval" | "turn-finished";
+  readonly threadId: string;
+  readonly title: string;
+  readonly projectName: string;
+}
+
+type WorkspaceView = {
+  readonly projects?: readonly { readonly project?: { readonly name?: unknown }; readonly threads?: readonly { readonly id?: unknown; readonly title?: unknown; readonly status?: unknown }[] }[];
+};
 const NORMAL_CLOSE = 1000;
 
 interface PairingRow {
@@ -174,6 +193,13 @@ export interface LinkManagerConfig {
    * anyway: the key no longer exists.
    */
   readonly signOuts?: Stream.Stream<void> | undefined;
+  /**
+   * Fix round 1 (I1): while a host's link is held (its window open), the control socket watches the
+   * host's workspace (`WatchWorkspace`: a person's is filtered to its grants on the host) and reports
+   * each thread that starts waiting for an approval or ends a turn. The first view of each connection
+   * is the baseline (a reconnect never repeats old news).
+   */
+  readonly onHostActivity?: ((activity: HostActivity) => void) | undefined;
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -340,6 +366,35 @@ const makeLink = (
       });
       control = ws;
       let online = false;
+      /** Thread statuses as of the last workspace view on this connection (undefined: no baseline yet). */
+      let statuses: Map<string, string> | undefined;
+      const seeWorkspace = (value: unknown) => {
+        const next = new Map<string, string>();
+        for (const p of (value as WorkspaceView).projects ?? []) {
+          for (const t of p.threads ?? []) {
+            if (typeof t.id !== "string" || typeof t.status !== "string") continue;
+            next.set(t.id, t.status);
+            if (statuses === undefined) continue;
+            const before = statuses.get(t.id);
+            const kind =
+              t.status === "awaiting-approval" && before !== "awaiting-approval"
+                ? ("approval" as const)
+                : before === "running" && t.status === "idle"
+                  ? ("turn-finished" as const)
+                  : undefined;
+            if (kind !== undefined)
+              config.onHostActivity?.({
+                hostId: row.hostId,
+                hostName: row.name,
+                kind,
+                threadId: t.id,
+                title: typeof t.title === "string" ? t.title : "",
+                projectName: typeof p.project?.name === "string" ? p.project.name : "",
+              });
+          }
+        }
+        statuses = next;
+      };
       let settled = false;
       // Liveness: a ping every `LINK_PING_MS`; nothing back for `LINK_DEAD_AFTER_MS` ends the socket.
       let pinger: ReturnType<typeof setInterval> | undefined;
@@ -385,12 +440,19 @@ const makeLink = (
           return;
         }
         for (const raw of Array.isArray(parsed) ? parsed : [parsed]) {
-          const m = raw as { _tag?: string; requestId?: string; exit?: { _tag?: string; value?: { version?: unknown } } };
+          const m = raw as { _tag?: string; requestId?: string; values?: unknown[]; exit?: { _tag?: string; value?: { version?: unknown } } };
           if (m._tag === "Ping") ws.send(JSON.stringify({ _tag: "Pong" }));
+          if (m._tag === "Chunk" && m.requestId === WORKSPACE_REQUEST_ID) {
+            ws.send(JSON.stringify({ _tag: "Ack", requestId: WORKSPACE_REQUEST_ID }));
+            for (const v of m.values ?? []) seeWorkspace(v);
+            continue;
+          }
           if (m._tag !== "Exit" || m.requestId !== APP_INFO_REQUEST_ID || online) continue;
           if (m.exit?._tag === "Success" && m.exit.value?.version === config.appVersion) {
             online = true;
             setState("online");
+            if (config.onHostActivity !== undefined)
+              ws.send(JSON.stringify({ _tag: "Request", id: WORKSPACE_REQUEST_ID, tag: "WatchWorkspace", payload: {}, headers: [] }));
           } else {
             ws.close(NORMAL_CLOSE);
             finish({ kind: "final", state: "version-mismatch" });
