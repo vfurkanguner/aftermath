@@ -28,7 +28,7 @@ import { expect, type Page, test } from "@playwright/test";
 import { captureBrowser } from "./helpers/auth-browser";
 import { dnsSdProcessesFor, guardPidsFor, macNames, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { FAKE_CLIENT, startFakeIssuer } from "./helpers/fake-oidc";
-import { tapPairMessages, tapRequestHeads } from "./helpers/lan-tap";
+import { tapConnections, tapPairMessages, tapRequestHeads, wsTextMessages } from "./helpers/lan-tap";
 import { rawRpc } from "./helpers/observe";
 import { descendantsOf, psAll } from "./helpers/packaged";
 import { appServerPid } from "./helpers/perf";
@@ -200,7 +200,10 @@ const hostKeyOf = async (a: Instance): Promise<KeyObject> => {
 /** The pairing nonces (`hostNonce`, `clientNonce`) of every `/pair` socket, and every request nonce, from A's LAN tap. */
 const tappedNonces = (tapFile: string): { pairing: string[]; requests: string[] } => {
   const pairing: string[] = [];
-  for (const conn of tapPairMessages(tapFile, PAIR_PATH)) {
+  // Both directions: the client's frames (`clientNonce`) and the host's answers (`hostNonce`).
+  const pairConns = [...tapConnections(tapFile).values()].filter((c) => c.in.toString("latin1").startsWith(`GET ${PAIR_PATH}`));
+  const messages = [...tapPairMessages(tapFile, PAIR_PATH), ...pairConns.map((c) => wsTextMessages(c.out))];
+  for (const conn of messages) {
     for (const text of conn) {
       let parsed: unknown;
       try {
@@ -364,8 +367,9 @@ test("hygiene-secret-scan", async () => {
   };
   // The scan is not vacuous: every group the cycle must have produced holds values.
   for (const [name, values] of Object.entries(groups)) expect(values.length, `the harness knows some ${name}`).toBeGreaterThan(0);
-  // Three Google sign-ins and two pairing rounds: five ID tokens.
+  // Three Google sign-ins and two pairing rounds: five ID tokens; two pairings: a host and a client nonce each.
   expect(idTokens.length).toBeGreaterThanOrEqual(5);
+  expect(nonces.pairing.length).toBeGreaterThanOrEqual(4);
   // Positive control: the scanner does find a value that IS in the output.
   for (const inst of [r.a, r.b, r.c]) expect(scanForSecrets(inst, [CONTROL_LINE])).toContain("output");
 
