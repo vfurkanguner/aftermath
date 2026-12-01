@@ -239,12 +239,18 @@ const windowToken = (page: Page): Promise<string> => page.evaluate(() => (window
 
 // ---------------------------------------------------------------- sockets and processes
 
-/** `lsof` rows (`command pid … name`) for any TCP socket on `port`, in any state. */
-const tcpOn = (port: number): string[] =>
-  spawnSync("/usr/sbin/lsof", ["-nP", `-iTCP:${port}`], { encoding: "utf8" })
+/**
+ * `lsof` rows (`command pid … name`) for any TCP socket on `port`, in any state, except the
+ * harness's own (this worker and its children: the capture browser keeps sign-in sockets to the
+ * instances' loopback servers in CLOSE_WAIT until it closes).
+ */
+const tcpOn = (port: number): string[] => {
+  const harness = new Set([process.pid, ...descendantsOf(process.pid).map((r) => r.pid)]);
+  return spawnSync("/usr/sbin/lsof", ["-nP", `-iTCP:${port}`], { encoding: "utf8" })
     .stdout.split("\n")
     .slice(1)
-    .filter((l) => l.trim() !== "");
+    .filter((l) => l.trim() !== "" && !harness.has(Number(l.trim().split(/\s+/)[1])));
+};
 
 /** `lsof` rows for UDP 5353 (mDNS) held by any of `pids`. */
 const mdnsSocketsOf = (pids: readonly number[]): string[] =>
