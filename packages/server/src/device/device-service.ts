@@ -939,10 +939,12 @@ export const deviceServiceLayer = (opts: { readonly dataDir: string; readonly te
     DeviceService,
     Effect.gen(function* () {
       const db = yield* Effect.context<SqlClient.SqlClient>();
-      const record = yield* Effect.promise(() => openDevicePids(opts.dataDir));
+      // The audit first: the boot sweep below writes to it too (fix round 3: it was set after, so a
+      // sweep's own lines were never written).
+      setDeviceAudit(opts.testDeviceAudit);
       setXcrun(opts.testXcrun);
       setPsFailFile(opts.testPsFailFile);
-      setDeviceAudit(opts.testDeviceAudit);
+      const record = yield* Effect.promise(() => openDevicePids(opts.dataDir));
       // Markers a previous server left: its guards have run (or died); none of them is ours now.
       const markerDir = join(opts.dataDir, BOOT_MARKER_DIR);
       rmSync(markerDir, { recursive: true, force: true });
