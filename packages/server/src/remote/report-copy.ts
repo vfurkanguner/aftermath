@@ -1,4 +1,4 @@
-import { createWriteStream } from "node:fs";
+import { createWriteStream, type WriteStream } from "node:fs";
 import { type IncomingMessage, request as httpRequest } from "node:http";
 import {
   NotFound,
@@ -60,12 +60,24 @@ const reportTarget = (path: string): string | null => {
 const fetchInto = (link: HostLink, target: string, file: string): Promise<boolean> =>
   new Promise((resolve) => {
     let done = false;
+    let out: WriteStream | null = null;
     const finish = (ok: boolean) => {
       if (done) return;
       done = true;
       clearTimeout(deadline);
-      if (!ok) req.destroy();
-      resolve(ok);
+      if (ok) {
+        resolve(true);
+        return;
+      }
+      req.destroy();
+      // Fix round 2: the write stream is destroyed and the answer comes once it has closed, so the
+      // caller's removal of the file runs after its last write (and its open) can no longer re-make it.
+      const writer = out;
+      if (writer === null || writer.closed) resolve(false);
+      else {
+        writer.once("close", () => resolve(false));
+        writer.destroy();
+      }
     };
     const deadline = setTimeout(() => finish(false), REMOTE_TEST_REPORT_COPY_TIMEOUT_MS);
     const req = httpRequest({ method: "GET", path: target, headers: link.signedHeaders("GET", target), agent: link.agent, host: "remote" });
@@ -77,39 +89,41 @@ const fetchInto = (link: HostLink, target: string, file: string): Promise<boolea
         finish(false);
         return;
       }
-      const out = createWriteStream(file, { mode: FILE_MODE });
+      if (done) {
+        res.destroy();
+        return;
+      }
+      const stream = createWriteStream(file, { mode: FILE_MODE });
+      out = stream;
       let size = 0;
       res.on("data", (chunk: Buffer) => {
         size += chunk.length;
         if (size > REMOTE_TEST_REPORT_COPY_MAX_BYTES) {
           res.destroy();
-          out.destroy();
           finish(false);
         }
       });
-      res.once("error", () => {
-        out.destroy();
-        finish(false);
-      });
-      out.once("error", () => {
+      res.once("error", () => finish(false));
+      stream.once("error", () => {
         res.destroy();
         finish(false);
       });
-      out.once("finish", () => finish(size <= REMOTE_TEST_REPORT_COPY_MAX_BYTES));
-      res.pipe(out);
+      stream.once("close", () => finish(size <= REMOTE_TEST_REPORT_COPY_MAX_BYTES && stream.writableFinished));
+      res.pipe(stream);
     });
     req.end();
   });
 
 /**
- * The host's report at `path` copied to this Mac; this Mac's own `/test-report?cap=…` for it.
- * `NotFound` (one answer for every failure) when the link is not held or not online, the path is
- * not a report capability, the host refuses it, or it is too large.
+ * `copying`: the hosts with a copy in flight on this server (fix round 1, M3: one at a time per
+ * host; fix round 2: one set per server, made by its window handlers).
  */
-/** Hosts with a copy in flight (fix round 1, M3): one at a time per host. */
-const copying = new Set<string>();
-
-export const copyHostReport = (link: HostLink | undefined, path: string, caps: TestReportCapsShape): Effect.Effect<{ url: string }, NotFound> =>
+export const copyHostReport = (
+  link: HostLink | undefined,
+  path: string,
+  caps: TestReportCapsShape,
+  copying: Set<string>,
+): Effect.Effect<{ url: string }, NotFound> =>
   Effect.gen(function* () {
     const refused = new NotFound({ what: REPORT_WHAT, id: "" });
     const target = reportTarget(path);

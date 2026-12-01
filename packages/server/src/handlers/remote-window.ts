@@ -25,6 +25,8 @@ export const remoteWindowHandlersLayer = RemoteWindowRpcs.toLayer(
     const links = yield* LinkManager;
     const pairing = yield* PairingClient;
     const reports = yield* TestReportCaps;
+    /** Hosts with a report copy in flight on this server (one at a time per host). */
+    const copying = new Set<string>();
     const sql = yield* SqlClient.SqlClient;
     const withSql = Effect.provideService(SqlClient.SqlClient, sql);
     return {
@@ -37,7 +39,7 @@ export const remoteWindowHandlersLayer = RemoteWindowRpcs.toLayer(
         ),
       GetWindowLayout: () => windowHost.pipe(Effect.flatMap(getLayoutFor), withSql, dbBoundary("GetWindowLayout")),
       // Task 12: the host's report, copied here and opened from this Mac's own sandboxed route.
-      OpenHostTestReport: ({ path }) => windowHost.pipe(Effect.flatMap((hostId) => copyHostReport(links.existing(hostId), path, reports))),
+      OpenHostTestReport: ({ path }) => windowHost.pipe(Effect.flatMap((hostId) => copyHostReport(links.existing(hostId), path, reports, copying))),
       SaveWindowLayout: ({ layout }) =>
         windowHost.pipe(
           Effect.flatMap((hostId) => saveLayoutFor(hostId, layout)),
