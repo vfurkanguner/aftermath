@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
+import { AccessGuard, AccessRpcs } from "./access.js";
 import { AccountInvalid, AccountNotFound, AccountRpcs } from "./accounts.js";
 import { AppRpcs } from "./app.js";
 import { BoardRpcs, WorktreeError } from "./board.js";
@@ -141,4 +142,5 @@ export const AftermathRpcs = AppRpcs.merge(
   DeviceRpcs,
   AuthRpcs,
   RemoteRpcs,
-);
+  AccessRpcs,
+).middleware(AccessGuard);

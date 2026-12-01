@@ -18,6 +18,8 @@ import type { BootSecrets } from "./boot.js";
 import { authHandlersLayer } from "./handlers/auth.js";
 import { remoteHandlersLayer } from "./handlers/remote.js";
 import { remoteServiceLayer } from "./remote/remote-service.js";
+import { accessLayers, accessRegistryLayer, checkAccessTable, tagsOf, withAccessFilters } from "./remote/access-wiring.js";
+import { localCallerMiddleware } from "./remote/caller.js";
 import { approvalGateLayer } from "./chat/approval-gate.js";
 import { ChatService, type ThreadActivity, chatServiceLayer } from "./chat/chat-service.js";
 import { threadHubLayer } from "./chat/hub.js";
@@ -105,6 +107,8 @@ export interface StartServerOptions {
   readonly testBonjourType?: string | undefined;
   /** E2E only: the raw LAN bytes are appended to this file. */
   readonly testLanTap?: string | undefined;
+  /** E2E only: this tag is removed from the access table before the boot check. */
+  readonly testDropAccessTag?: string | undefined;
   /** E2E only: a stand-in for `/usr/bin/dns-sd`. */
   readonly testDnsSd?: string | undefined;
   /** E2E only: each LAN device lookup waits this long. */
@@ -260,6 +264,8 @@ export const startServer = (
   opts: StartServerOptions,
 ): Effect.Effect<RunningServer, ServerStartError> =>
   Effect.gen(function* () {
+    // The access table must class exactly the served tags (remote access, Task 9).
+    yield* checkAccessTable(tagsOf(AftermathRpcs), opts.testDropAccessTag);
     // The server lives until `close` runs (process shutdown). Resources close in
     // reverse: listener, chat engine (running turns), then the database.
     const scope = Scope.makeUnsafe();
@@ -459,6 +465,14 @@ export const startServer = (
       }),
     );
 
+    // The access table (remote access, Task 9): one registry for both apps. The RPC protocol is
+    // made here so the LAN app serves the same RPC server, behind its own signature guard.
+    const access = yield* Layer.buildWithScope(accessRegistryLayer.pipe(Layer.provide(Layer.succeedContext(db))), scope).pipe(
+      Effect.onError(() => close),
+    );
+    const accessParts = accessLayers(access);
+    const rpcProtocol = yield* RpcServer.makeProtocolWithHttpEffectWebsocket.pipe(Effect.provide(RpcSerialization.layerJson));
+
     // Remote access (host side): off by default; on needs the owner signed in, and a sign-out ends it.
     const remote = yield* Layer.buildWithScope(
       remoteServiceLayer({
@@ -467,6 +481,7 @@ export const startServer = (
         bonjourType: opts.testBonjourType ?? BONJOUR_SERVICE_TYPE,
         dataDir: opts.dataDir,
         lanTap: opts.testLanTap,
+        rpc: rpcProtocol.httpEffect,
         testDnsSd: opts.testDnsSd,
         testVerifyDelayMs: opts.testRemoteVerifyDelayMs,
       }).pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(db))),
@@ -494,6 +509,7 @@ export const startServer = (
       deviceHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices))),
       authHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth))),
       remoteHandlersLayer.pipe(Layer.provide(Layer.succeedContext(remote))),
+      accessParts.handlers,
       accountHandlersLayer.pipe(
         Layer.provide(Layer.succeedContext(terminals)),
         Layer.provide(Layer.succeedContext(engine)),
@@ -512,22 +528,35 @@ export const startServer = (
         Layer.provide(Layer.succeedContext(db)),
       ),
     );
-    const rpc = RpcServer.layerHttp({
-      group: AftermathRpcs,
-      path: RPC_PATH,
-      protocol: "websocket",
+    const rpc = RpcServer.layer(AftermathRpcs, {
       // A renderer that reloads or crashes mid-upload frees its upload slots at once, and its
       // presence report goes (a dead renderer never keeps a thread "visible").
       onDisconnect: (clientId) =>
         Context.get(media, AttachmentStore)
           .dropClient(clientId)
           .pipe(Effect.andThen(presence.drop(clientId))),
-    }).pipe(Layer.provide(handlers), Layer.provide(RpcSerialization.layerJson));
+    }).pipe(
+      // Non-owners see filtered answers; the guard classes every call by its caller.
+      Layer.provide(withAccessFilters(AftermathRpcs, handlers, access).pipe(Layer.provide(Layer.succeedContext(db)))),
+      Layer.provide(
+        accessParts.guard.pipe(
+          Layer.provide(Layer.succeedContext(terminals)),
+          Layer.provide(Layer.succeedContext(media)),
+          Layer.provide(Layer.succeedContext(db)),
+        ),
+      ),
+      Layer.provide(Layer.succeed(RpcServer.Protocol, rpcProtocol.protocol)),
+    );
+    const rpcRoute = HttpRouter.use((router) => router.add("GET", RPC_PATH, rpcProtocol.httpEffect));
     const files = filesRoute.pipe(Layer.provide(Layer.succeedContext(media)));
     const reports = testReportRoute.pipe(Layer.provide(Layer.succeedContext(kanban)));
     const deviceStream = deviceStreamRoute.pipe(Layer.provide(Layer.succeedContext(devices)));
     const signIn = authRoute.pipe(Layer.provide(Layer.succeedContext(auth)));
-    const app = Layer.mergeAll(rpc, files, reports, deviceStream, signIn).pipe(Layer.provide(tokenGuard(opts.token)));
+    // Every loopback route runs as this Mac's own window (`Local`).
+    const app = Layer.mergeAll(rpc, rpcRoute, files, reports, deviceStream, signIn).pipe(
+      Layer.provide(tokenGuard(opts.token)),
+      Layer.provide(localCallerMiddleware),
+    );
     // No per-request access log: the token-free `/files` route would let any local page or
     // process flood stderr. The server's own state lines are logged where they happen.
     const serverLayer = HttpRouter.serve(app, { disableListenLog: true, disableLogger: true }).pipe(

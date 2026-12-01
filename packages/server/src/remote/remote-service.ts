@@ -11,7 +11,7 @@ import { ADDRESS_IN_USE, LanTcpAcceptor, type ListenFailed } from "./acceptor.js
 import { type Advert, advertise } from "./bonjour.js";
 import { openRemotePids, setDnsSdBinary } from "./dns-sd.js";
 import { ensureIdentity, type HostIdentity, loadIdentity, resetIdentity } from "./identity.js";
-import { serveLan } from "./lan-listener.js";
+import { type LanRpcRoute, serveLan } from "./lan-listener.js";
 import { makeNonceCache } from "./nonce-cache.js";
 import { makeVerifier } from "./signing.js";
 
@@ -40,6 +40,8 @@ export interface RemoteServiceConfig {
   readonly dataDir: string;
   /** E2E (`AFTERMATH_TEST_LAN_TAP`): the raw LAN bytes, appended to this file. */
   readonly lanTap: string | undefined;
+  /** The RPC server's WebSocket route (shared with the loopback app); the LAN app serves it at `/rpc`. */
+  readonly rpc?: LanRpcRoute | undefined;
   /** E2E (`AFTERMATH_TEST_DNS_SD`): a stand-in for `/usr/bin/dns-sd`. */
   readonly testDnsSd?: string | undefined;
   /** E2E (`AFTERMATH_TEST_REMOTE_VERIFY_DELAY_MS`): each device lookup waits this long. */
@@ -235,7 +237,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
             now: Date.now,
             notBefore: bootedAt,
           });
-          yield* serveLan({ acceptor, host: config.bindHost, identity: id, verifier, pairingOpen: () => false }).pipe(Scope.provide(scope));
+          yield* serveLan({ rpc: config.rpc, acceptor, host: config.bindHost, identity: id, verifier, pairingOpen: () => false }).pipe(Scope.provide(scope));
           const advert = yield* advertOf(id, acceptor.port).pipe(Scope.provide(scope));
           return { advert, listenPort: acceptor.port };
         }).pipe(

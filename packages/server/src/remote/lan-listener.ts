@@ -12,11 +12,13 @@ import {
   LAN_SOCKETS_PER_DEVICE,
   LAN_UNAUTH_IN_FLIGHT_MAX,
   PAIR_PATH,
+  RPC_PATH,
 } from "@aftermath/contracts";
 import { NodeHttpServer, NodeHttpServerRequest } from "@effect/platform-node";
 import { Context, Duration, Effect, Layer, type Scope, Stream } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import type { RemoteAcceptor } from "./acceptor.js";
+import { Caller, remoteCallerOf } from "./caller.js";
 import type { HostIdentity } from "./identity.js";
 import { hostProofPayload, type RemoteCaller, type Verifier } from "./signing.js";
 
@@ -260,7 +262,8 @@ const lanGuard = (verifier: Verifier, tracker: ConnectionTracker, pairingOpen: (
         );
         if (caller === null) return unauthorized();
         if (!tracker.authenticate(incoming, caller.deviceId)) return unauthorized();
-        return yield* effect.pipe(Effect.provideService(CurrentRemoteCaller, caller));
+        // `Caller` is what the RPC access guard reads (Task 9): this device's account, never `Local`.
+        return yield* effect.pipe(Effect.provideService(CurrentRemoteCaller, caller), Effect.provideService(Caller, remoteCallerOf(caller)));
       }),
     { global: true },
   );
@@ -273,7 +276,12 @@ export interface LanListenerConfig {
   readonly verifier: Verifier;
   /** `/pair` passes unsigned only while this holds (the owner's pairing window, Task 5). */
   readonly pairingOpen: () => boolean;
+  /** The RPC server's WebSocket route; served at `/rpc` for signed devices (absent: no `/rpc`). */
+  readonly rpc?: LanRpcRoute | undefined;
 }
+
+/** The RPC server's WebSocket upgrade, as `RpcServer.makeProtocolWithHttpEffectWebsocket` makes it. */
+export type LanRpcRoute = Effect.Effect<HttpServerResponse.HttpServerResponse, never, Scope.Scope | HttpServerRequest.HttpServerRequest>;
 
 /** Serves the LAN app on the acceptor's connections until the scope closes; then every connection ends. */
 export const serveLan = (config: LanListenerConfig): Effect.Effect<void, never, Scope.Scope> =>
@@ -285,7 +293,12 @@ export const serveLan = (config: LanListenerConfig): Effect.Effect<void, never, 
     server.on("request", (req: IncomingMessage, res: ServerResponse) => tracker.onRequest(req, res));
     yield* Effect.addFinalizer(() => Effect.sync(() => tracker.destroyAll()));
     const helloAllowed = makeHelloBucket(Date.now);
-    const app = helloRoute(config.identity).pipe(Layer.provide(lanGuard(config.verifier, tracker, config.pairingOpen, helloAllowed)));
+    const rpc = config.rpc;
+    const routes =
+      rpc === undefined
+        ? helloRoute(config.identity)
+        : Layer.merge(helloRoute(config.identity), HttpRouter.use((router) => router.add("GET", RPC_PATH, rpc)));
+    const app = routes.pipe(Layer.provide(lanGuard(config.verifier, tracker, config.pairingOpen, helloAllowed)));
     const serverLayer = HttpRouter.serve(app, { disableListenLog: true, disableLogger: true }).pipe(
       Layer.provideMerge(
         NodeHttpServer.layer(() => server, {
