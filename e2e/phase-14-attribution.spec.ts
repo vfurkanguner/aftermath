@@ -84,6 +84,7 @@ const LINE = {
   renamed: (title: string) => `Renamed to “${title}”`,
   mode: (mode: string) => `Permission mode set to ${mode}`,
   sandbox: (sandbox: string) => `Sandbox set to ${sandbox}`,
+  createdThread: (mode: string, worktree: boolean) => `Created (permission mode ${mode}${worktree ? ", worktree" : ""})`,
 } as const;
 /** `SET_UP_E2E_COPY` (contracts): a Test card's error in a project with no e2e setup. */
 const COPY_SET_UP_E2E = "Set up e2e for this project";
@@ -488,6 +489,8 @@ test("attribution-other-actions", async () => {
   const ayse = actorOf(r, r.cDevice);
   const c = await connect(r, r.cDevice);
   const line = (text: string) => activityLine(text, ayse.name);
+  // Rows this test wrote only (a shared rig, `--repeat-each`): the project's own rows are scoped by time.
+  const since = new Date().toISOString();
   const remoteRows = (where: string, ...params: string[]) =>
     query(r.a, `SELECT card_id AS cardId, thread_id AS threadId, subject, text, actor FROM remote_activity WHERE ${where} ORDER BY at, rowid`, ...params).map((x) => ({
       cardId: x.cardId === null ? null : String(x.cardId),
@@ -501,6 +504,20 @@ test("attribution-other-actions", async () => {
     expect
       .poll(() => query(r.a, `SELECT 1 FROM card_runs WHERE card_id = ? AND state IN ('pending', 'queued', 'running')`, cardId).length, { timeout: TEST_RUN_MS, ...POLL })
       .toBe(0);
+
+  // Threads C creates: the mode each starts in, and the worktree one makes.
+  const created = ok<{ id: string; title: string }>(
+    await c.call("CreateThread", { projectId: r.alpha, agent: "claude", model: "haiku", permissionMode: "ask", title: "attribution created by C" }),
+    "CreateThread",
+  );
+  const createdChat = ok<{ id: string; title: string }>(
+    await c.call("CreateThread", { projectId: r.alpha, agent: "claude", model: "haiku", permissionMode: "auto", title: "attribution chat by C", worktree: true }),
+    "CreateThread worktree",
+  );
+  expect(remoteRows("thread_id = ?", created.id)).toEqual([
+    { cardId: null, threadId: created.id, subject: created.title, text: line(LINE.createdThread("ask", false)), actor: ayse },
+  ]);
+  expect(remoteRows("thread_id = ?", createdChat.id).map((x) => x.text)).toEqual([line(LINE.createdThread("auto", true))]);
 
   // A thread's title, mode and sandbox, changed by C; then the same change by A writes nothing.
   const thread = await createThread(r.a.page, r.alpha, "attribution settings", { permissionMode: "auto" });
@@ -552,11 +569,14 @@ test("attribution-other-actions", async () => {
     line(LINE.worktreeRecreated),
   ]);
   const resumedTitle = `${HANG} attribution resume`;
+  const [resumedWorktree] = query(r.a, `SELECT id FROM worktrees WHERE card_id = ?`, resumed.id);
   ok(await c.call("DeleteCard", { cardId: resumed.id }), "DeleteCard");
   expect(remoteRows("card_id = ?", resumed.id)).toEqual([{ cardId: resumed.id, threadId: null, subject: resumedTitle, text: line(LINE.deleted), actor: ayse }]);
+  // The deleted card's worktree is now an orphan (this run's, not an earlier repeat's).
   const orphans = ok<{ id: string }[]>(await c.call("ListOrphanWorktrees", { projectId: r.alpha }), "ListOrphanWorktrees");
-  expect(orphans.length).toBeGreaterThan(0);
-  const removedOrphan = ok<{ removed: boolean }>(await c.call("RemoveOrphanWorktree", { worktreeId: orphans[0]!.id, force: true, deleteBranch: false }), "RemoveOrphanWorktree");
+  const orphanId = String(resumedWorktree?.id);
+  expect(orphans.map((o) => o.id)).toContain(orphanId);
+  const removedOrphan = ok<{ removed: boolean }>(await c.call("RemoveOrphanWorktree", { worktreeId: orphanId, force: true, deleteBranch: false }), "RemoveOrphanWorktree");
   expect(removedOrphan.removed).toBe(true);
 
   // Test settings, then "Set up e2e" on a Test card whose test found no e2e setup.
@@ -571,13 +591,14 @@ test("attribution-other-actions", async () => {
   expect(activityOf(r, setup.id).map((l) => l.text)).toEqual([line(LINE.created(LABEL.todo)), line(LINE.moved(LABEL.test)), line(LINE.setUpE2e)]);
 
   // The project's lines outside cards and threads: the orphan and the test settings.
-  const projectLines = remoteRows("project_id = ? AND card_id IS NULL AND thread_id IS NULL", r.alpha);
+  const projectLines = remoteRows("project_id = ? AND card_id IS NULL AND thread_id IS NULL AND at >= ?", r.alpha, since);
   expect(projectLines.map((x) => x.text)).toEqual([line(LINE.orphanRemoved), line(LINE.testSettings)]);
   // Every line is Ayşe's, as A stored her.
-  const all = remoteRows("project_id = ?", r.alpha);
+  const all = remoteRows("project_id = ? AND at >= ?", r.alpha, since);
   for (const x of all) expect(x.actor).toEqual(ayse);
   for (const id of [undone.id, setup.id]) for (const l of activityOf(r, id)) expect(l.actor).toEqual(ayse);
   evidence(t, {
+    createdThreads: { plain: remoteRows("thread_id = ?", created.id), worktree: remoteRows("thread_id = ?", createdChat.id) },
     thread: { id: thread.id, lines: threadLines },
     worktreeChat: { id: chat.id, lines: remoteRows("thread_id = ?", chat.id) },
     undoCard: activityOf(r, undone.id),
