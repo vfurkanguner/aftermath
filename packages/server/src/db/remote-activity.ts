@@ -18,6 +18,9 @@ export const TEST_SETTINGS_LINE = "Test settings changed";
 export const renamedLine = (title: string): string => `Renamed to “${title}”`;
 export const modeLine = (mode: string): string => `Permission mode set to ${mode}`;
 export const sandboxLine = (sandbox: string): string => `Sandbox set to ${sandbox}`;
+/** A thread created remotely: the permission mode it starts in, and whether it made a worktree. */
+export const createdThreadLine = (mode: string, worktree: boolean): string =>
+  `Created (permission mode ${mode}${worktree ? ", worktree" : ""})`;
 export const THREAD_WORKTREE_REMOVED_LINE = "Worktree removed";
 export const THREAD_WORKTREE_RECREATED_LINE = "Worktree recreated";
 
@@ -52,7 +55,11 @@ export const threadSubject = (threadId: string) =>
     const sql = yield* SqlClient.SqlClient;
     const rows = yield* sql<{ projectId: string; title: string }>`SELECT project_id AS projectId, title FROM threads WHERE id = ${threadId}`;
     return rows[0];
-  }).pipe(Effect.catchCause(() => Effect.succeed(undefined)));
+  }).pipe(
+    Effect.orDie,
+    // A lookup for a best-effort line: a failure means no line, an interrupt stays an interrupt.
+    Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(undefined))),
+  );
 
 /** A worktree's project, for a line about it; undefined when it is gone. */
 export const worktreeProject = (worktreeId: string) =>
@@ -60,4 +67,8 @@ export const worktreeProject = (worktreeId: string) =>
     const sql = yield* SqlClient.SqlClient;
     const rows = yield* sql<{ projectId: string }>`SELECT project_id AS projectId FROM worktrees WHERE id = ${worktreeId}`;
     return rows[0]?.projectId;
-  }).pipe(Effect.catchCause(() => Effect.succeed(undefined)));
+  }).pipe(
+    Effect.orDie,
+    // A lookup for a best-effort line: a failure means no line, an interrupt stays an interrupt.
+    Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(undefined))),
+  );

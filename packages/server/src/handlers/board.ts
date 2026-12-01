@@ -107,14 +107,11 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
         ).pipe(dbBoundary("RemoveWorktree")),
       RecreateWorktree: ({ cardId }) =>
         remote(board.recreateWorktree(cardId), cardLine(cardId, CardActivity.WORKTREE_RECREATED_LINE)).pipe(dbBoundary("RecreateWorktree")),
-      // The card and its activity go: the line is kept in `remote_activity`, with the title it had.
+      // The card and its activity go: the line is kept in `remote_activity` (written by `remove`,
+      // under the project lock, with the title it had).
       DeleteCard: ({ cardId }) =>
-        board.cardView(cardId).pipe(
-          Effect.flatMap((before) =>
-            remote(board.remove(cardId), (actor) =>
-              RemoteActivity.addAfter({ projectId: before.projectId, cardId, subject: before.title, line: RemoteActivity.DELETED_LINE, actor }),
-            ),
-          ),
+        currentActor.pipe(
+          Effect.flatMap((actor) => board.remove(cardId, actor)),
           dbBoundary("DeleteCard"),
         ),
       ListOrphanWorktrees: ({ projectId }) =>

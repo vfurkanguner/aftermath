@@ -323,8 +323,12 @@ export interface ChatServiceShape {
     attachmentIds: ReadonlyArray<string>,
     actor?: Actor,
   ) => Effect.Effect<{ readonly turnId: string }, NotFound | ThreadBusy | AttachmentRejected>;
-  /** `actor`: the remote account stopping the turn, stored on its `turn-interrupted`. */
-  readonly interruptTurn: (threadId: string, actor?: Actor) => Effect.Effect<void>;
+  /**
+   * `actor`: the remote account stopping the turn, stored on its `turn-interrupted`. True when this
+   * call asked a running turn to stop; false when there was none, or it was already stopping or
+   * ending (nothing was stopped by it).
+   */
+  readonly interruptTurn: (threadId: string, actor?: Actor) => Effect.Effect<boolean>;
   /** `actor`: the remote account answering, stored on the `approval-resolved`. */
   readonly respondToApproval: (
     threadId: string,
@@ -1102,7 +1106,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       Effect.suspend(() => {
         const turn = turns.get(threadId);
         // A turn already writing its terminal is over: never let this reach the next turn.
-        if (turn === undefined || turn.interrupted || turn.ending) return Effect.void;
+        if (turn === undefined || turn.interrupted || turn.ending) return Effect.succeed(false);
         turn.interrupted = true;
         turn.interruptActor = actor;
         return Deferred.succeed(turn.interruptRequested, undefined).pipe(
@@ -1127,7 +1131,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               ),
             ),
           ),
-          Effect.asVoid,
+          Effect.as(true),
         );
       });
 

@@ -43,6 +43,7 @@ import {
   type WorktreeState,
 } from "@aftermath/contracts";
 import * as CardActivity from "../db/card-activity.js";
+import * as RemoteActivity from "../db/remote-activity.js";
 import * as Settings from "../db/settings.js";
 import { defaultSuiteCommand, detectConfig, projectKey, readTestSettings, safeProjectFolder } from "./e2e-config.js";
 
@@ -137,7 +138,11 @@ export interface BoardServiceShape {
     /** A remote account's edit (remote-access Task 11): an "Edited by {name} (remote)" line. */
     readonly actor?: Actor | undefined;
   }) => Effect.Effect<CardDetail, CardNotFound | CardLocked | CardInvalid | AccountNotFound | AccountInvalid>;
-  readonly remove: (cardId: string) => Effect.Effect<void, CardNotFound | CardBusy>;
+  /**
+   * `actor`: a remote account's delete (remote-access Task 11): a `remote_activity` "Deleted by
+   * {name} (remote)" line with the card's title as read under the project lock.
+   */
+  readonly remove: (cardId: string, actor?: Actor) => Effect.Effect<void, CardNotFound | CardBusy>;
   /** `actor`: a remote account's (remote-access Task 11): an "Image added by {name} (remote)" line. */
   readonly addImage: (
     cardId: string,
@@ -642,13 +647,13 @@ export const boardServiceLayer = (
         return yield* detail(p.cardId);
       });
 
-    const remove: BoardServiceShape["remove"] = (cardId) =>
+    const remove: BoardServiceShape["remove"] = (cardId, actor) =>
       Effect.gen(function* () {
         const first = yield* getCard(cardId);
         yield* engine.withProject(
           first.projectId,
           Effect.gen(function* () {
-            yield* getCard(cardId);
+            const card = yield* getCard(cardId);
             // A test that only waits (Test column) is the owner's intent, not work: it goes first.
             yield* engine.cancelWaitingTest(cardId);
             const live = engine.liveRunOf(cardId);
@@ -666,6 +671,15 @@ export const boardServiceLayer = (
             yield* Cards.remove(cardId).pipe(withDb);
             yield* engine.dropReports(testRuns);
             engine.setMissing(cardId, null);
+            if (actor !== undefined) {
+              yield* RemoteActivity.addAfter({
+                projectId: card.projectId,
+                cardId,
+                subject: card.title,
+                line: RemoteActivity.DELETED_LINE,
+                actor,
+              }).pipe(withDb);
+            }
           }),
         );
         yield* engine.changed(first.projectId);

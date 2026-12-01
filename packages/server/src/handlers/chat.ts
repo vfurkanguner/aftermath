@@ -60,10 +60,17 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
         ),
       // Phase 10 T12: only `worktree: true` reaches the worktree-chat service; a root chat's
       // create is today's path untouched (no git call, no lock, no extra query).
+      // A remote create records the mode it starts in and whether it made a worktree.
       CreateThread: ({ worktree, ...payload }) =>
-        (worktree === true ? worktreeChats.create(payload) : chat.createThread(payload)).pipe(
-          dbBoundary("CreateThread"),
-        ),
+        remote(worktree === true ? worktreeChats.create(payload) : chat.createThread(payload), (actor, thread) =>
+          RemoteActivity.addAfter({
+            projectId: thread.projectId,
+            threadId: thread.id,
+            subject: thread.title,
+            line: RemoteActivity.createdThreadLine(thread.permissionMode, worktree === true),
+            actor,
+          }),
+        ).pipe(dbBoundary("CreateThread")),
       RenameThread: ({ threadId, title }) =>
         remote(chat.renameThread(threadId, title), threadLine((t) => RemoteActivity.renamedLine(t.title))).pipe(dbBoundary("RenameThread")),
       SetPermissionMode: ({ threadId, mode }) =>
@@ -80,7 +87,7 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
           dbBoundary("SendMessage"),
         ),
       InterruptTurn: ({ threadId }) =>
-        currentActor.pipe(Effect.flatMap((actor) => chat.interruptTurn(threadId, actor)), dbBoundary("InterruptTurn")),
+        currentActor.pipe(Effect.flatMap((actor) => chat.interruptTurn(threadId, actor)), Effect.asVoid, dbBoundary("InterruptTurn")),
       RespondToApproval: ({ threadId, requestId, decision }) =>
         currentActor.pipe(
           Effect.flatMap((actor) => chat.respondToApproval(threadId, requestId, decision, actor)),

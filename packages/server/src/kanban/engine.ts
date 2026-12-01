@@ -1519,7 +1519,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         const first = yield* getCard(cardId);
         /** The column the card left, as read under the project lock. */
         let movedFrom: BoardColumn | undefined;
-        /** Set when this move interrupted the card's running turn (a "Stopped" line for a remote move). */
+        /** Set when this move stopped the card's running turn or suite (a "Stopped" line for a remote move). */
         let stoppedTurn = false;
         const outcome = yield* withProject(
           first.projectId,
@@ -1595,6 +1595,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   const stopped = yield* CardRuns.setState(live.id, "running", "stopped", { endedAt: now() }).pipe(withDb);
                   yield* abandonSuite(live);
                   if (stopped) yield* logRun(live.id, "stopped");
+                  stoppedTurn = stopped;
                 } else if (live.phase === "running") {
                   if (!confirmInterrupt) return yield* Effect.fail(new CardBusy({ reason: "running" }));
                   const stopped = yield* CardRuns.setState(live.id, "running", "stopped", { endedAt: now() }).pipe(withDb);
@@ -1602,10 +1603,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                   if (live.turnId !== null) stopping.set(live.turnId, live.projectId);
                   yield* forget(live);
                   if (stopped) yield* logRun(live.id, "stopped");
-                  if (live.threadId !== null) {
-                    yield* chat.interruptTurn(live.threadId, actor);
-                    stoppedTurn = true;
-                  }
+                  if (live.threadId !== null) stoppedTurn = yield* chat.interruptTurn(live.threadId, actor);
                 } else {
                   // Only a window's fiber is interrupted: past the window it may be promoting.
                   const fiber = live.phase === "window" ? undoFibers.get(live.id) : undefined;
@@ -1619,8 +1617,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               } else if (confirmInterrupt && card.threadId !== null && hub.status(card.threadId) !== "idle") {
                 // The badge said running / needs approval because of the owner's own turn (no
                 // run): the confirmed "Stop the agent?" stops that turn too.
-                yield* chat.interruptTurn(card.threadId, actor);
-                stoppedTurn = true;
+                stoppedTurn = yield* chat.interruptTurn(card.threadId, actor);
                 yield* log(`card ${card.id} owner turn stopped`);
               }
               if (toColumn !== "in_progress" && toColumn !== "test") {
@@ -1869,7 +1866,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             }
             // It ends as `interrupted` through the turn's own end.
             return live !== undefined && live.phase === "running" && live.threadId !== null
-              ? chat.interruptTurn(live.threadId, actor).pipe(Effect.as(true))
+              ? chat.interruptTurn(live.threadId, actor)
               : Effect.succeed(false);
           }),
         );
