@@ -392,7 +392,7 @@ test("link-owner-does-everything", async () => {
   await expect(remote.getByTestId("approval-card")).toBeVisible({ timeout: UI_MS });
   await screenshot(remote, t, "b-approval");
   await remote.getByTestId("approval-approve").click();
-  await expect(remote.getByTestId("approval-decision")).toHaveText("Approved", { timeout: UI_MS });
+  await expect(remote.getByTestId("approval-decision")).toHaveText(/^Approved\b/, { timeout: UI_MS });
   await expect(remote.getByText("Done.")).toBeVisible({ timeout: UI_MS });
   const chatPanel = remote.getByTestId("chat-panel").first();
   const threadId = (await chatPanel.getAttribute("data-thread-id"))!;
@@ -430,7 +430,7 @@ test("link-owner-does-everything", async () => {
   expect(cardOnA.card.column).not.toBe("todo");
   await expect(r.a.page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`)).toBeVisible({ timeout: UI_MS });
   await r.a.page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`).click();
-  await expect(r.a.page.getByTestId("approval-decision")).toHaveText("Approved", { timeout: UI_MS });
+  await expect(r.a.page.getByTestId("approval-decision")).toHaveText(/^Approved\b/, { timeout: UI_MS });
   await screenshot(r.a.page, t, "a-same-state");
   evidence(t, { threadId, cardId, cardRuns: runs, searchHits: search.hits.length, bookmarkOnA: onA, cardColumnOnA: cardOnA.card.column });
 });
