@@ -1825,8 +1825,10 @@ test("link-device-through-proxy", async () => {
 
   // The per-host cap: the window's own socket is one; more sessions' sockets open up to the cap.
   const opened: { status: number; ws: WebSocket | null }[] = [];
+  const streams: string[] = [];
   for (const [i, udid] of devices.udids.slice(1).entries()) {
     const grant = okValue<{ stream: string }>(await s.call("OpenDevice", { platform: "ios", id: udid, chatKey: `draft:cap-${i}` }), `OpenDevice ${i}`);
+    streams.push(grant.stream);
     opened.push(await proxiedDeviceSocket(remote, r.host.hostId, grant.stream));
   }
   const statuses = opened.map((o) => o.status);
@@ -1837,8 +1839,8 @@ test("link-device-through-proxy", async () => {
   const gone = new Promise<void>((done) => first.ws!.once("close", () => done()));
   first.ws!.close();
   await gone;
-  const lastGrant = okValue<{ stream: string }>(await s.call("OpenDevice", { platform: "ios", id: devices.udids.at(-1)!, chatKey: "draft:cap-last" }), "OpenDevice last");
-  const again = await proxiedDeviceSocket(remote, r.host.hostId, lastGrant.stream);
+  // The refused one's capability was never used: it streams now.
+  const again = await proxiedDeviceSocket(remote, r.host.hostId, streams.at(-1)!);
   expect(again.status, "a freed slot is used again").toBe(HTTP_SWITCHING);
   for (const o of [...opened, again]) o.ws?.close();
   s.close();
