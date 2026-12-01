@@ -764,6 +764,8 @@ const BASELINE_REF = "baseline";
 /** One entry of `e2e/perf/budgets.json` (see its `$comment`). */
 type Budget = {
   max?: number;
+  /** A floor instead of a ceiling (phase 12 Task 5: frames per second): the value must be ≥ it. */
+  min?: number;
   relativeTo?: string;
   factor?: number;
   floor?: number;
@@ -818,18 +820,28 @@ const numberOrNull = (v: unknown): number | null => (typeof v === "number" && Nu
  * A `null` or missing value fails (a dead instrument never passes), unless the entry is
  * informational. Each check is soft, so one failure still records every row.
  */
-export function assertBudgets(test: string, metrics: Record<string, unknown>): ComparisonRow[] {
+export function assertBudgets(
+  test: string,
+  metrics: Record<string, unknown>,
+  /**
+   * Phase 12 Task 5: only these metrics of `test` (several tests share one key, `perf-device`: each
+   * judges its own rows). Every name must have a budget row.
+   */
+  only?: readonly string[],
+): ComparisonRow[] {
   const budgets = readBudgetsFile() as Record<string, Budget>;
   const baseline = baselineMedians();
   const prefix = `${test}.`;
   const ownMetric = (key: string): number | null =>
     key.startsWith(prefix) ? numberOrNull(metrics[key.slice(prefix.length)]) : null;
   const rows: ComparisonRow[] = [];
-  const keys = Object.keys(budgets).filter((k) => k.startsWith(prefix));
+  const keys = Object.keys(budgets).filter((k) => k.startsWith(prefix) && (only === undefined || only.includes(k.slice(prefix.length))));
   expect(keys.length, `budgets.json has no entry for ${test}`).toBeGreaterThan(0);
+  if (only !== undefined) expect(keys.map((k) => k.slice(prefix.length)).sort(), `budgets.json rows of ${test}`).toEqual([...only].sort());
   for (const key of keys) {
     const b = budgets[key]!;
-    let budget: number | null = typeof b.max === "number" ? b.max : null;
+    const floor = typeof b.min === "number";
+    let budget: number | null = typeof b.max === "number" ? b.max : floor ? b.min! : null;
     if (b.relativeTo !== undefined) {
       const ref =
         b.relativeTo === BASELINE_REF
@@ -839,7 +851,7 @@ export function assertBudgets(test: string, metrics: Record<string, unknown>): C
       if (budget !== null && typeof b.floor === "number") budget = Math.max(budget, b.floor);
     }
     const value = ownMetric(key);
-    let ok = value !== null && budget !== null && value <= budget;
+    let ok = value !== null && budget !== null && (floor ? value >= budget : value <= budget);
     if (!ok && value !== null && b.alt !== undefined) {
       const alt = ownMetric(b.alt.metric);
       ok = alt !== null && alt <= b.alt.max;
@@ -861,7 +873,7 @@ export function assertBudgets(test: string, metrics: Record<string, unknown>): C
     const unit = b.unit === undefined ? "" : ` ${b.unit}`;
     const alt = b.alt === undefined ? "" : ` (or ${b.alt.metric} ≤ ${b.alt.max})`;
     expect
-      .soft(ok, `${key} = ${value}${unit} over budget ≤ ${budget}${unit}${alt}${row.hard ? " [H]" : ""}`)
+      .soft(ok, `${key} = ${value}${unit} ${floor ? "under" : "over"} budget ${floor ? "≥" : "≤"} ${budget}${unit}${alt}${row.hard ? " [H]" : ""}`)
       .toBe(true);
   }
   mkdirSync(perfReporter.artifactDir, { recursive: true });

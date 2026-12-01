@@ -38,7 +38,10 @@ const HTTP_OK = 200;
 export type ScriptedReply =
   | { kind: "bash"; command: string }
   | { kind: "text"; text: string }
-  | { kind: "status"; status: number };
+  | { kind: "status"; status: number }
+  /** Phase 12 Task 5: a call of any tool by its model-facing name (an MCP tool: `mcp__<server>__<tool>`). */
+  | { kind: "tool"; name: string; input: Record<string, unknown> };
+type MessageReply = Extract<ScriptedReply, { kind: "bash" | "text" | "tool" }>;
 
 /** One Bash call, then a closing text once the CLI sends its tool_result back. */
 export const bashTurn = (command: string, closing = "done"): ScriptedReply[] => [
@@ -85,8 +88,17 @@ export type FakeAnthropic = {
   pending: () => number;
   /** Called with every Messages request as it arrives (before the reply), e.g. to sample `lsof`. */
   onRequest: (cb: (facts: RequestFacts) => void) => void;
+  /**
+   * Phase 12 Task 5: decides the reply from the request itself, before the queue: a reply (or a
+   * promise of one, which holds the response until it settles), or undefined to fall through to
+   * the queue. The CLI's side requests (a title, a quota probe) then cannot take a scripted reply.
+   */
+  respond: (fn: Responder) => void;
   close: () => Promise<void>;
 };
+
+/** `results`: this request's tool_result texts (kept out of `facts`, which evidence may hold). */
+export type Responder = (facts: RequestFacts, results: string[]) => MessageReply | Promise<MessageReply> | undefined;
 
 type ContentBlock = { type?: string; text?: string; content?: unknown };
 type MessagesBody = { model?: string; stream?: boolean; system?: unknown; messages?: { role?: string; content?: unknown }[]; tools?: { name?: unknown }[] };
@@ -140,7 +152,7 @@ const nextId = (prefix: string): string => `${prefix}_aftermath_e2e_${Date.now()
 const usage = { input_tokens: 12, output_tokens: 3, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
 
 /** The streamed frames of one assistant message holding `block` (S1's shape). */
-function streamFrames(model: string, reply: Extract<ScriptedReply, { kind: "bash" | "text" }>): string {
+function streamFrames(model: string, reply: MessageReply): string {
   const messageId = nextId("msg");
   const start = sse("message_start", {
     type: "message_start",
@@ -148,13 +160,14 @@ function streamFrames(model: string, reply: Extract<ScriptedReply, { kind: "bash
   });
   let block: string;
   let stopReason: string;
-  if (reply.kind === "bash") {
-    const input = JSON.stringify({ command: reply.command, description: "Run the scripted command" });
+  if (reply.kind === "bash" || reply.kind === "tool") {
+    const { name, input: inputObject } = toolCall(reply);
+    const input = JSON.stringify(inputObject);
     block =
       sse("content_block_start", {
         type: "content_block_start",
         index: 0,
-        content_block: { type: "tool_use", id: nextId("toolu"), name: BASH_TOOL, input: {} },
+        content_block: { type: "tool_use", id: nextId("toolu"), name, input: {} },
       }) +
       sse("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: input } }) +
       sse("content_block_stop", { type: "content_block_stop", index: 0 });
@@ -174,19 +187,23 @@ function streamFrames(model: string, reply: Extract<ScriptedReply, { kind: "bash
   );
 }
 
+/** A tool reply's name and input (Bash's input is its command and a description). */
+function toolCall(reply: Extract<ScriptedReply, { kind: "bash" | "tool" }>): { name: string; input: Record<string, unknown> } {
+  return reply.kind === "bash"
+    ? { name: BASH_TOOL, input: { command: reply.command, description: "Run the scripted command" } }
+    : { name: reply.name, input: reply.input };
+}
+
 /** The same message as one non-streamed JSON body. */
-function jsonMessage(model: string, reply: Extract<ScriptedReply, { kind: "bash" | "text" }>): unknown {
-  const content =
-    reply.kind === "bash"
-      ? [{ type: "tool_use", id: nextId("toolu"), name: BASH_TOOL, input: { command: reply.command, description: "Run the scripted command" } }]
-      : [{ type: "text", text: reply.text }];
+function jsonMessage(model: string, reply: MessageReply): unknown {
+  const content = reply.kind === "text" ? [{ type: "text", text: reply.text }] : [{ type: "tool_use", id: nextId("toolu"), ...toolCall(reply) }];
   return {
     id: nextId("msg"),
     type: "message",
     role: "assistant",
     model,
     content,
-    stop_reason: reply.kind === "bash" ? "tool_use" : "end_turn",
+    stop_reason: reply.kind === "text" ? "end_turn" : "tool_use",
     stop_sequence: null,
     usage,
   };
@@ -197,6 +214,7 @@ export async function startFakeAnthropic(expectedKey: string): Promise<FakeAnthr
   const facts: RequestFacts[] = [];
   const toolResults: string[] = [];
   const listeners: ((f: RequestFacts) => void)[] = [];
+  let responder: Responder | null = null;
   let armed: number | null = null;
   let messages = 0;
 
@@ -238,9 +256,9 @@ export async function startFakeAnthropic(expectedKey: string): Promise<FakeAnthr
       res.writeHead(status, JSON_HEADERS).end(JSON.stringify({ type: "error", error: { type, message: `scripted ${status}` } }));
       return;
     }
-    const next = queue.shift();
-    const reply: Extract<ScriptedReply, { kind: "bash" | "text" }> =
-      next !== undefined && next.kind !== "status" ? next : { kind: "text", text: UNSCRIPTED_TEXT };
+    const decided = responder === null ? undefined : await responder(fact, results);
+    const next = decided ?? queue.shift();
+    const reply: MessageReply = next !== undefined && next.kind !== "status" ? next : { kind: "text", text: UNSCRIPTED_TEXT };
     const model = typeof body.model === "string" ? body.model : DEFAULT_MODEL;
     if (body.stream === true) {
       res.writeHead(HTTP_OK, SSE_HEADERS);
@@ -269,6 +287,9 @@ export async function startFakeAnthropic(expectedKey: string): Promise<FakeAnthr
     toolResults,
     pending: () => queue.length,
     onRequest: (cb) => listeners.push(cb),
+    respond: (fn) => {
+      responder = fn;
+    },
     close: () => {
       server.closeAllConnections();
       return new Promise<void>((resolve) => server.close(() => resolve()));

@@ -73,7 +73,7 @@ const files = existsSync(ARTIFACTS)
 const now = flattenTests(files.map((f) => readJson(join(ARTIFACTS, f))));
 
 const limitOf = (key, b) => {
-  if (b.relativeTo === undefined) return typeof b.max === "number" ? b.max : null;
+  if (b.relativeTo === undefined) return typeof b.max === "number" ? b.max : typeof b.min === "number" ? b.min : null;
   const ref = b.relativeTo === "baseline" ? baseline[key] : (now[b.relativeTo] ?? baseline[b.relativeTo]);
   if (typeof ref !== "number") return null;
   const limit = ref * (b.factor ?? 1);
@@ -99,10 +99,11 @@ for (const key of keys) {
   if (b !== undefined && typeof b === "object") {
     const limit = limitOf(key, b);
     const unit = b.unit ? ` ${b.unit}` : "";
-    budget = limit === null ? `? (${b.relativeTo} × ${b.factor})` : `≤ ${fmt(limit)}${unit}${b.hard ? " H" : ""}`;
+    const floor = typeof b.min === "number";
+    budget = limit === null ? `? (${b.relativeTo} × ${b.factor})` : `${floor ? "≥" : "≤"} ${fmt(limit)}${unit}${b.hard ? " H" : ""}`;
     if (cur === null) ok = b.hard ? NULL_ON_HARD : NULL_SHOWN;
     else if (typeof cur === "number" && limit !== null) {
-      let pass = cur <= limit;
+      let pass = floor ? cur >= limit : cur <= limit;
       if (!pass && b.alt && typeof now[b.alt.metric] === "number") pass = now[b.alt.metric] <= b.alt.max;
       ok = pass ? "ok" : b.informational ? "info" : "MISS";
     }
