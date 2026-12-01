@@ -9,7 +9,8 @@ import { installAppMenu } from "./menu.js";
 import { resolveProfile } from "./profile.js";
 import { announceWindowState, installNotifier } from "./notify.js";
 import { e2eHidden, isAppPage, openWindow, showError, STOPPED_TITLE, watchWindowState } from "./window.js";
-import { OPEN_AUTH_URL_CHANNEL } from "./ipc.js";
+import { OPEN_AUTH_URL_CHANNEL, OPEN_REMOTE_WINDOW_CHANNEL } from "./ipc.js";
+import { REMOTE_HOST_ID_PATTERN, REMOTE_PROXY_PREFIX, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { initKeychain, installSecretsIpc, launchSecrets } from "./keychain.js";
 
 // E2E hidden mode: no native alert, dialog or OS hand-off may reach the screen, even on a failure
@@ -81,6 +82,61 @@ const installAuthUrlIpc = (win: BrowserWindow): void => {
   });
 };
 
+/** Remote access: one window per paired host, by host id. */
+const remoteWindows = new Map<string, Promise<BrowserWindow | undefined>>();
+/** The server's name route for a paired host (`proxy-route.ts`): `{ hostId, name }`, never a key. */
+const HOST_NAME_ROUTE = "name";
+
+/** The paired host's name from this Mac's own server; undefined when it holds no pairing with it. */
+const hostNameOf = async (port: number, token: string, hostId: string): Promise<string | undefined> => {
+  const url = new URL(`http://127.0.0.1:${port}${REMOTE_PROXY_PREFIX}/${hostId}/${HOST_NAME_ROUTE}`);
+  url.searchParams.set(TOKEN_QUERY_PARAM, token);
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return undefined;
+    const body = (await res.json()) as { hostId?: unknown; name?: unknown };
+    return body.hostId === hostId && typeof body.name === "string" ? body.name : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/** Settings → Other Macs → Connect in `win`: opens the host's window, or shows the one already open. */
+const installRemoteWindowIpc = (win: BrowserWindow): void => {
+  win.webContents.ipc.handle(OPEN_REMOTE_WINDOW_CHANNEL, async (event, payload: unknown): Promise<boolean> => {
+    const frame = event.senderFrame;
+    if (frame === null || frame.parent !== null || !isAppPage(frame.url)) return false;
+    const hostId = typeof payload === "object" && payload !== null ? (payload as { hostId?: unknown }).hostId : undefined;
+    const endpoint = server?.endpoint;
+    if (typeof hostId !== "string" || !REMOTE_HOST_ID_PATTERN.test(hostId) || endpoint === undefined) return false;
+    const open = remoteWindows.get(hostId);
+    if (open !== undefined) {
+      const existing = await open;
+      if (existing !== undefined && !existing.isDestroyed()) {
+        // A hidden E2E window is never shown or focused.
+        if (!e2eHidden()) {
+          if (existing.isMinimized()) existing.restore();
+          existing.focus();
+        }
+        return true;
+      }
+    }
+    const opening = (async (): Promise<BrowserWindow | undefined> => {
+      const hostName = await hostNameOf(endpoint.port, endpoint.token, hostId);
+      if (hostName === undefined) return undefined;
+      const opened = await openWindow(endpoint, { hostId, hostName });
+      opened.on("closed", () => {
+        if (remoteWindows.get(hostId) === opening) remoteWindows.delete(hostId);
+      });
+      return opened;
+    })();
+    remoteWindows.set(hostId, opening);
+    const opened = await opening;
+    if (opened === undefined) remoteWindows.delete(hostId);
+    return opened !== undefined;
+  });
+};
+
 /** The server is gone for good: replace the shell with the "Server stopped" page. */
 const onServerStopped = (lastError: string): void => {
   if (window && !window.isDestroyed()) void showError(window, STOPPED_TITLE, lastError);
@@ -125,6 +181,7 @@ if (!app.requestSingleInstanceLock()) {
       window = opened;
       installSecretsIpc(opened, (m) => server?.post(m));
       installAuthUrlIpc(opened);
+      installRemoteWindowIpc(opened);
       watchWindowState(opened, sendWindowState);
       sendWindowState();
     });
@@ -148,6 +205,7 @@ if (!app.requestSingleInstanceLock()) {
       window = await openWindow(server.endpoint);
       installSecretsIpc(window, (m) => server?.post(m));
       installAuthUrlIpc(window);
+      installRemoteWindowIpc(window);
       watchWindowState(window, sendWindowState);
       sendWindowState();
       if (stoppedWith !== undefined) await showError(window, STOPPED_TITLE, stoppedWith);

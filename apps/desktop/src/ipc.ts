@@ -8,6 +8,14 @@ export interface RendererConfig {
   readonly serverUrl: string;
   readonly token: string;
   readonly diagnostics: boolean;
+  /** A paired host's window (remote access): which host. Its own global, never in `window.aftermath`. */
+  readonly remote?: RemoteWindowConfig | undefined;
+}
+
+/** What a host's window knows of its host: the id and the name. Never a key or a pin. */
+export interface RemoteWindowConfig {
+  readonly hostId: string;
+  readonly hostName: string;
 }
 
 /**
@@ -36,3 +44,10 @@ export const GOOGLE_CLIENT_CONFIGURED_CHANNEL = "aftermath:google-client-configu
  * own server's `http://localhost:<port>/auth/…` is accepted; resolves `false` for anything else.
  */
 export const OPEN_AUTH_URL_CHANNEL = "aftermath:open-auth-url";
+
+/**
+ * Renderer → main (Settings → Other Macs → Connect): open the window for a paired host, payload
+ * `{ hostId }` only. Main asks its own server for the host's name; one window per host (a second
+ * Connect focuses it). Resolves `false` for an unknown host.
+ */
+export const OPEN_REMOTE_WINDOW_CHANNEL = "aftermath:open-remote-window";

@@ -1,10 +1,11 @@
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { RPC_PATH } from "@aftermath/contracts";
+import { LINK_COPY, pairingCopy, RPC_PATH } from "@aftermath/contracts";
 import { app, BrowserWindow, dialog, powerSaveBlocker, shell } from "electron";
 import {
   CONFIG_CHANNEL,
   PICK_FOLDER_CHANNEL,
+  type RemoteWindowConfig,
   type RendererConfig,
   WINDOW_SHOWN_CHANNEL,
   WINDOW_SHOWN_QUERY_CHANNEL,
@@ -87,6 +88,8 @@ export const isAppPage = (url: string): boolean => {
 /** Opens the window. On `{ error }` the server failed to boot: the error page is shown instead. */
 export const openWindow = async (
   server: ServerEndpoint | { error: string },
+  /** A paired host's window (remote access): titled with the host's name; its renderer learns only `{ hostId, hostName }`. */
+  remote?: RemoteWindowConfig,
 ): Promise<BrowserWindow> => {
   const failure = "error" in server ? server.error : undefined;
   const endpoint = "error" in server ? undefined : server;
@@ -131,8 +134,14 @@ export const openWindow = async (
         serverUrl: `ws://127.0.0.1:${endpoint.port}${RPC_PATH}`,
         token: endpoint.token,
         diagnostics: diagnosticsEnabled(),
+        ...(remote === undefined ? {} : { remote: { hostId: remote.hostId, hostName: remote.hostName } }),
       }
     : NO_CONFIG;
+  if (remote !== undefined) {
+    // The page's own <title> never replaces the host's name.
+    win.setTitle(pairingCopy(LINK_COPY.windowTitle, { hostName: remote.hostName }));
+    win.on("page-title-updated", (event) => event.preventDefault());
+  }
   win.webContents.ipc.on(CONFIG_CHANNEL, (event) => {
     const frame = event.senderFrame;
     const ownPage = frame !== null && frame.parent === null && isAllowed(frame.url);

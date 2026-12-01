@@ -3,6 +3,7 @@ import {
   CONFIG_CHANNEL,
   GOOGLE_CLIENT_CONFIGURED_CHANNEL,
   OPEN_AUTH_URL_CHANNEL,
+  OPEN_REMOTE_WINDOW_CHANNEL,
   PICK_FOLDER_CHANNEL,
   type RendererConfig,
   SET_GOOGLE_CLIENT_CHANNEL,
@@ -30,6 +31,13 @@ if (typeof raw === "object" && raw !== null && (raw as RendererConfig).diagnosti
   contextBridge.exposeInMainWorld("aftermathDiagnostics", true);
 }
 
+// A paired host's window: which host, as its own global (`window.aftermath` keeps its two keys). The
+// main sends only the id and the name; no key or pin ever reaches a renderer.
+const remote = typeof raw === "object" && raw !== null ? (raw as RendererConfig).remote : undefined;
+if (remote !== undefined && typeof remote.hostId === "string" && typeof remote.hostName === "string") {
+  contextBridge.exposeInMainWorld("aftermathRemote", { hostId: remote.hostId, hostName: remote.hostName });
+}
+
 // Whether the window can be seen: asked once now, then kept by every event, so a view that
 // mounts later (a boot that lands under a minimised window) reads the real value.
 let windowShown = ipcRenderer.sendSync(WINDOW_SHOWN_QUERY_CHANNEL) !== false;
@@ -48,6 +56,8 @@ contextBridge.exposeInMainWorld("aftermathShell", {
   openAuthUrl: (url: string): Promise<boolean> => ipcRenderer.invoke(OPEN_AUTH_URL_CHANNEL, url),
   /** Whether the window can be seen right now. */
   windowShown: (): boolean => windowShown,
+  /** Settings → Other Macs → Connect: opens (or focuses) the paired host's window; `false` when refused. */
+  openRemoteWindow: (hostId: string): Promise<boolean> => ipcRenderer.invoke(OPEN_REMOTE_WINDOW_CHANNEL, { hostId }),
   /** Calls `listener` with whether the window can be seen, on every minimise/hide/restore/show; returns its remover. */
   onWindowShown: (listener: (shown: boolean) => void): (() => void) => {
     const handler = (_event: unknown, shown: unknown): void => listener(shown === true);
