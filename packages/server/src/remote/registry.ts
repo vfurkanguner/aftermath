@@ -1,0 +1,147 @@
+import { APP_SCOPE, type GrantChange, NotFound } from "@aftermath/contracts";
+import { Context, Effect, Layer, PubSub, Scope, Stream } from "effect";
+import { SqlClient } from "effect/sql";
+import { allProjectIds, findRemoteAccount, grantsOf, projectExists, replaceGrants } from "../db/remote-grants.js";
+
+/*
+ * Live enforcement of project grants (remote-access spec, "Live enforcement"). Every server stream
+ * a remote caller holds is registered here under `(accountId, projectId)` (or `"app"` for a stream
+ * the account holds app-wide). An ungrant updates the database first, then runs the interrupt of
+ * every matching stream at once (well inside `REMOTE_REVOKE_REACH_MS`); a revoked account or device
+ * ends all of its streams. Every grant change is published, so filtered streams and
+ * `WatchRemoteSelf` re-emit without a reconnect.
+ */
+
+export type GrantScope = string;
+
+export interface RemoteAccessRegistryShape {
+  /** Registers a stream until the scope closes; `interrupt` ends it (with `AccessRemoved`). */
+  readonly register: (
+    accountId: string,
+    projectId: GrantScope,
+    interrupt: Effect.Effect<void>,
+    deviceId?: string,
+  ) => Effect.Effect<void, never, Scope.Scope>;
+  /** Ends `accountId`'s streams in `projectId` (the grant is already gone from the database). */
+  readonly ungrant: (accountId: string, projectId: string) => Effect.Effect<void>;
+  /** Ends every stream of the account. */
+  readonly revokeAccount: (accountId: string) => Effect.Effect<void>;
+  /** Ends every stream of the device. */
+  readonly revokeDevice: (deviceId: string) => Effect.Effect<void>;
+  /** The account's project grants now: every project for the owner. */
+  readonly grants: (accountId: string, isOwner: boolean) => Effect.Effect<ReadonlySet<string>>;
+  /** Is `projectId` an existing project `accountId` may use? */
+  readonly isGranted: (accountId: string, isOwner: boolean, projectId: string) => Effect.Effect<boolean>;
+  /** The account's grants now, then again after each change of them. */
+  readonly watchGrants: (accountId: string, isOwner: boolean) => Stream.Stream<ReadonlySet<string>>;
+  /** The account's grant changes from now on. */
+  readonly changes: (accountId: string) => Stream.Stream<GrantChange>;
+  /**
+   * The owner sets a non-owner account's grants: the database first, then every stream in a
+   * removed project ends and the change is published.
+   */
+  readonly setGrants: (accountId: string, projectIds: ReadonlyArray<string>) => Effect.Effect<GrantChange, NotFound>;
+}
+
+export class RemoteAccessRegistry extends Context.Service<RemoteAccessRegistry, RemoteAccessRegistryShape>()(
+  "aftermath/RemoteAccessRegistry",
+) {}
+
+interface Entry {
+  readonly accountId: string;
+  readonly projectId: GrantScope;
+  readonly deviceId: string | undefined;
+  readonly interrupt: Effect.Effect<void>;
+}
+
+/** A grant change of one account. */
+interface Published {
+  readonly accountId: string;
+  readonly change: GrantChange;
+}
+
+const ACCOUNT_WHAT = "account";
+
+export const remoteAccessRegistryLayer = Layer.effect(
+  RemoteAccessRegistry,
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const withSql = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) => Effect.provideService(effect, SqlClient.SqlClient, sql);
+    const entries = new Set<Entry>();
+    const published = yield* PubSub.unbounded<Published>();
+
+    const interruptWhere = (match: (e: Entry) => boolean) =>
+      Effect.suspend(() => {
+        const hit = [...entries].filter(match);
+        for (const e of hit) entries.delete(e);
+        return Effect.forEach(hit, (e) => e.interrupt, { concurrency: "unbounded", discard: true });
+      });
+
+    const register: RemoteAccessRegistryShape["register"] = (accountId, projectId, interrupt, deviceId) =>
+      Effect.acquireRelease(
+        Effect.sync(() => {
+          const entry: Entry = { accountId, projectId, deviceId, interrupt };
+          entries.add(entry);
+          return entry;
+        }),
+        (entry) => Effect.sync(() => entries.delete(entry)),
+      ).pipe(Effect.asVoid);
+
+    const grants: RemoteAccessRegistryShape["grants"] = (accountId, isOwner) =>
+      withSql(isOwner ? allProjectIds : grantsOf(accountId)).pipe(Effect.map((ids) => new Set(ids)));
+
+    const isGranted: RemoteAccessRegistryShape["isGranted"] = (accountId, isOwner, projectId) =>
+      isOwner ? withSql(projectExists(projectId)) : grants(accountId, false).pipe(Effect.map((set) => set.has(projectId)));
+
+    const forAccount = (accountId: string) => (p: Published) => p.accountId === accountId;
+
+    const watchGrants: RemoteAccessRegistryShape["watchGrants"] = (accountId, isOwner) =>
+      Stream.unwrap(
+        Effect.gen(function* () {
+          // Subscribed before the first read: a change in between is never missed.
+          const subscription = yield* PubSub.subscribe(published);
+          const first = yield* grants(accountId, isOwner);
+          return Stream.concat(
+            Stream.succeed(first),
+            Stream.fromSubscription(subscription).pipe(
+              Stream.filter(forAccount(accountId)),
+              Stream.mapEffect(() => grants(accountId, isOwner)),
+            ),
+          );
+        }),
+      );
+
+    const changes: RemoteAccessRegistryShape["changes"] = (accountId) =>
+      Stream.fromPubSub(published).pipe(
+        Stream.filter(forAccount(accountId)),
+        Stream.map((p) => p.change),
+      );
+
+    const setGrants: RemoteAccessRegistryShape["setGrants"] = (accountId, projectIds) =>
+      Effect.gen(function* () {
+        const account = yield* withSql(findRemoteAccount(accountId));
+        if (account === undefined || account.isOwner) return yield* new NotFound({ what: ACCOUNT_WHAT, id: accountId });
+        const change = yield* withSql(replaceGrants(accountId, projectIds));
+        // Database first (done), then every stream in a removed project ends, then the news.
+        yield* Effect.forEach(change.removed, (projectId) => interruptWhere((e) => e.accountId === accountId && e.projectId === projectId), {
+          discard: true,
+        });
+        if (change.granted.length > 0 || change.removed.length > 0) yield* PubSub.publish(published, { accountId, change });
+        return change;
+      });
+
+    return {
+      register,
+      ungrant: (accountId, projectId) => interruptWhere((e) => e.accountId === accountId && e.projectId === projectId),
+      revokeAccount: (accountId) => interruptWhere((e) => e.accountId === accountId),
+      revokeDevice: (deviceId) => interruptWhere((e) => e.deviceId === deviceId),
+      grants,
+      isGranted,
+      watchGrants,
+      changes,
+      setGrants,
+    } satisfies RemoteAccessRegistryShape;
+  }),
+);
+
+export { APP_SCOPE };
