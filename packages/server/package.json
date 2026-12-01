@@ -29,6 +29,7 @@
     "better-auth": "1.7.29",
     "effect": "4.1.6",
     "fractional-indexing": "^4.0.0",
+    "jose": "6.2.19",
     "kysely": "0.29.9",
     "protobufjs": "7.6.6"
   }

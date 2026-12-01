@@ -6,6 +6,7 @@ minimumReleaseAgeExclude:
   - "@effect/platform-node-shared@4.1.6"
   - "@effect/platform-node@4.1.6"
   - ws@8.23.1
+  - jose@6.2.19
 overrides:
   # Bump together with vite-plus.
   vite: npm:@voidzero-dev/vite-plus-core@8.3.8001
