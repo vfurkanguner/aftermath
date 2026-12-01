@@ -558,7 +558,8 @@ test("pairing-owner-mac", async () => {
   });
   expect(hosts).toHaveLength(1);
   expect(hosts[0]).toMatchObject({ hostId: host.hostId, name: host.hostName, hostPub: host.hostPub, deviceId: devices[0]!.deviceId, pairedAs: "owner", sealedPrefix: "v1." });
-  expect(JSON.parse(String(hosts[0]!.lastAddresses))).toContain("127.0.0.1");
+  // `last_addresses` holds `{ address, port }` routes since Task 7 (6d72278).
+  expect(JSON.parse(String(hosts[0]!.lastAddresses))).toContainEqual(expect.objectContaining({ address: "127.0.0.1" }));
   expect(audit.some((r) => r.event === "pair" && r.deviceId === devices[0]!.deviceId)).toBe(true);
 
   // No ID token anywhere on either Mac.
