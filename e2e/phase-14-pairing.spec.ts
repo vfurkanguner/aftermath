@@ -928,6 +928,8 @@ const rawPeer = async (port: number): Promise<RawPeer> => {
     closed = true;
     for (const waiter of waiters.splice(0)) waiter(undefined);
   });
+  // A host that hangs up (a refusal, a closed window) is an answer, not a crash of the run.
+  ws.on("error", () => undefined);
   await new Promise<void>((resolve, reject) => {
     ws.once("open", () => resolve());
     ws.once("error", reject);
