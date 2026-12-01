@@ -1081,12 +1081,16 @@ test("device-input-mapping-android", async () => {
       await sleep(TAP_HOLD_MS);
       await P().mouse.up();
       let opened = false;
+      const seen: string[] = [];
       const openBy = Date.now() + 15_000;
       while (!opened && Date.now() < openBy) {
         await sleep(1_000);
-        opened = /settings\.intelligence|open_search_view/.test(await adb.shell(serial, "uiautomator", "dump", "/dev/tty"));
+        const dump = await adb.shell(serial, "uiautomator", "dump", "/dev/tty").catch((e: unknown) => `error: ${String(e)}`);
+        seen.push(`${dump.length} bytes; ${[...new Set([...dump.matchAll(/package="([^"]+)"/g)].map((m) => m[1]))].join(",")}`);
+        opened = /settings\.intelligence|open_search_view/.test(dump);
       }
       await canvasPng(`device-input-mapping-android--${orientation}`);
+      if (!opened) writeFileSync(join(artifactDir, `device-input-mapping-android--${orientation}-after-click.txt`), `${JSON.stringify({ share, box, seen }, null, 2)}\n`);
       results.push({ orientation, turns: await P().getByTestId("device-view").getAttribute("data-turns"), share: share!, opened });
       expect(opened, `${orientation}: the click opened Settings' search`).toBe(true);
       await adb.shell(serial, "input", "keyevent", "KEYCODE_BACK");
