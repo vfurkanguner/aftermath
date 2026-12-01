@@ -30,12 +30,13 @@
 // signed in (when it needs to be) through the fake issuer and a headless capture browser.
 import { randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { browse as dnsSdBrowse, dnsSdProcessesFor, firstInstance, lookup, macNames, presentAfter, stopAll as stopDnsSd } from "./helpers/dns-sd";
+import { browse as dnsSdBrowse, dnsSdProcessesFor, firstInstance, guardPidsFor, lookup, macNames, presentAfter, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
 import { streamValues } from "./helpers/board";
 import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
@@ -64,6 +65,18 @@ const HTTP_UNAUTHORIZED = 401;
 const HTTP_NOT_FOUND = 404;
 /** A path no LAN route serves: a signed request there reaches the router and gets 404. */
 const SIGNED_PROBE_PATH = "/no-such-route";
+/** The churner: this many connections every tick, each dropped after `CHURN_HOLD_MS` (≈ 2 000/s). */
+const CHURN_BATCH = 20;
+const CHURN_TICK_MS = 10;
+const CHURN_HOLD_MS = 50;
+const CHURN_PROBES = 20;
+/** contracts `ADVERT_RETRY_DELAYS_MS`: the first delay, and the whole ladder. */
+const ADVERT_FIRST_RETRY_MS = 1_000;
+const ADVERT_RETRY_TOTAL_MS = 1_000 + 2_000 + 4_000 + 8_000 + 16_000 + 5 * 3_000;
+const RETRY_TEST_SLACK_MS = 90_000;
+/** `AFTERMATH_TEST_REMOTE_VERIFY_DELAY_MS` for the in-flight cap test. */
+const VERIFY_DELAY_MS = 2_000;
+const IN_FLIGHT_SETTLE_MS = 300;
 /** `contracts` `DB_FILE`. */
 const DB_FILE = "aftermath.db";
 /** Headers a bare 401 may carry: framing only, never a reason. */
@@ -88,7 +101,8 @@ type RemoteHost = {
   hostName: string;
   pairing: unknown;
   connected: unknown[];
-  problem: "advert-failed" | "identity-reset" | null;
+  problem: "advert-retrying" | "advert-failed" | null;
+  notice: "identity-reset" | null;
 };
 
 let live: Instance[] = [];
@@ -169,7 +183,7 @@ const authEnv = (): Record<string, string> => {
 };
 
 /** A remote-ready instance: loopback bind, its own service type, a LAN tap, the fake issuer. */
-const launchHost = async (opts: { auth?: boolean } = {}) => {
+const launchHost = async (opts: { auth?: boolean; env?: Record<string, string> } = {}) => {
   const type = testType();
   const dir = mkdtempSync(join(tmpdir(), "aftermath-e2e-lan-"));
   scratch.push(dir);
@@ -183,9 +197,10 @@ const launchHost = async (opts: { auth?: boolean } = {}) => {
     AFTERMATH_TEST_BONJOUR_TYPE: type.env,
     AFTERMATH_TEST_LAN_TAP: tap,
     ...(opts.auth === false ? {} : authEnv()),
+    ...(opts.env ?? {}),
   };
   const inst = track(await launchInstance("A", { env }));
-  return { inst, type, tap };
+  return { inst, type, tap, dir };
 };
 
 const remoteSection = async (page: Page): Promise<Locator> => {
@@ -511,6 +526,34 @@ test("remote-caps", async () => {
   const helloWhileHeld = await hello(port, "whileheld");
   expect(helloWhileHeld.status).toBe(HTTP_OK);
   for (const s of [...keepAlive, ...slowBodies, ...held]) s.destroy();
+  // 4. Churn: a keyless peer opens and drops connections as fast as it can; every one of 20
+  // signed requests from the paired device still gets through.
+  let churning = true;
+  let churned = 0;
+  const churn = async () => {
+    while (churning) {
+      for (let i = 0; i < CHURN_BATCH; i++) {
+        const c = connect({ host: "127.0.0.1", port });
+        c.on("error", () => undefined);
+        c.resume();
+        setTimeout(() => c.destroy(), CHURN_HOLD_MS);
+        churned += 1;
+      }
+      await new Promise((r) => setTimeout(r, CHURN_TICK_MS));
+    }
+  };
+  const churner = churn();
+  const churnProbes: { status: number; ms: number }[] = [];
+  for (let i = 0; i < CHURN_PROBES; i++) {
+    const started = Date.now();
+    const answer = await lanRequest(port, SIGNED_PROBE_PATH, {
+      headers: signedHeaders({ deviceKey: device.deviceKey, deviceId: device.deviceId, hostId: host.hostId!, method: "GET", path: SIGNED_PROBE_PATH }),
+    }).catch(() => ({ status: 0 }));
+    churnProbes.push({ status: answer.status, ms: Date.now() - started });
+  }
+  churning = false;
+  await churner;
+  expect(churnProbes.map((p) => p.status), "a signed request was lost to the churn").toEqual(Array(CHURN_PROBES).fill(HTTP_NOT_FOUND));
   // 4. A replayed signed request (same nonce): refused.
   const replayHeaders = signedHeaders({ deviceKey: device.deviceKey, deviceId: device.deviceId, hostId: host.hostId!, method: "GET", path: SIGNED_PROBE_PATH });
   expect((await lanRequest(port, SIGNED_PROBE_PATH, { headers: replayHeaders })).status).toBe(HTTP_NOT_FOUND);
@@ -539,6 +582,7 @@ test("remote-caps", async () => {
     heldEvictedOldest: true,
     helloWhileHeld: helloWhileHeld.status,
     replayRefused: true,
+    churn: { connections: churned, probes: churnProbes },
     slowHeaderCutMs: cutMs,
     headerTimeoutMs: HEADER_TIMEOUT_MS,
   });
@@ -672,24 +716,116 @@ test("remote-advert-guard-killed", async () => {
   const { inst, type } = await launchHost();
   await signInOwner(inst);
   const host = await turnOn(inst, t);
+  const port = host.port!;
   expect(await firstAdvert(type.env, DISCOVERY_MS)).not.toBeNull();
-  // Kill only the guard (`/bin/sh`), never `dns-sd`: the server must end its orphaned `dns-sd`, and
-  // with the advert gone, remote access is off and says why.
-  const guards = dnsSdProcessesFor(type.env).filter((l) => l.includes("/bin/sh"));
-  expect(guards.length).toBe(1);
-  const guardPid = Number(guards[0]!.trim().split(/\s+/)[0]);
-  process.kill(guardPid, "SIGKILL");
-  const dnsSdGoneMs = await waitFor(() => dnsSdProcessesFor(type.env).length === 0, UI_MS);
-  expect(dnsSdGoneMs, "dns-sd outlived its killed guard").not.toBeNull();
-  const after = await remoteHost(inst.page, (h) => !h.on);
-  expect(after.problem).toBe("advert-failed");
+  const device = makeDevice();
+  seedPairedDevice(join(inst.dataDir, DB_FILE), device);
+  const probe = async () =>
+    (
+      await lanRequest(port, SIGNED_PROBE_PATH, {
+        headers: signedHeaders({ deviceKey: device.deviceKey, deviceId: device.deviceId, hostId: host.hostId!, method: "GET", path: SIGNED_PROBE_PATH }),
+      }).catch(() => ({ status: 0 }))
+    ).status;
   const pid = await serverPid(inst.page);
-  expect(listenersOf(pid)).not.toContain(`127.0.0.1:${host.port}`);
+  // Kill only the guard: the server ends its orphaned dns-sd, keeps the listener, and registers the
+  // advert again after the first retry delay.
+  const guards = guardPidsFor(type.env);
+  expect(guards.length).toBe(1);
+  const killedAt = Date.now();
+  process.kill(guards[0]!, "SIGKILL");
+  const retrying = await remoteHost(inst.page, (h) => h.problem === "advert-retrying");
+  expect(retrying.on).toBe(true);
+  // Throughout: the listener stays, and a signed request gets through.
+  const statuses: number[] = [];
+  let listenerAlways = true;
+  const backAfter = await waitFor(() => {
+    if (!listenersOf(pid).includes(`127.0.0.1:${port}`)) listenerAlways = false;
+    const now = guardPidsFor(type.env);
+    return now.length === 1 && now[0] !== guards[0];
+  }, ADVERT_FIRST_RETRY_MS + DISCOVERY_MS + UI_MS);
+  statuses.push(await probe());
+  expect(backAfter, "the advert was not registered again").not.toBeNull();
+  const back = await remoteHost(inst.page, (h) => h.on && h.problem === null);
+  const found = await firstAdvert(type.env, DISCOVERY_MS);
+  expect(found).not.toBeNull();
+  expect(found!.txt).toEqual({ v: "1", id: host.hostId });
+  const backMs = Date.now() - killedAt;
+  expect(backMs).toBeLessThanOrEqual(ADVERT_FIRST_RETRY_MS + DISCOVERY_MS + UI_MS);
+  statuses.push(await probe());
+  expect(listenerAlways, "the listener closed while the advert was retried").toBe(true);
+  expect(statuses).toEqual([HTTP_NOT_FOUND, HTTP_NOT_FOUND]);
+  const section = await remoteSection(inst.page);
+  await expect(section.getByTestId("remote-access-switch")).toHaveAttribute("data-checked", "true");
+  await expect(section.getByTestId("remote-access-problem")).toHaveCount(0);
+  await screenshot(inst.page, t, "advert-back");
+  evidence(t, { port, retrying: retrying.problem, backMs, listenerAlways, probes: statuses, watchAfter: { on: back.on, problem: back.problem } });
+});
+
+test("remote-advert-retries-exhausted", async () => {
+  const t = "remote-advert-retries-exhausted";
+  test.setTimeout(ADVERT_RETRY_TOTAL_MS + RETRY_TEST_SLACK_MS);
+  // A dns-sd stand-in the server reads at every start: the real one first, then one that fails.
+  const stubDir = mkdtempSync(join(tmpdir(), "aftermath-e2e-dnssd-"));
+  scratch.push(stubDir);
+  const stub = join(stubDir, "dns-sd");
+  const writeStub = (body: string) => {
+    writeFileSync(`${stub}.tmp`, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    renameSync(`${stub}.tmp`, stub);
+  };
+  writeStub('exec /usr/bin/dns-sd "$@"');
+  const { inst, type } = await launchHost({ env: { AFTERMATH_TEST_DNS_SD: stub } });
+  await signInOwner(inst);
+  const host = await turnOn(inst, t);
+  const port = host.port!;
+  expect(await firstAdvert(type.env, DISCOVERY_MS)).not.toBeNull();
+  writeStub("exit 1");
+  const guards = guardPidsFor(type.env);
+  expect(guards.length).toBe(1);
+  process.kill(guards[0]!, "SIGKILL");
+  await remoteHost(inst.page, (h) => h.problem === "advert-retrying");
+  const failed = await streamValues(inst.page, "WatchRemoteHost", {}, {
+    until: (v) => v.some((x) => (x as RemoteHost).problem === "advert-failed"),
+    ms: ADVERT_RETRY_TOTAL_MS + UI_MS,
+  });
+  const last = (failed as RemoteHost[]).at(-1)!;
+  expect(last.problem).toBe("advert-failed");
+  // Still On, still listening, the saved choice untouched: a relaunch tries again.
+  expect(last.on).toBe(true);
+  const pid = await serverPid(inst.page);
+  expect(listenersOf(pid)).toContain(`127.0.0.1:${port}`);
+  const db = new DatabaseSync(join(inst.dataDir, DB_FILE), { readOnly: true });
+  const enabled = (db.prepare("SELECT enabled FROM remote_host WHERE id = 1").get() as { enabled: number }).enabled;
+  db.close();
+  expect(enabled).toBe(1);
   const section = await remoteSection(inst.page);
   await expect(section.getByTestId("remote-access-problem")).toHaveAttribute("data-problem", "advert-failed", { timeout: UI_MS });
-  await expect(section.getByTestId("remote-access-switch")).toHaveAttribute("data-checked", "false");
-  await screenshot(inst.page, t, "advert-lost");
-  const seen = await presentAfter(type.env, ABSENT_WAIT_MS);
-  expect(seen).toEqual([]);
-  evidence(t, { port: host.port, dnsSdGoneMs, watchAfter: { on: after.on, problem: after.problem }, advertsAfter: seen.length });
+  await expect(section.getByTestId("remote-access-switch")).toHaveAttribute("data-checked", "true");
+  await screenshot(inst.page, t, "not-discoverable");
+  expect(await presentAfter(type.env, ABSENT_WAIT_MS)).toEqual([]);
+  evidence(t, { port, problem: last.problem, on: last.on, enabledSaved: enabled });
+});
+
+test("remote-caps-in-flight", async () => {
+  const t = "remote-caps-in-flight";
+  // Every device lookup waits: sixteen unauthenticated requests stay in flight, the 17th is refused.
+  const { inst } = await launchHost({ env: { AFTERMATH_TEST_REMOTE_VERIFY_DELAY_MS: String(VERIFY_DELAY_MS) } });
+  await signInOwner(inst);
+  const host = await turnOn(inst, t);
+  const port = host.port!;
+  const stranger = makeDevice();
+  const sign = () => signedHeaders({ deviceKey: stranger.deviceKey, deviceId: stranger.deviceId, hostId: host.hostId!, method: "GET", path: SIGNED_PROBE_PATH });
+  const waiting = Array.from({ length: UNAUTH_IN_FLIGHT_MAX }, () => {
+    const started = Date.now();
+    return lanRequest(port, SIGNED_PROBE_PATH, { headers: sign() }).then((a) => ({ status: a.status, ms: Date.now() - started }));
+  });
+  await new Promise((r) => setTimeout(r, IN_FLIGHT_SETTLE_MS));
+  const started = Date.now();
+  const seventeenth = await lanRequest(port, SIGNED_PROBE_PATH, { headers: sign() });
+  const seventeenthMs = Date.now() - started;
+  const sixteen = await Promise.all(waiting);
+  expectBare401("17th in flight", seventeenth);
+  // Refused at once, without its lookup; the sixteen waited for theirs.
+  expect(seventeenthMs).toBeLessThan(VERIFY_DELAY_MS);
+  expect(sixteen.every((r) => r.status === HTTP_UNAUTHORIZED && r.ms >= VERIFY_DELAY_MS - POLL_MS)).toBe(true);
+  evidence(t, { port, verifyDelayMs: VERIFY_DELAY_MS, seventeenthMs, sixteen });
 });

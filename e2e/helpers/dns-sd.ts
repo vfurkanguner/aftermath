@@ -9,6 +9,8 @@ import { createInterface } from "node:readline";
 
 const DNS_SD = "/usr/bin/dns-sd";
 const DOMAIN = "local";
+/** `packages/server/src/remote/dns-sd.ts`: the guard's `$0`. */
+const GUARD_ARGV0 = "aftermath-dns-sd-guard";
 const BROWSE_LINE = /^\S+\s+(Add|Rmv)\s+\d+\s+\d+\s+\S+\s+\S+\s+(.+)$/;
 const REACHED = /can be reached at (\S+):(\d+) /;
 
@@ -111,5 +113,18 @@ export function macNames(): { computerName: string; localHostName: string } {
 /** Our `dns-sd` processes (by service type in their argv) still alive anywhere on the machine. */
 export function dnsSdProcessesFor(type: string): string[] {
   const out = spawnSync("/bin/ps", ["-axo", "pid=,command="], { encoding: "utf8" }).stdout;
-  return out.split("\n").filter((l) => l.includes(DNS_SD) && l.includes(type) && !l.includes(" -B ") && !l.includes(" -L "));
+  // The guard names itself `aftermath-dns-sd-guard` (its `dns-sd` may be a test stand-in).
+  return out.split("\n").filter((l) => (l.includes(DNS_SD) || l.includes(GUARD_ARGV0)) && l.includes(type) && !l.includes(" -B ") && !l.includes(" -L "));
+}
+
+/** The guard of `type`'s advert: the group leader among our `dns-sd` guard processes (its stdin reader is a member). */
+export function guardPidsFor(type: string): number[] {
+  const out = spawnSync("/bin/ps", ["-axo", "pid=,pgid=,command="], { encoding: "utf8" }).stdout;
+  const pids: number[] = [];
+  for (const line of out.split("\n")) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+    if (m === null || m[1] !== m[2] || !m[3]!.includes(GUARD_ARGV0) || !m[3]!.includes(type)) continue;
+    pids.push(Number(m[1]));
+  }
+  return pids;
 }
