@@ -130,10 +130,20 @@ export function createAvd(dir, name, opts = {}) {
     stdio: ["pipe", "ignore", "pipe"],
     timeout: 120_000,
   });
-  if (opts.keyboard !== false) {
-    const config = join(dir, "avd", `${name}.avd`, "config.ini");
-    const text = readFileSync(config, "utf8").replace(/^hw\.keyboard=.*$/m, "hw.keyboard=yes");
-    writeFileSync(config, /^hw\.keyboard=/m.test(text) ? text : `${text}\nhw.keyboard=yes\n`);
+  const config = join(dir, "avd", `${name}.avd`, "config.ini");
+  const setKey = (key, value) => {
+    const text = readFileSync(config, "utf8");
+    const line = new RegExp(`^${key.replace(/\./g, "\\.")}=.*$`, "m");
+    writeFileSync(config, line.test(text) ? text.replace(line, `${key}=${value}`) : `${text}\n${key}=${value}\n`);
+  };
+  if (opts.keyboard !== false) setKey("hw.keyboard", "yes");
+  // Task 5: a Play image as Android Studio makes it (the owner's hk_test on the same image): GPU on
+  // and 4 GB. avdmanager's bare defaults leave the GPU off, and Android 16 then never finished a
+  // cold boot in 10 minutes here (software rendering).
+  if (opts.secure === true) {
+    setKey("hw.gpu.enabled", "yes");
+    setKey("hw.gpu.mode", "auto");
+    setKey("hw.ramSize", "4096");
   }
   return { name, api: Number(image.api.replace(/^android-/, "").split(".")[0]) };
 }
