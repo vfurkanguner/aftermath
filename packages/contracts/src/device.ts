@@ -11,9 +11,9 @@ import { PositiveInt } from "./domain.js";
  * - `DEVICE_MSG_JSON` (1): UTF-8 JSON, a `DeviceStreamControl`;
  * - `DEVICE_MSG_AVC` (2): an H.264 access unit (iOS), `u8 flags` (bit 0 = keyframe), `u64 BE`
  *   timestamp in µs, then the AVCC bytes that the last `config`'s avcC describes;
- * - `DEVICE_MSG_IMAGE` (3): a picture (Android), `u8 format` (`DEVICE_IMAGE_RGB888`: raw pixels,
- *   3 bytes each, rows top to bottom), `u16 BE` width, `u16 BE` height (pixels), `u64 BE`
- *   timestamp in µs, then the pixel bytes.
+ * - `DEVICE_MSG_IMAGE` (3): a picture (Android), `u8 format` (`DEVICE_IMAGE_RGB888_DEFLATE`: raw
+ *   pixels, 3 bytes each, rows top to bottom, raw-deflated), `u16 BE` width, `u16 BE` height
+ *   (pixels), `u64 BE` timestamp in µs, then the deflated bytes.
  * The client sends nothing. A capability is valid while its session lives and its chat owns the
  * device; one socket per session at a time (a newer one replaces the older). With no socket the
  * device's stream is paused.
@@ -28,11 +28,12 @@ export const DEVICE_MSG_AVC = 2;
 export const DEVICE_MSG_IMAGE = 3;
 export const DEVICE_AVC_KEYFRAME_FLAG = 1;
 /**
- * Task 5: raw RGB888 at the panel's size. Measured on the fixture AVD at 804 × 1744 while the
- * screen animates: the emulator's PNG encode delivered 22 pictures/s (it skipped the rest), raw
- * RGB888 36/s; the renderer draws raw pixels in the message's own task, with no decode queue.
+ * Task 5: raw RGB888 at the panel's size, deflated (zlib level 1, no header). Measured on the
+ * fixture AVD at 804 × 1744 while the screen animates: the emulator's PNG encode delivered 22
+ * pictures/s; raw RGB888 46/s over the emulator's MMAP transport, and raw on the socket (~190
+ * MB/s) held the drawn rate under 30/s, so the server deflates (1-5 ms a picture, 15-200x smaller).
  */
-export const DEVICE_IMAGE_RGB888 = 2;
+export const DEVICE_IMAGE_RGB888_DEFLATE = 3;
 /** Close code of a stream whose session ended or moved to another chat. */
 export const DEVICE_STREAM_ENDED_CODE = 4000;
 /** Close code of a stream a newer socket of the same session replaced. */

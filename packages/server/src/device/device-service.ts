@@ -1,9 +1,10 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { deflateRaw } from "node:zlib";
 import {
   DEVICE_CAP_PARAM,
-  DEVICE_IMAGE_RGB888,
+  DEVICE_IMAGE_RGB888_DEFLATE,
   DEVICE_MSG_AVC,
   DEVICE_MSG_IMAGE,
   DEVICE_MSG_JSON,
@@ -91,6 +92,12 @@ const STREAM_BACKLOG_BYTES = 8 * 1024 * 1024;
  * a queue of stale ones behind the newest (measured: a queue of PNGs added ~80 ms to a tap).
  */
 const IMAGE_PICTURES_UNSENT = 1;
+/**
+ * Task 5: zlib level 1 for the raw pictures (on the threadpool, one at a time). Measured: a 4.2 MB
+ * solid picture -> 18 KB in 1.4 ms, a 1.1 MB settings screen -> 72 KB in 1.1 ms; raw, the
+ * socket's ~190 MB/s held the drawn rate under 30/s.
+ */
+const IMAGE_DEFLATE_LEVEL = 1;
 /** The Android stream's width when the socket names none (device pixels). */
 const DEFAULT_PANEL_WIDTH = 432;
 const LIVENESS_MS = 2_000;
@@ -210,7 +217,7 @@ const IMAGE_HEADER_BYTES = 14;
 const imageMessage = (image: Buffer, width: number, height: number, timestampUs: number): Uint8Array => {
   const out = Buffer.allocUnsafe(IMAGE_HEADER_BYTES + image.length);
   out[0] = DEVICE_MSG_IMAGE;
-  out[1] = DEVICE_IMAGE_RGB888;
+  out[1] = DEVICE_IMAGE_RGB888_DEFLATE;
   out.writeUInt16BE(width, 2);
   out.writeUInt16BE(height, 4);
   out.writeBigUInt64BE(BigInt(Math.max(0, Math.floor(timestampUs))), 6);
@@ -893,17 +900,34 @@ export class DeviceManager {
       if (session.config !== null) sink.push(jsonMessage({ type: "config", codec: "avc", ...session.config }));
       this.requestKeyframe(session);
     } else if (session.android !== null) {
+      let pending: { image: Buffer; width: number; height: number; ts: number } | null = null;
+      let deflating = false;
+      const deflateNext = (): void => {
+        const next = pending;
+        pending = null;
+        if (next === null || session.subscriber !== sub) return;
+        deflating = true;
+        deflateRaw(next.image, { level: IMAGE_DEFLATE_LEVEL }, (error, packed) => {
+          deflating = false;
+          if (session.subscriber === sub && error === null) {
+            // A socket that is behind skips pictures (each one stands alone): at most one unsent.
+            if (sub.sink.backlog() >= IMAGE_PICTURES_UNSENT * packed.length) sub.dropped += 1;
+            else {
+              this.reportDropped(sub);
+              sub.sink.push(imageMessage(packed, next.width, next.height, next.ts));
+            }
+          }
+          deflateNext();
+        });
+      };
       sub.androidStream = session.android.stream(
         sink.width ?? DEFAULT_PANEL_WIDTH,
         (image, width, height, ts) => {
           if (session.subscriber !== sub) return;
-          // A socket that is behind skips pictures (each one stands alone): at most one unsent.
-          if (sub.sink.backlog() >= IMAGE_PICTURES_UNSENT * image.length) {
-            sub.dropped += 1;
-            return;
-          }
-          this.reportDropped(sub);
-          sub.sink.push(imageMessage(image, width, height, ts));
+          // One deflate at a time; a newer picture replaces one still waiting for it.
+          if (pending !== null) sub.dropped += 1;
+          pending = { image, width, height, ts };
+          if (!deflating) deflateNext();
         },
         () => {
           // The frame source broke. When the emulator itself died (its gRPC usually fails first),

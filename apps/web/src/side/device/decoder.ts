@@ -1,6 +1,6 @@
 import {
   DEVICE_AVC_KEYFRAME_FLAG,
-  DEVICE_IMAGE_RGB888,
+  DEVICE_IMAGE_RGB888_DEFLATE,
   DEVICE_MSG_AVC,
   DEVICE_MSG_IMAGE,
   DEVICE_MSG_JSON,
@@ -12,9 +12,10 @@ import {
 /*
  * One `/device?cap=` socket and the pictures it carries (contracts `device.ts`): iOS sends an
  * H.264 `config` (its avcC) and access units, decoded by WebCodecs' `VideoDecoder`; Android sends
- * raw RGB888 pictures at the panel's size, unpacked into one reused `ImageData` and put on a
- * scratch canvas in the message's own task (no decode queue: the newest picture is always the one
- * shown). Each picture goes to `onPicture` once, in stream order. The view owns the visible canvas.
+ * deflated raw RGB888 pictures at the panel's size, inflated by `DecompressionStream` (one at a
+ * time; a newer picture replaces one waiting, so the newest is always next), unpacked into one
+ * reused `ImageData` and put on a scratch canvas. Each picture goes to `onPicture` once, in stream
+ * order. The view owns the visible canvas.
  *
  * A decoder never sees a delta it cannot use: after a (re)configure, a `dropped` report or a
  * decode error it waits for a keyframe (the server resumes a dropped H.264 stream with one).
@@ -51,6 +52,7 @@ export interface DeviceStream {
 const AVC_HEADER_BYTES = 1 + 1 + 8;
 const IMAGE_HEADER_BYTES = 1 + 1 + 2 + 2 + 8;
 const RGB888_BYTES = 3;
+const DEFLATE_RAW = "deflate-raw";
 /** An opaque pixel's alpha in a little-endian RGBA word. */
 const OPAQUE = 0xff000000;
 
@@ -151,13 +153,9 @@ export const openDeviceStream = (url: string, handlers: StreamHandlers): DeviceS
   let pixels: ImageData | null = null;
   let words: Uint32Array | null = null;
 
-  const onImage = (bytes: Uint8Array<ArrayBuffer>): void => {
-    if (bytes.byteLength <= IMAGE_HEADER_BYTES || bytes[1] !== DEVICE_IMAGE_RGB888) return;
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const width = view.getUint16(2);
-    const height = view.getUint16(4);
+  const draw = (raw: Uint8Array, width: number, height: number): void => {
     const count = width * height;
-    if (count === 0 || bytes.byteLength - IMAGE_HEADER_BYTES !== count * RGB888_BYTES) return;
+    if (raw.byteLength !== count * RGB888_BYTES) return;
     codec = "rgb";
     if (pixels === null || pixels.width !== width || pixels.height !== height) {
       pixels = new ImageData(width, height);
@@ -174,12 +172,44 @@ export const openDeviceStream = (url: string, handlers: StreamHandlers): DeviceS
     }
     // RGB → RGBA words (ImageData is little-endian RGBA: 0xAABBGGRR).
     const out = words;
-    let i = IMAGE_HEADER_BYTES;
+    let i = 0;
     for (let p = 0; p < count; p += 1, i += RGB888_BYTES) {
-      out[p] = OPAQUE | (bytes[i + 2]! << 16) | (bytes[i + 1]! << 8) | bytes[i]!;
+      out[p] = OPAQUE | (raw[i + 2]! << 16) | (raw[i + 1]! << 8) | raw[i]!;
     }
     scratchCtx.putImageData(pixels, 0, 0);
     handlers.onPicture(scratch, width, height);
+  };
+
+  // One inflate at a time; a newer picture replaces one waiting (pictures stand alone).
+  let inflating = false;
+  let waiting: { packed: Uint8Array<ArrayBuffer>; width: number; height: number } | null = null;
+  const inflateNext = (): void => {
+    const next = waiting;
+    waiting = null;
+    if (next === null || closed) return;
+    inflating = true;
+    void new Response(new Blob([next.packed]).stream().pipeThrough(new DecompressionStream(DEFLATE_RAW)))
+      .arrayBuffer()
+      .then(
+        (raw) => {
+          if (!closed) draw(new Uint8Array(raw), next.width, next.height);
+        },
+        () => undefined,
+      )
+      .finally(() => {
+        inflating = false;
+        inflateNext();
+      });
+  };
+
+  const onImage = (bytes: Uint8Array<ArrayBuffer>): void => {
+    if (bytes.byteLength <= IMAGE_HEADER_BYTES || bytes[1] !== DEVICE_IMAGE_RGB888_DEFLATE) return;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const width = view.getUint16(2);
+    const height = view.getUint16(4);
+    if (width === 0 || height === 0) return;
+    waiting = { packed: bytes.subarray(IMAGE_HEADER_BYTES), width, height };
+    if (!inflating) inflateNext();
   };
 
   // ---- the socket
@@ -245,6 +275,7 @@ export const openDeviceStream = (url: string, handlers: StreamHandlers): DeviceS
     close: () => {
       if (closed) return;
       closed = true;
+      waiting = null;
       pixels = null;
       words = null;
       if (scratch !== null) {
