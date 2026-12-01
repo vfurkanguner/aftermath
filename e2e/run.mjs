@@ -14,6 +14,11 @@
 //   full; a lane that passed is skipped. This is a partial run: it resets the artifacts.
 // - `--all` or AFTERMATH_E2E_ALL=1 (`vp run e2e:all`): no stop at the first failure, and the perf
 //   lane runs even after a functional failure (full reports).
+// - a selection with no `@perf` test (a spec or `--grep` without one): the perf lane is listed
+//   first (`playwright test --list`, no setup, no app) and, when it would run nothing, is marked
+//   `skipped` without waiting on the load gate, so a caller's E2E lock is never held through it.
+//   A skipped lane counts as a success, takes no part in the HEAD agreement, and `--failed`
+//   treats it as a lane that never ran.
 // A partial run wipes e2e/artifacts like before; restore the committed ones with
 //   git checkout -- e2e/artifacts && git clean -fdq e2e/artifacts
 //
@@ -55,6 +60,8 @@ const LANE_ENV = "AFTERMATH_E2E_LANE";
 const PASSED = "passed";
 const FAILED = "failed";
 const NOT_RUN = "not-run";
+/** The perf lane when the selection holds no `@perf` test: not run, no load gate, not a failure. */
+const SKIPPED = "skipped";
 
 const TARGETS = ["payload", "packaged", "dev"];
 const DEFAULT_TARGET = "payload";
@@ -201,8 +208,27 @@ function planOf(lane) {
   if (!rerunFailed) return [];
   const before = previous?.lanes?.[lane]?.status;
   if (before === FAILED) return ["--last-failed"];
-  if (before === NOT_RUN || before === undefined) return [];
+  if (before === NOT_RUN || before === SKIPPED || before === undefined) return [];
   return null;
+}
+
+/** `Total: N tests` in `playwright test --list` output. */
+const LIST_TOTAL = /Total: (\d+) tests?/;
+
+/**
+ * How many tests the perf lane would run with the caller's filters, listed under the perf lane's
+ * env (the config's `@perf` grep) without running anything; null when unknown (the gate stays).
+ */
+function perfSelection(laneArgs) {
+  const listed = spawnSync(
+    playwright,
+    ["test", "-c", config, ...args, ...laneArgs, `--last-failed-file=${lastRunFileOf("perf")}`, "--list", "--pass-with-no-tests"],
+    { cwd: root, encoding: "utf8", env: { ...process.env, AFTERMATH_E2E_TARGET: target, [LANE_ENV]: "perf" } },
+  );
+  if (listed.status !== 0) return null;
+  const m = LIST_TOTAL.exec(listed.stdout ?? "");
+  // `--pass-with-no-tests` with nothing selected prints no total line at all.
+  return m === null ? (/No tests found/.test(`${listed.stdout ?? ""}${listed.stderr ?? ""}`) ? 0 : null) : Number(m[1]);
 }
 
 /** Seconds-resolution log: start one second early so an event in the first second counts. */
@@ -223,7 +249,14 @@ for (const lane of LANES) {
     console.log(`\n=== ${lane} lane: not run, an earlier lane failed ===`);
     continue;
   }
-  if (lane === "perf") loadGateWaitMs = loadGate();
+  if (lane === "perf") {
+    if (perfSelection(plan) === 0) {
+      lanes[lane] = { status: SKIPPED, exitCode: 0, reason: "no @perf test selected" };
+      console.log(`\n=== perf lane: no @perf test selected, skipped (no load gate) ===`);
+      continue;
+    }
+    loadGateWaitMs = loadGate();
+  }
   lanes[lane] = { ...runLane(lane, plan), loadavgStart: loadavg() };
 }
 const finishedIso = new Date().toISOString();
@@ -272,12 +305,12 @@ if (slept.length > 0) {
   );
 }
 
-const ran = Object.values(lanes).filter((l) => l.status !== NOT_RUN);
+const ran = Object.values(lanes).filter((l) => l.status !== NOT_RUN && l.status !== SKIPPED);
 // Every lane that ran must agree on the HEAD its stale guard accepted, or none stands for the run.
 const heads = [...new Set(ran.map((l) => l.setupHead).filter((h) => h !== null))];
 const setupHead = heads.length === 1 && ran.every((l) => l.setupHead === heads[0]) ? heads[0] : null;
 // A rerun with nothing left to rerun ran no lane and failed nothing.
-const exitCode = Object.values(lanes).every((l) => l.status === PASSED) ? 0 : (ran.find((l) => l.exitCode !== 0)?.exitCode ?? 1);
+const exitCode = Object.values(lanes).every((l) => l.status === PASSED || l.status === SKIPPED) ? 0 : (ran.find((l) => l.exitCode !== 0)?.exitCode ?? 1);
 
 // Always index what the run left behind, even after a failure: the index says whether it is valid.
 const indexRun = {
@@ -323,7 +356,7 @@ console.log("\n=== lanes ===");
 for (const lane of LANES) {
   const l = lanes[lane];
   if (l === undefined) console.log(`${lane}: skipped (passed last time)`);
-  else if (l.status === NOT_RUN) console.log(`${lane}: not run (${l.reason})`);
+  else if (l.status === NOT_RUN || l.status === SKIPPED) console.log(`${lane}: ${l.status === SKIPPED ? "skipped" : "not run"} (${l.reason})`);
   else console.log(`${lane}: ${l.status}, ${minutes(l.wallMs)} min wall clock`);
 }
 if (loadGateWaitMs !== null) console.log(`load gate before the perf lane: ${minutes(loadGateWaitMs)} min`);
