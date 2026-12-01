@@ -10,7 +10,7 @@ import { resolveProfile } from "./profile.js";
 import { announceWindowState, installNotifier } from "./notify.js";
 import { e2eHidden, isAppPage, openWindow, showError, STOPPED_TITLE, watchWindowState } from "./window.js";
 import { OPEN_AUTH_URL_CHANNEL, OPEN_REMOTE_WINDOW_CHANNEL } from "./ipc.js";
-import { REMOTE_HOST_ID_PATTERN, REMOTE_PROXY_PREFIX, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
+import { REMOTE_HOST_ID_PATTERN, REMOTE_PROXY_PREFIX, REMOTE_WINDOW_TOKEN_PARAM, REMOTE_WINDOW_TOKEN_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { initKeychain, installSecretsIpc, launchSecrets } from "./keychain.js";
 
 // E2E hidden mode: no native alert, dialog or OS hand-off may reach the screen, even on a failure
@@ -84,21 +84,32 @@ const installAuthUrlIpc = (win: BrowserWindow): void => {
 
 /** Remote access: one window per paired host, by host id. */
 const remoteWindows = new Map<string, Promise<BrowserWindow | undefined>>();
-/** The server's name route for a paired host (`proxy-route.ts`): `{ hostId, name }`, never a key. */
-const HOST_NAME_ROUTE = "name";
-
-/** The paired host's name from this Mac's own server; undefined when it holds no pairing with it. */
-const hostNameOf = async (port: number, token: string, hostId: string): Promise<string | undefined> => {
-  const url = new URL(`http://127.0.0.1:${port}${REMOTE_PROXY_PREFIX}/${hostId}/${HOST_NAME_ROUTE}`);
+const windowTokenUrl = (port: number, token: string, hostId: string): URL => {
+  const url = new URL(`http://127.0.0.1:${port}${REMOTE_PROXY_PREFIX}/${hostId}${REMOTE_WINDOW_TOKEN_PATH}`);
   url.searchParams.set(TOKEN_QUERY_PARAM, token);
+  return url;
+};
+
+/**
+ * A host's window's own token and the host's name, from this Mac's own server (`GET …/window-token`
+ * with the full token); undefined when it holds no pairing with that host. Never a key.
+ */
+const windowTokenOf = async (port: number, token: string, hostId: string): Promise<{ name: string; token: string } | undefined> => {
   try {
-    const res = await fetch(url);
+    const res = await fetch(windowTokenUrl(port, token, hostId));
     if (!res.ok) return undefined;
-    const body = (await res.json()) as { hostId?: unknown; name?: unknown };
-    return body.hostId === hostId && typeof body.name === "string" ? body.name : undefined;
+    const body = (await res.json()) as { hostId?: unknown; name?: unknown; token?: unknown };
+    return body.hostId === hostId && typeof body.name === "string" && typeof body.token === "string" ? { name: body.name, token: body.token } : undefined;
   } catch {
     return undefined;
   }
+};
+
+/** The window closed: its token ends. */
+const releaseWindowToken = (port: number, token: string, hostId: string, windowToken: string): void => {
+  const url = windowTokenUrl(port, token, hostId);
+  url.searchParams.set(REMOTE_WINDOW_TOKEN_PARAM, windowToken);
+  void fetch(url, { method: "DELETE" }).catch(() => undefined);
 };
 
 /** Settings → Other Macs → Connect in `win`: opens the host's window, or shows the one already open. */
@@ -122,10 +133,11 @@ const installRemoteWindowIpc = (win: BrowserWindow): void => {
       }
     }
     const opening = (async (): Promise<BrowserWindow | undefined> => {
-      const hostName = await hostNameOf(endpoint.port, endpoint.token, hostId);
-      if (hostName === undefined) return undefined;
-      const opened = await openWindow(endpoint, { hostId, hostName });
+      const scoped = await windowTokenOf(endpoint.port, endpoint.token, hostId);
+      if (scoped === undefined) return undefined;
+      const opened = await openWindow(endpoint, { hostId, hostName: scoped.name, token: scoped.token });
       opened.on("closed", () => {
+        releaseWindowToken(endpoint.port, endpoint.token, hostId, scoped.token);
         if (remoteWindows.get(hostId) === opening) remoteWindows.delete(hostId);
       });
       return opened;

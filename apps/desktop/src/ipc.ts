@@ -9,13 +9,15 @@ export interface RendererConfig {
   readonly token: string;
   readonly diagnostics: boolean;
   /** A paired host's window (remote access): which host. Its own global, never in `window.aftermath`. */
-  readonly remote?: RemoteWindowConfig | undefined;
+  readonly remote?: Omit<RemoteWindowConfig, "token"> | undefined;
 }
 
 /** What a host's window knows of its host: the id and the name. Never a key or a pin. */
 export interface RemoteWindowConfig {
   readonly hostId: string;
   readonly hostName: string;
+  /** That window's own token, scoped to this host (its `window.aftermath.token`); never the full token. */
+  readonly token: string;
 }
 
 /**

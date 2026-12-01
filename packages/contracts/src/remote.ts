@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
+import { DockLayout, LayoutTooLarge, LayoutVersionUnsupported, SaveLayoutEnvelope } from "./dock.js";
 import { DbError, NotFound } from "./errors.js";
 
 /*
@@ -397,6 +398,27 @@ export const REMOTE_HOST_ID_PATTERN = /^[a-z2-7]{1,64}$/;
 export const remoteBasePath = (hostId: string): string => `${REMOTE_PROXY_PREFIX}/${hostId}`;
 /** The client's own layout row for a host's window (the layout lives on the client, keyed by host id). */
 export const REMOTE_LAYOUT_PREFIX = "remote:";
+/**
+ * A host's window holds a token of its own, scoped to that host (fix round 1, I4): it reaches only
+ * `/remote/<hostId>/{rpc,files,device,test-report}` and `/remote/<hostId>/local` (`RemoteWindowRpcs`:
+ * the window's own link state and layout), never this Mac's `/rpc` or another host. Main mints it at
+ * `/remote/<hostId>/window-token` with the full token, and releases it when the window closes.
+ */
+export const REMOTE_WINDOW_RPC_PATH = "/local";
+export const REMOTE_WINDOW_TOKEN_PATH = "/window-token";
+/** The window-token query parameter a release names (`DELETE …/window-token?t=`). */
+export const REMOTE_WINDOW_TOKEN_PARAM = "t";
+/** A window token: this many random bytes, base64url. */
+export const REMOTE_WINDOW_TOKEN_BYTES = 32;
+/** The largest frame a host may send through the proxy (the `ws` default the local RPC server uses). */
+export const REMOTE_WS_MAX_PAYLOAD_BYTES = 100 * 1024 * 1024;
+/**
+ * A host's answer to a signed request from a device it no longer pairs with (the signature checks
+ * against that device's ended key): `401` with `Aftermath-Refusal: unpaired`. Only the key holder can
+ * draw it; every other refusal stays a bare 401, which the client treats as transient.
+ */
+export const HEADER_REFUSAL = "Aftermath-Refusal";
+export const REFUSAL_UNPAIRED = "unpaired";
 
 /** Spec-exact copy, then plan-chosen copy (owner may reword). */
 export const LINK_COPY = {
@@ -463,4 +485,17 @@ export const RemoteRpcs = RpcGroup.make(
   Rpc.make("ForgetHost", { payload: { hostId: Schema.String }, error: DbError }),
   /** Client (this Mac only): the link to a paired host, at once and on every change; `NotFound` for an unpaired host. */
   Rpc.make("WatchRemoteLink", { payload: { hostId: Schema.String }, success: RemoteLink, error: Schema.Union([NotFound, DbError]), stream: true }),
+);
+
+/**
+ * A host's window, on this Mac's own server (`/remote/<hostId>/local`, the window token): the link to
+ * that host and the window's layout, kept here. The host id comes from the path, never the payload.
+ */
+export const RemoteWindowRpcs = RpcGroup.make(
+  Rpc.make("WatchLink", { payload: {}, success: RemoteLink, error: Schema.Union([NotFound, DbError]), stream: true }),
+  Rpc.make("GetWindowLayout", { payload: {}, success: Schema.NullOr(DockLayout), error: Schema.Union([NotFound, DbError]) }),
+  Rpc.make("SaveWindowLayout", {
+    payload: { layout: SaveLayoutEnvelope },
+    error: Schema.Union([NotFound, LayoutTooLarge, LayoutVersionUnsupported, DbError]),
+  }),
 );

@@ -76,14 +76,14 @@ export const layoutBody = (api: DockviewApi): string => JSON.stringify(envelope(
 const getLayoutOf = (client: ChatClient): Effect.Effect<DockLayout | null, unknown> => {
   const host = remoteHost();
   if (host === undefined) return client.GetLayout({});
-  return Effect.promise(() => localCall((c) => c.GetLayout({ hostId: host.hostId }))).pipe(
+  return Effect.promise(() => localCall((c) => c.GetWindowLayout({}))).pipe(
     Effect.flatMap((r) => (r.ok ? Effect.succeed(r.value) : Effect.fail(r.error))),
   );
 };
 
 const saveLayout = (layout: DockLayout): Promise<CallResult<void, unknown>> => {
   const host = remoteHost();
-  return host === undefined ? call((client) => client.SaveLayout({ layout })) : localCall((c) => c.SaveLayout({ layout, hostId: host.hostId }));
+  return host === undefined ? call((client) => client.SaveLayout({ layout })) : localCall((c) => c.SaveWindowLayout({ layout }));
 };
 
 /** How many times a `GetLayout` the server answered with an error is asked again. */

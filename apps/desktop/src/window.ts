@@ -20,6 +20,8 @@ const MIN_WIDTH = 960;
 const MIN_HEIGHT = 600;
 const WEB_INDEX = path.resolve(here, "../../web/dist/index.html");
 export const BOOT_FAILED_TITLE = "Server failed to start";
+/** A host's window's own session partition (persisted, one per host). */
+const REMOTE_PARTITION_PREFIX = "persist:remote-";
 export const STOPPED_TITLE = "Server stopped";
 const WEB_LINK_PROTOCOLS = ["http:", "https:"];
 
@@ -118,6 +120,8 @@ export const openWindow = async (
       // The shipped app has no devtools at all: no shortcut, menu item or stray
       // `openDevTools()` can open them.
       devTools: !app.isPackaged,
+      // A host's window keeps its storage, cookies and cache apart from this Mac's own window.
+      ...(remote === undefined ? {} : { partition: `${REMOTE_PARTITION_PREFIX}${remote.hostId}` }),
       ...(hidden ? { backgroundThrottling: false } : {}),
     },
   });
@@ -132,7 +136,8 @@ export const openWindow = async (
   const config: RendererConfig = endpoint
     ? {
         serverUrl: `ws://127.0.0.1:${endpoint.port}${RPC_PATH}`,
-        token: endpoint.token,
+        // A host's window gets its own token, scoped to that host (remote access fix round 1, I4).
+        token: remote === undefined ? endpoint.token : remote.token,
         diagnostics: diagnosticsEnabled(),
         ...(remote === undefined ? {} : { remote: { hostId: remote.hostId, hostName: remote.hostName } }),
       }

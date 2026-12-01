@@ -1,7 +1,7 @@
-import { accessRemovedCopy, AftermathRpcs, type RemoteLink } from "@aftermath/contracts";
+import { accessRemovedCopy, type RemoteLink, REMOTE_WINDOW_RPC_PATH, remoteBasePath, RemoteWindowRpcs } from "@aftermath/contracts";
 import { Cause, Duration, Effect, Stream } from "effect";
 import { useEffect, useRef, useState } from "react";
-import { type CallResult, type ChatClient, causeTag, isTransportError, onConnected } from "@/data/connection";
+import { type CallResult, causeTag, isTransportError, onConnected } from "@/data/connection";
 import { useWorkspace } from "@/data/store";
 import { type AftermathConfig, rpcClient } from "@/rpc/client";
 
@@ -9,9 +9,10 @@ import { type AftermathConfig, rpcClient } from "@/rpc/client";
  * A paired host's window (remote access, Task 7). The preload sets `window.aftermathRemote` to
  * `{ hostId, hostName }` in that window only; its RPC socket and cap URLs then go through this Mac's
  * own server (`/remote/<hostId>/…`, `rpc/client.ts`), which signs them toward the host. A few calls
- * belong to this Mac, not the host: the link's state (`WatchRemoteLink`) and the window's dock layout
- * (`GetLayout`/`SaveLayout` with `hostId`, kept here). They go to this Mac's own `/rpc` (`base: ""`),
- * with the same token the window already holds. Nothing here ever holds a remote credential.
+ * belong to this Mac, not the host: the link's state and the window's dock layout (kept here). They go
+ * to `/remote/<hostId>/local` (`RemoteWindowRpcs`) with the window's own token, which is scoped to
+ * that host: it never reaches this Mac's `/rpc` or another host (fix round 1, I4). Nothing here
+ * ever holds a remote credential.
  */
 
 const RECONNECT_EVERY = Duration.seconds(2);
@@ -23,20 +24,24 @@ export const remoteHost = (): { readonly hostId: string; readonly hostName: stri
   typeof window === "undefined" ? undefined : window.aftermathRemote;
 export const isRemoteWindow = (): boolean => remoteHost() !== undefined;
 
-/** This Mac's own server, whatever window this is. */
+/** This window's own RPCs on this Mac's server (`/remote/<hostId>/local`); undefined outside a host's window. */
 const localConfig = (): AftermathConfig | undefined => {
   const config = window.aftermath;
-  return config === undefined ? undefined : { serverUrl: config.serverUrl, token: config.token, base: "" };
+  const host = remoteHost();
+  return config === undefined || host === undefined ? undefined : { serverUrl: config.serverUrl, token: config.token, base: remoteBasePath(host.hostId), path: REMOTE_WINDOW_RPC_PATH };
 };
 
-/** One call on this Mac's own server (a short-lived socket of its own), answered like `call`. */
-export const localCall = <A, E>(f: (client: ChatClient) => Effect.Effect<A, E>): Promise<CallResult<A, E>> => {
+const makeWindowClient = (config: AftermathConfig) => rpcClient(config, Effect.void, RemoteWindowRpcs);
+export type WindowClient = Effect.Success<ReturnType<typeof makeWindowClient>>;
+
+/** One call on this window's own RPCs (a short-lived socket of its own), answered like `call`. */
+export const localCall = <A, E>(f: (client: WindowClient) => Effect.Effect<A, E>): Promise<CallResult<A, E>> => {
   const config = localConfig();
   if (config === undefined) return Promise.resolve({ ok: false, error: DISCONNECTED });
   return Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const client = yield* rpcClient(config, Effect.void, AftermathRpcs);
+        const client = yield* makeWindowClient(config);
         return yield* f(client);
       }),
     ).pipe(
@@ -54,7 +59,7 @@ export const localCall = <A, E>(f: (client: ChatClient) => Effect.Effect<A, E>):
 };
 
 /** Runs `run` on a socket to this Mac's own server for as long as it lives, again every 2 s after a drop. Returns a disposer. */
-const watchLocal = (run: (client: ChatClient) => Effect.Effect<unknown, unknown>): (() => void) => {
+const watchLocal = (run: (client: WindowClient) => Effect.Effect<unknown, unknown>): (() => void) => {
   const config = localConfig();
   if (config === undefined) return () => {};
   const fiber = Effect.runFork(
@@ -62,7 +67,7 @@ const watchLocal = (run: (client: ChatClient) => Effect.Effect<unknown, unknown>
       for (;;) {
         yield* Effect.scoped(
           Effect.gen(function* () {
-            const client = yield* rpcClient(config, Effect.void, AftermathRpcs);
+            const client = yield* makeWindowClient(config);
             yield* run(client);
           }),
         ).pipe(Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.void)));
@@ -81,7 +86,7 @@ export function useRemoteLink(): RemoteLink | null {
   useEffect(() => {
     const host = remoteHost();
     if (host === undefined) return;
-    return watchLocal((client) => client.WatchRemoteLink({ hostId: host.hostId }).pipe(Stream.runForEach((v) => Effect.sync(() => setLink(v)))));
+    return watchLocal((client) => client.WatchLink({}).pipe(Stream.runForEach((v) => Effect.sync(() => setLink(v)))));
   }, []);
   return link;
 }

@@ -1,4 +1,4 @@
-import { FILES_PATH, type MediaGrant, type MediaSource } from "@aftermath/contracts";
+import { FILES_PATH, type MediaGrant, type MediaSource, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { call, onConnected } from "@/data/connection";
@@ -192,6 +192,9 @@ const grantSrc = (grant: MediaGrant): string | null => {
     const own = new URL(grant.url, origin);
     if (own.origin !== origin || own.pathname !== FILES_PATH) return null;
     const url = new URL(`${base}${own.pathname}${own.search}`, origin);
+    // A host's window: this Mac's proxy wants the window's own (host-scoped) token; it never reaches the host.
+    const token = window.aftermath?.token;
+    if (base !== "" && token !== undefined) url.searchParams.set(TOKEN_QUERY_PARAM, token);
     return url.origin === origin && url.pathname === `${base}${FILES_PATH}` ? url.toString() : null;
   } catch {
     return null;

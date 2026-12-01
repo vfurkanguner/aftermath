@@ -124,12 +124,13 @@ export const DockRpcs = RpcGroup.make(
     /** `hostId`: the layout of that paired host's window (kept on this Mac); absent: this Mac's own window. */
     payload: { hostId: Schema.optionalKey(Schema.String) },
     success: Schema.NullOr(DockLayout),
-    error: DbError,
+    /** `NotFound`: `hostId` is not a host id. */
+    error: Schema.Union([NotFound, DbError]),
   }),
   /** Replaces the `LAYOUT_ID` row. Another envelope version fails with `LayoutVersionUnsupported`. */
   Rpc.make("SaveLayout", {
     payload: { layout: SaveLayoutEnvelope, hostId: Schema.optionalKey(Schema.String) },
-    error: Schema.Union([LayoutTooLarge, LayoutVersionUnsupported, DbError]),
+    error: Schema.Union([NotFound, LayoutTooLarge, LayoutVersionUnsupported, DbError]),
   }),
   /**
    * A git failure (not installed, timeout, permissions) maps to `no-git`, never a defect. With

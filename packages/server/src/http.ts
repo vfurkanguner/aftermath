@@ -20,7 +20,10 @@ import { remoteHandlersLayer } from "./handlers/remote.js";
 import { remoteServiceLayer } from "./remote/remote-service.js";
 import { PairingClient, pairingClientLayer } from "./remote/pairing-client.js";
 import { discoverRoutes, linkManagerLayer } from "./remote/link-manager.js";
-import { isRemoteCapPath, proxyRoute } from "./remote/proxy-route.js";
+import { proxyRoute } from "./remote/proxy-route.js";
+import { isRemotePath, makeRemoteGate, makeWindowTokens, WindowTokens } from "./remote/window-scope.js";
+import { remoteWindowHandlersLayer } from "./handlers/remote-window.js";
+import { RemoteWindowRpcs } from "@aftermath/contracts";
 import { LanTcpDialer } from "./remote/dialer.js";
 import { accessLayers, accessRegistryLayer, checkAccessTable, tagsOf, withAccessFilters } from "./remote/access-wiring.js";
 import { RemoteAccessRegistry } from "./remote/registry.js";
@@ -209,15 +212,15 @@ const rawPathname = (url: string): string => {
 // straight to the socket, so the upgrade never completes. Exactly `FILES_PATH` and
 // `TEST_REPORT_PATH` and `DEVICE_PATH` pass without the token: those routes check their own
 // capability.
-const tokenGuard = (token: string) =>
+const tokenGuard = (token: string, remoteGate: (request: { url: string; headers: Readonly<Record<string, string | undefined>> }) => boolean) =>
   HttpRouter.middleware(
     (effect) =>
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
         const path = rawPathname(request.url);
         if (path === FILES_PATH || path === TEST_REPORT_PATH || path === DEVICE_PATH) return yield* effect;
-        // The client proxy's cap routes (`/remote/<hostId>/{files,device,test-report}`): the host checks their capability.
-        if (isRemoteCapPath(path)) return yield* effect;
+        // The client proxy (`/remote/<hostId>/…`): loopback Host, the app's Origin, the full token or that host's window token.
+        if (isRemotePath(path)) return remoteGate(request) ? yield* effect : HttpServerResponse.empty({ status: HTTP_UNAUTHORIZED });
         // Sign-in (`/api/auth/*`, `/auth/*`): the attempt and Better Auth's origin/CSRF checks guard them.
         if (isAuthPath(path)) return yield* effect;
         const given = new URL(request.url, "http://localhost").searchParams.get(TOKEN_QUERY_PARAM);
@@ -598,10 +601,21 @@ export const startServer = (
     const reports = testReportRoute.pipe(Layer.provide(Layer.succeedContext(kanban)));
     const deviceStream = deviceStreamRoute.pipe(Layer.provide(Layer.succeedContext(devices)));
     const signIn = authRoute.pipe(Layer.provide(Layer.succeedContext(auth)));
-    const proxy = proxyRoute.pipe(Layer.provide(Layer.succeedContext(links)));
+    // A host's window holds a token scoped to that host (fix round 1, I4); its own RPCs are a small server of their own.
+    const windowTokens = makeWindowTokens();
+    const windowProtocol = yield* RpcServer.makeProtocolWithHttpEffectWebsocket.pipe(Effect.provide(RpcSerialization.layerJson));
+    const windowRpc = RpcServer.layer(RemoteWindowRpcs).pipe(
+      Layer.provide(remoteWindowHandlersLayer.pipe(Layer.provide(Layer.succeedContext(links)), Layer.provide(Layer.succeedContext(db)))),
+      Layer.provide(Layer.succeed(RpcServer.Protocol, windowProtocol.protocol)),
+    );
+    const proxy = proxyRoute(windowProtocol.httpEffect).pipe(
+      Layer.provide(Layer.succeedContext(links)),
+      Layer.provide(Layer.succeed(WindowTokens, windowTokens)),
+    );
+    const remoteGate = makeRemoteGate({ fullToken: opts.token, tokens: windowTokens, rendererUrl: process.env.AFTERMATH_RENDERER_URL || undefined });
     // Every loopback route runs as this Mac's own window (`Local`).
-    const app = Layer.mergeAll(rpc, rpcRoute, files, reports, deviceStream, signIn, proxy).pipe(
-      Layer.provide(tokenGuard(opts.token)),
+    const app = Layer.mergeAll(rpc, windowRpc, rpcRoute, files, reports, deviceStream, signIn, proxy).pipe(
+      Layer.provide(tokenGuard(opts.token, remoteGate)),
       Layer.provide(localCallerMiddleware),
     );
     // No per-request access log: the token-free `/files` route would let any local page or

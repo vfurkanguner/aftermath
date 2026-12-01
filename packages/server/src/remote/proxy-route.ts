@@ -2,87 +2,65 @@ import { type IncomingMessage, request as httpRequest } from "node:http";
 import {
   DEVICE_PATH,
   FILES_PATH,
-  REMOTE_HOST_ID_PATTERN,
   REMOTE_PROXY_CLOSE,
   REMOTE_PROXY_PREFIX,
   REMOTE_PROXY_WAIT_MS,
+  REMOTE_WINDOW_RPC_PATH,
+  REMOTE_WINDOW_TOKEN_PARAM,
+  REMOTE_WINDOW_TOKEN_PATH,
+  REMOTE_WS_MAX_PAYLOAD_BYTES,
   RPC_PATH,
   TEST_REPORT_PATH,
   TOKEN_QUERY_PARAM,
 } from "@aftermath/contracts";
 import { NodeStream } from "@effect/platform-node";
-import { type Cause, Effect, Queue } from "effect";
+import { type Cause, Effect, Queue, type Scope } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { Socket } from "effect/socket";
 import WebSocket from "ws";
 import { type HostLink, LinkManager, type LinkManagerShape } from "./link-manager.js";
+import { parseProxyPath, WindowHost, WindowTokens, type WindowTokensShape } from "./window-scope.js";
 
 /*
- * The client's proxy (remote-access spec, "The client: proxy, windows and UI"): on this Mac's own
- * loopback server, `/remote/<hostId>/rpc` (token-guarded, like `/rpc`) and the pass-through cap
- * routes `/remote/<hostId>/{files,device,test-report}` (token-free, like their local twins: the
- * capability in the query is the authority, and the host checks it).
+ * The client's proxy (remote-access spec, "The client: proxy, windows and UI"), on this Mac's own
+ * loopback server under `/remote/<hostId>`. Every request has already passed the remote gate
+ * (`window-scope.ts`: loopback Host, the app's Origin, the full token or that host's window token).
  *
- * Each renderer socket gets one host socket: a new connection that proved the pinned key, then a
- * signed upgrade of the same path and query (the renderer's token removed). Messages are relayed one
- * for one, text as text and binary as binary, never parsed, batched or rewritten. HTTP is relayed
- * with its range headers, the request signed, the body streamed. A link that is not `online`
- * refuses (the window's link overlay says why); a host that refuses the upgrade closes the renderer
- * socket with `REMOTE_PROXY_CLOSE.hostRefused`.
+ * - `rpc`, `device` (WebSocket), `files`, `test-report` (HTTP): relayed to the host. Each renderer
+ *   socket gets one host socket: a connection that proved the pinned key, then a signed upgrade of
+ *   the same path and query (the token removed). Frames are relayed one for one, text as text and
+ *   binary as binary, never parsed. HTTP keeps its range headers; the answer carries **this Mac's**
+ *   headers, never the host's (fix round 1, I3): `nosniff`, `no-store`, a sandboxing CSP, a
+ *   `Content-Type` from a fixed media allowlist (anything else is `application/octet-stream` and an
+ *   attachment), so nothing a host serves can run on this Mac's loopback origin.
+ * - `local` (WebSocket): the window's own RPCs on this Mac (`RemoteWindowRpcs`), the host id from the path.
+ * - `window-token` (full token only): main mints a window's token (`GET`, with the host's name) and
+ *   releases it (`DELETE …?t=`).
+ *
+ * The cap routes never start a link (fix round 1, I2): they relay only while a window holds it.
  */
 
 const HTTP_NOT_FOUND = 404;
-/** `GET /remote/<hostId>/name` (token-guarded): the paired host's name, for its window title. */
-export const NAME_ROUTE = "/name";
 const HTTP_UNAVAILABLE = 503;
 const HTTP_BAD_GATEWAY = 502;
-/** The renderer-facing routes, after `/remote/<hostId>`. */
-const RELAYED = new Set<string>([RPC_PATH, FILES_PATH, DEVICE_PATH, TEST_REPORT_PATH]);
-/** Cap routes pass the loopback token guard (their capability is the authority). */
-const CAP_ROUTES = new Set<string>([FILES_PATH, DEVICE_PATH, TEST_REPORT_PATH]);
-/** Request headers a cap request carries on to the host. */
-const FORWARD_REQUEST_HEADERS = ["range", "if-range", "if-none-match", "if-modified-since", "accept"] as const;
-/** Response headers the host's answer carries back. */
-const FORWARD_RESPONSE_HEADERS = [
-  "content-type",
-  "content-length",
-  "content-range",
-  "accept-ranges",
-  "cache-control",
-  "content-disposition",
-  "content-security-policy",
-  "etag",
-  "last-modified",
-  "x-content-type-options",
-] as const;
+const HTTP_NO_CONTENT = 204;
 /** Close codes a peer may send in a close frame (RFC 6455 §7.4). */
 const sendable = (code: number): boolean => (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999);
 const GOING_AWAY = 1001;
 const NORMAL = 1000;
-
-const rawPathname = (url: string): string => {
-  const query = url.indexOf("?");
-  return query === -1 ? url : url.slice(0, query);
-};
-
-/** `/remote/<hostId>/<route>` → its parts; undefined for anything else. */
-export const parseProxyPath = (url: string): { readonly hostId: string; readonly route: string } | undefined => {
-  const path = rawPathname(url);
-  if (!path.startsWith(`${REMOTE_PROXY_PREFIX}/`)) return undefined;
-  const rest = path.slice(REMOTE_PROXY_PREFIX.length + 1);
-  const slash = rest.indexOf("/");
-  if (slash <= 0) return undefined;
-  const hostId = rest.slice(0, slash);
-  const route = rest.slice(slash);
-  if (!REMOTE_HOST_ID_PATTERN.test(hostId)) return undefined;
-  return { hostId, route };
-};
-
-/** Exactly `/remote/<hostId>/{files,device,test-report}`: exempt from the loopback token guard, like `/files`. */
-export const isRemoteCapPath = (url: string): boolean => {
-  const parsed = parseProxyPath(url);
-  return parsed !== undefined && CAP_ROUTES.has(parsed.route);
-};
+/** Request headers a cap request carries on to the host. */
+const FORWARD_REQUEST_HEADERS = ["range", "if-range", "if-none-match", "if-modified-since"] as const;
+/** Response headers that describe the bytes (never security policy) and are carried back. */
+const FORWARD_RESPONSE_HEADERS = ["content-range", "accept-ranges", "etag", "last-modified"] as const;
+/** The media types a host's bytes may be served as on this origin; anything else downloads. */
+const MEDIA_TYPE = /^(image\/(png|jpeg|gif|webp|avif|heic|svg\+xml)|video\/(mp4|webm|quicktime)|audio\/(mpeg|mp4|wav|webm|ogg)|application\/pdf|text\/plain)$/;
+const OCTET_STREAM = "application/octet-stream";
+/** This Mac's own headers on everything relayed (the same rule as local `/files`). */
+const CLIENT_HEADERS = {
+  "x-content-type-options": "nosniff",
+  "cache-control": "no-store",
+  "content-security-policy": "default-src 'none'; sandbox",
+} as const;
 
 /** The host-side target: the route and the renderer's query without its loopback token. */
 const hostTarget = (url: string, route: string): string => {
@@ -96,9 +74,11 @@ const bracket = (address: string): string => (address.includes(":") ? `[${addres
 
 type Item = string | Uint8Array | Socket.CloseEvent;
 
-const wsRelay = (link: HostLink, target: string) =>
+/** A renderer socket relayed to one host socket. `hold`: the window's own sockets may start the link; cap sockets may not. */
+const wsRelay = (link: HostLink, target: string, hold: boolean) =>
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
+    if (!hold && !link.held()) return HttpServerResponse.empty({ status: HTTP_UNAVAILABLE });
     const release = link.acquire();
     yield* Effect.addFinalizer(() => Effect.sync(release));
     const state = yield* Effect.promise(() => link.settled(REMOTE_PROXY_WAIT_MS));
@@ -122,7 +102,7 @@ const wsRelay = (link: HostLink, target: string) =>
           createConnection: (() => tcp) as never,
           headers: link.signedHeaders("GET", target),
           perMessageDeflate: false,
-          maxPayload: 0,
+          maxPayload: REMOTE_WS_MAX_PAYLOAD_BYTES,
         });
         host = ws;
         ws.once("unexpected-response", (_req, res: IncomingMessage) => {
@@ -177,15 +157,30 @@ const wsRelay = (link: HostLink, target: string) =>
     return HttpServerResponse.empty();
   });
 
+/** The client's own headers for a relayed answer: the host's bytes, never its policy. */
+const clientHeaders = (answer: IncomingMessage): { headers: Record<string, string>; contentType: string; contentLength: number | undefined } => {
+  const headers: Record<string, string> = { ...CLIENT_HEADERS };
+  for (const name of FORWARD_RESPONSE_HEADERS) {
+    const v = answer.headers[name];
+    if (typeof v === "string") headers[name] = v;
+  }
+  const raw = (answer.headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase();
+  const media = MEDIA_TYPE.test(raw);
+  headers["content-disposition"] = media ? "inline" : "attachment";
+  const length = Number(answer.headers["content-length"]);
+  return { headers, contentType: media ? raw : OCTET_STREAM, contentLength: Number.isFinite(length) && length >= 0 ? length : undefined };
+};
+
 const httpRelay = (link: HostLink, target: string) =>
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
+    // A cap request never starts a link: only a window holds one.
+    if (!link.held()) return HttpServerResponse.empty({ status: HTTP_UNAVAILABLE });
     const release = link.acquire();
+    // Released however the request ends: answered, refused, cancelled or aborted (fix round 1, I5).
+    yield* Effect.addFinalizer(() => Effect.sync(release));
     const state = yield* Effect.promise(() => link.settled(REMOTE_PROXY_WAIT_MS));
-    if (state !== "online") {
-      release();
-      return HttpServerResponse.empty({ status: HTTP_UNAVAILABLE });
-    }
+    if (state !== "online") return HttpServerResponse.empty({ status: HTTP_UNAVAILABLE });
     const method = request.method;
     const headers: Record<string, string> = { ...link.signedHeaders(method, target) };
     for (const name of FORWARD_REQUEST_HEADERS) {
@@ -199,51 +194,65 @@ const httpRelay = (link: HostLink, target: string) =>
       req.end();
       return Effect.sync(() => req.destroy());
     });
-    if (answer === undefined) {
-      release();
-      return HttpServerResponse.empty({ status: HTTP_BAD_GATEWAY });
-    }
-    answer.once("close", release);
-    const out: Record<string, string> = {};
-    for (const name of FORWARD_RESPONSE_HEADERS) {
-      const v = answer.headers[name];
-      if (typeof v === "string") out[name] = v;
-    }
-    const contentType = out["content-type"];
-    const contentLength = out["content-length"];
-    delete out["content-type"];
-    delete out["content-length"];
+    if (answer === undefined) return HttpServerResponse.empty({ status: HTTP_BAD_GATEWAY });
+    // The body outlives this handler: the link stays held until the answer closes.
+    const bodyRelease = link.acquire();
+    answer.once("close", bodyRelease);
+    const out = clientHeaders(answer);
     const body = NodeStream.fromReadable({ evaluate: () => answer });
     return HttpServerResponse.stream(body, {
       status: answer.statusCode ?? HTTP_BAD_GATEWAY,
-      headers: out,
-      ...(contentType === undefined ? {} : { contentType }),
-      ...(contentLength === undefined ? {} : { contentLength: Number(contentLength) }),
+      headers: out.headers,
+      contentType: out.contentType,
+      ...(out.contentLength === undefined ? {} : { contentLength: out.contentLength }),
     });
   });
 
-const handler = (links: LinkManagerShape) =>
+/** `GET` (full token): the host's name and a new window token. `DELETE …?t=`: that token ends. */
+const windowTokenRoute = (links: LinkManagerShape, tokens: WindowTokensShape, hostId: string) =>
+  Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    if (request.method === "DELETE") {
+      const t = new URL(request.url, "http://proxy").searchParams.get(REMOTE_WINDOW_TOKEN_PARAM);
+      if (t !== null && tokens.hostOf(t) === hostId) tokens.release(t);
+      return HttpServerResponse.empty({ status: HTTP_NO_CONTENT });
+    }
+    if (request.method !== "GET") return HttpServerResponse.empty({ status: HTTP_NOT_FOUND });
+    const link = yield* links.link(hostId).pipe(Effect.catchTag("NotFound", () => Effect.succeed(undefined)));
+    if (link === undefined) return HttpServerResponse.empty({ status: HTTP_NOT_FOUND });
+    return HttpServerResponse.jsonUnsafe({ hostId, name: link.hostName, token: tokens.mint(hostId) }, { headers: { "cache-control": "no-store" } });
+  });
+
+/** The window RPC server's WebSocket route (`RpcServer.makeProtocolWithHttpEffectWebsocket`). */
+export type WindowRpcRoute = Effect.Effect<HttpServerResponse.HttpServerResponse, never, Scope.Scope | HttpServerRequest.HttpServerRequest>;
+
+const handler = (links: LinkManagerShape, tokens: WindowTokensShape, windowRpc: WindowRpcRoute) =>
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
     const parsed = parseProxyPath(request.url);
-    if (parsed === undefined || (!RELAYED.has(parsed.route) && parsed.route !== NAME_ROUTE)) return HttpServerResponse.empty({ status: HTTP_NOT_FOUND });
-    const link = yield* links.link(parsed.hostId).pipe(Effect.catchTag("NotFound", () => Effect.succeed(undefined)));
-    if (link === undefined) return HttpServerResponse.empty({ status: HTTP_NOT_FOUND });
-    // Electron main titles a host's window with this (token-guarded, local only): the name, nothing else.
-    if (parsed.route === NAME_ROUTE) return HttpServerResponse.jsonUnsafe({ hostId: link.hostId, name: link.hostName }, { headers: { "cache-control": "no-store" } });
-    const target = hostTarget(request.url, parsed.route);
+    if (parsed === undefined) return HttpServerResponse.empty({ status: HTTP_NOT_FOUND });
+    const { hostId, route } = parsed;
+    if (route === REMOTE_WINDOW_TOKEN_PATH) return yield* windowTokenRoute(links, tokens, hostId);
     const isUpgrade = (request.headers["upgrade"] ?? "").toLowerCase() === "websocket";
-    if (parsed.route === RPC_PATH || parsed.route === DEVICE_PATH) {
+    if (route === REMOTE_WINDOW_RPC_PATH) {
       if (!isUpgrade) return HttpServerResponse.empty({ status: HTTP_NOT_FOUND });
-      return yield* wsRelay(link, target);
+      return yield* windowRpc.pipe(Effect.provideService(WindowHost, { hostId }));
     }
+    if (route !== RPC_PATH && route !== DEVICE_PATH && route !== FILES_PATH && route !== TEST_REPORT_PATH) return HttpServerResponse.empty({ status: HTTP_NOT_FOUND });
+    if ((route === RPC_PATH || route === DEVICE_PATH) && !isUpgrade) return HttpServerResponse.empty({ status: HTTP_NOT_FOUND });
+    const link = yield* links.link(hostId).pipe(Effect.catchTag("NotFound", () => Effect.succeed(undefined)));
+    if (link === undefined) return HttpServerResponse.empty({ status: HTTP_NOT_FOUND });
+    const target = hostTarget(request.url, route);
+    if (route === RPC_PATH) return yield* wsRelay(link, target, true);
+    if (route === DEVICE_PATH) return yield* wsRelay(link, target, false);
     return yield* httpRelay(link, target);
   });
 
-export const proxyRoute = HttpRouter.use((router) =>
-  Effect.gen(function* () {
-    const links = yield* LinkManager;
-    yield* router.add("*", `${REMOTE_PROXY_PREFIX}/*`, handler(links));
-  }),
-);
-
+export const proxyRoute = (windowRpc: WindowRpcRoute) =>
+  HttpRouter.use((router) =>
+    Effect.gen(function* () {
+      const links = yield* LinkManager;
+      const tokens = yield* WindowTokens;
+      yield* router.add("*", `${REMOTE_PROXY_PREFIX}/*`, handler(links, tokens, windowRpc));
+    }),
+  );
