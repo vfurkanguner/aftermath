@@ -52,6 +52,8 @@ const { screenshot, evidence, record, writeReport } = p14;
 /** Spec values (contracts `remote.ts`), restated here so a drift fails. */
 const DISCOVERY_MS = 3_000;
 const SIGN_OUT_REACH_MS = 1_000;
+/** RFC 6762 §10.1: a querier keeps a goodbye (TTL 0) record for one more second before dropping it. */
+const MDNS_GOODBYE_HOLD_MS = 1_000;
 const UNAUTH_IN_FLIGHT_MAX = 16;
 const HEADER_TIMEOUT_MS = 5_000;
 /** How late after the header timeout the host may cut (its check interval plus scheduling). */
@@ -594,15 +596,27 @@ test("remote-sign-out-closes", async () => {
   const panel = await openSettings(inst.page);
   const started = Date.now();
   await panel.getByTestId("settings-sign-in").getByTestId("sign-out").click();
-  const listenerGoneMs = await waitFor(() => !listenersOf(pid).includes(`127.0.0.1:${host.port}`), SIGN_OUT_REACH_MS + UI_MS);
-  await waitFor(() => watcher.present().length === 0, SIGN_OUT_REACH_MS + 2_000);
+  // Both watched at once from the click: the listener closing, and the advert's withdrawal (its
+  // registering dns-sd gone: the daemon sends the goodbye then).
+  let listenerGoneMs: number | null = null;
+  let withdrawnMs: number | null = null;
+  await waitFor(() => {
+    listenerGoneMs ??= listenersOf(pid).includes(`127.0.0.1:${host.port}`) ? null : Date.now() - started;
+    withdrawnMs ??= dnsSdProcessesFor(type.env).length === 0 ? Date.now() - started : null;
+    return listenerGoneMs !== null && withdrawnMs !== null;
+  }, SIGN_OUT_REACH_MS + UI_MS);
+  await waitFor(() => watcher.present().length === 0, SIGN_OUT_REACH_MS + MDNS_GOODBYE_HOLD_MS + UI_MS);
   watcher.stop();
   expect(listenerGoneMs).not.toBeNull();
   expect(listenerGoneMs!).toBeLessThanOrEqual(SIGN_OUT_REACH_MS);
+  expect(withdrawnMs).not.toBeNull();
+  expect(withdrawnMs!).toBeLessThanOrEqual(SIGN_OUT_REACH_MS);
+  // A browser drops the instance one second after the goodbye (RFC 6762 §10.1: a goodbye record is
+  // kept with TTL 1 s), so the LAN's view lags the withdrawal by that hold.
   const removed = watcher.events.find((e) => e.op === "Rmv");
   expect(removed).toBeDefined();
   const advertGoneMs = removed!.at - started;
-  expect(advertGoneMs).toBeLessThanOrEqual(SIGN_OUT_REACH_MS);
+  expect(advertGoneMs).toBeLessThanOrEqual(SIGN_OUT_REACH_MS + MDNS_GOODBYE_HOLD_MS);
   const section = await remoteSection(inst.page);
   await expect(section.getByTestId("remote-access-switch")).toHaveAttribute("data-checked", "false", { timeout: UI_MS });
   await expect(section.getByTestId("remote-access-switch")).toBeDisabled();
@@ -612,7 +626,7 @@ test("remote-sign-out-closes", async () => {
   const seen = await presentAfter(type.env, ABSENT_WAIT_MS);
   expect(seen).toEqual([]);
   expect(dnsSdProcessesFor(type.env)).toEqual([]);
-  evidence(t, { port: host.port, listenerGoneMs, advertGoneMs, watchAfter: { on: after.on }, advertsAfter: seen.length });
+  evidence(t, { port: host.port, listenerGoneMs, withdrawnMs, advertGoneMs, mdnsGoodbyeHoldMs: MDNS_GOODBYE_HOLD_MS, watchAfter: { on: after.on }, advertsAfter: seen.length });
 });
 
 test("remote-advert-gone-after-quit-and-sigkill", async () => {
