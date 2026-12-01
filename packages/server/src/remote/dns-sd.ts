@@ -14,8 +14,10 @@ import { matches, processTable, signalProcs, type SuiteProc } from "../kanban/su
  * What keeps a `dns-sd` from outliving the server, SIGKILL included (the device guards' pattern):
  * - it runs under a guard: `/bin/sh` in a session and process group of its own, `dns-sd` its child
  *   in that group, its stdout the guard's. The guard blocks on its stdin; at EOF (the server closed
- *   it, or the server died and the kernel closed it) it SIGTERMs `dns-sd`, waits up to
- *   `GRACE_TENTHS`, then SIGKILLs the whole group;
+ *   it, or the server died and the kernel closed it) it SIGKILLs the whole group at once. No grace
+ *   is needed: the daemon withdraws a registration, with its goodbye, the moment the registering
+ *   client's connection to it closes, however that client ends (a SIGTERM grace measured 1.2 s and
+ *   broke the 1 s sign-out budget);
  * - the floor: `<dataDir>/remote-pids` records each guard and its `dns-sd` (the guard reports the
  *   child's pid on fd 3) with process group and start time. The next server of the data dir ends any
  *   recorded one that still matches (a guard's whole group, else the pid; SIGTERM, then SIGKILL after
@@ -31,8 +33,6 @@ const FILE_MODE = 0o600;
 const RECORD_VERSION = 1;
 const LAUNCHD_PID = 1;
 const SWEEP_TERM_GRACE_MS = 1_000;
-/** Tenths of a second the guard gives `dns-sd` between SIGTERM and the group's SIGKILL. */
-const GRACE_TENTHS = 10;
 /** How long `release` waits for the guard before cancelling it. */
 export const RELEASE_WAIT_MS = 2_000;
 
@@ -43,9 +43,6 @@ const GUARD = [
   `exec 3>&-`,
   `trap '' TERM INT HUP`,
   `cat >/dev/null`,
-  `kill -TERM "$child" 2>/dev/null`,
-  `n=0`,
-  `while kill -0 "$child" 2>/dev/null && [ "$n" -lt ${GRACE_TENTHS} ]; do sleep 0.1; n=$((n+1)); done`,
   `kill -KILL 0`,
 ].join("; ");
 
