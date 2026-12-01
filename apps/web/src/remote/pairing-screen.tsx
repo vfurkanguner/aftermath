@@ -89,10 +89,10 @@ export function PairingScreen({
             {formatCode(view.code)}
           </p>
           <div className="flex gap-2">
-            <ActionButton testId="pairing-mismatch" danger onClick={() => void call((c) => c.RejectCode({}))}>
+            <ActionButton testId="pairing-mismatch" danger onClick={() => void call((c) => c.RejectCode({ pairingId: view.pairingId }))}>
               {PAIRING_COPY.codesDontMatch}
             </ActionButton>
-            <ActionButton testId="pairing-match" onClick={() => void call((c) => c.ConfirmCode({}))}>
+            <ActionButton testId="pairing-match" onClick={() => void call((c) => c.ConfirmCode({ pairingId: view.pairingId }))}>
               {PAIRING_COPY.codesMatch}
             </ActionButton>
           </div>
@@ -106,7 +106,7 @@ export function PairingScreen({
           <p data-testid="pairing-code" className="font-mono text-3xl tracking-widest text-text-muted tabular-nums">
             {formatCode(view.code)}
           </p>
-          <ActionButton testId="pairing-mismatch" danger onClick={() => void call((c) => c.RejectCode({}))}>
+          <ActionButton testId="pairing-mismatch" danger onClick={() => void call((c) => c.RejectCode({ pairingId: view.pairingId }))}>
             {PAIRING_COPY.codesDontMatch}
           </ActionButton>
         </>

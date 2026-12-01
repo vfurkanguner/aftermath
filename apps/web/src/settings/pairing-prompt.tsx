@@ -123,9 +123,20 @@ export function PairingPrompt() {
             {pending.accounts.map((a) => (
               <label key={a.accountId} data-testid="pairing-prompt-same-as" data-account-id={a.accountId} className="flex items-center gap-2 text-sm text-text">
                 <input type="radio" name="pairing-account" checked={sameAs === a.accountId} onChange={() => setSameAs(a.accountId)} />
-                <span className="truncate">{pairingCopy(PAIRING_COPY.sameAs, { name: a.name })}</span>
+                <span data-testid="pairing-prompt-same-as-name" className="truncate">
+                  {pairingCopy(PAIRING_COPY.sameAs, { name: a.name })}
+                </span>
+                <span data-testid="pairing-prompt-same-as-verification" className="text-xs text-text-muted">
+                  {a.verified ? PAIRING_COPY.verifiedByGoogle : PAIRING_COPY.notVerified}
+                </span>
               </label>
             ))}
+            {pending.verification === "none" && target?.verified === true ? (
+              // Review M5: linking a self-asserted name to a Google-verified account is the owner's call.
+              <p data-testid="pairing-prompt-link-warning" className="text-xs text-danger">
+                {pairingCopy(PAIRING_COPY.linkUnverified, { name: pending.account.name })}
+              </p>
+            ) : null}
           </fieldset>
         ) : null}
         {person ? (
