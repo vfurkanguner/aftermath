@@ -59,6 +59,18 @@ export const PAIR_MESSAGE_MAX_BYTES = 16 * 1024;
  * take until the window closes): an idle peer cannot hold the one pending slot.
  */
 export const PAIR_STEP_TIMEOUT_MS = 15 * 1000;
+/**
+ * From `hello` to the reveal (`clientNonce`), the Google browser round included: a request that has
+ * not shown its code by then is dropped, so a silent peer holds the one slot for this long at most.
+ */
+export const PAIR_REVEAL_TIMEOUT_MS = 60 * 1000;
+/**
+ * The ID tokens a host accepts: issued no longer ago than the pairing window lasts (they are made
+ * for this pairing, minutes earlier at most).
+ */
+export const PAIR_ID_TOKEN_MAX_AGE_S = PAIRING_WINDOW_MS / 1000;
+/** Google's `iss`, both spellings it documents; for Google's issuer exactly these two are accepted. */
+export const GOOGLE_ISSUERS = ["https://accounts.google.com", "accounts.google.com"] as const;
 /** Names and emails a pairing carries, at most (characters). */
 export const PAIR_NAME_MAX = 100;
 export const PAIR_EMAIL_MAX = 254;
@@ -159,9 +171,14 @@ export const PAIRING_COPY = {
     timeout: "The pairing window on the other Mac closed",
     busy: "The other Mac is pairing with another device. Try again in a moment",
     closed: "The other Mac isn't accepting pairings. Click “Pair a device” there first",
+    "identity-changed": "{hostName}'s identity changed — forget it, then pair again",
   },
   notSignedIn: "Sign in to pair this Mac",
   noKeychain: "This Mac can't keep a pairing key right now",
+  connectingDevice: "A device is trying to pair…",
+  previouslyRevoked: "This account's access was revoked before",
+  review: "Review",
+  googleSameClient: "To pair your own Macs as you, save the same Google client on each of them.",
 } as const;
 export const pairingCopy = (template: string, values: Record<string, string>): string =>
   template.replace(/\{(\w+)\}/g, (all, key: string) => values[key] ?? all);
@@ -202,6 +219,8 @@ export const PairingRequest = Schema.Struct({
   verification: Schema.Literals(["google", "none"]),
   kind: PairedAs,
   matchedAccountId: Schema.NullOr(Schema.String),
+  /** A revoked account holds this verified `sub`: an approval makes a new account (a revoked one stays revoked). */
+  previouslyRevoked: Schema.Boolean,
   deviceName: Schema.String,
   code: Schema.String,
 });
@@ -219,7 +238,11 @@ export const DiscoveredHost = Schema.Struct({
 });
 export type DiscoveredHost = typeof DiscoveredHost.Type;
 
-export const PAIRING_REFUSALS = ["denied", "mismatch", "timeout", "busy", "closed"] as const;
+/**
+ * `identity-changed` is the client's own refusal: the host answered with a key other than the one
+ * this Mac pinned for that host id (Forget it first, then pair again).
+ */
+export const PAIRING_REFUSALS = ["denied", "mismatch", "timeout", "busy", "closed", "identity-changed"] as const;
 export const PairingRefusal = Schema.Literals(PAIRING_REFUSALS);
 export type PairingRefusal = typeof PairingRefusal.Type;
 
@@ -257,7 +280,14 @@ export const RemoteHostState = Schema.Struct({
   hostPub: Schema.NullOr(Schema.String),
   port: Schema.NullOr(Schema.Number),
   hostName: Schema.String,
-  pairing: Schema.NullOr(Schema.Struct({ closesAt: Schema.Number, pending: Schema.NullOr(PairingRequest) })),
+  pairing: Schema.NullOr(
+    Schema.Struct({
+      closesAt: Schema.Number,
+      /** A device holds the one slot but has not shown its code yet ("A device is trying to pair…"). */
+      connecting: Schema.Boolean,
+      pending: Schema.NullOr(PairingRequest),
+    }),
+  ),
   connected: Schema.Array(RemoteConnected),
   problem: Schema.NullOr(RemoteProblem),
   notice: Schema.NullOr(RemoteNotice),
