@@ -10,9 +10,10 @@ import { audit } from "./audit.js";
 /*
  * What devices exist, read only: nothing here boots, stops or writes a device.
  *
- * - iOS: `xcrun simctl list -j devices`, in the default device set (the owner's simulators), or
- *   in the dev-profile test set (`AFTERMATH_TEST_DEVICE_SET`, ruling D-R1: E2E fixtures live in a
- *   private set). Available iOS devices only.
+ * - iOS: `xcrun simctl --set <set> list -j devices`, always in Aftermath's own device set
+ *   (`<dataDir>/simulators`, owner ruling 2026-12-01: never the default set, so nothing Aftermath
+ *   boots shows in Simulator.app), or in the dev-profile test set (`AFTERMATH_TEST_DEVICE_SET`,
+ *   ruling D-R1). Every simctl call names its set. Available iOS devices only.
  * - Android: the AVDs of the AVD home (`ANDROID_AVD_HOME`, else `$ANDROID_USER_HOME/avd`, else
  *   `~/.android/avd`), read from their `.ini` files; and the running emulators, from the discovery
  *   files every emulator writes under `$HOME` (`pid_<pid>.ini`: AVD name, ports, the gRPC token).
@@ -46,11 +47,11 @@ export interface DevicePaths {
   readonly avdHome: string;
   /** Where the emulator writes `pid_<pid>.ini` for this `HOME`. */
   readonly discoveryDir: string;
-  /** The simctl device set to use; undefined = the default set. */
-  readonly simSet: string | undefined;
+  /** Aftermath's simctl device set (every simctl call names it; never the default set). */
+  readonly simSet: string;
 }
 
-export const devicePaths = (env: NodeJS.ProcessEnv, testDeviceSet: string | undefined): DevicePaths => {
+export const devicePaths = (env: NodeJS.ProcessEnv, simSet: string): DevicePaths => {
   const home = homedir();
   const sdkCandidates = [env.ANDROID_HOME, env.ANDROID_SDK_ROOT, join(home, "Library/Android/sdk")];
   const sdk = sdkCandidates.find((p): p is string => p !== undefined && p !== "" && existsSync(join(p, "emulator/emulator"))) ?? null;
@@ -59,11 +60,11 @@ export const devicePaths = (env: NodeJS.ProcessEnv, testDeviceSet: string | unde
     (env.ANDROID_USER_HOME ? join(env.ANDROID_USER_HOME, "avd") : "") ||
     (env.ANDROID_SDK_HOME ? join(env.ANDROID_SDK_HOME, ".android/avd") : "") ||
     join(home, ".android/avd");
-  return { sdk, avdHome, discoveryDir: join(home, DISCOVERY_SUBPATH), simSet: testDeviceSet };
+  return { sdk, avdHome, discoveryDir: join(home, DISCOVERY_SUBPATH), simSet };
 };
 
-export const simctlArgs = (set: string | undefined, args: ReadonlyArray<string>): string[] =>
-  set === undefined ? ["simctl", ...args] : ["simctl", "--set", set, ...args];
+/** `simctl --set <set> …`: there is no form without a set (the default set is the owner's). */
+export const simctlArgs = (set: string, args: ReadonlyArray<string>): string[] => ["simctl", "--set", set, ...args];
 
 export const run = (
   file: string,
@@ -98,7 +99,7 @@ interface SimctlDevice {
   readonly isAvailable?: boolean;
 }
 
-export const listIos = async (set: string | undefined): Promise<IosDevice[]> => {
+export const listIos = async (set: string): Promise<IosDevice[]> => {
   const out = await run(xcrun(), simctlArgs(set, ["list", "-j", "devices"]));
   if (!out.ok) return [];
   let parsed: { devices?: Record<string, SimctlDevice[]> };
@@ -120,7 +121,7 @@ export const listIos = async (set: string | undefined): Promise<IosDevice[]> => 
 };
 
 /** The state of one simulator (`missing` when it is not in the set). */
-export const iosState = async (set: string | undefined, udid: string): Promise<IosDevice["state"] | "missing"> => {
+export const iosState = async (set: string, udid: string): Promise<IosDevice["state"] | "missing"> => {
   const all = await listIos(set);
   return all.find((d) => d.udid === udid)?.state ?? "missing";
 };

@@ -34,7 +34,7 @@ import { threadHubLayer } from "./chat/hub.js";
 import { recoverInterruptedTurns } from "./chat/recover.js";
 import { GRACEFUL_SHUTDOWN_MS, LOOPBACK_HOST, RANDOM_PORT, remoteWallClock, ServerStartError } from "./config.js";
 import { dbLayer } from "./db/client.js";
-import { DeviceService, deviceHandlersLayer, deviceServiceLayer } from "./device/device-service.js";
+import { DeviceService, deviceHandlersLayer, deviceServiceLayer, simulatorHandlersLayer } from "./device/device-service.js";
 import { deviceToolsProvider } from "./device/mcp-tools.js";
 import { deviceAuditPath } from "./device/audit.js";
 import { deviceStreamRoute } from "./device/stream-endpoint.js";
@@ -556,6 +556,7 @@ export const startServer = (
       searchHandlersLayer.pipe(Layer.provide(Layer.succeedContext(search))),
       bookmarksHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       deviceHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices))),
+      simulatorHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices))),
       authHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth))),
       remoteHandlersLayer.pipe(
         Layer.provide(Layer.succeedContext(remote)),

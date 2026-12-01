@@ -16,6 +16,10 @@ import {
   type DeviceOpened,
   DeviceRpcs,
   type DeviceScreen,
+  type IosDevice,
+  SimulatorActionFailed,
+  type SimulatorOptions,
+  SimulatorRpcs,
   DeviceInputFailed,
   DeviceSessionNotFound,
   type DeviceStreamControl,
@@ -33,6 +37,7 @@ import { BootCancelled, bootAndroid, DeviceActionUnsupported, emulatorBinaryOf, 
 import { devicePaths, iosState, listAvds, listIos, run, runningEmulators, setXcrun, simctlArgs, xcrun, type DevicePaths } from "./discovery.js";
 import { guardShutdown, identify, identifyChecked, openDevicePids, setPsFailFile, type DevicePidRecord, type EmulatorGuard, type Guard, within } from "./guard.js";
 import { helperPath, probeHelper, spawnHelper, type AvcConfig, type IosHelper, type ProbeResult } from "./ios-session.js";
+import { createSimulator, deleteSimulator, SIM_SET_DIR, simulatorOptions } from "./simulators.js";
 
 /*
  * The device service (plan 2026-11-30-device-panel, Task 2): discovery, lifecycle, per-chat
@@ -161,8 +166,8 @@ export interface ToolTarget {
   readonly screen: DeviceScreen;
   readonly orientation: string;
   readonly buttons: ReadonlyArray<DeviceButton>;
-  /** The simctl device set (iOS), undefined for the default set. */
-  readonly simSet: string | undefined;
+  /** Aftermath's simctl device set (iOS). */
+  readonly simSet: string;
   readonly android: AndroidDeviceHandle | null;
   readonly helper: IosHelper | null;
 }
@@ -314,6 +319,47 @@ export class DeviceManager {
       };
     });
     return { ios, android };
+  }
+
+  // ------------------------------------------------------------ Aftermath's own simulators (Task 5b)
+
+  simulatorOptions(): Promise<SimulatorOptions> {
+    return simulatorOptions(this.opts.paths.simSet);
+  }
+
+  async createSimulator(req: { readonly runtime: string; readonly deviceType: string; readonly name: string }): Promise<IosDevice> {
+    if (this.stopping) throw new SimulatorActionFailed({ reason: "server-stopping" });
+    return createSimulator(this.opts.paths.simSet, req);
+  }
+
+  /**
+   * Deletes a simulator of Aftermath's set. Never one a chat has open or is opening; a running
+   * one is shut down first, and its shutdown guard goes without its job. Serialised with opens of
+   * the same device (an open that comes after finds it gone: `not-found`).
+   */
+  async deleteSimulator(udid: string): Promise<void> {
+    if (this.stopping) throw new SimulatorActionFailed({ reason: "server-stopping" });
+    const key = deviceKey("ios", udid);
+    const sessionId = this.byDevice.get(key);
+    const session = sessionId === undefined ? undefined : this.sessions.get(sessionId);
+    if (this.opening.has(key) || this.booting.has(key) || (session !== undefined && !session.ended)) {
+      throw new SimulatorActionFailed({ reason: "in-use" });
+    }
+    const attempt = (async () => {
+      await deleteSimulator(this.opts.paths.simSet, udid);
+      const entry = this.started.get(key);
+      if (entry !== undefined && entry.kind === "ios") {
+        this.started.delete(key);
+        entry.guard.cancel();
+      }
+      rmSync(this.bootMarker(udid), { force: true });
+    })();
+    this.opening.set(key, attempt);
+    try {
+      await attempt;
+    } finally {
+      if (this.opening.get(key) === attempt) this.opening.delete(key);
+    }
   }
 
   // ------------------------------------------------------------ opening
@@ -997,8 +1043,11 @@ export const deviceServiceLayer = (opts: { readonly dataDir: string; readonly te
       const markerDir = join(opts.dataDir, BOOT_MARKER_DIR);
       rmSync(markerDir, { recursive: true, force: true });
       mkdirSync(markerDir, { recursive: true, mode: 0o700 });
+      // Task 5b: Aftermath's own simctl set (the dev-only test set replaces it; inert when packaged).
+      const simSet = opts.testDeviceSet ?? join(opts.dataDir, SIM_SET_DIR);
+      mkdirSync(simSet, { recursive: true, mode: 0o700 });
       const manager = new DeviceManager({
-        paths: devicePaths(process.env, opts.testDeviceSet),
+        paths: devicePaths(process.env, simSet),
         record,
         titleOf: titleLookup(db),
         helperOverride: opts.testDeviceHelper,
@@ -1034,6 +1083,22 @@ export const deviceHandlersLayer = DeviceRpcs.toLayer(
           try: () => devices.input(deviceSessionId, event),
           catch: (error) => (error instanceof DeviceInputFailed ? error : new DeviceSessionNotFound({ deviceSessionId })),
         }),
+    };
+  }),
+);
+
+const simulatorFailure = (error: unknown): SimulatorActionFailed =>
+  error instanceof SimulatorActionFailed ? error : new SimulatorActionFailed({ reason: "failed" });
+
+/** Task 5b: Aftermath's own simulators (options read only; create and delete in its set only). */
+export const simulatorHandlersLayer = SimulatorRpcs.toLayer(
+  Effect.gen(function* () {
+    const devices = yield* DeviceService;
+    return {
+      ListSimulatorOptions: () => Effect.promise(() => devices.simulatorOptions()),
+      CreateSimulator: ({ runtime, deviceType, name }) =>
+        Effect.tryPromise({ try: () => devices.createSimulator({ runtime, deviceType, name }), catch: simulatorFailure }),
+      DeleteSimulator: ({ udid }) => Effect.tryPromise({ try: () => devices.deleteSimulator(udid), catch: simulatorFailure }),
     };
   }),
 );
