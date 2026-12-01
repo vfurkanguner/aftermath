@@ -762,3 +762,120 @@ test("signin-auth-url-guard", async () => {
   const hits = noSecretsLeft(a, ["guard-probe"]);
   evidence(t, { refused: outcomes, accepted, captured: 1, tokenGuardStatuses: statuses, secretHits: hits });
 });
+
+// ---------------------------------------------------------------- Task 2, fix round 1
+//
+// How this can still fail (review I1, M5; written before the fix):
+// - another local process (a page or tool on any localhost port, which the browser hands the
+//   port-unscoped attempt cookie) reaches Better Auth's router past the token guard: it starts
+//   its own flow (`sign-in/social`, `sign-in/oauth2`) or posts an ID token (`sign-in/social` with
+//   `idToken`), and with the live attempt cookie its own account becomes this Mac's first owner;
+// - a callback from a flow the attempt did not begin (its OAuth state is another flow's) binds,
+//   because the attempt cookie alone is taken as proof;
+// - a recorded callback URL (code and state) replayed later, inside a new live attempt, binds;
+// - the core `/api/auth/callback/google` path is a second way in beside the spec's redirect.
+
+const ATTEMPT_COOKIE = "aftermath_auth_attempt";
+const HTTP_NOT_FOUND = 404;
+
+test("signin-better-auth-routes-closed", async () => {
+  const t = "signin-better-auth-routes-closed";
+  await startAuthRig();
+  const a = track(await launchInstance("A", { env: authEnv() }));
+  const section = await readySignIn(a);
+  const origin = `http://localhost:${await a.serverPort()}`;
+  // A live, begun attempt: the browser holds its cookie, as any localhost caller would get it.
+  const url = await startGoogle(a, section, 1);
+  const page = await browser!.follow(url);
+  await expect(page.getByTestId("fake-google-waiting")).toBeVisible({ timeout: UI_MS });
+  const probes: [string, string, unknown][] = [
+    ["POST", "/api/auth/sign-in/social", { provider: "google", idToken: { token: "e2e.forged.id-token" } }],
+    ["POST", "/api/auth/sign-in/social", { provider: "google", callbackURL: "/auth/done" }],
+    ["POST", "/api/auth/sign-in/oauth2", { providerId: "google", callbackURL: "/auth/done" }],
+    ["GET", "/api/auth/callback/google?code=e2e&state=e2e", undefined],
+    ["GET", "/api/auth/get-session", undefined],
+    ["POST", "/api/auth/sign-out", {}],
+    ["GET", "/api/auth/list-accounts", undefined],
+    ["GET", "/api/auth/ok", undefined],
+  ];
+  const statuses: Record<string, number> = {};
+  for (const [method, path, data] of probes) {
+    const res = await page.context().request.fetch(`${origin}${path}`, {
+      method,
+      headers: { origin, "content-type": "application/json" },
+      ...(data === undefined ? {} : { data }),
+      maxRedirects: 0,
+    });
+    const withIdToken = data !== null && typeof data === "object" && "idToken" in data;
+    statuses[`${method} ${path.split("?")[0]}${withIdToken ? " (idToken)" : ""}`] = res.status();
+    expect(res.status(), `${method} ${path}`).toBe(HTTP_NOT_FOUND);
+  }
+  await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false");
+  const rows = authRows(a);
+  expect(rows.users).toEqual([]);
+  expect(rows.sessions).toBe(0);
+  await section.getByTestId("sign-in-cancel").click();
+  await screenshot(a.page, t);
+  const hits = noSecretsLeft(a, [attemptOf(url), ...browser!.states()]);
+  evidence(t, { statuses, users: rows.users.length, sessions: rows.sessions, secretHits: hits });
+});
+
+test("signin-state-bound-to-attempt", async () => {
+  const t = "signin-state-bound-to-attempt";
+  await startAuthRig();
+  const a = track(await launchInstance("A", { env: authEnv() }));
+  const section = await readySignIn(a);
+  // Flow 1 begins and waits at the issuer.
+  const first = await startGoogle(a, section, 1);
+  const flow1 = await browser!.follow(first);
+  await expect(flow1.getByTestId("fake-google-waiting")).toBeVisible({ timeout: UI_MS });
+  expect(browser!.states().length).toBe(1);
+  // Attempt 2 begins (attempt 1 dies) and its tab is closed: it is live, with its own state.
+  const second = await startGoogle(a, section, 2);
+  const flow2 = await browser!.follow(second);
+  await expect(flow2.getByTestId("fake-google-waiting")).toBeVisible({ timeout: UI_MS });
+  await flow2.close();
+  expect(browser!.states().length).toBe(2);
+  // Flow 1's browser now carries attempt 2's cookie (a stolen cookie) and finishes its own flow.
+  await flow1.context().addCookies([
+    { name: ATTEMPT_COOKIE, value: attemptOf(second), domain: "localhost", path: "/", httpOnly: true, sameSite: "Lax" },
+  ]);
+  issuer!.setNextLogin("owner");
+  await expect(flow1.getByTestId("auth-result"), `browser trail:\n${browser!.trail().join("\n")}`).toHaveText(PAGE_DIDNT_FINISH, {
+    timeout: UI_MS,
+  });
+  await screenshot(flow1, t, "browser");
+  await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false");
+  await expect(section.getByTestId("sign-in-failed")).toHaveText(COPY_DIDNT_FINISH, { timeout: UI_MS });
+  const rows = authRows(a);
+  expect(rows.users).toEqual([]);
+  expect(rows.sessions).toBe(0);
+  await screenshot(a.page, t, "app");
+  const hits = noSecretsLeft(a, [attemptOf(first), attemptOf(second), ...browser!.states(), ...browser!.sessionTokens(), ...idTokensSoFar()]);
+  evidence(t, { forgedCallback: PAGE_DIDNT_FINISH, users: rows.users.length, sessions: rows.sessions, secretHits: hits });
+});
+
+test("signin-callback-replay-refused", async () => {
+  const t = "signin-callback-replay-refused";
+  await startAuthRig();
+  const a = track(await launchInstance("A", { env: authEnv() }));
+  const section = await readySignIn(a);
+  const first = await signInWithGoogle(a, section, "owner", 1, t);
+  const recorded = browser!.callbackUrls();
+  expect(recorded.length).toBe(1);
+  await section.getByTestId("sign-out").click();
+  await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false", { timeout: UI_MS });
+  // A new live attempt, and the recorded callback (code and state) replayed inside it.
+  const second = await startGoogle(a, section, 2);
+  const page = await browser!.follow(second);
+  await expect(page.getByTestId("fake-google-waiting")).toBeVisible({ timeout: UI_MS });
+  await page.goto(recorded[0]!);
+  await expect(page.getByTestId("auth-result")).toHaveText(PAGE_DIDNT_FINISH, { timeout: UI_MS });
+  await screenshot(page, t, "replay-browser");
+  await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false");
+  const rows = authRows(a);
+  expect(rows.sessions).toBe(0);
+  await screenshot(a.page, t, "app");
+  const hits = noSecretsLeft(a, [attemptOf(first), attemptOf(second), ...browser!.states(), ...browser!.sessionTokens(), ...idTokensSoFar()]);
+  evidence(t, { replayed: PAGE_DIDNT_FINISH, sessions: rows.sessions, secretHits: hits });
+});
