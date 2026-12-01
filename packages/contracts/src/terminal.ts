@@ -2,6 +2,7 @@ import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { NonNegativeInt, PositiveInt } from "./domain.js";
 import { DbError, NotFound } from "./errors.js";
+import { Actor } from "./events.js";
 
 /*
  * The integrated terminal. Browser-safe: Schema and RPC definitions only. Terminal input and
@@ -48,6 +49,8 @@ export const TerminalInfo = Schema.Struct({
   pid: PositiveInt,
   /** The shell's basename only, never its path. */
   shell: Schema.String,
+  /** Set when a remote account opened it (remote-access Task 11): who, as the host stored them. */
+  actor: Schema.optionalKey(Actor),
 });
 export type TerminalInfo = typeof TerminalInfo.Type;
 

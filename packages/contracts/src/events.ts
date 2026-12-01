@@ -129,6 +129,24 @@ export const EventBody = Schema.Union([
 export type EventBody = typeof EventBody.Type;
 export type EventType = EventBody["type"];
 
+/**
+ * Who did a remote action (remote-access spec, "Attribution"): a paired account, named as the host
+ * stored it at approval (`remote_accounts.name`), never as the request said. Absent on everything
+ * this Mac's own window and the agents do.
+ */
+export const Actor = Schema.Struct({
+  accountId: Schema.String,
+  name: Schema.String,
+  remote: Schema.Literal(true),
+});
+export type Actor = typeof Actor.Type;
+
+/** The chat's line under a remote action (spec, exact): `by {name} (remote)`. */
+export const actorLine = (actor: Actor): string => `by ${actor.name} (remote)`;
+
+/** A card activity line for a remote action (spec, exact): `{line} by {name} (remote)`. */
+export const actorActivityLine = (line: string, actor: Actor): string => `${line} ${actorLine(actor)}`;
+
 export const ThreadEvent = Schema.Struct({
   threadId: Schema.String,
   /** 1-based, per thread, gapless. */
@@ -136,6 +154,8 @@ export const ThreadEvent = Schema.Struct({
   turnId: Schema.String,
   at: Schema.String,
   body: EventBody,
+  /** Set on a remote caller's message, approval answer or stop (the `messages.actor` column). */
+  actor: Schema.optionalKey(Actor),
 });
 export type ThreadEvent = typeof ThreadEvent.Type;
 

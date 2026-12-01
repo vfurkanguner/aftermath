@@ -3,6 +3,7 @@ import { Rpc, RpcGroup } from "effect/rpc";
 import { AccountInvalid, AccountNotFound } from "./accounts.js";
 import { AgentId, NonNegativeInt, PermissionMode, PositiveInt, TITLE_MAX, TURN_FAILURE_REASONS } from "./domain.js";
 import { DbError, NotFound } from "./errors.js";
+import { Actor } from "./events.js";
 import { AttachmentRef, AttachmentRejected, MAX_ATTACHMENTS_PER_MESSAGE } from "./media.js";
 
 /*
@@ -361,7 +362,12 @@ export const CardWorktree = Schema.Struct({
 export type CardWorktree = typeof CardWorktree.Type;
 
 /** One line of a card's activity, e.g. "Moved to Test (e2e) by Claude (card “Fix login”)". */
-export const CardActivity = Schema.Struct({ at: Schema.String, text: Schema.String });
+export const CardActivity = Schema.Struct({
+  at: Schema.String,
+  text: Schema.String,
+  /** A remote account's line (remote-access Task 11): who, as the host stored them. */
+  actor: Schema.optionalKey(Actor),
+});
 export type CardActivity = typeof CardActivity.Type;
 
 export const CardDetail = Schema.Struct({
