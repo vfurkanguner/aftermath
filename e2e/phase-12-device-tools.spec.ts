@@ -995,7 +995,12 @@ test.describe.serial("device tools", () => {
     //    and the scope gate kills it: tools and the tab say so, the serial is logged, and it never
     //    starts again in this app run.
     // The scan must reach only this run's fixture: nothing else may be emulating now.
-    expect(procsWith("qemu-system").map((p) => p.pid), "no emulator runs before the scanning server starts (it must never reach one that is not this run's)").toEqual([]);
+    // An emulator this spec just ended may still be exiting (seen once: one qemu for under a minute
+    // after the SIGKILL test); anything still there after that is refused, never scanned.
+    const quietBy = Date.now() + REAP_MS * 2;
+    while (procsWith("qemu-system").length > 0 && Date.now() < quietBy) await sleep(1_000);
+    const emulating = procsWith("qemu-system").map((p) => `${p.pid} ${p.command.slice(0, 160)}`);
+    expect(emulating, "no emulator runs before the scanning server starts (it must never reach one that is not this run's)").toEqual([]);
     const props = join(scratch, "source.properties");
     rmSync(props, { force: true });
     const spawnLines = (): string[] => readFileSync(auditFileOf(avds!), "utf8").split("\n").filter((l) => l.startsWith("adb-spawn\t"));
