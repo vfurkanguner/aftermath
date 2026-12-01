@@ -101,6 +101,8 @@ interface Session {
   request: PairingRequest | null;
   /** C's user said "Codes match": only then may the owner's Approve store anything. */
   confirmed: boolean;
+  /** A refusal of it is under way (audited once, counted once). */
+  refusing: boolean;
   /** What an approval stores. */
   approval: { devicePub: string; deviceName: string; name: string; email: string | null; googleSub: string | null } | null;
   readonly ended: Deferred.Deferred<End>;
@@ -170,7 +172,7 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
       return (
         session === null
           ? Effect.void
-          : endSession(session, { kind: "refused", reason }).pipe(Effect.andThen(audit(AUDIT_DENY, null, null, { reason, device: session.request?.deviceName ?? null })))
+          : audit(AUDIT_DENY, null, null, { reason, device: session.request?.deviceName ?? null }).pipe(Effect.andThen(endSession(session, { kind: "refused", reason })))
       ).pipe(Effect.andThen(deps.publish));
     });
 
@@ -181,12 +183,15 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
    */
   const refused = (session: Session, reason: PairingRefusal, counts: boolean = reason === "denied" || reason === "mismatch") =>
     Effect.gen(function* () {
-      yield* endSession(session, { kind: "refused", reason });
       const current = window;
-      if (current === null || current.session !== session) return;
+      const live = current !== null && current.session === session && !session.refusing;
+      if (live) session.refusing = true;
+      // The audit row is written before the peer is told, so a refusal it saw is always on record.
+      if (live) yield* audit(AUDIT_DENY, null, null, { reason, device: session.request?.deviceName ?? null });
+      yield* endSession(session, { kind: "refused", reason });
+      if (current === null || !live) return;
       current.session = null;
       if (counts) current.refusals += 1;
-      yield* audit(AUDIT_DENY, null, null, { reason, device: session.request?.deviceName ?? null });
       if (current.refusals >= PAIRING_REFUSALS_MAX) yield* closeWindow("closed");
       else yield* deps.publish;
     });
@@ -318,7 +323,7 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
     const isUpgrade = (request.headers["upgrade"] ?? "").toLowerCase() === "websocket";
     if (current === null || !isUpgrade) return HttpServerResponse.empty({ status: HTTP_UNAUTHORIZED, headers: { connection: "close" } });
     // The one slot is claimed before anything yields, so two requesters can never both hold it.
-    const session: Session | null = current.session === null ? { request: null, confirmed: false, approval: null, ended: Deferred.makeUnsafe<End>() } : null;
+    const session: Session | null = current.session === null ? { request: null, confirmed: false, refusing: false, approval: null, ended: Deferred.makeUnsafe<End>() } : null;
     if (session !== null) current.session = session;
     const socket = yield* Effect.orDie(request.upgrade);
     // The owner sees that a device holds the slot ("A device is trying to pair…").
