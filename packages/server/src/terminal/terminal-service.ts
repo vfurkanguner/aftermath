@@ -24,6 +24,7 @@ import {
   type TerminalHoldEvent,
   type TerminalInfo,
   TerminalInputTooLarge,
+  type Actor,
   TerminalNotFound,
   TerminalUnavailable,
 } from "@aftermath/contracts";
@@ -146,6 +147,8 @@ export interface TerminalServiceShape {
     readonly threadId: string | undefined;
     readonly cols: number;
     readonly rows: number;
+    /** A remote account opening it (remote-access Task 11): on its info and a `terminal_opens` row. */
+    readonly actor?: Actor | undefined;
   }) => Effect.Effect<TerminalInfo, NotFound | TerminalUnavailable>;
   /**
    * A PTY running an account's agent CLI action (`auth login|logout`) in `homedir()`, with the
@@ -448,7 +451,7 @@ export const terminalServiceLayer = (
         readonly env: Record<string, string>;
         readonly cols: number;
         readonly rows: number;
-        readonly owner: Pick<TerminalInfo, "projectId" | "threadId" | "accountId">;
+        readonly owner: Pick<TerminalInfo, "projectId" | "threadId" | "accountId" | "actor">;
       }) =>
         Effect.gen(function* () {
           // Checked again right before the spawn: another open may have run during the awaits.
@@ -483,6 +486,7 @@ export const terminalServiceLayer = (
               threadId: spec.owner.threadId,
               pid: pty.pid,
               shell: basename(spec.file),
+              ...(spec.owner.actor === undefined ? {} : { actor: spec.owner.actor }),
             },
             pty,
             subscriptions: [],
@@ -519,7 +523,15 @@ export const terminalServiceLayer = (
           return entry.info;
         });
 
-      const open: TerminalServiceShape["open"] = ({ projectId, threadId, cols, rows }) =>
+      /** Who opened a terminal, when a remote account did (0019 `terminal_opens`). */
+      const recordOpen = (terminalId: string, projectId: string, actor: Actor) =>
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`INSERT INTO terminal_opens (terminal_id, project_id, opened_at, actor)
+            VALUES (${terminalId}, ${projectId}, ${new Date().toISOString()}, ${JSON.stringify(actor)})`;
+        }).pipe(Effect.provideContext(db), Effect.orDie);
+
+      const open: TerminalServiceShape["open"] = ({ projectId, threadId, cols, rows, actor }) =>
         Effect.gen(function* () {
           const workdir = yield* workdirFor(projectId, threadId).pipe(Effect.provideContext(db));
           const isDirectory = yield* Effect.promise(() =>
@@ -535,15 +547,22 @@ export const terminalServiceLayer = (
           yield* preflight;
           const env = shellEnv(process.env);
           const shell = yield* Effect.promise(() => resolveShell(env));
-          return yield* spawnEntry({
+          const info = yield* spawnEntry({
             file: shell.file,
             args: shell.args,
             cwd: workdir.path,
             env,
             cols,
             rows,
-            owner: { projectId, threadId: threadId ?? null },
+            owner: { projectId, threadId: threadId ?? null, ...(actor === undefined ? {} : { actor }) },
           });
+          if (actor !== undefined) {
+            // A record, never a reason for an open shell to be refused (its PTY already runs).
+            yield* recordOpen(info.terminalId, projectId, actor).pipe(
+              Effect.catchCause(() => Effect.sync(() => log(`terminal ${info.terminalId} attribution not recorded`))),
+            );
+          }
+          return info;
         });
 
       // No project, no shell: the account's CLI action runs directly in the owner's home. The

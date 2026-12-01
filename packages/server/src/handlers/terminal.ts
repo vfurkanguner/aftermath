@@ -1,5 +1,6 @@
 import { TerminalRpcs } from "@aftermath/contracts";
 import { Effect } from "effect";
+import { currentActor } from "../remote/caller.js";
 import { TerminalService } from "../terminal/terminal-service.js";
 import { dbBoundary, dbBoundaryStream } from "./chat.js";
 
@@ -12,8 +13,12 @@ export const terminalHandlersLayer = TerminalRpcs.toLayer(
   Effect.gen(function* () {
     const terminals = yield* TerminalService;
     return {
+      // Attribution (remote-access Task 11): a paired account's terminal carries its actor.
       OpenTerminal: ({ projectId, threadId, cols, rows }) =>
-        terminals.open({ projectId, threadId, cols, rows }).pipe(dbBoundary("OpenTerminal")),
+        currentActor.pipe(
+          Effect.flatMap((actor) => terminals.open({ projectId, threadId, cols, rows, actor })),
+          dbBoundary("OpenTerminal"),
+        ),
       AttachTerminal: ({ terminalId }) =>
         terminals.attach(terminalId).pipe(dbBoundaryStream("AttachTerminal")),
       HoldTerminal: ({ terminalId }) =>
