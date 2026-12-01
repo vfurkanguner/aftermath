@@ -43,11 +43,30 @@ export function isOwnedSetPath(set) {
   return stat.isDirectory() && !stat.isSymbolicLink();
 }
 
-/** Shuts down and deletes every device of a set, then removes it. Refuses anything not a set. */
+/**
+ * Task 5b: a fixture dir may also hold an app's data dir, whose own private simctl set
+ * (`<dataDir>/simulators`, the app's production set) sits at one of these paths below it: the
+ * dev launch's `data/`, or the packaged launch's `home/Library/Application Support/Aftermath/`.
+ */
+export const NESTED_SETS = ["data/simulators", "home/Library/Application Support/Aftermath/simulators"];
+
+const realDir = (p) => {
+  try {
+    const s = lstatSync(p);
+    return s.isDirectory() && !s.isSymbolicLink();
+  } catch {
+    return false;
+  }
+};
+
+/** Shuts down and deletes every device of a set (and of its nested app sets), then removes it. Refuses anything not a set. */
 export function destroySet(set) {
   if (!isOwnedSetPath(set)) throw new Error(`refusing to touch ${basename(set)}: not a phase 12 device set (or a symlink)`);
-  for (const step of ["shutdown", "delete"]) {
-    spawnSync("/usr/bin/xcrun", ["simctl", "--set", set, step, "all"], { stdio: "ignore", timeout: SIMCTL_TIMEOUT_MS });
+  const sets = [set, ...NESTED_SETS.map((p) => join(set, p)).filter(realDir)];
+  for (const s of sets) {
+    for (const step of ["shutdown", "delete"]) {
+      spawnSync("/usr/bin/xcrun", ["simctl", "--set", s, step, "all"], { stdio: "ignore", timeout: SIMCTL_TIMEOUT_MS });
+    }
   }
   rmSync(set, { recursive: true, force: true });
 }
