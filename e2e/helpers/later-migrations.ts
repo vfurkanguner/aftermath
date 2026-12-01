@@ -1,4 +1,6 @@
+import { readFileSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 
 /*
  * The downgrade helpers (phase 4b/5b/9/10/13) bring a database back to an earlier migration by
@@ -14,6 +16,14 @@ import type { DatabaseSync } from "node:sqlite";
  * Idempotent: a database without them is left as it is.
  */
 
+/** The newest migration this helper undoes (`0018_attachment_account`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 18;
+const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
+
+/** The server's head migration: the newest `"00NN_name":` key of its migration list. */
+export const serverHeadMigration = (): number =>
+  Math.max(...[...readFileSync(MIGRATIONS_SOURCE, "utf8").matchAll(/^\s*"(\d{4})_[a-z0-9_]+":/gm)].map((m) => Number(m[1])));
+
 const REMOTE_TABLES = ["remote_audit", "paired_hosts", "paired_devices", "remote_grants", "remote_accounts", "remote_host"] as const;
 const AUTH_TABLE_PREFIX = "auth\\_%";
 
@@ -21,6 +31,14 @@ const hasColumn = (db: DatabaseSync, table: string, column: string): boolean =>
   (db.prepare(`PRAGMA table_info("${table}")`).all() as { name: string }[]).some((c) => c.name === column);
 
 export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] } {
+  // A migration newer than this helper knows would be re-run over its own objects and stop the
+  // boot with a confusing "Server failed to start": say exactly what to add instead.
+  const head = serverHeadMigration();
+  if (head !== UNDONE_THROUGH_MIGRATION_ID) {
+    throw new Error(
+      `later-migrations.ts undoes migrations through ${UNDONE_THROUGH_MIGRATION_ID}, the server is at ${head}: add the new migration's undo (and bump UNDONE_THROUGH_MIGRATION_ID)`,
+    );
+  }
   const dropped: string[] = [];
   if (hasColumn(db, "attachments", "account_id")) {
     db.exec('ALTER TABLE attachments DROP COLUMN "account_id"');

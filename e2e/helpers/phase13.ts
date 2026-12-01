@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { undoMigrationsSinceAuth } from "./later-migrations";
+import { serverHeadMigration, undoMigrationsSinceAuth } from "./later-migrations";
 import {
   copyFileSync,
   existsSync,
@@ -71,10 +71,7 @@ export const PREVIOUS_HEAD_MIGRATION_ID = 12;
  * `packages/server/src/db/migrations.ts`), read from the source so a later migration does not
  * leave this stale (0016–0018 did).
  */
-const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
-export const HEAD_MIGRATION_ID = Math.max(
-  ...[...readFileSync(MIGRATIONS_SOURCE, "utf8").matchAll(/^\s*"(\d{4})_[a-z0-9_]+":/gm)].map((m) => Number(m[1])),
-);
+export const HEAD_MIGRATION_ID = serverHeadMigration();
 const DB_FILE = "aftermath.db";
 
 // ---------------------------------------------------------------- tracker
