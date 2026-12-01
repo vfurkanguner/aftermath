@@ -174,6 +174,23 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         gone: ReturnType<typeof setTimeout> | undefined;
       }
       const present = new Map<string, Present>();
+      /**
+       * Presence work runs in the service's own scope (fix round 1, M3): a lookup or a grace timer
+       * still pending at shutdown is interrupted or cleared, never left to write after the database
+       * closed.
+       */
+      const serviceScope = yield* Effect.scope;
+      let shuttingDown = false;
+      const runScoped = (effect: Effect.Effect<void>): void => {
+        if (shuttingDown) return;
+        Effect.runFork(effect.pipe(Effect.forkIn(serviceScope)));
+      };
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          shuttingDown = true;
+          for (const entry of present.values()) if (entry.gone !== undefined) clearTimeout(entry.gone);
+        }),
+      );
       /** Anything the accounts view shows changed (a revoke, a sign-out, presence). */
       const ticks = yield* PubSub.unbounded<void>();
       const tick = PubSub.publish(ticks, undefined).pipe(Effect.asVoid);
@@ -211,6 +228,15 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
       const stateRef = yield* SubscriptionRef.make<RemoteHostState>(snapshot());
       const publish = Effect.suspend(() => SubscriptionRef.set(stateRef, snapshot()));
 
+      /**
+       * A step that must not stop what follows it (fix round 1, I2): a failure or a defect is logged
+       * and the caller goes on; an interruption stays an interruption.
+       */
+      const safely = (label: string) => <E, R>(effect: Effect.Effect<void, E, R>): Effect.Effect<void, never, R> =>
+        effect.pipe(
+          Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause as Cause.Cause<never>) : Effect.sync(() => log(`${label} failed`)))),
+        );
+
       /** A device is no longer present: the access log, its last seen, the views. */
       const presenceEnded = (deviceId: string, entry: Present) =>
         Effect.gen(function* () {
@@ -219,7 +245,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
           if (entry.gone !== undefined) clearTimeout(entry.gone);
           if (entry.info === undefined) return;
           yield* withSql(appendAudit("disconnect", entry.info.accountId, deviceId, { address: entry.address }));
-          yield* withSql(touchLastSeen(deviceId)).pipe(Effect.ignore);
+          yield* withSql(touchLastSeen(deviceId)).pipe(safely("last seen"));
           yield* publish;
           yield* tick;
         });
@@ -231,7 +257,9 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         }, { discard: true });
       const presenceStarted = (deviceId: string, entry: Present) =>
         Effect.gen(function* () {
-          const info = yield* withSql(deviceInfo(deviceId)).pipe(Effect.orElseSucceed(() => undefined));
+          const info = yield* withSql(deviceInfo(deviceId)).pipe(
+            Effect.catchCause((cause) => (Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.succeed(undefined))),
+          );
           if (present.get(deviceId) !== entry) return;
           if (info === undefined) {
             present.delete(deviceId);
@@ -239,10 +267,10 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
           }
           entry.info = info;
           yield* withSql(appendAudit("connect", info.accountId, deviceId, { address: entry.address }));
-          yield* withSql(touchLastSeen(deviceId)).pipe(Effect.ignore);
+          yield* withSql(touchLastSeen(deviceId)).pipe(safely("last seen"));
           yield* publish;
           yield* tick;
-          if (config.notifyConnected !== undefined) yield* config.notifyConnected(info.deviceName, info.accountName).pipe(Effect.ignore);
+          if (config.notifyConnected !== undefined) yield* config.notifyConnected(info.deviceName, info.accountName).pipe(safely("the connected notification"));
         });
       const presence: LanPresence = {
         up: (deviceId, address) => {
@@ -256,13 +284,14 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
           }
           const fresh: Present = { address, info: undefined, gone: undefined };
           present.set(deviceId, fresh);
-          Effect.runFork(presenceStarted(deviceId, fresh));
+          runScoped(presenceStarted(deviceId, fresh));
         },
         down: (deviceId) => {
           const entry = present.get(deviceId);
           if (entry === undefined) return;
           if (entry.gone !== undefined) clearTimeout(entry.gone);
-          entry.gone = setTimeout(() => Effect.runFork(presenceEnded(deviceId, entry)), REMOTE_PRESENCE_GRACE_MS);
+          if (shuttingDown) return;
+          entry.gone = setTimeout(() => runScoped(presenceEnded(deviceId, entry)), REMOTE_PRESENCE_GRACE_MS);
         },
       };
       // Pairing (Task 5): the window lives only while remote access is on.
@@ -473,11 +502,16 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
               }),
         ).pipe(Effect.ensuring(publish));
 
+      /**
+       * Every step stands on its own (fix round 1, I2): a database failure ending the pairings is
+       * logged, and the sockets are still told and closed; the caller turns remote access off after
+       * this whatever happened here.
+       */
       const endPairingsOnSignOut = Effect.gen(function* () {
-        yield* withSql(endAllPairings(ENDED_HOST_SIGNED_OUT));
+        yield* withSql(endAllPairings(ENDED_HOST_SIGNED_OUT)).pipe(safely("ending the pairings at sign-out"));
         yield* withSql(appendAudit("signed-out", null, null, { side: "host" }));
         control?.closeAll(REMOTE_CLOSE.hostSignedOut);
-        yield* dropPresence(present.keys());
+        yield* dropPresence(present.keys()).pipe(safely("dropping presence at sign-out"));
         yield* tick;
       });
 
@@ -485,11 +519,14 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
       // off, and it stays off until the owner turns it on again.
       // Task 10: the owner's sign-out also ends every pairing (database first), and every remote
       // socket hears why (`REMOTE_CLOSE.hostSignedOut`) before the listener goes.
+      // Fix round 1 (I2): Off runs whatever ending the pairings did (`ensuring`), and nothing in one
+      // sign-out (a failure or a defect) ends this listener: the next sign-out is handled too.
       yield* Stream.runForEach(auth.onSignOut, () =>
         Effect.suspend(() => (starting === null ? Effect.void : Fiber.interrupt(starting))).pipe(
           Effect.andThen(endPairingsOnSignOut),
-          Effect.andThen(setOn(false)),
-          Effect.ignore,
+          safely("ending remote access at sign-out"),
+          Effect.ensuring(setOn(false).pipe(Effect.asVoid, safely("turning remote access off at sign-out"))),
+          safely("sign-out"),
         ),
       ).pipe(Effect.forkScoped);
       yield* Effect.addFinalizer(() => Semaphore.withPermit(lock, stop));
