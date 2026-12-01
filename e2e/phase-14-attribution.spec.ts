@@ -348,7 +348,7 @@ test("attribution-chat-and-approvals", async () => {
     attributedRows: rows.filter((m) => m.actor !== null).map((m) => ({ seq: m.seq, type: m.type, actor: m.actor })),
     localMessageActor: localMessage.actor,
     liveResolvedActor: resolvedLive.actor ?? null,
-    shown: { message: byRemote(ownerName), approval: byRemote(ayseName) },
+    shown: { message: byRemote(ownerName), approval: byRemote(ayseName), stop: byRemote(ayseName) },
   });
 });
 
