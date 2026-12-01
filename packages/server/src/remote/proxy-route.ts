@@ -79,19 +79,57 @@ const bracket = (address: string): string => (address.includes(":") ? `[${addres
 
 type Item = string | Uint8Array | Socket.CloseEvent;
 
-/** What ends a relay besides its own close: the link dropping, and the window token that opened it being released. */
-type Teardown = (end: () => void) => () => void;
+/**
+ * The life of the window whose token opened a request (fix round 1, I1): bound **when the request
+ * arrives**, before any wait, so a window that closes while its relay waits for the link, the
+ * upgrade or the host's answer still ends it. `ended` is true at once when the token was already
+ * released; `onEnd` runs now if it has ended. A request with the full token has no window: never ends.
+ */
+interface WindowLife {
+  readonly ended: () => boolean;
+  readonly whenEnded: Promise<"released">;
+  readonly onEnd: (end: () => void) => void;
+  readonly off: () => void;
+}
+const windowLife = (tokens: WindowTokensShape, token: string | undefined): WindowLife => {
+  let ended = false;
+  const ends = new Set<() => void>();
+  let resolve: (v: "released") => void = () => undefined;
+  const whenEnded = new Promise<"released">((r) => (resolve = r));
+  const end = () => {
+    if (ended) return;
+    ended = true;
+    resolve("released");
+    for (const f of [...ends]) f();
+    ends.clear();
+  };
+  let off: () => void = () => undefined;
+  if (token !== undefined) {
+    if (tokens.hostOf(token) === undefined) end();
+    else off = tokens.onRelease(token, end);
+  }
+  return {
+    ended: () => ended,
+    whenEnded,
+    onEnd: (f) => {
+      if (ended) f();
+      else ends.add(f);
+    },
+    off: () => off(),
+  };
+};
 
 /** A renderer socket relayed to one host socket. `hold`: the window's own sockets may start the link; cap sockets may not. */
-const wsRelay = (link: HostLink, target: string, hold: boolean, teardown: Teardown) =>
+const wsRelay = (link: HostLink, target: string, hold: boolean, life: WindowLife) =>
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
-    if (!hold && !link.held()) return HttpServerResponse.empty({ status: HTTP_UNAVAILABLE });
+    yield* Effect.addFinalizer(() => Effect.sync(life.off));
+    if (life.ended() || (!hold && !link.held())) return HttpServerResponse.empty({ status: HTTP_UNAVAILABLE });
     const release = link.acquire();
     yield* Effect.addFinalizer(() => Effect.sync(release));
-    const state = yield* Effect.promise(() => link.settled(REMOTE_PROXY_WAIT_MS));
-    // Not online: no upgrade at all, nothing reaches the host.
-    if (state !== "online") return HttpServerResponse.empty({ status: HTTP_UNAVAILABLE });
+    const state = yield* Effect.promise(() => Promise.race([link.settled(REMOTE_PROXY_WAIT_MS), life.whenEnded]));
+    // Not online (or the window closed while waiting): no upgrade at all, nothing reaches the host.
+    if (state !== "online" || life.ended()) return HttpServerResponse.empty({ status: HTTP_UNAVAILABLE });
     const socket = yield* Effect.orDie(request.upgrade);
     const writer = yield* socket.writer;
     const toRenderer = yield* Queue.unbounded<Item, Cause.Done>();
@@ -106,6 +144,11 @@ const wsRelay = (link: HostLink, target: string, hold: boolean, teardown: Teardo
     };
     const opened = link.verifiedSocket().then(
       ({ socket: tcp, route }) => {
+        // The window closed while the host was being proven: its connection goes unused.
+        if (closed) {
+          tcp.destroy();
+          return;
+        }
         const ws = new WebSocket(`ws://${bracket(route.address)}:${route.port}${target}`, {
           createConnection: (() => tcp) as never,
           headers: link.signedHeaders("GET", target),
@@ -135,13 +178,8 @@ const wsRelay = (link: HostLink, target: string, hold: boolean, teardown: Teardo
       closeRenderer(REMOTE_PROXY_CLOSE.linkDown);
     };
     const offDown = link.onDown(endRelay);
-    const offRelease = teardown(endRelay);
-    yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        offDown();
-        offRelease();
-      }),
-    );
+    life.onEnd(endRelay);
+    yield* Effect.addFinalizer(() => Effect.sync(offDown));
     yield* Effect.addFinalizer(() =>
       Effect.promise(() => opened).pipe(
         Effect.andThen(
@@ -191,16 +229,22 @@ const clientHeaders = (answer: IncomingMessage): { headers: Record<string, strin
   return { headers, contentType: media ? raw : OCTET_STREAM, contentLength: Number.isFinite(length) && length >= 0 ? length : undefined };
 };
 
-const httpRelay = (link: HostLink, target: string, teardown: Teardown) =>
+const httpRelay = (link: HostLink, target: string, life: WindowLife) =>
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
     // A cap request never starts a link: only a window holds one.
-    if (!link.held()) return HttpServerResponse.empty({ status: HTTP_UNAVAILABLE });
+    if (life.ended() || !link.held()) {
+      life.off();
+      return HttpServerResponse.empty({ status: HTTP_UNAVAILABLE });
+    }
     const release = link.acquire();
     // Released however the request ends: answered, refused, cancelled or aborted (fix round 1, I5).
     yield* Effect.addFinalizer(() => Effect.sync(release));
-    const state = yield* Effect.promise(() => link.settled(REMOTE_PROXY_WAIT_MS));
-    if (state !== "online") return HttpServerResponse.empty({ status: HTTP_UNAVAILABLE });
+    const state = yield* Effect.promise(() => Promise.race([link.settled(REMOTE_PROXY_WAIT_MS), life.whenEnded]));
+    if (state !== "online" || life.ended()) {
+      life.off();
+      return HttpServerResponse.empty({ status: HTTP_UNAVAILABLE });
+    }
     const method = request.method;
     const headers: Record<string, string> = { ...link.signedHeaders(method, target) };
     for (const name of FORWARD_REQUEST_HEADERS) {
@@ -212,9 +256,15 @@ const httpRelay = (link: HostLink, target: string, teardown: Teardown) =>
       req.once("response", (res) => resume(Effect.succeed(res)));
       req.once("error", () => resume(Effect.succeed(undefined)));
       req.end();
+      // The window closed before the host answered: the request to the host ends now.
+      life.onEnd(() => req.destroy());
       return Effect.sync(() => req.destroy());
     });
-    if (answer === undefined) return HttpServerResponse.empty({ status: HTTP_BAD_GATEWAY });
+    if (answer === undefined || life.ended()) {
+      answer?.destroy();
+      life.off();
+      return HttpServerResponse.empty({ status: answer === undefined && !life.ended() ? HTTP_BAD_GATEWAY : HTTP_UNAVAILABLE });
+    }
     // The body outlives this handler: the link stays held until the answer closes.
     const bodyRelease = link.acquire();
     // Ends both legs: the host's answer, and the window's connection to this server.
@@ -224,11 +274,11 @@ const httpRelay = (link: HostLink, target: string, teardown: Teardown) =>
       incoming.socket.destroy();
     };
     const offDown = link.onDown(endRelay);
-    const offRelease = teardown(endRelay);
+    life.onEnd(endRelay);
     answer.once("close", () => {
       bodyRelease();
       offDown();
-      offRelease();
+      life.off();
     });
     const out = clientHeaders(answer);
     const body = NodeStream.fromReadable({ evaluate: () => answer });
@@ -266,21 +316,32 @@ const handler = (links: LinkManagerShape, tokens: WindowTokensShape, windowRpc: 
     const { hostId, route } = parsed;
     if (route === REMOTE_WINDOW_TOKEN_PATH) return yield* windowTokenRoute(links, tokens, hostId);
     const isUpgrade = (request.headers["upgrade"] ?? "").toLowerCase() === "websocket";
+    // A window's token (never the full token) ties what it opens to that window's life, from now.
+    const token = new URL(request.url, "http://proxy").searchParams.get(TOKEN_QUERY_PARAM);
+    const life = windowLife(tokens, token !== null && tokens.hostOf(token) === hostId ? token : undefined);
     if (route === REMOTE_WINDOW_RPC_PATH) {
-      if (!isUpgrade) return HttpServerResponse.empty({ status: HTTP_NOT_FOUND });
+      if (!isUpgrade) {
+        life.off();
+        return HttpServerResponse.empty({ status: HTTP_NOT_FOUND });
+      }
+      // The window's own RPC socket ends when its window closes (fix round 1, M6).
+      const incoming = NodeHttpServerRequest.toIncomingMessage(request) as IncomingMessage;
+      life.onEnd(() => incoming.socket.destroy());
+      incoming.socket.once("close", life.off);
       return yield* windowRpc.pipe(Effect.provideService(WindowHost, { hostId }));
     }
-    if (route !== RPC_PATH && route !== DEVICE_PATH && route !== FILES_PATH && route !== TEST_REPORT_PATH) return HttpServerResponse.empty({ status: HTTP_NOT_FOUND });
-    if ((route === RPC_PATH || route === DEVICE_PATH) && !isUpgrade) return HttpServerResponse.empty({ status: HTTP_NOT_FOUND });
+    const notFound = () => {
+      life.off();
+      return HttpServerResponse.empty({ status: HTTP_NOT_FOUND });
+    };
+    if (route !== RPC_PATH && route !== DEVICE_PATH && route !== FILES_PATH && route !== TEST_REPORT_PATH) return notFound();
+    if ((route === RPC_PATH || route === DEVICE_PATH) && !isUpgrade) return notFound();
     const link = yield* links.link(hostId).pipe(Effect.catchTag("NotFound", () => Effect.succeed(undefined)));
-    if (link === undefined) return HttpServerResponse.empty({ status: HTTP_NOT_FOUND });
+    if (link === undefined) return notFound();
     const target = hostTarget(request.url, route);
-    // A window's token (never the full token) ties the relay to that window's life.
-    const token = new URL(request.url, "http://proxy").searchParams.get(TOKEN_QUERY_PARAM);
-    const teardown: Teardown = (end) => (token !== null && tokens.hostOf(token) === hostId ? tokens.onRelease(token, end) : () => undefined);
-    if (route === RPC_PATH) return yield* wsRelay(link, target, true, teardown);
-    if (route === DEVICE_PATH) return yield* wsRelay(link, target, false, teardown);
-    return yield* httpRelay(link, target, teardown);
+    if (route === RPC_PATH) return yield* wsRelay(link, target, true, life);
+    if (route === DEVICE_PATH) return yield* wsRelay(link, target, false, life);
+    return yield* httpRelay(link, target, life);
   });
 
 export const proxyRoute = (windowRpc: WindowRpcRoute) =>
