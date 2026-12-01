@@ -931,6 +931,9 @@ const ATTEMPT_COOKIE_PATHS = ["/api/auth/oauth2/callback/google", "/auth/done", 
 /** A Cookie header naming `value` under every attempt cookie name a route could read. */
 const attemptCookieHeader = (value: string): string => `aftermath_auth_passkey=${value}; ${ATTEMPT_COOKIE}=${value}`;
 
+/** CDP names a credential in base64, Better Auth stores its id in base64url. */
+const credentialIdOf = (credential: VirtualCredential): string => Buffer.from(credential.credentialId, "base64").toString("base64url");
+
 const passkeyRows = (inst: Instance): { userId: string; credentialID: string }[] => {
   const db = new DatabaseSync(join(inst.dataDir, DB_FILE), { readOnly: true });
   try {
@@ -1024,7 +1027,7 @@ test("passkey-add-sign-out-in", async () => {
   expect(owner.length).toBe(1);
   const keys = passkeyRows(a);
   expect(keys.map((k) => k.userId)).toEqual(owner);
-  expect(keys[0]!.credentialID).toBe(credentials[0]!.credentialId);
+  expect(keys[0]!.credentialID).toBe(credentialIdOf(credentials[0]!));
   expect(bindingMethods(a)).toEqual(["google"]);
   await screenshot(a.page, t, "passkey-added");
 
@@ -1097,7 +1100,7 @@ test("passkey-first-deniz", async () => {
   expect(rows.accounts).toEqual([]);
   const keys = passkeyRows(c);
   expect(keys.map((k) => k.userId)).toEqual(userIds(c));
-  expect(keys[0]!.credentialID).toBe(credentials[0]!.credentialId);
+  expect(keys[0]!.credentialID).toBe(credentialIdOf(credentials[0]!));
   expect(bindingMethods(c)).toEqual(["passkey"]);
   const hits = noSecretsLeft(c, [...browser!.sessionTokens(), ...browser!.attemptCookies(), ...(await capturedUrls(c)).map(attemptOf)]);
   evidence(t, { users: rows.users, sessions: rows.sessions, googleAccounts: rows.accounts.length, passkeys: keys.length, method: "passkey", secretHits: hits });
