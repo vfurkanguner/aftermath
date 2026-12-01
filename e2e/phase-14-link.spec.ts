@@ -28,6 +28,7 @@ import { execFileSync } from "node:child_process";
 import { createPrivateKey, randomBytes, createCipheriv, type KeyObject } from "node:crypto";
 import { copyFileSync, mkdtempSync, openSync, closeSync, ftruncateSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { type IncomingMessage, request as httpRequest } from "node:http";
@@ -1057,8 +1058,14 @@ const hellosOnTap = (tap: string): number => tapRequestHeads(tap).filter((h) => 
  * A thread's events through B's proxy, as the renderer reads them: `SubscribeThread` from the last
  * seq seen, again after every drop. Runs until `stop()`; every seq received, in order.
  */
-const collectThread = (r: Rig, remote: Page, threadId: string): { seqs: number[]; sessions: () => number; stop: () => Promise<void> } => {
+const collectThread = (
+  r: Rig,
+  remote: Page,
+  threadId: string,
+): { seqs: number[]; text: () => string; sessions: () => number; log: { afterSeq: number; got: number[]; closedAt: number }[]; stop: () => Promise<void> } => {
   const seqs: number[] = [];
+  let text = "";
+  const log: { afterSeq: number; got: number[]; closedAt: number }[] = [];
   let sessions = 0;
   let stopped = false;
   let current: WebSocket | undefined;
@@ -1071,29 +1078,40 @@ const collectThread = (r: Rig, remote: Page, threadId: string): { seqs: number[]
       await new Promise<void>((done) => {
         const ws = new WebSocket(url.toString(), { perMessageDeflate: false });
         current = ws;
+        const entry = { afterSeq: seqs.at(-1) ?? 0, got: [] as number[], closedAt: 0 };
+        log.push(entry);
         ws.once("open", () => {
           sessions += 1;
-          ws.send(JSON.stringify({ _tag: "Request", id: "1", tag: "SubscribeThread", payload: { threadId, afterSeq: seqs.at(-1) ?? 0 }, headers: [] }));
+          ws.send(JSON.stringify({ _tag: "Request", id: "1", tag: "SubscribeThread", payload: { threadId, afterSeq: entry.afterSeq }, headers: [] }));
         });
         ws.on("message", (data) => {
           const parsed = JSON.parse(String(data)) as unknown;
           for (const raw of Array.isArray(parsed) ? parsed : [parsed]) {
-            const m = raw as { _tag?: string; requestId?: string; values?: { seq: number }[] };
+            const m = raw as { _tag?: string; requestId?: string; values?: { seq: number; body?: { type?: string; text?: string } }[] };
             if (m._tag === "Ping") ws.send(JSON.stringify({ _tag: "Pong" }));
             if (m._tag === "Chunk") {
-              for (const v of m.values ?? []) seqs.push(v.seq);
+              for (const v of m.values ?? []) {
+                seqs.push(v.seq);
+                entry.got.push(v.seq);
+                if (v.body?.type === "text-delta") text += v.body.text ?? "";
+              }
               ws.send(JSON.stringify({ _tag: "Ack", requestId: m.requestId }));
             }
           }
         });
-        ws.once("close", () => done());
-        ws.once("error", () => done());
+        ws.once("close", () => {
+          entry.closedAt = Date.now();
+          done();
+        });
+        ws.once("error", () => undefined);
       });
       if (!stopped) await sleep(ONE_RUN_SETTLE_MS / 2);
     }
   })();
   return {
     seqs,
+    log,
+    text: () => text,
     sessions: () => sessions,
     stop: async () => {
       stopped = true;
@@ -1116,10 +1134,23 @@ const startLongRun = async (r: Rig, remote: Page): Promise<string> => {
   return threadId!;
 };
 
-const expectGapless = (seqs: number[], max: number): void => {
+/**
+ * Events arrived once each and in order, up to A's last seq; nothing was lost: the streamed text is
+ * the whole reply. (A replayed history is compacted, a delta run sent as one event carrying one seq
+ * of the run, so seqs alone may skip inside a history chunk; the text cannot.)
+ */
+const expectGapless = (seqs: number[], max: number, text: string, whole: string): void => {
   expect(new Set(seqs).size, "a thread event arrived twice").toBe(seqs.length);
-  expect(seqs, "thread events with a gap or out of order").toEqual(Array.from({ length: max }, (_, i) => i + 1));
+  expect(seqs.every((x, i) => i === 0 || x > seqs[i - 1]!), "thread events out of order").toBe(true);
+  expect(seqs.at(-1)).toBe(max);
+  expect(text, "the streamed reply has a gap or a repeat").toBe(whole);
 };
+/** The scripted reply to `stream-freeze` (`e2e/fixtures/agent/stream-freeze.json`, `{{prompt}}` filled in). */
+const streamWhole = (): string =>
+  (JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures", "agent", `${STREAM_FIXTURE}.json`), "utf8")) as { steps: { text: string }[] }).steps[0]!.text.replace(
+    "{{prompt}}",
+    STREAM_FIXTURE,
+  );
 
 test("replay-captured", async () => {
   const t = "replay-captured";
@@ -1313,7 +1344,8 @@ test("remote-host-frozen", async () => {
   await expect.poll(() => collector.seqs.at(-1) ?? 0, { timeout: UI_MS }).toBe(dbMaxSeq(r.a.dataDir, threadId));
   await collector.stop();
   const max = dbMaxSeq(r.a.dataDir, threadId);
-  expectGapless(collector.seqs, max);
+  evidence(`${t}-sessions`, { frozenAt, sessions: collector.log.filter((x) => x.got.length > 0 || x.closedAt > 0).slice(0, 40) });
+  expectGapless(collector.seqs, max, collector.text(), streamWhole());
   await expect(remote.getByText(STREAM_END, { exact: false })).toHaveCount(1);
   await screenshot(remote, t, "b-online-after-thaw");
   evidence(t, { frozenMs: FREEZE_MS, noticedMs, deadAfterMs: LINK_DEAD_AFTER_MS, events: collector.seqs.length, lastSeq: max, subscribeSessions: collector.sessions() });
