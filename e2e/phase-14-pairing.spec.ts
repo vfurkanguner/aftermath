@@ -122,6 +122,8 @@ const CODE_DIGITS = 6;
 const RAW_APP_VERSION = "0.0.0-e2e";
 /** `deny`: the audit event of every refusal (spec: "Every pair, deny, … is appended"). */
 const AUDIT_DENY = "deny";
+/** A window's one summary row of peer-side failures (busy, a drop before the code, a wrong commitment). */
+const PEER_FAILURES = "peer-failures";
 /** Deny-and-timeout: long enough for a Google round, short enough to wait out. */
 const DENY_TIMEOUT_WINDOW_MS = 12_000;
 
@@ -893,6 +895,12 @@ const auditOf = (a: Instance): { event: string; reason: unknown }[] =>
     event: String(r.event),
     reason: (JSON.parse(String(r.detail ?? "{}")) as { reason?: unknown }).reason ?? null,
   }));
+/** The window summary rows of peer-side failures (review M2), their counts. */
+const summaryOf = (a: Instance): { busy: unknown; dropped: unknown; commitment: unknown }[] =>
+  query(join(a.dataDir, DB_FILE), `SELECT detail FROM remote_audit WHERE event = ? ORDER BY id`, AUDIT_DENY)
+    .map((r) => JSON.parse(String(r.detail ?? "{}")) as { reason?: string; busy?: number; dropped?: number; commitment?: number })
+    .filter((d) => d.reason === PEER_FAILURES)
+    .map((d) => ({ busy: d.busy, dropped: d.dropped, commitment: d.commitment }));
 const pinsOf = (inst: Instance): Row[] => query(join(inst.dataDir, DB_FILE), `SELECT host_id AS hostId, paired_as AS pairedAs FROM paired_hosts`);
 
 const sha256 = (text: string): Buffer => createHash("sha256").update(text, "utf8").digest();
@@ -965,7 +973,7 @@ const rawPeer = async (port: number): Promise<RawPeer> => {
  */
 const rawToCode = async (
   port: number,
-  o: { deviceName: string; name: string; email?: string | null; token?: string },
+  o: { deviceName: string; name: string; email?: string | null; token?: string; badCommit?: boolean },
 ): Promise<{ peer: RawPeer; refused?: unknown; code?: string; hostNonce?: string }> => {
   const peer = await rawPeer(port);
   const clientNonce = randomBytes(PAIR_NONCE_BYTES).toString("base64url");
@@ -976,7 +984,8 @@ const rawToCode = async (
     account: { name: o.name, email: o.email ?? null, clientAccountId: `raw-${randomBytes(4).toString("hex")}` },
     devicePub: peer.devicePub,
     ...(o.token === undefined ? {} : { googleIdToken: o.token }),
-    commit: sha256(clientNonce).toString("base64url"),
+    // `badCommit`: the reveal will not match (an active attacker's tell, never a user's choice).
+    commit: sha256(o.badCommit === true ? `${clientNonce}x` : clientNonce).toString("base64url"),
   });
   const host = await peer.next();
   if (host === undefined || host.refused !== undefined) return { peer, refused: host?.refused ?? "closed" };
@@ -1020,7 +1029,11 @@ test("pairing-person-ayse", async () => {
   const choice = prompt.getByTestId("pairing-prompt-account-choice");
   await expect(choice.getByTestId("pairing-prompt-new-account")).toHaveText(COPY_NEW_ACCOUNT);
   await expect(choice.getByTestId("pairing-prompt-new-account").locator("input")).toBeChecked();
-  await expect(choice.locator(`[data-testid="pairing-prompt-same-as"][data-account-id="${earlier}"]`)).toHaveText(COPY_SAME_AS(DENIZ.name));
+  const earlierRow = choice.locator(`[data-testid="pairing-prompt-same-as"][data-account-id="${earlier}"]`);
+  await expect(earlierRow.getByTestId("pairing-prompt-same-as-name")).toHaveText(COPY_SAME_AS(DENIZ.name));
+  await expect(earlierRow.getByTestId("pairing-prompt-same-as-verification")).toHaveText(COPY_NOT_VERIFIED);
+  // A verified request linked to an unverified account: no warning (it is about self-asserted names).
+  await expect(prompt.getByTestId("pairing-prompt-link-warning")).toHaveCount(0);
   await screenshot(a.page, t, "a-prompt");
   await prompt.locator(`[data-testid="pairing-prompt-project"][data-project-id="${alpha}"]`).check();
   await screenshot(a.page, t, "a-prompt-alpha-ticked");
@@ -1036,8 +1049,14 @@ test("pairing-person-ayse", async () => {
   expect(pinsOf(c)).toEqual([{ hostId: host.hostId, pairedAs: "person" }]);
 
   // Ayşe pairs a second time: the verified `sub` matches her account, so no choice; her grant shows
-  // ticked (already granted) and the new device lands on the same account.
+  // ticked (already granted) and the new device lands on the same account. Her first device holds
+  // an open stream meanwhile: the grant this pairing adds reaches it as `access-changed` (review M6).
   await c.page.getByTestId("connect-close").click();
+  const firstDevice = deviceKeyOf(c, host.hostId);
+  const session = await remoteSession({ port: host.port, hostId: host.hostId, device: firstDevice });
+  const self = session.stream("WatchRemoteSelf", {});
+  const selfFirst = (await self.waitFor((v) => v.length > 0))[0] as { type: string; grants: string[] };
+  expect(selfFirst).toMatchObject({ type: "self", grants: [alpha] });
   await openWindow(a);
   const again = await reachCode(`${t}-again`, c, host, "address", "ayse");
   const second = await readPrompt(a);
@@ -1046,8 +1065,14 @@ test("pairing-person-ayse", async () => {
   await expect(second.prompt.getByTestId("pairing-prompt-account-choice")).toHaveCount(0);
   expect(second.view.projects.find((p) => p.id === alpha)).toMatchObject({ checked: true, disabled: true });
   expect(second.view.projects.find((p) => p.id === beta)).toMatchObject({ checked: false, disabled: false });
+  await second.prompt.locator(`[data-testid="pairing-prompt-project"][data-project-id="${beta}"]`).check();
   await screenshot(a.page, t, "a-prompt-matched");
   await confirmAndApprove(`${t}-again`, a, c, again.screen, second.prompt);
+  const changed = (await self.waitFor((v) => v.some((x) => (x as { type: string }).type === "access-changed"))).find(
+    (x) => (x as { type: string }).type === "access-changed",
+  );
+  self.interrupt();
+  session.close();
   const devices = query(join(a.dataDir, DB_FILE), `SELECT account_id AS accountId, name FROM paired_devices ORDER BY paired_at, rowid`);
   const accountsAfter = query(join(a.dataDir, DB_FILE), `SELECT id FROM remote_accounts`);
   const audit = auditOf(a);
@@ -1060,14 +1085,16 @@ test("pairing-person-ayse", async () => {
     secondPrompt: second.view,
     devices,
     grantsAfterSecond: grantsOf(a, String(ayse!.id)),
+    openStream: { first: selfFirst, changed },
     audit,
   });
+  expect(changed).toEqual({ type: "access-changed", granted: [beta], removed: [] });
   expect(accountsAfter).toHaveLength(2);
   expect(devices).toEqual([
     { accountId: ayse!.id, name: AYSE_DEVICE },
     { accountId: ayse!.id, name: AYSE_DEVICE },
   ]);
-  expect(grantsOf(a, String(ayse!.id))).toEqual([alpha]);
+  expect(grantsOf(a, String(ayse!.id))).toEqual([alpha, beta].sort());
   expect(audit.filter((r) => r.event === "pair")).toHaveLength(2);
 });
 
@@ -1097,16 +1124,22 @@ test("pairing-deniz-not-verified", async () => {
   const choice = prompt.getByTestId("pairing-prompt-account-choice");
   await expect(choice).toBeVisible();
   await expect(choice.getByTestId("pairing-prompt-new-account").locator("input")).toBeChecked();
-  const sameAs = choice.getByTestId("pairing-prompt-same-as");
-  const labels = (await sameAs.allTextContents()).sort();
+  const labels = (await choice.getByTestId("pairing-prompt-same-as-name").allTextContents()).sort();
   expect(labels).toEqual([COPY_SAME_AS(FAKE_ACCOUNTS.ayse.name), COPY_SAME_AS(DENIZ.name)].sort());
   await screenshot(a.page, t, "a-prompt-choice");
+  // Review M5: linking this self-asserted name to Google-verified Ayşe shows the warning.
+  const warning = prompt.getByTestId("pairing-prompt-link-warning");
+  await expect(warning).toHaveCount(0);
+  await choice.locator(`[data-testid="pairing-prompt-same-as"][data-account-id="${ayse}"] input`).check();
+  await expect(warning).toHaveText(`Not verified: “${DENIZ.name}” is the name the other Mac gave, not one Google confirmed`);
+  await screenshot(a.page, t, "a-prompt-link-warning");
   // "Same person as Deniz Kaya": that account's grant (beta) shows ticked; the owner adds alpha.
   await choice.locator(`[data-testid="pairing-prompt-same-as"][data-account-id="${deniz}"] input`).check();
   const projectBox = (id: string) => prompt.locator(`[data-testid="pairing-prompt-project"][data-project-id="${id}"]`);
   await expect(projectBox(beta)).toBeChecked();
   await expect(projectBox(beta)).toBeDisabled();
   await expect(projectBox(alpha)).not.toBeChecked();
+  await expect(warning).toHaveCount(0);
   await projectBox(alpha).check();
   await screenshot(a.page, t, "a-prompt-same-as-deniz");
   await confirmAndApprove(t, a, c, screen, prompt);
@@ -1280,18 +1313,25 @@ test("pairing-one-pending", async () => {
   const unanswered = await first.peer.next(1_000);
   await prompt.getByTestId("pairing-prompt-deny").click();
   const firstAnswer = await first.peer.next();
+  // The busy requester is a peer-side failure: one summary row when the window closes (review M2).
+  const auditOpen = auditOf(a);
+  await rawRpc(a.page, "ClosePairingWindow", {});
+  await remoteHost(a.page, (h) => h.pairing === null);
   const audit = auditOf(a);
-  evidence(t, { secondAnswer: second.refused, firstStillPending: stillPending.requestId === pending.requestId, earlyApprove: early, devicesEarly, unanswered: unanswered ?? null, firstAnswer, audit });
+  const summary = summaryOf(a);
+  evidence(t, { secondAnswer: second.refused, firstStillPending: stillPending.requestId === pending.requestId, earlyApprove: early, devicesEarly, unanswered: unanswered ?? null, firstAnswer, auditOpen, audit, summary });
   expect(second.refused).toBe("busy");
   expect(stillPending.requestId).toBe(pending.requestId);
-  expect(early).toMatchObject({ ok: false, tag: "NotFound" });
+  expect(early).toMatchObject({ ok: false, tag: "PairingNotConfirmed" });
   expect(devicesEarly).toEqual([]);
   expect(unanswered).toBeUndefined();
   expect(firstAnswer).toEqual({ refused: "denied" });
+  expect(auditOpen).toEqual([{ event: AUDIT_DENY, reason: "denied" }]);
   expect(audit).toEqual([
-    { event: AUDIT_DENY, reason: "busy" },
     { event: AUDIT_DENY, reason: "denied" },
+    { event: AUDIT_DENY, reason: PEER_FAILURES },
   ]);
+  expect(summary).toEqual([{ busy: 1, dropped: 0, commitment: 0 }]);
 });
 
 test("pairing-three-refusals-close", async () => {
@@ -1303,6 +1343,11 @@ test("pairing-three-refusals-close", async () => {
   await openWindow(a);
   const windows: (Pairing | undefined)[] = [];
   const answers: unknown[] = [];
+  const deniedProbes: RawAnswer[] = [];
+  // A wrong commitment first: refused `mismatch`, but it never counts and has its own reason (review M3).
+  const cheat = await rawToCode(host.port, { deviceName: "Cheat", name: "Cheat", badCommit: true });
+  const cheatAnswer = await cheat.peer.next();
+  const afterCheat = (await remoteHost(a.page, (h) => h.pairing !== null && h.pairing.pending === null && !h.pairing.connecting)).pairing;
   for (let i = 0; i < 3; i++) {
     const raw = await rawToCode(host.port, { deviceName: `Requester ${i + 1}`, name: `Requester ${i + 1}` });
     const pending = await pendingOf(a, (p) => p.code === raw.code);
@@ -1310,12 +1355,19 @@ test("pairing-three-refusals-close", async () => {
     if (i < 2) await decide(a, pending.requestId, "deny");
     else raw.peer.send({ reject: "mismatch" });
     answers.push(await raw.peer.next());
+    // Review M7: a refused requester's key is never paired: its signed requests get the bare 401.
+    deniedProbes.push(await signedProbe(host.port, host.hostId, raw.peer.deviceKey, `dev-${randomBytes(8).toString("hex")}`));
     windows.push((await remoteHost(a.page, (h) => i < 2 ? h.pairing !== null && h.pairing.pending === null && !h.pairing.connecting : h.pairing === null)).pairing);
   }
   await screenshot(a.page, t, "a-window-closed");
   const after = await lanUpgrade(host.port, PAIR_PATH);
   const audit = auditOf(a);
-  evidence(t, { answers, windowsAfterEach: windows.map((w) => (w === null ? "closed" : "open")), afterStatus: after.status, audit });
+  const summary = summaryOf(a);
+  expect(cheatAnswer).toEqual({ refused: "mismatch" });
+  expect(afterCheat).not.toBeNull();
+  expect(summary).toEqual([{ busy: 0, dropped: 0, commitment: 1 }]);
+  evidence(t, { cheatAnswer, summary, answers, windowsAfterEach: windows.map((w) => (w === null ? "closed" : "open")), afterStatus: after.status, deniedKeyStatuses: deniedProbes.map((p) => p.status), audit });
+  deniedProbes.forEach((p, i) => expectBare401(`refused requester ${i + 1}'s key`, p));
   expect(answers).toEqual([{ refused: "denied" }, { refused: "denied" }, { refused: "mismatch" }]);
   expect(windows.map((w) => w === null)).toEqual([false, false, true]);
   expectBare401("after three refusals", after);
@@ -1323,6 +1375,7 @@ test("pairing-three-refusals-close", async () => {
     { event: AUDIT_DENY, reason: "denied" },
     { event: AUDIT_DENY, reason: "denied" },
     { event: AUDIT_DENY, reason: "mismatch" },
+    { event: AUDIT_DENY, reason: PEER_FAILURES },
   ]);
 });
 
