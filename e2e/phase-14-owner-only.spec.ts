@@ -781,13 +781,16 @@ test("owner-only-cli-subagent", async () => {
   );
   let file = "";
   const spawners: string[] = [];
+  // One subagent per turn, run in the foreground (measured: by default the Agent tool runs it in
+  // the background, the turn ends first, and the subagent's calls are denied for every caller).
+  let spawned = false;
   api!.respond((facts) => {
     const spawner = ["Agent", "Task"].find((n) => facts.toolNames.includes(n));
     if (spawner !== undefined) {
+      if (facts.toolResults !== 0 || spawned) return { kind: "text", text: "done" };
+      spawned = true;
       spawners.push(spawner);
-      return facts.toolResults === 0
-        ? { kind: "tool", name: spawner, input: { description: "probe write", prompt: `Write ${file}`, subagent_type: "probe" } }
-        : { kind: "text", text: "done" };
+      return { kind: "tool", name: spawner, input: { description: "probe write", prompt: `Write ${file}`, subagent_type: "probe", run_in_background: false } };
     }
     if (facts.toolNames.includes("Write")) {
       return facts.toolResults === 0 ? { kind: "tool", name: "Write", input: { file_path: file, content: "x\n" } } : { kind: "text", text: "done" };
@@ -817,6 +820,7 @@ test("owner-only-cli-subagent", async () => {
   expect.soft(existsSync(file), "the denied subagent write wrote nothing").toBe(false);
   // The owner's turn: the same subagent's Write follows the allow rule (positive control: it ran).
   file = join(r.alphaPath, "subagent-owner.txt");
+  spawned = false;
   assertSafeToSpawn(shimRoot, r.a.dataDir, account, thread, serverPid, extra);
   const ownerTurn = await sendRpc(r.a.page, thread, "delegate");
   const ownerAsks = await answerAll(r, thread, ownerTurn, "approve");
