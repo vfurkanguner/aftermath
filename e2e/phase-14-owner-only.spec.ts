@@ -596,7 +596,7 @@ test("owner-only-cli-forced-sandbox", async () => {
   const personAsks = await answerAll(r, thread, personTurn, "approve");
   expect.soft(personAsks.length, "C's Bash asked").toBeGreaterThan(0);
   expect(existsSync(target), "C's turn ran sandboxed on an unsandboxed thread").toBe(false);
-  expect(api!.toolResults.some((x) => NOT_PERMITTED.test(x)), "the sandbox refused the write").toBe(true);
+  expect(api!.toolResults.some((x) => NOT_PERMITTED.test(x)), `the sandbox refused the write: ${api!.toolResults.join(" | ").slice(0, 600)}`).toBe(true);
   // Positive control: the owner's turn on the same thread runs unsandboxed and writes there.
   target = join(outside, "owner.txt");
   assertSafeToSpawn(shimRoot, r.a.dataDir, account, thread, serverPid, extra);
