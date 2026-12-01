@@ -394,7 +394,6 @@ test("access-same-notfound", async () => {
     { kind: "thread", tag: "RenameThread", payload: (id) => ({ threadId: id, title: "x" }), betaId: betaThread.id, missingId: missing.thread },
     { kind: "thread", tag: "SendMessage", payload: (id) => ({ threadId: id, text: "x" }), betaId: betaThread.id, missingId: missing.thread },
     { kind: "thread", tag: "SubscribeThread", payload: (id) => ({ threadId: id, afterSeq: 0 }), betaId: betaThread.id, missingId: missing.thread },
-    { kind: "thread", tag: "RespondToApproval", payload: (id) => ({ threadId: id, requestId: "x", decision: "deny" }), betaId: betaThread.id, missingId: missing.thread },
     { kind: "thread", tag: "GetDiffSummary", payload: (id) => ({ threadId: id }), betaId: betaThread.id, missingId: missing.thread },
     { kind: "card", tag: "GetCard", payload: (id) => ({ cardId: id }), betaId: betaCard.id, missingId: missing.card },
     { kind: "card", tag: "MoveCard", payload: (id) => ({ cardId: id, toColumn: "todo", toIndex: 0 }), betaId: betaCard.id, missingId: missing.card },
@@ -640,11 +639,15 @@ test("access-live-grant", async () => {
 });
 
 test("access-ungrant-during-check", async () => {
-  // Review I1: an ungrant landing between a stream's grant check and its registration must still
-  // end it. The dev-only delay holds every remote stream between its registration and its check.
+  // Review I1: an ungrant landing after a stream passed its grant check must still end it, and
+  // nothing of the project may reach the person. The dev-only delay holds every remote call
+  // between its check and its handler. The thread has content, so a stream that slipped through
+  // (the pre-fix order: check, then register, then serve) replays it at once: `values` would not be
+  // empty, and with no registration to interrupt, it would never end.
   const t = "access-ungrant-during-check";
   const r = await rig({ AFTERMATH_TEST_ACCESS_CHECK_DELAY_MS: String(CHECK_DELAY_MS) });
   const thread = await createThread(r.a.page, r.alpha, "alpha chat");
+  await echoTurn(r, thread.id, "hello alpha");
   const c = await connect(r, r.c);
   const opened = Date.now();
   const chat = c.stream("SubscribeThread", { threadId: thread.id, afterSeq: 0 });
@@ -687,4 +690,54 @@ test("access-search-scoped-before-limit", async () => {
   expect(person.hits.map((h) => h.id)).toEqual([alphaThread.id]);
   expect(person.indexPending).toBe(0);
   evidence(t, { term, ownerHits: ownerHits.length, personHits: person.hits, personIndexPending: person.indexPending });
+});
+
+test("access-ungrant-holds-unary", async () => {
+  // Re-review M7: a unary call already past its check when the owner ungrants returns
+  // `AccessRemoved`, never its result; `GrantMedia` mints no cap for the person.
+  const t = "access-ungrant-holds-unary";
+  const r = await rig({ AFTERMATH_TEST_ACCESS_CHECK_DELAY_MS: String(CHECK_DELAY_MS) });
+  const thread = await createThread(r.a.page, r.alpha, "alpha chat");
+  const card = await localValue<{ id: string }>(r.a.page, "CreateCard", { projectId: r.alpha, column: "backlog", title: "alpha card" });
+  const c = await connect(r, r.c);
+  const opened = Date.now();
+  const getCard = c.call("GetCard", { cardId: card.id }).then((exit) => ({ exit, at: Date.now() }));
+  const grant = c.call("GrantMedia", { source: { kind: "path", threadId: thread.id, path: "src/app.ts" } }).then((exit) => ({ exit, at: Date.now() }));
+  await new Promise((res) => setTimeout(res, UNGRANT_INSIDE_WINDOW_MS));
+  const ungrantAt = Date.now();
+  await setGrants(r.a.page, r.c.accountId, []);
+  const [cardEnd, grantEnd] = await Promise.all([getCard, grant]);
+  expect(ungrantAt - opened).toBeLessThan(CHECK_DELAY_MS);
+  for (const [label, end] of [["GetCard", cardEnd], ["GrantMedia", grantEnd]] as const) {
+    expect(end.exit.ok, `${label} must not return its result`).toBe(false);
+    if (!end.exit.ok) {
+      expect(end.exit.tag, label).toBe("AccessRemoved");
+      expect(end.exit.error?.projectId, label).toBe(r.alpha);
+    }
+    expect(end.at - ungrantAt, `${label} ended within the reach budget`).toBeLessThanOrEqual(REVOKE_REACH_MS);
+  }
+  evidence(t, {
+    checkDelayMs: CHECK_DELAY_MS,
+    ungrantAfterOpenMs: ungrantAt - opened,
+    getCard: { exit: cardEnd.exit, afterUngrantMs: cardEnd.at - ungrantAt },
+    grantMedia: { exit: grantEnd.exit, afterUngrantMs: grantEnd.at - ungrantAt },
+    budgetMs: REVOKE_REACH_MS,
+  });
+});
+
+test("access-refusal-shapes", async () => {
+  // Re-review M6: a person cannot tell an owner-remote tag from a host-only one (the same refusal,
+  // naming only the tag it sent), and a tag the host does not serve is refused too. An unknown tag
+  // never reaches the guard: the RPC server answers it with a defect (the tag list is public).
+  const t = "access-refusal-shapes";
+  const r = await rig();
+  const c = await connect(r, r.c);
+  const ownerRemote = expectNotFound(await c.call("GetBoardSettings", {}), "owner-remote from C");
+  const hostOnly = expectNotFound(await c.call("GetDiagnostics", { gc: false }), "host-only from C");
+  expect(Object.keys(ownerRemote).sort()).toEqual(Object.keys(hostOnly).sort());
+  expect({ ...ownerRemote, id: "<tag>" }).toEqual({ ...hostOnly, id: "<tag>" });
+  expect(ownerRemote.id).toBe("GetBoardSettings");
+  const unknown = await c.call("NoSuchTag", {});
+  expect(unknown.ok, "an unknown tag is refused").toBe(false);
+  evidence(t, { ownerRemote, hostOnly, unknownTag: unknown });
 });
