@@ -41,6 +41,7 @@ import { openRemotePids, setDnsSdBinary } from "./dns-sd.js";
 import { ensureIdentity, type HostIdentity, loadIdentity, resetIdentity } from "./identity.js";
 import { type LanCapRoutes, type LanControl, type LanPresence, type LanRpcRoute, serveLan } from "./lan-listener.js";
 import { makeNonceCache } from "./nonce-cache.js";
+import { watchNonceSet } from "./remote-stats.js";
 import { makePairingHost, type PairingHost } from "./pairing-host.js";
 import { makeVerifier, type RemoteCaller } from "./signing.js";
 
@@ -148,6 +149,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
       // Before any advert: a previous server's `dns-sd` guards and children (identity checked) end.
       yield* Effect.promise(() => openRemotePids(config.dataDir));
       const nonces = makeNonceCache();
+      watchNonceSet(nonces.size);
       // A request signed before this server started is refused (no replay across a restart).
       const bootedAt = Date.now();
 

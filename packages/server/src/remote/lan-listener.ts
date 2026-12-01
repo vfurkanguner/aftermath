@@ -24,6 +24,7 @@ import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import type { RemoteAcceptor } from "./acceptor.js";
 import { Caller, remoteCallerOf } from "./caller.js";
 import type { HostIdentity } from "./identity.js";
+import { recordSignatureCheck } from "./remote-stats.js";
 import { hostProofPayload, type RemoteCaller, type Verifier } from "./signing.js";
 
 /*
@@ -389,7 +390,10 @@ const lanGuard = (verifier: Verifier, tracker: ConnectionTracker, pairingOpen: (
         const path = rawPathname(request.url);
         if (path === HELLO_PATH && request.method === "GET") return helloAllowed() ? yield* effect : unauthorized();
         if (path === PAIR_PATH && pairingOpen()) return yield* effect;
+        const checkStartedAt = performance.now();
         const caller = yield* verifier.verifyRequest(request.headers, request.method, request.url).pipe(
+          // Task 13 (perf): each signed request's check, refusals included.
+          Effect.ensuring(Effect.sync(() => recordSignatureCheck(performance.now() - checkStartedAt))),
           Effect.map((c): RemoteCaller | "unpaired" | null => c),
           Effect.catchTag("Unauthorized", (e) => Effect.succeed(e.unpaired === true ? ("unpaired" as const) : null)),
           // A database failure while looking the device up is a refusal too, never a 500 with a body.

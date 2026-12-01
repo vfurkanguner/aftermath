@@ -16,6 +16,7 @@ import { SearchService } from "../search/search-service.js";
 import { UsageService } from "../usage/usage-service.js";
 import { WorktreeChatService } from "../worktree-chats/service.js";
 import { worktreeEngineGitCalls } from "../git/worktree.js";
+import { remoteStats } from "../remote/remote-stats.js";
 
 /** Two passes: the first can leave finalizer-held objects for the second. */
 const GC_PASSES = 2;
@@ -146,6 +147,7 @@ export const makeDiagnosticsHandlers = (
               search: { indexPending: yield* search.pending(), ...search.stats() },
               mcpShare: mcpShareStats(),
               worktreeChat: { ...worktreeChats.stats(), engineGitCalls: worktreeEngineGitCalls() },
+              remote: remoteStats(),
             };
             return result;
           }),

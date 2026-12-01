@@ -110,6 +110,12 @@ export const ServerDiagnostics = Schema.Struct({
     createMs: Timing,
     engineGitCalls: NonNegativeInt,
   }),
+  /**
+   * Remote access (Task 13): the replay guard's nonce set size; each signed LAN request's check
+   * (device lookup, clock, nonce, Ed25519 verify) and each remote RPC's access/grant resolution
+   * (guard entry to handler start).
+   */
+  remote: Schema.Struct({ nonces: NonNegativeInt, signatureCheckMs: Timing, accessCheckMs: Timing }),
 });
 export type ServerDiagnostics = typeof ServerDiagnostics.Type;
 

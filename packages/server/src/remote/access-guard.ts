@@ -14,6 +14,7 @@ import { DeviceService } from "../device/device-service.js";
 import { AttachmentStore } from "../media/attachment-store.js";
 import { TerminalService } from "../terminal/terminal-service.js";
 import { RemoteAccessRegistry } from "./registry.js";
+import { recordAccessCheck } from "./remote-stats.js";
 import { ownUpload, type ResolverDeps, resolveProject } from "./resolvers.js";
 
 export { Caller, type CallerValue, currentRemote, LOCAL_CALLER, localCallerMiddleware, remoteCallerOf } from "./caller.js";
@@ -76,6 +77,9 @@ export const accessGuardLayer = (options: AccessGuardOptions = {}) =>
         if (Option.isNone(caller)) return yield* Effect.die(new Error(NO_CALLER));
         if (caller.value._tag === "Local") return yield* effect;
         const remote = caller.value.remote;
+        // Task 13 (perf): this call's access/grant resolution, guard entry to its check passed.
+        const startedAt = performance.now();
+        const checked = Effect.sync(() => recordAccessCheck(performance.now() - startedAt));
         const tag = rpc._tag;
         const cls: AccessClass | undefined = (REMOTE_ACCESS as Readonly<Record<string, AccessClass>>)[tag];
         const isStream = RpcSchema.isStreamSchema(rpc.successSchema);
@@ -97,8 +101,9 @@ export const accessGuardLayer = (options: AccessGuardOptions = {}) =>
               // E2E only: holds every remote call past its check, so a test can ungrant meanwhile.
               const hold = options.checkDelayMs === undefined ? Effect.void : Effect.sleep(Duration.millis(options.checkDelayMs));
               const guarded = isStream
-                ? check.pipe(Effect.andThen(hold), Effect.andThen(effect))
+                ? check.pipe(Effect.tap(() => checked), Effect.andThen(hold), Effect.andThen(effect))
                 : check.pipe(
+                    Effect.tap(() => checked),
                     Effect.andThen(hold),
                     Effect.andThen(effect),
                     Effect.tap(() => Effect.flatMap(stillGranted, (granted) => (granted ? Effect.void : Effect.fail(accessRemoved)))),
