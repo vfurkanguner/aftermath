@@ -508,7 +508,9 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         // `~/.claude.json` reaches the next attempt.
         // Plus this turn's own servers (a Test card's `e2e mcp`), for this turn only.
         // Plus the turn's in-process tool servers (phase 13: `aftermath-board`), this turn only.
-        const withMcp = withTurnMcp(yield* sharedMcpFor(opts, ctx.account), ctx.turnMcpServers);
+        // Task 5b fix round 5: a non-owner's turn (`forceAsk`) gets none of the owner's shared servers.
+        const shared = ctx.forceAsk === true ? undefined : yield* sharedMcpFor(opts, ctx.account);
+        const withMcp = withTurnMcp(shared, ctx.turnMcpServers);
         const mcpServers = sdk === undefined ? withMcp : withTurnTools(withMcp, ctx.turnToolServers, sdk);
         return runTurn(query, ctx, images, mcpServers);
       }),
@@ -588,6 +590,10 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         // header values are not on a command line `ps` shows, no file holds them, and no
         // config size can push the spawn past ARG_MAX (E2BIG).
         ...(mcpServers === undefined ? {} : { mcpServers, mcpServersDelivery: "initialize" as const }),
+        // Task 5b fix round 5 (owner ruling): a non-owner's turn loads Aftermath's own servers only,
+        // never the account's `.claude.json`, plugin or project `.mcp.json` servers (they run
+        // outside the Bash sandbox, as the owner).
+        ...(ctx.forceAsk === true ? { strictMcpConfig: true } : {}),
       };
 
       let markEnded: () => void = () => {};
