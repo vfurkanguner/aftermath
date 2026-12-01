@@ -21,6 +21,12 @@ import { hostProofPayload } from "./signing.js";
  *   body that is not a proof, another host id: a stale address now held by another Mac). The
  *   address is skipped and the link dials again with backoff; none of these is ever final.
  * - `clock-skew`: the pinned host, but its `Date` differs from this Mac's clock beyond the skew.
+ *
+ * When a `mismatch` is final (Task 8, the rule): only at an address this host **proved before**
+ * (`trusted`: the pairing's address and every address that has since passed the proof, the link's
+ * last good addresses). A mismatch anywhere else (an address only Bonjour named) is a spoofed advert
+ * or a stranger: skipped like `unreachable`, never final. So a LAN peer that advertises the host's id
+ * and drains the real host's `/hello` (its rate limit) can delay the link, never end it.
  */
 
 const B64URL = "base64url";
@@ -102,8 +108,8 @@ export class ClockSkew extends Error {}
 
 /**
  * A new connection to the host, proven first, dialed to the proven literal address. Tries each
- * route in turn. Throws `IdentityChanged` when no address worked and one answered with this host id
- * and a failing proof; `ClockSkew` when the host was reached but the clocks differ; a `DialError`
+ * route in turn. Throws `IdentityChanged` when no address worked and a trusted one answered with
+ * this host id and a failing proof; `ClockSkew` when the host was reached but the clocks differ; a `DialError`
  * otherwise (transient).
  */
 export const provenConnection = async (o: {
@@ -112,13 +118,15 @@ export const provenConnection = async (o: {
   readonly hostId: string;
   readonly pin: KeyObject;
   readonly now: () => number;
+  /** The addresses this host proved before: a failing proof there is final (see the rule above). */
+  readonly trusted: (route: LanRoute) => boolean;
 }): Promise<{ readonly socket: Duplex; readonly route: LanRoute; readonly proven: LanRoute }> => {
   let mismatched = false;
   let skewed = false;
   for (const route of o.routes) {
     const proof = await proveHost({ ...o, route });
     if (proof.kind === "mismatch") {
-      mismatched = true;
+      if (o.trusted(route)) mismatched = true;
       continue;
     }
     if (proof.kind === "clock-skew") {

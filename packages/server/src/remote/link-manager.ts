@@ -7,6 +7,8 @@ import {
   HEADER_REFUSAL,
   HEADER_SIG,
   HEADER_TS,
+  LINK_DEAD_AFTER_MS,
+  LINK_PING_MS,
   NotFound,
   RECONNECT_BACKOFF_MS,
   REFUSAL_UNPAIRED,
@@ -47,13 +49,23 @@ import { canonicalRequest } from "./signing.js";
  * `host-signed-out` on 4002; `identity-changed` on 4003; `version-mismatch`. A bare 401 (a socket
  * cap, a database hiccup), a rate-limited or foreign `/hello`, a refused dial: `reconnecting`, with
  * backoff, forever.
+ *
+ * Resilience (Task 8):
+ * - dial order: each control dial asks Bonjour afresh and tries its address first, then the last
+ *   good addresses (spec: "the Bonjour address first, then the last known addresses"); a proxied
+ *   socket, which follows a control socket that is up, tries the last good addresses first;
+ * - a failing proof is final only at a trusted address (`host-proof.ts`: the pairing's address and
+ *   every address that has passed the proof since), so a spoofed advert can never end the link;
+ * - the control socket pings every `LINK_PING_MS`; nothing from the host for `LINK_DEAD_AFTER_MS`
+ *   ends it (a host that froze or vanished without a FIN) and the link redials; every proxied socket
+ *   of a link that drops is ended too (`onDown`), so its window reconnects and resumes;
+ * - a stopped link ends its `watch` streams however it stops (Task 7 M5): a window watching a link
+ *   that a re-pair replaced subscribes again and sees the new one.
  */
 
 const B64URL = "base64url";
 const NONCE_BYTES = REMOTE_NONCE_BITS / 8;
 const HTTP_UNAUTHORIZED = 401;
-/** Discovery is asked at most this often while the last addresses fail. */
-const DISCOVERY_EVERY_MS = 30 * 1000;
 const APP_INFO_REQUEST_ID = "1";
 const NORMAL_CLOSE = 1000;
 
@@ -81,6 +93,13 @@ const routesOf = (text: string): LanRoute[] => {
 };
 
 const sameRoute = (a: LanRoute, b: LanRoute): boolean => a.address === b.address && a.port === b.port;
+const routeKey = (r: LanRoute): string => `${r.address}|${r.port}`;
+/** `first`, then whatever of `then` is not already in it. */
+const mergeRoutes = (first: readonly LanRoute[], then: readonly LanRoute[]): LanRoute[] => {
+  const out = [...first];
+  for (const r of then) if (!out.some((x) => sameRoute(x, r))) out.push(r);
+  return out;
+};
 const bracket = (address: string): string => (address.includes(":") ? `[${address}]` : address);
 
 export interface HostLink {
@@ -99,7 +118,10 @@ export interface HostLink {
   readonly agent: Agent;
   /** Keeps the link up until the returned (idempotent) release runs. */
   readonly acquire: () => () => void;
-  readonly subscribe: (listener: (link: RemoteLink) => void) => () => void;
+  /** Every state change; `onEnd` runs once when the link stops (for any reason). */
+  readonly subscribe: (listener: (link: RemoteLink) => void, onEnd?: () => void) => () => void;
+  /** Runs each time an online control socket goes down (closed, refused, or dead after `LINK_DEAD_AFTER_MS`). */
+  readonly onDown: (listener: () => void) => () => void;
 }
 
 type ManagedLink = HostLink & { readonly stop: (finalState?: RemoteLinkState) => void; readonly row: PairingRow };
@@ -136,10 +158,14 @@ const makeLink = (row: PairingRow, config: LinkManagerConfig, persistRoute: (hos
   der.fill(0);
   const pin = pinKeyOf(row.hostPub);
   let routes: LanRoute[] = [...row.routes];
-  let lastDiscovery = 0;
+  /** Addresses this host proved before: a failing proof there is final; anywhere else it is skipped. */
+  const trusted = new Set<string>(row.routes.map(routeKey));
+  let discovered: LanRoute[] = [];
 
   let state: RemoteLinkState = "connecting";
   const listeners = new Set<(l: RemoteLink) => void>();
+  const enders = new Set<() => void>();
+  const downs = new Set<() => void>();
   const view = (): RemoteLink => ({ hostId: row.hostId, hostName: row.name, state });
   const setState = (next: RemoteLinkState) => {
     if (next === state) return;
@@ -154,23 +180,30 @@ const makeLink = (row: PairingRow, config: LinkManagerConfig, persistRoute: (hos
   let linger: ReturnType<typeof setTimeout> | undefined;
   let running = false;
 
-  const candidates = async (): Promise<LanRoute[]> => {
-    const list = [...routes];
-    if (now() - lastDiscovery >= DISCOVERY_EVERY_MS || list.length === 0) {
-      lastDiscovery = now();
-      for (const r of await config.discover(row.hostId).catch(() => [])) if (!list.some((x) => sameRoute(x, r))) list.push(r);
-    }
-    return list;
+  /** A control dial asks Bonjour afresh and tries it first; other dials follow the last good addresses. */
+  const candidates = async (control: boolean): Promise<LanRoute[]> => {
+    if (control || routes.length === 0) discovered = [...(await config.discover(row.hostId).catch(() => []))];
+    return control ? mergeRoutes(discovered, routes) : mergeRoutes(routes, discovered);
   };
 
-  const verifiedSocket: HostLink["verifiedSocket"] = async () => {
-    const { socket, route, proven } = await provenConnection({ dialer: config.dialer, routes: await candidates(), hostId: row.hostId, pin, now });
+  const dial = async (control: boolean) => {
+    const { socket, route, proven } = await provenConnection({
+      dialer: config.dialer,
+      routes: await candidates(control),
+      hostId: row.hostId,
+      pin,
+      now,
+      trusted: (r) => trusted.has(routeKey(r)),
+    });
+    trusted.add(routeKey(route));
+    trusted.add(routeKey(proven));
     if (routes[0] === undefined || !sameRoute(routes[0], route)) {
       routes = [route, ...routes.filter((r) => !sameRoute(r, route))];
       persistRoute(row.hostId, routes);
     }
     return { socket, route: proven };
   };
+  const verifiedSocket: HostLink["verifiedSocket"] = () => dial(false);
 
   const signedHeaders: HostLink["signedHeaders"] = (method, pathAndQuery) => {
     const ts = String(now());
@@ -196,7 +229,7 @@ const makeLink = (row: PairingRow, config: LinkManagerConfig, persistRoute: (hos
   const controlOnce = async (): Promise<Outcome> => {
     let verified: { socket: Duplex; route: LanRoute };
     try {
-      verified = await verifiedSocket();
+      verified = await dial(true);
     } catch (e) {
       if (e instanceof IdentityChanged) return { kind: "final", state: "identity-changed" };
       if (e instanceof ClockSkew) return { kind: "down", wasOnline: false, skew: true };
@@ -218,10 +251,20 @@ const makeLink = (row: PairingRow, config: LinkManagerConfig, persistRoute: (hos
       control = ws;
       let online = false;
       let settled = false;
+      // Liveness: a ping every `LINK_PING_MS`; nothing back for `LINK_DEAD_AFTER_MS` ends the socket.
+      let pinger: ReturnType<typeof setInterval> | undefined;
+      let dead: ReturnType<typeof setTimeout> | undefined;
+      const alive = () => {
+        if (dead !== undefined) clearTimeout(dead);
+        dead = setTimeout(() => ws.terminate(), LINK_DEAD_AFTER_MS);
+      };
       const finish = (o: Outcome) => {
         if (settled) return;
         settled = true;
+        if (pinger !== undefined) clearInterval(pinger);
+        if (dead !== undefined) clearTimeout(dead);
         if (control === ws) control = undefined;
+        if (online) for (const l of [...downs]) l();
         resolve(o);
       };
       ws.once("unexpected-response", (_req, res) => {
@@ -233,10 +276,16 @@ const makeLink = (row: PairingRow, config: LinkManagerConfig, persistRoute: (hos
         else finish({ kind: "down", wasOnline: false });
       });
       ws.once("error", () => finish({ kind: "down", wasOnline: online }));
+      ws.on("pong", alive);
       ws.once("open", () => {
+        alive();
+        pinger = setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) ws.ping();
+        }, LINK_PING_MS);
         ws.send(JSON.stringify({ _tag: "Request", id: APP_INFO_REQUEST_ID, tag: "GetAppInfo", payload: {}, headers: [] }));
       });
       ws.on("message", (data) => {
+        alive();
         let parsed: unknown;
         try {
           parsed = JSON.parse(String(data));
@@ -292,6 +341,10 @@ const makeLink = (row: PairingRow, config: LinkManagerConfig, persistRoute: (hos
     control?.close(NORMAL_CLOSE);
     agent.destroy();
     onStop();
+    // Every watcher's stream ends, final state or not: a window subscribes again (Task 7 M5).
+    for (const end of [...enders]) end();
+    enders.clear();
+    listeners.clear();
   };
 
   const scheduleLinger = () => {
@@ -346,9 +399,21 @@ const makeLink = (row: PairingRow, config: LinkManagerConfig, persistRoute: (hos
     signedHeaders,
     agent,
     acquire,
-    subscribe: (listener) => {
+    subscribe: (listener, onEnd) => {
+      if (stopped) {
+        onEnd?.();
+        return () => undefined;
+      }
       listeners.add(listener);
-      return () => listeners.delete(listener);
+      if (onEnd !== undefined) enders.add(onEnd);
+      return () => {
+        listeners.delete(listener);
+        if (onEnd !== undefined) enders.delete(onEnd);
+      };
+    },
+    onDown: (listener) => {
+      downs.add(listener);
+      return () => downs.delete(listener);
     },
     stop,
   };
@@ -411,7 +476,10 @@ export const linkManagerLayer = (config: LinkManagerConfig) =>
                 Effect.sync(() => {
                   const release = l.acquire();
                   Queue.offerUnsafe(queue, { hostId: l.hostId, hostName: l.hostName, state: l.current() });
-                  const unsubscribe = l.subscribe((v) => Queue.offerUnsafe(queue, v));
+                  const unsubscribe = l.subscribe(
+                    (v) => Queue.offerUnsafe(queue, v),
+                    () => Queue.endUnsafe(queue),
+                  );
                   return () => {
                     unsubscribe();
                     release();

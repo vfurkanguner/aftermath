@@ -382,6 +382,13 @@ export type RemoteLink = typeof RemoteLink.Type;
 
 /** Dial again after each of these in turn (then the last, steadily) while the link is down. */
 export const RECONNECT_BACKOFF_MS = [250, 500, 1000, 2000, 5000] as const;
+/** The link pings its host this often on the control socket (Task 8). */
+export const LINK_PING_MS = 5 * 1000;
+/**
+ * With nothing from the host (no pong, no frame) for this long the link is dead and redials
+ * (`reconnecting`): a host that froze or vanished without a FIN. Its proxied sockets end with it.
+ */
+export const LINK_DEAD_AFTER_MS = 15 * 1000;
 /** One dial (TCP connect, the host proof, the signed upgrade) gives up after this long. */
 export const REMOTE_DIAL_TIMEOUT_MS = 5 * 1000;
 /** A proxied socket waits at most this long for its host's link to come online. */
