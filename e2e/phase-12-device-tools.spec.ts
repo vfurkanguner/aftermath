@@ -742,6 +742,9 @@ test.describe.serial("device tools", () => {
     await app!.cleanup();
     app = null;
     await until(() => !alive(quit.pid) && !alive(quit.guardPid), REAP_MS, "the adb server and its guard to end after a quit");
+    // The emulators the app started end with it too (their guards stop them, within their grace).
+    const emulatorsOf = (avd: string) => psAll().filter((r) => r.command.includes(`-avd ${avd}`) && /qemu-system/.test(r.command));
+    await until(() => emulatorsOf(AVD_K).length === 0 && emulatorsOf(AVD_N).length === 0, REAP_MS * 2, "the emulators to end after the quit");
     // SIGKILL: a new app on the same fixtures; N opened again, a button through adb starts the server.
     app = await launchDeviceApp(sims!, avds!, { AFTERMATH_TEST_SCRIPTED_AGENT: TOOLS_FIXTURES_DIR });
     rpc = await DeviceRpc.open(app.page);
@@ -755,7 +758,7 @@ test.describe.serial("device tools", () => {
     rpc.close();
     process.kill(mainPid, "SIGKILL");
     await until(() => !alive(killed.pid) && !alive(killed.guardPid), REAP_MS, "the adb server and its guard to end after a SIGKILL");
-    await until(() => psAll().every((r) => !(r.command.includes(`-avd ${AVD_N}`) && /qemu-system/.test(r.command))), REAP_MS * 2, "the emulator to end after the SIGKILL");
+    await until(() => emulatorsOf(AVD_N).length === 0, REAP_MS * 2, "the emulator to end after the SIGKILL");
     app = null;
     rpc = null;
     await killedApp.cleanup().catch(() => undefined);
