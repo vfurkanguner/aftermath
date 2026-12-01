@@ -16,7 +16,7 @@ import {
 } from "@aftermath/contracts";
 import { Context, Effect, Layer, Option, PubSub, Stream, SubscriptionRef } from "effect";
 import type { BootSecrets } from "../boot.js";
-import { AUTH_TABLES, type AuthHooks, type BetterAuthInstance, CORE_CALLBACK_PATH, GOOGLE_CALLBACK_PATH, makeBetterAuth } from "./better-auth.js";
+import { AUTH_TABLES, type AuthHooks, type BetterAuthInstance, type FlowProof, CORE_CALLBACK_PATH, GOOGLE_CALLBACK_PATH, makeBetterAuth } from "./better-auth.js";
 import { makeAttemptMap } from "./attempts.js";
 import { CEREMONY_HEADERS, ceremonyPage, HTTP_FOUND, HTTP_GONE, HTTP_METHOD_NOT_ALLOWED, HTTP_NOT_FOUND, HTTP_OK, PAGE_COPY } from "./ceremony-page.js";
 
@@ -27,8 +27,9 @@ import { CEREMONY_HEADERS, ceremonyPage, HTTP_FOUND, HTTP_GONE, HTTP_METHOD_NOT_
  *
  * The owner rule: the first account that signs in on this Mac is its owner; once it exists no
  * other account is made or signed in (`validateUserInfo` refuses any Google `sub` but the owner's).
- * The attempt rule: a session is made only for a request that carries a live attempt's cookie
- * (set by `/auth/begin`), and is bound to it; a session made any other way is deleted at once.
+ * The attempt rule: a session is made only for a callback that carries a live attempt's cookie
+ * (set by `/auth/begin`) AND the OAuth `state` of the flow that attempt began, and is bound to it;
+ * a session made any other way is deleted at once. Over HTTP only that callback reaches Better Auth.
  * The browser keeps nothing: `/auth/done` clears every cookie this flow set.
  */
 
@@ -39,10 +40,19 @@ const CLEARED_COOKIE = /^(?:__Secure-|__Host-)?better-auth\.|^aftermath_auth_att
 const SECRET_BYTES = 32;
 const MS_PER_SECOND = 1000;
 const SECRET_KEY = "secret";
-/** A Better Auth write may wait this long for the app's own connection to finish its write. */
-const BUSY_TIMEOUT_MS = 2_000;
+/**
+ * Review M2: Better Auth's connection never waits on a lock. `node:sqlite` waits synchronously, on
+ * the one event-loop thread the app's own connection also runs on, so a wait could only end in
+ * SQLITE_BUSY after freezing the whole server. With 0 a collision fails at once; the callback then
+ * ends as "Sign-in didn't finish" (`handleApi`), and the user signs in again. The other direction
+ * cannot block: this connection never holds a lock across an await (the adapter runs autocommit
+ * statements, `transaction: false`, and `inSavepoint` is synchronous).
+ */
+const BUSY_TIMEOUT_MS = 0;
 /** `validateUserInfo` refusals; `/auth/done?error=` carries them. */
 const NOT_OWNER = "not_owner";
+/** The callback ended anywhere but `/auth/done` (Better Auth's error page, a 5xx, an exception). */
+const CALLBACK_FAILED = "callback_failed";
 const ATTEMPT_DEAD = "attempt_not_live";
 const SIGNED_OUT: AuthState = { signedIn: false, name: null, email: null, method: null };
 
@@ -64,8 +74,12 @@ export interface AuthServiceShape {
   readonly cancel: Effect.Effect<void>;
   readonly options: Effect.Effect<SignInOptions>;
   readonly signOut: Effect.Effect<void>;
-  /** The loopback listener's port, once bound: Better Auth's origin is `http://localhost:<port>`. */
-  readonly setPort: (port: number) => void;
+  /**
+   * The loopback listener's port, once bound: Better Auth's origin is `http://localhost:<port>`.
+   * `localhostTaken`: another process holds `::1:<port>` (a browser trying `::1` first would hand it
+   * the callback), so no sign-in starts.
+   */
+  readonly setPort: (port: number, localhostTaken: boolean) => void;
   /** `/api/auth/*` (Better Auth). */
   readonly handleApi: (request: Request) => Promise<Response>;
   /** `/auth/*` (the ceremony pages). */
@@ -93,6 +107,15 @@ const parseCookies = (header: string | null): Map<string, string> => {
 };
 
 const attemptIdOf = (cookie: string | null): string | undefined => parseCookies(cookie).get(ATTEMPT_COOKIE);
+
+/** The OAuth `state` of the authorization URL Better Auth built. */
+const stateOfUrl = (raw: string): string | undefined => {
+  try {
+    return new URL(raw).searchParams.get("state") ?? undefined;
+  } catch {
+    return undefined;
+  }
+};
 
 const expiredCookie = (name: string): string => `${name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`;
 
@@ -191,10 +214,12 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
       };
       const attempts = makeAttemptMap(config.attemptTtlMs, (state) => Effect.runSync(SubscriptionRef.set(attemptRef, state)));
 
+      // Review I1: a callback counts only with the attempt's cookie AND that attempt's own flow
+      // `state`; a stolen cookie with another flow, or a flow with no live attempt, never binds.
+      const liveFor = (proof: FlowProof) => attempts.liveFor(attemptIdOf(proof.cookie), proof.state);
       const hooks: AuthHooks = {
-        validate: ({ action, providerId, sub, userId, cookie }) => {
-          const id = attemptIdOf(cookie);
-          if (id === undefined || attempts.live(id) === undefined) return ATTEMPT_DEAD;
+        validate: ({ action, providerId, sub, userId, proof }) => {
+          if (liveFor(proof) === undefined) return ATTEMPT_DEAD;
           const owner = readOwner();
           if (owner === undefined) return undefined;
           if (providerId !== GOOGLE_PROVIDER_ID) return NOT_OWNER;
@@ -202,13 +227,9 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
           // A passkey-only owner may add their Google account; nobody else may.
           return action === "link-account" && userId === owner.userId ? undefined : NOT_OWNER;
         },
-        mayCreateSession: (cookie) => {
-          const id = attemptIdOf(cookie);
-          return id !== undefined && attempts.live(id) !== undefined;
-        },
-        sessionCreated: (session, cookie) => {
-          const id = attemptIdOf(cookie);
-          const attempt = id === undefined ? undefined : attempts.live(id);
+        mayCreateSession: (proof) => liveFor(proof) !== undefined,
+        sessionCreated: (session, proof) => {
+          const attempt = liveFor(proof);
           if (attempt === undefined) {
             db.prepare(`DELETE FROM ${AUTH_TABLES.session} WHERE id = ?`).run(session.id);
             return;
@@ -228,6 +249,7 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
       };
 
       let port: number | undefined;
+      let localhostTaken = false;
       let built: { key: string; auth: BetterAuthInstance } | undefined;
       const authInstance = (): BetterAuthInstance | undefined => {
         if (port === undefined) return undefined;
@@ -244,7 +266,6 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
               googleClient: client,
               discoveryUrl: config.discoveryUrl,
               hooks,
-              sealToken: sealer === undefined ? undefined : (token) => sealer.seal(Buffer.from(token, "utf8")),
             }),
           };
         }
@@ -259,16 +280,22 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
           attempts.fail(attempt.id);
           return page(HTTP_GONE, ceremonyPage(PAGE_COPY.unavailable, PAGE_COPY.didntFinishNote));
         }
-        const started = await auth.api.signInSocial({
-          body: { provider: GOOGLE_PROVIDER_ID, callbackURL: AUTH_DONE_PATH, errorCallbackURL: AUTH_DONE_PATH, disableRedirect: true },
-          headers: new Headers(),
-          asResponse: true,
-        });
-        const body = (await started.json().catch(() => null)) as { url?: unknown } | null;
-        if (!started.ok || typeof body?.url !== "string") {
+        // In-process: no Better Auth route but the callback is reachable over HTTP (`handleApi`).
+        const started = await auth.api
+          .signInSocial({
+            body: { provider: GOOGLE_PROVIDER_ID, callbackURL: AUTH_DONE_PATH, errorCallbackURL: AUTH_DONE_PATH, disableRedirect: true },
+            headers: new Headers(),
+            asResponse: true,
+          })
+          .catch(() => null);
+        const body = started === null ? null : ((await started.json().catch(() => null)) as { url?: unknown } | null);
+        const state = typeof body?.url === "string" ? stateOfUrl(body.url) : undefined;
+        if (started === null || !started.ok || typeof body?.url !== "string" || state === undefined) {
           attempts.fail(attempt.id);
           return page(HTTP_GONE, ceremonyPage(PAGE_COPY.didntFinish, PAGE_COPY.didntFinishNote));
         }
+        // The flow this attempt began: its callback must carry exactly this state.
+        attempts.setState(attempt.id, state);
         const ttlS = Math.max(1, Math.ceil((attempt.expiresAt - Date.now()) / MS_PER_SECOND));
         const headers = new Headers(CEREMONY_HEADERS);
         headers.set("location", body.url);
@@ -308,6 +335,7 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
             if (method !== "google") return Effect.fail(new AuthUnavailable({ reason: "method-unavailable" }));
             if ((googleClient?.get() ?? null) === null) return Effect.fail(new AuthUnavailable({ reason: "google-not-set-up" }));
             if (port === undefined) return Effect.fail(new AuthUnavailable({ reason: "method-unavailable" }));
+            if (localhostTaken) return Effect.fail(new AuthUnavailable({ reason: "localhost-taken" }));
             const attempt = attempts.open(method, purpose);
             return Effect.succeed({ url: `http://localhost:${port}${AUTH_BEGIN_PATH}?${AUTH_ATTEMPT_PARAM}=${attempt.id}` });
           }),
@@ -320,21 +348,31 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
           });
           yield* PubSub.publish(signOuts, undefined);
         }),
-        setPort: (bound) => {
+        setPort: (bound, taken) => {
           port = bound;
+          localhostTaken = taken;
         },
+        // Review I1: an allowlist. Over HTTP only the Google callback (GET, at the spec's redirect
+        // URI) reaches Better Auth; every other `/api/auth/*` route, the core callback path
+        // included, answers 404. `/auth/begin` starts the flow in-process. A later task opens a
+        // route here only on purpose, behind its own guard.
         handleApi: async (request) => {
+          const url = new URL(request.url);
+          if (request.method !== "GET" || url.pathname !== GOOGLE_CALLBACK_PATH) return new Response(null, { status: HTTP_NOT_FOUND });
           const auth = authInstance();
           if (auth === undefined) return new Response(null, { status: HTTP_GONE });
-          const url = new URL(request.url);
-          // The spec's redirect URI is served by Better Auth's core callback; the core path itself
-          // is not a second way in.
-          if (url.pathname === CORE_CALLBACK_PATH) return new Response(null, { status: HTTP_NOT_FOUND });
-          if (url.pathname === GOOGLE_CALLBACK_PATH) {
-            url.pathname = CORE_CALLBACK_PATH;
-            return auth.handler(new Request(url, request));
+          url.pathname = CORE_CALLBACK_PATH;
+          const response = await auth.handler(new Request(url, request)).catch(() => null);
+          // Success and the errors Better Auth knows to send back land on `/auth/done`; anything
+          // else (its own error page, a 5xx, a thrown SQLITE_BUSY) is sent there too, where the
+          // attempt ends as "Sign-in didn't finish" and every cookie is cleared.
+          const location = response?.headers.get("location") ?? null;
+          if (response !== null && response.status === HTTP_FOUND && location !== null && new URL(location, url).pathname === AUTH_DONE_PATH) {
+            return response;
           }
-          return auth.handler(request);
+          const headers = new Headers(CEREMONY_HEADERS);
+          headers.set("location", `${AUTH_DONE_PATH}?error=${CALLBACK_FAILED}`);
+          return new Response(null, { status: HTTP_FOUND, headers });
         },
         handleCeremony: async (request) => {
           const url = new URL(request.url);

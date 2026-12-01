@@ -6,9 +6,13 @@ import { AUTH_ATTEMPT_TTL_MS, type AuthAttemptState, type AuthMethod, type AuthP
  * to live (a test can shorten it). An attempt id is a secret: it never reaches a log line, an
  * error or the database. Only the newest attempt can be pending; opening one ends the one before.
  *
- * Life of an attempt: `open` (pending) → `begin` (the browser opened `/auth/begin`, once) → the
- * Better Auth hooks `live` it (the callback may sign in) → `bind` (a session is bound) or
- * `refuse` / `cancel` / expiry (it binds nothing, ever).
+ * Life of an attempt: `open` (pending) → `begin` (the browser opened `/auth/begin`, once; the
+ * OAuth `state` of the flow it started is recorded) → the Better Auth hooks ask `liveFor` with the
+ * callback's attempt cookie AND its `state` (a callback of any other flow, a stolen cookie with
+ * someone else's flow, never matches) → `bind` (a session is bound) or `refuse` / `cancel` /
+ * expiry (it binds nothing, ever).
+ *
+ * Only the newest attempt is kept: opening one drops every earlier one, so the map never grows.
  */
 
 /** 256 random bits, base64url: never guessed, safe in a URL and a cookie. */
@@ -23,6 +27,8 @@ export interface Attempt {
   readonly expiresAt: number;
   status: Status;
   begun: boolean;
+  /** The OAuth `state` of the flow `/auth/begin` started; the callback must carry exactly it. */
+  state: string | undefined;
   timer: ReturnType<typeof setTimeout> | undefined;
 }
 
@@ -35,6 +41,10 @@ export interface AttemptMap {
   readonly begin: (id: string) => Attempt | undefined;
   /** The attempt, while it can still bind (pending, begun, unexpired). */
   readonly live: (id: string) => Attempt | undefined;
+  /** `live`, and only for a callback carrying the attempt's own recorded `state`. */
+  readonly liveFor: (id: string | undefined, state: string | undefined) => Attempt | undefined;
+  /** Records the flow `/auth/begin` started for this attempt. */
+  readonly setState: (id: string, state: string) => void;
   /** Any attempt by id (settled ones too), for the `/auth/done` page. */
   readonly peek: (id: string) => Attempt | undefined;
   readonly bind: (id: string) => void;
@@ -65,6 +75,8 @@ export const makeAttemptMap = (
   return {
     open: (method, purpose) => {
       if (newest !== undefined && newest.status === "pending") settle(newest, "dead", null);
+      // Earlier attempts are settled now: none can bind again, so none is kept.
+      attempts.clear();
       const attempt: Attempt = {
         id: randomBytes(ATTEMPT_ID_BYTES).toString("base64url"),
         method,
@@ -72,6 +84,7 @@ export const makeAttemptMap = (
         expiresAt: now() + ttlMs,
         status: "pending",
         begun: false,
+        state: undefined,
         timer: undefined,
       };
       attempt.timer = setTimeout(() => settle(attempt, "dead", "expired"), ttlMs);
@@ -94,6 +107,16 @@ export const makeAttemptMap = (
     live: (id) => {
       const attempt = attempts.get(id);
       return usable(attempt) && attempt.begun ? attempt : undefined;
+    },
+    liveFor: (id, state) => {
+      if (id === undefined || state === undefined) return undefined;
+      const attempt = attempts.get(id);
+      if (!usable(attempt) || !attempt.begun || attempt.state === undefined) return undefined;
+      return attempt.state === state ? attempt : undefined;
+    },
+    setState: (id, state) => {
+      const attempt = attempts.get(id);
+      if (attempt !== undefined) attempt.state = state;
     },
     peek: (id) => attempts.get(id),
     bind: (id) => {

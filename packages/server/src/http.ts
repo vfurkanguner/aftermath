@@ -197,21 +197,45 @@ const tokenGuard = (token: string) =>
 /** The IPv6 loopback the sign-in mirror listens on. */
 const IPV6_LOOPBACK = "::1";
 
+const HTTP_NOT_FOUND = 404;
+/** `::1` exists but another process holds the port there. */
+const ADDRESS_IN_USE = "EADDRINUSE";
+
+interface Ipv6Mirror {
+  readonly server: Server | undefined;
+  /** Another process holds `::1:<port>`: a browser trying `::1` first would hand it the sign-in callback. */
+  readonly taken: boolean;
+}
+
 /**
- * A listener on `::1:<port>` whose requests and upgrades the primary (`127.0.0.1`) server handles;
- * undefined when `::1` cannot be bound (no IPv6, or the port taken there): `localhost` then still
- * reaches `127.0.0.1`.
+ * A listener on `::1:<port>` for the sign-in routes only (`isAuthPath`): their requests go to the
+ * primary (`127.0.0.1`) server; every other path answers 404 and every upgrade is dropped, so the
+ * app's own listener is unchanged. No IPv6 (`EADDRNOTAVAIL` and the like): no mirror, `localhost`
+ * reaches `127.0.0.1`. The port held there by another process (`EADDRINUSE`): `taken`, logged, and
+ * sign-in refuses to start (`AuthUnavailable{localhost-taken}`) rather than hand it the callback.
  */
-const mirrorOnIpv6Loopback = (primary: Server, port: number): Promise<Server | undefined> =>
+const mirrorOnIpv6Loopback = (primary: Server, port: number): Promise<Ipv6Mirror> =>
   new Promise((resolve) => {
     const mirror = createServer();
-    mirror.on("request", (req, res) => primary.emit("request", req, res));
-    mirror.on("upgrade", (req, socket, head) => primary.emit("upgrade", req, socket, head));
-    mirror.once("error", (error: NodeJS.ErrnoException) => {
-      console.error(`[server] ::1 listener unavailable (${error.code ?? "error"}); localhost uses 127.0.0.1`);
-      resolve(undefined);
+    mirror.on("request", (req, res) => {
+      if (isAuthPath(rawPathname(req.url ?? ""))) {
+        primary.emit("request", req, res);
+        return;
+      }
+      res.writeHead(HTTP_NOT_FOUND);
+      res.end();
     });
-    mirror.listen(port, IPV6_LOOPBACK, () => resolve(mirror));
+    mirror.on("upgrade", (_req, socket) => socket.destroy());
+    mirror.once("error", (error: NodeJS.ErrnoException) => {
+      const taken = error.code === ADDRESS_IN_USE;
+      console.error(
+        taken
+          ? "[server] another process holds this port on ::1 (localhost): sign-in is refused until Aftermath restarts on a free port"
+          : `[server] ::1 listener unavailable (${error.code ?? "error"}); localhost uses 127.0.0.1`,
+      );
+      resolve({ server: undefined, taken });
+    });
+    mirror.listen(port, IPV6_LOOPBACK, () => resolve({ server: mirror, taken: false }));
   });
 
 export const startServer = (
@@ -499,16 +523,19 @@ export const startServer = (
     const port = server.address.port;
     // Sign-in runs on `http://localhost:<port>`: a browser may try `::1` before `127.0.0.1`, so
     // the same port on `::1` hands its requests to the same server.
+    let localhostTaken = false;
     if (nodeServer !== null) {
       const mirror = yield* Effect.promise(() => mirrorOnIpv6Loopback(nodeServer as Server, port));
-      if (mirror !== undefined) {
+      localhostTaken = mirror.taken;
+      const listening = mirror.server;
+      if (listening !== undefined) {
         yield* Scope.addFinalizer(scope, Effect.sync(() => {
-          mirror.closeAllConnections();
-          mirror.close();
+          listening.closeAllConnections();
+          listening.close();
         }));
       }
     }
-    Context.get(auth, AuthService).setPort(port);
+    Context.get(auth, AuthService).setPort(port, localhostTaken);
     return { port, close };
   }).pipe(
     Effect.mapError((cause) =>

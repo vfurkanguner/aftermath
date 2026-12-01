@@ -21,6 +21,7 @@ const COPY_PENDING = "Signing in in your browser…";
 const COPY_DIDNT_FINISH = "Sign-in didn't finish";
 const COPY_REFUSED = "Only this Mac's owner can sign in here";
 const COPY_START_FAILED = "Could not start sign-in. Try again.";
+const COPY_LOCALHOST_TAKEN = "Another app is using Aftermath's sign-in address. Quit Aftermath and open it again.";
 const ACCOUNT_LABEL = "Account";
 const SIGNED_OUT: AuthState = { signedIn: false, name: null, email: null, method: null };
 
@@ -51,21 +52,22 @@ function useSignIn(): { state: AuthState; attempt: AuthAttemptState["status"] } 
 function AccountRows({ googleReady }: { readonly googleReady: boolean }) {
   const shell = window.aftermathShell;
   const { state, attempt } = useSignIn();
-  const [startFailed, setStartFailed] = useState(false);
+  const [startFailed, setStartFailed] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const signIn = () => {
     setBusy(true);
-    setStartFailed(false);
+    setStartFailed(null);
     void call((c) => c.AuthStart({ method: "google" }))
       .then(async (r) => {
         if (!r.ok || shell?.openAuthUrl === undefined) {
-          setStartFailed(true);
+          const taken = !r.ok && (r.error as { reason?: unknown }).reason === "localhost-taken";
+          setStartFailed(taken ? COPY_LOCALHOST_TAKEN : COPY_START_FAILED);
           return;
         }
         const opened = await shell.openAuthUrl(r.value.url).catch(() => false);
         if (!opened) {
-          setStartFailed(true);
+          setStartFailed(COPY_START_FAILED);
           void call((c) => c.AuthCancel({}));
         }
       })
@@ -93,8 +95,10 @@ function AccountRows({ googleReady }: { readonly googleReady: boolean }) {
           <span data-testid="sign-in-failed" className="mr-auto text-xs text-danger">
             {failedCopy}
           </span>
-        ) : startFailed ? (
-          <span className="mr-auto text-xs text-danger">{COPY_START_FAILED}</span>
+        ) : startFailed !== null ? (
+          <span data-testid="sign-in-start-failed" className="mr-auto text-xs text-danger">
+            {startFailed}
+          </span>
         ) : null}
         {pending ? (
           <ActionButton testId="sign-in-cancel" onClick={cancel}>

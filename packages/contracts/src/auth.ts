@@ -66,8 +66,11 @@ export const SignInOptions = Schema.Struct({
 });
 export type SignInOptions = typeof SignInOptions.Type;
 
-/** Why an attempt cannot start: no Google client saved, or a method this build does not offer yet. */
-export const AUTH_UNAVAILABLE_REASONS = ["google-not-set-up", "method-unavailable"] as const;
+/**
+ * Why an attempt cannot start: no Google client saved, a method this build does not offer yet, or
+ * another process holds `localhost` on the server's port (`::1`), where the browser could send it.
+ */
+export const AUTH_UNAVAILABLE_REASONS = ["google-not-set-up", "method-unavailable", "localhost-taken"] as const;
 export class AuthUnavailable extends Schema.TaggedError<AuthUnavailable>()("AuthUnavailable", {
   reason: Schema.Literals(AUTH_UNAVAILABLE_REASONS),
 }) {}
