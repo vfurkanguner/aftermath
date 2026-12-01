@@ -32,6 +32,16 @@ export const FAKE_CLIENT = {
   clientSecret: "GOCSPX-e2e-fake-issuer-client-secret-0000",
 } as const;
 
+/**
+ * A second, unrelated client at the same issuer (remote-access Task 5, review I1): Google's `sub` is
+ * the same for every client, so a token this client gets for the owner carries the owner's `sub`
+ * with another `aud`. A host must never class it as its owner.
+ */
+export const FAKE_CLIENT_2 = {
+  clientId: "e2e-fake-google-client-2.apps.googleusercontent.com",
+  clientSecret: "GOCSPX-e2e-fake-issuer-client-secret-0002",
+} as const;
+
 const REDIRECT_URI = "http://localhost/api/auth/oauth2/callback/google";
 const DISCOVERY_PATH = "/.well-known/openid-configuration";
 const INTERACTION_PREFIX = "/interaction/";
@@ -76,6 +86,15 @@ export async function startFakeIssuer(): Promise<FakeIssuer> {
       {
         client_id: FAKE_CLIENT.clientId,
         client_secret: FAKE_CLIENT.clientSecret,
+        application_type: "native",
+        redirect_uris: [REDIRECT_URI],
+        grant_types: ["authorization_code"],
+        response_types: ["code"],
+        token_endpoint_auth_method: "client_secret_post",
+      },
+      {
+        client_id: FAKE_CLIENT_2.clientId,
+        client_secret: FAKE_CLIENT_2.clientSecret,
         application_type: "native",
         redirect_uris: [REDIRECT_URI],
         grant_types: ["authorization_code"],

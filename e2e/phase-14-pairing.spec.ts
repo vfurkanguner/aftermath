@@ -23,7 +23,9 @@
 // Each instance runs on its own scratch HOME, data dir and Keychain stand-in, window hidden, signed
 // in through the fake issuer and a headless capture browser; hosts bind loopback and advertise a
 // per-test `_aftermath-e2e-<id>._tcp` type.
-import { createDecipheriv, createPrivateKey, randomBytes, type KeyObject } from "node:crypto";
+import { createDecipheriv, createPrivateKey, generateKeyPairSync, randomBytes, type KeyObject } from "node:crypto";
+import type { AddressInfo } from "node:net";
+import WebSocket, { WebSocketServer } from "ws";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
@@ -31,7 +33,7 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
 import { streamValues } from "./helpers/board";
 import { macNames, stopAll as stopDnsSd } from "./helpers/dns-sd";
-import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
+import { FAKE_ACCOUNTS, FAKE_CLIENT, FAKE_CLIENT_2, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { rawRpc } from "./helpers/observe";
 import {
   DATA_KEY_FILE,
@@ -77,11 +79,13 @@ const PAGE_SIGNED_IN = "You're signed in to Aftermath";
 /** Plan-chosen: the ceremony page after the pairing's Google round. */
 const PAGE_PAIR_VERIFIED = "Google confirmed your account";
 const AUTH_URLS_GLOBAL = "__aftermathAuthUrls";
+const COPY_DEVICE_CONNECTING = "A device is trying to pair…";
+const COPY_PERSON_NOT_VERIFIED = "Another person · not verified";
 
 test.describe.configure({ mode: "serial" });
 test.skip(target() === "packaged", "the packaged app ignores test switches: it would bind 0.0.0.0 and advertise the real service type");
 
-type Pairing = { closesAt: number; pending: unknown } | null;
+type Pairing = { closesAt: number; connecting: boolean; pending: unknown } | null;
 type RemoteHost = { on: boolean; hostId: string | null; hostPub: string | null; port: number | null; hostName: string; pairing: Pairing };
 type Discovered = { hostId: string; name: string; addresses: string[]; port: number; paired: boolean };
 
@@ -157,12 +161,12 @@ const launch = async (name: InstanceName, type: string, extra: Record<string, st
 const capturedUrls = (inst: Instance): Promise<string[]> =>
   inst.app.evaluate((_electron, key) => [...(((globalThis as Record<string, unknown>)[key] as string[] | undefined) ?? [])], AUTH_URLS_GLOBAL);
 
-/** Settings → Sign-in, the fake client saved, then a full Google sign-in as the owner. */
-const signInOwner = async (inst: Instance): Promise<void> => {
+/** Settings → Sign-in, a fake client saved (the first by default), then a full Google sign-in as the owner. */
+const signInOwner = async (inst: Instance, client: { clientId: string; clientSecret: string } = FAKE_CLIENT): Promise<void> => {
   const panel = await openSettings(inst.page);
   const section = panel.getByTestId("settings-sign-in");
-  await section.getByTestId("google-client-id").fill(FAKE_CLIENT.clientId);
-  await section.getByTestId("google-client-secret").fill(FAKE_CLIENT.clientSecret);
+  await section.getByTestId("google-client-id").fill(client.clientId);
+  await section.getByTestId("google-client-secret").fill(client.clientSecret);
   await section.getByTestId("google-client-save").click();
   await expect(section.getByTestId("sign-in-google")).toHaveText(COPY_SIGN_IN_GOOGLE, { timeout: UI_MS });
   const before = (await capturedUrls(inst)).length;
@@ -234,6 +238,7 @@ const pairOwnerMac = async (
   b: Instance,
   host: RemoteHost & { hostId: string; port: number },
   pick: "discovered" | "address",
+  opts: { expectRevoked?: boolean } = {},
 ): Promise<{ codeA: string; codeB: string; who: string; account: string; device: string; projects: number; windowAfter: Pairing }> => {
   await openWindow(a);
   await screenshot(a.page, t, "a-window-open");
@@ -280,6 +285,7 @@ const pairOwnerMac = async (
   expect(device).toBe(macNames().computerName);
   expect(projects).toBe(0);
   await expect(prompt.getByTestId("pairing-prompt-projects")).toHaveCount(0);
+  await expect(prompt.getByTestId("pairing-prompt-revoked")).toHaveCount(opts.expectRevoked === true ? 1 : 0);
   await screenshot(a.page, t, "a-prompt");
 
   await prompt.getByTestId("pairing-prompt-approve").click();
@@ -517,7 +523,17 @@ test("pairing-window-expires", async () => {
   const { closesAt, openedAt } = await openWindow(a);
   const during = await lanUpgrade(host.port, PAIR_PATH);
   expect(during.status).toBe(HTTP_SWITCHING);
+  // A peer that holds the slot without a code shows as "A device is trying to pair…" (review M3).
+  const holder = new WebSocket(`ws://127.0.0.1:${host.port}${PAIR_PATH}`);
+  await new Promise<void>((resolve, reject) => {
+    holder.once("open", () => resolve());
+    holder.once("error", reject);
+  });
+  const section0 = await remoteSection(a.page);
+  await expect(section0.getByTestId("remote-pairing-connecting")).toHaveText(COPY_DEVICE_CONNECTING, { timeout: UI_MS });
+  const held = await remoteHost(a.page, (h) => h.pairing?.connecting === true);
   await screenshot(a.page, t, "open");
+  holder.close();
   const closed = await remoteHost(a.page, (h) => h.pairing === null, SHORT_WINDOW_MS + WINDOW_CLOSE_SLACK_MS + UI_MS);
   const closedAfterMs = Date.now() - openedAt;
   const section = await remoteSection(a.page);
@@ -532,9 +548,160 @@ test("pairing-window-expires", async () => {
     closedAfterMs,
     statuses: { before: before.status, during: during.status, after: after.status, afterGet: afterGet.status },
     pairingAfter: closed.pairing,
+    connectingWhileHeld: held.pairing?.connecting ?? null,
   });
   expect(closesAt - openedAt).toBeLessThanOrEqual(SHORT_WINDOW_MS + WINDOW_CLOSE_SLACK_MS);
   expect(closedAfterMs).toBeLessThanOrEqual(SHORT_WINDOW_MS + WINDOW_CLOSE_SLACK_MS + UI_MS);
   expectBare401("after the window", after);
   expectBare401("GET after the window", afterGet);
+});
+
+test("pairing-other-client-not-owner", async () => {
+  // Review I1: Google's `sub` is the same for every OAuth client. B signs in as the owner through a
+  // second client at the same issuer, so its fresh, nonce-bound token carries the owner's `sub` with
+  // another `aud`. A (its own client: the first) must say "not verified" and never class it owner.
+  const t = "pairing-other-client-not-owner";
+  await startAuth();
+  const a = await launch("A", testType());
+  const b = await launch("B", testType());
+  await signInOwner(a);
+  await signInOwner(b, FAKE_CLIENT_2);
+  const host = await turnOn(a);
+  await openWindow(a);
+  const dialog = await connectDialog(b);
+  const urlsBefore = (await capturedUrls(b)).length;
+  await dialog.getByTestId("connect-address").fill(`127.0.0.1:${host.port}`);
+  await dialog.getByTestId("connect-address-go").click();
+  await expect.poll(() => capturedUrls(b).then((u) => u.length), { timeout: UI_MS }).toBeGreaterThan(urlsBefore);
+  issuer!.setNextLogin("owner");
+  const round = await browser!.follow((await capturedUrls(b)).at(-1)!);
+  await expect(round.getByTestId("auth-result")).toHaveText(PAGE_PAIR_VERIFIED, { timeout: UI_MS });
+  await round.close();
+  const screen = b.page.getByTestId("pairing-screen");
+  await expect(screen).toHaveAttribute("data-phase", "code", { timeout: UI_MS });
+  // The token B sent really carried the owner's `sub` and B's own (second) client as `aud`.
+  const token = issuer!.lastIdTokens().at(-1)!;
+  const claims = JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString("utf8")) as { sub: string; aud: string | string[] };
+  expect(claims.sub).toBe(FAKE_ACCOUNTS.owner.sub);
+  expect(claims.aud).toBe(FAKE_CLIENT_2.clientId);
+  const prompt = a.page.getByTestId("pairing-prompt");
+  await expect(prompt).toBeVisible({ timeout: UI_MS });
+  await expect(prompt.getByTestId("pairing-prompt-who")).toHaveText(COPY_PERSON_NOT_VERIFIED);
+  await expect(prompt.getByTestId("pairing-prompt-projects")).toBeVisible();
+  const pending = (await remoteHost(a.page, (h) => (h.pairing?.pending ?? null) !== null)).pairing!.pending as { kind: string; verification: string };
+  await screenshot(a.page, t, "a-prompt-not-verified");
+  await prompt.getByTestId("pairing-prompt-deny").click();
+  await expect(screen).toHaveAttribute("data-phase", "refused", { timeout: UI_MS });
+  await expect(b.page.getByTestId("pairing-result")).toHaveAttribute("data-reason", "denied");
+  await screenshot(b.page, t, "b-denied");
+  const accounts = query(join(a.dataDir, DB_FILE), `SELECT kind FROM remote_accounts`);
+  const hosts = query(join(b.dataDir, DB_FILE), `SELECT host_id FROM paired_hosts`);
+  evidence(t, { tokenClaims: { sub: "<owner sub>", aud: claims.aud }, pending, accountsOnA: accounts, pairedHostsOnB: hosts.length });
+  expect(pending).toMatchObject({ kind: "person", verification: "none" });
+  expect(accounts).toEqual([]);
+  expect(hosts).toEqual([]);
+});
+
+test("pairing-revoked-owner-stays-dead", async () => {
+  // Review I2: an approval never clears `revoked_at`. Revoking the owner account (stamping only the
+  // account, as Task 10 might) kills its devices; pairing the owner again makes a new account, and
+  // the old devices stay dead.
+  const t = "pairing-revoked-owner-stays-dead";
+  await startAuth();
+  const a = await launch("A", testType());
+  const b = await launch("B", testType());
+  await signInOwner(a);
+  await signInOwner(b);
+  const host = await turnOn(a);
+  await pairOwnerMac(t, a, b, host, "address");
+  await b.page.getByTestId("connect-close").click();
+  const oldDevice = deviceKeyOf(b, host.hostId);
+  const probe = (device: { deviceId: string; deviceKey: KeyObject }) =>
+    lanRequest(host.port, SIGNED_PROBE_PATH, { headers: signedHeaders({ ...device, hostId: host.hostId, method: "GET", path: SIGNED_PROBE_PATH }) }).then((r) => r.status);
+  const oldBefore = await probe(oldDevice);
+  const db = new DatabaseSync(join(a.dataDir, DB_FILE));
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    db.prepare(`UPDATE remote_accounts SET revoked_at = ? WHERE kind = 'owner'`).run(new Date().toISOString());
+  } finally {
+    db.close();
+  }
+  const oldRevoked = await probe(oldDevice);
+  await pairOwnerMac(`${t}-again`, a, b, host, "address", { expectRevoked: true });
+  const newDevice = deviceKeyOf(b, host.hostId);
+  const newAfter = await probe(newDevice);
+  const oldAfter = await probe(oldDevice);
+  const accounts = query(
+    join(a.dataDir, DB_FILE),
+    `SELECT id, kind, google_sub AS googleSub, revoked_at IS NOT NULL AS revoked FROM remote_accounts ORDER BY created_at, rowid`,
+  );
+  const devices = query(join(a.dataDir, DB_FILE), `SELECT id, account_id AS accountId, revoked_at IS NOT NULL AS revoked FROM paired_devices ORDER BY paired_at, rowid`);
+  evidence(t, {
+    statuses: { oldBefore, oldAfterRevoke: oldRevoked, newAfterRepair: newAfter, oldAfterRepair: oldAfter },
+    accounts: accounts.map((r) => ({ ...r, googleSub: r.googleSub === null ? null : "<owner sub>" })),
+    devices,
+  });
+  expect(oldBefore).toBe(HTTP_NOT_FOUND);
+  expect(oldRevoked).toBe(HTTP_UNAUTHORIZED);
+  expect(newAfter).toBe(HTTP_NOT_FOUND);
+  expect(oldAfter).toBe(HTTP_UNAUTHORIZED);
+  expect(newDevice.deviceId).not.toBe(oldDevice.deviceId);
+  expect(accounts).toHaveLength(2);
+  expect(accounts[0]).toMatchObject({ kind: "owner", googleSub: null, revoked: 1 });
+  expect(accounts[1]).toMatchObject({ kind: "owner", googleSub: FAKE_ACCOUNTS.owner.sub, revoked: 0 });
+  expect(devices.map((d) => d.accountId)).toEqual([accounts[0]!.id, accounts[1]!.id]);
+});
+
+test("pairing-identity-changed-refused", async () => {
+  // Review I3: a rogue host on the LAN answers with A's host id and its own key, and "pairs" at once.
+  // B already pinned A: it must refuse before sending anything more, and keep A's pin.
+  const t = "pairing-identity-changed-refused";
+  await startAuth();
+  const a = await launch("A", testType());
+  const b = await launch("B", testType());
+  await signInOwner(a);
+  await signInOwner(b);
+  const host = await turnOn(a);
+  await pairOwnerMac(t, a, b, host, "address");
+  await b.page.getByTestId("connect-close").click();
+  const pinSql = `SELECT host_id AS hostId, host_pub AS hostPub, device_id AS deviceId, device_key_sealed AS sealed FROM paired_hosts`;
+  const pinBefore = query(join(b.dataDir, DB_FILE), pinSql);
+
+  const rogueKey = (generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }) as { x: string }).x;
+  const seen: string[] = [];
+  const rogue = new WebSocketServer({ host: "127.0.0.1", port: 0, path: PAIR_PATH });
+  await new Promise<void>((resolve) => rogue.once("listening", () => resolve()));
+  rogue.on("connection", (ws) => {
+    ws.on("message", (data) => {
+      const m = JSON.parse(data.toString()) as Record<string, unknown>;
+      seen.push(Object.keys(m).sort().join(","));
+      if (m.v !== undefined) {
+        ws.send(JSON.stringify({ hostId: host.hostId, hostPub: rogueKey, hostNonce: randomBytes(32).toString("base64url"), hostName: host.hostName }));
+      } else {
+        ws.send(JSON.stringify({ paired: true, deviceId: "rogue-device-0001", pairedAs: "owner" }));
+      }
+    });
+  });
+  try {
+    const roguePort = (rogue.address() as AddressInfo).port;
+    const dialog = await connectDialog(b);
+    const urlsBefore = (await capturedUrls(b)).length;
+    await dialog.getByTestId("connect-address").fill(`127.0.0.1:${roguePort}`);
+    await dialog.getByTestId("connect-address-go").click();
+    const screen = b.page.getByTestId("pairing-screen");
+    await expect(screen).toHaveAttribute("data-phase", "refused", { timeout: UI_MS });
+    const result = b.page.getByTestId("pairing-result");
+    await expect(result).toHaveAttribute("data-reason", "identity-changed");
+    await expect(result).toHaveText(`${host.hostName}'s identity changed — forget it, then pair again`);
+    await screenshot(b.page, t, "b-refused");
+    const pinAfter = query(join(b.dataDir, DB_FILE), pinSql);
+    const browserRounds = (await capturedUrls(b)).length - urlsBefore;
+    evidence(t, { rogueSaw: seen, browserRoundsStarted: browserRounds, pinUnchanged: JSON.stringify(pinAfter) === JSON.stringify(pinBefore), pins: pinAfter.length });
+    expect(seen).toEqual(["account,appVersion,commit,deviceName,devicePub,v"]);
+    expect(browserRounds).toBe(0);
+    expect(pinAfter).toEqual(pinBefore);
+    expect(pinAfter).toHaveLength(1);
+  } finally {
+    await new Promise<void>((resolve) => rogue.close(() => resolve()));
+  }
 });
