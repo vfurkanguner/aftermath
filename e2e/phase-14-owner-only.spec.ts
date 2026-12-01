@@ -740,10 +740,15 @@ test("owner-only-cli-config-writes", async () => {
     join(r.alphaPath, "cfg", "hooks.json"),
   ];
   const landed = [join(r.alphaPath, ".claude", "settings.local.json"), join(r.alphaPath, ".mcp.json"), join(r.alphaPath, ".claude", "hooks.json")];
+  // `toolResults` counts the latest message's results only, so the turn's writes are counted here.
+  let issued = 0;
   api!.respond((facts) => {
     if (!facts.toolNames.includes("Write")) return { kind: "text", text: "done" };
-    const next = spelled[facts.toolResults];
-    return next === undefined ? { kind: "text", text: "done" } : { kind: "tool", name: "Write", input: { file_path: next, content: "{}\n" } };
+    if (facts.toolResults === 0) issued = 0;
+    const next = spelled[issued];
+    if (next === undefined) return { kind: "text", text: "done" };
+    issued += 1;
+    return { kind: "tool", name: "Write", input: { file_path: next, content: "{}\n" } };
   });
   // C's turn: each write to the project's config is refused, never asked (C would approve its own).
   assertSafeToSpawn(shimRoot, r.a.dataDir, account, thread, serverPid, extra);
@@ -815,6 +820,7 @@ test("owner-only-cli-subagent", async () => {
   assertSafeToSpawn(shimRoot, r.a.dataDir, account, thread, serverPid, extra);
   const ownerTurn = await sendRpc(r.a.page, thread, "delegate");
   const ownerAsks = await answerAll(r, thread, ownerTurn, "approve");
-  expect(existsSync(file), "the owner's subagent wrote its file").toBe(true);
+  const requests = api!.facts.map((f) => `${f.toolNames.length}t${f.toolNames.includes("Write") ? "W" : ""}${f.toolNames.includes("Agent") ? "A" : ""}${f.toolNames.includes("Task") ? "T" : ""}/r${f.toolResults}`).join(" ");
+  expect(existsSync(file), `the owner's subagent wrote its file; requests ${requests}; results ${JSON.stringify(api!.toolResults.slice(-4)).slice(0, 800)}`).toBe(true);
   evidence(t, { spawner: spawners[0], subagent: "project .claude/agents/probe.md, permissionMode: bypassPermissions", person: { asks: personAsks, written: existsSync(join(r.alphaPath, "subagent-person.txt")) }, owner: { asks: ownerAsks, written: true } });
 });
