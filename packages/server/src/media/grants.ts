@@ -20,7 +20,9 @@ import { MAX_GRANTS, PARTIAL_DIR } from "../config.js";
 import * as Attachments from "../db/attachments.js";
 import * as CardRuns from "../db/card-runs.js";
 import * as Threads from "../db/threads.js";
+import { attachmentOwner, projectOfCard } from "../db/remote-grants.js";
 import { isInsideDir, isInsideExcluded, physicalPath } from "../fs/physical-path.js";
+import { type CapProject, capOfApp, capOfProject } from "../remote/cap-access.js";
 import { excludedFor, workdirFor } from "../workdir.js";
 import { AttachmentStore } from "./attachment-store.js";
 import { SNIFF_BYTES, sniffHead } from "./sniff.js";
@@ -53,6 +55,12 @@ export interface GrantEntry {
   readonly mime: MediaMime;
   readonly kind: MediaKind;
   readonly confinement: Confinement;
+  /**
+   * Remote access, Task 12: the project the file was granted in (a thread's, a card's), or `app` for
+   * an upload no chat or card holds yet (only its uploader may use it); `/files` checks it against
+   * the caller's grants on every request.
+   */
+  readonly project: CapProject;
 }
 
 type Proof = "ok" | "outside-roots" | "not-found";
@@ -271,6 +279,7 @@ export const mediaGrantsLayer = (opts: { readonly testReportsDir?: string } = {}
     const judge = (
       candidate: string,
       roots: ReadonlyArray<string>,
+      project: CapProject,
       owner?: PathOwner,
       threadExcluded: ReadonlyArray<string> = [],
     ) =>
@@ -312,6 +321,7 @@ export const mediaGrantsLayer = (opts: { readonly testReportsDir?: string } = {}
           mime,
           kind,
           confinement,
+          project,
         });
         const grant: MediaGrant = {
           url: `${FILES_PATH}?${FILE_CAP_PARAM}=${cap}`,
@@ -337,7 +347,16 @@ export const mediaGrantsLayer = (opts: { readonly testReportsDir?: string } = {}
           if (Option.isNone(row)) {
             return yield* Effect.fail(new NotFound({ what: "attachment", id: source.attachmentId }));
           }
-          return yield* judge(join(store.dir, row.value.fileName), [store.dir]);
+          // Sent in a chat or added to a card: that project's; still pending: its uploader's only.
+          const owner = yield* attachmentOwner(source.attachmentId).pipe(withDb);
+          const ownerProject =
+            owner?.threadId !== null && owner?.threadId !== undefined
+              ? Option.getOrUndefined(Option.map(yield* Threads.get(owner.threadId).pipe(withDb), (t) => t.projectId))
+              : owner?.cardId !== null && owner?.cardId !== undefined
+                ? yield* projectOfCard(owner.cardId).pipe(withDb)
+                : undefined;
+          const project = ownerProject !== undefined ? capOfProject(ownerProject) : capOfApp(owner?.accountId ?? null);
+          return yield* judge(join(store.dir, row.value.fileName), [store.dir], project);
         }
         if (source.kind === "test-screenshot") {
           // Only a screenshot the card's newest kept report lists, and only from the kept copies.
@@ -345,7 +364,8 @@ export const mediaGrantsLayer = (opts: { readonly testReportsDir?: string } = {}
           const listed = Option.isSome(report) && report.value.failures.some((f) => f.screenshot === source.path);
           const root = opts.testReportsDir === undefined ? null : realRoot(opts.testReportsDir);
           if (!listed || root === null) return yield* unavailable("outside-roots");
-          return yield* judge(source.path, [root]);
+          const cardProject = yield* projectOfCard(source.cardId).pipe(withDb);
+          return yield* judge(source.path, [root], cardProject === undefined ? null : capOfProject(cardProject));
         }
         const thread = yield* Threads.get(source.threadId).pipe(withDb);
         if (Option.isNone(thread)) {
@@ -363,6 +383,7 @@ export const mediaGrantsLayer = (opts: { readonly testReportsDir?: string } = {}
         return yield* judge(
           candidate,
           roots,
+          capOfProject(thread.value.projectId),
           { threadId: source.threadId, projectRoot },
           threadExcluded,
         );

@@ -4,6 +4,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { AftermathRpcs, DEVICE_PATH, FILES_PATH, RPC_PATH, TEST_REPORT_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
 import { BONJOUR_SERVICE_TYPE, GOOGLE_DISCOVERY_URL, LAN_BIND_HOST } from "@aftermath/contracts";
+import { REMOTE_TEST_REPORT_COPY_DIR } from "@aftermath/contracts";
+import { capAccessLayer } from "./remote/cap-access.js";
 import { NodeHttpServer } from "@effect/platform-node";
 import { Context, Duration, Effect, Exit, Layer, Option, Scope, Stream } from "effect";
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -399,7 +401,7 @@ export const startServer = (
       agentToolsLayer.pipe(
         Layer.provideMerge(boardServiceLayer({ removeTimeoutMs: opts.removeTimeoutMs, removeHoldMs: opts.removeHoldMs })),
         Layer.provideMerge(kanbanEngineLayer({ suiteTimeoutMs: opts.testSuiteTimeoutMs, dataDir: opts.dataDir })),
-        Layer.provideMerge(testReportCapsLayer(join(opts.dataDir, TEST_REPORTS_DIR))),
+        Layer.provideMerge(testReportCapsLayer(join(opts.dataDir, TEST_REPORTS_DIR), join(opts.dataDir, REMOTE_TEST_REPORT_COPY_DIR))),
         Layer.provide(Layer.succeedContext(terminals)),
         Layer.provide(Layer.succeedContext(engine)),
         Layer.provide(Layer.succeedContext(db)),
@@ -491,6 +493,11 @@ export const startServer = (
       Effect.onError(() => close),
     );
     const accessParts = accessLayers(access, { checkDelayMs: opts.testAccessCheckDelayMs });
+    // Task 12: the capability routes and the device panel ask the caller's grants here.
+    const capAccess = yield* Layer.buildWithScope(
+      capAccessLayer.pipe(Layer.provide(Layer.succeedContext(access)), Layer.provide(Layer.succeedContext(db))),
+      scope,
+    ).pipe(Effect.onError(() => close));
     const rpcProtocol = yield* RpcServer.makeProtocolWithHttpEffectWebsocket.pipe(Effect.provide(RpcSerialization.layerJson));
 
     // Remote access (host side): off by default; on needs the owner signed in, and a sign-out ends it.
@@ -505,9 +512,9 @@ export const startServer = (
         rpc: rpcProtocol.httpEffect,
         // The capability routes on the LAN, for signed devices (Task 7).
         capRoutes: Layer.mergeAll(
-          filesRoute.pipe(Layer.provide(Layer.succeedContext(media))),
-          testReportRoute.pipe(Layer.provide(Layer.succeedContext(kanban))),
-          deviceStreamRoute.pipe(Layer.provide(Layer.succeedContext(devices))),
+          filesRoute.pipe(Layer.provide(Layer.succeedContext(media)), Layer.provide(Layer.succeedContext(capAccess))),
+          testReportRoute.pipe(Layer.provide(Layer.succeedContext(kanban)), Layer.provide(Layer.succeedContext(capAccess))),
+          deviceStreamRoute.pipe(Layer.provide(Layer.succeedContext(devices)), Layer.provide(Layer.succeedContext(capAccess))),
         ),
         testDnsSd: opts.testDnsSd,
         testVerifyDelayMs: opts.testRemoteVerifyDelayMs,
@@ -564,7 +571,7 @@ export const startServer = (
       boardHandlersLayer.pipe(Layer.provide(Layer.succeedContext(kanban))),
       searchHandlersLayer.pipe(Layer.provide(Layer.succeedContext(search))),
       bookmarksHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
-      deviceHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices))),
+      deviceHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices)), Layer.provide(Layer.succeedContext(capAccess)), Layer.provide(Layer.succeedContext(db))),
       simulatorHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices))),
       authHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth))),
       remoteHandlersLayer.pipe(
@@ -603,6 +610,7 @@ export const startServer = (
       Layer.provide(withAccessFilters(AftermathRpcs, handlers, access).pipe(Layer.provide(Layer.succeedContext(db)))),
       Layer.provide(
         accessParts.guard.pipe(
+          Layer.provide(Layer.succeedContext(devices)),
           Layer.provide(Layer.succeedContext(terminals)),
           Layer.provide(Layer.succeedContext(media)),
           Layer.provide(Layer.succeedContext(db)),
@@ -611,16 +619,21 @@ export const startServer = (
       Layer.provide(Layer.succeed(RpcServer.Protocol, rpcProtocol.protocol)),
     );
     const rpcRoute = HttpRouter.use((router) => router.add("GET", RPC_PATH, rpcProtocol.httpEffect));
-    const files = filesRoute.pipe(Layer.provide(Layer.succeedContext(media)));
-    const reports = testReportRoute.pipe(Layer.provide(Layer.succeedContext(kanban)));
-    const deviceStream = deviceStreamRoute.pipe(Layer.provide(Layer.succeedContext(devices)));
+    const files = filesRoute.pipe(Layer.provide(Layer.succeedContext(media)), Layer.provide(Layer.succeedContext(capAccess)));
+    const reports = testReportRoute.pipe(Layer.provide(Layer.succeedContext(kanban)), Layer.provide(Layer.succeedContext(capAccess)));
+    const deviceStream = deviceStreamRoute.pipe(Layer.provide(Layer.succeedContext(devices)), Layer.provide(Layer.succeedContext(capAccess)));
     const signIn = authRoute.pipe(Layer.provide(Layer.succeedContext(auth)));
     // A host's window holds a token scoped to that host (fix round 1, I4); its own RPCs are a small server of their own.
     const windowTokens = makeWindowTokens();
     const windowProtocol = yield* RpcServer.makeProtocolWithHttpEffectWebsocket.pipe(Effect.provide(RpcSerialization.layerJson));
     const windowRpc = RpcServer.layer(RemoteWindowRpcs).pipe(
       Layer.provide(
-        remoteWindowHandlersLayer.pipe(Layer.provide(Layer.succeedContext(links)), Layer.provide(Layer.succeedContext(pairingClient)), Layer.provide(Layer.succeedContext(db))),
+        remoteWindowHandlersLayer.pipe(
+          Layer.provide(Layer.succeedContext(links)),
+          Layer.provide(Layer.succeedContext(pairingClient)),
+          Layer.provide(Layer.succeedContext(kanban)),
+          Layer.provide(Layer.succeedContext(db)),
+        ),
       ),
       Layer.provide(Layer.succeed(RpcServer.Protocol, windowProtocol.protocol)),
     );

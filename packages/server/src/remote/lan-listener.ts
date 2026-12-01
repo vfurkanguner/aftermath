@@ -11,13 +11,10 @@ import {
   LAN_REQUEST_TIMEOUT_MS,
   LAN_SOCKETS_PER_DEVICE,
   LAN_UNAUTH_IN_FLIGHT_MAX,
-  DEVICE_PATH,
-  FILES_PATH,
   HEADER_REFUSAL,
   PAIR_PATH,
   REFUSAL_UNPAIRED,
   RPC_PATH,
-  TEST_REPORT_PATH,
   REMOTE_CLOSE,
   UNPAIR_PATH,
 } from "@aftermath/contracts";
@@ -56,9 +53,6 @@ export class CurrentRemoteCaller extends Context.Service<CurrentRemoteCaller, Re
 
 const HTTP_OK = 200;
 const HTTP_UNAUTHORIZED = 401;
-const HTTP_NOT_FOUND = 404;
-/** The capability routes: until Task 12 checks each request against the caller's grants, only the owner's devices are served. */
-const CAP_PATHS = new Set<string>([FILES_PATH, DEVICE_PATH, TEST_REPORT_PATH]);
 /** How often Node checks the header and request timeouts (its default, 30 s, is far too coarse). */
 const CONNECTION_CHECK_MS = 250;
 /** Upgraded sockets get this long to close before the listener's scope cuts them. */
@@ -406,7 +400,8 @@ const lanGuard = (verifier: Verifier, tracker: ConnectionTracker, pairingOpen: (
         if (caller === null) return unauthorized();
         if (!tracker.authenticate(incoming, caller.deviceId)) return unauthorized();
         tracker.callerOf.set(incoming, caller);
-        if (CAP_PATHS.has(path) && !caller.isOwner) return HttpServerResponse.empty({ status: HTTP_NOT_FOUND });
+        // The capability routes (`/files`, `/device`, `/test-report`) check each cap against this
+        // caller's grants themselves (Task 12, `CapAccess`), with the `Caller` provided here.
         // `Caller` is what the RPC access guard reads (Task 9): this device's account, never `Local`.
         return yield* effect.pipe(Effect.provideService(CurrentRemoteCaller, caller), Effect.provideService(Caller, remoteCallerOf(caller)));
       }),

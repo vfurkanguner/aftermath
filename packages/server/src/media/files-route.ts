@@ -1,8 +1,10 @@
 import { open } from "node:fs/promises";
 import { FILE_CAP_PARAM, FILES_PATH } from "@aftermath/contracts";
-import { NodeStream } from "@effect/platform-node";
 import { Effect, Option } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import { NodeHttpServerRequest, NodeStream } from "@effect/platform-node";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { CapAccess, type CapAccessShape } from "../remote/cap-access.js";
 import { MediaGrants, OPEN_FLAGS, provenAt } from "./grants.js";
 import { SNIFF_BYTES, sniffHead } from "./sniff.js";
 
@@ -62,7 +64,7 @@ export const parseRange = (header: string | undefined, size: number): RangeResul
   return { type: "partial", start: first, end: last === null ? size - 1 : Math.min(last, size - 1) };
 };
 
-const handler = (grants: MediaGrants["Service"]) => (request: HttpServerRequest.HttpServerRequest) =>
+const handler = (grants: MediaGrants["Service"], access: CapAccessShape) => (request: HttpServerRequest.HttpServerRequest) =>
   Effect.gen(function* () {
     if (request.method !== "GET" && request.method !== "HEAD") {
       return empty(HTTP_METHOD_NOT_ALLOWED, { allow: ALLOWED_METHODS });
@@ -73,6 +75,8 @@ const handler = (grants: MediaGrants["Service"]) => (request: HttpServerRequest.
     const granted = grants.lookup(cap);
     if (Option.isNone(granted)) return notFound();
     const entry = granted.value;
+    // Remote access (Task 12): a cap of a project the caller may not use reads like no cap at all.
+    if (!(yield* access.allows(entry.project))) return notFound();
 
     // Closed by the request scope's finalizer, after the body has been written.
     const handle = yield* Effect.acquireRelease(
@@ -121,6 +125,13 @@ const handler = (grants: MediaGrants["Service"]) => (request: HttpServerRequest.
         headers: { ...headers, ...rangeHeaders, "content-length": "0" },
       });
     }
+    // A remote caller's body is held under its project while it streams: an ungrant or a
+    // revocation ends the transfer at once (Task 12). Released when the response closes.
+    const incoming = NodeHttpServerRequest.toIncomingMessage(request) as IncomingMessage;
+    const response = NodeHttpServerRequest.toServerResponse(request) as ServerResponse;
+    const release = yield* access.hold(entry.project, () => incoming.socket?.destroy());
+    if (response.writableFinished || response.destroyed) release();
+    else response.once("close", release);
     // Streamed from the fd, never buffered whole; HEAD sends these headers and no body.
     // A read error mid-body ends the response; the client sees a short body, never a path.
     const body = NodeStream.fromReadable({
@@ -142,6 +153,7 @@ const handler = (grants: MediaGrants["Service"]) => (request: HttpServerRequest.
 export const filesRoute = HttpRouter.use((router) =>
   Effect.gen(function* () {
     const grants = yield* MediaGrants;
-    yield* router.add("*", FILES_PATH, handler(grants));
+    const access = yield* CapAccess;
+    yield* router.add("*", FILES_PATH, handler(grants, access));
   }),
 );
