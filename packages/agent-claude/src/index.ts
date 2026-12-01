@@ -2,6 +2,7 @@ import {
   AgentError,
   CLAUDE_MODELS,
   DEFAULT_MODEL_ID,
+  DEVICE_INSTALL_TOOL,
   type AccountContext,
   type AgentAdapter,
   type AgentEvent,
@@ -82,6 +83,9 @@ const INTERRUPT_ABORT_AFTER_MS = 5_000;
 
 /** Write tools whose target path the outside-cwd guard inspects. */
 const WRITE_TOOLS_MATCHER = "Write|Edit|MultiEdit|NotebookEdit";
+
+/** The device install tool (Task 5b): its full name, anchored (a PreToolUse matcher is a pattern). */
+const DEVICE_INSTALL_MATCHER = `^${DEVICE_INSTALL_TOOL}$`;
 
 const DENY_MESSAGE = "The user denied this action.";
 
@@ -541,7 +545,12 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         permissionMode: "default",
         canUseTool: makeCanUseTool(ctx),
         hooks: {
-          PreToolUse: [{ matcher: WRITE_TOOLS_MATCHER, hooks: [makeOutsideCwdHook(ctx)] }],
+          PreToolUse: [
+            { matcher: WRITE_TOOLS_MATCHER, hooks: [makeOutsideCwdHook(ctx)] },
+            // Task 5b fix round 3 (R2-1): a sandboxed chat's device install always reaches the gate,
+            // past any allow rule in the owner's or the project's settings.
+            { matcher: DEVICE_INSTALL_MATCHER, hooks: [makeOutsideCwdHook(ctx)] },
+          ],
         },
         includePartialMessages: true,
         abortController: abort,
