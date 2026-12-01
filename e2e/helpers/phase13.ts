@@ -66,8 +66,15 @@ export const RUN_TESTS_AGAIN = "Run tests again";
 /** The migration that adds `test` (`0013_board_test_column`) and the one before it. */
 export const TEST_COLUMN_MIGRATION_ID = 13;
 export const PREVIOUS_HEAD_MIGRATION_ID = 12;
-/** The head today: `0015_agent_card_tools` (Task 4): card provenance, run depth, card activity. */
-export const HEAD_MIGRATION_ID = 15;
+/**
+ * The head today: the newest key of the server's migration list (`"00NN_name": …` in
+ * `packages/server/src/db/migrations.ts`), read from the source so a later migration does not
+ * leave this stale (0016–0018 did).
+ */
+const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
+export const HEAD_MIGRATION_ID = Math.max(
+  ...[...readFileSync(MIGRATIONS_SOURCE, "utf8").matchAll(/^\s*"(\d{4})_[a-z0-9_]+":/gm)].map((m) => Number(m[1])),
+);
 const DB_FILE = "aftermath.db";
 
 // ---------------------------------------------------------------- tracker
