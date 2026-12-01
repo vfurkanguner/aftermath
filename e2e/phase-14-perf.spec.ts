@@ -615,7 +615,12 @@ async function coreRows(r: Rig, two: boolean): Promise<{ metrics: Record<string,
   for (const c of clients) proxies[c.name] = track(await proxyRpc(windows[c.name]!, r.host.hostId));
   const rtt = await roundTrips(host, proxies);
   const overheads = Object.keys(proxies).map((n) => percentile(rtt[n]!, 95) - percentile(rtt.host!, 95));
-  const echoes = await terminalEchoes(proxies.B!, proxies, r.alpha);
+  // A terminal has one attached viewer (a newer attach ends the older one's stream), and a
+  // non-owner opens none (owner ruling): B types and watches; with two clients, C is connected
+  // and streaming its workspace meanwhile.
+  const cBusy = two ? proxies.C!.stream("WatchWorkspace", {}) : null;
+  const echoes = await terminalEchoes(proxies.B!, { B: proxies.B! }, r.alpha);
+  cBusy?.interrupt();
   const gaps = await chatGaps(r, host, proxies);
   // Revoke rows need a non-owner: C. With one client, B's window closes first (C alone connected).
   let c = r.c;

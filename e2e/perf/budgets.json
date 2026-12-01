@@ -629,7 +629,7 @@
     "max": 30,
     "unit": "ms",
     "hard": true,
-    "note": "As perf-remote: B types; B's and C's AttachTerminal streams both timed (C watches only, owner ruling); p95 over both."
+    "note": "As perf-remote: B types and watches (a terminal has one attached viewer; a non-owner opens none, owner ruling) while C is connected and streaming its workspace through its own proxy."
   },
   "perf-remote-two-clients.chatExtraGapsOver100Ms": {
     "max": 0,
