@@ -267,7 +267,10 @@ const makeTracker = (presence: LanPresence | undefined): ConnectionTracker => {
     },
   };
 
-  const closeFrame = (code: number): Buffer => Buffer.from([WS_CLOSE_OPCODE, WS_CLOSE_PAYLOAD_BYTES, (code >> 8) & 0xff, code & 0xff]);
+  /** A function declaration (hoisted): it sits after the tracker's `return`, where a `const` would never initialise. */
+  function closeFrame(code: number): Buffer {
+    return Buffer.from([WS_CLOSE_OPCODE, WS_CLOSE_PAYLOAD_BYTES, (code >> 8) & 0xff, code & 0xff]);
+  }
 
   /**
    * Watches an upgrading socket's first write: the `101` marks it handshook, and a close asked for
