@@ -124,7 +124,15 @@ function pathHeadOf(pid: number): string | undefined {
  * FAIL CLOSED before any turn: the thread runs on the scratch account, whose settings.json is
  * exactly the dummy helper and the fake API, and the security shim is first on the server's live PATH.
  */
-export function assertSafeToSpawn(root: string, dataDir: string, account: ProbeAccount, threadId: string, server: number): void {
+export function assertSafeToSpawn(
+  root: string,
+  dataDir: string,
+  account: ProbeAccount,
+  threadId: string,
+  server: number,
+  /** Task 5b: extra keys the test itself put in the account's settings (a permission rule), never env or a helper. */
+  extra: { readonly permissions?: unknown } = {},
+): void {
   const db = new DatabaseSync(join(dataDir, DB_FILE), { readOnly: true });
   let row: { accountId: string } | undefined;
   try {
@@ -135,7 +143,7 @@ export function assertSafeToSpawn(root: string, dataDir: string, account: ProbeA
   if (row === undefined || row.accountId !== account.id || row.accountId === DEFAULT_ACCOUNT_ID) throw new Error("refusing to spawn: the thread is not on the scratch account");
   if (!account.configDir.startsWith(`${dataDir}/`) || !existsSync(account.configDir)) throw new Error("refusing to spawn: the account's config dir is not a scratch dir");
   const settings = readFileSync(join(account.configDir, ACCOUNT_SETTINGS_FILE), "utf8");
-  if (JSON.stringify(JSON.parse(settings)) !== JSON.stringify(accountSettings(account.port))) {
+  if (JSON.stringify(JSON.parse(settings)) !== JSON.stringify({ ...accountSettings(account.port), ...extra })) {
     throw new Error("refusing to spawn: the account's settings.json is not exactly the dummy apiKeyHelper + the fake API");
   }
   const shimDir = join(root, SHIM_DIR);

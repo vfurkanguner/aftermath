@@ -1,6 +1,7 @@
 // Phase 12, Task 5b fix round 3 (R2-1): the REAL bundled `claude` against the fake Messages API
-// (no paid model is ever called), a sandboxed chat whose project allows `device_install_app` in
-// its own `.claude/settings.json`. An allow rule makes the CLI skip `canUseTool`; Aftermath's
+// (no paid model is ever called), a sandboxed chat whose account's own settings allow
+// `device_install_app` (a user-level rule; measured: the CLI honours it and skips `canUseTool`, while
+// a project `.claude/settings.json` rule was not honoured here, see the report). Aftermath's
 // PreToolUse hook for the install tool must still send the call to the approval gate, which asks
 // the owner (reason `device-install`). The owner denies; nothing is installed.
 //
@@ -10,7 +11,7 @@
 //
 // Evidence holds the approval's reason, the tool result's error flag and request counts.
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { BUNDLE_ID as FLIP_BUNDLE, buildFlipApp } from "./fixtures/phase-12/flip-app-ios/build.mjs";
@@ -26,6 +27,7 @@ import { makeGitRepo } from "./helpers/project";
 const { evidence, record, writeReport } = p12;
 
 const INSTALL_TOOL = "mcp__aftermath-device__device_install_app";
+const ALLOW = { permissions: { allow: [INSTALL_TOOL] } };
 const OPEN_IOS_MS = 300_000;
 const TURN_MS = 180_000;
 const TEST_MS = 900_000;
@@ -62,9 +64,6 @@ test("device-install-cli-allow-rule-still-asks", async () => {
   rpc = await DeviceRpc.open(app.page);
   const serverPid = (await rpc.ok<{ pid: number }>("GetAppInfo", {})).pid;
   const repo = makeGitRepo();
-  // The project allows the install tool outright (the CLI would then never ask Aftermath).
-  mkdirSync(join(repo, ".claude"), { recursive: true });
-  writeFileSync(join(repo, ".claude", "settings.json"), JSON.stringify({ permissions: { allow: [INSTALL_TOOL] } }, null, 2));
   const build = join(repo, "build", "AftermathFlip.app");
   mkdirSync(join(repo, "build"), { recursive: true });
   cpSync(buildFlipApp(), build, { recursive: true });
@@ -72,6 +71,9 @@ test("device-install-cli-allow-rule-still-asks", async () => {
   if (!added.ok && added.tag === "NotGitRepo") added = await rpc.call("AddProject", { path: repo }, 60_000);
   if (!added.ok) throw new Error(`AddProject failed: ${added.tag}`);
   const account = await createProbeAccount(app.page, app.dataDir, api.port);
+  // The account allows the install tool outright: the CLI then skips `canUseTool` for it.
+  const settingsFile = join(account.configDir, "settings.json");
+  writeFileSync(settingsFile, JSON.stringify({ ...JSON.parse(readFileSync(settingsFile, "utf8")), ...ALLOW }, null, 2) + "\n");
   const thread = await rpc.ok<{ id: string; sandbox: string }>("CreateThread", {
     projectId: (added.value as { id: string }).id,
     agent: "claude",
@@ -96,7 +98,7 @@ test("device-install-cli-allow-rule-still-asks", async () => {
     }
     return { kind: "text", text: "done" };
   });
-  assertSafeToSpawn(root.root, app.dataDir, account, thread.id, serverPid);
+  assertSafeToSpawn(root.root, app.dataDir, account, thread.id, serverPid, ALLOW);
   const sent = await rpc.ok<{ turnId: string }>("SendMessage", { threadId: thread.id, text: "install the build" }, 30_000);
   // The gate asks, despite the allow rule; the owner denies.
   let request: { requestId: string; reason: string; path: string | null } | undefined;
@@ -112,7 +114,7 @@ test("device-install-cli-allow-rule-still-asks", async () => {
     )
     .toBe(true);
   expect(asked, "the fake model called the install tool").toBe(1);
-  expect(request, "the install asked the owner, past the project's allow rule").toBeDefined();
+  expect(request, "the install asked the owner, past the account's allow rule").toBeDefined();
   expect(request!.reason).toBe("device-install");
   await rpc.ok("RespondToApproval", { threadId: thread.id, requestId: request!.requestId, decision: "deny" }, 30_000);
   await waitTurnEnd(app.dataDir, thread.id, sent.turnId, TURN_MS);
@@ -121,7 +123,7 @@ test("device-install-cli-allow-rule-still-asks", async () => {
   expect(installed, "a denied install installs nothing").toBe(false);
   evidence("device-install-cli-allow-rule-still-asks", {
     cli: "the bundled claude, fake Messages API",
-    allowRule: "project .claude/settings.json allows device_install_app",
+    allowRule: "the account's settings.json allows device_install_app (user level)",
     approval: { reason: request!.reason, shownPath: request!.path === null ? null : "<repo>/build/AftermathFlip.app" },
     decision: "deny",
     installed,
