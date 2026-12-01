@@ -84,6 +84,8 @@ const ED25519_SEED_BYTES = 32;
 /** A positive control: a line every instance's main prints (`apps/desktop/src/main.ts`). */
 const CONTROL_LINE = "server ready on port";
 const MDNS_PORT = 5353;
+/** The capture browser's executable (`helpers/auth-browser`: Playwright's headless shell). */
+const CAPTURE_BROWSER_BINARY = "chrome-headless-shell";
 
 // ---------------------------------------------------------------- the rig
 
@@ -245,7 +247,8 @@ const windowToken = (page: Page): Promise<string> => page.evaluate(() => (window
  * instances' loopback servers in CLOSE_WAIT until it closes).
  */
 const tcpOn = (port: number): string[] => {
-  const harness = new Set([process.pid, ...descendantsOf(process.pid).map((r) => r.pid)]);
+  // The instances are this worker's children too: only the capture browser's tree is left out.
+  const harness = new Set(descendantsOf(process.pid).filter((r) => r.command.includes(CAPTURE_BROWSER_BINARY)).map((r) => r.pid));
   return spawnSync("/usr/sbin/lsof", ["-nP", `-iTCP:${port}`], { encoding: "utf8" })
     .stdout.split("\n")
     .slice(1)
