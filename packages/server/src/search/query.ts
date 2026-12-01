@@ -64,8 +64,15 @@ export const buildFileMatchQuery = (raw: string): string => quote(cutQuery(raw))
 
 export type TextKind = Exclude<SearchKind, "file">;
 
-/** One kind's statement; `scoped` adds the project filter. Served by the FTS index (EXPLAIN in T1's commit). */
-const textStatement = (scoped: boolean) => `SELECT e.kind, e.ref_id, e.project_id, e.thread_id, e.turn_id, e.card_id, e.at_ms,
+/** A project filter over a JSON array of ids (one bound parameter). */
+const IN_SCOPE = (column: string) => ` AND ${column} IN (SELECT value FROM json_each(?))`;
+
+/**
+ * One kind's statement; `scoped` adds the one-project filter, `inSet` a set of projects (a JSON
+ * array: remote access's granted projects, applied before the LIMIT). Served by the FTS index
+ * (EXPLAIN in T1's commit).
+ */
+const textStatement = (scoped: boolean, inSet = false) => `SELECT e.kind, e.ref_id, e.project_id, e.thread_id, e.turn_id, e.card_id, e.at_ms,
     e.title AS entry_title, t.title AS thread_title, c.thread_id AS card_thread_id,
     snippet(search_fts, ${BODY_COLUMN}, ?, ?, ?, ${SEARCH_SNIPPET_TOKENS}) AS snip,
     highlight(search_fts, ${TITLE_COLUMN}, ?, ?) AS title_marked,
@@ -74,12 +81,13 @@ const textStatement = (scoped: boolean) => `SELECT e.kind, e.ref_id, e.project_i
   JOIN search_entries e ON e.rowid = search_fts.rowid
   LEFT JOIN threads t ON t.id = e.thread_id
   LEFT JOIN cards c ON c.id = e.card_id
-  WHERE search_fts MATCH ? AND e.kind = ?${scoped ? " AND e.project_id = ?" : ""}
+  WHERE search_fts MATCH ? AND e.kind = ?${scoped ? " AND e.project_id = ?" : ""}${inSet ? IN_SCOPE("e.project_id") : ""}
   ORDER BY rank, e.at_ms DESC
   LIMIT ${SEARCH_GROUP_LIMIT}`;
 
 export const TEXT_STATEMENT_ALL = textStatement(false);
 export const TEXT_STATEMENT_PROJECT = textStatement(true);
+export const TEXT_STATEMENT_IN_SCOPE = textStatement(false, true);
 
 const textHit = (kind: TextKind, row: Row): SearchHit => {
   const threadId = strOrNull(row.thread_id);
@@ -115,8 +123,9 @@ const textHit = (kind: TextKind, row: Row): SearchHit => {
 };
 
 /** One kind's hits for a built MATCH string, best first, at most `SEARCH_GROUP_LIMIT`. */
-export const textHits = (kind: TextKind, match: string, projectId: string | null) =>
+export const textHits = (kind: TextKind, match: string, projectId: string | null, scope?: ReadonlyArray<string>) =>
   Effect.gen(function* () {
+    if (scope !== undefined && scope.length === 0) return [];
     const sql = yield* SqlClient.SqlClient;
     const params: Array<string> = [
       SNIPPET_HIT_OPEN,
@@ -128,19 +137,22 @@ export const textHits = (kind: TextKind, match: string, projectId: string | null
       kind,
     ];
     if (projectId !== null) params.push(projectId);
-    const rows = yield* sql.unsafe<Row>(projectId === null ? TEXT_STATEMENT_ALL : TEXT_STATEMENT_PROJECT, params);
+    else if (scope !== undefined) params.push(JSON.stringify(scope));
+    const statement = projectId !== null ? TEXT_STATEMENT_PROJECT : scope !== undefined ? TEXT_STATEMENT_IN_SCOPE : TEXT_STATEMENT_ALL;
+    const rows = yield* sql.unsafe<Row>(statement, params);
     return rows.map((row) => textHit(kind, row));
   });
 
-const fileStatement = (scoped: boolean) => `SELECT p.project_id, p.path
+const fileStatement = (scoped: boolean, inSet = false) => `SELECT p.project_id, p.path
   FROM file_paths_fts
   JOIN file_paths p ON p.rowid = file_paths_fts.rowid
-  WHERE file_paths_fts MATCH ?${scoped ? " AND p.project_id = ?" : ` AND p.project_id NOT LIKE '${WORKTREE_INDEX_PREFIX}%'`}
+  WHERE file_paths_fts MATCH ?${scoped ? " AND p.project_id = ?" : ` AND p.project_id NOT LIKE '${WORKTREE_INDEX_PREFIX}%'`}${inSet ? IN_SCOPE("p.project_id") : ""}
   ORDER BY length(p.path), p.path
   LIMIT ${SEARCH_GROUP_LIMIT}`;
 
 export const FILE_STATEMENT_ALL = fileStatement(false);
 export const FILE_STATEMENT_PROJECT = fileStatement(true);
+export const FILE_STATEMENT_IN_SCOPE = fileStatement(false, true);
 
 const SEPARATOR = "/";
 
@@ -190,12 +202,15 @@ const fileHit = (row: Row, needle: string): SearchHit => {
  * File hits of one index key (a project id, or a worktree's key: review P10-M7) or of every
  * project (`null`). `projectId` names the project a worktree key's hits belong to.
  */
-export const fileHits = (raw: string, key: string | null, projectId: string | null = key) =>
+export const fileHits = (raw: string, key: string | null, projectId: string | null = key, scope?: ReadonlyArray<string>) =>
   Effect.gen(function* () {
+    if (key === null && scope !== undefined && scope.length === 0) return [];
     const sql = yield* SqlClient.SqlClient;
     const needle = cutQuery(raw);
     const params: Array<string> = [buildFileMatchQuery(raw)];
     if (key !== null) params.push(key);
-    const rows = yield* sql.unsafe<Row>(key === null ? FILE_STATEMENT_ALL : FILE_STATEMENT_PROJECT, params);
+    else if (scope !== undefined) params.push(JSON.stringify(scope));
+    const statement = key !== null ? FILE_STATEMENT_PROJECT : scope !== undefined ? FILE_STATEMENT_IN_SCOPE : FILE_STATEMENT_ALL;
+    const rows = yield* sql.unsafe<Row>(statement, params);
     return rows.map((row) => fileHit(key === null || projectId === null ? row : { ...row, project_id: projectId }, needle));
   });

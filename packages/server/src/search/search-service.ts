@@ -10,6 +10,7 @@ import {
 import { Cause, Context, Duration, Effect, Exit, Layer, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { ChatService } from "../chat/chat-service.js";
+import { currentProjectScope } from "../remote/caller.js";
 import { makeTimingRing } from "../chat/hub.js";
 import { makeFileIndex } from "./file-index.js";
 import { indexChunk, queuePending, skipPoisonChunk } from "./indexer.js";
@@ -139,7 +140,13 @@ export const searchServiceLayer = (options: SearchServiceOptions) =>
         ),
       );
 
-      const filesFor = (raw: string, projectId: string | null, solo: boolean, worktreeThreadId: string | undefined) =>
+      const filesFor = (
+        raw: string,
+        projectId: string | null,
+        solo: boolean,
+        worktreeThreadId: string | undefined,
+        scope: ReadonlyArray<string> | undefined,
+      ) =>
         Effect.gen(function* () {
           if (Array.from(cutQuery(raw)).length < FILE_QUERY_MIN_CHARS) return { hits: [] as ReadonlyArray<SearchHit>, truncated: false };
           // Review P10-M7: a focused worktree thread searches its own worktree's paths (a path
@@ -156,7 +163,7 @@ export const searchServiceLayer = (options: SearchServiceOptions) =>
             }
             // No active worktree (removed meanwhile): the project's own list, as for a root thread.
           }
-          const ids = projectId === null ? yield* files.projectIds() : [projectId];
+          const ids = projectId !== null ? [projectId] : scope !== undefined ? scope : yield* files.projectIds();
           const outcomes = yield* Effect.forEach(ids, (id) => Effect.exit(files.ensureFresh(id)), {
             concurrency: FILE_REFRESH_CONCURRENCY,
           });
@@ -170,7 +177,7 @@ export const searchServiceLayer = (options: SearchServiceOptions) =>
           if (solo && ids.length > 0 && failures === ids.length) {
             return yield* Effect.fail(new SearchFailed({ reason: "git" }));
           }
-          const hits = yield* fileHits(raw, projectId).pipe(withDb);
+          const hits = yield* fileHits(raw, projectId, projectId, scope).pipe(withDb);
           return { hits, truncated };
         });
 
@@ -178,6 +185,8 @@ export const searchServiceLayer = (options: SearchServiceOptions) =>
         Effect.gen(function* () {
           const started = performance.now();
           const kinds = new Set(req.kinds);
+          // Remote access: a person's search covers only its granted projects, before any limit.
+          const scope = yield* currentProjectScope;
           const match = buildMatchQuery(req.query);
           const hits: Array<SearchHit> = [];
           let filesTruncated = false;
@@ -185,11 +194,11 @@ export const searchServiceLayer = (options: SearchServiceOptions) =>
           for (const kind of SEARCH_KINDS) {
             if (!kinds.has(kind)) continue;
             if (kind === "file") {
-              const found = yield* filesFor(req.query, req.projectId, kinds.size === 1, req.worktreeThreadId);
+              const found = yield* filesFor(req.query, req.projectId, kinds.size === 1, req.worktreeThreadId, scope);
               hits.push(...found.hits);
               filesTruncated = found.truncated;
             } else if (match !== null && TEXT_KINDS.includes(kind)) {
-              hits.push(...(yield* textHits(kind, match, req.projectId).pipe(withDb)));
+              hits.push(...(yield* textHits(kind, match, req.projectId, scope).pipe(withDb)));
             }
           }
           const tookMs = performance.now() - started;

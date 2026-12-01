@@ -15,7 +15,8 @@ import { Context, Effect, Stream } from "effect";
 import { type Rpc, type RpcGroup, RpcSchema } from "effect/rpc";
 import { SqlClient } from "effect/sql";
 import { projectOfThread, projectsOfThreads } from "../db/remote-grants.js";
-import { currentRemote } from "./caller.js";
+import { ServerStartError } from "../config.js";
+import { currentRemote, ProjectScope } from "./caller.js";
 import { RemoteAccessRegistry, type RemoteAccessRegistryShape } from "./registry.js";
 import type { RemoteCaller } from "./signing.js";
 
@@ -67,7 +68,6 @@ interface FilterDeps {
 
 type Handler = (payload: unknown, options: unknown) => unknown;
 
-const isStreamResult = (value: unknown): value is Stream.Stream<unknown, unknown, unknown> => Stream.isStream(value);
 
 const makeFilters = (deps: FilterDeps) => {
   const withSql = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) => Effect.provideService(effect, SqlClient.SqlClient, deps.sql);
@@ -81,35 +81,52 @@ const makeFilters = (deps: FilterDeps) => {
   const stateStream = <A>(original: Stream.Stream<A, unknown, unknown>, person: RemoteCaller, f: (a: A, g: Grants) => A) =>
     Stream.zipLatest(original, deps.registry.watchGrants(person.accountId, false)).pipe(Stream.map(([a, g]) => f(a, g)));
 
+  /**
+   * The handler re-run on every grant change, its query scoped to the grants (so a limit inside it
+   * never counts ungranted rows) and its values narrowed by `f`.
+   */
+  const scopedStream = <A>(person: RemoteCaller, make: (g: Grants) => Stream.Stream<A, unknown, unknown>, f: (a: A, g: Grants) => A) =>
+    deps.registry.watchGrants(person.accountId, false).pipe(
+      Stream.switchMap((g) => make(g).pipe(Stream.provideService(ProjectScope, [...g]), Stream.map((a) => f(a, g)))),
+    );
+
   /** The wrapped handler for one filter, for a non-owner `person`. */
-  const forPerson = (filter: FilterId, original: Handler, payload: Payload, options: unknown, person: RemoteCaller): unknown => {
+  const forPerson = (filter: FilterId, original: Handler, payload: Payload, options: unknown, person: RemoteCaller, isStream: boolean): unknown => {
     switch (filter) {
       case "workspace":
         return stateStream(original(payload, options) as Stream.Stream<Workspace, unknown, unknown>, person, workspace);
-      case "usage": {
-        const result = original(payload, options);
-        return isStreamResult(result)
-          ? stateStream(result as Stream.Stream<UsageSummary, unknown, unknown>, person, usage)
-          : Effect.flatMap(result as Effect.Effect<UsageSummary, unknown, unknown>, (u) => Effect.map(grants(person), (g) => usage(u, g)));
-      }
-      case "agent-starts":
-        return Stream.unwrap(
-          Effect.map(grants(person), (g) => {
-            const projectIds = (Array.isArray(payload.projectIds) ? (payload.projectIds as string[]) : []).filter((id) => g.has(id));
-            return (original({ ...payload, projectIds }, options) as Stream.Stream<AgentStart, unknown, unknown>).pipe(
-              // A project ungranted since: its events stop.
-              Stream.filterEffect((start) => Effect.map(grants(person), (now) => now.has(start.projectId))),
-            );
-          }),
+      case "usage":
+        return isStream
+          ? scopedStream(person, () => original(payload, options) as Stream.Stream<UsageSummary, unknown, unknown>, usage)
+          : Effect.gen(function* () {
+              const g = yield* grants(person);
+              const u = (yield* (original(payload, options) as Effect.Effect<UsageSummary, unknown, unknown>).pipe(
+                Effect.provideService(ProjectScope, [...g]),
+              )) as UsageSummary;
+              return usage(u, g);
+            });
+      case "agent-starts": {
+        // Re-subscribed on every grant change: a newly granted project's starts appear, an
+        // ungranted one's stop; no per-event lookup.
+        const asked = Array.isArray(payload.projectIds) ? (payload.projectIds as string[]) : [];
+        return scopedStream(
+          person,
+          (g) => original({ ...payload, projectIds: asked.filter((id) => g.has(id)) }, options) as Stream.Stream<AgentStart, unknown, unknown>,
+          (start) => start,
         );
+      }
       case "search":
         return Effect.gen(function* () {
           const g = yield* grants(person);
           const projectId = payload.projectId;
           if (typeof projectId === "string" && !g.has(projectId)) return yield* new NotFound({ what: "project", id: projectId });
           if (typeof payload.worktreeThreadId === "string") yield* threadGranted(payload.worktreeThreadId, g);
-          const result = (yield* (original(payload, options) as Effect.Effect<SearchResult, unknown, unknown>)) as SearchResult;
-          return { ...result, hits: result.hits.filter((h) => g.has(h.projectId)) };
+          // The query itself is scoped (before its per-kind limit); the filter below is a second fence.
+          const result = (yield* (original(payload, options) as Effect.Effect<SearchResult, unknown, unknown>).pipe(
+            Effect.provideService(ProjectScope, [...g]),
+          )) as SearchResult;
+          // The indexing backlog is host-wide: not a person's to see.
+          return { ...result, hits: result.hits.filter((h) => g.has(h.projectId)), indexPending: 0 };
         });
       case "bookmarks":
         return Effect.gen(function* () {
@@ -147,14 +164,14 @@ const makeFilters = (deps: FilterDeps) => {
           Effect.map(narrowed, (person) =>
             person === undefined
               ? (original(payload, options) as Stream.Stream<unknown, unknown, unknown>)
-              : (forPerson(filter, original, payload as Payload, options, person) as Stream.Stream<unknown, unknown, unknown>),
+              : (forPerson(filter, original, payload as Payload, options, person, isStream) as Stream.Stream<unknown, unknown, unknown>),
           ),
         );
       }
       return Effect.flatMap(narrowed, (person) =>
         person === undefined
           ? (original(payload, options) as Effect.Effect<unknown, unknown, unknown>)
-          : (forPerson(filter, original, payload as Payload, options, person) as Effect.Effect<unknown, unknown, unknown>),
+          : (forPerson(filter, original, payload as Payload, options, person, isStream) as Effect.Effect<unknown, unknown, unknown>),
       );
     };
 };
@@ -172,18 +189,41 @@ interface HandlerEntry {
 export const applyAccessFilters = <R extends Rpc.Any>(
   group: RpcGroup.RpcGroup<R>,
   handlers: Context.Context<never>,
-): Effect.Effect<Context.Context<never>, never, RemoteAccessRegistry | SqlClient.SqlClient> =>
+): Effect.Effect<Context.Context<never>, ServerStartError, RemoteAccessRegistry | SqlClient.SqlClient> =>
   Effect.gen(function* () {
     const wrap = makeFilters({ registry: yield* RemoteAccessRegistry, sql: yield* SqlClient.SqlClient });
+    // The handler entries live under each tag's `Rpc` key, the way `RpcGroup.toHandlers` stores
+    // them (`Context.makeUnsafe` over a map, read back by key).
     const map = new Map(handlers.mapUnsafe);
+    const unwrapped: string[] = [];
     for (const [tag, rpc] of group.requests) {
       const cls: AccessClass | undefined = (REMOTE_ACCESS as Readonly<Record<string, AccessClass>>)[tag];
       if (cls?.kind !== "filtered") continue;
       const entry = map.get(rpc.key) as HandlerEntry | undefined;
-      if (entry === undefined) continue;
+      if (entry === undefined || typeof entry.handler !== "function") {
+        unwrapped.push(tag);
+        continue;
+      }
       const isStream = RpcSchema.isStreamSchema((rpc as unknown as Rpc.AnyWithProps).successSchema);
-      map.set(rpc.key, { ...entry, handler: wrap(cls.filter, entry.handler, isStream) });
+      const handler = wrap(cls.filter, entry.handler, isStream);
+      FILTERED.add(handler);
+      map.set(rpc.key, { ...entry, handler });
     }
     const out = Context.makeUnsafe<never>(map);
+    // Self-test, fail closed: every filtered tag the group serves must now resolve, through the
+    // same lookup the RPC server uses, to a wrapped handler. Anything else would serve a person
+    // the owner's unfiltered answer.
+    for (const [tag, rpc] of group.requests) {
+      const cls: AccessClass | undefined = (REMOTE_ACCESS as Readonly<Record<string, AccessClass>>)[tag];
+      if (cls?.kind !== "filtered" || unwrapped.includes(tag)) continue;
+      const served = out.mapUnsafe.get(rpc.key) as HandlerEntry | undefined;
+      if (served === undefined || !FILTERED.has(served.handler)) unwrapped.push(tag);
+    }
+    if (unwrapped.length > 0) {
+      return yield* new ServerStartError({ message: `access-table: unfiltered ${unwrapped.sort().join(", ")}` });
+    }
     return out;
   });
+
+/** Every handler `applyAccessFilters` made (the boot self-test checks the served ones are these). */
+const FILTERED = new WeakSet<Handler>();

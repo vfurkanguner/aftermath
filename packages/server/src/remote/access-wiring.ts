@@ -1,5 +1,5 @@
 import { accessTableProblem } from "@aftermath/contracts";
-import { Context, Effect, Layer } from "effect";
+import { Context, Effect, Layer, type Scope } from "effect";
 import type { Rpc, RpcGroup } from "effect/rpc";
 import type { SqlClient } from "effect/sql";
 import { ServerStartError } from "../config.js";
@@ -53,7 +53,7 @@ export const withAccessFilters = <R extends Rpc.Any, A, E, RIn>(
   group: RpcGroup.RpcGroup<R>,
   handlers: Layer.Layer<A, E, RIn>,
   registry: Context.Context<RemoteAccessRegistry>,
-): Layer.Layer<A, E, RIn | SqlClient.SqlClient> =>
+): Layer.Layer<A, E | ServerStartError, Exclude<RIn, Scope.Scope> | SqlClient.SqlClient> =>
   Layer.effectContext(
     Effect.gen(function* () {
       const built = yield* Layer.build(handlers);

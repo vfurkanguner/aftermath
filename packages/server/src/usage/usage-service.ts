@@ -12,6 +12,7 @@ import {
 import { Cause, Context, Deferred, Duration, Effect, Exit, Layer, PubSub, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import * as Usage from "../db/usage.js";
+import { currentProjectScope } from "../remote/caller.js";
 import { assertTimeZone, windows } from "./zoned-days.js";
 
 /** A summary slower than this is logged (counts and timings only). */
@@ -155,7 +156,9 @@ export const usageServiceLayer = Layer.effect(
         const zone = yield* assertTimeZone(tz);
         const started = performance.now();
         const w = windows(zone, endDay);
-        const rows = yield* Usage.summaryRows(w, range, USAGE_TOP_THREADS, accountId).pipe(withDb);
+        // Remote access: a person's top threads come from its granted projects only.
+        const scope = yield* currentProjectScope;
+        const rows = yield* Usage.summaryRows(w, range, USAGE_TOP_THREADS, accountId, scope).pipe(withDb);
         const queryMs = performance.now() - started;
         if (queryMs > SLOW_SUMMARY_MS) {
           const count =

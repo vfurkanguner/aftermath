@@ -221,21 +221,26 @@ export const byModel = (start: number, end: number, accountId?: string) =>
     return out.sort(byCostThenTokens((r) => r.model));
   }).pipe(Effect.orDie);
 
-/** The `limit` costliest threads; titles and names are joined after the LIMIT. */
-export const topThreads = (start: number, end: number, limit: number, accountId?: string) =>
+/**
+ * The `limit` costliest threads; titles and names are joined after the LIMIT. `scope` (remote
+ * access: a person's granted projects) is applied before the LIMIT, so ungranted threads never
+ * take a slot.
+ */
+export const topThreads = (start: number, end: number, limit: number, accountId?: string, scope?: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     const acct = accountFilter(accountId);
+    const scoped = scope === undefined ? { sql: "", params: [] as string[] } : { sql: " AND u.project_id IN (SELECT value FROM json_each(?))", params: [JSON.stringify(scope)] };
     const rows = yield* query(
       `SELECT g.*, t.title AS title, t.project_id AS projectId, p.name AS projectName FROM (
         SELECT u.thread_id AS threadId, ${totalsColumns("")}
-        FROM usage_turns u WHERE u.at_ms >= ? AND u.at_ms < ?${acct.sql}
+        FROM usage_turns u WHERE u.at_ms >= ? AND u.at_ms < ?${acct.sql}${scoped.sql}
         GROUP BY u.thread_id
         ORDER BY COALESCE(SUM(u.cost_usd), 0) DESC, SUM(u.input_tokens) + SUM(u.output_tokens) DESC,
           u.thread_id ASC
         LIMIT ?) g
       JOIN threads t ON t.id = g.threadId
       JOIN projects p ON p.id = t.project_id`,
-      [start, end, ...acct.params, limit],
+      [start, end, ...acct.params, ...scoped.params, limit],
     );
     return rows
       .map((row) => ({
@@ -429,6 +434,7 @@ export const summaryRows = (
   range: UsageRange,
   topLimit: number,
   accountId?: string,
+  scope?: ReadonlyArray<string>,
 ) =>
   Effect.gen(function* () {
     const [start, end] = rangeBounds(w, range);
@@ -437,7 +443,7 @@ export const summaryRows = (
       daily: daily(w, accountId),
       byProject: byProject(start, end, accountId),
       byModel: byModel(start, end, accountId),
-      topThreads: topThreads(start, end, topLimit, accountId),
+      topThreads: topThreads(start, end, topLimit, accountId, scope),
       byAccount: byAccount(start, end),
       rateLimits: rateLimits(accountId),
     });
