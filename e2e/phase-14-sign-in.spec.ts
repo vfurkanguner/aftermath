@@ -28,7 +28,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { openSettings } from "./helpers/phase9";
+import { openSettings, rpcDetailed } from "./helpers/phase9";
 import {
   BOOT_FAILED_TITLE,
   DATA_KEY_BYTES,
@@ -944,6 +944,15 @@ const passkeyRows = (inst: Instance): { userId: string; credentialID: string }[]
   }
 };
 
+const passkeyRowIds = (inst: Instance): string[] => {
+  const db = new DatabaseSync(join(inst.dataDir, DB_FILE), { readOnly: true });
+  try {
+    return (db.prepare(`SELECT id FROM auth_passkey ORDER BY createdAt`).all() as { id: string }[]).map((r) => r.id);
+  } finally {
+    db.close();
+  }
+};
+
 const userIds = (inst: Instance): string[] => {
   const db = new DatabaseSync(join(inst.dataDir, DB_FILE), { readOnly: true });
   try {
@@ -1315,4 +1324,353 @@ test("passkey-unbound-page", async () => {
 
   const hits = noSecretsLeft(a, [...browser!.attemptCookies(), attemptOf(dead), attemptOf(live)]);
   evidence(t, { pages, probes, before, after, secretHits: hits });
+});
+
+// ---------------------------------------------------------------- Task 3, fix round 1
+//
+// How this can still fail (written before the fix):
+// - with a Google client saved, a Mac with no owner still offers passkey-first sign-up (spec Goal 1:
+//   the first owner is made by a passkey only when no Google client is configured), so a process
+//   that read a begin URL could take the owner slot with a software authenticator and no account;
+// - a passkey-first owner has no way back to Google: a Google sign-in is refused and nothing links
+//   it (spec: Google stays available as recovery), or linking happens implicitly, by a matching
+//   (self-asserted, unverified) email, without the owner asking;
+// - a lost passkey cannot be removed, or the last way to sign in can be (the account is locked out);
+// - a failure between making the passkey-first account and storing its passkey leaves an account
+//   with no credential that counts as the owner: the owner slot is taken for good;
+// - a page on another localhost port (same-site, so it gets the Strict cookie) replaces the
+//   attempt's challenge with a simple GET;
+// - an authenticator that did not verify the user is accepted; a verify body is accepted twice;
+// - an add-passkey attempt still works once this Mac signed out.
+
+const COPY_LINK_GOOGLE = "Link Google";
+const PAGE_GOOGLE_LINKED = "Google linked";
+const COPY_LAST_CREDENTIAL = "This is your only way to sign in. Add another passkey or link Google first.";
+
+/** Passkey-first sign-up of `who` on `inst` (attempt `n`); returns the credentials. */
+const signUpPasskeyFirst = async (inst: Instance, section: Locator, who: { name: string; email: string }, n: number, t: string): Promise<VirtualCredential[]> => {
+  const url = await startPasskey(inst, section, "sign-in-passkey", n);
+  const page = await openPasskeyPage(url, "register");
+  await page.getByTestId("passkey-name").fill(who.name);
+  await page.getByTestId("passkey-email").fill(who.email);
+  await page.getByTestId("passkey-go").click();
+  await expect(page.getByTestId("auth-result"), `browser trail:\n${browser!.trail().join("\n")}`).toHaveText(PAGE_SIGNED_IN, { timeout: UI_MS });
+  await screenshot(page, t, `sign-up-${n}`);
+  await expectSignedInAs(section, who);
+  return browser!.credentials();
+};
+
+/** Signs in with a passkey (attempt `n`) holding `credentials`. */
+const passkeySignIn = async (inst: Instance, section: Locator, credentials: readonly VirtualCredential[], n: number): Promise<void> => {
+  const url = await startPasskey(inst, section, "sign-in-passkey", n);
+  const page = await openPasskeyPage(url, "authenticate", credentials);
+  await page.getByTestId("passkey-go").click();
+  await expect(page.getByTestId("auth-result"), `browser trail:\n${browser!.trail().join("\n")}`).toHaveText(PAGE_SIGNED_IN, { timeout: UI_MS });
+};
+
+/** In a page of this server's origin: A's options, an assertion for them, and the verify answer. */
+const manualAssertion = (page: Page, opts: { userVerification: "required" | "discouraged"; post: boolean }) =>
+  page.evaluate(async ({ userVerification, post }) => {
+    const toBytes = (s: string) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(s.length / 4) * 4, "=")), (ch) => ch.charCodeAt(0));
+    const toB64url = (b: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    const options = (await (await fetch("/api/auth/passkey/generate-authenticate-options")).json()) as { challenge: string };
+    const cred = (await navigator.credentials.get({ publicKey: { challenge: toBytes(options.challenge), rpId: "localhost", userVerification } })) as PublicKeyCredential;
+    const r = cred.response as AuthenticatorAssertionResponse;
+    const body = {
+      response: {
+        id: cred.id,
+        rawId: toB64url(cred.rawId),
+        type: cred.type,
+        response: {
+          clientDataJSON: toB64url(r.clientDataJSON),
+          authenticatorData: toB64url(r.authenticatorData),
+          signature: toB64url(r.signature),
+          userHandle: r.userHandle === null ? undefined : toB64url(r.userHandle),
+        },
+        clientExtensionResults: {},
+        authenticatorAttachment: "platform",
+      },
+    };
+    if (!post) return { challenge: options.challenge, body: JSON.stringify(body), status: 0 };
+    const res = await fetch("/api/auth/passkey/verify-authentication", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    return { challenge: options.challenge, body: JSON.stringify(body), status: res.status };
+  }, opts);
+
+const postVerify = (page: Page, body: string) =>
+  page.evaluate(async (b) => (await fetch("/api/auth/passkey/verify-authentication", { method: "POST", headers: { "content-type": "application/json" }, body: b })).status, body);
+
+test("passkey-first-not-offered-with-google", async () => {
+  const t = "passkey-first-not-offered-with-google";
+  await startAuthRig();
+  const c = track(await launchInstance("C", { env: authEnv() }));
+  const section = await signInSection(c.page);
+  // No owner and no Google client: passkey-first is offered.
+  await expect(section.getByTestId("sign-in-passkey")).toBeVisible({ timeout: UI_MS });
+  // An attempt opened now, its page opened only after a Google client is saved: no sign-up.
+  const url = await startPasskey(c, section, "sign-in-passkey", 1);
+  await saveClient(section, FAKE_CLIENT);
+  const page = await browser!.follow(url);
+  await expect(page.getByTestId("auth-result")).toHaveText(PAGE_DIDNT_FINISH, { timeout: UI_MS });
+  await expect(page.getByTestId("passkey-go")).toHaveCount(0);
+  await screenshot(page, t, "page-after-client-saved");
+  await expect(section.getByTestId("sign-in-failed")).toHaveText(COPY_DIDNT_FINISH, { timeout: UI_MS });
+  // With a Google client, a Mac with no owner offers Google only.
+  await expect(section.getByTestId("sign-in-google")).toBeVisible();
+  await expect(section.getByTestId("sign-in-passkey")).toHaveCount(0);
+  const started = await rpcDetailed(c.page, "AuthStart", { method: "passkey", purpose: "sign-in" });
+  expect(started.ok).toBe(false);
+  await screenshot(c.page, t, "google-only");
+  expect(userIds(c)).toEqual([]);
+  expect(passkeyRows(c)).toEqual([]);
+  const hits = noSecretsLeft(c, [...browser!.attemptCookies(), attemptOf(url)]);
+  evidence(t, { passkeyFirstWithClient: "refused", pageAfterClientSaved: PAGE_DIDNT_FINISH, authStartRefused: !started.ok, users: 0, secretHits: hits });
+});
+
+test("passkey-owner-links-google", async () => {
+  const t = "passkey-owner-links-google";
+  await startAuthRig();
+  const c = track(await launchInstance("C", { env: authEnv() }));
+  const section = await signInSection(c.page);
+  // The passkey-first owner claims Ayşe's email (self-asserted, unverified).
+  const who = { name: DENIZ.name, email: FAKE_ACCOUNTS.ayse.email };
+  const credentials = await signUpPasskeyFirst(c, section, who, 1, t);
+  const owner = userIds(c);
+  await saveClient(section, FAKE_CLIENT);
+  await signOutOf(section);
+
+  // No implicit linking: Google as Ayşe (same email, verified at Google) is refused.
+  const refusedUrl = await startGoogle(c, section, 2);
+  issuer!.setNextLogin("ayse");
+  const refused = await browser!.follow(refusedUrl);
+  await expect(refused.getByTestId("auth-result")).toHaveText(PAGE_REFUSED, { timeout: UI_MS });
+  await screenshot(refused, t, "implicit-link-refused");
+  expect(authRows(c).accounts).toEqual([]);
+  expect(userIds(c)).toEqual(owner);
+
+  // Signed in with the passkey, the owner links Google on purpose.
+  await passkeySignIn(c, section, credentials, 3);
+  await expectSignedInAs(section, who);
+  await expect(section.getByTestId("link-google")).toHaveText(COPY_LINK_GOOGLE, { timeout: UI_MS });
+  await screenshot(c.page, t, "link-offered");
+  await section.getByTestId("link-google").click();
+  await expect(section.getByTestId("sign-in-pending")).toBeVisible({ timeout: UI_MS });
+  const linkUrl = await nthCapturedUrl(c, 4);
+  issuer!.setNextLogin("ayse");
+  const linked = await browser!.follow(linkUrl);
+  await expect(linked.getByTestId("auth-result"), `browser trail:\n${browser!.trail().join("\n")}`).toHaveText(PAGE_GOOGLE_LINKED, { timeout: UI_MS });
+  await screenshot(linked, t, "linked-browser");
+  await expect(section.getByTestId("sign-in-pending")).toHaveCount(0, { timeout: UI_MS });
+  await expect(section.getByTestId("link-google")).toHaveCount(0, { timeout: UI_MS });
+  await expectSignedInAs(section, who);
+  expect(bindingMethods(c)).toEqual(["passkey"]);
+  expect(authRows(c).accounts.map((a) => a.accountId)).toEqual([FAKE_ACCOUNTS.ayse.sub]);
+  expect(userIds(c)).toEqual(owner);
+
+  // Recovery: signed out, Google signs the owner in.
+  await signOutOf(section);
+  const recoverUrl = await startGoogle(c, section, 5);
+  issuer!.setNextLogin("ayse");
+  const recovered = await browser!.follow(recoverUrl);
+  await expect(recovered.getByTestId("auth-result"), `browser trail:\n${browser!.trail().join("\n")}`).toHaveText(PAGE_SIGNED_IN, { timeout: UI_MS });
+  await expectSignedInAs(section, who);
+  expect(userIds(c)).toEqual(owner);
+  expect(bindingMethods(c)).toEqual(["google"]);
+  await screenshot(c.page, t, "recovered-with-google");
+  const hits = noSecretsLeft(c, [...browser!.sessionTokens(), ...browser!.attemptCookies(), ...idTokensSoFar(), ...(await capturedUrls(c)).map(attemptOf)]);
+  evidence(t, { implicitLinkSameEmail: "refused", explicitLink: PAGE_GOOGLE_LINKED, linkedSub: "ayse", recoveredWithGoogle: true, users: 1, secretHits: hits });
+});
+
+test("passkey-delete", async () => {
+  const t = "passkey-delete";
+  await startAuthRig();
+  const c = track(await launchInstance("C", { env: authEnv() }));
+  const section = await signInSection(c.page);
+  const first = await signUpPasskeyFirst(c, section, DENIZ, 1, t);
+  // A second passkey, on another authenticator.
+  const url = await startPasskey(c, section, "add-passkey", 2);
+  const page = await openPasskeyPage(url, "add");
+  await page.getByTestId("passkey-go").click();
+  await expect(page.getByTestId("auth-result")).toHaveText(PAGE_PASSKEY_ADDED, { timeout: UI_MS });
+  const second = await browser!.credentials();
+  const rows = section.getByTestId("passkey-row");
+  await expect(rows).toHaveCount(2, { timeout: UI_MS });
+  await screenshot(c.page, t, "two-passkeys");
+
+  // The first passkey is deleted.
+  const firstId = credentialIdOf(first[0]!);
+  await section.locator(`[data-testid="passkey-row"][data-credential="${firstId}"]`).getByTestId("passkey-delete").click();
+  await expect(rows).toHaveCount(1, { timeout: UI_MS });
+  expect(passkeyRows(c).map((r) => r.credentialID)).toEqual([credentialIdOf(second[0]!)]);
+  await screenshot(c.page, t, "one-left");
+
+  // The last one, with no Google account linked, is refused with copy.
+  await rows.first().getByTestId("passkey-delete").click();
+  await expect(section.getByTestId("passkey-delete-refused")).toHaveText(COPY_LAST_CREDENTIAL, { timeout: UI_MS });
+  await expect(rows).toHaveCount(1);
+  expect(passkeyRows(c).length).toBe(1);
+  const direct = await rpcDetailed(c.page, "DeletePasskey", { id: passkeyRowIds(c)[0]! });
+  expect(direct.ok).toBe(false);
+  expect(passkeyRows(c).length).toBe(1);
+  await screenshot(c.page, t, "last-refused");
+
+  // The deleted passkey no longer signs in; the kept one does.
+  await signOutOf(section);
+  const gone = await startPasskey(c, section, "sign-in-passkey", 3);
+  const gonePage = await openPasskeyPage(gone, "authenticate", first);
+  await gonePage.getByTestId("passkey-go").click();
+  await expect(gonePage.getByTestId("auth-result")).toHaveText(PAGE_DIDNT_FINISH, { timeout: UI_MS });
+  expect(authRows(c).sessions).toBe(0);
+  await passkeySignIn(c, section, second, 4);
+  await expectSignedInAs(section, DENIZ);
+  const hits = noSecretsLeft(c, [...browser!.attemptCookies(), ...(await capturedUrls(c)).map(attemptOf)]);
+  evidence(t, { deleted: 1, lastRefused: COPY_LAST_CREDENTIAL, directDeleteOfLastRefused: !direct.ok, deletedPasskeySignsIn: false, keptPasskeySignsIn: true, secretHits: hits });
+});
+
+test("passkey-first-atomic", async () => {
+  const t = "passkey-first-atomic";
+  await startAuthRig();
+  const failDir = mkdtempSync(join(tmpdir(), "aftermath-passkey-fail-"));
+  const failFile = join(failDir, "fail");
+  writeFileSync(failFile, "1");
+  try {
+    const c = track(await launchInstance("C", { env: authEnv({ AFTERMATH_TEST_FAIL_PASSKEY_INSERT_FILE: failFile }) }));
+    const section = await signInSection(c.page);
+    // The passkey insert fails after the account was made: nothing of it may stay.
+    const url = await startPasskey(c, section, "sign-in-passkey", 1);
+    const page = await openPasskeyPage(url, "register");
+    await page.getByTestId("passkey-name").fill(DENIZ.name);
+    await page.getByTestId("passkey-email").fill(DENIZ.email);
+    await page.getByTestId("passkey-go").click();
+    await expect(page.getByTestId("auth-result")).toHaveText(PAGE_DIDNT_FINISH, { timeout: UI_MS });
+    await screenshot(page, t, "insert-failed");
+    await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false");
+    expect(userIds(c)).toEqual([]);
+    expect(passkeyRows(c)).toEqual([]);
+    expect(authRows(c).sessions).toBe(0);
+    // The owner slot is still open: the same person signs up once the store works again.
+    rmSync(failFile);
+    await expect(section.getByTestId("sign-in-passkey")).toBeVisible({ timeout: UI_MS });
+    await signUpPasskeyFirst(c, section, DENIZ, 2, t);
+    expect(userIds(c).length).toBe(1);
+    expect(passkeyRows(c).length).toBe(1);
+    await screenshot(c.page, t, "signed-up-after");
+    evidence(t, { failedSignUpLeft: { users: 0, passkeys: 0, sessions: 0 }, ownerSlotOpenAfterFailure: true });
+  } finally {
+    rmSync(failDir, { recursive: true, force: true });
+  }
+});
+
+test("passkey-other-port-cannot-replace-challenge", async () => {
+  const t = "passkey-other-port-cannot-replace-challenge";
+  await startAuthRig();
+  const a = track(await launchInstance("A", { env: authEnv() }));
+  const { section, credentials } = await ownerWithPasskey(a, t);
+  await signOutOf(section);
+  const port = await a.serverPort();
+  const evil = createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end("<!doctype html><title>other port</title><p>another localhost app</p>");
+  });
+  await new Promise<void>((done) => evil.listen(0, "127.0.0.1", done));
+  const evilOrigin = `http://localhost:${(evil.address() as AddressInfo).port}`;
+  try {
+    const url = await startPasskey(a, section, "sign-in-passkey", 3);
+    const page = await openPasskeyPage(url, "authenticate", credentials);
+    const ours = await manualAssertion(page, { userVerification: "required", post: false });
+    // A page on another localhost port is same-site: the browser sends it the Strict cookie.
+    const other = await page.context().newPage();
+    await other.goto(evilOrigin);
+    await other.evaluate(async (base) => {
+      await fetch(`${base}/api/auth/passkey/generate-authenticate-options`, { credentials: "include", mode: "no-cors" }).catch(() => undefined);
+      await fetch(`${base}/api/auth/passkey/generate-authenticate-options`, { credentials: "include" }).catch(() => undefined);
+    }, `http://localhost:${port}`);
+    await screenshot(other, t, "other-port");
+    // Had either request reached Better Auth, the attempt's challenge would be another one now.
+    const status = await postVerify(page, ours.body);
+    expect(status).toBe(200);
+    await page.goto(`http://localhost:${port}/auth/done`);
+    await expect(page.getByTestId("auth-result")).toHaveText(PAGE_SIGNED_IN, { timeout: UI_MS });
+    await expectSignedInAs(section, FAKE_ACCOUNTS.owner);
+    evidence(t, { otherPortRequests: 2, challengeKept: true, verifyStatus: status });
+  } finally {
+    await new Promise<void>((done) => evil.close(() => done()));
+  }
+});
+
+test("passkey-uv-required", async () => {
+  const t = "passkey-uv-required";
+  await startAuthRig();
+  const a = track(await launchInstance("A", { env: authEnv() }));
+  const { section, credentials } = await ownerWithPasskey(a, t);
+  await signOutOf(section);
+  const url = await startPasskey(a, section, "sign-in-passkey", 3);
+  const page = await browser!.follow(url);
+  await browser!.addVirtualAuthenticator(credentials, { userVerified: false });
+  await expect(page.getByTestId("passkey-ceremony")).toHaveAttribute("data-mode", "authenticate", { timeout: UI_MS });
+  const result = await manualAssertion(page, { userVerification: "discouraged", post: true });
+  expect(result.status).toBe(HTTP_BAD_REQUEST);
+  await expect.poll(() => a.output().includes("User verification required, but user could not be verified"), { timeout: UI_MS }).toBe(true);
+  await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false");
+  expect(authRows(a).sessions).toBe(0);
+  await screenshot(a.page, t, "refused");
+  evidence(t, { userVerified: false, status: result.status, refusedBy: "user verification", sessions: 0 });
+});
+
+test("passkey-verify-replay-refused", async () => {
+  const t = "passkey-verify-replay-refused";
+  await startAuthRig();
+  const a = track(await launchInstance("A", { env: authEnv() }));
+  const { section, credentials } = await ownerWithPasskey(a, t);
+  await signOutOf(section);
+  const port = await a.serverPort();
+  const url = await startPasskey(a, section, "sign-in-passkey", 3);
+  const page = await openPasskeyPage(url, "authenticate", credentials);
+  const first = await manualAssertion(page, { userVerification: "required", post: true });
+  expect(first.status).toBe(200);
+  // Replayed in the same (now bound) attempt.
+  const sameAttempt = await postVerify(page, first.body);
+  expect(sameAttempt).toBe(HTTP_NOT_FOUND);
+  await page.goto(`http://localhost:${port}/auth/done`);
+  await expect(page.getByTestId("auth-result")).toHaveText(PAGE_SIGNED_IN, { timeout: UI_MS });
+  await expectSignedInAs(section, FAKE_ACCOUNTS.owner);
+  await signOutOf(section);
+  // Replayed inside a new live attempt (after its own options were handed out, too).
+  const again = await startPasskey(a, section, "sign-in-passkey", 4);
+  const next = await openPasskeyPage(again, "authenticate", credentials);
+  const newAttempt = await postVerify(next, first.body);
+  expect(newAttempt).toBe(HTTP_NOT_FOUND);
+  await next.evaluate(async () => (await fetch("/api/auth/passkey/generate-authenticate-options")).status);
+  const afterOptions = await postVerify(next, first.body);
+  expect(afterOptions).toBe(HTTP_NOT_FOUND);
+  await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false");
+  expect(authRows(a).sessions).toBe(0);
+  await screenshot(a.page, t, "replays-refused");
+  evidence(t, { firstStatus: first.status, replaySameAttempt: sameAttempt, replayNewAttempt: newAttempt, replayAfterNewOptions: afterOptions, sessions: 0 });
+});
+
+test("passkey-add-signed-out-refused", async () => {
+  const t = "passkey-add-signed-out-refused";
+  await startAuthRig();
+  const a = track(await launchInstance("A", { env: authEnv() }));
+  const section = await readySignIn(a);
+  await signInWithGoogle(a, section, "owner", 1, t);
+  // An add-passkey attempt opened while signed in; this Mac signs out before its page opens.
+  const started = await rpcDetailed(a.page, "AuthStart", { method: "passkey", purpose: "add-passkey" });
+  expect(started.ok).toBe(true);
+  const url = (started as { ok: true; value: { url: string } }).value.url;
+  const signedOut = await rpcDetailed(a.page, "SignOut", {});
+  expect(signedOut.ok).toBe(true);
+  await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false", { timeout: UI_MS });
+  const page = await browser!.follow(url);
+  await expect(page.getByTestId("auth-result")).toHaveText(PAGE_DIDNT_FINISH, { timeout: UI_MS });
+  await expect(page.getByTestId("passkey-go")).toHaveCount(0);
+  const route = await page.evaluate(async () => (await fetch("/api/auth/passkey/generate-register-options")).status);
+  expect(route).toBe(HTTP_NOT_FOUND);
+  // And none can be opened while signed out.
+  const refused = await rpcDetailed(a.page, "AuthStart", { method: "passkey", purpose: "add-passkey" });
+  expect(refused.ok).toBe(false);
+  expect((refused as { ok: false; error: Record<string, unknown> | undefined }).error?.reason).toBe("not-signed-in");
+  expect(passkeyRows(a)).toEqual([]);
+  await screenshot(page, t, "refused-page");
+  evidence(t, { pageAfterSignOut: PAGE_DIDNT_FINISH, registerRoute: route, authStartWhileSignedOut: "not-signed-in", passkeys: 0 });
 });

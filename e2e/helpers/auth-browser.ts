@@ -74,7 +74,7 @@ export type CaptureBrowser = {
    * `credentials` are put into it first (a passkey made in an earlier context: each `follow` is a
    * fresh context, and an authenticator lives with its page).
    */
-  addVirtualAuthenticator(credentials?: readonly VirtualCredential[]): Promise<string>;
+  addVirtualAuthenticator(credentials?: readonly VirtualCredential[], opts?: { userVerified?: boolean }): Promise<string>;
   /** The credentials the newest virtual authenticator holds now. */
   credentials(): Promise<VirtualCredential[]>;
   /** Every session token the app's server set (the token part, before the signature), oldest first. */
@@ -160,7 +160,7 @@ export async function captureBrowser(): Promise<CaptureBrowser> {
       await page.goto(url, { timeout: NAVIGATION_MS });
       return page;
     },
-    addVirtualAuthenticator: async (credentials) => {
+    addVirtualAuthenticator: async (credentials, opts) => {
       if (latest === undefined) throw new Error("capture browser: no page yet");
       const cdp = await latest.context().newCDPSession(latest);
       await cdp.send("WebAuthn.enable");
@@ -170,7 +170,8 @@ export async function captureBrowser(): Promise<CaptureBrowser> {
           transport: "internal",
           hasResidentKey: true,
           hasUserVerification: true,
-          isUserVerified: true,
+          // A test may make it fail user verification (the spec's authenticators always verify).
+          isUserVerified: opts?.userVerified ?? true,
         },
       });
       for (const credential of credentials ?? []) {
