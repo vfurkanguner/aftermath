@@ -47,6 +47,7 @@ import { DIAGNOSTICS_ENV, FAKE_CLAUDE_AUTH, P9_FIXTURES_DIR } from "./helpers/ph
 import { draftPanel } from "./helpers/phase10";
 import { avdEnv, createAvd } from "./helpers/avd-fixtures.mjs";
 import { makeGitRepo } from "./helpers/project";
+import { ACTIVITY as TYPING_ACTIVITY, buildTypingApk } from "./fixtures/phase-12/typing-app/build.mjs";
 import { appKeyHome, FixtureAdb, nodeShare } from "./helpers/fixture-adb";
 import { openColumn, settled } from "./helpers/phase11";
 import { p12, sleep } from "./helpers/phase12";
@@ -1040,7 +1041,8 @@ test("device-input-mapping-android", async () => {
   // Task 4: Android rotated from the tab. The emulator's picture comes turned (the server sends
   // the orientation once the emulator reports it), touches stay portrait pixels: a click on what
   // the canvas shows must land there in every orientation of the Rotate cycle. The target is
-  // Settings' search bar, found by the spec's own adb (scoped to this fixture's serial).
+  // the typing app's target (installed and found by the spec's own adb, scoped to this fixture's
+  // serial): each click must raise its count in the mirror line.
   await expect(P().getByTestId("device-view")).toHaveAttribute("data-platform", "android");
   const list = await rpc!.ok<{ android: { avd: string; port?: number }[] }>("ListDevices", {});
   const port = list.android.find((d) => d.avd === AVD)?.port;
@@ -1053,49 +1055,55 @@ test("device-input-mapping-android", async () => {
     const size = /(\d+)x(\d+)/.exec((await adb.shell(serial, "wm", "size")))!;
     const natural = { width: Number(size[1]), height: Number(size[2]) };
     const ANDROID_TURNS: Record<string, number> = { portrait: 0, "landscape-left": 1, "landscape-right": 3 };
+    await adb.install(serial, buildTypingApk());
+    await adb.shell(serial, "am", "start", "-W", "-S", "-n", TYPING_ACTIVITY, "--es", "mode", "target");
     for (const orientation of ["portrait", "landscape-left", "landscape-right"] as const) {
       if (orientation !== "portrait") {
         await P().getByTestId("device-rotate").click();
         await expect(P().getByTestId("device-view")).toHaveAttribute("data-orientation", orientation, { timeout: UI_MS });
       }
-      await adb.shell(serial, "am", "start", "-W", "-n", "com.android.settings/.Settings");
-      await sleep(3_000);
+      // The typing app's target (fix round 3: Settings' collapsing header and search view moved
+      // and closed on their own): a small square off the centre; its clicks show in the mirror.
+      await sleep(2_000);
+      const clicksNow = (xml: string): number => Number(/text="field=[^"]*\|clicks=(\d+)"/.exec(xml)?.[1] ?? "-1");
       let share: { u: number; v: number } | null = null;
       let lastDump = "";
       const by = Date.now() + 30_000;
       while (share === null && Date.now() < by) {
         lastDump = await adb.shell(serial, "uiautomator", "dump", "/dev/tty");
-        share = nodeShare(lastDump, /text="Search settings"|search_action_bar/, natural, ANDROID_TURNS[orientation]!);
+        share = nodeShare(lastDump, /content-desc="aftermath_target"/, natural, ANDROID_TURNS[orientation]!);
         if (share === null) await sleep(1_000);
       }
       if (share === null) {
         mkdirSync(artifactDir, { recursive: true });
         writeFileSync(join(artifactDir, `device-input-mapping-android--${orientation}-dump.txt`), `${(await adb.shell(serial, "wm", "size"))}\n${lastDump}`);
-        await canvasPng(`device-input-mapping-android--${orientation}-no-search`);
+        await canvasPng(`device-input-mapping-android--${orientation}-no-target`);
       }
-      expect(share, `${orientation}: Settings' search bar`).not.toBeNull();
+      expect(share, `${orientation}: the typing app's target`).not.toBeNull();
+      const before = clicksNow(lastDump);
+      expect(before, "the mirror shows the click count").toBeGreaterThanOrEqual(0);
       // The canvas shows the picture as it comes: a share of the canvas is a share of the picture.
       const box = (await canvas().boundingBox())!;
       await P().mouse.move(box.x + share!.u * box.width, box.y + share!.v * box.height);
       await P().mouse.down();
       await sleep(TAP_HOLD_MS);
       await P().mouse.up();
-      let opened = false;
+      let after = before;
       const seen: string[] = [];
       const openBy = Date.now() + 15_000;
-      while (!opened && Date.now() < openBy) {
+      while (after === before && Date.now() < openBy) {
         await sleep(1_000);
         const dump = await adb.shell(serial, "uiautomator", "dump", "/dev/tty").catch((e: unknown) => `error: ${String(e)}`);
-        seen.push(`${dump.length} bytes; ${[...new Set([...dump.matchAll(/package="([^"]+)"/g)].map((m) => m[1]))].join(",")}`);
-        opened = /settings\.intelligence|open_search_view/.test(dump);
+        seen.push(`${dump.length} bytes; clicks ${clicksNow(dump)}`);
+        after = clicksNow(dump);
       }
+      const opened = after === before + 1;
       await canvasPng(`device-input-mapping-android--${orientation}`);
-      if (!opened) writeFileSync(join(artifactDir, `device-input-mapping-android--${orientation}-after-click.txt`), `${JSON.stringify({ share, box, seen }, null, 2)}\n`);
+      if (!opened) writeFileSync(join(artifactDir, `device-input-mapping-android--${orientation}-after-click.txt`), `${JSON.stringify({ share, box, before, seen }, null, 2)}\n`);
       results.push({ orientation, turns: await P().getByTestId("device-view").getAttribute("data-turns"), share: share!, opened });
-      expect(opened, `${orientation}: the click opened Settings' search`).toBe(true);
-      await adb.shell(serial, "input", "keyevent", "KEYCODE_BACK");
-      await adb.shell(serial, "input", "keyevent", "KEYCODE_HOME");
+      expect(opened, `${orientation}: the click landed on the target (clicks ${before} → ${after})`).toBe(true);
     }
+    await adb.shell(serial, "input", "keyevent", "KEYCODE_HOME");
     // Back to portrait for the next tests.
     await P().getByTestId("device-rotate").click();
     await expect(P().getByTestId("device-view")).toHaveAttribute("data-orientation", "portrait", { timeout: UI_MS });

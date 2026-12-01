@@ -33,6 +33,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { createServer, type Server } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { ACTIVITY as TYPING_ACTIVITY, buildTypingApk } from "./fixtures/phase-12/typing-app/build.mjs";
 import { appKeyHome, FixtureAdb, hostQuery } from "./helpers/fixture-adb";
 import { type Launched } from "./helpers/launch";
 import { psAll } from "./helpers/packaged";
@@ -71,7 +72,6 @@ const TOOL_NAMES = ["device_screenshot", "device_tap", "device_swipe", "device_t
 /** Spec value: the screenshot's longest side. */
 const SCREEN_MAX = 1600;
 /** Tool copy (server `DEVICE_TOOL_COPY`). */
-const COPY_NONE = "This chat has no device open. The owner opens one in this chat's Device tab (side panel).";
 const COPY_TAKEN = (title: string) =>
   `This chat's device is now in use by "${title}". Only that chat's tools reach it; the owner can take it back with Take over in this chat's Device tab.`;
 const COPY_ENDED = "This chat's device is no longer open (it was closed or shut down). The owner can open it again in this chat's Device tab.";
@@ -114,7 +114,13 @@ const SETTINGS_PKG = "com.android.settings";
 const IOS_SETTINGS = "com.apple.Preferences";
 const THREE_BUTTON_OVERLAY = "com.android.internal.systemui.navbar.threebutton";
 const NAV_THREE_BUTTON = "0";
-const SEARCH_BAR = /Search settings|search_action_bar/;
+/** The typing app's mirror line (fix round 3: typing tests type into it, not into Settings). */
+const MIRROR = /"(field=[^"]*)" desc="aftermath_mirror"/;
+const NO_SERVER = "no aftermath-device server on this turn";
+const COPY_EMPTY_AFTER = (n: number) =>
+  `Sent ${n} characters, but the focused field is empty afterwards and may not be the field they went to (focus can move on by itself); they were not typed again.`;
+const COPY_NOTHING_ARRIVED = (shown: string) =>
+  `The focused field shows "${shown}" before and after typing: the keys did not arrive. Check device_screenshot before typing again.`;
 const GATE_TITLE = "Device tools adb gate";
 /** How long after the app's audit line the exit-status test cuts the connection. */
 const CUT_AFTER_MS = 60;
@@ -166,6 +172,7 @@ test.describe.serial("device tools", () => {
   let repo = "";
   let scratch = "";
   let noAdbFile = "";
+  let typingApk = "";
   let pages: Server | null = null;
   let pagesPort = 0;
   const typedOnPage: string[] = [];
@@ -231,17 +238,32 @@ test.describe.serial("device tools", () => {
     return { file, outcome };
   };
   const tree = async (chat: string): Promise<string> => (await ok(chat, "tree")).output;
+  /** The typing app's mirror line in a UI tree (`field=…|field2=…|clicks=n`), or null. */
+  const mirrorOf = (t: string): string | null => MIRROR.exec(t)?.[1] ?? null;
   /**
-   * Settings' search view, open with its field focused. Keys that land while it is still opening
-   * make Settings close it again (runs f1and/f2and and the earlier parallel run: the tool read
-   * "wallpaper" back, then the next tree showed Settings' main page), which is the app, not the
-   * tool; the typing tests wait for it, as a person would.
+   * The typing app (fix round 3: Settings' search view moved and closed on its own, runs
+   * f2and–f8and and both round-2 evidence attempts) on `serial`, freshly started in `mode`:
+   * installed once per serial and started by the spec's own scoped adb, with the app's key. Waits
+   * until the tool's UI tree shows it with its field focused (or its target, in `target` mode).
    */
-  const searchOpen = async (chat: string): Promise<void> => {
+  const typingInstalled = new Set<string>();
+  const typingApp = async (chat: string, serial: string, mode: string): Promise<string> => {
+    const adb = await FixtureAdb.start(appKeyHome(app!.dataDir));
+    try {
+      await adb.connect(serial);
+      if (!typingInstalled.has(serial)) {
+        await adb.install(serial, typingApk);
+        typingInstalled.add(serial);
+      }
+      await adb.shell(serial, "am", "start", "-W", "-S", "-n", TYPING_ACTIVITY, "--es", "mode", mode);
+    } finally {
+      adb.stop();
+    }
     const by = Date.now() + 30_000;
     for (;;) {
-      if (/open_search_view_edit_text[^\n]*focused|EditText[^\n]*focused/.test(await tree(chat))) return;
-      if (Date.now() > by) throw new Error("Settings' search view did not open");
+      const t = await tree(chat);
+      if (mirrorOf(t) !== null && (mode === "target" || /EditText[^\n]*focused/.test(t))) return t;
+      if (Date.now() > by) throw new Error(`the typing app (${mode}) did not come up focused`);
       await sleep(1_000);
     }
   };
@@ -264,6 +286,7 @@ test.describe.serial("device tools", () => {
 
   test.beforeAll(async () => {
     test.setTimeout(TEST_MS);
+    typingApk = buildTypingApk();
     sweepStaleAvdHomes();
     ownerAvdsBefore = ownerAvdStamps();
     foreign = foreignEmulatorPids();
@@ -447,15 +470,26 @@ test.describe.serial("device tools", () => {
 
   test("device-tools-scoped-ios", async () => {
     test.setTimeout(TEST_MS);
-    // Review Focus 4: B never opened a device; the owner shuts I's simulator down from Terminal.
-    const none = await tool(chats.B, "shot");
-    expect([none.isError, none.output]).toEqual([true, COPY_NONE]);
+    // Review Focus 4, fix round 3: a turn gets the device tools only while its chat owns an open
+    // device. B never opened one: no server at all. I's turn is running when the owner shuts the
+    // simulator down from Terminal: its next call says so; I's next turn gets no server.
+    const none = await turn(chats.B, "shot");
+    expect([none[0]!.isError, none[0]!.output]).toEqual([true, NO_SERVER]);
+    const mid = await send(chats.I, "midtoggle");
+    await until(() => callsOf(chats.I, mid.turnId).some((c) => c.output !== ""), TURN_MS, "the turn's first screenshot");
     simctl("shutdown", SIM().udid);
     await sleep(SETTLE_MS * 2);
-    const gone = await tool(chats.I, "shot");
-    expect([gone.isError, gone.output]).toEqual([true, COPY_ENDED]);
+    await send(chats.B, "release");
+    await waitTurnEnd(app!.dataDir, chats.I, mid.turnId, TURN_MS);
+    const midCalls = callsOf(chats.I, mid.turnId);
+    expect(midCalls.map((c) => [c.isError, c.isError ? c.output : "ok"])).toEqual([
+      [false, "ok"],
+      [true, COPY_ENDED],
+    ]);
+    const after = await turn(chats.I, "shot");
+    expect([after[0]!.isError, after[0]!.output]).toEqual([true, NO_SERVER]);
     expect(simState(sims!.set, SIM().udid), "no fixture simulator left booted").toBe("shutdown");
-    evidence("device-tools-scoped-ios", { none: none.output, gone: gone.output });
+    evidence("device-tools-scoped-ios", { none: none[0]!.output, midTurnAfterShutdown: midCalls[1]!.output, nextTurn: after[0]!.output });
   });
 
   // ------------------------------------------------------------------ Android
@@ -500,22 +534,33 @@ test.describe.serial("device tools", () => {
 
   test("device-tools-type-launch-url-android", async () => {
     test.setTimeout(TEST_MS);
-    // Launch Settings by package; type straight into its search as it opens (it drops the first
-    // keys while it settles: the tool reads the field back and puts in what was lost); a literal
-    // `%s` is typed as given; a URL opens the dialer.
+    // Launch by package (Settings); typing into the typing app (fix round 3), read back by the tool
+    // and checked again against the app's own mirror line:
+    // - plain: a literal `%s` is typed as given;
+    // - drop:2: the field drops the first keys (an app still settling): the tool puts in the head;
+    // - advance: focus moves on once the field is full: the empty field afterwards is not retyped;
+    // - clear: the field empties itself: "the keys did not arrive", never "Typed".
+    // A URL opens the dialer; on the launcher (no field) the keys are sent and said so.
     const launched = await ok(chats.K, `launch ${SETTINGS_PKG}`);
     await sleep(SETTLE_MS);
-    let settings = await tree(chats.K);
-    const search = centerOf(settings, SEARCH_BAR);
-    expect(search, "Settings' search bar").not.toBeNull();
-    await ok(chats.K, `tap ${search!.x} ${search!.y}`);
-    await searchOpen(chats.K);
-    // One text with a literal `%s` in it (which `input text` would turn into a space): the tool's
-    // read-back, a uiautomator dump of the device taken right after the keys, shows it as given.
-    // It is not read again later: on this AVD Settings sometimes closes its search view a moment
-    // after typing (runs f2and–f8and; cause not found, the keys sent were only the text).
+    expect(await tree(chats.K), "Settings is in front").toMatch(/com\.android\.settings/);
+    const serial = await serialOf(AVD_K);
+    await typingApp(chats.K, serial, "plain");
     const typed = await ok(chats.K, "type wall%sp");
     expect(typed.output, "typed as given, %s included").toBe(COPY_SHOWS(7, "wall%sp"));
+    expect(mirrorOf(await tree(chats.K))).toBe("field=wall%sp|field2=|clicks=0");
+    await typingApp(chats.K, serial, "drop:2");
+    const repaired = await ok(chats.K, "type wallpaper");
+    expect(repaired.output, "the dropped head was put in").toBe(COPY_SHOWS(9, "wallpaper"));
+    expect(mirrorOf(await tree(chats.K))).toBe("field=wallpaper|field2=|clicks=0");
+    await typingApp(chats.K, serial, "advance");
+    const advanced = await ok(chats.K, "type 1234");
+    expect(advanced.output, "an empty field afterwards: not retyped").toBe(COPY_EMPTY_AFTER(4));
+    expect(mirrorOf(await tree(chats.K)), "typed once, into the first field").toBe("field=1234|field2=|clicks=0");
+    await typingApp(chats.K, serial, "clear");
+    const cleared = await tool(chats.K, "type abc");
+    expect([cleared.isError, cleared.output]).toEqual([true, COPY_NOTHING_ARRIVED("")]);
+    await shot(chats.K, "device-tools-type-launch-url-android--typing-app");
     const notInstalled = await tool(chats.K, "launch com.example.notinstalled");
     expect(notInstalled.isError).toBe(true);
     expect(notInstalled.output).toBe("Could not launch com.example.notinstalled: it is not installed on this emulator.");
@@ -529,7 +574,16 @@ test.describe.serial("device tools", () => {
     await sleep(SETTLE_MS);
     const blind = await ok(chats.K, "type hello");
     expect(blind.output).toBe(COPY_NOT_READ(5));
-    evidence("device-tools-type-launch-url-android", { launched: launched.output, typed: typed.output, dialer: /555.?0142/.exec(dialer)?.[0], notInstalled: notInstalled.output, blind: blind.output });
+    evidence("device-tools-type-launch-url-android", {
+      launched: launched.output,
+      plain: typed.output,
+      drop2: repaired.output,
+      advance: advanced.output,
+      clear: cleared.output,
+      dialer: /555.?0142/.exec(dialer)?.[0],
+      notInstalled: notInstalled.output,
+      blind: blind.output,
+    });
   });
 
   test("device-tools-ui-tree-android", async () => {
@@ -555,11 +609,7 @@ test.describe.serial("device tools", () => {
     // Review M5: typing on an AVD with a keyboard when there is no adb goes as the emulator's gRPC
     // text key event (unverified, and said so). adb is switched off for the app with the dev-only
     // file switch, then on again to read the field.
-    await ok(chats.K, `launch ${SETTINGS_PKG}`);
-    await sleep(SETTLE_MS);
-    const search = centerOf(await tree(chats.K), SEARCH_BAR);
-    await ok(chats.K, `tap ${search!.x} ${search!.y}`);
-    await searchOpen(chats.K);
+    await typingApp(chats.K, await serialOf(AVD_K), "plain");
     writeFileSync(noAdbFile, "");
     let typed: ToolOutcome;
     try {
@@ -570,7 +620,7 @@ test.describe.serial("device tools", () => {
     expect(typed.output).toBe(COPY_GRPC_TYPED(7));
     await sleep(SETTLE_MS);
     // Every character, the first included (re-review minor: "attery" is a dropped key, not a pass).
-    expect(await tree(chats.K), "gRPC typing reached the field whole").toMatch(/EditText "battery"/);
+    expect(mirrorOf(await tree(chats.K)), "gRPC typing reached the field whole").toBe("field=battery|field2=|clicks=0");
     evidence("device-tools-grpc-typing-android", { typed: typed.output });
   });
 
@@ -612,18 +662,14 @@ test.describe.serial("device tools", () => {
     }
     expect(navMode, "three-button navigation is on").toBe(NAV_THREE_BUTTON);
     Object.assign(facts, await round("three-button"));
-    // Typing without a keyboard (adb `input text`), read back.
-    await ok(chats.N, `launch ${SETTINGS_PKG}`);
-    await sleep(SETTLE_MS);
-    const search = centerOf(await tree(chats.N), SEARCH_BAR);
-    await ok(chats.N, `tap ${search!.x} ${search!.y}`);
-    await searchOpen(chats.N);
+    // Typing without a keyboard (adb `input text`), read back, into the typing app.
+    await typingApp(chats.N, serial, "plain");
     const typedN = await ok(chats.N, "type display");
     expect(typedN.output).toBe(COPY_SHOWS(7, "display"));
     // Non-ASCII has no adb path: refused before anything is typed (review M1).
     const accented = await tool(chats.N, "type café");
     expect([accented.isError, accented.output]).toEqual([true, COPY_ASCII_ONLY]);
-    expect(await tree(chats.N), "nothing more was typed").toMatch(/EditText "display"/);
+    expect(mirrorOf(await tree(chats.N)), "nothing more was typed").toBe("field=display|field2=|clicks=0");
     const siri = await tool(chats.N, "press siri");
     expect([siri.isError, siri.output]).toEqual([true, `This Android emulator has no "siri" button. Buttons here: back, home, overview, power.`]);
     await screenshot(app!.page, "device-tools-press-no-keyboard-android");
@@ -692,6 +738,37 @@ test.describe.serial("device tools", () => {
     const respawned = appAdbServer();
     expect(respawned.port).not.toBe(server.port);
     evidence("device-tools-adb-exit-status-android", { killedPort: server.port, result: calls[0]!.output, log: NO_EXIT_STATUS.source, respawnedPort: respawned.port });
+  });
+
+  test("device-tools-foreign-adb-android", async () => {
+    test.setTimeout(TEST_MS);
+    // Fix round 3, measured: the emulators Aftermath starts trust only Aftermath's own key. Another
+    // adb server with a key of its own (the spec's, standing in for the owner's 5037 server, which
+    // is never touched) connects to K: what does it see, and does the guest show its "Allow USB
+    // debugging?" prompt over the app on screen? Recorded either way; a prompt is dismissed.
+    const serial = await serialOf(AVD_K);
+    await typingApp(chats.K, serial, "plain");
+    const otherKeyHome = join(scratch, "other-adb-key");
+    mkdirSync(otherKeyHome, { recursive: true });
+    const other = await FixtureAdb.start(otherKeyHome);
+    const states: string[] = [];
+    try {
+      for (let i = 0; i < 4; i += 1) {
+        states.push(await other.attach(serial));
+        await sleep(1_000);
+      }
+    } finally {
+      other.stop();
+    }
+    await sleep(SETTLE_MS);
+    const seen = await tree(chats.K);
+    const dialog = /Allow USB debugging|UsbDebugging|usb_debugging|RSA key fingerprint/i.test(seen);
+    const picture = await shot(chats.K, "device-tools-foreign-adb-android--after");
+    if (dialog) await ok(chats.K, "press back");
+    // The app's own server reaches K again on its next call (it reconnects), and the field is intact.
+    expect(mirrorOf(await tree(chats.K)), "the app in front is untouched").toBe("field=|field2=|clicks=0");
+    expect(states.some((st) => st !== "device"), `another key is never authorized (states ${states.join(",")})`).toBe(true);
+    evidence("device-tools-foreign-adb-android", { otherServerStates: states, dialogShown: dialog, picture: picture.file.split("/").pop(), treeHead: seen.split("\n").slice(0, 3) });
   });
 
   test("device-android-rotate-ack", async () => {
@@ -768,39 +845,69 @@ test.describe.serial("device tools", () => {
 
   test("device-tools-scoped-android", async () => {
     test.setTimeout(TEST_MS);
-    // Review Focus 4: a chat's tools reach its own device only.
-    const none = await tool(chats.B, "shot");
-    expect([none.isError, none.output]).toEqual([true, COPY_NONE]);
-    // B takes K's device over: K's tools refuse, naming B; B's reach it.
-    const takenK = await rpc!.ok<Opened>("TakeOverDevice", { deviceSessionId: opened.K!.deviceSessionId, chatKey: chats.B });
-    const fromK = await turn(chats.K, "press home");
-    expect([fromK[0]!.isError, fromK[0]!.output]).toEqual([true, COPY_TAKEN(TITLES.B)]);
+    // Review Focus 4, fix round 3: a chat's tools reach its own device only, and a turn gets them
+    // only while its chat owns an open device. What happens during a turn (a take-over, a close)
+    // is refused per call with copy saying so (the `midtoggle` turn: a screenshot, a barrier that
+    // another chat's `release` turn opens, a second screenshot).
+    const midTurn = async (chat: string, between: () => Promise<void>, releaser: string): Promise<ToolOutcome[]> => {
+      const mid = await send(chat, "midtoggle");
+      await until(() => callsOf(chat, mid.turnId).some((c) => c.output !== ""), TURN_MS, "the turn's first screenshot");
+      await between();
+      await send(releaser, "release");
+      await waitTurnEnd(app!.dataDir, chat, mid.turnId, TURN_MS);
+      return callsOf(chat, mid.turnId);
+    };
+    const none = await turn(chats.B, "shot");
+    expect([none[0]!.isError, none[0]!.output], "a chat without a device gets no device server").toEqual([true, NO_SERVER]);
+    // B takes K's device over during K's turn: K's next call refuses, naming B.
+    let takenK: Opened | null = null;
+    const fromK = await midTurn(chats.K, async () => {
+      takenK = await rpc!.ok<Opened>("TakeOverDevice", { deviceSessionId: opened.K!.deviceSessionId, chatKey: chats.B });
+    }, chats.B);
+    expect(fromK.map((c) => [c.isError, c.isError ? c.output : "ok"])).toEqual([
+      [false, "ok"],
+      [true, COPY_TAKEN(TITLES.B)],
+    ]);
+    const kNext = await turn(chats.K, "press home");
+    expect([kNext[0]!.isError, kNext[0]!.output], "K owns no device now").toEqual([true, NO_SERVER]);
     const fromB = await shot(chats.B, "device-tools-scoped-android--b-owns-k");
     expect(pngSize(fromB.file)).toEqual(fit(opened.K!.screen.width, opened.K!.screen.height));
-    // Review I5: B also takes N, then closes N's tab while K stays open in B: B's tools say N is
-    // closed; they never move to K on their own.
+    // Review I5: B also takes N, then closes N's tab during a turn while K stays open in B: B's
+    // tools say N is closed; they never move to K on their own (B's next turn gets no server).
     const takenN = await rpc!.ok<Opened>("TakeOverDevice", { deviceSessionId: opened.N!.deviceSessionId, chatKey: chats.B });
-    await rpc!.ok("CloseDevice", { deviceSessionId: takenN.deviceSessionId });
-    const afterClose = await tool(chats.B, "shot");
-    expect([afterClose.isError, afterClose.output], "closed: no hand-over to the chat's other device").toEqual([true, COPY_ENDED]);
-    const tapAfterClose = await tool(chats.B, "tap 10 10");
-    expect([tapAfterClose.isError, tapAfterClose.output]).toEqual([true, COPY_ENDED]);
+    const fromBClosing = await midTurn(chats.B, async () => {
+      await rpc!.ok("CloseDevice", { deviceSessionId: takenN.deviceSessionId });
+    }, chats.K);
+    expect(fromBClosing.map((c) => [c.isError, c.isError ? c.output : "ok"]), "closed: no hand-over to the chat's other device").toEqual([
+      [false, "ok"],
+      [true, COPY_ENDED],
+    ]);
+    const bNext = await turn(chats.B, "tap 10 10");
+    expect([bNext[0]!.isError, bNext[0]!.output], "no hand-over to K").toEqual([true, NO_SERVER]);
     // B opens K again in its tab: the tools reach K again.
     const reopened = await rpc!.ok<Opened>("OpenDevice", { platform: "android", id: AVD_K, chatKey: chats.B }, 60_000);
-    expect(reopened.deviceSessionId).toBe(takenK.deviceSessionId);
+    expect(reopened.deviceSessionId).toBe(takenK!.deviceSessionId);
     await shot(chats.B, "device-tools-scoped-android--b-reopened-k");
-    // B closes K too: ended; K's chat still names nobody else's device.
-    await rpc!.ok("CloseDevice", { deviceSessionId: takenK.deviceSessionId });
-    const closed = await tool(chats.B, "tap 10 10");
-    expect([closed.isError, closed.output]).toEqual([true, COPY_ENDED]);
-    const fromKAfter = await tool(chats.K, "shot");
-    expect([fromKAfter.isError, fromKAfter.output]).toEqual([true, COPY_ENDED]);
+    // B closes K too: no device, no server; K's chat names nobody else's device.
+    await rpc!.ok("CloseDevice", { deviceSessionId: takenK!.deviceSessionId });
+    const closed = await turn(chats.B, "tap 10 10");
+    expect([closed[0]!.isError, closed[0]!.output]).toEqual([true, NO_SERVER]);
+    const fromKAfter = await turn(chats.K, "shot");
+    expect([fromKAfter[0]!.isError, fromKAfter[0]!.output]).toEqual([true, NO_SERVER]);
     // Every device call the app made named only the fixtures; owner AVD files are unchanged.
     const audited = auditOfApp(auditFileOf(avds!), sims!, avds!, foreign, adbSerials);
     expect(audited.violations, "a device call outside the fixtures").toEqual([]);
     expect(audited.counts.adb ?? 0, "adb calls were audited").toBeGreaterThan(0);
     expect(ownerAvdStamps()).toEqual(ownerAvdsBefore);
-    evidence("device-tools-scoped-android", { none: none.output, taken: fromK[0]!.output, closedNoHandOver: afterClose.output, closed: closed.output, audit: audited.counts });
+    evidence("device-tools-scoped-android", {
+      none: none[0]!.output,
+      takenMidTurn: fromK[1]!.output,
+      kNextTurn: kNext[0]!.output,
+      closedMidTurn: fromBClosing[1]!.output,
+      bNextTurn: bNext[0]!.output,
+      closed: closed[0]!.output,
+      audit: audited.counts,
+    });
   });
 
   test("device-tools-adb-ends-with-app-android", async () => {
@@ -844,18 +951,22 @@ test.describe.serial("device tools", () => {
     const recordedPids = record.procs.map((p) => p.pid);
     expect(recordedPids, "the killed app's record names its adb server and emulator").toEqual(expect.arrayContaining([killed.pid, killed.guardPid]));
     const sweepsBefore = (readFileSync(auditFileOf(avds!), "utf8").match(/^sweep-signal\t/gm) ?? []).length;
+    const checksBefore = readFileSync(auditFileOf(avds!), "utf8").split("\n").filter((l) => l.startsWith("sweep-checked\t")).length;
     const next = await launchDeviceApp(sims!, avds!, { AFTERMATH_TEST_SCRIPTED_AGENT: TOOLS_FIXTURES_DIR }, { dataDir: killedApp.dataDir });
-    let sweep: { recorded: number[]; signalled: number; logged: boolean };
+    let sweep: { recorded: number[]; checked: string[]; signalled: number; logged: boolean };
     try {
       const nextRpc = await DeviceRpc.open(next.page);
       // The device layer (and its sweep) is built before the listener answers.
       await nextRpc.ok("ListDevices", {});
       nextRpc.close();
       const sweepsAfter = (readFileSync(auditFileOf(avds!), "utf8").match(/^sweep-signal\t/gm) ?? []).length;
-      sweep = { recorded: recordedPids, signalled: sweepsAfter - sweepsBefore, logged: /device sweep ended/.test(next.output()) };
+      // Proof that the sweep ran on this record (fix round 3): its own audit line, read count and alive count.
+      const checks = readFileSync(auditFileOf(avds!), "utf8").split("\n").filter((l) => l.startsWith("sweep-checked\t")).slice(checksBefore);
+      sweep = { recorded: recordedPids, checked: checks.map((l) => l.split("\t").slice(1).join(" ")), signalled: sweepsAfter - sweepsBefore, logged: /device sweep ended/.test(next.output()) };
     } finally {
       await next.cleanup();
     }
+    expect(sweep.checked, "the next start's sweep read the whole record (ps answered) and found none alive").toEqual([`${recordedPids.length} 0 ps`]);
     expect(sweep.signalled, "the next start's sweep signalled nothing").toBe(0);
     expect(sweep.logged, "the next start's sweep ended nothing").toBe(false);
     await killedApp.cleanup().catch(() => undefined);

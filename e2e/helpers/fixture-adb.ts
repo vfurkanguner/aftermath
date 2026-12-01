@@ -11,6 +11,7 @@
 // - every call goes over the server's socket protocol and names a serial this spec connected.
 // The rotation math below is the test's own oracle, written apart from the server's on purpose.
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { connect as tcpConnect, createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { ANDROID_SDK } from "./avd-fixtures.mjs";
@@ -203,6 +204,32 @@ export class FixtureAdb {
   /** A command on a connected fixture serial (arguments quoted); its stdout, whole. */
   shell(serial: string, ...args: string[]): Promise<string> {
     return this.exec(serial, args.map(q).join(" "));
+  }
+
+  /**
+   * Installs an APK on a connected fixture serial: `cmd package install -S <size>` with the bytes on
+   * its stdin (the exec service's socket), never the `adb` client. Throws unless it says Success.
+   */
+  async install(serial: string, apk: string): Promise<void> {
+    if (!this.serials.has(serial)) throw new Error(`refusing ${serial}: not a fixture serial this spec connected`);
+    const bytes = readFileSync(apk);
+    const s = await request(this.port, `host:transport:${serial}`);
+    await request(this.port, `exec:cmd package install -S ${bytes.length}`, s);
+    s.write(bytes);
+    const out = (await readAll(s)).toString("utf8");
+    if (!/Success/.test(out)) throw new Error(`install on ${serial} failed: ${out.trim().slice(0, 300)}`);
+  }
+
+  /**
+   * Only `host:connect` (no shell, no boot wait): for a probe whose key the device may not trust.
+   * The serial counts as this spec's. Returns the device's state in this server's listing.
+   */
+  async attach(serial: string): Promise<string> {
+    if (!SERIAL.test(serial)) throw new Error(`not a loopback emulator serial: ${serial}`);
+    this.serials.add(serial);
+    await hostQuery(this.port, `host:connect:${serial}`).catch(() => "");
+    const line = (await this.devices()).split("\n").find((l) => l.split(/\s+/)[0] === serial) ?? "";
+    return line.trim().split(/\s+/)[1] ?? "absent";
   }
 
   /** The serials this server is connected to (`host:devices-l`). */

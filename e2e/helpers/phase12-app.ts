@@ -485,6 +485,7 @@ export function auditOfApp(
         if (foreignPids.has(Number(f[0]))) bad(l, "a signal to a foreign process");
         break;
       case "guard-shutdown-skipped":
+      case "sweep-checked":
         break;
       case "adb-scope-broken":
         // The scope gate tripped (fix round 2): what the server listed on its own, as it named it.

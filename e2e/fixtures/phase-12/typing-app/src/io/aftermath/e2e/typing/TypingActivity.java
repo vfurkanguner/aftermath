@@ -111,7 +111,19 @@ public class TypingActivity extends Activity {
                 update();
             }
         });
-        root.addView(target, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        if (mode.equals("target")) {
+            // A small square off the centre (a fifth of the short side, an eighth in from the
+            // left): a click mapped through the wrong turn misses it in every orientation.
+            int w = getResources().getDisplayMetrics().widthPixels;
+            int h = getResources().getDisplayMetrics().heightPixels;
+            int side = Math.min(w, h) / 5;
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(side, side);
+            lp.leftMargin = Math.min(w, h) / 8;
+            lp.topMargin = side;
+            root.addView(target, lp);
+        } else {
+            root.addView(target, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        }
 
         setContentView(root);
         update();
