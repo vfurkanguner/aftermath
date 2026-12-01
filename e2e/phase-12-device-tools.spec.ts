@@ -349,8 +349,13 @@ test.describe.serial("device tools", () => {
     await sleep(SETTLE_MS);
     const page = await shot(chats.I, "device-tools-type-launch-url-ios--page");
     const size = pngSize(page.file);
-    await ok(chats.I, `tap ${Math.round(size.width / 2)} ${Math.round(size.height / 2)}`);
-    await sleep(SETTLE_MS);
+    // A fresh Safari shows a first-run tip over the page (run f2ios): the first tap only dismisses
+    // it, so the field is tapped again before typing.
+    for (let i = 0; i < 2; i += 1) {
+      await ok(chats.I, `tap ${Math.round(size.width / 2)} ${Math.round(size.height / 3)}`);
+      await sleep(SETTLE_MS);
+    }
+    await shot(chats.I, "device-tools-type-launch-url-ios--focused");
     const typed = await ok(chats.I, "type hello");
     expect(typed.output).toBe(COPY_IOS_TYPED(5));
     await until(() => typedOnPage.at(-1) === "hello", 15_000, `the page to report "hello" (it reported ${JSON.stringify(typedOnPage.slice(-3))})`);
