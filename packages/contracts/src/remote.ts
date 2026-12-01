@@ -184,6 +184,7 @@ export const PAIRING_COPY = {
   waitingForDevice: "Waiting for {deviceName} to confirm the code",
   accountChoice: "Account",
   alreadyGranted: "already granted",
+  linkUnverified: "Not verified: “{name}” is the name the other Mac gave, not one Google confirmed",
 } as const;
 export const pairingCopy = (template: string, values: Record<string, string>): string =>
   template.replace(/\{(\w+)\}/g, (all, key: string) => values[key] ?? all);
@@ -226,6 +227,8 @@ export const PairingAccount = Schema.Struct({
   accountId: Schema.String,
   name: Schema.String,
   email: Schema.NullOr(Schema.String),
+  /** Google verified this account when it was paired. */
+  verified: Schema.Boolean,
   grants: Schema.Array(Schema.String),
 });
 export type PairingAccount = typeof PairingAccount.Type;
@@ -277,9 +280,10 @@ export type PairingRefusal = typeof PairingRefusal.Type;
 export const PairingPhase = Schema.Union([
   Schema.Struct({ phase: Schema.Literal("connecting") }),
   Schema.Struct({ phase: Schema.Literal("browser"), url: Schema.String }),
-  Schema.Struct({ phase: Schema.Literal("code"), code: Schema.String, hostName: Schema.String }),
+  /** `pairingId`: this pairing's handle for `ConfirmCode` / `RejectCode` (another pairing cannot answer for it). */
+  Schema.Struct({ phase: Schema.Literal("code"), pairingId: Schema.String, code: Schema.String, hostName: Schema.String }),
   /** The user said "Codes match"; the host owner's Approve is awaited (nothing is stored before it). */
-  Schema.Struct({ phase: Schema.Literal("confirmed"), code: Schema.String, hostName: Schema.String }),
+  Schema.Struct({ phase: Schema.Literal("confirmed"), pairingId: Schema.String, code: Schema.String, hostName: Schema.String }),
   Schema.Struct({ phase: Schema.Literal("paired"), hostId: Schema.String }),
   /** `hostName`: for `identity-changed`, the name this Mac pinned that host under (the Mac the user knows). */
   Schema.Struct({ phase: Schema.Literal("refused"), reason: PairingRefusal, hostName: Schema.optionalKey(Schema.String) }),
@@ -333,6 +337,9 @@ export class RemoteUnavailable extends Schema.TaggedError<RemoteUnavailable>()("
   reason: Schema.Literals(REMOTE_UNAVAILABLE_REASONS),
 }) {}
 
+/** The owner's Approve came before the other Mac's "Codes match": nothing was stored; approve again once it confirms. */
+export class PairingNotConfirmed extends Schema.TaggedError<PairingNotConfirmed>()("PairingNotConfirmed", {}) {}
+
 /** The pairing window can open only while remote access is on. */
 export class RemoteOff extends Schema.TaggedError<RemoteOff>()("RemoteOff", {}) {}
 
@@ -364,7 +371,7 @@ export const RemoteRpcs = RpcGroup.make(
       grants: Schema.Array(Schema.String),
       sameAs: Schema.optionalKey(Schema.String),
     },
-    error: Schema.Union([NotFound, DbError]),
+    error: Schema.Union([NotFound, PairingNotConfirmed, DbError]),
   }),
   /** Client (this Mac only): the hosts its discovery sees, again on every change. */
   Rpc.make("WatchDiscoveredHosts", { payload: {}, success: Schema.Array(DiscoveredHost), error: DbError, stream: true }),
@@ -376,12 +383,12 @@ export const RemoteRpcs = RpcGroup.make(
     stream: true,
   }),
   /** Client: the codes differ ("Codes don't match"): the pairing in progress ends on both sides. */
-  Rpc.make("RejectCode", { payload: {}, error: DbError }),
+  Rpc.make("RejectCode", { payload: { pairingId: Schema.String }, error: DbError }),
   /**
    * Client: the user saw the same code on both Macs ("Codes match"). The host is told, and this Mac
    * stores the host's pin only after this and the host owner's Approve.
    */
-  Rpc.make("ConfirmCode", { payload: {}, error: DbError }),
+  Rpc.make("ConfirmCode", { payload: { pairingId: Schema.String }, error: DbError }),
   Rpc.make("ListPairedHosts", { payload: {}, success: Schema.Array(PairedHost), error: DbError }),
   /** Client: drops a paired host (its pin and device key). */
   Rpc.make("ForgetHost", { payload: { hostId: Schema.String }, error: DbError }),
