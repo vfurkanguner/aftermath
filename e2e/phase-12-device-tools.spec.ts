@@ -483,7 +483,21 @@ test.describe.serial("device tools", () => {
     await searchOpen(chats.K);
     const typed = await ok(chats.K, "type wallpaper");
     expect(typed.output).toBe(COPY_SHOWS(9, "wallpaper"));
+    await shot(chats.K, "device-tools-type-launch-url-android--typed");
     settings = await tree(chats.K);
+    if (!/EditText "wallpaper"/.test(settings)) {
+      const adb = await FixtureAdb.start(avds!.dir);
+      try {
+        const serial = await serialOf(AVD_K);
+        await adb.connect(serial);
+        writeFileSync(join(artifactDir, "device-tools-type-launch-url-android--diag.txt"), [
+          await adb.shell(serial, "dumpsys", "activity", "activities"),
+          await adb.shell(serial, "logcat", "-d", "-t", "400"),
+        ].join("\n\n---\n\n"));
+      } finally {
+        adb.stop();
+      }
+    }
     expect(settings, "the typed text is in the search field").toMatch(/EditText "wallpaper"/);
     const literal = await ok(chats.K, "type x%sy");
     // The search list updates under the typed text, so the read-back may find no tree to read; the
