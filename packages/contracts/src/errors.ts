@@ -36,4 +36,8 @@ export class AccessRemoved extends Schema.TaggedError<AccessRemoved>()("AccessRe
 export class OwnerOnlySetting extends Schema.TaggedError<OwnerOnlySetting>()("OwnerOnlySetting", {
   threadId: Schema.optionalKey(Schema.String),
   cardId: Schema.optionalKey(Schema.String),
+  /** Round 5: `SetTestSettings` (what a suite runs) and `OpenTerminal` name the project. */
+  projectId: Schema.optionalKey(Schema.String),
+  /** Round 5: `WriteTerminal` (typing into a shell). */
+  terminalId: Schema.optionalKey(Schema.String),
 }) {}

@@ -157,10 +157,22 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           return { maxRunning: engine.maxRunning(), ...engine.agentSettings() };
         }).pipe(dbBoundary("SetBoardSettings")),
       GetTestSettings: ({ projectId }) => board.testSettings(projectId).pipe(dbBoundary("GetTestSettings")),
+      // Task 5b fix round 5 (owner ruling): what a suite runs (`e2eCommand`, `appStartCommand`) and
+      // where (`projectFolder`: its `e2e` binary and MCP server) is the owner's; a remote non-owner
+      // is refused before anything is written. The other fields stay project-scoped.
       SetTestSettings: (payload) =>
-        remote(board.setTestSettings(payload), (actor) =>
-          RemoteActivity.addAfter({ projectId: payload.projectId, line: RemoteActivity.TEST_SETTINGS_LINE, actor }),
-        ).pipe(dbBoundary("SetTestSettings")),
+        Effect.flatMap(isRemoteNonOwner, (nonOwner) =>
+          nonOwner && (payload.e2eCommand !== undefined || payload.appStartCommand !== undefined || payload.projectFolder !== undefined)
+            ? Effect.fail(new OwnerOnlySetting({ projectId: payload.projectId }))
+            : Effect.void,
+        ).pipe(
+          Effect.andThen(
+            remote(board.setTestSettings(payload), (actor) =>
+              RemoteActivity.addAfter({ projectId: payload.projectId, line: RemoteActivity.TEST_SETTINGS_LINE, actor }),
+            ),
+          ),
+          dbBoundary("SetTestSettings"),
+        ),
     };
   }),
 );

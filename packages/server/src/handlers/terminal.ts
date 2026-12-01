@@ -1,8 +1,8 @@
-import { TerminalRpcs } from "@aftermath/contracts";
+import { OwnerOnlySetting, TerminalRpcs } from "@aftermath/contracts";
 import { Effect } from "effect";
 import { currentActor } from "../remote/caller.js";
 import { TerminalService } from "../terminal/terminal-service.js";
-import { dbBoundary, dbBoundaryStream } from "./chat.js";
+import { dbBoundary, dbBoundaryStream, isRemoteNonOwner } from "./chat.js";
 
 /**
  * Terminal RPCs. Payloads (input) never reach a log line or an error. `OpenTerminal` reads the
@@ -14,16 +14,25 @@ export const terminalHandlersLayer = TerminalRpcs.toLayer(
     const terminals = yield* TerminalService;
     return {
       // Attribution (remote-access Task 11): a paired account's terminal carries its actor.
+      // Task 5b fix round 5 (owner ruling): a shell is unsandboxed and runs as the owner, so a remote
+      // non-owner opens none and types into none (attaching, resizing and closing stay grant-scoped).
       OpenTerminal: ({ projectId, threadId, cols, rows }) =>
-        currentActor.pipe(
-          Effect.flatMap((actor) => terminals.open({ projectId, threadId, cols, rows, actor })),
+        Effect.all([currentActor, isRemoteNonOwner]).pipe(
+          Effect.flatMap(([actor, nonOwner]) =>
+            (nonOwner ? Effect.fail(new OwnerOnlySetting({ projectId })) : Effect.void).pipe(
+              Effect.andThen(terminals.open({ projectId, threadId, cols, rows, actor })),
+            ),
+          ),
           dbBoundary("OpenTerminal"),
         ),
       AttachTerminal: ({ terminalId }) =>
         terminals.attach(terminalId).pipe(dbBoundaryStream("AttachTerminal")),
       HoldTerminal: ({ terminalId }) =>
         terminals.hold(terminalId).pipe(dbBoundaryStream("HoldTerminal")),
-      WriteTerminal: ({ terminalId, data, seq }) => terminals.write(terminalId, data, seq),
+      WriteTerminal: ({ terminalId, data, seq }) =>
+        Effect.flatMap(isRemoteNonOwner, (nonOwner) => (nonOwner ? Effect.fail(new OwnerOnlySetting({ terminalId })) : Effect.void)).pipe(
+          Effect.andThen(terminals.write(terminalId, data, seq)),
+        ),
       ResizeTerminal: ({ terminalId, cols, rows }) => terminals.resize(terminalId, cols, rows),
       CloseTerminal: ({ terminalId }) => terminals.close(terminalId),
       ListTerminals: () => terminals.list,

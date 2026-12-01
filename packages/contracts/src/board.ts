@@ -742,6 +742,7 @@ export const BoardRpcs = RpcGroup.make(
       timeoutMin: Schema.optionalKey(Schema.Int),
     },
     success: TestSettings,
-    error: Schema.Union([NotFound, CardInvalid, DbError]),
+    /** `OwnerOnlySetting` (Task 5b fix round 5): a remote non-owner's `e2eCommand`, `appStartCommand` or `projectFolder`. */
+    error: Schema.Union([NotFound, CardInvalid, OwnerOnlySetting, DbError]),
   }),
 );

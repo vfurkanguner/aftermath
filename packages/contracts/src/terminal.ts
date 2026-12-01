@@ -1,7 +1,7 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { NonNegativeInt, PositiveInt } from "./domain.js";
-import { DbError, NotFound } from "./errors.js";
+import { DbError, NotFound, OwnerOnlySetting } from "./errors.js";
 import { Actor } from "./events.js";
 
 /*
@@ -113,7 +113,8 @@ export const TerminalRpcs = RpcGroup.make(
       rows: Rows,
     },
     success: TerminalInfo,
-    error: Schema.Union([NotFound, TerminalUnavailable, DbError]),
+    /** `OwnerOnlySetting` (Task 5b fix round 5): a remote non-owner opens no shell. */
+    error: Schema.Union([NotFound, TerminalUnavailable, OwnerOnlySetting, DbError]),
   }),
   /**
    * Emits exactly one `replay` first, then live `data`, then `exit`. An exited terminal stays
@@ -153,7 +154,8 @@ export const TerminalRpcs = RpcGroup.make(
       data: Schema.String,
       seq: Schema.optionalKey(PositiveInt),
     },
-    error: Schema.Union([TerminalNotFound, TerminalInputTooLarge, TerminalBusy]),
+    /** `OwnerOnlySetting` (Task 5b fix round 5): a remote non-owner types into no shell. */
+    error: Schema.Union([TerminalNotFound, TerminalInputTooLarge, TerminalBusy, OwnerOnlySetting]),
   }),
   Rpc.make("ResizeTerminal", {
     payload: { terminalId: Schema.String, cols: Cols, rows: Rows },
