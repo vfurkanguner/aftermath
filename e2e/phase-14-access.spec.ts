@@ -641,9 +641,9 @@ test("access-live-grant", async () => {
 test("access-ungrant-during-check", async () => {
   // Review I1: an ungrant landing after a stream passed its grant check must still end it, and
   // nothing of the project may reach the person. The dev-only delay holds every remote call
-  // between its check and its handler. The thread has content, so a stream that slipped through
-  // (the pre-fix order: check, then register, then serve) replays it at once: `values` would not be
-  // empty, and with no registration to interrupt, it would never end.
+  // between its check and its handler. The thread has content, so any build that serves the
+  // stream before the ungrant (the pre-fix code has no hold: check, register, replay at once)
+  // fails on `values` not being empty.
   const t = "access-ungrant-during-check";
   const r = await rig({ AFTERMATH_TEST_ACCESS_CHECK_DELAY_MS: String(CHECK_DELAY_MS) });
   const thread = await createThread(r.a.page, r.alpha, "alpha chat");
