@@ -151,7 +151,10 @@ export interface LinkManagerShape {
   /** The link if one exists now (never makes one, never reads the key). */
   readonly existing: (hostId: string) => HostLink | undefined;
   readonly watch: (hostId: string) => Stream.Stream<RemoteLink, NotFound>;
-  /** Ends a host's link (its pairing was forgotten): its windows see `removed`. */
+  /**
+   * Ends a host's link (its pairing is being forgotten): the host is sent a signed `/unpair` first
+   * (bounded by `UNPAIR_TIMEOUT_MS`), then its windows see `removed`. The caller deletes the row after.
+   */
   readonly forget: (hostId: string) => Effect.Effect<void>;
 }
 export class LinkManager extends Context.Service<LinkManager, LinkManagerShape>()("aftermath/LinkManager") {}
@@ -625,17 +628,19 @@ export const linkManagerLayer = (config: LinkManagerConfig) =>
           }, finish);
         });
 
+      /** Tells the host this Mac's device is gone (when it answers in time), then ends the link (`removed`). */
+      const unpairHost = (hostId: string) =>
+        Effect.gen(function* () {
+          const opened = yield* Effect.exit(link(hostId));
+          if (Exit.isSuccess(opened)) yield* Effect.promise(() => postUnpair(opened.value));
+          links.get(hostId)?.stop("removed");
+        });
+
       const unpairAll = Effect.gen(function* () {
         const rows = yield* sql<{ hostId: string }>`SELECT host_id AS hostId FROM paired_hosts`.pipe(Effect.orDie);
         yield* Effect.forEach(
           rows,
-          ({ hostId }) =>
-            Effect.gen(function* () {
-              const opened = yield* Effect.exit(link(hostId));
-              if (Exit.isSuccess(opened)) yield* Effect.promise(() => postUnpair(opened.value));
-              links.get(hostId)?.stop("removed");
-              yield* sql`DELETE FROM paired_hosts WHERE host_id = ${hostId}`.pipe(Effect.orDie);
-            }),
+          ({ hostId }) => unpairHost(hostId).pipe(Effect.andThen(sql`DELETE FROM paired_hosts WHERE host_id = ${hostId}`.pipe(Effect.orDie))),
           { concurrency: "unbounded", discard: true },
         );
       }).pipe(Effect.catchCause(() => Effect.sync(() => console.error("[remote] sign-out could not end every pairing"))));
@@ -645,7 +650,9 @@ export const linkManagerLayer = (config: LinkManagerConfig) =>
         link,
         existing: (hostId) => links.get(hostId),
         watch,
-        forget: (hostId) => Effect.sync(() => links.get(hostId)?.stop("removed")),
+        // Forget (Task 10): the host is told too (`/unpair`), so it ends the device and its sockets
+        // instead of keeping a pairing nobody holds the key of.
+        forget: unpairHost,
       } satisfies LinkManagerShape;
     }),
   );
