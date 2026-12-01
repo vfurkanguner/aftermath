@@ -29,10 +29,14 @@ import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { request as httpRequest } from "node:http";
+import { createServer as createNetServer } from "node:net";
 import WebSocket from "ws";
 import { expect, type ElectronApplication, type Page, test } from "@playwright/test";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
-import { boardTabs, makeBoardRepo, openBoardViaKey, streamValues } from "./helpers/board";
+import { boardTabs, createCard, dragCard, makeBoardRepo, openBoardViaKey, streamValues } from "./helpers/board";
+import { closeSpotlight, itemsOf, openSpotlight, typeQuery } from "./helpers/spotlight";
+import { type FakeHost, startFakeHost } from "./helpers/fake-host";
 import { macNames, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { tapConnections, wsTextMessages } from "./helpers/lan-tap";
@@ -82,6 +86,19 @@ const RPC_TIMEOUT_MS = 10_000;
 const ONE_RUN_SETTLE_MS = 1_000;
 const MALFORMED_FRAME = '{"_tag":"Request","id":"1","tag":"GetAppInfo","payload":{}, this is not json';
 const SNAPSHOT_SUFFIX = ".heapsnapshot";
+const CARD_TITLE = "echo card from B";
+const PERSON_NAME = "Ayşe";
+const COPY_REMOVED = (project: string): string => `Access to ${project} was removed`;
+const HTTP_UNAUTHORIZED = 401;
+const HTTP_SWITCHING = 101;
+const HTTP_UNAVAILABLE = 503;
+const WINDOW_TOKEN_PATH = "/window-token";
+const WINDOW_RPC_PATH = "/local";
+const CLOSE = { revoked: 4001, hostSignedOut: 4002, identityReset: 4003, unpaired: 4004 } as const;
+/** How long a transient state must not turn final (a few backoff steps). */
+const TRANSIENT_WATCH_MS = 4_000;
+const LINK_MS = 20_000;
+const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
 
 // ---------------------------------------------------------------- the rig
 
@@ -169,7 +186,7 @@ type Seeded = { deviceId: string; deviceKey: KeyObject; devicePub: string; devic
  */
 const seedPairedHost = (
   b: Instance,
-  row: { hostId: string; name: string; hostPub: string; deviceId: string; deviceKey: KeyObject; address: string; port: number },
+  row: { hostId: string; name: string; hostPub: string; deviceId: string; deviceKey: KeyObject; address: string; port: number; pairedAs?: "owner" | "person"; routes?: { address: string; port: number }[] },
 ): string => {
   const dataKey = Buffer.from(openStandIn(join(b.keychainDir, STAND_IN_KEY_FILE), join(b.dataDir, KEYCHAIN_DIR, DATA_KEY_FILE)), "base64");
   const der = row.deviceKey.export({ format: "der", type: "pkcs8" });
@@ -181,8 +198,8 @@ const seedPairedHost = (
   try {
     db.exec("PRAGMA busy_timeout = 5000");
     db.prepare(
-      `INSERT INTO paired_hosts (host_id, name, host_pub, device_id, device_key_sealed, last_addresses, paired_as, paired_at) VALUES (?, ?, ?, ?, ?, ?, 'owner', ?)`,
-    ).run(row.hostId, row.name, row.hostPub, row.deviceId, sealed, JSON.stringify([{ address: row.address, port: row.port }]), new Date().toISOString());
+      `INSERT INTO paired_hosts (host_id, name, host_pub, device_id, device_key_sealed, last_addresses, paired_as, paired_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(row.hostId, row.name, row.hostPub, row.deviceId, sealed, JSON.stringify(row.routes ?? [{ address: row.address, port: row.port }]), row.pairedAs ?? "owner", new Date().toISOString());
   } finally {
     db.close();
   }
@@ -197,9 +214,11 @@ type Rig = {
   beta: { id: string; name: string };
   device: Seeded;
   tap: string;
+  /** B's account on A. */
+  accountId: string;
 };
 
-const rig = async (bEnv: Record<string, string> = {}): Promise<Rig> => {
+const rig = async (bEnv: Record<string, string> = {}, opts: { as?: "owner" | "person" } = {}): Promise<Rig> => {
   const dir = mkdtempSync(join(tmpdir(), "aftermath-e2e-link-"));
   scratch.push(dir);
   const tap = join(dir, "lan.tap");
@@ -223,8 +242,11 @@ const rig = async (bEnv: Record<string, string> = {}): Promise<Rig> => {
   const b = await launchInstance("B" as InstanceName, { env: { ...base, ...bEnv } });
   live.push(b);
   const keys = makeDevice();
-  seedPairedDevice(join(a.dataDir, DB_FILE), keys, { name: FAKE_ACCOUNTS.owner.name, kind: "owner" });
-  const sealed = seedPairedHost(b, { hostId: host.hostId, name: host.hostName, hostPub: host.hostPub, deviceId: keys.deviceId, deviceKey: keys.deviceKey, address: "127.0.0.1", port: host.port });
+  const kind = opts.as ?? "owner";
+  const { accountId } = seedPairedDevice(join(a.dataDir, DB_FILE), keys, { name: kind === "owner" ? FAKE_ACCOUNTS.owner.name : PERSON_NAME, kind });
+  // A person sees what the owner granted: alpha.
+  if (kind === "person") await localValue(a.page, "SetGrants", { accountId, projectIds: [alpha.id] });
+  const sealed = seedPairedHost(b, { hostId: host.hostId, name: host.hostName, hostPub: host.hostPub, deviceId: keys.deviceId, deviceKey: keys.deviceKey, address: "127.0.0.1", port: host.port, pairedAs: kind });
   const jwk = keys.deviceKey.export({ format: "jwk" }) as { d: string };
   const pkcs8B64 = (keys.deviceKey.export({ format: "der", type: "pkcs8" }) as Buffer).toString("base64");
   return {
@@ -235,6 +257,7 @@ const rig = async (bEnv: Record<string, string> = {}): Promise<Rig> => {
     beta: { id: beta.id, name: beta.name },
     device: { ...keys, devicePrivD: jwk.d, pkcs8B64, sealed },
     tap,
+    accountId,
   };
 };
 
@@ -355,6 +378,87 @@ const rpcTagsOnTap = (tap: string): string[][] => {
   return out;
 };
 
+/**
+ * A's wire, connection by connection (the tap numbers them in accept order): how many carried a
+ * device signature, which signed connection had no unused `/hello` connection before it, and how
+ * many `/hello`s were signed (none may be).
+ */
+const proofOrder = (tap: string): { hellos: number; signed: number; unprovenSigned: number[]; signedHello: number } => {
+  let unused = 0;
+  let hellos = 0;
+  let signed = 0;
+  let signedHello = 0;
+  const unprovenSigned: number[] = [];
+  for (const [conn, bytes] of [...tapConnections(tap).entries()].sort((x, y) => x[0] - y[0])) {
+    const text = bytes.in.toString("latin1");
+    const head = text.slice(0, Math.max(0, text.indexOf("\r\n\r\n"))).toLowerCase();
+    const hasSig = head.includes("aftermath-sig:");
+    if (head.startsWith("get /hello")) {
+      hellos += 1;
+      unused += 1;
+      if (hasSig) signedHello += 1;
+    } else if (hasSig) {
+      signed += 1;
+      if (unused > 0) unused -= 1;
+      else unprovenSigned.push(conn);
+    }
+  }
+  return { hellos, signed, unprovenSigned, signedHello };
+};
+
+type LinkView = { hostId: string; hostName: string; state: string };
+/** B's link to `hostId`, through B's own window (`WatchRemoteLink`): every state seen until `until` holds. */
+const linkStates = async (b: Instance, hostId: string, until: (states: string[]) => boolean, ms = LINK_MS): Promise<string[]> => {
+  const values = (await streamValues(b.page, "WatchRemoteLink", { hostId }, { until: (v) => until((v as LinkView[]).map((x) => x.state)), ms })) as LinkView[];
+  return values.map((x) => x.state);
+};
+
+const randomHostId = (): string => [...randomBytes(26)].map((x) => BASE32[x % BASE32.length]).join("");
+
+let fakes: FakeHost[] = [];
+test.afterEach(async () => {
+  for (const f of fakes) await f.close().catch(() => undefined);
+  fakes = [];
+});
+
+/** B alone (no host of ours): signed out, its own data key, for scripted hosts. */
+const clientOnly = async (): Promise<{ b: Instance; version: string }> => {
+  const b = await launchInstance("B" as InstanceName, { env: { AFTERMATH_TEST_REMOTE_BIND: "127.0.0.1", AFTERMATH_TEST_BONJOUR_TYPE: `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp` } });
+  live.push(b);
+  const info = await localValue<{ version: string }>(b.page, "GetAppInfo", {});
+  return { b, version: info.version };
+};
+
+/** A scripted host B is paired with (its rows seeded as a pairing writes them). */
+const pairFake = async (b: Instance, o: Parameters<typeof startFakeHost>[0], routes?: (port: number) => { address: string; port: number }[]): Promise<FakeHost> => {
+  const fake = await startFakeHost(o);
+  fakes.push(fake);
+  const keys = makeDevice();
+  seedPairedHost(b, { hostId: fake.hostId, name: `Fake ${fake.hostId.slice(0, 4)}`, hostPub: fake.hostPub, deviceId: keys.deviceId, deviceKey: keys.deviceKey, address: "127.0.0.1", port: fake.port, ...(routes === undefined ? {} : { routes: routes(fake.port) }) });
+  return fake;
+};
+
+/** A raw request to B's own loopback server, headers as given. */
+const rawLocal = (port: number, path: string, headers: Record<string, string> = {}, upgrade = false): Promise<number> =>
+  new Promise((resolve, reject) => {
+    const req = httpRequest({
+      host: "127.0.0.1",
+      port,
+      path,
+      headers: upgrade ? { connection: "Upgrade", upgrade: "websocket", "sec-websocket-version": "13", "sec-websocket-key": randomBytes(16).toString("base64"), ...headers } : headers,
+    });
+    req.once("upgrade", (res, socket) => {
+      socket.destroy();
+      resolve(res.statusCode ?? 0);
+    });
+    req.once("response", (res) => {
+      res.resume();
+      resolve(res.statusCode ?? 0);
+    });
+    req.once("error", reject);
+    req.end();
+  });
+
 // ---------------------------------------------------------------- tests
 
 test("link-open-remote-window", async () => {
@@ -363,6 +467,12 @@ test("link-open-remote-window", async () => {
   const { remote, clickedAt } = await connect(r);
   await expectOnline(r, remote);
   const firstRpcMs = Date.now() - clickedAt;
+  // On A's wire: every signed connection was preceded by a host proof of its own (`/hello`), and no
+  // `/hello` carried a signature.
+  const order = proofOrder(r.tap);
+  expect(order.signed).toBeGreaterThan(0);
+  expect(order.unprovenSigned).toEqual([]);
+  expect(order.signedHello).toBe(0);
   const names = await projectNames(remote);
   expect(names.sort()).toEqual([r.alpha.name, r.beta.name].sort());
   const titles = await windowTitles(r.b.app);
@@ -409,16 +519,28 @@ test("link-owner-does-everything", async () => {
   await waitForLine(term, "hi");
   await screenshot(remote, t, "b-terminal");
 
-  // Board, search and bookmarks through B's proxy (the renderer's own route).
+  // Search, in B's window: Spotlight finds the turn on A.
+  await openSpotlight(remote);
+  await typeQuery(remote, "edit-inside");
+  await expect(itemsOf(remote, "turn").first()).toBeVisible({ timeout: UI_MS });
+  const spotlightHits = await itemsOf(remote, "turn").count();
+  await screenshot(remote, t, "b-search");
+  await closeSpotlight(remote);
+
+  // The board, in B's window: a card made in To do, dragged into In progress.
+  await openBoardViaKey(remote, r.alpha.id);
+  await createCard(remote, "todo", CARD_TITLE);
+  await dragCard(remote, CARD_TITLE, "in_progress", 0);
+  await screenshot(remote, t, "b-board");
+  await expect.poll(() => sqlite<{ id: string }>(r.a.dataDir, "SELECT id FROM cards WHERE title = ?", CARD_TITLE).length, { timeout: UI_MS }).toBe(1);
+  const cardId = sqlite<{ id: string }>(r.a.dataDir, "SELECT id FROM cards WHERE title = ?", CARD_TITLE)[0]!.id;
+
+  // The bookmark through B's proxy (the renderer's own route).
   const s = await proxySession(r, remote);
-  const cardId = okValue<{ id: string }>(await s.call("CreateCard", { projectId: r.alpha.id, column: "todo", title: "echo card from B" }), "CreateCard").id;
-  okValue(await s.call("MoveCard", { cardId, toColumn: "in_progress", toIndex: 0 }), "MoveCard");
   await expect.poll(() => sqlite<{ n: number }>(r.a.dataDir, "SELECT COUNT(*) AS n FROM card_runs WHERE card_id = ?", cardId)[0]!.n, { timeout: UI_MS }).toBe(1);
   await new Promise((res) => setTimeout(res, ONE_RUN_SETTLE_MS));
   const runs = sqlite<{ n: number }>(r.a.dataDir, "SELECT COUNT(*) AS n FROM card_runs WHERE card_id = ?", cardId)[0]!.n;
   expect(runs).toBe(1);
-  const search = okValue<{ hits: unknown[] }>(await s.call("Search", { query: "edit-inside", kinds: ["turn", "thread"], projectId: null }), "Search");
-  expect(search.hits.length).toBeGreaterThan(0);
   const turnId = sqlite<{ turnId: string }>(r.a.dataDir, "SELECT turn_id AS turnId FROM messages WHERE thread_id = ? AND turn_id IS NOT NULL ORDER BY seq LIMIT 1", threadId)[0]!.turnId;
   okValue(await s.call("SetBookmark", { threadId, turnId, on: true }), "SetBookmark");
   s.close();
@@ -432,7 +554,7 @@ test("link-owner-does-everything", async () => {
   await r.a.page.locator(`[data-testid="thread-row"][data-thread-id="${threadId}"]`).click();
   await expect(r.a.page.getByTestId("approval-decision")).toHaveText(/^Approved\b/, { timeout: UI_MS });
   await screenshot(r.a.page, t, "a-same-state");
-  evidence(t, { threadId, cardId, cardRuns: runs, searchHits: search.hits.length, bookmarkOnA: onA, cardColumnOnA: cardOnA.card.column });
+  evidence(t, { threadId, cardId, cardRuns: runs, spotlightHits, bookmarkOnA: onA, cardColumnOnA: cardOnA.card.column });
 });
 
 test("link-renderer-holds-no-credential", async () => {
@@ -454,6 +576,10 @@ test("link-renderer-holds-no-credential", async () => {
     };
   });
   expect(globals.aftermath).toEqual(["serverUrl", "token"]);
+  // Its token is its own, scoped to this host: never the token of B's own window.
+  const ownToken = await r.b.page.evaluate(() => (window as unknown as { aftermath: { token: string } }).aftermath.token);
+  const windowToken = await remote.evaluate(() => (window as unknown as { aftermath: { token: string } }).aftermath.token);
+  expect(windowToken).not.toBe(ownToken);
   expect(globals.aftermathRemote).toEqual(["hostId", "hostName"]);
   expect(globals.remote).toEqual({ hostId: r.host.hostId, hostName: r.host.hostName });
   // The renderer talks to B's own server only.
@@ -565,4 +691,149 @@ test("link-proxy-not-parsing", async () => {
   await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "online");
   await screenshot(remote, t, "b-still-online");
   evidence(t, { sent: MALFORMED_FRAME, hostAnswer: answer, reachedHostUnchanged: true, versionAfter: info.version });
+});
+
+// ---------------------------------------------------------------- fix round 1 (review I1, I2, I2b, I4, I6)
+
+test("link-identity-changed", async () => {
+  const t = "link-identity-changed";
+  const { b, version } = await clientOnly();
+  // The host id B pinned answers, but its proof fails against the pin.
+  const fake = await pairFake(b, { hostId: randomHostId(), hello: () => "wrong-key", upgrade: "ok", version });
+  const states = await linkStates(b, fake.hostId, (s) => s.includes("identity-changed"));
+  expect(states.at(-1)).toBe("identity-changed");
+  // Nothing signed ever reached it: no upgrade, no signed request.
+  expect(fake.log.filter((x) => x.signed || x.kind === "upgrade")).toEqual([]);
+  evidence(t, { states, hostLog: fake.log });
+});
+
+test("link-transient-hello-and-dial", async () => {
+  const t = "link-transient-hello-and-dial";
+  const { b, version } = await clientOnly();
+  // A dead address first, then a name that resolves to IPv6 and IPv4 (the host listens on IPv4 only).
+  const dead = createNetServer();
+  await new Promise<void>((res) => dead.listen(0, "127.0.0.1", () => res()));
+  const deadPort = (dead.address() as { port: number }).port;
+  await new Promise<void>((res) => dead.close(() => res()));
+  // The host's rate limit (401), then another host id at that address, then the real proof.
+  const script = ["unauthorized", "unauthorized", "foreign-id"] as const;
+  const fake = await pairFake(b, { hostId: randomHostId(), hello: (n) => script[n] ?? "ok", upgrade: "ok", version }, (port) => [
+    { address: "127.0.0.1", port: deadPort },
+    { address: "localhost", port },
+  ]);
+  const states = await linkStates(b, fake.hostId, (s) => s.includes("online"));
+  expect(states.at(-1)).toBe("online");
+  expect(states.filter((x) => x !== "connecting" && x !== "reconnecting" && x !== "online")).toEqual([]);
+  // The only upgrade came after a good proof, and every request before it was unsigned.
+  const firstUpgrade = fake.log.findIndex((x) => x.kind === "upgrade");
+  expect(firstUpgrade).toBeGreaterThan(script.length);
+  expect(fake.log[firstUpgrade - 1]).toMatchObject({ kind: "hello", answered: "ok" });
+  expect(fake.log.slice(0, firstUpgrade).some((x) => x.signed)).toBe(false);
+  expect(fake.log[firstUpgrade]!.signed).toBe(true);
+  evidence(t, { states, hostLog: fake.log, routes: ["127.0.0.1:<dead>", "localhost:<host>"] });
+});
+
+test("link-close-codes", async () => {
+  const t = "link-close-codes";
+  const { b, version } = await clientOnly();
+  const cases: { code: number; expect: string }[] = [
+    { code: CLOSE.revoked, expect: "removed" },
+    { code: CLOSE.hostSignedOut, expect: "host-signed-out" },
+    { code: CLOSE.identityReset, expect: "identity-changed" },
+    { code: CLOSE.unpaired, expect: "removed" },
+  ];
+  const rows: unknown[] = [];
+  for (const c of cases) {
+    const fake = await pairFake(b, { hostId: randomHostId(), hello: () => "ok", upgrade: "ok", version, closeWith: c.code });
+    const states = await linkStates(b, fake.hostId, (s) => s.includes(c.expect));
+    expect(states).toContain("online");
+    expect(states.at(-1)).toBe(c.expect);
+    rows.push({ code: c.code, states });
+  }
+  // A signed upgrade refused with `Aftermath-Refusal: unpaired`: removed. A bare 401: never final.
+  const unpaired = await pairFake(b, { hostId: randomHostId(), hello: () => "ok", upgrade: "unpaired", version });
+  const unpairedStates = await linkStates(b, unpaired.hostId, (s) => s.includes("removed"));
+  expect(unpairedStates.at(-1)).toBe("removed");
+  const bare = await pairFake(b, { hostId: randomHostId(), hello: () => "ok", upgrade: "unauthorized", version });
+  const bareStates = await linkStates(b, bare.hostId, () => false, TRANSIENT_WATCH_MS).catch(() => null);
+  const bareLog = bare.log.filter((x) => x.kind === "upgrade").length;
+  expect(bareLog).toBeGreaterThan(1);
+  if (bareStates !== null) expect(bareStates.filter((x) => x !== "connecting" && x !== "reconnecting")).toEqual([]);
+  evidence(t, { closeCodes: rows, unpairedStates, bareUpgrades: bareLog });
+});
+
+test("link-host-says-unpaired", async () => {
+  const t = "link-host-says-unpaired";
+  const r = await rig();
+  // A ends B's device: B's next signed upgrade is answered `unpaired`, drawn with B's own key.
+  const db = new DatabaseSync(join(r.a.dataDir, DB_FILE));
+  try {
+    db.exec("PRAGMA busy_timeout = 5000");
+    db.prepare("UPDATE paired_devices SET revoked_at = ? WHERE id = ?").run(new Date().toISOString(), r.device.deviceId);
+  } finally {
+    db.close();
+  }
+  const states = await linkStates(r.b, r.host.hostId, (s) => s.includes("removed"));
+  expect(states.at(-1)).toBe("removed");
+  const refusals = [...tapConnections(r.tap).values()].map((c) => c.out.toString("latin1")).filter((x) => /^HTTP\/1\.1 401/.test(x));
+  expect(refusals.some((x) => /aftermath-refusal: unpaired/i.test(x))).toBe(true);
+  evidence(t, { states, unpairedRefusals: refusals.filter((x) => /aftermath-refusal/i.test(x)).length });
+});
+
+test("link-access-removed-banner", async () => {
+  const t = "link-access-removed-banner";
+  const r = await rig({}, { as: "person" });
+  const { remote } = await connect(r);
+  await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "online", { timeout: UI_MS });
+  await expect(remote.getByTestId("project-row")).toHaveCount(1, { timeout: UI_MS });
+  await localValue(r.a.page, "SetGrants", { accountId: r.accountId, projectIds: [] });
+  await expect(remote.getByTestId("access-removed-banner")).toContainText(COPY_REMOVED(r.alpha.name), { timeout: UI_MS });
+  await screenshot(remote, t, "b-access-removed");
+  evidence(t, { banner: await remote.getByTestId("access-removed-banner").textContent() });
+});
+
+test("link-scoped-window-token", async () => {
+  const t = "link-scoped-window-token";
+  const r = await rig();
+  // A second host B is paired with (never dialed here).
+  const other = randomHostId();
+  seedPairedHost(r.b, { hostId: other, name: "Other Mac", hostPub: r.host.hostPub, deviceId: makeDevice().deviceId, deviceKey: makeDevice().deviceKey, address: "127.0.0.1", port: 1 });
+  const { remote } = await connect(r);
+  await expectOnline(r, remote);
+  const token = await remote.evaluate(() => (window as unknown as { aftermath: { token: string } }).aftermath.token);
+  const port = await r.b.serverPort();
+  const q = `?token=${encodeURIComponent(token)}`;
+  const answers = {
+    // This Mac's own host-only RPCs: refused at the upgrade.
+    localRpc: await rawLocal(port, `${RPC_PATH}${q}`, {}, true),
+    // Another host's proxy: refused.
+    otherHostRpc: await rawLocal(port, `${PROXY_PREFIX}/${other}${RPC_PATH}${q}`, {}, true),
+    // Minting tokens takes the full token.
+    mint: await rawLocal(port, `${PROXY_PREFIX}/${r.host.hostId}${WINDOW_TOKEN_PATH}${q}`),
+    // Its own host's proxy and its own window RPCs: allowed.
+    ownRpc: await rawLocal(port, `${PROXY_PREFIX}/${r.host.hostId}${RPC_PATH}${q}`, {}, true),
+    ownWindowRpc: await rawLocal(port, `${PROXY_PREFIX}/${r.host.hostId}${WINDOW_RPC_PATH}${q}`, {}, true),
+  };
+  expect(answers).toEqual({ localRpc: HTTP_UNAUTHORIZED, otherHostRpc: HTTP_UNAUTHORIZED, mint: HTTP_UNAUTHORIZED, ownRpc: HTTP_SWITCHING, ownWindowRpc: HTTP_SWITCHING });
+  evidence(t, answers);
+});
+
+test("link-proxy-guard", async () => {
+  const t = "link-proxy-guard";
+  const r = await rig();
+  const port = await r.b.serverPort();
+  const full = await r.b.page.evaluate(() => (window as unknown as { aftermath: { token: string } }).aftermath.token);
+  const files = `${PROXY_PREFIX}/${r.host.hostId}/files?cap=x`;
+  const answers = {
+    noToken: await rawLocal(port, files),
+    noTokenDevice: await rawLocal(port, `${PROXY_PREFIX}/${r.host.hostId}/device?cap=x`, {}, true),
+    foreignOrigin: await rawLocal(port, `${files}&token=${encodeURIComponent(full)}`, { origin: "http://evil.example" }),
+    foreignHost: await rawLocal(port, `${files}&token=${encodeURIComponent(full)}`, { host: `evil.example:${port}` }),
+    // Allowed past the gate, but no window holds the link: refused without starting it.
+    coldLink: await rawLocal(port, `${files}&token=${encodeURIComponent(full)}`),
+  };
+  expect(answers).toEqual({ noToken: HTTP_UNAUTHORIZED, noTokenDevice: HTTP_UNAUTHORIZED, foreignOrigin: HTTP_UNAUTHORIZED, foreignHost: HTTP_UNAUTHORIZED, coldLink: HTTP_UNAVAILABLE });
+  // A saw nothing: no link was started.
+  expect(tapConnections(r.tap).size).toBe(0);
+  evidence(t, { ...answers, hostConnections: tapConnections(r.tap).size });
 });
