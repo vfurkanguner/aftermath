@@ -66,6 +66,7 @@ export const accessGuardLayer = (options: AccessGuardOptions = {}) =>
         Effect.map(terminals.list, (list) => list.find((t) => t.terminalId === terminalId)?.projectId ?? undefined),
       uploaderOf: (attachmentId) => store.uploaderOf(attachmentId),
       chatOfDeviceSession: (deviceSessionId) => devices.chatOfSession(deviceSessionId),
+      deviceSessionGrantee: (deviceSessionId) => devices.grantedToOf(deviceSessionId),
       granted: (caller, projectId) => registry.isGranted(caller.accountId, caller.isOwner, projectId),
     };
 

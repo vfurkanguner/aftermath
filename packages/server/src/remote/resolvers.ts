@@ -33,6 +33,8 @@ export interface ResolverDeps {
   readonly uploaderOf: (attachmentId: string) => Effect.Effect<Option.Option<string | null>>;
   /** Task 12: the chat a live device session belongs to; undefined for no such (or an ended) session. */
   readonly chatOfDeviceSession: (deviceSessionId: string) => string | undefined;
+  /** Task 12 fix round 1: the paired account a live session's current capability was granted to. */
+  readonly deviceSessionGrantee: (deviceSessionId: string) => string | undefined;
   /** Task 12: is `projectId` granted to `caller` now (a second project a payload names)? */
   readonly granted: (caller: RemoteCaller, projectId: string) => Effect.Effect<boolean>;
 }
@@ -145,17 +147,22 @@ export const resolveProject = (
       });
     case "chat-key":
       return chat(field(payload, "chatKey"));
-    case "device-session":
-      return session(field(payload, "deviceSessionId"));
+    case "device-session": {
+      // Input and close (fix round 1, I2): only on a session whose capability this account was
+      // granted (its open or take-over). Another chat's session, whose id `DeviceInUse` names, is
+      // taken over first (attributed), never driven or closed from outside; it reads as missing.
+      const id = field(payload, "deviceSessionId");
+      if (deps.deviceSessionGrantee(id) !== caller.accountId) return Effect.fail(notFound(DEVICE_SESSION_WHAT, id));
+      return session(id);
+    }
     case "device-take-over":
       return Effect.gen(function* () {
         const resolution = yield* session(field(payload, "deviceSessionId"));
         // Where it goes must be one of the caller's projects too (checked once the session's is).
         const key = field(payload, "chatKey");
         const target = chat(key).pipe(
-          Effect.flatMap((to) =>
-            to.projectId === null ? Effect.void : Effect.flatMap(deps.granted(caller, to.projectId), (ok) => (ok ? Effect.void : Effect.fail(to.denial))),
-          ),
+          // `chat` resolves to a project or fails: there is always one to check.
+          Effect.flatMap((to) => Effect.flatMap(deps.granted(caller, to.projectId ?? ""), (ok) => (ok ? Effect.void : Effect.fail(to.denial)))),
         );
         return { ...resolution, secondary: target };
       });

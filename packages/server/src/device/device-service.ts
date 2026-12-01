@@ -35,7 +35,7 @@ import * as Threads from "../db/threads.js";
 import { addAfter, threadSubject } from "../db/remote-activity.js";
 import { attributed } from "../remote/attribution.js";
 import { CapAccess } from "../remote/cap-access.js";
-import { currentActor } from "../remote/caller.js";
+import { currentActor, currentRemote } from "../remote/caller.js";
 import { setDeviceAudit } from "./audit.js";
 import type { SuiteProc } from "../kanban/suite-pids.js";
 import { ADB_COPY, AdbBridge, AdbUnavailable } from "./adb.js";
@@ -170,6 +170,12 @@ interface Session {
   promptCheckedAt: number;
   /** Remote access, Task 12: the paired account whose take-over gave the device to its chat now. */
   takenBy?: Actor | undefined;
+  /**
+   * Task 12 fix round 1 (I2): the paired account the session's current capability was granted to
+   * (its `OpenDevice` or `TakeOverDevice`); undefined for this Mac's own window. A person's input
+   * and close need it to be theirs.
+   */
+  grantedTo?: string | undefined;
 }
 
 /** Task 4: the device a chat's tools act on (see `DeviceManager.toolTarget`). */
@@ -397,12 +403,13 @@ export class DeviceManager {
 
   // ------------------------------------------------------------ opening
 
-  async open(platform: DevicePlatform, id: string, chatKey: string): Promise<DeviceOpened> {
+  /** `by`: the paired account opening it (Task 12), undefined for this Mac's own window. */
+  async open(platform: DevicePlatform, id: string, chatKey: string, by?: string): Promise<DeviceOpened> {
     if (this.stopping) throw new DeviceUnavailable({ reason: "server-stopping" });
     const key = deviceKey(platform, id);
     // Serialised per device: a second chat waits for a boot in progress, then sees its owner.
     const previous = this.opening.get(key) ?? Promise.resolve();
-    const attempt = previous.catch(() => undefined).then(() => this.openNow(platform, id, chatKey));
+    const attempt = previous.catch(() => undefined).then(() => this.openNow(platform, id, chatKey, by));
     this.opening.set(key, attempt);
     try {
       return await attempt;
@@ -417,13 +424,13 @@ export class DeviceManager {
     if (booting !== undefined && booting.chatKey === chatKey) booting.abort.abort();
   }
 
-  private async openNow(platform: DevicePlatform, id: string, chatKey: string): Promise<DeviceOpened> {
+  private async openNow(platform: DevicePlatform, id: string, chatKey: string, by?: string): Promise<DeviceOpened> {
     if (this.stopping) throw new DeviceUnavailable({ reason: "server-stopping" });
     const key = deviceKey(platform, id);
     const existingId = this.byDevice.get(key);
     const existing = existingId === undefined ? undefined : this.sessions.get(existingId);
     if (existing !== undefined && !existing.ended) {
-      if (existing.chatKey === chatKey) return this.grant(existing);
+      if (existing.chatKey === chatKey) return this.grant(existing, by);
       throw new DeviceInUse({
         reason: "in-use",
         chatKey: existing.chatKey,
@@ -446,7 +453,7 @@ export class DeviceManager {
     }
     this.sessions.set(session.id, session);
     this.byDevice.set(key, session.id);
-    return this.grant(session);
+    return this.grant(session, by);
   }
 
   /** Where the boot marker of a simulator this server booted lives (see `guard.ts` SHUTDOWN_GUARD). */
@@ -734,7 +741,8 @@ export class DeviceManager {
   }
 
   /** A fresh capability for the session (any older one is revoked). */
-  private grant(session: Session): DeviceOpened {
+  private grant(session: Session, by?: string): DeviceOpened {
+    session.grantedTo = by;
     if (session.capKey !== null) this.caps.delete(session.capKey);
     const cap = randomBytes(CAP_BYTES).toString("base64url");
     session.capKey = keyOf(cap);
@@ -806,13 +814,19 @@ export class DeviceManager {
       session.capKey = null;
       this.detachCurrent(session, { type: "ended", reason: "taken-over", ...(actor === undefined ? {} : { actor }) }, DEVICE_STREAM_ENDED_CODE);
     }
-    return this.grant(session);
+    return this.grant(session, actor?.accountId);
   }
 
   /** Task 12: the chat a live session belongs to now; undefined for an unknown or ended one. */
   chatOfSession(sessionId: string): string | undefined {
     const session = this.sessions.get(sessionId);
     return session === undefined || session.ended ? undefined : session.chatKey;
+  }
+
+  /** Task 12 fix round 1: the paired account a live session's current capability was granted to. */
+  grantedToOf(sessionId: string): string | undefined {
+    const session = this.sessions.get(sessionId);
+    return session === undefined || session.ended ? undefined : session.grantedTo;
   }
 
   /** Task 12: the chat holding a device (its live session's, or the one booting it); undefined when free. */
@@ -1173,7 +1187,9 @@ export const deviceHandlersLayer = DeviceRpcs.toLayer(
           return { ios, android };
         }),
       OpenDevice: ({ platform, id, chatKey }) =>
-        Effect.tryPromise({ try: () => devices.open(platform, id, chatKey), catch: typed }).pipe(
+        Effect.flatMap(currentRemote, (remote) =>
+          Effect.tryPromise({ try: () => devices.open(platform, id, chatKey, remote?.accountId), catch: typed }),
+        ).pipe(
           Effect.catchTag("DeviceInUse", (inUse) =>
             Effect.flatMap(access.seesChat(inUse.chatKey), (sees) => Effect.fail(sees ? inUse : NOT_FOUND_DEVICE)),
           ),
