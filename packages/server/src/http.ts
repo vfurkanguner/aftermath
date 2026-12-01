@@ -97,7 +97,7 @@ export interface StartServerOptions {
   readonly testFailPasskeyInsertFile?: string | undefined;
   /** E2E only: the LAN listener binds this (loopback) instead of `LAN_BIND_HOST`. */
   readonly testRemoteBind?: string | undefined;
-  /** E2E only: the advert's service type (loopback multicast) instead of `BONJOUR_SERVICE_TYPE`. */
+  /** E2E only: the advert's service type instead of `BONJOUR_SERVICE_TYPE`. */
   readonly testBonjourType?: string | undefined;
   /** E2E only: the raw LAN bytes are appended to this file. */
   readonly testLanTap?: string | undefined;
@@ -455,7 +455,7 @@ export const startServer = (
         sealer: opts.secrets?.sealer,
         bindHost: opts.testRemoteBind ?? LAN_BIND_HOST,
         bonjourType: opts.testBonjourType ?? BONJOUR_SERVICE_TYPE,
-        mdnsLoopbackOnly: opts.testBonjourType !== undefined || opts.testRemoteBind !== undefined,
+        dataDir: opts.dataDir,
         lanTap: opts.testLanTap,
       }).pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(db))),
       scope,

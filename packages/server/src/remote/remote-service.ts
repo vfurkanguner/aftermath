@@ -8,6 +8,7 @@ import type { Sealer } from "../auth/sealed.js";
 import { findLiveDevice, readHost, setHostEnabled, setHostPort } from "../db/remote.js";
 import { ADDRESS_IN_USE, LanTcpAcceptor, type ListenFailed } from "./acceptor.js";
 import { advertise } from "./bonjour.js";
+import { openRemotePids } from "./dns-sd.js";
 import { ensureIdentity, type HostIdentity, loadIdentity } from "./identity.js";
 import { serveLan } from "./lan-listener.js";
 import { makeNonceCache } from "./nonce-cache.js";
@@ -28,8 +29,8 @@ export interface RemoteServiceConfig {
   readonly bindHost: string;
   /** `BONJOUR_SERVICE_TYPE` in production; a per-test type otherwise. */
   readonly bonjourType: string;
-  /** E2E: the advert stays on the loopback interface. */
-  readonly mdnsLoopbackOnly: boolean;
+  /** The data dir: `remote-pids` (the `dns-sd` guards' floor) lives there. */
+  readonly dataDir: string;
   /** E2E (`AFTERMATH_TEST_LAN_TAP`): the raw LAN bytes, appended to this file. */
   readonly lanTap: string | undefined;
 }
@@ -63,6 +64,8 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
       const sql = yield* SqlClient.SqlClient;
       const withSql = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) => Effect.provideService(effect, SqlClient.SqlClient, sql);
       const lock = yield* Semaphore.make(1);
+      // Before any advert: a previous server's `dns-sd` guards (identity checked) end.
+      yield* Effect.promise(() => openRemotePids(config.dataDir));
       const nonces = makeNonceCache();
 
       let hostName = hostname().replace(LOCAL_SUFFIX, "");
@@ -135,10 +138,9 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
             now: Date.now,
           });
           yield* serveLan({ acceptor, host: config.bindHost, identity: id, verifier, pairingOpen: () => false }).pipe(Scope.provide(scope));
-          yield* advertise(
-            { type: config.bonjourType, name: hostName, port: acceptor.port, txt: { v: BONJOUR_TXT_VERSION, id: id.hostId } },
-            { loopbackOnly: config.mdnsLoopbackOnly },
-          ).pipe(Scope.provide(scope));
+          yield* advertise({ type: config.bonjourType, name: hostName, port: acceptor.port, txt: { v: BONJOUR_TXT_VERSION, id: id.hostId } }).pipe(
+            Scope.provide(scope),
+          );
         }).pipe(Effect.exit);
         if (Exit.isFailure(opened)) {
           yield* Scope.close(scope, Exit.void);

@@ -139,8 +139,9 @@ export interface ServerConfig {
   /** E2E only (`AFTERMATH_TEST_REMOTE_BIND`, exactly `127.0.0.1`): the LAN listener binds loopback. */
   readonly testRemoteBind: string | undefined;
   /**
-   * E2E only (`AFTERMATH_TEST_BONJOUR_TYPE`, `_aftermath-e2e-<id>._tcp`): the advert's service type, on
-   * the loopback interface only, so a test host and a real one never see each other.
+   * E2E only (`AFTERMATH_TEST_BONJOUR_TYPE`, `_aftermath-e2e-<id>._tcp`): the advert's service type, one
+   * per test, so a test host and a real one never see each other (the owner accepted it showing on
+   * the LAN while a test runs).
    */
   readonly testBonjourType: string | undefined;
   /** E2E only (`AFTERMATH_TEST_LAN_TAP`, an absolute path): the raw LAN bytes are appended there. */

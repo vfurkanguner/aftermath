@@ -1,108 +1,141 @@
+import { createInterface } from "node:readline";
 import { BONJOUR_TXT_VERSION } from "@aftermath/contracts";
-import { Bonjour, type Service } from "bonjour-service";
 import { Effect, Queue, type Scope, Stream } from "effect";
+import { startDnsSd } from "./dns-sd.js";
 
 /*
- * Discovery (remote-access spec, "Calls made": Bonjour via `bonjour-service`). The host advertises
- * `_aftermath._tcp` with a TXT record of exactly `v=1` and `id=<hostId>`: no account, no key. The
- * advert lives in a scope; closing it sends the goodbye (TTL 0) and closes the multicast socket, so
- * no advert outlives Off, sign-out or quit.
- *
- * `loopbackOnly` (E2E, with `AFTERMATH_TEST_BONJOUR_TYPE`): the multicast socket joins and sends on
- * the loopback interface only, so a test host never reaches the owner's network.
+ * Discovery through macOS's own mDNSResponder (`dns-sd`, owner 2026-12-01; the spec's fallback).
+ * The host advertises `_aftermath._tcp` with a TXT record of exactly `v=1` and `id=<hostId>`: no
+ * account, no key. The daemon publishes the service under the Mac's own host name, so Aftermath
+ * never publishes a host (A/AAAA) record and can never make the Mac rename itself. The advert lives
+ * in a scope: closing it ends the registering `dns-sd`, and the daemon sends the goodbye. A server
+ * that dies (SIGKILL included) ends it too (see `dns-sd.ts`). Browsing is query-only (`-B`, `-L`).
  */
-
-export interface MdnsScope {
-  readonly loopbackOnly: boolean;
-}
 
 export interface DiscoveredHost {
   readonly name: string;
   readonly hostId: string;
   readonly port: number;
-  readonly addresses: readonly string[];
+  /** The target host (`<LocalHostName>.local.`); the client resolves it. */
+  readonly target: string;
 }
 
-/** `_name._tcp` → bonjour-service's `{ type, protocol }`; anything else is a defect (a bad constant). */
-const SERVICE_TYPE = /^_([A-Za-z0-9-]{1,63})\._(tcp|udp)$/;
-export const parseServiceType = (type: string): { readonly type: string; readonly protocol: "tcp" | "udp" } => {
-  const match = SERVICE_TYPE.exec(type);
-  if (match === null) throw new Error("not a DNS-SD service type");
-  return { type: match[1]!, protocol: match[2] as "tcp" | "udp" };
+const SERVICE_TYPE = /^_[A-Za-z0-9-]{1,63}\._(tcp|udp)$/;
+const DOMAIN = "local";
+/** How long On waits for the daemon's "registered" line before going on regardless. */
+const REGISTER_WAIT_MS = 3_000;
+const REGISTERED = /Name now registered and active/;
+/** `-B`: `<time>  Add|Rmv  <flags> <if> <domain> <type> <instance name>`. */
+const BROWSE_LINE = /^\S+\s+(Add|Rmv)\s+\d+\s+(\d+)\s+(\S+)\s+(\S+)\s+(.+)$/;
+/** `-L`: `<time>  <name> can be reached at <target>:<port> (interface n)`. */
+const REACHED = /can be reached at (\S+):(\d+) /;
+const LOOKUP_WAIT_MS = 3_000;
+
+const assertType = (type: string): void => {
+  if (!SERVICE_TYPE.test(type)) throw new Error("not a DNS-SD service type");
 };
 
-const LOOPBACK = "127.0.0.1";
-const ANY = "0.0.0.0";
-/** How long Off waits for the goodbye to be sent before closing the socket regardless. */
-const GOODBYE_WAIT_MS = 500;
-
-/** multicast-dns's options (bonjour-service passes them through; its typings name the wrong type). */
-const mdnsOptions = (scope: MdnsScope) =>
-  (scope.loopbackOnly ? { interface: LOOPBACK, bind: ANY } : {}) as unknown as ConstructorParameters<typeof Bonjour>[0];
-
-const log = (line: string) => console.error(`[remote] ${line}`);
-
-const newBonjour = (scope: MdnsScope): Effect.Effect<Bonjour, never, Scope.Scope> =>
-  Effect.acquireRelease(
-    // A multicast socket error (the port refused, an interface gone) is logged, never thrown.
-    Effect.sync(() => new Bonjour(mdnsOptions(scope), (error: unknown) => log(`mdns: ${(error as { code?: string }).code ?? "error"}`))),
-    (bonjour) =>
-      Effect.callback<void>((resume) => {
-        bonjour.destroy(() => resume(Effect.void));
-      }),
-  );
-
-/** Advertises until the scope closes; the goodbye goes out on close. */
-export const advertise = (
-  opts: { readonly type: string; readonly name: string; readonly port: number; readonly txt: { readonly v: string; readonly id: string } },
-  scope: MdnsScope,
-): Effect.Effect<void, never, Scope.Scope> =>
+/** Advertises until the scope closes; the daemon withdraws it when the registering `dns-sd` ends. */
+export const advertise = (opts: {
+  readonly type: string;
+  readonly name: string;
+  readonly port: number;
+  readonly txt: { readonly v: string; readonly id: string };
+}): Effect.Effect<void, never, Scope.Scope> =>
   Effect.gen(function* () {
-    const bonjour = yield* newBonjour(scope);
-    const { type, protocol } = parseServiceType(opts.type);
-    yield* Effect.acquireRelease(
-      Effect.sync(() => bonjour.publish({ name: opts.name, type, protocol, port: opts.port, txt: { v: opts.txt.v, id: opts.txt.id } })),
+    assertType(opts.type);
+    const proc = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        startDnsSd(["-R", opts.name, opts.type, DOMAIN, String(opts.port), `v=${opts.txt.v}`, `id=${opts.txt.id}`]),
+      ),
+      (p) => Effect.promise(() => p.release()),
+    );
+    // Discovery takes ≤ 3 s: On returns once the daemon says the name is live (or after the wait).
+    yield* Effect.promise(
       () =>
-        Effect.callback<void>((resume) => {
-          const done = setTimeout(() => resume(Effect.void), GOODBYE_WAIT_MS);
-          bonjour.unpublishAll(() => {
-            clearTimeout(done);
-            resume(Effect.void);
-          });
+        new Promise<void>((resolve) => {
+          const out = proc.child.stdout;
+          if (out === null) return resolve();
+          const lines = createInterface({ input: out });
+          const done = () => {
+            clearTimeout(timer);
+            lines.off("line", onLine);
+            resolve();
+          };
+          const onLine = (line: string) => {
+            if (REGISTERED.test(line)) done();
+          };
+          const timer = setTimeout(done, REGISTER_WAIT_MS);
+          lines.on("line", onLine);
+          proc.child.once("exit", done);
         }),
     );
   });
 
-const hostOf = (service: Service): DiscoveredHost | undefined => {
-  const txt = (service.txt ?? {}) as Record<string, unknown>;
-  if (txt.v !== BONJOUR_TXT_VERSION || typeof txt.id !== "string") return undefined;
-  return { name: service.name, hostId: txt.id, port: service.port, addresses: service.addresses ?? [] };
-};
+/** Resolves one instance (`-L`): its target, port and TXT, or undefined. */
+const lookup = (name: string, type: string): Promise<DiscoveredHost | undefined> =>
+  new Promise((resolve) => {
+    const proc = startDnsSd(["-L", name, type, DOMAIN]);
+    const out = proc.child.stdout;
+    let reached: { target: string; port: number } | undefined;
+    let settled = false;
+    const finish = (host: DiscoveredHost | undefined) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      void proc.release();
+      resolve(host);
+    };
+    const timer = setTimeout(() => finish(undefined), LOOKUP_WAIT_MS);
+    if (out === null) return finish(undefined);
+    createInterface({ input: out }).on("line", (line) => {
+      const at = REACHED.exec(line);
+      if (at !== null) {
+        reached = { target: at[1]!, port: Number(at[2]) };
+        return;
+      }
+      if (reached === undefined) return;
+      const txt = new Map(line.trim().split(/\s+/).map((kv) => [kv.slice(0, kv.indexOf("=")), kv.slice(kv.indexOf("=") + 1)] as const));
+      const id = txt.get("id");
+      finish(txt.get("v") === BONJOUR_TXT_VERSION && id !== undefined ? { name, hostId: id, port: reached.port, target: reached.target } : undefined);
+    });
+  });
 
 /** The hosts advertising `type` now: a new list on every arrival or departure. */
-export const browse = (type: string, scope: MdnsScope): Stream.Stream<readonly DiscoveredHost[]> =>
+export const browse = (type: string): Stream.Stream<readonly DiscoveredHost[]> =>
   Stream.callback<readonly DiscoveredHost[]>((queue) =>
     Effect.gen(function* () {
-      const bonjour = yield* newBonjour(scope);
-      const parsed = parseServiceType(type);
-      const current = new Map<string, DiscoveredHost>();
-      const emit = () => Queue.offerUnsafe(queue, [...current.values()]);
-      yield* Effect.acquireRelease(
-        Effect.sync(() => {
-          const browser = bonjour.find({ type: parsed.type, protocol: parsed.protocol });
-          browser.on("up", (service: Service) => {
-            const host = hostOf(service);
-            if (host === undefined) return;
-            current.set(service.fqdn, host);
+      assertType(type);
+      /** Per instance name: on how many interfaces it is up, and what it resolved to. */
+      const up = new Map<string, number>();
+      const hosts = new Map<string, DiscoveredHost>();
+      const emit = () => Queue.offerUnsafe(queue, [...hosts.values()]);
+      const proc = yield* Effect.acquireRelease(
+        Effect.sync(() => startDnsSd(["-B", type, DOMAIN])),
+        (p) => Effect.promise(() => p.release()),
+      );
+      emit();
+      const out = proc.child.stdout;
+      if (out === null) return;
+      createInterface({ input: out }).on("line", (line) => {
+        const m = BROWSE_LINE.exec(line);
+        if (m === null) return;
+        const name = m[5]!;
+        const count = up.get(name) ?? 0;
+        if (m[1] === "Add") {
+          up.set(name, count + 1);
+          if (count > 0) return;
+          void lookup(name, type).then((host) => {
+            if (host === undefined || !up.has(name)) return;
+            hosts.set(name, host);
             emit();
           });
-          browser.on("down", (service: Service) => {
-            if (current.delete(service.fqdn)) emit();
-          });
-          emit();
-          return browser;
-        }),
-        (browser) => Effect.sync(() => browser.stop()),
-      );
+          return;
+        }
+        if (count <= 1) {
+          up.delete(name);
+          if (hosts.delete(name)) emit();
+        } else up.set(name, count - 1);
+      });
     }),
   );
