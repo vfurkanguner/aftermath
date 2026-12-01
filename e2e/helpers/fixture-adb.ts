@@ -42,12 +42,16 @@ const request = (port: number, payload: string, socket?: Socket): Promise<Socket
   new Promise((resolve, reject) => {
     const s = socket ?? tcpConnect({ host: LOOPBACK, port });
     let buf = Buffer.alloc(0);
-    const done = (error: Error | null): void => {
+    const done = (error: Error | null, rest?: Buffer): void => {
       s.off("data", onData);
       s.off("error", onError);
       s.off("close", onClose);
-      if (error === null) resolve(s);
-      else {
+      if (error === null) {
+        // Back onto the stream only once this listener is gone: unshifting into a live `data`
+        // listener re-emits into it, endlessly (a worker crash: V8 "change_in_bytes" check).
+        if (rest !== undefined && rest.length > 0) s.unshift(rest);
+        resolve(s);
+      } else {
         s.destroy();
         reject(error);
       }
@@ -57,9 +61,7 @@ const request = (port: number, payload: string, socket?: Socket): Promise<Socket
       if (buf.length < 4) return;
       const status = buf.subarray(0, 4).toString("latin1");
       if (status === "OKAY") {
-        const rest = buf.subarray(4);
-        if (rest.length > 0) s.unshift(rest);
-        done(null);
+        done(null, buf.subarray(4));
         return;
       }
       if (status !== "FAIL") return done(new Error(`adb: unexpected ${JSON.stringify(status)}`));
