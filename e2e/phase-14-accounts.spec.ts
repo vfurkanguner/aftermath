@@ -510,7 +510,8 @@ test("remote-never-manages-access", async () => {
   };
   const snapshot = () => ({
     accounts: query(r.a, `SELECT * FROM remote_accounts ORDER BY id`),
-    devices: query(r.a, `SELECT * FROM paired_devices ORDER BY id`),
+    // Everything but `last_seen_at`, which presence moves when B and C connect.
+    devices: query(r.a, `SELECT id, account_id, name, device_pub, paired_at, revoked_at, ended_reason FROM paired_devices ORDER BY id`),
     grants: query(r.a, `SELECT account_id, project_id FROM remote_grants ORDER BY account_id, project_id`),
     host: query(r.a, `SELECT host_id, public_key, enabled FROM remote_host`),
   });
