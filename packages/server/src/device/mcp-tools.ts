@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
-import { realpathSync } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
+import { realpathSync, rmSync } from "node:fs";
+import { cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, isAbsolute, join, sep } from "node:path";
 import {
@@ -20,6 +20,7 @@ import type { DeviceManager, NoToolTarget, ToolTarget } from "./device-service.j
 import { run, simctlArgs, xcrun } from "./discovery.js";
 import type { TurnCaller } from "../chat/chat-service.js";
 import { TEMP_WRITE_DIRS } from "../sandbox/policy.js";
+import { takeApprovedInstall } from "./install-approvals.js";
 
 /*
  * Claude's device tools (plan 2026-11-30-device-panel, Task 4): the in-process MCP server
@@ -72,8 +73,9 @@ const OUTSIDE_ROOTS =
   "That build is outside this chat's folders (its folder, its project and worktrees, or a temp dir). Build into this chat's folder (xcodebuild -derivedDataPath ./build) and install from there.";
 const DERIVED_DATA = "Library/Developer/Xcode/DerivedData";
 /** Absolute paths in a tool's stderr, replaced before the agent sees it (fix round 2). */
-const HOST_PATH = /\/[^\s:'"()]+/g;
-const redact = (text: string): string => text.replace(HOST_PATH, "<path>");
+/** A host path: a `/` at the start or after a space, quote or bracket (a URL's `//host/path` is left alone). */
+const HOST_PATH = /(^|[\s'"(=])\/[^\s'"()]+/g;
+const redact = (text: string): string => text.replace(HOST_PATH, "$1<path>");
 
 /** Tool copy (fixed text; the E2E checks it). */
 export const DEVICE_TOOL_COPY = {
@@ -215,6 +217,8 @@ export interface DeviceToolsTurn {
   readonly threadId: string;
   /** The chat's folders: its cwd, its project root and that project's worktrees. */
   readonly roots: ReadonlyArray<string>;
+  /** The turn runs sandboxed: its installs were asked, and must match what the owner approved. */
+  readonly sandboxed: boolean;
   readonly caller: TurnCaller;
 }
 
@@ -231,10 +235,21 @@ export const deviceToolsAllowedFor = (caller: TurnCaller): boolean => caller !==
  * kanban turn included, gets no device server at all). A device closed, shut down or taken over
  * during the turn is refused per call with copy saying so; never another device.
  */
-export const deviceToolsProvider =
-  (opts: DeviceToolsOptions) =>
-  (turn: DeviceToolsTurn): ReadonlyArray<TurnToolServer> =>
+export const deviceToolsProvider = (opts: DeviceToolsOptions) => {
+  // Fix round 3: copies a crash left mid-install are swept once, at the server's start.
+  rmSync(opts.stagingDir, { recursive: true, force: true });
+  return (turn: DeviceToolsTurn): ReadonlyArray<TurnToolServer> =>
     opts.enabled() && deviceToolsAllowedFor(turn.caller) && opts.devices.hasDevice(turn.threadId) ? [deviceToolServer(opts, turn)] : [];
+};
+
+/** Fix round 3: any symlink inside a copied build (a leaf swapped in, or a link out of the bundle) refuses it. */
+const hasSymlink = async (path: string): Promise<boolean> => {
+  const info = await lstat(path);
+  if (info.isSymbolicLink()) return true;
+  if (!info.isDirectory()) return false;
+  for (const entry of await readdir(path)) if (await hasSymlink(join(path, entry))) return true;
+  return false;
+};
 
 /** `path` is at or under `root` (both real paths). */
 const under = (root: string, path: string): boolean => path === root || path.startsWith(root.endsWith(sep) ? root : `${root}${sep}`);
@@ -569,19 +584,24 @@ const deviceToolServer = (opts: DeviceToolsOptions, turn: DeviceToolsTurn): Turn
     const roots = realRoots([...turn.roots, ...TEMP_WRITE_DIRS]);
     const derived = realRoots([join(homedir(), DERIVED_DATA)]);
     if (!roots.some((root) => under(root, path)) || derived.some((d) => under(d, path))) throw new Refused(OUTSIDE_ROOTS);
+    // Fix round 3: a sandboxed turn's install was approved for one resolved path; only that one installs.
+    if (turn.sandboxed && takeApprovedInstall(chatKey, raw) !== path) {
+      throw new Refused("The build is not the one the owner approved (its path resolves elsewhere now). Ask again.");
+    }
     // The install reads a private copy (under the data dir), so what was checked is what installs.
     await mkdir(opts.stagingDir, { recursive: true, mode: 0o700 });
     const staging = await mkdtemp(join(opts.stagingDir, "install-"));
     try {
       const copy = join(staging, basename(path));
       await cp(path, copy, { recursive: true, verbatimSymlinks: true, errorOnExist: true });
-      return await installCopy(t, raw, copy, info.isDirectory());
+      if (await hasSymlink(copy)) throw new Refused("That build holds a symbolic link; Aftermath installs only builds without links.");
+      return await installCopy(t, copy, info.isDirectory());
     } finally {
       await rm(staging, { recursive: true, force: true }).catch(() => undefined);
     }
   };
 
-  const installCopy = async (t: ToolTarget, raw: string, path: string, isDirectory: boolean): Promise<TurnToolResult> => {
+  const installCopy = async (t: ToolTarget, path: string, isDirectory: boolean): Promise<TurnToolResult> => {
     if (t.android === null) {
       if (!path.endsWith(".app") || !isDirectory) throw new Refused("This chat's device is an iOS simulator: give the path of a simulator build's .app folder.");
       const bundle = await new Promise<string>((resolve) =>
@@ -604,7 +624,7 @@ const deviceToolServer = (opts: DeviceToolsOptions, turn: DeviceToolsTurn): Turn
       }
       throw error;
     });
-    return ok(`Installed ${raw.slice(0, 200)} on this chat's emulator. Launch it with device_launch_app and its package name.`);
+    return ok("Installed the .apk on this chat's emulator. Launch it with device_launch_app and its package name.");
   };
 
   const uiTree = async (): Promise<TurnToolResult> => {
