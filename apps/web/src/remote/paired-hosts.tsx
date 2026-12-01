@@ -1,6 +1,7 @@
-import { PAIRING_COPY, type PairedHost } from "@aftermath/contracts";
+import { PAIRING_COPY, type PairedHost, UNPAIR_TIMEOUT_MS } from "@aftermath/contracts";
+import { Effect, Stream } from "effect";
 import { useCallback, useEffect, useState } from "react";
-import { call } from "@/data/connection";
+import { call, onConnected } from "@/data/connection";
 import { ActionButton, Row, Section } from "@/settings/controls";
 import { ConnectDialog } from "./connect-dialog";
 
@@ -19,6 +20,17 @@ export function PairedHostsSection() {
     });
   }, []);
   useEffect(refresh, [refresh]);
+  // Pairing follows the account (Task 10): a sign-out deletes every pairing once each host was told
+  // (at most `UNPAIR_TIMEOUT_MS`), so the list is read again on every sign-in change and after that.
+  useEffect(
+    () =>
+      onConnected((client) =>
+        Stream.runForEach(client.AuthState({}), (state) =>
+          Effect.sync(refresh).pipe(Effect.andThen(state.signedIn ? Effect.void : Effect.sleep(UNPAIR_TIMEOUT_MS).pipe(Effect.andThen(Effect.sync(refresh))))),
+        ).pipe(Effect.ignore),
+      ),
+    [refresh],
+  );
 
   const forget = (hostId: string) => void call((c) => c.ForgetHost({ hostId })).then(refresh);
 
