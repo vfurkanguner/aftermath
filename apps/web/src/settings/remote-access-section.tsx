@@ -2,7 +2,13 @@ import { REMOTE_COPY, type RemoteHostState } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { useEffect, useState } from "react";
 import { call, onConnected } from "@/data/connection";
-import { Row, Section, Switch } from "./controls";
+import { ActionButton, Row, Section, Switch } from "./controls";
+
+/** On and not discoverable (lost advert, retrying or given up), or Off because On could not advertise. */
+const problemCopy = (host: RemoteHostState): string => {
+  if (host.problem === "advert-retrying") return REMOTE_COPY.advertRetrying;
+  return host.on ? REMOTE_COPY.advertLost : REMOTE_COPY.advertFailed;
+};
 
 
 /**
@@ -71,8 +77,18 @@ export function RemoteAccessSection() {
       {host?.problem != null ? (
         <div className="px-4 pb-2">
           <span data-testid="remote-access-problem" data-problem={host.problem} className="text-xs text-danger">
-            {host.problem === "advert-failed" ? REMOTE_COPY.advertFailed : REMOTE_COPY.identityReset}
+            {problemCopy(host)}
           </span>
+        </div>
+      ) : null}
+      {host?.notice != null ? (
+        <div className="flex items-center justify-between gap-2 px-4 pb-2">
+          <span data-testid="remote-access-notice" data-notice={host.notice} className="text-xs text-danger">
+            {REMOTE_COPY.identityReset}
+          </span>
+          <ActionButton testId="remote-access-notice-dismiss" onClick={() => void call((c) => c.DismissRemoteNotice({}))}>
+            {REMOTE_COPY.dismiss}
+          </ActionButton>
         </div>
       ) : null}
       <Row label={REMOTE_COPY.hostNameLabel}>
