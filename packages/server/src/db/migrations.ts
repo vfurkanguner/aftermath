@@ -370,6 +370,27 @@ const agentCardTools = Effect.gen(function* () {
   yield* sql`CREATE INDEX IF NOT EXISTS card_activity_by_card ON card_activity (card_id, at)`;
 });
 
+/**
+ * 0019 (remote access, attribution): who did a remote action, as the JSON of contracts' `Actor`
+ * (`{ accountId, name, remote: true }`; null for this Mac's own window and the agents). On the
+ * thread events (a message, an approval answer, a stop), on a card's activity lines, and on the
+ * terminals a remote account opened (`terminal_opens`, one row per such terminal; terminals
+ * themselves live in memory only). Idempotent like 0014: a database a test moved back keeps them.
+ */
+const actorMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const messageColumns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('messages')`;
+  if (!messageColumns.some((c) => c.name === "actor")) yield* sql`ALTER TABLE messages ADD COLUMN actor TEXT`;
+  const activityColumns = yield* sql<{ readonly name: string }>`SELECT name FROM pragma_table_info('card_activity')`;
+  if (!activityColumns.some((c) => c.name === "actor")) yield* sql`ALTER TABLE card_activity ADD COLUMN actor TEXT`;
+  yield* sql`CREATE TABLE IF NOT EXISTS terminal_opens (
+    terminal_id TEXT PRIMARY KEY,
+    project_id TEXT,
+    opened_at TEXT NOT NULL,
+    actor TEXT
+  )`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -389,4 +410,5 @@ export const migrations = {
   "0016_auth": authMigration,
   "0017_remote": remoteMigration,
   "0018_attachment_account": attachmentAccountMigration,
+  "0019_actor": actorMigration,
 };

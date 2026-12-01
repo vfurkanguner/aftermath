@@ -1,29 +1,32 @@
 import { Effect, Schema } from "effect";
 import { SqlClient } from "effect/sql";
-import { EventBody, NonNegativeInt, type ThreadEvent } from "@aftermath/contracts";
+import { Actor, EventBody, NonNegativeInt, type ThreadEvent } from "@aftermath/contracts";
 
 const AfterRequest = Schema.Struct({ threadId: Schema.String, afterSeq: NonNegativeInt, limit: NonNegativeInt });
 const decodeAfterRequest = Schema.decodeUnknownEffect(AfterRequest);
 const decodeBody = Schema.decodeUnknownSync(Schema.fromJsonString(EventBody));
+const decodeActor = Schema.decodeUnknownSync(Schema.fromJsonString(Actor));
 
 /**
  * Replay reads one row per event, and a long thread is mostly deltas (a 500-turn thread is about
  * 69k rows, 66k of them deltas). A delta's body is `{type, partId, text}`, written by this server
  * from a decoded `EventBody`, so SQLite extracts its two strings and the row skips `JSON.parse`
  * and the schema decode; every other row is decoded in full. Rows come back as arrays (no
- * per-row object), in this column order.
+ * per-row object), in this column order. `actor` (0019) is null on every row but a remote
+ * caller's message, approval answer or stop.
  */
 const AFTER_SQL = `
   SELECT seq, turn_id, at, type,
     CASE WHEN type IN ('text-delta', 'reasoning-delta') THEN NULL ELSE body END,
     CASE WHEN type IN ('text-delta', 'reasoning-delta') THEN json_extract(body, '$.partId') END,
-    CASE WHEN type IN ('text-delta', 'reasoning-delta') THEN json_extract(body, '$.text') END
+    CASE WHEN type IN ('text-delta', 'reasoning-delta') THEN json_extract(body, '$.text') END,
+    actor
   FROM messages WHERE thread_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?`;
 
-type AfterRow = readonly [seq: unknown, turnId: unknown, at: unknown, type: unknown, body: unknown, partId: unknown, text: unknown];
+type AfterRow = readonly [seq: unknown, turnId: unknown, at: unknown, type: unknown, body: unknown, partId: unknown, text: unknown, actor: unknown];
 
 const toEvent = (threadId: string, row: AfterRow): ThreadEvent => {
-  const [seq, turnId, at, type, body, partId, text] = row;
+  const [seq, turnId, at, type, body, partId, text, actor] = row;
   if (
     typeof seq !== "number" ||
     !Number.isSafeInteger(seq) ||
@@ -40,26 +43,33 @@ const toEvent = (threadId: string, row: AfterRow): ThreadEvent => {
     }
     return { threadId, seq, turnId, at, body: { type, partId, text } };
   }
-  return { threadId, seq, turnId, at, body: decodeBody(body) };
+  const decoded = decodeBody(body);
+  return actor === null || actor === undefined
+    ? { threadId, seq, turnId, at, body: decoded }
+    : { threadId, seq, turnId, at, body: decoded, actor: decodeActor(actor) };
 };
 
-/** Assigns `seq = max + 1` and inserts in one transaction, so seqs are gapless per thread. */
-export const append = (threadId: string, turnId: string, body: EventBody) =>
+/**
+ * Assigns `seq = max + 1` and inserts in one transaction, so seqs are gapless per thread. `actor`:
+ * the remote account the event is by (remote-access Task 11), stored in its own column.
+ */
+export const append = (threadId: string, turnId: string, body: EventBody, actor?: Actor) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const at = new Date().toISOString();
     const json = JSON.stringify(body);
+    const actorJson = actor === undefined ? null : JSON.stringify(actor);
     const seq = yield* sql.withTransaction(
       Effect.gen(function* () {
         const rows = yield* sql<{ next: number }>`
           SELECT COALESCE(MAX(seq), 0) + 1 AS next FROM messages WHERE thread_id = ${threadId}`;
         const next = Number(rows[0]?.next ?? 1);
-        yield* sql`INSERT INTO messages (thread_id, seq, turn_id, type, body, at)
-          VALUES (${threadId}, ${next}, ${turnId}, ${body.type}, ${json}, ${at})`;
+        yield* sql`INSERT INTO messages (thread_id, seq, turn_id, type, body, at, actor)
+          VALUES (${threadId}, ${next}, ${turnId}, ${body.type}, ${json}, ${at}, ${actorJson})`;
         return next;
       }),
     );
-    const event: ThreadEvent = { threadId, seq, turnId, at, body };
+    const event: ThreadEvent = actor === undefined ? { threadId, seq, turnId, at, body } : { threadId, seq, turnId, at, body, actor };
     return event;
   }).pipe(Effect.orDie);
 

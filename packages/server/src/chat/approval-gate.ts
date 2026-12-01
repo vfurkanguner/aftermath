@@ -1,6 +1,7 @@
 import { isAbsolute, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
+  type Actor,
   AGENT_BOARD_SERVER_NAME,
   ApprovalNotPending,
   type ApprovalDecision,
@@ -165,10 +166,12 @@ export class ApprovalGate extends Context.Service<
       ask: ToolAsk,
       onOpened?: (requestId: string, at: string) => Effect.Effect<void>,
     ) => Effect.Effect<"allow" | "deny">;
+    /** `actor`: the remote account answering (remote-access Task 11), stored on the resolution. */
     readonly respond: (
       threadId: string,
       requestId: string,
       decision: ApprovalDecision,
+      actor?: Actor,
     ) => Effect.Effect<void, ApprovalNotPending>;
     /** Cancels every pending request of the thread (→ deny) and closes it for new ones. */
     readonly cancelAll: (threadId: string) => Effect.Effect<void>;
@@ -282,7 +285,7 @@ export const approvalGateLayer = Layer.effect(
           : Effect.void,
       );
 
-    const respond = (threadId: string, requestId: string, decision: ApprovalDecision) =>
+    const respond = (threadId: string, requestId: string, decision: ApprovalDecision, actor?: Actor) =>
       hub
         .serialize(threadId, (append) =>
           Effect.gen(function* () {
@@ -301,11 +304,15 @@ export const approvalGateLayer = Layer.effect(
                 Effect.provideContext(db),
               );
             }
-            yield* append(request.turnId, {
-              type: "approval-resolved",
-              requestId,
-              decision: recorded,
-            });
+            yield* append(
+              request.turnId,
+              {
+                type: "approval-resolved",
+                requestId,
+                decision: recorded,
+              },
+              actor,
+            );
             pending.delete(requestId);
             yield* Deferred.succeed(request.deferred, decision === "deny" ? "deny" : "allow");
             yield* settleStatus(threadId);

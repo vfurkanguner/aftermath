@@ -1,5 +1,6 @@
 import {
   DIAGNOSTICS_RING,
+  type Actor,
   type EventBody,
   type ThreadEvent,
   type ThreadStatus,
@@ -11,7 +12,8 @@ import * as Events from "../db/events.js";
 import { compactHistory } from "./coalesce.js";
 
 /** Appends under the caller's already-held per-thread lock. */
-export type LockedAppend = (turnId: string, body: EventBody) => Effect.Effect<ThreadEvent>;
+/** `actor`: the remote account the event is by (remote-access Task 11); absent for everything else. */
+export type LockedAppend = (turnId: string, body: EventBody, actor?: Actor) => Effect.Effect<ThreadEvent>;
 
 const IDLE: ThreadStatus = "idle";
 /**
@@ -118,12 +120,17 @@ export class ThreadHub extends Context.Service<
       threadId: string,
       turnId: string,
       body: EventBody,
+      actor?: Actor,
     ) => Effect.Effect<ThreadEvent>;
-    /** Appends all bodies in one DB transaction (all or none), then publishes them. */
+    /**
+     * Appends all bodies in one DB transaction (all or none), then publishes them. `firstActor`:
+     * the remote account the first body is by (the message that opens a turn), if any.
+     */
     readonly appendAll: (
       threadId: string,
       turnId: string,
       bodies: ReadonlyArray<EventBody>,
+      firstActor?: Actor,
     ) => Effect.Effect<ReadonlyArray<ThreadEvent>>;
     /** Runs `f` holding the thread's write lock; `f` appends through the given function. */
     readonly serialize: <A, E>(
@@ -224,8 +231,8 @@ export const threadHubLayer = Layer.effect(
 
     const lockedAppend =
       (threadId: string, entry: ThreadEntry): LockedAppend =>
-      (turnId, body) =>
-        timed(appendTimes, Events.append(threadId, turnId, body)).pipe(
+      (turnId, body, actor) =>
+        timed(appendTimes, Events.append(threadId, turnId, body, actor)).pipe(
           Effect.provideContext(db),
           Effect.tap((event) =>
             Effect.suspend(() => {
@@ -250,15 +257,15 @@ export const threadHubLayer = Layer.effect(
       f: (append: LockedAppend) => Effect.Effect<A, E>,
     ): Effect.Effect<A, E> => withEntryLock(threadId, (entry) => f(lockedAppend(threadId, entry)));
 
-    const append = (threadId: string, turnId: string, body: EventBody) =>
-      serialize(threadId, (locked) => locked(turnId, body));
+    const append = (threadId: string, turnId: string, body: EventBody, actor?: Actor) =>
+      serialize(threadId, (locked) => locked(turnId, body, actor));
 
-    const appendAll = (threadId: string, turnId: string, bodies: ReadonlyArray<EventBody>) =>
+    const appendAll = (threadId: string, turnId: string, bodies: ReadonlyArray<EventBody>, firstActor?: Actor) =>
       withEntryLock(threadId, (entry) =>
         sql
           .withTransaction(
-            Effect.forEach(bodies, (body) =>
-              timed(appendTimes, Events.append(threadId, turnId, body)).pipe(
+            Effect.forEach(bodies, (body, i) =>
+              timed(appendTimes, Events.append(threadId, turnId, body, i === 0 ? firstActor : undefined)).pipe(
                 Effect.provideContext(db),
               ),
             ),

@@ -1,3 +1,4 @@
+import type { Actor } from "@aftermath/contracts";
 import { Context, Effect, Option } from "effect";
 import { HttpRouter } from "effect/http";
 import type { RemoteCaller } from "./signing.js";
@@ -21,6 +22,15 @@ export const remoteCallerOf = (remote: RemoteCaller): CallerValue => ({ _tag: "R
 /** The remote caller of the current request, if any (handlers: uploads, `AddProject`, filters). */
 export const currentRemote: Effect.Effect<RemoteCaller | undefined> = Effect.map(Effect.serviceOption(Caller), (c) =>
   Option.isSome(c) && c.value._tag === "Remote" ? c.value.remote : undefined,
+);
+
+/**
+ * Who the current request acts as, for attribution (remote-access Task 11): a paired account, named
+ * as this host stored it (`remote_accounts.name`, read by the signature check from the device's
+ * account row, never from the request); undefined for this Mac's own window.
+ */
+export const currentActor: Effect.Effect<Actor | undefined> = Effect.map(currentRemote, (remote) =>
+  remote === undefined ? undefined : { accountId: remote.accountId, name: remote.name, remote: true },
 );
 
 /** The loopback app's routes run as `Local` (its token guard already admitted them). */

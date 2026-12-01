@@ -2,7 +2,7 @@ import { isAbsolute } from "node:path";
 import { ChatRpcs, DbError, NotGitRepo } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { ChatService } from "../chat/chat-service.js";
-import { currentRemote } from "../remote/caller.js";
+import { currentActor, currentRemote } from "../remote/caller.js";
 import { WorktreeChatService } from "../worktree-chats/service.js";
 
 /** Fixed text: the raw error (SQL, paths, payloads) never reaches the client or the log. */
@@ -60,12 +60,20 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
         chat.setPermissionMode(threadId, mode).pipe(dbBoundary("SetPermissionMode")),
       SetThreadSandbox: ({ threadId, sandbox }) =>
         chat.setSandbox(threadId, sandbox).pipe(dbBoundary("SetThreadSandbox")),
+      // Attribution (remote-access Task 11): a paired account's message, stop and answer carry it as
+      // the actor, named as this host stored it; this Mac's own window carries none.
       SendMessage: ({ threadId, text, attachmentIds }) =>
-        chat.sendMessage(threadId, text, attachmentIds ?? []).pipe(dbBoundary("SendMessage")),
+        currentActor.pipe(
+          Effect.flatMap((actor) => chat.sendMessage(threadId, text, attachmentIds ?? [], actor)),
+          dbBoundary("SendMessage"),
+        ),
       InterruptTurn: ({ threadId }) =>
-        chat.interruptTurn(threadId).pipe(dbBoundary("InterruptTurn")),
+        currentActor.pipe(Effect.flatMap((actor) => chat.interruptTurn(threadId, actor)), dbBoundary("InterruptTurn")),
       RespondToApproval: ({ threadId, requestId, decision }) =>
-        chat.respondToApproval(threadId, requestId, decision).pipe(dbBoundary("RespondToApproval")),
+        currentActor.pipe(
+          Effect.flatMap((actor) => chat.respondToApproval(threadId, requestId, decision, actor)),
+          dbBoundary("RespondToApproval"),
+        ),
       SubscribeThread: ({ threadId, afterSeq }) =>
         Stream.unwrap(chat.subscribeThread(threadId, afterSeq)).pipe(
           dbBoundaryStream("SubscribeThread"),

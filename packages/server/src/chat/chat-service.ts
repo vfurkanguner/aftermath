@@ -19,6 +19,7 @@ import {
   type AgentEvent,
   type AgentId,
   type AgentInfo,
+  type Actor,
   type ApprovalDecision,
   type ApprovalNotPending,
   type EventBody,
@@ -243,6 +244,8 @@ interface RunningTurn {
   readonly interruptRequested: Deferred.Deferred<void>;
   /** This turn's own MCP servers (a Test card's test-writing turn: `e2e mcp`); never another turn's. */
   readonly turnMcpServers: Readonly<Record<string, TurnMcpServer>> | undefined;
+  /** Who asked to stop it, when a remote account did (remote-access Task 11): on its `turn-interrupted`. */
+  interruptActor: Actor | undefined;
 }
 
 /** `withUsage` false while the usage back-fill runs: a partial total is never shown as final. */
@@ -313,16 +316,21 @@ export interface ChatServiceShape {
   ) => Effect.Effect<Thread, NotFound>;
   /** Persists the thread's sandbox mode; the next turn uses it, a running one never changes. */
   readonly setSandbox: (threadId: string, mode: SandboxMode) => Effect.Effect<Thread, NotFound>;
+  /** `actor`: the remote account sending (remote-access Task 11), stored on the user message. */
   readonly sendMessage: (
     threadId: string,
     text: string,
     attachmentIds: ReadonlyArray<string>,
+    actor?: Actor,
   ) => Effect.Effect<{ readonly turnId: string }, NotFound | ThreadBusy | AttachmentRejected>;
-  readonly interruptTurn: (threadId: string) => Effect.Effect<void>;
+  /** `actor`: the remote account stopping the turn, stored on its `turn-interrupted`. */
+  readonly interruptTurn: (threadId: string, actor?: Actor) => Effect.Effect<void>;
+  /** `actor`: the remote account answering, stored on the `approval-resolved`. */
   readonly respondToApproval: (
     threadId: string,
     requestId: string,
     decision: ApprovalDecision,
+    actor?: Actor,
   ) => Effect.Effect<void, ApprovalNotPending>;
   readonly subscribeThread: (
     threadId: string,
@@ -503,7 +511,14 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           turn.ending = true;
         }).pipe(
           Effect.andThen(gate.cancelAll(threadId)),
-          Effect.andThen(hub.append(threadId, turnId, body)),
+          Effect.andThen(
+            hub.append(
+              threadId,
+              turnId,
+              body,
+              body.type === "turn-interrupted" && body.reason === "user" ? turn.interruptActor : undefined,
+            ),
+          ),
           Effect.tap((event) =>
             Effect.sync(() => {
               terminalWritten = true;
@@ -1000,6 +1015,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       attachmentIds: ReadonlyArray<string>,
       origin: TurnOrigin,
       turnMcpServers?: Readonly<Record<string, TurnMcpServer>>,
+      actor?: Actor,
     ) =>
       Effect.gen(function* () {
         const thread = yield* getThread(threadId);
@@ -1015,6 +1031,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           ending: false,
           interruptRequested: Deferred.makeUnsafe<void>(),
           turnMcpServers,
+          interruptActor: undefined,
         };
         // Check-and-claim in one synchronous step: two sends cannot both pass.
         yield* Effect.suspend(() => {
@@ -1049,7 +1066,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               model: thread.model,
               permissionMode: thread.permissionMode,
             },
-          ]);
+          ], actor);
           bound = false;
           yield* FiberSet.run(
             fibers,
@@ -1081,12 +1098,13 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         );
       });
 
-    const interruptTurn = (threadId: string) =>
+    const interruptTurn = (threadId: string, actor?: Actor) =>
       Effect.suspend(() => {
         const turn = turns.get(threadId);
         // A turn already writing its terminal is over: never let this reach the next turn.
         if (turn === undefined || turn.interrupted || turn.ending) return Effect.void;
         turn.interrupted = true;
+        turn.interruptActor = actor;
         return Deferred.succeed(turn.interruptRequested, undefined).pipe(
           Effect.andThen(log(`thread ${threadId} turn ${turn.turnId} interrupt requested`)),
           Effect.andThen(
@@ -1226,7 +1244,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       renameThread,
       setPermissionMode,
       setSandbox,
-      sendMessage: (threadId, text, attachmentIds) => sendMessage(threadId, text, attachmentIds, "owner"),
+      sendMessage: (threadId, text, attachmentIds, actor) =>
+        sendMessage(threadId, text, attachmentIds, "owner", undefined, actor),
       sendFromBoard: (threadId, text, attachmentIds, turnMcpServers) =>
         sendMessage(threadId, text, attachmentIds, "board", turnMcpServers),
       createThreadInternal,
@@ -1239,8 +1258,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         return entry !== undefined && entry.turnId === turnId ? entry.policy : undefined;
       },
       interruptTurn,
-      respondToApproval: (threadId, requestId, decision) =>
-        gate.respond(threadId, requestId, decision),
+      respondToApproval: (threadId, requestId, decision, actor) =>
+        gate.respond(threadId, requestId, decision, actor),
       subscribeThread,
     });
   }),

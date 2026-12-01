@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0019_actor: `messages.actor`, `card_activity.actor`, `terminal_opens`;
  * - 0018_attachment_account: `attachments.account_id`;
  * - 0017_remote: the remote-access tables;
  * - 0016_auth: the `auth_*` tables (Better Auth's and Aftermath's own).
@@ -16,8 +17,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0018_attachment_account`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 18;
+/** The newest migration this helper undoes (`0019_actor`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 19;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -40,6 +41,15 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     );
   }
   const dropped: string[] = [];
+  for (const table of ["messages", "card_activity"]) {
+    if (!hasColumn(db, table, "actor")) continue;
+    db.exec(`ALTER TABLE "${table}" DROP COLUMN "actor"`);
+    dropped.push(`${table}.actor`);
+  }
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'terminal_opens'").get() !== undefined) {
+    db.exec('DROP TABLE "terminal_opens"');
+    dropped.push("terminal_opens");
+  }
   if (hasColumn(db, "attachments", "account_id")) {
     db.exec('ALTER TABLE attachments DROP COLUMN "account_id"');
     dropped.push("attachments.account_id");
