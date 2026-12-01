@@ -2,6 +2,7 @@ import { APP_SCOPE, type GrantChange, NotFound } from "@aftermath/contracts";
 import { Context, Effect, Layer, PubSub, Scope, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import { allProjectIds, findRemoteAccount, grantsOf, projectExists, replaceGrants } from "../db/remote-grants.js";
+import { appendAudit } from "./audit.js";
 
 /*
  * Live enforcement of project grants (remote-access spec, "Live enforcement"). Every server stream
@@ -52,6 +53,8 @@ export interface RemoteAccessRegistryShape {
    * to an existing account): publishes `{ granted, removed: [] }`, nothing else. Never re-replaces.
    */
   readonly announceGranted: (accountId: string, projectIds: ReadonlyArray<string>) => Effect.Effect<void>;
+  /** Every account's grant changes (Task 10: the owner's accounts view re-reads on each). */
+  readonly allChanges: Stream.Stream<{ readonly accountId: string; readonly change: GrantChange }>;
 }
 
 export class RemoteAccessRegistry extends Context.Service<RemoteAccessRegistry, RemoteAccessRegistryShape>()(
@@ -147,6 +150,9 @@ export const remoteAccessRegistryLayer = Layer.effect(
           discard: true,
         });
         if (change.granted.length > 0 || change.removed.length > 0) yield* PubSub.publish(published, { accountId, change });
+        // The access log (Task 10): one row per project granted or ungranted.
+        yield* Effect.forEach(change.granted, (projectId) => withSql(appendAudit("grant", accountId, null, { projectId })), { discard: true });
+        yield* Effect.forEach(change.removed, (projectId) => withSql(appendAudit("ungrant", accountId, null, { projectId })), { discard: true });
         return change;
       });
 
@@ -160,6 +166,7 @@ export const remoteAccessRegistryLayer = Layer.effect(
       watchGrants,
       grantsThenChanges,
       setGrants,
+      allChanges: Stream.fromPubSub(published),
       announceGranted: (accountId, projectIds) =>
         projectIds.length === 0 ? Effect.void : PubSub.publish(published, { accountId, change: { granted: [...projectIds], removed: [] } }).pipe(Effect.asVoid),
     } satisfies RemoteAccessRegistryShape;

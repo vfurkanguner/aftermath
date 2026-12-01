@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { type Actor, actorActivityLine } from "@aftermath/contracts";
 import { Cause, Effect } from "effect";
 import { SqlClient } from "effect/sql";
+import { pruneActivity } from "../remote/audit.js";
 
 /*
  * A remote account's actions that have no card line (0020, remote-access Task 11): a card deleted,
@@ -40,6 +41,8 @@ export const addAfter = (a: RemoteActivity) =>
     yield* sql`INSERT INTO remote_activity (id, project_id, card_id, thread_id, subject, at, text, actor)
       VALUES (${randomUUID()}, ${a.projectId}, ${a.cardId ?? null}, ${a.threadId ?? null}, ${a.subject ?? null},
         ${new Date().toISOString()}, ${actorActivityLine(a.line, a.actor)}, ${JSON.stringify(a.actor)})`;
+    // Retention (Task 10): the newest `REMOTE_AUDIT_ROWS_MAX` rows stay.
+    yield* pruneActivity;
   }).pipe(
     Effect.orDie,
     Effect.catchCause((cause) =>
