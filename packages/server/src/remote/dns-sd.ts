@@ -36,16 +36,18 @@ const GRACE_TENTHS = 10;
 /** How long `release` waits for the guard before cancelling it. */
 export const RELEASE_WAIT_MS = 2_000;
 
-const GUARD = `"$@" </dev/null 2>/dev/null 3>&- &
-child=$!
-echo "$child" >&3
-exec 3>&-
-trap '' TERM INT HUP
-cat >/dev/null
-kill -TERM "$child" 2>/dev/null
-n=0
-while kill -0 "$child" 2>/dev/null && [ "$n" -lt ${GRACE_TENTHS} ]; do sleep 0.1; n=$((n+1)); done
-kill -KILL 0`;
+/** One line (no newline in the guard's argv, so `ps` shows each process on one row). */
+const GUARD = [
+  `"$@" </dev/null 2>/dev/null 3>&- & child=$!`,
+  `echo "$child" >&3`,
+  `exec 3>&-`,
+  `trap '' TERM INT HUP`,
+  `cat >/dev/null`,
+  `kill -TERM "$child" 2>/dev/null`,
+  `n=0`,
+  `while kill -0 "$child" 2>/dev/null && [ "$n" -lt ${GRACE_TENTHS} ]; do sleep 0.1; n=$((n+1)); done`,
+  `kill -KILL 0`,
+].join("; ");
 
 const log = (line: string): void => console.error(`[remote] ${line}`);
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
