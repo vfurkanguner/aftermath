@@ -32,7 +32,11 @@ export interface RemoteCaller {
   readonly isOwner: boolean;
 }
 
-export class Unauthorized extends Data.TaggedError("Unauthorized")<{}> {}
+/**
+ * `unpaired`: the device is known but ended (revoked, or its account), and the request was signed with
+ * its key: only the key holder learns it (remote access fix round 1, I2b). Every other refusal: none.
+ */
+export class Unauthorized extends Data.TaggedError("Unauthorized")<{ readonly unpaired?: boolean }> {}
 
 const UTF8 = "utf8";
 const B64URL = "base64url";
@@ -77,6 +81,8 @@ export interface Verifier {
 export const makeVerifier = (deps: {
   readonly hostId: string;
   readonly findDevice: (deviceId: string) => Effect.Effect<PairedDeviceRow | undefined>;
+  /** An ended device's key (revoked, or its account revoked), for the `unpaired` answer. */
+  readonly findEnded?: ((deviceId: string) => Effect.Effect<{ readonly devicePub: string } | undefined>) | undefined;
   readonly nonces: NonceCache;
   readonly now: () => number;
   /**
@@ -91,25 +97,37 @@ export const makeVerifier = (deps: {
       const ts = single(headers, HEADER_TS);
       const nonce = single(headers, HEADER_NONCE);
       const sigText = single(headers, HEADER_SIG);
-      if (deviceId === undefined || ts === undefined || nonce === undefined || sigText === undefined) return yield* new Unauthorized();
-      if (!DEVICE_ID.test(deviceId)) return yield* new Unauthorized();
+      if (deviceId === undefined || ts === undefined || nonce === undefined || sigText === undefined) return yield* new Unauthorized({});
+      if (!DEVICE_ID.test(deviceId)) return yield* new Unauthorized({});
       // 1. Paired, not revoked; its account not revoked.
       const device = yield* deps.findDevice(deviceId);
-      if (device === undefined) return yield* new Unauthorized();
+      if (device === undefined) {
+        // An ended device signing with its own key, inside the clock window, is told so (and only it).
+        const ended = deps.findEnded === undefined ? undefined : yield* deps.findEnded(deviceId);
+        const endedNow = deps.now();
+        if (ended !== undefined && TS.test(ts) && Math.abs(Number(ts) - endedNow) <= REMOTE_TS_SKEW_MS) {
+          const endedSig = decodeB64url(sigText, ED25519_SIG_BYTES);
+          if (endedSig !== undefined && decodeB64url(ended.devicePub, ED25519_KEY_BYTES) !== undefined) {
+            const endedKey = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: ended.devicePub }, format: "jwk" });
+            if (verify(null, canonicalRequest({ hostId: deps.hostId, method, pathAndQuery, ts, nonce }), endedKey, endedSig)) return yield* new Unauthorized({ unpaired: true });
+          }
+        }
+        return yield* new Unauthorized({});
+      }
       // From here on, synchronous: the nonce check and its record cannot interleave with another
       // request's.
       const now = deps.now();
       // 2. |ts − now| ≤ 30 s.
-      if (!TS.test(ts) || Math.abs(Number(ts) - now) > REMOTE_TS_SKEW_MS || Number(ts) < deps.notBefore) return yield* new Unauthorized();
+      if (!TS.test(ts) || Math.abs(Number(ts) - now) > REMOTE_TS_SKEW_MS || Number(ts) < deps.notBefore) return yield* new Unauthorized({});
       // 3. The nonce is unseen in the last 60 s.
-      if (decodeB64url(nonce, NONCE_BYTES) === undefined || deps.nonces.seen(deviceId, nonce, now)) return yield* new Unauthorized();
+      if (decodeB64url(nonce, NONCE_BYTES) === undefined || deps.nonces.seen(deviceId, nonce, now)) return yield* new Unauthorized({});
       // 4. The signature.
       const sig = decodeB64url(sigText, ED25519_SIG_BYTES);
       const pubBytes = decodeB64url(device.devicePub, ED25519_KEY_BYTES);
-      if (sig === undefined || pubBytes === undefined) return yield* new Unauthorized();
+      if (sig === undefined || pubBytes === undefined) return yield* new Unauthorized({});
       const key = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: device.devicePub }, format: "jwk" });
       const payload = canonicalRequest({ hostId: deps.hostId, method, pathAndQuery, ts, nonce });
-      if (!verify(null, payload, key, sig)) return yield* new Unauthorized();
+      if (!verify(null, payload, key, sig)) return yield* new Unauthorized({});
       deps.nonces.record(deviceId, nonce, now);
       return { deviceId: device.deviceId, accountId: device.accountId, name: device.name, isOwner: device.isOwner } satisfies RemoteCaller;
     }),

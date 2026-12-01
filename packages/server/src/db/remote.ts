@@ -146,3 +146,13 @@ export const findLiveDevice = (deviceId: string) =>
       ? undefined
       : ({ deviceId: row.deviceId, devicePub: row.devicePub, accountId: row.accountId, name: row.name, isOwner: row.kind === "owner" } satisfies PairedDeviceRow);
   }).pipe(Effect.orDie);
+
+/** A device that is paired no longer (it or its account revoked): its public key, for the `unpaired` answer. */
+export const findEndedDevice = (deviceId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ devicePub: string }>`
+      SELECT d.device_pub AS devicePub FROM paired_devices d JOIN remote_accounts a ON a.id = d.account_id
+      WHERE d.id = ${deviceId} AND (d.revoked_at IS NOT NULL OR a.revoked_at IS NOT NULL)`;
+    return rows[0];
+  }).pipe(Effect.orDie);

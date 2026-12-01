@@ -13,7 +13,9 @@ import {
   LAN_UNAUTH_IN_FLIGHT_MAX,
   DEVICE_PATH,
   FILES_PATH,
+  HEADER_REFUSAL,
   PAIR_PATH,
+  REFUSAL_UNPAIRED,
   RPC_PATH,
   TEST_REPORT_PATH,
 } from "@aftermath/contracts";
@@ -261,11 +263,13 @@ const lanGuard = (verifier: Verifier, tracker: ConnectionTracker, pairingOpen: (
         if (path === HELLO_PATH && request.method === "GET") return helloAllowed() ? yield* effect : unauthorized();
         if (path === PAIR_PATH && pairingOpen()) return yield* effect;
         const caller = yield* verifier.verifyRequest(request.headers, request.method, request.url).pipe(
-          Effect.map((c): RemoteCaller | null => c),
-          Effect.catchTag("Unauthorized", () => Effect.succeed(null)),
+          Effect.map((c): RemoteCaller | "unpaired" | null => c),
+          Effect.catchTag("Unauthorized", (e) => Effect.succeed(e.unpaired === true ? ("unpaired" as const) : null)),
           // A database failure while looking the device up is a refusal too, never a 500 with a body.
           Effect.catchDefect(() => Effect.succeed(null)),
         );
+        // An ended device that signed with its own key is told it is unpaired; every other refusal is bare.
+        if (caller === "unpaired") return HttpServerResponse.empty({ status: HTTP_UNAUTHORIZED, headers: { ...CLOSE, [HEADER_REFUSAL.toLowerCase()]: REFUSAL_UNPAIRED } });
         if (caller === null) return unauthorized();
         if (!tracker.authenticate(incoming, caller.deviceId)) return unauthorized();
         if (CAP_PATHS.has(path) && !caller.isOwner) return HttpServerResponse.empty({ status: HTTP_NOT_FOUND });

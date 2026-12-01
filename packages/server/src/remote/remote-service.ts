@@ -17,7 +17,7 @@ import { Cause, Context, Effect, Exit, Fiber, Layer, Option, Scope, Semaphore, S
 import { SqlClient } from "effect/sql";
 import { AuthService } from "../auth/auth-service.js";
 import type { Sealer } from "../auth/sealed.js";
-import { findLiveDevice, readHost, setHostEnabled, setHostPort } from "../db/remote.js";
+import { findEndedDevice, findLiveDevice, readHost, setHostEnabled, setHostPort } from "../db/remote.js";
 import * as settingsDb from "../db/settings.js";
 import { ADDRESS_IN_USE, LanTcpAcceptor, type ListenFailed } from "./acceptor.js";
 import { type Advert, advertise } from "./bonjour.js";
@@ -279,6 +279,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
           const verifier = makeVerifier({
             hostId: id.hostId,
             findDevice: delay === undefined ? lookup : (deviceId) => Effect.sleep(delay).pipe(Effect.andThen(lookup(deviceId))),
+            findEnded: (deviceId) => withSql(findEndedDevice(deviceId)),
             nonces,
             now: Date.now,
             notBefore: bootedAt,

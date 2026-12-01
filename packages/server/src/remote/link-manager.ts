@@ -1,15 +1,15 @@
-import { createPrivateKey, createPublicKey, type KeyObject, randomBytes, sign, verify } from "node:crypto";
-import { Agent, type ClientRequestArgs, request as httpRequest } from "node:http";
+import { createPrivateKey, type KeyObject, randomBytes, sign } from "node:crypto";
+import { Agent, type ClientRequestArgs } from "node:http";
 import type { Duplex } from "node:stream";
 import {
   HEADER_DEVICE,
   HEADER_NONCE,
+  HEADER_REFUSAL,
   HEADER_SIG,
   HEADER_TS,
-  HELLO_CHALLENGE_PARAM,
-  HELLO_PATH,
   NotFound,
   RECONNECT_BACKOFF_MS,
+  REFUSAL_UNPAIRED,
   REMOTE_CLOSE,
   REMOTE_DIAL_TIMEOUT_MS,
   REMOTE_DISCOVERY_MS,
@@ -18,7 +18,7 @@ import {
   REMOTE_LINK_FINAL_STATES,
   REMOTE_LINK_LINGER_MS,
   REMOTE_NONCE_BITS,
-  REMOTE_TS_SKEW_MS,
+  REMOTE_WS_MAX_PAYLOAD_BYTES,
   type RemoteLink,
   type RemoteLinkState,
   RPC_PATH,
@@ -27,45 +27,35 @@ import { Context, Effect, Layer, Queue, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import WebSocket from "ws";
 import type { Sealer } from "../auth/sealed.js";
-import { DialError, dialDetached, type LanRoute, type RemoteDialerShape } from "./dialer.js";
-import { canonicalRequest, hostProofPayload } from "./signing.js";
+import type { LanRoute, RemoteDialerShape } from "./dialer.js";
+import { ClockSkew, IdentityChanged, pinKeyOf, provenConnection } from "./host-proof.js";
+import { canonicalRequest } from "./signing.js";
 
 /*
  * The client's link to each paired host (remote-access spec, "The client: proxy, windows and UI").
- * One link per host, alive while something uses it (a window's `WatchRemoteLink`, a proxied socket)
- * and `REMOTE_LINK_LINGER_MS` after. It:
+ * One link per host, alive while something holds it (a window's link stream, a proxied socket) and
+ * `REMOTE_LINK_LINGER_MS` after; a link nobody ever held stops after the linger too, dropping its
+ * opened device key. It:
  *
- * - dials the host (`RemoteDialer`, its last addresses first, then what discovery sees);
- * - makes the host prove its pinned key **before** any signed request, on every connection it opens
- *   (`GET /hello?c=` on a connection of its own: an unsigned answer closes its connection), and
- *   checks the host's clock from that answer's `Date` against `REMOTE_TS_SKEW_MS`;
- * - opens one signed control socket (`/rpc`) and compares `GetAppInfo`'s version with its own;
+ * - opens connections through `host-proof.ts` (the pinned key proven first, on every connection);
+ * - holds one signed control socket (`/rpc`) and compares `GetAppInfo`'s version with its own;
  * - publishes `RemoteLinkState`.
  *
- * The device key is opened from `paired_hosts` with the data key and stays in this server: the
- * renderer and Electron main never see it or the pin. The proxy (`proxy-route.ts`) asks the link
- * for verified sockets and signed headers and relays bytes; nothing here parses a renderer's frames.
+ * Only explicit answers are final (fix round 1, I1/I2b): `identity-changed` when this host id
+ * answered with a failing proof; `removed` on close 4001/4004 or a 401 carrying
+ * `Aftermath-Refusal: unpaired` (the host drew it with this device's own, ended key);
+ * `host-signed-out` on 4002; `identity-changed` on 4003; `version-mismatch`. A bare 401 (a socket
+ * cap, a database hiccup), a rate-limited or foreign `/hello`, a refused dial: `reconnecting`, with
+ * backoff, forever.
  */
 
 const B64URL = "base64url";
 const NONCE_BYTES = REMOTE_NONCE_BITS / 8;
-const CHALLENGE_BYTES = 32;
-const HTTP_OK = 200;
 const HTTP_UNAUTHORIZED = 401;
-/** A `/hello` answer is a small JSON object; anything bigger is not a host's. */
-const HELLO_MAX_BYTES = 4 * 1024;
-/** Two signed upgrades refused in a row (each after a good host proof and clock): the pairing is gone. */
-const UNAUTHORIZED_TO_REMOVED = 2;
 /** Discovery is asked at most this often while the last addresses fail. */
 const DISCOVERY_EVERY_MS = 30 * 1000;
 const APP_INFO_REQUEST_ID = "1";
 const NORMAL_CLOSE = 1000;
-
-export class LinkFinal extends Error {
-  constructor(readonly state: RemoteLinkState) {
-    super(state);
-  }
-}
 
 interface PairingRow {
   readonly hostId: string;
@@ -91,29 +81,36 @@ const routesOf = (text: string): LanRoute[] => {
 };
 
 const sameRoute = (a: LanRoute, b: LanRoute): boolean => a.address === b.address && a.port === b.port;
+const bracket = (address: string): string => (address.includes(":") ? `[${address}]` : address);
 
 export interface HostLink {
   readonly hostId: string;
   readonly hostName: string;
   readonly current: () => RemoteLinkState;
+  /** Something holds the link now (a window or a proxied socket). */
+  readonly held: () => boolean;
   /** Resolves with the state once it is `online` or final, or after `ms` with whatever it is. */
   readonly settled: (ms: number) => Promise<RemoteLinkState>;
-  /** A new connection to the host that has proven the pinned key; the caller signs what it sends. */
+  /** A new connection to the host, proven first, to the proven literal address; the caller signs what it sends. */
   readonly verifiedSocket: () => Promise<{ readonly socket: Duplex; readonly route: LanRoute }>;
   /** The four `Aftermath-*` headers for one request, signed with this Mac's device key. */
   readonly signedHeaders: (method: string, pathAndQuery: string) => Record<string, string>;
   /** Keep-alive HTTP connections to the host, each proven before use. */
   readonly agent: Agent;
-  /** Keeps the link up until the returned release runs. */
+  /** Keeps the link up until the returned (idempotent) release runs. */
   readonly acquire: () => () => void;
   readonly subscribe: (listener: (link: RemoteLink) => void) => () => void;
 }
 
+type ManagedLink = HostLink & { readonly stop: (finalState?: RemoteLinkState) => void; readonly row: PairingRow };
+
 export interface LinkManagerShape {
   /** The link to a paired host (made on first use); `NotFound` when this Mac holds no pairing with it. */
   readonly link: (hostId: string) => Effect.Effect<HostLink, NotFound>;
+  /** The link if one exists now (never makes one, never reads the key). */
+  readonly existing: (hostId: string) => HostLink | undefined;
   readonly watch: (hostId: string) => Stream.Stream<RemoteLink, NotFound>;
-  /** Ends a host's link (its pairing was forgotten). */
+  /** Ends a host's link (its pairing was forgotten): its windows see `removed`. */
   readonly forget: (hostId: string) => Effect.Effect<void>;
 }
 export class LinkManager extends Context.Service<LinkManager, LinkManagerShape>()("aftermath/LinkManager") {}
@@ -130,46 +127,14 @@ export interface LinkManagerConfig {
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-/** One GET over an already-dialed socket: status, `Date` and a bounded body. */
-const getOver = (socket: Duplex, route: LanRoute, path: string): Promise<{ status: number; date: string | undefined; body: string }> =>
-  new Promise((resolve, reject) => {
-    const req = httpRequest({
-      method: "GET",
-      host: route.address,
-      port: route.port,
-      path,
-      createConnection: (() => socket) as unknown as ClientRequestArgs["createConnection"],
-      timeout: REMOTE_DIAL_TIMEOUT_MS,
-    });
-    req.once("timeout", () => req.destroy(new DialError({ reason: "timeout" })));
-    req.once("error", reject);
-    req.once("response", (res) => {
-      const chunks: Buffer[] = [];
-      let size = 0;
-      res.on("data", (c: Buffer) => {
-        size += c.length;
-        if (size > HELLO_MAX_BYTES) req.destroy(new DialError({ reason: "refused" }));
-        else chunks.push(c);
-      });
-      res.once("end", () => resolve({ status: res.statusCode ?? 0, date: res.headers.date, body: Buffer.concat(chunks).toString("utf8") }));
-      res.once("error", reject);
-    });
-    req.end();
-  });
-
-const makeLink = (
-  row: PairingRow,
-  config: LinkManagerConfig,
-  persistRoute: (hostId: string, routes: readonly LanRoute[]) => void,
-  onStop: () => void,
-): HostLink & { readonly stop: () => void } => {
+const makeLink = (row: PairingRow, config: LinkManagerConfig, persistRoute: (hostId: string, routes: readonly LanRoute[]) => void, onStop: () => void): ManagedLink => {
   const now = config.now ?? Date.now;
   const sealer = config.sealer;
   if (sealer === undefined) throw new Error("no data key");
   const der = Buffer.from(sealer.open(row.sealed));
   const deviceKey: KeyObject = createPrivateKey({ key: der, format: "der", type: "pkcs8" });
   der.fill(0);
-  const pin = createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: row.hostPub }, format: "jwk" });
+  const pin = pinKeyOf(row.hostPub);
   let routes: LanRoute[] = [...row.routes];
   let lastDiscovery = 0;
 
@@ -189,29 +154,6 @@ const makeLink = (
   let linger: ReturnType<typeof setTimeout> | undefined;
   let running = false;
 
-  /** The host proves the pin on its own connection; false when the answer is not the pinned host's. */
-  const prove = async (route: LanRoute): Promise<"ok" | "mismatch"> => {
-    const socket = await dialDetached(config.dialer, route);
-    const c = randomBytes(CHALLENGE_BYTES).toString(B64URL);
-    try {
-      const answer = await getOver(socket, route, `${HELLO_PATH}?${HELLO_CHALLENGE_PARAM}=${c}`);
-      if (answer.status !== HTTP_OK) return "mismatch";
-      const json = JSON.parse(answer.body) as { hostId?: unknown; sig?: unknown };
-      if (json.hostId !== row.hostId || typeof json.sig !== "string") return "mismatch";
-      if (!verify(null, hostProofPayload(row.hostId, c), pin, Buffer.from(json.sig, B64URL))) return "mismatch";
-      // The host's clock, from its own answer: a signed request is refused beyond the skew.
-      const hostNow = answer.date === undefined ? Number.NaN : Date.parse(answer.date);
-      if (Number.isFinite(hostNow) && Math.abs(hostNow - now()) > REMOTE_TS_SKEW_MS) throw new LinkFinal("clock-skew");
-      return "ok";
-    } catch (e) {
-      if (e instanceof LinkFinal) throw e;
-      if (e instanceof SyntaxError) return "mismatch";
-      throw e;
-    } finally {
-      socket.destroy();
-    }
-  };
-
   const candidates = async (): Promise<LanRoute[]> => {
     const list = [...routes];
     if (now() - lastDiscovery >= DISCOVERY_EVERY_MS || list.length === 0) {
@@ -222,28 +164,12 @@ const makeLink = (
   };
 
   const verifiedSocket: HostLink["verifiedSocket"] = async () => {
-    let mismatched = false;
-    let failure: unknown = new DialError({ reason: "unresolved" });
-    for (const route of await candidates()) {
-      try {
-        if ((await prove(route)) === "mismatch") {
-          // Not the pinned host at this address: skipped, nothing signed is sent to it.
-          mismatched = true;
-          continue;
-        }
-        const socket = await dialDetached(config.dialer, route);
-        if (!routes.some((r) => sameRoute(r, route)) || !sameRoute(routes[0]!, route)) {
-          routes = [route, ...routes.filter((r) => !sameRoute(r, route))];
-          persistRoute(row.hostId, routes);
-        }
-        return { socket, route };
-      } catch (e) {
-        if (e instanceof LinkFinal) throw e;
-        failure = e;
-      }
+    const { socket, route, proven } = await provenConnection({ dialer: config.dialer, routes: await candidates(), hostId: row.hostId, pin, now });
+    if (routes[0] === undefined || !sameRoute(routes[0], route)) {
+      routes = [route, ...routes.filter((r) => !sameRoute(r, route))];
+      persistRoute(row.hostId, routes);
     }
-    if (mismatched) throw new LinkFinal("identity-changed");
-    throw failure;
+    return { socket, route: proven };
   };
 
   const signedHeaders: HostLink["signedHeaders"] = (method, pathAndQuery) => {
@@ -264,28 +190,30 @@ const makeLink = (
   }
   const agent = new VerifiedAgent({ keepAlive: true, maxSockets: REMOTE_HTTP_SOCKETS_MAX });
 
-  type Outcome = { readonly kind: "final"; readonly state: RemoteLinkState } | { readonly kind: "down"; readonly unauthorized: boolean; readonly wasOnline: boolean };
+  type Outcome = { readonly kind: "final"; readonly state: RemoteLinkState } | { readonly kind: "down"; readonly wasOnline: boolean; readonly skew?: true };
 
-  /** One control socket: proof, signed upgrade, `GetAppInfo`, then held until it closes. */
+  /** One control socket: a proven connection, a signed upgrade, `GetAppInfo`, then held until it closes. */
   const controlOnce = async (): Promise<Outcome> => {
     let verified: { socket: Duplex; route: LanRoute };
     try {
       verified = await verifiedSocket();
     } catch (e) {
-      if (e instanceof LinkFinal) return e.state === "clock-skew" ? (setState("clock-skew"), { kind: "down", unauthorized: false, wasOnline: false }) : { kind: "final", state: e.state };
-      return { kind: "down", unauthorized: false, wasOnline: false };
+      if (e instanceof IdentityChanged) return { kind: "final", state: "identity-changed" };
+      if (e instanceof ClockSkew) return { kind: "down", wasOnline: false, skew: true };
+      return { kind: "down", wasOnline: false };
     }
     if (stopped) {
       verified.socket.destroy();
-      return { kind: "down", unauthorized: false, wasOnline: false };
+      return { kind: "down", wasOnline: false };
     }
     return new Promise<Outcome>((resolve) => {
       const { socket, route } = verified;
-      const ws = new WebSocket(`ws://${route.address.includes(":") ? `[${route.address}]` : route.address}:${route.port}${RPC_PATH}`, {
+      const ws = new WebSocket(`ws://${bracket(route.address)}:${route.port}${RPC_PATH}`, {
         createConnection: (() => socket) as never,
         headers: signedHeaders("GET", RPC_PATH),
         perMessageDeflate: false,
         handshakeTimeout: REMOTE_DIAL_TIMEOUT_MS,
+        maxPayload: REMOTE_WS_MAX_PAYLOAD_BYTES,
       });
       control = ws;
       let online = false;
@@ -297,11 +225,14 @@ const makeLink = (
         resolve(o);
       };
       ws.once("unexpected-response", (_req, res) => {
+        const refusal = res.headers[HEADER_REFUSAL.toLowerCase()];
         res.resume();
         socket.destroy();
-        finish({ kind: "down", unauthorized: res.statusCode === HTTP_UNAUTHORIZED, wasOnline: false });
+        // Only the host's explicit answer means the pairing is gone; a bare 401 is transient.
+        if (res.statusCode === HTTP_UNAUTHORIZED && refusal === REFUSAL_UNPAIRED) finish({ kind: "final", state: "removed" });
+        else finish({ kind: "down", wasOnline: false });
       });
-      ws.once("error", () => finish({ kind: "down", unauthorized: false, wasOnline: online }));
+      ws.once("error", () => finish({ kind: "down", wasOnline: online }));
       ws.once("open", () => {
         ws.send(JSON.stringify({ _tag: "Request", id: APP_INFO_REQUEST_ID, tag: "GetAppInfo", payload: {}, headers: [] }));
       });
@@ -329,7 +260,7 @@ const makeLink = (
         if (code === REMOTE_CLOSE.revoked || code === REMOTE_CLOSE.unpaired) return finish({ kind: "final", state: "removed" });
         if (code === REMOTE_CLOSE.hostSignedOut) return finish({ kind: "final", state: "host-signed-out" });
         if (code === REMOTE_CLOSE.identityReset) return finish({ kind: "final", state: "identity-changed" });
-        finish({ kind: "down", unauthorized: false, wasOnline: online });
+        finish({ kind: "down", wasOnline: online });
       });
     });
   };
@@ -337,7 +268,6 @@ const makeLink = (
   const loop = async () => {
     running = true;
     let attempt = 0;
-    let unauthorized = 0;
     while (!stopped) {
       const outcome = await controlOnce();
       if (stopped) break;
@@ -345,25 +275,28 @@ const makeLink = (
         setState(outcome.state);
         break;
       }
-      unauthorized = outcome.unauthorized ? unauthorized + 1 : 0;
-      if (unauthorized >= UNAUTHORIZED_TO_REMOVED) {
-        setState("removed");
-        break;
-      }
       if (outcome.wasOnline) attempt = 0;
-      if (state !== "clock-skew") setState(state === "connecting" && !outcome.wasOnline ? "connecting" : "reconnecting");
+      if (outcome.skew === true) setState("clock-skew");
+      else if (state !== "connecting" || outcome.wasOnline) setState("reconnecting");
       await sleep(RECONNECT_BACKOFF_MS[Math.min(attempt, RECONNECT_BACKOFF_MS.length - 1)]!);
       attempt += 1;
     }
     running = false;
   };
 
-  const stop = () => {
+  const stop = (finalState?: RemoteLinkState) => {
     if (stopped) return;
+    if (finalState !== undefined) setState(finalState);
     stopped = true;
+    if (linger !== undefined) clearTimeout(linger);
     control?.close(NORMAL_CLOSE);
     agent.destroy();
     onStop();
+  };
+
+  const scheduleLinger = () => {
+    if (linger !== undefined) clearTimeout(linger);
+    linger = setTimeout(() => stop(), REMOTE_LINK_LINGER_MS);
   };
 
   const acquire = () => {
@@ -378,14 +311,17 @@ const makeLink = (
       if (released) return;
       released = true;
       users -= 1;
-      if (users === 0) linger = setTimeout(stop, REMOTE_LINK_LINGER_MS);
+      if (users === 0) scheduleLinger();
     };
   };
+
+  // A link nobody holds (made by a lookup) never outlives the linger with its key opened.
+  scheduleLinger();
 
   const settledState: HostLink["settled"] = (ms) =>
     new Promise((resolve) => {
       const done = (s: RemoteLinkState) => s === "online" || REMOTE_LINK_FINAL_STATES.has(s);
-      if (done(state)) return resolve(state);
+      if (done(state) || stopped) return resolve(state);
       const timer = setTimeout(() => {
         listeners.delete(listener);
         resolve(state);
@@ -402,7 +338,9 @@ const makeLink = (
   return {
     hostId: row.hostId,
     hostName: row.name,
+    row,
     current: () => state,
+    held: () => users > 0 && !stopped,
     settled: settledState,
     verifiedSocket,
     signedHeaders,
@@ -421,7 +359,7 @@ export const linkManagerLayer = (config: LinkManagerConfig) =>
     LinkManager,
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      const links = new Map<string, HostLink & { readonly stop: () => void }>();
+      const links = new Map<string, ManagedLink>();
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
           for (const l of [...links.values()]) l.stop();
@@ -442,13 +380,18 @@ export const linkManagerLayer = (config: LinkManagerConfig) =>
         Effect.gen(function* () {
           const notFound = new NotFound({ what: "paired-host", id: hostId });
           if (!REMOTE_HOST_ID_PATTERN.test(hostId) || config.sealer === undefined) return yield* Effect.fail(notFound);
-          const existing = links.get(hostId);
-          if (existing !== undefined) return existing;
           const [row] = yield* readRow(hostId);
-          if (row === undefined) return yield* Effect.fail(notFound);
-          const again = links.get(hostId);
-          if (again !== undefined) return again;
-          const made = yield* Effect.try({
+          const cached = links.get(hostId);
+          if (row === undefined) {
+            cached?.stop("removed");
+            return yield* Effect.fail(notFound);
+          }
+          // Re-paired (another device key or pin) since the link was made: the old link goes (M5).
+          if (cached !== undefined) {
+            if (cached.row.deviceId === row.deviceId && cached.row.hostPub === row.hostPub && cached.row.sealed === row.sealed) return cached;
+            cached.stop();
+          }
+          const made: ManagedLink = yield* Effect.try({
             try: () =>
               makeLink({ hostId: row.hostId, name: row.name, hostPub: row.hostPub, deviceId: row.deviceId, sealed: row.sealed, routes: routesOf(row.lastAddresses) }, config, persistRoute, () => {
                 if (links.get(hostId) === made) links.delete(hostId);
@@ -482,8 +425,9 @@ export const linkManagerLayer = (config: LinkManagerConfig) =>
 
       return {
         link,
+        existing: (hostId) => links.get(hostId),
         watch,
-        forget: (hostId) => Effect.sync(() => links.get(hostId)?.stop()),
+        forget: (hostId) => Effect.sync(() => links.get(hostId)?.stop("removed")),
       } satisfies LinkManagerShape;
     }),
   );
