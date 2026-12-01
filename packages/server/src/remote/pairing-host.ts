@@ -8,6 +8,7 @@ import {
   PAIR_NAME_MAX,
   PAIR_NONCE_BITS,
   PAIR_PROTOCOL_VERSION,
+  PAIR_REVEAL_TIMEOUT_MS,
   PAIR_STEP_TIMEOUT_MS,
   PAIRING_REFUSALS_MAX,
   type PairedAs,
@@ -28,7 +29,7 @@ import { commit, idTokenNonce, sas } from "./sas.js";
  * WebSocket of JSON messages, served only while the owner holds the window open.
  *
  * 1. C → H `{ v: 1, deviceName, appVersion, account: { name, email, clientAccountId }, devicePub,
- *    commit, googleClientId? }` (`commit` = SHA-256(clientNonce));
+ *    commit }` (`commit` = SHA-256(clientNonce));
  * 2. H → C `{ hostId, hostPub, hostNonce, hostName }`;
  * 3. C → H `{ googleIdToken }`, only when the client's account has Google: a fresh token whose
  *    `nonce` is `base64url(SHA-256("aftermath-pair-v1" ‖ devicePub ‖ hostNonce))`;
@@ -70,7 +71,6 @@ interface Hello {
   readonly account: { readonly name: string; readonly email: string | null };
   readonly devicePub: string;
   readonly commit: string;
-  readonly googleClientId: string | undefined;
 }
 
 const parseHello = (raw: unknown): Hello | undefined => {
@@ -82,9 +82,7 @@ const parseHello = (raw: unknown): Hello | undefined => {
   const email = account.email === undefined || account.email === null ? null : text(account.email, PAIR_EMAIL_MAX) ? account.email : undefined;
   if (email === undefined) return undefined;
   if (!isB64url(m.devicePub, ED25519_KEY_BYTES) || !isB64url(m.commit, SHA256_BYTES)) return undefined;
-  const googleClientId = m.googleClientId === undefined ? undefined : text(m.googleClientId, PAIR_EMAIL_MAX) ? m.googleClientId : null;
-  if (googleClientId === null) return undefined;
-  return { deviceName: m.deviceName.trim(), account: { name: account.name.trim(), email }, devicePub: m.devicePub, commit: m.commit, googleClientId };
+  return { deviceName: m.deviceName.trim(), account: { name: account.name.trim(), email }, devicePub: m.devicePub, commit: m.commit };
 };
 
 /** How a request ended: approved (the reply carries the device) or refused. */
@@ -123,7 +121,7 @@ export interface PairingHost {
   readonly close: Effect.Effect<void>;
   readonly isOpen: () => boolean;
   /** For `RemoteHostState.pairing`. */
-  readonly state: () => { readonly closesAt: number; readonly pending: PairingRequest | null } | null;
+  readonly state: () => { readonly closesAt: number; readonly connecting: boolean; readonly pending: PairingRequest | null } | null;
   readonly decide: (requestId: string, decision: "approve" | "deny", grants: readonly string[], sameAs: string | undefined) => Effect.Effect<void, NotFound>;
   /** The `/pair` route on the LAN app (behind its guard: reached only while the window is open). */
   readonly route: Effect.Effect<HttpServerResponse.HttpServerResponse, never, Scope.Scope | HttpServerRequest.HttpServerRequest>;
@@ -157,14 +155,18 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
       return (session === null ? Effect.void : endSession(session, { kind: "refused", reason })).pipe(Effect.andThen(deps.publish));
     });
 
-  /** A refusal of the window's request; the third closes the window. */
-  const refused = (session: Session, reason: PairingRefusal) =>
+  /**
+   * A refusal of the window's request. A Deny and the client's "Codes don't match" count; the third
+   * closes the window. A peer's own failures (junk, silence, a wrong commitment) never count, so an
+   * unpaired peer cannot close the owner's window with cheap connections (review M3b).
+   */
+  const refused = (session: Session, reason: PairingRefusal, counts: boolean = reason === "denied" || reason === "mismatch") =>
     Effect.gen(function* () {
       yield* endSession(session, { kind: "refused", reason });
       const current = window;
       if (current === null || current.session !== session) return;
       current.session = null;
-      if (reason === "denied" || reason === "mismatch") current.refusals += 1;
+      if (counts) current.refusals += 1;
       yield* audit(AUDIT_REFUSED, null, null, { reason, device: session.request?.deviceName ?? null });
       if (current.refusals >= PAIRING_REFUSALS_MAX) yield* closeWindow("closed");
       else yield* deps.publish;
@@ -178,7 +180,20 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
     yield* deps.publish;
   });
 
-  /** The account an approval lands on, and what is written. */
+  /**
+   * The account an approval lands on, and what is written, in one transaction.
+   *
+   * Review I2, the rule (Task 10 relies on it): **an approval never clears `revoked_at`.** A revoked
+   * account stays revoked, and so do its devices (`findLiveDevice` needs both the device and its
+   * account live, so a revoke that stamps only the account keeps them dead). Pairing again after a
+   * revoke makes a **new** account row; the verified `sub` moves to it (the revoked row keeps its
+   * name and history, its `google_sub` cleared, since the column is unique). An explicit un-revoke,
+   * if ever wanted, belongs to the host's accounts screen, never to pairing.
+   *
+   * Review M4: the request's outcome is settled inside the transaction, before it commits. If the
+   * window closed (timeout) or the client went first, nothing is written (rolled back, `NotFound`);
+   * if the rows are written, the client is told it is paired.
+   */
   const approve = (session: Session, grants: readonly string[], sameAs: string | undefined) =>
     withSql(
       Effect.gen(function* () {
@@ -187,24 +202,26 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
         const a = session.approval!;
         const now = nowIso();
         let accountId: string | undefined;
-        if (request.kind === "owner") {
-          const rows = yield* sql<{ id: string }>`SELECT id FROM remote_accounts WHERE kind = 'owner' AND google_sub = ${a.googleSub} LIMIT 1`;
-          accountId = rows[0]?.id;
-          // The host owner's own Approve re-admits the owner account if it had been revoked.
-          if (accountId !== undefined) yield* sql`UPDATE remote_accounts SET revoked_at = NULL, name = ${a.name}, email = ${a.email} WHERE id = ${accountId}`;
-        } else if (sameAs !== undefined) {
+        if (request.kind === "person" && sameAs !== undefined) {
           const rows = yield* sql<{ id: string }>`SELECT id FROM remote_accounts WHERE id = ${sameAs} AND kind = 'person' AND revoked_at IS NULL`;
           if (rows[0] === undefined) return yield* new NotFound({ what: "account", id: sameAs });
           accountId = rows[0].id;
-        } else if (request.matchedAccountId !== null) {
-          const rows = yield* sql<{ id: string }>`SELECT id FROM remote_accounts WHERE id = ${request.matchedAccountId} AND revoked_at IS NULL`;
+        } else if (a.googleSub !== null) {
+          // The live account of this class holding the verified `sub`, if any (never a revoked one).
+          const rows = yield* sql<{ id: string }>`SELECT id FROM remote_accounts
+            WHERE google_sub = ${a.googleSub} AND kind = ${request.kind} AND revoked_at IS NULL LIMIT 1`;
           accountId = rows[0]?.id;
         }
         if (accountId === undefined) {
           accountId = randomId(ACCOUNT_ID_BYTES);
-          // A `sub` another (revoked) account still holds is not repeated: the column is unique.
-          const taken = a.googleSub === null ? [] : yield* sql<{ id: string }>`SELECT id FROM remote_accounts WHERE google_sub = ${a.googleSub}`;
-          const sub = taken.length === 0 ? a.googleSub : null;
+          let sub = a.googleSub;
+          if (sub !== null) {
+            // The `sub` moves off a revoked account to the new one (the revoked one stays revoked).
+            yield* sql`UPDATE remote_accounts SET google_sub = NULL WHERE google_sub = ${sub} AND revoked_at IS NOT NULL`;
+            // A live account of the other class holding it keeps it (unique column): this one goes without.
+            const taken = yield* sql<{ id: string }>`SELECT id FROM remote_accounts WHERE google_sub = ${sub}`;
+            if (taken.length > 0) sub = null;
+          }
           yield* sql`INSERT INTO remote_accounts (id, kind, name, email, google_sub, verified, created_at)
             VALUES (${accountId}, ${request.kind}, ${a.name}, ${a.email}, ${sub}, ${request.verification === "google" ? 1 : 0}, ${now})`;
         }
@@ -219,6 +236,8 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
           VALUES (${deviceId}, ${accountId}, ${a.deviceName}, ${a.devicePub}, ${now})`;
         yield* sql`INSERT INTO remote_audit (at, event, account_id, device_id, detail)
           VALUES (${now}, ${AUDIT_PAIR}, ${accountId}, ${deviceId}, ${JSON.stringify({ kind: request.kind, verification: request.verification, grants: request.kind === "person" ? grants.length : null })})`;
+        const won = yield* Deferred.succeed(session.ended, { kind: "approved", deviceId, pairedAs: request.kind });
+        if (!won) return yield* new NotFound({ what: "pairing request", id: request.requestId });
         return { deviceId, accountId };
       }).pipe(
         (effect) => Effect.flatMap(SqlClient.SqlClient, (sql) => sql.withTransaction(effect)),
@@ -231,8 +250,7 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
       const session = window?.session ?? null;
       if (session === null || session.request?.requestId !== requestId) return yield* new NotFound({ what: "pairing request", id: requestId });
       if (decision === "deny") return yield* refused(session, "denied");
-      const { deviceId } = yield* approve(session, grants, sameAs);
-      yield* endSession(session, { kind: "approved", deviceId, pairedAs: session.request.kind });
+      yield* approve(session, grants, sameAs);
       // One approval closes the window (its request is no longer pending).
       if (window !== null && window.session === session) window.session = null;
       yield* closeWindow("closed");
@@ -248,6 +266,8 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
     const session: Session | null = current.session === null ? { request: null, approval: null, ended: Deferred.makeUnsafe<End>() } : null;
     if (session !== null) current.session = session;
     const socket = yield* Effect.orDie(request.upgrade);
+    // The owner sees that a device holds the slot ("A device is trying to pair…").
+    if (session !== null) yield* deps.publish;
     const writer = yield* socket.writer;
     const send = (message: unknown) => writer.write(JSON.stringify(message)).pipe(Effect.ignore);
     const finish = (message: unknown) => send(message).pipe(Effect.andThen(writer.write(new Socket.CloseEvent(CLOSE_NORMAL)).pipe(Effect.ignore)));
@@ -306,42 +326,49 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
       const hostNonce = randomId(NONCE_BYTES);
       yield* send({ hostId: identity.hostId, hostPub: identity.publicKeyRaw, hostNonce, hostName: deps.hostName() });
 
-      // Step 3 (optional, as long as the window lasts: a browser round), then step 4.
-      let reply = yield* next();
+      // Step 3 (optional: a browser round), then step 4, both by `PAIR_REVEAL_TIMEOUT_MS` after hello
+      // (review M3a: a silent peer cannot hold the one slot for the whole window).
+      const revealBy = Date.now() + PAIR_REVEAL_TIMEOUT_MS;
+      const left = () => Math.max(0, revealBy - Date.now());
+      let reply = yield* next(left());
       let idToken: string | undefined;
       if (reply.kind === "msg" && typeof reply.value?.googleIdToken === "string") {
         idToken = reply.value.googleIdToken;
-        reply = yield* next(PAIR_STEP_TIMEOUT_MS);
+        reply = yield* next(Math.min(PAIR_STEP_TIMEOUT_MS, left()));
       }
       if (reply.kind === "end") return reply.end;
       if (reply.kind !== "msg") return yield* dropped;
       const clientNonce = reply.value?.clientNonce;
       if (!isB64url(clientNonce, NONCE_BYTES)) return yield* dropped;
       // The commitment binds the client to its nonce before it saw ours.
-      if (commit(clientNonce) !== hello.commit) return yield* refuse("mismatch");
+      // A wrong commitment is the peer's own failure: refused, never counted (review M3b).
+      if (commit(clientNonce) !== hello.commit) return yield* refused(session, "mismatch", false).pipe(Effect.as<End>({ kind: "refused", reason: "mismatch" }));
 
+      // Review I1: the token's `aud` must be this host's own Google client id, nothing else. A host
+      // with no Google client verifies nobody ("not verified"), so it never classes an owner.
       let verified: VerifiedGoogle | undefined;
-      if (idToken !== undefined) {
-        const google = yield* deps.auth.googleVerification;
-        const audience = [google.clientId, hello.googleClientId].filter((id): id is string => id !== undefined);
+      const google = yield* deps.auth.googleVerification;
+      if (idToken !== undefined && google.clientId !== undefined) {
         verified = yield* verifyGoogleIdToken(idToken, {
           discoveryUrl: google.discoveryUrl,
-          clientId: audience,
+          clientId: google.clientId,
           expectedNonce: idTokenNonce(hello.devicePub, hostNonce),
         }).pipe(Effect.option, Effect.map((o) => (o._tag === "Some" ? o.value : undefined)));
       }
       const owner = yield* deps.auth.owner;
       const ownerSub = owner._tag === "Some" ? owner.value.googleSub : null;
       const kind: PairedAs = verified !== undefined && ownerSub !== null && verified.sub === ownerSub ? "owner" : "person";
-      const matched =
+      const holders =
         verified === undefined
           ? []
           : yield* withSql(
               Effect.gen(function* () {
                 const sql = yield* SqlClient.SqlClient;
-                return yield* sql<{ id: string }>`SELECT id FROM remote_accounts WHERE google_sub = ${verified.sub} AND kind = ${kind} AND revoked_at IS NULL LIMIT 1`;
+                return yield* sql<{ id: string; kind: string; revoked: number }>`SELECT id, kind, revoked_at IS NOT NULL AS revoked
+                  FROM remote_accounts WHERE google_sub = ${verified.sub}`;
               }),
             ).pipe(Effect.orDie);
+      const matched = holders.filter((h) => h.kind === kind && h.revoked === 0);
       const name = verified?.name ?? hello.account.name;
       const email = verified === undefined ? hello.account.email : verified.email;
       session.approval = { devicePub: hello.devicePub, deviceName: hello.deviceName, name, email, googleSub: verified?.sub ?? null };
@@ -351,6 +378,8 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
         verification: verified === undefined ? "none" : "google",
         kind,
         matchedAccountId: matched[0]?.id ?? null,
+        // Review M5: the owner is told this verified account was revoked here before.
+        previouslyRevoked: holders.some((h) => h.revoked === 1),
         deviceName: hello.deviceName,
         code: sas(identity.publicKeyRaw, hello.devicePub, hostNonce, clientNonce),
       };
@@ -385,7 +414,10 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
     open,
     close: closeWindow("closed"),
     isOpen: () => window !== null,
-    state: () => (window === null ? null : { closesAt: window.closesAt, pending: window.session?.request ?? null }),
+    state: () =>
+      window === null
+        ? null
+        : { closesAt: window.closesAt, connecting: window.session !== null && window.session.request === null, pending: window.session?.request ?? null },
     decide,
     route,
   };
