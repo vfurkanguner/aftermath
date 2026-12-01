@@ -25,22 +25,26 @@
 // pairing writes (Task 5 is not built yet): B is the owner's own Mac, C belongs to "Ayşe", granted
 // alpha only. B and C speak to A's LAN `/rpc` from this process with their device keys.
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { expect, type Page, test } from "@playwright/test";
+import WebSocket from "ws";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
-import { makeBoardRepo, streamValues } from "./helpers/board";
+import { makeBoardRepo, rpcCard, rpcMove, streamValues } from "./helpers/board";
 import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { launchApp, makeTempHome, type Launched } from "./helpers/launch";
 import { media } from "./helpers/media";
 import { rawRpc, rpcSession } from "./helpers/observe";
 import { disposeInstances, type Instance, launchInstance, p14, UI_MS, BOOT_FAILED_TITLE } from "./helpers/phase14";
-import { addProjectRpc, createThread, openSettings, sendRpc, waitTurnEnd } from "./helpers/phase9";
+import { openColumn } from "./helpers/phase11";
+import { addProjectRpc, createThread, openSettings, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import { FIXTURES_DIR } from "./helpers/project";
 import { type RemoteExit, type RemoteSession, remoteSession } from "./helpers/remote-rpc";
-import { makeDevice, seedPairedDevice } from "./helpers/remote-signer";
+import { lanRequest, lanUpgrade, makeDevice, type RawAnswer, seedPairedDevice, signedHeaders } from "./helpers/remote-signer";
+import { inputsOf, seedTestReport, simctlVerbs, STAND_IN_RUNTIME, standInDevices as makeStandIns } from "./helpers/phase14-devices";
 import { target } from "./helpers/target";
 
 const { screenshot, evidence, record, writeReport } = p14;
@@ -103,12 +107,8 @@ const OWNER_REMOTE: Record<string, unknown> = {
   SetBoardSettings: {},
   WatchSettings: {},
   UpdateSettings: {},
-  ListDevices: {},
-  OpenDevice: { platform: "ios", id: NO_ID, chatKey: NO_ID },
-  CancelDeviceOpen: { platform: "ios", id: NO_ID, chatKey: NO_ID },
-  TakeOverDevice: { deviceSessionId: NO_ID, chatKey: NO_ID },
-  CloseDevice: { deviceSessionId: NO_ID },
-  DeviceInput: { deviceSessionId: NO_ID, event: { type: "touch", phase: "up", x: 0, y: 0 } },
+  // Task 12: the device panel is `project`-classed now (the `device-*` tests below). Making and
+  // deleting Aftermath's own simulators, and listing the runtimes, stay the owner's.
   // Task 5b: Aftermath's own simulators (B gets the handler's own answer: invalid, not-found).
   ListSimulatorOptions: {},
   CreateSimulator: { runtime: NO_ID, deviceType: NO_ID, name: "x" },
@@ -124,6 +124,8 @@ type Rig = {
   port: number;
   hostId: string;
   alpha: string;
+  /** Task 12: alpha's folder on A (a build to install, an image to grant). */
+  alphaPath: string;
   beta: string;
   betaRepo: string;
   b: Device;
@@ -230,7 +232,7 @@ const rig = async (extraEnv: Record<string, string> = {}): Promise<Rig> => {
   const b: Device = { ...bKeys, ...seedPairedDevice(dbFile, bKeys, { name: FAKE_ACCOUNTS.owner.name, kind: "owner" }) };
   const c: Device = { ...cKeys, ...seedPairedDevice(dbFile, cKeys, { name: PERSON_NAME, kind: "person" }) };
   await setGrants(a.page, c.accountId, [alpha]);
-  return { a, port: host.port!, hostId: host.hostId!, alpha, beta, betaRepo, b, c };
+  return { a, port: host.port!, hostId: host.hostId!, alpha, alphaPath: workspace.projects[0]!.project.path, beta, betaRepo, b, c };
 };
 
 const connect = async (r: Rig, d: Device): Promise<RemoteSession> => {
@@ -744,4 +746,413 @@ test("access-refusal-shapes", async () => {
   const unknown = await c.call("NoSuchTag", {});
   expect(unknown.ok, "an unknown tag is refused").toBe(false);
   evidence(t, { ownerRemote, hostOnly, unknownTag: unknown });
+});
+
+// ---------------------------------------------------------------- Task 12: capability routes and the device panel under grants
+//
+// How this can fail (written before the code):
+// - a cap minted for a `beta` file (by the owner's B) is served when C replays it over its own
+//   link, or its refusal differs from an unknown cap's (status, body or headers), so C learns it
+//   exists; the same for a card's test report and a device stream (`/files`, `/test-report`,
+//   `/device`); or the owner-only interim stays and C cannot fetch an `alpha` cap at all;
+// - a device held by a `beta` chat shows in C's list, or its session id answers anything but the
+//   `NotFound` an unknown session id gets (close, input, take-over), or opening that device from an
+//   `alpha` chat names the beta chat (`DeviceInUse` with its title) instead of answering like a
+//   device that does not exist;
+// - C cannot open, stream and drive a free device from an `alpha` chat; or can from a `beta` chat
+//   or a draft (no project); or can make, delete or list simulators;
+// - an ungrant leaves C's device stream open past 1 s, or C's caps (a file, the device) still
+//   served after it;
+// - a take-over by C is unattributed: the owner's tab says only "In use by …", with no
+//   `by Ayşe (remote)`, and no activity line is kept;
+// - C's chat turn, or a card run C starts, is offered `aftermath-device` (the owner's is, as the
+//   positive control); C answers a `device-install` approval.
+//
+// A's devices are stand-ins, nothing real: a fake `xcrun` lists two booted simulators in a scratch
+// set (every call it gets is logged) and a stand-in helper streams tiny "frames" and logs the input
+// it is sent. No simulator or emulator is booted, listed or touched.
+
+const DEVICE_STREAM_PATH = "/device";
+const FILES_PATH = "/files";
+const TEST_REPORT_PATH = "/test-report";
+const JUNK_CAP = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+const NO_SESSION = "no-such-session";
+/** `DEVICE_MSG_JSON` (contracts). */
+const DEVICE_MSG_JSON = 1;
+const DEVICE_SERVER = "aftermath-device";
+const INSTALL_FIXTURES_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "fixtures/agent/phase-12-install");
+const TURN_MS = 120_000;
+const CARD_RUN_MS = 120_000;
+const POLL_MS = 200;
+const TERMINALS = ["turn-completed", "turn-failed", "turn-interrupted"];
+const COPY_BY_PERSON = `by ${PERSON_NAME} (remote)`;
+/** Headers a refusal may differ in without telling anything (the date, the connection). */
+const VOLATILE_HEADERS = new Set(["date", "connection", "keep-alive"]);
+
+/** Stand-in devices for one test (their scratch dir goes with the test). */
+const standInDevices = (count?: number) => {
+  const s = makeStandIns(count);
+  scratch.push(s.dir);
+  return s;
+};
+
+const signedFor = (r: Rig, d: Device, path: string): Record<string, string> =>
+  signedHeaders({ deviceKey: d.deviceKey, deviceId: d.deviceId, hostId: r.hostId, method: "GET", path });
+
+/** A signed `GET` of a cap URL on A's LAN port, as `d`'s Mac would send it. */
+const lanGet = (r: Rig, d: Device, path: string): Promise<RawAnswer> => lanRequest(r.port, path, { headers: signedFor(r, d, path) });
+
+/** A signed WebSocket upgrade of a cap URL: 101 when served, else the refusal. */
+const lanUpgradeAs = (r: Rig, d: Device, path: string): Promise<RawAnswer> => lanUpgrade(r.port, path, signedFor(r, d, path));
+
+/** What a refusal shows: status, body and every header that is not per-response noise. */
+const refusalShape = (a: RawAnswer) => ({
+  status: a.status,
+  body: a.body.toString("base64"),
+  headers: Object.fromEntries(Object.entries(a.headers).filter(([k]) => !VOLATILE_HEADERS.has(k)).sort(([x], [y]) => x.localeCompare(y))),
+});
+
+type DeviceStreamTap = {
+  readonly controls: Record<string, unknown>[];
+  binaries: () => number;
+  readonly closed: Promise<{ code: number; at: number }>;
+  close: () => void;
+};
+
+/** `d`'s device stream over its own signed LAN socket; resolves once the host upgraded it. */
+const lanDeviceStream = (r: Rig, d: Device, stream: string): Promise<DeviceStreamTap> =>
+  new Promise((resolveTap, reject) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${r.port}${stream}`, { headers: signedFor(r, d, stream), perMessageDeflate: false });
+    const controls: Record<string, unknown>[] = [];
+    let binaries = 0;
+    const closed = new Promise<{ code: number; at: number }>((done) => ws.once("close", (code) => done({ code, at: Date.now() })));
+    ws.on("message", (data: Buffer) => {
+      if (data[0] === DEVICE_MSG_JSON) controls.push(JSON.parse(data.subarray(1).toString("utf8")) as Record<string, unknown>);
+      else binaries += 1;
+    });
+    ws.once("unexpected-response", (_req, res) => reject(new Error(`device stream refused: ${res.statusCode}`)));
+    ws.once("error", reject);
+    ws.once("open", () => resolveTap({ controls, binaries: () => binaries, closed, close: () => ws.close() }));
+  });
+
+/** A thread on A, made by A's own window. */
+const ownerThread = (r: Rig, projectId: string, title: string, permissionMode = "auto") =>
+  localValue<{ id: string }>(r.a.page, "CreateThread", { projectId, agent: "claude", model: "haiku", permissionMode, title });
+
+test("cap-cross-project-refused", async () => {
+  const t = "cap-cross-project-refused";
+  const r = await rig();
+  const b = await connect(r, r.b);
+  // An image in each project, granted by the owner's own Mac (B) from a chat there.
+  writeFileSync(join(r.alphaPath, "alpha.png"), readFileSync(media("red.png")));
+  writeFileSync(join(r.betaRepo, "beta.png"), readFileSync(media("red.png")));
+  const alphaThread = await ownerThread(r, r.alpha, "alpha media");
+  const betaThread = await ownerThread(r, r.beta, "beta media");
+  const alphaFile = ok<{ url: string }>(await b.call("GrantMedia", { source: { kind: "path", threadId: alphaThread.id, path: "alpha.png" } }), "B grants alpha").url;
+  const betaFile = ok<{ url: string }>(await b.call("GrantMedia", { source: { kind: "path", threadId: betaThread.id, path: "beta.png" } }), "B grants beta").url;
+  // A kept test report on a card in each project.
+  const alphaCard = await localValue<{ id: string }>(r.a.page, "CreateCard", { projectId: r.alpha, column: "backlog", title: "alpha report" });
+  const betaCard = await localValue<{ id: string }>(r.a.page, "CreateCard", { projectId: r.beta, column: "backlog", title: "beta report" });
+  seedTestReport(r.a.dataDir, alphaCard.id, "ALPHA-REPORT");
+  seedTestReport(r.a.dataDir, betaCard.id, "BETA-REPORT");
+  const alphaReport = ok<{ url: string }>(await b.call("OpenTestReport", { cardId: alphaCard.id }), "B opens alpha's report").url;
+  const betaReport = ok<{ url: string }>(await b.call("OpenTestReport", { cardId: betaCard.id }), "B opens beta's report").url;
+
+  const answers = {
+    bFilesBeta: await lanGet(r, r.b, betaFile),
+    bReportBeta: await lanGet(r, r.b, betaReport),
+    cFilesAlpha: await lanGet(r, r.c, alphaFile),
+    cReportAlpha: await lanGet(r, r.c, alphaReport),
+    cFilesBeta: await lanGet(r, r.c, betaFile),
+    cFilesJunk: await lanGet(r, r.c, `${FILES_PATH}?cap=${JUNK_CAP}`),
+    cReportBeta: await lanGet(r, r.c, betaReport),
+    cReportJunk: await lanGet(r, r.c, `${TEST_REPORT_PATH}?cap=${JUNK_CAP}`),
+  };
+  // The owner's Mac is served both projects; C is served alpha (minted by B: the grant decides, not the minter).
+  expect(answers.bFilesBeta.status).toBe(200);
+  expect(answers.bReportBeta.body.toString("utf8")).toContain("BETA-REPORT");
+  expect(answers.cFilesAlpha.status, "C fetches an alpha image").toBe(200);
+  expect(answers.cReportAlpha.body.toString("utf8"), "C reads an alpha report").toContain("ALPHA-REPORT");
+  // Beta's caps are refused to C exactly as caps that never existed.
+  expect(answers.cFilesBeta.status).toBe(404);
+  expect(refusalShape(answers.cFilesBeta), "a beta image cap reads like a bad cap").toEqual(refusalShape(answers.cFilesJunk));
+  expect(answers.cReportBeta.status).toBe(404);
+  expect(refusalShape(answers.cReportBeta), "a beta report cap reads like a bad cap").toEqual(refusalShape(answers.cReportJunk));
+  evidence(t, {
+    statuses: Object.fromEntries(Object.entries(answers).map(([k, v]) => [k, v.status])),
+    betaImageRefusal: refusalShape(answers.cFilesBeta),
+    junkImageRefusal: refusalShape(answers.cFilesJunk),
+    betaReportRefusal: refusalShape(answers.cReportBeta),
+    junkReportRefusal: refusalShape(answers.cReportJunk),
+    caps: { alphaFile: alphaFile.split("?")[0], betaFile: betaFile.split("?")[0], alphaReport: alphaReport.split("?")[0], betaReport: betaReport.split("?")[0] },
+  });
+});
+
+test("device-from-alpha-chat", async () => {
+  const t = "device-from-alpha-chat";
+  const devices = standInDevices();
+  const r = await rig(devices.env);
+  const c = await connect(r, r.c);
+  const udid = devices.udids[0]!;
+  // C lists the free stand-ins, opens one from its own alpha chat, watches and drives it.
+  const listed = ok<{ ios: { udid: string; state: string }[] }>(await c.call("ListDevices", {}), "C ListDevices");
+  expect(listed.ios.map((d) => d.udid).sort()).toEqual([...devices.udids].sort());
+  const thread = ok<{ id: string }>(await c.call("CreateThread", { projectId: r.alpha, agent: "claude", model: "haiku", permissionMode: "ask", title: "C's device chat" }), "C CreateThread");
+  const opened = ok<{ deviceSessionId: string; stream: string }>(await c.call("OpenDevice", { platform: "ios", id: udid, chatKey: thread.id }), "C OpenDevice");
+  const stream = await lanDeviceStream(r, r.c, opened.stream);
+  await expect.poll(() => stream.binaries(), { timeout: UI_MS }).toBeGreaterThan(2);
+  const screen = stream.controls.find((m) => m.type === "screen");
+  expect(screen, "the stream says the screen").toBeDefined();
+  for (const phase of ["down", "up"]) {
+    ok(await c.call("DeviceInput", { deviceSessionId: opened.deviceSessionId, event: { type: "touch", phase, x: 100, y: 200 } }), `C touch ${phase}`);
+  }
+  await expect.poll(() => inputsOf(devices, udid).filter((m) => m.type === "touch").length, { timeout: UI_MS }).toBe(2);
+
+  // Never from a beta chat or a draft (neither is C's project), and never Aftermath's simulators.
+  const betaThread = await ownerThread(r, r.beta, "beta chat");
+  const fromBeta = expectNotFound(await c.call("OpenDevice", { platform: "ios", id: devices.udids[1], chatKey: betaThread.id }), "C opens from a beta chat");
+  const fromDraft = expectNotFound(await c.call("OpenDevice", { platform: "ios", id: devices.udids[1], chatKey: "draft:panel-1" }), "C opens from a draft");
+  const fromMissing = expectNotFound(await c.call("OpenDevice", { platform: "ios", id: devices.udids[1], chatKey: NO_ID }), "C opens from no chat");
+  expect(fromBeta).toEqual({ ...fromMissing, id: betaThread.id });
+  const simulators = {
+    ListSimulatorOptions: expectNotFound(await c.call("ListSimulatorOptions", {}), "C lists runtimes"),
+    CreateSimulator: expectNotFound(await c.call("CreateSimulator", { runtime: STAND_IN_RUNTIME, deviceType: NO_ID, name: "x" }), "C creates a simulator"),
+    DeleteSimulator: expectNotFound(await c.call("DeleteSimulator", { udid }), "C deletes a simulator"),
+  };
+  ok(await c.call("CloseDevice", { deviceSessionId: opened.deviceSessionId }), "C CloseDevice");
+  const end = await stream.closed;
+  const verbs = simctlVerbs(devices);
+  expect(verbs.filter((v) => v !== "list"), "nothing but listing ever reached simctl").toEqual([]);
+  evidence(t, {
+    listed: listed.ios.map((d) => ({ udid: d.udid === udid ? "one" : "two", state: d.state })),
+    frames: stream.binaries(),
+    controls: stream.controls.map((m) => m.type),
+    inputs: inputsOf(devices, udid).map((m) => `${String(m.type)}:${String(m.phase)}`),
+    refused: { fromBeta, fromDraft, fromMissing, ...simulators },
+    closedWith: end.code,
+    simctlVerbs: [...new Set(verbs)],
+  });
+});
+
+test("device-hidden-from-c", async () => {
+  const t = "device-hidden-from-c";
+  const devices = standInDevices();
+  const r = await rig(devices.env);
+  const [one, two] = devices.udids as [string, string];
+  // The owner's beta chat holds stand-in two.
+  const betaThread = await ownerThread(r, r.beta, "beta device chat");
+  const held = await localValue<{ deviceSessionId: string; stream: string }>(r.a.page, "OpenDevice", { platform: "ios", id: two, chatKey: betaThread.id });
+  const c = await connect(r, r.c);
+  const b = await connect(r, r.b);
+  const cList = ok<{ ios: { udid: string }[] }>(await c.call("ListDevices", {}), "C ListDevices");
+  const bList = ok<{ ios: { udid: string }[] }>(await b.call("ListDevices", {}), "B ListDevices");
+  expect(cList.ios.map((d) => d.udid), "C sees only the free device").toEqual([one]);
+  expect(bList.ios.map((d) => d.udid).sort(), "the owner's Mac sees both").toEqual([...devices.udids].sort());
+
+  const alphaThread = ok<{ id: string }>(await c.call("CreateThread", { projectId: r.alpha, agent: "claude", model: "haiku", permissionMode: "ask", title: "C's chat" }), "C CreateThread");
+  const touch = { type: "touch", phase: "down", x: 1, y: 1 };
+  const pairs = {
+    CloseDevice: [await c.call("CloseDevice", { deviceSessionId: held.deviceSessionId }), await c.call("CloseDevice", { deviceSessionId: NO_SESSION })],
+    DeviceInput: [await c.call("DeviceInput", { deviceSessionId: held.deviceSessionId, event: touch }), await c.call("DeviceInput", { deviceSessionId: NO_SESSION, event: touch })],
+    TakeOverDevice: [
+      await c.call("TakeOverDevice", { deviceSessionId: held.deviceSessionId, chatKey: alphaThread.id }),
+      await c.call("TakeOverDevice", { deviceSessionId: NO_SESSION, chatKey: alphaThread.id }),
+    ],
+  } as const;
+  const shapes: Record<string, unknown> = {};
+  for (const [tag, [hidden, missing]] of Object.entries(pairs)) {
+    const h = expectNotFound(hidden, `C ${tag} on the beta chat's session`);
+    const m = expectNotFound(missing, `C ${tag} on no session`);
+    expect({ ...h, id: "<id>" }, `${tag}: a hidden session reads like a missing one`).toEqual({ ...m, id: "<id>" });
+    shapes[tag] = { hidden: h, missing: m };
+  }
+  // Opening the held device from C's alpha chat answers as a device that does not exist (no beta title).
+  const openHeld = await c.call("OpenDevice", { platform: "ios", id: two, chatKey: alphaThread.id });
+  const openMissing = await c.call("OpenDevice", { platform: "ios", id: "NO-SUCH-UDID", chatKey: alphaThread.id });
+  expect(openHeld.ok).toBe(false);
+  expect(openHeld, "the held device reads like a missing one").toEqual(openMissing);
+  expect(JSON.stringify(openHeld)).not.toContain("beta device chat");
+  // The beta chat's stream capability: the owner's Mac may use it; C is refused like a bad cap.
+  const cUpgrade = await lanUpgradeAs(r, r.c, held.stream);
+  const junkUpgrade = await lanUpgradeAs(r, r.c, `${DEVICE_STREAM_PATH}?cap=${JUNK_CAP}`);
+  expect(cUpgrade.status).toBe(404);
+  expect(refusalShape(cUpgrade), "a beta device cap reads like a bad cap").toEqual(refusalShape(junkUpgrade));
+  const bUpgrade = await lanUpgradeAs(r, r.b, held.stream);
+  expect(bUpgrade.status, "the owner's Mac streams the beta device").toBe(101);
+  // Nothing C did moved or ended the beta chat's session.
+  const still = await localValue<{ deviceSessionId: string }>(r.a.page, "OpenDevice", { platform: "ios", id: two, chatKey: betaThread.id });
+  expect(still.deviceSessionId).toBe(held.deviceSessionId);
+  evidence(t, { cList: cList.ios.length, bList: bList.ios.length, shapes, openHeld, openMissing, cUpgrade: refusalShape(cUpgrade), junkUpgrade: refusalShape(junkUpgrade), bUpgrade: bUpgrade.status });
+});
+
+test("access-live-ungrant-device", async () => {
+  const t = "access-live-ungrant-device";
+  const devices = standInDevices();
+  const r = await rig(devices.env);
+  const c = await connect(r, r.c);
+  writeFileSync(join(r.alphaPath, "alpha.png"), readFileSync(media("red.png")));
+  const thread = ok<{ id: string }>(await c.call("CreateThread", { projectId: r.alpha, agent: "claude", model: "haiku", permissionMode: "ask", title: "C's device chat" }), "C CreateThread");
+  const file = ok<{ url: string }>(await c.call("GrantMedia", { source: { kind: "path", threadId: thread.id, path: "alpha.png" } }), "C GrantMedia").url;
+  expect((await lanGet(r, r.c, file)).status).toBe(200);
+  const opened = ok<{ deviceSessionId: string; stream: string }>(await c.call("OpenDevice", { platform: "ios", id: devices.udids[0], chatKey: thread.id }), "C OpenDevice");
+  const stream = await lanDeviceStream(r, r.c, opened.stream);
+  await expect.poll(() => stream.binaries(), { timeout: UI_MS }).toBeGreaterThan(2);
+  const ungrantAt = Date.now();
+  await setGrants(r.a.page, r.c.accountId, []);
+  const end = await stream.closed;
+  expect(end.at - ungrantAt, "the device stream ends within the reach budget").toBeLessThanOrEqual(REVOKE_REACH_MS);
+  const after = {
+    file: (await lanGet(r, r.c, file)).status,
+    deviceCap: (await lanUpgradeAs(r, r.c, opened.stream)).status,
+    input: await c.call("DeviceInput", { deviceSessionId: opened.deviceSessionId, event: { type: "touch", phase: "down", x: 1, y: 1 } }),
+  };
+  expect(after.file, "C's alpha file cap is dead").toBe(404);
+  expect(after.deviceCap, "C's device cap is dead").toBe(404);
+  expectNotFound(after.input, "C's input after the ungrant");
+  evidence(t, { endedAfterMs: end.at - ungrantAt, closeCode: end.code, budgetMs: REVOKE_REACH_MS, after });
+});
+
+/** A's window: the chat's column with a Device tab (a new one when there is none). */
+const deviceTabIn = async (page: Page, threadId: string, title: string): Promise<void> => {
+  await page.getByTestId("thread-row").filter({ hasText: title }).first().click();
+  await expect(page.locator(`[data-testid="chat-panel"][data-thread-id="${threadId}"]`).getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
+  await openColumn(page);
+  if ((await page.getByTestId("device-tab").count()) > 0) return;
+  const card = page.locator('[data-testid="side-kind-card"][data-kind="device"]');
+  if ((await card.count()) === 0) await page.getByTestId("side-new-tab").click();
+  await card.click();
+  await expect(page.getByTestId("device-tab")).toBeVisible({ timeout: UI_MS });
+};
+
+test("attribution-device-take-over", async () => {
+  const t = "attribution-device-take-over";
+  const devices = standInDevices();
+  const r = await rig(devices.env);
+  const udid = devices.udids[0]!;
+  // The owner's alpha chat shows stand-in one live in its Device tab.
+  const ownerChat = await ownerThread(r, r.alpha, "Owner device chat");
+  await deviceTabIn(r.a.page, ownerChat.id, "Owner device chat");
+  await expect(r.a.page.getByTestId("device-tab")).toHaveAttribute("data-state", "picker", { timeout: UI_MS });
+  await r.a.page.locator(`[data-testid="device-row"][data-id="${udid}"]`).click();
+  await expect(r.a.page.getByTestId("device-tab")).toHaveAttribute("data-state", "live", { timeout: UI_MS });
+  await screenshot(r.a.page, t, "owner-live");
+  // C takes it over into its own alpha chat.
+  const c = await connect(r, r.c);
+  const cChat = ok<{ id: string }>(await c.call("CreateThread", { projectId: r.alpha, agent: "claude", model: "haiku", permissionMode: "ask", title: "Ayşe's chat" }), "C CreateThread");
+  const inUse = await c.call("OpenDevice", { platform: "ios", id: udid, chatKey: cChat.id });
+  expect(inUse.ok ? "opened" : inUse.tag, "C sees the owner's alpha chat hold it").toBe("DeviceInUse");
+  const sessionId = String((inUse as { error?: Record<string, unknown> }).error?.deviceSessionId ?? "");
+  ok(await c.call("TakeOverDevice", { deviceSessionId: sessionId, chatKey: cChat.id }), "C TakeOverDevice");
+  // The owner's tab says who has it now, and that a remote person took it.
+  const inUseView = r.a.page.getByTestId("device-in-use");
+  await expect(inUseView).toContainText("In use by Ayşe's chat", { timeout: UI_MS });
+  await expect(inUseView).toContainText(COPY_BY_PERSON, { timeout: UI_MS });
+  await screenshot(r.a.page, t, "owner-sees-take-over");
+  const lines = sqlite<{ text: string; threadId: string | null; actor: string }>(
+    r,
+    "SELECT text, thread_id AS threadId, actor FROM remote_activity WHERE thread_id = ? ORDER BY at",
+    cChat.id,
+  );
+  expect(lines.map((l) => l.text).some((x) => x.endsWith(COPY_BY_PERSON)), "an activity line names the person").toBe(true);
+  // The owner takes it back from A's own window: no attribution on that one.
+  await r.a.page.getByTestId("device-take-over").click();
+  await expect(r.a.page.getByTestId("device-tab")).toHaveAttribute("data-state", "live", { timeout: UI_MS });
+  evidence(t, { inUse: inUse.ok ? "opened" : inUse.tag, activity: lines.map((l) => ({ text: l.text, actor: JSON.parse(l.actor) as unknown })) });
+});
+
+/** The `turn_tools` probe's output of a turn (the scripted agent lists the turn's tool servers). */
+const toolsOf = (r: Rig, threadId: string, turnId: string): string => {
+  const events = storedEvents(r.a.dataDir, threadId).filter((e) => e.turnId === turnId);
+  const call = events.find((e) => e.type === "tool-call" && e.body.name === "turn_tools");
+  const result = events.find((e) => e.type === "tool-result" && call !== undefined && e.body.toolCallId === call.body.toolCallId);
+  return String(result?.body.output ?? "");
+};
+
+const asksOf = (r: Rig, threadId: string, turnId: string): { requestId: string; reason: string }[] =>
+  storedEvents(r.a.dataDir, threadId)
+    .filter((e) => e.turnId === turnId && e.type === "approval-request")
+    .map((e) => ({ requestId: String(e.body.requestId), reason: String(e.body.reason) }));
+
+const turnEnded = (r: Rig, threadId: string, turnId: string): boolean =>
+  storedEvents(r.a.dataDir, threadId).some((e) => e.turnId === turnId && TERMINALS.includes(e.type));
+
+test("device-nonowner-turns", async () => {
+  test.setTimeout(TURN_MS * 6);
+  const t = "device-nonowner-turns";
+  const devices = standInDevices();
+  const r = await rig({ ...devices.env, AFTERMATH_TEST_SCRIPTED_AGENT: INSTALL_FIXTURES_DIR });
+  const b = await connect(r, r.b);
+  const c = await connect(r, r.c);
+  const udid = devices.udids[0]!;
+  const thread = await ownerThread(r, r.alpha, "Device chat");
+  const opened = await localValue<{ deviceSessionId: string }>(r.a.page, "OpenDevice", { platform: "ios", id: udid, chatKey: thread.id });
+
+  // 1. A chat turn: the owner's has the device tools (positive control); C's has none.
+  const ownerTurn = await sendRpc(r.a.page, thread.id, "tools");
+  await waitTurnEnd(r.a.dataDir, thread.id, ownerTurn, TURN_MS);
+  expect(toolsOf(r, thread.id, ownerTurn), "the owner's turn has aftermath-device").toContain(`${DEVICE_SERVER}:`);
+  const personTurn = ok<{ turnId: string }>(await c.call("SendMessage", { threadId: thread.id, text: "tools" }), "C SendMessage").turnId;
+  await waitTurnEnd(r.a.dataDir, thread.id, personTurn, TURN_MS);
+  const personTools = toolsOf(r, thread.id, personTurn);
+  expect(personTools, "C's turn has a tool list").not.toBe("");
+  expect(personTools, "C's turn is not offered aftermath-device").not.toContain(`${DEVICE_SERVER}:`);
+
+  // 2. An owner's install asks; C cannot answer it, the owner's Mac (B) can.
+  const build = join(r.alphaPath, "build", "StandIn.app");
+  mkdirSync(build, { recursive: true });
+  writeFileSync(
+    join(build, "Info.plist"),
+    `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>io.aftermath.standin</string><key>CFBundleExecutable</key><string>StandIn</string></dict></plist>`,
+  );
+  writeFileSync(join(build, "StandIn"), "#!/bin/sh\n", { mode: 0o755 });
+  const installTurn = await sendRpc(r.a.page, thread.id, `install ${build}`);
+  await expect.poll(() => asksOf(r, thread.id, installTurn).length > 0 || turnEnded(r, thread.id, installTurn), { timeout: TURN_MS, intervals: [POLL_MS] }).toBe(true);
+  const ask = asksOf(r, thread.id, installTurn)[0];
+  expect(ask?.reason, "the install asked").toBe("device-install");
+  const cAnswer = await c.call("RespondToApproval", { threadId: thread.id, requestId: ask!.requestId, decision: "approve" });
+  expect(cAnswer.ok ? "answered" : cAnswer.tag, "C cannot answer an install").toBe("ApprovalOwnerOnly");
+  ok(await b.call("RespondToApproval", { threadId: thread.id, requestId: ask!.requestId, decision: "deny" }), "B answers the install");
+  await waitTurnEnd(r.a.dataDir, thread.id, installTurn, TURN_MS);
+
+  // 3. A card run C starts gets no device tools, with the device on the card's thread; the
+  // owner's own run there does (so C's case is not vacuous).
+  const card = await rpcCard(r.a.page, r.alpha, "tools");
+  await rpcMove(r.a.page, card.id, "in_progress");
+  let cardThread = "";
+  await expect
+    .poll(async () => {
+      cardThread = (await localValue<{ card: { threadId: string | null } }>(r.a.page, "GetCard", { cardId: card.id })).card.threadId ?? "";
+      return cardThread !== "";
+    }, { timeout: CARD_RUN_MS })
+    .toBe(true);
+  const columnOf = async () => (await localValue<{ card: { column: string } }>(r.a.page, "GetCard", { cardId: card.id })).card.column;
+  await expect.poll(() => storedEvents(r.a.dataDir, cardThread).some((e) => e.type === "turn-completed"), { timeout: CARD_RUN_MS }).toBe(true);
+  await expect.poll(columnOf, { timeout: CARD_RUN_MS }).not.toBe("in_progress");
+  await localValue(r.a.page, "TakeOverDevice", { deviceSessionId: opened.deviceSessionId, chatKey: cardThread });
+  const nextCompleted = async (seen: Set<string>): Promise<string> => {
+    let turn = "";
+    await expect
+      .poll(() => {
+        turn = storedEvents(r.a.dataDir, cardThread).find((e) => !seen.has(e.turnId) && e.type === "turn-completed")?.turnId ?? "";
+        return turn !== "";
+      }, { timeout: CARD_RUN_MS })
+      .toBe(true);
+    return turn;
+  };
+  const beforeC = new Set(storedEvents(r.a.dataDir, cardThread).map((e) => e.turnId));
+  ok(await c.call("MoveCard", { cardId: card.id, toColumn: "in_progress", toIndex: 0 }), "C moves the card into In progress");
+  const cCardTurn = await nextCompleted(beforeC);
+  const cCardTools = toolsOf(r, cardThread, cCardTurn);
+  expect(cCardTools, "C's card run has a tool list").not.toBe("");
+  expect(cCardTools, "C's card run is not offered aftermath-device").not.toContain(`${DEVICE_SERVER}:`);
+  await expect.poll(columnOf, { timeout: CARD_RUN_MS }).not.toBe("in_progress");
+  const beforeOwner = new Set(storedEvents(r.a.dataDir, cardThread).map((e) => e.turnId));
+  await rpcMove(r.a.page, card.id, "in_progress");
+  const ownerCardTurn = await nextCompleted(beforeOwner);
+  expect(toolsOf(r, cardThread, ownerCardTurn), "the owner's card run has aftermath-device (positive control)").toContain(`${DEVICE_SERVER}:`);
+  evidence(t, {
+    chatTurn: { owner: toolsOf(r, thread.id, ownerTurn).includes(`${DEVICE_SERVER}:`), person: personTools.includes(`${DEVICE_SERVER}:`) },
+    install: { reason: ask?.reason, c: cAnswer.ok ? "answered" : cAnswer.tag, b: "deny" },
+    cardRun: { person: cCardTools.includes(`${DEVICE_SERVER}:`), owner: toolsOf(r, cardThread, ownerCardTurn).includes(`${DEVICE_SERVER}:`) },
+  });
 });

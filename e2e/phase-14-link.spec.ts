@@ -36,7 +36,7 @@ import { connect as netConnect, createServer as createNetServer, type Server as 
 import WebSocket from "ws";
 import { expect, type ElectronApplication, type Page, test } from "@playwright/test";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
-import { boardTabs, createCard, dragCard, makeBoardRepo, openBoardViaKey, streamValues } from "./helpers/board";
+import { boardTabs, card as boardCard, createCard, dragCard, makeBoardRepo, openBoardViaKey, streamValues } from "./helpers/board";
 import { closeSpotlight, itemsOf, openSpotlight, typeQuery } from "./helpers/spotlight";
 import { type FakeHost, startFakeHost } from "./helpers/fake-host";
 import { macNames, register as registerAdvert, stopAll as stopDnsSd } from "./helpers/dns-sd";
@@ -60,6 +60,8 @@ import { addProjectRpc, openSettings } from "./helpers/phase9";
 import { send } from "./helpers/project";
 import { media } from "./helpers/media";
 import { deviceOf } from "./helpers/phase14-pairing";
+import { seedTestReport, standInDevices } from "./helpers/phase14-devices";
+import { openColumn } from "./helpers/phase11";
 import { HEADER_NONCE, lanRequest, makeDevice, seedPairedDevice, signedHeaders } from "./helpers/remote-signer";
 import { openTerminalViaKey, run, waitForLine } from "./helpers/terminal";
 import { target } from "./helpers/target";
@@ -1748,4 +1750,144 @@ test("link-untrusted-survives-restart", async () => {
   expect(third.at(-1)).toBe("online");
   await expect.poll(() => stored().find((x) => x.port === fake.port)?.untrusted ?? false, { timeout: UI_MS }).toBe(false);
   evidence(t, { statesForeign: first, statesAfterRestartWrongKey: second, statesProven: third, wrongKeyHellos: fake.log.filter((x) => x.answered === "wrong-key").length });
+});
+
+// ---------------------------------------------------------------- Task 12: a host's window, device stream and test report
+//
+// How this can fail (written before the code):
+// - the device view in a host's window dials this Mac's own `/device` (the local origin) instead of
+//   `/remote/<hostId>/device`, so the stream never comes (the cap is the host's);
+// - one host's window holds more proxied device sockets than the per-host cap (every one is a host
+//   socket, out of the host's 8 per device), or a refused one is upgraded anyway;
+// - "Open report" in a host's window opens nothing (the proxy forces the host's HTML to download),
+//   opens the host's page on this Mac's origin unsandboxed, or puts the window token (a credential
+//   for the proxy) into a URL handed to the system browser.
+
+/** contracts `REMOTE_PROXY_DEVICE_SOCKETS_MAX` (restated). */
+const PROXY_DEVICE_SOCKETS_MAX = 4;
+const DEVICE_ROUTE = "/device";
+const TEST_REPORT_ROUTE = "/test-report";
+const HTTP_OK = 200;
+const STAND_IN_CHAT = "Stand-in chat";
+
+/** The window's token and its server's URL, as the renderer holds them. */
+const windowConfig = (remote: Page) => remote.evaluate(() => (window as unknown as { aftermath: { serverUrl: string; token: string } }).aftermath);
+
+/** One device socket through B's proxy with the window's token: resolves with its upgrade status. */
+const proxiedDeviceSocket = async (remote: Page, hostId: string, stream: string): Promise<{ status: number; ws: WebSocket | null }> => {
+  const { serverUrl, token } = await windowConfig(remote);
+  const u = new URL(`${PROXY_PREFIX}/${hostId}${stream}`, serverUrl);
+  u.protocol = "ws:";
+  u.searchParams.set("token", token);
+  return new Promise((resolve) => {
+    const ws = new WebSocket(u.toString(), { perMessageDeflate: false });
+    ws.once("open", () => resolve({ status: HTTP_SWITCHING, ws }));
+    ws.once("unexpected-response", (_req, res) => {
+      res.resume();
+      resolve({ status: res.statusCode ?? 0, ws: null });
+    });
+    ws.once("error", () => resolve({ status: 0, ws: null }));
+  });
+};
+
+test("link-device-through-proxy", async () => {
+  const t = "link-device-through-proxy";
+  const devices = standInDevices(PROXY_DEVICE_SOCKETS_MAX + 1);
+  scratch.push(devices.dir);
+  const r = await rig({}, { aEnv: devices.env });
+  const { remote } = await connect(r);
+  await expectOnline(r, remote);
+  const sockets: { url: string; frames: number }[] = [];
+  remote.on("websocket", (ws) => {
+    const entry = { url: ws.url(), frames: 0 };
+    sockets.push(entry);
+    ws.on("framereceived", () => {
+      entry.frames += 1;
+    });
+  });
+  // A chat on A, shown in B's window; its Device tab opens stand-in 1 there.
+  const s = await proxySession(r, remote);
+  const thread = okValue<{ id: string }>(await s.call("CreateThread", { projectId: r.alpha.id, agent: "claude", model: "haiku", permissionMode: "auto", title: STAND_IN_CHAT }), "CreateThread");
+  await remote.getByTestId("thread-row").filter({ hasText: STAND_IN_CHAT }).first().click();
+  await expect(remote.locator(`[data-testid="chat-panel"][data-thread-id="${thread.id}"]`).getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
+  await openColumn(remote);
+  const kind = remote.locator('[data-testid="side-kind-card"][data-kind="device"]');
+  if ((await kind.count()) === 0) await remote.getByTestId("side-new-tab").click();
+  await kind.click();
+  await expect(remote.getByTestId("device-tab")).toHaveAttribute("data-state", "picker", { timeout: UI_MS });
+  await remote.locator(`[data-testid="device-row"][data-id="${devices.udids[0]}"]`).click();
+  await expect(remote.getByTestId("device-tab")).toHaveAttribute("data-state", "live", { timeout: UI_MS });
+  const devicePath = `${PROXY_PREFIX}/${r.host.hostId}${DEVICE_ROUTE}`;
+  await expect.poll(() => sockets.filter((x) => new URL(x.url).pathname === devicePath && x.frames > 0).length, { timeout: UI_MS }).toBeGreaterThan(0);
+  const deviceUrls = sockets.filter((x) => new URL(x.url).pathname.endsWith(DEVICE_ROUTE)).map((x) => new URL(x.url).pathname);
+  expect(deviceUrls.every((p) => p === devicePath), `every device socket goes through the proxy: ${deviceUrls.join(", ")}`).toBe(true);
+  await screenshot(remote, t, "window-live");
+
+  // The per-host cap: the window's own socket is one; more sessions' sockets open up to the cap.
+  const opened: { status: number; ws: WebSocket | null }[] = [];
+  for (const [i, udid] of devices.udids.slice(1).entries()) {
+    const grant = okValue<{ stream: string }>(await s.call("OpenDevice", { platform: "ios", id: udid, chatKey: `draft:cap-${i}` }), `OpenDevice ${i}`);
+    opened.push(await proxiedDeviceSocket(remote, r.host.hostId, grant.stream));
+  }
+  const statuses = opened.map((o) => o.status);
+  expect(statuses.filter((x) => x === HTTP_SWITCHING).length, `${statuses.join(",")}`).toBe(PROXY_DEVICE_SOCKETS_MAX - 1);
+  expect(statuses.at(-1), "the socket past the cap is refused before any upgrade").toBe(HTTP_UNAVAILABLE);
+  // One closes: the next is let through.
+  const first = opened.find((o) => o.ws !== null)!;
+  const gone = new Promise<void>((done) => first.ws!.once("close", () => done()));
+  first.ws!.close();
+  await gone;
+  const lastGrant = okValue<{ stream: string }>(await s.call("OpenDevice", { platform: "ios", id: devices.udids.at(-1)!, chatKey: "draft:cap-last" }), "OpenDevice last");
+  const again = await proxiedDeviceSocket(remote, r.host.hostId, lastGrant.stream);
+  expect(again.status, "a freed slot is used again").toBe(HTTP_SWITCHING);
+  for (const o of [...opened, again]) o.ws?.close();
+  s.close();
+  evidence(t, { deviceSocketPaths: [...new Set(deviceUrls)], framesOnWindowSocket: Math.max(...sockets.map((x) => x.frames)), capStatuses: statuses, afterOneClosed: again.status, cap: PROXY_DEVICE_SOCKETS_MAX });
+});
+
+test("link-test-report-viewer", async () => {
+  const t = "link-test-report-viewer";
+  const r = await rig();
+  const reportCard = await localValue<{ id: string }>(r.a.page, "CreateCard", { projectId: r.alpha.id, column: "review", title: "report card" });
+  seedTestReport(r.a.dataDir, reportCard.id, "HOST-REPORT-MARKER");
+  const { remote } = await connect(r);
+  await expectOnline(r, remote);
+  // B's main records what it would hand the system browser.
+  await r.b.app.evaluate(({ shell }) => {
+    const opened: string[] = [];
+    (globalThis as unknown as { __opened: string[] }).__opened = opened;
+    shell.openExternal = (async (url: string) => {
+      opened.push(url);
+    }) as never;
+  });
+  const openedUrls = () => r.b.app.evaluate(() => [...(globalThis as unknown as { __opened: string[] }).__opened]);
+  const board = await openBoardViaKey(remote, r.alpha.id);
+  await boardCard(remote, "report card").getByTestId("board-card-handle").click();
+  const drawer = remote.getByTestId("card-drawer");
+  await expect(drawer).toBeVisible({ timeout: UI_MS });
+  await drawer.getByTestId("drawer-open-report").click();
+  await expect.poll(openedUrls, { timeout: UI_MS }).toHaveLength(1);
+  const url = new URL((await openedUrls())[0]!);
+  const { serverUrl, token } = await windowConfig(remote);
+  const own = new URL(serverUrl);
+  // This Mac's own origin and report route, a copy of the host's page: no proxy path, no token.
+  expect(url.host).toBe(own.host);
+  expect(url.pathname).toBe(TEST_REPORT_ROUTE);
+  expect(url.toString()).not.toContain(token);
+  expect(url.toString()).not.toContain(PROXY_PREFIX);
+  const served = await fetch(url);
+  expect(served.status).toBe(HTTP_OK);
+  expect(served.headers.get("content-type") ?? "").toContain("text/html");
+  const csp = served.headers.get("content-security-policy") ?? "";
+  expect(csp, "the copy runs in an opaque origin").toContain("sandbox allow-scripts");
+  expect(csp).not.toContain("allow-same-origin");
+  expect(csp).toContain("connect-src 'none'");
+  expect(await served.text()).toContain("HOST-REPORT-MARKER");
+  // A guessed cap on the same route is refused.
+  const guessed = new URL(url);
+  guessed.searchParams.set("cap", "A".repeat(43));
+  expect((await fetch(guessed)).status).toBe(404);
+  await screenshot(remote, t, "drawer");
+  expect(await board.isVisible()).toBe(true);
+  evidence(t, { openedOrigin: url.host === own.host ? "this Mac" : url.host, path: url.pathname, csp, tokenInUrl: url.toString().includes(token) });
 });
