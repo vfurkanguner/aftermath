@@ -208,6 +208,20 @@ test.describe.serial("device tools", () => {
     return { file, outcome };
   };
   const tree = async (chat: string): Promise<string> => (await ok(chat, "tree")).output;
+  /**
+   * Settings' search view, open with its field focused. Keys that land while it is still opening
+   * make Settings close it again (runs f1and/f2and and the earlier parallel run: the tool read
+   * "wallpaper" back, then the next tree showed Settings' main page), which is the app, not the
+   * tool; the typing tests wait for it, as a person would.
+   */
+  const searchOpen = async (chat: string): Promise<void> => {
+    const by = Date.now() + 30_000;
+    for (;;) {
+      if (/open_search_view_edit_text[^\n]*focused|EditText[^\n]*focused/.test(await tree(chat))) return;
+      if (Date.now() > by) throw new Error("Settings' search view did not open");
+      await sleep(1_000);
+    }
+  };
   const simctl = (...args: string[]) => spawnSync("/usr/bin/xcrun", ["simctl", "--set", sims!.set, ...args], { timeout: 120_000 });
   const homeK = () => rpc!.ok("DeviceInput", { deviceSessionId: opened.K!.deviceSessionId, event: { type: "button", name: "home" } });
 
@@ -466,7 +480,7 @@ test.describe.serial("device tools", () => {
     const search = centerOf(settings, SEARCH_BAR);
     expect(search, "Settings' search bar").not.toBeNull();
     await ok(chats.K, `tap ${search!.x} ${search!.y}`);
-    await sleep(SETTLE_MS);
+    await searchOpen(chats.K);
     const typed = await ok(chats.K, "type wallpaper");
     expect(typed.output).toBe(COPY_SHOWS(9, "wallpaper"));
     settings = await tree(chats.K);
@@ -519,7 +533,7 @@ test.describe.serial("device tools", () => {
     await sleep(SETTLE_MS);
     const search = centerOf(await tree(chats.K), SEARCH_BAR);
     await ok(chats.K, `tap ${search!.x} ${search!.y}`);
-    await sleep(SETTLE_MS * 2);
+    await searchOpen(chats.K);
     writeFileSync(noAdbFile, "");
     let typed: ToolOutcome;
     try {
@@ -576,7 +590,7 @@ test.describe.serial("device tools", () => {
     await sleep(SETTLE_MS);
     const search = centerOf(await tree(chats.N), SEARCH_BAR);
     await ok(chats.N, `tap ${search!.x} ${search!.y}`);
-    await sleep(SETTLE_MS);
+    await searchOpen(chats.N);
     const typedN = await ok(chats.N, "type display");
     expect(typedN.output).toBe(COPY_SHOWS(7, "display"));
     // Non-ASCII has no adb path: refused before anything is typed (review M1).
