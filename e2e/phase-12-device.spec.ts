@@ -37,6 +37,7 @@
 // are the stream's last picture as ffmpeg decodes it, and simctl screenshots around the tap.
 import { expect, test } from "@playwright/test";
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { promisify } from "node:util";
 import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -107,6 +108,9 @@ import {
   until,
 } from "./helpers/phase12-app";
 import { makeGitRepo } from "./helpers/project";
+
+/** A whole picture's identity (its wire bytes hashed; a tail of the PNG is not enough). */
+const pictureKey = (p: { wire: Buffer }): string => createHash("sha1").update(p.wire).digest("hex");
 
 const { evidence, record, writeReport, artifactDir } = p12;
 
@@ -904,7 +908,7 @@ test.describe("device service", () => {
     // It must also answer input: right after a boot the wallpaper can show for a while before the
     // launcher responds (a swipe then changes nothing). Ready = a round of input changes the picture.
     const launcherBy = Date.now() + LAUNCHER_MS;
-    const distinctSince = (from: number) => new Set(stream.pictures.slice(from).map((p) => p.data.toString("base64").slice(-64))).size;
+    const distinctSince = (from: number) => new Set(stream.pictures.slice(from).map((p) => pictureKey(p))).size;
     for (;;) {
       if (Date.now() > launcherBy) throw new Error(`the launcher did not answer input within ${LAUNCHER_MS} ms`);
       const from = stream.pictures.length;
@@ -946,7 +950,7 @@ test.describe("device service", () => {
     writeFileSync(last, richest.data);
     const stats = pictureStats(last);
     expect(stats.stddev).toBeGreaterThan(MIN_STDDEV);
-    const distinct = new Set(counted.map((p) => p.data.toString("base64").slice(-64))).size;
+    const distinct = new Set(counted.map((p) => pictureKey(p))).size;
     expect(distinct).toBeGreaterThan(5);
     const listed = await rpc!.ok<{ android: { avd: string; state: string; port?: number }[] }>("ListDevices", {});
     expect(listed.android.find((d) => d.avd === AVD_A)).toMatchObject({ state: "running" });
