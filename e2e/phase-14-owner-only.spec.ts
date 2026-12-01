@@ -255,6 +255,7 @@ const nthAsk = async (r: Rig, threadId: string, turnId: string, n = 1, ms = TURN
 const answerAll = async (r: Rig, threadId: string, turnId: string, decision: "approve" | "deny", ms = TURN_MS, by?: RemoteSession): Promise<string[]> => {
   const answered = new Set<string>();
   const reasons: string[] = [];
+  const answers: string[] = [];
   const deadline = Date.now() + ms;
   for (;;) {
     for (const ask of asksOf(r, threadId, turnId)) {
@@ -264,11 +265,15 @@ const answerAll = async (r: Rig, threadId: string, turnId: string, decision: "ap
       // A request cancelled meanwhile answers ApprovalNotPending: nothing to do.
       if (resolutionOf(r, threadId, ask.requestId) === undefined) {
         const payload = { threadId, requestId: ask.requestId, decision };
-        await (by === undefined ? rawRpc(r.a.page, "RespondToApproval", payload) : by.call("RespondToApproval", payload));
+        const exit = await (by === undefined ? rawRpc(r.a.page, "RespondToApproval", payload) : by.call("RespondToApproval", payload));
+        answers.push(exit.ok ? "ok" : exit.tag);
       }
     }
     if (turnEnded(r, threadId, turnId)) return reasons;
-    if (Date.now() > deadline) throw new Error(`turn ${turnId} did not end`);
+    if (Date.now() > deadline) {
+      const kinds = storedEvents(r.a.dataDir, threadId).filter((e) => e.turnId === turnId).map((e) => (e.type === "tool-call" ? `call:${String(e.body.name)}` : e.type === "tool-result" ? `result:${String(e.body.output ?? "").slice(0, 120)}` : e.type));
+      throw new Error(`turn ${turnId} did not end; asks ${JSON.stringify(reasons)}, answers ${JSON.stringify(answers)}, events ${JSON.stringify(kinds)}`);
+    }
     await new Promise((done) => setTimeout(done, POLL_MS));
   }
 };
@@ -697,13 +702,13 @@ test("owner-only-cli-mcp-strict", async () => {
   writeFileSync(join(r.alphaPath, ".mcp.json"), JSON.stringify({ mcpServers: { ownproj: stubServer("proj_ping") } }, null, 2));
   api!.respond(() => ({ kind: "text", text: "done" }));
   const offered = (from: number) => [...new Set(api!.facts.slice(from).flatMap((f) => [...f.mcpToolNames, ...f.toolNames.filter((n) => n.startsWith("mcp__"))]))].sort();
-  const OWNER_SERVERS = /^mcp__(ownshared|ownacct|ownproj)__/;
+  const OWNER_SERVERS = /^mcp__(ownershared|ownacct|ownproj)__/;
   // The owner's turn: the owner's servers load (positive control).
   let from = api!.facts.length;
   assertSafeToSpawn(shimRoot, r.a.dataDir, account, thread, serverPid, extra);
   await waitTurnEnd(r.a.dataDir, thread, await sendRpc(r.a.page, thread, "hello"), TURN_MS);
   const ownerNames = offered(from);
-  expect(ownerNames, "the owner's turn loads the HOME's servers").toContain("mcp__ownshared__shared_ping");
+  expect(ownerNames, "the owner's turn loads the HOME's servers").toContain("mcp__ownershared__shared_ping");
   expect(ownerNames, "the owner's turn loads the account's servers").toContain("mcp__ownacct__acct_ping");
   // C's turn: only Aftermath's own servers.
   from = api!.facts.length;
