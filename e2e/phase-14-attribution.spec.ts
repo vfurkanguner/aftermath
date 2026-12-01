@@ -48,6 +48,7 @@ import {
   turnOn,
 } from "./helpers/phase14-pairing";
 import { createThread, openSettings, sendRpc, waitTurnEnd } from "./helpers/phase9";
+import { createWorktreeChatRpc } from "./helpers/worktree-chat";
 import { type RemoteExit, type RemoteSession, remoteSession } from "./helpers/remote-rpc";
 import { target } from "./helpers/target";
 
@@ -61,7 +62,7 @@ test.skip(target() === "packaged", "the packaged app ignores test switches: it w
 const byRemote = (name: string): string => `by ${name} (remote)`;
 const activityLine = (line: string, name: string): string => `${line} by ${name} (remote)`;
 /** `BOARD_COLUMN_LABELS` (contracts). */
-const LABEL = { todo: "To do", in_progress: "In progress" } as const;
+const LABEL = { todo: "To do", in_progress: "In progress", test: "Test (e2e)" } as const;
 /** The activity vocabulary (server `card-activity.ts`; the board tools' "Created in …", "Edited …"). */
 const LINE = {
   created: (column: string) => `Created in ${column}`,
@@ -70,7 +71,24 @@ const LINE = {
   stopped: "Stopped",
   imageAdded: "Image added",
   imageRemoved: "Image removed",
+  // Fix round 2 (owner rulings): on the card…
+  undone: "Undone",
+  resumed: "Resumed",
+  setUpE2e: "E2e setup started",
+  worktreeRemoved: "Worktree removed",
+  worktreeRecreated: "Worktree recreated",
+  // …and in `remote_activity` where there is no card line.
+  deleted: "Deleted",
+  orphanRemoved: "Orphan worktree removed",
+  testSettings: "Test settings changed",
+  renamed: (title: string) => `Renamed to “${title}”`,
+  mode: (mode: string) => `Permission mode set to ${mode}`,
+  sandbox: (sandbox: string) => `Sandbox set to ${sandbox}`,
 } as const;
+/** `SET_UP_E2E_COPY` (contracts): a Test card's error in a project with no e2e setup. */
+const COPY_SET_UP_E2E = "Set up e2e for this project";
+/** A test run in a project without e2e setup ends quickly, but goes through a turn first. */
+const TEST_RUN_MS = 120_000;
 const COPY_APPROVED = "Approved";
 const COPY_DENIED = "Denied";
 
@@ -459,4 +477,109 @@ test("attribution-name-fixed", async () => {
   await screenshot(r.a.page, t, "a-chat");
   await remote.close();
   evidence(t, { renamedOnC: RENAMED, via: "C's /remote/<hostId>/rpc proxy", storedOnA: accountName(r, r.cDevice.accountId), messageActor: message.actor });
+});
+
+test("attribution-other-actions", async () => {
+  // Fix round 2 (owner rulings): every other remote action with a card or thread gets a line; one
+  // test for all of them. Card lines in `card_activity`; the rest in `remote_activity`.
+  test.setTimeout(RIG_MS + TEST_MS + TEST_RUN_MS);
+  const t = "attribution-other-actions";
+  const r = await rig();
+  const ayse = actorOf(r, r.cDevice);
+  const c = await connect(r, r.cDevice);
+  const line = (text: string) => activityLine(text, ayse.name);
+  const remoteRows = (where: string, ...params: string[]) =>
+    query(r.a, `SELECT card_id AS cardId, thread_id AS threadId, subject, text, actor FROM remote_activity WHERE ${where} ORDER BY at, rowid`, ...params).map((x) => ({
+      cardId: x.cardId === null ? null : String(x.cardId),
+      threadId: x.threadId === null ? null : String(x.threadId),
+      subject: x.subject === null ? null : String(x.subject),
+      text: String(x.text),
+      actor: parseActor(x.actor),
+    }));
+  /** No live run on the card any more (pending, queued or running). */
+  const runEnded = (cardId: string) =>
+    expect
+      .poll(() => query(r.a, `SELECT 1 FROM card_runs WHERE card_id = ? AND state IN ('pending', 'queued', 'running')`, cardId).length, { timeout: TEST_RUN_MS, ...POLL })
+      .toBe(0);
+
+  // A thread's title, mode and sandbox, changed by C; then the same change by A writes nothing.
+  const thread = await createThread(r.a.page, r.alpha, "attribution settings", { permissionMode: "auto" });
+  const renamedTitle = "attribution settings (C)";
+  ok(await c.call("RenameThread", { threadId: thread.id, title: renamedTitle }), "RenameThread");
+  ok(await c.call("SetPermissionMode", { threadId: thread.id, mode: "ask" }), "SetPermissionMode");
+  ok(await c.call("SetThreadSandbox", { threadId: thread.id, sandbox: "off" }), "SetThreadSandbox");
+  expect((await rawRpc(r.a.page, "RenameThread", { threadId: thread.id, title: "attribution settings (A)" })).ok).toBe(true);
+  const threadLines = remoteRows("thread_id = ?", thread.id);
+  expect(threadLines.map((x) => x.text)).toEqual([line(LINE.renamed(renamedTitle)), line(LINE.mode("ask")), line(LINE.sandbox("off"))]);
+
+  // A worktree chat's worktree, removed and made again by C.
+  const chat = await createWorktreeChatRpc(r.a.page, r.alpha, "attribution worktree chat");
+  if (!chat.ok) throw new Error(`worktree chat: ${chat.tag}`);
+  const removedChat = ok<{ removed: boolean }>(await c.call("RemoveThreadWorktree", { threadId: chat.id, force: true, deleteBranch: false }), "RemoveThreadWorktree");
+  expect(removedChat.removed).toBe(true);
+  ok(await c.call("RecreateThreadWorktree", { threadId: chat.id }), "RecreateThreadWorktree");
+  expect(remoteRows("thread_id = ?", chat.id).map((x) => x.text)).toEqual([line(LINE.worktreeRemoved), line(LINE.worktreeRecreated)]);
+
+  // Undo: C starts a card and undoes it inside the window.
+  const undone = ok<{ id: string }>(await c.call("CreateCard", { projectId: r.alpha, column: "todo", title: "echo attribution undo" }), "CreateCard undo");
+  const started = ok<{ start: { runId: string } | null }>(await c.call("MoveCard", { cardId: undone.id, toColumn: "in_progress", toIndex: 0 }), "MoveCard undo");
+  ok(await c.call("UndoStart", { cardId: undone.id, runId: started.start!.runId }), "UndoStart");
+  expect(activityOf(r, undone.id).map((l) => l.text)).toEqual([line(LINE.created(LABEL.todo)), line(LINE.moved(LABEL.in_progress)), line(LINE.undone)]);
+
+  // Resume, then the card's worktree removed and made again, then the card deleted (its worktree is
+  // then an orphan, which C removes).
+  const resumed = ok<{ id: string }>(await c.call("CreateCard", { projectId: r.alpha, column: "todo", title: `${HANG} attribution resume` }), "CreateCard resume");
+  ok(await c.call("MoveCard", { cardId: resumed.id, toColumn: "in_progress", toIndex: 0 }), "MoveCard resume");
+  const firstRun = await runningTurnOf(r, resumed.id);
+  ok(await c.call("StopCard", { cardId: resumed.id }), "StopCard");
+  await waitTurnEnd(r.a.dataDir, firstRun.threadId, firstRun.turnId);
+  await runEnded(resumed.id);
+  ok(await c.call("ResumeCard", { cardId: resumed.id }), "ResumeCard");
+  // The resume's prompt picks the echo fixture: it ends by itself.
+  await runEnded(resumed.id);
+  const removedCard = ok<{ removed: boolean }>(await c.call("RemoveWorktree", { cardId: resumed.id, force: true, deleteBranch: false }), "RemoveWorktree");
+  expect(removedCard.removed).toBe(true);
+  ok(await c.call("RecreateWorktree", { cardId: resumed.id }), "RecreateWorktree");
+  expect(activityOf(r, resumed.id).map((l) => l.text)).toEqual([
+    line(LINE.created(LABEL.todo)),
+    line(LINE.moved(LABEL.in_progress)),
+    line(LINE.stopped),
+    line(LINE.resumed),
+    line(LINE.worktreeRemoved),
+    line(LINE.worktreeRecreated),
+  ]);
+  const resumedTitle = `${HANG} attribution resume`;
+  ok(await c.call("DeleteCard", { cardId: resumed.id }), "DeleteCard");
+  expect(remoteRows("card_id = ?", resumed.id)).toEqual([{ cardId: resumed.id, threadId: null, subject: resumedTitle, text: line(LINE.deleted), actor: ayse }]);
+  const orphans = ok<{ id: string }[]>(await c.call("ListOrphanWorktrees", { projectId: r.alpha }), "ListOrphanWorktrees");
+  expect(orphans.length).toBeGreaterThan(0);
+  const removedOrphan = ok<{ removed: boolean }>(await c.call("RemoveOrphanWorktree", { worktreeId: orphans[0]!.id, force: true, deleteBranch: false }), "RemoveOrphanWorktree");
+  expect(removedOrphan.removed).toBe(true);
+
+  // Test settings, then "Set up e2e" on a Test card whose test found no e2e setup.
+  ok(await c.call("SetTestSettings", { projectId: r.alpha }), "SetTestSettings");
+  const setup = ok<{ id: string }>(await c.call("CreateCard", { projectId: r.alpha, column: "todo", title: "echo attribution setup" }), "CreateCard setup");
+  ok(await c.call("MoveCard", { cardId: setup.id, toColumn: "test", toIndex: 0 }), "MoveCard test");
+  await expect
+    .poll(() => String(query(r.a, `SELECT last_error AS e FROM cards WHERE id = ?`, setup.id)[0]?.e ?? ""), { timeout: TEST_RUN_MS, ...POLL })
+    .toBe(COPY_SET_UP_E2E);
+  await runEnded(setup.id);
+  ok(await c.call("SetUpE2e", { cardId: setup.id }), "SetUpE2e");
+  expect(activityOf(r, setup.id).map((l) => l.text)).toEqual([line(LINE.created(LABEL.todo)), line(LINE.moved(LABEL.test)), line(LINE.setUpE2e)]);
+
+  // The project's lines outside cards and threads: the orphan and the test settings.
+  const projectLines = remoteRows("project_id = ? AND card_id IS NULL AND thread_id IS NULL", r.alpha);
+  expect(projectLines.map((x) => x.text)).toEqual([line(LINE.orphanRemoved), line(LINE.testSettings)]);
+  // Every line is Ayşe's, as A stored her.
+  const all = remoteRows("project_id = ?", r.alpha);
+  for (const x of all) expect(x.actor).toEqual(ayse);
+  for (const id of [undone.id, setup.id]) for (const l of activityOf(r, id)) expect(l.actor).toEqual(ayse);
+  evidence(t, {
+    thread: { id: thread.id, lines: threadLines },
+    worktreeChat: { id: chat.id, lines: remoteRows("thread_id = ?", chat.id) },
+    undoCard: activityOf(r, undone.id),
+    deletedCard: { id: resumed.id, lines: remoteRows("card_id = ?", resumed.id) },
+    setupCard: activityOf(r, setup.id),
+    projectLines,
+  });
 });
