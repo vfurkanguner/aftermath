@@ -885,6 +885,7 @@ const AGED_OFFSET_MS = NONCE_TTL_MS + 1_000;
 /** With Bonjour asked on every control dial, a moved host is found within a few backoff steps (the old fallback re-asked every 30 s). */
 const PORT_RECOVER_MS = 10_000;
 const COPY_RESET_HINT = (host: string): string => `If ${host} was reset, forget it and pair again`;
+const COPY_FORGET_CONFIRM = (host: string): string => `Forget ${host} on this Mac? You will need to pair again.`;
 const COPY_RESET_NOTICE = "This Mac's remote identity was reset. Pair your other Macs again.";
 /** The UI shows a link state this long after the server's stream at most (render + poll). */
 const UI_SLACK_MS = 1_000;
@@ -1701,9 +1702,50 @@ test("link-reset-hint", async () => {
   // Not final: still dialing.
   expect(["connecting", "reconnecting"]).toContain(await remote.getByTestId("connection-chip").getAttribute("data-state"));
   await screenshot(remote, t, "b-reset-hint");
+  // Forget asks first: the pairing is still there until it is confirmed.
   await remote.getByTestId("link-forget").click();
+  await expect(remote.getByTestId("link-forget-confirm-row")).toContainText(COPY_FORGET_CONFIRM(name));
+  await sleep(ONE_RUN_SETTLE_MS);
+  expect(sqlite<{ n: number }>(b.dataDir, "SELECT COUNT(*) AS n FROM paired_hosts WHERE host_id = ?", fake.hostId)[0]!.n).toBe(1);
+  await screenshot(remote, t, "b-forget-confirm");
+  await remote.getByTestId("link-forget-confirm").click();
   await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "removed", { timeout: UI_MS });
   expect(sqlite<{ n: number }>(b.dataDir, "SELECT COUNT(*) AS n FROM paired_hosts WHERE host_id = ?", fake.hostId)[0]!.n).toBe(0);
   expect(fake.log.filter((x) => x.signed || x.kind === "upgrade")).toEqual([]);
   evidence(t, { hellosBeforeHint: hellos, hintAfterDials: RESET_HINT_AFTER_DIALS, forgotten: true });
+});
+
+// ---------------------------------------------------------------- Task 8 fix round 2
+//
+// How this can fail (written before the code): an address that once answered for another host is
+// trusted again once the link is made anew (a window closes and the link lingers out, or B
+// restarts), so the occupant answering with A's id and a bad signature makes B final
+// `identity-changed`.
+
+test("link-untrusted-survives-restart", async () => {
+  test.setTimeout(180_000);
+  const t = "link-untrusted-survives-restart";
+  const { b, version } = await clientOnly();
+  // Phase 1: another Mac holds the host's address (its own id). Phase 2: it answers with the host's id and its own key.
+  let phase: 1 | 2 | 3 = 1;
+  const fake = await pairFake(b, { hostId: randomHostId(), hello: () => (phase === 1 ? "foreign-id" : phase === 2 ? "wrong-key" : "ok"), upgrade: "ok", version });
+  const first = await linkStates(b, fake.hostId, () => false, TRANSIENT_WATCH_MS);
+  expect(first.filter((x) => x !== "connecting" && x !== "reconnecting")).toEqual([]);
+  const stored = () => JSON.parse(sqlite<{ a: string }>(b.dataDir, "SELECT last_addresses AS a FROM paired_hosts WHERE host_id = ?", fake.hostId)[0]!.a) as { port: number; untrusted?: boolean }[];
+  await expect.poll(() => stored().find((x) => x.port === fake.port)?.untrusted ?? false, { timeout: UI_MS }).toBe(true);
+  // B restarts: the link is made anew from what B stored.
+  const b2 = await relaunchInstance(b);
+  live = live.filter((i) => i !== b);
+  live.push(b2);
+  phase = 2;
+  const second = await linkStates(b2, fake.hostId, () => false, TRANSIENT_WATCH_MS);
+  expect(second.filter((x) => x !== "connecting" && x !== "reconnecting")).toEqual([]);
+  expect(fake.log.filter((x) => x.kind === "hello" && x.answered === "wrong-key").length).toBeGreaterThan(0);
+  // Nothing signed reached it, ever; once the host proves itself there again, it is trusted and online.
+  expect(fake.log.filter((x) => x.signed || x.kind === "upgrade")).toEqual([]);
+  phase = 3;
+  const third = await linkStates(b2, fake.hostId, (s) => s.includes("online"));
+  expect(third.at(-1)).toBe("online");
+  await expect.poll(() => stored().find((x) => x.port === fake.port)?.untrusted ?? false, { timeout: UI_MS }).toBe(false);
+  evidence(t, { statesForeign: first, statesAfterRestartWrongKey: second, statesProven: third, wrongKeyHellos: fake.log.filter((x) => x.answered === "wrong-key").length });
 });
