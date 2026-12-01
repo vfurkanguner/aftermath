@@ -4,6 +4,7 @@ import {
   type Actor,
   AGENT_BOARD_SERVER_NAME,
   ApprovalNotPending,
+  ApprovalOwnerOnly,
   DEVICE_INSTALL_TOOL,
   type ApprovalDecision,
   type ApprovalResolution,
@@ -16,6 +17,7 @@ import * as Threads from "../db/threads.js";
 import { isInsideDir, isInsideExcluded, physicalPath } from "../fs/physical-path.js";
 import { excludedFor, workdirFor } from "../workdir.js";
 import { ThreadHub } from "./hub.js";
+import { recordApprovedInstall } from "../device/install-approvals.js";
 
 export const WRITE_TOOLS: ReadonlyArray<string> = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
 export const READ_ONLY_TOOLS: ReadonlyArray<string> = [
@@ -36,7 +38,8 @@ const UNKNOWN_PATH = "(unknown path)";
 
 export type Decision =
   | { readonly kind: "allow" }
-  | { readonly kind: "ask"; readonly reason: "ask-mode"; readonly allowAlways: true }
+  /** `allowAlways` false only on a non-owner's turn (fix round 3): its answers are never remembered. */
+  | { readonly kind: "ask"; readonly reason: "ask-mode"; readonly allowAlways: boolean }
   | {
       readonly kind: "ask";
       readonly reason: "outside-cwd" | "device-install";
@@ -62,12 +65,26 @@ export interface DecideInput {
    * mode, never "always"): the installed app runs on the host, outside the Bash sandbox.
    */
   readonly sandboxed?: boolean | undefined;
+  /** Fix round 3: a remote non-owner's turn: every tool asks (owner ruling), whatever the thread says. */
+  readonly forceAsk?: boolean | undefined;
+}
+
+/** The running turn's own facts the gate decides by (fix round 3, R2-2): fixed at the turn's start. */
+export interface TurnGate {
+  readonly sandboxed: boolean;
+  readonly forceAsk: boolean;
 }
 
 /** The build a `device_install_app` call names, resolved as far as it resolves (what the owner is shown). */
-const installPath = (input: unknown): string => {
+/** The raw `path` a `device_install_app` call names (trimmed, as the tool reads it), or "". */
+const installRaw = (input: unknown): string => {
   const raw = typeof input === "object" && input !== null ? (input as Record<string, unknown>).path : undefined;
-  if (typeof raw !== "string" || raw === "") return UNKNOWN_PATH;
+  return typeof raw === "string" ? raw.trim() : "";
+};
+
+const installPath = (input: unknown): string => {
+  const raw = installRaw(input);
+  if (raw === "") return UNKNOWN_PATH;
   if (!isAbsolute(raw)) return raw;
   try {
     return physicalPath(raw);
@@ -161,6 +178,7 @@ export const decide = (d: DecideInput): Decision => {
   if (Option.isSome(outside)) {
     return { kind: "ask", reason: "outside-cwd", path: outside.value, allowAlways: false };
   }
+  if (d.forceAsk === true && !READ_ONLY_TOOLS.includes(d.toolName)) return { kind: "ask", reason: "ask-mode", allowAlways: false };
   if (d.mode === "auto") return { kind: "allow" };
   if (READ_ONLY_TOOLS.includes(d.toolName)) return { kind: "allow" };
   if (d.alwaysAllowed.includes(d.toolName)) return { kind: "allow" };
@@ -172,6 +190,8 @@ interface Pending {
   readonly turnId: string;
   readonly toolName: string;
   readonly allowAlways: boolean;
+  /** Fix round 3: a `device-install` request is the owner's to answer. */
+  readonly ownerOnly: boolean;
   readonly deferred: Deferred.Deferred<"allow" | "deny">;
 }
 
@@ -189,15 +209,20 @@ export class ApprovalGate extends Context.Service<
       threadId: string,
       turnId: string,
       ask: ToolAsk,
+      turnGate?: TurnGate,
       onOpened?: (requestId: string, at: string) => Effect.Effect<void>,
     ) => Effect.Effect<"allow" | "deny">;
-    /** `actor`: the remote account answering (remote-access Task 11), stored on the resolution. */
+    /**
+     * `actor`: the remote account answering (remote-access Task 11), stored on the resolution.
+     * `actorIsOwner`: that account is the host's owner (a `device-install` request needs it).
+     */
     readonly respond: (
       threadId: string,
       requestId: string,
       decision: ApprovalDecision,
       actor?: Actor,
-    ) => Effect.Effect<void, ApprovalNotPending>;
+      actorIsOwner?: boolean,
+    ) => Effect.Effect<void, ApprovalNotPending | ApprovalOwnerOnly>;
     /** Cancels every pending request of the thread (→ deny) and closes it for new ones. */
     readonly cancelAll: (threadId: string) => Effect.Effect<void>;
     /** Diagnostics: counts only. */
@@ -221,10 +246,12 @@ export const approvalGateLayer = Layer.effect(
       threadId: string,
       turnId: string,
       ask: ToolAsk,
+      turnGate?: TurnGate,
       onOpened?: (requestId: string, at: string) => Effect.Effect<void>,
     ) =>
       Effect.gen(function* () {
-        // The thread's current mode and always-list, read on every call.
+        // The thread's current mode and always-list, read on every call (the turn's own sandbox
+        // and non-owner facts come from `turnGate`, fixed at the turn's start: fix round 3).
         const thread = yield* Threads.get(threadId).pipe(Effect.provideContext(db));
         if (Option.isNone(thread)) return "deny" as const;
         // The thread's own workdir (a card's worktree, or the project root) is the boundary.
@@ -242,7 +269,8 @@ export const approvalGateLayer = Layer.effect(
           excluded,
           alwaysAllowed: thread.value.alwaysAllowedTools,
           blockedPath: ask.blockedPath,
-          sandboxed: thread.value.sandbox !== "off",
+          sandboxed: turnGate?.sandboxed ?? thread.value.sandbox !== "off",
+          forceAsk: turnGate?.forceAsk ?? false,
         });
         if (decision.kind === "allow") return "allow" as const;
 
@@ -258,6 +286,7 @@ export const approvalGateLayer = Layer.effect(
               turnId,
               toolName: ask.toolName,
               allowAlways: decision.allowAlways,
+              ownerOnly: decision.reason === "device-install",
               deferred,
             });
             const event = yield* append(turnId, {
@@ -278,9 +307,12 @@ export const approvalGateLayer = Layer.effect(
         if (!opened) return "deny" as const;
         // The agent may stop waiting (the SDK aborts its canUseTool call, or the stream is
         // cut): the card must not stay answerable for a tool that will never run.
-        return yield* Deferred.await(deferred).pipe(
+        const answer = yield* Deferred.await(deferred).pipe(
           Effect.onInterrupt(() => abandon(threadId, requestId)),
         );
+        // Fix round 3: the install may only read what the owner was shown (`install-approvals.ts`).
+        if (answer === "allow" && decision.reason === "device-install") recordApprovedInstall(threadId, installRaw(ask.input), decision.path);
+        return answer;
       });
 
     /** Cancels one request whose waiter is gone; a no-op once it was answered or cancelled. */
@@ -311,13 +343,17 @@ export const approvalGateLayer = Layer.effect(
           : Effect.void,
       );
 
-    const respond = (threadId: string, requestId: string, decision: ApprovalDecision, actor?: Actor) =>
+    const respond = (threadId: string, requestId: string, decision: ApprovalDecision, actor?: Actor, actorIsOwner?: boolean) =>
       hub
         .serialize(threadId, (append) =>
           Effect.gen(function* () {
             const request = pending.get(requestId);
             if (request === undefined || request.threadId !== threadId) {
               return yield* Effect.fail(new ApprovalNotPending({ requestId }));
+            }
+            // Fix round 3 (owner ruling): an install is answered by this Mac or the owner's own Mac only.
+            if (request.ownerOnly && actor !== undefined && actorIsOwner !== true) {
+              return yield* Effect.fail(new ApprovalOwnerOnly({ requestId }));
             }
             // approve-always on a request that cannot be remembered is a single approve.
             const remember = decision === "approve-always" && request.allowAlways;

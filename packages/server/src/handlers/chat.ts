@@ -1,5 +1,5 @@
 import { isAbsolute } from "node:path";
-import { type Actor, ChatRpcs, DbError, NotGitRepo } from "@aftermath/contracts";
+import { type Actor, ChatRpcs, DbError, NotGitRepo, OwnerOnlySetting } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import * as RemoteActivity from "../db/remote-activity.js";
@@ -42,6 +42,11 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
     // Attribution (remote-access Task 11): a paired account's change to a thread's settings gets a
     // `remote_activity` line (the thread as it is after the change).
     const remote = attributed(yield* Effect.context<SqlClient.SqlClient>());
+    /** Passes unless `allowed` is false and the caller is a remote non-owner (owner ruling 2026-12-01). */
+    const ownerOnlyUnless = (threadId: string, allowed: boolean): Effect.Effect<void, OwnerOnlySetting> =>
+      allowed
+        ? Effect.void
+        : Effect.flatMap(currentRemote, (caller) => (caller === undefined || caller.isOwner ? Effect.void : Effect.fail(new OwnerOnlySetting({ threadId }))));
     const threadLine =
       (line: (thread: { readonly title: string; readonly permissionMode: string; readonly sandbox: string }) => string) =>
       (actor: Actor, thread: { readonly id: string; readonly projectId: string; readonly title: string; readonly permissionMode: string; readonly sandbox: string }) =>
@@ -73,12 +78,18 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
         ).pipe(dbBoundary("CreateThread")),
       RenameThread: ({ threadId, title }) =>
         remote(chat.renameThread(threadId, title), threadLine((t) => RemoteActivity.renamedLine(t.title))).pipe(dbBoundary("RenameThread")),
+      // Owner ruling 2026-12-01 (Task 5b fix round 3): a remote non-owner never puts a thread in a
+      // mode that skips asking, and never turns its sandbox off.
       SetPermissionMode: ({ threadId, mode }) =>
-        remote(chat.setPermissionMode(threadId, mode), threadLine((t) => RemoteActivity.modeLine(t.permissionMode))).pipe(
+        ownerOnlyUnless(threadId, mode === "ask").pipe(
+          Effect.andThen(remote(chat.setPermissionMode(threadId, mode), threadLine((t) => RemoteActivity.modeLine(t.permissionMode)))),
           dbBoundary("SetPermissionMode"),
         ),
       SetThreadSandbox: ({ threadId, sandbox }) =>
-        remote(chat.setSandbox(threadId, sandbox), threadLine((t) => RemoteActivity.sandboxLine(t.sandbox))).pipe(dbBoundary("SetThreadSandbox")),
+        ownerOnlyUnless(threadId, sandbox !== "off").pipe(
+          Effect.andThen(remote(chat.setSandbox(threadId, sandbox), threadLine((t) => RemoteActivity.sandboxLine(t.sandbox)))),
+          dbBoundary("SetThreadSandbox"),
+        ),
       // Attribution (remote-access Task 11): a paired account's message, stop and answer carry it as
       // the actor, named as this host stored it; this Mac's own window carries none.
       SendMessage: ({ threadId, text, attachmentIds }) =>
@@ -91,7 +102,9 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
         currentActor.pipe(Effect.flatMap((actor) => chat.interruptTurn(threadId, actor)), Effect.asVoid, dbBoundary("InterruptTurn")),
       RespondToApproval: ({ threadId, requestId, decision }) =>
         currentActor.pipe(
-          Effect.flatMap((actor) => chat.respondToApproval(threadId, requestId, decision, actor)),
+          Effect.flatMap((actor) =>
+            Effect.flatMap(currentRemote, (remote) => chat.respondToApproval(threadId, requestId, decision, actor, remote?.isOwner === true)),
+          ),
           dbBoundary("RespondToApproval"),
         ),
       SubscribeThread: ({ threadId, afterSeq }) =>

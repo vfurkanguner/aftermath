@@ -37,6 +37,22 @@ export class ApprovalNotPending extends Schema.TaggedError<ApprovalNotPending>()
 ) {}
 
 /**
+ * Task 5b fix round 3 (owner ruling 2026-12-01, "sadece ben"): only the owner answers a
+ * `device-install` request (this Mac's window, or the owner's own remote Mac).
+ */
+export class ApprovalOwnerOnly extends Schema.TaggedError<ApprovalOwnerOnly>()("ApprovalOwnerOnly", {
+  requestId: Schema.String,
+}) {}
+
+/**
+ * Task 5b fix round 3 (the same ruling): a remote non-owner cannot turn a thread's sandbox off or
+ * put it in a mode that skips asking.
+ */
+export class OwnerOnlySetting extends Schema.TaggedError<OwnerOnlySetting>()("OwnerOnlySetting", {
+  threadId: Schema.String,
+}) {}
+
+/**
  * The decisions the owner can send; `cancelled` is server-only.
  * `approve-always` on a request whose `allowAlways` is false (e.g. an
  * outside-cwd write) is treated as a single `approve`: nothing is remembered.
@@ -87,13 +103,13 @@ export const ChatRpcs = RpcGroup.make(
   Rpc.make("SetPermissionMode", {
     payload: { threadId: Schema.String, mode: PermissionMode },
     success: Thread,
-    error: Schema.Union([NotFound, DbError]),
+    error: Schema.Union([NotFound, OwnerOnlySetting, DbError]),
   }),
   /** Takes effect from the next turn; `off` disables the Bash sandbox explicitly. */
   Rpc.make("SetThreadSandbox", {
     payload: { threadId: Schema.String, sandbox: Schema.Literals(SANDBOX_MODES) },
     success: Thread,
-    error: Schema.Union([NotFound, DbError]),
+    error: Schema.Union([NotFound, OwnerOnlySetting, DbError]),
   }),
   /**
    * Returns once `user-message` and `turn-started` are persisted. Duplicate ids in
@@ -114,7 +130,7 @@ export const ChatRpcs = RpcGroup.make(
   /** `approve-always` on a request with `allowAlways: false` counts as a single `approve`. */
   Rpc.make("RespondToApproval", {
     payload: { threadId: Schema.String, requestId: Schema.String, decision: ApprovalDecision },
-    error: Schema.Union([ApprovalNotPending, DbError]),
+    error: Schema.Union([ApprovalNotPending, ApprovalOwnerOnly, DbError]),
   }),
   /** Replays persisted events with `seq > afterSeq`, then live events, gapless and without duplicates. */
   Rpc.make("SubscribeThread", {

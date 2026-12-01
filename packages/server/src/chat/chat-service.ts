@@ -22,6 +22,7 @@ import {
   type Actor,
   type ApprovalDecision,
   type ApprovalNotPending,
+  type ApprovalOwnerOnly,
   type EventBody,
   type PermissionMode,
   type Project,
@@ -352,7 +353,9 @@ export interface ChatServiceShape {
     requestId: string,
     decision: ApprovalDecision,
     actor?: Actor,
-  ) => Effect.Effect<void, ApprovalNotPending>;
+    /** With an `actor`: that account is the host's owner (a `device-install` answer needs it). */
+    actorIsOwner?: boolean,
+  ) => Effect.Effect<void, ApprovalNotPending | ApprovalOwnerOnly>;
   readonly subscribeThread: (
     threadId: string,
     afterSeq: number,
@@ -391,6 +394,8 @@ export interface ChatServiceShape {
     text: string,
     attachmentIds: ReadonlyArray<string>,
     turnMcpServers?: Readonly<Record<string, TurnMcpServer>>,
+    /** Who started the card run (fix round 3, R2-3); the engine always passes it. */
+    caller?: TurnCaller,
   ) => Effect.Effect<{ readonly turnId: string }, NotFound | ThreadBusy | AttachmentRejected>;
   /**
    * Internal: a card's thread, on the card's account (checked like `createThread`'s), or a
@@ -509,6 +514,13 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const runTurn = (thread: ThreadRow, project: Project, input: TurnInput, turn: RunningTurn) => {
       const threadId = thread.id;
       const { turnId } = turn;
+      /**
+       * Owner ruling 2026-12-01 ("sadece ben"): a turn a remote non-owner started always runs
+       * sandboxed and asking, whatever the thread says. Fixed at the turn's start (fix round 3,
+       * R2-2): a later change to the thread does not move this turn's gate.
+       */
+      const nonOwnerTurn = turn.caller === "remote-non-owner";
+      const sandboxOn = thread.sandbox !== "off" || nonOwnerTurn;
       let terminalWritten = false;
       let released = false;
 
@@ -569,7 +581,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       const approve = (ask: Parameters<TurnContext["approve"]>[0]) => {
         let opened: string | undefined;
         return gate
-          .approve(threadId, turnId, ask, (requestId, at) =>
+          .approve(threadId, turnId, ask, { sandboxed: sandboxOn, forceAsk: nonOwnerTurn }, (requestId, at) =>
             Effect.suspend(() => {
               opened = requestId;
               openApprovals.set(requestId, ask.toolCallId);
@@ -613,7 +625,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           // denied that `.git`'s `commondir`, `config`, `hooks` and each worktree's `commondir`.
           let commonDir: string | null = null;
           let gitDeny: ReadonlyArray<string> = [];
-          if (thread.sandbox !== "off") {
+          if (sandboxOn) {
             const worktree = yield* Worktrees.byThread(threadId).pipe(withDb);
             const check = Option.isSome(worktree)
               ? worktreeGitDir(project.path, worktree.value.path)
@@ -674,14 +686,14 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           const cwdRoots = commonDir === null ? [realCwd] : [realCwd, commonDir];
           if (accounts.accountDirConflicts(account.value.id, { cwdRoots, extraWritePaths: prefs.extraWritePaths })) {
             yield* log(`turn ${turnId} sandbox refused (account dir)`);
-            const message = thread.sandbox === "off" ? ACCOUNT_DIR_IN_FOLDER_MESSAGE : SANDBOX_UNAVAILABLE_MESSAGE;
+            const message = !sandboxOn ? ACCOUNT_DIR_IN_FOLDER_MESSAGE : SANDBOX_UNAVAILABLE_MESSAGE;
             return yield* done({
               ok: false as const,
               terminal: failedWith("sandbox-unavailable", message, account.value.id),
             });
           }
           let sandbox: SandboxPolicy | null = null;
-          if (thread.sandbox !== "off") {
+          if (sandboxOn) {
             // Review P9-M2: the stored extra paths, re-validated now (and published to Settings).
             const pathIssues = yield* settings.recheckPaths();
             const badPath = pathIssues.findIndex((issue) => issue !== null);
@@ -882,14 +894,14 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                     Effect.suspend(() => (turn.interrupted ? Effect.succeed("deny" as const) : approve(ask))),
                   ),
                 ),
-              isOutsideCwd: (toolName, input) => isOutsideCwd(cwd, toolName, input, excluded, thread.sandbox !== "off"),
+              isOutsideCwd: (toolName, input) => isOutsideCwd(cwd, toolName, input, excluded, sandboxOn),
               // The thread's own account, never another; `null`: the thread is unsandboxed.
               account: ready.account,
               sandbox: ready.sandbox,
               // Final review I2: e2e's telemetry is off for everything every agent turn runs.
               agentEnv: E2E_TELEMETRY_ENV,
               ...(turn.turnMcpServers === undefined ? {} : { turnMcpServers: turn.turnMcpServers }),
-              ...turnToolsFor({ threadId, turnId, projectId: thread.projectId, cwd, roots: toolRoots, sandboxed: thread.sandbox !== "off", caller: turn.caller }),
+              ...turnToolsFor({ threadId, turnId, projectId: thread.projectId, cwd, roots: toolRoots, sandboxed: sandboxOn, caller: turn.caller }),
             };
 
             const write = (event: AgentEvent) =>
@@ -1040,6 +1052,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       turnMcpServers?: Readonly<Record<string, TurnMcpServer>>,
       actor?: Actor,
       actorIsOwner?: boolean,
+      /** A board run's starter (fix round 3, R2-3): who moved, resumed or queued the card. */
+      callerOverride?: TurnCaller,
     ) =>
       Effect.gen(function* () {
         const thread = yield* getThread(threadId);
@@ -1056,7 +1070,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
           interruptRequested: Deferred.makeUnsafe<void>(),
           turnMcpServers,
           interruptActor: undefined,
-          caller: actor === undefined ? "local" : actorIsOwner === true ? "remote-owner" : "remote-non-owner",
+          caller: callerOverride ?? (actor === undefined ? "local" : actorIsOwner === true ? "remote-owner" : "remote-non-owner"),
         };
         // Check-and-claim in one synchronous step: two sends cannot both pass.
         yield* Effect.suspend(() => {
@@ -1271,8 +1285,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       setSandbox,
       sendMessage: (threadId, text, attachmentIds, actor, actorIsOwner) =>
         sendMessage(threadId, text, attachmentIds, "owner", undefined, actor, actorIsOwner),
-      sendFromBoard: (threadId, text, attachmentIds, turnMcpServers) =>
-        sendMessage(threadId, text, attachmentIds, "board", turnMcpServers),
+      sendFromBoard: (threadId, text, attachmentIds, turnMcpServers, caller) =>
+        sendMessage(threadId, text, attachmentIds, "board", turnMcpServers, undefined, undefined, caller),
       createThreadInternal,
       activity: Stream.fromPubSub(activityHub),
       addTurnTools: (provider) => {
@@ -1283,8 +1297,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         return entry !== undefined && entry.turnId === turnId ? entry.policy : undefined;
       },
       interruptTurn,
-      respondToApproval: (threadId, requestId, decision, actor) =>
-        gate.respond(threadId, requestId, decision, actor),
+      respondToApproval: (threadId, requestId, decision, actor, actorIsOwner) =>
+        gate.respond(threadId, requestId, decision, actor, actorIsOwner),
       subscribeThread,
     });
   }),
