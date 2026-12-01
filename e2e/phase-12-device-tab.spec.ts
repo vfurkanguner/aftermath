@@ -1164,8 +1164,18 @@ test("device-android-buttons", async () => {
     await expect(tabRoot()).toHaveAttribute("data-state", "live", { timeout: OPEN_ANDROID_MS });
     let launcher: CanvasFacts | null = null;
     await expect.poll(async () => (launcher = await canvasFacts()).stddev, { timeout: 180_000, intervals: [1_000] }).toBeGreaterThan(MIN_STDDEV);
+    // The reference is the settled home screen: a just-booted launcher still draws (run taball:
+    // the first picture differed from the settled one enough to pass for an open drawer, so no
+    // drawer was opened and Home had nothing to close).
+    await P().locator('[data-testid="device-button"][data-name="home"]').click();
     await sleep(3_000);
-    launcher = await canvasFacts();
+    let previous = await canvasFacts();
+    for (let i = 0; i < 10; i += 1) {
+      await sleep(1_000);
+      launcher = await canvasFacts();
+      if (changeShare(previous, launcher) < MIN_CHANGE / 4) break;
+      previous = launcher;
+    }
     const box = (await canvas().boundingBox())!;
     const x = box.x + box.width / 2;
     const openDrawer = async (): Promise<CanvasFacts> => {
