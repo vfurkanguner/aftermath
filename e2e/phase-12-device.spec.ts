@@ -107,6 +107,7 @@ import {
   sweepStaleAvdHomes,
   until,
 } from "./helpers/phase12-app";
+import { appKeyHome, FixtureAdb } from "./helpers/fixture-adb";
 import { makeGitRepo } from "./helpers/project";
 
 /** A whole picture's identity (its wire bytes hashed; a tail of the PNG is not enough). */
@@ -700,6 +701,9 @@ test.describe("device service", () => {
   const RICH_PNG_BYTES = 20_000;
   /** Distinct pictures one 2 s round of swipes must produce for the launcher to count as ready. */
   const LAUNCHER_READY_DISTINCT = 4;
+  /** `dumpsys window`'s focused-window line, and a launcher's window in it (Launcher3 and Pixel's). */
+  const FOCUS_LINE = "mCurrentFocus=";
+  const LAUNCHER_WINDOW = /mCurrentFocus=.*(launcher3|nexuslauncher|\.launcher)/i;
   /** Panel width asked of the Android stream, in device pixels. */
   const PANEL_WIDTH = 432;
   const STREAM_MS = 3_000;
@@ -907,7 +911,27 @@ test.describe("device service", () => {
     // window starts once a picture with content has arrived (a black 432 px PNG is a few KiB).
     // It must also answer input: right after a boot the wallpaper can show for a while before the
     // launcher responds (a swipe then changes nothing). Ready = a round of input changes the picture.
+    // Task 5 fix round 2: under heavy load a live wallpaper alone satisfied the picture checks, so
+    // the launcher's own window must have focus first (`dumpsys window`, through an adb server that
+    // uses Aftermath's key home and connects only this run's fixture serial).
     const launcherBy = Date.now() + LAUNCHER_MS;
+    const devices = await rpc!.ok<{ android: { avd: string; port?: number }[] }>("ListDevices", {});
+    const consolePort = devices.android.find((d) => d.avd === AVD_A)?.port;
+    expect(consolePort, "the fixture emulator's console port").toBeDefined();
+    const serial = `127.0.0.1:${consolePort! + 1}`;
+    const adb = await FixtureAdb.start(appKeyHome(app!.dataDir));
+    let focus = "";
+    try {
+      await adb.connect(serial);
+      for (;;) {
+        if (Date.now() > launcherBy) throw new Error(`the launcher's window had no focus within ${LAUNCHER_MS} ms (last: ${focus})`);
+        focus = (await adb.shell(serial, "dumpsys", "window")).split("\n").find((l) => l.includes(FOCUS_LINE))?.trim() ?? "";
+        if (LAUNCHER_WINDOW.test(focus)) break;
+        await animateAndroid(opened, 2_000);
+      }
+    } finally {
+      adb.stop();
+    }
     const distinctSince = (from: number) => new Set(stream.pictures.slice(from).map((p) => pictureKey(p))).size;
     for (;;) {
       if (Date.now() > launcherBy) throw new Error(`the launcher did not answer input within ${LAUNCHER_MS} ms`);
