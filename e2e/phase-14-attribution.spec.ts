@@ -62,7 +62,7 @@ test.skip(target() === "packaged", "the packaged app ignores test switches: it w
 const byRemote = (name: string): string => `by ${name} (remote)`;
 const activityLine = (line: string, name: string): string => `${line} by ${name} (remote)`;
 /** `BOARD_COLUMN_LABELS` (contracts). */
-const LABEL = { todo: "To do", in_progress: "In progress", test: "Test (e2e)" } as const;
+const LABEL = { todo: "To do", in_progress: "In progress", test: "Test (e2e)", done: "Done" } as const;
 /** The activity vocabulary (server `card-activity.ts`; the board tools' "Created in …", "Edited …"). */
 const LINE = {
   created: (column: string) => `Created in ${column}`,
@@ -537,6 +537,8 @@ test("attribution-other-actions", async () => {
   ok(await c.call("ResumeCard", { cardId: resumed.id }), "ResumeCard");
   // The resume's prompt picks the echo fixture: it ends by itself.
   await runEnded(resumed.id);
+  // A card's worktree is removed from Done only.
+  ok(await c.call("MoveCard", { cardId: resumed.id, toColumn: "done", toIndex: 0 }), "MoveCard done");
   const removedCard = ok<{ removed: boolean }>(await c.call("RemoveWorktree", { cardId: resumed.id, force: true, deleteBranch: false }), "RemoveWorktree");
   expect(removedCard.removed).toBe(true);
   ok(await c.call("RecreateWorktree", { cardId: resumed.id }), "RecreateWorktree");
@@ -545,6 +547,7 @@ test("attribution-other-actions", async () => {
     line(LINE.moved(LABEL.in_progress)),
     line(LINE.stopped),
     line(LINE.resumed),
+    line(LINE.moved(LABEL.done)),
     line(LINE.worktreeRemoved),
     line(LINE.worktreeRecreated),
   ]);
