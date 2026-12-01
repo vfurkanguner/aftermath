@@ -475,9 +475,9 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
 
       const endPairingsOnSignOut = Effect.gen(function* () {
         yield* withSql(endAllPairings(ENDED_HOST_SIGNED_OUT));
+        yield* withSql(appendAudit("signed-out", null, null, { side: "host" }));
         control?.closeAll(REMOTE_CLOSE.hostSignedOut);
         yield* dropPresence(present.keys());
-        yield* withSql(appendAudit("signed-out", null, null, { side: "host" }));
         yield* tick;
       });
 
@@ -516,9 +516,9 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
           // The database first: from here on every new request with the key is refused.
           const accountId = yield* withSql(revokeDeviceRow(deviceId, ENDED_REVOKED));
           if (accountId === undefined) return yield* new NotFound({ what: "device", id: deviceId });
+          yield* withSql(appendAudit("revoke", accountId, deviceId));
           if (config.registry !== undefined) yield* config.registry.revokeDevice(deviceId);
           control?.closeDevice(deviceId, REMOTE_CLOSE.revoked);
-          yield* withSql(appendAudit("revoke", accountId, deviceId));
           yield* dropPresence([deviceId]);
           yield* tick;
         });
@@ -527,9 +527,9 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         Effect.gen(function* () {
           const devices = yield* withSql(revokeAccountRow(accountId));
           if (devices === undefined) return yield* new NotFound({ what: "account", id: accountId });
+          yield* withSql(appendAudit("revoke", accountId, null, { devices: devices.length }));
           if (config.registry !== undefined) yield* config.registry.revokeAccount(accountId);
           for (const deviceId of devices) control?.closeDevice(deviceId, REMOTE_CLOSE.revoked);
-          yield* withSql(appendAudit("revoke", accountId, null, { devices: devices.length }));
           yield* dropPresence(devices);
           yield* tick;
         });
@@ -547,10 +547,10 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
           const wasOn = running !== null;
           // The database first (new key, every pairing ended): no old key is accepted from here on.
           identity = yield* resetNow(sealer).pipe(Effect.catchDefect(() => unavailable("no-keychain")));
+          yield* withSql(appendAudit("reset", null, null));
           control?.closeAll(REMOTE_CLOSE.identityReset);
           yield* dropPresence(present.keys());
           if (wasOn) yield* stop;
-          yield* withSql(appendAudit("reset", null, null));
           yield* tick;
           if (wasOn) yield* start;
         }),
