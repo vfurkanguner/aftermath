@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { Effect, Schema } from "effect";
+import { Cause, Effect, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 import { Actor, BOARD_COLUMN_LABELS, type BoardColumn, CardActivity } from "@aftermath/contracts";
 
@@ -14,6 +14,13 @@ import { Actor, BOARD_COLUMN_LABELS, type BoardColumn, CardActivity } from "@aft
 export const EDITED_LINE = "Edited";
 /** The line of a move into `column`, before its `by …`, e.g. "Moved to In progress". */
 export const movedLine = (column: BoardColumn): string => `Moved to ${BOARD_COLUMN_LABELS[column]}`;
+/** The line of a create in `column` (the board tools' copy: "Created in To do by Claude …"). */
+export const createdLine = (column: BoardColumn): string => `Created in ${BOARD_COLUMN_LABELS[column]}`;
+/** The line of a stop of the card's run (a Stop, or a move that interrupted it). */
+export const STOPPED_LINE = "Stopped";
+/** The lines of a card image added or removed. */
+export const IMAGE_ADDED_LINE = "Image added";
+export const IMAGE_REMOVED_LINE = "Image removed";
 
 /** A row as read: `actor` is the stored JSON, or null. */
 const ActivityRow = Schema.Struct({
@@ -45,6 +52,19 @@ export const add = (cardId: string, text: string, actor?: Actor) =>
     yield* sql`INSERT INTO card_activity (id, card_id, at, text, actor)
       VALUES (${randomUUID()}, ${cardId}, ${new Date().toISOString()}, ${text}, ${actorJson})`;
   }).pipe(Effect.orDie);
+
+/**
+ * `add` after the action itself is committed: a record, never a reason for that action to fail
+ * (the client would get a `DbError` for a move or edit that happened). A failed write is logged.
+ */
+export const addAfter = (cardId: string, text: string, actor?: Actor) =>
+  add(cardId, text, actor).pipe(
+    Effect.catchCause((cause) =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.failCause(cause)
+        : Effect.sync(() => console.error(`[server] card ${cardId} activity line not recorded`)),
+    ),
+  );
 
 /** The card's newest `limit` lines, oldest first. */
 export const list = (cardId: string, limit: number) =>

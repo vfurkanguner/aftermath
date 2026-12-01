@@ -22,7 +22,11 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
       ...worktreeChats,
       WatchBoard: ({ projectId }) => board.watch(projectId).pipe(dbBoundaryStream("WatchBoard")),
       WatchAgentStarts: ({ projectIds }) => engine.agentStarts(projectIds),
-      CreateCard: (payload) => board.create(payload).pipe(dbBoundary("CreateCard")),
+      CreateCard: (payload) =>
+        currentActor.pipe(
+          Effect.flatMap((actor) => board.create({ ...payload, actor })),
+          dbBoundary("CreateCard"),
+        ),
       GetCard: ({ cardId }) => board.detail(cardId).pipe(dbBoundary("GetCard")),
       // Attribution (remote-access Task 11): a paired account's edit and move carry its actor.
       UpdateCard: (payload) =>
@@ -58,11 +62,21 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           dbBoundary("OpenTestReport"),
         ),
       StopCard: ({ cardId }) =>
-        engine.stop(cardId).pipe(Effect.andThen(board.cardView(cardId)), dbBoundary("StopCard")),
+        currentActor.pipe(
+          Effect.flatMap((actor) => engine.stop(cardId, actor)),
+          Effect.andThen(board.cardView(cardId)),
+          dbBoundary("StopCard"),
+        ),
       AddCardImage: ({ cardId, attachmentId }) =>
-        board.addImage(cardId, attachmentId).pipe(dbBoundary("AddCardImage")),
+        currentActor.pipe(
+          Effect.flatMap((actor) => board.addImage(cardId, attachmentId, actor)),
+          dbBoundary("AddCardImage"),
+        ),
       RemoveCardImage: ({ cardId, attachmentId }) =>
-        board.removeImage(cardId, attachmentId).pipe(dbBoundary("RemoveCardImage")),
+        currentActor.pipe(
+          Effect.flatMap((actor) => board.removeImage(cardId, attachmentId, actor)),
+          dbBoundary("RemoveCardImage"),
+        ),
       RemoveWorktree: (payload) => board.removeWorktree(payload).pipe(dbBoundary("RemoveWorktree")),
       RecreateWorktree: ({ cardId }) => board.recreateWorktree(cardId).pipe(dbBoundary("RecreateWorktree")),
       DeleteCard: ({ cardId }) => board.remove(cardId).pipe(dbBoundary("DeleteCard")),

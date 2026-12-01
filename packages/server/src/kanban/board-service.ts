@@ -122,6 +122,8 @@ export interface BoardServiceShape {
     readonly permissionMode?: PermissionMode;
     /** Absent: the settings' default account of the card's agent. */
     readonly accountId?: string | undefined;
+    /** A remote account's create (remote-access Task 11): a "Created in {column} by {name} (remote)" line. */
+    readonly actor?: Actor | undefined;
   }) => Effect.Effect<BoardCard, NotFound | CardInvalid | AccountNotFound | AccountInvalid>;
   readonly update: (p: {
     readonly cardId: string;
@@ -136,13 +138,17 @@ export interface BoardServiceShape {
     readonly actor?: Actor | undefined;
   }) => Effect.Effect<CardDetail, CardNotFound | CardLocked | CardInvalid | AccountNotFound | AccountInvalid>;
   readonly remove: (cardId: string) => Effect.Effect<void, CardNotFound | CardBusy>;
+  /** `actor`: a remote account's (remote-access Task 11): an "Image added by {name} (remote)" line. */
   readonly addImage: (
     cardId: string,
     attachmentId: string,
+    actor?: Actor,
   ) => Effect.Effect<CardDetail, CardNotFound | CardInvalid | AttachmentRejected>;
+  /** `actor`: a remote account's: an "Image removed by {name} (remote)" line. */
   readonly removeImage: (
     cardId: string,
     attachmentId: string,
+    actor?: Actor,
   ) => Effect.Effect<CardDetail, CardNotFound | AttachmentRejected>;
   readonly removeWorktree: (p: {
     readonly cardId: string;
@@ -576,6 +582,9 @@ export const boardServiceLayer = (
             ...(p.createdBy === undefined ? {} : { createdBy: p.createdBy }),
           }).pipe(withDb, Effect.orDie);
           if (needsRebalance(rank)) yield* placeCard(card, column, 0).pipe(withDb);
+          if (p.actor !== undefined) {
+            yield* CardActivity.addAfter(card.id, actorActivityLine(CardActivity.createdLine(column), p.actor), p.actor).pipe(withDb);
+          }
           return card.id;
         }),
       ).pipe(
@@ -625,7 +634,7 @@ export const boardServiceLayer = (
               yield* chat.setPermissionMode(card.threadId, p.permissionMode).pipe(Effect.catch(() => Effect.void));
             }
             if (p.actor !== undefined) {
-              yield* CardActivity.add(card.id, actorActivityLine(CardActivity.EDITED_LINE, p.actor), p.actor).pipe(withDb);
+              yield* CardActivity.addAfter(card.id, actorActivityLine(CardActivity.EDITED_LINE, p.actor), p.actor).pipe(withDb);
             }
           }),
         );
@@ -662,7 +671,7 @@ export const boardServiceLayer = (
         yield* engine.changed(first.projectId);
       });
 
-    const addImage: BoardServiceShape["addImage"] = (cardId, attachmentId) =>
+    const addImage: BoardServiceShape["addImage"] = (cardId, attachmentId, actor) =>
       Effect.gen(function* () {
         const first = yield* getCard(cardId);
         yield* engine.withProject(
@@ -674,7 +683,12 @@ export const boardServiceLayer = (
             if (images.length >= CARD_IMAGES_MAX) {
               return yield* Effect.fail(new CardInvalid({ reason: "too-many-images" }));
             }
-            if (yield* Cards.addImage(cardId, attachmentId).pipe(withDb)) return;
+            if (yield* Cards.addImage(cardId, attachmentId).pipe(withDb)) {
+              if (actor !== undefined) {
+                yield* CardActivity.addAfter(cardId, actorActivityLine(CardActivity.IMAGE_ADDED_LINE, actor), actor).pipe(withDb);
+              }
+              return;
+            }
             const row = yield* Attachments.get(attachmentId).pipe(withDb);
             const reason = Option.isSome(row) && row.value.threadId !== null ? "already-sent" : "unknown";
             return yield* Effect.fail(new AttachmentRejected({ reason, attachmentId, kind: null }));
@@ -684,14 +698,19 @@ export const boardServiceLayer = (
         return yield* detail(cardId);
       });
 
-    const removeImage: BoardServiceShape["removeImage"] = (cardId, attachmentId) =>
+    const removeImage: BoardServiceShape["removeImage"] = (cardId, attachmentId, actor) =>
       Effect.gen(function* () {
         const first = yield* getCard(cardId);
         yield* engine.withProject(
           first.projectId,
           Effect.gen(function* () {
             yield* getCard(cardId);
-            if (yield* Cards.removeImage(cardId, attachmentId).pipe(withDb)) return;
+            if (yield* Cards.removeImage(cardId, attachmentId).pipe(withDb)) {
+              if (actor !== undefined) {
+                yield* CardActivity.addAfter(cardId, actorActivityLine(CardActivity.IMAGE_REMOVED_LINE, actor), actor).pipe(withDb);
+              }
+              return;
+            }
             const linked = (yield* Cards.images(cardId).pipe(withDb)).some((i) => i.id === attachmentId);
             return yield* Effect.fail(
               new AttachmentRejected({ reason: linked ? "already-sent" : "unknown", attachmentId, kind: null }),
