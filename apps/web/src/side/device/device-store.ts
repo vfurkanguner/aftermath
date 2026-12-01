@@ -57,6 +57,11 @@ export type UnavailableReason =
   | "busy"
   | "server-stopping"
   | "disconnected"
+  /**
+   * Remote access, Task 12 fix round 1 (M8): in a host's window a person opened a device from a chat
+   * the host does not know as theirs (a draft has no project yet): the chat must exist first.
+   */
+  | "no-chat"
   | "error";
 
 const PICKER: TabDevice = { phase: "picker" };
@@ -183,7 +188,14 @@ const land = (
   set(tabId, {
     phase: "unavailable",
     device,
-    reason: tag === "Disconnected" ? "disconnected" : UNAVAILABLE.has(reason) ? (reason as UnavailableReason) : "error",
+    reason:
+      tag === "Disconnected"
+        ? "disconnected"
+        : tag === "NotFound" && error["what"] === "chat"
+          ? "no-chat"
+          : UNAVAILABLE.has(reason)
+            ? (reason as UnavailableReason)
+            : "error",
   });
 };
 
