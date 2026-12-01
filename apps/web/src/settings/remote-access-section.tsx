@@ -4,13 +4,6 @@ import { useEffect, useState } from "react";
 import { call, onConnected } from "@/data/connection";
 import { Row, Section, Switch } from "./controls";
 
-const TITLE = "Remote access";
-const NOTE = "Let your other Macs, and people you approve, use Aftermath on this Mac over the local network.";
-const LABEL_SWITCH = "Remote access";
-const LABEL_HOST_NAME = "This Mac";
-const LABEL_PORT = "Port";
-const COPY_FAILED = "Could not turn on remote access. Try again.";
-const COPY_NO_PORT = "Chosen when first turned on";
 
 /**
  * Settings → Remote access (host side): On/Off, this Mac's name and its LAN port. On needs this
@@ -21,7 +14,7 @@ export function RemoteAccessSection() {
   const [host, setHost] = useState<RemoteHostState | null>(null);
   const [signedIn, setSignedIn] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
   useEffect(
     () =>
       onConnected((client) =>
@@ -38,19 +31,24 @@ export function RemoteAccessSection() {
 
   const toggle = (on: boolean) => {
     setBusy(true);
-    setFailed(false);
+    setFailed(null);
     void call((c) => c.SetRemoteAccess({ on }))
-      .then((r) => setFailed(!r.ok))
+      .then((r) => {
+        if (r.ok) return;
+        const advert = (r.error as { reason?: unknown }).reason === "advert-failed";
+        // An advert failure shows as the host's own problem below; anything else, by action.
+        if (!advert) setFailed(on ? REMOTE_COPY.turnOnFailed : REMOTE_COPY.turnOffFailed);
+      })
       .finally(() => setBusy(false));
   };
 
   const on = host?.on === true;
   return (
-    <Section testId="settings-remote" title={TITLE} note={NOTE}>
-      <Row label={LABEL_SWITCH}>
+    <Section testId="settings-remote" title={REMOTE_COPY.sectionTitle} note={REMOTE_COPY.sectionNote}>
+      <Row label={REMOTE_COPY.switchLabel}>
         <Switch
           testId="remote-access-switch"
-          label={LABEL_SWITCH}
+          label={REMOTE_COPY.switchLabel}
           checked={on}
           disabled={busy || host === null || (!signedIn && !on)}
           onChange={toggle}
@@ -63,21 +61,28 @@ export function RemoteAccessSection() {
           </span>
         </div>
       ) : null}
-      {failed ? (
+      {failed !== null ? (
         <div className="px-4 pb-2">
           <span data-testid="remote-access-failed" className="text-xs text-danger">
-            {COPY_FAILED}
+            {failed}
           </span>
         </div>
       ) : null}
-      <Row label={LABEL_HOST_NAME}>
+      {host?.problem != null ? (
+        <div className="px-4 pb-2">
+          <span data-testid="remote-access-problem" data-problem={host.problem} className="text-xs text-danger">
+            {host.problem === "advert-failed" ? REMOTE_COPY.advertFailed : REMOTE_COPY.identityReset}
+          </span>
+        </div>
+      ) : null}
+      <Row label={REMOTE_COPY.hostNameLabel}>
         <span data-testid="remote-host-name" className="truncate text-xs text-text-muted">
           {host?.hostName ?? ""}
         </span>
       </Row>
-      <Row label={LABEL_PORT}>
+      <Row label={REMOTE_COPY.portLabel}>
         <span data-testid="remote-port" className="text-xs text-text-muted tabular-nums">
-          {host?.port === null || host === null ? COPY_NO_PORT : String(host.port)}
+          {host?.port === null || host === null ? REMOTE_COPY.noPortYet : String(host.port)}
         </span>
       </Row>
     </Section>
