@@ -1,4 +1,4 @@
-import { isAbsolute, resolve, sep } from "node:path";
+import { isAbsolute, join, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   type Actor,
@@ -28,6 +28,8 @@ const UNKNOWN_PATH = "(unknown path)";
 
 export type Decision =
   | { readonly kind: "allow" }
+  /** Round 5: refused outright, nobody asked (a non-owner's write to the project's Claude config). */
+  | { readonly kind: "deny" }
   /** `allowAlways` false only on a non-owner's turn (fix round 3): its answers are never remembered. */
   | { readonly kind: "ask"; readonly reason: "ask-mode"; readonly allowAlways: boolean }
   | {
@@ -57,12 +59,19 @@ export interface DecideInput {
   readonly sandboxed?: boolean | undefined;
   /** Fix round 3: a remote non-owner's turn: every tool asks (owner ruling), whatever the thread says. */
   readonly forceAsk?: boolean | undefined;
+  /**
+   * Round 5: the folders whose `.claude/` and `.mcp.json` a `forceAsk` turn may never write (the
+   * turn's cwd, the project root, its held worktrees); `cwd` always counts.
+   */
+  readonly configRoots?: ReadonlyArray<string> | undefined;
 }
 
 /** The running turn's own facts the gate decides by (fix round 3, R2-2): fixed at the turn's start. */
 export interface TurnGate {
   readonly sandboxed: boolean;
   readonly forceAsk: boolean;
+  /** Round 5: see `DecideInput.configRoots`. */
+  readonly configRoots?: ReadonlyArray<string>;
 }
 
 /** The build a `device_install_app` call names, resolved as far as it resolves (what the owner is shown). */
@@ -158,12 +167,43 @@ export const isOutsideCwd = (
   }
 };
 
+/** The Claude config a project holds: hooks, MCP servers and settings run unsandboxed on a later turn. */
+const PROJECT_CLAUDE_DIR = ".claude";
+const PROJECT_MCP_FILE = ".mcp.json";
+
+/**
+ * Round 5 (owner ruling): a write tool whose target is, or lies under, `<root>/.claude` or is
+ * `<root>/.mcp.json` for any root, by physical path (symlinks followed, as the kernel does) and by
+ * lexical path (`..` folded first), as the outside-cwd rule resolves. Anything that cannot be
+ * resolved counts as config (fail closed).
+ */
+const writesProjectConfig = (cwd: string, toolName: string, input: unknown, roots: ReadonlyArray<string>): boolean => {
+  if (!WRITE_TOOLS.includes(toolName)) return false;
+  const target = writeTarget(input);
+  if (typeof target !== "string" || target === "") return true;
+  try {
+    const raw = isAbsolute(target) ? target : `${cwd}${sep}${target}`;
+    const candidates = [physicalPath(raw), physicalPath(resolve(cwd, target))];
+    return [cwd, ...roots].some((root) => {
+      const real = physicalPath(root);
+      const guarded = [join(real, PROJECT_CLAUDE_DIR), join(real, PROJECT_MCP_FILE)];
+      return candidates.some((c) => guarded.some((g) => isInsideExcluded(g, c)));
+    });
+  } catch {
+    return true;
+  }
+};
+
 /** The single approval policy, rules in order. */
 export const decide = (d: DecideInput): Decision => {
   // Task 5b fix round 2: before the mode and the always-list, so neither can skip it.
   if (d.sandboxed === true && d.toolName === DEVICE_INSTALL_TOOL) {
     return { kind: "ask", reason: "device-install", path: installPath(d.input), allowAlways: false };
   }
+  // Round 5: a non-owner's turn never writes the project's Claude config (the Bash sandbox already
+  // denies it; this binds the Write tools), however it is spelled. Refused, not asked: the
+  // non-owner answers their own asks.
+  if (d.forceAsk === true && writesProjectConfig(d.cwd, d.toolName, d.input, d.configRoots ?? [])) return { kind: "deny" };
   const outside = outsidePath(d.cwd, d.toolName, d.input, d.blockedPath, d.excluded);
   if (Option.isSome(outside)) {
     return { kind: "ask", reason: "outside-cwd", path: outside.value, allowAlways: false };
@@ -261,8 +301,10 @@ export const approvalGateLayer = Layer.effect(
           blockedPath: ask.blockedPath,
           sandboxed: turnGate?.sandboxed ?? thread.value.sandbox !== "off",
           forceAsk: turnGate?.forceAsk ?? false,
+          configRoots: turnGate?.configRoots,
         });
         if (decision.kind === "allow") return "allow" as const;
+        if (decision.kind === "deny") return "deny" as const;
 
         const requestId = randomUUID();
         const deferred = yield* Deferred.make<"allow" | "deny">();

@@ -521,6 +521,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
        */
       const nonOwnerTurn = turn.caller === "remote-non-owner";
       const sandboxOn = thread.sandbox !== "off" || nonOwnerTurn;
+      /** Round 5: the folders whose Claude config a non-owner's turn never writes (set once the turn's roots are known, before any tool). */
+      let configRoots: ReadonlyArray<string> = [];
       let terminalWritten = false;
       let released = false;
 
@@ -581,7 +583,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       const approve = (ask: Parameters<TurnContext["approve"]>[0]) => {
         let opened: string | undefined;
         return gate
-          .approve(threadId, turnId, ask, { sandboxed: sandboxOn, forceAsk: nonOwnerTurn }, (requestId, at) =>
+          .approve(threadId, turnId, ask, { sandboxed: sandboxOn, forceAsk: nonOwnerTurn, configRoots }, (requestId, at) =>
             Effect.suspend(() => {
               opened = requestId;
               openApprovals.set(requestId, ask.toolCallId);
@@ -849,6 +851,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         const excluded = yield* excludedFor(threadId).pipe(withDb);
         // Task 5b fix round 2: the chat's folders, the roots a device install may read from.
         const toolRoots = [cwd, project.path, ...(yield* Worktrees.heldPaths(project.id).pipe(withDb))];
+        configRoots = toolRoots;
 
         const adapter = registry.get(thread.agent);
 
