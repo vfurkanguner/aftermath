@@ -1,4 +1,5 @@
 import { LINK_COPY, pairingCopy, REMOTE_COPY, type RemoteLinkHint, type RemoteLinkState } from "@aftermath/contracts";
+import { useState } from "react";
 import { ConnectionChip } from "./connection-chip";
 import { isRemoteWindow, localCall, remoteHost, useAccessRemoved, useRemoteLink } from "./remote-config";
 
@@ -28,12 +29,7 @@ export function LinkOverlay({ state, hostName, hint }: { readonly state: RemoteL
     return (
       <div data-testid="link-overlay" data-state={state} data-hint={hint} role="status" className="flex w-full flex-col items-center gap-1 bg-surface-2 px-4 py-2 text-center text-sm text-text-muted">
         <span>{text}</span>
-        <span data-testid="link-reset-hint" className="flex items-center gap-2">
-          {pairingCopy(LINK_COPY.maybeReset, { hostName })}
-          <button type="button" data-testid="link-forget" className="text-text underline" onClick={() => void localCall((c) => c.ForgetWindowHost({}))}>
-            {LINK_COPY.forget}
-          </button>
-        </span>
+        <ResetHint hostName={hostName} />
       </div>
     );
   return (
@@ -49,6 +45,31 @@ export function LinkOverlay({ state, hostName, hint }: { readonly state: RemoteL
     >
       {text}
     </div>
+  );
+}
+
+/** The reset hint's Forget asks once before it deletes the pairing (fix round 2). */
+function ResetHint({ hostName }: { readonly hostName: string }) {
+  const [confirming, setConfirming] = useState(false);
+  if (confirming)
+    return (
+      <span data-testid="link-forget-confirm-row" className="flex items-center gap-2">
+        {pairingCopy(LINK_COPY.forgetConfirm, { hostName })}
+        <button type="button" data-testid="link-forget-confirm" className="text-danger underline" onClick={() => void localCall((c) => c.ForgetWindowHost({}))}>
+          {LINK_COPY.forget}
+        </button>
+        <button type="button" data-testid="link-forget-cancel" className="text-text underline" onClick={() => setConfirming(false)}>
+          {LINK_COPY.forgetCancel}
+        </button>
+      </span>
+    );
+  return (
+    <span data-testid="link-reset-hint" className="flex items-center gap-2">
+      {pairingCopy(LINK_COPY.maybeReset, { hostName })}
+      <button type="button" data-testid="link-forget" className="text-text underline" onClick={() => setConfirming(true)}>
+        {LINK_COPY.forget}
+      </button>
+    </span>
   );
 }
 

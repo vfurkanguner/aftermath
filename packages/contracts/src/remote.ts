@@ -460,6 +460,8 @@ export const LINK_COPY = {
   removed: "This Mac's access to {hostName} was removed — pair again",
   maybeReset: "If {hostName} was reset, forget it and pair again",
   forget: "Forget",
+  forgetConfirm: "Forget {hostName} on this Mac? You will need to pair again.",
+  forgetCancel: "Cancel",
 } as const;
 
 /** Host-only (access management): served on the loopback app, never to a remote caller. */
