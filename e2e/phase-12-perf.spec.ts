@@ -2,8 +2,9 @@
 //
 // 1. `device packaged` (functional lane): the PACKAGED app (the probe copy of the shipped `.app`)
 //    with the real bundled `claude` against the fake Anthropic API (harness: phase12-packaged.ts).
-//    Its fixtures are a simulator in the DEFAULT set (the packaged app has no test set; named
-//    `aftermath-e2e-pkg-…`, created and deleted here) and a keyboardless AVD in a private AVD home.
+//    Its fixture is a keyboardless AVD in a private AVD home. The packaged iOS check (its own
+//    simulator set, the shipped helper streaming) is Task 5b's `sim-set-packaged-ios`
+//    (phase-12-sim-set-packaged.spec.ts), which replaced this file's default-set `device-packaged-ios`.
 //    Every dev-only test switch is set to a trap that would leave a trace if it were honoured.
 // 2. `device perf` (`@perf`, behind the load gate, one worker): input-to-photon latency and frame
 //    rate on each platform through the Device tab (a fixture app that flips a full-screen colour on
@@ -43,7 +44,7 @@ import { descendantsOf, envKeysOf, expectProbeHidden, psAll } from "./helpers/pa
 import { assertBudgets, perfConditions, perfEvidence, perfReporter, rendererCounters, serverDiagnostics, toMb } from "./helpers/perf";
 import { openSettings, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import { openColumn } from "./helpers/phase11";
-import { annexB, decodeToPng, p12, pictureStats, scratchDir, removeScratch, simulatorOnscreen, sleep, windowCensus } from "./helpers/phase12";
+import { p12, pictureStats, scratchDir, removeScratch, sleep, windowCensus } from "./helpers/phase12";
 import {
   auditFileOf,
   avdName,
@@ -65,10 +66,7 @@ import {
 import {
   assertNoManagedSettings,
   assertSafeToSpawn,
-  createDefaultSetFixture,
   createProbeAccount,
-  defaultSetState,
-  deleteDefaultSetFixture,
   DUMMY_API_KEY,
   isolationEnv,
   launchPackaged,
@@ -76,7 +74,7 @@ import {
 } from "./helpers/phase12-packaged";
 import { makeGitRepo } from "./helpers/project";
 import { PERF_TAG } from "./helpers/report";
-import { PROBE_APP, repoRoot } from "./helpers/target";
+import { repoRoot } from "./helpers/target";
 
 const { evidence, record, writeReport, artifactDir } = p12;
 
@@ -174,7 +172,6 @@ const percentile = (xs: readonly number[], p: number): number => {
 
 test.describe.serial("device packaged", () => {
   let decoy: SimSet | null = null;
-  let sim: { udid: string; name: string } | null = null;
   let avds: AvdHome | null = null;
   let app: Launched | null = null;
   let rpc: DeviceRpc | null = null;
@@ -299,12 +296,6 @@ test.describe.serial("device packaged", () => {
     await app?.cleanup();
     await api?.close();
     await trapApi?.close();
-    if (sim !== null) {
-      // The app booted it: the app's guard shuts it down when the app ends; this waits for that,
-      // then deletes it (no fixture device is left booted).
-      await until(() => defaultSetState(sim!.udid) === "shutdown", REAP_MS * 4, "the packaged fixture simulator to shut down").catch(() => undefined);
-      deleteDefaultSetFixture(sim.udid);
-    }
     if (avds !== null) destroyAvdFixtures(avds);
     if (decoy !== null) destroySimSet(decoy);
     if (scratch !== "") removeScratch(scratch);
@@ -476,68 +467,6 @@ test.describe.serial("device packaged", () => {
     app = null;
     await killed.cleanup().catch(() => undefined);
     evidence("device-packaged-adb-ends-with-app", { adbPort: port, buttons: n.buttons, sigkill: { adbServer: "gone", guard: "gone", emulator: "gone", helpers: helperPids.length } });
-  });
-
-  test("device-packaged-ios", async () => {
-    test.setTimeout(TEST_MS);
-    // The packaged app has no test set, so its simulator fixture lives in the DEFAULT set, and
-    // Simulator.app, when it runs, opens a window for every device booted there (measured
-    // 2026-12-01: a boot by the packaged app brought one of its windows on screen). So this test
-    // never creates or boots anything while Simulator.app runs: it fails with the reason instead.
-    const simulatorApp = spawnSync("/usr/bin/pgrep", ["-x", "Simulator"], { encoding: "utf8" }).stdout.trim();
-    if (simulatorApp !== "") {
-      evidence("device-packaged-ios", { notRun: "Simulator.app is running: a default-set boot would show its window on the owner's screen" });
-      throw new Error("Simulator.app is running (not ours): the packaged iOS check boots a default-set simulator, which would open a Simulator window; quit Simulator.app and run it again");
-    }
-    sim = createDefaultSetFixture();
-    app = await launchPackaged(launchEnv, avds!.home, { target: "packaged" });
-    rpc = await DeviceRpc.open(app.page);
-    serverPid = (await rpc.ok<{ pid: number }>("GetAppInfo", {})).pid;
-    const hidden = await expectProbeHidden(app);
-    expect((await rpc.ok<{ ios: { udid: string }[] }>("ListDevices", {})).ios.map((d) => d.udid), "the default-set fixture is listed").toContain(sim.udid);
-    const opened = await rpc.ok<Opened>("OpenDevice", { platform: "ios", id: sim.udid, chatKey: "packaged-ios" }, OPEN_IOS_MS);
-    const stream = await DeviceStream.open(rpc.serverUrl, opened.stream);
-    expect(stream.status, "the stream socket opened").toBeNull();
-    execFileSync("/usr/bin/xcrun", ["simctl", "launch", sim.udid, "com.apple.Preferences"], { timeout: 60_000, stdio: "ignore" });
-    await sleep(1_500);
-    execFileSync("/usr/bin/xcrun", ["simctl", "launch", "--terminate-running-process", sim.udid, "com.apple.MobileAddressBook"], { timeout: 60_000, stdio: "ignore" });
-    await until(() => stream.units.length >= MIN_FRAMES && stream.avc.length > 0, UI_MS * 2, "the packaged stream's access units");
-    const config = stream.controls.find((c) => c.type === "config");
-    expect(config, "the stream's codec config").toBeDefined();
-    const h264 = join(scratch, "packaged.h264");
-    writeFileSync(h264, annexB(Buffer.from(String(config!.avcC), "base64"), stream.avc));
-    mkdirSync(artifactDir, { recursive: true });
-    const png = join(artifactDir, "device-packaged-ios--decoded.png");
-    const decoded = decodeToPng(h264, png);
-    expect(decoded, "pictures decoded from the packaged stream").toBeGreaterThan(0);
-    expect(pictureStats(png).stddev, "a real picture, not a flat fill").toBeGreaterThan(MIN_STDDEV);
-    const units = stream.units.length;
-    stream.close();
-    // The helper that streams is the one the package ships, signed, from Contents/Resources, a
-    // child of the packaged server, on the default set (no `--set`).
-    const helperPath = join(PROBE_APP, "Contents/Resources", HELPER);
-    const helpers = descendantsOf(serverPid).filter((r) => r.command.includes(HELPER));
-    expect(helpers.map((r) => r.command), "one helper streams the fixture").toEqual([`${helperPath} --udid ${sim.udid}`]);
-    const signature = spawnSync("/usr/bin/codesign", ["-dv", helperPath], { encoding: "utf8" });
-    expect(`${signature.stdout}${signature.stderr}`, "the shipped helper is signed with the hardened runtime").toMatch(/flags=0x[0-9a-f]+\([^)]*runtime[^)]*\)/);
-    const census = windowCensus(helpers[0]!.pid);
-    expect(census.helper?.onscreen ?? 0, "the helper has no on-screen window").toBe(0);
-    expect(simulatorOnscreen(census), "no Simulator.app window").toBe(0);
-    // Quit: the simulator the packaged app booted shuts down, the helper ends.
-    rpc.close();
-    rpc = null;
-    await app.cleanup();
-    app = null;
-    await until(() => helpers.every((r) => !alive(r.pid)), REAP_MS, "the helper to end with the app");
-    await until(() => defaultSetState(sim!.udid) === "shutdown", REAP_MS * 4, "the simulator the app booted to shut down");
-    evidence("device-packaged-ios", {
-      hidden,
-      units,
-      decodedPictures: decoded,
-      picture: png.split("/").pop(),
-      helper: { path: "<probe>/Contents/Resources/aftermath-device-helper", args: ["--udid", "<fixture>"], hardenedRuntime: true },
-      afterQuit: { helper: "gone", simulator: "shutdown" },
-    });
   });
 });
 
