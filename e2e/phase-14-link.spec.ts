@@ -500,8 +500,14 @@ test("link-layout-on-client", async () => {
   await screenshot(again, t, "b-remote-reopened");
   // A's layout is untouched, and so is B's own window's.
   expect(layoutRows(r.a.dataDir)).toEqual(aBefore);
-  expect(layoutRows(r.b.dataDir).filter((x) => x.id === LOCAL_LAYOUT_ID)).toEqual(bOwnBefore);
-  evidence(t, { remoteLayoutId: remoteId, board: r.alpha.id, aLayoutsUnchanged: true, bOwnLayoutUnchanged: true });
+  // B's own window saved its own layout (the test opened Settings there to press Connect), never the host's dock.
+  const bOwn = layoutRows(r.b.dataDir).filter((x) => x.id === LOCAL_LAYOUT_ID);
+  for (const row of bOwn) {
+    expect(row.body.includes(r.alpha.id), "B's own layout holds the host's project").toBe(false);
+    expect(row.body.includes(r.beta.id), "B's own layout holds the host's project").toBe(false);
+  }
+  expect(layoutRows(r.b.dataDir).map((x) => x.id).sort()).toEqual([...new Set([...bOwnBefore.map((x) => x.id), LOCAL_LAYOUT_ID, remoteId])].sort());
+  evidence(t, { remoteLayoutId: remoteId, board: r.alpha.id, aLayoutsUnchanged: true, bLayoutIds: layoutRows(r.b.dataDir).map((x) => x.id) });
 });
 
 test("link-version-mismatch", async () => {
