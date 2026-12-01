@@ -101,6 +101,10 @@ const CLOSE_FLUSH_MS = 250;
 /** A server-sent WebSocket close frame: FIN + opcode 8, unmasked, a 2-byte payload (the code). */
 const WS_CLOSE_OPCODE = 0x88;
 const WS_CLOSE_PAYLOAD_BYTES = 2;
+/** An upgrade's success answer starts with this. */
+const HTTP_101 = "HTTP/1.1 101";
+/** A close asked for mid-upgrade waits at most this long for the `101`. */
+const UPGRADE_CLOSE_WAIT_MS = 1000;
 const IPV4_MAPPED = /^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/;
 
 /** Which connections and requests are authenticated, and the caps on the ones that are not. */
@@ -152,6 +156,17 @@ const makeTracker = (presence: LanPresence | undefined): ConnectionTracker => {
   const upgraded = new WeakSet<Duplex>();
   /** Sockets being closed with a code: left to flush, never destroyed early by `destroyAll`. */
   const closing = new Set<Duplex>();
+  /**
+   * Devices ended on this listener (fix round 1, M1): a request verified against the database just
+   * before the revoke, whose socket registers just after the close sweep, is refused here instead of
+   * living on. `allEnded`: every device (a sign-out; a reset replaces the listener).
+   */
+  const ended = new Set<string>();
+  let allEnded = false;
+  /** Upgraded sockets whose `101` went out (only then may a close frame follow it). */
+  const handshook = new WeakSet<Duplex>();
+  /** A close asked for before the `101` (fix round 1, M2): its code, sent right after the `101`. */
+  const closeAfterHandshake = new Map<Duplex, number>();
   const refused = new WeakSet<IncomingMessage>();
   let inFlight = 0;
   const addressOf = (socket: Duplex): string => (socket as Socket).remoteAddress ?? "";
@@ -217,6 +232,7 @@ const makeTracker = (presence: LanPresence | undefined): ConnectionTracker => {
     overCap: (req) => refused.has(req),
     authenticate: (req, deviceId) => {
       const socket = req.socket;
+      if (allEnded || ended.has(deviceId)) return false;
       const current = deviceOf.get(socket);
       if (current === undefined) {
         const held = perDevice.get(deviceId) ?? 0;
@@ -231,7 +247,10 @@ const makeTracker = (presence: LanPresence | undefined): ConnectionTracker => {
         // A socket is one device's for its life: another device's request on it is refused.
       } else if (current !== deviceId) return false;
       authed.add(req);
-      if (String(req.headers.upgrade ?? "").toLowerCase() === "websocket") upgraded.add(socket);
+      if (String(req.headers.upgrade ?? "").toLowerCase() === "websocket" && !upgraded.has(socket)) {
+        upgraded.add(socket);
+        watchHandshake(socket as Socket);
+      }
       req.emit("aftermath-authenticated");
       return true;
     },
@@ -239,12 +258,39 @@ const makeTracker = (presence: LanPresence | undefined): ConnectionTracker => {
       for (const socket of all) if (!closing.has(socket)) socket.destroy();
     },
     closeDevice: (deviceId, code, except) => {
+      ended.add(deviceId);
       for (const socket of [...(socketsOf.get(deviceId) ?? [])]) if (socket !== except) closeWith(socket, code);
     },
     closeAll: (code) => {
+      allEnded = true;
       for (const socket of [...deviceOf.keys()]) closeWith(socket, code);
     },
   };
+
+  const closeFrame = (code: number): Buffer => Buffer.from([WS_CLOSE_OPCODE, WS_CLOSE_PAYLOAD_BYTES, (code >> 8) & 0xff, code & 0xff]);
+
+  /**
+   * Watches an upgrading socket's first write: the `101` marks it handshook, and a close asked for
+   * before it is sent right after it (the client then reads the code, never a broken handshake).
+   * Any other first answer (a refusal) ends a socket whose close was asked for.
+   */
+  function watchHandshake(socket: Socket): void {
+    const write = socket.write.bind(socket) as (...args: unknown[]) => boolean;
+    socket.write = ((...args: unknown[]) => {
+      socket.write = write as Socket["write"];
+      const chunk = args[0];
+      const head = typeof chunk === "string" ? chunk.slice(0, HTTP_101.length) : Buffer.isBuffer(chunk) ? chunk.toString("latin1", 0, HTTP_101.length) : "";
+      const result = write(...args);
+      if (head === HTTP_101) handshook.add(socket);
+      const code = closeAfterHandshake.get(socket);
+      if (code !== undefined) {
+        closeAfterHandshake.delete(socket);
+        if (head === HTTP_101) write(closeFrame(code));
+        socket.end();
+      }
+      return result;
+    }) as Socket["write"];
+  }
 
   /** A WebSocket gets a close frame with `code`, then its FIN; a plain socket goes at once. */
   function closeWith(socket: Duplex, code: number): void {
@@ -254,8 +300,14 @@ const makeTracker = (presence: LanPresence | undefined): ConnectionTracker => {
       return;
     }
     closing.add(socket);
+    if (!handshook.has(socket)) {
+      // Mid-upgrade: the code follows the `101` (bounded: a handshake that never comes is cut).
+      closeAfterHandshake.set(socket, code);
+      setTimeout(() => socket.destroy(), UPGRADE_CLOSE_WAIT_MS).unref();
+      return;
+    }
     // A close frame written behind whatever frame the server is sending (one write each).
-    socket.write(Buffer.from([WS_CLOSE_OPCODE, WS_CLOSE_PAYLOAD_BYTES, (code >> 8) & 0xff, code & 0xff]));
+    socket.write(closeFrame(code));
     socket.end();
     setTimeout(() => socket.destroy(), CLOSE_FLUSH_MS).unref();
   }
