@@ -427,14 +427,21 @@ export const REMOTE_HTTP_SOCKETS_MAX = 3;
 export const REMOTE_PROXY_DEVICE_SOCKETS_MAX = 3;
 /**
  * Task 12: a host's kept HTML test report, viewed from its window, is copied to this Mac
- * (`<dataDir>/REMOTE_TEST_REPORT_COPY_DIR`) and opened in the system browser from this Mac's own
- * `/test-report` route (the same sandboxed, opaque-origin page a local report gets), never on this
- * Mac's origin unsandboxed and never with the window's token in the URL. A copy is at most
+ * (`<dataDir>/REMOTE_TEST_REPORT_COPY_DIR/<hostId>`) and opened in the system browser from this
+ * Mac's own `/test-report` route (the same sandboxed, opaque-origin page a local report gets), never
+ * on this Mac's origin unsandboxed and never with the window's token in the URL. A copy's capability
+ * is served to this Mac's own window and to the owner's other Macs (owner devices, by design), never
+ * to another account. A host's copies go when it is forgotten. A copy is at most
  * `REMOTE_TEST_REPORT_COPY_MAX_BYTES`; the newest `REMOTE_TEST_REPORT_COPIES_MAX` are kept.
  */
 export const REMOTE_TEST_REPORT_COPY_DIR = "remote-test-reports";
 export const REMOTE_TEST_REPORT_COPY_MAX_BYTES = 64 * 1024 * 1024;
 export const REMOTE_TEST_REPORT_COPIES_MAX = 16;
+/**
+ * Task 12 fix round 1: one copy's whole fetch (link, headers and body) ends after this long; a
+ * failed, slow or oversize copy leaves no file. One copy per host at a time.
+ */
+export const REMOTE_TEST_REPORT_COPY_TIMEOUT_MS = 60 * 1000;
 
 /** The client's proxy: `/remote/<hostId>/{rpc,files,device,test-report}` on its own loopback server. */
 export const REMOTE_PROXY_PREFIX = "/remote";

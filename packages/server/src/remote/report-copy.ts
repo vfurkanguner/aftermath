@@ -4,6 +4,7 @@ import {
   NotFound,
   REMOTE_PROXY_WAIT_MS,
   REMOTE_TEST_REPORT_COPY_MAX_BYTES,
+  REMOTE_TEST_REPORT_COPY_TIMEOUT_MS,
   TEST_REPORT_CAP_PARAM,
   TEST_REPORT_PATH,
 } from "@aftermath/contracts";
@@ -28,7 +29,8 @@ import type { HostLink } from "./link-manager.js";
  *
  * The copy is fetched through the window's own link (signed, the link must already be held: this
  * starts nothing), bounded by `REMOTE_TEST_REPORT_COPY_MAX_BYTES`, written `0600` under the copies
- * dir, and granted by `TestReportCaps.grantCopy`.
+ * dir (per host), and granted by `TestReportCaps.grantCopy`. The copy's capability answers this
+ * Mac's own window and the owner's other Macs (owner devices, by design), never another account.
  */
 
 const HTTP_OK = 200;
@@ -50,15 +52,22 @@ const reportTarget = (path: string): string | null => {
   }
 };
 
-/** Fetches the host's report into `file`; true once all of it (within the bound) is written. */
+/**
+ * Fetches the host's report into `file`; true once all of it (within the size bound) is written.
+ * The whole fetch ends after `REMOTE_TEST_REPORT_COPY_TIMEOUT_MS` (fix round 1, M2: a host that
+ * trickles holds nothing for long).
+ */
 const fetchInto = (link: HostLink, target: string, file: string): Promise<boolean> =>
   new Promise((resolve) => {
     let done = false;
     const finish = (ok: boolean) => {
       if (done) return;
       done = true;
+      clearTimeout(deadline);
+      if (!ok) req.destroy();
       resolve(ok);
     };
+    const deadline = setTimeout(() => finish(false), REMOTE_TEST_REPORT_COPY_TIMEOUT_MS);
     const req = httpRequest({ method: "GET", path: target, headers: link.signedHeaders("GET", target), agent: link.agent, host: "remote" });
     req.once("error", () => finish(false));
     req.once("response", (res: IncomingMessage) => {
@@ -97,22 +106,39 @@ const fetchInto = (link: HostLink, target: string, file: string): Promise<boolea
  * `NotFound` (one answer for every failure) when the link is not held or not online, the path is
  * not a report capability, the host refuses it, or it is too large.
  */
+/** Hosts with a copy in flight (fix round 1, M3): one at a time per host. */
+const copying = new Set<string>();
+
 export const copyHostReport = (link: HostLink | undefined, path: string, caps: TestReportCapsShape): Effect.Effect<{ url: string }, NotFound> =>
   Effect.gen(function* () {
     const refused = new NotFound({ what: REPORT_WHAT, id: "" });
     const target = reportTarget(path);
-    // A copy never starts a link: only a window holding it may ask.
-    if (link === undefined || !link.held() || target === null) return yield* refused;
+    // A copy never starts a link: only a window holding it may ask; one copy per host at a time.
+    if (link === undefined || !link.held() || target === null || copying.has(link.hostId)) return yield* refused;
+    copying.add(link.hostId);
     const release = link.acquire();
+    let file: string | null = null;
+    let granted = false;
     return yield* Effect.gen(function* () {
       const state = yield* Effect.promise(() => link.settled(REMOTE_PROXY_WAIT_MS));
       if (state !== ONLINE) return yield* refused;
-      const file = caps.newCopyPath();
+      file = caps.newCopyPath(link.hostId);
       if (file === null) return yield* refused;
-      const ok = yield* Effect.promise(() => fetchInto(link, target, file));
+      const into = file;
+      const ok = yield* Effect.promise(() => fetchInto(link, target, into));
       if (!ok) return yield* refused;
-      const url = yield* caps.grantCopy(file);
+      const url = yield* caps.grantCopy(into);
       if (Option.isNone(url)) return yield* refused;
+      granted = true;
       return { url: url.value };
-    }).pipe(Effect.ensuring(Effect.sync(release)));
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          // A failed, slow or oversize copy leaves no file behind (fix round 1, M2).
+          if (!granted && file !== null) caps.dropCopy(file);
+          copying.delete(link.hostId);
+          release();
+        }),
+      ),
+    );
   });

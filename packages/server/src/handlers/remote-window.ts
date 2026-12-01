@@ -31,7 +31,8 @@ export const remoteWindowHandlersLayer = RemoteWindowRpcs.toLayer(
       WatchLink: () => Stream.unwrap(Effect.map(windowHost, (hostId) => links.watch(hostId))).pipe(dbBoundaryStream("WatchLink")),
       ForgetWindowHost: () =>
         windowHost.pipe(
-          Effect.flatMap((hostId) => links.forget(hostId).pipe(Effect.andThen(pairing.forget(hostId)))),
+          // Fix round 1 (M6): the host's report copies go with it.
+          Effect.flatMap((hostId) => links.forget(hostId).pipe(Effect.andThen(pairing.forget(hostId)), Effect.andThen(Effect.sync(() => reports.dropHostCopies(hostId))))),
           dbBoundary("ForgetWindowHost"),
         ),
       GetWindowLayout: () => windowHost.pipe(Effect.flatMap(getLayoutFor), withSql, dbBoundary("GetWindowLayout")),

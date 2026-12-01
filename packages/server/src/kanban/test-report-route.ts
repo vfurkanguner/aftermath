@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { isAbsolute, join, relative } from "node:path";
-import { CardInvalid, REMOTE_TEST_REPORT_COPIES_MAX, TEST_REPORT_CAP_PARAM, TEST_REPORT_PATH } from "@aftermath/contracts";
+import { CardInvalid, REMOTE_HOST_ID_PATTERN, REMOTE_TEST_REPORT_COPIES_MAX, TEST_REPORT_CAP_PARAM, TEST_REPORT_PATH } from "@aftermath/contracts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { NodeHttpServerRequest, NodeStream } from "@effect/platform-node";
 import { Context, Effect, Layer, Option } from "effect";
@@ -31,8 +31,10 @@ import { CapAccess, type CapAccessShape, type CapProject, capOfProject } from ".
  * only while that project is granted to it (the owner's Macs and this Mac's window always), else
  * the same bare 404 an unknown capability gets. A host's report viewed from its window on another
  * Mac is copied there (`grantCopy`): the same route, sandbox and opaque origin serve the copy from
- * that Mac's own server to its system browser, and the copy's capability answers this Mac's own
- * window only.
+ * that Mac's own server to its system browser. A copy's capability has no project: it answers this
+ * Mac's own window and the owner's other Macs (owner devices, by design), never another account.
+ * Copies are kept per host (`<copiesDir>/<hostId>/`), at most `REMOTE_TEST_REPORT_COPIES_MAX` each;
+ * a pruned or dropped copy's capability goes with its file.
  */
 
 /** 256 random bits per capability. */
@@ -42,6 +44,8 @@ const MAX_CAPS = 256;
 const HTML_REPORT_SUFFIX = ".html";
 /** Copies of other hosts' reports: this Mac's user only. */
 const COPIES_DIR_MODE = 0o700;
+/** A host id as a directory name: contracts' pattern, so never a path. */
+const HOST_DIR_NAME = REMOTE_HOST_ID_PATTERN;
 const HTTP_OK = 200;
 const HTTP_NOT_FOUND = 404;
 const HTTP_METHOD_NOT_ALLOWED = 405;
@@ -98,10 +102,15 @@ export interface TestReportCapsShape {
    */
   readonly grantCopy: (path: string) => Effect.Effect<Option.Option<string>>;
   /**
-   * Task 12: a fresh file path for the next copy inside `copiesDir` (made `0700`; the oldest copies
-   * beyond `REMOTE_TEST_REPORT_COPIES_MAX` are removed first); null without a `copiesDir`.
+   * Task 12: a fresh file path for `hostId`'s next copy inside `copiesDir/<hostId>` (made `0700`;
+   * that host's oldest copies beyond `REMOTE_TEST_REPORT_COPIES_MAX` and their capabilities are
+   * removed first); null without a `copiesDir`.
    */
-  readonly newCopyPath: () => string | null;
+  readonly newCopyPath: (hostId: string) => string | null;
+  /** Fix round 1 (M2): a failed copy's file goes, with any capability. */
+  readonly dropCopy: (path: string) => void;
+  /** Fix round 1 (M6): every copy of `hostId` and its capabilities go (the host was forgotten). */
+  readonly dropHostCopies: (hostId: string) => void;
 }
 
 export class TestReportCaps extends Context.Service<TestReportCaps, TestReportCapsShape>()(
@@ -212,15 +221,41 @@ export const testReportCapsLayer = (reportsDir: string, copiesDir?: string) =>
       // Copies die with the server, like their capabilities.
       if (copiesDir !== undefined) rmSync(copiesDir, { recursive: true, force: true });
 
-      const newCopyPath: TestReportCapsShape["newCopyPath"] = () => {
-        if (copiesDir === undefined) return null;
+      /** Revokes every copy capability whose file sits at or under `path` (its real path). */
+      const revokeCopiesAt = (path: string): void => {
+        const real = realOrNull(path) ?? path;
+        for (const [key, entry] of byKey) {
+          if (entry.cardId !== null || (entry.realPath !== real && !isInsideDir(real, entry.realPath))) continue;
+          byKey.delete(key);
+          byIdentity.delete(`${entry.dev}:${entry.ino}:${entry.realPath}`);
+        }
+      };
+
+      const dropCopy: TestReportCapsShape["dropCopy"] = (path) => {
+        revokeCopiesAt(path);
+        rmSync(path, { force: true });
+      };
+
+      const hostDir = (hostId: string): string | null =>
+        copiesDir === undefined || !HOST_DIR_NAME.test(hostId) ? null : join(copiesDir, hostId);
+
+      const dropHostCopies: TestReportCapsShape["dropHostCopies"] = (hostId) => {
+        const dir = hostDir(hostId);
+        if (dir === null) return;
+        revokeCopiesAt(dir);
+        rmSync(dir, { recursive: true, force: true });
+      };
+
+      const newCopyPath: TestReportCapsShape["newCopyPath"] = (hostId) => {
+        const dir = hostDir(hostId);
+        if (dir === null) return null;
         try {
-          mkdirSync(copiesDir, { recursive: true, mode: COPIES_DIR_MODE });
-          const kept = readdirSync(copiesDir)
-            .map((name) => ({ path: join(copiesDir, name), at: statSync(join(copiesDir, name)).mtimeMs }))
+          mkdirSync(dir, { recursive: true, mode: COPIES_DIR_MODE });
+          const kept = readdirSync(dir)
+            .map((name) => ({ path: join(dir, name), at: statSync(join(dir, name)).mtimeMs }))
             .sort((x, y) => y.at - x.at);
-          for (const old of kept.slice(REMOTE_TEST_REPORT_COPIES_MAX - 1)) rmSync(old.path, { force: true });
-          return join(copiesDir, `${randomBytes(CAP_BYTES).toString("base64url")}${HTML_REPORT_SUFFIX}`);
+          for (const old of kept.slice(REMOTE_TEST_REPORT_COPIES_MAX - 1)) dropCopy(old.path);
+          return join(dir, `${randomBytes(CAP_BYTES).toString("base64url")}${HTML_REPORT_SUFFIX}`);
         } catch {
           return null;
         }
@@ -243,7 +278,7 @@ export const testReportCapsLayer = (reportsDir: string, copiesDir?: string) =>
           }
         });
 
-      return TestReportCaps.of({ grant, lookup, grantCopy, newCopyPath });
+      return TestReportCaps.of({ grant, lookup, grantCopy, newCopyPath, dropCopy, dropHostCopies });
     }),
   );
 
@@ -260,8 +295,20 @@ const handler = (caps: TestReportCapsShape, access: CapAccessShape) => (request:
     const granted = yield* caps.lookup(cap);
     if (Option.isNone(granted)) return empty(HTTP_NOT_FOUND);
     const entry = granted.value;
-    // Task 12: a report of a project the caller may not use reads like no report at all.
-    if (!(yield* access.allows(entry.project))) return empty(HTTP_NOT_FOUND);
+    // Remote access (Task 12): held in the access registry under the cap's project FIRST, then
+    // checked against the caller's grants (fix round 1, I1), so an ungrant between the two still
+    // ends the transfer. Released when the response closes, whatever it is.
+    const incoming = NodeHttpServerRequest.toIncomingMessage(request) as IncomingMessage;
+    const response = NodeHttpServerRequest.toServerResponse(request) as ServerResponse;
+    let removed = false;
+    const release = yield* access.hold(entry.project, () => {
+      removed = true;
+      incoming.socket?.destroy();
+    });
+    if (response.writableFinished || response.destroyed) release();
+    else response.once("close", release);
+    // A cap of a project the caller may not use reads like no cap at all.
+    if (!(yield* access.allows(entry.project)) || removed) return empty(HTTP_NOT_FOUND);
     // Closed by the request scope's finalizer, after the body has been written.
     const handle = yield* Effect.acquireRelease(
       Effect.promise(() => open(entry.realPath, OPEN_FLAGS).catch(() => null)),
@@ -276,12 +323,6 @@ const handler = (caps: TestReportCapsShape, access: CapAccessShape) => (request:
     if (stats.size === 0 || request.method === "HEAD") {
       return HttpServerResponse.empty({ status: HTTP_OK, headers: { ...headers, "content-type": HTML_TYPE } });
     }
-    // A remote caller's page is held under its project while it streams: an ungrant ends it (Task 12).
-    const incoming = NodeHttpServerRequest.toIncomingMessage(request) as IncomingMessage;
-    const response = NodeHttpServerRequest.toServerResponse(request) as ServerResponse;
-    const release = yield* access.hold(entry.project, () => incoming.socket?.destroy());
-    if (response.writableFinished || response.destroyed) release();
-    else response.once("close", release);
     // Streamed from the fd, never buffered whole (an embedded-media report can be large).
     const body = NodeStream.fromReadable({ evaluate: () => handle.createReadStream({ autoClose: false }) });
     return HttpServerResponse.stream(body, { status: HTTP_OK, contentType: HTML_TYPE, contentLength: stats.size, headers });

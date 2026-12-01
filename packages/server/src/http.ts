@@ -575,6 +575,7 @@ export const startServer = (
       simulatorHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices))),
       authHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth))),
       remoteHandlersLayer.pipe(
+        Layer.provide(Layer.succeedContext(kanban)),
         Layer.provide(Layer.succeedContext(remote)),
         Layer.provide(Layer.succeedContext(pairingClient)),
         Layer.provide(Layer.succeedContext(links)),

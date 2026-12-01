@@ -1,5 +1,6 @@
 import { RemoteRpcs } from "@aftermath/contracts";
 import { Effect } from "effect";
+import { TestReportCaps } from "../kanban/test-report-route.js";
 import { LinkManager } from "../remote/link-manager.js";
 import { PairingClient } from "../remote/pairing-client.js";
 import { RemoteService } from "../remote/remote-service.js";
@@ -15,6 +16,7 @@ export const remoteHandlersLayer = RemoteRpcs.toLayer(
     const remote = yield* RemoteService;
     const client = yield* PairingClient;
     const links = yield* LinkManager;
+    const reports = yield* TestReportCaps;
     return {
       SetRemoteAccess: ({ on }) => remote.setOn(on).pipe(dbBoundary("SetRemoteAccess")),
       WatchRemoteHost: () => remote.watch.pipe(dbBoundaryStream("WatchRemoteHost")),
@@ -28,7 +30,13 @@ export const remoteHandlersLayer = RemoteRpcs.toLayer(
       RejectCode: ({ pairingId }) => client.rejectCode(pairingId).pipe(dbBoundary("RejectCode")),
       ConfirmCode: ({ pairingId }) => client.confirmCode(pairingId).pipe(dbBoundary("ConfirmCode")),
       ListPairedHosts: () => client.list.pipe(dbBoundary("ListPairedHosts")),
-      ForgetHost: ({ hostId }) => links.forget(hostId).pipe(Effect.andThen(client.forget(hostId)), dbBoundary("ForgetHost")),
+      // Task 12 fix round 1 (M6): the host's report copies go with it.
+      ForgetHost: ({ hostId }) =>
+        links.forget(hostId).pipe(
+          Effect.andThen(client.forget(hostId)),
+          Effect.andThen(Effect.sync(() => reports.dropHostCopies(hostId))),
+          dbBoundary("ForgetHost"),
+        ),
       WatchRemoteLink: ({ hostId }) => links.watch(hostId).pipe(dbBoundaryStream("WatchRemoteLink")),
       // Task 10: the owner's accounts view, revocation, identity reset, the access log.
       WatchRemoteAccounts: () => remote.watchAccounts.pipe(dbBoundaryStream("WatchRemoteAccounts")),
