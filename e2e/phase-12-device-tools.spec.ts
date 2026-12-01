@@ -208,21 +208,6 @@ test.describe.serial("device tools", () => {
     return { file, outcome };
   };
   const tree = async (chat: string): Promise<string> => (await ok(chat, "tree")).output;
-  /** When a field is gone: K's activity stack and logcat, from the spec's own scoped adb. */
-  const diagK = async (label: string): Promise<void> => {
-    const adb = await FixtureAdb.start(avds!.dir);
-    try {
-      const serial = await serialOf(AVD_K);
-      await adb.connect(serial);
-      mkdirSync(artifactDir, { recursive: true });
-      writeFileSync(join(artifactDir, `device-tools-type-launch-url-android--diag-${label}.txt`), [
-        await adb.shell(serial, "dumpsys", "activity", "activities"),
-        await adb.shell(serial, "logcat", "-d", "-t", "600"),
-      ].join("\n\n---\n\n"));
-    } finally {
-      adb.stop();
-    }
-  };
   /**
    * Settings' search view, open with its field focused. Keys that land while it is still opening
    * make Settings close it again (runs f1and/f2and and the earlier parallel run: the tool read
@@ -499,15 +484,18 @@ test.describe.serial("device tools", () => {
     const typed = await ok(chats.K, "type wallpaper");
     expect(typed.output).toBe(COPY_SHOWS(9, "wallpaper"));
     await shot(chats.K, "device-tools-type-launch-url-android--typed");
+    // The search list fills in under the typed text; the field is read once it has settled (a
+    // UI dump taken at once found Settings' main page instead in runs f2and–f5and, while a dump a
+    // moment later finds the field).
+    await sleep(SETTLE_MS);
     settings = await tree(chats.K);
-    if (!/EditText "wallpaper"/.test(settings)) await diagK("after-wallpaper");
     expect(settings, "the typed text is in the search field").toMatch(/EditText "wallpaper"/);
     const literal = await ok(chats.K, "type x%sy");
     // The search list updates under the typed text, so the read-back may find no tree to read; the
     // field itself is judged by the UI tree either way.
     expect([COPY_SHOWS(4, "wallpaperx%sy"), COPY_NOT_READ(4)], "a literal %s stays %s").toContain(literal.output);
+    await sleep(SETTLE_MS);
     const afterLiteral = await tree(chats.K);
-    if (!/EditText "wallpaperx%sy"/.test(afterLiteral)) await diagK("after-literal");
     expect(afterLiteral, "the field holds the literal %s").toMatch(/EditText "wallpaperx%sy"/);
     const notInstalled = await tool(chats.K, "launch com.example.notinstalled");
     expect(notInstalled.isError).toBe(true);
