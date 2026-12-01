@@ -11,6 +11,7 @@ import { ToastMount } from "@/shell/toast-mount";
 import { Sidebar } from "@/shell/sidebar";
 import { MotionRoot } from "@/motion/motion-root";
 import { SpotlightHost } from "@/spotlight/spotlight-host";
+import { PairingPrompt } from "@/settings/pairing-prompt";
 import { SidePanel } from "@/side/side-panel";
 import { SideToggles } from "@/side/side-toggles";
 import { DOCK_INSET_VAR, useSideLayout } from "@/side/side-layout-store";
@@ -63,6 +64,7 @@ export function App() {
           <SideToggles />
           <ToastMount />
           <SpotlightHost />
+          <PairingPrompt />
         </div>
       </TooltipProvider>
       </OverlayRootProvider>

@@ -1,8 +1,47 @@
-import { REMOTE_COPY, type RemoteHostState } from "@aftermath/contracts";
+import { PAIRING_COPY, pairingCopy, REMOTE_COPY, type RemoteHostState } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { useEffect, useState } from "react";
 import { call, onConnected } from "@/data/connection";
 import { ActionButton, Row, Section, Switch } from "./controls";
+
+const MS_PER_SECOND = 1000;
+const SECONDS_PER_MINUTE = 60;
+const COUNTDOWN_TICK_MS = 1000;
+/** `m:ss` left until `closesAt`. */
+const timeLeft = (closesAt: number, now: number): string => {
+  const s = Math.max(0, Math.ceil((closesAt - now) / MS_PER_SECOND));
+  return `${Math.floor(s / SECONDS_PER_MINUTE)}:${String(s % SECONDS_PER_MINUTE).padStart(2, "0")}`;
+};
+
+/** The pairing window (host): `Pair a device` while closed; the time left and Stop while open. */
+function PairingWindowRow({ host }: { readonly host: RemoteHostState }) {
+  const [now, setNow] = useState(() => Date.now());
+  const open = host.pairing !== null;
+  useEffect(() => {
+    if (!open) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), COUNTDOWN_TICK_MS);
+    return () => clearInterval(timer);
+  }, [open]);
+  return (
+    <Row label={PAIRING_COPY.pairADevice}>
+      {host.pairing === null ? (
+        <ActionButton testId="remote-pair-open" onClick={() => void call((c) => c.OpenPairingWindow({}))}>
+          {PAIRING_COPY.pairADevice}
+        </ActionButton>
+      ) : (
+        <div className="flex items-center gap-2">
+          <span data-testid="remote-pairing-window" className="text-xs text-text-muted tabular-nums">
+            {pairingCopy(PAIRING_COPY.windowOpen, { time: timeLeft(host.pairing.closesAt, now) })}
+          </span>
+          <ActionButton testId="remote-pair-close" onClick={() => void call((c) => c.ClosePairingWindow({}))}>
+            {PAIRING_COPY.stopPairing}
+          </ActionButton>
+        </div>
+      )}
+    </Row>
+  );
+}
 
 /** On and not discoverable (lost advert, retrying or given up), or Off because On could not advertise. */
 const problemCopy = (host: RemoteHostState): string => {
@@ -91,6 +130,7 @@ export function RemoteAccessSection() {
           </ActionButton>
         </div>
       ) : null}
+      {on && host !== null ? <PairingWindowRow host={host} /> : null}
       <Row label={REMOTE_COPY.hostNameLabel}>
         <span data-testid="remote-host-name" className="truncate text-xs text-text-muted">
           {host?.hostName ?? ""}

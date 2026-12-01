@@ -7,6 +7,7 @@ import { NotificationsSection } from "./notifications-section";
 import { SandboxSection } from "./sandbox-section";
 import { SignInSection } from "./sign-in-section";
 import { RemoteAccessSection } from "./remote-access-section";
+import { PairedHostsSection } from "@/remote/paired-hosts";
 
 /**
  * The Settings dock panel (a singleton, ⌘,): notifications, the Bash sandbox's extra folders,
@@ -38,6 +39,7 @@ export function SettingsPanel(_props: IDockviewPanelProps<DockPanelParams>) {
         <AccountsSection accounts={accounts} />
         <SignInSection />
         <RemoteAccessSection />
+        <PairedHostsSection />
       </div>
     </div>
   );

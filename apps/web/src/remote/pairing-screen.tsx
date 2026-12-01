@@ -1,0 +1,111 @@
+import { PAIRING_COPY, pairingCopy, type PairingPhase } from "@aftermath/contracts";
+import { Effect, Stream } from "effect";
+import { useEffect, useRef, useState } from "react";
+import { call, onConnected } from "@/data/connection";
+import { ActionButton } from "@/settings/controls";
+
+/** The code as shown: two groups of three ("123 456"). */
+const CODE_GROUP = 3;
+export const formatCode = (code: string): string => `${code.slice(0, CODE_GROUP)} ${code.slice(CODE_GROUP)}`;
+
+type View = PairingPhase | { readonly phase: "error"; readonly message: string };
+
+const errorCopy = (error: unknown): string => {
+  const tag = (error as { _tag?: unknown } | null)?._tag;
+  if (tag === "NotSignedIn") return PAIRING_COPY.notSignedIn;
+  if (tag === "RemoteUnavailable") return PAIRING_COPY.noKeychain;
+  return PAIRING_COPY.refused.closed;
+};
+
+/**
+ * The client's pairing with one host (remote-access spec, "Pairing protocol", client screen):
+ * connecting, the Google round in the system browser (`Signing in in your browser…`), then the
+ * comparison code with `Confirm on {hostName}` and `Codes don't match`, then paired or refused.
+ * Unmounting (the dialog closed) ends the pairing on both sides. Each phase is `data-phase`.
+ */
+export function PairingScreen({
+  address,
+  port,
+  hostName,
+  onPaired,
+}: {
+  readonly address: string;
+  readonly port: number;
+  /** The name discovery showed (undefined for a typed address) until the host says its own. */
+  readonly hostName: string | undefined;
+  readonly onPaired: () => void;
+}) {
+  const [view, setView] = useState<View>({ phase: "connecting" });
+  const [named, setNamed] = useState<string | undefined>(hostName);
+  const opened = useRef<string | null>(null);
+  const paired = useRef(onPaired);
+  paired.current = onPaired;
+
+  useEffect(() => {
+    // One pairing per mount: a reconnect of this window's own server link does not start another.
+    let ran = false;
+    return onConnected((client) => {
+      if (ran) return Effect.sync(() => setView({ phase: "refused", reason: "closed" }));
+      ran = true;
+      return Stream.runForEach(client.StartPairing({ address, port }), (next) =>
+        Effect.sync(() => {
+          setView(next);
+          if (next.phase === "code") setNamed(next.hostName);
+          if (next.phase === "paired") paired.current();
+        }),
+      ).pipe(Effect.catch((error) => Effect.sync(() => setView({ phase: "error", message: errorCopy(error) }))));
+    });
+  }, [address, port]);
+
+  // The Google round opens in the system browser once per URL (the main checks it is ours).
+  useEffect(() => {
+    if (view.phase !== "browser" || opened.current === view.url) return;
+    opened.current = view.url;
+    void window.aftermathShell?.openAuthUrl?.(view.url).catch(() => false);
+  }, [view]);
+
+  const name = named ?? `${address}:${port}`;
+  return (
+    <div data-testid="pairing-screen" data-phase={view.phase} className="flex flex-col items-center gap-3 py-4 text-center">
+      {view.phase === "connecting" ? <p className="text-sm text-text-muted">{PAIRING_COPY.connecting}</p> : null}
+      {view.phase === "browser" ? (
+        <>
+          <p data-testid="pairing-signing-in" className="text-sm text-text">
+            {PAIRING_COPY.signingIn}
+          </p>
+          <ActionButton testId="pairing-signing-in-cancel" onClick={() => void call((c) => c.AuthCancel({}))}>
+            {PAIRING_COPY.cancel}
+          </ActionButton>
+        </>
+      ) : null}
+      {view.phase === "code" ? (
+        <>
+          <p data-testid="pairing-confirm-on" className="text-sm text-text">
+            {pairingCopy(PAIRING_COPY.confirmOn, { hostName: view.hostName })}
+          </p>
+          <p data-testid="pairing-code" className="font-mono text-3xl tracking-widest text-text tabular-nums">
+            {formatCode(view.code)}
+          </p>
+          <ActionButton testId="pairing-mismatch" danger onClick={() => void call((c) => c.RejectCode({}))}>
+            {PAIRING_COPY.codesDontMatch}
+          </ActionButton>
+        </>
+      ) : null}
+      {view.phase === "paired" ? (
+        <p data-testid="pairing-result" className="text-sm text-text">
+          {pairingCopy(PAIRING_COPY.pairedWith, { hostName: name })}
+        </p>
+      ) : null}
+      {view.phase === "refused" ? (
+        <p data-testid="pairing-result" data-reason={view.reason} className="text-sm text-danger">
+          {PAIRING_COPY.refused[view.reason]}
+        </p>
+      ) : null}
+      {view.phase === "error" ? (
+        <p data-testid="pairing-result" className="text-sm text-danger">
+          {view.message}
+        </p>
+      ) : null}
+    </div>
+  );
+}
