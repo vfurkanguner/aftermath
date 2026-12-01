@@ -1,3 +1,7 @@
+import { existsSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { type Browser, type BrowserContext, chromium, type Page } from "@playwright/test";
 
 /*
@@ -7,13 +11,47 @@ import { type Browser, type BrowserContext, chromium, type Page } from "@playwri
  * fresh context (its own cookie jar, so the fake issuer's session from an earlier login never
  * carries over). Passkeys are CDP virtual authenticators, never a real one.
  *
+ * The browser binary is the repo's own (`CAPTURE_BROWSERS_DIR`, git-ignored), never the owner's
+ * Playwright cache: `assertCaptureBrowserInstalled` names the one install command when it is
+ * missing, and global setup checks it before a run that needs it.
+ *
  * It also records every `Set-Cookie` value the app's server sends under Better Auth's session
- * cookie, so a test can scan for the session token afterwards (`sessionTokens`).
+ * cookie (`sessionTokens`, for the secret scans), the OAuth `state` of every redirect to the issuer
+ * and every Google callback URL (`states`, `callbackUrls`, for the forged and replayed callback
+ * tests). Those last two are test data only: never written to evidence.
  */
+
+const here = dirname(fileURLToPath(import.meta.url));
+/** The capture browser's own Playwright browsers dir (git-ignored). */
+export const CAPTURE_BROWSERS_DIR = resolve(here, "../.browsers");
+/** Playwright's browser name for the headless shell it launches. */
+const HEADLESS_SHELL = "chromium-headless-shell";
+export const CAPTURE_BROWSER_INSTALL = `PLAYWRIGHT_BROWSERS_PATH=e2e/.browsers pnpm exec playwright install ${HEADLESS_SHELL}`;
 
 /** Better Auth's session cookie (`<prefix>.session_token`; the prefix is `better-auth`). */
 const SESSION_COOKIE = /(?:^|\s|,)(?:__Secure-)?better-auth\.session_token=([^;,\s]*)/g;
+/** The spec's Google redirect (`/api/auth/oauth2/callback/google`). */
+const CALLBACK_PATH = "/api/auth/oauth2/callback/google";
 const NAVIGATION_MS = 15_000;
+
+/** The headless shell this Playwright launches, inside `CAPTURE_BROWSERS_DIR`. */
+export function captureBrowserExecutable(): string {
+  const playwrightTest = createRequire(import.meta.url).resolve("@playwright/test");
+  const browsersJson = createRequire(playwrightTest).resolve("playwright-core/browsers.json");
+  const browsers = (JSON.parse(readFileSync(browsersJson, "utf8")) as { browsers: { name: string; revision: string }[] }).browsers;
+  const revision = browsers.find((b) => b.name === HEADLESS_SHELL)?.revision;
+  if (revision === undefined) throw new Error(`capture browser: Playwright names no ${HEADLESS_SHELL}`);
+  const arch = process.arch === "arm64" ? "arm64" : "x64";
+  return join(CAPTURE_BROWSERS_DIR, `chromium_headless_shell-${revision}`, `chrome-headless-shell-mac-${arch}`, "chrome-headless-shell");
+}
+
+/** Throws, naming the install command, unless the capture browser is installed in the repo. */
+export function assertCaptureBrowserInstalled(): void {
+  const executable = captureBrowserExecutable();
+  if (!existsSync(executable)) {
+    throw new Error(`capture browser missing (${executable}); install it once with: ${CAPTURE_BROWSER_INSTALL}`);
+  }
+}
 
 export type CaptureBrowser = {
   /** Opens `url` in a new context and page, and resolves once its first load is done. */
@@ -22,6 +60,10 @@ export type CaptureBrowser = {
   addVirtualAuthenticator(): Promise<string>;
   /** Every session token the app's server set (the token part, before the signature), oldest first. */
   sessionTokens(): string[];
+  /** The `state` of every redirect the app sent to the issuer, oldest first (test data only). */
+  states(): string[];
+  /** Every Google callback URL the browser requested, query included (test data only). */
+  callbackUrls(): string[];
   /**
    * Every response the browser got, as `<status> <origin><path>` plus its `error` query value if
    * any: never a query string otherwise (it can carry codes, states and attempt ids). For failures.
@@ -31,13 +73,23 @@ export type CaptureBrowser = {
 };
 
 export async function captureBrowser(): Promise<CaptureBrowser> {
-  const browser: Browser = await chromium.launch({ headless: true });
+  assertCaptureBrowserInstalled();
+  const browser: Browser = await chromium.launch({ headless: true, executablePath: captureBrowserExecutable() });
   const contexts: BrowserContext[] = [];
   const tokens: string[] = [];
+  const states: string[] = [];
+  const callbacks: string[] = [];
   const responses: string[] = [];
   let latest: Page | undefined;
 
   const watch = (context: BrowserContext): void => {
+    context.on("request", (request) => {
+      try {
+        if (new URL(request.url()).pathname === CALLBACK_PATH) callbacks.push(request.url());
+      } catch {
+        // not a URL we can read
+      }
+    });
     context.on("response", (response) => {
       try {
         const url = new URL(response.url());
@@ -50,7 +102,16 @@ export async function captureBrowser(): Promise<CaptureBrowser> {
         .headersArray()
         .then((headers) => {
           for (const header of headers) {
-            if (header.name.toLowerCase() !== "set-cookie") continue;
+            const name = header.name.toLowerCase();
+            if (name === "location") {
+              try {
+                const state = new URL(header.value, response.url()).searchParams.get("state");
+                if (state !== null && !states.includes(state)) states.push(state);
+              } catch {
+                // not a URL
+              }
+            }
+            if (name !== "set-cookie") continue;
             for (const match of header.value.matchAll(SESSION_COOKIE)) {
               const value = decodeURIComponent(match[1] ?? "");
               const token = value.split(".")[0] ?? "";
@@ -88,6 +149,8 @@ export async function captureBrowser(): Promise<CaptureBrowser> {
       return authenticatorId;
     },
     sessionTokens: () => [...tokens],
+    states: () => [...states],
+    callbackUrls: () => [...callbacks],
     trail: () => [...responses],
     close: async () => {
       for (const context of contexts) await context.close().catch(() => undefined);

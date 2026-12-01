@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { extractFile } from "@electron/asar";
+import { assertCaptureBrowserInstalled } from "./auth-browser";
 import { ensureProbe } from "./probe";
 import { proveProbeHiding } from "./probe-proof";
 import { resetPhase } from "./report";
@@ -88,6 +89,17 @@ function runIncludesProbeSpecs(): boolean {
  * creates it, a later lane of the same run finds it and keeps what the earlier lane wrote, so both
  * lanes land in one artifact tree. Without the variable (a bare Playwright run) every setup resets.
  */
+/** A spec drives the capture browser (phase 14 sign-in) when its source imports it. */
+const CAPTURE_BROWSER_USE = /helpers\/auth-browser/;
+
+/** Whether this run includes a spec that drives the capture browser (every spec when unfiltered). */
+function runIncludesCaptureBrowserSpecs(): boolean {
+  const filters = process.argv.slice(2).filter((a) => /spec/.test(a));
+  const specs = readdirSync(SPEC_DIR).filter((f) => f.endsWith(".spec.ts") && CAPTURE_BROWSER_USE.test(readFileSync(join(SPEC_DIR, f), "utf8")));
+  if (filters.length === 0) return specs.length > 0;
+  return filters.some((a) => specs.some((spec) => spec.includes(a.replace(/^.*\//, "")) || a.includes(spec.replace(/\.ts$/, ""))));
+}
+
 export const RESET_MARKER_ENV = "AFTERMATH_E2E_RESET_MARKER";
 
 export const LIVE_PHASES = (): string[] => (process.env.AFTERMATH_LIVE_CLAUDE === "1" ? [...PHASES, LIVE_PHASE] : [...PHASES]);
@@ -101,6 +113,8 @@ export default async function globalSetup(): Promise<void> {
       writeFileSync(marker, `${new Date().toISOString()}\n`);
     }
   }
+  // Up front, not mid-spec: the capture browser is the repo's own install.
+  if (runIncludesCaptureBrowserSpecs()) assertCaptureBrowserInstalled();
   const probe = runIncludesProbeSpecs();
   if (target() !== "dev" || probe) assertPackageFresh();
   if (probe) {

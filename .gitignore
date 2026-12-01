@@ -9,3 +9,4 @@ playwright-report/
 apps/desktop/.stage/
 apps/desktop/release/
 e2e/.packaged/
+e2e/.browsers/
