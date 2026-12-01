@@ -417,7 +417,7 @@ test("link-owner-does-everything", async () => {
   await new Promise((res) => setTimeout(res, ONE_RUN_SETTLE_MS));
   const runs = sqlite<{ n: number }>(r.a.dataDir, "SELECT COUNT(*) AS n FROM card_runs WHERE card_id = ?", cardId)[0]!.n;
   expect(runs).toBe(1);
-  const search = okValue<{ hits: unknown[] }>(await s.call("Search", { query: "edit-inside", kinds: ["turn", "thread"] }), "Search");
+  const search = okValue<{ hits: unknown[] }>(await s.call("Search", { query: "edit-inside", kinds: ["turn", "thread"], projectId: null }), "Search");
   expect(search.hits.length).toBeGreaterThan(0);
   const turnId = sqlite<{ turnId: string }>(r.a.dataDir, "SELECT turn_id AS turnId FROM messages WHERE thread_id = ? AND turn_id IS NOT NULL ORDER BY seq LIMIT 1", threadId)[0]!.turnId;
   okValue(await s.call("SetBookmark", { threadId, turnId, on: true }), "SetBookmark");
