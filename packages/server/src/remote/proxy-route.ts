@@ -240,6 +240,14 @@ const httpRelay = (link: HostLink, target: string, life: WindowLife) =>
     const release = link.acquire();
     // Released however the request ends: answered, refused, cancelled or aborted (fix round 1, I5).
     yield* Effect.addFinalizer(() => Effect.sync(release));
+    // A request aborted before its body is handed on drops its window listener at once (fix round 2);
+    // once the body streams, the answer's own close drops it.
+    let streaming = false;
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        if (!streaming) life.off();
+      }),
+    );
     const state = yield* Effect.promise(() => Promise.race([link.settled(REMOTE_PROXY_WAIT_MS), life.whenEnded]));
     if (state !== "online" || life.ended()) {
       life.off();
@@ -275,6 +283,7 @@ const httpRelay = (link: HostLink, target: string, life: WindowLife) =>
     };
     const offDown = link.onDown(endRelay);
     life.onEnd(endRelay);
+    streaming = true;
     answer.once("close", () => {
       bodyRelease();
       offDown();
