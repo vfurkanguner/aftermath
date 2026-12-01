@@ -5,14 +5,15 @@
 // - the server is `adb -P <port> nodaemon server` under a guard `sh` that holds it on its stdin: when
 //   the spec process ends (or `stop()`), the pipe closes and the guard ends the server;
 // - its env keeps it to what it is told about: `ADB_EMU=0` (no emulator scan), `ADB_USB=0` (no USB),
-//   `ADB_MDNS=0` (no mDNS), and the fixture dir's `HOME` (its key);
+//   `ADB_MDNS=0` (no mDNS), and the key home of the APP whose emulators it talks to (fix round 2:
+//   the app starts its emulators with its own private key, `<dataDir>/android`);
 // - it is ready only when `host:version` answers on its port AND the port's listener is its pid;
 // - every call goes over the server's socket protocol and names a serial this spec connected.
 // The rotation math below is the test's own oracle, written apart from the server's on purpose.
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { connect as tcpConnect, createServer, type Socket } from "node:net";
 import { join } from "node:path";
-import { ANDROID_SDK, avdEnv } from "./avd-fixtures.mjs";
+import { ANDROID_SDK } from "./avd-fixtures.mjs";
 import { sleep } from "./phase12";
 
 const ADB = join(ANDROID_SDK, "platform-tools/adb");
@@ -112,6 +113,9 @@ export async function hostQuery(port: number, query: string): Promise<string> {
   return all.subarray(4, 4 + n).toString("utf8");
 }
 
+/** The app's private Android key home (server `ANDROID_KEY_HOME`): its adb server's `HOME`, its emulators' key. */
+export const appKeyHome = (dataDir: string): string => join(dataDir, "android");
+
 /** The pid listening on `port`, or null. */
 export function listenerPid(port: number): number | null {
   try {
@@ -134,15 +138,17 @@ export class FixtureAdb {
     private readonly guard: ChildProcess,
   ) {}
 
-  /** Starts the private, guarded server for the fixture AVD dir `avdDir` (its `HOME`, so its key). */
-  static async start(avdDir: string): Promise<FixtureAdb> {
+  /**
+   * Starts the private, guarded server with the key of `keyHome`: the app's own key home
+   * (`appKeyHome(dataDir)`), since the emulators the app starts authorize only that key.
+   */
+  static async start(keyHome: string): Promise<FixtureAdb> {
     const port = await freePort();
-    const fixture = avdEnv(avdDir);
     const env: NodeJS.ProcessEnv = {
-      HOME: fixture.HOME,
+      HOME: keyHome,
       PATH: process.env.PATH,
       TMPDIR: process.env.TMPDIR,
-      ANDROID_USER_HOME: fixture.ANDROID_USER_HOME,
+      ANDROID_USER_HOME: join(keyHome, ".android"),
       ADB_EMU: "0",
       ADB_USB: "0",
       ADB_MDNS: "0",

@@ -21,7 +21,11 @@
 // - the setting off only hides the switch: the server is still attached, or a turn that started
 //   before still drives the device;
 // - Aftermath's adb reaches the owner's emulators, USB phones or wireless devices, or outlives the
-//   app (a quit or a SIGKILL);
+//   app (a quit or a SIGKILL); a platform-tools too old (or unreadable) to trust its scope switches
+//   still starts adb; a server that found a device on its own keeps running, comes back, or leaves
+//   the tools and the Device tab silent about why (fix round 2, listed before the code);
+// - a command whose reply was cut off (its connection closed mid-command) is reported as done;
+// - the next start's sweep finds something left over after a SIGKILL;
 // - an Android rotation is assumed instead of confirmed.
 import { expect, test } from "@playwright/test";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -29,7 +33,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { createServer, type Server } from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { FixtureAdb, hostQuery } from "./helpers/fixture-adb";
+import { appKeyHome, FixtureAdb, hostQuery } from "./helpers/fixture-adb";
 import { type Launched } from "./helpers/launch";
 import { psAll } from "./helpers/packaged";
 import { annexB, decodeToPng, diffShare, FFMPEG, p12, pictureStats, removeScratch, scratchDir, sleep, writeBytes } from "./helpers/phase12";
@@ -48,11 +52,13 @@ import {
   launchDeviceApp,
   type Opened,
   ownerAvdStamps,
+  procsWith,
   type SimSet,
   simState,
   sweepStaleAvdHomes,
   until,
 } from "./helpers/phase12-app";
+import { openColumn } from "./helpers/phase11";
 import { openSettings, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import { makeGitRepo } from "./helpers/project";
 
@@ -72,9 +78,20 @@ const COPY_ENDED = "This chat's device is no longer open (it was closed or shut 
 const COPY_IOS_TREE = "device_ui_tree works on Android only. On iOS, use device_screenshot.";
 const COPY_OFF = "The owner turned off Let Claude use the device: the device tools do nothing now.";
 const COPY_SETTING = "Let Claude use the device";
-const COPY_NOT_READ = (n: number) => `Typed ${n} characters; no text field could be read back to check them.`;
-const COPY_IOS_TYPED = (n: number) => `Typed ${n} characters; an iOS field cannot be read back to check them.`;
-const COPY_GRPC_TYPED = (n: number) => `Typed ${n} characters; the field cannot be read back to check them.`;
+// Fix round 2: "Typed" only when the field was read back holding the text; unchecked keys are "Sent".
+const COPY_NOT_READ = (n: number) => `Sent ${n} characters; no text field could be read back to check them.`;
+const COPY_IOS_TYPED = (n: number) => `Sent ${n} characters; an iOS field cannot be read back to check them.`;
+const COPY_GRPC_TYPED = (n: number) => `Sent ${n} characters; the field cannot be read back to check them.`;
+const COPY_FAILED = "The device did not answer. Try again.";
+/** Server `ADB_COPY`: why Aftermath's adb is off. */
+const COPY_ADB_UNREADABLE =
+  "Aftermath's adb is off: the Android SDK Platform-Tools version could not be read (platform-tools/source.properties). Reinstall Platform-Tools in Android Studio's SDK Manager.";
+const COPY_ADB_OLD = (found: string) =>
+  `Aftermath's adb is off: Android SDK Platform-Tools ${found} is older than 36.0.0, the oldest version Aftermath has checked to keep its adb away from your own devices. Update Platform-Tools in Android Studio's SDK Manager.`;
+const COPY_ADB_SCOPE =
+  "Aftermath's adb is off until Aftermath restarts: its adb server saw a device it was not told to use, so Aftermath stopped it to keep away from your own devices.";
+/** The server's log line for a reply without its exit status. */
+const NO_EXIT_STATUS = /adb: a command ended without its exit status/;
 const COPY_SHOWS = (n: number, shown: string) => `Typed ${n} characters; the field now shows "${shown}".`;
 const COPY_ASCII_ONLY = "Only plain ASCII text can be typed on this emulator through adb (no keyboard input for other characters).";
 
@@ -98,6 +115,12 @@ const IOS_SETTINGS = "com.apple.Preferences";
 const THREE_BUTTON_OVERLAY = "com.android.internal.systemui.navbar.threebutton";
 const NAV_THREE_BUTTON = "0";
 const SEARCH_BAR = /Search settings|search_action_bar/;
+const GATE_TITLE = "Device tools adb gate";
+/** How long after the app's audit line the exit-status test cuts the connection. */
+const CUT_AFTER_MS = 60;
+const UI_MS = 15_000;
+/** The adb server process of a port, and its guard `sh` (whose argv carries the same words). */
+const adbServerRows = (port: number) => psAll().filter((r) => r.command.includes(`platform-tools/adb -P ${port} nodaemon server`));
 
 const TYPE_PAGE = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
 <style>html,body{margin:0;height:100%}textarea{box-sizing:border-box;width:100%;height:100vh;font:48px -apple-system;border:0;background:#fff;color:#000}</style></head><body>
@@ -283,6 +306,11 @@ test.describe.serial("device tools", () => {
   test.afterAll(async () => {
     rpc?.close();
     await app?.cleanup();
+    // The device-call audit goes into the evidence before the fixture dir (where it lives) is swept.
+    if (avds !== null && existsSync(auditFileOf(avds))) {
+      mkdirSync(artifactDir, { recursive: true });
+      copyFileSync(auditFileOf(avds), join(artifactDir, "device-audit.tsv"));
+    }
     await new Promise<void>((r) => (pages === null ? r() : pages.close(() => r())));
     if (scratch !== "") removeScratch(scratch);
     if (avds !== null) destroyAvdFixtures(avds);
@@ -541,7 +569,8 @@ test.describe.serial("device tools", () => {
     }
     expect(typed.output).toBe(COPY_GRPC_TYPED(7));
     await sleep(SETTLE_MS);
-    expect(await tree(chats.K), "gRPC typing reached the field").toMatch(/EditText "[^"]*attery"/);
+    // Every character, the first included (re-review minor: "attery" is a dropped key, not a pass).
+    expect(await tree(chats.K), "gRPC typing reached the field whole").toMatch(/EditText "battery"/);
     evidence("device-tools-grpc-typing-android", { typed: typed.output });
   });
 
@@ -571,7 +600,7 @@ test.describe.serial("device tools", () => {
     };
     const facts = await round("gestures");
     // Three-button navigation, set by the spec's own scoped adb (this AVD's serial only).
-    const adb = await FixtureAdb.start(avds!.dir);
+    const adb = await FixtureAdb.start(appKeyHome(app!.dataDir));
     let navMode = "";
     try {
       await adb.connect(serial);
@@ -620,7 +649,48 @@ test.describe.serial("device tools", () => {
     for (const switchOn of ["ADB_USB=0", "ADB_MDNS=0", "ADB_EMU=0"]) expect(server.env, `the server runs with ${switchOn}`).toContain(` ${switchOn}`);
     expect(server.env, "no wireless auto-connect").toMatch(/ ADB_MDNS_AUTO_CONNECT=( |$)/);
     expect(server.env.includes(" ANDROID_SERIAL="), "no inherited ANDROID_SERIAL").toBe(false);
+    // Fix round 2: its key is the app's own (a private HOME), never the owner's `~/.android`.
+    const keyHome = appKeyHome(app!.dataDir).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    expect(server.env, "the app's private key home").toMatch(new RegExp(` HOME=${keyHome}(\\s|$)`));
+    expect(server.env.includes(" ADB_VENDOR_KEYS="), "no inherited vendor keys").toBe(false);
+    // Its scope gate saw only what it was told about: it never tripped.
+    expect(readFileSync(auditFileOf(avds!), "utf8")).not.toMatch(/^adb-scope-broken\t/m);
     evidence("device-tools-adb-scope-android", { port: server.port, devices: listed, fixtureSerials: [...adbSerials], switches: ["ADB_USB=0", "ADB_MDNS=0", "ADB_EMU=0", "ADB_MDNS_AUTO_CONNECT="] });
+  });
+
+  test("device-tools-adb-exit-status-android", async () => {
+    test.setTimeout(TEST_MS);
+    // Fix round 2 (re-review item 2): a reply cut off mid-command is a failure, never a success.
+    // The connection is closed from outside while `am start -W` runs (it waits for the page's
+    // activity to be drawn): just after the app's own audit shows the call begin, its adb server is
+    // SIGKILLed, which closes the reply's socket. Before the exit-status marker, the cut-off reply
+    // read as "Opened".
+    const server = appAdbServer();
+    const auditText = () => readFileSync(auditFileOf(avds!), "utf8");
+    const auditMark = auditText().length;
+    const outputMark = app!.output().length;
+    const url = `http://127.0.0.1:${pagesPort}/type?cut=${Date.now()}`;
+    const sending = send(chats.K, `url ${url}`);
+    const by = Date.now() + 60_000;
+    while (!/^adb\t[^\n]*am start -W/m.test(auditText().slice(auditMark))) {
+      if (Date.now() > by) throw new Error("the app never started am start");
+      await sleep(5);
+    }
+    // Past the scope check and the transport (loopback round trips), inside the command.
+    await sleep(CUT_AFTER_MS);
+    process.kill(server.pid, "SIGKILL");
+    const { turnId } = await sending;
+    await waitTurnEnd(app!.dataDir, chats.K, turnId, TURN_MS);
+    const calls = callsOf(chats.K, turnId);
+    expect(calls.map((c) => [c.name, c.isError, c.output])).toEqual([[`mcp__${SERVER}__device_open_url`, true, COPY_FAILED]]);
+    expect(app!.output().slice(outputMark), "the server saw no exit status").toMatch(NO_EXIT_STATUS);
+    await until(() => adbServerRows(server.port).length === 0, REAP_MS, "the killed server's guard to end");
+    // The server ended on its own (not the scope gate): the next call starts a new one and works.
+    const after = await tree(chats.K);
+    expect(after.split("\n")[0]).toMatch(/^UI elements on screen/);
+    const respawned = appAdbServer();
+    expect(respawned.port).not.toBe(server.port);
+    evidence("device-tools-adb-exit-status-android", { killedPort: server.port, result: calls[0]!.output, log: NO_EXIT_STATUS.source, respawnedPort: respawned.port });
   });
 
   test("device-android-rotate-ack", async () => {
@@ -767,7 +837,131 @@ test.describe.serial("device tools", () => {
     await until(() => emulatorsOf(AVD_N).length === 0, REAP_MS * 2, "the emulator to end after the SIGKILL");
     app = null;
     rpc = null;
+    // The next start on the same data dir: its sweep had pids to check (the killed app recorded
+    // them and never removed them) and found none of them alive (re-review minor).
+    const record = JSON.parse(readFileSync(join(killedApp.dataDir, "device-pids"), "utf8")) as { procs: { pid: number }[] };
+    const recordedPids = record.procs.map((p) => p.pid);
+    expect(recordedPids, "the killed app's record names its adb server and emulator").toEqual(expect.arrayContaining([killed.pid, killed.guardPid]));
+    const sweepsBefore = (readFileSync(auditFileOf(avds!), "utf8").match(/^sweep-signal\t/gm) ?? []).length;
+    const next = await launchDeviceApp(sims!, avds!, { AFTERMATH_TEST_SCRIPTED_AGENT: TOOLS_FIXTURES_DIR }, { dataDir: killedApp.dataDir });
+    let sweep: { recorded: number[]; signalled: number; logged: boolean };
+    try {
+      const nextRpc = await DeviceRpc.open(next.page);
+      // The device layer (and its sweep) is built before the listener answers.
+      await nextRpc.ok("ListDevices", {});
+      nextRpc.close();
+      const sweepsAfter = (readFileSync(auditFileOf(avds!), "utf8").match(/^sweep-signal\t/gm) ?? []).length;
+      sweep = { recorded: recordedPids, signalled: sweepsAfter - sweepsBefore, logged: /device sweep ended/.test(next.output()) };
+    } finally {
+      await next.cleanup();
+    }
+    expect(sweep.signalled, "the next start's sweep signalled nothing").toBe(0);
+    expect(sweep.logged, "the next start's sweep ended nothing").toBe(false);
     await killedApp.cleanup().catch(() => undefined);
-    evidence("device-tools-adb-ends-with-app-android", { quit: { port: quit.port, gone: true }, sigkill: { port: killed.port, gone: true } });
+    evidence("device-tools-adb-ends-with-app-android", { quit: { port: quit.port, gone: true }, sigkill: { port: killed.port, gone: true }, nextStartSweep: sweep });
+  });
+
+  test("device-tools-adb-gate-android", async () => {
+    test.setTimeout(TEST_MS);
+    // Fix round 2: Aftermath's adb fails closed, proven without a phone. One app with two dev-only
+    // switches: a stand-in `source.properties` (the version gate) and `AFTERMATH_TEST_ADB_EMU_SCAN`
+    // (its adb server scans the local emulator ports, as a server ignoring `ADB_EMU=0` would).
+    // 1. unreadable, then 35.0.2: no adb server starts; tools and the tab's buttons say why;
+    // 2. 36.0.0: the server starts, finds N (a fixture emulator it was not told about) on its own,
+    //    and the scope gate kills it: tools and the tab say so, the serial is logged, and it never
+    //    starts again in this app run.
+    // The scan must reach only this run's fixture: nothing else may be emulating now.
+    expect(procsWith("qemu-system").map((p) => p.pid), "no emulator runs before the scanning server starts (it must never reach one that is not this run's)").toEqual([]);
+    const props = join(scratch, "source.properties");
+    rmSync(props, { force: true });
+    const spawnLines = (): string[] => readFileSync(auditFileOf(avds!), "utf8").split("\n").filter((l) => l.startsWith("adb-spawn\t"));
+    const spawnsBefore = spawnLines().length;
+    app = await launchDeviceApp(sims!, avds!, { AFTERMATH_TEST_SCRIPTED_AGENT: TOOLS_FIXTURES_DIR, AFTERMATH_TEST_ADB_SOURCE_PROPERTIES: props, AFTERMATH_TEST_ADB_EMU_SCAN: "1" });
+    rpc = await DeviceRpc.open(app.page);
+    const gateRepo = makeGitRepo();
+    await until(() => GIT_RESOLVED.test(app!.output()), GIT_RESOLVE_MS, "the server's git resolution");
+    let added = await rpc.call("AddProject", { path: gateRepo }, 30_000);
+    for (let i = 0; i < 5 && !added.ok && added.tag === "NotGitRepo"; i += 1) {
+      await sleep(5_000);
+      added = await rpc.call("AddProject", { path: gateRepo }, 30_000);
+    }
+    if (!added.ok) throw new Error(`AddProject failed: ${added.tag}`);
+    const gate = (await rpc.ok<{ id: string }>("CreateThread", { projectId: (added.value as { id: string }).id, agent: "claude", model: "haiku", permissionMode: "auto", title: GATE_TITLE })).id;
+    const home = (id: string) => rpc!.call("DeviceInput", { deviceSessionId: id, event: { type: "button", name: "home" } }, 30_000);
+    const refusedWith = (r: Awaited<ReturnType<typeof home>>) => (r.ok ? "ok" : `${r.tag}:${String(r.error?.reason)}:${String(r.error?.detail)}`);
+
+    // 1a. The version cannot be read.
+    const n1 = await rpc.ok<Opened>("OpenDevice", { platform: "android", id: AVD_N, chatKey: gate }, OPEN_ANDROID_MS);
+    await serialOf(AVD_N);
+    expect(n1.buttons, "no buttons without adb").toEqual([]);
+    const unreadable = { press: await tool(gate, "press home"), tree: await tool(gate, "tree"), tab: refusedWith(await home(n1.deviceSessionId)) };
+    expect([unreadable.press.isError, unreadable.press.output]).toEqual([true, COPY_ADB_UNREADABLE]);
+    expect([unreadable.tree.isError, unreadable.tree.output]).toEqual([true, COPY_ADB_UNREADABLE]);
+    expect(unreadable.tab).toBe(`DeviceInputFailed:adb-off:${COPY_ADB_UNREADABLE}`);
+    // 1b. Too old.
+    writeFileSync(props, "Pkg.UserSrc=false\nPkg.Revision=35.0.2\n");
+    const old = { tree: await tool(gate, "tree"), tab: refusedWith(await home(n1.deviceSessionId)) };
+    expect([old.tree.isError, old.tree.output]).toEqual([true, COPY_ADB_OLD("35.0.2")]);
+    expect(old.tab).toBe(`DeviceInputFailed:adb-off:${COPY_ADB_OLD("35.0.2")}`);
+    expect(spawnLines().length, "no adb server was started").toBe(spawnsBefore);
+
+    // 2. A version the switches were measured on: the server may start. N is opened again in the
+    // chat's Device tab (its buttons now go through adb), and Home is pressed there.
+    writeFileSync(props, "Pkg.UserSrc=false\nPkg.Revision=36.0.0\n");
+    await rpc.ok("CloseDevice", { deviceSessionId: n1.deviceSessionId });
+    const page = app.page;
+    await page.getByTestId("thread-row").filter({ hasText: GATE_TITLE }).first().click();
+    await openColumn(page);
+    const tabRoot = page.getByTestId("device-tab");
+    if ((await tabRoot.count()) === 0) {
+      const card = page.locator('[data-testid="side-kind-card"][data-kind="device"]');
+      if ((await card.count()) === 0) await page.getByTestId("side-new-tab").click();
+      await card.click();
+    }
+    await expect(tabRoot).toHaveAttribute("data-state", "picker", { timeout: UI_MS });
+    await page.locator(`[data-testid="device-row"][data-id="${AVD_N}"]`).click();
+    await expect(tabRoot).toHaveAttribute("data-state", "live", { timeout: OPEN_ANDROID_MS });
+    const homeButton = page.locator('[data-testid="device-button"][data-name="home"]');
+    await expect(homeButton, "adb may be used now: the buttons are back").toBeVisible({ timeout: UI_MS });
+    const notice = page.getByTestId("device-input-notice");
+    // The gate trips when the fresh server lists N (its ready check), before any command, or at the
+    // latest on its next check (each exec, every 2 s): a press or two.
+    for (let i = 0; i < 5 && (await notice.count()) === 0; i += 1) {
+      await homeButton.click();
+      await sleep(3_000);
+    }
+    await expect(notice).toHaveText(COPY_ADB_SCOPE, { timeout: UI_MS });
+    await screenshot(page, "device-tools-adb-gate-android", "tab-notice");
+    const spawned = spawnLines().slice(spawnsBefore);
+    expect(spawned.length, "one adb server was started").toBe(1);
+    const fields = spawned[0]!.split("\t");
+    const port = Number(fields[fields.indexOf("-P") + 1]);
+    expect(fields, "it ran without ADB_EMU=0 (the dev-only scan), on its own port").toContain("nodaemon");
+    await until(() => adbServerRows(port).length === 0, REAP_MS, "the scanning adb server and its guard to be gone");
+    const broken = readFileSync(auditFileOf(avds!), "utf8").split("\n").filter((l) => l.startsWith("adb-scope-broken\t"));
+    expect(broken.length, "the scope break was audited once").toBe(1);
+    const foreignSerials = broken[0]!.split("\t").slice(1);
+    expect(foreignSerials.length).toBeGreaterThan(0);
+    expect(app.output(), "the foreign serials are logged").toContain(`adb: the server listed device(s) it was not told to use (${foreignSerials.join(", ")})`);
+    // Every adb way in says so now, and the server is never started again in this run.
+    const after = { press: await tool(gate, "press home"), tree: await tool(gate, "tree"), url: await tool(gate, "url tel:5550142") };
+    for (const [what, c] of Object.entries(after)) expect([what, c.isError, c.output]).toEqual([what, true, COPY_ADB_SCOPE]);
+    const tabSession = (await page.getByTestId("device-view").getAttribute("data-session-id")) ?? "";
+    expect(refusedWith(await home(tabSession))).toBe(`DeviceInputFailed:adb-off:${COPY_ADB_SCOPE}`);
+    await sleep(SETTLE_MS * 2);
+    expect(spawnLines().length - spawnsBefore, "never restarted").toBe(1);
+    const audited = auditOfApp(auditFileOf(avds!), sims!, avds!, foreign, adbSerials);
+    expect(audited.violations, "a device call outside the fixtures").toEqual([]);
+    evidence("device-tools-adb-gate-android", {
+      unreadable: { press: unreadable.press.output, tree: unreadable.tree.output, tab: unreadable.tab },
+      old: { tree: old.tree.output, tab: old.tab },
+      scope: { port, foreignSerials, tools: Object.fromEntries(Object.entries(after).map(([k, c]) => [k, c.output])), notice: COPY_ADB_SCOPE },
+      adbSpawns: spawned.length,
+    });
+    rpc.close();
+    rpc = null;
+    await app.cleanup();
+    app = null;
+    await until(() => procsWith(`-avd ${AVD_N}`).filter((p) => /qemu-system/.test(p.command)).length === 0, REAP_MS * 2, "N's emulator to end with the app");
   });
 });

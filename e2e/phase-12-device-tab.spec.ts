@@ -38,7 +38,7 @@
 // Evidence holds states, counts, coordinates, reports from the pages and canvas PNGs only.
 import { createServer, type Server } from "node:http";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Page, test, type WebSocket as PwWebSocket } from "@playwright/test";
 import { type Launched } from "./helpers/launch";
@@ -47,10 +47,11 @@ import { DIAGNOSTICS_ENV, FAKE_CLAUDE_AUTH, P9_FIXTURES_DIR } from "./helpers/ph
 import { draftPanel } from "./helpers/phase10";
 import { avdEnv, createAvd } from "./helpers/avd-fixtures.mjs";
 import { makeGitRepo } from "./helpers/project";
-import { FixtureAdb, nodeShare } from "./helpers/fixture-adb";
+import { appKeyHome, FixtureAdb, nodeShare } from "./helpers/fixture-adb";
 import { openColumn, settled } from "./helpers/phase11";
 import { p12, sleep } from "./helpers/phase12";
 import {
+  auditFileOf,
   avdName,
   type AvdHome,
   createAvdFixtures,
@@ -254,6 +255,11 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
   rpc?.close();
   await app?.cleanup();
+  // The device-call audit goes into the evidence before the fixture dir (where it lives) is swept.
+  if (avds !== null && existsSync(auditFileOf(avds))) {
+    mkdirSync(artifactDir, { recursive: true });
+    copyFileSync(auditFileOf(avds), join(artifactDir, "device-audit.tsv"));
+  }
   if (avds !== null) destroyAvdFixtures(avds);
   if (sims !== null) destroySimSet(sims);
   await pages?.close();
@@ -1040,7 +1046,7 @@ test("device-input-mapping-android", async () => {
   const port = list.android.find((d) => d.avd === AVD)?.port;
   expect(port, "the fixture emulator's console port").toBeDefined();
   const serial = `127.0.0.1:${port! + 1}`;
-  const adb = await FixtureAdb.start(avds!.dir);
+  const adb = await FixtureAdb.start(appKeyHome(app!.dataDir));
   const results: { orientation: string; turns: string | null; share: { u: number; v: number }; opened: boolean }[] = [];
   try {
     await adb.connect(serial);

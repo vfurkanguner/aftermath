@@ -135,7 +135,7 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
 /** The device-call audit of every app this spec launches on these fixtures (one file per run). */
 export const auditFileOf = (avds: AvdHome): string => join(avds.dir, "device-audit.tsv");
 
-export function launchDeviceApp(sims: SimSet, avds: AvdHome, extraEnv: Record<string, string> = {}): Promise<Launched> {
+export function launchDeviceApp(sims: SimSet, avds: AvdHome, extraEnv: Record<string, string> = {}, opts: { dataDir?: string } = {}): Promise<Launched> {
   const android = avdEnv(avds.dir);
   return launchApp(
     {
@@ -148,7 +148,7 @@ export function launchDeviceApp(sims: SimSet, avds: AvdHome, extraEnv: Record<st
       ANDROID_SDK_ROOT: ANDROID_SDK,
       ...extraEnv,
     },
-    { home: avds.home },
+    { home: avds.home, ...(opts.dataDir === undefined ? {} : { dataDir: opts.dataDir }) },
   );
 }
 
@@ -464,6 +464,8 @@ export function auditOfApp(
         if (!avdNames.has(f[0] ?? "")) bad(l, "a non-fixture AVD");
         if (f[1] !== avds.avd) bad(l, "not the private ANDROID_AVD_HOME");
         if (!(f[2] ?? "").startsWith(avds.avd)) bad(l, "an AVD dir outside the private AVD home");
+        // Fix round 2: the emulator's key home is the app's private one, never the owner's `~/.android`.
+        if (!/\/android\/\.android$/.test(f[3] ?? "") || (f[3] ?? "").startsWith(join(homedir(), ".android"))) bad(l, "an emulator key home that is not the app's private one");
         break;
       case "grpc":
         if (!avdNames.has(f[1] ?? "")) bad(l, "gRPC to a non-fixture AVD");
@@ -483,6 +485,10 @@ export function auditOfApp(
         if (foreignPids.has(Number(f[0]))) bad(l, "a signal to a foreign process");
         break;
       case "guard-shutdown-skipped":
+        break;
+      case "adb-scope-broken":
+        // The scope gate tripped (fix round 2): what the server listed on its own, as it named it.
+        if (f.length === 0 || !f.every((s) => /^(emulator-\d+|127\.0\.0\.1:\d+)$/.test(s))) bad(l, "a scope break naming something other than a local emulator");
         break;
       default:
         bad(l, "an unknown audit entry");
