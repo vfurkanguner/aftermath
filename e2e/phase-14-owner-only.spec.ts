@@ -87,7 +87,7 @@ const TERMINALS = ["turn-completed", "turn-failed", "turn-interrupted"];
 /** The CLI tier's ready line (the real CLI only ever talks to the stand-in). */
 const TEST_API_LOG = "sdk (test api)";
 const CONNECTED_MS = 30_000;
-const NOT_PERMITTED = /Operation not permitted/;
+const NOT_PERMITTED = /operation not permitted/i;
 /** Host-path spellings a tool error must never carry (round 4: also after a `:`, as in `file:///`). */
 const HOST_PATH_MARKS = ["/Users/", "/private/", "/var/folders/", "/Volumes/"];
 
