@@ -1,9 +1,44 @@
-import { PAIRING_COPY, pairingCopy, REMOTE_COPY, type RemoteHostState } from "@aftermath/contracts";
+import { ACCOUNTS_COPY, PAIRING_COPY, pairingCopy, REMOTE_COPY, type RemoteHostState } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { useEffect, useState } from "react";
 import { call, onConnected } from "@/data/connection";
 import { reopenPairingPrompt } from "./pairing-prompt";
 import { ActionButton, Row, Section, Switch } from "./controls";
+import { RemoteAccounts } from "./remote-accounts";
+
+/**
+ * "Reset identity" (Task 10), after a confirmation: the host keeps its id, replaces its key and ends
+ * every pairing (Task 4/8's reset path); every paired Mac must pair again.
+ */
+function ResetIdentityRow() {
+  const [asking, setAsking] = useState(false);
+  return (
+    <Row label={ACCOUNTS_COPY.resetIdentity} hint={ACCOUNTS_COPY.resetIdentityHint}>
+      {asking ? (
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <span className="text-xs text-danger">{ACCOUNTS_COPY.resetIdentityConfirm}</span>
+          <ActionButton
+            testId="remote-reset-identity-confirm"
+            danger
+            onClick={() => {
+              setAsking(false);
+              void call((c) => c.ResetIdentity({}));
+            }}
+          >
+            {ACCOUNTS_COPY.confirm}
+          </ActionButton>
+          <ActionButton testId="remote-reset-identity-cancel" onClick={() => setAsking(false)}>
+            {ACCOUNTS_COPY.cancel}
+          </ActionButton>
+        </div>
+      ) : (
+        <ActionButton testId="remote-reset-identity" danger onClick={() => setAsking(true)}>
+          {ACCOUNTS_COPY.resetIdentity}
+        </ActionButton>
+      )}
+    </Row>
+  );
+}
 
 const MS_PER_SECOND = 1000;
 const SECONDS_PER_MINUTE = 60;
@@ -152,6 +187,8 @@ export function RemoteAccessSection() {
           {host?.port === null || host === null ? REMOTE_COPY.noPortYet : String(host.port)}
         </span>
       </Row>
+      {host?.hostId != null ? <ResetIdentityRow /> : null}
+      <RemoteAccounts />
     </Section>
   );
 }
