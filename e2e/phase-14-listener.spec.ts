@@ -44,7 +44,7 @@ import { rawRpc } from "./helpers/observe";
 import { disposeInstances, type Instance, launchInstance, p14, relaunchInstance, UI_MS } from "./helpers/phase14";
 import { openSettings } from "./helpers/phase9";
 import { serverPid } from "./helpers/project";
-import { hello, hostProofVerifies, lanRequest, lanUpgrade, makeDevice, type RawAnswer, signedHeaders } from "./helpers/remote-signer";
+import { hello, hostProofVerifies, lanRequest, lanUpgrade, makeDevice, type RawAnswer, seedPairedDevice, signedHeaders } from "./helpers/remote-signer";
 import { target } from "./helpers/target";
 
 const { screenshot, evidence, record, writeReport } = p14;
@@ -60,6 +60,10 @@ const HOST_ID = /^[a-z2-7]{26}$/;
 const HTTP_OK = 200;
 const HTTP_UNAUTHORIZED = 401;
 const HTTP_NOT_FOUND = 404;
+/** A path no LAN route serves: a signed request there reaches the router and gets 404. */
+const SIGNED_PROBE_PATH = "/no-such-route";
+/** `contracts` `DB_FILE`. */
+const DB_FILE = "aftermath.db";
 /** Headers a bare 401 may carry: framing only, never a reason. */
 const FRAMING_HEADERS = new Set(["date", "connection", "content-length", "keep-alive", "transfer-encoding"]);
 const POLL_MS = 50;
@@ -82,6 +86,7 @@ type RemoteHost = {
   hostName: string;
   pairing: unknown;
   connected: unknown[];
+  problem: "advert-failed" | "identity-reset" | null;
 };
 
 let live: Instance[] = [];
@@ -95,7 +100,6 @@ const track = (inst: Instance): Instance => {
 };
 
 test.afterEach(async () => {
-  const names = macNames();
   const info = test.info();
   record(info.title, info.status ?? "unknown", info.duration);
   await disposeInstances(live);
@@ -105,20 +109,37 @@ test.afterEach(async () => {
   browser = undefined;
   issuer = undefined;
   stopDnsSd();
-  expect(names, "this Mac's ComputerName / LocalHostName changed during the test").toEqual(namesBefore);
   for (const dir of scratch) rmSync(dir, { recursive: true, force: true });
   scratch = [];
+  // After teardown (adverts withdrawn, guards ended) and a settling wait: a conflict takes seconds
+  // to turn into a rename (2.7 s in the 2026-12-01 incident), so a read before it would miss one.
+  await new Promise((r) => setTimeout(r, NAMES_SETTLE_MS));
+  const after = macNames();
+  nameChecks.push({ test: info.title, before: namesBefore, after });
+  if (JSON.stringify(after) !== JSON.stringify(namesBefore)) renamed = true;
+  expect(after, "this Mac's ComputerName / LocalHostName changed during the test").toEqual(namesBefore);
 });
 
-test.afterAll(() => writeReport());
-
 // The owner's Mac must keep its names (2026-12-01: a self-run mDNS responder once made it rename
-// itself). Read before the first test; every test fails if they changed.
+// itself). Read before the first test; checked after every test's teardown and once at the end. A
+// change stops the rest of the spec: no further advert runs on a Mac that just renamed itself.
+const NAMES_SETTLE_MS = 5_000;
 let namesBefore: ReturnType<typeof macNames> | undefined;
+let renamed = false;
+const nameChecks: { test: string; before: unknown; after: unknown }[] = [];
 test.beforeAll(() => {
   namesBefore = macNames();
 });
-
+test.beforeEach(() => {
+  test.skip(renamed, "this Mac's names changed during an earlier test: no further adverts");
+});
+test.afterAll(async () => {
+  await new Promise((r) => setTimeout(r, NAMES_SETTLE_MS));
+  const final = macNames();
+  evidence("phase-14-listener-mac-names", { before: namesBefore, perTest: nameChecks, final, unchanged: JSON.stringify(final) === JSON.stringify(namesBefore) });
+  writeReport();
+  expect(final, "this Mac's names changed by the end of the spec").toEqual(namesBefore);
+});
 
 // ---------------------------------------------------------------- the rig
 
@@ -126,11 +147,11 @@ test.beforeAll(() => {
 const testType = (): { env: string } => ({ env: `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp` });
 
 /** The advert of `type` as the LAN resolves it (≤ `ms` to appear), with the ms it took to show. */
-const firstAdvert = async (type: string, ms: number): Promise<{ name: string; port: number; txt: Record<string, string>; afterMs: number } | null> => {
+const firstAdvert = async (type: string, ms: number): Promise<{ name: string; target: string; port: number; txt: Record<string, string>; afterMs: number } | null> => {
   const found = await firstInstance(type, ms);
   if (found === null) return null;
   const resolved = await lookup(found.name, type, UI_MS);
-  return resolved === null ? null : { name: found.name, port: resolved.port, txt: resolved.txt, afterMs: found.afterMs };
+  return resolved === null ? null : { name: found.name, target: resolved.target, port: resolved.port, txt: resolved.txt, afterMs: found.afterMs };
 };
 
 /** TCP listeners of a pid as `host:port` (lsof). */
@@ -312,7 +333,9 @@ test("remote-on-listener-and-advert", async () => {
   expect(found, `no advert of ${type.env} within ${DISCOVERY_MS} ms`).not.toBeNull();
   expect(found!.port).toBe(host.port);
   expect(found!.txt).toEqual({ v: "1", id: host.hostId });
-  // The system daemon advertises under the Mac's own name: we publish no host record.
+  // The SRV target is the Mac's own mDNS host name, which only the system daemon publishes: the
+  // advert brings no host record of ours. The instance name is the Computer Name.
+  expect(found!.target).toBe(`${macNames().localHostName}.local.`);
   expect(found!.name).toBe(host.hostName);
   expect(found!.afterMs).toBeLessThanOrEqual(DISCOVERY_MS);
   evidence(t, {
@@ -320,7 +343,7 @@ test("remote-on-listener-and-advert", async () => {
     port: host.port,
     hostName: host.hostName,
     listeners,
-    advert: { name: found!.name, type: type.env, port: found!.port, txt: found!.txt, discoveredMs: found!.afterMs },
+    advert: { name: found!.name, target: found!.target, type: type.env, port: found!.port, txt: found!.txt, discoveredMs: found!.afterMs },
   });
 });
 
@@ -393,6 +416,22 @@ test("remote-no-auth-routes-on-lan", async () => {
     expectBare401("/auth/done", await lanRequest(port, "/auth/done")),
     expectBare401("/rpc?token=<loopback token>", await lanUpgrade(port, `/rpc?token=${encodeURIComponent(token)}`)),
   ];
+  // Signed by a paired device (seeded), so the guard lets them through: absent routes answer 404,
+  // which proves they are not mounted (a refusal would be 401).
+  const device = makeDevice();
+  seedPairedDevice(join(inst.dataDir, DB_FILE), device);
+  const signedFor = (method: string, path: string) =>
+    signedHeaders({ deviceKey: device.deviceKey, deviceId: device.deviceId, hostId: host.hostId!, method, path });
+  const absent: { path: string; status: number }[] = [];
+  for (const path of ["/api/auth/ok", "/auth/begin", "/auth/done"]) {
+    const answer = await lanRequest(port, path, { headers: signedFor("GET", path) });
+    expect(answer.status, `${path} answered as if mounted`).toBe(HTTP_NOT_FOUND);
+    absent.push({ path, status: answer.status });
+  }
+  const rpcPath = `/rpc?token=${encodeURIComponent(token)}`;
+  const rpcSigned = await lanUpgrade(port, rpcPath, signedFor("GET", rpcPath));
+  expect(rpcSigned.status, "/rpc upgraded on the LAN app").toBe(HTTP_NOT_FOUND);
+  absent.push({ path: "/rpc?token=<loopback token>", status: rpcSigned.status });
   // Control: the same token upgrades on the loopback app, so the LAN refusal is the LAN's own.
   const loopback = await rawRpc(inst.page, "GetSignInOptions", {});
   expect(loopback.ok).toBe(true);
@@ -400,7 +439,7 @@ test("remote-no-auth-routes-on-lan", async () => {
   const loopbackPort = await inst.serverPort();
   const helloOnLoopback = await lanRequest(loopbackPort, `/hello?c=probe&token=${encodeURIComponent(token)}`);
   expect(helloOnLoopback.status).toBe(HTTP_NOT_FOUND);
-  evidence(t, { port, answers, helloOnLoopbackStatus: helloOnLoopback.status });
+  evidence(t, { port, answers, signedAbsent: absent, helloOnLoopbackStatus: helloOnLoopback.status });
 });
 
 test("remote-caps", async () => {
@@ -409,30 +448,67 @@ test("remote-caps", async () => {
   await signInOwner(inst);
   const host = await turnOn(inst, t);
   const port = host.port!;
-  // Sixteen unauthenticated requests in flight: each sends half a request line and waits.
-  const held: Socket[] = [];
+  // A paired device (seeded: pairing is Task 5): its signed requests must get through every cap.
+  const device = makeDevice();
+  seedPairedDevice(join(inst.dataDir, DB_FILE), device);
+  const signedProbe = async (label: string) => {
+    const started = Date.now();
+    const answer = await lanRequest(port, SIGNED_PROBE_PATH, {
+      headers: signedHeaders({ deviceKey: device.deviceKey, deviceId: device.deviceId, hostId: host.hostId!, method: "GET", path: SIGNED_PROBE_PATH }),
+    });
+    // Past the guard: no route there yet, so 404 (a refusal would be 401).
+    expect(answer.status, `${label}: a signed request is refused`).toBe(HTTP_NOT_FOUND);
+    return { label, status: answer.status, ms: Date.now() - started };
+  };
+  const probes = [await signedProbe("idle")];
+  // 1. Keep-alive /hello from a keyless peer: every unsigned answer ends its connection.
+  const keepAlive: Socket[] = [];
+  const keepAliveEnded: (() => number | null)[] = [];
   for (let i = 0; i < UNAUTH_IN_FLIGHT_MAX; i++) {
     const s = await openRaw(port);
     s.on("error", () => undefined);
+    keepAliveEnded.push(endedAt(s, Date.now()));
+    s.write(`GET /hello?c=keep${i} HTTP/1.1\r\nHost: x\r\nConnection: keep-alive\r\n\r\n`);
+    keepAlive.push(s);
+  }
+  expect(await waitFor(() => keepAliveEnded.every((e) => e() !== null), UI_MS), "a keep-alive /hello connection stayed open").not.toBeNull();
+  probes.push(await signedProbe("after 16 keep-alive hellos"));
+  // 2. Slow bodies: a POST that promises a gigabyte and trickles it. Refused at once, connection ended.
+  const slowBodies: Socket[] = [];
+  const slowBodyEnded: (() => number | null)[] = [];
+  for (let i = 0; i < UNAUTH_IN_FLIGHT_MAX; i++) {
+    const s = await openRaw(port);
+    s.on("error", () => undefined);
+    slowBodyEnded.push(endedAt(s, Date.now()));
+    s.write(`POST /files?cap=x HTTP/1.1\r\nHost: x\r\nContent-Length: 1000000000\r\n\r\nab`);
+    slowBodies.push(s);
+  }
+  const drips = setInterval(() => {
+    for (const s of slowBodies) if (!s.destroyed) s.write("a");
+  }, 500);
+  const slowBodiesEndedMs = await waitFor(() => slowBodyEnded.every((e) => e() !== null), UI_MS);
+  clearInterval(drips);
+  expect(slowBodiesEndedMs, "a slow-body connection stayed open").not.toBeNull();
+  probes.push(await signedProbe("after 16 slow bodies"));
+  // 3. Sixteen held half-written requests: a 17th connection evicts the oldest; nothing locks out.
+  const held: Socket[] = [];
+  const heldEnded: (() => number | null)[] = [];
+  for (let i = 0; i < UNAUTH_IN_FLIGHT_MAX; i++) {
+    const s = await openRaw(port);
+    s.on("error", () => undefined);
+    heldEnded.push(endedAt(s, Date.now()));
     s.write(`GET /hello?c=held${i} HTTP/1.1\r\n`);
     held.push(s);
   }
-  // The seventeenth is refused: its connection ends with no answer.
-  const extra = await openRaw(port).catch(() => null);
-  let extraAnswer = "";
-  let extraEnded = false;
-  if (extra !== null) {
-    extra.on("error", () => undefined);
-    extra.on("data", (d: Buffer) => (extraAnswer += d.toString("latin1")));
-    const ended = endedAt(extra, Date.now());
-    extra.write(`GET /hello?c=extra HTTP/1.1\r\nHost: x\r\n\r\n`);
-    extraEnded = (await waitFor(() => ended() !== null, UI_MS)) !== null;
-  }
-  expect(extra === null || extraEnded).toBe(true);
-  expect(extraAnswer.startsWith("HTTP/1.1 200")).toBe(false);
-  for (const s of held) s.destroy();
-  // Once those are gone, a hello answers again.
-  await expect.poll(async () => (await hello(port, "after").catch(() => null))?.status ?? 0, { timeout: UI_MS }).toBe(HTTP_OK);
+  probes.push(await signedProbe("with 16 held"));
+  expect(await waitFor(() => heldEnded[0]!() !== null, UI_MS), "the oldest held connection was not evicted").not.toBeNull();
+  const helloWhileHeld = await hello(port, "whileheld");
+  expect(helloWhileHeld.status).toBe(HTTP_OK);
+  for (const s of [...keepAlive, ...slowBodies, ...held]) s.destroy();
+  // 4. A replayed signed request (same nonce): refused.
+  const replayHeaders = signedHeaders({ deviceKey: device.deviceKey, deviceId: device.deviceId, hostId: host.hostId!, method: "GET", path: SIGNED_PROBE_PATH });
+  expect((await lanRequest(port, SIGNED_PROBE_PATH, { headers: replayHeaders })).status).toBe(HTTP_NOT_FOUND);
+  expectBare401("replayed signed request", await lanRequest(port, SIGNED_PROBE_PATH, { headers: replayHeaders }));
   // A slow header: one byte a second; the host cuts it after the header timeout.
   const slow = await openRaw(port);
   slow.on("error", () => undefined);
@@ -449,7 +525,17 @@ test("remote-caps", async () => {
   const cutMs = slowEnded()!;
   expect(cutMs).toBeGreaterThanOrEqual(HEADER_TIMEOUT_MS - POLL_MS);
   expect(cutMs).toBeLessThanOrEqual(HEADER_TIMEOUT_MS + HEADER_CUT_SLACK_MS);
-  evidence(t, { port, held: held.length, seventeenthRefused: true, seventeenthAnswer: extraAnswer.split("\r\n")[0] ?? "", slowHeaderCutMs: cutMs, headerTimeoutMs: HEADER_TIMEOUT_MS });
+  evidence(t, {
+    port,
+    signedProbes: probes,
+    keepAliveHellosClosed: keepAlive.length,
+    slowBodiesClosedMs: slowBodiesEndedMs,
+    heldEvictedOldest: true,
+    helloWhileHeld: helloWhileHeld.status,
+    replayRefused: true,
+    slowHeaderCutMs: cutMs,
+    headerTimeoutMs: HEADER_TIMEOUT_MS,
+  });
 });
 
 test("remote-port-persisted", async () => {
@@ -561,4 +647,31 @@ test("remote-advert-gone-after-quit-and-sigkill", async () => {
   const seen = await presentAfter(type.env, ABSENT_WAIT_MS);
   expect(seen).toEqual([]);
   evidence(t, { port: host.port, advertGoneAfterQuitMs: quitGoneMs, advertGoneAfterSigkillMs: goneMs, killedAt, dnsSdLeft: dnsSdProcessesFor(type.env).length, advertsAfter: seen.length });
+});
+
+test("remote-advert-guard-killed", async () => {
+  const t = "remote-advert-guard-killed";
+  const { inst, type } = await launchHost();
+  await signInOwner(inst);
+  const host = await turnOn(inst, t);
+  expect(await firstAdvert(type.env, DISCOVERY_MS)).not.toBeNull();
+  // Kill only the guard (`/bin/sh`), never `dns-sd`: the server must end its orphaned `dns-sd`, and
+  // with the advert gone, remote access is off and says why.
+  const guards = dnsSdProcessesFor(type.env).filter((l) => l.includes("/bin/sh"));
+  expect(guards.length).toBe(1);
+  const guardPid = Number(guards[0]!.trim().split(/\s+/)[0]);
+  process.kill(guardPid, "SIGKILL");
+  const dnsSdGoneMs = await waitFor(() => dnsSdProcessesFor(type.env).length === 0, UI_MS);
+  expect(dnsSdGoneMs, "dns-sd outlived its killed guard").not.toBeNull();
+  const after = await remoteHost(inst.page, (h) => !h.on);
+  expect(after.problem).toBe("advert-failed");
+  const pid = await serverPid(inst.page);
+  expect(listenersOf(pid)).not.toContain(`127.0.0.1:${host.port}`);
+  const section = await remoteSection(inst.page);
+  await expect(section.getByTestId("remote-access-problem")).toHaveAttribute("data-problem", "advert-failed", { timeout: UI_MS });
+  await expect(section.getByTestId("remote-access-switch")).toHaveAttribute("data-checked", "false");
+  await screenshot(inst.page, t, "advert-lost");
+  const seen = await presentAfter(type.env, ABSENT_WAIT_MS);
+  expect(seen).toEqual([]);
+  evidence(t, { port: host.port, dnsSdGoneMs, watchAfter: { on: after.on, problem: after.problem }, advertsAfter: seen.length });
 });

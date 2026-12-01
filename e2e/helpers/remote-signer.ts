@@ -1,5 +1,6 @@
 import { createPublicKey, generateKeyPairSync, type KeyObject, randomBytes, sign, verify } from "node:crypto";
 import { request } from "node:http";
+import { DatabaseSync } from "node:sqlite";
 
 /*
  * Phase 14 harness: a paired client's half of the LAN wire (remote-access spec, "Signed
@@ -24,6 +25,7 @@ export const NONCE_BYTES = 16;
 const FIELD_SEP = "\n";
 const B64 = "base64url";
 const HTTP_TIMEOUT_MS = 10_000;
+const SEED_BUSY_TIMEOUT_MS = 5_000;
 
 export const canonicalRequest = (f: { hostId: string; method: string; pathAndQuery: string; ts: string; nonce: string }): Buffer =>
   Buffer.from([REQUEST_CONTEXT, f.hostId, f.method, f.pathAndQuery, f.ts, f.nonce].join(FIELD_SEP), "utf8");
@@ -127,4 +129,33 @@ export async function hello(port: number, challenge: string): Promise<RawAnswer 
     json = null;
   }
   return { ...answer, json };
+}
+
+/**
+ * Until pairing exists (Task 5), a test pairs a made-up device by writing the host's rows itself:
+ * one `remote_accounts` row and one `paired_devices` row with the device's public key, exactly what
+ * an approval stores. Written beside the running app (SQLite WAL, a busy timeout).
+ */
+export function seedPairedDevice(
+  dbFile: string,
+  device: { deviceId: string; devicePub: string },
+  account: { name: string; kind: "owner" | "person" } = { name: "E2E Device Owner", kind: "owner" },
+): { accountId: string } {
+  const db = new DatabaseSync(dbFile);
+  try {
+    db.exec(`PRAGMA busy_timeout = ${SEED_BUSY_TIMEOUT_MS}`);
+    const accountId = `acct-${randomBytes(8).toString("hex")}`;
+    const now = new Date().toISOString();
+    db.prepare(`INSERT INTO remote_accounts (id, kind, name, verified, created_at) VALUES (?, ?, ?, 0, ?)`).run(accountId, account.kind, account.name, now);
+    db.prepare(`INSERT INTO paired_devices (id, account_id, name, device_pub, paired_at) VALUES (?, ?, ?, ?, ?)`).run(
+      device.deviceId,
+      accountId,
+      "E2E device",
+      device.devicePub,
+      now,
+    );
+    return { accountId };
+  } finally {
+    db.close();
+  }
 }
