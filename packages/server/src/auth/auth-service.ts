@@ -73,15 +73,19 @@ import {
 /** HttpOnly cookie `/auth/begin` sets: the attempt the browser's ceremony belongs to. */
 export const ATTEMPT_COOKIE = "aftermath_auth_attempt";
 /**
- * The paths the attempt cookie is sent to (RFC 8252: cookies ignore the port, so every other
- * `localhost` app would get a `Path=/` cookie): the Google callback, `/auth/done` and the passkey
- * routes. `/auth/done` expires it on all of them.
+ * The attempt's key rides only to the paths that need it (RFC 8252: cookies ignore the port, so a
+ * `Path=/` cookie would reach every other `localhost` app's every path): the Google callback, the
+ * passkey routes and `/auth/done`. One cookie name per path: a response keeps one cookie per name
+ * (Effect's `Cookies`), so two paths of one name would collapse into one. `/auth/done` expires all.
  */
-const ATTEMPT_COOKIE_PATHS = {
-  google: [GOOGLE_CALLBACK_PATH, AUTH_DONE_PATH],
-  passkey: [PASSKEY_API_PREFIX, AUTH_DONE_PATH],
-} as const;
-const ALL_ATTEMPT_COOKIE_PATHS = [GOOGLE_CALLBACK_PATH, AUTH_DONE_PATH, PASSKEY_API_PREFIX, "/"];
+const PASSKEY_ATTEMPT_COOKIE = "aftermath_auth_passkey";
+const DONE_ATTEMPT_COOKIE = "aftermath_auth_done";
+const ATTEMPT_COOKIES: Readonly<Record<"google" | "passkey" | "done", { name: string; path: string }>> = {
+  google: { name: ATTEMPT_COOKIE, path: GOOGLE_CALLBACK_PATH },
+  passkey: { name: PASSKEY_ATTEMPT_COOKIE, path: PASSKEY_API_PREFIX },
+  done: { name: DONE_ATTEMPT_COOKIE, path: AUTH_DONE_PATH },
+};
+const OUR_COOKIE = /^aftermath_auth_/;
 /** The passkey routes this server answers, and what each is for. */
 const PASSKEY_ROUTES: Readonly<Record<string, { method: "GET" | "POST"; kind: "register" | "authenticate"; step: "options" | "verify" }>> = {
   [`${PASSKEY_API_PREFIX}/generate-register-options`]: { method: "GET", kind: "register", step: "options" },
@@ -166,8 +170,11 @@ const parseCookies = (header: string | null): Map<string, string> => {
   return out;
 };
 
-/** The attempt cookie's value: the ceremony key `/auth/begin` minted. */
-const attemptKeyOf = (cookie: string | null): string | undefined => parseCookies(cookie).get(ATTEMPT_COOKIE);
+/** The attempt cookie's value on a Better Auth route (the passkey routes' or the callback's): the ceremony key `/auth/begin` minted. */
+const attemptKeyOf = (cookie: string | null): string | undefined => {
+  const cookies = parseCookies(cookie);
+  return cookies.get(PASSKEY_ATTEMPT_COOKIE) ?? cookies.get(ATTEMPT_COOKIE);
+};
 
 /** The WebAuthn challenge a passkey response signed (its `clientDataJSON`), if it parses. */
 const challengeOf = (body: unknown): string | undefined => {
@@ -334,8 +341,6 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
           return user === undefined ? undefined : { kind: "existing", ...user };
         },
         validate: ({ action, providerId, sub, userId, proof }) => {
-          // DEBUG-TASK3
-          { const k = attemptKeyOf(proof.cookie); const at = attempts.live(k); console.error(`[auth] debug validate cookieHeader=${proof.cookie !== null} names=${[...parseCookies(proof.cookie).keys()].join("|")} key=${k !== undefined} live=${at !== undefined} state=${proof.state !== undefined} stateMatch=${at?.state === proof.state}`); }
           if (liveFor(proof) === undefined) return ATTEMPT_DEAD;
           const owner = readOwner();
           if (owner === undefined) return undefined;
@@ -392,9 +397,9 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
 
       const attemptCookies = (attempt: Attempt, sameSite: "Lax" | "Strict"): [string, string][] => {
         const ttlS = Math.max(1, Math.ceil((attempt.expiresAt - Date.now()) / MS_PER_SECOND));
-        return ATTEMPT_COOKIE_PATHS[attempt.method].map((path) => [
+        return [ATTEMPT_COOKIES[attempt.method], ATTEMPT_COOKIES.done].map(({ name, path }) => [
           "set-cookie",
-          `${ATTEMPT_COOKIE}=${attempt.key ?? ""}; Path=${path}; Max-Age=${ttlS}; HttpOnly; SameSite=${sameSite}`,
+          `${name}=${attempt.key ?? ""}; Path=${path}; Max-Age=${ttlS}; HttpOnly; SameSite=${sameSite}`,
         ]);
       };
 
@@ -461,11 +466,11 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
       const done = (request: Request, url: URL): Response => {
         const cookies = parseCookies(request.headers.get("cookie"));
         const clear: [string, string][] = [
-          ...[...cookies.keys()].filter((name) => CLEARED_COOKIE.test(name) && name !== ATTEMPT_COOKIE).map((name): [string, string] => ["set-cookie", expiredCookie(name)]),
-          // On every path it may have been set for, whether or not this request carried it there.
-          ...ALL_ATTEMPT_COOKIE_PATHS.map((path): [string, string] => ["set-cookie", expiredCookie(ATTEMPT_COOKIE, path)]),
+          ...[...cookies.keys()].filter((name) => CLEARED_COOKIE.test(name) && !OUR_COOKIE.test(name)).map((name): [string, string] => ["set-cookie", expiredCookie(name)]),
+          // Each on its own path, whether or not this request carried it (only the done one reaches here).
+          ...Object.values(ATTEMPT_COOKIES).map(({ name, path }): [string, string] => ["set-cookie", expiredCookie(name, path)]),
         ];
-        const key = cookies.get(ATTEMPT_COOKIE);
+        const key = cookies.get(DONE_ATTEMPT_COOKIE);
         const attempt = key === undefined ? undefined : attempts.peek(key);
         if (attempt?.status === "bound" && attempt.purpose === "add-passkey") {
           return page(HTTP_OK, ceremonyPage(PAGE_COPY.passkeyAdded, PAGE_COPY.passkeyAddedNote), clear);
