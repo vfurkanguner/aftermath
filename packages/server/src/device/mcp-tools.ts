@@ -47,6 +47,7 @@ const TYPE_TEXT_MAX = 4096;
 const SHELL_MS = 20_000;
 const UI_DUMP_MS = 20_000;
 const UI_DUMP_ATTEMPTS = 4;
+const READ_BACK_ATTEMPTS = 3;
 const UI_DUMP_RETRY_MS = 1_000;
 const UI_TREE_MAX_LINES = 600;
 const URL_MAX = 4096;
@@ -345,9 +346,13 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
     }
     throw new Refused("uiautomator found no window on the screen. Try again in a moment.");
   };
-  /** The focused field after typing, or null when uiautomator cannot tell (a screen that never idles). */
+  /**
+   * The focused field after typing, or null when uiautomator cannot tell. One dump; another only
+   * when that dump itself failed (uiautomator gives no tree while the screen is still changing, as
+   * a search list updating under the typed text: run f1and), up to `READ_BACK_ATTEMPTS`.
+   */
   const readBack = async (android: AndroidHandle): Promise<FocusedField | null> => {
-    const xml = await dump(android, 1).catch(() => null);
+    const xml = await dump(android, READ_BACK_ATTEMPTS).catch(() => null);
     return xml === null ? null : focusedField(xml);
   };
 
@@ -369,7 +374,10 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
     stillOwned(t);
     await android.typeText(text);
     let field = await readBack(android);
-    if (field === null) return ok(`${typed(text)}; no text field could be read back to check them.`);
+    if (field === null) {
+      log("device_type: no focused field could be read back");
+      return ok(`${typed(text)}; no text field could be read back to check them.`);
+    }
     if (field.password) return ok(`${typed(text)} into a password field (not read back).`);
     if (field.text.endsWith(text)) return ok(`${typed(text)}; the field now shows "${field.text}".`);
     const got = field.text;

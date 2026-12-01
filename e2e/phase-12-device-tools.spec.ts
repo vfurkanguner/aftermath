@@ -472,7 +472,10 @@ test.describe.serial("device tools", () => {
     settings = await tree(chats.K);
     expect(settings, "the typed text is in the search field").toMatch(/EditText "wallpaper"/);
     const literal = await ok(chats.K, "type x%sy");
-    expect(literal.output, "a literal %s stays %s").toBe(COPY_SHOWS(4, "wallpaperx%sy"));
+    // The search list updates under the typed text, so the read-back may find no tree to read; the
+    // field itself is judged by the UI tree either way.
+    expect([COPY_SHOWS(4, "wallpaperx%sy"), COPY_NOT_READ(4)], "a literal %s stays %s").toContain(literal.output);
+    expect(await tree(chats.K), "the field holds the literal %s").toMatch(/EditText "wallpaperx%sy"/);
     const notInstalled = await tool(chats.K, "launch com.example.notinstalled");
     expect(notInstalled.isError).toBe(true);
     expect(notInstalled.output).toBe("Could not launch com.example.notinstalled: it is not installed on this emulator.");
