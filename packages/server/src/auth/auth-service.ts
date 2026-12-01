@@ -16,6 +16,8 @@ import {
   PASSKEY_API_PREFIX,
   PASSKEY_EMAIL_MAX,
   PASSKEY_NAME_MAX,
+  PasskeyDeleteRefused,
+  type PasskeyInfo,
   type SignInOptions,
 } from "@aftermath/contracts";
 import ceremonyScript from "virtual:aftermath-ceremony-bundle";
@@ -97,6 +99,8 @@ const PASSKEY_ROUTES: Readonly<Record<string, { method: "GET" | "POST"; kind: "r
 const PASSKEY_BODY_MAX_BYTES = 64 * 1024;
 const HTTP_BAD_REQUEST = 400;
 const HTTP_PAYLOAD_TOO_LARGE = 413;
+/** Better Auth's session cookies (`<prefix>.session_token`, `.session_data`): never handed to the passkey page. */
+const SESSION_COOKIE = /^\s*(?:__Secure-|__Host-)?better-auth\.session_/;
 /** The passkey page's script failed or the ceremony was cancelled (`/auth/done?error=`). */
 const PASSKEY_FAILED = "passkey_failed";
 /** Cookies `/auth/done` clears: ours and every Better Auth cookie (any prefix spelling). */
@@ -138,6 +142,10 @@ export interface AuthServiceShape {
   readonly cancel: Effect.Effect<void>;
   readonly options: Effect.Effect<SignInOptions>;
   readonly signOut: Effect.Effect<void>;
+  /** The signed-in account's passkeys (empty when signed out). */
+  readonly listPasskeys: Effect.Effect<readonly PasskeyInfo[]>;
+  /** Deletes one of the signed-in account's passkeys; never the account's last way to sign in. */
+  readonly deletePasskey: (id: string) => Effect.Effect<void, PasskeyDeleteRefused>;
   /**
    * The loopback listener's port, once bound: Better Auth's origin is `http://localhost:<port>`.
    * `localhostTaken`: another process holds `::1:<port>` (a browser trying `::1` first would hand it
@@ -158,6 +166,8 @@ export interface AuthServiceConfig {
   /** Google's discovery URL, or the fake issuer's in a dev-profile test. */
   readonly discoveryUrl: string;
   readonly attemptTtlMs: number | undefined;
+  /** E2E only: while this file exists, storing a passkey fails. */
+  readonly failPasskeyInsertFile?: string | undefined;
 }
 
 const parseCookies = (header: string | null): Map<string, string> => {
@@ -273,7 +283,10 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
           .prepare(
             `SELECT u.id AS userId, u.name AS name, u.email AS email,
                (SELECT a.accountId FROM ${AUTH_TABLES.account} a WHERE a.userId = u.id AND a.providerId = ? ORDER BY a.rowid LIMIT 1) AS googleSub
-             FROM ${AUTH_TABLES.user} u ORDER BY u.rowid LIMIT 1`,
+             FROM ${AUTH_TABLES.user} u
+             WHERE EXISTS (SELECT 1 FROM ${AUTH_TABLES.passkey} p WHERE p.userId = u.id)
+                OR EXISTS (SELECT 1 FROM ${AUTH_TABLES.account} a WHERE a.userId = u.id)
+             ORDER BY u.rowid LIMIT 1`,
           )
           .get(GOOGLE_PROVIDER_ID) as { userId: string; name: string; email: string; googleSub: string | null } | undefined;
         return row === undefined ? undefined : { ...row };
@@ -308,12 +321,56 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
 
       /**
        * What a live passkey attempt may do now: add a passkey to the signed-in account, sign up
-       * passkey-first (no owner yet), or sign in (an owner exists). Undefined: nothing.
+       * passkey-first (no owner yet and no Google client: spec Goal 1, the first owner is made by a
+       * passkey only when Google is not configured), or sign in (an owner exists). Undefined: nothing.
        */
       const modeOf = (attempt: Attempt): PasskeyMode | undefined => {
         if (attempt.method !== "passkey") return undefined;
         if (attempt.purpose === "add-passkey") return readSignedInUser() === undefined ? undefined : "add";
-        return readOwner() === undefined ? "register" : "authenticate";
+        if (attempt.purpose !== "sign-in") return undefined;
+        if (readOwner() !== undefined) return "authenticate";
+        return (googleClient?.get() ?? null) === null ? "register" : undefined;
+      };
+
+      const googleSubOf = (userId: string): string | undefined =>
+        (
+          db.prepare(`SELECT accountId FROM ${AUTH_TABLES.account} WHERE userId = ? AND providerId = ? LIMIT 1`).get(userId, GOOGLE_PROVIDER_ID) as
+            | { accountId: string }
+            | undefined
+        )?.accountId;
+
+      /**
+       * Who may link Google now (spec: "Google stays available as recovery when configured"): the
+       * owner, signed in here, with no Google account yet, while a Google client is saved.
+       */
+      const linkTarget = (): { userId: string; email: string } | undefined => {
+        const me = readSignedInUser();
+        const owner = readOwner();
+        if (me === undefined || owner === undefined || me.userId !== owner.userId) return undefined;
+        if (googleSubOf(me.userId) !== undefined || (googleClient?.get() ?? null) === null) return undefined;
+        return { userId: me.userId, email: me.email };
+      };
+
+      const userIdsNow = (): Set<string> =>
+        new Set((db.prepare(`SELECT id FROM ${AUTH_TABLES.user}`).all() as { id: string }[]).map((r) => r.id));
+
+      /**
+       * Review I1: a passkey-first sign-up that failed after its account was made (the passkey insert,
+       * the session) leaves no account behind. Better Auth's sqlite adapter runs without transactions,
+       * so the account row is already committed; any account this request made that has no passkey
+       * and no Google account is removed. (`readOwner` also ignores such an account meanwhile.)
+       */
+      const dropAccountsWithoutCredential = (before: Set<string>): void => {
+        inSavepoint(db, () => {
+          for (const id of userIdsNow()) {
+            if (before.has(id)) continue;
+            db.prepare(
+              `DELETE FROM ${AUTH_TABLES.user} WHERE id = ?
+                 AND NOT EXISTS (SELECT 1 FROM ${AUTH_TABLES.passkey} WHERE userId = ?)
+                 AND NOT EXISTS (SELECT 1 FROM ${AUTH_TABLES.account} WHERE userId = ?)`,
+            ).run(id, id, id);
+          }
+        });
       };
 
       const stateRef = yield* SubscriptionRef.make<AuthState>(readState());
@@ -341,13 +398,27 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
           return user === undefined ? undefined : { kind: "existing", ...user };
         },
         validate: ({ action, providerId, sub, userId, proof }) => {
-          if (liveFor(proof) === undefined) return ATTEMPT_DEAD;
+          const attempt = liveFor(proof);
+          if (attempt === undefined) return ATTEMPT_DEAD;
+          // Review R2: a link happens only in the explicit link-google flow, for the signed-in owner.
+          if (action === "link-account") {
+            const target = linkTarget();
+            return attempt.purpose === "link-google" && providerId === GOOGLE_PROVIDER_ID && target !== undefined && userId === target.userId
+              ? undefined
+              : NOT_OWNER;
+          }
+          if (attempt.purpose !== "sign-in") return NOT_OWNER;
           const owner = readOwner();
           if (owner === undefined) return undefined;
           if (providerId !== GOOGLE_PROVIDER_ID) return NOT_OWNER;
           if (owner.googleSub !== null) return sub === owner.googleSub ? undefined : NOT_OWNER;
-          // A passkey-only owner may add their Google account; nobody else may.
-          return action === "link-account" && userId === owner.userId ? undefined : NOT_OWNER;
+          // A passkey-only owner's Google account is linked from Settings (link-google), never here.
+          return NOT_OWNER;
+        },
+        accountLinked: (account, proof) => {
+          const attempt = liveFor(proof);
+          if (attempt?.purpose !== "link-google" || account.providerId !== GOOGLE_PROVIDER_ID) return;
+          attempts.bind(attempt.id);
         },
         // Adding a passkey never signs anyone in: only a sign-in attempt makes a session.
         mayCreateSession: (proof) => liveFor(proof)?.purpose === "sign-in",
@@ -389,6 +460,7 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
               googleClient: client,
               discoveryUrl: config.discoveryUrl,
               hooks,
+              failPasskeyInsertFile: config.failPasskeyInsertFile,
             }),
           };
         }
@@ -440,13 +512,26 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
           return page(HTTP_GONE, ceremonyPage(PAGE_COPY.unavailable, PAGE_COPY.didntFinishNote));
         }
         // In-process: no Better Auth route but the callback is reachable over HTTP (`handleApi`).
-        const started = await auth.api
-          .signInSocial({
-            body: { provider: GOOGLE_PROVIDER_ID, callbackURL: AUTH_DONE_PATH, errorCallbackURL: AUTH_DONE_PATH, disableRedirect: true },
-            headers: new Headers(),
-            asResponse: true,
-          })
-          .catch(() => null);
+        let started: Response | null;
+        if (attempt.purpose === "link-google") {
+          // Review R2: the explicit link, for the signed-in owner only (checked again at the callback).
+          const target = linkTarget();
+          const link = (auth.api as unknown as Record<string, (args: unknown) => Promise<Response>>).aftermathLinkGoogle;
+          started =
+            target === undefined || link === undefined
+              ? null
+              : await link({ body: { ...target, callbackURL: AUTH_DONE_PATH, errorCallbackURL: AUTH_DONE_PATH }, headers: new Headers(), asResponse: true }).catch(() => null);
+        } else if (attempt.purpose === "sign-in") {
+          started = await auth.api
+            .signInSocial({
+              body: { provider: GOOGLE_PROVIDER_ID, callbackURL: AUTH_DONE_PATH, errorCallbackURL: AUTH_DONE_PATH, disableRedirect: true },
+              headers: new Headers(),
+              asResponse: true,
+            })
+            .catch(() => null);
+        } else {
+          started = null;
+        }
         const body = started === null ? null : ((await started.json().catch(() => null)) as { url?: unknown } | null);
         const state = typeof body?.url === "string" ? stateOfUrl(body.url) : undefined;
         if (started === null || !started.ok || typeof body?.url !== "string" || state === undefined) {
@@ -474,6 +559,9 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         const attempt = key === undefined ? undefined : attempts.peek(key);
         if (attempt?.status === "bound" && attempt.purpose === "add-passkey") {
           return page(HTTP_OK, ceremonyPage(PAGE_COPY.passkeyAdded, PAGE_COPY.passkeyAddedNote), clear);
+        }
+        if (attempt?.status === "bound" && attempt.purpose === "link-google") {
+          return page(HTTP_OK, ceremonyPage(PAGE_COPY.googleLinked, PAGE_COPY.googleLinkedNote), clear);
         }
         if (attempt?.status === "bound") {
           const state = SubscriptionRef.getUnsafe(stateRef);
@@ -544,15 +632,19 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         // Only what the ceremony needs goes on: a registration makes a session only for a new account.
         const response = (body as { response?: unknown }).response;
         const forwarded = route.kind === "register" ? { response, createSession: mode === "register" } : { response };
+        const signUp = route.kind === "register" && mode === "register";
+        const before = signUp ? userIdsNow() : undefined;
         const answer = await auth.handler(new Request(url, { method: "POST", headers, body: JSON.stringify(forwarded) })).catch(() => null);
+        if ((answer === null || !answer.ok) && before !== undefined) dropAccountsWithoutCredential(before);
         if (answer === null) return new Response(null, { status: HTTP_GONE });
         if (!answer.ok) return new Response(await answer.text(), { status: answer.status, headers: answer.headers });
         // A new session binds in the session hook; an added passkey ends its attempt here.
         if (mode === "add") attempts.bind(attempt.id);
-        // The answer names the session (its token too): the page gets `{ ok: true }` and the cookies,
-        // which `/auth/done` takes back.
+        // The answer names the session (its token too): the page gets `{ ok: true }`, and of the
+        // cookies only Better Auth's own bookkeeping ones (`/auth/done` takes them back). The session
+        // cookie is dropped (review M3): nothing uses it, and `Path=/` would reach every localhost app.
         const out = new Headers({ "content-type": "application/json", "cache-control": "no-store" });
-        for (const cookie of answer.headers.getSetCookie()) out.append("set-cookie", cookie);
+        for (const cookie of answer.headers.getSetCookie()) if (!SESSION_COOKIE.test(cookie)) out.append("set-cookie", cookie);
         return new Response(JSON.stringify({ ok: true }), { status: HTTP_OK, headers: out });
       };
 
@@ -564,11 +656,20 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         onSignOut: Stream.fromPubSub(signOuts),
         start: (method, purpose) =>
           Effect.suspend(() => {
-            if (method === "google" && purpose !== "sign-in") return Effect.fail(new AuthUnavailable({ reason: "method-unavailable" }));
-            if (method === "google" && (googleClient?.get() ?? null) === null) return Effect.fail(new AuthUnavailable({ reason: "google-not-set-up" }));
-            // A passkey is added only to the account signed in here (`/auth/begin` checks again).
-            if (method === "passkey" && purpose === "add-passkey" && readSignedInUser() === undefined) {
-              return Effect.fail(new AuthUnavailable({ reason: "not-signed-in" }));
+            const unavailable = (reason: AuthUnavailable["reason"]) => Effect.fail(new AuthUnavailable({ reason }));
+            const googleSet = (googleClient?.get() ?? null) !== null;
+            if (method === "google") {
+              if (purpose === "add-passkey") return unavailable("method-unavailable");
+              if (!googleSet) return unavailable("google-not-set-up");
+              // Linking is for the signed-in owner with no Google account yet (`/auth/begin` and the callback check again).
+              if (purpose === "link-google" && readSignedInUser() === undefined) return unavailable("not-signed-in");
+              if (purpose === "link-google" && linkTarget() === undefined) return unavailable("method-unavailable");
+            } else {
+              if (purpose === "link-google") return unavailable("method-unavailable");
+              // A passkey is added only to the account signed in here (`/auth/begin` checks again).
+              if (purpose === "add-passkey" && readSignedInUser() === undefined) return unavailable("not-signed-in");
+              // Passkey-first sign-up only while Google is not set up (spec Goal 1).
+              if (purpose === "sign-in" && readOwner() === undefined && googleSet) return unavailable("method-unavailable");
             }
             if (port === undefined) return Effect.fail(new AuthUnavailable({ reason: "method-unavailable" }));
             if (localhostTaken) return Effect.fail(new AuthUnavailable({ reason: "localhost-taken" }));
@@ -576,7 +677,44 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
             return Effect.succeed({ url: `http://localhost:${port}${AUTH_BEGIN_PATH}?${AUTH_ATTEMPT_PARAM}=${attempt.id}` });
           }),
         cancel: Effect.sync(() => attempts.cancel()),
-        options: Effect.sync(() => ({ google: (googleClient?.get() ?? null) !== null, ownerExists: readOwner() !== undefined })),
+        options: Effect.sync(() => {
+          const me = readSignedInUser();
+          return {
+            google: (googleClient?.get() ?? null) !== null,
+            ownerExists: readOwner() !== undefined,
+            accountHasGoogle: me !== undefined && googleSubOf(me.userId) !== undefined,
+          };
+        }),
+        listPasskeys: Effect.sync(() => {
+          const me = readSignedInUser();
+          if (me === undefined) return [];
+          const rows = db
+            .prepare(`SELECT id, credentialID AS credentialId, createdAt FROM ${AUTH_TABLES.passkey} WHERE userId = ? ORDER BY createdAt, rowid`)
+            .all(me.userId) as { id: string; credentialId: string; createdAt: unknown }[];
+          return rows.map((r) => ({ id: r.id, credentialId: r.credentialId, createdAt: r.createdAt === null ? null : String(r.createdAt) }));
+        }),
+        // Review R3: one of the signed-in account's passkeys, never its last way to sign in.
+        deletePasskey: (id) =>
+          Effect.suspend(() => {
+            const me = readSignedInUser();
+            if (me === undefined) return Effect.fail(new PasskeyDeleteRefused({ reason: "not-signed-in" }));
+            let refusal: PasskeyDeleteRefused["reason"] | undefined;
+            inSavepoint(db, () => {
+              const mine = db.prepare(`SELECT 1 FROM ${AUTH_TABLES.passkey} WHERE id = ? AND userId = ?`).get(id, me.userId);
+              if (mine === undefined) {
+                refusal = "not-found";
+                return;
+              }
+              const count = Number((db.prepare(`SELECT count(*) AS n FROM ${AUTH_TABLES.passkey} WHERE userId = ?`).get(me.userId) as { n: number }).n);
+              const accounts = Number((db.prepare(`SELECT count(*) AS n FROM ${AUTH_TABLES.account} WHERE userId = ?`).get(me.userId) as { n: number }).n);
+              if (count <= 1 && accounts === 0) {
+                refusal = "last-credential";
+                return;
+              }
+              db.prepare(`DELETE FROM ${AUTH_TABLES.passkey} WHERE id = ? AND userId = ?`).run(id, me.userId);
+            });
+            return refusal === undefined ? Effect.void : Effect.fail(new PasskeyDeleteRefused({ reason: refusal }));
+          }),
         signOut: Effect.gen(function* () {
           yield* Effect.sync(() => {
             inSavepoint(db, () => db.exec(`DELETE FROM auth_binding; DELETE FROM ${AUTH_TABLES.session};`));

@@ -18,6 +18,8 @@ export const authHandlersLayer = AuthRpcs.toLayer(
       AuthAttempt: () => auth.attempt.pipe(dbBoundaryStream("AuthAttempt")),
       GetSignInOptions: () => auth.options.pipe(dbBoundary("GetSignInOptions")),
       SignOut: () => auth.signOut.pipe(dbBoundary("SignOut")),
+      ListPasskeys: () => auth.listPasskeys.pipe(dbBoundary("ListPasskeys")),
+      DeletePasskey: ({ id }) => auth.deletePasskey(id).pipe(dbBoundary("DeletePasskey")),
     };
   }),
 );

@@ -15,6 +15,8 @@ export const PAGE_COPY = {
   unavailable: "This sign-in method isn't available yet",
   passkeyAdded: "Passkey added",
   passkeyAddedNote: "You can sign in with it from Aftermath's Settings. You can close this tab.",
+  googleLinked: "Google linked",
+  googleLinkedNote: "You can now also sign in with Google. You can close this tab.",
 } as const;
 
 /** The passkey page (`/auth/begin` for a passkey attempt), per mode. */

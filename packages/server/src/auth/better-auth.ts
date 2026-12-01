@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { randomBytes } from "node:crypto";
 import {
@@ -13,7 +14,9 @@ import {
 } from "@aftermath/contracts";
 import { kyselyAdapter } from "@better-auth/kysely-adapter";
 import { passkey } from "@better-auth/passkey";
-import { APIError } from "better-auth/api";
+import { APIError, createAuthEndpoint } from "better-auth/api";
+import { generateIdTokenNonce, generateState } from "better-auth/oauth2";
+import { z } from "zod";
 import { NodeSqliteDialect } from "@better-auth/kysely-adapter/node-sqlite-dialect";
 import { type BetterAuthOptions, betterAuth } from "better-auth";
 import type { DBAdapter, DBTransactionAdapter } from "better-auth/adapters";
@@ -87,6 +90,8 @@ export type PasskeyTarget = { readonly kind: "existing"; readonly userId: string
 export const FLOW_HEADER = "x-aftermath-auth-flow";
 
 export interface AuthHooks {
+  /** A Google account was linked (an explicit link-google flow): its attempt binds. */
+  readonly accountLinked: (account: { userId: string; providerId: string }, proof: FlowProof) => void;
   /** The account a passkey registration is for, from the request's attempt cookie. */
   readonly passkeyTarget: (cookie: string | null) => PasskeyTarget | undefined;
   /** Refusal code (the `/auth/done?error=` value), or undefined to allow. */
@@ -104,6 +109,8 @@ export interface BetterAuthConfig {
   readonly googleClient: GoogleClient | null;
   readonly discoveryUrl: string;
   readonly hooks: AuthHooks;
+  /** E2E only: while this file exists, storing a passkey fails (the passkey-first atomicity test). */
+  readonly failPasskeyInsertFile?: string | undefined;
 }
 
 type HookContext =
@@ -117,10 +124,11 @@ const cookieOf = (context: HookContext): string | null =>
 
 /** The flow: the callback's OAuth `state` (its query), or a passkey verify's checked challenge. */
 const stateOf = (context: HookContext): string | undefined => {
-  const fromQuery = context?.query?.state;
-  if (typeof fromQuery === "string") return fromQuery;
+  // The checked flow header wins: `handleApi` sets it only after matching it to the live attempt.
   const fromHeader = context?.headers?.get(FLOW_HEADER) ?? context?.request?.headers.get(FLOW_HEADER) ?? null;
   if (fromHeader !== null && fromHeader !== "") return fromHeader;
+  const fromQuery = context?.query?.state;
+  if (typeof fromQuery === "string") return fromQuery;
   if (context?.request === undefined) return undefined;
   try {
     return new URL(context.request.url).searchParams.get("state") ?? undefined;
@@ -194,9 +202,64 @@ const hashingSessions = <A extends DBTransactionAdapter>(adapter: A): A => {
   } as unknown as A;
 };
 
-const hashingAdapter = (base: DBAdapter): DBAdapter => ({
-  ...hashingSessions(base),
-  transaction: (callback) => base.transaction((trx) => callback(hashingSessions(trx))),
+const PASSKEY_MODEL = "passkey";
+
+/** E2E only: storing a passkey fails while `failFile` exists (a stand-in for SQLITE_BUSY and the like). */
+const failingPasskeys = <A extends DBTransactionAdapter>(adapter: A, failFile: string | undefined): A => {
+  if (failFile === undefined) return adapter;
+  const call = adapter as unknown as Record<string, (args: AnyArgs) => Promise<unknown>>;
+  return {
+    ...adapter,
+    create: async (args: AnyArgs) => {
+      if (args.model === PASSKEY_MODEL && existsSync(failFile)) throw new Error("test switch: passkey insert failed");
+      return call.create!(args);
+    },
+  } as unknown as A;
+};
+
+const hashingAdapter = (base: DBAdapter, failFile: string | undefined): DBAdapter => ({
+  ...failingPasskeys(hashingSessions(base), failFile),
+  transaction: (callback) => base.transaction((trx) => callback(failingPasskeys(hashingSessions(trx), failFile))),
+});
+
+/**
+ * The explicit link flow (spec: "Google stays available as recovery when configured"): an
+ * in-process-only endpoint (`SERVER_ONLY`, and not in `handleApi`'s allowlist) that starts a Google
+ * authorization whose state carries `link: { userId, email }`, the way Better Auth's own
+ * `link-social` does from a session. The caller (`/auth/begin` for a live link-google attempt of
+ * the signed-in owner) is the guard; the callback then links through Better Auth's
+ * `linkOAuthAccount`, which runs `validateUserInfo` (action `link-account`) again.
+ */
+const LINK_ENDPOINT_PATH = "/aftermath/link-google";
+const linkPlugin = (redirectURI: string) => ({
+  id: "aftermath-link-google",
+  endpoints: {
+    aftermathLinkGoogle: createAuthEndpoint(
+      LINK_ENDPOINT_PATH,
+      {
+        method: "POST",
+        body: z.object({ userId: z.string(), email: z.string(), callbackURL: z.string(), errorCallbackURL: z.string() }),
+        metadata: { SERVER_ONLY: true },
+      },
+      async (c) => {
+        const providers = (c.context.socialProviders ?? []) as unknown as readonly ({ id: string } | (() => Promise<{ id: string }>))[];
+        let provider: Record<string, unknown> | undefined;
+        for (const entry of providers) {
+          const value = typeof entry === "function" ? await entry() : entry;
+          if (value.id === GOOGLE_PROVIDER_ID) provider = value as Record<string, unknown>;
+        }
+        if (provider === undefined) throw new APIError("NOT_FOUND", { message: "Google is not set up" });
+        const idTokenNonce = generateIdTokenNonce(provider as unknown as Parameters<typeof generateIdTokenNonce>[0]);
+        const state = await generateState(c as unknown as Parameters<typeof generateState>[0], {
+          link: { userId: c.body.userId, email: c.body.email },
+          idTokenNonce,
+        });
+        const create = provider.createAuthorizationURL as (data: Record<string, unknown>) => Promise<URL> | URL;
+        const url = await create({ state: state.state, codeVerifier: state.codeVerifier, idTokenNonce, redirectURI });
+        return c.json({ url: url.toString() });
+      },
+    ),
+  },
 });
 
 /** A passkey-first sign-up's self-asserted name and email (the page sends them as `context`). */
@@ -276,6 +339,7 @@ export const makeBetterAuth = (config: BetterAuthConfig) => {
               },
             ],
           }),
+          linkPlugin(`${config.origin}${GOOGLE_CALLBACK_PATH}`),
         ]),
   ];
   return betterAuth({
@@ -284,7 +348,8 @@ export const makeBetterAuth = (config: BetterAuthConfig) => {
     basePath: BETTER_AUTH_BASE_PATH,
     trustedOrigins: [config.origin],
     secret: config.secret,
-    database: (options: BetterAuthOptions) => hashingAdapter(kyselyAdapter(new Kysely({ dialect: new NodeSqliteDialect({ database: db }) }), { type: "sqlite" })(options)),
+    database: (options: BetterAuthOptions) =>
+      hashingAdapter(kyselyAdapter(new Kysely({ dialect: new NodeSqliteDialect({ database: db }) }), { type: "sqlite" })(options), config.failPasskeyInsertFile),
     telemetry: { enabled: false },
     logger: {
       level: "error",
@@ -313,7 +378,14 @@ export const makeBetterAuth = (config: BetterAuthConfig) => {
       },
     },
     session: { modelName: AUTH_TABLES.session, expiresIn: SESSION_LIFETIME_S },
-    account: { modelName: AUTH_TABLES.account },
+    account: {
+      modelName: AUTH_TABLES.account,
+      // Pinned, not left to defaults (review M4): an email (a passkey-first owner's is self-asserted)
+      // never links a Google account by itself. Linking happens only through the explicit,
+      // attempt-bound link-google flow, where the owner chose the Google account (so its email may
+      // differ from the self-asserted one).
+      accountLinking: { enabled: true, disableImplicitLinking: true, requireLocalEmailVerified: true, allowDifferentEmails: true },
+    },
     verification: { modelName: AUTH_TABLES.verification },
     databaseHooks: {
       session: {
@@ -328,6 +400,9 @@ export const makeBetterAuth = (config: BetterAuthConfig) => {
         // Aftermath never calls Google with these: they are not written at all.
         create: {
           before: async (account) => ({ data: { ...account, accessToken: null, refreshToken: null, idToken: null } }),
+          after: async (account, context) => {
+            hooks.accountLinked({ userId: account.userId, providerId: account.providerId }, proofOf(context));
+          },
         },
         update: {
           before: async (account) => ({ data: { ...account, accessToken: null, refreshToken: null, idToken: null } }),
