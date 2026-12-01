@@ -1,3 +1,4 @@
+import { lstatSync } from "node:fs";
 import { isAbsolute, join, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
@@ -194,6 +195,62 @@ const writesProjectConfig = (cwd: string, toolName: string, input: unknown, root
   }
 };
 
+/**
+ * The physical spellings of a write tool's target: the kernel's (symlinks followed before `..`)
+ * and the lexical one (`..` folded first), as `writesProjectConfig` resolves them. Throws when
+ * either cannot be resolved.
+ */
+const targetCandidates = (cwd: string, target: string): ReadonlyArray<string> => {
+  const raw = isAbsolute(target) ? target : `${cwd}${sep}${target}`;
+  return [physicalPath(raw), physicalPath(resolve(cwd, target))];
+};
+
+/**
+ * Final must-fix (a), owner ruling 2026-12-01: a write tool whose target lies outside every one of
+ * the turn's roots (the cwd, the project root, its held worktrees), by either spelling, compared
+ * case-folded on a case-insensitive volume (`isInsideExcluded`'s fold). A non-owner would otherwise
+ * approve their own write to the owner's `~/.zshrc`, `~/.claude/settings.json`, `~/.claude.json`,
+ * `~/Library/LaunchAgents` or another project's `.claude/`: host execution as the owner later.
+ * Anything that cannot be resolved counts as outside (fail closed).
+ */
+const writesOutsideRoots = (cwd: string, toolName: string, input: unknown, roots: ReadonlyArray<string>): boolean => {
+  if (!WRITE_TOOLS.includes(toolName)) return false;
+  const target = writeTarget(input);
+  if (typeof target !== "string" || target === "") return true;
+  try {
+    const realRoots = [cwd, ...roots].map(physicalPath);
+    return targetCandidates(cwd, target).some((c) => !realRoots.some((root) => isInsideExcluded(root, c)));
+  } catch {
+    return true;
+  }
+};
+
+const ENOENT = "ENOENT";
+
+/**
+ * Final must-fix (b): a write tool whose existing target is not a regular file with a single link.
+ * A hardlink to `.mcp.json` (or to a file under `.claude/`) has a name of its own, so the config
+ * rule cannot see it, and a write in place changes the config. A missing target is fine; any other
+ * failure to read it counts as linked (fail closed).
+ */
+const writesLinkedFile = (cwd: string, toolName: string, input: unknown): boolean => {
+  if (!WRITE_TOOLS.includes(toolName)) return false;
+  const target = writeTarget(input);
+  if (typeof target !== "string" || target === "") return true;
+  try {
+    return targetCandidates(cwd, target).some((c) => {
+      try {
+        const stats = lstatSync(c);
+        return !stats.isFile() || stats.nlink > 1;
+      } catch (error) {
+        return (error as { code?: unknown } | null)?.code !== ENOENT;
+      }
+    });
+  } catch {
+    return true;
+  }
+};
+
 /** The single approval policy, rules in order. */
 export const decide = (d: DecideInput): Decision => {
   // Task 5b fix round 2: before the mode and the always-list, so neither can skip it.
@@ -204,6 +261,10 @@ export const decide = (d: DecideInput): Decision => {
   // denies it; this binds the Write tools), however it is spelled. Refused, not asked: the
   // non-owner answers their own asks.
   if (d.forceAsk === true && writesProjectConfig(d.cwd, d.toolName, d.input, d.configRoots ?? [])) return { kind: "deny" };
+  // Final must-fix (a) and (b): nor anything outside the turn's roots, nor a hardlinked file. Refused,
+  // not asked, for the same reason. The owner's turns (`forceAsk` false) still ask as before.
+  if (d.forceAsk === true && writesOutsideRoots(d.cwd, d.toolName, d.input, d.configRoots ?? [])) return { kind: "deny" };
+  if (d.forceAsk === true && writesLinkedFile(d.cwd, d.toolName, d.input)) return { kind: "deny" };
   const outside = outsidePath(d.cwd, d.toolName, d.input, d.blockedPath, d.excluded);
   if (Option.isSome(outside)) {
     return { kind: "ask", reason: "outside-cwd", path: outside.value, allowAlways: false };
