@@ -149,11 +149,16 @@ export const resolveProject = (
       return chat(field(payload, "chatKey"));
     case "device-session": {
       // Input and close (fix round 1, I2): only on a session whose capability this account was
-      // granted (its open or take-over). Another chat's session, whose id `DeviceInUse` names, is
-      // taken over first (attributed), never driven or closed from outside; it reads as missing.
+      // granted (its own open or take-over). Another chat's session, whose id `DeviceInUse` names,
+      // is taken over first (attributed), never driven or closed from outside; it reads as missing.
+      // A `secondary` (fix round 2): checked after the guard registers the call, never before.
       const id = field(payload, "deviceSessionId");
-      if (deps.deviceSessionGrantee(id) !== caller.accountId) return Effect.fail(notFound(DEVICE_SESSION_WHAT, id));
-      return session(id);
+      return Effect.map(session(id), (resolution) => ({
+        ...resolution,
+        secondary: Effect.suspend(() =>
+          deps.deviceSessionGrantee(id) === caller.accountId ? Effect.void : Effect.fail(notFound(DEVICE_SESSION_WHAT, id)),
+        ),
+      }));
     }
     case "device-take-over":
       return Effect.gen(function* () {

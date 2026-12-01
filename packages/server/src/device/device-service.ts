@@ -215,6 +215,8 @@ type Started =
 interface Booting {
   readonly chatKey: string;
   readonly abort: AbortController;
+  /** Task 12 fix round 2: the paired account whose open this boot is (undefined: this Mac's window). */
+  readonly by: string | undefined;
 }
 
 /** A `DEVICE_MSG_JSON` message. */
@@ -403,13 +405,17 @@ export class DeviceManager {
 
   // ------------------------------------------------------------ opening
 
-  /** `by`: the paired account opening it (Task 12), undefined for this Mac's own window. */
-  async open(platform: DevicePlatform, id: string, chatKey: string, by?: string): Promise<DeviceOpened> {
+  /**
+   * `by`: the paired account opening it (Task 12), undefined for this Mac's own window. `person`: a
+   * paired non-owner (fix round 2, N1): from the holding chat it is re-granted only a session that
+   * is already theirs; another's answers `DeviceInUse`, and Take over (attributed) is the way in.
+   */
+  async open(platform: DevicePlatform, id: string, chatKey: string, by?: string, person = false): Promise<DeviceOpened> {
     if (this.stopping) throw new DeviceUnavailable({ reason: "server-stopping" });
     const key = deviceKey(platform, id);
     // Serialised per device: a second chat waits for a boot in progress, then sees its owner.
     const previous = this.opening.get(key) ?? Promise.resolve();
-    const attempt = previous.catch(() => undefined).then(() => this.openNow(platform, id, chatKey, by));
+    const attempt = previous.catch(() => undefined).then(() => this.openNow(platform, id, chatKey, by, person));
     this.opening.set(key, attempt);
     try {
       return await attempt;
@@ -419,18 +425,19 @@ export class DeviceManager {
   }
 
   /** Abandons `chatKey`'s boot of this device, if one is running. */
-  cancelOpen(platform: DevicePlatform, id: string, chatKey: string): void {
+  /** `by`, `person`: as `open`; a person cancels only a boot of their own open (fix round 2). */
+  cancelOpen(platform: DevicePlatform, id: string, chatKey: string, by?: string, person = false): void {
     const booting = this.booting.get(deviceKey(platform, id));
-    if (booting !== undefined && booting.chatKey === chatKey) booting.abort.abort();
+    if (booting !== undefined && booting.chatKey === chatKey && (!person || booting.by === by)) booting.abort.abort();
   }
 
-  private async openNow(platform: DevicePlatform, id: string, chatKey: string, by?: string): Promise<DeviceOpened> {
+  private async openNow(platform: DevicePlatform, id: string, chatKey: string, by?: string, person = false): Promise<DeviceOpened> {
     if (this.stopping) throw new DeviceUnavailable({ reason: "server-stopping" });
     const key = deviceKey(platform, id);
     const existingId = this.byDevice.get(key);
     const existing = existingId === undefined ? undefined : this.sessions.get(existingId);
     if (existing !== undefined && !existing.ended) {
-      if (existing.chatKey === chatKey) return this.grant(existing, by);
+      if (existing.chatKey === chatKey && (!person || existing.grantedTo === by)) return this.grant(existing, by);
       throw new DeviceInUse({
         reason: "in-use",
         chatKey: existing.chatKey,
@@ -439,7 +446,7 @@ export class DeviceManager {
         ...(existing.takenBy === undefined ? {} : { actor: existing.takenBy }),
       });
     }
-    const booting: Booting = { chatKey, abort: new AbortController() };
+    const booting: Booting = { chatKey, abort: new AbortController(), by };
     this.booting.set(key, booting);
     let session: Session;
     try {
@@ -1188,13 +1195,16 @@ export const deviceHandlersLayer = DeviceRpcs.toLayer(
         }),
       OpenDevice: ({ platform, id, chatKey }) =>
         Effect.flatMap(currentRemote, (remote) =>
-          Effect.tryPromise({ try: () => devices.open(platform, id, chatKey, remote?.accountId), catch: typed }),
+          Effect.tryPromise({ try: () => devices.open(platform, id, chatKey, remote?.accountId, remote !== undefined && !remote.isOwner), catch: typed }),
         ).pipe(
           Effect.catchTag("DeviceInUse", (inUse) =>
             Effect.flatMap(access.seesChat(inUse.chatKey), (sees) => Effect.fail(sees ? inUse : NOT_FOUND_DEVICE)),
           ),
         ),
-      CancelDeviceOpen: ({ platform, id, chatKey }) => Effect.sync(() => devices.cancelOpen(platform, id, chatKey)),
+      CancelDeviceOpen: ({ platform, id, chatKey }) =>
+        Effect.flatMap(currentRemote, (remote) =>
+          Effect.sync(() => devices.cancelOpen(platform, id, chatKey, remote?.accountId, remote !== undefined && !remote.isOwner)),
+        ),
       TakeOverDevice: ({ deviceSessionId, chatKey }) =>
         attributed(db)(
           Effect.flatMap(currentActor, (actor) =>
@@ -1210,12 +1220,25 @@ export const deviceHandlersLayer = DeviceRpcs.toLayer(
                 : addAfter({ projectId: thread.projectId, threadId: chatKey, subject: thread.title, line: DEVICE_TAKEN_OVER_LINE, actor }),
             ).pipe(Effect.catchCause(() => Effect.void)),
         ),
-      CloseDevice: ({ deviceSessionId }) => Effect.sync(() => devices.close(deviceSessionId)),
+      // A person's input and close act only on a session granted to them (the guard checks it after
+      // registering the call); checked again here in the same tick as the action (fix round 2), so a
+      // take-over landing in between lets nothing through.
+      CloseDevice: ({ deviceSessionId }) =>
+        Effect.flatMap(currentRemote, (remote) =>
+          Effect.sync(() => {
+            if (remote !== undefined && !remote.isOwner && devices.grantedToOf(deviceSessionId) !== remote.accountId) return;
+            devices.close(deviceSessionId);
+          }),
+        ),
       DeviceInput: ({ deviceSessionId, event }) =>
-        Effect.tryPromise({
-          try: () => devices.input(deviceSessionId, event),
-          catch: (error) => (error instanceof DeviceInputFailed ? error : new DeviceSessionNotFound({ deviceSessionId })),
-        }),
+        Effect.flatMap(currentRemote, (remote) =>
+          remote !== undefined && !remote.isOwner && devices.grantedToOf(deviceSessionId) !== remote.accountId
+            ? Effect.fail(new DeviceSessionNotFound({ deviceSessionId }))
+            : Effect.tryPromise({
+                try: () => devices.input(deviceSessionId, event),
+                catch: (error) => (error instanceof DeviceInputFailed ? error : new DeviceSessionNotFound({ deviceSessionId })),
+              }),
+        ),
     };
   }),
 );
