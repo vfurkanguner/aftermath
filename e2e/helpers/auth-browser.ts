@@ -30,8 +30,8 @@ export const CAPTURE_BROWSER_INSTALL = `PLAYWRIGHT_BROWSERS_PATH=e2e/.browsers p
 
 /** Better Auth's session cookie (`<prefix>.session_token`; the prefix is `better-auth`). */
 const SESSION_COOKIE = /(?:^|\s|,)(?:__Secure-)?better-auth\.session_token=([^;,\s]*)/g;
-/** The attempt cookie `/auth/begin` sets (its value is a per-ceremony secret, for the scans). */
-const ATTEMPT_COOKIE = /(?:^|\s|,)aftermath_auth_attempt=([^;,\s]+)/g;
+/** The attempt cookies `/auth/begin` sets (`aftermath_auth_*`; their value is a per-ceremony secret, for the scans). */
+const ATTEMPT_COOKIE = /(?:^|\s|,)aftermath_auth_[a-z]+=([^;,\s]+)/g;
 /** The spec's Google redirect (`/api/auth/oauth2/callback/google`). */
 const CALLBACK_PATH = "/api/auth/oauth2/callback/google";
 const NAVIGATION_MS = 15_000;

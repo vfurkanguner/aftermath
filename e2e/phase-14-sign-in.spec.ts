@@ -925,8 +925,11 @@ const PASSKEY_ROUTES: readonly [string, string][] = [
   ["GET", "/api/auth/passkey/generate-authenticate-options"],
   ["POST", "/api/auth/passkey/verify-authentication"],
 ];
-/** The only paths the attempt cookie may be scoped to. */
+/** The app's attempt cookies (`aftermath_auth_*`, one per path) and the only paths they may be scoped to. */
+const APP_ATTEMPT_COOKIE = /^aftermath_auth_/;
 const ATTEMPT_COOKIE_PATHS = ["/api/auth/oauth2/callback/google", "/auth/done", "/api/auth/passkey"];
+/** A Cookie header naming `value` under every attempt cookie name a route could read. */
+const attemptCookieHeader = (value: string): string => `aftermath_auth_passkey=${value}; ${ATTEMPT_COOKIE}=${value}`;
 
 const passkeyRows = (inst: Instance): { userId: string; credentialID: string }[] => {
   const db = new DatabaseSync(join(inst.dataDir, DB_FILE), { readOnly: true });
@@ -996,7 +999,7 @@ const ownerWithPasskey = async (inst: Instance, t: string): Promise<{ section: L
   const url = await startPasskey(inst, section, "add-passkey", 2);
   const page = await openPasskeyPage(url, "add");
   // While the ceremony runs, the attempt cookie is scoped to the routes that need it, never `/`.
-  const attemptCookies = (await page.context().cookies()).filter((c) => c.name === ATTEMPT_COOKIE);
+  const attemptCookies = (await page.context().cookies()).filter((c) => APP_ATTEMPT_COOKIE.test(c.name));
   expect(attemptCookies.length).toBeGreaterThan(0);
   for (const c of attemptCookies) expect(ATTEMPT_COOKIE_PATHS).toContain(c.path);
   await screenshot(page, t, "add-page");
@@ -1131,7 +1134,7 @@ test("passkey-first-refused-after-owner", async () => {
   // The same from another process holding the attempt id (it was in the URL).
   const fromProcess: Record<string, number> = {};
   for (const [method, path] of PASSKEY_ROUTES.filter(([, p]) => p.includes("regist"))) {
-    const res = await fetch(`${origin}${path}`, { method, headers: { cookie: `${ATTEMPT_COOKIE}=${attemptOf(url)}`, origin, "content-type": "application/json" }, ...(method === "POST" ? { body: "{}" } : {}) });
+    const res = await fetch(`${origin}${path}`, { method, headers: { cookie: attemptCookieHeader(attemptOf(url)), origin, "content-type": "application/json" }, ...(method === "POST" ? { body: "{}" } : {}) });
     fromProcess[`${method} ${path}`] = res.status;
     expect(res.status, path).toBe(HTTP_NOT_FOUND);
   }
@@ -1280,13 +1283,13 @@ test("passkey-unbound-page", async () => {
     }
   };
   await probe("no-cookie", undefined);
-  await probe("forged-cookie", `${ATTEMPT_COOKIE}=${randomBytes(32).toString("base64url")}`);
-  await probe("dead-attempt-id", `${ATTEMPT_COOKIE}=${attemptOf(dead)}`);
+  await probe("forged-cookie", attemptCookieHeader(randomBytes(32).toString("base64url")));
+  await probe("dead-attempt-id", attemptCookieHeader(attemptOf(dead)));
   // A live attempt the browser never opened: its id alone is no ceremony.
-  await probe("unopened-live-attempt-id", `${ATTEMPT_COOKIE}=${attemptOf(live)}`);
+  await probe("unopened-live-attempt-id", attemptCookieHeader(attemptOf(live)));
   // Opened in the browser: the id from the URL (a tool that read the browser's history) still is not the cookie.
   const livePage = await openPasskeyPage(live, "register");
-  await probe("opened-attempt-id", `${ATTEMPT_COOKIE}=${attemptOf(live)}`);
+  await probe("opened-attempt-id", attemptCookieHeader(attemptOf(live)));
   await screenshot(livePage, t, "live-page");
   await section.getByTestId("sign-in-cancel").click();
   // The cancelled page's own cookie no longer opens a route either.
