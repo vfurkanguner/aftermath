@@ -47,6 +47,11 @@ export interface RemoteAccessRegistryShape {
    * removed project ends and the change is published.
    */
   readonly setGrants: (accountId: string, projectIds: ReadonlyArray<string>) => Effect.Effect<GrantChange, NotFound>;
+  /**
+   * Announces grants already written by someone else's transaction (a pairing that adds projects
+   * to an existing account): publishes `{ granted, removed: [] }`, nothing else. Never re-replaces.
+   */
+  readonly announceGranted: (accountId: string, projectIds: ReadonlyArray<string>) => Effect.Effect<void>;
 }
 
 export class RemoteAccessRegistry extends Context.Service<RemoteAccessRegistry, RemoteAccessRegistryShape>()(
@@ -155,6 +160,8 @@ export const remoteAccessRegistryLayer = Layer.effect(
       watchGrants,
       grantsThenChanges,
       setGrants,
+      announceGranted: (accountId, projectIds) =>
+        projectIds.length === 0 ? Effect.void : PubSub.publish(published, { accountId, change: { granted: [...projectIds], removed: [] } }).pipe(Effect.asVoid),
     } satisfies RemoteAccessRegistryShape;
   }),
 );
