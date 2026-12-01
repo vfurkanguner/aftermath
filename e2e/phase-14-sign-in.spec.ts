@@ -59,7 +59,9 @@ import { target } from "./helpers/target";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
-import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
+import { captureBrowser, type CaptureBrowser, type VirtualCredential } from "./helpers/auth-browser";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeAccountName, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { openBoardViaKey } from "./helpers/board";
 import { send } from "./helpers/project";
@@ -882,4 +884,424 @@ test("signin-callback-replay-refused", async () => {
   await screenshot(a.page, t, "app");
   const hits = noSecretsLeft(a, [attemptOf(first), attemptOf(second), ...browser!.sessionTokens(), ...idTokensSoFar()]);
   evidence(t, { replayed: PAGE_DIDNT_FINISH, sessions: rows.sessions, secretHits: hits });
+});
+
+// ---------------------------------------------------------------- Task 3: passkeys
+//
+// How this can fail (written before the code):
+// - a passkey made on one Mac's page signs in from a page on another `localhost` port (the RP ID
+//   `localhost` has no port, so only the origin check stands between them), or the expected
+//   origin is the request's own (`Origin` header, `x-forwarded-host`) rather than the pinned
+//   `http://localhost:<current port>`;
+// - a local process (another app, a page on another port, a tool that read the begin URL from the
+//   browser's history) reaches a passkey route past the token guard and registers its own passkey
+//   for the owner, or signs up passkey-first and becomes this Mac's owner: no attempt, a dead
+//   attempt, a forged attempt cookie, the attempt id (from the URL) used as the cookie, an attempt
+//   that was never opened in the browser;
+// - passkey-first sign-up still works once the Mac has an owner (a second account appears), or
+//   the page offers it then;
+// - an add-passkey attempt adds the passkey to some account other than the signed-in one, or
+//   works while signed out;
+// - the virtual authenticator is not asked for user verification or a resident key
+//   (`residentKey: "required"`, `userVerification: "required"` not applied);
+// - `/auth/begin` without an attempt, or with a dead one, still runs a ceremony, binds a session or
+//   changes `AuthState`;
+// - the attempt cookie is sent to every path on every localhost port (`Path=/`), not only to the
+//   routes that need it (the callback, `/auth/done`, the passkey routes);
+// - the ceremony page's script cannot load (a token-guard 401 on `/auth/assets/ceremony.js`, a
+//   CSP that blocks it), or the page carries an inline script;
+// - after a passkey ceremony the browser keeps a Better Auth cookie, or the session token, the
+//   attempt id or the attempt cookie lands on disk or in the output.
+
+const COPY_SIGN_IN_PASSKEY = "Sign in with a passkey";
+const COPY_ADD_PASSKEY = "Add a passkey";
+const PAGE_PASSKEY_ADDED = "Passkey added";
+/** The passkey-only account of the spec's rig (C). Self-asserted, so made up here. */
+const DENIZ = { name: "Deniz Kaya", email: "deniz@e2e.aftermath.test" } as const;
+/** The passkey routes (Better Auth's passkey plugin under `/api/auth`). */
+const PASSKEY_ROUTES: readonly [string, string][] = [
+  ["GET", "/api/auth/passkey/generate-register-options"],
+  ["POST", "/api/auth/passkey/verify-registration"],
+  ["GET", "/api/auth/passkey/generate-authenticate-options"],
+  ["POST", "/api/auth/passkey/verify-authentication"],
+];
+/** The only paths the attempt cookie may be scoped to. */
+const ATTEMPT_COOKIE_PATHS = ["/api/auth/oauth2/callback/google", "/auth/done", "/api/auth/passkey"];
+
+const passkeyRows = (inst: Instance): { userId: string; credentialID: string }[] => {
+  const db = new DatabaseSync(join(inst.dataDir, DB_FILE), { readOnly: true });
+  try {
+    return db.prepare(`SELECT userId, credentialID FROM auth_passkey ORDER BY createdAt`).all() as { userId: string; credentialID: string }[];
+  } finally {
+    db.close();
+  }
+};
+
+const userIds = (inst: Instance): string[] => {
+  const db = new DatabaseSync(join(inst.dataDir, DB_FILE), { readOnly: true });
+  try {
+    return (db.prepare(`SELECT id FROM auth_user ORDER BY createdAt`).all() as { id: string }[]).map((r) => r.id);
+  } finally {
+    db.close();
+  }
+};
+
+const bindingMethods = (inst: Instance): string[] => {
+  const db = new DatabaseSync(join(inst.dataDir, DB_FILE), { readOnly: true });
+  try {
+    return (db.prepare(`SELECT method FROM auth_binding`).all() as { method: string }[]).map((r) => r.method);
+  } finally {
+    db.close();
+  }
+};
+
+/** Clicks a passkey button (`sign-in-passkey` or `add-passkey`) and returns the captured begin URL. */
+const startPasskey = async (inst: Instance, section: Locator, testId: "sign-in-passkey" | "add-passkey", n: number): Promise<string> => {
+  await section.getByTestId(testId).click();
+  await expect(section.getByTestId("sign-in-pending")).toBeVisible({ timeout: UI_MS });
+  await expect(section.getByTestId("sign-in-cancel")).toBeVisible();
+  const url = await nthCapturedUrl(inst, n);
+  const match = BEGIN_URL.exec(url);
+  expect(match).not.toBeNull();
+  expect(Number(match![1])).toBe(await inst.serverPort());
+  return url;
+};
+
+/** Opens a passkey begin URL in the capture browser with a virtual authenticator; checks the page's mode. */
+const openPasskeyPage = async (url: string, mode: "register" | "authenticate" | "add", credentials?: readonly VirtualCredential[]): Promise<Page> => {
+  const page = await browser!.follow(url);
+  await browser!.addVirtualAuthenticator(credentials);
+  await expect(page.getByTestId("passkey-ceremony"), `browser trail:\n${browser!.trail().join("\n")}`).toHaveAttribute("data-mode", mode, { timeout: UI_MS });
+  await expect(page.getByTestId("passkey-go")).toBeEnabled({ timeout: UI_MS });
+  return page;
+};
+
+const expectSignedInAs = async (section: Locator, who: { name: string; email: string }): Promise<void> => {
+  await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "true", { timeout: UI_MS });
+  await expect(section.getByTestId("sign-in-account")).toHaveText(`${who.name} · ${who.email}`);
+  await expect(section.getByTestId("sign-in-pending")).toHaveCount(0);
+};
+
+const signOutOf = async (section: Locator): Promise<void> => {
+  await section.getByTestId("sign-out").click();
+  await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false", { timeout: UI_MS });
+};
+
+/** Owner signs in with Google on `inst` and adds a passkey from Settings; returns the authenticator's credentials. */
+const ownerWithPasskey = async (inst: Instance, t: string): Promise<{ section: Locator; credentials: VirtualCredential[]; captured: number }> => {
+  const section = await readySignIn(inst);
+  await signInWithGoogle(inst, section, "owner", 1, t);
+  await expect(section.getByTestId("add-passkey")).toHaveText(COPY_ADD_PASSKEY, { timeout: UI_MS });
+  await screenshot(inst.page, t, "signed-in-google");
+  const url = await startPasskey(inst, section, "add-passkey", 2);
+  const page = await openPasskeyPage(url, "add");
+  // While the ceremony runs, the attempt cookie is scoped to the routes that need it, never `/`.
+  const attemptCookies = (await page.context().cookies()).filter((c) => c.name === ATTEMPT_COOKIE);
+  expect(attemptCookies.length).toBeGreaterThan(0);
+  for (const c of attemptCookies) expect(ATTEMPT_COOKIE_PATHS).toContain(c.path);
+  await screenshot(page, t, "add-page");
+  await page.getByTestId("passkey-go").click();
+  await expect(page.getByTestId("auth-result"), `browser trail:\n${browser!.trail().join("\n")}`).toHaveText(PAGE_PASSKEY_ADDED, { timeout: UI_MS });
+  await screenshot(page, t, "add-done");
+  // Still signed in with Google: adding a passkey makes no new session.
+  await expectSignedInAs(section, FAKE_ACCOUNTS.owner);
+  const credentials = await browser!.credentials();
+  expect(credentials.length).toBe(1);
+  expect(credentials[0]!.isResidentCredential).toBe(true);
+  expect(credentials[0]!.rpId).toBe("localhost");
+  return { section, credentials, captured: 2 };
+};
+
+test("passkey-add-sign-out-in", async () => {
+  const t = "passkey-add-sign-out-in";
+  await startAuthRig();
+  const a = track(await launchInstance("A", { env: authEnv() }));
+  const { section, credentials } = await ownerWithPasskey(a, t);
+  const owner = userIds(a);
+  expect(owner.length).toBe(1);
+  const keys = passkeyRows(a);
+  expect(keys.map((k) => k.userId)).toEqual(owner);
+  expect(keys[0]!.credentialID).toBe(credentials[0]!.credentialId);
+  expect(bindingMethods(a)).toEqual(["google"]);
+  await screenshot(a.page, t, "passkey-added");
+
+  await signOutOf(section);
+  expect(authRows(a).sessions).toBe(0);
+  await expect(section.getByTestId("sign-in-passkey")).toHaveText(COPY_SIGN_IN_PASSKEY);
+  await screenshot(a.page, t, "signed-out");
+
+  const url = await startPasskey(a, section, "sign-in-passkey", 3);
+  const page = await openPasskeyPage(url, "authenticate", credentials);
+  await screenshot(page, t, "sign-in-page");
+  await page.getByTestId("passkey-go").click();
+  await expect(page.getByTestId("auth-result"), `browser trail:\n${browser!.trail().join("\n")}`).toHaveText(PAGE_SIGNED_IN, { timeout: UI_MS });
+  await screenshot(page, t, "sign-in-done");
+  await expectSignedInAs(section, FAKE_ACCOUNTS.owner);
+  await screenshot(a.page, t, "signed-in-passkey");
+  expect(bindingMethods(a)).toEqual(["passkey"]);
+  const rows = authRows(a);
+  expect(rows.sessions).toBe(1);
+  expect(userIds(a)).toEqual(owner);
+  // The browser keeps nothing of the app's once `/auth/done` ran.
+  const appCookies = (await page.context().cookies()).filter((c) => c.domain === "localhost");
+  expect(appCookies).toEqual([]);
+
+  const hits = noSecretsLeft(a, [...browser!.sessionTokens(), ...browser!.attemptCookies(), ...idTokensSoFar(), ...(await capturedUrls(a)).map(attemptOf)]);
+  evidence(t, {
+    passkeys: keys.length,
+    passkeyOwnedByOwner: true,
+    residentKey: credentials[0]!.isResidentCredential,
+    rpId: credentials[0]!.rpId,
+    methodsAfterSignIn: bindingMethods(a),
+    sessions: rows.sessions,
+    appCookiesAfterDone: appCookies.length,
+    secretHits: hits,
+  });
+});
+
+/** `deniz` signs up passkey-first on a fresh `inst` (no Google client saved); returns the credentials. */
+const denizSignsUp = async (inst: Instance, t: string): Promise<{ section: Locator; credentials: VirtualCredential[] }> => {
+  const section = await signInSection(inst.page);
+  await expect(section.getByTestId("google-client-status")).toHaveAttribute("data-configured", "false");
+  await expect(section.getByTestId("sign-in-google")).toHaveCount(0);
+  await expect(section.getByTestId("sign-in-passkey")).toHaveText(COPY_SIGN_IN_PASSKEY, { timeout: UI_MS });
+  await screenshot(inst.page, t, `${inst.name}-fresh`);
+  const url = await startPasskey(inst, section, "sign-in-passkey", 1);
+  const page = await openPasskeyPage(url, "register");
+  await page.getByTestId("passkey-name").fill(DENIZ.name);
+  await page.getByTestId("passkey-email").fill(DENIZ.email);
+  await screenshot(page, t, "sign-up-page");
+  await page.getByTestId("passkey-go").click();
+  await expect(page.getByTestId("auth-result"), `browser trail:\n${browser!.trail().join("\n")}`).toHaveText(PAGE_SIGNED_IN, { timeout: UI_MS });
+  await expect(page.getByTestId("auth-detail")).toHaveText(`${DENIZ.name} · ${DENIZ.email}`);
+  await screenshot(page, t, "sign-up-done");
+  await expectSignedInAs(section, DENIZ);
+  await screenshot(inst.page, t, `${inst.name}-signed-in`);
+  const credentials = await browser!.credentials();
+  expect(credentials.length).toBe(1);
+  return { section, credentials };
+};
+
+test("passkey-first-deniz", async () => {
+  const t = "passkey-first-deniz";
+  await startAuthRig();
+  const c = track(await launchInstance("C", { env: authEnv() }));
+  const { credentials } = await denizSignsUp(c, t);
+  const rows = authRows(c);
+  expect(rows.users).toEqual([{ name: DENIZ.name, email: DENIZ.email }]);
+  expect(rows.sessions).toBe(1);
+  // No Google account: a passkey-only owner.
+  expect(rows.accounts).toEqual([]);
+  const keys = passkeyRows(c);
+  expect(keys.map((k) => k.userId)).toEqual(userIds(c));
+  expect(keys[0]!.credentialID).toBe(credentials[0]!.credentialId);
+  expect(bindingMethods(c)).toEqual(["passkey"]);
+  const hits = noSecretsLeft(c, [...browser!.sessionTokens(), ...browser!.attemptCookies(), ...(await capturedUrls(c)).map(attemptOf)]);
+  evidence(t, { users: rows.users, sessions: rows.sessions, googleAccounts: rows.accounts.length, passkeys: keys.length, method: "passkey", secretHits: hits });
+});
+
+test("passkey-first-refused-after-owner", async () => {
+  const t = "passkey-first-refused-after-owner";
+  await startAuthRig();
+  const c = track(await launchInstance("C", { env: authEnv() }));
+  const { section, credentials } = await denizSignsUp(c, t);
+  const owner = userIds(c);
+  await signOutOf(section);
+  await screenshot(c.page, t, "signed-out");
+
+  // With an owner, the passkey page only signs in: it offers no sign-up.
+  const url = await startPasskey(c, section, "sign-in-passkey", 2);
+  const page = await openPasskeyPage(url, "authenticate");
+  await expect(page.getByTestId("passkey-name")).toHaveCount(0);
+  await screenshot(page, t, "sign-in-only");
+  const origin = `http://localhost:${await c.serverPort()}`;
+  // A second passkey-first sign-up, inside this live attempt, from the page itself.
+  const fromPage = await page.evaluate(async (base) => {
+    const context = JSON.stringify({ name: "Second Person", email: "second@e2e.aftermath.test" });
+    const options = await fetch(`${base}/api/auth/passkey/generate-register-options?context=${encodeURIComponent(context)}`);
+    const verify = await fetch(`${base}/api/auth/passkey/verify-registration`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ response: { id: "x", rawId: "x", type: "public-key", response: { clientDataJSON: "e30", attestationObject: "e30" } }, createSession: true }),
+    });
+    return { options: options.status, verify: verify.status };
+  }, origin);
+  expect(fromPage.options).toBe(HTTP_NOT_FOUND);
+  expect(fromPage.verify).toBe(HTTP_NOT_FOUND);
+  // The same from another process holding the attempt id (it was in the URL).
+  const fromProcess: Record<string, number> = {};
+  for (const [method, path] of PASSKEY_ROUTES.filter(([, p]) => p.includes("regist"))) {
+    const res = await fetch(`${origin}${path}`, { method, headers: { cookie: `${ATTEMPT_COOKIE}=${attemptOf(url)}`, origin, "content-type": "application/json" }, ...(method === "POST" ? { body: "{}" } : {}) });
+    fromProcess[`${method} ${path}`] = res.status;
+    expect(res.status, path).toBe(HTTP_NOT_FOUND);
+  }
+  await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false");
+  expect(userIds(c)).toEqual(owner);
+  expect(passkeyRows(c).length).toBe(1);
+  expect(authRows(c).sessions).toBe(0);
+
+  // The owner's own passkey still signs in (the page works; only sign-up is closed).
+  await section.getByTestId("sign-in-cancel").click();
+  const again = await startPasskey(c, section, "sign-in-passkey", 3);
+  const signIn = await openPasskeyPage(again, "authenticate", credentials);
+  await signIn.getByTestId("passkey-go").click();
+  await expect(signIn.getByTestId("auth-result")).toHaveText(PAGE_SIGNED_IN, { timeout: UI_MS });
+  await expectSignedInAs(section, DENIZ);
+  await screenshot(c.page, t, "owner-signed-in-again");
+  expect(userIds(c)).toEqual(owner);
+
+  const hits = noSecretsLeft(c, [...browser!.sessionTokens(), ...browser!.attemptCookies(), ...(await capturedUrls(c)).map(attemptOf)]);
+  evidence(t, { secondSignUpFromPage: fromPage, secondSignUpFromProcess: fromProcess, users: userIds(c).length, passkeys: passkeyRows(c).length, secretHits: hits });
+});
+
+const b64urlToText = (value: string): string => Buffer.from(value, "base64url").toString("utf8");
+
+test("passkey-other-port-refused", async () => {
+  const t = "passkey-other-port-refused";
+  await startAuthRig();
+  const a = track(await launchInstance("A", { env: authEnv() }));
+  const { section, credentials, captured } = await ownerWithPasskey(a, t);
+  await signOutOf(section);
+  const port = await a.serverPort();
+  const origin = `http://localhost:${port}`;
+
+  // Another local web server: a page on another `localhost` port.
+  const evil = createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end("<!doctype html><title>other port</title><p>another localhost app</p>");
+  });
+  await new Promise<void>((done) => evil.listen(0, "127.0.0.1", done));
+  const evilOrigin = `http://localhost:${(evil.address() as AddressInfo).port}`;
+  try {
+    const url = await startPasskey(a, section, "sign-in-passkey", captured + 1);
+    const page = await openPasskeyPage(url, "authenticate", credentials);
+    // A's own challenge for this attempt...
+    const options = await page.evaluate(async () => (await fetch("/api/auth/passkey/generate-authenticate-options")).json() as Promise<{ challenge: string }>);
+    expect(typeof options.challenge).toBe("string");
+    // ...signed by the same passkey on a page of another localhost port (same browser, same jar).
+    await page.goto(evilOrigin);
+    const assertion = await page.evaluate(async (challenge) => {
+      const toBytes = (s: string) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(s.length / 4) * 4, "=")), (ch) => ch.charCodeAt(0));
+      const toB64url = (b: ArrayBuffer) => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+      const cred = (await navigator.credentials.get({ publicKey: { challenge: toBytes(challenge), rpId: "localhost", userVerification: "required" } })) as PublicKeyCredential;
+      const r = cred.response as AuthenticatorAssertionResponse;
+      return {
+        id: cred.id,
+        rawId: toB64url(cred.rawId),
+        type: cred.type,
+        response: {
+          clientDataJSON: toB64url(r.clientDataJSON),
+          authenticatorData: toB64url(r.authenticatorData),
+          signature: toB64url(r.signature),
+          userHandle: r.userHandle === null ? undefined : toB64url(r.userHandle),
+        },
+        clientExtensionResults: {},
+        authenticatorAttachment: "platform",
+      };
+    }, options.challenge);
+    const clientData = JSON.parse(b64urlToText(assertion.response.clientDataJSON)) as { origin: string; challenge: string };
+    expect(clientData.origin).toBe(evilOrigin);
+    expect(clientData.challenge).toBe(options.challenge);
+    await screenshot(page, t, "other-port-page");
+    // Handed to A as A's own page would (A's origin, the browser's cookies): refused.
+    const res = await page.context().request.post(`${origin}/api/auth/passkey/verify-authentication`, {
+      headers: { origin, "content-type": "application/json" },
+      data: { response: assertion },
+      maxRedirects: 0,
+    });
+    const status = res.status();
+    expect(status).toBeGreaterThanOrEqual(400);
+    await a.page.waitForTimeout(UI_MS / 10);
+    await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false");
+    expect(authRows(a).sessions).toBe(0);
+    await screenshot(a.page, t, "app-still-signed-out");
+
+    // Control: the same passkey on A's own page signs in.
+    await section.getByTestId("sign-in-cancel").click();
+    const control = await startPasskey(a, section, "sign-in-passkey", captured + 2);
+    const good = await openPasskeyPage(control, "authenticate", credentials);
+    await good.getByTestId("passkey-go").click();
+    await expect(good.getByTestId("auth-result")).toHaveText(PAGE_SIGNED_IN, { timeout: UI_MS });
+    await expectSignedInAs(section, FAKE_ACCOUNTS.owner);
+
+    const hits = noSecretsLeft(a, [...browser!.sessionTokens(), ...browser!.attemptCookies(), ...idTokensSoFar(), ...(await capturedUrls(a)).map(attemptOf)]);
+    evidence(t, { assertionOrigin: "other localhost port", expectedOrigin: "this server's port", otherPortStatus: status, sessionsAfterRefusal: 0, controlSignedIn: true, secretHits: hits });
+  } finally {
+    await new Promise<void>((done) => evil.close(() => done()));
+  }
+});
+
+test("passkey-unbound-page", async () => {
+  const t = "passkey-unbound-page";
+  await startAuthRig();
+  const a = track(await launchInstance("A", { env: authEnv() }));
+  const section = await signInSection(a.page);
+  await expect(section.getByTestId("sign-in-passkey")).toBeVisible({ timeout: UI_MS });
+  const port = await a.serverPort();
+  const origin = `http://localhost:${port}`;
+  const before = { users: userIds(a).length, passkeys: passkeyRows(a).length, sessions: authRows(a).sessions };
+
+  // 1. `/auth/begin` with no attempt, and with a made-up one: no ceremony.
+  const pages: Record<string, string> = {};
+  for (const [label, url] of [
+    ["no-attempt", `${origin}/auth/begin`],
+    ["made-up", `${origin}/auth/begin?attempt=${randomBytes(32).toString("base64url")}`],
+  ] as const) {
+    const page = await browser!.follow(url);
+    await expect(page.getByTestId("auth-result")).toHaveText(PAGE_DIDNT_FINISH, { timeout: UI_MS });
+    await expect(page.getByTestId("passkey-go")).toHaveCount(0);
+    pages[label] = PAGE_DIDNT_FINISH;
+    await screenshot(page, t, label);
+  }
+
+  // 2. A dead attempt (cancelled before its page opened): no ceremony either.
+  const dead = await startPasskey(a, section, "sign-in-passkey", 1);
+  await section.getByTestId("sign-in-cancel").click();
+  await expect(section.getByTestId("sign-in-pending")).toHaveCount(0, { timeout: UI_MS });
+  const deadPage = await browser!.follow(dead);
+  await expect(deadPage.getByTestId("auth-result")).toHaveText(PAGE_DIDNT_FINISH, { timeout: UI_MS });
+  await expect(deadPage.getByTestId("passkey-go")).toHaveCount(0);
+  pages["dead-attempt"] = PAGE_DIDNT_FINISH;
+  await screenshot(deadPage, t, "dead-attempt");
+
+  // 3. Another process on every passkey route: no cookie, a forged cookie, the dead attempt's id.
+  const live = await startPasskey(a, section, "sign-in-passkey", 2);
+  const probes: Record<string, number> = {};
+  const probe = async (label: string, cookie: string | undefined): Promise<void> => {
+    for (const [method, path] of PASSKEY_ROUTES) {
+      const res = await fetch(`${origin}${path}`, {
+        method,
+        headers: { origin, "content-type": "application/json", ...(cookie === undefined ? {} : { cookie }) },
+        ...(method === "POST" ? { body: JSON.stringify({ response: {} }) } : {}),
+        redirect: "manual",
+      });
+      probes[`${label} ${method} ${path}`] = res.status;
+      expect(res.status, `${label} ${method} ${path}`).toBe(HTTP_NOT_FOUND);
+    }
+  };
+  await probe("no-cookie", undefined);
+  await probe("forged-cookie", `${ATTEMPT_COOKIE}=${randomBytes(32).toString("base64url")}`);
+  await probe("dead-attempt-id", `${ATTEMPT_COOKIE}=${attemptOf(dead)}`);
+  // A live attempt the browser never opened: its id alone is no ceremony.
+  await probe("unopened-live-attempt-id", `${ATTEMPT_COOKIE}=${attemptOf(live)}`);
+  // Opened in the browser: the id from the URL (a tool that read the browser's history) still is not the cookie.
+  const livePage = await openPasskeyPage(live, "register");
+  await probe("opened-attempt-id", `${ATTEMPT_COOKIE}=${attemptOf(live)}`);
+  await screenshot(livePage, t, "live-page");
+  await section.getByTestId("sign-in-cancel").click();
+  // The cancelled page's own cookie no longer opens a route either.
+  const leftover = await livePage.evaluate(async () => (await fetch("/api/auth/passkey/generate-register-options")).status);
+  expect(leftover).toBe(HTTP_NOT_FOUND);
+  probes["cancelled-page GET /api/auth/passkey/generate-register-options"] = leftover;
+
+  await a.page.waitForTimeout(UI_MS / 10);
+  await expect(section.getByTestId("sign-in-account")).toHaveAttribute("data-signed-in", "false");
+  await expect(section.getByTestId("sign-in-account")).toHaveText(COPY_NOT_SIGNED_IN);
+  const after = { users: userIds(a).length, passkeys: passkeyRows(a).length, sessions: authRows(a).sessions };
+  expect(after).toEqual(before);
+  expect(after).toEqual({ users: 0, passkeys: 0, sessions: 0 });
+  await screenshot(a.page, t, "app-unchanged");
+
+  const hits = noSecretsLeft(a, [...browser!.attemptCookies(), attemptOf(dead), attemptOf(live)]);
+  evidence(t, { pages, probes, before, after, secretHits: hits });
 });

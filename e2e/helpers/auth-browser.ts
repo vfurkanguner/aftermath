@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type Browser, type BrowserContext, chromium, type Page } from "@playwright/test";
+import { type Browser, type BrowserContext, type CDPSession, chromium, type Page } from "@playwright/test";
 
 /*
  * The capture browser (phase 14): the "system browser" a sign-in URL is handed to. The app runs
@@ -30,6 +30,8 @@ export const CAPTURE_BROWSER_INSTALL = `PLAYWRIGHT_BROWSERS_PATH=e2e/.browsers p
 
 /** Better Auth's session cookie (`<prefix>.session_token`; the prefix is `better-auth`). */
 const SESSION_COOKIE = /(?:^|\s|,)(?:__Secure-)?better-auth\.session_token=([^;,\s]*)/g;
+/** The attempt cookie `/auth/begin` sets (its value is a per-ceremony secret, for the scans). */
+const ATTEMPT_COOKIE = /(?:^|\s|,)aftermath_auth_attempt=([^;,\s]+)/g;
 /** The spec's Google redirect (`/api/auth/oauth2/callback/google`). */
 const CALLBACK_PATH = "/api/auth/oauth2/callback/google";
 const NAVIGATION_MS = 15_000;
@@ -54,13 +56,31 @@ export function assertCaptureBrowserInstalled(): void {
   }
 }
 
+/** A credential a virtual authenticator holds (CDP `WebAuthn.Credential`), to carry into a new context. */
+export type VirtualCredential = {
+  credentialId: string;
+  isResidentCredential: boolean;
+  rpId?: string;
+  privateKey: string;
+  userHandle?: string;
+  signCount: number;
+};
+
 export type CaptureBrowser = {
   /** Opens `url` in a new context and page, and resolves once its first load is done. */
   follow(url: string): Promise<Page>;
-  /** Adds a CDP virtual authenticator (ctap2, internal, resident key, UV) to the latest page; its id. */
-  addVirtualAuthenticator(): Promise<string>;
+  /**
+   * Adds a CDP virtual authenticator (ctap2, internal, resident key, UV) to the latest page; its id.
+   * `credentials` are put into it first (a passkey made in an earlier context: each `follow` is a
+   * fresh context, and an authenticator lives with its page).
+   */
+  addVirtualAuthenticator(credentials?: readonly VirtualCredential[]): Promise<string>;
+  /** The credentials the newest virtual authenticator holds now. */
+  credentials(): Promise<VirtualCredential[]>;
   /** Every session token the app's server set (the token part, before the signature), oldest first. */
   sessionTokens(): string[];
+  /** Every non-empty attempt cookie value the app's server set, oldest first (test data only). */
+  attemptCookies(): string[];
   /** The `state` of every redirect the app sent to the issuer, oldest first (test data only). */
   states(): string[];
   /** Every Google callback URL the browser requested, query included (test data only). */
@@ -78,10 +98,12 @@ export async function captureBrowser(): Promise<CaptureBrowser> {
   const browser: Browser = await chromium.launch({ headless: true, executablePath: captureBrowserExecutable() });
   const contexts: BrowserContext[] = [];
   const tokens: string[] = [];
+  const attemptValues: string[] = [];
   const states: string[] = [];
   const callbacks: string[] = [];
   const responses: string[] = [];
   let latest: Page | undefined;
+  let authenticator: { cdp: CDPSession; id: string } | undefined;
 
   const watch = (context: BrowserContext): void => {
     context.on("request", (request) => {
@@ -113,6 +135,10 @@ export async function captureBrowser(): Promise<CaptureBrowser> {
               }
             }
             if (name !== "set-cookie") continue;
+            for (const match of header.value.matchAll(ATTEMPT_COOKIE)) {
+              const value = match[1] ?? "";
+              if (value !== "" && !attemptValues.includes(value)) attemptValues.push(value);
+            }
             for (const match of header.value.matchAll(SESSION_COOKIE)) {
               const value = decodeURIComponent(match[1] ?? "");
               const token = value.split(".")[0] ?? "";
@@ -134,7 +160,7 @@ export async function captureBrowser(): Promise<CaptureBrowser> {
       await page.goto(url, { timeout: NAVIGATION_MS });
       return page;
     },
-    addVirtualAuthenticator: async () => {
+    addVirtualAuthenticator: async (credentials) => {
       if (latest === undefined) throw new Error("capture browser: no page yet");
       const cdp = await latest.context().newCDPSession(latest);
       await cdp.send("WebAuthn.enable");
@@ -147,9 +173,19 @@ export async function captureBrowser(): Promise<CaptureBrowser> {
           isUserVerified: true,
         },
       });
+      for (const credential of credentials ?? []) {
+        await cdp.send("WebAuthn.addCredential", { authenticatorId, credential: { ...credential } });
+      }
+      authenticator = { cdp, id: authenticatorId };
       return authenticatorId;
     },
+    credentials: async () => {
+      if (authenticator === undefined) throw new Error("capture browser: no virtual authenticator yet");
+      const { credentials } = await authenticator.cdp.send("WebAuthn.getCredentials", { authenticatorId: authenticator.id });
+      return credentials.map((c) => ({ ...c }));
+    },
     sessionTokens: () => [...tokens],
+    attemptCookies: () => [...attemptValues],
     states: () => [...states],
     callbackUrls: () => [...callbacks],
     trail: () => [...responses],
