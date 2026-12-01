@@ -21,7 +21,8 @@ import { DeviceService, jsonMessage, type DeviceManager } from "./device-service
  * Remote access (Task 12): the capability is checked with the caller's grants too: the session's
  * chat's project must be one the caller may use now (`CapAccess`), else the same bare 404. A served
  * socket of a remote caller is held in the access registry under that project: an ungrant or a
- * revocation ends it at once, and no frame batch is written after that (`removed`).
+ * revocation ends it at once, and nothing but the final `ended` and close is written after that
+ * (checked per message). It registers before it checks, so an ungrant between the two still ends it.
  */
 
 const HTTP_NOT_FOUND = 404;
@@ -49,10 +50,25 @@ const handler = (devices: DeviceManager, access: CapAccessShape) => (request: Ht
     const refused = () => HttpServerResponse.empty({ status: HTTP_NOT_FOUND, headers: HEADERS });
     const chatKey = cap === null || cap === "" ? undefined : devices.chatOfCap(cap);
     if (cap === null || chatKey === undefined || !isUpgrade) return refused();
-    // The session's chat's project, checked against the caller's grants (Task 12).
+    // The session's chat's project (Task 12). Held in the access registry FIRST, then checked
+    // against the caller's grants (fix round 1, I1): an ungrant either lands before the check
+    // (which then reads it) or finds this registration and ends the socket.
     const capProject = yield* access.chatCap(chatKey);
+    /** An ungrant or revocation reached this request: refused, or its socket ended. */
+    let removed = false;
+    let endStream: (() => void) | null = null;
+    let signalRemoved: () => void = () => undefined;
+    const removedSignal = new Promise<void>((done) => (signalRemoved = done));
+    const release = yield* access.hold(capProject, () => {
+      removed = true;
+      signalRemoved();
+      endStream?.();
+    });
+    yield* Effect.addFinalizer(() => Effect.sync(release));
     if (!(yield* access.allows(capProject))) return refused();
-    yield* access.afterCheck;
+    // E2E only: a test ungrants inside this hold; an ungrant ends the wait at once.
+    yield* Effect.raceFirst(access.afterCheck, Effect.promise(() => removedSignal));
+    if (removed) return refused();
     const width = Number(url.searchParams.get(DEVICE_WIDTH_PARAM));
     const unsent = unsentOf(request);
     const socket = yield* Effect.orDie(request.upgrade);
@@ -60,8 +76,8 @@ const handler = (devices: DeviceManager, access: CapAccessShape) => (request: Ht
     const queue = yield* Queue.unbounded<Item, Cause.Done>();
     let queued = 0;
     let ended = false;
-    /** An ungrant or revocation reached this socket: no further batch is written. */
-    let removed = false;
+    /** The final `ended` and close an ungrant queues: past an ungrant, only these are written. */
+    const finals = new WeakSet<Item>();
     const detach = devices.attach(cap, {
       width: Number.isFinite(width) && width > 0 ? width : null,
       push: (message) => {
@@ -89,23 +105,27 @@ const handler = (devices: DeviceManager, access: CapAccessShape) => (request: Ht
         Queue.endUnsafe(queue);
       }),
     );
-    // Held under the session's project while it streams: an ungrant ends it now (Task 12).
-    const release = yield* access.hold(capProject, () => {
-      removed = true;
+    endStream = () => {
       if (ended) return;
       ended = true;
       detach();
-      Queue.offerUnsafe(queue, jsonMessage({ type: "ended", reason: "closed" }));
-      Queue.offerUnsafe(queue, new Socket.CloseEvent(DEVICE_STREAM_ENDED_CODE, ACCESS_REMOVED_REASON));
+      const last = jsonMessage({ type: "ended", reason: "closed" });
+      const close = new Socket.CloseEvent(DEVICE_STREAM_ENDED_CODE, ACCESS_REMOVED_REASON);
+      finals.add(last);
+      finals.add(close);
+      Queue.offerUnsafe(queue, last);
+      Queue.offerUnsafe(queue, close);
       Queue.endUnsafe(queue);
-    });
-    yield* Effect.addFinalizer(() => Effect.sync(release));
+    };
+    // An ungrant between the check and the attach: ended now.
+    if (removed) endStream();
     // The one writer: in order, each message once; ends after a close event or with the socket.
     yield* Effect.gen(function* () {
       for (;;) {
         const items = yield* Queue.takeAll(queue);
-        // Each batch: past an ungrant only the final `ended` and the close go out.
-        for (const item of removed ? items.slice(-2) : items) {
+        for (const item of items) {
+          // Per item (fix round 1, M1): past an ungrant nothing but the final `ended` and close goes out.
+          if (removed && !finals.has(item)) continue;
           if (!Socket.isCloseEvent(item)) queued -= item.byteLength;
           yield* writer.write(item);
           if (Socket.isCloseEvent(item)) return;

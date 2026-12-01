@@ -75,8 +75,20 @@ const handler = (grants: MediaGrants["Service"], access: CapAccessShape) => (req
     const granted = grants.lookup(cap);
     if (Option.isNone(granted)) return notFound();
     const entry = granted.value;
-    // Remote access (Task 12): a cap of a project the caller may not use reads like no cap at all.
-    if (!(yield* access.allows(entry.project))) return notFound();
+    // Remote access (Task 12): held in the access registry under the cap's project FIRST, then
+    // checked against the caller's grants (fix round 1, I1), so an ungrant between the two still
+    // ends the transfer. Released when the response closes, whatever it is.
+    const incoming = NodeHttpServerRequest.toIncomingMessage(request) as IncomingMessage;
+    const response = NodeHttpServerRequest.toServerResponse(request) as ServerResponse;
+    let removed = false;
+    const release = yield* access.hold(entry.project, () => {
+      removed = true;
+      incoming.socket?.destroy();
+    });
+    if (response.writableFinished || response.destroyed) release();
+    else response.once("close", release);
+    // A cap of a project the caller may not use reads like no cap at all.
+    if (!(yield* access.allows(entry.project)) || removed) return notFound();
 
     // Closed by the request scope's finalizer, after the body has been written.
     const handle = yield* Effect.acquireRelease(
@@ -125,13 +137,6 @@ const handler = (grants: MediaGrants["Service"], access: CapAccessShape) => (req
         headers: { ...headers, ...rangeHeaders, "content-length": "0" },
       });
     }
-    // A remote caller's body is held under its project while it streams: an ungrant or a
-    // revocation ends the transfer at once (Task 12). Released when the response closes.
-    const incoming = NodeHttpServerRequest.toIncomingMessage(request) as IncomingMessage;
-    const response = NodeHttpServerRequest.toServerResponse(request) as ServerResponse;
-    const release = yield* access.hold(entry.project, () => incoming.socket?.destroy());
-    if (response.writableFinished || response.destroyed) release();
-    else response.once("close", release);
     // Streamed from the fd, never buffered whole; HEAD sends these headers and no body.
     // A read error mid-body ends the response; the client sees a short body, never a path.
     const body = NodeStream.fromReadable({
