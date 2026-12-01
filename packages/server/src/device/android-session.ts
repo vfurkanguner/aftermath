@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { closeSync, ftruncateSync, lstatSync, mkdtempSync, openSync, readdirSync, readSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
@@ -72,6 +73,11 @@ const FRAMES_DIR_OF = /^aftermath-frames-(\d+)-(\d+)-[A-Za-z0-9]+$/;
 const START_TOLERANCE_S = 2;
 const MS_PER_S = 1000;
 const FRAME_FILE_MODE = 0o600;
+/** Fix round 2: how long an emulator stays on gRPC after a failed picture-file stream, and how many failures end the retries. */
+const MMAP_RETRY_MS = 30_000;
+const MMAP_MAX_FAILURES = 3;
+/** A process `ps` names like this is an Aftermath server (dev: the server's main.js; packaged: the app). */
+const AFTERMATH_SERVER_COMMAND = /aftermath|packages\/server\/dist\/main\.js/i;
 const FRAME_FILE_ID_BYTES = 6;
 /**
  * The emulator takes the handle as a `file://` path verbatim. Measured (emulator 36.2.11): a path
@@ -82,11 +88,21 @@ const SAFE_HANDLE_PATH = /^[A-Za-z0-9/._-]+$/;
 const FILE_SCHEME = "file://";
 
 const ownStartS = (): number => Math.floor((Date.now() - process.uptime() * MS_PER_S) / MS_PER_S);
+const PS_COMMAND_TIMEOUT_MS = 5_000;
+/** A pid's command line (`ps -o command=`), or null when `ps` gives none. */
+const commandOf = (pid: number): Promise<string | null> =>
+  new Promise((resolve) => {
+    execFile("/bin/ps", ["-o", "command=", "-p", String(pid)], { timeout: PS_COMMAND_TIMEOUT_MS, env: { ...process.env, LC_ALL: "C" } }, (error, stdout) => {
+      const line = String(stdout).trim();
+      resolve(error !== null || line === "" ? null : line);
+    });
+  });
 
 /**
  * Review M2: removes the frames dirs of server processes that are gone: dirs this user owns (real
- * dirs, not links), whose pid is positively gone or now runs a process started at another time.
- * A pid `ps` cannot answer for is kept; each entry is handled on its own. Runs when the device
+ * dirs, not links), whose pid is positively gone, or now runs a process started at another time
+ * that is not an Aftermath server. A pid `ps` cannot answer for is kept; each entry is handled on
+ * its own. Runs when the device
  * service starts and when this process makes its own dir.
  */
 export const sweepFrameDirs = async (): Promise<void> => {
@@ -110,6 +126,12 @@ export const sweepFrameDirs = async (): Promise<void> => {
       const now = await identifyChecked(pid);
       if (now.kind === "unknown") continue;
       if (now.kind === "proc" && Math.abs(Math.floor(now.proc.startedAt / MS_PER_S) - started) <= START_TOLERANCE_S) continue;
+      // Fix round 2: a live server whose own start reading drifted past the tolerance (slow to
+      // start under load) keeps its dir; a reused pid running something else does not.
+      if (now.kind === "proc") {
+        const command = await commandOf(pid);
+        if (command === null || AFTERMATH_SERVER_COMMAND.test(command)) continue;
+      }
       rmSync(join(root, name), { recursive: true, force: true });
     } catch {
       // Not ours to remove, or already gone: the next entry.
@@ -555,16 +577,20 @@ const connect = async (
 
   /**
    * Review M3: an MMAP stream that ended on its own before its first picture (the emulator refused
-   * or mishandled the handle) means this emulator's later streams carry the bytes over gRPC.
+   * or mishandled the handle) sends this emulator's next streams over gRPC. Fix round 2: for
+   * `MMAP_RETRY_MS` only, so one transient end does not pin it there (gRPC measured ~10 fps under
+   * the 30 fps floor); after `MMAP_MAX_FAILURES` such ends it stays on gRPC, so it cannot flap.
    */
-  let mmapFailed = false;
+  let mmapFailures = 0;
+  let mmapFailedAt = 0;
+  const mmapAllowed = (): boolean => mmapFailures === 0 || (mmapFailures < MMAP_MAX_FAILURES && Date.now() - mmapFailedAt >= MMAP_RETRY_MS);
   const stream: AndroidDeviceHandle["stream"] = (panelWidth, onImage, onEnd) => {
     // `onEnd` runs once when the screenshot stream ends or fails on its own (not after `cancel`).
     const w = Math.max(MIN_PANEL_WIDTH, Math.min(width, Math.round(panelWidth)));
     const h = Math.round((w * height) / width);
     // A turned device gives h × w: the same bytes.
     const bytes = w * h * RGB888_BYTES;
-    const file = mmapFailed ? null : frameFile(bytes);
+    const file = mmapAllowed() ? frameFile(bytes) : null;
     let pictures = 0;
     let released = false;
     const release = (): void => {
@@ -588,10 +614,15 @@ const connect = async (
       release();
       if (ended) return;
       ended = true;
-      if (file !== null && pictures === 0 && !mmapFailed) {
-        mmapFailed = true;
-        log(`android: ${avd.avd}'s picture-file stream ended before its first picture; its next streams use gRPC`);
-      }
+      if (file !== null && pictures === 0) {
+        mmapFailures += 1;
+        mmapFailedAt = Date.now();
+        log(
+          mmapFailures >= MMAP_MAX_FAILURES
+            ? `android: ${avd.avd}'s picture-file stream ended before its first picture ${mmapFailures} times; its streams stay on gRPC`
+            : `android: ${avd.avd}'s picture-file stream ended before its first picture; gRPC for ${MMAP_RETRY_MS / MS_PER_S} s`,
+        );
+      } else if (file !== null) mmapFailures = 0;
       onEnd();
     };
     call.on("data", (image: ScreenshotImage) => {
