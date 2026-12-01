@@ -189,7 +189,7 @@ test("sim-set-first-run", async () => {
   await expect(P().getByTestId("new-simulator-runtime")).toContainText(want.runtimeName);
   // The device-type menu lists only what the chosen runtime supports.
   await P().getByTestId("new-simulator-type").click();
-  const offered = await P().getByTestId("new-simulator-type-option").evaluateAll((els) => els.map((e) => e.getAttribute("data-value")));
+  const offered = await P().getByTestId("new-simulator-type-option").evaluateAll((els) => els.map((e) => e.getAttribute("data-option")));
   await P().keyboard.press("Escape");
   expect([...offered].sort(), "the runtime's device types").toEqual(newest.deviceTypes.map((t) => t.identifier).sort());
   await screenshot(P(), "sim-set-first-run");
