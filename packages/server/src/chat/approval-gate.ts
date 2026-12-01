@@ -4,6 +4,7 @@ import {
   type Actor,
   AGENT_BOARD_SERVER_NAME,
   ApprovalNotPending,
+  DEVICE_INSTALL_TOOL,
   type ApprovalDecision,
   type ApprovalResolution,
   type PermissionMode,
@@ -38,7 +39,7 @@ export type Decision =
   | { readonly kind: "ask"; readonly reason: "ask-mode"; readonly allowAlways: true }
   | {
       readonly kind: "ask";
-      readonly reason: "outside-cwd";
+      readonly reason: "outside-cwd" | "device-install";
       readonly path: string;
       readonly allowAlways: false;
     };
@@ -56,7 +57,24 @@ export interface DecideInput {
   readonly alwaysAllowed: ReadonlyArray<string>;
   /** The agent's own "outside the allowed dirs" flag (e.g. a Bash redirect); always outside-cwd. */
   readonly blockedPath?: string | undefined;
+  /**
+   * Task 5b fix round 2: the thread runs sandboxed. Its `device_install_app` calls always ask (any
+   * mode, never "always"): the installed app runs on the host, outside the Bash sandbox.
+   */
+  readonly sandboxed?: boolean | undefined;
 }
+
+/** The build a `device_install_app` call names, resolved as far as it resolves (what the owner is shown). */
+const installPath = (input: unknown): string => {
+  const raw = typeof input === "object" && input !== null ? (input as Record<string, unknown>).path : undefined;
+  if (typeof raw !== "string" || raw === "") return UNKNOWN_PATH;
+  if (!isAbsolute(raw)) return raw;
+  try {
+    return physicalPath(raw);
+  } catch {
+    return raw;
+  }
+};
 
 /**
  * The resolved target when it is outside `cwd` (or inside one of `excluded`), else None. Two
@@ -122,7 +140,10 @@ export const isOutsideCwd = (
   toolName: string,
   input: unknown,
   excluded: ReadonlyArray<string> = [],
+  sandboxed = false,
 ): boolean => {
+  // Task 5b fix round 2: forces the CLI's `canUseTool` (the gate) for a sandboxed install, past any allow rule.
+  if (sandboxed && toolName === DEVICE_INSTALL_TOOL) return true;
   try {
     return Option.isSome(outsidePath(cwd, toolName, input, undefined, excluded));
   } catch {
@@ -132,6 +153,10 @@ export const isOutsideCwd = (
 
 /** The single approval policy, rules in order. */
 export const decide = (d: DecideInput): Decision => {
+  // Task 5b fix round 2: before the mode and the always-list, so neither can skip it.
+  if (d.sandboxed === true && d.toolName === DEVICE_INSTALL_TOOL) {
+    return { kind: "ask", reason: "device-install", path: installPath(d.input), allowAlways: false };
+  }
   const outside = outsidePath(d.cwd, d.toolName, d.input, d.blockedPath, d.excluded);
   if (Option.isSome(outside)) {
     return { kind: "ask", reason: "outside-cwd", path: outside.value, allowAlways: false };
@@ -217,6 +242,7 @@ export const approvalGateLayer = Layer.effect(
           excluded,
           alwaysAllowed: thread.value.alwaysAllowedTools,
           blockedPath: ask.blockedPath,
+          sandboxed: thread.value.sandbox !== "off",
         });
         if (decision.kind === "allow") return "allow" as const;
 
@@ -241,7 +267,7 @@ export const approvalGateLayer = Layer.effect(
               toolName: ask.toolName,
               input: ask.input,
               reason: decision.reason,
-              path: decision.reason === "outside-cwd" ? decision.path : null,
+              path: decision.reason === "ask-mode" ? null : decision.path,
               allowAlways: decision.allowAlways,
             });
             yield* hub.setStatus(threadId, "awaiting-approval");

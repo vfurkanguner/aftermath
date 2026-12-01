@@ -52,6 +52,8 @@ export const DEVICE_TOOL_NAMES = [
   /** Task 5b fix round 1: installs a build on the chat's own device (never a raw `simctl install`). */
   "device_install_app",
 ] as const;
+/** Task 5b fix round 2: the install tool's full name; a sandboxed chat's call always asks the owner. */
+export const DEVICE_INSTALL_TOOL = `mcp__${DEVICE_SERVER_NAME}__device_install_app`;
 /** `device_screenshot`'s longest side, in pixels (also the tools' coordinate space). */
 export const DEVICE_TOOL_SCREEN_MAX = 1600;
 

@@ -52,7 +52,8 @@ export const ToolResult = Schema.Struct({
   output: Schema.String,
   isError: Schema.Boolean,
 });
-export const ApprovalReason = Schema.Literals(["ask-mode", "outside-cwd"]);
+/** `device-install` (Task 5b fix round 2): a sandboxed chat installing a build on its device; never "always". */
+export const ApprovalReason = Schema.Literals(["ask-mode", "outside-cwd", "device-install"]);
 export type ApprovalReason = typeof ApprovalReason.Type;
 export const ApprovalRequest = Schema.Struct({
   type: Schema.Literal("approval-request"),

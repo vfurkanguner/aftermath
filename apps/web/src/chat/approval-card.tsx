@@ -14,7 +14,12 @@ const DECISION_LABEL: Record<Decision, string> = {
 };
 
 const reasonLine = (part: ApprovalPart): string | null =>
-  part.reason === "outside-cwd" ? `Writes outside the project: ${part.path ?? "unknown path"}` : null;
+  part.reason === "outside-cwd"
+    ? `Writes outside the project: ${part.path ?? "unknown path"}`
+    : part.reason === "device-install"
+      ? // Task 5b fix round 2: a sandboxed chat's install; the app then runs on this Mac, outside the sandbox.
+        `Installs this build on the device (it runs outside the sandbox): ${part.path ?? "unknown path"}`
+      : null;
 
 export function ApprovalCard({
   threadId,

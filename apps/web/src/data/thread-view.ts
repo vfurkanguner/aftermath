@@ -20,7 +20,7 @@ export type PartView =
       requestId: string;
       toolName: string;
       input: unknown;
-      reason: "ask-mode" | "outside-cwd";
+      reason: "ask-mode" | "outside-cwd" | "device-install";
       path: string | null;
       allowAlways: boolean;
       decision: Decision | null;
