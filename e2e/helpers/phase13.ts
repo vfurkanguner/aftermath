@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { undoMigrationsSinceAuth } from "./later-migrations";
 import {
   copyFileSync,
   existsSync,
@@ -227,6 +228,8 @@ export function downgradeTo0012(dataDir: string): Downgrade {
         for (const t of triggers) db.exec(t.sql);
         triggersKept = triggers.length;
       }
+      // 0016 and later run again at the next boot: their objects go too.
+      undoMigrationsSinceAuth(db);
       const ledgerRowsRemoved = Number(
         db.prepare("DELETE FROM effect_sql_migrations WHERE migration_id >= ?").run(TEST_COLUMN_MIGRATION_ID).changes,
       );

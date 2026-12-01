@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
+import { undoMigrationsSinceAuth } from "./later-migrations";
 
 /*
  * Phase 9: undoing migration `0009_accounts` (pre-flight A5, A9, A10), shared by every test that
@@ -127,6 +128,8 @@ const PHASE10_TABLES = "(name LIKE 'search\\_%' ESCAPE '\\' OR name LIKE 'file\\
  */
 export function undoPhase10Schema(db: DatabaseSync): Phase10Undo {
   const out: Phase10Undo = { droppedTriggers: [], droppedTables: [], droppedOrigin: false };
+  // 0016 and later run again after any downgrade below them: their objects go too.
+  undoMigrationsSinceAuth(db);
   // Review B5 (downgradeTo0011's rule): chat worktree rows have no meaning before 0012; dropping
   // `origin` under them would silently turn them into card rows. Refuse before touching anything.
   if (tableExists(db, "worktrees") && columnsOf(db, "worktrees").includes("origin")) {

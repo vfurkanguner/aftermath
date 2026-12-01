@@ -1,0 +1,45 @@
+import type { DatabaseSync } from "node:sqlite";
+
+/*
+ * The downgrade helpers (phase 4b/5b/9/10/13) bring a database back to an earlier migration by
+ * undoing that migration and deleting its ledger rows and every later one. Every later migration
+ * then runs again at boot, so its objects must be gone too, or the re-run fails ("table already
+ * exists") and the app stops at "Server failed to start". This undoes the migrations added after
+ * those helpers were written, newest first, on an open database:
+ *
+ * - 0018_attachment_account: `attachments.account_id`;
+ * - 0017_remote: the remote-access tables;
+ * - 0016_auth: the `auth_*` tables (Better Auth's and Aftermath's own).
+ *
+ * Idempotent: a database without them is left as it is.
+ */
+
+const REMOTE_TABLES = ["remote_audit", "paired_hosts", "paired_devices", "remote_grants", "remote_accounts", "remote_host"] as const;
+const AUTH_TABLE_PREFIX = "auth\\_%";
+
+const hasColumn = (db: DatabaseSync, table: string, column: string): boolean =>
+  (db.prepare(`PRAGMA table_info("${table}")`).all() as { name: string }[]).some((c) => c.name === column);
+
+export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] } {
+  const dropped: string[] = [];
+  if (hasColumn(db, "attachments", "account_id")) {
+    db.exec('ALTER TABLE attachments DROP COLUMN "account_id"');
+    dropped.push("attachments.account_id");
+  }
+  for (const table of REMOTE_TABLES) {
+    const exists = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) !== undefined;
+    if (!exists) continue;
+    db.exec(`DROP TABLE "${table}"`);
+    dropped.push(table);
+  }
+  const auth = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE ? ESCAPE '\\'")
+    .all(AUTH_TABLE_PREFIX) as { name: string }[];
+  // Children before `auth_user`, which they reference.
+  auth.sort((a, b) => Number(a.name === "auth_user") - Number(b.name === "auth_user"));
+  for (const { name } of auth) {
+    db.exec(`DROP TABLE "${name}"`);
+    dropped.push(name);
+  }
+  return { dropped };
+}

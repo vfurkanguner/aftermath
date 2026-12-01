@@ -3,6 +3,7 @@ import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, type CDPSession, type ElectronApplication, type Locator, type Page } from "@playwright/test";
 import { undoPhase10Schema } from "./accounts-migration";
+import { undoMigrationsSinceAuth } from "./later-migrations";
 import { makeBoardRepo } from "./board";
 import { panelOf } from "./dock";
 import { launchApp, type Launched } from "./launch";
@@ -439,6 +440,8 @@ export function downgradeTo0011(dataDir: string): { droppedOrigin: boolean; ledg
         if (chats > 0) throw new Error(`downgradeTo0011: ${chats} chat worktree rows exist (no meaning before 0012)`);
       }
       const droppedOrigin = undoWorktreeOrigin(db);
+      // 0016 and later run again at the next boot: their objects go too.
+      undoMigrationsSinceAuth(db);
       const ledgerRowsRemoved = Number(db.prepare("DELETE FROM effect_sql_migrations WHERE migration_id >= ?").run(WORKTREE_ORIGIN_MIGRATION_ID).changes);
       db.exec("COMMIT");
       return { droppedOrigin, ledgerRowsRemoved };
