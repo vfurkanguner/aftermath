@@ -296,12 +296,16 @@ type Census = {
   namedProcesses: string[];
 };
 
-const census = (o: { pids: number[]; lanPort: number; serverPorts: number[]; type: string; roots: string[] }): Census => ({
+/**
+ * `onlyOwnGuards`: count only guards in `pids` (a hard kill of A leaves B's and C's discovery browse
+ * guards of the same type running, rightly; A's own guard is in A's tree).
+ */
+const census = (o: { pids: number[]; lanPort: number; serverPorts: number[]; type: string; roots: string[]; onlyOwnGuards?: boolean }): Census => ({
   pidsAlive: o.pids.filter(alive),
   lanSockets: tcpOn(o.lanPort),
   serverPortSockets: o.serverPorts.flatMap(tcpOn),
   dnsSd: dnsSdProcessesFor(o.type),
-  guards: guardPidsFor(o.type),
+  guards: guardPidsFor(o.type).filter((p) => o.onlyOwnGuards !== true || o.pids.includes(p)),
   mdns: mdnsSocketsOf(o.pids),
   namedProcesses: processesNaming(o.roots),
 });
@@ -450,7 +454,7 @@ test("hygiene-kill-clean", async () => {
   const bServer = await appServerPid(r.b.page);
   const cServer = await appServerPid(r.c.page);
   expect(aPids.length, "A's main, server, advert guard and the terminal's shell").toBeGreaterThanOrEqual(4);
-  const before = census({ pids: aPids, lanPort: r.host.port, serverPorts: [aServerPort], type: r.type, roots: rootsOf(r.a) });
+  const before = census({ pids: aPids, lanPort: r.host.port, serverPorts: [aServerPort], type: r.type, roots: rootsOf(r.a), onlyOwnGuards: true });
   expect(before.lanSockets.some((l) => /ESTABLISHED/.test(l))).toBe(true);
   expect(before.dnsSd.length).toBeGreaterThan(0);
   bProxy.close();
@@ -458,7 +462,7 @@ test("hygiene-kill-clean", async () => {
   // SIGKILL of A's main only: no JS runs anywhere in A; its server and children must still go.
   const killedAt = Date.now();
   process.kill(r.a.app.process().pid!, "SIGKILL");
-  const after = await until(() => census({ pids: aPids, lanPort: r.host.port, serverPorts: [aServerPort], type: r.type, roots: rootsOf(r.a) }), clean, HARD_KILL_REAP_MS);
+  const after = await until(() => census({ pids: aPids, lanPort: r.host.port, serverPorts: [aServerPort], type: r.type, roots: rootsOf(r.a), onlyOwnGuards: true }), clean, HARD_KILL_REAP_MS);
   // B's and C's servers hold no socket to the dead host's port (its rows above are empty), and they live on.
   expect(alive(bServer) && alive(cServer), "B and C keep running").toBe(true);
   await expect(r.bWindow.getByTestId("connection-chip")).not.toHaveAttribute("data-state", "online", { timeout: UI_MS });
