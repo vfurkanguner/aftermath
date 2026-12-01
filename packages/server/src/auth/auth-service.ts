@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
@@ -21,7 +21,7 @@ import {
   type SignInOptions,
 } from "@aftermath/contracts";
 import ceremonyScript from "virtual:aftermath-ceremony-bundle";
-import { Context, Effect, Layer, Option, PubSub, Stream, SubscriptionRef } from "effect";
+import { Context, Data, Deferred, Effect, Layer, Option, PubSub, Stream, SubscriptionRef } from "effect";
 import type { BootSecrets } from "../boot.js";
 import {
   AUTH_TABLES,
@@ -34,7 +34,7 @@ import {
   makeBetterAuth,
   type PasskeyTarget,
 } from "./better-auth.js";
-import { type Attempt, makeAttemptMap } from "./attempts.js";
+import { type Attempt, type AttemptPurpose, makeAttemptMap } from "./attempts.js";
 import {
   CEREMONY_HEADERS,
   ceremonyPage,
@@ -137,11 +137,34 @@ export interface Owner {
   readonly googleSub: string | null;
 }
 
+/** The signed-in account has no Google account here (or Google is not set up): no fresh ID token. */
+export class NoGoogle extends Data.TaggedError("NoGoogle")<{}> {}
+/** The fresh ID token round ended without a token (cancelled, expired, refused, replaced). */
+export class Cancelled extends Data.TaggedError("Cancelled")<{}> {}
+
+/** The account signed in on this Mac, as a pairing client states it. */
+export interface SignedInAccount {
+  readonly userId: string;
+  readonly name: string;
+  readonly email: string;
+  readonly googleSub: string | null;
+}
+
 export interface AuthServiceShape {
   readonly state: Stream.Stream<AuthState>;
   readonly attempt: Stream.Stream<AuthAttemptState>;
   readonly owner: Effect.Effect<Option.Option<Owner>>;
   readonly signedIn: Effect.Effect<boolean>;
+  /** The account signed in here, if any. */
+  readonly account: Effect.Effect<SignedInAccount | undefined>;
+  /**
+   * A fresh Google ID token for a pairing, its `nonce` claim exactly `nonce` (remote-access spec,
+   * "Pairing protocol", step 3): a short system-browser round as the signed-in account. `url` is the
+   * single-use `/auth/begin` URL the renderer opens; `token` waits for the callback. Never stored.
+   */
+  readonly freshIdToken: (nonce: string) => Effect.Effect<{ readonly url: string; readonly token: Effect.Effect<string, Cancelled> }, NoGoogle>;
+  /** What the host checks a pairing client's ID token against: the discovery URL and this Mac's client id. */
+  readonly googleVerification: Effect.Effect<{ readonly discoveryUrl: string; readonly clientId: string | undefined }>;
   /** One element per sign-out (Tasks 4 and 10 end remote access on it). */
   readonly onSignOut: Stream.Stream<void>;
   readonly start: (method: AuthMethod, purpose: AuthPurpose) => Effect.Effect<{ url: string }, AuthUnavailable>;
@@ -245,6 +268,29 @@ const page = (status: number, html: string, extra: [string, string][] = []): Res
   headers.set("content-type", "text/html; charset=utf-8");
   for (const [name, value] of extra) headers.append(name, value);
   return new Response(html, { status, headers });
+};
+
+interface PairWaiter {
+  readonly attempt: Attempt;
+  /** The `nonce` claim the token must carry. */
+  readonly nonce: string;
+  /** PKCE (S256): the verifier for the code exchange. */
+  readonly verifier: string;
+  readonly loginHint: string;
+  readonly deferred: Deferred.Deferred<string, Cancelled>;
+}
+
+/** The pairing round's authorization code flow, by hand (Better Auth never sees it, nor stores the token). */
+const PAIR_SCOPE = "openid email profile";
+const PKCE_VERIFIER_BYTES = 32;
+const OAUTH_STATE_BYTES = 32;
+const OIDC_FETCH_TIMEOUT_MS = 10_000;
+const pairEndpoints = async (discoveryUrl: string): Promise<{ authorize: string; token: string }> => {
+  const response = await fetch(discoveryUrl, { signal: AbortSignal.timeout(OIDC_FETCH_TIMEOUT_MS) });
+  if (!response.ok) throw new Error("discovery failed");
+  const doc = (await response.json()) as { authorization_endpoint?: unknown; token_endpoint?: unknown };
+  if (typeof doc.authorization_endpoint !== "string" || typeof doc.token_endpoint !== "string") throw new Error("discovery incomplete");
+  return { authorize: doc.authorization_endpoint, token: doc.token_endpoint };
 };
 
 export const authServiceLayer = (config: AuthServiceConfig) =>
@@ -388,7 +434,26 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         const current = SubscriptionRef.getUnsafe(stateRef);
         if (JSON.stringify(next) !== JSON.stringify(current)) Effect.runSync(SubscriptionRef.set(stateRef, next));
       };
-      const attempts = makeAttemptMap(config.attemptTtlMs, (state) => Effect.runSync(SubscriptionRef.set(attemptRef, state)));
+      /**
+       * The pairing ID token round in progress (at most one: the attempt map keeps one attempt). Its
+       * attempt settling any way but a token (cancel, expiry, refusal, a newer attempt) fails it.
+       */
+      let pairWaiter: PairWaiter | undefined;
+      const settlePairWaiter = (token: string | undefined): void => {
+        const waiter = pairWaiter;
+        if (waiter === undefined) return;
+        pairWaiter = undefined;
+        Deferred.doneUnsafe(waiter.deferred, token === undefined ? Effect.fail(new Cancelled()) : Effect.succeed(token));
+      };
+      const attempts = makeAttemptMap(config.attemptTtlMs, (state) => {
+        Effect.runSync(SubscriptionRef.set(attemptRef, state));
+        if (pairWaiter !== undefined && pairWaiter.attempt.status !== "pending") settlePairWaiter(undefined);
+      });
+      /** Every new attempt ends the pairing round in progress (the map keeps only the newest). */
+      const openAttempt = (method: AuthMethod, purpose: AttemptPurpose): Attempt => {
+        settlePairWaiter(undefined);
+        return attempts.open(method, purpose);
+      };
 
       // Review I1: a callback counts only with the attempt's cookie AND that attempt's own flow
       // `state`; a stolen cookie with another flow, or a flow with no live attempt, never binds.
@@ -508,9 +573,78 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         return response;
       };
 
+      const pairRedirectUri = (): string => `http://localhost:${port}${GOOGLE_CALLBACK_PATH}`;
+
+      /** `/auth/begin` for a pairing round: straight to the issuer, with the waiter's nonce and PKCE. */
+      const beginPair = async (attempt: Attempt): Promise<Response> => {
+        const waiter = pairWaiter;
+        const client = googleClient?.get() ?? null;
+        const endpoints = await pairEndpoints(config.discoveryUrl).catch(() => null);
+        if (waiter === undefined || waiter.attempt !== attempt || client === null || endpoints === null || port === undefined) {
+          attempts.fail(attempt.id);
+          return page(HTTP_GONE, ceremonyPage(PAGE_COPY.didntFinish, PAGE_COPY.didntFinishNote));
+        }
+        const state = randomBytes(OAUTH_STATE_BYTES).toString("base64url");
+        attempts.setState(attempt.id, state);
+        const target = new URL(endpoints.authorize);
+        target.searchParams.set("response_type", "code");
+        target.searchParams.set("client_id", client.clientId);
+        target.searchParams.set("redirect_uri", pairRedirectUri());
+        target.searchParams.set("scope", PAIR_SCOPE);
+        target.searchParams.set("state", state);
+        target.searchParams.set("nonce", waiter.nonce);
+        target.searchParams.set("code_challenge", createHash("sha256").update(waiter.verifier).digest("base64url"));
+        target.searchParams.set("code_challenge_method", "S256");
+        target.searchParams.set("login_hint", waiter.loginHint);
+        const headers = new Headers(CEREMONY_HEADERS);
+        headers.set("location", target.toString());
+        for (const [name, value] of attemptCookies(attempt, "Lax")) headers.append(name, value);
+        return new Response(null, { status: HTTP_FOUND, headers });
+      };
+
+      /** The issuer's redirect back for a pairing round: the code exchanged here, the ID token handed to the waiter. */
+      const pairCallback = async (attempt: Attempt, url: URL): Promise<Response> => {
+        const waiter = pairWaiter;
+        const client = googleClient?.get() ?? null;
+        const code = url.searchParams.get("code");
+        let token: string | undefined;
+        if (waiter !== undefined && waiter.attempt === attempt && client !== null && code !== null && code !== "") {
+          const endpoints = await pairEndpoints(config.discoveryUrl).catch(() => null);
+          const answer =
+            endpoints === null
+              ? null
+              : await fetch(endpoints.token, {
+                  method: "POST",
+                  headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+                  body: new URLSearchParams({
+                    grant_type: "authorization_code",
+                    code,
+                    redirect_uri: pairRedirectUri(),
+                    client_id: client.clientId,
+                    client_secret: client.clientSecret,
+                    code_verifier: waiter.verifier,
+                  }),
+                  signal: AbortSignal.timeout(OIDC_FETCH_TIMEOUT_MS),
+                }).catch(() => null);
+          const body = answer?.ok === true ? ((await answer.json().catch(() => null)) as { id_token?: unknown } | null) : null;
+          if (typeof body?.id_token === "string" && body.id_token !== "") token = body.id_token;
+        }
+        const headers = new Headers(CEREMONY_HEADERS);
+        if (token === undefined) {
+          attempts.fail(attempt.id);
+          headers.set("location", `${AUTH_DONE_PATH}?error=${CALLBACK_FAILED}`);
+        } else {
+          settlePairWaiter(token);
+          attempts.bind(attempt.id);
+          headers.set("location", AUTH_DONE_PATH);
+        }
+        return new Response(null, { status: HTTP_FOUND, headers });
+      };
+
       const begin = async (url: URL): Promise<Response> => {
         const attempt = attempts.begin(url.searchParams.get(AUTH_ATTEMPT_PARAM) ?? "");
         if (attempt === undefined) return page(HTTP_GONE, ceremonyPage(PAGE_COPY.didntFinish, PAGE_COPY.didntFinishNote));
+        if (attempt.purpose === "pair") return beginPair(attempt);
         if (attempt.method === "passkey") return beginPasskey(attempt);
         const auth = authInstance();
         if (attempt.method !== "google" || auth === undefined || (googleClient?.get() ?? null) === null) {
@@ -565,6 +699,9 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         const attempt = key === undefined ? undefined : attempts.peek(key);
         if (attempt?.status === "bound" && attempt.purpose === "add-passkey") {
           return page(HTTP_OK, ceremonyPage(PAGE_COPY.passkeyAdded, PAGE_COPY.passkeyAddedNote), clear);
+        }
+        if (attempt?.status === "bound" && attempt.purpose === "pair") {
+          return page(HTTP_OK, ceremonyPage(PAGE_COPY.pairVerified, PAGE_COPY.pairVerifiedNote), clear);
         }
         if (attempt?.status === "bound" && attempt.purpose === "link-google") {
           return page(HTTP_OK, ceremonyPage(PAGE_COPY.googleLinked, PAGE_COPY.googleLinkedNote), clear);
@@ -659,6 +796,37 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         attempt: SubscriptionRef.changes(attemptRef),
         owner: Effect.sync(() => Option.fromNullishOr(readOwner())),
         signedIn: Effect.sync(() => readState().signedIn),
+        account: Effect.sync(() => {
+          const me = readSignedInUser();
+          return me === undefined ? undefined : { ...me, googleSub: googleSubOf(me.userId) ?? null };
+        }),
+        freshIdToken: (nonce) =>
+          Effect.suspend(() => {
+            const me = readSignedInUser();
+            const client = googleClient?.get() ?? null;
+            if (me === undefined || client === null || googleSubOf(me.userId) === undefined || port === undefined || localhostTaken) {
+              return Effect.fail(new NoGoogle());
+            }
+            const attempt = openAttempt("google", "pair");
+            const waiter: PairWaiter = {
+              attempt,
+              nonce,
+              verifier: randomBytes(PKCE_VERIFIER_BYTES).toString("base64url"),
+              loginHint: me.email,
+              deferred: Deferred.makeUnsafe<string, Cancelled>(),
+            };
+            pairWaiter = waiter;
+            const token = Deferred.await(waiter.deferred).pipe(
+              // The pairing gave up waiting: the round ends too (its attempt binds nothing).
+              Effect.onInterrupt(() =>
+                Effect.sync(() => {
+                  if (pairWaiter === waiter && attempt.status === "pending") attempts.cancel();
+                }),
+              ),
+            );
+            return Effect.succeed({ url: `http://localhost:${port}${AUTH_BEGIN_PATH}?${AUTH_ATTEMPT_PARAM}=${attempt.id}`, token });
+          }),
+        googleVerification: Effect.sync(() => ({ discoveryUrl: config.discoveryUrl, clientId: googleClient?.get()?.clientId })),
         onSignOut: Stream.fromPubSub(signOuts),
         start: (method, purpose) =>
           Effect.suspend(() => {
@@ -679,7 +847,7 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
             }
             if (port === undefined) return Effect.fail(new AuthUnavailable({ reason: "method-unavailable" }));
             if (localhostTaken) return Effect.fail(new AuthUnavailable({ reason: "localhost-taken" }));
-            const attempt = attempts.open(method, purpose);
+            const attempt = openAttempt(method, purpose);
             return Effect.succeed({ url: `http://localhost:${port}${AUTH_BEGIN_PATH}?${AUTH_ATTEMPT_PARAM}=${attempt.id}` });
           }),
         cancel: Effect.sync(() => attempts.cancel()),
@@ -740,6 +908,9 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
           const url = new URL(request.url);
           if (PASSKEY_ROUTES[url.pathname] !== undefined) return passkeyApi(request, url);
           if (request.method !== "GET" || url.pathname !== GOOGLE_CALLBACK_PATH) return new Response(null, { status: HTTP_NOT_FOUND });
+          // A pairing round's callback (its attempt cookie AND its own state): handled here, never by Better Auth.
+          const pairing = attempts.liveFor(attemptKeyOf(request.headers.get("cookie")), url.searchParams.get("state") ?? undefined);
+          if (pairing?.purpose === "pair") return pairCallback(pairing, url);
           const auth = authInstance();
           if (auth === undefined) return new Response(null, { status: HTTP_GONE });
           url.pathname = CORE_CALLBACK_PATH;

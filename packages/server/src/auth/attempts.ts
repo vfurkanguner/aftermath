@@ -1,6 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { AUTH_ATTEMPT_TTL_MS, type AuthAttemptState, type AuthMethod, type AuthPurpose } from "@aftermath/contracts";
 
+/**
+ * What an attempt is for: a renderer's `AuthStart` purpose, or `pair` (server-only, never from
+ * `AuthStart`): the fresh, nonce-bound Google ID token a pairing client sends its host.
+ */
+export type AttemptPurpose = AuthPurpose | "pair";
+
 /*
  * Sign-in attempts (remote-access spec, "Flow"): single-use, in memory only, `AUTH_ATTEMPT_TTL_MS`
  * to live (a test can shorten it). An attempt id is a secret: it never reaches a log line, an
@@ -31,7 +37,7 @@ type Status = "pending" | "bound" | "dead";
 export interface Attempt {
   readonly id: string;
   readonly method: AuthMethod;
-  readonly purpose: AuthPurpose;
+  readonly purpose: AttemptPurpose;
   readonly expiresAt: number;
   status: Status;
   begun: boolean;
@@ -48,7 +54,7 @@ export interface Attempt {
 
 export interface AttemptMap {
   /** A new pending attempt; the previous pending one (if any) dies quietly. */
-  readonly open: (method: AuthMethod, purpose: AuthPurpose) => Attempt;
+  readonly open: (method: AuthMethod, purpose: AttemptPurpose) => Attempt;
   /** Ends the newest attempt if it is pending; the view goes back to `idle`. */
   readonly cancel: () => void;
   /**

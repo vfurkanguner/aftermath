@@ -17,6 +17,8 @@ export const PAGE_COPY = {
   passkeyAddedNote: "You can sign in with it from Aftermath's Settings. You can close this tab.",
   googleLinked: "Google linked",
   googleLinkedNote: "You can now also sign in with Google. You can close this tab.",
+  pairVerified: "Google confirmed your account",
+  pairVerifiedNote: "You can close this tab and go back to Aftermath to finish pairing.",
 } as const;
 
 /** The passkey page (`/auth/begin` for a passkey attempt), per mode. */
