@@ -189,12 +189,12 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
         ).pipe(Effect.orDie);
 
       /** Stores the pairing; false when the host id is pinned to another key (never overwritten). */
-      const store = (row: { hostId: string; name: string; hostPub: string; deviceId: string; sealedKey: string; address: string; pairedAs: PairedAs }) =>
+      const store = (row: { hostId: string; name: string; hostPub: string; deviceId: string; sealedKey: string; address: string; port: number; pairedAs: PairedAs }) =>
         run(
           Effect.gen(function* () {
             const s = yield* SqlClient.SqlClient;
             yield* s`INSERT INTO paired_hosts (host_id, name, host_pub, device_id, device_key_sealed, last_addresses, paired_as, paired_at)
-              VALUES (${row.hostId}, ${row.name}, ${row.hostPub}, ${row.deviceId}, ${row.sealedKey}, ${JSON.stringify([row.address])}, ${row.pairedAs}, ${new Date().toISOString()})
+              VALUES (${row.hostId}, ${row.name}, ${row.hostPub}, ${row.deviceId}, ${row.sealedKey}, ${JSON.stringify([{ address: row.address, port: row.port }])}, ${row.pairedAs}, ${new Date().toISOString()})
               ON CONFLICT(host_id) DO UPDATE SET name = excluded.name, device_id = excluded.device_id,
                 device_key_sealed = excluded.device_key_sealed, last_addresses = excluded.last_addresses, paired_as = excluded.paired_as,
                 paired_at = excluded.paired_at
@@ -311,7 +311,7 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
               const sealedKey = sealer.seal(der);
               der.fill(0);
               const kept = await Effect.runPromise(
-                store({ hostId: hostId as string, name: hostName as string, hostPub: hostPub as string, deviceId, sealedKey, address, pairedAs }),
+                store({ hostId: hostId as string, name: hostName as string, hostPub: hostPub as string, deviceId, sealedKey, address, port, pairedAs }),
               );
               if (!kept) return emit({ phase: "refused", reason: "identity-changed", hostName: hostName as string });
               emit({ phase: "paired", hostId: hostId as string });

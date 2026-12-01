@@ -11,8 +11,11 @@ import {
   LAN_REQUEST_TIMEOUT_MS,
   LAN_SOCKETS_PER_DEVICE,
   LAN_UNAUTH_IN_FLIGHT_MAX,
+  DEVICE_PATH,
+  FILES_PATH,
   PAIR_PATH,
   RPC_PATH,
+  TEST_REPORT_PATH,
 } from "@aftermath/contracts";
 import { NodeHttpServer, NodeHttpServerRequest } from "@effect/platform-node";
 import { Context, Duration, Effect, Layer, type Scope, Stream } from "effect";
@@ -49,6 +52,9 @@ export class CurrentRemoteCaller extends Context.Service<CurrentRemoteCaller, Re
 
 const HTTP_OK = 200;
 const HTTP_UNAUTHORIZED = 401;
+const HTTP_NOT_FOUND = 404;
+/** The capability routes: until Task 12 checks each request against the caller's grants, only the owner's devices are served. */
+const CAP_PATHS = new Set<string>([FILES_PATH, DEVICE_PATH, TEST_REPORT_PATH]);
 /** How often Node checks the header and request timeouts (its default, 30 s, is far too coarse). */
 const CONNECTION_CHECK_MS = 250;
 /** Upgraded sockets get this long to close before the listener's scope cuts them. */
@@ -262,6 +268,7 @@ const lanGuard = (verifier: Verifier, tracker: ConnectionTracker, pairingOpen: (
         );
         if (caller === null) return unauthorized();
         if (!tracker.authenticate(incoming, caller.deviceId)) return unauthorized();
+        if (CAP_PATHS.has(path) && !caller.isOwner) return HttpServerResponse.empty({ status: HTTP_NOT_FOUND });
         // `Caller` is what the RPC access guard reads (Task 9): this device's account, never `Local`.
         return yield* effect.pipe(Effect.provideService(CurrentRemoteCaller, caller), Effect.provideService(Caller, remoteCallerOf(caller)));
       }),
@@ -278,11 +285,16 @@ export interface LanListenerConfig {
   readonly pairingOpen: () => boolean;
   /** The RPC server's WebSocket route; served at `/rpc` for signed devices (absent: no `/rpc`). */
   readonly rpc?: LanRpcRoute | undefined;
+  /** The capability routes (`/files`, `/device`, `/test-report`), as the loopback app mounts them (Task 7). */
+  readonly capRoutes?: LanCapRoutes | undefined;
   /** The pairing WebSocket (Task 5), served at `/pair`; the guard lets it through only while `pairingOpen()`. */
   readonly pair?: LanRpcRoute | undefined;
 }
 
 /** The RPC server's WebSocket upgrade, as `RpcServer.makeProtocolWithHttpEffectWebsocket` makes it. */
+/** Route layers registering the capability routes on the LAN app's router. */
+export type LanCapRoutes = Layer.Layer<never, never, HttpRouter.HttpRouter>;
+
 export type LanRpcRoute = Effect.Effect<HttpServerResponse.HttpServerResponse, never, Scope.Scope | HttpServerRequest.HttpServerRequest>;
 
 /** Serves the LAN app on the acceptor's connections until the scope closes; then every connection ends. */
@@ -301,7 +313,8 @@ export const serveLan = (config: LanListenerConfig): Effect.Effect<void, never, 
       rpc === undefined
         ? helloRoute(config.identity)
         : Layer.merge(helloRoute(config.identity), HttpRouter.use((router) => router.add("GET", RPC_PATH, rpc)));
-    const routes = pair === undefined ? withRpc : Layer.merge(withRpc, HttpRouter.use((router) => router.add("GET", PAIR_PATH, pair)));
+    const withPair = pair === undefined ? withRpc : Layer.merge(withRpc, HttpRouter.use((router) => router.add("GET", PAIR_PATH, pair)));
+    const routes = config.capRoutes === undefined ? withPair : Layer.merge(withPair, config.capRoutes);
     const app = routes.pipe(Layer.provide(lanGuard(config.verifier, tracker, config.pairingOpen, helloAllowed)));
     const serverLayer = HttpRouter.serve(app, { disableListenLog: true, disableLogger: true }).pipe(
       Layer.provideMerge(

@@ -1,5 +1,6 @@
 import { RemoteRpcs } from "@aftermath/contracts";
 import { Effect } from "effect";
+import { LinkManager } from "../remote/link-manager.js";
 import { PairingClient } from "../remote/pairing-client.js";
 import { RemoteService } from "../remote/remote-service.js";
 import { dbBoundary, dbBoundaryStream } from "./chat.js";
@@ -13,6 +14,7 @@ export const remoteHandlersLayer = RemoteRpcs.toLayer(
   Effect.gen(function* () {
     const remote = yield* RemoteService;
     const client = yield* PairingClient;
+    const links = yield* LinkManager;
     return {
       SetRemoteAccess: ({ on }) => remote.setOn(on).pipe(dbBoundary("SetRemoteAccess")),
       WatchRemoteHost: () => remote.watch.pipe(dbBoundaryStream("WatchRemoteHost")),
@@ -26,7 +28,8 @@ export const remoteHandlersLayer = RemoteRpcs.toLayer(
       RejectCode: ({ pairingId }) => client.rejectCode(pairingId).pipe(dbBoundary("RejectCode")),
       ConfirmCode: ({ pairingId }) => client.confirmCode(pairingId).pipe(dbBoundary("ConfirmCode")),
       ListPairedHosts: () => client.list.pipe(dbBoundary("ListPairedHosts")),
-      ForgetHost: ({ hostId }) => client.forget(hostId).pipe(dbBoundary("ForgetHost")),
+      ForgetHost: ({ hostId }) => links.forget(hostId).pipe(Effect.andThen(client.forget(hostId)), dbBoundary("ForgetHost")),
+      WatchRemoteLink: ({ hostId }) => links.watch(hostId).pipe(dbBoundaryStream("WatchRemoteLink")),
     };
   }),
 );

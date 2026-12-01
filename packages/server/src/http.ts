@@ -18,7 +18,10 @@ import type { BootSecrets } from "./boot.js";
 import { authHandlersLayer } from "./handlers/auth.js";
 import { remoteHandlersLayer } from "./handlers/remote.js";
 import { remoteServiceLayer } from "./remote/remote-service.js";
-import { pairingClientLayer } from "./remote/pairing-client.js";
+import { PairingClient, pairingClientLayer } from "./remote/pairing-client.js";
+import { discoverRoutes, linkManagerLayer } from "./remote/link-manager.js";
+import { isRemoteCapPath, proxyRoute } from "./remote/proxy-route.js";
+import { LanTcpDialer } from "./remote/dialer.js";
 import { accessLayers, accessRegistryLayer, checkAccessTable, tagsOf, withAccessFilters } from "./remote/access-wiring.js";
 import { RemoteAccessRegistry } from "./remote/registry.js";
 import { localCallerMiddleware } from "./remote/caller.js";
@@ -213,6 +216,8 @@ const tokenGuard = (token: string) =>
         const request = yield* HttpServerRequest.HttpServerRequest;
         const path = rawPathname(request.url);
         if (path === FILES_PATH || path === TEST_REPORT_PATH || path === DEVICE_PATH) return yield* effect;
+        // The client proxy's cap routes (`/remote/<hostId>/{files,device,test-report}`): the host checks their capability.
+        if (isRemoteCapPath(path)) return yield* effect;
         // Sign-in (`/api/auth/*`, `/auth/*`): the attempt and Better Auth's origin/CSRF checks guard them.
         if (isAuthPath(path)) return yield* effect;
         const given = new URL(request.url, "http://localhost").searchParams.get(TOKEN_QUERY_PARAM);
@@ -490,6 +495,12 @@ export const startServer = (
         dataDir: opts.dataDir,
         lanTap: opts.testLanTap,
         rpc: rpcProtocol.httpEffect,
+        // The capability routes on the LAN, for signed devices (Task 7).
+        capRoutes: Layer.mergeAll(
+          filesRoute.pipe(Layer.provide(Layer.succeedContext(media))),
+          testReportRoute.pipe(Layer.provide(Layer.succeedContext(kanban))),
+          deviceStreamRoute.pipe(Layer.provide(Layer.succeedContext(devices))),
+        ),
         testDnsSd: opts.testDnsSd,
         testVerifyDelayMs: opts.testRemoteVerifyDelayMs,
         testPairingWindowMs: opts.testPairingWindowMs,
@@ -506,6 +517,16 @@ export const startServer = (
         appVersion: opts.version,
         testDeviceName: opts.testDeviceName,
       }).pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(db))),
+      scope,
+    ).pipe(Effect.onError(() => close));
+    // The client link (Task 7): one link per paired host, and the proxy the remote windows use.
+    const links = yield* Layer.buildWithScope(
+      linkManagerLayer({
+        sealer: opts.secrets?.sealer,
+        dialer: LanTcpDialer,
+        appVersion: opts.version,
+        discover: discoverRoutes(Context.get(pairingClient, PairingClient).discovered),
+      }).pipe(Layer.provide(Layer.succeedContext(db))),
       scope,
     ).pipe(Effect.onError(() => close));
 
@@ -529,7 +550,11 @@ export const startServer = (
       bookmarksHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       deviceHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices))),
       authHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth))),
-      remoteHandlersLayer.pipe(Layer.provide(Layer.succeedContext(remote)), Layer.provide(Layer.succeedContext(pairingClient))),
+      remoteHandlersLayer.pipe(
+        Layer.provide(Layer.succeedContext(remote)),
+        Layer.provide(Layer.succeedContext(pairingClient)),
+        Layer.provide(Layer.succeedContext(links)),
+      ),
       accessParts.handlers,
       accountHandlersLayer.pipe(
         Layer.provide(Layer.succeedContext(terminals)),
@@ -573,8 +598,9 @@ export const startServer = (
     const reports = testReportRoute.pipe(Layer.provide(Layer.succeedContext(kanban)));
     const deviceStream = deviceStreamRoute.pipe(Layer.provide(Layer.succeedContext(devices)));
     const signIn = authRoute.pipe(Layer.provide(Layer.succeedContext(auth)));
+    const proxy = proxyRoute.pipe(Layer.provide(Layer.succeedContext(links)));
     // Every loopback route runs as this Mac's own window (`Local`).
-    const app = Layer.mergeAll(rpc, rpcRoute, files, reports, deviceStream, signIn).pipe(
+    const app = Layer.mergeAll(rpc, rpcRoute, files, reports, deviceStream, signIn, proxy).pipe(
       Layer.provide(tokenGuard(opts.token)),
       Layer.provide(localCallerMiddleware),
     );

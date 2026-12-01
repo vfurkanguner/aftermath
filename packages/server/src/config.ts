@@ -225,7 +225,8 @@ export const readConfig = (
   return {
     dataDir: launch.dataDir || env.AFTERMATH_DATA_DIR || DEV_DEFAULT_DATA_DIR,
     profile,
-    version,
+    // E2E (`AFTERMATH_TEST_APP_VERSION`): this server reports and compares another version (the remote link's check).
+    version: testAppVersion(env.AFTERMATH_TEST_APP_VERSION) ?? version,
     failBoot: env.AFTERMATH_TEST_FAIL_BOOT === FAIL_BOOT_FLAG,
     scriptedAgentDir: env.AFTERMATH_TEST_SCRIPTED_AGENT || undefined,
     diagnostics: env[DIAGNOSTICS_ENV] === "1",
@@ -282,6 +283,10 @@ const testPairingWindow = (raw: string | undefined): number | undefined => {
   const n = Number(raw);
   return n <= PAIRING_WINDOW_MS ? n : undefined;
 };
+
+/** `AFTERMATH_TEST_APP_VERSION`: a version-like string (digits, dots, a `-tag`). */
+const TEST_APP_VERSION = /^[0-9]{1,4}(\.[0-9]{1,4}){0,3}(-[a-z0-9]{1,16})?$/;
+const testAppVersion = (raw: string | undefined): string | undefined => (raw !== undefined && TEST_APP_VERSION.test(raw) ? raw : undefined);
 
 /** `AFTERMATH_TEST_DEVICE_NAME`: a non-blank name of at most `PAIR_NAME_MAX` characters. */
 const testDeviceName = (raw: string | undefined): string | undefined =>
