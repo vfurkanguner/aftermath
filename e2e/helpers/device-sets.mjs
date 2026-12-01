@@ -50,19 +50,25 @@ export function isOwnedSetPath(set) {
  */
 export const NESTED_SETS = ["data/simulators", "home/Library/Application Support/Aftermath/simulators"];
 
-const realDir = (p) => {
-  try {
-    const s = lstatSync(p);
-    return s.isDirectory() && !s.isSymbolicLink();
-  } catch {
-    return false;
+/** `rel` below `root` is a real directory, and no component on the way is a symlink (review M6). */
+const realDirUnder = (root, rel) => {
+  let at = root;
+  for (const part of rel.split("/")) {
+    at = join(at, part);
+    try {
+      const s = lstatSync(at);
+      if (s.isSymbolicLink() || !s.isDirectory()) return false;
+    } catch {
+      return false;
+    }
   }
+  return true;
 };
 
 /** Shuts down and deletes every device of a set (and of its nested app sets), then removes it. Refuses anything not a set. */
 export function destroySet(set) {
   if (!isOwnedSetPath(set)) throw new Error(`refusing to touch ${basename(set)}: not a phase 12 device set (or a symlink)`);
-  const sets = [set, ...NESTED_SETS.map((p) => join(set, p)).filter(realDir)];
+  const sets = [set, ...NESTED_SETS.filter((p) => realDirUnder(set, p)).map((p) => join(set, p))];
   for (const s of sets) {
     for (const step of ["shutdown", "delete"]) {
       spawnSync("/usr/bin/xcrun", ["simctl", "--set", s, step, "all"], { stdio: "ignore", timeout: SIMCTL_TIMEOUT_MS });

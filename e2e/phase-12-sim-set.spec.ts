@@ -16,13 +16,20 @@
 // - creating does not lead to a booted, streamed device; the boot opens a Simulator.app window;
 // - Delete removes the device without asking, removes a device open in a chat, leaves a booted
 //   device's runtime running, or leaves its files in the set.
+// Fix round 1 (review I1): Claude installs builds through `device_install_app`, never a raw
+// `xcrun simctl install` (which acts on the default set). It can fail by installing into the
+// default set, onto another device, or accepting a relative path, a missing file or a wrong kind
+// of build (an .apk on iOS); a second Delete during a delete must say `busy`, not `in-use`.
 //
 // Evidence holds states, counts, the audit and a canvas PNG only.
+import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, type Page, test } from "@playwright/test";
 import { launchApp, type Launched } from "./helpers/launch";
-import { DIAGNOSTICS_ENV, FAKE_CLAUDE_AUTH, P9_FIXTURES_DIR } from "./helpers/phase9";
+import { DIAGNOSTICS_ENV, FAKE_CLAUDE_AUTH, storedEvents, waitTurnEnd } from "./helpers/phase9";
+import { BUNDLE_ID as FLIP_BUNDLE, buildFlipApp } from "./fixtures/phase-12/flip-app-ios/build.mjs";
 import { openColumn } from "./helpers/phase11";
 import { p12, simulatorOnscreen, sleep, windowCensus, type WindowCensus } from "./helpers/phase12";
 import { DeviceRpc, ownerSimStates } from "./helpers/phase12-app";
@@ -42,6 +49,9 @@ const TEST_MS = 900_000;
 /** A deleted (and before that, shut down) device leaves the set. */
 const DELETE_MS = 120_000;
 const CHAT = "Private set";
+const INSTALL_FIXTURES_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "fixtures/agent/phase-12-install");
+const TURN_MS = 120_000;
+const INSTALL_TOOL = "mcp__aftermath-device__device_install_app";
 
 test.describe.configure({ mode: "serial" });
 
@@ -51,6 +61,8 @@ let page: Page | null = null;
 let rpc: DeviceRpc | null = null;
 let threadId = "";
 let created: { udid: string; name: string } | null = null;
+/** Every UDID this spec made in Aftermath's set (the audit may name only these). */
+const ours = new Set<string>();
 let ownerBefore: Record<string, string> = {};
 let censusBefore: WindowCensus | null = null;
 const auditFile = (): string => join(root!.root, "device-audit.tsv");
@@ -63,7 +75,7 @@ test.beforeAll(async () => {
   root = createDevRoot();
   // Production behaviour: no AFTERMATH_TEST_DEVICE_SET. Only the audit (dev profile) is on.
   app = await launchApp(
-    { AFTERMATH_TEST_DEVICE_AUDIT: auditFile(), AFTERMATH_TEST_SCRIPTED_AGENT: P9_FIXTURES_DIR, AFTERMATH_TEST_ACCOUNT_CLI: FAKE_CLAUDE_AUTH, ...DIAGNOSTICS_ENV },
+    { AFTERMATH_TEST_DEVICE_AUDIT: auditFile(), AFTERMATH_TEST_SCRIPTED_AGENT: INSTALL_FIXTURES_DIR, AFTERMATH_TEST_ACCOUNT_CLI: FAKE_CLAUDE_AUTH, ...DIAGNOSTICS_ENV },
     { dataDir: root.dataDir, home: root.home },
   );
   page = app.page;
@@ -227,12 +239,19 @@ test("sim-set-new-simulator-boots-private", async () => {
   }
   await expect.poll(() => framesDrawn(), { timeout: UI_MS }).toBeGreaterThan(0);
   expect(setDevices(root!.set).find((d) => d.udid === created!.udid)?.state, "booted in Aftermath's set").toBe("booted");
+  ours.add(created.udid);
+  // Fix round 1: a second simulator of the same name gets a unique one (" 2"); deleted again.
+  const dup = await rpc!.ok<{ udid: string; name: string }>("CreateSimulator", { runtime: want.runtime, deviceType: want.deviceType, name: device.name }, 120_000);
+  ours.add(dup.udid);
+  expect(dup.name, "a duplicate name gets a counter").toBe(`${device.name} 2`);
+  await rpc!.ok("DeleteSimulator", { udid: dup.udid }, 120_000);
+  expect(setDevices(root!.set).map((d) => d.udid), "the duplicate is gone again").toEqual([created.udid]);
   // Not in the default set, no Simulator.app window, the owner's devices untouched.
   const owner = expectOwnerUntouched(created.udid);
   const census = windowCensus();
   expect(simulatorOnscreen(census), "no Simulator.app window appeared").toBeLessThanOrEqual(simulatorOnscreen(censusBefore!));
   // Every simctl call, guard and helper named Aftermath's set and only this device.
-  const audit = auditAgainstSet(auditFile(), root!.set, new Set([created.udid]));
+  const audit = auditAgainstSet(auditFile(), root!.set, ours);
   expect(audit.violations, "the audit names only Aftermath's set").toEqual([]);
   expect(audit.lines.some((l) => l.who === "exec" && l.fields.includes("create")), "the create is audited").toBe(true);
   expect(audit.lines.some((l) => l.who === "exec" && l.fields.includes("boot") && l.fields.includes(created.udid)), "the boot is audited").toBe(true);
@@ -249,6 +268,77 @@ test("sim-set-new-simulator-boots-private", async () => {
     owner,
     audit: audit.counts,
     picture: "sim-set-new-simulator-boots-private.png",
+  });
+});
+
+/** One scripted turn in the chat; its tool calls with their results. */
+async function turn(prompt: string): Promise<{ name: string; output: string; isError: boolean }[]> {
+  const sent = await rpc!.ok<{ turnId: string }>("SendMessage", { threadId, text: prompt }, 30_000);
+  await waitTurnEnd(app!.dataDir, threadId, sent.turnId, TURN_MS);
+  const events = storedEvents(app!.dataDir, threadId).filter((e) => e.turnId === sent.turnId);
+  const results = new Map(events.filter((e) => e.type === "tool-result").map((e) => [String(e.body.toolCallId), e.body] as const));
+  return events
+    .filter((e) => e.type === "tool-call")
+    .map((e) => {
+      const r = results.get(String(e.body.toolCallId));
+      return { name: String(e.body.name), output: String(r?.output ?? ""), isError: r?.isError === true };
+    });
+}
+
+/** Whether `bundle` is installed on `udid` of `set` (`get_app_container`, read only). */
+const installedIn = (set: string | null, udid: string, bundle: string): boolean =>
+  spawnSync("/usr/bin/xcrun", ["simctl", ...(set === null ? [] : ["--set", set]), "get_app_container", udid, bundle], { stdio: "ignore", timeout: 60_000 }).status === 0;
+
+test("sim-set-agent-install", async () => {
+  test.setTimeout(TEST_MS);
+  expect(created, "the previous test created and opened a simulator").not.toBeNull();
+  const { udid } = created!;
+  const flipApp = buildFlipApp();
+  const offered = (await turn("tools")).find((c) => c.name === "turn_tools")?.output ?? "";
+  expect(offered, "the chat is offered device_install_app").toContain("device_install_app");
+  expect(installedIn(root!.set, udid, FLIP_BUNDLE), "not installed before").toBe(false);
+
+  // Refusals: a relative path, a missing build, an Android build on an iOS device.
+  const apk = join(root!.root, "not-for-ios.apk");
+  writeFileSync(apk, "not an apk");
+  const refusals: Record<string, string> = {};
+  for (const [label, path] of [
+    ["relative", "builds/App.app"],
+    ["missing", join(root!.root, "missing", "App.app")],
+    ["apk-on-ios", apk],
+  ] as const) {
+    const calls = await turn(`install ${path}`);
+    expect(calls.map((c) => c.name)).toEqual([INSTALL_TOOL]);
+    expect(calls[0]!.isError, `${label} is refused`).toBe(true);
+    refusals[label] = calls[0]!.output;
+  }
+  expect(installedIn(root!.set, udid, FLIP_BUNDLE), "nothing installed by a refused call").toBe(false);
+
+  // The build: installed on the chat's own device, in Aftermath's set.
+  const calls = await turn(`install ${flipApp}`);
+  expect(calls.map((c) => c.name)).toEqual([INSTALL_TOOL]);
+  expect(calls[0]!.isError, calls[0]!.output).toBe(false);
+  expect(calls[0]!.output, "the result names the bundle id to launch").toContain(FLIP_BUNDLE);
+  expect(installedIn(root!.set, udid, FLIP_BUNDLE), "installed on Aftermath's device").toBe(true);
+  // Only there: no device of the owner's default set got it (read only: booted ones can be asked).
+  const owner = ownerSimStates();
+  const ownerBooted = Object.entries(owner).filter(([, state]) => state === "Booted").map(([u]) => u);
+  for (const u of ownerBooted) expect(installedIn(null, u, FLIP_BUNDLE), `not on the owner's booted ${u.slice(0, 8)}`).toBe(false);
+  expect(defaultSetUdids().json, "the device is not in the default set").not.toContain(udid);
+  const audit = auditAgainstSet(auditFile(), root!.set, ours);
+  expect(audit.violations, "the audit names only Aftermath's set").toEqual([]);
+  expect(audit.lines.some((l) => l.who === "exec" && l.fields.includes("install") && l.fields.includes(udid)), "the install is audited with --set").toBe(true);
+  // And the agent can launch it.
+  const launched = await turn(`launch ${FLIP_BUNDLE}`);
+  expect(launched[0]?.isError, launched[0]?.output).toBe(false);
+  evidence("sim-set-agent-install", {
+    offered: offered.includes("device_install_app"),
+    refusals,
+    installed: calls[0]!.output,
+    inAftermathSet: true,
+    ownerBootedChecked: ownerBooted.length,
+    launched: launched[0]?.output,
+    audit: audit.counts,
   });
 });
 
@@ -285,11 +375,15 @@ test("sim-set-delete", async () => {
   // Delete: shut down, then removed from the set; the picker offers the form again.
   await del.click();
   await P().getByTestId("device-delete-yes").click();
+  // A second Delete while the first one runs (the booted device takes seconds to shut down): `busy`.
+  const second = await rpc!.call("DeleteSimulator", { udid }, 60_000);
+  expect(second.ok, "a second Delete during a delete").toBe(false);
+  if (!second.ok) expect(second.error?.reason, "a delete in progress is `busy`, not `in-use`").toBe("busy");
   await expect.poll(() => setDevices(root!.set).length, { timeout: DELETE_MS }).toBe(0);
   await expect(row).toHaveCount(0, { timeout: UI_MS });
   await expect(P().getByTestId("new-simulator")).toBeVisible({ timeout: UI_MS });
   expect((await rpc!.ok<{ ios: unknown[] }>("ListDevices", {})).ios).toEqual([]);
-  const audit = auditAgainstSet(auditFile(), root!.set, new Set([udid]));
+  const audit = auditAgainstSet(auditFile(), root!.set, ours);
   expect(audit.violations, "the audit names only Aftermath's set").toEqual([]);
   const shutdownAt = audit.lines.findIndex((l) => l.who === "exec" && l.fields.includes("shutdown") && l.fields.includes(udid));
   const deleteAt = audit.lines.findIndex((l) => l.who === "exec" && l.fields.includes("delete") && l.fields.includes(udid));
@@ -297,5 +391,5 @@ test("sim-set-delete", async () => {
   expect(deleteAt, "then deleted").toBeGreaterThan(shutdownAt);
   const owner = expectOwnerUntouched(udid);
   created = null;
-  evidence("sim-set-delete", { refusedWhileOpen: "in-use", cancelKept: true, deleted: true, setDevices: 0, order: ["shutdown", "delete"], owner, audit: audit.counts });
+  evidence("sim-set-delete", { refusedWhileOpen: "in-use", secondDeleteDuringDelete: "busy", cancelKept: true, deleted: true, setDevices: 0, order: ["shutdown", "delete"], owner, audit: audit.counts });
 });

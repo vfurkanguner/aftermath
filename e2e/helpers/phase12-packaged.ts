@@ -12,7 +12,6 @@
 // device-set switch, so its fixture simulator lives in the default set, named `aftermath-e2e-…`,
 // created and deleted by the spec (plan Global Constraints).
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
 import { accessSync, constants as fsConstants, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -20,7 +19,6 @@ import { expect, type Page } from "@playwright/test";
 import { launchApp, type Launched } from "./launch";
 import { rpcSession } from "./observe";
 import { securityShimScript } from "./phase9";
-import { BOOT_MS, FIXTURE_PREFIX, fixtureChoice } from "./phase12";
 
 const LOOPBACK = "127.0.0.1";
 const DB_FILE = "aftermath.db";
@@ -144,50 +142,3 @@ export function assertSafeToSpawn(root: string, dataDir: string, account: ProbeA
   accessSync(join(shimDir, "security"), fsConstants.X_OK);
   if (pathHeadOf(server) !== shimDir) throw new Error("refusing to spawn: the security shim is not first on the server's live PATH");
 }
-
-// ---------------------------------------------------------------- the default-set fixture simulator
-
-const xcrun = (args: string[], timeout = 60_000): string =>
-  execFileSync("/usr/bin/xcrun", args, { encoding: "utf8", timeout, stdio: ["ignore", "pipe", "pipe"] });
-
-const defaultSetFixtures = new Set<string>();
-
-/**
- * A fresh, shut-down fixture iPhone in the DEFAULT device set (the packaged app has no test set),
- * named `aftermath-e2e-pkg-<hex>`. Deleted by `deleteDefaultSetFixture` (and on exit).
- */
-export function createDefaultSetFixture(): { udid: string; name: string } {
-  const { runtime, deviceType } = fixtureChoice();
-  const name = `${FIXTURE_PREFIX}pkg-${randomBytes(4).toString("hex")}`;
-  const udid = xcrun(["simctl", "create", name, deviceType, runtime]).trim();
-  if (!/^[0-9A-F-]{36}$/i.test(udid)) throw new Error(`simctl create printed no UDID: ${udid}`);
-  defaultSetFixtures.add(udid);
-  return { udid, name };
-}
-
-/** The fixture's state in the default set, lowercased, or `missing`. */
-export function defaultSetState(udid: string): string {
-  const out = JSON.parse(xcrun(["simctl", "list", "-j", "devices"])) as { devices: Record<string, { udid: string; state: string }[]> };
-  for (const list of Object.values(out.devices)) for (const d of list) if (d.udid === udid) return d.state.toLowerCase();
-  return "missing";
-}
-
-/** Shuts the fixture down (only one this file created) and deletes it. */
-export function deleteDefaultSetFixture(udid: string): void {
-  if (!defaultSetFixtures.has(udid)) throw new Error(`refusing ${udid}: not a fixture this spec created`);
-  try {
-    if (defaultSetState(udid) !== "shutdown") xcrun(["simctl", "shutdown", udid], BOOT_MS);
-  } catch {}
-  try {
-    xcrun(["simctl", "delete", udid], BOOT_MS);
-  } catch {}
-  defaultSetFixtures.delete(udid);
-}
-
-process.on("exit", () => {
-  for (const udid of [...defaultSetFixtures]) {
-    try {
-      deleteDefaultSetFixture(udid);
-    } catch {}
-  }
-});

@@ -124,7 +124,11 @@ test("sim-set-packaged-ios", async () => {
   expect(listed.text.includes(made.udid), "not in `xcrun simctl list`").toBe(false);
   const census = windowCensus(helpers[0]!.pid);
   expect(census.helper?.onscreen ?? 0, "the helper has no on-screen window").toBe(0);
-  expect(simulatorOnscreen(census), "no Simulator.app window appeared").toBeLessThanOrEqual(simulatorOnscreen(censusBefore));
+  // The window proof needs Simulator.app running (it watches the default set only): without it,
+  // no window could appear either way, so the assertion is skipped and the run says so.
+  const windowProof = simulatorApp && simulatorAppRunning();
+  if (windowProof) expect(simulatorOnscreen(census), "no Simulator.app window appeared").toBeLessThanOrEqual(simulatorOnscreen(censusBefore));
+  else test.info().annotations.push({ type: "not-proven", description: "Simulator.app was not running: the no-window assertion was skipped (start Simulator.app and run again to prove it)" });
   expect(existsSync(auditTrap), "the dev-only audit is inert when packaged").toBe(false);
   expect(setDevices(decoy.set).every((d) => d.state === "shutdown"), "the decoy set is untouched").toBe(true);
 
@@ -136,11 +140,16 @@ test("sim-set-packaged-ios", async () => {
   await until(() => helpers.every((r) => !alive(r.pid)), REAP_MS, "the helper to end with the app");
   await until(() => setDevices(root!.set)[0]?.state === "shutdown", REAP_MS * 4, "the simulator the app booted to shut down");
   const ownerAfter = ownerSimStates();
+  // The owner's default set by state, not count: a change is allowed only where another session's
+  // own simulator moved (never the device this run made, which is not in the default set at all).
+  const changed = Object.keys({ ...ownerBefore, ...ownerAfter }).filter((k) => ownerBefore[k] !== ownerAfter[k]);
+  expect(changed, "this run's device never appears in the default set").not.toContain(made.udid);
   const sim = spawnSync("/usr/bin/pgrep", ["-x", "Simulator"], { encoding: "utf8" }).stdout.trim() !== "";
   evidence("sim-set-packaged-ios", {
     simulatorAppRunning: { atStart: simulatorApp, atEnd: sim },
     simulatorAppOnscreen: { before: simulatorOnscreen(censusBefore), whileStreaming: simulatorOnscreen(census) },
     simulatorWindowAppeared: simulatorOnscreen(census) > simulatorOnscreen(censusBefore),
+    windowProof: windowProof ? "proven (Simulator.app running)" : "not proven (Simulator.app not running)",
     hidden,
     set: "<HOME>/Library/Application Support/Aftermath/simulators",
     units,
@@ -149,7 +158,7 @@ test("sim-set-packaged-ios", async () => {
     helper: { path: "<probe>/Contents/Resources/aftermath-device-helper", args: ["--udid", "<created>", "--set", "<aftermath set>"] },
     inDefaultSet: false,
     devTestSetHonoured: false,
-    ownerDefaultSet: { before: Object.keys(ownerBefore).length, after: Object.keys(ownerAfter).length },
+    ownerDefaultSet: { before: Object.keys(ownerBefore).length, after: Object.keys(ownerAfter).length, stateChangesElsewhere: changed.length },
     afterQuit: { helper: "gone", simulator: "shutdown" },
   });
 });
