@@ -256,11 +256,15 @@ const waitFor = async (check: () => boolean, ms: number): Promise<number | null>
   return null;
 };
 
-/** A raw TCP connection to the LAN port that resolves once open. */
+/**
+ * A raw TCP connection to the LAN port that resolves once open. It reads (and drops) what the host
+ * sends: a paused socket never sees the host's FIN, so it would never report `close`.
+ */
 const openRaw = (port: number): Promise<Socket> =>
   new Promise((resolve, reject) => {
     const s = connect({ host: "127.0.0.1", port }, () => resolve(s));
     s.once("error", reject);
+    s.resume();
   });
 
 /** When the socket ends (any reason), in ms after `since`; `null` while it is open. */
