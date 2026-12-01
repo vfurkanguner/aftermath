@@ -12,7 +12,7 @@ import android.view.WindowManager;
 /**
  * Phase 12, Task 5: the device perf tests' Android latency and frame-rate target.
  *
- * One full-screen view, no system bars:
+ * One full-screen view (no status bar; the navigation bar stays, outside the measured point):
  * - every touch-down flips the whole screen between pure red and pure blue (the first changed
  *   frame after a tap is the input-to-photon end point);
  * - started with {@code --ez animate true}, the colour also cycles through hues on every display
@@ -56,8 +56,9 @@ public class FlipActivity extends Activity {
                 return true;
             }
         });
+        // No immersive flags: Android's "Viewing full screen" hint would cover the top and take the
+        // first tap (measured, perf rerun 2026-12-01). The theme hides the status bar only.
         setContentView(screen);
-        screen.setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
     }
 
     @Override
