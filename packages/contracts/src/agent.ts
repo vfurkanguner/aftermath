@@ -1,12 +1,31 @@
 import { Schema } from "effect";
 import type { Effect, Stream } from "effect";
 import type { AccountContext } from "./accounts.js";
+import { AGENT_BOARD_SERVER_NAME } from "./board.js";
 import { type AgentInfo, TURN_FAILURE_REASONS } from "./domain.js";
 import type { AgentEvent } from "./events.js";
 import type { MediaKind, MediaMime } from "./media.js";
 import type { UsageSnapshot } from "./usage-totals.js";
 
 /** Domain adapter interface (spec §7.4). Browser-safe: type imports, Schema and plain constants only. */
+
+/**
+ * The tools that only read: never asked in ask mode, and the one exception to a non-owner's
+ * always-ask turn (`TurnContext.forceAsk`). One list for the server's gate and the adapters' hooks
+ * (Task 5b fix round 4; it was the gate's own).
+ */
+export const READ_ONLY_TOOLS: ReadonlyArray<string> = [
+  "Read",
+  "Grep",
+  "Glob",
+  "LS",
+  "NotebookRead",
+  "TodoWrite",
+  "Task",
+  "Agent",
+  // Phase 13 (agent card tools): the board's read-only listing; its create/move/update ask in ask mode.
+  `mcp__${AGENT_BOARD_SERVER_NAME}__board_list_cards`,
+];
 
 export interface TurnAttachment {
   readonly id: string;
@@ -64,6 +83,13 @@ export interface TurnContext {
   readonly approve: (ask: ToolAsk) => Effect.Effect<"allow" | "deny">;
   /** True when a write tool's target resolves outside cwd (symlinks resolved). */
   readonly isOutsideCwd: (toolName: string, input: unknown) => boolean;
+  /**
+   * Task 5b fix round 4 (R3-3, owner ruling 2026-12-01): a remote non-owner's turn. Every tool not
+   * in `READ_ONLY_TOOLS` must reach `approve` (the gate asks), past any allow rule in the account's
+   * or the project's settings: the adapter forces it (the Claude adapter: a catch-all PreToolUse
+   * hook answering `ask`). Absent or false: the settings' own rules apply.
+   */
+  readonly forceAsk?: boolean;
   /** The thread's account: the only credential source of the turn. */
   readonly account: AccountContext;
   /** `null`: the thread is unsandboxed (the adapter disables the sandbox explicitly). */

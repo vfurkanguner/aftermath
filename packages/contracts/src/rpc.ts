@@ -11,7 +11,7 @@ import { AuthRpcs } from "./auth.js";
 import { RemoteRpcs } from "./remote.js";
 import { DockRpcs } from "./dock.js";
 import { DiagnosticsRpcs } from "./diagnostics.js";
-import { DbError, NotFound } from "./errors.js";
+import { DbError, NotFound, OwnerOnlySetting } from "./errors.js";
 import { NonNegativeInt, ThreadEvent } from "./events.js";
 import { AttachmentRejected, MediaRpcs } from "./media.js";
 import { ReviewRpcs } from "./review.js";
@@ -44,13 +44,8 @@ export class ApprovalOwnerOnly extends Schema.TaggedError<ApprovalOwnerOnly>()("
   requestId: Schema.String,
 }) {}
 
-/**
- * Task 5b fix round 3 (the same ruling): a remote non-owner cannot turn a thread's sandbox off or
- * put it in a mode that skips asking.
- */
-export class OwnerOnlySetting extends Schema.TaggedError<OwnerOnlySetting>()("OwnerOnlySetting", {
-  threadId: Schema.String,
-}) {}
+/** Task 5b fix round 3 (the same ruling); defined in `errors.ts` (round 4: `board.ts` names it too). */
+export { OwnerOnlySetting } from "./errors.js";
 
 /**
  * The decisions the owner can send; `cancelled` is server-only.

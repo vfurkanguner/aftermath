@@ -28,3 +28,12 @@ export class StorageError extends Schema.TaggedError<StorageError>()("StorageErr
 export class AccessRemoved extends Schema.TaggedError<AccessRemoved>()("AccessRemoved", {
   projectId: Schema.String,
 }) {}
+/**
+ * Task 5b fix round 3 (owner ruling 2026-12-01): a remote non-owner cannot turn a thread's sandbox
+ * off or put a thread (round 4: or a card, `UpdateCard`) in a mode that skips asking. Here, not in
+ * `rpc.ts`, so `board.ts` can name it without an import cycle; `rpc.ts` re-exports it.
+ */
+export class OwnerOnlySetting extends Schema.TaggedError<OwnerOnlySetting>()("OwnerOnlySetting", {
+  threadId: Schema.optionalKey(Schema.String),
+  cardId: Schema.optionalKey(Schema.String),
+}) {}

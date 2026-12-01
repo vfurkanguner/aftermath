@@ -2,7 +2,7 @@ import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { AccountInvalid, AccountNotFound } from "./accounts.js";
 import { AgentId, NonNegativeInt, PermissionMode, PositiveInt, TITLE_MAX, TURN_FAILURE_REASONS } from "./domain.js";
-import { DbError, NotFound } from "./errors.js";
+import { DbError, NotFound, OwnerOnlySetting } from "./errors.js";
 import { Actor } from "./events.js";
 import { AttachmentRef, AttachmentRejected, MAX_ATTACHMENTS_PER_MESSAGE } from "./media.js";
 
@@ -583,7 +583,8 @@ export const BoardRpcs = RpcGroup.make(
       accountId: Schema.optionalKey(Schema.String),
     },
     success: CardDetail,
-    error: Schema.Union([CardNotFound, CardLocked, CardInvalid, AccountNotFound, AccountInvalid, DbError]),
+    /** `OwnerOnlySetting` (Task 5b fix round 4): a remote non-owner's `permissionMode: "auto"`. */
+    error: Schema.Union([CardNotFound, CardLocked, CardInvalid, AccountNotFound, AccountInvalid, OwnerOnlySetting, DbError]),
   }),
   /**
    * `toIndex` is the position in the target column's list with the moved card left out,
