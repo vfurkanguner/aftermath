@@ -24,6 +24,7 @@ export const remoteHandlersLayer = RemoteRpcs.toLayer(
       WatchDiscoveredHosts: () => client.discovered.pipe(dbBoundaryStream("WatchDiscoveredHosts")),
       StartPairing: ({ address, port }) => client.start(address, port).pipe(dbBoundaryStream("StartPairing")),
       RejectCode: () => client.rejectCode.pipe(dbBoundary("RejectCode")),
+      ConfirmCode: () => client.confirmCode.pipe(dbBoundary("ConfirmCode")),
       ListPairedHosts: () => client.list.pipe(dbBoundary("ListPairedHosts")),
       ForgetHost: ({ hostId }) => client.forget(hostId).pipe(dbBoundary("ForgetHost")),
     };

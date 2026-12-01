@@ -17,6 +17,7 @@ import {
   DIAGNOSTICS_ENV,
   ELECTRON_PROFILE_DIR,
   KEYCHAIN_DIR,
+  PAIR_NAME_MAX,
   PAIRING_WINDOW_MS,
   PROFILE_MARKER,
   PROFILES,
@@ -157,6 +158,8 @@ export interface ServerConfig {
   readonly testRemoteVerifyDelayMs: number | undefined;
   /** E2E only (`AFTERMATH_TEST_PAIRING_WINDOW_MS`, 1..`PAIRING_WINDOW_MS`): the pairing window lasts this long. */
   readonly testPairingWindowMs: number | undefined;
+  /** E2E only (`AFTERMATH_TEST_DEVICE_NAME`, 1..`PAIR_NAME_MAX` chars): the name this Mac gives itself when it pairs. */
+  readonly testDeviceName: string | undefined;
   /** E2E only (`AFTERMATH_TEST_DROP_ACCESS_TAG`, an RPC tag): removed from the access table before the boot check. */
   readonly testDropAccessTag: string | undefined;
   /** E2E only (`AFTERMATH_TEST_ACCESS_CHECK_DELAY_MS`, 1..10000): a remote call, registered and past its grant check, waits this long before its handler. */
@@ -214,6 +217,7 @@ export const readConfig = (
       testDnsSd: undefined,
       testRemoteVerifyDelayMs: undefined,
       testPairingWindowMs: undefined,
+      testDeviceName: undefined,
       testDropAccessTag: undefined,
       testAccessCheckDelayMs: undefined,
     };
@@ -247,6 +251,7 @@ export const readConfig = (
     testDnsSd: testAbsolutePath(env.AFTERMATH_TEST_DNS_SD),
     testRemoteVerifyDelayMs: testVerifyDelay(env.AFTERMATH_TEST_REMOTE_VERIFY_DELAY_MS),
     testPairingWindowMs: testPairingWindow(env.AFTERMATH_TEST_PAIRING_WINDOW_MS),
+    testDeviceName: testDeviceName(env.AFTERMATH_TEST_DEVICE_NAME),
     testDropAccessTag: RPC_TAG.test(env.AFTERMATH_TEST_DROP_ACCESS_TAG ?? "") ? env.AFTERMATH_TEST_DROP_ACCESS_TAG : undefined,
     testAccessCheckDelayMs: testAccessCheckDelay(env.AFTERMATH_TEST_ACCESS_CHECK_DELAY_MS),
   };
@@ -277,6 +282,10 @@ const testPairingWindow = (raw: string | undefined): number | undefined => {
   const n = Number(raw);
   return n <= PAIRING_WINDOW_MS ? n : undefined;
 };
+
+/** `AFTERMATH_TEST_DEVICE_NAME`: a non-blank name of at most `PAIR_NAME_MAX` characters. */
+const testDeviceName = (raw: string | undefined): string | undefined =>
+  raw !== undefined && raw.trim() !== "" && raw.length <= PAIR_NAME_MAX ? raw : undefined;
 
 /** A test service type: never `_aftermath._tcp`, one id per test. */
 const TEST_BONJOUR_TYPE = /^_aftermath-e2e-[a-z0-9-]{1,40}\._tcp$/;

@@ -60,6 +60,11 @@ export interface RemoteServiceConfig {
   readonly testVerifyDelayMs?: number | undefined;
   /** E2E (`AFTERMATH_TEST_PAIRING_WINDOW_MS`): the pairing window lasts this long instead of `PAIRING_WINDOW_MS`. */
   readonly testPairingWindowMs?: number | undefined;
+  /**
+   * The access registry's `setGrants` (Task 9): a pairing that adds grants to an existing person
+   * account goes through it, so that account's live streams hear of them. Absent: written directly.
+   */
+  readonly setGrants?: ((accountId: string, projectIds: readonly string[]) => Effect.Effect<void>) | undefined;
 }
 
 export interface RemoteServiceShape {
@@ -156,6 +161,16 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         auth,
         sql,
         publish,
+        setGrants:
+          config.setGrants ??
+          ((accountId, projectIds) =>
+            withSql(
+              Effect.gen(function* () {
+                const s = yield* SqlClient.SqlClient;
+                const now = new Date().toISOString();
+                for (const projectId of projectIds) yield* s`INSERT OR IGNORE INTO remote_grants (account_id, project_id, granted_at) VALUES (${accountId}, ${projectId}, ${now})`;
+              }),
+            ).pipe(Effect.orDie)),
       });
       pairingHost = pairing;
 

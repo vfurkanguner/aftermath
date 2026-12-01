@@ -20,6 +20,7 @@ import { remoteHandlersLayer } from "./handlers/remote.js";
 import { remoteServiceLayer } from "./remote/remote-service.js";
 import { pairingClientLayer } from "./remote/pairing-client.js";
 import { accessLayers, accessRegistryLayer, checkAccessTable, tagsOf, withAccessFilters } from "./remote/access-wiring.js";
+import { RemoteAccessRegistry } from "./remote/registry.js";
 import { localCallerMiddleware } from "./remote/caller.js";
 import { approvalGateLayer } from "./chat/approval-gate.js";
 import { ChatService, type ThreadActivity, chatServiceLayer } from "./chat/chat-service.js";
@@ -118,6 +119,8 @@ export interface StartServerOptions {
   readonly testRemoteVerifyDelayMs?: number | undefined;
   /** E2E only: the pairing window lasts this long. */
   readonly testPairingWindowMs?: number | undefined;
+  /** E2E (`AFTERMATH_TEST_DEVICE_NAME`): the name this Mac gives itself when it pairs. */
+  readonly testDeviceName?: string | undefined;
   /** The data key's sealer and the in-memory Google client (absent: nothing sealed, no Google). */
   readonly secrets?: BootSecrets | undefined;
   /** Fixed port to bind; a random free one when absent. */
@@ -490,6 +493,7 @@ export const startServer = (
         testDnsSd: opts.testDnsSd,
         testVerifyDelayMs: opts.testRemoteVerifyDelayMs,
         testPairingWindowMs: opts.testPairingWindowMs,
+        setGrants: (accountId, projectIds) => Context.get(access, RemoteAccessRegistry).setGrants(accountId, projectIds).pipe(Effect.ignore),
       }).pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(db))),
       scope,
     ).pipe(Effect.onError(() => close));
@@ -500,6 +504,7 @@ export const startServer = (
         bonjourType: opts.testBonjourType ?? BONJOUR_SERVICE_TYPE,
         testBind: opts.testRemoteBind,
         appVersion: opts.version,
+        testDeviceName: opts.testDeviceName,
       }).pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(db))),
       scope,
     ).pipe(Effect.onError(() => close));

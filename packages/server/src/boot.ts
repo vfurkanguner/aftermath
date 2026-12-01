@@ -120,6 +120,7 @@ export const boot = (
       testDnsSd: config.testDnsSd,
       testRemoteVerifyDelayMs: config.testRemoteVerifyDelayMs,
       testPairingWindowMs: config.testPairingWindowMs,
+      testDeviceName: config.testDeviceName,
       secrets,
       shellPort,
       ...(launch.port === undefined ? {} : { port: launch.port }),

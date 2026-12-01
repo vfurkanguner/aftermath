@@ -35,12 +35,20 @@ import { commit, idTokenNonce, sas } from "./sas.js";
  * Keychain data key). The device key is made per pairing and never leaves this server; the
  * renderer sees only the phases. The Google step is a fresh, nonce-bound ID token from a short
  * browser round (`AuthService.freshIdToken`), sent when the signed-in account has Google.
+ *
+ * A pin is stored only after this Mac's user said "Codes match" **and** the host answered `paired`
+ * (the host owner's Approve). A host that answers `paired` before the user confirmed broke the
+ * protocol (a real host cannot approve before the client's confirmation): it is refused and never
+ * pinned, so a rogue host advertising under a known Mac's name gets nothing without the user.
  */
 
 const B64URL = "base64url";
 const NONCE_BYTES = PAIR_NONCE_BITS / 8;
 const ED25519_KEY_BYTES = 32;
 const B64URL_TEXT = /^[A-Za-z0-9_-]+$/;
+/** "Codes match" and "Codes don't match" on the wire. */
+const CONFIRM_MATCH = "match";
+const REJECT_MISMATCH = "mismatch";
 const DEVICE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const PKCS8_DER = { format: "der", type: "pkcs8" } as const;
 const OPEN_TIMEOUT_MS = 10_000;
@@ -55,12 +63,15 @@ export interface PairingClientConfig {
   /** E2E (`AFTERMATH_TEST_REMOTE_BIND`): the address every test host binds. */
   readonly testBind: string | undefined;
   readonly appVersion: string;
+  /** E2E (`AFTERMATH_TEST_DEVICE_NAME`): the name this Mac gives itself instead of its Computer Name. */
+  readonly testDeviceName?: string | undefined;
 }
 
 export interface PairingClientShape {
   readonly discovered: Stream.Stream<readonly DiscoveredHost[]>;
   readonly start: (address: string, port: number) => Stream.Stream<PairingPhase, NotSignedIn | RemoteUnavailable>;
   readonly rejectCode: Effect.Effect<void>;
+  readonly confirmCode: Effect.Effect<void>;
   readonly list: Effect.Effect<readonly PairedHost[]>;
   readonly forget: (hostId: string) => Effect.Effect<void>;
 }
@@ -152,8 +163,9 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
       const auth = yield* AuthService;
       const sql = yield* SqlClient.SqlClient;
       const run = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) => Effect.provideService(effect, SqlClient.SqlClient, sql);
-      /** The pairing in progress says "Codes don't match" through this. */
+      /** The pairing in progress says "Codes don't match" / "Codes match" through these. */
       let rejectCurrent: (() => void) | undefined;
+      let confirmCurrent: (() => void) | undefined;
 
       const pairedHostIds = run(
         Effect.gen(function* () {
@@ -205,7 +217,7 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
           const hasGoogle = account.googleSub !== null && google.clientId !== undefined;
           conn.send({
             v: PAIR_PROTOCOL_VERSION,
-            deviceName: await deviceName(),
+            deviceName: config.testDeviceName ?? (await deviceName()),
             appVersion: config.appVersion,
             account: { name: account.name.slice(0, PAIR_NAME_MAX), email: account.email, clientAccountId: account.userId },
             devicePub,
@@ -249,31 +261,56 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
           conn.send({ clientNonce });
           return await afterCode(conn.next());
 
-          /** Step 4 sent: show the code, then wait for the host's answer or "Codes don't match". */
+          /**
+           * Step 4 sent: show the code. The user says "Codes match" (the host is told, and the host
+           * owner's Approve is awaited) or "Codes don't match". A `paired` before the user's
+           * confirmation is refused and never pinned.
+           */
           async function afterCode(answer: Promise<Record<string, unknown> | undefined>): Promise<void> {
-            emit({ phase: "code", code: sas(hostPub as string, devicePub, hostNonce as string, clientNonce), hostName: hostName as string });
+            const code = sas(hostPub as string, devicePub, hostNonce as string, clientNonce);
+            emit({ phase: "code", code, hostName: hostName as string });
             const rejected = new Promise<"reject">((resolve) => {
               rejectCurrent = () => resolve("reject");
             });
-            const outcome = await Promise.race([answer, rejected]);
-            rejectCurrent = undefined;
-            if (outcome === "reject") {
-              link.send({ reject: "mismatch" });
-              return emit({ phase: "refused", reason: "mismatch" });
+            const confirmed = new Promise<"confirm">((resolve) => {
+              confirmCurrent = () => resolve("confirm");
+            });
+            try {
+              const first = await Promise.race([answer, rejected, confirmed]);
+              if (first === "reject") return mismatch();
+              if (first !== "confirm") {
+                // The host answered before the user confirmed: a refusal is passed on; a `paired`
+                // is a host that skipped the user's confirmation, refused and never pinned.
+                if (first !== undefined && first.paired !== true) return emit({ phase: "refused", reason: refusalOf(first.refused) });
+                return emit({ phase: "refused", reason: "closed" });
+              }
+              confirmCurrent = undefined;
+              link.send({ confirm: CONFIRM_MATCH });
+              emit({ phase: "confirmed", code, hostName: hostName as string });
+              const outcome = await Promise.race([answer, rejected]);
+              if (outcome === "reject") return mismatch();
+              if (outcome === undefined) return emit({ phase: "refused", reason: "closed" });
+              if (outcome.paired !== true) return emit({ phase: "refused", reason: refusalOf(outcome.refused) });
+              const deviceId = outcome.deviceId;
+              const pairedAs = (PAIRED_AS as readonly unknown[]).includes(outcome.pairedAs) ? (outcome.pairedAs as PairedAs) : undefined;
+              if (typeof deviceId !== "string" || !DEVICE_ID.test(deviceId) || pairedAs === undefined) return emit({ phase: "refused", reason: "closed" });
+              const der = privateKey.export(PKCS8_DER);
+              const sealedKey = sealer.seal(der);
+              der.fill(0);
+              const kept = await Effect.runPromise(
+                store({ hostId: hostId as string, name: hostName as string, hostPub: hostPub as string, deviceId, sealedKey, address, pairedAs }),
+              );
+              if (!kept) return emit({ phase: "refused", reason: "identity-changed", hostName: hostName as string });
+              emit({ phase: "paired", hostId: hostId as string });
+            } finally {
+              rejectCurrent = undefined;
+              confirmCurrent = undefined;
             }
-            if (outcome === undefined) return emit({ phase: "refused", reason: "closed" });
-            if (outcome.paired !== true) return emit({ phase: "refused", reason: refusalOf(outcome.refused) });
-            const deviceId = outcome.deviceId;
-            const pairedAs = (PAIRED_AS as readonly unknown[]).includes(outcome.pairedAs) ? (outcome.pairedAs as PairedAs) : undefined;
-            if (typeof deviceId !== "string" || !DEVICE_ID.test(deviceId) || pairedAs === undefined) return emit({ phase: "refused", reason: "closed" });
-            const der = privateKey.export(PKCS8_DER);
-            const sealedKey = sealer.seal(der);
-            der.fill(0);
-            const kept = await Effect.runPromise(
-              store({ hostId: hostId as string, name: hostName as string, hostPub: hostPub as string, deviceId, sealedKey, address, pairedAs }),
-            );
-            if (!kept) return emit({ phase: "refused", reason: "identity-changed", hostName: hostName as string });
-            emit({ phase: "paired", hostId: hostId as string });
+          }
+
+          function mismatch(): void {
+            link.send({ reject: REJECT_MISMATCH });
+            emit({ phase: "refused", reason: "mismatch" });
           }
         } finally {
           conn.close();
@@ -309,6 +346,7 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
         discovered: discoverHosts({ type: config.bonjourType, testBind: config.testBind, pairedHostIds }),
         start,
         rejectCode: Effect.sync(() => rejectCurrent?.()),
+        confirmCode: Effect.sync(() => confirmCurrent?.()),
         list: run(
           Effect.gen(function* () {
             const s = yield* SqlClient.SqlClient;

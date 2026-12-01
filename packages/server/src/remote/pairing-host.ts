@@ -13,6 +13,7 @@ import {
   PAIRING_REFUSALS_MAX,
   type PairedAs,
   type PairingRefusal,
+  type PairingAccount,
   type PairingRequest,
 } from "@aftermath/contracts";
 import { type Cause, Deferred, Effect, Queue, type Scope } from "effect";
@@ -34,13 +35,16 @@ import { commit, idTokenNonce, sas } from "./sas.js";
  * 3. C → H `{ googleIdToken }`, only when the client's account has Google: a fresh token whose
  *    `nonce` is `base64url(SHA-256("aftermath-pair-v1" ‖ devicePub ‖ hostNonce))`;
  * 4. C → H `{ clientNonce }`, checked against the commitment; both sides now show the code;
- * 5. the owner's Approve or Deny (or C's `{ reject: "mismatch" }`, "Codes don't match");
+ * 5. C → H `{ confirm: "match" }` when C's user says "Codes match" (or `{ reject: "mismatch" }`,
+ *    "Codes don't match"); the owner's Approve is accepted only after C's confirmation, a Deny any time;
  * 6. H → C `{ paired: true, deviceId, pairedAs }` or `{ refused: <reason> }`.
  *
  * The window: `windowMs` (2 min), one request at a time (a second requester is told `busy`), closed
- * by one approval, three refusals (a Deny, a mismatch, a wrong commitment), Close, Off or a sign-out.
- * Nothing persists unless approved. Owner class only when a verified, nonce-bound Google `sub`
- * equals the host owner's. Nonces and the ID token are never logged or stored.
+ * by one approval, three refusals (a Deny, a "Codes don't match"), Close, Off or a sign-out.
+ * Nothing persists unless approved; every refusal appends a `deny` audit row with its reason. Owner
+ * class only when a verified, nonce-bound Google `sub` equals the host owner's. Another person is
+ * matched to its account by verified `sub`; otherwise the owner links it to a known person ("Same
+ * person as …") or makes a new account. Nonces and the ID token are never logged or stored.
  */
 
 const B64URL = "base64url";
@@ -53,7 +57,11 @@ const CLOSE_NORMAL = 1000;
 const B64URL_TEXT = /^[A-Za-z0-9_-]+$/;
 const HTTP_UNAUTHORIZED = 401;
 const AUDIT_PAIR = "pair";
-const AUDIT_REFUSED = "pair-refused";
+/** Spec: "Every pair, deny, … is appended to `remote_audit`": each refusal is a `deny`, its reason in the detail. */
+const AUDIT_DENY = "deny";
+/** C's "Codes match" and "Codes don't match" on the wire. */
+const CONFIRM_MATCH = "match";
+const REJECT_MISMATCH = "mismatch";
 const decoder = new TextDecoder();
 
 /** Exactly `bytes` bytes of canonical base64url. */
@@ -91,6 +99,8 @@ type End = { readonly kind: "approved"; readonly deviceId: string; readonly pair
 interface Session {
   /** Set once the code is shown (step 4): what the owner's prompt shows. */
   request: PairingRequest | null;
+  /** C's user said "Codes match": only then may the owner's Approve store anything. */
+  confirmed: boolean;
   /** What an approval stores. */
   approval: { devicePub: string; deviceName: string; name: string; email: string | null; googleSub: string | null } | null;
   readonly ended: Deferred.Deferred<End>;
@@ -112,6 +122,11 @@ export interface PairingHostDeps {
   readonly sql: SqlClient.SqlClient;
   /** Republishes `RemoteHostState` (the window and the pending request). */
   readonly publish: Effect.Effect<void>;
+  /**
+   * Sets an existing person account's grants through the access registry, so its live streams hear
+   * of a grant a pairing added (`AccessChanged`). A new account's grants are written with it instead.
+   */
+  readonly setGrants: (accountId: string, projectIds: readonly string[]) => Effect.Effect<void>;
 }
 
 export interface PairingHost {
@@ -152,7 +167,11 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
       window = null;
       clearTimeout(current.timer);
       const session = current.session;
-      return (session === null ? Effect.void : endSession(session, { kind: "refused", reason })).pipe(Effect.andThen(deps.publish));
+      return (
+        session === null
+          ? Effect.void
+          : endSession(session, { kind: "refused", reason }).pipe(Effect.andThen(audit(AUDIT_DENY, null, null, { reason, device: session.request?.deviceName ?? null })))
+      ).pipe(Effect.andThen(deps.publish));
     });
 
   /**
@@ -167,7 +186,7 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
       if (current === null || current.session !== session) return;
       current.session = null;
       if (counts) current.refusals += 1;
-      yield* audit(AUDIT_REFUSED, null, null, { reason, device: session.request?.deviceName ?? null });
+      yield* audit(AUDIT_DENY, null, null, { reason, device: session.request?.deviceName ?? null });
       if (current.refusals >= PAIRING_REFUSALS_MAX) yield* closeWindow("closed");
       else yield* deps.publish;
     });
@@ -202,7 +221,8 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
         const a = session.approval!;
         const now = nowIso();
         let accountId: string | undefined;
-        if (request.kind === "person" && sameAs !== undefined) {
+        if (request.kind === "person" && request.matchedAccountId === null && sameAs !== undefined) {
+          // "Same person as {name}": a live person account the prompt offered (never a revoked one).
           const rows = yield* sql<{ id: string }>`SELECT id FROM remote_accounts WHERE id = ${sameAs} AND kind = 'person' AND revoked_at IS NULL`;
           if (rows[0] === undefined) return yield* new NotFound({ what: "account", id: sameAs });
           accountId = rows[0].id;
@@ -212,6 +232,7 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
             WHERE google_sub = ${a.googleSub} AND kind = ${request.kind} AND revoked_at IS NULL LIMIT 1`;
           accountId = rows[0]?.id;
         }
+        const existing = accountId !== undefined;
         if (accountId === undefined) {
           accountId = randomId(ACCOUNT_ID_BYTES);
           let sub = a.googleSub;
@@ -224,24 +245,39 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
           }
           yield* sql`INSERT INTO remote_accounts (id, kind, name, email, google_sub, verified, created_at)
             VALUES (${accountId}, ${request.kind}, ${a.name}, ${a.email}, ${sub}, ${request.verification === "google" ? 1 : 0}, ${now})`;
-        }
-        if (request.kind === "person") {
-          for (const projectId of grants) {
-            yield* sql`INSERT OR IGNORE INTO remote_grants (account_id, project_id, granted_at)
-              SELECT ${accountId}, id, ${now} FROM projects WHERE id = ${projectId}`;
+          // A new account has no streams yet: its grants are written with it.
+          if (request.kind === "person") {
+            for (const projectId of grants) {
+              yield* sql`INSERT OR IGNORE INTO remote_grants (account_id, project_id, granted_at)
+                SELECT ${accountId}, id, ${now} FROM projects WHERE id = ${projectId}`;
+            }
           }
         }
         const deviceId = randomId(DEVICE_ID_BYTES);
         yield* sql`INSERT INTO paired_devices (id, account_id, name, device_pub, paired_at)
           VALUES (${deviceId}, ${accountId}, ${a.deviceName}, ${a.devicePub}, ${now})`;
         yield* sql`INSERT INTO remote_audit (at, event, account_id, device_id, detail)
-          VALUES (${now}, ${AUDIT_PAIR}, ${accountId}, ${deviceId}, ${JSON.stringify({ kind: request.kind, verification: request.verification, grants: request.kind === "person" ? grants.length : null })})`;
+          VALUES (${now}, ${AUDIT_PAIR}, ${accountId}, ${deviceId}, ${JSON.stringify({ kind: request.kind, verification: request.verification, account: existing ? "existing" : "new", grants: request.kind === "person" ? grants.length : null })})`;
         const won = yield* Deferred.succeed(session.ended, { kind: "approved", deviceId, pairedAs: request.kind });
         if (!won) return yield* new NotFound({ what: "pairing request", id: request.requestId });
-        return { deviceId, accountId };
+        return { deviceId, accountId, existing };
       }).pipe(
         (effect) => Effect.flatMap(SqlClient.SqlClient, (sql) => sql.withTransaction(effect)),
         Effect.catchTag("SqlError", (e) => Effect.die(e)),
+      ),
+    ).pipe(
+      // An existing person account's added grants go through the registry (its live streams hear of
+      // them). A pairing only ever adds: the account's current grants stay, ticked in the prompt.
+      Effect.tap(({ accountId, existing }) =>
+        existing && session.request!.kind === "person" && grants.length > 0
+          ? withSql(
+              Effect.gen(function* () {
+                const sql = yield* SqlClient.SqlClient;
+                const rows = yield* sql<{ projectId: string }>`SELECT project_id AS projectId FROM remote_grants WHERE account_id = ${accountId}`;
+                return [...new Set([...rows.map((r) => r.projectId), ...grants])];
+              }),
+            ).pipe(Effect.orDie, Effect.flatMap((all) => deps.setGrants(accountId, all)))
+          : Effect.void,
       ),
     );
 
@@ -250,11 +286,30 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
       const session = window?.session ?? null;
       if (session === null || session.request?.requestId !== requestId) return yield* new NotFound({ what: "pairing request", id: requestId });
       if (decision === "deny") return yield* refused(session, "denied");
+      // Both sides confirm: the owner's Approve counts only once C's user said "Codes match".
+      if (!session.confirmed) return yield* new NotFound({ what: "confirmed pairing request", id: requestId });
       yield* approve(session, grants, sameAs);
       // One approval closes the window (its request is no longer pending).
       if (window !== null && window.session === session) window.session = null;
       yield* closeWindow("closed");
     });
+
+  /** The live person accounts a request may be linked to, each with its grants now. */
+  const personAccounts = (only: string | null) =>
+    withSql(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const accounts = yield* sql<{ id: string; name: string; email: string | null }>`SELECT id, name, email FROM remote_accounts
+          WHERE kind = 'person' AND revoked_at IS NULL ORDER BY created_at, rowid`;
+        const grants = yield* sql<{ accountId: string; projectId: string }>`SELECT g.account_id AS accountId, g.project_id AS projectId
+          FROM remote_grants g JOIN projects p ON p.id = g.project_id ORDER BY g.project_id`;
+        return accounts
+          .filter((r) => only === null || r.id === only)
+          .map(
+            (r): PairingAccount => ({ accountId: r.id, name: r.name, email: r.email, grants: grants.filter((g) => g.accountId === r.id).map((g) => g.projectId) }),
+          );
+      }),
+    ).pipe(Effect.orDie);
 
   /** One `/pair` connection. */
   const route: PairingHost["route"] = Effect.gen(function* () {
@@ -263,7 +318,7 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
     const isUpgrade = (request.headers["upgrade"] ?? "").toLowerCase() === "websocket";
     if (current === null || !isUpgrade) return HttpServerResponse.empty({ status: HTTP_UNAUTHORIZED, headers: { connection: "close" } });
     // The one slot is claimed before anything yields, so two requesters can never both hold it.
-    const session: Session | null = current.session === null ? { request: null, approval: null, ended: Deferred.makeUnsafe<End>() } : null;
+    const session: Session | null = current.session === null ? { request: null, confirmed: false, approval: null, ended: Deferred.makeUnsafe<End>() } : null;
     if (session !== null) current.session = session;
     const socket = yield* Effect.orDie(request.upgrade);
     // The owner sees that a device holds the slot ("A device is trying to pair…").
@@ -272,6 +327,7 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
     const send = (message: unknown) => writer.write(JSON.stringify(message)).pipe(Effect.ignore);
     const finish = (message: unknown) => send(message).pipe(Effect.andThen(writer.write(new Socket.CloseEvent(CLOSE_NORMAL)).pipe(Effect.ignore)));
     if (session === null) {
+      yield* audit(AUDIT_DENY, null, null, { reason: "busy", device: null });
       yield* finish({ refused: "busy" });
       return HttpServerResponse.empty();
     }
@@ -369,6 +425,9 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
               }),
             ).pipe(Effect.orDie);
       const matched = holders.filter((h) => h.kind === kind && h.revoked === 0);
+      const matchedId = matched[0]?.id ?? null;
+      // A person: the account it matched, else the known people it may be linked to ("Same person as").
+      const accounts = kind === "person" ? yield* personAccounts(matchedId) : [];
       const name = verified?.name ?? hello.account.name;
       const email = verified === undefined ? hello.account.email : verified.email;
       session.approval = { devicePub: hello.devicePub, deviceName: hello.deviceName, name, email, googleSub: verified?.sub ?? null };
@@ -377,20 +436,28 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
         account: { name, email },
         verification: verified === undefined ? "none" : "google",
         kind,
-        matchedAccountId: matched[0]?.id ?? null,
+        matchedAccountId: matchedId,
         // Review M5: the owner is told this verified account was revoked here before.
         previouslyRevoked: holders.some((h) => h.revoked === 1),
         deviceName: hello.deviceName,
         code: sas(identity.publicKeyRaw, hello.devicePub, hostNonce, clientNonce),
+        clientConfirmed: false,
+        accounts,
       };
       yield* deps.publish;
 
-      // The owner decides; the client may say the codes differ, or go. Any other message is ignored.
+      // The owner decides; the client confirms the code, says the codes differ, or goes. Any other
+      // message is ignored.
       for (;;) {
         const decision = yield* next();
         if (decision.kind === "end") return decision.end;
         if (decision.kind !== "msg") return yield* dropped;
-        if (decision.value?.reject === "mismatch") return yield* refuse("mismatch");
+        if (decision.value?.reject === REJECT_MISMATCH) return yield* refuse("mismatch");
+        if (decision.value?.confirm === CONFIRM_MATCH && !session.confirmed && session.request !== null) {
+          session.confirmed = true;
+          session.request = { ...session.request, clientConfirmed: true };
+          yield* deps.publish;
+        }
       }
     });
 
