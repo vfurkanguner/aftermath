@@ -35,8 +35,9 @@ import { hostProofPayload, type RemoteCaller, type Verifier } from "./signing.js
  *   a refused request's body is never waited for;
  * - a request's headers within 5 s, the whole request within `LAN_REQUEST_TIMEOUT_MS` (Node's own
  *   timeouts, checked every `CONNECTION_CHECK_MS`);
- * - at most 16 connections that have not yet carried an authenticated request: a new one evicts
- *   the oldest, so idle or slow-header sockets cannot lock a paired device out;
+ * - at most 16 idle connections that have not yet carried an authenticated request: a new one evicts
+ *   one (never a connection with a request in flight; the oldest of the address holding the most),
+ *   so idle, slow-header or churned sockets cannot lock a paired device out;
  * - `/hello` answers at most `HELLO_RATE_PER_SECOND` (each costs a signature);
  * - 8 sockets per device.
  */
@@ -78,22 +79,44 @@ interface ConnectionTracker {
   readonly destroyAll: () => void;
 }
 
+/**
+ * The eviction victim when `LAN_PREAUTH_CONNECTIONS_MAX` idle pre-auth connections exist: never one
+ * with a request in flight (its headers are in, it may be mid-verification), and among the rest, the
+ * oldest of the source address that holds the most. A flooding host evicts its own connections first.
+ */
+const victimOf = (idle: ReadonlyArray<Duplex>, addressOf: (s: Duplex) => string): Duplex | undefined => {
+  const byAddress = new Map<string, Duplex[]>();
+  for (const socket of idle) {
+    const address = addressOf(socket);
+    const list = byAddress.get(address) ?? [];
+    list.push(socket);
+    byAddress.set(address, list);
+  }
+  let worst: Duplex[] | undefined;
+  for (const list of byAddress.values()) if (worst === undefined || list.length > worst.length) worst = list;
+  return worst?.[0];
+};
+
 const makeTracker = (): ConnectionTracker => {
   /** Connections with no authenticated request yet, oldest first. */
   const preAuth = new Set<Duplex>();
+  /** Unauthenticated requests in flight on each connection. */
+  const busy = new Map<Duplex, number>();
   const deviceOf = new Map<Duplex, string>();
   const perDevice = new Map<string, number>();
   const all = new Set<Duplex>();
   const authed = new WeakSet<IncomingMessage>();
   const refused = new WeakSet<IncomingMessage>();
   let inFlight = 0;
+  const addressOf = (socket: Duplex): string => (socket as Socket).remoteAddress ?? "";
   return {
     onConnection: (socket) => {
-      if (preAuth.size >= LAN_PREAUTH_CONNECTIONS_MAX) {
-        const oldest = preAuth.values().next().value;
-        if (oldest !== undefined) {
-          preAuth.delete(oldest);
-          oldest.destroy();
+      const idle = [...preAuth].filter((s) => (busy.get(s) ?? 0) === 0);
+      if (idle.length >= LAN_PREAUTH_CONNECTIONS_MAX) {
+        const victim = victimOf(idle, addressOf);
+        if (victim !== undefined) {
+          preAuth.delete(victim);
+          victim.destroy();
         }
       }
       preAuth.add(socket);
@@ -101,27 +124,34 @@ const makeTracker = (): ConnectionTracker => {
       socket.once("close", () => {
         all.delete(socket);
         preAuth.delete(socket);
+        busy.delete(socket);
         const device = deviceOf.get(socket);
         deviceOf.delete(socket);
         if (device !== undefined) perDevice.set(device, (perDevice.get(device) ?? 1) - 1);
       });
     },
     onRequest: (req, res) => {
+      const socket = req.socket;
       inFlight += 1;
+      busy.set(socket, (busy.get(socket) ?? 0) + 1);
       if (inFlight > LAN_UNAUTH_IN_FLIGHT_MAX) refused.add(req);
       let counted = true;
       const release = () => {
-        if (counted) inFlight -= 1;
+        if (!counted) return;
         counted = false;
+        inFlight -= 1;
+        const n = (busy.get(socket) ?? 1) - 1;
+        if (n > 0) busy.set(socket, n);
+        else busy.delete(socket);
       };
       // An unauthenticated request's connection ends with its answer: flushed first when the answer
       // was sent, at once when it never was.
       res.once("finish", () => {
-        if (!authed.has(req)) (req.socket as Socket).destroySoon();
+        if (!authed.has(req)) (socket as Socket).destroySoon();
       });
       res.once("close", () => {
         release();
-        if (!authed.has(req) && !res.writableFinished) req.socket.destroy();
+        if (!authed.has(req) && !res.writableFinished) socket.destroy();
       });
       // Authenticated: no longer an unauthenticated request in flight.
       req.once("aftermath-authenticated", release);
