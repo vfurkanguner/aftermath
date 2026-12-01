@@ -21,6 +21,17 @@ export const LAN_UNAUTH_IN_FLIGHT_MAX = 16;
 export const LAN_HEADER_TIMEOUT_MS = 5 * 1000;
 /** LAN caps: sockets one paired device may hold open at once. */
 export const LAN_SOCKETS_PER_DEVICE = 8;
+/**
+ * LAN caps: connections that have not yet carried an authenticated request. At this many, a new
+ * connection evicts the oldest such one, so a peer without a key can never hold every slot.
+ */
+export const LAN_PREAUTH_CONNECTIONS_MAX = 16;
+/** LAN caps: a whole request (headers and body) must arrive within this long. */
+export const LAN_REQUEST_TIMEOUT_MS = 60 * 1000;
+/** `/hello` costs one signature: at most this many answered per second, across all peers. */
+export const HELLO_RATE_PER_SECOND = 20;
+/** The longest Bonjour instance name (one DNS label), in UTF-8 bytes. */
+export const BONJOUR_NAME_MAX_BYTES = 63;
 /** A revoke, an ungrant or a sign-out reaches live sockets and the advert within this long. */
 export const REMOTE_REVOKE_REACH_MS = 1000;
 /** A host on the same LAN is discovered within this long. */
@@ -62,8 +73,27 @@ export const BONJOUR_TXT_VERSION = "1";
 
 /** Plan-chosen copy (owner may reword). */
 export const REMOTE_COPY = {
+  sectionTitle: "Remote access",
+  sectionNote: "Let your other Macs, and people you approve, use Aftermath on this Mac over the local network.",
+  switchLabel: "Remote access",
+  hostNameLabel: "This Mac",
+  portLabel: "Port",
+  noPortYet: "Chosen when first turned on",
   signInFirst: "Sign in to turn on remote access",
+  turnOnFailed: "Could not turn on remote access. Try again.",
+  turnOffFailed: "Could not turn off remote access. Try again.",
+  advertFailed: "Other Macs could not be told about this Mac on the network, so remote access is off. Try again.",
+  identityReset: "This Mac's remote identity was reset. Pair your other Macs again.",
 } as const;
+
+/**
+ * Why remote access is not what the owner last chose: the advert could not be registered (or
+ * stopped), so the listener was closed too; or the host key no longer opened with the Keychain data
+ * key, so a new identity was made and every pairing ended. Cleared by the next successful change.
+ */
+export const REMOTE_PROBLEMS = ["advert-failed", "identity-reset"] as const;
+export const RemoteProblem = Schema.Literals(REMOTE_PROBLEMS);
+export type RemoteProblem = typeof RemoteProblem.Type;
 
 // ---------------------------------------------------------------- schemas
 
@@ -102,6 +132,7 @@ export const RemoteHostState = Schema.Struct({
   hostName: Schema.String,
   pairing: Schema.NullOr(Schema.Struct({ closesAt: Schema.Number, pending: Schema.NullOr(PairingRequest) })),
   connected: Schema.Array(RemoteConnected),
+  problem: Schema.NullOr(RemoteProblem),
 });
 export type RemoteHostState = typeof RemoteHostState.Type;
 
@@ -110,9 +141,9 @@ export class NotSignedIn extends Schema.TaggedError<NotSignedIn>()("NotSignedIn"
 
 /**
  * Remote access could not start: no Keychain data key to seal the host key with (the standalone
- * server), or the LAN port could not be bound.
+ * server), the LAN port could not be bound or served, or the advert could not be registered.
  */
-export const REMOTE_UNAVAILABLE_REASONS = ["no-keychain", "listen-failed"] as const;
+export const REMOTE_UNAVAILABLE_REASONS = ["no-keychain", "listen-failed", "advert-failed"] as const;
 export class RemoteUnavailable extends Schema.TaggedError<RemoteUnavailable>()("RemoteUnavailable", {
   reason: Schema.Literals(REMOTE_UNAVAILABLE_REASONS),
 }) {}
