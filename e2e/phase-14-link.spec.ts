@@ -30,7 +30,7 @@ import { copyFileSync, mkdtempSync, openSync, closeSync, ftruncateSync, readFile
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { request as httpRequest } from "node:http";
+import { type IncomingMessage, request as httpRequest } from "node:http";
 import { connect as netConnect, createServer as createNetServer, type Server as NetServer } from "node:net";
 import WebSocket from "ws";
 import { expect, type ElectronApplication, type Page, test } from "@playwright/test";
@@ -958,19 +958,31 @@ const grantPath = async (r: Rig, remote: Page, relPath: string): Promise<{ url: 
   }
 };
 
-/** A fetch of a cap URL from B's remote window (its own token, through the proxy): the status. */
-const windowFetch = (remote: Page, hostId: string, cap: string): Promise<number> =>
-  remote.evaluate(
-    async ({ prefix, hostId, cap }) => {
-      const a = (window as unknown as { aftermath: { serverUrl: string; token: string } }).aftermath;
-      const u = new URL(`${prefix}/${hostId}${cap}`, a.serverUrl);
-      u.searchParams.set("token", a.token);
-      const res = await fetch(u);
-      await res.arrayBuffer();
-      return res.status;
-    },
-    { prefix: PROXY_PREFIX, hostId, cap },
-  );
+/**
+ * A cap URL as B's remote window loads it (an `<img>`/`<video>` source: through B's proxy with the
+ * window's own token), opened from this process (the renderer's `fetch` is cross-origin to B's
+ * server, so the page itself cannot read the bytes); the answer, its body not yet read.
+ */
+const windowCapRequest = async (remote: Page, hostId: string, cap: string, headers: Record<string, string> = {}): Promise<IncomingMessage> => {
+  const { serverUrl, token } = await remote.evaluate(() => (window as unknown as { aftermath: { serverUrl: string; token: string } }).aftermath);
+  const u = new URL(`${PROXY_PREFIX}/${hostId}${cap}`, serverUrl);
+  u.searchParams.set("token", token);
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({ host: u.hostname, port: Number(u.port), path: `${u.pathname}${u.search}`, agent: false, headers });
+    req.once("response", resolve);
+    req.once("error", reject);
+    req.end();
+  });
+};
+
+/** The status of a cap URL fetched as B's window would (whole body read). */
+const windowFetch = async (remote: Page, hostId: string, cap: string): Promise<number> => {
+  const res = await windowCapRequest(remote, hostId, cap);
+  for await (const _ of res) {
+    // drain
+  }
+  return res.statusCode ?? 0;
+};
 
 /** Writes `bytes` to A's LAN port as a sniffer replaying them would: the answer's status and refusal header. */
 const replayRaw = (port: number, bytes: Buffer): Promise<{ status: number; refusal: string | undefined }> =>
@@ -1352,35 +1364,25 @@ test("remote-proxy-large-media", async () => {
   const bPid = await serverPidOf(r.b);
   const aPid = await serverPidOf(r.a);
   const rss0 = rssBytes(bPid);
-  // B's window reads the video slowly, through the proxy, with a range.
-  void remote
-    .evaluate(
-      async ({ prefix, hostId, cap, throttle }) => {
-        const a = (window as unknown as { aftermath: { serverUrl: string; token: string } }).aftermath;
-        const u = new URL(`${prefix}/${hostId}${cap}`, a.serverUrl);
-        u.searchParams.set("token", a.token);
-        const progress = { status: 0, read: 0 };
-        (window as unknown as { __large: typeof progress }).__large = progress;
-        const res = await fetch(u, { headers: { range: "bytes=0-" } });
-        progress.status = res.status;
-        const reader = res.body!.getReader();
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          progress.read += value.length;
-          await new Promise((res) => setTimeout(res, throttle));
-        }
-      },
-      { prefix: PROXY_PREFIX, hostId: r.host.hostId, cap: cap.url, throttle: READ_THROTTLE_MS },
-    )
-    .catch(() => undefined);
+  // The window's video, ranged through the proxy with its token, read by a slow reader: one chunk,
+  // then a pause.
+  const res = await windowCapRequest(remote, r.host.hostId, cap.url, { range: "bytes=0-" });
+  const progress = { status: res.statusCode ?? 0, read: 0, readerClosedAt: 0 };
+  res.socket.once("close", () => {
+    progress.readerClosedAt = Date.now();
+  });
+  res.on("error", () => undefined);
+  res.on("data", (c: Buffer) => {
+    progress.read += c.length;
+    res.pause();
+    setTimeout(() => res.resume(), READ_THROTTLE_MS);
+  });
   let rssMax = rss0;
   const started = Date.now();
   while (Date.now() - started < LARGE_READ_MS) {
     rssMax = Math.max(rssMax, rssBytes(bPid));
     await sleep(RSS_SAMPLE_MS);
   }
-  const progress = await remote.evaluate(() => (window as unknown as { __large: { status: number; read: number } }).__large);
   expect(progress.status).toBe(206);
   expect(progress.read).toBeGreaterThan(0);
   expect(progress.read).toBeLessThan(LARGE_BYTES);
@@ -1391,6 +1393,9 @@ test("remote-proxy-large-media", async () => {
   // Closing the window mid-stream ends both of the proxy's sockets (and, after the linger, the link).
   await remote.close();
   const closedAt = Date.now();
+  // The window's leg (its token ends with it) and the host's leg end; after the linger, the link too.
+  await expect.poll(() => progress.readerClosedAt, { timeout: UI_MS }).toBeGreaterThan(0);
+  const readerEndedMs = progress.readerClosedAt - closedAt;
   await expect.poll(() => tcpWith(bPid, r.host.port).length, { timeout: LINK_LINGER_MS + UI_MS }).toBe(0);
   await expect.poll(() => tcpWith(aPid, r.host.port).length, { timeout: UI_MS }).toBe(0);
   evidence(t, {
@@ -1401,6 +1406,7 @@ test("remote-proxy-large-media", async () => {
     rssGrowthBytes: rssMax - rss0,
     rssGrowthMaxBytes: RSS_GROWTH_MAX_BYTES,
     socketsWhileStreaming: { bToA: bToA.length, aFromB: aFromB.length },
+    windowLegEndedAfterMs: readerEndedMs,
     allClosedAfterMs: Date.now() - closedAt,
   });
 });
