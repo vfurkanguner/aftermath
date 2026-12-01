@@ -2,6 +2,7 @@ import { PAIRING_COPY, pairingCopy, REMOTE_COPY, type RemoteHostState } from "@a
 import { Effect, Stream } from "effect";
 import { useEffect, useState } from "react";
 import { call, onConnected } from "@/data/connection";
+import { reopenPairingPrompt } from "./pairing-prompt";
 import { ActionButton, Row, Section, Switch } from "./controls";
 
 const MS_PER_SECOND = 1000;
@@ -24,13 +25,23 @@ function PairingWindowRow({ host }: { readonly host: RemoteHostState }) {
     return () => clearInterval(timer);
   }, [open]);
   return (
-    <Row label={PAIRING_COPY.pairADevice}>
+    <Row label={PAIRING_COPY.pairADevice} hint={PAIRING_COPY.googleSameClient}>
       {host.pairing === null ? (
         <ActionButton testId="remote-pair-open" onClick={() => void call((c) => c.OpenPairingWindow({}))}>
           {PAIRING_COPY.pairADevice}
         </ActionButton>
       ) : (
         <div className="flex items-center gap-2">
+          {host.pairing.connecting ? (
+            <span data-testid="remote-pairing-connecting" className="text-xs text-text">
+              {PAIRING_COPY.connectingDevice}
+            </span>
+          ) : null}
+          {host.pairing.pending !== null ? (
+            <ActionButton testId="remote-pairing-review" onClick={reopenPairingPrompt}>
+              {PAIRING_COPY.review}
+            </ActionButton>
+          ) : null}
           <span data-testid="remote-pairing-window" className="text-xs text-text-muted tabular-nums">
             {pairingCopy(PAIRING_COPY.windowOpen, { time: timeLeft(host.pairing.closesAt, now) })}
           </span>

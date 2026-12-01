@@ -7,6 +7,12 @@ import { call, onConnected } from "@/data/connection";
 import { useWorkspace } from "@/data/store";
 import { formatCode } from "@/remote/pairing-screen";
 
+/** The window event that brings a dismissed prompt back ("Review" in Settings → Remote access). */
+const REOPEN_EVENT = "aftermath:pairing-prompt-reopen";
+export const reopenPairingPrompt = (): void => {
+  window.dispatchEvent(new Event(REOPEN_EVENT));
+};
+
 const whoLine = (request: PairingRequest): string =>
   `${request.kind === "owner" ? PAIRING_COPY.youAnotherMac : PAIRING_COPY.anotherPerson} · ${
     request.verification === "google" ? PAIRING_COPY.verifiedByGoogle : PAIRING_COPY.notVerified
@@ -16,13 +22,21 @@ const whoLine = (request: PairingRequest): string =>
  * The host owner's prompt (remote-access spec, "Pairing protocol", step 7), over whatever view is
  * open: the account (name, email, verification), "You (another Mac)" or "Another person", the
  * device and the comparison code; for another person, the projects to grant (none ticked). Approve
- * or Deny. Shown only on this Mac's own window (the RPCs are host-only).
+ * or Deny. Shown only on this Mac's own window (the RPCs are host-only). Dismissing it (Escape, the
+ * overlay) is "later", never a Deny (review M6): the request stays pending, nothing counts toward the
+ * three refusals, and Settings → Remote access offers "Review" to bring it back.
  */
 export function PairingPrompt() {
   const [pending, setPending] = useState<PairingRequest | null>(null);
   const [grants, setGrants] = useState<ReadonlySet<string>>(new Set());
   const [busy, setBusy] = useState(false);
+  const [dismissed, setDismissed] = useState<string | null>(null);
   const workspace = useWorkspace();
+  useEffect(() => {
+    const reopen = () => setDismissed(null);
+    window.addEventListener(REOPEN_EVENT, reopen);
+    return () => window.removeEventListener(REOPEN_EVENT, reopen);
+  }, []);
 
   useEffect(
     () =>
@@ -37,7 +51,7 @@ export function PairingPrompt() {
   const requestId = pending?.requestId ?? null;
   useEffect(() => setGrants(new Set()), [requestId]);
 
-  if (pending === null) return null;
+  if (pending === null || dismissed === pending.requestId) return null;
   const decide = (decision: "approve" | "deny") => {
     setBusy(true);
     void call((c) => c.DecidePairing({ requestId: pending.requestId, decision, grants: [...grants] })).finally(() => setBusy(false));
@@ -52,7 +66,7 @@ export function PairingPrompt() {
   const projects = workspace?.projects.map((e) => e.project) ?? [];
 
   return (
-    <Dialog open onOpenChange={(next) => (next ? undefined : decide("deny"))}>
+    <Dialog open onOpenChange={(next) => (next ? undefined : setDismissed(pending.requestId))}>
       <DialogContent data-testid="pairing-prompt" showCloseButton={false} className="max-w-md">
         <DialogHeader>
           <DialogTitle>{PAIRING_COPY.promptTitle}</DialogTitle>
@@ -65,6 +79,11 @@ export function PairingPrompt() {
           <span data-testid="pairing-prompt-device" className="text-text-muted">
             {pending.deviceName}
           </span>
+          {pending.previouslyRevoked ? (
+            <span data-testid="pairing-prompt-revoked" className="text-xs text-danger">
+              {PAIRING_COPY.previouslyRevoked}
+            </span>
+          ) : null}
         </div>
         <p data-testid="pairing-prompt-code" className="text-center font-mono text-3xl tracking-widest text-text tabular-nums">
           {formatCode(pending.code)}
