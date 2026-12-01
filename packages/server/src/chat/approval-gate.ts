@@ -2,13 +2,13 @@ import { isAbsolute, resolve, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   type Actor,
-  AGENT_BOARD_SERVER_NAME,
   ApprovalNotPending,
   ApprovalOwnerOnly,
   DEVICE_INSTALL_TOOL,
   type ApprovalDecision,
   type ApprovalResolution,
   type PermissionMode,
+  READ_ONLY_TOOLS,
   type ToolAsk,
 } from "@aftermath/contracts";
 import { Context, Deferred, Effect, Layer, Option } from "effect";
@@ -17,21 +17,11 @@ import * as Threads from "../db/threads.js";
 import { isInsideDir, isInsideExcluded, physicalPath } from "../fs/physical-path.js";
 import { excludedFor, workdirFor } from "../workdir.js";
 import { ThreadHub } from "./hub.js";
-import { recordApprovedInstall } from "../device/install-approvals.js";
+import { clearApprovedInstalls, recordApprovedInstall } from "../device/install-approvals.js";
 
 export const WRITE_TOOLS: ReadonlyArray<string> = ["Write", "Edit", "MultiEdit", "NotebookEdit"];
-export const READ_ONLY_TOOLS: ReadonlyArray<string> = [
-  "Read",
-  "Grep",
-  "Glob",
-  "LS",
-  "NotebookRead",
-  "TodoWrite",
-  "Task",
-  "Agent",
-  // Phase 13 (agent card tools): the board's read-only listing; its create/move/update ask in ask mode.
-  `mcp__${AGENT_BOARD_SERVER_NAME}__board_list_cards`,
-];
+/** Task 5b fix round 4: the list lives in the contracts (the adapters' force-ask hook reads it too). */
+export { READ_ONLY_TOOLS };
 
 /** Shown as the path of an outside-cwd write whose target could not be read. */
 const UNKNOWN_PATH = "(unknown path)";
@@ -190,7 +180,7 @@ interface Pending {
   readonly turnId: string;
   readonly toolName: string;
   readonly allowAlways: boolean;
-  /** Fix round 3: a `device-install` request is the owner's to answer. */
+  /** Fix round 3 / round 4 (R3-1): any `device_install_app` request is the owner's to answer, whatever its reason. */
   readonly ownerOnly: boolean;
   readonly deferred: Deferred.Deferred<"allow" | "deny">;
 }
@@ -286,7 +276,9 @@ export const approvalGateLayer = Layer.effect(
               turnId,
               toolName: ask.toolName,
               allowAlways: decision.allowAlways,
-              ownerOnly: decision.reason === "device-install",
+              // Round 4 (R3-1): keyed on the tool, not the reason: an unsandboxed ask-mode install
+              // asks with reason `ask-mode` and is still the owner's alone.
+              ownerOnly: ask.toolName === DEVICE_INSTALL_TOOL,
               deferred,
             });
             const event = yield* append(turnId, {
@@ -355,8 +347,10 @@ export const approvalGateLayer = Layer.effect(
             if (request.ownerOnly && actor !== undefined && actorIsOwner !== true) {
               return yield* Effect.fail(new ApprovalOwnerOnly({ requestId }));
             }
-            // approve-always on a request that cannot be remembered is a single approve.
-            const remember = decision === "approve-always" && request.allowAlways;
+            // approve-always on a request that cannot be remembered is a single approve. Round 4
+            // (R3-1): so is a remote non-owner's: only this Mac or the owner's own Mac may make a
+            // tool skip asking on this thread from now on.
+            const remember = decision === "approve-always" && request.allowAlways && (actor === undefined || actorIsOwner === true);
             const recorded: ApprovalResolution =
               decision === "approve-always" && !remember ? "approve" : decision;
             // Every write happens before the approval takes effect: if one fails, the
@@ -385,6 +379,8 @@ export const approvalGateLayer = Layer.effect(
       hub.serialize(threadId, (append) =>
         Effect.gen(function* () {
           openTurns.delete(threadId);
+          // Round 4 (deferred minor): approved installs whose call never ran end with their turn.
+          clearApprovedInstalls(threadId);
           for (const [requestId, request] of pendingOf(threadId)) {
             pending.delete(requestId);
             // Unblock the agent before the write, so a DB failure cannot leave it waiting.

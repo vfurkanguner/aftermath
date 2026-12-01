@@ -14,6 +14,15 @@ export const recordApprovedInstall = (threadId: string, rawPath: string, resolve
   approved.set(keyOf(threadId, rawPath), resolved);
 };
 
+/**
+ * Round 4 (deferred minor): the gate, when `threadId`'s turn closes (`cancelAll`): an approval whose
+ * call never ran (denied by the SDK, interrupted, the turn failed) does not outlive its turn.
+ */
+export const clearApprovedInstalls = (threadId: string): void => {
+  const prefix = `${threadId}\u0000`;
+  for (const key of [...approved.keys()]) if (key.startsWith(prefix)) approved.delete(key);
+};
+
 /** The tool: the path the owner approved for this call (removed: one approval, one install), or undefined. */
 export const takeApprovedInstall = (threadId: string, rawPath: string): string | undefined => {
   const key = keyOf(threadId, rawPath);

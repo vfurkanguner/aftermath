@@ -73,8 +73,12 @@ const OUTSIDE_ROOTS =
   "That build is outside this chat's folders (its folder, its project and worktrees, or a temp dir). Build into this chat's folder (xcodebuild -derivedDataPath ./build) and install from there.";
 const DERIVED_DATA = "Library/Developer/Xcode/DerivedData";
 /** Absolute paths in a tool's stderr, replaced before the agent sees it (fix round 2). */
-/** A host path: a `/` at the start or after a space, quote or bracket (a URL's `//host/path` is left alone). */
-const HOST_PATH = /(^|[\s'"(=])\/[^\s'"()]+/g;
+/**
+ * A host path: a `/` at the start or after a space, quote, bracket, `=` or (round 4) `:` (`error:/Users/…`),
+ * or after `file://` (`file:///Users/…`). A URL's `//host/path` is left alone: the `/` that follows
+ * a `:` must not start `//`.
+ */
+const HOST_PATH = /(^|[\s'"(=]|:(?!\/\/)|\bfile:\/\/)\/(?!\/)[^\s'"()]+/g;
 const redact = (text: string): string => text.replace(HOST_PATH, "$1<path>");
 
 /** Tool copy (fixed text; the E2E checks it). */
