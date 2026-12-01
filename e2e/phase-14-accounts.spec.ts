@@ -24,8 +24,9 @@
 // MacBook Air", granted alpha only) really paired through `helpers/phase14-pairing`. Raw signed
 // sockets from this process use the device keys B's and C's servers sealed.
 import { randomBytes, randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, type Page, test } from "@playwright/test";
@@ -449,7 +450,7 @@ test("reset-identity", async () => {
 
 test("no-time-limit", async () => {
   test.setTimeout(RIG_MS);
-  const offsetDir = join(test.info().outputDir);
+  const offsetDir = mkdtempSync(join(tmpdir(), "aftermath-offset-"));
   const aOffset = join(offsetDir, `a-offset-${randomUUID()}`);
   const bOffset = join(offsetDir, `b-offset-${randomUUID()}`);
   const r = await rig({ a: { AFTERMATH_TEST_CLOCK_OFFSET_FILE: aOffset }, b: { AFTERMATH_TEST_CLOCK_OFFSET_FILE: bOffset } });
