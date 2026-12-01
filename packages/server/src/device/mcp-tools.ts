@@ -13,7 +13,7 @@ import {
   type TurnToolServer,
 } from "@aftermath/contracts";
 import { Cause, Effect } from "effect";
-import { AdbCommandFailed, AdbUnavailable, shellQuote } from "./adb.js";
+import { ADB_COPY, AdbCommandFailed, AdbUnavailable, shellQuote } from "./adb.js";
 import { type AndroidDeviceHandle as AndroidHandle, DeviceActionUnsupported } from "./android-session.js";
 import type { DeviceManager, NoToolTarget, ToolTarget } from "./device-service.js";
 import { run, simctlArgs, xcrun } from "./discovery.js";
@@ -211,6 +211,15 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
     if ("kind" in t) throw new Refused(whyNot(t));
     return t;
   };
+  /**
+   * The chat's device for a tool that ACTS on it (taps, keys, launches): refused while Android shows
+   * its "Allow USB debugging?" prompt for another adb (Task 5), so a tap can never answer it.
+   */
+  const actTarget = async (): Promise<ToolTarget> => {
+    const t = await target();
+    if (t.android !== null && (await t.android.otherAdbPrompt())) throw new Refused(ADB_COPY.otherPrompt);
+    return t;
+  };
   /** Right before acting: the device is still this chat's. */
   const stillOwned = (t: ToolTarget): void => {
     if (!devices.ownedBy(t.sessionId, chatKey)) throw new Refused(DEVICE_TOOL_COPY.ended);
@@ -285,7 +294,7 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
   };
 
   const tap = async (input: Readonly<Record<string, unknown>>): Promise<TurnToolResult> => {
-    const t = await target();
+    const t = await actTarget();
     const x = num(input, "x")!;
     const y = num(input, "y")!;
     checkPoint(t, x, y);
@@ -303,7 +312,7 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
   };
 
   const swipe = async (input: Readonly<Record<string, unknown>>): Promise<TurnToolResult> => {
-    const t = await target();
+    const t = await actTarget();
     const fromX = num(input, "fromX")!;
     const fromY = num(input, "fromY")!;
     const toX = num(input, "toX")!;
@@ -330,7 +339,7 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
   };
 
   const type = async (input: Readonly<Record<string, unknown>>): Promise<TurnToolResult> => {
-    const t = await target();
+    const t = await actTarget();
     const text = str(input, "text");
     if (text.length > TYPE_TEXT_MAX) throw new Refused(`text is longer than ${TYPE_TEXT_MAX} characters.`);
     if (t.android !== null && t.android.hasAdb() && !text.includes("\n")) return typeVerified(t, t.android, text);
@@ -430,7 +439,7 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
   };
 
   const press = async (input: Readonly<Record<string, unknown>>): Promise<TurnToolResult> => {
-    const t = await target();
+    const t = await actTarget();
     const button = str(input, "button");
     if (!t.buttons.includes(button as DeviceButton)) {
       const platform = t.platform === "ios" ? "This iOS simulator" : "This Android emulator";
@@ -448,7 +457,7 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
   };
 
   const launchApp = async (input: Readonly<Record<string, unknown>>): Promise<TurnToolResult> => {
-    const t = await target();
+    const t = await actTarget();
     const app = str(input, "app").trim();
     if (t.android === null) {
       if (!IOS_BUNDLE.test(app)) throw new Refused(`"${app}" is not a bundle id (like com.example.App).`);
@@ -475,7 +484,7 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
   };
 
   const openUrl = async (input: Readonly<Record<string, unknown>>): Promise<TurnToolResult> => {
-    const t = await target();
+    const t = await actTarget();
     const url = str(input, "url").trim();
     if (url.length > URL_MAX || !URL_SCHEME.test(url) || /[\s]/.test(url)) throw new Refused(`"${url.slice(0, 200)}" is not a URL (scheme://…, no spaces).`);
     stillOwned(t);

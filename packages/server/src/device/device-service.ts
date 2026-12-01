@@ -28,7 +28,7 @@ import { SqlClient } from "effect/sql";
 import * as Threads from "../db/threads.js";
 import { setDeviceAudit } from "./audit.js";
 import type { SuiteProc } from "../kanban/suite-pids.js";
-import { AdbBridge } from "./adb.js";
+import { ADB_COPY, AdbBridge } from "./adb.js";
 import { BootCancelled, bootAndroid, DeviceActionUnsupported, emulatorBinaryOf, type AndroidDeviceHandle, type AndroidStream } from "./android-session.js";
 import { devicePaths, iosState, listAvds, listIos, run, runningEmulators, setXcrun, simctlArgs, xcrun, type DevicePaths } from "./discovery.js";
 import { guardShutdown, identify, identifyChecked, openDevicePids, setPsFailFile, type DevicePidRecord, type EmulatorGuard, type Guard, within } from "./guard.js";
@@ -67,6 +67,8 @@ const STOP_BOOT_CALL_WAIT_MS = 5_000;
 const BOOT_MARKER_DIR = "device-boots";
 /** A cold boot takes ≈ 25 s on an idle M4, and 163 s was measured under a load average of 50. */
 const ANDROID_BOOT_MS = 600_000;
+/** Task 5: the owner's input asks about the USB-debugging prompt at most this often. */
+const PROMPT_CHECK_EVERY_MS = 2_000;
 const HELLO_MS = 30_000;
 /** How long a simulator may take to finish shutting down before Aftermath boots it. */
 const SETTLE_MS = 60_000;
@@ -135,6 +137,11 @@ interface Session {
   android: AndroidDeviceHandle | null;
   /** Task 4: when it was last granted to its chat (the newest one is the chat's tool device). */
   grantedSeq: number;
+  /** Task 5 (Android): the USB-debugging prompt for another adb was in front at the last check. */
+  promptShown: boolean;
+  /** Task 5: the prompt check in flight, and when the last one started. */
+  promptCheck: Promise<void> | null;
+  promptCheckedAt: number;
 }
 
 /** Task 4: the device a chat's tools act on (see `DeviceManager.toolTarget`). */
@@ -385,6 +392,9 @@ export class DeviceManager {
       paused: false,
       android: null,
       grantedSeq: 0,
+      promptShown: false,
+      promptCheck: null,
+      promptCheckedAt: 0,
     };
     // The stop snapshots the live helpers: one spawned after it would escape its kill.
     if (this.stopping) throw new DeviceUnavailable({ reason: "server-stopping" });
@@ -575,6 +585,9 @@ export class DeviceManager {
       paused: true,
       android: started.handle,
       grantedSeq: 0,
+      promptShown: false,
+      promptCheck: null,
+      promptCheckedAt: 0,
     };
   }
 
@@ -721,6 +734,7 @@ export class DeviceManager {
     }
     const android = session.android;
     if (android === null) return;
+    if ((event.type === "touch" && event.phase === "down") || event.type === "button" || event.type === "key") this.checkPrompt(session, android);
     if ((event.type === "button" || event.type === "key") && !android.keyboard) {
       // Through adb (no keyboard): an adb that is off says why, in the tab (fix round 2).
       try {
@@ -744,6 +758,30 @@ export class DeviceManager {
     if (session.ended) return;
     session.orientation = event.to;
     session.subscriber?.sink.push(jsonMessage({ type: "screen", screen: session.screen, orientation: event.to }));
+  }
+
+  /**
+   * Task 5: after the owner's input on an Android device, whether Android shows its "Allow USB
+   * debugging?" prompt for another adb (Android Studio's, whose key the AVD does not trust); the
+   * tab is told when that changes (`adb-prompt`, with fixed copy). One check at a time, at most one
+   * per `PROMPT_CHECK_EVERY_MS`; never on a timer (nothing runs while the owner does nothing).
+   */
+  private checkPrompt(session: Session, android: AndroidDeviceHandle): void {
+    const now = Date.now();
+    if (session.promptCheck !== null || now - session.promptCheckedAt < PROMPT_CHECK_EVERY_MS) return;
+    session.promptCheckedAt = now;
+    session.promptCheck = android.otherAdbPrompt().then(
+      (shown) => {
+        session.promptCheck = null;
+        if (session.ended || shown === session.promptShown) return;
+        session.promptShown = shown;
+        log(`android: the USB debugging prompt for another adb is ${shown ? "shown" : "gone"}`);
+        session.subscriber?.sink.push(jsonMessage({ type: "adb-prompt", shown, text: ADB_COPY.otherPrompt }));
+      },
+      () => {
+        session.promptCheck = null;
+      },
+    );
   }
 
   private endSession(session: Session, reason: "closed" | "device-gone" | "server-stopping"): void {
@@ -778,6 +816,7 @@ export class DeviceManager {
     const sub: Subscriber = { sink, awaitKeyframe: true, dropped: 0, keyframeAsked: true, androidStream: null };
     session.subscriber = sub;
     sink.push(jsonMessage({ type: "screen", screen: session.screen, orientation: session.orientation }));
+    if (session.promptShown) sink.push(jsonMessage({ type: "adb-prompt", shown: true, text: ADB_COPY.otherPrompt }));
     if (session.helper !== null) {
       if (session.config !== null) sink.push(jsonMessage({ type: "config", codec: "avc", ...session.config }));
       this.requestKeyframe(session);

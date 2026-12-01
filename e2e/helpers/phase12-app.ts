@@ -460,6 +460,11 @@ export function auditOfApp(
         if (!avd.startsWith(AVD_PREFIX) || !avdNames.has(avd)) bad(l, "an emulator of a non-fixture AVD");
         break;
       }
+      case "emulator-keys":
+        // Task 5: which keys the emulator was given (Aftermath's, and the owner's public key).
+        if (!avdNames.has(f[0] ?? "")) bad(l, "a non-fixture AVD");
+        if (f[1] !== "aftermath" && f[1] !== "aftermath+owner") bad(l, "an unknown key set");
+        break;
       case "emulator-env":
         if (!avdNames.has(f[0] ?? "")) bad(l, "a non-fixture AVD");
         if (f[1] !== avds.avd) bad(l, "not the private ANDROID_AVD_HOME");

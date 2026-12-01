@@ -1,4 +1,5 @@
 import { createServer } from "node:net";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import * as grpc from "@grpc/grpc-js";
 import * as protoLoader from "@grpc/proto-loader";
@@ -6,7 +7,7 @@ import type { DeviceInputEvent, DeviceScreen } from "@aftermath/contracts";
 import protobuf from "protobufjs";
 import { runningEmulators, type AvdInfo, type RunningEmulator } from "./discovery.js";
 import { audit } from "./audit.js";
-import { type AdbBridge, AdbUnavailable, androidKeyEnv, ensureAdbKey, shellQuote } from "./adb.js";
+import { type AdbBridge, AdbUnavailable, androidKeyEnv, ensureAdbKey, ownerAdbPublicKey, shellQuote } from "./adb.js";
 import { guardEmulator, type EmulatorGuard, within } from "./guard.js";
 import protoText from "./proto/emulator_controller.proto?raw";
 
@@ -92,6 +93,10 @@ const ANDROID_READY_MS = 180_000;
 const ANDROID_READY_POLL_MS = 1_000;
 /** What a shell command prints instead of running while Android has not finished starting. */
 const NOT_READY = "__AFTERMATH_ANDROID_NOT_READY__";
+/** Task 5: the focused window's line of `dumpsys window`, and SystemUI's USB-debugging prompt in it. */
+const FOCUS_LINE = "mCurrentFocus=";
+const USB_DEBUGGING_PROMPT = /UsbDebuggingActivity/;
+const PROMPT_CHECK_MS = 5_000;
 
 /** `input text` takes `%s` for a space; the rest is quoted for the device's shell. */
 const inputTextArg = (text: string): string => shellQuote(text.replace(/ /g, "%s"));
@@ -199,6 +204,11 @@ export interface AndroidDeviceHandle {
   readonly screenshot: (width: number, height: number) => Promise<Buffer>;
   /** A device shell line through Aftermath's adb; its stdout. Rejects `DeviceActionUnsupported` without adb. */
   readonly shell: (command: string, timeoutMs: number) => Promise<Buffer>;
+  /**
+   * Task 5: Android's "Allow USB debugging?" prompt is in front (asked for ANOTHER adb's key:
+   * Aftermath's own adb answers this, so it is trusted). False without adb, or when it cannot tell.
+   */
+  readonly otherAdbPrompt: () => Promise<boolean>;
   /** Closes the gRPC channel (the emulator itself is the guard's to end). */
   readonly close: () => void;
 }
@@ -247,8 +257,11 @@ export const bootAndroid = async (opts: AndroidBootOptions): Promise<{ handle: A
     "-no-boot-anim",
   ];
   // The emulator authorizes the key in its user dir: Aftermath's private one, never the owner's
-  // `~/.android/adbkey` (fix round 2). The AVD home stays where the AVDs are.
-  ensureAdbKey(opts.keyHome);
+  // `~/.android/adbkey` (fix round 2), plus the owner's own PUBLIC key (Task 5: an AVD Aftermath
+  // boots first must not lock Android Studio's adb out). The AVD home stays where the AVDs are.
+  const ownerKey = ownerAdbPublicKey(opts.env, homedir());
+  ensureAdbKey(opts.keyHome, ownerKey);
+  audit("emulator-keys", [opts.avd.avd, ownerKey === null ? "aftermath" : "aftermath+owner"]);
   const env: NodeJS.ProcessEnv = { ...opts.env, ...androidKeyEnv(opts.keyHome), ANDROID_AVD_HOME: opts.avdHome };
   delete env.ANDROID_SDK_HOME;
   audit("emulator-env", [opts.avd.avd, String(env.ANDROID_AVD_HOME ?? ""), opts.avd.dir, String(env.ANDROID_EMULATOR_HOME ?? "")]);
@@ -332,6 +345,11 @@ const connect = async (
     return adb.exec(avd.avd, adbPort, command, timeoutMs).catch((error: unknown) => {
       throw error instanceof AdbUnavailable ? new DeviceActionUnsupported(error.message) : error;
     });
+  };
+  const otherAdbPrompt = async (): Promise<boolean> => {
+    if (adbProblem() !== null) return false;
+    const out = await rawShell(`dumpsys window | grep -m1 ${FOCUS_LINE} || true`, PROMPT_CHECK_MS).catch(() => Buffer.alloc(0));
+    return USB_DEBUGGING_PROMPT.test(out.toString("utf8"));
   };
   /**
    * The emulator's gRPC says `booted` before Android has finished starting its services (seen: a
@@ -477,6 +495,7 @@ const connect = async (
     typeText,
     screenshot,
     shell,
+    otherAdbPrompt,
     close: () => client.close(),
   };
 };

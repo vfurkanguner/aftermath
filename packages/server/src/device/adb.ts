@@ -70,6 +70,15 @@ export const ADB_COPY = {
     `Aftermath's adb is off: Android SDK Platform-Tools ${found} is older than ${ADB_MIN_REVISION.join(".")}, the oldest version Aftermath has checked to keep its adb away from your own devices. Update Platform-Tools in Android Studio's SDK Manager.`,
   scope:
     "Aftermath's adb is off until Aftermath restarts: its adb server saw a device it was not told to use, so Aftermath stopped it to keep away from your own devices.",
+  /**
+   * Task 5: Aftermath's own adb is not trusted by this emulator (an AVD first booted by another
+   * emulator home keeps that home's key: Android writes its trusted keys once, on the first boot).
+   */
+  unauthorized:
+    "Android is asking whether to allow USB debugging from Aftermath: answer the prompt on the device's screen (choose Always allow from this computer), then try again.",
+  /** Task 5: Android shows its "Allow USB debugging?" prompt for another adb (Aftermath never taps it). */
+  otherPrompt:
+    "Android is asking whether to allow USB debugging from another adb (probably Android Studio's). Answer it on the device's screen first; Aftermath does not tap it.",
   /** `scope` when the installed Platform-Tools is a newer major than the measured one (Task 5). */
   scopeNewer: (found: string) =>
     `Aftermath's adb is off until Aftermath restarts: its adb server saw a device it was not told to use, so Aftermath stopped it to keep away from your own devices. Your Android SDK Platform-Tools ${found} is newer than ${ADB_MIN_REVISION[0]}.x, the version Aftermath checked its adb with, which may be why.`,
@@ -128,12 +137,40 @@ const androidPublicKey = (modulus: bigint): string => {
   return Buffer.concat([head, littleEndian(modulus, bytes), littleEndian(rr, bytes), tail]).toString("base64") + KEY_COMMENT;
 };
 
+/** An Android adb public key line: base64 of the 524-byte key struct, then an optional comment. */
+const ANDROID_PUBKEY_LINE = /^[A-Za-z0-9+/]{699}=( [\x21-\x7e][\x20-\x7e]*)?$/;
+const PUBKEY_MAX_BYTES = 4096;
+
 /**
- * Aftermath's own adb key in `<keyHome>/.android` (`adbkey`, PKCS#8 PEM as adb writes it, and
- * `adbkey.pub`), made before the first emulator boots: the emulator puts the public key in the
- * guest at boot, so the key must exist before it, not only once the adb server starts later.
+ * The owner's own adb PUBLIC key, as their adb finds it (`$ANDROID_USER_HOME/adbkey.pub`, else
+ * `$ANDROID_SDK_HOME/.android/adbkey.pub`, else `~/.android/adbkey.pub`), read only and only when
+ * it is one well-formed key line; null otherwise. The private key beside it is never read.
  */
-export const ensureAdbKey = (keyHome: string): void => {
+export const ownerAdbPublicKey = (env: NodeJS.ProcessEnv, home: string): string | null => {
+  const dir = env.ANDROID_USER_HOME || (env.ANDROID_SDK_HOME ? join(env.ANDROID_SDK_HOME, ".android") : "") || join(home, ".android");
+  let text: string;
+  try {
+    const raw = readFileSync(join(dir, PUB_FILE));
+    if (raw.length > PUBKEY_MAX_BYTES) return null;
+    text = raw.toString("utf8").trim();
+  } catch {
+    return null;
+  }
+  return ANDROID_PUBKEY_LINE.test(text) ? text : null;
+};
+
+/**
+ * Aftermath's own adb key in `<keyHome>/.android` (`adbkey`, PKCS#8 PEM as adb writes it), made
+ * before the first emulator boots, and `adbkey.pub`, which the emulator hands the guest at boot
+ * (`ro.boot.qemu.adb.pubkey`; Android writes it to `/data/misc/adb/adb_keys` on the AVD's FIRST
+ * boot only, measured in the android-36.1 Play image's `goldfish_adb_setup`). Task 5: the file
+ * holds Aftermath's key and, when given, the owner's own public key on a second line, so an AVD
+ * Aftermath boots first also trusts the owner's adb (Android Studio's), which otherwise sees it as
+ * unauthorized and makes the guest ask "Allow USB debugging?" over the app. Written before every
+ * boot (the owner's key may have changed); `ownerPublicKey` undefined (the adb server's own start)
+ * keeps an existing file as it is. The adb server reads only `adbkey`.
+ */
+export const ensureAdbKey = (keyHome: string, ownerPublicKey?: string | null): void => {
   const dir = join(keyHome, ".android");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const keyFile = join(dir, KEY_FILE);
@@ -142,11 +179,11 @@ export const ensureAdbKey = (keyHome: string): void => {
     const { privateKey } = generateKeyPairSync("rsa", { modulusLength: RSA_BITS, publicExponent: RSA_EXPONENT });
     writeFileSync(keyFile, privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
   }
-  if (!existsSync(pubFile)) {
-    const jwk = createPrivateKey(readFileSync(keyFile)).export({ format: "jwk" });
-    const modulus = BigInt(`0x${Buffer.from(String(jwk.n), "base64url").toString("hex")}`);
-    writeFileSync(pubFile, androidPublicKey(modulus), { mode: 0o644 });
-  }
+  if (ownerPublicKey === undefined && existsSync(pubFile)) return;
+  const jwk = createPrivateKey(readFileSync(keyFile)).export({ format: "jwk" });
+  const modulus = BigInt(`0x${Buffer.from(String(jwk.n), "base64url").toString("hex")}`);
+  const own = androidPublicKey(modulus);
+  writeFileSync(pubFile, ownerPublicKey === null || ownerPublicKey === undefined ? own : `${own}${ownerPublicKey}\n`, { mode: 0o644 });
 };
 
 /** `Pkg.Revision` of a platform-tools `source.properties`: null when the file cannot be read or has none. */
@@ -432,7 +469,11 @@ export class AdbBridge {
         const message = error instanceof Error ? error.message : String(error);
         // Not connected yet, or the device is still offline/unauthorized: (re)connect and retry.
         // Only refusals that come before the command ran: nothing is ever run twice.
-        if (!/not found|offline|unauthorized|authorizing|connecting/i.test(message) || Date.now() > deadline) throw error;
+        if (!/not found|offline|unauthorized|authorizing|connecting/i.test(message) || Date.now() > deadline) {
+          // Still unauthorized at the deadline: the guest is asking about Aftermath's key (Task 5).
+          if (/unauthorized/i.test(message)) throw new AdbUnavailable(ADB_COPY.unauthorized);
+          throw error;
+        }
         await this.connectDevice(port, serial).catch(() => undefined);
         await sleep(TRANSPORT_POLL_MS);
       }

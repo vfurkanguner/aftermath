@@ -29,6 +29,8 @@ export interface StreamHandlers {
   /** One decoded picture (`width × height` pixels); valid only during the call. */
   onPicture(source: CanvasImageSource, width: number, height: number): void;
   onDropped(count: number): void;
+  /** Task 5 (Android): the USB-debugging prompt for another adb is shown (`text`: the copy) or gone. */
+  onAdbPrompt?(shown: boolean, text: string): void;
   /** The server ended the stream (`ended` control); called at most once. */
   onEnded(reason: EndReason): void;
   /**
@@ -212,6 +214,9 @@ export const openDeviceStream = (url: string, handlers: StreamHandlers): DeviceS
             // H.264 resumes at the server's next keyframe; never feed a delta before it.
             needKey = true;
             handlers.onDropped(control.count);
+            return;
+          case "adb-prompt":
+            handlers.onAdbPrompt?.(control.shown, control.text);
             return;
           case "ended":
             if (ended) return;

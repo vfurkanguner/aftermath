@@ -186,7 +186,10 @@ export function DeviceView({
   const [screen, setScreen] = useState<DeviceScreen>(initialScreen);
   /** The server's orientation (iOS: the helper's acknowledgement; Android: the emulator's, confirmed). */
   const [orientation, setOrientation] = useState<Orientation>("portrait");
-  /** Why the last button or key did nothing (Aftermath's adb is off), shown under the bar. */
+  /**
+   * Why the last button or key did nothing (Aftermath's adb is off), or that Android is asking
+   * whether to trust another adb (Task 5), shown under the bar.
+   */
   const [notice, setNotice] = useState<string | null>(null);
   /** The shown picture's size in pixels after the turn (the canvas's backing size). */
   const [picture, setPicture] = useState<{ width: number; height: number } | null>(null);
@@ -313,6 +316,8 @@ export function DeviceView({
         rootRef.current?.setAttribute("data-codec", current?.codec() ?? "");
       },
       onDropped: () => undefined,
+      // Task 5: Android asks whether to trust another adb (Android Studio's): the server's copy says so.
+      onAdbPrompt: (shownNow, text) => setNotice((was) => (shownNow ? text : was === text ? null : was)),
       onEnded: (reason: EndReason) => {
         switch (reason) {
           case "stream-failed":

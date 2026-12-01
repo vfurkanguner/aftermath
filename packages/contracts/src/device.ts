@@ -138,6 +138,11 @@ export type DeviceStreamControl =
   | { readonly type: "screen"; readonly screen: DeviceScreen; readonly orientation: string }
   /** Frames the server skipped for this socket because it was not reading (sent before the next frame). */
   | { readonly type: "dropped"; readonly count: number }
+  /**
+   * Task 5 (Android): Android's "Allow USB debugging?" prompt for another adb is (`shown`) or is no
+   * longer in front, checked after the owner's input; `text` is the fixed copy the tab shows.
+   */
+  | { readonly type: "adb-prompt"; readonly shown: boolean; readonly text: string }
   | {
       readonly type: "ended";
       /** `stream-failed`: the device's frame source broke; the capability stays valid, reconnect. */
