@@ -53,6 +53,11 @@ const AVC_HEADER_BYTES = 1 + 1 + 8;
 const IMAGE_HEADER_BYTES = 1 + 1 + 2 + 2 + 8;
 const RGB888_BYTES = 3;
 const DEFLATE_RAW = "deflate-raw";
+/**
+ * Review M1: the most pixels a picture may claim (16 Mpx, 48 MiB of RGB). The server sends the
+ * panel's size, at most the device's own width; a header past this is refused before inflating.
+ */
+const MAX_PICTURE_PIXELS = 16 * 1024 * 1024;
 /** An opaque pixel's alpha in a little-endian RGBA word. */
 const OPAQUE = 0xff000000;
 
@@ -183,19 +188,43 @@ export const openDeviceStream = (url: string, handlers: StreamHandlers): DeviceS
   // One inflate at a time; a newer picture replaces one waiting (pictures stand alone).
   let inflating = false;
   let waiting: { packed: Uint8Array<ArrayBuffer>; width: number; height: number } | null = null;
+  /** The inflated picture, reused while the size holds (drawn before the next inflate starts). */
+  let inflated: Uint8Array | null = null;
+  /**
+   * Inflates into exactly `size` bytes; null when the bytes are not one whole picture. Review M1:
+   * it stops (and cancels the stream) as soon as the output would pass `size`, so a payload that
+   * inflates to more than the header says never grows the renderer's memory.
+   */
+  const inflate = async (packed: Uint8Array<ArrayBuffer>, size: number): Promise<Uint8Array | null> => {
+    if (inflated === null || inflated.byteLength !== size) inflated = new Uint8Array(size);
+    const out = inflated;
+    const reader = new Blob([packed]).stream().pipeThrough(new DecompressionStream(DEFLATE_RAW)).getReader();
+    let at = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (at + value.byteLength > size) {
+          await reader.cancel().catch(() => undefined);
+          return null;
+        }
+        out.set(value, at);
+        at += value.byteLength;
+      }
+    } catch {
+      return null;
+    }
+    return at === size ? out : null;
+  };
   const inflateNext = (): void => {
     const next = waiting;
     waiting = null;
     if (next === null || closed) return;
     inflating = true;
-    void new Response(new Blob([next.packed]).stream().pipeThrough(new DecompressionStream(DEFLATE_RAW)))
-      .arrayBuffer()
-      .then(
-        (raw) => {
-          if (!closed) draw(new Uint8Array(raw), next.width, next.height);
-        },
-        () => undefined,
-      )
+    void inflate(next.packed, next.width * next.height * RGB888_BYTES)
+      .then((raw) => {
+        if (!closed && raw !== null) draw(raw, next.width, next.height);
+      })
       .finally(() => {
         inflating = false;
         inflateNext();
@@ -207,7 +236,7 @@ export const openDeviceStream = (url: string, handlers: StreamHandlers): DeviceS
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const width = view.getUint16(2);
     const height = view.getUint16(4);
-    if (width === 0 || height === 0) return;
+    if (width === 0 || height === 0 || width * height > MAX_PICTURE_PIXELS) return;
     waiting = { packed: bytes.subarray(IMAGE_HEADER_BYTES), width, height };
     if (!inflating) inflateNext();
   };
@@ -276,6 +305,7 @@ export const openDeviceStream = (url: string, handlers: StreamHandlers): DeviceS
       if (closed) return;
       closed = true;
       waiting = null;
+      inflated = null;
       pixels = null;
       words = null;
       if (scratch !== null) {
@@ -286,8 +316,11 @@ export const openDeviceStream = (url: string, handlers: StreamHandlers): DeviceS
       scratch = null;
       scratchCtx = null;
       closeDecoder();
+      // Review I2: every handler goes, so a socket that is still closing holds none of ours.
+      ws.onopen = null;
       ws.onmessage = null;
       ws.onclose = null;
+      ws.onerror = null;
       if (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN) ws.close();
     },
   };
