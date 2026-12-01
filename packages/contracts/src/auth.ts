@@ -32,6 +32,20 @@ export const GOOGLE_PROVIDER_ID = "google";
 /** Google's OIDC discovery document (PKCE and issuer validation come from it). */
 export const GOOGLE_DISCOVERY_URL = "https://accounts.google.com/.well-known/openid-configuration";
 
+/**
+ * Passkeys (Task 3): the relying party is `localhost` (an RP ID has no port, so the port changing
+ * per launch does not matter); the origin a ceremony must come from is exactly
+ * `http://localhost:<current port>`.
+ */
+export const PASSKEY_RP_ID = "localhost";
+/** Better Auth's passkey routes (its passkey plugin, under `BETTER_AUTH_BASE_PATH`). */
+export const PASSKEY_API_PREFIX = "/api/auth/passkey";
+/** The ceremony page's script bundle (`@simplewebauthn/browser`; not the React app). */
+export const AUTH_CEREMONY_SCRIPT_PATH = "/auth/assets/ceremony.js";
+/** Passkey-first sign-up: the self-asserted name and email the page asks for, at most this long. */
+export const PASSKEY_NAME_MAX = 100;
+export const PASSKEY_EMAIL_MAX = 254;
+
 export const AUTH_METHODS = ["google", "passkey"] as const;
 export const AuthMethod = Schema.Literals(AUTH_METHODS);
 export type AuthMethod = typeof AuthMethod.Type;
@@ -67,10 +81,11 @@ export const SignInOptions = Schema.Struct({
 export type SignInOptions = typeof SignInOptions.Type;
 
 /**
- * Why an attempt cannot start: no Google client saved, a method this build does not offer yet, or
- * another process holds `localhost` on the server's port (`::1`), where the browser could send it.
+ * Why an attempt cannot start: no Google client saved, a method this build does not offer yet,
+ * another process holds `localhost` on the server's port (`::1`), where the browser could send it,
+ * or a passkey is to be added while this Mac is not signed in.
  */
-export const AUTH_UNAVAILABLE_REASONS = ["google-not-set-up", "method-unavailable", "localhost-taken"] as const;
+export const AUTH_UNAVAILABLE_REASONS = ["google-not-set-up", "method-unavailable", "localhost-taken", "not-signed-in"] as const;
 export class AuthUnavailable extends Schema.TaggedError<AuthUnavailable>()("AuthUnavailable", {
   reason: Schema.Literals(AUTH_UNAVAILABLE_REASONS),
 }) {}
