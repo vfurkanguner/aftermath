@@ -136,6 +136,15 @@ export interface ServerConfig {
   readonly testAuthAttemptTtlMs: number | undefined;
   /** E2E only (`AFTERMATH_TEST_FAIL_PASSKEY_INSERT_FILE`): while this file exists, storing a passkey fails. */
   readonly testFailPasskeyInsertFile: string | undefined;
+  /** E2E only (`AFTERMATH_TEST_REMOTE_BIND`, exactly `127.0.0.1`): the LAN listener binds loopback. */
+  readonly testRemoteBind: string | undefined;
+  /**
+   * E2E only (`AFTERMATH_TEST_BONJOUR_TYPE`, `_aftermath-e2e-<id>._tcp`): the advert's service type, on
+   * the loopback interface only, so a test host and a real one never see each other.
+   */
+  readonly testBonjourType: string | undefined;
+  /** E2E only (`AFTERMATH_TEST_LAN_TAP`, an absolute path): the raw LAN bytes are appended there. */
+  readonly testLanTap: string | undefined;
 }
 
 /** Per-launch values handed over by the entry point, never left in `process.env`. */
@@ -181,6 +190,9 @@ export const readConfig = (
       testOidcDiscovery: undefined,
       testAuthAttemptTtlMs: undefined,
       testFailPasskeyInsertFile: undefined,
+      testRemoteBind: undefined,
+      testBonjourType: undefined,
+      testLanTap: undefined,
     };
   }
   return {
@@ -204,8 +216,14 @@ export const readConfig = (
     testOidcDiscovery: testDiscoveryUrl(env.AFTERMATH_TEST_OIDC_DISCOVERY),
     testAuthAttemptTtlMs: testAttemptTtl(env.AFTERMATH_TEST_AUTH_ATTEMPT_TTL_MS),
     testFailPasskeyInsertFile: testAbsolutePath(env.AFTERMATH_TEST_FAIL_PASSKEY_INSERT_FILE),
+    testRemoteBind: env.AFTERMATH_TEST_REMOTE_BIND === LOOPBACK_HOST ? LOOPBACK_HOST : undefined,
+    testBonjourType: TEST_BONJOUR_TYPE.test(env.AFTERMATH_TEST_BONJOUR_TYPE ?? "") ? env.AFTERMATH_TEST_BONJOUR_TYPE : undefined,
+    testLanTap: testAbsolutePath(env.AFTERMATH_TEST_LAN_TAP),
   };
 };
+
+/** A test service type: never `_aftermath._tcp`, one id per test. */
+const TEST_BONJOUR_TYPE = /^_aftermath-e2e-[a-z0-9-]{1,40}\._tcp$/;
 
 /** A loopback http URL with a port and a path (the fake issuer's discovery document); else `undefined`. */
 const DISCOVERY_URL = /^http:\/\/(?:127\.0\.0\.1|localhost):([1-9][0-9]{0,4})\/[A-Za-z0-9._~\/-]*$/;

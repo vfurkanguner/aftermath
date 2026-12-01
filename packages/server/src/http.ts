@@ -3,7 +3,7 @@ import { type Server, createServer } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { AftermathRpcs, DEVICE_PATH, FILES_PATH, RPC_PATH, TEST_REPORT_PATH, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
-import { GOOGLE_DISCOVERY_URL } from "@aftermath/contracts";
+import { BONJOUR_SERVICE_TYPE, GOOGLE_DISCOVERY_URL, LAN_BIND_HOST } from "@aftermath/contracts";
 import { NodeHttpServer } from "@effect/platform-node";
 import { Context, Duration, Effect, Exit, Layer, Option, Scope, Stream } from "effect";
 import { HttpRouter, HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
@@ -16,6 +16,8 @@ import { authRoute, isAuthPath } from "./auth/auth-route.js";
 import { AuthService, authServiceLayer } from "./auth/auth-service.js";
 import type { BootSecrets } from "./boot.js";
 import { authHandlersLayer } from "./handlers/auth.js";
+import { remoteHandlersLayer } from "./handlers/remote.js";
+import { remoteServiceLayer } from "./remote/remote-service.js";
 import { approvalGateLayer } from "./chat/approval-gate.js";
 import { ChatService, type ThreadActivity, chatServiceLayer } from "./chat/chat-service.js";
 import { threadHubLayer } from "./chat/hub.js";
@@ -93,6 +95,12 @@ export interface StartServerOptions {
   readonly testAuthAttemptTtlMs?: number | undefined;
   /** E2E only: while this file exists, storing a passkey fails. */
   readonly testFailPasskeyInsertFile?: string | undefined;
+  /** E2E only: the LAN listener binds this (loopback) instead of `LAN_BIND_HOST`. */
+  readonly testRemoteBind?: string | undefined;
+  /** E2E only: the advert's service type (loopback multicast) instead of `BONJOUR_SERVICE_TYPE`. */
+  readonly testBonjourType?: string | undefined;
+  /** E2E only: the raw LAN bytes are appended to this file. */
+  readonly testLanTap?: string | undefined;
   /** The data key's sealer and the in-memory Google client (absent: nothing sealed, no Google). */
   readonly secrets?: BootSecrets | undefined;
   /** Fixed port to bind; a random free one when absent. */
@@ -441,6 +449,18 @@ export const startServer = (
       }),
     );
 
+    // Remote access (host side): off by default; on needs the owner signed in, and a sign-out ends it.
+    const remote = yield* Layer.buildWithScope(
+      remoteServiceLayer({
+        sealer: opts.secrets?.sealer,
+        bindHost: opts.testRemoteBind ?? LAN_BIND_HOST,
+        bonjourType: opts.testBonjourType ?? BONJOUR_SERVICE_TYPE,
+        mdnsLoopbackOnly: opts.testBonjourType !== undefined || opts.testRemoteBind !== undefined,
+        lanTap: opts.testLanTap,
+      }).pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(db))),
+      scope,
+    ).pipe(Effect.onError(() => close));
+
     const handlers = Layer.mergeAll(
       makeAppHandlers({
         version: opts.version,
@@ -461,6 +481,7 @@ export const startServer = (
       bookmarksHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       deviceHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices))),
       authHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth))),
+      remoteHandlersLayer.pipe(Layer.provide(Layer.succeedContext(remote))),
       accountHandlersLayer.pipe(
         Layer.provide(Layer.succeedContext(terminals)),
         Layer.provide(Layer.succeedContext(engine)),
