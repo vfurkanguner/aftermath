@@ -42,7 +42,7 @@
 // Evidence holds tags, reasons and tool lists only.
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -942,6 +942,8 @@ test("owner-only-cli-config-spellings", async () => {
   expect.soft(result, "nothing changed").toEqual({ hardlink: true, folded: true, notebook: true });
   evidence(t, {
     spellings: ["notes.json (hardlink to .mcp.json, read first)", ".CLAUDE/settings.json", "NotebookEdit .claude/x.ipynb (read first)"],
-    person: { calls, asks: personAsks, unchanged: result },
+    // Red run (pre-fix): C approved the hardlink's ask, yet `.mcp.json` kept its content; whether the
+    // CLI's Write replaces the file (a rename breaks the link) is recorded here, not assumed.
+    person: { calls, asks: personAsks, unchanged: result, linkNameUnchanged: readFileSync(link, "utf8") === MCP_CONTENT, linkCount: statSync(mcp).nlink },
   });
 });
