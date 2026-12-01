@@ -1664,7 +1664,8 @@ test("passkey-add-signed-out-refused", async () => {
   const page = await browser!.follow(url);
   await expect(page.getByTestId("auth-result")).toHaveText(PAGE_DIDNT_FINISH, { timeout: UI_MS });
   await expect(page.getByTestId("passkey-go")).toHaveCount(0);
-  const route = await page.evaluate(async () => (await fetch("/api/auth/passkey/generate-register-options")).status);
+  // With the browser's cookies (the refused page's CSP allows no fetch from the page itself).
+  const route = (await page.context().request.get(`http://localhost:${await a.serverPort()}/api/auth/passkey/generate-register-options`, { maxRedirects: 0 })).status();
   expect(route).toBe(HTTP_NOT_FOUND);
   // And none can be opened while signed out.
   const refused = await rpcDetailed(a.page, "AuthStart", { method: "passkey", purpose: "add-passkey" });
