@@ -1,6 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { Readable } from "node:stream";
 import { matches, processTable, signalProcs, type SuiteProc } from "../kanban/suite-pids.js";
 
 /*
@@ -15,9 +16,11 @@ import { matches, processTable, signalProcs, type SuiteProc } from "../kanban/su
  *   in that group, its stdout the guard's. The guard blocks on its stdin; at EOF (the server closed
  *   it, or the server died and the kernel closed it) it SIGTERMs `dns-sd`, waits up to
  *   `GRACE_TENTHS`, then SIGKILLs the whole group;
- * - the floor: `<dataDir>/remote-pids` records each guard with its process group and start time.
- *   The next server of the data dir ends any recorded group that still matches (SIGTERM, then
- *   SIGKILL after a grace). Only pids, groups and start times are stored, never a command line.
+ * - the floor: `<dataDir>/remote-pids` records each guard and its `dns-sd` (the guard reports the
+ *   child's pid on fd 3) with process group and start time. The next server of the data dir ends any
+ *   recorded one that still matches (a guard's whole group, else the pid; SIGTERM, then SIGKILL after
+ *   a grace), so a `dns-sd` whose guard alone was killed is ended too. Only pids, groups and start
+ *   times are stored, never a command line.
  */
 
 export const REMOTE_PIDS_FILE = "remote-pids";
@@ -33,8 +36,10 @@ const GRACE_TENTHS = 10;
 /** How long `release` waits for the guard before cancelling it. */
 export const RELEASE_WAIT_MS = 2_000;
 
-const GUARD = `"$@" </dev/null 2>/dev/null &
+const GUARD = `"$@" </dev/null 2>/dev/null 3>&- &
 child=$!
+echo "$child" >&3
+exec 3>&-
 trap '' TERM INT HUP
 cat >/dev/null
 kill -TERM "$child" 2>/dev/null
@@ -101,23 +106,31 @@ export const openRemotePids = async (dataDir: string): Promise<void> => {
   await write();
 };
 
-/** Records a guard by its pid, process group and start time (a guard leads its own group). */
-const recordGuard = async (pid: number): Promise<void> => {
+/** Records processes by pid, process group and start time (a guard leads its own group). */
+const recordProcs = async (pids: ReadonlyArray<number>): Promise<void> => {
   const table = await processTable();
-  const row = table?.get(pid);
-  if (row === undefined) return;
-  live.set(pid, { pid, pgid: row.pgid, startedAt: row.startedAt });
-  await write();
+  let grew = false;
+  for (const pid of pids) {
+    const row = table?.get(pid);
+    if (row === undefined) continue;
+    live.set(pid, { pid, pgid: row.pgid, startedAt: row.startedAt });
+    grew = true;
+  }
+  if (grew) await write();
 };
 
-const forgetGuard = (pid: number): void => {
-  if (live.delete(pid)) void write();
+const forgetProcs = (pids: ReadonlyArray<number>): void => {
+  let shrank = false;
+  for (const pid of pids) shrank = live.delete(pid) || shrank;
+  if (shrank) void write();
 };
 
 // ---------------------------------------------------------------- guards
 
 export interface DnsSd {
   readonly child: ChildProcess;
+  /** Resolves when the guard (and so `dns-sd`) has ended, for whatever reason. */
+  readonly exited: Promise<void>;
   /** Closes the guard's stdin and waits for it to end (cancelling it after `RELEASE_WAIT_MS`). */
   readonly release: () => Promise<void>;
 }
@@ -128,23 +141,42 @@ export const startDnsSd = (args: ReadonlyArray<string>): DnsSd => {
   // `dns-sd`, and nothing that signals the server's group reaches them.
   const child = spawn(SH, ["-c", GUARD, GUARD_ARGV0, DNS_SD, ...args], {
     detached: true,
-    stdio: ["pipe", "pipe", "ignore"],
+    stdio: ["pipe", "pipe", "ignore", "pipe"],
     env: { PATH: "/usr/bin:/bin", LC_ALL: "C" },
   });
   child.stdin?.on("error", () => undefined);
   child.stdout?.on("error", () => undefined);
   const pid = child.pid;
-  if (pid !== undefined) void recordGuard(pid);
+  let dnsSdPid: number | undefined;
+  if (pid !== undefined) void recordProcs([pid]);
+  // fd 3: the guard's report of the `dns-sd` child's pid, recorded as well.
+  const report = child.stdio[3] as Readable | null | undefined;
+  report?.on("error", () => undefined);
+  report?.once("data", (chunk: Buffer) => {
+    const n = Number(chunk.toString("utf8").trim().split("\n")[0]);
+    if (Number.isSafeInteger(n) && n > LAUNCHD_PID) {
+      dnsSdPid = n;
+      void recordProcs([n]);
+    }
+  });
   const exited = new Promise<void>((resolve) => {
     if (child.exitCode !== null || child.signalCode !== null) resolve();
     child.once("exit", () => resolve());
     child.once("error", () => resolve());
   });
-  void exited.then(() => {
-    if (pid !== undefined) forgetGuard(pid);
+  void exited.then(async () => {
+    // The guard ends its group on the way out; a guard killed from outside does not, so a `dns-sd`
+    // that is still the recorded process is ended here (identity checked) before it is forgotten.
+    const recorded = dnsSdPid === undefined ? undefined : live.get(dnsSdPid);
+    if (recorded !== undefined) {
+      const table = await processTable();
+      if (table !== null && matches(table, recorded)) signalProcs([recorded], "SIGKILL");
+    }
+    forgetProcs([pid, dnsSdPid].filter((p): p is number => p !== undefined));
   });
   return {
     child,
+    exited,
     release: async () => {
       if (child.stdin !== null && !child.stdin.destroyed) child.stdin.end();
       const timer = sleep(RELEASE_WAIT_MS).then(() => "late" as const);

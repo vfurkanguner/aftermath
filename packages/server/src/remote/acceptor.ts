@@ -129,6 +129,8 @@ export const LanTcpAcceptor = (opts: {
     });
     server.on("connection", (outer) => {
       track(outer);
+      // A reset before the relay end joins must not surface as an uncaught 'error'.
+      outer.on("error", () => outer.destroy());
       outer.pause();
       const conn = ++next;
       const inner = connect({ host: LOOPBACK, port: relayPort, noDelay: true }, () => {
