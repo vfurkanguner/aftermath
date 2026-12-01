@@ -60,11 +60,17 @@ export interface WindowTokensShape {
   readonly release: (token: string) => void;
   /** The host a window token is for; undefined for anything else. */
   readonly hostOf: (token: string) => string | undefined;
+  /**
+   * Runs `end` when `token` is released (its window closed: Task 8), so whatever the window had
+   * relayed (a ranged video, a socket) ends with it. Returns the unregister.
+   */
+  readonly onRelease: (token: string, end: () => void) => () => void;
 }
 export class WindowTokens extends Context.Service<WindowTokens, WindowTokensShape>()("aftermath/WindowTokens") {}
 
 export const makeWindowTokens = (): WindowTokensShape => {
   const tokens = new Map<string, string>();
+  const ends = new Map<string, Set<() => void>>();
   return {
     mint: (hostId) => {
       const token = randomBytes(REMOTE_WINDOW_TOKEN_BYTES).toString(B64URL);
@@ -73,8 +79,20 @@ export const makeWindowTokens = (): WindowTokensShape => {
     },
     release: (token) => {
       tokens.delete(token);
+      const list = ends.get(token);
+      ends.delete(token);
+      for (const end of list ?? []) end();
     },
     hostOf: (token) => tokens.get(token),
+    onRelease: (token, end) => {
+      if (!tokens.has(token)) return () => undefined;
+      const list = ends.get(token) ?? new Set<() => void>();
+      list.add(end);
+      ends.set(token, list);
+      return () => {
+        list.delete(end);
+      };
+    },
   };
 };
 

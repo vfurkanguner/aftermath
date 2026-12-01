@@ -13,7 +13,7 @@ import {
   TEST_REPORT_PATH,
   TOKEN_QUERY_PARAM,
 } from "@aftermath/contracts";
-import { NodeStream } from "@effect/platform-node";
+import { NodeHttpServerRequest, NodeStream } from "@effect/platform-node";
 import { type Cause, Effect, Queue, type Scope } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { Socket } from "effect/socket";
@@ -38,6 +38,11 @@ import { parseProxyPath, WindowHost, WindowTokens, type WindowTokensShape } from
  *   releases it (`DELETE …?t=`).
  *
  * The cap routes never start a link (fix round 1, I2): they relay only while a window holds it.
+ *
+ * Every relay ends (Task 8) when its link drops (`onDown`: a host that froze or vanished leaves no
+ * relayed socket hanging; the window reconnects and resumes) and when the window whose token opened
+ * it closes (`onRelease`): a video still streaming into a closed window ends on both legs. Answers
+ * stream with backpressure: a slow reader slows the host, never this Mac's memory.
  */
 
 const HTTP_NOT_FOUND = 404;
@@ -74,8 +79,11 @@ const bracket = (address: string): string => (address.includes(":") ? `[${addres
 
 type Item = string | Uint8Array | Socket.CloseEvent;
 
+/** What ends a relay besides its own close: the link dropping, and the window token that opened it being released. */
+type Teardown = (end: () => void) => () => void;
+
 /** A renderer socket relayed to one host socket. `hold`: the window's own sockets may start the link; cap sockets may not. */
-const wsRelay = (link: HostLink, target: string, hold: boolean) =>
+const wsRelay = (link: HostLink, target: string, hold: boolean, teardown: Teardown) =>
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
     if (!hold && !link.held()) return HttpServerResponse.empty({ status: HTTP_UNAVAILABLE });
@@ -121,6 +129,18 @@ const wsRelay = (link: HostLink, target: string, hold: boolean) =>
         ws.once("error", () => closeRenderer(GOING_AWAY));
       },
       () => closeRenderer(REMOTE_PROXY_CLOSE.linkDown),
+    );
+    const endRelay = () => {
+      host?.terminate();
+      closeRenderer(REMOTE_PROXY_CLOSE.linkDown);
+    };
+    const offDown = link.onDown(endRelay);
+    const offRelease = teardown(endRelay);
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        offDown();
+        offRelease();
+      }),
     );
     yield* Effect.addFinalizer(() =>
       Effect.promise(() => opened).pipe(
@@ -171,7 +191,7 @@ const clientHeaders = (answer: IncomingMessage): { headers: Record<string, strin
   return { headers, contentType: media ? raw : OCTET_STREAM, contentLength: Number.isFinite(length) && length >= 0 ? length : undefined };
 };
 
-const httpRelay = (link: HostLink, target: string) =>
+const httpRelay = (link: HostLink, target: string, teardown: Teardown) =>
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
     // A cap request never starts a link: only a window holds one.
@@ -197,7 +217,19 @@ const httpRelay = (link: HostLink, target: string) =>
     if (answer === undefined) return HttpServerResponse.empty({ status: HTTP_BAD_GATEWAY });
     // The body outlives this handler: the link stays held until the answer closes.
     const bodyRelease = link.acquire();
-    answer.once("close", bodyRelease);
+    // Ends both legs: the host's answer, and the window's connection to this server.
+    const incoming = NodeHttpServerRequest.toIncomingMessage(request) as IncomingMessage;
+    const endRelay = () => {
+      answer.destroy();
+      incoming.socket.destroy();
+    };
+    const offDown = link.onDown(endRelay);
+    const offRelease = teardown(endRelay);
+    answer.once("close", () => {
+      bodyRelease();
+      offDown();
+      offRelease();
+    });
     const out = clientHeaders(answer);
     const body = NodeStream.fromReadable({ evaluate: () => answer });
     return HttpServerResponse.stream(body, {
@@ -243,9 +275,12 @@ const handler = (links: LinkManagerShape, tokens: WindowTokensShape, windowRpc: 
     const link = yield* links.link(hostId).pipe(Effect.catchTag("NotFound", () => Effect.succeed(undefined)));
     if (link === undefined) return HttpServerResponse.empty({ status: HTTP_NOT_FOUND });
     const target = hostTarget(request.url, route);
-    if (route === RPC_PATH) return yield* wsRelay(link, target, true);
-    if (route === DEVICE_PATH) return yield* wsRelay(link, target, false);
-    return yield* httpRelay(link, target);
+    // A window's token (never the full token) ties the relay to that window's life.
+    const token = new URL(request.url, "http://proxy").searchParams.get(TOKEN_QUERY_PARAM);
+    const teardown: Teardown = (end) => (token !== null && tokens.hostOf(token) === hostId ? tokens.onRelease(token, end) : () => undefined);
+    if (route === RPC_PATH) return yield* wsRelay(link, target, true, teardown);
+    if (route === DEVICE_PATH) return yield* wsRelay(link, target, false, teardown);
+    return yield* httpRelay(link, target, teardown);
   });
 
 export const proxyRoute = (windowRpc: WindowRpcRoute) =>
