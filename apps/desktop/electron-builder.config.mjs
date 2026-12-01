@@ -15,6 +15,17 @@ const RELEASE_DIR = join(here, "release");
 const BUILD_RESOURCES = join(here, "build");
 const ENTITLEMENTS = join(BUILD_RESOURCES, "entitlements.mac.plist");
 
+/**
+ * Device panel Task 5: files that ship in `Contents/Resources` beside `app.asar`, never inside it.
+ * package.mjs fills this dir (below the stage, which `files` keeps out of the asar) before `build()`.
+ * The iOS device helper is a native binary the server spawns: electron-builder's signing pass signs
+ * it like every other Mach-O in the bundle (hardened runtime, the entitlements below), and the
+ * server finds it at `<Resources>/aftermath-device-helper` (`ios-session.ts` `helperPath`).
+ */
+export const EXTRA_RESOURCES_DIR_NAME = "extra-resources";
+export const EXTRA_RESOURCES_DIR = join(STAGE_DIR, EXTRA_RESOURCES_DIR_NAME);
+export const DEVICE_HELPER_NAME = "aftermath-device-helper";
+
 export const APP_ID = "local.aftermath.desktop";
 export const PRODUCT_NAME = "Aftermath";
 
@@ -81,7 +92,11 @@ export default {
     "!**/node_modules/node-pty/{src,deps,scripts}/**",
     // Windows-only ConPTY binaries (OpenConsole.exe): codesign refuses them, and they never run here.
     "!**/node_modules/node-pty/third_party/**",
+    // Shipped beside the asar (`extraResources` below), never in it.
+    `!${EXTRA_RESOURCES_DIR_NAME}/**`,
   ],
+
+  extraResources: [{ from: EXTRA_RESOURCES_DIR, to: ".", filter: [DEVICE_HELPER_NAME] }],
 
   asar: true,
   asarUnpack: [

@@ -29,19 +29,30 @@ const CLOSE_KILL_MS = 2_000;
 
 const log = (line: string): void => console.error(`[server] ${line}`);
 
+/** The asar this bundle runs from, as it appears in the bundle's own path. */
+const ASAR_SEGMENT = "/app.asar/";
+
 /**
- * The helper binary: next to the packaged app's resources (Task 5 ships it unpacked there), else
- * the workspace build (`apps/device-helper/.build/release`) relative to this bundle.
+ * The helper binary, first found of:
+ * 1. `Contents/Resources/aftermath-device-helper` of the app whose `app.asar` this bundle runs
+ *    from (Task 5: electron-builder's `extraResources`, signed with the app). Taken from this
+ *    bundle's own path, so it holds for the packaged app and for the stock Electron running the
+ *    shipped asar (the E2E payload target), whose `process.resourcesPath` is Electron's own;
+ * 2. `process.resourcesPath` (the packaged app's, the same place as 1);
+ * 3. the workspace build (`apps/device-helper/.build/release`) relative to this bundle (dev only:
+ *    a bundle inside an asar has no workspace to fall back on).
  */
 export const helperPath = (override?: string): string | null => {
   // E2E only (`AFTERMATH_TEST_DEVICE_HELPER`, dev profile): a stand-in helper, e.g. one that
   // ignores its stdin EOF, so the server's own kill path can be proven.
   if (override !== undefined) return existsSync(override) ? override : null;
   const candidates: string[] = [];
+  const here = dirname(fileURLToPath(import.meta.url));
+  const asarAt = `${here}/`.indexOf(ASAR_SEGMENT);
+  if (asarAt >= 0) candidates.push(join(here.slice(0, asarAt), HELPER_NAME));
   const resources = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
   if (typeof resources === "string" && resources !== "") candidates.push(join(resources, HELPER_NAME));
-  const here = dirname(fileURLToPath(import.meta.url));
-  candidates.push(resolve(here, "../../../apps/device-helper/.build/release", HELPER_NAME));
+  if (asarAt < 0) candidates.push(resolve(here, "../../../apps/device-helper/.build/release", HELPER_NAME));
   return candidates.find((p) => existsSync(p)) ?? null;
 };
 

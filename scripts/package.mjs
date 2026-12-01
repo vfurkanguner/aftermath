@@ -8,7 +8,8 @@
 //   2. Empty STAGE_DIR and copy the payload into it at the monorepo's own paths.
 //   3. Write the stage `package.json` with the build stamp (no `dependencies`).
 //   4. `pnpm deploy` the server's runtime externals (hoisted, offline) into the stage.
-//   5. Fix spawn-helper's exec bit; prove the bundle and the manifest agree.
+//   5. Fix spawn-helper's exec bit; prove the bundle and the manifest agree. Stage the iOS device
+//      helper for `extraResources` and its third-party notices beside the server's.
 //   6. electron-builder `build()` with apps/desktop/electron-builder.config.mjs.
 //   7. Post-checks; the first failure exits 1.
 //
@@ -87,6 +88,14 @@ const DIST_INPUTS = {
     dist: "apps/web/dist",
     inputs: [...ROOT_INPUTS, ...builtPackage("apps/web"), "apps/web/index.html", ...bundledLibrary("packages/contracts")],
   },
+  // Device panel Task 5: the iOS device helper, built by the root `build:device-helper` script
+  // (swift, release, arm64). Only the one binary is its dist (`files`): SwiftPM's build dir holds
+  // intermediates that change on every build.
+  deviceHelper: {
+    dist: "apps/device-helper/.build/release",
+    files: ["aftermath-device-helper"],
+    inputs: ["package.json", "apps/device-helper/Package.swift", "apps/device-helper/Sources"],
+  },
   server: {
     dist: "packages/server/dist",
     inputs: [
@@ -149,6 +158,14 @@ const ASAR_FORBIDDEN = [
   { what: "a pnpm lockfile/workspace file", test: (p) => /\/pnpm-(lock|workspace)\.yaml$/.test(p) },
 ];
 /** Unpacked files that must exist; `exec` ones must be mode 0755. */
+/** Device panel Task 5: the iOS device helper, shipped in Contents/Resources (electron-builder `extraResources`). */
+export const DEVICE_HELPER = "aftermath-device-helper";
+const DEVICE_HELPER_BUILD = `apps/device-helper/.build/release/${DEVICE_HELPER}`;
+const DEVICE_HELPER_NOTICES = "apps/device-helper/THIRD_PARTY_NOTICES.md";
+/** Where the helper's notices ship: beside the server's (inside app.asar). */
+export const DEVICE_HELPER_NOTICES_ASAR = `/packages/server/dist/licenses/${DEVICE_HELPER}/THIRD_PARTY_NOTICES.md`;
+/** The helper's `--probe` answers within this (it only `dlopen`s Xcode's frameworks). */
+const HELPER_PROBE_TIMEOUT_MS = 15_000;
 const UNPACKED = [
   { path: `packages/server/node_modules/${PTY_PREBUILD}/spawn-helper`, exec: true },
   { path: `packages/server/node_modules/${PTY_PREBUILD}/pty.node`, exec: false },
@@ -232,9 +249,10 @@ const hashInputs = () =>
 /** Content hashes of every dist dir. */
 const hashDists = () =>
   Object.fromEntries(
-    Object.entries(DIST_INPUTS).map(([name, { dist }]) => {
+    Object.entries(DIST_INPUTS).map(([name, { dist, files }]) => {
       if (!existsSync(abs(dist))) fail(`${dist} is missing: run the build`);
-      return [name, hashTree(abs(dist))];
+      for (const file of files ?? []) if (!existsSync(join(abs(dist), file))) fail(`${dist}/${file} is missing: run the build`);
+      return [name, hashTree(abs(dist), files)];
     }),
   );
 
@@ -311,6 +329,11 @@ const stagePayload = (stage) => {
   const serverLicenses = abs("packages/server/dist/licenses");
   if (!existsSync(serverLicenses)) fail("server dist has no licenses/ (the server build emits the inlined code's licences)");
   cpSync(serverLicenses, join(serverDist, "licenses"), { recursive: true });
+  // The device helper's notices (code ported from MIT projects) ship with the others.
+  if (!existsSync(abs(DEVICE_HELPER_NOTICES))) fail(`${DEVICE_HELPER_NOTICES} is missing`);
+  const noticesTo = join(stage, DEVICE_HELPER_NOTICES_ASAR.slice(1));
+  mkdirSync(dirname(noticesTo), { recursive: true });
+  cpSync(abs(DEVICE_HELPER_NOTICES), noticesTo);
 
   for (const file of listFiles(stage)) {
     if (file.endsWith(".map")) fail(`a source map was staged: ${file}`);
@@ -319,7 +342,27 @@ const stagePayload = (stage) => {
   return chunks;
 };
 
-const writeStageManifest = (stage, chunks) => {
+/**
+ * The iOS device helper into the builder's extra-resources dir (inside the stage, kept out of the
+ * asar by the config's `files`), mode 0755. electron-builder copies it to Contents/Resources and
+ * signs it with the app. Returns the staged binary's path.
+ */
+const stageDeviceHelper = async () => {
+  const { EXTRA_RESOURCES_DIR, DEVICE_HELPER_NAME } = await import(pathToFileURL(BUILDER_CONFIG).href);
+  if (DEVICE_HELPER_NAME !== DEVICE_HELPER) fail(`electron-builder config ships ${DEVICE_HELPER_NAME}, expected ${DEVICE_HELPER}`);
+  if (EXTRA_RESOURCES_DIR !== join(abs(STAGE_DIR), "extra-resources")) fail(`electron-builder config's extra resources are at ${EXTRA_RESOURCES_DIR}`);
+  const from = abs(DEVICE_HELPER_BUILD);
+  if (!existsSync(from)) fail(`${DEVICE_HELPER_BUILD} is missing (the root build's build:device-helper step builds it)`);
+  if (!isArm64MachO(from)) fail(`${DEVICE_HELPER_BUILD} is not an arm64 Mach-O binary`);
+  mkdirSync(EXTRA_RESOURCES_DIR, { recursive: true });
+  const to = join(EXTRA_RESOURCES_DIR, DEVICE_HELPER);
+  cpSync(from, to);
+  chmodSync(to, EXEC_MODE);
+  ok("stage device helper", `${DEVICE_HELPER_BUILD} → ${relative(ROOT, to)} (0755, arm64), notices → app.asar${DEVICE_HELPER_NOTICES_ASAR}`);
+  return to;
+};
+
+const writeStageManifest = (stage, chunks, helper) => {
   const { version } = JSON.parse(readFileSync(DESKTOP_MANIFEST, "utf8"));
   const aftermathBuild = {
     ...gitStamp(),
@@ -329,6 +372,8 @@ const writeStageManifest = (stage, chunks) => {
       preload: sha256File(join(stage, "apps/desktop/dist/preload.cjs")),
       server: hashTree(join(stage, "packages/server/dist"), chunks),
       web: hashTree(join(stage, "apps/web/dist")),
+      // Before signing: the workspace build's bytes (the E2E stale guard compares the same file).
+      deviceHelper: sha256File(helper),
     },
   };
   const manifest = {
@@ -561,6 +606,43 @@ export const postChecks = async (stamp, expectedFuses) => {
     rmSync(claudeHome, { recursive: true, force: true });
   }
 
+  // 7. The iOS device helper (device panel Task 5): in Contents/Resources, executable, arm64,
+  // signed with the app (ad hoc, hardened runtime, the app's entitlements: it loads Xcode's
+  // private frameworks with dlopen), and it runs signed: `--probe` loads those frameworks and
+  // answers ok. The notices ship in the asar, byte-identical.
+  const helper = join(resources, DEVICE_HELPER);
+  if (!existsSync(helper)) fail(`Contents/Resources lacks ${DEVICE_HELPER}`);
+  const helperMode = statSync(helper).mode & PERMISSION_BITS;
+  if (helperMode !== EXEC_MODE) fail(`${DEVICE_HELPER} has mode 0o${helperMode.toString(8)}, want 0o755`);
+  if (!isArm64MachO(helper)) fail(`${DEVICE_HELPER} is not an arm64 Mach-O binary`);
+  const helperVerify = capture("codesign", ["--verify", "--strict", helper]);
+  if (helperVerify.status !== 0) fail(`codesign --verify --strict ${DEVICE_HELPER}: ${helperVerify.stderr.trim()}`);
+  const helperDetails = capture("codesign", ["-dv", helper]);
+  const helperText = `${helperDetails.stdout}${helperDetails.stderr}`;
+  const helperFlags = /flags=0x[0-9a-f]+\(([^)]*)\)/.exec(helperText)?.[1]?.split(",") ?? [];
+  if (!helperText.includes("Signature=adhoc")) fail(`codesign -dv ${DEVICE_HELPER}: not Signature=adhoc`);
+  if (!helperFlags.includes("runtime")) fail(`codesign -dv ${DEVICE_HELPER}: no runtime flag (flags ${helperFlags.join(",")})`);
+  if (helperFlags.includes("linker-signed")) fail(`${DEVICE_HELPER} still carries only the linker's signature (electron-builder did not sign it)`);
+  const helperEnts = capture("codesign", ["-d", "--entitlements", "-", "--xml", helper]);
+  const helperEntKeys = [...`${helperEnts.stdout}`.matchAll(/<key>([^<]+)<\/key>/g)].map((m) => m[1]).sort();
+  if (!isDeepStrictEqual(helperEntKeys, [...ENTITLEMENTS].sort())) fail(`${DEVICE_HELPER} entitlements are ${helperEntKeys.join(", ")}`);
+  const probe = spawnSync(helper, ["--probe"], { encoding: "utf8", timeout: HELPER_PROBE_TIMEOUT_MS, env: { PATH: process.env.PATH ?? "" } });
+  if (probe.error) fail(`${DEVICE_HELPER} --probe: ${probe.error.message}`);
+  if (probe.status !== 0) fail(`${DEVICE_HELPER} --probe exited ${probe.status ?? probe.signal}: ${probe.stderr.trim()}`);
+  let probeJson;
+  try {
+    probeJson = JSON.parse(probe.stdout.trim().split("\n").at(-1) ?? "");
+  } catch {
+    fail(`${DEVICE_HELPER} --probe printed no JSON: ${probe.stdout.trim()}`);
+  }
+  if (probeJson.ok !== true) fail(`${DEVICE_HELPER} --probe (signed, hardened runtime) did not load Xcode's frameworks: ${JSON.stringify(probeJson)}`);
+  const notices = asar.extractFile(asarPath, DEVICE_HELPER_NOTICES_ASAR.slice(1));
+  if (!notices.equals(readFileSync(abs(DEVICE_HELPER_NOTICES)))) fail(`app.asar${DEVICE_HELPER_NOTICES_ASAR} differs from ${DEVICE_HELPER_NOTICES}`);
+  ok(
+    "7 device helper",
+    `Contents/Resources/${DEVICE_HELPER} 0o755 arm64; Signature=adhoc, flags ${helperFlags.join(",")}, entitlements ${helperEntKeys.join(", ")}; --probe ok (${probeJson.simulatorKitPath ?? "?"}); notices in app.asar`,
+  );
+
   // 6. The stamp in the shipped asar is the stage's.
   const shipped = JSON.parse(asar.extractFile(asarPath, "package.json").toString("utf8"));
   if (!isDeepStrictEqual(shipped.aftermathBuild, stamp)) fail("the asar package.json stamp differs from the stage's");
@@ -581,7 +663,8 @@ const main = async () => {
 
   const stage = abs(STAGE_DIR);
   const chunks = stagePayload(stage);
-  const stamp = writeStageManifest(stage, chunks);
+  const helper = await stageDeviceHelper();
+  const stamp = writeStageManifest(stage, chunks, helper);
   deployExternals(stage);
   run(process.execPath, [join(ROOT, "scripts/node-pty-helper.mjs"), join(stage, "packages/server/node_modules")]);
   run(process.execPath, [

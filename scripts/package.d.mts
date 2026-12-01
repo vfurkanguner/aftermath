@@ -24,3 +24,7 @@ export function postChecks(
   stamp: { commit: string; dirty: boolean; builtAt: string; distSha256: Record<string, string> },
   expectedFuses: Record<string, boolean>,
 ): Promise<void>;
+/** Device panel Task 5: the iOS device helper's name in Contents/Resources. */
+export const DEVICE_HELPER: string;
+/** Where the device helper's third-party notices ship inside app.asar. */
+export const DEVICE_HELPER_NOTICES_ASAR: string;

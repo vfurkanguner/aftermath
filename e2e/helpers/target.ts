@@ -114,6 +114,8 @@ const WEB_DIST = join(repoRoot, "apps/web/dist");
 const MAIN_DIST = join(repoRoot, "apps/desktop/dist/main.js");
 const PRELOAD_DIST = join(repoRoot, "apps/desktop/dist/preload.cjs");
 const SERVER_DIST_DIR = join(repoRoot, "packages/server/dist");
+/** Device panel Task 5: the iOS device helper the package ships in Contents/Resources (its unsigned build). */
+const DEVICE_HELPER_BUILD = join(repoRoot, "apps/device-helper/.build/release/aftermath-device-helper");
 
 export function target(): Target {
   const raw = process.env.AFTERMATH_E2E_TARGET ?? DEFAULT_TARGET;
@@ -165,7 +167,7 @@ export const webAssetsDir = (): string => join(WEB_DIST, "assets");
 
 // ---- build stamp ---------------------------------------------------------------------------
 
-export type DistHashes = { main: string; preload: string; server: string; web: string };
+export type DistHashes = { main: string; preload: string; server: string; web: string; deviceHelper: string };
 export type BuildStamp = { commit: string; dirty: boolean; builtAt: string; distSha256: DistHashes };
 
 export const sha256File = (path: string): string => createHash("sha256").update(readFileSync(path)).digest("hex");
@@ -178,5 +180,6 @@ export function currentDistHashes(): DistHashes {
     preload: sha256File(PRELOAD_DIST),
     server: hashTree(SERVER_DIST_DIR, serverChunks),
     web: hashTree(WEB_DIST),
+    deviceHelper: sha256File(DEVICE_HELPER_BUILD),
   };
 }

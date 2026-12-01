@@ -66,7 +66,7 @@ export function assertPackageFresh(): void {
     writeFileSync(setupHeadFile, `${head}\n`);
   }
   const now = currentDistHashes();
-  for (const part of ["main", "preload", "server", "web"] as const) {
+  for (const part of ["main", "preload", "server", "web", "deviceHelper"] as const) {
     if (stamp.distSha256[part] !== now[part]) throw new Error(`${STALE_MESSAGE} (${part} differs from the build output)`);
   }
 }
