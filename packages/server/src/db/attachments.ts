@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { SqlClient, SqlSchema } from "effect/sql";
 import { AttachmentRef } from "@aftermath/contracts";
 
@@ -57,13 +57,35 @@ export const insertPending = (row: {
   readonly kind: AttachmentRef["kind"];
   readonly size: number;
   readonly fileName: string;
+  /** Remote access: the uploader's remote account; null (or absent) for this Mac's own window. */
+  readonly accountId?: string | null;
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const now = new Date().toISOString();
-    yield* sql`INSERT INTO attachments (id, name, mime, kind, size, file_name, created_at)
-      VALUES (${row.id}, ${row.name}, ${row.mime}, ${row.kind}, ${row.size}, ${row.fileName}, ${now})`;
+    const accountId = row.accountId ?? null;
+    yield* sql`INSERT INTO attachments (id, name, mime, kind, size, file_name, created_at, account_id)
+      VALUES (${row.id}, ${row.name}, ${row.mime}, ${row.kind}, ${row.size}, ${row.fileName}, ${now}, ${accountId})`;
   }).pipe(Effect.orDie);
+
+/** Remote access: the stored attachment's uploader account (`Some(null)`: this Mac's window), `None` when absent. */
+export const uploaderOf = (id: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ accountId: string | null }>`SELECT account_id AS accountId FROM attachments WHERE id = ${id}`;
+    const row = rows[0];
+    return row === undefined ? Option.none<string | null>() : Option.some(row.accountId);
+  }).pipe(Effect.orDie);
+
+/**
+ * Migration (remote access, Task 9): the account that uploaded an attachment. Null for every row
+ * this Mac's own window made (all rows before it); a remote upload records its paired account, and
+ * only that account may use it later.
+ */
+export const attachmentAccountMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`ALTER TABLE attachments ADD COLUMN account_id TEXT`;
+});
 
 export const get = (id: string) => byId(id).pipe(Effect.orDie);
 

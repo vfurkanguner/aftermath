@@ -99,6 +99,8 @@ interface Upload {
   readonly partialPath: string;
   /** The RPC connection that began it; its close drops the upload and frees the slot. */
   readonly clientId: number;
+  /** Remote access: the uploader's remote account; null for this Mac's own window. */
+  readonly accountId: string | null;
   received: number;
   /** One operation at a time per upload: chunks never interleave with a commit. */
   readonly lock: Semaphore.Semaphore;
@@ -113,6 +115,8 @@ export interface AttachmentStoreShape {
     readonly mime: string;
     readonly size: number;
     readonly clientId: number;
+    /** Remote access: the uploader's remote account (recorded on the row); null for this Mac's window. */
+    readonly accountId?: string | null;
   }) => Effect.Effect<{ readonly attachmentId: string }, AttachmentRejected | StorageError>;
   /** Drops every in-progress upload the closed RPC connection began. */
   readonly dropClient: (clientId: number) => Effect.Effect<void>;
@@ -140,6 +144,11 @@ export interface AttachmentStoreShape {
   readonly collectGarbage: Effect.Effect<number>;
   /** Diagnostics: in-progress uploads held. */
   readonly uploadCount: () => number;
+  /**
+   * Remote access: who uploaded `attachmentId` (in progress or stored): `Some(accountId)`, `Some(null)`
+   * for this Mac's own window, `None` when there is no such attachment.
+   */
+  readonly uploaderOf: (attachmentId: string) => Effect.Effect<Option.Option<string | null>>;
 }
 
 /** Attachment uploads and their files. DB failures in `discard`/`bind` surface as defects. */
@@ -240,7 +249,7 @@ export const attachmentStoreLayer = (dataDir: string) =>
           );
         });
 
-      const begin: AttachmentStoreShape["begin"] = ({ name, mime, size, clientId }) =>
+      const begin: AttachmentStoreShape["begin"] = ({ name, mime, size, clientId, accountId }) =>
         Effect.gen(function* () {
           if (!isMediaMime(mime)) return yield* Effect.fail(rejected("unsupported-type", null));
           const kind = mediaKindOf(mime);
@@ -268,6 +277,7 @@ export const attachmentStoreLayer = (dataDir: string) =>
             size,
             partialPath,
             clientId,
+            accountId: accountId ?? null,
             received: 0,
             lock: Semaphore.makeUnsafe(1),
             timer: undefined,
@@ -334,7 +344,7 @@ export const attachmentStoreLayer = (dataDir: string) =>
               kind: sniffed.kind,
               size: upload.size,
             };
-            yield* Attachments.insertPending({ ...ref, fileName }).pipe(
+            yield* Attachments.insertPending({ ...ref, fileName, accountId: upload.accountId }).pipe(
               withDb,
               Effect.catchDefect(() =>
                 Effect.promise(() => removeQuietly(finalPath)).pipe(
@@ -487,6 +497,12 @@ export const attachmentStoreLayer = (dataDir: string) =>
         collectGarbage,
         dropClient,
         uploadCount: () => uploads.size,
+        uploaderOf: (attachmentId) =>
+          Effect.suspend(() => {
+            const upload = uploads.get(attachmentId);
+            if (upload !== undefined) return Effect.succeed(Option.some(upload.accountId));
+            return Attachments.uploaderOf(attachmentId).pipe(withDb, Effect.orDie);
+          }),
       });
     }),
   );
