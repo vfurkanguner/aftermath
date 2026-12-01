@@ -334,6 +334,8 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
           return user === undefined ? undefined : { kind: "existing", ...user };
         },
         validate: ({ action, providerId, sub, userId, proof }) => {
+          // DEBUG-TASK3
+          { const k = attemptKeyOf(proof.cookie); const at = attempts.live(k); console.error(`[auth] debug validate cookieHeader=${proof.cookie !== null} names=${[...parseCookies(proof.cookie).keys()].join("|")} key=${k !== undefined} live=${at !== undefined} state=${proof.state !== undefined} stateMatch=${at?.state === proof.state}`); }
           if (liveFor(proof) === undefined) return ATTEMPT_DEAD;
           const owner = readOwner();
           if (owner === undefined) return undefined;
