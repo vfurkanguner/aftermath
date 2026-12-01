@@ -445,6 +445,8 @@ const rawLocal = (port: number, path: string, headers: Record<string, string> = 
       host: "127.0.0.1",
       port,
       path,
+      // A fresh connection per probe: a refused one is closed by the server.
+      agent: false,
       headers: upgrade ? { connection: "Upgrade", upgrade: "websocket", "sec-websocket-version": "13", "sec-websocket-key": randomBytes(16).toString("base64"), ...headers } : headers,
     });
     req.once("upgrade", (res, socket) => {
