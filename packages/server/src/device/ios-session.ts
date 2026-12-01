@@ -7,7 +7,7 @@ import type { DeviceInputEvent, DeviceScreen } from "@aftermath/contracts";
 import { audit } from "./audit.js";
 
 /*
- * One `aftermath-device-helper --udid <UDID> [--set <dir>]` (Task 1) per open iOS device: its
+ * One `aftermath-device-helper --udid <UDID> --set <dir>` (Task 1) per open iOS device: its
  * stdio protocol (`u32 BE length` counting the kind byte, `u8 kind`, body; kind 1 JSON both ways,
  * kind 2 an H.264 access unit out). The helper ends on its stdin EOF, so it never outlives the
  * server. A frame still incomplete when stdout ends (the helper's hard exit can cut the last one
@@ -130,10 +130,11 @@ const frameOf = (kind: number, body: Buffer): Buffer => {
 export const spawnHelper = (
   binary: string,
   udid: string,
-  set: string | undefined,
+  /** Aftermath's device set: required (the helper refuses to run without one, never the default set). */
+  set: string,
   events: HelperEvents,
 ): IosHelper => {
-  const args = ["--udid", udid, ...(set === undefined ? [] : ["--set", set])];
+  const args = ["--udid", udid, "--set", set];
   audit("helper-spawn", args);
   const child: ChildProcessByStdio<Writable, Readable, null> = spawn(binary, args, { stdio: ["pipe", "pipe", "ignore"] });
   child.stdin.on("error", () => undefined);

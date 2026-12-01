@@ -480,6 +480,30 @@ export class AdbBridge {
     }
   }
 
+  /**
+   * Task 5b fix round 1: installs an .apk (a host file) on the emulator of `avd` whose adb port is
+   * `adbPort`, through Aftermath's own adb server only (`-P` its port, `-s` that one serial), with
+   * the scope checked before and after. Rejects like `exec`; a refused install is
+   * `AdbCommandFailed` with adb's own words.
+   */
+  async install(avd: string, adbPort: number, apk: string, timeoutMs: number): Promise<void> {
+    // The transport first: connected, the device up, the scope intact (a no-op command).
+    await this.exec(avd, adbPort, "true", timeoutMs);
+    const port = await this.ensureServer();
+    await this.checkScope(port);
+    const serial = `${LOOPBACK}:${adbPort}`;
+    audit("adb", [avd, serial, `install ${apk}`]);
+    const binary = this.opts.binary!;
+    const env = adbServerEnv(this.opts.env, this.opts.keyHome);
+    const out = await new Promise<{ ok: boolean; text: string }>((resolve) =>
+      execFile(binary, ["-P", String(port), "-s", serial, "install", "-r", apk], { timeout: timeoutMs, encoding: "utf8", env, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) =>
+        resolve({ ok: error === null && /^Success/m.test(String(stdout)), text: `${String(stdout)}${String(stderr)}` }),
+      ),
+    );
+    await this.checkScope(port);
+    if (!out.ok) throw new AdbCommandFailed(1, Buffer.from(out.text, "utf8"));
+  }
+
   private async connectDevice(port: number, serial: string): Promise<string> {
     // Recorded first: a scope check racing the connect must not count it as foreign.
     this.connected.add(serial);

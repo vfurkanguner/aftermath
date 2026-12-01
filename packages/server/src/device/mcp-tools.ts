@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import {
   DEVICE_SERVER_NAME,
   DEVICE_TOOL_SCREEN_MAX,
@@ -60,6 +60,10 @@ const PNG_HEIGHT_OFFSET = 20;
 const IOS_BUNDLE = /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
 const ANDROID_PACKAGE = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;
 const URL_SCHEME = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+/** A first install copies the bundle into the simulator; an .apk is streamed to the emulator. */
+const INSTALL_MS = 180_000;
+const PLUTIL = "/usr/bin/plutil";
+const PATH_MAX_CHARS = 4096;
 
 /** Tool copy (fixed text; the E2E checks it). */
 export const DEVICE_TOOL_COPY = {
@@ -504,6 +508,43 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
     return ok(`Opened ${url}.`);
   };
 
+  /**
+   * Task 5b fix round 1: installs a build on the chat's own device, never another: an iOS `.app`
+   * into Aftermath's own simulator set (`simctl --set <set> install <udid>`), an Android `.apk`
+   * through Aftermath's own scoped adb. The path is an absolute host path; it is never run.
+   */
+  const installApp = async (input: Readonly<Record<string, unknown>>): Promise<TurnToolResult> => {
+    const t = await actTarget();
+    const raw = str(input, "path").trim();
+    if (raw.length === 0 || raw.length > PATH_MAX_CHARS || !isAbsolute(raw)) throw new Refused(`"${raw.slice(0, 200)}" is not an absolute path to a build.`);
+    const path = await realpath(raw).catch(() => null);
+    const info = path === null ? null : await stat(path).catch(() => null);
+    if (path === null || info === null) throw new Refused(`There is no build at ${raw.slice(0, 200)}.`);
+    if (t.android === null) {
+      if (!path.endsWith(".app") || !info.isDirectory()) throw new Refused("This chat's device is an iOS simulator: give the path of a simulator build's .app folder.");
+      const bundle = await new Promise<string>((resolve) =>
+        execFile(PLUTIL, ["-extract", "CFBundleIdentifier", "raw", "-o", "-", join(path, "Info.plist")], { timeout: SIMCTL_MS, encoding: "utf8" }, (error, stdout) =>
+          resolve(error === null ? String(stdout).trim() : ""),
+        ),
+      );
+      if (!IOS_BUNDLE.test(bundle)) throw new Refused(`${raw.slice(0, 200)} is not an app bundle (its Info.plist names no bundle id).`);
+      stillOwned(t);
+      const r = await run(xcrun(), simctlArgs(t.simSet, ["install", t.deviceId, path]), INSTALL_MS);
+      if (!r.ok) throw new Refused(`The simulator did not install it: ${r.stderr.trim().split("\n").pop()?.slice(0, 300) ?? ""}`);
+      return ok(`Installed ${bundle} on this chat's simulator. Launch it with device_launch_app ${bundle}.`);
+    }
+    if (!path.endsWith(".apk") || !info.isFile()) throw new Refused("This chat's device is an Android emulator: give the path of an .apk file.");
+    stillOwned(t);
+    await devices.installApk(t.deviceId, path, INSTALL_MS).catch((error: unknown) => {
+      if (error instanceof AdbCommandFailed) {
+        const why = error.stdout.toString("utf8").trim().split("\n").filter((l) => l.trim() !== "").pop() ?? "";
+        throw new Refused(`The emulator did not install it${why === "" ? "." : `: ${why.slice(0, 300)}`}`);
+      }
+      throw error;
+    });
+    return ok(`Installed ${raw.slice(0, 200)} on this chat's emulator. Launch it with device_launch_app and its package name.`);
+  };
+
   const uiTree = async (): Promise<TurnToolResult> => {
     const t = await target();
     if (t.android === null) throw new Refused(DEVICE_TOOL_COPY.iosTree);
@@ -577,7 +618,7 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
     },
     {
       name: "device_launch_app",
-      description: "Launches an installed app on this chat's device by its iOS bundle id or Android package name. Install builds with your own Bash (xcrun simctl install, adb install).",
+      description: "Launches an installed app on this chat's device by its iOS bundle id or Android package name. Install a build first with device_install_app.",
       params: [s("app", "the bundle id (iOS) or package name (Android)")],
       call: guarded("device_launch_app", launchApp),
     },
@@ -592,6 +633,13 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
       description: "Android only: the screen's UI elements (uiautomator), each with its text, id, description and bounds in device_screenshot's pixels.",
       params: [],
       call: guarded("device_ui_tree", () => uiTree()),
+    },
+    {
+      name: "device_install_app",
+      description:
+        "Installs a build on this chat's device (only this one): a simulator build's .app folder on iOS, an .apk on Android. Give its absolute path on this Mac. This is the only way to reach this device: it is not in the default simulator list or adb's devices.",
+      params: [s("path", "the absolute path of the .app (iOS) or .apk (Android)")],
+      call: guarded("device_install_app", installApp),
     },
   ];
   return { name: DEVICE_SERVER_NAME, tools };

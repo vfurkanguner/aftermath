@@ -49,6 +49,8 @@ export const DEVICE_TOOL_NAMES = [
   "device_launch_app",
   "device_open_url",
   "device_ui_tree",
+  /** Task 5b fix round 1: installs a build on the chat's own device (never a raw `simctl install`). */
+  "device_install_app",
 ] as const;
 /** `device_screenshot`'s longest side, in pixels (also the tools' coordinate space). */
 export const DEVICE_TOOL_SCREEN_MAX = 1600;
@@ -242,6 +244,8 @@ export class SimulatorActionFailed extends Schema.TaggedError<SimulatorActionFai
     "not-found",
     /** Open (or opening) in a chat: close it first. */
     "in-use",
+    /** A delete of this simulator is already running. */
+    "busy",
     /** simctl refused. */
     "failed",
     "server-stopping",

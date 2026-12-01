@@ -32,7 +32,7 @@ import { SqlClient } from "effect/sql";
 import * as Threads from "../db/threads.js";
 import { setDeviceAudit } from "./audit.js";
 import type { SuiteProc } from "../kanban/suite-pids.js";
-import { ADB_COPY, AdbBridge } from "./adb.js";
+import { ADB_COPY, AdbBridge, AdbUnavailable } from "./adb.js";
 import { BootCancelled, bootAndroid, DeviceActionUnsupported, emulatorBinaryOf, type AndroidDeviceHandle, type AndroidStream } from "./android-session.js";
 import { devicePaths, iosState, listAvds, listIos, run, runningEmulators, setXcrun, simctlArgs, xcrun, type DevicePaths } from "./discovery.js";
 import { guardShutdown, identify, identifyChecked, openDevicePids, setPsFailFile, type DevicePidRecord, type EmulatorGuard, type Guard, within } from "./guard.js";
@@ -264,6 +264,8 @@ export class DeviceManager {
   private readonly booting = new Map<string, Booting>();
   /** `simctl boot` calls in flight (never aborted; the stop waits for them, bounded). */
   private readonly bootCalls = new Set<Promise<unknown>>();
+  /** Task 5b fix round 1: simulators being deleted now (a second Delete is `busy`). */
+  private readonly deleting = new Set<string>();
   /** Every helper still running, sessions ended or not (the stop kills what outlives its EOF). */
   private readonly helpers = new Set<IosHelper>();
   /** A definitive probe answer, kept for the server's life; anything else is asked again. */
@@ -340,11 +342,14 @@ export class DeviceManager {
   async deleteSimulator(udid: string): Promise<void> {
     if (this.stopping) throw new SimulatorActionFailed({ reason: "server-stopping" });
     const key = deviceKey("ios", udid);
+    // Fix round 1: a second Delete while one runs is `busy` (the UI must not say "open in a chat").
+    if (this.deleting.has(key)) throw new SimulatorActionFailed({ reason: "busy" });
     const sessionId = this.byDevice.get(key);
     const session = sessionId === undefined ? undefined : this.sessions.get(sessionId);
     if (this.opening.has(key) || this.booting.has(key) || (session !== undefined && !session.ended)) {
       throw new SimulatorActionFailed({ reason: "in-use" });
     }
+    this.deleting.add(key);
     const attempt = (async () => {
       await deleteSimulator(this.opts.paths.simSet, udid);
       const entry = this.started.get(key);
@@ -358,8 +363,20 @@ export class DeviceManager {
     try {
       await attempt;
     } finally {
+      this.deleting.delete(key);
       if (this.opening.get(key) === attempt) this.opening.delete(key);
     }
+  }
+
+  /**
+   * Fix round 1 (`device_install_app` on Android): installs an .apk on a running AVD this server
+   * started, through Aftermath's own scoped adb. The caller (the tool) has checked the chat owns it.
+   */
+  async installApk(avd: string, apk: string, timeoutMs: number): Promise<void> {
+    if (this.started.get(deviceKey("android", avd))?.kind !== "android") throw new AdbUnavailable("This emulator was not started by Aftermath, so Aftermath does not install on it.");
+    const emulator = (await runningEmulators(this.opts.paths.discoveryDir)).find((r) => r.avd === avd);
+    if (emulator?.adbPort === undefined) throw new AdbUnavailable("adb is not available: the emulator reported no adb port.");
+    await this.adb.install(avd, emulator.adbPort, apk, timeoutMs);
   }
 
   // ------------------------------------------------------------ opening

@@ -66,17 +66,29 @@ export const simulatorOptions = async (set: string): Promise<SimulatorOptions> =
 const validName = (name: string): boolean =>
   name.trim().length > 0 && [...name].length <= SIMULATOR_NAME_MAX && !CONTROL.test(name) && !name.startsWith("-");
 
+/** `name`, or `name 2`, `name 3`, … when a simulator of the set already has it (rows stay tellable apart). */
+const uniqueName = (name: string, taken: ReadonlySet<string>): string => {
+  const base = name.trim();
+  if (!taken.has(base)) return base;
+  for (let n = 2; ; n += 1) {
+    const suffix = ` ${n}`;
+    const candidate = `${[...base].slice(0, SIMULATOR_NAME_MAX - suffix.length).join("")}${suffix}`;
+    if (!taken.has(candidate)) return candidate;
+  }
+};
+
 /** Creates a shut-down simulator in Aftermath's set, of an installed runtime and a type it supports. */
 export const createSimulator = async (set: string, req: { readonly runtime: string; readonly deviceType: string; readonly name: string }): Promise<IosDevice> => {
   if (!validName(req.name)) throw new SimulatorActionFailed({ reason: "invalid" });
   const { runtimes } = await simulatorOptions(set);
   const runtime = runtimes.find((r) => r.identifier === req.runtime);
   if (runtime === undefined || !runtime.deviceTypes.some((t) => t.identifier === req.deviceType)) throw new SimulatorActionFailed({ reason: "invalid" });
-  const out = await run(xcrun(), simctlArgs(set, ["create", req.name, req.deviceType, req.runtime]), CREATE_MS);
+  const name = uniqueName(req.name, new Set((await listIos(set)).map((d) => d.name)));
+  const out = await run(xcrun(), simctlArgs(set, ["create", name, req.deviceType, req.runtime]), CREATE_MS);
   const udid = out.stdout.trim();
   if (!out.ok || !UDID.test(udid)) throw new SimulatorActionFailed({ reason: "failed" });
   const listed = (await listIos(set)).find((d) => d.udid === udid);
-  return listed ?? { udid, name: req.name, runtime: iosRuntimeName(req.runtime) ?? runtime.name, state: "shutdown" };
+  return listed ?? { udid, name, runtime: iosRuntimeName(req.runtime) ?? runtime.name, state: "shutdown" };
 };
 
 /** Deletes a simulator of Aftermath's set, shutting it down first when it is not shut down. */

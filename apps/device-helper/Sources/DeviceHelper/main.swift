@@ -231,10 +231,12 @@ let arguments = Array(CommandLine.arguments.dropFirst())
 if arguments.contains("--probe") {
     runProbe()
 }
-if let index = arguments.firstIndex(of: "--udid"), index + 1 < arguments.count {
-    let setIndex = arguments.firstIndex(of: "--set")
-    let deviceSetPath = setIndex.flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil }
-    runStream(udid: arguments[index + 1], deviceSetPath: deviceSetPath)
+// Task 5b: a device set is required. Aftermath's devices live in its own set; without `--set` the
+// helper would reach the owner's default set, so it refuses instead (defence in depth).
+if let index = arguments.firstIndex(of: "--udid"), index + 1 < arguments.count,
+   let setIndex = arguments.firstIndex(of: "--set"), setIndex + 1 < arguments.count,
+   !arguments[setIndex + 1].isEmpty, !arguments[setIndex + 1].hasPrefix("--") {
+    runStream(udid: arguments[index + 1], deviceSetPath: arguments[setIndex + 1])
 }
-log("usage: aftermath-device-helper --probe | --udid <UDID> [--set <path>]")
+log("usage: aftermath-device-helper --probe | --udid <UDID> --set <path>")
 exit(ExitCode.usage)
