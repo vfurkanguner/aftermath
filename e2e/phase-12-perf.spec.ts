@@ -30,8 +30,10 @@
 //
 // Evidence holds counts, states, timings and canvas PNGs only (never a token, never a key).
 import { execFileSync, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { createServer as createNetServer } from "node:net";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { BUNDLE_ID as FLIP_BUNDLE, buildFlipApp } from "./fixtures/phase-12/flip-app-ios/build.mjs";
@@ -638,6 +640,104 @@ test.describe.serial("device secure image", () => {
       owner.stop();
       stranger.stop();
     }
+  });
+});
+
+// ================================================================ 1c. the owner's adb key (Task 4 carry)
+
+// Review I3: the Play image cannot boot headless here (see the test above), so the owner-key path
+// is proven on the fixture image, which boots: before every boot Aftermath writes `adbkey.pub` in
+// its key home as its own key line plus, when the owner has one, the owner's PUBLIC key line (read
+// from `$ANDROID_USER_HOME/adbkey.pub`, here a fixture home's: never the real one), and audits
+// `emulator-keys <avd> aftermath|aftermath+owner`. Two boots, one per case; nothing stays booted.
+//
+// How this can fail (written before the test):
+// - the owner's key is not added, is added twice, or replaces Aftermath's own line;
+// - a malformed or missing owner file still adds a second line;
+// - the real owner's key (`~/.android/adbkey.pub`) is read instead of the fixture home's;
+// - the audit names the wrong case.
+/** An Android adb public key line's shape (the server's own check): base64 of 524 bytes, then a comment. */
+const ADB_PUBKEY_LINE = /^[A-Za-z0-9+/]{699}=( [\x21-\x7e][\x20-\x7e]*)?$/;
+const ADB_KEY_STRUCT_BYTES = 524;
+
+test.describe.serial("device owner key", () => {
+  let avds: AvdHome | null = null;
+  let sims: SimSet | null = null;
+  let app: Launched | null = null;
+  let rpc: DeviceRpc | null = null;
+  const AVD_ALONE = avdName();
+  const AVD_OWNER = avdName();
+  const AVDS = [AVD_ALONE, AVD_OWNER];
+
+  const stopApp = async (): Promise<void> => {
+    rpc?.close();
+    rpc = null;
+    await app?.cleanup();
+    app = null;
+    for (const name of AVDS) await until(() => procsWith(`-avd ${name}`).filter((p) => /qemu-system/.test(p.command)).length === 0, REAP_MS * 2, "the fixture emulator to end").catch(() => undefined);
+  };
+
+  test.afterAll(async () => {
+    await stopApp();
+    if (avds !== null) destroyAvdFixtures(avds);
+    if (sims !== null) destroySimSet(sims);
+    writeReport();
+  });
+
+  test.afterEach(async ({}, info) => {
+    record(info.title, info.status ?? "unknown", info.duration);
+  });
+
+  test("device-android-owner-key", async () => {
+    test.setTimeout(TEST_MS * 2);
+    sims = createSimSet(0);
+    avds = createAvdFixtures(AVDS);
+    const ownerHome = join(avds.home, ".android");
+    const ownerPub = join(ownerHome, "adbkey.pub");
+    const realOwner = (() => {
+      try {
+        return readFileSync(join(homedir(), ".android", "adbkey.pub"), "utf8").trim();
+      } catch {
+        return null;
+      }
+    })();
+    const boot = async (avd: string): Promise<{ lines: string[]; audit: string[] }> => {
+      app = await launchDeviceApp(sims!, avds!);
+      rpc = await DeviceRpc.open(app.page);
+      await rpc.ok<Opened>("OpenDevice", { platform: "android", id: avd, chatKey: `owner-key-${avd}` }, OPEN_ANDROID_MS);
+      const keyFile = join(appKeyHome(app.dataDir), ".android", "adbkey.pub");
+      const lines = readFileSync(keyFile, "utf8").split("\n").filter((l) => l !== "");
+      const audit = readFileSync(auditFileOf(avds!), "utf8").split("\n").filter((l) => l.startsWith(`emulator-keys\t${avd}\t`));
+      await stopApp();
+      return { lines, audit };
+    };
+
+    // 1. No owner key: Aftermath's own line only.
+    expect(existsSync(ownerPub), "the fixture home starts without an owner key").toBe(false);
+    const alone = await boot(AVD_ALONE);
+    expect(alone.lines, "Aftermath's key alone").toHaveLength(1);
+    expect(alone.lines[0]).toMatch(ADB_PUBKEY_LINE);
+    expect(alone.audit.map((l) => l.split("\t").at(-1))).toEqual(["aftermath"]);
+
+    // 2. The owner's public key in the fixture home: Aftermath's line, then exactly the owner's.
+    const ownerLine = `${randomBytes(ADB_KEY_STRUCT_BYTES).toString("base64")} owner@aftermath-e2e`;
+    expect(ownerLine).toMatch(ADB_PUBKEY_LINE);
+    mkdirSync(ownerHome, { recursive: true });
+    writeFileSync(ownerPub, `${ownerLine}\n`);
+    const both = await boot(AVD_OWNER);
+    expect(both.lines, "Aftermath's key, then the owner's").toHaveLength(2);
+    expect(both.lines[0]).toMatch(ADB_PUBKEY_LINE);
+    expect(both.lines[0]).not.toBe(ownerLine);
+    expect(both.lines[1]).toBe(ownerLine);
+    if (realOwner !== null) expect(both.lines, "the real owner's key is never read").not.toContain(realOwner);
+    expect(both.audit.map((l) => l.split("\t").at(-1))).toEqual(["aftermath+owner"]);
+
+    evidence("device-android-owner-key", {
+      noOwnerKey: { lines: alone.lines.length, audit: alone.audit.map((l) => l.split("\t").at(-1)) },
+      ownerKey: { lines: both.lines.length, secondIsFixtureOwner: both.lines[1] === ownerLine, audit: both.audit.map((l) => l.split("\t").at(-1)) },
+      realOwnerKeyPresent: realOwner !== null,
+      realOwnerKeyRead: realOwner !== null && both.lines.includes(realOwner),
+    });
   });
 });
 
