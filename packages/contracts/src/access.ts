@@ -287,6 +287,7 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   WatchDiscoveredHosts: HOST_ONLY,
   StartPairing: HOST_ONLY,
   RejectCode: HOST_ONLY,
+  ConfirmCode: HOST_ONLY,
   ListPairedHosts: HOST_ONLY,
   ForgetHost: HOST_ONLY,
   // the caller's own account, the host directory picker

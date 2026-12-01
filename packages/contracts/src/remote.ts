@@ -179,6 +179,11 @@ export const PAIRING_COPY = {
   previouslyRevoked: "This account's access was revoked before",
   review: "Review",
   googleSameClient: "To pair your own Macs as you, save the same Google client on each of them.",
+  codesMatch: "Codes match",
+  waitingForHost: "Approve on {hostName} to finish",
+  waitingForDevice: "Waiting for {deviceName} to confirm the code",
+  accountChoice: "Account",
+  alreadyGranted: "already granted",
 } as const;
 export const pairingCopy = (template: string, values: Record<string, string>): string =>
   template.replace(/\{(\w+)\}/g, (all, key: string) => values[key] ?? all);
@@ -213,6 +218,18 @@ export type PairedAs = typeof PairedAs.Type;
  * when a verified, nonce-bound `sub` equals the host owner's), the existing account it matched by
  * verified `sub`, the device and the comparison code.
  */
+/**
+ * An existing person account the owner can link a request to ("Same person as {name}"), or the
+ * account a verified `sub` matched, with its project grants now (shown ticked: a pairing only adds).
+ */
+export const PairingAccount = Schema.Struct({
+  accountId: Schema.String,
+  name: Schema.String,
+  email: Schema.NullOr(Schema.String),
+  grants: Schema.Array(Schema.String),
+});
+export type PairingAccount = typeof PairingAccount.Type;
+
 export const PairingRequest = Schema.Struct({
   requestId: Schema.String,
   account: Schema.Struct({ name: Schema.String, email: Schema.NullOr(Schema.String) }),
@@ -223,6 +240,13 @@ export const PairingRequest = Schema.Struct({
   previouslyRevoked: Schema.Boolean,
   deviceName: Schema.String,
   code: Schema.String,
+  /** The client's user said "Codes match": only then can the owner approve. */
+  clientConfirmed: Schema.Boolean,
+  /**
+   * A person only: the matched account alone (`matchedAccountId` set), else every live person
+   * account, for "Same person as {name}" beside "New account". Empty for the owner's own Mac.
+   */
+  accounts: Schema.Array(PairingAccount),
 });
 export type PairingRequest = typeof PairingRequest.Type;
 
@@ -254,6 +278,8 @@ export const PairingPhase = Schema.Union([
   Schema.Struct({ phase: Schema.Literal("connecting") }),
   Schema.Struct({ phase: Schema.Literal("browser"), url: Schema.String }),
   Schema.Struct({ phase: Schema.Literal("code"), code: Schema.String, hostName: Schema.String }),
+  /** The user said "Codes match"; the host owner's Approve is awaited (nothing is stored before it). */
+  Schema.Struct({ phase: Schema.Literal("confirmed"), code: Schema.String, hostName: Schema.String }),
   Schema.Struct({ phase: Schema.Literal("paired"), hostId: Schema.String }),
   /** `hostName`: for `identity-changed`, the name this Mac pinned that host under (the Mac the user knows). */
   Schema.Struct({ phase: Schema.Literal("refused"), reason: PairingRefusal, hostName: Schema.optionalKey(Schema.String) }),
@@ -351,6 +377,11 @@ export const RemoteRpcs = RpcGroup.make(
   }),
   /** Client: the codes differ ("Codes don't match"): the pairing in progress ends on both sides. */
   Rpc.make("RejectCode", { payload: {}, error: DbError }),
+  /**
+   * Client: the user saw the same code on both Macs ("Codes match"). The host is told, and this Mac
+   * stores the host's pin only after this and the host owner's Approve.
+   */
+  Rpc.make("ConfirmCode", { payload: {}, error: DbError }),
   Rpc.make("ListPairedHosts", { payload: {}, success: Schema.Array(PairedHost), error: DbError }),
   /** Client: drops a paired host (its pin and device key). */
   Rpc.make("ForgetHost", { payload: { hostId: Schema.String }, error: DbError }),
