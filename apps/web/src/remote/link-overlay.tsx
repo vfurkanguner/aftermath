@@ -31,7 +31,7 @@ export function LinkOverlay({ state, hostName }: { readonly state: RemoteLinkSta
       className={
         blocking
           ? "absolute inset-0 z-40 flex items-center justify-center bg-bg/90 px-8 text-center text-sm text-text"
-          : "absolute inset-x-0 top-7 z-40 bg-surface-2 px-4 py-2 text-center text-sm text-text-muted"
+          : "w-full bg-surface-2 px-4 py-2 text-center text-sm text-text-muted"
       }
     >
       {text}
@@ -54,15 +54,19 @@ function RemoteChromeInner() {
   return (
     <>
       <ConnectionChip state={state} />
-      <LinkOverlay state={state} hostName={hostName} />
-      {removed.message === null ? null : (
-        <div data-testid="access-removed-banner" role="alert" className="absolute inset-x-0 top-7 z-30 flex items-center justify-center gap-3 bg-surface-2 px-4 py-2 text-sm text-text">
-          <span>{removed.message}</span>
-          <button type="button" className="text-text-muted underline" onClick={removed.dismiss}>
-            {REMOTE_COPY.dismiss}
-          </button>
-        </div>
-      )}
+      {BLOCKING.has(state) ? <LinkOverlay state={state} hostName={hostName} /> : null}
+      {/* One stack under the title bar: the removal banner first, the connecting line below it, never on top of it. */}
+      <div className="absolute inset-x-0 top-7 z-50 flex flex-col">
+        {removed.message === null ? null : (
+          <div data-testid="access-removed-banner" role="alert" className="flex w-full items-center justify-center gap-3 bg-surface-2 px-4 py-2 text-sm text-text">
+            <span>{removed.message}</span>
+            <button type="button" className="text-text-muted underline" onClick={removed.dismiss}>
+              {REMOTE_COPY.dismiss}
+            </button>
+          </div>
+        )}
+        {BLOCKING.has(state) ? null : <LinkOverlay state={state} hostName={hostName} />}
+      </div>
     </>
   );
 }

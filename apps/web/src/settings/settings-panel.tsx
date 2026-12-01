@@ -8,6 +8,7 @@ import { SandboxSection } from "./sandbox-section";
 import { SignInSection } from "./sign-in-section";
 import { RemoteAccessSection } from "./remote-access-section";
 import { PairedHostsSection } from "@/remote/paired-hosts";
+import { isRemoteWindow } from "@/remote/remote-config";
 
 /**
  * The Settings dock panel (a singleton, ⌘,): notifications, the Bash sandbox's extra folders,
@@ -18,7 +19,9 @@ import { PairedHostsSection } from "@/remote/paired-hosts";
 export function SettingsPanel(_props: IDockviewPanelProps<DockPanelParams>) {
   const settings = useAppSettings();
   const accounts = useAccounts();
-  const ready = settings !== null && accounts !== null;
+  // A host's window shows the host's shared settings only: accounts, sign-in, remote access and pairing are host-only.
+  const remote = isRemoteWindow();
+  const ready = settings !== null && (remote || accounts !== null);
   return (
     <div
       data-testid="settings-panel"
@@ -36,10 +39,14 @@ export function SettingsPanel(_props: IDockviewPanelProps<DockPanelParams>) {
             <DeviceSection device={settings.device} />
           </>
         )}
-        <AccountsSection accounts={accounts} />
-        <SignInSection />
-        <RemoteAccessSection />
-        <PairedHostsSection />
+        {remote ? null : (
+          <>
+            <AccountsSection accounts={accounts} />
+            <SignInSection />
+            <RemoteAccessSection />
+            <PairedHostsSection />
+          </>
+        )}
       </div>
     </div>
   );
