@@ -191,6 +191,10 @@ const makeFilters = (deps: FilterDeps) => {
           });
           return yield* (original({ ...payload, visibleThreadIds }, options) as Effect.Effect<unknown, unknown, unknown>);
         });
+      case "devices":
+        // Task 12: the device handler narrows the list itself (it knows which chat holds each device,
+        // `CapAccess.seesChat`); a person's answer never holds a device of an ungranted chat.
+        return original(payload, options);
     }
   };
 

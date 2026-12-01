@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deflateRaw } from "node:zlib";
 import {
+  type Actor,
   DEVICE_CAP_PARAM,
   DEVICE_IMAGE_RGB888_DEFLATE,
   DEVICE_MSG_AVC,
@@ -31,6 +32,10 @@ import {
 import { Context, Effect, Layer, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import * as Threads from "../db/threads.js";
+import { addAfter, threadSubject } from "../db/remote-activity.js";
+import { attributed } from "../remote/attribution.js";
+import { CapAccess } from "../remote/cap-access.js";
+import { currentActor } from "../remote/caller.js";
 import { setDeviceAudit } from "./audit.js";
 import type { SuiteProc } from "../kanban/suite-pids.js";
 import { ADB_COPY, AdbBridge, AdbUnavailable } from "./adb.js";
@@ -163,6 +168,8 @@ interface Session {
   /** Task 5: the prompt check in flight, and when the last one started. */
   promptCheck: Promise<void> | null;
   promptCheckedAt: number;
+  /** Remote access, Task 12: the paired account whose take-over gave the device to its chat now. */
+  takenBy?: Actor | undefined;
 }
 
 /** Task 4: the device a chat's tools act on (see `DeviceManager.toolTarget`). */
@@ -417,7 +424,13 @@ export class DeviceManager {
     const existing = existingId === undefined ? undefined : this.sessions.get(existingId);
     if (existing !== undefined && !existing.ended) {
       if (existing.chatKey === chatKey) return this.grant(existing);
-      throw new DeviceInUse({ reason: "in-use", chatKey: existing.chatKey, title: await this.opts.titleOf(existing.chatKey), deviceSessionId: existing.id });
+      throw new DeviceInUse({
+        reason: "in-use",
+        chatKey: existing.chatKey,
+        title: await this.opts.titleOf(existing.chatKey),
+        deviceSessionId: existing.id,
+        ...(existing.takenBy === undefined ? {} : { actor: existing.takenBy }),
+      });
     }
     const booting: Booting = { chatKey, abort: new AbortController() };
     this.booting.set(key, booting);
@@ -782,16 +795,39 @@ export class DeviceManager {
 
   // ------------------------------------------------------------ ownership
 
-  async takeOver(sessionId: string, chatKey: string): Promise<DeviceOpened> {
+  /** `actor`: a paired account took it (Task 12); the old owner's stream and its next `DeviceInUse` say who. */
+  async takeOver(sessionId: string, chatKey: string, actor?: Actor): Promise<DeviceOpened> {
     const session = this.sessions.get(sessionId);
     if (session === undefined || session.ended) throw new DeviceSessionNotFound({ deviceSessionId: sessionId });
     if (session.chatKey !== chatKey) {
       session.chatKey = chatKey;
+      session.takenBy = actor;
       if (session.capKey !== null) this.caps.delete(session.capKey);
       session.capKey = null;
-      this.detachCurrent(session, { type: "ended", reason: "taken-over" }, DEVICE_STREAM_ENDED_CODE);
+      this.detachCurrent(session, { type: "ended", reason: "taken-over", ...(actor === undefined ? {} : { actor }) }, DEVICE_STREAM_ENDED_CODE);
     }
     return this.grant(session);
+  }
+
+  /** Task 12: the chat a live session belongs to now; undefined for an unknown or ended one. */
+  chatOfSession(sessionId: string): string | undefined {
+    const session = this.sessions.get(sessionId);
+    return session === undefined || session.ended ? undefined : session.chatKey;
+  }
+
+  /** Task 12: the chat holding a device (its live session's, or the one booting it); undefined when free. */
+  holderOf(platform: DevicePlatform, id: string): string | undefined {
+    const key = deviceKey(platform, id);
+    const sessionId = this.byDevice.get(key);
+    const session = sessionId === undefined ? undefined : this.sessions.get(sessionId);
+    if (session !== undefined && !session.ended) return session.chatKey;
+    return this.booting.get(key)?.chatKey;
+  }
+
+  /** Task 12: the chat a capability's session belongs to now, while the capability is valid. */
+  chatOfCap(cap: string): string | undefined {
+    const id = this.lookup(cap);
+    return id === null ? undefined : this.chatOfSession(id);
   }
 
   close(sessionId: string): void {
@@ -1108,18 +1144,56 @@ export const deviceServiceLayer = (opts: { readonly dataDir: string; readonly te
 const typed = (error: unknown): DeviceInUse | DeviceUnavailable =>
   error instanceof DeviceInUse || error instanceof DeviceUnavailable ? error : new DeviceUnavailable({ reason: "boot-failed" });
 
+/** Task 12: the activity line a paired account's take-over leaves (`{line} by {name} (remote)`). */
+export const DEVICE_TAKEN_OVER_LINE = "Took over the device";
+const NOT_FOUND_DEVICE = new DeviceUnavailable({ reason: "not-found" });
+
+/**
+ * The device panel's RPCs. Task 12: the access guard has already admitted the call by its chat or
+ * session (`chat-key`, `device-session`, `device-take-over`); here a person (a paired non-owner)
+ * also never learns of a device a chat outside its projects holds: the list leaves it out, and
+ * opening it answers like a device that does not exist (never the holder's title or session).
+ */
 export const deviceHandlersLayer = DeviceRpcs.toLayer(
   Effect.gen(function* () {
     const devices = yield* DeviceService;
+    const access = yield* CapAccess;
+    const db = yield* Effect.context<SqlClient.SqlClient>();
+    /** Free, or held by a chat the caller may see. */
+    const visible = (platform: DevicePlatform, id: string) => {
+      const holder = devices.holderOf(platform, id);
+      return holder === undefined ? Effect.succeed(true) : access.seesChat(holder);
+    };
     return {
-      ListDevices: () => Effect.promise(() => devices.list()),
-      OpenDevice: ({ platform, id, chatKey }) => Effect.tryPromise({ try: () => devices.open(platform, id, chatKey), catch: typed }),
+      ListDevices: () =>
+        Effect.gen(function* () {
+          const all = yield* Effect.promise(() => devices.list());
+          const ios = yield* Effect.filter(all.ios, (d) => visible("ios", d.udid));
+          const android = yield* Effect.filter(all.android, (d) => visible("android", d.avd));
+          return { ios, android };
+        }),
+      OpenDevice: ({ platform, id, chatKey }) =>
+        Effect.tryPromise({ try: () => devices.open(platform, id, chatKey), catch: typed }).pipe(
+          Effect.catchTag("DeviceInUse", (inUse) =>
+            Effect.flatMap(access.seesChat(inUse.chatKey), (sees) => Effect.fail(sees ? inUse : NOT_FOUND_DEVICE)),
+          ),
+        ),
       CancelDeviceOpen: ({ platform, id, chatKey }) => Effect.sync(() => devices.cancelOpen(platform, id, chatKey)),
       TakeOverDevice: ({ deviceSessionId, chatKey }) =>
-        Effect.tryPromise({
-          try: () => devices.takeOver(deviceSessionId, chatKey),
-          catch: (error) => (error instanceof DeviceSessionNotFound ? error : new DeviceSessionNotFound({ deviceSessionId })),
-        }),
+        attributed(db)(
+          Effect.flatMap(currentActor, (actor) =>
+            Effect.tryPromise({
+              try: () => devices.takeOver(deviceSessionId, chatKey, actor),
+              catch: (error) => (error instanceof DeviceSessionNotFound ? error : new DeviceSessionNotFound({ deviceSessionId })),
+            }),
+          ),
+          (actor) =>
+            Effect.flatMap(threadSubject(chatKey), (thread) =>
+              thread === undefined
+                ? Effect.void
+                : addAfter({ projectId: thread.projectId, threadId: chatKey, subject: thread.title, line: DEVICE_TAKEN_OVER_LINE, actor }),
+            ).pipe(Effect.catchCause(() => Effect.void)),
+        ),
       CloseDevice: ({ deviceSessionId }) => Effect.sync(() => devices.close(deviceSessionId)),
       DeviceInput: ({ deviceSessionId, event }) =>
         Effect.tryPromise({

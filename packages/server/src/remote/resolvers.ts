@@ -31,11 +31,18 @@ export interface ResolverDeps {
   readonly projectOfTerminal: (terminalId: string) => Effect.Effect<string | undefined>;
   /** An upload's account: `Some(null)` for this Mac's own window, `None` when there is no such upload. */
   readonly uploaderOf: (attachmentId: string) => Effect.Effect<Option.Option<string | null>>;
+  /** Task 12: the chat a live device session belongs to; undefined for no such (or an ended) session. */
+  readonly chatOfDeviceSession: (deviceSessionId: string) => string | undefined;
+  /** Task 12: is `projectId` granted to `caller` now (a second project a payload names)? */
+  readonly granted: (caller: RemoteCaller, projectId: string) => Effect.Effect<boolean>;
 }
 
 type Payload = Readonly<Record<string, unknown>>;
 
 const notFound = (what: string, id: string) => new NotFound({ what, id });
+/** Task 12: what a chat key and a device session are called in a `NotFound`. */
+const CHAT_WHAT = "chat";
+const DEVICE_SESSION_WHAT = "device-session";
 
 /** A string field of the payload (the schema already decoded it; anything else reads as ""). */
 const field = (payload: Payload, key: string): string => {
@@ -63,6 +70,18 @@ export const resolveProject = (
   const withSql = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) => Effect.provideService(effect, SqlClient.SqlClient, deps.sql);
   const thread = (id: string) => withSql(projectOfThread(id)).pipe(Effect.flatMap((p) => at("thread", id, p)));
   const card = (id: string) => withSql(projectOfCard(id)).pipe(Effect.flatMap((p) => at("card", id, p)));
+  /**
+   * Task 12: a device-panel chat key is a thread id (its project) or a draft key, which has no
+   * project and so is never a person's. Missing and draft answer alike.
+   */
+  const chat = (key: string) => withSql(projectOfThread(key)).pipe(Effect.flatMap((p) => at(CHAT_WHAT, key, p)));
+  /** A live session's chat's project; an ended, unknown or draft-held session is a missing one. */
+  const session = (id: string) => {
+    const key = deps.chatOfDeviceSession(id);
+    const missing = notFound(DEVICE_SESSION_WHAT, id);
+    if (key === undefined) return Effect.fail(missing);
+    return Effect.mapError(chat(key), () => missing).pipe(Effect.map((r) => ({ ...r, denial: missing })));
+  };
   switch (resolver) {
     case "project":
       return Effect.gen(function* () {
@@ -123,6 +142,22 @@ export const resolveProject = (
             return yield* notFound("attachment", id);
           }
         }
+      });
+    case "chat-key":
+      return chat(field(payload, "chatKey"));
+    case "device-session":
+      return session(field(payload, "deviceSessionId"));
+    case "device-take-over":
+      return Effect.gen(function* () {
+        const resolution = yield* session(field(payload, "deviceSessionId"));
+        // Where it goes must be one of the caller's projects too (checked once the session's is).
+        const key = field(payload, "chatKey");
+        const target = chat(key).pipe(
+          Effect.flatMap((to) =>
+            to.projectId === null ? Effect.void : Effect.flatMap(deps.granted(caller, to.projectId), (ok) => (ok ? Effect.void : Effect.fail(to.denial))),
+          ),
+        );
+        return { ...resolution, secondary: target };
       });
   }
 };

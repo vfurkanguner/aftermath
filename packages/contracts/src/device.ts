@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
 import { PositiveInt } from "./domain.js";
+import { Actor } from "./events.js";
 
 /*
  * The device panel (plan 2026-11-30-device-panel, Task 2): iOS simulators and Android emulators,
@@ -158,6 +159,8 @@ export type DeviceStreamControl =
       readonly type: "ended";
       /** `stream-failed`: the device's frame source broke; the capability stays valid, reconnect. */
       readonly reason: "closed" | "taken-over" | "device-gone" | "server-stopping" | "stream-failed";
+      /** `taken-over` by a paired account (remote access, Task 12): who, as the host stored them. */
+      readonly actor?: Actor;
     };
 
 /** Another chat owns the device: `TakeOverDevice` with this `deviceSessionId` moves it. */
@@ -166,6 +169,11 @@ export class DeviceInUse extends Schema.TaggedError<DeviceInUse>()("DeviceInUse"
   chatKey: Schema.String,
   title: Schema.String,
   deviceSessionId: Schema.String,
+  /**
+   * Remote access, Task 12: set while the holding chat got the device by a paired account's
+   * take-over (shown as `by {name} (remote)`; the name as the host stored it).
+   */
+  actor: Schema.optionalKey(Actor),
 }) {}
 
 export class DeviceUnavailable extends Schema.TaggedError<DeviceUnavailable>()("DeviceUnavailable", {

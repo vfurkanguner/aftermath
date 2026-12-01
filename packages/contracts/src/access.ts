@@ -13,7 +13,7 @@ export { AccessRemoved } from "./errors.js";
  * - `host-only`: nobody remote (access management, the host's sign-in, Claude accounts,
  *   diagnostics, shell actions, layouts — a remote window keeps its layout on its own Mac);
  * - `owner-remote`: the owner's own remote Macs only (app-wide settings, adding projects, the host
- *   directory picker, the device panel until Task 12 moves it to `project`);
+ *   directory picker, making and deleting Aftermath's own simulators);
  * - `project`: the owner's Macs; another account only when `resolve` maps the payload to a project
  *   it was granted. A resolver reads the project from the server's own rows (a thread, card,
  *   terminal or worktree id), never from a client-supplied project id alone;
@@ -40,6 +40,15 @@ export const RESOLVER_IDS = [
   "approval",
   /** `GrantMedia`'s source: an attachment (its thread, card or uploader), a thread path or a card's report. */
   "media-source",
+  /**
+   * Task 12, the device panel: `chatKey`, a thread of the project (a draft chat has no project yet,
+   * so it is the owner's only).
+   */
+  "chat-key",
+  /** `deviceSessionId`: the live session's owning chat, and so that chat's project. */
+  "device-session",
+  /** `TakeOverDevice`: the session's project, and `chatKey` (where it goes) must be granted too. */
+  "device-take-over",
 ] as const;
 export type ResolverId = (typeof RESOLVER_IDS)[number];
 
@@ -58,6 +67,11 @@ export const FILTER_IDS = [
   "terminals",
   /** `ReportPresence`: threads of granted projects only. */
   "presence",
+  /**
+   * Task 12, `ListDevices`: devices held (or being booted) by chats of granted projects, and free
+   * ones; the device handler narrows it (it knows each device's holder).
+   */
+  "devices",
 ] as const;
 export type FilterId = (typeof FILTER_IDS)[number];
 
@@ -259,13 +273,13 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   Search: filtered("search"),
   ListBookmarks: filtered("bookmarks"),
   SetBookmark: project("thread"),
-  // device panel: the owner's until Task 12 resolves a device session to its chat's project
-  ListDevices: OWNER_REMOTE,
-  OpenDevice: OWNER_REMOTE,
-  CancelDeviceOpen: OWNER_REMOTE,
-  TakeOverDevice: OWNER_REMOTE,
-  CloseDevice: OWNER_REMOTE,
-  DeviceInput: OWNER_REMOTE,
+  // device panel (Task 12): a session belongs to the chat that opened it, and so to its project
+  ListDevices: filtered("devices"),
+  OpenDevice: project("chat-key"),
+  CancelDeviceOpen: project("chat-key"),
+  TakeOverDevice: project("device-take-over"),
+  CloseDevice: project("device-session"),
+  DeviceInput: project("device-session"),
   // Task 5b: Aftermath's own simulators (create and delete change the host's devices): the owner's only
   ListSimulatorOptions: OWNER_REMOTE,
   CreateSimulator: OWNER_REMOTE,

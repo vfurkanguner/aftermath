@@ -3,6 +3,7 @@ import { NodeHttpServerRequest } from "@effect/platform-node";
 import { type Cause, Effect, Queue } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { Socket } from "effect/socket";
+import { CapAccess, type CapAccessShape } from "../remote/cap-access.js";
 import { DeviceService, jsonMessage, type DeviceManager } from "./device-service.js";
 
 /*
@@ -16,11 +17,17 @@ import { DeviceService, jsonMessage, type DeviceManager } from "./device-service
  * the connection's own unsent bytes (`writableLength` of the upgraded TCP socket, which is what
  * `ws` writes to): a renderer that stops reading makes it grow, and frames are then skipped.
  * The client sends nothing; whatever it sends is read and discarded until it closes.
+ *
+ * Remote access (Task 12): the capability is checked with the caller's grants too: the session's
+ * chat's project must be one the caller may use now (`CapAccess`), else the same bare 404. A served
+ * socket of a remote caller is held in the access registry under that project: an ungrant or a
+ * revocation ends it at once, and no frame batch is written after that (`removed`).
  */
 
 const HTTP_NOT_FOUND = 404;
 const HEADERS = { "cache-control": "no-store", "x-content-type-options": "nosniff" } as const;
 const REPLACED_REASON = "replaced";
+const ACCESS_REMOVED_REASON = "access-removed";
 
 type Item = Uint8Array | Socket.CloseEvent;
 
@@ -34,14 +41,17 @@ const unsentOf = (request: HttpServerRequest.HttpServerRequest): (() => number) 
   }
 };
 
-const handler = (devices: DeviceManager) => (request: HttpServerRequest.HttpServerRequest) =>
+const handler = (devices: DeviceManager, access: CapAccessShape) => (request: HttpServerRequest.HttpServerRequest) =>
   Effect.gen(function* () {
     const url = new URL(request.url, "http://localhost");
     const cap = url.searchParams.get(DEVICE_CAP_PARAM);
     const isUpgrade = (request.headers["upgrade"] ?? "").toLowerCase() === "websocket";
-    if (cap === null || cap === "" || !isUpgrade || devices.lookup(cap) === null) {
-      return HttpServerResponse.empty({ status: HTTP_NOT_FOUND, headers: HEADERS });
-    }
+    const refused = () => HttpServerResponse.empty({ status: HTTP_NOT_FOUND, headers: HEADERS });
+    const chatKey = cap === null || cap === "" ? undefined : devices.chatOfCap(cap);
+    if (cap === null || chatKey === undefined || !isUpgrade) return refused();
+    // The session's chat's project, checked against the caller's grants (Task 12).
+    const capProject = yield* access.chatCap(chatKey);
+    if (!(yield* access.allows(capProject))) return refused();
     const width = Number(url.searchParams.get(DEVICE_WIDTH_PARAM));
     const unsent = unsentOf(request);
     const socket = yield* Effect.orDie(request.upgrade);
@@ -49,6 +59,8 @@ const handler = (devices: DeviceManager) => (request: HttpServerRequest.HttpServ
     const queue = yield* Queue.unbounded<Item, Cause.Done>();
     let queued = 0;
     let ended = false;
+    /** An ungrant or revocation reached this socket: no further batch is written. */
+    let removed = false;
     const detach = devices.attach(cap, {
       width: Number.isFinite(width) && width > 0 ? width : null,
       push: (message) => {
@@ -76,11 +88,23 @@ const handler = (devices: DeviceManager) => (request: HttpServerRequest.HttpServ
         Queue.endUnsafe(queue);
       }),
     );
+    // Held under the session's project while it streams: an ungrant ends it now (Task 12).
+    const release = yield* access.hold(capProject, () => {
+      removed = true;
+      if (ended) return;
+      ended = true;
+      detach();
+      Queue.offerUnsafe(queue, jsonMessage({ type: "ended", reason: "closed" }));
+      Queue.offerUnsafe(queue, new Socket.CloseEvent(DEVICE_STREAM_ENDED_CODE, ACCESS_REMOVED_REASON));
+      Queue.endUnsafe(queue);
+    });
+    yield* Effect.addFinalizer(() => Effect.sync(release));
     // The one writer: in order, each message once; ends after a close event or with the socket.
     yield* Effect.gen(function* () {
       for (;;) {
         const items = yield* Queue.takeAll(queue);
-        for (const item of items) {
+        // Each batch: past an ungrant only the final `ended` and the close go out.
+        for (const item of removed ? items.slice(-2) : items) {
           if (!Socket.isCloseEvent(item)) queued -= item.byteLength;
           yield* writer.write(item);
           if (Socket.isCloseEvent(item)) return;
@@ -98,6 +122,7 @@ const handler = (devices: DeviceManager) => (request: HttpServerRequest.HttpServ
 export const deviceStreamRoute = HttpRouter.use((router) =>
   Effect.gen(function* () {
     const devices = yield* DeviceService;
-    yield* router.add("GET", DEVICE_PATH, handler(devices));
+    const access = yield* CapAccess;
+    yield* router.add("GET", DEVICE_PATH, handler(devices, access));
   }),
 );

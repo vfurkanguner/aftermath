@@ -10,6 +10,7 @@ import {
 import { Deferred, Duration, Effect, Layer, Option } from "effect";
 import { RpcSchema } from "effect/rpc";
 import { SqlClient } from "effect/sql";
+import { DeviceService } from "../device/device-service.js";
 import { AttachmentStore } from "../media/attachment-store.js";
 import { TerminalService } from "../terminal/terminal-service.js";
 import { RemoteAccessRegistry } from "./registry.js";
@@ -58,11 +59,14 @@ export const accessGuardLayer = (options: AccessGuardOptions = {}) =>
     const registry = yield* RemoteAccessRegistry;
     const terminals = yield* TerminalService;
     const store = yield* AttachmentStore;
+    const devices = yield* DeviceService;
     const deps: ResolverDeps = {
       sql,
       projectOfTerminal: (terminalId) =>
         Effect.map(terminals.list, (list) => list.find((t) => t.terminalId === terminalId)?.projectId ?? undefined),
       uploaderOf: (attachmentId) => store.uploaderOf(attachmentId),
+      chatOfDeviceSession: (deviceSessionId) => devices.chatOfSession(deviceSessionId),
+      granted: (caller, projectId) => registry.isGranted(caller.accountId, caller.isOwner, projectId),
     };
 
     return AccessGuard.of((effect, { rpc, payload }) =>

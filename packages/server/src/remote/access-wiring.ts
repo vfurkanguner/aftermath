@@ -3,6 +3,7 @@ import { Context, Effect, Layer, type Scope } from "effect";
 import type { Rpc, RpcGroup } from "effect/rpc";
 import type { SqlClient } from "effect/sql";
 import { ServerStartError } from "../config.js";
+import type { DeviceService } from "../device/device-service.js";
 import type { AttachmentStore } from "../media/attachment-store.js";
 import type { TerminalService } from "../terminal/terminal-service.js";
 import { type AccessGuardOptions, accessGuardLayer } from "./access-guard.js";
@@ -33,7 +34,7 @@ export const checkAccessTable = (served: Iterable<string>, drop: string | undefi
 /** The tags a group serves. */
 export const tagsOf = <R extends Rpc.Any>(group: RpcGroup.RpcGroup<R>): Iterable<string> => group.requests.keys();
 
-type AccessDeps = SqlClient.SqlClient | TerminalService | AttachmentStore;
+type AccessDeps = SqlClient.SqlClient | TerminalService | AttachmentStore | DeviceService;
 
 /** The registry, built once into the server's context. */
 export const accessRegistryLayer = remoteAccessRegistryLayer;
