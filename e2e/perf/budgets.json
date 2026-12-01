@@ -541,6 +541,12 @@
     "hard": true,
     "note": "Server heap (GetDiagnostics with a GC) after the cycles vs the warm-up. Copies perf-soak.serverHeapGrowthMb."
   },
+  "perf-device-soak.serverRssGrowthMb": {
+    "max": 30,
+    "unit": "MB",
+    "hard": false,
+    "note": "Task 5 review M6: the server's RSS after the cycles vs after the warm-up (settled, least of three). Copies perf-soak.serverRssGrowthMb (soft, 30 MB)."
+  },
   "perf-device-soak.serverFdsGrowth": {
     "max": 0,
     "unit": "count",

@@ -654,6 +654,29 @@ const TAP_GAP_MS = 400;
 /** How long one tap's new colour may take to show before the tap counts as lost (a failure). */
 const TAP_TIMEOUT_MS = 3_000;
 const SOAK_CYCLES = 20;
+/** Review I2: settled soak measurements, the least of this many snapshots, a picker poll (3 s) and a margin apart. */
+const SETTLED_SAMPLES = 3;
+const SETTLED_GAP_MS = 3_500;
+
+/** The event listeners on `window` and `document`, by type (CDP), so a listener breach names its holders. */
+async function listenerHolders(page: Page): Promise<Record<string, Record<string, number>>> {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const out: Record<string, Record<string, number>> = {};
+    for (const target of ["window", "document"]) {
+      const { result } = await cdp.send("Runtime.evaluate", { expression: target });
+      if (result.objectId === undefined) continue;
+      const { listeners } = await cdp.send("DOMDebugger.getEventListeners", { objectId: result.objectId });
+      const byType: Record<string, number> = {};
+      for (const l of listeners) byType[l.type] = (byType[l.type] ?? 0) + 1;
+      out[target] = byType;
+      await cdp.send("Runtime.releaseObject", { objectId: result.objectId });
+    }
+    return out;
+  } finally {
+    await cdp.detach().catch(() => undefined);
+  }
+}
 const PERCENT = 100;
 
 /**
@@ -889,6 +912,15 @@ test.describe.serial("device perf", () => {
     const page = app!.page;
     const serverPid = (await rpc!.ok<{ pid: number }>("GetAppInfo", {})).pid;
     const helpersOfServer = () => descendantsOf(serverPid).filter((r) => r.command.includes(HELPER)).length;
+    // The renderer's open `/device` sockets, seen from Playwright (no listener in the page).
+    let deviceSocketsOpen = 0;
+    page.on("websocket", (ws) => {
+      if (!new URL(ws.url()).pathname.startsWith("/device")) return;
+      deviceSocketsOpen += 1;
+      ws.on("close", () => {
+        deviceSocketsOpen -= 1;
+      });
+    });
     const cycle = async (): Promise<void> => {
       await pickDevice(page, udid, OPEN_IOS_MS);
       await expect.poll(() => framesDrawn(page), { timeout: UI_MS }).toBeGreaterThanOrEqual(MIN_FRAMES / 3);
@@ -907,19 +939,46 @@ test.describe.serial("device perf", () => {
     await page.getByTestId("device-close").click();
     await expect(tabRoot(page)).toHaveAttribute("data-state", "picker", { timeout: UI_MS });
     await until(() => helpersOfServer() === 0, REAP_MS, "the helper to end with its session");
-    // Warm-up (loads the decoder), then the reference in the same state.
-    await cycle();
-    await sleep(1_000);
+    // Review I2: one snapshot could catch something in flight (the picker asks ListDevices every
+    // 3 s; a closing socket keeps its handlers until it has closed). So each measurement is taken
+    // settled: the Device tab is closed (its picker unmounts, so its poll stops), no device socket
+    // is open, and the counters are the minimum of three snapshots a poll interval apart (a real
+    // leak survives a minimum; a blip does not). The tab is reopened afterwards. Which targets hold
+    // listeners (window, document) is recorded each time, so a breach names its holders.
     const snapshot = async () => ({
       renderer: await rendererCounters(page),
       server: (await serverDiagnostics(page, true)).memory,
       fds: fdCount(serverPid),
       helpers: helpersOfServer(),
     });
-    const reference = await snapshot();
+    const settled = async () => {
+      const tabId = await page.locator('[data-testid="side-tab"][data-kind="device"]').getAttribute("data-tab-id");
+      await page.locator(`[data-testid="side-tab-close"][data-tab-id="${tabId}"]`).click();
+      await expect(tabRoot(page)).toHaveCount(0, { timeout: UI_MS });
+      await until(() => deviceSocketsOpen === 0, UI_MS, "the device sockets to close");
+      const samples: Awaited<ReturnType<typeof snapshot>>[] = [];
+      for (let i = 0; i < SETTLED_SAMPLES; i += 1) {
+        await sleep(SETTLED_GAP_MS);
+        samples.push(await snapshot());
+      }
+      const holders = await listenerHolders(page);
+      await deviceTab(page);
+      const least = (pick: (x: (typeof samples)[number]) => number): number => Math.min(...samples.map(pick));
+      return {
+        renderer: { jsEventListeners: least((x) => x.renderer.jsEventListeners), nodes: least((x) => x.renderer.nodes), heapUsed: least((x) => x.renderer.heapUsed) },
+        server: { heapUsed: least((x) => x.server.heapUsed), rss: least((x) => x.server.rss) },
+        fds: least((x) => x.fds),
+        // Helpers: the most seen, never the least.
+        helpers: Math.max(...samples.map((x) => x.helpers)),
+        samples,
+        holders,
+      };
+    };
+    // Warm-up (loads the decoder), then the reference in the same state.
+    await cycle();
+    const reference = await settled();
     for (let i = 0; i < SOAK_CYCLES; i += 1) await cycle();
-    await sleep(1_000);
-    const final = await snapshot();
+    const final = await settled();
     const growthPct = (now: number, was: number) => (was === 0 ? 0 : ((now - was) / was) * PERCENT);
     const metrics = {
       heapGrowthPct: growthPct(final.renderer.heapUsed, reference.renderer.heapUsed),
@@ -929,6 +988,7 @@ test.describe.serial("device perf", () => {
       listenersBaseline: reference.renderer.jsEventListeners,
       serverHeapGrowthMb: toMb(final.server.heapUsed - reference.server.heapUsed),
       serverHeapBaselineMb: toMb(reference.server.heapUsed),
+      serverRssGrowthMb: toMb(final.server.rss - reference.server.rss),
       serverFdsGrowth: final.fds - reference.fds,
       helpersAfter: final.helpers,
     };
