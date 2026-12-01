@@ -136,6 +136,18 @@ const send = (deviceSessionId: string, event: DeviceInputEvent): void => {
   void call((c) => c.DeviceInput({ deviceSessionId, event }));
 };
 
+/**
+ * A button or key, with the server's refusal shown: on an Android emulator without a keyboard
+ * they go through Aftermath's adb, and when that is off the server says why (`adb-off`).
+ */
+const sendReported = (deviceSessionId: string, event: DeviceInputEvent, onNotice: (text: string) => void): void => {
+  void call((c) => c.DeviceInput({ deviceSessionId, event })).then((result) => {
+    if (result.ok) return;
+    const error = result.error as { readonly _tag?: unknown; readonly reason?: unknown; readonly detail?: unknown } | null;
+    if (error?._tag === "DeviceInputFailed" && error.reason === "adb-off" && typeof error.detail === "string") onNotice(error.detail);
+  });
+};
+
 interface Gesture {
   readonly pointerId: number;
 }
@@ -174,6 +186,8 @@ export function DeviceView({
   const [screen, setScreen] = useState<DeviceScreen>(initialScreen);
   /** The server's orientation (iOS: the helper's acknowledgement; Android: the emulator's, confirmed). */
   const [orientation, setOrientation] = useState<Orientation>("portrait");
+  /** Why the last button or key did nothing (Aftermath's adb is off), shown under the bar. */
+  const [notice, setNotice] = useState<string | null>(null);
   /** The shown picture's size in pixels after the turn (the canvas's backing size). */
   const [picture, setPicture] = useState<{ width: number; height: number } | null>(null);
   const [box, setBox] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
@@ -410,7 +424,7 @@ export function DeviceView({
     const text = e.key.length === 1 ? e.key : SPECIAL_KEYS[e.key];
     if (text === undefined) return;
     e.preventDefault();
-    send(deviceSessionId, { type: "key", text });
+    sendReported(deviceSessionId, { type: "key", text }, setNotice);
   };
 
   const rotate = useCallback(() => {
@@ -451,7 +465,7 @@ export function DeviceView({
               size="icon-xs"
               aria-label={b.label}
               title={b.label}
-              onClick={() => send(deviceSessionId, { type: "button", name: b.name })}
+              onClick={() => sendReported(deviceSessionId, { type: "button", name: b.name }, setNotice)}
               className="text-text-muted hover:text-text"
             >
               <Icon aria-hidden />
@@ -481,6 +495,11 @@ export function DeviceView({
           <XIcon aria-hidden />
         </Button>
       </div>
+      {notice !== null && (
+        <div data-testid="device-input-notice" role="status" className="shrink-0 px-2 pb-1 text-xs text-text-muted">
+          {notice}
+        </div>
+      )}
       <div ref={bodyRef} className="flex min-h-0 flex-1 items-center justify-center overflow-hidden pb-2 pr-2">
         <canvas
           ref={canvasRef}

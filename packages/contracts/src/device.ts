@@ -176,7 +176,9 @@ export class DeviceUnavailable extends Schema.TaggedError<DeviceUnavailable>()("
  * report the new orientation in time (the stream's `screen` message is not sent; nothing is guessed).
  */
 export class DeviceInputFailed extends Schema.TaggedError<DeviceInputFailed>()("DeviceInputFailed", {
-  reason: Schema.Literals(["rotation-unconfirmed"]),
+  /** `adb-off`: a button or key that goes through Aftermath's adb, which is off; `detail` says why. */
+  reason: Schema.Literals(["rotation-unconfirmed", "adb-off"]),
+  detail: Schema.optionalKey(Schema.String),
 }) {}
 
 export class DeviceSessionNotFound extends Schema.TaggedError<DeviceSessionNotFound>()("DeviceSessionNotFound", {

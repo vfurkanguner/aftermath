@@ -29,7 +29,7 @@ import * as Threads from "../db/threads.js";
 import { setDeviceAudit } from "./audit.js";
 import type { SuiteProc } from "../kanban/suite-pids.js";
 import { AdbBridge } from "./adb.js";
-import { BootCancelled, bootAndroid, emulatorBinaryOf, type AndroidDeviceHandle, type AndroidStream } from "./android-session.js";
+import { BootCancelled, bootAndroid, DeviceActionUnsupported, emulatorBinaryOf, type AndroidDeviceHandle, type AndroidStream } from "./android-session.js";
 import { devicePaths, iosState, listAvds, listIos, run, runningEmulators, setXcrun, simctlArgs, xcrun, type DevicePaths } from "./discovery.js";
 import { guardShutdown, identify, identifyChecked, openDevicePids, setPsFailFile, type DevicePidRecord, type EmulatorGuard, type Guard, within } from "./guard.js";
 import { helperPath, probeHelper, spawnHelper, type AvcConfig, type IosHelper, type ProbeResult } from "./ios-session.js";
@@ -87,6 +87,9 @@ const STOP_WAIT_MS = 1_000;
 const IOS_BUTTON_LIST: ReadonlyArray<DeviceButton> = ["home", "lock", "siri"];
 const IOS_BUTTONS = new Set<string>(IOS_BUTTON_LIST);
 const ADB_SUBPATH = "platform-tools/adb";
+const ADB_SOURCE_PROPERTIES = "platform-tools/source.properties";
+/** Aftermath's private Android key home, under the data dir (see `adb.ts`). */
+const ANDROID_KEY_HOME = "android";
 
 const log = (line: string): void => console.error(`[server] ${line}`);
 const keyOf = (cap: string): string => createHash("sha256").update(cap).digest("hex");
@@ -211,6 +214,12 @@ export interface DeviceManagerOptions {
   readonly markerDir: string;
   /** E2E only: while this file exists, adb counts as not installed. */
   readonly testNoAdbFile?: string | undefined;
+  /** Aftermath's private Android key home (`<dataDir>/android`): its adb server's and its emulators'. */
+  readonly androidKeyHome: string;
+  /** E2E only: a stand-in `platform-tools/source.properties` (the adb version gate). */
+  readonly testAdbSourceProperties?: string | undefined;
+  /** E2E only: the adb server scans for emulators (no `ADB_EMU=0`), to prove the scope gate. */
+  readonly testAdbEmuScan?: boolean | undefined;
 }
 
 /** E2E-only switches of the device service (all `undefined` when packaged). */
@@ -220,6 +229,8 @@ export interface DeviceTestSwitches {
   readonly testXcrun: string | undefined;
   readonly testPsFailFile: string | undefined;
   readonly testNoAdbFile: string | undefined;
+  readonly testAdbSourceProperties: string | undefined;
+  readonly testAdbEmuScan: boolean | undefined;
 }
 
 export class DeviceManager {
@@ -251,10 +262,14 @@ export class DeviceManager {
     const adbBinary = sdk === null ? null : join(sdk, ADB_SUBPATH);
     this.adb = new AdbBridge({
       binary: adbBinary !== null && existsSync(adbBinary) ? adbBinary : null,
+      sourceProperties: sdk === null ? null : join(sdk, ADB_SOURCE_PROPERTIES),
       env: process.env,
+      keyHome: opts.androidKeyHome,
       onProcess: (pid) => void this.recordProcess(pid),
       onExit: (pid) => this.opts.record.remove(pid),
       testNoAdbFile: opts.testNoAdbFile,
+      testSourceProperties: opts.testAdbSourceProperties,
+      testEmulatorScan: opts.testAdbEmuScan,
     });
     // An emulator Aftermath started that died on its own: its guard is released, its session ends.
     this.liveness = setInterval(() => void this.checkEmulators(), LIVENESS_MS);
@@ -520,6 +535,8 @@ export class DeviceManager {
         env: process.env,
         onProcess: (pid) => void this.recordProcess(pid),
         adb: this.adb,
+        keyHome: this.opts.androidKeyHome,
+        avdHome: paths.avdHome,
         // A boot in progress ends through its signal (the server's stop aborts it too), and a
         // server that dies mid-boot closes the guard's stdin like any other.
         signal,
@@ -693,6 +710,16 @@ export class DeviceManager {
     }
     const android = session.android;
     if (android === null) return;
+    if ((event.type === "button" || event.type === "key") && !android.keyboard) {
+      // Through adb (no keyboard): an adb that is off says why, in the tab (fix round 2).
+      try {
+        await android.apply(event);
+      } catch (error) {
+        if (error instanceof DeviceActionUnsupported) throw new DeviceInputFailed({ reason: "adb-off", detail: error.message });
+        log(`android: a ${event.type} through adb failed`);
+      }
+      return;
+    }
     if (event.type !== "rotate") {
       android.input(event);
       return;
@@ -916,6 +943,9 @@ export const deviceServiceLayer = (opts: { readonly dataDir: string; readonly te
         helperOverride: opts.testDeviceHelper,
         markerDir,
         testNoAdbFile: opts.testNoAdbFile,
+        androidKeyHome: join(opts.dataDir, ANDROID_KEY_HOME),
+        testAdbSourceProperties: opts.testAdbSourceProperties,
+        testAdbEmuScan: opts.testAdbEmuScan,
       });
       yield* Effect.addFinalizer(() => Effect.promise(() => manager.stop()));
       return manager;

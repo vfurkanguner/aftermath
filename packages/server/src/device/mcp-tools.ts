@@ -13,7 +13,7 @@ import {
   type TurnToolServer,
 } from "@aftermath/contracts";
 import { Cause, Effect } from "effect";
-import { shellQuote } from "./adb.js";
+import { AdbCommandFailed, AdbUnavailable, shellQuote } from "./adb.js";
 import { type AndroidDeviceHandle as AndroidHandle, DeviceActionUnsupported } from "./android-session.js";
 import type { DeviceManager, NoToolTarget, ToolTarget } from "./device-service.js";
 import { run, simctlArgs, xcrun } from "./discovery.js";
@@ -174,7 +174,11 @@ const str = (input: Readonly<Record<string, unknown>>, name: string): string => 
   return raw;
 };
 
-const typed = (text: string): string => `Typed ${text.length} character${text.length === 1 ? "" : "s"}`;
+const chars = (n: number): string => `${n} character${n === 1 ? "" : "s"}`;
+/** Said only when the field was read back and holds the text. */
+const typed = (text: string): string => `Typed ${chars(text.length)}`;
+/** Said when the keys went out but nothing could confirm they arrived (fix round 2: never "Typed"). */
+const sent = (text: string): string => `Sent ${chars(text.length)}`;
 
 const whyNot = (t: NoToolTarget): string =>
   t.kind === "none" ? DEVICE_TOOL_COPY.none : t.kind === "taken" ? DEVICE_TOOL_COPY.taken(t.title) : DEVICE_TOOL_COPY.ended;
@@ -334,13 +338,21 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
         await t.android.typeText(part);
       } else await send(t, { type: "key", text: part });
     }
-    return ok(`${typed(text)}; ${t.android === null ? "an iOS field" : "the field"} cannot be read back to check them.`);
+    return ok(`${sent(text)}; ${t.android === null ? "an iOS field" : "the field"} cannot be read back to check them.`);
   };
 
   /** One uiautomator dump (retried while no window is found); refused when none comes. */
   const dump = async (android: AndroidHandle, attempts = UI_DUMP_ATTEMPTS): Promise<string> => {
     for (let attempt = 0; attempt < attempts; attempt += 1) {
-      const xml = (await android.shell("uiautomator dump /dev/tty", UI_DUMP_MS)).toString("utf8");
+      // A dump that ran and failed (no idle window yet) is tried again; a reply without its exit
+      // status (the connection closed early) is not: it propagates.
+      const xml = await android.shell("uiautomator dump /dev/tty", UI_DUMP_MS).then(
+        (out) => out.toString("utf8"),
+        (error: unknown) => {
+          if (error instanceof AdbCommandFailed) return "";
+          throw error;
+        },
+      );
       if (xml.includes("<hierarchy")) return xml;
       if (attempt < attempts - 1) await sleep(UI_DUMP_RETRY_MS);
     }
@@ -357,32 +369,44 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
   };
 
   /**
-   * Android typing, checked where it can be (review I4, M1): the text goes in, then ONE uiautomator
-   * dump reads the focused field back.
-   * - No focused field uiautomator can see (custom views, WebViews, games, a screen that never
-   *   idles): the text was typed and the result says it could not be checked.
+   * Android typing, checked where it can be (review I4, M1; fix round 2): the focused field is read
+   * before the keys and after them (one uiautomator dump each).
+   * - No focused field uiautomator can see afterwards (custom views, WebViews, games, a screen that
+   *   never idles): the keys were sent, and the result says they could not be checked.
+   * - The same field shows the same text before and after: nothing arrived. Said so, never "Typed".
    * - The field ends with the text: done.
-   * - The field holds exactly a tail of the text, or nothing: an app still settling its field
-   *   dropped the first keys (measured on Settings' search: "allpaper"). The field then holds only
-   *   what arrived (it was empty, a placeholder, or a selection the typing replaced), so the cursor
-   *   at its end is moved to its start (never past it), the lost head is typed there, and the field
-   *   is read back once more.
+   * - The field holds exactly a tail of the text: an app still settling its field dropped the first
+   *   keys (measured on Settings' search: "allpaper"). The cursor at its end is moved to its start
+   *   (never past it), the lost head is typed there, and the field is read back once more.
+   * - The field is EMPTY: the head is typed again only when the dump before proves it is the same
+   *   field that had focus then. Otherwise focus may have moved on (a field that advances when
+   *   full: card, OTP and date segments), so nothing is typed again and the result says so.
    * - Anything else is an error naming what the field shows; nothing is typed again.
    * A password field cannot be read back and is not checked.
    */
   const typeVerified = async (t: ToolTarget, android: AndroidHandle, text: string): Promise<TurnToolResult> => {
     stillOwned(t);
+    const before = await readBack(android);
+    stillOwned(t);
     await android.typeText(text);
     let field = await readBack(android);
     if (field === null) {
       log("device_type: no focused field could be read back");
-      return ok(`${typed(text)}; no text field could be read back to check them.`);
+      return ok(`${sent(text)}; no text field could be read back to check them.`);
     }
-    if (field.password) return ok(`${typed(text)} into a password field (not read back).`);
+    if (field.password) return ok(`${sent(text)} into a password field (not read back).`);
+    const sameField = before !== null && before.identity === field.identity;
+    if (sameField && before.text === field.text) {
+      throw new Refused(`The focused field shows "${field.text}" before and after typing: the keys did not arrive. Check device_screenshot before typing again.`);
+    }
     if (field.text.endsWith(text)) return ok(`${typed(text)}; the field now shows "${field.text}".`);
     const got = field.text;
     if (got.length >= text.length || !text.endsWith(got)) {
       throw new Refused(`After typing, the focused field shows "${got}"; it should end with "${text}".`);
+    }
+    if (got === "" && !sameField) {
+      log("device_type: the focused field is empty afterwards and may not be the one typed into");
+      return ok(`${sent(text)}, but the focused field is empty afterwards and may not be the field they went to (focus can move on by itself); they were not typed again.`);
     }
     const missing = text.slice(0, text.length - got.length);
     stillOwned(t);
@@ -402,6 +426,9 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
     const button = str(input, "button");
     if (!t.buttons.includes(button as DeviceButton)) {
       const platform = t.platform === "ios" ? "This iOS simulator" : "This Android emulator";
+      // No buttons because adb is off: the copy says why (fix round 2).
+      const adbOff = t.android !== null && t.buttons.length === 0 ? t.android.adbProblem() : null;
+      if (adbOff !== null) throw new Refused(adbOff);
       throw new Refused(
         t.buttons.length === 0
           ? `${platform} has no buttons Aftermath can press (no keyboard, hw.keyboard=no, and no adb).`
@@ -426,9 +453,14 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
     stillOwned(t);
     // `--pct-syskeys 0`: monkey refuses outright on an AVD without hardware keys otherwise
     // ("SYS_KEYS has no physical keys but with factor 2.0%", run 8); one launch event, no keys.
-    const out = (await t.android.shell(`monkey --pct-syskeys 0 -p ${app} -c android.intent.category.LAUNCHER 1`, SHELL_MS)).toString("utf8");
+    // A non-zero exit is an answer here (monkey: no launcher activity; pm path: not installed).
+    const answer = (error: unknown): Buffer => {
+      if (error instanceof AdbCommandFailed) return error.stdout;
+      throw error;
+    };
+    const out = (await t.android.shell(`monkey --pct-syskeys 0 -p ${app} -c android.intent.category.LAUNCHER 1`, SHELL_MS).catch(answer)).toString("utf8");
     if (/Events injected: 1/.test(out)) return ok(`Launched ${app}.`);
-    const installed = /^package:/m.test((await t.android.shell(`pm path ${app}`, SHELL_MS)).toString("utf8"));
+    const installed = /^package:/m.test((await t.android.shell(`pm path ${app}`, SHELL_MS).catch(answer)).toString("utf8"));
     if (!installed) throw new Refused(`Could not launch ${app}: it is not installed on this emulator.`);
     const why = out.trim().split("\n").filter((l) => l.trim() !== "").pop() ?? "";
     throw new Refused(`Could not launch ${app}${why === "" ? "." : `: ${why.slice(0, 200)}`}`);
@@ -444,7 +476,13 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
       if (!r.ok) throw new Refused(`The simulator could not open ${url}: no app handles it.`);
       return ok(`Opened ${url}.`);
     }
-    const out = (await t.android.shell(`am start -W -a android.intent.action.VIEW -d ${shellQuote(url)}`, SHELL_MS)).toString("utf8");
+    const out = await t.android.shell(`am start -W -a android.intent.action.VIEW -d ${shellQuote(url)}`, SHELL_MS).then(
+      (b) => b.toString("utf8"),
+      (error: unknown) => {
+        if (error instanceof AdbCommandFailed) return `Error: exit ${error.status}`;
+        throw error;
+      },
+    );
     if (/Error|unable to resolve/i.test(out)) throw new Refused(`The emulator could not open ${url}: no app handles it.`);
     return ok(`Opened ${url}.`);
   };
@@ -469,7 +507,7 @@ const deviceToolServer = (opts: DeviceToolsOptions, chatKey: string): TurnToolSe
         Effect.catchCause((cause) => {
           if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
           const error = Cause.squash(cause);
-          if (error instanceof Refused || error instanceof DeviceActionUnsupported) return Effect.succeed(refused(error.message));
+          if (error instanceof Refused || error instanceof DeviceActionUnsupported || error instanceof AdbUnavailable) return Effect.succeed(refused(error.message));
           return Effect.sync(() => log(`device tool ${name} failed`)).pipe(Effect.as(refused(DEVICE_TOOL_COPY.failed)));
         }),
         Effect.tap((r) => Effect.sync(() => log(`device tool ${name} ${r.isError ? "refused" : "ok"}`))),
@@ -620,6 +658,8 @@ export const uiTreeText = (
 export interface FocusedField {
   readonly text: string;
   readonly password: boolean;
+  /** Which field it is: package, class, resource id and top-left corner (its size may grow with the text). */
+  readonly identity: string;
 }
 export const focusedField = (xml: string): FocusedField | null => {
   for (const m of xml.matchAll(/<node\b([^>]*?)\/?>/g)) {
@@ -627,7 +667,9 @@ export const focusedField = (xml: string): FocusedField | null => {
     for (const a of (m[1] ?? "").matchAll(ATTR)) attrs[a[1]!] = unescapeXml(a[2]!);
     if (attrs.focused !== "true" || !/EditText|AutoComplete|TextField/.test(attrs.class ?? "")) continue;
     const text = attrs.text ?? "";
-    return { text: attrs.hint !== undefined && attrs.hint !== "" && text === attrs.hint ? "" : text, password: attrs.password === "true" };
+    const corner = /^\[(-?\d+),(-?\d+)\]/.exec(attrs.bounds ?? "");
+    const identity = [attrs.package ?? "", attrs.class ?? "", attrs["resource-id"] ?? "", corner === null ? "" : `${corner[1]},${corner[2]}`].join("|");
+    return { text: attrs.hint !== undefined && attrs.hint !== "" && text === attrs.hint ? "" : text, password: attrs.password === "true", identity };
   }
   return null;
 };

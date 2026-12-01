@@ -6,7 +6,7 @@ import type { DeviceInputEvent, DeviceScreen } from "@aftermath/contracts";
 import protobuf from "protobufjs";
 import { runningEmulators, type AvdInfo, type RunningEmulator } from "./discovery.js";
 import { audit } from "./audit.js";
-import { type AdbBridge, shellQuote } from "./adb.js";
+import { type AdbBridge, AdbUnavailable, androidKeyEnv, shellQuote } from "./adb.js";
 import { guardEmulator, type EmulatorGuard, within } from "./guard.js";
 import protoText from "./proto/emulator_controller.proto?raw";
 
@@ -181,6 +181,8 @@ export interface AndroidDeviceHandle {
   readonly keyboard: boolean;
   /** Aftermath's adb reaches this emulator (`shell` works). */
   readonly hasAdb: () => boolean;
+  /** Why it does not (fixed copy), or null. */
+  readonly adbProblem: () => string | null;
   /** The buttons that work now (all four with a keyboard or adb; none without either). */
   readonly buttons: () => ReadonlyArray<(typeof ANDROID_BUTTONS)[number]>;
   readonly stream: (width: number, onImage: (image: Buffer, width: number, height: number, timestampUs: number) => void, onEnd: () => void) => AndroidStream;
@@ -213,6 +215,10 @@ export interface AndroidBootOptions {
   readonly signal: AbortSignal;
   /** Aftermath's own adb (buttons and text without a keyboard, apps, URLs, the UI tree). */
   readonly adb: AdbBridge;
+  /** The adb server's private key home: the emulator takes its key from there (see `adb.ts`). */
+  readonly keyHome: string;
+  /** Where the AVDs are (named explicitly: the emulator's own home moves to `keyHome`). */
+  readonly avdHome: string;
 }
 
 /** The boot was abandoned through its signal. */
@@ -240,8 +246,12 @@ export const bootAndroid = async (opts: AndroidBootOptions): Promise<{ handle: A
     "-no-audio",
     "-no-boot-anim",
   ];
-  audit("emulator-env", [opts.avd.avd, String(opts.env.ANDROID_AVD_HOME ?? ""), opts.avd.dir]);
-  const guard = guardEmulator(args, opts.env);
+  // The emulator authorizes the key in its user dir: Aftermath's private one, never the owner's
+  // `~/.android/adbkey` (fix round 2). The AVD home stays where the AVDs are.
+  const env: NodeJS.ProcessEnv = { ...opts.env, ...androidKeyEnv(opts.keyHome), ANDROID_AVD_HOME: opts.avdHome };
+  delete env.ANDROID_SDK_HOME;
+  audit("emulator-env", [opts.avd.avd, String(env.ANDROID_AVD_HOME ?? ""), opts.avd.dir, String(env.ANDROID_EMULATOR_HOME ?? "")]);
+  const guard = guardEmulator(args, env);
   if (guard.child.pid !== undefined) opts.onProcess(guard.child.pid);
   const fail = async (why: string): Promise<never> => {
     guard.release();
@@ -312,10 +322,16 @@ const connect = async (
   const screen: DeviceScreen = { width, height, scale: density / BASE_DPI };
 
   const adbPort = emulator.adbPort;
-  const rawShell = (command: string, timeoutMs: number): Promise<Buffer> =>
-    !adb.available || adbPort === undefined
-      ? Promise.reject(new DeviceActionUnsupported("adb is not available (Android SDK platform-tools)"))
-      : adb.exec(avd.avd, adbPort, command, timeoutMs);
+  /** Why adb cannot reach this emulator now (fixed copy), or null. */
+  const adbProblem = (): string | null => adb.problem() ?? (adbPort === undefined ? "adb is not available: the emulator reported no adb port." : null);
+  const rawShell = (command: string, timeoutMs: number): Promise<Buffer> => {
+    const why = adbProblem();
+    if (why !== null || adbPort === undefined) return Promise.reject(new DeviceActionUnsupported(why ?? ""));
+    // adb turned off mid-call (the scope gate): refused with its copy, like adb that is off.
+    return adb.exec(avd.avd, adbPort, command, timeoutMs).catch((error: unknown) => {
+      throw error instanceof AdbUnavailable ? new DeviceActionUnsupported(error.message) : error;
+    });
+  };
   /**
    * The emulator's gRPC says `booted` before Android has finished starting its services (seen: a
    * launch through the package manager refused right after a cold boot). Every shell command asks
@@ -331,7 +347,7 @@ const connect = async (
       await sleep(ANDROID_READY_POLL_MS);
     }
   };
-  const viaAdb = (): boolean => adb.available && adbPort !== undefined;
+  const viaAdb = (): boolean => adbProblem() === null;
 
   // Inputs are sent in order, one at a time: a move must never overtake its down.
   let chain: Promise<unknown> = Promise.resolve();
@@ -344,10 +360,10 @@ const connect = async (
   /** Review NB6: each unavailable action is logged once, per action. */
   const warned = new Set<string>();
   const unsupported = (what: string): Promise<void> => {
-    const why = `${avd.avd} has no keyboard (hw.keyboard=no) and adb is not available: "${what}" does not work`;
-    if (!warned.has(what)) log(`android: ${why}`);
+    if (!warned.has(what)) log(`android: ${avd.avd} has no keyboard (hw.keyboard=no) and no adb: "${what}" does not work`);
     warned.add(what);
-    return Promise.reject(new DeviceActionUnsupported(why));
+    // The copy names why adb is off (not installed, too old, unreadable, or the scope gate).
+    return Promise.reject(new DeviceActionUnsupported(adbProblem() ?? `${avd.avd} has no keyboard and adb is not available: "${what}" does not work.`));
   };
 
   /** Text as `input text`, a line break as Enter, in order with the other inputs. */
@@ -452,6 +468,7 @@ const connect = async (
     emulatorPid: emulator.pid,
     keyboard: avd.keyboard,
     hasAdb: viaAdb,
+    adbProblem,
     buttons,
     stream,
     input,

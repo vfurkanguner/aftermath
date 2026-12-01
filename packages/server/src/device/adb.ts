@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { connect as tcpConnect, createServer, type Socket } from "node:net";
+import { join } from "node:path";
 import { audit } from "./audit.js";
 import { guardProcess, type EmulatorGuard } from "./guard.js";
 
@@ -10,19 +11,29 @@ import { guardProcess, type EmulatorGuard } from "./guard.js";
  *
  * Aftermath runs its OWN adb server, never the owner's: `adb -P <free loopback port> nodaemon
  * server` under a guard (`guard.ts`, the emulator's guard script), so it ends with the server even
- * after a SIGKILL. It knows only the emulators it is told to `connect` to (`127.0.0.1:<the
- * emulator's adb port>`), never the owner's devices (review I3). Its env is minimal (`HOME` for its
- * key, `PATH`, `TMPDIR`, the `ANDROID_*` homes) plus three switches, each measured on adb 36.0.0
- * with `ADB_TRACE=all` (the trace's "initializing libusb" and "mdns discovery enabled" lines go away):
+ * after a SIGKILL. It may know only the emulators it is told to `connect` to (`127.0.0.1:<the
+ * emulator's adb port>`), never the owner's devices (review I3). Its env is minimal (`PATH`,
+ * `TMPDIR`, `USER`, `LOGNAME`) with a PRIVATE `HOME` under the data dir (`keyHome`), so its key is
+ * Aftermath's own: a server that ignored a switch below still could not authenticate to a phone the
+ * owner paired with `~/.android/adbkey` (the emulators Aftermath starts get the same key home,
+ * `ANDROID_EMULATOR_HOME`). Plus three switches, measured on adb 36.0.0 with `ADB_TRACE=all`:
  * - `ADB_EMU=0`: no scan of the local emulator ports;
- * - `ADB_USB=0`: no USB at all (libusb is never initialised), so a phone on the Mac stays the
- *   owner's server's;
- * - `ADB_MDNS=0`: no mDNS discovery, so no wireless-debugging auto-connect (`ADB_MDNS_AUTO_CONNECT`
- *   is emptied as well).
- * The E2E observes the result, not the switches: the server's `host:devices-l` lists only fixture
- * serials, and its live environment (`ps -E`) carries them. Measured on emulator 36.2.11: the
- * owner's server on 5037 keeps its own connections, and an emulator launched with the server's
- * `HOME` authorizes its key.
+ * - `ADB_USB=0`: no USB at all (libusb is never initialised);
+ * - `ADB_MDNS=0`: no mDNS discovery, so no wireless-debugging auto-connect.
+ *
+ * Those switches are undocumented, so the bridge FAILS CLOSED instead of trusting them (fix round 2):
+ * - before spawning: `platform-tools/source.properties` `Pkg.Revision` must be at least 36.0.0 (the
+ *   version they were measured on); older or unreadable: no adb at all, and every adb action is
+ *   refused with copy naming why (`ADB_COPY`);
+ * - right after the server is ready, `host:devices-l` must be empty;
+ * - before every exec, and every `SCOPE_CHECK_MS` while it runs, `host:devices-l` may list only the
+ *   serials this bridge connected;
+ * - any other serial: the server is SIGKILLed at once (its guard's group), the serials are logged,
+ *   and adb stays off for the rest of this server's life (never restarted).
+ *
+ * Every command ends with an exit-status marker (`RC_MARK`): a reply without it (a connection
+ * closed early, a transport taken by another server) or with a non-zero status is a failure, never
+ * an empty success (fix round 2, review item 2).
  *
  * The server is spoken to over its socket protocol (`<hex4 length><request>`, then `OKAY` /
  * `FAIL<hex4><message>`), never through the `adb` client: a client finding no server would start
@@ -32,17 +43,65 @@ import { guardProcess, type EmulatorGuard } from "./guard.js";
 const LOOPBACK = "127.0.0.1";
 /** The switches that keep the server to the emulators it is told about (see the header). */
 const SCOPE_ENV: Readonly<Record<string, string>> = { ADB_EMU: "0", ADB_USB: "0", ADB_MDNS: "0", ADB_MDNS_AUTO_CONNECT: "" };
-/** What the server takes from the server's own env: its key's home and what a process needs. */
-const PASSED_ENV = ["HOME", "PATH", "TMPDIR", "USER", "LOGNAME", "ANDROID_USER_HOME", "ANDROID_SDK_HOME", "ANDROID_EMULATOR_HOME", "ADB_VENDOR_KEYS"] as const;
+/** What the server takes from the server's own env: what a process needs, nothing about keys. */
+const PASSED_ENV = ["PATH", "TMPDIR", "USER", "LOGNAME"] as const;
 const LSOF = "/usr/sbin/lsof";
 const LSOF_MS = 5_000;
+/** The oldest platform-tools whose scope switches were measured (see the header). */
+export const ADB_MIN_REVISION: readonly [number, number, number] = [36, 0, 0];
+const REVISION = /^Pkg\.Revision\s*=\s*(\d+)(?:\.(\d+))?(?:\.(\d+))?/m;
+/** How often the scope is checked while the server runs. */
+const SCOPE_CHECK_MS = 2_000;
+/** Every command's last line: `RC_MARK<exit status>` (see the header). */
+const RC_MARK = "__AFTERMATH_RC=";
+const RC_TAIL = /\n__AFTERMATH_RC=(\d+)\r?\n?$/;
 
-/** The adb server's env: the passed names only, plus `SCOPE_ENV`. */
-export const adbServerEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+/** Why adb is off (fixed copy: the tools and the Device tab show it as is). */
+export const ADB_COPY = {
+  missing: "adb is not available (Android SDK Platform-Tools is not installed).",
+  unreadable:
+    "Aftermath's adb is off: the Android SDK Platform-Tools version could not be read (platform-tools/source.properties). Reinstall Platform-Tools in Android Studio's SDK Manager.",
+  old: (found: string) =>
+    `Aftermath's adb is off: Android SDK Platform-Tools ${found} is older than ${ADB_MIN_REVISION.join(".")}, the oldest version Aftermath has checked to keep its adb away from your own devices. Update Platform-Tools in Android Studio's SDK Manager.`,
+  scope:
+    "Aftermath's adb is off until Aftermath restarts: its adb server saw a device it was not told to use, so Aftermath stopped it to keep away from your own devices.",
+} as const;
+
+/** The adb server's env: the passed names, the private key home, plus `SCOPE_ENV`. */
+export const adbServerEnv = (env: NodeJS.ProcessEnv, keyHome: string): NodeJS.ProcessEnv => {
   const out: NodeJS.ProcessEnv = {};
   for (const name of PASSED_ENV) if (env[name] !== undefined) out[name] = env[name];
-  return { ...out, ...SCOPE_ENV };
+  return { ...out, ...androidKeyEnv(keyHome), HOME: keyHome, ...SCOPE_ENV };
 };
+
+/** The key home's `.android` dir, as every Android tool names it (adb reads `$HOME/.android`). */
+export const androidKeyEnv = (keyHome: string): Record<string, string> => {
+  const dir = join(keyHome, ".android");
+  return { ANDROID_USER_HOME: dir, ANDROID_EMULATOR_HOME: dir };
+};
+
+/** `Pkg.Revision` of a platform-tools `source.properties`: null when the file cannot be read or has none. */
+const revisionOf = (file: string): { text: string; parts: [number, number, number] } | null => {
+  let body: string;
+  try {
+    body = readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+  const m = REVISION.exec(body);
+  if (m === null) return null;
+  const parts: [number, number, number] = [Number(m[1]), Number(m[2] ?? 0), Number(m[3] ?? 0)];
+  return { text: parts.join("."), parts };
+};
+const atLeast = (a: readonly number[], b: readonly number[]): boolean => {
+  for (let i = 0; i < b.length; i += 1) {
+    if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0);
+  }
+  return true;
+};
+
+/** A command wrapped so its exit status is its output's last line. */
+const withStatus = (command: string): string => `{ ${command} ; }; printf '\\n${RC_MARK}%d\\n' "$?"`;
 
 /** The pid listening on loopback `port`, or null (review M6: whose server answered). */
 const listenerPid = (port: number): Promise<number | null> =>
@@ -62,6 +121,7 @@ const LENGTH_HEX = 4;
 const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+const log = (line: string): void => console.error(`[server] ${line}`);
 
 /** A free loopback port, as the OS hands one out (released at once; the adb server binds it next). */
 const freePort = (): Promise<number> =>
@@ -79,6 +139,17 @@ const freePort = (): Promise<number> =>
 export const shellQuote = (arg: string): string => `'${arg.replace(/'/g, `'\\''`)}'`;
 
 export class AdbError extends Error {}
+/** adb is off for a reason the owner can act on (`ADB_COPY`); the message is the copy. */
+export class AdbUnavailable extends Error {}
+/** The device command ran to its end and exited non-zero; `stdout` is what it printed. */
+export class AdbCommandFailed extends Error {
+  constructor(
+    readonly status: number,
+    readonly stdout: Buffer,
+  ) {
+    super(`adb: the device command exited with status ${status}`);
+  }
+}
 
 /** One request on a fresh socket; resolves with the socket after `OKAY`. */
 const request = (port: number, payload: string, socket?: Socket): Promise<Socket> =>
@@ -171,34 +242,69 @@ const readReply = async (s: Socket, timeoutMs: number): Promise<string> => {
 export interface AdbOptions {
   /** `<sdk>/platform-tools/adb`, or null when the SDK has none. */
   readonly binary: string | null;
+  /** `<sdk>/platform-tools/source.properties` (its `Pkg.Revision` gates the spawn). */
+  readonly sourceProperties: string | null;
   readonly env: NodeJS.ProcessEnv;
+  /** The server's private `HOME` (its key), under the data dir; created on the first start. */
+  readonly keyHome: string;
   /** Each process started (the guard, the adb server), for the pid record. */
   readonly onProcess: (pid: number) => void;
   readonly onExit: (pid: number) => void;
   /** E2E only (`AFTERMATH_TEST_NO_ADB_FILE`): while this file exists, adb counts as not installed. */
   readonly testNoAdbFile?: string | undefined;
+  /** E2E only (`AFTERMATH_TEST_ADB_SOURCE_PROPERTIES`): read instead of the SDK's `source.properties`. */
+  readonly testSourceProperties?: string | undefined;
+  /** E2E only (`AFTERMATH_TEST_ADB_EMU_SCAN`): the server runs WITHOUT `ADB_EMU=0`, to prove the scope gate. */
+  readonly testEmulatorScan?: boolean | undefined;
 }
 
 interface Running {
   /** Null while the server is being started. */
   guard: EmulatorGuard | null;
   port: Promise<number>;
+  timer: NodeJS.Timeout | null;
 }
 
 const exited = (guard: EmulatorGuard): boolean => guard.child.exitCode !== null || guard.child.signalCode !== null;
 
+/** The serials of a `host:devices-l` reply. */
+const serialsOf = (listing: string): string[] =>
+  listing
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/)[0] ?? "")
+    .filter((serial) => serial !== "");
+
 export class AdbBridge {
   private server: Running | null = null;
   private stopped = false;
+  /** Serials this bridge asked the server to connect to (the only ones it may list). */
+  private readonly connected = new Set<string>();
+  /** Set once the server listed a serial it was not told about: adb stays off (fail closed). */
+  private scopeBroken: ReadonlyArray<string> | null = null;
 
   constructor(private readonly opts: AdbOptions) {}
 
-  get available(): boolean {
-    if (this.opts.testNoAdbFile !== undefined && existsSync(this.opts.testNoAdbFile)) return false;
-    return this.opts.binary !== null;
+  /** Why adb cannot be used now (fixed copy), or null when it can. */
+  problem(): string | null {
+    if (this.opts.binary === null) return ADB_COPY.missing;
+    if (this.opts.testNoAdbFile !== undefined && existsSync(this.opts.testNoAdbFile)) return ADB_COPY.missing;
+    if (this.scopeBroken !== null) return ADB_COPY.scope;
+    const file = this.opts.testSourceProperties ?? this.opts.sourceProperties;
+    const revision = file === null ? null : revisionOf(file);
+    if (revision === null) return ADB_COPY.unreadable;
+    if (!atLeast(revision.parts, ADB_MIN_REVISION)) return ADB_COPY.old(revision.text);
+    return null;
   }
 
-  /** Runs `command` (a device shell line) on the emulator of `avd` whose adb port is `adbPort`; its stdout. */
+  get available(): boolean {
+    return this.problem() === null;
+  }
+
+  /**
+   * Runs `command` (a device shell line) on the emulator of `avd` whose adb port is `adbPort`; its
+   * stdout. Rejects `AdbUnavailable` (adb is off), `AdbCommandFailed` (a non-zero exit) or
+   * `AdbError` (no exit status came back: the command may not have run, or not to its end).
+   */
   async exec(avd: string, adbPort: number, command: string, timeoutMs: number): Promise<Buffer> {
     const port = await this.ensureServer();
     const serial = `${LOOPBACK}:${adbPort}`;
@@ -207,13 +313,26 @@ export class AdbBridge {
     for (;;) {
       let socket: Socket | null = null;
       try {
+        await this.checkScope(port);
         socket = await request(port, `host:transport:${serial}`);
-        await request(port, `exec:${command}`, socket);
-        return await readAll(socket, timeoutMs);
+        await request(port, `exec:${withStatus(command)}`, socket);
+        const out = await readAll(socket, timeoutMs);
+        const tail = RC_TAIL.exec(out.toString("latin1"));
+        if (tail === null) {
+          log(`adb: a command ended without its exit status (${out.length} bytes came back)`);
+          throw new AdbError("adb: the command ended without its exit status (the connection closed before it finished)");
+        }
+        const stdout = out.subarray(0, tail.index);
+        const status = Number(tail[1]);
+        if (status !== 0) throw new AdbCommandFailed(status, stdout);
+        return stdout;
       } catch (error) {
         socket?.destroy();
+        if (this.scopeBroken !== null) throw new AdbUnavailable(ADB_COPY.scope);
+        if (error instanceof AdbUnavailable || error instanceof AdbCommandFailed) throw error;
         const message = error instanceof Error ? error.message : String(error);
         // Not connected yet, or the device is still offline/unauthorized: (re)connect and retry.
+        // Only refusals that come before the command ran: nothing is ever run twice.
         if (!/not found|offline|unauthorized|authorizing|connecting/i.test(message) || Date.now() > deadline) throw error;
         await this.connectDevice(port, serial).catch(() => undefined);
         await sleep(TRANSPORT_POLL_MS);
@@ -222,21 +341,56 @@ export class AdbBridge {
   }
 
   private async connectDevice(port: number, serial: string): Promise<string> {
+    // Recorded first: a scope check racing the connect must not count it as foreign.
+    this.connected.add(serial);
     const s = await request(port, `host:connect:${serial}`);
     return readReply(s, TRANSPORT_WAIT_MS);
   }
 
+  /** `host:devices-l` lists only serials this bridge connected; else the server is ended for good. */
+  private async checkScope(port: number): Promise<void> {
+    if (this.scopeBroken !== null) throw new AdbUnavailable(ADB_COPY.scope);
+    const listing = await readReply(await request(port, "host:devices-l"), SERVER_READY_MS);
+    const foreign = serialsOf(listing).filter((serial) => !this.connected.has(serial));
+    if (foreign.length > 0) {
+      this.breakScope(foreign);
+      throw new AdbUnavailable(ADB_COPY.scope);
+    }
+  }
+
+  /** Fail closed: SIGKILL the server's guard group now, log the serials, never start it again. */
+  private breakScope(foreign: ReadonlyArray<string>): void {
+    if (this.scopeBroken !== null) return;
+    this.scopeBroken = foreign;
+    const current = this.server;
+    this.server = null;
+    if (current !== null) {
+      if (current.timer !== null) clearInterval(current.timer);
+      current.guard?.cancel();
+      current.guard?.release();
+    }
+    audit("adb-scope-broken", [...foreign]);
+    log(`adb: the server listed device(s) it was not told to use (${foreign.join(", ")}); it was ended and adb stays off until Aftermath restarts`);
+  }
+
   private ensureServer(): Promise<number> {
     if (this.stopped) return Promise.reject(new AdbError("adb: the device service is stopping"));
-    const binary = this.opts.binary;
-    if (binary === null) return Promise.reject(new AdbError("adb is not installed (Android SDK platform-tools)"));
+    const why = this.problem();
+    if (why !== null) return Promise.reject(new AdbUnavailable(why));
+    const binary = this.opts.binary!;
     const current = this.server;
     if (current !== null && (current.guard === null || !exited(current.guard))) return current.port;
-    const holder: Running = { guard: null, port: Promise.resolve(0) };
+    if (current?.timer != null) clearInterval(current.timer);
+    // A server that ended on its own starts afresh: it knows no connection any more.
+    this.connected.clear();
+    const holder: Running = { guard: null, port: Promise.resolve(0), timer: null };
     const start = async (): Promise<number> => {
       const port = await freePort();
       if (this.stopped) throw new AdbError("adb: the device service is stopping");
-      const guard = guardProcess([binary, "-P", String(port), "nodaemon", "server"], adbServerEnv(this.opts.env), "adb-spawn");
+      mkdirSync(join(this.opts.keyHome, ".android"), { recursive: true, mode: 0o700 });
+      const env = adbServerEnv(this.opts.env, this.opts.keyHome);
+      if (this.opts.testEmulatorScan === true) delete env.ADB_EMU;
+      const guard = guardProcess([binary, "-P", String(port), "nodaemon", "server"], env, "adb-spawn");
       holder.guard = guard;
       const guardPid = guard.child.pid;
       if (guardPid !== undefined) this.opts.onProcess(guardPid);
@@ -255,7 +409,7 @@ export class AdbBridge {
           await readReply(s, SERVER_READY_MS);
           // Review M6: the port was free a moment ago, not reserved; the answer must come from ours.
           if (adbPid === null || (await listenerPid(port)) !== adbPid) throw new AdbError("adb: the port is not our server's");
-          return port;
+          break;
         } catch {
           if (exited(guard) || this.stopped || Date.now() > until) {
             guard.release();
@@ -264,10 +418,22 @@ export class AdbBridge {
           await sleep(READY_POLL_MS);
         }
       }
+      // Fail closed: a fresh server knows nothing; anything it lists, it found on its own.
+      if (this.server === holder) {
+        await this.checkScope(port);
+        holder.timer = setInterval(() => {
+          if (this.server !== holder) return;
+          this.checkScope(port).catch(() => undefined);
+        }, SCOPE_CHECK_MS);
+        holder.timer.unref();
+      }
+      return port;
     };
     const port = start().catch((error: unknown) => {
       if (this.server === holder) this.server = null;
-      throw error;
+      if (holder.timer !== null) clearInterval(holder.timer);
+      if (holder.guard !== null && !exited(holder.guard) && this.scopeBroken === null) holder.guard.release();
+      throw this.scopeBroken !== null ? new AdbUnavailable(ADB_COPY.scope) : error;
     });
     holder.port = port;
     this.server = holder;
@@ -280,6 +446,7 @@ export class AdbBridge {
     const current = this.server;
     this.server = null;
     if (current === null) return;
+    if (current.timer !== null) clearInterval(current.timer);
     if (current.guard !== null) current.guard.release();
     // Still starting: released once it has a guard (the start sees `stopped` and gives up).
     else void current.port.catch(() => undefined).then(() => current.guard?.release());
