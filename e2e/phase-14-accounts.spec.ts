@@ -204,6 +204,12 @@ const signOut = async (inst: Instance): Promise<void> => {
   await inst.page.keyboard.press("Escape");
 };
 
+/** `AuthState` (a stream): signed in now? */
+const signedIn = async (page: Page): Promise<boolean> => {
+  const [state] = (await streamValues(page, "AuthState", {}, { until: (v) => v.length > 0, ms: UI_MS })) as { signedIn: boolean }[];
+  return state!.signedIn;
+};
+
 const pairedHostRows = (inst: Instance): Row[] => query(inst, `SELECT host_id AS hostId, device_id AS deviceId, device_key_sealed AS sealed FROM paired_hosts`);
 
 // ---------------------------------------------------------------- tests
@@ -457,8 +463,7 @@ test("no-time-limit", async () => {
   await expect(remote.getByTestId("connection-chip")).toHaveAttribute("data-state", "online");
   // No prompt anywhere: both still signed in, no pairing asked for.
   for (const inst of [r.a, r.b]) {
-    const state = (await rawRpc(inst.page, "AuthState", {})) as { ok: boolean; value: { signedIn: boolean } };
-    expect(state.value.signedIn).toBe(true);
+    expect(await signedIn(inst.page)).toBe(true);
   }
   await expect(r.b.page.getByTestId("pairing-screen")).toHaveCount(0);
   await screenshot(remote, "no-time-limit");
@@ -527,8 +532,7 @@ test("remote-never-manages-access", async () => {
     }
   }
   expect(snapshot()).toEqual(before);
-  const state = (await rawRpc(r.a.page, "AuthState", {})) as { value: { signedIn: boolean } };
-  expect(state.value.signedIn).toBe(true);
+  expect(await signedIn(r.a.page)).toBe(true);
   expect(await listening(r.host.port)).toBe(true);
   evidence("remote-never-manages-access", answers);
 });
