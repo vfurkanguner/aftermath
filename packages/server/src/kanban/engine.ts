@@ -319,7 +319,11 @@ export interface KanbanEngineShape {
      */
     readonly actor?: Actor | undefined;
   }) => Effect.Effect<StartInfo | null, CardNotFound | CardBusy | CardInvalid | AgentMoveRefused>;
-  readonly undo: (cardId: string, runId: string) => Effect.Effect<void, CardNotFound | UndoExpired>;
+  /**
+   * `actor`: a remote account's Undo (remote-access Task 11): an "Undone by {name} (remote)" line,
+   * in place of the owner's "Undone by the owner" (which an agent's start gets).
+   */
+  readonly undo: (cardId: string, runId: string, actor?: Actor) => Effect.Effect<void, CardNotFound | UndoExpired>;
   readonly resume: (cardId: string) => Effect.Effect<StartInfo, CardNotFound | CardBusy>;
   /**
    * "Set up e2e for this project": a `setup` run (one agent turn, one slot) on a Test card whose
@@ -1678,7 +1682,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return outcome.start;
       });
 
-    const undo: KanbanEngineShape["undo"] = (cardId, runId) =>
+    const undo: KanbanEngineShape["undo"] = (cardId, runId, actor) =>
       Effect.gen(function* () {
         const first = yield* getCard(cardId);
         const byAgent = yield* withProject(
@@ -1720,7 +1724,9 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         );
         // Review M6, re-review 4: after the card is back, best effort — the line is a record,
         // never a reason for the Undo itself to fail.
-        if (byAgent) {
+        if (actor !== undefined) {
+          yield* CardActivity.addAfter(cardId, actorActivityLine(CardActivity.UNDONE_LINE, actor), actor).pipe(withDb);
+        } else if (byAgent) {
           yield* CardActivity.add(cardId, UNDONE_BY_OWNER_COPY).pipe(
             withDb,
             Effect.catchCause((cause) =>

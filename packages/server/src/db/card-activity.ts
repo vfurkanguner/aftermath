@@ -18,6 +18,15 @@ export const movedLine = (column: BoardColumn): string => `Moved to ${BOARD_COLU
 export const createdLine = (column: BoardColumn): string => `Created in ${BOARD_COLUMN_LABELS[column]}`;
 /** The line of a stop of the card's run (a Stop, or a move that interrupted it). */
 export const STOPPED_LINE = "Stopped";
+/** The line of a start undone in its window ("Undone by the owner" is the local copy). */
+export const UNDONE_LINE = "Undone";
+/** "Resume" (In progress) or "Run tests again" (Test (e2e)). */
+export const RESUMED_LINE = "Resumed";
+/** "Set up e2e for this project": a setup run started on the card. */
+export const SET_UP_E2E_LINE = "E2e setup started";
+/** The card's worktree removed (discarded), or made again. */
+export const WORKTREE_REMOVED_LINE = "Worktree removed";
+export const WORKTREE_RECREATED_LINE = "Worktree recreated";
 /** The lines of a card image added or removed. */
 export const IMAGE_ADDED_LINE = "Image added";
 export const IMAGE_REMOVED_LINE = "Image removed";

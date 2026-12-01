@@ -1,6 +1,9 @@
 import { isAbsolute } from "node:path";
-import { ChatRpcs, DbError, NotGitRepo } from "@aftermath/contracts";
+import { type Actor, ChatRpcs, DbError, NotGitRepo } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
+import { SqlClient } from "effect/sql";
+import * as RemoteActivity from "../db/remote-activity.js";
+import { attributed } from "../remote/attribution.js";
 import { ChatService } from "../chat/chat-service.js";
 import { currentActor, currentRemote } from "../remote/caller.js";
 import { WorktreeChatService } from "../worktree-chats/service.js";
@@ -36,6 +39,13 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
   Effect.gen(function* () {
     const chat = yield* ChatService;
     const worktreeChats = yield* WorktreeChatService;
+    // Attribution (remote-access Task 11): a paired account's change to a thread's settings gets a
+    // `remote_activity` line (the thread as it is after the change).
+    const remote = attributed(yield* Effect.context<SqlClient.SqlClient>());
+    const threadLine =
+      (line: (thread: { readonly title: string; readonly permissionMode: string; readonly sandbox: string }) => string) =>
+      (actor: Actor, thread: { readonly id: string; readonly projectId: string; readonly title: string; readonly permissionMode: string; readonly sandbox: string }) =>
+        RemoteActivity.addAfter({ projectId: thread.projectId, threadId: thread.id, subject: thread.title, line: line(thread), actor });
     return {
       GetAgents: () => Effect.sync(() => chat.getAgents()),
       WatchWorkspace: () => chat.watchWorkspace().pipe(dbBoundaryStream("WatchWorkspace")),
@@ -55,11 +65,13 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
           dbBoundary("CreateThread"),
         ),
       RenameThread: ({ threadId, title }) =>
-        chat.renameThread(threadId, title).pipe(dbBoundary("RenameThread")),
+        remote(chat.renameThread(threadId, title), threadLine((t) => RemoteActivity.renamedLine(t.title))).pipe(dbBoundary("RenameThread")),
       SetPermissionMode: ({ threadId, mode }) =>
-        chat.setPermissionMode(threadId, mode).pipe(dbBoundary("SetPermissionMode")),
+        remote(chat.setPermissionMode(threadId, mode), threadLine((t) => RemoteActivity.modeLine(t.permissionMode))).pipe(
+          dbBoundary("SetPermissionMode"),
+        ),
       SetThreadSandbox: ({ threadId, sandbox }) =>
-        chat.setSandbox(threadId, sandbox).pipe(dbBoundary("SetThreadSandbox")),
+        remote(chat.setSandbox(threadId, sandbox), threadLine((t) => RemoteActivity.sandboxLine(t.sandbox))).pipe(dbBoundary("SetThreadSandbox")),
       // Attribution (remote-access Task 11): a paired account's message, stop and answer carry it as
       // the actor, named as this host stored it; this Mac's own window carries none.
       SendMessage: ({ threadId, text, attachmentIds }) =>

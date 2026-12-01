@@ -391,6 +391,28 @@ const actorMigration = Effect.gen(function* () {
   )`;
 });
 
+/**
+ * 0020 (remote access, attribution): a remote account's actions that have no card line, i.e. a card
+ * deleted, an orphan worktree removed, a project's test settings, a thread's title, mode or sandbox,
+ * a worktree chat's worktree removed or made again. One row per action, with its project, the card
+ * or thread it was about (no foreign keys: a deleted card's row stays), the subject's title then,
+ * the line (`{line} by {name} (remote)`) and the actor (JSON).
+ */
+const remoteActivityMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`CREATE TABLE IF NOT EXISTS remote_activity (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    card_id TEXT,
+    thread_id TEXT,
+    subject TEXT,
+    at TEXT NOT NULL,
+    text TEXT NOT NULL,
+    actor TEXT NOT NULL
+  )`;
+  yield* sql`CREATE INDEX IF NOT EXISTS remote_activity_by_project ON remote_activity (project_id, at)`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -411,4 +433,5 @@ export const migrations = {
   "0017_remote": remoteMigration,
   "0018_attachment_account": attachmentAccountMigration,
   "0019_actor": actorMigration,
+  "0020_remote_activity": remoteActivityMigration,
 };

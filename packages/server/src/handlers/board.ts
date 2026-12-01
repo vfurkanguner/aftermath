@@ -1,7 +1,11 @@
-import { BoardRpcs } from "@aftermath/contracts";
+import { type Actor, actorActivityLine, BoardRpcs } from "@aftermath/contracts";
 import { Effect } from "effect";
+import { SqlClient } from "effect/sql";
+import * as CardActivity from "../db/card-activity.js";
+import * as RemoteActivity from "../db/remote-activity.js";
 import { BoardService } from "../kanban/board-service.js";
 import { KanbanEngine } from "../kanban/engine.js";
+import { attributed } from "../remote/attribution.js";
 import { currentActor } from "../remote/caller.js";
 import { TestReportCaps } from "../kanban/test-report-route.js";
 import { worktreeChatBoardHandlers } from "../worktree-chats/handlers.js";
@@ -18,8 +22,23 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
     const engine = yield* KanbanEngine;
     const reports = yield* TestReportCaps;
     const worktreeChats = yield* worktreeChatBoardHandlers;
+    // Attribution (remote-access Task 11): a paired account's action gets a line, on its card when
+    // it has one (`card_activity`), else in `remote_activity`.
+    const db = yield* Effect.context<SqlClient.SqlClient>();
+    const remote = attributed(db);
+    const cardLine = (cardId: string, line: string) => (actor: Actor) => CardActivity.addAfter(cardId, actorActivityLine(line, actor), actor);
+    const threadLine = (threadId: string, line: string) => (actor: Actor) =>
+      Effect.flatMap(RemoteActivity.threadSubject(threadId), (thread) =>
+        thread === undefined ? Effect.void : RemoteActivity.addAfter({ projectId: thread.projectId, threadId, subject: thread.title, line, actor }),
+      );
     return {
       ...worktreeChats,
+      RemoveThreadWorktree: (payload) =>
+        remote(worktreeChats.RemoveThreadWorktree(payload), (actor, result) =>
+          result.removed ? threadLine(payload.threadId, RemoteActivity.THREAD_WORKTREE_REMOVED_LINE)(actor) : Effect.void,
+        ),
+      RecreateThreadWorktree: (payload) =>
+        remote(worktreeChats.RecreateThreadWorktree(payload), threadLine(payload.threadId, RemoteActivity.THREAD_WORKTREE_RECREATED_LINE)),
       WatchBoard: ({ projectId }) => board.watch(projectId).pipe(dbBoundaryStream("WatchBoard")),
       WatchAgentStarts: ({ projectIds }) => engine.agentStarts(projectIds),
       CreateCard: (payload) =>
@@ -44,14 +63,18 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
             dbBoundary("MoveCard"),
           ),
       UndoStart: ({ cardId, runId }) =>
-        engine.undo(cardId, runId).pipe(Effect.andThen(board.cardView(cardId)), dbBoundary("UndoStart")),
+        currentActor.pipe(
+          Effect.flatMap((actor) => engine.undo(cardId, runId, actor)),
+          Effect.andThen(board.cardView(cardId)),
+          dbBoundary("UndoStart"),
+        ),
       ResumeCard: ({ cardId }) =>
-        engine.resume(cardId).pipe(
+        remote(engine.resume(cardId), cardLine(cardId, CardActivity.RESUMED_LINE)).pipe(
           Effect.flatMap((start) => Effect.map(board.cardView(cardId), (card) => ({ card, start }))),
           dbBoundary("ResumeCard"),
         ),
       SetUpE2e: ({ cardId }) =>
-        engine.setUpE2e(cardId).pipe(
+        remote(engine.setUpE2e(cardId), cardLine(cardId, CardActivity.SET_UP_E2E_LINE)).pipe(
           Effect.flatMap((start) => Effect.map(board.cardView(cardId), (card) => ({ card, start }))),
           dbBoundary("SetUpE2e"),
         ),
@@ -77,12 +100,37 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           Effect.flatMap((actor) => board.removeImage(cardId, attachmentId, actor)),
           dbBoundary("RemoveCardImage"),
         ),
-      RemoveWorktree: (payload) => board.removeWorktree(payload).pipe(dbBoundary("RemoveWorktree")),
-      RecreateWorktree: ({ cardId }) => board.recreateWorktree(cardId).pipe(dbBoundary("RecreateWorktree")),
-      DeleteCard: ({ cardId }) => board.remove(cardId).pipe(dbBoundary("DeleteCard")),
+      RemoveWorktree: (payload) =>
+        // Only a removal that happened (a refusal, `dirty` or `locked`, changed nothing).
+        remote(board.removeWorktree(payload), (actor, result) =>
+          result.removed ? cardLine(payload.cardId, CardActivity.WORKTREE_REMOVED_LINE)(actor) : Effect.void,
+        ).pipe(dbBoundary("RemoveWorktree")),
+      RecreateWorktree: ({ cardId }) =>
+        remote(board.recreateWorktree(cardId), cardLine(cardId, CardActivity.WORKTREE_RECREATED_LINE)).pipe(dbBoundary("RecreateWorktree")),
+      // The card and its activity go: the line is kept in `remote_activity`, with the title it had.
+      DeleteCard: ({ cardId }) =>
+        board.cardView(cardId).pipe(
+          Effect.flatMap((before) =>
+            remote(board.remove(cardId), (actor) =>
+              RemoteActivity.addAfter({ projectId: before.projectId, cardId, subject: before.title, line: RemoteActivity.DELETED_LINE, actor }),
+            ),
+          ),
+          dbBoundary("DeleteCard"),
+        ),
       ListOrphanWorktrees: ({ projectId }) =>
         board.listOrphans(projectId).pipe(dbBoundary("ListOrphanWorktrees")),
-      RemoveOrphanWorktree: (payload) => board.removeOrphan(payload).pipe(dbBoundary("RemoveOrphanWorktree")),
+      RemoveOrphanWorktree: (payload) =>
+        RemoteActivity.worktreeProject(payload.worktreeId).pipe(
+          Effect.provideContext(db),
+          Effect.flatMap((projectId) =>
+            remote(board.removeOrphan(payload), (actor, result) =>
+              projectId === undefined || !result.removed
+                ? Effect.void
+                : RemoteActivity.addAfter({ projectId, line: RemoteActivity.ORPHAN_REMOVED_LINE, actor }),
+            ),
+          ),
+          dbBoundary("RemoveOrphanWorktree"),
+        ),
       GetBoardSettings: () => Effect.sync(() => ({ maxRunning: engine.maxRunning(), ...engine.agentSettings() })),
       SetBoardSettings: ({ maxRunning, agentsManageCards, agentRunDepth }) =>
         Effect.gen(function* () {
@@ -94,7 +142,10 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           return { maxRunning: engine.maxRunning(), ...engine.agentSettings() };
         }).pipe(dbBoundary("SetBoardSettings")),
       GetTestSettings: ({ projectId }) => board.testSettings(projectId).pipe(dbBoundary("GetTestSettings")),
-      SetTestSettings: (payload) => board.setTestSettings(payload).pipe(dbBoundary("SetTestSettings")),
+      SetTestSettings: (payload) =>
+        remote(board.setTestSettings(payload), (actor) =>
+          RemoteActivity.addAfter({ projectId: payload.projectId, line: RemoteActivity.TEST_SETTINGS_LINE, actor }),
+        ).pipe(dbBoundary("SetTestSettings")),
     };
   }),
 );
