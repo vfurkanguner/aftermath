@@ -1764,7 +1764,7 @@ test("link-untrusted-survives-restart", async () => {
 //   for the proxy) into a URL handed to the system browser.
 
 /** contracts `REMOTE_PROXY_DEVICE_SOCKETS_MAX` (restated). */
-const PROXY_DEVICE_SOCKETS_MAX = 4;
+const PROXY_DEVICE_SOCKETS_MAX = 3;
 const DEVICE_ROUTE = "/device";
 const TEST_REPORT_ROUTE = "/test-report";
 const HTTP_OK = 200;
@@ -1848,7 +1848,7 @@ test("link-device-through-proxy", async () => {
 test("link-test-report-viewer", async () => {
   const t = "link-test-report-viewer";
   const r = await rig();
-  const reportCard = await localValue<{ id: string }>(r.a.page, "CreateCard", { projectId: r.alpha.id, column: "review", title: "report card" });
+  const reportCard = await localValue<{ id: string }>(r.a.page, "CreateCard", { projectId: r.alpha.id, column: "backlog", title: "report card" });
   seedTestReport(r.a.dataDir, reportCard.id, "HOST-REPORT-MARKER");
   const { remote } = await connect(r);
   await expectOnline(r, remote);

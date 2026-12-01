@@ -3,6 +3,7 @@ import {
   DEVICE_PATH,
   FILES_PATH,
   REMOTE_PROXY_CLOSE,
+  REMOTE_PROXY_DEVICE_SOCKETS_MAX,
   REMOTE_PROXY_PREFIX,
   REMOTE_PROXY_WAIT_MS,
   REMOTE_WINDOW_RPC_PATH,
@@ -37,7 +38,10 @@ import { parseProxyPath, WindowHost, WindowTokens, type WindowTokensShape } from
  * - `window-token` (full token only): main mints a window's token (`GET`, with the host's name) and
  *   releases it (`DELETE …?t=`).
  *
- * The cap routes never start a link (fix round 1, I2): they relay only while a window holds it.
+ * The cap routes never start a link (fix round 1, I2): they relay only while a window holds it, and
+ * (Task 12) never even make one: a host with no link now answers `503` without its device key being
+ * opened. A host's window holds at most `REMOTE_PROXY_DEVICE_SOCKETS_MAX` device streams at a time
+ * (each one is a socket out of the host's per-device eight); one more is `503` before any upgrade.
  *
  * Every relay ends (Task 8) when its link drops (`onDown`: a host that froze or vanished leaves no
  * relayed socket hanging; the window reconnects and resumes) and when the window whose token opened
@@ -317,7 +321,10 @@ const windowTokenRoute = (links: LinkManagerShape, tokens: WindowTokensShape, ho
 /** The window RPC server's WebSocket route (`RpcServer.makeProtocolWithHttpEffectWebsocket`). */
 export type WindowRpcRoute = Effect.Effect<HttpServerResponse.HttpServerResponse, never, Scope.Scope | HttpServerRequest.HttpServerRequest>;
 
-const handler = (links: LinkManagerShape, tokens: WindowTokensShape, windowRpc: WindowRpcRoute) =>
+/** Proxied device sockets open now, per host (Task 12). */
+type DeviceSocketCount = Map<string, number>;
+
+const handler = (links: LinkManagerShape, tokens: WindowTokensShape, windowRpc: WindowRpcRoute, deviceSockets: DeviceSocketCount) =>
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
     const parsed = parseProxyPath(request.url);
@@ -345,12 +352,33 @@ const handler = (links: LinkManagerShape, tokens: WindowTokensShape, windowRpc: 
     };
     if (route !== RPC_PATH && route !== DEVICE_PATH && route !== FILES_PATH && route !== TEST_REPORT_PATH) return notFound();
     if ((route === RPC_PATH || route === DEVICE_PATH) && !isUpgrade) return notFound();
-    const link = yield* links.link(hostId).pipe(Effect.catchTag("NotFound", () => Effect.succeed(undefined)));
-    if (link === undefined) return notFound();
     const target = hostTarget(request.url, route);
-    if (route === RPC_PATH) return yield* wsRelay(link, target, true, life);
-    if (route === DEVICE_PATH) return yield* wsRelay(link, target, false, life);
-    return yield* httpRelay(link, target, life);
+    if (route === RPC_PATH) {
+      const link = yield* links.link(hostId).pipe(Effect.catchTag("NotFound", () => Effect.succeed(undefined)));
+      if (link === undefined) return notFound();
+      return yield* wsRelay(link, target, true, life);
+    }
+    // A cap route never makes a link (Task 12): with none now, nothing is dialled and no key is opened.
+    const link = links.existing(hostId);
+    if (link === undefined) {
+      life.off();
+      return HttpServerResponse.empty({ status: HTTP_UNAVAILABLE });
+    }
+    if (route !== DEVICE_PATH) return yield* httpRelay(link, target, life);
+    const open = deviceSockets.get(hostId) ?? 0;
+    if (open >= REMOTE_PROXY_DEVICE_SOCKETS_MAX) {
+      life.off();
+      return HttpServerResponse.empty({ status: HTTP_UNAVAILABLE });
+    }
+    deviceSockets.set(hostId, open + 1);
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        const left = (deviceSockets.get(hostId) ?? 1) - 1;
+        if (left <= 0) deviceSockets.delete(hostId);
+        else deviceSockets.set(hostId, left);
+      }),
+    );
+    return yield* wsRelay(link, target, false, life);
   });
 
 export const proxyRoute = (windowRpc: WindowRpcRoute) =>
@@ -358,6 +386,6 @@ export const proxyRoute = (windowRpc: WindowRpcRoute) =>
     Effect.gen(function* () {
       const links = yield* LinkManager;
       const tokens = yield* WindowTokens;
-      yield* router.add("*", `${REMOTE_PROXY_PREFIX}/*`, handler(links, tokens, windowRpc));
+      yield* router.add("*", `${REMOTE_PROXY_PREFIX}/*`, handler(links, tokens, windowRpc, new Map()));
     }),
   );

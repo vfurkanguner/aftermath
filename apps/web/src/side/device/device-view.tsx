@@ -1,4 +1,5 @@
-import { DEVICE_PATH, DEVICE_WIDTH_PARAM, type DeviceButton, type DeviceInputEvent, type DeviceScreen } from "@aftermath/contracts";
+import { DEVICE_PATH, DEVICE_WIDTH_PARAM, type DeviceButton, type DeviceInputEvent, type DeviceScreen, TOKEN_QUERY_PARAM } from "@aftermath/contracts";
+import { remoteBase } from "@/rpc/client";
 import {
   ArrowLeftIcon,
   CircleIcon,
@@ -115,15 +116,22 @@ const useWindowShown = (): boolean => {
 
 /**
  * The stream's WebSocket URL on the server's own host with the `/device` path, `null` for anything
- * else. Token-free: the capability in the path's query is the authority.
+ * else. Token-free: the capability in the path's query is the authority. In a paired host's window
+ * (remote access, Task 12) the host's capability goes through this Mac's proxy
+ * (`/remote/<hostId>/device?cap=…`) with the window's own (host-scoped) token, which never reaches
+ * the host.
  */
 const streamUrl = (path: string, width: number | null): string | null => {
   try {
     const config = window.aftermath;
     if (!config) return null;
     const server = new URL(config.serverUrl);
-    const url = new URL(path, server);
-    if (url.host !== server.host || url.pathname !== DEVICE_PATH) return null;
+    const own = new URL(path, server);
+    if (own.host !== server.host || own.pathname !== DEVICE_PATH) return null;
+    const base = remoteBase();
+    const url = new URL(`${base}${own.pathname}${own.search}`, server);
+    if (url.host !== server.host || url.pathname !== `${base}${DEVICE_PATH}`) return null;
+    if (base !== "") url.searchParams.set(TOKEN_QUERY_PARAM, config.token);
     url.protocol = server.protocol === "wss:" || server.protocol === "https:" ? "wss:" : "ws:";
     if (width !== null) url.searchParams.set(DEVICE_WIDTH_PARAM, String(width));
     return url.toString();

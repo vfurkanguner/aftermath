@@ -418,6 +418,23 @@ export const REMOTE_PROXY_WAIT_MS = 10 * 1000;
 export const REMOTE_LINK_LINGER_MS = 5 * 1000;
 /** Pooled HTTP connections a link keeps to its host (cap URLs); the device cap is `LAN_SOCKETS_PER_DEVICE`. */
 export const REMOTE_HTTP_SOCKETS_MAX = 3;
+/**
+ * Task 12: proxied device streams a client keeps open to one host at a time (each is a host socket,
+ * out of the host's `LAN_SOCKETS_PER_DEVICE`): with the control socket, the window's RPC socket and
+ * `REMOTE_HTTP_SOCKETS_MAX` pooled cap requests, the device's eight are never exceeded. One more is
+ * refused (`503`) before any upgrade.
+ */
+export const REMOTE_PROXY_DEVICE_SOCKETS_MAX = 3;
+/**
+ * Task 12: a host's kept HTML test report, viewed from its window, is copied to this Mac
+ * (`<dataDir>/REMOTE_TEST_REPORT_COPY_DIR`) and opened in the system browser from this Mac's own
+ * `/test-report` route (the same sandboxed, opaque-origin page a local report gets), never on this
+ * Mac's origin unsandboxed and never with the window's token in the URL. A copy is at most
+ * `REMOTE_TEST_REPORT_COPY_MAX_BYTES`; the newest `REMOTE_TEST_REPORT_COPIES_MAX` are kept.
+ */
+export const REMOTE_TEST_REPORT_COPY_DIR = "remote-test-reports";
+export const REMOTE_TEST_REPORT_COPY_MAX_BYTES = 64 * 1024 * 1024;
+export const REMOTE_TEST_REPORT_COPIES_MAX = 16;
 
 /** The client's proxy: `/remote/<hostId>/{rpc,files,device,test-report}` on its own loopback server. */
 export const REMOTE_PROXY_PREFIX = "/remote";
@@ -650,4 +667,10 @@ export const RemoteWindowRpcs = RpcGroup.make(
     payload: { layout: SaveLayoutEnvelope },
     error: Schema.Union([NotFound, LayoutTooLarge, LayoutVersionUnsupported, DbError]),
   }),
+  /**
+   * Task 12: the host's report at `path` (its `OpenTestReport` answer, `/test-report?cap=…`) copied
+   * to this Mac through the window's link; `url` is this Mac's own `/test-report?cap=…` for it.
+   * `NotFound` when the host refuses it, the link is not up, or the page is too large.
+   */
+  Rpc.make("OpenHostTestReport", { payload: { path: Schema.String }, success: Schema.Struct({ url: Schema.String }), error: NotFound }),
 );

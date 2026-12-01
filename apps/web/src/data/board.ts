@@ -14,6 +14,7 @@ import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
 import { getBoardHost, registerBoardDiagnostics } from "./board-host";
 import { accountErrorCopy } from "./account-errors";
 import { call, onConnected } from "./connection";
+import { isRemoteWindow, localCall } from "@/remote/remote-config";
 
 /*
  * The kanban board's store (phase 6). One entry per project, shared by every component of that
@@ -847,6 +848,22 @@ export const openTestReport = async (cardId: string): Promise<string | null> => 
     return NO_REPORT_COPY;
   }
   if (url.origin !== origin || url.pathname !== TEST_REPORT_PATH) return NO_REPORT_COPY;
+  if (isRemoteWindow()) {
+    // A paired host's report (remote access, Task 12): this Mac copies it through the window's
+    // link and opens the copy from its own sandboxed `/test-report` route; the host's page never
+    // runs on this Mac's origin, and the window's token never goes into a browser URL.
+    const copy = await localCall((c) => c.OpenHostTestReport({ path: `${url.pathname}${url.search}` }));
+    if (!copy.ok) return NO_REPORT_COPY;
+    let own: URL;
+    try {
+      own = new URL(copy.value.url, origin);
+    } catch {
+      return NO_REPORT_COPY;
+    }
+    if (own.origin !== origin || own.pathname !== TEST_REPORT_PATH) return NO_REPORT_COPY;
+    window.open(own.toString(), "_blank", "noopener");
+    return null;
+  }
   window.open(url.toString(), "_blank", "noopener");
   return null;
 };

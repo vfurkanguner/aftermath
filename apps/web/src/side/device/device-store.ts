@@ -1,4 +1,4 @@
-import type { DeviceOpened, DevicePlatform } from "@aftermath/contracts";
+import type { Actor, DeviceOpened, DevicePlatform } from "@aftermath/contracts";
 import { useSyncExternalStore } from "react";
 import { call } from "@/data/connection";
 import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
@@ -33,6 +33,8 @@ export type TabDevice =
       readonly device: DeviceRef;
       readonly title: string;
       readonly deviceSessionId: string;
+      /** Remote access (Task 12): the paired account whose take-over gave it to that chat. */
+      readonly actor?: Actor;
     }
   | { readonly phase: "unavailable"; readonly device: DeviceRef; readonly reason: UnavailableReason }
   | {
@@ -163,11 +165,13 @@ const land = (
   const error = result.error as Record<string, unknown>;
   const tag = tagOf(error);
   if (tag === "DeviceInUse") {
+    const actor = error["actor"] as Actor | undefined;
     set(tabId, {
       phase: "in-use",
       device,
       title: String(error["title"] ?? ""),
       deviceSessionId: String(error["deviceSessionId"] ?? ""),
+      ...(actor !== undefined && typeof actor.name === "string" ? { actor } : {}),
     });
     return;
   }

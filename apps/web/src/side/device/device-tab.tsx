@@ -1,3 +1,4 @@
+import { actorLine } from "@aftermath/contracts";
 import { type ReactNode, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { ActiveChat } from "@/dock/dock-store";
@@ -111,6 +112,9 @@ export function DeviceTab({ chat, tab }: { chat: ActiveChat; tab: SideTab }) {
         <Centered testId="device-in-use">
           <span className="text-text">{state.device.name}</span>
           <span>{inUseBy(state.title)}</span>
+          {state.actor === undefined ? null : (
+            <span data-testid="device-in-use-actor">{actorLine(state.actor)}</span>
+          )}
           <div className="flex gap-2">
             <Button
               data-testid="device-take-over"

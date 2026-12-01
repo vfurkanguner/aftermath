@@ -1,7 +1,9 @@
 import { NotFound, RemoteWindowRpcs } from "@aftermath/contracts";
 import { Effect, Option, Stream } from "effect";
 import { SqlClient } from "effect/sql";
+import { TestReportCaps } from "../kanban/test-report-route.js";
 import { LinkManager } from "../remote/link-manager.js";
+import { copyHostReport } from "../remote/report-copy.js";
 import { PairingClient } from "../remote/pairing-client.js";
 import { WindowHost } from "../remote/window-scope.js";
 import { dbBoundary, dbBoundaryStream } from "./chat.js";
@@ -22,6 +24,7 @@ export const remoteWindowHandlersLayer = RemoteWindowRpcs.toLayer(
   Effect.gen(function* () {
     const links = yield* LinkManager;
     const pairing = yield* PairingClient;
+    const reports = yield* TestReportCaps;
     const sql = yield* SqlClient.SqlClient;
     const withSql = Effect.provideService(SqlClient.SqlClient, sql);
     return {
@@ -32,6 +35,8 @@ export const remoteWindowHandlersLayer = RemoteWindowRpcs.toLayer(
           dbBoundary("ForgetWindowHost"),
         ),
       GetWindowLayout: () => windowHost.pipe(Effect.flatMap(getLayoutFor), withSql, dbBoundary("GetWindowLayout")),
+      // Task 12: the host's report, copied here and opened from this Mac's own sandboxed route.
+      OpenHostTestReport: ({ path }) => windowHost.pipe(Effect.flatMap((hostId) => copyHostReport(links.existing(hostId), path, reports))),
       SaveWindowLayout: ({ layout }) =>
         windowHost.pipe(
           Effect.flatMap((hostId) => saveLayoutFor(hostId, layout)),
