@@ -407,7 +407,8 @@ test("hygiene-quit-clean", async () => {
   expect(before.lanSockets.some((l) => /LISTEN/.test(l)), "A listens on its LAN port").toBe(true);
   expect(before.lanSockets.some((l) => /ESTABLISHED/.test(l)), "B's and C's links are connected").toBe(true);
   expect(before.dnsSd.length, "A's advert runs").toBeGreaterThan(0);
-  expect(before.guards.length).toBe(1);
+  // A's advert guard, plus any discovery browse guard a client runs for the same type.
+  expect(before.guards.length).toBeGreaterThanOrEqual(1);
   expect(before.pidsAlive.length).toBe(pids.length);
   await screenshot(r.a.page, t, "a-before-quit");
   bProxy.close();
