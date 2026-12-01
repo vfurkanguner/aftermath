@@ -504,10 +504,10 @@
     "note": "Device panel Task 5 (phase-12-perf.spec.ts): as iosInputP95Ms, for the Android flip activity. The spec's own line (<= 120 ms p95)."
   },
   "perf-device.helperCpuPct": {
-    "max": 10,
+    "max": 8,
     "unit": "%",
     "hard": false,
-    "note": "Device panel Task 5: the iOS helper's CPU (ps cputime delta / wall time) over the 10 s fps window while the flip app animates every refresh. Calibration run run5 @45a99b1 (load avg 7.6/8.7): 4.84 %. Set to ceil(4.84 x 2) = 10 %: one calibration sample, so a 2x margin for host load instead of rule 5's 1.5x (no run-to-run spread known yet). New row; nothing else changed."
+    "note": "Device panel Task 5: the iOS helper's CPU (ps cputime delta / wall time) over the 10 s fps window while the flip app animates every refresh. Calibration samples: run5 @45a99b1 (load avg 7.6/8.7) 4.84 %; 2026-12-01 @4e85471 4.66 % (load 4.3) and 4.75 % (load 58.5). Spread under 0.2 points even under heavy load, so rule 5's 1.5x margin on the highest: ceil(4.84 x 1.5) = 8 % (first set at 10 % with a 2x margin from one sample; tightened, never relaxed)."
   },
   "perf-device-soak.heapGrowthPct": {
     "max": 10,
