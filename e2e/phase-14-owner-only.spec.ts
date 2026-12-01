@@ -33,6 +33,7 @@ import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
 import { makeBoardRepo, rpcCard, rpcMove, streamValues } from "./helpers/board";
 import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { rawRpc } from "./helpers/observe";
+import { DeviceRpc } from "./helpers/phase12-app";
 import { disposeInstances, type Instance, launchInstance, p14, UI_MS } from "./helpers/phase14";
 import { addProjectRpc, openSettings, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import { type RemoteExit, type RemoteSession, remoteSession } from "./helpers/remote-rpc";
@@ -210,14 +211,12 @@ test("owner-only-device", async () => {
   const c = await connect(r, r.c);
   const thread = await newThread(r, "Device chat");
   // The owner opens a simulator in this chat (A's own set).
-  const options = await localValue<{ defaultChoice: { runtime: string; deviceType: string } | null }>(r.a.page, "ListSimulatorOptions", {});
-  const sim = await localValue<{ udid: string }>(r.a.page, "CreateSimulator", { ...options.defaultChoice!, name: "aftermath-e2e-owner-only" });
-  const openExit = await Promise.race([
-    rawRpc(r.a.page, "OpenDevice", { platform: "ios", id: sim.udid, chatKey: thread.id }),
-    new Promise<never>((_, reject) => setTimeout(() => reject(new Error("OpenDevice timed out")), OPEN_IOS_MS)),
-  ]);
-  if (!openExit.ok) throw new Error(`OpenDevice failed: ${openExit.tag}`);
-  const session = (openExit.value as { deviceSessionId: string }).deviceSessionId;
+  // A's own socket with per-call timeouts (a boot takes up to minutes).
+  const local = await DeviceRpc.open(r.a.page);
+  const options = await local.ok<{ defaultChoice: { runtime: string; deviceType: string } | null }>("ListSimulatorOptions", {}, 60_000);
+  const sim = await local.ok<{ udid: string }>("CreateSimulator", { ...options.defaultChoice!, name: "aftermath-e2e-owner-only" }, 120_000);
+  const session = (await local.ok<{ deviceSessionId: string }>("OpenDevice", { platform: "ios", id: sim.udid, chatKey: thread.id }, OPEN_IOS_MS)).deviceSessionId;
+  local.close();
 
   // 1. The owner's turn has the device tools; C's turn in the same chat has none.
   const ownerTurn = await sendRpc(r.a.page, thread.id, "tools");
