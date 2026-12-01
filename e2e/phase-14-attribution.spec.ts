@@ -319,9 +319,15 @@ test("attribution-chat-and-approvals", async () => {
   const resolvedLive = (await events.waitFor((v) => v.some((e) => (e as { body?: { type?: string } }).body?.type === "approval-resolved"))).find(
     (e) => (e as { body?: { type?: string } }).body?.type === "approval-resolved",
   ) as { actor?: Actor };
+  // B asks again; this time C stops the turn while it waits (a stop is attributed too).
+  const { turnId: stoppedTurn } = ok<{ turnId: string }>(await b.call("SendMessage", { threadId: thread.id, text: "tools please" }), "B SendMessage again");
+  await events.waitFor((v) => v.filter(isAsk).length >= 2);
+  ok(await c.call("InterruptTurn", { threadId: thread.id }), "C InterruptTurn");
+  const stoppedEnd = await waitTurnEnd(r.a.dataDir, thread.id, stoppedTurn);
+  expect(stoppedEnd.type).toBe("turn-interrupted");
   events.interrupt();
 
-  // The rows: B's message carries the owner's account, C's approval Ayşe's; A's own rows none.
+  // The rows: B's messages carry the owner's account, C's approval and stop Ayşe's; A's own none.
   const rows = messageRows(r, thread.id);
   const bMessage = rows.find((m) => m.turnId === bTurn && m.type === "user-message")!;
   const resolved = rows.find((m) => m.type === "approval-resolved" && m.body.requestId === request.requestId)!;
@@ -329,7 +335,11 @@ test("attribution-chat-and-approvals", async () => {
   expect(bMessage.actor).toEqual({ accountId: r.bDevice.accountId, name: ownerName, remote: true });
   expect(resolved.actor).toEqual({ accountId: r.cDevice.accountId, name: ayseName, remote: true });
   expect(localMessage.actor).toBeNull();
-  expect(rows.filter((m) => m.actor !== null).map((m) => m.type).sort()).toEqual(["approval-resolved", "user-message"]);
+  const stopped = rows.find((m) => m.turnId === stoppedTurn && m.type === "turn-interrupted")!;
+  expect(stopped.actor).toEqual({ accountId: r.cDevice.accountId, name: ayseName, remote: true });
+  // The stop's cancelled approval is the server's own resolution: no actor.
+  expect(rows.find((m) => m.turnId === stoppedTurn && m.type === "approval-resolved")?.actor).toBeNull();
+  expect(rows.filter((m) => m.actor !== null).map((m) => m.type).sort()).toEqual(["approval-resolved", "turn-interrupted", "user-message", "user-message"]);
   expect(resolvedLive.actor).toEqual(resolved.actor);
 
   // A's chat shows both lines on the right items, and none under its own message.
@@ -339,6 +349,8 @@ test("attribution-chat-and-approvals", async () => {
   await expect(card.getByTestId("approval-decision")).toContainText(COPY_APPROVED);
   await expect(card.getByTestId("approval-actor")).toHaveText(byRemote(ayseName));
   await expect(turnOf(panel, localTurn).getByTestId("message-actor")).toHaveCount(0);
+  await expect(turnOf(panel, stoppedTurn).getByTestId("interrupt-actor")).toHaveText(byRemote(ayseName));
+  await expect(turnOf(panel, stoppedTurn).getByTestId("message-actor")).toHaveText(byRemote(ownerName));
   await screenshot(r.a.page, t, "a-chat");
 
   evidence(t, {
