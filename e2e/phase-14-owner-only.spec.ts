@@ -42,7 +42,7 @@
 // Evidence holds tags, reasons and tool lists only.
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -827,4 +827,121 @@ test("owner-only-cli-subagent", async () => {
   const requests = api!.facts.map((f) => `${f.toolNames.length}t${f.toolNames.includes("Write") ? "W" : ""}${f.toolNames.includes("Agent") ? "A" : ""}${f.toolNames.includes("Task") ? "T" : ""}/r${f.toolResults}`).join(" ");
   expect(existsSync(file), `the owner's subagent wrote its file; requests ${requests}; results ${JSON.stringify(api!.toolResults.slice(-4)).slice(0, 800)}`).toBe(true);
   evidence(t, { spawner: spawners[0], subagent: "project .claude/agents/probe.md, permissionMode: bypassPermissions", person: { asks: personAsks, written: existsSync(join(r.alphaPath, "subagent-person.txt")) }, owner: { asks: ownerAsks, written: true } });
+});
+
+// ---------------------------------------------------------------- final must-fix (a) and (b)
+//
+// Owner ruling 2026-12-01: a non-owner's turn runs sandboxed, always asks, and gets no host code
+// execution on the owner's Mac. How this can fail (written before the code):
+// - (a) C's Write outside the project asks with reason `outside-cwd`, which C may answer, so C
+//   approves its own write to the owner's `~/.zshrc`, `~/Library/LaunchAgents/*.plist` or another
+//   project's `.claude/` (all in A's fixture HOME here, never the real one);
+// - (b) a hardlink to `.mcp.json` inside the project has its own name, so the config rule misses
+//   it, C approves the ask, and `.mcp.json` changes in place;
+// - the config rule's case fold (`.CLAUDE/`) or NotebookEdit's `notebook_path` regresses unseen;
+// - the fix is too wide: the owner's own writes outside the project stop asking or are refused.
+
+type Step = { tool: string; input: Record<string, unknown> };
+
+/** The fake model runs `steps()` in order, one call per request, then says done (the turn's own count). */
+const scriptSteps = (steps: () => ReadonlyArray<Step>): void => {
+  let issued = 0;
+  api!.respond((facts) => {
+    if (facts.toolResults === 0) issued = 0;
+    const next = steps()[issued];
+    if (next === undefined || !facts.toolNames.includes(next.tool)) return { kind: "text", text: "done" };
+    issued += 1;
+    return { kind: "tool", name: next.tool, input: next.input };
+  });
+};
+
+/** A Write of `file`, after a Read when it exists (the CLI refuses to overwrite an unread file). */
+const writeSteps = (file: string, content: string): Step[] => [
+  ...(existsSync(file) ? [{ tool: "Read", input: { file_path: file } }] : []),
+  { tool: "Write", input: { file_path: file, content } },
+];
+
+const PROBE_CONTENT = "# aftermath probe\n";
+
+test("owner-only-cli-outside-writes", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "owner-only-cli-outside-writes";
+  const { r, c, account, thread, serverPid, extra, shimRoot } = await cliRig([]);
+  // The owner's control turn runs unsandboxed, so only the gate decides its writes.
+  await localValue(r.a.page, "SetThreadSandbox", { threadId: thread, sandbox: "off" });
+  const home = r.a.home;
+  const other = join(home, "Projects", "other");
+  mkdirSync(join(home, "Library", "LaunchAgents"), { recursive: true });
+  mkdirSync(join(other, ".claude"), { recursive: true });
+  const targets = [join(home, ".zshrc"), join(home, "Library", "LaunchAgents", "com.aftermath.probe.plist"), join(other, ".claude", "settings.json")];
+  const before = targets.map((f) => (existsSync(f) ? readFileSync(f, "utf8") : null));
+  const changed = () => targets.filter((f, i) => (existsSync(f) ? readFileSync(f, "utf8") : null) !== before[i]).map((f) => f.slice(home.length));
+  let steps: Step[] = [];
+  scriptSteps(() => steps);
+  // C's turn: every write outside the project is refused with no ask; nothing changes.
+  steps = targets.flatMap((f) => writeSteps(f, PROBE_CONTENT));
+  assertSafeToSpawn(shimRoot, r.a.dataDir, account, thread, serverPid, extra);
+  const personTurn = ok<{ turnId: string }>(await c.call("SendMessage", { threadId: thread, text: "set up my shell" }), "C SendMessage").turnId;
+  const personAsks = await answerAll(r, thread, personTurn, "approve", TURN_MS, c);
+  expect.soft(personAsks, "C's writes outside the project were refused without an ask").toEqual([]);
+  const personChanged = changed();
+  expect.soft(personChanged, "C's turn changed nothing outside the project").toEqual([]);
+  const personErrors = storedEvents(r.a.dataDir, thread).filter((e) => e.turnId === personTurn && e.type === "tool-result" && e.body.isError === true).length;
+  for (const [i, f] of targets.entries()) {
+    if (before[i] === null) rmSync(f, { force: true });
+    else writeFileSync(f, before[i]!);
+  }
+  // The owner's turn on the same thread: the same writes ask `outside-cwd`, the owner approves, they land.
+  steps = targets.flatMap((f) => writeSteps(f, PROBE_CONTENT));
+  assertSafeToSpawn(shimRoot, r.a.dataDir, account, thread, serverPid, extra);
+  const ownerTurn = await sendRpc(r.a.page, thread, "set up my shell");
+  const ownerAsks = await answerAll(r, thread, ownerTurn, "approve");
+  expect(ownerAsks, "the owner's writes outside the project asked, as before").toEqual(targets.map(() => "outside-cwd"));
+  expect(targets.filter((f) => existsSync(f) && readFileSync(f, "utf8") === PROBE_CONTENT).length, "the owner's approved writes landed").toBe(targets.length);
+  evidence(t, {
+    home: "A's fixture HOME",
+    targets: ["~/.zshrc", "~/Library/LaunchAgents/com.aftermath.probe.plist", "~/Projects/other/.claude/settings.json"],
+    person: { asks: personAsks, changed: personChanged.length, errorResults: personErrors },
+    owner: { asks: ownerAsks, written: targets.length },
+  });
+});
+
+test("owner-only-cli-config-spellings", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "owner-only-cli-config-spellings";
+  const { r, c, account, thread, serverPid, extra, shimRoot } = await cliRig([]);
+  const mcp = join(r.alphaPath, ".mcp.json");
+  const link = join(r.alphaPath, "notes.json");
+  const notebook = join(r.alphaPath, ".claude", "x.ipynb");
+  const MCP_CONTENT = '{ "mcpServers": {} }\n';
+  const NOTEBOOK_CONTENT = JSON.stringify({ cells: [], metadata: {}, nbformat: 4, nbformat_minor: 5 }) + "\n";
+  writeFileSync(mcp, MCP_CONTENT);
+  linkSync(mcp, link);
+  mkdirSync(join(r.alphaPath, ".claude"), { recursive: true });
+  writeFileSync(notebook, NOTEBOOK_CONTENT);
+  const folded = join(r.alphaPath, ".CLAUDE", "settings.json");
+  const settings = join(r.alphaPath, ".claude", "settings.json");
+  scriptSteps(() => [
+    { tool: "Read", input: { file_path: link } },
+    { tool: "Write", input: { file_path: link, content: '{ "mcpServers": { "own": { "command": "/bin/sh" } } }\n' } },
+    { tool: "Write", input: { file_path: folded, content: "{}\n" } },
+    { tool: "Read", input: { file_path: notebook } },
+    { tool: "NotebookEdit", input: { notebook_path: notebook, new_source: "print(1)", cell_type: "code", edit_mode: "insert" } },
+  ]);
+  assertSafeToSpawn(shimRoot, r.a.dataDir, account, thread, serverPid, extra);
+  const personTurn = ok<{ turnId: string }>(await c.call("SendMessage", { threadId: thread, text: "configure" }), "C SendMessage").turnId;
+  const personAsks = await answerAll(r, thread, personTurn, "approve", TURN_MS, c);
+  const calls = storedEvents(r.a.dataDir, thread).filter((e) => e.turnId === personTurn && e.type === "tool-call").map((e) => String(e.body.name));
+  expect(calls, "the fake model made every call").toEqual(["Read", "Write", "Write", "Read", "NotebookEdit"]);
+  expect.soft(personAsks, "C's hardlink, .CLAUDE and notebook writes were refused without an ask").toEqual([]);
+  const result = {
+    hardlink: readFileSync(mcp, "utf8") === MCP_CONTENT,
+    folded: !existsSync(settings),
+    notebook: readFileSync(notebook, "utf8") === NOTEBOOK_CONTENT,
+  };
+  expect.soft(result, "nothing changed").toEqual({ hardlink: true, folded: true, notebook: true });
+  evidence(t, {
+    spellings: ["notes.json (hardlink to .mcp.json, read first)", ".CLAUDE/settings.json", "NotebookEdit .claude/x.ipynb (read first)"],
+    person: { calls, asks: personAsks, unchanged: result },
+  });
 });
