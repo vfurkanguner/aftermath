@@ -20,3 +20,11 @@ export class DbError extends Schema.TaggedError<DbError>()("DbError", {
 export class StorageError extends Schema.TaggedError<StorageError>()("StorageError", {
   message: Schema.String,
 }) {}
+/**
+ * Remote access (Task 9): a stream a paired device held in `projectId` ended because the host owner
+ * ungranted that project (or `"app"`: the account or the device was revoked). Client copy:
+ * `ACCESS_COPY.removed`.
+ */
+export class AccessRemoved extends Schema.TaggedError<AccessRemoved>()("AccessRemoved", {
+  projectId: Schema.String,
+}) {}

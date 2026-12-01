@@ -1,0 +1,313 @@
+import { Schema } from "effect";
+import { Rpc, RpcGroup, RpcMiddleware } from "effect/rpc";
+import { AccessRemoved, DbError, NotFound } from "./errors.js";
+import type { AftermathRpcs } from "./rpc.js";
+
+export { AccessRemoved } from "./errors.js";
+
+/*
+ * Remote access, the access table (remote-access spec, "Access table, project grants and
+ * attribution"). Every RPC tag the server serves has exactly one class; a tag without one (or a
+ * class without a tag) fails the server's boot. The classes say who may call a tag over the LAN:
+ *
+ * - `host-only`: nobody remote (access management, the host's sign-in, Claude accounts,
+ *   diagnostics, shell actions, layouts — a remote window keeps its layout on its own Mac);
+ * - `owner-remote`: the owner's own remote Macs only (app-wide settings, adding projects, the host
+ *   directory picker, the device panel until Task 12 moves it to `project`);
+ * - `project`: the owner's Macs; another account only when `resolve` maps the payload to a project
+ *   it was granted. A resolver reads the project from the server's own rows (a thread, card,
+ *   terminal or worktree id), never from a client-supplied project id alone;
+ * - `filtered`: the owner's Macs unfiltered; another account sees only its granted projects;
+ * - `open`: any paired device (the app's version, the caller's own account and grants, uploads —
+ *   an upload records its account, and only that account may use it later).
+ *
+ * A refusal is `NotFound`, the same tag and fields an id that does not exist gets, so a person
+ * cannot probe for projects. The loopback app (this Mac's own window) is never limited.
+ */
+
+export const RESOLVER_IDS = [
+  /** `projectId` (and, when given, a `threadId` of that same project). */
+  "project",
+  "thread",
+  /** `threadId`, and every `attachmentIds` entry must be the caller's own upload. */
+  "thread-attachments",
+  "card",
+  /** `cardId`, and `attachmentId` must be the caller's own upload. */
+  "card-attachment",
+  "terminal",
+  "worktree",
+  /** An approval: the thread it is pending in. */
+  "approval",
+  /** `GrantMedia`'s source: an attachment (its thread, card or uploader), a thread path or a card's report. */
+  "media-source",
+] as const;
+export type ResolverId = (typeof RESOLVER_IDS)[number];
+
+export const FILTER_IDS = [
+  /** `WatchWorkspace`: granted projects only, again on every grant change. */
+  "workspace",
+  /** `Search`: hits in granted projects only; a scope outside them is `NotFound`. */
+  "search",
+  /** `ListBookmarks`: bookmarks of granted projects only. */
+  "bookmarks",
+  /** Usage: per-project rows of granted projects only; cross-project totals are the owner's. */
+  "usage",
+  /** `WatchAgentStarts`: granted projects only. */
+  "agent-starts",
+  /** `ListTerminals`: terminals of granted projects only. */
+  "terminals",
+  /** `ReportPresence`: threads of granted projects only. */
+  "presence",
+] as const;
+export type FilterId = (typeof FILTER_IDS)[number];
+
+export type AccessClass =
+  | { readonly kind: "host-only" }
+  | { readonly kind: "owner-remote" }
+  | { readonly kind: "project"; readonly resolve: ResolverId }
+  | { readonly kind: "filtered"; readonly filter: FilterId }
+  | { readonly kind: "open" };
+
+/** The registry key of a stream an account holds app-wide (revocation ends it, an ungrant does not). */
+export const APP_SCOPE = "app";
+
+/** The most entries `ListHostDirectory` returns (directories only, sorted by name). */
+export const HOST_DIRECTORY_MAX_ENTRIES = 2000;
+
+/** Plan copy (exact). */
+export const ACCESS_COPY = {
+  removed: "Access to {project} was removed",
+} as const;
+export const accessRemovedCopy = (project: string): string => ACCESS_COPY.removed.replace("{project}", project);
+
+// ---------------------------------------------------------------- schemas
+
+export const RemoteSelfEvent = Schema.Union([
+  /** First, once: who the host says the caller is, and the projects it may see (the owner: all). */
+  Schema.Struct({
+    type: Schema.Literal("self"),
+    accountId: Schema.String,
+    name: Schema.String,
+    isOwner: Schema.Boolean,
+    grants: Schema.Array(Schema.String),
+  }),
+  /** After every grant change of the caller's account. */
+  Schema.Struct({
+    type: Schema.Literal("access-changed"),
+    granted: Schema.Array(Schema.String),
+    removed: Schema.Array(Schema.String),
+  }),
+]);
+export type RemoteSelfEvent = typeof RemoteSelfEvent.Type;
+
+export const HostDirectoryEntry = Schema.Struct({
+  name: Schema.String,
+  /** Absolute and real (symlinks resolved): what `AddProject` takes. */
+  path: Schema.String,
+  /** Holds a `.git`: `AddProject` will accept it. */
+  git: Schema.Boolean,
+});
+export type HostDirectoryEntry = typeof HostDirectoryEntry.Type;
+
+export const HostDirectory = Schema.Struct({
+  path: Schema.String,
+  parent: Schema.NullOr(Schema.String),
+  entries: Schema.Array(HostDirectoryEntry),
+  /** More than `HOST_DIRECTORY_MAX_ENTRIES` directories: the rest were left out. */
+  truncated: Schema.Boolean,
+});
+export type HostDirectory = typeof HostDirectory.Type;
+
+export const GrantChange = Schema.Struct({
+  granted: Schema.Array(Schema.String),
+  removed: Schema.Array(Schema.String),
+});
+export type GrantChange = typeof GrantChange.Type;
+
+export const AccessRpcs = RpcGroup.make(
+  /**
+   * The caller's own account as the host knows it: one `self`, then an `access-changed` after each
+   * grant change. Ends with `AccessRemoved{ projectId: "app" }` when the account or device is
+   * revoked. This Mac's own window has no remote account: `NotFound`.
+   */
+  Rpc.make("WatchRemoteSelf", { payload: {}, success: RemoteSelfEvent, error: NotFound, stream: true }),
+  /**
+   * The host's directories, for adding a project from a remote Mac (the owner's only): `path`
+   * absolute, the host's home when absent. A path that is not a readable directory is `NotFound`.
+   */
+  Rpc.make("ListHostDirectory", {
+    payload: { path: Schema.optionalKey(Schema.String) },
+    success: HostDirectory,
+    error: NotFound,
+  }),
+  /**
+   * The host owner sets the projects a non-owner account may use (host-only). Ungranted projects
+   * end that account's streams in them within `REMOTE_REVOKE_REACH_MS`; every change reaches the
+   * account's filtered streams and `WatchRemoteSelf` without a reconnect.
+   */
+  Rpc.make("SetGrants", {
+    payload: { accountId: Schema.String, projectIds: Schema.Array(Schema.String) },
+    success: GrantChange,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+);
+
+/**
+ * The guard on every RPC (one middleware over the served group): reads the caller (this Mac's own
+ * window, or a paired device) and the tag's class. Its failures are part of every RPC's errors, so
+ * a client decodes them on any tag.
+ */
+export class AccessGuard extends RpcMiddleware.Service<AccessGuard>()("aftermath/AccessGuard", {
+  error: Schema.Union([NotFound, AccessRemoved]),
+}) {}
+
+// ---------------------------------------------------------------- the table
+
+type TagsOf<G> = RpcGroup.Rpcs<G>["_tag"];
+/** Every tag the server serves: the app's group and the access group. */
+export type AftermathRpcTag = TagsOf<typeof AftermathRpcs> | TagsOf<typeof AccessRpcs>;
+
+const HOST_ONLY: AccessClass = { kind: "host-only" };
+const OWNER_REMOTE: AccessClass = { kind: "owner-remote" };
+const OPEN: AccessClass = { kind: "open" };
+const project = (resolve: ResolverId): AccessClass => ({ kind: "project", resolve });
+const filtered = (filter: FilterId): AccessClass => ({ kind: "filtered", filter });
+
+export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
+  // app
+  GetAppInfo: OPEN,
+  GetServerStats: HOST_ONLY,
+  // chat
+  GetAgents: OPEN,
+  WatchWorkspace: filtered("workspace"),
+  AddProject: OWNER_REMOTE,
+  CreateThread: project("project"),
+  RenameThread: project("thread"),
+  SetPermissionMode: project("thread"),
+  SetThreadSandbox: project("thread"),
+  SendMessage: project("thread-attachments"),
+  InterruptTurn: project("thread"),
+  RespondToApproval: project("approval"),
+  SubscribeThread: project("thread"),
+  // media: uploads are open, recorded with the uploader's account
+  BeginAttachment: OPEN,
+  AppendAttachmentChunk: OPEN,
+  CommitAttachment: OPEN,
+  DiscardAttachment: OPEN,
+  GrantMedia: project("media-source"),
+  // dock: layouts live on the client
+  GetLayout: HOST_ONLY,
+  SaveLayout: HOST_ONLY,
+  GetProjectHead: project("project"),
+  // diagnostics
+  GetDiagnostics: HOST_ONLY,
+  // terminal
+  OpenTerminal: project("project"),
+  AttachTerminal: project("terminal"),
+  HoldTerminal: project("terminal"),
+  WriteTerminal: project("terminal"),
+  ResizeTerminal: project("terminal"),
+  CloseTerminal: project("terminal"),
+  ListTerminals: filtered("terminals"),
+  // review
+  GetDiffSummary: project("thread"),
+  GetDiff: project("thread"),
+  // usage
+  GetUsageSummary: filtered("usage"),
+  WatchUsage: filtered("usage"),
+  // board
+  WatchAgentStarts: filtered("agent-starts"),
+  WatchBoard: project("project"),
+  CreateCard: project("project"),
+  GetCard: project("card"),
+  UpdateCard: project("card"),
+  MoveCard: project("card"),
+  UndoStart: project("card"),
+  ResumeCard: project("card"),
+  StopCard: project("card"),
+  AddCardImage: project("card-attachment"),
+  RemoveCardImage: project("card"),
+  RemoveWorktree: project("card"),
+  RecreateWorktree: project("card"),
+  ListOrphanWorktrees: project("project"),
+  RemoveOrphanWorktree: project("worktree"),
+  RemoveThreadWorktree: project("thread"),
+  RecreateThreadWorktree: project("thread"),
+  DeleteCard: project("card"),
+  GetBoardSettings: OWNER_REMOTE,
+  SetBoardSettings: OWNER_REMOTE,
+  GetTestSettings: project("project"),
+  SetUpE2e: project("card"),
+  OpenTestReport: project("card"),
+  SetTestSettings: project("project"),
+  // Claude accounts: the host's
+  WatchAccounts: HOST_ONLY,
+  CreateAccount: HOST_ONLY,
+  RenameAccount: HOST_ONLY,
+  SetDefaultAccount: HOST_ONLY,
+  RemoveAccount: HOST_ONLY,
+  RelinkAccountSetup: HOST_ONLY,
+  CheckAccountLogin: HOST_ONLY,
+  OpenAccountTerminal: HOST_ONLY,
+  // settings and the shell
+  WatchSettings: OWNER_REMOTE,
+  UpdateSettings: OWNER_REMOTE,
+  ReportPresence: filtered("presence"),
+  WatchShellEvents: HOST_ONLY,
+  SendTestNotification: HOST_ONLY,
+  // search and bookmarks
+  Search: filtered("search"),
+  ListBookmarks: filtered("bookmarks"),
+  SetBookmark: project("thread"),
+  // device panel: the owner's until Task 12 resolves a device session to its chat's project
+  ListDevices: OWNER_REMOTE,
+  OpenDevice: OWNER_REMOTE,
+  CancelDeviceOpen: OWNER_REMOTE,
+  TakeOverDevice: OWNER_REMOTE,
+  CloseDevice: OWNER_REMOTE,
+  DeviceInput: OWNER_REMOTE,
+  // the host's sign-in
+  AuthStart: HOST_ONLY,
+  AuthCancel: HOST_ONLY,
+  AuthState: HOST_ONLY,
+  AuthAttempt: HOST_ONLY,
+  GetSignInOptions: HOST_ONLY,
+  SignOut: HOST_ONLY,
+  ListPasskeys: HOST_ONLY,
+  DeletePasskey: HOST_ONLY,
+  // remote access management
+  SetRemoteAccess: HOST_ONLY,
+  WatchRemoteHost: HOST_ONLY,
+  SetGrants: HOST_ONLY,
+  // the caller's own account, the host directory picker
+  WatchRemoteSelf: OPEN,
+  ListHostDirectory: OWNER_REMOTE,
+};
+
+/**
+ * `open` tags that act on an upload by id: a non-owner may only touch its own account's uploads
+ * (`NotFound` otherwise, like an id that does not exist).
+ */
+export const OWN_UPLOAD_TAGS: ReadonlySet<string> = new Set(["AppendAttachmentChunk", "CommitAttachment", "DiscardAttachment"]);
+
+/**
+ * The boot check: the served tags and the table must match exactly. `drop` (the dev-only
+ * `AFTERMATH_TEST_DROP_ACCESS_TAG`) removes one entry first. Null when they match, else the
+ * problem (`missing X, Y; extra Z`).
+ */
+export const accessTableProblem = (
+  served: Iterable<string>,
+  table: Readonly<Record<string, AccessClass>> = REMOTE_ACCESS,
+  drop?: string,
+): string | null => {
+  const classed = new Set(Object.keys(table));
+  if (drop !== undefined) classed.delete(drop);
+  const servedSet = new Set(served);
+  const missing = [...servedSet].filter((tag) => !classed.has(tag)).sort();
+  const extra = [...classed].filter((tag) => !servedSet.has(tag)).sort();
+  if (missing.length === 0 && extra.length === 0) return null;
+  const parts = [];
+  if (missing.length > 0) parts.push(`missing ${missing.join(", ")}`);
+  if (extra.length > 0) parts.push(`extra ${extra.join(", ")}`);
+  return parts.join("; ");
+};
