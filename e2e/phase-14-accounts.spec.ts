@@ -24,14 +24,15 @@
 // MacBook Air", granted alpha only) really paired through `helpers/phase14-pairing`. Raw signed
 // sockets from this process use the device keys B's and C's servers sealed.
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { expect, type Page, test } from "@playwright/test";
 import { captureBrowser } from "./helpers/auth-browser";
-import { streamValues } from "./helpers/board";
+import { makeBoardRepo, streamValues } from "./helpers/board";
 import { presentAfter, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { FAKE_ACCOUNTS, startFakeIssuer } from "./helpers/fake-oidc";
 import { notifyLog } from "./helpers/notify-sink";
@@ -49,7 +50,7 @@ import {
   signInGoogle,
   turnOn,
 } from "./helpers/phase14-pairing";
-import { openSettings } from "./helpers/phase9";
+import { addProjectRpc, createThread, openSettings, sendRpc, waitTurnEnd } from "./helpers/phase9";
 import { type RemoteSession, remoteSession } from "./helpers/remote-rpc";
 import { lanRequest, makeDevice, seedPairedDevice, signedHeaders } from "./helpers/remote-signer";
 import { target } from "./helpers/target";
@@ -74,13 +75,27 @@ const COPY = {
   anotherPerson: "Another person",
   chip: (n: number, names: string[]) => `${n} connected: ${names.join(", ")}`,
   connected: (deviceName: string) => `${deviceName} connected`,
+  /** The client's notifications for an open host's threads: this Mac's own titles (server `notify/copy.ts`). */
+  turnFinished: "Turn finished",
+  needsApproval: "Needs approval",
 } as const;
 /** The chip names the host's own owner "you" (spec example: `2 connected: you, Ayşe`). */
 const YOU = "you";
 const AYSE_DEVICE = "Ayşe's MacBook Air";
 const OWNER_DEVICE = "Deniz's MacBook Pro";
-/** `REMOTE_AUDIT_ROWS_MAX` (contracts): each of `remote_audit` and `remote_activity` keeps this many rows. */
-const AUDIT_ROWS_MAX = 5_000;
+/**
+ * The retention caps, read from the contracts' source (E2E cannot import the app; reading the file
+ * keeps the test on the constants, review M6): `REMOTE_AUDIT_ROWS_MAX` (access-management rows,
+ * `remote_activity`) and `REMOTE_AUDIT_PRESENCE_ROWS_MAX` (connect/disconnect rows).
+ */
+const contractConstant = (name: string): number => {
+  const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "packages", "contracts", "src", "remote.ts"), "utf8");
+  const hit = new RegExp(`export const ${name} = ([0-9_]+);`).exec(source);
+  if (hit === null) throw new Error(`${name} not found in contracts/src/remote.ts`);
+  return Number(hit[1]!.replaceAll("_", ""));
+};
+const AUDIT_ROWS_MAX = contractConstant("REMOTE_AUDIT_ROWS_MAX");
+const PRESENCE_ROWS_MAX = contractConstant("REMOTE_AUDIT_PRESENCE_ROWS_MAX");
 const AUDIT_OVERFILL = 300;
 const UNPAIR_PATH = "/unpair";
 const DB_FILE = "aftermath.db";
@@ -306,7 +321,16 @@ test("revoke-device", async () => {
   const revokes = auditRows(r.a).filter((x) => x.event === "revoke");
   expect(revokes).toEqual([expect.objectContaining({ deviceId: r.cDevice.deviceId, accountId: r.cDevice.accountId })]);
   expect(query(r.a, `SELECT ended_reason AS reason, revoked_at AS at FROM paired_devices WHERE id = ?`, r.cDevice.deviceId)[0]).toMatchObject({ reason: "revoked" });
-  evidence("revoke-device", { reachMs: Math.max(x1.at, x2.at, s1.at) - t0, codes: [x1.code, x2.code], revokes });
+  // A re-pair after the device revoke (its account still live) never revives the revoked device
+  // (review M7): a new device id, the old one's `revoked_at` unchanged and its key still refused.
+  const revokedAt = query(r.a, `SELECT revoked_at AS at FROM paired_devices WHERE id = ?`, r.cDevice.deviceId)[0]!.at;
+  await pair(auth!, r.a, r.c, r.host, "ayse", [r.alpha]);
+  const again = deviceOf(r.a, r.c, r.host.hostId);
+  expect(again.deviceId).not.toBe(r.cDevice.deviceId);
+  expect(query(r.a, `SELECT revoked_at AS at FROM paired_devices WHERE id = ?`, r.cDevice.deviceId)[0]!.at).toBe(revokedAt);
+  expect(await signedGet(r, r.cDevice)).toEqual({ status: 401, refusal: "unpaired" });
+  expect(await (await live(r, again)).session.call("GetAppInfo", {})).toMatchObject({ ok: true });
+  evidence("revoke-device", { reachMs: Math.max(x1.at, x2.at, s1.at) - t0, codes: [x1.code, x2.code], revokes, repaired: again.deviceId });
 });
 
 test("revoke-account", async () => {
@@ -546,41 +570,66 @@ test("audit-retention", async () => {
   current = { a } as Rig;
   await signInGoogle(auth, a, "owner");
   const host = await turnOn(a);
-  // Overfill both tables, then a new event: each keeps exactly the newest `AUDIT_ROWS_MAX` rows.
-  const device = makeDevice();
-  const { accountId } = seedPairedDevice(join(a.dataDir, DB_FILE), device, { name: "Seed", kind: "person" });
+  const dbFile = join(a.dataDir, DB_FILE);
+  const seeded = makeDevice();
+  const { accountId } = seedPairedDevice(dbFile, seeded, { name: "Seed", kind: "person" });
+  // A second device of the same account: its connections are the presence flood.
+  const chatty = makeDevice();
+  const chattyDevice: PairedDevice = { deviceId: chatty.deviceId, deviceKey: chatty.deviceKey, accountId };
   const project = String(query(a, `SELECT id FROM projects LIMIT 1`)[0]!.id);
-  const db = new DatabaseSync(join(a.dataDir, DB_FILE));
-  try {
-    db.exec("PRAGMA busy_timeout = 5000");
-    db.exec("BEGIN");
-    const old = new Date(Date.now() - DAY_MS).toISOString();
-    // Activity a second newer than the seeded audit rows: the merged list shows it right after the revoke.
-    const newer = new Date(Date.now() - DAY_MS + 1_000).toISOString();
-    const audit = db.prepare(`INSERT INTO remote_audit (at, event, account_id, device_id, detail) VALUES (?, 'connect', ?, ?, '{}')`);
-    const activity = db.prepare(`INSERT INTO remote_activity (id, project_id, at, text, actor) VALUES (?, ?, ?, 'Deleted by Seed (remote)', ?)`);
-    for (let i = 0; i < AUDIT_ROWS_MAX + AUDIT_OVERFILL; i++) {
-      audit.run(old, accountId, device.deviceId);
-      activity.run(randomUUID(), project, newer, JSON.stringify({ accountId, name: "Seed", remote: true }));
+  const old = new Date(Date.now() - DAY_MS).toISOString();
+  // Activity a second newer than the seeded audit rows.
+  const newer = new Date(Date.now() - DAY_MS + 1_000).toISOString();
+  const write = (fill: (db: DatabaseSync) => void) => {
+    const db = new DatabaseSync(dbFile);
+    try {
+      db.exec("PRAGMA busy_timeout = 5000");
+      db.exec("BEGIN");
+      fill(db);
+      db.exec("COMMIT");
+    } finally {
+      db.close();
     }
-    db.exec("COMMIT");
-  } finally {
-    db.close();
-  }
-  // A new audit row (a revoke) and a new activity row (through the normal write) prune the tables.
-  expect(await rawRpc(a.page, "RevokeDevice", { deviceId: device.deviceId })).toMatchObject({ ok: true });
-  const count = (table: string) => Number(query(a, `SELECT count(*) AS n FROM ${table}`)[0]!.n);
-  await expect.poll(() => count("remote_audit"), { timeout: UI_MS }).toBe(AUDIT_ROWS_MAX);
-  expect(query(a, `SELECT event FROM remote_audit ORDER BY id DESC LIMIT 1`)[0]!.event).toBe("revoke");
-  expect(count("remote_activity")).toBeGreaterThan(AUDIT_ROWS_MAX);
-  // A relaunch prunes remote_activity too (and the list merges both, newest first).
+  };
+  write((db) => {
+    db.prepare(`INSERT INTO paired_devices (id, account_id, name, device_pub, paired_at) VALUES (?, ?, 'Chatty', ?, ?)`).run(chatty.deviceId, accountId, chatty.devicePub, old);
+    // The oldest row of all: this account's pairing. Then a presence flood past its cap, and activity past its cap.
+    db.prepare(`INSERT INTO remote_audit (at, event, account_id, device_id, detail) VALUES (?, 'pair', ?, ?, '{}')`).run(old, accountId, seeded.deviceId);
+    const presence = db.prepare(`INSERT INTO remote_audit (at, event, account_id, device_id, detail) VALUES (?, ?, ?, ?, '{}')`);
+    for (let i = 0; i < PRESENCE_ROWS_MAX + AUDIT_OVERFILL; i++) presence.run(old, i % 2 === 0 ? "connect" : "disconnect", accountId, chatty.deviceId);
+    const activity = db.prepare(`INSERT INTO remote_activity (id, project_id, at, text, actor) VALUES (?, ?, ?, 'Deleted by Seed (remote)', ?)`);
+    for (let i = 0; i < AUDIT_ROWS_MAX + AUDIT_OVERFILL; i++) activity.run(randomUUID(), project, newer, JSON.stringify({ accountId, name: "Seed", remote: true }));
+  });
+  const count = (table: string, where = "1") => Number(query(a, `SELECT count(*) AS n FROM ${table} WHERE ${where}`)[0]!.n);
+  const PRESENCE = "event IN ('connect', 'disconnect')";
+  const MANAGEMENT = "event NOT IN ('connect', 'disconnect')";
+  // A real connection (presence) prunes presence rows to their own cap; the pairing row stays.
+  await live({ host: { port: host.port, hostId: host.hostId } } as Rig, chattyDevice);
+  await expect.poll(() => count("remote_audit", PRESENCE), { timeout: UI_MS }).toBe(PRESENCE_ROWS_MAX);
+  expect(count("remote_audit", "event = 'pair'")).toBe(1);
+  // A management row (a revoke) is kept with it.
+  expect(await rawRpc(a.page, "RevokeDevice", { deviceId: seeded.deviceId })).toMatchObject({ ok: true });
+  await expect.poll(() => count("remote_audit", MANAGEMENT), { timeout: UI_MS }).toBe(2);
+  // The access log names the revoked account and device from this host's rows (M4).
+  const listed = (await rawRpc(a.page, "ListRemoteAudit", { limit: 5 })) as { ok: boolean; value: { kind: string; accountName: string | null; deviceName: string | null }[] };
+  expect(listed.value[0]).toMatchObject({ kind: "revoke", accountName: "Seed", deviceName: "E2E device" });
+  // Management rows past their own cap; a relaunch prunes everything (activity by `at`).
+  write((db) => {
+    const grant = db.prepare(`INSERT INTO remote_audit (at, event, account_id, device_id, detail) VALUES (?, 'grant', ?, NULL, '{}')`);
+    for (let i = 0; i < AUDIT_ROWS_MAX + AUDIT_OVERFILL; i++) grant.run(old, accountId);
+  });
+  for (const x of sessions) x.close();
+  sessions = [];
   const again = await relaunchInstance(a);
   current = { a: again } as Rig;
   await expect.poll(() => count("remote_activity"), { timeout: UI_MS }).toBe(AUDIT_ROWS_MAX);
+  expect(count("remote_audit", MANAGEMENT)).toBe(AUDIT_ROWS_MAX);
+  expect(count("remote_audit", PRESENCE)).toBeLessThanOrEqual(PRESENCE_ROWS_MAX);
+  // The revoke (the newest management row) survived the management prune.
+  expect(count("remote_audit", "event = 'revoke'")).toBe(1);
   const list = (await rawRpc(again.page, "ListRemoteAudit", { limit: 5 })) as { ok: boolean; value: { kind: string }[] };
   expect(list.value[0]!.kind).toBe("revoke");
-  expect(list.value.map((x) => x.kind)).toContain("activity");
-  evidence("audit-retention", { max: AUDIT_ROWS_MAX, port: host.port });
+  evidence("audit-retention", { managementMax: AUDIT_ROWS_MAX, presenceMax: PRESENCE_ROWS_MAX, port: host.port });
 });
 
 test("forget-ends-host-device", async () => {
@@ -601,4 +650,50 @@ test("forget-ends-host-device", async () => {
   // B unaffected.
   expect(await (await live(r, r.bDevice)).session.call("GetAppInfo", {})).toMatchObject({ ok: true });
   evidence("forget-ends-host-device", { reachMs: x.at - t0 });
+});
+
+test("client-notifies-host-threads", async () => {
+  test.setTimeout(RIG_MS);
+  const r = await rig();
+  // beta: a second project on A, never granted to Ayşe.
+  const betaRepo = makeBoardRepo();
+  try {
+    const beta = await addProjectRpc(r.a.page, betaRepo);
+    // B (the owner) and C (Ayşe, alpha only) each have A's window open: their links are held.
+    await openRemoteWindow(r.b, r.host.hostId);
+    await openRemoteWindow(r.c, r.host.hostId);
+    const bFrom = (await notifyLog(r.b.app)).length;
+    const cFrom = (await notifyLog(r.c.app)).length;
+    const titles = { alpha: `notify alpha ${randomBytes(3).toString("hex")}`, beta: `notify beta ${randomBytes(3).toString("hex")}`, ask: `notify ask ${randomBytes(3).toString("hex")}` };
+    // A turn in alpha and one in beta finish on A (made on A itself).
+    const alphaThread = await createThread(r.a.page, r.alpha, titles.alpha);
+    const betaThread = await createThread(r.a.page, beta, titles.beta);
+    await waitTurnEnd(r.a.dataDir, alphaThread.id, await sendRpc(r.a.page, alphaThread.id, "hello"));
+    await waitTurnEnd(r.a.dataDir, betaThread.id, await sendRpc(r.a.page, betaThread.id, "hello"));
+    // An alpha thread in ask mode waits for an approval.
+    const askThread = await createThread(r.a.page, r.alpha, titles.ask, { permissionMode: "ask" });
+    const askTurn = await sendRpc(r.a.page, askThread.id, "tools please");
+    const since = async (inst: Instance, from: number) => (await notifyLog(inst.app)).slice(from);
+    const has = (log: { title: string; body: string }[], title: string, thread: string) => log.some((e) => e.title === title && e.body.startsWith(thread));
+    await expect.poll(async () => has(await since(r.b, bFrom), COPY.turnFinished, titles.alpha), { timeout: UI_MS }).toBe(true);
+    await expect.poll(async () => has(await since(r.b, bFrom), COPY.turnFinished, titles.beta), { timeout: UI_MS }).toBe(true);
+    await expect.poll(async () => has(await since(r.b, bFrom), COPY.needsApproval, titles.ask), { timeout: UI_MS }).toBe(true);
+    await expect.poll(async () => has(await since(r.c, cFrom), COPY.turnFinished, titles.alpha), { timeout: UI_MS }).toBe(true);
+    await expect.poll(async () => has(await since(r.c, cFrom), COPY.needsApproval, titles.ask), { timeout: UI_MS }).toBe(true);
+    // The body names the project on that host.
+    const bLog = await since(r.b, bFrom);
+    const pinnedName = String(query(r.b, `SELECT name FROM paired_hosts WHERE host_id = ?`, r.host.hostId)[0]!.name);
+    expect(bLog.find((e) => e.body.startsWith(titles.alpha))!.body).toContain(" on ");
+    expect(bLog.find((e) => e.body.startsWith(titles.alpha))!.body).toContain(pinnedName.slice(0, 8));
+    // Ayşe never hears of beta (not granted to her on A).
+    const cLog = await since(r.c, cFrom);
+    expect(cLog.filter((e) => e.body.includes(titles.beta))).toHaveLength(0);
+    // Each thread notified once per change (no repeats).
+    expect(bLog.filter((e) => e.title === COPY.turnFinished && e.body.startsWith(titles.alpha))).toHaveLength(1);
+    expect(await rawRpc(r.a.page, "InterruptTurn", { threadId: askThread.id })).toMatchObject({ ok: true });
+    await waitTurnEnd(r.a.dataDir, askThread.id, askTurn);
+    evidence("client-notifies-host-threads", { b: bLog.map((e) => ({ title: e.title, body: e.body })), c: cLog.map((e) => ({ title: e.title, body: e.body })) });
+  } finally {
+    rmSync(betaRepo, { recursive: true, force: true });
+  }
 });
