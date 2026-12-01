@@ -4,9 +4,9 @@ import { SqlClient } from "effect/sql";
 import * as CardActivity from "../db/card-activity.js";
 import * as RemoteActivity from "../db/remote-activity.js";
 import { BoardService } from "../kanban/board-service.js";
-import { KanbanEngine } from "../kanban/engine.js";
+import { callerOf, KanbanEngine } from "../kanban/engine.js";
 import { attributed } from "../remote/attribution.js";
-import { currentActor } from "../remote/caller.js";
+import { currentActor, currentRemote } from "../remote/caller.js";
 import { TestReportCaps } from "../kanban/test-report-route.js";
 import { worktreeChatBoardHandlers } from "../worktree-chats/handlers.js";
 import { dbBoundary, dbBoundaryStream } from "./chat.js";
@@ -26,6 +26,8 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
     // it has one (`card_activity`), else in `remote_activity`.
     const db = yield* Effect.context<SqlClient.SqlClient>();
     const remote = attributed(db);
+    /** Who presses a run button now (Task 5b fix round 3): this Mac, the owner's Mac, or another account. */
+    const starter = Effect.map(Effect.all([currentActor, currentRemote]), ([actor, caller]) => callerOf(actor, caller?.isOwner === true));
     const cardLine = (cardId: string, line: string) => (actor: Actor) => CardActivity.addAfter(cardId, actorActivityLine(line, actor), actor);
     const threadLine = (threadId: string, line: string) => (actor: Actor) =>
       Effect.flatMap(RemoteActivity.threadSubject(threadId), (thread) =>
@@ -55,7 +57,14 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
         ),
       MoveCard: ({ cardId, toColumn, toIndex, confirmInterrupt }) =>
         currentActor
-          .pipe(Effect.flatMap((actor) => engine.move({ cardId, toColumn, toIndex, confirmInterrupt: confirmInterrupt === true, actor })))
+          .pipe(
+            Effect.flatMap((actor) =>
+              // Task 5b fix round 3: whether the mover is the owner (the run it starts inherits it).
+              Effect.flatMap(currentRemote, (caller) =>
+                engine.move({ cardId, toColumn, toIndex, confirmInterrupt: confirmInterrupt === true, actor, actorIsOwner: caller?.isOwner === true }),
+              ),
+            ),
+          )
           .pipe(
             // Only an agent's move (board tools) is ever refused this way, never the owner's.
             Effect.catchTag("AgentMoveRefused", (e) => Effect.die(e)),
@@ -69,12 +78,12 @@ export const boardHandlersLayer = BoardRpcs.toLayer(
           dbBoundary("UndoStart"),
         ),
       ResumeCard: ({ cardId }) =>
-        remote(engine.resume(cardId), cardLine(cardId, CardActivity.RESUMED_LINE)).pipe(
+        remote(starter.pipe(Effect.flatMap((caller) => engine.resume(cardId, caller))), cardLine(cardId, CardActivity.RESUMED_LINE)).pipe(
           Effect.flatMap((start) => Effect.map(board.cardView(cardId), (card) => ({ card, start }))),
           dbBoundary("ResumeCard"),
         ),
       SetUpE2e: ({ cardId }) =>
-        remote(engine.setUpE2e(cardId), cardLine(cardId, CardActivity.SET_UP_E2E_LINE)).pipe(
+        remote(starter.pipe(Effect.flatMap((caller) => engine.setUpE2e(cardId, caller))), cardLine(cardId, CardActivity.SET_UP_E2E_LINE)).pipe(
           Effect.flatMap((start) => Effect.map(board.cardView(cardId), (card) => ({ card, start }))),
           dbBoundary("SetUpE2e"),
         ),

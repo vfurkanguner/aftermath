@@ -52,7 +52,7 @@ import {
 } from "effect";
 import { SqlClient } from "effect/sql";
 import { AccountService } from "../accounts/account-service.js";
-import { ChatService, WORKTREE_MISSING_MESSAGE } from "../chat/chat-service.js";
+import { ChatService, type TurnCaller, WORKTREE_MISSING_MESSAGE } from "../chat/chat-service.js";
 import { ThreadHub } from "../chat/hub.js";
 import * as CardActivity from "../db/card-activity.js";
 import * as CardRuns from "../db/card-runs.js";
@@ -234,6 +234,12 @@ export interface LiveRun {
   readonly clearedAttention: { readonly attention: CardAttention; readonly lastError: string | null } | null;
   /** 0 when the owner started it; an agent's board-tool move starts it at its caller's depth + 1. */
   readonly depth: number;
+  /**
+   * Who started it (Task 5b fix round 3, R2-3): the move, resume or button's caller, or the
+   * calling turn's for an agent's move. Its turn gets this caller (a non-owner's: no device tools,
+   * sandboxed and asking).
+   */
+  readonly caller: TurnCaller;
   /** The label of the agent whose board-tool move requested it (its toast names no one else); null: the owner. */
   readonly byAgent: string | null;
 }
@@ -246,7 +252,13 @@ export interface AgentMove {
   readonly callerTurnId: string;
   readonly expectFrom: BoardColumn;
   readonly label: string;
+  /** Who started the calling turn (Task 5b fix round 3): the run it starts inherits it. */
+  readonly caller: TurnCaller;
 }
+
+/** A move's or button's starter as a turn caller (Task 5b fix round 3): an actor without the owner flag is a non-owner. */
+export const callerOf = (actor: Actor | undefined, actorIsOwner: boolean | undefined): TurnCaller =>
+  actor === undefined ? "local" : actorIsOwner === true ? "remote-owner" : "remote-non-owner";
 
 /** Review M4 (ruling K-R7): a start the owner requested is the owner's to cancel or undo. */
 export const OWNER_START_COPY = "The owner started this card's run; only the owner can cancel or undo it.";
@@ -318,18 +330,21 @@ export interface KanbanEngineShape {
      * by {name} (remote)" line on the card's activity when the column changed.
      */
     readonly actor?: Actor | undefined;
+    /** With an `actor`: that account is the host's owner (Task 5b fix round 3; absent: not the owner). */
+    readonly actorIsOwner?: boolean | undefined;
   }) => Effect.Effect<StartInfo | null, CardNotFound | CardBusy | CardInvalid | AgentMoveRefused>;
   /**
    * `actor`: a remote account's Undo (remote-access Task 11): an "Undone by {name} (remote)" line,
    * in place of the owner's "Undone by the owner" (which an agent's start gets).
    */
   readonly undo: (cardId: string, runId: string, actor?: Actor) => Effect.Effect<void, CardNotFound | UndoExpired>;
-  readonly resume: (cardId: string) => Effect.Effect<StartInfo, CardNotFound | CardBusy>;
+  /** `caller`: who pressed Resume (Task 5b fix round 3); its run's turn inherits it. */
+  readonly resume: (cardId: string, caller: TurnCaller) => Effect.Effect<StartInfo, CardNotFound | CardBusy>;
   /**
    * "Set up e2e for this project": a `setup` run (one agent turn, one slot) on a Test card whose
    * test errored for want of an e2e setup. The card stays in Test; no test starts afterwards.
    */
-  readonly setUpE2e: (cardId: string) => Effect.Effect<StartInfo, CardNotFound | CardBusy>;
+  readonly setUpE2e: (cardId: string, caller: TurnCaller) => Effect.Effect<StartInfo, CardNotFound | CardBusy>;
   /** `actor`: a remote account's Stop (remote-access Task 11): on the turn and a "Stopped" line. */
   readonly stop: (cardId: string, actor?: Actor) => Effect.Effect<void, CardNotFound>;
   /** The card's live `test` run while it only waits (window or queued), else undefined. */
@@ -952,7 +967,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             yield* forget(run);
             return "gone" as const;
           }
-          const sent = yield* chat.sendFromBoard(threadId, text, images, mcp).pipe(Effect.result);
+          const sent = yield* chat.sendFromBoard(threadId, text, images, mcp, run.caller).pipe(Effect.result);
           if (sent._tag === "Failure") {
             const error = sent.failure;
             if (error._tag === "ThreadBusy") {
@@ -1426,6 +1441,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         snapshot?: Snapshot;
         /** An agent's board-tool move: the run's depth and the agent's label. Default: the owner's (0). */
         agent?: { readonly depth: number; readonly label: string };
+        /** Who started it (Task 5b fix round 3). */
+        caller: TurnCaller;
       },
     ) =>
       Effect.gen(function* () {
@@ -1467,6 +1484,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
           clearedAttention: card.attention === null ? null : { attention: card.attention, lastError: card.lastError },
           depth: opts.agent?.depth ?? 0,
           byAgent: opts.agent?.label ?? null,
+          caller: opts.caller,
         };
         runs.set(run.id, run);
         return run;
@@ -1477,10 +1495,11 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
      * same undo window as a move into In progress. It reserves no agent slot; Undo puts the card
      * back where it was (`fromColumn`/`fromRank`). Called under the project lock.
      */
-    const requestTest = (card: CardRow, toIndex: number, agent?: { readonly depth: number; readonly label: string }) =>
+    const requestTest = (card: CardRow, toIndex: number, caller: TurnCaller, agent?: { readonly depth: number; readonly label: string }) =>
       Effect.gen(function* () {
         yield* placeCard(card, "test", toIndex).pipe(withDb);
         const run = yield* insertLive(card, "test", "window", {
+          caller,
           reserved: false,
           fromColumn: card.column,
           fromRank: card.rank,
@@ -1514,8 +1533,10 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return true;
       });
 
-    const move: KanbanEngineShape["move"] = ({ cardId, toColumn, toIndex, confirmInterrupt, agent, actor }) =>
+    const move: KanbanEngineShape["move"] = ({ cardId, toColumn, toIndex, confirmInterrupt, agent, actor, actorIsOwner }) =>
       Effect.gen(function* () {
+        // Task 5b fix round 3: who starts any run this move queues (an agent's: its calling turn's).
+        const startCaller: TurnCaller = agent !== undefined ? agent.caller : callerOf(actor, actorIsOwner);
         const first = yield* getCard(cardId);
         /** The column the card left, as read under the project lock. */
         let movedFrom: BoardColumn | undefined;
@@ -1630,7 +1651,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             }
             if (toColumn === "test" && from !== "test") {
               if (liveRunOf(card.id) !== undefined) return yield* Effect.fail(new CardInvalid({ reason: "column" }));
-              return { start: yield* requestTest(card, toIndex, agentStart), freed };
+              return { start: yield* requestTest(card, toIndex, startCaller, agentStart), freed };
             }
             if (toColumn === "in_progress" && from !== "in_progress") {
               if (liveRunOf(card.id) !== undefined) return yield* Effect.fail(new CardInvalid({ reason: "column" }));
@@ -1638,6 +1659,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               // Queued runs that could start now go first: board order stays strict.
               const reserved = slotFree();
               const run = yield* insertLive(card, card.threadId === null ? "first" : "continue", "window", {
+                caller: startCaller,
                 reserved,
                 fromColumn: from,
                 fromRank: card.rank,
@@ -1735,7 +1757,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         yield* promote;
       });
 
-    const resume: KanbanEngineShape["resume"] = (cardId) =>
+    const resume: KanbanEngineShape["resume"] = (cardId, caller) =>
       Effect.gen(function* () {
         const first = yield* getCard(cardId);
         const start = yield* withProject(
@@ -1764,6 +1786,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
               // where it is (no `fromColumn`), so Undo only cancels the run and puts back the
               // attention it cleared.
               const test = yield* insertLive(card, "test", "window", {
+                caller,
                 reserved: false,
                 fromColumn: null,
                 fromRank: null,
@@ -1776,6 +1799,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             // No undo window: the owner pressed a button. Admitted at once when a slot is free
             // and no queued run that could start is ahead of it.
             const run = yield* insertLive(card, "resume", "queued", {
+              caller,
               reserved: false,
               fromColumn: null,
               fromRank: null,
@@ -1797,7 +1821,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
         return start;
       });
 
-    const setUpE2e: KanbanEngineShape["setUpE2e"] = (cardId) =>
+    const setUpE2e: KanbanEngineShape["setUpE2e"] = (cardId, caller) =>
       Effect.gen(function* () {
         const first = yield* getCard(cardId);
         const start = yield* withProject(
@@ -1820,6 +1844,7 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
             // The owner pressed a button: no undo window. An agent turn, so it takes an agent
             // slot like any run (ruling K-R2), queued when none is free.
             const run = yield* insertLive(card, "setup", "queued", {
+              caller,
               reserved: false,
               fromColumn: null,
               fromRank: null,
@@ -1940,6 +1965,8 @@ export const kanbanEngineLayer = (opts: KanbanEngineOptions = {}) => Layer.effec
                 }
               : { title: "", description: "", contentRev: NEVER_SENT_REV };
             const run = yield* insertLive(card.value, "reply", "queued", {
+              // Bookkeeping only: a reply's turn is the chat's own `SendMessage`, which carries its caller.
+              caller: "local",
               reserved: false,
               fromColumn: null,
               fromRank: null,

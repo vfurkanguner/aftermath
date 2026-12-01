@@ -14,7 +14,7 @@ import {
 import { Cause, Effect, Layer, Option } from "effect";
 import { SqlClient } from "effect/sql";
 import { AgentRegistry } from "../agents/registry.js";
-import { ChatService } from "../chat/chat-service.js";
+import { ChatService, type TurnCaller } from "../chat/chat-service.js";
 import * as CardActivity from "../db/card-activity.js";
 import * as CardRuns from "../db/card-runs.js";
 import * as Cards from "../db/cards.js";
@@ -133,6 +133,8 @@ export const agentToolsLayer = Layer.effectDiscard(
     interface TurnState {
       readonly threadId: string;
       readonly turnId: string;
+      /** Who started this turn (Task 5b fix round 3): a run its moves start inherits it. */
+      readonly caller: TurnCaller;
       readonly seen: Map<string, BoardColumn>;
       /** Final review I1: runs this turn's moves and creates started (or are starting). */
       starts: number;
@@ -205,14 +207,14 @@ export const agentToolsLayer = Layer.effectDiscard(
      * the agent believes the card is in; the engine refuses the move when the card is no longer
      * there (the compare-and-set).
      */
-    const agentMove = (caller: Caller, turnId: string, card: CardRow, toColumn: BoardColumn, expectFrom: BoardColumn) =>
+    const agentMove = (caller: Caller, turnId: string, turnCaller: TurnCaller, card: CardRow, toColumn: BoardColumn, expectFrom: BoardColumn) =>
       engine
         .move({
           cardId: card.id,
           toColumn,
           toIndex: 0,
           confirmInterrupt: false,
-          agent: { callerTurnId: turnId, expectFrom, label: caller.label },
+          agent: { callerTurnId: turnId, expectFrom, label: caller.label, caller: turnCaller },
         })
         .pipe(
           Effect.map((start) => ({ start }) as const),
@@ -307,7 +309,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         // card exists already: a defect here is "made, not started", never "nothing was changed".
         const moved = !reserved
           ? ({ refused: ASK_OWNER_TO_START_MORE_COPY } as const)
-          : yield* agentMove(caller, turn.turnId, row, column, row.column).pipe(
+          : yield* agentMove(caller, turn.turnId, turn.caller, row, column, row.column).pipe(
               Effect.catchCause((cause) =>
                 Cause.hasInterruptsOnly(cause)
                   ? Effect.failCause(cause)
@@ -342,7 +344,7 @@ export const agentToolsLayer = Layer.effectDiscard(
         const expectFrom = fromColumn ?? turn.seen.get(target.id);
         if (expectFrom === undefined) return refused(LIST_FIRST);
         if (startsRun(column) && !reserveStart(turn, slot)) return refused(ASK_OWNER_TO_START_MORE_COPY);
-        const moved = yield* agentMove(caller, turn.turnId, target, column, expectFrom);
+        const moved = yield* agentMove(caller, turn.turnId, turn.caller, target, column, expectFrom);
         if (!("refused" in moved) && moved.start !== null) keepStart(slot);
         if ("refused" in moved) {
           // The refusal says where the card is; the turn now knows it.
@@ -423,8 +425,8 @@ export const agentToolsLayer = Layer.effectDiscard(
       required: false,
     } as const;
 
-    const serverFor = (threadId: string, turnId: string): TurnToolServer => {
-      const turn: TurnState = { threadId, turnId, seen: new Map(), starts: 0 };
+    const serverFor = (threadId: string, turnId: string, caller: TurnCaller): TurnToolServer => {
+      const turn: TurnState = { threadId, turnId, caller, seen: new Map(), starts: 0 };
       const tools: TurnTool[] = [
         {
           name: "board_list_cards",
@@ -477,8 +479,8 @@ export const agentToolsLayer = Layer.effectDiscard(
 
     // Asked when each turn starts: the setting off, and no turn gets the server at all.
     // Only turns in a project with a board get them (final review B-M1).
-    chat.addTurnTools(({ threadId, turnId, projectId }) =>
-      engine.agentSettings().agentsManageCards && board.hasBoard(projectId) ? [serverFor(threadId, turnId)] : [],
+    chat.addTurnTools(({ threadId, turnId, projectId, caller }) =>
+      engine.agentSettings().agentsManageCards && board.hasBoard(projectId) ? [serverFor(threadId, turnId, caller)] : [],
     );
   }),
 );
