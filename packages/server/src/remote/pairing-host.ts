@@ -16,7 +16,7 @@ import {
   type PairingAccount,
   type PairingRequest,
 } from "@aftermath/contracts";
-import { type Cause, Deferred, Effect, Queue, type Scope } from "effect";
+import { type Cause, Deferred, Effect, Fiber, Queue, type Scope } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { Socket } from "effect/socket";
 import { SqlClient } from "effect/sql";
@@ -327,8 +327,15 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
     const send = (message: unknown) => writer.write(JSON.stringify(message)).pipe(Effect.ignore);
     const finish = (message: unknown) => send(message).pipe(Effect.andThen(writer.write(new Socket.CloseEvent(CLOSE_NORMAL)).pipe(Effect.ignore)));
     if (session === null) {
+      // The handshake completes only once the socket is read: drain it, so `busy` reaches the peer.
+      const drained = yield* Effect.gen(function* () {
+        const { pull } = yield* socket.reader;
+        for (;;) yield* pull;
+      }).pipe(Effect.ignore, Effect.forkScoped);
       yield* audit(AUDIT_DENY, null, null, { reason: "busy", device: null });
       yield* finish({ refused: "busy" });
+      // Until the peer has the answer and closed (bounded: a silent peer is let go after a step).
+      yield* Fiber.join(drained).pipe(Effect.timeout(PAIR_STEP_TIMEOUT_MS), Effect.ignore);
       return HttpServerResponse.empty();
     }
 
