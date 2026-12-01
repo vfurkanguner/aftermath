@@ -608,12 +608,13 @@ test.describe.serial("device tools", () => {
     // A connection can be dropped between calls (the emulator's adb port also answers other
     // servers on this machine); a tool call reconnects it, so the listing is taken right after one.
     let listed: string[] = [];
+    let raw = "";
     for (let attempt = 0; attempt < 5 && listed.length === 0; attempt += 1) {
       await tree(chats.K);
-      const devices = await hostQuery(server.port, "host:devices-l");
-      listed = devices.split("\n").map((l) => l.trim().split(/\s+/)[0]!).filter((s) => s !== "");
+      raw = await hostQuery(server.port, "host:devices-l");
+      listed = raw.split("\n").map((l) => l.trim().split(/\s+/)[0]!).filter((s) => s !== "");
     }
-    expect(listed.length, "the server is connected to the fixture emulators").toBeGreaterThan(0);
+    expect(listed.length, `the server on ${server.port} (pid ${server.pid}) is connected to the fixture emulators; devices-l ${JSON.stringify(raw)}, version ${JSON.stringify(await hostQuery(server.port, "host:version").catch((e: unknown) => String(e)))}`).toBeGreaterThan(0);
     expect(listed.filter((s) => !adbSerials.has(s)), "a device outside the fixture emulators").toEqual([]);
     for (const switchOn of ["ADB_USB=0", "ADB_MDNS=0", "ADB_EMU=0"]) expect(server.env, `the server runs with ${switchOn}`).toContain(` ${switchOn}`);
     expect(server.env, "no wireless auto-connect").toMatch(/ ADB_MDNS_AUTO_CONNECT=( |$)/);

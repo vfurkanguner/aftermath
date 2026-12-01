@@ -47,8 +47,10 @@ const request = (port: number, payload: string, socket?: Socket): Promise<Socket
       s.off("error", onError);
       s.off("close", onClose);
       if (error === null) {
-        // Back onto the stream only once this listener is gone: unshifting into a live `data`
-        // listener re-emits into it, endlessly (a worker crash: V8 "change_in_bytes" check).
+        // Paused until the next reader attaches (a flowing socket with no listener drops data),
+        // and the reply's tail goes back only once this listener is gone (unshifting into a live
+        // `data` listener re-emits into it, endlessly: a worker crash, V8 "change_in_bytes").
+        s.pause();
         if (rest !== undefined && rest.length > 0) s.unshift(rest);
         resolve(s);
       } else {
@@ -81,6 +83,10 @@ const request = (port: number, payload: string, socket?: Socket): Promise<Socket
 const readAll = (s: Socket): Promise<Buffer> =>
   new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
+    s.once("end", () => {
+      clearTimeout(timer);
+      resolve(Buffer.concat(chunks));
+    });
     const timer = setTimeout(() => {
       s.destroy();
       reject(new Error("adb: timed out"));
@@ -94,6 +100,7 @@ const readAll = (s: Socket): Promise<Buffer> =>
       clearTimeout(timer);
       resolve(Buffer.concat(chunks));
     });
+    s.resume();
   });
 
 /** A `host:` query that answers with a length-prefixed text (`host:version`, `host:devices-l`). */
