@@ -525,17 +525,22 @@ test("attribution-other-actions", async () => {
   expect(remoteRows("thread_id = ?", created.id)).toEqual([
     { cardId: null, threadId: created.id, subject: created.title, text: line(LINE.createdThread("ask", false)), actor: ayse },
   ]);
-  expect(remoteRows("thread_id = ?", createdChat.id).map((x) => x.text)).toEqual([line(LINE.createdThread("auto", true))]);
+  // Task 5b round 4 (owner ruling): a non-owner's create asking for `auto` is made in `ask`.
+  expect(remoteRows("thread_id = ?", createdChat.id).map((x) => x.text)).toEqual([line(LINE.createdThread("ask", true))]);
 
   // A thread's title, mode and sandbox, changed by C; then the same change by A writes nothing.
   const thread = await createThread(r.a.page, r.alpha, "attribution settings", { permissionMode: "auto" });
   const renamedTitle = "attribution settings (C)";
   ok(await c.call("RenameThread", { threadId: thread.id, title: renamedTitle }), "RenameThread");
   ok(await c.call("SetPermissionMode", { threadId: thread.id, mode: "ask" }), "SetPermissionMode");
-  ok(await c.call("SetThreadSandbox", { threadId: thread.id, sandbox: "off" }), "SetThreadSandbox");
+  // Task 5b round 3 (owner ruling): C never turns a sandbox off; the owner does, C turns it back on.
+  const sandboxOff = await c.call("SetThreadSandbox", { threadId: thread.id, sandbox: "off" });
+  expect(sandboxOff.ok ? "set" : sandboxOff.tag, "C turns no sandbox off").toBe("OwnerOnlySetting");
+  expect((await rawRpc(r.a.page, "SetThreadSandbox", { threadId: thread.id, sandbox: "off" })).ok).toBe(true);
+  ok(await c.call("SetThreadSandbox", { threadId: thread.id, sandbox: "on" }), "SetThreadSandbox");
   expect((await rawRpc(r.a.page, "RenameThread", { threadId: thread.id, title: "attribution settings (A)" })).ok).toBe(true);
   const threadLines = remoteRows("thread_id = ?", thread.id);
-  expect(threadLines.map((x) => x.text)).toEqual([line(LINE.renamed(renamedTitle)), line(LINE.mode("ask")), line(LINE.sandbox("off"))]);
+  expect(threadLines.map((x) => x.text)).toEqual([line(LINE.renamed(renamedTitle)), line(LINE.mode("ask")), line(LINE.sandbox("on"))]);
 
   // A worktree chat's worktree, removed and made again by C.
   const chat = await createWorktreeChatRpc(r.a.page, r.alpha, "attribution worktree chat");
