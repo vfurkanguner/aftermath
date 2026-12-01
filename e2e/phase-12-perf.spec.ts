@@ -501,6 +501,23 @@ const freePort = (): Promise<number> =>
     });
   });
 
+/** The tab's notice under its button bar, or null. */
+const notice = async (page: Page): Promise<string | null> => {
+  const n = page.getByTestId("device-input-notice");
+  return (await n.count()) === 0 ? null : await n.textContent();
+};
+/** Taps the canvas's corner every few seconds until `done` (the server asks after input, rate-limited). */
+async function tapUntil(page: Page, done: () => Promise<boolean>, what: string): Promise<void> {
+  const by = Date.now() + PROMPT_SEEN_MS;
+  while (!(await done())) {
+    if (Date.now() > by) throw new Error(`timed out waiting for ${what}`);
+    await page.getByTestId("device-canvas").click({ position: { x: 5, y: 5 } });
+    await sleep(3_000);
+  }
+}
+/** The server checks after input at most every 10 s: two checks and a margin. */
+const PROMPT_SEEN_MS = 30_000;
+
 test.describe.serial("device secure image", () => {
   let avds: AvdHome | null = null;
   let sims: SimSet | null = null;
@@ -594,9 +611,8 @@ test.describe.serial("device secure image", () => {
         await sleep(1_000);
       }
       expect(states.stranger, "a stranger's adb is unauthorized").toContain("unauthorized");
-      await sleep(2_500);
-      await page.getByTestId("device-canvas").click({ position: { x: 5, y: 5 } });
-      await expect(page.getByTestId("device-input-notice")).toHaveText(COPY_OTHER_PROMPT, { timeout: UI_MS * 2 });
+      // The owner taps (the server asks after input, at most every 10 s) until the tab says so.
+      await tapUntil(page, async () => (await notice(page)) === COPY_OTHER_PROMPT, "the prompt notice");
       const prompt = await canvasPng(page, "device-android-secure-image--prompt");
       const sent = await rpc.ok<{ turnId: string }>("SendMessage", { threadId: chat, text: "tap 10 10" }, 30_000);
       await waitTurnEnd(app.dataDir, chat, sent.turnId, TURN_MS);
@@ -605,9 +621,7 @@ test.describe.serial("device secure image", () => {
       // Dismissed (by the spec's own adb, Aftermath's key): the next input clears the notice.
       stranger.stop();
       await ours.shell(serial, "input", "keyevent", "KEYCODE_BACK");
-      await sleep(2_500);
-      await page.getByTestId("device-canvas").click({ position: { x: 5, y: 5 } });
-      await expect(page.getByTestId("device-input-notice")).toHaveCount(0, { timeout: UI_MS * 2 });
+      await tapUntil(page, async () => (await notice(page)) === null, "the prompt notice to clear");
       evidence("device-android-secure-image", {
         image: image.pkg,
         roAdbSecure: secure,

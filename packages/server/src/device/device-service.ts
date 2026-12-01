@@ -67,8 +67,11 @@ const STOP_BOOT_CALL_WAIT_MS = 5_000;
 const BOOT_MARKER_DIR = "device-boots";
 /** A cold boot takes ≈ 25 s on an idle M4, and 163 s was measured under a load average of 50. */
 const ANDROID_BOOT_MS = 600_000;
-/** Task 5: the owner's input asks about the USB-debugging prompt at most this often. */
-const PROMPT_CHECK_EVERY_MS = 2_000;
+/**
+ * Task 5: the owner's input asks about the USB-debugging prompt at most this often (a `dumpsys
+ * window` in the guest: rare enough not to weigh on input; the prompt never goes away by itself).
+ */
+const PROMPT_CHECK_EVERY_MS = 10_000;
 const HELLO_MS = 30_000;
 /** How long a simulator may take to finish shutting down before Aftermath boots it. */
 const SETTLE_MS = 60_000;
