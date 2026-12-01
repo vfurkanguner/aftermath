@@ -232,7 +232,8 @@ test.describe.serial("device tools", () => {
     const port = Number(fields[fields.indexOf("-P") + 1]);
     expect(port, "an adb-spawn line names the server's port").toBeGreaterThan(0);
     const rows = psAll();
-    const server = rows.find((r) => r.command.includes(`platform-tools/adb -P ${port} nodaemon server`));
+    // The adb process itself (its guard `sh` carries the same words in its own argv).
+    const server = rows.find((r) => new RegExp(`^\\S*platform-tools/adb -P ${port} nodaemon server`).test(r.command));
     expect(server, "the app's adb server process").toBeDefined();
     const env = execFileSync("/bin/ps", ["-E", "-ww", "-o", "command=", "-p", String(server!.pid)], { encoding: "utf8" });
     return { port, pid: server!.pid, guardPid: server!.ppid, env };
