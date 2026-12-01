@@ -840,6 +840,8 @@ export function assertBudgets(
   if (only !== undefined) expect(keys.map((k) => k.slice(prefix.length)).sort(), `budgets.json rows of ${test}`).toEqual([...only].sort());
   for (const key of keys) {
     const b = budgets[key]!;
+    // Task 5 review M5: a row is a ceiling (`max`) or a floor (`min`), never both.
+    expect(typeof b.max === "number" && typeof b.min === "number", `${key} names both max and min`).toBe(false);
     const floor = typeof b.min === "number";
     let budget: number | null = typeof b.max === "number" ? b.max : floor ? b.min! : null;
     if (b.relativeTo !== undefined) {

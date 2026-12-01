@@ -67,6 +67,12 @@ const at = args.indexOf("--baseline");
 const baselinePath = at >= 0 && args[at + 1] ? resolve(args[at + 1]) : DEFAULT_BASELINE;
 const baseline = existsSync(baselinePath) ? flattenBaseline(readJson(baselinePath)) : {};
 const budgets = readJson(BUDGETS) ?? {};
+// Task 5 review M5: a row is a ceiling (`max`) or a floor (`min`), never both.
+for (const [key, b] of Object.entries(budgets)) {
+  if (b !== null && typeof b === "object" && typeof b.max === "number" && typeof b.min === "number") {
+    throw new Error(`budgets.json: ${key} names both max and min`);
+  }
+}
 const files = existsSync(ARTIFACTS)
   ? readdirSync(ARTIFACTS).filter((f) => f.endsWith(".json") && !SKIP_FILES.has(f))
   : [];
