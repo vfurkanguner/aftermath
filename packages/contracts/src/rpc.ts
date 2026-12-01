@@ -6,7 +6,7 @@ import { AppRpcs } from "./app.js";
 import { BoardRpcs, WorktreeError } from "./board.js";
 import { BookmarkRpcs } from "./bookmarks.js";
 import { AgentId, AgentInfo, PermissionMode, Project, SANDBOX_MODES, Thread, Workspace } from "./domain.js";
-import { DeviceRpcs } from "./device.js";
+import { DeviceRpcs, SimulatorRpcs } from "./device.js";
 import { AuthRpcs } from "./auth.js";
 import { RemoteRpcs } from "./remote.js";
 import { DockRpcs } from "./dock.js";
@@ -140,6 +140,7 @@ export const AftermathRpcs = AppRpcs.merge(
   SearchRpcs,
   BookmarkRpcs,
   DeviceRpcs,
+  SimulatorRpcs,
   AuthRpcs,
   RemoteRpcs,
   AccessRpcs,

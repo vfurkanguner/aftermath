@@ -196,6 +196,74 @@ export class DeviceSessionNotFound extends Schema.TaggedError<DeviceSessionNotFo
   deviceSessionId: Schema.String,
 }) {}
 
+/*
+ * Task 5b (owner ruling 2026-12-01): Aftermath keeps its iOS simulators in its own simctl device
+ * set (`<dataDir>/simulators`), never the default one, so nothing it boots shows in Simulator.app.
+ * The owner's Xcode simulators are not listed; Aftermath makes its own from the installed iOS
+ * runtimes and the device types each supports.
+ */
+
+/** A simulator's longest name (characters); control characters are refused (`invalid`). */
+export const SIMULATOR_NAME_MAX = 64;
+
+export const SimDeviceTypeOption = Schema.Struct({
+  /** e.g. `com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro`. */
+  identifier: Schema.String,
+  name: Schema.String,
+  /** simctl's product family: `iPhone`, `iPad`, … */
+  family: Schema.String,
+});
+export type SimDeviceTypeOption = typeof SimDeviceTypeOption.Type;
+
+export const SimRuntimeOption = Schema.Struct({
+  /** e.g. `com.apple.CoreSimulator.SimRuntime.iOS-26-5`. */
+  identifier: Schema.String,
+  /** e.g. `iOS 26.5`. */
+  name: Schema.String,
+  version: Schema.String,
+  /** The device types this runtime supports, newest first (simctl's order). */
+  deviceTypes: Schema.Array(SimDeviceTypeOption),
+});
+export type SimRuntimeOption = typeof SimRuntimeOption.Type;
+
+export const SimulatorOptions = Schema.Struct({
+  /** Installed, available iOS runtimes, newest first. */
+  runtimes: Schema.Array(SimRuntimeOption),
+  /** The newest iPhone on the newest runtime; null when no runtime supports an iPhone. */
+  defaultChoice: Schema.NullOr(Schema.Struct({ runtime: Schema.String, deviceType: Schema.String })),
+});
+export type SimulatorOptions = typeof SimulatorOptions.Type;
+
+export class SimulatorActionFailed extends Schema.TaggedError<SimulatorActionFailed>()("SimulatorActionFailed", {
+  reason: Schema.Literals([
+    /** Not an installed runtime, a device type it does not support, or a bad name. */
+    "invalid",
+    /** Not a simulator of Aftermath's set. */
+    "not-found",
+    /** Open (or opening) in a chat: close it first. */
+    "in-use",
+    /** simctl refused. */
+    "failed",
+    "server-stopping",
+  ]),
+}) {}
+
+export const SimulatorRpcs = RpcGroup.make(
+  /** Read only: the installed iOS runtimes and the device types each supports. */
+  Rpc.make("ListSimulatorOptions", { payload: {}, success: SimulatorOptions }),
+  /** Creates a shut-down simulator in Aftermath's set. The name is checked by the server (`invalid`). */
+  Rpc.make("CreateSimulator", {
+    payload: { runtime: Schema.String, deviceType: Schema.String, name: Schema.String },
+    success: IosDevice,
+    error: SimulatorActionFailed,
+  }),
+  /** Deletes a simulator of Aftermath's set, shutting it down first when it runs; never one open in a chat. */
+  Rpc.make("DeleteSimulator", {
+    payload: { udid: Schema.String },
+    error: SimulatorActionFailed,
+  }),
+);
+
 export const DeviceRpcs = RpcGroup.make(
   Rpc.make("ListDevices", { payload: {}, success: DeviceList }),
   /**

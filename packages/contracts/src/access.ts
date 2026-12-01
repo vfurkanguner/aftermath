@@ -266,6 +266,10 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   TakeOverDevice: OWNER_REMOTE,
   CloseDevice: OWNER_REMOTE,
   DeviceInput: OWNER_REMOTE,
+  // Task 5b: Aftermath's own simulators (create and delete change the host's devices): the owner's only
+  ListSimulatorOptions: OWNER_REMOTE,
+  CreateSimulator: OWNER_REMOTE,
+  DeleteSimulator: OWNER_REMOTE,
   // the host's sign-in
   AuthStart: HOST_ONLY,
   AuthCancel: HOST_ONLY,
