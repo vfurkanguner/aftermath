@@ -18,6 +18,7 @@ import type { BootSecrets } from "./boot.js";
 import { authHandlersLayer } from "./handlers/auth.js";
 import { remoteHandlersLayer } from "./handlers/remote.js";
 import { remoteServiceLayer } from "./remote/remote-service.js";
+import { pairingClientLayer } from "./remote/pairing-client.js";
 import { accessLayers, accessRegistryLayer, checkAccessTable, tagsOf, withAccessFilters } from "./remote/access-wiring.js";
 import { localCallerMiddleware } from "./remote/caller.js";
 import { approvalGateLayer } from "./chat/approval-gate.js";
@@ -113,6 +114,8 @@ export interface StartServerOptions {
   readonly testDnsSd?: string | undefined;
   /** E2E only: each LAN device lookup waits this long. */
   readonly testRemoteVerifyDelayMs?: number | undefined;
+  /** E2E only: the pairing window lasts this long. */
+  readonly testPairingWindowMs?: number | undefined;
   /** The data key's sealer and the in-memory Google client (absent: nothing sealed, no Google). */
   readonly secrets?: BootSecrets | undefined;
   /** Fixed port to bind; a random free one when absent. */
@@ -484,6 +487,17 @@ export const startServer = (
         rpc: rpcProtocol.httpEffect,
         testDnsSd: opts.testDnsSd,
         testVerifyDelayMs: opts.testRemoteVerifyDelayMs,
+        testPairingWindowMs: opts.testPairingWindowMs,
+      }).pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(db))),
+      scope,
+    ).pipe(Effect.onError(() => close));
+    // Pairing, the client's side (this Mac pairs with a host): discovery and the `/pair` dialer.
+    const pairingClient = yield* Layer.buildWithScope(
+      pairingClientLayer({
+        sealer: opts.secrets?.sealer,
+        bonjourType: opts.testBonjourType ?? BONJOUR_SERVICE_TYPE,
+        testBind: opts.testRemoteBind,
+        appVersion: opts.version,
       }).pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(db))),
       scope,
     ).pipe(Effect.onError(() => close));
@@ -508,7 +522,7 @@ export const startServer = (
       bookmarksHandlersLayer.pipe(Layer.provide(Layer.succeedContext(db))),
       deviceHandlersLayer.pipe(Layer.provide(Layer.succeedContext(devices))),
       authHandlersLayer.pipe(Layer.provide(Layer.succeedContext(auth))),
-      remoteHandlersLayer.pipe(Layer.provide(Layer.succeedContext(remote))),
+      remoteHandlersLayer.pipe(Layer.provide(Layer.succeedContext(remote)), Layer.provide(Layer.succeedContext(pairingClient))),
       accessParts.handlers,
       accountHandlersLayer.pipe(
         Layer.provide(Layer.succeedContext(terminals)),

@@ -1,0 +1,312 @@
+import { execFile } from "node:child_process";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
+import { hostname } from "node:os";
+import {
+  type DiscoveredHost,
+  NotSignedIn,
+  PAIR_ID_MAX,
+  PAIR_MESSAGE_MAX_BYTES,
+  PAIR_NAME_MAX,
+  PAIR_NONCE_BITS,
+  PAIR_PATH,
+  PAIR_PROTOCOL_VERSION,
+  PAIR_STEP_TIMEOUT_MS,
+  PAIRED_AS,
+  type PairedAs,
+  type PairedHost,
+  PAIRING_REFUSALS,
+  type PairingPhase,
+  type PairingRefusal,
+  RemoteUnavailable,
+} from "@aftermath/contracts";
+import { Context, Effect, Exit, Fiber, Layer, Queue, Stream } from "effect";
+import { SqlClient } from "effect/sql";
+import WebSocket from "ws";
+import { AuthService } from "../auth/auth-service.js";
+import type { Sealer } from "../auth/sealed.js";
+import { discoverHosts } from "./discovery.js";
+import { commit, idTokenNonce, sas } from "./sas.js";
+
+/*
+ * The client's side of pairing (remote-access spec, "Pairing protocol"; the host's side and the
+ * messages are in `pairing-host.ts`). This Mac's own window drives it (every RPC here is local-only):
+ * it lists the hosts discovery sees, pairs with one by address, and keeps what an approval hands
+ * back (`paired_hosts`: the host's pinned key and the device key made for it, sealed with the
+ * Keychain data key). The device key is made per pairing and never leaves this server; the
+ * renderer sees only the phases. The Google step is a fresh, nonce-bound ID token from a short
+ * browser round (`AuthService.freshIdToken`), sent when the signed-in account has Google.
+ */
+
+const B64URL = "base64url";
+const NONCE_BYTES = PAIR_NONCE_BITS / 8;
+const ED25519_KEY_BYTES = 32;
+const B64URL_TEXT = /^[A-Za-z0-9_-]+$/;
+const DEVICE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const PKCS8_DER = { format: "der", type: "pkcs8" } as const;
+const OPEN_TIMEOUT_MS = 10_000;
+const COMPUTER_NAME_TIMEOUT_MS = 2_000;
+const LOCAL_SUFFIX = /\.local\.?$/;
+
+export interface PairingClientConfig {
+  /** The data key's sealer; undefined (standalone server): pairing is unavailable. */
+  readonly sealer: Sealer | undefined;
+  /** The service type discovery browses. */
+  readonly bonjourType: string;
+  /** E2E (`AFTERMATH_TEST_REMOTE_BIND`): the address every test host binds. */
+  readonly testBind: string | undefined;
+  readonly appVersion: string;
+}
+
+export interface PairingClientShape {
+  readonly discovered: Stream.Stream<readonly DiscoveredHost[]>;
+  readonly start: (address: string, port: number) => Stream.Stream<PairingPhase, NotSignedIn | RemoteUnavailable>;
+  readonly rejectCode: Effect.Effect<void>;
+  readonly list: Effect.Effect<readonly PairedHost[]>;
+  readonly forget: (hostId: string) => Effect.Effect<void>;
+}
+
+export class PairingClient extends Context.Service<PairingClient, PairingClientShape>()("aftermath/PairingClient") {}
+
+const isB64url = (value: unknown, bytes: number): value is string => {
+  if (typeof value !== "string" || !B64URL_TEXT.test(value)) return false;
+  const decoded = Buffer.from(value, B64URL);
+  return decoded.length === bytes && decoded.toString(B64URL) === value;
+};
+const text = (value: unknown, max: number): value is string => typeof value === "string" && value.length > 0 && value.length <= max;
+const record = (value: unknown): Record<string, unknown> | undefined =>
+  typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+const refusalOf = (value: unknown): PairingRefusal => ((PAIRING_REFUSALS as readonly unknown[]).includes(value) ? (value as PairingRefusal) : "closed");
+
+/** The Mac's name as Sharing shows it: what the host's prompt names this device. */
+const deviceName = (): Promise<string> =>
+  new Promise((resolve) => {
+    execFile("/usr/sbin/scutil", ["--get", "ComputerName"], { timeout: COMPUTER_NAME_TIMEOUT_MS }, (error, stdout) => {
+      const name = stdout.trim();
+      resolve((error === null && name !== "" ? name : hostname().replace(LOCAL_SUFFIX, "")).slice(0, PAIR_NAME_MAX));
+    });
+  });
+
+/** A JSON message channel over one WebSocket: `next` resolves with the next message, or undefined once closed. */
+interface Conn {
+  readonly next: () => Promise<Record<string, unknown> | undefined>;
+  readonly send: (message: unknown) => void;
+  readonly close: () => void;
+}
+
+const openConn = (address: string, port: number): Promise<Conn | undefined> =>
+  new Promise((resolve) => {
+    const host = address.includes(":") ? `[${address}]` : address;
+    const ws = new WebSocket(`ws://${host}:${port}${PAIR_PATH}`, { handshakeTimeout: OPEN_TIMEOUT_MS, maxPayload: PAIR_MESSAGE_MAX_BYTES });
+    const inbox: (Record<string, unknown> | undefined)[] = [];
+    const waiters: ((m: Record<string, unknown> | undefined) => void)[] = [];
+    let closed = false;
+    const push = (m: Record<string, unknown> | undefined) => {
+      const waiter = waiters.shift();
+      if (waiter !== undefined) waiter(m);
+      else inbox.push(m);
+    };
+    ws.on("message", (data) => {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(data.toString());
+      } catch {
+        parsed = undefined;
+      }
+      push(record(parsed) ?? {});
+    });
+    ws.on("close", () => {
+      closed = true;
+      for (const waiter of waiters.splice(0)) waiter(undefined);
+    });
+    ws.on("error", () => undefined);
+    ws.once("unexpected-response", () => resolve(undefined));
+    ws.once("error", () => resolve(undefined));
+    ws.once("open", () =>
+      resolve({
+        next: () => {
+          if (inbox.length > 0) return Promise.resolve(inbox.shift());
+          if (closed) return Promise.resolve(undefined);
+          return new Promise((r) => waiters.push(r));
+        },
+        send: (message) => {
+          if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
+        },
+        close: () => ws.close(),
+      }),
+    );
+  });
+
+const withTimeout = <A>(promise: Promise<A>, ms: number, fallback: A): Promise<A> =>
+  new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(fallback), ms);
+    void promise.then((value) => {
+      clearTimeout(timer);
+      resolve(value);
+    });
+  });
+
+export const pairingClientLayer = (config: PairingClientConfig) =>
+  Layer.effect(
+    PairingClient,
+    Effect.gen(function* () {
+      const auth = yield* AuthService;
+      const sql = yield* SqlClient.SqlClient;
+      const run = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) => Effect.provideService(effect, SqlClient.SqlClient, sql);
+      /** The pairing in progress says "Codes don't match" through this. */
+      let rejectCurrent: (() => void) | undefined;
+
+      const pairedHostIds = run(
+        Effect.gen(function* () {
+          const s = yield* SqlClient.SqlClient;
+          const rows = yield* s<{ hostId: string }>`SELECT host_id AS hostId FROM paired_hosts`;
+          return new Set(rows.map((r) => r.hostId)) as ReadonlySet<string>;
+        }),
+      ).pipe(Effect.orDie);
+
+      const store = (row: { hostId: string; name: string; hostPub: string; deviceId: string; sealedKey: string; address: string; pairedAs: PairedAs }) =>
+        run(
+          Effect.gen(function* () {
+            const s = yield* SqlClient.SqlClient;
+            yield* s`INSERT INTO paired_hosts (host_id, name, host_pub, device_id, device_key_sealed, last_addresses, paired_as, paired_at)
+              VALUES (${row.hostId}, ${row.name}, ${row.hostPub}, ${row.deviceId}, ${row.sealedKey}, ${JSON.stringify([row.address])}, ${row.pairedAs}, ${new Date().toISOString()})
+              ON CONFLICT(host_id) DO UPDATE SET name = excluded.name, host_pub = excluded.host_pub, device_id = excluded.device_id,
+                device_key_sealed = excluded.device_key_sealed, last_addresses = excluded.last_addresses, paired_as = excluded.paired_as,
+                paired_at = excluded.paired_at`;
+          }),
+        ).pipe(Effect.orDie);
+
+      /** One pairing, step by step; `emit` reports each phase, the last being `paired` or `refused`. */
+      const pair = async (address: string, port: number, sealer: Sealer, emit: (p: PairingPhase) => void, aborted: Promise<void>): Promise<void> => {
+        const account = await Effect.runPromise(auth.account);
+        if (account === undefined) return emit({ phase: "refused", reason: "closed" });
+        emit({ phase: "connecting" });
+        const conn = await Promise.race([openConn(address, port), aborted.then(() => undefined)]);
+        if (conn === undefined) return emit({ phase: "refused", reason: "closed" });
+        const link: Conn = conn;
+        void aborted.then(() => conn.close());
+        try {
+          const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+          const devicePub = (publicKey.export({ format: "jwk" }) as { x: string }).x;
+          const clientNonce = randomBytes(NONCE_BYTES).toString(B64URL);
+          const google = await Effect.runPromise(auth.googleVerification);
+          const hasGoogle = account.googleSub !== null && google.clientId !== undefined;
+          conn.send({
+            v: PAIR_PROTOCOL_VERSION,
+            deviceName: await deviceName(),
+            appVersion: config.appVersion,
+            account: { name: account.name.slice(0, PAIR_NAME_MAX), email: account.email, clientAccountId: account.userId },
+            devicePub,
+            commit: commit(clientNonce),
+            ...(hasGoogle ? { googleClientId: google.clientId } : {}),
+          });
+          const host = await withTimeout(conn.next(), PAIR_STEP_TIMEOUT_MS, undefined);
+          if (host === undefined) return emit({ phase: "refused", reason: "closed" });
+          if (host.refused !== undefined) return emit({ phase: "refused", reason: refusalOf(host.refused) });
+          const { hostId, hostPub, hostNonce, hostName } = host;
+          if (!text(hostId, PAIR_ID_MAX) || !isB64url(hostPub, ED25519_KEY_BYTES) || !isB64url(hostNonce, NONCE_BYTES) || !text(hostName, PAIR_NAME_MAX * 2)) {
+            return emit({ phase: "refused", reason: "closed" });
+          }
+
+          // Step 3: a fresh ID token bound to this device key and this host nonce.
+          if (hasGoogle) {
+            const round = await Effect.runPromiseExit(auth.freshIdToken(idTokenNonce(devicePub, hostNonce)));
+            if (Exit.isSuccess(round)) {
+              emit({ phase: "browser", url: round.value.url });
+              const fiber = Effect.runFork(round.value.token);
+              void aborted.then(() => Effect.runFork(Fiber.interrupt(fiber)));
+              // The host may end the request meanwhile (its window closed): that wins.
+              const early = conn.next();
+              const token = await Promise.race([
+                Effect.runPromise(Fiber.await(fiber)).then((exit) => ({ kind: "token" as const, value: Exit.isSuccess(exit) ? exit.value : undefined })),
+                early.then((m) => ({ kind: "host" as const, value: m })),
+              ]);
+              if (token.kind === "host") {
+                Effect.runFork(Fiber.interrupt(fiber));
+                return emit({ phase: "refused", reason: refusalOf(token.value?.refused) });
+              }
+              // Without a token (the round was cancelled) the pairing goes on, "not verified".
+              if (token.value !== undefined) conn.send({ googleIdToken: token.value });
+              conn.send({ clientNonce });
+              return await afterCode(early);
+            }
+          }
+          conn.send({ clientNonce });
+          return await afterCode(conn.next());
+
+          /** Step 4 sent: show the code, then wait for the host's answer or "Codes don't match". */
+          async function afterCode(answer: Promise<Record<string, unknown> | undefined>): Promise<void> {
+            emit({ phase: "code", code: sas(hostPub as string, devicePub, hostNonce as string, clientNonce), hostName: hostName as string });
+            const rejected = new Promise<"reject">((resolve) => {
+              rejectCurrent = () => resolve("reject");
+            });
+            const outcome = await Promise.race([answer, rejected]);
+            rejectCurrent = undefined;
+            if (outcome === "reject") {
+              link.send({ reject: "mismatch" });
+              return emit({ phase: "refused", reason: "mismatch" });
+            }
+            if (outcome === undefined) return emit({ phase: "refused", reason: "closed" });
+            if (outcome.paired !== true) return emit({ phase: "refused", reason: refusalOf(outcome.refused) });
+            const deviceId = outcome.deviceId;
+            const pairedAs = (PAIRED_AS as readonly unknown[]).includes(outcome.pairedAs) ? (outcome.pairedAs as PairedAs) : undefined;
+            if (typeof deviceId !== "string" || !DEVICE_ID.test(deviceId) || pairedAs === undefined) return emit({ phase: "refused", reason: "closed" });
+            const der = privateKey.export(PKCS8_DER);
+            const sealedKey = sealer.seal(der);
+            der.fill(0);
+            await Effect.runPromise(
+              store({ hostId: hostId as string, name: hostName as string, hostPub: hostPub as string, deviceId, sealedKey, address, pairedAs }),
+            );
+            emit({ phase: "paired", hostId: hostId as string });
+          }
+        } finally {
+          conn.close();
+        }
+      };
+
+      const start: PairingClientShape["start"] = (address, port) =>
+        Stream.fromEffect(
+          Effect.gen(function* () {
+            if ((yield* auth.account) === undefined) return yield* new NotSignedIn();
+            if (config.sealer === undefined) return yield* new RemoteUnavailable({ reason: "no-keychain" });
+            return config.sealer;
+          }),
+        ).pipe(
+          Stream.flatMap((sealer) =>
+            Stream.callback<PairingPhase>((queue) =>
+              Effect.gen(function* () {
+                let abort = () => {};
+                const aborted = new Promise<void>((resolve) => {
+                  abort = resolve;
+                });
+                // The renderer let go (the dialog closed): the socket and the browser round end.
+                yield* Effect.addFinalizer(() => Effect.sync(() => abort()));
+                void pair(address, port, sealer, (p) => Queue.offerUnsafe(queue, p), aborted)
+                  .catch(() => Queue.offerUnsafe(queue, { phase: "refused", reason: "closed" }))
+                  .finally(() => Queue.endUnsafe(queue));
+              }),
+            ),
+          ),
+        );
+
+      return {
+        discovered: discoverHosts({ type: config.bonjourType, testBind: config.testBind, pairedHostIds }),
+        start,
+        rejectCode: Effect.sync(() => rejectCurrent?.()),
+        list: run(
+          Effect.gen(function* () {
+            const s = yield* SqlClient.SqlClient;
+            const rows = yield* s<{ hostId: string; name: string; pairedAs: PairedAs }>`
+              SELECT host_id AS hostId, name, paired_as AS pairedAs FROM paired_hosts ORDER BY paired_at, host_id`;
+            return rows.map((r) => ({ hostId: r.hostId, name: r.name, pairedAs: r.pairedAs }));
+          }),
+        ).pipe(Effect.orDie),
+        forget: (hostId) =>
+          run(
+            Effect.gen(function* () {
+              const s = yield* SqlClient.SqlClient;
+              yield* s`DELETE FROM paired_hosts WHERE host_id = ${hostId}`;
+            }),
+          ).pipe(Effect.orDie),
+      } satisfies PairingClientShape;
+    }),
+  );

@@ -1,19 +1,31 @@
 import { RemoteRpcs } from "@aftermath/contracts";
 import { Effect } from "effect";
+import { PairingClient } from "../remote/pairing-client.js";
 import { RemoteService } from "../remote/remote-service.js";
 import { dbBoundary, dbBoundaryStream } from "./chat.js";
 
 /**
- * Remote access on the host (remote-access Task 4): host-only RPCs, served on the loopback app to
- * this Mac's own renderer and never on the LAN app (access table: Task 9).
+ * Remote access (remote-access Tasks 4–5): the host's RPCs (remote access, the pairing window and
+ * the owner's decision) and the client's own pairing RPCs. All are `host-only` in the access table:
+ * served to this Mac's own renderer, never to a remote caller.
  */
 export const remoteHandlersLayer = RemoteRpcs.toLayer(
   Effect.gen(function* () {
     const remote = yield* RemoteService;
+    const client = yield* PairingClient;
     return {
       SetRemoteAccess: ({ on }) => remote.setOn(on).pipe(dbBoundary("SetRemoteAccess")),
       WatchRemoteHost: () => remote.watch.pipe(dbBoundaryStream("WatchRemoteHost")),
       DismissRemoteNotice: () => remote.dismissNotice.pipe(dbBoundary("DismissRemoteNotice")),
+      OpenPairingWindow: () => remote.openPairing.pipe(dbBoundary("OpenPairingWindow")),
+      ClosePairingWindow: () => remote.closePairing.pipe(dbBoundary("ClosePairingWindow")),
+      DecidePairing: ({ requestId, decision, grants, sameAs }) =>
+        remote.decidePairing(requestId, decision, grants, sameAs).pipe(dbBoundary("DecidePairing")),
+      WatchDiscoveredHosts: () => client.discovered.pipe(dbBoundaryStream("WatchDiscoveredHosts")),
+      StartPairing: ({ address, port }) => client.start(address, port).pipe(dbBoundaryStream("StartPairing")),
+      RejectCode: () => client.rejectCode.pipe(dbBoundary("RejectCode")),
+      ListPairedHosts: () => client.list.pipe(dbBoundary("ListPairedHosts")),
+      ForgetHost: ({ hostId }) => client.forget(hostId).pipe(dbBoundary("ForgetHost")),
     };
   }),
 );

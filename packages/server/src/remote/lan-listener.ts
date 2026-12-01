@@ -278,6 +278,8 @@ export interface LanListenerConfig {
   readonly pairingOpen: () => boolean;
   /** The RPC server's WebSocket route; served at `/rpc` for signed devices (absent: no `/rpc`). */
   readonly rpc?: LanRpcRoute | undefined;
+  /** The pairing WebSocket (Task 5), served at `/pair`; the guard lets it through only while `pairingOpen()`. */
+  readonly pair?: LanRpcRoute | undefined;
 }
 
 /** The RPC server's WebSocket upgrade, as `RpcServer.makeProtocolWithHttpEffectWebsocket` makes it. */
@@ -294,10 +296,12 @@ export const serveLan = (config: LanListenerConfig): Effect.Effect<void, never, 
     yield* Effect.addFinalizer(() => Effect.sync(() => tracker.destroyAll()));
     const helloAllowed = makeHelloBucket(Date.now);
     const rpc = config.rpc;
-    const routes =
+    const pair = config.pair;
+    const withRpc =
       rpc === undefined
         ? helloRoute(config.identity)
         : Layer.merge(helloRoute(config.identity), HttpRouter.use((router) => router.add("GET", RPC_PATH, rpc)));
+    const routes = pair === undefined ? withRpc : Layer.merge(withRpc, HttpRouter.use((router) => router.add("GET", PAIR_PATH, pair)));
     const app = routes.pipe(Layer.provide(lanGuard(config.verifier, tracker, config.pairingOpen, helloAllowed)));
     const serverLayer = HttpRouter.serve(app, { disableListenLog: true, disableLogger: true }).pipe(
       Layer.provideMerge(

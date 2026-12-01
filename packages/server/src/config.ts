@@ -17,6 +17,7 @@ import {
   DIAGNOSTICS_ENV,
   ELECTRON_PROFILE_DIR,
   KEYCHAIN_DIR,
+  PAIRING_WINDOW_MS,
   PROFILE_MARKER,
   PROFILES,
   type Profile,
@@ -154,6 +155,8 @@ export interface ServerConfig {
   readonly testDnsSd: string | undefined;
   /** E2E only (`AFTERMATH_TEST_REMOTE_VERIFY_DELAY_MS`, 1..`TEST_VERIFY_DELAY_MAX_MS`): each device lookup waits this long. */
   readonly testRemoteVerifyDelayMs: number | undefined;
+  /** E2E only (`AFTERMATH_TEST_PAIRING_WINDOW_MS`, 1..`PAIRING_WINDOW_MS`): the pairing window lasts this long. */
+  readonly testPairingWindowMs: number | undefined;
   /** E2E only (`AFTERMATH_TEST_DROP_ACCESS_TAG`, an RPC tag): removed from the access table before the boot check. */
   readonly testDropAccessTag: string | undefined;
 }
@@ -208,6 +211,7 @@ export const readConfig = (
       testLanTap: undefined,
       testDnsSd: undefined,
       testRemoteVerifyDelayMs: undefined,
+      testPairingWindowMs: undefined,
       testDropAccessTag: undefined,
     };
   }
@@ -239,6 +243,7 @@ export const readConfig = (
     testLanTap: testAbsolutePath(env.AFTERMATH_TEST_LAN_TAP),
     testDnsSd: testAbsolutePath(env.AFTERMATH_TEST_DNS_SD),
     testRemoteVerifyDelayMs: testVerifyDelay(env.AFTERMATH_TEST_REMOTE_VERIFY_DELAY_MS),
+    testPairingWindowMs: testPairingWindow(env.AFTERMATH_TEST_PAIRING_WINDOW_MS),
     testDropAccessTag: RPC_TAG.test(env.AFTERMATH_TEST_DROP_ACCESS_TAG ?? "") ? env.AFTERMATH_TEST_DROP_ACCESS_TAG : undefined,
   };
 };
@@ -252,6 +257,13 @@ const testVerifyDelay = (raw: string | undefined): number | undefined => {
   if (raw === undefined || !/^[1-9][0-9]*$/.test(raw)) return undefined;
   const n = Number(raw);
   return n <= TEST_VERIFY_DELAY_MAX_MS ? n : undefined;
+};
+
+/** `AFTERMATH_TEST_PAIRING_WINDOW_MS`: 1..`PAIRING_WINDOW_MS` (a test only ever shortens the window). */
+const testPairingWindow = (raw: string | undefined): number | undefined => {
+  if (raw === undefined || !/^[1-9][0-9]*$/.test(raw)) return undefined;
+  const n = Number(raw);
+  return n <= PAIRING_WINDOW_MS ? n : undefined;
 };
 
 /** A test service type: never `_aftermath._tcp`, one id per test. */

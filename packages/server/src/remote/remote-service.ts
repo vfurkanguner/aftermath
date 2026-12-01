@@ -1,6 +1,17 @@
 import { execFile } from "node:child_process";
 import { hostname } from "node:os";
-import { ADVERT_RETRY_DELAYS_MS, BONJOUR_TXT_VERSION, NotSignedIn, RemoteUnavailable, type RemoteHostState, type RemoteNotice, type RemoteProblem } from "@aftermath/contracts";
+import {
+  ADVERT_RETRY_DELAYS_MS,
+  BONJOUR_TXT_VERSION,
+  type NotFound,
+  NotSignedIn,
+  PAIRING_WINDOW_MS,
+  RemoteOff,
+  RemoteUnavailable,
+  type RemoteHostState,
+  type RemoteNotice,
+  type RemoteProblem,
+} from "@aftermath/contracts";
 import { Cause, Context, Effect, Exit, Fiber, Layer, Option, Scope, Semaphore, Stream, SubscriptionRef } from "effect";
 import { SqlClient } from "effect/sql";
 import { AuthService } from "../auth/auth-service.js";
@@ -13,6 +24,7 @@ import { openRemotePids, setDnsSdBinary } from "./dns-sd.js";
 import { ensureIdentity, type HostIdentity, loadIdentity, resetIdentity } from "./identity.js";
 import { type LanRpcRoute, serveLan } from "./lan-listener.js";
 import { makeNonceCache } from "./nonce-cache.js";
+import { makePairingHost, type PairingHost } from "./pairing-host.js";
 import { makeVerifier } from "./signing.js";
 
 /*
@@ -46,6 +58,8 @@ export interface RemoteServiceConfig {
   readonly testDnsSd?: string | undefined;
   /** E2E (`AFTERMATH_TEST_REMOTE_VERIFY_DELAY_MS`): each device lookup waits this long. */
   readonly testVerifyDelayMs?: number | undefined;
+  /** E2E (`AFTERMATH_TEST_PAIRING_WINDOW_MS`): the pairing window lasts this long instead of `PAIRING_WINDOW_MS`. */
+  readonly testPairingWindowMs?: number | undefined;
 }
 
 export interface RemoteServiceShape {
@@ -54,6 +68,11 @@ export interface RemoteServiceShape {
   readonly dismissNotice: Effect.Effect<void>;
   /** Emits at once, then on every change. */
   readonly watch: Stream.Stream<RemoteHostState>;
+  /** The owner opens the pairing window (remote access must be on, the owner signed in). */
+  readonly openPairing: Effect.Effect<void, NotSignedIn | RemoteOff>;
+  readonly closePairing: Effect.Effect<void>;
+  /** The owner's answer to the pending pairing request. */
+  readonly decidePairing: (requestId: string, decision: "approve" | "deny", grants: readonly string[], sameAs: string | undefined) => Effect.Effect<void, NotFound>;
 }
 
 export class RemoteService extends Context.Service<RemoteService, RemoteServiceShape>()("aftermath/RemoteService") {}
@@ -114,19 +133,31 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         );
       }
 
+      /** Made below (it publishes this state); read by the snapshot. */
+      let pairingHost: PairingHost | undefined;
       const snapshot = (): RemoteHostState => ({
         on: running !== null,
         hostId: identity?.hostId ?? null,
         hostPub: identity?.publicKeyRaw ?? null,
         port: identity === undefined ? null : port,
         hostName,
-        pairing: null,
+        pairing: pairingHost?.state() ?? null,
         connected: [],
         problem,
         notice,
       });
       const stateRef = yield* SubscriptionRef.make<RemoteHostState>(snapshot());
       const publish = Effect.suspend(() => SubscriptionRef.set(stateRef, snapshot()));
+      // Pairing (Task 5): the window lives only while remote access is on.
+      const pairing = makePairingHost({
+        identity: () => (running === null ? undefined : identity),
+        hostName: () => hostName,
+        windowMs: config.testPairingWindowMs ?? PAIRING_WINDOW_MS,
+        auth,
+        sql,
+        publish,
+      });
+      pairingHost = pairing;
 
       // The advert carries the Computer Name: an On waits for it (≤ the `scutil` timeout).
       const nameReady = computerName().then((name) => {
@@ -237,7 +268,9 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
             now: Date.now,
             notBefore: bootedAt,
           });
-          yield* serveLan({ rpc: config.rpc, acceptor, host: config.bindHost, identity: id, verifier, pairingOpen: () => false }).pipe(Scope.provide(scope));
+          yield* serveLan({ rpc: config.rpc, pair: pairing.route, acceptor, host: config.bindHost, identity: id, verifier, pairingOpen: pairing.isOpen }).pipe(
+            Scope.provide(scope),
+          );
           const advert = yield* advertOf(id, acceptor.port).pipe(Scope.provide(scope));
           return { advert, listenPort: acceptor.port };
         }).pipe(
@@ -264,7 +297,9 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         if (scope === null) return Effect.void;
         running = null;
         if (problem !== null) problem = null;
-        return publish.pipe(
+        // Off (or a sign-out) closes the pairing window: `/pair` is gone with the listener.
+        return pairing.close.pipe(
+          Effect.andThen(publish),
           Effect.andThen(Scope.close(scope, Exit.void)),
           Effect.tap(() => Effect.sync(() => log("remote access off"))),
         );
@@ -316,6 +351,19 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         yield* publish;
       });
 
-      return { setOn, dismissNotice, watch: SubscriptionRef.changes(stateRef) };
+      const openPairing = Effect.gen(function* () {
+        if (!(yield* auth.signedIn)) return yield* new NotSignedIn();
+        if (running === null) return yield* new RemoteOff();
+        yield* pairing.open;
+      });
+
+      return {
+        setOn,
+        dismissNotice,
+        watch: SubscriptionRef.changes(stateRef),
+        openPairing,
+        closePairing: pairing.close,
+        decidePairing: pairing.decide,
+      };
     }),
   );
