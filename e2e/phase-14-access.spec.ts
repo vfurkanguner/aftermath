@@ -410,8 +410,10 @@ test("access-c-does-everything-in-alpha", async () => {
   expect(thread.projectId).toBe(r.alpha);
   const events = c.stream("SubscribeThread", { threadId: thread.id, afterSeq: 0 });
   const { turnId } = ok<{ turnId: string }>(await c.call("SendMessage", { threadId: thread.id, text: "tools please" }), "SendMessage");
-  const asked = await events.waitFor((v) => v.some((e) => (e as { type?: string }).type === "approval-request"));
-  const request = asked.find((e) => (e as { type?: string }).type === "approval-request") as { requestId: string };
+  // Stored events carry their type and fields in `body`.
+  const isAsk = (e: unknown) => (e as { body?: { type?: string } }).body?.type === "approval-request";
+  const asked = await events.waitFor((v) => v.some(isAsk));
+  const request = (asked.find(isAsk) as { body: { requestId: string } }).body;
   ok(await c.call("RespondToApproval", { threadId: thread.id, requestId: request.requestId, decision: "approve" }), "RespondToApproval");
   const end = await waitTurnEnd(r.a.dataDir, thread.id, turnId);
   expect(end.type).toBe("turn-completed");
