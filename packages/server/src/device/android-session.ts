@@ -1,9 +1,8 @@
 import { randomBytes } from "node:crypto";
-import { closeSync, ftruncateSync, mkdirSync, openSync, readdirSync, readSync, rmSync } from "node:fs";
+import { closeSync, ftruncateSync, mkdtempSync, openSync, readdirSync, readSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import * as grpc from "@grpc/grpc-js";
 import * as protoLoader from "@grpc/proto-loader";
 import type { DeviceInputEvent, DeviceScreen } from "@aftermath/contracts";
@@ -33,7 +32,7 @@ const log = (line: string): void => console.error(`[server] ${line}`);
  * AVD, 804 × 1744, the screen changing every frame): PNG 22 pictures/s (the emulator's PNG encode
  * skipped the rest), RGB888 36/s, RGBA8888 27/s; gRPC carried at most ~155 MB/s in every format.
  * So the pictures travel by the emulator's MMAP transport: it writes each one into a file this
- * server owns (`<keyHome>/frames`, 0700, one 0600 file per stream, removed when the stream ends)
+ * server owns (a 0700 temp dir per server process, one 0600 file per stream, removed when the stream ends)
  * and gRPC carries only the notice; the server reads the picture back (~0.5 ms). Measured: RGB888
  * over gRPC 38 pictures/s at 40-56 % of the server's CPU, over MMAP 46-47/s at 3 %. The emulator
  * may be writing the next picture during a read (the proto warns of tearing): one picture can show
@@ -62,11 +61,41 @@ const BASE_DPI = 160;
 const MIN_PANEL_WIDTH = 64;
 /** Bytes a pixel in the stream's raw RGB888 pictures. */
 const RGB888_BYTES = 3;
-/** The MMAP transport's picture files, under the private key home. */
-const FRAMES_DIR = "frames";
-const FRAMES_DIR_MODE = 0o700;
+/** The MMAP transport's picture files: one private (0700) temp dir per server process. */
+const FRAMES_DIR_PREFIX = "aftermath-frames-";
+const FRAMES_DIR_OF = /^aftermath-frames-(\d+)-[A-Za-z0-9]+$/;
 const FRAME_FILE_MODE = 0o600;
 const FRAME_FILE_ID_BYTES = 6;
+/**
+ * The emulator takes the handle as a `file://` path verbatim. Measured (emulator 36.2.11): a path
+ * with a space, percent-encoded, crashed the emulator. Only these characters are ever handed over;
+ * any other path keeps the pictures on gRPC.
+ */
+const SAFE_HANDLE_PATH = /^[A-Za-z0-9/._-]+$/;
+const FILE_SCHEME = "file://";
+
+const pidAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+let framesDirMade: string | null = null;
+/** This process's frames dir (made once; dirs of server processes that are gone are removed). */
+const framesDir = (): string => {
+  if (framesDirMade !== null) return framesDirMade;
+  const root = tmpdir();
+  for (const name of readdirSync(root)) {
+    const m = FRAMES_DIR_OF.exec(name);
+    if (m !== null && Number(m[1]) !== process.pid && !pidAlive(Number(m[1]))) rmSync(join(root, name), { recursive: true, force: true });
+  }
+  const dir = mkdtempSync(join(root, `${FRAMES_DIR_PREFIX}${process.pid}-`));
+  process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
+  framesDirMade = dir;
+  return dir;
+};
 
 /** The emulator's `Rotation.SkinRotation` each orientation shows once it has turned. */
 const SKIN_ROTATION: Record<string, string> = {
@@ -301,7 +330,7 @@ export const bootAndroid = async (opts: AndroidBootOptions): Promise<{ handle: A
     if (found === undefined) await sleep(DISCOVERY_POLL_MS);
   }
   if (found.grpcPort !== grpcPort || found.grpcToken === undefined) return fail("the emulator's gRPC is not the one asked for");
-  const handle = await connect(found, opts.avd, opts.bootMs, guard, opts.signal, opts.adb, join(opts.keyHome, FRAMES_DIR)).catch((error: unknown) => fail(error instanceof Error ? error.message : String(error)));
+  const handle = await connect(found, opts.avd, opts.bootMs, guard, opts.signal, opts.adb).catch((error: unknown) => fail(error instanceof Error ? error.message : String(error)));
   return { handle, guard };
 };
 
@@ -312,7 +341,6 @@ const connect = async (
   guard: EmulatorGuard,
   signal: AbortSignal,
   adb: AdbBridge,
-  framesDir: string,
 ): Promise<AndroidDeviceHandle> => {
   const Ctor = controller();
   const client = new Ctor(`${LOOPBACK}:${emulator.grpcPort}`, grpc.credentials.createInsecure(), {
@@ -478,10 +506,12 @@ const connect = async (
   const frameFile = (bytes: number): { path: string; fd: number } | null => {
     let path: string | null = null;
     try {
-      mkdirSync(framesDir, { recursive: true, mode: FRAMES_DIR_MODE });
-      // Files a server that died left behind (this process's own are removed when they end).
-      for (const name of readdirSync(framesDir)) if (!name.startsWith(`${process.pid}-`)) rmSync(join(framesDir, name), { force: true });
-      path = join(framesDir, `${process.pid}-${randomBytes(FRAME_FILE_ID_BYTES).toString("hex")}.rgb`);
+      const candidate = join(framesDir(), `${randomBytes(FRAME_FILE_ID_BYTES).toString("hex")}.rgb`);
+      if (!SAFE_HANDLE_PATH.test(candidate)) {
+        log("android: the temp dir's path is not safe to hand to the emulator; pictures come over gRPC");
+        return null;
+      }
+      path = candidate;
       const fd = openSync(path, "w+", FRAME_FILE_MODE);
       ftruncateSync(fd, bytes);
       return { path, fd };
@@ -507,7 +537,7 @@ const connect = async (
       rmSync(file.path, { force: true });
     };
     audit("grpc", ["streamScreenshot", avd.avd]);
-    const transport = file === null ? {} : { transport: { channel: "MMAP", handle: pathToFileURL(file.path).href } };
+    const transport = file === null ? {} : { transport: { channel: "MMAP", handle: `${FILE_SCHEME}${file.path}` } };
     const call = client.streamScreenshot({ format: "RGB888", width: w, height: h, ...transport }, md);
     let ended = false;
     const end = (): void => {
