@@ -605,8 +605,14 @@ test.describe.serial("device tools", () => {
     // Review I3, observed rather than declared: the app's adb server lists only this run's fixture
     // serials, and its live environment carries no USB, no mDNS and no emulator scan.
     const server = appAdbServer();
-    const devices = await hostQuery(server.port, "host:devices-l");
-    const listed = devices.split("\n").map((l) => l.trim().split(/\s+/)[0]!).filter((s) => s !== "");
+    // A connection can be dropped between calls (the emulator's adb port also answers other
+    // servers on this machine); a tool call reconnects it, so the listing is taken right after one.
+    let listed: string[] = [];
+    for (let attempt = 0; attempt < 5 && listed.length === 0; attempt += 1) {
+      await tree(chats.K);
+      const devices = await hostQuery(server.port, "host:devices-l");
+      listed = devices.split("\n").map((l) => l.trim().split(/\s+/)[0]!).filter((s) => s !== "");
+    }
     expect(listed.length, "the server is connected to the fixture emulators").toBeGreaterThan(0);
     expect(listed.filter((s) => !adbSerials.has(s)), "a device outside the fixture emulators").toEqual([]);
     for (const switchOn of ["ADB_USB=0", "ADB_MDNS=0", "ADB_EMU=0"]) expect(server.env, `the server runs with ${switchOn}`).toContain(` ${switchOn}`);
