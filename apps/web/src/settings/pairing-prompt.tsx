@@ -1,4 +1,4 @@
-import { PAIRING_COPY, type PairingRequest } from "@aftermath/contracts";
+import { PAIRING_COPY, pairingCopy, type PairingRequest } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -13,22 +13,29 @@ export const reopenPairingPrompt = (): void => {
   window.dispatchEvent(new Event(REOPEN_EVENT));
 };
 
-const whoLine = (request: PairingRequest): string =>
-  `${request.kind === "owner" ? PAIRING_COPY.youAnotherMac : PAIRING_COPY.anotherPerson} · ${
-    request.verification === "google" ? PAIRING_COPY.verifiedByGoogle : PAIRING_COPY.notVerified
-  }`;
+const kindCopy = (request: PairingRequest): string => (request.kind === "owner" ? PAIRING_COPY.youAnotherMac : PAIRING_COPY.anotherPerson);
+const verificationCopy = (request: PairingRequest): string => (request.verification === "google" ? PAIRING_COPY.verifiedByGoogle : PAIRING_COPY.notVerified);
+const SEP = " · ";
 
 /**
  * The host owner's prompt (remote-access spec, "Pairing protocol", step 7), over whatever view is
- * open: the account (name, email, verification), "You (another Mac)" or "Another person", the
- * device and the comparison code; for another person, the projects to grant (none ticked). Approve
- * or Deny. Shown only on this Mac's own window (the RPCs are host-only). Dismissing it (Escape, the
- * overlay) is "later", never a Deny (review M6): the request stays pending, nothing counts toward the
- * three refusals, and Settings → Remote access offers "Review" to bring it back.
+ * open. Its first line names `{name} · {verification} · {device} · {class}` ("Ayşe · verified by
+ * Google · Ayşe's MacBook Air · Another person"), then the email and the comparison code. For another
+ * person:
+ * - matched by verified `sub`: that account, its grants shown ticked;
+ * - else, when the host knows people, "New account" (chosen) or "Same person as {name}"; the chosen
+ *   account's grants show ticked;
+ * - the projects to grant: none ticked beyond what the account already has (a pairing only adds).
+ * Approve waits for the other Mac's "Codes match" (both sides confirm); Deny works any time. Shown
+ * only on this Mac's own window (the RPCs are host-only). Dismissing it (Escape, the overlay) is
+ * "later", never a Deny (review M6): the request stays pending, nothing counts toward the three
+ * refusals, and Settings → Remote access offers "Review" to bring it back.
  */
 export function PairingPrompt() {
   const [pending, setPending] = useState<PairingRequest | null>(null);
   const [grants, setGrants] = useState<ReadonlySet<string>>(new Set());
+  /** "Same person as": the chosen account; null is "New account". */
+  const [sameAs, setSameAs] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [dismissed, setDismissed] = useState<string | null>(null);
   const workspace = useWorkspace();
@@ -49,12 +56,23 @@ export function PairingPrompt() {
     [],
   );
   const requestId = pending?.requestId ?? null;
-  useEffect(() => setGrants(new Set()), [requestId]);
+  useEffect(() => {
+    setGrants(new Set());
+    setSameAs(null);
+  }, [requestId]);
 
   if (pending === null || dismissed === pending.requestId) return null;
+  const person = pending.kind === "person";
+  const matched = pending.matchedAccountId === null ? undefined : pending.accounts.find((a) => a.accountId === pending.matchedAccountId);
+  const choosing = person && matched === undefined && pending.accounts.length > 0;
+  const target = matched ?? (sameAs === null ? undefined : pending.accounts.find((a) => a.accountId === sameAs));
+  const already = new Set(target?.grants ?? []);
   const decide = (decision: "approve" | "deny") => {
     setBusy(true);
-    void call((c) => c.DecidePairing({ requestId: pending.requestId, decision, grants: [...grants] })).finally(() => setBusy(false));
+    const added = [...grants].filter((id) => !already.has(id));
+    void call((c) =>
+      c.DecidePairing({ requestId: pending.requestId, decision, grants: added, ...(choosing && sameAs !== null ? { sameAs } : {}) }),
+    ).finally(() => setBusy(false));
   };
   const toggle = (projectId: string) =>
     setGrants((before) => {
@@ -70,15 +88,22 @@ export function PairingPrompt() {
       <DialogContent data-testid="pairing-prompt" showCloseButton={false} className="max-w-md">
         <DialogHeader>
           <DialogTitle>{PAIRING_COPY.promptTitle}</DialogTitle>
-          <DialogDescription data-testid="pairing-prompt-who">{whoLine(pending)}</DialogDescription>
+          <DialogDescription data-testid="pairing-prompt-who" className="text-text">
+            <span data-testid="pairing-prompt-name">{pending.account.name}</span>
+            {SEP}
+            <span data-testid="pairing-prompt-verification">{verificationCopy(pending)}</span>
+            {SEP}
+            <span data-testid="pairing-prompt-device">{pending.deviceName}</span>
+            {SEP}
+            <span data-testid="pairing-prompt-kind">{kindCopy(pending)}</span>
+          </DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-1 text-sm">
-          <span data-testid="pairing-prompt-account" className="text-text">
-            {pending.account.email === null ? pending.account.name : `${pending.account.name} · ${pending.account.email}`}
-          </span>
-          <span data-testid="pairing-prompt-device" className="text-text-muted">
-            {pending.deviceName}
-          </span>
+          {pending.account.email === null ? null : (
+            <span data-testid="pairing-prompt-email" className="text-text-muted">
+              {pending.account.email}
+            </span>
+          )}
           {pending.previouslyRevoked ? (
             <span data-testid="pairing-prompt-revoked" className="text-xs text-danger">
               {PAIRING_COPY.previouslyRevoked}
@@ -88,23 +113,54 @@ export function PairingPrompt() {
         <p data-testid="pairing-prompt-code" className="text-center font-mono text-3xl tracking-widest text-text tabular-nums">
           {formatCode(pending.code)}
         </p>
-        {pending.kind === "person" ? (
-          <fieldset data-testid="pairing-prompt-projects" className="flex flex-col gap-1.5">
-            <legend className="mb-1 text-xs text-text-muted">{PAIRING_COPY.promptProjects}</legend>
-            {projects.length === 0 ? <span className="text-xs text-text-muted">{PAIRING_COPY.promptNoProjects}</span> : null}
-            {projects.map((p) => (
-              <label key={p.id} className="flex items-center gap-2 text-sm text-text">
-                <input type="checkbox" data-testid="pairing-prompt-project" data-project-id={p.id} checked={grants.has(p.id)} onChange={() => toggle(p.id)} />
-                <span className="truncate">{p.name}</span>
+        {choosing ? (
+          <fieldset data-testid="pairing-prompt-account-choice" className="flex flex-col gap-1.5">
+            <legend className="mb-1 text-xs text-text-muted">{PAIRING_COPY.accountChoice}</legend>
+            <label data-testid="pairing-prompt-new-account" className="flex items-center gap-2 text-sm text-text">
+              <input type="radio" name="pairing-account" checked={sameAs === null} onChange={() => setSameAs(null)} />
+              <span>{PAIRING_COPY.newAccount}</span>
+            </label>
+            {pending.accounts.map((a) => (
+              <label key={a.accountId} data-testid="pairing-prompt-same-as" data-account-id={a.accountId} className="flex items-center gap-2 text-sm text-text">
+                <input type="radio" name="pairing-account" checked={sameAs === a.accountId} onChange={() => setSameAs(a.accountId)} />
+                <span className="truncate">{pairingCopy(PAIRING_COPY.sameAs, { name: a.name })}</span>
               </label>
             ))}
           </fieldset>
         ) : null}
+        {person ? (
+          <fieldset data-testid="pairing-prompt-projects" className="flex flex-col gap-1.5">
+            <legend className="mb-1 text-xs text-text-muted">{PAIRING_COPY.promptProjects}</legend>
+            {projects.length === 0 ? <span className="text-xs text-text-muted">{PAIRING_COPY.promptNoProjects}</span> : null}
+            {projects.map((p) => {
+              const has = already.has(p.id);
+              return (
+                <label key={p.id} className="flex items-center gap-2 text-sm text-text">
+                  <input
+                    type="checkbox"
+                    data-testid="pairing-prompt-project"
+                    data-project-id={p.id}
+                    checked={has || grants.has(p.id)}
+                    disabled={has}
+                    onChange={() => toggle(p.id)}
+                  />
+                  <span className="truncate">{p.name}</span>
+                  {has ? <span className="text-xs text-text-muted">{PAIRING_COPY.alreadyGranted}</span> : null}
+                </label>
+              );
+            })}
+          </fieldset>
+        ) : null}
+        {pending.clientConfirmed ? null : (
+          <p data-testid="pairing-prompt-waiting" className="text-xs text-text-muted">
+            {pairingCopy(PAIRING_COPY.waitingForDevice, { deviceName: pending.deviceName })}
+          </p>
+        )}
         <DialogFooter>
           <Button type="button" variant="outline" data-testid="pairing-prompt-deny" disabled={busy} onClick={() => decide("deny")}>
             {PAIRING_COPY.deny}
           </Button>
-          <Button type="button" data-testid="pairing-prompt-approve" disabled={busy} onClick={() => decide("approve")}>
+          <Button type="button" data-testid="pairing-prompt-approve" disabled={busy || !pending.clientConfirmed} onClick={() => decide("approve")}>
             {PAIRING_COPY.approve}
           </Button>
         </DialogFooter>

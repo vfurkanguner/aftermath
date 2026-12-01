@@ -20,7 +20,9 @@ const errorCopy = (error: unknown): string => {
 /**
  * The client's pairing with one host (remote-access spec, "Pairing protocol", client screen):
  * connecting, the Google round in the system browser (`Signing in in your browser…`), then the
- * comparison code with `Confirm on {hostName}` and `Codes don't match`, then paired or refused.
+ * comparison code with `Confirm on {hostName}`, `Codes match` and `Codes don't match`; after
+ * `Codes match`, the host owner's Approve is awaited; then paired or refused. Nothing is stored
+ * before both this Mac's user and the host's owner confirmed.
  * Unmounting (the dialog closed) ends the pairing on both sides. Each phase is `data-phase`.
  */
 export function PairingScreen({
@@ -50,7 +52,7 @@ export function PairingScreen({
       return Stream.runForEach(client.StartPairing({ address, port }), (next) =>
         Effect.sync(() => {
           setView(next);
-          if (next.phase === "code") setNamed(next.hostName);
+          if (next.phase === "code" || next.phase === "confirmed") setNamed(next.hostName);
           if (next.phase === "paired") paired.current();
         }),
       ).pipe(Effect.catch((error) => Effect.sync(() => setView({ phase: "error", message: errorCopy(error) }))));
@@ -84,6 +86,24 @@ export function PairingScreen({
             {pairingCopy(PAIRING_COPY.confirmOn, { hostName: view.hostName })}
           </p>
           <p data-testid="pairing-code" className="font-mono text-3xl tracking-widest text-text tabular-nums">
+            {formatCode(view.code)}
+          </p>
+          <div className="flex gap-2">
+            <ActionButton testId="pairing-mismatch" danger onClick={() => void call((c) => c.RejectCode({}))}>
+              {PAIRING_COPY.codesDontMatch}
+            </ActionButton>
+            <ActionButton testId="pairing-match" onClick={() => void call((c) => c.ConfirmCode({}))}>
+              {PAIRING_COPY.codesMatch}
+            </ActionButton>
+          </div>
+        </>
+      ) : null}
+      {view.phase === "confirmed" ? (
+        <>
+          <p data-testid="pairing-waiting" className="text-sm text-text">
+            {pairingCopy(PAIRING_COPY.waitingForHost, { hostName: view.hostName })}
+          </p>
+          <p data-testid="pairing-code" className="font-mono text-3xl tracking-widest text-text-muted tabular-nums">
             {formatCode(view.code)}
           </p>
           <ActionButton testId="pairing-mismatch" danger onClick={() => void call((c) => c.RejectCode({}))}>
