@@ -32,12 +32,21 @@ const DEVICE_TYPE_LABEL = "Device type";
 const RUNTIME_LABEL = "Runtime";
 const OPTIONS_LOADING = "Looking for runtimes…";
 const CREATE_FAILED = "Couldn't create the simulator";
+/** Why a create failed, by the server's reason (fix round 1: each one said). */
+const CREATE_FAILED_BY: Record<string, string> = {
+  invalid: "That runtime or device type is no longer installed. Pick again.",
+  failed: "Xcode's simctl couldn't create it. Try again, or check the runtime in Xcode › Settings › Components.",
+  "server-stopping": "Aftermath is quitting. Try again after it restarts.",
+};
+const OPTIONS_FAILED = "Couldn't list the installed runtimes";
+const RETRY = "Try again";
 const DELETE = "Delete";
 const DELETE_LABEL = "Delete simulator";
 const DELETE_ASK = (name: string): string => `Delete "${name}"? Its apps and data go with it.`;
 const DELETE_FAILED: Record<string, string> = {
   "in-use": "It's open in a chat. Close it there first.",
   "not-found": "That simulator is already gone.",
+  busy: "It's being deleted already.",
 };
 const DELETE_FAILED_OTHER = "Couldn't delete the simulator";
 const IPHONE_FAMILY = "iPhone";
@@ -166,12 +175,15 @@ function NewSimulator({ onCreated, onCancel }: { onCreated: (device: IosDevice) 
   const [deviceType, setDeviceType] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [optionsFailed, setOptionsFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let live = true;
+    setOptionsFailed(false);
     void call((c) => c.ListSimulatorOptions({})).then((r) => {
       if (!live) return;
       if (!r.ok) {
-        setError(LIST_FAILED);
+        setOptionsFailed(true);
         return;
       }
       setOptions(r.value);
@@ -186,7 +198,7 @@ function NewSimulator({ onCreated, onCancel }: { onCreated: (device: IosDevice) 
     return () => {
       live = false;
     };
-  }, []);
+  }, [attempt]);
   const types = options?.runtimes.find((r) => r.identifier === runtime)?.deviceTypes ?? [];
   const typeName = types.find((t) => t.identifier === deviceType)?.name ?? "";
   const create = (): void => {
@@ -196,14 +208,22 @@ function NewSimulator({ onCreated, onCancel }: { onCreated: (device: IosDevice) 
     void call((c) => c.CreateSimulator({ runtime, deviceType, name: typeName })).then((r) => {
       setBusy(false);
       if (r.ok) onCreated(r.value);
-      else setError(CREATE_FAILED);
+      else setError(CREATE_FAILED_BY[reasonOf(r.error)] ?? CREATE_FAILED);
     });
   };
   const empty = options !== null && options.runtimes.length === 0;
   return (
     <div data-testid="new-simulator" data-runtime={runtime} data-device-type={deviceType} className="flex flex-col gap-2 rounded-md border border-border p-2">
       <p className="text-xs font-medium text-text">{NEW_SIMULATOR}</p>
-      {options === null && error === null ? <p className="text-xs text-text-muted">{OPTIONS_LOADING}</p> : null}
+      {options === null && !optionsFailed ? <p className="text-xs text-text-muted">{OPTIONS_LOADING}</p> : null}
+      {optionsFailed ? (
+        <div className="flex items-center gap-2 text-xs text-text-muted">
+          <span data-testid="new-simulator-options-failed">{OPTIONS_FAILED}</span>
+          <Button data-testid="new-simulator-retry" variant="ghost" size="xs" onClick={() => setAttempt((n) => n + 1)}>
+            {RETRY}
+          </Button>
+        </div>
+      ) : null}
       {empty ? <p className="text-xs text-text-muted">{NO_RUNTIME}</p> : null}
       {options !== null && !empty ? (
         <>
