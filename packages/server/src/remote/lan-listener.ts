@@ -198,7 +198,9 @@ export const serveLan = (config: LanListenerConfig): Effect.Effect<void, never, 
         }),
       ),
     );
-    yield* Layer.build(serverLayer).pipe(Effect.orDie);
+    // A memo map of its own: built with the caller's, `HttpRouter.serve` would reuse the loopback
+    // app's router (memoized there), and the LAN requests would be routed through the loopback app.
+    yield* Layer.buildWithMemoMap(serverLayer, Layer.makeMemoMapUnsafe(), yield* Effect.scope).pipe(Effect.orDie);
     // Each accepted connection goes to the HTTP server, as a listening server's would.
     yield* Stream.runForEach(config.acceptor.accept, (socket) => Effect.sync(() => server.emit("connection", socket))).pipe(Effect.forkScoped);
   });
