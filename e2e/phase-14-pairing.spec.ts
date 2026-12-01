@@ -1260,14 +1260,15 @@ test("pairing-one-pending", async () => {
   await signInOwner(a);
   const host = await turnOn(a);
   await openWindow(a);
-  const first = await rawToCode(host.port, { deviceName: "First Mac", name: "First" });
-  const pending = await pendingOf(a);
+  const first = await test.step("first requester reaches its code", () => rawToCode(host.port, { deviceName: "First Mac", name: "First" }));
+  expect(first.refused, "the first requester is answered").toBeUndefined();
+  const pending = await test.step("A shows the first request", () => pendingOf(a));
   expect(pending.code).toBe(first.code);
   // A second requester while one is pending: `busy`, and the first is untouched.
-  const second = await rawToCode(host.port, { deviceName: "Second Mac", name: "Second" });
-  const stillPending = await pendingOf(a);
+  const second = await test.step("second requester", () => rawToCode(host.port, { deviceName: "Second Mac", name: "Second" }));
+  const stillPending = await test.step("first still pending", () => pendingOf(a));
   // The host's Approve needs the client's "Codes match" first: before it, nothing is stored.
-  const early = await decide(a, pending.requestId, "approve");
+  const early = await test.step("approve before confirm", () => decide(a, pending.requestId, "approve"));
   const devicesEarly = query(join(a.dataDir, DB_FILE), `SELECT id FROM paired_devices`);
   const { prompt } = await readPrompt(a);
   await expect(prompt.getByTestId("pairing-prompt-approve")).toBeDisabled();
