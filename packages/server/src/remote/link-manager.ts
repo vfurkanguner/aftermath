@@ -1,5 +1,5 @@
 import { createPrivateKey, type KeyObject, randomBytes, sign } from "node:crypto";
-import { Agent, type ClientRequestArgs } from "node:http";
+import { Agent, type ClientRequestArgs, request as httpRequest } from "node:http";
 import type { Duplex } from "node:stream";
 import {
   HEADER_DEVICE,
@@ -29,8 +29,10 @@ import {
   type RemoteLinkHint,
   type RemoteLinkState,
   RPC_PATH,
+  UNPAIR_PATH,
+  UNPAIR_TIMEOUT_MS,
 } from "@aftermath/contracts";
-import { Context, Effect, Layer, Queue, Stream } from "effect";
+import { Context, Effect, Exit, Layer, Queue, Stream } from "effect";
 import { SqlClient } from "effect/sql";
 import WebSocket from "ws";
 import type { Sealer } from "../auth/sealed.js";
@@ -162,6 +164,13 @@ export interface LinkManagerConfig {
   /** The routes discovery sees for a host now (empty when it is not advertising). */
   readonly discover: (hostId: string) => Promise<readonly LanRoute[]>;
   readonly now?: () => number;
+  /**
+   * This Mac's sign-outs (Task 10): pairing follows the account. On each, a signed `POST /unpair` goes
+   * to every host this Mac pairs with (each bounded by `UNPAIR_TIMEOUT_MS`), then every pin and device
+   * key is deleted and the links end (`removed`). A host it could not reach refuses the deleted key
+   * anyway: the key no longer exists.
+   */
+  readonly signOuts?: Stream.Stream<void> | undefined;
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -579,6 +588,58 @@ export const linkManagerLayer = (config: LinkManagerConfig) =>
             ),
           ),
         );
+
+      /** One signed `POST /unpair` through a proven connection; settles (never fails) within `UNPAIR_TIMEOUT_MS`. */
+      const postUnpair = (l: HostLink): Promise<void> =>
+        new Promise<void>((resolve) => {
+          let done = false;
+          const finish = () => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            resolve();
+          };
+          const timer = setTimeout(finish, UNPAIR_TIMEOUT_MS);
+          l.verifiedSocket().then(({ socket, route }) => {
+            if (done) {
+              socket.destroy();
+              return;
+            }
+            const req = httpRequest(
+              {
+                createConnection: (() => socket) as never,
+                host: route.address,
+                port: route.port,
+                method: "POST",
+                path: UNPAIR_PATH,
+                headers: { ...l.signedHeaders("POST", UNPAIR_PATH), connection: "close", "content-length": "0" },
+              },
+              (res) => {
+                res.resume();
+                res.once("end", finish);
+                res.once("close", finish);
+              },
+            );
+            req.once("error", finish);
+            req.end();
+          }, finish);
+        });
+
+      const unpairAll = Effect.gen(function* () {
+        const rows = yield* sql<{ hostId: string }>`SELECT host_id AS hostId FROM paired_hosts`.pipe(Effect.orDie);
+        yield* Effect.forEach(
+          rows,
+          ({ hostId }) =>
+            Effect.gen(function* () {
+              const opened = yield* Effect.exit(link(hostId));
+              if (Exit.isSuccess(opened)) yield* Effect.promise(() => postUnpair(opened.value));
+              links.get(hostId)?.stop("removed");
+              yield* sql`DELETE FROM paired_hosts WHERE host_id = ${hostId}`.pipe(Effect.orDie);
+            }),
+          { concurrency: "unbounded", discard: true },
+        );
+      }).pipe(Effect.catchCause(() => Effect.sync(() => console.error("[remote] sign-out could not end every pairing"))));
+      if (config.signOuts !== undefined) yield* Stream.runForEach(config.signOuts, () => unpairAll).pipe(Effect.forkScoped);
 
       return {
         link,
