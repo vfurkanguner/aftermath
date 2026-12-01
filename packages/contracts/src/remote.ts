@@ -483,6 +483,12 @@ export const REMOTE_PRESENCE_GRACE_MS = 3 * 1000;
  * began must stay readable however old it is.
  */
 export const REMOTE_AUDIT_ROWS_MAX = 5000;
+/**
+ * Presence rows (`connect`, `disconnect`) in `remote_audit` keep their own newest this many (fix
+ * round 1, I3): a device reconnecting all day prunes only presence rows, never a pairing, a grant or
+ * a revocation (those keep `REMOTE_AUDIT_ROWS_MAX`).
+ */
+export const REMOTE_AUDIT_PRESENCE_ROWS_MAX = 2000;
 /** `ListRemoteAudit` returns at most this many entries. */
 export const REMOTE_AUDIT_LIST_MAX = 500;
 
@@ -518,6 +524,10 @@ export const RemoteAuditEntry = Schema.Struct({
   kind: RemoteAuditKind,
   accountId: Schema.NullOr(Schema.String),
   deviceId: Schema.NullOr(Schema.String),
+  /** The account's name as this host stored it (revoked accounts included); null when none. */
+  accountName: Schema.NullOr(Schema.String),
+  /** The device's name as this host stored it (revoked devices included); null when none. */
+  deviceName: Schema.NullOr(Schema.String),
   /** JSON for the access log's own rows; the line itself for `activity`. */
   detail: Schema.String,
 });
