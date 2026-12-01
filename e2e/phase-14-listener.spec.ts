@@ -54,6 +54,7 @@ const HEADER_CUT_SLACK_MS = 1_500;
 const HOST_ID = /^[a-z2-7]{26}$/;
 const HTTP_OK = 200;
 const HTTP_UNAUTHORIZED = 401;
+const HTTP_NOT_FOUND = 404;
 /** Headers a bare 401 may carry: framing only, never a reason. */
 const FRAMING_HEADERS = new Set(["date", "connection", "content-length", "keep-alive", "transfer-encoding"]);
 const POLL_MS = 50;
@@ -412,7 +413,11 @@ test("remote-no-auth-routes-on-lan", async () => {
   // Control: the same token upgrades on the loopback app, so the LAN refusal is the LAN's own.
   const loopback = await rawRpc(inst.page, "GetSignInOptions", {});
   expect(loopback.ok).toBe(true);
-  evidence(t, { port, answers });
+  // And the other way: the LAN app's routes are not on the loopback app (token or not).
+  const loopbackPort = await inst.serverPort();
+  const helloOnLoopback = await lanRequest(loopbackPort, `/hello?c=probe&token=${encodeURIComponent(token)}`);
+  expect(helloOnLoopback.status).toBe(HTTP_NOT_FOUND);
+  evidence(t, { port, answers, helloOnLoopbackStatus: helloOnLoopback.status });
 });
 
 test("remote-caps", async () => {
