@@ -3,6 +3,7 @@ import {
   CLAUDE_MODELS,
   DEFAULT_MODEL_ID,
   DEVICE_INSTALL_TOOL,
+  READ_ONLY_TOOLS,
   type AccountContext,
   type AgentAdapter,
   type AgentEvent,
@@ -307,6 +308,16 @@ const makeOutsideCwdHook =
     return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask" } };
   };
 
+/**
+ * Task 5b fix round 4 (R3-3): on a non-owner's turn (`ctx.forceAsk`), every tool that is not read-only
+ * goes to `canUseTool` (the gate, which asks), even when the account's settings allow it outright.
+ */
+const forceAskHook: HookCallback = async (input) => {
+  if (input.hook_event_name !== "PreToolUse") return {};
+  if (READ_ONLY_TOOLS.includes(input.tool_name)) return {};
+  return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask" } };
+};
+
 const sleep = (ms: number): { done: Promise<false>; cancel: () => void } => {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const done = new Promise<false>((resolve) => {
@@ -550,6 +561,8 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
             // Task 5b fix round 3 (R2-1): a sandboxed chat's device install always reaches the gate,
             // past any allow rule in the owner's or the project's settings.
             { matcher: DEVICE_INSTALL_MATCHER, hooks: [makeOutsideCwdHook(ctx)] },
+            // Round 4 (R3-3): no matcher, so every tool; only on a remote non-owner's turn.
+            ...(ctx.forceAsk === true ? [{ hooks: [forceAskHook] }] : []),
           ],
         },
         includePartialMessages: true,

@@ -895,6 +895,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
                   ),
                 ),
               isOutsideCwd: (toolName, input) => isOutsideCwd(cwd, toolName, input, excluded, sandboxOn),
+              // Round 4 (R3-3): a non-owner's turn asks for every non-read-only tool in the adapter
+              // too, past any allow rule in the account's settings (the gate alone is skipped then).
+              forceAsk: nonOwnerTurn,
               // The thread's own account, never another; `null`: the thread is unsandboxed.
               account: ready.account,
               sandbox: ready.sandbox,
