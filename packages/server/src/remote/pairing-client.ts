@@ -163,12 +163,12 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
         }),
       ).pipe(Effect.orDie);
 
-      const pinnedKeyOf = (hostId: string) =>
+      const pinnedHostOf = (hostId: string) =>
         run(
           Effect.gen(function* () {
             const s = yield* SqlClient.SqlClient;
-            const rows = yield* s<{ hostPub: string }>`SELECT host_pub AS hostPub FROM paired_hosts WHERE host_id = ${hostId}`;
-            return rows[0]?.hostPub;
+            const rows = yield* s<{ hostPub: string; name: string }>`SELECT host_pub AS hostPub, name FROM paired_hosts WHERE host_id = ${hostId}`;
+            return rows[0];
           }),
         ).pipe(Effect.orDie);
 
@@ -220,8 +220,8 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
           }
           // Review I3: a host id this Mac already pinned must answer with the pinned key. Another key
           // is refused before anything else is sent; the pin is never replaced (Forget it first).
-          const pinned = await Effect.runPromise(pinnedKeyOf(hostId));
-          if (pinned !== undefined && pinned !== hostPub) return emit({ phase: "refused", reason: "identity-changed" });
+          const pinned = await Effect.runPromise(pinnedHostOf(hostId));
+          if (pinned !== undefined && pinned.hostPub !== hostPub) return emit({ phase: "refused", reason: "identity-changed", hostName: pinned.name });
 
           // Step 3: a fresh ID token bound to this device key and this host nonce.
           if (hasGoogle) {
@@ -272,7 +272,7 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
             const kept = await Effect.runPromise(
               store({ hostId: hostId as string, name: hostName as string, hostPub: hostPub as string, deviceId, sealedKey, address, pairedAs }),
             );
-            if (!kept) return emit({ phase: "refused", reason: "identity-changed" });
+            if (!kept) return emit({ phase: "refused", reason: "identity-changed", hostName: hostName as string });
             emit({ phase: "paired", hostId: hostId as string });
           }
         } finally {

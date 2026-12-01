@@ -98,7 +98,7 @@ export function PairingScreen({
       ) : null}
       {view.phase === "refused" ? (
         <p data-testid="pairing-result" data-reason={view.reason} className="text-sm text-danger">
-          {pairingCopy(PAIRING_COPY.refused[view.reason], { hostName: name })}
+          {pairingCopy(PAIRING_COPY.refused[view.reason], { hostName: view.hostName ?? name })}
         </p>
       ) : null}
       {view.phase === "error" ? (

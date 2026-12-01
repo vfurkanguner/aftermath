@@ -255,7 +255,8 @@ export const PairingPhase = Schema.Union([
   Schema.Struct({ phase: Schema.Literal("browser"), url: Schema.String }),
   Schema.Struct({ phase: Schema.Literal("code"), code: Schema.String, hostName: Schema.String }),
   Schema.Struct({ phase: Schema.Literal("paired"), hostId: Schema.String }),
-  Schema.Struct({ phase: Schema.Literal("refused"), reason: PairingRefusal }),
+  /** `hostName`: for `identity-changed`, the name this Mac pinned that host under (the Mac the user knows). */
+  Schema.Struct({ phase: Schema.Literal("refused"), reason: PairingRefusal, hostName: Schema.optionalKey(Schema.String) }),
 ]);
 export type PairingPhase = typeof PairingPhase.Type;
 
