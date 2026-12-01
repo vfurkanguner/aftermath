@@ -6,7 +6,7 @@ import {
   type RemoteAuditEntry,
 } from "@aftermath/contracts";
 import { Effect, Stream } from "effect";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { call, onConnected } from "@/data/connection";
 import { useWorkspace } from "@/data/store";
 import { cn } from "@/lib/utils";
@@ -86,12 +86,29 @@ function DeviceRow({ device }: { readonly device: RemoteAccountView["devices"][n
 }
 
 function AccountBlock({ account, projects }: { readonly account: RemoteAccountView; readonly projects: readonly { readonly id: string; readonly name: string }[] }) {
-  const granted = new Set(account.grants);
+  // Fix round 1 (M5): quick toggles build on each other, never on a stale streamed set. The wanted
+  // set is kept here while changes are in flight, and the calls go one after another.
+  const wanted = useRef<Set<string> | null>(null);
+  const inFlight = useRef(0);
+  const chain = useRef<Promise<unknown>>(Promise.resolve());
+  const [, rerender] = useState(0);
+  useEffect(() => {
+    if (inFlight.current === 0) wanted.current = null;
+  }, [account.grants]);
+  const granted = wanted.current ?? new Set(account.grants);
   const setGrant = (projectId: string, on: boolean) => {
     const next = new Set(granted);
     if (on) next.add(projectId);
     else next.delete(projectId);
-    void call((c) => c.SetGrants({ accountId: account.accountId, projectIds: [...next] }));
+    wanted.current = next;
+    inFlight.current += 1;
+    rerender((n) => n + 1);
+    const projectIds = [...next];
+    chain.current = chain.current
+      .then(() => call((c) => c.SetGrants({ accountId: account.accountId, projectIds })))
+      .finally(() => {
+        inFlight.current -= 1;
+      });
   };
   return (
     <div data-testid="remote-account" data-account-id={account.accountId} data-kind={account.kind} className="flex flex-col gap-1 px-4 py-2.5">
@@ -139,15 +156,39 @@ function AccountBlock({ account, projects }: { readonly account: RemoteAccountVi
 }
 
 /** One access-log line: when, what, who (the account's stored name when it is still listed), and the detail. */
-function AuditRow({ entry, names }: { readonly entry: RemoteAuditEntry; readonly names: ReadonlyMap<string, string> }) {
-  const who = entry.accountId === null ? "" : (names.get(entry.accountId) ?? "");
-  const detail = entry.kind === "activity" ? entry.detail : "";
+/**
+ * A row's detail as words (fix round 1, M4): the activity line itself, or the access log's own
+ * fields (`projectId` as the project's name when it still exists).
+ */
+const detailOf = (entry: RemoteAuditEntry, projectNames: ReadonlyMap<string, string>): string => {
+  if (entry.kind === "activity") return entry.detail;
+  try {
+    const parsed = JSON.parse(entry.detail) as Record<string, unknown>;
+    return Object.entries(parsed)
+      .map(([k, v]) => (k === "projectId" && typeof v === "string" ? (projectNames.get(v) ?? v) : `${k}: ${String(v)}`))
+      .join(" · ");
+  } catch {
+    return entry.detail;
+  }
+};
+
+function AuditRow({ entry, projectNames }: { readonly entry: RemoteAuditEntry; readonly projectNames: ReadonlyMap<string, string> }) {
+  const who = [entry.accountName, entry.deviceName].filter((x): x is string => x !== null && x !== "").join(" · ");
+  const detail = detailOf(entry, projectNames);
   return (
     <div data-testid="remote-audit-row" data-kind={entry.kind} className="flex gap-2 py-1 text-xs text-text-muted">
       <span className="shrink-0 tabular-nums">{when(entry.at)}</span>
       <span className="shrink-0 text-text">{ACCOUNTS_COPY.auditKinds[entry.kind]}</span>
-      {who === "" ? null : <span className="truncate">{who}</span>}
-      {detail === "" ? null : <span className="truncate">{detail}</span>}
+      {who === "" ? null : (
+        <span data-testid="remote-audit-who" className="truncate">
+          {who}
+        </span>
+      )}
+      {detail === "" ? null : (
+        <span data-testid="remote-audit-detail" className="truncate">
+          {detail}
+        </span>
+      )}
     </div>
   );
 }
@@ -180,7 +221,7 @@ export function RemoteAccounts() {
     [],
   );
   if (accounts === null) return null;
-  const names = new Map(accounts.map((a) => [a.accountId, a.name]));
+  const projectNames = new Map(projects.map((p) => [p.id, p.name]));
   return (
     <div data-testid="remote-accounts" className="flex flex-col">
       <div className="px-4 pt-2.5 text-[13px] text-text">{ACCOUNTS_COPY.accounts}</div>
@@ -197,7 +238,7 @@ export function RemoteAccounts() {
         <span className="text-[13px] text-text">{ACCOUNTS_COPY.auditTitle}</span>
         {audit.length === 0 ? <span className="text-xs text-text-muted">{ACCOUNTS_COPY.auditEmpty}</span> : null}
         {audit.map((e, i) => (
-          <AuditRow key={`${e.at}-${e.kind}-${i}`} entry={e} names={names} />
+          <AuditRow key={`${e.at}-${e.kind}-${i}`} entry={e} projectNames={projectNames} />
         ))}
       </div>
     </div>
