@@ -32,7 +32,7 @@ import { DatabaseSync } from "node:sqlite";
 import WebSocket from "ws";
 import { expect, type ElectronApplication, type Page, test } from "@playwright/test";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
-import { makeBoardRepo, streamValues } from "./helpers/board";
+import { boardTabs, makeBoardRepo, openBoardViaKey, streamValues } from "./helpers/board";
 import { macNames, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { tapConnections, wsTextMessages } from "./helpers/lan-tap";
@@ -486,22 +486,22 @@ test("link-layout-on-client", async () => {
   const bOwnBefore = layoutRows(r.b.dataDir).filter((x) => x.id === LOCAL_LAYOUT_ID);
   const { remote } = await connect(r);
   await expectOnline(r, remote);
-  // A change to the remote window's dock: a terminal panel beside the draft.
-  const term = await openTerminalViaKey(remote);
-  const terminalId = (await remote.locator('[data-testid="dock-tab"][data-kind="terminal"]').first().getAttribute("data-terminal-id"))!;
-  await expect(term).toBeVisible();
+  // A change to the remote window's dock: alpha's board opens as a tab (a host-side panel no window holds).
+  await remote.getByTestId("project-row").filter({ hasText: r.alpha.name }).click();
+  await openBoardViaKey(remote, r.alpha.id);
+  await expect(boardTabs(remote)).toHaveCount(1);
   const remoteId = `${REMOTE_LAYOUT_PREFIX}${r.host.hostId}`;
-  await expect.poll(() => layoutRows(r.b.dataDir).find((x) => x.id === remoteId)?.body.includes(terminalId) ?? false, { timeout: UI_MS }).toBe(true);
+  await expect.poll(() => layoutRows(r.b.dataDir).find((x) => x.id === remoteId)?.body.includes(r.alpha.id) ?? false, { timeout: UI_MS }).toBe(true);
   await screenshot(remote, t, "b-remote-before-close");
   await remote.close();
   const { remote: again } = await connect(r);
   await expectOnline(r, again);
-  await expect(again.locator(`[data-testid="dock-tab"][data-kind="terminal"][data-terminal-id="${terminalId}"]`)).toHaveCount(1, { timeout: UI_MS });
+  await expect(boardTabs(again)).toHaveCount(1, { timeout: UI_MS });
   await screenshot(again, t, "b-remote-reopened");
   // A's layout is untouched, and so is B's own window's.
   expect(layoutRows(r.a.dataDir)).toEqual(aBefore);
   expect(layoutRows(r.b.dataDir).filter((x) => x.id === LOCAL_LAYOUT_ID)).toEqual(bOwnBefore);
-  evidence(t, { remoteLayoutId: remoteId, terminalId, aLayoutsUnchanged: true, bOwnLayoutUnchanged: true });
+  evidence(t, { remoteLayoutId: remoteId, board: r.alpha.id, aLayoutsUnchanged: true, bOwnLayoutUnchanged: true });
 });
 
 test("link-version-mismatch", async () => {

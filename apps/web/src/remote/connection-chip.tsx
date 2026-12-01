@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 export function ConnectionChip({ state }: { readonly state: RemoteLinkState }) {
   const tone = state === "online" ? "bg-ok" : state === "connecting" || state === "reconnecting" ? "bg-warn" : "bg-danger";
   return (
-    <div className="no-drag pointer-events-auto absolute right-3 top-1 z-30 flex items-center gap-1.5 rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[11px] text-text-muted">
+    <div className="no-drag pointer-events-auto absolute right-12 top-1 z-30 flex items-center gap-1.5 rounded-full border border-border bg-surface-2 px-2 py-0.5 text-[11px] text-text-muted">
       <span aria-hidden className={cn("size-1.5 rounded-full", tone)} />
       <span data-testid="connection-chip" data-state={state}>
         {LINK_COPY.chip}
