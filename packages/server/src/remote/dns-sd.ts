@@ -13,8 +13,9 @@ import { matches, processTable, signalProcs, type SuiteProc } from "../kanban/su
  *
  * What keeps a `dns-sd` from outliving the server, SIGKILL included (the device guards' pattern):
  * - it runs under a guard: `/bin/sh` in a session and process group of its own, `dns-sd` its child
- *   in that group, its stdout the guard's. The guard blocks on its stdin; at EOF (the server closed
- *   it, or the server died and the kernel closed it) it SIGKILLs the whole group at once. No grace
+ *   in that group, its stdout the guard's. At its stdin's EOF (the server closed it, or the server
+ *   died and the kernel closed it) it SIGKILLs the whole group at once; when `dns-sd` exits on its
+ *   own, the guard ends too, so the loss is seen. No grace
  *   is needed: the daemon withdraws a registration, with its goodbye, the moment the registering
  *   client's connection to it closes, however that client ends (a SIGTERM grace measured 1.2 s and
  *   broke the 1 s sign-out budget);
@@ -41,13 +42,20 @@ const SWEEP_TERM_GRACE_MS = 1_000;
 /** How long `release` waits for the guard before cancelling it. */
 export const RELEASE_WAIT_MS = 2_000;
 
-/** One line (no newline in the guard's argv, so `ps` shows each process on one row). */
+/**
+ * One line (no newline in the guard's argv, so `ps` shows each process on one row). The guard ends
+ * its whole group when either side goes: a background reader of the guard's stdin (saved on fd 4,
+ * since a background list's own stdin is /dev/null) kills it at EOF, and the guard itself kills it
+ * when `dns-sd` exits on its own (the daemon restarted, say), so the server sees the loss.
+ */
 const GUARD = [
   `"$@" </dev/null 2>/dev/null 3>&- & child=$!`,
   `echo "$child" >&3`,
   `exec 3>&-`,
   `trap '' TERM INT HUP`,
-  `cat >/dev/null`,
+  `exec 4<&0`,
+  `( cat <&4 >/dev/null; kill -KILL 0 ) & exec 4<&-`,
+  `wait "$child"`,
   `kill -KILL 0`,
 ].join("; ");
 
@@ -169,6 +177,15 @@ export const startDnsSd = (args: ReadonlyArray<string>): DnsSd => {
     child.once("error", () => resolve());
   });
   void exited.then(async () => {
+    // A guard killed from outside leaves its stdin reader in its group: end the group. Its id is
+    // the guard's pid, which cannot be reused while any member of the group is alive.
+    if (pid !== undefined) {
+      try {
+        process.kill(-pid, "SIGKILL");
+      } catch {
+        // the group is already empty
+      }
+    }
     // The guard ends its group on the way out; a guard killed from outside does not, so a `dns-sd`
     // that is still the recorded process is ended here (identity checked) before it is forgotten.
     const recorded = dnsSdPid === undefined ? undefined : live.get(dnsSdPid);
