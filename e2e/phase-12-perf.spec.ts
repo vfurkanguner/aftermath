@@ -43,7 +43,7 @@ import { descendantsOf, envKeysOf, expectProbeHidden, psAll } from "./helpers/pa
 import { assertBudgets, perfConditions, perfEvidence, perfReporter, rendererCounters, serverDiagnostics, toMb } from "./helpers/perf";
 import { openSettings, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import { openColumn } from "./helpers/phase11";
-import { p12, scratchDir, removeScratch, simulatorOnscreen, sleep, windowCensus } from "./helpers/phase12";
+import { annexB, decodeToPng, p12, pictureStats, scratchDir, removeScratch, simulatorOnscreen, sleep, windowCensus } from "./helpers/phase12";
 import {
   auditFileOf,
   avdName,
@@ -53,6 +53,7 @@ import {
   destroyAvdFixtures,
   destroySimSet,
   DeviceRpc,
+  DeviceStream,
   launchDeviceApp,
   type Opened,
   ownerSimStates,
@@ -98,6 +99,8 @@ const GIT_RESOLVED = /\[server\] git: /;
 const GIT_RESOLVE_MS = 60_000;
 /** A drawn picture with real content has frames counted by the view (`data-frames`). */
 const MIN_FRAMES = 30;
+/** A decoded picture with real content: luma spread well above a flat fill. */
+const MIN_STDDEV = 8;
 
 // ---------------------------------------------------------------- the Device tab, driven as the owner does
 
@@ -325,15 +328,30 @@ test.describe.serial("device packaged", () => {
     const udids = list.ios.map((d) => d.udid);
     expect(udids, "the default-set fixture is listed").toContain(sim!.udid);
     expect(udids, "the private test set (AFTERMATH_TEST_DEVICE_SET) is not used").not.toContain(decoy!.devices[0]!.udid);
-    // Picked in chat A's Device tab, as the owner does: it boots headless and streams.
-    const page = app!.page;
-    await openChat(page, TITLES.A, chats.A);
-    await deviceTab(page);
-    await pickDevice(page, sim!.udid, OPEN_IOS_MS);
-    await expect.poll(() => framesDrawn(page), { timeout: UI_MS * 2 }).toBeGreaterThanOrEqual(MIN_FRAMES);
-    simSession = (await page.getByTestId("device-view").getAttribute("data-session-id")) ?? "";
-    expect(simSession).not.toBe("");
-    const png = await canvasPng(page, "device-packaged--canvas");
+    // Opened for chat A: it boots headless, and the packaged server streams it on `/device` from
+    // the shipped helper. (Through the RPC and the socket, not the tab's canvas: the probe's window
+    // is hidden from outside, so the packaged renderer rightly counts it as not shown and pauses its
+    // stream — the same Device tab code is drawn and timed by the @perf tests below.)
+    const opened = await rpc!.ok<Opened>("OpenDevice", { platform: "ios", id: sim!.udid, chatKey: chats.A }, OPEN_IOS_MS);
+    simSession = opened.deviceSessionId;
+    const stream = await DeviceStream.open(rpc!.serverUrl, opened.stream);
+    expect(stream.status, "the stream socket opened").toBeNull();
+    // Settings, then Contacts: the screen animates, so units arrive.
+    execFileSync("/usr/bin/xcrun", ["simctl", "launch", sim!.udid, "com.apple.Preferences"], { timeout: 60_000, stdio: "ignore" });
+    await sleep(1_500);
+    execFileSync("/usr/bin/xcrun", ["simctl", "launch", "--terminate-running-process", sim!.udid, "com.apple.MobileAddressBook"], { timeout: 60_000, stdio: "ignore" });
+    await until(() => stream.units.length >= MIN_FRAMES && stream.avc.length > 0, UI_MS * 2, "the packaged stream's access units");
+    const config = stream.controls.find((c) => c.type === "config");
+    expect(config, "the stream's codec config").toBeDefined();
+    const h264 = join(scratch, "packaged.h264");
+    writeFileSync(h264, annexB(Buffer.from(String(config!.avcC), "base64"), stream.avc));
+    mkdirSync(artifactDir, { recursive: true });
+    const png = join(artifactDir, "device-packaged--decoded.png");
+    const decoded = decodeToPng(h264, png);
+    expect(decoded, "pictures decoded from the packaged stream").toBeGreaterThan(0);
+    expect(pictureStats(png).stddev, "a real picture, not a flat fill").toBeGreaterThan(MIN_STDDEV);
+    const units = stream.units.length;
+    stream.close();
     // The helper that streams is the one the package ships, signed, from Contents/Resources, a
     // child of the packaged server, on the default set (no `--set`).
     const helperPath = join(PROBE_APP, "Contents/Resources", HELPER);
@@ -350,8 +368,9 @@ test.describe.serial("device packaged", () => {
     evidence("device-packaged", {
       hidden,
       listed: { fixture: true, decoy: false },
-      frames: await framesDrawn(page),
-      canvas: png.split("/").pop(),
+      units,
+      decodedPictures: decoded,
+      picture: png.split("/").pop(),
       helper: { path: "<probe>/Contents/Resources/aftermath-device-helper", args: ["--udid", "<fixture>"], hardenedRuntime: true },
       simulatorAppOnscreen: simulatorOnscreen(census) - simulatorOnscreenBefore,
     });
