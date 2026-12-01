@@ -1041,10 +1041,11 @@ test.describe.serial("device perf", () => {
     await until(() => helpersOfServer() === 0, REAP_MS, "the helper to end with its session");
     // Review I2: one snapshot could catch something in flight (the picker asks ListDevices every
     // 3 s; a closing socket keeps its handlers until it has closed). So each measurement is taken
-    // settled: the Device tab is closed (its picker unmounts, so its poll stops), no device socket
-    // is open, and the counters are the minimum of three snapshots a poll interval apart (a real
-    // leak survives a minimum; a blip does not). The tab is reopened afterwards. Which targets hold
-    // listeners (window, document) is recorded each time, so a breach names its holders.
+    // settled, with the Device tab OPEN in its picker state (fix round 2, N1: the tab is the
+    // component the cycles exercise, so its own leaks must count): no device socket is open, and the
+    // counters are the minimum of three snapshots a poll interval and a margin apart (a real leak
+    // survives a minimum; a poll in flight does not). Which targets hold listeners (window,
+    // document) is recorded each time, so a breach names its holders.
     const snapshot = async () => ({
       renderer: await rendererCounters(page),
       server: (await serverDiagnostics(page, true)).memory,
@@ -1052,9 +1053,7 @@ test.describe.serial("device perf", () => {
       helpers: helpersOfServer(),
     });
     const settled = async () => {
-      const tabId = await page.locator('[data-testid="side-tab"][data-kind="device"]').getAttribute("data-tab-id");
-      await page.locator(`[data-testid="side-tab-close"][data-tab-id="${tabId}"]`).click();
-      await expect(tabRoot(page)).toHaveCount(0, { timeout: UI_MS });
+      await expect(tabRoot(page)).toHaveAttribute("data-state", "picker", { timeout: UI_MS });
       await until(() => deviceSocketsOpen === 0, UI_MS, "the device sockets to close");
       const samples: Awaited<ReturnType<typeof snapshot>>[] = [];
       for (let i = 0; i < SETTLED_SAMPLES; i += 1) {
@@ -1062,7 +1061,7 @@ test.describe.serial("device perf", () => {
         samples.push(await snapshot());
       }
       const holders = await listenerHolders(page);
-      await deviceTab(page);
+      await expect(tabRoot(page), "the tab stayed open in its picker").toHaveAttribute("data-state", "picker");
       const least = (pick: (x: (typeof samples)[number]) => number): number => Math.min(...samples.map(pick));
       return {
         renderer: { jsEventListeners: least((x) => x.renderer.jsEventListeners), nodes: least((x) => x.renderer.nodes), heapUsed: least((x) => x.renderer.heapUsed) },
