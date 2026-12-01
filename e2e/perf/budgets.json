@@ -559,6 +559,227 @@
     "hard": true,
     "note": "aftermath-device-helper processes below the server once the last cycle closed its device. Back to baseline (0), as perf-side.serverTerminalsAfterCloseGrowth."
   },
+  "perf-remote.openToFirstRpcP95Ms": {
+    "max": 300,
+    "unit": "ms",
+    "hard": true,
+    "note": "Remote access Task 13 (phase-14-perf.spec.ts perf-remote): B (the owner's Mac, paired) clicks Connect in Settings -> Other Macs; the click's pointerdown to the remote window's first project row (A's workspace answered through B's proxy), both on the test clock; p95 of 10 opens after one warm-up. The spec's own line (<= 300 ms p95)."
+  },
+  "perf-remote.proxyOverheadP95Ms": {
+    "max": 5,
+    "unit": "ms",
+    "hard": true,
+    "note": "GetAppInfo round trip through B's /remote/<hostId>/rpc proxy minus the same call on A's own window socket, p95 of 100 interleaved calls after 10 warm-ups. The spec's own line (+<= 5 ms p95 relative to the host's own window)."
+  },
+  "perf-remote.hostCheckP95Ms": {
+    "max": 1,
+    "unit": "ms",
+    "hard": true,
+    "note": "A's GetDiagnostics.remote: p95 of each signed LAN request's check (device lookup, clock, nonce, Ed25519 verify) plus p95 of each remote call's access/grant resolution (guard entry to check passed), over the whole test. The spec's own line (<= 1 ms p95)."
+  },
+  "perf-remote.terminalEchoP95Ms": {
+    "max": 30,
+    "unit": "ms",
+    "hard": true,
+    "note": "B (owner ruling: non-owners open no terminal) types one character into a terminal on A through its proxy; the write to the first AttachTerminal chunk carrying it; p95 of 30 keystrokes. The spec's own line (<= 30 ms p95)."
+  },
+  "perf-remote.chatExtraGapsOver100Ms": {
+    "max": 0,
+    "unit": "count",
+    "hard": true,
+    "note": "One stream-perf turn watched on A's own socket and through B's proxy (SubscribeThread): consecutive-event gaps over 100 ms through the proxy where A's own gap between the same two events is not over 100 ms. The spec's own line (no gap > 100 ms the host's own window does not show)."
+  },
+  "perf-remote.deviceFpsDeficit": {
+    "max": 5,
+    "unit": "fps",
+    "hard": true,
+    "note": "iOS only (perf-remote-device): the flip app animating; A's own Device tab fps p50 (this run's perf-device.iosFpsP50 measurement, same simulator) minus B's remote window's fps p50 through the proxy. The spec's own line (fps >= local - 5)."
+  },
+  "perf-remote.deviceInputExtraP95Ms": {
+    "max": 20,
+    "unit": "ms",
+    "hard": true,
+    "note": "iOS only (perf-remote-device): input-to-photon p95 of 20 taps in B's remote window minus the same on A's own window (this run's perf-device.iosInputP95Ms measurement). The spec's own line (<= local + 20 ms p95)."
+  },
+  "perf-remote.revokeCloseP95Ms": {
+    "max": 1000,
+    "unit": "ms",
+    "hard": true,
+    "note": "C's SubscribeThread through C's proxy: A's SetGrants([]) (10 times) and then RevokeDevice to the stream's end at C; p95. The spec's own line (<= 1 s p95)."
+  },
+  "perf-remote-two-clients.openToFirstRpcP95Ms": {
+    "max": 300,
+    "unit": "ms",
+    "hard": true,
+    "note": "As perf-remote, B's and C's opens alternating (the other's window open), p95 over both."
+  },
+  "perf-remote-two-clients.proxyOverheadP95Ms": {
+    "max": 5,
+    "unit": "ms",
+    "hard": true,
+    "note": "As perf-remote, B's and C's proxies interleaved with A's own socket; the worse client's p95 overhead."
+  },
+  "perf-remote-two-clients.hostCheckP95Ms": {
+    "max": 1,
+    "unit": "ms",
+    "hard": true,
+    "note": "As perf-remote, with both clients' requests and calls."
+  },
+  "perf-remote-two-clients.terminalEchoP95Ms": {
+    "max": 30,
+    "unit": "ms",
+    "hard": true,
+    "note": "As perf-remote: B types; B's and C's AttachTerminal streams both timed (C watches only, owner ruling); p95 over both."
+  },
+  "perf-remote-two-clients.chatExtraGapsOver100Ms": {
+    "max": 0,
+    "unit": "count",
+    "hard": true,
+    "note": "As perf-remote, through B's and C's proxies at once; extra gaps summed over both."
+  },
+  "perf-remote-two-clients.deviceFpsDeficit": {
+    "max": 5,
+    "unit": "fps",
+    "hard": true,
+    "note": "iOS only (perf-remote-two-clients-device): as perf-remote, B's remote window on the device while C streams a stream-perf turn through its proxy."
+  },
+  "perf-remote-two-clients.deviceInputExtraP95Ms": {
+    "max": 20,
+    "unit": "ms",
+    "hard": true,
+    "note": "iOS only (perf-remote-two-clients-device): as perf-remote, with C streaming meanwhile."
+  },
+  "perf-remote-two-clients.revokeCloseP95Ms": {
+    "max": 1000,
+    "unit": "ms",
+    "hard": true,
+    "note": "As perf-remote, with B's window connected and streaming (B's stream must stay open)."
+  },
+  "perf-remote-idle.hostCpuPct": {
+    "max": 0.5,
+    "unit": "%",
+    "hard": true,
+    "note": "Remote access on, B paired but quit (no clients): A's server plus its dns-sd guard and dns-sd, CPU seconds over a 30 s window / wall time. The spec's own line (<= 0.5 %)."
+  },
+  "perf-remote-idle.mdnsSendsOverSchedule": {
+    "max": 0,
+    "unit": "count",
+    "hard": true,
+    "note": "Over the same 30 s window: A's dns-sd registrations restarted plus every add/remove a dns-sd -B browser of the run's type saw after the first add. The repeats RFC 6762 schedules are mDNSResponder's own; Aftermath re-registering or withdrawing is over the schedule. The spec's own line."
+  },
+  "perf-remote-idle.nonceSetMax": {
+    "relativeTo": "perf-remote-idle.requestsPer60sMax",
+    "factor": 1,
+    "unit": "count",
+    "hard": true,
+    "note": "B's device signs GET /files at 20 per second for 75 s (longer than the 60 s nonce TTL); A's nonce set size each second (GetDiagnostics.remote.nonces). Bound: the requests that completed in the trailing 60 s (+1 s for the one in flight) at that sample, max over the run. The spec's own line (nonce set bounded)."
+  },
+  "perf-remote-soak.heapGrowthPct": {
+    "max": 10,
+    "unit": "%",
+    "hard": true,
+    "alt": {
+      "metric": "perf-remote-soak.heapGrowthMb",
+      "max": 4
+    },
+    "note": "20 connect/disconnect cycles of B's remote window (Connect, online, one proxied call and a WatchWorkspace value, close) after one warm-up; B's main window JS heap, forced GCs, least of three settled snapshots. Copies perf-soak.heapGrowthPct."
+  },
+  "perf-remote-soak.domNodesGrowthPct": {
+    "max": 5,
+    "unit": "%",
+    "hard": true,
+    "note": "B's main window DOM nodes. Copies perf-soak.domNodesGrowthPct."
+  },
+  "perf-remote-soak.listenersGrowth": {
+    "relativeTo": "perf-remote-soak.listenersBaseline",
+    "factor": 0.02,
+    "floor": 10,
+    "unit": "count",
+    "hard": true,
+    "note": "B's main window JS event listeners. Copies perf-soak.listenersGrowth."
+  },
+  "perf-remote-soak.hostHeapGrowthMb": {
+    "relativeTo": "perf-remote-soak.hostHeapBaselineMb",
+    "factor": 0.1,
+    "floor": 4,
+    "unit": "MB",
+    "hard": true,
+    "note": "A's server heap (GetDiagnostics with a GC). Copies perf-soak.serverHeapGrowthMb."
+  },
+  "perf-remote-soak.clientHeapGrowthMb": {
+    "relativeTo": "perf-remote-soak.clientHeapBaselineMb",
+    "factor": 0.1,
+    "floor": 4,
+    "unit": "MB",
+    "hard": true,
+    "note": "B's server heap (its proxy and link). Copies perf-soak.serverHeapGrowthMb."
+  },
+  "perf-remote-soak.hostFdsGrowth": {
+    "max": 0,
+    "unit": "count",
+    "hard": true,
+    "note": "A's server open fds (lsof -p). Copies perf-device-soak.serverFdsGrowth (back to baseline)."
+  },
+  "perf-remote-soak.clientFdsGrowth": {
+    "max": 0,
+    "unit": "count",
+    "hard": true,
+    "note": "B's server open fds. Back to baseline."
+  },
+  "perf-remote-soak.hostSocketsGrowth": {
+    "max": 0,
+    "unit": "count",
+    "hard": true,
+    "note": "A's server ESTABLISHED TCP sockets (LAN and loopback). Back to baseline."
+  },
+  "perf-remote-soak.clientSocketsGrowth": {
+    "max": 0,
+    "unit": "count",
+    "hard": true,
+    "note": "B's server ESTABLISHED TCP sockets (its links and proxies). Back to baseline."
+  },
+  "perf-remote-soak.hostListenersGrowth": {
+    "max": 0,
+    "unit": "count",
+    "hard": true,
+    "note": "A's server LISTEN sockets. Back to baseline."
+  },
+  "perf-remote-soak.clientListenersGrowth": {
+    "max": 0,
+    "unit": "count",
+    "hard": true,
+    "note": "B's server LISTEN sockets. Back to baseline."
+  },
+  "perf-remote-idle-existing.rafCallsPerSec": {
+    "max": 1,
+    "unit": "calls/s",
+    "hard": false,
+    "note": "perf-idle re-run with remote access on and a paired Mac that is not connected (A, one finished chat open). Copies perf-idle.rafCallsPerSec."
+  },
+  "perf-remote-idle-existing.rendererCpuPct": {
+    "max": 1,
+    "unit": "%",
+    "hard": false,
+    "note": "Copies perf-idle.rendererCpuPct."
+  },
+  "perf-remote-idle-existing.mainCpuPct": {
+    "max": 1,
+    "unit": "%",
+    "hard": false,
+    "note": "Copies perf-idle.mainCpuPct."
+  },
+  "perf-remote-idle-existing.serverCpuPct": {
+    "max": 1,
+    "unit": "%",
+    "hard": false,
+    "note": "Copies perf-idle.serverCpuPct."
+  },
+  "perf-remote-idle-existing.longTasks": {
+    "max": 0,
+    "unit": "count",
+    "hard": false,
+    "note": "Copies perf-idle.longTasks."
+  },
   "phase-5": {
     "$comment": "Phase 5 budgets (plan 2026-11-27-phase-5-terminal-diff, Global Constraints: the owner's own numbers, so every entry is hard). Keyed <test>.<metric>; e2e/helpers/perf.ts holds the same numbers as constants and recordPerf fails when the two disagree. Measured values land in e2e/artifacts/phase-5/perf.json.",
     "terminal-flood-and-replay.serverLoopDelayMaxMs": {
