@@ -493,7 +493,7 @@ export const startServer = (
         testDnsSd: opts.testDnsSd,
         testVerifyDelayMs: opts.testRemoteVerifyDelayMs,
         testPairingWindowMs: opts.testPairingWindowMs,
-        setGrants: (accountId, projectIds) => Context.get(access, RemoteAccessRegistry).setGrants(accountId, projectIds).pipe(Effect.ignore),
+        announceGranted: (accountId, projectIds) => Context.get(access, RemoteAccessRegistry).announceGranted(accountId, projectIds),
       }).pipe(Layer.provide(Layer.succeedContext(auth)), Layer.provide(Layer.succeedContext(db))),
       scope,
     ).pipe(Effect.onError(() => close));

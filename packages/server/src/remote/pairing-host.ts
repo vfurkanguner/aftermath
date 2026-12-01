@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import {
   DEVICE_ID_BITS,
   NotFound,
+  PairingNotConfirmed,
   PAIR_EMAIL_MAX,
   PAIR_ID_MAX,
   PAIR_MESSAGE_MAX_BYTES,
@@ -16,7 +17,7 @@ import {
   type PairingAccount,
   type PairingRequest,
 } from "@aftermath/contracts";
-import { type Cause, Deferred, Effect, Fiber, Queue, type Scope } from "effect";
+import { Cause, Deferred, Effect, Fiber, Queue, type Scope } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 import { Socket } from "effect/socket";
 import { SqlClient } from "effect/sql";
@@ -62,6 +63,8 @@ const AUDIT_DENY = "deny";
 /** C's "Codes match" and "Codes don't match" on the wire. */
 const CONFIRM_MATCH = "match";
 const REJECT_MISMATCH = "mismatch";
+/** The detail reason of a window's summary row of peer-side failures. */
+const PEER_FAILURES = "peer-failures";
 const decoder = new TextDecoder();
 
 /** Exactly `bytes` bytes of canonical base64url. */
@@ -108,11 +111,22 @@ interface Session {
   readonly ended: Deferred.Deferred<End>;
 }
 
+/** Peer-side failures of one window, written as one summary row when it closes (review M2). */
+interface PeerFailures {
+  /** A second requester while one held the slot. */
+  busy: number;
+  /** A peer that went (junk, silence, a drop) before its code was shown. */
+  dropped: number;
+  /** A reveal that did not match its commitment (review M3: never the user's "Codes don't match"). */
+  commitment: number;
+}
+
 interface Window {
   readonly closesAt: number;
   readonly timer: ReturnType<typeof setTimeout>;
   refusals: number;
   session: Session | null;
+  readonly peerFailures: PeerFailures;
 }
 
 export interface PairingHostDeps {
@@ -125,10 +139,11 @@ export interface PairingHostDeps {
   /** Republishes `RemoteHostState` (the window and the pending request). */
   readonly publish: Effect.Effect<void>;
   /**
-   * Sets an existing person account's grants through the access registry, so its live streams hear
-   * of a grant a pairing added (`AccessChanged`). A new account's grants are written with it instead.
+   * Announces grants an approval added to an existing person account (already written in its
+   * transaction), so that account's live streams hear of them (`AccessChanged`).
    */
-  readonly setGrants: (accountId: string, projectIds: readonly string[]) => Effect.Effect<void>;
+  readonly announceGranted: (accountId: string, projectIds: readonly string[]) => Effect.Effect<void>;
+  readonly log: (line: string) => void;
 }
 
 export interface PairingHost {
@@ -139,7 +154,12 @@ export interface PairingHost {
   readonly isOpen: () => boolean;
   /** For `RemoteHostState.pairing`. */
   readonly state: () => { readonly closesAt: number; readonly connecting: boolean; readonly pending: PairingRequest | null } | null;
-  readonly decide: (requestId: string, decision: "approve" | "deny", grants: readonly string[], sameAs: string | undefined) => Effect.Effect<void, NotFound>;
+  readonly decide: (
+    requestId: string,
+    decision: "approve" | "deny",
+    grants: readonly string[],
+    sameAs: string | undefined,
+  ) => Effect.Effect<void, NotFound | PairingNotConfirmed>;
   /** The `/pair` route on the LAN app (behind its guard: reached only while the window is open). */
   readonly route: Effect.Effect<HttpServerResponse.HttpServerResponse, never, Scope.Scope | HttpServerRequest.HttpServerRequest>;
 }
@@ -169,11 +189,29 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
       window = null;
       clearTimeout(current.timer);
       const session = current.session;
-      return (
+      // Review M1: a refusal already under way wrote its row; the window's close does not add one.
+      const ending =
         session === null
           ? Effect.void
-          : audit(AUDIT_DENY, null, null, { reason, device: session.request?.deviceName ?? null }).pipe(Effect.andThen(endSession(session, { kind: "refused", reason })))
-      ).pipe(Effect.andThen(deps.publish));
+          : session.refusing
+            ? endSession(session, { kind: "refused", reason })
+            : Effect.sync(() => {
+                session.refusing = true;
+              }).pipe(
+                Effect.andThen(
+                  // A request that never showed its code is a peer-side failure, not an owner-visible one.
+                  session.request === null
+                    ? Effect.sync(() => {
+                        current.peerFailures.dropped += 1;
+                      })
+                    : audit(AUDIT_DENY, null, null, { reason, device: session.request.deviceName }),
+                ),
+                Effect.andThen(endSession(session, { kind: "refused", reason })),
+              );
+      const f = current.peerFailures;
+      const summary =
+        f.busy + f.dropped + f.commitment === 0 ? Effect.void : audit(AUDIT_DENY, null, null, { reason: PEER_FAILURES, busy: f.busy, dropped: f.dropped, commitment: f.commitment });
+      return ending.pipe(Effect.andThen(summary), Effect.andThen(deps.publish));
     });
 
   /**
@@ -181,13 +219,24 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
    * closes the window. A peer's own failures (junk, silence, a wrong commitment) never count, so an
    * unpaired peer cannot close the owner's window with cheap connections (review M3b).
    */
-  const refused = (session: Session, reason: PairingRefusal, counts: boolean = reason === "denied" || reason === "mismatch") =>
+  const refused = (
+    session: Session,
+    reason: PairingRefusal,
+    counts: boolean = reason === "denied" || reason === "mismatch",
+    peerSide: "commitment" | "dropped" | undefined = undefined,
+  ) =>
     Effect.gen(function* () {
       const current = window;
       const live = current !== null && current.session === session && !session.refusing;
       if (live) session.refusing = true;
       // The audit row is written before the peer is told, so a refusal it saw is always on record.
-      if (live) yield* audit(AUDIT_DENY, null, null, { reason, device: session.request?.deviceName ?? null });
+      // Peer-side failures (a drop before the code, a wrong commitment) only count toward the
+      // window's one summary row (review M2, M3), so a peer cannot flood the owner's audit.
+      if (live && current !== null) {
+        if (peerSide === "commitment") current.peerFailures.commitment += 1;
+        else if (peerSide === "dropped" || session.request === null) current.peerFailures.dropped += 1;
+        else yield* audit(AUDIT_DENY, null, null, { reason, device: session.request.deviceName });
+      }
       yield* endSession(session, { kind: "refused", reason });
       if (current === null || !live) return;
       current.session = null;
@@ -200,7 +249,7 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
     yield* closeWindow("closed");
     const timer = setTimeout(() => Effect.runFork(closeWindow("timeout")), deps.windowMs);
     timer.unref();
-    window = { closesAt: Date.now() + deps.windowMs, timer, refusals: 0, session: null };
+    window = { closesAt: Date.now() + deps.windowMs, timer, refusals: 0, session: null, peerFailures: { busy: 0, dropped: 0, commitment: 0 } };
     yield* deps.publish;
   });
 
@@ -250,12 +299,16 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
           }
           yield* sql`INSERT INTO remote_accounts (id, kind, name, email, google_sub, verified, created_at)
             VALUES (${accountId}, ${request.kind}, ${a.name}, ${a.email}, ${sub}, ${request.verification === "google" ? 1 : 0}, ${now})`;
-          // A new account has no streams yet: its grants are written with it.
-          if (request.kind === "person") {
-            for (const projectId of grants) {
-              yield* sql`INSERT OR IGNORE INTO remote_grants (account_id, project_id, granted_at)
-                SELECT ${accountId}, id, ${now} FROM projects WHERE id = ${projectId}`;
-            }
+        }
+        // Review I1: the ticked projects are added in this transaction, for a new or an existing
+        // account alike: atomic with the device, add-only (never a read-then-replace that could undo
+        // a concurrent SetGrants). What was really added is announced after the commit.
+        const added: string[] = [];
+        if (request.kind === "person") {
+          for (const projectId of new Set(grants)) {
+            const inserted = yield* sql<{ projectId: string }>`INSERT OR IGNORE INTO remote_grants (account_id, project_id, granted_at)
+              SELECT ${accountId}, id, ${now} FROM projects WHERE id = ${projectId} RETURNING project_id AS projectId`;
+            added.push(...inserted.map((r) => r.projectId));
           }
         }
         const deviceId = randomId(DEVICE_ID_BYTES);
@@ -265,23 +318,19 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
           VALUES (${now}, ${AUDIT_PAIR}, ${accountId}, ${deviceId}, ${JSON.stringify({ kind: request.kind, verification: request.verification, account: existing ? "existing" : "new", grants: request.kind === "person" ? grants.length : null })})`;
         const won = yield* Deferred.succeed(session.ended, { kind: "approved", deviceId, pairedAs: request.kind });
         if (!won) return yield* new NotFound({ what: "pairing request", id: request.requestId });
-        return { deviceId, accountId, existing };
+        return { deviceId, accountId, existing, added };
       }).pipe(
         (effect) => Effect.flatMap(SqlClient.SqlClient, (sql) => sql.withTransaction(effect)),
         Effect.catchTag("SqlError", (e) => Effect.die(e)),
       ),
     ).pipe(
-      // An existing person account's added grants go through the registry (its live streams hear of
-      // them). A pairing only ever adds: the account's current grants stay, ticked in the prompt.
-      Effect.tap(({ accountId, existing }) =>
-        existing && session.request!.kind === "person" && grants.length > 0
-          ? withSql(
-              Effect.gen(function* () {
-                const sql = yield* SqlClient.SqlClient;
-                const rows = yield* sql<{ projectId: string }>`SELECT project_id AS projectId FROM remote_grants WHERE account_id = ${accountId}`;
-                return [...new Set([...rows.map((r) => r.projectId), ...grants])];
-              }),
-            ).pipe(Effect.orDie, Effect.flatMap((all) => deps.setGrants(accountId, all)))
+      // An existing account may hold live streams: they hear of the added grants (`AccessChanged`).
+      // The rows are already committed, so a failed announcement only delays that to a reconnect.
+      Effect.tap(({ accountId, existing, added }) =>
+        existing && added.length > 0
+          ? deps.announceGranted(accountId, added).pipe(
+              Effect.catchCause((cause) => Effect.sync(() => deps.log(`announcing a pairing's added grants failed: ${Cause.pretty(cause)}`))),
+            )
           : Effect.void,
       ),
     );
@@ -292,7 +341,7 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
       if (session === null || session.request?.requestId !== requestId) return yield* new NotFound({ what: "pairing request", id: requestId });
       if (decision === "deny") return yield* refused(session, "denied");
       // Both sides confirm: the owner's Approve counts only once C's user said "Codes match".
-      if (!session.confirmed) return yield* new NotFound({ what: "confirmed pairing request", id: requestId });
+      if (!session.confirmed) return yield* new PairingNotConfirmed();
       yield* approve(session, grants, sameAs);
       // One approval closes the window (its request is no longer pending).
       if (window !== null && window.session === session) window.session = null;
@@ -304,14 +353,14 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
     withSql(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        const accounts = yield* sql<{ id: string; name: string; email: string | null }>`SELECT id, name, email FROM remote_accounts
+        const accounts = yield* sql<{ id: string; name: string; email: string | null; verified: number }>`SELECT id, name, email, verified FROM remote_accounts
           WHERE kind = 'person' AND revoked_at IS NULL ORDER BY created_at, rowid`;
         const grants = yield* sql<{ accountId: string; projectId: string }>`SELECT g.account_id AS accountId, g.project_id AS projectId
           FROM remote_grants g JOIN projects p ON p.id = g.project_id ORDER BY g.project_id`;
         return accounts
           .filter((r) => only === null || r.id === only)
           .map(
-            (r): PairingAccount => ({ accountId: r.id, name: r.name, email: r.email, grants: grants.filter((g) => g.accountId === r.id).map((g) => g.projectId) }),
+            (r): PairingAccount => ({ accountId: r.id, name: r.name, email: r.email, verified: r.verified === 1, grants: grants.filter((g) => g.accountId === r.id).map((g) => g.projectId) }),
           );
       }),
     ).pipe(Effect.orDie);
@@ -337,7 +386,7 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
         const { pull } = yield* socket.reader;
         for (;;) yield* pull;
       }).pipe(Effect.ignore, Effect.forkScoped);
-      yield* audit(AUDIT_DENY, null, null, { reason: "busy", device: null });
+      current.peerFailures.busy += 1;
       yield* finish({ refused: "busy" });
       // Until the peer has the answer and closed (bounded: a silent peer is let go after a step).
       yield* Fiber.join(drained).pipe(Effect.timeout(PAIR_STEP_TIMEOUT_MS), Effect.ignore);
@@ -410,7 +459,7 @@ export const makePairingHost = (deps: PairingHostDeps): PairingHost => {
       if (!isB64url(clientNonce, NONCE_BYTES)) return yield* dropped;
       // The commitment binds the client to its nonce before it saw ours.
       // A wrong commitment is the peer's own failure: refused, never counted (review M3b).
-      if (commit(clientNonce) !== hello.commit) return yield* refused(session, "mismatch", false).pipe(Effect.as<End>({ kind: "refused", reason: "mismatch" }));
+      if (commit(clientNonce) !== hello.commit) return yield* refused(session, "mismatch", false, "commitment").pipe(Effect.as<End>({ kind: "refused", reason: "mismatch" }));
 
       // Review I1: the token's `aud` must be this host's own Google client id, nothing else. A host
       // with no Google client verifies nobody ("not verified"), so it never classes an owner.

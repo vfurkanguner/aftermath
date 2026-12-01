@@ -4,6 +4,7 @@ import {
   ADVERT_RETRY_DELAYS_MS,
   BONJOUR_TXT_VERSION,
   type NotFound,
+  type PairingNotConfirmed,
   NotSignedIn,
   PAIRING_WINDOW_MS,
   RemoteOff,
@@ -61,10 +62,10 @@ export interface RemoteServiceConfig {
   /** E2E (`AFTERMATH_TEST_PAIRING_WINDOW_MS`): the pairing window lasts this long instead of `PAIRING_WINDOW_MS`. */
   readonly testPairingWindowMs?: number | undefined;
   /**
-   * The access registry's `setGrants` (Task 9): a pairing that adds grants to an existing person
-   * account goes through it, so that account's live streams hear of them. Absent: written directly.
+   * The access registry's `announceGranted` (Task 9): a pairing that added grants to an existing
+   * person account announces them, so its live streams hear of them. Absent: nobody to tell.
    */
-  readonly setGrants?: ((accountId: string, projectIds: readonly string[]) => Effect.Effect<void>) | undefined;
+  readonly announceGranted?: ((accountId: string, projectIds: readonly string[]) => Effect.Effect<void>) | undefined;
 }
 
 export interface RemoteServiceShape {
@@ -77,7 +78,12 @@ export interface RemoteServiceShape {
   readonly openPairing: Effect.Effect<void, NotSignedIn | RemoteOff>;
   readonly closePairing: Effect.Effect<void>;
   /** The owner's answer to the pending pairing request. */
-  readonly decidePairing: (requestId: string, decision: "approve" | "deny", grants: readonly string[], sameAs: string | undefined) => Effect.Effect<void, NotFound>;
+  readonly decidePairing: (
+    requestId: string,
+    decision: "approve" | "deny",
+    grants: readonly string[],
+    sameAs: string | undefined,
+  ) => Effect.Effect<void, NotFound | PairingNotConfirmed>;
 }
 
 export class RemoteService extends Context.Service<RemoteService, RemoteServiceShape>()("aftermath/RemoteService") {}
@@ -161,16 +167,8 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         auth,
         sql,
         publish,
-        setGrants:
-          config.setGrants ??
-          ((accountId, projectIds) =>
-            withSql(
-              Effect.gen(function* () {
-                const s = yield* SqlClient.SqlClient;
-                const now = new Date().toISOString();
-                for (const projectId of projectIds) yield* s`INSERT OR IGNORE INTO remote_grants (account_id, project_id, granted_at) VALUES (${accountId}, ${projectId}, ${now})`;
-              }),
-            ).pipe(Effect.orDie)),
+        announceGranted: config.announceGranted ?? (() => Effect.void),
+        log,
       });
       pairingHost = pairing;
 

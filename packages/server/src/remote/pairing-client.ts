@@ -12,6 +12,7 @@ import {
   PAIR_PROTOCOL_VERSION,
   PAIR_STEP_TIMEOUT_MS,
   PAIRED_AS,
+  PAIRING_WINDOW_MS,
   type PairedAs,
   type PairedHost,
   PAIRING_REFUSALS,
@@ -49,6 +50,8 @@ const B64URL_TEXT = /^[A-Za-z0-9_-]+$/;
 /** "Codes match" and "Codes don't match" on the wire. */
 const CONFIRM_MATCH = "match";
 const REJECT_MISMATCH = "mismatch";
+/** A pairing's handle for `ConfirmCode` / `RejectCode`: random, local to this server. */
+const PAIRING_ID_BYTES = 16;
 const DEVICE_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const PKCS8_DER = { format: "der", type: "pkcs8" } as const;
 const OPEN_TIMEOUT_MS = 10_000;
@@ -70,8 +73,9 @@ export interface PairingClientConfig {
 export interface PairingClientShape {
   readonly discovered: Stream.Stream<readonly DiscoveredHost[]>;
   readonly start: (address: string, port: number) => Stream.Stream<PairingPhase, NotSignedIn | RemoteUnavailable>;
-  readonly rejectCode: Effect.Effect<void>;
-  readonly confirmCode: Effect.Effect<void>;
+  /** "Codes don't match" / "Codes match" for the pairing `pairingId` (its `code` phase names it). */
+  readonly rejectCode: (pairingId: string) => Effect.Effect<void>;
+  readonly confirmCode: (pairingId: string) => Effect.Effect<void>;
   readonly list: Effect.Effect<readonly PairedHost[]>;
   readonly forget: (hostId: string) => Effect.Effect<void>;
 }
@@ -164,8 +168,8 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
       const sql = yield* SqlClient.SqlClient;
       const run = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) => Effect.provideService(effect, SqlClient.SqlClient, sql);
       /** The pairing in progress says "Codes don't match" / "Codes match" through these. */
-      let rejectCurrent: (() => void) | undefined;
-      let confirmCurrent: (() => void) | undefined;
+      // Review M9: each pairing's handles under its own id, so one pairing never answers for another.
+      const handles = new Map<string, { readonly reject: () => void; readonly confirm: () => void }>();
 
       const pairedHostIds = run(
         Effect.gen(function* () {
@@ -268,13 +272,17 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
            */
           async function afterCode(answer: Promise<Record<string, unknown> | undefined>): Promise<void> {
             const code = sas(hostPub as string, devicePub, hostNonce as string, clientNonce);
-            emit({ phase: "code", code, hostName: hostName as string });
+            const pairingId = randomBytes(PAIRING_ID_BYTES).toString(B64URL);
+            let reject = () => {};
+            let confirm = () => {};
             const rejected = new Promise<"reject">((resolve) => {
-              rejectCurrent = () => resolve("reject");
+              reject = () => resolve("reject");
             });
             const confirmed = new Promise<"confirm">((resolve) => {
-              confirmCurrent = () => resolve("confirm");
+              confirm = () => resolve("confirm");
             });
+            handles.set(pairingId, { reject, confirm });
+            emit({ phase: "code", pairingId, code, hostName: hostName as string });
             try {
               const first = await Promise.race([answer, rejected, confirmed]);
               if (first === "reject") return mismatch();
@@ -284,10 +292,15 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
                 if (first !== undefined && first.paired !== true) return emit({ phase: "refused", reason: refusalOf(first.refused) });
                 return emit({ phase: "refused", reason: "closed" });
               }
-              confirmCurrent = undefined;
               link.send({ confirm: CONFIRM_MATCH });
-              emit({ phase: "confirmed", code, hostName: hostName as string });
-              const outcome = await Promise.race([answer, rejected]);
+              emit({ phase: "confirmed", pairingId, code, hostName: hostName as string });
+              // Review M8: a real host answers within its window; a host that never does is let go.
+              let timer: ReturnType<typeof setTimeout> | undefined;
+              const late = new Promise<"timeout">((resolve) => {
+                timer = setTimeout(() => resolve("timeout"), PAIRING_WINDOW_MS);
+              });
+              const outcome = await Promise.race([answer, rejected, late]).finally(() => clearTimeout(timer));
+              if (outcome === "timeout") return emit({ phase: "refused", reason: "timeout" });
               if (outcome === "reject") return mismatch();
               if (outcome === undefined) return emit({ phase: "refused", reason: "closed" });
               if (outcome.paired !== true) return emit({ phase: "refused", reason: refusalOf(outcome.refused) });
@@ -303,8 +316,7 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
               if (!kept) return emit({ phase: "refused", reason: "identity-changed", hostName: hostName as string });
               emit({ phase: "paired", hostId: hostId as string });
             } finally {
-              rejectCurrent = undefined;
-              confirmCurrent = undefined;
+              handles.delete(pairingId);
             }
           }
 
@@ -345,8 +357,8 @@ export const pairingClientLayer = (config: PairingClientConfig) =>
       return {
         discovered: discoverHosts({ type: config.bonjourType, testBind: config.testBind, pairedHostIds }),
         start,
-        rejectCode: Effect.sync(() => rejectCurrent?.()),
-        confirmCode: Effect.sync(() => confirmCurrent?.()),
+        rejectCode: (pairingId) => Effect.sync(() => handles.get(pairingId)?.reject()),
+        confirmCode: (pairingId) => Effect.sync(() => handles.get(pairingId)?.confirm()),
         list: run(
           Effect.gen(function* () {
             const s = yield* SqlClient.SqlClient;
