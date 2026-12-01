@@ -9,7 +9,7 @@ import { REMOTE_NONCE_TTL_MS } from "@aftermath/contracts";
  */
 
 export interface NonceCache {
-  /** True when `nonce` was recorded for `deviceId` less than the TTL ago. */
+  /** True when `nonce` was recorded for `deviceId` at most the TTL ago (boundary included). */
   readonly seen: (deviceId: string, nonce: string, now: number) => boolean;
   /** Records `nonce` for `deviceId` as of `now`. */
   readonly record: (deviceId: string, nonce: string, now: number) => void;
@@ -22,14 +22,16 @@ export const makeNonceCache = (ttlMs: number = REMOTE_NONCE_TTL_MS): NonceCache 
   const expiresAt = new Map<string, number>();
   const sweep = (now: number): void => {
     for (const [key, at] of expiresAt) {
-      if (at > now) break;
+      if (at >= now) break;
       expiresAt.delete(key);
     }
   };
   return {
     seen: (deviceId, nonce, now) => {
       const at = expiresAt.get(keyOf(deviceId, nonce));
-      return at !== undefined && at > now;
+      // Inclusive: a request accepted at `a` with `ts ≤ a + skew` can be replayed only while
+      // `now ≤ ts + skew ≤ a + TTL`, so the entry must still count at exactly `a + TTL`.
+      return at !== undefined && at >= now;
     },
     record: (deviceId, nonce, now) => {
       sweep(now);

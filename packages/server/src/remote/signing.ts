@@ -79,6 +79,11 @@ export const makeVerifier = (deps: {
   readonly findDevice: (deviceId: string) => Effect.Effect<PairedDeviceRow | undefined>;
   readonly nonces: NonceCache;
   readonly now: () => number;
+  /**
+   * The server's boot time: an older `ts` is refused. The nonce set lives in memory, so without this
+   * a request sniffed in the 30 s before a restart could be replayed once after it.
+   */
+  readonly notBefore: number;
 }): Verifier => ({
   verifyRequest: (headers, method, pathAndQuery) =>
     Effect.gen(function* () {
@@ -95,7 +100,7 @@ export const makeVerifier = (deps: {
       // request's.
       const now = deps.now();
       // 2. |ts − now| ≤ 30 s.
-      if (!TS.test(ts) || Math.abs(Number(ts) - now) > REMOTE_TS_SKEW_MS) return yield* new Unauthorized();
+      if (!TS.test(ts) || Math.abs(Number(ts) - now) > REMOTE_TS_SKEW_MS || Number(ts) < deps.notBefore) return yield* new Unauthorized();
       // 3. The nonce is unseen in the last 60 s.
       if (decodeB64url(nonce, NONCE_BYTES) === undefined || deps.nonces.seen(deviceId, nonce, now)) return yield* new Unauthorized();
       // 4. The signature.
