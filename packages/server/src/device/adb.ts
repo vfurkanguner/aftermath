@@ -96,6 +96,9 @@ const request = (port: number, payload: string, socket?: Socket): Promise<Socket
       const status = buffered.subarray(0, STATUS_BYTES).toString("latin1");
       if (status === "OKAY") {
         cleanup();
+        // Paused until the next reader attaches: a flowing socket with no listener drops what
+        // arrives (and an unshifted tail would be emitted to nobody).
+        s.pause();
         const rest = buffered.subarray(STATUS_BYTES);
         if (rest.length > 0) s.unshift(rest);
         resolve(s);
@@ -148,6 +151,11 @@ const readAll = (s: Socket, timeoutMs: number): Promise<Buffer> =>
       clearTimeout(timer);
       resolve(Buffer.concat(chunks));
     });
+    s.once("end", () => {
+      clearTimeout(timer);
+      resolve(Buffer.concat(chunks));
+    });
+    s.resume();
   });
 
 /** A length-prefixed reply after `OKAY` (`host:` requests that answer with text). */
