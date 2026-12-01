@@ -90,6 +90,9 @@ const COPY_ADB_OLD = (found: string) =>
   `Aftermath's adb is off: Android SDK Platform-Tools ${found} is older than 36.0.0, the oldest version Aftermath has checked to keep its adb away from your own devices. Update Platform-Tools in Android Studio's SDK Manager.`;
 const COPY_ADB_SCOPE =
   "Aftermath's adb is off until Aftermath restarts: its adb server saw a device it was not told to use, so Aftermath stopped it to keep away from your own devices.";
+/** The scope copy when Platform-Tools is a newer major than the measured 36 (Task 5): it names the version. */
+const COPY_ADB_SCOPE_NEWER = (found: string) =>
+  `${COPY_ADB_SCOPE} Your Android SDK Platform-Tools ${found} is newer than 36.x, the version Aftermath checked its adb with, which may be why.`;
 /** The server's log line for a reply without its exit status. */
 const NO_EXIT_STATUS = /adb: a command ended without its exit status/;
 const COPY_SHOWS = (n: number, shown: string) => `Typed ${n} characters; the field now shows "${shown}".`;
@@ -755,12 +758,12 @@ test.describe.serial("device tools", () => {
     let secure = "";
     try {
       for (let i = 0; i < 4; i += 1) {
-        states.push(await other.attach(serial));
+        states.push(await other.attach(serial, adbSerials));
         await sleep(1_000);
       }
       // Whether the image checks keys at all (measured: the fixture's google_apis image does not).
       for (let i = 0; i < 5 && states.includes("device") && secure === ""; i += 1) {
-        await other.attach(serial);
+        await other.attach(serial, adbSerials);
         secure = (await other.shell(serial, "getprop", "ro.adb.secure").catch(() => "")).trim();
         if (secure === "") await sleep(1_000);
       }
@@ -1077,6 +1080,11 @@ test.describe.serial("device tools", () => {
     for (const [what, c] of Object.entries(after)) expect([what, c.isError, c.output]).toEqual([what, true, COPY_ADB_SCOPE]);
     const tabSession = (await page.getByTestId("device-view").getAttribute("data-session-id")) ?? "";
     expect(refusedWith(await home(tabSession))).toBe(`DeviceInputFailed:adb-off:${COPY_ADB_SCOPE}`);
+    // Task 5: with a newer Platform-Tools than the measured 36.x installed, the same copy names it.
+    writeFileSync(props, "Pkg.UserSrc=false\nPkg.Revision=37.1.0\n");
+    const newer = await tool(gate, "tree");
+    expect([newer.isError, newer.output]).toEqual([true, COPY_ADB_SCOPE_NEWER("37.1.0")]);
+    expect(refusedWith(await home(tabSession))).toBe(`DeviceInputFailed:adb-off:${COPY_ADB_SCOPE_NEWER("37.1.0")}`);
     await sleep(SETTLE_MS * 2);
     expect(spawnLines().length - spawnsBefore, "never restarted").toBe(1);
     const audited = auditOfApp(auditFileOf(avds!), sims!, avds!, foreign, adbSerials);
@@ -1085,6 +1093,7 @@ test.describe.serial("device tools", () => {
       unreadable: { press: unreadable.press.output, tree: unreadable.tree.output, tab: unreadable.tab },
       old: { tree: old.tree.output, tab: old.tab },
       scope: { port, foreignSerials, tools: Object.fromEntries(Object.entries(after).map(([k, c]) => [k, c.output])), notice: COPY_ADB_SCOPE },
+      scopeNewer: { platformTools: "37.1.0", tree: newer.output },
       adbSpawns: spawned.length,
     });
     rpc.close();

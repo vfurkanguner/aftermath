@@ -70,6 +70,9 @@ export const ADB_COPY = {
     `Aftermath's adb is off: Android SDK Platform-Tools ${found} is older than ${ADB_MIN_REVISION.join(".")}, the oldest version Aftermath has checked to keep its adb away from your own devices. Update Platform-Tools in Android Studio's SDK Manager.`,
   scope:
     "Aftermath's adb is off until Aftermath restarts: its adb server saw a device it was not told to use, so Aftermath stopped it to keep away from your own devices.",
+  /** `scope` when the installed Platform-Tools is a newer major than the measured one (Task 5). */
+  scopeNewer: (found: string) =>
+    `Aftermath's adb is off until Aftermath restarts: its adb server saw a device it was not told to use, so Aftermath stopped it to keep away from your own devices. Your Android SDK Platform-Tools ${found} is newer than ${ADB_MIN_REVISION[0]}.x, the version Aftermath checked its adb with, which may be why.`,
 } as const;
 
 /** The adb server's env: the passed names, the private key home, plus `SCOPE_ENV`. */
@@ -366,9 +369,8 @@ export class AdbBridge {
   problem(): string | null {
     if (this.opts.binary === null) return ADB_COPY.missing;
     if (this.opts.testNoAdbFile !== undefined && existsSync(this.opts.testNoAdbFile)) return ADB_COPY.missing;
-    if (this.scopeBroken !== null) return ADB_COPY.scope;
-    const file = this.opts.testSourceProperties ?? this.opts.sourceProperties;
-    const revision = file === null ? null : revisionOf(file);
+    if (this.scopeBroken !== null) return this.scopeCopy();
+    const revision = this.revision();
     if (revision === null) return ADB_COPY.unreadable;
     if (!atLeast(revision.parts, ADB_MIN_REVISION)) return ADB_COPY.old(revision.text);
     // Newer majors are used (an update must not switch adb off), but said loudly: the switches were
@@ -378,6 +380,17 @@ export class AdbBridge {
       log(`WARNING adb: platform-tools ${revision.text} is newer than the measured ${ADB_MIN_REVISION[0]}.x; its scope switches are unverified there, and Aftermath relies on its scope gate (devices-l before every command and every 2 s)`);
     }
     return null;
+  }
+
+  private revision(): { text: string; parts: [number, number, number] } | null {
+    const file = this.opts.testSourceProperties ?? this.opts.sourceProperties;
+    return file === null ? null : revisionOf(file);
+  }
+
+  /** The scope copy, naming the Platform-Tools version when it is newer than the measured one. */
+  private scopeCopy(): string {
+    const revision = this.revision();
+    return revision !== null && revision.parts[0] > ADB_MIN_REVISION[0] ? ADB_COPY.scopeNewer(revision.text) : ADB_COPY.scope;
   }
 
   get available(): boolean {
@@ -414,7 +427,7 @@ export class AdbBridge {
         return stdout;
       } catch (error) {
         socket?.destroy();
-        if (this.scopeBroken !== null) throw new AdbUnavailable(ADB_COPY.scope);
+        if (this.scopeBroken !== null) throw new AdbUnavailable(this.scopeCopy());
         if (error instanceof AdbUnavailable || error instanceof AdbCommandFailed) throw error;
         const message = error instanceof Error ? error.message : String(error);
         // Not connected yet, or the device is still offline/unauthorized: (re)connect and retry.
@@ -435,12 +448,12 @@ export class AdbBridge {
 
   /** `host:devices-l` lists only serials this bridge connected; else the server is ended for good. */
   private async checkScope(port: number): Promise<void> {
-    if (this.scopeBroken !== null) throw new AdbUnavailable(ADB_COPY.scope);
+    if (this.scopeBroken !== null) throw new AdbUnavailable(this.scopeCopy());
     const listing = await readReply(await request(port, "host:devices-l"), SERVER_READY_MS);
     const foreign = serialsOf(listing).filter((serial) => !this.connected.has(serial));
     if (foreign.length > 0) {
       this.breakScope(foreign);
-      throw new AdbUnavailable(ADB_COPY.scope);
+      throw new AdbUnavailable(this.scopeCopy());
     }
   }
 
@@ -535,7 +548,7 @@ export class AdbBridge {
       if (this.server === holder) this.server = null;
       if (holder.timer !== null) clearTimeout(holder.timer);
       if (holder.guard !== null && !exited(holder.guard) && this.scopeBroken === null) holder.guard.release();
-      throw this.scopeBroken !== null ? new AdbUnavailable(ADB_COPY.scope) : error;
+      throw this.scopeBroken !== null ? new AdbUnavailable(this.scopeCopy()) : error;
     });
     holder.port = port;
     this.server = holder;

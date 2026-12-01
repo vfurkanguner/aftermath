@@ -19,6 +19,8 @@ const SDK = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || join(hom
 const newest = (dir) => readdirSync(dir).filter((d) => !d.startsWith(".")).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })).at(-1);
 export const PACKAGE = "io.aftermath.e2e.typing";
 export const ACTIVITY = `${PACKAGE}/.TypingActivity`;
+/** Task 5: the flip activity (the device perf tests' latency and frame-rate target). */
+export const FLIP_ACTIVITY = `${PACKAGE}/.FlipActivity`;
 const KEY_PASS = "aftermath-e2e";
 const BUILD_MS = 180_000;
 

@@ -222,10 +222,13 @@ export class FixtureAdb {
 
   /**
    * Only `host:connect` (no shell, no boot wait): for a probe whose key the device may not trust.
-   * The serial counts as this spec's. Returns the device's state in this server's listing.
+   * `fixtures` are the serials of this run's fixture emulators (from the app's listing of the
+   * fixture AVD home); any other serial is refused, so a probe can never reach another emulator.
+   * The serial then counts as this spec's. Returns the device's state in this server's listing.
    */
-  async attach(serial: string): Promise<string> {
+  async attach(serial: string, fixtures: ReadonlySet<string>): Promise<string> {
     if (!SERIAL.test(serial)) throw new Error(`not a loopback emulator serial: ${serial}`);
+    if (!fixtures.has(serial)) throw new Error(`refusing ${serial}: not one of this run's fixture emulators`);
     this.serials.add(serial);
     await hostQuery(this.port, `host:connect:${serial}`).catch(() => "");
     const line = (await this.devices()).split("\n").find((l) => l.split(/\s+/)[0] === serial) ?? "";

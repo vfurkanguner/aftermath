@@ -29,7 +29,10 @@ import android.widget.TextView;
  * - {@code drop:N}: the field drops the first N characters typed into it (an app still settling);
  * - {@code advance}: the field holds 4 characters, then focus moves to a second, empty field;
  * - {@code clear}: the field empties itself after every change;
- * - {@code target}: no field, only the click target filling the screen.
+ * - {@code target}: no field, only the click target: a small square off the centre (a fifth of the
+ *   short side, an eighth of it in from the left), which a click mapped through the wrong turn misses.
+ *
+ * The same APK carries {@link FlipActivity}, the device perf tests' latency target (Task 5).
  */
 public class TypingActivity extends Activity {
     private static final int ADVANCE_LENGTH = 4;

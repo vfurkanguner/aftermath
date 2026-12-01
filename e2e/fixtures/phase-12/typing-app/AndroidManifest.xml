@@ -17,5 +17,12 @@
         <category android:name="android.intent.category.LAUNCHER" />
       </intent-filter>
     </activity>
+    <!-- Phase 12, Task 5: the device perf tests' latency and frame-rate target (FlipActivity.java). -->
+    <activity
+        android:name=".FlipActivity"
+        android:exported="true"
+        android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"
+        android:screenOrientation="portrait"
+        android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation" />
   </application>
 </manifest>
