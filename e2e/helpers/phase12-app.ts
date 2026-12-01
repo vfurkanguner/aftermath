@@ -8,6 +8,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { crc32, deflateSync, inflateRawSync } from "node:zlib";
 import type { Page } from "@playwright/test";
 import WebSocket from "ws";
 import { ANDROID_SDK, avdEnv, createAvd, createAvdHome, destroyAvdHome, sweepStaleAvdHomes } from "./avd-fixtures.mjs";
@@ -225,7 +226,58 @@ export class DeviceRpc {
 export type Opened = { deviceSessionId: string; screen: { width: number; height: number; scale: number }; stream: string; buttons: string[] };
 export type Control = { type: string; [key: string]: unknown };
 export type Unit = { at: number; keyframe: boolean; ptsUs: bigint; bytes: number };
-export type Picture = { at: number; format: number; width: number; height: number; data: Buffer };
+/**
+ * An Android picture. `wire`: the bytes as sent (Task 5: deflated raw RGB888, contracts
+ * `DEVICE_IMAGE_RGB888_DEFLATE`). `data`: the same picture as a PNG, encoded here so evidence and
+ * pixel checks read it; empty when the wire bytes do not inflate to a whole `width × height` picture.
+ */
+export type Picture = { at: number; format: number; width: number; height: number; wire: Buffer; data: Buffer };
+
+/** The wire format of Task 5's Android pictures (contracts `DEVICE_IMAGE_RGB888_DEFLATE`). */
+export const IMAGE_RGB888_DEFLATE = 3;
+const RGB_BYTES = 3;
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const PNG_RGB_COLOUR_TYPE = 2;
+const PNG_BIT_DEPTH = 8;
+
+const pngChunk = (type: string, body: Buffer): Buffer => {
+  const head = Buffer.alloc(8);
+  head.writeUInt32BE(body.length, 0);
+  head.write(type, 4, "latin1");
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), body])) >>> 0, 0);
+  return Buffer.concat([head, body, crc]);
+};
+
+/** A PNG of raw RGB888 rows (top to bottom), or an empty buffer when the bytes are not whole. */
+export function rgbToPng(rgb: Buffer, width: number, height: number): Buffer {
+  const row = width * RGB_BYTES;
+  if (width === 0 || height === 0 || rgb.length !== row * height) return Buffer.alloc(0);
+  const filtered = Buffer.alloc((row + 1) * height);
+  for (let y = 0; y < height; y += 1) rgb.copy(filtered, y * (row + 1) + 1, y * row, (y + 1) * row);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = PNG_BIT_DEPTH;
+  ihdr[9] = PNG_RGB_COLOUR_TYPE;
+  return Buffer.concat([PNG_SIGNATURE, pngChunk("IHDR", ihdr), pngChunk("IDAT", deflateSync(filtered)), pngChunk("IEND", Buffer.alloc(0))]);
+}
+
+const pictureOf = (at: number, data: Buffer): Picture => {
+  const format = data[1]!;
+  const width = data.readUInt16BE(2);
+  const height = data.readUInt16BE(4);
+  const wire = Buffer.from(data.subarray(14));
+  let png = Buffer.alloc(0);
+  if (format === IMAGE_RGB888_DEFLATE) {
+    try {
+      png = rgbToPng(inflateRawSync(wire), width, height);
+    } catch {
+      png = Buffer.alloc(0);
+    }
+  }
+  return { at, format, width, height, wire, data: png };
+};
 
 /** The `/device` stream as a client sees it: every message, parsed by kind. */
 export class DeviceStream {
@@ -255,7 +307,7 @@ export class DeviceStream {
         this.units.push({ at, keyframe, ptsUs: data.readBigUInt64BE(2), bytes: data.length - 10 });
         if (keyframe || this.avc.length > 0) this.avc.push(Buffer.from(data.subarray(10)));
       } else if (kind === 3) {
-        this.pictures.push({ at, format: data[1]!, width: data.readUInt16BE(2), height: data.readUInt16BE(4), data: Buffer.from(data.subarray(14)) });
+        this.pictures.push(pictureOf(at, data));
       }
     });
     ws.on("close", (code, reason) => {

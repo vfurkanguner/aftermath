@@ -100,6 +100,7 @@ import {
   auditFileOf,
   auditOfApp,
   foreignEmulatorPids,
+  IMAGE_RGB888_DEFLATE,
   writeStateHoldingXcrun,
   writeStubbornHelper,
   sweepStaleAvdHomes,
@@ -929,9 +930,10 @@ test.describe("device service", () => {
     const perSecond = Math.max(...counted.map((p) => counted.filter((q) => q.at >= p.at && q.at < p.at + 1000).length));
     expect(perSecond).toBeGreaterThanOrEqual(MIN_PICTURES_PER_SECOND);
     for (const p of counted) {
-      expect(p.format).toBe(1);
+      expect(p.format).toBe(IMAGE_RGB888_DEFLATE);
       expect(p.width).toBe(PANEL_WIDTH);
       expect(p.height).toBe(Math.round((PANEL_WIDTH * 2340) / 1080));
+      // A whole width × height RGB888 picture once inflated (the helper's PNG of it).
       expect(p.data.subarray(1, 4).toString("latin1")).toBe("PNG");
     }
     mkdirSync(artifactDir, { recursive: true });
@@ -987,8 +989,9 @@ test.describe("device service", () => {
 
   test("device-stream-backpressure", async () => {
     test.setTimeout(SERVICE_TEST_MS);
-    // A renderer that stops reading: the server must skip pictures past its 8 MiB backlog (the
-    // socket's own buffer counted), say how many, and carry on once the reader is back.
+    // A renderer that stops reading: the server must skip pictures (Task 5: once one picture is
+    // unsent, the socket's own buffer counted; the 8 MiB backlog stays the outer bound), say how
+    // many, and carry on once the reader is back.
     const session = androidSession!;
     const opened = await rpc!.ok<Opened>("OpenDevice", { platform: "android", id: AVD_A, chatKey: chat1 });
     expect(opened.deviceSessionId).toBe(session.deviceSessionId);
@@ -1013,8 +1016,9 @@ test.describe("device service", () => {
     expect(after.length).toBeGreaterThan(0);
     // Everything in flight when the reader stopped is bounded: the server's backlog limit, plus
     // what the two loopback socket buffers held, plus a few pictures.
-    const firstPictureBytes = stream.pictures[0]!.data.length;
-    const delivered = stream.pictures.slice(0, reportAt).reduce((n, p) => n + p.data.length, 0);
+    // Wire bytes (Task 5: deflated pictures, at most one unsent before the server skips).
+    const firstPictureBytes = stream.pictures[0]!.wire.length;
+    const delivered = stream.pictures.slice(0, reportAt).reduce((n, p) => n + p.wire.length, 0);
     expect(delivered).toBeLessThan(STREAM_BACKLOG_BYTES + SOCKET_BUFFER_SLACK_BYTES + 4 * firstPictureBytes);
     stream.close();
     evidence("device-stream-backpressure", {
