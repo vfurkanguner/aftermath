@@ -7,6 +7,7 @@ import {
   HEADER_REFUSAL,
   HEADER_SIG,
   HEADER_TS,
+  LINK_BONJOUR_WAIT_MS,
   LINK_DEAD_AFTER_MS,
   LINK_PING_MS,
   NotFound,
@@ -161,6 +162,22 @@ const makeLink = (row: PairingRow, config: LinkManagerConfig, persistRoute: (hos
   /** Addresses this host proved before: a failing proof there is final; anywhere else it is skipped. */
   const trusted = new Set<string>(row.routes.map(routeKey));
   let discovered: LanRoute[] = [];
+  /** The Bonjour lookup in flight, if any (one at a time; its answer lands in `discovered`). */
+  let discovering: Promise<void> | undefined;
+  const discover = (): Promise<void> => {
+    discovering ??= config
+      .discover(row.hostId)
+      .then(
+        (found) => {
+          discovered = [...found];
+        },
+        () => undefined,
+      )
+      .finally(() => {
+        discovering = undefined;
+      });
+    return discovering;
+  };
 
   let state: RemoteLinkState = "connecting";
   const listeners = new Set<(l: RemoteLink) => void>();
@@ -180,9 +197,13 @@ const makeLink = (row: PairingRow, config: LinkManagerConfig, persistRoute: (hos
   let linger: ReturnType<typeof setTimeout> | undefined;
   let running = false;
 
-  /** A control dial asks Bonjour afresh and tries it first; other dials follow the last good addresses. */
+  /**
+   * A control dial asks Bonjour afresh and tries its address first (waiting at most
+   * `LINK_BONJOUR_WAIT_MS` while last good addresses exist); other dials follow the last good addresses.
+   */
   const candidates = async (control: boolean): Promise<LanRoute[]> => {
-    if (control || routes.length === 0) discovered = [...(await config.discover(row.hostId).catch(() => []))];
+    if (routes.length === 0) await discover();
+    else if (control) await Promise.race([discover(), sleep(LINK_BONJOUR_WAIT_MS)]);
     return control ? mergeRoutes(discovered, routes) : mergeRoutes(routes, discovered);
   };
 

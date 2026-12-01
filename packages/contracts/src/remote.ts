@@ -389,6 +389,12 @@ export const LINK_PING_MS = 5 * 1000;
  * (`reconnecting`): a host that froze or vanished without a FIN. Its proxied sockets end with it.
  */
 export const LINK_DEAD_AFTER_MS = 15 * 1000;
+/**
+ * A control dial waits at most this long for Bonjour's answer before it tries the last good
+ * addresses; a later answer is used by the next dial (a host that is not advertising never slows a
+ * redial by the whole discovery timeout).
+ */
+export const LINK_BONJOUR_WAIT_MS = 1000;
 /** One dial (TCP connect, the host proof, the signed upgrade) gives up after this long. */
 export const REMOTE_DIAL_TIMEOUT_MS = 5 * 1000;
 /** A proxied socket waits at most this long for its host's link to come online. */
