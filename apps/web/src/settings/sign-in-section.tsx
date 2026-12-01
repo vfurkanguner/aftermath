@@ -15,6 +15,9 @@ const COPY_UNAVAILABLE = "Available in the Aftermath app only.";
 const LABEL_ID = "Client ID";
 const COPY_NOT_SIGNED_IN = "Not signed in";
 const COPY_SIGN_IN_GOOGLE = "Sign in with Google";
+const COPY_SIGN_IN_PASSKEY = "Sign in with a passkey";
+const COPY_ADD_PASSKEY = "Add a passkey";
+const COPY_ADDING_PASSKEY = "Adding a passkey in your browser…";
 const COPY_SIGN_OUT = "Sign out";
 const COPY_CANCEL = "Cancel";
 const COPY_PENDING = "Signing in in your browser…";
@@ -48,17 +51,23 @@ function useSignIn(): { state: AuthState; attempt: AuthAttemptState["status"] } 
   return { state, attempt };
 }
 
-/** The account line and its actions: `Sign in with Google` (signed out), Cancel (pending), `Sign out`. */
+/**
+ * The account line and its actions: `Sign in with Google` and `Sign in with a passkey` (signed out;
+ * with no owner yet the passkey page signs up), Cancel (pending), `Add a passkey` and `Sign out`
+ * (signed in).
+ */
 function AccountRows({ googleReady }: { readonly googleReady: boolean }) {
   const shell = window.aftermathShell;
   const { state, attempt } = useSignIn();
   const [startFailed, setStartFailed] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [adding, setAdding] = useState(false);
 
-  const signIn = () => {
+  const start = (method: "google" | "passkey", purpose: "sign-in" | "add-passkey") => {
     setBusy(true);
     setStartFailed(null);
-    void call((c) => c.AuthStart({ method: "google" }))
+    setAdding(purpose === "add-passkey");
+    void call((c) => c.AuthStart({ method, purpose }))
       .then(async (r) => {
         if (!r.ok || shell?.openAuthUrl === undefined) {
           const taken = !r.ok && (r.error as { reason?: unknown }).reason === "localhost-taken";
@@ -73,6 +82,9 @@ function AccountRows({ googleReady }: { readonly googleReady: boolean }) {
       })
       .finally(() => setBusy(false));
   };
+  const signIn = () => start("google", "sign-in");
+  const signInPasskey = () => start("passkey", "sign-in");
+  const addPasskey = () => start("passkey", "add-passkey");
   const cancel = () => void call((c) => c.AuthCancel({}));
   const signOut = () => void call((c) => c.SignOut({}));
 
@@ -89,7 +101,7 @@ function AccountRows({ googleReady }: { readonly googleReady: boolean }) {
       <div className="flex items-center justify-end gap-2 px-4 pb-3">
         {pending ? (
           <span data-testid="sign-in-pending" className="mr-auto text-xs text-text-muted">
-            {COPY_PENDING}
+            {adding ? COPY_ADDING_PASSKEY : COPY_PENDING}
           </span>
         ) : failedCopy !== null && !state.signedIn ? (
           <span data-testid="sign-in-failed" className="mr-auto text-xs text-danger">
@@ -105,14 +117,26 @@ function AccountRows({ googleReady }: { readonly googleReady: boolean }) {
             {COPY_CANCEL}
           </ActionButton>
         ) : state.signedIn ? (
-          <ActionButton testId="sign-out" danger onClick={signOut}>
-            {COPY_SIGN_OUT}
-          </ActionButton>
-        ) : googleReady ? (
-          <ActionButton testId="sign-in-google" disabled={busy} onClick={signIn}>
-            {COPY_SIGN_IN_GOOGLE}
-          </ActionButton>
-        ) : null}
+          <>
+            <ActionButton testId="add-passkey" disabled={busy} onClick={addPasskey}>
+              {COPY_ADD_PASSKEY}
+            </ActionButton>
+            <ActionButton testId="sign-out" danger onClick={signOut}>
+              {COPY_SIGN_OUT}
+            </ActionButton>
+          </>
+        ) : (
+          <>
+            {googleReady ? (
+              <ActionButton testId="sign-in-google" disabled={busy} onClick={signIn}>
+                {COPY_SIGN_IN_GOOGLE}
+              </ActionButton>
+            ) : null}
+            <ActionButton testId="sign-in-passkey" disabled={busy} onClick={signInPasskey}>
+              {COPY_SIGN_IN_PASSKEY}
+            </ActionButton>
+          </>
+        )}
       </div>
     </>
   );
