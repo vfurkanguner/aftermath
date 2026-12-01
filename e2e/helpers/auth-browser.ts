@@ -37,7 +37,8 @@ const NAVIGATION_MS = 15_000;
 /** The headless shell this Playwright launches, inside `CAPTURE_BROWSERS_DIR`. */
 export function captureBrowserExecutable(): string {
   const playwrightTest = createRequire(import.meta.url).resolve("@playwright/test");
-  const browsersJson = createRequire(playwrightTest).resolve("playwright-core/browsers.json");
+  // `browsers.json` is not in playwright-core's exports; its package.json is, and sits beside it.
+  const browsersJson = join(dirname(createRequire(playwrightTest).resolve("playwright-core/package.json")), "browsers.json");
   const browsers = (JSON.parse(readFileSync(browsersJson, "utf8")) as { browsers: { name: string; revision: string }[] }).browsers;
   const revision = browsers.find((b) => b.name === HEADLESS_SHELL)?.revision;
   if (revision === undefined) throw new Error(`capture browser: Playwright names no ${HEADLESS_SHELL}`);
