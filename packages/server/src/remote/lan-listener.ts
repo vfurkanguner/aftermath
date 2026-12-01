@@ -1,11 +1,14 @@
-import { createServer, type Server } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import type { Duplex } from "node:stream";
 import {
   HELLO_CHALLENGE_MAX,
   HELLO_CHALLENGE_PARAM,
   HELLO_PATH,
+  HELLO_RATE_PER_SECOND,
   LAN_HEADER_TIMEOUT_MS,
+  LAN_PREAUTH_CONNECTIONS_MAX,
+  LAN_REQUEST_TIMEOUT_MS,
   LAN_SOCKETS_PER_DEVICE,
   LAN_UNAUTH_IN_FLIGHT_MAX,
   PAIR_PATH,
@@ -26,9 +29,16 @@ import { hostProofPayload, type RemoteCaller, type Verifier } from "./signing.js
  * token guard does not apply here, and `/api/auth/*`, `/auth/*` and the loopback routes are not
  * mounted. Routes beyond `/hello` are added by later tasks.
  *
- * Caps (spec): 16 connections not yet authenticated at once (the 17th is closed at once), a request's
- * headers within 5 s (Node's own `headersTimeout`, checked every `CONNECTION_CHECK_MS`), 8 sockets per
- * device.
+ * Caps (spec), so a peer without a key can never hold what a paired device needs:
+ * - 16 unauthenticated requests in flight (headers in, answer not yet sent); one more is refused;
+ * - every unsigned answer (`/hello`, any 401) closes its connection: no keep-alive before auth, and
+ *   a refused request's body is never waited for;
+ * - a request's headers within 5 s, the whole request within `LAN_REQUEST_TIMEOUT_MS` (Node's own
+ *   timeouts, checked every `CONNECTION_CHECK_MS`);
+ * - at most 16 connections that have not yet carried an authenticated request: a new one evicts
+ *   the oldest, so idle or slow-header sockets cannot lock a paired device out;
+ * - `/hello` answers at most `HELLO_RATE_PER_SECOND` (each costs a signature);
+ * - 8 sockets per device.
  */
 
 /** The caller of a signed request, for the routes behind the guard. */
@@ -36,12 +46,15 @@ export class CurrentRemoteCaller extends Context.Service<CurrentRemoteCaller, Re
 
 const HTTP_OK = 200;
 const HTTP_UNAUTHORIZED = 401;
-/** How often Node checks the header timeout (its default, 30 s, would let a slow header live 35 s). */
+/** How often Node checks the header and request timeouts (its default, 30 s, is far too coarse). */
 const CONNECTION_CHECK_MS = 250;
 /** Upgraded sockets get this long to close before the listener's scope cuts them. */
 const SHUTDOWN_GRACE_MS = 100;
+const MS_PER_SECOND = 1000;
 const CHALLENGE = /^[A-Za-z0-9_-]+$/;
-const NO_STORE = { "cache-control": "no-store" } as const;
+/** Unsigned answers end their connection. */
+const CLOSE = { connection: "close" } as const;
+const NO_STORE_CLOSE = { "cache-control": "no-store", ...CLOSE } as const;
 
 /** The raw request target's path, before any normalisation. */
 const rawPathname = (url: string): string => {
@@ -49,53 +62,103 @@ const rawPathname = (url: string): string => {
   return query === -1 ? url : url.slice(0, query);
 };
 
-const unauthorized = () => HttpServerResponse.empty({ status: HTTP_UNAUTHORIZED });
+const unauthorized = () => HttpServerResponse.empty({ status: HTTP_UNAUTHORIZED, headers: CLOSE });
 
-/**
- * Which connections are authenticated and as which device. A connection counts as unauthenticated
- * until one of its requests passes the guard.
- */
+/** Which connections and requests are authenticated, and the caps on the ones that are not. */
 interface ConnectionTracker {
   readonly onConnection: (socket: Duplex) => void;
-  /** Binds `socket` to `deviceId`; false when that device already holds its cap of sockets. */
-  readonly authenticate: (socket: Duplex, deviceId: string) => boolean;
+  readonly onRequest: (req: IncomingMessage, res: ServerResponse) => void;
+  /** The request arrived with 16 unauthenticated requests already in flight. */
+  readonly overCap: (req: IncomingMessage) => boolean;
+  /**
+   * Binds the request's socket to `deviceId`; false when the socket is another device's or that
+   * device already holds its cap of sockets.
+   */
+  readonly authenticate: (req: IncomingMessage, deviceId: string) => boolean;
   readonly destroyAll: () => void;
 }
 
 const makeTracker = (): ConnectionTracker => {
-  const deviceOf = new Map<Duplex, string | null>();
-  let unauthenticated = 0;
+  /** Connections with no authenticated request yet, oldest first. */
+  const preAuth = new Set<Duplex>();
+  const deviceOf = new Map<Duplex, string>();
   const perDevice = new Map<string, number>();
+  const all = new Set<Duplex>();
+  const authed = new WeakSet<IncomingMessage>();
+  const refused = new WeakSet<IncomingMessage>();
+  let inFlight = 0;
   return {
     onConnection: (socket) => {
-      if (unauthenticated >= LAN_UNAUTH_IN_FLIGHT_MAX) {
-        socket.destroy();
-        return;
+      if (preAuth.size >= LAN_PREAUTH_CONNECTIONS_MAX) {
+        const oldest = preAuth.values().next().value;
+        if (oldest !== undefined) {
+          preAuth.delete(oldest);
+          oldest.destroy();
+        }
       }
-      unauthenticated += 1;
-      deviceOf.set(socket, null);
+      preAuth.add(socket);
+      all.add(socket);
       socket.once("close", () => {
+        all.delete(socket);
+        preAuth.delete(socket);
         const device = deviceOf.get(socket);
         deviceOf.delete(socket);
-        if (device === null) unauthenticated -= 1;
-        else if (device !== undefined) perDevice.set(device, (perDevice.get(device) ?? 1) - 1);
+        if (device !== undefined) perDevice.set(device, (perDevice.get(device) ?? 1) - 1);
       });
     },
-    authenticate: (socket, deviceId) => {
+    onRequest: (req, res) => {
+      inFlight += 1;
+      if (inFlight > LAN_UNAUTH_IN_FLIGHT_MAX) refused.add(req);
+      let counted = true;
+      const release = () => {
+        if (counted) inFlight -= 1;
+        counted = false;
+      };
+      // An unauthenticated request's connection ends with its answer: flushed first when the answer
+      // was sent, at once when it never was.
+      res.once("finish", () => {
+        if (!authed.has(req)) (req.socket as Socket).destroySoon();
+      });
+      res.once("close", () => {
+        release();
+        if (!authed.has(req) && !res.writableFinished) req.socket.destroy();
+      });
+      // Authenticated: no longer an unauthenticated request in flight.
+      req.once("aftermath-authenticated", release);
+    },
+    overCap: (req) => refused.has(req),
+    authenticate: (req, deviceId) => {
+      const socket = req.socket;
       const current = deviceOf.get(socket);
-      if (current === deviceId) return true;
-      // A socket is one device's for its life: another device's request on it is refused.
-      if (current !== null) return false;
-      const held = perDevice.get(deviceId) ?? 0;
-      if (held >= LAN_SOCKETS_PER_DEVICE) return false;
-      perDevice.set(deviceId, held + 1);
-      deviceOf.set(socket, deviceId);
-      unauthenticated -= 1;
+      if (current === undefined) {
+        const held = perDevice.get(deviceId) ?? 0;
+        if (held >= LAN_SOCKETS_PER_DEVICE) return false;
+        perDevice.set(deviceId, held + 1);
+        deviceOf.set(socket, deviceId);
+        preAuth.delete(socket);
+        // A socket is one device's for its life: another device's request on it is refused.
+      } else if (current !== deviceId) return false;
+      authed.add(req);
+      req.emit("aftermath-authenticated");
       return true;
     },
     destroyAll: () => {
-      for (const socket of deviceOf.keys()) socket.destroy();
+      for (const socket of all) socket.destroy();
     },
+  };
+};
+
+/** A token bucket: `/hello` answers at most `HELLO_RATE_PER_SECOND`, across all peers. */
+const makeHelloBucket = (now: () => number) => {
+  let tokens: number = HELLO_RATE_PER_SECOND;
+  let at = now();
+  return (): boolean => {
+    const t = now();
+    tokens = Math.min(HELLO_RATE_PER_SECOND, tokens + ((t - at) * HELLO_RATE_PER_SECOND) / MS_PER_SECOND);
+    at = t;
+    if (tokens < 1) return false;
+    tokens -= 1;
+    return true;
   };
 };
 
@@ -107,7 +170,7 @@ const makeTracker = (): ConnectionTracker => {
 const acceptorServer = (address: { readonly host: string; readonly port: number }): Server => {
   const server = createServer({
     headersTimeout: LAN_HEADER_TIMEOUT_MS,
-    requestTimeout: 0,
+    requestTimeout: LAN_REQUEST_TIMEOUT_MS,
     connectionsCheckingInterval: CONNECTION_CHECK_MS,
   });
   let listening = false;
@@ -144,18 +207,20 @@ const helloRoute = (identity: HostIdentity) =>
         const c = new URL(request.url, "http://lan").searchParams.get(HELLO_CHALLENGE_PARAM);
         if (c === null || c.length === 0 || c.length > HELLO_CHALLENGE_MAX || !CHALLENGE.test(c)) return unauthorized();
         const sig = identity.sign(hostProofPayload(identity.hostId, c)).toString("base64url");
-        return HttpServerResponse.jsonUnsafe({ hostId: identity.hostId, sig }, { status: HTTP_OK, headers: NO_STORE });
+        return HttpServerResponse.jsonUnsafe({ hostId: identity.hostId, sig }, { status: HTTP_OK, headers: NO_STORE_CLOSE });
       }),
     ),
   );
 
-const lanGuard = (verifier: Verifier, tracker: ConnectionTracker, pairingOpen: () => boolean) =>
+const lanGuard = (verifier: Verifier, tracker: ConnectionTracker, pairingOpen: () => boolean, helloAllowed: () => boolean) =>
   HttpRouter.middleware(
     (effect) =>
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
+        const incoming = NodeHttpServerRequest.toIncomingMessage(request) as IncomingMessage;
+        if (tracker.overCap(incoming)) return unauthorized();
         const path = rawPathname(request.url);
-        if (path === HELLO_PATH && request.method === "GET") return yield* effect;
+        if (path === HELLO_PATH && request.method === "GET") return helloAllowed() ? yield* effect : unauthorized();
         if (path === PAIR_PATH && pairingOpen()) return yield* effect;
         const caller = yield* verifier.verifyRequest(request.headers, request.method, request.url).pipe(
           Effect.map((c): RemoteCaller | null => c),
@@ -164,8 +229,7 @@ const lanGuard = (verifier: Verifier, tracker: ConnectionTracker, pairingOpen: (
           Effect.catchDefect(() => Effect.succeed(null)),
         );
         if (caller === null) return unauthorized();
-        const socket = (NodeHttpServerRequest.toIncomingMessage(request) as { socket?: Duplex | null }).socket;
-        if (socket === null || socket === undefined || !tracker.authenticate(socket, caller.deviceId)) return unauthorized();
+        if (!tracker.authenticate(incoming, caller.deviceId)) return unauthorized();
         return yield* effect.pipe(Effect.provideService(CurrentRemoteCaller, caller));
       }),
     { global: true },
@@ -187,8 +251,11 @@ export const serveLan = (config: LanListenerConfig): Effect.Effect<void, never, 
     const tracker = makeTracker();
     const server = acceptorServer({ host: config.host, port: config.acceptor.port });
     server.on("connection", (socket: Socket) => tracker.onConnection(socket));
+    // Before the Effect adapter's own listener: every request is counted from its first moment.
+    server.on("request", (req: IncomingMessage, res: ServerResponse) => tracker.onRequest(req, res));
     yield* Effect.addFinalizer(() => Effect.sync(() => tracker.destroyAll()));
-    const app = helloRoute(config.identity).pipe(Layer.provide(lanGuard(config.verifier, tracker, config.pairingOpen)));
+    const helloAllowed = makeHelloBucket(Date.now);
+    const app = helloRoute(config.identity).pipe(Layer.provide(lanGuard(config.verifier, tracker, config.pairingOpen, helloAllowed)));
     const serverLayer = HttpRouter.serve(app, { disableListenLog: true, disableLogger: true }).pipe(
       Layer.provideMerge(
         NodeHttpServer.layer(() => server, {
