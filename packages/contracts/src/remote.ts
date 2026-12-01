@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 import { Rpc, RpcGroup } from "effect/rpc";
-import { DbError } from "./errors.js";
+import { DbError, NotFound } from "./errors.js";
 
 /*
  * Remote access (remote-access spec, "Host identity and the LAN listener", "Signed connections",
@@ -46,6 +46,26 @@ export const REMOTE_DISCOVERY_MS = 3 * 1000;
 export const PAIRING_WINDOW_MS = 2 * 60 * 1000;
 export const PAIRING_PENDING_MAX = 1;
 export const PAIRING_REFUSALS_MAX = 3;
+/** The `/pair` protocol version (`hello.v`). */
+export const PAIR_PROTOCOL_VERSION = 1;
+/** The comparison code: this many decimal digits (the digest mod 10^digits, zero-padded). */
+export const PAIR_CODE_DIGITS = 6;
+/** Pairing nonces (`hostNonce`, `clientNonce`): this many random bits, base64url on the wire. */
+export const PAIR_NONCE_BITS = 256;
+/** One `/pair` message, at most (an ID token is about 1–2 KB). */
+export const PAIR_MESSAGE_MAX_BYTES = 16 * 1024;
+/**
+ * A `/pair` peer must send its `hello` and its `clientNonce` within this long (the Google step may
+ * take until the window closes): an idle peer cannot hold the one pending slot.
+ */
+export const PAIR_STEP_TIMEOUT_MS = 15 * 1000;
+/** Names and emails a pairing carries, at most (characters). */
+export const PAIR_NAME_MAX = 100;
+export const PAIR_EMAIL_MAX = 254;
+/** Ids a pairing carries (the client's account id, the host id, a device id), at most. */
+export const PAIR_ID_MAX = 128;
+/** A device id the host hands out: this many random bits, base64url (fits the verifier's id rule). */
+export const DEVICE_ID_BITS = 128;
 /** `hostId`: this many random bits, base32 (RFC 4648 alphabet, lower case, unpadded). */
 export const HOST_ID_BITS = 128;
 /** A request nonce: this many random bits (base64url on the wire). */
@@ -95,6 +115,57 @@ export const REMOTE_COPY = {
   dismiss: "Dismiss",
 } as const;
 
+/** Pairing copy: spec-exact strings first, then plan-chosen ones (owner may reword). */
+export const PAIRING_COPY = {
+  // spec, exact
+  pairADevice: "Pair a device",
+  confirmOn: "Confirm on {hostName}",
+  codesDontMatch: "Codes don't match",
+  youAnotherMac: "You (another Mac)",
+  anotherPerson: "Another person",
+  verifiedByGoogle: "verified by Google",
+  notVerified: "not verified",
+  sameAs: "Same person as {name}",
+  newAccount: "New account",
+  approve: "Approve",
+  deny: "Deny",
+  connect: "Connect",
+  forget: "Forget",
+  signingIn: "Signing in in your browser…",
+  cancel: "Cancel",
+  // plan-chosen
+  windowOpen: "Waiting for a Mac to pair · closes in {time}",
+  stopPairing: "Stop",
+  promptTitle: "Pair a device",
+  promptProjects: "Projects to grant",
+  promptNoProjects: "No projects yet",
+  otherMacsTitle: "Other Macs",
+  otherMacsNote: "Macs this one is paired with. Pair with a Mac that has remote access turned on.",
+  noPairedHosts: "Not paired with any Mac",
+  addMac: "Pair with a Mac…",
+  connectTitle: "Pair with a Mac",
+  discoveredLabel: "On this network",
+  discoveredEmpty: "No Macs found yet",
+  addressLabel: "Or type an address",
+  addressPlaceholder: "192.168.1.20:52345",
+  addressInvalid: "Type an address as host:port",
+  close: "Close",
+  paired: "Paired",
+  connecting: "Connecting…",
+  pairedWith: "Paired with {hostName}",
+  refused: {
+    denied: "The other Mac said no",
+    mismatch: "Pairing cancelled: the codes didn't match",
+    timeout: "The pairing window on the other Mac closed",
+    busy: "The other Mac is pairing with another device. Try again in a moment",
+    closed: "The other Mac isn't accepting pairings. Click “Pair a device” there first",
+  },
+  notSignedIn: "Sign in to pair this Mac",
+  noKeychain: "This Mac can't keep a pairing key right now",
+} as const;
+export const pairingCopy = (template: string, values: Record<string, string>): string =>
+  template.replace(/\{(\w+)\}/g, (all, key: string) => values[key] ?? all);
+
 /**
  * The advert's trouble, cleared by the next successful registration or by Off:
  * - `advert-retrying`: On, the advert was lost and is being registered again;
@@ -115,20 +186,58 @@ export type RemoteNotice = typeof RemoteNotice.Type;
 
 // ---------------------------------------------------------------- schemas
 
+export const PAIRED_AS = ["owner", "person"] as const;
+export const PairedAs = Schema.Literals(PAIRED_AS);
+export type PairedAs = typeof PairedAs.Type;
+
 /**
- * A pairing request waiting for the host owner (Task 5 fills it): the account as the client states
- * it, whether Google verified it, the class, the device and the comparison code.
+ * A pairing request waiting for the host owner: the account (Google's name and email when
+ * verified, else as the client states them), whether Google verified it, the class (`owner` only
+ * when a verified, nonce-bound `sub` equals the host owner's), the existing account it matched by
+ * verified `sub`, the device and the comparison code.
  */
 export const PairingRequest = Schema.Struct({
-  id: Schema.String,
-  accountName: Schema.String,
-  email: Schema.NullOr(Schema.String),
-  verified: Schema.Boolean,
-  kind: Schema.Literals(["owner", "person"]),
+  requestId: Schema.String,
+  account: Schema.Struct({ name: Schema.String, email: Schema.NullOr(Schema.String) }),
+  verification: Schema.Literals(["google", "none"]),
+  kind: PairedAs,
+  matchedAccountId: Schema.NullOr(Schema.String),
   deviceName: Schema.String,
   code: Schema.String,
 });
 export type PairingRequest = typeof PairingRequest.Type;
+
+/** A host the client's discovery sees now (`dns-sd`, query-only). */
+export const DiscoveredHost = Schema.Struct({
+  hostId: Schema.String,
+  name: Schema.String,
+  /** IPv4 addresses to dial, best first. */
+  addresses: Schema.Array(Schema.String),
+  port: Schema.Number,
+  /** This Mac already holds a pairing with it. */
+  paired: Schema.Boolean,
+});
+export type DiscoveredHost = typeof DiscoveredHost.Type;
+
+export const PAIRING_REFUSALS = ["denied", "mismatch", "timeout", "busy", "closed"] as const;
+export const PairingRefusal = Schema.Literals(PAIRING_REFUSALS);
+export type PairingRefusal = typeof PairingRefusal.Type;
+
+/**
+ * The client's pairing, step by step. `browser`: the fresh Google ID token round is waiting in the
+ * system browser (the renderer opens `url`, an `/auth/begin` URL of this Mac's own server).
+ */
+export const PairingPhase = Schema.Union([
+  Schema.Struct({ phase: Schema.Literal("connecting") }),
+  Schema.Struct({ phase: Schema.Literal("browser"), url: Schema.String }),
+  Schema.Struct({ phase: Schema.Literal("code"), code: Schema.String, hostName: Schema.String }),
+  Schema.Struct({ phase: Schema.Literal("paired"), hostId: Schema.String }),
+  Schema.Struct({ phase: Schema.Literal("refused"), reason: PairingRefusal }),
+]);
+export type PairingPhase = typeof PairingPhase.Type;
+
+export const PairedHost = Schema.Struct({ hostId: Schema.String, name: Schema.String, pairedAs: PairedAs });
+export type PairedHost = typeof PairedHost.Type;
 
 export const RemoteConnected = Schema.Struct({
   accountId: Schema.String,
@@ -167,6 +276,9 @@ export class RemoteUnavailable extends Schema.TaggedError<RemoteUnavailable>()("
   reason: Schema.Literals(REMOTE_UNAVAILABLE_REASONS),
 }) {}
 
+/** The pairing window can open only while remote access is on. */
+export class RemoteOff extends Schema.TaggedError<RemoteOff>()("RemoteOff", {}) {}
+
 /** Host-only (access management): served on the loopback app, never to a remote caller. */
 export const RemoteRpcs = RpcGroup.make(
   /** Turns the LAN listener and the advert on or off; On needs the owner signed in. */
@@ -178,4 +290,37 @@ export const RemoteRpcs = RpcGroup.make(
   Rpc.make("WatchRemoteHost", { payload: {}, success: RemoteHostState, error: DbError, stream: true }),
   /** The owner saw the notice: it goes. */
   Rpc.make("DismissRemoteNotice", { payload: {}, error: DbError }),
+  /**
+   * Host: opens the pairing window (`PAIRING_WINDOW_MS`; again: a fresh window). `/pair` answers
+   * only while it is open; one approval, three refusals, Close, Off or a sign-out close it.
+   */
+  Rpc.make("OpenPairingWindow", { payload: {}, error: Schema.Union([NotSignedIn, RemoteOff, DbError]) }),
+  Rpc.make("ClosePairingWindow", { payload: {}, error: DbError }),
+  /**
+   * Host: the owner's answer to the pending request. `grants` (project ids) and `sameAs` (an existing
+   * account id) apply to another person only.
+   */
+  Rpc.make("DecidePairing", {
+    payload: {
+      requestId: Schema.String,
+      decision: Schema.Literals(["approve", "deny"]),
+      grants: Schema.Array(Schema.String),
+      sameAs: Schema.optionalKey(Schema.String),
+    },
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /** Client (this Mac only): the hosts its discovery sees, again on every change. */
+  Rpc.make("WatchDiscoveredHosts", { payload: {}, success: Schema.Array(DiscoveredHost), error: DbError, stream: true }),
+  /** Client: pairs with the host at `address:port`; ends after `paired` or `refused`. */
+  Rpc.make("StartPairing", {
+    payload: { address: Schema.String, port: Schema.Number },
+    success: PairingPhase,
+    error: Schema.Union([NotSignedIn, RemoteUnavailable, DbError]),
+    stream: true,
+  }),
+  /** Client: the codes differ ("Codes don't match"): the pairing in progress ends on both sides. */
+  Rpc.make("RejectCode", { payload: {}, error: DbError }),
+  Rpc.make("ListPairedHosts", { payload: {}, success: Schema.Array(PairedHost), error: DbError }),
+  /** Client: drops a paired host (its pin and device key). */
+  Rpc.make("ForgetHost", { payload: { hostId: Schema.String }, error: DbError }),
 );

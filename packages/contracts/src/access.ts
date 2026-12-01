@@ -280,6 +280,15 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   WatchRemoteHost: HOST_ONLY,
   DismissRemoteNotice: HOST_ONLY,
   SetGrants: HOST_ONLY,
+  // pairing: the host's window and decision, and the client's own side (this Mac only)
+  OpenPairingWindow: HOST_ONLY,
+  ClosePairingWindow: HOST_ONLY,
+  DecidePairing: HOST_ONLY,
+  WatchDiscoveredHosts: HOST_ONLY,
+  StartPairing: HOST_ONLY,
+  RejectCode: HOST_ONLY,
+  ListPairedHosts: HOST_ONLY,
+  ForgetHost: HOST_ONLY,
   // the caller's own account, the host directory picker
   WatchRemoteSelf: OPEN,
   ListHostDirectory: OWNER_REMOTE,
