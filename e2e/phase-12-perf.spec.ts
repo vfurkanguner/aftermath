@@ -80,7 +80,7 @@ const { evidence, record, writeReport, artifactDir } = p12;
 
 const SERVER = "aftermath-device";
 const DEVICE_TOOL = (name: string) => `mcp__${SERVER}__${name}`;
-const TOOL_NAMES = ["device_screenshot", "device_tap", "device_swipe", "device_type", "device_press", "device_launch_app", "device_open_url", "device_ui_tree"];
+const TOOL_NAMES = ["device_screenshot", "device_tap", "device_swipe", "device_type", "device_press", "device_launch_app", "device_open_url", "device_ui_tree", "device_install_app"];
 const HELPER = "aftermath-device-helper";
 /** Tool copy (server `DEVICE_TOOL_COPY`), as Task 4's spec has it. */
 const COPY_TAKEN = (title: string) =>
