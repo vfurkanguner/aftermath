@@ -34,7 +34,7 @@ import * as Threads from "../db/threads.js";
 import { setDeviceAudit } from "./audit.js";
 import type { SuiteProc } from "../kanban/suite-pids.js";
 import { ADB_COPY, AdbBridge, AdbUnavailable } from "./adb.js";
-import { BootCancelled, bootAndroid, DeviceActionUnsupported, emulatorBinaryOf, type AndroidDeviceHandle, type AndroidStream } from "./android-session.js";
+import { BootCancelled, bootAndroid, DeviceActionUnsupported, emulatorBinaryOf, sweepFrameDirs, type AndroidDeviceHandle, type AndroidStream } from "./android-session.js";
 import { devicePaths, iosState, listAvds, listIos, run, runningEmulators, setXcrun, simctlArgs, xcrun, type DevicePaths } from "./discovery.js";
 import { guardShutdown, identify, identifyChecked, openDevicePids, setPsFailFile, type DevicePidRecord, type EmulatorGuard, type Guard, within } from "./guard.js";
 import { helperPath, probeHelper, spawnHelper, type AvcConfig, type IosHelper, type ProbeResult } from "./ios-session.js";
@@ -288,6 +288,8 @@ export class DeviceManager {
   private readonly lastDeviceOf = new Map<string, string>();
 
   constructor(private readonly opts: DeviceManagerOptions) {
+    // Review M2: picture-file dirs a server that died left behind go at start, not at its next stream.
+    void sweepFrameDirs();
     const sdk = opts.paths.sdk;
     const adbBinary = sdk === null ? null : join(sdk, ADB_SUBPATH);
     this.adb = new AdbBridge({

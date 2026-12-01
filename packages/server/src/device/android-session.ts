@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { closeSync, ftruncateSync, mkdtempSync, openSync, readdirSync, readSync, rmSync } from "node:fs";
+import { closeSync, ftruncateSync, lstatSync, mkdtempSync, openSync, readdirSync, readSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +10,7 @@ import protobuf from "protobufjs";
 import { runningEmulators, type AvdInfo, type RunningEmulator } from "./discovery.js";
 import { audit } from "./audit.js";
 import { type AdbBridge, AdbUnavailable, androidKeyEnv, ensureAdbKey, ownerAdbPublicKey, shellQuote } from "./adb.js";
-import { guardEmulator, type EmulatorGuard, within } from "./guard.js";
+import { guardEmulator, identifyChecked, type EmulatorGuard, within } from "./guard.js";
 import protoText from "./proto/emulator_controller.proto?raw";
 
 const log = (line: string): void => console.error(`[server] ${line}`);
@@ -61,9 +61,16 @@ const BASE_DPI = 160;
 const MIN_PANEL_WIDTH = 64;
 /** Bytes a pixel in the stream's raw RGB888 pictures. */
 const RGB888_BYTES = 3;
-/** The MMAP transport's picture files: one private (0700) temp dir per server process. */
+/**
+ * The MMAP transport's picture files: one private (0700) temp dir per server process, named by the
+ * process's pid and start time (`aftermath-frames-<pid>-<start s>-XXXXXX`), so a reused pid never
+ * passes for the process that made the dir.
+ */
 const FRAMES_DIR_PREFIX = "aftermath-frames-";
-const FRAMES_DIR_OF = /^aftermath-frames-(\d+)-[A-Za-z0-9]+$/;
+const FRAMES_DIR_OF = /^aftermath-frames-(\d+)-(\d+)-[A-Za-z0-9]+$/;
+/** `ps lstart` has one-second resolution; a process's own start is computed from its uptime. */
+const START_TOLERANCE_S = 2;
+const MS_PER_S = 1000;
 const FRAME_FILE_MODE = 0o600;
 const FRAME_FILE_ID_BYTES = 6;
 /**
@@ -74,26 +81,50 @@ const FRAME_FILE_ID_BYTES = 6;
 const SAFE_HANDLE_PATH = /^[A-Za-z0-9/._-]+$/;
 const FILE_SCHEME = "file://";
 
-const pidAlive = (pid: number): boolean => {
+const ownStartS = (): number => Math.floor((Date.now() - process.uptime() * MS_PER_S) / MS_PER_S);
+
+/**
+ * Review M2: removes the frames dirs of server processes that are gone: dirs this user owns (real
+ * dirs, not links), whose pid is positively gone or now runs a process started at another time.
+ * A pid `ps` cannot answer for is kept; each entry is handled on its own. Runs when the device
+ * service starts and when this process makes its own dir.
+ */
+export const sweepFrameDirs = async (): Promise<void> => {
+  const root = tmpdir();
+  const uid = process.getuid?.();
+  let names: string[];
   try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
+    names = readdirSync(root);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const m = FRAMES_DIR_OF.exec(name);
+    if (m === null) continue;
+    const pid = Number(m[1]);
+    const started = Number(m[2]);
+    if (pid === process.pid && Math.abs(started - ownStartS()) <= START_TOLERANCE_S) continue;
+    try {
+      const st = lstatSync(join(root, name));
+      if (!st.isDirectory() || (uid !== undefined && st.uid !== uid)) continue;
+      const now = await identifyChecked(pid);
+      if (now.kind === "unknown") continue;
+      if (now.kind === "proc" && Math.abs(Math.floor(now.proc.startedAt / MS_PER_S) - started) <= START_TOLERANCE_S) continue;
+      rmSync(join(root, name), { recursive: true, force: true });
+    } catch {
+      // Not ours to remove, or already gone: the next entry.
+    }
   }
 };
+
 let framesDirMade: string | null = null;
-/** This process's frames dir (made once; dirs of server processes that are gone are removed). */
+/** This process's frames dir, made once (removed when the process exits). */
 const framesDir = (): string => {
   if (framesDirMade !== null) return framesDirMade;
-  const root = tmpdir();
-  for (const name of readdirSync(root)) {
-    const m = FRAMES_DIR_OF.exec(name);
-    if (m !== null && Number(m[1]) !== process.pid && !pidAlive(Number(m[1]))) rmSync(join(root, name), { recursive: true, force: true });
-  }
-  const dir = mkdtempSync(join(root, `${FRAMES_DIR_PREFIX}${process.pid}-`));
+  const dir = mkdtempSync(join(tmpdir(), `${FRAMES_DIR_PREFIX}${process.pid}-${ownStartS()}-`));
   process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
   framesDirMade = dir;
+  void sweepFrameDirs();
   return dir;
 };
 
@@ -522,13 +553,19 @@ const connect = async (
     }
   };
 
+  /**
+   * Review M3: an MMAP stream that ended on its own before its first picture (the emulator refused
+   * or mishandled the handle) means this emulator's later streams carry the bytes over gRPC.
+   */
+  let mmapFailed = false;
   const stream: AndroidDeviceHandle["stream"] = (panelWidth, onImage, onEnd) => {
     // `onEnd` runs once when the screenshot stream ends or fails on its own (not after `cancel`).
     const w = Math.max(MIN_PANEL_WIDTH, Math.min(width, Math.round(panelWidth)));
     const h = Math.round((w * height) / width);
     // A turned device gives h × w: the same bytes.
     const bytes = w * h * RGB888_BYTES;
-    const file = frameFile(bytes);
+    const file = mmapFailed ? null : frameFile(bytes);
+    let pictures = 0;
     let released = false;
     const release = (): void => {
       if (released || file === null) return;
@@ -538,12 +575,23 @@ const connect = async (
     };
     audit("grpc", ["streamScreenshot", avd.avd]);
     const transport = file === null ? {} : { transport: { channel: "MMAP", handle: `${FILE_SCHEME}${file.path}` } };
-    const call = client.streamScreenshot({ format: "RGB888", width: w, height: h, ...transport }, md);
+    let call: grpc.ClientReadableStream<ScreenshotImage>;
+    try {
+      call = client.streamScreenshot({ format: "RGB888", width: w, height: h, ...transport }, md);
+    } catch (error) {
+      // Review M7: the picture file never outlives a call that did not start.
+      release();
+      throw error;
+    }
     let ended = false;
     const end = (): void => {
       release();
       if (ended) return;
       ended = true;
+      if (file !== null && pictures === 0 && !mmapFailed) {
+        mmapFailed = true;
+        log(`android: ${avd.avd}'s picture-file stream ended before its first picture; its next streams use gRPC`);
+      }
       onEnd();
     };
     call.on("data", (image: ScreenshotImage) => {
@@ -552,12 +600,16 @@ const connect = async (
       const size = iw * ih * RGB888_BYTES;
       // Whole raw pictures only (3 bytes a pixel); anything else is not drawable.
       if (image.image !== undefined && image.image.length > 0) {
-        if (image.image.length === size) onImage(image.image, iw, ih, Number(image.timestampUs ?? 0));
+        if (image.image.length === size) {
+          pictures += 1;
+          onImage(image.image, iw, ih, Number(image.timestampUs ?? 0));
+        }
         return;
       }
       if (file === null || released || size === 0 || size > bytes) return;
       const picture = Buffer.allocUnsafe(size);
       if (readSync(file.fd, picture, 0, size, 0) !== size) return;
+      pictures += 1;
       onImage(picture, iw, ih, Number(image.timestampUs ?? 0));
     });
     call.on("error", end);

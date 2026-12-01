@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createPrivateKey, generateKeyPairSync, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { connect as tcpConnect, createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { audit } from "./audit.js";
@@ -150,7 +150,11 @@ export const ownerAdbPublicKey = (env: NodeJS.ProcessEnv, home: string): string 
   const dir = env.ANDROID_USER_HOME || (env.ANDROID_SDK_HOME ? join(env.ANDROID_SDK_HOME, ".android") : "") || join(home, ".android");
   let text: string;
   try {
-    const raw = readFileSync(join(dir, PUB_FILE));
+    // Review M4: a regular file of a key line's size, checked before reading (never a FIFO or device).
+    const file = join(dir, PUB_FILE);
+    const st = statSync(file);
+    if (!st.isFile() || st.size > PUBKEY_MAX_BYTES) return null;
+    const raw = readFileSync(file);
     if (raw.length > PUBKEY_MAX_BYTES) return null;
     text = raw.toString("utf8").trim();
   } catch {
