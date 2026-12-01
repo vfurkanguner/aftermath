@@ -1,5 +1,5 @@
 import { APP_SCOPE } from "@aftermath/contracts";
-import { Context, Effect, Exit, Layer, Option, Scope } from "effect";
+import { Context, Duration, Effect, Exit, Layer, Option, Scope } from "effect";
 import { SqlClient } from "effect/sql";
 import { projectOfThread } from "../db/remote-grants.js";
 import { Caller } from "./caller.js";
@@ -43,6 +43,11 @@ export interface CapAccessShape {
   readonly seesChat: (chatKey: string) => Effect.Effect<boolean>;
   /** A device-panel chat's project as a cap's (a draft has none: `null`, the owner's only). */
   readonly chatCap: (chatKey: string) => Effect.Effect<CapProject>;
+  /**
+   * E2E only (`AFTERMATH_TEST_ACCESS_CHECK_DELAY_MS`, dev profile): a served cap request waits this
+   * long right after its grant check, so a test can ungrant inside that window. Nothing otherwise.
+   */
+  readonly afterCheck: Effect.Effect<void>;
 }
 
 export class CapAccess extends Context.Service<CapAccess, CapAccessShape>()("aftermath/CapAccess") {}
@@ -50,7 +55,12 @@ export class CapAccess extends Context.Service<CapAccess, CapAccessShape>()("aft
 /** Holds nothing: the release does nothing. */
 const NOTHING = (): void => undefined;
 
-export const capAccessLayer = Layer.effect(
+export interface CapAccessOptions {
+  /** E2E only: see `CapAccessShape.afterCheck`. */
+  readonly checkDelayMs?: number | undefined;
+}
+
+export const capAccessLayer = (options: CapAccessOptions = {}) => Layer.effect(
   CapAccess,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -108,6 +118,8 @@ export const capAccessLayer = Layer.effect(
         Effect.catchCause(() => Effect.succeed(null)),
       );
 
-    return CapAccess.of({ allows, hold, seesChat, chatCap });
+    const afterCheck = options.checkDelayMs === undefined ? Effect.void : Effect.sleep(Duration.millis(options.checkDelayMs));
+
+    return CapAccess.of({ allows, hold, seesChat, chatCap, afterCheck });
   }),
 );

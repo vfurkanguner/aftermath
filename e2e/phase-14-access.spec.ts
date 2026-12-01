@@ -1164,3 +1164,94 @@ test("device-nonowner-turns", async () => {
     cardRun: { person: cCardTools.includes(`${DEVICE_SERVER}:`), owner: toolsOf(r, cardThread, ownerCardTurn).includes(`${DEVICE_SERVER}:`) },
   });
 });
+
+// ---------------------------------------------------------------- Task 12 fix round 1
+//
+// How this can fail (written before the code):
+// - I1: a cap route checks the grant, then registers its stream; an ungrant landing between the
+//   two interrupts nothing, and the device stream runs on after it (no 1 s reach);
+// - I2: a person sends input to, or closes, a session another chat holds (the owner's) by its id
+//   (which `DeviceInUse` names), without taking it over: the owner's stream ends or its device moves;
+// - the take-over's target chat is not checked: C takes an alpha session into a beta chat.
+
+/** Where a device socket ended up: refused before the upgrade, or closed after it; and when. */
+const deviceSocketOutcome = (r: Rig, d: Device, stream: string): Promise<{ outcome: string; at: number; frames: number }> =>
+  new Promise((resolveOutcome) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${r.port}${stream}`, { headers: signedFor(r, d, stream), perMessageDeflate: false });
+    let frames = 0;
+    ws.on("message", () => {
+      frames += 1;
+    });
+    ws.once("unexpected-response", (_req, res) => {
+      res.resume();
+      resolveOutcome({ outcome: `refused ${res.statusCode ?? 0}`, at: Date.now(), frames });
+    });
+    ws.once("close", (code) => resolveOutcome({ outcome: `closed ${code}`, at: Date.now(), frames }));
+    ws.once("error", () => resolveOutcome({ outcome: "error", at: Date.now(), frames }));
+  });
+
+test("access-ungrant-races-device-open", async () => {
+  // The cap route holds after its grant check (`AFTERMATH_TEST_ACCESS_CHECK_DELAY_MS`); the owner
+  // ungrants inside that window. The socket must still end within the reach budget.
+  const t = "access-ungrant-races-device-open";
+  const devices = standInDevices();
+  const r = await rig({ ...devices.env, AFTERMATH_TEST_ACCESS_CHECK_DELAY_MS: String(CHECK_DELAY_MS) });
+  const c = await connect(r, r.c);
+  const thread = ok<{ id: string }>(await c.call("CreateThread", { projectId: r.alpha, agent: "claude", model: "haiku", permissionMode: "ask", title: "C's racing chat" }), "C CreateThread");
+  const opened = ok<{ stream: string }>(await c.call("OpenDevice", { platform: "ios", id: devices.udids[0]!, chatKey: thread.id }), "C OpenDevice");
+  const startedAt = Date.now();
+  const socket = deviceSocketOutcome(r, r.c, opened.stream);
+  await new Promise((res) => setTimeout(res, UNGRANT_INSIDE_WINDOW_MS));
+  const ungrantAt = Date.now();
+  await setGrants(r.a.page, r.c.accountId, []);
+  const end = await Promise.race([socket, new Promise<{ outcome: string; at: number; frames: number }>((res) => setTimeout(() => res({ outcome: "still open", at: Date.now(), frames: -1 }), CHECK_DELAY_MS * 3))]);
+  expect(ungrantAt - startedAt, "the ungrant landed inside the check window").toBeLessThan(CHECK_DELAY_MS);
+  expect(end.outcome, "the socket ended").not.toBe("still open");
+  expect(end.at - ungrantAt, "within the reach budget").toBeLessThanOrEqual(REVOKE_REACH_MS);
+  evidence(t, { outcome: end.outcome, endedAfterUngrantMs: end.at - ungrantAt, framesBeforeEnd: end.frames, checkDelayMs: CHECK_DELAY_MS, budgetMs: REVOKE_REACH_MS });
+});
+
+test("device-session-not-another-chats", async () => {
+  const t = "device-session-not-another-chats";
+  const devices = standInDevices();
+  const r = await rig(devices.env);
+  const udid = devices.udids[0]!;
+  // The owner's alpha chat holds the device; the owner's Mac (B) watches its stream.
+  const ownerChat = await ownerThread(r, r.alpha, "Owner device chat");
+  const held = await localValue<{ deviceSessionId: string; stream: string }>(r.a.page, "OpenDevice", { platform: "ios", id: udid, chatKey: ownerChat.id });
+  const ownerStream = await lanDeviceStream(r, r.b, held.stream);
+  await expect.poll(() => ownerStream.binaries(), { timeout: UI_MS }).toBeGreaterThan(2);
+  const c = await connect(r, r.c);
+  const cChat = ok<{ id: string }>(await c.call("CreateThread", { projectId: r.alpha, agent: "claude", model: "haiku", permissionMode: "ask", title: "Ayşe's chat" }), "C CreateThread");
+  const inUse = await c.call("OpenDevice", { platform: "ios", id: udid, chatKey: cChat.id });
+  expect(inUse.ok ? "opened" : inUse.tag).toBe("DeviceInUse");
+  const sessionId = String((inUse as { error?: Record<string, unknown> }).error?.deviceSessionId ?? "");
+  expect(sessionId).toBe(held.deviceSessionId);
+  // C names the session it learned: input and close are refused like a missing session.
+  const touch = { type: "touch", phase: "down", x: 5, y: 5 };
+  const refusals: Record<string, unknown> = {};
+  for (const [tag, payload, missing] of [
+    ["DeviceInput", { deviceSessionId: sessionId, event: touch }, { deviceSessionId: NO_SESSION, event: touch }],
+    ["CloseDevice", { deviceSessionId: sessionId }, { deviceSessionId: NO_SESSION }],
+  ] as const) {
+    const h = expectNotFound(await c.call(tag, payload), `C ${tag} on the owner's session`);
+    const m = expectNotFound(await c.call(tag, missing), `C ${tag} on no session`);
+    expect({ ...h, id: "<id>" }, `${tag} reads like a missing session`).toEqual({ ...m, id: "<id>" });
+    refusals[tag] = h;
+  }
+  // The take-over's target chat is checked too: never into a beta chat.
+  const betaThread = await ownerThread(r, r.beta, "beta chat");
+  const intoBeta = expectNotFound(await c.call("TakeOverDevice", { deviceSessionId: sessionId, chatKey: betaThread.id }), "C takes it into beta");
+  // Nothing reached the device, and the owner's stream runs on.
+  expect(inputsOf(devices, udid).filter((m) => m.type === "touch"), "no touch reached the device").toEqual([]);
+  const before = ownerStream.binaries();
+  await expect.poll(() => ownerStream.binaries(), { timeout: UI_MS }).toBeGreaterThan(before + 2);
+  const still = await localValue<{ deviceSessionId: string }>(r.a.page, "OpenDevice", { platform: "ios", id: udid, chatKey: ownerChat.id });
+  expect(still.deviceSessionId, "the owner's chat still holds it").toBe(held.deviceSessionId);
+  // After a take-over (attributed) C drives it.
+  ok(await c.call("TakeOverDevice", { deviceSessionId: sessionId, chatKey: cChat.id }), "C TakeOverDevice");
+  ok(await c.call("DeviceInput", { deviceSessionId: sessionId, event: touch }), "C input after its take-over");
+  await expect.poll(() => inputsOf(devices, udid).filter((m) => m.type === "touch").length, { timeout: UI_MS }).toBe(1);
+  ownerStream.close();
+  evidence(t, { refusals, intoBeta, ownerFramesBefore: before, ownerFramesAfter: ownerStream.binaries(), afterTakeOverInputs: 1 });
+});

@@ -495,7 +495,7 @@ export const startServer = (
     const accessParts = accessLayers(access, { checkDelayMs: opts.testAccessCheckDelayMs });
     // Task 12: the capability routes and the device panel ask the caller's grants here.
     const capAccess = yield* Layer.buildWithScope(
-      capAccessLayer.pipe(Layer.provide(Layer.succeedContext(access)), Layer.provide(Layer.succeedContext(db))),
+      capAccessLayer({ checkDelayMs: opts.testAccessCheckDelayMs }).pipe(Layer.provide(Layer.succeedContext(access)), Layer.provide(Layer.succeedContext(db))),
       scope,
     ).pipe(Effect.onError(() => close));
     const rpcProtocol = yield* RpcServer.makeProtocolWithHttpEffectWebsocket.pipe(Effect.provide(RpcSerialization.layerJson));

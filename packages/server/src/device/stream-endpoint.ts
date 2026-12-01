@@ -52,6 +52,7 @@ const handler = (devices: DeviceManager, access: CapAccessShape) => (request: Ht
     // The session's chat's project, checked against the caller's grants (Task 12).
     const capProject = yield* access.chatCap(chatKey);
     if (!(yield* access.allows(capProject))) return refused();
+    yield* access.afterCheck;
     const width = Number(url.searchParams.get(DEVICE_WIDTH_PARAM));
     const unsent = unsentOf(request);
     const socket = yield* Effect.orDie(request.upgrade);
