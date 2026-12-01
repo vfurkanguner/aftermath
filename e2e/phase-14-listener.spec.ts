@@ -70,6 +70,9 @@ const CHURN_BATCH = 20;
 const CHURN_TICK_MS = 10;
 const CHURN_HOLD_MS = 50;
 const CHURN_PROBES = 20;
+/** The probes are spread over ≈ 3 s of churn. */
+const CHURN_PROBE_GAP_MS = 150;
+const CHURN_MIN_CONNECTIONS = 2_000;
 /** contracts `ADVERT_RETRY_DELAYS_MS`: the first delay, and the whole ladder. */
 const ADVERT_FIRST_RETRY_MS = 1_000;
 const ADVERT_RETRY_TOTAL_MS = 1_000 + 2_000 + 4_000 + 8_000 + 16_000 + 5 * 3_000;
@@ -550,9 +553,12 @@ test("remote-caps", async () => {
       headers: signedHeaders({ deviceKey: device.deviceKey, deviceId: device.deviceId, hostId: host.hostId!, method: "GET", path: SIGNED_PROBE_PATH }),
     }).catch(() => ({ status: 0 }));
     churnProbes.push({ status: answer.status, ms: Date.now() - started });
+    await new Promise((r) => setTimeout(r, CHURN_PROBE_GAP_MS));
   }
   churning = false;
   await churner;
+  // The probes spanned the churn: thousands of connections, not a handful.
+  expect(churned).toBeGreaterThanOrEqual(CHURN_MIN_CONNECTIONS);
   expect(churnProbes.map((p) => p.status), "a signed request was lost to the churn").toEqual(Array(CHURN_PROBES).fill(HTTP_NOT_FOUND));
   // 4. A replayed signed request (same nonce): refused.
   const replayHeaders = signedHeaders({ deviceKey: device.deviceKey, deviceId: device.deviceId, hostId: host.hostId!, method: "GET", path: SIGNED_PROBE_PATH });
