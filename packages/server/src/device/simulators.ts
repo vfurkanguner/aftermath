@@ -77,8 +77,22 @@ const uniqueName = (name: string, taken: ReadonlySet<string>): string => {
   }
 };
 
+/** Creates in flight per set: one at a time, so two creates of one name cannot both pick it. */
+const creating = new Map<string, Promise<unknown>>();
+
 /** Creates a shut-down simulator in Aftermath's set, of an installed runtime and a type it supports. */
-export const createSimulator = async (set: string, req: { readonly runtime: string; readonly deviceType: string; readonly name: string }): Promise<IosDevice> => {
+export const createSimulator = (set: string, req: { readonly runtime: string; readonly deviceType: string; readonly name: string }): Promise<IosDevice> => {
+  const previous = creating.get(set) ?? Promise.resolve();
+  const next = previous.catch(() => undefined).then(() => createNow(set, req));
+  creating.set(set, next);
+  void next.catch(() => undefined).then(() => {
+    if (creating.get(set) === next) creating.delete(set);
+  });
+  return next;
+};
+
+/** The create itself (serialised per set by `createSimulator`): the name is picked and used under it. */
+const createNow = async (set: string, req: { readonly runtime: string; readonly deviceType: string; readonly name: string }): Promise<IosDevice> => {
   if (!validName(req.name)) throw new SimulatorActionFailed({ reason: "invalid" });
   const { runtimes } = await simulatorOptions(set);
   const runtime = runtimes.find((r) => r.identifier === req.runtime);
