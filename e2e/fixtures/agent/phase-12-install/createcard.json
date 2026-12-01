@@ -1,0 +1,14 @@
+{
+  "steps": [
+    {
+      "type": "turnTool",
+      "server": "aftermath-board",
+      "tool": "board_create_card",
+      "input": { "title": "{{promptWord.1}}", "column": "backlog" }
+    },
+    {
+      "type": "text",
+      "text": "Made a card."
+    }
+  ]
+}

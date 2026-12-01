@@ -14,15 +14,35 @@
 //   because the device is open on that thread: a board run carries no caller, so it counts as local;
 // - the owner's turns lose the tools (the gate is too wide).
 //
+// Fix round 4 (written before the code; how each can fail):
+// - R3-1: an install on an UNSANDBOXED ask-mode thread asks with reason `ask-mode`, so the
+//   owner-only flag (keyed on the reason) is off and C answers it; C's "always" on an owner's ask
+//   is remembered, and the owner's next call runs unasked.
+// - R3-2: C's `UpdateCard { permissionMode: auto }` flips an owner's card; C's CreateThread /
+//   CreateCard start in `auto` (the default); a card C's turn makes through the board tools copies
+//   the owner's thread's `auto`; C's card's thread inherits the card's `auto`. Ruling taken: a
+//   non-owner's create is made in `ask` (not refused); an update to `auto` is refused.
+// - R3-3: on the REAL CLI, an allow rule in the account's settings.json skips `canUseTool`, so a
+//   non-owner's Write runs unasked (`forceAsk` only lived in the gate).
+// - R2-2 proofs: the sandbox the gate uses is read live (turned off mid-turn, the turn's second
+//   install skips its ask); a non-owner's turn on an `auto` thread runs a write unasked; a
+//   non-owner's turn on an `off` thread runs Bash unsandboxed.
+// - The card check passes vacuously when `TakeOverDevice` did not move the device: the owner's
+//   own run on that card thread must get the tools.
+// - Redaction: a host path after `:` (`file:///…`) reaches the agent.
+//
 // Rig: as phase-14-access (A signed in as the owner, remote access on; B the owner's paired Mac,
 // C Ayşe's, granted the fixture project only; B and C call A's LAN `/rpc` with their device keys).
-// A runs the scripted agent with Task 5b's install fixtures (`tools`, `install`, `Continue`).
-// A's simulator is made in A's own set and shut down and deleted at the end.
+// A runs the scripted agent with Task 5b's install fixtures (`tools`, `install`, `install2`,
+// `write`, `createcard`, `Continue`), except the `owner-only-cli-*` tests, where A runs the REAL
+// bundled `claude` against the fake Messages API on a scratch account (phase-12-install-cli's
+// isolation: `assertSafeToSpawn` before every turn). A's simulator is made in A's own set and shut
+// down and deleted at the end.
 //
 // Evidence holds tags, reasons and tool lists only.
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,11 +51,13 @@ import { expect, type Page, test } from "@playwright/test";
 import { BUNDLE_ID as FLIP_BUNDLE, buildFlipApp } from "./fixtures/phase-12/flip-app-ios/build.mjs";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
 import { makeBoardRepo, rpcCard, rpcMove, streamValues } from "./helpers/board";
+import { startFakeAnthropic, type FakeAnthropic } from "./helpers/fake-anthropic";
 import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { rawRpc } from "./helpers/observe";
 import { DeviceRpc } from "./helpers/phase12-app";
+import { assertNoManagedSettings, assertSafeToSpawn, createProbeAccount, DUMMY_API_KEY, isolationEnv, type ProbeAccount } from "./helpers/phase12-packaged";
 import { disposeInstances, type Instance, launchInstance, p14, UI_MS } from "./helpers/phase14";
-import { addProjectRpc, openSettings, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
+import { FAKE_CLAUDE_AUTH, makeOutsideDir, openSettings, removeDir, sendRpc, storedEvents, waitTurnEnd } from "./helpers/phase9";
 import { type RemoteExit, type RemoteSession, remoteSession } from "./helpers/remote-rpc";
 import { makeDevice, seedPairedDevice } from "./helpers/remote-signer";
 import { target } from "./helpers/target";
@@ -50,23 +72,35 @@ const PERSON_NAME = "Ayşe";
 const INSTALL_FIXTURES_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "fixtures/agent/phase-12-install");
 const DEVICE_SERVER = "aftermath-device";
 const INSTALL_TOOL = `mcp__${DEVICE_SERVER}__device_install_app`;
+const BOARD_CREATE_TOOL = "mcp__aftermath-board__board_create_card";
 /** A fresh simulator's first boot (55 s idle here; the server allows 240 s). */
 const OPEN_IOS_MS = 300_000;
 const TURN_MS = 120_000;
 const TEST_MS = 900_000;
 /** A card run starts after its undo window. */
 const CARD_RUN_MS = 120_000;
+const POLL_MS = 200;
 const PAGE_SIGNED_IN = "You're signed in to Aftermath";
 const COPY_SIGN_IN_GOOGLE = "Sign in with Google";
 const AUTH_URLS_GLOBAL = "__aftermathAuthUrls";
+const TERMINALS = ["turn-completed", "turn-failed", "turn-interrupted"];
+/** The CLI tier's ready line (the real CLI only ever talks to the stand-in). */
+const TEST_API_LOG = "sdk (test api)";
+const CONNECTED_MS = 30_000;
+const NOT_PERMITTED = /Operation not permitted/;
+/** Host-path spellings a tool error must never carry (round 4: also after a `:`, as in `file:///`). */
+const HOST_PATH_MARKS = ["/Users/", "/private/", "/var/folders/", "/Volumes/"];
 
 type Device = ReturnType<typeof makeDevice> & { accountId: string };
 type Rig = { a: Instance; port: number; hostId: string; alpha: string; alphaPath: string; b: Device; c: Device };
+type Ask = { requestId: string; reason: string; allowAlways: boolean };
 
 let live: Instance[] = [];
 let sessions: RemoteSession[] = [];
 let issuer: FakeIssuer | undefined;
 let browser: CaptureBrowser | undefined;
+let api: FakeAnthropic | undefined;
+const scratch: string[] = [];
 
 test.afterEach(async () => {
   const info = test.info();
@@ -87,6 +121,9 @@ test.afterEach(async () => {
   browser = undefined;
   await issuer?.close();
   issuer = undefined;
+  await api?.close();
+  api = undefined;
+  for (const dir of scratch.splice(0)) removeDir(dir);
 });
 test.afterAll(() => writeReport());
 
@@ -118,7 +155,8 @@ const localValue = async <T>(page: Page, tag: string, payload: unknown, label = 
 
 type WorkspaceView = { projects: { project: { id: string; name: string; path: string } }[] };
 
-const rig = async (): Promise<Rig> => {
+/** `env` adds to A's switches (the CLI tests turn the scripted agent off with an empty value). */
+const rig = async (env: Record<string, string> = {}): Promise<Rig> => {
   issuer = await startFakeIssuer();
   browser = await captureBrowser();
   const a = await launchInstance("A", {
@@ -128,6 +166,7 @@ const rig = async (): Promise<Rig> => {
       AFTERMATH_TEST_OIDC_DISCOVERY: issuer.discoveryUrl,
       AFTERMATH_TEST_OPEN_EXTERNAL: "capture",
       AFTERMATH_TEST_SCRIPTED_AGENT: INSTALL_FIXTURES_DIR,
+      ...env,
     },
   });
   live.push(a);
@@ -160,15 +199,28 @@ const refusedWith = (exit: RemoteExit, tag: string, label: string): void => {
   expect(exit.ok, `${label}: must be refused`).toBe(false);
   if (!exit.ok) expect(exit.tag, `${label}: tag`).toBe(tag);
 };
+/** Round 4: soft, so one red run against the pre-fix code shows every round-4 failure, not the first. */
+const softRefusedWith = (exit: RemoteExit, tag: string, label: string): void => {
+  expect.soft(exit.ok ? "accepted" : exit.tag, `${label}: must be refused`).toBe(tag);
+};
 
-const threadRow = (r: Rig, threadId: string): { sandbox: string; permissionMode: string } => {
+const readDb = <T>(r: Rig, query: string, ...params: string[]): T => {
   const db = new DatabaseSync(join(r.a.dataDir, DB_FILE), { readOnly: true });
   try {
-    return db.prepare("SELECT sandbox, permission_mode AS permissionMode FROM threads WHERE id = ?").get(threadId) as { sandbox: string; permissionMode: string };
+    return db.prepare(query).get(...params) as T;
   } finally {
     db.close();
   }
 };
+
+const threadRow = (r: Rig, threadId: string): { sandbox: string; permissionMode: string } =>
+  readDb(r, "SELECT sandbox, permission_mode AS permissionMode FROM threads WHERE id = ?", threadId);
+const alwaysAllowed = (r: Rig, threadId: string): string[] =>
+  JSON.parse(readDb<{ tools: string }>(r, "SELECT always_allowed_tools AS tools FROM threads WHERE id = ?", threadId).tools) as string[];
+const cardMode = (r: Rig, cardId: string): string =>
+  readDb<{ mode: string }>(r, "SELECT permission_mode AS mode FROM cards WHERE id = ?", cardId).mode;
+const cardByTitle = (r: Rig, title: string): { id: string; permissionMode: string } | undefined =>
+  readDb(r, "SELECT id, permission_mode AS permissionMode FROM cards WHERE title = ?", title);
 
 /** The `turn_tools` probe's output of a turn (the scripted agent's list of this turn's tool servers). */
 const toolsOf = (r: Rig, threadId: string, turnId: string): string => {
@@ -178,12 +230,68 @@ const toolsOf = (r: Rig, threadId: string, turnId: string): string => {
   return String(result?.body.output ?? "");
 };
 
+const asksOf = (r: Rig, threadId: string, turnId: string): Ask[] =>
+  storedEvents(r.a.dataDir, threadId)
+    .filter((e) => e.turnId === turnId && e.type === "approval-request")
+    .map((e) => ({ requestId: String(e.body.requestId), reason: String(e.body.reason), allowAlways: e.body.allowAlways === true }));
+const turnEnded = (r: Rig, threadId: string, turnId: string): boolean =>
+  storedEvents(r.a.dataDir, threadId).some((e) => e.turnId === turnId && TERMINALS.includes(e.type));
+const resolutionOf = (r: Rig, threadId: string, requestId: string): string | undefined => {
+  const e = storedEvents(r.a.dataDir, threadId).find((x) => x.type === "approval-resolved" && x.body.requestId === requestId);
+  return e === undefined ? undefined : String(e.body.decision);
+};
+
+/** The turn's `n`-th approval request (1-based), or undefined when the turn ended without one. */
+const nthAsk = async (r: Rig, threadId: string, turnId: string, n = 1, ms = TURN_MS): Promise<Ask | undefined> => {
+  await expect.poll(() => asksOf(r, threadId, turnId).length >= n || turnEnded(r, threadId, turnId), { timeout: ms, intervals: [POLL_MS] }).toBe(true);
+  return asksOf(r, threadId, turnId)[n - 1];
+};
+
+/** Answers every ask of the turn from A (this Mac) until the turn ends; the reasons asked. */
+const answerAll = async (r: Rig, threadId: string, turnId: string, decision: "approve" | "deny", ms = TURN_MS): Promise<string[]> => {
+  const answered = new Set<string>();
+  const reasons: string[] = [];
+  const deadline = Date.now() + ms;
+  for (;;) {
+    for (const ask of asksOf(r, threadId, turnId)) {
+      if (answered.has(ask.requestId)) continue;
+      answered.add(ask.requestId);
+      reasons.push(ask.reason);
+      // A request cancelled meanwhile answers ApprovalNotPending: nothing to do.
+      if (resolutionOf(r, threadId, ask.requestId) === undefined) await rawRpc(r.a.page, "RespondToApproval", { threadId, requestId: ask.requestId, decision });
+    }
+    if (turnEnded(r, threadId, turnId)) return reasons;
+    if (Date.now() > deadline) throw new Error(`turn ${turnId} did not end`);
+    await new Promise((done) => setTimeout(done, POLL_MS));
+  }
+};
+
+const resultOf = (r: Rig, threadId: string, turnId: string, nth = 1): { isError: boolean; output: string } | undefined => {
+  const e = storedEvents(r.a.dataDir, threadId).filter((x) => x.turnId === turnId && x.type === "tool-result")[nth - 1];
+  return e === undefined ? undefined : { isError: e.body.isError === true, output: String(e.body.output ?? "") };
+};
+
 const newThread = (r: Rig, title: string): Promise<{ id: string }> =>
   localValue<{ id: string }>(r.a.page, "CreateThread", { projectId: r.alpha, agent: "claude", model: "haiku", permissionMode: "auto", title });
+
+const cardThreadOf = async (r: Rig, cardId: string): Promise<string> => {
+  let id: string | null = null;
+  await expect
+    .poll(
+      async () => {
+        id = (await localValue<{ card: { threadId: string | null } }>(r.a.page, "GetCard", { cardId })).card.threadId;
+        return id !== null;
+      },
+      { timeout: CARD_RUN_MS },
+    )
+    .toBe(true);
+  return id!;
+};
 
 // ---------------------------------------------------------------- tests
 
 test("owner-only-settings", async () => {
+  test.setTimeout(TEST_MS);
   const t = "owner-only-settings";
   const r = await rig();
   const b = await connect(r, r.b);
@@ -200,11 +308,49 @@ test("owner-only-settings", async () => {
   ok(await b.call("SetThreadSandbox", { threadId: thread.id, sandbox: "off" }), "B: sandbox off");
   ok(await b.call("SetPermissionMode", { threadId: thread.id, mode: "auto" }), "B: auto mode");
   expect(threadRow(r, thread.id)).toEqual({ sandbox: "off", permissionMode: "auto" });
-  evidence(t, { c: { sandboxOff: "OwnerOnlySetting", auto: "OwnerOnlySetting", sandboxOn: "ok", ask: "ok" }, b: { sandboxOff: "ok", auto: "ok" } });
+
+  // R3-2 (fix round 4). UpdateCard: C moves a card toward asking only; B may set auto.
+  const ownerCard = await rpcCard(r.a.page, r.alpha, "owner card", { permissionMode: "ask" });
+  softRefusedWith(await c.call("UpdateCard", { cardId: ownerCard.id, permissionMode: "auto" }), "OwnerOnlySetting", "C: card auto");
+  expect.soft(cardMode(r, ownerCard.id), "C's card update changed nothing").toBe("ask");
+  ok(await c.call("UpdateCard", { cardId: ownerCard.id, permissionMode: "ask" }), "C: card ask");
+  ok(await c.call("UpdateCard", { cardId: ownerCard.id, title: "owner card renamed" }), "C: card title (no mode)");
+  ok(await b.call("UpdateCard", { cardId: ownerCard.id, permissionMode: "auto" }), "B: card auto");
+  expect(cardMode(r, ownerCard.id)).toBe("auto");
+  // CreateThread / CreateCard from C are made asking (auto asked for, or the default); B's are not.
+  const cThread = ok<{ id: string }>(await c.call("CreateThread", { projectId: r.alpha, agent: "claude", model: "haiku", permissionMode: "auto", title: "C's chat" }), "C CreateThread");
+  expect.soft(threadRow(r, cThread.id).permissionMode, "C's chat starts asking").toBe("ask");
+  const bThread = ok<{ id: string }>(await b.call("CreateThread", { projectId: r.alpha, agent: "claude", model: "haiku", permissionMode: "auto", title: "B's chat" }), "B CreateThread");
+  expect(threadRow(r, bThread.id).permissionMode).toBe("auto");
+  const cCard = ok<{ id: string }>(await c.call("CreateCard", { projectId: r.alpha, column: "todo", title: "tools" }), "C CreateCard (default mode)");
+  expect.soft(cardMode(r, cCard.id), "C's card (default mode) starts asking").toBe("ask");
+  const cCardAuto = ok<{ id: string }>(await c.call("CreateCard", { projectId: r.alpha, column: "backlog", title: "C asks for auto", permissionMode: "auto" }), "C CreateCard auto");
+  expect.soft(cardMode(r, cCardAuto.id), "C's card (auto asked for) starts asking").toBe("ask");
+  const bCard = ok<{ id: string }>(await b.call("CreateCard", { projectId: r.alpha, column: "backlog", title: "B's card" }), "B CreateCard");
+  expect(cardMode(r, bCard.id)).toBe("auto");
+  // Board tools on C's turn, on the owner's auto thread: the card the turn makes asks too.
+  const childTitle = `childcard-${randomBytes(3).toString("hex")}`;
+  const cTurn = ok<{ turnId: string }>(await c.call("SendMessage", { threadId: thread.id, text: `createcard ${childTitle}` }), "C SendMessage createcard").turnId;
+  const boardAsks = await answerAll(r, thread.id, cTurn, "approve");
+  expect(boardAsks, "C's board tool call asked (forceAsk)").toEqual(["ask-mode"]);
+  const child = cardByTitle(r, childTitle);
+  expect(child, "C's turn made the card").toBeDefined();
+  expect.soft(child!.permissionMode, "the card C's turn made starts asking, not the thread's auto").toBe("ask");
+  // The card-to-thread carry-over: C's card's thread (made when the owner starts it) asks.
+  await rpcMove(r.a.page, cCard.id, "in_progress");
+  const cCardThread = await cardThreadOf(r, cCard.id);
+  expect.soft(threadRow(r, cCardThread).permissionMode, "C's card's thread asks").toBe("ask");
+  evidence(t, {
+    c: { sandboxOff: "OwnerOnlySetting", auto: "OwnerOnlySetting", sandboxOn: "ok", ask: "ok", cardAuto: "OwnerOnlySetting", cardAsk: "ok" },
+    b: { sandboxOff: "ok", auto: "ok", cardAuto: "ok" },
+    createdByC: { thread: "ask", cardDefault: "ask", cardAuto: "ask", boardToolCard: child!.permissionMode, cardThread: threadRow(r, cCardThread).permissionMode },
+    createdByB: { thread: "auto", card: "auto" },
+    ruling: "a non-owner's create (auto or default) is made in ask; an update to auto is refused",
+  });
 });
 
 test("owner-only-device", async () => {
-  test.setTimeout(TEST_MS);
+  test.setTimeout(TEST_MS * 2);
   const t = "owner-only-device";
   const r = await rig();
   const b = await connect(r, r.b);
@@ -217,6 +363,8 @@ test("owner-only-device", async () => {
   const sim = await local.ok<{ udid: string }>("CreateSimulator", { ...options.defaultChoice!, name: "aftermath-e2e-owner-only" }, 120_000);
   const session = (await local.ok<{ deviceSessionId: string }>("OpenDevice", { platform: "ios", id: sim.udid, chatKey: thread.id }, OPEN_IOS_MS)).deviceSessionId;
   local.close();
+  const set = join(r.a.dataDir, "simulators");
+  const isInstalled = (bundle: string) => spawnSync("/usr/bin/xcrun", ["simctl", "--set", set, "get_app_container", sim.udid, bundle], { stdio: "ignore" }).status === 0;
 
   // 1. The owner's turn has the device tools; C's turn in the same chat has none.
   const ownerTurn = await sendRpc(r.a.page, thread.id, "tools");
@@ -232,65 +380,233 @@ test("owner-only-device", async () => {
   mkdirSync(dirname(build), { recursive: true });
   cpSync(buildFlipApp(), build, { recursive: true });
   const installTurn = await sendRpc(r.a.page, thread.id, `install ${build}`);
-  let request: { requestId: string; reason: string } | undefined;
-  await expect
-    .poll(
-      () => {
-        const e = storedEvents(r.a.dataDir, thread.id).find((x) => x.turnId === installTurn && x.type === "approval-request");
-        request = e === undefined ? undefined : { requestId: String(e.body.requestId), reason: String(e.body.reason) };
-        return request !== undefined;
-      },
-      { timeout: TURN_MS },
-    )
-    .toBe(true);
+  const request = await nthAsk(r, thread.id, installTurn);
+  expect(request, "the sandboxed install asked").toBeDefined();
   expect(request!.reason).toBe("device-install");
   refusedWith(await c.call("RespondToApproval", { threadId: thread.id, requestId: request!.requestId, decision: "approve" }), "ApprovalOwnerOnly", "C: answer an install");
   ok(await b.call("RespondToApproval", { threadId: thread.id, requestId: request!.requestId, decision: "approve" }), "B: answer an install");
   await waitTurnEnd(r.a.dataDir, thread.id, installTurn, TURN_MS);
-  const installed = storedEvents(r.a.dataDir, thread.id).find((e) => e.turnId === installTurn && e.type === "tool-result");
-  expect(installed?.body.isError, String(installed?.body.output)).toBe(false);
-  const set = join(r.a.dataDir, "simulators");
-  expect(spawnSync("/usr/bin/xcrun", ["simctl", "--set", set, "get_app_container", sim.udid, FLIP_BUNDLE], { stdio: "ignore" }).status, "installed after B's approval").toBe(0);
+  const installed = resultOf(r, thread.id, installTurn);
+  expect(installed?.isError, installed?.output).toBe(false);
+  expect(isInstalled(FLIP_BUNDLE), "installed after B's approval").toBe(true);
 
-  // 3. A card run C starts gets no device tools, even with the device open on the card's thread.
+  // 3. R2-2 (round 4 proof): the sandbox the gate decides by is fixed when the turn starts. The
+  // owner turns the sandbox off while the turn's first install waits; its second install still asks.
+  const fixedTurn = await sendRpc(r.a.page, thread.id, `install2 ${build}`);
+  const firstOfTwo = await nthAsk(r, thread.id, fixedTurn, 1);
+  expect(firstOfTwo?.reason).toBe("device-install");
+  await localValue(r.a.page, "SetThreadSandbox", { threadId: thread.id, sandbox: "off" });
+  ok(await b.call("RespondToApproval", { threadId: thread.id, requestId: firstOfTwo!.requestId, decision: "approve" }), "B: first of two");
+  const secondOfTwo = await nthAsk(r, thread.id, fixedTurn, 2);
+  expect(secondOfTwo, "the turn's second install asked again: the turn started sandboxed").toBeDefined();
+  expect(secondOfTwo!.reason).toBe("device-install");
+  ok(await b.call("RespondToApproval", { threadId: thread.id, requestId: secondOfTwo!.requestId, decision: "approve" }), "B: second of two");
+  await waitTurnEnd(r.a.dataDir, thread.id, fixedTurn, TURN_MS);
+  expect(threadRow(r, thread.id)).toEqual({ sandbox: "off", permissionMode: "auto" });
+
+  // 4. R3-1: on the UNSANDBOXED thread in ask mode an install asks with reason `ask-mode`, and is
+  // still the owner's to answer (C's approve and approve-always are both refused).
+  await localValue(r.a.page, "SetPermissionMode", { threadId: thread.id, mode: "ask" });
+  const askModeInstall = await sendRpc(r.a.page, thread.id, `install ${build}`);
+  const askModeRequest = await nthAsk(r, thread.id, askModeInstall);
+  expect(askModeRequest?.reason, "an unsandboxed ask-mode install asks").toBe("ask-mode");
+  const pending = (requestId: string) => resolutionOf(r, thread.id, requestId) === undefined;
+  softRefusedWith(await c.call("RespondToApproval", { threadId: thread.id, requestId: askModeRequest!.requestId, decision: "approve" }), "ApprovalOwnerOnly", "C: approve an unsandboxed install");
+  if (pending(askModeRequest!.requestId)) {
+    softRefusedWith(await c.call("RespondToApproval", { threadId: thread.id, requestId: askModeRequest!.requestId, decision: "approve-always" }), "ApprovalOwnerOnly", "C: approve-always an unsandboxed install");
+  }
+  expect.soft(alwaysAllowed(r, thread.id), "C's answers remembered nothing").not.toContain(INSTALL_TOOL);
+  if (pending(askModeRequest!.requestId)) {
+    ok(await b.call("RespondToApproval", { threadId: thread.id, requestId: askModeRequest!.requestId, decision: "approve" }), "B: approve an unsandboxed install");
+  }
+  await waitTurnEnd(r.a.dataDir, thread.id, askModeInstall, TURN_MS);
+  expect(resultOf(r, thread.id, askModeInstall)?.isError).toBe(false);
+
+  // 5. R3-1: C's "always" on an owner's ask counts as one approval; the owner's next call asks again.
+  const writeOnce = await sendRpc(r.a.page, thread.id, "write");
+  const writeAsk = await nthAsk(r, thread.id, writeOnce);
+  expect(writeAsk?.reason).toBe("ask-mode");
+  expect(writeAsk?.allowAlways, "the owner's own ask offers always").toBe(true);
+  ok(await c.call("RespondToApproval", { threadId: thread.id, requestId: writeAsk!.requestId, decision: "approve-always" }), "C: approve-always a write");
+  await waitTurnEnd(r.a.dataDir, thread.id, writeOnce, TURN_MS);
+  expect.soft(resolutionOf(r, thread.id, writeAsk!.requestId), "C's always is recorded as a single approval").toBe("approve");
+  expect.soft(alwaysAllowed(r, thread.id), "C's always is not remembered").not.toContain("Write");
+  const writeAgain = await sendRpc(r.a.page, thread.id, "write");
+  const writeAgainAsk = await nthAsk(r, thread.id, writeAgain);
+  expect.soft(writeAgainAsk, "the owner's next write asks again").toBeDefined();
+  if (writeAgainAsk !== undefined) await localValue(r.a.page, "RespondToApproval", { threadId: thread.id, requestId: writeAgainAsk.requestId, decision: "deny" });
+  await waitTurnEnd(r.a.dataDir, thread.id, writeAgain, TURN_MS);
+
+  // 6. R2-2 (round 4 proof): on an `auto` thread the owner's write runs unasked, C's asks (never always).
+  await localValue(r.a.page, "SetPermissionMode", { threadId: thread.id, mode: "auto" });
+  const ownerAutoWrite = await sendRpc(r.a.page, thread.id, "write");
+  await waitTurnEnd(r.a.dataDir, thread.id, ownerAutoWrite, TURN_MS);
+  expect(asksOf(r, thread.id, ownerAutoWrite), "the owner's auto turn is not asked").toEqual([]);
+  const personAutoWrite = ok<{ turnId: string }>(await c.call("SendMessage", { threadId: thread.id, text: "write" }), "C SendMessage write").turnId;
+  const personAsk = await nthAsk(r, thread.id, personAutoWrite);
+  expect(personAsk, "C's write on an auto thread asks").toBeDefined();
+  expect(personAsk!).toMatchObject({ reason: "ask-mode", allowAlways: false });
+  await localValue(r.a.page, "RespondToApproval", { threadId: thread.id, requestId: personAsk!.requestId, decision: "deny" });
+  await waitTurnEnd(r.a.dataDir, thread.id, personAutoWrite, TURN_MS);
+
+  // 7. Redaction: a failed install's simulator error reaches the agent without a host path, a
+  // `file:///…` URL's included. A build with no executable: simctl refuses it.
+  const broken = join(r.alphaPath, "build", "Broken.app");
+  cpSync(build, broken, { recursive: true });
+  const plist = readFileSync(join(broken, "Info.plist"));
+  const executable = /<key>CFBundleExecutable<\/key>\s*<string>([^<]+)<\/string>/.exec(plist.toString("utf8"))?.[1];
+  if (executable !== undefined) rmSync(join(broken, executable), { force: true });
+  const brokenTurn = await sendRpc(r.a.page, thread.id, `install ${broken}`);
+  await waitTurnEnd(r.a.dataDir, thread.id, brokenTurn, TURN_MS);
+  const brokenResult = resultOf(r, thread.id, brokenTurn);
+  expect(brokenResult?.isError, `a build without its executable is refused: ${brokenResult?.output ?? ""}`).toBe(true);
+  const leaked = HOST_PATH_MARKS.filter((mark) => brokenResult!.output.includes(mark));
+  expect.soft(leaked, `no host path in the tool error: ${brokenResult!.output}`).toEqual([]);
+
+  // 8. A card run C starts gets no device tools, even with the device open on the card's thread;
+  // the owner's own run there does (so the takeover worked and C's case is not vacuous).
   const card = await rpcCard(r.a.page, r.alpha, "tools");
   await rpcMove(r.a.page, card.id, "in_progress");
-  const cardThread = await (async () => {
-    let id: string | null = null;
+  const cardThread = await cardThreadOf(r, card.id);
+  await expect.poll(() => storedEvents(r.a.dataDir, cardThread).some((e) => e.type === "turn-completed"), { timeout: CARD_RUN_MS }).toBe(true);
+  const columnOf = async () => (await localValue<{ card: { column: string } }>(r.a.page, "GetCard", { cardId: card.id })).card.column;
+  await expect.poll(columnOf, { timeout: CARD_RUN_MS }).not.toBe("in_progress");
+  await localValue(r.a.page, "TakeOverDevice", { deviceSessionId: session, chatKey: cardThread });
+  const newCompletedTurn = async (seen: Set<string>): Promise<string> => {
+    let turn = "";
     await expect
       .poll(
-        async () => {
-          id = (await localValue<{ card: { threadId: string | null; column: string } }>(r.a.page, "GetCard", { cardId: card.id })).card.threadId;
-          return id !== null && storedEvents(r.a.dataDir, id).some((e) => e.type === "turn-completed");
+        () => {
+          const ended = storedEvents(r.a.dataDir, cardThread).find((e) => !seen.has(e.turnId) && e.type === "turn-completed");
+          turn = ended?.turnId ?? "";
+          return turn !== "";
         },
         { timeout: CARD_RUN_MS },
       )
       .toBe(true);
-    return id!;
-  })();
-  const ownerCardTurns = new Set(storedEvents(r.a.dataDir, cardThread).map((e) => e.turnId));
-  await expect.poll(async () => (await localValue<{ card: { column: string } }>(r.a.page, "GetCard", { cardId: card.id })).card.column, { timeout: CARD_RUN_MS }).not.toBe("in_progress");
-  await localValue(r.a.page, "TakeOverDevice", { deviceSessionId: session, chatKey: cardThread });
+    return turn;
+  };
+  const beforeC = new Set(storedEvents(r.a.dataDir, cardThread).map((e) => e.turnId));
   ok(await c.call("MoveCard", { cardId: card.id, toColumn: "in_progress", toIndex: 0 }), "C: move the card into In progress");
-  let cTurn = "";
-  await expect
-    .poll(
-      () => {
-        const ended = storedEvents(r.a.dataDir, cardThread).find((e) => !ownerCardTurns.has(e.turnId) && e.type === "turn-completed");
-        cTurn = ended?.turnId ?? "";
-        return cTurn !== "";
-      },
-      { timeout: CARD_RUN_MS },
-    )
-    .toBe(true);
+  const cTurn = await newCompletedTurn(beforeC);
   const cardTools = toolsOf(r, cardThread, cTurn);
   expect(cardTools, "the card run C started has a tool list").not.toBe("");
   expect(cardTools, "the card run C started is not offered aftermath-device").not.toContain(`${DEVICE_SERVER}:`);
   expect(cardTools).not.toContain(INSTALL_TOOL);
+  await expect.poll(columnOf, { timeout: CARD_RUN_MS }).not.toBe("in_progress");
+  const beforeOwner = new Set(storedEvents(r.a.dataDir, cardThread).map((e) => e.turnId));
+  await rpcMove(r.a.page, card.id, "in_progress");
+  const ownerCardTurn = await newCompletedTurn(beforeOwner);
+  const ownerCardTools = toolsOf(r, cardThread, ownerCardTurn);
+  expect(ownerCardTools, "the owner's run on the card thread has aftermath-device (positive control)").toContain(`${DEVICE_SERVER}:`);
   evidence(t, {
     ownerTurnTools: toolsOf(r, thread.id, ownerTurn).includes(`${DEVICE_SERVER}:`),
     personTurnTools: personTools.includes(`${DEVICE_SERVER}:`),
     installApproval: { c: "ApprovalOwnerOnly", b: "approved", installed: true },
+    sandboxFixedAtTurnStart: { first: firstOfTwo!.reason, second: secondOfTwo!.reason },
+    unsandboxedAskModeInstall: { reason: askModeRequest!.reason, cApprove: "ApprovalOwnerOnly", cApproveAlways: "ApprovalOwnerOnly", b: "approved" },
+    nonOwnerAlways: { recorded: resolutionOf(r, thread.id, writeAsk!.requestId), remembered: alwaysAllowed(r, thread.id).includes("Write"), ownerAskedAgain: true },
+    autoThread: { ownerWriteAsked: false, personWriteAsked: personAsk!.reason, allowAlways: personAsk!.allowAlways },
+    redaction: { isError: brokenResult!.isError, hostPathMarks: leaked.length, redactedMarker: brokenResult!.output.includes("<path>") },
     cardRunByC: { deviceTools: cardTools.includes(`${DEVICE_SERVER}:`) },
+    cardRunByOwnerAfterTakeover: { deviceTools: ownerCardTools.includes(`${DEVICE_SERVER}:`) },
+  });
+});
+
+// ---------------------------------------------------------------- the real CLI (R3-3, forced sandbox)
+
+/** A with the REAL bundled `claude` against the fake API, a scratch account allowing `allow`, one thread on it. */
+const cliRig = async (allow: string[]): Promise<{ r: Rig; c: RemoteSession; account: ProbeAccount; thread: string; serverPid: number; extra: { permissions?: unknown }; shimRoot: string }> => {
+  assertNoManagedSettings();
+  api = await startFakeAnthropic(DUMMY_API_KEY);
+  const shimRoot = mkdtempSync(join(tmpdir(), "aftermath-p14-cli-"));
+  scratch.push(shimRoot);
+  const r = await rig({
+    ...isolationEnv(shimRoot),
+    AFTERMATH_TEST_SCRIPTED_AGENT: "",
+    AFTERMATH_TEST_CLAUDE_API: api.url,
+    AFTERMATH_TEST_ACCOUNT_CLI: FAKE_CLAUDE_AUTH,
+  });
+  await expect.poll(() => r.a.output().includes(TEST_API_LOG), { timeout: CONNECTED_MS }).toBe(true);
+  const c = await connect(r, r.c);
+  const serverPid = (await localValue<{ pid: number }>(r.a.page, "GetAppInfo", {})).pid;
+  const account = await createProbeAccount(r.a.page, r.a.dataDir, api.port);
+  const extra = allow.length === 0 ? {} : { permissions: { allow } };
+  const settingsFile = join(account.configDir, "settings.json");
+  writeFileSync(settingsFile, JSON.stringify({ ...JSON.parse(readFileSync(settingsFile, "utf8")), ...extra }, null, 2) + "\n");
+  const thread = await localValue<{ id: string }>(r.a.page, "CreateThread", { projectId: r.alpha, agent: "claude", model: "haiku", permissionMode: "ask", title: "CLI chat", accountId: account.id });
+  return { r, c, account, thread: thread.id, serverPid, extra, shimRoot };
+};
+
+/** The fake model calls `tool` with `input()` once per turn (only on a request that offers it), then says done. */
+const scriptOneCall = (tool: string, input: () => Record<string, unknown>): void => {
+  api!.respond((facts) => {
+    if (!facts.toolNames.includes(tool)) return { kind: "text", text: "done" };
+    return facts.toolResults === 0 ? { kind: "tool", name: tool, input: input() } : { kind: "text", text: "done" };
+  });
+};
+
+test("owner-only-cli-force-ask", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "owner-only-cli-force-ask";
+  // The account allows Write outright: the CLI then skips `canUseTool` for it.
+  const { r, c, account, thread, serverPid, extra, shimRoot } = await cliRig(["Write"]);
+  let file = "";
+  scriptOneCall("Write", () => ({ file_path: file, content: "x\n" }));
+  // The owner's turn follows the allow rule: no ask, the file is written.
+  file = join(r.alphaPath, "owner-write.txt");
+  assertSafeToSpawn(shimRoot, r.a.dataDir, account, thread, serverPid, extra);
+  const ownerTurn = await sendRpc(r.a.page, thread, "write the owner's file");
+  const ownerEnd = await waitTurnEnd(r.a.dataDir, thread, ownerTurn, TURN_MS);
+  expect(ownerEnd.type, String(ownerEnd.body.message ?? "")).toBe("turn-completed");
+  expect(asksOf(r, thread, ownerTurn), "the owner's turn follows the account's allow rule").toEqual([]);
+  expect(existsSync(file), "the owner's write ran").toBe(true);
+  // C's turn asks, past the same allow rule; the owner denies and nothing is written.
+  file = join(r.alphaPath, "person-write.txt");
+  assertSafeToSpawn(shimRoot, r.a.dataDir, account, thread, serverPid, extra);
+  const personTurn = ok<{ turnId: string }>(await c.call("SendMessage", { threadId: thread, text: "write a file" }), "C SendMessage").turnId;
+  const personAsk = await nthAsk(r, thread, personTurn);
+  expect(personAsk, "C's Write asked, past the account's allow rule").toBeDefined();
+  expect(personAsk!).toMatchObject({ reason: "ask-mode", allowAlways: false });
+  await localValue(r.a.page, "RespondToApproval", { threadId: thread, requestId: personAsk!.requestId, decision: "deny" });
+  await waitTurnEnd(r.a.dataDir, thread, personTurn, TURN_MS);
+  expect(existsSync(file), "a denied write wrote nothing").toBe(false);
+  evidence(t, {
+    cli: "the bundled claude, fake Messages API, scratch account",
+    allowRule: "the account's settings.json allows Write (user level)",
+    owner: { asked: false, written: true },
+    person: { asked: personAsk!.reason, allowAlways: personAsk!.allowAlways, decision: "deny", written: false },
+    apiRequests: api!.facts.length,
+  });
+});
+
+test("owner-only-cli-forced-sandbox", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "owner-only-cli-forced-sandbox";
+  const { r, c, account, thread, serverPid, extra, shimRoot } = await cliRig([]);
+  const outside = makeOutsideDir();
+  scratch.push(outside);
+  await localValue(r.a.page, "SetThreadSandbox", { threadId: thread, sandbox: "off" });
+  let target = "";
+  scriptOneCall("Bash", () => ({ command: `printf x > ${target}`, description: "write a probe file" }));
+  // C's turn on the `off` thread runs sandboxed: approved, the write outside is still refused.
+  target = join(outside, "person.txt");
+  assertSafeToSpawn(shimRoot, r.a.dataDir, account, thread, serverPid, extra);
+  const personTurn = ok<{ turnId: string }>(await c.call("SendMessage", { threadId: thread, text: "write outside" }), "C SendMessage").turnId;
+  const personAsks = await answerAll(r, thread, personTurn, "approve");
+  expect.soft(personAsks.length, "C's Bash asked").toBeGreaterThan(0);
+  expect(existsSync(target), "C's turn ran sandboxed on an unsandboxed thread").toBe(false);
+  expect(api!.toolResults.some((x) => NOT_PERMITTED.test(x)), "the sandbox refused the write").toBe(true);
+  // Positive control: the owner's turn on the same thread runs unsandboxed and writes there.
+  target = join(outside, "owner.txt");
+  assertSafeToSpawn(shimRoot, r.a.dataDir, account, thread, serverPid, extra);
+  const ownerTurn = await sendRpc(r.a.page, thread, "write outside");
+  await answerAll(r, thread, ownerTurn, "approve");
+  expect(existsSync(target), "the owner's turn on the off thread is unsandboxed").toBe(true);
+  evidence(t, {
+    thread: { sandbox: threadRow(r, thread).sandbox },
+    person: { asked: personAsks, written: false, notPermitted: true },
+    owner: { written: true },
+    outsideDir: "e2e/test-results/phase-9-outside/<random>",
   });
 });

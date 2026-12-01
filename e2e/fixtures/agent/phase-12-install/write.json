@@ -1,0 +1,14 @@
+{
+  "steps": [
+    {
+      "type": "tool",
+      "name": "Write",
+      "input": { "file_path": "src/app.ts", "content": "x" },
+      "output": "Wrote src/app.ts"
+    },
+    {
+      "type": "text",
+      "text": "Done."
+    }
+  ]
+}
