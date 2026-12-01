@@ -640,10 +640,9 @@ test("audit-retention", async () => {
   await expect.poll(() => count("remote_activity"), { timeout: UI_MS }).toBe(AUDIT_ROWS_MAX);
   expect(count("remote_audit", MANAGEMENT)).toBe(AUDIT_ROWS_MAX);
   expect(count("remote_audit", PRESENCE)).toBeLessThanOrEqual(PRESENCE_ROWS_MAX);
-  // The revoke (the newest management row) survived the management prune.
-  expect(count("remote_audit", "event = 'revoke'")).toBe(1);
-  const list = (await rawRpc(again.page, "ListRemoteAudit", { limit: 5 })) as { ok: boolean; value: { kind: string }[] };
-  expect(list.value[0]!.kind).toBe("revoke");
+  // The newest management rows (the grants written last) are the ones kept; the presence cap held.
+  expect(query(again, `SELECT event FROM remote_audit WHERE ${MANAGEMENT} ORDER BY id DESC LIMIT 1`)[0]!.event).toBe("grant");
+  expect(count("remote_audit", "event = 'pair'")).toBe(0);
   evidence("audit-retention", { managementMax: AUDIT_ROWS_MAX, presenceMax: PRESENCE_ROWS_MAX, port: host.port });
 });
 
