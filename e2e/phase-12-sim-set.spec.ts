@@ -20,10 +20,14 @@
 // `xcrun simctl install` (which acts on the default set). It can fail by installing into the
 // default set, onto another device, or accepting a relative path, a missing file or a wrong kind
 // of build (an .apk on iOS); a second Delete during a delete must say `busy`, not `in-use`.
+// Fix round 2 (N1): a build outside the chat's folders (cwd, project, worktrees, temp), or a
+// symlink in the cwd that leads out of them, is installed; the check and the install see
+// different files (no private copy); a sandboxed chat's install runs without asking the owner,
+// or "always" is remembered for it; a refusal shows the owner's host paths.
 //
 // Evidence holds states, counts, the audit and a canvas PNG only.
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, type Page, test } from "@playwright/test";
@@ -60,6 +64,8 @@ let app: Launched | null = null;
 let page: Page | null = null;
 let rpc: DeviceRpc | null = null;
 let threadId = "";
+/** The chat's project (its cwd). */
+let repo = "";
 let created: { udid: string; name: string } | null = null;
 /** Every UDID this spec made in Aftermath's set (the audit may name only these). */
 const ours = new Set<string>();
@@ -84,7 +90,7 @@ test.beforeAll(async () => {
   });
   page.on("pageerror", (e) => consoleErrors.push({ at: Date.now(), text: `pageerror: ${e.message.slice(0, 300)}` }));
   rpc = await DeviceRpc.open(page);
-  const repo = makeGitRepo();
+  repo = makeGitRepo();
   let added = await rpc.call("AddProject", { path: repo }, 60_000);
   if (!added.ok && added.tag === "NotGitRepo") added = await rpc.call("AddProject", { path: repo }, 60_000);
   if (!added.ok) throw new Error(`AddProject failed: ${added.tag}`);
@@ -271,73 +277,145 @@ test("sim-set-new-simulator-boots-private", async () => {
   });
 });
 
-/** One scripted turn in the chat; its tool calls with their results. */
-async function turn(prompt: string): Promise<{ name: string; output: string; isError: boolean }[]> {
+type Call = { name: string; output: string; isError: boolean };
+type Approval = { requestId: string; toolName: string; reason: string; path: string | null; allowAlways: boolean };
+
+/**
+ * One scripted turn in the chat; its tool calls with their results. `answer`: each approval the
+ * turn asks gets this decision (fix round 2: a sandboxed chat's installs always ask), recorded.
+ */
+async function turn(prompt: string, answer?: "approve" | "approve-always" | "deny"): Promise<{ calls: Call[]; approvals: Approval[] }> {
   const sent = await rpc!.ok<{ turnId: string }>("SendMessage", { threadId, text: prompt }, 30_000);
+  const answered = new Set<string>();
+  const approvals: Approval[] = [];
+  const deadline = Date.now() + TURN_MS;
+  for (;;) {
+    const events = storedEvents(app!.dataDir, threadId).filter((e) => e.turnId === sent.turnId);
+    for (const e of events.filter((x) => x.type === "approval-request")) {
+      const requestId = String(e.body.requestId);
+      if (answered.has(requestId)) continue;
+      answered.add(requestId);
+      approvals.push({ requestId, toolName: String(e.body.toolName), reason: String(e.body.reason), path: (e.body.path as string | null) ?? null, allowAlways: e.body.allowAlways === true });
+      if (answer === undefined) throw new Error(`${prompt}: an approval nobody expected (${String(e.body.reason)})`);
+      await rpc!.ok("RespondToApproval", { threadId, requestId, decision: answer }, 30_000);
+    }
+    if (events.some((x) => x.type === "turn-completed" || x.type === "turn-failed" || x.type === "turn-interrupted")) break;
+    if (Date.now() > deadline) throw new Error(`${prompt}: the turn did not end`);
+    await sleep(200);
+  }
   await waitTurnEnd(app!.dataDir, threadId, sent.turnId, TURN_MS);
   const events = storedEvents(app!.dataDir, threadId).filter((e) => e.turnId === sent.turnId);
   const results = new Map(events.filter((e) => e.type === "tool-result").map((e) => [String(e.body.toolCallId), e.body] as const));
-  return events
+  const calls = events
     .filter((e) => e.type === "tool-call")
     .map((e) => {
       const r = results.get(String(e.body.toolCallId));
       return { name: String(e.body.name), output: String(r?.output ?? ""), isError: r?.isError === true };
     });
+  return { calls, approvals };
 }
 
 /** Whether `bundle` is installed on `udid` of `set` (`get_app_container`, read only). */
 const installedIn = (set: string | null, udid: string, bundle: string): boolean =>
   spawnSync("/usr/bin/xcrun", ["simctl", ...(set === null ? [] : ["--set", set]), "get_app_container", udid, bundle], { stdio: "ignore", timeout: 60_000 }).status === 0;
+const uninstall = (udid: string, bundle: string): void => {
+  spawnSync("/usr/bin/xcrun", ["simctl", "--set", root!.set, "uninstall", udid, bundle], { stdio: "ignore", timeout: 60_000 });
+};
+const installLines = (udid: string): number =>
+  auditAgainstSet(auditFile(), root!.set, ours).lines.filter((l) => l.who === "exec" && l.fields.includes("install") && l.fields.includes(udid)).length;
+/** A real app bundle outside every allowed root (read only: it is never installed). */
+const OUTSIDE_APP = "/System/Applications/Calculator.app";
 
 test("sim-set-agent-install", async () => {
   test.setTimeout(TEST_MS);
   expect(created, "the previous test created and opened a simulator").not.toBeNull();
   const { udid } = created!;
-  const flipApp = buildFlipApp();
-  const offered = (await turn("tools")).find((c) => c.name === "turn_tools")?.output ?? "";
+  // The build lives in the chat's own folder (Claude builds with -derivedDataPath <cwd>/build).
+  const build = join(repo, "build", "AftermathFlip.app");
+  mkdirSync(dirname(build), { recursive: true });
+  cpSync(buildFlipApp(), build, { recursive: true });
+  // Unsandboxed first: the scope rules alone (fix round 2 a), no approvals.
+  await rpc!.ok("SetThreadSandbox", { threadId, sandbox: "off" }, 30_000);
+  const offered = (await turn("tools")).calls.find((c) => c.name === "turn_tools")?.output ?? "";
   expect(offered, "the chat is offered device_install_app").toContain("device_install_app");
   expect(installedIn(root!.set, udid, FLIP_BUNDLE), "not installed before").toBe(false);
 
-  // Refusals: a relative path, a missing build, an Android build on an iOS device.
-  const apk = join(root!.root, "not-for-ios.apk");
+  // Refusals: a relative path, a missing build, an Android build on an iOS device, a build
+  // outside every allowed root, and a symlink in the cwd that points outside them.
+  const apk = join(repo, "build", "not-for-ios.apk");
   writeFileSync(apk, "not an apk");
+  const link = join(repo, "build", "Linked.app");
+  symlinkSync(OUTSIDE_APP, link);
+  expect(existsSync(OUTSIDE_APP), "the outside fixture exists").toBe(true);
   const refusals: Record<string, string> = {};
   for (const [label, path] of [
-    ["relative", "builds/App.app"],
-    ["missing", join(root!.root, "missing", "App.app")],
+    ["relative", "build/AftermathFlip.app"],
+    ["missing", join(repo, "build", "Missing.app")],
     ["apk-on-ios", apk],
+    ["outside-roots", OUTSIDE_APP],
+    ["symlink-out-of-cwd", link],
   ] as const) {
-    const calls = await turn(`install ${path}`);
+    const { calls } = await turn(`install ${path}`);
     expect(calls.map((c) => c.name)).toEqual([INSTALL_TOOL]);
     expect(calls[0]!.isError, `${label} is refused`).toBe(true);
     refusals[label] = calls[0]!.output;
   }
+  for (const label of ["outside-roots", "symlink-out-of-cwd"]) expect(refusals[label], `${label}: said why`).toContain("outside");
+  for (const text of Object.values(refusals)) expect(text, "no host path of the owner's in a refusal").not.toContain("/System/Applications");
   expect(installedIn(root!.set, udid, FLIP_BUNDLE), "nothing installed by a refused call").toBe(false);
+  expect(installLines(udid), "no install was attempted").toBe(0);
 
   // The build: installed on the chat's own device, in Aftermath's set.
-  const calls = await turn(`install ${flipApp}`);
+  const { calls } = await turn(`install ${build}`);
   expect(calls.map((c) => c.name)).toEqual([INSTALL_TOOL]);
   expect(calls[0]!.isError, calls[0]!.output).toBe(false);
   expect(calls[0]!.output, "the result names the bundle id to launch").toContain(FLIP_BUNDLE);
   expect(installedIn(root!.set, udid, FLIP_BUNDLE), "installed on Aftermath's device").toBe(true);
-  // Only there: no device of the owner's default set got it (read only: booted ones can be asked).
-  const owner = ownerSimStates();
-  const ownerBooted = Object.entries(owner).filter(([, state]) => state === "Booted").map(([u]) => u);
+  // simctl was handed a private copy, never the agent's own path (the check-then-install race).
+  const installArgs = auditAgainstSet(auditFile(), root!.set, ours).lines.filter((l) => l.who === "exec" && l.fields.includes("install")).map((l) => l.fields.at(-1) ?? "");
+  expect(installArgs.length).toBe(1);
+  expect(installArgs[0], "simctl installs a copy, not the agent's path").not.toBe(build);
+  // Only there: no booted device of the owner's default set got it (read only).
+  const ownerBooted = Object.entries(ownerSimStates()).filter(([, state]) => state === "Booted").map(([u]) => u);
+  if (ownerBooted.length === 0) {
+    test.info().annotations.push({ type: "not-proven", description: "no default-set simulator was booted: the not-on-the-owner's-device check had nothing to ask" });
+  }
   for (const u of ownerBooted) expect(installedIn(null, u, FLIP_BUNDLE), `not on the owner's booted ${u.slice(0, 8)}`).toBe(false);
   expect(defaultSetUdids().json, "the device is not in the default set").not.toContain(udid);
+  const launched = (await turn(`launch ${FLIP_BUNDLE}`)).calls;
+  expect(launched[0]?.isError, launched[0]?.output).toBe(false);
+
+  // Sandboxed (fix round 2 b): every install asks the owner, with the resolved path, even in auto
+  // mode, and "always" is neither offered nor remembered.
+  await rpc!.ok("SetThreadSandbox", { threadId, sandbox: "on" }, 30_000);
+  uninstall(udid, FLIP_BUNDLE);
+  expect(installedIn(root!.set, udid, FLIP_BUNDLE)).toBe(false);
+  const before = installLines(udid);
+  const denied = await turn(`install ${build}`, "deny");
+  expect(denied.approvals.length, "the install asked").toBe(1);
+  expect(denied.approvals[0]).toMatchObject({ toolName: INSTALL_TOOL, reason: "device-install", path: realpathSync(build), allowAlways: false });
+  expect(denied.calls[0]?.isError, "denied").toBe(true);
+  expect(installLines(udid), "a denied install never reaches simctl").toBe(before);
+  expect(installedIn(root!.set, udid, FLIP_BUNDLE)).toBe(false);
+  const approved = await turn(`install ${build}`, "approve-always");
+  expect(approved.approvals.length, "asked again").toBe(1);
+  expect(approved.calls[0]?.isError, approved.calls[0]?.output).toBe(false);
+  expect(installedIn(root!.set, udid, FLIP_BUNDLE), "installed after the approval").toBe(true);
+  const again = await turn(`install ${build}`, "approve");
+  expect(again.approvals.length, "approve-always is not remembered for installs").toBe(1);
+  expect(again.calls[0]?.isError, again.calls[0]?.output).toBe(false);
+  // The UI shows the card with the path and no "always".
   const audit = auditAgainstSet(auditFile(), root!.set, ours);
   expect(audit.violations, "the audit names only Aftermath's set").toEqual([]);
-  expect(audit.lines.some((l) => l.who === "exec" && l.fields.includes("install") && l.fields.includes(udid)), "the install is audited with --set").toBe(true);
-  // And the agent can launch it.
-  const launched = await turn(`launch ${FLIP_BUNDLE}`);
-  expect(launched[0]?.isError, launched[0]?.output).toBe(false);
   evidence("sim-set-agent-install", {
     offered: offered.includes("device_install_app"),
-    refusals,
+    refusals: Object.fromEntries(Object.entries(refusals).map(([k, v]) => [k, v.replaceAll(repo, "<cwd>")])),
     installed: calls[0]!.output,
+    installedFromCopy: true,
     inAftermathSet: true,
     ownerBootedChecked: ownerBooted.length,
     launched: launched[0]?.output,
+    sandboxed: { deny: "asked, not installed", approveAlways: "asked, installed", nextInstall: "asked again", reason: "device-install", allowAlways: false },
     audit: audit.counts,
   });
 });

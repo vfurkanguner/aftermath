@@ -74,6 +74,8 @@ test("device-install-app-android", async () => {
   if (!added.ok && added.tag === "NotGitRepo") added = await rpc.call("AddProject", { path: makeGitRepo() }, 60_000);
   if (!added.ok) throw new Error(`AddProject failed: ${added.tag}`);
   const thread = await rpc.ok<{ id: string }>("CreateThread", { projectId: (added.value as { id: string }).id, agent: "claude", model: "haiku", permissionMode: "auto", title: "Install android" });
+  // Unsandboxed: a sandboxed chat's installs ask the owner (proven on iOS in sim-set-agent-install).
+  await rpc.ok("SetThreadSandbox", { threadId: thread.id, sandbox: "off" }, 30_000);
   await rpc.ok<Opened>("OpenDevice", { platform: "android", id: AVD, chatKey: thread.id }, OPEN_ANDROID_MS);
 
   const turn = async (prompt: string): Promise<{ name: string; output: string; isError: boolean }[]> => {

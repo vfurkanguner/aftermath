@@ -144,6 +144,8 @@ test("sim-set-packaged-ios", async () => {
   // own simulator moved (never the device this run made, which is not in the default set at all).
   const changed = Object.keys({ ...ownerBefore, ...ownerAfter }).filter((k) => ownerBefore[k] !== ownerAfter[k]);
   expect(changed, "this run's device never appears in the default set").not.toContain(made.udid);
+  // Fix round 2 (M5): nothing in the owner's default set changed state during the run.
+  expect(changed, "the owner's default set is unchanged (by state)").toEqual([]);
   const sim = spawnSync("/usr/bin/pgrep", ["-x", "Simulator"], { encoding: "utf8" }).stdout.trim() !== "";
   evidence("sim-set-packaged-ios", {
     simulatorAppRunning: { atStart: simulatorApp, atEnd: sim },
