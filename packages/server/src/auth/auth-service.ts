@@ -122,6 +122,12 @@ const NOT_OWNER = "not_owner";
 /** The callback ended anywhere but `/auth/done` (Better Auth's error page, a 5xx, an exception). */
 const CALLBACK_FAILED = "callback_failed";
 const ATTEMPT_DEAD = "attempt_not_live";
+/**
+ * Better Auth's answer when a Google account meets a local account it may not link to by itself
+ * (implicit linking is off): for this Mac that is another account, refused like `not_owner`.
+ */
+const ACCOUNT_NOT_LINKED = "account_not_linked";
+const REFUSED_CODES: ReadonlySet<string> = new Set([NOT_OWNER, ACCOUNT_NOT_LINKED]);
 const SIGNED_OUT: AuthState = { signedIn: false, name: null, email: null, method: null };
 
 export interface Owner {
@@ -568,7 +574,7 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
           const who = state.signedIn ? `${state.name ?? ""} · ${state.email ?? ""}` : undefined;
           return page(HTTP_OK, ceremonyPage(PAGE_COPY.signedIn, PAGE_COPY.signedInNote, who), clear);
         }
-        if (url.searchParams.get("error") === NOT_OWNER && attempt !== undefined && attempt.status === "pending") {
+        if (REFUSED_CODES.has(url.searchParams.get("error") ?? "") && attempt !== undefined && attempt.status === "pending") {
           attempts.refuse(attempt.id);
           return page(HTTP_OK, ceremonyPage(PAGE_COPY.refused, PAGE_COPY.refusedNote), clear);
         }
