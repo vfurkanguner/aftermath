@@ -38,6 +38,7 @@ import {
   takeQueued,
   takeSendRejection,
   takeUnsent,
+  takeUnsentAttachmentKinds,
   takeUnsentAttachments,
   useThreadMeta,
 } from "@/data/store";
@@ -280,8 +281,14 @@ function MentionMenu({
   onHover: (i: number) => void;
   onChoose: (item: TrayItem) => void;
 }) {
+  const list = useRef<HTMLDivElement>(null);
+  // The list scrolls past `max-h-60`; the arrows must never move the active row out of sight.
+  useEffect(() => {
+    list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [active, items.length]);
   return (
     <div
+      ref={list}
       id={id}
       role="listbox"
       aria-label={MENTION_MENU_LABEL}
@@ -362,7 +369,7 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
         : {
             ids: takeUnsentAttachments(threadId),
             rejection: takeSendRejection(threadId),
-            text: unsentText ?? "",
+            kinds: takeUnsentAttachmentKinds(threadId),
           };
     return { text: unsentText ?? "", restored };
   });
@@ -398,7 +405,11 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
   /** A chip's removal takes its tag out of the text; deleting the tag text keeps the file. */
   const removeAttachment = (item: TrayItem): void => {
     tray.remove(item.localId);
-    setText((t) => removeTag(t, item.tag));
+    // Outside an updater, which StrictMode may run twice: the caret must shift exactly once. It
+    // keeps its place in the words around it, so the next attach lands where it was.
+    const removed = removeTag(text, item.tag, caret.current);
+    caret.current = removed.selection;
+    setText(removed.text);
     setMention(null);
   };
   const addFilesRef = useRef(addFiles);
@@ -503,8 +514,12 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
     setMention({ at, query: "", active: 0 });
   };
   const onMentionKey = (e: KeyboardEvent<HTMLTextAreaElement>): boolean => {
-    if (!mentionOpen || mention === null) return false;
+    // An IME composing text owns Enter and Tab (they commit its candidate), as in the textarea's
+    // own Enter handling.
+    if (!mentionOpen || mention === null || e.nativeEvent.isComposing) return false;
     const n = mentionMatches.length;
+    // Shift+Enter stays a newline (it closes the menu by the whitespace it types).
+    if (e.key === "Enter" && e.shiftKey) return false;
     switch (e.key) {
       case "ArrowDown":
         setMention({ ...mention, active: (activeMention + 1) % n });
@@ -615,6 +630,8 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
         accountId: resolveDraftAccount(accounts, target.draft.agent, target.draft.accountId)?.id,
         text: sent,
         attachmentIds,
+        // Kept only if the send fails, so the refilled tray labels each tag as sent.
+        attachmentKinds: held.map((item) => item.kind),
         ...(target.worktree ? { worktree: true } : {}),
         onCreated: target.onThreadStarted,
       }).finally(() => {
@@ -725,7 +742,11 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
               data-testid="composer-input"
               placeholder={PLACEHOLDER}
               value={text}
-              aria-autocomplete="list"
+              // While the `@` menu is open the input points at it and at its active row. No
+              // `role="combobox"`/`aria-expanded`: a textarea may carry no other role (ARIA in HTML;
+              // axe's aria-allowed-role, which the phase-10 audit holds at zero findings), and
+              // `aria-expanded` is not a textbox attribute. These three are.
+              aria-autocomplete={mentionOpen ? "list" : undefined}
               aria-controls={mentionOpen ? mentionMenuId : undefined}
               aria-activedescendant={mentionOpen ? mentionOptionId(mentionMenuId, activeMention) : undefined}
               onChange={(e) => {

@@ -20,25 +20,34 @@ const TAG_PATTERN = /\[(Image|File) #([1-9]\d{0,2})\]/g;
 /**
  * The text with every occurrence of `tag` taken out, with one adjoining space so removing a chip
  * leaves no double space behind (the space after the tag, which attaching inserted, else the one
- * before it).
+ * before it). `selection` (the input's caret) moves with the text: left by what went before it,
+ * onto the cut where it sat inside a removed tag.
  */
-export const removeTag = (text: string, tag: string): string => {
+export const removeTag = (
+  text: string,
+  tag: string,
+  selection: { readonly start: number; readonly end: number } | null = null,
+): { text: string; selection: { start: number; end: number } | null } => {
   let out = text;
+  let sel = selection === null ? null : { start: selection.start, end: selection.end };
+  const shift = (pos: number, from: number, to: number): number =>
+    pos >= to ? pos - (to - from) : pos > from ? from : pos;
   for (let at = out.indexOf(tag); at !== -1; at = out.indexOf(tag, at)) {
     const after = at + tag.length;
-    if (out[after] === " ") out = out.slice(0, at) + out.slice(after + 1);
-    else if (at > 0 && out[at - 1] === " ") {
-      out = out.slice(0, at - 1) + out.slice(after);
-      at -= 1;
-    } else out = out.slice(0, at) + out.slice(after);
+    const [from, to] =
+      out[after] === " " ? [at, after + 1] : at > 0 && out[at - 1] === " " ? [at - 1, after] : [at, after];
+    out = out.slice(0, from) + out.slice(to);
+    if (sel !== null) sel = { start: shift(sel.start, from, to), end: shift(sel.end, from, to) };
+    at = from;
   }
-  return out;
+  return { text: out, selection: sel };
 };
 
 /**
  * Renumbers a draft's tags to the attachments' order, in one pass so `#2 → #1` and `#1 → …` never
- * chain. `order` is the tray's tags in tray order; a tag in the text that names no attachment (one
- * the owner typed by hand) is left as written.
+ * chain. `order` is the tray's tags in tray order. A tag in the text that names no attachment (one
+ * typed or pasted by hand, say copied from an earlier message) loses its brackets: left as it was,
+ * the renumbering could make it name a different attachment of this message.
  */
 export const compactTags = (
   text: string,
@@ -46,7 +55,7 @@ export const compactTags = (
 ): { text: string; tags: string[] } => {
   const tags = order.map((o, i) => formatTag(o.label, i + 1));
   const renamed = new Map(order.map((o, i) => [o.tag, tags[i] as string]));
-  return { text: text.replace(TAG_PATTERN, (tag) => renamed.get(tag) ?? tag), tags };
+  return { text: text.replace(TAG_PATTERN, (tag) => renamed.get(tag) ?? tag.slice(1, -1)), tags };
 };
 
 /** A sent message's tags: the n-th attachment is `#n`, labelled by its kind. */
@@ -78,9 +87,3 @@ export const splitTags = (text: string, tags: ReadonlyArray<string>): TextSegmen
 
 /** Nothing but tags and white space: what attaching during a send leaves in an emptied input. */
 export const onlyTags = (text: string): boolean => text.replace(TAG_PATTERN, "").trim() === "";
-
-/** The label of tag `#n` in a text, if the text has one (a restored first message's tags). */
-export const labelOfTagNumber = (text: string, n: number): TagLabel | null => {
-  for (const m of text.matchAll(TAG_PATTERN)) if (Number(m[2]) === n) return m[1] as TagLabel;
-  return null;
-};

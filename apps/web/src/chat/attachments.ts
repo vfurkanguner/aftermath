@@ -10,7 +10,7 @@ import {
 } from "@aftermath/contracts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { call } from "@/data/connection";
-import { formatTag, labelOfTagNumber, tagLabelOf, type TagLabel } from "./attachment-tags";
+import { formatTag, tagLabelOf, type TagLabel } from "./attachment-tags";
 
 export interface TrayItem {
   localId: string;
@@ -133,10 +133,11 @@ export interface RestoredAttachments {
   ids: string[];
   rejection: { attachmentId: string | undefined; reason: AttachmentRejectedReason; kind: MediaKind | null } | null;
   /**
-   * The message's text, whose tags were compacted to the ids' order on send: the n-th id is `#n`.
-   * Only its label is unknown here (no kind is kept), so it is read back from the text.
+   * Each id's kind, by index, handed over with the ids (the store's `takeUnsentAttachmentKinds`).
+   * The tags were compacted to the ids' order on send, so the n-th id is `#n` with its own label,
+   * whether or not the text still holds the tag.
    */
-  text: string;
+  kinds: ReadonlyArray<MediaKind | null>;
 }
 
 let localCounter = 0;
@@ -144,8 +145,8 @@ const nextLocalId = (): string => `att-${(localCounter += 1)}`;
 
 const restoredItem = (id: string, index: number, restored: RestoredAttachments): TrayItem => {
   const rejected = restored.rejection?.attachmentId === id ? restored.rejection : null;
-  // A tag the owner deleted from the text leaves no label to read: "File" claims nothing.
-  const label = labelOfTagNumber(restored.text, index + 1) ?? "File";
+  const kind = restored.kinds[index] ?? null;
+  const label = tagLabelOf(kind);
   return {
     tag: formatTag(label, index + 1),
     label,
@@ -153,7 +154,7 @@ const restoredItem = (id: string, index: number, restored: RestoredAttachments):
     name: RESTORED_NAME,
     size: 0,
     previewUrl: "",
-    kind: null,
+    kind,
     state: rejected === null ? "ready" : "error",
     error: rejected === null ? null : rejectionCopy(rejected.reason, rejected.kind, ""),
     ref: null,

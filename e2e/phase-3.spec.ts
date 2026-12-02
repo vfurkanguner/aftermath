@@ -456,6 +456,9 @@ test("attachment-mention-menu", async () => {
 
   await page.keyboard.type("@");
   await expect(menu).toBeVisible();
+  await expect(menu).toHaveAttribute("role", "listbox");
+  await expect(page.getByRole("listbox", { name: "Attachments" }).getByRole("option")).toHaveCount(2);
+  await expect(input).toHaveAttribute("aria-controls", (await menu.getAttribute("id"))!);
   await expect(options).toHaveText(["[Image #1]red.png", "[Image #2]photo.jpg"]);
   await expect(options.first()).toHaveAttribute("aria-selected", "true");
   await expect(input).toHaveAttribute("aria-activedescendant", (await options.first().getAttribute("id"))!);
@@ -467,6 +470,18 @@ test("attachment-mention-menu", async () => {
   await expect(input).toHaveValue("echo see [Image #2] ");
   await expect(menu).toHaveCount(0);
   await expect(page.getByTestId("message-user")).toHaveCount(0);
+  // Closed, the input points at no menu.
+  await expect(input).not.toHaveAttribute("aria-controls", /.+/);
+  await expect(input).not.toHaveAttribute("aria-activedescendant", /.+/);
+
+  // Shift+Enter is still a newline: it picks nothing and the line break closes the menu.
+  await page.keyboard.type("@");
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("Shift+Enter");
+  await expect(input).toHaveValue("echo see [Image #2] @\n");
+  await expect(menu).toHaveCount(0);
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Backspace");
 
   // What follows `@` narrows the list.
   await page.keyboard.type("and @red");
@@ -498,6 +513,79 @@ test("attachment-mention-menu", async () => {
   expect(await tagsOf(message.getByTestId("message-user-text"))).toEqual(["[Image #2]", "[Image #1]", "[Image #2]"]);
   await screenshot(page, "attachment-mention-menu", "sent");
   evidence("attachment-mention-menu", { sentText });
+});
+
+test("attachment-tag-twice", async () => {
+  const { page } = await chatWithProject();
+  const input = page.getByTestId("composer-input");
+  await attach(page, [
+    { path: media("red.png"), mime: "image/png" },
+    { path: media("photo.jpg"), mime: "image/jpeg" },
+  ]);
+  await expect(readyChips(page)).toHaveCount(2, { timeout: UI_TIMEOUT_MS });
+  await input.fill("echo [Image #2] then [Image #2], not [Image #1] or [Image #1]");
+  // Removing a chip takes every occurrence of its tag, each with one space.
+  await chips(page).first().getByTestId("attachment-remove").click();
+  await expect(input).toHaveValue("echo [Image #2] then [Image #2], not or");
+  await screenshot(page, "attachment-tag-twice", "removed");
+
+  // A tag naming no attachment (here the removed one, typed back) loses its brackets on send:
+  // renumbered, it would name photo.jpg, which is now #1.
+  await input.fill("echo [Image #2] then [Image #2], not [Image #1]");
+  await page.getByTestId("composer-send").click();
+  const sentText = "echo [Image #1] then [Image #1], not Image #1";
+  await expect(assistant(page)).toHaveText(`You said: ${sentText}`, { timeout: UI_TIMEOUT_MS });
+  await completed(page);
+  const message = page.getByTestId("message-user").last();
+  await expect(message.getByTestId("message-user-text")).toHaveText(sentText);
+  expect(await tagsOf(message.getByTestId("message-user-text"))).toEqual(["[Image #1]", "[Image #1]"]);
+  await screenshot(page, "attachment-tag-twice", "sent");
+  evidence("attachment-tag-twice", { sentText });
+});
+
+test("attachment-tags-failed-send", async () => {
+  const { launched, page } = await chatWithProject();
+  const input = page.getByTestId("composer-input");
+  await send(page, "echo first");
+  await completed(page);
+  const id = await threadId(page);
+
+  await attach(page, [
+    { path: media("red.png"), mime: "image/png" },
+    { path: media("photo.jpg"), mime: "image/jpeg" },
+    { path: media("clip.webm"), mime: "video/webm" },
+  ]);
+  await expect(readyChips(page)).toHaveCount(3, { timeout: UI_TIMEOUT_MS });
+  await chips(page).first().getByTestId("attachment-remove").click();
+  await expect(readyChips(page)).toHaveCount(2);
+  await input.fill("echo see [Image #2] and [File #3]");
+  // Another message takes photo.jpg first, so this send is refused ("already-sent").
+  const photoId = attachmentRows(launched.dataDir).find((r) => r.mime === "image/jpeg" && r.threadId === null)?.id;
+  expect(photoId).toBeTruthy();
+  const stolen = await rawRpc(page, "SendMessage", { threadId: id, text: "echo stolen", attachmentIds: [photoId!] });
+  expect(stolen.ok).toBe(true);
+  await completed(page);
+
+  await page.getByTestId("composer-send").click();
+  // The text and tray come back as they were sent: tags renumbered to the tray's order, each
+  // still labelled by its kind, the refused one marked.
+  await expect(input).toHaveValue("echo see [Image #1] and [File #2]", { timeout: UI_TIMEOUT_MS });
+  await expect(chips(page)).toHaveCount(2);
+  expect(await chipTags(page)).toEqual(["[Image #1]", "[File #2]"]);
+  await expect(chips(page).first()).toHaveAttribute("data-state", "error");
+  await screenshot(page, "attachment-tags-failed-send", "restored");
+
+  // Removing the refused one takes its tag; the rest sends, compacted again.
+  await chips(page).first().getByTestId("attachment-remove").click();
+  await expect(input).toHaveValue("echo see and [File #2]");
+  await page.getByTestId("composer-send").click();
+  const sentText = "echo see and [File #1]";
+  await expect(assistant(page)).toHaveText(`You said: ${sentText}`, { timeout: UI_TIMEOUT_MS });
+  await completed(page);
+  const message = page.getByTestId("message-user").last();
+  expect(await tagsOf(message)).toEqual(["[File #1]", "[File #1]"]);
+  await screenshot(page, "attachment-tags-failed-send", "sent");
+  evidence("attachment-tags-failed-send", { restored: ["[Image #1]", "[File #2]"], sentText });
 });
 
 test("attachment-rejected-too-large", async () => {
