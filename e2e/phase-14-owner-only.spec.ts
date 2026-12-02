@@ -1458,8 +1458,14 @@ test("owner-only-card-run-starter", async () => {
   test.setTimeout(TEST_MS);
   const t = "owner-only-card-run-starter";
   // Remote final wave M1: a card run C started (a move, then a Resume) records C as its starter, so
-  // D (another person with the same grant) cannot answer its asks; C can.
-  const r = await rig();
+  // D (another person with the same grant) cannot answer its asks; C can. A Resume sends a prompt
+  // starting with "Continue": this test's own fixtures make that run write too (so it asks).
+  const fixtures = mkdtempSync(join(tmpdir(), "aftermath-p14-m1-fixtures-"));
+  scratch.push(fixtures);
+  const write = readFileSync(join(INSTALL_FIXTURES_DIR, "write.json"), "utf8");
+  writeFileSync(join(fixtures, "write.json"), write);
+  writeFileSync(join(fixtures, "Continue.json"), write);
+  const r = await rig({ AFTERMATH_TEST_SCRIPTED_AGENT: fixtures });
   const c = await connect(r, r.c);
   const dKeys = makeDevice();
   const d: Device = { ...dKeys, ...seedPairedDevice(join(r.a.dataDir, DB_FILE), dKeys, { name: SECOND_PERSON_NAME, kind: "person" }) };
