@@ -29,7 +29,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
-import { dnsSdProcessesFor, firstInstance, macNames, presentAfter, stopAll as stopDnsSd } from "./helpers/dns-sd";
+import { dnsSdProcessesFor, firstInstance, guardPidsFor, macNames, presentAfter, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { PROBE_BONJOUR_TYPE } from "./helpers/probe";
 import { type Launched, launchApp, makeTempHome, removeTempRoot } from "./helpers/launch";
 import { rawRpc } from "./helpers/observe";
@@ -68,23 +68,57 @@ const PERSON = { name: "Deniz Kaya", email: "deniz@e2e.aftermath.test" } as cons
 const NETWORK_EXTENSION_PREFS = "/Library/Preferences/com.apple.networkextension.plist";
 const APP_SIGNING_IDS = ["local.aftermath.desktop", "local.aftermath.desktop.helper"] as const;
 type LocalNetworkDecision = { id: string; present: boolean; denyMulticast: boolean | null; userDecided: boolean | null };
+/**
+ * Remote final wave (Task 13 minor): the read fails loudly instead of open. An unreadable file, a
+ * dump that is not the keyed archive this parser knows, a rule whose identifier reference does not
+ * parse, or an identifier string with no rule naming it all throw: "absent" is only ever a real
+ * absence, never a parse that found nothing.
+ */
 const localNetworkDecisions = (): LocalNetworkDecision[] => {
-  let text = "";
+  let text: string;
   try {
     text = execFileSync("/usr/bin/plutil", ["-p", NETWORK_EXTENSION_PREFS], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
-  } catch {
-    // unreadable: every bundle reads as absent
+  } catch (error) {
+    throw new Error(`Local Network check: ${NETWORK_EXTENSION_PREFS} is unreadable (${error instanceof Error ? error.message : String(error)}); the check cannot judge anything`);
   }
   // The keyed archive prints as `N => {…}` objects and `N => "string"` values; an app's rule object
   // names its identifier through `"SigningIdentifier" => <…>{value = N}`.
+  if (!text.includes('"$archiver"') || !text.includes('"$objects"')) {
+    throw new Error(`Local Network check: ${NETWORK_EXTENSION_PREFS} is not the keyed archive this check parses (format changed)`);
+  }
   const blocks = text.split(/\n {4}(?=\d+ => )/);
+  const references = text.match(/"SigningIdentifier" => [^\n]*/g) ?? [];
+  const unparsed = references.filter((r) => !/^"SigningIdentifier" => <[^>]*>\{value = \d+\}$/.test(r.trimEnd()));
+  if (unparsed.length > 0) throw new Error(`Local Network check: a SigningIdentifier reference does not parse (format changed): ${unparsed[0]}`);
   return APP_SIGNING_IDS.map((id) => {
     const idIndex = blocks.find((b) => b.trimEnd().endsWith(`=> "${id}"`))?.match(/^(\d+) =>/)?.[1];
     const rule = idIndex === undefined ? undefined : blocks.find((b) => new RegExp(`"SigningIdentifier" => <[^>]*>\\{value = ${idIndex}\\}`).test(b));
+    if (idIndex !== undefined && rule === undefined) {
+      throw new Error(`Local Network check: "${id}" is in ${NETWORK_EXTENSION_PREFS} but no rule names it (format changed)`);
+    }
     if (rule === undefined) return { id, present: false, denyMulticast: null, userDecided: null };
-    const flag = (key: string) => /true/.test(new RegExp(`"${key}" => (\\w+)`).exec(rule)?.[1] ?? "");
-    return { id, present: true, denyMulticast: flag("DenyMulticast"), userDecided: flag("MulticastPreferenceSet") };
+    const value = (key: string): boolean => {
+      const raw = new RegExp(`"${key}" => (\\w+)`).exec(rule)?.[1];
+      if (raw !== "true" && raw !== "false") throw new Error(`Local Network check: "${id}"'s rule has no boolean ${key} (format changed): ${String(raw)}`);
+      return raw === "true";
+    };
+    return { id, present: true, denyMulticast: value("DenyMulticast"), userDecided: value("MulticastPreferenceSet") };
   });
+};
+
+/** Ends our leftover `dns-sd` processes (and guards) for `type`; the pids it signalled. */
+const endLeftoverAdverts = (type: string): number[] => {
+  const pids = [...new Set([...guardPidsFor(type).map((pid) => -pid), ...dnsSdProcessesFor(type).map((l) => Number(/^\s*(\d+)/.exec(l)?.[1]))])].filter(
+    (pid) => Number.isInteger(pid) && pid !== 0,
+  );
+  for (const pid of pids) {
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {
+      // already gone
+    }
+  }
+  return pids;
 };
 
 type ShimRecord = { kind: string; asked?: unknown; used?: unknown; command?: string; port?: number | null; pid?: number };
@@ -171,7 +205,10 @@ test("remote-packaged", async () => {
   // once Local Network is allowed). One fixed type, not a per-run one: the probe is built once, and
   // runs are serialised by the E2E lock; no other advert of it may be on the LAN when the run starts.
   const runType = PROBE_BONJOUR_TYPE;
-  expect(await presentAfter(runType, DISCOVERY_MS), `no advert of ${runType} before the run`).toEqual([]);
+  // Remote final wave (Task 13 minor): an advert a crashed earlier run left behind (its dns-sd and
+  // guard, ours by the probe type in their argv) is ended first, then none may be seen.
+  const leftovers = endLeftoverAdverts(runType);
+  expect(await presentAfter(runType, DISCOVERY_MS), `no advert of ${runType} before the run (ended ${leftovers.length} leftover)`).toEqual([]);
   const localNetworkBefore = localNetworkDecisions();
   const { root, home } = makeTempHome();
   probeRoot = root;
