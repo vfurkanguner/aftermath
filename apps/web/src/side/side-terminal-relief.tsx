@@ -13,13 +13,6 @@ import { closeTab, sideTerminalTabs, subscribeSideTabs } from "./side-tabs-store
  * dock tab are the first offered to close.
  */
 
-/** How long a close may take to show in the server's terminal list. */
-const CLOSE_SETTLE_MS = 5_000;
-/** Between two looks at the server's terminal list while closes settle. */
-const CLOSE_POLL_MS = 100;
-
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-
 /** The server's live terminals as `{terminalId, threadId}`, `null` when the call failed. */
 const listTerminals = async (): Promise<
   readonly { readonly terminalId: string; readonly threadId: string | null }[] | null
@@ -28,16 +21,15 @@ const listTerminals = async (): Promise<
   return r.ok ? r.value : null;
 };
 
-/** Waits (bounded) until no live terminal matches `gone`. */
-const settle = async (
-  gone: (t: { readonly terminalId: string; readonly threadId: string | null }) => boolean,
-): Promise<void> => {
-  const deadline = Date.now() + CLOSE_SETTLE_MS;
-  for (;;) {
-    const list = await listTerminals();
-    if (list === null || !list.some(gone) || Date.now() >= deadline) return;
-    await sleep(CLOSE_POLL_MS);
-  }
+/**
+ * Resolves once the server has let go of every one of `ids`. `CloseTerminal` answers only after
+ * the shell is gone (until then it still counts toward the terminal limit), while `ListTerminals`
+ * hides a terminal as soon as its close starts: waiting for the list to drop it reopened at the
+ * limit under load, before the shells had exited (full run 3, side-terminal-limit-offers-close).
+ * A close of a terminal already closing waits for the same end; one already gone answers at once.
+ */
+const closedOnServer = async (ids: Iterable<string>): Promise<void> => {
+  await Promise.all([...ids].map((terminalId) => call((c) => c.CloseTerminal({ terminalId }))));
 };
 
 /** Column terminal tabs whose chat has no dock panel now. */
@@ -51,20 +43,26 @@ export const closeClosedChatTerminals = async (): Promise<number> => {
     if (t.terminalId !== undefined) ids.add(t.terminalId);
     closeTab(t.key, t.tabId);
   }
-  await settle((t) => ids.has(t.terminalId));
+  await closedOnServer(ids);
   return tabs.length;
 };
 
 /**
  * Ends every terminal of `threadId`: its column terminal tabs, its dock terminal panels, and any
- * PTY of that thread the server still lists. Resolves once the server lists none.
+ * PTY of that thread the server still lists. Resolves once the server has let go of all of them
+ * (listed before anything closes, since a closing terminal leaves the list at once).
  */
 export const closeChatTerminals = async (threadId: string): Promise<void> => {
-  for (const t of sideTerminalTabs()) if (t.key === threadId) closeTab(t.key, t.tabId);
+  const ids = new Set<string>();
+  for (const t of (await listTerminals()) ?? []) if (t.threadId === threadId) ids.add(t.terminalId);
+  for (const t of sideTerminalTabs()) {
+    if (t.key !== threadId) continue;
+    if (t.terminalId !== undefined) ids.add(t.terminalId);
+    closeTab(t.key, t.tabId);
+  }
   closeDockTerminalsOf(threadId);
-  const list = await listTerminals();
-  for (const t of list ?? []) if (t.threadId === threadId) closeTerminal(t.terminalId);
-  await settle((t) => t.threadId === threadId);
+  for (const id of ids) closeTerminal(id);
+  await closedOnServer(ids);
 };
 
 const countSnapshot = (): number => closedChatTerminals().length;
