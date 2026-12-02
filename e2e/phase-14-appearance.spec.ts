@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { launchApp, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
+import { createAccount } from "./helpers/phase9";
 import { p14 } from "./helpers/phase14";
 import { addProject, FIXTURES_DIR, makeGitRepo, send } from "./helpers/project";
 
@@ -133,7 +134,10 @@ test("appearance-themes", async () => {
   await expect(section.getByTestId("theme-option-forest")).toBeFocused();
   await page.keyboard.press("ArrowRight");
   await expect.poll(() => rootTheme(page), { timeout: UI_MS }).toBe("graphite");
-  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("Home");
+  await expect.poll(() => rootTheme(page), { timeout: UI_MS }).toBe("graphite");
+  await page.keyboard.press("End");
+  await expect.poll(() => rootTheme(page), { timeout: UI_MS }).toBe("forest");
   await page.keyboard.press("ArrowLeft");
   await expect.poll(() => rootTheme(page), { timeout: UI_MS }).toBe("ember");
   await expect(section.getByTestId("theme-option-ember")).toBeFocused();
@@ -176,7 +180,8 @@ test("composer-worktree-toggle-reads-on", async () => {
   expect(hoverOn.bg, "on and hovered differs from off and hovered").not.toBe(hoverOff.bg);
   expect(hoverOn.color).not.toBe(hoverOff.color);
   expect(restOn.color).not.toBe(restOff.color);
-  expect(restOn.shadow, "the on ring").not.toBe("none");
+  // Compared with the off state: `shadow-none` never computes to "none" (Tailwind 4 layers).
+  expect(restOn.shadow, "the on ring").not.toBe(restOff.shadow);
   expect(restOn.icons, "the branch icon and the check").toBe(2);
   expect(restOff.icons).toBe(1);
   // It still does its job: the first send makes a worktree chat.
@@ -193,24 +198,32 @@ test("composer-account-picker-add", async () => {
   test.setTimeout(120_000);
   const t = "composer-account-picker-add";
   const { page, draft } = await withDraft();
+  // A second, non-default account: were "Add account…" ever taken as a choice, the draft would
+  // fall back to the default account and the picker would stop showing it.
+  const chosen = "Second";
+  await createAccount(page, chosen, { shareSetup: false });
   const picker = draft.getByTestId("account-picker");
   await expect(picker).toBeVisible({ timeout: UI_MS });
-  const before = (await picker.textContent())?.trim() ?? "";
-  expect(before.length).toBeGreaterThan(0);
-  await expect(picker).toHaveAttribute("title", `Account: ${before}`);
+  const defaultName = (await picker.textContent())?.trim() ?? "";
+  expect(defaultName.length).toBeGreaterThan(0);
+  expect(defaultName).not.toBe(chosen);
   await expect(picker.locator("svg").first()).toBeVisible();
+  await picker.click();
+  await page.getByRole("option", { name: chosen, exact: true }).click();
+  await expect(picker).toHaveText(chosen, { timeout: UI_MS });
+  await expect(picker).toHaveAttribute("title", `Account: ${chosen}`);
   await picker.click();
   const add = page.getByRole("option", { name: "Add account…" });
   await expect(add).toBeVisible({ timeout: UI_MS });
-  await expect(page.getByRole("option", { name: before, exact: true })).toHaveCount(1);
+  await expect(page.getByRole("option", { name: defaultName, exact: true })).toHaveCount(1);
   await screenshot(page, t, "open");
   await add.click();
   await expect(page.getByTestId("settings-panel")).toBeVisible({ timeout: UI_MS });
   await screenshot(page, t, "settings");
-  // Back on the draft's tab, its choice is unchanged.
+  // Back on the draft's tab, the non-default choice is unchanged.
   await page.getByTestId("dock-tab").filter({ hasText: "New chat" }).first().click();
-  await expect(draft.getByTestId("account-picker")).toHaveText(before, { timeout: UI_MS });
-  evidence(t, { account: before, addOpensSettings: true });
+  await expect(draft.getByTestId("account-picker")).toHaveText(chosen, { timeout: UI_MS });
+  evidence(t, { defaultAccount: defaultName, chosen, addOpensSettings: true });
 });
 
 test("composer-model-versions", async () => {

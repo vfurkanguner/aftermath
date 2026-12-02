@@ -1,10 +1,18 @@
 import { CheckIcon } from "lucide-react";
 import type { KeyboardEvent } from "react";
 import { cn } from "@/lib/utils";
-import { THEMES, setTheme, useTheme } from "./theme";
+import { THEMES, getTheme, setTheme, useTheme } from "./theme";
 
 /** Arrow keys move the choice (and focus) to the previous or next theme, wrapping. */
 const STEP: Readonly<Record<string, number>> = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
+
+/** The theme a key moves to from index `at`, or `undefined` for a key the group ignores. */
+const targetOf = (key: string, at: number): (typeof THEMES)[number] | undefined => {
+  if (key === "Home") return THEMES[0];
+  if (key === "End") return THEMES[THEMES.length - 1];
+  const step = STEP[key];
+  return step === undefined ? undefined : THEMES[(at + step + THEMES.length) % THEMES.length];
+};
 
 /**
  * Appearance: the colour theme, a radio group of swatch cards. Applies at once, kept per profile.
@@ -13,11 +21,10 @@ const STEP: Readonly<Record<string, number>> = { ArrowRight: 1, ArrowDown: 1, Ar
 export function AppearanceSection() {
   const theme = useTheme();
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    const step = STEP[e.key];
-    if (step === undefined) return;
+    // From the store, not this render's value: two keys in one frame still move two steps.
+    const next = targetOf(e.key, THEMES.findIndex((t) => t.id === getTheme()));
+    if (next === undefined) return;
     e.preventDefault();
-    const at = THEMES.findIndex((t) => t.id === theme);
-    const next = THEMES[(at + step + THEMES.length) % THEMES.length]!;
     setTheme(next.id);
     e.currentTarget.querySelector<HTMLElement>(`[data-theme-id="${next.id}"]`)?.focus();
   };
