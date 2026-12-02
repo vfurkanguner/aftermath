@@ -148,7 +148,8 @@ test("remote-packaged", async () => {
     const plist = plistOf(app);
     plists[label] = { usage: plist.NSLocalNetworkUsageDescription, services: plist.NSBonjourServices };
     expect(plist.NSLocalNetworkUsageDescription, `${label} NSLocalNetworkUsageDescription`).toBe(config.LOCAL_NETWORK_USAGE);
-    expect(plist.NSBonjourServices, `${label} NSBonjourServices`).toEqual([PRODUCTION_TYPE]);
+    // The probe copy appends its test-only type (helpers/probe.ts); the shipped app lists only the production one.
+    expect(plist.NSBonjourServices, `${label} NSBonjourServices`).toEqual(label === "shipped" ? [PRODUCTION_TYPE] : [PRODUCTION_TYPE, PROBE_BONJOUR_TYPE]);
   }
 
   // 2. The probe on a scratch HOME; its first server is replaced by one that loads the shim.
