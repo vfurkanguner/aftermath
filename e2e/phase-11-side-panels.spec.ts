@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { activeTab, panelOf as threadPanelOf, tabCount, tabOf, waitForSavedLayout } from "./helpers/dock";
-import { addProjectRpc, closeApp, draftPanel, homeOf, launchTracked, repoOf, sleep } from "./helpers/phase10";
+import { addProjectRpc, closeApp, draftPanel, homeOf, launchTracked, repoOf, rpcTurn, setReducedMotion, sleep, TURN_MS } from "./helpers/phase10";
 import { LONG_THREAD_SEED, seedLongThread } from "./helpers/seed";
 import { launchApp } from "./helpers/launch";
 import { expectProbeHidden } from "./helpers/packaged";
@@ -1927,4 +1927,132 @@ test("side-panel-overlay-drag-no-app-render", async () => {
   expect(Math.abs(dock.x + dock.width - column.x)).toBeLessThanOrEqual(PX_TOLERANCE);
   await screenshot(e.page, t, "after-drag");
   evidence(t, { insetBefore: before, insetAfter: `${RIGHT_WIDTH_MIN_PX}px`, mainDockMutations: mutations });
+});
+
+// ------------------------------------------------------------------ Tasks: the agent's task list
+
+/** `TASKS_EMPTY_COPY` (apps/web/src/side/tasks/tasks-tab.tsx). */
+const TASKS_EMPTY_COPY = "The agent hasn't made a task list in this chat yet.";
+/** The launcher's cards, in registry order (`SIDE_KINDS`, apps/web/src/side/side-kinds.tsx). */
+const LAUNCHER_KINDS = ["terminal", "device", "tasks"];
+
+/** The Tasks view's rows as `status:text`, in order. */
+const taskRows = (page: Page): Promise<string[]> =>
+  page.getByTestId("side-task").evaluateAll((els) =>
+    els.map((el) => `${el.getAttribute("data-status")}:${el.querySelector('[data-testid="side-task-text"]')?.textContent ?? ""}`),
+  );
+
+/** The tool rows' header lines of a chat panel. */
+const toolRowTexts = (panel: Locator): Promise<string[]> => panel.getByTestId("tool-row").evaluateAll((els) => els.map((el) => el.textContent ?? ""));
+
+test("side-tasks-launcher-empty", async () => {
+  const t = "side-tasks-launcher-empty";
+  const e = await setupP10(tr);
+  await setWindowSize(e.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
+  const a = await threadOf(e.page, e.projectId, "tasks empty chat");
+  await openThreadPanel(e.page, a);
+  await openColumn(e.page);
+  // The launcher lists every registered kind, Tasks last, enabled.
+  await expect(e.page.getByTestId("side-new-tab-page")).toBeVisible({ timeout: UI_MS });
+  const kinds = await e.page.getByTestId("side-kind-card").evaluateAll((els) => els.map((el) => el.getAttribute("data-kind")));
+  expect(kinds).toEqual(LAUNCHER_KINDS);
+  await expect(kindCard(e, "tasks")).toHaveAttribute("aria-disabled", "false");
+  await expect(kindCard(e, "tasks")).toContainText("Tasks");
+  await screenshot(e.page, t, "launcher");
+
+  // A chat whose agent wrote no list: the card opens the tab on one plain sentence.
+  await kindCard(e, "tasks").click();
+  await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual([expect.objectContaining({ kind: "tasks", selected: true })]);
+  await expect(e.page.getByTestId("side-tasks-empty")).toHaveText(TASKS_EMPTY_COPY);
+  await expect(e.page.getByTestId("side-task")).toHaveCount(0);
+  await screenshot(e.page, t, "empty");
+  evidence(t, { launcherKinds: kinds, emptyCopy: TASKS_EMPTY_COPY });
+});
+
+test("side-tasks-auto-open-live", async () => {
+  const t = "side-tasks-auto-open-live";
+  const e = await setupP10(tr);
+  await setWindowSize(e.app, WIDE_WINDOW.width, WIDE_WINDOW.height);
+  const a = await threadOf(e.page, e.projectId, "tasks live chat");
+  const panel = await openThreadPanel(e.page, a);
+  await openColumn(e.page);
+  // The owner looks at a New tab page; the agent's list must not take the column from it.
+  await e.page.getByTestId("side-new-tab").click();
+  await expect(e.page.getByTestId("side-new-tab-page")).toBeVisible({ timeout: UI_MS });
+  const [newTab] = await sideTabsOf(e.page);
+
+  // The first list, written while the turn runs, opens a Tasks tab in the background.
+  await panel.getByTestId("composer-input").fill("todo-start");
+  await panel.getByTestId("composer-input").press("Enter");
+  await expect.poll(() => sideTabsOf(e.page), { timeout: TURN_MS }).toEqual([newTab, expect.objectContaining({ kind: "tasks", selected: false })]);
+  await expect(e.page.getByTestId("side-new-tab-page")).toBeVisible();
+  // Focus stays in the chat: nothing in the column took it.
+  const focusInColumn = await e.page.evaluate(() => document.getElementById("side-panel")?.contains(document.activeElement) ?? false);
+  expect(focusInColumn, "focus moved into the side panel").toBe(false);
+  await expect(panel.getByTestId("composer-input")).toBeFocused();
+  await screenshot(e.page, t, "background-tab");
+  // The chat's tool row names the list's progress, not the bare tool name.
+  await expect.poll(() => toolRowTexts(panel), { timeout: TURN_MS }).toEqual([expect.stringContaining("Updated tasks (0/3 done)")]);
+
+  // The list: the running task by its activeForm, the rest pending.
+  await e.page.locator('[data-testid="side-tab"][data-kind="tasks"]').click();
+  await expect(e.page.getByTestId("side-tasks-count")).toHaveText("0 of 3 done", { timeout: UI_MS });
+  expect(await taskRows(e.page)).toEqual(["in_progress:Reading the config", "pending:Write the parser", "pending:Run the tests"]);
+  await expect(e.page.getByTestId("side-tasks-progress")).toHaveAttribute("aria-valuenow", "0");
+  await screenshot(e.page, t, "list-start");
+
+  // Live: the next calls update the mounted view in place (the same element, no remount).
+  await e.page.getByTestId("side-tasks").evaluate((el) => el.setAttribute("data-e2e-mark", "kept"));
+  await rpcTurn(e.page, e.dataDir, a.id, "todo-step");
+  await expect(e.page.getByTestId("side-tasks-count")).toHaveText("1 of 3 done", { timeout: UI_MS });
+  expect(await taskRows(e.page)).toEqual(["completed:Read the config", "in_progress:Writing the parser", "pending:Run the tests"]);
+  const done = e.page.locator('[data-testid="side-task"][data-status="completed"] [data-testid="side-task-text"]').first();
+  expect(await done.evaluate((el) => getComputedStyle(el).textDecorationLine)).toBe("line-through");
+  await screenshot(e.page, t, "list-step");
+  await rpcTurn(e.page, e.dataDir, a.id, "todo-finish");
+  await expect(e.page.getByTestId("side-tasks-count")).toHaveText("3 of 3 done", { timeout: UI_MS });
+  expect(await taskRows(e.page)).toEqual(["completed:Read the config", "completed:Write the parser", "completed:Run the tests"]);
+  await expect(e.page.getByTestId("side-tasks-progress")).toHaveAttribute("aria-valuenow", "3");
+  await expect(e.page.getByTestId("side-tasks")).toHaveAttribute("data-e2e-mark", "kept");
+  await expect.poll(() => e.page.getByTestId("side-tasks-progress-fill").evaluate((el) => el.style.width)).toBe("100%");
+  await expect.poll(() => toolRowTexts(panel), { timeout: UI_MS }).toEqual([
+    expect.stringContaining("Updated tasks (0/3 done)"),
+    expect.stringContaining("Updated tasks (1/3 done)"),
+    expect.stringContaining("Updated tasks (3/3 done)"),
+  ]);
+  await screenshot(e.page, t, "list-done");
+
+  // Reduced motion: the bar's width moves with no transition.
+  await setReducedMotion(e.page, true);
+  const reducedDuration = await e.page.getByTestId("side-tasks-progress-fill").evaluate((el) => getComputedStyle(el).transitionDuration);
+  expect(reducedDuration).toBe("0s");
+  await setReducedMotion(e.page, false);
+
+  // A Tasks tab the owner closed stays closed: a later list in this session opens nothing.
+  await e.page.locator('[data-testid="side-tab-close"]').nth(1).click();
+  await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual([expect.objectContaining({ kind: "new" })]);
+  await rpcTurn(e.page, e.dataDir, a.id, "todo-start");
+  await expect.poll(() => toolRowTexts(panel), { timeout: UI_MS }).toHaveLength(4);
+  expect((await sideTabsOf(e.page)).map((x) => x.kind)).toEqual(["new"]);
+  evidence(t, { background: true, focusInColumn, counts: ["0 of 3 done", "1 of 3 done", "3 of 3 done"], reducedDuration, closedStaysClosed: true });
+});
+
+test("side-tasks-open-for-own-chat", async () => {
+  const t = "side-tasks-open-for-own-chat";
+  const e = await setupP10(tr);
+  const { a, b } = await twoChats(e);
+  // B is in focus; A's agent writes a list while A's hidden panel still streams.
+  await rpcTurn(e.page, e.dataDir, a.id, "todo-start");
+  await openColumn(e.page);
+  // B's set is untouched and B stays the chat in focus.
+  await sleep(500);
+  expect(await sideTabsOf(e.page)).toEqual([]);
+  await expect(e.page.getByTestId("side-new-tab-page")).toBeVisible();
+  await expect(activeTab(e.page)).toContainText(b.title);
+  // A's set gained the Tasks tab; with no other tab there it is A's active one.
+  await openThreadPanel(e.page, a);
+  await expect.poll(() => sideTabsOf(e.page), { timeout: UI_MS }).toEqual([expect.objectContaining({ kind: "tasks", selected: true })]);
+  await expect(e.page.getByTestId("side-tasks-count")).toHaveText("0 of 3 done", { timeout: UI_MS });
+  await screenshot(e.page, t, "a-tasks");
+  evidence(t, { otherChatUntouched: true, openedForOwnChat: true });
 });

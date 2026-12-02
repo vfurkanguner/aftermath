@@ -75,6 +75,20 @@ export const chooseKind = (
   put(key, { ...cur, tabs: cur.tabs.map((t) => (t.id === tabId ? { id: t.id, kind } : t)) });
 };
 
+/**
+ * Adds a tab of `kind` at the end of the chat's set WITHOUT activating it (an agent-opened tab
+ * never takes the column from what the owner is looking at, nor moves focus); only a set with
+ * no tab yet gets it as its active one, as a launcher card would. No-op when the set already
+ * holds a tab of `kind`. Returns whether it added one.
+ */
+export const openBackgroundTab = (key: string, kind: Exclude<SideKindId, "new">): boolean => {
+  const cur = sets.get(key) ?? EMPTY;
+  if (cur.tabs.some((t) => t.kind === kind)) return false;
+  const tab: SideTab = { id: `${TAB_ID_PREFIX}${crypto.randomUUID()}`, kind };
+  put(key, { tabs: [...cur.tabs, tab], activeId: cur.activeId ?? tab.id });
+  return true;
+};
+
 export const activateTab = (key: string, tabId: string): void => {
   const cur = sets.get(key);
   if (cur === undefined || cur.activeId === tabId || !cur.tabs.some((t) => t.id === tabId)) return;

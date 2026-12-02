@@ -2,6 +2,7 @@ import type { TurnView } from "@/data/thread-view";
 import { DIAGNOSTICS_ENABLED } from "@/diagnostics-gate";
 import { useThread } from "@/data/use-thread";
 import { cn } from "@/lib/utils";
+import { useTasksAutoOpen } from "@/side/tasks/tasks-auto-open";
 import { defaultRangeExtractor, type Range, useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
@@ -802,6 +803,8 @@ export function TurnList({
   empty?: ReactNode;
 }) {
   const { view, dropped } = useThread(threadId, visible);
+  // The agent's first task list in a running turn opens the chat's Tasks tab, in the background.
+  useTasksAutoOpen(threadId, view);
   // While hidden the turns shown stay frozen, so no markdown is rendered into a detached tree.
   // The stream is released after `STREAM_RELEASE_DELAY_MS` hidden; showing the panel resumes
   // it from the last folded seq and catches up. A hidden tab told to let go of its view (the

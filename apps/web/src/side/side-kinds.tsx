@@ -1,16 +1,17 @@
-import { SmartphoneIcon, SquareTerminalIcon, type LucideIcon } from "lucide-react";
+import { ListTodoIcon, SmartphoneIcon, SquareTerminalIcon, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import type { ActiveChat } from "@/dock/dock-store";
 import { DEVICE_KIND_TITLE, DeviceTab } from "./device/device-tab";
 import { SideTerminal } from "./side-terminal";
 import type { SideTab } from "./side-tabs-store";
+import { TASKS_KIND_TITLE, TasksTab } from "./tasks/tasks-tab";
 
 /*
  * What a column tab can be. `new` is the launcher page every tab starts as; the rest are the
  * registry the launcher lists: a future kind (Side chat, Changes, ...) is one more entry here.
  */
 
-export type SideKindId = "new" | "terminal" | "device";
+export type SideKindId = "new" | "terminal" | "device" | "tasks";
 
 export const NEW_TAB_TITLE = "New tab";
 export const WORKTREE_PENDING_NOTE = "Available after the first message";
@@ -41,6 +42,14 @@ export const SIDE_KINDS: readonly SideKind[] = [
     // A simulator or emulator needs no checkout: any chat, a worktree draft too.
     enabled: () => true,
     render: ({ chat, tab }) => <DeviceTab chat={chat} tab={tab} />,
+  },
+  {
+    id: "tasks",
+    title: TASKS_KIND_TITLE,
+    icon: ListTodoIcon,
+    // Read-only, from the thread's own stream: any chat (a draft shows the empty state).
+    enabled: () => true,
+    render: ({ chat }) => <TasksTab chat={chat} />,
   },
 ];
 

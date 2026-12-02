@@ -1,3 +1,5 @@
+import { doneCount, parseTodos, TODO_WRITE_TOOL } from "@/data/task-list";
+
 const field = (input: unknown, key: string): string | null => {
   if (typeof input !== "object" || input === null) return null;
   const value = (input as Record<string, unknown>)[key];
@@ -23,6 +25,12 @@ const VERBS: Record<string, { pending: string; done: string; key: string }> = {
  * while it is running or waiting for approval.
  */
 export const toolSummary = (name: string, input: unknown, completed = true): string => {
+  if (name === TODO_WRITE_TOOL) {
+    // The whole list each call: its count says more than the name.
+    const tasks = parseTodos(input);
+    if (tasks === null) return name;
+    return `${completed ? "Updated" : "Update"} tasks (${doneCount(tasks)}/${tasks.length} done)`;
+  }
   const verbs = VERBS[name];
   if (verbs === undefined) return name;
   const value = field(input, verbs.key);
