@@ -247,6 +247,15 @@ const ok = <T>(exit: RemoteExit, label: string): T => {
 };
 
 /** A denial: `NotFound`, and nothing that tells it from a missing id. */
+/**
+ * Device final wave I6 (owner ruling 2026-12-02): a person never boots a device. The owner (A) opens
+ * it in C's chat, then C takes it over there (attributed): the session is then C's to watch and drive.
+ */
+const ownerOpensForC = async (r: Rig, c: RemoteSession, udid: string, chatKey: string): Promise<{ deviceSessionId: string; stream: string }> => {
+  const held = await localValue<{ deviceSessionId: string }>(r.a.page, "OpenDevice", { platform: "ios", id: udid, chatKey });
+  return ok<{ deviceSessionId: string; stream: string }>(await c.call("TakeOverDevice", { deviceSessionId: held.deviceSessionId, chatKey }), "C TakeOverDevice");
+};
+
 const expectNotFound = (exit: RemoteExit, label: string): Record<string, unknown> => {
   expect(exit.ok, `${label}: must be refused`).toBe(false);
   if (exit.ok) throw new Error("unreachable");
@@ -906,7 +915,10 @@ test("device-from-alpha-chat", async () => {
   const listed = ok<{ ios: { udid: string; state: string }[] }>(await c.call("ListDevices", {}), "C ListDevices");
   expect(listed.ios.map((d) => d.udid).sort()).toEqual([...devices.udids].sort());
   const thread = ok<{ id: string }>(await c.call("CreateThread", { projectId: r.alpha, agent: "claude", model: "haiku", permissionMode: "ask", title: "C's device chat" }), "C CreateThread");
-  const opened = ok<{ deviceSessionId: string; stream: string }>(await c.call("OpenDevice", { platform: "ios", id: udid, chatKey: thread.id }), "C OpenDevice");
+  // Final wave I6: C's own open of a device nobody runs is refused; the owner's open, then C's take-over, is the way.
+  const cBoot = await c.call("OpenDevice", { platform: "ios", id: udid, chatKey: thread.id });
+  expect(cBoot.ok ? "opened" : `${cBoot.tag}:${String((cBoot.error as { reason?: unknown } | undefined)?.reason ?? "")}`, "C never boots a device").toBe("DeviceUnavailable:owner-only");
+  const opened = await ownerOpensForC(r, c, udid, thread.id);
   const stream = await lanDeviceStream(r, r.c, opened.stream);
   await expect.poll(() => stream.binaries(), { timeout: UI_MS }).toBeGreaterThan(2);
   const screen = stream.controls.find((m) => m.type === "screen");
@@ -1002,7 +1014,7 @@ test("access-live-ungrant-device", async () => {
   const thread = ok<{ id: string }>(await c.call("CreateThread", { projectId: r.alpha, agent: "claude", model: "haiku", permissionMode: "ask", title: "C's device chat" }), "C CreateThread");
   const file = ok<{ url: string }>(await c.call("GrantMedia", { source: { kind: "path", threadId: thread.id, path: "alpha.png" } }), "C GrantMedia").url;
   expect((await lanGet(r, r.c, file)).status).toBe(200);
-  const opened = ok<{ deviceSessionId: string; stream: string }>(await c.call("OpenDevice", { platform: "ios", id: devices.udids[0], chatKey: thread.id }), "C OpenDevice");
+  const opened = await ownerOpensForC(r, c, devices.udids[0]!, thread.id);
   const stream = await lanDeviceStream(r, r.c, opened.stream);
   await expect.poll(() => stream.binaries(), { timeout: UI_MS }).toBeGreaterThan(2);
   const ungrantAt = Date.now();
@@ -1198,7 +1210,7 @@ test("access-ungrant-races-device-open", async () => {
   const r = await rig({ ...devices.env, AFTERMATH_TEST_ACCESS_CHECK_DELAY_MS: String(CHECK_DELAY_MS) });
   const c = await connect(r, r.c);
   const thread = ok<{ id: string }>(await c.call("CreateThread", { projectId: r.alpha, agent: "claude", model: "haiku", permissionMode: "ask", title: "C's racing chat" }), "C CreateThread");
-  const opened = ok<{ stream: string }>(await c.call("OpenDevice", { platform: "ios", id: devices.udids[0]!, chatKey: thread.id }), "C OpenDevice");
+  const opened = await ownerOpensForC(r, c, devices.udids[0]!, thread.id);
   const startedAt = Date.now();
   const socket = deviceSocketOutcome(r, r.c, opened.stream);
   await new Promise((res) => setTimeout(res, UNGRANT_INSIDE_WINDOW_MS));

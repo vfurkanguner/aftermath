@@ -448,8 +448,9 @@ export class DeviceManager {
     }
     // Final wave I6 (owner ruling 2026-12-02): a person never boots a device (an owner's AVD, a
     // simulator of the private set). Only a session already running opens for them: their own
-    // (above), or another chat's through the attributed take-over (`DeviceInUse` above).
-    if (person) throw new DeviceUnavailable({ reason: "owner-only" });
+    // (above), or another chat's through the attributed take-over (`DeviceInUse` above). A device
+    // that does not exist still answers `not-found`, as a device a hidden chat holds does (Task 12).
+    if (person) throw new DeviceUnavailable({ reason: (await this.exists(platform, id)) ? "owner-only" : "not-found" });
     const booting: Booting = { chatKey, abort: new AbortController(), by };
     this.booting.set(key, booting);
     let session: Session;
@@ -465,6 +466,16 @@ export class DeviceManager {
     this.sessions.set(session.id, session);
     this.byDevice.set(key, session.id);
     return this.grant(session, by);
+  }
+
+  /** Whether the device is one this server lists (its private set's simulator, an AVD of its AVD home). */
+  private async exists(platform: DevicePlatform, id: string): Promise<boolean> {
+    try {
+      if (platform === "ios") return (await iosState(this.opts.paths.simSet, id)) !== "missing";
+      return (await listAvds(this.opts.paths.avdHome)).some((a) => a.avd === id);
+    } catch {
+      return false;
+    }
   }
 
   /** Where the boot marker of a simulator this server booted lives (see `guard.ts` SHUTDOWN_GUARD). */
