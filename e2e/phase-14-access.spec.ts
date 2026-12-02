@@ -940,8 +940,9 @@ test("device-from-alpha-chat", async () => {
   expect(listed.ios.map((d) => d.udid).sort()).toEqual([...devices.udids].sort());
   const thread = ok<{ id: string }>(await c.call("CreateThread", { projectId: r.alpha, agent: "claude", model: "haiku", permissionMode: "ask", title: "C's device chat" }), "C CreateThread");
   // Final wave I6: C's own open of a device nobody runs is refused; the owner's open, then C's take-over, is the way.
+  // Remote final wave (device #3): refused with the one shape a missing device gets (`not-found`).
   const cBoot = await c.call("OpenDevice", { platform: "ios", id: udid, chatKey: thread.id });
-  expect(cBoot.ok ? "opened" : `${cBoot.tag}:${String((cBoot.error as { reason?: unknown } | undefined)?.reason ?? "")}`, "C never boots a device").toBe("DeviceUnavailable:owner-only");
+  expect(cBoot.ok ? "opened" : `${cBoot.tag}:${String((cBoot.error as { reason?: unknown } | undefined)?.reason ?? "")}`, "C never boots a device").toBe("DeviceUnavailable:not-found");
   const opened = await ownerOpensForC(r, c, udid, thread.id);
   const stream = await lanDeviceStream(r, r.c, opened.stream);
   await expect.poll(() => stream.binaries(), { timeout: UI_MS }).toBeGreaterThan(2);
