@@ -285,8 +285,13 @@ const finishedIso = new Date().toISOString();
 const loadavgEnd = loadavg();
 rmSync(RESET_MARKER, { force: true });
 
-// The lane outcomes `--failed` reads next time: a rerun updates only the lanes it ran.
-const laneRecord = { ...(rerunFailed ? (previous?.lanes ?? {}) : {}), ...lanes };
+// The lane outcomes `--failed` reads next time: a rerun updates only the lanes it ran. A lane a
+// rerun stopped before (fail-fast) keeps its earlier record, so its failures are still rerun next
+// time rather than the whole lane.
+const ranLanes = Object.fromEntries(
+  Object.entries(lanes).filter(([lane, l]) => !(rerunFailed && l.status === NOT_RUN && previous?.lanes?.[lane] !== undefined)),
+);
+const laneRecord = { ...(rerunFailed ? (previous?.lanes ?? {}) : {}), ...ranLanes };
 writeFileSync(LANES_FILE, JSON.stringify({ finishedAt: finishedIso, lanes: laneRecord }, null, 2) + "\n");
 
 /** Set when the power log could not be read on macOS: the run cannot show it did not sleep. */
