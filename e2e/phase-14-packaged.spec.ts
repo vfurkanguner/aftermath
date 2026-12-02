@@ -19,8 +19,8 @@
 // Safety: the packaged app ignores every test switch, so on its own it would bind `0.0.0.0` and
 // advertise the production type on the owner's LAN. The test wraps the probe's
 // `utilityProcess.fork` (from `app.evaluate`, after the first boot, before remote access is ever
-// on) and SIGKILLs the first server, so the respawned server loads `helpers/probe-remote-shim.cjs`
-// with `--require`: it records what the shipped code asked for and redirects the bind to loopback
+// on) and SIGKILLs the first server, so the respawned server's entry is `helpers/probe-remote-shim.cjs`
+// (a packaged utility process ignores `--require`), which loads the real main after its patches: it records what the shipped code asked for and redirects the bind to loopback
 // and the advert to this run's `_aftermath-e2e-<id>._tcp` (still macOS's `/usr/bin/dns-sd`). The
 // record is the proof that the packaged build asks for `0.0.0.0` and `_aftermath._tcp`. No
 // Google: A's owner and B's account are passkeys on the capture browser's virtual authenticator.
@@ -30,7 +30,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
-import { firstInstance, macNames, stopAll as stopDnsSd } from "./helpers/dns-sd";
+import { dnsSdProcessesFor, firstInstance, macNames, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { type Launched, launchApp, makeTempHome, removeTempRoot } from "./helpers/launch";
 import { rawRpc } from "./helpers/observe";
 import { descendantsOf, psAll } from "./helpers/packaged";
@@ -154,13 +154,28 @@ test("remote-packaged", async () => {
     type Fork = (modulePath: string, args?: string[], options?: { execArgv?: string[] } & Record<string, unknown>) => unknown;
     const target = utilityProcess as unknown as { fork: Fork };
     const fork = target.fork.bind(utilityProcess);
-    target.fork = (modulePath, args, options) => fork(modulePath, args, { ...(options ?? {}), execArgv: [...(options?.execArgv ?? []), "--require", shim] });
+    const g = globalThis as Record<string, unknown>;
+    g.__t13Forks = 0;
+    target.fork = (modulePath, args, options) => {
+      g.__t13Forks = (g.__t13Forks as number) + 1;
+      // A packaged utility process ignores `--require`: the shim is the entry, and loads the real main.
+      const env = { ...((options?.env as Record<string, string> | undefined) ?? (process.env as Record<string, string>)), PROBE_SERVER_MAIN: modulePath };
+      return fork(shim, args, { ...(options ?? {}), env });
+    };
   }, { key: AUTH_URLS_GLOBAL, shim: SHIM });
   const firstServer = await rawRpc(a.page, "GetAppInfo", {});
   expect(firstServer.ok).toBe(true);
   const firstPid = (firstServer as { ok: true; value: { pid: number } }).value.pid;
   process.kill(firstPid, "SIGKILL");
-  await expect.poll(() => shimRecords(recordFile).some((r) => r.kind === "loaded"), { timeout: SHIM_LOADED_MS, message: "the respawned packaged server loaded the shim (--require)" }).toBe(true);
+  const loaded = await expect
+    .poll(() => shimRecords(recordFile).some((r) => r.kind === "loaded"), { timeout: SHIM_LOADED_MS })
+    .toBe(true)
+    .then(() => true)
+    .catch(() => false);
+  if (!loaded) {
+    const forks = await a.app.evaluate(() => (globalThis as Record<string, unknown>).__t13Forks);
+    throw new Error(`the respawned packaged server did not load the shim (its entry): wrapped forks ${String(forks)}; main output tail: ${a.output().slice(-1500)}`);
+  }
   await expect(a.page.getByTestId("server-status")).toHaveText(/^Connected/, { timeout: SHIM_LOADED_MS });
   const respawned = await rawRpc(a.page, "GetAppInfo", {});
   expect(respawned.ok).toBe(true);
@@ -186,9 +201,13 @@ test("remote-packaged", async () => {
   expect(asked.filter((x) => /^(v|id)=/.test(x)).sort()).toEqual([`id=${host.hostId}`, "v=1"]);
   expect(advert!.used as string[]).toContain(runType);
   expect(advert!.used as string[]).not.toContain(PRODUCTION_TYPE);
-  // The redirected advert is live under this run's type; nothing of A's runs with the production type.
+  // The redirected advert runs (macOS's dns-sd, this run's type); nothing of A's runs with the
+  // production type. Whether mDNSResponder publishes it is macOS's Local Network permission for the
+  // probe's bundle (never granted on this Mac, and never asked for by the harness): a `dns-sd -B`
+  // lookup is recorded, not judged. The dev target's listener tests prove the advert's visibility.
+  const advertProcesses = dnsSdProcessesFor(runType).filter((l) => l.includes(" -R ") && l.includes(`id=${host.hostId}`));
+  expect(advertProcesses.length, "A's dns-sd -R runs with this run's type").toBeGreaterThan(0);
   const found = await firstInstance(runType, DISCOVERY_MS);
-  expect(found, "this run's advert is visible to dns-sd -B").not.toBeNull();
   const tree = descendantsOf(serverPid, psAll());
   expect(tree.filter((p) => p.command.includes(PRODUCTION_TYPE))).toEqual([]);
 
@@ -239,5 +258,7 @@ test("remote-packaged", async () => {
     host: { port: host.port, hostIdLength: host.hostId.length },
     pairedCodeDigits: code.length,
     proxiedGetAppInfo: info.ok,
+    advertProcesses: advertProcesses.length,
+    browseSawAdvert: found !== null,
   });
 });

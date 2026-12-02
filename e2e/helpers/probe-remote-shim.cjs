@@ -1,7 +1,8 @@
 // Remote-access Task 13 (`remote-packaged`), test instrumentation for the packaged PROBE's server
-// only: never shipped, never an app switch. The test loads it into the probe's server with
-// `--require` (it wraps the main's `utilityProcess.fork` from `app.evaluate`, then lets the server
-// respawn), so the server's first ESM import already sees the patched builtins.
+// only: never shipped, never an app switch. The test makes it the probe's server entry (it wraps
+// the main's `utilityProcess.fork` from `app.evaluate`, then lets the server respawn); it patches,
+// then imports the real main (PROBE_SERVER_MAIN), so the server's first ESM import already sees the
+// patched builtins.
 //
 // The packaged app ignores every `AFTERMATH_TEST_*` switch, so on its own it would bind the LAN
 // listener to `0.0.0.0` and advertise the production service `_aftermath._tcp` on the owner's LAN.
@@ -60,3 +61,16 @@ childProcess.spawn = function spawn(command, args, ...rest) {
 };
 // The server's bundle imports `spawn` as an ESM named binding of the builtin: re-sync it.
 nodeModule.syncBuiltinESMExports();
+
+// The packaged utility process ignores `--require` in `execArgv`, so the test forks THIS file as
+// the server's entry and names the real one in PROBE_SERVER_MAIN: it loads after the patches.
+const serverMain = process.env.PROBE_SERVER_MAIN ?? "";
+if (serverMain === "") {
+  process.stderr.write("[probe-remote-shim] PROBE_SERVER_MAIN missing: exiting\n");
+  process.exit(1);
+}
+const { pathToFileURL } = require("node:url");
+import(pathToFileURL(serverMain).href).catch((error) => {
+  process.stderr.write(`[probe-remote-shim] the server's main failed to load: ${error && error.stack ? error.stack : error}\n`);
+  process.exit(1);
+});
