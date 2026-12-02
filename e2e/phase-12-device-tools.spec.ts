@@ -58,6 +58,7 @@ import {
   simState,
   sweepStaleAvdHomes,
   until,
+  copyAuditRedacted,
 } from "./helpers/phase12-app";
 import { openColumn } from "./helpers/phase11";
 import { openSettings, storedEvents, waitTurnEnd } from "./helpers/phase9";
@@ -335,7 +336,7 @@ test.describe.serial("device tools", () => {
     // The device-call audit goes into the evidence before the fixture dir (where it lives) is swept.
     if (avds !== null && existsSync(auditFileOf(avds))) {
       mkdirSync(artifactDir, { recursive: true });
-      copyFileSync(auditFileOf(avds), join(artifactDir, "device-audit.tsv"));
+      copyAuditRedacted(avds, join(artifactDir, "device-audit.tsv"));
     }
     await new Promise<void>((r) => (pages === null ? r() : pages.close(() => r())));
     if (scratch !== "") removeScratch(scratch);

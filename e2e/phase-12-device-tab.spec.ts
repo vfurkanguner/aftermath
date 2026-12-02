@@ -38,7 +38,7 @@
 // Evidence holds states, counts, coordinates, reports from the pages and canvas PNGs only.
 import { createServer, type Server } from "node:http";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Page, test, type WebSocket as PwWebSocket } from "@playwright/test";
 import { type Launched } from "./helpers/launch";
@@ -68,6 +68,7 @@ import {
   simState,
   sweepStaleAvdHomes,
   until,
+  copyAuditRedacted,
 } from "./helpers/phase12-app";
 
 const { evidence, record, writeReport, artifactDir } = p12;
@@ -259,7 +260,7 @@ test.afterAll(async () => {
   // The device-call audit goes into the evidence before the fixture dir (where it lives) is swept.
   if (avds !== null && existsSync(auditFileOf(avds))) {
     mkdirSync(artifactDir, { recursive: true });
-    copyFileSync(auditFileOf(avds), join(artifactDir, "device-audit.tsv"));
+    copyAuditRedacted(avds, join(artifactDir, "device-audit.tsv"));
   }
   if (avds !== null) destroyAvdFixtures(avds);
   if (sims !== null) destroySimSet(sims);

@@ -136,6 +136,11 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
 /** The device-call audit of every app this spec launches on these fixtures (one file per run). */
 export const auditFileOf = (avds: AvdHome): string => join(avds.dir, "device-audit.tsv");
 
+/** Copies the device-call audit into the evidence with the real home replaced by `~` (the SDK paths name the user). */
+export function copyAuditRedacted(avds: AvdHome, dest: string): void {
+  writeFileSync(dest, readFileSync(auditFileOf(avds), "utf8").split(homedir()).join("~"));
+}
+
 export function launchDeviceApp(sims: SimSet, avds: AvdHome, extraEnv: Record<string, string> = {}, opts: { dataDir?: string } = {}): Promise<Launched> {
   const android = avdEnv(avds.dir);
   return launchApp(
