@@ -200,7 +200,10 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   SetPermissionMode: project("thread"),
   SetThreadSandbox: project("thread"),
   SendMessage: project("thread-attachments"),
-  // The queue is the thread's: whoever may send and stop in it may queue, edit and remove.
+  // The queue is the thread's: whoever may send in it may queue. This class only admits the
+  // thread; who may edit, remove or send now a given message is checked per message on the server
+  // (`message-queue.ts`, `mayAct`: the owner, or the account that queued it), so nothing may rely
+  // on the access class alone for that.
   QueueMessage: project("thread-attachments"),
   RemoveQueuedMessage: project("thread"),
   TakeQueuedMessage: project("thread"),

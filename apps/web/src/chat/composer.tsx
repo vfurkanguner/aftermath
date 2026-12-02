@@ -536,7 +536,10 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
           onEdit={(message) => void editQueued(message)}
           onRemove={(message) => {
             handledQueued.current.add(message.id);
-            void removeQueued(target.threadId, message.id);
+            void removeQueued(target.threadId, message.id).then((removed) => {
+              // Not removed (refused, or sent meanwhile): its leaving the queue may still be a send.
+              if (!removed) handledQueued.current.delete(message.id);
+            });
           }}
         />
       ) : null}

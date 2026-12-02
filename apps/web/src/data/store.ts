@@ -367,13 +367,16 @@ export const queueMessage = async (
 /** A queued message that was sent (or removed elsewhere) before this call reached it. */
 const QUEUED_GONE = "That message was already sent";
 
-/** Removes a queued message for good (its attachments are discarded on the server). */
-export const removeQueued = async (threadId: string, id: string): Promise<void> => {
+/**
+ * Removes a queued message for good (its attachments are discarded on the server). True once it
+ * was removed; false when it was refused, already sent, or the call failed.
+ */
+export const removeQueued = async (threadId: string, id: string): Promise<boolean> => {
   const r = await call((c) => c.RemoveQueuedMessage({ threadId, id }));
-  if (!r.ok) {
-    if (tagOf(r.error) === "NotFound") set({ error: QUEUED_GONE });
-    else fail("Could not remove the queued message", r.error);
-  }
+  if (r.ok) return true;
+  if (tagOf(r.error) === "NotFound") set({ error: QUEUED_GONE });
+  else fail("Could not remove the queued message", r.error);
+  return false;
 };
 
 /** Takes a queued message out for editing; null when it is gone (sent meanwhile) or on error. */
