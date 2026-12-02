@@ -6,6 +6,7 @@ import { PERF_TAG } from "./helpers/report";
 import { panelOf, press, sendIn, tabOf } from "./helpers/dock";
 import { makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
 import { webAssetsDir } from "./helpers/target";
+import { idleScenario } from "./helpers/idle-scenario";
 import { seedMediaRepo } from "./helpers/media";
 import { FIXTURES_DIR, addProject, makeGitRepo } from "./helpers/project";
 import {
@@ -19,8 +20,6 @@ import {
   appServerPid,
   assertBudgets,
   clockOffset,
-  countLongTasks,
-  countRaf,
   cpuProfile,
   deltaRowsOfLastTurn,
   launchPerf,
@@ -82,7 +81,6 @@ const ROUNDS = 3;
 const FOUR_STREAMS_ROUNDS = 5;
 const FOUR_PANELS = 4;
 const IDLE_CALIBRATION_MS = 3_000;
-const IDLE_WINDOW_MS = 10_000;
 const SAMPLE_EVERY_MS = 1_000;
 const MS_PER_SECOND = 1_000;
 const PERCENT = 100;
@@ -383,7 +381,7 @@ function armPointerClock(page: Page): Promise<void> {
 test("perf-idle", { tag: PERF_TAG }, async () => {
   test.setTimeout(IDLE_TEST_TIMEOUT_MS);
   const launched = await perf();
-  const { page, app } = launched;
+  const { page } = launched;
   await connected(page);
   await expect(page.getByTestId("empty-thread")).toBeVisible({ timeout: UI_TIMEOUT_MS });
   // Task 1's probes, exercised for real: `--expose-gc` reached the server, the renderer global exists.
@@ -391,70 +389,14 @@ test("perf-idle", { tag: PERF_TAG }, async () => {
   expect(diag.gcRan).toBe(true);
   const renderer = await rendererDiagnostics(page);
   expect(typeof renderer.threads.entries).toBe("number");
-  const cdp = await openCdp(page);
 
-  // Calibration with nothing on screen.
-  const conditions = await perfConditions(page);
-  const calibrations: FrameReport[] = [];
-  for (let round = 0; round < ROUNDS; round++) {
-    await startFrameProbe(page, cdp);
-    await sleep(IDLE_CALIBRATION_MS);
-    const report = await stopFrameProbe(page);
-    expectInstrumented(report);
-    calibrations.push(report);
-  }
-
-  await addProject(launched, repo());
-  const ids = await fourDrafts(page);
-  const threads: string[] = [];
-  for (let i = 0; i < ids.length; i++) threads.push(await startIn(page, ids[i]!, `echo i${i + 1}`));
-  for (let i = 0; i < threads.length; i++) {
-    const panel = panelOf(page, threads[i]!);
-    await expect(assistantIn(panel)).toHaveText(`You said: echo i${i + 1}`, { timeout: UI_TIMEOUT_MS });
-    await completedIn(panel);
-    await expect(rowOf(page, threads[i]!)).toHaveAttribute("data-status", "idle", { timeout: UI_TIMEOUT_MS });
-  }
-  await screenshot(page, "perf-idle", "four-panels");
-
-  const pid = await appServerPid(page);
-  type Window = {
-    rafCalls: number;
-    framesRan: number;
-    rafCallsPerSec: number | null;
-    longTasks: number;
-    series: Awaited<ReturnType<ReturnType<typeof sampleProcesses>["stop"]>>;
-  };
-  const windows: Window[] = [];
-  for (let round = 0; round < ROUNDS; round++) {
-    const sampler = sampleProcesses(app, pid, SAMPLE_EVERY_MS);
-    const [raf, longTasks] = await Promise.all([
-      countRaf(page, IDLE_WINDOW_MS),
-      countLongTasks(page, IDLE_WINDOW_MS),
-    ]);
-    const series = await sampler.stop();
-    expect(series.samples).toBeGreaterThan(0);
-    windows.push({
-      rafCalls: raf.calls,
-      framesRan: raf.framesRan,
-      // Calls are only meaningful when frames ran: a throttled loop is counted once.
-      rafCallsPerSec: raf.framesRan > 0 ? raf.calls / (IDLE_WINDOW_MS / MS_PER_SECOND) : null,
-      longTasks,
-      series,
-    });
-  }
-
-  const metrics = {
-    idleFrameP50Ms: medianOf(calibrations, (c) => c.frameP50Ms),
-    idleFrameP95Ms: medianOf(calibrations, (c) => c.frameP95Ms),
-    rafCallsPerSec: medianOf(windows, (w) => w.rafCallsPerSec),
-    rendererCpuPct: medianOf(windows, (w) => w.series.renderer.cpuPctMedian),
-    mainCpuPct: medianOf(windows, (w) => w.series.browser.cpuPctMedian),
-    gpuCpuPct: medianOf(windows, (w) => w.series.gpu.cpuPctMedian),
-    // The whole-window value: 1 s `ps` samples are quantised to 1 %, the idle budget itself.
-    serverCpuPct: medianOf(windows, (w) => w.series.serverCpuPctWindow),
-    longTasks: medianOf(windows, (w) => w.longTasks),
-    idleMainBusyPct: medianOf(calibrations, (c) => c.mainBusyPct),
-  };
+  // The scenario (calibration, four echo panels, three idle windows) lives in helpers/idle-scenario,
+  // shared with phase 14's perf-remote-idle-existing; its judging stays here, unchanged.
+  const { calibrations, windows, metrics, conditions } = await idleScenario(launched, {
+    onCalibration: expectInstrumented,
+    beforeDrafts: () => addProject(launched, repo()),
+    afterTurns: (p) => screenshot(p, "perf-idle", "four-panels"),
+  });
   perfEvidence("perf-idle", [{ calibrations }, ...windows], metrics, conditions);
   expect(metrics.serverCpuPct).not.toBeNull();
   expect(metrics.idleMainBusyPct).not.toBeNull();

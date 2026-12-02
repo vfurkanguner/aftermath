@@ -593,13 +593,13 @@
     "max": 5,
     "unit": "fps",
     "hard": true,
-    "note": "iOS only (perf-remote-device): the flip app animating; A's own Device tab fps p50 (this run's perf-device.iosFpsP50 measurement, same simulator) minus B's remote window's fps p50 through the proxy. The spec's own line (fps >= local - 5)."
+    "note": "iOS only (perf-remote-device): the flip app animating; the worse of (A's own Device tab fps p50, same simulator, this run) minus B's remote fps p50, and perf-device.iosFpsP50's floor (55) minus B's remote fps p50. A's own series must also hold perf-device.iosFpsP50. The spec's own line (fps >= local budget - 5)."
   },
   "perf-remote.deviceInputExtraP95Ms": {
     "max": 20,
     "unit": "ms",
     "hard": true,
-    "note": "iOS only (perf-remote-device): input-to-photon p95 of 20 taps in B's remote window minus the same on A's own window (this run's perf-device.iosInputP95Ms measurement). The spec's own line (<= local + 20 ms p95)."
+    "note": "iOS only (perf-remote-device): input-to-photon p95 of 20 taps in B's remote window; the worse of it minus A's own p95 (this run) and it minus perf-device.iosInputP95Ms's ceiling (80). A's own series must also hold perf-device.iosInputP95Ms. The spec's own line (<= local budget + 20 ms p95)."
   },
   "perf-remote.revokeCloseP95Ms": {
     "max": 1000,
@@ -611,7 +611,7 @@
     "max": 300,
     "unit": "ms",
     "hard": true,
-    "note": "As perf-remote, B's and C's opens alternating (the other's window open), p95 over both."
+    "note": "As perf-remote, B's and C's opens alternating (each window closed after its sample, both clients paired and linked), p95 over both."
   },
   "perf-remote-two-clients.proxyOverheadP95Ms": {
     "max": 5,
@@ -629,7 +629,7 @@
     "max": 30,
     "unit": "ms",
     "hard": true,
-    "note": "As perf-remote: B types and watches (a terminal has one attached viewer; a non-owner opens none, owner ruling) while C is connected and streaming its workspace through its own proxy."
+    "note": "As perf-remote: B types and watches (a terminal has one attached viewer; a non-owner opens none, owner ruling) while C streams a stream-perf turn through its own proxy (C's stream must grow during the typing)."
   },
   "perf-remote-two-clients.chatExtraGapsOver100Ms": {
     "max": 0,
@@ -659,7 +659,7 @@
     "max": 0.5,
     "unit": "%",
     "hard": true,
-    "note": "Remote access on, B paired but quit (no clients): A's server plus its dns-sd guard and dns-sd, CPU seconds over a 30 s window / wall time. The spec's own line (<= 0.5 %)."
+    "note": "Remote access on, B paired but quit (no clients): A's server plus its dns-sd guard and dns-sd, CPU seconds / wall time over 30 s windows starting 30 s after setup; median of 3 (perf-idle's shape). The spec's own line (<= 0.5 %)."
   },
   "perf-remote-idle.mdnsSendsOverSchedule": {
     "max": 0,

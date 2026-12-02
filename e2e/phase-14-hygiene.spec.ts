@@ -83,7 +83,6 @@ const NONCE_HEADER = /^aftermath-nonce:\s*(\S+)\s*$/im;
 const ED25519_SEED_BYTES = 32;
 /** A positive control: a line every instance's main prints (`apps/desktop/src/main.ts`). */
 const CONTROL_LINE = "server ready on port";
-const MDNS_PORT = 5353;
 /** The capture browser's executable (`helpers/auth-browser`: Playwright's headless shell). */
 const CAPTURE_BROWSER_BINARY = "chrome-headless-shell";
 
@@ -255,11 +254,12 @@ const tcpOn = (port: number): string[] => {
     .filter((l) => l.trim() !== "" && !harness.has(Number(l.trim().split(/\s+/)[1])));
 };
 
-/** `lsof` rows for UDP 5353 (mDNS) held by any of `pids`. */
-const mdnsSocketsOf = (pids: readonly number[]): string[] =>
-  spawnSync("/usr/sbin/lsof", ["-nP", `-iUDP:${MDNS_PORT}`, "-Fp"], { encoding: "utf8" })
-    .stdout.split("\n")
-    .filter((l) => l.startsWith("p") && pids.includes(Number(l.slice(1))));
+/*
+ * No separate "mDNS socket" census (review M4): Aftermath never opens UDP 5353; its only mDNS
+ * channel is `dns-sd`'s Unix socket to mDNSResponder, which `lsof` shows without a path. The
+ * processes holding it (`dns-sd` and its guard) are counted by `dnsSd` and `guards` below, with
+ * positive controls before the quit or kill.
+ */
 
 const alive = (pid: number): boolean => {
   try {
@@ -292,7 +292,6 @@ type Census = {
   serverPortSockets: string[];
   dnsSd: string[];
   guards: number[];
-  mdns: string[];
   namedProcesses: string[];
 };
 
@@ -306,7 +305,6 @@ const census = (o: { pids: number[]; lanPort: number; serverPorts: number[]; typ
   serverPortSockets: o.serverPorts.flatMap(tcpOn),
   dnsSd: dnsSdProcessesFor(o.type),
   guards: guardPidsFor(o.type).filter((p) => o.onlyOwnGuards !== true || o.pids.includes(p)),
-  mdns: mdnsSocketsOf(o.pids),
   namedProcesses: processesNaming(o.roots),
 });
 
@@ -316,7 +314,6 @@ const clean = (c: Census): boolean =>
   c.serverPortSockets.length === 0 &&
   c.dnsSd.length === 0 &&
   c.guards.length === 0 &&
-  c.mdns.length === 0 &&
   c.namedProcesses.length === 0;
 
 /** An instance's own processes: its main, its server and every descendant of either. */
@@ -383,8 +380,12 @@ test("hygiene-secret-scan", async () => {
   // Three Google sign-ins and two pairing rounds: five ID tokens; two pairings: a host and a client nonce each.
   expect(idTokens.length).toBeGreaterThanOrEqual(5);
   expect(nonces.pairing.length).toBeGreaterThanOrEqual(4);
-  // Positive control: the scanner does find a value that IS in the output.
-  for (const inst of [r.a, r.b, r.c]) expect(scanForSecrets(inst, [CONTROL_LINE])).toContain("output");
+  // Positive controls: the scanner finds a value that IS in the output, and one that IS in each
+  // data dir's database (A's host id: A's `remote_host`, B's and C's `paired_hosts`; review M5).
+  for (const inst of [r.a, r.b, r.c]) {
+    expect(scanForSecrets(inst, [CONTROL_LINE])).toContain("output");
+    expect(scanForSecrets(inst, [r.host.hostId]).filter((h) => h.startsWith(`data:${DB_FILE}`)), `${inst.name}'s database is scanned`).not.toEqual([]);
+  }
 
   const hits: Record<string, Record<string, string[]>> = {};
   for (const inst of [r.a, r.b, r.c]) {
@@ -434,12 +435,12 @@ test("hygiene-quit-clean", async () => {
     processes: pids.length,
     lanPort: r.host.port,
     serverPorts,
-    before: { lanSockets: before.lanSockets.length, dnsSd: before.dnsSd.length, guards: before.guards.length, mdns: before.mdns.length },
+    before: { lanSockets: before.lanSockets.length, dnsSd: before.dnsSd.length, guards: before.guards.length },
     after: after.value,
     cleanAfterMs: after.met ? after.ms : null,
     quitAt,
   });
-  expect(after.value).toEqual({ pidsAlive: [], lanSockets: [], serverPortSockets: [], dnsSd: [], guards: [], mdns: [], namedProcesses: [] });
+  expect(after.value).toEqual({ pidsAlive: [], lanSockets: [], serverPortSockets: [], dnsSd: [], guards: [], namedProcesses: [] });
 });
 
 test("hygiene-kill-clean", async () => {
@@ -477,6 +478,6 @@ test("hygiene-kill-clean", async () => {
     budgetMs: HARD_KILL_REAP_MS,
     after: after.value,
   });
-  expect(after.value).toEqual({ pidsAlive: [], lanSockets: [], serverPortSockets: [], dnsSd: [], guards: [], mdns: [], namedProcesses: [] });
+  expect(after.value).toEqual({ pidsAlive: [], lanSockets: [], serverPortSockets: [], dnsSd: [], guards: [], namedProcesses: [] });
   expect(after.ms).toBeLessThanOrEqual(HARD_KILL_REAP_MS);
 });

@@ -47,8 +47,6 @@ import {
   appServerPid,
   assertBudgets,
   clockOffset,
-  countLongTasks,
-  countRaf,
   percentile,
   perfConditions,
   perfEvidence,
@@ -61,10 +59,11 @@ import {
 import { openColumn } from "./helpers/phase11";
 import { createAvdFixtures, createSimSet, destroyAvdFixtures, destroySimSet, auditFileOf, type AvdHome, type SimSet, simState, until as untilSim } from "./helpers/phase12-app";
 import { disposeInstances, type Instance, type InstanceName, launchInstance, p14, UI_MS } from "./helpers/phase14";
-import { deviceOf, type HostAddress, openRemoteWindow, type PairedDevice, type PairingAuth, pair, signInGoogle, turnOn } from "./helpers/phase14-pairing";
+import { deviceOf, type HostAddress, openRemoteWindow, type PairedDevice, type PairingAuth, pair, remoteHost, signInGoogle, turnOn } from "./helpers/phase14-pairing";
+import { IDLE_ROUNDS, idleScenario } from "./helpers/idle-scenario";
 import { signedHeaders } from "./helpers/remote-signer";
 import { createThread, openSettings, sendRpc, waitTurnEnd } from "./helpers/phase9";
-import { PERF_TAG } from "./helpers/report";
+import { PERF_TAG, readBudgetsFile } from "./helpers/report";
 import { target } from "./helpers/target";
 
 const { screenshot, record, writeReport } = p14;
@@ -111,9 +110,6 @@ const NONCE_DRIVE_MS = NONCE_TTL_MS + 15_000;
 /** A request is counted toward the trailing window if it completed within it, with this much slack for the in-flight request. */
 const NONCE_WINDOW_SLACK_MS = 1_000;
 const NONCE_SAMPLE_MS = 1_000;
-/** perf-idle's own shape (phase-4b.spec.ts): rounds of 10 s windows sampled each second. */
-const EXISTING_ROUNDS = 3;
-const EXISTING_WINDOW_MS = 10_000;
 const MS_PER_SECOND = 1_000;
 /** perf-soak's shape: 20 connect/disconnect cycles after one warm-up, settled least-of-three. */
 const SOAK_CYCLES = 20;
@@ -136,6 +132,9 @@ const BUDGET_SOAK = "perf-remote-soak";
 const BUDGET_EXISTING = "perf-remote-idle-existing";
 const CORE_ROWS = ["openToFirstRpcP95Ms", "proxyOverheadP95Ms", "hostCheckP95Ms", "terminalEchoP95Ms", "chatExtraGapsOver100Ms", "revokeCloseP95Ms"];
 const DEVICE_ROWS = ["deviceFpsDeficit", "deviceInputExtraP95Ms"];
+/** The local device rows the remote ones are relative to (spec: "local budget - 5 / + 20 ms"). */
+const IOS_FPS_ROW = "perf-device.iosFpsP50";
+const IOS_INPUT_ROW = "perf-device.iosInputP95Ms";
 
 // ---------------------------------------------------------------- RPC sockets (host's own, client proxy, signed LAN)
 
@@ -621,10 +620,18 @@ async function coreRows(r: Rig, two: boolean): Promise<{ metrics: Record<string,
   const rtt = await roundTrips(host, proxies);
   const overheads = Object.keys(proxies).map((n) => percentile(rtt[n]!, 95) - percentile(rtt.host!, 95));
   // A terminal has one attached viewer (a newer attach ends the older one's stream), and a
-  // non-owner opens none (owner ruling): B types and watches; with two clients, C is connected
-  // and streaming its workspace meanwhile.
-  const cBusy = two ? proxies.C!.stream("WatchWorkspace", {}) : null;
+  // non-owner opens none (owner ruling): B types and watches; with two clients, C streams a
+  // stream-perf turn through its own proxy meanwhile (review M1), and must have received it.
+  let cBusy: Stream | null = null;
+  if (two) {
+    const busyThread = await createThread(r.a.page, r.alpha, "perf two clients busy");
+    cBusy = proxies.C!.stream("SubscribeThread", { threadId: busyThread.id, afterSeq: 0 });
+    await sendRpc(r.a.page, busyThread.id, `${STREAM_FIXTURE} beside the terminal`);
+    await cBusy.waitFor((v) => v.length > 0, UI_MS);
+  }
+  const cBefore = cBusy?.values.length ?? 0;
   const echoes = await terminalEchoes(proxies.B!, { B: proxies.B! }, r.alpha);
+  if (cBusy !== null) expect(cBusy.values.length, "C's stream carried the turn while B typed").toBeGreaterThan(cBefore);
   cBusy?.interrupt();
   const gaps = await chatGaps(r, host, proxies);
   // Revoke rows need a non-owner: C. With one client, B's window closes first (C alone connected).
@@ -796,25 +803,54 @@ async function deviceRows(two: boolean): Promise<{ r: Rig; metrics: Record<strin
   // B's remote window on the same chat: the device stream through B's proxy.
   const remote = await openRemoteWindow(r.b, r.host.hostId);
   await openChatDevice(remote, title, udid);
-  let background: Promise<unknown> = Promise.resolve();
+  let cValues = 0;
+  let cWatch: Stream | null = null;
   if (two) {
-    // C streams the chat meanwhile (a turn running through its proxy).
+    // C streams the chat meanwhile (a turn running through its proxy); its stream is live before
+    // B's measurement starts (review M2).
     const cWindow = await openRemoteWindow(r.c!, r.host.hostId);
     const cProxy = track(await proxyRpc(cWindow, r.host.hostId));
     const thread = await createThread(r.a.page, r.alpha, "perf device two clients");
-    const watch = cProxy.stream("SubscribeThread", { threadId: thread.id, afterSeq: 0 });
-    background = sendRpc(r.a.page, thread.id, `${STREAM_FIXTURE} beside the device`).then(() => watch);
+    cWatch = cProxy.stream("SubscribeThread", { threadId: thread.id, afterSeq: 0 });
+    await sendRpc(r.a.page, thread.id, `${STREAM_FIXTURE} beside the device`);
+    await cWatch.waitFor((v) => v.length > 0, UI_MS);
   }
   const far = await deviceSeries(remote, simctl, udid);
-  await background;
+  if (cWatch !== null) {
+    cValues = cWatch.values.length;
+    expect(cValues, "C's stream carried the turn while B measured").toBeGreaterThan(1);
+  }
   await screenshot(remote, two ? "perf-remote-two-clients" : "perf-remote", "b-remote-device");
   const localFps = percentile(local.fps, 50);
   const remoteFps = percentile(far.fps, 50);
+  const localInput = percentile(local.taps, 95);
+  const remoteInput = percentile(far.taps, 95);
+  // Review I1: the spec's line is against the local BUDGET (fps >= 55 - 5, input <= 80 + 20). The
+  // local series must itself hold perf-device.ios*, and each row takes the worse of "against this
+  // run's local measurement" and "against the local budget".
+  const budgets = readBudgetsFile() as Record<string, { min?: number; max?: number }>;
+  const fpsFloor = budgets[IOS_FPS_ROW]?.min;
+  const inputCeiling = budgets[IOS_INPUT_ROW]?.max;
+  expect(typeof fpsFloor === "number" && typeof inputCeiling === "number", `budgets.json has ${IOS_FPS_ROW}.min and ${IOS_INPUT_ROW}.max`).toBe(true);
+  expect.soft(localFps, `A's own Device tab holds ${IOS_FPS_ROW} (>= ${fpsFloor})`).toBeGreaterThanOrEqual(fpsFloor!);
+  expect.soft(localInput, `A's own Device tab holds ${IOS_INPUT_ROW} (<= ${inputCeiling})`).toBeLessThanOrEqual(inputCeiling!);
   const metrics = {
-    deviceFpsDeficit: Math.max(0, localFps - remoteFps),
-    deviceInputExtraP95Ms: Math.max(0, percentile(far.taps, 95) - percentile(local.taps, 95)),
+    deviceFpsDeficit: Math.max(0, localFps - remoteFps, fpsFloor! - remoteFps),
+    deviceInputExtraP95Ms: Math.max(0, remoteInput - localInput, remoteInput - inputCeiling!),
   };
-  return { r, metrics, rounds: [{ platform: "ios", local: { fps: local.fps, taps: local.taps, fpsP50: localFps, inputP95: percentile(local.taps, 95) }, remote: { fps: far.fps, taps: far.taps, fpsP50: remoteFps, inputP95: percentile(far.taps, 95) } }] };
+  return {
+    r,
+    metrics,
+    rounds: [
+      {
+        platform: "ios",
+        budgets: { fpsFloor, inputCeiling },
+        local: { fps: local.fps, taps: local.taps, fpsP50: localFps, inputP95: localInput },
+        remote: { fps: far.fps, taps: far.taps, fpsP50: remoteFps, inputP95: remoteInput },
+        ...(two ? { cStreamValues: cValues } : {}),
+      },
+    ],
+  };
 }
 
 // ---------------------------------------------------------------- process probes (idle, soak)
@@ -881,18 +917,28 @@ test("perf-remote-idle", { tag: PERF_TAG }, async () => {
   await sleep(SAMPLE_EVERY_MS * 3);
   const eventsBefore = browser.events.length;
   const pids = [serverPid, ...advertBefore];
-  const cpu0 = pids.map(cpuSecondsOf);
-  const t0 = Date.now();
-  const sampler = sampleProcesses(r.a.app, serverPid, SAMPLE_EVERY_MS);
-  await sleep(IDLE_WINDOW_MS);
-  const series = await sampler.stop();
-  const elapsed = Date.now() - t0;
-  const cpu1 = pids.map(cpuSecondsOf);
-  const hostCpuPct = cpu0.every((x) => x !== null) && cpu1.every((x) => x !== null) ? (cpu1.reduce((s, x, i) => s! + x! - cpu0[i]!, 0)! * MS_PER_SECOND * PERCENT) / elapsed : null;
+  // perf-idle's shape (review M6): `IDLE_ROUNDS` windows, the median judged. A process of the set
+  // that is gone at a window's end (an advert restart) fails the round with its name, never a null.
+  type Round = { hostCpuPct: number; serverPct: number; series: Awaited<ReturnType<ReturnType<typeof sampleProcesses>["stop"]>> };
+  const rounds: Round[] = [];
+  for (let round = 0; round < IDLE_ROUNDS; round += 1) {
+    const cpu0 = pids.map(cpuSecondsOf);
+    const t0 = Date.now();
+    const sampler = sampleProcesses(r.a.app, serverPid, SAMPLE_EVERY_MS);
+    await sleep(IDLE_WINDOW_MS);
+    const series = await sampler.stop();
+    const elapsed = Date.now() - t0;
+    const cpu1 = pids.map(cpuSecondsOf);
+    const gone = pids.filter((_p, i) => cpu0[i] === null || cpu1[i] === null);
+    expect(gone, `round ${round}: every host process (server, advert guard, dns-sd) lived through the window`).toEqual([]);
+    const pct = (i: number) => ((cpu1[i]! - cpu0[i]!) * MS_PER_SECOND * PERCENT) / elapsed;
+    rounds.push({ hostCpuPct: pids.reduce((s, _p, i) => s + pct(i), 0), serverPct: pct(0), series });
+  }
+  const series = rounds.map((x) => x.series);
+  const hostCpuPct = percentile(rounds.map((x) => x.hostCpuPct), 50);
   // Informational split: the server alone, and the advert's processes (guard, dns-sd).
-  const pctOf = (i: number): number | null => (cpu0[i] === null || cpu1[i] === null ? null : ((cpu1[i]! - cpu0[i]!) * MS_PER_SECOND * PERCENT) / elapsed);
-  const hostCpuPctServer = pctOf(0);
-  const hostCpuPctAdvert = hostCpuPct === null || hostCpuPctServer === null ? null : hostCpuPct - hostCpuPctServer;
+  const hostCpuPctServer = percentile(rounds.map((x) => x.serverPct), 50);
+  const hostCpuPctAdvert = percentile(rounds.map((x) => x.hostCpuPct - x.serverPct), 50);
   const advertAfter = advertPids();
   const restarts = advertAfter.filter((p) => !advertBefore.has(p)).length;
   const windowEvents = browser.events.slice(eventsBefore);
@@ -960,37 +1006,17 @@ test("perf-remote-idle", { tag: PERF_TAG }, async () => {
 test("perf-remote-idle-existing", { tag: PERF_TAG }, async () => {
   test.setTimeout(TEST_MS);
   // perf-idle's rows, with remote access on and a paired Mac that is not connected.
+  // perf-idle's own scenario (helpers/idle-scenario, shared with phase-4b's perf-idle): A has its
+  // project already (the rig adds it), so perf-idle's add-project step has nothing to do here.
   const r = await rig({ c: false });
   await r.b.app.close();
   live = live.filter((i) => i !== r.b);
-  const thread = await createThread(r.a.page, r.alpha, "idle with remote on");
-  const turnId = await sendRpc(r.a.page, thread.id, "echo idle");
-  await waitTurnEnd(r.a.dataDir, thread.id, turnId, TURN_MS);
-  await r.a.page.getByTestId("thread-row").filter({ hasText: "idle with remote on" }).first().click();
-  await expect(r.a.page.getByTestId("message-assistant").last()).toContainText("idle", { timeout: UI_MS });
-  await sleep(IDLE_SETTLE_MS);
-  await screenshot(r.a.page, BUDGET_EXISTING, "a-idle");
-  const pid = await appServerPid(r.a.page);
-  const windows: { rafCallsPerSec: number | null; longTasks: number; series: Awaited<ReturnType<ReturnType<typeof sampleProcesses>["stop"]>> }[] = [];
-  for (let round = 0; round < EXISTING_ROUNDS; round += 1) {
-    const sampler = sampleProcesses(r.a.app, pid, SAMPLE_EVERY_MS);
-    const [raf, longTasks] = await Promise.all([countRaf(r.a.page, EXISTING_WINDOW_MS), countLongTasks(r.a.page, EXISTING_WINDOW_MS)]);
-    const series = await sampler.stop();
-    windows.push({ rafCallsPerSec: raf.framesRan > 0 ? raf.calls / (EXISTING_WINDOW_MS / MS_PER_SECOND) : null, longTasks, series });
-  }
-  const med = (pick: (w: (typeof windows)[number]) => number | null): number | null => {
-    const xs = windows.map(pick);
-    if (xs.some((x) => x === null)) return null;
-    return percentile(xs as number[], 50);
-  };
-  const metrics = {
-    rafCallsPerSec: med((w) => w.rafCallsPerSec),
-    rendererCpuPct: med((w) => w.series.renderer.cpuPctMedian),
-    mainCpuPct: med((w) => w.series.browser.cpuPctMedian),
-    serverCpuPct: med((w) => w.series.serverCpuPctWindow),
-    longTasks: med((w) => w.longTasks),
-  };
-  await judge(BUDGET_EXISTING, r.a.page, metrics, windows, ["rafCallsPerSec", "rendererCpuPct", "mainCpuPct", "serverCpuPct", "longTasks"]);
+  expect((await remoteHost(r.a.page, (h) => h.on)).on, "remote access is on for the whole scenario").toBe(true);
+  const { calibrations, windows, metrics } = await idleScenario(r.a, {
+    afterTurns: (p) => screenshot(p, BUDGET_EXISTING, "four-panels"),
+  });
+  expect((await remoteHost(r.a.page, (h) => h.on)).on, "remote access is still on").toBe(true);
+  await judge(BUDGET_EXISTING, r.a.page, metrics, [{ calibrations }, ...windows], ["rafCallsPerSec", "rendererCpuPct", "mainCpuPct", "serverCpuPct", "longTasks"]);
 });
 
 test("perf-remote-soak", { tag: PERF_TAG }, async () => {

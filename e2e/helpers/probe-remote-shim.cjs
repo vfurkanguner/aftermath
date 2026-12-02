@@ -17,6 +17,11 @@
 // - PROBE_REMOTE_RECORD: the record file (absolute);
 // - PROBE_REMOTE_TYPE: the per-run service type (`_aftermath-e2e-<hex>._tcp`).
 // Missing or malformed values fail closed: the server exits before it can bind or advertise.
+//
+// Scope (review M7): only a `listen` on exactly `0.0.0.0` and a `dns-sd` started through
+// `child_process.spawn` with `_aftermath._tcp` in its argv are redirected. A bind on `::` or with
+// no host, or an advert started any other way, would reach the real LAN once before the test's
+// record assertions fail.
 "use strict";
 
 const { appendFileSync } = require("node:fs");
