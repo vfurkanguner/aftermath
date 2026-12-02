@@ -229,10 +229,11 @@ export interface StartThreadInput {
   text: string;
   attachmentIds?: string[];
   /**
-   * Each attachment's kind, by `attachmentIds` index. Never sent: kept with an unsent first
-   * message so its refilled tray labels each tag as it was (`[Image #1]`, not `[File #1]`).
+   * Each attachment's kind and file name, by `attachmentIds` index. Never sent: kept with an
+   * unsent first message so its refilled tray labels each tag as it was (`[Image #1]`, not
+   * `[File #1]`) and names each file as the owner picked it.
    */
-  attachmentKinds?: ReadonlyArray<MediaKind | null>;
+  attachmentMeta?: ReadonlyArray<UnsentAttachmentMeta>;
   /**
    * Runs as soon as the thread exists, before its first send ends: the server already lists
    * it, so its panel must be known before the sidebar can open it a second time.
@@ -248,12 +249,17 @@ export const takeUnsentAttachments = (threadId: string): string[] => {
   unsentAttachments.delete(threadId);
   return ids;
 };
-/** Their kinds, by the same index; taken (and forgotten) alongside. */
-const unsentAttachmentKinds = new Map<string, Array<MediaKind | null>>();
-export const takeUnsentAttachmentKinds = (threadId: string): Array<MediaKind | null> => {
-  const kinds = unsentAttachmentKinds.get(threadId) ?? [];
-  unsentAttachmentKinds.delete(threadId);
-  return kinds;
+/** What the tray knew of an unsent attachment, so a refill can show it as it was. */
+export interface UnsentAttachmentMeta {
+  readonly kind: MediaKind | null;
+  readonly name: string;
+}
+/** Their kinds and names, by the same index; taken (and forgotten) alongside. */
+const unsentAttachmentMeta = new Map<string, UnsentAttachmentMeta[]>();
+export const takeUnsentAttachmentMeta = (threadId: string): UnsentAttachmentMeta[] => {
+  const meta = unsentAttachmentMeta.get(threadId) ?? [];
+  unsentAttachmentMeta.delete(threadId);
+  return meta;
 };
 
 /** Text of a first message whose send failed after its thread was created. */
@@ -272,7 +278,7 @@ export const takeUnsent = (threadId: string): string | null => {
 export const discardUnsent = (threadId: string): void => {
   unsent.delete(threadId);
   rejections.delete(threadId);
-  unsentAttachmentKinds.delete(threadId);
+  unsentAttachmentMeta.delete(threadId);
   for (const attachmentId of takeUnsentAttachments(threadId)) {
     void call((c) => c.DiscardAttachment({ attachmentId }));
   }
@@ -343,7 +349,7 @@ export const startThread = async (input: StartThreadInput): Promise<StartThreadR
     fail("Could not send message", sent.error, threadId);
     unsent.set(threadId, input.text);
     unsentAttachments.set(threadId, [...(input.attachmentIds ?? [])]);
-    unsentAttachmentKinds.set(threadId, [...(input.attachmentKinds ?? [])]);
+    unsentAttachmentMeta.set(threadId, [...(input.attachmentMeta ?? [])]);
   }
   // The thread stays even if the first send failed; its panel turns from draft to thread.
   return { status: "created", threadId, sent: ok };

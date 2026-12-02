@@ -38,7 +38,7 @@ import {
   takeQueued,
   takeSendRejection,
   takeUnsent,
-  takeUnsentAttachmentKinds,
+  takeUnsentAttachmentMeta,
   takeUnsentAttachments,
   useThreadMeta,
 } from "@/data/store";
@@ -260,6 +260,8 @@ const nextMode = (m: PermissionMode): PermissionMode => (m === "auto" ? "ask" : 
 const FILES_DRAG_TYPE = "Files";
 
 const MENTION_MENU_LABEL = "Attachments";
+/** The keyCode of a key an IME took (`KeyboardEvent.keyCode` is deprecated, but the only signal WebKit gives). */
+const IME_KEY_CODE = 229;
 /** Ids under the composer's own `useId`: several chat panels show at once. */
 const mentionOptionId = (menuId: string, i: number): string => `${menuId}-${i}`;
 
@@ -369,7 +371,7 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
         : {
             ids: takeUnsentAttachments(threadId),
             rejection: takeSendRejection(threadId),
-            kinds: takeUnsentAttachmentKinds(threadId),
+            meta: takeUnsentAttachmentMeta(threadId),
           };
     return { text: unsentText ?? "", restored };
   });
@@ -515,8 +517,9 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
   };
   const onMentionKey = (e: KeyboardEvent<HTMLTextAreaElement>): boolean => {
     // An IME composing text owns Enter and Tab (they commit its candidate), as in the textarea's
-    // own Enter handling.
-    if (!mentionOpen || mention === null || e.nativeEvent.isComposing) return false;
+    // own Enter handling. WebKit fires that committing key after `compositionend`, so
+    // `isComposing` is already false there; its keyCode is still the IME's 229.
+    if (!mentionOpen || mention === null || e.nativeEvent.isComposing || e.keyCode === IME_KEY_CODE) return false;
     const n = mentionMatches.length;
     // Shift+Enter stays a newline (it closes the menu by the whitespace it types).
     if (e.key === "Enter" && e.shiftKey) return false;
@@ -630,8 +633,8 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
         accountId: resolveDraftAccount(accounts, target.draft.agent, target.draft.accountId)?.id,
         text: sent,
         attachmentIds,
-        // Kept only if the send fails, so the refilled tray labels each tag as sent.
-        attachmentKinds: held.map((item) => item.kind),
+        // Kept only if the send fails, so the refilled tray labels and names each file as sent.
+        attachmentMeta: held.map((item) => ({ kind: item.kind, name: item.name })),
         ...(target.worktree ? { worktree: true } : {}),
         onCreated: target.onThreadStarted,
       }).finally(() => {

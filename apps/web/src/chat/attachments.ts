@@ -133,11 +133,11 @@ export interface RestoredAttachments {
   ids: string[];
   rejection: { attachmentId: string | undefined; reason: AttachmentRejectedReason; kind: MediaKind | null } | null;
   /**
-   * Each id's kind, by index, handed over with the ids (the store's `takeUnsentAttachmentKinds`).
-   * The tags were compacted to the ids' order on send, so the n-th id is `#n` with its own label,
-   * whether or not the text still holds the tag.
+   * Each id's kind and file name, by index, handed over with the ids (the store's
+   * `takeUnsentAttachmentMeta`). The tags were compacted to the ids' order on send, so the n-th
+   * id is `#n` with its own label, whether or not the text still holds the tag.
    */
-  kinds: ReadonlyArray<MediaKind | null>;
+  meta: ReadonlyArray<{ readonly kind: MediaKind | null; readonly name: string }>;
 }
 
 let localCounter = 0;
@@ -145,13 +145,15 @@ const nextLocalId = (): string => `att-${(localCounter += 1)}`;
 
 const restoredItem = (id: string, index: number, restored: RestoredAttachments): TrayItem => {
   const rejected = restored.rejection?.attachmentId === id ? restored.rejection : null;
-  const kind = restored.kinds[index] ?? null;
+  const meta = restored.meta[index];
+  const kind = meta?.kind ?? null;
   const label = tagLabelOf(kind);
   return {
     tag: formatTag(label, index + 1),
     label,
     localId: nextLocalId(),
-    name: RESTORED_NAME,
+    // The generic name only when the hand-over had none (an empty name, a missing entry).
+    name: meta === undefined || meta.name === "" ? RESTORED_NAME : meta.name,
     size: 0,
     previewUrl: "",
     kind,
