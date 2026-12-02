@@ -291,6 +291,10 @@ test("device-frames-sweep", async () => {
   let app: Launched | null = null;
   try {
     app = await launchDeviceApp(sims, avds);
+    // The device service (and its start-up sweep) is up once it answers.
+    const rpc = await DeviceRpc.open(app.page);
+    await rpc.ok("ListDevices", {});
+    rpc.close();
     await until(() => !existsSync(gone) && !existsSync(reused), 30_000, "the start-up sweep");
     expect(existsSync(kept), "a live process's dir is kept, whatever its command line").toBe(true);
     evidence("device-frames-sweep", {
