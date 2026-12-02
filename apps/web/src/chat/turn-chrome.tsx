@@ -1,6 +1,7 @@
 import type { PartView } from "@/data/thread-view";
 import { cn } from "@/lib/utils";
 import { CheckIcon, CopyIcon, XIcon } from "lucide-react";
+import { OVERLAY_ROOT_ID } from "@/components/ui/overlay-root";
 import { useEffect, useState } from "react";
 import { AftermathMark } from "./aftermath-mark";
 import { isShellPart, type ToolPart } from "./tool-row";
@@ -73,21 +74,40 @@ type CopyResult = "idle" | "copied" | "failed";
 const RESULT_TEXT: Record<Exclude<CopyResult, "idle">, string> = { copied: "Copied", failed: "Could not copy" };
 
 /**
+ * One polite status line for every copy action, made on first use inside the overlay root (so it
+ * sits in `<main>`, never outside a landmark), instead of an empty live region per message.
+ * Emptied first, so the same words twice in a row are still spoken.
+ */
+let copyAnnouncer: HTMLElement | null = null;
+const announceCopy = (words: string): void => {
+  if (copyAnnouncer === null || !copyAnnouncer.isConnected) {
+    copyAnnouncer = document.createElement("div");
+    copyAnnouncer.setAttribute("role", "status");
+    copyAnnouncer.dataset.testid = "copy-announcer";
+    copyAnnouncer.className = "sr-only";
+    (document.getElementById(OVERLAY_ROOT_ID) ?? document.body).append(copyAnnouncer);
+  }
+  const el = copyAnnouncer;
+  el.textContent = "";
+  requestAnimationFrame(() => {
+    el.textContent = words;
+  });
+};
+
+/**
  * Copies `text`. The icon turns into a check (or a cross when the clipboard refuses, e.g. the
- * window lost focus) for a moment, and a polite status line says the same to assistive tech.
- * `tabbable={false}` keeps a hover-only copy out of the tab order, so a long thread is not
- * padded with one invisible stop per message.
+ * window lost focus) for a moment, and the shared status line says the same to assistive tech.
  */
 export function CopyAction({
   text,
   label,
   className,
-  tabbable = true,
+  testId = "message-copy",
 }: {
   text: string;
   label: string;
   className?: string;
-  tabbable?: boolean;
+  testId?: string;
 }) {
   const [result, setResult] = useState<CopyResult>("idle");
   useEffect(() => {
@@ -96,38 +116,39 @@ export function CopyAction({
     return () => clearTimeout(t);
   }, [result]);
   const said = result === "idle" ? label : RESULT_TEXT[result];
+  const settle = (next: Exclude<CopyResult, "idle">): void => {
+    setResult(next);
+    announceCopy(RESULT_TEXT[next]);
+  };
   return (
-    <>
-      <button
-        type="button"
-        data-testid="message-copy"
-        data-result={result}
-        aria-label={said}
-        title={said}
-        tabIndex={tabbable ? undefined : -1}
-        onClick={() => {
-          navigator.clipboard.writeText(text).then(
-            () => setResult("copied"),
-            () => setResult("failed"),
+    <button
+      type="button"
+      data-testid={testId}
+      data-result={result}
+      aria-label={said}
+      title={said}
+      onClick={() => {
+        // A missing clipboard throws instead of rejecting: both end as "Could not copy".
+        Promise.resolve()
+          .then(() => navigator.clipboard.writeText(text))
+          .then(
+            () => settle("copied"),
+            () => settle("failed"),
           );
-        }}
-        className={cn(
-          "inline-flex size-6 items-center justify-center rounded-md text-text-muted outline-none hover:bg-surface-2 hover:text-text focus-visible:ring-1 focus-visible:ring-ring",
-          className,
-        )}
-      >
-        {result === "copied" ? (
-          <CheckIcon className="size-3.5 text-ok" aria-hidden />
-        ) : result === "failed" ? (
-          <XIcon className="size-3.5 text-danger" aria-hidden />
-        ) : (
-          <CopyIcon className="size-3.5" aria-hidden />
-        )}
-      </button>
-      <span role="status" className="sr-only">
-        {result === "idle" ? "" : RESULT_TEXT[result]}
-      </span>
-    </>
+      }}
+      className={cn(
+        "inline-flex size-6 items-center justify-center rounded-md text-text-muted outline-none hover:bg-surface-2 hover:text-text focus-visible:ring-1 focus-visible:ring-ring",
+        className,
+      )}
+    >
+      {result === "copied" ? (
+        <CheckIcon className="size-3.5 text-ok" aria-hidden />
+      ) : result === "failed" ? (
+        <XIcon className="size-3.5 text-danger" aria-hidden />
+      ) : (
+        <CopyIcon className="size-3.5" aria-hidden />
+      )}
+    </button>
   );
 }
 

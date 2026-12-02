@@ -34,8 +34,8 @@ const HEADER_STATE = {
 
 /**
  * Rows the owner opened, by tool call. A lone shell command becomes the first row of a command
- * group when a second one arrives, which remounts it; this keeps it open through that. Only open
- * rows are held, so the set is as small as what is open on screen.
+ * group when a second one arrives, which remounts it; this keeps it open through that. Closing a
+ * row forgets it; rows left open stay for the session (one id each, never pruned).
  */
 const openRows = new Set<string>();
 

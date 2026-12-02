@@ -167,10 +167,10 @@ const LONG_TEST_MS = 300_000;
 const SETTLE_MS = 400;
 /**
  * Shift+Tab presses allowed from the composer to the rail: every rendered turn control on the way,
- * each response's copy action included (the message's own copy is hover-only, out of the tab
- * order). Measured at 237 on this 60-turn thread; the margin absorbs the virtualiser's range.
+ * each turn's two copy actions (the message's and the response's) included. Measured at 297 on
+ * this 60-turn thread; the margin absorbs the virtualiser's range.
  */
-const BACKWARD_TAB_LIMIT = 300;
+const BACKWARD_TAB_LIMIT = 380;
 /** A window short enough that a 60-turn rail overflows (review M4: the sweep and the resize path). */
 const RAIL_SHORT_WINDOW_PX = 600;
 /** A scroll up from the bottom past stick-to-bottom's 70 px near-bottom threshold, inside the last reply (review R1-M2). */

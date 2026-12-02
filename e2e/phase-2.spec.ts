@@ -409,10 +409,13 @@ test("command-group-and-copy", async () => {
     await launched.app.evaluate(({ clipboard }, text) => clipboard.writeText(text), saved);
   }
   await screenshot(page, "command-group-and-copy", "copied");
-  // The message's own copy is hover-only: out of the tab order, so a long thread is not padded.
-  const userCopy = page.getByTestId("message-user").locator("..").getByTestId("message-copy");
-  await expect(userCopy).toHaveAttribute("tabindex", "-1");
-  // A clipboard that refuses is said, not swallowed: a cross on the button and a status line.
+  // The message's own copy shows on hover and stays reachable by keyboard (focus shows it too).
+  const userCopy = page.getByTestId("message-user-copy");
+  await expect(userCopy).toHaveCount(1);
+  expect(await userCopy.getAttribute("tabindex"), "the message's copy is in the tab order").toBeNull();
+  await userCopy.focus();
+  await expect(userCopy).toHaveCSS("opacity", "1");
+  // A clipboard that refuses is said, not swallowed: a cross on the button and the status line.
   await page.evaluate(() => {
     navigator.clipboard.writeText = () => Promise.reject(new Error("refused"));
   });
@@ -420,7 +423,8 @@ test("command-group-and-copy", async () => {
   await userCopy.click();
   await expect(userCopy).toHaveAttribute("data-result", "failed");
   await expect(userCopy).toHaveAttribute("aria-label", "Could not copy");
-  await expect(page.getByRole("status").filter({ hasText: "Could not copy" })).toHaveCount(1);
+  await expect(page.getByTestId("copy-announcer")).toHaveText("Could not copy");
+  await expect(page.getByTestId("copy-announcer")).toHaveCount(1);
 });
 
 test("auto-mode-no-prompt", async () => {
