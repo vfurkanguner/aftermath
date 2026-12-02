@@ -105,6 +105,19 @@ const OPEN_IOS_MS = 300_000;
 const TURN_MS = 90_000;
 const SETTLE_MS = 2_500;
 const PANEL_WIDTH = 432;
+/** No picture for this long: the screen is at rest (the emulator sends one per change). */
+const QUIET_MS = 2_000;
+/** How long a screen may take to come to rest (a just-booted launcher, a loaded machine). */
+const REST_MS = 120_000;
+/** A tab that reads nothing for this long while the screen changes falls far behind. */
+const STALL_MS = 15_000;
+/** A swipe up, as shares of the screen's height, and its pacing. */
+const SWIPE_FROM = 0.8;
+const SWIPE_TO = 0.3;
+const SWIPE_STEP = 0.1;
+const SWIPE_STEP_MS = 16;
+/** A launcher animation (drawer, Home) ends within this. */
+const ANIMATION_MS = 400;
 const REAP_MS = 30_000;
 /** The same screen, seen twice: at most this share of pixels differ (a clock, a cursor). */
 const SAME_SCREEN = 0.06;
@@ -273,6 +286,54 @@ test.describe.serial("device tools", () => {
   };
   const simctl = (...args: string[]) => spawnSync("/usr/bin/xcrun", ["simctl", "--set", sims!.set, ...args], { timeout: 120_000 });
   const homeK = () => rpc!.ok("DeviceInput", { deviceSessionId: opened.K!.deviceSessionId, event: { type: "button", name: "home" } });
+  const inputK = (event: unknown) => rpc!.ok("DeviceInput", { deviceSessionId: opened.K!.deviceSessionId, event });
+  /** One swipe up from the launcher's lower edge (opens the app drawer), in device pixels. */
+  const swipeUpK = async (): Promise<void> => {
+    const { width, height } = opened.K!.screen;
+    const x = Math.round(width / 2);
+    await inputK({ type: "touch", phase: "down", x, y: Math.round(height * SWIPE_FROM) });
+    for (let f = SWIPE_FROM; f >= SWIPE_TO; f -= SWIPE_STEP) {
+      await inputK({ type: "touch", phase: "move", x, y: Math.round(height * f) });
+      await sleep(SWIPE_STEP_MS);
+    }
+    await inputK({ type: "touch", phase: "up", x, y: Math.round(height * SWIPE_TO) });
+  };
+  /** Drawer open, Home, again, for `ms`: the screen keeps changing. Returns the swipes made. */
+  const animateK = async (ms: number): Promise<number> => {
+    const t0 = Date.now();
+    let swipes = 0;
+    while (Date.now() - t0 < ms) {
+      await swipeUpK();
+      await sleep(ANIMATION_MS);
+      await homeK();
+      await sleep(ANIMATION_MS);
+      swipes += 1;
+    }
+    return swipes;
+  };
+  /**
+   * device_screenshot of a screen provably at rest. The emulator sends a picture only when the
+   * screen changes and the server always delivers the newest one, so a stream `s` that receives
+   * nothing for QUIET_MS shows the screen as it is. The shot counts only when nothing arrived
+   * from the start of that quiet window to QUIET_MS after the shot (a picture still in flight when
+   * the shot was taken has arrived by then); otherwise the screen moved, and it is taken again.
+   */
+  const shotAtRest = async (s: DeviceStream, label: string): Promise<{ androidShot: Awaited<ReturnType<typeof shot>>; rounds: number }> => {
+    const by = Date.now() + REST_MS;
+    for (let rounds = 1; ; rounds += 1) {
+      let n = s.pictures.length;
+      for (;;) {
+        await sleep(QUIET_MS);
+        if (s.pictures.length === n) break;
+        n = s.pictures.length;
+        if (Date.now() > by) throw new Error(`${label}: the screen did not come to rest within ${REST_MS} ms`);
+      }
+      const androidShot = await shot(chats.K, label);
+      await sleep(QUIET_MS);
+      if (s.pictures.length === n) return { androidShot, rounds };
+      if (Date.now() > by) throw new Error(`${label}: the screen kept changing around the shot for ${REST_MS} ms`);
+    }
+  };
 
   /** Aftermath's adb server of the app now running: from its own audit line, then its live process. */
   const appAdbServer = (): { port: number; pid: number; guardPid: number; env: string } => {
@@ -506,8 +567,9 @@ test.describe.serial("device tools", () => {
     const k = await DeviceStream.open(rpc!.serverUrl, opened.K.stream, { w: String(PANEL_WIDTH) });
     await until(() => k.pictures.length > 0, 30_000, "an Android picture");
     await homeK();
-    await sleep(SETTLE_MS * 2);
-    const androidShot = await shot(chats.K, "device-tools-screenshot-android--tool");
+    // Full run 6 (load ≈ 30): the just-booted launcher drew its wallpaper after a fixed wait, so
+    // the two pictures were of two screens. Both are now taken of a screen at rest.
+    const { androidShot, rounds } = await shotAtRest(k, "device-tools-screenshot-android--tool");
     const tabPicture = join(artifactDir, "device-tools-screenshot-android--tab-frame.png");
     writeBytes(tabPicture, k.pictures.at(-1)!.data);
     k.close();
@@ -516,7 +578,35 @@ test.describe.serial("device tools", () => {
     expect(size, "the device's pixels, fitted to 1600").toEqual(fit(opened.K.screen.width, opened.K.screen.height));
     const diff = diffShare(androidShot.file, tabPicture);
     expect(diff, "the tool's picture is the tab's").toBeLessThan(SAME_SCREEN);
-    evidence("device-tools-screenshot-android", { size, screen: opened.K.screen, diffVsTab: diff, text: androidShot.outcome.output });
+    evidence("device-tools-screenshot-android", { size, screen: opened.K.screen, diffVsTab: diff, restRounds: rounds, text: androidShot.outcome.output });
+  });
+
+  test("device-tools-tab-after-stall-android", async () => {
+    test.setTimeout(TEST_MS);
+    // A tab that fell behind while the screen made its last change still ends on that screen: the
+    // emulator sends a picture only when the screen changes, so a newest picture the server skipped
+    // for the backlog (full run 6: the wallpaper's) was never sent, and the tab kept an old screen.
+    await homeK();
+    const k = await DeviceStream.open(rpc!.serverUrl, opened.K.stream, { w: String(opened.K!.screen.width) });
+    await until(() => k.pictures.length > 0, 30_000, "an Android picture");
+    k.setReading(false);
+    const swipes = await animateK(STALL_MS);
+    // The last change, made while the tab still reads nothing: the app drawer, left open.
+    await swipeUpK();
+    await sleep(SETTLE_MS);
+    const beforeResume = k.pictures.length;
+    k.setReading(true);
+    const { androidShot, rounds } = await shotAtRest(k, "device-tools-tab-after-stall-android--tool");
+    const tabPicture = join(artifactDir, "device-tools-tab-after-stall-android--tab-frame.png");
+    writeBytes(tabPicture, k.pictures.at(-1)!.data);
+    const dropped = k.controls.filter((c) => c.type === "dropped").reduce((n, c) => n + Number(c.count), 0);
+    k.close();
+    await homeK();
+    const diff = diffShare(androidShot.file, tabPicture);
+    evidence("device-tools-tab-after-stall-android", { swipes, beforeResume, pictures: k.pictures.length, dropped, restRounds: rounds, diffVsTab: diff });
+    expect(diff, "the tab's newest picture is the screen at rest").toBeLessThan(SAME_SCREEN);
+    // The stall did make the server skip pictures (else this proves nothing about skipping).
+    expect(dropped, "pictures skipped while the tab read nothing").toBeGreaterThan(0);
   });
 
   test("device-tools-tap-android", async () => {
