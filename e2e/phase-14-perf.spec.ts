@@ -884,6 +884,10 @@ test("perf-remote-idle", { tag: PERF_TAG }, async () => {
   const elapsed = Date.now() - t0;
   const cpu1 = pids.map(cpuSecondsOf);
   const hostCpuPct = cpu0.every((x) => x !== null) && cpu1.every((x) => x !== null) ? (cpu1.reduce((s, x, i) => s! + x! - cpu0[i]!, 0)! * MS_PER_SECOND * PERCENT) / elapsed : null;
+  // Informational split: the server alone, and the advert's processes (guard, dns-sd).
+  const pctOf = (i: number): number | null => (cpu0[i] === null || cpu1[i] === null ? null : ((cpu1[i]! - cpu0[i]!) * MS_PER_SECOND * PERCENT) / elapsed);
+  const hostCpuPctServer = pctOf(0);
+  const hostCpuPctAdvert = hostCpuPct === null || hostCpuPctServer === null ? null : hostCpuPct - hostCpuPctServer;
   const advertAfter = advertPids();
   const restarts = advertAfter.filter((p) => !advertBefore.has(p)).length;
   const windowEvents = browser.events.slice(eventsBefore);
@@ -937,6 +941,8 @@ test("perf-remote-idle", { tag: PERF_TAG }, async () => {
   const metrics = {
     hostCpuPct,
     hostCpuPctRemoteOff,
+    hostCpuPctServer,
+    hostCpuPctAdvert,
     mdnsSendsOverSchedule,
     nonceSetMax: Math.max(...sizes.map((s) => s.size)),
     requestsPer60sMax: Math.max(...sizes.map((s) => s.window)),
