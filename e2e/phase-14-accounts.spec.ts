@@ -117,6 +117,8 @@ const ADVERT_GONE_MS = 2_000;
 const CLOSE_WAIT_MS = 15_000;
 /** Remote final wave I1: the settings rows that mark a sign-out whose pairings have not all ended. */
 const HOST_END_PENDING_KEY = "remote.pairingsEndPending";
+/** `ENDED_HOST_SIGNED_OUT`: a pairing the host's sign-out ended. */
+const HOST_SIGNED_OUT_REASON = "host-signed-out";
 const CLIENT_UNPAIR_PENDING_KEY = "remote.unpairAllPending";
 const COPY_PAIRINGS_NOT_ENDED = "Devices paired before you signed out could not be unpaired yet, so remote access stays off. Try again.";
 
@@ -774,7 +776,7 @@ test("signout-host-end-fails", async () => {
     current = { ...current!, a: a2 };
     await expect.poll(() => liveDeviceIds(a2), { timeout: UI_MS }).toEqual([]);
     const reasons = query(a2, `SELECT ended_reason AS reason FROM paired_devices WHERE id IN (?, ?)`, ...paired).map((x) => String(x.reason));
-    expect(reasons).toEqual(["signed-out", "signed-out"]);
+    expect(reasons).toEqual([HOST_SIGNED_OUT_REASON, HOST_SIGNED_OUT_REASON]);
     expect(settingValue(a2, HOST_END_PENDING_KEY), "the mark is cleared").toBe("");
     const back = await turnOn(a2);
     expect(back.port).toBe(r.host.port);
