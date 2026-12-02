@@ -306,6 +306,19 @@ const uploadBytes = async (s: Caller, file: string, mime: string): Promise<strin
   return attachmentId;
 };
 
+/** How a stream ended within `ms` (its tag, or `ended ok`), or `still open` (a refusal that never came). */
+const endWithin = async (ended: Promise<RemoteExit>, ms: number): Promise<string> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const open = new Promise<string>((res) => {
+    timer = setTimeout(() => res("still open"), ms);
+  });
+  try {
+    return await Promise.race([ended.then((e) => (e.ok ? "ended ok" : e.tag)), open]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
 const projectIdsOf = (w: WorkspaceView): string[] => w.projects.map((p) => p.project.id).sort();
 
 // ---------------------------------------------------------------- tests
@@ -495,8 +508,8 @@ test("access-c-does-everything-in-alpha", async () => {
   const term = await localValue<{ terminalId: string }>(r.a.page, "OpenTerminal", { projectId: r.alpha, cols: 80, rows: 24 });
   const writeRefused = await c.call("WriteTerminal", { terminalId: term.terminalId, data: "echo hi-from-c\n" });
   expect(writeRefused.ok ? "written" : writeRefused.tag, "C types into no terminal").toBe("OwnerOnlySetting");
-  const attachRefused = await c.stream("AttachTerminal", { terminalId: term.terminalId }).ended;
-  expect(attachRefused.ok ? "attached" : attachRefused.tag, "C watches no terminal").toBe("OwnerOnlySetting");
+  const attachRefused = await endWithin(c.stream("AttachTerminal", { terminalId: term.terminalId }).ended, REVOKE_REACH_MS * 3);
+  expect.soft(attachRefused, "C watches no terminal").toBe("OwnerOnlySetting");
 
   // A board move: exactly one run on A.
   const card = ok<{ id: string }>(await c.call("CreateCard", { projectId: r.alpha, column: "todo", title: "echo card from C" }), "CreateCard");
@@ -517,7 +530,7 @@ test("access-c-does-everything-in-alpha", async () => {
     terminalRefusals: {
       open: openRefused.ok ? "opened" : openRefused.tag,
       write: writeRefused.ok ? "written" : writeRefused.tag,
-      attach: attachRefused.ok ? "attached" : attachRefused.tag,
+      attach: attachRefused,
     },
     card: card.id,
     cardRuns: runs,
@@ -1300,13 +1313,13 @@ test("access-terminals-owner-only", async () => {
   // C: every terminal RPC is refused; nothing of the scrollback reaches it.
   const attach = c.stream("AttachTerminal", { terminalId: term.terminalId });
   const hold = c.stream("HoldTerminal", { terminalId: term.terminalId });
-  const [attachEnd, holdEnd] = await Promise.all([attach.ended, hold.ended]);
+  const [attachEnd, holdEnd] = await Promise.all([endWithin(attach.ended, REVOKE_REACH_MS * 3), endWithin(hold.ended, REVOKE_REACH_MS * 3)]);
   const cTags = {
     list: ok<unknown[]>(await c.call("ListTerminals", {}), "C ListTerminals"),
     open: tagOf(await c.call("OpenTerminal", { projectId: r.alpha, cols: 80, rows: 24 })),
     write: tagOf(await c.call("WriteTerminal", { terminalId: term.terminalId, data: "echo from-c\n" })),
-    attach: tagOf(attachEnd),
-    hold: tagOf(holdEnd),
+    attach: attachEnd,
+    hold: holdEnd,
     resize: tagOf(await c.call("ResizeTerminal", { terminalId: term.terminalId, cols: 100, rows: 30 })),
     close: tagOf(await c.call("CloseTerminal", { terminalId: term.terminalId })),
   };
