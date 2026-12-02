@@ -63,6 +63,57 @@
   color-scheme: dark;
 }
 
+/*
+ * Themes (settings/theme.ts): each swaps the base tokens only; the shadcn mapping above follows
+ * them. "graphite" is the default `:root` set. All stay dark (code, diffs, terminals and diagrams
+ * are drawn for a dark background), and every muted text stays above 4.5:1 on its --surface.
+ */
+:root[data-theme="midnight"] {
+  --bg: #0b0e14;
+  --sidebar: #0f131b;
+  --surface: #151a23;
+  --surface-2: #1c2230;
+  --border: #262d3b;
+  --text: #e6e9ef;
+  --text-muted: #8f98a8;
+  --accent: #2a3242;
+  --accent-foreground: #e6e9ef;
+  --chart-bar: #7f8aa0;
+  --chart-bar-active: #e6e9ef;
+  --chart-grid: #262d3b;
+  --link: #7aa2f7;
+}
+:root[data-theme="ember"] {
+  --bg: #110e0c;
+  --sidebar: #161210;
+  --surface: #1d1815;
+  --surface-2: #26201b;
+  --border: #332a23;
+  --text: #efe7df;
+  --text-muted: #a89a8c;
+  --accent: #3a2f27;
+  --accent-foreground: #efe7df;
+  --chart-bar: #a08c7a;
+  --chart-bar-active: #efe7df;
+  --chart-grid: #332a23;
+  --link: #f0a868;
+}
+:root[data-theme="forest"] {
+  --bg: #0b100e;
+  --sidebar: #0f1512;
+  --surface: #151c18;
+  --surface-2: #1c2520;
+  --border: #26322b;
+  --text: #e4ede7;
+  --text-muted: #8fa398;
+  --accent: #2a372f;
+  --accent-foreground: #e4ede7;
+  --chart-bar: #7f9a8b;
+  --chart-bar-active: #e4ede7;
+  --chart-grid: #26322b;
+  --link: #6fcf97;
+}
+
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);

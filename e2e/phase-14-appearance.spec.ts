@@ -1,0 +1,221 @@
+import { rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { launchApp, makeTempRoot, removeTempRoot, type Launched } from "./helpers/launch";
+import { p14 } from "./helpers/phase14";
+import { addProject, FIXTURES_DIR, makeGitRepo, send } from "./helpers/project";
+
+/*
+ * The composer and appearance changes of 2026-12-02, on the real built app (scripted agent):
+ *  - appearance-themes: Settings offers four themes; each one swaps the tokens at once (the
+ *    body's background follows), and the choice survives a relaunch on the same profile.
+ *  - composer-worktree-toggle-reads-on: turning the toggle on under the pointer changes how it
+ *    looks (it used to differ from its hover only), and the first send makes a worktree chat.
+ *  - composer-account-picker-add: the account picker is labelled and its "Add account…" row
+ *    opens Settings without changing the chosen account.
+ *  - composer-model-versions: the model picker lists the pinned versions and the aliases, and a
+ *    pinned version reaches the stored thread.
+ */
+
+const { screenshot, evidence, record, writeReport } = p14;
+
+const CONNECT_MS = 20_000;
+const UI_MS = 10_000;
+const TURN_MS = 30_000;
+
+const THEMES = [
+  { id: "graphite", label: "Graphite", bg: "rgb(13, 13, 13)" },
+  { id: "midnight", label: "Midnight", bg: "rgb(11, 14, 20)" },
+  { id: "ember", label: "Ember", bg: "rgb(17, 14, 12)" },
+  { id: "forest", label: "Forest", bg: "rgb(11, 16, 14)" },
+] as const;
+
+const MODEL_LABELS = [
+  "Default",
+  "Fable 5.2",
+  "Opus 5.5",
+  "Sonnet 5.5",
+  "Haiku 5.5",
+  "Opus (latest)",
+  "Sonnet (latest)",
+  "Haiku (latest)",
+];
+
+let apps: Launched[] = [];
+let roots: string[] = [];
+let dirs: string[] = [];
+
+test.afterEach(async () => {
+  const info = test.info();
+  const last = apps.at(-1);
+  if (last !== undefined && info.status !== "passed") {
+    await screenshot(last.page, info.title, "failure").catch(() => undefined);
+  }
+  record(info.title, info.status ?? "unknown", info.duration);
+  try {
+    for (const a of apps) await a.cleanup().catch(() => undefined);
+    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+    for (const r of roots) removeTempRoot(r);
+  } finally {
+    apps = [];
+    dirs = [];
+    roots = [];
+  }
+});
+test.afterAll(() => writeReport());
+
+const launch = async (dataDir?: string): Promise<Launched> => {
+  const launched = await launchApp(
+    { AFTERMATH_TEST_SCRIPTED_AGENT: FIXTURES_DIR },
+    dataDir === undefined ? {} : { dataDir },
+  );
+  apps.push(launched);
+  await expect(launched.page.getByTestId("server-status")).toHaveText(/^Connected/, { timeout: CONNECT_MS });
+  return launched;
+};
+
+/** A launched app with one git project and its draft open. */
+const withDraft = async (): Promise<{ launched: Launched; page: Page; draft: Locator }> => {
+  const launched = await launch();
+  const repo = makeGitRepo();
+  dirs.push(dirname(repo));
+  await addProject(launched, repo);
+  const draft = launched.page.locator('[data-panel-kind="draft"]').first();
+  await expect(draft.getByTestId("composer-input")).toBeVisible({ timeout: UI_MS });
+  return { launched, page: launched.page, draft };
+};
+
+const rootTheme = (page: Page) => page.evaluate(() => document.documentElement.dataset.theme ?? "");
+const bodyBg = (page: Page) => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+
+const dbAll = <T>(dataDir: string, sql: string): T[] => {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"), { readOnly: true });
+  try {
+    return db.prepare(sql).all() as T[];
+  } finally {
+    db.close();
+  }
+};
+
+test("appearance-themes", async () => {
+  test.setTimeout(120_000);
+  const t = "appearance-themes";
+  const { root, dataDir } = makeTempRoot();
+  roots.push(root);
+  const first = await launch(dataDir);
+  const { page } = first;
+  // A fresh profile starts on the default theme.
+  expect(await rootTheme(page)).toBe("graphite");
+  expect(await bodyBg(page)).toBe(THEMES[0].bg);
+  await page.keyboard.press("Meta+Comma");
+  const section = page.getByTestId("settings-appearance");
+  await expect(section).toBeVisible({ timeout: UI_MS });
+  const radios = section.getByRole("radio");
+  await expect(radios).toHaveCount(THEMES.length);
+  await expect(section.getByTestId("theme-option-graphite")).toHaveAttribute("aria-checked", "true");
+  const seen: Record<string, string> = {};
+  for (const theme of [...THEMES.slice(1), THEMES[0], THEMES[2]]) {
+    await section.getByTestId(`theme-option-${theme.id}`).click();
+    await expect.poll(() => rootTheme(page), { timeout: UI_MS }).toBe(theme.id);
+    await expect.poll(() => bodyBg(page), { timeout: UI_MS }).toBe(theme.bg);
+    await expect(section.getByTestId(`theme-option-${theme.id}`)).toHaveAttribute("aria-checked", "true");
+    await expect(section.locator('[role="radio"][aria-checked="true"]')).toHaveCount(1);
+    seen[theme.id] = await bodyBg(page);
+    await screenshot(page, t, theme.id);
+  }
+  // Ember was picked last: a relaunch on the same profile opens in it.
+  await first.app.close();
+  const again = await launch(dataDir);
+  expect(await rootTheme(again.page)).toBe("ember");
+  expect(await bodyBg(again.page)).toBe("rgb(17, 14, 12)");
+  await screenshot(again.page, t, "relaunched-ember");
+  evidence(t, { themes: THEMES.map((x) => x.id), bodyBackgrounds: seen, persistedAfterRelaunch: "ember" });
+});
+
+test("composer-worktree-toggle-reads-on", async () => {
+  test.setTimeout(120_000);
+  const t = "composer-worktree-toggle-reads-on";
+  const { launched, page, draft } = await withDraft();
+  const toggle = draft.getByTestId("composer-worktree-toggle");
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  const look = () =>
+    toggle.evaluate((el) => {
+      const s = getComputedStyle(el);
+      return { bg: s.backgroundColor, color: s.color, shadow: s.boxShadow, icons: el.querySelectorAll("svg").length };
+    });
+  const restOff = await look();
+  await toggle.hover();
+  const hoverOff = await look();
+  await screenshot(page, t, "off-hovered");
+  // Clicked and still under the pointer: the case that used to look unchanged.
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true", { timeout: UI_MS });
+  const hoverOn = await look();
+  await screenshot(page, t, "on-hovered");
+  await page.mouse.move(2, 2);
+  const restOn = await look();
+  await screenshot(page, t, "on");
+  expect(hoverOn.bg, "on and hovered differs from off and hovered").not.toBe(hoverOff.bg);
+  expect(hoverOn.color).not.toBe(hoverOff.color);
+  expect(restOn.color).not.toBe(restOff.color);
+  expect(restOn.shadow, "the on ring").not.toBe("none");
+  expect(restOn.icons, "the branch icon and the check").toBe(2);
+  expect(restOff.icons).toBe(1);
+  // It still does its job: the first send makes a worktree chat.
+  await draft.getByTestId("composer-input").fill("echo worktree on");
+  await draft.getByTestId("composer-send").click();
+  await expect(page.getByTestId("chat-worktree-badge").first()).toBeVisible({ timeout: TURN_MS });
+  const rows = dbAll<{ id: string }>(launched.dataDir, "SELECT id FROM threads");
+  expect(rows).toHaveLength(1);
+  await screenshot(page, t, "worktree-chat");
+  evidence(t, { restOff, hoverOff, hoverOn, restOn });
+});
+
+test("composer-account-picker-add", async () => {
+  test.setTimeout(120_000);
+  const t = "composer-account-picker-add";
+  const { page, draft } = await withDraft();
+  const picker = draft.getByTestId("account-picker");
+  await expect(picker).toBeVisible({ timeout: UI_MS });
+  const before = (await picker.textContent())?.trim() ?? "";
+  expect(before.length).toBeGreaterThan(0);
+  await expect(picker).toHaveAttribute("title", `Account: ${before}`);
+  await expect(picker.locator("svg").first()).toBeVisible();
+  await picker.click();
+  const add = page.getByRole("option", { name: "Add account…" });
+  await expect(add).toBeVisible({ timeout: UI_MS });
+  await expect(page.getByRole("option", { name: before, exact: true })).toHaveCount(1);
+  await screenshot(page, t, "open");
+  await add.click();
+  await expect(page.getByTestId("settings-panel")).toBeVisible({ timeout: UI_MS });
+  await screenshot(page, t, "settings");
+  // Back on the draft's tab, its choice is unchanged.
+  await page.getByTestId("dock-tab").filter({ hasText: "New chat" }).first().click();
+  await expect(draft.getByTestId("account-picker")).toHaveText(before, { timeout: UI_MS });
+  evidence(t, { account: before, addOpensSettings: true });
+});
+
+test("composer-model-versions", async () => {
+  test.setTimeout(120_000);
+  const t = "composer-model-versions";
+  const { launched, page, draft } = await withDraft();
+  const picker = draft.getByTestId("model-picker");
+  await expect(picker).toHaveText("Default");
+  await picker.click();
+  const options = page.getByRole("option");
+  await expect(options).toHaveCount(MODEL_LABELS.length, { timeout: UI_MS });
+  expect((await options.allTextContents()).map((s) => s.trim())).toEqual(MODEL_LABELS);
+  await screenshot(page, t, "open");
+  await page.getByRole("option", { name: "Opus 5.5", exact: true }).click();
+  await expect(picker).toHaveText("Opus 5.5");
+  await send(page, "echo versions");
+  await expect(page.getByTestId("message-user")).toHaveCount(1, { timeout: TURN_MS });
+  await expect.poll(() => dbAll<{ model: string }>(launched.dataDir, "SELECT model FROM threads"), { timeout: UI_MS }).toEqual([
+    { model: "claude-opus-5-5" },
+  ]);
+  // The thread's fixed model shows the version's label.
+  await expect(page.locator('[data-testid="model-picker"][data-fixed="true"]').first()).toContainText("Opus 5.5", { timeout: UI_MS });
+  await screenshot(page, t, "sent");
+  evidence(t, { options: MODEL_LABELS, stored: "claude-opus-5-5" });
+});

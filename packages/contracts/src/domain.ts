@@ -27,12 +27,20 @@ export type AgentInfo = typeof AgentInfo.Type;
 /** The model id that means "omit the SDK `model` option". */
 export const DEFAULT_MODEL_ID = "default";
 
-/** Claude CLI aliases, never dated ids. */
+/**
+ * The model picker, in order: the CLI's default, the pinned versions (undated ids the CLI takes
+ * as `--model`), then the CLI's family aliases, which follow each family's newest version. The
+ * aliases also keep every older thread's stored id (`opus`, `sonnet`, `haiku`) labelled.
+ */
 export const CLAUDE_MODELS: ReadonlyArray<AgentModel> = [
   { id: DEFAULT_MODEL_ID, label: "Default" },
-  { id: "opus", label: "Opus" },
-  { id: "sonnet", label: "Sonnet" },
-  { id: "haiku", label: "Haiku" },
+  { id: "claude-fable-5-2", label: "Fable 5.2" },
+  { id: "claude-opus-5-5", label: "Opus 5.5" },
+  { id: "claude-sonnet-5-5", label: "Sonnet 5.5" },
+  { id: "claude-haiku-5-5", label: "Haiku 5.5" },
+  { id: "opus", label: "Opus (latest)" },
+  { id: "sonnet", label: "Sonnet (latest)" },
+  { id: "haiku", label: "Haiku (latest)" },
 ];
 
 /** Ids are `crypto.randomUUID()` strings; timestamps are ISO strings. */

@@ -1,6 +1,6 @@
 import "./composer.css";
 import type { Account, AgentInfo, PermissionMode } from "@aftermath/contracts";
-import { GitBranchIcon, PaperclipIcon } from "lucide-react";
+import { CheckIcon, GitBranchIcon, PaperclipIcon, UserRoundIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent } from "react";
 import {
   PromptInput,
@@ -15,14 +15,17 @@ import { Button } from "@/components/ui/button";
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
+  SelectSeparator,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useAccounts } from "@/data/accounts";
 import { useProjectHead } from "@/data/project-head";
-import { draftKey, setDraftWorktree } from "@/dock/dock-store";
+import { draftKey, openSettings, setDraftWorktree } from "@/dock/dock-store";
 import { useHasSideTerminal } from "@/side/side-tabs-store";
 import { cn } from "@/lib/utils";
 import {
@@ -83,6 +86,9 @@ export type ComposerTarget =
       running: boolean;
     };
 
+/** The account picker's "Add account…" row; never an account id (those are UUIDs). */
+const ADD_ACCOUNT_VALUE = "__add-account__";
+
 /** The draft's account `Select`: live accounts of the agent's kind only; gone after the first message. */
 function AccountPicker({
   accounts,
@@ -99,21 +105,37 @@ function AccountPicker({
   const current = resolveDraftAccount(accounts, agent, chosen);
   if (current === undefined) return null;
   return (
-    <Select value={current.id} onValueChange={onChange}>
+    <Select
+      value={current.id}
+      onValueChange={(v) => {
+        // Not an account: opens Settings, where accounts are added; the choice stays as it was.
+        if (v === ADD_ACCOUNT_VALUE) openSettings();
+        else onChange(v);
+      }}
+    >
       <SelectTrigger
         data-testid="account-picker"
         aria-label="Account"
+        title={`Account: ${current.name}`}
         size="sm"
-        className={cn(CONTROL_CLASS, TRUNCATE_VALUE_CLASS)}
+        className={cn(CONTROL_CLASS, TRUNCATE_VALUE_CLASS, "gap-1.5")}
       >
+        <UserRoundIcon className="size-3.5 shrink-0 text-text-muted" aria-hidden="true" />
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
-        {ofKind.map((a) => (
-          <SelectItem key={a.id} value={a.id}>
-            {a.name}
-          </SelectItem>
-        ))}
+        <SelectGroup>
+          <SelectLabel>Account</SelectLabel>
+          {ofKind.map((a) => (
+            <SelectItem key={a.id} value={a.id}>
+              {a.name}
+            </SelectItem>
+          ))}
+        </SelectGroup>
+        <SelectSeparator />
+        <SelectItem value={ADD_ACCOUNT_VALUE} data-testid="account-picker-add">
+          Add account…
+        </SelectItem>
       </SelectContent>
     </Select>
   );
@@ -121,6 +143,7 @@ function AccountPicker({
 
 const WORKTREE_LABEL = "Worktree";
 const WORKTREE_HINT = "Work in a new git worktree of this project";
+const WORKTREE_ON_HINT = "On: the first message creates a new git worktree for this chat";
 /** Why the toggle cannot work, from the project head the top bar already reads (no new field). */
 const WORKTREE_DISABLED_REASON = {
   "no-git": "Not a git repository",
@@ -182,7 +205,10 @@ function WorktreeToggle({
             CONTROL_CLASS,
             "shrink-0 gap-1",
             !on && "@max-[360px]/panel:hidden",
-            on && "bg-surface-2 text-text",
+            // On must read as on at a glance, hovered or not: the hover tint alone was the only
+            // change before, so a click under the pointer looked like nothing happened.
+            on &&
+              "bg-link/15 text-link ring-1 ring-link/50 ring-inset hover:bg-link/20 hover:text-link dark:bg-link/15 dark:hover:bg-link/20",
             disabled && "cursor-not-allowed opacity-50",
           )}
           onClick={() => {
@@ -191,9 +217,10 @@ function WorktreeToggle({
         >
           <GitBranchIcon className="size-3.5" aria-hidden="true" />
           <span className="@max-[440px]/panel:sr-only">{WORKTREE_LABEL}</span>
+          {on ? <CheckIcon className="size-3.5 @max-[440px]/panel:hidden" aria-hidden="true" /> : null}
         </Button>
       </TooltipTrigger>
-      <TooltipContent side="top">{reason ?? WORKTREE_HINT}</TooltipContent>
+      <TooltipContent side="top">{reason ?? (on ? WORKTREE_ON_HINT : WORKTREE_HINT)}</TooltipContent>
     </Tooltip>
   );
 }

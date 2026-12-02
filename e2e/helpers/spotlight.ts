@@ -234,7 +234,28 @@ export const COMMAND_EFFECTS: ReadonlyArray<{ ids: readonly string[]; title: Reg
   { ids: ["add-project"], title: /add project/i, effect: addProjectEffect },
   { ids: ["toggle-sidebar"], title: /toggle sidebar/i, effect: SHORTCUT_EFFECTS["toggle-sidebar"]! },
   { ids: ["toggle-side-panel"], title: /toggle side panel/i, effect: SHORTCUT_EFFECTS["toggle-side-panel"]! },
+  ...(["graphite", "midnight", "ember", "forest"] as const).map((theme) => ({
+    ids: [`theme-${theme}`],
+    title: new RegExp(`^theme: ${theme}$`, "i"),
+    effect: themeEffect(theme),
+  })),
 ];
+
+/** A "Theme: X" command: the root carries `data-theme="x"` after it (the active theme is never listed). */
+function themeEffect(theme: string): CommandEffect {
+  const current = (page: Page) => page.evaluate(() => document.documentElement.dataset.theme ?? "");
+  return {
+    prepare: async () => undefined,
+    before: async ({ page }) => {
+      expect(await current(page), "a theme command is listed only while another theme is on").not.toBe(theme);
+      return 0;
+    },
+    check: async ({ page }) => {
+      await expect.poll(() => current(page), { timeout: UI_MS }).toBe(theme);
+    },
+    undo: async () => undefined,
+  };
+}
 
 /** The effect of one command row, or `null` when it is unmapped. */
 export function effectOf(row: { commandId: string | null; shortcut: string | null; text: string }): CommandEffect | null {

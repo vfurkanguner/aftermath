@@ -18,6 +18,7 @@ import {
   FileDiffIcon,
   FolderPlusIcon,
   GitBranchIcon,
+  PaletteIcon,
   LayoutDashboardIcon,
   PanelLeftIcon,
   PanelRightIcon,
@@ -29,6 +30,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { peekProjectHead } from "@/data/project-head";
+import { THEMES, getTheme, setTheme } from "@/settings/theme";
 
 /*
  * The Spotlight's commands (phase 10, R12): client-side, filtered locally, never sent to the
@@ -203,6 +205,19 @@ export const COMMANDS: ReadonlyArray<SpotlightCommand> = [
     keywords: ["folder", "open", "repository"],
     run: () => void addProjectAndOpen(),
   },
+  // One per theme, last, so the empty query's first rows stay the dock's actions.
+  ...THEMES.map(
+    (t): SpotlightCommand => ({
+      id: `theme-${t.id}`,
+      icon: PaletteIcon,
+      title: `Theme: ${t.label}`,
+      shortcut: null,
+      keywords: ["theme", "appearance", "colors", "tema"],
+      run: () => setTheme(t.id),
+      // The theme in use is not offered: every shown theme command changes something.
+      enabled: () => getTheme() !== t.id,
+    }),
+  ),
 ];
 
 const WHITESPACE = /\s+/g;

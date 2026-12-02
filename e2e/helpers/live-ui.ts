@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, type Page } from "@playwright/test";
 
 /** Every live turn uses this model (the cheapest the picker offers). */
-export const CHEAPEST_MODEL_LABEL = "Haiku";
+export const CHEAPEST_MODEL_LABEL = "Haiku (latest)";
 /** The model id the picker stores for it (`CLAUDE_MODELS`). */
 export const CHEAPEST_MODEL_ID = "haiku";
 
