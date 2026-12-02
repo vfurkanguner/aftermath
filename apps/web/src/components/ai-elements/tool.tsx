@@ -21,7 +21,7 @@ import { isValidElement } from "react";
 const MONO = "font-mono text-[12.5px] leading-5";
 
 export type ToolProps = ComponentProps<typeof Collapsible> & {
-  /** A row inside a command group: the group draws the frame, the row only its divider. */
+  /** A row inside a command group: the group draws the frame and the dividers between rows. */
   grouped?: boolean;
 };
 
@@ -29,7 +29,7 @@ export const Tool = ({ className, grouped = false, ...props }: ToolProps) => (
   <Collapsible
     className={cn(
       "not-prose group/tool w-full overflow-hidden bg-bg",
-      grouped ? "border-border border-b last:border-b-0" : "mb-2 rounded-md border border-border",
+      !grouped && "mb-2 rounded-md border border-border",
       MONO,
       className
     )}

@@ -78,7 +78,7 @@ export function CommandGroup({ parts }: { parts: ToolPart[] }) {
           className="size-3.5 transition-transform duration-[var(--motion-fast)] group-data-[state=open]/commands:rotate-90"
         />
       </CollapsibleTrigger>
-      <CollapsibleContent className="overflow-hidden rounded-md border border-border">
+      <CollapsibleContent className="divide-y divide-border overflow-hidden rounded-md border border-border">
         {parts.map((p) => (
           <ToolRow key={p.toolCallId} part={p} grouped />
         ))}
