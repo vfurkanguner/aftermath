@@ -120,6 +120,7 @@ const HOST_END_PENDING_KEY = "remote.pairingsEndPending";
 /** `ENDED_HOST_SIGNED_OUT`: a pairing the host's sign-out ended. */
 const HOST_SIGNED_OUT_REASON = "host-signed-out";
 const CLIENT_UNPAIR_PENDING_KEY = "remote.unpairAllPending";
+const HTTP_UNAUTHORIZED = 401;
 const COPY_PAIRINGS_NOT_ENDED = "Devices paired before you signed out could not be unpaired yet, so remote access stays off. Try again.";
 
 // ---------------------------------------------------------------- the rig
@@ -728,10 +729,14 @@ test("client-notifies-host-threads", async () => {
 // ---------------------------------------------------------------- remote final wave I1
 
 const settingValue = (inst: Instance, key: string): string => String(query(inst, `SELECT value FROM settings WHERE key = ?`, key)[0]?.value ?? "");
-/** `d`'s signed request is served (a refused connection counts as not served). */
+/**
+ * `d`'s signed request gets past the device check: anything but the 401 a refused device gets (a
+ * plain signed GET of `/rpc` is not an upgrade, so an accepted device reads 400). A refused
+ * connection (nothing listening) counts as not served.
+ */
 const reconnects = async (r: Rig, d: PairedDevice): Promise<boolean> => {
   try {
-    return (await signedGet(r, d)).status === 200;
+    return (await signedGet(r, d)).status !== HTTP_UNAUTHORIZED;
   } catch {
     return false;
   }
@@ -895,10 +900,9 @@ test("signout-host-boot-invariant", async () => {
       },
     });
     current = { ...current!, a: a2 };
-    expect(liveDeviceIds(a2), "signed out, nothing marked: still live").toEqual(paired);
-    // The sign-in: every pairing made by the last sign-out ends before any On.
-    await signInGoogle(auth!, a2, "owner");
+    // The boot: every pairing made by the last sign-out ends, the pending mark gone or not.
     await expect.poll(() => liveDeviceIds(a2), { timeout: UI_MS }).toEqual([]);
+    await signInGoogle(auth!, a2, "owner");
     const back = await turnOn(a2);
     expect(await reconnects({ ...r, host: back }, r.bDevice), "B must pair again").toBe(false);
     expect(await reconnects({ ...r, host: back }, r.cDevice), "C must pair again").toBe(false);
@@ -920,7 +924,7 @@ test("signout-host-boot-invariant", async () => {
     });
     current = { ...current!, a: a3 };
     await expect.poll(() => liveDeviceIds(a3), { timeout: UI_MS }).toEqual([b2.deviceId]);
-    evidence("signout-host-boot-invariant", { signInEnded: paired.length, bootEnded: 1, kept: 1 });
+    evidence("signout-host-boot-invariant", { bootEndedAfterFailedSignOut: paired.length, bootEndedOlder: 1, kept: 1 });
   } finally {
     rmSync(failDir, { recursive: true, force: true });
   }
