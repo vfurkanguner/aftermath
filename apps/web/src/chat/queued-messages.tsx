@@ -8,7 +8,8 @@ import { sendQueuedNow } from "@/data/store";
 const PAUSED_COPY: Readonly<Record<QueuePauseReason, string>> = {
   failed: "Queue paused: the last turn failed.",
   interrupted: "Queue paused: the last turn was stopped.",
-  unsent: "Queue paused: the next message couldn't be sent.",
+  // Its attachments never expire while queued, but one can be removed elsewhere (another window).
+  unsent: "Queue paused: the next message couldn't be sent (an attachment may be gone). Edit or remove it.",
 };
 const SEND_NOW_LABEL = "Send now";
 const EMPTY_TEXT = "No text";
@@ -52,7 +53,9 @@ export function QueuedMessages({
           role="status"
           className="flex items-center gap-2 border-b border-border px-3 pb-1 text-[13px] text-text-muted"
         >
-          <span className="min-w-0 flex-1 truncate">{PAUSED_COPY[paused]}</span>
+          <span title={PAUSED_COPY[paused]} className="min-w-0 flex-1 truncate">
+            {PAUSED_COPY[paused]}
+          </span>
           <Button
             type="button"
             variant="ghost"

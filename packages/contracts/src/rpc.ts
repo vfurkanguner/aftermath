@@ -136,10 +136,14 @@ export const ChatRpcs = RpcGroup.make(
     success: Schema.Struct({ id: Schema.String }),
     error: Schema.Union([NotFound, AttachmentRejected, DbError]),
   }),
-  /** Drops a queued message and discards its attachments. `NotFound` once it is sent or gone. */
+  /**
+   * Drops a queued message and discards its attachments. `NotFound` once it is sent or gone. A
+   * paired non-owner may only drop, take or send now messages they queued themselves
+   * (`OwnerOnlySetting`): a queued message's turn runs as its sender.
+   */
   Rpc.make("RemoveQueuedMessage", {
     payload: { threadId: Schema.String, id: Schema.String },
-    error: Schema.Union([NotFound, DbError]),
+    error: Schema.Union([NotFound, OwnerOnlySetting, DbError]),
   }),
   /**
    * Takes a queued message out for editing: it leaves the queue and is returned with its
@@ -148,12 +152,15 @@ export const ChatRpcs = RpcGroup.make(
   Rpc.make("TakeQueuedMessage", {
     payload: { threadId: Schema.String, id: Schema.String },
     success: QueuedMessage,
-    error: Schema.Union([NotFound, DbError]),
+    error: Schema.Union([NotFound, OwnerOnlySetting, DbError]),
   }),
-  /** Resumes a paused queue: its first message is sent now if no turn runs, the rest as before. */
+  /**
+   * Resumes a paused queue: its first message is sent now if no turn runs, the rest as before. A
+   * non-owner may resume it only when that first message is their own.
+   */
   Rpc.make("SendQueuedNow", {
     payload: { threadId: Schema.String },
-    error: Schema.Union([NotFound, DbError]),
+    error: Schema.Union([NotFound, OwnerOnlySetting, DbError]),
   }),
   /** A no-op when nothing runs. */
   Rpc.make("InterruptTurn", { payload: { threadId: Schema.String }, error: DbError }),

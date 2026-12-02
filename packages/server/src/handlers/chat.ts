@@ -5,6 +5,7 @@ import { SqlClient } from "effect/sql";
 import * as RemoteActivity from "../db/remote-activity.js";
 import { attributed } from "../remote/attribution.js";
 import { ChatService } from "../chat/chat-service.js";
+import { LOCAL_QUEUE_CALLER, type QueueCaller } from "../chat/message-queue.js";
 import { currentActor, currentRemote } from "../remote/caller.js";
 import { WorktreeChatService } from "../worktree-chats/service.js";
 
@@ -37,6 +38,11 @@ export const dbBoundaryStream =
 
 /** A remote caller that is not the host's owner (fail closed: a remote caller without the flag is one). */
 export const isRemoteNonOwner: Effect.Effect<boolean> = Effect.map(currentRemote, (caller) => caller !== undefined && caller.isOwner !== true);
+
+/** The queue's view of the caller: this Mac and the owner's remote Mac are the owner. */
+const queueCaller: Effect.Effect<QueueCaller> = Effect.map(currentRemote, (remote) =>
+  remote === undefined ? LOCAL_QUEUE_CALLER : { accountId: remote.accountId, isOwner: remote.isOwner === true },
+);
 
 export const chatHandlersLayer = ChatRpcs.toLayer(
   Effect.gen(function* () {
@@ -112,9 +118,13 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
           Effect.flatMap(([actor, remote]) => chat.queueMessage(threadId, text, attachmentIds ?? [], actor, remote?.isOwner === true)),
           dbBoundary("QueueMessage"),
         ),
-      RemoveQueuedMessage: ({ threadId, id }) => chat.removeQueued(threadId, id).pipe(dbBoundary("RemoveQueuedMessage")),
-      TakeQueuedMessage: ({ threadId, id }) => chat.takeQueued(threadId, id).pipe(dbBoundary("TakeQueuedMessage")),
-      SendQueuedNow: ({ threadId }) => chat.sendQueuedNow(threadId).pipe(dbBoundary("SendQueuedNow")),
+      // A non-owner acts only on what they queued (the turn runs as its sender): the service checks.
+      RemoveQueuedMessage: ({ threadId, id }) =>
+        Effect.flatMap(queueCaller, (caller) => chat.removeQueued(threadId, id, caller)).pipe(dbBoundary("RemoveQueuedMessage")),
+      TakeQueuedMessage: ({ threadId, id }) =>
+        Effect.flatMap(queueCaller, (caller) => chat.takeQueued(threadId, id, caller)).pipe(dbBoundary("TakeQueuedMessage")),
+      SendQueuedNow: ({ threadId }) =>
+        Effect.flatMap(queueCaller, (caller) => chat.sendQueuedNow(threadId, caller)).pipe(dbBoundary("SendQueuedNow")),
       InterruptTurn: ({ threadId }) =>
         currentActor.pipe(Effect.flatMap((actor) => chat.interruptTurn(threadId, actor)), Effect.asVoid, dbBoundary("InterruptTurn")),
       RespondToApproval: ({ threadId, requestId, decision }) =>

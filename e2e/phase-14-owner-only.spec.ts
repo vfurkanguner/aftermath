@@ -365,6 +365,86 @@ test("owner-only-settings", async () => {
   });
 });
 
+/** The main scripted fixtures (`hang`, `echo`): the queue test needs a turn that keeps running. */
+const AGENT_FIXTURES_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "fixtures/agent");
+/** A thread's queue as the host stores it, oldest first: text and who queued it. */
+const queueRows = (r: Rig, threadId: string): { id: string; text: string; accountId: string | null }[] => {
+  const db = new DatabaseSync(join(r.a.dataDir, DB_FILE), { readOnly: true });
+  try {
+    const rows = db.prepare("SELECT id, text, actor FROM queued_messages WHERE thread_id = ? ORDER BY position").all(threadId) as {
+      id: string;
+      text: string;
+      actor: string | null;
+    }[];
+    return rows.map((q) => ({ id: q.id, text: q.text, accountId: q.actor === null ? null : (JSON.parse(q.actor) as { accountId: string }).accountId }));
+  } finally {
+    db.close();
+  }
+};
+const queuePaused = (r: Rig, threadId: string): string | undefined =>
+  readDb<{ reason: string } | undefined>(r, "SELECT reason FROM queue_pauses WHERE thread_id = ?", threadId)?.reason;
+/** The thread's user messages, oldest first: text and the account they were sent as (null: this Mac). */
+const sentAs = (r: Rig, threadId: string): { text: string; accountId: string | null }[] => {
+  const db = new DatabaseSync(join(r.a.dataDir, DB_FILE), { readOnly: true });
+  try {
+    const rows = db
+      .prepare("SELECT body, actor FROM messages WHERE thread_id = ? AND type = 'user-message' ORDER BY seq")
+      .all(threadId) as { body: string; actor: string | null }[];
+    return rows.map((m) => ({
+      text: String((JSON.parse(m.body) as { text: unknown }).text),
+      accountId: m.actor === null ? null : (JSON.parse(m.actor) as { accountId: string }).accountId,
+    }));
+  } finally {
+    db.close();
+  }
+};
+
+/*
+ * The chat queue (review round 1, item 1): a queued message's turn runs as whoever queued it, so a
+ * non-owner (C) may edit, remove or send now only what they queued; the owner's (A here, B its
+ * remote Mac) stays out of their reach. Refused as `OwnerOnlySetting`, nothing changed.
+ */
+test("owner-only-queue", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "owner-only-queue";
+  const r = await rig({ AFTERMATH_TEST_SCRIPTED_AGENT: AGENT_FIXTURES_DIR });
+  const b = await connect(r, r.b);
+  const c = await connect(r, r.c);
+  const thread = await newThread(r, "Owner-only queue");
+  await localValue(r.a.page, "SendMessage", { threadId: thread.id, text: "hang" });
+  const owners = await localValue<{ id: string }>(r.a.page, "QueueMessage", { threadId: thread.id, text: "echo owner's" });
+  const hers = ok<{ id: string }>(await c.call("QueueMessage", { threadId: thread.id, text: "echo hers" }), "C: queue");
+  const hersToo = ok<{ id: string }>(await c.call("QueueMessage", { threadId: thread.id, text: "echo hers too" }), "C: queue again");
+  expect(queueRows(r, thread.id).map((q) => q.text)).toEqual(["echo owner's", "echo hers", "echo hers too"]);
+  expect(queueRows(r, thread.id)[1]!.accountId).toBe(r.c.accountId);
+
+  // C never takes or removes the owner's message.
+  refusedWith(await c.call("TakeQueuedMessage", { threadId: thread.id, id: owners.id }), "OwnerOnlySetting", "C: take owner's");
+  refusedWith(await c.call("RemoveQueuedMessage", { threadId: thread.id, id: owners.id }), "OwnerOnlySetting", "C: remove owner's");
+  expect(queueRows(r, thread.id).map((q) => q.text), "nothing taken").toEqual(["echo owner's", "echo hers", "echo hers too"]);
+
+  // Stopped: the queue pauses, its first message the owner's. C cannot release it.
+  await localValue(r.a.page, "InterruptTurn", { threadId: thread.id });
+  await expect.poll(() => queuePaused(r, thread.id), { timeout: UI_MS }).toBe("interrupted");
+  refusedWith(await c.call("SendQueuedNow", { threadId: thread.id }), "OwnerOnlySetting", "C: send owner's now");
+  await new Promise((done) => setTimeout(done, 1_000));
+  expect(queuePaused(r, thread.id), "still paused").toBe("interrupted");
+  expect(sentAs(r, thread.id).map((m) => m.text), "nothing sent").toEqual(["hang"]);
+
+  // Her own: take and remove are hers.
+  const taken = ok<{ text: string }>(await c.call("TakeQueuedMessage", { threadId: thread.id, id: hers.id }), "C: take hers");
+  expect(taken.text).toBe("echo hers");
+  ok(await c.call("RemoveQueuedMessage", { threadId: thread.id, id: hersToo.id }), "C: remove hers");
+  expect(queueRows(r, thread.id).map((q) => q.text)).toEqual(["echo owner's"]);
+
+  // The owner's remote Mac may send it now; it goes as the owner's (this Mac's), never as C's.
+  ok(await b.call("SendQueuedNow", { threadId: thread.id }), "B: send now");
+  await expect.poll(() => sentAs(r, thread.id).length, { timeout: TURN_MS }).toBe(2);
+  expect(sentAs(r, thread.id)[1]).toEqual({ text: "echo owner's", accountId: null });
+  expect(queueRows(r, thread.id)).toEqual([]);
+  evidence(t, { refused: ["TakeQueuedMessage", "RemoveQueuedMessage", "SendQueuedNow"], sent: sentAs(r, thread.id) });
+});
+
 test("owner-only-device", async () => {
   test.setTimeout(TEST_MS * 2);
   const t = "owner-only-device";

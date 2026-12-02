@@ -14,6 +14,7 @@ import {
   InvalidTitle,
   NotFound,
   NotGitRepo,
+  type OwnerOnlySetting,
   ThreadBusy,
   TITLE_MAX,
   type AgentEvent,
@@ -47,6 +48,7 @@ import { AccountService } from "../accounts/account-service.js";
 import { resolveAccountFor } from "../accounts/resolve.js";
 import { AgentRegistry } from "../agents/registry.js";
 import * as Projects from "../db/projects.js";
+import * as Queued from "../db/queued-messages.js";
 import * as Threads from "../db/threads.js";
 import type { ThreadRow } from "../db/threads.js";
 import * as Worktrees from "../db/worktrees.js";
@@ -76,7 +78,7 @@ import {
 } from "./coalesce.js";
 import { gitRoot } from "./git.js";
 import { makeTimingRing, ThreadHub } from "./hub.js";
-import { makeMessageQueue } from "./message-queue.js";
+import { LOCAL_QUEUE_CALLER, makeMessageQueue, type QueueCaller } from "./message-queue.js";
 
 /** After an interrupt, how long the adapter gets to end its stream before it is cut. */
 const INTERRUPT_GRACE_MS = 8_000;
@@ -370,11 +372,19 @@ export interface ChatServiceShape {
     actorIsOwner?: boolean,
   ) => Effect.Effect<{ readonly id: string }, NotFound | AttachmentRejected>;
   /** Drops a queued message and discards its attachments. */
-  readonly removeQueued: (threadId: string, id: string) => Effect.Effect<void, NotFound>;
+  /**
+   * `caller` (absent: this Mac's window): a non-owner may only remove, take or send now their own
+   * queued messages (`OwnerOnlySetting` otherwise).
+   */
+  readonly removeQueued: (threadId: string, id: string, caller?: QueueCaller) => Effect.Effect<void, NotFound | OwnerOnlySetting>;
   /** Takes a queued message out for editing; its attachments stay pending. */
-  readonly takeQueued: (threadId: string, id: string) => Effect.Effect<QueuedMessage, NotFound>;
+  readonly takeQueued: (
+    threadId: string,
+    id: string,
+    caller?: QueueCaller,
+  ) => Effect.Effect<QueuedMessage, NotFound | OwnerOnlySetting>;
   /** Lifts the queue's pause and sends its first message if no turn runs. */
-  readonly sendQueuedNow: (threadId: string) => Effect.Effect<void, NotFound>;
+  readonly sendQueuedNow: (threadId: string, caller?: QueueCaller) => Effect.Effect<void, NotFound | OwnerOnlySetting>;
   /**
    * `actor`: the remote account stopping the turn, stored on its `turn-interrupted`. True when this
    * call asked a running turn to stop; false when there was none, or it was already stopping or
@@ -534,14 +544,23 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         ),
       );
 
+    /**
+     * Inside the user message's transaction: the queued row leaves with it. A row already gone
+     * (never expected: the queue's lock covers every removal) rolls the send back.
+     */
+    const consumeQueued = (threadId: string, queuedId: string): Effect.Effect<void> =>
+      Queued.remove(threadId, queuedId).pipe(
+        withDb,
+        Effect.flatMap((removed) => (removed ? Effect.void : Effect.die(new Error("queued message already gone")))),
+      );
     const queue = makeMessageQueue({
       sql: sqlClient,
       attachments,
       ensureThread: (threadId) => getThread(threadId),
       busy: (threadId) => turns.has(threadId),
       // Defined below; only called once the service runs.
-      send: (threadId, text, attachmentIds, actor, actorIsOwner) =>
-        sendMessage(threadId, text, attachmentIds, "owner", undefined, actor, actorIsOwner),
+      send: (threadId, text, attachmentIds, actor, actorIsOwner, queuedId) =>
+        sendMessage(threadId, text, attachmentIds, "owner", undefined, actor, actorIsOwner, undefined, undefined, queuedId),
       workspaceChanged: Effect.suspend(() => hub.workspaceChanged),
     });
     // Before any turn can start: a queue the last run left behind waits for the owner.
@@ -1163,6 +1182,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       callerOverride?: TurnCaller,
       /** Remote final wave M1: with `callerOverride`, the starter's account (absent: this Mac). */
       starterAccountId?: string,
+      /** The queued message this send is (`message-queue.ts`): its row goes with the user message. */
+      queuedId?: string,
     ) =>
       Effect.gen(function* () {
         const thread = yield* getThread(threadId);
@@ -1217,7 +1238,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               model: thread.model,
               permissionMode: thread.permissionMode,
             },
-          ], actor);
+          ], actor, queuedId === undefined ? undefined : consumeQueued(threadId, queuedId));
           bound = false;
           yield* FiberSet.run(
             fibers,
@@ -1399,9 +1420,9 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         sendMessage(threadId, text, attachmentIds, "owner", undefined, actor, actorIsOwner),
       queueMessage: (threadId, text, attachmentIds, actor, actorIsOwner) =>
         queue.enqueue(threadId, text, attachmentIds, actor, actorIsOwner === true),
-      removeQueued: queue.remove,
-      takeQueued: queue.take,
-      sendQueuedNow: queue.sendNow,
+      removeQueued: (threadId, id, caller = LOCAL_QUEUE_CALLER) => queue.remove(threadId, id, caller),
+      takeQueued: (threadId, id, caller = LOCAL_QUEUE_CALLER) => queue.take(threadId, id, caller),
+      sendQueuedNow: (threadId, caller = LOCAL_QUEUE_CALLER) => queue.sendNow(threadId, caller),
       sendFromBoard: (threadId, text, attachmentIds, turnMcpServers, caller, starterAccountId) =>
         sendMessage(threadId, text, attachmentIds, "board", turnMcpServers, undefined, undefined, caller, starterAccountId),
       createThreadInternal,

@@ -3,14 +3,27 @@ import {
   type Actor,
   AttachmentRejected,
   NotFound,
+  OwnerOnlySetting,
   type QueuedMessage,
   type QueuePauseReason,
   type ThreadBusy,
 } from "@aftermath/contracts";
-import { Cause, Effect } from "effect";
+import { Cause, Effect, Semaphore } from "effect";
 import { SqlClient } from "effect/sql";
 import * as Queued from "../db/queued-messages.js";
 import type { AttachmentStoreShape } from "../media/attachment-store.js";
+
+/**
+ * Who acts on a queued message: this Mac's window or the owner's own remote Mac (`isOwner`), or a
+ * paired non-owner (`accountId`). A non-owner may only edit, remove or send now what they queued
+ * themselves: a queued message's turn runs as its sender, so letting another account release it
+ * would act with that sender's rights (the owner's, say).
+ */
+export interface QueueCaller {
+  readonly accountId: string | undefined;
+  readonly isOwner: boolean;
+}
+export const LOCAL_QUEUE_CALLER: QueueCaller = { accountId: undefined, isOwner: true };
 
 /** How a turn ended, as the queue sees it: only a completed one lets the next message go. */
 export type QueueTurnOutcome = "completed" | "failed" | "interrupted";
@@ -22,13 +35,18 @@ export interface MessageQueueDeps {
   readonly ensureThread: (threadId: string) => Effect.Effect<unknown, NotFound>;
   /** A turn holds the thread right now. */
   readonly busy: (threadId: string) => boolean;
-  /** The owner's own send (`ChatService.sendMessage`), as the message's sender. */
+  /**
+   * The owner's own send (`ChatService.sendMessage`), as the message's sender. `queuedId`'s row is
+   * deleted in the transaction that stores the turn's user message: sent and still queued can
+   * never both be true, whatever fails or stops in between.
+   */
   readonly send: (
     threadId: string,
     text: string,
     attachmentIds: ReadonlyArray<string>,
     actor: Actor | undefined,
     actorIsOwner: boolean,
+    queuedId: string,
   ) => Effect.Effect<{ readonly turnId: string }, NotFound | ThreadBusy | AttachmentRejected>;
   readonly workspaceChanged: Effect.Effect<void>;
 }
@@ -45,48 +63,59 @@ export interface MessageQueueDeps {
 export const makeMessageQueue = (deps: MessageQueueDeps) => {
   const withDb = Effect.provideService(SqlClient.SqlClient, deps.sql);
   const log = (line: string) => Effect.sync(() => console.error(`[server] ${line}`));
-  /**
-   * The message each thread is sending right now (thread id → queued id). One send per thread at
-   * a time; Edit and Remove of that message find it gone (it is being sent, so it is not theirs).
-   */
-  const sending = new Map<string, string>();
   const gone = (id: string) => new NotFound({ what: "queued message", id });
+  const notYours = (threadId: string) => new OwnerOnlySetting({ threadId });
+  /** `caller` may act on `row`: the owner, or the account that queued it. */
+  const mayAct = (caller: QueueCaller, row: Queued.QueuedRow): boolean =>
+    caller.isOwner || (caller.accountId !== undefined && row.actor?.accountId === caller.accountId);
+
+  /**
+   * One lock per thread around every change to its queue (a send, an edit, a removal, a resume).
+   * Without it two sends could both read the same first message (a turn's end and a Send now at
+   * once), or an Edit could take a message a send had already read. A send holds it only while
+   * the turn starts, never for the turn. Kept per thread for the server's life (one permit each).
+   */
+  const locks = new Map<string, Semaphore.Semaphore>();
+  const locked = <A, E>(threadId: string, effect: Effect.Effect<A, E>): Effect.Effect<A, E> => {
+    let lock = locks.get(threadId);
+    if (lock === undefined) {
+      lock = Semaphore.makeUnsafe(1);
+      locks.set(threadId, lock);
+    }
+    return lock.withPermits(1)(effect);
+  };
 
   /**
    * Sends the thread's first queued message when nothing holds the thread and the queue is not
-   * paused. Its row goes only once its turn started: a send that fails leaves it first in line.
+   * paused. The row goes in the same transaction as the turn's user message (`deps.send`), so a
+   * send that fails leaves it first in line and one that landed never leaves it behind.
    * Never fails: a failure is logged and, unless the thread was just busy, pauses the queue.
    */
   const sendNext = (threadId: string): Effect.Effect<void> =>
-    Effect.gen(function* () {
-      if (sending.has(threadId) || deps.busy(threadId)) return;
-      if ((yield* Queued.pausedReason(threadId).pipe(withDb)) !== undefined) return;
-      const head = (yield* Queued.list(threadId).pipe(withDb))[0];
-      if (head === undefined) return;
-      sending.set(threadId, head.id);
-      const sent = yield* deps
-        .send(threadId, head.text, head.attachments.map((a) => a.id), head.actor, head.actorIsOwner)
-        .pipe(
-          Effect.result,
-          Effect.ensuring(Effect.sync(() => sending.delete(threadId))),
-        );
-      if (sent._tag === "Success") {
-        yield* Queued.remove(threadId, head.id).pipe(withDb);
-        yield* log(`thread ${threadId} queued message sent (turn ${sent.success.turnId})`);
-      } else if (sent.failure._tag === "ThreadBusy") {
-        // Another turn took the thread first (a card run, a direct send): this one waits for it.
-        return;
-      } else {
-        // The message itself cannot go (an attachment gone or already sent, the project removed):
-        // sending it again would fail the same way, so the owner is asked.
-        yield* Queued.pause(threadId, "unsent").pipe(withDb);
-        yield* log(`thread ${threadId} queued message not sent (${sent.failure._tag}); queue paused`);
-      }
-      yield* deps.workspaceChanged;
-      // A turn that started and already ended while the row was still here found this send in
-      // flight and did nothing: look again, so the next message is never stranded.
-      if (sent._tag === "Success") yield* sendNext(threadId);
-    }).pipe(
+    locked(
+      threadId,
+      Effect.gen(function* () {
+        if (deps.busy(threadId)) return;
+        if ((yield* Queued.pausedReason(threadId).pipe(withDb)) !== undefined) return;
+        const head = (yield* Queued.list(threadId).pipe(withDb))[0];
+        if (head === undefined) return;
+        const sent = yield* deps
+          .send(threadId, head.text, head.attachments.map((a) => a.id), head.actor, head.actorIsOwner, head.id)
+          .pipe(Effect.result);
+        if (sent._tag === "Success") {
+          yield* log(`thread ${threadId} queued message sent (turn ${sent.success.turnId})`);
+        } else if (sent.failure._tag === "ThreadBusy") {
+          // Another turn took the thread first (a card run, a direct send): this one waits for it.
+          return;
+        } else {
+          // The message itself cannot go (an attachment gone or already sent, the project removed):
+          // sending it again would fail the same way, so the owner is asked.
+          yield* Queued.pause(threadId, "unsent").pipe(withDb);
+          yield* log(`thread ${threadId} queued message not sent (${sent.failure._tag}); queue paused`);
+        }
+        yield* deps.workspaceChanged;
+      }),
+    ).pipe(
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`thread ${threadId} queue send failed (database)`),
       ),
@@ -109,7 +138,8 @@ export const makeMessageQueue = (deps: MessageQueueDeps) => {
         return yield* Effect.fail(new AttachmentRejected({ reason: "already-sent", kind: taken.kind, attachmentId: taken.id }));
       }
       const id = randomUUID();
-      yield* Queued.append({ id, threadId, text, attachments: refs, actor, actorIsOwner }).pipe(withDb);
+      // Under the thread's lock: an append never lands between a send's read and its delete.
+      yield* locked(threadId, Queued.append({ id, threadId, text, attachments: refs, actor, actorIsOwner }).pipe(withDb));
       yield* log(`thread ${threadId} message queued`);
       yield* deps.workspaceChanged;
       // The turn may have ended between the client's look and this call: an idle, unpaused
@@ -118,20 +148,27 @@ export const makeMessageQueue = (deps: MessageQueueDeps) => {
       return { id };
     });
 
-  /** Takes a message out of the queue; `NotFound` when it is gone or being sent. */
-  const takeOut = (threadId: string, id: string) =>
-    Effect.gen(function* () {
-      if (sending.get(threadId) === id) return yield* Effect.fail(gone(id));
-      const row = yield* Queued.get(threadId, id).pipe(withDb);
-      if (row._tag === "None" || !(yield* Queued.remove(threadId, id).pipe(withDb))) return yield* Effect.fail(gone(id));
-      // An empty queue has nothing left to hold back.
-      if ((yield* Queued.list(threadId).pipe(withDb)).length === 0) yield* Queued.unpause(threadId).pipe(withDb);
-      yield* deps.workspaceChanged;
-      return row.value;
-    });
+  /**
+   * Takes a message out of the queue, under the thread's lock: `NotFound` when it was sent (its
+   * row went with the send) or is gone; `OwnerOnlySetting` when a non-owner asks for another
+   * account's message.
+   */
+  const takeOut = (threadId: string, id: string, caller: QueueCaller) =>
+    locked(
+      threadId,
+      Effect.gen(function* () {
+        const row = yield* Queued.get(threadId, id).pipe(withDb);
+        if (row._tag === "None") return yield* Effect.fail(gone(id));
+        if (!mayAct(caller, row.value)) return yield* Effect.fail(notYours(threadId));
+        if (!(yield* Queued.remove(threadId, id).pipe(withDb))) return yield* Effect.fail(gone(id));
+        // An empty queue has nothing left to hold back.
+        if ((yield* Queued.list(threadId).pipe(withDb)).length === 0) yield* Queued.unpause(threadId).pipe(withDb);
+        return row.value;
+      }),
+    ).pipe(Effect.tap(() => deps.workspaceChanged));
 
-  const remove = (threadId: string, id: string): Effect.Effect<void, NotFound> =>
-    takeOut(threadId, id).pipe(
+  const remove = (threadId: string, id: string, caller: QueueCaller): Effect.Effect<void, NotFound | OwnerOnlySetting> =>
+    takeOut(threadId, id, caller).pipe(
       // Removed for good: its uploads are discarded like a tray item's.
       Effect.tap((row) =>
         Effect.forEach(row.attachments, (a) => deps.attachments.discard(a.id).pipe(Effect.ignore), { discard: true }),
@@ -140,13 +177,25 @@ export const makeMessageQueue = (deps: MessageQueueDeps) => {
     );
 
   /** Edit: the message leaves the queue; its attachments stay pending for the composer. */
-  const take = (threadId: string, id: string): Effect.Effect<QueuedMessage, NotFound> =>
-    Effect.map(takeOut(threadId, id), Queued.toQueued);
+  const take = (threadId: string, id: string, caller: QueueCaller): Effect.Effect<QueuedMessage, NotFound | OwnerOnlySetting> =>
+    Effect.map(takeOut(threadId, id, caller), Queued.toQueued);
 
-  const sendNow = (threadId: string): Effect.Effect<void, NotFound> =>
+  /**
+   * Send now: lifts the pause and sends the first message if no turn runs. A non-owner may only
+   * release a queue whose first message is their own (it runs as theirs, never as another's).
+   */
+  const sendNow = (threadId: string, caller: QueueCaller): Effect.Effect<void, NotFound | OwnerOnlySetting> =>
     Effect.gen(function* () {
       yield* deps.ensureThread(threadId);
-      if (yield* Queued.unpause(threadId).pipe(withDb)) yield* deps.workspaceChanged;
+      const lifted = yield* locked(
+        threadId,
+        Effect.gen(function* () {
+          const head = (yield* Queued.list(threadId).pipe(withDb))[0];
+          if (head !== undefined && !mayAct(caller, head)) return yield* Effect.fail(notYours(threadId));
+          return yield* Queued.unpause(threadId).pipe(withDb);
+        }),
+      );
+      if (lifted) yield* deps.workspaceChanged;
       yield* sendNext(threadId);
     });
 
@@ -158,13 +207,16 @@ export const makeMessageQueue = (deps: MessageQueueDeps) => {
   const afterTurn = (threadId: string, outcome: QueueTurnOutcome): Effect.Effect<void> =>
     outcome === "completed"
       ? sendNext(threadId)
-      : Effect.gen(function* () {
-          if ((yield* Queued.list(threadId).pipe(withDb)).length === 0) return;
-          const reason: QueuePauseReason = outcome;
-          yield* Queued.pause(threadId, reason).pipe(withDb);
-          yield* log(`thread ${threadId} queue paused (${reason})`);
-          yield* deps.workspaceChanged;
-        }).pipe(
+      : locked(
+          threadId,
+          Effect.gen(function* () {
+            if ((yield* Queued.list(threadId).pipe(withDb)).length === 0) return;
+            const reason: QueuePauseReason = outcome;
+            yield* Queued.pause(threadId, reason).pipe(withDb);
+            yield* log(`thread ${threadId} queue paused (${reason})`);
+            yield* deps.workspaceChanged;
+          }),
+        ).pipe(
           Effect.catchCause((cause) =>
             Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : log(`thread ${threadId} queue pause failed (database)`),
           ),

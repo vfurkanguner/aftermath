@@ -415,8 +415,9 @@ const remoteActivityMigration = Effect.gen(function* () {
 
 /**
  * 0021 (chat queue): messages sent while a turn ran, waiting to be sent by the server. `position`
- * orders a thread's queue (a message put back keeps its place); `attachments` is the JSON of the
- * refs it was queued with (the rows stay pending until it is sent); `actor` (JSON, as 0019's) and
+ * orders a thread's queue, appended at the end (an edited message sent again is a new one, so it
+ * goes last); `attachments` is the JSON of the refs it was queued with (the rows stay pending until
+ * it is sent, and the boot sweep never expires them); `actor` (JSON, as 0019's) and
  * `actor_is_owner` are who queued it, so its turn runs as theirs. A thread's row in
  * `queue_pauses` stops the queue sending on its own until the owner's Send now.
  */

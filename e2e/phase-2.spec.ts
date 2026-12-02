@@ -885,6 +885,113 @@ test("queue-pause-on-failure", async () => {
   evidence("queue-pause-on-failure", { pausedReason: "failed", userMessages: await userTexts(page) });
 });
 
+/** Attachments rows in the thread's data dir: (pending, bound to `threadId`). */
+function storedAttachmentStates(dataDir: string, threadId: string): { pending: number; bound: number } {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"), { readOnly: true });
+  try {
+    const pending = (db.prepare("SELECT COUNT(*) AS n FROM attachments WHERE thread_id IS NULL").get() as { n: number }).n;
+    const bound = (db.prepare("SELECT COUNT(*) AS n FROM attachments WHERE thread_id = ?").get(threadId) as { n: number }).n;
+    return { pending, bound };
+  } finally {
+    db.close();
+  }
+}
+
+test("queue-paused-after-restart", async () => {
+  test.setTimeout(RESTART_TEST_TIMEOUT_MS);
+  const dataDir = sharedDataDir();
+  const path = repo();
+  const first = await chat({ dataDir });
+  await addProject(first, path);
+  await send(first.page, "hang");
+  await expect(first.page.getByText(WORKING)).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await send(first.page, "echo after restart");
+  await expect(queuedRows(first.page)).toHaveCount(1);
+  const id = await threadId(first.page);
+  await screenshot(first.page, "queue-paused-after-restart", "queued-before-close");
+  // The app goes away under the running turn: the queue it leaves must not send on its own.
+  await first.app.close();
+  expect(storedQueue(dataDir, id).map((q) => q.text)).toEqual(["echo after restart"]);
+
+  const second = await chat({ dataDir });
+  const { page } = second;
+  await expect(page.getByTestId("thread-row")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await page.getByTestId("thread-row").click();
+  await expect(page.getByTestId("turn-interrupted")).toHaveText(INTERRUPTED_BY_RESTART, { timeout: UI_TIMEOUT_MS });
+  await expect(page.getByTestId("queue-paused")).toHaveAttribute("data-reason", "interrupted");
+  await expect(page.getByTestId("queued-message-text")).toHaveText(["echo after restart"]);
+  await page.waitForTimeout(NO_RESTART_WAIT_MS);
+  await expect(page.getByTestId("message-user")).toHaveCount(1);
+  await screenshot(page, "queue-paused-after-restart", "paused");
+  await page.getByTestId("queue-send-now").click();
+  await expect(page.getByText("You said: echo after restart")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await completed(page);
+  expect(await userTexts(page)).toEqual(["hang", "echo after restart"]);
+  expect(storedQueue(dataDir, id)).toEqual([]);
+  await screenshot(page, "queue-paused-after-restart", "sent-now");
+  evidence("queue-paused-after-restart", { pausedReason: "interrupted", userMessages: await userTexts(page) });
+});
+
+test("queue-edit-with-attachments", async () => {
+  const { launched, page } = await chatWithProject();
+  await send(page, "hang");
+  await expect(page.getByText(WORKING)).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await page.getByTestId("attach-input").setInputFiles(RED_PNG);
+  await expect(page.getByTestId("attachment-chip")).toHaveAttribute("data-state", "ready", { timeout: UI_TIMEOUT_MS });
+  await send(page, "echo with picture");
+  await expect(page.getByTestId("attachment-chip")).toHaveCount(0);
+  await expect(queuedRows(page).first().getByTestId("queued-message-attachments")).toHaveText("1");
+  const id = await threadId(page);
+  expect(storedQueue(launched.dataDir, id)).toEqual([{ text: "echo with picture", attachments: 1 }]);
+  await screenshot(page, "queue-edit-with-attachments", "queued");
+  // Edit: text and attachment come back; the upload is kept (still pending), not discarded.
+  await queuedRows(page).first().getByTestId("queued-message-edit").click();
+  await expect(page.getByTestId("composer-input")).toHaveValue("echo with picture");
+  await expect(page.getByTestId("attachment-chip")).toHaveCount(1);
+  await expect(page.getByTestId("attachment-chip")).toHaveAttribute("data-state", "ready");
+  await expect(page.getByTestId("queued-messages")).toHaveCount(0);
+  expect(storedAttachmentStates(launched.dataDir, id)).toEqual({ pending: 1, bound: 0 });
+  await screenshot(page, "queue-edit-with-attachments", "edited");
+  await page.getByTestId("composer-stop").click();
+  await expect(page.getByTestId("turn-interrupted")).toBeVisible({ timeout: INTERRUPT_TIMEOUT_MS });
+  // Sent from the composer, the same upload goes with it.
+  await page.getByTestId("composer-send").click();
+  await expect(page.getByText("You said: echo with picture")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await completed(page);
+  await expect.poll(() => storedAttachmentStates(launched.dataDir, id), { timeout: UI_TIMEOUT_MS }).toEqual({ pending: 0, bound: 1 });
+  evidence("queue-edit-with-attachments", { attachmentsAfterSend: storedAttachmentStates(launched.dataDir, id) });
+});
+
+test("queue-send-now-races-auto-send", async () => {
+  const { launched, page } = await chatWithProject();
+  await send(page, "queue-slow first");
+  await expect(page.getByText("Taking a moment.")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await send(page, "echo a");
+  await send(page, "echo b");
+  await expect(queuedRows(page)).toHaveCount(2);
+  const id = await threadId(page);
+  // Send now in bursts, straight to the server, across the slow turn's end and the auto-sends:
+  // whoever wins, each queued message is sent exactly once, in order.
+  const burst = () => Promise.all(Array.from({ length: 5 }, () => rawRpc(page, "SendQueuedNow", { threadId: id })));
+  const results: { ok: boolean }[] = [];
+  const deadline = Date.now() + SLOW_TURN_TIMEOUT_MS;
+  while (Date.now() < deadline && storedQueue(launched.dataDir, id).length > 0) {
+    results.push(...(await burst()));
+    await page.waitForTimeout(25);
+  }
+  await expect(page.getByText("You said: echo b")).toBeVisible({ timeout: SLOW_TURN_TIMEOUT_MS });
+  await completed(page);
+  await page.waitForTimeout(NO_SECOND_TURN_WAIT_MS);
+  expect(await userTexts(page)).toEqual(["queue-slow first", "echo a", "echo b"]);
+  const facts = threadFacts(launched.dataDir, id);
+  expect(facts.eventTypes["user-message"]).toBe(3);
+  expect(facts.turns).toBe(3);
+  expect(results.every((r) => r.ok)).toBe(true);
+  expect(storedQueue(launched.dataDir, id)).toEqual([]);
+  await screenshot(page, "queue-send-now-races-auto-send", "sent-once");
+  evidence("queue-send-now-races-auto-send", { sendNowCalls: results.length, userMessages: await userTexts(page) });
+});
+
 test("send-busy-rpc", async () => {
   const { launched, page } = await chatWithProject();
   await send(page, "hang");

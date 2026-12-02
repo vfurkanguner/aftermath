@@ -124,13 +124,16 @@ export class ThreadHub extends Context.Service<
     ) => Effect.Effect<ThreadEvent>;
     /**
      * Appends all bodies in one DB transaction (all or none), then publishes them. `firstActor`:
-     * the remote account the first body is by (the message that opens a turn), if any.
+     * the remote account the first body is by (the message that opens a turn), if any. `within`
+     * runs first in the same transaction (a queued message's row leaving as its turn starts); its
+     * failure rolls the whole batch back.
      */
     readonly appendAll: (
       threadId: string,
       turnId: string,
       bodies: ReadonlyArray<EventBody>,
       firstActor?: Actor,
+      within?: Effect.Effect<void>,
     ) => Effect.Effect<ReadonlyArray<ThreadEvent>>;
     /** Runs `f` holding the thread's write lock; `f` appends through the given function. */
     readonly serialize: <A, E>(
@@ -260,13 +263,23 @@ export const threadHubLayer = Layer.effect(
     const append = (threadId: string, turnId: string, body: EventBody, actor?: Actor) =>
       serialize(threadId, (locked) => locked(turnId, body, actor));
 
-    const appendAll = (threadId: string, turnId: string, bodies: ReadonlyArray<EventBody>, firstActor?: Actor) =>
+    const appendAll = (
+      threadId: string,
+      turnId: string,
+      bodies: ReadonlyArray<EventBody>,
+      firstActor?: Actor,
+      within: Effect.Effect<void> = Effect.void,
+    ) =>
       withEntryLock(threadId, (entry) =>
         sql
           .withTransaction(
-            Effect.forEach(bodies, (body, i) =>
-              timed(appendTimes, Events.append(threadId, turnId, body, i === 0 ? firstActor : undefined)).pipe(
-                Effect.provideContext(db),
+            within.pipe(
+              Effect.andThen(
+                Effect.forEach(bodies, (body, i) =>
+                  timed(appendTimes, Events.append(threadId, turnId, body, i === 0 ? firstActor : undefined)).pipe(
+                    Effect.provideContext(db),
+                  ),
+                ),
               ),
             ),
           )
