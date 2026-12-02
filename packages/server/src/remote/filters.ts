@@ -108,23 +108,34 @@ const makeFilters = (deps: FilterDeps) => {
       const live: Array<{ readonly grants: Grants; readonly superseded: Deferred.Deferred<void> }> = [];
       const endOlderThan = (index: number) =>
         Effect.forEach(live.splice(0, index), (old) => Deferred.succeed(old.superseded, undefined), { discard: true });
+      /**
+       * Remote final wave I2: the number of the newest grant change already set up. The setups run
+       * concurrently (`concurrency: "unbounded"`), so one may run after a newer one: a stale setup
+       * (an older number) serves nothing. Without this, a grow set up after a later shrink would
+       * see no shrink, push itself and, on its first emit, end the newer one, so a removed project
+       * kept streaming. Correct whatever order the scheduler runs them in.
+       */
+      let newestSetUp = -1;
       /** The grants of the previous change, read in emission order (the test hold's "grew"). */
       let previous: Grants | undefined;
       const hold = deps.options.testGrowHoldMs;
       return deps.registry.watchGrants(person.accountId, false).pipe(
-        Stream.map((g) => {
+        Stream.zipWithIndex,
+        Stream.map(([g, number]) => {
           const grew = previous !== undefined && [...g].some((id) => !previous!.has(id));
           previous = g;
-          return { g, grew };
+          return { g, number, grew };
         }),
         Stream.flatMap(
-          ({ g, grew }) =>
+          ({ g, number, grew }) =>
             Stream.unwrap(
               Effect.gen(function* () {
                 if (hold !== undefined && grew) {
                   yield* Effect.sync(() => console.error(`${SCOPED_GROW_HELD_LOG} ${hold}ms`));
                   yield* Effect.sleep(Duration.millis(hold));
                 }
+                if (number < newestSetUp) return Stream.empty;
+                newestSetUp = number;
                 const self = { grants: g, superseded: yield* Deferred.make<void>() };
                 // A project taken away: every older subscription ends now (it may hold that project).
                 const shrank = live.some((old) => [...old.grants].some((id) => !g.has(id)));
