@@ -1,11 +1,15 @@
 // node e2e/run.mjs [--failed] [--all] [playwright args...]
 //
-// Runs the E2E suite in two lanes (P10-R28), then indexes the artifacts once:
-// 1. functional: every test without the `@perf` tag, fully parallel (playwright.config.ts);
-// 2. perf: every `@perf` test, serially on one worker, after the functional lane has exited and
-//    once the load gate opens. It never overlaps anything.
-// Both lanes write into one e2e/artifacts tree (the first lane's global setup resets it; the
-// second keeps it) and one index.
+// Runs the E2E suite in three lanes (P10-R28), then indexes the artifacts once:
+// 1. functional: every test without the `@perf` tag outside the device specs, fully parallel
+//    (playwright.config.ts);
+// 2. device: every test without the `@perf` tag in the device specs (real simulators and
+//    emulators), serially on one worker, after the functional lane has exited: one device test at
+//    a time, iOS and Android never side by side (owner rule 2026-12-01);
+// 3. perf: every `@perf` test, serially on one worker, after the device lane has exited and once
+//    the load gate opens. It never overlaps anything.
+// Every lane writes into one e2e/artifacts tree (the first lane's global setup resets it; the
+// later ones keep it) and one index.
 //
 // - default: each lane stops at its first failure (`--max-failures=1`); a failed functional lane
 //   skips the perf lane. The failed tests are printed with the command that reruns only them.
@@ -55,7 +59,13 @@ const LOAD_GATE_5MIN = 12;
 const LOAD_GATE_POLL_MS = 60_000;
 const MS_PER_MIN = 60_000;
 
-const LANES = ["functional", "perf"];
+const LANES = ["functional", "device", "perf"];
+/**
+ * A lane split out of another since a recorded run (device out of functional, 2026-12-02): until
+ * it has a record of its own, `--failed` reruns its tests that failed or never ran in the lane
+ * that ran them, from that lane's last-run file, instead of the whole new lane.
+ */
+const SPLIT_FROM = { device: "functional" };
 const LANE_ENV = "AFTERMATH_E2E_LANE";
 const PASSED = "passed";
 const FAILED = "failed";
@@ -82,7 +92,7 @@ const rawArgs = process.argv.slice(2);
 if (rawArgs[0] === SEPARATOR) rawArgs.shift();
 const rerunFailed = rawArgs.includes(FAILED_FLAG);
 const runAll = rawArgs.includes(ALL_FLAG) || process.env[ALL_ENV] === "1";
-/** The caller's Playwright args (filters, reporters): passed to both lanes and recorded in the index. */
+/** The caller's Playwright args (filters, reporters): passed to every lane and recorded in the index. */
 const args = rawArgs.filter((a) => a !== FAILED_FLAG && a !== ALL_FLAG);
 const userSetsMaxFailures = args.some((a) => a.startsWith("--max-failures") || a === "-x");
 
@@ -134,7 +144,7 @@ if (avdHomes.swept > 0 || avdHomes.refused > 0) {
   console.log(`AVD homes: swept ${avdHomes.swept} stale, kept ${avdHomes.kept} live, refused ${avdHomes.refused} (not ours)`);
 }
 
-// One no-sleep assertion for the whole run, both lanes and the load gate between them.
+// One no-sleep assertion for the whole run, every lane and the load gate between them.
 if (onMac && existsSync(CAFFEINATE)) {
   spawn(CAFFEINATE, [CAFFEINATE_FLAGS, "-w", String(process.pid)], { stdio: "ignore", detached: true }).unref();
 }
@@ -203,9 +213,21 @@ function runLane(lane, laneArgs) {
   };
 }
 
+// Copied before any lane runs: the parent lane's run rewrites its last-run file.
+const splitPlans = {};
+if (rerunFailed) {
+  for (const [lane, parent] of Object.entries(SPLIT_FROM)) {
+    if (previous?.lanes?.[lane] !== undefined || previous?.lanes?.[parent]?.status !== FAILED) continue;
+    if (!existsSync(lastRunFileOf(parent))) continue;
+    writeFileSync(lastRunFileOf(lane), readFileSync(lastRunFileOf(parent)));
+    splitPlans[lane] = ["--last-failed"];
+  }
+}
+
 /** What each lane does in this invocation: `null` = skip, else its extra args. */
 function planOf(lane) {
   if (!rerunFailed) return [];
+  if (splitPlans[lane] !== undefined) return splitPlans[lane];
   const before = previous?.lanes?.[lane]?.status;
   if (before === FAILED) return ["--last-failed"];
   if (before === NOT_RUN || before === SKIPPED || before === undefined) return [];

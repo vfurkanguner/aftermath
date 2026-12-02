@@ -4,18 +4,32 @@ import { PERF_TAG_GREP } from "./helpers/report";
 const TEST_TIMEOUT_MS = 30_000;
 
 /**
- * `run.mjs` runs the suite in two lanes (P10-R28), one Playwright invocation each:
- * - `functional`: every test without the `@perf` tag, fully parallel on FUNCTIONAL_WORKERS workers
- *   (each test owns its temp HOME, data dir, server port, repos and scratch dirs);
- * - `perf`: every `@perf` test, serially on one worker, after the functional lane has exited and
+ * `run.mjs` runs the suite in three lanes (P10-R28), one Playwright invocation each, one after the
+ * other:
+ * - `functional`: every test without the `@perf` tag outside the device specs, fully parallel on
+ *   FUNCTIONAL_WORKERS workers (each test owns its temp HOME, data dir, server port, repos and
+ *   scratch dirs);
+ * - `device`: every test without the `@perf` tag in the device specs, serially on one worker,
+ *   after the functional lane has exited;
+ * - `perf`: every `@perf` test, serially on one worker, after the device lane has exited and
  *   behind the load gate.
  * A bare `playwright test` (no lane) runs everything serially on one worker, as before the lanes.
  */
 const LANE_ENV = "AFTERMATH_E2E_LANE";
 const FUNCTIONAL = "functional";
+const DEVICE = "device";
 const PERF = "perf";
+const LANES = [FUNCTIONAL, DEVICE, PERF];
 /** Measured on the 10-core M4 (see the e2e-lanes report). `AFTERMATH_E2E_WORKERS` overrides it for a measurement. */
 const FUNCTIONAL_WORKERS = 4;
+/**
+ * The specs that boot a real simulator or emulator. Owner rule (2026-12-01): only one device test
+ * runs at a time, and iOS and Android never run side by side. In the 4-worker functional lane
+ * they did (full run 3, 2026-12-02: up to four 4 GB emulators and three simulators booting at
+ * once on a 24 GB Mac, two Android boots that never finished in 10 min, a Safari `openurl` that
+ * timed out), so they run in their own lane, one test at a time, with nothing else running.
+ */
+const DEVICE_SPECS = ["phase-12-*.spec.ts", "phase-14-owner-only.spec.ts"];
 
 /**
  * Telemetry switches the caller's shell may carry (an owner who keeps `E2E_TELEMETRY_DISABLED=1`
@@ -27,30 +41,32 @@ const CALLER_TELEMETRY_ENV = ["E2E_TELEMETRY_DISABLED", "DO_NOT_TRACK"] as const
 for (const name of CALLER_TELEMETRY_ENV) delete process.env[name];
 
 const lane = process.env[LANE_ENV];
-if (lane !== undefined && lane !== FUNCTIONAL && lane !== PERF) {
-  throw new Error(`${LANE_ENV} must be "${FUNCTIONAL}" or "${PERF}", got "${lane}"`);
+if (lane !== undefined && !LANES.includes(lane)) {
+  throw new Error(`${LANE_ENV} must be one of ${LANES.join(", ")}, got "${lane}"`);
 }
 const functional = lane === FUNCTIONAL;
 const workersOverride = Number(process.env.AFTERMATH_E2E_WORKERS ?? "");
 const functionalWorkers = Number.isInteger(workersOverride) && workersOverride > 0 ? workersOverride : FUNCTIONAL_WORKERS;
+// The live spec spends real money on the owner's Claude login: opt-in only.
+const liveIgnore = process.env.AFTERMATH_LIVE_CLAUDE === "1" ? [] : ["live-*.spec.ts"];
 
 export default defineConfig({
   testDir: ".",
-  testMatch: "*.spec.ts",
-  // The live spec spends real money on the owner's Claude login: opt-in only.
-  testIgnore: process.env.AFTERMATH_LIVE_CLAUDE === "1" ? [] : ["live-*.spec.ts"],
+  testMatch: lane === DEVICE ? DEVICE_SPECS : "*.spec.ts",
+  testIgnore: functional ? [...liveIgnore, ...DEVICE_SPECS] : liveIgnore,
   globalSetup: "./helpers/global-setup.ts",
   globalTeardown: "./helpers/global-teardown.ts",
   ...(lane === PERF ? { grep: PERF_TAG_GREP } : {}),
-  ...(functional ? { grepInvert: PERF_TAG_GREP } : {}),
-  // The perf lane and a bare run stay on one worker: a perf number is only valid alone.
+  ...(functional || lane === DEVICE ? { grepInvert: PERF_TAG_GREP } : {}),
+  // The device and perf lanes and a bare run stay on one worker: one device at a time, and a perf
+  // number is only valid alone.
   workers: functional ? functionalWorkers : 1,
   fullyParallel: functional,
   // Never: a retried test is a hidden failure, and a retried perf test a relaxed budget.
   retries: 0,
   timeout: TEST_TIMEOUT_MS,
-  // One output dir per lane: Playwright clears its output dir at start, so the perf lane must not
-  // clear the functional lane's (the records directly under test-results/ survive both).
+  // One output dir per lane: Playwright clears its output dir at start, so a later lane must not
+  // clear an earlier one's (the records directly under test-results/ survive every lane).
   outputDir: `./test-results/${lane ?? "serial"}`,
   reporter: [["list"]],
 });
