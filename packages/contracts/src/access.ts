@@ -200,6 +200,11 @@ export const REMOTE_ACCESS: Record<AftermathRpcTag, AccessClass> = {
   SetPermissionMode: project("thread"),
   SetThreadSandbox: project("thread"),
   SendMessage: project("thread-attachments"),
+  // The queue is the thread's: whoever may send and stop in it may queue, edit and remove.
+  QueueMessage: project("thread-attachments"),
+  RemoveQueuedMessage: project("thread"),
+  TakeQueuedMessage: project("thread"),
+  SendQueuedNow: project("thread"),
   InterruptTurn: project("thread"),
   RespondToApproval: project("approval"),
   SubscribeThread: project("thread"),

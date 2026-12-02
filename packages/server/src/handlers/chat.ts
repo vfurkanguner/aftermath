@@ -106,6 +106,15 @@ export const chatHandlersLayer = ChatRpcs.toLayer(
           Effect.flatMap(([actor, remote]) => chat.sendMessage(threadId, text, attachmentIds ?? [], actor, remote?.isOwner === true)),
           dbBoundary("SendMessage"),
         ),
+      // Queued as the sender, like `SendMessage`: the turn it starts later runs as theirs.
+      QueueMessage: ({ threadId, text, attachmentIds }) =>
+        Effect.all([currentActor, currentRemote]).pipe(
+          Effect.flatMap(([actor, remote]) => chat.queueMessage(threadId, text, attachmentIds ?? [], actor, remote?.isOwner === true)),
+          dbBoundary("QueueMessage"),
+        ),
+      RemoveQueuedMessage: ({ threadId, id }) => chat.removeQueued(threadId, id).pipe(dbBoundary("RemoveQueuedMessage")),
+      TakeQueuedMessage: ({ threadId, id }) => chat.takeQueued(threadId, id).pipe(dbBoundary("TakeQueuedMessage")),
+      SendQueuedNow: ({ threadId }) => chat.sendQueuedNow(threadId).pipe(dbBoundary("SendQueuedNow")),
       InterruptTurn: ({ threadId }) =>
         currentActor.pipe(Effect.flatMap((actor) => chat.interruptTurn(threadId, actor)), Effect.asVoid, dbBoundary("InterruptTurn")),
       RespondToApproval: ({ threadId, requestId, decision }) =>

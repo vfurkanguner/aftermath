@@ -5,7 +5,7 @@ import { AccountInvalid, AccountNotFound, AccountRpcs } from "./accounts.js";
 import { AppRpcs } from "./app.js";
 import { BoardRpcs, WorktreeError } from "./board.js";
 import { BookmarkRpcs } from "./bookmarks.js";
-import { AgentId, AgentInfo, PermissionMode, Project, SANDBOX_MODES, Thread, Workspace } from "./domain.js";
+import { AgentId, AgentInfo, PermissionMode, Project, QueuedMessage, SANDBOX_MODES, Thread, Workspace } from "./domain.js";
 import { DeviceRpcs, SimulatorRpcs } from "./device.js";
 import { AuthRpcs } from "./auth.js";
 import { RemoteRpcs } from "./remote.js";
@@ -119,6 +119,41 @@ export const ChatRpcs = RpcGroup.make(
     },
     success: Schema.Struct({ turnId: Schema.String }),
     error: Schema.Union([NotFound, ThreadBusy, AttachmentRejected, DbError]),
+  }),
+  /**
+   * Puts a message at the end of the thread's queue (`Thread.queue`) instead of sending it: the
+   * server sends it once the turns before it completed. On an idle thread whose queue is not
+   * paused it is sent at once, so a turn that ended just before this call never strands it.
+   * Attachments are checked now (as `SendMessage` would) and stay pending until it is sent; one
+   * already queued in another message is `already-sent`.
+   */
+  Rpc.make("QueueMessage", {
+    payload: {
+      threadId: Schema.String,
+      text: Schema.String,
+      attachmentIds: Schema.optionalKey(Schema.Array(Schema.String)),
+    },
+    success: Schema.Struct({ id: Schema.String }),
+    error: Schema.Union([NotFound, AttachmentRejected, DbError]),
+  }),
+  /** Drops a queued message and discards its attachments. `NotFound` once it is sent or gone. */
+  Rpc.make("RemoveQueuedMessage", {
+    payload: { threadId: Schema.String, id: Schema.String },
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /**
+   * Takes a queued message out for editing: it leaves the queue and is returned with its
+   * attachments, which stay pending for the composer to send again. `NotFound` once it is sent.
+   */
+  Rpc.make("TakeQueuedMessage", {
+    payload: { threadId: Schema.String, id: Schema.String },
+    success: QueuedMessage,
+    error: Schema.Union([NotFound, DbError]),
+  }),
+  /** Resumes a paused queue: its first message is sent now if no turn runs, the rest as before. */
+  Rpc.make("SendQueuedNow", {
+    payload: { threadId: Schema.String },
+    error: Schema.Union([NotFound, DbError]),
   }),
   /** A no-op when nothing runs. */
   Rpc.make("InterruptTurn", { payload: { threadId: Schema.String }, error: DbError }),

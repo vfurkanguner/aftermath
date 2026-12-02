@@ -711,22 +711,178 @@ test("turn-without-result", async () => {
   await screenshot(page, "turn-without-result", "next-turn");
 });
 
-test("send-blocked-while-running", async () => {
-  const { page } = await chatWithProject();
+/** The rows of the thread's queue above the composer, oldest first. */
+const queuedRows = (page: Page) => page.getByTestId("queued-message");
+/** Rows the server holds in `queued_messages` for the thread (the queue lives there, not in the window). */
+function storedQueue(dataDir: string, threadId: string): { text: string; attachments: number }[] {
+  const db = new DatabaseSync(join(dataDir, "aftermath.db"), { readOnly: true });
+  try {
+    const rows = db
+      .prepare("SELECT text, attachments FROM queued_messages WHERE thread_id = ? ORDER BY position")
+      .all(threadId) as { text: string; attachments: string }[];
+    return rows.map((r) => ({ text: r.text, attachments: (JSON.parse(r.attachments) as unknown[]).length }));
+  } finally {
+    db.close();
+  }
+}
+const userTexts = (page: Page) => page.getByTestId("message-user").allTextContents();
+const RED_PNG = resolve(dirname(fileURLToPath(import.meta.url)), "fixtures/media/red.png");
+/** `queue-slow`: about 3 s, then completes; `queue-slow-fail`: about 3 s, then fails. */
+const SLOW_TURN_TIMEOUT_MS = 15_000;
+const QUEUE_PAUSED_FAILED = "Queue paused: the last turn failed.";
+const QUEUE_PAUSED_STOPPED = "Queue paused: the last turn was stopped.";
+
+// Was `send-blocked-while-running`: sending during a turn now queues instead of being ignored.
+test("queue-while-running", async () => {
+  const { launched, page } = await chatWithProject();
   await send(page, "hang");
   await expect(page.getByText(WORKING)).toBeVisible({ timeout: UI_TIMEOUT_MS });
-  await expect(page.getByTestId("composer-send")).toHaveCount(0);
+  // The send button turns into Queue; Stop stays beside it.
+  const sendButton = page.getByTestId("composer-send");
+  await expect(sendButton).toHaveAttribute("aria-label", "Queue");
+  await expect(sendButton).toHaveAttribute("data-queue", "true");
   await expect(page.getByTestId("composer-stop")).toBeVisible();
-  await screenshot(page, "send-blocked-while-running", "running");
+  await screenshot(page, "queue-while-running", "running");
   const input = page.getByTestId("composer-input");
-  await input.fill("second");
+  await input.fill("echo second");
   await input.press("Enter");
+  await expect(queuedRows(page)).toHaveCount(1);
+  await expect(input).toHaveValue("");
+  await send(page, "echo third");
+  await expect(queuedRows(page)).toHaveCount(2);
+  await expect(page.getByTestId("queued-message-text")).toHaveText(["echo second", "echo third"]);
+  // Nothing was sent: still the one running turn.
   await page.waitForTimeout(NO_SECOND_TURN_WAIT_MS);
   await expect(page.getByTestId("message-user")).toHaveCount(1);
-  await screenshot(page, "send-blocked-while-running", "enter-ignored");
+  const id = await threadId(page);
+  expect(storedQueue(launched.dataDir, id).map((q) => q.text)).toEqual(["echo second", "echo third"]);
+  await screenshot(page, "queue-while-running", "queued");
+  // The queue is the server's: a reload shows it again.
+  await page.reload();
+  await expect(queuedRows(page)).toHaveCount(2, { timeout: UI_TIMEOUT_MS });
+  await screenshot(page, "queue-while-running", "after-reload");
+  // Stop still interrupts the turn; the queue then waits for the owner.
   await page.getByTestId("composer-stop").click();
   await expect(page.getByTestId("turn-interrupted")).toBeVisible({ timeout: INTERRUPT_TIMEOUT_MS });
-  await screenshot(page, "send-blocked-while-running", "stopped");
+  await expect(page.getByTestId("queue-paused")).toHaveText(new RegExp(QUEUE_PAUSED_STOPPED));
+  await expect(page.getByTestId("queue-paused")).toHaveAttribute("data-reason", "interrupted");
+  await page.waitForTimeout(NO_SECOND_TURN_WAIT_MS);
+  await expect(page.getByTestId("message-user")).toHaveCount(1);
+  await screenshot(page, "queue-while-running", "paused-after-stop");
+  // Send now: the first goes, and the second follows once that turn completed.
+  await page.getByTestId("queue-send-now").click();
+  await expect(page.getByText("You said: echo third")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await completed(page);
+  expect(await userTexts(page)).toEqual(["hang", "echo second", "echo third"]);
+  await expect(page.getByTestId("queued-messages")).toHaveCount(0);
+  expect(storedQueue(launched.dataDir, id)).toEqual([]);
+  await screenshot(page, "queue-while-running", "sent");
+  evidence("queue-while-running", {
+    sendLabelWhileRunning: "Queue",
+    queuedBeforeStop: ["echo second", "echo third"],
+    pausedReason: "interrupted",
+    userMessages: await userTexts(page),
+  });
+});
+
+test("queue-auto-send-on-completion", async () => {
+  const { launched, page } = await chatWithProject();
+  await send(page, "queue-slow first");
+  await expect(page.getByText("Taking a moment.")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await send(page, "echo a");
+  await send(page, "echo b");
+  await expect(page.getByTestId("queued-message-text")).toHaveText(["echo a", "echo b"]);
+  await screenshot(page, "queue-auto-send-on-completion", "queued");
+  // One per completed turn, oldest first, with no window action.
+  await expect(page.getByText("You said: echo b")).toBeVisible({ timeout: SLOW_TURN_TIMEOUT_MS });
+  await completed(page);
+  expect(await userTexts(page)).toEqual(["queue-slow first", "echo a", "echo b"]);
+  await expect(page.getByTestId("queued-messages")).toHaveCount(0);
+  await expect(page.getByTestId("queue-paused")).toHaveCount(0);
+  const id = await threadId(page);
+  const facts = threadFacts(launched.dataDir, id);
+  expect(facts.turns).toBe(3);
+  expect(facts.eventTypes["turn-completed"]).toBe(3);
+  expect(storedQueue(launched.dataDir, id)).toEqual([]);
+  await screenshot(page, "queue-auto-send-on-completion", "sent");
+  evidence("queue-auto-send-on-completion", { userMessages: await userTexts(page), turns: facts.turns });
+});
+
+test("queue-remove-and-edit", async () => {
+  const { launched, page } = await chatWithProject();
+  await send(page, "hang");
+  await expect(page.getByText(WORKING)).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await send(page, "echo keep");
+  await page.getByTestId("attach-input").setInputFiles(RED_PNG);
+  await expect(page.getByTestId("attachment-chip")).toHaveAttribute("data-state", "ready", { timeout: UI_TIMEOUT_MS });
+  await send(page, "echo drop");
+  await expect(page.getByTestId("attachment-chip")).toHaveCount(0);
+  await expect(page.getByTestId("queued-message-text")).toHaveText(["echo keep", "echo drop"]);
+  // One-line rows: the attachment shows as a count.
+  await expect(queuedRows(page).nth(1).getByTestId("queued-message-attachments")).toHaveText("1");
+  await expect(queuedRows(page).nth(0).getByTestId("queued-message-attachments")).toHaveCount(0);
+  const id = await threadId(page);
+  expect(storedQueue(launched.dataDir, id)).toEqual([
+    { text: "echo keep", attachments: 0 },
+    { text: "echo drop", attachments: 1 },
+  ]);
+  await screenshot(page, "queue-remove-and-edit", "queued");
+  // Remove drops it (and its upload) for good.
+  await queuedRows(page).nth(1).getByTestId("queued-message-remove").click();
+  await expect(page.getByTestId("queued-message-text")).toHaveText(["echo keep"]);
+  expect(storedQueue(launched.dataDir, id)).toEqual([{ text: "echo keep", attachments: 0 }]);
+  const storedAttachments = (): number => {
+    const db = new DatabaseSync(join(launched.dataDir, "aftermath.db"), { readOnly: true });
+    try {
+      return (db.prepare("SELECT COUNT(*) AS n FROM attachments").get() as { n: number }).n;
+    } finally {
+      db.close();
+    }
+  };
+  // The upload goes with it (the row may update in the window a moment before the discard ends).
+  await expect.poll(storedAttachments, { timeout: UI_TIMEOUT_MS }).toBe(0);
+  const pendingAttachments = storedAttachments();
+  await screenshot(page, "queue-remove-and-edit", "removed");
+  // Edit takes it back into the composer and out of the queue.
+  await queuedRows(page).first().getByTestId("queued-message-edit").click();
+  await expect(page.getByTestId("composer-input")).toHaveValue("echo keep");
+  await expect(page.getByTestId("queued-messages")).toHaveCount(0);
+  expect(storedQueue(launched.dataDir, id)).toEqual([]);
+  await screenshot(page, "queue-remove-and-edit", "edited");
+  await page.getByTestId("composer-stop").click();
+  await expect(page.getByTestId("turn-interrupted")).toBeVisible({ timeout: INTERRUPT_TIMEOUT_MS });
+  // Nothing was left to send: no pause, and the edited text is still the owner's to send.
+  await expect(page.getByTestId("queue-paused")).toHaveCount(0);
+  await page.getByTestId("composer-send").click();
+  await expect(page.getByText("You said: echo keep")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await completed(page);
+  expect(await userTexts(page)).toEqual(["hang", "echo keep"]);
+  evidence("queue-remove-and-edit", { removed: "echo drop", edited: "echo keep", attachmentsLeft: pendingAttachments });
+});
+
+test("queue-pause-on-failure", async () => {
+  const { launched, page } = await chatWithProject();
+  await send(page, "queue-slow-fail");
+  await expect(page.getByText("Starting.")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await send(page, "echo after");
+  await expect(queuedRows(page)).toHaveCount(1);
+  await expect(page.getByTestId("turn-error")).toHaveText("Simulated agent failure", { timeout: SLOW_TURN_TIMEOUT_MS });
+  // The failed turn holds the queue back and says so.
+  await expect(page.getByTestId("queue-paused")).toHaveText(new RegExp(QUEUE_PAUSED_FAILED));
+  await expect(page.getByTestId("queue-paused")).toHaveAttribute("data-reason", "failed");
+  await page.waitForTimeout(NO_SECOND_TURN_WAIT_MS);
+  await expect(page.getByTestId("message-user")).toHaveCount(1);
+  await expect(queuedRows(page)).toHaveCount(1);
+  const id = await threadId(page);
+  expect(storedQueue(launched.dataDir, id).map((q) => q.text)).toEqual(["echo after"]);
+  await screenshot(page, "queue-pause-on-failure", "paused");
+  await page.getByTestId("queue-send-now").click();
+  await expect(page.getByText("You said: echo after")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await completed(page);
+  await expect(page.getByTestId("queued-messages")).toHaveCount(0);
+  expect(await userTexts(page)).toEqual(["queue-slow-fail", "echo after"]);
+  await screenshot(page, "queue-pause-on-failure", "sent-now");
+  evidence("queue-pause-on-failure", { pausedReason: "failed", userMessages: await userTexts(page) });
 });
 
 test("send-busy-rpc", async () => {

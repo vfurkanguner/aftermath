@@ -77,6 +77,39 @@ export type WorktreeOrigin = (typeof WORKTREE_ORIGINS)[number];
 export const ThreadStatus = Schema.Literals(["idle", "running", "awaiting-approval"]);
 export type ThreadStatus = typeof ThreadStatus.Type;
 
+/**
+ * An attachment of a queued message: `media.ts`'s `StoredAttachmentRef`, spelled out here because
+ * `media.ts` imports this file (a cycle would leave one side undefined at load).
+ */
+export const QueuedAttachment = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  mime: Schema.String,
+  kind: Schema.Literals(["image", "video"]),
+  size: NonNegativeInt,
+});
+export type QueuedAttachment = typeof QueuedAttachment.Type;
+
+/**
+ * A message the owner sent while a turn ran: held by the server, in order, and sent by it once
+ * the running turn completes (one per completed turn). Its attachments stay pending until then.
+ */
+export const QueuedMessage = Schema.Struct({
+  id: Schema.String,
+  text: Schema.String,
+  attachments: Schema.Array(QueuedAttachment),
+  createdAt: Schema.String,
+});
+export type QueuedMessage = typeof QueuedMessage.Type;
+
+/**
+ * Why a thread's queue stopped sending on its own: the turn before it `failed` or was
+ * `interrupted` (Stop, or the app restarting under it), or the queued message itself could not be
+ * sent (`unsent`: an attachment gone, say). It stays paused until the owner presses Send now.
+ */
+export const QUEUE_PAUSE_REASONS = ["failed", "interrupted", "unsent"] as const;
+export type QueuePauseReason = (typeof QUEUE_PAUSE_REASONS)[number];
+
 export const Thread = Schema.Struct({
   id: Schema.String,
   projectId: Schema.String,
@@ -111,6 +144,10 @@ export const Thread = Schema.Struct({
       baseDirty: Schema.Boolean,
     }),
   ),
+  /** Messages waiting for the running turn to end, oldest first; absent when none wait. */
+  queue: Schema.optionalKey(Schema.Array(QueuedMessage)),
+  /** Set while the queue waits for the owner's Send now; absent while it sends on its own. */
+  queuePaused: Schema.optionalKey(Schema.Literals(QUEUE_PAUSE_REASONS)),
 });
 export type Thread = typeof Thread.Type;
 

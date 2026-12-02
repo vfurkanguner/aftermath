@@ -5,6 +5,7 @@ import {
   type ApprovalDecision,
   type PermissionMode,
   type Project,
+  type QueuedMessage,
   type Thread,
   type Workspace,
   DEFAULT_PERMISSION_MODE,
@@ -338,9 +339,56 @@ export const send = async (
   const turnsBefore = turnCount(threadId);
   const r = await call((c) => c.SendMessage({ threadId, text, ...withAttachments(attachmentIds) }));
   if (r.ok) return true;
+  // A turn started between this window's look and the send (a card run, another window): the
+  // message waits behind it instead of being refused.
+  if (tagOf(r.error) === "ThreadBusy") return queueMessage(threadId, text, attachmentIds);
   if (await sendLanded(threadId, text, turnsBefore, r.error)) return true;
   fail("Could not send message", r.error, threadId);
   return false;
+};
+
+/**
+ * Puts a message in the thread's queue (a turn is running): the server sends it once the turns
+ * before it completed, or at once if the thread turned idle meanwhile. True once it is queued.
+ */
+export const queueMessage = async (
+  threadId: string,
+  text: string,
+  attachmentIds: string[] = [],
+): Promise<boolean> => {
+  set({ error: null });
+  rejections.delete(threadId);
+  const r = await call((c) => c.QueueMessage({ threadId, text, ...withAttachments(attachmentIds) }));
+  if (r.ok) return true;
+  fail("Could not queue message", r.error, threadId);
+  return false;
+};
+
+/** A queued message that was sent (or removed elsewhere) before this call reached it. */
+const QUEUED_GONE = "That message was already sent";
+
+/** Removes a queued message for good (its attachments are discarded on the server). */
+export const removeQueued = async (threadId: string, id: string): Promise<void> => {
+  const r = await call((c) => c.RemoveQueuedMessage({ threadId, id }));
+  if (!r.ok) {
+    if (tagOf(r.error) === "NotFound") set({ error: QUEUED_GONE });
+    else fail("Could not remove the queued message", r.error);
+  }
+};
+
+/** Takes a queued message out for editing; null when it is gone (sent meanwhile) or on error. */
+export const takeQueued = async (threadId: string, id: string): Promise<QueuedMessage | null> => {
+  const r = await call((c) => c.TakeQueuedMessage({ threadId, id }));
+  if (r.ok) return r.value;
+  if (tagOf(r.error) === "NotFound") set({ error: QUEUED_GONE });
+  else fail("Could not edit the queued message", r.error);
+  return null;
+};
+
+/** Resumes a paused queue: its first message is sent now. */
+export const sendQueuedNow = async (threadId: string): Promise<void> => {
+  const r = await call((c) => c.SendQueuedNow({ threadId }));
+  if (!r.ok) fail("Could not send the queued message", r.error);
 };
 
 export const interrupt = async (threadId: string): Promise<void> => {

@@ -2,6 +2,7 @@ import {
   type AttachmentRef,
   type AttachmentRejectedReason,
   type MediaKind,
+  type QueuedAttachment,
   MAX_ATTACHMENTS_PER_MESSAGE,
   MEDIA_TYPES,
   UPLOAD_CHUNK_BYTES,
@@ -147,6 +148,19 @@ const restoredItem = (id: string, restored: RestoredAttachments): TrayItem => {
   };
 };
 
+/** A queued message's attachment, taken back for editing: still pending on the server, so ready. */
+const queuedItem = (a: QueuedAttachment): TrayItem => ({
+  localId: nextLocalId(),
+  name: a.name,
+  size: a.size,
+  previewUrl: "",
+  kind: a.kind,
+  state: "ready",
+  error: null,
+  ref: null,
+  attachmentId: a.id,
+});
+
 const kindOfFile = (file: File): "image" | "video" | null => mediaKindOf(file.type);
 
 export interface AttachmentTray {
@@ -162,6 +176,8 @@ export interface AttachmentTray {
   restore(held: TrayItem[], rejection: RestoredAttachments["rejection"]): void;
   /** Revokes previews of held items once their send succeeded. */
   release(held: TrayItem[]): void;
+  /** Puts a queued message's attachments (taken back for editing) in front of the current items. */
+  adopt(attachments: ReadonlyArray<QueuedAttachment>): void;
   readyIds: string[];
   blocking: boolean;
   trayError: string | null;
@@ -370,6 +386,12 @@ export function useAttachmentTray(restored?: RestoredAttachments): AttachmentTra
 
   const release = useCallback((held: TrayItem[]) => held.forEach(revoke), []);
 
+  // The same merge as a failed send's: the limit still holds, the oldest give way.
+  const adopt = useCallback(
+    (attachments: ReadonlyArray<QueuedAttachment>) => restore(attachments.map(queuedItem), null),
+    [restore],
+  );
+
   // Leaving the chat (its panel closed, or a draft turned into its thread) discards what was
   // never sent. Deferred a microtask so a StrictMode remount (cleanup, then setup) discards nothing.
   useEffect(() => {
@@ -406,5 +428,5 @@ export function useAttachmentTray(restored?: RestoredAttachments): AttachmentTra
   );
   const blocking = items.some((i) => i.state !== "ready");
 
-  return { items, add, remove, clear, hold, restore, release, readyIds, blocking, trayError };
+  return { items, add, remove, clear, hold, restore, release, adopt, readyIds, blocking, trayError };
 }

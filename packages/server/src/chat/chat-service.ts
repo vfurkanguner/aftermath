@@ -26,6 +26,8 @@ import {
   type EventBody,
   type PermissionMode,
   type Project,
+  type QueuedMessage,
+  type QueuePauseReason,
   type RateLimitSignal,
   type SandboxMode,
   type SandboxPolicy,
@@ -74,6 +76,7 @@ import {
 } from "./coalesce.js";
 import { gitRoot } from "./git.js";
 import { makeTimingRing, ThreadHub } from "./hub.js";
+import { makeMessageQueue } from "./message-queue.js";
 
 /** After an interrupt, how long the adapter gets to end its stream before it is cut. */
 const INTERRUPT_GRACE_MS = 8_000;
@@ -253,8 +256,15 @@ interface RunningTurn {
   readonly accountId: string | undefined;
 }
 
+/** A thread's queue as the workspace shows it: its messages (none: absent) and its pause. */
+interface ThreadQueueView {
+  readonly queue: ReadonlyArray<QueuedMessage> | undefined;
+  readonly paused: QueuePauseReason | undefined;
+}
+const NO_QUEUE: ThreadQueueView = { queue: undefined, paused: undefined };
+
 /** `withUsage` false while the usage back-fill runs: a partial total is never shown as final. */
-const toThread = (row: ThreadRow, status: Thread["status"], withUsage: boolean): Thread => ({
+const toThread = (row: ThreadRow, status: Thread["status"], withUsage: boolean, queue: ThreadQueueView = NO_QUEUE): Thread => ({
   id: row.id,
   projectId: row.projectId,
   title: row.title,
@@ -269,6 +279,8 @@ const toThread = (row: ThreadRow, status: Thread["status"], withUsage: boolean):
   ...(row.lastSeq === undefined ? {} : { lastSeq: row.lastSeq }),
   ...(row.usage === undefined || !withUsage ? {} : { usage: row.usage }),
   ...(row.worktree === undefined ? {} : { worktree: row.worktree }),
+  ...(queue.queue === undefined ? {} : { queue: queue.queue }),
+  ...(queue.paused === undefined ? {} : { queuePaused: queue.paused }),
 });
 
 /** `CreateThread`'s title rule (also run by a worktree chat's create, before any git call). */
@@ -345,6 +357,24 @@ export interface ChatServiceShape {
     /** With an `actor`: whether that account is the host's owner (absent: not the owner). */
     actorIsOwner?: boolean,
   ) => Effect.Effect<{ readonly turnId: string }, NotFound | ThreadBusy | AttachmentRejected>;
+  /**
+   * The chat queue (`message-queue.ts`): a message sent while a turn runs waits on the server and
+   * is sent, as `actor`'s, once the turns before it completed. Sent at once on an idle thread
+   * whose queue is not paused.
+   */
+  readonly queueMessage: (
+    threadId: string,
+    text: string,
+    attachmentIds: ReadonlyArray<string>,
+    actor?: Actor,
+    actorIsOwner?: boolean,
+  ) => Effect.Effect<{ readonly id: string }, NotFound | AttachmentRejected>;
+  /** Drops a queued message and discards its attachments. */
+  readonly removeQueued: (threadId: string, id: string) => Effect.Effect<void, NotFound>;
+  /** Takes a queued message out for editing; its attachments stay pending. */
+  readonly takeQueued: (threadId: string, id: string) => Effect.Effect<QueuedMessage, NotFound>;
+  /** Lifts the queue's pause and sends its first message if no turn runs. */
+  readonly sendQueuedNow: (threadId: string) => Effect.Effect<void, NotFound>;
   /**
    * `actor`: the remote account stopping the turn, stored on its `turn-interrupted`. True when this
    * call asked a running turn to stop; false when there was none, or it was already stopping or
@@ -442,6 +472,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
     const accounts = yield* AccountService;
     const settings = yield* SettingsService;
     const withDb = Effect.provideContext(db);
+    const sqlClient = yield* SqlClient.SqlClient;
 
     const setupTiming = makeTimingRing();
     const nestedScanTiming = makeTimingRing();
@@ -503,15 +534,40 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         ),
       );
 
+    const queue = makeMessageQueue({
+      sql: sqlClient,
+      attachments,
+      ensureThread: (threadId) => getThread(threadId),
+      busy: (threadId) => turns.has(threadId),
+      // Defined below; only called once the service runs.
+      send: (threadId, text, attachmentIds, actor, actorIsOwner) =>
+        sendMessage(threadId, text, attachmentIds, "owner", undefined, actor, actorIsOwner),
+      workspaceChanged: Effect.suspend(() => hub.workspaceChanged),
+    });
+    // Before any turn can start: a queue the last run left behind waits for the owner.
+    yield* queue.boot.pipe(Effect.catchCause(() => log("leftover queues not paused (database)")));
+
+    const queueView = (snapshot: Effect.Success<typeof queue.snapshot>, threadId: string): ThreadQueueView => ({
+      queue: snapshot.queue(threadId),
+      paused: snapshot.paused(threadId),
+    });
+
     const threadView = (threadId: string) =>
-      Effect.map(getThread(threadId), (row) => toThread(row, hub.status(threadId), !usage.computing() && !usage.partial()));
+      Effect.gen(function* () {
+        const row = yield* getThread(threadId);
+        const queued = yield* queue.snapshot;
+        return toThread(row, hub.status(threadId), !usage.computing() && !usage.partial(), queueView(queued, threadId));
+      });
 
     const buildWorkspace: Effect.Effect<Workspace> = Effect.gen(function* () {
       const projects = yield* Projects.list().pipe(withDb);
+      const queued = yield* queue.snapshot;
       const entries = yield* Effect.forEach(projects, (project) =>
         Effect.map(Threads.listByProject(project.id).pipe(withDb), (rows) => ({
           project,
-          threads: rows.map((row) => toThread(row, hub.status(row.id), !usage.computing() && !usage.partial())),
+          threads: rows.map((row) =>
+            toThread(row, hub.status(row.id), !usage.computing() && !usage.partial(), queueView(queued, row.id)),
+          ),
         })),
       );
       return { projects: entries };
@@ -1072,8 +1128,18 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               if (turns.get(threadId) === turn) turns.delete(threadId);
               return Effect.void;
             }
+            const body = endedWith ?? failed(INTERNAL_FAILURE_MESSAGE);
             return publishEnd.pipe(
               Effect.andThen(release),
+              // The owner's queue goes before the engine hears the thread is free: a message the
+              // owner queued behind this turn is the next thing they asked for (a card run that
+              // then finds the thread busy waits for the next `thread-idle`).
+              Effect.andThen(
+                queue.afterTurn(
+                  threadId,
+                  body.type === "turn-completed" ? "completed" : body.type === "turn-failed" ? "failed" : "interrupted",
+                ),
+              ),
               // The thread is free: the engine may start a card run queued on it.
               Effect.andThen(publishActivity({ type: "thread-idle", threadId })),
               Effect.andThen(Threads.touch(threadId).pipe(withDb)),
@@ -1331,6 +1397,11 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       setSandbox,
       sendMessage: (threadId, text, attachmentIds, actor, actorIsOwner) =>
         sendMessage(threadId, text, attachmentIds, "owner", undefined, actor, actorIsOwner),
+      queueMessage: (threadId, text, attachmentIds, actor, actorIsOwner) =>
+        queue.enqueue(threadId, text, attachmentIds, actor, actorIsOwner === true),
+      removeQueued: queue.remove,
+      takeQueued: queue.take,
+      sendQueuedNow: queue.sendNow,
       sendFromBoard: (threadId, text, attachmentIds, turnMcpServers, caller, starterAccountId) =>
         sendMessage(threadId, text, attachmentIds, "board", turnMcpServers, undefined, undefined, caller, starterAccountId),
       createThreadInternal,

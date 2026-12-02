@@ -1,0 +1,7 @@
+{
+  "steps": [
+    { "type": "text", "text": "Taking a moment." },
+    { "type": "barrier", "name": "queue-slow-never-met", "count": 1000, "timeoutMs": 3000 },
+    { "type": "text", "text": " Done: {{prompt}}" }
+  ]
+}

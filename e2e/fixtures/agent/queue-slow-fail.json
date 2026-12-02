@@ -1,0 +1,7 @@
+{
+  "steps": [
+    { "type": "text", "text": "Starting." },
+    { "type": "barrier", "name": "queue-slow-fail-never-met", "count": 1000, "timeoutMs": 3000 },
+    { "type": "fail", "message": "Simulated agent failure" }
+  ]
+}

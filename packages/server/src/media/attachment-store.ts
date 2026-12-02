@@ -13,6 +13,7 @@ import {
   type MediaKind,
   type MediaMime,
   StorageError,
+  type StoredAttachmentRef,
   type TurnAttachment,
   UPLOAD_CHUNK_BYTES,
   maxBytesFor,
@@ -138,6 +139,13 @@ export interface AttachmentStoreShape {
     threadId: string,
     turnId: string,
   ) => Effect.Effect<ReadonlyArray<TurnAttachment>, AttachmentRejected>;
+  /**
+   * `bindForTurn`'s checks without the bind (a queued message's attachments stay pending until it
+   * is sent): de-duplicated, at most the limit, each one known and pending. Their refs, in order.
+   */
+  readonly checkPending: (
+    ids: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyArray<StoredAttachmentRef>, AttachmentRejected>;
   /** Returns a turn's attachments to pending: the turn they were bound to never started. */
   readonly unbindTurn: (turnId: string) => Effect.Effect<void>;
   /** Boot only, before the listener: partial uploads, expired pending rows, orphan files. */
@@ -416,6 +424,23 @@ export const attachmentStoreLayer = (dataDir: string) =>
           );
         });
 
+      const checkPending: AttachmentStoreShape["checkPending"] = (ids) =>
+        Effect.gen(function* () {
+          const unique = [...new Set(ids)];
+          if (unique.length > MAX_ATTACHMENTS_PER_MESSAGE) {
+            return yield* Effect.fail(rejected("too-many", null));
+          }
+          const refs: Array<StoredAttachmentRef> = [];
+          for (const id of unique) {
+            const row = yield* Attachments.get(id).pipe(withDb);
+            if (Option.isNone(row)) return yield* Effect.fail(rejected("unknown", null, id));
+            if (row.value.threadId !== null) return yield* Effect.fail(rejected("already-sent", row.value.kind, id));
+            const { name, mime, kind, size } = row.value;
+            refs.push({ id, name, mime, kind, size });
+          }
+          return refs;
+        });
+
       const dropClient: AttachmentStoreShape["dropClient"] = (clientId) =>
         Effect.suspend(() => {
           const owned = [...uploads.values()].filter((upload) => upload.clientId === clientId);
@@ -493,6 +518,7 @@ export const attachmentStoreLayer = (dataDir: string) =>
         commit,
         discard,
         bindForTurn,
+        checkPending,
         unbindTurn,
         collectGarbage,
         dropClient,

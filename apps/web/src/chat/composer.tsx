@@ -1,6 +1,6 @@
 import "./composer.css";
-import type { Account, AgentInfo, PermissionMode } from "@aftermath/contracts";
-import { CheckIcon, GitBranchIcon, PaperclipIcon, UserRoundIcon } from "lucide-react";
+import type { Account, AgentInfo, PermissionMode, QueuedMessage } from "@aftermath/contracts";
+import { CheckIcon, GitBranchIcon, ListPlusIcon, PaperclipIcon, UserRoundIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent } from "react";
 import {
   PromptInput,
@@ -30,18 +30,24 @@ import { useHasSideTerminal } from "@/side/side-tabs-store";
 import { cn } from "@/lib/utils";
 import {
   interrupt,
+  queueMessage,
+  removeQueued,
   send,
   setMode,
   startThread,
+  takeQueued,
   takeSendRejection,
   takeUnsent,
   takeUnsentAttachments,
+  useThreadMeta,
 } from "@/data/store";
 import { AttachmentTray } from "./attachment-tray";
 import { useAttachmentTray, type RestoredAttachments } from "./attachments";
 import { MODE_LABEL } from "./chat-header";
 import { ChatDropOverlay } from "./drop-overlay";
+import { QueuedMessages } from "./queued-messages";
 import { announceMessageSent } from "./sent-signal";
+import { awaitUserMessage, turnCount } from "@/data/use-thread";
 
 export interface DraftValues {
   agent: AgentInfo["id"];
@@ -240,6 +246,12 @@ const FIXED_AGENT_PREFIX = "Agent: ";
 const FIXED_MODEL_PREFIX = "Model: ";
 const TRUNCATE_VALUE_CLASS = "min-w-0 shrink *:data-[slot=select-value]:block *:data-[slot=select-value]:truncate";
 const PLACEHOLDER = "Message Claude";
+/** The send button while a turn runs: the message waits in the thread's queue (on the server). */
+const QUEUE_LABEL = "Queue";
+const QUEUE_HINT = "Queue: sent when the current turn completes";
+const NO_QUEUE: ReadonlyArray<QueuedMessage> = [];
+/** How long a queued message that left the queue may take to show as the thread's user message. */
+const QUEUED_SEND_LANDS_MS = 10_000;
 const ATTACH_ACCEPT = "image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm";
 const nextMode = (m: PermissionMode): PermissionMode => (m === "auto" ? "ask" : "auto");
 /** The `DataTransfer` type of a drag that carries files (a dock tab's drag does not). */
@@ -329,6 +341,35 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
   const agent = agents.find((a) => a.id === values.agent);
   const fixedModelLabel = agent?.models.find((m) => m.id === values.model)?.label ?? values.model;
   const noProject = isDraft && target.projectId === null;
+  const threadMeta = useThreadMeta(target.kind === "thread" ? target.threadId : null);
+  const queue = threadMeta?.queue ?? NO_QUEUE;
+  /** Queued ids this window took back (Edit) or removed: their leaving the queue is no send. */
+  const handledQueued = useRef(new Set<string>());
+  /** Each queued message seen here: its text and the thread's turn count when it was first seen. */
+  const queuedSeen = useRef(new Map<string, { readonly text: string; readonly turnsBefore: number }>());
+  const queueThreadId = target.kind === "thread" ? target.threadId : null;
+  /*
+   * The server sends a queued message on its own, so this window learns of the send only when the
+   * message leaves the queue. The view goes back to the bottom (`announceMessageSent`) once that
+   * message is actually the thread's newest user message, never when it was merely queued, edited
+   * or removed.
+   */
+  useEffect(() => {
+    if (queueThreadId === null) return;
+    const seen = queuedSeen.current;
+    const present = new Set(queue.map((q) => q.id));
+    for (const q of queue) {
+      if (!seen.has(q.id)) seen.set(q.id, { text: q.text, turnsBefore: turnCount(queueThreadId) });
+    }
+    for (const [id, { text, turnsBefore }] of seen) {
+      if (present.has(id)) continue;
+      seen.delete(id);
+      if (handledQueued.current.delete(id)) continue;
+      void awaitUserMessage(queueThreadId, text, turnsBefore, QUEUED_SEND_LANDS_MS).then((landed) => {
+        if (landed) announceMessageSent(queueThreadId);
+      });
+    }
+  }, [queue, queueThreadId]);
 
   const restore = (body: string) => setText((t) => (t === "" ? body : t));
 
@@ -401,7 +442,7 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
 
   const submit = async () => {
     const body = text.trim();
-    if ((body === "" && tray.readyIds.length === 0) || tray.blocking || running || noProject) return;
+    if ((body === "" && tray.readyIds.length === 0) || tray.blocking || noProject) return;
     const attachmentIds = tray.readyIds;
     const held = tray.hold();
     setText("");
@@ -437,6 +478,16 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
         tray.release(held);
         target.onThreadCreated(result.threadId);
       }
+    } else if (running) {
+      // Queued, not sent: nothing leaves yet, so the view stays where the reader is. The scroll
+      // comes when the server actually sends it (see `announceQueuedSends`).
+      if (await queueMessage(target.threadId, body, attachmentIds)) {
+        // The server holds it now: the tray's ids are no longer this composer's.
+        tray.release(held);
+      } else {
+        restore(body);
+        failed(target.threadId);
+      }
     } else {
       // Back to the bottom as the message leaves, so it and the reply are in view.
       announceMessageSent(target.threadId);
@@ -449,6 +500,27 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
     }
   };
 
+  /**
+   * Edit on a queued message: it leaves the queue and comes back here, its text after anything
+   * already typed and its attachments (still pending on the server) back in the tray.
+   */
+  const editQueued = async (message: QueuedMessage) => {
+    if (target.kind !== "thread") return;
+    handledQueued.current.add(message.id);
+    const taken = await takeQueued(target.threadId, message.id);
+    if (taken === null) {
+      // Not taken (sent meanwhile): its leaving the queue was a send after all.
+      handledQueued.current.delete(message.id);
+      return;
+    }
+    setText((t) => {
+      const joined = t.trim() === "" ? taken.text : `${t}\n${taken.text}`;
+      pendingCaret.current = joined.length;
+      return joined;
+    });
+    tray.adopt(taken.attachments);
+  };
+
   const toggleMode = () => {
     if (target.kind === "draft") target.onDraft({ ...target.draft, mode: nextMode(target.draft.mode) });
     else void setMode(target.threadId, nextMode(target.mode));
@@ -456,6 +528,18 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
 
   return (
     <div className="w-full max-w-[768px] px-6 pb-6 @max-[480px]/panel:px-3 @max-[480px]/panel:pb-3">
+      {target.kind === "thread" ? (
+        <QueuedMessages
+          threadId={target.threadId}
+          queue={queue}
+          paused={threadMeta?.queuePaused}
+          onEdit={(message) => void editQueued(message)}
+          onRemove={(message) => {
+            handledQueued.current.add(message.id);
+            void removeQueued(target.threadId, message.id);
+          }}
+        />
+      ) : null}
       <div
         ref={composerRef}
         data-testid="composer"
@@ -483,10 +567,6 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
                 caret.current = { start: input.selectionStart, end: input.selectionEnd };
               }}
               onPaste={onPaste}
-              onKeyDown={(e) => {
-                // Enter must never start a second turn while one runs.
-                if (running && e.key === "Enter" && !e.shiftKey) e.preventDefault();
-              }}
             />
           </PromptInputBody>
           <PromptInputFooter>
@@ -635,16 +715,34 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
               </Button>
             </PromptInputTools>
             {running ? (
-              <Button
-                type="button"
-                size="icon"
-                data-testid="composer-stop"
-                aria-label="Stop"
-                className="shrink-0 rounded-full bg-accent text-accent-foreground"
-                onClick={() => target.kind === "thread" && void interrupt(target.threadId)}
-              >
-                <span className="size-3 rounded-[2px] bg-current" />
-              </Button>
+              // While a turn runs, sending queues (Enter too) and Stop still ends the turn.
+              <>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <PromptInputSubmit
+                      data-testid="composer-send"
+                      data-queue="true"
+                      aria-label={QUEUE_LABEL}
+                      disabled={(text.trim() === "" && tray.readyIds.length === 0) || tray.blocking}
+                      className="shrink-0 rounded-full"
+                      variant="ghost"
+                    >
+                      <ListPlusIcon className="size-4" />
+                    </PromptInputSubmit>
+                  </TooltipTrigger>
+                  <TooltipContent side="top">{QUEUE_HINT}</TooltipContent>
+                </Tooltip>
+                <Button
+                  type="button"
+                  size="icon"
+                  data-testid="composer-stop"
+                  aria-label="Stop"
+                  className="shrink-0 rounded-full bg-accent text-accent-foreground"
+                  onClick={() => target.kind === "thread" && void interrupt(target.threadId)}
+                >
+                  <span className="size-3 rounded-[2px] bg-current" />
+                </Button>
+              </>
             ) : (
               <PromptInputSubmit
                 data-testid="composer-send"

@@ -26,12 +26,18 @@ const byId = SqlSchema.findOneOption({
   Result: AttachmentRow,
   execute: (id) => query(`SELECT ${COLUMNS} FROM attachments WHERE id = ?`, [id]),
 });
+/**
+ * A queued message's attachments (0021) stay pending until the queue sends it, however long that
+ * takes: like a card's images, the boot sweep never expires them.
+ */
+const QUEUED_ATTACHMENT =
+  "SELECT 1 FROM queued_messages q, json_each(q.attachments) j WHERE json_extract(j.value, '$.id') = attachments.id";
 const pendingBefore = SqlSchema.findAll({
   Request: Schema.String,
   Result: AttachmentRow,
   execute: (iso) =>
     query(
-      `SELECT ${COLUMNS} FROM attachments WHERE thread_id IS NULL AND created_at < ? AND NOT EXISTS (SELECT 1 FROM card_attachments ca WHERE ca.attachment_id = attachments.id) ORDER BY created_at, rowid`,
+      `SELECT ${COLUMNS} FROM attachments WHERE thread_id IS NULL AND created_at < ? AND NOT EXISTS (SELECT 1 FROM card_attachments ca WHERE ca.attachment_id = attachments.id) AND NOT EXISTS (${QUEUED_ATTACHMENT}) ORDER BY created_at, rowid`,
       [iso],
     ),
 });
@@ -109,7 +115,7 @@ export const remove = (id: string) =>
   }).pipe(Effect.orDie);
 
 /**
- * The sweep's delete: only a still-pending attachment no card links. Returns whether a row was
+ * The sweep's delete: only a still-pending attachment no card links and no queued message holds. Returns whether a row was
  * deleted. `Cards.addImage` links in one statement that re-checks the attachment, so a link
  * and this delete can never both win.
  */
@@ -117,13 +123,16 @@ export const removeUnlinkedPending = (id: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const rows = yield* sql`DELETE FROM attachments WHERE id = ${id} AND thread_id IS NULL
-      AND NOT EXISTS (SELECT 1 FROM card_attachments ca WHERE ca.attachment_id = attachments.id) RETURNING id`;
+      AND NOT EXISTS (SELECT 1 FROM card_attachments ca WHERE ca.attachment_id = attachments.id)
+      AND NOT EXISTS (SELECT 1 FROM queued_messages q, json_each(q.attachments) j WHERE json_extract(j.value, '$.id') = attachments.id)
+      RETURNING id`;
     return rows.length > 0;
   }).pipe(Effect.orDie);
 
 /**
  * Pending attachments created before `iso` (an ISO-8601 UTC string), oldest first. A card's
- * images are pending until a run sends them and never expire: they are skipped here.
+ * images and a queued message's attachments are pending until sent and never expire: they are
+ * skipped here.
  */
 export const pendingOlderThan = (iso: string) => pendingBefore(iso).pipe(Effect.orDie);
 

@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
  * exists") and the app stops at "Server failed to start". This undoes the migrations added after
  * those helpers were written, newest first, on an open database:
  *
+ * - 0021_message_queue: `queued_messages`, `queue_pauses`;
  * - 0020_remote_activity: `remote_activity`;
  * - 0019_actor: `messages.actor`, `card_activity.actor`, `terminal_opens`;
  * - 0018_attachment_account: `attachments.account_id`;
@@ -18,8 +19,8 @@ import { fileURLToPath } from "node:url";
  * Idempotent: a database without them is left as it is.
  */
 
-/** The newest migration this helper undoes (`0020_remote_activity`). */
-export const UNDONE_THROUGH_MIGRATION_ID = 20;
+/** The newest migration this helper undoes (`0021_message_queue`). */
+export const UNDONE_THROUGH_MIGRATION_ID = 21;
 const MIGRATIONS_SOURCE = fileURLToPath(new URL("../../packages/server/src/db/migrations.ts", import.meta.url));
 
 /** The server's head migration: the newest `"00NN_name":` key of its migration list. */
@@ -42,6 +43,11 @@ export function undoMigrationsSinceAuth(db: DatabaseSync): { dropped: string[] }
     );
   }
   const dropped: string[] = [];
+  for (const table of ["queued_messages", "queue_pauses"]) {
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) === undefined) continue;
+    db.exec(`DROP TABLE "${table}"`);
+    dropped.push(table);
+  }
   for (const table of ["messages", "card_activity"]) {
     if (!hasColumn(db, table, "actor")) continue;
     db.exec(`ALTER TABLE "${table}" DROP COLUMN "actor"`);

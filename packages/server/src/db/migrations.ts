@@ -413,6 +413,33 @@ const remoteActivityMigration = Effect.gen(function* () {
   yield* sql`CREATE INDEX IF NOT EXISTS remote_activity_by_project ON remote_activity (project_id, at)`;
 });
 
+/**
+ * 0021 (chat queue): messages sent while a turn ran, waiting to be sent by the server. `position`
+ * orders a thread's queue (a message put back keeps its place); `attachments` is the JSON of the
+ * refs it was queued with (the rows stay pending until it is sent); `actor` (JSON, as 0019's) and
+ * `actor_is_owner` are who queued it, so its turn runs as theirs. A thread's row in
+ * `queue_pauses` stops the queue sending on its own until the owner's Send now.
+ */
+const messageQueueMigration = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`CREATE TABLE IF NOT EXISTS queued_messages (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    attachments TEXT NOT NULL DEFAULT '[]',
+    actor TEXT,
+    actor_is_owner INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  )`;
+  yield* sql`CREATE INDEX IF NOT EXISTS queued_messages_by_thread ON queued_messages (thread_id, position)`;
+  yield* sql`CREATE TABLE IF NOT EXISTS queue_pauses (
+    thread_id TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+    reason TEXT NOT NULL,
+    at TEXT NOT NULL
+  )`;
+});
+
 export const migrations = {
   "0001_init": init,
   "0002_attachments": attachments,
@@ -434,4 +461,5 @@ export const migrations = {
   "0018_attachment_account": attachmentAccountMigration,
   "0019_actor": actorMigration,
   "0020_remote_activity": remoteActivityMigration,
+  "0021_message_queue": messageQueueMigration,
 };
