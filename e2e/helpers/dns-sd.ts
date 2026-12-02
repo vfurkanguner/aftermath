@@ -11,7 +11,8 @@ const DNS_SD = "/usr/bin/dns-sd";
 const DOMAIN = "local";
 /** `packages/server/src/remote/dns-sd.ts`: the guard's `$0`. */
 const GUARD_ARGV0 = "aftermath-dns-sd-guard";
-const BROWSE_LINE = /^\S+\s+(Add|Rmv)\s+\d+\s+\d+\s+\S+\s+\S+\s+(.+)$/;
+/** `dns-sd` prints the time as `%2d:…` in local time, so before 10:00 a line starts with a space. */
+const BROWSE_LINE = /^\s*\S+\s+(Add|Rmv)\s+\d+\s+\d+\s+\S+\s+\S+\s+(.+)$/;
 const REACHED = /can be reached at (\S+):(\d+) /;
 
 /** The single-digit local hour the morning zone is picked for (`dns-sd` space-pads hours 0–9). */
