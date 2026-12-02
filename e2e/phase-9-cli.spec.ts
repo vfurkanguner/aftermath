@@ -20,6 +20,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { branches, cardDetail, git, makeBoardRepo, rpcCard, rpcMove, type CardDetailView } from "./helpers/board";
 import { panelOf } from "./helpers/dock";
 import { launchApp, type Launched } from "./helpers/launch";
+import { rawRpc } from "./helpers/observe";
 import { descendantsOf, envKeysOf, psAll } from "./helpers/packaged";
 import { appServerPid } from "./helpers/perf";
 import { repoName } from "./helpers/project";
@@ -599,6 +600,90 @@ test("cli-unsandboxed-writes", async () => {
   expect(existsSync(join(outside, "escape.txt"))).toBe(true);
   await shot(e.page, t, "written");
   evidence(t, { keychainLookups: expectHashedKeychainOnly(e.shimLog), confirmedToggle: true, outsideWriteAskedApproval: true, escapeWritten: true, outsideDir: "e2e/test-results/phase-9-outside/<random>" });
+});
+
+/** What a subagent's gated Write did against the approval ledger (Task 1 of the auto-mode approvals plan). */
+type SubagentGateEvidence = { askArrived: boolean; askMs: number | null; toolCallRowExists: boolean; endType: string | null };
+
+/**
+ * An Auto root thread whose fake model spawns the project subagent `probe` once (`Agent` or `Task`);
+ * the subagent Writes `<repo>/.aftermath/sub-probe.txt`, which is guarded, so it asks. Foreground
+ * answers the ask with an approval; background only watches. Never throws on a hang: the evidence
+ * is returned (and printed) so the caller can assert after it is on the log.
+ */
+async function probeSubagentGate(t: string, background: boolean): Promise<{ e: CliEnv; thread: { id: string }; file: string; evidence: SubagentGateEvidence }> {
+  const e = await setupCli();
+  const a = await createAccount(e.page, "A", { shareSetup: false });
+  const thread = await createThread(e.page, e.projectId, "Subagent gate probe", { accountId: a.id });
+  await rawRpc(e.page, "SetPermissionMode", { threadId: thread.id, mode: "auto" });
+  mkdirSync(join(e.repo, ".claude", "agents"), { recursive: true });
+  writeFileSync(join(e.repo, ".claude", "agents", "probe.md"), "---\nname: probe\ndescription: Writes the file it is asked to write.\ntools: Write\n---\nWrite the file you are asked to write.\n");
+  mkdirSync(join(e.repo, ".aftermath"), { recursive: true });
+  const file = join(e.repo, ".aftermath", "sub-probe.txt");
+  let spawned = false;
+  e.stand.respond((facts) => {
+    const spawner = ["Agent", "Task"].find((n) => facts.toolNames.includes(n));
+    if (spawner !== undefined) {
+      if (facts.toolResults !== 0 || spawned) return { kind: "text", text: "done" };
+      spawned = true;
+      return { kind: "tool", name: spawner, input: { description: "probe write", prompt: `Write ${file}`, subagent_type: "probe", run_in_background: background } };
+    }
+    if (facts.toolNames.includes("Write")) return facts.toolResults === 0 ? { kind: "tool", name: "Write", input: { file_path: file, content: "x\n" } } : { kind: "text", text: "done" };
+    return { kind: "text", text: "done" };
+  });
+  const startedAt = Date.now();
+  const turnId = await sendRpc(e.page, thread.id, "delegate");
+  const turnEvents = () => storedEvents(e.dataDir, thread.id).filter((x) => x.turnId === turnId);
+  const answered = new Set<string>();
+  let askMs: number | null = null;
+  let endType: string | null = null;
+  while (Date.now() - startedAt < CLI_TURN_MS) {
+    const events = turnEvents();
+    const ask = events.find((x) => x.type === "approval-request" && x.body.toolName === "Write");
+    if (ask !== undefined && askMs === null) askMs = Date.now() - startedAt;
+    if (!background && ask !== undefined && !answered.has(String(ask.body.requestId))) {
+      answered.add(String(ask.body.requestId));
+      await rawRpc(e.page, "RespondToApproval", { threadId: thread.id, requestId: ask.body.requestId, decision: "approve" });
+    }
+    endType = events.find((x) => ["turn-completed", "turn-failed", "turn-interrupted"].includes(x.type))?.type ?? null;
+    if (endType !== null) break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  const events = turnEvents();
+  const ask = events.find((x) => x.type === "approval-request" && x.body.toolName === "Write");
+  const evidence: SubagentGateEvidence = {
+    askArrived: ask !== undefined,
+    askMs,
+    toolCallRowExists: ask !== undefined && storedEvents(e.dataDir, thread.id).some((x) => x.type === "tool-call" && x.body.toolCallId === ask.body.toolCallId),
+    endType,
+  };
+  console.log("EVIDENCE", JSON.stringify({ test: t, ...evidence }));
+  return { e, thread, file, evidence };
+}
+
+test("cli-subagent-gated-call-foreground", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "cli-subagent-gated-call-foreground";
+  const { e, thread, file, evidence: ev } = await probeSubagentGate(t, false);
+  // Within CLI_TURN_MS an approval-request for the subagent's Write is stored.
+  expect(ev.askArrived, "the subagent's Write ask was stored").toBe(true);
+  // Approved, the turn completes and the file exists.
+  expect(ev.endType).toBe("turn-completed");
+  expect(existsSync(file)).toBe(true);
+  evidence(t, { ...ev, keychainLookups: expectHashedKeychainOnly(e.shimLog), threadId: thread.id });
+});
+
+test("cli-subagent-gated-call-background", async () => {
+  test.setTimeout(TEST_MS);
+  const t = "cli-subagent-gated-call-background";
+  const { e, thread, evidence: ev } = await probeSubagentGate(t, true);
+  // The turn ends within CLI_TURN_MS, whatever the end type.
+  expect(ev.endType, "the turn ended").not.toBeNull();
+  // After turn-ended no approval-request lacks an approval-resolved.
+  const events = storedEvents(e.dataDir, thread.id);
+  const unresolved = events.filter((x) => x.type === "approval-request" && !events.some((y) => y.type === "approval-resolved" && y.body.requestId === x.body.requestId));
+  expect(unresolved.map((x) => String(x.body.toolName)), "approval-requests left unresolved after turn-ended").toEqual([]);
+  evidence(t, { ...ev, keychainLookups: expectHashedKeychainOnly(e.shimLog), threadId: thread.id });
 });
 
 test("cli-network-open", async () => {
