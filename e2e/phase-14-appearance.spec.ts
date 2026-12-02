@@ -139,8 +139,12 @@ test("composer-worktree-toggle-reads-on", async () => {
   const { launched, page, draft } = await withDraft();
   const toggle = draft.getByTestId("composer-worktree-toggle");
   await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  // Read once the button's colour transition (--motion-fast) has finished, never mid-way.
   const look = () =>
-    toggle.evaluate((el) => {
+    toggle.evaluate(async (el) => {
+      // A style read first, so a transition the last state change starts is already running.
+      void getComputedStyle(el).color;
+      await Promise.all(el.getAnimations().map((a) => a.finished.catch(() => undefined)));
       const s = getComputedStyle(el);
       return { bg: s.backgroundColor, color: s.color, shadow: s.boxShadow, icons: el.querySelectorAll("svg").length };
     });
