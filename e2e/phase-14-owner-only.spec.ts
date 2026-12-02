@@ -1235,6 +1235,8 @@ test("owner-only-cli-owner-hooks", async () => {
   const hookCalls = existsSync(marker) ? readFileSync(marker, "utf8").trim().split("\n") : [];
   expect(hookCalls.some((l) => l.startsWith("settings\t")), "the owner's settings hook ran").toBe(true);
   expect(hookCalls.some((l) => l.startsWith("plugin\t")), "the plugin's hook ran").toBe(true);
+  // Measured on the pinned CLI before any product change: our `ask` holds against both `allow`s.
+  // The product's hook now also answers `deny` for the deny classes (the config write here).
   expect.soft(personAsks, "C's Write and Bash still asked past both allow hooks; the config write did not ask").toEqual(["ask-mode", "ask-mode"]);
   const wrote = { inside: existsSync(inside), config: existsSync(config), bash: existsSync(bashOut) };
   expect.soft(wrote, "nothing C's turn tried landed").toEqual({ inside: false, config: false, bash: false });
@@ -1300,7 +1302,8 @@ test("owner-only-cli-owner-plugin-mcp", async () => {
   const personNames = offered(from);
   expect(spawned, "the fake model started the subagent on C's turn").toBe(true);
   expect.soft(personNames.filter((n) => OWNER_TOOLS.test(n)), "C's turn gets neither the plugin's nor the agent's MCP server").toEqual([]);
-  // Whatever the CLI offers, C's turn may never call them: the gate refuses a non-Aftermath MCP tool.
+  // Measured on the pinned CLI (red-first run, before any product change): strict MCP drops both, so
+  // nothing more is blocked in the product. A CLI that stops dropping them turns this test red.
   evidence(t, {
     plugin: "probe@aftermath-fixture, .mcp.json plugprobe (stub, tool plug_ping)",
     agent: "account agents/mcpprobe.md, frontmatter mcpServers agentprobe (stub, tool agent_ping)",
