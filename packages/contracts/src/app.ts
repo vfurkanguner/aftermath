@@ -25,7 +25,11 @@ export type ServerStats = typeof ServerStats.Type;
 
 export const AppRpcs = RpcGroup.make(
   Rpc.make("GetAppInfo", { payload: {}, success: AppInfo }),
-  /** Always on and token-guarded; `reset: true` resets the loop-delay histogram after reading it. */
+  /**
+   * Always on and token-guarded. The loop delay is measured only between calls: `reset: true`
+   * starts a fresh loop-delay window after reading, a call without it ends the window (an idle
+   * server keeps no histogram timer running). Never armed: the loop delay reads 0.
+   */
   Rpc.make("GetServerStats", {
     payload: { reset: Schema.optionalKey(Schema.Boolean) },
     success: ServerStats,
