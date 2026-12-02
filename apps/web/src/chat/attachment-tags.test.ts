@@ -1,5 +1,14 @@
 import { describe, expect, test } from "vite-plus/test";
-import { compactTags, onlyTags, removeTag, renameTags, splitTags, tagKindOf, type TagLabel } from "./attachment-tags";
+import {
+  compactTags,
+  mirrorSegments,
+  onlyTags,
+  removeTag,
+  renameTags,
+  splitTags,
+  tagKindOf,
+  type TagLabel,
+} from "./attachment-tags";
 
 /*
  * The tag helpers are pure string work the composer and a sent message both lean on; a wrong
@@ -166,5 +175,23 @@ describe("tagKindOf", () => {
     { tag: "[File #12]", kind: "file" },
   ])("$tag is $kind", ({ tag, kind }) => {
     expect(tagKindOf(tag)).toBe(kind);
+  });
+});
+
+describe("mirrorSegments", () => {
+  const tags = ["[Image #1]"];
+  test("adds a trailing space after a final newline", () => {
+    expect(mirrorSegments("see [Image #1]\n", tags)).toEqual([
+      { text: "see ", tag: false },
+      { text: "[Image #1]", tag: true },
+      { text: "\n", tag: false },
+      { text: " ", tag: false },
+    ]);
+  });
+  test("leaves text without a final newline as splitTags cuts it", () => {
+    expect(mirrorSegments("[Image #1] x", tags)).toEqual(splitTags("[Image #1] x", tags));
+  });
+  test("does not mark a tag that names no tray attachment", () => {
+    expect(mirrorSegments("[Image #9]", tags)).toEqual([{ text: "[Image #9]", tag: false }]);
   });
 });

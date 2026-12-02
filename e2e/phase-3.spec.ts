@@ -480,6 +480,81 @@ const tagsOf = (scope: Locator): Promise<string[]> =>
 const chipTags = (page: Page): Promise<(string | null)[]> =>
   chips(page).evaluateAll((els) => els.map((el) => el.getAttribute("data-tag")));
 
+/**
+ * The composer's tag highlight, probed against the textarea itself: for each visible tint, the
+ * textarea caret offsets hit-tested at its first glyph's left edge and its last glyph's right edge.
+ * The mirror is `pointer-events: none` and under the textarea, so the hit test lands on the
+ * textarea; a tint that sits exactly under its tag reads back the tag's own start and end.
+ */
+type MarkProbe = { offset: number; end: number; atStart: number | null; atEnd: number | null };
+const probeMarks = (page: Page): Promise<MarkProbe[]> =>
+  page.evaluate(() => {
+    const input = document.querySelector<HTMLTextAreaElement>('[data-testid="composer-input"]')!;
+    const r = input.getBoundingClientRect();
+    const clip = {
+      left: r.left + input.clientLeft,
+      top: r.top + input.clientTop,
+      right: r.left + input.clientLeft + input.clientWidth,
+      bottom: r.top + input.clientTop + input.clientHeight,
+    };
+    const inside = (b: DOMRect) =>
+      b.left >= clip.left - 0.5 && b.right <= clip.right + 0.5 && b.top >= clip.top - 0.5 && b.bottom <= clip.bottom + 0.5;
+    const caretAt = (x: number, y: number): number | null => {
+      const pos = document.caretPositionFromPoint(x, y);
+      return pos !== null && pos.offsetNode === input ? pos.offset : null;
+    };
+    const out: Array<{ offset: number; end: number; atStart: number | null; atEnd: number | null }> = [];
+    for (const mark of document.querySelectorAll<HTMLElement>('[data-testid="composer-tag-mark"]')) {
+      const node = mark.firstChild;
+      if (node === null) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const rects = [...range.getClientRects()].filter((b) => b.width > 0);
+      const first = rects[0];
+      const last = rects.at(-1);
+      if (first === undefined || last === undefined || !rects.every(inside)) continue;
+      const offset = Number(mark.dataset.offset);
+      out.push({
+        offset,
+        end: offset + (node.textContent ?? "").length,
+        atStart: caretAt(first.left + 1, first.top + first.height / 2),
+        atEnd: caretAt(last.right - 1, last.top + last.height / 2),
+      });
+    }
+    return out;
+  });
+/** The probes whose tint does not sit exactly under its tag (empty when every one is aligned). */
+const misaligned = (probes: MarkProbe[]): MarkProbe[] =>
+  probes.filter((p) => p.atStart !== p.offset || p.atEnd !== p.end);
+/** Where the mirror's box or text metrics differ from the textarea's (empty when they match). */
+const boxesMatch = (page: Page): Promise<string[]> =>
+  page.evaluate(() => {
+    const input = document.querySelector<HTMLElement>('[data-testid="composer-input"]')!;
+    const mirror = document.querySelector<HTMLElement>('[data-testid="composer-tag-highlight"]')!;
+    const a = input.getBoundingClientRect();
+    const b = mirror.getBoundingClientRect();
+    const diffs: string[] = [];
+    for (const side of ["top", "right", "bottom", "left"] as const) {
+      if (Math.abs(a[side] - b[side]) > 0.5) diffs.push(`${side}: ${a[side]} vs ${b[side]}`);
+    }
+    const ca = getComputedStyle(input);
+    const cb = getComputedStyle(mirror);
+    const props = [
+      "fontFamily",
+      "fontSize",
+      "lineHeight",
+      "letterSpacing",
+      "paddingLeft",
+      "paddingTop",
+      "whiteSpace",
+      "overflowWrap",
+      "scrollbarGutter",
+    ] as const;
+    for (const p of props) if (ca[p] !== cb[p]) diffs.push(`${p}: ${ca[p]} vs ${cb[p]}`);
+    return diffs;
+  });
+const highlightMarks = (page: Page): Locator => page.getByTestId("composer-tag-mark");
+
 test("attachment-tags", async () => {
   const { page } = await chatWithProject();
   const input = page.getByTestId("composer-input");
@@ -498,6 +573,25 @@ test("attachment-tags", async () => {
   const kindsOf = (scope: Locator) =>
     scope.getByTestId("attachment-tag").evaluateAll((els) => els.map((el) => el.getAttribute("data-tag-kind")));
   expect(await kindsOf(page.getByTestId("attachment-tray"))).toEqual(["image", "image", "file"]);
+  // The input tints each tag behind its text, exactly under it, in its chip's colour.
+  const highlight = page.getByTestId("composer-tag-highlight");
+  await expect(highlight).toHaveAttribute("aria-hidden", "true");
+  await expect(highlightMarks(page)).toHaveCount(3);
+  expect(
+    await highlightMarks(page).evaluateAll((els) => els.map((el) => el.getAttribute("data-tag-kind"))),
+  ).toEqual(["image", "image", "file"]);
+  await expect.poll(() => boxesMatch(page)).toEqual([]);
+  const tagged = await probeMarks(page);
+  expect(tagged).toHaveLength(3);
+  expect(misaligned(tagged)).toEqual([]);
+  for (const kind of ["image", "file"] as const) {
+    const bgOf = (l: Locator) => l.evaluate((el) => getComputedStyle(el).backgroundColor);
+    const [markBg, chipBg] = await resolveRgb(page, [
+      await bgOf(page.locator(`[data-testid="composer-tag-mark"][data-tag-kind="${kind}"]`).first()),
+      await bgOf(page.getByTestId("attachment-tray").locator(`[data-tag-kind="${kind}"]`).first()),
+    ]);
+    expect(markBg, `${kind} tint matches its chip`).toEqual(chipBg);
+  }
   // Each theme's tag colours stay readable and the two kinds stay apart.
   const tray = page.getByTestId("attachment-tray");
   const paint = (tag: Locator) =>
@@ -518,10 +612,58 @@ test("attachment-tags", async () => {
   // Removing a chip takes its tag out of the text; its number is never handed out again.
   await chips(page).first().getByTestId("attachment-remove").click();
   await expect(input).toHaveValue("echo look at [Image #2] [File #3] ");
+  await expect(highlightMarks(page)).toHaveCount(2);
+  await expect.poll(async () => misaligned(await probeMarks(page))).toEqual([]);
+  expect(await probeMarks(page)).toHaveLength(2);
   await attach(page, [{ path: media("red.png"), mime: "image/png" }]);
   await expect(input).toHaveValue("echo look at [Image #2] [File #3] [Image #4] ");
   await expect(readyChips(page)).toHaveCount(3, { timeout: UI_TIMEOUT_MS });
   expect(await chipTags(page)).toEqual(["[Image #2]", "[File #3]", "[Image #4]"]);
+
+  // A draft taller than the input: the tints scroll with the text, down to the last empty line.
+  const lorem = Array.from({ length: 40 }, () => "lorem ipsum ");
+  lorem[5] += "[Image #2]\n";
+  lorem[20] += "[File #3]\n";
+  lorem[34] += "[Image #4] ";
+  await input.fill(`${lorem.join("")}\n\n`);
+  await expect(highlightMarks(page)).toHaveCount(3);
+  await input.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  const scrollTops = () =>
+    page.evaluate(() => [
+      document.querySelector('[data-testid="composer-input"]')!.scrollTop,
+      document.querySelector('[data-testid="composer-tag-highlight"]')!.scrollTop,
+    ]);
+  await expect
+    .poll(async () => {
+      const [inputTop, mirrorTop] = await scrollTops();
+      return inputTop! > 0 && inputTop === mirrorTop;
+    })
+    .toBe(true);
+  await expect.poll(() => boxesMatch(page)).toEqual([]);
+  const scrolled = await probeMarks(page);
+  expect(scrolled.length).toBeGreaterThan(0);
+  expect(misaligned(scrolled)).toEqual([]);
+  await screenshot(page, "attachment-tags", "scrolled");
+
+  // A narrow panel rewraps the text; the tints rewrap with it (a tag may break at its space).
+  const composer = page.getByTestId("composer");
+  await composer.evaluate((el) => {
+    el.style.width = "320px";
+  });
+  await expect.poll(() => boxesMatch(page)).toEqual([]);
+  await expect
+    .poll(async () => {
+      const probes = await probeMarks(page);
+      return probes.length > 0 && misaligned(probes).length === 0;
+    })
+    .toBe(true);
+  expect(misaligned(await probeMarks(page))).toEqual([]);
+  await screenshot(page, "attachment-tags", "narrow");
+  await composer.evaluate((el) => {
+    el.style.removeProperty("width");
+  });
 
   // Deleting a tag's text keeps the attachment.
   await input.fill("echo compare [Image #4] with [Image #2]");
