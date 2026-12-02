@@ -1,6 +1,5 @@
 "use client";
 
-import { Badge } from "@/components/ui/badge";
 import {
   Collapsible,
   CollapsibleContent,
@@ -8,61 +7,98 @@ import {
 } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
 import type { ToolUIPart } from "ai";
-import {
-  CheckCircleIcon,
-  ChevronDownIcon,
-  CircleIcon,
-  ClockIcon,
-  WrenchIcon,
-  XCircleIcon,
-} from "lucide-react";
+import { ChevronRightIcon } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 import { isValidElement } from "react";
-import { CodeBlock } from "./code-block";
 
-export type ToolProps = ComponentProps<typeof Collapsible>;
+/*
+ * A tool call drawn as a terminal line: one monospace row on the app's
+ * darkest surface, a `$` prompt for shell commands, and a status mark at the
+ * end of the line instead of a pill. Expanded, it shows the transcript as
+ * plain text, the way a terminal would.
+ */
 
-export const Tool = ({ className, ...props }: ToolProps) => (
+const MONO = "font-mono text-[12.5px] leading-5";
+
+export type ToolProps = ComponentProps<typeof Collapsible> & {
+  /** A row inside a command group: the group draws the frame, the row only its divider. */
+  grouped?: boolean;
+};
+
+export const Tool = ({ className, grouped = false, ...props }: ToolProps) => (
   <Collapsible
-    className={cn("not-prose mb-4 w-full rounded-md border", className)}
+    className={cn(
+      "not-prose group/tool w-full overflow-hidden bg-bg",
+      grouped ? "border-border border-b last:border-b-0" : "mb-2 rounded-md border border-border",
+      MONO,
+      className
+    )}
     {...props}
   />
 );
 
+type State = ToolUIPart["state"];
+
+const STATUS: Record<State, { label: string; mark: ReactNode }> = {
+  "input-streaming": { label: "Pending", mark: <Cursor /> },
+  "input-available": { label: "Running", mark: <Cursor /> },
+  "approval-requested": {
+    label: "Awaiting approval",
+    mark: <span className="text-warn">waiting</span>,
+  },
+  "approval-responded": { label: "Responded", mark: <Cursor /> },
+  "output-available": {
+    label: "Completed",
+    mark: <span className="text-ok">✓</span>,
+  },
+  "output-error": {
+    label: "Error",
+    mark: <span className="text-danger">✗ failed</span>,
+  },
+  "output-denied": {
+    label: "Denied",
+    mark: <span className="text-danger">✗ denied</span>,
+  },
+};
+
+function Cursor() {
+  return (
+    <span
+      aria-hidden
+      className="inline-block h-[1.05em] w-[0.55em] translate-y-[0.15em] bg-text-muted motion-safe:animate-[tool-cursor-blink_1s_steps(1)_infinite]"
+    />
+  );
+}
+
+/**
+ * A summary that ends in a path ("Read /a/long/dir/file.ts") gives way in the middle, not at the
+ * end: the directories truncate, the file name stays whole.
+ */
+function PathTail({ text }: { text: string }) {
+  const cut = text.lastIndexOf("/");
+  if (cut <= 0 || cut === text.length - 1) {
+    return <span className="min-w-0 truncate text-text">{text}</span>;
+  }
+  return (
+    <span className="flex min-w-0 text-text">
+      <span className="min-w-0 truncate">{text.slice(0, cut + 1)}</span>
+      <span className="max-w-full shrink-0 truncate">{text.slice(cut + 1)}</span>
+    </span>
+  );
+}
+
 export type ToolHeaderProps = {
   title?: string;
   type: ToolUIPart["type"];
-  state: ToolUIPart["state"];
+  state: State;
+  /** Draw the title as a shell command after a `$` prompt. */
+  prompt?: boolean;
+  /**
+   * What the line says instead of the title (a command's own description, "Counted files in
+   * each folder"); the title stays the hover text, so the exact command is one hover away.
+   */
+  label?: string;
   className?: string;
-};
-
-const getStatusBadge = (status: ToolUIPart["state"]) => {
-  const labels: Record<ToolUIPart["state"], string> = {
-    "input-streaming": "Pending",
-    "input-available": "Running",
-    "approval-requested": "Awaiting Approval",
-    "approval-responded": "Responded",
-    "output-available": "Completed",
-    "output-error": "Error",
-    "output-denied": "Denied",
-  };
-
-  const icons: Record<ToolUIPart["state"], ReactNode> = {
-    "input-streaming": <CircleIcon className="size-4" />,
-    "input-available": <ClockIcon className="size-4 animate-pulse" />,
-    "approval-requested": <ClockIcon className="size-4 text-yellow-600" />,
-    "approval-responded": <CheckCircleIcon className="size-4 text-blue-600" />,
-    "output-available": <CheckCircleIcon className="size-4 text-green-600" />,
-    "output-error": <XCircleIcon className="size-4 text-red-600" />,
-    "output-denied": <XCircleIcon className="size-4 text-orange-600" />,
-  };
-
-  return (
-    <Badge className="gap-1.5 rounded-full text-xs" variant="secondary">
-      {icons[status]}
-      {labels[status]}
-    </Badge>
-  );
 };
 
 export const ToolHeader = ({
@@ -70,54 +106,87 @@ export const ToolHeader = ({
   title,
   type,
   state,
+  prompt = false,
+  label,
   ...props
-}: ToolHeaderProps) => (
-  <CollapsibleTrigger
-    className={cn(
-      "flex w-full items-center justify-between gap-4 p-3",
-      className
-    )}
-    {...props}
-  >
-    <div className="flex items-center gap-2">
-      <WrenchIcon className="size-4 text-muted-foreground" />
-      <span className="font-medium text-sm">
-        {title ?? type.split("-").slice(1).join("-")}
+}: ToolHeaderProps) => {
+  const text = title ?? type.split("-").slice(1).join("-");
+  const status = STATUS[state];
+  return (
+    <CollapsibleTrigger
+      className={cn(
+        "flex w-full items-center gap-2 px-3 py-2 text-left outline-none hover:bg-surface focus-visible:bg-surface focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset",
+        className
+      )}
+      title={text}
+      {...props}
+    >
+      <ChevronRightIcon
+        aria-hidden
+        className="size-3.5 shrink-0 text-text-muted transition-transform duration-[var(--motion-fast)] group-data-[state=open]/tool:rotate-90"
+      />
+      {prompt && label === undefined && (
+        <span aria-hidden className="shrink-0 select-none text-text-muted">
+          $
+        </span>
+      )}
+      {label !== undefined ? (
+        <span className="min-w-0 truncate font-sans text-[13px] text-text">{label}</span>
+      ) : prompt ? (
+        <span className="min-w-0 truncate text-text">{text}</span>
+      ) : (
+        <PathTail text={text} />
+      )}
+      <span className="ml-auto flex shrink-0 items-center pl-2">
+        {status.mark}
+        <span className="sr-only">{status.label}</span>
       </span>
-      {getStatusBadge(state)}
-    </div>
-    <ChevronDownIcon className="size-4 text-muted-foreground transition-transform group-data-[state=open]:rotate-180" />
-  </CollapsibleTrigger>
-);
+    </CollapsibleTrigger>
+  );
+};
 
 export type ToolContentProps = ComponentProps<typeof CollapsibleContent>;
 
 export const ToolContent = ({ className, ...props }: ToolContentProps) => (
   <CollapsibleContent
     className={cn(
-      "data-[state=closed]:fade-out-0 data-[state=closed]:slide-out-to-top-2 data-[state=open]:slide-in-from-top-2 text-popover-foreground outline-none data-[state=closed]:animate-out data-[state=open]:animate-in",
+      "border-border border-t text-text outline-none",
       className
     )}
     {...props}
   />
 );
 
-export type ToolInputProps = ComponentProps<"div"> & {
-  input: ToolUIPart["input"];
-};
-
-export const ToolInput = ({ className, input, ...props }: ToolInputProps) => (
-  <div className={cn("space-y-2 overflow-hidden p-4", className)} {...props}>
-    <div className="font-medium text-muted-foreground text-xs">
-      Parameters
-    </div>
-    <div className="rounded-md bg-muted/50">
-      <CodeBlock code={JSON.stringify(input, null, 2)} language="json" />
-    </div>
-  </div>
+const Pre = ({ className, ...props }: ComponentProps<"pre">) => (
+  <pre
+    className={cn(
+      "max-h-80 overflow-auto whitespace-pre-wrap break-words px-3 py-2",
+      MONO,
+      className
+    )}
+    {...props}
+  />
 );
 
-export type ToolOutputProps = ComponentProps<"div"> & {
+export type ToolInputProps = ComponentProps<"pre"> & {
+  input: ToolUIPart["input"];
+  /** A shell command: echoed after a `$` prompt instead of as parameters. */
+  command?: string;
+};
+
+export const ToolInput = ({ className, input, command, ...props }: ToolInputProps) =>
+  command === undefined ? (
+    <Pre className={cn("text-text-muted", className)} {...props}>
+      {JSON.stringify(input, null, 2)}
+    </Pre>
+  ) : (
+    <Pre className={cn("pb-0", className)} {...props}>
+      <span aria-hidden className="select-none text-text-muted">$ </span>
+      {command}
+    </Pre>
+  );
+
+export type ToolOutputProps = ComponentProps<"pre"> & {
   output: ToolUIPart["output"];
   errorText: ToolUIPart["errorText"];
 };
@@ -131,33 +200,21 @@ export const ToolOutput = ({
   if (!(output || errorText)) {
     return null;
   }
-
-  let Output = <div>{output as ReactNode}</div>;
-
-  if (typeof output === "object" && !isValidElement(output)) {
-    Output = (
-      <CodeBlock code={JSON.stringify(output, null, 2)} language="json" />
+  if (errorText) {
+    return (
+      <Pre className={cn("text-danger", className)} {...props}>
+        {errorText}
+      </Pre>
     );
-  } else if (typeof output === "string") {
-    Output = <CodeBlock code={output} language="json" />;
   }
-
+  if (isValidElement(output)) {
+    return <div className={cn("px-3 py-2", className)}>{output}</div>;
+  }
+  const text =
+    typeof output === "string" ? output : JSON.stringify(output, null, 2);
   return (
-    <div className={cn("space-y-2 p-4", className)} {...props}>
-      <div className="font-medium text-muted-foreground text-xs">
-        {errorText ? "Error" : "Result"}
-      </div>
-      <div
-        className={cn(
-          "overflow-x-auto rounded-md text-xs [&_table]:w-full",
-          errorText
-            ? "bg-destructive/10 text-destructive"
-            : "bg-muted/50 text-foreground"
-        )}
-      >
-        {errorText && <div>{errorText}</div>}
-        {Output}
-      </div>
-    </div>
+    <Pre className={cn("text-text/85", className)} {...props}>
+      {text}
+    </Pre>
   );
 };

@@ -360,11 +360,53 @@ test("tool-and-reasoning", async () => {
   await expect(reasoning).toContainText("Checking the test setup.");
   await screenshot(page, "tool-and-reasoning", "reasoning");
   const row = page.getByTestId("tool-row");
-  await expect(row).toContainText("Ran `pnpm test`");
+  await expect(row.getByRole("button").first()).toHaveAttribute("title", "pnpm test");
   await expect(row).toHaveAttribute("data-state", "done");
   await expand(row);
   await expect(row).toContainText("3 passed");
   await screenshot(page, "tool-and-reasoning", "tool-expanded");
+});
+
+test("command-group-and-copy", async () => {
+  const { launched, page } = await chatWithProject();
+  await send(page, "commands");
+  // While running: one live line with the mark at work and a clock.
+  await expect(page.getByTestId("turn-running")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect(page.getByTestId("turn-elapsed")).toHaveText(/^\d+s$/);
+  await screenshot(page, "command-group-and-copy", "running");
+  await expect(page.getByText("Two folders:")).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await completed(page);
+  // Two consecutive commands fold into one group, each line reading its own description.
+  const group = page.getByTestId("command-group");
+  await expect(group).toHaveCount(1);
+  await expect(group).toContainText("Ran 2 commands");
+  const rows = group.getByTestId("tool-row");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText("Find folders whose name starts with posely-f");
+  await expect(rows.nth(0).getByRole("button").first()).toHaveAttribute("title", "ls -d posely-f*");
+  await expect(rows.nth(1)).toContainText("Count top-level files in each folder");
+  await screenshot(page, "command-group-and-copy", "group-open");
+  // The group folds and unfolds.
+  await group.getByRole("button", { name: /Ran 2 commands/ }).click();
+  await expect(rows.nth(0)).toBeHidden();
+  await group.getByRole("button", { name: /Ran 2 commands/ }).click();
+  await expect(rows.nth(0)).toBeVisible();
+  // A row still opens to its transcript: the command after a prompt, then the output.
+  await rows.nth(1).getByRole("button").first().click();
+  await expect(rows.nth(1)).toContainText("12");
+  // Copy puts the agent's prose on the clipboard (the owner's clipboard is restored after).
+  const saved = await launched.app.evaluate(({ clipboard }) => clipboard.readText());
+  try {
+    await launched.app.evaluate(({ clipboard }) => clipboard.clear());
+    await page.getByTestId("message-actions").getByTestId("message-copy").click();
+    await expect
+      .poll(() => launched.app.evaluate(({ clipboard }) => clipboard.readText()), { timeout: UI_TIMEOUT_MS })
+      .toBe("Two folders: posely-fe has 12 files, posely-fn has 7.");
+    await expect(page.getByTestId("message-actions").getByTestId("message-copy")).toHaveAttribute("aria-label", "Copied");
+  } finally {
+    await launched.app.evaluate(({ clipboard }, text) => clipboard.writeText(text), saved);
+  }
+  await screenshot(page, "command-group-and-copy", "copied");
 });
 
 test("auto-mode-no-prompt", async () => {

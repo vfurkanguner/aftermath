@@ -111,8 +111,9 @@ test("board-six-columns", async () => {
       expect(f.labelClipped, `${f.id}'s label at ${size.width} px`).toBe(false);
     }
     const overflow = await stripOverflow(e.page);
-    // At 1440 px every column fits beside the sidebar; at the window minimum the strip scrolls.
-    if (name === "wide") expect(overflow, "six columns fit at 1440 px").toBe(0);
+    // Columns hold their minimum and the strip scrolls sideways instead of squeezing them
+    // (owner's call: wider columns over six fitting at 1440 px).
+    expect(overflow, `the strip scrolls at ${size.width} px`).toBeGreaterThan(0);
     sizes[name] = { overflow, widths: facts.map((f) => Math.round(f.width)) };
     await screenshot(e.page, "board-six-columns", name);
     if (name === "window-min") {

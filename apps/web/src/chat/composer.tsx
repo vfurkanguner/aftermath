@@ -37,6 +37,8 @@ import {
 import { AttachmentTray } from "./attachment-tray";
 import { useAttachmentTray, type RestoredAttachments } from "./attachments";
 import { MODE_LABEL } from "./chat-header";
+import { ChatDropOverlay } from "./drop-overlay";
+import { announceMessageSent } from "./sent-signal";
 
 export interface DraftValues {
   agent: AgentInfo["id"];
@@ -286,6 +288,8 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
   // Unused key "" for a composer outside a panel: no set, no terminal.
   const draftHasSideTerminal = useHasSideTerminal(panelId === null ? "" : draftKey(panelId));
   const startingRef = useRef(false);
+  /** Where a file drag opens the drop overlay: the chat's panel, else the composer (set once mounted). */
+  const [dropZone, setDropZone] = useState<HTMLElement | null>(null);
   const addFiles = (files: File[]): void => {
     if (!startingRef.current) tray.add(files);
   };
@@ -319,7 +323,10 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
   });
   // Registered under the dock panel this composer sits in, for the Spotlight's file hits.
   useEffect(() => {
-    const panelId = composerRef.current?.closest<HTMLElement>(PANEL_ID_SELECTOR)?.dataset.panelId;
+    const panel = composerRef.current?.closest<HTMLElement>(PANEL_ID_SELECTOR) ?? null;
+    // Files dragged anywhere into this chat's panel open the drop overlay.
+    setDropZone(panel ?? composerRef.current);
+    const panelId = panel?.dataset.panelId;
     if (panelId === undefined) return;
     setPanelId(panelId);
     const insert = (snippet: string): void => {
@@ -403,11 +410,15 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
         tray.release(held);
         target.onThreadCreated(result.threadId);
       }
-    } else if (await send(target.threadId, body, attachmentIds)) {
-      tray.release(held);
     } else {
-      restore(body);
-      failed(target.threadId);
+      // Back to the bottom as the message leaves, so it and the reply are in view.
+      announceMessageSent(target.threadId);
+      if (await send(target.threadId, body, attachmentIds)) {
+        tray.release(held);
+      } else {
+        restore(body);
+        failed(target.threadId);
+      }
     }
   };
 
@@ -423,6 +434,7 @@ export function Composer({ agents, target }: { agents: AgentInfo[]; target: Comp
         data-testid="composer"
         onDragOver={(e) => e.preventDefault()}
       >
+        <ChatDropOverlay zone={dropZone} onFiles={addFiles} disabled={starting} />
         <PromptInput
           maxFiles={0}
           onSubmit={() => void submit()}

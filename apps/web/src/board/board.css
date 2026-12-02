@@ -82,10 +82,14 @@
 .board-columns {
   container: board / inline-size;
 }
-/* 180 px is `COLUMN_MIN_PX` in e2e/helpers/phase13.ts and `NARROW_COLUMN_PX` in e2e/phase-6.spec.ts. */
+/*
+ * 240 px is `COLUMN_MIN_PX` in e2e/helpers/phase13.ts and `NARROW_COLUMN_PX` in e2e/phase-6.spec.ts.
+ * Wide enough for a card's title, branch and run status to read without wrapping into a sliver;
+ * the strip scrolls sideways when six columns do not fit (owner's call over fitting at 1440 px).
+ */
 .board-column {
-  min-width: 180px;
-  max-width: 320px;
+  min-width: 240px;
+  max-width: 380px;
 }
 .board-column-header {
   position: sticky;

@@ -6,6 +6,7 @@ import { defaultRangeExtractor, type Range, useVirtualizer, type Virtualizer } f
 import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
 import { clearReveal, READER_JUMP_EVENT, useRevealRequest } from "./reveal";
+import { onMessageSent } from "./sent-signal";
 import { motionAllowed } from "@/motion/reduced";
 import { REVEAL_FLASH_MS } from "@/motion/tokens";
 import { releaseTurns, trackTurns, useBornLive } from "@/motion/use-born-live";
@@ -820,6 +821,20 @@ export function TurnList({
     ctx.state.escapedFromLock = false;
     void ctx.scrollToBottom("instant");
   }, [dropped, kept, ctx]);
+  // The owner sent a message here: back to the bottom and following it, even from far up. A short
+  // way is animated; a long one (through history) is a jump, as a bulk arrival is.
+  useEffect(
+    () =>
+      onMessageSent(threadId, () => {
+        const el = ctx.scrollRef.current;
+        if (el === null) return;
+        kept.current = null;
+        ctx.state.escapedFromLock = false;
+        const far = el.scrollHeight - el.scrollTop - el.clientHeight > el.clientHeight;
+        void ctx.scrollToBottom(far || !motionAllowed() ? "instant" : "smooth");
+      }),
+    [threadId, ctx, kept],
+  );
   const props: ListProps = {
     threadId,
     agentLabel,

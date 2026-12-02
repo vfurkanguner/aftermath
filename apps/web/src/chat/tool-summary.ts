@@ -10,6 +10,11 @@ const VERBS: Record<string, { pending: string; done: string; key: string }> = {
   MultiEdit: { pending: "Edit", done: "Edited", key: "file_path" },
   Write: { pending: "Write", done: "Wrote", key: "file_path" },
   Read: { pending: "Read", done: "Read", key: "file_path" },
+  Skill: { pending: "Use skill", done: "Used skill", key: "skill" },
+  Grep: { pending: "Search", done: "Searched", key: "pattern" },
+  Glob: { pending: "Find", done: "Found", key: "pattern" },
+  WebFetch: { pending: "Fetch", done: "Fetched", key: "url" },
+  Agent: { pending: "Start agent", done: "Ran agent", key: "description" },
 };
 
 /**

@@ -324,6 +324,42 @@ test("drop-image-and-video", async () => {
   await screenshot(page, "drop-image-and-video", "sent");
 });
 
+test("drop-overlay-covers-window", async () => {
+  const { page } = await chatWithProject();
+  const b64 = readFileSync(media("photo.jpg")).toString("base64");
+  // Files dragged into the chat: the whole window blurs behind one drop target.
+  await page.evaluate(() => {
+    const dt = new DataTransfer();
+    dt.items.add(new File(["x"], "probe.txt", { type: "text/plain" }));
+    document.querySelector('[data-testid="composer"]')!.dispatchEvent(new DragEvent("dragenter", { dataTransfer: dt, bubbles: true, cancelable: true }));
+  });
+  const overlay = page.getByTestId("chat-drop-overlay");
+  await expect(overlay).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await expect(overlay).toContainText("Drop to attach");
+  const box = (await overlay.boundingBox())!;
+  const viewport = page.viewportSize() ?? (await page.evaluate(() => ({ width: innerWidth, height: innerHeight })));
+  expect(box.width, "the overlay spans the window").toBeGreaterThanOrEqual(viewport.width - 1);
+  await screenshot(page, "drop-overlay-covers-window", "open");
+  // A drop anywhere on it attaches the file to this chat's message and closes it.
+  await page.evaluate((b64) => {
+    const dt = new DataTransfer();
+    dt.items.add(new File([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], "photo.jpg", { type: "image/jpeg" }));
+    document.querySelector('[data-testid="chat-drop-overlay"]')!.dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
+  }, b64);
+  await expect(overlay).toHaveCount(0);
+  await expect(readyChips(page)).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  // Escape closes it without attaching anything.
+  await page.evaluate(() => {
+    const dt = new DataTransfer();
+    dt.items.add(new File(["x"], "probe.txt", { type: "text/plain" }));
+    document.querySelector('[data-testid="composer"]')!.dispatchEvent(new DragEvent("dragenter", { dataTransfer: dt, bubbles: true, cancelable: true }));
+  });
+  await expect(overlay).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await page.keyboard.press("Escape");
+  await expect(overlay).toHaveCount(0);
+  await expect(chips(page)).toHaveCount(1);
+});
+
 test("paste-image", async () => {
   const { page } = await chatWithProject();
   await pasteFiles(page, "composer-input", [{ path: media("red.png"), mime: "image/png" }]);

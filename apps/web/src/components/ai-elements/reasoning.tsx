@@ -7,12 +7,11 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
-import { BrainIcon, ChevronDownIcon } from "lucide-react";
+import { ChevronRightIcon } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 import { createContext, memo, useContext, useEffect, useState } from "react";
 import { TextOnlyImage } from "@/media/agent-media";
 import { RichMarkdown } from "@/markdown/rich-markdown";
-import { Shimmer } from "./shimmer";
 
 /** Reasoning never loads an image: it renders as text (alt plus the url). */
 const reasoningComponents = { img: TextOnlyImage };
@@ -120,13 +119,18 @@ export type ReasoningTriggerProps = ComponentProps<typeof CollapsibleTrigger> & 
 };
 
 const defaultGetThinkingMessage = (isStreaming: boolean, duration?: number) => {
+  // The turn's status line is the live "Thinking…"; the block only names itself meanwhile.
   if (isStreaming || duration === 0) {
-    return <Shimmer duration={1}>Thinking...</Shimmer>;
+    return <span>Reasoning</span>;
   }
   if (duration === undefined) {
-    return <p>Thought for a few seconds</p>;
+    return <span>Thought</span>;
   }
-  return <p>Thought for {duration} seconds</p>;
+  return (
+    <span>
+      Thought for <span className="font-mono text-[12.5px] tabular-nums">{duration}s</span>
+    </span>
+  );
 };
 
 export const ReasoningTrigger = memo(
@@ -136,21 +140,22 @@ export const ReasoningTrigger = memo(
     return (
       <CollapsibleTrigger
         className={cn(
-          "-my-0.5 flex min-h-6 w-full items-center gap-2 text-muted-foreground text-sm transition-colors hover:text-foreground",
+          "-my-0.5 flex min-h-6 w-fit items-center gap-2 rounded-sm px-[13px] text-muted-foreground text-sm outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring",
           className
         )}
         {...props}
       >
         {children ?? (
           <>
-            <BrainIcon className="size-4" />
-            {getThinkingMessage(isStreaming, duration)}
-            <ChevronDownIcon
+            {/* Same column and turn as a tool row's chevron, so the two read as one list. */}
+            <ChevronRightIcon
+              aria-hidden
               className={cn(
-                "size-4 transition-transform",
-                isOpen ? "rotate-180" : "rotate-0"
+                "size-3.5 shrink-0 transition-transform duration-[var(--motion-fast)]",
+                isOpen ? "rotate-90" : "rotate-0"
               )}
             />
+            {getThinkingMessage(isStreaming, duration)}
           </>
         )}
       </CollapsibleTrigger>
@@ -174,7 +179,7 @@ export const ReasoningContent = memo(
   ({ className, children, scopeId, streaming, holdDiagrams, ...props }: ReasoningContentProps) => (
     <CollapsibleContent
       className={cn(
-        "mt-4 text-sm",
+        "mt-2 ml-5 border-border border-l pl-3 text-sm",
         "data-[state=closed]:fade-out-0 data-[state=closed]:slide-out-to-top-2 data-[state=open]:slide-in-from-top-2 text-muted-foreground outline-none data-[state=closed]:animate-out data-[state=open]:animate-in",
         className
       )}

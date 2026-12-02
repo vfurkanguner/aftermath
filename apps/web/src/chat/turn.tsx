@@ -1,9 +1,8 @@
-import { Loader } from "@/components/ai-elements/loader";
 import { Message, MessageContent } from "@/components/ai-elements/message";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
 import { actorLine, type MediaSource, type StoredAttachmentRef } from "@aftermath/contracts";
 import type { PartView, TurnState, TurnView } from "@/data/thread-view";
-import { memo, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { AgentImage, agentTextRemarkPlugins, AgentMediaProvider, AgentMediaStrip } from "@/media/agent-media";
 import { mediaLoadFailed, useMediaGrant } from "@/media/grants";
 import { MediaView } from "@/media/media-view";
@@ -17,7 +16,8 @@ import { schedulePreloadHighlighter } from "./highlighter-preload";
 import { ReaderJumpContext } from "@/markdown/footnotes";
 import { RichMarkdown } from "@/markdown/rich-markdown";
 import { announceReaderJump } from "./reveal";
-import { ToolRow } from "./tool-row";
+import { CommandGroup, ToolRow } from "./tool-row";
+import { assistantText, CopyAction, forgetTurnStart, segmentParts, TurnRunning } from "./turn-chrome";
 import { TurnUsage } from "./turn-usage";
 
 schedulePreloadHighlighter();
@@ -230,6 +230,17 @@ const partKey = (part: PartView): string => {
   }
 };
 
+/**
+ * The running turn's one live indicator says what the agent is doing now, from its latest part.
+ * The parts themselves stay quiet about it (a streaming reasoning block reads "Reasoning", not a
+ * second "Thinking"), so the turn never shows two spinners saying the same thing.
+ */
+const activityLabel = (last: PartView | undefined): string => {
+  if (last?.kind === "text") return "Writing…";
+  if (last?.kind === "tool" && last.output === null) return "Running a tool…";
+  return "Thinking…";
+};
+
 interface TurnProps {
   threadId: string;
   turn: TurnView;
@@ -243,8 +254,14 @@ function TurnImpl({ threadId, turn, agentLabel, retryable }: TurnProps) {
   const running = turn.state === "running";
   const lastIndex = turn.parts.length - 1;
   const awaitingApproval = running && turn.parts.some((p) => p.kind === "approval" && p.decision === null);
+  const segments = useMemo(() => segmentParts(turn.parts), [turn.parts]);
+  const copyText = useMemo(() => (running ? "" : assistantText(turn.parts)), [running, turn.parts]);
+  useEffect(() => {
+    if (!running) forgetTurnStart(turn.turnId);
+  }, [running, turn.turnId]);
   return (
     <div className="flex flex-col gap-6" data-turn-state={turn.state}>
+      <div className="group/user flex flex-col items-end gap-1">
       <Message from="user" data-testid="message-user">
         <MessageContent className="group-[.is-user]:bg-surface-2">
           {turn.userAttachments.length > 0 ? (
@@ -265,31 +282,39 @@ function TurnImpl({ threadId, turn, agentLabel, retryable }: TurnProps) {
           )}
         </MessageContent>
       </Message>
+      {/* Shown on hover or focus only, so a column of questions stays a column of questions. */}
+      {turn.userText === "" ? null : (
+        <CopyAction
+          text={turn.userText}
+          label="Copy message"
+          className="opacity-0 focus-visible:opacity-100 group-hover/user:opacity-100"
+        />
+      )}
+      </div>
       <ReaderJumpContext.Provider value={announceReaderJump}>
         <Message from="assistant" data-testid="message-assistant" className="max-w-full">
           <MessageContent className="w-full overflow-visible">
-            {turn.parts.map((part, i) => (
-              <Part
-                key={partKey(part)}
-                threadId={threadId}
-                turnId={turn.turnId}
-                part={part}
-                streaming={running && i === lastIndex}
-                agentLabel={agentLabel}
-                turnState={turn.state}
-              />
-            ))}
+            {segments.map((s) =>
+              s.kind === "commands" ? (
+                <CommandGroup key={`commands:${s.parts[0]!.toolCallId}`} parts={s.parts} />
+              ) : (
+                <Part
+                  key={partKey(s.part)}
+                  threadId={threadId}
+                  turnId={turn.turnId}
+                  part={s.part}
+                  streaming={running && s.index === lastIndex}
+                  agentLabel={agentLabel}
+                  turnState={turn.state}
+                />
+              ),
+            )}
             {running ? (
-              <div data-testid="turn-running" className="flex items-center gap-2 text-text-muted">
+              <TurnRunning turnId={turn.turnId} label={activityLabel(turn.parts.at(-1))}>
                 {awaitingApproval ? (
                   <span data-testid="turn-awaiting-approval">{AWAITING_APPROVAL_COPY}</span>
-                ) : (
-                  <>
-                    <Loader size={14} />
-                    <span>Thinking…</span>
-                  </>
-                )}
-              </div>
+                ) : undefined}
+              </TurnRunning>
             ) : null}
             {turn.state === "failed" ? (
               <TurnError threadId={threadId} turn={turn} retryable={retryable} />
@@ -309,9 +334,10 @@ function TurnImpl({ threadId, turn, agentLabel, retryable }: TurnProps) {
         </Message>
       </ReaderJumpContext.Provider>
       {/* Pulled up from the gap-6 stack so it reads as part of the message (gap-2 = 8px). */}
-      {turn.usage === null ? null : (
-        <div className="-mt-4">
-          <TurnUsage usage={turn.usage} />
+      {running || (copyText === "" && turn.usage === null) ? null : (
+        <div data-testid="message-actions" className="-mt-4 flex items-start gap-1.5">
+          {copyText === "" ? null : <CopyAction text={copyText} label="Copy response" className="-my-1 -ml-1" />}
+          {turn.usage === null ? null : <TurnUsage usage={turn.usage} />}
         </div>
       )}
     </div>

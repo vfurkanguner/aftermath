@@ -52,7 +52,7 @@ export const WINDOW_WIDE = { width: 1440, height: 900 } as const;
  * (which names this constant back). `board-six-columns` also reads the computed `min-width` and
  * fails if the two differ, so they cannot drift apart silently.
  */
-export const COLUMN_MIN_PX = 180;
+export const COLUMN_MIN_PX = 240;
 /** `START_UNDO_MS`. */
 export const START_UNDO_MS = 5_000;
 /** A pixel of tolerance for sub-pixel layout. */
