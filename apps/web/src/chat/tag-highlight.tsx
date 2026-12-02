@@ -110,7 +110,10 @@ export function TagHighlight({
     syncAll();
     const onResize = (): void => {
       const mirror = mirrorRef.current;
-      if (mirror !== null) syncGeometry(mirror, input);
+      if (mirror === null) return;
+      syncGeometry(mirror, input);
+      // A scroll synced while the mirror was still its old size was clamped to its old max.
+      syncScroll(mirror, input);
     };
     const onScroll = (): void => {
       const mirror = mirrorRef.current;

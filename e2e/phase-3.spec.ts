@@ -621,10 +621,12 @@ test("attachment-tags", async () => {
   expect(await chipTags(page)).toEqual(["[Image #2]", "[File #3]", "[Image #4]"]);
 
   // A draft taller than the input: the tints scroll with the text, down to the last empty line.
-  const lorem = Array.from({ length: 40 }, () => "lorem ipsum ");
-  lorem[5] += "[Image #2]\n";
-  lorem[20] += "[File #3]\n";
-  lorem[34] += "[Image #4] ";
+  // About 15 lines at the full 718px width, well past `max-h-48` (8 lines); `[Image #4]` sits in
+  // the last few lines so it is in view once scrolled to the bottom, at full width and at 320px.
+  const lorem = Array.from({ length: 80 }, () => "lorem ipsum ");
+  lorem[10] += "[Image #2]\n";
+  lorem[40] += "[File #3]\n";
+  lorem[76] += "[Image #4]\n";
   await input.fill(`${lorem.join("")}\n\n`);
   await expect(highlightMarks(page)).toHaveCount(3);
   await input.evaluate((el) => {
@@ -652,6 +654,16 @@ test("attachment-tags", async () => {
   await composer.evaluate((el) => {
     el.style.width = "320px";
   });
+  // Rewrapping keeps the old scrollTop; back to the bottom so `[Image #4]` is in view.
+  await input.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await expect
+    .poll(async () => {
+      const [inputTop, mirrorTop] = await scrollTops();
+      return inputTop! > 0 && inputTop === mirrorTop;
+    })
+    .toBe(true);
   await expect.poll(() => boxesMatch(page)).toEqual([]);
   await expect
     .poll(async () => {
