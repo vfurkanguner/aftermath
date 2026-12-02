@@ -295,7 +295,11 @@ export class DeviceManager {
   private stopping = false;
   /** A liveness tick is running (ticks never overlap). */
   private checking = false;
-  private readonly liveness: NodeJS.Timeout;
+  /**
+   * The liveness poll, running only while an emulator Aftermath started exists (remote final wave:
+   * no 2 s wake-ups while no device was booted); null otherwise.
+   */
+  private liveness: NodeJS.Timeout | null = null;
   /** Aftermath's own adb server (started on first use, ended with the server). */
   private readonly adb: AdbBridge;
   private grantSeq = 0;
@@ -318,9 +322,21 @@ export class DeviceManager {
       testSourceProperties: opts.testAdbSourceProperties,
       testEmulatorScan: opts.testAdbEmuScan,
     });
-    // An emulator Aftermath started that died on its own: its guard is released, its session ends.
+  }
+
+  /**
+   * An emulator Aftermath started that died on its own: its guard is released, its session ends.
+   * Started with the first such emulator; `checkEmulators` ends it once none is left.
+   */
+  private watchLiveness(): void {
+    if (this.liveness !== null || this.stopping) return;
     this.liveness = setInterval(() => void this.checkEmulators(), LIVENESS_MS);
     this.liveness.unref();
+  }
+
+  private hasStartedEmulator(): boolean {
+    for (const entry of this.started.values()) if (entry.kind === "android" && entry.pid !== 0) return true;
+    return false;
   }
 
   // ------------------------------------------------------------ listing
@@ -673,6 +689,7 @@ export class DeviceManager {
       const emulatorPid = booted.handle.emulatorPid;
       started = { kind: "android", avd: avdName, guard: booted.guard, handle: booted.handle, proc: await this.identifyFirmly(emulatorPid), pid: emulatorPid };
       this.started.set(key, started);
+      this.watchLiveness();
       const entry = started;
       const guardPid = booted.guard.child.pid;
       void booted.guard.exited.then(() => {
@@ -722,6 +739,11 @@ export class DeviceManager {
       }
     } finally {
       this.checking = false;
+      // Nothing left to watch: no more wake-ups until the next emulator starts.
+      if (!this.hasStartedEmulator() && this.liveness !== null) {
+        clearInterval(this.liveness);
+        this.liveness = null;
+      }
     }
   }
 
@@ -1087,7 +1109,8 @@ export class DeviceManager {
   /** Ends every session and every device Aftermath started (helpers, emulators, booted simulators). */
   async stop(): Promise<void> {
     this.stopping = true;
-    clearInterval(this.liveness);
+    if (this.liveness !== null) clearInterval(this.liveness);
+    this.liveness = null;
     for (const booting of this.booting.values()) booting.abort.abort();
     for (const session of [...this.sessions.values()]) this.endSession(session, "server-stopping");
     this.adb.stop();
