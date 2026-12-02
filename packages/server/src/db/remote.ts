@@ -115,6 +115,18 @@ export const endPairingsMadeBy = (reason: string, at: string) =>
       WHERE revoked_at IS NULL AND paired_at <= ${at}`;
   }).pipe(Effect.asVoid, Effect.orDie);
 
+/**
+ * Remote closing patch (I1): ends every live pairing made before `at` (the owner's current sign-in):
+ * one left by an earlier session that a sign-out could not end, even unrecorded. The number ended.
+ */
+export const endPairingsOlderThan = (reason: string, at: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ id: string }>`UPDATE paired_devices SET revoked_at = ${new Date().toISOString()}, ended_reason = ${reason}
+      WHERE revoked_at IS NULL AND paired_at < ${at} RETURNING id`;
+    return rows.length;
+  }).pipe(Effect.orDie);
+
 /** Ends every live pairing (a host identity reset): revoked now, with `reason`. */
 export const endAllPairings = (reason: string) =>
   Effect.gen(function* () {

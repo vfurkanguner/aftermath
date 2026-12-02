@@ -155,6 +155,11 @@ export interface AuthServiceShape {
   readonly attempt: Stream.Stream<AuthAttemptState>;
   readonly owner: Effect.Effect<Option.Option<Owner>>;
   readonly signedIn: Effect.Effect<boolean>;
+  /**
+   * When the owner's current session signed in (its binding's ISO time); undefined when signed out.
+   * Remote closing patch (I1): no live pairing may be older than it.
+   */
+  readonly signedInAt: Effect.Effect<string | undefined>;
   /** The account signed in here, if any. */
   readonly account: Effect.Effect<SignedInAccount | undefined>;
   /**
@@ -355,6 +360,19 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
           )
           .get() as { method: AuthMethod; name: string; email: string } | undefined;
         return row === undefined ? SIGNED_OUT : { signedIn: true, name: row.name, email: row.email, method: row.method };
+      };
+
+      /** The current binding's time (the session's sign-in), if signed in. */
+      const readSignedInAt = (): string | undefined => {
+        const row = db
+          .prepare(
+            `SELECT b.bound_at AS boundAt
+             FROM auth_binding b
+             JOIN ${AUTH_TABLES.session} s ON s.id = b.session_id
+             ORDER BY b.bound_at DESC LIMIT 1`,
+          )
+          .get() as { boundAt: string } | undefined;
+        return row?.boundAt;
       };
 
       /** The account signed in on this Mac (its binding), if any. */
@@ -796,6 +814,7 @@ export const authServiceLayer = (config: AuthServiceConfig) =>
         attempt: SubscriptionRef.changes(attemptRef),
         owner: Effect.sync(() => Option.fromNullishOr(readOwner())),
         signedIn: Effect.sync(() => readState().signedIn),
+        signedInAt: Effect.sync(readSignedInAt),
         account: Effect.sync(() => {
           const me = readSignedInUser();
           return me === undefined ? undefined : { ...me, googleSub: googleSubOf(me.userId) ?? null };

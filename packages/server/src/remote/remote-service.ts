@@ -22,7 +22,7 @@ import { Cause, Context, Effect, Exit, Fiber, Layer, Option, PubSub, Scope, Sema
 import { SqlClient } from "effect/sql";
 import { AuthService } from "../auth/auth-service.js";
 import type { Sealer } from "../auth/sealed.js";
-import { endPairingsMadeBy, findEndedDevice, findLiveDevice, readHost, setHostEnabled, setHostPort } from "../db/remote.js";
+import { endPairingsMadeBy, endPairingsOlderThan, findEndedDevice, findLiveDevice, readHost, setHostEnabled, setHostPort } from "../db/remote.js";
 import {
   deviceInfo,
   ENDED_HOST_SIGNED_OUT,
@@ -574,11 +574,23 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         ),
       ).pipe(Effect.forkScoped);
       yield* Effect.addFinalizer(() => Semaphore.withPermit(lock, stop));
-      // Remote final wave I1: a pending end is retried at boot and at each sign-in.
+      /**
+       * Remote closing patch (I1): no live pairing is older than the owner's current sign-in. A
+       * pairing made in an earlier session survives only if the sign-out could neither end it nor
+       * record that it owed that (both writes failed); this ends it anyway.
+       */
+      const endPairingsBeforeSignIn = Effect.gen(function* () {
+        const at = yield* auth.signedInAt;
+        if (at === undefined) return;
+        const ended = yield* withSql(endPairingsOlderThan(ENDED_HOST_SIGNED_OUT, at));
+        if (ended > 0) log(`ended ${ended} pairing(s) older than the current sign-in`);
+      }).pipe(safely("ending the pairings older than the current sign-in"));
+      // Remote final wave I1: a pending end is retried at boot and at each sign-in (with the check above).
       yield* finishPendingEnd.pipe(Effect.asVoid);
+      yield* endPairingsBeforeSignIn;
       yield* Stream.runForEach(
         auth.state.pipe(Stream.filter((s) => s.signedIn)),
-        () => finishPendingEnd.pipe(Effect.asVoid),
+        () => finishPendingEnd.pipe(Effect.asVoid, Effect.andThen(endPairingsBeforeSignIn)),
       ).pipe(Effect.forkScoped);
 
       // A relaunch while signed in, with remote access left on: back on, on the same port.
