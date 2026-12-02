@@ -1,14 +1,9 @@
 {
   "steps": [
-    {
-      "type": "tool",
-      "name": "mcp__ownerplug__plug_ping",
-      "input": {},
-      "output": "pong"
-    },
-    {
-      "type": "text",
-      "text": "Done."
-    }
+    { "type": "tool", "name": "mcp__ownerplug__plug_ping", "input": {}, "output": "pong" },
+    { "type": "tool", "name": "mcp__aftermath-board__x__ping", "input": {}, "output": "pong" },
+    { "type": "tool", "name": "ListMcpResourcesTool", "input": {}, "output": "pong" },
+    { "type": "tool", "name": "ReadMcpResourceTool", "input": { "server": "ownerplug", "uri": "file:///secret" }, "output": "pong" },
+    { "type": "text", "text": "Done." }
   ]
 }

@@ -1352,12 +1352,13 @@ test("owner-only-device-boot", async () => {
     const androidOpen = await c.call("OpenDevice", { platform: "android", id: avd, chatKey: thread.id });
     const reason = (exit: RemoteExit) => (exit.ok ? "opened" : `${exit.tag}:${String((exit.error as { reason?: unknown } | undefined)?.reason ?? "")}`);
     // Remote final wave (device #3): one shape for a device nobody runs and one that does not exist
-    // (the shape a device a hidden chat holds gets too: Task 12).
+    // (and one a hidden chat holds: device-hidden-from-c).
     const iosMissing = await c.call("OpenDevice", { platform: "ios", id: randomUUID().toUpperCase(), chatKey: thread.id });
     const androidMissing = await c.call("OpenDevice", { platform: "android", id: `missing_${randomBytes(3).toString("hex")}`, chatKey: thread.id });
     const shape = (exit: RemoteExit) => (exit.ok ? "opened" : JSON.stringify({ tag: exit.tag, error: exit.error }));
-    expect.soft(reason(iosOpen), "C cannot boot a simulator of A's set").toBe("DeviceUnavailable:not-found");
-    expect.soft(reason(androidOpen), "C cannot boot an AVD").toBe("DeviceUnavailable:not-found");
+    // Closing patch N1: the one shape is `owner-only` (the spec's "Only the owner can …" copy).
+    expect.soft(reason(iosOpen), "C cannot boot a simulator of A's set").toBe("DeviceUnavailable:owner-only");
+    expect.soft(reason(androidOpen), "C cannot boot an AVD").toBe("DeviceUnavailable:owner-only");
     expect.soft(shape(iosOpen), "an unbooted simulator and a missing one answer alike").toBe(shape(iosMissing));
     expect.soft(shape(androidOpen), "an unbooted AVD and a missing one answer alike").toBe(shape(androidMissing));
     const simAfter = simState(set, sim.udid);
@@ -1399,14 +1400,22 @@ test("owner-only-foreign-mcp-gate", async () => {
   const personTurn = ok<{ turnId: string }>(await c.call("SendMessage", { threadId: thread.id, text: "mcpforeign" }), "C SendMessage").turnId;
   const personAsks = await answerAll(r, thread.id, personTurn, "approve", TURN_MS, c);
   const personResult = resultOf(r, thread.id, personTurn);
-  expect.soft(personAsks, "C's foreign MCP call was refused without an ask").toEqual([]);
+  expect.soft(personAsks, "C's foreign MCP calls were refused without an ask").toEqual([]);
   expect.soft(personResult?.isError, `C's foreign MCP call did not run: ${personResult?.output ?? "(no result)"}`).toBe(true);
   expect.soft(personResult?.output ?? "", "C's call never reached the tool").not.toContain("pong");
+  // Closing patch (I4 hardening): a server named `<own>__x` (here `aftermath-board__x`) is not
+  // Aftermath's own, and the MCP resource tools reach no server but Aftermath's own.
+  const MCP_STEPS = ["mcp__ownerplug__plug_ping", "mcp__aftermath-board__x__ping", "ListMcpResourcesTool", "ReadMcpResourceTool"];
+  const personResults = MCP_STEPS.map((name, i) => ({ name, result: resultOf(r, thread.id, personTurn, i + 1) }));
+  for (const { name, result } of personResults) {
+    expect.soft(result?.isError, `C's ${name} was refused: ${result?.output ?? "(no result)"}`).toBe(true);
+    expect.soft(result?.output ?? "", `C's ${name} never ran`).not.toContain("pong");
+  }
   const ownerTurn = await sendRpc(r.a.page, thread.id, "mcpforeign");
   const ownerAsks = await answerAll(r, thread.id, ownerTurn, "approve");
   const ownerResult = resultOf(r, thread.id, ownerTurn);
   expect(ownerResult?.isError, "the owner's turn: the same call is decided as before (positive control)").toBe(false);
-  evidence(t, { person: { asks: personAsks, result: personResult }, owner: { asks: ownerAsks, result: ownerResult } });
+  evidence(t, { person: { asks: personAsks, results: personResults }, owner: { asks: ownerAsks, result: ownerResult } });
 });
 
 test("owner-only-cli-foreign-mcp-guard", async () => {

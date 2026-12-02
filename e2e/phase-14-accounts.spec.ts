@@ -867,3 +867,61 @@ test("signout-client-unpair-fails", async () => {
     rmSync(failDir, { recursive: true, force: true });
   }
 });
+
+test("signout-host-boot-invariant", async () => {
+  // Closing patch (I1 hardening): no live pairing may be older than the owner's current sign-in,
+  // even when the sign-out could neither end the pairings NOT record that it owes it (both writes
+  // failed: simulated by the failure switch plus deleting the mark while A is down). Checked at
+  // boot and at each sign-in.
+  test.setTimeout(RIG_MS * 2);
+  const failDir = mkdtempSync(join(tmpdir(), "aftermath-fail-boot-"));
+  const failFile = join(failDir, "fail");
+  try {
+    const r = await rig({ a: { AFTERMATH_TEST_FAIL_END_PAIRINGS_FILE: failFile } });
+    const paired = [r.bDevice.deviceId, r.cDevice.deviceId].sort();
+    writeFileSync(failFile, "");
+    await signOut(r.a);
+    expect(liveDeviceIds(r.a), "the forced failure left the pairings live").toEqual(paired);
+    // Down: the failure is gone, and so is the mark (as if its write had failed too).
+    const a2 = await relaunchInstance(r.a, {
+      beforeLaunch: () => {
+        rmSync(failFile, { force: true });
+        const db = new DatabaseSync(join(r.a.dataDir, DB_FILE));
+        try {
+          db.prepare(`DELETE FROM settings WHERE key = ?`).run(HOST_END_PENDING_KEY);
+        } finally {
+          db.close();
+        }
+      },
+    });
+    current = { ...current!, a: a2 };
+    expect(liveDeviceIds(a2), "signed out, nothing marked: still live").toEqual(paired);
+    // The sign-in: every pairing older than it ends before any On.
+    await signInGoogle(auth!, a2, "owner");
+    await expect.poll(() => liveDeviceIds(a2), { timeout: UI_MS }).toEqual([]);
+    const back = await turnOn(a2);
+    expect(await reconnects({ ...r, host: back }, r.bDevice), "B must pair again").toBe(false);
+    expect(await reconnects({ ...r, host: back }, r.cDevice), "C must pair again").toBe(false);
+    // Boot: B pairs again; a pairing that predates the current sign-in (its time set back while A is
+    // down, as one left by an earlier session would be) ends at the next start. B's new one stays.
+    await pair(auth!, a2, r.b, back, "owner", []);
+    const b2 = deviceOf(a2, r.b, back.hostId);
+    await pair(auth!, a2, r.c, back, "ayse", [r.alpha]);
+    const c2 = deviceOf(a2, r.c, back.hostId);
+    const a3 = await relaunchInstance(a2, {
+      beforeLaunch: () => {
+        const db = new DatabaseSync(join(r.a.dataDir, DB_FILE));
+        try {
+          db.prepare(`UPDATE paired_devices SET paired_at = ? WHERE id = ?`).run("2000-01-01T00:00:00.000Z", c2.deviceId);
+        } finally {
+          db.close();
+        }
+      },
+    });
+    current = { ...current!, a: a3 };
+    await expect.poll(() => liveDeviceIds(a3), { timeout: UI_MS }).toEqual([b2.deviceId]);
+    evidence("signout-host-boot-invariant", { signInEnded: paired.length, bootEnded: 1, kept: 1 });
+  } finally {
+    rmSync(failDir, { recursive: true, force: true });
+  }
+});

@@ -940,9 +940,10 @@ test("device-from-alpha-chat", async () => {
   expect(listed.ios.map((d) => d.udid).sort()).toEqual([...devices.udids].sort());
   const thread = ok<{ id: string }>(await c.call("CreateThread", { projectId: r.alpha, agent: "claude", model: "haiku", permissionMode: "ask", title: "C's device chat" }), "C CreateThread");
   // Final wave I6: C's own open of a device nobody runs is refused; the owner's open, then C's take-over, is the way.
-  // Remote final wave (device #3): refused with the one shape a missing device gets (`not-found`).
+  // Closing patch N1: refused `owner-only` ("Only the owner can …"), the one shape every device a
+  // person cannot open gets (missing, unbooted, held by a chat they cannot see).
   const cBoot = await c.call("OpenDevice", { platform: "ios", id: udid, chatKey: thread.id });
-  expect(cBoot.ok ? "opened" : `${cBoot.tag}:${String((cBoot.error as { reason?: unknown } | undefined)?.reason ?? "")}`, "C never boots a device").toBe("DeviceUnavailable:not-found");
+  expect(cBoot.ok ? "opened" : `${cBoot.tag}:${String((cBoot.error as { reason?: unknown } | undefined)?.reason ?? "")}`, "C never boots a device").toBe("DeviceUnavailable:owner-only");
   const opened = await ownerOpensForC(r, c, udid, thread.id);
   const stream = await lanDeviceStream(r, r.c, opened.stream);
   await expect.poll(() => stream.binaries(), { timeout: UI_MS }).toBeGreaterThan(2);
@@ -1016,6 +1017,8 @@ test("device-hidden-from-c", async () => {
   const openMissing = await c.call("OpenDevice", { platform: "ios", id: "NO-SUCH-UDID", chatKey: alphaThread.id });
   expect(openHeld.ok).toBe(false);
   expect(openHeld, "the held device reads like a missing one").toEqual(openMissing);
+  // Closing patch N1: both read "Only the owner can …", which says nothing of existence or holder.
+  expect.soft(openHeld.ok ? "opened" : `${openHeld.tag}:${String((openHeld.error as { reason?: unknown } | undefined)?.reason ?? "")}`).toBe("DeviceUnavailable:owner-only");
   expect(JSON.stringify(openHeld)).not.toContain("beta device chat");
   // The beta chat's stream capability: the owner's Mac may use it; C is refused like a bad cap.
   const cUpgrade = await lanUpgradeAs(r, r.c, held.stream);
