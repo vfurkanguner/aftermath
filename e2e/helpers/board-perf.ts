@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, type Page } from "@playwright/test";
 import { rpcSession } from "./observe";
-import { SERVER_LOOP_MAX_MS, rendererDiagnostics, serverDiagnostics, type RendererDiagnostics, type ServerDiagnostics } from "./perf";
+import { SERVER_LOOP_MAX_MS, rendererDiagnostics, serverDiagnostics, waitIdlePreload, type RendererDiagnostics, type ServerDiagnostics } from "./perf";
 import { machineLoad, type MachineLoad } from "./usage-perf";
 import { assertPerfTagged, readBudgetsFile, writeArtifactJson } from "./report";
 
@@ -206,24 +206,8 @@ export async function seedBoard(page: Page, projectId: string): Promise<SeededBo
 export const serverBoard = async (page: Page, gc = false): Promise<ServerDiagnostics> => serverDiagnostics(page, gc);
 export const rendererBoard = async (page: Page): Promise<RendererDiagnostics["board"]> => (await rendererDiagnostics(page)).board;
 
-const PRELOAD_TIMEOUT_MS = 30_000;
-
-/**
- * Waits until the renderer's idle highlighter preload (phase 4b, `highlighter-preload.ts`) has
- * built every language. It runs in idle time after start-up whatever the board does: a leak
- * baseline taken before it finishes counts its grammars (megabytes) as board growth.
- */
-export async function waitIdlePreload(page: Page): Promise<void> {
-  await expect
-    .poll(
-      async () => {
-        const h = (await rendererDiagnostics(page)).highlighter;
-        return h.ready === h.languages;
-      },
-      { timeout: PRELOAD_TIMEOUT_MS },
-    )
-    .toBe(true);
-}
+/** Shared with every renderer leak read (`rendererAtRest`); kept here for the board specs' imports. */
+export { waitIdlePreload };
 
 /** Renders per column between two renderer reads. */
 export function rendersDelta(

@@ -23,7 +23,7 @@ import { makeLiveHome } from "./helpers/live-home";
 import { clickNotification, liveNotifications, notificationsSince, notifyLog, setWindowState, waitForNotification, type NotifyEntry } from "./helpers/notify-sink";
 import { rawRpc } from "./helpers/observe";
 import { descendantsOf, envKeysOf, psAll } from "./helpers/packaged";
-import { appServerPid } from "./helpers/perf";
+import { appServerPid, rendererAtRest } from "./helpers/perf";
 import { repoName, stubFolderDialog } from "./helpers/project";
 import { termLines } from "./helpers/terminal";
 import { seedUsageHistory } from "./helpers/usage-perf";
@@ -83,7 +83,6 @@ import {
   percentile,
   PRESENCE_IDLE_FRAMES,
   recordP9Perf,
-  rendererCounters,
   rpcDetailed,
   makeOutsideDir,
   rpcValue,
@@ -1846,7 +1845,10 @@ test("settings-open-close-20", { tag: PERF_TAG }, async () => {
   };
   await openSettings(page);
   await closeSettings();
-  const baseCounters = await rendererCounters(page);
+  // Base and end are read with the renderer at rest: full run 5 (2026-12-02) read the base at
+  // 10.0 MB, before the post-launch highlighter preload took the idle heap to 24.2 MB, and charged
+  // that climb to the cycles (6.7 MB). From rest, 20 cycles add ~1.5 MB and 100 add ~2.3 MB.
+  const baseCounters = await rendererAtRest(page);
   const baseDiag = await p9RendererDiag(page);
   const opens: number[] = [];
   for (let i = 0; i < SETTINGS_OPEN_ROUNDS; i++) {
@@ -1879,7 +1881,7 @@ test("settings-open-close-20", { tag: PERF_TAG }, async () => {
     await openSettings(page);
     await closeSettings();
   }
-  const after = await rendererCounters(page);
+  const after = await rendererAtRest(page);
   const afterDiag = await p9RendererDiag(page);
   recordP9Perf(t, "LEAK_LISTENERS_SLACK", after.jsEventListeners - baseCounters.jsEventListeners, LEAK_LISTENERS_SLACK, { hard: true });
   recordP9Perf(t, "LEAK_NODES_SLACK", after.nodes - baseCounters.nodes, LEAK_NODES_SLACK, { hard: true });

@@ -997,6 +997,59 @@ export async function rendererCounters(page: Page): Promise<RendererCounters> {
   }
 }
 
+/** How long the idle highlighter preload may take to build every language. */
+const PRELOAD_TIMEOUT_MS = 30_000;
+
+/**
+ * Waits until the renderer's idle highlighter preload (phase 4b, `highlighter-preload.ts`) has
+ * built every language. It runs in idle time after start-up whatever the test does: a leak
+ * baseline taken before it finishes counts its grammars (megabytes) as growth.
+ */
+export async function waitIdlePreload(page: Page): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const h = (await rendererDiagnostics(page)).highlighter;
+        return h.ready === h.languages;
+      },
+      { timeout: PRELOAD_TIMEOUT_MS },
+    )
+    .toBe(true);
+}
+
+/** Gap between the two GC'd heap reads that must agree for the renderer to be at rest. */
+const HEAP_REST_GAP_MS = 1_500;
+/**
+ * Two GC'd heap reads `HEAP_REST_GAP_MS` apart within this many MB: the renderer is at rest. The
+ * post-launch climb (the highlighter preload: ~14 MB from 2 s to ~6.5 s after launch on the M4,
+ * 2-6 MB per gap) sits far above it, the at-rest creep (< 0.05 MB per gap) far below.
+ */
+const HEAP_REST_DELTA_MB = 0.25;
+/** How long the renderer may take to come to rest; past it the test fails. */
+const HEAP_REST_MAX_MS = 60_000;
+
+/**
+ * The renderer's counters (`rendererCounters`) once its heap is at rest: the idle highlighter
+ * preload has finished (`waitIdlePreload`), then two GC'd reads `HEAP_REST_GAP_MS` apart agree
+ * within `HEAP_REST_DELTA_MB`; returns the second read. A leak base or end read before then
+ * charges the launch's own working set to the cycles being measured (full run 3: perf-remote-soak;
+ * full run 5: settings-open-close-20, base 10.0 MB read before a climb to 24.2 MB).
+ */
+export async function rendererAtRest(page: Page): Promise<RendererCounters> {
+  const deadline = Date.now() + HEAP_REST_MAX_MS;
+  await waitIdlePreload(page);
+  let last = await rendererCounters(page);
+  for (;;) {
+    await new Promise((r) => setTimeout(r, HEAP_REST_GAP_MS));
+    const now = await rendererCounters(page);
+    if (Math.abs(toMb(now.heapUsed) - toMb(last.heapUsed)) < HEAP_REST_DELTA_MB) return now;
+    if (Date.now() > deadline) {
+      throw new Error(`the renderer heap never came to rest (last reads ${toMb(last.heapUsed).toFixed(2)} and ${toMb(now.heapUsed).toFixed(2)} MB)`);
+    }
+    last = now;
+  }
+}
+
 export type ServerStats = {
   loopDelayMaxMs: number;
   loopDelayP99Ms: number;
