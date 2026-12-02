@@ -32,6 +32,9 @@
   --warn: #f59e0b;
   /* Links in rendered markdown and the bookmarked rail ticks (phase 10, spec 7.8). */
   --link: #7cacf8;
+  /* Composer focus frame: border measured 3.7-4.0:1 on --bg across themes; do not mix below 55%. */
+  --composer-focus-border: color-mix(in srgb, var(--text-muted) 60%, var(--border));
+  --composer-focus-glow: color-mix(in srgb, var(--accent-foreground) 10%, transparent);
 
   /* Motion (phase 10, spec 11.6.7). Mirrors `motion/tokens.ts`. */
   --motion-fast: 120ms;

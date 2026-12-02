@@ -394,6 +394,87 @@ test("paste-image", async () => {
   await screenshot(page, "paste-image", "sent");
 });
 
+const THEME_IDS = ["graphite", "midnight", "ember", "forest"] as const;
+const setTheme = (page: Page, id: string): Promise<void> =>
+  page.evaluate((themeId) => {
+    document.documentElement.dataset.theme = themeId;
+  }, id);
+/** Resolve any CSS colour string (including `color(srgb ...)` from `color-mix`) to RGB via a 1x1 canvas. */
+const resolveRgb = (page: Page, colors: string[]): Promise<Array<[number, number, number]>> =>
+  page.evaluate((list) => {
+    const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+    ctx.canvas.width = 1;
+    ctx.canvas.height = 1;
+    return list.map((color) => {
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = "#000";
+      ctx.fillStyle = color;
+      ctx.fillRect(0, 0, 1, 1);
+      const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+      return [r, g, b] as [number, number, number];
+    });
+  }, colors);
+function contrast(a: [number, number, number], b: [number, number, number]): number {
+  const lum = ([r, g, b]: [number, number, number]): number => {
+    const [R, G, B] = [r, g, b].map((v) => {
+      const s = v / 255;
+      return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * R! + 0.7152 * G! + 0.0722 * B!;
+  };
+  const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+  return (hi! + 0.05) / (lo! + 0.05);
+}
+
+test("composer-focus-ring", async () => {
+  const { page } = await chatWithProject();
+  const form = page.getByTestId("composer").locator("form");
+  const group = form.locator('[data-slot="input-group"]');
+  const borderTopColorOf = (): Promise<string> => form.evaluate((el) => getComputedStyle(el).borderTopColor);
+  const rootVar = (name: string): Promise<string> =>
+    page.evaluate((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim(), name);
+  const shadowOf = (loc: Locator): Promise<string> => loc.evaluate((el) => getComputedStyle(el).boxShadow);
+  for (const id of THEME_IDS) {
+    await setTheme(page, id);
+    await page.getByTestId("composer-input").blur();
+    // Resting: hairline border, no ring, no shadow.
+    expect(await form.evaluate((el) => getComputedStyle(el).borderTopWidth)).toBe("1px");
+    await expect.poll(() => shadowOf(form)).toBe("none");
+    expect(await shadowOf(group)).toBe("none");
+    await expect
+      .poll(async () => {
+        const [rest, themeBorder] = await resolveRgb(page, [await borderTopColorOf(), await rootVar("--border")]);
+        return JSON.stringify(rest) === JSON.stringify(themeBorder);
+      })
+      .toBe(true);
+    await screenshot(page, "composer-focus-ring", `${id}-resting`);
+    await page.getByTestId("composer-input").focus();
+    // Focused: the shared InputGroup ring is gone, the frame lifts, the border passes 3:1 on --bg.
+    expect(await shadowOf(group)).toBe("none");
+    await expect.poll(() => shadowOf(form)).not.toBe("none");
+    await expect
+      .poll(async () => {
+        const [border, bg] = await resolveRgb(page, [await borderTopColorOf(), await rootVar("--bg")]);
+        return contrast(border!, bg!);
+      })
+      .toBeGreaterThanOrEqual(3);
+    await screenshot(page, "composer-focus-ring", `${id}-focused`);
+  }
+  const transition = (): Promise<{ duration: string; property: string }> =>
+    form.evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return { duration: cs.transitionDuration, property: cs.transitionProperty };
+    });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect((await transition()).duration).toBe("0s");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const motion = await transition();
+  expect(motion.duration).not.toBe("0s");
+  expect(motion.property).toContain("border-color");
+  expect(motion.property).toContain("box-shadow");
+  await setTheme(page, "graphite");
+});
+
 const tagsOf = (scope: Locator): Promise<string[]> =>
   scope.getByTestId("attachment-tag").evaluateAll((els) => els.map((el) => el.textContent ?? ""));
 const chipTags = (page: Page): Promise<(string | null)[]> =>
