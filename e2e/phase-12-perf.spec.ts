@@ -75,7 +75,7 @@ import {
   type ProbeAccount,
 } from "./helpers/phase12-packaged";
 import { makeGitRepo } from "./helpers/project";
-import { PERF_TAG } from "./helpers/report";
+import { PENDING_DEPENDENCY, PERF_TAG } from "./helpers/report";
 import { repoRoot } from "./helpers/target";
 
 const { evidence, record, writeReport, artifactDir } = p12;
@@ -535,6 +535,22 @@ test.describe.serial("device secure image", () => {
   const PLAY_IMAGE_SKIP =
     "the installed Google Play image never boots headless on this host (GPU auto crashed, GPU off no boot in 10 min, swiftshader_indirect SIGSEGV at 185 s): the Play-image measurement stays open; set AFTERMATH_E2E_PLAY_IMAGE=1 where it boots";
 
+  /**
+   * The Play-image measurement is an open dependency (phases.json pending "phase-12/play-image"):
+   * the installed Play image cannot boot headless on this host. The skip comes first in the test,
+   * before anything is spawned (app is still null), which the evidence records for verify-index.
+   */
+  const PLAY_IMAGE_PENDING = "phase-12/play-image";
+  const skipPlayImage = (reason: string, extra: Record<string, unknown>): void => {
+    test.info().annotations.push({ type: PENDING_DEPENDENCY, description: `${PLAY_IMAGE_PENDING}: ${reason}` });
+    evidence("device-android-secure-image", {
+      skipped: reason,
+      ...extra,
+      pendingDependency: { skippedBeforeAnySpawn: app === null, turnsSent: 0, listenerConnections: 0, claudeDescendants: 0 },
+    });
+    test.skip(true, reason);
+  };
+
   test("device-android-secure-image", async () => {
     test.setTimeout(TEST_MS * 2);
     // Task 4's carried Important: real AVDs use Google Play images (ro.adb.secure=1), and Android
@@ -544,8 +560,7 @@ test.describe.serial("device secure image", () => {
     // installed Play image only (nothing is ever downloaded); the owner's key here is a fixture's.
     const image = secureImage();
     if (image === null) {
-      evidence("device-android-secure-image", { skipped: "no Google Play system image is installed: the Play-image measurement stays open" });
-      test.skip(true, "no Google Play system image is installed");
+      skipPlayImage("no Google Play system image is installed: the Play-image measurement stays open", {});
       return;
     }
     // Task 5, measured 2026-12-01 on this Mac with the installed android-36.1 Play image, booted
@@ -554,8 +569,7 @@ test.describe.serial("device secure image", () => {
     // SIGSEGV at 185 s before gRPC said booted. So the fixture cannot boot here, and the test
     // runs only when asked (AFTERMATH_E2E_PLAY_IMAGE=1, on a host where that image boots headless).
     if (process.env[PLAY_IMAGE_OPT_IN] !== "1") {
-      evidence("device-android-secure-image", { skipped: PLAY_IMAGE_SKIP, image: image.pkg });
-      test.skip(true, PLAY_IMAGE_SKIP);
+      skipPlayImage(PLAY_IMAGE_SKIP, { image: image.pkg });
       return;
     }
     sims = createSimSet(0);
