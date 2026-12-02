@@ -361,6 +361,25 @@ test("drop-overlay-covers-window", async () => {
   await expect(chips(page)).toHaveCount(1);
 });
 
+test("drop-overlay-native-drag", async () => {
+  // A drag the browser itself dispatches (as from Finder), not a scripted event: between its
+  // listeners the JS stack is empty, so React commits the overlay's close mid-dispatch.
+  const { page } = await chatWithProject();
+  const cdp = await page.context().newCDPSession(page);
+  const box = (await page.getByTestId("composer").boundingBox())!;
+  const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  const data = { items: [], files: [media("photo.jpg")], dragOperationsMask: 1 };
+  await cdp.send("Input.dispatchDragEvent", { type: "dragEnter", ...at, data });
+  const overlay = page.getByTestId("chat-drop-overlay");
+  await expect(overlay).toBeVisible({ timeout: UI_TIMEOUT_MS });
+  await cdp.send("Input.dispatchDragEvent", { type: "dragOver", ...at, data });
+  await cdp.send("Input.dispatchDragEvent", { type: "drop", ...at, data });
+  await expect(overlay).toHaveCount(0);
+  await expect(readyChips(page)).toHaveCount(1, { timeout: UI_TIMEOUT_MS });
+  await expect(page.getByTestId("composer-input")).toHaveValue("[Image #1] ");
+  await cdp.detach();
+});
+
 test("paste-image", async () => {
   const { page } = await chatWithProject();
   await pasteFiles(page, "composer-input", [{ path: media("red.png"), mime: "image/png" }]);

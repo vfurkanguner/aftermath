@@ -1,6 +1,6 @@
 import { useOverlayRoot } from "@/components/ui/overlay-root";
 import { PaperclipIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 const FILES_DRAG_TYPE = "Files";
@@ -60,9 +60,25 @@ export function ChatDropOverlay({
     return () => window.removeEventListener("keydown", onKey);
   }, [active]);
 
+  // The drop itself is taken by a native listener, not React's onDrop. In a drag the browser
+  // dispatches (from Finder), the window's capture listener above runs first with an empty JS
+  // stack, so React commits the close and unmounts the overlay before its root listener sees the
+  // drop: an onDrop would never run. A listener on the element itself still fires.
+  // No cleanup: React detaches refs in that same mid-drop commit, which would remove the listener
+  // before the drop reaches it. One stable function instead, so a second attach (StrictMode) is
+  // a no-op for addEventListener; the element and its listener go away together.
+  const onDrop = useCallback((e: DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setActive(false);
+    onFilesRef.current([...(e.dataTransfer?.files ?? [])]);
+  }, []);
+  const takeDrop = useCallback((el: HTMLDivElement | null) => el?.addEventListener("drop", onDrop), [onDrop]);
+
   if (!active) return null;
   return createPortal(
     <div
+      ref={takeDrop}
       data-testid="chat-drop-overlay"
       className="fixed inset-0 z-[100] flex bg-bg/55 p-4 backdrop-blur-md backdrop-saturate-150 motion-safe:animate-[am-fade-in_var(--motion-fast)_var(--motion-easing)]"
       onDragOver={(e) => {
@@ -72,12 +88,6 @@ export function ChatDropOverlay({
       onDragLeave={(e) => {
         // Only leaving the window itself closes it; crossing the overlay's own children does not.
         if (e.relatedTarget === null) setActive(false);
-      }}
-      onDrop={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        setActive(false);
-        onFilesRef.current([...e.dataTransfer.files]);
       }}
     >
       <div className="pointer-events-none flex flex-1 flex-col items-center justify-center gap-3 rounded-2xl border-2 border-text-muted/40 border-dashed">
