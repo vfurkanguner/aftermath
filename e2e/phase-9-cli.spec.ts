@@ -58,6 +58,8 @@ const TEST_MS = 180_000;
 const UI_MS = 15_000;
 const CLI_TURN_MS = 90_000;
 const CARD_RUN_MS = 120_000;
+/** How long the fake model holds the main turn open after spawning a background subagent. */
+const BACKGROUND_HOLD_MS = 15_000;
 const TEST_API_LOG = "sdk (test api)";
 /** `agent-claude`'s refusal of a default-account turn in the fake-API mode. */
 const TEST_API_DEFAULT_ACCOUNT_MESSAGE = "The test API mode never runs the default account";
@@ -624,6 +626,11 @@ async function probeSubagentGate(t: string, background: boolean): Promise<{ e: C
   e.stand.respond((facts) => {
     const spawner = ["Agent", "Task"].find((n) => facts.toolNames.includes(n));
     if (spawner !== undefined) {
+      if (facts.toolResults !== 0 && background) {
+        // Hold the main turn open (the responder may return a promise) so the background subagent
+        // can reach its Write while the turn is still running.
+        return new Promise((r) => setTimeout(() => r({ kind: "text", text: "done" }), BACKGROUND_HOLD_MS));
+      }
       if (facts.toolResults !== 0 || spawned) return { kind: "text", text: "done" };
       spawned = true;
       return { kind: "tool", name: spawner, input: { description: "probe write", prompt: `Write ${file}`, subagent_type: "probe", run_in_background: background } };
@@ -639,11 +646,14 @@ async function probeSubagentGate(t: string, background: boolean): Promise<{ e: C
   let endType: string | null = null;
   while (Date.now() - startedAt < CLI_TURN_MS) {
     const events = turnEvents();
-    const ask = events.find((x) => x.type === "approval-request" && x.body.toolName === "Write");
-    if (ask !== undefined && askMs === null) askMs = Date.now() - startedAt;
-    if (!background && ask !== undefined && !answered.has(String(ask.body.requestId))) {
-      answered.add(String(ask.body.requestId));
-      await rawRpc(e.page, "RespondToApproval", { threadId: thread.id, requestId: ask.body.requestId, decision: "approve" });
+    const asks = events.filter((x) => x.type === "approval-request" && x.body.toolName === "Write");
+    if (asks.length > 0 && askMs === null) askMs = Date.now() - startedAt;
+    if (!background) {
+      for (const ask of asks) {
+        if (answered.has(String(ask.body.requestId))) continue;
+        answered.add(String(ask.body.requestId));
+        await rawRpc(e.page, "RespondToApproval", { threadId: thread.id, requestId: ask.body.requestId, decision: "approve" });
+      }
     }
     endType = events.find((x) => ["turn-completed", "turn-failed", "turn-interrupted"].includes(x.type))?.type ?? null;
     if (endType !== null) break;
@@ -680,9 +690,14 @@ test("cli-subagent-gated-call-background", async () => {
   // The turn ends within CLI_TURN_MS, whatever the end type.
   expect(ev.endType, "the turn ended").not.toBeNull();
   // After turn-ended no approval-request lacks an approval-resolved.
-  const events = storedEvents(e.dataDir, thread.id);
-  const unresolved = events.filter((x) => x.type === "approval-request" && !events.some((y) => y.type === "approval-resolved" && y.body.requestId === x.body.requestId));
-  expect(unresolved.map((x) => String(x.body.toolName)), "approval-requests left unresolved after turn-ended").toEqual([]);
+  const unresolvedNow = (): string[] => {
+    const events = storedEvents(e.dataDir, thread.id);
+    return events.filter((x) => x.type === "approval-request" && !events.some((y) => y.type === "approval-resolved" && y.body.requestId === x.body.requestId)).map((x) => String(x.body.toolName));
+  };
+  expect(unresolvedNow(), "approval-requests left unresolved after turn-ended").toEqual([]);
+  // A late ask (raised after the turn ended) would be missed by a single check.
+  await e.page.waitForTimeout(3000);
+  expect(unresolvedNow(), "approval-requests left unresolved 3 s after turn-ended").toEqual([]);
   evidence(t, { ...ev, keychainLookups: expectHashedKeychainOnly(e.shimLog), threadId: thread.id });
 });
 
