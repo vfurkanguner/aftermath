@@ -43,14 +43,14 @@
 import { createDecipheriv, createHash, createPrivateKey, generateKeyPairSync, randomBytes, type KeyObject } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import WebSocket, { WebSocketServer } from "ws";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
 import { makeBoardRepo, streamValues } from "./helpers/board";
-import { macNames, stopAll as stopDnsSd } from "./helpers/dns-sd";
+import { macNames, morningTimeZone, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { FAKE_ACCOUNTS, FAKE_CLIENT, FAKE_CLIENT_2, type FakeAccountName, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
 import { tapPairMessages } from "./helpers/lan-tap";
 import { rawRpc } from "./helpers/observe";
@@ -510,6 +510,32 @@ test("discovery-manual-address", async () => {
   const listed = await rawRpc(b.page, "ListPairedHosts", {});
   evidence(t, { address: `127.0.0.1:${host.port}`, codes: { A: result.codeA, B: result.codeB }, listed });
   expect(listed).toEqual({ ok: true, value: [{ hostId: host.hostId, name: host.hostName, pairedAs: "owner" }] });
+});
+
+/**
+ * Remote advert investigation (2026-12-02): the app's own browse (`bonjour.ts`) read only `dns-sd -B`
+ * lines starting with a non-space, and `dns-sd` space-pads an hour before 10, so from 00:00 to 09:59
+ * no Mac discovered any host. Both instances run `dns-sd` in a zone where it is 0x:xx now (a stand-in
+ * that sets `TZ` and runs the real one), so this holds at any hour of the run.
+ */
+test("pairing-discovers-before-ten", async () => {
+  const t = "pairing-discovers-before-ten";
+  const morning = morningTimeZone();
+  expect(morning.hour, `${morning.zone} is not before 10:00 now`).toBeLessThan(10);
+  const stub = join(scratchDir(), "dns-sd");
+  writeFileSync(stub, `#!/bin/sh\nTZ=${morning.zone}\nexport TZ\nexec /usr/bin/dns-sd "$@"\n`, { mode: 0o755 });
+  await startAuth();
+  const type = testType();
+  const a = await launch("A", type, { AFTERMATH_TEST_DNS_SD: stub });
+  const b = await launch("B", type, { AFTERMATH_TEST_DNS_SD: stub });
+  await signInOwner(a);
+  await signInOwner(b);
+  const host = await turnOn(a);
+  const result = await pairOwnerMac(t, a, b, host, "discovered");
+  expect(result.windowAfter).toBeNull();
+  const listed = await rawRpc(b.page, "ListPairedHosts", {});
+  expect(listed).toEqual({ ok: true, value: [{ hostId: host.hostId, name: host.hostName, pairedAs: "owner" }] });
+  evidence(t, { zone: morning.zone, hour: morning.hour, codes: { A: result.codeA, B: result.codeB }, listed });
 });
 
 test("pairing-owner-mac", async () => {

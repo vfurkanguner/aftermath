@@ -14,9 +14,33 @@ const GUARD_ARGV0 = "aftermath-dns-sd-guard";
 const BROWSE_LINE = /^\S+\s+(Add|Rmv)\s+\d+\s+\d+\s+\S+\s+\S+\s+(.+)$/;
 const REACHED = /can be reached at (\S+):(\d+) /;
 
+/** The single-digit local hour the morning zone is picked for (`dns-sd` space-pads hours 0–9). */
+const MORNING_HOUR = 5;
+const HOURS_PER_DAY = 24;
+/** `Etc/GMT±N` spans UTC−12 … UTC+14. */
+const ETC_OFFSET_MIN = -12;
+
+/**
+ * Remote advert investigation (2026-12-02): `dns-sd` prints each event's time as `%2d:%02d:%02d.%03d`
+ * in its own local time, so before 10:00 a line starts with a space. A zone where it is 0x:xx now, so
+ * a run reaches that shape at any hour (a `dns-sd` started with `TZ=` set to it).
+ */
+export function morningTimeZone(now: Date = new Date()): { zone: string; hour: number } {
+  let offset = MORNING_HOUR - now.getUTCHours();
+  if (offset < ETC_OFFSET_MIN) offset += HOURS_PER_DAY;
+  // `Etc/GMT-3` is UTC+3: the sign is inverted (POSIX).
+  const zone = offset === 0 ? "Etc/GMT" : `Etc/GMT${offset > 0 ? "-" : "+"}${Math.abs(offset)}`;
+  const hour = Number(new Intl.DateTimeFormat("en-US", { timeZone: zone, hour: "numeric", hourCycle: "h23" }).format(now));
+  return { zone, hour };
+}
+
+/** `tz`: the time zone this `dns-sd` prints its times in (default: the Mac's). */
+export type DnsSdOptions = { tz?: string };
+
 const running = new Set<ChildProcess>();
-const start = (args: string[]): ChildProcess => {
-  const child = spawn(DNS_SD, args, { stdio: ["ignore", "pipe", "ignore"], env: { PATH: "/usr/bin:/bin", LC_ALL: "C" } });
+const start = (args: string[], opts: DnsSdOptions = {}): ChildProcess => {
+  const env: Record<string, string> = { PATH: "/usr/bin:/bin", LC_ALL: "C", ...(opts.tz === undefined ? {} : { TZ: opts.tz }) };
+  const child = spawn(DNS_SD, args, { stdio: ["ignore", "pipe", "ignore"], env });
   running.add(child);
   child.once("exit", () => running.delete(child));
   return child;
@@ -32,8 +56,8 @@ export type BrowseEvent = { at: number; op: "Add" | "Rmv"; name: string };
 /** A running `dns-sd -B <type>`: its events (epoch ms) and the instances up now. */
 export type Browser = { events: BrowseEvent[]; present(): string[]; stop(): void };
 
-export function browse(type: string): Browser {
-  const child = start(["-B", type, DOMAIN]);
+export function browse(type: string, opts: DnsSdOptions = {}): Browser {
+  const child = start(["-B", type, DOMAIN], opts);
   const events: BrowseEvent[] = [];
   const count = new Map<string, number>();
   createInterface({ input: child.stdout! }).on("line", (line) => {
@@ -55,8 +79,8 @@ export function browse(type: string): Browser {
 }
 
 /** The instances of `type` seen up after browsing for `ms`. */
-export async function presentAfter(type: string, ms: number): Promise<string[]> {
-  const b = browse(type);
+export async function presentAfter(type: string, ms: number, opts: DnsSdOptions = {}): Promise<string[]> {
+  const b = browse(type, opts);
   await new Promise((r) => setTimeout(r, ms));
   const names = b.present();
   b.stop();
@@ -64,9 +88,9 @@ export async function presentAfter(type: string, ms: number): Promise<string[]> 
 }
 
 /** Waits (≤ `ms`) for the first instance of `type`; its name and how long it took, or null. */
-export async function firstInstance(type: string, ms: number): Promise<{ name: string; afterMs: number } | null> {
+export async function firstInstance(type: string, ms: number, opts: DnsSdOptions = {}): Promise<{ name: string; afterMs: number } | null> {
   const started = Date.now();
-  const b = browse(type);
+  const b = browse(type, opts);
   try {
     while (Date.now() - started <= ms) {
       const name = b.present()[0];
@@ -80,9 +104,9 @@ export async function firstInstance(type: string, ms: number): Promise<{ name: s
 }
 
 /** Resolves an instance: target, port and the TXT record as key/value pairs; null after `ms`. */
-export function lookup(name: string, type: string, ms: number): Promise<{ target: string; port: number; txt: Record<string, string> } | null> {
+export function lookup(name: string, type: string, ms: number, opts: DnsSdOptions = {}): Promise<{ target: string; port: number; txt: Record<string, string> } | null> {
   return new Promise((resolve) => {
-    const child = start(["-L", name, type, DOMAIN]);
+    const child = start(["-L", name, type, DOMAIN], opts);
     let reached: { target: string; port: number } | undefined;
     const finish = (v: { target: string; port: number; txt: Record<string, string> } | null) => {
       clearTimeout(timer);

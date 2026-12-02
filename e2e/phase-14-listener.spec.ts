@@ -36,7 +36,7 @@ import { connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { browse as dnsSdBrowse, dnsSdProcessesFor, firstInstance, guardPidsFor, lookup, macNames, presentAfter, stopAll as stopDnsSd } from "./helpers/dns-sd";
+import { browse as dnsSdBrowse, type DnsSdOptions, dnsSdProcessesFor, firstInstance, guardPidsFor, lookup, macNames, morningTimeZone, presentAfter, stopAll as stopDnsSd } from "./helpers/dns-sd";
 import { captureBrowser, type CaptureBrowser } from "./helpers/auth-browser";
 import { streamValues } from "./helpers/board";
 import { FAKE_ACCOUNTS, FAKE_CLIENT, type FakeIssuer, startFakeIssuer } from "./helpers/fake-oidc";
@@ -167,10 +167,14 @@ test.afterAll(async () => {
 const testType = (): { env: string } => ({ env: `_aftermath-e2e-${randomBytes(5).toString("hex")}._tcp` });
 
 /** The advert of `type` as the LAN resolves it (≤ `ms` to appear), with the ms it took to show. */
-const firstAdvert = async (type: string, ms: number): Promise<{ name: string; target: string; port: number; txt: Record<string, string>; afterMs: number } | null> => {
-  const found = await firstInstance(type, ms);
+const firstAdvert = async (
+  type: string,
+  ms: number,
+  opts: DnsSdOptions = {},
+): Promise<{ name: string; target: string; port: number; txt: Record<string, string>; afterMs: number } | null> => {
+  const found = await firstInstance(type, ms, opts);
   if (found === null) return null;
-  const resolved = await lookup(found.name, type, UI_MS);
+  const resolved = await lookup(found.name, type, UI_MS, opts);
   return resolved === null ? null : { name: found.name, target: resolved.target, port: resolved.port, txt: resolved.txt, afterMs: found.afterMs };
 };
 
@@ -370,6 +374,27 @@ test("remote-on-listener-and-advert", async () => {
     listeners,
     advert: { name: found!.name, target: found!.target, type: type.env, port: found!.port, txt: found!.txt, discoveredMs: found!.afterMs },
   });
+});
+
+/**
+ * Remote advert investigation (2026-12-02): `dns-sd -B` space-pads an hour before 10, and the
+ * browse parser read only lines starting with a non-space, so before 10:00 no advert was ever seen.
+ * The browse prints in a zone where it is 0x:xx now, so this holds at any hour of the run.
+ */
+test("remote-advert-seen-before-ten", async () => {
+  const t = "remote-advert-seen-before-ten";
+  const morning = morningTimeZone();
+  expect(morning.hour, `${morning.zone} is not before 10:00 now`).toBeLessThan(10);
+  const { inst, type } = await launchHost();
+  await signInOwner(inst);
+  const browsing = firstAdvert(type.env, DISCOVERY_MS, { tz: morning.zone });
+  const host = await turnOn(inst, t);
+  const found = await browsing;
+  expect(found, `no advert of ${type.env} within ${DISCOVERY_MS} ms (browse in ${morning.zone})`).not.toBeNull();
+  expect(found!.name).toBe(host.hostName);
+  expect(found!.port).toBe(host.port);
+  expect(found!.txt).toEqual({ v: "1", id: host.hostId });
+  evidence(t, { zone: morning.zone, hour: morning.hour, advert: { name: found!.name, port: found!.port, txt: found!.txt, discoveredMs: found!.afterMs } });
 });
 
 test("remote-unsigned-401", async () => {
