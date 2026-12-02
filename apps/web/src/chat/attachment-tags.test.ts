@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vite-plus/test";
-import { compactTags, onlyTags, removeTag, renameTags, splitTags, type TagLabel } from "./attachment-tags";
+import { compactTags, onlyTags, removeTag, renameTags, splitTags, tagKindOf, type TagLabel } from "./attachment-tags";
 
 /*
  * The tag helpers are pure string work the composer and a sent message both lean on; a wrong
@@ -157,5 +157,14 @@ describe("onlyTags", () => {
     { text: "[Image]", out: false },
   ])("$text → $out", ({ text, out }) => {
     expect(onlyTags(text)).toBe(out);
+  });
+});
+
+describe("tagKindOf", () => {
+  test.each([
+    { tag: "[Image #1]", kind: "image" },
+    { tag: "[File #12]", kind: "file" },
+  ])("$tag is $kind", ({ tag, kind }) => {
+    expect(tagKindOf(tag)).toBe(kind);
   });
 });

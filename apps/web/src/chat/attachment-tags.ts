@@ -12,6 +12,11 @@ export type TagLabel = "Image" | "File";
 
 export const tagLabelOf = (kind: "image" | "video" | null): TagLabel => (kind === "image" ? "Image" : "File");
 
+/** What a tag chip is coloured by: an image tag or any other file's. */
+export type TagKind = "image" | "file";
+
+export const tagKindOf = (tag: string): TagKind => (tag.startsWith("[Image ") ? "image" : "file");
+
 export const formatTag = (label: TagLabel, n: number): string => `[${label} #${n}]`;
 
 /** Every tag in a text; `g` so it is only ever used through `matchAll`/`replace`, never `test`. */

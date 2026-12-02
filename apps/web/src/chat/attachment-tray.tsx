@@ -2,6 +2,7 @@ import { FilmIcon, XIcon } from "lucide-react";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import type { AttachmentTray as Tray, TrayItem } from "./attachments";
+import { tagKindOf } from "./attachment-tags";
 
 /**
  * A tag (`[Image #1]`) as a small inline chip: on a tray chip, in the `@` menu, and in a sent
@@ -9,11 +10,14 @@ import type { AttachmentTray as Tray, TrayItem } from "./attachments";
  * copying a sent message copies what the agent read.
  */
 export function AttachmentTag({ tag, className }: { tag: string; className?: string }) {
+  const kind = tagKindOf(tag);
   return (
     <span
       data-testid="attachment-tag"
+      data-tag-kind={kind}
       className={cn(
-        "inline-block shrink-0 whitespace-nowrap rounded-[4px] border border-border bg-surface px-1 align-baseline text-[11px] font-medium leading-4 text-text",
+        "inline-block shrink-0 whitespace-nowrap rounded-[4px] border border-transparent px-1 align-baseline text-[11px] font-medium leading-4",
+        kind === "image" ? "bg-tag-image-bg text-tag-image-fg" : "bg-tag-file-bg text-tag-file-fg",
         className,
       )}
     >

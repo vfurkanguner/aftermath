@@ -30,6 +30,11 @@
   --chart-bar-active: #ececec;
   --chart-grid: #2a2a2a;
   --warn: #f59e0b;
+  /* Attachment tag chips: violet for an image, sand for a file; the tint follows each theme's --surface. */
+  --tag-image-fg: #c4b5fd;
+  --tag-file-fg: #e5c890;
+  --tag-image-bg: color-mix(in srgb, var(--tag-image-fg) 16%, var(--surface));
+  --tag-file-bg: color-mix(in srgb, var(--tag-file-fg) 16%, var(--surface));
   /* Links in rendered markdown and the bookmarked rail ticks (phase 10, spec 7.8). */
   --link: #7cacf8;
   /* Composer focus frame: border measured 3.7-4.0:1 on --bg across themes; do not mix below 55%. */
@@ -148,6 +153,10 @@
   --color-chart-bar-active: var(--chart-bar-active);
   --color-chart-grid: var(--chart-grid);
   --color-warn: var(--warn);
+  --color-tag-image-fg: var(--tag-image-fg);
+  --color-tag-image-bg: var(--tag-image-bg);
+  --color-tag-file-fg: var(--tag-file-fg);
+  --color-tag-file-bg: var(--tag-file-bg);
   --color-link: var(--link);
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);

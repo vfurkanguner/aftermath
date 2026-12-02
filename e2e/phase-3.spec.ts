@@ -495,6 +495,25 @@ test("attachment-tags", async () => {
   expect(await chipTags(page)).toEqual(["[Image #1]", "[Image #2]", "[File #3]"]);
   expect(await tagsOf(page.getByTestId("attachment-tray"))).toEqual(["[Image #1]", "[Image #2]", "[File #3]"]);
   await screenshot(page, "attachment-tags", "tagged");
+  const kindsOf = (scope: Locator) =>
+    scope.getByTestId("attachment-tag").evaluateAll((els) => els.map((el) => el.getAttribute("data-tag-kind")));
+  expect(await kindsOf(page.getByTestId("attachment-tray"))).toEqual(["image", "image", "file"]);
+  // Each theme's tag colours stay readable and the two kinds stay apart.
+  const tray = page.getByTestId("attachment-tray");
+  const paint = (tag: Locator) =>
+    tag.evaluate((el) => {
+      const cs = getComputedStyle(el);
+      return [cs.color, cs.backgroundColor];
+    });
+  for (const id of THEME_IDS) {
+    await setTheme(page, id);
+    const [imgFg, imgBg] = await resolveRgb(page, await paint(tray.locator('[data-tag-kind="image"]').first()));
+    const [fileFg, fileBg] = await resolveRgb(page, await paint(tray.locator('[data-tag-kind="file"]').first()));
+    expect(contrast(imgFg!, imgBg!), `${id} image tag`).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(fileFg!, fileBg!), `${id} file tag`).toBeGreaterThanOrEqual(4.5);
+    expect(imgBg, `${id} tag backgrounds differ`).not.toEqual(fileBg);
+  }
+  await setTheme(page, "graphite");
 
   // Removing a chip takes its tag out of the text; its number is never handed out again.
   await chips(page).first().getByTestId("attachment-remove").click();
@@ -520,6 +539,7 @@ test("attachment-tags", async () => {
   // Each thumbnail shows its tag, then the text's two tags render as chips.
   expect(await tagsOf(message)).toEqual(["[Image #1]", "[File #2]", "[Image #3]", "[Image #3]", "[Image #1]"]);
   expect(await tagsOf(message.getByTestId("message-user-text"))).toEqual(["[Image #3]", "[Image #1]"]);
+  expect(await kindsOf(message)).toEqual(["image", "file", "image", "image", "image"]);
   await screenshot(page, "attachment-tags", "sent");
 
   // The next message numbers from #1 again.
@@ -563,6 +583,9 @@ test("attachment-mention-menu", async () => {
   await expect(options.first()).toHaveAttribute("aria-selected", "true");
   await expect(input).toHaveAttribute("aria-activedescendant", (await options.first().getAttribute("id"))!);
   await screenshot(page, "attachment-mention-menu", "open");
+  expect(
+    await menu.getByTestId("attachment-tag").evaluateAll((els) => els.map((el) => el.getAttribute("data-tag-kind"))),
+  ).toEqual(["image", "image"]);
   await page.keyboard.press("ArrowDown");
   await expect(options.nth(1)).toHaveAttribute("aria-selected", "true");
   // Enter picks the row; it never sends the message.
