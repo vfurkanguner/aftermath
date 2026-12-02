@@ -60,18 +60,31 @@ const PERSON = { name: "Deniz Kaya", email: "deniz@e2e.aftermath.test" } as cons
 
 /**
  * macOS's Local Network decisions (`/Library/Preferences/com.apple.networkextension.plist`, world
- * readable): the signing identifiers it holds that name the app (`local.aftermath…`). An entry
- * appears when macOS asks the user (a prompt) for that bundle; read-only, never written.
+ * readable; read-only, never written): per signing identifier, `DenyMulticast` and whether the
+ * user decided (`MulticastPreferenceSet`). An entry for a bundle appears when macOS first meets
+ * its local-network use (the prompt); the app (`local.aftermath.desktop`) and its helper (the
+ * server's process) each have one.
  */
 const NETWORK_EXTENSION_PREFS = "/Library/Preferences/com.apple.networkextension.plist";
-const APP_SIGNING_PREFIX = "local.aftermath";
-const localNetworkEntries = (): string[] => {
+const APP_SIGNING_IDS = ["local.aftermath.desktop", "local.aftermath.desktop.helper"] as const;
+type LocalNetworkDecision = { id: string; present: boolean; denyMulticast: boolean | null; userDecided: boolean | null };
+const localNetworkDecisions = (): LocalNetworkDecision[] => {
+  let text = "";
   try {
-    const text = execFileSync("/usr/bin/plutil", ["-p", NETWORK_EXTENSION_PREFS], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
-    return [...text.matchAll(/"(local\.aftermath[^"]*)"/g)].map((m) => m[1]!).filter((s) => s.startsWith(APP_SIGNING_PREFIX));
+    text = execFileSync("/usr/bin/plutil", ["-p", NETWORK_EXTENSION_PREFS], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
   } catch {
-    return [];
+    // unreadable: every bundle reads as absent
   }
+  // The keyed archive prints as `N => {…}` objects and `N => "string"` values; an app's rule object
+  // names its identifier through `"SigningIdentifier" => <…>{value = N}`.
+  const blocks = text.split(/\n {4}(?=\d+ => )/);
+  return APP_SIGNING_IDS.map((id) => {
+    const idIndex = blocks.find((b) => b.trimEnd().endsWith(`=> "${id}"`))?.match(/^(\d+) =>/)?.[1];
+    const rule = idIndex === undefined ? undefined : blocks.find((b) => new RegExp(`"SigningIdentifier" => <[^>]*>\\{value = ${idIndex}\\}`).test(b));
+    if (rule === undefined) return { id, present: false, denyMulticast: null, userDecided: null };
+    const flag = (key: string) => /true/.test(new RegExp(`"${key}" => (\\w+)`).exec(rule)?.[1] ?? "");
+    return { id, present: true, denyMulticast: flag("DenyMulticast"), userDecided: flag("MulticastPreferenceSet") };
+  });
 };
 
 type ShimRecord = { kind: string; asked?: unknown; used?: unknown; command?: string; port?: number | null; pid?: number };
@@ -154,12 +167,12 @@ test("remote-packaged", async () => {
 
   // 2. The probe on a scratch HOME; its first server is replaced by one that loads the shim.
   browser = await captureBrowser();
-  // The probe's own listed test type (I3: macOS publishes only types the bundle's NSBonjourServices
-  // lists). One fixed type, not a per-run one: the probe is built once, and runs are serialised
-  // by the E2E lock; no other advert of it may be on the LAN when the run starts.
+  // The probe's own listed test type (an advert of an unlisted type is refused by NSBonjourServices
+  // once Local Network is allowed). One fixed type, not a per-run one: the probe is built once, and
+  // runs are serialised by the E2E lock; no other advert of it may be on the LAN when the run starts.
   const runType = PROBE_BONJOUR_TYPE;
   expect(await presentAfter(runType, DISCOVERY_MS), `no advert of ${runType} before the run`).toEqual([]);
-  const localNetworkBefore = localNetworkEntries();
+  const localNetworkBefore = localNetworkDecisions();
   const { root, home } = makeTempHome();
   probeRoot = root;
   const recordFile = join(root, "probe-remote.jsonl");
@@ -223,14 +236,29 @@ test("remote-packaged", async () => {
   expect(asked.filter((x) => /^(v|id)=/.test(x)).sort()).toEqual([`id=${host.hostId}`, "v=1"]);
   expect(advert!.used as string[]).toContain(runType);
   expect(advert!.used as string[]).not.toContain(PRODUCTION_TYPE);
-  // The redirected advert runs (macOS's dns-sd, the probe's listed test type), and a `dns-sd -B`
-  // browser sees it; nothing of A's runs with the production type. One attempt per run: a miss is
-  // reported with whether macOS recorded a Local Network decision for the probe (a prompt).
+  // The redirected advert runs (macOS's dns-sd, the probe's listed test type); nothing of A's runs
+  // with the production type. Whether a `dns-sd -B` browser sees it is macOS's Local Network
+  // decision for the app and its helper (fix round 1, I3, measured: with `DenyMulticast` and no
+  // user decision, even an advert spawned from the probe's MAIN process with a listed type stays
+  // unseen). One attempt per run, never a retry loop:
+  // - the owner allowed Local Network for Aftermath (both bundles, `DenyMulticast` false): asserted;
+  // - otherwise: recorded with the decision, a test annotation, and the spec's owner check.
+  // A NEW entry for either bundle during this run means macOS prompted the owner: that fails.
   const advertProcesses = dnsSdProcessesFor(runType).filter((l) => l.includes(" -R ") && l.includes(`id=${host.hostId}`));
   expect(advertProcesses.length, "A's dns-sd -R runs with the probe's test type").toBeGreaterThan(0);
   const found = await firstInstance(runType, DISCOVERY_MS);
-  const localNetworkAdded = localNetworkEntries().filter((e) => !localNetworkBefore.includes(e));
-  expect(found, `the packaged advert is visible to dns-sd -B (Local Network entries added for the probe: ${JSON.stringify(localNetworkAdded)})`).not.toBeNull();
+  const localNetworkAfter = localNetworkDecisions();
+  const promptedNow = localNetworkAfter.filter((d) => d.present && !localNetworkBefore.find((x) => x.id === d.id)?.present).map((d) => d.id);
+  expect(promptedNow, "macOS met Aftermath's local-network use for the first time in this run (a prompt on the owner's screen)").toEqual([]);
+  const allowed = localNetworkAfter.every((d) => d.present && d.denyMulticast === false);
+  if (allowed) {
+    expect(found, "the packaged advert is visible to dns-sd -B (Local Network allowed for Aftermath)").not.toBeNull();
+  } else {
+    test.info().annotations.push({
+      type: "owner-check",
+      description: `packaged advert publication not judged: Local Network for Aftermath is ${JSON.stringify(localNetworkAfter)} (browse saw it: ${found !== null}); see the spec's owner checks`,
+    });
+  }
   const tree = descendantsOf(serverPid, psAll());
   expect(tree.filter((p) => p.command.includes(PRODUCTION_TYPE))).toEqual([]);
 
@@ -284,6 +312,6 @@ test("remote-packaged", async () => {
     advertProcesses: advertProcesses.length,
     browseSawAdvert: found !== null,
     discoveredAfterMs: found?.afterMs ?? null,
-    localNetworkEntriesAdded: localNetworkAdded,
+    localNetwork: { before: localNetworkBefore, after: localNetworkAfter, promptedNow, allowed, advertJudged: allowed },
   });
 });
