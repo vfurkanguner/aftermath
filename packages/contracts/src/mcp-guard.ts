@@ -18,9 +18,9 @@ const isOwn = (server: string, own: ReadonlyArray<string>): boolean =>
 
 /**
  * True when a non-owner's turn must refuse this call, unasked:
- * - an `mcp__<server>__<tool>` tool whose server is not exactly one of `own` (Aftermath's servers on
- *   the turn). The server is what lies between the prefix and the next `__`; Aftermath's own tool
- *   names hold no `__`, so a foreign server named `<own>__x` is never read as `<own>`;
+ * - an `mcp__<server>__<tool>` tool unless it is exactly `<own>__<tool>` for one of `own` (Aftermath's
+ *   servers on the turn) with no `__` in `<tool>` (Aftermath's own tool names hold none), so a
+ *   foreign server named `<own>__x` is never read as `<own>`;
  * - an MCP resource tool (`ListMcpResourcesTool`, `ReadMcpResourceTool`) whose `server` input is not
  *   exactly one of `own` (a list over every server names none: refused).
  * Fails closed: an empty `own` refuses every MCP call.
@@ -32,7 +32,12 @@ export const foreignMcpCall = (toolName: string, input: unknown, own: ReadonlyAr
   }
   if (!toolName.startsWith(MCP_TOOL_PREFIX)) return false;
   const rest = toolName.slice(MCP_TOOL_PREFIX.length);
-  const end = rest.indexOf(MCP_NAME_SEPARATOR);
-  if (end <= 0) return true;
-  return !isOwn(rest.slice(0, end), own);
+  // Own only when the name is exactly `<own>__<tool>` with no further `__` in the tool part: a
+  // server spelled `<own>__x` (tool `mcp__<own>__x__t`) is someone else's.
+  return !own.some((name) => {
+    const prefix = `${mcpServerSpelling(name)}${MCP_NAME_SEPARATOR}`;
+    if (name === "" || !rest.startsWith(prefix)) return false;
+    const tool = rest.slice(prefix.length);
+    return tool !== "" && !tool.includes(MCP_NAME_SEPARATOR);
+  });
 };
