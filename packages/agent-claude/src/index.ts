@@ -308,6 +308,19 @@ const makeOutsideCwdHook =
     return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask" } };
   };
 
+const MCP_TOOL_PREFIX = "mcp__";
+
+/**
+ * Remote final wave I4: `toolName` is an MCP tool (`mcp__<server>__<tool>`) of a server that is not
+ * one of the turn's own (its per-turn servers and in-process tool servers, Aftermath's). The SDK
+ * spells a server name with anything outside `[A-Za-z0-9_-]` as `_`.
+ */
+const foreignMcpTool = (ctx: TurnContext, toolName: string): boolean => {
+  if (!toolName.startsWith(MCP_TOOL_PREFIX)) return false;
+  const own = [...Object.keys(ctx.turnMcpServers ?? {}), ...(ctx.turnToolServers ?? []).map((s) => s.name)];
+  return !own.some((server) => server !== "" && toolName.startsWith(`${MCP_TOOL_PREFIX}${server.replace(/[^A-Za-z0-9_-]/g, "_")}__`));
+};
+
 /**
  * Task 5b fix round 4 (R3-3): on a non-owner's turn (`ctx.forceAsk`), every tool that is not read-only
  * goes to `canUseTool` (the gate, which asks), even when the account's settings allow it outright.
@@ -320,7 +333,9 @@ const makeForceAskHook =
     if (input.hook_event_name !== "PreToolUse") return {};
     let denied: boolean;
     try {
-      denied = ctx.forceAskDenied?.(input.tool_name, input.tool_input) ?? false;
+      // Remote final wave I4: an MCP tool of any server but the turn's own (Aftermath's) is refused
+      // here too, unasked, whatever the server's deny rules answer.
+      denied = foreignMcpTool(ctx, input.tool_name) || (ctx.forceAskDenied?.(input.tool_name, input.tool_input) ?? false);
     } catch {
       denied = true;
     }
@@ -604,7 +619,7 @@ export const makeClaudeAdapter = (opts: ClaudeAdapterOptions = {}): AgentAdapter
         // Task 5b fix round 5 (owner ruling): a non-owner's turn loads Aftermath's own servers only,
         // never the account's `.claude.json`, plugin or project `.mcp.json` servers (they run
         // outside the Bash sandbox, as the owner).
-        // (`looseForceAskMcp`, the fake-API tier only: the product's own guard is proven without it.)
+        // (`looseForceAskMcp`, the fake-API tier only: the guard below is proven without it.)
         ...(ctx.forceAsk === true && opts.testApi?.looseForceAskMcp !== true ? { strictMcpConfig: true } : {}),
       };
 

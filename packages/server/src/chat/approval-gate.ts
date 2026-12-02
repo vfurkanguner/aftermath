@@ -71,6 +71,12 @@ export interface DecideInput {
    * turn's own cwd stays allowed when the cwd itself lies inside one (a card thread's worktree).
    */
   readonly deniedDirs?: ReadonlyArray<string> | undefined;
+  /**
+   * Remote final wave I4: the names of Aftermath's own MCP servers on a `forceAsk` turn (its
+   * in-process tool servers and its per-turn servers). Any other `mcp__*` tool (a user's, a
+   * plugin's, an agent's frontmatter server that loaded anyway) is refused unasked. Absent: none.
+   */
+  readonly ownMcpServers?: ReadonlyArray<string> | undefined;
 }
 
 /** The running turn's own facts the gate decides by (fix round 3, R2-2): fixed at the turn's start. */
@@ -81,6 +87,8 @@ export interface TurnGate {
   readonly configRoots?: ReadonlyArray<string>;
   /** Final wave I3: see `DecideInput.deniedDirs`. */
   readonly deniedDirs?: ReadonlyArray<string>;
+  /** Remote final wave I4: see `DecideInput.ownMcpServers`. */
+  readonly ownMcpServers?: ReadonlyArray<string>;
   /**
    * Final wave I1: the remote account whose turn this is (a `forceAsk` turn a person started in
    * chat); its asks are that person's (and the owner's) to answer, never another person's. Absent
@@ -298,7 +306,22 @@ export interface ForceAskDenyInput {
   readonly input: unknown;
   readonly configRoots?: ReadonlyArray<string> | undefined;
   readonly deniedDirs?: ReadonlyArray<string> | undefined;
+  readonly ownMcpServers?: ReadonlyArray<string> | undefined;
 }
+
+const MCP_TOOL_PREFIX = "mcp__";
+/** The SDK's spelling of a server name inside a tool name (anything outside `[A-Za-z0-9_-]` is `_`). */
+const mcpToolServerSpelling = (server: string): string => server.replace(/[^A-Za-z0-9_-]/g, "_");
+
+/**
+ * Remote final wave I4: an MCP tool (`mcp__<server>__<tool>`) of a server that is not one of the
+ * turn's own (Aftermath's). The exclusion no longer rests on the SDK's `strictMcpConfig` alone: an
+ * owner's server that loads anyway is refused here, never asked (the non-owner answers their own
+ * asks, and the tool runs with the owner's credentials).
+ */
+const foreignMcpTool = (toolName: string, own: ReadonlyArray<string>): boolean =>
+  toolName.startsWith(MCP_TOOL_PREFIX) &&
+  !own.some((server) => server !== "" && toolName.startsWith(`${MCP_TOOL_PREFIX}${mcpToolServerSpelling(server)}__`));
 
 /**
  * The deny rules of a non-owner's turn (owner rulings, rounds 5 and final): refused, never asked
@@ -307,6 +330,8 @@ export interface ForceAskDenyInput {
  * adapter's force-ask hook (final wave I4: a hook `deny` holds whatever other hooks answer).
  */
 export const forceAskDenies = (d: ForceAskDenyInput): boolean =>
+  // Remote final wave I4: only Aftermath's own MCP servers (fail closed: no list, no MCP tool).
+  foreignMcpTool(d.toolName, d.ownMcpServers ?? []) ||
   // Round 5: the project's Claude config, however it is spelled (the Bash sandbox denies it too).
   writesProjectConfig(d.cwd, d.toolName, d.input, d.configRoots ?? []) ||
   // Final must-fix (a) and (b): anything outside the turn's roots, and a hardlinked file.
@@ -423,6 +448,7 @@ export const approvalGateLayer = Layer.effect(
           input: ask.input,
           configRoots: turnGate.configRoots,
           deniedDirs: turnGate.deniedDirs,
+          ownMcpServers: turnGate.ownMcpServers,
         };
         const decision = decide({
           ...denyInput,

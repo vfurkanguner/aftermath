@@ -531,6 +531,8 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
       let configRoots: ReadonlyArray<string> = [];
       /** Final wave I3: the project's `.aftermath/`, which a non-owner's turn never writes (set with `configRoots`). */
       let deniedDirs: ReadonlyArray<string> = [];
+      /** Remote final wave I4: Aftermath's own MCP servers on this turn (set with each attempt's context, before any tool). */
+      let ownMcpServers: ReadonlyArray<string> = [];
       let terminalWritten = false;
       let released = false;
 
@@ -594,6 +596,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
         forceAsk: nonOwnerTurn,
         configRoots,
         deniedDirs,
+        ownMcpServers,
         ...(turn.accountId === undefined ? {} : { accountId: turn.accountId }),
       });
       const approve = (ask: Parameters<TurnContext["approve"]>[0]) => {
@@ -898,6 +901,18 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               resumeSessionId === null ? null : yield* usage.baselineFor(threadId, resumeSessionId);
             // Ruling K-R13 (read back by a test run's suite): the policy this turn runs under.
             turnSandboxes.set(threadId, { turnId, policy: ready.sandbox });
+            const turnTools = turnToolsFor({
+              threadId,
+              turnId,
+              projectId: thread.projectId,
+              cwd,
+              roots: toolRoots,
+              sandboxed: sandboxOn,
+              caller: turn.caller,
+              starterAccountId: turn.accountId,
+            });
+            // Remote final wave I4: the only MCP servers a non-owner's turn may call a tool of.
+            ownMcpServers = [...Object.keys(turn.turnMcpServers ?? {}), ...(turnTools.turnToolServers ?? []).map((s) => s.name)];
             const ctx: TurnContext = {
               threadId,
               turnId,
@@ -917,7 +932,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               isOutsideCwd: (toolName, input) => isOutsideCwd(cwd, toolName, input, excluded, sandboxOn),
               // Final wave I4: the force-ask hook answers `deny` for these itself (a hook deny holds
               // whatever another hook answers); only on a non-owner's turn.
-              ...(nonOwnerTurn ? { forceAskDenied: (toolName: string, input: unknown) => forceAskDenies({ cwd, toolName, input, configRoots, deniedDirs }) } : {}),
+              ...(nonOwnerTurn ? { forceAskDenied: (toolName: string, input: unknown) => forceAskDenies({ cwd, toolName, input, configRoots, deniedDirs, ownMcpServers }) } : {}),
               // Round 4 (R3-3): a non-owner's turn asks for every non-read-only tool in the adapter
               // too, past any allow rule in the account's settings (the gate alone is skipped then).
               forceAsk: nonOwnerTurn,
@@ -927,7 +942,7 @@ export const chatServiceLayer = (opts: ChatServiceOptions) => Layer.effect(
               // Final review I2: e2e's telemetry is off for everything every agent turn runs.
               agentEnv: E2E_TELEMETRY_ENV,
               ...(turn.turnMcpServers === undefined ? {} : { turnMcpServers: turn.turnMcpServers }),
-              ...turnToolsFor({ threadId, turnId, projectId: thread.projectId, cwd, roots: toolRoots, sandboxed: sandboxOn, caller: turn.caller, starterAccountId: turn.accountId }),
+              ...turnTools,
             };
 
             const write = (event: AgentEvent) =>
