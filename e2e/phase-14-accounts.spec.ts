@@ -869,9 +869,9 @@ test("signout-client-unpair-fails", async () => {
 });
 
 test("signout-host-boot-invariant", async () => {
-  // Closing patch (I1 hardening): no live pairing may be older than the owner's current sign-in,
-  // even when the sign-out could neither end the pairings NOT record that it owes it (both writes
-  // failed: simulated by the failure switch plus deleting the mark while A is down). Checked at
+  // Closing patch (I1 hardening): no live pairing made at or before the last explicit sign-out
+  // (`remote.lastSignOutAt`) survives, even when that sign-out could neither end the pairings nor
+  // keep its pending mark (the failure switch, plus the mark deleted while A is down). Checked at
   // boot and at each sign-in.
   test.setTimeout(RIG_MS * 2);
   const failDir = mkdtempSync(join(tmpdir(), "aftermath-fail-boot-"));
@@ -896,14 +896,14 @@ test("signout-host-boot-invariant", async () => {
     });
     current = { ...current!, a: a2 };
     expect(liveDeviceIds(a2), "signed out, nothing marked: still live").toEqual(paired);
-    // The sign-in: every pairing older than it ends before any On.
+    // The sign-in: every pairing made by the last sign-out ends before any On.
     await signInGoogle(auth!, a2, "owner");
     await expect.poll(() => liveDeviceIds(a2), { timeout: UI_MS }).toEqual([]);
     const back = await turnOn(a2);
     expect(await reconnects({ ...r, host: back }, r.bDevice), "B must pair again").toBe(false);
     expect(await reconnects({ ...r, host: back }, r.cDevice), "C must pair again").toBe(false);
-    // Boot: B pairs again; a pairing that predates the current sign-in (its time set back while A is
-    // down, as one left by an earlier session would be) ends at the next start. B's new one stays.
+    // Boot: B and C pair again; one whose time is set back before the last sign-out while A is down
+    // (as one left by an earlier session would be) ends at the next start. B's new one stays.
     await pair(auth!, a2, r.b, back, "owner", []);
     const b2 = deviceOf(a2, r.b, back.hostId);
     await pair(auth!, a2, r.c, back, "ayse", [r.alpha]);

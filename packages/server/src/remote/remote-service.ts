@@ -22,7 +22,7 @@ import { Cause, Context, Effect, Exit, Fiber, Layer, Option, PubSub, Scope, Sema
 import { SqlClient } from "effect/sql";
 import { AuthService } from "../auth/auth-service.js";
 import type { Sealer } from "../auth/sealed.js";
-import { endPairingsMadeBy, endPairingsOlderThan, findEndedDevice, findLiveDevice, readHost, setHostEnabled, setHostPort } from "../db/remote.js";
+import { endPairingsMadeBy, findEndedDevice, findLiveDevice, readHost, setHostEnabled, setHostPort } from "../db/remote.js";
 import {
   deviceInfo,
   ENDED_HOST_SIGNED_OUT,
@@ -134,6 +134,11 @@ const NOTICE_KEY = "remote.notice";
  * every On, and remote access does not turn on: no device paired before that sign-out reconnects.
  */
 const PAIRINGS_END_KEY = "remote.pairingsEndPending";
+/**
+ * Remote closing patch (I1): the last explicit sign-out's ISO time, written with the pending mark
+ * and never cleared. At boot and at each sign-in, every live pairing made at or before it ends.
+ */
+const LAST_SIGN_OUT_KEY = "remote.lastSignOutAt";
 const LOCAL_SUFFIX = /\.local\.?$/;
 const log = (line: string) => console.error(`[remote] ${line}`);
 
@@ -552,6 +557,7 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
         const at = new Date().toISOString();
         pairingsEndPending = at;
         yield* withSql(settingsDb.set(PAIRINGS_END_KEY, at)).pipe(safely("recording the pending end of the pairings"));
+        yield* withSql(settingsDb.set(LAST_SIGN_OUT_KEY, at)).pipe(safely("recording the sign-out's time"));
         yield* finishPendingEnd.pipe(Effect.asVoid);
         yield* withSql(appendAudit("signed-out", null, null, { side: "host" }));
         control?.closeAll(REMOTE_CLOSE.hostSignedOut);
@@ -575,20 +581,20 @@ export const remoteServiceLayer = (config: RemoteServiceConfig) =>
       ).pipe(Effect.forkScoped);
       yield* Effect.addFinalizer(() => Semaphore.withPermit(lock, stop));
       /**
-       * Remote closing patch (I1): no live pairing is older than the owner's current sign-in. A
-       * pairing made in an earlier session survives only if the sign-out could neither end it nor
-       * record that it owed that (both writes failed); this ends it anyway.
+       * Remote closing patch (I1, corrected by owner ruling): no live pairing made at or before the
+       * last explicit sign-out (`remote.lastSignOutAt`, written with the pending mark). It survives
+       * only if that sign-out could neither end it nor record that it owed that; this ends it. A
+       * session that expires or is replaced without a sign-out ends nothing ("no time limit").
        */
       const endPairingsBeforeSignIn = Effect.gen(function* () {
-        const at = yield* auth.signedInAt;
-        if (at === undefined) return;
+        const at = Option.getOrUndefined(yield* withSql(settingsDb.get(LAST_SIGN_OUT_KEY)));
+        if (at === undefined || at === "") return;
         // The test switch fails every end of the pairings (a database refusing writes would too).
         if (config.testFailEndPairingsFile !== undefined && existsSync(config.testFailEndPairingsFile)) {
           return yield* Effect.die(new Error("ending the pairings failed (test switch)"));
         }
-        const ended = yield* withSql(endPairingsOlderThan(ENDED_HOST_SIGNED_OUT, at));
-        if (ended > 0) log(`ended ${ended} pairing(s) older than the current sign-in`);
-      }).pipe(safely("ending the pairings older than the current sign-in"));
+        yield* withSql(endPairingsMadeBy(ENDED_HOST_SIGNED_OUT, at));
+      }).pipe(safely("ending the pairings of the last sign-out"));
       // Remote final wave I1: a pending end is retried at boot and at each sign-in (with the check above).
       yield* finishPendingEnd.pipe(Effect.asVoid);
       yield* endPairingsBeforeSignIn;
